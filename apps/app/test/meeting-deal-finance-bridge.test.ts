@@ -445,6 +445,9 @@ describe('meeting-deal-finance-bridge pure engine (#12445)', () => {
       ['Cam kết thanh toán 2 triệu bảng Anh', '2000000', 'GBP', true],
       ['Client will remit 5 million RUB', '5000000', 'RUB', true],
       ['Client will remit 5 million XOF', '5000000', 'XOF', true],
+      ['Client will pay 5 million xof', '5000000', 'XOF', true],
+      ['Client will pay xof 5 million', '5000000', 'XOF', true],
+      ['Client will pay 50 million all upfront', '50000000', 'VND', false],
       ['Client will pay RMB 5 million by 30/12/2026', '5000000', 'CNY', true],
       ['Client will pay HK$5 million by 30/12/2026', '5000000', 'HKD', true],
       ['Cam kết chuyển khoản 50 triệu đôla', '50000000', 'USD', true],
@@ -498,6 +501,9 @@ describe('meeting-deal-finance-bridge pure engine (#12445)', () => {
       expect(extractPaymentDueDate('Chuyển khoản 31/02/2026', '2026-12-24')).toBeNull();
       expect(extractPaymentDueDate('Chuyển khoản 31/04/2026', '2026-12-24')).toBeNull();
       expect(extractPaymentDueDate('Chuyển khoản 29/02', '2026-01-15')).toBeNull();
+      expect(extractPaymentDueDate('Đặt cọc trước 29/02', '2027-12-24')).toBe('2028-02-29');
+      expect(extractPaymentDueDate('Thanh toán định kỳ 30/12/2026', '2026-12-24')).toBe('2026-12-30');
+      expect(extractPaymentDueDate('Thanh toán theo hợp đồng ký ngày 20/12', '2026-12-24')).toBeNull();
       expect(extractPaymentDueDate('Thanh toán trước 10/12-2026', '2026-12-24')).toBeNull();
       expect(extractPaymentDueDate('Thanh toán đợt 1/3 giá trị hợp đồng', '2026-12-24')).toBeNull();
       expect(extractPaymentDueDate('Đặt cọc 1/2 giá trị hợp đồng', '2026-12-24')).toBeNull();
@@ -970,7 +976,8 @@ describe('meeting-deal-finance-bridge pure engine (#12445)', () => {
       expect(edgeDeadlineAndFeeGuards.promises[3]).toMatchObject({ amount: null });
       expect(edgeDeadlineAndFeeGuards.promises[4]).toMatchObject({ amount: '40000000', dueDate: null });
 
-      // When a committed clause has an impossible deadline date, never borrow an unrelated prior clause's deadline
+      // When a committed clause has an impossible deadline date, never borrow an unrelated prior clause's deadline;
+      // and equal separate payment amounts in the same clause ("50 triệu cho thiết kế và 50 triệu cho triển khai") fail closed to null.
       const unparsedDeadlineNoBorrow = extractMeetingPaymentPromises({
         results: makeResults({
           published: {
@@ -978,7 +985,10 @@ describe('meeting-deal-finance-bridge pure engine (#12445)', () => {
             feature: 'meetings.summary',
             stage: 'published',
             summary: '',
-            decisions: ['Gửi hợp đồng trước 28/12, khách sẽ thanh toán 50 triệu trước 31/02/2026'],
+            decisions: [
+              'Gửi hợp đồng trước 28/12, khách sẽ thanh toán 50 triệu trước 31/02/2026',
+              'Khách sẽ thanh toán 50 triệu cho thiết kế và 50 triệu cho triển khai trước 30/12/2026',
+            ],
             tainted: false,
             updatedAt: '2026-12-24T03:00:00.000Z',
           },
@@ -987,6 +997,7 @@ describe('meeting-deal-finance-bridge pure engine (#12445)', () => {
         referenceDay: '2026-12-24',
       });
       expect(unparsedDeadlineNoBorrow.promises[0]).toMatchObject({ amount: '50000000', dueDate: null });
+      expect(unparsedDeadlineNoBorrow.promises[1]).toMatchObject({ amount: null, dueDate: '2026-12-30' });
     });
 
     it('never bridges unpublished draft promises (ADR-0047): flags publish-first for recorder only, hides completely for non-recorder', () => {

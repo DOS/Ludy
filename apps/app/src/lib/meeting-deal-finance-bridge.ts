@@ -763,6 +763,19 @@ const FOREIGN_ISO_CURRENCIES = new Set([
   'XPF', 'YER', 'ZAR', 'ZMW', 'ZWL',
 ]);
 
+// ISO 4217 codes that collide with common lowercase English/Vietnamese words (e.g. "all", "try", "top", "cup", "pen").
+// Uppercase ("ALL", "TRY") still matches as a currency code; lowercase/mixed-case only matches unambiguous ISO codes ("xof", "xaf").
+const AMBIGUOUS_LOWERCASE_ISO_WORDS = new Set([
+  'ALL', 'BAM', 'BOB', 'CUP', 'DOP', 'ERN', 'GEL', 'MAD',
+  'MOP', 'PEN', 'RON', 'SOS', 'TOP', 'TRY', 'YER',
+]);
+
+function isForeignIsoCode(rawToken: string): boolean {
+  const upper = rawToken.toUpperCase();
+  if (!FOREIGN_ISO_CURRENCIES.has(upper)) return false;
+  if (rawToken === upper) return true;
+  return !AMBIGUOUS_LOWERCASE_ISO_WORDS.has(upper);
+}
 // Diacritic-preserved words that form non-currency Vietnamese compounds with "đồng" (e.g. "đồng ý", "đồng thời", "đồng bộ", "đồng khí")
 // so common following words like "khi" ("50.000.000 đồng khi nghiệm thu"), "thanh", "tạm", "chỉ" never drop real amounts.
 const DONG_COMPOUND_WORDS_NFC = new Set([
@@ -843,7 +856,7 @@ const SHARED_SYMBOL_CURRENCY_SRC = 'us\\$|hk\\$|nz\\$|nt\\$|tw\\$|ca\\$|s\\$|a\\
 const SUFFIX_CURRENCY_SRC =
   `(?:vn[dđ]|đ[oồ]ng|dong|nhân\\s+dân\\s+tệ|nhan\\s+dan\\s+te|tệ|bảng\\s+anh|bang\\s+anh|bảng|euros?|y[eê]n|pounds?|won|baht|dollars?|đô\\s*la|do\\s*la|đô|${SHARED_ISO_CURRENCY_SRC}|${SHARED_SYMBOL_CURRENCY_SRC})`;
 const PREFIX_CURRENCY_SRC = `(?:vn[dđ]|${SHARED_ISO_CURRENCY_SRC}|${SHARED_SYMBOL_CURRENCY_SRC})`;
-const PRECEDING_UNKNOWN_ISO_RE = /(?:^|[\s(,;:-])([A-Z]{3})\s*$/u;
+const PRECEDING_UNKNOWN_ISO_RE = /(?:^|[\s(,;:-])([a-zA-Z]{3})\s*$/u;
 const PRECEDING_CURRENCY_SYM_RE = /([A-Z]{0,2}[$€£¥₩฿₹₽])\s*$/u;
 const NOT_LETTER_AFTER = '(?![a-zA-Z\\u00C0-\\u024F\\u1E00-\\u1EFF])';
 const NOT_NUM_CONT_AFTER = '(?!\\d|[.,]\\d|\\/(?=\\d))';
@@ -866,7 +879,7 @@ const COMPOUND_SEGMENT_RE = new RegExp(
 );
 const COMPOUND_HALF_RE = /^\s+(?:rư[ỡở]i|ruoi)(?![a-zA-Z\u00C0-\u024F\u1E00-\u1EFF])/iu;
 const TRAILING_CURRENCY_RE = new RegExp(`^\\s*(?<cur>${SUFFIX_CURRENCY_SRC})${NOT_LETTER_AFTER}`, 'iu');
-const TRAILING_UNKNOWN_ISO_RE = /^\s+([A-Z]{3})(?![a-zA-Z\u00C0-\u024F\u1E00-\u1EFF])/u;
+const TRAILING_UNKNOWN_ISO_RE = /^\s+([a-zA-Z]{3})(?![a-zA-Z\u00C0-\u024F\u1E00-\u1EFF])/u;
 const TRAILING_SPACE_THOUSANDS_RE = /^\s+\d{3}(?!\d)/;
 const NEXT_WORD_RE = /^\s+([a-zA-Z\u00C0-\u024F\u1E00-\u1EFF]+)/u;
 
@@ -1044,7 +1057,7 @@ function collectMeetingMoneyAmounts(rawText: string): IndexedMoneyAmount[] {
               if (!isFalsePositiveCurrencyCompound(curMatch.groups.cur, afterCur)) return true;
             }
             const isoMatch = TRAILING_UNKNOWN_ISO_RE.exec(afterText);
-            if (isoMatch?.[1] && FOREIGN_ISO_CURRENCIES.has(isoMatch[1])) return true;
+            if (isoMatch?.[1] && isForeignIsoCode(isoMatch[1])) return true;
             const nextWord = NEXT_WORD_RE.exec(afterText);
             return Boolean(nextWord?.[1] && SHORTHAND_ALLOWED_AFTER_DIGIT.has(normalizeAsciiCorpus(nextWord[1])));
           };
@@ -1107,13 +1120,13 @@ function collectMeetingMoneyAmounts(rawText: string): IndexedMoneyAmount[] {
       }
     }
 
-    // Check for any preceding ISO 4217 code or currency symbol before a scaled amount (e.g. "XOF 5 million", "R$5 million")
+    // Check for any preceding ISO 4217 code or currency symbol before a scaled amount (e.g. "XOF 5 million", "xof 5 million", "R$5 million")
     // so unrecognized foreign prefixes never default to VND.
     if (!rawCur && rawScale) {
       const prefixSlice = text.slice(Math.max(0, idx - 12), idx);
       const prevIso = PRECEDING_UNKNOWN_ISO_RE.exec(prefixSlice);
-      if (prevIso?.[1] && FOREIGN_ISO_CURRENCIES.has(prevIso[1])) {
-        rawCur = prevIso[1];
+      if (prevIso?.[1] && isForeignIsoCode(prevIso[1])) {
+        rawCur = prevIso[1].toUpperCase();
       } else {
         const prevSym = PRECEDING_CURRENCY_SYM_RE.exec(prefixSlice);
         if (prevSym?.[1]) {
@@ -1135,8 +1148,8 @@ function collectMeetingMoneyAmounts(rawText: string): IndexedMoneyAmount[] {
         }
       } else {
         const unknownIso = TRAILING_UNKNOWN_ISO_RE.exec(rest);
-        if (unknownIso?.[1] && FOREIGN_ISO_CURRENCIES.has(unknownIso[1])) {
-          rawCur = unknownIso[1];
+        if (unknownIso?.[1] && isForeignIsoCode(unknownIso[1])) {
+          rawCur = unknownIso[1].toUpperCase();
           cursor += unknownIso[0].length;
           rest = text.slice(cursor);
         }
@@ -1195,6 +1208,7 @@ function resolveYearForDayMonth(day: number, month: number, referenceDay: string
   const ref = validateIsoCalendarDay(referenceDay);
   if (!ref) return null;
   const refYear = Number(ref.slice(0, 4));
+  const refMonth = Number(ref.slice(5, 7));
   const candidateSameYear = formatValidCalendarDay(refYear, month, day);
   if (candidateSameYear !== null && candidateSameYear >= ref) {
     return candidateSameYear;
@@ -1203,7 +1217,11 @@ function resolveYearForDayMonth(day: number, month: number, referenceDay: string
   if (candidateSameYear !== null && candidateSameYear < ref) {
     return formatValidCalendarDay(refYear + 1, month, day);
   }
-  // If e.g. 29/02 is invalid in referenceYear, never silently roll or coerce an impossible date.
+  // If 29/02 is requested after February in a non-leap year (e.g. Dec 2027 -> 2028-02-29), resolve to the upcoming leap year.
+  if (month === 2 && day === 29 && refMonth >= 3) {
+    return formatValidCalendarDay(refYear + 1, month, day);
+  }
+  // Otherwise never silently coerce an impossible calendar date (e.g. 29/02 in Jan of a non-leap year, or 31/02).
   return null;
 }
 
@@ -1212,7 +1230,9 @@ const FRACTION_AFTER_DM_RE =
 const PREPAYMENT_VERB_BEFORE_TRUOC_RE =
   /\b(?:tra|thanh toan|dat coc|tam ung|dong|nop|chuyen|coc)\s*$/;
 const COMMON_PREPAYMENT_FRACTIONS = new Set(['1/2', '1/3', '2/3', '1/4', '3/4']);
-const SIGNING_DATE_PREFIX_RE = /\b(?:ky(?:\s+ngay)?|da\s+ky(?:\s+ngay)?|signed(?:\s+on)?|dated)\s*$/;
+// Diacritic-preserved Vietnamese "ký" (signed) so "định kỳ 30/12/2026" (periodic) is never dropped as a signing date.
+const SIGNING_DATE_PREFIX_VI_RE = /(?<![\p{L}\p{N}_])(?:đã\s+)?ký(?:\s+ngày)?\s*$/iu;
+const SIGNING_DATE_PREFIX_EN_RE = /\b(?:signed(?:\s+on)?|dated)\s*$/;
 
 function isFractionNotDayMonthDate(
   text: string,
@@ -1262,8 +1282,9 @@ function hasUnparsedDeadlineCueInClause(clause: string): boolean {
 }
 
 function isSigningDatePrefix(text: string, matchIndex: number): boolean {
-  const before = normalizeAsciiCorpus(text.slice(Math.max(0, matchIndex - 24), matchIndex));
-  return SIGNING_DATE_PREFIX_RE.test(before);
+  const rawBefore = text.slice(Math.max(0, matchIndex - 24), matchIndex);
+  if (SIGNING_DATE_PREFIX_VI_RE.test(rawBefore)) return true;
+  return SIGNING_DATE_PREFIX_EN_RE.test(normalizeAsciiCorpus(rawBefore));
 }
 
 function extractDeadlineCuedDueDate(text: string, referenceDay: string): string | null {
@@ -1332,6 +1353,7 @@ function extractCuedDayMonthDueDate(text: string, referenceDay: string): string 
   CUED_DM_DATE_IN_TEXT_RE.lastIndex = 0;
   let m: RegExpExecArray | null;
   while ((m = CUED_DM_DATE_IN_TEXT_RE.exec(text)) !== null) {
+    if (isSigningDatePrefix(text, m.index)) continue;
     const day = Number(m.groups?.day);
     const month = Number(m.groups?.month);
     if (isFractionNotDayMonthDate(text, m.index, m.index + m[0].length, m[0], day, month)) {
@@ -1411,7 +1433,7 @@ const COMPLETED_PAYMENT_PATTERNS: readonly RegExp[] = [
   /\b(?:da|vua|moi)\s+duoc\s+(?:thanh toan|chuyen khoan|dat coc|tam ung)\b/,
   /\b(?:da|vua|moi)\s+(?:(?:hoan tat|hoan thanh|thuc hien|xong)\s+(?:viec\s+)?)?(?:chuyen\s+(?:khoan|tien|coc|\d)|nhan\s+(?:duoc\s+)?(?:tien|coc|chuyen khoan|thanh toan|\d)|tra\s+(?:tien|coc|truoc|\d)|dong\s+(?:tien|coc|phi|\d)|nop\s+(?:tien|coc|\d)|coc\s+(?:tien|truoc|\d))/,
   /\b(?:already|has|have|was|were)\s+(?:paid|transferred|wired|remitted|deposited|received)\b/,
-  /(?<!\bnot\s+)(?<!\bnever\s+)(?<!\bto\s+)(?<!\bbe\s+)\b(?:paid|received)\s+(?:a\s+|the\s+)?(?:deposit|payment|advance|down\s+payment|\d|[\$€£¥]|usd|eur|vnd)\b/,
+  /(?<!\bnot\s+)(?<!\bnever\s+)(?<!\bto\s+)(?<!\bbe\s+)\b(?:paid|received)\s+(?:a\s+|the\s+)?(?:deposit|payment|advance|down\s+payment|\d|[$€£¥]|usd|eur|vnd)\b/,
   /\b(?:deposit|payment)\s+(?:was|has been)\s+(?:paid|received|transferred|wired)\b/,
 ];
 
@@ -1436,7 +1458,7 @@ const PAYMENT_COMMITMENT_PATTERNS: readonly RegExp[] = [
   /\bthanh toan\s+\d/,
   /\bagreed\s+to\s+(?:pay|transfer|wire|deposit)\b/,
   /\b(?:pay|paying|wire|transfer)\s+(?:a\s+|the\s+)?deposit\b/,
-  /\bdeposit\s+(?:of\s+)?(?:\d|[\$€£¥]|usd|eur|vnd)/,
+  /\bdeposit\s+(?:of\s+)?(?:\d|[$€£¥]|usd|eur|vnd)/,
   /\badvance\s+payment\b/,
   /\bdown\s+payment\b/,
 ];
@@ -1606,17 +1628,16 @@ function analyzePaymentCommitmentLine(text: string): AnalyzedCommitmentLine | nu
 }
 
 function selectUniqueMoneyFromMatches(matches: readonly IndexedMoneyAmount[]): ParsedMeetingMoneyAmount | null {
-  if (matches.length === 0) return null;
-  const distinct = new Map<string, ParsedMeetingMoneyAmount>();
-  for (const m of matches) {
-    distinct.set(`${m.amount}|${m.currency}`, {
-      amount: m.amount,
-      currency: m.currency,
-      isNonVnd: m.isNonVnd,
-    });
-  }
-  if (distinct.size !== 1) return null;
-  return distinct.values().next().value ?? null;
+  // Multiple separate payment amounts inside the same clause (even with equal values, e.g. "50 triệu cho thiết kế và 50 triệu cho triển khai")
+  // must fail closed to null rather than under-prefilling a single unitPrice.
+  if (matches.length !== 1) return null;
+  const only = matches[0];
+  if (!only) return null;
+  return {
+    amount: only.amount,
+    currency: only.currency,
+    isNonVnd: only.isNonVnd,
+  };
 }
 
 function selectCommittedMoneyAmount(committedClauses: readonly string[]): ParsedMeetingMoneyAmount | null {

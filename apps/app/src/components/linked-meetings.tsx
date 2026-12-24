@@ -374,6 +374,7 @@ export function LinkedMeetings({
           partyId={normalizedPartyId || undefined}
           orgId={orgId || undefined}
           orgRole={org.data?.role}
+          currentUserId={me.data?.userId}
           meetings={meetings.data ?? []}
         />
       )}

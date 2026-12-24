@@ -192,6 +192,11 @@ function seedDeal(over: Record<string, unknown> = {}): void {
   });
 }
 
+function seedMe(userId: string = USER_ID): void {
+  const opts = orpc.me.get.queryOptions();
+  state.client.setQueryData(opts.queryKey, { userId });
+}
+
 function seedMeetingLinks(links: MeetingLink[]): void {
   const opts = orpc.meetings.links.list.queryOptions({ input: { meetingId: MEETING_ID } });
   state.client.setQueryData(opts.queryKey, links);
@@ -274,6 +279,7 @@ describe('<DealMeetingStalledBanner /> and <MeetingEcosystemHub /> Finance bridg
 
   it('renders DealMeetingStalledBanner for an open stalled deal with zero extra RPCs, creates follow-up task only on submit, and supports AI-off copy', async () => {
     seedDeal();
+    seedMe(USER_ID);
     const now = new Date('2026-12-24T03:00:00.000Z');
     const container = mountNode(
       <DealMeetingStalledBanner
@@ -337,6 +343,25 @@ describe('<DealMeetingStalledBanner /> and <MeetingEcosystemHub /> Finance bridg
     });
     expect(container.querySelector('[data-testid="deal-stalled-task-saved-badge"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="deal-stalled-task-form"]')).toBeNull();
+
+    // Non-recorder member still gets follow-up task & AI-off copy, but NOT the recorder-only Vy #handoff-followup link
+    seedMe('99999999-9999-4999-8999-999999999999');
+    const nonRecorderContainer = mountNode(
+      <DealMeetingStalledBanner
+        slug="acme"
+        dealId={DEAL_ID}
+        partyId={PARTY_ID}
+        orgId="org-1"
+        orgRole="member"
+        meetings={[makeMeetingOfTarget({ recorderUserId: USER_ID })]}
+        now={now}
+      />,
+      'vi',
+    );
+    await flushAsync();
+    expect(nonRecorderContainer.querySelector('[data-testid="deal-stalled-create-task-toggle"]')).not.toBeNull();
+    expect(nonRecorderContainer.querySelector('[data-testid="deal-stalled-copy-starter"]')).not.toBeNull();
+    expect(nonRecorderContainer.querySelector('[data-testid="deal-stalled-vy-followup"]')).toBeNull();
   });
 
   it('hides DealMeetingStalledBanner for won/lost deals and removes write CTAs for viewer role', async () => {

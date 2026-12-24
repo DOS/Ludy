@@ -42,6 +42,7 @@ export interface DealMeetingStalledBannerProps {
   partyId?: string | undefined;
   orgId?: string | undefined;
   orgRole: string | null | undefined;
+  currentUserId?: string | null | undefined;
   meetings: readonly MeetingOfTarget[];
   now?: Date | undefined;
 }
@@ -66,6 +67,7 @@ export function DealMeetingStalledBanner({
   partyId,
   orgId = '',
   orgRole,
+  currentUserId,
   meetings,
   now,
 }: DealMeetingStalledBannerProps) {
@@ -85,6 +87,19 @@ export function DealMeetingStalledBanner({
     enabled: false,
   });
   const deal = dealQuery.data ?? null;
+
+  // Reuse cached me.get populated by the authenticated app shell / LinkedMeetings so the recorder-only
+  // Vy `#handoff-followup` link is only shown when the current user recorded the linked meeting (zero extra RPC).
+  const cachedMeQuery = useQuery({
+    ...orpc.me.get.queryOptions(),
+    enabled: false,
+  });
+  const effectiveUserId =
+    typeof currentUserId === 'string' && currentUserId.trim() !== ''
+      ? currentUserId.trim()
+      : typeof cachedMeQuery.data?.userId === 'string' && cachedMeQuery.data.userId.trim() !== ''
+        ? cachedMeQuery.data.userId.trim()
+        : null;
 
   const riskResult = useMemo(
     () =>
@@ -243,6 +258,14 @@ export function DealMeetingStalledBanner({
   }
 
   const latestMeeting = riskResult.latestMeeting;
+  const latestMeetingRecord = latestMeeting
+    ? meetings.find((m) => m.meetingId === latestMeeting.meetingId) ?? null
+    : null;
+  const canOpenVyFollowup = Boolean(
+    effectiveUserId &&
+      latestMeetingRecord?.recorderUserId &&
+      latestMeetingRecord.recorderUserId === effectiveUserId,
+  );
   const resolvedPartyId = (deal?.partyId ?? partyId ?? '').trim();
   const isHigh = riskResult.risk === 'high';
   const isPending = createTaskMutation.isPending && createTaskMutation.variables?.scopeKey === scopeKey;
@@ -366,15 +389,17 @@ export function DealMeetingStalledBanner({
               >
                 {formOpen ? copy.hideTaskButton : copy.createTaskButton}
               </Button>
-              <Link
-                to="/$slug/meetings/$id"
-                params={{ slug, id: latestMeeting.meetingId }}
-                hash="handoff-followup"
-                className={buttonVariants({ variant: 'outline', size: 'sm', className: PHONE_TARGET })}
-                data-testid="deal-stalled-vy-followup"
-              >
-                {copy.vyFollowUpButton}
-              </Link>
+              {canOpenVyFollowup && (
+                <Link
+                  to="/$slug/meetings/$id"
+                  params={{ slug, id: latestMeeting.meetingId }}
+                  hash="handoff-followup"
+                  className={buttonVariants({ variant: 'outline', size: 'sm', className: PHONE_TARGET })}
+                  data-testid="deal-stalled-vy-followup"
+                >
+                  {copy.vyFollowUpButton}
+                </Link>
+              )}
               <Button
                 type="button"
                 size="sm"
