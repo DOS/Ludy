@@ -18,8 +18,9 @@
 //     or creates project_expense rows.
 //   - Target-binding guards (PROJECT_MATERIAL_RECEIPT_TARGET_REQUIRED, PROJECT_MATERIAL_RECEIPT_TARGET_MISMATCH)
 //     and idempotency replay without duplication.
-//   - RBAC & tenancy: non-manager org members (member, viewer) get 403 FORBIDDEN on both
-//     advisor_source and apply_proposal; cross-tenant IDs return 404.
+//   - Security invariants (manager-only RBAC, private audit-note confidentiality, cross-org &
+//     cross-project isolation, fail-closed AI metering, and archived write refusal) are pinned
+//     in apps/kernel/test/invariant/projects-material-receipts-advisor-security.db.test.ts.
 //   - Archived project: advisor_source works read-only; apply_proposal fails with 409 PROJECT_ARCHIVED.
 import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -95,13 +96,6 @@ suite(
       aal: 'aal1' as const,
       sessionId: randomUUID(),
     });
-    const asMfa = (userId: string) => ({
-      type: 'user' as const,
-      userId,
-      aal: 'aal2' as const,
-      sessionId: randomUUID(),
-      mfaAt: Math.floor(Date.now() / 1000),
-    });
 
     async function withAdmin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
       const client = new pg.Client({ connectionString: adminUrl });
@@ -122,24 +116,6 @@ suite(
         name: displayName ?? `Person ${tag}`,
       });
       return { userId, email };
-    }
-
-    async function inviteAndJoin(
-      orgId: string,
-      ownerId: string,
-      user: { email: string; userId: string },
-      role: 'admin' | 'member' | 'viewer',
-    ) {
-      const inv = await rt.execute<{ acceptPath: string }>(
-        'kernel.member.invite.create',
-        { email: user.email, role },
-        { actor: asMfa(ownerId), orgId, idempotencyKey: randomUUID() },
-      );
-      await rt.executeOrgless(
-        'kernel.member.invite.accept',
-        { token: inv.acceptPath.split('#')[1] },
-        { actor: asUser(user.userId) },
-      );
     }
 
     const exec = <T>(
@@ -202,7 +178,7 @@ suite(
       await root.end();
     });
 
-    it('audits all deterministic material risk rules, runs metered @Vy + fallbacks, enforces money boundary on task/note applyProposal, and enforces RBAC & tenancy', async () => {
+    it('audits all deterministic material risk rules, runs metered @Vy + fallbacks, enforces money boundary on task/note applyProposal, and handles large BOQ projects', async () => {
       // 0. PII scrubber check
       const scrubbed = stripMaterialReceiptAdvisorPii(
         'Lien he Anh Nguyen Van Minh 0912345678 minh@supplier.test MST 0312345678 STK 19033445566 https://supplier.test 11111111-1111-4111-8111-111111111111',
@@ -213,19 +189,8 @@ suite(
       );
 
       const owner = await person('owner', 'Tran Owner');
-      const member = await person('member', 'Pham Member');
-      const viewer = await person('viewer', 'Le Viewer');
-      const otherOwner = await person('other-owner', 'Vo Other');
 
       const { orgId } = await createOrg(rt, asUser(owner.userId), 'Material Advisor Org');
-      await inviteAndJoin(orgId, owner.userId, member, 'member');
-      await inviteAndJoin(orgId, owner.userId, viewer, 'viewer');
-
-      const { orgId: otherOrgId } = await createOrg(
-        rt,
-        asUser(otherOwner.userId),
-        'Other Material Tenant Org',
-      );
 
       const proj = await exec<{ projectId: string }>(
         orgId,
@@ -237,12 +202,6 @@ suite(
           budgetCurrency: 'VND',
           budgetAmount: '200000000.00',
         },
-      );
-      const otherProj = await exec<{ projectId: string }>(
-        otherOrgId,
-        otherOwner.userId,
-        'projects.project.create',
-        { name: 'Other Org Project', visibility: 'org', budgetCurrency: 'VND' },
       );
 
       // Empty project check -> NO_RECEIPTS
@@ -835,28 +794,7 @@ suite(
       );
       expect(unallocatedScoped.verifiedFlagCodes).not.toContain('BOQ_OVER_BUDGET');
 
-      // Own receiptId + foreign/non-existent budgetLineId must return 404 (never 422 mismatch leak)
-      const otherBoq = await exec<{ line: { id: string } }>(
-        otherOrgId,
-        otherOwner.userId,
-        'projects.budget_line.create',
-        {
-          projectId: otherProj.projectId,
-          code: 'OTH-01',
-          name: 'Other Tenant BOQ',
-          category: 'other',
-          plannedAmount: '1000000',
-        },
-      );
-      await expect(
-        query(orgId, owner.userId, 'projects.material_receipt.advisor_source', {
-          projectId: proj.projectId,
-          receiptId: recSpike.receipt.id,
-          budgetLineId: otherBoq.line.id,
-        }),
-      ).rejects.toMatchObject({ code: 'PROJECT_BUDGET_LINE_NOT_FOUND', status: 404 });
-
-      // Verify task & note are tainted=true, replay did not duplicate, receipts untouched, expenses untouched
+      // Verify task & private audit note are tainted=true, replay did not duplicate, receipts untouched, expenses untouched
       await withAdmin(async (c) => {
         const taskRows = await c.query(
           `SELECT id, tainted, title FROM ludy_kernel.task WHERE org_id = $1 AND title = $2`,
@@ -867,11 +805,12 @@ suite(
         expect(taskRows.rows[0]?.tainted).toBe(true);
 
         const noteRows = await c.query(
-          `SELECT id, tainted, title FROM ludy_notes.note WHERE org_id = $1 AND id = $2`,
+          `SELECT id, tainted, visibility, title FROM ludy_notes.note WHERE org_id = $1 AND id = $2`,
           [orgId, appliedNote.noteId],
         );
         expect(noteRows.rows).toHaveLength(1);
         expect(noteRows.rows[0]?.tainted).toBe(true);
+        expect(noteRows.rows[0]?.visibility).toBe('private');
 
         const spikeRow = await c.query(
           `SELECT status, quantity, unit_cost, total_amount, expense_id
@@ -899,51 +838,10 @@ suite(
         expect(Number(expAfter.rows[0].cnt)).toBe(expensesBefore);
       });
 
-      // 5. Strict RBAC: non-manager member & viewer get FORBIDDEN on both advisor_source and apply_proposal
-      for (const nonMgr of [member, viewer]) {
-        await expect(
-          query(orgId, nonMgr.userId, 'projects.material_receipt.advisor_source', {
-            projectId: proj.projectId,
-          }),
-        ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      // Security invariants (RBAC, private audit-note confidentiality, cross-org isolation)
+      // are pinned in apps/kernel/test/invariant/projects-material-receipts-advisor-security.db.test.ts.
 
-        await expect(
-          exec(orgId, nonMgr.userId, 'projects.material_receipt.apply_proposal', {
-            projectId: proj.projectId,
-            receiptId: recSpike.receipt.id,
-            budgetLineId: boqOver.line.id,
-            kind: 'create_verification_task',
-            title: 'Unauthorized apply',
-            priority: 'high',
-          }),
-        ).rejects.toMatchObject({ code: 'FORBIDDEN' });
-      }
-
-      // 6. Cross-tenant isolation: otherOrgId cannot read or apply against orgId's project/receipt/BOQ (404)
-      await expect(
-        query(otherOrgId, otherOwner.userId, 'projects.material_receipt.advisor_source', {
-          projectId: proj.projectId,
-        }),
-      ).rejects.toMatchObject({ status: 404 });
-
-      await expect(
-        query(otherOrgId, otherOwner.userId, 'projects.material_receipt.advisor_source', {
-          projectId: otherProj.projectId,
-          receiptId: recSpike.receipt.id,
-        }),
-      ).rejects.toMatchObject({ status: 404 });
-
-      await expect(
-        exec(otherOrgId, otherOwner.userId, 'projects.material_receipt.apply_proposal', {
-          projectId: otherProj.projectId,
-          receiptId: recSpike.receipt.id,
-          kind: 'create_verification_task',
-          title: 'Cross-tenant hijack',
-          priority: 'high',
-        }),
-      ).rejects.toMatchObject({ status: 404 });
-
-      // 7. Archived project: read-only advisor_source succeeds, apply_proposal fails with 409 PROJECT_ARCHIVED
+      // 5. Archived project: read-only advisor_source succeeds, apply_proposal fails with 409 PROJECT_ARCHIVED
       await exec(orgId, owner.userId, 'projects.project.archive', { projectId: proj.projectId });
       const archivedSource = await query<ProjectMaterialReceiptAdvisorSource>(
         orgId,

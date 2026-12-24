@@ -1712,12 +1712,13 @@ export const projectMaterialReceiptApplyProposal = defineCommand({
         }
       }
 
-      const isPrivateProject = project.visibility === 'private';
+      // Material receipt & BOQ consumption audits are manager-only (assertCanManage), so audit
+      // notes are always saved private to the approving manager (never org-visible).
       const note = await ctx.run<{ noteId: string; revision: number }>('notes.note.create', {
         title: sliceUtf16Safe(input.title, 200),
         body: finalDescription,
         tags: [PROJECT_MATERIAL_RECEIPT_AUDIT_NOTE_TAG],
-        visibility: isPrivateProject ? 'private' : 'org',
+        visibility: 'private',
         tainted: true,
         link: { targetType: 'projects.project', targetId: project.id },
       });
@@ -1727,7 +1728,7 @@ export const projectMaterialReceiptApplyProposal = defineCommand({
         projectId: project.id,
         receiptId,
         budgetLineId,
-        ...(isPrivateProject ? { noteVisibility: 'private' as const } : { noteId: note.noteId }),
+        noteVisibility: 'private' as const,
         kind: input.kind,
         tainted: true,
       });
@@ -1735,7 +1736,7 @@ export const projectMaterialReceiptApplyProposal = defineCommand({
         projectId: project.id,
         receiptId,
         budgetLineId,
-        ...(isPrivateProject ? { visibility: 'private' as const } : { noteId: note.noteId }),
+        visibility: 'private' as const,
         kind: input.kind,
       });
 
