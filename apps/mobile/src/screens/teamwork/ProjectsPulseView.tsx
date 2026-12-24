@@ -114,6 +114,15 @@ export interface ProjectsPulseViewProps {
         canWrite: boolean;
       }) => void)
     | undefined;
+  onOpenSubcontracts?:
+    | ((context: {
+        projectId: string;
+        projectName: string;
+        projectStatus: CachedProjectPulseItem['status'];
+        canManage: boolean;
+        canWrite: boolean;
+      }) => void)
+    | undefined;
   onOpenProofs?:
     | ((context: {
         projectId: string;
@@ -183,6 +192,7 @@ export function ProjectsPulseView(props: ProjectsPulseViewProps) {
     onOpenFieldOps,
     onOpenSnagsWarranty,
     onOpenBoq,
+    onOpenSubcontracts,
     onOpenProofs,
     onOpenSiteLogs,
     onOpenTaskDetail,
@@ -763,6 +773,7 @@ export function ProjectsPulseView(props: ProjectsPulseViewProps) {
           (onOpenFieldOps && headerName) ||
           (onOpenSnagsWarranty && headerName) ||
           (onOpenBoq && headerName && headerCanManage) ||
+          (onOpenSubcontracts && headerName && headerCanManage) ||
           (onOpenProofs && headerName) ||
           (onOpenSiteLogs && headerName) ||
           renderHeaderActionSlot ? (
@@ -818,6 +829,23 @@ export function ProjectsPulseView(props: ProjectsPulseViewProps) {
                     onOpenBoq({
                       projectId: selectedProjectId,
                       projectName: headerName,
+                      canManage: headerCanManage,
+                      canWrite: headerCanWrite,
+                    })
+                  }
+                />
+              ) : null}
+              {onOpenSubcontracts && headerName && headerCanManage ? (
+                <SecondaryButton
+                  label={t('teamwork.subcontracts.trigger')}
+                  accessibilityLabel={t('teamwork.subcontracts.triggerA11y', {
+                    name: headerName,
+                  })}
+                  onPress={() =>
+                    onOpenSubcontracts({
+                      projectId: selectedProjectId,
+                      projectName: headerName,
+                      projectStatus: headerStatus,
                       canManage: headerCanManage,
                       canWrite: headerCanWrite,
                     })
