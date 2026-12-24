@@ -157,9 +157,11 @@ function diffIsoDays(fromIso: string, toIso: string): number {
   const [fy, fm, fd] = fromIso.split('-').map(Number);
   const [ty, tm, td] = toIso.split('-').map(Number);
   if (!fy || !fm || !fd || !ty || !tm || !td) return 0;
-  const fromMs = Date.UTC(fy, fm - 1, fd);
-  const toMs = Date.UTC(ty, tm - 1, td);
-  return Math.max(0, Math.floor((toMs - fromMs) / 86_400_000));
+  const fromDate = new Date(0);
+  fromDate.setUTCFullYear(fy, fm - 1, fd);
+  const toDate = new Date(0);
+  toDate.setUTCFullYear(ty, tm - 1, td);
+  return Math.max(0, Math.floor((toDate.getTime() - fromDate.getTime()) / 86_400_000));
 }
 
 function toVietnamDateIso(ts: Date | string): string {
@@ -300,8 +302,10 @@ function buildDeterministicSummary(args: {
 function buildDeterministicHighlights(args: {
   locale: 'vi' | 'en';
   stats: ProjectSubcontractAdvisorStats;
+  packagesTruncated?: boolean;
+  certsTruncated?: boolean;
 }): string[] {
-  const { locale, stats } = args;
+  const { locale, stats, packagesTruncated = false, certsTruncated = false } = args;
   const out: string[] = [];
   if (locale === 'en') {
     if (stats.scannedPackageCount === 0) {
@@ -310,6 +314,11 @@ function buildDeterministicHighlights(args: {
     out.push(
       `Contracted ${stats.totalContracted} ${stats.currency}, approved ${stats.totalCertified} ${stats.currency}, remaining ${stats.totalRemaining} ${stats.currency}.`,
     );
+    if (packagesTruncated || certsTruncated) {
+      out.push(
+        `Bounded scan applied (${stats.scannedPackageCount} package(s), ${stats.scannedCertCount} certificate(s)); filter by a specific package for complete coverage.`,
+      );
+    }
     if (stats.overContractCertCount > 0) {
       out.push(`${stats.overContractCertCount} pending certificate(s) push cumulative certified over contract value.`);
     }
@@ -332,6 +341,11 @@ function buildDeterministicHighlights(args: {
     out.push(
       `Tổng hợp đồng ${stats.totalContracted} ${stats.currency}, đã nghiệm thu ${stats.totalCertified} ${stats.currency}, còn lại ${stats.totalRemaining} ${stats.currency}.`,
     );
+    if (packagesTruncated || certsTruncated) {
+      out.push(
+        `Phạm vi đối chiếu giới hạn ${stats.scannedPackageCount} gói và ${stats.scannedCertCount} biên bản; chọn riêng từng gói thầu phụ để rà soát toàn bộ.`,
+      );
+    }
     if (stats.overContractCertCount > 0) {
       out.push(`Có ${stats.overContractCertCount} biên bản chờ duyệt làm lũy kế nghiệm thu vượt giá trị hợp đồng.`);
     }
@@ -509,7 +523,7 @@ export const projectSubcontractAdvisorSource = defineQuery({
     assertCanManage(ctx, project, userId);
 
     const locale: 'vi' | 'en' = input.locale ?? 'vi';
-    const asOfDate = vietnamToday(ctx.now);
+    const asOfDate = vietnamToday(new Date());
     const projectCurrency: ProjectSubcontractCurrencyContract =
       project.budget_currency === 'USD' ? 'USD' : 'VND';
 
@@ -562,7 +576,7 @@ export const projectSubcontractAdvisorSource = defineQuery({
         ? sql`ps.org_id = ${ctx.orgId}::uuid AND ps.project_id = ${project.id}::uuid AND ps.id = ${scopedSubcontractId}::uuid`
         : sql`ps.org_id = ${ctx.orgId}::uuid AND ps.project_id = ${project.id}::uuid`;
 
-    const [{ rows: rawPackages }, boqSummary, aiAccess, aiMeta] = await Promise.all([
+    const [{ rows: rawPackagesFetched }, boqSummary, aiAccess, aiMeta] = await Promise.all([
       sql<RawSubcontractAdvisorRow>`
         SELECT
           ps.id,
@@ -578,18 +592,50 @@ export const projectSubcontractAdvisorSource = defineQuery({
         FROM ludy_projects.project_subcontract ps
         WHERE ${pkgWhereSql}
         ORDER BY ps.updated_at DESC, ps.id DESC
-        LIMIT ${PROJECT_SUBCONTRACT_ADVISOR_PACKAGES_SCAN_MAX}`.execute(ctx.trx),
+        LIMIT ${PROJECT_SUBCONTRACT_ADVISOR_PACKAGES_SCAN_MAX + 1}`.execute(ctx.trx),
       loadProjectBudgetLineVarianceSummary(ctx.trx, ctx.orgId, project, true),
       checkProjectsVyAccess(ctx, { requireNotes: false }),
       loadProjectsAiMeta(ctx.trx, ctx.orgId),
     ]);
 
+    const packagesTruncated = rawPackagesFetched.length > PROJECT_SUBCONTRACT_ADVISOR_PACKAGES_SCAN_MAX;
+    const rawPackages = packagesTruncated
+      ? rawPackagesFetched.slice(0, PROJECT_SUBCONTRACT_ADVISOR_PACKAGES_SCAN_MAX)
+      : rawPackagesFetched;
+
     const pkgIds = rawPackages.map((p) => p.id);
 
-    const [{ rows: rawCerts }, { rows: approvedAggRows }] =
+    // Single SQL snapshot CTE so selected certificates and approved cumulative totals
+    // never disagree under concurrent approval; oldest pending certificates sort first.
+    type RawCertOrAggRow = {
+      row_kind: 'cert' | 'agg';
+      id: string | null;
+      subcontract_id: string;
+      cert_no: number | null;
+      period_from: string | null;
+      period_to: string | null;
+      site_log_id: string | null;
+      site_log_status: 'draft' | 'published' | null;
+      site_log_date: string | null;
+      site_log_title: string | null;
+      site_log_photo_count: number | null;
+      claimed_amount: string | null;
+      certified_amount: string | null;
+      retention_held: string | null;
+      net_payable: string | null;
+      currency: string | null;
+      work_summary: string | null;
+      inspection_notes: string | null;
+      status: ProjectSubcontractCertStatusContract | null;
+      created_by: string | null;
+      updated_at: string | null;
+      cumulative_certified: string | null;
+    };
+
+    const certAndAggRows =
       pkgIds.length > 0
-        ? await Promise.all([
-            sql<RawCertAdvisorRow>`
+        ? await sql<RawCertOrAggRow>`
+            WITH scoped_certs AS (
               SELECT
                 c.id,
                 c.subcontract_id,
@@ -597,23 +643,10 @@ export const projectSubcontractAdvisorSource = defineQuery({
                 c.period_from::text AS period_from,
                 c.period_to::text AS period_to,
                 c.site_log_id,
-                sl.status AS site_log_status,
-                sl.log_date::text AS site_log_date,
-                sl.title AS site_log_title,
-                COALESCE(
-                  (
-                    SELECT pg_catalog.count(*)::int
-                    FROM ludy_projects.project_site_log_photo slp
-                    WHERE slp.org_id = c.org_id
-                      AND slp.project_id = c.project_id
-                      AND slp.site_log_id = c.site_log_id
-                  ),
-                  0
-                )::int AS site_log_photo_count,
-                c.claimed_amount::text AS claimed_amount,
-                c.certified_amount::text AS certified_amount,
-                c.retention_held::text AS retention_held,
-                c.net_payable::text AS net_payable,
+                c.claimed_amount,
+                c.certified_amount,
+                c.retention_held,
+                c.net_payable,
                 c.currency,
                 c.work_summary,
                 c.inspection_notes,
@@ -621,30 +654,149 @@ export const projectSubcontractAdvisorSource = defineQuery({
                 c.created_by,
                 c.updated_at
               FROM ludy_projects.project_subcontract_cert c
-              LEFT JOIN ludy_projects.project_site_log sl
-                ON sl.org_id = c.org_id
-               AND sl.project_id = c.project_id
-               AND sl.id = c.site_log_id
               WHERE c.org_id = ${ctx.orgId}::uuid
                 AND c.project_id = ${project.id}::uuid
                 AND c.subcontract_id = ANY(${pkgIds}::uuid[])
-                ${scopedCertificateId !== null ? sql`AND c.id = ${scopedCertificateId}::uuid` : sql``}
-              ORDER BY
-                CASE WHEN c.status IN ('draft', 'submitted') THEN 0 ELSE 1 END ASC,
-                c.updated_at DESC,
-                c.cert_no DESC
-              LIMIT ${PROJECT_SUBCONTRACT_ADVISOR_CERTS_SCAN_MAX}`.execute(ctx.trx),
-            sql<{ subcontract_id: string; cumulative_certified: string }>`
+            ),
+            approved_totals AS (
               SELECT
-                c.subcontract_id,
-                COALESCE(pg_catalog.sum(c.certified_amount) FILTER (WHERE c.status = 'approved'), 0)::text AS cumulative_certified
-              FROM ludy_projects.project_subcontract_cert c
-              WHERE c.org_id = ${ctx.orgId}::uuid
-                AND c.project_id = ${project.id}::uuid
-                AND c.subcontract_id = ANY(${pkgIds}::uuid[])
-              GROUP BY c.subcontract_id`.execute(ctx.trx),
-          ])
-        : [{ rows: [] as RawCertAdvisorRow[] }, { rows: [] as Array<{ subcontract_id: string; cumulative_certified: string }> }];
+                subcontract_id,
+                COALESCE(pg_catalog.sum(certified_amount) FILTER (WHERE status = 'approved'), 0)::text AS cumulative_certified
+              FROM scoped_certs
+              GROUP BY subcontract_id
+            ),
+            selected_certs AS (
+              SELECT
+                sc.id,
+                sc.subcontract_id,
+                sc.cert_no,
+                sc.period_from,
+                sc.period_to,
+                sc.site_log_id,
+                sl.status::text AS site_log_status,
+                sl.log_date::text AS site_log_date,
+                sl.title AS site_log_title,
+                COALESCE(
+                  (
+                    SELECT pg_catalog.count(*)::int
+                    FROM ludy_projects.project_site_log_photo slp
+                    WHERE slp.org_id = ${ctx.orgId}::uuid
+                      AND slp.project_id = ${project.id}::uuid
+                      AND slp.site_log_id = sc.site_log_id
+                  ),
+                  0
+                )::int AS site_log_photo_count,
+                sc.claimed_amount::text AS claimed_amount,
+                sc.certified_amount::text AS certified_amount,
+                sc.retention_held::text AS retention_held,
+                sc.net_payable::text AS net_payable,
+                sc.currency::text AS currency,
+                sc.work_summary,
+                sc.inspection_notes,
+                sc.status::text AS status,
+                sc.created_by,
+                sc.updated_at::text AS updated_at
+              FROM scoped_certs sc
+              LEFT JOIN ludy_projects.project_site_log sl
+                ON sl.org_id = ${ctx.orgId}::uuid
+               AND sl.project_id = ${project.id}::uuid
+               AND sl.id = sc.site_log_id
+              ${scopedCertificateId !== null ? sql`WHERE sc.id = ${scopedCertificateId}::uuid` : sql``}
+              ORDER BY
+                CASE WHEN sc.status IN ('draft', 'submitted') THEN 0 ELSE 1 END ASC,
+                CASE WHEN sc.status IN ('draft', 'submitted') THEN sc.updated_at END ASC NULLS LAST,
+                sc.updated_at DESC,
+                sc.cert_no DESC
+              LIMIT ${PROJECT_SUBCONTRACT_ADVISOR_CERTS_SCAN_MAX + 1}
+            )
+            SELECT
+              'cert'::text AS row_kind,
+              c.id::text AS id,
+              c.subcontract_id::text AS subcontract_id,
+              c.cert_no,
+              c.period_from,
+              c.period_to,
+              c.site_log_id::text AS site_log_id,
+              c.site_log_status,
+              c.site_log_date,
+              c.site_log_title,
+              c.site_log_photo_count,
+              c.claimed_amount,
+              c.certified_amount,
+              c.retention_held,
+              c.net_payable,
+              c.currency,
+              c.work_summary,
+              c.inspection_notes,
+              c.status,
+              c.created_by::text AS created_by,
+              c.updated_at,
+              NULL::text AS cumulative_certified
+            FROM selected_certs c
+            UNION ALL
+            SELECT
+              'agg'::text AS row_kind,
+              NULL::text AS id,
+              a.subcontract_id::text AS subcontract_id,
+              NULL::int AS cert_no,
+              NULL::text AS period_from,
+              NULL::text AS period_to,
+              NULL::text AS site_log_id,
+              NULL::text AS site_log_status,
+              NULL::text AS site_log_date,
+              NULL::text AS site_log_title,
+              NULL::int AS site_log_photo_count,
+              NULL::text AS claimed_amount,
+              NULL::text AS certified_amount,
+              NULL::text AS retention_held,
+              NULL::text AS net_payable,
+              NULL::text AS currency,
+              NULL::text AS work_summary,
+              NULL::text AS inspection_notes,
+              NULL::text AS status,
+              NULL::text AS created_by,
+              NULL::text AS updated_at,
+              a.cumulative_certified
+            FROM approved_totals a`.execute(ctx.trx).then((r) => r.rows)
+        : [];
+
+    const rawCertsFetched: RawCertAdvisorRow[] = [];
+    const approvedAggRows: Array<{ subcontract_id: string; cumulative_certified: string }> = [];
+    for (const row of certAndAggRows) {
+      if (row.row_kind === 'agg') {
+        approvedAggRows.push({
+          subcontract_id: row.subcontract_id,
+          cumulative_certified: row.cumulative_certified ?? '0',
+        });
+      } else if (row.id !== null && row.status !== null) {
+        rawCertsFetched.push({
+          id: row.id,
+          subcontract_id: row.subcontract_id,
+          cert_no: Number(row.cert_no ?? 0),
+          period_from: row.period_from,
+          period_to: row.period_to,
+          site_log_id: row.site_log_id,
+          site_log_status: row.site_log_status,
+          site_log_date: row.site_log_date,
+          site_log_title: row.site_log_title,
+          site_log_photo_count: Number(row.site_log_photo_count ?? 0),
+          claimed_amount: row.claimed_amount ?? '0',
+          certified_amount: row.certified_amount ?? '0',
+          retention_held: row.retention_held ?? '0',
+          net_payable: row.net_payable ?? '0',
+          currency: row.currency ?? projectCurrency,
+          work_summary: row.work_summary ?? '',
+          inspection_notes: row.inspection_notes ?? '',
+          status: row.status,
+          created_by: row.created_by ?? '',
+          updated_at: row.updated_at ?? asOfDate,
+        });
+      }
+    }
+    const certsTruncated = rawCertsFetched.length > PROJECT_SUBCONTRACT_ADVISOR_CERTS_SCAN_MAX;
+    const rawCerts = certsTruncated
+      ? rawCertsFetched.slice(0, PROJECT_SUBCONTRACT_ADVISOR_CERTS_SCAN_MAX)
+      : rawCertsFetched;
 
     // Member display name / email redaction tokens for PII scrubbing
     const userIdsForRedaction = [
@@ -941,8 +1093,9 @@ export const projectSubcontractAdvisorSource = defineQuery({
         (projectedCumDec.greaterThan(contractDec) ||
           totalProjectedWithAllPending.greaterThan(contractDec))
       ) {
+        const singleOverruns = projectedCumDec.greaterThan(contractDec);
         const overrunDec = (
-          projectedCumDec.greaterThan(contractDec)
+          singleOverruns
             ? projectedCumDec.minus(contractDec)
             : totalProjectedWithAllPending.minus(contractDec)
         ).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
@@ -958,10 +1111,13 @@ export const projectSubcontractAdvisorSource = defineQuery({
             locale === 'en'
               ? `${ref}: projected cumulative exceeds contract value by ${formatMoney2(overrunDec)} ${pkg.currency}`
               : `${ref}: lũy kế nghiệm thu vượt giá trị hợp đồng ${formatMoney2(overrunDec)} ${pkg.currency}`,
-          detail:
-            locale === 'en'
+          detail: singleOverruns
+            ? locale === 'en'
               ? `Approving ${ref} (${formatMoney2(effGrossDec)} ${pkg.currency}) pushes cumulative certified to ${formatMoney2(projectedCumDec)} ${pkg.currency} against contract ${pkg.contractAmount} ${pkg.currency}. Verify approved change order or variation before sign-off.`
-              : `Duyệt ${ref} (${formatMoney2(effGrossDec)} ${pkg.currency}) sẽ nâng lũy kế lên ${formatMoney2(projectedCumDec)} ${pkg.currency} so với hợp đồng ${pkg.contractAmount} ${pkg.currency}. Cần đối chiếu phụ lục phát sinh trước khi phê duyệt.`,
+              : `Duyệt ${ref} (${formatMoney2(effGrossDec)} ${pkg.currency}) sẽ nâng lũy kế lên ${formatMoney2(projectedCumDec)} ${pkg.currency} so với hợp đồng ${pkg.contractAmount} ${pkg.currency}. Cần đối chiếu phụ lục phát sinh trước khi phê duyệt.`
+            : locale === 'en'
+              ? `Approving ${ref} (${formatMoney2(effGrossDec)} ${pkg.currency}) brings single-certificate cumulative to ${formatMoney2(projectedCumDec)} ${pkg.currency}, and combined pending certificates push cumulative to ${formatMoney2(totalProjectedWithAllPending)} ${pkg.currency} against contract ${pkg.contractAmount} ${pkg.currency} (overrun ${formatMoney2(overrunDec)} ${pkg.currency}). Verify approved change order or variation before sign-off.`
+              : `Duyệt ${ref} (${formatMoney2(effGrossDec)} ${pkg.currency}) nâng lũy kế riêng đợt này lên ${formatMoney2(projectedCumDec)} ${pkg.currency}, và cộng dồn các đợt đang chờ duyệt lên ${formatMoney2(totalProjectedWithAllPending)} ${pkg.currency} so với hợp đồng ${pkg.contractAmount} ${pkg.currency} (vượt ${formatMoney2(overrunDec)} ${pkg.currency}). Cần đối chiếu phụ lục phát sinh trước khi phê duyệt.`,
           affectedAmount: formatMoney2(overrunDec),
         });
       } else if (contractDec.greaterThan(ZERO) && pkg.status !== 'completed') {
@@ -1148,9 +1304,9 @@ export const projectSubcontractAdvisorSource = defineQuery({
       totalPendingGross: formatMoney2(totalPendingGrossDec),
       totalPendingNetPayable: formatMoney2(totalPendingNetDec),
       totalRemaining: formatMoney2(totalRemainingDec),
-      criticalCount: boundedFindings.filter((f) => f.severity === 'critical').length,
-      warnCount: boundedFindings.filter((f) => f.severity === 'warn').length,
-      infoCount: boundedFindings.filter((f) => f.severity === 'info').length,
+      criticalCount: findings.filter((f) => f.severity === 'critical').length,
+      warnCount: findings.filter((f) => f.severity === 'warn').length,
+      infoCount: findings.filter((f) => f.severity === 'info').length,
       missingEvidenceCertCount: missingEvidenceCertIds.size,
       overContractCertCount: overContractCertIds.size,
       retentionAnomalyCertCount: retentionAnomalyCertIds.size,
@@ -1159,7 +1315,12 @@ export const projectSubcontractAdvisorSource = defineQuery({
     };
 
     const deterministicSummary = buildDeterministicSummary({ locale, stats });
-    const deterministicHighlights = buildDeterministicHighlights({ locale, stats });
+    const deterministicHighlights = buildDeterministicHighlights({
+      locale,
+      stats,
+      packagesTruncated,
+      certsTruncated,
+    });
     const deterministicClarificationChecklist = buildDeterministicClarificationChecklist({
       locale,
       projectName: cleanProjectName,

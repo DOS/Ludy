@@ -136,8 +136,13 @@ suite('Projects Wave 40B Slice 3: Metered @Vy Subcontract Payment Certificate Au
     );
   }
 
-  const exec = <T>(orgId: string, userId: string, command: string, input: unknown) =>
-    rt.execute<T>(command, input, { actor: asUser(userId), orgId, idempotencyKey: randomUUID() });
+  const exec = <T>(
+    orgId: string,
+    userId: string,
+    command: string,
+    input: unknown,
+    idempotencyKey: string = randomUUID(),
+  ) => rt.execute<T>(command, input, { actor: asUser(userId), orgId, idempotencyKey });
 
   const query = <T>(orgId: string, userId: string, name: string, input: unknown) =>
     rt.query<T>(name, input, { actor: asUser(userId), orgId });
@@ -189,11 +194,11 @@ suite('Projects Wave 40B Slice 3: Metered @Vy Subcontract Payment Certificate Au
   it('audits all deterministic risk rules, runs metered @Vy + fallbacks, enforces money boundary on applyProposal, and enforces RBAC & tenancy', async () => {
     // 0. PII scrubber check
     const scrubbed = stripSubcontractAdvisorPii(
-      'Lien he Anh Nguyen Van Minh 0909111222 minh@vendor.test MST 0312345678 STK 19033445566 https://vendor.test 11111111-1111-4111-8111-111111111111',
+      'Lien he Anh Nguyen Van Minh 0912345678 minh@vendor.test MST 0312345678 STK 19033445566 https://vendor.test 11111111-1111-4111-8111-111111111111',
       300,
     );
     expect(scrubbed).not.toMatch(
-      /0909111222|minh@vendor\.test|0312345678|19033445566|https:\/\/|11111111-1111-4111-8111-111111111111|Nguyen Van Minh/,
+      /0912345678|minh@vendor\.test|0312345678|19033445566|https:\/\/|11111111-1111-4111-8111-111111111111|Nguyen Van Minh/,
     );
 
     const owner = await person('owner', 'Tran Owner');
@@ -318,7 +323,7 @@ suite('Projects Wave 40B Slice 3: Metered @Vy Subcontract Payment Certificate Au
       {
         projectId: proj.projectId,
         code: 'SC-001',
-        vendorName: 'Nha thau Hoang Long - 0909888777',
+        vendorName: 'Nha thau Hoang Long - 0912345678',
         title: 'Thi cong MEP tang 1',
         budgetLineId: boqTight.line.id,
         contractAmount: '50000000.00',
@@ -461,7 +466,7 @@ suite('Projects Wave 40B Slice 3: Metered @Vy Subcontract Payment Certificate Au
     expect(source.deterministicClarificationChecklist).not.toMatch(/owner@example\.com|0987654321/);
     const pkg1Source = source.packages.find((p) => p.code === 'SC-001');
     expect(pkg1Source).toBeDefined();
-    expect(pkg1Source?.vendorName).not.toContain('0909888777');
+    expect(pkg1Source?.vendorName).not.toContain('0912345678');
     expect(source.verifiedFlagCodes).toEqual(
       expect.arrayContaining([
         'OVER_CONTRACT_CLAIM',
@@ -604,7 +609,7 @@ suite('Projects Wave 40B Slice 3: Metered @Vy Subcontract Payment Certificate Au
     // Budget exhausted fallback
     const budgetReader = new InboxReader(testAiConfig, {
       projectSubcontractAdvisor: async () => {
-        throw new AiBudgetExhaustedError('projects.subcontract_advisor', 100, 100);
+        throw new AiBudgetExhaustedError('org', null);
       },
     });
     const budgetRes = await prepareProjectSubcontractAdvisor(
@@ -620,7 +625,7 @@ suite('Projects Wave 40B Slice 3: Metered @Vy Subcontract Payment Certificate Au
     // Busy (rate limit) fallback
     const busyBudget = new DraftBudget({ perUserPerMinute: 1 });
     const heldSlot = busyBudget.take(orgId, owner.userId);
-    expect(heldSlot).toBeTruthy();
+    expect(heldSlot.allowed).toBe(true);
     try {
       const busyRes = await prepareProjectSubcontractAdvisor(
         projectSubcontractAdvisorAi(fakeReader, busyBudget),
@@ -632,7 +637,7 @@ suite('Projects Wave 40B Slice 3: Metered @Vy Subcontract Payment Certificate Au
       );
       expect(busyRes.aiState).toBe('busy');
     } finally {
-      heldSlot?.();
+      if (heldSlot.allowed) heldSlot.release();
     }
 
     // 4. Apply proposal via Runtime.execute(): creates tainted=true task & NEVER mutates certs or expenses
@@ -644,6 +649,7 @@ suite('Projects Wave 40B Slice 3: Metered @Vy Subcontract Payment Certificate Au
       return Number(r.rows[0].cnt);
     });
     const proposal = aiOk.proposals[0]!;
+    const proposalIdemKey = `w40b-s3-apply-${randomUUID()}`;
     const applied = await exec<ProjectSubcontractApplyProposalResult>(
       orgId,
       owner.userId,
@@ -657,17 +663,58 @@ suite('Projects Wave 40B Slice 3: Metered @Vy Subcontract Payment Certificate Au
         description: proposal.description,
         priority: proposal.priority,
       },
+      proposalIdemKey,
     );
     expect(zProjectSubcontractApplyProposalResult.parse(applied).tainted).toBe(true);
     expect(applied.subcontractId).toBe(proposal.subcontractId);
 
-    // Verify task is tainted=true, certificate stays submitted with unchanged money, expense count unchanged
+    // Same idempotencyKey replay returns identical taskId without duplicating tasks
+    const appliedReplay = await exec<ProjectSubcontractApplyProposalResult>(
+      orgId,
+      owner.userId,
+      'projects.subcontract.apply_proposal',
+      {
+        projectId: proj.projectId,
+        subcontractId: proposal.subcontractId,
+        certificateId: proposal.certificateId,
+        kind: proposal.kind,
+        title: proposal.title,
+        description: proposal.description,
+        priority: proposal.priority,
+      },
+      proposalIdemKey,
+    );
+    expect(appliedReplay.taskId).toBe(applied.taskId);
+
+    // Cross-package subcontractId + certificateId mismatch must return 404
+    await expect(
+      query(orgId, owner.userId, 'projects.subcontract.advisor_source', {
+        projectId: proj.projectId,
+        subcontractId: pkg2.subcontract.id,
+        certificateId: cert1Pending.cert.id,
+      }),
+    ).rejects.toMatchObject({ status: 404 });
+
+    await expect(
+      exec(orgId, owner.userId, 'projects.subcontract.apply_proposal', {
+        projectId: proj.projectId,
+        subcontractId: pkg2.subcontract.id,
+        certificateId: cert1Pending.cert.id,
+        kind: 'create_verification_task',
+        title: 'Mismatched cert and package',
+        priority: 'high',
+      }),
+    ).rejects.toMatchObject({ status: 404 });
+
+    // Verify task is tainted=true, replay did not duplicate task, certificate stays submitted with unchanged money, expense count unchanged
     await withAdmin(async (c) => {
-      const taskRow = await c.query(
-        `SELECT tainted, title FROM ludy_kernel.task WHERE org_id = $1 AND id = $2`,
-        [orgId, applied.taskId],
+      const taskRows = await c.query(
+        `SELECT id, tainted, title FROM ludy_kernel.task WHERE org_id = $1 AND title = $2`,
+        [orgId, proposal.title],
       );
-      expect(taskRow.rows[0]?.tainted).toBe(true);
+      expect(taskRows.rows).toHaveLength(1);
+      expect(taskRows.rows[0]?.id).toBe(applied.taskId);
+      expect(taskRows.rows[0]?.tainted).toBe(true);
 
       const certRow = await c.query(
         `SELECT status, certified_amount, retention_held, net_payable, expense_id

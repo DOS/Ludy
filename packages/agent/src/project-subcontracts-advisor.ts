@@ -269,7 +269,7 @@ const INTL_PHONE_LEAK_RE =
 const COWORKER_FORBIDDEN_ROLE_RE =
   /(?<![\p{L}\p{N}])(?:trợ\s+lý|tro\s+ly|assistant|chatbot|hỏi\s+vy|hoi\s+vy|hỏi\s+ly|hoi\s+ly|hỏi\s+uy|hoi\s+uy|hỏi\s+dy|hoi\s+dy|hỏi\s+my|hoi\s+my|hỏi\s+ty|hoi\s+ty)(?![\p{L}\p{N}])/iu;
 const SUBCONTRACT_AUTONOMOUS_CLAIM_RE =
-  /(?:đã\s+(?:tự\s+động\s+)?(?:duyệt|phê\s+duyệt|từ\s+chối|hủy|xóa|chỉnh\s+sửa\s+(?:giá\s+trị|số\s+tiền|biên\s+bản|hợp\s+đồng)|tạo\s+(?:chi\s+phí|phiếu\s+chi|công\s+việc|task)|ghi\s+nhận\s+chi\s+phí|thanh\s+toán|chuyển\s+khoản|giải\s+ngân|gửi\s+(?:email|tin\s+nhắn))|(?:have|has)\s+(?:automatically\s+)?(?:approved|rejected|deleted|modified\s+(?:the\s+)?(?:amounts?|certificates?|subcontracts?)|created\s+(?:the\s+)?(?:expenses?|vouchers?|tasks?)|recorded\s+(?:the\s+)?(?:expenses?|payments?)|paid|disbursed|transferred|sent\s+(?:the\s+)?(?:email|message)))/iu;
+  /(?:(?:^|[.!?;]\s*|(?:vy|tôi|mình|em|chúng\s+tôi|hệ\s+thống|ai|agent)\s+)đã\s+(?:tự\s+động\s+)?(?:duyệt|phê\s+duyệt|từ\s+chối|hủy|xóa|chỉnh\s+sửa\s+(?:giá\s+trị|số\s+tiền|biên\s+bản|hợp\s+đồng)|tạo\s+(?:chi\s+phí|phiếu\s+chi|công\s+việc|task)|ghi\s+nhận\s+chi\s+phí|thanh\s+toán|chuyển\s+khoản|giải\s+ngân|gửi\s+(?:email|tin\s+nhắn))|đã\s+tự\s+động\s+(?:duyệt|phê\s+duyệt|từ\s+chối|hủy|xóa|chỉnh\s+sửa|tạo|ghi\s+nhận|thanh\s+toán|chuyển\s+khoản|giải\s+ngân|gửi)|đã\s+(?:chỉnh\s+sửa\s+(?:giá\s+trị|số\s+tiền|biên\s+bản|hợp\s+đồng)|tạo\s+(?:chi\s+phí|phiếu\s+chi|công\s+việc|task)|ghi\s+nhận\s+chi\s+phí|chuyển\s+khoản|giải\s+ngân|gửi\s+(?:email|tin\s+nhắn))|(?:(?:^|[.!?;]\s*|(?:i|we|vy|the\s+system|ai|agent)\s+)(?:have|has)\s+(?:automatically\s+)?(?:approved|rejected|deleted|modified\s+(?:the\s+)?(?:amounts?|certificates?|subcontracts?)|created\s+(?:the\s+)?(?:expenses?|vouchers?|tasks?)|recorded\s+(?:the\s+)?(?:expenses?|payments?)|paid|disbursed|transferred|sent\s+(?:the\s+)?(?:email|message)))|(?:have|has)\s+automatically\s+(?:approved|rejected|deleted|modified|created|recorded|paid|disbursed|transferred|sent))/iu;
 
 function hasPiiLeak(text: string): boolean {
   return (
@@ -665,9 +665,25 @@ export function verifyProjectSubcontractAdvisorOutput(
   }
   if (seenFlags.size !== expectedFlags.size) return null;
 
-  // 2. Server-side allowlists for subcontracts and certificates
+  // 2. Server-side allowlists for subcontracts, certificates, and target-bound finding flags
   const packageById = new Map(input.packages.map((p) => [p.id, p]));
   const certById = new Map(input.certs.map((c) => [c.id, c]));
+  const findingFlagsByTarget = new Map<string, Set<ProjectSubcontractAdvisorFlagCodeAgent>>();
+  const addTargetFlag = (key: string, flag: ProjectSubcontractAdvisorFlagCodeAgent) => {
+    let bucket = findingFlagsByTarget.get(key);
+    if (!bucket) {
+      bucket = new Set();
+      findingFlagsByTarget.set(key, bucket);
+    }
+    bucket.add(flag);
+  };
+  for (const f of input.deterministicFindings) {
+    const exactKey = `${f.subcontractId}:${f.certificateId ?? 'pkg'}`;
+    addTargetFlag(exactKey, f.flagCode);
+    // Package-wide union lets a package-level proposal (certificateId === null)
+    // cite certificate-level finding flags from the same subcontract package.
+    addTargetFlag(`${f.subcontractId}:pkg`, f.flagCode);
+  }
 
   // 3. Validate and rehydrate proposals
   if (
@@ -701,13 +717,17 @@ export function verifyProjectSubcontractAdvisorOutput(
       certNo = cert.certNo;
     }
 
+    const targetKey = `${pkg.id}:${certificateId ?? 'pkg'}`;
+    const allowedTargetFlags = findingFlagsByTarget.get(targetKey);
+    if (!allowedTargetFlags || allowedTargetFlags.size === 0) return null;
+
     if (!Array.isArray(raw.flagCodes) || raw.flagCodes.length === 0 || raw.flagCodes.length > 6) {
       return null;
     }
     const proposalFlags: ProjectSubcontractAdvisorFlagCodeAgent[] = [];
     const seenPF = new Set<ProjectSubcontractAdvisorFlagCodeAgent>();
     for (const fc of raw.flagCodes) {
-      if (!expectedFlags.has(fc) || seenPF.has(fc)) return null;
+      if (!allowedTargetFlags.has(fc) || seenPF.has(fc)) return null;
       seenPF.add(fc);
       proposalFlags.push(fc);
     }
