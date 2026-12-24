@@ -3,13 +3,12 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { IntlProvider } from 'use-intl';
 import { describe, expect, it, vi } from 'vitest';
 import { zCashForecastItemSet, type CashCountWorksheet, type CashForecast } from '@ludy/kernel-contract';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
-import { OrgCurrencyProvider } from '../src/i18n/provider.tsx';
-import { catalog, setActiveLocale } from '../src/i18n/runtime.ts';
+import { I18nProvider, OrgCurrencyProvider } from '../src/i18n/provider.tsx';
+import { setActiveLocale } from '../src/i18n/runtime.ts';
 import {
   CASH_SHORTAGE_ACCOUNT,
   CASH_SURPLUS_ACCOUNT,
@@ -76,6 +75,22 @@ vi.mock('../src/lib/api.ts', () => {
   return { orpc: node([]), client: node([]), queryClient: {}, errorMessage: (e: unknown) => String(e) };
 });
 
+// FormPanel portals via Sheet to document.body, which renderToStaticMarkup omits; render its body inline for SSR assertions.
+vi.mock('../src/components/form-panel.tsx', async (importOriginal) => {
+  const { createElement } = await import('react');
+  return {
+    ...(await importOriginal<object>()),
+    FormPanel: (p: { title: string; description?: ReactNode; footer: ReactNode | ((close: () => void) => ReactNode); children: ReactNode }) =>
+      createElement(
+        'form',
+        { 'aria-label': p.title },
+        p.description ? createElement('p', null, p.description) : null,
+        p.children,
+        typeof p.footer === 'function' ? p.footer(() => undefined) : p.footer,
+      ),
+  };
+});
+
 vi.mock('../src/components/entity-switcher.tsx', () => ({
   useChosenEntity: () => ({
     ready: true,
@@ -112,11 +127,11 @@ function renderWithContext(
   if (opts.booksRegime) qc.setQueryData(['booksRegime', 'effective'], opts.booksRegime);
   return renderToStaticMarkup(
     <QueryClientProvider client={qc}>
-      <OrgCurrencyProvider currency={opts.currency ?? 'VND'}>
-        <IntlProvider locale={locale} messages={catalog(locale)} timeZone="UTC">
+      <I18nProvider>
+        <OrgCurrencyProvider currency={opts.currency ?? 'VND'}>
           {node}
-        </IntlProvider>
-      </OrgCurrencyProvider>
+        </OrgCurrencyProvider>
+      </I18nProvider>
     </QueryClientProvider>,
   );
 }
