@@ -177,6 +177,7 @@ export type PartyLoyaltyOverrideInput = z.infer<typeof zPartyLoyaltyOverrideInpu
 
 export const zLoyaltyRecomputeInput = z.strictObject({
   partyId: zId.optional(),
+  adoptDuplicatePartyId: zId.optional(),
 });
 export type LoyaltyRecomputeInput = z.infer<typeof zLoyaltyRecomputeInput>;
 

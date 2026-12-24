@@ -509,6 +509,7 @@ export async function recomputePartyLoyaltyInTrx(
   opts: {
     userId?: string | null;
     manualOverride?: { tierCode: string | null; reason: string | null };
+    adoptDuplicatePartyId?: string;
     recordUpgrades?: boolean;
   } = {},
 ): Promise<PartyLoyaltySummary | null> {
@@ -521,9 +522,49 @@ export async function recomputePartyLoyaltyInTrx(
   const canonicalId = partyRes.rows[0]?.canonical_id;
   if (!canonicalId) return null;
 
-  // Strict global lock order across all loyalty paths: org -> party -> tiers -> row locks.
+  // Strict global lock order across all loyalty paths: org -> party -> tiers -> party row lock -> party_loyalty row lock.
   await sql`SELECT pg_catalog.pg_advisory_xact_lock_shared(pg_catalog.hashtextextended(${orgLoyaltyLockKey(ctx.orgId)}, 0))`.execute(ctx.trx);
   await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${partyLoyaltyLockKey(ctx.orgId, canonicalId)}, 0))`.execute(ctx.trx);
+
+  // Refuse writing manual override free-text onto any PDPL-erased party (or its erased canonical keeper),
+  // holding FOR SHARE on party rows (ordered by id) strictly BEFORE any party_loyalty row lock so a concurrent
+  // personal_data.erase cannot slip past or deadlock on party <-> party_loyalty.
+  let canAdoptDuplicateOverride = false;
+  if (opts.manualOverride !== undefined) {
+    const partyIdsToLock = partyId === canonicalId ? [canonicalId] : [partyId, canonicalId].sort();
+    const lockedParties = await sql<{ id: string; erased_at: Date | null }>`
+      SELECT p.id, p.erased_at
+      FROM ludy_kernel.party p
+      WHERE p.org_id = ${ctx.orgId}::uuid
+        AND p.id = ANY(${partyIdsToLock}::uuid[])
+      ORDER BY p.id
+      FOR SHARE
+    `.execute(ctx.trx);
+    if (
+      lockedParties.rows.length !== partyIdsToLock.length ||
+      lockedParties.rows.some((r) => r.erased_at !== null)
+    ) {
+      return null;
+    }
+  } else if (opts.adoptDuplicatePartyId && opts.adoptDuplicatePartyId !== canonicalId) {
+    const partyIdsToLock = [canonicalId, opts.adoptDuplicatePartyId].sort();
+    const lockedParties = await sql<{ id: string; duplicate_of: string | null; erased_at: Date | null }>`
+      SELECT p.id, p.duplicate_of, p.erased_at
+      FROM ludy_kernel.party p
+      WHERE p.org_id = ${ctx.orgId}::uuid
+        AND p.id = ANY(${partyIdsToLock}::uuid[])
+      ORDER BY p.id
+      FOR SHARE
+    `.execute(ctx.trx);
+    const keepRow = lockedParties.rows.find((r) => r.id === canonicalId);
+    const dupPartyRow = lockedParties.rows.find((r) => r.id === opts.adoptDuplicatePartyId);
+    canAdoptDuplicateOverride =
+      keepRow !== undefined &&
+      keepRow.erased_at === null &&
+      dupPartyRow !== undefined &&
+      dupPartyRow.erased_at === null &&
+      dupPartyRow.duplicate_of === canonicalId;
+  }
 
   const tiers = await ensureLoyaltyTiersSeeded(ctx, opts.userId ?? null);
   let resolvedOverrideTierId: string | null = null;
@@ -601,6 +642,21 @@ export async function recomputePartyLoyaltyInTrx(
     manualTierId = resolvedOverrideTierId;
     manualOverrideReason = resolvedOverrideTierId !== null ? opts.manualOverride.reason : null;
     updatedBy = opts.userId ?? null;
+  } else if (manualTierId === null && canAdoptDuplicateOverride && opts.adoptDuplicatePartyId) {
+    // Carry a manual VIP override from the newly merged duplicate's own party_loyalty row onto an un-overridden keeper
+    // inside the same atomic transaction (FOR SHARE on both party rows was already acquired above).
+    const dupRow = await ctx.trx
+      .selectFrom('ludy_crm.party_loyalty')
+      .select(['manual_tier_id', 'manual_override_reason'])
+      .where('org_id', '=', ctx.orgId)
+      .where('party_id', '=', opts.adoptDuplicatePartyId)
+      .where('manual_tier_id', 'is not', null)
+      .executeTakeFirst();
+    if (dupRow?.manual_tier_id) {
+      manualTierId = dupRow.manual_tier_id;
+      manualOverrideReason = dupRow.manual_override_reason;
+      updatedBy = opts.userId ?? updatedBy;
+    }
   }
 
   const manualTier = manualTierId !== null ? (tiers.find((t) => t.id === manualTierId) ?? null) : null;
@@ -626,6 +682,11 @@ export async function recomputePartyLoyaltyInTrx(
     if (opts.recordUpgrades !== false) {
       previousTierCode = prevEffectiveCode;
       tierUpgradedAt = ctx.now;
+    } else {
+      // Non-purchase tier elevation (e.g. threshold edit): clear any prior upgrade timestamp so crm.wake.loyalty
+      // never emits a duplicate wake under the new effective_tier_id.
+      previousTierCode = null;
+      tierUpgradedAt = null;
     }
   } else if (newMin.lt(prevMin)) {
     // Clear prior upgrade marker on downgrade (e.g. cancelled order or cleared override) so stale upgrade wakes never fire.
@@ -846,6 +907,11 @@ export async function recomputeOrgLoyaltyInTrx(
         if (opts.recordUpgrades === true) {
           previousTierCode = prevCode;
           tierUpgradedAt = ctx.now.toISOString();
+        } else {
+          // Threshold edit or non-upgrade recompute raised effective tier: clear prior upgrade marker so
+          // crm.wake.loyalty does not emit a false upgrade wake for the new tierId.
+          previousTierCode = null;
+          tierUpgradedAt = null;
         }
       } else if (newMin.lt(prevMin)) {
         previousTierCode = null;
@@ -1247,7 +1313,10 @@ export const loyaltyRecompute = defineCommand({
   handler: async (ctx, input) => {
     const userId = userIdOf(ctx.actor);
     if (input.partyId !== undefined) {
-      const res = await recomputePartyLoyaltyInTrx(ctx, input.partyId, { userId });
+      const res = await recomputePartyLoyaltyInTrx(ctx, input.partyId, {
+        userId,
+        ...(input.adoptDuplicatePartyId !== undefined ? { adoptDuplicatePartyId: input.adoptDuplicatePartyId } : {}),
+      });
       if (!res) throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy liên hệ hoặc công ty này');
       ctx.audit({ partyId: res.partyId, recomputedCount: 1 });
       return zLoyaltyRecomputeResult.parse({ recomputedCount: 1 });

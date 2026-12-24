@@ -705,6 +705,17 @@ suite('Customer Loyalty Tiers, Repeat-Buyer LTV, AI Kill Switches & PDPL Invaria
     );
     expect(afterErase?.manual_override_reason).toBeNull();
 
+    // 3b. Manual VIP override on a PDPL-erased party is refused with 404 PARTY_NOT_FOUND so new PII cannot be written.
+    const erasedOverrideErr = await refusal(
+      rt.execute(
+        'crm.loyalty.override.set',
+        { partyId: buyerA, tierCode: 'vip', reason: 'Post-erasure text must be refused' },
+        { actor: asUser(orgA.owner), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+      ),
+    );
+    expect(erasedOverrideErr.status).toBe(404);
+    expect(erasedOverrideErr.code).toBe('PARTY_NOT_FOUND');
+
     // 4. ludy_kernel.org_purge deletes Org A loyalty rows while leaving Org B intact.
     const dayMs = 86_400_000;
     await admin(async (c) => {

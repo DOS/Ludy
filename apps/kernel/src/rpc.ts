@@ -8972,42 +8972,22 @@ export function createRpcHandler(
       update: os.parties.update.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.party.update', input, { actor, orgId }))),
       markDuplicate: os.parties.markDuplicate.handler(({ context, input }) =>
         inOrg(context, async (orgId, actor) => {
-          let dupOverride: { tierCode: string; reason: string | null } | null = null;
-          try {
-            const [dupSummary, keepSummary] = await Promise.all([
-              runtime.query<{ manualTierCode: string | null; manualOverrideReason: string | null }>(
-                'crm.loyalty.party.get',
-                { partyId: input.partyId },
-                { actor, orgId },
-              ),
-              runtime.query<{ manualTierCode: string | null }>(
-                'crm.loyalty.party.get',
-                { partyId: input.keepId },
-                { actor, orgId },
-              ),
-            ]);
-            if (dupSummary.manualTierCode !== null && keepSummary.manualTierCode === null) {
-              dupOverride = {
-                tierCode: dupSummary.manualTierCode,
-                reason: dupSummary.manualOverrideReason,
-              };
-            }
-          } catch {
-            // Best-effort lookup when CRM module is disabled or party is unknown.
-          }
           const res = await runtime.execute<{ partyId: string; keepId: string }>('kernel.party.mark_duplicate', input, { actor, orgId });
           try {
-            if (dupOverride !== null) {
-              await runtime.execute(
-                'crm.loyalty.override.set',
-                { partyId: res.keepId, tierCode: dupOverride.tierCode, reason: dupOverride.reason },
-                { actor, orgId },
-              );
-            } else {
-              await runtime.execute('crm.loyalty.recompute', { partyId: res.keepId }, { actor, orgId });
+            await runtime.execute(
+              'crm.loyalty.recompute',
+              { partyId: res.keepId, adoptDuplicatePartyId: res.partyId },
+              { actor, orgId },
+            );
+          } catch (err) {
+            if (!(err instanceof DomainError && err.code === 'MODULE_OFF')) {
+              console.warn('[crm.loyalty] post-markDuplicate recompute failed', {
+                orgId,
+                keepId: res.keepId,
+                duplicateId: res.partyId,
+                error: err instanceof Error ? err.message : String(err),
+              });
             }
-          } catch {
-            // Best-effort projection refresh; live loyalty reads also group by COALESCE(duplicate_of, party_id).
           }
           return res;
         }),
@@ -9029,8 +9009,15 @@ export function createRpcHandler(
             if (formerKeeperId && formerKeeperId !== res.partyId) {
               await runtime.execute('crm.loyalty.recompute', { partyId: formerKeeperId }, { actor, orgId });
             }
-          } catch {
-            // Best-effort projection refresh; live loyalty reads also group by COALESCE(duplicate_of, party_id).
+          } catch (err) {
+            if (!(err instanceof DomainError && err.code === 'MODULE_OFF')) {
+              console.warn('[crm.loyalty] post-unmarkDuplicate recompute failed', {
+                orgId,
+                partyId: res.partyId,
+                formerKeeperId,
+                error: err instanceof Error ? err.message : String(err),
+              });
+            }
           }
           return res;
         }),
