@@ -143,8 +143,9 @@ describe('Wave 5 loading layout (#12302)', () => {
   it('holds 3 entry-shaped cards with 3-column line rows on Journal while pending', () => {
     const html = renderPending(<JournalPage />);
     expect(html).toContain('data-testid="journal-skeleton"');
-    const skeletonHtml = html.slice(html.indexOf('data-testid="journal-skeleton"'));
-    expect(skeletonHtml).toContain('aria-busy="true"');
+    const tagStart = html.lastIndexOf('<div', html.indexOf('data-testid="journal-skeleton"'));
+    const skeletonHtml = html.slice(tagStart);
+    expect(skeletonHtml).toMatch(/^<div[^>]*aria-busy="true"[^>]*data-testid="journal-skeleton"[^>]*>/);
     expect(skeletonHtml.match(/min-h-\[152px\]/g)).toHaveLength(3);
   });
 
@@ -173,8 +174,9 @@ describe('Wave 5 loading layout (#12302)', () => {
     const html = renderPending(<YearClosingFormCard slug="acme" onClose={() => undefined} />);
     expect(html).toContain('data-testid="year-closing-skeleton"');
     expect(html).toContain('data-testid="year-closing-live-status"');
-    const skeletonHtml = html.slice(html.indexOf('data-testid="year-closing-skeleton"'));
-    expect(skeletonHtml).toContain('aria-busy="true"');
+    const tagStart = html.lastIndexOf('<div', html.indexOf('data-testid="year-closing-skeleton"'));
+    const skeletonHtml = html.slice(tagStart);
+    expect(skeletonHtml).toMatch(/^<div[^>]*aria-busy="true"[^>]*data-testid="year-closing-skeleton"[^>]*>/);
     expect(skeletonHtml).toContain('h-11');
   });
 
