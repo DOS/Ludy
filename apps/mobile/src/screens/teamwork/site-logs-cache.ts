@@ -865,13 +865,35 @@ export function createTeamworkSiteLogsCache(store: KeyValue): TeamworkSiteLogsCa
         if (!existing) return;
         const target = existing.projects.find((p) => p.projectId === cleanProjectId);
         if (!target) return;
+        const removedItem = target.items.find((it) => it.id === cleanLogId) ?? null;
+        if (!removedItem) return;
         const nextItems = target.items.filter((it) => it.id !== cleanLogId);
-        if (nextItems.length === target.items.length) return;
+        let nextSummary: CachedSiteLogSummary;
+        if (options?.summary) {
+          nextSummary = sanitizeSummary(options.summary, nextItems);
+        } else if (target.truncated) {
+          const prev = target.summary;
+          const removedPhotos = Math.max(removedItem.photoCount, removedItem.photos.length);
+          nextSummary = {
+            ...prev,
+            totalLogs: Math.max(nextItems.length, prev.totalLogs - 1),
+            publishedLogs:
+              removedItem.status === 'published'
+                ? Math.max(0, prev.publishedLogs - 1)
+                : prev.publishedLogs,
+            draftLogs:
+              removedItem.status === 'draft' ? Math.max(0, prev.draftLogs - 1) : prev.draftLogs,
+            portalVisibleLogs: removedItem.portalVisible
+              ? Math.max(0, prev.portalVisibleLogs - 1)
+              : prev.portalVisibleLogs,
+            totalPhotos: Math.max(0, prev.totalPhotos - removedPhotos),
+          };
+        } else {
+          nextSummary = computeSiteLogSummaryFromItems(nextItems);
+        }
         const updatedProject: CachedProjectSiteLogsSnapshot = {
           ...target,
-          summary: options?.summary
-            ? sanitizeSummary(options.summary, nextItems)
-            : computeSiteLogSummaryFromItems(nextItems),
+          summary: nextSummary,
           items: nextItems,
         };
         const others = existing.projects.filter((p) => p.projectId !== cleanProjectId);

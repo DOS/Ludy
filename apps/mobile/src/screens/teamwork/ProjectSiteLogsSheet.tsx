@@ -541,6 +541,9 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
       clearAllState();
       if (resolution.kind === 'module-disabled') {
         setModuleDisabled(true);
+      } else if (resolution.kind === 'auth') {
+        // Session/org auth revocation is handled by onKernelError; clear state cleanly without
+        // showing a misleading forbidden/access-denied card.
       } else if (resolution.kind === 'forbidden' || resolution.kind === 'not-found') {
         setAccessDenied(true);
         setErrorText(t('teamwork.siteLogs.error.forbidden'));
@@ -691,6 +694,9 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
     setFullscreenPhoto(null);
     setGalleryMode('all');
     setPublishPortalChecked(false);
+    setUploadPortalVisible(false);
+    setUploadCaption('');
+    setUploadPhotoKind('progress');
     setPhotoPreviews({});
     photoPreviewStateRef.current = {};
     if (!selectedLogId) {
@@ -1020,6 +1026,10 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
       }
 
       idempotencyStore.clearKey(scopeKey, actionKey);
+      sheetController.supersedeLoads();
+      setLoading(false);
+      setRefreshing(false);
+      setDetailLoading(false);
       const created = res.value.siteLog;
       setCreateOpen(false);
       setCreateTitle('');
@@ -1177,6 +1187,10 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
       }
 
       idempotencyStore.clearKey(scopeKey, actionKey);
+      sheetController.supersedeLoads();
+      setLoading(false);
+      setRefreshing(false);
+      setDetailLoading(false);
       const updated = res.value.siteLog;
       const nextDetail: CachedSiteLogDetailSnapshot = {
         siteLog: updated,
@@ -1279,6 +1293,10 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
         }
 
         idempotencyStore.clearKey(scopeKey, actionKey);
+        sheetController.supersedeLoads();
+        setLoading(false);
+        setRefreshing(false);
+        setDetailLoading(false);
         const updated = res.value.siteLog;
         const nextDetail: CachedSiteLogDetailSnapshot = {
           siteLog: updated,
@@ -1370,6 +1388,10 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
                 }
 
                 idempotencyStore.clearKey(scopeKey, actionKey);
+                sheetController.supersedeLoads();
+                setLoading(false);
+                setRefreshing(false);
+                setDetailLoading(false);
                 setSelectedLogId(null);
                 setDetail(null);
                 setDetailIsLive(false);

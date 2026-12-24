@@ -2176,10 +2176,190 @@ describe('static hygiene, VI/EN parity, click-only advisor, and app wiring invar
     expect(dropNoId).toEqual({ handled: true, action: 'drop-log', siteLogId: null });
     expect(await cache.loadProject(cacheScope, PROJECT_1_ID)).not.toBeNull();
 
-    // 4. Switching project invalidates previous token and ignores stale responses.
+    // 4. supersedeLoads discards an in-flight detail response after a newer mutation.
+    let resolveStaleDetail!: (v: unknown) => void;
+    const staleDetailClient = makeFakeSiteLogsClient({
+      get: vi.fn(
+        () =>
+          new Promise((resolve) => {
+            resolveStaleDetail = resolve;
+          }),
+      ) as SiteLogsClient['projects']['siteLogs']['get'],
+    });
+    let staleApplied = false;
+    const stalePromise = controller.loadDetail({
+      token: controller.getActiveToken(),
+      siteLogId: LOG_1_ID,
+      isOfflineOrReadOnly: false,
+      client: staleDetailClient,
+      cache,
+      cacheScope,
+      projectId: PROJECT_1_ID,
+      getSelectedLogId: () => LOG_1_ID,
+      getCachedItem: () => null,
+      onStart: () => undefined,
+      onCachedDetail: () => undefined,
+      onLiveDetail: () => {
+        staleApplied = true;
+      },
+      onFatal: async () => false,
+      onError: () => undefined,
+      onOfflineFinish: () => undefined,
+      onFinish: () => undefined,
+    });
+    controller.supersedeLoads();
+    resolveStaleDetail({
+      siteLog: makeSiteLog({ id: LOG_1_ID, title: 'Old stale title' }),
+      canEdit: true,
+      canManage: true,
+    });
+    await stalePromise;
+    expect(staleApplied).toBe(false);
+
+    // 5. resolveFatalError handles kind: 'auth' explicitly without falling through to 'forbidden'.
+    const authRes = await controller.resolveFatalError({
+      outcome: { ok: false, kind: 'auth', code: 'UNAUTHENTICATED', message: '401' },
+      source: 'list',
+      token: controller.getActiveToken(),
+      cache,
+      scope: cacheScope,
+      projectId: PROJECT_1_ID,
+    });
+    expect(authRes).toEqual({ handled: true, action: 'clear-all', kind: 'auth' });
+    expect(await cache.loadProject(cacheScope, PROJECT_1_ID)).toBeNull();
+
+    // 6. removeSiteLog on a truncated cached snapshot decrements totalLogs cleanly instead of
+    // dropping to cached items.length.
+    await cache.saveProject(cacheScope, {
+      ...makeProjectSnapshot(PROJECT_1_ID),
+      truncated: true,
+      summary: {
+        totalLogs: 200,
+        publishedLogs: 150,
+        draftLogs: 50,
+        portalVisibleLogs: 80,
+        totalPhotos: 400,
+        latestLogDate: '2026-12-24',
+      },
+      items: [makeSiteLog({ id: LOG_1_ID, status: 'published', portalVisible: true, photoCount: 3 })],
+    });
+    await cache.removeSiteLog(cacheScope, PROJECT_1_ID, LOG_1_ID);
+    const afterRemove = await cache.loadProject(cacheScope, PROJECT_1_ID);
+    expect(afterRemove?.summary.totalLogs).toBe(199);
+    expect(afterRemove?.summary.publishedLogs).toBe(149);
+    expect(afterRemove?.summary.portalVisibleLogs).toBe(79);
+    expect(afterRemove?.summary.totalPhotos).toBe(397);
+
+    // 7. Switching project invalidates previous token and ignores stale responses.
     const scopeKey2 = `${SERVER}|${ORG_A_ID}|cong-ty-a|${USER_1_ID}|${PROJECT_2_ID}`;
     const token2 = controller.bindScope(scopeKey2, PROJECT_2_ID);
     expect(controller.isContextValid(mountToken)).toBe(false);
     expect(controller.isContextValid(token2)).toBe(true);
+  });
+
+  it('re-attempts a manually retried photo even when retryItem is triggered while a drain is already running', async () => {
+    const kv = memoryStore();
+    const store = createTeamworkSiteLogPhotoQueue(kv);
+    const scope = { serverUrl: SERVER, orgId: ORG_A_ID, orgSlug: 'cong-ty-a', userId: USER_1_ID };
+    const photo1Bytes = new Uint8Array([...PNG_BYTES, 0x11]);
+    const photo2Bytes = new Uint8Array([...PNG_BYTES, 0x22]);
+    let resolveSecondFetch!: (resp: Response) => void;
+    let calls = 0;
+
+    const controller = createSiteLogPhotoUploadController({
+      store,
+      crypto: counterCrypto(),
+      createClient: () => makePhotoUploadClient([]),
+      blobPort: makeBlobPort({
+        'file:///var/mobile/r1.png': photo1Bytes,
+        'file:///var/mobile/r2.png': photo2Bytes,
+      }),
+      fetchFn: async () => {
+        calls += 1;
+        if (calls === 1) {
+          // Photo 1 hits transient 503 during pass 1
+          return new Response(JSON.stringify({ code: 'SERVICE_UNAVAILABLE' }), {
+            status: 503,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        if (calls === 2) {
+          // Photo 2 pauses mid-flight while user taps Retry on Photo 1!
+          return new Promise<Response>((resolve) => {
+            resolveSecondFetch = resolve;
+          });
+        }
+        // Pass 2: Photo 1 is re-attempted and succeeds!
+        return new Response(JSON.stringify({ photo: makePhoto({ id: PHOTO_3_ID }) }), {
+          status: 201,
+          headers: { 'content-type': 'application/json' },
+        });
+      },
+      getAccessToken: async () => 'tok-live',
+      now: () => 1_760_000_000_000,
+    });
+
+    const e1 = await controller.enqueue(
+      scope,
+      {
+        projectId: PROJECT_1_ID,
+        siteLogId: LOG_1_ID,
+        photoKind: 'progress',
+        caption: 'P1',
+        portalVisible: false,
+        existingServerPhotoCount: 0,
+        asset: {
+          uri: 'file:///var/mobile/r1.png',
+          filename: 'r1.png',
+          mimeType: 'image/png',
+          sizeBytes: photo1Bytes.byteLength,
+          bytes: photo1Bytes,
+        },
+      },
+      { isOffline: true, autoDrain: false },
+    );
+    const e2 = await controller.enqueue(
+      scope,
+      {
+        projectId: PROJECT_1_ID,
+        siteLogId: LOG_1_ID,
+        photoKind: 'progress',
+        caption: 'P2',
+        portalVisible: false,
+        existingServerPhotoCount: 0,
+        asset: {
+          uri: 'file:///var/mobile/r2.png',
+          filename: 'r2.png',
+          mimeType: 'image/png',
+          sizeBytes: photo2Bytes.byteLength,
+          bytes: photo2Bytes,
+        },
+      },
+      { isOffline: true, autoDrain: false },
+    );
+    expect(e1.ok && e2.ok).toBe(true);
+    if (!e1.ok) return;
+
+    const drainPromise = controller.drain(scope, { force: true });
+    // Wait until Photo 2's fetch is in-flight (Photo 1 already failed with 503 and is in attemptedIds)
+    await vi.waitFor(() => {
+      expect(calls).toBe(2);
+    });
+
+    // Trigger manual retryItem on Photo 1 WHILE the drain is still running
+    const retryPromise = controller.retryItem(scope, e1.item.id);
+    // Let Photo 2 succeed
+    resolveSecondFetch(
+      new Response(JSON.stringify({ photo: makePhoto({ id: PHOTO_2_ID }) }), {
+        status: 201,
+        headers: { 'content-type': 'application/json' },
+      }),
+    );
+
+    const [drainRes, retryItems] = await Promise.all([drainPromise, retryPromise]);
+    expect(calls).toBe(3);
+    expect(drainRes.uploadedCount).toBe(2);
+    expect(drainRes.items).toHaveLength(0);
+    expect(retryItems).toHaveLength(0);
   });
 });

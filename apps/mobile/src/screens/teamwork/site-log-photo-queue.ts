@@ -1489,7 +1489,7 @@ export function createSiteLogPhotoUploadController(
   const listeners = new Set<() => void>();
   const uploadedListeners = new Set<(event: SiteLogPhotoUploadedEvent) => void>();
   const activeDrains = new Map<string, Promise<SiteLogPhotoDrainResult>>();
-  const pendingRedrain = new Map<string, { force: boolean }>();
+  const pendingRedrain = new Map<string, { force: boolean; retryItemIds: Set<string> }>();
 
   function emit(): void {
     for (const listener of listeners) listener();
@@ -1792,6 +1792,9 @@ export function createSiteLogPhotoUploadController(
       if (stoppedReason !== 'completed') break;
       const queuedRedrain = pendingRedrain.get(key);
       if (!queuedRedrain) break;
+      for (const retryId of queuedRedrain.retryItemIds) {
+        attemptedIds.delete(retryId);
+      }
       forcePass = queuedRedrain.force;
     }
 
@@ -1804,6 +1807,43 @@ export function createSiteLogPhotoUploadController(
       remainingQueued: finalItems.filter((i) => i.status === 'queued').length,
       stoppedReason,
     };
+  }
+
+  function scheduleDrain(
+    scope: TeamworkQueueScope,
+    options?: {
+      force?: boolean;
+      isOffline?: boolean;
+      isReadOnly?: boolean;
+      retryItemId?: string;
+    },
+  ): Promise<SiteLogPhotoDrainResult> {
+    const key = scopeKey(scope);
+    const existing = activeDrains.get(key);
+    if (existing) {
+      const prev = pendingRedrain.get(key);
+      const retryItemIds = new Set(prev?.retryItemIds ?? []);
+      if (options?.retryItemId) retryItemIds.add(options.retryItemId);
+      pendingRedrain.set(key, {
+        force: Boolean(prev?.force || options?.force),
+        retryItemIds,
+      });
+      return existing;
+    }
+    const run = drainInternal(scope, options).finally(() => {
+      activeDrains.delete(key);
+      const queued = pendingRedrain.get(key);
+      if (queued) {
+        pendingRedrain.delete(key);
+        void scheduleDrain(scope, {
+          force: queued.force,
+          isOffline: options?.isOffline,
+          isReadOnly: options?.isReadOnly,
+        });
+      }
+    });
+    activeDrains.set(key, run);
+    return run;
   }
 
   return {
@@ -1913,27 +1953,7 @@ export function createSiteLogPhotoUploadController(
     },
 
     drain(scope, options) {
-      const key = scopeKey(scope);
-      const existing = activeDrains.get(key);
-      if (existing) {
-        const prev = pendingRedrain.get(key);
-        pendingRedrain.set(key, { force: Boolean(prev?.force || options?.force) });
-        return existing;
-      }
-      const run = drainInternal(scope, options).finally(() => {
-        activeDrains.delete(key);
-        const queued = pendingRedrain.get(key);
-        if (queued) {
-          pendingRedrain.delete(key);
-          void this.drain(scope, {
-            force: queued.force,
-            isOffline: options?.isOffline,
-            isReadOnly: options?.isReadOnly,
-          });
-        }
-      });
-      activeDrains.set(key, run);
-      return run;
+      return scheduleDrain(scope, options);
     },
 
     async retryItem(scope, itemId, options) {
@@ -1965,7 +1985,12 @@ export function createSiteLogPhotoUploadController(
       if (res.saved && res.result) {
         emit();
         if (!options?.isOffline && !options?.isReadOnly) {
-          const drained = await this.drain(scope, { force: true });
+          const drained = await scheduleDrain(scope, {
+            force: true,
+            isOffline: options?.isOffline,
+            isReadOnly: options?.isReadOnly,
+            retryItemId: itemId,
+          });
           return drained.items;
         }
       }

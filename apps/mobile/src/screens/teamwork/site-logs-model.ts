@@ -1494,12 +1494,13 @@ export type SiteLogFatalResolution =
   | {
       handled: true;
       action: 'clear-all';
-      kind: 'unauthenticated' | 'forbidden' | 'not-found' | 'module-disabled';
+      kind: 'auth' | 'forbidden' | 'not-found' | 'module-disabled';
     };
 
 export interface SiteLogsSheetSessionController {
   bindScope(scopeKey: string, projectId: string): SiteLogProjectGenerationToken;
   invalidate(): void;
+  supersedeLoads(): void;
   getActiveToken(): SiteLogProjectGenerationToken | null;
   isContextValid(token: SiteLogProjectGenerationToken | null): boolean;
   resolveFatalError(input: {
@@ -1611,6 +1612,10 @@ export function createSiteLogsSheetSessionController(deps?: {
       listLoadSeq += 1;
       detailLoadSeq += 1;
     },
+    supersedeLoads() {
+      listLoadSeq += 1;
+      detailLoadSeq += 1;
+    },
     getActiveToken() {
       return activeToken;
     },
@@ -1655,7 +1660,7 @@ export function createSiteLogsSheetSessionController(deps?: {
         input.outcome.kind === 'module-disabled' ||
         input.outcome.kind === 'forbidden' ||
         input.outcome.kind === 'not-found' ||
-        input.outcome.kind === 'unauthenticated'
+        input.outcome.kind === 'auth'
           ? input.outcome.kind
           : 'forbidden';
       await purgeSiteLogsCacheOnError(input.cache, input.scope, input.projectId, clearKind, {
