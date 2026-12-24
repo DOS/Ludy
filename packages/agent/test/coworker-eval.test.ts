@@ -489,7 +489,7 @@ function createStubRuntime() {
     meetingReminder: async () => ({ output: { lead: 'Chao anh/chi.', closing: 'Cam on anh/chi nhieu.' }, usage: zeroUsage }),
     loyaltyMessage: async () => ({
       output: {
-        lead: 'Dạ em cảm ơn anh/chị đã luôn tin tưởng và đồng hành cùng cửa hàng ạ.',
+        lead: 'Dạ em cảm ơn anh/chị đã luôn tin tưởng và đồng hành cùng bên em ạ.',
         closing: 'Anh/chị cần hỗ trợ ưu tiên cứ nhắn em ngay nhé.',
       },
       usage: zeroUsage,
@@ -498,7 +498,7 @@ function createStubRuntime() {
       output: {
         subject: 'Tri ân khách hàng thân thiết',
         preheader: 'Ưu tiên chăm sóc dành riêng cho anh/chị',
-        lead: 'Cảm ơn anh/chị đã luôn tin tưởng và đồng hành cùng cửa hàng trong thời gian qua.',
+        lead: 'Cảm ơn anh/chị đã luôn tin tưởng và đồng hành cùng bên em trong thời gian qua.',
         closing: 'Anh/chị có thể phản hồi email này bất cứ khi nào cần hỗ trợ nhé.',
       },
       usage: zeroUsage,

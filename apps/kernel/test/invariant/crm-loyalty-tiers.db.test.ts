@@ -895,7 +895,8 @@ suite('Customer Loyalty Tiers, Repeat-Buyer LTV, AI Kill Switches & PDPL Invaria
         )
         .then((r) => r.rows[0]),
     );
-    expect(afterRaceErase?.manual_override_reason).toBeNull();
+    expect(afterRaceErase?.manual_override_reason).toBe('VIP note for [đã xóa]');
+    expect(afterRaceErase?.manual_override_reason ?? '').not.toContain(ERASE_RACE_CANARY);
 
     // 8. RBAC + PDPL merge-adoption invariants:
     //    - member is refused 403 when passing adoptDuplicatePartyId to crm.loyalty.recompute
