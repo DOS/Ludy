@@ -212,11 +212,16 @@ const PENDING_TABLES = new Set<string>([
   // #12389 (Wave F3, graduated from Step 0 #12399): ludy_crm.customer_portal_link graduated to active RLS checks.
   // #12391 (Wave F5, graduated from Step 0 #12405): ludy_crm.loyalty_tier and ludy_crm.party_loyalty graduated to active RLS checks.
   // #12387 (Wave F1, graduated from Step 0 #12397): ludy_crm.promo_code and ludy_crm.promo_redemption graduated to active RLS checks.
+  // #12507 (Wave G3, Step 0): per-canonical-party deterministic referral codes. Land before their migration.
+  'ludy_crm.customer_referral_code',
   // #12509 (Wave G5, Step 0): CRM Customer-Group / Loyalty-Tier Price Lists and Multi-Line Combo Bundles (org_id, PRIMARY KEY (org_id, id), apply_tenant_rls). Land before their migration.
   'ludy_crm.item_bundle',
   'ludy_crm.item_bundle_line',
   'ludy_crm.price_list',
   'ludy_crm.price_list_item',
+  // #12507 (Wave G3, Step 0): referral conversion/reward ledger and org referral program settings. Land before their migration.
+  'ludy_crm.referral_conversion',
+  'ludy_crm.referral_program',
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',
   'ludy_email.opt_in_token',
@@ -2810,6 +2815,25 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       },
     }),
   },
+  // #12507 (Wave G3, Step 0): per-canonical-party deterministic customer referral code (org_id, PRIMARY KEY (org_id, id), UNIQUE (org_id, party_id), UNIQUE (org_id, code), apply_tenant_rls). Lands in PENDING_TABLES before its migration.
+  'ludy_crm.customer_referral_code': {
+    make: (o) => {
+      const partyId = randomUUID();
+      return {
+        setup: [{ table: 'ludy_kernel.party', values: { org_id: o.id, id: partyId, kind: 'person', name: `RLS referral party ${tag()}` } }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          party_id: partyId,
+          code: `REF_${tag().toUpperCase()}`,
+          status: 'active',
+          created_by: o.owner,
+          updated_by: o.owner,
+        },
+      };
+    },
+    update: { set: 'status = status' },
+  },
   // A deal of the CRM pipeline (#2225): on a party of the org and in an open stage made for the row. Tenant roles write
   // it whole but who created it and its ids, so the update probe assigns a column they may change.
   'ludy_crm.deal': {
@@ -3420,6 +3444,69 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     update: { set: 'valid_days = valid_days' },
     noInsertControl: 'one row per org (UNIQUE (org_id)); only an owner or admin of the org writes it, through its command (crm-quotes.db.test.ts tests it)',
     make: (o) => ({ setup: [], row: { org_id: o.id, id: randomUUID() } }),
+  },
+  // #12507 (Wave G3, Step 0): referral conversion and reward voucher ledger (org_id, PRIMARY KEY (org_id, id), CHECK (referrer_party_id <> referee_party_id), NUMERIC(20,4) qualifying_amount, apply_tenant_rls). Lands in PENDING_TABLES before its migration.
+  'ludy_crm.referral_conversion': {
+    make: (o) => {
+      const referrerId = randomUUID();
+      const refereeId = randomUUID();
+      const codeId = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_kernel.party', values: { org_id: o.id, id: referrerId, kind: 'person', name: `RLS referrer ${tag()}` } },
+          { table: 'ludy_kernel.party', values: { org_id: o.id, id: refereeId, kind: 'person', name: `RLS referee ${tag()}` } },
+          {
+            table: 'ludy_crm.customer_referral_code',
+            values: {
+              org_id: o.id,
+              id: codeId,
+              party_id: referrerId,
+              code: `REF_${tag().toUpperCase()}`,
+              status: 'active',
+              created_by: o.owner,
+              updated_by: o.owner,
+            },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          referral_code_id: codeId,
+          referrer_party_id: referrerId,
+          referee_party_id: refereeId,
+          source_kind: 'manual',
+          qualifying_amount: '500000.0000',
+          currency: 'VND',
+          status: 'pending',
+          created_by: o.owner,
+          updated_by: o.owner,
+        },
+      };
+    },
+    update: { set: 'updated_at = updated_at' },
+  },
+  // #12507 (Wave G3, Step 0): one-toggle org referral program settings (org_id, PRIMARY KEY (org_id, id), UNIQUE (org_id), NUMERIC(20,4) reward/threshold amounts, apply_tenant_rls). Lands in PENDING_TABLES before its migration.
+  'ludy_crm.referral_program': {
+    noInsertControl: 'one row per org (UNIQUE (org_id)); only an owner or admin of the org writes it through crm.referral.program_save (crm-referrals.db.test.ts tests it)',
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        enabled: 'false',
+        currency: 'VND',
+        referee_discount_kind: 'percent',
+        referee_discount_value: '10.0000',
+        referrer_reward_kind: 'fixed',
+        referrer_reward_value: '50000.0000',
+        min_order_amount: '200000.0000',
+        monthly_reward_cap_per_referrer: 5,
+        voucher_validity_days: 60,
+        share_target_kind: 'auto',
+        created_by: o.owner,
+        updated_by: o.owner,
+      },
+    }),
+    update: { set: 'updated_at = updated_at' },
   },
   // #9314 (Step 1, graduated from Step 0 #9697): lightweight PDPL-safe per-rep writing style memory (PRIMARY KEY (org_id, id), UNIQUE (org_id, user_id), apply_tenant_rls,
   // RESTRICTIVE member_vy_sealed_closed, column-level GRANT UPDATE on style fields).
