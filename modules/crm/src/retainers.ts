@@ -710,7 +710,10 @@ export const retainerUpdate = defineCommand({
         : input.targetPipelineId !== undefined && input.targetPipelineId !== before.target_pipeline_id
           ? null
           : before.target_stage_id;
-    const target = await resolveTargetPipelineAndStage(ctx, requestedPipelineId, requestedStageId);
+    const target =
+      requestedPipelineId !== before.target_pipeline_id || requestedStageId !== before.target_stage_id
+        ? await resolveTargetPipelineAndStage(ctx, requestedPipelineId, requestedStageId)
+        : { targetPipelineId: before.target_pipeline_id, targetStageId: before.target_stage_id };
 
     const nextCadence = input.cadence ?? (before.cadence as RetainerCadence);
     const prevRenewalDate = day(before.next_renewal_date) ?? '';
@@ -1162,6 +1165,9 @@ async function resolveRenewalQuoteLines(
   // - When retainer.amount matches neither subtotal, collapse to a single recurring retainer line using retainer.amount as
   //   pre-VAT unitPrice and preserve the source lines' uniform VAT rate (or defaultVat when source lines had mixed rates).
   const configuredAmount = money(retainer.amount);
+  if (configuredAmount.lte(0)) {
+    return { lines: [], total: '0' };
+  }
   const totalsOfLines = (targetLines: readonly QuoteLineInput[]): { subtotal: string; total: string } => {
     const computed = targetLines
       .filter((l): l is Extract<QuoteLineInput, { kind: 'item' }> => l.kind === 'item')
@@ -1247,6 +1253,7 @@ export interface RetainerDueSweepItem {
   validUntil: string;
   lines: QuoteLineInput[];
   total: string;
+  aiWordsAllowed: boolean;
 }
 
 export const retainerDueForSweep = defineQuery({
@@ -1266,6 +1273,26 @@ export const retainerDueForSweep = defineQuery({
     const orgName = tenant?.name ?? '';
     const orgBaseCurrency = tenant?.base_currency ?? 'VND';
 
+    // Enforce global/org/CRM AI kill switches, org auto_draft toggle, and CRM AI budget before metering wording calls.
+    const { rows: aiGateRows } = await sql<{ blocked: boolean }>`
+      SELECT (
+        ludy_kernel.global_kill_switch_on('ai')
+        OR EXISTS (
+          SELECT 1
+          FROM ludy_kernel.kill_switch k
+          WHERE k.org_id = ${ctx.orgId}::uuid
+            AND k.released_at IS NULL
+            AND (k.scope = 'org' OR (k.scope = 'module' AND k.target = 'crm'))
+        )
+        OR NOT COALESCE(
+          (SELECT cs.auto_draft FROM ludy_kernel.conversation_setting cs WHERE cs.org_id = ${ctx.orgId}::uuid),
+          true
+        )
+        OR ludy_kernel.ai_budget_exhausted(${ctx.orgId}::uuid, 'crm', NULL::uuid)
+      ) AS blocked
+    `.execute(ctx.trx);
+    const aiWordsAllowed = !(aiGateRows[0]?.blocked ?? false);
+
     const quoteSetting = await ctx.trx
       .selectFrom('ludy_crm.quote_setting')
       .select(['valid_days', 'default_vat'])
@@ -1278,13 +1305,14 @@ export const retainerDueForSweep = defineQuery({
     const out: RetainerDueSweepItem[] = [];
     const seenRetainers = new Set<string>();
 
-    // First, self-heal any already-opened cycle whose proposal has not been filed yet and whose renewal deal is still open (erased parties filtered in SQL before LIMIT).
+    // First, self-heal any already-opened cycle whose proposal has not been filed yet and whose renewal deal is still open (erased parties and merged-into-erased keepers filtered in SQL before LIMIT).
     const openCycles = await ctx.trx
       .selectFrom('ludy_crm.retainer_cycle as rc')
       .innerJoin('ludy_crm.retainer as r', (j) => j.onRef('r.org_id', '=', 'rc.org_id').onRef('r.id', '=', 'rc.retainer_id'))
       .innerJoin('ludy_crm.deal as d', (j) => j.onRef('d.org_id', '=', 'rc.org_id').onRef('d.id', '=', 'rc.renewal_deal_id'))
       .innerJoin('ludy_crm.pipeline_stage as ps', (j) => j.onRef('ps.org_id', '=', 'd.org_id').onRef('ps.id', '=', 'd.stage_id'))
       .innerJoin('ludy_kernel.party as p', (j) => j.onRef('p.org_id', '=', 'r.org_id').onRef('p.id', '=', 'r.party_id'))
+      .leftJoin('ludy_kernel.party as kp', (j) => j.onRef('kp.org_id', '=', 'p.org_id').onRef('kp.id', '=', 'p.duplicate_of'))
       .select([
         'rc.id as cycle_id',
         'rc.renewal_deal_id',
@@ -1309,6 +1337,7 @@ export const retainerDueForSweep = defineQuery({
       .where('ps.kind', '=', 'open')
       .where('r.status', '<>', 'cancelled')
       .where('p.erased_at', 'is', null)
+      .where('kp.erased_at', 'is', null)
       .orderBy('rc.opened_at', 'asc')
       .limit(limit)
       .execute();
@@ -1334,16 +1363,18 @@ export const retainerDueForSweep = defineQuery({
         validUntil: itemValidUntil,
         lines,
         total,
+        aiWordsAllowed,
       });
     }
 
     if (out.length >= limit) return out;
 
     // Second, active retainers whose lead-time window has arrived and whose source order/deal is still confirmed/won
-    // (erased parties and cancelled/reopened sources filtered in SQL before LIMIT).
+    // (erased parties, merged-into-erased keepers, and cancelled/reopened sources filtered in SQL before LIMIT).
     const dueRetainers = await ctx.trx
       .selectFrom('ludy_crm.retainer as r')
       .innerJoin('ludy_kernel.party as p', (j) => j.onRef('p.org_id', '=', 'r.org_id').onRef('p.id', '=', 'r.party_id'))
+      .leftJoin('ludy_kernel.party as kp', (j) => j.onRef('kp.org_id', '=', 'p.org_id').onRef('kp.id', '=', 'p.duplicate_of'))
       .select([
         'r.id as retainer_id',
         'r.version as retainer_version',
@@ -1361,6 +1392,7 @@ export const retainerDueForSweep = defineQuery({
       .where('r.org_id', '=', ctx.orgId)
       .where('r.status', '=', 'active')
       .where('p.erased_at', 'is', null)
+      .where('kp.erased_at', 'is', null)
       .where(sql<boolean>`(r.next_renewal_date - r.lead_days) <= ${todayVn}::date`)
       .where(
         sql<boolean>`(
@@ -1400,6 +1432,7 @@ export const retainerDueForSweep = defineQuery({
         validUntil: itemValidUntil,
         lines,
         total,
+        aiWordsAllowed,
       });
     }
     return out;
@@ -1431,6 +1464,7 @@ export const retainerOpenCycle = defineCommand({
     const retainer = await ctx.trx
       .selectFrom('ludy_crm.retainer as r')
       .innerJoin('ludy_kernel.party as p', (j) => j.onRef('p.org_id', '=', 'r.org_id').onRef('p.id', '=', 'r.party_id'))
+      .leftJoin('ludy_kernel.party as kp', (j) => j.onRef('kp.org_id', '=', 'p.org_id').onRef('kp.id', '=', 'p.duplicate_of'))
       .select([
         'r.id',
         'r.source_kind',
@@ -1452,6 +1486,7 @@ export const retainerOpenCycle = defineCommand({
         'r.version',
         'r.created_by',
         'p.erased_at as party_erased_at',
+        'kp.erased_at as keeper_erased_at',
       ])
       .where('r.org_id', '=', ctx.orgId)
       .where('r.id', '=', input.retainerId)
@@ -1461,7 +1496,7 @@ export const retainerOpenCycle = defineCommand({
     if (retainer.status !== 'active') {
       throw new DomainError('RETAINER_NOT_ACTIVE', 409, 'Lịch gia hạn không ở trạng thái hoạt động');
     }
-    if (retainer.party_erased_at !== null) {
+    if (retainer.party_erased_at !== null || retainer.keeper_erased_at !== null) {
       throw new DomainError('PARTY_ERASED', 422, 'Khách hàng đã bị xóa dữ liệu cá nhân');
     }
     if (retainer.source_kind === 'sales_order') {
@@ -1727,6 +1762,7 @@ export const retainerPrepareRenewalProposal = defineCommand({
       .selectFrom('ludy_crm.retainer_cycle as rc')
       .innerJoin('ludy_crm.retainer as r', (j) => j.onRef('r.org_id', '=', 'rc.org_id').onRef('r.id', '=', 'rc.retainer_id'))
       .innerJoin('ludy_kernel.party as p', (j) => j.onRef('p.org_id', '=', 'r.org_id').onRef('p.id', '=', 'r.party_id'))
+      .leftJoin('ludy_kernel.party as kp', (j) => j.onRef('kp.org_id', '=', 'p.org_id').onRef('kp.id', '=', 'p.duplicate_of'))
       .select([
         'rc.id',
         'rc.retainer_id',
@@ -1739,6 +1775,7 @@ export const retainerPrepareRenewalProposal = defineCommand({
         'r.cadence',
         'r.status as retainer_status',
         'p.erased_at as party_erased_at',
+        'kp.erased_at as keeper_erased_at',
       ])
       .where('rc.org_id', '=', ctx.orgId)
       .where('rc.id', '=', input.cycleId)
@@ -1751,7 +1788,7 @@ export const retainerPrepareRenewalProposal = defineCommand({
     if (cycle.retainer_status === 'cancelled') {
       throw new DomainError('RETAINER_CANCELLED', 409, 'Lịch gia hạn đã hủy');
     }
-    if (cycle.party_erased_at !== null || cycle.party_id !== input.partyId) {
+    if (cycle.party_erased_at !== null || cycle.keeper_erased_at !== null || cycle.party_id !== input.partyId) {
       throw new DomainError('PARTY_INVALID', 422, 'Thông tin khách hàng của chu kỳ gia hạn không hợp lệ');
     }
     if (cycle.renewal_deal_id !== input.renewalDealId || day(cycle.renewal_date) !== input.renewalDate) {
@@ -1885,6 +1922,7 @@ export const retainerRenewalApprove = defineCommand({
       .innerJoin('ludy_crm.deal as d', (j) => j.onRef('d.org_id', '=', 'rc.org_id').onRef('d.id', '=', 'rc.renewal_deal_id'))
       .innerJoin('ludy_crm.pipeline_stage as ps', (j) => j.onRef('ps.org_id', '=', 'd.org_id').onRef('ps.id', '=', 'd.stage_id'))
       .innerJoin('ludy_kernel.party as p', (j) => j.onRef('p.org_id', '=', 'r.org_id').onRef('p.id', '=', 'r.party_id'))
+      .leftJoin('ludy_kernel.party as kp', (j) => j.onRef('kp.org_id', '=', 'p.org_id').onRef('kp.id', '=', 'p.duplicate_of'))
       .select([
         'rc.id',
         'rc.retainer_id',
@@ -1894,6 +1932,7 @@ export const retainerRenewalApprove = defineCommand({
         'r.status as retainer_status',
         'ps.kind as deal_stage_kind',
         'p.erased_at as party_erased_at',
+        'kp.erased_at as keeper_erased_at',
       ])
       .where('rc.org_id', '=', ctx.orgId)
       .where('rc.id', '=', payload.cycleId)
@@ -1909,7 +1948,7 @@ export const retainerRenewalApprove = defineCommand({
     if (cycle.deal_stage_kind !== 'open') {
       throw new DomainError('RETAINER_DEAL_CLOSED', 409, 'Cơ hội gia hạn đã đóng nên không thể tạo báo giá mới');
     }
-    if (cycle.party_erased_at !== null || cycle.party_id !== payload.partyId) {
+    if (cycle.party_erased_at !== null || cycle.keeper_erased_at !== null || cycle.party_id !== payload.partyId) {
       throw new DomainError('PARTY_ERASED', 422, 'Khách hàng đã bị xóa dữ liệu cá nhân nên không thể tạo báo giá gia hạn');
     }
     if (cycle.quote_id !== null) {

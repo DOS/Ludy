@@ -837,7 +837,10 @@ export async function sweepPreMeetingBriefsExpired(
 export const CRM_RETAINER_RENEWAL_CRON = '30 7 * * *';
 const RETAINER_ORGS_BATCH = 100;
 const RETAINER_MAX_BATCHES = 20;
+const RETAINER_ASK_COOLDOWN_MS = 24 * 3_600_000;
 const RETAINER_SWEEP_ACTOR = { type: 'system' as const, component: 'crm.retainer' };
+// Hold each attempted cycle for 24h so a transient failure never meters a second AI call for the same renewal cycle.
+const retainerAskedUntil = new Map<string, number>();
 
 export interface RetainerRenewalDeps {
   runtime: Runtime;
@@ -849,9 +852,20 @@ export interface RetainerRenewalDeps {
 async function wordRetainerRenewal(
   deps: RetainerRenewalDeps,
   orgId: string,
+  cycleId: string,
   item: RetainerDueSweepItem,
 ): Promise<RetainerRenewalWords | null> {
-  if (!deps.retainerRenewalWriter || !deps.meter) return null;
+  if (!item.aiWordsAllowed || !deps.retainerRenewalWriter || !deps.meter) return null;
+  const nowMs = Date.now();
+  const key = `${orgId}:${cycleId}`;
+  const until = retainerAskedUntil.get(key);
+  if (until !== undefined && until > nowMs) return null;
+  if (retainerAskedUntil.size > 2000) {
+    for (const [k, exp] of retainerAskedUntil) {
+      if (exp <= nowMs) retainerAskedUntil.delete(k);
+    }
+  }
+  retainerAskedUntil.set(key, nowMs + RETAINER_ASK_COOLDOWN_MS);
   const writer = deps.retainerRenewalWriter;
   const meter = deps.meter;
   try {
@@ -916,7 +930,7 @@ export async function sweepCrmRetainerRenewals(
             }
             // Skip filing an unapprovable zero-amount quote proposal; the renewal deal stays open for manual pricing.
             if (item.lines.length === 0) continue;
-            const words = await wordRetainerRenewal(deps, row.org_id, item);
+            const words = await wordRetainerRenewal(deps, row.org_id, cycleId, item);
             const draft = buildRetainerRenewalCheckin(
               {
                 contactName: item.partyName,

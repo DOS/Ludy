@@ -9,6 +9,7 @@ import { Link, useParams } from '@tanstack/react-router';
 import { useEffect, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import {
+  CURRENCY_MINOR_UNITS,
   RETAINER_CADENCES,
   RETAINER_DEFAULT_LEAD_DAYS,
   RETAINER_LEAD_DAYS_MAX,
@@ -43,6 +44,7 @@ import { DateInput, hasInvalidDate } from './date-input.tsx';
 import { ErrorText, Field, MoneyText } from './ui.tsx';
 import { useLocaleSetting } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { useCoworkerNames } from '../lib/coworker-names.ts';
 import { parseDealAmountInput } from '../lib/deal-board.ts';
 import { formatDate, formatMoney } from '../lib/format.ts';
 import { activePipelinesOf, normalizePipelines, stagesForPipeline } from '../lib/pipelines.ts';
@@ -100,6 +102,8 @@ export function RetainerSetupDialog({
   allStages: propAllStages,
 }: RetainerSetupDialogProps) {
   const t = useTranslations('deals.retainers');
+  const tCommon = useTranslations('common');
+  const { sales } = useCoworkerNames();
   const isEdit = Boolean(existing);
 
   const pipelinesQuery = useQuery({
@@ -121,6 +125,9 @@ export function RetainerSetupDialog({
     existing?.nextRenewalDate ?? defaultNextRenewalDate(existing?.cadence ?? 'monthly'),
   );
   const [dateTouched, setDateTouched] = useState(Boolean(existing));
+  const [amountTouched, setAmountTouched] = useState(false);
+  const [pipelineTouched, setPipelineTouched] = useState(false);
+  const [stageTouched, setStageTouched] = useState(false);
   const [leadDays, setLeadDays] = useState(String(existing?.leadDays ?? RETAINER_DEFAULT_LEAD_DAYS));
   const [amount, setAmount] = useState(existing?.amount ?? defaultAmount);
   const [targetPipelineId, setTargetPipelineId] = useState(existing?.targetPipelineId ?? '');
@@ -135,6 +142,9 @@ export function RetainerSetupDialog({
     setCadence(initCadence);
     setNextRenewalDate(existing?.nextRenewalDate ?? defaultNextRenewalDate(initCadence));
     setDateTouched(Boolean(existing));
+    setAmountTouched(false);
+    setPipelineTouched(false);
+    setStageTouched(false);
     setLeadDays(String(existing?.leadDays ?? RETAINER_DEFAULT_LEAD_DAYS));
     setAmount(existing?.amount ?? defaultAmount);
     setTargetPipelineId(existing?.targetPipelineId ?? '');
@@ -179,11 +189,15 @@ export function RetainerSetupDialog({
 
   const handlePipelineChange = (nextPipelineId: string) => {
     setTargetPipelineId(nextPipelineId);
+    setPipelineTouched(true);
     if (targetStageId) {
       const stillValid = stagesForPipeline(allStages, nextPipelineId).some(
         (s) => s.id === targetStageId && s.kind === 'open',
       );
-      if (!stillValid) setTargetStageId('');
+      if (!stillValid) {
+        setTargetStageId('');
+        setStageTouched(true);
+      }
     }
   };
 
@@ -204,7 +218,13 @@ export function RetainerSetupDialog({
       setValidationError(t('errorLeadDays', { max: String(RETAINER_LEAD_DAYS_MAX) }));
       return;
     }
-    const parsedAmount = parseDealAmountInput(amount);
+    const effectiveCurrency = (existing?.currency ?? defaultCurrency).toUpperCase();
+    const trimmedAmount = amount.trim();
+    const parsedAmount = !amountTouched
+      ? (existing?.amount ?? defaultAmount)
+      : (CURRENCY_MINOR_UNITS[effectiveCurrency] ?? 0) >= 3 && /^\d+\.\d{3}$/.test(trimmedAmount)
+        ? trimmedAmount
+        : parseDealAmountInput(trimmedAmount);
     const trimmedNotes = notes.trim();
     const resolvedStageId = stagesReady
       ? targetStageId && openStages.some((s) => s.id === targetStageId)
@@ -221,8 +241,10 @@ export function RetainerSetupDialog({
         nextRenewalDate,
         leadDays: parsedLead,
         amount: parsedAmount,
-        ...(pipelinesReady ? { targetPipelineId: targetPipelineId || null } : {}),
-        ...(resolvedStageId !== undefined ? { targetStageId: resolvedStageId } : {}),
+        ...(pipelinesReady && pipelineTouched ? { targetPipelineId: targetPipelineId || null } : {}),
+        ...(resolvedStageId !== undefined && (stageTouched || pipelineTouched)
+          ? { targetStageId: resolvedStageId }
+          : {}),
         notes: trimmedNotes || null,
       });
     } else {
@@ -244,10 +266,10 @@ export function RetainerSetupDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-lg" data-testid="retainer-setup-dialog">
+      <DialogContent className="sm:max-w-lg" closeLabel={tCommon('close')} data-testid="retainer-setup-dialog">
         <DialogHeader>
           <DialogTitle>{isEdit ? t('dialogEditTitle') : t('dialogCreateTitle')}</DialogTitle>
-          <DialogDescription>{t('dialogDescription')}</DialogDescription>
+          <DialogDescription>{t('dialogDescription', { sales })}</DialogDescription>
         </DialogHeader>
         <form onSubmit={handleSubmit} className="space-y-3.5" noValidate>
           <Field label={t('fields.title')}>
@@ -305,7 +327,10 @@ export function RetainerSetupDialog({
                   {...c}
                   currency={existing?.currency ?? defaultCurrency}
                   value={amount}
-                  onChange={setAmount}
+                  onChange={(value) => {
+                    setAmount(value);
+                    setAmountTouched(true);
+                  }}
                   data-testid="retainer-amount-input"
                 />
               )}
@@ -354,7 +379,10 @@ export function RetainerSetupDialog({
                     {...c}
                     className="w-full"
                     value={targetStageId}
-                    onChange={(e) => setTargetStageId(e.target.value)}
+                    onChange={(e) => {
+                      setTargetStageId(e.target.value);
+                      setStageTouched(true);
+                    }}
                     data-testid="retainer-stage-select"
                   >
                     <option value="">{t('fields.defaultStage')}</option>
@@ -433,6 +461,7 @@ export function RetainerCard({
   allStages?: readonly PipelineStage[] | undefined;
 }) {
   const t = useTranslations('deals.retainers');
+  const { sales } = useCoworkerNames();
   const { locale } = useLocaleSetting();
   const [dialogOpen, setDialogOpen] = useState(false);
 
@@ -504,7 +533,7 @@ export function RetainerCard({
                 })}
               </p>
             ) : (
-              <p className="text-xs text-muted-foreground">{t('cardEmptyHint')}</p>
+              <p className="text-xs text-muted-foreground">{t('cardEmptyHint', { sales })}</p>
             )}
           </div>
 
@@ -624,7 +653,9 @@ export function RetainerCard({
                     </span>
                     <Badge variant="outline">{t(`cycle.status.${retainerCycleStatusKey(retainer.latestCycle)}`)}</Badge>
                     <Badge variant="outline">
-                      {t(`cycle.origin.${retainer.latestCycle.aiOrigin}`)}
+                      {retainer.latestCycle.aiOrigin === 'ai'
+                        ? t('cycle.origin.ai', { sales })
+                        : t('cycle.origin.deterministic')}
                     </Badge>
                   </div>
                   {retainer.latestCycle.renewalDealTitle && (
@@ -647,7 +678,7 @@ export function RetainerCard({
                     data-testid="retainer-latest-proposal-link"
                   >
                     {retainer.latestCycle.proposalStatus === 'pending'
-                      ? t('cycle.reviewProposal')
+                      ? t('cycle.reviewProposal', { sales })
                       : t('cycle.openProposal')}
                   </Link>
                 )}

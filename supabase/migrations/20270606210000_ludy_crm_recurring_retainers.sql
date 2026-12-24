@@ -146,8 +146,10 @@ BEGIN
   FROM ludy_crm.retainer r
   JOIN ludy_kernel.tenant t ON t.org_id = r.org_id
   JOIN ludy_kernel.party p ON p.org_id = r.org_id AND p.id = r.party_id
+  LEFT JOIN ludy_kernel.party kp ON kp.org_id = p.org_id AND kp.id = p.duplicate_of
   WHERE t.status = 'active'
     AND p.erased_at IS NULL
+    AND kp.erased_at IS NULL
     AND ludy_kernel.org_app_on(r.org_id, 'crm')
     AND (
       (

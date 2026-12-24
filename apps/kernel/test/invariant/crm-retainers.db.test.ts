@@ -331,15 +331,17 @@ suite('CRM recurring retainers security invariants (#12304)', () => {
     await withClient(workerUrl, async (c) => {
       await c.query('BEGIN');
       await c.query(`SELECT ludy_kernel.enter_system_context($1::uuid)`, [orgA.orgId]);
-      await c.query(`SELECT ludy_kernel.org_purge(30)`);
-      await c.query('COMMIT');
-    });
-
-    await withClient(adminUrl, async (c) => {
+      const purged = await c.query<{ outcome: string; counts: { deleted: Record<string, number> } }>(
+        `SELECT outcome, counts FROM ludy_kernel.org_purge(30)`,
+      );
+      expect(purged.rows[0]?.outcome).toBe('ok');
+      expect(Number(purged.rows[0]?.counts?.deleted?.['ludy_crm.retainer'] ?? 0)).toBeGreaterThanOrEqual(1);
+      expect(Number(purged.rows[0]?.counts?.deleted?.['ludy_crm.retainer_cycle'] ?? 0)).toBeGreaterThanOrEqual(1);
       const remRet = await c.query<{ n: string }>(`SELECT count(*)::text AS n FROM ludy_crm.retainer WHERE org_id = $1`, [orgA.orgId]);
       const remCyc = await c.query<{ n: string }>(`SELECT count(*)::text AS n FROM ludy_crm.retainer_cycle WHERE org_id = $1`, [orgA.orgId]);
       expect(Number(remRet.rows[0]?.n ?? 0)).toBe(0);
       expect(Number(remCyc.rows[0]?.n ?? 0)).toBe(0);
+      await c.query('ROLLBACK');
     });
   });
 });

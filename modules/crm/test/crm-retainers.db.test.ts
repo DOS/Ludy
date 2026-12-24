@@ -680,7 +680,7 @@ suite('CRM recurring retainers & auto-renewal pipeline on PostgreSQL (#12304)', 
     const q4Sent = await exec<{ quote: { id: string; version: number } }>(o, 'crm.quote.send', {
       quoteId: q4.id,
       version: q4.version,
-      via: 'manual',
+      via: 'link',
     });
     const q4Accepted = await exec<{ orderId: string }>(o, 'crm.quote.accept', {
       quoteId: q4Sent.quote.id,
@@ -727,7 +727,7 @@ suite('CRM recurring retainers & auto-renewal pipeline on PostgreSQL (#12304)', 
     const quoteBSent = await exec<{ quote: { id: string; version: number } }>(o, 'crm.quote.send', {
       quoteId: quoteB.id,
       version: quoteB.version,
-      via: 'manual',
+      via: 'link',
     });
     await exec(o, 'crm.quote.accept', {
       quoteId: quoteBSent.quote.id,
@@ -765,6 +765,18 @@ suite('CRM recurring retainers & auto-renewal pipeline on PostgreSQL (#12304)', 
     }
     expect(Number(item4!.total)).toBe(12100000);
 
+    // 4c. Setting amount to '0' on an order-based retainer suppresses priced quote lines (renewal deal stays open for manual pricing).
+    const ret4Zero = await exec<RetainerView>(o, 'crm.retainer.update', {
+      retainerId: ret4Raised.id,
+      version: ret4Raised.version,
+      amount: '0',
+    });
+    const sweep4Zero = await query<RetainerDueSweepItem[]>(o, 'crm.retainer.due_for_sweep', {}, SYSTEM);
+    const item4Zero = sweep4Zero.find((i) => i.retainerId === ret4Zero.id);
+    expect(item4Zero).toBeDefined();
+    expect(item4Zero?.lines).toEqual([]);
+    expect(item4Zero?.total).toBe('0');
+
     // 5. Cancelling the source order stops the retainer from opening new renewal cycles.
     await exec(o, 'crm.sales_order.cancel', {
       orderId: q4Accepted.orderId,
@@ -777,7 +789,7 @@ suite('CRM recurring retainers & auto-renewal pipeline on PostgreSQL (#12304)', 
       exec(
         o,
         'crm.retainer.open_cycle',
-        { retainerId: ret4.id, dueDate: ret4Raised.nextRenewalDate, expectedVersion: ret4Raised.version },
+        { retainerId: ret4.id, dueDate: ret4Zero.nextRenewalDate, expectedVersion: ret4Zero.version },
         SYSTEM,
       ),
       'RETAINER_SOURCE_INACTIVE',
@@ -810,5 +822,51 @@ suite('CRM recurring retainers & auto-renewal pipeline on PostgreSQL (#12304)', 
     expect(openOverdue.opened).toBe(true);
     const afterOverdue = await query<RetainerDetail>(o, 'crm.retainer.get', { retainerId: ret5.id });
     expect(afterOverdue.nextRenewalDate >= today).toBe(true);
+
+    // 7. AI kill switches (auto_draft=false and org/CRM kill_switch) suppress aiWordsAllowed while deterministic renewal still succeeds.
+    const d6Open = await exec<Deal>(o, 'crm.deal.create', {
+      partyId: o.partyId,
+      title: 'Gói bảo trì kiểm tra AI kill switch',
+      amount: '6000000',
+      expectedClose: null,
+      stageId: o.openStage.id,
+    });
+    const d6Won = await exec<Deal>(o, 'crm.deal.move', { dealId: d6Open.id, version: d6Open.version, stageId: o.wonStage.id });
+    const ret6 = await exec<RetainerView>(o, 'crm.retainer.create', {
+      sourceKind: 'deal',
+      sourceDealId: d6Won.id,
+      cadence: 'monthly',
+      nextRenewalDate: addDaysIso(today, 3),
+      leadDays: 14,
+    });
+    const sweepAllowed = await query<RetainerDueSweepItem[]>(o, 'crm.retainer.due_for_sweep', {}, SYSTEM);
+    expect(sweepAllowed.find((i) => i.retainerId === ret6.id)?.aiWordsAllowed).toBe(true);
+
+    await adminPool.query(
+      `INSERT INTO ludy_kernel.conversation_setting (org_id, auto_draft)
+       VALUES ($1, false)
+       ON CONFLICT (org_id) DO UPDATE SET auto_draft = false`,
+      [o.orgId],
+    );
+    const sweepAutoDraftOff = await query<RetainerDueSweepItem[]>(o, 'crm.retainer.due_for_sweep', {}, SYSTEM);
+    expect(sweepAutoDraftOff.find((i) => i.retainerId === ret6.id)?.aiWordsAllowed).toBe(false);
+
+    await adminPool.query(`UPDATE ludy_kernel.conversation_setting SET auto_draft = true WHERE org_id = $1`, [o.orgId]);
+    await adminPool.query(
+      `INSERT INTO ludy_kernel.kill_switch (org_id, scope, target, reason, engaged_by)
+       VALUES ($1, 'module', 'crm', 'test crm ai kill switch', $2)`,
+      [o.orgId, o.owner],
+    );
+    const sweepKillSwitch = await query<RetainerDueSweepItem[]>(o, 'crm.retainer.due_for_sweep', {}, SYSTEM);
+    const killedItem = sweepKillSwitch.find((i) => i.retainerId === ret6.id);
+    expect(killedItem?.aiWordsAllowed).toBe(false);
+    // Deterministic cycle opening still works with CRM AI kill switch engaged.
+    const openKilled = await exec<RetainerOpenCycleResult>(
+      o,
+      'crm.retainer.open_cycle',
+      { retainerId: ret6.id, dueDate: killedItem!.renewalDate, expectedVersion: killedItem!.retainerVersion },
+      SYSTEM,
+    );
+    expect(openKilled.opened).toBe(true);
   });
 });

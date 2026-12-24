@@ -92,7 +92,7 @@ export const QUEUES = {
   // Created by the batch company enrichment migration (20270530130000, #9546).
   crmEnrichmentBatchSweep: 'crm-enrichment-batch-sweep',
   crmEnrichmentBatchScan: 'crm-enrichment-batch-scan',
-  // Created by the CRM recurring retainers migration (20270606190000, #12304): daily auto-renewal sweep opening renewal deals and Dy renewal quote/check-in proposals.
+  // Created by the CRM recurring retainers migration (20270606210000, #12304): daily auto-renewal sweep opening renewal deals and Dy renewal quote/check-in proposals.
   crmRetainerRenewal: 'crm-retainer-renewal',
   // Created by the period balance migration (20261101160000).
   periodBalanceVerify: 'finance-period-balance-verify',
