@@ -94,6 +94,7 @@ import {
   resolvePayrollEffectiveMonth,
   resolveTimelineEventTitleKey,
   shouldBumpMutationEpochForPurgeTrigger,
+  shouldFallbackToDeterministicJobPayBrief,
   timelineFilterCategoryMessageKey,
   type HrJobPayChangeApplyDueResult,
   type HrJobPayChangeBriefResult,
@@ -620,19 +621,42 @@ describe('Stage 43 S43-4: VN + Global Adaptive Preview, BigInt Money Formatting,
       }),
     ).toBe('20000000');
 
-    // collectJobPayChangeRateLines never hides a non-null rate when newPayBasis is null or differs
-    const mixedChange = makeChangeView({
+    // collectJobPayChangeRateLines always pairs active previousPayBasis rate with beforeBasis
+    // and never displays a stale unused previousBaseWage on an hourly employee
+    const hourlyToMonthly = makeChangeView({
       previousPayBasis: 'hourly',
-      newPayBasis: null,
-      previousBaseWage: null,
+      newPayBasis: 'monthly',
+      previousBaseWage: '15000000',
       previousHourlyRate: '80000',
       newBaseWage: '22000000',
+      newHourlyRate: null,
+      newPieceRate: null,
+    });
+    expect(collectJobPayChangeRateLines(hourlyToMonthly)).toEqual([
+      {
+        beforeBasis: 'hourly',
+        afterBasis: 'monthly',
+        beforeRaw: '80000',
+        afterRaw: '22000000',
+      },
+    ]);
+
+    const monthlyToHourly = makeChangeView({
+      previousPayBasis: 'monthly',
+      newPayBasis: 'hourly',
+      previousBaseWage: '15000000',
+      previousHourlyRate: null,
+      newBaseWage: null,
       newHourlyRate: '95000',
       newPieceRate: null,
     });
-    expect(collectJobPayChangeRateLines(mixedChange)).toEqual([
-      { basis: 'monthly', beforeRaw: '80000', afterRaw: '22000000' },
-      { basis: 'hourly', beforeRaw: '80000', afterRaw: '95000' },
+    expect(collectJobPayChangeRateLines(monthlyToHourly)).toEqual([
+      {
+        beforeBasis: 'monthly',
+        afterBasis: 'hourly',
+        beforeRaw: '15000000',
+        afterRaw: '95000',
+      },
     ]);
   });
 
@@ -688,6 +712,15 @@ describe('Stage 43 S43-4: VN + Global Adaptive Preview, BigInt Money Formatting,
     expect(shouldBumpMutationEpochForPurgeTrigger('tab-leave')).toBe(true);
     expect(shouldBumpMutationEpochForPurgeTrigger('org-switch')).toBe(true);
     expect(shouldBumpMutationEpochForPurgeTrigger('session-inactive')).toBe(true);
+
+    // Deterministic Ly fallback runs only on transient brief failures (rate-limited, offline/5xx, refused)
+    expect(shouldFallbackToDeterministicJobPayBrief('rate-limited')).toBe(true);
+    expect(shouldFallbackToDeterministicJobPayBrief('offline')).toBe(true);
+    expect(shouldFallbackToDeterministicJobPayBrief('refused')).toBe(true);
+    expect(shouldFallbackToDeterministicJobPayBrief('validation')).toBe(false);
+    expect(shouldFallbackToDeterministicJobPayBrief('forbidden')).toBe(false);
+    expect(shouldFallbackToDeterministicJobPayBrief('not-found')).toBe(false);
+    expect(shouldFallbackToDeterministicJobPayBrief('kernel-step-up')).toBe(false);
   });
 
   it('covers all 5 deterministic Ly checks (llmCost: 0) and AI-off / budget fallback brief with zero VN leakage on Global', () => {
@@ -1164,6 +1197,7 @@ describe('Stage 43 S43-4: 5-Trigger Sensitive Cache Purge & gcTime: 0', () => {
     expect(opsCmdSrc).toContain("purgeJobPayChangeQueriesForTrigger(qc, 'tab-leave')");
     expect(opsCmdSrc).toContain('<HrJobPayChangeSection');
     expect(opsCmdSrc).toContain('onFocusJobPayChange: handleFocusJobPayChange');
+    expect(opsCmdSrc).toContain('hrOpsTodayWatchesScopeKey(serverUrl, orgSlug)');
 
     const sectionSrc = readFileSync(
       join(MOBILE_ROOT, 'src/screens/hr/HrJobPayChangeSection.tsx'),
@@ -1178,10 +1212,13 @@ describe('Stage 43 S43-4: 5-Trigger Sensitive Cache Purge & gcTime: 0', () => {
     expect(sectionSrc).toContain("wipeVolatileStateAndPurge('lock')");
     expect(sectionSrc).toContain("wipeVolatileStateAndPurge('session-inactive')");
     expect(sectionSrc).toContain('lastRefreshSignalRef');
+    expect(sectionSrc).toContain('draftVersionRef');
     expect(sectionSrc).toContain('mutationEpochRef');
     expect(sectionSrc).toContain('shouldBumpMutationEpochForPurgeTrigger');
+    expect(sectionSrc).toContain('shouldFallbackToDeterministicJobPayBrief');
     expect(sectionSrc).toContain('isMutationFresh');
     expect(sectionSrc).toContain('collectJobPayChangeRateLines');
+    expect(sectionSrc).toContain('filteredManagers');
     expect(sectionSrc).toContain('isReadOnly ? null : changesQuery.isPending && changesQuery.isFetching');
     expect(sectionSrc).toContain('isAppActive');
 
@@ -1243,31 +1280,34 @@ describe('Stage 43 S43-4: Ops Pulse Watch Mapping Without Altering HR_OPS_PILLS'
     });
 
     // Bridge Stage 43 watches emitted by hr.today (today.list) into Action Feed items + bucket counts
-    const projected = projectJobPayChangeTodayWatches([
-      {
-        id: 'unrelated-watch',
-        app: 'hr',
-        count: 5,
-        severity: 'info',
-        href: '/hr/employees',
-      },
-      {
-        id: 'hr-job-pay-change-pending-approval',
-        app: 'hr',
-        count: 2,
-        severity: 'warn',
-        dueAt: '2027-02-01T00:00:00Z',
-        href: '/hr/employees?tab=approvals&section=job_pay_changes',
-      },
-      {
-        id: 'hr-job-pay-change-scheduled-due',
-        app: 'hr',
-        count: 1,
-        severity: 'warn',
-        dueAt: '2027-01-31T00:00:00Z',
-        href: '/hr/employees?tab=directory&filter=scheduled_changes',
-      },
-    ]);
+    const projected = projectJobPayChangeTodayWatches(
+      [
+        {
+          id: 'unrelated-watch',
+          app: 'hr',
+          count: 5,
+          severity: 'info',
+          href: '/hr/employees',
+        },
+        {
+          id: 'hr-job-pay-change-pending-approval',
+          app: 'hr',
+          count: 2,
+          severity: 'warn',
+          dueAt: '2027-02-01T00:00:00Z',
+          href: '/hr/employees?tab=approvals&section=job_pay_changes',
+        },
+        {
+          id: 'hr-job-pay-change-scheduled-due',
+          app: 'hr',
+          count: 1,
+          severity: 'warn',
+          dueAt: '2027-01-31T00:00:00Z',
+          href: '/hr/employees?tab=directory&filter=scheduled_changes',
+        },
+      ],
+      '2027-02-01',
+    );
     expect(projected).toHaveLength(2);
     expect(projected[0]).toMatchObject({
       id: 'hr-job-pay-change-pending-approval',
@@ -1280,6 +1320,26 @@ describe('Stage 43 S43-4: Ops Pulse Watch Mapping Without Altering HR_OPS_PILLS'
       bucket: 'overdue',
       count: 1,
       dueDate: '2027-01-31',
+    });
+
+    // A scheduled-due watch effective today (dueDate === todayIso) is within_7d, not overdue
+    const dueToday = projectJobPayChangeTodayWatches(
+      [
+        {
+          id: 'hr-job-pay-change-scheduled-due',
+          app: 'hr',
+          count: 1,
+          severity: 'warn',
+          dueAt: '2027-02-01T00:00:00Z',
+          href: '/hr/employees?tab=directory&filter=scheduled_changes',
+        },
+      ],
+      '2027-02-01',
+    );
+    expect(dueToday[0]).toMatchObject({
+      id: 'hr-job-pay-change-scheduled-due',
+      bucket: 'within_7d',
+      dueDate: '2027-02-01',
     });
 
     const merged = mergeActionFeedWithJobPayWatches(

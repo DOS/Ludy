@@ -29,6 +29,7 @@ import { HrStaffExpenseApprovalSection } from './HrStaffExpenseApprovalSection.t
 import {
   canOpenHrOpsSubTab,
   hrOpsActionFeedScopeKey,
+  hrOpsTodayWatchesScopeKey,
   type HrOpsPill,
 } from './ops-pulse-model.ts';
 import {
@@ -359,6 +360,9 @@ export function HrOpsCommandView(props: HrOpsCommandViewProps) {
             onScopeRevoked={onScopeRevoked}
             onDecided={() => {
               void qc.invalidateQueries({ queryKey: hrOpsActionFeedScopeKey(serverUrl, orgSlug) });
+              void qc.invalidateQueries({
+                queryKey: hrOpsTodayWatchesScopeKey(serverUrl, orgSlug),
+              });
             }}
           />
           {canViewBudgetForecast(role) ? (

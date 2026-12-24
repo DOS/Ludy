@@ -65,6 +65,8 @@ export interface HrEmployeeTimelineSheetProps {
   isActive: boolean;
   isReadOnly: boolean;
   upcomingScheduledChanges?: readonly HrJobPayChangeView[];
+  upcomingScheduledErrorReason?: JobPayChangeFailureReason | null;
+  onRetryUpcomingScheduled?: () => void;
   busyChangeId?: string | null;
   onCancelScheduled?: (change: HrJobPayChangeView) => void;
   onApplyDueScheduled?: (change: HrJobPayChangeView) => void;
@@ -86,6 +88,8 @@ export function HrEmployeeTimelineSheet(props: HrEmployeeTimelineSheetProps) {
     isActive,
     isReadOnly,
     upcomingScheduledChanges = [],
+    upcomingScheduledErrorReason = null,
+    onRetryUpcomingScheduled,
     busyChangeId = null,
     onCancelScheduled,
     onApplyDueScheduled,
@@ -245,6 +249,15 @@ export function HrEmployeeTimelineSheet(props: HrEmployeeTimelineSheetProps) {
         />
       </View>
 
+      {upcomingScheduledErrorReason && upcomingScheduledErrorReason !== 'kernel-step-up' ? (
+        <Banner tone="warn">
+          <Body tone="warning">{t('hr.jobPay.timeline.upcomingError')}</Body>
+          {onRetryUpcomingScheduled ? (
+            <SecondaryButton label={t('home.retry')} onPress={onRetryUpcomingScheduled} />
+          ) : null}
+        </Banner>
+      ) : null}
+
       {scheduledForEmployee.length > 0 ? (
         <View
           style={[
@@ -322,16 +335,24 @@ export function HrEmployeeTimelineSheet(props: HrEmployeeTimelineSheetProps) {
                         locale,
                       );
                       if (!formattedAfter) return null;
+                      const sameBasis = line.beforeBasis === line.afterBasis;
                       return (
                         <Text
-                          key={`sched-rate:${line.basis}`}
+                          key={`sched-rate:${line.beforeBasis}:${line.afterBasis}`}
                           style={[styles.meta, { color: palette.text }]}
                         >
-                          {t('hr.jobPay.queue.payChangeLine', {
-                            basis: t(jobPayBasisMessageKey(line.basis)),
-                            before: formattedBefore ?? t('hr.jobPay.queue.unassigned'),
-                            after: formattedAfter,
-                          })}
+                          {sameBasis
+                            ? t('hr.jobPay.queue.payChangeLine', {
+                                basis: t(jobPayBasisMessageKey(line.afterBasis)),
+                                before: formattedBefore ?? t('hr.jobPay.queue.unassigned'),
+                                after: formattedAfter,
+                              })
+                            : t('hr.jobPay.queue.payChangeCrossBasisLine', {
+                                before: formattedBefore ?? t('hr.jobPay.queue.unassigned'),
+                                beforeBasis: t(jobPayBasisMessageKey(line.beforeBasis)),
+                                after: formattedAfter,
+                                afterBasis: t(jobPayBasisMessageKey(line.afterBasis)),
+                              })}
                         </Text>
                       );
                     })

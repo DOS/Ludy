@@ -12,6 +12,7 @@ import {
   classifyHrActionError,
   formatDecimalString,
   hrFailureMessageKey,
+  vietnamTodayDate,
   type HrActionFailureReason,
 } from './model.ts';
 
@@ -343,6 +344,7 @@ export type HrTodayWatchSourceItem = {
  */
 export function projectJobPayChangeTodayWatches(
   todayItems: readonly HrTodayWatchSourceItem[] | null | undefined,
+  todayIso: string = vietnamTodayDate(),
 ): HrActionFeedDisplayItem[] {
   if (!todayItems || todayItems.length === 0) return [];
   const watches: HrActionFeedDisplayItem[] = [];
@@ -366,9 +368,15 @@ export function projectJobPayChangeTodayWatches(
       raw.severity === 'critical' || raw.severity === 'warn' || raw.severity === 'info'
         ? raw.severity
         : 'warn';
+    const bucket: HrActionFeedBucket =
+      raw.id === 'hr-job-pay-change-scheduled-due'
+        ? dueDate && dueDate < todayIso
+          ? 'overdue'
+          : 'within_7d'
+        : 'attention';
     watches.push({
       id: raw.id,
-      bucket: raw.id === 'hr-job-pay-change-scheduled-due' && dueDate ? 'overdue' : 'attention',
+      bucket,
       severity,
       count,
       dueDate,

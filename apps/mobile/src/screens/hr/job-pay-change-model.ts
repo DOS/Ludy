@@ -243,7 +243,8 @@ export function resolvePayRateForBasis(
 }
 
 export interface JobPayChangeRateLine {
-  basis: HrJobPayChangePayBasis;
+  beforeBasis: HrJobPayChangePayBasis;
+  afterBasis: HrJobPayChangePayBasis;
   beforeRaw: string | null;
   afterRaw: string;
 }
@@ -251,7 +252,9 @@ export interface JobPayChangeRateLine {
 /**
  * Collects a Before/After pay line for EVERY non-null new rate column (`newBaseWage`,
  * `newHourlyRate`, `newPieceRate`) regardless of `newPayBasis`, so an approval card or
- * scheduled banner can never hide a saved pay change from the reviewer.
+ * scheduled banner can never hide a saved pay change from the reviewer. Always pairs the
+ * previous pay in force (`previousPayBasis` + its active rate) with its own `beforeBasis`
+ * so basis transitions never mislabel a monthly wage as hourly or show a stale unused column.
  */
 export function collectJobPayChangeRateLines(
   item: Pick<
@@ -266,7 +269,8 @@ export function collectJobPayChangeRateLines(
     | 'newPieceRate'
   >,
 ): JobPayChangeRateLine[] {
-  const previousFallback = resolvePayRateForBasis(item.previousPayBasis ?? 'monthly', {
+  const beforeBasis: HrJobPayChangePayBasis = item.previousPayBasis ?? 'monthly';
+  const beforeRaw = resolvePayRateForBasis(beforeBasis, {
     baseWage: item.previousBaseWage,
     hourlyRate: item.previousHourlyRate,
     pieceRate: item.previousPieceRate,
@@ -274,22 +278,25 @@ export function collectJobPayChangeRateLines(
   const lines: JobPayChangeRateLine[] = [];
   if (item.newBaseWage !== null) {
     lines.push({
-      basis: 'monthly',
-      beforeRaw: item.previousBaseWage ?? previousFallback,
+      beforeBasis,
+      afterBasis: 'monthly',
+      beforeRaw,
       afterRaw: item.newBaseWage,
     });
   }
   if (item.newHourlyRate !== null) {
     lines.push({
-      basis: 'hourly',
-      beforeRaw: item.previousHourlyRate ?? previousFallback,
+      beforeBasis,
+      afterBasis: 'hourly',
+      beforeRaw,
       afterRaw: item.newHourlyRate,
     });
   }
   if (item.newPieceRate !== null) {
     lines.push({
-      basis: 'piece_rate',
-      beforeRaw: item.previousPieceRate ?? previousFallback,
+      beforeBasis,
+      afterBasis: 'piece_rate',
+      beforeRaw,
       afterRaw: item.newPieceRate,
     });
   }
@@ -359,6 +366,17 @@ export function shouldBumpMutationEpochForPurgeTrigger(
   trigger: JobPayChangeCachePurgeTrigger,
 ): boolean {
   return trigger !== 'app-background';
+}
+
+/**
+ * Determines whether a failed `hr.jobPayChange.brief` call should degrade gracefully
+ * to `buildDeterministicJobPayChangeBrief` (transient rate-limit, network/5xx mapped to
+ * `offline`, or refusal) rather than surfacing a real validation/permission/not-found error.
+ */
+export function shouldFallbackToDeterministicJobPayBrief(
+  reason: JobPayChangeFailureReason,
+): boolean {
+  return reason === 'rate-limited' || reason === 'offline' || reason === 'refused';
 }
 
 export function formatJobPayMoney(

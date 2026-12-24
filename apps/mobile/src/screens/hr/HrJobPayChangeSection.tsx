@@ -90,6 +90,7 @@ import {
   jobPayQueueFilterMessageKey,
   jobPayQueueFilterTabLabelKey,
   shouldBumpMutationEpochForPurgeTrigger,
+  shouldFallbackToDeterministicJobPayBrief,
   type HrJobPayChangeBriefResult,
   type HrJobPayChangeListResult,
   type HrJobPayChangePreviewResult,
@@ -154,6 +155,7 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
   );
   const [selectedEmployeeId, setSelectedEmployeeId] = useState('');
   const [employeeSearch, setEmployeeSearch] = useState('');
+  const [managerSearch, setManagerSearch] = useState('');
   const [timelineOpen, setTimelineOpen] = useState(false);
   const [formOpen, setFormOpen] = useState(false);
   const [draft, setDraft] = useState<JobPayChangeDraftForm>(() =>
@@ -181,6 +183,7 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
 
   const mountedRef = useRef(true);
   const requestEpochRef = useRef(0);
+  const draftVersionRef = useRef(0);
   const mutationEpochRef = useRef(0);
   const lastRefreshSignalRef = useRef(refreshSignal);
   const revokedNotifiedRef = useRef<string | null>(null);
@@ -240,6 +243,7 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
   const wipeVolatileStateAndPurge = useCallback(
     (trigger: JobPayChangeCachePurgeTrigger) => {
       requestEpochRef.current += 1;
+      draftVersionRef.current += 1;
       purgeJobPayChangeQueriesForTrigger(qc, trigger);
       setPreviewBusy(false);
       setPreviewResult(null);
@@ -261,6 +265,7 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
       if (trigger === 'org-switch' || trigger === 'session-inactive' || trigger === 'lock') {
         setSelectedEmployeeId('');
         setEmployeeSearch('');
+        setManagerSearch('');
         setFormOpen(false);
         setDraft(createEmptyJobPayChangeDraft('', firstOfNextMonthIso(vietnamTodayDate())));
         setActionSuccess(null);
@@ -538,6 +543,16 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
   const timelineUpcomingSource = needsSeparateScheduledQuery
     ? (timelineScheduledQuery.data?.items ?? [])
     : allChanges;
+  const isTimelineScheduledStaleError =
+    needsSeparateScheduledQuery &&
+    timelineScheduledQuery.isError &&
+    timelineScheduledQuery.error.message === 'stale-session';
+  const timelineScheduledErrorReason =
+    needsSeparateScheduledQuery &&
+    timelineScheduledQuery.isError &&
+    !isTimelineScheduledStaleError
+      ? (timelineScheduledQuery.error.reason ?? 'refused')
+      : null;
 
   const employeeNameById = useMemo(() => {
     const map = new Map<string, string>();
@@ -569,6 +584,23 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
     return employees.filter((emp) => emp.displayName.toLowerCase().includes(query)).slice(0, 20);
   }, [employees, employeeSearch]);
 
+  const filteredManagers = useMemo(() => {
+    const candidates = employees.filter((emp) => emp.id !== draft.employeeId);
+    const query = managerSearch.trim().toLowerCase();
+    const matched = query
+      ? candidates.filter((emp) => emp.displayName.toLowerCase().includes(query))
+      : candidates;
+    const sliced = matched.slice(0, 20);
+    if (
+      draft.newManagerEmployeeId &&
+      !sliced.some((emp) => emp.id === draft.newManagerEmployeeId)
+    ) {
+      const selected = candidates.find((emp) => emp.id === draft.newManagerEmployeeId);
+      if (selected) return [selected, ...sliced];
+    }
+    return sliced;
+  }, [employees, draft.employeeId, draft.newManagerEmployeeId, managerSearch]);
+
   const selectedEmployee = useMemo(
     () => employees.find((emp) => emp.id === selectedEmployeeId) ?? null,
     [employees, selectedEmployeeId],
@@ -582,8 +614,16 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
 
   const handleSelectEmployee = useCallback(
     (employeeId: string) => {
+      draftVersionRef.current += 1;
       setSelectedEmployeeId(employeeId);
-      setDraft((prev) => ({ ...prev, employeeId }));
+      setDraft((prev) => ({
+        ...prev,
+        employeeId,
+        newManagerEmployeeId:
+          prev.newManagerEmployeeId === employeeId ? '' : prev.newManagerEmployeeId,
+      }));
+      setPreviewBusy(false);
+      setDraftBriefBusy(false);
       setPreviewResult(null);
       setDraftBrief(null);
       setActionError(null);
@@ -593,7 +633,10 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
   );
 
   const updateDraft = useCallback((patch: Partial<JobPayChangeDraftForm>) => {
+    draftVersionRef.current += 1;
     setDraft((prev) => ({ ...prev, ...patch }));
+    setPreviewBusy(false);
+    setDraftBriefBusy(false);
     setPreviewResult(null);
     setDraftBrief(null);
   }, []);
@@ -639,6 +682,7 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
   const handlePreviewDraft = useCallback(async () => {
     if (isReadOnly || previewBusy) return;
     const epoch = requestEpochRef.current;
+    const draftVersion = draftVersionRef.current;
     const scope = scopeRef.current;
     setPreviewBusy(true);
     setActionError(null);
@@ -654,7 +698,7 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
         role,
         locale,
       );
-      if (!isRequestFresh(epoch, scope)) return;
+      if (!isRequestFresh(epoch, scope) || draftVersionRef.current !== draftVersion) return;
       if (!outcome.ok) {
         if (outcome.reason === 'kernel-step-up') {
           setNeedsMfa(true);
@@ -666,7 +710,11 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
       }
       setPreviewResult(outcome.value);
     } finally {
-      if (mountedRef.current && requestEpochRef.current === epoch) {
+      if (
+        mountedRef.current &&
+        requestEpochRef.current === epoch &&
+        draftVersionRef.current === draftVersion
+      ) {
         setPreviewBusy(false);
       }
     }
@@ -681,6 +729,7 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
         return;
       }
       const epoch = requestEpochRef.current;
+      const draftVersion = draftVersionRef.current;
       const scope = scopeRef.current;
       setDraftBriefBusy(true);
       setActionError(null);
@@ -694,7 +743,7 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
           { draft: built.payload, lang: locale, checksOnly },
           role,
         );
-        if (!isRequestFresh(epoch, scope)) return;
+        if (!isRequestFresh(epoch, scope) || draftVersionRef.current !== draftVersion) return;
         if (!outcome.ok) {
           if (outcome.reason === 'kernel-step-up') {
             setNeedsMfa(true);
@@ -704,11 +753,7 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
           if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
             notifyScopeRevokedOnce(outcome.reason);
           }
-          const isTransientBriefFailure =
-            outcome.reason === 'rate-limited' ||
-            outcome.reason === 'network' ||
-            outcome.reason === 'refused';
-          if (previewResult && isTransientBriefFailure) {
+          if (previewResult && shouldFallbackToDeterministicJobPayBrief(outcome.reason)) {
             const fallbackReason =
               outcome.reason === 'rate-limited' ? 'rate_limited' : 'unavailable';
             setDraftBrief(buildDeterministicJobPayChangeBrief(previewResult, locale, fallbackReason));
@@ -719,7 +764,11 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
         }
         setDraftBrief(outcome.value);
       } finally {
-        if (mountedRef.current && requestEpochRef.current === epoch) {
+        if (
+          mountedRef.current &&
+          requestEpochRef.current === epoch &&
+          draftVersionRef.current === draftVersion
+        ) {
           setDraftBriefBusy(false);
         }
       }
@@ -803,7 +852,11 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
         return;
       }
       setActionSuccess(t('hr.jobPay.form.createdSuccess'));
+      draftVersionRef.current += 1;
       setFormOpen(false);
+      setManagerSearch('');
+      setPreviewBusy(false);
+      setDraftBriefBusy(false);
       setPreviewResult(null);
       setDraftBrief(null);
       setDraft(createEmptyJobPayChangeDraft(selectedEmployeeId, firstOfNextMonthIso(todayIso)));
@@ -1315,6 +1368,8 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
           isActive={isActive && isAppActive && timelineOpen}
           isReadOnly={isReadOnly}
           upcomingScheduledChanges={timelineUpcomingSource}
+          upcomingScheduledErrorReason={timelineScheduledErrorReason}
+          onRetryUpcomingScheduled={() => void timelineScheduledQuery.refetch()}
           busyChangeId={busyChangeId}
           onCancelScheduled={(change) => void handleCancelScheduled(change)}
           onApplyDueScheduled={(change) => void handleApplyDueScheduled(change)}
@@ -1464,6 +1519,21 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
               <Text style={[styles.meta, { color: palette.muted }]}>
                 {t('hr.jobPay.form.managerLabel')}
               </Text>
+              <TextInput
+                accessibilityLabel={t('hr.jobPay.form.managerLabel')}
+                value={managerSearch}
+                onChangeText={setManagerSearch}
+                placeholder={t('hr.jobPay.form.managerSearchPlaceholder')}
+                placeholderTextColor={palette.muted}
+                style={[
+                  styles.input,
+                  {
+                    borderColor: palette.border,
+                    color: palette.text,
+                    backgroundColor: palette.surface,
+                  },
+                ]}
+              />
               <ScrollView
                 horizontal
                 showsHorizontalScrollIndicator={false}
@@ -1475,18 +1545,18 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
                   selected={draft.newManagerEmployeeId === ''}
                   onPress={() => updateDraft({ newManagerEmployeeId: '' })}
                 />
-                {employees
-                  .filter((emp) => emp.id !== draft.employeeId)
-                  .slice(0, 15)
-                  .map((emp) => (
-                    <ChoiceChip
-                      key={emp.id}
-                      label={emp.displayName}
-                      selected={draft.newManagerEmployeeId === emp.id}
-                      onPress={() => updateDraft({ newManagerEmployeeId: emp.id })}
-                    />
-                  ))}
+                {filteredManagers.map((emp) => (
+                  <ChoiceChip
+                    key={emp.id}
+                    label={emp.displayName}
+                    selected={draft.newManagerEmployeeId === emp.id}
+                    onPress={() => updateDraft({ newManagerEmployeeId: emp.id })}
+                  />
+                ))}
               </ScrollView>
+              {managerSearch.trim().length > 0 && filteredManagers.length === 0 ? (
+                <Body tone="muted">{t('hr.jobPay.form.managerEmpty')}</Body>
+              ) : null}
             </View>
           ) : null}
 
@@ -2015,16 +2085,24 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
                     locale,
                   );
                   if (!formattedAfter) return null;
+                  const sameBasis = line.beforeBasis === line.afterBasis;
                   return (
                     <Text
-                      key={`rate:${line.basis}`}
+                      key={`rate:${line.beforeBasis}:${line.afterBasis}`}
                       style={[styles.body, { color: palette.text, fontWeight: '600' }]}
                     >
-                      {t('hr.jobPay.queue.payChangeLine', {
-                        basis: t(jobPayBasisMessageKey(line.basis)),
-                        before: formattedBefore ?? t('hr.jobPay.queue.unassigned'),
-                        after: formattedAfter,
-                      })}
+                      {sameBasis
+                        ? t('hr.jobPay.queue.payChangeLine', {
+                            basis: t(jobPayBasisMessageKey(line.afterBasis)),
+                            before: formattedBefore ?? t('hr.jobPay.queue.unassigned'),
+                            after: formattedAfter,
+                          })
+                        : t('hr.jobPay.queue.payChangeCrossBasisLine', {
+                            before: formattedBefore ?? t('hr.jobPay.queue.unassigned'),
+                            beforeBasis: t(jobPayBasisMessageKey(line.beforeBasis)),
+                            after: formattedAfter,
+                            afterBasis: t(jobPayBasisMessageKey(line.afterBasis)),
+                          })}
                     </Text>
                   );
                 })}
