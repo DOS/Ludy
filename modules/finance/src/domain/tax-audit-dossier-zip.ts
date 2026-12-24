@@ -1150,20 +1150,36 @@ function buildFolder04Entries(
   for (const cl of sortedChecklists) {
     rawScannedSum += cl.summary.scannedDocumentCount;
 
-    summaryRows.push([
-      cl.month,
-      cl.summary.scannedDocumentCount,
-      cl.summary.flaggedInvoiceCount,
-      cl.summary.completeInvoiceCount,
-      cl.summary.pendingReviewInvoiceCount,
-      cl.summary.waitingClientInvoiceCount,
-      cl.summary.incompleteInvoiceCount,
-      cl.summary.totalRequiredItems,
-      cl.summary.uploadedItemCount,
-      cl.summary.missingItemCount,
-      cl.summary.totalCitExposureVnd,
-      cl.summary.sourceTruncated ? 'yes' : 'no',
-    ]);
+    summaryRows.push(
+      ctx.isIntl
+        ? [
+            cl.month,
+            cl.summary.scannedDocumentCount,
+            cl.summary.flaggedInvoiceCount,
+            cl.summary.completeInvoiceCount,
+            cl.summary.pendingReviewInvoiceCount,
+            cl.summary.waitingClientInvoiceCount,
+            cl.summary.incompleteInvoiceCount,
+            cl.summary.totalRequiredItems,
+            cl.summary.uploadedItemCount,
+            cl.summary.missingItemCount,
+            cl.summary.sourceTruncated ? 'yes' : 'no',
+          ]
+        : [
+            cl.month,
+            cl.summary.scannedDocumentCount,
+            cl.summary.flaggedInvoiceCount,
+            cl.summary.completeInvoiceCount,
+            cl.summary.pendingReviewInvoiceCount,
+            cl.summary.waitingClientInvoiceCount,
+            cl.summary.incompleteInvoiceCount,
+            cl.summary.totalRequiredItems,
+            cl.summary.uploadedItemCount,
+            cl.summary.missingItemCount,
+            cl.summary.totalCitExposureVnd,
+            cl.summary.sourceTruncated ? 'yes' : 'no',
+          ],
+    );
 
     const sortedInvoices = [...cl.invoices].sort(
       (a, b) =>
@@ -1180,23 +1196,42 @@ function buildFolder04Entries(
         .filter((it) => it.state !== 'uploaded')
         .map((it) => `${it.kind}:${it.state}`)
         .join(';');
-      invoiceRows.push([
-        cl.month,
-        inv.invoiceDate,
-        inv.invoiceSeries,
-        inv.invoiceNumber,
-        inv.sellerName,
-        inv.sellerTaxCode ?? '',
-        inv.total,
-        inv.citExposure,
-        inv.categories.join(';'),
-        inv.status,
-        inv.requiredCount,
-        inv.uploadedCount,
-        inv.missingCount,
-        missingKinds,
-        inv.documentId,
-      ]);
+      invoiceRows.push(
+        ctx.isIntl
+          ? [
+              cl.month,
+              inv.invoiceDate,
+              inv.invoiceSeries,
+              inv.invoiceNumber,
+              inv.sellerName,
+              inv.sellerTaxCode ?? '',
+              inv.total,
+              inv.categories.join(';'),
+              inv.status,
+              inv.requiredCount,
+              inv.uploadedCount,
+              inv.missingCount,
+              missingKinds,
+              inv.documentId,
+            ]
+          : [
+              cl.month,
+              inv.invoiceDate,
+              inv.invoiceSeries,
+              inv.invoiceNumber,
+              inv.sellerName,
+              inv.sellerTaxCode ?? '',
+              inv.total,
+              inv.citExposure,
+              inv.categories.join(';'),
+              inv.status,
+              inv.requiredCount,
+              inv.uploadedCount,
+              inv.missingCount,
+              missingKinds,
+              inv.documentId,
+            ],
+      );
     }
   }
 
@@ -1221,20 +1256,36 @@ function buildFolder04Entries(
   const grandFlagged = uniqueInvoicesByDocId.size;
   const grandScanned = Math.max(grandFlagged, rawScannedSum - duplicateFlaggedOccurrences);
 
-  summaryRows.push([
-    'TOTAL',
-    grandScanned,
-    grandFlagged,
-    grandComplete,
-    grandPending,
-    grandWaiting,
-    grandIncomplete,
-    grandRequired,
-    grandUploaded,
-    grandMissing,
-    grandExposure.toFixed(),
-    sortedChecklists.some((c) => c.summary.sourceTruncated) ? 'yes' : 'no',
-  ]);
+  summaryRows.push(
+    ctx.isIntl
+      ? [
+          'TOTAL',
+          grandScanned,
+          grandFlagged,
+          grandComplete,
+          grandPending,
+          grandWaiting,
+          grandIncomplete,
+          grandRequired,
+          grandUploaded,
+          grandMissing,
+          sortedChecklists.some((c) => c.summary.sourceTruncated) ? 'yes' : 'no',
+        ]
+      : [
+          'TOTAL',
+          grandScanned,
+          grandFlagged,
+          grandComplete,
+          grandPending,
+          grandWaiting,
+          grandIncomplete,
+          grandRequired,
+          grandUploaded,
+          grandMissing,
+          grandExposure.toFixed(),
+          sortedChecklists.some((c) => c.summary.sourceTruncated) ? 'yes' : 'no',
+        ],
+  );
 
   return [
     {
@@ -1256,7 +1307,6 @@ function buildFolder04Entries(
               'Supplier',
               'Supplier tax ID',
               `Total (${ctx.bookCurrency})`,
-              `Estimated exposure (${ctx.bookCurrency})`,
               'Expense categories',
               'Evidence status',
               'Required items',
@@ -1308,7 +1358,6 @@ function buildFolder04Entries(
               'Total required items',
               'Uploaded items',
               'Missing items',
-              `Total estimated exposure (${ctx.bookCurrency})`,
               'Scan cap reached',
             ]
           : [

@@ -519,6 +519,7 @@ describe('tb-supporting-rollforward Global pack & 5-regime parity (#12513)', () 
     const bankCsv = entryMap.get('02_Bank_Reconciliation/bank_1010_reconciliation.csv')!;
     const tbIndexCsv = entryMap.get('03_TB_Supporting_Docs/tb_supporting_index.csv')!;
     const expCsv = entryMap.get('04_CIT_Expense_Evidence/expense_evidence.csv')!;
+    const expSummaryCsv = entryMap.get('04_CIT_Expense_Evidence/expense_evidence_summary.csv')!;
     const tbSummaryJson = JSON.parse(entryMap.get('03_TB_Supporting_Docs/tb_supporting_summary.json')!) as {
       regime?: string;
       bookCurrency?: string;
@@ -537,6 +538,9 @@ describe('tb-supporting-rollforward Global pack & 5-regime parity (#12513)', () 
       expect(csv, label).not.toContain('TK 112');
       expect(csv, label).not.toContain('TNDN');
     }
+    expect(expCsv).not.toContain('Estimated exposure');
+    expect(expSummaryCsv).not.toContain('Estimated exposure');
+    expect(expSummaryCsv).not.toContain('(VND)');
     expect(tbIndexCsv).toContain('1100');
     expect(tbIndexCsv).toContain('2400/2500');
     expect(tbSummaryJson.regime).toBe('us_gaap');

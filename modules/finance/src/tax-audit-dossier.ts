@@ -1481,8 +1481,44 @@ async function collectTaxAuditDossierData(
     );
     tbRollForwards.push(tbRf);
 
-    // Direct zero-duplication integration with Wave 8A-1 Folder 04_CIT_Expense_Evidence
-    const citCl = await evaluateCitExpenseEvidencePeriod(ctx, { month: ym, legalEntityId });
+    // Direct zero-duplication integration with Wave 8A-1 Folder 04_CIT_Expense_Evidence on VN regimes.
+    // International regimes (us_gaap, uk_gaap, ifrs_sme) do not apply Vietnam Circular 96/78 CIT rules,
+    // VND non-cash/fixed-asset thresholds, or non-VND customs-import assumptions.
+    const citCl: CitEvidenceChecklistResult = isInternationalRegime(tbRf.regime ?? 'tt133')
+      ? {
+          month: ym,
+          legalEntityId,
+          asOfDate: monthBounds(ym).last,
+          summary: {
+            scannedDocumentCount: 0,
+            flaggedInvoiceCount: 0,
+            completeInvoiceCount: 0,
+            pendingReviewInvoiceCount: 0,
+            waitingClientInvoiceCount: 0,
+            incompleteInvoiceCount: 0,
+            totalRequiredItems: 0,
+            uploadedItemCount: 0,
+            receivedPendingReviewItemCount: 0,
+            waitingClientItemCount: 0,
+            missingItemCount: 0,
+            byCategory: {
+              non_cash_over_threshold: 0,
+              fixed_asset_or_tool: 0,
+              services_consulting_marketing: 0,
+              office_rent_individual_landlord: 0,
+              import_goods: 0,
+              cross_period_accrual: 0,
+            },
+            totalCitExposureVnd: '0',
+            citRate: '0',
+            sourceTruncated: false,
+          },
+          invoices: [],
+          reminderDrafts: [],
+          reminderDraftVi: null,
+          sourceTruncated: false,
+        }
+      : await evaluateCitExpenseEvidencePeriod(ctx, { month: ym, legalEntityId });
     citChecklists.push(citCl);
   }
 
