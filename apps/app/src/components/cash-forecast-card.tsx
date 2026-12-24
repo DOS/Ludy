@@ -11,6 +11,7 @@ import { useLocale, useTranslations } from 'use-intl';
 import {
   EXPENSE_BUDGET_CATEGORIES,
   TAX_OBLIGATIONS,
+  isGlobalPack,
   type CashForecast,
   type CashForecastCashDipAlert,
   type CashForecastExplanation,
@@ -31,7 +32,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { CashForecastItems } from './cash-forecast-items.tsx';
 import { CashForecastLine } from './cash-forecast-line.tsx';
 import { LoadError, MoneyText } from './ui.tsx';
-import { useFormat } from '../i18n/provider.tsx';
+import { useFormat, useOrgCurrency } from '../i18n/provider.tsx';
 import { orpc } from '../lib/api.ts';
 import { useProjectsAppEnabled } from '../lib/cross-app-modules.ts';
 import { SAFETY_POLL_MS, pollEvery, useStreamLive } from '../lib/stream-hook.ts';
@@ -134,7 +135,17 @@ function Explanation({
 }
 
 // Deterministic 30-day cash-dip warning banner (#10611): works 100% with AI off, highlights the shortfall date and upcoming payroll/tax obligations, and links directly to overdue AR reminders and AP payment scheduling.
-function CashDipBanner({ alert, slug }: { alert: CashForecastCashDipAlert; slug?: string | undefined }) {
+function CashDipBanner({
+  alert,
+  slug,
+  isGlobalOrg,
+  currency,
+}: {
+  alert: CashForecastCashDipAlert;
+  slug?: string | undefined;
+  isGlobalOrg: boolean;
+  currency: string;
+}) {
   const t = useTranslations('financeCashForecast');
   const f = useFormat();
   const org = useQuery(orpc.org.get.queryOptions());
@@ -157,18 +168,24 @@ function CashDipBanner({ alert, slug }: { alert: CashForecastCashDipAlert; slug?
       </div>
       <p className="mt-1.5 break-words text-sm text-foreground" data-testid="cash-forecast-dip-summary">
         {t('dipAlert.summary', {
-          shortfall: f.money(alert.shortfall),
+          shortfall: f.money(alert.shortfall, currency),
           date: f.date(alert.date),
-          balance: f.money(alert.projectedBalance),
+          balance: f.money(alert.projectedBalance, currency),
         })}
       </p>
       {hasObligations && (
         <div className="mt-2 space-y-1 text-xs text-muted-foreground" data-testid="cash-forecast-dip-obligations">
-          <p className="font-medium text-foreground">{t('dipAlert.obligationsLine', { total: f.money(alert.obligations.total) })}</p>
+          <p className="font-medium text-foreground">{t('dipAlert.obligationsLine', { total: f.money(alert.obligations.total, currency) })}</p>
           {(hasPayroll || hasTax) && (
             <div className="flex flex-wrap gap-x-4 gap-y-1">
-              {hasPayroll && <span>{t('dipAlert.obligationsPayroll', { amount: f.money(alert.obligations.payroll) })}</span>}
-              {hasTax && <span>{t('dipAlert.obligationsTax', { amount: f.money(alert.obligations.tax) })}</span>}
+              {hasPayroll && (
+                <span>
+                  {t(isGlobalOrg ? 'dipAlert.obligationsPayrollGlobal' : 'dipAlert.obligationsPayroll', {
+                    amount: f.money(alert.obligations.payroll, currency),
+                  })}
+                </span>
+              )}
+              {hasTax && <span>{t('dipAlert.obligationsTax', { amount: f.money(alert.obligations.tax, currency) })}</span>}
             </div>
           )}
         </div>
@@ -209,7 +226,17 @@ function CashDipBanner({ alert, slug }: { alert: CashForecastCashDipAlert; slug?
 }
 
 // Itemized auto-projected recurring fixed expenses from active templates (#10611). Hidden when empty for clean 1-person company zero-state.
-function RecurringExpensesSection({ items, truncated }: { items: readonly CashForecastRecurringExpense[]; truncated: boolean }) {
+function RecurringExpensesSection({
+  items,
+  truncated,
+  isGlobalOrg,
+  currency,
+}: {
+  items: readonly CashForecastRecurringExpense[];
+  truncated: boolean;
+  isGlobalOrg: boolean;
+  currency: string;
+}) {
   const t = useTranslations('financeCashForecast');
   const f = useFormat();
   const [expanded, setExpanded] = useState(false);
@@ -232,20 +259,24 @@ function RecurringExpensesSection({ items, truncated }: { items: readonly CashFo
           )}
         </div>
         <MoneyText className="text-xs font-semibold text-foreground" data-testid="cash-forecast-recurring-total">
-          {f.money(total)}
+          {f.money(total, currency)}
         </MoneyText>
       </div>
       <p className="mt-1 text-xs text-subtle-foreground">{t('autoOutflows.recurringCount', { count: items.length })}</p>
       <ul className="mt-2 divide-y text-sm">
         {visibleItems.map((item, idx) => {
           const categoryKey = isExpenseCategory(item.category) ? item.category : 'office_other';
+          const categoryLabel =
+            isGlobalOrg && categoryKey === 'payroll_bhxh'
+              ? t('autoOutflows.payrollCategoryGlobal')
+              : t(`autoOutflows.categories.${categoryKey}`);
           return (
             <li key={`${item.templateId}:${item.period}:${item.dueDate}:${idx}`} className="flex flex-wrap items-center justify-between gap-2 py-2" data-testid="cash-forecast-recurring-row">
               <div className="min-w-0 flex-1">
-                <p className="break-words font-medium text-foreground">{t(`autoOutflows.categories.${categoryKey}`)}</p>
+                <p className="break-words font-medium text-foreground">{categoryLabel}</p>
                 <p className="text-xs text-subtle-foreground">{t('autoOutflows.recurringDue', { period: item.period, date: f.date(item.dueDate) })}</p>
               </div>
-              <MoneyText className="shrink-0 font-medium text-foreground">{f.money(item.amount)}</MoneyText>
+              <MoneyText className="shrink-0 font-medium text-foreground">{f.money(item.amount, currency)}</MoneyText>
             </li>
           );
         })}
@@ -274,7 +305,17 @@ function RecurringExpensesSection({ items, truncated }: { items: readonly CashFo
 }
 
 // Itemized auto-projected monthly payroll and statutory insurance outflow derived from posted ledger history (#10611). Hidden when no payroll baseline exists.
-function PayrollEstimateSection({ estimate, truncated }: { estimate: CashForecastPayrollEstimate | undefined; truncated: boolean }) {
+function PayrollEstimateSection({
+  estimate,
+  truncated,
+  isGlobalOrg,
+  currency,
+}: {
+  estimate: CashForecastPayrollEstimate | undefined;
+  truncated: boolean;
+  isGlobalOrg: boolean;
+  currency: string;
+}) {
   const t = useTranslations('financeCashForecast');
   const f = useFormat();
   if (!estimate || estimate.baselinePeriod === null || (isZero(estimate.monthlyTotal) && estimate.occurrences.length === 0)) return null;
@@ -284,7 +325,9 @@ function PayrollEstimateSection({ estimate, truncated }: { estimate: CashForecas
     <div className="mt-4 rounded-md border p-3" data-testid="cash-forecast-payroll-estimate">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <h3 className="text-xs font-medium text-foreground">{t('autoOutflows.payrollTitle')}</h3>
+          <h3 className="text-xs font-medium text-foreground">
+            {t(isGlobalOrg ? 'autoOutflows.payrollTitleGlobal' : 'autoOutflows.payrollTitle')}
+          </h3>
           <Badge variant="secondary" className={WRAPPING_BADGE_CLASS} data-testid="cash-forecast-payroll-badge">
             {t('autoOutflows.badge')}
           </Badge>
@@ -296,7 +339,7 @@ function PayrollEstimateSection({ estimate, truncated }: { estimate: CashForecas
         </div>
         {hasOccurrences && (
           <MoneyText className="text-xs font-semibold text-foreground" data-testid="cash-forecast-payroll-total">
-            {f.money(total)}
+            {f.money(total, currency)}
           </MoneyText>
         )}
       </div>
@@ -306,7 +349,7 @@ function PayrollEstimateSection({ estimate, truncated }: { estimate: CashForecas
             {t('autoOutflows.payrollBaseline', {
               period: estimate.baselinePeriod,
               day: String(estimate.payDayOfMonth),
-              monthly: f.money(estimate.monthlyTotal),
+              monthly: f.money(estimate.monthlyTotal, currency),
             })}
           </p>
           <ul className="mt-2 divide-y text-sm">
@@ -321,27 +364,32 @@ function PayrollEstimateSection({ estimate, truncated }: { estimate: CashForecas
                     {(hasNet || hasIns) && (
                       <p className="break-words text-xs text-muted-foreground">
                         {hasNet && hasIns
-                          ? t('autoOutflows.payrollNetAndInsurance', { net: f.money(occ.netPayAmount), insurance: f.money(occ.statutoryInsuranceAmount) })
+                          ? t(isGlobalOrg ? 'autoOutflows.payrollNetAndInsuranceGlobal' : 'autoOutflows.payrollNetAndInsurance', {
+                              net: f.money(occ.netPayAmount, currency),
+                              insurance: f.money(occ.statutoryInsuranceAmount, currency),
+                            })
                           : hasNet
-                            ? t('autoOutflows.payrollNetOnly', { net: f.money(occ.netPayAmount) })
-                            : t('autoOutflows.payrollInsuranceOnly', { insurance: f.money(occ.statutoryInsuranceAmount) })}
+                            ? t('autoOutflows.payrollNetOnly', { net: f.money(occ.netPayAmount, currency) })
+                            : t(isGlobalOrg ? 'autoOutflows.payrollInsuranceOnlyGlobal' : 'autoOutflows.payrollInsuranceOnly', {
+                                insurance: f.money(occ.statutoryInsuranceAmount, currency),
+                              })}
                       </p>
                     )}
                   </div>
-                  <MoneyText className="shrink-0 font-medium text-foreground">{f.money(occ.totalAmount)}</MoneyText>
+                  <MoneyText className="shrink-0 font-medium text-foreground">{f.money(occ.totalAmount, currency)}</MoneyText>
                 </li>
               );
             })}
           </ul>
           <p className="mt-2 text-xs text-subtle-foreground" data-testid="cash-forecast-payroll-dedup-note">
-            {t('autoOutflows.payrollDedupNote')}
+            {t(isGlobalOrg ? 'autoOutflows.payrollDedupNoteGlobal' : 'autoOutflows.payrollDedupNote')}
           </p>
         </>
       ) : (
         <p className="mt-2 text-xs text-subtle-foreground" data-testid="cash-forecast-payroll-all-deduped">
-          {t('autoOutflows.payrollAllDeduped', {
+          {t(isGlobalOrg ? 'autoOutflows.payrollAllDedupedGlobal' : 'autoOutflows.payrollAllDeduped', {
             period: estimate.baselinePeriod,
-            monthly: f.money(estimate.monthlyTotal),
+            monthly: f.money(estimate.monthlyTotal, currency),
           })}
         </p>
       )}
@@ -357,10 +405,12 @@ function PayrollEstimateSection({ estimate, truncated }: { estimate: CashForecas
 function ProjectInflowsSection({
   summary,
   includeProjectInflows,
+  isGlobalOrg,
   onToggleProjectInflows,
 }: {
   summary: CashForecastProjectInflowsSummary | undefined;
   includeProjectInflows: boolean;
+  isGlobalOrg: boolean;
   onToggleProjectInflows?: (() => void) | undefined;
 }) {
   const t = useTranslations('financeCashForecast');
@@ -447,7 +497,9 @@ function ProjectInflowsSection({
           <div className="mt-2 space-y-1 text-xs text-subtle-foreground">
             {summary.excludedAlreadyInvoicedCount > 0 && (
               <p data-testid="cash-forecast-project-inflows-excluded">
-                {t('projectInflows.excludedNote', { count: String(summary.excludedAlreadyInvoicedCount) })}
+                {t(isGlobalOrg ? 'projectInflows.excludedNoteGlobal' : 'projectInflows.excludedNote', {
+                  count: String(summary.excludedAlreadyInvoicedCount),
+                })}
               </p>
             )}
             {summary.otherCurrenciesCount > 0 && (
@@ -490,10 +542,17 @@ export function CashForecastView({
   const t = useTranslations('financeCashForecast');
   const obligations = useTranslations('taxCalendar.obligations');
   const f = useFormat();
+  const orgCurrency = useOrgCurrency();
+  const org = useQuery(orpc.org.get.queryOptions());
+  const orgMatchesSlug = Boolean(slug) && org.data?.slug === slug;
+  const isGlobalOrg = orgMatchesSlug && isGlobalPack(org.data);
+  const bookCurrency = orgMatchesSlug && org.data?.baseCurrency ? org.data.baseCurrency : orgCurrency;
   const explainVersion = useMemo(() => version ?? cashForecastExplainFingerprint(data), [data, version]);
   const negative = isNegative(data.low.balance);
-  const left = data.notIncluded.map((key) => t(`notIncluded.${key}`)).join(', ');
-  const showTaxSection = data.taxEstimates.length > 0 || !includeTaxEstimates;
+  const left = data.notIncluded
+    .map((key) => (isGlobalOrg && key === 'insurance' ? t('notIncluded.insuranceGlobal') : t(`notIncluded.${key}`)))
+    .join(', ');
+  const showTaxSection = !isGlobalOrg && (data.taxEstimates.length > 0 || !includeTaxEstimates);
   const showProjectInflowsSection = projectsAppEnabled || data.projectInflows !== undefined;
   const recurringExpenses = data.recurringExpenses ?? [];
   return (
@@ -508,16 +567,16 @@ export function CashForecastView({
       </div>
       <p className="mt-1 text-xs text-subtle-foreground">{t('subtitle')}</p>
       <Card className="mt-3 p-4">
-        <p className="text-sm text-muted-foreground">{t('opening', { date: f.date(data.asOf), amount: f.money(data.openingCash) })}</p>
+        <p className="text-sm text-muted-foreground">{t('opening', { date: f.date(data.asOf), amount: f.money(data.openingCash, bookCurrency) })}</p>
         <p className={negative ? 'mt-1 text-base font-semibold text-destructive' : 'mt-1 text-base font-semibold text-foreground'} data-testid="cash-forecast-low">
-          {t('low', { date: f.date(data.low.date), amount: f.money(data.low.balance) })}
+          {t('low', { date: f.date(data.low.date), amount: f.money(data.low.balance, bookCurrency) })}
         </p>
         {negative && (
           <p className="mt-1 text-xs text-destructive" role="status">
             {t('lowNegative')}
           </p>
         )}
-        {data.cashDipAlert && <CashDipBanner alert={data.cashDipAlert} slug={slug} />}
+        {data.cashDipAlert && <CashDipBanner alert={data.cashDipAlert} slug={slug} isGlobalOrg={isGlobalOrg} currency={bookCurrency} />}
         <CashForecastLine data={data} />
         <div className="mt-4">
           <Table>
@@ -543,9 +602,9 @@ export function CashForecastView({
                     {t('table.days', { days: c.days })}
                     <span className="block text-xs text-subtle-foreground">{f.date(c.date)}</span>
                   </TableHead>
-                  <TableCell className={isNegative(c.balance) ? 'text-right font-medium tabular-nums text-destructive' : 'text-right font-medium tabular-nums'}>{f.money(c.balance)}</TableCell>
-                  <TableCell className="text-right tabular-nums">{f.money(c.receipts)}</TableCell>
-                  <TableCell className="text-right tabular-nums">{f.money(c.payments)}</TableCell>
+                  <TableCell className={isNegative(c.balance) ? 'text-right font-medium tabular-nums text-destructive' : 'text-right font-medium tabular-nums'}>{f.money(c.balance, bookCurrency)}</TableCell>
+                  <TableCell className="text-right tabular-nums">{f.money(c.receipts, bookCurrency)}</TableCell>
+                  <TableCell className="text-right tabular-nums">{f.money(c.payments, bookCurrency)}</TableCell>
                 </TableRow>
               ))}
             </TableBody>
@@ -554,18 +613,19 @@ export function CashForecastView({
         <Explanation
           legalEntityId={data.legalEntityId}
           version={explainVersion}
-          includeTaxEstimates={includeTaxEstimates}
+          includeTaxEstimates={isGlobalOrg ? false : includeTaxEstimates}
           includeProjectInflows={includeProjectInflows}
         />
         {showProjectInflowsSection && (
           <ProjectInflowsSection
             summary={data.projectInflows}
             includeProjectInflows={includeProjectInflows}
+            isGlobalOrg={isGlobalOrg}
             onToggleProjectInflows={onToggleProjectInflows}
           />
         )}
-        <RecurringExpensesSection key={data.legalEntityId} items={recurringExpenses} truncated={data.truncated} />
-        <PayrollEstimateSection estimate={data.payrollEstimate} truncated={data.truncated} />
+        <RecurringExpensesSection key={data.legalEntityId} items={recurringExpenses} truncated={data.truncated} isGlobalOrg={isGlobalOrg} currency={bookCurrency} />
+        <PayrollEstimateSection estimate={data.payrollEstimate} truncated={data.truncated} isGlobalOrg={isGlobalOrg} currency={bookCurrency} />
         {showTaxSection && (
           <div className="mt-4 rounded-md border p-3" data-testid="cash-forecast-tax-estimates">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -601,7 +661,7 @@ export function CashForecastView({
                         </div>
                         <p className="text-xs text-subtle-foreground">{t('taxEstimates.dueDate', { date: f.date(est.dueDate) })}</p>
                       </div>
-                      <MoneyText className="shrink-0 font-medium text-foreground">{f.money(est.amount)}</MoneyText>
+                      <MoneyText className="shrink-0 font-medium text-foreground">{f.money(est.amount, bookCurrency)}</MoneyText>
                     </li>
                   ))}
                 </ul>
@@ -618,10 +678,10 @@ export function CashForecastView({
         )}
         <ul className="mt-4 space-y-1 text-xs text-subtle-foreground">
           <li>{data.estimatedPayables === false ? t('termsConcrete') : t('estimates', { days: String(data.payableTermsDays) })}</li>
-          {!isZero(data.overdueReceiptsNotCounted) && <li>{t('overdue', { amount: f.money(data.overdueReceiptsNotCounted) })}</li>}
-          {!isZero(data.unlinkedReceivablesNotCounted) && <li>{t('unlinked', { amount: f.money(data.unlinkedReceivablesNotCounted) })}</li>}
+          {!isZero(data.overdueReceiptsNotCounted) && <li>{t('overdue', { amount: f.money(data.overdueReceiptsNotCounted, bookCurrency) })}</li>}
+          {!isZero(data.unlinkedReceivablesNotCounted) && <li>{t('unlinked', { amount: f.money(data.unlinkedReceivablesNotCounted, bookCurrency) })}</li>}
           {data.notIncluded.length > 0 && <li>{t('notIncluded.line', { items: left })}</li>}
-          {data.taxMarkers.length > 0 && (
+          {!isGlobalOrg && data.taxMarkers.length > 0 && (
             <li>
               {t('taxMarkers')}{' '}
               {data.taxMarkers.map((m) => `${f.date(m.dueDate)} ${isObligation(m.obligation) ? obligations(m.obligation) : m.obligation}`).join('; ')}

@@ -1,0 +1,391 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Global pack UI, currency precision, and fail-closed org-guard regression tests for Cash Count and Cash Forecast (#12342).
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import type { ReactNode } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { IntlProvider } from 'use-intl';
+import { describe, expect, it, vi } from 'vitest';
+import type { CashCountWorksheet, CashForecast } from '@ludy/kernel-contract';
+import { en } from '../src/i18n/messages/en.ts';
+import { vi as viMessages } from '../src/i18n/messages/vi.ts';
+import { OrgCurrencyProvider } from '../src/i18n/provider.tsx';
+import { catalog, setActiveLocale } from '../src/i18n/runtime.ts';
+import {
+  CASH_SHORTAGE_ACCOUNT,
+  CASH_SURPLUS_ACCOUNT,
+  GLOBAL_CASH_SHORTAGE_ACCOUNT,
+  GLOBAL_CASH_SURPLUS_ACCOUNT,
+  buildCashCountCsv,
+  cashCountCsvFilename,
+  cashCountMinorUnits,
+  cashGapEntry,
+  cashGapVoucher,
+  denominationProblems,
+  denominationTotal,
+  isValidCashCountAmount,
+  resolveCashGapAccounts,
+} from '../src/lib/cash-count.ts';
+
+vi.mock('@tanstack/react-router', () => ({
+  Link: ({
+    children,
+    to,
+    params,
+    hash,
+    className,
+    'data-testid': testId,
+  }: {
+    children?: ReactNode;
+    to?: string;
+    params?: Record<string, string>;
+    hash?: string;
+    className?: string;
+    'data-testid'?: string;
+  }) => {
+    let href = to ?? '#';
+    if (params) {
+      for (const [k, v] of Object.entries(params)) href = href.replace(`$${k}`, encodeURIComponent(v));
+    }
+    if (hash) href = `${href}#${hash}`;
+    return (
+      <a href={href} className={className} data-testid={testId}>
+        {children}
+      </a>
+    );
+  },
+}));
+
+vi.mock('../src/lib/api.ts', () => {
+  const node = (path: string[]): unknown =>
+    new Proxy(() => undefined, {
+      get: (_t, prop: string) => {
+        if (prop === 'queryOptions') return () => ({ queryKey: path, queryFn: () => Promise.reject(new Error('not fetched')) });
+        if (prop === 'mutationOptions') return (opts?: object) => ({ mutationFn: () => Promise.reject(new Error('not mutated')), ...opts });
+        if (prop === 'key') return () => path;
+        return node([...path, prop]);
+      },
+    });
+  return { orpc: node([]), client: node([]), queryClient: {}, errorMessage: (e: unknown) => String(e) };
+});
+
+const { CashCountCard } = await import('../src/components/cash-count-card.tsx');
+const { CashForecastView } = await import('../src/components/cash-forecast-card.tsx');
+
+const ENTITY_ID = '0192f0aa-1111-7222-8333-944445555777';
+const day = (n: number) => new Date(Date.UTC(2026, 11, 1 + n)).toISOString().slice(0, 10);
+
+function renderWithContext(
+  node: ReactNode,
+  opts: {
+    locale?: 'en' | 'vi';
+    currency?: string;
+    org?: Record<string, unknown>;
+    worksheet?: CashCountWorksheet;
+  } = {},
+): string {
+  const locale = opts.locale ?? 'en';
+  setActiveLocale(locale);
+  const qc = new QueryClient();
+  if (opts.org) qc.setQueryData(['org', 'get'], opts.org);
+  if (opts.worksheet) qc.setQueryData(['cashCount', 'worksheet'], opts.worksheet);
+  return renderToStaticMarkup(
+    <QueryClientProvider client={qc}>
+      <OrgCurrencyProvider currency={opts.currency ?? 'VND'}>
+        <IntlProvider locale={locale} messages={catalog(locale)} timeZone="UTC">
+          {node}
+        </IntlProvider>
+      </OrgCurrencyProvider>
+    </QueryClientProvider>,
+  );
+}
+
+const GLOBAL_FORECAST: CashForecast = {
+  legalEntityId: ENTITY_ID,
+  asOf: '2026-12-01',
+  openingCash: '10000.50',
+  empty: false,
+  series: Array.from({ length: 91 }, (_, i) => ({ date: day(i), balance: i === 10 ? '-500.25' : '10000.50' })),
+  checkpoints: [
+    { days: 30, date: day(30), balance: '8500.25', receipts: '3000.00', payments: '4500.25' },
+    { days: 60, date: day(60), balance: '9200.75', receipts: '6000.50', payments: '6800.25' },
+    { days: 90, date: day(90), balance: '11500.00', receipts: '9500.00', payments: '8000.50' },
+  ],
+  low: { date: day(10), balance: '-500.25' },
+  topItems: [],
+  overdueReceiptsNotCounted: '0',
+  unlinkedReceivablesNotCounted: '0',
+  payableTermsDays: 30,
+  notIncluded: ['payroll', 'insurance', 'tax'],
+  taxMarkers: [{ obligation: 'vat_return', period: '2026-11', dueDate: '2026-12-20' }],
+  taxEstimates: [],
+  includeTaxEstimates: false,
+  cashDipAlert: {
+    date: day(10),
+    projectedBalance: '-500.25',
+    shortfall: '500.25',
+    obligations: { payroll: '4000.00', tax: '0', total: '4000.00' },
+    actionLinks: ['overdue_ar', 'ap_batch'],
+  },
+  recurringExpenses: [
+    { templateId: 't1', category: 'payroll_bhxh', period: '2026-12', dueDate: '2026-12-15', amount: '4000.00' },
+  ],
+  payrollEstimate: {
+    baselinePeriod: '2026-11',
+    payDayOfMonth: 5,
+    monthlyTotal: '4000.50',
+    occurrences: [
+      {
+        period: '2026-12',
+        dueDate: '2026-12-05',
+        netPayAmount: '3200.25',
+        statutoryInsuranceAmount: '800.25',
+        totalAmount: '4000.50',
+      },
+    ],
+  },
+  projectInflows: {
+    available: true,
+    currency: 'USD',
+    total30: '1500.00',
+    total60: '1500.00',
+    total90: '1500.00',
+    itemCount: 1,
+    byConfidence: { high: '1500.00', medium: '0', projected: '0' },
+    excludedAlreadyInvoicedCount: 2,
+    otherCurrenciesCount: 0,
+    truncated: false,
+  },
+  includeProjectInflows: true,
+  truncated: false,
+};
+
+describe('Global Cash Count decimal currency & suspense logic (#12342)', () => {
+  it('preserves 2-decimal precision for USD/EUR/SGD and uses 1120/2390 suspense accounts on 1000 accounts', () => {
+    expect(GLOBAL_CASH_SHORTAGE_ACCOUNT).toBe('1120');
+    expect(GLOBAL_CASH_SURPLUS_ACCOUNT).toBe('2390');
+    expect(cashCountMinorUnits('USD')).toBe(2);
+    expect(cashCountMinorUnits('EUR')).toBe(2);
+    expect(cashCountMinorUnits('SGD')).toBe(2);
+    expect(cashCountMinorUnits('KWD')).toBe(3);
+    expect(cashCountMinorUnits('VND')).toBe(0);
+    expect(cashCountMinorUnits('JPY')).toBe(0);
+
+    expect(cashGapEntry('1000', '12.50', { currency: 'USD', isGlobalPack: true })).toEqual([
+      { account: '1120', debit: '12.50', credit: '0' },
+      { account: '1000', debit: '0', credit: '12.50' },
+    ]);
+    expect(cashGapEntry('1000.PETTY', '-7.25', { currency: 'EUR', isGlobalPack: true })).toEqual([
+      { account: '1000.PETTY', debit: '7.25', credit: '0' },
+      { account: '2390', debit: '0', credit: '7.25' },
+    ]);
+    expect(cashGapEntry('1000', '12.345', { currency: 'SGD' })).toEqual([
+      { account: '1120', debit: '12.35', credit: '0' },
+      { account: '1000', debit: '0', credit: '12.35' },
+    ]);
+    expect(cashGapEntry('1000', '0.004', { currency: 'USD' })).toEqual([]);
+    expect(cashGapEntry('1000', '0.01', { currency: 'USD' })).toEqual([
+      { account: '1120', debit: '0.01', credit: '0' },
+      { account: '1000', debit: '0', credit: '0.01' },
+    ]);
+    expect(cashGapEntry('1000', '1.255', { currency: 'KWD' })).toEqual([
+      { account: '1120', debit: '1.255', credit: '0' },
+      { account: '1000', debit: '0', credit: '1.255' },
+    ]);
+  });
+
+  it('preserves 100% Vietnam TT133/TT99 whole-dong 1381/3381 behavior', () => {
+    expect(cashGapEntry('1111', '200000')).toEqual([
+      { account: CASH_SHORTAGE_ACCOUNT, debit: '200000', credit: '0' },
+      { account: '1111', debit: '0', credit: '200000' },
+    ]);
+    expect(cashGapEntry('111', '-100000', { currency: 'VND', isGlobalPack: false })).toEqual([
+      { account: '111', debit: '100000', credit: '0' },
+      { account: CASH_SURPLUS_ACCOUNT, debit: '0', credit: '100000' },
+    ]);
+    expect(cashGapEntry('1111', '0.4', { currency: 'VND' })).toEqual([]);
+    expect(resolveCashGapAccounts({ account: '1111', isGlobalPack: false })).toEqual({
+      shortage: '1381',
+      surplus: '3381',
+    });
+  });
+
+  it('prepares human-approved journal voucher copy for Global decimal cash gaps without auto-posting', () => {
+    const voucher = cashGapVoucher(
+      '1000',
+      '12.50',
+      '2026-12-01',
+      { description: 'Cash count difference on 01/12/2026', note: 'Starts in 1120' },
+      { currency: 'USD', isGlobalPack: true },
+    );
+    expect(voucher).toEqual({
+      description: 'Cash count difference on 01/12/2026',
+      date: '2026-12-01',
+      note: 'Starts in 1120',
+      lines: [
+        { account: '1120', debit: '12.50', credit: '' },
+        { account: '1000', debit: '', credit: '12.50' },
+      ],
+    });
+  });
+
+  it('validates decimal amounts and coin denominations per currency and formats Global CSV filename', () => {
+    expect(isValidCashCountAmount('12.50', 'USD')).toBe(true);
+    expect(isValidCashCountAmount('12.505', 'USD')).toBe(false);
+    expect(isValidCashCountAmount('12.505', 'KWD')).toBe(true);
+    expect(
+      denominationTotal(
+        [
+          { denomination: '20', count: '5' },
+          { denomination: '0.25', count: '3' },
+          { denomination: '0.01', count: '4' },
+        ],
+        'USD',
+      ),
+    ).toBe('100.79');
+    expect(denominationProblems([{ denomination: '0.005', count: '1' }], 'USD')).toEqual([0]);
+    expect(cashCountCsvFilename('2026-12-01', { isGlobalPack: true })).toBe('cash-count-2026-12-01.csv');
+    expect(cashCountCsvFilename('2026-12-01')).toBe('kiem-quy-2026-12-01.csv');
+
+    const csv = buildCashCountCsv(
+      {
+        date: '2026-12-01',
+        account: '1000',
+        bookBalance: '100.75',
+        counted: '88.25',
+        rows: [],
+        reason: '=SUM(A1)',
+        conclusion: 'Reviewed',
+        accountantName: 'Alex',
+        treasurerName: 'Sam',
+      },
+      {
+        title: 'Cash count record (USD)',
+        date: 'Count date',
+        account: 'Cash account',
+        book: 'Balance per cash book',
+        counted: 'Amount counted',
+        denomination: 'Denomination',
+        count: 'Notes or coins',
+        amount: 'Amount',
+        gap: 'Difference',
+        gapKind: { shortage: 'Shortage', surplus: 'Surplus', none: 'Matches' },
+        reason: 'Reason',
+        conclusion: 'Conclusion',
+        accountant: 'Accountant',
+        treasurer: 'Treasurer',
+      },
+    );
+    expect(csv).toContain('Difference,12.5,Shortage');
+    expect(csv).toContain("Reason,'=SUM(A1)");
+  });
+});
+
+describe('CashCountCard & CashForecastView Global pack UI and fail-closed guards (#12342)', () => {
+  const globalWorksheet: CashCountWorksheet = {
+    date: '2026-12-01',
+    legalEntityId: ENTITY_ID,
+    books: 'tt133',
+    bookAvailable: true,
+    accounts: [{ account: '1000', bookBalance: '1250.50', supported: true }],
+  };
+
+  it('renders Global CashCountCard with 1000 account, USD formatting, no Circular 133/99 note, and no coworker chat', () => {
+    const html = renderWithContext(
+      <CashCountCard slug="acme-us" legalEntityId={ENTITY_ID} ready today={new Date(2026, 11, 1)} />,
+      {
+        locale: 'en',
+        currency: 'USD',
+        org: { slug: 'acme-us', role: 'owner', localizationPack: 'global', baseCurrency: 'USD' },
+        worksheet: globalWorksheet,
+      },
+    );
+    expect(html).toContain('1000');
+    expect(html).toContain('$1,250.50');
+    expect(html).toContain('Amount counted (USD)');
+    expect(html).not.toContain('Circular 133');
+    expect(html).not.toContain('Circular 99');
+    expect(html).not.toContain('(dong)');
+    expect(html).not.toContain('Hỏi Ly');
+    expect(html).toContain('min-h-11');
+  });
+
+  it('fails closed to VN mode on CashCountCard when cached org slug does not match route slug', () => {
+    const html = renderWithContext(
+      <CashCountCard slug="vn-shop" legalEntityId={ENTITY_ID} ready today={new Date(2026, 11, 1)} />,
+      {
+        locale: 'en',
+        currency: 'VND',
+        org: { slug: 'acme-us', role: 'owner', localizationPack: 'global', baseCurrency: 'USD' },
+        worksheet: {
+          date: '2026-12-01',
+          legalEntityId: ENTITY_ID,
+          books: 'tt133',
+          bookAvailable: true,
+          accounts: [{ account: '1111', bookBalance: '5000000', supported: true }],
+        },
+      },
+    );
+    expect(html).toContain('Amount counted (dong)');
+    expect(html).toContain('Circular 133');
+    expect(html).toContain('1111');
+  });
+
+  it('renders Global CashForecastView with USD decimals, Global payroll/AR labels, and zero VN tax sections/markers', () => {
+    const html = renderWithContext(
+      <CashForecastView data={GLOBAL_FORECAST} slug="acme-us" includeTaxEstimates={false} projectsAppEnabled includeProjectInflows />,
+      {
+        locale: 'en',
+        currency: 'USD',
+        org: { slug: 'acme-us', role: 'owner', localizationPack: 'global', baseCurrency: 'USD' },
+      },
+    );
+    expect(html).toContain('$10,000.50');
+    expect(html).toContain('Projected payroll &amp; benefits');
+    expect(html).toContain('Payroll taxes &amp; benefits');
+    expect(html).toContain('Payroll &amp; Benefits');
+    expect(html).toContain('Accounts Receivable (1100)');
+    expect(html).not.toContain('BHXH');
+    expect(html).not.toContain('AR 131');
+    expect(html).not.toContain('data-testid="cash-forecast-tax-estimates"');
+    expect(html).not.toContain('Tax due dates in the next 30 days');
+    expect(html).not.toContain('Hỏi Ly');
+  });
+
+  it('fails closed on CashForecastView when cached org slug mismatches route slug', () => {
+    const html = renderWithContext(
+      <CashForecastView data={GLOBAL_FORECAST} slug="vn-shop" includeTaxEstimates={false} projectsAppEnabled includeProjectInflows />,
+      {
+        locale: 'en',
+        currency: 'VND',
+        org: { slug: 'acme-us', role: 'owner', localizationPack: 'global', baseCurrency: 'USD' },
+      },
+    );
+    expect(html).toContain('data-testid="cash-forecast-tax-estimates"');
+    expect(html).toContain('Tax due dates in the next 30 days');
+    expect(html).toContain('Payroll &amp; BHXH');
+    expect(html).toContain('AR 131');
+  });
+
+  it('keeps 1:1 en.ts and vi.ts i18n key parity and zero em dashes in Cash Forecast and Cash Count messages', () => {
+    expect(Object.keys(viMessages.financeCashForecast.projectInflows).sort()).toEqual(
+      Object.keys(en.financeCashForecast.projectInflows).sort(),
+    );
+    expect(Object.keys(viMessages.financeCashForecast.dipAlert).sort()).toEqual(
+      Object.keys(en.financeCashForecast.dipAlert).sort(),
+    );
+    expect(Object.keys(viMessages.financeCashForecast.autoOutflows).sort()).toEqual(
+      Object.keys(en.financeCashForecast.autoOutflows).sort(),
+    );
+    expect(Object.keys(viMessages.financeCashForecast.notIncluded).sort()).toEqual(
+      Object.keys(en.financeCashForecast.notIncluded).sort(),
+    );
+    expect(Object.keys(viMessages.financeOverview.cashCount).sort()).toEqual(
+      Object.keys(en.financeOverview.cashCount).sort(),
+    );
+    expect(Object.keys(viMessages.financeOverview.cashCount.record).sort()).toEqual(
+      Object.keys(en.financeOverview.cashCount.record).sort(),
+    );
+    const serialized = JSON.stringify([en.financeCashForecast, viMessages.financeCashForecast, en.financeOverview.cashCount, viMessages.financeOverview.cashCount]);
+    expect(serialized).not.toContain('\u2014');
+  });
+});
