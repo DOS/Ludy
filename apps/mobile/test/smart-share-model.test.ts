@@ -158,14 +158,14 @@ describe('Mobile smart-share-model ADR-0047 & formatting', () => {
   it('scrubs PII, URLs, phones (incl. dotted +84 and adjacent numbers), emails, UUIDs, spelled-out/spaced IDs, and long dashes while keeping valid amounts, dates, and headcounts', () => {
     const raw =
       'Gửi tới khach@demo.vn, https://files.example.com/a?ticket=1, www.site.vn/b, zalo.me/g/abc, ' +
-      '/api/meetings/x/audio?ticket=2, +84 912 345 678, +84.912.345.678, +84 (0)912 345 678, +84 91 234 56 78, +84 9 1234 5678, 84912345678, 0912-345-678, ' +
-      '028 38256789, 024 38256789, 091 2345678, 090 123 45 67, 11111111-1111-4111-8111-111111111111, ' +
+      '/api/meetings/x/audio?ticket=2, +84 912 345 678, +84.912.345.678, +84 (0)912 345 678, (+84) 912 345 678, (+84)912345678, (84) 912 345 678, +84 91 234 56 78, +84 9 1234 5678, 84912345678, 0912-345-678, ' +
+      '028 38256789, 024 38256789, 091 2345678, 090 123 45 67, 0912\u00a0345\u00a0678, 11111111-1111-4111-8111-111111111111, ' +
       '0912 345 678\n0987 654 321 và 0901 222 333 0909 888 777\n0912 345 678\n15 người tham dự, ' +
-      'CCCD: 079123456789, STK Vietcombank 1234567890, số tài khoản 19001234567, mã số thuế là 3701234567, căn cước công dân: 001095012345 \u2014 ' +
+      'CCCD: 079\u00a0123\u00a0456\u00a0789, CMND 012.345.678, STK 190.345.678, STK Vietcombank 1234567890, số tài khoản 19001234567, mã số thuế là 3701234567, căn cước công dân: 001095012345 \u2014 ' +
       'Doanh thu +500.000.000đ, họp ngày 05-01-2026 14:00, giao TP.HCM/Hà Nội 1.500.000/tháng';
     const clean = scrubMobileExternalShareText(raw);
     expect(clean).not.toMatch(
-      /khach@demo\.vn|https:\/\/|www\.|zalo\.me|\/api\/|912 345 678|912\.345\.678|\(0\)912|91 234 56 78|56 78|9 1234 5678|84912345678|0912-345-678|028 38256789|024 38256789|091 2345678|090 123 45 67|0987 654 321|0901 222 333|0909 888 777|11111111-1111|079123456789|1234567890|19001234567|3701234567|001095012345|[\u2013\u2014]/,
+      /khach@demo\.vn|https:\/\/|www\.|zalo\.me|\/api\/|912 345 678|912345678|912\.345\.678|\(0\)912|91 234 56 78|56 78|9 1234 5678|84912345678|0912-345-678|028 38256789|024 38256789|091 2345678|090 123 45 67|0987 654 321|0901 222 333|0909 888 777|11111111-1111|079|012\.345\.678|190\.345\.678|1234567890|19001234567|3701234567|001095012345|[\u2013\u2014]/,
     );
     expect(clean).toContain('15 người tham dự');
     expect(clean).toContain('+500.000.000đ');
@@ -212,7 +212,7 @@ describe('Mobile smart-share-model ADR-0047 & formatting', () => {
     }
   });
 
-  it('never leaks staff email in followup_email and omits deal/project/fallback chips from customer greetings', () => {
+  it('never leaks staff email in followup_email and omits email-only/deal/project/fallback chips from customer greetings', () => {
     const emailPack = buildMobileSmartSharePack({
       role: 'member',
       results: makeResults(),
@@ -220,10 +220,20 @@ describe('Mobile smart-share-model ADR-0047 & formatting', () => {
       locale: 'vi',
       title: 'Họp triển khai dự án',
       orgMembers: [{ userId: USER_AN, displayName: null, email: 'staff-only@acme.vn' } as unknown as OrgMemberSummary],
+      selectedAudiences: [
+        {
+          id: `reader:${USER_BINH}`,
+          kind: 'reader',
+          category: 'internal',
+          label: 'binh@acme.vn',
+          recommendedFormat: 'internal_team',
+        },
+      ],
     });
     expect(emailPack.ok).toBe(true);
     if (emailPack.ok) {
       expect(emailPack.text).not.toContain('staff-only@acme.vn');
+      expect(emailPack.text).not.toContain('binh@acme.vn');
       expect(emailPack.text).toContain('An');
     }
 

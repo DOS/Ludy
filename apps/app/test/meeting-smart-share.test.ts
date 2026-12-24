@@ -187,11 +187,11 @@ describe('meeting-smart-share PII scrubbing and Zalo 2000-char bound', () => {
     const dirty = [
       'Liên hệ khach@congty.vn hoặc https://files.example.com/bao-gia?ticket=abc và www.demo.vn/x',
       'Link nội bộ /api/meetings/123/audio?ticket=xyz và zalo.me/g/room123',
-      'SĐT: +84 912 345 678 hoặc +84.912.345.678 hoặc +84 (0)912 345 678 hoặc +84 91 234 56 78 hoặc +84 9 1234 5678 hoặc 84912345678 hoặc 0912.345.678 hoặc (028) 3822 1234',
-      'Số cố định và di động: 028 38256789, 024 38256789, 091 2345678, 090 123 45 67',
+      'SĐT: +84 912 345 678 hoặc +84.912.345.678 hoặc +84 (0)912 345 678 hoặc (+84) 912 345 678 hoặc (+84)912345678 hoặc (84) 912 345 678 hoặc +84 91 234 56 78 hoặc +84 9 1234 5678 hoặc 84912345678 hoặc 0912.345.678 hoặc (028) 3822 1234',
+      'Số cố định và di động: 028 38256789, 024 38256789, 091 2345678, 090 123 45 67, 0912\u00a0345\u00a0678',
       '0912 345 678\n0987 654 321 và 0901 222 333 0909 888 777',
       '0912 345 678\n15 người tham dự',
-      'UUID 11111111-1111-4111-8111-111111111111 và CCCD: 079123456789',
+      'UUID 11111111-1111-4111-8111-111111111111 và CCCD: 079\u00a0123\u00a0456\u00a0789 và CMND 012.345.678 và STK 190.345.678',
       'STK Vietcombank 1234567890, chuyển vào số tài khoản 19001234567, mã số thuế là 3701234567, căn cước công dân: 001095012345',
       'Doanh thu +500.000.000đ, họp ngày 05-01-2026 14:00 và lịch 08.02.2026 09:30',
       'Giao hàng TP.HCM/Hà Nội \u2014 giá 1.500.000/tháng \u2013 Mr.An/Ms.Binh theo 01.2026.TT/BTC',
@@ -204,6 +204,7 @@ describe('meeting-smart-share PII scrubbing and Zalo 2000-char bound', () => {
     expect(cleaned).not.toContain('/api/meetings');
     expect(cleaned).not.toContain('zalo.me');
     expect(cleaned).not.toContain('912 345 678');
+    expect(cleaned).not.toContain('912345678');
     expect(cleaned).not.toContain('912.345.678');
     expect(cleaned).not.toContain('(0)912');
     expect(cleaned).not.toContain('91 234 56 78');
@@ -220,7 +221,9 @@ describe('meeting-smart-share PII scrubbing and Zalo 2000-char bound', () => {
     expect(cleaned).not.toContain('0909 888 777');
     expect(cleaned).not.toContain('3822 1234');
     expect(cleaned).not.toContain('11111111-1111-4111-8111-111111111111');
-    expect(cleaned).not.toContain('079123456789');
+    expect(cleaned).not.toContain('079');
+    expect(cleaned).not.toContain('012.345.678');
+    expect(cleaned).not.toContain('190.345.678');
     expect(cleaned).not.toContain('1234567890');
     expect(cleaned).not.toContain('19001234567');
     expect(cleaned).not.toContain('3701234567');
@@ -340,7 +343,8 @@ describe('meeting-smart-share PII scrubbing and Zalo 2000-char bound', () => {
       expect(enPack.body).toContain('3. Action items');
     }
 
-    // Staff member with no displayName falls back to item.who in followup_email (never leaks staff email).
+    // Staff member with no displayName falls back to item.who in followup_email (never leaks staff email),
+    // and selecting an email-only chip never puts an email address into the greeting.
     const noDisplayPack = buildSmartSharePack({
       role: 'member',
       results: makeResults(),
@@ -348,10 +352,20 @@ describe('meeting-smart-share PII scrubbing and Zalo 2000-char bound', () => {
       locale: 'vi',
       title: 'Họp chốt kế hoạch tháng 1',
       orgMembers: [{ userId: USER_AN, displayName: null, email: 'internal-staff@acme.vn' }],
+      selectedAudiences: [
+        {
+          id: `reader:${USER_BINH}`,
+          kind: 'reader',
+          category: 'internal',
+          label: 'binh@acme.vn',
+          recommendedFormat: 'internal_team',
+        },
+      ],
     });
     expect(noDisplayPack.ok).toBe(true);
     if (noDisplayPack.ok) {
       expect(noDisplayPack.body).not.toContain('internal-staff@acme.vn');
+      expect(noDisplayPack.body).not.toContain('binh@acme.vn');
       expect(noDisplayPack.body).toContain('An');
     }
   });
@@ -522,6 +536,30 @@ describe('meeting-smart-share redaction detection, audiences, and Vy prompt safe
     expect(prompt).not.toContain('https://internal.example.com/doc');
     expect(prompt).not.toContain('SECRET_DRAFT_SUMMARY');
     expect(prompt).not.toMatch(/\b(?:Hỏi|Ask)\s+(?:Ly|Uy|Dy|My|Ty)\b/);
+
+    // Very long published minutes stay strictly below the 32,768 UTF-8 byte coworker chat ceiling.
+    const hugePack = buildSmartSharePack({
+      role: 'owner',
+      results: makeResults({
+        published: {
+          ...makeResults().published!,
+          summary: 'Biên bản họp tổng kết quý với rất nhiều đầu mục chi tiết cần rà soát. '.repeat(600),
+        },
+      }),
+      format: 'internal_team',
+      locale: 'vi',
+      title: 'Họp tổng kết dự án lớn',
+    });
+    expect(hugePack.ok).toBe(true);
+    if (hugePack.ok) {
+      const hugePrompt = buildSmartShareVyPolishPrompt({
+        pack: hugePack,
+        title: 'Họp tổng kết dự án lớn',
+        locale: 'vi',
+      });
+      expect(new TextEncoder().encode(hugePrompt).byteLength).toBeLessThan(32_768);
+      expect(hugePrompt).toBe(hugePrompt.toWellFormed());
+    }
   });
 
   it('preserves SPDX header, zero em/en dashes, and Vy-only copy invariants', () => {

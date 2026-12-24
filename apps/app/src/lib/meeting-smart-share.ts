@@ -136,10 +136,11 @@ const SCHEME_URL_RE = /\b(?:[a-z][a-z0-9+.-]*:\/\/|www\.)[^\s<>]+/gi;
 const MEDIA_PATH_RE = /\/api\/[^\s<>]*/gi;
 const BARE_HOST_RE =
   /\b((?:[a-z0-9-]{1,63}\.){1,10})([a-z]{2,24}|xn--[a-z0-9-]{1,59})(?::\d+)?([/?#][^\s<>]*)/gi;
+const EMAIL_LIKE_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/;
 const VN_84_PHONE_RE =
-  /(?:\+|\b)84(?:[ \t.-]?\(0\))?(?:[ \t.-]?[35789](?:[ \t.-]?\d){8}|[ \t.-]?2(?:[ \t.-]?\d){8,9})\b/g;
+  /(?:\(\+?84\)|\+84|\b84)(?:[ \t.-]?\(0\))?(?:[ \t.-]?[35789](?:[ \t.-]?\d){8}|[ \t.-]?2(?:[ \t.-]?\d){8,9})\b/g;
 const INTL_PHONE_RE =
-  /\+\d{1,3}(?:[ \t.-]?\(0?\d{0,3}\))?(?:[ \t.-]?\d{2,4}(?:[ \t.-]\d{2,4}){1,2}|[ \t.-]?\d{6,12})\b/g;
+  /(?:\(\+\d{1,3}\)|\+\d{1,3})(?:[ \t.-]?\(0?\d{0,3}\))?(?:[ \t.-]?\d{2,4}(?:[ \t.-]\d{2,4}){1,2}|[ \t.-]?\d{6,12})\b/g;
 const LOCAL_PHONE_RE =
   /(?:\(0\d{1,3}\)[ \t.-]?\d(?:[ \t.-]?\d){6,8}\b|\b0(?:[35789]\d(?:[ \t.-]?\d){7}|2\d(?:[ \t.-]?\d){7,8}|1\d(?:[ \t.-]?\d){8})\b)/g;
 const UNSIGNED_THOUSANDS_RE = /^\d{1,3}(?:\.\d{3}){2,}$/;
@@ -148,9 +149,9 @@ const CURRENCY_AFTER_RE = /^[ \t]*(?:đ|₫|vnd\b|usd\b|eur\b|đồng|triệu|t�
 const DATE_PREFIX_RE = /^(?:0[1-9]|[12]\d|3[01])([.-])(?:0[1-9]|1[0-2])\1(?:19|20)\d{2}(?:$|[\s.-])/;
 const ISO_DATE_PREFIX_RE = /^(?:19|20)\d{2}([.-])(?:0[1-9]|1[0-2])\1(?:0[1-9]|[12]\d|3[01])(?:$|[\s.-])/;
 const LABELED_ID_RE =
-  /\b(?:CCCD|CMND|MST|STK|TK)[^\d\r\n.;!?()[\]|]{0,30}(\d[\d \t.-]{6,18}\d)\b/gi;
+  /\b(CCCD|CMND|MST|STK|TK)[^\d\r\n.;!?()[\]|]{0,30}(\d[\d \t.-]{6,18}\d)\b/gi;
 const SPELLED_LABELED_ID_RE =
-  /(^|[\s(,;:])(?:số[ \t]+tài[ \t]+khoản|mã[ \t]+số[ \t]+thuế|căn[ \t]+cước[ \t]+công[ \t]+dân)[^\d\r\n.;!?()[\]|]{0,30}(\d[\d \t.-]{6,18}\d)\b/gi;
+  /(^|[\s(,;:])(số[ \t]+tài[ \t]+khoản|mã[ \t]+số[ \t]+thuế|căn[ \t]+cước[ \t]+công[ \t]+dân)[^\d\r\n.;!?()[\]|]{0,30}(\d[\d \t.-]{6,18}\d)\b/gi;
 const TWELVE_DIGIT_ID_RE = /\b\d{12}\b/g;
 
 const words = (list: string): ReadonlySet<string> => new Set(list.split(' '));
@@ -245,7 +246,14 @@ function stripUnsafeCharsPreserveNewlines(raw: string): string {
       out += '\n';
       continue;
     }
-    if (code === 0x09) {
+    if (
+      code === 0x09 ||
+      code === 0x00a0 ||
+      (code >= 0x2000 && code <= 0x200a) ||
+      code === 0x202f ||
+      code === 0x205f ||
+      code === 0x3000
+    ) {
       out += ' ';
       continue;
     }
@@ -261,7 +269,7 @@ function stripUnsafeCharsPreserveNewlines(raw: string): string {
     ) {
       continue;
     }
-    if (code === 0x2013 || code === 0x2014) {
+    if ((code >= 0x2010 && code <= 0x2014) || code === 0x2212) {
       out += '-';
       continue;
     }
@@ -278,17 +286,37 @@ function isSignedGroupedAmount(match: string, after: string): boolean {
 }
 
 function scrubLabeledIds(text: string): string {
-  const isSensitiveNumber = (num: string): boolean => {
-    if (UNSIGNED_THOUSANDS_RE.test(num) || DATE_PREFIX_RE.test(num) || ISO_DATE_PREFIX_RE.test(num)) {
+  const isStrictIdLabel = (label: string): boolean => {
+    const norm = label.toLowerCase();
+    return (
+      norm === 'cccd' ||
+      norm === 'cmnd' ||
+      norm === 'mst' ||
+      norm.startsWith('mã') ||
+      norm.startsWith('căn')
+    );
+  };
+  const isSensitiveNumber = (label: string, num: string, after: string): boolean => {
+    if (DATE_PREFIX_RE.test(num) || ISO_DATE_PREFIX_RE.test(num)) {
+      return false;
+    }
+    if (!isStrictIdLabel(label) && UNSIGNED_THOUSANDS_RE.test(num) && CURRENCY_AFTER_RE.test(after)) {
       return false;
     }
     const digits = num.replace(/\D/g, '');
     return digits.length >= 8 && digits.length <= 18;
   };
   return text
-    .replace(LABELED_ID_RE, (match, num: string) => (isSensitiveNumber(num) ? '' : match))
-    .replace(SPELLED_LABELED_ID_RE, (match, prefix: string, num: string) =>
-      isSensitiveNumber(num) ? prefix : match,
+    .replace(LABELED_ID_RE, (match, label: string, num: string, offset: number, full: string) => {
+      const after = full.slice(offset + match.length);
+      return isSensitiveNumber(label, num, after) ? '' : match;
+    })
+    .replace(
+      SPELLED_LABELED_ID_RE,
+      (match, prefix: string, label: string, num: string, offset: number, full: string) => {
+        const after = full.slice(offset + match.length);
+        return isSensitiveNumber(label, num, after) ? prefix : match;
+      },
     );
 }
 
@@ -710,7 +738,7 @@ function formatAudienceGreetingNames(
       return true;
     })
     .map((chip) => (external ? scrubExternalShareText(chip.label) : sanitizeSingleLine(chip.label)))
-    .filter((name) => name !== '');
+    .filter((name) => name !== '' && !(format === 'followup_email' && EMAIL_LIKE_RE.test(name)));
   if (names.length === 0) return '';
   return names.slice(0, 3).join(', ');
 }
@@ -1018,17 +1046,39 @@ const VY_POLISH_FORMAT_LABELS: Readonly<Record<SmartShareLocale, Readonly<Record
   },
 };
 
+// Coworker chat endpoint enforces a 32,768 UTF-8 byte ceiling; cap title + body cleanly below it.
+const MAX_VY_POLISH_TITLE_BYTES = 512;
+const MAX_VY_POLISH_BODY_BYTES = 24_000;
+const utf8Encoder = new TextEncoder();
+
+function truncateUtf8Bytes(text: string, maxBytes: number): string {
+  if (utf8Encoder.encode(text).byteLength <= maxBytes) return text;
+  const suffix = '...';
+  const suffixBytes = utf8Encoder.encode(suffix).byteLength;
+  const budget = Math.max(0, maxBytes - suffixBytes);
+  let out = '';
+  let used = 0;
+  for (const cp of text) {
+    const len = utf8Encoder.encode(cp).byteLength;
+    if (used + len > budget) break;
+    out += cp;
+    used += len;
+  }
+  return `${out.trimEnd()}${suffix}`;
+}
+
 /**
  * Builds a Vy-only polish prompt using ONLY the published, externally scrubbed text.
  * Never includes draft content, raw transcript, emails, URLs, phone numbers, or UUIDs.
+ * Bounded strictly below the 32,768-byte coworker chat payload limit.
  */
 export function buildSmartShareVyPolishPrompt(input: {
   pack: SmartSharePackSuccess;
   title: string;
   locale: SmartShareLocale;
 }): string {
-  const safeTitle = scrubExternalShareText(input.title);
-  const safeBody = scrubExternalShareText(input.pack.text);
+  const safeTitle = truncateUtf8Bytes(scrubExternalShareText(input.title), MAX_VY_POLISH_TITLE_BYTES);
+  const safeBody = truncateUtf8Bytes(scrubExternalShareText(input.pack.text), MAX_VY_POLISH_BODY_BYTES);
   const formatDesc = VY_POLISH_FORMAT_LABELS[input.locale][input.pack.format];
   if (input.locale === 'en') {
     return [
