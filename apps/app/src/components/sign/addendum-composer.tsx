@@ -7,6 +7,7 @@ import { useMutation } from '@tanstack/react-query';
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type RefObject } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
+  COWORKER_ROSTER,
   SIGN_CONTRACT_CURRENCIES,
   vietnamToday,
   type SignContractCurrency,
@@ -430,9 +431,12 @@ export function AddendumComposer({
   const [coverMessage, setCoverMessage] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
   const wasOpenRef = useRef(false);
+  const openGenRef = useRef(0);
+  const gmName = COWORKER_ROSTER.gm.name;
 
   useEffect(() => {
     if (open && !wasOpenRef.current) {
+      openGenRef.current += 1;
       setPreset('price_adjustment');
       setAddendumNumber('01');
       setTitle(buildAddendumDefaultTitle(parentTitle, '01', locale));
@@ -455,6 +459,8 @@ export function AddendumComposer({
       setCopySigners(true);
       setCoverMessage('');
       setFormError(null);
+    } else if (!open && wasOpenRef.current) {
+      openGenRef.current += 1;
     }
     wasOpenRef.current = open;
   }, [open, parentTitle, locale, todayIso]);
@@ -475,12 +481,38 @@ export function AddendumComposer({
   );
 
   const handleClose = () => {
+    openGenRef.current += 1;
     onOpenChange(false);
     window.setTimeout(() => {
       if (triggerRef?.current?.isConnected) {
         triggerRef.current.focus();
       }
     }, 0);
+  };
+
+  const syncPresetClausesIfUnedited = (next: {
+    preset?: AddendumPresetKind;
+    effectiveDate?: string;
+    newExpiryDate?: string;
+    contractValue?: string;
+    currency?: SignContractCurrency;
+  }) => {
+    if (clausesEdited) return;
+    const eff = next.effectiveDate ?? effectiveDate;
+    const exp = next.newExpiryDate ?? newExpiryDate;
+    const val = next.contractValue ?? contractValue;
+    const cur = next.currency ?? currency;
+    setClauses(
+      buildAddendumPresetClauses({
+        preset: next.preset ?? preset,
+        parentTitle,
+        effectiveDate: isIsoDateString(eff) ? eff : todayIso,
+        newExpiryDate: isIsoDateString(exp) ? exp : null,
+        contractValue: val.trim() || null,
+        currency: cur,
+        locale,
+      }),
+    );
   };
 
   const handlePresetSelect = (nextPreset: AddendumPresetKind) => {
@@ -510,23 +542,28 @@ export function AddendumComposer({
 
   const handleEffectiveDateChange = (nextDate: string) => {
     setEffectiveDate(nextDate);
-    if (!clausesEdited && isIsoDateString(nextDate)) {
-      setClauses(
-        buildAddendumPresetClauses({
-          preset,
-          parentTitle,
-          effectiveDate: nextDate,
-          newExpiryDate: isIsoDateString(newExpiryDate) ? newExpiryDate : null,
-          contractValue: contractValue.trim() || null,
-          currency,
-          locale,
-        }),
-      );
+    if (isIsoDateString(nextDate)) {
+      syncPresetClausesIfUnedited({ effectiveDate: nextDate });
     }
   };
 
+  const handleNewExpiryDateChange = (nextDate: string) => {
+    setNewExpiryDate(nextDate);
+    syncPresetClausesIfUnedited({ newExpiryDate: nextDate });
+  };
+
+  const handleContractValueChange = (nextValue: string) => {
+    setContractValue(nextValue);
+    syncPresetClausesIfUnedited({ contractValue: nextValue });
+  };
+
+  const handleCurrencyChange = (nextCurrency: SignContractCurrency) => {
+    setCurrency(nextCurrency);
+    syncPresetClausesIfUnedited({ currency: nextCurrency });
+  };
+
   const vyDraftMutation = useMutation({
-    mutationFn: async () => {
+    mutationFn: async (_requestGen: number) => {
       setFormError(null);
       setVyNotice(null);
       const normalizedVal = contractValue.trim()
@@ -541,13 +578,14 @@ export function AddendumComposer({
         ...(normalizedVal ? { contractValue: normalizedVal, currency } : {}),
       });
     },
-    onSuccess: (res) => {
+    onSuccess: (res, requestGen) => {
+      if (requestGen !== openGenRef.current) return;
       if (res.ai === 'off' || res.ai === 'budget') {
         setVyNotice(t('vyAiOffNotice'));
         return;
       }
       if (res.ai === 'busy' || res.ai === 'failed') {
-        setVyNotice(t('vyAiFailedNotice'));
+        setVyNotice(t('vyAiFailedNotice', { gm: gmName }));
         return;
       }
       if (res.suggestedTitle && !titleEdited) {
@@ -570,10 +608,11 @@ export function AddendumComposer({
         );
         setClausesEdited(true);
       } else {
-        setVyNotice(t('vyAiEmptyNotice'));
+        setVyNotice(t('vyAiEmptyNotice', { gm: gmName }));
       }
     },
-    onError: (err) => {
+    onError: (err, requestGen) => {
+      if (requestGen !== openGenRef.current) return;
       setFormError(errorMessage(err));
     },
   });
@@ -893,7 +932,7 @@ export function AddendumComposer({
                 type="date"
                 value={newExpiryDate}
                 className="min-h-11 text-xs"
-                onChange={(e) => setNewExpiryDate(e.target.value)}
+                onChange={(e) => handleNewExpiryDateChange(e.target.value)}
                 data-testid="addendum-expiry-date-input"
               />
             </div>
@@ -907,7 +946,7 @@ export function AddendumComposer({
                 value={contractValue}
                 placeholder={t('contractValuePlaceholder')}
                 className="min-h-11 font-mono tabular-nums text-xs"
-                onChange={(e) => setContractValue(e.target.value)}
+                onChange={(e) => handleContractValueChange(e.target.value)}
                 data-testid="addendum-value-input"
               />
             </div>
@@ -919,7 +958,7 @@ export function AddendumComposer({
                 id={currencyId}
                 value={currency}
                 className="min-h-11 text-xs"
-                onChange={(e) => setCurrency(e.target.value === 'USD' ? 'USD' : 'VND')}
+                onChange={(e) => handleCurrencyChange(e.target.value === 'USD' ? 'USD' : 'VND')}
                 data-testid="addendum-currency-select"
               >
                 {SIGN_CONTRACT_CURRENCIES.map((code) => (
@@ -932,7 +971,7 @@ export function AddendumComposer({
           </div>
 
           <section
-            aria-label={t('vySectionHeading')}
+            aria-label={t('vySectionHeading', { gm: gmName })}
             className="space-y-2 rounded-lg border border-border bg-muted/20 p-3"
             data-testid="addendum-vy-section"
           >
@@ -942,7 +981,7 @@ export function AddendumComposer({
             </div>
             <div className="space-y-1">
               <Label htmlFor={vyNoteId} className="text-xs">
-                {t('vyNoteLabel')}
+                {t('vyNoteLabel', { gm: gmName })}
               </Label>
               <div className="flex flex-col gap-2 sm:flex-row">
                 <Input
@@ -961,10 +1000,12 @@ export function AddendumComposer({
                   variant="outline"
                   className="min-h-11 shrink-0"
                   loading={vyDraftMutation.isPending}
-                  onClick={() => vyDraftMutation.mutate()}
+                  onClick={() => vyDraftMutation.mutate(openGenRef.current)}
                   data-testid="addendum-vy-draft-btn"
                 >
-                  {vyDraftMutation.isPending ? t('vyDraftingButton') : t('vyDraftButton')}
+                  {vyDraftMutation.isPending
+                    ? t('vyDraftingButton', { gm: gmName })
+                    : t('vyDraftButton', { gm: gmName })}
                 </AiActionButton>
               </div>
             </div>
@@ -973,7 +1014,7 @@ export function AddendumComposer({
                 {vyNotice}
               </p>
             ) : (
-              <p className="text-muted-foreground">{t('vyReviewHint')}</p>
+              <p className="text-muted-foreground">{t('vyReviewHint', { gm: gmName })}</p>
             )}
           </section>
 
