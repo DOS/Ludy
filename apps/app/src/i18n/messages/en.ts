@@ -49499,7 +49499,7 @@ export const en = {
       PROJECT_SITE_LOG_PHOTO_LIMIT: 'Each site log supports up to 20 photos.',
       PROJECT_SITE_LOG_PHOTO_NOT_FOUND: 'This site log photo was not found.',
       PROJECT_EXPENSE_LINKED_SUBCONTRACT_CERT: 'This expense is linked to an approved subcontract acceptance certificate and cannot be edited or deleted.',
-      PROJECT_SITE_LOG_LINKED_SUBCONTRACT_CERT: 'This site log is linked as evidence to an approved subcontract acceptance certificate and cannot be deleted.',
+      PROJECT_SITE_LOG_LINKED_SUBCONTRACT_CERT: 'This site log is linked as evidence to an approved subcontract acceptance certificate and cannot be modified or deleted.',
       PROJECT_SUBCONTRACT_AMOUNT_BELOW_CERTIFIED: 'Contract amount cannot be lower than the total already certified.',
       PROJECT_SUBCONTRACT_CERT_ALREADY_APPROVED: 'This progress acceptance certificate has already been approved.',
       PROJECT_SUBCONTRACT_CERT_LIMIT: 'This subcontract package has reached the maximum of 200 progress acceptance certificates.',

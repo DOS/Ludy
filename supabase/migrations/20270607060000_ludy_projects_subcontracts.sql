@@ -329,6 +329,10 @@ CREATE UNIQUE INDEX IF NOT EXISTS project_subcontract_cert_expense_uq
   ON ludy_projects.project_subcontract_cert (org_id, expense_id)
   WHERE expense_id IS NOT NULL;
 
+CREATE INDEX IF NOT EXISTS project_subcontract_cert_project_expense_idx
+  ON ludy_projects.project_subcontract_cert (org_id, project_id, expense_id)
+  WHERE expense_id IS NOT NULL;
+
 CREATE INDEX IF NOT EXISTS project_subcontract_cert_site_log_idx
   ON ludy_projects.project_subcontract_cert (org_id, project_id, site_log_id)
   WHERE site_log_id IS NOT NULL;

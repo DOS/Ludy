@@ -625,11 +625,22 @@ suite('invariant (#12415): Wave 40B project_subcontract and cert RLS, RBAC, mone
       ).rejects.toMatchObject({ code: '23514' });
     });
 
-    // Attach a site log to cert #1 and verify deleting it is blocked once cert #1 is approved
+    // Attach a draft site log + photo to cert #1 and verify all mutations on it are frozen once cert #1 is approved
     const evidenceLog = await exec<ProjectSiteLogMutateResult>(orgId, owner, 'projects.site_log.create', {
       projectId: proj.projectId,
       logDate: '2026-12-20',
       title: 'Nhat ky bang chung nghiem thu 40B',
+    });
+    const photoId = randomUUID();
+    const photoAdded = await exec<{ photo: { id: string } }>(orgId, owner, 'projects.site_log.photo_attach', {
+      photoId,
+      projectId: proj.projectId,
+      siteLogId: evidenceLog.siteLog.id,
+      filename: 'evidence-40b.jpg',
+      contentType: 'image/jpeg',
+      sizeBytes: 1024,
+      sha256: 'a'.repeat(64),
+      storageKey: `projects/${orgId}/${photoId}`,
     });
 
     // Approve cert #1 (30M certified -> 3M retention -> 27M net payable -> atomic expense)
@@ -651,18 +662,40 @@ suite('invariant (#12415): Wave 40B project_subcontract and cert RLS, RBAC, mone
     expect(approved1.expenseId).toBeTruthy();
     expect(approved1.cert.netPayable).toBe('27000000.00');
 
-    // Site log and its photos attached to an approved cert cannot be deleted
-    const photoId = randomUUID();
-    const photoAdded = await exec<{ photo: { id: string } }>(orgId, owner, 'projects.site_log.photo_attach', {
-      photoId,
-      projectId: proj.projectId,
-      siteLogId: evidenceLog.siteLog.id,
-      filename: 'evidence-40b.jpg',
-      contentType: 'image/jpeg',
-      sizeBytes: 1024,
-      sha256: 'a'.repeat(64),
-      storageKey: `projects/${orgId}/${photoId}`,
-    });
+    // Approved cert evidence site log and its photos are completely frozen (for both non-manager members and managers)
+    const extraPhotoId = randomUUID();
+    for (const actor of [member, owner]) {
+      await expectErrorCode(
+        exec(orgId, actor, 'projects.site_log.update', {
+          projectId: proj.projectId,
+          siteLogId: evidenceLog.siteLog.id,
+          title: 'Tampered after approval',
+        }),
+        'PROJECT_SITE_LOG_LINKED_SUBCONTRACT_CERT',
+      );
+      await expectErrorCode(
+        exec(orgId, actor, 'projects.site_log.photo_attach', {
+          photoId: extraPhotoId,
+          projectId: proj.projectId,
+          siteLogId: evidenceLog.siteLog.id,
+          filename: 'tamper.jpg',
+          contentType: 'image/jpeg',
+          sizeBytes: 1024,
+          sha256: 'b'.repeat(64),
+          storageKey: `projects/${orgId}/${extraPhotoId}`,
+        }),
+        'PROJECT_SITE_LOG_LINKED_SUBCONTRACT_CERT',
+      );
+      await expectErrorCode(
+        exec(orgId, actor, 'projects.site_log.photo_update', {
+          projectId: proj.projectId,
+          siteLogId: evidenceLog.siteLog.id,
+          photoId: photoAdded.photo.id,
+          caption: 'Tampered caption',
+        }),
+        'PROJECT_SITE_LOG_LINKED_SUBCONTRACT_CERT',
+      );
+    }
     await expectErrorCode(
       exec(orgId, owner, 'projects.site_log.photo_delete', {
         projectId: proj.projectId,

@@ -770,19 +770,34 @@ suite('Wave 40B Slice 1 (#12415): subcontractor work packages, acceptance certif
     });
     expect(afterBoqDel.subcontract.budgetLineId).toBeNull();
 
-    // (b) deleting a site log linked to a draft cert sets site_log_id = NULL cleanly
+    // (b) deleting a site log linked to a submitted cert sets site_log_id = NULL AND bumps cert.updated_at so stale decide_cert fails 409
     const draftCertForCascade = await exec<ProjectSubcontractCertMutateResult>(owner, 'projects.subcontract.create_cert', {
       projectId: vndEdgeProj.projectId,
       subcontractId: vndSubB.subcontract.id,
       siteLogId: tempSiteLog.siteLog.id,
       claimedAmount: '100000.00',
-      status: 'draft',
+      status: 'submitted',
     });
     expect(draftCertForCascade.cert.siteLogId).toBe(tempSiteLog.siteLog.id);
     await exec(owner, 'projects.site_log.delete', {
       projectId: vndEdgeProj.projectId,
       siteLogId: tempSiteLog.siteLog.id,
     });
+    await expectErrorCode(
+      exec(owner, 'projects.subcontract.decide_cert', {
+        projectId: vndEdgeProj.projectId,
+        subcontractId: vndSubB.subcontract.id,
+        certId: draftCertForCascade.cert.id,
+        expectedUpdatedAt: draftCertForCascade.cert.updatedAt,
+        decision: 'approve',
+      }),
+      'PROJECT_SUBCONTRACT_CERT_STALE',
+    );
+    const certAfterLogDel = await query<ProjectSubcontractDetail>(owner, 'projects.subcontract.get', {
+      projectId: vndEdgeProj.projectId,
+      subcontractId: vndSubB.subcontract.id,
+    });
+    expect(certAfterLogDel.certs[0]!.siteLogId).toBeNull();
 
     // (c) deleting a subcontract with a draft cert cascades cleanly via declared writes
     const delSubB = await exec<ProjectSubcontractDeleteResult>(owner, 'projects.subcontract.delete', {

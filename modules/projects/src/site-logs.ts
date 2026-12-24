@@ -71,6 +71,30 @@ const siteLogPhotoNotFound = () =>
 const siteLogDateExists = () =>
   new DomainError('PROJECT_SITE_LOG_DATE_EXISTS', 409, 'Dự án đã có nhật ký công trường cho ngày này');
 
+async function assertSiteLogNotLockedByApprovedSubcontractCert(
+  trx: Trx,
+  orgId: string,
+  projectId: string,
+  siteLogId: string,
+): Promise<void> {
+  const approvedLinkedCert = await trx
+    .selectFrom('ludy_projects.project_subcontract_cert')
+    .select('id')
+    .where('org_id', '=', orgId)
+    .where('project_id', '=', projectId)
+    .where('site_log_id', '=', siteLogId)
+    .where('status', '=', 'approved')
+    .limit(1)
+    .executeTakeFirst();
+  if (approvedLinkedCert) {
+    throw new DomainError(
+      'PROJECT_SITE_LOG_LINKED_SUBCONTRACT_CERT',
+      409,
+      'Không thể chỉnh sửa hoặc xóa nhật ký công trường đã được gắn làm hồ sơ nghiệm thu cho biên bản thầu phụ đã phê duyệt',
+    );
+  }
+}
+
 export interface ProjectSiteLogPhotoDownloadMeta {
   photoId: string;
   projectId: string;
@@ -621,6 +645,8 @@ export const projectSiteLogUpdate = defineCommand({
       assertCanManage(ctx, project, userId);
     }
 
+    await assertSiteLogNotLockedByApprovedSubcontractCert(ctx.trx, ctx.orgId, project.id, existing.id);
+
     const existingDate = toDateString(existing.log_date);
     if (input.logDate !== undefined && input.logDate !== existingDate) {
       const conflict = await ctx.trx
@@ -809,7 +835,7 @@ export const projectSiteLogDelete = defineCommand({
   writes: [
     tableWrite(TABLES, 'ludy_projects', 'project_site_log', ['org_id', 'project_id', 'id']),
     tableWrite(TABLES, 'ludy_projects', 'project_site_log_photo', ['org_id', 'project_id', 'site_log_id', 'id']),
-    tableWrite(TABLES, 'ludy_projects', 'project_subcontract_cert', ['site_log_id']),
+    tableWrite(TABLES, 'ludy_projects', 'project_subcontract_cert', ['site_log_id', 'updated_at']),
     // AFTER DELETE trigger project_site_log_photo_enqueue_blob_cleanup enqueues doomed storage keys.
     tableWrite(TABLES, 'ludy_projects', 'task_attachment_blob_cleanup', [
       'org_id',
@@ -863,21 +889,29 @@ export const projectSiteLogDelete = defineCommand({
       assertCanManage(ctx, project, userId);
     }
 
-    const approvedLinkedCert = await ctx.trx
+    await assertSiteLogNotLockedByApprovedSubcontractCert(ctx.trx, ctx.orgId, project.id, existing.id);
+
+    const unapprovedLinkedCert = await ctx.trx
       .selectFrom('ludy_projects.project_subcontract_cert')
       .select('id')
       .where('org_id', '=', ctx.orgId)
       .where('project_id', '=', project.id)
       .where('site_log_id', '=', existing.id)
-      .where('status', '=', 'approved')
+      .where('status', 'in', ['draft', 'submitted'])
       .limit(1)
       .executeTakeFirst();
-    if (approvedLinkedCert) {
-      throw new DomainError(
-        'PROJECT_SITE_LOG_LINKED_SUBCONTRACT_CERT',
-        409,
-        'Không thể xóa nhật ký công trường đã được gắn làm hồ sơ nghiệm thu cho biên bản thầu phụ đã phê duyệt',
-      );
+    if (unapprovedLinkedCert) {
+      assertCanManage(ctx, project, userId);
+      await ctx.trx
+        .updateTable('ludy_projects.project_subcontract_cert')
+        .set({
+          updated_at: sql<Date>`GREATEST(updated_at + interval '1 millisecond', ${ctx.now}::timestamptz)`,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('project_id', '=', project.id)
+        .where('site_log_id', '=', existing.id)
+        .where('status', 'in', ['draft', 'submitted'])
+        .execute();
     }
 
     const storageKeys = photos.map((p) => p.storage_key);
@@ -982,6 +1016,8 @@ export const projectSiteLogPhotoAttach = defineCommand({
     if (input.portalVisible || siteLog.status === 'published' || siteLog.portal_visible) {
       assertCanManage(ctx, project, userId);
     }
+
+    await assertSiteLogNotLockedByApprovedSubcontractCert(ctx.trx, ctx.orgId, project.id, siteLog.id);
 
     const countRow = await ctx.trx
       .selectFrom('ludy_projects.project_site_log_photo')
@@ -1106,6 +1142,8 @@ export const projectSiteLogPhotoUpdate = defineCommand({
       assertCanManage(ctx, project, userId);
     }
 
+    await assertSiteLogNotLockedByApprovedSubcontractCert(ctx.trx, ctx.orgId, project.id, siteLog.id);
+
     const patch: {
       photo_kind?: ProjectSiteLogPhotoKind;
       caption?: string;
@@ -1223,22 +1261,7 @@ export const projectSiteLogPhotoDelete = defineCommand({
       assertCanManage(ctx, project, userId);
     }
 
-    const approvedLinkedCert = await ctx.trx
-      .selectFrom('ludy_projects.project_subcontract_cert')
-      .select('id')
-      .where('org_id', '=', ctx.orgId)
-      .where('project_id', '=', project.id)
-      .where('site_log_id', '=', siteLog.id)
-      .where('status', '=', 'approved')
-      .limit(1)
-      .executeTakeFirst();
-    if (approvedLinkedCert) {
-      throw new DomainError(
-        'PROJECT_SITE_LOG_LINKED_SUBCONTRACT_CERT',
-        409,
-        'Không thể xóa ảnh nhật ký công trường đã được gắn làm hồ sơ nghiệm thu cho biên bản thầu phụ đã phê duyệt',
-      );
-    }
+    await assertSiteLogNotLockedByApprovedSubcontractCert(ctx.trx, ctx.orgId, project.id, siteLog.id);
 
     await ctx.trx
       .deleteFrom('ludy_projects.project_site_log_photo')

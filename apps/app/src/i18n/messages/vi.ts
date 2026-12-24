@@ -49525,7 +49525,7 @@ export const vi = {
       PROJECT_SITE_LOG_PHOTO_LIMIT: 'Mỗi nhật ký công trường chỉ hỗ trợ tối đa 20 ảnh',
       PROJECT_SITE_LOG_PHOTO_NOT_FOUND: 'Không tìm thấy ảnh nhật ký công trường này',
       PROJECT_EXPENSE_LINKED_SUBCONTRACT_CERT: 'Khoản chi này gắn với biên bản nghiệm thu thầu phụ đã duyệt nên không thể sửa hoặc xóa',
-      PROJECT_SITE_LOG_LINKED_SUBCONTRACT_CERT: 'Nhật ký công trường này đang gắn làm hồ sơ cho biên bản nghiệm thu thầu phụ đã duyệt nên không thể xóa',
+      PROJECT_SITE_LOG_LINKED_SUBCONTRACT_CERT: 'Nhật ký công trường này đang gắn làm hồ sơ cho biên bản nghiệm thu thầu phụ đã duyệt nên không thể chỉnh sửa hoặc xóa',
       PROJECT_SUBCONTRACT_AMOUNT_BELOW_CERTIFIED: 'Giá trị gói thầu không thể nhỏ hơn tổng giá trị đã nghiệm thu',
       PROJECT_SUBCONTRACT_CERT_ALREADY_APPROVED: 'Biên bản nghiệm thu khối lượng này đã được duyệt trước đó',
       PROJECT_SUBCONTRACT_CERT_LIMIT: 'Gói thầu phụ này đã đạt giới hạn tối đa 200 biên bản nghiệm thu',
