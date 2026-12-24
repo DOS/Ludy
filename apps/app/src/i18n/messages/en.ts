@@ -2159,7 +2159,7 @@ export const en = {
       month: { label: 'Month', option: '{month}/{year}' },
       compared: 'Month {month}, against {previous} and against the average of {from} to {to}.',
       books: 'This month\'s books follow {regime}.',
-      regimes: { tt133: 'Circular 133', tt99: 'Circular 99' },
+      regimes: { tt133: 'Circular 133', tt99: 'Circular 99', us_gaap: 'US GAAP', uk_gaap: 'UK GAAP', ifrs_sme: 'IFRS for SMEs' },
       missing: {
         previous: 'Not compared with the month before: that month is in another chart of accounts.',
         average: 'Not compared with the average: one of its months is in another chart of accounts.',

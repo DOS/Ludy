@@ -25,7 +25,7 @@ export interface BudgetAlertFlaggedCategory {
 export interface BudgetAlertFacts {
   language: 'vi' | 'en';
   month: string;
-  regime: 'tt133' | 'tt99';
+  regime: 'tt133' | 'tt99' | 'us_gaap' | 'uk_gaap' | 'ifrs_sme';
   totalBudget: string;
   totalActual: string;
   flaggedCategories: readonly BudgetAlertFlaggedCategory[];

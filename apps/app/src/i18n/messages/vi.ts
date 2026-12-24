@@ -2182,7 +2182,7 @@ export const vi = {
       month: { label: 'Tháng xem', option: 'Tháng {month}/{year}' },
       compared: 'Tháng {month}, so với tháng {previous} và với trung bình các tháng từ {from} đến {to}.',
       books: 'Sổ của tháng này theo {regime}.',
-      regimes: { tt133: 'Thông tư 133', tt99: 'Thông tư 99' },
+      regimes: { tt133: 'Thông tư 133', tt99: 'Thông tư 99', us_gaap: 'US GAAP', uk_gaap: 'UK GAAP', ifrs_sme: 'IFRS for SMEs' },
       missing: {
         previous: 'Chưa so sánh được với tháng trước: tháng đó thuộc hệ thống tài khoản khác.',
         average: 'Chưa so sánh được với mức trung bình: có tháng nằm ở hệ thống tài khoản khác.',

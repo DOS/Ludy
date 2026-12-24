@@ -3,6 +3,7 @@
 // All monetary values stay canonical decimal strings (never JS number arithmetic); the kernel enforces every rule again.
 import {
   RECURRING_EXPENSE_TEMPLATE_LABEL_MAX,
+  isInternationalRegime,
   type ExpenseBudgetCategory,
   type ExpenseBudgetCategoryRow,
   type ExpenseBudgetRegime,
@@ -28,6 +29,16 @@ export function canGenerateRecurringDrafts(role: string | null | undefined): boo
   return Boolean(role && DRAFT_REQUESTER_ROLES.has(role));
 }
 
+const GLOBAL_DEFAULT_EXPENSE_ACCOUNTS: Record<ExpenseBudgetCategory, string> = {
+  rent: '6200',
+  payroll_bhxh: '6200',
+  ads: '6100',
+  saas_software: '6200',
+  utilities: '6200',
+  logistics: '6100',
+  office_other: '6300',
+};
+
 export const DEFAULT_EXPENSE_ACCOUNT_BY_CATEGORY: Record<ExpenseBudgetRegime, Record<ExpenseBudgetCategory, string>> = {
   tt133: {
     rent: '6422',
@@ -47,13 +58,22 @@ export const DEFAULT_EXPENSE_ACCOUNT_BY_CATEGORY: Record<ExpenseBudgetRegime, Re
     logistics: '6417',
     office_other: '6428',
   },
+  us_gaap: GLOBAL_DEFAULT_EXPENSE_ACCOUNTS,
+  uk_gaap: GLOBAL_DEFAULT_EXPENSE_ACCOUNTS,
+  ifrs_sme: GLOBAL_DEFAULT_EXPENSE_ACCOUNTS,
 };
 
-export function defaultCashAccountForVoucherType(voucherType: RecurringExpenseVoucherType): string {
+export function defaultCashAccountForVoucherType(voucherType: RecurringExpenseVoucherType, regime?: ExpenseBudgetRegime): string {
+  if (regime && isInternationalRegime(regime)) {
+    return voucherType === 'cash_payment' ? '1000' : '1010';
+  }
   return voucherType === 'cash_payment' ? '1111' : '1121';
 }
 
-export function cashAccountPrefixForVoucherType(voucherType: RecurringExpenseVoucherType): string {
+export function cashAccountPrefixForVoucherType(voucherType: RecurringExpenseVoucherType, regime?: ExpenseBudgetRegime): string {
+  if (regime && isInternationalRegime(regime)) {
+    return voucherType === 'cash_payment' ? '1000' : '1010';
+  }
   return voucherType === 'cash_payment' ? '111' : '112';
 }
 
@@ -385,7 +405,7 @@ export function blankRecurringTemplateDraft(regime: ExpenseBudgetRegime): Recurr
     amount: '',
     partyId: '',
     expenseAccount: DEFAULT_EXPENSE_ACCOUNT_BY_CATEGORY[regime].rent,
-    cashAccount: defaultCashAccountForVoucherType('bank_debit'),
+    cashAccount: defaultCashAccountForVoucherType('bank_debit', regime),
     dayOfMonth: '5',
     active: true,
   };
@@ -415,6 +435,7 @@ function hasControlChar(value: string): boolean {
 
 export function validateRecurringTemplateDraft(
   draft: RecurringTemplateDraft,
+  regime?: ExpenseBudgetRegime,
 ): Partial<Record<RecurringTemplateDraftError, true>> {
   const errors: Partial<Record<RecurringTemplateDraftError, true>> = {};
   const label = draft.label.trim();
@@ -429,16 +450,23 @@ export function validateRecurringTemplateDraft(
     errors.expenseAccount = true;
   }
   const cashAccount = draft.cashAccount.trim();
-  const expectedPrefix = cashAccountPrefixForVoucherType(draft.voucherType);
+  const cashPrefixMatches = regime
+    ? cashAccount.startsWith(cashAccountPrefixForVoucherType(draft.voucherType, regime))
+    : draft.voucherType === 'cash_payment'
+      ? cashAccount.startsWith('111') || cashAccount.startsWith('1000')
+      : cashAccount.startsWith('112') || cashAccount.startsWith('1010');
   if (
     cashAccount.length === 0 ||
     cashAccount.length > 20 ||
     hasControlChar(cashAccount) ||
-    !cashAccount.startsWith(expectedPrefix)
+    !cashPrefixMatches
   ) {
     errors.cashAccount = true;
   }
-  if (expenseAccount.startsWith('331') && draft.partyId.trim() === '') {
+  const requiresParty = regime
+    ? expenseAccount.startsWith(isInternationalRegime(regime) ? '2000' : '331')
+    : expenseAccount.startsWith('331') || expenseAccount.startsWith('2000');
+  if (requiresParty && draft.partyId.trim() === '') {
     errors.partyId = true;
   }
   const day = Number.parseInt(draft.dayOfMonth.trim(), 10);
