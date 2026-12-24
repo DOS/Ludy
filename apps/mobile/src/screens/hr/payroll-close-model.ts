@@ -1149,18 +1149,25 @@ export interface PayrollCloseSelection {
 
 /**
  * Resolves the active Payroll Close run/month selection while allowing owners to open
- * a brand-new draft run for `fallbackMonth` even when prior months' runs already exist.
+ * a brand-new draft run for `fallbackMonth` per legal entity even when prior months'
+ * runs already exist, and never falls back to `runs[0]` when `pendingOpenedRunId` is
+ * awaiting a `runsQuery` refetch.
  */
 export function resolvePayrollCloseSelection(params: {
   runs: readonly HrPayrollRunSummary[];
   selectedRunId: string | null;
   fallbackMonth: string;
+  newMonthLegalEntityId?: string | null;
+  pendingOpenedRunId?: string | null;
 }): PayrollCloseSelection {
-  const { runs, selectedRunId, fallbackMonth } = params;
-  const currentMonthRun = runs.find((r) => r.month === fallbackMonth) ?? null;
-  const showNewCurrentMonthChip = runs.length > 0 && currentMonthRun === null;
+  const { runs, selectedRunId, fallbackMonth, newMonthLegalEntityId, pendingOpenedRunId } = params;
 
   if (selectedRunId === NEW_CURRENT_MONTH_RUN_SENTINEL) {
+    const targetEntityId = newMonthLegalEntityId ?? runs[0]?.legalEntityId;
+    const currentMonthRun =
+      runs.find(
+        (r) => r.month === fallbackMonth && (!targetEntityId || r.legalEntityId === targetEntityId),
+      ) ?? null;
     if (currentMonthRun) {
       return {
         selectedRun: currentMonthRun,
@@ -1175,20 +1182,43 @@ export function resolvePayrollCloseSelection(params: {
       selectedRun: null,
       effectiveRunId: '',
       effectiveMonth: fallbackMonth,
-      effectiveLegalEntityId: runs[0]?.legalEntityId,
+      effectiveLegalEntityId: targetEntityId,
       isNewCurrentMonth: true,
-      showNewCurrentMonthChip,
+      showNewCurrentMonthChip: runs.length > 0,
+    };
+  }
+
+  if (
+    pendingOpenedRunId &&
+    selectedRunId === pendingOpenedRunId &&
+    !runs.some((r) => r.id === pendingOpenedRunId)
+  ) {
+    const targetEntityId = newMonthLegalEntityId ?? runs[0]?.legalEntityId;
+    const hasCurrentForEntity = runs.some(
+      (r) => r.month === fallbackMonth && (!targetEntityId || r.legalEntityId === targetEntityId),
+    );
+    return {
+      selectedRun: null,
+      effectiveRunId: '',
+      effectiveMonth: fallbackMonth,
+      effectiveLegalEntityId: targetEntityId,
+      isNewCurrentMonth: true,
+      showNewCurrentMonthChip: runs.length > 0 && !hasCurrentForEntity,
     };
   }
 
   const selectedRun = resolveSelectedPayrollRun(runs, selectedRunId);
+  const activeEntityId = selectedRun?.legalEntityId ?? newMonthLegalEntityId ?? runs[0]?.legalEntityId;
+  const hasCurrentForEntity = runs.some(
+    (r) => r.month === fallbackMonth && (!activeEntityId || r.legalEntityId === activeEntityId),
+  );
   return {
     selectedRun,
     effectiveRunId: selectedRun?.id ?? '',
     effectiveMonth: selectedRun?.month ?? fallbackMonth,
     effectiveLegalEntityId: selectedRun?.legalEntityId,
     isNewCurrentMonth: false,
-    showNewCurrentMonthChip,
+    showNewCurrentMonthChip: runs.length > 0 && !hasCurrentForEntity,
   };
 }
 

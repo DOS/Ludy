@@ -188,11 +188,13 @@ export function HrGuidedPayrollWizardCard(props: HrGuidedPayrollWizardCardProps)
   const palette = usePalette();
   const [outliersOnly, setOutliersOnly] = useState(true);
   const [expandedRowEmployeeId, setExpandedRowEmployeeId] = useState<string | null>(null);
+  const [visibleRowLimit, setVisibleRowLimit] = useState(25);
 
   const stateRunId = state?.inputs.run.runId ?? '';
   useEffect(() => {
     setExpandedRowEmployeeId(null);
     setOutliersOnly(true);
+    setVisibleRowLimit(25);
   }, [stateRunId]);
 
   const effectivePack = state?.inputs.run.localizationPack ?? localizationPack;
@@ -657,14 +659,20 @@ export function HrGuidedPayrollWizardCard(props: HrGuidedPayrollWizardCardProps)
                         count: String(outlierCount),
                       })}
                       selected={outliersOnly}
-                      onPress={() => setOutliersOnly(true)}
+                      onPress={() => {
+                        setOutliersOnly(true);
+                        setVisibleRowLimit(25);
+                      }}
                     />
                     <ChoiceChip
                       label={t('hr.payrollClose.guided.step2.filterAll', {
                         count: String(state.variance.rows.length),
                       })}
                       selected={!outliersOnly}
-                      onPress={() => setOutliersOnly(false)}
+                      onPress={() => {
+                        setOutliersOnly(false);
+                        setVisibleRowLimit(25);
+                      }}
                     />
                   </View>
 
@@ -684,7 +692,7 @@ export function HrGuidedPayrollWizardCard(props: HrGuidedPayrollWizardCardProps)
                     </Body>
                   ) : (
                     <View style={{ gap: 8 }}>
-                      {visibleVarianceRows.slice(0, 25).map((row) => {
+                      {visibleVarianceRows.slice(0, visibleRowLimit).map((row) => {
                         const isExpanded = expandedRowEmployeeId === row.employeeId;
                         const pctText = formatSignedPercentDelta(row.deltaPercent, locale);
                         return (
@@ -821,6 +829,15 @@ export function HrGuidedPayrollWizardCard(props: HrGuidedPayrollWizardCardProps)
                           </View>
                         );
                       })}
+                      {visibleVarianceRows.length > visibleRowLimit ? (
+                        <SecondaryButton
+                          label={t('hr.payrollClose.guided.step2.showMoreRowsBtn', {
+                            shown: String(visibleRowLimit),
+                            total: String(visibleVarianceRows.length),
+                          })}
+                          onPress={() => setVisibleRowLimit((prev) => prev + 25)}
+                        />
+                      ) : null}
                     </View>
                   )}
 
@@ -895,6 +912,28 @@ export function HrGuidedPayrollWizardCard(props: HrGuidedPayrollWizardCardProps)
                               })}
                             </Body>
                           </Banner>
+                        ) : null}
+                        {state.inputs.run.obstacles.includes('no_lines') ? (
+                          <Banner tone="warn">
+                            <Body tone="warning">
+                              {t('hr.payrollClose.guided.step3.blockersNoLines')}
+                            </Body>
+                          </Banner>
+                        ) : null}
+                        {state.inputs.run.obstacles.includes('unsynced_commissions') ? (
+                          <Banner tone="warn">
+                            <Body tone="warning">
+                              {t('hr.payrollClose.guided.step3.blockersUnsyncedCommissions')}
+                            </Body>
+                          </Banner>
+                        ) : null}
+                        {state.finalize.staleCount > 0 ||
+                        state.inputs.run.obstacles.includes('no_lines') ||
+                        state.inputs.run.obstacles.includes('unsynced_commissions') ? (
+                          <SecondaryButton
+                            label={t('hr.payrollClose.guided.step2.backToStep1Btn')}
+                            onPress={() => onSelectStep(1)}
+                          />
                         ) : null}
                         {state.finalize.requiresFlagAck ? (
                           <CheckboxRow

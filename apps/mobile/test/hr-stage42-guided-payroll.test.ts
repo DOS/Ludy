@@ -1177,10 +1177,51 @@ describe('Stage 42 S42-4: Ops Pulse Watch Mapping Without Altering HR_OPS_PILLS'
       runs: [currentRun, priorApprovedRun],
       selectedRunId: NEW_CURRENT_MONTH_RUN_SENTINEL,
       fallbackMonth: '2026-12',
+      newMonthLegalEntityId: LEGAL_ENTITY_ID,
     });
     expect(afterOpenSel.isNewCurrentMonth).toBe(false);
     expect(afterOpenSel.effectiveRunId).toBe(RUN_ID_A);
     expect(afterOpenSel.showNewCurrentMonthChip).toBe(false);
+
+    // Opened run ID not yet present in `runs` must NEVER fall back to runs[0]
+    const pendingOpenSel = resolvePayrollCloseSelection({
+      runs: [priorApprovedRun],
+      selectedRunId: RUN_ID_A,
+      fallbackMonth: '2026-12',
+      newMonthLegalEntityId: LEGAL_ENTITY_ID,
+      pendingOpenedRunId: RUN_ID_A,
+    });
+    expect(pendingOpenSel.selectedRun).toBeNull();
+    expect(pendingOpenSel.effectiveRunId).toBe('');
+    expect(pendingOpenSel.effectiveMonth).toBe('2026-12');
+    expect(pendingOpenSel.effectiveLegalEntityId).toBe(LEGAL_ENTITY_ID);
+
+    // Legal-entity awareness: current-month run in entity A must not hide new-month chip for entity B
+    const otherEntityId = '00000000-0000-4000-8000-000000042099';
+    const otherEntityPriorRun = {
+      ...priorApprovedRun,
+      id: '00000000-0000-4000-8000-000000042098',
+      legalEntityId: otherEntityId,
+      month: '2026-11',
+    };
+    const viewingEntityB = resolvePayrollCloseSelection({
+      runs: [currentRun, otherEntityPriorRun],
+      selectedRunId: otherEntityPriorRun.id,
+      fallbackMonth: '2026-12',
+    });
+    expect(viewingEntityB.showNewCurrentMonthChip).toBe(true);
+    expect(viewingEntityB.effectiveLegalEntityId).toBe(otherEntityId);
+
+    const newMonthEntityB = resolvePayrollCloseSelection({
+      runs: [currentRun, otherEntityPriorRun],
+      selectedRunId: NEW_CURRENT_MONTH_RUN_SENTINEL,
+      fallbackMonth: '2026-12',
+      newMonthLegalEntityId: otherEntityId,
+    });
+    expect(newMonthEntityB.isNewCurrentMonth).toBe(true);
+    expect(newMonthEntityB.selectedRun).toBeNull();
+    expect(newMonthEntityB.effectiveRunId).toBe('');
+    expect(newMonthEntityB.effectiveLegalEntityId).toBe(otherEntityId);
   });
 });
 

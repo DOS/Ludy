@@ -442,6 +442,8 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
   const isBackgrounded = appPhase === 'background';
 
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
+  const [newMonthLegalEntityId, setNewMonthLegalEntityId] = useState<string | null>(null);
+  const [pendingOpenedRunId, setPendingOpenedRunId] = useState<string | null>(null);
   const [auditBusy, setAuditBusy] = useState(false);
   const [auditResult, setAuditResult] = useState<HrPayrollCloseHubAuditResult | null>(null);
   const [auditError, setAuditError] = useState<string | null>(null);
@@ -568,6 +570,8 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
     requestEpochRef.current += 1;
     pendingDeepLinkStepRef.current = null;
     setSelectedRunId(null);
+    setNewMonthLegalEntityId(null);
+    setPendingOpenedRunId(null);
     setAuditBusy(false);
     setAuditResult(null);
     setAuditError(null);
@@ -752,8 +756,15 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
   const runs = runsQuery.data ?? [];
   const fallbackMonth = useMemo(() => vietnamCurrentMonth(), []);
   const selection = useMemo(
-    () => resolvePayrollCloseSelection({ runs, selectedRunId, fallbackMonth }),
-    [runs, selectedRunId, fallbackMonth],
+    () =>
+      resolvePayrollCloseSelection({
+        runs,
+        selectedRunId,
+        fallbackMonth,
+        newMonthLegalEntityId,
+        pendingOpenedRunId,
+      }),
+    [runs, selectedRunId, fallbackMonth, newMonthLegalEntityId, pendingOpenedRunId],
   );
   const {
     selectedRun,
@@ -764,12 +775,16 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
     showNewCurrentMonthChip,
   } = selection;
   const isSelectedRunApproved = selectedRun?.status === 'approved';
+  const fallbackEntityRun =
+    (effectiveLegalEntityId
+      ? runs.find((r) => r.legalEntityId === effectiveLegalEntityId)
+      : undefined) ?? runs[0];
   const effectiveCurrency = resolveHrCurrency(
-    selectedRun?.currency ?? runs[0]?.currency,
+    selectedRun?.currency ?? fallbackEntityRun?.currency,
     baseCurrency,
   );
   const effectivePack = resolveHrLocalizationPack(
-    selectedRun?.localizationPack ?? runs[0]?.localizationPack,
+    selectedRun?.localizationPack ?? fallbackEntityRun?.localizationPack,
     localizationPack,
   );
   const isGlobalMode = isGlobalHrPack(effectivePack);
@@ -1202,10 +1217,14 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
   function handleSelectRun(runId: string) {
     if (runId === NEW_CURRENT_MONTH_RUN_SENTINEL) {
       if (isNewCurrentMonth) return;
+      setNewMonthLegalEntityId(selectedRun?.legalEntityId ?? runs[0]?.legalEntityId ?? null);
     } else if (runId === effectiveRunId) {
       return;
+    } else {
+      setNewMonthLegalEntityId(null);
     }
     pendingDeepLinkStepRef.current = null;
+    setPendingOpenedRunId(null);
     setDeepLinkMissingRun(false);
     setSelectedRunId(runId);
     resetPayrollCloseRunScopedState({
@@ -1283,9 +1302,27 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
       setGuidedSyncResult(outcome.value);
       setGuidedFlagAckTarget(null);
       if (outcome.value.openedRun && outcome.value.runId) {
-        setSelectedRunId(outcome.value.runId);
+        setPendingOpenedRunId(outcome.value.runId);
+        await runsQuery.refetch();
+        if (
+          !isTenantCurrent({
+            capturedScope: callScope,
+            currentScope: scopeRef.current,
+            capturedEpoch: callEpoch,
+            currentEpoch: requestEpochRef.current,
+            isMounted: mountedRef.current,
+            isGateUnlocked: isGateUnlockedForScope(callScope),
+          })
+        ) {
+          return;
+        }
+        if (selectedRunId !== NEW_CURRENT_MONTH_RUN_SENTINEL) {
+          setSelectedRunId(outcome.value.runId);
+        }
+        setPendingOpenedRunId(null);
+      } else {
+        void runsQuery.refetch();
       }
-      void runsQuery.refetch();
       void guidedStateQuery.refetch();
       void closeHubQuery.refetch();
       if (effectiveRunId) {
