@@ -150,11 +150,15 @@ describe('project-material-receipts decimal.js quantity and money math', () => {
     // 3dp quantity (e.g. 1.125 tons of steel) stays 1.1250 and NEVER scales by 1000x
     expect(normalizeMaterialQuantityInput('1.125')).toBe('1.1250');
     expect(normalizeMaterialQuantityInput('2.3456')).toBe('2.3456');
-    // Multi-thousand grouped & mixed grouped decimals
+    // Multi-thousand grouped & mixed grouped decimals (including 3dp grouped decimals)
     expect(normalizeMaterialQuantityInput('1.000.000')).toBe('1000000.0000');
     expect(normalizeMaterialQuantityInput('1,000,000')).toBe('1000000.0000');
     expect(normalizeMaterialQuantityInput('1.250,5')).toBe('1250.5000');
     expect(normalizeMaterialQuantityInput('1,250.25')).toBe('1250.2500');
+    expect(normalizeMaterialQuantityInput('1.234,567')).toBe('1234.5670');
+    expect(normalizeMaterialQuantityInput('1,234.567')).toBe('1234.5670');
+    expect(normalizeMaterialQuantityInput('1.000.000,125')).toBe('1000000.1250');
+    expect(normalizeMaterialQuantityInput('1,000,000.125')).toBe('1000000.1250');
     // Reject zero, negative, non-numeric, >4dp, and overflow
     expect(parseMaterialQuantityInput('0')).toBeNull();
     expect(parseMaterialQuantityInput('0.0000')).toBeNull();

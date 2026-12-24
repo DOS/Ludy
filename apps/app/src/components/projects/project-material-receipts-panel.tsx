@@ -200,6 +200,7 @@ function MaterialReceiptFormDialog({
   const [notes, setNotes] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
   const [staleConflict, setStaleConflict] = useState(false);
+  const [conflictNeedsReceiptReload, setConflictNeedsReceiptReload] = useState(false);
   const [expectedUpdatedAt, setExpectedUpdatedAt] = useState('');
   const [waitingReload, setWaitingReload] = useState(false);
   const [snapshotUpdatedAt, setSnapshotUpdatedAt] = useState('');
@@ -260,6 +261,7 @@ function MaterialReceiptFormDialog({
     }
     setFormError(null);
     setStaleConflict(false);
+    setConflictNeedsReceiptReload(false);
   }, [open, mode, receipt, waitingReload, snapshotUpdatedAt, onOpenChange, t]);
 
   const validDeliveryDate = ISO_DATE_RE.test(deliveryDate.trim()) ? deliveryDate.trim() : undefined;
@@ -309,10 +311,13 @@ function MaterialReceiptFormDialog({
         } else if (receipt.budgetLineCode) {
           options.push({
             id: receipt.budgetLineId,
-            label: t('form.archivedBudgetLineOption', {
-              code: receipt.budgetLineCode,
-              name: receipt.budgetLineName ?? '',
-            }),
+            label:
+              receipt.budgetLineStatus === 'archived'
+                ? t('form.archivedBudgetLineOption', {
+                    code: receipt.budgetLineCode,
+                    name: receipt.budgetLineName ?? '',
+                  })
+                : `${receipt.budgetLineCode} - ${receipt.budgetLineName ?? ''}`,
           });
         } else {
           options.push({
@@ -360,6 +365,7 @@ function MaterialReceiptFormDialog({
         if (isMaterialReceiptArchivedBoqError(err)) {
           toast(t('errors.budgetLineArchived'), 'error');
           setStaleConflict(true);
+          setConflictNeedsReceiptReload(false);
           setFormError(t('errors.budgetLineArchived'));
           return;
         }
@@ -379,18 +385,21 @@ function MaterialReceiptFormDialog({
         if (isMaterialReceiptStaleError(err)) {
           toast(t('errors.receiptStale'), 'error');
           setStaleConflict(true);
+          setConflictNeedsReceiptReload(true);
           setFormError(t('errors.receiptStale'));
           return;
         }
         if (isMaterialReceiptArchivedBoqError(err)) {
           toast(t('errors.budgetLineArchived'), 'error');
           setStaleConflict(true);
+          setConflictNeedsReceiptReload(false);
           setFormError(t('errors.budgetLineArchived'));
           return;
         }
         if (isMaterialReceiptLockedError(err)) {
           toast(t('errors.receiptLocked'), 'error');
           setStaleConflict(true);
+          setConflictNeedsReceiptReload(true);
           setFormError(t('errors.receiptLocked'));
           return;
         }
@@ -508,9 +517,12 @@ function MaterialReceiptFormDialog({
                   size="sm"
                   className="min-h-11"
                   onClick={() => {
-                    setWaitingReload(true);
+                    if (conflictNeedsReceiptReload) {
+                      setWaitingReload(true);
+                    }
                     onReloadLatest();
                     setStaleConflict(false);
+                    setConflictNeedsReceiptReload(false);
                     setFormError(null);
                   }}
                   data-testid="material-receipt-form-reload-btn"
@@ -814,6 +826,7 @@ function MaterialReceiptDecideDialog({
   const [decisionNotes, setDecisionNotes] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
   const [staleConflict, setStaleConflict] = useState(false);
+  const [conflictNeedsReceiptReload, setConflictNeedsReceiptReload] = useState(false);
   const [expectedUpdatedAt, setExpectedUpdatedAt] = useState('');
   const [waitingReload, setWaitingReload] = useState(false);
   const [snapshotUpdatedAt, setSnapshotUpdatedAt] = useState('');
@@ -858,6 +871,7 @@ function MaterialReceiptDecideDialog({
     setDecisionNotes(receipt.notes);
     setFormError(null);
     setStaleConflict(false);
+    setConflictNeedsReceiptReload(false);
   }, [open, receipt, budgetLines, waitingReload, snapshotUpdatedAt, onOpenChange, t]);
 
   const decideMutation = useMutation(
@@ -877,18 +891,21 @@ function MaterialReceiptDecideDialog({
         if (isMaterialReceiptStaleError(err)) {
           toast(t('errors.receiptStale'), 'error');
           setStaleConflict(true);
+          setConflictNeedsReceiptReload(true);
           setFormError(t('errors.receiptStale'));
           return;
         }
         if (isMaterialReceiptArchivedBoqError(err)) {
           toast(t('errors.budgetLineArchived'), 'error');
           setStaleConflict(true);
+          setConflictNeedsReceiptReload(false);
           setFormError(t('errors.budgetLineArchived'));
           return;
         }
         if (isMaterialReceiptLockedError(err)) {
           toast(t('errors.receiptLocked'), 'error');
           setStaleConflict(true);
+          setConflictNeedsReceiptReload(true);
           setFormError(t('errors.receiptLocked'));
           return;
         }
@@ -957,9 +974,12 @@ function MaterialReceiptDecideDialog({
                     size="sm"
                     className="min-h-11"
                     onClick={() => {
-                      setWaitingReload(true);
+                      if (conflictNeedsReceiptReload) {
+                        setWaitingReload(true);
+                      }
                       onReloadLatest();
                       setStaleConflict(false);
+                      setConflictNeedsReceiptReload(false);
                       setFormError(null);
                     }}
                     data-testid="material-receipt-decide-reload-btn"
@@ -2441,11 +2461,11 @@ export function ProjectMaterialReceiptsPanel({
       )}
 
       {/* Create / Edit Receipt Dialog */}
-      {resolvedCurrency !== null && (
+      {(resolvedCurrency !== null || (formDialogMode === 'edit' && editingReceipt !== null)) && (
         <MaterialReceiptFormDialog
           mode={formDialogMode}
           projectId={projectId}
-          currency={resolvedCurrency}
+          currency={resolvedCurrency ?? editingReceipt?.currency ?? 'VND'}
           receipt={formDialogMode === 'edit' ? editingReceipt : null}
           budgetLines={budgetLines}
           siteLogs={siteLogs}

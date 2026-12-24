@@ -42,7 +42,7 @@ const DECIMAL_QTY_CANONICAL_RE = /^\d{1,10}(?:\.\d{1,4})?$/;
 // ("1.250,5", "1,250.25"). Single-separator 3dp values like "1.125" stay decimals so
 // round-tripping 3dp construction quantities (e.g. 1.125 tons of steel) never scales by 1000x.
 const QTY_PLAIN_RE = /^\d+$/;
-const QTY_MULTI_GROUPED_RE = /^[1-9]\d{0,2}(?:([.,])\d{3}){2,}$/;
+const QTY_MULTI_GROUPED_RE = /^[1-9]\d{0,2}([.,])\d{3}(?:\1\d{3})+$/;
 const QTY_VI_GROUPED_DEC_RE = /^[1-9]\d{0,2}(?:\.\d{3})+,\d{1,4}$/;
 const QTY_EN_GROUPED_DEC_RE = /^[1-9]\d{0,2}(?:,\d{3})+\.\d{1,4}$/;
 const QTY_DECIMAL_RE = /^\d+[.,]\d{1,4}$/;
@@ -501,7 +501,7 @@ export async function getProjectMaterialReceiptSummary(
 }
 
 export async function createProjectMaterialReceipt(
-  input: ProjectMaterialReceiptCreateInput & { idempotencyKey?: string },
+  input: ProjectMaterialReceiptCreateInput & { idempotencyKey?: string | undefined },
   rpc?: ProjectMaterialReceiptsRpcClient,
 ): Promise<ProjectMaterialReceiptMutateResult> {
   return (await resolveMaterialReceiptsRpc(rpc)).create({
@@ -511,7 +511,7 @@ export async function createProjectMaterialReceipt(
 }
 
 export async function updateProjectMaterialReceipt(
-  input: ProjectMaterialReceiptUpdateInput & { idempotencyKey?: string },
+  input: ProjectMaterialReceiptUpdateInput & { idempotencyKey?: string | undefined },
   rpc?: ProjectMaterialReceiptsRpcClient,
 ): Promise<ProjectMaterialReceiptMutateResult> {
   return (await resolveMaterialReceiptsRpc(rpc)).update({
@@ -521,7 +521,7 @@ export async function updateProjectMaterialReceipt(
 }
 
 export async function deleteProjectMaterialReceipt(
-  input: ProjectMaterialReceiptDeleteInput & { idempotencyKey?: string },
+  input: ProjectMaterialReceiptDeleteInput & { idempotencyKey?: string | undefined },
   rpc?: ProjectMaterialReceiptsRpcClient,
 ): Promise<ProjectMaterialReceiptDeleteResult> {
   return (await resolveMaterialReceiptsRpc(rpc)).delete({
@@ -531,7 +531,7 @@ export async function deleteProjectMaterialReceipt(
 }
 
 export async function decideProjectMaterialReceipt(
-  input: ProjectMaterialReceiptDecideInput & { idempotencyKey?: string },
+  input: ProjectMaterialReceiptDecideInput & { idempotencyKey?: string | undefined },
   rpc?: ProjectMaterialReceiptsRpcClient,
 ): Promise<ProjectMaterialReceiptDecideResult> {
   return (await resolveMaterialReceiptsRpc(rpc)).decide({

@@ -733,6 +733,8 @@ describe('ProjectMaterialReceiptsPanel interactive mounted flows', () => {
     // Submit edit without changing archived BOQ line: first hits 409 stale
     await act(async () => {
       setFakeInputValue(findTestId('material-receipt-form-notes')!, 'Cập nhật ghi chú mới');
+    });
+    await act(async () => {
       submitFakeForm(findTestId('material-receipt-form-submit')!);
     });
 
@@ -740,6 +742,7 @@ describe('ProjectMaterialReceiptsPanel interactive mounted flows', () => {
     expect(rpcState.updateCalls[0]).toMatchObject({
       receiptId: RECEIPT_1_ID,
       expectedUpdatedAt: '2026-12-22T09:00:00Z',
+      notes: 'Cập nhật ghi chú mới',
     });
     // Must omit unchanged archived budgetLineId
     expect('budgetLineId' in rpcState.updateCalls[0]!).toBe(false);
@@ -870,6 +873,8 @@ describe('ProjectMaterialReceiptsPanel interactive mounted flows', () => {
     await act(async () => {
       clickFakeNode(findTestId('material-receipt-decide-mode-reject')!);
       setFakeInputValue(findTestId('material-receipt-decide-notes')!, 'Không đúng quy cách');
+    });
+    await act(async () => {
       submitFakeForm(findTestId('material-receipt-decide-submit')!);
     });
     await waitForAct(() => rpcState.decideCalls.length === 1);
