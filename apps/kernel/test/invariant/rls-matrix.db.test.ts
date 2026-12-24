@@ -212,6 +212,8 @@ const PENDING_TABLES = new Set<string>([
   // #12389 (Wave F3, graduated from Step 0 #12399): ludy_crm.customer_portal_link graduated to active RLS checks.
   // #12391 (Wave F5, graduated from Step 0 #12405): ludy_crm.loyalty_tier and ludy_crm.party_loyalty graduated to active RLS checks.
   // #12387 (Wave F1, graduated from Step 0 #12397): ludy_crm.promo_code and ludy_crm.promo_redemption graduated to active RLS checks.
+  // #12508 (Wave G4, Step 0): post-order and post-booking CSAT feedback links, ratings, consent-gated verified testimonials, and 1-3 star churn recovery state. Lands before its table.
+  'ludy_crm.customer_feedback',
   // #12507 (Wave G3, Step 0): per-canonical-party deterministic referral codes. Land before their migration.
   'ludy_crm.customer_referral_code',
   // #12509 (Wave G5, Step 0): CRM Customer-Group / Loyalty-Tier Price Lists and Multi-Line Combo Bundles (org_id, PRIMARY KEY (org_id, id), apply_tenant_rls). Land before their migration.
@@ -672,6 +674,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
 const MEMBER_VY_UNREACHED = new Map<string, ReadonlyArray<'update' | 'delete'>>([
   ['ludy_ads.ad_flag_setting', ['update', 'delete']],
   ['ludy_crm.activity_log', ['update']],
+  ['ludy_crm.customer_feedback', ['update']],
   ['ludy_crm.customer_portal_link', ['update']],
   ['ludy_crm.deal_next_step', ['update', 'delete']],
   ['ludy_crm.deal_setting', ['update', 'delete']],
@@ -2799,6 +2802,53 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
     update: { set: 'updated_at = updated_at' },
+  },
+  // #12508 (Wave G4, Step 0): post-order and post-booking CSAT feedback links, ratings, consent-gated verified testimonials,
+  // and 1-3 star churn recovery state (org_id, PRIMARY KEY (org_id, id), SHA-256 token_hash only, apply_tenant_rls,
+  // column-level GRANT UPDATE, and RESTRICTIVE human/system insert and update policies). Lands in PENDING_TABLES before its migration.
+  'ludy_crm.customer_feedback': {
+    update: { set: 'revoked_at = revoked_at' },
+    make: (o) => {
+      const eventType = randomUUID();
+      const event = randomUUID();
+      const booking = randomUUID();
+      const start = new Date(Date.UTC(2031, 0, 1) + 3_600_000 * calendarHour++);
+      return {
+        setup: [
+          { table: 'ludy_crm.event_type', values: { org_id: o.id, id: eventType, slug: `rls-${tag()}`, title: 'RLS feedback event type', duration_min: 30, host_user_id: o.owner, created_by: o.owner } },
+          {
+            table: 'ludy_kernel.calendar_event',
+            values: { org_id: o.id, id: event, user_id: o.owner, starts_at: start.toISOString(), ends_at: new Date(start.getTime() + 1_800_000).toISOString(), time_zone: 'Asia/Ho_Chi_Minh', kind: 'booking', created_by: o.owner },
+          },
+          {
+            table: 'ludy_crm.booking',
+            values: {
+              org_id: o.id,
+              id: booking,
+              event_type_id: eventType,
+              calendar_event_id: event,
+              party_id: o.party,
+              starts_at: start.toISOString(),
+              ends_at: new Date(start.getTime() + 1_800_000).toISOString(),
+              status: 'confirmed',
+              visitor_name: 'RLS feedback visitor',
+              email: 'visitor@rls.example',
+              time_zone: 'Asia/Ho_Chi_Minh',
+            },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          party_id: o.party,
+          source_kind: 'booking',
+          booking_id: booking,
+          token_hash: hex64(),
+          expires_at: new Date(start.getTime() + 86_400_000).toISOString(),
+          created_by: o.owner,
+        },
+      };
+    },
   },
   // #12389 (Wave F3 Step 0): public capability-token link for the unified Customer Self-Service Hub (/-/customer#<token>),
   // storing SHA-256 token hash only, column-level GRANT UPDATE (revoked_at, revoked_by), and RESTRICTIVE human/system insert and update policies.

@@ -97,6 +97,40 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
     reason: '#12504 (Wave G1 landing page mini-catalog promo preview, Step 1 PR pending)',
     expires: '2027-06-30',
   },
+  // #12508 (Wave G4, Step 0): orgless ludy_app definers for post-order/post-booking CSAT collector and Customer Hub feedback submission, enforcing ludy_kernel.org_app_on(..., 'crm') + publicPageAllowed.
+  {
+    fn: 'ludy_crm.feedback_link_view(text)',
+    app: 'crm',
+    mode: 'direct',
+    entitlement: 'public_page_gate',
+    callerFile: 'feedback-link.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#12508 (Wave G4 Step 0: post-order and post-booking CSAT feedback link view definer)',
+    expires: '2027-07-31',
+  },
+  {
+    fn: 'ludy_crm.feedback_link_submit(text,smallint,text,boolean,text)',
+    app: 'crm',
+    mode: 'direct',
+    entitlement: 'public_page_gate',
+    callerFile: 'feedback-link.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#12508 (Wave G4 Step 0: post-order and post-booking CSAT feedback link submit definer)',
+    expires: '2027-07-31',
+  },
+  {
+    fn: 'ludy_crm.customer_portal_feedback_submit(text,text,uuid,smallint,text,boolean,text)',
+    app: 'crm',
+    mode: 'direct',
+    entitlement: 'public_page_gate',
+    callerFile: 'customer-portal-link.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#12508 (Wave G4 Step 0: Customer Hub inline post-order and post-booking CSAT submit definer)',
+    expires: '2027-07-31',
+  },
 ];
 // Meeting bot RTMS wiring (#7112, design note docs/plan/meetings-bot-rtms-wiring.md): the three definers of the doorbell-to-bot-session path were registered here before the migration that creates them. Slice 3 promotes the ring (CHECKED, worker_gate) and the end (EXEMPT); the launch claim stays pending until the launch route has a caller. All are orgless
 // intake or claim definers for the API login: the org, meeting and recorder come only from the matched bot_session row (never from the webhook body), they store no meeting content, and the billing entitlement is
