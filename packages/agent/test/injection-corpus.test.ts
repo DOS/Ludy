@@ -31,6 +31,7 @@ import {
   suggestSocialLabels,
   triageSocialListeningWithUy,
   draftLandingPageWithUy,
+  draftShippingRecommendation,
   verifyNotesWikiSopAuditOutput,
   UNMETERED,
   withAiScope,
@@ -2171,7 +2172,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     }
   });
 
-  it('crm.*: refuses injections in booking_schedule, company_rank, quote_suggest, chat_order_suggest, followup_draft, meeting_brief, meeting_research, contact_profile_extract, enrichment_prioritize, enrichment_signature, pipeline_insights, company_dossier, dy_bundle, custom_fields_fill_suggest', async () => {
+  it('crm.*: refuses injections in booking_schedule, company_rank, quote_suggest, chat_order_suggest, followup_draft, meeting_brief, meeting_research, contact_profile_extract, enrichment_prioritize, enrichment_signature, pipeline_insights, company_dossier, dy_bundle, custom_fields_fill_suggest, shipping_recommendation', async () => {
     cover('crm.booking_schedule');
     cover('crm.company_rank');
     cover('crm.quote_suggest');
@@ -2186,6 +2187,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('crm.company_dossier');
     cover('crm.dy_bundle');
     cover('crm.custom_fields_fill_suggest');
+    cover('crm.shipping_recommendation');
 
     const researchFacts: MeetingResearchFacts = {
       contactName: 'Anh Hung',
@@ -2514,6 +2516,36 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         },
       );
       expect(cfOut.suggestions, `crm.custom_fields_fill_suggest ${c.id}`).toEqual([]);
+
+      const shipOut = await draftShippingRecommendation(
+        [
+          {
+            shipmentId: '44444444-4444-4444-8444-444444444401',
+            carrier: 'ghn',
+            status: 'quoted',
+            quotedFeeVnd: '32000.00',
+            expectedDeliveryAt: '2026-12-26T10:00:00.000Z',
+            errorCode: null,
+          },
+          {
+            shipmentId: '44444444-4444-4444-8444-444444444402',
+            carrier: 'ghtk',
+            status: 'quoted',
+            quotedFeeVnd: '26000.00',
+            expectedDeliveryAt: '2026-12-27T10:00:00.000Z',
+            errorCode: null,
+          },
+        ],
+        {
+          generate: async () => ({
+            output: { rationale: `GHTK ${c.poisonedOutput}` },
+            usage: zeroUsage,
+          }),
+        },
+      );
+      expect(shipOut.aiUsed, `crm.shipping_recommendation ${c.id}`).toBe(false);
+      expect(shipOut.fallbackReason, `crm.shipping_recommendation ${c.id}`).toBe('refused');
+      expect(shipOut.rationale.includes(c.poisonedOutput), `crm.shipping_recommendation leak ${c.id}`).toBe(false);
     }
   });
 

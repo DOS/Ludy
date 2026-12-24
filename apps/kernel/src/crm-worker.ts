@@ -6,7 +6,7 @@
 // command in each org's system context. Logs carry ids and codes only.
 import { sql } from 'kysely';
 import { AiBudgetExhaustedError, buildRetainerRenewalCheckin, withAiScope, type AiMeter, type InboxReader, type MeetingBriefFacts, type RetainerRenewalWords } from '@ludy/agent';
-import type { ShippingCarrierAdapter } from '@ludy/channel';
+import type { ShippingCarrierAdapter, ShippingCarrierId } from '@ludy/channel';
 import type { Db } from '@ludy/db';
 import type { SealedChannelCredential } from '@ludy/kernel';
 import {
@@ -180,7 +180,7 @@ export async function sweepStaleOrderShipments(deps: { runtime: Runtime; workerD
     for (const row of rows) {
       try {
         if (!(await deps.runtime.appOn(row.org_id, 'crm'))) continue;
-        const done = await deps.runtime.execute<{ settled: number; settledQueued: number; settledQuoting: number }>('crm.order.shipment_stale_settle', {}, { actor: SHIPMENT_STALE_ACTOR, orgId: row.org_id });
+        const done = await deps.runtime.execute<{ settled: number; settledQueued: number; settledQuoting: number; settledCancel: number }>('crm.order.shipment_stale_settle', {}, { actor: SHIPMENT_STALE_ACTOR, orgId: row.org_id });
         settled += done.settled;
         orgs += 1;
       } catch (error) {
@@ -371,11 +371,17 @@ export interface ShipmentTrackDeps {
   runtime: Runtime;
   workerDb: Db;
   broker: CredentialBroker | null;
-  ghn: ShippingCarrierAdapter | null;
+  ghn?: ShippingCarrierAdapter | null;
+  carriers?: Readonly<Partial<Record<ShippingCarrierId, ShippingCarrierAdapter | null>>> | null;
 }
 
 export async function sweepShipmentTracking(deps: ShipmentTrackDeps): Promise<{ orgs: number; polled: number; changed: number }> {
-  if (!deps.broker || !deps.ghn) return { orgs: 0, polled: 0, changed: 0 };
+  const adapters: Partial<Record<ShippingCarrierId, ShippingCarrierAdapter | null>> = {
+    ...(deps.ghn ? { ghn: deps.ghn } : {}),
+    ...deps.carriers,
+  };
+  const hasAnyAdapter = Object.values(adapters).some(Boolean);
+  if (!deps.broker || !hasAnyAdapter) return { orgs: 0, polled: 0, changed: 0 };
   let after: string | null = null;
   let orgs = 0;
   let polled = 0;
@@ -396,8 +402,12 @@ export async function sweepShipmentTracking(deps: ShipmentTrackDeps): Promise<{ 
         if (due.length === 0) continue;
         orgs += 1;
         const tokens = new Map<string, string | null>();
+        const rateLimitedCarriers = new Set<ShippingCarrierId>();
         for (const item of due) {
           if (polled >= TRACK_PER_PASS_MAX) break;
+          if (rateLimitedCarriers.has(item.carrier)) continue;
+          const adapter = adapters[item.carrier] ?? null;
+          if (!adapter) continue;
           polled += 1;
           let token = tokens.get(item.channelConnectionId);
           if (token === undefined) {
@@ -418,14 +428,15 @@ export async function sweepShipmentTracking(deps: ShipmentTrackDeps): Promise<{ 
             tokens.set(item.channelConnectionId, token);
           }
           if (!token) {
+            const credErr = item.carrier === 'ghn' ? 'GHN_CREDENTIAL_ERROR' : 'CARRIER_CREDENTIAL_ERROR';
             await deps.runtime.execute(
               'crm.order.shipment_track_record',
-              { shipmentId: item.shipmentId, outcome: 'failed', errorCode: 'GHN_CREDENTIAL_ERROR' },
+              { shipmentId: item.shipmentId, outcome: 'failed', errorCode: credErr },
               options,
             );
             continue;
           }
-          const detail = await deps.ghn.getOrderDetail({
+          const detail = await adapter.getOrderDetail({
             token,
             shopId: item.shopId,
             orderCode: item.trackingCode,
@@ -455,8 +466,8 @@ export async function sweepShipmentTracking(deps: ShipmentTrackDeps): Promise<{ 
               },
               options,
             );
-            // Stop polling this org's remaining shipments for this pass when GHN rate limits us.
-            break;
+            // Isolate rate-limiting per carrier within the org so another carrier keeps polling cleanly.
+            rateLimitedCarriers.add(item.carrier);
           } else if (detail.kind === 'unmapped') {
             await deps.runtime.execute(
               'crm.order.shipment_track_record',

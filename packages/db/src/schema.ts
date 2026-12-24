@@ -2130,7 +2130,8 @@ export type CrmWhatsappTemplateSendTable = Refine<
     transport_mode: (typeof WHATSAPP_TEMPLATE_TRANSPORT_MODES)[number];
   }
 >;
-export const SHIPPING_CARRIERS = ['ghn'] as const;
+export const SHIPPING_CARRIERS = ['ghn', 'ghtk', 'viettel_post'] as const;
+export const SHIPPING_CARRIER_TEST_STATUSES = ['ok', 'auth_error', 'rate_limited', 'unreachable', 'failed'] as const;
 export const SALES_ORDER_SHIPMENT_STATUSES = [
   'quoting',
   'quoted',
@@ -2152,6 +2153,7 @@ export type CrmShippingCarrierConfigTable = Refine<
   G.CrmShippingCarrierConfigTable,
   {
     carrier: (typeof SHIPPING_CARRIERS)[number];
+    last_test_status: (typeof SHIPPING_CARRIER_TEST_STATUSES)[number] | null;
   }
 >;
 export type CrmSalesOrderShipmentTable = Refine<

@@ -1892,6 +1892,10 @@ export interface CrmSalesOrderShipmentTable {
   pii_redacted_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   queued_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   claimed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  to_province: string | null;
+  to_district: string | null;
+  to_province_id: number | null;
+  cancel_requested_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
 /** ludy_crm.sales_order */
@@ -1959,6 +1963,12 @@ export interface CrmShippingCarrierConfigTable {
   default_service_type_id: Generated<number>;
   updated_by: string;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  from_province: string | null;
+  from_district: string | null;
+  from_province_id: number | null;
+  last_test_status: string | null;
+  last_tested_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  last_error_code: string | null;
 }
 
 /** ludy_crm.whatsapp_template_config */
