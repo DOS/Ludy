@@ -200,7 +200,7 @@ export function DealMeetingStalledBanner({
       orpc.crm.activities.create.call({
         partyId: vars.partyId,
         dealId: vars.dealId,
-        kind: 'meeting',
+        kind: 'note',
         outcome: 'follow_up_needed',
         title: vars.title,
         summary: vars.summary,

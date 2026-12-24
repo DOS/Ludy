@@ -445,7 +445,7 @@ const PRICING_RESOLUTION_PATTERNS: readonly RegExp[] = [
 ];
 
 const PRICING_NEGATION_WINDOW_RE =
-  /(?:^|\s)(?:khong|chua|het|no|not|never|without|zero|unable|cannot|can't|haven't|hasn't|didn't|won't)(?:\s+[a-z0-9']+){0,4}$/;
+  /(?:^|\s)(?:khong|chua|het|no|not|never|without|zero|unable|cannot|can't|haven't|hasn't|didn't|won't)(?:\s+(?!(?:vi|do|boi|nhung|song|tuy|because|since|due|but|however|although|though)\b)[a-z0-9']+){0,4}$/;
 
 function hasUnnegatedPatternInClause(normClause: string, patterns: readonly RegExp[]): boolean {
   for (const re of patterns) {
@@ -763,12 +763,16 @@ const FOREIGN_ISO_CURRENCIES = new Set([
   'XPF', 'YER', 'ZAR', 'ZMW', 'ZWL',
 ]);
 
-// Words that form non-currency Vietnamese compounds with "đồng" (e.g. "đồng ý", "đồng thời", "đồng bộ", "đồng hành").
-const DONG_COMPOUND_WORDS = new Set([
-  'y', 'thoi', 'bo', 'hanh', 'tinh', 'nhat', 'thuan', 'cap',
-  'nghiep', 'loat', 'minh', 'deu', 'phuc', 'ho', 'cam', 'tam',
-  'long', 'chi', 'dang', 'hoa', 'nghia', 'quan', 'so', 'thanh',
-  'van', 'dien', 'khi', 'hang', 'loai',
+// Diacritic-preserved words that form non-currency Vietnamese compounds with "đồng" (e.g. "đồng ý", "đồng thời", "đồng bộ", "đồng khí")
+// so common following words like "khi" ("50.000.000 đồng khi nghiệm thu"), "thanh", "tạm", "chỉ" never drop real amounts.
+const DONG_COMPOUND_WORDS_NFC = new Set([
+  'ý', 'thời', 'bộ', 'hành', 'tình', 'nhất', 'thuận', 'nghiệp',
+  'loạt', 'minh', 'đều', 'phục', 'hồ', 'cảm', 'tâm', 'lòng',
+  'chí', 'khí', 'nghĩa', 'đẳng', 'loại', 'hạng',
+]);
+// Unambiguous ASCII-only fallback when the text writes unaccented "dong".
+const DONG_COMPOUND_WORDS_ASCII = new Set([
+  'y', 'thoi', 'bo', 'hanh', 'nhat', 'thuan', 'nghiep', 'loat', 'minh', 'phuc', 'nghia',
 ]);
 
 // Words that form non-currency Vietnamese compounds with "bảng" (e.g. "bảng giá", "bảng báo giá").
@@ -868,15 +872,31 @@ interface IndexedMoneyAmount extends ParsedMeetingMoneyAmount {
   endIndex: number;
 }
 
-function isFalsePositiveCurrencyCompound(rawCur: string | undefined, restAfterCur: string): boolean {
+function isGroupedThousandsToken(rawNum: string): boolean {
+  const s = rawNum.trim();
+  return VI_THOUSANDS_RE.test(s) || EN_THOUSANDS_RE.test(s) || SPACE_THOUSANDS_RE.test(s);
+}
+
+function isFalsePositiveCurrencyCompound(
+  rawCur: string | undefined,
+  restAfterCur: string,
+  rawNum?: string,
+): boolean {
   if (!rawCur) return false;
+  // A grouped thousands number (e.g. "50.000.000 đồng khi nghiệm thu") is always a real currency amount, never a word compound.
+  if (rawNum && isGroupedThousandsToken(rawNum)) return false;
   const normCur = normalizeAsciiCorpus(rawCur);
   if (normCur !== 'dong' && normCur !== 'bang') return false;
   const nextWord = NEXT_WORD_RE.exec(restAfterCur);
   if (!nextWord?.[1]) return false;
-  const normNext = normalizeAsciiCorpus(nextWord[1]);
-  if (normCur === 'dong') return DONG_COMPOUND_WORDS.has(normNext);
-  return BANG_NON_CURRENCY_WORDS.has(normNext);
+  if (normCur === 'dong') {
+    const nfcNext = nextWord[1].toLowerCase().normalize('NFC');
+    if (DONG_COMPOUND_WORDS_NFC.has(nfcNext)) return true;
+    const isUnaccentedDong = rawCur.trim().toLowerCase().normalize('NFC') === 'dong';
+    if (isUnaccentedDong && DONG_COMPOUND_WORDS_ASCII.has(normalizeAsciiCorpus(nextWord[1]))) return true;
+    return false;
+  }
+  return BANG_NON_CURRENCY_WORDS.has(normalizeAsciiCorpus(nextWord[1]));
 }
 
 function collectMeetingMoneyAmounts(rawText: string): IndexedMoneyAmount[] {
@@ -931,7 +951,7 @@ function collectMeetingMoneyAmounts(rawText: string): IndexedMoneyAmount[] {
     let rest = text.slice(cursor);
 
     // Reject false-positive currency words like "đồng ý" ("Khách đợt 1 đồng ý...") or "bảng giá" ("500 bảng giá").
-    if (isFalsePositiveCurrencyCompound(rawCur, rest)) {
+    if (isFalsePositiveCurrencyCompound(rawCur, rest, rawNum)) {
       if (rawScale) {
         // Scaled amount like "50 triệu đồng ý..." -> drop bogus suffix currency, keep scaled amount? No, rarely written; drop only currency if scale exists.
         rawCur = undefined;
@@ -1340,11 +1360,17 @@ const BASE_VALUE_LABEL_BEFORE_RE =
 const BASE_VALUE_NOUN_IN_BETWEEN_RE =
   /\b(?:hop dong|gia tri|tong|don hang|goi|contract|package|order|deal value)\b/;
 
-// Detects adjustment/discount/fee/penalty labels governing an amount so they are never prefilled as the invoice unitPrice
+// Detects discount/rebate/deduction/penalty labels governing an amount so they are never prefilled as the invoice unitPrice
 // (e.g. "nếu được giảm 5 triệu", "chiết khấu 5 triệu", "phí phạt 2 triệu", "discount of 500 USD"). Excludes "giám đốc".
-const ADJUSTMENT_LABEL_BEFORE_RE =
-  /\b(?:giam(?!\s+doc\b)(?:\s+(?:gia|them|bot|truc tiep|duoc|khoang|toi da|den|toi))?|chiet khau(?:\s+(?:them|truc tiep|khoang|toi da))?|khau tru(?:\s+(?:them|khoang))?|(?:phi\s+)?phat(?:\s+(?:tre|cham|vi pham|them|khoang))?|(?:phu\s+)?phi(?:\s+(?:van chuyen|ship|giao hang|dich vu|chuyen khoan|ngan hang|them|khoang))?|discount(?:ed)?(?:\s+(?:of|by))?|rebate(?:\s+of)?|deduct(?:ed|ion)?(?:\s+(?:of|by))?|penalt(?:y|ies)(?:\s+of)?|surcharge(?:\s+of)?|fee(?:s)?(?:\s+of)?)(?:\s+(?:la|khoang|them|of|by))?\s*:?$/;
-const ADJUSTMENT_LABEL_AFTER_RE = /^(?:discount|off|rebate|penalty|fee|surcharge)\b/;
+const DISCOUNT_OR_PENALTY_BEFORE_RE =
+  /\b(?:giam(?!\s+doc\b)(?:\s+(?:gia|them|bot|truc tiep|duoc|khoang|toi da|den|toi))?|chiet khau(?:\s+(?:them|truc tiep|khoang|toi da))?|khau tru(?:\s+(?:them|khoang))?|(?:phi\s+)?phat(?:\s+(?:tre|cham|vi pham|them|khoang))?|discount(?:ed)?(?:\s+(?:of|by))?|rebate(?:\s+of)?|deduct(?:ed|ion)?(?:\s+(?:of|by))?|penalt(?:y|ies)(?:\s+of)?|late\s+fee(?:s)?(?:\s+of)?)(?:\s+(?:la|khoang|them|of|by))?\s*:?$/;
+const DISCOUNT_OR_PENALTY_AFTER_RE = /^(?:discount|off|rebate|penalty|late\s+fee(?:s)?)\b/;
+
+// Detects additive auxiliary fees (shipping, delivery, bank/transfer fees, surcharges), NOT primary service fees ("phí dịch vụ").
+// Alone, an auxiliary fee is never prefilled as unitPrice; alongside a primary payment amount, the clause fails closed (amount: null).
+const ADDITIVE_FEE_BEFORE_RE =
+  /\b(?:(?:phu\s+)?phi\s+(?:van chuyen|ship|giao hang|chuyen khoan|ngan hang|giao dich)|phu phi|(?:shipping|delivery|bank|transfer|wire|transaction|handling)\s+fee(?:s)?|surcharge(?:s)?)(?:\s+(?:la|khoang|them|of|by))?\s*:?$/;
+const ADDITIVE_FEE_AFTER_RE = /^(?:(?:shipping|delivery|bank|transfer|wire|transaction|handling)\s+fee(?:s)?|surcharge(?:s)?)\b/;
 
 const RANGE_NUM_PATTERN = '\\d+(?:[.,]\\d+|\\s\\d{3})*';
 const RANGE_UNIT_PATTERN =
@@ -1394,6 +1420,13 @@ interface AnalyzedCommitmentLine {
   hasContinuationAmountClause: boolean;
 }
 
+function isAdditiveAuxiliaryFeeAmount(clause: string, m: IndexedMoneyAmount): boolean {
+  const beforeMatch = normalizeAsciiCorpus(clause.slice(Math.max(0, m.index - 40), m.index));
+  if (ADDITIVE_FEE_BEFORE_RE.test(beforeMatch)) return true;
+  const afterMatch = normalizeAsciiCorpus(clause.slice(m.endIndex, Math.min(clause.length, m.endIndex + 28)));
+  return ADDITIVE_FEE_AFTER_RE.test(afterMatch);
+}
+
 function filterNonPaymentAmounts(
   clause: string,
   rawMatches: readonly IndexedMoneyAmount[],
@@ -1401,9 +1434,11 @@ function filterNonPaymentAmounts(
   return rawMatches.filter((m) => {
     const beforeMatch = normalizeAsciiCorpus(clause.slice(Math.max(0, m.index - 40), m.index));
     if (BASE_VALUE_LABEL_BEFORE_RE.test(beforeMatch)) return false;
-    if (ADJUSTMENT_LABEL_BEFORE_RE.test(beforeMatch)) return false;
-    const afterMatch = normalizeAsciiCorpus(clause.slice(m.endIndex, Math.min(clause.length, m.endIndex + 24)));
-    if (ADJUSTMENT_LABEL_AFTER_RE.test(afterMatch)) return false;
+    if (DISCOUNT_OR_PENALTY_BEFORE_RE.test(beforeMatch)) return false;
+    if (ADDITIVE_FEE_BEFORE_RE.test(beforeMatch)) return false;
+    const afterMatch = normalizeAsciiCorpus(clause.slice(m.endIndex, Math.min(clause.length, m.endIndex + 28)));
+    if (DISCOUNT_OR_PENALTY_AFTER_RE.test(afterMatch)) return false;
+    if (ADDITIVE_FEE_AFTER_RE.test(afterMatch)) return false;
     return true;
   });
 }
@@ -1497,6 +1532,13 @@ function selectCommittedMoneyAmount(committedClauses: readonly string[]): Parsed
       return true;
     });
     if (postVerbMatches.length === 0) return null;
+    // If a filtered post-verb additive fee (shipping/bank/surcharge) coexists with a primary payment amount,
+    // fail closed (amount: null) so the prefilled draft invoice never silently drops the extra fee.
+    const hasPostVerbAdditiveFee = rawMatches.some((m) => {
+      const normPos = normalizeAsciiCorpus(clause.slice(0, m.index)).length;
+      return normPos >= anchorVerbIdx && normPos < upperBoundIdx && isAdditiveAuxiliaryFeeAmount(clause, m);
+    });
+    if (hasPostVerbAdditiveFee) return null;
     const postVerbUnique = selectUniqueMoneyFromMatches(postVerbMatches);
     if (!postVerbUnique) return null;
     perClauseSelections.push(postVerbUnique);

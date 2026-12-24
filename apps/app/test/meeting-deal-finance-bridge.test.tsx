@@ -328,7 +328,7 @@ describe('<DealMeetingStalledBanner /> and <MeetingEcosystemHub /> Finance bridg
     expect(state.calls[0]?.input).toMatchObject({
       partyId: PARTY_ID,
       dealId: DEAL_ID,
-      kind: 'meeting',
+      kind: 'note',
       outcome: 'follow_up_needed',
       title: 'Gọi chị Hoa chốt lịch triển khai',
       nextStepText: 'Gọi chị Hoa chốt lịch triển khai',

@@ -334,6 +334,29 @@ describe('meeting-deal-finance-bridge pure engine (#12445)', () => {
         now: NOW,
       });
       expect(multilineResolution.risk).toBe('none');
+
+      // Causal/contrastive refusal caused by price ("chưa đồng ý vì giá cao", "chưa ký vì giá cao") MUST trigger pricing objection
+      for (const causalRefusal of [
+        'Khách chưa đồng ý vì giá cao',
+        'Khách chưa ký vì giá cao',
+        'Client has not signed because too expensive',
+        'Client did not approve due to pricing concern',
+      ]) {
+        const causalRisk = evaluateDealMeetingRisk({
+          deal: makeDeal({ updatedAt: '2026-12-24T00:00:00.000Z' }),
+          meetings: [
+            {
+              meetingId: MEETING_ID,
+              title: 'Họp đàm phán giá',
+              startedAt: '2026-12-24T00:00:00.000Z',
+              openItems: 0,
+              publishedSummary: causalRefusal,
+            },
+          ],
+          now: NOW,
+        });
+        expect(causalRisk.reasons).toContain('unresolved_pricing_objection');
+      }
     });
 
     it('escalates past_expected_close to high risk and ignores expectedClose equal to Vietnam today', () => {
@@ -836,6 +859,36 @@ describe('meeting-deal-finance-bridge pure engine (#12445)', () => {
       expect(discountsAndAlternatives.promises[2]).toMatchObject({ amount: null, dueDate: '2026-12-30' });
       expect(discountsAndAlternatives.promises[3]).toMatchObject({ amount: null, dueDate: '2026-12-30' });
       expect(discountsAndAlternatives.promises[4]).toMatchObject({ amount: '50000000', dueDate: '2026-12-30' });
+
+      // Grouped "đồng" followed by common words ("khi", "thanh") and primary service fees ("phí dịch vụ") are preserved;
+      // multi-amount service-fee + deposit or primary + shipping fee fail closed to amount: null.
+      const dongAndServiceFees = extractMeetingPaymentPromises({
+        results: makeResults({
+          published: {
+            id: RESULT_ID_PUB,
+            feature: 'meetings.summary',
+            stage: 'published',
+            summary: '',
+            decisions: [
+              'Khách cam kết thanh toán 50.000.000 đồng khi nghiệm thu và 30.000.000 đồng trước 30/12/2026',
+              'Khách cam kết thanh toán 50.000.000 đồng khi ký trước 30/12/2026',
+              'Khách cam kết thanh toán phí dịch vụ 50 triệu và đặt cọc 20 triệu trước 30/12/2026',
+              'Khách cam kết thanh toán phí dịch vụ 50 triệu trước 30/12/2026',
+              'Khách cam kết thanh toán 50 triệu và phí vận chuyển 2 triệu trước 30/12/2026',
+            ],
+            tainted: false,
+            updatedAt: '2026-12-24T03:00:00.000Z',
+          },
+        }),
+        isRecorder: false,
+        referenceDay: '2026-12-24',
+      });
+      expect(dongAndServiceFees.promises).toHaveLength(5);
+      expect(dongAndServiceFees.promises[0]).toMatchObject({ amount: null, dueDate: '2026-12-30' });
+      expect(dongAndServiceFees.promises[1]).toMatchObject({ amount: '50000000', currency: 'VND', dueDate: '2026-12-30' });
+      expect(dongAndServiceFees.promises[2]).toMatchObject({ amount: null, dueDate: '2026-12-30' });
+      expect(dongAndServiceFees.promises[3]).toMatchObject({ amount: '50000000', currency: 'VND', dueDate: '2026-12-30' });
+      expect(dongAndServiceFees.promises[4]).toMatchObject({ amount: null, dueDate: '2026-12-30' });
     });
 
     it('never bridges unpublished draft promises (ADR-0047): flags publish-first for recorder only, hides completely for non-recorder', () => {
