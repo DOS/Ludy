@@ -56,7 +56,7 @@ const testState = vi.hoisted(() => ({
   org: { slug: 'vn-co', role: 'owner', localizationPack: 'vn', baseCurrency: 'VND' } as Record<string, unknown> | null,
   orgPending: false,
   report: null as Record<string, unknown> | null,
-  accountPage: null as Record<string, unknown> | null,
+  accountPage: null as unknown,
   confirmDialogProps: [] as Array<Record<string, unknown>>,
 }));
 
@@ -900,7 +900,9 @@ describe('LedgerPage mounted DOM: filters, WCAG 2.5.3 Label in Name, CSV exports
       });
       expect(downloadNames).toEqual(['vn-co-trial-balance-2026-09-asset-non-zero.csv']);
       expect(createdBlobs).toHaveLength(1);
-      const csvText = await createdBlobs[0]!.text();
+      const csvBytes = new Uint8Array(await createdBlobs[0]!.arrayBuffer());
+      expect(Array.from(csvBytes.slice(0, 3))).toEqual([0xef, 0xbb, 0xbf]);
+      const csvText = new TextDecoder('utf-8', { ignoreBOM: true }).decode(csvBytes);
       expect(csvText.startsWith(LEDGER_CSV_UTF8_BOM)).toBe(true);
       expect(csvText).toContain('111');
       expect(csvText).not.toContain('331');

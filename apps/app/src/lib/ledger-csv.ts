@@ -158,15 +158,6 @@ const VN_ROOT_CODE_RE = /^[1-9]\d{2}$/;
 const GLOBAL_SEED_CODE_RE = /^[1-8]\d{2}0$/;
 const SAFE_PERIOD_RE = /^(?:20\d{2}(?:-(?:0[1-9]|1[0-2])|-Q[1-4])?)$/;
 
-export const ZERO_TRIAL_BALANCE_TOTALS: LedgerTrialBalanceTotals = {
-  openingDebit: '0',
-  openingCredit: '0',
-  debit: '0',
-  credit: '0',
-  closingDebit: '0',
-  closingCredit: '0',
-};
-
 export const ZERO_PARTY_TOTALS: LedgerPartyTotals = {
   opening: '0',
   increase: '0',
