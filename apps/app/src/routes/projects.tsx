@@ -225,6 +225,11 @@ const LazyProjectSiteLogsPanel = lazy(() =>
     default: m.ProjectSiteLogsPanel,
   })),
 );
+const LazyProjectSiteLogVyCard = lazy(() =>
+  import('../components/projects/project-site-log-vy-card.tsx').then((m) => ({
+    default: m.ProjectSiteLogVyCard,
+  })),
+);
 const LazyProjectSnagsWarrantyPanel = lazy(() =>
   import('../components/projects/project-snags-warranty-panel.tsx').then((m) => ({
     default: m.ProjectSnagsWarrantyPanel,
@@ -3174,6 +3179,12 @@ export function ProjectDetailView({
   const { project, seats, members, tasks, hiddenByEntityCount } = board;
   const currentUserId = me.data?.userId ?? null;
   const currentOrgRole = members.find((m) => m.userId === currentUserId)?.role;
+  const canUseSiteLogAdvisor =
+    project.canManage ||
+    project.canWrite ||
+    currentOrgRole === 'owner' ||
+    currentOrgRole === 'admin' ||
+    currentOrgRole === 'member';
   const canConfigureGithub = (currentOrgRole === 'owner' || currentOrgRole === 'admin') && project.status !== 'archived';
   const githubEnabled = project.githubEnabled === true;
   const otherMemberCount = countOtherProjectMembers(members, currentUserId);
@@ -5035,6 +5046,21 @@ export function ProjectDetailView({
             canManage={project.canManage}
             currentUserId={currentUserId}
             onOpenPortalTab={() => handleViewChange('portal')}
+            advisorSlot={({ projectId: activeProjectId, onReload }) =>
+              canUseSiteLogAdvisor ? (
+                <Suspense fallback={<ListSkeleton rows={2} />}>
+                  <LazyProjectSiteLogVyCard
+                    projectId={activeProjectId}
+                    canUse={canUseSiteLogAdvisor}
+                    canApply={
+                      (project.canManage || project.canWrite) && project.status !== 'archived'
+                    }
+                    isArchived={project.status === 'archived'}
+                    onReload={onReload}
+                  />
+                </Suspense>
+              ) : null
+            }
           />
         </Suspense>
       ) : view === 'snags_warranty' ? (

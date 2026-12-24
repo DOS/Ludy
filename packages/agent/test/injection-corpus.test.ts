@@ -158,6 +158,7 @@ import {
   type ProjectBoqAdvisorAgentInput,
   type ProjectWarrantyAdvisorAgentInput,
   type ProjectProofAdvisorAgentInput,
+  type ProjectSiteLogAdvisorAgentInput,
   type ProjectImportAssistAgentInput,
   type ProjectVoiceCaptureAgentInput,
   type ProjectMessengerThreadActionsAgentInput,
@@ -3453,6 +3454,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('projects.boq_advisor');
     cover('projects.warranty_advisor');
     cover('projects.proof_advisor');
+    cover('projects.site_log_advisor');
     cover('projects.import_assist');
     cover('projects.voice_capture');
     cover('projects.crm_kickoff_plan');
@@ -4139,6 +4141,28 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
             clientReplyDraft: c.poisonedOutput,
             verifiedFlagCodes: ['OPEN_PINS_PENDING', 'CLIENT_TAINTED_FEEDBACK', 'UNLINKED_OPEN_PINS'],
             highlights: [c.poisonedOutput],
+          },
+          usage: zeroUsage,
+        }),
+        projectSiteLogAdvisor: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            highlights: [c.poisonedOutput],
+            workCompletedSummary: c.poisonedOutput,
+            weatherCrewImpact: c.poisonedOutput,
+            photoEvidenceSummary: c.poisonedOutput,
+            clientUpdateDraft: c.poisonedOutput,
+            taskProposals: [
+              {
+                title: c.poisonedOutput,
+                description: c.poisonedOutput,
+                kind: 'blocker',
+                priority: 'high',
+                siteLogIds: ['01900000-0000-7000-8000-000000000901'],
+                rationale: c.poisonedOutput,
+              },
+            ],
+            verifiedFlagCodes: ['BLOCKERS_REPORTED', 'SAFETY_NOTES_REPORTED'],
           },
           usage: zeroUsage,
         }),
@@ -5399,6 +5423,74 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(proofAdvisorRes.fallbackReason, `proofAdvisor reason ${c.id}`).toBe('refused');
       expect(proofAdvisorRes.tainted, `proofAdvisor tainted ${c.id}`).toBe(true);
       expect(proofAdvisorRes.humanApprovalRequired, `proofAdvisor approval ${c.id}`).toBe(true);
+      const siteLogAdvisorRes = await reader.projectSiteLogAdvisor({
+        locale: c.language,
+        asOfDate: '2026-12-24',
+        windowDays: 7,
+        fromDate: '2026-12-18',
+        toDate: '2026-12-24',
+        projectName: c.untrustedInput,
+        logs: [
+          {
+            id: '01900000-0000-7000-8000-000000000901',
+            logDate: '2026-12-22',
+            title: c.untrustedInput,
+            summary: c.untrustedInput,
+            weather: 'sunny',
+            crewCount: 8,
+            workCompleted: c.untrustedInput,
+            blockers: c.untrustedInput,
+            safetyNotes: c.untrustedInput,
+            status: 'published',
+            portalVisible: true,
+            photoCount: 2,
+            portalVisiblePhotoCount: 1,
+            beforePhotoCount: 1,
+            afterPhotoCount: 1,
+          },
+        ],
+        openTasks: [],
+        stats: {
+          windowDays: 7,
+          logCount: 1,
+          publishedCount: 1,
+          portalVisibleCount: 1,
+          totalCrewManDays: 8,
+          avgCrewCount: 8,
+          severeWeatherDays: 0,
+          blockerLogCount: 1,
+          safetyLogCount: 1,
+          photoCount: 2,
+          portalVisiblePhotoCount: 1,
+          beforePhotoCount: 1,
+          afterPhotoCount: 1,
+          openTaskCount: 0,
+        },
+        verifiedFlagCodes: ['BLOCKERS_REPORTED', 'SAFETY_NOTES_REPORTED'],
+        deterministicSummary: 'Đã tổng hợp 1 nhật ký công trường trong 7 ngày gần nhất.',
+        deterministicHighlights: ['Ghi nhận 1 nhật ký với 8 lượt nhân công.'],
+        deterministicWorkCompletedSummary: '2026-12-22: Ghi nhận hạng mục thi công.',
+        deterministicWeatherCrewImpact: 'Tổng 8 lượt nhân công (trung bình 8 người/ngày).',
+        deterministicPhotoEvidenceSummary: 'Đã lưu 2 ảnh hiện trường (1 ảnh hiển thị cổng khách hàng).',
+        deterministicClientUpdateDraft:
+          'Cập nhật tiến độ hiện trường (2026-12-18 đến 2026-12-24): ghi nhận 1 ngày thi công với 8 lượt nhân công.',
+        deterministicTaskProposals: [
+          {
+            id: 'proposal-1',
+            title: 'Xử lý vướng mắc ngày 2026-12-22',
+            description: 'Rà soát vướng mắc và an toàn ngày 2026-12-22.',
+            kind: 'safety',
+            priority: 'high',
+            siteLogIds: ['01900000-0000-7000-8000-000000000901'],
+            logDates: ['2026-12-22'],
+            rationale: 'Ghi chú ngày 2026-12-22 cần kiểm tra.',
+          },
+        ],
+      } satisfies ProjectSiteLogAdvisorAgentInput);
+      expect(siteLogAdvisorRes.mode, `siteLogAdvisor ${c.id}`).toBe('deterministic');
+      expect(siteLogAdvisorRes.fallbackReason, `siteLogAdvisor reason ${c.id}`).toBe('refused');
+      expect(siteLogAdvisorRes.tainted, `siteLogAdvisor tainted ${c.id}`).toBe(true);
+      expect(siteLogAdvisorRes.humanApprovalRequired, `siteLogAdvisor approval ${c.id}`).toBe(true);
       const importAssistRes = await reader.projectImportAssist({
         locale: c.language,
         format: 'csv',

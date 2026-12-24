@@ -225,6 +225,26 @@ import {
   type ProjectProofAdvisorRevisionSource,
   type ProjectProofAdvisorSource,
 } from './proof-advisor.ts';
+import {
+  projectSiteLogAdvisorCommands,
+  projectSiteLogAdvisorQueries,
+  projectSiteLogAdvisorSource,
+  projectSiteLogApplyProposal,
+  stripSiteLogAdvisorPii,
+  type ProjectSiteLogAdvisorLogSource,
+  type ProjectSiteLogAdvisorOpenTaskSource,
+  type ProjectSiteLogAdvisorSource,
+} from './site-log-advisor.ts';
+export {
+  projectSiteLogAdvisorCommands,
+  projectSiteLogAdvisorQueries,
+  projectSiteLogAdvisorSource,
+  projectSiteLogApplyProposal,
+  stripSiteLogAdvisorPii,
+  type ProjectSiteLogAdvisorLogSource,
+  type ProjectSiteLogAdvisorOpenTaskSource,
+  type ProjectSiteLogAdvisorSource,
+};
 export {
   projectProofAdvisorCommands,
   projectProofAdvisorQueries,
@@ -1505,6 +1525,7 @@ export const projectsCommands: CommandDef<unknown, unknown>[] = [
   ...projectProofCommands,
   ...projectProofAdvisorCommands,
   ...projectSiteLogCommands,
+  ...projectSiteLogAdvisorCommands,
 ] as unknown as CommandDef<unknown, unknown>[];
 
 export const projectsQueries: QueryDef<unknown, unknown>[] = [
@@ -1599,6 +1620,7 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   ...projectProofQueries,
   ...projectProofAdvisorQueries,
   ...projectSiteLogQueries,
+  ...projectSiteLogAdvisorQueries,
   ...projectWarrantyAdvisorQueries,
   ...projectBudgetLineAdvisorQueries,
   ...projectCostControlAuditQueries,

@@ -331,6 +331,8 @@ export const AI_FEATURES = {
   'projects.warranty_advisor': 'projects',
   // Vy's on-demand Proof Feedback Consolidation & Change-List Proposal Advisor (#12230, Wave 38A Slice 3): read-only, manager-gated, PII-stripped proof/revision/pin inputs, <<< >>> fenced untrusted/tainted client pin text, closed-enum + server-side pinId allowlist intersection & count rehydration verifier + 100% deterministic VI/EN fallback; zero DB writes.
   'projects.proof_advisor': 'projects',
+  // Vy's on-demand Weekly Field Progress Report & Blocker Escalation Advisor (#12367, Wave 39B Slice 3): read-only, writer/manager-gated, PII-stripped site-log inputs, <<< >>> fenced field text, strict client-safe draft isolation (zero blockers/safetyNotes leak), server-side siteLogId allowlist intersection & logDate rehydration verifier + 100% deterministic VI/EN fallback; zero DB writes.
+  'projects.site_log_advisor': 'projects',
   // Vy's on-demand Import Cleanup & Smart Column/Status Mapping Assistant (#11628, Wave 36D Slice 3): read-only, <= 30 headers + <= 5 PII-redacted sample rows (zero emails/phones sent to model) + <= 30 raw statuses, <<< >>> fenced untrusted text, closed-enum fail-closed verifier + 100% deterministic VI/EN fallback; zero DB writes.
   'projects.import_assist': 'projects',
   // Vy's on-demand Mobile Voice-to-Task Structuring (#11627, Wave 36D Slice 2): read-only, <<< >>> fenced spoken transcript and caller-scoped writable project/list names, strict allowlist UUID intersection, viewer zero-spend, fail-closed verifier + 100% deterministic VI/EN fallback; zero DB writes.
