@@ -340,6 +340,8 @@ describe('Global Cash Count decimal currency & suspense logic (#12342)', () => {
     expect(parseCashCountAmount('12,50', 'USD', 'vi')).toBe('12.5');
     expect(parseCashCountAmount('1,255', 'KWD', 'vi')).toBe('1.255');
     expect(denominationTotal([{ denomination: '0,25', count: '5' }], 'USD', 'vi')).toBe('1.25');
+    expect(denominationTotal([{ denomination: '0.005', count: '3' }], 'KWD')).toBe('0.015');
+    expect(denominationTotal([{ denomination: '0,005', count: '3' }], 'KWD', 'vi')).toBe('0.015');
     expect(isValidCashCountAmount('12.505', 'USD', 'en')).toBe(false);
     expect(isValidCashCountAmount('12.505', 'KWD', 'en')).toBe(true);
     expect(isValidCashCountAmount('100.25', 'JPY')).toBe(false);

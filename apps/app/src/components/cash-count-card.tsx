@@ -215,6 +215,7 @@ export function CashCountCard({ slug, legalEntityId, ready, today = new Date() }
     rows.length > 0 && rowProblems.length === 0
       ? denominationTotal(
           normalizedRows.map((row) => ({ denomination: row.parsedDenomination ?? row.denomination, count: row.count })),
+          bookCurrency,
         )
       : null;
   const typed = countedText.trim();

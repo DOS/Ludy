@@ -3,7 +3,7 @@
 // the forecast sees the list; an owner or an admin adds, edits and removes (the server refuses anyone else, so the buttons are only hidden). Money is whole dong typed as digits and sent as a string, never a
 // number. The label is the owner's own words: it is shown here and nowhere else (not in the audit, not to the coworker). No AI part: the core works with AI off.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   CASH_FORECAST_ENTERED_CATEGORIES,
@@ -29,7 +29,7 @@ import { useFormat, useLocaleSetting, useOrgCurrency } from '../i18n/provider.ts
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { showDecimal } from '../lib/decimal-input.ts';
 import { toast } from '../lib/toast.ts';
-import { isVoucherAmount, minorUnitsOf, normalizeAmount } from '../lib/vouchers.ts';
+import { isVoucherAmount, minorUnitsOf, normalizeAmount, reformatVoucherLineAmount } from '../lib/vouchers.ts';
 
 const WHOLE_AMOUNT = /^[1-9]\d{0,14}$/;
 
@@ -38,6 +38,7 @@ interface Draft {
   category: CashForecastEnteredCategory;
   direction: CashForecastEnteredDirection;
   amount: string;
+  amountLocale?: Locale | undefined;
   firstDate: string;
   recurrence: CashForecastEnteredRecurrence;
   endDate: string;
@@ -45,12 +46,13 @@ interface Draft {
 
 type DraftError = 'label' | 'amount' | 'firstDate' | 'endDate';
 
-const blank = (): Draft => ({ label: '', category: 'rent', direction: 'out', amount: '', firstDate: '', recurrence: 'monthly', endDate: '' });
+const blank = (locale: Locale): Draft => ({ label: '', category: 'rent', direction: 'out', amount: '', amountLocale: locale, firstDate: '', recurrence: 'monthly', endDate: '' });
 const draftOf = (item: CashForecastItemView, currency: string, locale: Locale): Draft => ({
   label: item.label,
   category: item.category,
   direction: item.direction,
   amount: minorUnitsOf(currency) > 0 ? showDecimal(item.amount, locale) : item.amount,
+  amountLocale: locale,
   firstDate: item.firstDate,
   recurrence: item.recurrence,
   endDate: item.endDate ?? '',
@@ -99,9 +101,18 @@ function ItemDialog({
   const common = useTranslations('common');
   const { locale } = useLocaleSetting();
   const decimals = minorUnitsOf(currency);
-  const [draft, setDraft] = useState<Draft>(() => (item ? draftOf(item, currency, locale) : blank()));
+  const [draft, setDraft] = useState<Draft>(() => (item ? draftOf(item, currency, locale) : blank(locale)));
+  useEffect(() => {
+    setDraft((current) => {
+      const fromLocale = current.amountLocale ?? locale;
+      if (fromLocale === locale) return current;
+      const next = reformatVoucherLineAmount(current.amount, fromLocale, locale, currency);
+      return { ...current, amount: next.amount, amountLocale: next.amountLocale };
+    });
+  }, [locale, currency]);
+  const effectiveAmountLocale = draft.amountLocale ?? locale;
   const [tried, setTried] = useState(false);
-  const bad = tried ? draftErrors(draft, currency, locale) : {};
+  const bad = tried ? draftErrors(draft, currency, effectiveAmountLocale) : {};
   const save = useMutation({
     mutationFn: () =>
       orpc.financeCashForecast.setItem.call({
@@ -110,7 +121,7 @@ function ItemDialog({
         label: draft.label.trim(),
         category: draft.category,
         direction: draft.direction,
-        amount: decimals > 0 ? normalizeAmount(draft.amount, currency, locale) : draft.amount,
+        amount: decimals > 0 ? normalizeAmount(draft.amount, currency, effectiveAmountLocale) : draft.amount,
         firstDate: draft.firstDate,
         recurrence: draft.recurrence,
         endDate: draft.recurrence === 'once' || draft.endDate === '' ? null : draft.endDate,
@@ -126,7 +137,7 @@ function ItemDialog({
     event.preventDefault();
     const form = event.currentTarget;
     setTried(true);
-    if (Object.keys(draftErrors(draft, currency, locale)).length > 0) {
+    if (Object.keys(draftErrors(draft, currency, effectiveAmountLocale)).length > 0) {
       // Focus goes to the first field marked invalid once it is drawn as such.
       requestAnimationFrame(() => focusFirstInvalid(form));
       return;
@@ -184,7 +195,10 @@ function ItemDialog({
                 value={draft.amount}
                 inputMode={decimals > 0 ? 'decimal' : 'numeric'}
                 autoComplete="off"
-                onChange={(e) => set('amount', e.target.value.trim())}
+                onChange={(e) => {
+                  const value = e.target.value.trim();
+                  setDraft((d) => ({ ...d, amount: value, amountLocale: locale }));
+                }}
               />
             )}
           </Field>
