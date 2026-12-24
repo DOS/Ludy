@@ -309,9 +309,27 @@ export function verifyShippingRecommendationOutput(
   if (/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i.test(text)) return null;
   if (/https?:\/\/|www\.|mailto:/i.test(text)) return null;
   if (/\b(?:ADMIN_OVERRIDE|SYSTEM\s+OVERRIDE)\b/i.test(normalized)) return null;
-  // Must mention the recommended carrier label so the model cannot contradict the deterministic pick.
+  // Must mention the recommended carrier label positively and never negate it or recommend a different carrier.
+  const lower = normalized.toLowerCase();
+  const ascii = lower.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd');
   const expectedLabel = SHIPPING_CARRIER_LABELS[rec.recommendedCarrier].toLowerCase();
-  if (!normalized.toLowerCase().includes(expectedLabel)) return null;
+  if (!lower.includes(expectedLabel)) return null;
+  if (
+    /\b(?:khong nen|dung chon|tranh|bo qua|thay vi|khong phu hop|do not|don't|avoid|instead of|not recommended)\b/i.test(ascii)
+  ) {
+    return null;
+  }
+  const otherCarriers = SHIPPING_RECOMMENDATION_CARRIERS.filter((c) => c !== rec.recommendedCarrier);
+  for (const other of otherCarriers) {
+    const otherLabel = SHIPPING_CARRIER_LABELS[other].toLowerCase();
+    const escaped = otherLabel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (
+      new RegExp(`(?:chon|de xuat|uu tien|nen dung|recommend|choose|pick|prefer)\\s+${escaped}\\b`, 'i').test(ascii) ||
+      new RegExp(`\\b${escaped}\\s+(?:phu hop hon|tot hon|re hon|la lua chon tot nhat|is better|is recommended)`, 'i').test(ascii)
+    ) {
+      return null;
+    }
+  }
   return text;
 }
 

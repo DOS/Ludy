@@ -17,11 +17,13 @@ import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import {
   shippingCarrierProvider,
-  type McpOrderShipmentsResponse,
+  type McpOrderShipment,
+  type OrderShipmentCancelResult,
   type OrderShipmentCompareResult,
+  type OrderShipmentRecommendationView,
   type OrderShipmentView,
-  type ShippingCarrier,
   type ShippingCarrierConfigView,
+  type ShippingCarrierId,
 } from '@ludy/kernel-contract';
 import { CredentialVault, parseVaultKey, Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { crmCommands, crmQueries } from '@ludy/mod-crm';
@@ -112,7 +114,7 @@ suite('Multi-carrier shipping (GHN, GHTK, Viettel Post) (#12305)', () => {
     });
     const { orgId } = await createOrg(app, asUser(owner), `Org ${label}`);
 
-    const connectCarrier = async (carrier: ShippingCarrier, shopId: string) => {
+    const connectCarrier = async (carrier: ShippingCarrierId, shopId: string) => {
       const provider = shippingCarrierProvider(carrier);
       const sealed = vault.seal(`${carrier}-secret-${label}`, { orgId, provider, externalAccountId: shopId });
       const { connectionId } = await app.execute<{ connectionId: string }>(
@@ -202,7 +204,7 @@ suite('Multi-carrier shipping (GHN, GHTK, Viettel Post) (#12305)', () => {
     return { orgId, owner, connectCarrier, makeOrder, makeMcpActor };
   }
 
-  function stubAdapter(carrier: ShippingCarrier, responses: Map<string, ShippingOrderDetailResult>): ShippingCarrierAdapter {
+  function stubAdapter(carrier: ShippingCarrierId, responses: Map<string, ShippingOrderDetailResult>): ShippingCarrierAdapter {
     return {
       carrier,
       quoteFee: async () => ({ kind: 'quoted', quotedFeeVnd: '25000.00', expectedDeliveryAt: null }),
@@ -257,37 +259,41 @@ suite('Multi-carrier shipping (GHN, GHTK, Viettel Post) (#12305)', () => {
       },
       { actor: asUser(a.owner), orgId: a.orgId },
     );
-    expect(compared.requested.map((r) => r.carrier).sort()).toEqual(['ghn', 'ghtk', 'viettel_post']);
+    expect(compared.quotes.map((r) => r.carrier).sort()).toEqual(['ghn', 'ghtk', 'viettel_post']);
     expect(compared.skipped).toEqual([]);
 
     // Settle quotes: GHTK cheapest (24,000), GHN fastest (32,000), Viettel Post failed (isolated).
-    const ghnQuoteId = compared.requested.find((r) => r.carrier === 'ghn')!.shipmentId;
-    const ghtkQuoteId = compared.requested.find((r) => r.carrier === 'ghtk')!.shipmentId;
-    const vtpQuoteId = compared.requested.find((r) => r.carrier === 'viettel_post')!.shipmentId;
+    const ghnQuoteId = compared.quotes.find((r) => r.carrier === 'ghn')!.shipmentId;
+    const ghtkQuoteId = compared.quotes.find((r) => r.carrier === 'ghtk')!.shipmentId;
+    const vtpQuoteId = compared.quotes.find((r) => r.carrier === 'viettel_post')!.shipmentId;
     await worker.execute(
       'crm.order.shipment_quote_settle',
-      { shipmentId: ghnQuoteId, outcome: 'quoted', quotedFeeVnd: '32000.00', expectedDeliveryAt: '2026-12-25T09:00:00.000Z' },
+      { shipmentId: ghnQuoteId, status: 'quoted', quotedFeeVnd: '32000.00', expectedDeliveryAt: '2026-12-25T09:00:00.000Z' },
       { actor: SYSTEM, orgId: a.orgId },
     );
     await worker.execute(
       'crm.order.shipment_quote_settle',
-      { shipmentId: ghtkQuoteId, outcome: 'quoted', quotedFeeVnd: '24000.00', expectedDeliveryAt: '2026-12-27T09:00:00.000Z' },
+      { shipmentId: ghtkQuoteId, status: 'quoted', quotedFeeVnd: '24000.00', expectedDeliveryAt: '2026-12-27T09:00:00.000Z' },
       { actor: SYSTEM, orgId: a.orgId },
     );
     await worker.execute(
       'crm.order.shipment_quote_settle',
-      { shipmentId: vtpQuoteId, outcome: 'failed', errorCode: 'VTP_RATE_LIMITED' },
+      { shipmentId: vtpQuoteId, status: 'failed', errorCode: 'VTP_RATE_LIMITED' },
       { actor: SYSTEM, orgId: a.orgId },
     );
 
     // Dy MCP read sees enabledCarriers + deterministic recommendation (GHTK, saves 8000.00) with zero PII or tokens.
     const dyActor = await a.makeMcpActor();
-    const mcpRead = await app.query<McpOrderShipmentsResponse>('crm.mcp.order_shipments', { orderId: order1 }, { actor: dyActor, orgId: a.orgId });
+    const mcpRead = await app.query<{
+      shipments: McpOrderShipment[];
+      enabledCarriers: ShippingCarrierId[];
+      recommendation: OrderShipmentRecommendationView;
+    }>('crm.mcp.order_shipments', { orderId: order1 }, { actor: dyActor, orgId: a.orgId });
     expect(mcpRead.enabledCarriers.sort()).toEqual(['ghn', 'ghtk', 'viettel_post']);
-    expect(mcpRead.recommendation?.recommendedCarrier).toBe('ghtk');
-    expect(mcpRead.recommendation?.cheapestCarrier).toBe('ghtk');
-    expect(mcpRead.recommendation?.fastestCarrier).toBe('ghn');
-    expect(mcpRead.recommendation?.savingsVnd).toBe('8000.00');
+    expect(mcpRead.recommendation.recommendedCarrier).toBe('ghtk');
+    expect(mcpRead.recommendation.cheapestCarrier).toBe('ghtk');
+    expect(mcpRead.recommendation.fastestCarrier).toBe('ghn');
+    expect(mcpRead.recommendation.savingsVnd).toBe('8000.00');
     expect(JSON.stringify(mcpRead)).not.toContain('0901234567');
     expect(JSON.stringify(mcpRead)).not.toContain('ghtk-secret');
 
@@ -295,20 +301,20 @@ suite('Multi-carrier shipping (GHN, GHTK, Viettel Post) (#12305)', () => {
     await app.execute('crm.order.shipment_create', { orderId: order1, shipmentId: ghtkQuoteId }, { actor: asUser(a.owner), orgId: a.orgId });
     await expect(
       app.execute('crm.order.shipment_create', { orderId: order1, shipmentId: ghnQuoteId }, { actor: asUser(a.owner), orgId: a.orgId }),
-    ).rejects.toMatchObject({ code: 'ORDER_SHIPMENT_ALREADY_LIVE' });
+    ).rejects.toMatchObject({ code: 'SHIPMENT_ALREADY_LIVE' });
 
     // Local cancel of quoted GHN row succeeds immediately; live cancel of created GHTK row queues and settles.
-    const localCancel = await app.execute<{ status: string; remoteCancelQueued: boolean }>(
+    const localCancel = await app.execute<OrderShipmentCancelResult>(
       'crm.order.shipment_cancel',
       { orderId: order1, shipmentId: ghnQuoteId },
       { actor: asUser(a.owner), orgId: a.orgId },
     );
-    expect(localCancel).toMatchObject({ status: 'cancelled', remoteCancelQueued: false });
+    expect(localCancel).toMatchObject({ shipmentId: ghnQuoteId, status: 'cancelled' });
 
-    await worker.execute('crm.order.shipment_claim', { shipmentId: ghtkQuoteId }, { actor: SYSTEM, orgId: a.orgId });
+    await worker.execute('crm.order.shipment_claim', { shipmentId: ghtkQuoteId, expectedStatus: 'queued' }, { actor: SYSTEM, orgId: a.orgId });
     await worker.execute(
       'crm.order.shipment_settle',
-      { shipmentId: ghtkQuoteId, outcome: 'created', trackingCode: 'GHTK-LIVE-1', carrierOrderId: 'GHTK-LIVE-1', actualFeeVnd: '24000.00' },
+      { shipmentId: ghtkQuoteId, status: 'created', trackingCode: 'GHTK-LIVE-1', carrierOrderId: 'GHTK-LIVE-1', actualFeeVnd: '24000.00' },
       { actor: SYSTEM, orgId: a.orgId },
     );
 
@@ -329,12 +335,12 @@ suite('Multi-carrier shipping (GHN, GHTK, Viettel Post) (#12305)', () => {
       },
       { actor: asUser(a.owner), orgId: a.orgId },
     );
-    await worker.execute('crm.order.shipment_quote_settle', { shipmentId: ghnQuote2.shipmentId, outcome: 'quoted', quotedFeeVnd: '30000.00' }, { actor: SYSTEM, orgId: a.orgId });
+    await worker.execute('crm.order.shipment_quote_settle', { shipmentId: ghnQuote2.shipmentId, status: 'quoted', quotedFeeVnd: '30000.00' }, { actor: SYSTEM, orgId: a.orgId });
     await app.execute('crm.order.shipment_create', { orderId: order2, shipmentId: ghnQuote2.shipmentId }, { actor: asUser(a.owner), orgId: a.orgId });
-    await worker.execute('crm.order.shipment_claim', { shipmentId: ghnQuote2.shipmentId }, { actor: SYSTEM, orgId: a.orgId });
+    await worker.execute('crm.order.shipment_claim', { shipmentId: ghnQuote2.shipmentId, expectedStatus: 'queued' }, { actor: SYSTEM, orgId: a.orgId });
     await worker.execute(
       'crm.order.shipment_settle',
-      { shipmentId: ghnQuote2.shipmentId, outcome: 'created', trackingCode: 'GHN-LIVE-2', carrierOrderId: 'GHN-LIVE-2', actualFeeVnd: '30000.00' },
+      { shipmentId: ghnQuote2.shipmentId, status: 'created', trackingCode: 'GHN-LIVE-2', carrierOrderId: 'GHN-LIVE-2', actualFeeVnd: '30000.00' },
       { actor: SYSTEM, orgId: a.orgId },
     );
 
@@ -358,15 +364,15 @@ suite('Multi-carrier shipping (GHN, GHTK, Viettel Post) (#12305)', () => {
     expect(order1Rows.find((r) => r.id === ghtkQuoteId)?.status).toBe('in_transit');
 
     // Live cancel on created GHN row queues remote cancel and settles to cancelled.
-    const liveCancel = await app.execute<{ status: string; remoteCancelQueued: boolean }>(
+    const liveCancel = await app.execute<OrderShipmentCancelResult>(
       'crm.order.shipment_cancel',
       { orderId: order2, shipmentId: ghnQuote2.shipmentId },
       { actor: asUser(a.owner), orgId: a.orgId },
     );
-    expect(liveCancel.remoteCancelQueued).toBe(true);
+    expect(liveCancel).toMatchObject({ shipmentId: ghnQuote2.shipmentId, status: 'cancel_requested' });
     await worker.execute('crm.order.shipment_cancel_settle', { shipmentId: ghnQuote2.shipmentId, outcome: 'cancelled' }, { actor: SYSTEM, orgId: a.orgId });
     const order2Rows = await app.query<OrderShipmentView[]>('crm.order.shipments', { orderId: order2 }, { actor: asUser(a.owner), orgId: a.orgId });
     expect(order2Rows.find((r) => r.id === ghnQuote2.shipmentId)?.status).toBe('cancelled');
-    expect(order2Rows.find((r) => r.id === ghnQuote2.shipmentId)?.cancelledAt).not.toBeNull();
+    expect(order2Rows.find((r) => r.id === ghnQuote2.shipmentId)?.cancelRequestedAt).not.toBeNull();
   });
 });

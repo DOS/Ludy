@@ -243,6 +243,7 @@ export const crmWakeShipments = defineQuery({
       WHERE s.org_id = ${ctx.orgId}::uuid
         AND s.carrier IN ('ghn', 'ghtk', 'viettel_post')
         AND s.status IN (${sql.join(ENGAGE_WAKE_SHIPMENT_STATUSES.map((st) => sql`${st}`))})
+        AND (s.status <> 'cancelled' OR s.tracking_code IS NOT NULL)
         AND s.status_at IS NOT NULL
         AND s.status_at >= ${since}::timestamptz
         AND o.status = 'confirmed'

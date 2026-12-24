@@ -112,7 +112,7 @@ describe('Dy shipping carrier recommendation (#12305)', () => {
 
     const budgetOut = await draftShippingRecommendation(CANDIDATES, {
       generate: async () => {
-        throw new AiBudgetExhaustedError('monthly_cap');
+        throw new AiBudgetExhaustedError('org', null);
       },
     });
     expect(budgetOut.aiUsed).toBe(false);
@@ -138,5 +138,10 @@ describe('Dy shipping carrier recommendation (#12305)', () => {
     expect(verifyShippingRecommendationOutput(CANDIDATES, rec, { rationale: 'De xuat GHTK voi phi 99.999 VND.' })).toBeNull();
     expect(verifyShippingRecommendationOutput(CANDIDATES, rec, { rationale: 'De xuat GHTK tai https://evil.invalid' })).toBeNull();
     expect(verifyShippingRecommendationOutput(CANDIDATES, rec, { rationale: 'De xuat GHN voi phi 32.500 VND.' })).toBeNull();
+    expect(
+      verifyShippingRecommendationOutput(CANDIDATES, rec, {
+        rationale: 'Không nên chọn GHTK, nên chọn GHN với phí 32.500 VND.',
+      }),
+    ).toBeNull();
   });
 });

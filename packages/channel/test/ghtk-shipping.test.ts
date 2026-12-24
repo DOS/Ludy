@@ -137,8 +137,66 @@ describe('GhtkShippingAdapter (#12305)', () => {
 
     const huge = createGhtkShippingAdapter(async () => new Response('x'.repeat(130 * 1024), { status: 200 }));
     const hugeRes = await huge.testConnection({ token: SECRET_TOKEN, shopId: 'default' });
-    expect(hugeRes).toEqual({ status: 'failed', code: 'GHTK_RESPONSE_TOO_LARGE' });
+    expect(hugeRes).toEqual({ status: 'failed', code: 'GHTK_BODY_TOO_LARGE' });
     expect(JSON.stringify(hugeRes)).not.toContain(SECRET_TOKEN);
+
+    // Reject path-traversal tracking codes, missing pickup phone without pick_address_id, and fractional VND amounts.
+    let touched = false;
+    const guardAdapter = createGhtkShippingAdapter(async () => {
+      touched = true;
+      return jsonResponse({});
+    });
+    expect(await guardAdapter.cancelShipment({ token: SECRET_TOKEN, shopId: 'default', trackingCode: '..' })).toEqual({
+      kind: 'failed',
+      code: 'GHTK_ORDER_CODE_INVALID',
+    });
+    expect(await guardAdapter.getOrderDetail({ token: SECRET_TOKEN, shopId: 'default', orderCode: 'S123..456' })).toEqual({
+      kind: 'failed',
+      code: 'GHTK_ORDER_CODE_INVALID',
+    });
+    expect(
+      await guardAdapter.createShipment({
+        token: SECRET_TOKEN,
+        shopId: 'default',
+        clientOrderCode: 'DH-NO-PHONE',
+        fromAddress: '10 Nguyen Hue',
+        fromProvince: 'TP. Ho Chi Minh',
+        fromDistrict: 'Quan 1',
+        toName: 'Tran Thi B',
+        toPhone: '0909123456',
+        toAddress: '55 Xuan Thuy',
+        toProvince: 'Ha Noi',
+        toDistrict: 'Quan Cau Giay',
+        toDistrictId: 0,
+        toWardCode: '0',
+        weightGrams: 500,
+        serviceTypeId: 2,
+        codAmountVnd: '100000.00',
+        items: [{ name: 'Ca phe', quantity: 1, weight: 500 }],
+      }),
+    ).toEqual({ kind: 'failed', code: 'GHTK_PICKUP_PHONE_REQUIRED' });
+    expect(
+      await guardAdapter.createShipment({
+        token: SECRET_TOKEN,
+        shopId: 'pick-1',
+        clientOrderCode: 'DH-FRAC',
+        fromAddress: '10 Nguyen Hue',
+        fromProvince: 'TP. Ho Chi Minh',
+        fromDistrict: 'Quan 1',
+        toName: 'Tran Thi B',
+        toPhone: '0909123456',
+        toAddress: '55 Xuan Thuy',
+        toProvince: 'Ha Noi',
+        toDistrict: 'Quan Cau Giay',
+        toDistrictId: 0,
+        toWardCode: '0',
+        weightGrams: 500,
+        serviceTypeId: 2,
+        codAmountVnd: '25000.50',
+        items: [{ name: 'Ca phe', quantity: 1, weight: 500 }],
+      }),
+    ).toEqual({ kind: 'failed', code: 'GHTK_AMOUNT_INVALID' });
+    expect(touched).toBe(false);
   });
 
   it('fetches GHTK order detail, maps closed tracking statuses, handles 429, and tests connection', async () => {
@@ -168,7 +226,7 @@ describe('GhtkShippingAdapter (#12305)', () => {
 
     const rateLimited = createGhtkShippingAdapter(async () => jsonResponse({ success: false, message: SECRET_TOKEN }, 429, { 'retry-after': '45' }));
     const r429 = await rateLimited.getOrderDetail({ token: SECRET_TOKEN, shopId: 'default', orderCode: 'S123456' });
-    expect(r429).toEqual({ kind: 'rate_limited', code: 'GHTK_RATE_LIMITED', retryAfterSeconds: 45 });
+    expect(r429).toEqual({ kind: 'rate_limited', code: 'GHTK_RATE_LIMITED', retryAfterSeconds: 60 });
     expect(JSON.stringify(r429)).not.toContain(SECRET_TOKEN);
 
     expect(mapGhtkTrackingStatus(-1)).toBe('cancelled');

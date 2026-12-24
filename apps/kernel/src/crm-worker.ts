@@ -378,7 +378,7 @@ export interface ShipmentTrackDeps {
 export async function sweepShipmentTracking(deps: ShipmentTrackDeps): Promise<{ orgs: number; polled: number; changed: number }> {
   const adapters: Partial<Record<ShippingCarrierId, ShippingCarrierAdapter | null>> = {
     ...(deps.ghn ? { ghn: deps.ghn } : {}),
-    ...(deps.carriers ?? {}),
+    ...deps.carriers,
   };
   const hasAnyAdapter = Object.values(adapters).some(Boolean);
   if (!deps.broker || !hasAnyAdapter) return { orgs: 0, polled: 0, changed: 0 };

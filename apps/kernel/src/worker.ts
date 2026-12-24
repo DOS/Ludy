@@ -2351,7 +2351,14 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         { shipmentId, expectedStatus: 'cancel' },
         { actor, orgId },
       );
-      if (!payload || !payload.trackingCode) return;
+      if (!payload || !payload.trackingCode) {
+        await deps.runtime.execute(
+          'crm.order.shipment_cancel_settle',
+          { shipmentId, outcome: 'failed', errorCode: 'SKIPPED_BEFORE_CANCEL' },
+          { actor, orgId },
+        );
+        return;
+      }
       const broker = deps.channels?.broker;
       const adapter = deps.channels?.shippingCarriers?.[payload.carrier];
       if (!broker || !adapter || !adapter.cancelShipment) {
@@ -2370,14 +2377,15 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       const res = await adapter.cancelShipment({
         token,
         shopId: payload.shopId,
-        orderCode: payload.trackingCode,
+        trackingCode: payload.trackingCode,
+        carrierOrderId: payload.carrierOrderId,
       });
       await deps.runtime.execute(
         'crm.order.shipment_cancel_settle',
         {
           shipmentId,
           outcome: res.kind === 'cancelled' ? 'cancelled' : 'failed',
-          errorCode: res.kind === 'failed' ? res.code : null,
+          errorCode: res.kind === 'cancelled' ? null : res.code,
         },
         { actor, orgId },
       );
@@ -2413,8 +2421,8 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         'crm.shipping.carrier_test_record',
         {
           carrier,
-          status: tested.kind,
-          errorCode: tested.kind === 'ok' ? null : tested.code,
+          status: tested.status,
+          errorCode: tested.status === 'ok' ? null : tested.code,
         },
         { actor, orgId },
       );

@@ -212,7 +212,7 @@ import {
 } from './crm-company-dossier.ts';
 import type { z } from 'zod';
 import type { CompanyCandidates, ConversationAutoDraft, ConversationTaskTitleSourceOutput, QuoteDecided, zAgentBudget, zAgentTemplate, zAiMeter, zAiUsageReport, zSignEnvelopeDetail, zSignTemplateDetail, zTask } from '@ludy/kernel-contract';
-import { attestSentQuoteLogoPdf, buildOrderShipmentRecommendation, readLogoImage, renderQuotePdf, type DealInsightsSourceOutput, type EnrichmentAiSourceOutput, type FollowupSource, type MeetingBriefSource, type QuoteDocumentData, type SuggestedSlots } from '@ludy/mod-crm';
+import { attestSentQuoteLogoPdf, buildOrderShipmentRecommendation, readLogoImage, renderQuotePdf, selectFreshShippingQuoteCandidates, type DealInsightsSourceOutput, type EnrichmentAiSourceOutput, type FollowupSource, type MeetingBriefSource, type QuoteDocumentData, type SuggestedSlots } from '@ludy/mod-crm';
 import type { MeetingResults, MeetingPortalUpdateSource, Notes, Transcript } from '@ludy/kernel-contract';
 import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectBudgetHealthInputsSource, ProjectCommsAiDigestSource, ProjectCommsCheckinBlockerSummarySource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectMetaFieldsAiSchemaSource, ProjectOkrRiskBriefInputs, ProjectCashGapBriefInputs, ProjectExpenseCostAuditSource, ProjectTimeBillingAuditSource, ProjectChangeOrderDraftSource, ProjectMessengerThreadActionsSource, ProjectRetainerAdvisorInputs, ProjectPortfolioMarginAuditInputs, ProjectRetainerMonthEndBriefInputs, ProjectsMobileDailyBriefStatus, ProjectHandoverVyClientSummarySource, ProjectHandoverVyRetrospectiveSource, ProjectTaskBulkTriageSource, SopPlaybookAdvisorInputs, ProjectCrmKickoffPlanSource, ProjectPortalFeedbackDigestSource, ProjectPortalReplyDraftSource, ProjectPortalDocReminderSource, ProjectEsignHandoffVyDraftSource, ProjectClientDeliveryBriefSource, ProjectPortalStatusDraftSource, ProjectPortfolioExecutiveBriefInputs, ProjectTriageAssistSource, ProjectTriageResolutionDraftSource, ProjectTriageThreadExtractSource, ProjectTriageVyInputsSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource, ProjectPortalCashCsatVySource, PortalNotificationVyDraftSource, ProjectWorkOrderDraftBriefSource, ProjectWorkOrderAuditSubmissionSource, ProjectCostControlAuditSource, ProjectBoqAdvisorInputsSource, ProjectWarrantyAdvisorSource, ProjectProofAdvisorSource, ProjectImportAssistSource, ProjectVoiceCaptureContextSource } from '@ludy/mod-projects';
 import { enrichMeetingSignalMatchSource, starterPlaybookSopNotes } from '@ludy/mod-projects';
@@ -6583,17 +6583,17 @@ export function createRpcHandler(
         cancelShipment: os.crm.salesOrders.cancelShipment.handler(crmCommand('crm.order.shipment_cancel')),
         recommendShipment: os.crm.salesOrders.recommendShipment.handler(({ context, input }) =>
           inCrm(context, async (orgId, actor) => {
-            const rows = await runtime.query<OrderShipmentView[]>('crm.order.shipments', input, { actor, orgId });
-            const deterministic = buildOrderShipmentRecommendation(rows);
+            const [rows, configs] = await Promise.all([
+              runtime.query<OrderShipmentView[]>('crm.order.shipments', input, { actor, orgId }),
+              runtime.query<ShippingCarrierConfigView[]>('crm.shipping.carrier_configs', {}, { actor, orgId }),
+            ]);
+            const enabledCarriers = configs.filter((c) => c.enabled).map((c) => c.carrier);
+            const freshRows = selectFreshShippingQuoteCandidates(rows, { enabledCarriers });
+            const deterministic = buildOrderShipmentRecommendation(freshRows, { enabledCarriers });
             if (deterministic.comparedCount === 0 || !conversationReader?.recommendShipping) {
               return { ...deterministic, rationale: deterministic.summaryVi, aiUsed: false, tainted: false };
             }
-            const latestByCarrier = new Map<OrderShipmentView['carrier'], OrderShipmentView>();
-            for (const row of rows) {
-              if (row.status !== 'quoted' && row.status !== 'quoting' && row.status !== 'failed') continue;
-              if (!latestByCarrier.has(row.carrier)) latestByCarrier.set(row.carrier, row);
-            }
-            const candidates = [...latestByCarrier.values()].map((r) => ({
+            const candidates = freshRows.map((r) => ({
               shipmentId: r.id,
               carrier: r.carrier,
               status: r.status as 'quoted' | 'quoting' | 'failed',

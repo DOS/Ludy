@@ -17,11 +17,12 @@ import {
   vietnamDayOf,
   vietnamToday,
   type EngageProposalView,
-  type OrderShipmentRecommendation,
+  type GhnConfigView,
+  type OrderShipmentRecommendationView,
   type OrderShipmentView,
   type SalesOrderShipmentStatus,
-  type ShippingCarrier,
   type ShippingCarrierConfigView,
+  type ShippingCarrierId,
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -34,6 +35,9 @@ import { useOrgPermissions } from '../lib/permissions.ts';
 
 const NON_LIVE_STATUSES = new Set(['quoting', 'quoted', 'delivered', 'returned', 'cancelled', 'failed', 'lost']);
 const CANCELLABLE_STATUSES = new Set<SalesOrderShipmentStatus>(['quoted', 'queued', 'created', 'picking']);
+const QUOTE_MAX_AGE_MS = 30 * 60_000;
+const QUOTE_BATCH_WINDOW_MS = 5 * 60_000;
+const CARRIER_TEST_POLL_TIMEOUT_MS = 30_000;
 
 type BadgeVariant = 'success' | 'warning' | 'destructive' | 'brand' | 'secondary';
 
@@ -53,26 +57,81 @@ function clampDeliveryDay(statusAt: string | null, orderDate: string): string {
   return candidate;
 }
 
-function isShippingCarrier(value: string): value is ShippingCarrier {
-  return value === 'ghn' || value === 'ghtk' || value === 'viettel_post';
+function normalizeCarrierValue(value: string): ShippingCarrierId | null {
+  const v = value.trim().toLowerCase();
+  if (v === 'ghn') return 'ghn';
+  if (v === 'ghtk') return 'ghtk';
+  if (v === 'viettel_post' || v === 'viettel post') return 'viettel_post';
+  return null;
+}
+
+function normalizeGhnFallback(cfg: GhnConfigView | undefined): ShippingCarrierConfigView | undefined {
+  if (!cfg) return undefined;
+  return {
+    configured: cfg.configured,
+    enabled: cfg.enabled,
+    carrier: 'ghn',
+    channelConnectionId: cfg.channelConnectionId,
+    shopId: cfg.shopId,
+    fromName: null,
+    fromPhone: null,
+    fromAddress: null,
+    fromProvince: null,
+    fromDistrict: null,
+    fromProvinceId: null,
+    fromDistrictId: cfg.fromDistrictId ?? null,
+    fromWardCode: cfg.fromWardCode ?? null,
+    defaultServiceTypeId: cfg.defaultServiceTypeId ?? 2,
+    lastTestStatus: null,
+    lastTestedAt: null,
+    lastErrorCode: null,
+    updatedAt: cfg.updatedAt ?? null,
+  };
 }
 
 interface LocalCarrierRecommendation {
-  recommendedCarrier: ShippingCarrier | null;
+  recommendedCarrier: ShippingCarrierId | null;
   recommendedShipmentId: string | null;
-  cheapestCarrier: ShippingCarrier | null;
-  fastestCarrier: ShippingCarrier | null;
+  cheapestCarrier: ShippingCarrierId | null;
+  fastestCarrier: ShippingCarrierId | null;
   savingsVnd: string;
   comparedCount: number;
 }
 
-function computeLocalRecommendation(rows: readonly OrderShipmentView[]): LocalCarrierRecommendation {
-  const latestByCarrier = new Map<ShippingCarrier, OrderShipmentView>();
+function selectFreshBatchQuotes(
+  rows: readonly OrderShipmentView[],
+  enabledCarriers: readonly ShippingCarrierId[],
+  nowMs = Date.now(),
+): Map<ShippingCarrierId, OrderShipmentView> {
+  const enabledSet = new Set(enabledCarriers);
+  const anchor = rows.find((r) => (r.status === 'quoted' || r.status === 'quoting' || r.status === 'failed') && enabledSet.has(r.carrier));
+  const anchorCreatedMs = anchor ? Date.parse(anchor.createdAt) : Number.NaN;
+  const anchorWeight = anchor?.weightGrams;
+  const anchorCod = anchor?.codAmountVnd;
+
+  const latestByCarrier = new Map<ShippingCarrierId, OrderShipmentView>();
   for (const row of rows) {
-    if (row.status !== 'quoted' || row.piiRedactedAt !== null) continue;
-    if (!latestByCarrier.has(row.carrier)) latestByCarrier.set(row.carrier, row);
+    if (row.status !== 'quoted' && row.status !== 'quoting' && row.status !== 'failed') continue;
+    if (!enabledSet.has(row.carrier)) continue;
+    if (latestByCarrier.has(row.carrier)) continue;
+    if (Number.isFinite(anchorCreatedMs)) {
+      const rowCreatedMs = Date.parse(row.createdAt);
+      if (Number.isFinite(rowCreatedMs) && Math.abs(anchorCreatedMs - rowCreatedMs) > QUOTE_BATCH_WINDOW_MS) continue;
+    }
+    if (anchorWeight !== undefined && row.weightGrams !== anchorWeight) continue;
+    if (anchorCod !== undefined && !money(row.codAmountVnd).equals(money(anchorCod))) continue;
+    if (row.status === 'quoted') {
+      if (row.piiRedactedAt !== null || !row.quotedAt) continue;
+      const quotedMs = Date.parse(row.quotedAt);
+      if (!Number.isFinite(quotedMs) || nowMs - quotedMs > QUOTE_MAX_AGE_MS) continue;
+    }
+    latestByCarrier.set(row.carrier, row);
   }
-  const quoted = [...latestByCarrier.values()];
+  return latestByCarrier;
+}
+
+function computeLocalRecommendation(latestByCarrier: ReadonlyMap<ShippingCarrierId, OrderShipmentView>): LocalCarrierRecommendation {
+  const quoted = [...latestByCarrier.values()].filter((r) => r.status === 'quoted');
   if (quoted.length === 0) {
     return { recommendedCarrier: null, recommendedShipmentId: null, cheapestCarrier: null, fastestCarrier: null, savingsVnd: '0.00', comparedCount: 0 };
   }
@@ -111,12 +170,14 @@ export function OrderShippingPanel({ orderId, orderNumber, canEdit }: { orderId:
   const isOwner = role === 'owner';
   const queryClient = useQueryClient();
 
+  const [pendingTest, setPendingTest] = useState<{ carrier: ShippingCarrierId; prevTestedAt: string | null; startedAt: number } | null>(null);
+
   const configQuery = useQuery({ ...orpc.crm.salesOrders.ghnConfig.queryOptions({ input: {} }), enabled: canManage, retry: false });
   const carrierConfigsQuery = useQuery({
     ...orpc.crm.salesOrders.carrierConfigs.queryOptions({ input: {} }),
     enabled: canManage,
     retry: false,
-    refetchInterval: (query) => (query.state.data?.some((c) => c.lastTestStatus === 'testing') ? 3000 : false),
+    refetchInterval: () => (pendingTest ? 3000 : false),
   });
   const shipmentsQuery = useQuery({
     ...orpc.crm.salesOrders.shipments.queryOptions({ input: { orderId } }),
@@ -131,9 +192,11 @@ export function OrderShippingPanel({ orderId, orderNumber, canEdit }: { orderId:
   });
 
   const [showConfig, setShowConfig] = useState(false);
-  const [configCarrier, setConfigCarrier] = useState<ShippingCarrier>('ghn');
+  const [configCarrier, setConfigCarrier] = useState<ShippingCarrierId>('ghn');
   const [apiToken, setApiToken] = useState('');
   const [shopId, setShopId] = useState('');
+  const [fromName, setFromName] = useState('');
+  const [fromPhone, setFromPhone] = useState('');
   const [fromAddress, setFromAddress] = useState('');
   const [fromProvince, setFromProvince] = useState('');
   const [fromDistrict, setFromDistrict] = useState('');
@@ -153,11 +216,31 @@ export function OrderShippingPanel({ orderId, orderNumber, canEdit }: { orderId:
   const [codDirty, setCodDirty] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [errorText, setErrorText] = useState<string | null>(null);
+  const [compareNotice, setCompareNotice] = useState<string | null>(null);
   const [confirmingOff, setConfirmingOff] = useState(false);
-  const [confirmingDisableCarrier, setConfirmingDisableCarrier] = useState<ShippingCarrier | null>(null);
+  const [confirmingDisableCarrier, setConfirmingDisableCarrier] = useState<ShippingCarrierId | null>(null);
   const [confirmingCancelId, setConfirmingCancelId] = useState<string | null>(null);
-  const [dyRecommendation, setDyRecommendation] = useState<OrderShipmentRecommendation | null>(null);
+  const [dyRecommendation, setDyRecommendation] = useState<OrderShipmentRecommendationView | null>(null);
   const offTrigger = useRef<HTMLButtonElement>(null);
+  const disableCarrierTrigger = useRef<HTMLButtonElement>(null);
+  const cancelTriggerRefs = useRef<Map<string, HTMLButtonElement | null>>(new Map());
+
+  const carrierConfigs: ShippingCarrierConfigView[] = carrierConfigsQuery.data ?? [];
+  const configByCarrier = new Map<ShippingCarrierId, ShippingCarrierConfigView>(carrierConfigs.map((c) => [c.carrier, c]));
+  const ghnCfg = configByCarrier.get('ghn') ?? normalizeGhnFallback(configQuery.data);
+
+  useEffect(() => {
+    if (!pendingTest) return;
+    const latest = configByCarrier.get(pendingTest.carrier);
+    if (latest?.lastTestedAt && latest.lastTestedAt !== pendingTest.prevTestedAt) {
+      setPendingTest(null);
+      return;
+    }
+    const elapsed = Date.now() - pendingTest.startedAt;
+    const remaining = Math.max(0, CARRIER_TEST_POLL_TIMEOUT_MS - elapsed);
+    const timer = setTimeout(() => setPendingTest(null), remaining);
+    return () => clearTimeout(timer);
+  }, [pendingTest, carrierConfigsQuery.data]);
 
   const invalidate = () => {
     void queryClient.invalidateQueries({ queryKey: orpc.crm.salesOrders.ghnConfig.key() });
@@ -202,8 +285,10 @@ export function OrderShippingPanel({ orderId, orderNumber, canEdit }: { orderId:
 
   const testCarrierMut = useMutation(
     orpc.crm.salesOrders.testCarrier.mutationOptions({
-      onSuccess: () => {
+      onSuccess: (_res, vars) => {
         setErrorText(null);
+        const prev = configByCarrier.get(vars.carrier)?.lastTestedAt ?? null;
+        setPendingTest({ carrier: vars.carrier, prevTestedAt: prev, startedAt: Date.now() });
         invalidate();
       },
       onError: (err) => setErrorText(errorMessage(err)),
@@ -216,10 +301,21 @@ export function OrderShippingPanel({ orderId, orderNumber, canEdit }: { orderId:
     setTimeout(() => offTrigger.current?.focus(), 0);
   };
 
+  const closeConfirmDisableCarrier = () => {
+    setConfirmingDisableCarrier(null);
+    setTimeout(() => disableCarrierTrigger.current?.focus(), 0);
+  };
+
+  const closeConfirmCancel = (shipmentId: string) => {
+    setConfirmingCancelId(null);
+    setTimeout(() => cancelTriggerRefs.current.get(shipmentId)?.focus(), 0);
+  };
+
   const quoteMut = useMutation(
     orpc.crm.salesOrders.requestShipmentQuote.mutationOptions({
       onSuccess: () => {
         setErrorText(null);
+        setCompareNotice(null);
         setDyRecommendation(null);
         invalidate();
       },
@@ -229,9 +325,17 @@ export function OrderShippingPanel({ orderId, orderNumber, canEdit }: { orderId:
 
   const compareMut = useMutation(
     orpc.crm.salesOrders.compareShipmentQuotes.mutationOptions({
-      onSuccess: () => {
+      onSuccess: (res) => {
         setErrorText(null);
         setDyRecommendation(null);
+        if (res.quotes.length === 0) {
+          setCompareNotice(t('compareNoneRequested'));
+        } else if (res.skipped.length > 0) {
+          const items = res.skipped.map((s) => `${shippingCarrierLabel(s.carrier)} (${s.reason})`).join(', ');
+          setCompareNotice(t('compareSkippedNotice', { items }));
+        } else {
+          setCompareNotice(null);
+        }
         invalidate();
       },
       onError: (err) => setErrorText(errorMessage(err)),
@@ -284,10 +388,7 @@ export function OrderShippingPanel({ orderId, orderNumber, canEdit }: { orderId:
     onError: (err) => setErrorText(errorMessage(err)),
   });
 
-  const carrierConfigs: ShippingCarrierConfigView[] = carrierConfigsQuery.data ?? [];
-  const configByCarrier = new Map<ShippingCarrier, ShippingCarrierConfigView>(carrierConfigs.map((c) => [c.carrier, c]));
-  const ghnCfg = configByCarrier.get('ghn') ?? configQuery.data;
-  const enabledCarriers: ShippingCarrier[] =
+  const enabledCarriers: ShippingCarrierId[] =
     carrierConfigs.length > 0
       ? carrierConfigs.filter((c) => c.enabled).map((c) => c.carrier)
       : ghnCfg?.enabled
@@ -297,13 +398,9 @@ export function OrderShippingPanel({ orderId, orderNumber, canEdit }: { orderId:
   const ghnEnabled = enabledCarriers.includes('ghn');
   const needsProvinceDistrict = enabledCarriers.includes('ghtk') || enabledCarriers.includes('viettel_post');
 
-  const latestQuoteByCarrier = new Map<ShippingCarrier, OrderShipmentView>();
-  for (const s of shipments) {
-    if (s.status !== 'quoted' && s.status !== 'quoting' && s.status !== 'failed') continue;
-    if (!latestQuoteByCarrier.has(s.carrier)) latestQuoteByCarrier.set(s.carrier, s);
-  }
-  const latestQuotedGhn = shipments.find((s) => s.carrier === 'ghn' && s.status === 'quoted' && s.quotedAt !== null && s.piiRedactedAt === null);
-  const latestQuotedAny = shipments.find((s) => s.status === 'quoted' && s.quotedAt !== null && s.piiRedactedAt === null);
+  const latestQuoteByCarrier = selectFreshBatchQuotes(shipments, enabledCarriers);
+  const latestQuotedGhn = latestQuoteByCarrier.get('ghn')?.status === 'quoted' ? latestQuoteByCarrier.get('ghn') : undefined;
+  const latestQuotedAny = [...latestQuoteByCarrier.values()].find((s) => s.status === 'quoted');
   const hasLiveShipment = shipments.some((s) => !NON_LIVE_STATUSES.has(s.status));
   const hasFormInputs = Boolean(
     recipientName.trim() ||
@@ -314,7 +411,7 @@ export function OrderShippingPanel({ orderId, orderNumber, canEdit }: { orderId:
       toDistrictId.trim() ||
       toWardCode.trim(),
   );
-  const localRec = computeLocalRecommendation(shipments);
+  const localRec = computeLocalRecommendation(latestQuoteByCarrier);
   const effectiveRecommendedCarrier = dyRecommendation?.recommendedCarrier ?? localRec.recommendedCarrier;
   const effectiveCheapestCarrier = dyRecommendation?.cheapestCarrier ?? localRec.cheapestCarrier;
   const effectiveFastestCarrier = dyRecommendation?.fastestCarrier ?? localRec.fastestCarrier;
@@ -338,11 +435,10 @@ export function OrderShippingPanel({ orderId, orderNumber, canEdit }: { orderId:
     .map((l) => l.lineNo);
   const prefilledDeliveryDay = deliveredShipment && orderDetail ? clampDeliveryDay(deliveredShipment.statusAt, orderDetail.orderDate) : null;
 
-  const buildPayload = (carrier?: ShippingCarrier) => {
+  const buildBasePayload = () => {
     const parsedDistrictId = Number.parseInt(toDistrictId, 10);
     return {
       orderId,
-      ...(carrier ? { carrier } : {}),
       recipientName: recipientName.trim(),
       recipientPhone: recipientPhone.trim(),
       recipientAddress: recipientAddress.trim(),
@@ -355,11 +451,24 @@ export function OrderShippingPanel({ orderId, orderNumber, canEdit }: { orderId:
     };
   };
 
-  const selectConfigCarrier = (carrier: ShippingCarrier) => {
+  // Dedicated create payload strictly matching zOrderShipmentCreate (never includes `carrier`; server resolves from shipmentId).
+  const buildCreatePayload = (shipmentId: string) =>
+    hasFormInputs
+      ? { ...buildBasePayload(), shipmentId }
+      : {
+          orderId,
+          shipmentId,
+          ...(weightDirty ? { weightGrams: Number.parseInt(weightGrams, 10) } : {}),
+          ...(codDirty ? { codAmountVnd: codAmountVnd.trim() || '0' } : {}),
+        };
+
+  const selectConfigCarrier = (carrier: ShippingCarrierId) => {
     setConfigCarrier(carrier);
     const next = configByCarrier.get(carrier) ?? (carrier === 'ghn' ? ghnCfg : undefined);
     setShopId(next?.shopId ?? '');
     setApiToken('');
+    setFromName(next?.fromName ?? '');
+    setFromPhone(next?.fromPhone ?? '');
     setFromAddress(next?.fromAddress ?? '');
     setFromProvince(next?.fromProvince ?? '');
     setFromDistrict(next?.fromDistrict ?? '');
@@ -367,7 +476,7 @@ export function OrderShippingPanel({ orderId, orderNumber, canEdit }: { orderId:
     setFromWardCode(next?.fromWardCode ?? '');
   };
 
-  const copyTrackingMessage = async (shipmentId: string, carrier: ShippingCarrier, trackingCode: string) => {
+  const copyTrackingMessage = async (shipmentId: string, carrier: ShippingCarrierId, trackingCode: string) => {
     const msg =
       carrier === 'ghn'
         ? t('trackingMessage', { order: orderNumber, code: trackingCode })
@@ -380,7 +489,8 @@ export function OrderShippingPanel({ orderId, orderNumber, canEdit }: { orderId:
     }
   };
 
-  const comparisonCarriers = SHIPPING_CARRIER_IDS.filter((c) => enabledCarriers.includes(c) || latestQuoteByCarrier.has(c));
+  const comparisonCarriers = SHIPPING_CARRIER_IDS.filter((c) => enabledCarriers.includes(c) && latestQuoteByCarrier.has(c));
+  const isTestingActiveCarrier = pendingTest?.carrier === configCarrier;
 
   return (
     <div className="mt-2 w-full space-y-3 rounded-md border border-border bg-muted/30 p-3 text-sm" data-testid="order-shipping-panel">
@@ -450,9 +560,15 @@ export function OrderShippingPanel({ orderId, orderNumber, canEdit }: { orderId:
         </p>
       )}
 
+      {compareNotice && (
+        <p className="text-xs text-muted-foreground" role="status" data-testid="shipping-compare-notice">
+          {compareNotice}
+        </p>
+      )}
+
       {showConfig && isOwner && (
         <div className="space-y-3 rounded-md border border-border bg-background p-3" data-testid="shipping-carrier-settings">
-          <div className="flex flex-wrap gap-2" role="tablist" aria-label={t('carrierSettings')}>
+          <div className="flex flex-wrap gap-2" role="group" aria-label={t('carrierSettings')}>
             {SHIPPING_CARRIER_IDS.map((carrier) => {
               const c = configByCarrier.get(carrier);
               const selected = configCarrier === carrier;
@@ -460,8 +576,7 @@ export function OrderShippingPanel({ orderId, orderNumber, canEdit }: { orderId:
                 <Button
                   key={carrier}
                   type="button"
-                  role="tab"
-                  aria-selected={selected}
+                  aria-pressed={selected}
                   size="sm"
                   variant={selected ? 'default' : 'outline'}
                   className="min-h-11"
@@ -481,7 +596,7 @@ export function OrderShippingPanel({ orderId, orderNumber, canEdit }: { orderId:
               <Input
                 value={shopId}
                 onChange={(e) => setShopId(e.target.value)}
-                placeholder={activeCfg?.shopId ?? (configCarrier === 'ghn' ? '123456' : '')}
+                placeholder={activeCfg?.shopId ?? (configCarrier === 'ghn' ? '123456' : 'default')}
               />
             </label>
             <label className="space-y-1 text-xs">
@@ -493,6 +608,14 @@ export function OrderShippingPanel({ orderId, orderNumber, canEdit }: { orderId:
                 placeholder={t('carrierToken', { carrier: t(`carriers.${configCarrier}`) })}
                 autoComplete="off"
               />
+            </label>
+            <label className="space-y-1 text-xs">
+              <span>{t('fromName')}</span>
+              <Input value={fromName} onChange={(e) => setFromName(e.target.value)} />
+            </label>
+            <label className="space-y-1 text-xs">
+              <span>{t('fromPhone')}</span>
+              <Input value={fromPhone} onChange={(e) => setFromPhone(e.target.value)} />
             </label>
             <label className="space-y-1 text-xs sm:col-span-2">
               <span>{t('fromAddress')}</span>
@@ -520,13 +643,13 @@ export function OrderShippingPanel({ orderId, orderNumber, canEdit }: { orderId:
             )}
           </div>
 
-          {activeCfg?.lastTestStatus && (
+          {(isTestingActiveCarrier || activeCfg?.lastTestStatus) && (
             <p className="text-xs text-muted-foreground" role="status" data-testid={`carrier-test-status-${configCarrier}`}>
-              {activeCfg.lastTestStatus === 'testing'
+              {isTestingActiveCarrier
                 ? t('testTesting')
-                : activeCfg.lastTestStatus === 'ok'
+                : activeCfg?.lastTestStatus === 'ok'
                   ? t('testOk')
-                  : t('testFailed', { code: activeCfg.lastTestErrorCode ?? 'ERROR' })}
+                  : t('testFailed', { code: activeCfg?.lastErrorCode ?? 'ERROR' })}
             </p>
           )}
 
@@ -537,13 +660,21 @@ export function OrderShippingPanel({ orderId, orderNumber, canEdit }: { orderId:
               loading={connectCarrierMut.isPending}
               onClick={() => {
                 const parsedFromDistrictId = Number.parseInt(fromDistrictId, 10);
+                const resolvedShopId = shopId.trim() || activeCfg?.shopId || (configCarrier === 'ghn' ? '' : 'default');
+                const resolvedFromName = fromName.trim() || activeCfg?.fromName || undefined;
+                const resolvedFromPhone = fromPhone.trim() || activeCfg?.fromPhone || undefined;
+                const resolvedFromAddress = fromAddress.trim() || activeCfg?.fromAddress || undefined;
+                const resolvedFromProvince = fromProvince.trim() || activeCfg?.fromProvince || undefined;
+                const resolvedFromDistrict = fromDistrict.trim() || activeCfg?.fromDistrict || undefined;
                 connectCarrierMut.mutate({
                   carrier: configCarrier,
-                  shopId: shopId.trim() || activeCfg?.shopId || '',
+                  shopId: resolvedShopId,
                   ...(apiToken.trim() ? { apiToken: apiToken.trim() } : {}),
-                  ...(fromAddress.trim() ? { fromAddress: fromAddress.trim() } : {}),
-                  ...(fromProvince.trim() ? { fromProvince: fromProvince.trim() } : {}),
-                  ...(fromDistrict.trim() ? { fromDistrict: fromDistrict.trim() } : {}),
+                  ...(resolvedFromName ? { fromName: resolvedFromName } : {}),
+                  ...(resolvedFromPhone ? { fromPhone: resolvedFromPhone } : {}),
+                  ...(resolvedFromAddress ? { fromAddress: resolvedFromAddress } : {}),
+                  ...(resolvedFromProvince ? { fromProvince: resolvedFromProvince } : {}),
+                  ...(resolvedFromDistrict ? { fromDistrict: resolvedFromDistrict } : {}),
                   ...(Number.isInteger(parsedFromDistrictId) && parsedFromDistrictId > 0 ? { fromDistrictId: parsedFromDistrictId } : {}),
                   ...(fromWardCode.trim() ? { fromWardCode: fromWardCode.trim() } : {}),
                   enabled: true,
@@ -558,7 +689,7 @@ export function OrderShippingPanel({ orderId, orderNumber, canEdit }: { orderId:
                 size="sm"
                 variant="outline"
                 className="min-h-11"
-                loading={testCarrierMut.isPending || activeCfg.lastTestStatus === 'testing'}
+                loading={testCarrierMut.isPending || isTestingActiveCarrier}
                 onClick={() => testCarrierMut.mutate({ carrier: configCarrier })}
                 data-testid={`carrier-test-${configCarrier}`}
               >
@@ -567,6 +698,7 @@ export function OrderShippingPanel({ orderId, orderNumber, canEdit }: { orderId:
             )}
             {activeCfg?.enabled && configCarrier !== 'ghn' && confirmingDisableCarrier !== configCarrier && (
               <Button
+                ref={disableCarrierTrigger}
                 size="sm"
                 variant="outline"
                 className="min-h-11"
@@ -579,7 +711,11 @@ export function OrderShippingPanel({ orderId, orderNumber, canEdit }: { orderId:
           </div>
 
           {confirmingDisableCarrier === configCarrier && activeCfg?.enabled && (
-            <div className="space-y-2 rounded-md border border-border bg-muted/30 p-2.5" role="group">
+            <div
+              className="space-y-2 rounded-md border border-border bg-muted/30 p-2.5"
+              role="group"
+              aria-label={t('disableCarrier', { carrier: t(`carriers.${configCarrier}`) })}
+            >
               <p className="text-xs text-foreground">{t('disableCarrierConfirm', { carrier: t(`carriers.${configCarrier}`) })}</p>
               <div className="flex flex-wrap gap-2">
                 <Button
@@ -588,10 +724,11 @@ export function OrderShippingPanel({ orderId, orderNumber, canEdit }: { orderId:
                   className="min-h-11"
                   loading={disableCarrierMut.isPending}
                   onClick={() => disableCarrierMut.mutate({ carrier: configCarrier })}
+                  autoFocus
                 >
                   {t('disableCarrier', { carrier: t(`carriers.${configCarrier}`) })}
                 </Button>
-                <Button size="sm" variant="outline" className="min-h-11" onClick={() => setConfirmingDisableCarrier(null)}>
+                <Button size="sm" variant="outline" className="min-h-11" onClick={closeConfirmDisableCarrier}>
                   {t('disableKeep')}
                 </Button>
               </div>
@@ -686,7 +823,7 @@ export function OrderShippingPanel({ orderId, orderNumber, canEdit }: { orderId:
                 className="min-h-11"
                 loading={compareMut.isPending}
                 disabled={hasLiveShipment}
-                onClick={() => compareMut.mutate(buildPayload())}
+                onClick={() => compareMut.mutate(buildBasePayload())}
                 data-testid="shipping-compare-quotes"
               >
                 {t('compareQuotes')}
@@ -698,7 +835,7 @@ export function OrderShippingPanel({ orderId, orderNumber, canEdit }: { orderId:
                 className="min-h-11"
                 loading={quoteMut.isPending}
                 disabled={hasLiveShipment}
-                onClick={() => quoteMut.mutate(buildPayload(enabledCarriers[0]))}
+                onClick={() => quoteMut.mutate({ ...buildBasePayload(), carrier: enabledCarriers[0] })}
               >
                 {t('quoteFee')}
               </Button>
@@ -711,16 +848,7 @@ export function OrderShippingPanel({ orderId, orderNumber, canEdit }: { orderId:
                 disabled={!latestQuotedAny || hasLiveShipment}
                 onClick={() => {
                   if (!latestQuotedAny) return;
-                  createMut.mutate(
-                    hasFormInputs
-                      ? { ...buildPayload(latestQuotedAny.carrier), shipmentId: latestQuotedAny.id }
-                      : {
-                          orderId,
-                          shipmentId: latestQuotedAny.id,
-                          ...(weightDirty ? { weightGrams: Number.parseInt(weightGrams, 10) } : {}),
-                          ...(codDirty ? { codAmountVnd: codAmountVnd.trim() || '0' } : {}),
-                        },
-                  );
+                  createMut.mutate(buildCreatePayload(latestQuotedAny.id));
                 }}
               >
                 {latestQuotedAny && latestQuotedAny.carrier !== 'ghn'
@@ -730,7 +858,7 @@ export function OrderShippingPanel({ orderId, orderNumber, canEdit }: { orderId:
             )}
           </div>
 
-          {comparisonCarriers.length > 0 && latestQuoteByCarrier.size > 0 && (
+          {comparisonCarriers.length > 0 && (
             <div className="grid gap-2 sm:grid-cols-3" data-testid="shipping-compare-grid">
               {comparisonCarriers.map((carrier) => {
                 const quote = latestQuoteByCarrier.get(carrier);
@@ -771,18 +899,7 @@ export function OrderShippingPanel({ orderId, orderNumber, canEdit }: { orderId:
                           className="min-h-11 w-full"
                           loading={createMut.isPending}
                           disabled={hasLiveShipment || quote.piiRedactedAt !== null}
-                          onClick={() =>
-                            createMut.mutate(
-                              hasFormInputs
-                                ? { ...buildPayload(carrier), shipmentId: quote.id }
-                                : {
-                                    orderId,
-                                    shipmentId: quote.id,
-                                    ...(weightDirty ? { weightGrams: Number.parseInt(weightGrams, 10) } : {}),
-                                    ...(codDirty ? { codAmountVnd: codAmountVnd.trim() || '0' } : {}),
-                                  },
-                            )
-                          }
+                          onClick={() => createMut.mutate(buildCreatePayload(quote.id))}
                           data-testid={`create-shipment-${carrier}`}
                         >
                           {t('createWithCarrier', { carrier: t(`carriers.${carrier}`) })}
@@ -860,6 +977,9 @@ export function OrderShippingPanel({ orderId, orderNumber, canEdit }: { orderId:
                     )}
                     {canCancel && confirmingCancelId !== s.id && (
                       <Button
+                        ref={(el) => {
+                          cancelTriggerRefs.current.set(s.id, el);
+                        }}
                         size="sm"
                         variant="outline"
                         className="min-h-11"
@@ -872,7 +992,12 @@ export function OrderShippingPanel({ orderId, orderNumber, canEdit }: { orderId:
                   </div>
                 </div>
                 {confirmingCancelId === s.id && canCancel && (
-                  <div className="space-y-2 rounded-md border border-border bg-muted/30 p-2.5" role="group" data-testid={`shipment-cancel-confirm-${s.id}`}>
+                  <div
+                    className="space-y-2 rounded-md border border-border bg-muted/30 p-2.5"
+                    role="group"
+                    aria-label={t('cancelShipment')}
+                    data-testid={`shipment-cancel-confirm-${s.id}`}
+                  >
                     <p className="text-foreground">{t('cancelShipmentConfirm', { carrier: carrierName })}</p>
                     <div className="flex flex-wrap gap-2">
                       <Button
@@ -881,10 +1006,11 @@ export function OrderShippingPanel({ orderId, orderNumber, canEdit }: { orderId:
                         className="min-h-11"
                         loading={cancelMut.isPending}
                         onClick={() => cancelMut.mutate({ orderId, shipmentId: s.id })}
+                        autoFocus
                       >
                         {t('cancelShipment')}
                       </Button>
-                      <Button size="sm" variant="outline" className="min-h-11" onClick={() => setConfirmingCancelId(null)}>
+                      <Button size="sm" variant="outline" className="min-h-11" onClick={() => closeConfirmCancel(s.id)}>
                         {t('cancelKeep')}
                       </Button>
                     </div>
@@ -939,8 +1065,6 @@ export function LiveShipmentFeeQuote({ engage }: { engage: EngageProposalView })
   const fieldOf = (key: string) => engage.fields.find((f) => f.key === key)?.value ?? '';
   const orderId = fieldOf('orderId');
   const shipmentId = fieldOf('shipmentId');
-  const carrierRaw = fieldOf('carrier');
-  const carrier: ShippingCarrier = isShippingCarrier(carrierRaw) ? carrierRaw : 'ghn';
   const recipientName = fieldOf('recipientName');
   const recipientPhone = fieldOf('recipientPhone');
   const recipientAddress = fieldOf('recipientAddress');
@@ -953,6 +1077,22 @@ export function LiveShipmentFeeQuote({ engage }: { engage: EngageProposalView })
   const codAmountVnd = fieldOf('codAmountVnd') || '0';
   const serviceTypeRaw = fieldOf('serviceTypeId');
   const serviceTypeId = serviceTypeRaw ? Number.parseInt(serviceTypeRaw, 10) : undefined;
+
+  const shipmentsQuery = useQuery({
+    ...orpc.crm.salesOrders.shipments.queryOptions({ input: { orderId } }),
+    enabled: Boolean(orderId) && canManage,
+    refetchInterval: (query) => (query.state.data?.some((s) => s.status === 'quoting') ? 3000 : false),
+    retry: false,
+  });
+
+  const shipments = shipmentsQuery.data ?? [];
+  const matchedShipment = shipmentId ? shipments.find((s) => s.id === shipmentId) : undefined;
+  const aboutCarrier = engage.about.find((a) => normalizeCarrierValue(a.value) !== null)?.value ?? '';
+  const carrier: ShippingCarrierId =
+    matchedShipment?.carrier ??
+    normalizeCarrierValue(fieldOf('carrier')) ??
+    normalizeCarrierValue(aboutCarrier) ??
+    'ghn';
 
   const hasCarrierDestination =
     carrier === 'ghn'
@@ -971,13 +1111,6 @@ export function LiveShipmentFeeQuote({ engage }: { engage: EngageProposalView })
     Number.isInteger(weightGrams) &&
     weightGrams > 0;
 
-  const shipmentsQuery = useQuery({
-    ...orpc.crm.salesOrders.shipments.queryOptions({ input: { orderId } }),
-    enabled: Boolean(orderId) && canManage,
-    refetchInterval: (query) => (query.state.data?.some((s) => s.status === 'quoting') ? 3000 : false),
-    retry: false,
-  });
-
   const [quoteError, setQuoteError] = useState<string | null>(null);
   const quoteMut = useMutation(
     orpc.crm.salesOrders.requestShipmentQuote.mutationOptions({
@@ -990,10 +1123,9 @@ export function LiveShipmentFeeQuote({ engage }: { engage: EngageProposalView })
   );
 
   const requestedOnce = useRef(false);
-  const shipments = shipmentsQuery.data ?? [];
   const quoting = shipments.find((s) => s.status === 'quoting' && s.carrier === carrier);
   const latestQuoted =
-    (shipmentId ? shipments.find((s) => s.id === shipmentId && s.status === 'quoted' && s.piiRedactedAt === null) : undefined) ??
+    (matchedShipment && matchedShipment.status === 'quoted' && matchedShipment.piiRedactedAt === null ? matchedShipment : undefined) ??
     shipments.find((s) => s.carrier === carrier && s.status === 'quoted' && s.piiRedactedAt === null);
   const isFresh =
     Boolean(quoting) ||

@@ -123,6 +123,7 @@ export {
   SHIPMENT_STALE_TIMEOUT_MINUTES,
   SHIPPING_CARRIER_TEST_REQUESTED_EVENT,
   buildOrderShipmentRecommendation,
+  selectFreshShippingQuoteCandidates,
   mcpOrderShipmentQuote,
   orderShipmentPiiRedact,
   type OrderShipmentTrackTarget,

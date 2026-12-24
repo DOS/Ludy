@@ -259,6 +259,20 @@ describe('GhnShippingAdapter (#6823)', () => {
     expect(cancelUrl).toBe('https://online-gateway.ghn.vn/shiip/public-api/v2/switch-status/cancel');
     expect(JSON.parse(cancelBody)).toEqual({ order_codes: ['GHN-TRACK-8899'] });
 
+    const cancelRefused = createGhnShippingAdapter(async () =>
+      jsonResponse({ code: 200, message: 'OK', data: [{ order_code: 'GHN-TRACK-8899', result: false }] }),
+    );
+    expect(await cancelRefused.cancelShipment({ token: SECRET_TOKEN, shopId: '123456', trackingCode: 'GHN-TRACK-8899' })).toEqual({
+      kind: 'failed',
+      code: 'GHN_CANCEL_REFUSED',
+    });
+
+    const cancelUnconfirmed = createGhnShippingAdapter(async () => jsonResponse({ code: 200, message: 'OK', data: [] }));
+    expect(await cancelUnconfirmed.cancelShipment({ token: SECRET_TOKEN, shopId: '123456', trackingCode: 'GHN-TRACK-8899' })).toEqual({
+      kind: 'unknown',
+      code: 'GHN_CANCEL_UNCONFIRMED',
+    });
+
     const testOk = createGhnShippingAdapter(async (url) => {
       expect(String(url)).toBe('https://online-gateway.ghn.vn/shiip/public-api/v2/shop/all');
       return jsonResponse({ code: 200, data: { shops: [{ _id: 123456 }] } });

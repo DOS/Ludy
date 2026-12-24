@@ -5,13 +5,13 @@
 // and never returns or logs the token.
 import { allowlistedFetch, type Fetch } from './oauth.ts';
 import {
+  isSafeTrackingCode,
   isoDateOf,
   parseRetryAfterSeconds,
   readBoundedJson,
-  SAFE_TRACKING_CODE_RE,
   SHIPPING_REQUEST_TIMEOUT_MS,
+  strictVndIntegerOf,
   vndDecimalOf,
-  vndIntegerOf,
   type ShippingCancelShipmentInput,
   type ShippingCancelShipmentResult,
   type ShippingCarrierAdapter,
@@ -178,11 +178,17 @@ export function mapViettelPostTrackingStatus(raw: unknown): ShippingTrackingStat
 }
 
 function etaFromKpiHours(value: unknown, nowMs = Date.now()): string | null {
-  const iso = isoDateOf(value);
-  if (iso) return iso;
-  const hours = typeof value === 'number' ? value : typeof value === 'string' && /^\d+(?:\.\d+)?$/.test(value.trim()) ? Number(value.trim()) : null;
-  if (hours === null || !Number.isFinite(hours) || hours <= 0 || hours > 24 * 60) return null;
-  return new Date(nowMs + Math.round(hours * 3_600_000)).toISOString();
+  const hours =
+    typeof value === 'number'
+      ? value
+      : typeof value === 'string' && /^\d+(?:\.\d+)?$/.test(value.trim())
+        ? Number(value.trim())
+        : null;
+  if (hours !== null) {
+    if (!Number.isFinite(hours) || hours <= 0 || hours > 24 * 60) return null;
+    return new Date(nowMs + Math.round(hours * 3_600_000)).toISOString();
+  }
+  return isoDateOf(value);
 }
 
 function vtpServiceCode(serviceTypeId: number): string {
@@ -205,16 +211,20 @@ export class ViettelPostShippingAdapter implements ShippingCarrierAdapter {
     if (!senderProvince) return { kind: 'failed', code: 'VTP_SENDER_PROVINCE_REQUIRED' };
     if (!receiverProvince) return { kind: 'failed', code: 'VTP_RECEIVER_PROVINCE_REQUIRED' };
 
-    const body = {
+    const codInt = strictVndIntegerOf(input.codAmountVnd);
+    const insuranceInt = strictVndIntegerOf(input.insuranceValueVnd);
+    if (!codInt.ok || !insuranceInt.ok) return { kind: 'failed', code: 'VTP_AMOUNT_INVALID' };
+
+    const body: Record<string, unknown> = {
       PRODUCT_WEIGHT: Math.max(1, Math.trunc(input.weightGrams)),
-      PRODUCT_PRICE: vndIntegerOf(input.insuranceValueVnd),
-      MONEY_COLLECTION: vndIntegerOf(input.codAmountVnd),
+      PRODUCT_PRICE: insuranceInt.value,
+      MONEY_COLLECTION: codInt.value,
       ORDER_SERVICE_ADD: '',
       ORDER_SERVICE: vtpServiceCode(input.serviceTypeId),
       SENDER_PROVINCE: senderProvince,
-      SENDER_DISTRICT: input.fromDistrictId && input.fromDistrictId > 0 ? input.fromDistrictId : 1,
+      ...(input.fromDistrictId && input.fromDistrictId > 0 ? { SENDER_DISTRICT: input.fromDistrictId } : {}),
       RECEIVER_PROVINCE: receiverProvince,
-      RECEIVER_DISTRICT: input.toDistrictId > 0 ? input.toDistrictId : 1,
+      ...(input.toDistrictId > 0 ? { RECEIVER_DISTRICT: input.toDistrictId } : {}),
       PRODUCT_TYPE: 'HH',
       NATIONAL_TYPE: 1,
     };
@@ -267,7 +277,15 @@ export class ViettelPostShippingAdapter implements ShippingCarrierAdapter {
     if (!senderProvince) return { kind: 'failed', code: 'VTP_SENDER_PROVINCE_REQUIRED' };
     if (!receiverProvince) return { kind: 'failed', code: 'VTP_RECEIVER_PROVINCE_REQUIRED' };
 
+    const codInt = strictVndIntegerOf(input.codAmountVnd);
+    const insuranceInt = strictVndIntegerOf(input.insuranceValueVnd);
+    if (!codInt.ok || !insuranceInt.ok) return { kind: 'failed', code: 'VTP_AMOUNT_INVALID' };
+
     const groupAddressId = /^\d{1,15}$/.test(input.shopId.trim()) ? Number.parseInt(input.shopId.trim(), 10) : 0;
+    const senderPhone = input.fromPhone?.trim() ?? '';
+    if (groupAddressId === 0 && !senderPhone) {
+      return { kind: 'failed', code: 'VTP_SENDER_PHONE_REQUIRED' };
+    }
     const totalQty = input.items.reduce((sum, it) => sum + Math.max(1, Math.trunc(it.quantity)), 0) || 1;
     const productName =
       input.items
@@ -282,23 +300,23 @@ export class ViettelPostShippingAdapter implements ShippingCarrierAdapter {
       ...(groupAddressId > 0 ? { GROUPADDRESS_ID: groupAddressId } : {}),
       SENDER_FULLNAME: (input.fromName?.trim() || 'Shop').slice(0, 120),
       SENDER_ADDRESS: (input.fromAddress?.trim() || input.fromDistrict?.trim() || 'Vietnam').slice(0, 300),
-      SENDER_PHONE: (input.fromPhone?.trim() || '0900000000').slice(0, 32),
+      ...(senderPhone ? { SENDER_PHONE: senderPhone.slice(0, 32) } : {}),
       SENDER_PROVINCE: senderProvince,
-      SENDER_DISTRICT: input.fromDistrictId && input.fromDistrictId > 0 ? input.fromDistrictId : 1,
+      ...(input.fromDistrictId && input.fromDistrictId > 0 ? { SENDER_DISTRICT: input.fromDistrictId } : {}),
       RECEIVER_FULLNAME: input.toName.slice(0, 120),
       RECEIVER_ADDRESS: input.toAddress.slice(0, 300),
       RECEIVER_PHONE: input.toPhone.slice(0, 32),
       RECEIVER_PROVINCE: receiverProvince,
-      RECEIVER_DISTRICT: input.toDistrictId > 0 ? input.toDistrictId : 1,
+      ...(input.toDistrictId > 0 ? { RECEIVER_DISTRICT: input.toDistrictId } : {}),
       PRODUCT_NAME: productName,
       PRODUCT_QUANTITY: totalQty,
-      PRODUCT_PRICE: vndIntegerOf(input.insuranceValueVnd),
+      PRODUCT_PRICE: insuranceInt.value,
       PRODUCT_WEIGHT: Math.max(1, Math.trunc(input.weightGrams)),
       PRODUCT_TYPE: 'HH',
-      ORDER_PAYMENT: vndIntegerOf(input.codAmountVnd) > 0 ? 3 : 1,
+      ORDER_PAYMENT: codInt.value > 0 ? 3 : 1,
       ORDER_SERVICE: vtpServiceCode(input.serviceTypeId),
       ORDER_NOTE: (input.note ?? '').slice(0, 200),
-      MONEY_COLLECTION: vndIntegerOf(input.codAmountVnd),
+      MONEY_COLLECTION: codInt.value,
     };
 
     let response: Response;
@@ -347,7 +365,7 @@ export class ViettelPostShippingAdapter implements ShippingCarrierAdapter {
     const token = input.token.trim();
     if (!token) return { kind: 'failed', code: 'VTP_TOKEN_MISSING' };
     const trackingCode = input.trackingCode.trim();
-    if (!SAFE_TRACKING_CODE_RE.test(trackingCode)) return { kind: 'failed', code: 'VTP_ORDER_CODE_INVALID' };
+    if (!isSafeTrackingCode(trackingCode)) return { kind: 'failed', code: 'VTP_ORDER_CODE_INVALID' };
 
     let response: Response;
     try {
@@ -386,7 +404,7 @@ export class ViettelPostShippingAdapter implements ShippingCarrierAdapter {
     const token = input.token.trim();
     if (!token) return { kind: 'failed', code: 'VTP_TOKEN_MISSING' };
     const orderCode = input.orderCode.trim();
-    if (!SAFE_TRACKING_CODE_RE.test(orderCode)) return { kind: 'failed', code: 'VTP_ORDER_CODE_INVALID' };
+    if (!isSafeTrackingCode(orderCode)) return { kind: 'failed', code: 'VTP_ORDER_CODE_INVALID' };
 
     let response: Response;
     try {
@@ -469,6 +487,6 @@ export class ViettelPostShippingAdapter implements ShippingCarrierAdapter {
   }
 }
 
-export function createViettelPostShippingAdapter(fetchImpl?: Fetch): ShippingCarrierAdapter {
+export function createViettelPostShippingAdapter(fetchImpl?: Fetch): ViettelPostShippingAdapter {
   return new ViettelPostShippingAdapter(fetchImpl);
 }

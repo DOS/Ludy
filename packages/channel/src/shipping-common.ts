@@ -6,7 +6,11 @@ export type ShippingCarrierId = (typeof SHIPPING_CARRIER_IDS)[number];
 
 export const SHIPPING_REQUEST_TIMEOUT_MS = 15_000;
 export const SHIPPING_MAX_BODY_BYTES = 128 * 1024;
-export const SAFE_TRACKING_CODE_RE = /^[A-Za-z0-9._-]{1,120}$/;
+export const SAFE_TRACKING_CODE_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/;
+
+export function isSafeTrackingCode(code: string): boolean {
+  return SAFE_TRACKING_CODE_RE.test(code) && !code.includes('..');
+}
 
 export const SHIPPING_TRACKING_STATUSES = [
   'picking',
@@ -140,15 +144,22 @@ export function parseRetryAfterSeconds(header: string | null): number | null {
   return null;
 }
 
-// Parse a non-negative VND decimal string into an integer VND amount for carrier JSON payloads.
-export function vndIntegerOf(value: string | undefined): number {
-  if (!value) return 0;
+// Parse a non-negative integer VND decimal string strictly without truncation or float loss (#12305).
+// Empty/undefined defaults to 0; non-zero decimals or values exceeding MAX_SAFE_INTEGER fail closed.
+export function strictVndIntegerOf(value: string | undefined): { ok: true; value: number } | { ok: false } {
+  if (value === undefined || value.trim() === '') return { ok: true, value: 0 };
   const trimmed = value.trim();
-  if (!/^\d+(?:\.\d{1,4})?$/.test(trimmed)) return 0;
-  const [whole = '0'] = trimmed.split('.');
-  const parsed = Number.parseInt(whole, 10);
-  if (!Number.isSafeInteger(parsed) || parsed < 0) return 0;
-  return parsed;
+  if (!/^\d+(?:\.\d{1,4})?$/.test(trimmed)) return { ok: false };
+  const [whole = '0', frac = ''] = trimmed.split('.');
+  if (frac && !/^0+$/.test(frac)) return { ok: false };
+  const big = BigInt(whole);
+  if (big < 0n || big > BigInt(Number.MAX_SAFE_INTEGER)) return { ok: false };
+  return { ok: true, value: Number(big) };
+}
+
+export function vndIntegerOf(value: string | undefined): number {
+  const parsed = strictVndIntegerOf(value);
+  return parsed.ok ? parsed.value : 0;
 }
 
 // Format a non-negative integer/decimal VND response from a carrier as a 2-decimal string without float arithmetic.
@@ -172,8 +183,11 @@ export function addVndDecimals(a: string, b: string): string {
 }
 
 export function isoDateOf(value: unknown): string | null {
-  if (typeof value !== 'string' || !value.trim()) return null;
-  const parsed = Date.parse(value);
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  // Require a date separator so bare numeric strings like "36" are never parsed as year 2036.
+  if (!trimmed || !/[-/T]/.test(trimmed)) return null;
+  const parsed = Date.parse(trimmed);
   return Number.isNaN(parsed) ? null : new Date(parsed).toISOString();
 }
 

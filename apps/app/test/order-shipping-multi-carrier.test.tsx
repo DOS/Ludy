@@ -35,12 +35,15 @@ const { OrderShippingPanel } = await import('../src/components/order-shipping-ca
 const ORDER_ID = '01900000-0000-7000-8000-000000000010';
 
 function carrierConfig(carrier: 'ghn' | 'ghtk' | 'viettel_post', over: Record<string, unknown> = {}) {
+  const nowIso = new Date().toISOString();
   return {
     configured: true,
     enabled: true,
     carrier,
     channelConnectionId: '01900000-0000-7000-8000-000000000100',
     shopId: '123456',
+    fromName: 'Shop Demo',
+    fromPhone: '0901112222',
     fromAddress: '10 Nguyen Hue',
     fromProvince: 'TP. Ho Chi Minh',
     fromDistrict: 'Quan 1',
@@ -48,35 +51,47 @@ function carrierConfig(carrier: 'ghn' | 'ghtk' | 'viettel_post', over: Record<st
     fromDistrictId: 1442,
     fromWardCode: '20101',
     defaultServiceTypeId: 2,
-    lastTestedAt: '2026-12-23T08:00:00.000Z',
+    lastTestedAt: nowIso,
     lastTestStatus: 'ok',
-    lastTestErrorCode: null,
+    lastErrorCode: null,
+    updatedAt: nowIso,
     ...over,
   };
 }
 
 function shipmentRow(carrier: 'ghn' | 'ghtk' | 'viettel_post', over: Record<string, unknown> = {}) {
+  const nowIso = new Date().toISOString();
   return {
     id: `01900000-0000-7000-8000-0000000000${carrier === 'ghn' ? '21' : carrier === 'ghtk' ? '22' : '23'}`,
     orderId: ORDER_ID,
     carrier,
     status: 'quoted',
-    trackingCode: null,
+    statusAt: nowIso,
+    statusHistory: [],
     quotedFeeVnd: '30000.00',
     actualFeeVnd: null,
     codAmountVnd: '200000.00',
     codCollectedVnd: null,
     weightGrams: 500,
     serviceTypeId: 2,
-    quotedAt: '2026-12-23T08:05:00.000Z',
+    recipientName: 'Nguyen Van A',
+    recipientPhone: '0901234567',
+    recipientAddress: '123 Le Loi',
+    toDistrictId: 1450,
+    toWardCode: '20804',
+    toProvince: 'Ha Noi',
+    toDistrict: 'Quan Cau Giay',
+    toProvinceId: 1,
+    trackingCode: null,
+    carrierOrderId: null,
     expectedDeliveryAt: '2026-12-26T09:00:00.000Z',
-    statusAt: '2026-12-23T08:05:00.000Z',
-    statusHistory: [],
     errorCode: null,
-    cancelledAt: null,
+    createdAt: nowIso,
+    quotedAt: nowIso,
+    settledAt: null,
     piiRedactedAt: null,
-    createdAt: '2026-12-23T08:04:00.000Z',
-    updatedAt: '2026-12-23T08:05:00.000Z',
+    lastPolledAt: null,
+    cancelRequestedAt: null,
     ...over,
   };
 }

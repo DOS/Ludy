@@ -106,25 +106,45 @@ function carrierOrderRank(carrier: ShippingCarrierId): number {
   return 2;
 }
 
-/** Deterministic recommendation across latest quote rows per carrier (100% AI-off safe, decimal.js math). */
-export function buildOrderShipmentRecommendation(
-  rows: ReadonlyArray<{
-    id: string;
-    carrier: ShippingCarrierId;
-    status: SalesOrderShipmentStatus;
-    quotedFeeVnd: string;
-    expectedDeliveryAt: string | null;
-    quotedAt: string | null;
-    createdAt: string;
-    piiRedactedAt?: string | null;
-  }>,
-  now: Date = new Date(),
-): OrderShipmentRecommendationView {
-  // Keep latest quote/quoting/failed row per carrier (rows are already sorted created_at DESC).
-  const latestByCarrier = new Map<ShippingCarrierId, (typeof rows)[number]>();
+const QUOTE_BATCH_WINDOW_MS = 5 * 60_000;
+
+export interface ShippingQuoteCandidateRow {
+  id: string;
+  carrier: ShippingCarrierId;
+  status: SalesOrderShipmentStatus;
+  quotedFeeVnd: string;
+  expectedDeliveryAt: string | null;
+  quotedAt: string | null;
+  createdAt: string;
+  piiRedactedAt?: string | null;
+  errorCode?: string | null;
+  weightGrams?: number;
+  codAmountVnd?: string;
+}
+
+/** Selects the freshest coherent set of quote/quoting/failed candidates per enabled carrier (same shipment batch). */
+export function selectFreshShippingQuoteCandidates<T extends ShippingQuoteCandidateRow>(
+  rows: readonly T[],
+  options: { now?: Date; enabledCarriers?: readonly ShippingCarrierId[] } = {},
+): T[] {
+  const now = options.now ?? new Date();
+  const enabledSet = options.enabledCarriers ? new Set(options.enabledCarriers) : null;
+  const anchor = rows.find((r) => (r.status === 'quoted' || r.status === 'quoting' || r.status === 'failed') && (!enabledSet || enabledSet.has(r.carrier)));
+  const anchorCreatedMs = anchor ? Date.parse(anchor.createdAt) : Number.NaN;
+  const anchorWeight = anchor?.weightGrams;
+  const anchorCod = anchor?.codAmountVnd;
+
+  const latestByCarrier = new Map<ShippingCarrierId, T>();
   for (const row of rows) {
     if (row.status !== 'quoted' && row.status !== 'quoting' && row.status !== 'failed') continue;
+    if (enabledSet && !enabledSet.has(row.carrier)) continue;
     if (latestByCarrier.has(row.carrier)) continue;
+    if (Number.isFinite(anchorCreatedMs)) {
+      const rowCreatedMs = Date.parse(row.createdAt);
+      if (Number.isFinite(rowCreatedMs) && Math.abs(anchorCreatedMs - rowCreatedMs) > QUOTE_BATCH_WINDOW_MS) continue;
+    }
+    if (anchorWeight !== undefined && row.weightGrams !== undefined && row.weightGrams !== anchorWeight) continue;
+    if (anchorCod !== undefined && row.codAmountVnd !== undefined && !money(row.codAmountVnd).equals(money(anchorCod))) continue;
     if (row.status === 'quoted') {
       if (row.piiRedactedAt) continue;
       if (!row.quotedAt) continue;
@@ -133,8 +153,16 @@ export function buildOrderShipmentRecommendation(
     }
     latestByCarrier.set(row.carrier, row);
   }
+  return [...latestByCarrier.values()];
+}
 
-  const candidates = [...latestByCarrier.values()];
+/** Deterministic recommendation across latest fresh quote rows per enabled carrier (100% AI-off safe, decimal.js math). */
+export function buildOrderShipmentRecommendation(
+  rows: readonly ShippingQuoteCandidateRow[],
+  options: Date | { now?: Date; enabledCarriers?: readonly ShippingCarrierId[] } = {},
+): OrderShipmentRecommendationView {
+  const opts = options instanceof Date ? { now: options } : options;
+  const candidates = selectFreshShippingQuoteCandidates(rows, opts);
   const quoted = candidates
     .filter((c) => c.status === 'quoted')
     .map((c) => ({
@@ -470,11 +498,11 @@ export const shippingCarrierTestRead = defineQuery({
       .innerJoin('ludy_kernel.channel_connection as cc', (join) =>
         join.onRef('cc.org_id', '=', 'c.org_id').onRef('cc.id', '=', 'c.channel_connection_id'),
       )
-      .select(['c.carrier', 'c.channel_connection_id', 'c.shop_id', 'cc.status as conn_status'])
+      .select(['c.carrier', 'c.channel_connection_id', 'c.shop_id', 'cc.status as conn_status', 'cc.provider as conn_provider'])
       .where('c.org_id', '=', ctx.orgId)
       .where('c.carrier', '=', input.carrier)
       .executeTakeFirst();
-    if (!row || row.conn_status !== 'active') return null;
+    if (!row || row.conn_status !== 'active' || row.conn_provider !== shippingCarrierProvider(input.carrier)) return null;
     return {
       carrier: row.carrier as ShippingCarrierId,
       channelConnectionId: row.channel_connection_id,
@@ -572,7 +600,7 @@ export const shippingCarrierConfigsList = defineQuery({
   input: z.strictObject({}),
   access: ['owner', 'admin', 'member', 'viewer'],
   handler: async (ctx): Promise<ShippingCarrierConfigView[]> => {
-    const isManager = ctx.actor.type === 'user' && (ctx.actor.role === 'owner' || ctx.actor.role === 'admin');
+    const isManager = ctx.actor.type === 'user' && (ctx.role === 'owner' || ctx.role === 'admin');
     const rows = await ctx.trx
       .selectFrom('ludy_crm.shipping_carrier_config')
       .select([
@@ -815,7 +843,11 @@ export const mcpOrderShipmentsList = defineQuery({
         quotedAt: isoOrNull(r.quoted_at),
         createdAt: r.created_at.toISOString(),
         piiRedactedAt: isoOrNull(r.pii_redacted_at),
+        errorCode: r.error_code,
+        weightGrams: r.weight_grams,
+        codAmountVnd: formatMoney2(money(r.cod_amount_vnd)),
       })),
+      { enabledCarriers },
     );
     return {
       shipments: mapped,
@@ -1037,8 +1069,8 @@ export const orderShipmentCompareRequest = defineCommand({
           recipient_name: input.recipientName,
           recipient_phone: input.recipientPhone,
           recipient_address: input.recipientAddress,
-          to_district_id: input.toDistrictId ?? 1,
-          to_ward_code: input.toWardCode ?? '0',
+          to_district_id: cfg.carrier === 'ghn' ? (input.toDistrictId ?? 1) : 0,
+          to_ward_code: cfg.carrier === 'ghn' ? (input.toWardCode ?? '0') : '0',
           to_province: input.toProvince ?? null,
           to_district: input.toDistrict ?? null,
           to_province_id: input.toProvinceId ?? null,
@@ -1473,6 +1505,7 @@ export const orderShipmentSendRead = defineQuery({
         'cfg.from_name',
         'cfg.from_phone',
         'cfg.from_address',
+        'cc.provider as conn_provider',
         'cfg.from_province',
         'cfg.from_district',
         'cfg.from_province_id',
@@ -1487,6 +1520,7 @@ export const orderShipmentSendRead = defineQuery({
     if (
       !row.cfg_enabled ||
       row.conn_status !== 'active' ||
+      row.conn_provider !== shippingCarrierProvider(row.carrier) ||
       row.order_status !== 'confirmed' ||
       row.channel_connection_id !== row.cfg_channel_connection_id
     ) {

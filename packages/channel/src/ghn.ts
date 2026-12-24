@@ -5,14 +5,14 @@
 // and never returns or logs the token.
 import { allowlistedFetch, type Fetch } from './oauth.ts';
 import {
+  isSafeTrackingCode,
   isoDateOf,
   parseRetryAfterSeconds,
   readBoundedJson,
-  SAFE_TRACKING_CODE_RE,
   SHIPPING_REQUEST_TIMEOUT_MS,
   SHIPPING_TRACKING_STATUSES,
+  strictVndIntegerOf,
   vndDecimalOf,
-  vndIntegerOf,
   type ShippingCancelShipmentInput,
   type ShippingCancelShipmentResult,
   type ShippingCarrierAdapter,
@@ -87,12 +87,14 @@ export class GhnShippingAdapter implements ShippingCarrierAdapter {
   async quoteFee(input: GhnQuoteFeeInput): Promise<GhnQuoteFeeResult> {
     if (!input.token.trim()) return { kind: 'failed', code: 'GHN_TOKEN_MISSING' };
     if (!SHOP_ID_RE.test(input.shopId.trim())) return { kind: 'failed', code: 'GHN_SHOP_ID_INVALID' };
+    const insuranceInt = strictVndIntegerOf(input.insuranceValueVnd);
+    if (!insuranceInt.ok) return { kind: 'failed', code: 'GHN_AMOUNT_INVALID' };
     const body: Record<string, unknown> = {
       service_type_id: input.serviceTypeId,
       to_district_id: input.toDistrictId,
       to_ward_code: input.toWardCode,
       weight: input.weightGrams,
-      insurance_value: vndIntegerOf(input.insuranceValueVnd),
+      insurance_value: insuranceInt.value,
       ...(input.fromDistrictId ? { from_district_id: input.fromDistrictId } : {}),
       ...(input.fromWardCode ? { from_ward_code: input.fromWardCode } : {}),
     };
@@ -137,6 +139,9 @@ export class GhnShippingAdapter implements ShippingCarrierAdapter {
   async createShipment(input: GhnCreateShipmentInput): Promise<GhnCreateShipmentResult> {
     if (!input.token.trim()) return { kind: 'failed', code: 'GHN_TOKEN_MISSING' };
     if (!SHOP_ID_RE.test(input.shopId.trim())) return { kind: 'failed', code: 'GHN_SHOP_ID_INVALID' };
+    const codInt = strictVndIntegerOf(input.codAmountVnd);
+    const insuranceInt = strictVndIntegerOf(input.insuranceValueVnd);
+    if (!codInt.ok || !insuranceInt.ok) return { kind: 'failed', code: 'GHN_AMOUNT_INVALID' };
     const body: Record<string, unknown> = {
       payment_type_id: 1,
       required_note: 'CHOXEMHANGKHONGTHU',
@@ -148,8 +153,8 @@ export class GhnShippingAdapter implements ShippingCarrierAdapter {
       to_district_id: input.toDistrictId,
       to_ward_code: input.toWardCode,
       weight: input.weightGrams,
-      cod_amount: vndIntegerOf(input.codAmountVnd),
-      insurance_value: vndIntegerOf(input.insuranceValueVnd),
+      cod_amount: codInt.value,
+      insurance_value: insuranceInt.value,
       ...(input.fromName ? { from_name: input.fromName.slice(0, 120) } : {}),
       ...(input.fromPhone ? { from_phone: input.fromPhone.slice(0, 32) } : {}),
       ...(input.fromAddress ? { from_address: input.fromAddress.slice(0, 300) } : {}),
@@ -209,7 +214,7 @@ export class GhnShippingAdapter implements ShippingCarrierAdapter {
     if (!input.token.trim()) return { kind: 'failed', code: 'GHN_TOKEN_MISSING' };
     if (!SHOP_ID_RE.test(input.shopId.trim())) return { kind: 'failed', code: 'GHN_SHOP_ID_INVALID' };
     const orderCode = input.orderCode.trim();
-    if (!orderCode || orderCode.length > 120) return { kind: 'failed', code: 'GHN_ORDER_CODE_INVALID' };
+    if (!isSafeTrackingCode(orderCode)) return { kind: 'failed', code: 'GHN_ORDER_CODE_INVALID' };
     let response: Response;
     try {
       response = await this.fetchFn(`${GHN_BASE_URL}/shipping-order/detail`, {
@@ -266,7 +271,7 @@ export class GhnShippingAdapter implements ShippingCarrierAdapter {
     if (!input.token.trim()) return { kind: 'failed', code: 'GHN_TOKEN_MISSING' };
     if (!SHOP_ID_RE.test(input.shopId.trim())) return { kind: 'failed', code: 'GHN_SHOP_ID_INVALID' };
     const trackingCode = input.trackingCode.trim();
-    if (!SAFE_TRACKING_CODE_RE.test(trackingCode)) return { kind: 'failed', code: 'GHN_ORDER_CODE_INVALID' };
+    if (!isSafeTrackingCode(trackingCode)) return { kind: 'failed', code: 'GHN_ORDER_CODE_INVALID' };
     let response: Response;
     try {
       response = await this.fetchFn(`${GHN_BASE_URL}/switch-status/cancel`, {
@@ -293,6 +298,20 @@ export class GhnShippingAdapter implements ShippingCarrierAdapter {
     if (response.status >= 400 || (apiCode !== undefined && apiCode !== 200)) {
       return { kind: 'failed', code: typeof apiCode === 'number' ? `GHN_API_${apiCode}` : `GHN_HTTP_${response.status}` };
     }
+    const entries = parsed.data.data;
+    if (!Array.isArray(entries) || entries.length === 0) {
+      return { kind: 'unknown', code: 'GHN_CANCEL_UNCONFIRMED' };
+    }
+    const matched = entries.find(
+      (item): item is Record<string, unknown> =>
+        typeof item === 'object' &&
+        item !== null &&
+        typeof (item as Record<string, unknown>).order_code === 'string' &&
+        (item as Record<string, unknown>).order_code === trackingCode,
+    );
+    if (!matched) return { kind: 'unknown', code: 'GHN_CANCEL_UNCONFIRMED' };
+    if (matched.result === false) return { kind: 'failed', code: 'GHN_CANCEL_REFUSED' };
+    if (matched.result !== true) return { kind: 'unknown', code: 'GHN_CANCEL_UNCONFIRMED' };
     return { kind: 'cancelled' };
   }
 
@@ -329,6 +348,6 @@ export class GhnShippingAdapter implements ShippingCarrierAdapter {
   }
 }
 
-export function createGhnShippingAdapter(fetchImpl?: Fetch): ShippingCarrierAdapter {
+export function createGhnShippingAdapter(fetchImpl?: Fetch): GhnShippingAdapter {
   return new GhnShippingAdapter(fetchImpl);
 }

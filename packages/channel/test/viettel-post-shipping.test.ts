@@ -62,17 +62,42 @@ describe('ViettelPostShippingAdapter (#12305)', () => {
     expect(VIETTEL_POST_HOSTS).toEqual(['partner.viettelpost.vn']);
     expect(seenUrl).toBe('https://partner.viettelpost.vn/v2/order/getPrice');
     expect(seenRedirect).toBe('manual');
-    expect(JSON.parse(seenBody)).toMatchObject({
+    const parsedBody = JSON.parse(seenBody) as Record<string, unknown>;
+    expect(parsedBody).toMatchObject({
       SENDER_PROVINCE: 2,
       RECEIVER_PROVINCE: 1,
       PRODUCT_WEIGHT: 1000,
       MONEY_COLLECTION: 450000,
       ORDER_SERVICE: 'VTK',
     });
+    expect(parsedBody.SENDER_DISTRICT).toBeUndefined();
+    expect(parsedBody.RECEIVER_DISTRICT).toBeUndefined();
     expect(result.kind).toBe('quoted');
     if (result.kind === 'quoted') {
       expect(result.quotedFeeVnd).toBe('28500.00');
       expect(result.expectedDeliveryAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+    }
+
+    // String numeric KPI_HT ("36") must be interpreted as 36 hours from now, never as year 2036.
+    const stringKpiAdapter = createViettelPostShippingAdapter(async () =>
+      jsonResponse({ status: 200, error: false, data: { MONEY_TOTAL: 28500, KPI_HT: '36' } }),
+    );
+    const beforeMs = Date.now();
+    const stringKpi = await stringKpiAdapter.quoteFee({
+      token: SECRET_TOKEN,
+      shopId: '1001',
+      fromProvince: 'TP. Hồ Chí Minh',
+      toProvince: 'Hà Nội',
+      toDistrictId: 0,
+      toWardCode: '0',
+      weightGrams: 1000,
+      serviceTypeId: 2,
+    });
+    expect(stringKpi.kind).toBe('quoted');
+    if (stringKpi.kind === 'quoted' && stringKpi.expectedDeliveryAt) {
+      const deltaHours = (Date.parse(stringKpi.expectedDeliveryAt) - beforeMs) / 3_600_000;
+      expect(deltaHours).toBeGreaterThan(35);
+      expect(deltaHours).toBeLessThan(37);
     }
   });
 
@@ -130,6 +155,32 @@ describe('ViettelPostShippingAdapter (#12305)', () => {
     const authRes = await unauth.testConnection({ token: SECRET_TOKEN, shopId: '1001' });
     expect(authRes).toEqual({ status: 'auth_error', code: 'VTP_AUTH_INVALID' });
     expect(JSON.stringify(authRes)).not.toContain(SECRET_TOKEN);
+
+    let calledWithoutPhone = false;
+    const phoneGuard = createViettelPostShippingAdapter(async () => {
+      calledWithoutPhone = true;
+      return jsonResponse({});
+    });
+    expect(
+      await phoneGuard.createShipment({
+        token: SECRET_TOKEN,
+        shopId: 'default',
+        clientOrderCode: 'DH-VTP-NO-PHONE',
+        fromAddress: '10 Nguyen Hue',
+        fromProvince: 'TP. Ho Chi Minh',
+        toName: 'Le Van C',
+        toPhone: '0912345678',
+        toAddress: '20 Kim Ma',
+        toProvince: 'Ha Noi',
+        toDistrictId: 0,
+        toWardCode: '0',
+        weightGrams: 1000,
+        serviceTypeId: 2,
+        codAmountVnd: '0.00',
+        items: [{ name: 'Tra', quantity: 1, weight: 1000 }],
+      }),
+    ).toEqual({ kind: 'failed', code: 'VTP_SENDER_PHONE_REQUIRED' });
+    expect(calledWithoutPhone).toBe(false);
   });
 
   it('fetches Viettel Post order detail, maps closed tracking statuses, and handles 429 and connection test', async () => {

@@ -6,13 +6,13 @@
 import { allowlistedFetch, type Fetch } from './oauth.ts';
 import {
   addVndDecimals,
+  isSafeTrackingCode,
   isoDateOf,
   parseRetryAfterSeconds,
   readBoundedJson,
-  SAFE_TRACKING_CODE_RE,
   SHIPPING_REQUEST_TIMEOUT_MS,
+  strictVndIntegerOf,
   vndDecimalOf,
-  vndIntegerOf,
   type ShippingCancelShipmentInput,
   type ShippingCancelShipmentResult,
   type ShippingCarrierAdapter,
@@ -96,14 +96,18 @@ export class GhtkShippingAdapter implements ShippingCarrierAdapter {
     if (!pickProvince || !pickDistrict) return { kind: 'failed', code: 'GHTK_PICKUP_LOCATION_REQUIRED' };
     if (!province || !district) return { kind: 'failed', code: 'GHTK_DEST_LOCATION_REQUIRED' };
 
+    const insuranceInt = strictVndIntegerOf(input.insuranceValueVnd);
+    if (!insuranceInt.ok) return { kind: 'failed', code: 'GHTK_AMOUNT_INVALID' };
+    const isExpress = input.serviceTypeId === 1;
     const params = new URLSearchParams({
       pick_province: pickProvince.slice(0, 120),
       pick_district: pickDistrict.slice(0, 120),
       province: province.slice(0, 120),
       district: district.slice(0, 120),
       weight: String(Math.max(1, Math.trunc(input.weightGrams))),
-      value: String(vndIntegerOf(input.insuranceValueVnd)),
-      deliver_option: input.serviceTypeId === 1 ? 'xteam' : 'none',
+      value: String(insuranceInt.value),
+      deliver_option: isExpress ? 'xteam' : 'none',
+      transport: isExpress ? 'fly' : 'road',
     });
 
     let response: Response;
@@ -157,6 +161,16 @@ export class GhtkShippingAdapter implements ShippingCarrierAdapter {
     if (!pickProvince || !pickDistrict) return { kind: 'failed', code: 'GHTK_PICKUP_LOCATION_REQUIRED' };
     if (!province || !district) return { kind: 'failed', code: 'GHTK_DEST_LOCATION_REQUIRED' };
 
+    const codInt = strictVndIntegerOf(input.codAmountVnd);
+    const insuranceInt = strictVndIntegerOf(input.insuranceValueVnd);
+    if (!codInt.ok || !insuranceInt.ok) return { kind: 'failed', code: 'GHTK_AMOUNT_INVALID' };
+    const hasPickAddressId = Boolean(input.shopId.trim() && input.shopId.trim() !== 'default');
+    const pickTel = input.fromPhone?.trim() ?? '';
+    if (!hasPickAddressId && !pickTel) {
+      return { kind: 'failed', code: 'GHTK_PICKUP_PHONE_REQUIRED' };
+    }
+    const isExpress = input.serviceTypeId === 1;
+
     const items = input.items.length > 0 ? input.items.slice(0, 50) : [{ name: input.clientOrderCode, quantity: 1, weight: input.weightGrams }];
     const products = items.map((it) => ({
       name: it.name.slice(0, 120),
@@ -171,8 +185,8 @@ export class GhtkShippingAdapter implements ShippingCarrierAdapter {
         pick_address: (input.fromAddress?.trim() || pickDistrict).slice(0, 300),
         pick_province: pickProvince.slice(0, 120),
         pick_district: pickDistrict.slice(0, 120),
-        pick_tel: (input.fromPhone?.trim() || '0900000000').slice(0, 32),
-        ...(input.shopId.trim() && input.shopId.trim() !== 'default' ? { pick_address_id: input.shopId.trim().slice(0, 64) } : {}),
+        ...(pickTel ? { pick_tel: pickTel.slice(0, 32) } : {}),
+        ...(hasPickAddressId ? { pick_address_id: input.shopId.trim().slice(0, 64) } : {}),
         name: input.toName.slice(0, 120),
         address: input.toAddress.slice(0, 300),
         province: province.slice(0, 120),
@@ -181,9 +195,10 @@ export class GhtkShippingAdapter implements ShippingCarrierAdapter {
         hamlet: 'Khac',
         tel: input.toPhone.slice(0, 32),
         is_freeship: 1,
-        pick_money: vndIntegerOf(input.codAmountVnd),
-        value: vndIntegerOf(input.insuranceValueVnd),
-        transport: input.serviceTypeId === 1 ? 'fly' : 'road',
+        pick_money: codInt.value,
+        value: insuranceInt.value,
+        deliver_option: isExpress ? 'xteam' : 'none',
+        transport: isExpress ? 'fly' : 'road',
         ...(input.note ? { note: input.note.slice(0, 200) } : {}),
       },
     };
@@ -235,7 +250,7 @@ export class GhtkShippingAdapter implements ShippingCarrierAdapter {
     const token = input.token.trim();
     if (!token) return { kind: 'failed', code: 'GHTK_TOKEN_MISSING' };
     const trackingCode = input.trackingCode.trim();
-    if (!SAFE_TRACKING_CODE_RE.test(trackingCode)) return { kind: 'failed', code: 'GHTK_ORDER_CODE_INVALID' };
+    if (!isSafeTrackingCode(trackingCode)) return { kind: 'failed', code: 'GHTK_ORDER_CODE_INVALID' };
 
     let response: Response;
     try {
@@ -267,7 +282,7 @@ export class GhtkShippingAdapter implements ShippingCarrierAdapter {
     const token = input.token.trim();
     if (!token) return { kind: 'failed', code: 'GHTK_TOKEN_MISSING' };
     const orderCode = input.orderCode.trim();
-    if (!SAFE_TRACKING_CODE_RE.test(orderCode)) return { kind: 'failed', code: 'GHTK_ORDER_CODE_INVALID' };
+    if (!isSafeTrackingCode(orderCode)) return { kind: 'failed', code: 'GHTK_ORDER_CODE_INVALID' };
 
     let response: Response;
     try {
@@ -346,6 +361,6 @@ export class GhtkShippingAdapter implements ShippingCarrierAdapter {
   }
 }
 
-export function createGhtkShippingAdapter(fetchImpl?: Fetch): ShippingCarrierAdapter {
+export function createGhtkShippingAdapter(fetchImpl?: Fetch): GhtkShippingAdapter {
   return new GhtkShippingAdapter(fetchImpl);
 }
