@@ -678,6 +678,14 @@ suite('Customer Referral Codes, Reward Vouchers, Anti-Fraud, MCP & PDPL Invarian
       ),
     );
     expect(memberEditVoucherErr.status).toBe(403);
+    const memberStatusVoucherErr = await refusal(
+      rt.execute(
+        'crm.promo_code.set_status',
+        { promoCodeId: voucherPromo.rows[0]!.id, version: voucherPromo.rows[0]!.version, status: 'archived' },
+        { actor: asUser(orgA.member), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+      ),
+    );
+    expect(memberStatusVoucherErr.status).toBe(403);
     const ownerWidenVoucherErr = await refusal(
       rt.execute(
         'crm.promo_code.update',
@@ -834,7 +842,7 @@ suite('Customer Referral Codes, Reward Vouchers, Anti-Fraud, MCP & PDPL Invarian
     const portalLink = await rt.execute<CustomerPortalLinkCreated>(
       'crm.customer_portal.link_create',
       { partyId: advocateA },
-      { actor: asUser(orgA.owner), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+      { actor: asUser(orgA.owner), orgId: orgA.orgId },
     );
     const portalRaw = await admin((c) =>
       c
@@ -913,7 +921,7 @@ suite('Customer Referral Codes, Reward Vouchers, Anti-Fraud, MCP & PDPL Invarian
     await admin((c) =>
       c.query(
         `INSERT INTO ludy_kernel.mail_suppression (org_id, id, to_hash, scope, reason)
-         VALUES ($1, $2, ludy_kernel.mail_address_hash($3), 'marketing', 'unsubscribed')`,
+         VALUES ($1, $2, ludy_kernel.mail_address_hash($3), 'marketing', 'unsubscribe_all')`,
         [orgA.orgId, randomUUID(), ADVOCATE_EMAIL_CANARY],
       ),
     );

@@ -978,6 +978,12 @@ export const promoCodeSetStatus = defineCommand({
     if (existing.status === 'archived' && input.status !== 'archived') {
       throw new DomainError('PROMO_ARCHIVED', 409, 'Mã ưu đãi đã lưu trữ không thể kích hoạt lại; hãy tạo mã mới');
     }
+    if (
+      existing.restricted_party_id !== null &&
+      (ctx.actor.type !== 'user' || ctx.actor.mcp !== undefined || (ctx.role !== 'owner' && ctx.role !== 'admin'))
+    ) {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới thay đổi được trạng thái voucher thưởng giới thiệu');
+    }
     if (existing.status === input.status) {
       return toSummary(existing);
     }
