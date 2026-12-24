@@ -120,14 +120,18 @@ const SCHEME_URL_RE = /\b(?:[a-z][a-z0-9+.-]*:\/\/|www\.)[^\s<>]+/gi;
 const MEDIA_PATH_RE = /\/api\/[^\s<>]*/gi;
 const BARE_HOST_RE =
   /\b((?:[a-z0-9-]{1,63}\.){1,10})([a-z]{2,24}|xn--[a-z0-9-]{1,59})(?::\d+)?([/?#][^\s<>]*)/gi;
-const INTL_PHONE_RE = /\+\d{1,3}(?:[\s.-]?\(?\d{1,4}\)?){2,5}/g;
+const INTL_PHONE_RE =
+  /\+\d{1,3}(?:[ \t.-]?\(0?\d{0,3}\))?(?:(?:[ \t.-]\d{2,4}){2,3}|[ \t.-]?\d{6,12})\b/g;
 const LOCAL_PHONE_RE =
-  /(?:\(0\d{1,3}\)[\s.-]?\d{2,4}(?:[\s.-]?\d{2,4}){1,3}|\b0[1-9]\d{0,2}(?:[\s.-]?\d{2,4}){2,4}\b)/g;
-const THOUSANDS_GROUPED_RE = /^\+?\d{1,3}(?:\.\d{3}){2,}$/;
+  /(?:\(0\d{1,3}\)[ \t.-]?\d{3,4}[ \t.-]?\d{3,4}\b|\b0[1-9]\d{8,9}\b|\b0[1-9]\d{1,2}[ \t.-]\d{3,4}[ \t.-]\d{3,4}\b|\b0[1-9]\d{2,3}[ \t.-]\d{6,7}\b|\b0[1-9]\d{1,2}(?:[ \t.-]\d{2}){3}\b)/g;
+const UNSIGNED_THOUSANDS_RE = /^\d{1,3}(?:\.\d{3}){2,}$/;
+const SIGNED_THOUSANDS_RE = /^\+\d{1,3}(?:\.\d{3}){2,}$/;
+const CURRENCY_AFTER_RE = /^[ \t]*(?:đ|₫|vnd\b|usd\b|eur\b|đồng|triệu|tỷ|%)/i;
 const DATE_PREFIX_RE = /^(?:0[1-9]|[12]\d|3[01])([.-])(?:0[1-9]|1[0-2])\1(?:19|20)\d{2}(?:$|[\s.-])/;
-const LABELED_ID_RE = /\b(?:CCCD|CMND|MST|STK|TK)\s*[:#-]?\s*\d[\d\s.-]{7,18}\d\b/gi;
+const LABELED_ID_RE =
+  /\b(?:CCCD|CMND|MST|STK|TK)[^\d\r\n.;!?]{0,30}(\d[\d \t.-]{6,18}\d)\b/gi;
 const SPELLED_LABELED_ID_RE =
-  /(^|[\s(,;:])(?:số\s+tài\s+khoản|mã\s+số\s+thuế|căn\s+cước\s+công\s+dân)\s*[:#-]?\s*\d[\d\s.-]{7,18}\d\b/gi;
+  /(^|[\s(,;:])(?:số[ \t]+tài[ \t]+khoản|mã[ \t]+số[ \t]+thuế|căn[ \t]+cước[ \t]+công[ \t]+dân)[^\d\r\n.;!?]{0,30}(\d[\d \t.-]{6,18}\d)\b/gi;
 const TWELVE_DIGIT_ID_RE = /\b\d{12}\b/g;
 
 const words = (list: string): ReadonlySet<string> => new Set(list.split(' '));
@@ -246,16 +250,41 @@ function stripUnsafeCharsPreserveNewlines(raw: string): string {
   return out.normalize('NFC');
 }
 
-function scrubPhoneNumbers(text: string): string {
-  const replaceIfPhone = (match: string, minDigits: number, maxDigits: number): string => {
-    if (THOUSANDS_GROUPED_RE.test(match) || DATE_PREFIX_RE.test(match)) return match;
-    const digits = match.replace(/\D/g, '');
-    if (digits.length < minDigits || digits.length > maxDigits) return match;
-    return '';
+function isSignedGroupedAmount(match: string, after: string): boolean {
+  if (!SIGNED_THOUSANDS_RE.test(match)) return false;
+  if (CURRENCY_AFTER_RE.test(after)) return true;
+  if (match.startsWith('+84.')) return false;
+  return match.endsWith('.000');
+}
+
+function scrubLabeledIds(text: string): string {
+  const isSensitiveNumber = (num: string): boolean => {
+    if (UNSIGNED_THOUSANDS_RE.test(num) || DATE_PREFIX_RE.test(num)) return false;
+    const digits = num.replace(/\D/g, '');
+    return digits.length >= 8 && digits.length <= 18;
   };
   return text
-    .replace(INTL_PHONE_RE, (m) => replaceIfPhone(m, 8, 15))
-    .replace(LOCAL_PHONE_RE, (m) => replaceIfPhone(m, 9, 12));
+    .replace(LABELED_ID_RE, (match, num: string) => (isSensitiveNumber(num) ? '' : match))
+    .replace(SPELLED_LABELED_ID_RE, (match, prefix: string, num: string) =>
+      isSensitiveNumber(num) ? prefix : match,
+    );
+}
+
+function scrubPhoneNumbers(text: string): string {
+  return text
+    .replace(INTL_PHONE_RE, (match, offset: number, full: string) => {
+      const after = full.slice(offset + match.length);
+      if (isSignedGroupedAmount(match, after) || DATE_PREFIX_RE.test(match)) return match;
+      const digits = match.replace(/\D/g, '');
+      if (digits.length < 8 || digits.length > 15) return match;
+      return '';
+    })
+    .replace(LOCAL_PHONE_RE, (match) => {
+      if (UNSIGNED_THOUSANDS_RE.test(match) || DATE_PREFIX_RE.test(match)) return match;
+      const digits = match.replace(/\D/g, '');
+      if (digits.length < 9 || digits.length > 12) return match;
+      return '';
+    });
 }
 
 function normalizeWhitespaceLines(text: string): string {
@@ -277,11 +306,7 @@ export function scrubMobileExternalShareText(raw: string): string {
   const withoutUrls = scrubBareLinks(
     cleaned.replace(SCHEME_URL_RE, '').replace(EMAIL_RE, ''),
   ).replace(MEDIA_PATH_RE, '');
-  const withoutIds = withoutUrls
-    .replace(UUID_RE, '')
-    .replace(LABELED_ID_RE, '')
-    .replace(SPELLED_LABELED_ID_RE, '$1')
-    .replace(TWELVE_DIGIT_ID_RE, '');
+  const withoutIds = scrubLabeledIds(withoutUrls.replace(UUID_RE, '')).replace(TWELVE_DIGIT_ID_RE, '');
   const withoutPhones = scrubPhoneNumbers(withoutIds);
   return normalizeWhitespaceLines(withoutPhones);
 }
@@ -591,11 +616,19 @@ function formatDue(item: Pick<MeetingActionItem, 'when' | 'whenDate'>, external:
 
 function formatAudienceGreetingNames(
   selectedAudiences: readonly MobileSmartShareAudienceChip[] | undefined,
-  external: boolean,
+  format: MobileSmartShareFormat,
 ): string {
   if (!Array.isArray(selectedAudiences) || selectedAudiences.length === 0) return '';
+  const external = format === 'client_safe' || format === 'zalo_quick';
+  const restrictToPeopleAndParties = format !== 'internal_team';
   const names = selectedAudiences
-    .filter((chip) => chip.isFallbackLabel !== true)
+    .filter((chip) => {
+      if (chip.isFallbackLabel === true) return false;
+      if (restrictToPeopleAndParties && (chip.kind === 'deal' || chip.kind === 'project')) {
+        return false;
+      }
+      return true;
+    })
     .map((chip) => (external ? scrubMobileExternalShareText(chip.label) : sanitizeHermesDisplayLine(chip.label)))
     .filter((name) => name !== '');
   if (names.length === 0) return '';
@@ -668,7 +701,7 @@ export function buildMobileSmartSharePack(input: {
     ...publishedItems.flatMap((i) => [i.title, i.who, i.when]),
   ]);
 
-  const audienceNames = formatAudienceGreetingNames(input.selectedAudiences, isExternal);
+  const audienceNames = formatAudienceGreetingNames(input.selectedAudiences, input.format);
   const isEn = input.locale === 'en';
 
   if (input.format === 'client_safe') {

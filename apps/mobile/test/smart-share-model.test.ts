@@ -155,23 +155,25 @@ describe('Mobile smart-share-model ADR-0047 & formatting', () => {
     }
   });
 
-  it('scrubs PII, URLs, phones, emails, UUIDs, spelled-out IDs, and long dashes while keeping valid amounts, dates, and Vietnamese prose', () => {
+  it('scrubs PII, URLs, phones (incl. dotted +84 and adjacent numbers), emails, UUIDs, spelled-out/spaced IDs, and long dashes while keeping valid amounts, dates, and headcounts', () => {
     const raw =
       'Gửi tới khach@demo.vn, https://files.example.com/a?ticket=1, www.site.vn/b, zalo.me/g/abc, ' +
-      '/api/meetings/x/audio?ticket=2, +84 912 345 678, 0912-345-678, 11111111-1111-4111-8111-111111111111, ' +
-      'CCCD: 079123456789, số tài khoản 19001234567, mã số thuế 3701234567, căn cước công dân: 001095012345 \u2014 ' +
+      '/api/meetings/x/audio?ticket=2, +84 912 345 678, +84.912.345.678, 0912-345-678, 11111111-1111-4111-8111-111111111111, ' +
+      '0912 345 678\n0987 654 321 và 0901 222 333 0909 888 777\n0912 345 678\n15 người tham dự, ' +
+      'CCCD: 079123456789, STK Vietcombank 1234567890, số tài khoản 19001234567, mã số thuế là 3701234567, căn cước công dân: 001095012345 \u2014 ' +
       'Doanh thu +500.000.000đ, họp ngày 05-01-2026 14:00, giao TP.HCM/Hà Nội 1.500.000/tháng';
     const clean = scrubMobileExternalShareText(raw);
     expect(clean).not.toMatch(
-      /khach@demo\.vn|https:\/\/|www\.|zalo\.me|\/api\/|912 345 678|0912-345-678|11111111-1111|079123456789|19001234567|3701234567|001095012345|[\u2013\u2014]/,
+      /khach@demo\.vn|https:\/\/|www\.|zalo\.me|\/api\/|912 345 678|912\.345\.678|0912-345-678|0987 654 321|0901 222 333|0909 888 777|11111111-1111|079123456789|1234567890|19001234567|3701234567|001095012345|[\u2013\u2014]/,
     );
+    expect(clean).toContain('15 người tham dự');
     expect(clean).toContain('+500.000.000đ');
     expect(clean).toContain('05-01-2026 14:00');
     expect(clean).toContain('TP.HCM/Hà Nội');
     expect(clean).toContain('1.500.000/tháng');
   });
 
-  it('never leaks staff email in followup_email when displayName is null and omits fallback labels from greetings', () => {
+  it('never leaks staff email in followup_email and omits deal/project/fallback chips from customer greetings', () => {
     const emailPack = buildMobileSmartSharePack({
       role: 'member',
       results: makeResults(),
@@ -186,7 +188,7 @@ describe('Mobile smart-share-model ADR-0047 & formatting', () => {
       expect(emailPack.text).toContain('An');
     }
 
-    const fallbackChips = extractMobileSmartShareAudiences({
+    const dealAndProjectChips = extractMobileSmartShareAudiences({
       links: [
         {
           id: 'l-deal-fallback',
@@ -197,22 +199,43 @@ describe('Mobile smart-share-model ADR-0047 & formatting', () => {
           createdBy: USER_AN,
           createdAt: '2026-12-24T08:00:00.000Z',
         },
+        {
+          id: 'l-deal-named',
+          meetingId: MEETING_ID,
+          kind: 'deal',
+          targetId: '66666666-6666-4666-8666-666666666666',
+          displayName: 'Gói ERP Q1 (Công ty Minh Anh)',
+          createdBy: USER_AN,
+          createdAt: '2026-12-24T08:00:00.000Z',
+        },
+        {
+          id: 'l-project-named',
+          meetingId: MEETING_ID,
+          kind: 'project',
+          targetId: PROJECT_ID,
+          displayName: 'Dự án nội bộ Phoenix',
+          createdBy: USER_AN,
+          createdAt: '2026-12-24T08:00:00.000Z',
+        },
       ],
       locale: 'vi',
     });
-    expect(fallbackChips[0]?.isFallbackLabel).toBe(true);
-    const greetingPack = buildMobileSmartSharePack({
-      role: 'owner',
-      results: makeResults(),
-      format: 'client_safe',
-      locale: 'vi',
-      title: 'Họp khách hàng',
-      selectedAudiences: fallbackChips,
-    });
-    expect(greetingPack.ok).toBe(true);
-    if (greetingPack.ok) {
-      expect(greetingPack.text).not.toContain('Xin chào Cơ hội liên kết');
-      expect(greetingPack.text).toContain('Xin chào anh/chị,');
+    expect(dealAndProjectChips[0]?.isFallbackLabel).toBe(true);
+    for (const fmt of ['client_safe', 'zalo_quick', 'followup_email'] as const) {
+      const greetingPack = buildMobileSmartSharePack({
+        role: 'owner',
+        results: makeResults(),
+        format: fmt,
+        locale: 'vi',
+        title: 'Họp khách hàng',
+        selectedAudiences: dealAndProjectChips,
+      });
+      expect(greetingPack.ok).toBe(true);
+      if (greetingPack.ok) {
+        expect(greetingPack.text).not.toContain('Cơ hội liên kết');
+        expect(greetingPack.text).not.toContain('Gói ERP Q1');
+        expect(greetingPack.text).not.toContain('Dự án nội bộ Phoenix');
+      }
     }
   });
 

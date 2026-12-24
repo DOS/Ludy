@@ -187,9 +187,11 @@ describe('meeting-smart-share PII scrubbing and Zalo 2000-char bound', () => {
     const dirty = [
       'Liên hệ khach@congty.vn hoặc https://files.example.com/bao-gia?ticket=abc và www.demo.vn/x',
       'Link nội bộ /api/meetings/123/audio?ticket=xyz và zalo.me/g/room123',
-      'SĐT: +84 912 345 678 hoặc 0912.345.678 hoặc (028) 3822 1234',
+      'SĐT: +84 912 345 678 hoặc +84.912.345.678 hoặc 0912.345.678 hoặc (028) 3822 1234',
+      '0912 345 678\n0987 654 321 và 0901 222 333 0909 888 777',
+      '0912 345 678\n15 người tham dự',
       'UUID 11111111-1111-4111-8111-111111111111 và CCCD: 079123456789',
-      'Chuyển vào số tài khoản 19001234567, xuất hóa đơn mã số thuế 3701234567, căn cước công dân: 001095012345',
+      'STK Vietcombank 1234567890, chuyển vào số tài khoản 19001234567, mã số thuế là 3701234567, căn cước công dân: 001095012345',
       'Doanh thu +500.000.000đ, họp ngày 05-01-2026 14:00 và lịch 08.02.2026 09:30',
       'Giao hàng TP.HCM/Hà Nội \u2014 giá 1.500.000/tháng \u2013 Mr.An/Ms.Binh theo 01.2026.TT/BTC',
     ].join('\n');
@@ -201,15 +203,21 @@ describe('meeting-smart-share PII scrubbing and Zalo 2000-char bound', () => {
     expect(cleaned).not.toContain('/api/meetings');
     expect(cleaned).not.toContain('zalo.me');
     expect(cleaned).not.toContain('912 345 678');
+    expect(cleaned).not.toContain('912.345.678');
     expect(cleaned).not.toContain('0912.345.678');
+    expect(cleaned).not.toContain('0987 654 321');
+    expect(cleaned).not.toContain('0901 222 333');
+    expect(cleaned).not.toContain('0909 888 777');
     expect(cleaned).not.toContain('3822 1234');
     expect(cleaned).not.toContain('11111111-1111-4111-8111-111111111111');
     expect(cleaned).not.toContain('079123456789');
+    expect(cleaned).not.toContain('1234567890');
     expect(cleaned).not.toContain('19001234567');
     expect(cleaned).not.toContain('3701234567');
     expect(cleaned).not.toContain('001095012345');
     expect(cleaned).not.toMatch(/[\u2013\u2014]/);
-    // Valid Vietnamese business prose, amounts, and date+time strings are preserved.
+    // Valid Vietnamese business prose, amounts, headcounts, and date+time strings are preserved.
+    expect(cleaned).toContain('15 người tham dự');
     expect(cleaned).toContain('+500.000.000đ');
     expect(cleaned).toContain('05-01-2026 14:00');
     expect(cleaned).toContain('08.02.2026 09:30');
@@ -414,20 +422,30 @@ describe('meeting-smart-share redaction detection, audiences, and Vy prompt safe
     expect(recommendSmartShareFormat(chips)).toBe('client_safe');
     expect(recommendSmartShareFormat(chips.filter((c) => c.category === 'internal'))).toBe('internal_team');
 
-    // Selecting an unresolved fallback chip must NEVER produce "Xin chào Cơ hội liên kết,".
+    // Selecting an unresolved fallback chip OR a resolved deal/project chip must NEVER expose
+    // fallback labels or internal deal/project titles in customer greetings (`client_safe`, `zalo_quick`, `followup_email`).
     const dealChip = chips.find((c) => c.kind === 'deal')!;
-    const fallbackGreetingPack = buildSmartSharePack({
-      role: 'owner',
-      results: makeResults(),
-      format: 'client_safe',
-      locale: 'vi',
-      title: 'Họp triển khai',
-      selectedAudiences: [dealChip],
-    });
-    expect(fallbackGreetingPack.ok).toBe(true);
-    if (fallbackGreetingPack.ok) {
-      expect(fallbackGreetingPack.text).not.toContain('Xin chào Cơ hội liên kết');
-      expect(fallbackGreetingPack.text).toContain('Xin chào anh/chị,');
+    const resolvedDealChip = { ...dealChip, label: 'Gói ERP Q1 (Công ty Minh Anh)', isFallbackLabel: undefined };
+    const resolvedProjectChip = {
+      ...chips.find((c) => c.kind === 'project')!,
+      label: 'Dự án nội bộ Phoenix',
+      isFallbackLabel: undefined,
+    };
+    for (const fmt of ['client_safe', 'zalo_quick', 'followup_email'] as const) {
+      const greetingPack = buildSmartSharePack({
+        role: 'owner',
+        results: makeResults(),
+        format: fmt,
+        locale: 'vi',
+        title: 'Họp triển khai',
+        selectedAudiences: [dealChip, resolvedDealChip, resolvedProjectChip],
+      });
+      expect(greetingPack.ok).toBe(true);
+      if (greetingPack.ok) {
+        expect(greetingPack.text).not.toContain('Cơ hội liên kết');
+        expect(greetingPack.text).not.toContain('Gói ERP Q1');
+        expect(greetingPack.text).not.toContain('Dự án nội bộ Phoenix');
+      }
     }
   });
 
