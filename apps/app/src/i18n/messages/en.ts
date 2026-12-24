@@ -62292,7 +62292,7 @@ export const en = {
       deleteSignatureConfirm: 'This removes the saved image from your personal profile. Previously sealed documents remain unchanged.',
       signatureCaptionLabel: 'Signature title / department caption (optional)',
       signatureCaptionPlaceholder: 'e.g. Chief Accountant - Finance Dept',
-      signatureCaptionHint: 'Pre-filled when opening Create or Replace for your primary signature in this session and embedded directly into the saved signature PNG.',
+      signatureCaptionHint: 'Pre-filled for drawn or typed primary signatures created or replaced in this session and embedded directly into the saved signature PNG.',
       signatureCaptionPreviewLabel: 'Caption preview:',
       stampsSectionTitle: 'Company & title stamps',
       stampsSectionHint: 'Owners and admins manage workspace stamps; members can apply active stamps when signing contracts.',

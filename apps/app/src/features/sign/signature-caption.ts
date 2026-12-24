@@ -96,9 +96,9 @@ export function composeSignatureCaption(title?: string | null, department?: stri
 
 export function computeSignatureCaptionLayout(
   options: {
-    caption?: string | null;
-    signatureWidth?: number;
-    signatureHeight?: number;
+    caption?: string | null | undefined;
+    signatureWidth?: number | undefined;
+    signatureHeight?: number | undefined;
   } = {},
 ): SignatureCaptionLayout {
   const rawWidth =
@@ -161,7 +161,7 @@ export function computeSignatureCaptionLayout(
 export function renderCaptionBandToContext(
   ctx: CaptionCanvasContext2D,
   layout: SignatureCaptionLayout,
-  options: { fontFamily?: string } = {},
+  options: { fontFamily?: string | undefined } = {},
 ): void {
   if (!layout.hasCaption || layout.dividerY === null || layout.captionCenterY === null) return;
   const fontFamily = options.fontFamily ?? SIGNATURE_CAPTION_FONT_FAMILY;
@@ -226,11 +226,14 @@ export function encodeCanvasWithinSignatureCap(
 export function strokesWithCaptionToPngDataUrl(
   strokes: readonly SignatureStroke[],
   caption?: string | null,
-  options: { width?: number; height?: number; fontFamily?: string } = {},
+  options: { width?: number | undefined; height?: number | undefined; fontFamily?: string | undefined } = {},
 ): string | null {
   const cleanCaption = sanitizeSignatureCaption(caption ?? '');
   if (!cleanCaption) {
-    return strokesToPngDataUrl(strokes, { width: options.width, height: options.height });
+    return strokesToPngDataUrl(strokes, {
+      ...(options.width !== undefined ? { width: options.width } : {}),
+      ...(options.height !== undefined ? { height: options.height } : {}),
+    });
   }
   if (!hasSubstantiveSignatureStrokes(strokes) || typeof document === 'undefined') return null;
 
@@ -264,11 +267,15 @@ export function strokesWithCaptionToPngDataUrl(
 export function typedTextWithCaptionToPngDataUrl(
   text: string,
   caption?: string | null,
-  options: { width?: number; height?: number; fontFamily?: string } = {},
+  options: { width?: number | undefined; height?: number | undefined; fontFamily?: string | undefined } = {},
 ): string | null {
   const cleanCaption = sanitizeSignatureCaption(caption ?? '');
   if (!cleanCaption) {
-    return typedTextToPngDataUrl(text, options);
+    return typedTextToPngDataUrl(text, {
+      ...(options.width !== undefined ? { width: options.width } : {}),
+      ...(options.height !== undefined ? { height: options.height } : {}),
+      ...(options.fontFamily !== undefined ? { fontFamily: options.fontFamily } : {}),
+    });
   }
   const cleanName = text.trim();
   if (!cleanName || typeof document === 'undefined') return null;

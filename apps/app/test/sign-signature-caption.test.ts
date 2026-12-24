@@ -20,6 +20,8 @@ import {
   encodeCanvasWithinSignatureCap,
   renderCaptionBandToContext,
   sanitizeSignatureCaption,
+  strokesWithCaptionToPngDataUrl,
+  typedTextWithCaptionToPngDataUrl,
   type CaptionCanvasContext2D,
 } from '../src/features/sign/signature-caption.ts';
 import { catalog } from '../src/i18n/runtime.ts';
@@ -167,7 +169,7 @@ describe('signature-caption pure helpers (#12486)', () => {
   });
 
   it('renders divider and fits caption text within captionMaxWidth on 2D context', () => {
-    const fillTextCalls: Array<{ text: string; x: number; y: number; maxWidth?: number }> = [];
+    const fillTextCalls: Array<{ text: string; x: number; y: number; maxWidth?: number | undefined }> = [];
     const fontsUsed: string[] = [];
     let strokeCalls = 0;
 
@@ -232,6 +234,130 @@ describe('signature-caption pure helpers (#12486)', () => {
       toDataURL: () => `data:image/png;base64,${'A'.repeat(400_000)}`,
     } as unknown as HTMLCanvasElement;
     expect(encodeCanvasWithinSignatureCap(oversizedCanvas, SIGN_SIGNATURE_PNG_MAX_BYTES)).toBeNull();
+  });
+
+  it('composes drawn and typed signatures with caption on 480x216 canvas and downscales oversized PNGs', () => {
+    const createdCanvases: Array<{
+      width: number;
+      height: number;
+      fillTexts: string[];
+      drawImageCalls: number;
+      strokeCalls: number;
+    }> = [];
+    let encodeCalls = 0;
+
+    const makeMockCanvas = (failFirstEncode: boolean) => {
+      const state = {
+        width: 0,
+        height: 0,
+        fillTexts: [] as string[],
+        drawImageCalls: 0,
+        strokeCalls: 0,
+      };
+      createdCanvases.push(state);
+      const ctx = {
+        save: () => {},
+        restore: () => {},
+        setTransform: () => {},
+        clearRect: () => {},
+        beginPath: () => {},
+        moveTo: () => {},
+        lineTo: () => {},
+        quadraticCurveTo: () => {},
+        arc: () => {},
+        fill: () => {},
+        stroke: () => {
+          state.strokeCalls += 1;
+        },
+        drawImage: () => {
+          state.drawImageCalls += 1;
+        },
+        fillText: (text: string) => {
+          state.fillTexts.push(text);
+        },
+        measureText: (text: string) => ({ width: text.length * 6 }),
+        strokeStyle: '',
+        fillStyle: '',
+        lineWidth: 1,
+        lineCap: 'round',
+        lineJoin: 'round',
+        globalAlpha: 1,
+        font: '',
+        textAlign: 'center',
+        textBaseline: 'middle',
+      };
+      return {
+        get width() {
+          return state.width;
+        },
+        set width(v: number) {
+          state.width = v;
+        },
+        get height() {
+          return state.height;
+        },
+        set height(v: number) {
+          state.height = v;
+        },
+        getContext: () => ctx,
+        toDataURL: () => {
+          encodeCalls += 1;
+          if (failFirstEncode && encodeCalls === 1) {
+            return `data:image/png;base64,${'A'.repeat(400_000)}`;
+          }
+          return TINY_PNG_DATA_URL;
+        },
+      };
+    };
+
+    try {
+      vi.stubGlobal('document', {
+        createElement: () => makeMockCanvas(false),
+      });
+
+      const drawnUrl = strokesWithCaptionToPngDataUrl(
+        [
+          [
+            { x: 10, y: 20 },
+            { x: 120, y: 90 },
+          ],
+        ],
+        'Kế toán trưởng - Phòng Tài chính',
+      );
+      expect(drawnUrl).toBe(TINY_PNG_DATA_URL);
+      const drawnOut = createdCanvases[createdCanvases.length - 1]!;
+      expect(drawnOut.width).toBe(480);
+      expect(drawnOut.height).toBe(216);
+      expect(drawnOut.drawImageCalls).toBe(1);
+      expect(drawnOut.fillTexts).toEqual(['Kế toán trưởng - Phòng Tài chính']);
+
+      const typedUrl = typedTextWithCaptionToPngDataUrl(
+        'Nguyễn Văn A',
+        'Kế toán trưởng - Phòng Tài chính',
+      );
+      expect(typedUrl).toBe(TINY_PNG_DATA_URL);
+      const typedOut = createdCanvases[createdCanvases.length - 1]!;
+      expect(typedOut.width).toBe(480);
+      expect(typedOut.height).toBe(216);
+      expect(typedOut.fillTexts).toEqual(['Nguyễn Văn A', 'Kế toán trưởng - Phòng Tài chính']);
+
+      encodeCalls = 0;
+      vi.stubGlobal('document', {
+        createElement: () => makeMockCanvas(false),
+      });
+      const oversizedInitialCanvas = {
+        width: 480,
+        height: 216,
+        toDataURL: () => `data:image/png;base64,${'A'.repeat(400_000)}`,
+      } as unknown as HTMLCanvasElement;
+      const downscaled = encodeCanvasWithinSignatureCap(oversizedInitialCanvas, SIGN_SIGNATURE_PNG_MAX_BYTES);
+      expect(downscaled).toBe(TINY_PNG_DATA_URL);
+      const scaledOut = createdCanvases[createdCanvases.length - 1]!;
+      expect(scaledOut.width).toBe(Math.round(480 * 0.8));
+      expect(scaledOut.height).toBe(Math.round(216 * 0.8));
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 

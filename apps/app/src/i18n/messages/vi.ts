@@ -62325,7 +62325,7 @@ export const vi = {
       deleteSignatureConfirm: 'Mẫu lưu sẵn này sẽ bị xóa khỏi hồ sơ cá nhân của bạn. Các tài liệu đã niêm phong trước đó không bị ảnh hưởng.',
       signatureCaptionLabel: 'Chức danh / Phòng ban gắn kèm chữ ký (không bắt buộc)',
       signatureCaptionPlaceholder: 'Ví dụ: Kế toán trưởng - Phòng Tài chính',
-      signatureCaptionHint: 'Điền sẵn khi bạn bấm tạo hoặc thay đổi chữ ký chính trong phiên này và được gắn trực tiếp vào ảnh PNG chữ ký đã lưu.',
+      signatureCaptionHint: 'Điền sẵn khi bạn tạo hoặc thay đổi chữ ký chính bằng vẽ tay hoặc gõ tên trong phiên này và được gắn trực tiếp vào ảnh PNG chữ ký đã lưu.',
       signatureCaptionPreviewLabel: 'Xem trước dòng chú thích:',
       stampsSectionTitle: 'Con dấu công ty & chức danh',
       stampsSectionHint: 'Chủ sở hữu và Quản trị viên quản lý danh sách con dấu; thành viên trong tổ chức có thể chọn đóng dấu khi ký hợp đồng.',
