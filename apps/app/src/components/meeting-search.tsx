@@ -6,10 +6,10 @@
 import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from 'react';
-import { useTranslations } from 'use-intl';
+import { useLocale, useTranslations } from 'use-intl';
 import { MEETING_SEARCH_HITS_MAX, MEETING_SEARCH_QUERY_MAX, type MeetingSearchHit, type MeetingSearchResult } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
-import { Button } from '@ludy/ui/components/button';
+import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { ErrorText } from './ui.tsx';
@@ -28,7 +28,13 @@ import {
   type SearchStageFilter,
   type SearchViewMode,
 } from '../lib/meeting-insights-workbench.ts';
+import {
+  KNOWLEDGE_ARTIFACT_TYPES,
+  getKnowledgeCopy,
+  resolveKnowledgeLocale,
+} from '../lib/meeting-knowledge-search.ts';
 import { markMatches } from '../lib/search-fold.ts';
+import { PHONE_TARGET } from '../lib/touch-target.ts';
 import { useCopyFeedback } from '../lib/use-copy-feedback.ts';
 
 export const SEARCH_PAGE = 20;
@@ -405,9 +411,11 @@ export function MeetingSearch({ slug, label = '' }: MeetingSearchProps) {
 
 function MeetingSearchInner({ slug, label }: { slug: string; label: string }) {
   const t = useTranslations('meetings.contentSearch');
+  const knowledgeCopy = getKnowledgeCopy(resolveKnowledgeLocale(useLocale()));
   const instanceId = useId();
   const inputId = `meeting-content-search-input-${instanceId}`;
   const labelId = `meeting-content-search-label-${instanceId}`;
+  const quickFiltersId = `meeting-knowledge-quick-filters-${instanceId}`;
   const [text, setText] = useState('');
   const [asked, setAsked] = useState<{ q: string; offset: number; label: string } | null>(null);
   const [tooShort, setTooShort] = useState(false);
@@ -466,6 +474,8 @@ function MeetingSearchInner({ slug, label }: { slug: string; label: string }) {
   }, [label]);
   const result = asked ? query.data : undefined;
   const page = asked ? Math.floor(clampSearchOffset(asked.offset) / SEARCH_PAGE) + 1 : 1;
+  const knowledgeQuery = cleanSearchText(text) || asked?.q || '';
+  const knowledgeBaseSearch = knowledgeQuery !== '' ? { q: knowledgeQuery } : {};
 
   return (
     <section className="space-y-3" aria-labelledby={labelId} data-testid="meeting-content-search">
@@ -514,7 +524,46 @@ function MeetingSearchInner({ slug, label }: { slug: string; label: string }) {
             {t('clear')}
           </Button>
         )}
+        <Link
+          to="/$slug/meetings/knowledge"
+          params={{ slug }}
+          search={knowledgeBaseSearch}
+          className={buttonVariants({
+            variant: 'outline',
+            size: 'sm',
+            className: PHONE_TARGET,
+          })}
+          data-testid="meeting-search-open-knowledge"
+        >
+          {knowledgeCopy.openWorkbenchLink}
+        </Link>
       </form>
+      <div
+        className="flex flex-wrap items-center gap-1.5"
+        role="group"
+        aria-labelledby={quickFiltersId}
+        data-testid="meeting-search-knowledge-pills"
+      >
+        <span id={quickFiltersId} className="text-xs text-muted-foreground">
+          {knowledgeCopy.quickFiltersLabel}
+        </span>
+        {KNOWLEDGE_ARTIFACT_TYPES.map((artifactType) => (
+          <Link
+            key={artifactType}
+            to="/$slug/meetings/knowledge"
+            params={{ slug }}
+            search={{ ...knowledgeBaseSearch, type: artifactType }}
+            className={buttonVariants({
+              variant: 'outline',
+              size: 'xs',
+              className: PHONE_TARGET,
+            })}
+            data-testid={`meeting-search-knowledge-pill-${artifactType}`}
+          >
+            {knowledgeCopy.typeLabels[artifactType]}
+          </Link>
+        ))}
+      </div>
       <p className="text-xs text-muted-foreground">{t('hint')}</p>
       {tooShort && <ErrorText>{t('tooShort')}</ErrorText>}
       {asked && query.error && <ErrorText>{errorMessage(query.error)}</ErrorText>}

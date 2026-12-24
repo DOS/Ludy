@@ -152,6 +152,8 @@ describe('which commands an MCP grant may reach as a proposal (#3858 slice d)', 
       'crm.sales_order.send_payment_link_approved': 'ludy.engage.write',
       // #12388 (Wave F2, Step 0): proposal-only twin for Dy to propose sending one deposit payment reminder email for a booking awaiting deposit hold (R2: runs only from an approved proposal, as the approver).
       'crm.booking.send_deposit_reminder_approved': 'ludy.engage.write',
+      // #12504 (Wave G1, Step 0): proposal-only twin for Dy to propose confirming a pending self-service landing-page Sales Order (R2: runs only from an approved proposal, as the approver; never auto-posts ledger, invoice, or stock).
+      'crm.sales_order.confirm_approved': 'ludy.engage.write',
     };
     const all = [...kernelCommands, ...financeCommands, ...meetingsCommands, ...socialCommands, ...adsCommands, ...crmCommands, ...hrCommands, ...notesCommands, ...emailCommands];
     const declared = all.filter((c) => (c as { mcp?: { mode?: string } }).mcp?.mode === 'proposal');

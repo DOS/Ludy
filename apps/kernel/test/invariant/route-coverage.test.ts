@@ -320,6 +320,10 @@ const PUBLIC: Record<string, string> = {
 // here first, in a PR of its own; the PR that adds the route moves it into PUBLIC. A route here may be public and may
 // not exist yet; the stale-list check below skips it, and nothing else does.
 const PENDING: Record<string, string> = {
+  '/p/:slug/checkout':
+    'public landing page self-service mini-catalog direct VietQR order checkout (#12504, Wave G1, Step 0): validates slug before per-IP/per-slug rate limits and body cap, checks honeypot, optional Turnstile when configured, required PDPL consent, and publicPageAllowed (org_app_on(social) + org_app_on(crm) + billing entitlement) -> uniform opaque 404, atomically validates item quantities and optional Wave F1 promo code via ludy_social.landing_page_checkout to create a pending Sales Order only (never auto-posting ledger/invoice/stock), and returns signed /-/order#<token> with Referrer-Policy: no-referrer and Cache-Control: no-store',
+  '/p/:slug/promo-check':
+    'public landing page self-service mini-catalog promo code preview (#12504, Wave G1, Step 0): validates slug before per-IP/per-slug rate limits and body cap, gates via publicPageAllowed (org_app_on(social) + org_app_on(crm) + billing entitlement) -> uniform opaque 404, computes exact NUMERIC discount via ludy_social.landing_page_promo_preview with uniform anti-enumeration invalid response, and sets Cache-Control: no-store and Referrer-Policy: no-referrer',
 };
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 

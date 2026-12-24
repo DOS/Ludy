@@ -7,7 +7,7 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useEffect, useState } from 'react';
-import { useLocale, useTranslations } from 'use-intl';
+import { useTranslations } from 'use-intl';
 import {
   DEPRECIATION_COMMAND,
   type PeriodicOpsStep,
@@ -18,7 +18,7 @@ import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
-import { formatMoney } from '../lib/format.ts';
+import { useFormat } from '../i18n/provider.tsx';
 import { SAFETY_POLL_MS, pollEvery, useStreamLive } from '../lib/stream-hook.ts';
 import { CardSkeleton, LoadError, MoneyText } from './ui.tsx';
 
@@ -112,8 +112,8 @@ export function PeriodicOpsPanel({
   canRun: boolean;
 }) {
   const t = useTranslations('financeMonthEndHub.periodicOps');
-  const locale = useLocale() === 'en' ? 'en' : 'vi';
   const live = useStreamLive();
+  const f = useFormat();
   const [batchOutcome, setBatchOutcome] = useState<BatchRunOutcome | null>(null);
 
   useEffect(() => {
@@ -211,7 +211,7 @@ export function PeriodicOpsPanel({
         {step.estimatedAmount !== null && (
           <span>
             {t('estimatedLabel')}:{' '}
-            <MoneyText className="font-medium text-foreground">{formatMoney(step.estimatedAmount, locale, 'VND')}</MoneyText>
+            <MoneyText className="font-medium text-foreground">{f.money(step.estimatedAmount)}</MoneyText>
           </span>
         )}
       </div>

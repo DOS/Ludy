@@ -5,8 +5,11 @@ import { describe, expect, it } from 'vitest';
 import {
   AiBudgetExhaustedError,
   draftOpeningInvoicesFromStatement,
+  normalizeBookCurrencyAmount,
   normalizeLocalDate,
   normalizeWholeVndAmount,
+  openingInvoiceDraftInstructions,
+  openingInvoiceDraftPrompt,
   parseOpeningInvoiceDraftJson,
   validateOpeningInvoiceDraftCandidates,
 } from '../src/index.ts';
@@ -84,6 +87,59 @@ describe('opening-invoice-draft normalization and deterministic validation', () 
       'invalid_row',
       'sum_exceeds_line',
     ]);
+  });
+
+  it('supports decimal USD and 3-decimal KWD amounts and Global 2000 payable prompts (#12512)', () => {
+    expect(normalizeBookCurrencyAmount('$1,250.50', 'USD')).toBe('1250.5');
+    expect(normalizeBookCurrencyAmount('749.55 USD', 'USD')).toBe('749.55');
+    expect(normalizeBookCurrencyAmount('1250.555', 'USD')).toBeNull();
+    // Ambiguous lone dot+3-digits on 2-decimal currencies ("1.250" EUR / "5.000" USD) must be rejected, never divided by 1000.
+    expect(normalizeBookCurrencyAmount('1.250', 'EUR')).toBeNull();
+    expect(normalizeBookCurrencyAmount('5.000', 'USD')).toBeNull();
+    // Mismatched currency labels must be rejected rather than silently stripped.
+    expect(normalizeBookCurrencyAmount('100 USD', 'VND')).toBeNull();
+    expect(normalizeBookCurrencyAmount('100 EUR', 'USD')).toBeNull();
+    expect(normalizeBookCurrencyAmount('$100', 'EUR')).toBeNull();
+    expect(normalizeBookCurrencyAmount('0,50', 'USD')).toBe('0.5');
+    // For 3-decimal KWD, "1.250" is 1.250 KWD (never multiplied by 1000 into 1250), and ambiguous "1,250" is rejected.
+    expect(normalizeBookCurrencyAmount('1.250', 'KWD')).toBe('1.25');
+    expect(normalizeBookCurrencyAmount('1.255 KWD', 'KWD')).toBe('1.255');
+    expect(normalizeBookCurrencyAmount('1,250', 'KWD')).toBeNull();
+    expect(normalizeBookCurrencyAmount('1,250.125', 'KWD')).toBe('1250.125');
+
+    const usdResult = validateOpeningInvoiceDraftCandidates(
+      [
+        { invoiceNumber: 'INV-US-1', issueDate: '2025-11-15', dueDate: '2025-12-15', amount: '$1,250.50' },
+        { invoiceNumber: 'INV-US-2', issueDate: '2025-12-01', dueDate: null, amount: '750.25' },
+        { invoiceNumber: 'INV-US-BAD', issueDate: '2025-12-02', dueDate: null, amount: '10.125' },
+      ],
+      '2025-12-31',
+      '1500.50',
+      'USD',
+    );
+    expect(usdResult.draftRows).toEqual([
+      { invoiceNumber: 'INV-US-1', issueDate: '2025-11-15', dueDate: '2025-12-15', amount: '1250.5' },
+      { invoiceNumber: 'INV-US-2', issueDate: '2025-12-01', dueDate: null, amount: '750.25' },
+    ]);
+    expect(usdResult.draftTotal).toBe('2000.75');
+    expect(usdResult.warnings).toEqual([
+      { code: 'invalid_row', rowIndex: 2, invoiceNumber: 'INV-US-BAD', detail: 'invalid_amount' },
+      { code: 'sum_exceeds_line', detail: '2000.75/1500.5' },
+    ]);
+
+    const prompt2000 = openingInvoiceDraftPrompt({
+      statementText: 'BILL-01 2025-12-01 2025-12-31 450.25',
+      accountCode: '2000',
+      partyName: 'Acme Supplier',
+      openingDate: '2025-12-31',
+      lineAmount: '450.25',
+      bookCurrency: 'USD',
+      side: 'payable',
+    });
+    expect(prompt2000).toContain('Account: 2000 (payable, supplier)');
+    expect(prompt2000).toContain('Opening line amount (USD): 450.25');
+    expect(prompt2000).not.toContain('131');
+    expect(openingInvoiceDraftInstructions('USD')).toContain('decimal USD string');
   });
 });
 
