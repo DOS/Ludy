@@ -15,14 +15,22 @@ export interface DualCaRequestSelection {
  * and newest Member/Personal CA request (`memberCaConnectionId != null` or `caScope === 'member'`)
  * independently, so a newer personal CA request never hides an active org CA challenge code
  * (or vice versa), including when another member's `memberCaConnectionId` is redacted to `null`.
+ * When `activeMemberCaConnectionId` is provided, prefers the viewer's own member CA request
+ * so another member's newer request never hides the viewer's pending challenge code.
  */
 export function selectLatestDualCaRequests(
   items: readonly SignCaSigningRequestRecord[],
+  options?: { activeMemberCaConnectionId?: string | null | undefined },
 ): DualCaRequestSelection {
   const latestOrgCaRequest =
     items.find((r) => r.caConnectionId != null || r.caScope === 'org') ?? null;
+  const activeMemberConnId = options?.activeMemberCaConnectionId ?? null;
   const latestMemberCaRequest =
-    items.find((r) => r.memberCaConnectionId != null || r.caScope === 'member') ?? null;
+    (activeMemberConnId
+      ? items.find((r) => r.memberCaConnectionId === activeMemberConnId)
+      : undefined) ??
+    items.find((r) => r.memberCaConnectionId != null || r.caScope === 'member') ??
+    null;
   return { latestOrgCaRequest, latestMemberCaRequest };
 }
 

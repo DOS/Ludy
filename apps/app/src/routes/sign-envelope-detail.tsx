@@ -1506,7 +1506,9 @@ export function SignEnvelopeDetailPage() {
   }, [memberCaSettingsQuery.data]);
 
   const caRequestItems = caRequestsQuery.data?.items ?? [];
-  const { latestOrgCaRequest, latestMemberCaRequest } = selectLatestDualCaRequests(caRequestItems);
+  const { latestOrgCaRequest, latestMemberCaRequest } = selectLatestDualCaRequests(caRequestItems, {
+    activeMemberCaConnectionId: activeMemberCaConnection?.id,
+  });
   const signedCaRequests = caRequestItems.filter(
     (r) => r.status === 'signed' && Boolean(r.padesFileId),
   );

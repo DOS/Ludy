@@ -2729,7 +2729,7 @@ export function SignSettingsPage() {
             ) : (
               <SignSettingsView
                 scope="member"
-                envelopesHref={slug ? `/${slug}/sign` : null}
+                envelopesHref={slug ? `/${slug}/sign/envelopes` : null}
                 role={orgQuery.data?.role}
                 settings={memberSettingsQuery.data}
                 busyProvider={busyMemberProvider}

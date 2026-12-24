@@ -140,7 +140,7 @@ describe('Wave 44C (#12562): Personal CA Sandbox walkthrough', () => {
         sandboxConnection={null}
         liveCaEnabled={false}
         canEdit={true}
-        envelopesHref="/acme/sign"
+        envelopesHref="/acme/sign/envelopes"
         onEnableSandbox={() => undefined}
         onTestSandbox={() => undefined}
       />,
@@ -153,7 +153,7 @@ describe('Wave 44C (#12562): Personal CA Sandbox walkthrough', () => {
     expect(htmlVi).toContain('data-testid="personal-ca-walkthrough-step1-btn"');
     expect(htmlVi).toContain('min-h-11');
     expect(htmlVi).not.toContain('data-testid="personal-ca-walkthrough-step2-btn"');
-    expect(htmlVi).toContain('href="/acme/sign"');
+    expect(htmlVi).toContain('href="/acme/sign/envelopes"');
     expect(htmlVi).toContain('Chờ duyệt (#62)');
     for (const provider of LIVE_CA_READINESS_PROVIDERS) {
       expect(htmlVi).toContain(`data-testid="personal-ca-readiness-${provider}"`);
@@ -168,7 +168,7 @@ describe('Wave 44C (#12562): Personal CA Sandbox walkthrough', () => {
         sandboxConnection={makeConnection({ status: 'active', lastTestState: null })}
         liveCaEnabled={true}
         canEdit={true}
-        envelopesHref="/acme/sign"
+        envelopesHref="/acme/sign/envelopes"
         onEnableSandbox={() => undefined}
         onTestSandbox={() => undefined}
       />,
@@ -193,7 +193,7 @@ describe('Wave 44C (#12562): Personal CA Sandbox walkthrough', () => {
         scope="member"
         role="viewer"
         settings={memberSettings}
-        envelopesHref="/acme/sign"
+        envelopesHref="/acme/sign/envelopes"
         onSaveSandbox={() => undefined}
       />,
     );
@@ -306,6 +306,35 @@ describe('Wave 44C (#12562): Dual Org + Member CA challenge display', () => {
     const selection = selectLatestDualCaRequests([redactedMemberReq]);
     expect(selection.latestOrgCaRequest).toBeNull();
     expect(selection.latestMemberCaRequest?.id).toBe(redactedMemberReq.id);
+  });
+
+  it('prioritizes the viewer own active member CA request over a newer redacted request from another member', () => {
+    const otherMemberNewerReq = makeCaRequest({
+      id: '01900000-0000-7000-8000-000000000107',
+      caScope: 'member',
+      caConnectionId: null,
+      memberCaConnectionId: null,
+      provider: 'misa_wesign',
+      status: 'pending',
+      challengeCode: null,
+      createdAt: '2026-12-24T04:10:00.000Z',
+    });
+    const viewerPendingReq = makeCaRequest({
+      id: '01900000-0000-7000-8000-000000000106',
+      caScope: 'member',
+      caConnectionId: null,
+      memberCaConnectionId: '01900000-0000-7000-8000-000000000012',
+      provider: 'vnpt_smartca',
+      status: 'pending',
+      challengeCode: 'MY-7788',
+      createdAt: '2026-12-24T04:05:00.000Z',
+    });
+
+    const selection = selectLatestDualCaRequests([otherMemberNewerReq, viewerPendingReq], {
+      activeMemberCaConnectionId: '01900000-0000-7000-8000-000000000012',
+    });
+    expect(selection.latestMemberCaRequest?.id).toBe(viewerPendingReq.id);
+    expect(selection.latestMemberCaRequest?.challengeCode).toBe('MY-7788');
   });
 
   it('shows active provider hint when no CA requests have been initiated yet', () => {
