@@ -31,6 +31,8 @@ import {
   CONVERSATION_PREVIEW_CHARS,
   CONVERSATION_REPLY_ELAPSED_MS_MAX,
   CONVERSATION_WHATSAPP_CLOCK_SKEW_MS,
+  hasAnyPublicUtm,
+  sanitizePublicUtmPayload,
   classifyDraftEditBand,
   clampReplyTiming,
   type ConversationDraftEditBand,
@@ -1483,7 +1485,7 @@ export const conversationBioInquiryIngest = defineCommand({
   risk: 'R1',
   sideEffect: 'internal',
   access: 'system',
-  handler: async (ctx, input): Promise<ConversationIngested & { conversationId: string | null }> => {
+  handler: async (ctx, input): Promise<ConversationIngested & { conversationId: string | null; partyId: string | null }> => {
     requireSystem(ctx);
     const connectionId = await bioInquiryConnectionId(ctx);
     const contactId = phoneKey(input.phone) ?? input.phone.trim();
@@ -1503,13 +1505,22 @@ export const conversationBioInquiryIngest = defineCommand({
     ]);
     const conv = await ctx.trx
       .selectFrom('ludy_kernel.conversation')
-      .select('id')
+      .select(['id', 'party_id', 'attribution'])
       .where('org_id', '=', ctx.orgId)
       .where('channel_connection_id', '=', connectionId)
       .where('external_thread_id', '=', threadId)
       .executeTakeFirst();
+    const bioUtm = sanitizePublicUtmPayload(input);
+    if (conv && conv.attribution === null && hasAnyPublicUtm(bioUtm)) {
+      await ctx.trx
+        .updateTable('ludy_kernel.conversation')
+        .set({ attribution: JSON.stringify(bioUtm), updated_at: ctx.now })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', conv.id)
+        .execute();
+    }
     ctx.audit({ inquiry_id: input.inquiryId, page_id: input.pageId, consent_version: input.consentVersion, stored: result.stored });
-    return { ...result, conversationId: conv?.id ?? null };
+    return { ...result, conversationId: conv?.id ?? null, partyId: conv?.party_id ?? null };
   },
 });
 
@@ -1522,7 +1533,7 @@ export const conversationWebChatIngest = defineCommand({
   risk: 'R1',
   sideEffect: 'internal',
   access: 'system',
-  handler: async (ctx, input): Promise<ConversationIngested & { conversationId: string | null }> => {
+  handler: async (ctx, input): Promise<ConversationIngested & { conversationId: string | null; partyId: string | null; createdConversation: boolean }> => {
     requireSystem(ctx);
     const widget = await ctx.trx
       .selectFrom('ludy_kernel.web_chat_widget')
@@ -1535,6 +1546,14 @@ export const conversationWebChatIngest = defineCommand({
     }
     const connectionId = await webChatConnectionId(ctx);
     const threadId = `web_chat:${input.sessionId}`;
+    const existingConv = await ctx.trx
+      .selectFrom('ludy_kernel.conversation')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('channel_connection_id', '=', connectionId)
+      .where('external_thread_id', '=', threadId)
+      .executeTakeFirst();
+    const createdConversation = !existingConv;
     const messageId = `wc-msg:${input.clientMessageId}`;
     const contactLines: string[] = [];
     if (input.visitorName) contactLines.push(`Họ tên: ${input.visitorName}`);
@@ -1554,11 +1573,85 @@ export const conversationWebChatIngest = defineCommand({
     ]);
     const conv = await ctx.trx
       .selectFrom('ludy_kernel.conversation')
-      .select('id')
+      .select(['id', 'party_id', 'attribution'])
       .where('org_id', '=', ctx.orgId)
       .where('channel_connection_id', '=', connectionId)
       .where('external_thread_id', '=', threadId)
       .executeTakeFirst();
+    const webChatUtm = sanitizePublicUtmPayload(input);
+    const hasIncomingAnyUtm = hasAnyPublicUtm(webChatUtm);
+    const hasExplicitIncomingUtm = Boolean(
+      webChatUtm.utmSource || webChatUtm.utmMedium || webChatUtm.utmCampaign || webChatUtm.utmContent,
+    );
+    const sameUtm = (a: ReturnType<typeof sanitizePublicUtmPayload>, b: ReturnType<typeof sanitizePublicUtmPayload>): boolean =>
+      a.utmSource === b.utmSource &&
+      a.utmMedium === b.utmMedium &&
+      a.utmCampaign === b.utmCampaign &&
+      a.utmContent === b.utmContent &&
+      a.referrerHost === b.referrerHost;
+    if (conv && hasIncomingAnyUtm) {
+      let existingObj: Record<string, unknown> | null = null;
+      if (conv.attribution) {
+        if (typeof conv.attribution === 'string') {
+          try {
+            const parsed: unknown = JSON.parse(conv.attribution);
+            if (parsed && typeof parsed === 'object') existingObj = parsed as Record<string, unknown>;
+          } catch {
+            existingObj = null;
+          }
+        } else if (typeof conv.attribution === 'object') {
+          existingObj = conv.attribution as Record<string, unknown>;
+        }
+      }
+      if (!existingObj) {
+        await ctx.trx
+          .updateTable('ludy_kernel.conversation')
+          .set({ attribution: JSON.stringify(webChatUtm), updated_at: ctx.now })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', conv.id)
+          .execute();
+      } else {
+        const existingFirst = sanitizePublicUtmPayload(existingObj);
+        const existingFirstHasExplicit = Boolean(
+          existingFirst.utmSource ||
+            existingFirst.utmMedium ||
+            existingFirst.utmCampaign ||
+            existingFirst.utmContent,
+        );
+        const rawLast = existingObj.last;
+        const existingLast =
+          rawLast && typeof rawLast === 'object'
+            ? sanitizePublicUtmPayload(rawLast as Record<string, unknown>)
+            : existingFirst;
+        const existingLastHasExplicit = Boolean(
+          existingLast.utmSource ||
+            existingLast.utmMedium ||
+            existingLast.utmCampaign ||
+            existingLast.utmContent,
+        );
+        if (!existingFirstHasExplicit && hasExplicitIncomingUtm) {
+          await ctx.trx
+            .updateTable('ludy_kernel.conversation')
+            .set({ attribution: JSON.stringify(webChatUtm), updated_at: ctx.now })
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', conv.id)
+            .execute();
+        } else if (
+          !sameUtm(existingLast, webChatUtm) &&
+          (hasExplicitIncomingUtm || !existingLastHasExplicit)
+        ) {
+          const nextPayload = sameUtm(existingFirst, webChatUtm)
+            ? existingFirst
+            : { ...existingFirst, last: webChatUtm };
+          await ctx.trx
+            .updateTable('ludy_kernel.conversation')
+            .set({ attribution: JSON.stringify(nextPayload), updated_at: ctx.now })
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', conv.id)
+            .execute();
+        }
+      }
+    }
     ctx.audit({
       widget_id: input.widgetId,
       session_id: input.sessionId,
@@ -1568,7 +1661,7 @@ export const conversationWebChatIngest = defineCommand({
       message_length: input.message.length,
       stored: result.stored,
     });
-    return { ...result, conversationId: conv?.id ?? null };
+    return { ...result, conversationId: conv?.id ?? null, partyId: conv?.party_id ?? null, createdConversation };
   },
 });
 
@@ -1739,6 +1832,8 @@ export const conversationLandingPageLeadIngest = defineCommand({
 
     // Acquire the org-level routing advisory lock before inserting/locking the new lead conversation row.
     await lockOrgRoutingIfEnabled(ctx);
+    const lpUtm = sanitizePublicUtmPayload(input);
+    const lpAttributionJson = hasAnyPublicUtm(lpUtm) ? JSON.stringify(lpUtm) : null;
     const conversation = await ctx.trx
       .insertInto('ludy_kernel.conversation')
       .values({
@@ -1755,6 +1850,7 @@ export const conversationLandingPageLeadIngest = defineCommand({
         lead_form_name: formName,
         lead_ad_name: adName,
         lead_form_id: input.slug.slice(0, 64),
+        attribution: lpAttributionJson,
         status: 'new',
         last_seq: 1,
         last_inbound_at: safeSentAt,

@@ -5,6 +5,7 @@
 import { useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { useTranslations } from 'use-intl';
 import { Tabs, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
+import { AttributionReportPanel } from '../components/attribution-report-panel.tsx';
 import { AdsPanel, ConversationsPanel, PostsPanel, QuotesPanel, SalesPanel } from '../components/report-panels.tsx';
 import { Empty, PageHeader } from '../components/ui.tsx';
 import { reportTabs, shownTab, type ReportsSearch, type ReportTab } from '../lib/reports.ts';
@@ -37,6 +38,7 @@ export function ReportsPage() {
           {tab === 'conversations' && <ConversationsPanel slug={slug} />}
           {tab === 'sales' && <SalesPanel slug={slug} />}
           {tab === 'quotes' && <QuotesPanel slug={slug} />}
+          {tab === 'attribution' && <AttributionReportPanel slug={slug} />}
           {tab === 'posts' && (
             <PostsPanel
               slug={slug}

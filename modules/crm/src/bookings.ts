@@ -61,6 +61,7 @@ import type { MemberRole } from '@ludy/db';
 import { acquireAdvisoryXactLock, busyOf, createMailMessage, hostCalendarLockKey, isEmailUnsubscribed, isSuppressed, mailAddressHash, workingHoursOf } from '@ludy/kernel';
 import { money } from '@ludy/l10n-vn';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
+import { parseStoredAttributionJson, recordPartyAttributionTouch } from './attribution.ts';
 import { openDealsFor, suggestDeals } from './booking-deals.ts';
 import { maybeQueueAutoZnsReminder, verifiedZaloSharedPhones } from './booking-zns.ts';
 import { isFinanceActive, resolveQuoteIssuerEntityId } from './quote-stock-catalog.ts';
@@ -440,7 +441,7 @@ export const bookingConfirm = defineCommand({
   handler: async (ctx, input): Promise<Outcome> => {
     const booking = await ctx.trx
       .selectFrom('ludy_crm.booking')
-      .select(['id', 'event_type_id', 'starts_at', 'ends_at', 'status', 'visitor_name', 'email', 'phone', 'time_zone', 'revision', 'deal_id', 'deal_vouched_party_id', 'zns_consent_at', 'zns_consent_version', 'zns_consent_source'])
+      .select(['id', 'event_type_id', 'starts_at', 'ends_at', 'status', 'visitor_name', 'email', 'phone', 'time_zone', 'revision', 'deal_id', 'deal_vouched_party_id', 'zns_consent_at', 'zns_consent_version', 'zns_consent_source', 'attribution'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.bookingId)
       .forUpdate()
@@ -571,6 +572,18 @@ export const bookingConfirm = defineCommand({
 
     if (!partyUnverified) {
       await ctx.activity('kernel.party', partyId, 'crm.booking.confirmed', `Đặt lịch hẹn ${type.title} lúc ${wallTime(primary.hours.timeZone, start)}`);
+      const bookingUtm = parseStoredAttributionJson(booking.attribution);
+      await recordPartyAttributionTouch(ctx, {
+        partyId,
+        sourceKind: 'booking',
+        sourceRefId: type.slug,
+        utmSource: bookingUtm.utmSource,
+        utmMedium: bookingUtm.utmMedium,
+        utmCampaign: bookingUtm.utmCampaign,
+        utmContent: bookingUtm.utmContent,
+        referrerHost: bookingUtm.referrerHost,
+        touchedAt: ctx.now,
+      });
     }
     await ctx.trx
       .updateTable('ludy_crm.booking')
@@ -1303,6 +1316,18 @@ export const bookingConfirmContact = defineCommand({
       .execute();
     const type = await eventTypeOf(ctx, booking.event_type_id);
     await ctx.activity('kernel.party', party.id, 'crm.booking.confirmed', `Đặt lịch hẹn ${type.title} lúc ${wallTime(booking.time_zone, new Date(booking.starts_at).getTime())}`);
+    const bookingUtm = parseStoredAttributionJson(booking.attribution);
+    await recordPartyAttributionTouch(ctx, {
+      partyId: party.id,
+      sourceKind: 'booking',
+      sourceRefId: type.slug,
+      utmSource: bookingUtm.utmSource,
+      utmMedium: bookingUtm.utmMedium,
+      utmCampaign: bookingUtm.utmCampaign,
+      utmContent: bookingUtm.utmContent,
+      referrerHost: bookingUtm.referrerHost,
+      touchedAt: booking.created_at ?? ctx.now,
+    });
     ctx.audit({ bookingId: booking.id, partyId: party.id, verifiedBy: userId, contactVerified: true });
     return { bookingId: booking.id, partyId: party.id, contactVerified: true };
   },

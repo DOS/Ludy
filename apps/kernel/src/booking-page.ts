@@ -13,7 +13,10 @@ import {
   DEFAULT_WORKING_HOURS,
   freeSlots,
   isTimeZone,
+  mergePublicUtm,
   sanitizePublicPaymentCollection,
+  sanitizePublicUtmPayload,
+  serializePublicUtmGuc,
   teamSlots,
   zBookingManage,
   zBookingManageAsk,
@@ -28,6 +31,7 @@ import {
   type EventTypeAssignment,
   type PublicBookingDeposit,
   type PublicBookingDepositVietQr,
+  type PublicUtmFields,
   type WorkingHours,
 } from '@ludy/kernel-contract';
 import { money, vietQrForBank } from '@ludy/l10n-vn';
@@ -161,6 +165,7 @@ const sha256 = (token: string) => createHash('sha256').update(token).digest();
 export interface BookingRequestOptions {
   readonly broker?: DealBookingKeyBroker | null;
   readonly nowSeconds?: number;
+  readonly fallbackUtm?: PublicUtmFields | null;
 }
 
 /**
@@ -175,6 +180,8 @@ export async function bookingRequest(runtime: Runtime, org: string, type: string
   const r = parsed.data;
   const token = randomBytes(32).toString('base64url');
   const nowSeconds = options?.nowSeconds ?? Math.floor(Date.now() / 1000);
+  const mergedUtm = mergePublicUtm(sanitizePublicUtmPayload(r), options?.fallbackUtm ?? sanitizePublicUtmPayload(null));
+  const utmGuc = serializePublicUtmGuc(mergedUtm);
   // Signed deal booking links (#8250): verify the HMAC and time bounds before passing claims to SQL, where
   // booking_request_signed_deal checks (org_id, event_type_id, deal_id, deal.party_id) against live canonical rows.
   // Any invalid, tampered, expired, or unkeyed token fails closed (no deal attached, party stays unverified) while
@@ -188,15 +195,31 @@ export async function bookingRequest(runtime: Runtime, org: string, type: string
       const { rows } =
         verifiedDeal !== null
           ? await sql<{ id: string | null }>`
-              SELECT ludy_crm.booking_request_signed_deal(${s.org}, ${s.type}, ${new Date(r.startsAt)}, ${r.name}, ${r.email}, ${r.phone ?? null}, ${r.note ?? null}, ${r.timeZone}, ${sha256(token)}, ${verifiedDeal.orgId}::uuid, ${verifiedDeal.eventTypeId}::uuid, ${verifiedDeal.dealId}::uuid, ${verifiedDeal.partyId}::uuid, ${znsVersion}) AS id`.execute(db)
+              WITH _cfg AS MATERIALIZED (
+                SELECT pg_catalog.set_config('ludy.public_utm', ${utmGuc}, true) AS _v
+              )
+              SELECT ludy_crm.booking_request_signed_deal(${s.org}, ${s.type}, ${new Date(r.startsAt)}, ${r.name}, ${r.email}, ${r.phone ?? null}, ${r.note ?? null}, ${r.timeZone}, ${sha256(token)}, ${verifiedDeal.orgId}::uuid, ${verifiedDeal.eventTypeId}::uuid, ${verifiedDeal.dealId}::uuid, ${verifiedDeal.partyId}::uuid, ${znsVersion}) AS id
+              FROM _cfg`.execute(db)
           : hasZnsConsent
             ? await sql<{ id: string | null }>`
-                SELECT ludy_crm.booking_request_zns(${s.org}, ${s.type}, ${new Date(r.startsAt)}, ${r.name}, ${r.email}, ${r.phone ?? null}, ${r.note ?? null}, ${r.timeZone}, ${sha256(token)}, ${r.dealToken === undefined ? (r.dealId ?? null) : null}::uuid, ${znsVersion}) AS id`.execute(db)
+                WITH _cfg AS MATERIALIZED (
+                  SELECT pg_catalog.set_config('ludy.public_utm', ${utmGuc}, true) AS _v
+                )
+                SELECT ludy_crm.booking_request_zns(${s.org}, ${s.type}, ${new Date(r.startsAt)}, ${r.name}, ${r.email}, ${r.phone ?? null}, ${r.note ?? null}, ${r.timeZone}, ${sha256(token)}, ${r.dealToken === undefined ? (r.dealId ?? null) : null}::uuid, ${znsVersion}) AS id
+                FROM _cfg`.execute(db)
             : r.dealToken !== undefined || r.dealId === undefined
               ? await sql<{ id: string | null }>`
-                  SELECT ludy_crm.booking_request(${s.org}, ${s.type}, ${new Date(r.startsAt)}, ${r.name}, ${r.email}, ${r.phone ?? null}, ${r.note ?? null}, ${r.timeZone}, ${sha256(token)}) AS id`.execute(db)
+                  WITH _cfg AS MATERIALIZED (
+                    SELECT pg_catalog.set_config('ludy.public_utm', ${utmGuc}, true) AS _v
+                  )
+                  SELECT ludy_crm.booking_request(${s.org}, ${s.type}, ${new Date(r.startsAt)}, ${r.name}, ${r.email}, ${r.phone ?? null}, ${r.note ?? null}, ${r.timeZone}, ${sha256(token)}) AS id
+                  FROM _cfg`.execute(db)
               : await sql<{ id: string | null }>`
-                  SELECT ludy_crm.booking_request_deal(${s.org}, ${s.type}, ${new Date(r.startsAt)}, ${r.name}, ${r.email}, ${r.phone ?? null}, ${r.note ?? null}, ${r.timeZone}, ${sha256(token)}, ${r.dealId}::uuid) AS id`.execute(db);
+                  WITH _cfg AS MATERIALIZED (
+                    SELECT pg_catalog.set_config('ludy.public_utm', ${utmGuc}, true) AS _v
+                  )
+                  SELECT ludy_crm.booking_request_deal(${s.org}, ${s.type}, ${new Date(r.startsAt)}, ${r.name}, ${r.email}, ${r.phone ?? null}, ${r.note ?? null}, ${r.timeZone}, ${sha256(token)}, ${r.dealId}::uuid) AS id
+                  FROM _cfg`.execute(db);
       return rows[0]?.id ?? null;
     } catch (error) {
       const code = (error as { code?: string } | null)?.code;

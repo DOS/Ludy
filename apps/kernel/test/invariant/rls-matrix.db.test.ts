@@ -205,8 +205,7 @@ const PENDING_TABLES = new Set<string>([
   // #12122 (Wave D2, graduated from Step 0 #12140): ludy_crm.custom_field_definition and ludy_crm.custom_field_value graduated to active RLS checks.
   // #12304 (Wave E2, graduated from Step 0 #12317): ludy_crm.retainer and ludy_crm.retainer_cycle graduated to active RLS checks.
   // #12303 (Wave E1, graduated from Step 0 #12323): ludy_crm.sales_order_link graduated to active RLS checks.
-  // #12390 (Wave F4, Step 0): cross-channel attribution touches per party and deal-creation snapshot (org_id, PRIMARY KEY (org_id, id), apply_tenant_rls). Lands before its table.
-  'ludy_crm.attribution_touch',
+  // #12390 (Wave F4, graduated from Step 0 #12398): ludy_crm.attribution_touch graduated to active RLS checks.
   // #12389 (Wave F3 Step 0): unified customer self-service hub capability-token link table (SHA-256 hash only, apply_tenant_rls, column-level GRANT UPDATE (revoked_at, revoked_by)).
   'ludy_crm.customer_portal_link',
   // #12391 (Wave F5, Step 0): org loyalty tiers and per-party repeat-buyer LTV & tier projection (org_id, PRIMARY KEY (org_id, id), apply_tenant_rls). Land before their migration.
@@ -2585,7 +2584,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     }),
     update: { set: 'title = title' },
   },
-  // #12390 (Wave F4, Step 0): cross-channel UTM and source attribution touches per party and deal-creation snapshot (org_id, PRIMARY KEY (org_id, id), apply_tenant_rls). Lands in PENDING_TABLES before its migration.
+  // #12390 (Wave F4, graduated from Step 0 #12398): cross-channel UTM and source attribution touches per party and deal-creation snapshot (org_id, PRIMARY KEY (org_id, id), apply_tenant_rls).
   'ludy_crm.attribution_touch': {
     make: (o) => {
       const party = randomUUID();

@@ -54,6 +54,7 @@ import {
 } from '@ludy/kernel-contract';
 import { requireApprover } from '@ludy/kernel';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
+import { snapshotDealAttribution } from './attribution.ts';
 import { computeLineTotals, money, normalizeVatRate, sumLineTotals } from '@ludy/l10n-vn';
 import { ensureStages, lockPipeline } from './deals.ts';
 import { loadLastSoldPrices, type ItemPriceRef } from './item-prices.ts';
@@ -1686,6 +1687,8 @@ export const retainerOpenCycle = defineCommand({
         changed_at: ctx.now,
       })
       .execute();
+
+    await snapshotDealAttribution(ctx, { dealId: dealRow.id, partyId: retainer.party_id });
 
     const cycleNo = retainer.cycle_count + 1;
     const cycleRow = await ctx.trx

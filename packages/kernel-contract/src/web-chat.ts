@@ -123,5 +123,10 @@ export const zConversationWebChatIngest = z.strictObject({
   visitorPhone: zSafeText(6, 30).nullable().optional(),
   consentVersion: z.string().trim().min(1).max(64).nullable().optional(),
   sentAt: z.iso.datetime(),
+  utmSource: z.string().trim().min(1).max(120).nullable().optional(),
+  utmMedium: z.string().trim().min(1).max(120).nullable().optional(),
+  utmCampaign: z.string().trim().min(1).max(120).nullable().optional(),
+  utmContent: z.string().trim().min(1).max(120).nullable().optional(),
+  referrerHost: z.string().trim().min(1).max(253).nullable().optional(),
 });
 export type ConversationWebChatIngest = z.infer<typeof zConversationWebChatIngest>;

@@ -6,7 +6,16 @@
 // the control plane as the API login role.
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { BIO_INQUIRY_CONSENT_LINE_VI, BIO_INQUIRY_CONSENT_VERSION, WEB_CHAT_WIDGET_KEY } from '@ludy/kernel-contract';
+import {
+  BIO_INQUIRY_CONSENT_LINE_VI,
+  BIO_INQUIRY_CONSENT_VERSION,
+  WEB_CHAT_WIDGET_KEY,
+  mergePublicUtm,
+  sanitizePublicUtmPayload,
+  serializePublicUtmGuc,
+  zPublicUtmInputShape,
+  type PublicUtmFields,
+} from '@ludy/kernel-contract';
 import { DomainError, readVerified, type BlobStore, type Runtime } from '@ludy/kernel-runtime';
 import { DEFAULT_BRAND_NAME } from './config.ts';
 import {
@@ -65,6 +74,7 @@ const zBioInquiryBody = z.strictObject({
   consent: z.union([z.literal(true), z.literal('on'), z.literal('true'), z.literal('1')]),
   consentVersion: z.literal(BIO_INQUIRY_CONSENT_VERSION),
   website: z.string().max(200).optional(),
+  ...zPublicUtmInputShape,
 });
 
 export interface BioView {
@@ -90,6 +100,7 @@ export interface BioInquiryRenderState {
   readonly error?: string | undefined;
   readonly values?: BioInquiryFormValues | undefined;
   readonly challenge?: EdgeChallengePrompt | null | undefined;
+  readonly utm?: PublicUtmFields | undefined;
 }
 
 export type BioImageSize = 'full' | 'thumb';
@@ -176,7 +187,12 @@ export async function bioImage(
  * Enforces honeypot drop, explicit consent + version check, strict size caps, and publicPageAllowed
  * (org_app_on + entitlement), then resolves org_id strictly inside ludy_social.bio_page_inquiry_submit.
  */
-export async function bioInquirySubmit(runtime: Runtime, slug: string, body: unknown): Promise<{ accepted: boolean; inquiryId: string | null } | null> {
+export async function bioInquirySubmit(
+  runtime: Runtime,
+  slug: string,
+  body: unknown,
+  fallbackUtm?: PublicUtmFields | null,
+): Promise<{ accepted: boolean; inquiryId: string | null } | null> {
   if (!SLUG.test(slug)) return null;
   if (!(await publicPageAllowed(runtime, { module: 'social', kind: 'bio' }, slug))) return null;
   // Honeypot trap: if the hidden website field is filled, silently accept without touching the database.
@@ -189,10 +205,16 @@ export async function bioInquirySubmit(runtime: Runtime, slug: string, body: unk
     throw new DomainError('VALIDATION', 422, 'Vui lòng điền đầy đủ thông tin và đánh dấu đồng ý trước khi gửi');
   }
   const r = parsed.data;
+  const mergedUtm = mergePublicUtm(sanitizePublicUtmPayload(r), fallbackUtm ?? sanitizePublicUtmPayload(null));
+  const utmGuc = serializePublicUtmGuc(mergedUtm);
   const id = await runtime.orgless(async (db) => {
     try {
       const { rows } = await sql<{ id: string | null }>`
-        SELECT ludy_social.bio_page_inquiry_submit(${slug}, ${r.name}, ${r.phone}, ${r.message}, ${r.consentVersion}) AS id`.execute(db);
+        WITH _cfg AS MATERIALIZED (
+          SELECT pg_catalog.set_config('ludy.public_utm', ${utmGuc}, true) AS _v
+        )
+        SELECT ludy_social.bio_page_inquiry_submit(${slug}, ${r.name}, ${r.phone}, ${r.message}, ${r.consentVersion}) AS id
+        FROM _cfg`.execute(db);
       return rows[0]?.id ?? null;
     } catch (error) {
       const code = (error as { code?: string } | null)?.code;
@@ -237,6 +259,17 @@ export function renderBioPage(
     state.challenge && state.challenge.kind === 'math'
       ? `<div class="field challenge"><input type="hidden" name="challengeToken" value="${escapeHtml(state.challenge.token)}"><label for="inq-challenge">Xác minh bạn không phải máy: ${escapeHtml(state.challenge.prompt ?? '')}</label><input id="inq-challenge" name="challengeAnswer" type="text" inputmode="numeric" pattern="[0-9]{1,3}" maxlength="3" required autocomplete="off"></div>`
       : '';
+  const utmHiddenInputs = state.utm
+    ? [
+        state.utm.utmSource ? `<input type="hidden" name="utm_source" value="${escapeHtml(state.utm.utmSource)}">` : '',
+        state.utm.utmMedium ? `<input type="hidden" name="utm_medium" value="${escapeHtml(state.utm.utmMedium)}">` : '',
+        state.utm.utmCampaign ? `<input type="hidden" name="utm_campaign" value="${escapeHtml(state.utm.utmCampaign)}">` : '',
+        state.utm.utmContent ? `<input type="hidden" name="utm_content" value="${escapeHtml(state.utm.utmContent)}">` : '',
+        state.utm.referrerHost ? `<input type="hidden" name="referrer_host" value="${escapeHtml(state.utm.referrerHost)}">` : '',
+      ]
+        .filter(Boolean)
+        .join('\n')
+    : '';
   const inquirySection = view.inquiryEnabled
     ? `<section class="inquiry" aria-labelledby="inquiry-heading">
 <h2 id="inquiry-heading">Gửi tin nhắn</h2>
@@ -245,6 +278,7 @@ ${state.error ? `<p class="error" role="alert">${escapeHtml(state.error)}</p>` :
 <form method="post" action="${base}/inquiry">
 <div class="hp" aria-hidden="true"><label for="inq-website">Website</label><input id="inq-website" name="website" type="text" tabindex="-1" autocomplete="off"></div>
 <input type="hidden" name="consentVersion" value="${escapeHtml(BIO_INQUIRY_CONSENT_VERSION)}">
+${utmHiddenInputs}
 <div class="field"><label for="inq-name">Họ và tên</label><input id="inq-name" name="name" type="text" maxlength="100" required autocomplete="name" value="${escapeHtml(safeName)}"></div>
 <div class="field"><label for="inq-phone">Số điện thoại</label><input id="inq-phone" name="phone" type="tel" maxlength="30" required autocomplete="tel" value="${escapeHtml(safePhone)}"></div>
 <div class="field"><label for="inq-message">Nội dung cần tư vấn</label><textarea id="inq-message" name="message" rows="3" maxlength="2000" required>${escapeHtml(safeMessage)}</textarea></div>
