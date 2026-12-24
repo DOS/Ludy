@@ -212,6 +212,11 @@ const PENDING_TABLES = new Set<string>([
   // #12389 (Wave F3, graduated from Step 0 #12399): ludy_crm.customer_portal_link graduated to active RLS checks.
   // #12391 (Wave F5, graduated from Step 0 #12405): ludy_crm.loyalty_tier and ludy_crm.party_loyalty graduated to active RLS checks.
   // #12387 (Wave F1, graduated from Step 0 #12397): ludy_crm.promo_code and ludy_crm.promo_redemption graduated to active RLS checks.
+  // #12509 (Wave G5, Step 0): CRM Customer-Group / Loyalty-Tier Price Lists and Multi-Line Combo Bundles (org_id, PRIMARY KEY (org_id, id), apply_tenant_rls). Land before their migration.
+  'ludy_crm.item_bundle',
+  'ludy_crm.item_bundle_line',
+  'ludy_crm.price_list',
+  'ludy_crm.price_list_item',
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',
   'ludy_email.opt_in_token',
@@ -2965,6 +2970,59 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // #12509 (Wave G5, Step 0): CRM multi-line combo bundle templates (org_id, PRIMARY KEY (org_id, id), UNIQUE (org_id, code), NUMERIC(24,8) optional bundle_price, apply_tenant_rls). Lands in PENDING_TABLES before its migration.
+  'ludy_crm.item_bundle': {
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        code: `CB_${tag().toUpperCase()}`,
+        name: `RLS combo bundle ${tag()}`,
+        currency: 'VND',
+        pricing_mode: 'sum_lines',
+        status: 'active',
+        created_by: o.owner,
+        updated_by: o.owner,
+      },
+    }),
+    update: { set: 'name = name' },
+  },
+  // #12509 (Wave G5, Step 0): CRM multi-line combo bundle component lines (org_id, PRIMARY KEY (org_id, id), UNIQUE (org_id, bundle_id, line_no), NUMERIC quantity/unit_price, apply_tenant_rls). Lands in PENDING_TABLES before its migration.
+  'ludy_crm.item_bundle_line': {
+    make: (o) => {
+      const bundleId = randomUUID();
+      return {
+        setup: [
+          {
+            table: 'ludy_crm.item_bundle',
+            values: {
+              org_id: o.id,
+              id: bundleId,
+              code: `CB_${tag().toUpperCase()}`,
+              name: `RLS combo bundle ${tag()}`,
+              currency: 'VND',
+              pricing_mode: 'sum_lines',
+              status: 'active',
+              created_by: o.owner,
+              updated_by: o.owner,
+            },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          bundle_id: bundleId,
+          line_no: 1,
+          description: `RLS bundle item ${tag()}`,
+          unit: 'item',
+          quantity: '2.000000',
+          unit_price: '150000.00000000',
+          vat_rate: '10%',
+        },
+      };
+    },
+    update: { set: 'description = description' },
+  },
   // #12391 (Wave F5, Step 0): configurable org loyalty tier thresholds (org_id, PRIMARY KEY (org_id, id), UNIQUE (org_id, code), NUMERIC(20,4) min_spend, apply_tenant_rls). Lands in PENDING_TABLES before its migration.
   'ludy_crm.loyalty_tier': {
     make: (o) => {
@@ -3159,6 +3217,61 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
     update: { set: 'updated_at = updated_at' },
+  },
+  // #12509 (Wave G5, Step 0): CRM customer-group and loyalty-tier price lists (org_id, PRIMARY KEY (org_id, id), UNIQUE (org_id, code), NUMERIC(7,4) default_discount_percent, apply_tenant_rls). Lands in PENDING_TABLES before its migration.
+  'ludy_crm.price_list': {
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        code: `PL_${tag().toUpperCase()}`,
+        name: `RLS price list ${tag()}`,
+        currency: 'VND',
+        default_discount_percent: '10.0000',
+        status: 'active',
+        created_by: o.owner,
+        updated_by: o.owner,
+      },
+    }),
+    update: { set: 'name = name' },
+  },
+  // #12509 (Wave G5, Step 0): CRM price list item overrides and min-quantity tier breaks (org_id, PRIMARY KEY (org_id, id), UNIQUE (org_id, price_list_id, target_kind, item_key, min_quantity), NUMERIC amounts, apply_tenant_rls). Lands in PENDING_TABLES before its migration.
+  'ludy_crm.price_list_item': {
+    make: (o) => {
+      const priceListId = randomUUID();
+      return {
+        setup: [
+          {
+            table: 'ludy_crm.price_list',
+            values: {
+              org_id: o.id,
+              id: priceListId,
+              code: `PL_${tag().toUpperCase()}`,
+              name: `RLS price list ${tag()}`,
+              currency: 'VND',
+              default_discount_percent: '0.0000',
+              status: 'active',
+              created_by: o.owner,
+              updated_by: o.owner,
+            },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          price_list_id: priceListId,
+          target_kind: 'description',
+          item_key: `rls item ${tag()}`,
+          item_label: `RLS item ${tag()}`,
+          min_quantity: '1.000000',
+          pricing_mode: 'fixed',
+          fixed_unit_price: '250000.00000000',
+          created_by: o.owner,
+          updated_by: o.owner,
+        },
+      };
+    },
+    update: { set: 'item_label = item_label' },
   },
   // #12387 (Wave F1, Step 0): CRM/Marketing promotional voucher/coupon codes (org_id, PRIMARY KEY (org_id, id), UNIQUE (org_id, code), NUMERIC(20,4) amounts, apply_tenant_rls). Lands in PENDING_TABLES before its migration.
   'ludy_crm.promo_code': {
