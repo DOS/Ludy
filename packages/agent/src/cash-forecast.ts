@@ -5,10 +5,16 @@
 // (a digit, an amount with its unit, a number said in words, a number scaled to thousands or millions), a link, advice to do something with money (move it, borrow, delay or chase a payment), a
 // promise or a certainty, or that is empty or too long is no sentence, and the screen shows the figures alone. Nothing is cut or repaired. Amounts are decimal strings, through decimal.js.
 import { Decimal } from '@ludy/l10n-vn';
-import { amountText, statedFiguresProblem } from './overview.ts';
+import { formatNonVndAgentAmount, normalizeAgentCurrency } from './currency.ts';
+import { amountText, hasBriefCurrencyLeak, statedFiguresProblem } from './overview.ts';
 
 export const CASH_FORECAST_SENTENCE_MAX = 480;
 export const CASH_FORECAST_SENTENCES_MAX = 3;
+
+export type CashForecastRegime = 'tt133' | 'tt99' | 'us_gaap' | 'uk_gaap' | 'ifrs_sme';
+
+const isInternationalRegime = (regime?: string): boolean =>
+  regime === 'us_gaap' || regime === 'uk_gaap' || regime === 'ifrs_sme';
 
 // entered_in and entered_out are the items the owner entered (#5326): the note is told the kind only, never the owner's label or its category.
 // derived_tax is an estimated VAT payable or provisional CIT outflow derived from the books (#6773).
@@ -48,6 +54,10 @@ export interface CashForecastFacts {
     | undefined;
   // True when the entity has more parties or documents than one forecast reads, so the figures are partial.
   truncated: boolean;
+  // ISO 4217 book currency (defaults to 'VND').
+  currency?: string | undefined;
+  // Active accounting standard (defaults to VN TT133/TT99 behavior).
+  regime?: CashForecastRegime | undefined;
 }
 
 export type CashForecastSentenceResult =
@@ -87,8 +97,23 @@ const PAYABLE_CONCRETE_LABEL = {
   en: 'payment to a supplier on its due date',
 } as const;
 
-function itemLabel(language: 'vi' | 'en', item: CashForecastFacts['topItems'][number]): string {
+const GLOBAL_KIND_LABEL_OVERRIDES: Record<'vi' | 'en', Partial<Record<CashForecastFactItemKind, string>>> = {
+  vi: {
+    unlinked_payable: 'phần phải trả (2000) chưa gắn với hóa đơn mua',
+    derived_tax: 'khoản thuế ước tính từ sổ',
+  },
+  en: {
+    unlinked_payable: 'part of accounts payable (2000) not tied to a purchase invoice',
+    derived_tax: 'estimated tax payment from the books',
+  },
+};
+
+function itemLabel(language: 'vi' | 'en', item: CashForecastFacts['topItems'][number], isIntl: boolean): string {
   if (item.kind === 'payable' && item.estimated === false) return PAYABLE_CONCRETE_LABEL[language];
+  if (isIntl) {
+    const override = GLOBAL_KIND_LABEL_OVERRIDES[language][item.kind];
+    if (override) return override;
+  }
   return KIND_LABEL[language][item.kind];
 }
 
@@ -100,11 +125,25 @@ const NOT_INCLUDED_LABEL = {
 /** The facts as the prompt gives them; also the one text the answer's numbers and dates are checked against. */
 export function cashForecastFactsText(facts: CashForecastFacts): string {
   const vi = facts.language === 'vi';
+  const currency = normalizeAgentCurrency(facts.currency);
+  const isIntl = isInternationalRegime(facts.regime);
   const dong = vi ? 'đồng' : 'dong';
-  const money = (amount: string) => `${amountText(amount, facts.language)} ${dong}`;
+  const money = (amount: string) => {
+    if (currency === 'VND') return `${amountText(amount, facts.language)} ${dong}`;
+    const dec = new Decimal(amount);
+    const sign = !dec.isZero() && dec.isNegative() ? (vi ? 'âm ' : 'minus ') : '';
+    return `${sign}${formatNonVndAgentAmount(amount, currency, facts.language)} ${currency}`;
+  };
+  const cashLabel = isIntl
+    ? vi
+      ? `Tiền và tương đương tiền (1000, 1010) ngày ${facts.asOf}`
+      : `Cash and cash equivalents (1000, 1010) on ${facts.asOf}`
+    : vi
+      ? `Tiền mặt và tiền gửi (111, 112) ngày ${facts.asOf}`
+      : `Cash and bank deposits (111, 112) on ${facts.asOf}`;
   const lines: string[] = [
     vi ? `Dự báo tiền theo sổ, tính từ ngày ${facts.asOf}:` : `Cash forecast from the books, counted from ${facts.asOf}:`,
-    vi ? `- Tiền mặt và tiền gửi (111, 112) ngày ${facts.asOf}: ${money(facts.openingCash)}` : `- Cash and bank deposits (111, 112) on ${facts.asOf}: ${money(facts.openingCash)}`,
+    `- ${cashLabel}: ${money(facts.openingCash)}`,
     vi ? `- Số dư thấp nhất ngày ${facts.low.date}: ${money(facts.low.balance)}` : `- Lowest balance on ${facts.low.date}: ${money(facts.low.balance)}`,
   ];
   for (const c of facts.checkpoints) {
@@ -116,13 +155,21 @@ export function cashForecastFactsText(facts: CashForecastFacts): string {
   }
   if (facts.topItems.length > 0) {
     lines.push(vi ? 'Các khoản lớn nhất đến hết ngày số dư thấp nhất:' : 'The largest items up to the lowest day:');
-    for (const item of facts.topItems) lines.push(`- ${item.date}: ${itemLabel(facts.language, item)}, ${money(item.amount)}`);
+    for (const item of facts.topItems) lines.push(`- ${item.date}: ${itemLabel(facts.language, item, isIntl)}, ${money(item.amount)}`);
   }
   if (!new Decimal(facts.overdueReceiptsNotCounted).isZero()) {
     lines.push(vi ? `- Hóa đơn bán đã quá hạn, không tính vào dự báo: ${money(facts.overdueReceiptsNotCounted)}` : `- Sales invoices already overdue, not counted: ${money(facts.overdueReceiptsNotCounted)}`);
   }
   if (!new Decimal(facts.unlinkedReceivablesNotCounted).isZero()) {
-    lines.push(vi ? `- Phải thu (131) chưa gắn với hóa đơn bán, không tính: ${money(facts.unlinkedReceivablesNotCounted)}` : `- Receivables (131) not tied to a sales invoice, not counted: ${money(facts.unlinkedReceivablesNotCounted)}`);
+    lines.push(
+      isIntl
+        ? vi
+          ? `- Phải thu (1100) chưa gắn với hóa đơn bán, không tính: ${money(facts.unlinkedReceivablesNotCounted)}`
+          : `- Accounts receivable (1100) not tied to a sales invoice, not counted: ${money(facts.unlinkedReceivablesNotCounted)}`
+        : vi
+          ? `- Phải thu (131) chưa gắn với hóa đơn bán, không tính: ${money(facts.unlinkedReceivablesNotCounted)}`
+          : `- Receivables (131) not tied to a sales invoice, not counted: ${money(facts.unlinkedReceivablesNotCounted)}`,
+    );
   }
   if (facts.cashDipAlert) {
     const dip = facts.cashDipAlert;
@@ -143,11 +190,14 @@ export function cashForecastQuiet(facts: CashForecastFacts): boolean {
   return facts.checkpoints.every((c) => new Decimal(c.receipts).isZero() && new Decimal(c.payments).isZero());
 }
 
-export function cashForecastInstructions(language: 'vi' | 'en'): string {
+export function cashForecastInstructions(language: 'vi' | 'en', currency: string = 'VND', regime?: CashForecastRegime): string {
+  const code = normalizeAgentCurrency(currency);
+  const isIntl = isInternationalRegime(regime);
   return [
     `You are the accounting coworker of a small business, named in the screen. You write up to ${CASH_FORECAST_SENTENCES_MAX} short plain sentences for the owner on the 90-day cash forecast: when the lowest balance is expected and what in the figures given drives it (the kind of the largest receipts and payments before it).`,
     `Write in ${LANGUAGE[language]}, at most ${CASH_FORECAST_SENTENCES_MAX} sentences and at most ${CASH_FORECAST_SENTENCE_MAX} characters in all, with no headings, lists, markdown or emoji.`,
     'Write NO number and NO date at all: no digit, no amount, no percent, no month or day name, no number in words. The card beside your note shows every figure and date, so refer to them in words only ("the lowest balance", "the lowest day", "the largest payment before it", "the receipts that follow").',
+    ...(code !== 'VND' || isIntl ? ['Never mention Vietnamese currency units ("dong", "đồng", "VND") or Vietnam accounting codes or tax filings.'] : []),
     'It is a forecast, not a fact: write "is expected" or "dự kiến", never "will" or "sẽ", and never say something is certain or guaranteed. If the forecast is partial or leaves out payroll, tax or other costs, you may say the figures leave them out.',
     'Write no name of any person, customer, supplier, bank or product (you are told none), no link, and no advice: do not say what to do, never suggest moving or transferring money, borrowing, delaying or chasing a payment, collecting a debt or cutting a cost, and never say anything was posted, approved, paid or sent. Say what the figures show.',
     'If the cause is not visible in the figures, say only that the lowest balance is expected and that it can be seen on the card.',
@@ -194,6 +244,9 @@ export function checkCashForecastSentence(facts: CashForecastFacts, output: { se
   if (/\p{Nd}/u.test(read) || DATE_WORDS.test(read) || MAY_MONTH.test(read)) return { kind: 'none', code: 'FIGURES' };
   const problem = statedFiguresProblem(text, [cashForecastFactsText(facts)]);
   if (problem) return { kind: 'none', code: problem };
+  if (hasBriefCurrencyLeak(read, facts.language, facts.currency, isInternationalRegime(facts.regime))) {
+    return { kind: 'none', code: 'FIGURES' };
+  }
   if (ADVICE.some((word) => word.test(read))) return { kind: 'none', code: 'ADVICE' };
   if (PROMISE.some((word) => word.test(read))) return { kind: 'none', code: 'PROMISE' };
   return { kind: 'sentence', text };

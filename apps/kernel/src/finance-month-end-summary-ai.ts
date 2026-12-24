@@ -8,6 +8,7 @@ import { createHash } from 'node:crypto';
 import {
   AiBudgetExhaustedError,
   deterministicMonthEndSummaryFallback,
+  normalizeAgentCurrency,
   type InboxReader,
   type MonthEndChannelCode,
   type MonthEndSummaryFacts,
@@ -19,6 +20,11 @@ import type {
   TaxRiskAuditReport,
 } from '@ludy/mod-finance';
 import type { DraftBudget } from './ai-draft-limit.ts';
+
+export interface MonthEndSummaryAiOptions {
+  regime?: MonthEndSummaryFacts['regime'] | undefined;
+  currency?: string | undefined;
+}
 
 export interface MonthEndSummaryAi {
   reader: Pick<InboxReader, 'monthEndSummary'> | null;
@@ -45,6 +51,7 @@ export function buildMonthEndSummaryFacts(
   pnl: ManagerialPnlReport,
   filingStatus: TaxFilingLifecycleState,
   language: 'vi' | 'en',
+  options?: MonthEndSummaryAiOptions,
 ): MonthEndSummaryFacts {
   const openPairs = auditReport.pairs
     .filter((p) => p.status === 'finding' && p.highestSeverity !== null)
@@ -60,9 +67,11 @@ export function buildMonthEndSummaryFacts(
       .sort((a, b) => Number.parseFloat(b.revenueSharePct ?? '0') - Number.parseFloat(a.revenueSharePct ?? '0'))[0] ??
     null;
 
+  const currency = normalizeAgentCurrency(options?.currency);
   return {
     language,
-    regime: auditReport.regime,
+    regime: options?.regime ?? auditReport.regime,
+    ...(currency !== 'VND' ? { currency } : {}),
     riskBand: auditReport.riskBand,
     riskScore: auditReport.score,
     severityCounts: {
@@ -96,8 +105,9 @@ export async function explainMonthEndSummary(
   filingStatus: TaxFilingLifecycleState,
   language: 'vi' | 'en',
   now: () => number = Date.now,
+  options?: MonthEndSummaryAiOptions,
 ): Promise<FinanceMonthEndSummaryOut> {
-  const facts = buildMonthEndSummaryFacts(auditReport, pnl, filingStatus, language);
+  const facts = buildMonthEndSummaryFacts(auditReport, pnl, filingStatus, language, options);
   const fallbackResult = deterministicMonthEndSummaryFallback(facts);
   const asFallback = (state: Exclude<FinanceMonthEndSummaryOut['ai'], 'used'>): FinanceMonthEndSummaryOut => ({
     ai: state,
