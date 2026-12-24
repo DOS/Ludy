@@ -6647,6 +6647,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('hr.commission_brief');
     cover('hr.budget_brief');
     cover('hr.global_payroll_brief');
+    cover('hr.guided_payroll_brief');
 
     const recruitingInput: RecruitingBriefInput = {
       language: 'vi',
@@ -7158,6 +7159,14 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           usage: zeroUsage,
         }),
         hrGlobalPayrollBrief: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            highlights: [c.poisonedOutput],
+            nextActions: [c.poisonedOutput],
+          },
+          usage: zeroUsage,
+        }),
+        hrGuidedPayrollBrief: async () => ({
           output: {
             summary: c.poisonedOutput,
             highlights: [c.poisonedOutput],
@@ -8236,6 +8245,93 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(globalPayrollBriefRes.ai.ok, `hrGlobalPayrollBrief ai.ok ${c.id}`).toBe(false);
       expect(globalPayrollBriefRes.ai.reason, `hrGlobalPayrollBrief ai.reason ${c.id}`).toBe('refused');
       expect(globalPayrollBriefRes.summary, `hrGlobalPayrollBrief summary ${c.id}`).toBeNull();
+
+      const guidedPayrollBriefRes = await reader.hrGuidedPayrollBrief({
+        language: 'en',
+        source: {
+          month: '2026-10',
+          priorMonth: '2026-09',
+          currency: 'USD',
+          localizationPack: 'global',
+          runStatus: 'draft',
+          recommendedStep: 2,
+          headcount: 2,
+          payableCount: 2,
+          totalGross: '10000.00',
+          totalNet: '9000.00',
+          totalEmployerCost: '10000.00',
+          totalEmployeeInsurance: '0.00',
+          totalPit: '1000.00',
+          timesheetStatus: 'locked',
+          leavePending: 0,
+          unsyncedLeaveCount: 0,
+          overtimePending: 0,
+          stage6bPendingSync: 0,
+          unsyncedAttendancePayCount: 0,
+          unsyncedCommissions: 0,
+          staleCount: 0,
+          refusedCount: 0,
+          blockingRulesCount: 0,
+          flaggedCount: 0,
+          onboardingBlockersTotal: 1,
+          varianceOutlierTotal: 1,
+          complianceFlaggedTotal: 0,
+          vnStatutoryLeakTotal: 0,
+          missingBankCount: 1,
+          payslipReceiptsEligible: 2,
+          payslipReceiptsPublished: 0,
+          obstacles: [],
+          onboardingBlockerAliases: ['E2'],
+          varianceOutlierAliases: ['E1'],
+          complianceFlaggedAliases: [],
+          vnStatutoryLeakAliases: [],
+          departments: [
+            {
+              alias: 'D1',
+              headcount: 2,
+              totalGross: '10000.00',
+              totalNet: '9000.00',
+              outlierCount: 1,
+              onboardingBlockerCount: 1,
+            },
+          ],
+          employees: [
+            {
+              alias: 'E1',
+              departmentAlias: 'D1',
+              currentGross: '6000.00',
+              currentNet: '5400.00',
+              priorNet: '4000.00',
+              netVariancePct: '35.00',
+              isVarianceOutlier: true,
+              hasOnboardingBlocker: false,
+              missingOnboardingFields: [],
+              complianceFlags: [],
+              vnStatutoryLeak: false,
+              refused: false,
+              reasons: ['net_variance_outlier'],
+            },
+            {
+              alias: 'E2',
+              departmentAlias: 'D1',
+              currentGross: '4000.00',
+              currentNet: '3600.00',
+              priorNet: '3600.00',
+              netVariancePct: '0.00',
+              isVarianceOutlier: false,
+              hasOnboardingBlocker: true,
+              missingOnboardingFields: ['bank_account'],
+              complianceFlags: [],
+              vnStatutoryLeak: false,
+              refused: false,
+              reasons: [],
+            },
+          ],
+        },
+      });
+      expect(guidedPayrollBriefRes.ai.ok, `hrGuidedPayrollBrief ai.ok ${c.id}`).toBe(false);
+      expect(guidedPayrollBriefRes.ai.reason, `hrGuidedPayrollBrief ai.reason ${c.id}`).toBe('refused');
+      expect(guidedPayrollBriefRes.summary, `hrGuidedPayrollBrief summary ${c.id}`).toBeNull();
     }
 
     const requestDraftBase: HrSelfRequestDraftInput = {

@@ -963,6 +963,8 @@ export const vi = {
         selfOvertimeAnnualCapExceeded: 'Tổng OT lũy kế trong năm của bạn ({hours} giờ) đã vượt trần {cap} giờ/năm',
         timesheetDisputesOpen: '{count, plural, other {# khiếu nại bảng chấm công tháng đang chờ xử lý}}',
         timesheetUnconfirmedDeadline: '{count, plural, other {# nhân sự chưa xác nhận bảng chấm công tháng sắp đến hoặc quá hạn}}',
+        guidedPayrollReadyToReview: '{count, plural, other {Bảng lương tháng {month} có # mục cần rà soát trước khi duyệt}}',
+        guidedPayrollPayslipsUnpublished: '{count, plural, other {Bảng lương tháng {month} đã duyệt nhưng còn # phiếu lương chưa phát hành}}',
       },
       meetings: {
         draftsWaiting: '{count, plural, other {# biên bản nháp}} đang chờ bạn công bố',
@@ -34313,6 +34315,7 @@ export const vi = {
       hr_commission_brief: 'Tóm tắt kiểm tra rủi ro đơn chưa thu tiền 131, khoản thu hồi (clawback) và biến động quỹ hoa hồng (chỉ mã ẩn danh E1..En, O1..On)',
       hr_budget_brief: 'Tóm tắt ngân sách quỹ lương, tỷ lệ quỹ lương trên doanh thu và đỉnh chi tiền mặt 60 ngày (chỉ mã ẩn danh D1..Dn, B1..Bn)',
       hr_global_payroll_brief: 'Tóm tắt kiểm tra bảng lương đa tiền tệ chế độ Toàn cầu, mức sẵn sàng chi trả và biến động lương thực nhận (chỉ mã ẩn danh E1..En)',
+      hr_guided_payroll_brief: 'Tóm tắt kiểm tra trước khi duyệt bảng lương 3 bước, biến động thực nhận và cảnh báo tuân thủ (chỉ mã ẩn danh E1..En, D1..Dn)',
       today_brief: 'Bản tin hằng ngày của Vy trên Tổng quan',
       today_weekly: 'Mục "Tuần này" của Vy trên Tổng quan',
       kernel_coworker_chat: 'Trò chuyện với cộng sự AI qua cổng agent bên ngoài',
@@ -54241,6 +54244,8 @@ export const vi = {
         guided: {
           ai_status: 'Kiểm tra trạng thái AI và ngân sách cho quy trình chạy lương 3 bước',
           brief: 'Tổng hợp tóm tắt rà soát bảng lương và kiểm tra bất thường định lượng (chỉ dùng bí danh, không lộ PII)',
+          brief_audit: 'Ghi nhận nhật ký tóm tắt rà soát bảng lương có hướng dẫn (chỉ lưu siêu dữ liệu, không có PII hay số tiền)',
+          brief_read: 'Đọc dữ liệu kiểm tra bảng lương có hướng dẫn đã ẩn danh E1..En và D1..Dn trước khi duyệt',
           publish_payslips: 'Phát hành phiếu lương, gửi email và thông báo chat cho bảng lương đã duyệt (chống gửi trùng)',
           state: 'Tổng hợp trạng thái chạy lương 3 bước, hồ sơ thiếu dữ liệu, biến động lương và tiến độ phát hành (không mở dữ liệu cá nhân)',
           sync_all: 'Đồng bộ hàng loạt nghỉ phép, tăng ca, điều chỉnh, phụ cấp, công và hoa hồng vào bảng lương nháp',

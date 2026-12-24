@@ -940,6 +940,8 @@ export const en = {
         selfOvertimeAnnualCapExceeded: 'Your YTD overtime ({hours} h) has exceeded the {cap} h annual cap',
         timesheetDisputesOpen: '{count, plural, one {# monthly timesheet dispute is waiting for resolution} other {# monthly timesheet disputes are waiting for resolution}}',
         timesheetUnconfirmedDeadline: '{count, plural, one {# employee has not confirmed their monthly timesheet near or past the deadline} other {# employees have not confirmed their monthly timesheets near or past the deadline}}',
+        guidedPayrollReadyToReview: '{count, plural, one {Payroll run {month} has # item ready to review before approval} other {Payroll run {month} has # items ready to review before approval}}',
+        guidedPayrollPayslipsUnpublished: '{count, plural, one {Approved payroll run {month} has # unpublished payslip} other {Approved payroll run {month} has # unpublished payslips}}',
       },
       meetings: {
         draftsWaiting: '{count, plural, one {# set of draft minutes is waiting for you to publish} other {# sets of draft minutes are waiting for you to publish}}',
@@ -34289,6 +34291,7 @@ export const en = {
       hr_commission_brief: 'Summarize sales commission unpaid AR 131 risks, clawbacks, and pool margin spikes (aliases E1..En, O1..On only)',
       hr_budget_brief: 'Summarize payroll budget vs actuals, Payroll % of Revenue, and 60-day cash outflow cliffs (aliases D1..Dn, B1..Bn only)',
       hr_global_payroll_brief: 'Summarize Global Mode multi-currency payroll checks, payout readiness, and net variance outliers (aliases E1..En only)',
+      hr_guided_payroll_brief: 'Summarize 3-step guided payroll pre-approval checks, variance outliers, and compliance blockers (aliases E1..En, D1..Dn only)',
       today_brief: "Vy's daily brief on Home",
       today_weekly: "Vy's \"This week\" on Home",
       kernel_coworker_chat: 'Interactive coworker chat via external agent gateway',
@@ -54215,6 +54218,8 @@ export const en = {
         guided: {
           ai_status: 'Check AI kill-switch and budget availability for the guided payroll workflow',
           brief: 'Generate a guided payroll review brief and deterministic anomaly checks (alias-only, zero PII)',
+          brief_audit: 'Record an audited guided payroll pre-approval brief run (metadata only, zero PII or amounts)',
+          brief_read: 'Read pseudonymized E1..En and D1..Dn guided payroll checks and totals for pre-approval review',
           publish_payslips: 'Publish payslip receipts, emails, and chat notifications for an approved payroll run (idempotent)',
           state: 'Aggregate 3-step guided payroll readiness, onboarding blockers, variance, and publish state (without unsealing personal data)',
           sync_all: 'Batch-sync leave, overtime, adjustments, allowances, attendance pay, and commissions into a draft payroll run',
