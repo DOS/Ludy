@@ -552,17 +552,15 @@ describe('ProjectMaterialReceiptsPanel SSR & RBAC rendering', () => {
       boqBreakdown: [
         {
           budgetLineId: BOQ_1_ID,
-          budgetLineCode: 'MAT-EUR',
-          budgetLineName: 'Concrete & Steel',
-          budgetLineStatus: 'active',
-          plannedAmount: '50000.50',
-          approvedMaterialSpend: '12500.50',
-          pendingMaterialSpend: '0.00',
-          otherApprovedExpenseSpend: '0.00',
-          totalActualSpend: '12500.50',
+          code: 'MAT-EUR',
+          name: 'Concrete & Steel',
+          status: 'active',
+          revisedAmount: '50000.50',
+          approvedSpend: '12500.50',
+          pendingSpend: '0.00',
           varianceAmount: '37500.00',
           utilizationPercent: '25.0',
-          isOverrun: false,
+          overrun: false,
           receiptCount: 1,
         },
       ],
@@ -1061,5 +1059,71 @@ describe('ProjectMaterialReceiptsPanel interactive mounted flows', () => {
     });
 
     expect(findTestId(`material-receipt-row-${RECEIPT_2_ID}`)).toBeNull();
+  });
+
+  it('recovers from PROJECT_BUDGET_LINE_ARCHIVED in create mode by clearing archived BOQ on reload', async () => {
+    let linesState: ProjectBudgetLine[] = [sampleBudgetLine({ id: BOQ_1_ID, status: 'active' })];
+    rpcState.createError = { data: { code: 'PROJECT_BUDGET_LINE_ARCHIVED' } };
+    rpcState.queryHandler = async (path) => {
+      if (path === 'projects.materialReceipts.list') return sampleListResult([]);
+      if (path === 'projects.budgetLines.list') return { lines: linesState };
+      if (path === 'projects.siteLogs.list') return { items: [sampleSiteLog()] };
+      return {};
+    };
+
+    await act(async () => {
+      root.render(
+        wrap(
+          'vi',
+          <ProjectMaterialReceiptsPanel
+            slug="demo-org"
+            projectId={PROJECT_ID}
+            projectName="Dự án A"
+            projectStatus="active"
+            projectCurrency="VND"
+            canManage={true}
+            initialListData={sampleListResult([])}
+            initialSiteLogs={[sampleSiteLog()]}
+          />,
+        ),
+      );
+    });
+
+    await waitForAct(() => findTestId('material-receipts-create-btn') !== null);
+    await act(async () => {
+      clickFakeNode(findTestId('material-receipts-create-btn')!);
+    });
+    await waitForAct(() => findTestId('material-receipt-form-dialog') !== null);
+
+    await act(async () => {
+      setFakeInputValue(findTestId('material-receipt-form-material-name')!, 'Thép cuộn D6');
+      setFakeInputValue(findTestId('material-receipt-form-unit')!, 'kg');
+      setFakeInputValue(findTestId('material-receipt-form-quantity')!, '500');
+      setFakeInputValue(findTestId('material-receipt-form-unit-cost')!, '18000');
+      setFakeInputValue(findTestId('material-receipt-form-budget-line')!, BOQ_1_ID);
+    });
+    await act(async () => {
+      submitFakeForm(findTestId('material-receipt-form-submit')!);
+    });
+
+    await waitForAct(() => findTestId('material-receipt-form-stale-alert') !== null);
+    expect(rpcState.createCalls[0]).toMatchObject({ budgetLineId: BOQ_1_ID });
+
+    // Server now reports BOQ_1_ID as archived; click Reload latest -> selection clears to ''
+    linesState = [sampleBudgetLine({ id: BOQ_1_ID, status: 'archived' })];
+    rpcState.createError = null;
+    await act(async () => {
+      clickFakeNode(findTestId('material-receipt-form-reload-btn')!);
+    });
+    await waitForAct(() => findTestId('material-receipt-form-budget-line')?.value === '');
+
+    await act(async () => {
+      submitFakeForm(findTestId('material-receipt-form-submit')!);
+    });
+    await waitForAct(() => rpcState.createCalls.length === 2);
+    expect(rpcState.createCalls[1]).toMatchObject({
+      materialName: 'Thép cuộn D6',
+      budgetLineId: null,
+    });
   });
 });

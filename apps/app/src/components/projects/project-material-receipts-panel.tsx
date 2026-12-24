@@ -75,7 +75,6 @@ import {
   computeMaterialReceiptPreview,
   createMaterialReceiptRequestFence,
   formatMaterialAmount,
-  formatMaterialQuantityTrimmed,
   isBoqVarianceNegative,
   isMaterialReceiptArchivedBoqError,
   isMaterialReceiptBudgetLineArchived,
@@ -90,6 +89,7 @@ import {
   toInputQuantityString,
   type ProjectMaterialReceiptsRpcClient,
 } from '../../lib/project-material-receipts.ts';
+import { createTimeEntryIdempotencyTracker } from '../../lib/projects-time.ts';
 import { toast } from '../../lib/toast.ts';
 import { Empty, ErrorText, ListSkeleton } from '../ui.tsx';
 
@@ -206,11 +206,16 @@ function MaterialReceiptFormDialog({
   const [snapshotUpdatedAt, setSnapshotUpdatedAt] = useState('');
 
   const initKeyRef = useRef<string | null>(null);
+  const createIdempotencyRef = useRef(createTimeEntryIdempotencyTracker());
+  const createPayloadSignatureRef = useRef<string | null>(null);
+  const siteLogSnapshotRef = useRef<Map<string, ProjectSiteLogItem>>(new Map());
 
   useEffect(() => {
     if (!open) {
       initKeyRef.current = null;
       setWaitingReload(false);
+      createIdempotencyRef.current.rotate();
+      createPayloadSignatureRef.current = null;
       return;
     }
     const entityKey = `${mode}:${receipt?.id ?? 'new'}`;
@@ -228,6 +233,8 @@ function MaterialReceiptFormDialog({
     }
 
     initKeyRef.current = entityKey;
+    createIdempotencyRef.current.rotate();
+    createPayloadSignatureRef.current = null;
     setSnapshotUpdatedAt(currentUpdatedAt);
     setExpectedUpdatedAt(currentUpdatedAt);
     setWaitingReload(false);
@@ -293,54 +300,100 @@ function MaterialReceiptFormDialog({
     return combined;
   }, [dateSiteLogsQuery.data?.items, siteLogs]);
 
+  // Cache seen site logs so changing deliveryDate never leaves a selected siteLogId hidden
+  useEffect(() => {
+    for (const log of mergedSiteLogs) {
+      siteLogSnapshotRef.current.set(log.id, log);
+    }
+  }, [mergedSiteLogs]);
+
+  // If a chosen BOQ line becomes archived after Reload latest (outside an unchanged edit-mode link),
+  // clear it so the dropdown and submitted payload stay in sync.
+  useEffect(() => {
+    if (!open || !selectedBudgetLineId) return;
+    const isUnchangedEditLink =
+      mode === 'edit' && receipt?.budgetLineId === selectedBudgetLineId;
+    if (isUnchangedEditLink) return;
+    const matched = budgetLines.find((line) => line.id === selectedBudgetLineId);
+    if (matched && matched.status === 'archived') {
+      setSelectedBudgetLineId('');
+    }
+  }, [open, mode, receipt?.budgetLineId, selectedBudgetLineId, budgetLines]);
+
   const budgetLineOptions = useMemo(() => {
     const active = budgetLines.filter((line) => line.status !== 'archived');
     const options: Array<{ id: string; label: string }> = active.map((line) => ({
       id: line.id,
       label: `${line.code} - ${line.name}`,
     }));
-    if (mode === 'edit' && receipt?.budgetLineId) {
-      const existsInActive = options.some((opt) => opt.id === receipt.budgetLineId);
-      if (!existsInActive) {
-        const matched = budgetLines.find((line) => line.id === receipt.budgetLineId);
-        if (matched) {
-          options.push({
-            id: matched.id,
-            label: t('form.archivedBudgetLineOption', { code: matched.code, name: matched.name }),
-          });
-        } else if (receipt.budgetLineCode) {
-          options.push({
-            id: receipt.budgetLineId,
-            label:
-              receipt.budgetLineStatus === 'archived'
-                ? t('form.archivedBudgetLineOption', {
-                    code: receipt.budgetLineCode,
-                    name: receipt.budgetLineName ?? '',
-                  })
-                : `${receipt.budgetLineCode} - ${receipt.budgetLineName ?? ''}`,
-          });
-        } else {
-          options.push({
-            id: receipt.budgetLineId,
-            label: t('form.archivedBudgetLineFallbackOption'),
-          });
-        }
+    const ensureSelectedId =
+      selectedBudgetLineId || (mode === 'edit' ? (receipt?.budgetLineId ?? '') : '');
+    if (ensureSelectedId && !options.some((opt) => opt.id === ensureSelectedId)) {
+      const matched = budgetLines.find((line) => line.id === ensureSelectedId);
+      if (matched) {
+        options.push({
+          id: matched.id,
+          label:
+            matched.status === 'archived'
+              ? t('form.archivedBudgetLineOption', { code: matched.code, name: matched.name })
+              : `${matched.code} - ${matched.name}`,
+        });
+      } else if (
+        mode === 'edit' &&
+        receipt?.budgetLineId === ensureSelectedId &&
+        receipt.budgetLineCode
+      ) {
+        options.push({
+          id: ensureSelectedId,
+          label:
+            receipt.budgetLineStatus === 'archived'
+              ? t('form.archivedBudgetLineOption', {
+                  code: receipt.budgetLineCode,
+                  name: receipt.budgetLineName ?? '',
+                })
+              : `${receipt.budgetLineCode} - ${receipt.budgetLineName ?? ''}`,
+        });
+      } else {
+        options.push({
+          id: ensureSelectedId,
+          label: t('form.archivedBudgetLineFallbackOption'),
+        });
       }
     }
     return options;
-  }, [budgetLines, mode, receipt, t]);
+  }, [budgetLines, selectedBudgetLineId, mode, receipt, t]);
 
   const siteLogFallbackOption = useMemo(() => {
-    if (mode !== 'edit' || !receipt?.siteLogId) return null;
-    if (mergedSiteLogs.some((log) => log.id === receipt.siteLogId)) return null;
+    if (!selectedSiteLogId) return null;
+    if (mergedSiteLogs.some((log) => log.id === selectedSiteLogId)) return null;
+    const cached = siteLogSnapshotRef.current.get(selectedSiteLogId);
+    if (cached) {
+      return {
+        id: cached.id,
+        label: t('form.siteLogOption', {
+          date: f.date(cached.logDate),
+          title: cached.title,
+          photos: String(cached.photos.length),
+        }),
+      };
+    }
+    if (mode === 'edit' && receipt?.siteLogId === selectedSiteLogId) {
+      return {
+        id: selectedSiteLogId,
+        label: t('form.siteLogFallbackOption', {
+          date: receipt.siteLogDate ? f.date(receipt.siteLogDate) : '',
+          title: receipt.siteLogTitle ?? selectedSiteLogId,
+        }),
+      };
+    }
     return {
-      id: receipt.siteLogId,
+      id: selectedSiteLogId,
       label: t('form.siteLogFallbackOption', {
-        date: receipt.siteLogDate ? f.date(receipt.siteLogDate) : '',
-        title: receipt.siteLogTitle ?? receipt.siteLogId,
+        date: '',
+        title: selectedSiteLogId,
       }),
     };
-  }, [mode, receipt, mergedSiteLogs, f, t]);
+  }, [selectedSiteLogId, mergedSiteLogs, mode, receipt, f, t]);
 
   const activeCurrency = mode === 'edit' && receipt ? receipt.currency : currency;
 
@@ -357,6 +410,8 @@ function MaterialReceiptFormDialog({
   const createMutation = useMutation(
     orpc.projects.materialReceipts.create.mutationOptions({
       onSuccess: (res) => {
+        createIdempotencyRef.current.rotate();
+        createPayloadSignatureRef.current = null;
         toast(t('toasts.receiptCreated'), 'success');
         onSaved(res.receipt, true);
         onOpenChange(false);
@@ -447,7 +502,7 @@ function MaterialReceiptFormDialog({
     const nextSiteLogId = selectedSiteLogId.trim() || null;
 
     if (mode === 'create') {
-      createMutation.mutate({
+      const payload = {
         projectId,
         budgetLineId: nextBudgetLineId,
         siteLogId: nextSiteLogId,
@@ -462,7 +517,15 @@ function MaterialReceiptFormDialog({
         deliveryDate: trimmedDate,
         status,
         notes: notes.trim(),
-        idempotencyKey: crypto.randomUUID(),
+      };
+      const signature = JSON.stringify(payload);
+      if (createPayloadSignatureRef.current !== signature) {
+        createIdempotencyRef.current.rotate();
+        createPayloadSignatureRef.current = signature;
+      }
+      createMutation.mutate({
+        ...payload,
+        idempotencyKey: createIdempotencyRef.current.current(),
       });
     } else if (receipt) {
       // Omit unchanged budgetLineId so editing notes/qty on a receipt whose BOQ line was
@@ -610,7 +673,7 @@ function MaterialReceiptFormDialog({
                 <p className="text-xs font-medium text-foreground">{t('form.previewTitle')}</p>
                 <span className="text-xs tabular-nums text-muted-foreground">
                   {t('form.previewFormula', {
-                    qty: formatMaterialQuantityTrimmed(preview.quantity),
+                    qty: f.decimal(preview.quantity, 4),
                     unit: unit.trim() || '-',
                     unitCost: formatMaterialAmount(preview.unitCost, activeCurrency, f.money),
                   })}
@@ -1016,7 +1079,7 @@ function MaterialReceiptDecideDialog({
                 <div>
                   <dt className="text-muted-foreground">{t('detail.quantityLabel')}</dt>
                   <dd className="font-semibold tabular-nums text-foreground">
-                    {`${formatMaterialQuantityTrimmed(receipt.quantity)} ${receipt.unit}`}
+                    {`${f.decimal(receipt.quantity, 4)} ${receipt.unit}`}
                   </dd>
                 </div>
                 <div>
@@ -1474,12 +1537,21 @@ export function ProjectMaterialReceiptsPanel({
   const resolveReceiptById = useCallback(
     (id: string | null): ProjectMaterialReceiptItem | null => {
       if (!id) return null;
-      if (scopedDetail && scopedDetail.receipt.id === id) return scopedDetail.receipt;
+      const recentMatch =
+        recentSavedReceipt &&
+        recentSavedReceipt.projectId === projectId &&
+        recentSavedReceipt.id === id
+          ? recentSavedReceipt
+          : null;
+      const detailMatch =
+        scopedDetail && scopedDetail.receipt.id === id ? scopedDetail.receipt : null;
+      if (recentMatch && detailMatch) {
+        return recentMatch.updatedAt >= detailMatch.updatedAt ? recentMatch : detailMatch;
+      }
+      if (recentMatch) return recentMatch;
+      if (detailMatch) return detailMatch;
       const fromList = combinedItems.find((item) => item.id === id);
       if (fromList) return fromList;
-      if (recentSavedReceipt && recentSavedReceipt.projectId === projectId && recentSavedReceipt.id === id) {
-        return recentSavedReceipt;
-      }
       return null;
     },
     [scopedDetail, combinedItems, recentSavedReceipt, projectId],
@@ -1498,8 +1570,7 @@ export function ProjectMaterialReceiptsPanel({
     [resolveReceiptById, decidingReceiptId],
   );
 
-  const summary: ProjectMaterialReceiptSummary = useMemo(() => {
-    const fallbackCurrency: ProjectBudgetCurrency = projectCurrency ?? 'VND';
+  const summary: ProjectMaterialReceiptSummary | null = useMemo(() => {
     const fromSummaryQuery =
       summaryQuery.data?.summary.projectId === projectId ? summaryQuery.data.summary : null;
     const fromListQuery = scopedListData?.summary ?? null;
@@ -1508,32 +1579,13 @@ export function ProjectMaterialReceiptsPanel({
         ? fromListQuery
         : fromSummaryQuery;
     }
-    return (
-      fromSummaryQuery ??
-      fromListQuery ?? {
-        projectId,
-        currency: fallbackCurrency,
-        receiptCount: 0,
-        draftCount: 0,
-        submittedCount: 0,
-        approvedCount: 0,
-        rejectedCount: 0,
-        approvedSpend: '0.00',
-        pendingSpend: '0.00',
-        rejectedSpend: '0.00',
-        unallocatedApprovedSpend: '0.00',
-        unallocatedPendingSpend: '0.00',
-        overrunBoqLineCount: 0,
-        boqBreakdown: [],
-      }
-    );
+    return fromSummaryQuery ?? fromListQuery ?? null;
   }, [
     summaryQuery.data,
     summaryQuery.dataUpdatedAt,
     scopedListData?.summary,
     listQuery.dataUpdatedAt,
     projectId,
-    projectCurrency,
   ]);
 
   const budgetLines = useMemo<readonly ProjectBudgetLine[]>(
@@ -1549,7 +1601,7 @@ export function ProjectMaterialReceiptsPanel({
   const isArchived = projectStatus === 'archived';
   const canMutate = canMutateMaterialReceipts(canManage, projectStatus);
   const canCreateReceipt = canMutate && resolvedCurrency !== null;
-  const displayCurrency: ProjectBudgetCurrency = summary.currency;
+  const displayCurrency: ProjectBudgetCurrency = summary?.currency ?? projectCurrency ?? 'VND';
 
   const reloadAll = useCallback(
     (excludeReceiptId?: string) => {
@@ -1694,8 +1746,13 @@ export function ProjectMaterialReceiptsPanel({
   }
 
   const hasUnallocatedSpend =
-    isPositiveDecimalAmount(summary.unallocatedApprovedSpend) ||
-    isPositiveDecimalAmount(summary.unallocatedPendingSpend);
+    summary !== null &&
+    (isPositiveDecimalAmount(summary.unallocatedApprovedSpend) ||
+      isPositiveDecimalAmount(summary.unallocatedPendingSpend));
+  const summaryError =
+    summary === null && listQuery.isError && !summaryQuery.isLoading
+      ? (listQuery.error ?? summaryQuery.error)
+      : null;
 
   return (
     <div className="space-y-5" data-testid="project-material-receipts-panel">
@@ -1769,81 +1826,91 @@ export function ProjectMaterialReceiptsPanel({
 
       {/* KPI Strip + Reserved Wave 41B Slice 3 Advisor Slot */}
       <div>
-        <section
-          aria-label={t('kpi.sectionAria')}
-          className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4"
-          data-testid="material-receipts-kpi-strip"
-        >
-          <Card>
-            <CardContent className="space-y-1 p-3.5">
-              <p className="text-xs font-medium text-muted-foreground">{t('kpi.approvedSpend')}</p>
-              <p
-                className="text-lg font-semibold tabular-nums text-primary"
-                data-testid="material-receipts-kpi-approved-spend"
-              >
-                {formatMaterialAmount(summary.approvedSpend, displayCurrency, f.money)}
-              </p>
-            </CardContent>
-          </Card>
+        {summary === null ? (
+          <div data-testid="material-receipts-kpi-strip">
+            {summaryError ? (
+              <ErrorText>{errorMessage(summaryError)}</ErrorText>
+            ) : (
+              <ListSkeleton rows={2} />
+            )}
+          </div>
+        ) : (
+          <section
+            aria-label={t('kpi.sectionAria')}
+            className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4"
+            data-testid="material-receipts-kpi-strip"
+          >
+            <Card>
+              <CardContent className="space-y-1 p-3.5">
+                <p className="text-xs font-medium text-muted-foreground">{t('kpi.approvedSpend')}</p>
+                <p
+                  className="text-lg font-semibold tabular-nums text-primary"
+                  data-testid="material-receipts-kpi-approved-spend"
+                >
+                  {formatMaterialAmount(summary.approvedSpend, displayCurrency, f.money)}
+                </p>
+              </CardContent>
+            </Card>
 
-          <Card>
-            <CardContent className="space-y-1 p-3.5">
-              <p className="text-xs font-medium text-muted-foreground">{t('kpi.pendingSpend')}</p>
-              <p
-                className="text-lg font-semibold tabular-nums text-foreground"
-                data-testid="material-receipts-kpi-pending-spend"
-              >
-                {formatMaterialAmount(summary.pendingSpend, displayCurrency, f.money)}
-              </p>
-              <p className="text-xs text-muted-foreground tabular-nums">
-                {t('kpi.pendingCountHint', {
-                  draft: String(summary.draftCount),
-                  submitted: String(summary.submittedCount),
-                })}
-              </p>
-            </CardContent>
-          </Card>
+            <Card>
+              <CardContent className="space-y-1 p-3.5">
+                <p className="text-xs font-medium text-muted-foreground">{t('kpi.pendingSpend')}</p>
+                <p
+                  className="text-lg font-semibold tabular-nums text-foreground"
+                  data-testid="material-receipts-kpi-pending-spend"
+                >
+                  {formatMaterialAmount(summary.pendingSpend, displayCurrency, f.money)}
+                </p>
+                <p className="text-xs text-muted-foreground tabular-nums">
+                  {t('kpi.pendingCountHint', {
+                    draft: String(summary.draftCount),
+                    submitted: String(summary.submittedCount),
+                  })}
+                </p>
+              </CardContent>
+            </Card>
 
-          <Card>
-            <CardContent className="space-y-1 p-3.5">
-              <p className="text-xs font-medium text-muted-foreground">{t('kpi.totalReceipts')}</p>
-              <p
-                className="text-lg font-semibold tabular-nums text-foreground"
-                data-testid="material-receipts-kpi-total-count"
-              >
-                {summary.receiptCount}
-              </p>
-              <p className="text-xs text-muted-foreground tabular-nums">
-                {t('kpi.receiptBreakdownHint', {
-                  approved: String(summary.approvedCount),
-                  rejected: String(summary.rejectedCount),
-                })}
-              </p>
-            </CardContent>
-          </Card>
+            <Card>
+              <CardContent className="space-y-1 p-3.5">
+                <p className="text-xs font-medium text-muted-foreground">{t('kpi.totalReceipts')}</p>
+                <p
+                  className="text-lg font-semibold tabular-nums text-foreground"
+                  data-testid="material-receipts-kpi-total-count"
+                >
+                  {summary.receiptCount}
+                </p>
+                <p className="text-xs text-muted-foreground tabular-nums">
+                  {t('kpi.receiptBreakdownHint', {
+                    approved: String(summary.approvedCount),
+                    rejected: String(summary.rejectedCount),
+                  })}
+                </p>
+              </CardContent>
+            </Card>
 
-          <Card>
-            <CardContent className="space-y-1 p-3.5">
-              <div className="flex items-center justify-between gap-2">
-                <p className="text-xs font-medium text-muted-foreground">{t('kpi.overrunLines')}</p>
-                <Badge variant={summary.overrunBoqLineCount > 0 ? 'destructive' : 'outline'}>
-                  {summary.overrunBoqLineCount > 0
-                    ? t('kpi.overrunBadge')
-                    : t('kpi.withinBudgetBadge')}
-                </Badge>
-              </div>
-              <p
-                className={cn(
-                  'text-lg font-semibold tabular-nums',
-                  summary.overrunBoqLineCount > 0 ? 'text-destructive' : 'text-foreground',
-                )}
-                data-testid="material-receipts-kpi-overrun-count"
-              >
-                {summary.overrunBoqLineCount}
-              </p>
-            </CardContent>
-          </Card>
-        </section>
+            <Card>
+              <CardContent className="space-y-1 p-3.5">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-xs font-medium text-muted-foreground">{t('kpi.overrunLines')}</p>
+                  <Badge variant={summary.overrunBoqLineCount > 0 ? 'destructive' : 'outline'}>
+                    {summary.overrunBoqLineCount > 0
+                      ? t('kpi.overrunBadge')
+                      : t('kpi.withinBudgetBadge')}
+                  </Badge>
+                </div>
+                <p
+                  className={cn(
+                    'text-lg font-semibold tabular-nums',
+                    summary.overrunBoqLineCount > 0 ? 'text-destructive' : 'text-foreground',
+                  )}
+                  data-testid="material-receipts-kpi-overrun-count"
+                >
+                  {summary.overrunBoqLineCount}
+                </p>
+              </CardContent>
+            </Card>
+          </section>
+        )}
 
         {/* Wave 41B Slice 3 Advisor Slot: always mounted & empty until Slice 3 */}
         <div
@@ -1855,6 +1922,7 @@ export function ProjectMaterialReceiptsPanel({
       </div>
 
       {/* BOQ Material Consumption Variance Cards */}
+      {summary !== null && (
       <section aria-label={t('boq.sectionTitle')} data-testid="material-receipts-boq-variance">
         <Card>
           <CardContent className="space-y-3 p-4">
@@ -2013,6 +2081,7 @@ export function ProjectMaterialReceiptsPanel({
           </CardContent>
         </Card>
       </section>
+      )}
 
       {/* Filters */}
       <Card>
@@ -2160,7 +2229,7 @@ export function ProjectMaterialReceiptsPanel({
                           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                             <span className="tabular-nums text-muted-foreground">
                               {t('list.qtyUnitCostLine', {
-                                qty: formatMaterialQuantityTrimmed(item.quantity),
+                                qty: f.decimal(item.quantity, 4),
                                 unit: item.unit,
                                 unitCost: formatMaterialAmount(
                                   item.unitCost,
@@ -2321,7 +2390,7 @@ export function ProjectMaterialReceiptsPanel({
                     <div>
                       <dt className="text-xs text-muted-foreground">{t('detail.quantityLabel')}</dt>
                       <dd className="text-sm font-semibold tabular-nums text-foreground">
-                        {`${formatMaterialQuantityTrimmed(activeReceipt.quantity)} ${activeReceipt.unit}`}
+                        {`${f.decimal(activeReceipt.quantity, 4)} ${activeReceipt.unit}`}
                       </dd>
                     </div>
                     <div>
@@ -2510,6 +2579,24 @@ export function ProjectMaterialReceiptsPanel({
           onSaved={(savedReceipt) => {
             setRecentSavedReceipt(savedReceipt);
             setSelectedReceiptId(savedReceipt.id);
+            queryClient.setQueryData<ProjectMaterialReceiptDetail>(
+              orpc.projects.materialReceipts.get.queryOptions({
+                input: { projectId, receiptId: savedReceipt.id },
+              }).queryKey,
+              (prev) => (prev ? { ...prev, receipt: savedReceipt } : prev),
+            );
+            queryClient.setQueriesData<ProjectMaterialReceiptListResult>(
+              { queryKey: orpc.projects.materialReceipts.list.key() },
+              (prev) => {
+                if (!prev || !prev.items.some((item) => item.id === savedReceipt.id)) return prev;
+                return {
+                  ...prev,
+                  items: prev.items.map((item) =>
+                    item.id === savedReceipt.id ? savedReceipt : item,
+                  ),
+                };
+              },
+            );
             reloadAll();
           }}
           onReloadLatest={reloadAll}
