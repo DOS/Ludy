@@ -82,7 +82,16 @@ export function verifyHandoff(handoff: SalesOrderHandoff): void {
   } catch {
     throw mismatch();
   }
-  if (!decimal(totals.subtotal).equals(decimal(handoff.subtotal)) || !decimal(totals.vatAmount).equals(decimal(handoff.vatAmount)) || !decimal(totals.total).equals(decimal(handoff.total))) throw mismatch();
+  const promoDiscount = handoff.promoDiscountAmount ? decimal(handoff.promoDiscountAmount) : money('0');
+  if (promoDiscount.lessThan(0) || promoDiscount.greaterThan(decimal(totals.subtotal))) throw mismatch();
+  const expectedTotal = decimal(totals.total).minus(promoDiscount);
+  if (
+    !decimal(totals.subtotal).equals(decimal(handoff.subtotal)) ||
+    !decimal(totals.vatAmount).equals(decimal(handoff.vatAmount)) ||
+    !expectedTotal.equals(decimal(handoff.total))
+  ) {
+    throw mismatch();
+  }
 }
 
 const hasDiscount = (line: SalesOrderHandoffLine): boolean => decimal(line.discountPercent).greaterThan(0) || decimal(line.discountAmount).greaterThan(0);
@@ -112,6 +121,13 @@ export const einvoiceDraftFromOrder = defineCommand({
         }
         if (orderLookup.value.issuerEntityId !== entity) {
           throw mismatch();
+        }
+        if (orderLookup.value.promoDiscountAmount && decimal(orderLookup.value.promoDiscountAmount).greaterThan(0)) {
+          throw new DomainError(
+            'ORDER_PROMO_DISCOUNTED',
+            422,
+            'Đơn hàng có mã giảm giá chưa tự lập hóa đơn nháp được; vui lòng lập hóa đơn thủ công bên Kế toán theo quy định thuế GTGT áp dụng',
+          );
         }
       }
     }
@@ -146,7 +162,15 @@ export const einvoiceDraftFromOrder = defineCommand({
       chosen = handoff.lines.filter((l) => l.kind === 'item' && !claimed.has(l.lineNo));
       if (chosen.length === 0) throw new DomainError('ORDER_NOTHING_TO_INVOICE', 409, 'Đơn hàng không còn dòng nào chưa lập hóa đơn');
     }
-    // A line with a discount waits for the discount column of the draft (ADR-0050 A2): the person gives the net price instead.
+    // A line or order-level promo discount waits for the discount column of the draft (ADR-0050 A2): the person gives the net price instead.
+    const promoDiscount = handoff.promoDiscountAmount ? decimal(handoff.promoDiscountAmount) : money('0');
+    if (promoDiscount.greaterThan(0)) {
+      throw new DomainError(
+        'ORDER_PROMO_DISCOUNTED',
+        422,
+        'Đơn hàng có mã giảm giá chưa tự lập hóa đơn nháp được; vui lòng lập hóa đơn thủ công bên Kế toán theo quy định thuế GTGT áp dụng',
+      );
+    }
     const discounted = chosen.filter(hasDiscount).map((l) => l.lineNo);
     if (discounted.length > 0) {
       throw new DomainError('ORDER_LINE_DISCOUNTED', 422, 'Dòng có chiết khấu chưa lập hóa đơn được, hãy nhập đơn giá sau chiết khấu trong báo giá', { lineNos: discounted });

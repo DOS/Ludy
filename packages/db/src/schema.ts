@@ -1934,6 +1934,25 @@ export type CrmLoyaltyTierTable = Refine<
   }
 >;
 export type CrmPartyLoyaltyTable = G.CrmPartyLoyaltyTable;
+// Promo and voucher codes for Quotes, Sales Orders, and Landing Pages (#12387, Wave F1).
+export const CRM_PROMO_DISCOUNT_KINDS = ['percent', 'fixed'] as const;
+export const CRM_PROMO_STATUSES = ['active', 'paused', 'archived'] as const;
+export const CRM_PROMO_REDEMPTION_TARGET_KINDS = ['quote', 'sales_order'] as const;
+export const CRM_PROMO_REDEMPTION_STATUSES = ['applied', 'released'] as const;
+export type CrmPromoCodeTable = Refine<
+  G.CrmPromoCodeTable,
+  {
+    discount_kind: (typeof CRM_PROMO_DISCOUNT_KINDS)[number];
+    status: Generated<(typeof CRM_PROMO_STATUSES)[number]>;
+  }
+>;
+export type CrmPromoRedemptionTable = Refine<
+  G.CrmPromoRedemptionTable,
+  {
+    target_kind: (typeof CRM_PROMO_REDEMPTION_TARGET_KINDS)[number];
+    status: Generated<(typeof CRM_PROMO_REDEMPTION_STATUSES)[number]>;
+  }
+>;
 // Contact import staging (#2229): a batch is staged until it is committed, cancelled or expired; a row is classified as
 // new, a duplicate of a party or of an earlier row, a conflict between two parties, or invalid.
 export const IMPORT_BATCH_STATUSES = ['staged', 'committed', 'cancelled', 'expired'] as const;
@@ -5220,6 +5239,8 @@ type Refined = Tables<{
   'ludy_crm.pipeline': CrmPipelineTable;
   'ludy_crm.pipeline_stage': CrmPipelineStageTable;
   'ludy_crm.pre_meeting_brief': CrmPreMeetingBriefTable;
+  'ludy_crm.promo_code': CrmPromoCodeTable;
+  'ludy_crm.promo_redemption': CrmPromoRedemptionTable;
   'ludy_crm.quote': CrmQuoteTable;
   'ludy_crm.quote_line': CrmQuoteLineTable;
   'ludy_crm.rep_style_profile': CrmRepStyleProfileTable;

@@ -493,6 +493,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_projects_subcontracts.sql',
       // #12390 (Wave F4 cross-channel attribution): org_purge restates the full table list adding ludy_crm.attribution_touch ahead of ludy_crm.deal, preserving the meetings translation policy intact.
       'ludy_crm_attribution.sql',
+      // #12387 (Wave F1 promo and voucher codes): org_purge restates the full table list adding ludy_crm.promo_redemption ahead of ludy_crm.sales_order/quote and ludy_crm.promo_code after ludy_crm.quote, preserving the meetings translation policy intact.
+      'ludy_crm_promo_codes.sql',
       // #12391 (Wave F5 customer loyalty tiers & repeat-buyer LTV): org_purge restates the full table list adding ludy_crm.party_loyalty and ludy_crm.loyalty_tier ahead of ludy_crm.party_profile, preserving the meetings translation policy intact.
       'ludy_crm_loyalty_tiers.sql',
     ]);
