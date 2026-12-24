@@ -150,7 +150,7 @@ describe('template-health deterministic evaluator (#12408)', () => {
     expect(noRoles.issues[0]?.count).toBe(0);
   });
 
-  it('treats field-less approver roles and approver-only templates as valid in both summary and detail paths', () => {
+  it('treats field-less approver roles as valid in summary and detail, and approver-only templates as valid in detail', () => {
     // Signer with 1 required signature + field-less approver (summary has nonCcRoleCount: 2, fieldCount: 1)
     const signerPlusApproverSummary = evaluateTemplateHealth(
       makeTemplate({
@@ -368,6 +368,78 @@ describe('template-health deterministic evaluator (#12408)', () => {
     expect(badDate.status).toBe('ok');
   });
 
+  it('flags inspection_failed even without a direct link, handles failed bundle child docs, and never marks pending inspection as ready', () => {
+    // Failed primary PDF without direct link (summary)
+    const failedSummary = evaluateTemplateHealth(
+      makeTemplate({
+        id: 'tpl-inspect-failed-summary',
+        inspectStatus: 'failed',
+        directLink: null,
+      }),
+      { nowMs: NOW_MS },
+    );
+    expect(failedSummary.status).toBe('needs_review');
+    expect(failedSummary.issues).toEqual([{ code: 'inspection_failed', severity: 'error' }]);
+
+    // Failed primary PDF without direct link (detail)
+    const failedDetail = evaluateTemplateHealth(
+      makeTemplate({
+        id: 'tpl-inspect-failed-detail',
+        inspectStatus: 'failed',
+        directLink: null,
+        roles: [{ id: 'r1', signerRole: 'signer', roleLabel: 'Khách hàng' }],
+        fields: [{ templateRoleId: 'r1', fieldType: 'signature', required: true }],
+      }),
+      { nowMs: NOW_MS },
+    );
+    expect(failedDetail.status).toBe('needs_review');
+    expect(failedDetail.issues).toEqual([{ code: 'inspection_failed', severity: 'error' }]);
+
+    // Pending inspection (detail, no direct link) must NOT return 'ready'
+    const pendingDetail = evaluateTemplateHealth(
+      makeTemplate({
+        id: 'tpl-inspect-pending',
+        inspectStatus: 'pending',
+        directLink: null,
+        roles: [{ id: 'r1', signerRole: 'signer', roleLabel: 'Khách hàng' }],
+        fields: [{ templateRoleId: 'r1', fieldType: 'signature', required: true }],
+      }),
+      { nowMs: NOW_MS },
+    );
+    expect(pendingDetail.status).toBe('ok');
+    expect(pendingDetail.needsReview).toBe(false);
+
+    // Bundled child document failed while primary passed -> inspection_failed
+    const childFailed = evaluateTemplateHealth(
+      makeTemplate({
+        id: 'tpl-child-failed',
+        inspectStatus: 'passed',
+        documents: [{ inspectStatus: 'passed' }, { inspectStatus: 'failed' }],
+        directLink: null,
+        roles: [{ id: 'r1', signerRole: 'signer', roleLabel: 'Khách hàng' }],
+        fields: [{ templateRoleId: 'r1', fieldType: 'signature', required: true }],
+      }),
+      { nowMs: NOW_MS },
+    );
+    expect(childFailed.status).toBe('needs_review');
+    expect(childFailed.issues).toEqual([{ code: 'inspection_failed', severity: 'error' }]);
+
+    // Bundled child document still pending -> never 'ready'
+    const childPending = evaluateTemplateHealth(
+      makeTemplate({
+        id: 'tpl-child-pending',
+        inspectStatus: 'passed',
+        documents: [{ inspectStatus: 'passed' }, { inspectStatus: 'pending' }],
+        directLink: null,
+        roles: [{ id: 'r1', signerRole: 'signer', roleLabel: 'Khách hàng' }],
+        fields: [{ templateRoleId: 'r1', fieldType: 'signature', required: true }],
+      }),
+      { nowMs: NOW_MS },
+    );
+    expect(childPending.status).toBe('ok');
+    expect(childPending.needsReview).toBe(false);
+  });
+
   it('summarizes and filters a template library in a single deterministic pass', () => {
     const library: readonly TemplateHealthInput[] = [
       makeTemplate({ id: 'ok-1', updatedAt: isoDaysAgo(10) }),
@@ -381,6 +453,7 @@ describe('template-health deterministic evaluator (#12408)', () => {
     expect(summary.needsReviewCount).toBe(2);
     expect(summary.archivedCount).toBe(1);
     expect(summary.issueCounts).toEqual({
+      inspection_failed: 0,
       missing_signature_field: 1,
       unassigned_role: 0,
       direct_link_unready: 0,

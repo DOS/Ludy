@@ -11,6 +11,7 @@ export const TEMPLATE_STALE_THRESHOLD_DAYS = 90;
 const DAY_MS = 86_400_000;
 
 export const TEMPLATE_HEALTH_ISSUE_CODES = [
+  'inspection_failed',
   'missing_signature_field',
   'unassigned_role',
   'direct_link_unready',
@@ -40,10 +41,16 @@ export interface TemplateHealthFieldInput {
   readonly required: boolean;
 }
 
+export interface TemplateHealthDocumentInput {
+  readonly inspectStatus: SignInspectStatus;
+}
+
 export interface TemplateHealthInput {
   readonly id: string;
   readonly status: SignTemplateStatus;
   readonly inspectStatus?: SignInspectStatus | undefined;
+  /** Optional bundle child documents so detail evaluation catches failed/pending child PDFs. */
+  readonly documents?: readonly TemplateHealthDocumentInput[] | undefined;
   readonly roleCount: number;
   readonly nonCcRoleCount?: number | undefined;
   readonly fieldCount: number;
@@ -125,9 +132,12 @@ function computeElapsedMs(template: Pick<TemplateHealthInput, 'updatedAt' | 'cre
  * Evaluates deterministic template health checks on a template summary (`precision: 'summary'`)
  * or detail payload with `roles` and `fields` (`precision: 'detail'`).
  *
- * Server send rules alignment:
+ * Rules:
+ * - Failed PDF inspection (on the primary document or any bundled child document) always flags
+ *   `inspection_failed`, and pending inspection never returns `'ready'`.
  * - Only `signer` roles require a signature/stamp field and at least one field; `approver`
  *   and `cc` roles may validly have zero fields, and approver-only templates need no signature field.
+ * - Detail signature checks require `field.required === true` so signers cannot skip signing.
  * - In summary mode (no `roles`/`fields`), `nonCcRoleCount` includes approvers, so we never infer
  *   unassigned roles from `fieldCount < nonCcRoleCount`, and a passing summary returns `'ok'`
  *   rather than `'ready'` so cards never claim full per-role verification before detail is inspected.
@@ -158,6 +168,20 @@ export function evaluateTemplateHealth(
   }
 
   const issues: TemplateHealthIssue[] = [];
+
+  // 0. PDF inspection failure on the template or any bundled child document.
+  const anyDocFailed =
+    template.inspectStatus === 'failed' ||
+    Boolean(template.documents?.some((doc) => doc.inspectStatus === 'failed'));
+  const anyDocPending =
+    template.inspectStatus === 'pending' ||
+    Boolean(template.documents?.some((doc) => doc.inspectStatus === 'pending'));
+  if (anyDocFailed) {
+    issues.push({
+      code: 'inspection_failed',
+      severity: 'error',
+    });
+  }
 
   const nonCcRoles = hasRolesDetail ? template.roles!.filter((role) => role.signerRole !== 'cc') : [];
   const signerRoles = hasRolesDetail ? template.roles!.filter((role) => role.signerRole === 'signer') : [];
@@ -231,7 +255,7 @@ export function evaluateTemplateHealth(
   // 3. Direct link enabled without ready fields (or while draft / not passed inspection).
   const directLinkEnabled = Boolean(template.directLink?.enabled);
   if (directLinkEnabled) {
-    const inspectNotPassed = template.inspectStatus !== undefined && template.inspectStatus !== 'passed';
+    const inspectNotPassed = anyDocFailed || anyDocPending;
     const templateNotActive = template.status !== 'active';
     if (
       missingSignatureField ||
@@ -259,7 +283,7 @@ export function evaluateTemplateHealth(
   const needsReview = issues.length > 0;
   const status: TemplateHealthStatus = needsReview
     ? 'needs_review'
-    : precision === 'detail'
+    : precision === 'detail' && !anyDocPending
       ? 'ready'
       : 'ok';
 
@@ -305,6 +329,7 @@ export function summarizeLibraryHealth(
   let needsReviewCount = 0;
   let archivedCount = 0;
   const issueCounts: Record<TemplateHealthIssueCode, number> = {
+    inspection_failed: 0,
     missing_signature_field: 0,
     unassigned_role: 0,
     direct_link_unready: 0,

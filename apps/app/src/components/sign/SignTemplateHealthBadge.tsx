@@ -19,6 +19,8 @@ type HealthTranslator = ReturnType<typeof useTranslations<'sign.templates.health
 
 function badgeLabelForIssue(code: TemplateHealthIssueCode, t: HealthTranslator): string {
   switch (code) {
+    case 'inspection_failed':
+      return t('badgeInspectionFailed');
     case 'missing_signature_field':
       return t('badgeMissingSignature');
     case 'unassigned_role':
@@ -32,6 +34,8 @@ function badgeLabelForIssue(code: TemplateHealthIssueCode, t: HealthTranslator):
 
 function detailTextForIssue(issue: TemplateHealthIssue, t: HealthTranslator): string {
   switch (issue.code) {
+    case 'inspection_failed':
+      return t('issueInspectionFailed');
     case 'missing_signature_field':
       return t('issueMissingSignature');
     case 'unassigned_role':

@@ -2004,6 +2004,7 @@ export function SignTemplatesPage() {
         id: detail.template.id,
         status: detail.template.status,
         inspectStatus: detail.template.inspectStatus,
+        documents: detail.documents,
         roleCount: detail.roles.length,
         nonCcRoleCount: detail.roles.filter((r) => r.signerRole !== 'cc').length,
         fieldCount: detail.fields.length,
