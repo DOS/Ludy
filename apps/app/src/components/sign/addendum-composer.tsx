@@ -7,7 +7,6 @@ import { useMutation } from '@tanstack/react-query';
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type RefObject } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
-  COWORKER_ROSTER,
   SIGN_CONTRACT_CURRENCIES,
   vietnamToday,
   type SignContractCurrency,
@@ -178,7 +177,7 @@ export function buildAddendumReferenceClause(input: {
       `This Contract Addendum No. ${cleanNumber} (effective ${cleanEffective}) forms an integral part of "${cleanParent}"`,
     ];
     if (completedLabel) {
-      parts.push(`completed on ${completedLabel}`);
+      parts.push(`completed on ${completedLabel} (UTC+7)`);
     }
     const refs: string[] = [];
     if (cleanCert) refs.push(`Certificate Code: ${cleanCert}`);
@@ -195,7 +194,7 @@ export function buildAddendumReferenceClause(input: {
     `Phụ lục hợp đồng số ${cleanNumber} (hiệu lực từ ngày ${cleanEffective}) là bộ phận không tách rời của Hợp đồng "${cleanParent}"`,
   ];
   if (completedLabel) {
-    parts.push(`đã hoàn tất ký ngày ${completedLabel}`);
+    parts.push(`đã hoàn tất ký ngày ${completedLabel} (UTC+7)`);
   }
   const refs: string[] = [];
   if (cleanCert) refs.push(`Mã chứng thư: ${cleanCert}`);
@@ -432,7 +431,6 @@ export function AddendumComposer({
   const [formError, setFormError] = useState<string | null>(null);
   const wasOpenRef = useRef(false);
   const openGenRef = useRef(0);
-  const gmName = COWORKER_ROSTER.gm.name;
 
   useEffect(() => {
     if (open && !wasOpenRef.current) {
@@ -585,7 +583,7 @@ export function AddendumComposer({
         return;
       }
       if (res.ai === 'busy' || res.ai === 'failed') {
-        setVyNotice(t('vyAiFailedNotice', { gm: gmName }));
+        setVyNotice(t('vyAiFailedNotice'));
         return;
       }
       if (res.suggestedTitle && !titleEdited) {
@@ -608,7 +606,7 @@ export function AddendumComposer({
         );
         setClausesEdited(true);
       } else {
-        setVyNotice(t('vyAiEmptyNotice', { gm: gmName }));
+        setVyNotice(t('vyAiEmptyNotice'));
       }
     },
     onError: (err, requestGen) => {
@@ -618,7 +616,7 @@ export function AddendumComposer({
   });
 
   const createMutation = useMutation({
-    mutationFn: async (): Promise<string> => {
+    mutationFn: async (_requestGen: number): Promise<string> => {
       setFormError(null);
       const cleanTitle = neutralizeClientContractText(title).slice(0, 280);
       if (!cleanTitle) {
@@ -694,15 +692,18 @@ export function AddendumComposer({
       });
       return created.envelopeId;
     },
-    onSuccess: async (envelopeId) => {
+    onSuccess: async (envelopeId, requestGen) => {
       await queryClient.invalidateQueries({ queryKey: ['sign'] });
       toast(t('createdToast'), 'success');
+      if (requestGen !== openGenRef.current) return;
       onOpenChange(false);
       onCreated(envelopeId);
     },
-    onError: (err) => {
+    onError: (err, requestGen) => {
       const msg = errorMessage(err);
-      setFormError(msg);
+      if (requestGen === openGenRef.current) {
+        setFormError(msg);
+      }
       toast(msg, 'error');
     },
   });
@@ -710,7 +711,7 @@ export function AddendumComposer({
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (createMutation.isPending) return;
-    createMutation.mutate();
+    createMutation.mutate(openGenRef.current);
   };
 
   const handleCopyHash = async () => {
@@ -971,7 +972,7 @@ export function AddendumComposer({
           </div>
 
           <section
-            aria-label={t('vySectionHeading', { gm: gmName })}
+            aria-label={t('vySectionHeading')}
             className="space-y-2 rounded-lg border border-border bg-muted/20 p-3"
             data-testid="addendum-vy-section"
           >
@@ -981,7 +982,7 @@ export function AddendumComposer({
             </div>
             <div className="space-y-1">
               <Label htmlFor={vyNoteId} className="text-xs">
-                {t('vyNoteLabel', { gm: gmName })}
+                {t('vyNoteLabel')}
               </Label>
               <div className="flex flex-col gap-2 sm:flex-row">
                 <Input
@@ -1003,9 +1004,7 @@ export function AddendumComposer({
                   onClick={() => vyDraftMutation.mutate(openGenRef.current)}
                   data-testid="addendum-vy-draft-btn"
                 >
-                  {vyDraftMutation.isPending
-                    ? t('vyDraftingButton', { gm: gmName })
-                    : t('vyDraftButton', { gm: gmName })}
+                  {vyDraftMutation.isPending ? t('vyDraftingButton') : t('vyDraftButton')}
                 </AiActionButton>
               </div>
             </div>
@@ -1014,7 +1013,7 @@ export function AddendumComposer({
                 {vyNotice}
               </p>
             ) : (
-              <p className="text-muted-foreground">{t('vyReviewHint', { gm: gmName })}</p>
+              <p className="text-muted-foreground">{t('vyReviewHint')}</p>
             )}
           </section>
 
