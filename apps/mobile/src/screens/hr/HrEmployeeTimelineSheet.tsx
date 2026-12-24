@@ -334,25 +334,32 @@ export function HrEmployeeTimelineSheet(props: HrEmployeeTimelineSheetProps) {
                         itemCurrency,
                         locale,
                       );
-                      if (!formattedAfter) return null;
+                      if (!formattedAfter && !line.inheritedAfter) return null;
                       const sameBasis = line.beforeBasis === line.afterBasis;
                       return (
                         <Text
-                          key={`sched-rate:${line.beforeBasis}:${line.afterBasis}`}
+                          key={`sched-rate:${line.beforeBasis}:${line.afterBasis}:${line.inheritedAfter ? 'inh' : 'new'}`}
                           style={[styles.meta, { color: palette.text }]}
                         >
-                          {sameBasis
-                            ? t('hr.jobPay.queue.payChangeLine', {
-                                basis: t(jobPayBasisMessageKey(line.afterBasis)),
-                                before: formattedBefore ?? t('hr.jobPay.queue.unassigned'),
-                                after: formattedAfter,
-                              })
-                            : t('hr.jobPay.queue.payChangeCrossBasisLine', {
+                          {line.inheritedAfter
+                            ? t('hr.jobPay.queue.payChangeInheritedLine', {
                                 before: formattedBefore ?? t('hr.jobPay.queue.unassigned'),
                                 beforeBasis: t(jobPayBasisMessageKey(line.beforeBasis)),
-                                after: formattedAfter,
+                                after: formattedAfter ?? t('hr.jobPay.queue.unassigned'),
                                 afterBasis: t(jobPayBasisMessageKey(line.afterBasis)),
-                              })}
+                              })
+                            : sameBasis
+                              ? t('hr.jobPay.queue.payChangeLine', {
+                                  basis: t(jobPayBasisMessageKey(line.afterBasis)),
+                                  before: formattedBefore ?? t('hr.jobPay.queue.unassigned'),
+                                  after: formattedAfter ?? t('hr.jobPay.queue.unassigned'),
+                                })
+                              : t('hr.jobPay.queue.payChangeCrossBasisLine', {
+                                  before: formattedBefore ?? t('hr.jobPay.queue.unassigned'),
+                                  beforeBasis: t(jobPayBasisMessageKey(line.beforeBasis)),
+                                  after: formattedAfter ?? t('hr.jobPay.queue.unassigned'),
+                                  afterBasis: t(jobPayBasisMessageKey(line.afterBasis)),
+                                })}
                         </Text>
                       );
                     })
@@ -469,6 +476,9 @@ export function HrEmployeeTimelineSheet(props: HrEmployeeTimelineSheetProps) {
               ev.kind === 'job_pay_change' && isHrJobPayChangeStatus(ev.status)
                 ? ev.status
                 : null;
+            const hideDuplicateSubtitle =
+              (ev.kind === 'employment_started' || ev.kind === 'job_pay_change') &&
+              Boolean(ev.metadata.newTitle || (salaryShown && (prevPay || nextPay || baseWage)));
 
             return (
               <View
@@ -494,7 +504,7 @@ export function HrEmployeeTimelineSheet(props: HrEmployeeTimelineSheetProps) {
                   </View>
                 ) : null}
 
-                {ev.subtitle ? (
+                {ev.subtitle && !hideDuplicateSubtitle ? (
                   <Text style={[styles.meta, { color: palette.muted }]}>{ev.subtitle}</Text>
                 ) : null}
 

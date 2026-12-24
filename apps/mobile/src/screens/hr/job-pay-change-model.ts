@@ -10,9 +10,11 @@ import type { Locale } from '../approvals/format.ts';
 import { readErrorCodeAndStatus } from '../approvals/model.ts';
 import type { OrgRole } from '../conversations/model.ts';
 import {
+  DEFAULT_HR_CURRENCY,
   formatHrMoney,
   formatHrMoneyOrZero,
   formatSignedHrMoneyDelta,
+  getHrCurrencyMinorUnits,
   isGlobalHrPack,
   resolveHrCurrency,
   resolveHrLocalizationPack,
@@ -246,13 +248,15 @@ export interface JobPayChangeRateLine {
   beforeBasis: HrJobPayChangePayBasis;
   afterBasis: HrJobPayChangePayBasis;
   beforeRaw: string | null;
-  afterRaw: string;
+  afterRaw: string | null;
+  inheritedAfter?: boolean;
 }
 
 /**
  * Collects a Before/After pay line for EVERY non-null new rate column (`newBaseWage`,
- * `newHourlyRate`, `newPieceRate`) regardless of `newPayBasis`, so an approval card or
- * scheduled banner can never hide a saved pay change from the reviewer. Always pairs the
+ * `newHourlyRate`, `newPieceRate`) regardless of `newPayBasis`, AND for a pay-basis switch
+ * whose target rate was left blank (showing the inherited stored rate), so an approval card
+ * or scheduled banner can never hide a saved pay change from the reviewer. Always pairs the
  * previous pay in force (`previousPayBasis` + its active rate) with its own `beforeBasis`
  * so basis transitions never mislabel a monthly wage as hourly or show a stale unused column.
  */
@@ -300,17 +304,38 @@ export function collectJobPayChangeRateLines(
       afterRaw: item.newPieceRate,
     });
   }
+  if (
+    item.newPayBasis !== null &&
+    item.newPayBasis !== beforeBasis &&
+    !lines.some((line) => line.afterBasis === item.newPayBasis)
+  ) {
+    const inheritedRate = resolvePayRateForBasis(item.newPayBasis, {
+      baseWage: item.previousBaseWage,
+      hourlyRate: item.previousHourlyRate,
+      pieceRate: item.previousPieceRate,
+    });
+    lines.push({
+      beforeBasis,
+      afterBasis: item.newPayBasis,
+      beforeRaw,
+      afterRaw: inheritedRate,
+      inheritedAfter: true,
+    });
+  }
   return lines;
 }
 
 /**
  * Normalizes a non-negative decimal string strictly according to locale (`.` thousands and `,`
- * decimal in `vi`; `,` thousands and `.` decimal in `en`) up to 16 integer digits and 4 decimal
- * places for Stage 43 `zHrStage43Money`. Allows zero. Returns `null` when empty or invalid.
+ * decimal in `vi`; `,` thousands and `.` decimal in `en`) AND currency ISO 4217 minor-unit
+ * precision (`getHrCurrencyMinorUnits(currency)`) BEFORE trimming trailing zeros, so grouped
+ * inputs like `50.000` (VND in `en`) or `1,500` (USD in `vi`) are rejected instead of being
+ * silently divided by 1000. Allows zero. Returns `null` when empty or invalid.
  */
 export function normalizeStage43MoneyInput(
   raw: string | null | undefined,
   locale: Locale = 'vi',
+  currency: string = DEFAULT_HR_CURRENCY,
 ): string | null {
   if (typeof raw !== 'string') return null;
   const stripped = raw.replace(/\s+/g, '').replace(/[₫đ]/gi, '').trim();
@@ -319,6 +344,7 @@ export function normalizeStage43MoneyInput(
     return null;
   }
 
+  const minorUnits = Math.min(4, getHrCurrencyMinorUnits(currency));
   const groupSep = locale === 'vi' ? '.' : ',';
   const decimalSep = locale === 'vi' ? ',' : '.';
   const decParts = stripped.split(decimalSep);
@@ -328,7 +354,12 @@ export function normalizeStage43MoneyInput(
   const fracSegment = decParts.length === 2 ? (decParts[1] ?? '') : '';
   if (!intSegment) return null;
   if (decParts.length === 2) {
-    if (fracSegment.length < 1 || fracSegment.length > 4 || !/^\d+$/.test(fracSegment)) {
+    if (
+      minorUnits === 0 ||
+      fracSegment.length < 1 ||
+      fracSegment.length > minorUnits ||
+      !/^\d+$/.test(fracSegment)
+    ) {
       return null;
     }
   }
@@ -715,9 +746,10 @@ function cleanOptionalId(raw: string | null | undefined): string | undefined {
 export function buildJobPayChangePreviewInput(
   draft: JobPayChangeDraftForm,
   locale: Locale = 'vi',
+  currency: string = DEFAULT_HR_CURRENCY,
 ):
   | { ok: true; payload: HrJobPayChangePreviewInput }
-  | { ok: false; reason: 'validation' | 'no-delta' } {
+  | { ok: false; reason: 'validation' | 'no-delta' | 'rate-required' } {
   const employeeId = cleanOptionalId(draft.employeeId);
   const effectiveOn = draft.effectiveOn.trim();
   if (!employeeId || !isValidLocalIsoDate(effectiveOn)) {
@@ -741,25 +773,31 @@ export function buildJobPayChangePreviewInput(
 
   if (newPayBasis === undefined || newPayBasis === 'monthly') {
     if (draft.newBaseWage.trim().length > 0) {
-      const parsed = normalizeStage43MoneyInput(draft.newBaseWage, locale);
+      const parsed = normalizeStage43MoneyInput(draft.newBaseWage, locale, currency);
       if (!parsed) return { ok: false, reason: 'validation' };
       newBaseWage = parsed;
+    } else if (newPayBasis === 'monthly') {
+      return { ok: false, reason: 'rate-required' };
     }
   }
 
   if (newPayBasis === undefined || newPayBasis === 'hourly') {
     if (draft.newHourlyRate.trim().length > 0) {
-      const parsed = normalizeStage43MoneyInput(draft.newHourlyRate, locale);
+      const parsed = normalizeStage43MoneyInput(draft.newHourlyRate, locale, currency);
       if (!parsed) return { ok: false, reason: 'validation' };
       newHourlyRate = parsed;
+    } else if (newPayBasis === 'hourly') {
+      return { ok: false, reason: 'rate-required' };
     }
   }
 
   if (newPayBasis === undefined || newPayBasis === 'piece_rate') {
     if (draft.newPieceRate.trim().length > 0) {
-      const parsed = normalizeStage43MoneyInput(draft.newPieceRate, locale);
+      const parsed = normalizeStage43MoneyInput(draft.newPieceRate, locale, currency);
       if (!parsed) return { ok: false, reason: 'validation' };
       newPieceRate = parsed;
+    } else if (newPayBasis === 'piece_rate') {
+      return { ok: false, reason: 'rate-required' };
     }
   }
 
@@ -798,10 +836,11 @@ export function buildJobPayChangePreviewInput(
 export function buildJobPayChangeCreateInput(
   draft: JobPayChangeDraftForm,
   locale: Locale = 'vi',
+  currency: string = DEFAULT_HR_CURRENCY,
 ):
   | { ok: true; payload: HrJobPayChangeCreateInput }
-  | { ok: false; reason: 'validation' | 'no-delta' } {
-  const base = buildJobPayChangePreviewInput(draft, locale);
+  | { ok: false; reason: 'validation' | 'no-delta' | 'rate-required' } {
+  const base = buildJobPayChangePreviewInput(draft, locale, currency);
   if (!base.ok) return base;
 
   const reasonCode = cleanTrimmedText(draft.reasonCode, HR_JOB_PAY_REASON_CODE_MAX);
@@ -1002,10 +1041,10 @@ export function buildDeterministicJobPayChangeBrief(
             aliases: [],
             summaryVi: preview.riskFindings.some((f) => f.code === 'below_regional_min_wage')
               ? 'Phát hiện mức lương mới thấp hơn mức lương tối thiểu vùng.'
-              : 'Không ghi nhận cảnh báo trần BHXH hoặc mức lương tối thiểu vùng.',
+              : 'Không phát hiện vi phạm lương tối thiểu vùng trong bản xem trước; trần BHXH chưa được đánh giá ở chế độ dự phòng cục bộ.',
             summaryEn: preview.riskFindings.some((f) => f.code === 'below_regional_min_wage')
               ? 'New wage is below the applicable regional minimum wage.'
-              : 'No statutory insurance ceiling or minimum-wage violation flagged.',
+              : 'No regional minimum-wage violation in preview; statutory insurance ceiling was not evaluated in local fallback.',
           },
         ]),
     {
@@ -1018,10 +1057,10 @@ export function buildDeterministicJobPayChangeBrief(
       aliases: [],
       summaryVi: preview.riskFindings.some((f) => f.code === 'locked_payroll_month_conflict')
         ? 'Kỳ lương áp dụng đang bị khóa hoặc đã chốt duyệt.'
-        : 'Không có xung đột kỳ lương khóa hoặc điều khoản hợp đồng.',
+        : 'Không phát hiện kỳ lương bị khóa trong bản xem trước; xung đột thử việc và hợp đồng chưa được đánh giá ở chế độ dự phòng cục bộ.',
       summaryEn: preview.riskFindings.some((f) => f.code === 'locked_payroll_month_conflict')
         ? 'Target payroll month is locked or already approved.'
-        : 'No locked payroll month or contract conflict flagged.',
+        : 'No locked payroll month in preview; probation and contract conflicts were not evaluated in local fallback.',
     },
     {
       code: 'reporting_hierarchy_risk',
@@ -1029,8 +1068,10 @@ export function buildDeterministicJobPayChangeBrief(
       count: 0,
       llmCost: 0,
       aliases: [],
-      summaryVi: 'Cây báo cáo quản lý chưa ghi nhận vòng lặp.',
-      summaryEn: 'No reporting hierarchy cycle flagged.',
+      summaryVi:
+        'Cây báo cáo quản lý chưa được đánh giá ở chế độ dự phòng cục bộ; máy chủ vẫn kiểm tra vòng lặp khi gửi yêu cầu.',
+      summaryEn:
+        'Reporting hierarchy was not evaluated in local fallback; the server still checks for cycles on submit.',
     },
     {
       code: 'large_compensation_delta',
@@ -1472,6 +1513,21 @@ export function jobPayBasisMessageKey(basis: HrJobPayChangePayBasis): MessageKey
       return 'hr.jobPay.payBasis.hourly';
     case 'piece_rate':
       return 'hr.jobPay.payBasis.piece_rate';
+  }
+}
+
+export function jobPayRiskFindingMessageKey(code: HrJobPayChangeRiskCode): MessageKey {
+  switch (code) {
+    case 'below_regional_min_wage':
+      return 'hr.jobPay.preview.risk.below_regional_min_wage';
+    case 'locked_payroll_month_conflict':
+      return 'hr.jobPay.preview.risk.locked_payroll_month_conflict';
+    case 'extreme_pay_delta':
+      return 'hr.jobPay.preview.risk.extreme_pay_delta';
+    case 'mid_month_effective_proration':
+      return 'hr.jobPay.preview.risk.mid_month_effective_proration';
+    case 'pay_reduction':
+      return 'hr.jobPay.preview.risk.pay_reduction';
   }
 }
 

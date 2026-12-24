@@ -89,6 +89,7 @@ import {
   jobPayCheckSeverityTone,
   jobPayQueueFilterMessageKey,
   jobPayQueueFilterTabLabelKey,
+  jobPayRiskFindingMessageKey,
   shouldBumpMutationEpochForPurgeTrigger,
   shouldFallbackToDeterministicJobPayBrief,
   type HrJobPayChangeBriefResult,
@@ -538,8 +539,22 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
   }, [refreshSignal, isReadOnly, isActive, isAppActive, canManage, refetchChanges, refetchEmployees]);
 
   const employees = employeesQuery.data ?? [];
+  const activeEmployees = useMemo(
+    () => employees.filter((emp) => emp.status === 'active'),
+    [employees],
+  );
   const departments = departmentsQuery.data ?? [];
   const locations = locationsQuery.data?.locations ?? [];
+  const isEmployeesStaleError =
+    employeesQuery.isError && employeesQuery.error.message === 'stale-session';
+  const employeesErrorReason =
+    employeesQuery.isError && !isEmployeesStaleError
+      ? (employeesQuery.error.reason ?? 'refused')
+      : null;
+  const departmentsLoadFailed =
+    departmentsQuery.isError && departmentsQuery.error.message !== 'stale-session';
+  const locationsLoadFailed =
+    locationsQuery.isError && locationsQuery.error.message !== 'stale-session';
   const timelineUpcomingSource = needsSeparateScheduledQuery
     ? (timelineScheduledQuery.data?.items ?? [])
     : allChanges;
@@ -580,12 +595,14 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
 
   const filteredEmployees = useMemo(() => {
     const query = employeeSearch.trim().toLowerCase();
-    if (!query) return employees.slice(0, 20);
-    return employees.filter((emp) => emp.displayName.toLowerCase().includes(query)).slice(0, 20);
-  }, [employees, employeeSearch]);
+    if (!query) return activeEmployees.slice(0, 20);
+    return activeEmployees
+      .filter((emp) => emp.displayName.toLowerCase().includes(query))
+      .slice(0, 20);
+  }, [activeEmployees, employeeSearch]);
 
   const filteredManagers = useMemo(() => {
-    const candidates = employees.filter((emp) => emp.id !== draft.employeeId);
+    const candidates = activeEmployees.filter((emp) => emp.id !== draft.employeeId);
     const query = managerSearch.trim().toLowerCase();
     const matched = query
       ? candidates.filter((emp) => emp.displayName.toLowerCase().includes(query))
@@ -599,7 +616,7 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
       if (selected) return [selected, ...sliced];
     }
     return sliced;
-  }, [employees, draft.employeeId, draft.newManagerEmployeeId, managerSearch]);
+  }, [activeEmployees, draft.employeeId, draft.newManagerEmployeeId, managerSearch]);
 
   const selectedEmployee = useMemo(
     () => employees.find((emp) => emp.id === selectedEmployeeId) ?? null,
@@ -697,6 +714,7 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
         draft,
         role,
         locale,
+        currency,
       );
       if (!isRequestFresh(epoch, scope) || draftVersionRef.current !== draftVersion) return;
       if (!outcome.ok) {
@@ -718,12 +736,22 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
         setPreviewBusy(false);
       }
     }
-  }, [isReadOnly, previewBusy, client, draft, role, locale, isRequestFresh, notifyScopeRevokedOnce]);
+  }, [
+    isReadOnly,
+    previewBusy,
+    client,
+    draft,
+    role,
+    locale,
+    currency,
+    isRequestFresh,
+    notifyScopeRevokedOnce,
+  ]);
 
   const handleRunDraftBrief = useCallback(
     async (checksOnly: boolean) => {
       if (isReadOnly || draftBriefBusy) return;
-      const built = buildJobPayChangePreviewInput(draft, locale);
+      const built = buildJobPayChangePreviewInput(draft, locale, currency);
       if (!built.ok) {
         setActionError(t(jobPayChangeFailureMessageKey(built.reason)));
         return;
@@ -779,6 +807,7 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
       draft,
       client,
       locale,
+      currency,
       role,
       isRequestFresh,
       notifyScopeRevokedOnce,
@@ -840,6 +869,7 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
         draft,
         role,
         locale,
+        currency,
       );
       if (!isMutationFresh(mutationEpoch, scope)) return;
       if (!outcome.ok) {
@@ -875,6 +905,7 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
     draft,
     role,
     locale,
+    currency,
     isMutationFresh,
     notifyScopeRevokedOnce,
     selectedEmployeeId,
@@ -1318,7 +1349,17 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
           ]}
         />
 
-        {filteredEmployees.length === 0 ? (
+        {isReadOnly ? null : employeesQuery.isPending && employeesQuery.isFetching ? (
+          <View style={{ paddingVertical: 8, alignItems: 'center', gap: 6 }}>
+            <ActivityIndicator accessibilityLabel={t('hr.jobPay.employeePicker.loading')} />
+            <Body tone="muted">{t('hr.jobPay.employeePicker.loading')}</Body>
+          </View>
+        ) : employeesErrorReason && employeesErrorReason !== 'kernel-step-up' ? (
+          <Banner tone="warn">
+            <Body tone="warning">{t('hr.jobPay.employeePicker.loadError')}</Body>
+            <SecondaryButton label={t('home.retry')} onPress={() => void refetchEmployees()} />
+          </Banner>
+        ) : filteredEmployees.length === 0 ? (
           <Body tone="muted">{t('hr.jobPay.employeePicker.empty')}</Body>
         ) : (
           <ScrollView
@@ -1337,6 +1378,10 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
             ))}
           </ScrollView>
         )}
+
+        {employees.length >= 500 ? (
+          <Body tone="muted">{t('hr.jobPay.employeePicker.truncatedHint')}</Body>
+        ) : null}
 
         {selectedEmployee ? (
           <View style={styles.actionsRow}>
@@ -1458,7 +1503,15 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
             ]}
           />
 
-          {departments.length > 0 ? (
+          {departmentsLoadFailed ? (
+            <Banner tone="warn">
+              <Body tone="warning">{t('hr.jobPay.form.departmentLoadError')}</Body>
+              <SecondaryButton
+                label={t('home.retry')}
+                onPress={() => void departmentsQuery.refetch()}
+              />
+            </Banner>
+          ) : departments.length > 0 ? (
             <View style={{ gap: 6 }}>
               <Text style={[styles.meta, { color: palette.muted }]}>
                 {t('hr.jobPay.form.departmentLabel')}
@@ -1486,7 +1539,15 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
             </View>
           ) : null}
 
-          {locations.length > 0 ? (
+          {locationsLoadFailed ? (
+            <Banner tone="warn">
+              <Body tone="warning">{t('hr.jobPay.form.locationLoadError')}</Body>
+              <SecondaryButton
+                label={t('home.retry')}
+                onPress={() => void locationsQuery.refetch()}
+              />
+            </Banner>
+          ) : locations.length > 0 ? (
             <View style={{ gap: 6 }}>
               <Text style={[styles.meta, { color: palette.muted }]}>
                 {t('hr.jobPay.form.locationLabel')}
@@ -1514,7 +1575,7 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
             </View>
           ) : null}
 
-          {employees.length > 1 ? (
+          {activeEmployees.length > 1 ? (
             <View style={{ gap: 6 }}>
               <Text style={[styles.meta, { color: palette.muted }]}>
                 {t('hr.jobPay.form.managerLabel')}
@@ -1880,7 +1941,7 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
                               : 'normal'
                         }
                       >
-                        {finding.detail}
+                        {t(jobPayRiskFindingMessageKey(finding.code))}
                       </Body>
                     </Banner>
                   ))}
@@ -2084,28 +2145,47 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
                     itemCurrency,
                     locale,
                   );
-                  if (!formattedAfter) return null;
+                  if (!formattedAfter && !line.inheritedAfter) return null;
                   const sameBasis = line.beforeBasis === line.afterBasis;
                   return (
                     <Text
-                      key={`rate:${line.beforeBasis}:${line.afterBasis}`}
+                      key={`rate:${line.beforeBasis}:${line.afterBasis}:${line.inheritedAfter ? 'inh' : 'new'}`}
                       style={[styles.body, { color: palette.text, fontWeight: '600' }]}
                     >
-                      {sameBasis
-                        ? t('hr.jobPay.queue.payChangeLine', {
-                            basis: t(jobPayBasisMessageKey(line.afterBasis)),
-                            before: formattedBefore ?? t('hr.jobPay.queue.unassigned'),
-                            after: formattedAfter,
-                          })
-                        : t('hr.jobPay.queue.payChangeCrossBasisLine', {
+                      {line.inheritedAfter
+                        ? t('hr.jobPay.queue.payChangeInheritedLine', {
                             before: formattedBefore ?? t('hr.jobPay.queue.unassigned'),
                             beforeBasis: t(jobPayBasisMessageKey(line.beforeBasis)),
-                            after: formattedAfter,
+                            after: formattedAfter ?? t('hr.jobPay.queue.unassigned'),
                             afterBasis: t(jobPayBasisMessageKey(line.afterBasis)),
-                          })}
+                          })
+                        : sameBasis
+                          ? t('hr.jobPay.queue.payChangeLine', {
+                              basis: t(jobPayBasisMessageKey(line.afterBasis)),
+                              before: formattedBefore ?? t('hr.jobPay.queue.unassigned'),
+                              after: formattedAfter ?? t('hr.jobPay.queue.unassigned'),
+                            })
+                          : t('hr.jobPay.queue.payChangeCrossBasisLine', {
+                              before: formattedBefore ?? t('hr.jobPay.queue.unassigned'),
+                              beforeBasis: t(jobPayBasisMessageKey(line.beforeBasis)),
+                              after: formattedAfter ?? t('hr.jobPay.queue.unassigned'),
+                              afterBasis: t(jobPayBasisMessageKey(line.afterBasis)),
+                            })}
                     </Text>
                   );
                 })}
+
+                {item.reasonCode ? (
+                  <Text style={[styles.meta, { color: palette.muted }]}>
+                    {t('hr.jobPay.queue.reasonCodeLine', { reasonCode: item.reasonCode })}
+                  </Text>
+                ) : null}
+
+                {item.note ? (
+                  <Text style={[styles.meta, { color: palette.muted }]}>
+                    {t('hr.jobPay.queue.noteLine', { note: item.note })}
+                  </Text>
+                ) : null}
 
                 {item.decisionNote ? (
                   <Text style={[styles.meta, { color: palette.muted }]}>

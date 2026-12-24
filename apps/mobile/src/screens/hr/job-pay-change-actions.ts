@@ -7,6 +7,7 @@
 import type { LudyClient } from '@ludy/client';
 import type { Locale } from '../approvals/format.ts';
 import type { OrgRole } from '../conversations/model.ts';
+import { DEFAULT_HR_CURRENCY } from './currency.ts';
 import {
   buildEmployeeTimelineInput,
   buildJobPayChangeApplyDueInput,
@@ -79,8 +80,8 @@ export async function loadJobPayChangeEmployees(
   }
   try {
     const value = await deps.client.hr.payroll.employees.list({
-      status: 'active',
-      limit: 200,
+      status: 'all',
+      limit: 500,
     });
     return { ok: true, value };
   } catch (error) {
@@ -153,6 +154,7 @@ export async function previewJobPayChange(
   draft: JobPayChangeDraftForm,
   role: OrgRole,
   locale: Locale = 'vi',
+  currency: string = DEFAULT_HR_CURRENCY,
 ): Promise<HrJobPayChangeOutcome<HrJobPayChangePreviewResult>> {
   if (!canManageJobPayChanges(role)) {
     return { ok: false, reason: 'forbidden' };
@@ -160,7 +162,7 @@ export async function previewJobPayChange(
   if (deps.isOffline) {
     return { ok: false, reason: 'offline' };
   }
-  const built = buildJobPayChangePreviewInput(draft, locale);
+  const built = buildJobPayChangePreviewInput(draft, locale, currency);
   if (!built.ok) {
     return { ok: false, reason: built.reason };
   }
@@ -177,6 +179,7 @@ export async function createJobPayChange(
   draft: JobPayChangeDraftForm,
   role: OrgRole,
   locale: Locale = 'vi',
+  currency: string = DEFAULT_HR_CURRENCY,
 ): Promise<HrJobPayChangeOutcome<HrJobPayChangeView>> {
   if (!canManageJobPayChanges(role)) {
     return { ok: false, reason: 'forbidden' };
@@ -184,7 +187,7 @@ export async function createJobPayChange(
   if (deps.isOffline) {
     return { ok: false, reason: 'offline' };
   }
-  const built = buildJobPayChangeCreateInput(draft, locale);
+  const built = buildJobPayChangeCreateInput(draft, locale, currency);
   if (!built.ok) {
     return { ok: false, reason: built.reason };
   }

@@ -69,6 +69,7 @@ import {
   HR_JOB_PAY_CHANGE_KINDS,
   HR_JOB_PAY_CHANGE_PAY_BASES,
   HR_JOB_PAY_CHANGE_QUEUE_FILTERS,
+  HR_JOB_PAY_CHANGE_RISK_CODES,
   HR_JOB_PAY_CHANGE_STATUSES,
   HR_TIMELINE_FILTER_CATEGORIES,
   isClosedJobPayTimelineEvent,
@@ -87,6 +88,7 @@ import {
   jobPayCheckSeverityTone,
   jobPayQueueFilterMessageKey,
   jobPayQueueFilterTabLabelKey,
+  jobPayRiskFindingMessageKey,
   normalizeStage43MoneyInput,
   projectSalaryFreeStaffMilestones,
   projectSalaryFreeTimelineEvents,
@@ -453,6 +455,18 @@ describe('Stage 43 S43-4: Contract Zod Schema Sync (@ludy/kernel-contract)', () 
       );
     }
 
+    // Selecting an explicit pay basis without its rate returns rate-required (never silent fallback)
+    const blankBasisDraft = createEmptyJobPayChangeDraft(EMP_ID_1, '2027-02-01');
+    blankBasisDraft.newPayBasis = 'monthly';
+    expect(buildJobPayChangePreviewInput(blankBasisDraft, 'vi', 'VND')).toEqual({
+      ok: false,
+      reason: 'rate-required',
+    });
+    expect(buildJobPayChangeCreateInput(blankBasisDraft, 'vi', 'VND')).toEqual({
+      ok: false,
+      reason: 'rate-required',
+    });
+
     // Empty delta is refused before RPC
     const emptyDraft = createEmptyJobPayChangeDraft(EMP_ID_1, '2027-02-01');
     expect(buildJobPayChangePreviewInput(emptyDraft)).toEqual({ ok: false, reason: 'no-delta' });
@@ -658,6 +672,45 @@ describe('Stage 43 S43-4: VN + Global Adaptive Preview, BigInt Money Formatting,
         afterRaw: '95000',
       },
     ]);
+
+    // Pay-basis switches with blank new rate surface the inherited stored rate explicitly
+    const blankHourlyToMonthly = makeChangeView({
+      previousPayBasis: 'hourly',
+      newPayBasis: 'monthly',
+      previousBaseWage: '18000000',
+      previousHourlyRate: '80000',
+      newBaseWage: null,
+      newHourlyRate: null,
+      newPieceRate: null,
+    });
+    expect(collectJobPayChangeRateLines(blankHourlyToMonthly)).toEqual([
+      {
+        beforeBasis: 'hourly',
+        afterBasis: 'monthly',
+        beforeRaw: '80000',
+        afterRaw: '18000000',
+        inheritedAfter: true,
+      },
+    ]);
+
+    const blankMonthlyToHourly = makeChangeView({
+      previousPayBasis: 'monthly',
+      newPayBasis: 'hourly',
+      previousBaseWage: '18000000',
+      previousHourlyRate: null,
+      newBaseWage: null,
+      newHourlyRate: null,
+      newPieceRate: null,
+    });
+    expect(collectJobPayChangeRateLines(blankMonthlyToHourly)).toEqual([
+      {
+        beforeBasis: 'monthly',
+        afterBasis: 'hourly',
+        beforeRaw: '18000000',
+        afterRaw: null,
+        inheritedAfter: true,
+      },
+    ]);
   });
 
   it('computes 1st of next month preset (including year rollover), validates ISO dates, payroll effective month, and money inputs', () => {
@@ -688,23 +741,32 @@ describe('Stage 43 S43-4: VN + Global Adaptive Preview, BigInt Money Formatting,
       isMidMonth: false,
     });
 
-    // Locale-aware money parsing: vi uses '.' thousands & ',' decimal; en uses ',' thousands & '.' decimal
-    expect(normalizeStage43MoneyInput(' 24000000 ', 'vi')).toBe('24000000');
-    expect(normalizeStage43MoneyInput('35.000', 'vi')).toBe('35000');
-    expect(normalizeStage43MoneyInput('25.000.000', 'vi')).toBe('25000000');
-    expect(normalizeStage43MoneyInput('150,5', 'vi')).toBe('150.5');
-    expect(normalizeStage43MoneyInput('1.250,5000', 'vi')).toBe('1250.5');
-    expect(normalizeStage43MoneyInput('0', 'vi')).toBe('0');
-    expect(normalizeStage43MoneyInput('35.00', 'vi')).toBeNull();
-    expect(normalizeStage43MoneyInput('1250,50001', 'vi')).toBeNull();
+    // Locale + currency minor-unit money parsing prevents 1000x shrink across locales
+    expect(normalizeStage43MoneyInput(' 24000000 ', 'vi', 'VND')).toBe('24000000');
+    expect(normalizeStage43MoneyInput('35.000', 'vi', 'VND')).toBe('35000');
+    expect(normalizeStage43MoneyInput('25.000.000', 'vi', 'VND')).toBe('25000000');
+    expect(normalizeStage43MoneyInput('0', 'vi', 'VND')).toBe('0');
+    // VND (0 minor units) rejects decimal separators in both en and vi so 50.000 in en never becomes 50
+    expect(normalizeStage43MoneyInput('50.000', 'en', 'VND')).toBeNull();
+    expect(normalizeStage43MoneyInput('500.000', 'en', 'VND')).toBeNull();
+    expect(normalizeStage43MoneyInput('35,5', 'vi', 'VND')).toBeNull();
+    expect(normalizeStage43MoneyInput('35.00', 'vi', 'VND')).toBeNull();
+    expect(normalizeStage43MoneyInput('50,000', 'en', 'VND')).toBe('50000');
 
-    expect(normalizeStage43MoneyInput('1,250.500', 'en')).toBe('1250.5');
-    expect(normalizeStage43MoneyInput('1250.5000', 'en')).toBe('1250.5');
-    expect(normalizeStage43MoneyInput('35.000', 'en')).toBe('35');
-    expect(normalizeStage43MoneyInput('1250.50001', 'en')).toBeNull();
-    expect(normalizeStage43MoneyInput('-100', 'en')).toBeNull();
-    expect(normalizeStage43MoneyInput('abc', 'vi')).toBeNull();
-    expect(normalizeStage43MoneyInput('  ', 'vi')).toBeNull();
+    // USD (2 minor units) rejects 3 raw fraction digits BEFORE trimming zeros so 1,500 in vi never becomes 1.5
+    expect(normalizeStage43MoneyInput('1,500', 'vi', 'USD')).toBeNull();
+    expect(normalizeStage43MoneyInput('1.500,50', 'vi', 'USD')).toBe('1500.5');
+    expect(normalizeStage43MoneyInput('150,5', 'vi', 'USD')).toBe('150.5');
+    expect(normalizeStage43MoneyInput('1,250.50', 'en', 'USD')).toBe('1250.5');
+    expect(normalizeStage43MoneyInput('1250.500', 'en', 'USD')).toBeNull();
+
+    // KWD (3 minor units) and CLF (4 minor units) allow up to their minor units
+    expect(normalizeStage43MoneyInput('1,250.500', 'en', 'KWD')).toBe('1250.5');
+    expect(normalizeStage43MoneyInput('1.250,5000', 'vi', 'CLF')).toBe('1250.5');
+    expect(normalizeStage43MoneyInput('1250.50001', 'en', 'CLF')).toBeNull();
+    expect(normalizeStage43MoneyInput('-100', 'en', 'USD')).toBeNull();
+    expect(normalizeStage43MoneyInput('abc', 'vi', 'VND')).toBeNull();
+    expect(normalizeStage43MoneyInput('  ', 'vi', 'VND')).toBeNull();
 
     // Transient app-background keeps in-flight mutation epoch alive while destructive triggers invalidate it
     expect(shouldBumpMutationEpochForPurgeTrigger('app-background')).toBe(false);
@@ -728,6 +790,9 @@ describe('Stage 43 S43-4: VN + Global Adaptive Preview, BigInt Money Formatting,
     for (const code of HR_JOB_PAY_CHANGE_CHECK_CODES) {
       expect(jobPayCheckCodeMessageKey(code)).toBe(`hr.jobPay.ly.check.${code}`);
     }
+    for (const riskCode of HR_JOB_PAY_CHANGE_RISK_CODES) {
+      expect(jobPayRiskFindingMessageKey(riskCode)).toBe(`hr.jobPay.preview.risk.${riskCode}`);
+    }
     expect(jobPayCheckSeverityTone('block')).toBe('danger');
     expect(jobPayCheckSeverityTone('warn')).toBe('warn');
     expect(jobPayCheckSeverityTone('info')).toBe('info');
@@ -748,6 +813,13 @@ describe('Stage 43 S43-4: VN + Global Adaptive Preview, BigInt Money Formatting,
 
     const vnBrief = buildDeterministicJobPayChangeBrief(makeVnPreview(), 'vi', 'off');
     expect(vnBrief.checks.map((c) => c.code)).toEqual([...HR_JOB_PAY_CHANGE_CHECK_CODES]);
+    // Local fallback clearly discloses checks that were not evaluated offline
+    expect(vnBrief.checks.find((c) => c.code === 'reporting_hierarchy_risk')?.summaryEn).toContain(
+      'not evaluated',
+    );
+    expect(
+      vnBrief.checks.find((c) => c.code === 'probation_or_contract_conflict')?.summaryEn,
+    ).toContain('not evaluated');
 
     const globalBrief = buildDeterministicJobPayChangeBrief(makeGlobalPreview(), 'en', 'off');
     expect(globalBrief.ai).toEqual({ ok: false, reason: 'off' });
