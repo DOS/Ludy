@@ -165,6 +165,16 @@ describe('inbox search and kind filters', () => {
     }
   });
 
+  it('finds an advance and a supplier payment by the party the list names, and exports it', () => {
+    const titled = { direction: null, sellerName: null, title: 'Chi 500000 VND cho nhà cung cấp' } as const;
+    const payment = row('p', { ...titled, kind: SUPPLIER_PAYMENT_KIND, partyName: 'Công ty Hồng Hà' });
+    const advance = row('q', { ...titled, kind: ADVANCE_REQUEST_KIND, partyName: 'Phạm Quốc Đạt' });
+    expect([payment, advance].filter((item) => matchesInboxSearch(item, inboxSearchTokens('hong ha')))).toEqual([payment]);
+    expect([payment, advance].filter((item) => matchesInboxSearch(item, inboxSearchTokens('quoc dat')))).toEqual([advance]);
+    const parties = csvOf([payment, advance, row('r', { ...titled, kind: REVERSAL_KIND })]).split('\r\n').slice(1).map((line) => line.split(',')[0]);
+    expect(parties).toEqual(['Công ty Hồng Hà', 'Phạm Quốc Đạt', '']);
+  });
+
   it('puts each kind in one filter, and a kind no filter names in all only', () => {
     const kinds = [
       'finance.purchase', VOUCHER_KIND, SUPPLIER_PAYMENT_KIND, JOURNAL_VOUCHER_KIND, ADVANCE_REQUEST_KIND, ADVANCE_REFUND_KIND, EXPENSE_CLAIM_KIND, REVERSAL_KIND, 'kernel.conversation_reply',

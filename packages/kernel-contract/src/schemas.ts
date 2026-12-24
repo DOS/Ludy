@@ -764,6 +764,10 @@ export const zInboxItem = z.object({
   sellerName: z.string().nullable(),
   // The customer of a sale (the seller is the org itself); null otherwise.
   buyerName: z.string().nullable(),
+  // The other party of a proposal that is not an invoice (#12347): a voucher's party or person, the employee of an
+  // advance or an expense claim, the supplier of a payment. Null for an invoice (its seller and buyer are above) and for
+  // a kind with no single party. Only kernel.inbox.list sets it.
+  partyName: z.string().max(500).nullable().optional(),
   // The legal entity the proposal is recorded in: the one its revision names (#1543), else the proposal's own (#1538,
   // the entity of its reading or of its request), which an edit never changes (#1764). Null only for a list row whose
   // stored value is not an id.

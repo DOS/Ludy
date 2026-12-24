@@ -555,6 +555,13 @@ export const inboxList = defineQuery({
         sql<string | null>`left(CASE WHEN kind IN (${VOUCHER_KIND}, ${JOURNAL_VOUCHER_KIND}, ${ADVANCE_REQUEST_KIND}, ${ADVANCE_REFUND_KIND}, ${EXPENSE_CLAIM_KIND}) THEN payload ->> 'date' ELSE payload #>> '{invoice,issueDate}' END, 10)`.as('issue_date'),
         // The invoice's own currency while its amounts are still in it (#12347): once a rate is set (#918) they are in the book currency.
         sql<string | null>`left(CASE WHEN kind = ${PURCHASE_KIND} AND payload #>> '{invoice,foreign,currency}' IS NULL THEN payload #>> '{invoice,currency}' END, 10)`.as('invoice_currency'),
+        // The other party of a proposal that is not an invoice (#12347). A supplier payment names its supplier by id only: the name is read in the same org under the party table's own row security, by its primary key.
+        sql<string | null>`left(CASE
+          WHEN kind = ${VOUCHER_KIND} THEN coalesce(payload #>> '{party,name}', payload ->> 'personName')
+          WHEN kind IN (${ADVANCE_REQUEST_KIND}, ${ADVANCE_REFUND_KIND}, ${EXPENSE_CLAIM_KIND}) THEN payload ->> 'partyName'
+          WHEN kind = ${SUPPLIER_PAYMENT_KIND} AND payload ->> 'partyId' ~* '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
+            THEN (SELECT s.name FROM ludy_kernel.party s WHERE s.org_id = ludy_kernel.proposal.org_id AND s.id = (ludy_kernel.proposal.payload ->> 'partyId')::uuid)
+          END, 500)`.as('party_name'),
         // The requesting agent's name, read in the same org under the agent table's own row security (no cross-org read).
         sql<string | null>`(SELECT a.display_name FROM ludy_kernel.agent a WHERE a.org_id = ludy_kernel.proposal.org_id AND a.id = ludy_kernel.proposal.requested_by_agent)`.as('agent_name'),
         countChecksSql('fail').as('failed_checks'),
@@ -633,6 +640,7 @@ export const inboxList = defineQuery({
         revision: row.revision,
         sellerName: row.seller_name,
         buyerName: row.kind === PURCHASE_KIND && row.is_sale ? row.buyer_name : null,
+        partyName: row.party_name,
         legalEntityId: revisionLegalEntity(row.kind, row.named_entity, row.legal_entity_id),
         total,
         currency: listedCurrency(row.invoice_currency),

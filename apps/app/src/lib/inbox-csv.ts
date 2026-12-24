@@ -19,7 +19,7 @@ import {
   sanitizeRecurringCsvSegment,
 } from './recurring-sales-invoices-csv.ts';
 import { REVERSAL_KIND } from './reversal.ts';
-import { highConfidenceSelectable, proposalName, type InboxTab } from './review.ts';
+import { highConfidenceSelectable, type InboxTab } from './review.ts';
 import { sanitizeDownloadFilename } from './save-file.ts';
 import { foldWord } from './search-fold.ts';
 import { VOUCHER_KIND } from './vouchers.ts';
@@ -78,6 +78,7 @@ export interface InboxCsvItem {
   direction: 'sale' | 'purchase' | null;
   sellerName: string | null;
   buyerName: string | null;
+  partyName?: string | null | undefined;
   total: string | null;
   currency?: string | null | undefined;
   issueDate: string | null;
@@ -115,11 +116,11 @@ export function inboxSearchTokens(query: string): string[] {
 
 // Every word must be found in the proposal's parties or its title, which carries the invoice or voucher number and the description.
 export function matchesInboxSearch(
-  item: { title: string; sellerName: string | null; buyerName: string | null },
+  item: Pick<InboxCsvItem, 'title' | 'sellerName' | 'buyerName' | 'partyName'>,
   tokens: readonly string[],
 ): boolean {
   if (tokens.length === 0) return true;
-  const text = foldWord([item.sellerName, item.buyerName, item.title].filter(Boolean).join(' '));
+  const text = foldWord([item.sellerName, item.buyerName, item.partyName, item.title].filter(Boolean).join(' '));
   return tokens.every((token) => text.includes(token));
 }
 
@@ -212,6 +213,10 @@ export interface InboxCsvLabels {
 const csvKind = (item: InboxCsvItem): InboxCsvKind =>
   item.kind === INVOICE_KIND ? (item.direction === 'sale' ? 'sale' : 'purchase') : (CSV_KIND_OF.get(item.kind) ?? 'other');
 
+// The other party, or nothing: the title has its own column and never stands in for a party that is not known.
+const csvParty = (item: InboxCsvItem): string | null =>
+  item.kind === INVOICE_KIND ? (item.direction === 'sale' ? item.buyerName : item.sellerName) : (item.partyName ?? null);
+
 // The listed proposals as RFC 4180 text with a BOM: names and titles come from uploaded files, so every text cell is
 // neutralized against spreadsheet formulas, and amounts are canonical decimal strings.
 export function buildInboxCsv<T extends InboxCsvItem>(input: {
@@ -222,7 +227,7 @@ export function buildInboxCsv<T extends InboxCsvItem>(input: {
 }): string {
   const { labels } = input;
   const cells = (item: T): Record<InboxCsvColumn, string> => ({
-    party: textCell(proposalName(item)),
+    party: textCell(csvParty(item)),
     title: textCell(item.title),
     kind: textCell(labels.kinds[csvKind(item)]),
     status: textCell(labels.status(item)),
