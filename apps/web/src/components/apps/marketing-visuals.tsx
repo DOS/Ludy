@@ -53,19 +53,19 @@ export function PostsVisual({ dict, copy }: Props) {
                 }`}
               >
                 <span className="block text-[11px] font-semibold text-fg">{d.day}</span>
-                <span className="mt-0.5 block truncate text-[10px] text-muted">{d.channel}</span>
+                <span className="mt-0.5 block leading-tight break-words text-[10px] text-muted">{d.channel}</span>
               </li>
             ))}
           </ul>
         </div>
 
-        <div className="grid items-center gap-2 rounded-lg border border-line bg-bg p-3 text-xs sm:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)_auto_minmax(0,1fr)]">
+        <div className="grid items-stretch gap-2 rounded-lg border border-line bg-bg p-3 text-xs sm:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)_auto_minmax(0,1fr)]">
           <div className="flex items-center gap-2 rounded-md border border-dashed border-accent bg-surface px-2.5 py-2">
             <Sparkles className="size-3.5 shrink-0 text-accent-ink" aria-hidden="true" />
-            <span className="truncate font-medium text-fg">{f.steps[0]}</span>
+            <span className="min-w-0 leading-snug break-words font-medium text-fg">{f.steps[0]}</span>
           </div>
-          <div className="hidden items-center justify-center sm:flex" aria-hidden="true">
-            <div className="relative flex h-4 w-8 items-center">
+          <div className="hidden items-center justify-center self-center sm:flex" aria-hidden="true">
+            <div className="relative flex h-4 w-5 items-center">
               <div className="h-0.5 w-full bg-line" />
               <div className="engage-flow-dot absolute inset-0 flex items-center">
                 <span className="size-1.5 rounded-full bg-accent" />
@@ -81,10 +81,10 @@ export function PostsVisual({ dict, copy }: Props) {
               aria-hidden="true"
               className="size-5 shrink-0 rounded-full border border-line object-cover"
             />
-            <span className="truncate font-medium text-fg">{f.steps[1]}</span>
+            <span className="min-w-0 leading-snug break-words font-medium text-fg">{f.steps[1]}</span>
           </div>
-          <div className="hidden items-center justify-center sm:flex" aria-hidden="true">
-            <div className="relative flex h-4 w-8 items-center">
+          <div className="hidden items-center justify-center self-center sm:flex" aria-hidden="true">
+            <div className="relative flex h-4 w-5 items-center">
               <div className="h-0.5 w-full bg-line" />
               <div className="engage-flow-dot absolute inset-0 flex items-center">
                 <span className="size-1.5 rounded-full bg-ok" />
@@ -93,7 +93,7 @@ export function PostsVisual({ dict, copy }: Props) {
           </div>
           <div className="flex items-center gap-1.5 rounded-md border border-ok bg-ok-soft px-2.5 py-2">
             <Check className="size-3.5 shrink-0 text-ok" strokeWidth={2.5} aria-hidden="true" />
-            <span className="truncate font-semibold text-ok">{f.steps[2]}</span>
+            <span className="min-w-0 leading-snug break-words font-semibold text-ok">{f.steps[2]}</span>
           </div>
         </div>
 
@@ -132,7 +132,7 @@ export function EmailVisual({ dict, copy }: Props) {
             <span className="rounded-sm bg-accent-soft px-1.5 py-0.5 font-mono text-[11px] font-semibold text-accent-ink">
               {f.subjectTag}
             </span>
-            <span className="min-w-0 flex-1 truncate font-semibold text-fg">{f.subjectLine}</span>
+            <span className="min-w-0 flex-1 leading-snug break-words font-semibold text-fg">{f.subjectLine}</span>
           </div>
           <div className="mt-2.5 flex flex-wrap items-center gap-2">
             <Chip tone="accent">{f.audienceChip}</Chip>
@@ -143,13 +143,13 @@ export function EmailVisual({ dict, copy }: Props) {
           </div>
         </div>
 
-        <div className="grid items-center gap-2 rounded-lg border border-line bg-bg p-3 text-xs sm:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)_auto_minmax(0,1fr)]">
+        <div className="grid items-stretch gap-2 rounded-lg border border-line bg-bg p-3 text-xs sm:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)_auto_minmax(0,1fr)]">
           <div className="flex items-center gap-2 rounded-md border border-dashed border-accent bg-surface px-2.5 py-2">
             <Sparkles className="size-3.5 shrink-0 text-accent-ink" aria-hidden="true" />
-            <span className="truncate font-medium text-fg">{f.steps[0]}</span>
+            <span className="min-w-0 leading-snug break-words font-medium text-fg">{f.steps[0]}</span>
           </div>
-          <div className="hidden items-center justify-center sm:flex" aria-hidden="true">
-            <div className="relative flex h-4 w-8 items-center">
+          <div className="hidden items-center justify-center self-center sm:flex" aria-hidden="true">
+            <div className="relative flex h-4 w-5 items-center">
               <div className="h-0.5 w-full bg-line" />
               <div className="engage-flow-dot absolute inset-0 flex items-center">
                 <span className="size-1.5 rounded-full bg-accent" />
@@ -165,10 +165,10 @@ export function EmailVisual({ dict, copy }: Props) {
               aria-hidden="true"
               className="size-5 shrink-0 rounded-full border border-line object-cover"
             />
-            <span className="truncate font-medium text-fg">{f.steps[1]}</span>
+            <span className="min-w-0 leading-snug break-words font-medium text-fg">{f.steps[1]}</span>
           </div>
-          <div className="hidden items-center justify-center sm:flex" aria-hidden="true">
-            <div className="relative flex h-4 w-8 items-center">
+          <div className="hidden items-center justify-center self-center sm:flex" aria-hidden="true">
+            <div className="relative flex h-4 w-5 items-center">
               <div className="h-0.5 w-full bg-line" />
               <div className="engage-flow-dot absolute inset-0 flex items-center">
                 <span className="size-1.5 rounded-full bg-ok" />
@@ -177,25 +177,27 @@ export function EmailVisual({ dict, copy }: Props) {
           </div>
           <div className="flex items-center gap-1.5 rounded-md border border-ok bg-ok-soft px-2.5 py-2">
             <Check className="size-3.5 shrink-0 text-ok" strokeWidth={2.5} aria-hidden="true" />
-            <span className="truncate font-semibold text-ok">{f.steps[2]}</span>
+            <span className="min-w-0 leading-snug break-words font-semibold text-ok">{f.steps[2]}</span>
           </div>
         </div>
 
         <div className="grid gap-2.5 sm:grid-cols-2">
-          <div className="flex items-center justify-between gap-2 rounded-lg border border-line bg-bg px-3 py-2.5 text-xs">
-            <div className="min-w-0">
-              <span className="block truncate font-semibold text-fg">{f.formTitle}</span>
-              <span className="num block truncate text-[11px] text-muted">{f.formMeta}</span>
+          <div className="flex flex-col justify-between gap-2 rounded-lg border border-line bg-bg px-3 py-2.5 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="min-w-0 leading-snug break-words font-semibold text-fg">{f.formTitle}</span>
+              <MiniBarStrip values={[5, 8, 7, 11, 14]} tone="accent" />
             </div>
-            <MiniBarStrip values={[5, 8, 7, 11, 14]} tone="accent" />
+            <span className="num leading-snug break-words text-[11px] text-muted">{f.formMeta}</span>
           </div>
-          <div className="flex items-center justify-between gap-2 rounded-lg border border-line bg-bg px-3 py-2.5 text-xs">
-            <div className="min-w-0">
-              <span className="block truncate text-[11px] text-muted">{f.deliveryTitle}</span>
-              <span className="num text-base font-semibold text-ok">{f.deliveryValue}</span>
-              <span className="block truncate text-[11px] text-muted">{f.deliveryNote}</span>
+          <div className="flex flex-col justify-between gap-2 rounded-lg border border-line bg-bg px-3 py-2.5 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-0">
+                <span className="block leading-snug break-words text-[11px] text-muted">{f.deliveryTitle}</span>
+                <span className="num block text-base font-semibold text-ok">{f.deliveryValue}</span>
+              </div>
+              <MiniSparkline values={[96, 97, 98, 98.5, 99, 99.4]} tone="ok" />
             </div>
-            <MiniSparkline values={[96, 97, 98, 98.5, 99, 99.4]} tone="ok" />
+            <span className="leading-snug break-words text-[11px] text-muted">{f.deliveryNote}</span>
           </div>
         </div>
       </div>
