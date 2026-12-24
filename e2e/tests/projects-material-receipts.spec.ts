@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Playwright E2E + Axe WCAG 2.2 AA suite for Wave 41B Slice 2 (#12614):
+// Playwright E2E + Axe WCAG 2.2 AA suite for Wave 41B Slice 2 & 3 (#12614, #12616):
 //   - Manager creates VND project with BOQ budget line (MAT-01: 10,000,000 VND) & Daily Site Log
 //   - Opens manager-only "Vật tư & Định mức BOQ" tab (view=material-receipts)
-//   - Verifies reserved advisorSlot (`material-receipts-advisor-slot`) is attached and empty (until Slice 3)
+//   - Verifies @Vy Material Waste & Over-Budget Audit Advisor is mounted in `material-receipts-advisor-slot`
+//     with click-only idle state (zero auto-spend on mount)
 //   - Creates site material receipt #1 linked to MAT-01 & Daily Site Log with live decimal.js preview
 //   - Edits receipt #1 (updating quantity so total exceeds BOQ planned budget)
+//   - Runs click-only @Vy material audit advisor, verifies BOQ over-budget findings & human-approval
+//     boundary notice, applies a safe preparation proposal without altering receipt status or spend
 //   - Approves receipt #1 with atomic Project Expense handoff (recordExpense: true), verifies KPI approved spend,
 //     linked expense badge, locked read-only badge, hidden edit/decide/delete controls, and BOQ over-budget variance badge
 //   - Creates receipt #2 and rejects it (verifies locked rejected status, excluded from approved spend)
@@ -90,7 +93,7 @@ async function auditScreen(
   return problems;
 }
 
-test('Wave 41B Slice 2 E2E: site material delivery receipts, BOQ consumption variance, expense handoff, non-manager RBAC & WCAG audit (#12614)', async ({
+test('Wave 41B Slice 2 & 3 E2E: site material delivery receipts, BOQ consumption variance, @Vy audit advisor, expense handoff, non-manager RBAC & WCAG audit (#12614, #12616)', async ({
   page,
   browser,
 }) => {
@@ -164,10 +167,12 @@ test('Wave 41B Slice 2 E2E: site material delivery receipts, BOQ consumption var
 
   await expect(page.getByTestId('project-material-receipts-panel')).toBeVisible();
   await expect(page.getByTestId('material-receipts-kpi-strip')).toBeVisible();
-  // Reserved advisorSlot must be attached and empty until Wave 41B Slice 3
+  // Wave 41B Slice 3 (#12616): @Vy advisor card is mounted inside advisorSlot with click-only idle state
   const advisorSlot = page.getByTestId('material-receipts-advisor-slot');
   await expect(advisorSlot).toBeAttached();
-  await expect(advisorSlot).toBeEmpty();
+  await expect(advisorSlot.getByTestId('project-material-receipts-vy-card')).toBeVisible();
+  await expect(advisorSlot.getByTestId('material-receipts-vy-idle-hint')).toBeVisible();
+  await expect(advisorSlot.getByTestId('material-receipts-vy-surface')).toHaveCount(0);
 
   // 5) Create Material Receipt #1 (80 bao x 95.000 = 7.600.000 VND) linked to MAT-01 & Site Log
   await page.getByTestId('material-receipts-create-btn').click();
@@ -220,6 +225,29 @@ test('Wave 41B Slice 2 E2E: site material delivery receipts, BOQ consumption var
   await formDialog.getByTestId('material-receipt-form-submit').click();
   await expect(formDialog).toBeHidden();
   await expect(page.getByTestId('material-receipt-detail-total')).toContainText('11.400.000');
+
+  // 6b) Wave 41B Slice 3 (#12616): Click-only @Vy material waste & BOQ overrun audit advisor
+  await advisorSlot.getByTestId('material-receipts-vy-advise-btn').click();
+  await expect(advisorSlot.getByTestId('material-receipts-vy-surface')).toBeVisible({
+    timeout: 15_000,
+  });
+  await expect(
+    advisorSlot.getByTestId('material-receipts-vy-human-approval-notice'),
+  ).toBeVisible();
+  await expect(advisorSlot.getByTestId('material-receipts-vy-finding-finding-1')).toBeVisible();
+  await expect(advisorSlot.getByTestId('material-receipts-vy-checklist-draft')).toBeVisible();
+
+  // Apply first safe preparation proposal (task or audit note) and verify receipt stays pending
+  const applyProposalBtn = advisorSlot.getByTestId('material-receipts-vy-apply-btn-proposal-1');
+  await expect(applyProposalBtn).toBeVisible();
+  await applyProposalBtn.click();
+  await expect(
+    advisorSlot.getByTestId('material-receipts-vy-applied-badge-proposal-1'),
+  ).toBeVisible({ timeout: 15_000 });
+  await expect(advisorSlot.getByTestId('material-receipts-vy-action-notice')).toBeVisible();
+  // Strict human-approval & money boundary: receipt #1 remains pending, untouched, and unapproved
+  await expect(page.getByTestId('material-receipt-decide-btn')).toBeVisible();
+  await expect(page.getByTestId('material-receipts-kpi-approved-spend')).toContainText('0');
 
   // 7) Approve receipt #1 with atomic Project Expense handoff (recordExpense checked by default)
   await page.getByTestId('material-receipt-decide-btn').click();

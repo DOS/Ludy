@@ -1107,6 +1107,48 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    projectMaterialReceiptAdvisor: async () => ({
+      output: {
+        summary:
+          'Rà soát 1 phiếu nhập vật tư (1 phiếu chờ duyệt) trên 1 hạng mục BOQ phát hiện 1 điểm nghiêm trọng và 2 cảnh báo cần xác minh trước khi duyệt.',
+        highlights: [
+          'MAT-01 vượt dự toán BOQ 3000000.00 VND (130.00%) so với định mức 10000000.00 VND.',
+          'PN-001 thiếu nhật ký công trường và đơn giá 125000.00 VND tăng 31.58% so với 95000.00 VND.',
+        ],
+        clarificationChecklistDraft:
+          'Danh mục làm rõ PN-001: đề nghị bổ sung nhật ký công trường, đối chiếu đơn giá 125000.00 VND và giải trình phần vượt BOQ MAT-01 3000000.00 VND.',
+        proposals: [
+          {
+            kind: 'create_audit_note',
+            priority: 'high',
+            receiptId: null,
+            budgetLineId: '01900000-0000-7000-8000-000000000971',
+            title: 'Biên bản đối soát vượt định mức BOQ MAT-01 trước khi duyệt',
+            description:
+              'Tổng hợp nguyên nhân vượt 3000000.00 VND (130.00%) trên MAT-01 để người quản lý xem xét.',
+            rationale: 'MAT-01 vượt dự toán BOQ 3000000.00 VND cần xác minh trước khi duyệt.',
+            flagCodes: ['BOQ_OVER_BUDGET'],
+          },
+          {
+            kind: 'create_verification_task',
+            priority: 'high',
+            receiptId: '01900000-0000-7000-8000-000000000981',
+            budgetLineId: '01900000-0000-7000-8000-000000000971',
+            title: 'Xác minh phiếu vật tư PN-001 trước khi duyệt',
+            description:
+              'Kiểm tra nhật ký công trường và đơn giá 125000.00 VND của PN-001 trước khi quản lý quyết định.',
+            rationale: 'PN-001 thiếu bằng chứng hiện trường và tăng đơn giá 31.58%.',
+            flagCodes: ['MISSING_SITE_LOG', 'UNIT_PRICE_SPIKE'],
+          },
+        ],
+        verifiedFlagCodes: [
+          'BOQ_OVER_BUDGET',
+          'MISSING_SITE_LOG',
+          'UNIT_PRICE_SPIKE',
+        ],
+      },
+      usage: zeroUsage,
+    }),
     projectImportAssist: async () => ({
       output: {
         summary:
