@@ -53,6 +53,7 @@ export function HighlightReelModal(props: HighlightReelModalProps) {
   const [wantsPlay, setWantsPlay] = useState(false);
   const [feedback, setFeedback] = useState<ReelExportKey | null>(null);
   const armedRef = useRef(false);
+  const waitingRef = useRef(false);
   const pausedRef = useRef<{ key: string; seconds: number } | null>(null);
 
   const clips: ReelClip[] = reel?.clips ?? [];
@@ -98,6 +99,7 @@ export function HighlightReelModal(props: HighlightReelModalProps) {
   const playKey = wantsPlay && clip?.hasAudio ? `${clip.meetingId}:${clip.highlightId}` : null;
   useEffect(() => {
     armedRef.current = false;
+    waitingRef.current = false;
     if (playKey === null || !clip) return;
     // Resume where this same clip was paused; any other clip starts from its beginning.
     const paused = pausedRef.current;
@@ -141,9 +143,23 @@ export function HighlightReelModal(props: HighlightReelModalProps) {
     armedRef.current = false;
     audio.pause();
     const next = nextPlayableIndex(clips, index, 1);
-    if (next === null) setWantsPlay(false);
-    else setIndex(next);
+    if (next !== null) setIndex(next);
+    else if (loading) waitingRef.current = true;
+    else setWantsPlay(false);
   }, [snapshot]);
+
+  // The last loaded clip ended while later meetings were still loading: carry on when they arrive.
+  useEffect(() => {
+    if (!waitingRef.current) return;
+    const next = nextPlayableIndex(clips, index, 1);
+    if (next !== null) {
+      waitingRef.current = false;
+      setIndex(next);
+    } else if (!loading) {
+      waitingRef.current = false;
+      setWantsPlay(false);
+    }
+  }, [reel, loading]);
 
   const move = (direction: 1 | -1) => {
     const next = index + direction;
@@ -158,6 +174,7 @@ export function HighlightReelModal(props: HighlightReelModalProps) {
       if (clip && snapshot.meetingId === clip.meetingId && at > clip.startSeconds && at < clip.clipEndSeconds) {
         pausedRef.current = { key: `${clip.meetingId}:${clip.highlightId}`, seconds: at };
       }
+      waitingRef.current = false;
       audio.pause();
       setWantsPlay(false);
     } else {
@@ -186,7 +203,10 @@ export function HighlightReelModal(props: HighlightReelModalProps) {
     setFeedback((await sharePort.shareText({ message: link })) === 'unavailable' ? 'shareFailed' : null);
   };
 
-  const caption = clip ? captionAt(clip, snapshot.meetingId === clip.meetingId ? snapshot.currentSeconds : clip.startSeconds) : null;
+  // The player may still sit at another clip of this meeting (Prev / Next while paused).
+  const at = clip && snapshot.meetingId === clip.meetingId ? snapshot.currentSeconds : null;
+  const inClip = clip !== null && at !== null && at >= clip.startSeconds && at < clip.clipEndSeconds;
+  const caption = clip ? captionAt(clip, inClip ? at : clip.startSeconds) : null;
 
   return (
     <Modal visible animationType="slide" onRequestClose={props.onClose}>
@@ -227,6 +247,7 @@ export function HighlightReelModal(props: HighlightReelModalProps) {
                 <Body>{caption.speakerLabel ? `${caption.speakerLabel}: ${caption.text}` : caption.text}</Body>
               </View>
             ) : null}
+            {!caption ? <Body tone="muted">{say('noCaptions')}</Body> : null}
             {!clip.hasAudio ? <Body tone="muted">{say('noAudio')}</Body> : null}
             <PrimaryButton label={say(wantsPlay ? 'pause' : 'play')} disabled={!clip.hasAudio} onPress={togglePlay} />
             <SecondaryButton label={say('previous')} disabled={index === 0} onPress={() => move(-1)} />

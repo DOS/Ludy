@@ -2,7 +2,7 @@
 import type { LudyClient } from '@ludy/client';
 import { describe, expect, it } from 'vitest';
 import { loadHighlightReel } from '../src/screens/meetings/highlight-reel-loader.ts';
-import { captionAt, nextPlayableIndex, reelTargetsOf, type ReelClip } from '../src/screens/meetings/highlight-reel.ts';
+import { captionAt, composeMeetingClips, nextPlayableIndex, reelTargetsOf, type ReelClip } from '../src/screens/meetings/highlight-reel.ts';
 
 const meeting = { id: 'm1', title: 'Họp', hasAudio: true, lengthSeconds: 100 };
 const segments = [
@@ -91,6 +91,12 @@ describe('reel model', () => {
     expect(nextPlayableIndex([clip(true), clip(false), clip(true)], 0, 1)).toBe(2);
     expect(nextPlayableIndex([clip(true)], 0, 1)).toBeNull();
     expect(captionAt(clip(true), 4)?.text).toBe('b');
+  });
+
+  it('plays a range marked by several members once', () => {
+    const mark = { id: 'h1', startSeconds: 5, endSeconds: 7, mine: false, markedBy: null };
+    const clips = composeMeetingClips({ meeting, highlights: [mark, { ...mark, id: 'h2', mine: true }], segments, mineOnly: false });
+    expect(clips.map((c) => c.highlightId)).toEqual(['h2']);
   });
 
   it('collects each linked entity once', () => {

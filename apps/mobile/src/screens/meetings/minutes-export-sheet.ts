@@ -16,13 +16,17 @@ export type MinutesExportOutcome =
   | { ok: false; reason: 'unpublished' | 'tainted' | 'empty' };
 
 const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+/g;
-// A scheme or `www.` link, a bare `domain.tld/path`, or a server media path.
-const URL_RE = /(?:\b(?:[a-z][a-z0-9+.-]*:\/\/|www\.)|\b(?:[a-z0-9-]+\.)+[a-z]{2,}\/|\/api\/)[^\s<>()]*/gi;
+// A scheme or `www.` link; a bare lowercase host with a common TLD followed by a port, path, query or
+// fragment (lowercase only, so "TP.HCM/..." and "Mr.An/..." stay); and a server media path.
+const URL_RES = [
+  /\b(?:[a-z][a-z0-9+.-]*:\/\/|www\.)[^\s<>]*/gi,
+  /\b(?:[a-z0-9-]+\.)+(?:com|net|org|vn|io|me|us|app|dev|ai|co|so|ly|gl|link|info|test)(?::\d+)?[/?#][^\s<>]*/g,
+  /\/api\/[^\s<>]*/g,
+];
 
 /** Removes email addresses and URLs (media links and tickets included) and replaces long dashes. */
 export function scrubExportText(text: string): string {
-  return text
-    .replace(URL_RE, '')
+  return URL_RES.reduce((out, pattern) => out.replace(pattern, ''), text)
     .replace(EMAIL_RE, '')
     .replace(/[\u2013\u2014]/g, '-')
     .replace(/[ \t]+$/gm, '');
@@ -38,11 +42,9 @@ export function formatHighlightsIndex(
   segments: readonly (HighlightedLine & { stage: string })[],
 ): string {
   const published = segments.filter((segment) => segment.stage === 'published');
-  return [...highlights]
-    .sort((a, b) => a.startSeconds - b.startSeconds || a.endSeconds - b.endSeconds)
-    .map((range) => copyHighlightText(linesOf(range, published)))
-    .filter((block) => block !== '')
-    .join('\n');
+  // Members can mark the same or overlapping ranges: each line is listed once.
+  const marked = new Set(highlights.flatMap((range) => linesOf(range, published)));
+  return copyHighlightText([...marked].sort((a, b) => a.startSeconds - b.startSeconds));
 }
 
 export function buildMinutesExport(input: {

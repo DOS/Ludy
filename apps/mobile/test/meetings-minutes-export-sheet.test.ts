@@ -44,6 +44,16 @@ describe('buildMinutesExport', () => {
     expect(scrubExportText('a@b.co https://x.test/a?ticket=1 www.y.test meet.host.test/abc /api/meetings/x/audio?ticket=2 \u2013 \u2014')).not.toMatch(/@|ticket|www|meet\.|\u2013|\u2014/);
   });
 
+  it('removes links with a port, query or parentheses', () => {
+    for (const link of ['files.example.com?ticket=abc', 'example.com:8443/x', 'https://x.test/a(b)?ticket=abc']) {
+      expect(scrubExportText(link)).toBe('');
+    }
+  });
+
+  it('keeps dotted abbreviations followed by a slash', () => {
+    for (const text of ['Giao hàng TP.HCM/Hà Nội', 'Mr.An/Ms.Binh']) expect(scrubExportText(text)).toBe(text);
+  });
+
   it('indexes published transcript lines only and appends them', () => {
     const index = formatHighlightsIndex(
       [{ startSeconds: 5, endSeconds: 9 }],

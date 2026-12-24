@@ -57,8 +57,14 @@ export function composeMeetingClips(input: {
   mineOnly: boolean;
 }): ReelClip[] {
   const published = input.segments.filter((segment) => segment.stage === 'published');
-  return input.highlights
-    .filter((highlight) => !input.mineOnly || highlight.mine)
+  // Members can mark the same range: one clip per range, the caller's own mark first.
+  const ranges = new Map<string, MeetingHighlight>();
+  for (const highlight of input.highlights) {
+    if (input.mineOnly && !highlight.mine) continue;
+    const key = `${highlight.startSeconds}:${highlight.endSeconds}`;
+    if (!ranges.has(key) || highlight.mine) ranges.set(key, highlight);
+  }
+  return [...ranges.values()]
     .sort((a, b) => a.startSeconds - b.startSeconds || a.endSeconds - b.endSeconds)
     .map((highlight) => {
       const range = resolveMobileHighlightClipRange({

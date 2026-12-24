@@ -60,6 +60,8 @@ export function MinutesExportShareModal(props: {
         const marks = await client.meetings.highlight.list({ meetingId });
         if (marks.highlights.length === 0) return '';
         const transcript = await client.meetings.transcript.get({ meetingId });
+        // A recorder with a draft open reads draft lines only: say so instead of dropping the index silently.
+        if (transcript.stage === 'draft') return null;
         return formatHighlightsIndex(marks.highlights, transcript.segments);
       } catch (error) {
         if (meetingsCache.epoch() === epoch) void session.reportKernelError(error);
@@ -78,7 +80,7 @@ export function MinutesExportShareModal(props: {
     heldAtLabel: props.heldAtLabel,
     results: props.results,
     locale,
-    highlightsIndex: wantsIndex ? index.data : undefined,
+    highlightsIndex: wantsIndex ? (index.data ?? undefined) : undefined,
   });
   const text = outcome.ok && !indexPending ? outcome.text : null;
 
@@ -125,6 +127,11 @@ export function MinutesExportShareModal(props: {
           <Banner tone="danger">
             <Body tone="danger">{say('highlightsError')}</Body>
             <LinkButton label={say('retry')} onPress={() => void index.refetch()} />
+          </Banner>
+        ) : null}
+        {wantsIndex && index.data === null ? (
+          <Banner tone="warn">
+            <Body tone="warning">{say('draftIndex')}</Body>
           </Banner>
         ) : null}
         {outcome.ok ? (
