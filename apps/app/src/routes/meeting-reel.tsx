@@ -61,6 +61,7 @@ export function MeetingReelPage() {
         params: { slug },
         search: next,
         replace: true,
+        resetScroll: false,
       });
     },
     [slug, search, navigate],

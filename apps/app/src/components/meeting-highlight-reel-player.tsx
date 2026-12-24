@@ -68,7 +68,10 @@ export function MeetingHighlightReelPlayer({
   const f = useFormat();
   const playlistId = useId();
 
-  const [activeIndex, setActiveIndex] = useState<number>(() => resolveInitialReelIndex(items, initialClipId));
+  const [selectedHighlightId, setSelectedHighlightId] = useState<string | null>(() => {
+    const idx = resolveInitialReelIndex(items, initialClipId);
+    return idx >= 0 ? (items[idx]?.highlightId ?? null) : null;
+  });
   const [autoAdvance, setAutoAdvance] = useState<boolean>(true);
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [currentTime, setCurrentTime] = useState<number>(() => {
@@ -95,13 +98,21 @@ export function MeetingHighlightReelPlayer({
   const pendingAutoPlayRef = useRef<boolean>(false);
   const seekedHighlightIdRef = useRef<string | null>(null);
   const prevInitialClipIdRef = useRef<string | null | undefined>(initialClipId);
+  const lastEmittedClipIdRef = useRef<string | null>(null);
   const mountedRef = useRef<boolean>(true);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const copySeqRef = useRef<number>(0);
 
-  // Sync activeIndex when items or initialClipId change.
-  const safeIndex =
-    items.length === 0 ? -1 : activeIndex >= 0 && activeIndex < items.length ? activeIndex : 0;
+  // Derive active clip index directly from selectedHighlightId so list refetches/insertions never jump clips.
+  const safeIndex = useMemo(() => {
+    if (items.length === 0) return -1;
+    if (selectedHighlightId) {
+      const target = selectedHighlightId.trim().toLowerCase();
+      const found = items.findIndex((item) => item.highlightId.trim().toLowerCase() === target);
+      if (found >= 0) return found;
+    }
+    return 0;
+  }, [items, selectedHighlightId]);
   const activeItem = safeIndex >= 0 ? (items[safeIndex] ?? null) : null;
   const activeMediaKind = activeItem ? resolveReelMediaKind(activeItem) : 'text';
 
@@ -134,25 +145,27 @@ export function MeetingHighlightReelPlayer({
 
   useEffect(() => {
     if (items.length === 0) {
-      setActiveIndex(-1);
+      setSelectedHighlightId(null);
       prevInitialClipIdRef.current = initialClipId;
       return;
     }
     const clipIdChanged = prevInitialClipIdRef.current !== initialClipId;
     prevInitialClipIdRef.current = initialClipId;
-    if (clipIdChanged && initialClipId) {
-      const normalized = initialClipId.trim().toLowerCase();
-      const found = items.some((item) => item.highlightId.trim().toLowerCase() === normalized);
+    const normalizedInitial = initialClipId ? initialClipId.trim().toLowerCase() : null;
+    const isEchoedEmit =
+      normalizedInitial !== null &&
+      lastEmittedClipIdRef.current !== null &&
+      normalizedInitial === lastEmittedClipIdRef.current.trim().toLowerCase();
+
+    if (clipIdChanged && normalizedInitial !== null && !isEchoedEmit) {
+      const found = items.find((item) => item.highlightId.trim().toLowerCase() === normalizedInitial);
       setRequestedClipMissing(!found);
-      const idx = resolveInitialReelIndex(items, initialClipId);
-      if (idx >= 0) {
-        setActiveIndex(idx);
-        return;
-      }
-    } else if (clipIdChanged && !initialClipId) {
+      setSelectedHighlightId(found ? found.highlightId : (items[0]?.highlightId ?? null));
+      return;
+    }
+    if (clipIdChanged && normalizedInitial === null) {
       setRequestedClipMissing(false);
     }
-    setActiveIndex((prev) => (prev >= 0 && prev < items.length ? prev : 0));
   }, [items, initialClipId]);
 
   const activeMeetingId = activeItem?.meetingId ?? null;
@@ -164,6 +177,7 @@ export function MeetingHighlightReelPlayer({
     seekedHighlightIdRef.current = null;
     if (!activeItem) return;
     setCurrentTime(activeItem.startSeconds);
+    lastEmittedClipIdRef.current = activeItem.highlightId;
     onActiveClipChangeRef.current?.(activeItem.highlightId);
   }, [activeItem]);
 
@@ -340,12 +354,14 @@ export function MeetingHighlightReelPlayer({
       const nextIdx = resolveNextReelIndex(activeIndexRef.current, itemsRef.current.length, 'next');
       if (autoAdvanceRef.current && nextIdx !== null) {
         pendingAutoPlayRef.current = true;
-        setActiveIndex(nextIdx);
+        setSelectedHighlightId(itemsRef.current[nextIdx]?.highlightId ?? null);
       } else {
         pendingAutoPlayRef.current = false;
         setIsPlaying(false);
       }
     };
+
+    let alignTimer: ReturnType<typeof setTimeout> | null = null;
 
     const onLoadedMetadata = () => {
       if (activeMediaKind === 'video') {
@@ -368,9 +384,13 @@ export function MeetingHighlightReelPlayer({
           setCurrentTime(latest.startSeconds);
         };
         alignToClip();
-        // Guard against a video-ticket refresh listener restoring a pre-switch timestamp after ours.
+        // Run after all synchronous loadedmetadata listeners (including video-ticket.ts restore) finish.
         if (activeMediaKind === 'video') {
-          queueMicrotask(alignToClip);
+          if (alignTimer !== null) clearTimeout(alignTimer);
+          alignTimer = setTimeout(() => {
+            alignTimer = null;
+            alignToClip();
+          }, 0);
         }
       }
       applyRate(rateRef.current, [el]);
@@ -430,6 +450,10 @@ export function MeetingHighlightReelPlayer({
     el.addEventListener('error', onError);
 
     return () => {
+      if (alignTimer !== null) {
+        clearTimeout(alignTimer);
+        alignTimer = null;
+      }
       el.removeEventListener('loadedmetadata', onLoadedMetadata);
       el.removeEventListener('timeupdate', onTimeUpdate);
       el.removeEventListener('play', onPlay);
@@ -444,7 +468,8 @@ export function MeetingHighlightReelPlayer({
     const targetItem = itemsRef.current[nextIndex];
     const shouldContinue = isPlayingRef.current && targetItem !== undefined && resolveReelMediaKind(targetItem) !== 'text';
     pendingAutoPlayRef.current = shouldContinue;
-    setActiveIndex(nextIndex);
+    setRequestedClipMissing(false);
+    setSelectedHighlightId(targetItem?.highlightId ?? null);
   }, []);
 
   const handleStep = useCallback(

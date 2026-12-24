@@ -11,7 +11,6 @@ import {
   type HighlightReelTargetKind,
 } from '@ludy/kernel-contract';
 import {
-  findClipCaptionLine,
   formatClipTimestamp,
   sanitizeClipText,
   type ClipCaptionLine,
@@ -400,21 +399,62 @@ export function formatReelTimeRange(startSeconds: number, clipEndSeconds: number
   return `${formatClipTimestamp(startSeconds)} - ${formatClipTimestamp(clipEndSeconds)}`;
 }
 
-/** Resolves the active synced caption line for a reel clip, falling back to its published quote when captions are empty. */
+/**
+ * Resolves the active synced caption line for a reel clip:
+ * - Returns the covering caption segment when playback is inside it.
+ * - Holds the most recently started segment during short pauses between lines.
+ * - Returns null once playback moves past the last supplied caption (preventing a jump back to line 1 on >20-line highlights).
+ * - Falls back to the published quote only when captionSegments is empty.
+ */
 export function findReelCaptionLine(
   item: Pick<HighlightReelItem, 'startSeconds' | 'clipEndSeconds' | 'captionSegments' | 'speakerLabel' | 'quote'> | null | undefined,
   currentTimeSeconds: number | null | undefined,
 ): ClipCaptionLine | null {
   if (!item) return null;
-  const fromSegments = findClipCaptionLine(item.captionSegments, currentTimeSeconds, {
-    startSeconds: item.startSeconds,
-    endSeconds: Math.max(item.clipEndSeconds, item.startSeconds + 1),
-  });
-  if (fromSegments) return fromSegments;
-  const cleanQuote = sanitizeClipText(item.quote);
-  if (!cleanQuote) return null;
-  return {
-    speakerLabel: sanitizeClipText(item.speakerLabel),
-    text: cleanQuote,
-  };
+  const usable = item.captionSegments
+    .map((seg) => ({
+      startSeconds: seg.startSeconds,
+      endSeconds: Math.max(seg.startSeconds, seg.endSeconds),
+      speakerLabel: sanitizeClipText(seg.speakerLabel),
+      text: sanitizeClipText(seg.text),
+    }))
+    .filter((seg) => seg.text !== '');
+
+  if (usable.length === 0) {
+    const cleanQuote = sanitizeClipText(item.quote);
+    if (!cleanQuote) return null;
+    return {
+      speakerLabel: sanitizeClipText(item.speakerLabel),
+      text: cleanQuote,
+    };
+  }
+
+  const t =
+    typeof currentTimeSeconds === 'number' && Number.isFinite(currentTimeSeconds) && currentTimeSeconds >= 0
+      ? currentTimeSeconds
+      : item.startSeconds;
+
+  const first = usable[0]!;
+  if (t < first.startSeconds) {
+    return { speakerLabel: first.speakerLabel, text: first.text };
+  }
+
+  let maxEnd = first.endSeconds;
+  let lastStarted = first;
+  for (const seg of usable) {
+    if (seg.endSeconds > maxEnd) maxEnd = seg.endSeconds;
+    if (seg.startSeconds <= t && t < seg.endSeconds) {
+      return { speakerLabel: seg.speakerLabel, text: seg.text };
+    }
+    if (seg.startSeconds <= t) {
+      lastStarted = seg;
+    }
+  }
+
+  // Past the end of the last supplied caption (e.g. beyond the 20-caption server cap): clear instead of jumping back to line 1.
+  if (t >= maxEnd && maxEnd > first.startSeconds) {
+    return null;
+  }
+
+  return { speakerLabel: lastStarted.speakerLabel, text: lastStarted.text };
 }

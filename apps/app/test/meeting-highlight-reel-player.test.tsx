@@ -541,7 +541,7 @@ describe('MeetingHighlightReelPlayer & reel entry points (#12393)', () => {
     mounted.unmount();
   });
 
-  it('refetches live redactions on MeetingReelPage remount and surfaces missing linked clip notice', async () => {
+  it('refetches live redactions on MeetingReelPage remount, preserves missing-clip notice on echoed navigate, and preserves active clip across list insertion', async () => {
     state.orgRole = 'member';
     state.search = { clip: HL_3 };
     state.reelData = {
@@ -549,12 +549,40 @@ describe('MeetingHighlightReelPlayer & reel entry points (#12393)', () => {
       truncated: false,
     };
 
-    const first = mount(<MeetingReelPage />);
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    harness.setMountedRoot(root);
+    const renderPage = () => {
+      act(() => {
+        root.render(
+          <QueryClientProvider client={state.queryClient}>
+            <IntlProvider locale="vi" messages={catalog('vi')}>
+              <MeetingReelPage />
+            </IntlProvider>
+          </QueryClientProvider>,
+        );
+      });
+    };
+
+    renderPage();
     await flushMicrotasks();
     expect(state.reelCalls).toHaveLength(1);
-    expect(first.container.textContent).toContain('Original unredacted quote.');
-    expect(findByTestId(first.container, 'reel-clip-missing-notice')).not.toBeNull();
-    first.unmount();
+    expect(container.textContent).toContain('Original unredacted quote.');
+    expect(findByTestId(container, 'reel-clip-missing-notice')).not.toBeNull();
+
+    // Feed the echoed navigate search (?clip=HL_1) back into the page and rerender: notice MUST stay visible!
+    const lastNav = state.navigateCalls[state.navigateCalls.length - 1];
+    expect(lastNav?.resetScroll).toBe(false);
+    state.search = (lastNav?.search as Record<string, unknown>) ?? state.search;
+    renderPage();
+    await flushMicrotasks();
+    expect(findByTestId(container, 'reel-clip-missing-notice')).not.toBeNull();
+
+    act(() => {
+      root.unmount();
+    });
+    harness.setMountedRoot(null);
 
     // Simulate returning from the source meeting after redacting the transcript: remount MUST refetch immediately.
     state.reelData = {
@@ -567,6 +595,40 @@ describe('MeetingHighlightReelPlayer & reel entry points (#12393)', () => {
     expect(second.container.textContent).toContain('[REDACTED] quote.');
     expect(second.container.textContent).not.toContain('Original unredacted quote.');
     second.unmount();
+
+    // Rerendering player with a new item inserted BEFORE the active clip keeps the same highlightId selected.
+    const clipA = makeReelItem({ highlightId: HL_1, meetingId: MEETING_1, meetingTitle: 'Clip A' });
+    const clipB = makeReelItem({ highlightId: HL_2, meetingId: MEETING_2, meetingTitle: 'Clip B' });
+    const clipNew = makeReelItem({ highlightId: HL_3, meetingId: MEETING_3, meetingTitle: 'Clip Inserted First' });
+    const pContainer = new FakeDomNode(1, 'div');
+    body.appendChild(pContainer);
+    const pRoot = createRoot(pContainer as unknown as Element);
+    harness.setMountedRoot(pRoot);
+    const renderPlayer = (list: HighlightReelItem[]) => {
+      act(() => {
+        pRoot.render(
+          <QueryClientProvider client={state.queryClient}>
+            <IntlProvider locale="vi" messages={catalog('vi')}>
+              <MeetingHighlightReelPlayer slug="acme" items={list} initialClipId={HL_2} />
+            </IntlProvider>
+          </QueryClientProvider>,
+        );
+      });
+    };
+    renderPlayer([clipA, clipB]);
+    await flushMicrotasks();
+    expect(findByTestId(pContainer, 'reel-meeting-title')?.textContent).toBe('Clip B');
+    expect(findByTestId(pContainer, 'reel-clip-counter')?.textContent).toBe('2 / 2');
+
+    renderPlayer([clipNew, clipA, clipB]);
+    await flushMicrotasks();
+    expect(findByTestId(pContainer, 'reel-meeting-title')?.textContent).toBe('Clip B');
+    expect(findByTestId(pContainer, 'reel-clip-counter')?.textContent).toBe('3 / 3');
+
+    act(() => {
+      pRoot.unmount();
+    });
+    harness.setMountedRoot(null);
   });
 
   it('renders reel entry link in LinkedMeetings and preserves project-meetings-empty-card when ProjectMeetingsCard has zero rows', async () => {

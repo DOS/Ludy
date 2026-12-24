@@ -159,23 +159,27 @@ describe('meeting-reel pure helpers (#12393)', () => {
 
     expect(formatReelTimeRange(65, 130)).toBe('1:05 - 2:10');
 
-    const caption = findReelCaptionLine(
-      {
-        startSeconds: 10,
-        clipEndSeconds: 25,
-        speakerLabel: 'Chi Lan',
-        quote: 'Fallback quote',
-        captionSegments: [
-          { startSeconds: 10, endSeconds: 16, speakerLabel: 'Chi Lan', text: 'Dong 1' },
-          { startSeconds: 16, endSeconds: 25, speakerLabel: 'Anh Minh', text: 'Dong 2' },
-        ],
-      },
-      18,
-    );
-    expect(caption).toEqual({
+    const captionItem = {
+      startSeconds: 10,
+      clipEndSeconds: 40,
+      speakerLabel: 'Chi Lan',
+      quote: 'Fallback quote',
+      captionSegments: [
+        { startSeconds: 10, endSeconds: 15, speakerLabel: 'Chi Lan', text: 'Dong 1' },
+        { startSeconds: 18, endSeconds: 25, speakerLabel: 'Anh Minh', text: 'Dong 2' },
+      ],
+    };
+    expect(findReelCaptionLine(captionItem, 19)).toEqual({
       speakerLabel: 'Anh Minh',
       text: 'Dong 2',
     });
+    // Short pause gap between captions holds the most recently started segment instead of jumping to line 1.
+    expect(findReelCaptionLine(captionItem, 16.5)).toEqual({
+      speakerLabel: 'Chi Lan',
+      text: 'Dong 1',
+    });
+    // Past the end of the last supplied caption (e.g. >20 capped lines) clears caption instead of jumping back to line 1.
+    expect(findReelCaptionLine(captionItem, 30)).toBeNull();
 
     // Falls back to quote when captionSegments is empty.
     const fallback = findReelCaptionLine(
