@@ -86,6 +86,7 @@ const zLandingPageCheckoutNotice = z.strictObject({
   orgId: zId,
   submissionId: zId,
   pageId: zId,
+  pageSlug: z.string().min(1).max(64).optional(),
   orderId: zId,
   partyId: zId,
   placedOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
@@ -488,7 +489,7 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
         log(`dropped notice ${notice.seq} (${notice.provider}): unreadable, ${notice.body.byteLength} bytes`);
         continue;
       }
-      const { orgId, submissionId, pageId, orderId, partyId, utmSource, utmMedium, utmCampaign, utmContent, referrerHost } =
+      const { orgId, submissionId, pageId, pageSlug, orderId, partyId, utmSource, utmMedium, utmCampaign, utmContent, referrerHost } =
         parsedCheckout.data;
       const now = deps.now ?? (() => new Date());
       let transientFailed = false;
@@ -500,6 +501,7 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
             {
               orderId,
               pageId,
+              pageSlug: pageSlug ?? null,
               utmSource: utmSource ?? null,
               utmMedium: utmMedium ?? null,
               utmCampaign: utmCampaign ?? null,

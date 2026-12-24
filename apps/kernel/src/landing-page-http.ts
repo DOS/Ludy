@@ -515,7 +515,12 @@ export async function landingPagePromoPreview(
     }
     seen.add(item.itemId);
   }
-  const rawPromoCode = cleanSingleLine(parsed.data.promoCode)?.toUpperCase() ?? null;
+  const view = await runtime.orgless(async (db) => {
+    const { rows } = await sql<{ page: LandingPagePublicView | null }>`SELECT ludy_social.landing_page_view(${slug}) AS page`.execute(db);
+    return rows[0]?.page ?? null;
+  });
+  if (!view || !view.catalogEnabled) return null;
+  const rawPromoCode = view.allowPromoCode ? cleanSingleLine(parsed.data.promoCode)?.toUpperCase() ?? null : null;
   if (rawPromoCode !== null && !PROMO_CODE_PATTERN.test(rawPromoCode)) {
     throw new DomainError('PROMO_CODE_INVALID', 422, 'Mã ưu đãi không hợp lệ hoặc đã hết hiệu lực');
   }
@@ -600,7 +605,12 @@ export async function landingPageCheckout(
   if (email && !z.email().safeParse(email).success) {
     throw new DomainError('VALIDATION', 422, 'Địa chỉ email không hợp lệ');
   }
-  const rawPromoCode = cleanSingleLine(r.promoCode)?.toUpperCase() ?? null;
+  const view = await runtime.orgless(async (db) => {
+    const { rows } = await sql<{ page: LandingPagePublicView | null }>`SELECT ludy_social.landing_page_view(${slug}) AS page`.execute(db);
+    return rows[0]?.page ?? null;
+  });
+  if (!view || !view.catalogEnabled) return null;
+  const rawPromoCode = view.allowPromoCode ? cleanSingleLine(r.promoCode)?.toUpperCase() ?? null : null;
   if (rawPromoCode !== null && !PROMO_CODE_PATTERN.test(rawPromoCode)) {
     throw new DomainError('PROMO_CODE_INVALID', 422, 'Mã ưu đãi không hợp lệ hoặc đã hết hiệu lực');
   }

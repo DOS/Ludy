@@ -555,6 +555,144 @@ suite('landing page mini-catalog & direct VietQR checkout security invariants (#
       expect(auditText).not.toContain(piiPhone);
       expect(auditText).not.toContain(piiEmail);
       expect(auditText).not.toContain(rawToken);
+
+      // Anonymous public checkout must mark new party contact channels as unverified (anti-PDPL-hijack)
+      const partyRows = await c.query<{ phone_trust: string | null; email_trust: string | null }>(
+        `SELECT p.phone_trust, p.email_trust
+         FROM ludy_kernel.party p
+         JOIN ludy_crm.sales_order o ON o.org_id = p.org_id AND o.party_id = p.id
+         WHERE o.org_id = $1 AND o.id = $2`,
+        [orgA.orgId, checkoutJson.orderId],
+      );
+      expect(partyRows.rows[0]).toEqual({ phone_trust: 'unverified', email_trust: 'unverified' });
+    });
+
+    // Existing email-only party must NOT get its phone overwritten by anonymous public checkout
+    const existingEmail = `verified-only-${randomUUID().slice(0, 8)}@example.test`;
+    let emailOnlyPartyId = '';
+    await withAdmin(async (c) => {
+      const inserted = await c.query<{ id: string }>(
+        `INSERT INTO ludy_kernel.party (org_id, kind, name, email, source_trust)
+         VALUES ($1, 'person', 'Khách Cũ Đã Xác Minh', $2, 'manual')
+         RETURNING id`,
+        [orgA.orgId, existingEmail],
+      );
+      emailOnlyPartyId = inserted.rows[0]!.id;
+    });
+    const emailMatchCheckout = await app2.request(`/p/${slugA}/checkout`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify({
+        pageId: page.id,
+        pageUpdatedAt: page.updatedAt,
+        items: [{ itemId: activeItem.id, quantity: 1 }],
+        buyerName: 'Người Khác',
+        email: existingEmail,
+        phone: '0911223344',
+        consent: true,
+        consentVersion: LANDING_PAGE_CONSENT_VERSION,
+      }),
+    });
+    expect(emailMatchCheckout.status).toBe(201);
+    await withAdmin(async (c) => {
+      const checkParty = await c.query<{ phone: string | null }>(
+        `SELECT phone FROM ludy_kernel.party WHERE org_id = $1 AND id = $2`,
+        [orgA.orgId, emailOnlyPartyId],
+      );
+      expect(checkParty.rows[0]?.phone).toBeNull();
+    });
+
+    // When allowPromoCode is disabled on a landing page, direct POST with an active org promo code gets zero discount & zero redemptions
+    await rt.execute(
+      'crm.promo_code.create',
+      {
+        code: 'SECRET20',
+        name: 'Ưu đãi nội bộ',
+        discountKind: 'fixed',
+        discountValue: '50000',
+        currency: 'VND',
+      },
+      { actor: asUser(orgA.owner), orgId: orgA.orgId },
+    );
+    const noPromoSlug = `no-promo-${randomUUID().slice(0, 8)}`;
+    const noPromoCreated = await rt.execute<LandingPageDetail>(
+      'social.landing_page.create',
+      {
+        slug: noPromoSlug,
+        title: 'Trang tắt mã ưu đãi',
+        headline: 'Không nhận mã ưu đãi',
+        ctaLabel: 'Đăng ký',
+        catalogEnabled: true,
+        checkoutCtaLabel: 'Đặt ngay',
+        allowPromoCode: false,
+      },
+      { actor: asUser(orgA.owner), orgId: orgA.orgId },
+    );
+    const noPromoSaved = await rt.execute<LandingPageDetail>(
+      'social.landing_page.catalog_save',
+      {
+        pageId: noPromoCreated.id,
+        items: [
+          {
+            sourceKind: 'custom',
+            sourceId: null,
+            displayTitle: 'Gói tiêu chuẩn',
+            description: null,
+            unit: 'gói',
+            unitPrice: '200000',
+            currency: 'VND',
+            vatRate: '0%',
+            maxQty: 5,
+            mediaFileId: null,
+            active: true,
+          },
+        ],
+      },
+      { actor: asUser(orgA.owner), orgId: orgA.orgId },
+    );
+    const noPromoPage = await rt.execute<LandingPageDetail>(
+      'social.landing_page.publish',
+      { id: noPromoCreated.id, publish: true },
+      { actor: asUser(orgA.owner), orgId: orgA.orgId },
+    );
+    const noPromoItem = noPromoSaved.catalogItems[0]!;
+    const noPromoPreview = await app2.request(`/p/${noPromoSlug}/promo-check`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify({ items: [{ itemId: noPromoItem.id, quantity: 1 }], promoCode: 'SECRET20' }),
+    });
+    expect(noPromoPreview.status).toBe(200);
+    expect(await noPromoPreview.json()).toMatchObject({
+      promoCode: null,
+      discountAmount: '0',
+      total: '200000',
+    });
+    const noPromoOrder = await app2.request(`/p/${noPromoSlug}/checkout`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify({
+        pageId: noPromoPage.id,
+        pageUpdatedAt: noPromoPage.updatedAt,
+        items: [{ itemId: noPromoItem.id, quantity: 1 }],
+        buyerName: 'Khách Thường',
+        phone: '0933445566',
+        promoCode: 'SECRET20',
+        consent: true,
+        consentVersion: LANDING_PAGE_CONSENT_VERSION,
+      }),
+    });
+    expect(noPromoOrder.status).toBe(201);
+    expect(await noPromoOrder.json()).toMatchObject({
+      promoCode: null,
+      promoDiscountAmount: '0',
+      total: '200000',
+    });
+    await withAdmin(async (c) => {
+      const redemptions = await c.query<{ n: string }>(
+        `SELECT count(*)::text AS n FROM ludy_crm.promo_redemption WHERE org_id = $1`,
+        [orgA.orgId],
+      );
+      expect(redemptions.rows[0]?.n).toBe('0');
     });
 
     // Zero-PII crm.wake.self_service_orders: refuses browser & member MCP grant (403); owner company grant gets zero-PII rows

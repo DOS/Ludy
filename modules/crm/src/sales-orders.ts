@@ -1765,6 +1765,7 @@ export interface CrmSelfServiceOrderFinalizeResult {
 const zSalesOrderFinalizeSelfService = z.strictObject({
   orderId: zId,
   pageId: zId,
+  pageSlug: z.string().max(64).nullable().optional(),
   utmSource: z.string().max(120).nullable().optional(),
   utmMedium: z.string().max(120).nullable().optional(),
   utmCampaign: z.string().max(120).nullable().optional(),
@@ -1789,7 +1790,7 @@ export const salesOrderFinalizeSelfService = defineCommand({
     }
     const order = await ctx.trx
       .selectFrom('ludy_crm.sales_order')
-      .select(['id', 'party_id', 'landing_page_id', 'total', 'currency', 'created_at', 'status'])
+      .select(['id', 'number', 'party_id', 'landing_page_id', 'total', 'currency', 'created_at', 'status'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.orderId)
       .executeTakeFirst();
@@ -1808,7 +1809,7 @@ export const salesOrderFinalizeSelfService = defineCommand({
     await recordPartyAttributionTouch(ctx, {
       partyId: order.party_id,
       sourceKind: 'landing_page',
-      sourceRefId: pageId,
+      sourceRefId: input.pageSlug ?? pageId,
       utmSource: utm.utmSource,
       utmMedium: utm.utmMedium,
       utmCampaign: utm.utmCampaign,
@@ -1817,7 +1818,19 @@ export const salesOrderFinalizeSelfService = defineCommand({
       touchedAt: new Date(order.created_at),
     });
 
-    await ctx.activity('kernel.party', order.party_id, 'order.self_service_placed', 'Khách tự đặt đơn hàng từ trang đích');
+    const activitySummary = `Khách tự đặt đơn hàng ${order.number} từ trang đích`;
+    const existingActivity = await ctx.trx
+      .selectFrom('ludy_kernel.activity')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('record_type', '=', 'kernel.party')
+      .where('record_id', '=', order.party_id)
+      .where('kind', '=', 'order.self_service_placed')
+      .where('summary', '=', activitySummary)
+      .executeTakeFirst();
+    if (!existingActivity) {
+      await ctx.activity('kernel.party', order.party_id, 'order.self_service_placed', activitySummary);
+    }
     const loyaltyMap = await loadOrderLoyaltyMap(ctx, [order.party_id]);
     const vipTier = normalizeSelfServiceOrderVipTier(loyaltyMap.get(order.party_id)?.tierCode);
     const grants =

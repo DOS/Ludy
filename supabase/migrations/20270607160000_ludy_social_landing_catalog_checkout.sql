@@ -1073,6 +1073,10 @@ DECLARE
   v_currency text := NULL;
   v_minor_units integer := 0;
   v_rate numeric(6, 2);
+  v_line_amount_raw numeric;
+  v_line_vat_raw numeric;
+  v_subtotal_raw numeric := 0;
+  v_vat_raw numeric := 0;
   v_line_amount numeric(20, 4);
   v_line_vat numeric(20, 4);
   v_subtotal numeric(20, 4) := 0;
@@ -1156,17 +1160,27 @@ BEGIN
       WHEN '10%' THEN 10
       ELSE 0
     END;
-    v_line_amount := pg_catalog.round(v_cat.unit_price * v_qty, v_minor_units);
-    v_line_vat := pg_catalog.round((v_line_amount * v_rate) / 100, v_minor_units);
-    v_subtotal := v_subtotal + v_line_amount;
-    v_vat_amount := v_vat_amount + v_line_vat;
+    v_line_amount_raw := pg_catalog.round(v_cat.unit_price * v_qty, v_minor_units);
+    v_line_vat_raw := pg_catalog.round((v_line_amount_raw * v_rate) / 100, v_minor_units);
+    v_subtotal_raw := v_subtotal_raw + v_line_amount_raw;
+    v_vat_raw := v_vat_raw + v_line_vat_raw;
+    IF v_line_amount_raw > 999999999999999 OR v_subtotal_raw + v_vat_raw > 999999999999999 THEN
+      RAISE EXCEPTION 'order amount overflow' USING ERRCODE = '22023';
+    END IF;
+    v_line_amount := v_line_amount_raw::numeric(20, 4);
+    v_line_vat := v_line_vat_raw::numeric(20, 4);
+    v_subtotal := v_subtotal_raw::numeric(20, 4);
+    v_vat_amount := v_vat_raw::numeric(20, 4);
   END LOOP;
 
   IF v_subtotal <= 0 THEN
     RAISE EXCEPTION 'invalid catalog items' USING ERRCODE = '22023';
   END IF;
 
-  v_promo_code := NULLIF(pg_catalog.upper(pg_catalog.btrim(COALESCE(p_payload ->> 'promoCode', ''))), '');
+  v_promo_code := NULL;
+  IF v_page.allow_promo_code THEN
+    v_promo_code := NULLIF(pg_catalog.upper(pg_catalog.btrim(COALESCE(p_payload ->> 'promoCode', ''))), '');
+  END IF;
   IF v_promo_code IS NOT NULL THEN
     IF v_promo_code !~ '^[A-Z0-9_-]{3,32}$' THEN
       RAISE EXCEPTION 'promo_code_invalid' USING ERRCODE = 'P0002';
@@ -1280,6 +1294,10 @@ DECLARE
   v_currency text := NULL;
   v_minor_units integer := 0;
   v_rate numeric(6, 2);
+  v_line_amount_raw numeric;
+  v_line_vat_raw numeric;
+  v_subtotal_raw numeric := 0;
+  v_vat_raw numeric := 0;
   v_line_amount numeric(20, 4);
   v_line_vat numeric(20, 4);
   v_subtotal numeric(20, 4) := 0;
@@ -1447,10 +1465,17 @@ BEGIN
       WHEN '10%' THEN 10
       ELSE 0
     END;
-    v_line_amount := pg_catalog.round(v_cat.unit_price * v_qty, v_minor_units);
-    v_line_vat := pg_catalog.round((v_line_amount * v_rate) / 100, v_minor_units);
-    v_subtotal := v_subtotal + v_line_amount;
-    v_vat_amount := v_vat_amount + v_line_vat;
+    v_line_amount_raw := pg_catalog.round(v_cat.unit_price * v_qty, v_minor_units);
+    v_line_vat_raw := pg_catalog.round((v_line_amount_raw * v_rate) / 100, v_minor_units);
+    v_subtotal_raw := v_subtotal_raw + v_line_amount_raw;
+    v_vat_raw := v_vat_raw + v_line_vat_raw;
+    IF v_line_amount_raw > 999999999999999 OR v_subtotal_raw + v_vat_raw > 999999999999999 THEN
+      RAISE EXCEPTION 'order amount overflow' USING ERRCODE = '22023';
+    END IF;
+    v_line_amount := v_line_amount_raw::numeric(20, 4);
+    v_line_vat := v_line_vat_raw::numeric(20, 4);
+    v_subtotal := v_subtotal_raw::numeric(20, 4);
+    v_vat_amount := v_vat_raw::numeric(20, 4);
     v_line_no := v_line_no + 1;
     v_resolved_lines := v_resolved_lines || pg_catalog.jsonb_build_array(
       pg_catalog.jsonb_build_object(
@@ -1534,26 +1559,20 @@ BEGIN
       AND canonical.erased_at IS NULL
     ORDER BY p.created_at ASC, p.id ASC
     LIMIT 1;
-    IF v_party_id IS NOT NULL AND v_phone <> '' THEN
-      UPDATE ludy_kernel.party
-      SET phone = v_phone,
-          updated_at = v_now
-      WHERE org_id = v_page.org_id
-        AND id = v_party_id
-        AND phone IS NULL;
-    END IF;
   END IF;
 
   IF v_party_id IS NULL THEN
     INSERT INTO ludy_kernel.party (
-      org_id, kind, name, phone, email, address, source_trust, actor_origin, tainted
+      org_id, kind, name, phone, phone_trust, email, email_trust, address, source_trust, actor_origin, tainted
     )
     VALUES (
       v_page.org_id,
       'person',
       v_buyer_name,
       NULLIF(v_phone, ''),
+      CASE WHEN v_phone <> '' THEN 'unverified' ELSE NULL END,
       NULLIF(v_email, ''),
+      CASE WHEN v_email <> '' THEN 'unverified' ELSE NULL END,
       NULLIF(v_shipping_address, ''),
       'external',
       'ui',
@@ -1562,8 +1581,11 @@ BEGIN
     RETURNING id INTO v_party_id;
   END IF;
 
-  -- Atomic Wave F1 promo validation & reservation under FOR UPDATE row lock.
-  v_promo_code := NULLIF(pg_catalog.upper(pg_catalog.btrim(COALESCE(p_payload ->> 'promoCode', ''))), '');
+  -- Atomic Wave F1 promo validation & reservation under FOR UPDATE row lock (only when allow_promo_code is enabled).
+  v_promo_code := NULL;
+  IF v_page.allow_promo_code THEN
+    v_promo_code := NULLIF(pg_catalog.upper(pg_catalog.btrim(COALESCE(p_payload ->> 'promoCode', ''))), '');
+  END IF;
   IF v_promo_code IS NOT NULL THEN
     IF v_promo_code !~ '^[A-Z0-9_-]{3,32}$' THEN
       RAISE EXCEPTION 'promo_code_invalid' USING ERRCODE = 'P0002';
@@ -1772,6 +1794,7 @@ BEGIN
       'orgId', v_page.org_id,
       'submissionId', v_submission_id,
       'pageId', v_page.id,
+      'pageSlug', v_page.slug,
       'orderId', v_order_id,
       'partyId', v_party_id,
       'placedOn', v_today::text,
