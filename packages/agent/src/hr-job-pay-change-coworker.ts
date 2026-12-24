@@ -714,6 +714,19 @@ export function buildDeterministicJobPayChangeBrief(
       vi ? 'Xử lý các điểm chặn trước khi duyệt yêu cầu này.' : 'Resolve the blocking findings before approving this change.',
     );
   }
+  // Warnings the change cannot be applied with: say what to fix instead of sending it on to approval.
+  const mustChangeManager = s.hierarchyIssue === 'ended' || s.hierarchyIssue === 'cross_entity';
+  const mustRenewContract = s.hasPayChange && s.contractEndsBeforeEffective;
+  if (mustChangeManager) {
+    nextActions.push(
+      vi ? 'Chọn quản lý khác đang làm việc trong cùng pháp nhân.' : 'Choose another manager who works in the same legal entity.',
+    );
+  }
+  if (mustRenewContract) {
+    nextActions.push(
+      vi ? 'Gia hạn hoặc ký lại hợp đồng trước khi đổi lương.' : 'Renew or re-sign the contract before changing the pay.',
+    );
+  }
   if (has('mid_month_effective_date')) {
     nextActions.push(
       vi
@@ -728,7 +741,7 @@ export function buildDeterministicJobPayChangeBrief(
         : "Get the employee's signed addendum before the effective date.",
     );
   }
-  if (!blocked) {
+  if (!blocked && !mustChangeManager && !mustRenewContract) {
     nextActions.push(
       s.status === 'scheduled'
         ? vi

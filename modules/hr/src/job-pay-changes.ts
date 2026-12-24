@@ -2182,7 +2182,9 @@ export const jobPayChangeBriefRead = defineQuery({
     const lockedPayrollMonths: string[] = [];
     let duplicateEffectiveDate = false;
     if (preview.hasPayChange) {
-      for (const month of new Set([effectiveOn.slice(0, 7), preview.payrollEffectiveMonth])) {
+      // A signed addendum that already wrote its terms leaves no pay to write, so a locked run no longer matters.
+      const isPayWritten = (ownAddendum?.synced_employment_id ?? null) !== null;
+      for (const month of isPayWritten ? [] : new Set([effectiveOn.slice(0, 7), preview.payrollEffectiveMonth])) {
         const { rows } = await sql<{ locked: boolean | null }>`
           SELECT ludy_hr.hr_stage6b_payroll_run_locked(
             ${ctx.orgId}::uuid,

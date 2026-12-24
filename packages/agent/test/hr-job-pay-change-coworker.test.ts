@@ -302,6 +302,16 @@ describe('Ly job and pay change brief', () => {
     expect((await askJobPayChangeBrief(en, { generate: async () => ({ output: null }) })).ai.reason).toBe('refused');
   });
 
+  it('says what to fix instead of sending on a change that cannot be applied', () => {
+    const next = (overrides: Partial<HrJobPayChangeBriefSource>) =>
+      buildDeterministicJobPayChangeBrief({ language: 'en', source: vnSource(overrides) }).nextActions;
+    expect(next({})).toEqual(['An owner or admin reviews and approves with two-step verification.']);
+    expect(next({ hierarchyIssue: 'ended', newManagerAlias: 'E2' })).toEqual([
+      'Choose another manager who works in the same legal entity.',
+    ]);
+    expect(next({ contractEndsBeforeEffective: true })).toEqual(['Renew or re-sign the contract before changing the pay.']);
+  });
+
   it('shows grounded text and counts its usage', async () => {
     const usage: number[] = [];
     const res = await askJobPayChangeBrief(
