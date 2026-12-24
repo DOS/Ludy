@@ -151,6 +151,19 @@ import {
   zHrPayslipPdfResult,
 } from './hr-stage40.ts';
 import {
+  zHrJobPayChangeApplyDueInput,
+  zHrJobPayChangeApplyDueResult,
+  zHrJobPayChangeApproveInput,
+  zHrJobPayChangeCancelInput,
+  zHrJobPayChangeCreateInput,
+  zHrJobPayChangeListInput,
+  zHrJobPayChangeListResult,
+  zHrJobPayChangePreviewInput,
+  zHrJobPayChangePreviewResult,
+  zHrJobPayChangeRejectInput,
+  zHrJobPayChangeView,
+} from './hr-stage43.ts';
+import {
   zHrPayrollGuidedAiStatusInput,
   zHrPayrollGuidedAiStatusResult,
   zHrPayrollGuidedBriefAsk,
@@ -2379,6 +2392,15 @@ export const hrContract = {
       upsert: oc.input(zHrGlobalDeductionRuleUpsert).output(zHrGlobalDeductionRuleActionResult),
       archive: oc.input(zHrGlobalDeductionRuleArchive).output(zHrGlobalDeductionRuleActionResult),
     },
+  },
+  jobPayChange: {
+    preview: oc.input(zHrJobPayChangePreviewInput).output(zHrJobPayChangePreviewResult),
+    create: oc.input(zHrJobPayChangeCreateInput).output(zHrJobPayChangeView),
+    approve: oc.input(zHrJobPayChangeApproveInput).output(zHrJobPayChangeView),
+    reject: oc.input(zHrJobPayChangeRejectInput).output(zHrJobPayChangeView),
+    cancel: oc.input(zHrJobPayChangeCancelInput).output(zHrJobPayChangeView),
+    applyDue: oc.input(zHrJobPayChangeApplyDueInput).output(zHrJobPayChangeApplyDueResult),
+    list: oc.input(zHrJobPayChangeListInput).output(zHrJobPayChangeListResult),
   },
   probation: {
     preview: oc.input(zHrProbationPreviewAsk).output(zHrProbationPreviewResult),

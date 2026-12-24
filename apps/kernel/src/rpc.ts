@@ -4654,6 +4654,15 @@ export function createRpcHandler(
           archive: os.hr.globalDeduction.rule.archive.handler(hrCommand('hr.globalDeduction.rule.archive')),
         },
       },
+      jobPayChange: {
+        preview: os.hr.jobPayChange.preview.handler(hrQuery('hr.job_pay_change.preview')),
+        create: os.hr.jobPayChange.create.handler(hrCommand('hr.job_pay_change.create')),
+        approve: os.hr.jobPayChange.approve.handler(hrCommand('hr.job_pay_change.approve')),
+        reject: os.hr.jobPayChange.reject.handler(hrCommand('hr.job_pay_change.reject')),
+        cancel: os.hr.jobPayChange.cancel.handler(hrCommand('hr.job_pay_change.cancel')),
+        applyDue: os.hr.jobPayChange.applyDue.handler(hrCommand('hr.job_pay_change.apply_due')),
+        list: os.hr.jobPayChange.list.handler(hrQuery('hr.job_pay_change.list')),
+      },
       probation: {
         preview: os.hr.probation.preview.handler(hrQuery('hr.probation.preview')),
         draftSummary: os.hr.probation.draftSummary.handler(({ context, input }) =>

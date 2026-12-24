@@ -507,6 +507,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_social_landing_catalog_checkout.sql',
       // #12551 (Projects Wave 41B Slice 1): org_purge restates the full table list adding ludy_projects.project_material_receipt ahead of project_subcontract_cert/project_site_log/project_expense/project_budget_line/project, preserving the meetings translation policy intact.
       'ludy_projects_materials.sql',
+      // #12518 (HR Stage 43 S43-1): org_purge restates the full table list deleting ludy_hr.employee_lifecycle_change and clearing payroll_employee.manager_employee_id ahead of payroll_employee, preserving the meetings translation policy intact.
+      'ludy_hr_stage43_job_pay_changes.sql',
     ]);
   });
 });
