@@ -205,6 +205,8 @@ const PENDING_TABLES = new Set<string>([
   // #12122 (Wave D2, graduated from Step 0 #12140): ludy_crm.custom_field_definition and ludy_crm.custom_field_value graduated to active RLS checks.
   // #12304 (Wave E2, graduated from Step 0 #12317): ludy_crm.retainer and ludy_crm.retainer_cycle graduated to active RLS checks.
   // #12303 (Wave E1, graduated from Step 0 #12323): ludy_crm.sales_order_link graduated to active RLS checks.
+  // #12390 (Wave F4, Step 0): cross-channel attribution touches per party and deal-creation snapshot (org_id, PRIMARY KEY (org_id, id), apply_tenant_rls). Lands before its table.
+  'ludy_crm.attribution_touch',
   // #12387 (Wave F1, Step 0): CRM/Marketing promo codes and atomic quote/order redemptions. Land before their migration.
   'ludy_crm.promo_code',
   'ludy_crm.promo_redemption',
@@ -2576,6 +2578,29 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       },
     }),
     update: { set: 'title = title' },
+  },
+  // #12390 (Wave F4, Step 0): cross-channel UTM and source attribution touches per party and deal-creation snapshot (org_id, PRIMARY KEY (org_id, id), apply_tenant_rls). Lands in PENDING_TABLES before its migration.
+  'ludy_crm.attribution_touch': {
+    make: (o) => {
+      const party = randomUUID();
+      return {
+        setup: [{ table: 'ludy_kernel.party', values: { org_id: o.id, id: party, name: 'RLS attribution party' } }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          party_id: party,
+          touch_role: 'last',
+          source_kind: 'landing_page',
+          source_ref_id: `rls-${tag()}`,
+          utm_source: 'facebook',
+          utm_medium: 'cpc',
+          utm_campaign: 'rls-campaign',
+          utm_content: 'hero',
+          referrer_host: 'ludy.vn',
+        },
+      };
+    },
+    update: { set: 'updated_at = updated_at' },
   },
   // #1318: a visitor's booking of an event type, holding an event on the host's calendar.
   'ludy_crm.booking': {
