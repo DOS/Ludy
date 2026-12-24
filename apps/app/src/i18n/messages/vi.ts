@@ -2182,7 +2182,7 @@ export const vi = {
       month: { label: 'Tháng xem', option: 'Tháng {month}/{year}' },
       compared: 'Tháng {month}, so với tháng {previous} và với trung bình các tháng từ {from} đến {to}.',
       books: 'Sổ của tháng này theo {regime}.',
-      regimes: { tt133: 'Thông tư 133', tt99: 'Thông tư 99' },
+      regimes: { tt133: 'Thông tư 133', tt99: 'Thông tư 99', us_gaap: 'US GAAP', uk_gaap: 'UK GAAP', ifrs_sme: 'IFRS for SMEs' },
       missing: {
         previous: 'Chưa so sánh được với tháng trước: tháng đó thuộc hệ thống tài khoản khác.',
         average: 'Chưa so sánh được với mức trung bình: có tháng nằm ở hệ thống tài khoản khác.',
@@ -2235,7 +2235,7 @@ export const vi = {
       subtitleInfo: 'Các bút toán đã ghi sổ trong một tháng đã qua mà một luật thấy bất thường. Mỗi mục là chỗ để xem lại, chưa phải kết luận.',
       month: { label: 'Tháng xem', option: 'Tháng {month}/{year}' },
       books: 'Sổ của tháng này theo {regime}.',
-      regimes: { tt133: 'Thông tư 133', tt99: 'Thông tư 99' },
+      regimes: { tt133: 'Thông tư 133', tt99: 'Thông tư 99', us_gaap: 'US GAAP', uk_gaap: 'UK GAAP', ifrs_sme: 'IFRS for SMEs' },
       loading: 'Đang tải…',
       retry: 'Thử lại',
       empty: 'Tháng này chưa có bút toán nào, nên chưa có gì để xem.',
@@ -2294,7 +2294,7 @@ export const vi = {
       retry: 'Thử lại',
       empty: 'Chưa có bút toán nào đến hết quý này, nên chưa có gì để tổng kết.',
       books: 'Đây là sổ của {kind}, ghi theo {regime}.',
-      regimes: { tt133: 'Thông tư 133', tt99: 'Thông tư 99' },
+      regimes: { tt133: 'Thông tư 133', tt99: 'Thông tư 99', us_gaap: 'US GAAP', uk_gaap: 'UK GAAP', ifrs_sme: 'IFRS for SMEs' },
       kinds: { company: 'công ty', household: 'hộ kinh doanh' },
       lock: {
         open: 'Sổ của quý này còn mở: vẫn có thể ghi thêm bút toán.',

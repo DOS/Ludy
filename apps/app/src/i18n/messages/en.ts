@@ -2159,7 +2159,7 @@ export const en = {
       month: { label: 'Month', option: '{month}/{year}' },
       compared: 'Month {month}, against {previous} and against the average of {from} to {to}.',
       books: 'This month\'s books follow {regime}.',
-      regimes: { tt133: 'Circular 133', tt99: 'Circular 99' },
+      regimes: { tt133: 'Circular 133', tt99: 'Circular 99', us_gaap: 'US GAAP', uk_gaap: 'UK GAAP', ifrs_sme: 'IFRS for SMEs' },
       missing: {
         previous: 'Not compared with the month before: that month is in another chart of accounts.',
         average: 'Not compared with the average: one of its months is in another chart of accounts.',
@@ -2212,7 +2212,7 @@ export const en = {
       subtitleInfo: 'Entries already posted in a month that has ended, which a rule found unusual. A hit is a place to look, not a finding.',
       month: { label: 'Month', option: 'Month {month}, {year}' },
       books: 'This month\'s books follow {regime}.',
-      regimes: { tt133: 'Circular 133', tt99: 'Circular 99' },
+      regimes: { tt133: 'Circular 133', tt99: 'Circular 99', us_gaap: 'US GAAP', uk_gaap: 'UK GAAP', ifrs_sme: 'IFRS for SMEs' },
       loading: 'Loading…',
       retry: 'Try again',
       empty: 'There are no entries in this month, so there is nothing to look at.',
@@ -2271,7 +2271,7 @@ export const en = {
       retry: 'Try again',
       empty: 'There are no entries up to the end of this quarter, so there is nothing to sum up.',
       books: 'These are the books of a {kind}, kept under {regime}.',
-      regimes: { tt133: 'Circular 133', tt99: 'Circular 99' },
+      regimes: { tt133: 'Circular 133', tt99: 'Circular 99', us_gaap: 'US GAAP', uk_gaap: 'UK GAAP', ifrs_sme: 'IFRS for SMEs' },
       kinds: { company: 'company', household: 'household business' },
       lock: {
         open: 'The books of this quarter are still open: entries can still be posted.',
