@@ -8,7 +8,7 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
-import { BOOKING_ZNS_CONSENT_VERSION, DEAL_BOOKING_TOKEN_RE, zonedDate, type BookingManage, type BookingPage as Page, type BookingStatus } from '@ludy/kernel-contract';
+import { BOOKING_ZNS_CONSENT_VERSION, DEAL_BOOKING_TOKEN_RE, extractUtmFromUrl, zonedDate, type BookingManage, type BookingPage as Page, type BookingStatus } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
@@ -398,6 +398,11 @@ function Book({ path, zone }: { path: string; zone: string }) {
   const { locale } = useLocaleSetting();
   const [dealToken] = useState(() => (typeof window === 'undefined' ? null : dealTokenOf(window.location.search)));
   const [dealId] = useState(() => (typeof window === 'undefined' || dealToken ? null : dealIdOf(window.location.search)));
+  const [utm] = useState(() =>
+    typeof window === 'undefined'
+      ? null
+      : extractUtmFromUrl(window.location.href, typeof document === 'undefined' ? null : document.referrer),
+  );
   const [now] = useState(() => Date.now());
   const [slot, setSlot] = useState<Slot | null>(null);
   const [form, setForm] = useState({ name: '', email: '', phone: '', note: '', znsConsent: false });
@@ -441,6 +446,11 @@ function Book({ path, zone }: { path: string; zone: string }) {
       note: form.note.trim() || null,
       timeZone: zone,
       ...(dealToken ? { dealToken } : dealId ? { dealId } : {}),
+      ...(utm?.utmSource ? { utm_source: utm.utmSource } : {}),
+      ...(utm?.utmMedium ? { utm_medium: utm.utmMedium } : {}),
+      ...(utm?.utmCampaign ? { utm_campaign: utm.utmCampaign } : {}),
+      ...(utm?.utmContent ? { utm_content: utm.utmContent } : {}),
+      ...(utm?.referrerHost ? { referrer_host: utm.referrerHost } : {}),
       ...(isPublicBookingZnsConsentVisible(page.data, form.phone) && form.znsConsent
         ? { znsConsent: true, znsConsentVersion: BOOKING_ZNS_CONSENT_VERSION }
         : {}),

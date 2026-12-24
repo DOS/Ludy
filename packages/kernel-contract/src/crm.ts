@@ -2,6 +2,7 @@
 // books with a member on a public page (C3, #1318). The slot rules they carry feed freeSlots() in calendar.ts.
 import { z } from 'zod';
 import { isTimeZone } from './calendar.ts';
+import { zPublicUtmInputShape } from './crm-attribution.ts';
 import { DEAL_STAGE_KINDS } from './crm-deals.ts';
 import { zId } from './schemas.ts';
 
@@ -214,6 +215,8 @@ export const zBookingRequest = z
     // Explicit PDPL consent for Zalo ZNS booking reminders (#6829): only recorded when both are set and phone is provided.
     znsConsent: z.boolean().optional(),
     znsConsentVersion: z.string().trim().min(1).max(64).optional(),
+    // Optional UTM & referrer attribution captured automatically on public booking links (#12390).
+    ...zPublicUtmInputShape,
   })
   .refine((r) => !(r.dealId !== undefined && r.dealToken !== undefined), 'dealId and dealToken are mutually exclusive');
 export type BookingRequest = z.infer<typeof zBookingRequest>;

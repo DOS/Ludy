@@ -326,6 +326,8 @@ suite('the company of a person and the accounting (#2438)', () => {
       'ludy_projects.portal_notification.party_id',
       // Project cash advances (#11385, Wave 36C Slice 1) store an optional recipient party reference (ON DELETE SET NULL) for Finance TK 141 bridging without reading party.kind in SQL.
       'ludy_projects.project_cash_advance.recipient_party_id',
+      // Cross-channel attribution touches (#12390, Wave F4) record first/last touch and deal-snapshot attribution against a canonical party (ON DELETE CASCADE) without reading party.kind in SQL.
+      'ludy_crm.attribution_touch.party_id',
       // Promo code redemptions (#12387, Wave F1) record party_id for per-customer usage caps and audit without reading party.kind.
       'ludy_crm.promo_redemption.party_id',
     ];

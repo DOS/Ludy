@@ -43,6 +43,9 @@ import {
   ROADMAP_VOTER_HEADER,
   SIGN_DEPOSIT_PROOF_MAX_BYTES,
   SIGN_DIRECT_PAGE_PATH,
+  extractUtmFromUrl,
+  mergePublicUtm,
+  sanitizePublicUtmPayload,
   SIGN_PAGE_PATH,
   SIGN_PUBLIC_HUB_PAGE_PREFIX,
   SOCIAL_IMAGE_TYPES,
@@ -3569,7 +3572,11 @@ export function createHttpApp(deps: HttpDeps) {
             return c.json({ code: 'BOOKING_CHECK_FAILED', message: 'Chưa xác minh được bạn không phải máy, hãy thử lại' }, 403);
           }
         }
-        const request = await bookingRequest(runtime, org, type, requestBody, { broker: dealBookingBroker });
+        const bookingFallbackUtm = extractUtmFromUrl(c.req.url, c.req.header('referer'));
+        const request = await bookingRequest(runtime, org, type, requestBody, {
+          broker: dealBookingBroker,
+          fallbackUtm: bookingFallbackUtm,
+        });
         return request ? c.json(request, 202) : notFound(c);
       } catch (error) {
         return problem(c, error);
@@ -7782,6 +7789,7 @@ export function createHttpApp(deps: HttpDeps) {
       try {
         const form = await emailSignupFormView(runtime, c.req.param('form'));
         if (!form) return emailNotFound(c);
+        const pageUtm = extractUtmFromUrl(c.req.url, c.req.header('referer'));
         const embedRequested = c.req.query('embed') === '1';
         if (embedRequested) {
           const embedOrigins = form.embedEnabled ? validatedEmbedOrigins(form.embedAllowedOrigins) : [];
@@ -7796,13 +7804,14 @@ export function createHttpApp(deps: HttpDeps) {
               turnstileSiteKey: emailTurnstileSiteKey,
               embed: true,
               scriptNonce,
+              utm: pageUtm,
             }),
             200,
             emailPageHeaders(Boolean(emailTurnstileSiteKey), { embedOrigins, scriptNonce }),
           );
         }
         return c.html(
-          renderSignupFormPage({ form, brand: config.BRAND_NAME, turnstileSiteKey: emailTurnstileSiteKey }),
+          renderSignupFormPage({ form, brand: config.BRAND_NAME, turnstileSiteKey: emailTurnstileSiteKey, utm: pageUtm }),
           200,
           emailPageHeaders(Boolean(emailTurnstileSiteKey)),
         );
@@ -7834,6 +7843,7 @@ export function createHttpApp(deps: HttpDeps) {
         let company: string | null = null;
         let formVersion: string | undefined;
         let turnstileToken: unknown;
+        let bodyUtm = sanitizePublicUtmPayload(null);
         if (isJson) {
           const body: unknown = await c.req.json().catch(() => null);
           if (body && typeof body === 'object') {
@@ -7844,6 +7854,7 @@ export function createHttpApp(deps: HttpDeps) {
             if (typeof obj.company === 'string') company = obj.company;
             if (obj.formVersion !== undefined) formVersion = typeof obj.formVersion === 'string' ? obj.formVersion : '';
             turnstileToken = obj.turnstile;
+            bodyUtm = sanitizePublicUtmPayload(obj);
           }
         } else {
           const body = await c.req.parseBody().catch(() => ({} as Record<string, unknown>));
@@ -7853,6 +7864,7 @@ export function createHttpApp(deps: HttpDeps) {
           if (typeof body.company === 'string') company = body.company;
           if (body.formVersion !== undefined) formVersion = typeof body.formVersion === 'string' ? body.formVersion : '';
           turnstileToken = body['cf-turnstile-response'] ?? body.turnstile;
+          bodyUtm = sanitizePublicUtmPayload(body);
         }
         if (emailTurnstile) {
           const ip = clientIp(c, config.TRUSTED_PROXY_HOPS);
@@ -7864,6 +7876,7 @@ export function createHttpApp(deps: HttpDeps) {
           }
         }
         const metaSha256 = requestMetaSha256(clientIp(c, config.TRUSTED_PROXY_HOPS), c.req.header('user-agent'));
+        const signupUtm = mergePublicUtm(bodyUtm, extractUtmFromUrl(c.req.url, c.req.header('referer')));
         const submitted = await emailSignupFormSubmit(runtime, {
           slug,
           email,
@@ -7874,6 +7887,7 @@ export function createHttpApp(deps: HttpDeps) {
           expectedFormVersion: isJson ? formVersion : (formVersion ?? ''),
           mailer: deps.mailer,
           publicUrl: config.PUBLIC_URL,
+          utm: signupUtm,
         });
         if (!submitted) return emailNotFound(c);
         if (isJson) {
@@ -8177,8 +8191,12 @@ export function createHttpApp(deps: HttpDeps) {
         const slug = c.req.param('slug');
         const view = await bioView(runtime, slug);
         if (!view) return notFound(c);
-        const inquiryStatus = c.req.query('inquiry') === 'sent' ? 'sent' : undefined;
-        return c.html(renderBioPage(slug, view, config.BRAND_NAME, inquiryStatus), 200, {
+        const pageUtm = extractUtmFromUrl(c.req.url, c.req.header('referer'));
+        const inquiryState =
+          c.req.query('inquiry') === 'sent'
+            ? { status: 'sent' as const, utm: pageUtm }
+            : { utm: pageUtm };
+        return c.html(renderBioPage(slug, view, config.BRAND_NAME, inquiryState), 200, {
           'content-security-policy': bioPageCsp(Boolean(view.webChatWidgetKey)),
           'cache-control': 'no-store',
           'x-content-type-options': 'nosniff',
@@ -8270,6 +8288,8 @@ export function createHttpApp(deps: HttpDeps) {
           },
           onUntrustedProxy: () => warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS),
         });
+        const bioFallbackUtm = extractUtmFromUrl(c.req.url, c.req.header('referer'), new URL(c.req.url).hostname);
+        const safeBioUtm = mergePublicUtm(sanitizePublicUtmPayload(rawPayload), bioFallbackUtm);
         if (!rl.allowed) {
           const message = rl.challenge
             ? 'Bạn gửi nhiều yêu cầu liên tiếp. Vui lòng hoàn thành bước xác minh bên dưới để tiếp tục.'
@@ -8280,7 +8300,7 @@ export function createHttpApp(deps: HttpDeps) {
           return formError(
             c,
             canRenderPage
-              ? () => renderBioInquiryPage(slug, { error: message, values: safeValues, challenge: rl.challenge })
+              ? () => renderBioInquiryPage(slug, { error: message, values: safeValues, challenge: rl.challenge, utm: safeBioUtm })
               : null,
             message,
             {
@@ -8294,7 +8314,7 @@ export function createHttpApp(deps: HttpDeps) {
           );
         }
         try {
-          const result = await bioInquirySubmit(runtime, slug, inquiryPayload);
+          const result = await bioInquirySubmit(runtime, slug, inquiryPayload, bioFallbackUtm);
           if (!result) {
             rl.refundNotStored();
             return notFound(c);
@@ -8315,7 +8335,7 @@ export function createHttpApp(deps: HttpDeps) {
           const canRenderPage = !isJson && (status === 422 || status === 429) && bioInquiryErrorRenders.take(ipKey).allowed;
           return formError(
             c,
-            canRenderPage ? () => renderBioInquiryPage(slug, { error: message, values: safeValues }) : null,
+            canRenderPage ? () => renderBioInquiryPage(slug, { error: message, values: safeValues, utm: safeBioUtm }) : null,
             message,
             {
               status,
@@ -8873,7 +8893,10 @@ export function createHttpApp(deps: HttpDeps) {
           corsOrigin = cors.corsOrigin;
           if (!isValidWebChatToken(token)) return webChatNotFound(c, corsOrigin, 'GET, POST, OPTIONS');
           const payload = await c.req.json().catch(() => null);
-          const sent = await webChatMessageSend(runtime, widgetKey, token, payload);
+          // For embedded widgets, the HTTP Referer header is the embedding page itself (not an external referrer);
+          // extract only UTM query params from it and leave external referrerHost to the widget's document.referrer check.
+          const webChatFallbackUtm = extractUtmFromUrl(c.req.header('referer') ?? c.req.url, undefined);
+          const sent = await webChatMessageSend(runtime, widgetKey, token, payload, webChatFallbackUtm);
           if (!sent) return webChatNotFound(c, corsOrigin, 'GET, POST, OPTIONS');
           return c.json(
             { accepted: true, clientMessageId: sent.clientMessageId, expiresAt: sent.expiresAt },

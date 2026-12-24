@@ -96,7 +96,7 @@ test('CRM and Marketing hold their split groups, an old CRM link opens in CRM, a
     await openMoreItem(page, 'Báo cáo');
     await expect(page).toHaveURL(new RegExp(`/${slug}/reports$`));
     const tabs = page.getByRole('tablist', { name: 'Mảng báo cáo' });
-    await expect(tabs.getByRole('tab')).toHaveText(['Hội thoại', 'Bán hàng', 'Báo giá', 'Bài đăng', 'Quảng cáo']);
+    await expect(tabs.getByRole('tab')).toHaveText(['Hội thoại', 'Bán hàng', 'Báo giá', 'Nguồn khách & ROI', 'Bài đăng', 'Quảng cáo']);
     await expect(page.getByRole('region', { name: 'Hội thoại hiện tại' })).toBeVisible();
     for (const [tab, area, panel] of [
       ['Bán hàng', 'sales', 'Deals theo giai đoạn'],

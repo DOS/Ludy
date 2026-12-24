@@ -1719,7 +1719,7 @@ GRANT EXECUTE ON FUNCTION ludy_social.landing_page_submit(text, jsonb) TO ludy_a
 -- 6. Restate ludy_kernel.org_purge(integer) verbatim from 20270607050000
 --    adding ludy_crm.promo_redemption before sales_order/quote and ludy_crm.promo_code after.
 -- ============================================================================
--- migration-lint: cross-module #12387 org_purge restates the full cross-module table list from 20270607050000_ludy_kernel_web_chat_widget.sql to delete ludy_crm.promo_redemption ahead of sales_order/quote and ludy_crm.promo_code after quote
+-- migration-lint: cross-module #12387 org_purge restates the full cross-module table list from 20270607090000_ludy_crm_attribution.sql to delete ludy_crm.promo_redemption ahead of sales_order/quote and ludy_crm.promo_code after quote
 CREATE OR REPLACE FUNCTION ludy_kernel.org_purge(p_min_days integer)
  RETURNS TABLE(outcome text, counts jsonb, blob_keys text[])
  LANGUAGE plpgsql
@@ -1842,6 +1842,9 @@ BEGIN
   END IF;
 
   PERFORM pg_catalog.set_config('ludy.org_purge', v_org::text, true);
+  DELETE FROM ludy_crm.attribution_touch t WHERE t.org_id = v_org;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_crm.attribution_touch', v_n);
   DELETE FROM ludy_email.campaign_link cl WHERE cl.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_email.campaign_link', v_n);
