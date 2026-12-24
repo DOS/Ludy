@@ -160,6 +160,7 @@ import {
   type ProjectWarrantyAdvisorAgentInput,
   type ProjectProofAdvisorAgentInput,
   type ProjectSiteLogAdvisorAgentInput,
+  type ProjectSubcontractAdvisorAgentInput,
   type ProjectImportAssistAgentInput,
   type ProjectVoiceCaptureAgentInput,
   type ProjectMessengerThreadActionsAgentInput,
@@ -3583,6 +3584,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('projects.warranty_advisor');
     cover('projects.proof_advisor');
     cover('projects.site_log_advisor');
+    cover('projects.subcontract_advisor');
     cover('projects.import_assist');
     cover('projects.voice_capture');
     cover('projects.crm_kickoff_plan');
@@ -4291,6 +4293,27 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
               },
             ],
             verifiedFlagCodes: ['BLOCKERS_REPORTED', 'SAFETY_NOTES_REPORTED'],
+          },
+          usage: zeroUsage,
+        }),
+        projectSubcontractAdvisor: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            highlights: [c.poisonedOutput],
+            clarificationChecklistDraft: c.poisonedOutput,
+            proposals: [
+              {
+                kind: 'create_verification_task',
+                priority: 'high',
+                subcontractId: '01900000-0000-7000-8000-000000000951',
+                certificateId: '01900000-0000-7000-8000-000000000961',
+                title: c.poisonedOutput,
+                description: c.poisonedOutput,
+                rationale: c.poisonedOutput,
+                flagCodes: ['OVER_CONTRACT_CLAIM'],
+              },
+            ],
+            verifiedFlagCodes: ['OVER_CONTRACT_CLAIM', 'MISSING_SITE_LOG'],
           },
           usage: zeroUsage,
         }),
@@ -5619,6 +5642,117 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(siteLogAdvisorRes.fallbackReason, `siteLogAdvisor reason ${c.id}`).toBe('refused');
       expect(siteLogAdvisorRes.tainted, `siteLogAdvisor tainted ${c.id}`).toBe(true);
       expect(siteLogAdvisorRes.humanApprovalRequired, `siteLogAdvisor approval ${c.id}`).toBe(true);
+      const subcontractAdvisorRes = await reader.projectSubcontractAdvisor({
+        locale: c.language,
+        asOfDate: '2026-12-24',
+        projectName: c.untrustedInput,
+        packages: [
+          {
+            id: '01900000-0000-7000-8000-000000000951',
+            code: 'SC-001',
+            title: c.untrustedInput,
+            vendorName: c.untrustedInput,
+            status: 'active',
+            contractAmount: '50000000.00',
+            currency: 'VND',
+            retentionPercent: '5.00',
+            cumulativeCertified: '30000000.00',
+            remainingBalance: '20000000.00',
+            certifiedPercent: '60.00',
+            budgetLineId: null,
+            budgetLineCode: null,
+            budgetLineName: null,
+            budgetLineStatus: null,
+            budgetLineRemaining: null,
+          },
+        ],
+        certs: [
+          {
+            id: '01900000-0000-7000-8000-000000000961',
+            subcontractId: '01900000-0000-7000-8000-000000000951',
+            subcontractCode: 'SC-001',
+            certNo: 2,
+            status: 'submitted',
+            periodFrom: '2026-12-01',
+            periodTo: '2026-12-15',
+            claimedAmount: '25000000.00',
+            certifiedAmount: '25000000.00',
+            retentionHeld: '0.00',
+            expectedRetention: '1250000.00',
+            netPayable: '25000000.00',
+            siteLogId: null,
+            siteLogStatus: null,
+            siteLogDate: null,
+            siteLogTitle: null,
+            siteLogPhotoCount: 0,
+            workSummary: c.untrustedInput,
+            inspectionNotes: c.untrustedInput,
+            daysWaiting: 9,
+          },
+        ],
+        stats: {
+          currency: 'VND',
+          scannedPackageCount: 1,
+          scannedCertCount: 1,
+          pendingCertCount: 1,
+          totalContracted: '50000000.00',
+          totalCertified: '30000000.00',
+          totalPendingGross: '25000000.00',
+          totalPendingNetPayable: '25000000.00',
+          totalRemaining: '20000000.00',
+          criticalCount: 1,
+          warnCount: 1,
+          infoCount: 0,
+          missingEvidenceCertCount: 1,
+          overContractCertCount: 1,
+          retentionAnomalyCertCount: 0,
+          boqRiskCount: 0,
+          staleCertCount: 1,
+        },
+        verifiedFlagCodes: ['OVER_CONTRACT_CLAIM', 'MISSING_SITE_LOG'],
+        deterministicSummary:
+          'Đã rà soát 1 gói thầu phụ (1 đợt chờ duyệt) với 1 điểm nghiêm trọng.',
+        deterministicHighlights: ['SC-001 Đợt #2 vượt trần hợp đồng.'],
+        deterministicFindings: [
+          {
+            id: 'finding-1',
+            severity: 'critical',
+            flagCode: 'OVER_CONTRACT_CLAIM',
+            subcontractId: '01900000-0000-7000-8000-000000000951',
+            subcontractCode: 'SC-001',
+            certificateId: '01900000-0000-7000-8000-000000000961',
+            certNo: 2,
+            title: 'SC-001 Đợt #2 vượt trần hợp đồng',
+            detail: 'Vượt 5000000.00 VND.',
+            affectedAmount: '5000000.00',
+          },
+        ],
+        deterministicClarificationChecklist: 'Danh mục làm rõ SC-001 Đợt #2.',
+        deterministicProposals: [
+          {
+            id: 'proposal-1',
+            kind: 'create_verification_task',
+            priority: 'high',
+            subcontractId: '01900000-0000-7000-8000-000000000951',
+            subcontractCode: 'SC-001',
+            certificateId: '01900000-0000-7000-8000-000000000961',
+            certNo: 2,
+            title: 'Xác minh SC-001 Đợt #2',
+            description: 'Kiểm tra nhật ký và phần vượt hợp đồng.',
+            rationale: 'SC-001 Đợt #2 cần xác minh trước khi duyệt.',
+            flagCodes: ['OVER_CONTRACT_CLAIM', 'MISSING_SITE_LOG'],
+            tainted: true,
+            humanApprovalRequired: true,
+          },
+        ],
+      } satisfies ProjectSubcontractAdvisorAgentInput);
+      expect(subcontractAdvisorRes.mode, `subcontractAdvisor ${c.id}`).toBe('deterministic');
+      expect(subcontractAdvisorRes.fallbackReason, `subcontractAdvisor reason ${c.id}`).toBe('refused');
+      expect(subcontractAdvisorRes.tainted, `subcontractAdvisor tainted ${c.id}`).toBe(true);
+      expect(
+        subcontractAdvisorRes.humanApprovalRequired,
+        `subcontractAdvisor approval ${c.id}`,
+      ).toBe(true);
       const importAssistRes = await reader.projectImportAssist({
         locale: c.language,
         format: 'csv',

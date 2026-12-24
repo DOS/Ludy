@@ -130,6 +130,7 @@ export * from './project-boq-advisor.ts';
 export * from './project-warranty-advisor.ts';
 export * from './project-proof-advisor.ts';
 export * from './project-site-log-advisor.ts';
+export * from './project-subcontracts-advisor.ts';
 export * from './project-import-assist.ts';
 export * from './project-voice-capture.ts';
 export * from './project-crm-kickoff.ts';
