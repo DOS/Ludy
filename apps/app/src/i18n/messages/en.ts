@@ -23034,6 +23034,8 @@ export const en = {
     columns: { no: 'No.', description: 'Description', quantity: 'Quantity', unit: 'Unit', unitPrice: 'Unit price', discount: 'Discount', vat: 'VAT', amount: 'Amount' },
     subtotal: 'Subtotal',
     vatAmount: 'VAT',
+    promoDiscount: 'Promo ({code})',
+    promoMinOrderWarning: 'Select optional items totaling at least {amount} to keep promo {code}.',
     total: 'Total',
     notes: 'Notes',
     terms: 'Terms',
@@ -24024,6 +24026,7 @@ export const en = {
       saveEdit: 'Save changes',
       historyDescription: 'Quotes and sales orders that applied or released this promo code.',
       historyEmpty: 'No redemptions yet.',
+      loadMore: 'Load more promo codes',
       redemptionStatus: {
         applied: 'Applied',
         released: 'Released',

@@ -161,7 +161,7 @@ export const einvoiceDraftFromOrder = defineCommand({
       throw new DomainError(
         'ORDER_PROMO_DISCOUNTED',
         422,
-        'Đơn hàng có mã giảm giá chưa tự lập hóa đơn nháp được; hãy lập hóa đơn thủ công theo đơn giá sau giảm bên Kế toán',
+        'Đơn hàng có mã giảm giá chưa tự lập hóa đơn nháp được; vui lòng lập hóa đơn thủ công bên Kế toán theo quy định thuế GTGT áp dụng',
       );
     }
     const discounted = chosen.filter(hasDiscount).map((l) => l.lineNo);

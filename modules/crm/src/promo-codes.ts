@@ -258,6 +258,7 @@ export async function reservePromoCode(
     currency: string;
     subtotal: string;
     vatAmount: string;
+    excludeQuoteId?: string | null;
   },
 ): Promise<{ promoCodeId: string; code: string; discountAmount: string; total: string }> {
   const normalized = normalizePromoCode(params.code);
@@ -274,14 +275,34 @@ export async function reservePromoCode(
   if (!promo) {
     throw new DomainError('PROMO_CODE_NOT_FOUND', 404, 'Không tìm thấy mã ưu đãi này');
   }
-  const partyActiveUses = await countPartyActiveUses(ctx, promo.id, params.partyId);
-  const verdict = validatePromoRow(promo, {
-    subtotal: params.subtotal,
-    vatAmount: params.vatAmount,
-    currency: params.currency,
-    partyActiveUses,
-    now: ctx.now,
-  });
+  let revisesHold = 0;
+  if (params.excludeQuoteId) {
+    const heldBySuperseded = await ctx.trx
+      .selectFrom('ludy_crm.promo_redemption')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('promo_code_id', '=', promo.id)
+      .where('quote_id', '=', params.excludeQuoteId)
+      .where('status', '=', 'applied')
+      .executeTakeFirst();
+    if (heldBySuperseded) revisesHold = 1;
+  }
+  const partyActiveUses = await countPartyActiveUses(
+    ctx,
+    promo.id,
+    params.partyId,
+    revisesHold > 0 ? params.excludeQuoteId : null,
+  );
+  const verdict = validatePromoRow(
+    revisesHold > 0 ? { ...promo, redemption_count: Math.max(0, promo.redemption_count - revisesHold) } : promo,
+    {
+      subtotal: params.subtotal,
+      vatAmount: params.vatAmount,
+      currency: params.currency,
+      partyActiveUses,
+      now: ctx.now,
+    },
+  );
   if (!verdict.ok) {
     throw new DomainError(verdict.code, verdict.status, verdict.message);
   }
@@ -298,7 +319,9 @@ export async function reservePromoCode(
     .where((eb) =>
       eb.or([
         eb('max_total_uses', 'is', null),
-        eb('redemption_count', '<', eb.ref('max_total_uses')),
+        revisesHold > 0
+          ? sql<boolean>`redemption_count - ${revisesHold} < max_total_uses`
+          : eb('redemption_count', '<', eb.ref('max_total_uses')),
       ]),
     )
     .returning('redemption_count')
@@ -362,6 +385,7 @@ export async function claimPromoRedemption(
     subtotal: string;
     vatAmount: string;
     appliedBy: string;
+    excludeQuoteId?: string | null;
   },
 ): Promise<{ promoCodeId: string; code: string; discountAmount: string; total: string }> {
   const reserved = await reservePromoCode(ctx, {
@@ -370,6 +394,7 @@ export async function claimPromoRedemption(
     currency: params.currency,
     subtotal: params.subtotal,
     vatAmount: params.vatAmount,
+    excludeQuoteId: params.excludeQuoteId,
   });
   await insertPromoRedemptionRow(ctx, {
     promoCodeId: reserved.promoCodeId,
@@ -633,15 +658,35 @@ export const promoCodeUpdate = defineCommand({
     const nextKind = (input.discountKind ?? existing.discount_kind) as CrmPromoDiscountKind;
     const nextValue = input.discountValue !== undefined ? money(input.discountValue).toFixed() : money(existing.discount_value).toFixed();
     const nextCurrency = input.currency !== undefined ? input.currency : existing.currency;
+    const nextMinOrder =
+      input.minOrderAmount !== undefined
+        ? input.minOrderAmount
+          ? money(input.minOrderAmount).toFixed()
+          : null
+        : existing.min_order_amount !== null
+          ? money(existing.min_order_amount).toFixed()
+          : null;
+    const nextMaxDiscount =
+      input.maxDiscountAmount !== undefined
+        ? input.maxDiscountAmount
+          ? money(input.maxDiscountAmount).toFixed()
+          : null
+        : existing.max_discount_amount !== null
+          ? money(existing.max_discount_amount).toFixed()
+          : null;
+    const existingMinOrder = existing.min_order_amount !== null ? money(existing.min_order_amount).toFixed() : null;
+    const existingMaxDiscount = existing.max_discount_amount !== null ? money(existing.max_discount_amount).toFixed() : null;
     const changingTerms =
       nextKind !== existing.discount_kind ||
       !money(nextValue).equals(money(existing.discount_value)) ||
-      nextCurrency !== existing.currency;
+      nextCurrency !== existing.currency ||
+      nextMinOrder !== existingMinOrder ||
+      nextMaxDiscount !== existingMaxDiscount;
     if (changingTerms && existing.redemption_count > 0) {
       throw new DomainError(
         'PROMO_IN_USE',
         409,
-        'Mã ưu đãi đã có lượt sử dụng nên không thể đổi loại giảm, mức giảm hoặc tiền tệ; hãy tạo mã mới',
+        'Mã ưu đãi đã có lượt sử dụng nên không thể đổi loại giảm, mức giảm, mức tối thiểu, mức giảm tối đa hoặc tiền tệ; hãy tạo mã mới',
       );
     }
     if (nextKind === 'percent' && money(nextValue).greaterThan(100)) {
@@ -937,6 +982,9 @@ export const promoCodeAiStatus = defineQuery({
             .executeTakeFirst()
         : Promise.resolve(undefined),
     ]);
+    if (input.promoCodeId && !promoRow) {
+      throw new DomainError('PROMO_CODE_NOT_FOUND', 404, 'Không tìm thấy mã ưu đãi này');
+    }
     return {
       aiStopped: gate.aiStopped,
       aiBudgetSpent: gate.aiBudgetSpent,

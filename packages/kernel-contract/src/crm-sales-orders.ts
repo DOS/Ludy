@@ -325,7 +325,6 @@ export const zSalesOrderCreateDirectProposal = z
     orderDate: zDate.optional(),
     currency: zBaseCurrency.optional(),
     acceptedVia: z.enum(QUOTE_ACCEPTED_VIA_PROPOSAL).optional(),
-    promoCode: zPromoCodeValue.nullable().optional(),
     lines: z.array(zDirectOrderLineInput).min(1).max(DIRECT_ORDER_PROPOSAL_LINES_MAX),
   })
   .superRefine((v, ctx) => {

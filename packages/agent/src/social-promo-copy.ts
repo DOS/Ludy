@@ -91,22 +91,59 @@ function withoutTrustedTokens(text: string, trusted: readonly string[]): string 
   return trusted.reduce((acc, item) => (item ? acc.split(item).join(' ') : acc), text);
 }
 
+function formatGroupedVariants(raw: string): string[] {
+  const trimmed = raw.trim();
+  if (!/^\d+(\.\d+)?$/.test(trimmed)) return [];
+  const [intPart = '', decPart] = trimmed.split('.');
+  const dotGrouped = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+  const commaGrouped = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  const forms = new Set<string>([trimmed]);
+  if (decPart) {
+    forms.add(`${dotGrouped},${decPart}`);
+    forms.add(`${commaGrouped}.${decPart}`);
+  } else {
+    forms.add(dotGrouped);
+    forms.add(commaGrouped);
+  }
+  return [...forms];
+}
+
+function addGroundedAmountTokens(tokens: Set<string>, raw: string, currency: string | null): void {
+  const forms = formatGroupedVariants(raw);
+  const cur = currency?.trim().toUpperCase() ?? null;
+  for (const form of forms) {
+    if (cur) {
+      tokens.add(`${form} ${cur}`);
+      tokens.add(`${form}${cur}`);
+      if (cur === 'VND') {
+        tokens.add(`${form} đ`);
+        tokens.add(`${form}đ`);
+        tokens.add(`${form} ₫`);
+        tokens.add(`${form}₫`);
+        tokens.add(`${form} đồng`);
+      }
+      if (cur === 'USD') {
+        tokens.add(`$${form}`);
+      }
+    }
+  }
+}
+
 function trustedTokensOf(existing: PromoCopyExistingContext | null | undefined): string[] {
   if (!existing) return [];
   const tokens = new Set<string>();
   tokens.add(existing.code);
-  tokens.add(existing.discountValue);
   if (existing.discountKind === 'percent') {
     tokens.add(`${existing.discountValue}%`);
-  }
-  if (existing.currency) {
-    tokens.add(existing.currency);
+    tokens.add(`${existing.discountValue} %`);
+  } else {
+    addGroundedAmountTokens(tokens, existing.discountValue, existing.currency);
   }
   if (existing.minOrderAmount) {
-    tokens.add(existing.minOrderAmount);
+    addGroundedAmountTokens(tokens, existing.minOrderAmount, existing.currency);
   }
   if (existing.maxDiscountAmount) {
-    tokens.add(existing.maxDiscountAmount);
+    addGroundedAmountTokens(tokens, existing.maxDiscountAmount, existing.currency);
   }
   return [...tokens].sort((a, b) => b.length - a.length);
 }

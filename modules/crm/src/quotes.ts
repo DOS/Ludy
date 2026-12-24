@@ -712,6 +712,9 @@ export const quoteSave = defineCommand({
     if (!before) throw notFound();
     if (input.dealId !== undefined && input.dealId !== before.deal_id) throw new DomainError('QUOTE_DEAL_MISMATCH', 422, 'Báo giá này thuộc về một cơ hội khác');
     if (before.status !== 'draft') throw notDraft();
+    if (ctx.actor.type === 'user' && ctx.actor.mcp && before.promo_code_id) {
+      throw new DomainError('FORBIDDEN', 403, 'Không thể sửa báo giá đang áp dụng mã ưu đãi qua MCP');
+    }
     const locked = await lockDraft(ctx, before.id);
     if (!locked) throw notFound();
     if (locked.version !== input.version) throw stale();
@@ -767,7 +770,7 @@ export const quoteApplyPromo = defineCommand({
     const userId = userOf(ctx.actor);
     const before = await ctx.trx
       .selectFrom('ludy_crm.quote')
-      .select(['id', 'deal_id', 'party_id', 'status', 'currency', 'subtotal', 'vat_amount', 'promo_code_id'])
+      .select(['id', 'deal_id', 'party_id', 'status', 'currency', 'subtotal', 'vat_amount', 'promo_code_id', 'revises_id'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.quoteId)
       .executeTakeFirst();
@@ -777,8 +780,26 @@ export const quoteApplyPromo = defineCommand({
     if (!locked) throw notFound();
     if (locked.version !== input.version) throw stale();
 
-    // Release any previously applied promo code on this draft before claiming the new one.
+    // Deterministic lock ordering when replacing one promo code with another prevents AB-BA deadlocks.
     if (before.promo_code_id) {
+      const normalizedTarget = input.code.trim().toUpperCase();
+      const targetRow = await ctx.trx
+        .selectFrom('ludy_crm.promo_code')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('code', '=', normalizedTarget)
+        .executeTakeFirst();
+      const lockIds = [...new Set([before.promo_code_id, ...(targetRow ? [targetRow.id] : [])])].sort();
+      if (lockIds.length > 0) {
+        await ctx.trx
+          .selectFrom('ludy_crm.promo_code')
+          .select('id')
+          .where('org_id', '=', ctx.orgId)
+          .where('id', 'in', lockIds)
+          .orderBy('id', 'asc')
+          .forUpdate()
+          .execute();
+      }
       await releasePromoRedemption(ctx, {
         targetKind: 'quote',
         targetId: before.id,
@@ -797,6 +818,7 @@ export const quoteApplyPromo = defineCommand({
       subtotal: money(before.subtotal).toFixed(),
       vatAmount: money(before.vat_amount).toFixed(),
       appliedBy: userId,
+      excludeQuoteId: before.revises_id,
     });
 
     await ctx.trx
@@ -1149,6 +1171,8 @@ export const quoteSend = defineCommand({
         status: 'sent',
         subtotal: money(quote.subtotal).toFixed(),
         vatAmount: money(quote.vat_amount).toFixed(),
+        promoCode: quote.promo_code,
+        promoDiscountAmount: money(quote.promo_discount_amount).toFixed(),
         total: money(quote.total).toFixed(),
         notes: quote.remarks,
         terms: quote.terms,

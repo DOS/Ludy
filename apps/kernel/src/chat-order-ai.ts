@@ -12,7 +12,7 @@ import {
   type InboxReader,
 } from '@ludy/agent';
 import type { ChatOrderSuggested, ChatOrderSuggestedPromo, ChatOrderSuggestInput } from '@ludy/kernel-contract';
-import { Decimal, money } from '@ludy/l10n-vn';
+import { Decimal, money, type DecimalValue } from '@ludy/l10n-vn';
 import type { Runtime, UserActor } from '@ludy/kernel-runtime';
 import { validatePromoRow, type ChatOrderSuggestPromo, type ChatOrderSuggestSource } from '@ludy/mod-crm';
 import type { DraftBudget } from './ai-draft-limit.ts';
@@ -26,7 +26,7 @@ export function chatOrderAi(reader: ChatOrderAi['reader'], budget: DraftBudget):
   return { reader, budget };
 }
 
-function estimateLinesSubtotal(lines: readonly { quantity: string; unitPrice: string | null }[]): Decimal {
+function estimateLinesSubtotal(lines: readonly { quantity: string; unitPrice: string | null }[]): DecimalValue {
   let subtotal = new Decimal(0);
   for (const line of lines) {
     if (!line.unitPrice) continue;
@@ -46,7 +46,7 @@ function estimateLinesSubtotal(lines: readonly { quantity: string; unitPrice: st
 function evaluatePromoCandidate(
   promo: ChatOrderSuggestPromo,
   source: ChatOrderSuggestSource,
-  estimatedSubtotal: Decimal,
+  estimatedSubtotal: DecimalValue,
 ): ChatOrderSuggestedPromo {
   const now = new Date();
   let valid = true;
@@ -80,7 +80,7 @@ function evaluatePromoCandidate(
     if (promo.startsAt && new Date(promo.startsAt).getTime() > now.getTime()) {
       valid = false;
       reason = 'Mã ưu đãi chưa đến thời gian áp dụng';
-    } else if (promo.expiresAt && new Date(promo.expiresAt).getTime() < now.getTime()) {
+    } else if (promo.expiresAt && new Date(promo.expiresAt).getTime() <= now.getTime()) {
       valid = false;
       reason = 'Mã ưu đãi đã hết hạn sử dụng';
     } else if (promo.currency && promo.currency !== source.currency) {

@@ -412,6 +412,7 @@ export function InboxDirectOrderSection({
       buyerName?: string;
       buyerPhone?: string;
       buyerAddress?: string;
+      promoCode?: string;
       currency?: string;
       lines: DirectOrderLineInput[];
       idempotencyKey: string;
@@ -461,31 +462,35 @@ export function InboxDirectOrderSection({
 
   const totals = useMemo(() => computeDraftTotals(lines, orgCurrency), [lines, orgCurrency]);
   const [promoCode, setPromoCode] = useState('');
-  const [promoPreview, setPromoPreview] = useState<PromoCodePreviewResult | null>(null);
+  const [promoPreview, setPromoPreview] = useState<{ key: string; result: PromoCodePreviewResult } | null>(null);
+  const currentPromoPreviewKey = `${promoCode.trim().toUpperCase()}|${totals.subtotal}|${totals.vatAmount}|${orgCurrency}|${partyId ?? ''}`;
+  const activePromoPreview = promoPreview && promoPreview.key === currentPromoPreviewKey ? promoPreview.result : null;
   const previewPromoMutation = useMutation({
-    mutationFn: () =>
-      client.crm.promoCodes.preview({
+    mutationFn: async (key: string) => {
+      const result = await client.crm.promoCodes.preview({
         code: promoCode.trim().toUpperCase(),
         subtotal: totals.subtotal,
         vatAmount: totals.vatAmount,
         currency: orgCurrency,
         ...(partyId ? { partyId } : {}),
-      }),
-    onSuccess: (res) => setPromoPreview(res),
+      });
+      return { key, result };
+    },
+    onSuccess: (entry) => setPromoPreview(entry),
   });
   const displayTotals = useMemo(() => {
-    if (!promoPreview?.valid || promoPreview.code !== promoCode.trim().toUpperCase()) {
+    if (!activePromoPreview?.valid) {
       return { discountAmount: '0', total: totals.total };
     }
     const sub = new Decimal(totals.subtotal);
     const vat = new Decimal(totals.vatAmount);
-    const disc = Decimal.min(new Decimal(promoPreview.discountAmount), sub);
+    const disc = Decimal.min(new Decimal(activePromoPreview.discountAmount), sub);
     const net = sub.plus(vat).minus(disc);
     return {
       discountAmount: disc.toFixed(),
       total: net.greaterThan(0) ? net.toFixed() : '0',
     };
-  }, [promoCode, promoPreview, totals.subtotal, totals.total, totals.vatAmount]);
+  }, [activePromoPreview, totals.subtotal, totals.total, totals.vatAmount]);
 
   const updateLine = (key: number, patch: Partial<DirectLineDraft>) => {
     linesTouchedRef.current = true;
@@ -1001,25 +1006,25 @@ export function InboxDirectOrderSection({
                   className={TOUCH_BUTTON}
                   loading={previewPromoMutation.isPending}
                   disabled={promoCode.trim().length < 3 || totals.subtotal === '0'}
-                  onClick={() => previewPromoMutation.mutate()}
+                  onClick={() => previewPromoMutation.mutate(currentPromoPreviewKey)}
                   data-testid="inbox-order-promo-check"
                 >
                   {t('promoCheck')}
                 </Button>
               </div>
               {previewPromoMutation.error && <ErrorText>{errorMessage(previewPromoMutation.error)}</ErrorText>}
-              {promoPreview && promoPreview.code === promoCode.trim().toUpperCase() && (
+              {activePromoPreview && (
                 <p
-                  className={`text-xs ${promoPreview.valid ? 'text-foreground' : 'text-destructive'}`}
+                  className={`text-xs ${activePromoPreview.valid ? 'text-foreground' : 'text-destructive'}`}
                   role="status"
                   data-testid="inbox-order-promo-preview"
                 >
-                  {promoPreview.valid
+                  {activePromoPreview.valid
                     ? t('promoValid', {
-                        code: promoPreview.code ?? promoCode,
-                        amount: formatMoney(promoPreview.discountAmount, locale, orgCurrency),
+                        code: activePromoPreview.code ?? promoCode.trim().toUpperCase(),
+                        amount: formatMoney(activePromoPreview.discountAmount, locale, orgCurrency),
                       })
-                    : promoPreview.reason}
+                    : activePromoPreview.reason}
                 </p>
               )}
             </div>

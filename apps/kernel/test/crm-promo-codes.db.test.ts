@@ -21,6 +21,7 @@ import {
   type PromoCodeSummary,
   type Quote,
   type QuoteDecided,
+  type QuoteLinkCreated,
   type QuoteSent,
   type SalesOrder,
   type SalesOrderHandoff,
@@ -33,6 +34,7 @@ import { DraftBudget } from '../src/ai-draft-limit.ts';
 import { chatOrderAi, suggestChatOrderForConversation } from '../src/chat-order-ai.ts';
 import { runConversationIntake } from '../src/conversations-worker.ts';
 import { landingPageSubmit, landingPageView } from '../src/landing-page-http.ts';
+import { quoteAcceptPublic, quoteView } from '../src/quote-link.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -160,19 +162,17 @@ suite('CRM & Marketing promo and voucher codes (#12387, Wave F1)', () => {
     workerUrlObj.password = workerPassword;
     workerUrl = workerUrlObj.toString();
 
-    appPool = createPool(appUrl.toString(), { max: 16 });
-    workerPool = createPool(workerUrl, { max: 8 });
+    appPool = createPool({ connectionString: appUrl.toString(), max: 16 });
+    workerPool = createPool({ connectionString: workerUrl, max: 8 });
     appDb = createDb(appPool);
     workerDb = createDb(workerPool);
 
-    const registerAll = (r: Runtime) => {
-      for (const c of [...kernelCommands, ...crmCommands, ...financeCommands, ...socialCommands]) r.register(c);
-      for (const q of [...kernelQueries, ...crmQueries, ...financeQueries, ...socialQueries]) r.registerQuery(q);
+    const reg = {
+      commands: [...kernelCommands, ...crmCommands, ...financeCommands, ...socialCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...crmQueries, ...financeQueries, ...socialQueries],
     };
-    rt = new Runtime(appDb, { manifests: TEST_MANIFESTS });
-    workerRt = new Runtime(workerDb, { manifests: TEST_MANIFESTS });
-    registerAll(rt);
-    registerAll(workerRt);
+    rt = new Runtime(appDb, { manifests: TEST_MANIFESTS }).register(reg);
+    workerRt = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register(reg);
   }, 60_000);
 
   afterAll(async () => {
@@ -275,9 +275,9 @@ suite('CRM & Marketing promo and voucher codes (#12387, Wave F1)', () => {
       { promoCodeId: promo.id },
       { actor: asUser(orgA.owner), orgId: orgA.orgId },
     );
-    expect(afterAccept.promo.redemptionCount).toBe(1);
-    expect(afterAccept.redemptions.filter((r) => r.status === 'applied')).toHaveLength(1);
-    expect(afterAccept.redemptions.find((r) => r.status === 'applied')?.targetKind).toBe('sales_order');
+    expect(afterAccept.redemptionCount).toBe(1);
+    expect(afterAccept.recentRedemptions.filter((r) => r.status === 'applied')).toHaveLength(1);
+    expect(afterAccept.recentRedemptions.find((r) => r.status === 'applied')?.targetKind).toBe('sales_order');
 
     // ADR-0050 handoff carries promoDiscountAmount; e-invoice draft refuses promo-discounted order cleanly.
     const handoff = await rt.query<SalesOrderHandoff>(
@@ -305,8 +305,113 @@ suite('CRM & Marketing promo and voucher codes (#12387, Wave F1)', () => {
       { promoCodeId: promo.id },
       { actor: asUser(orgA.owner), orgId: orgA.orgId },
     );
-    expect(afterCancel.promo.redemptionCount).toBe(0);
-    expect(afterCancel.redemptions.every((r) => r.status === 'released')).toBe(true);
+    expect(afterCancel.redemptionCount).toBe(0);
+    expect(afterCancel.recentRedemptions.every((r) => r.status === 'released')).toBe(true);
+  });
+
+  it('revises a sent quote using a single-use code and recomputes promo on public optional-line self-accept', async () => {
+    const org = await makeOrg('rev-opt');
+    const singleUse = await rt.execute<PromoCodeSummary>(
+      'crm.promo_code.create',
+      {
+        code: 'ONCE10',
+        name: 'Giảm 10% dùng 1 lần',
+        discountKind: 'percent',
+        discountValue: '10',
+        currency: 'VND',
+        minOrderAmount: '1500000',
+        maxTotalUses: 1,
+        maxUsesPerParty: 1,
+      },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+
+    // Quote with mandatory line (1,000,000) + optional line (1,000,000) = 2,000,000 subtotal.
+    const draft = await rt.execute<Quote>(
+      'crm.quote.save',
+      { dealId: org.dealId, lines: [] },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    const saved = await rt.execute<Quote>(
+      'crm.quote.save',
+      {
+        quoteId: draft.id,
+        version: draft.version,
+        validUntil: '2031-12-31',
+        lines: [
+          { kind: 'item', description: 'Gói cơ bản', unit: 'gói', quantity: '1', unitPrice: '1000000', vatRate: '10%' },
+          { kind: 'item', description: 'Gói mở rộng', unit: 'gói', quantity: '1', unitPrice: '1000000', vatRate: '10%', optional: true, selected: true },
+        ],
+      },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    const withPromo = await rt.execute<Quote>(
+      'crm.quote.apply_promo',
+      { quoteId: saved.id, version: saved.version, code: 'ONCE10' },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    expect(withPromo.promoDiscountAmount).toBe('200000');
+
+    const sentV1 = await rt.execute<QuoteSent>(
+      'crm.quote.send',
+      { quoteId: withPromo.id, version: withPromo.version, via: 'link' },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+
+    // Revise v1 and re-apply the same single-use code on v2 draft (allowed because v1 is superseded on send).
+    const revDraft = await rt.execute<Quote>(
+      'crm.quote.revise',
+      { quoteId: sentV1.quote.id },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    const revWithPromo = await rt.execute<Quote>(
+      'crm.quote.apply_promo',
+      { quoteId: revDraft.id, version: revDraft.version, code: 'ONCE10' },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    const sentV2 = await rt.execute<QuoteSent>(
+      'crm.quote.send',
+      { quoteId: revWithPromo.id, version: revWithPromo.version, via: 'link' },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+
+    // After sending v2, v1 is superseded & released so redemptionCount is back to exactly 1.
+    const promoAfterRev = await rt.query<PromoCodeDetail>(
+      'crm.promo_code.get',
+      { promoCodeId: singleUse.id },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    expect(promoAfterRev.redemptionCount).toBe(1);
+
+    // Public quote view exposes promoCode, promoDiscountAmount, and promoTerms.
+    const link = await rt.execute<QuoteLinkCreated>(
+      'crm.quote.create_link',
+      { quoteId: sentV2.quote.id },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    const pubDoc = await quoteView(rt, { token: link.token });
+    expect(pubDoc?.promoCode).toBe('ONCE10');
+    expect(pubDoc?.promoDiscountAmount).toBe('200000');
+    expect(pubDoc?.promoTerms?.minOrderAmount).toBe('1500000');
+
+    // Deselecting optional line drops subtotal to 1,000,000 (< 1,500,000 min_order_amount) -> refused cleanly.
+    await expect(
+      quoteAcceptPublic(rt, {
+        token: link.token,
+        selectedLineNos: [1],
+        acceptedByName: 'Khách hàng thử',
+        acceptedNote: null,
+      }),
+    ).rejects.toMatchObject({ code: 'PROMO_MIN_ORDER_NOT_MET', status: 422 });
+
+    // Keeping both lines (2,000,000) succeeds with 200,000 discount (total = 2,000,000).
+    const acceptedPub = await quoteAcceptPublic(rt, {
+      token: link.token,
+      selectedLineNos: [1, 2],
+      acceptedByName: 'Khách hàng thử',
+      acceptedNote: null,
+    });
+    expect(acceptedPub?.total).toBe('2000000');
   });
 
   it('enforces atomic max_total_uses under concurrent direct sales order checkouts', async () => {
@@ -361,7 +466,7 @@ suite('CRM & Marketing promo and voucher codes (#12387, Wave F1)', () => {
       { promoCodeId: promo.id },
       { actor: asUser(org.owner), orgId: org.orgId },
     );
-    expect(detail.promo.redemptionCount).toBe(1);
+    expect(detail.redemptionCount).toBe(1);
   });
 
   it('validates landing page promo codes server-side with uniform opaque errors and no enumeration', async () => {

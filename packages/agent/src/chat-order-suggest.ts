@@ -304,11 +304,13 @@ export function checkChatOrderSuggest(
   let mentionedPromoCode: string | null = null;
   if (typeof output.mentionedPromoCode === 'string') {
     const candidate = output.mentionedPromoCode.trim().toUpperCase();
+    const escaped = candidate.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const wholeTokenRe = new RegExp(`(?<![A-Z0-9_-])${escaped}(?![A-Z0-9_-])`);
     if (
       PROMO_TOKEN_EXACT_RE.test(candidate) &&
       !hasStealthControls(output.mentionedPromoCode) &&
       !hasPromptMarkupLeak(output.mentionedPromoCode) &&
-      foldedMessages.some((msg) => msg.includes(candidate.toLowerCase()))
+      request.messages.some((msg) => wholeTokenRe.test(msg.body.toUpperCase()))
     ) {
       mentionedPromoCode = candidate;
     }

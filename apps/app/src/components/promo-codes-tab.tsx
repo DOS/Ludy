@@ -3,7 +3,7 @@
 // Works 100% with AI off and zero setup; viewers are read-only; editors can create, edit,
 // pause/resume, archive, copy codes, inspect redemption history, and optionally ask Uy for
 // margin-safe campaign copy drafts (tainted until human review; zero chat drawers or auto-sends).
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useMutation, useQuery } from '@tanstack/react-query';
 import { useMemo, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import {
@@ -103,7 +103,7 @@ function formFromPromo(promo: PromoCodeSummary, baseCurrency: string): PromoForm
     description: promo.description ?? '',
     discountKind: promo.discountKind,
     discountValue: promo.discountValue,
-    currency: promo.currency ?? baseCurrency,
+    currency: promo.currency ?? (promo.discountKind === 'fixed' ? baseCurrency : ''),
     minOrderAmount: promo.minOrderAmount ?? '',
     maxDiscountAmount: promo.maxDiscountAmount ?? '',
     startsAt: toDatetimeLocal(promo.startsAt),
@@ -119,12 +119,12 @@ function cleanDecimalInput(raw: string): string | null {
   return /^\d+(?:\.\d{1,4})?$/.test(compact) ? compact : null;
 }
 
-function cleanPositiveInt(raw: string): number | null {
+function cleanPositiveInt(raw: string, max = 1_000_000): number | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
   if (!/^\d+$/.test(trimmed)) return null;
   const parsed = Number.parseInt(trimmed, 10);
-  return parsed >= 1 && parsed <= 1_000_000 ? parsed : null;
+  return parsed >= 1 && parsed <= max ? parsed : null;
 }
 
 export function PromoCodesTab({ canEdit, baseCurrency }: { canEdit: boolean; baseCurrency: string }) {
@@ -151,14 +151,18 @@ export function PromoCodesTab({ canEdit, baseCurrency }: { canEdit: boolean; bas
   const [aiDraft, setAiDraft] = useState<PromoCopyDraftContent | null>(null);
   const [aiStatusText, setAiStatusText] = useState<string | null>(null);
 
-  const listQuery = useQuery(
-    orpc.crm.promoCodes.list.queryOptions({
-      input: {
+  const trimmedSearch = search.trim().slice(0, 64);
+  const listQuery = useInfiniteQuery({
+    queryKey: [...orpc.crm.promoCodes.key(), 'list', statusFilter, trimmedSearch],
+    initialPageParam: undefined as string | undefined,
+    queryFn: ({ pageParam }) =>
+      client.crm.promoCodes.list({
         ...(statusFilter !== 'all' ? { status: statusFilter } : {}),
-        ...(search.trim() ? { q: search.trim() } : {}),
-      },
-    }),
-  );
+        ...(trimmedSearch ? { search: trimmedSearch } : {}),
+        ...(pageParam ? { cursor: pageParam } : {}),
+      }),
+    getNextPageParam: (lastPage) => lastPage.next ?? undefined,
+  });
 
   const detailQuery = useQuery({
     ...orpc.crm.promoCodes.get.queryOptions({ input: { promoCodeId: detailId ?? '' } }),
@@ -216,7 +220,10 @@ export function PromoCodesTab({ canEdit, baseCurrency }: { canEdit: boolean; bas
     },
   });
 
-  const items = listQuery.data?.items ?? [];
+  const items = useMemo(
+    () => listQuery.data?.pages.flatMap((page) => page.items) ?? [],
+    [listQuery.data],
+  );
   const currencyOptions = useMemo(() => {
     const known = Object.keys(CURRENCY_MINOR_UNITS);
     return known.includes(baseCurrency) ? known : [baseCurrency, ...known];
@@ -274,19 +281,19 @@ export function PromoCodesTab({ canEdit, baseCurrency }: { canEdit: boolean; bas
       setFormError(t('errorAmountInvalid'));
       return;
     }
-    const maxTotalUses = form.maxTotalUses.trim() ? cleanPositiveInt(form.maxTotalUses) : null;
+    const maxTotalUses = form.maxTotalUses.trim() ? cleanPositiveInt(form.maxTotalUses, 1_000_000) : null;
     if (form.maxTotalUses.trim() && maxTotalUses === null) {
       setFormError(t('errorLimitInvalid'));
       return;
     }
-    const maxUsesPerParty = form.maxUsesPerParty.trim() ? cleanPositiveInt(form.maxUsesPerParty) : null;
+    const maxUsesPerParty = form.maxUsesPerParty.trim() ? cleanPositiveInt(form.maxUsesPerParty, 10_000) : null;
     if (form.maxUsesPerParty.trim() && maxUsesPerParty === null) {
       setFormError(t('errorLimitInvalid'));
       return;
     }
     const startsAt = fromDatetimeLocal(form.startsAt);
     const expiresAt = fromDatetimeLocal(form.expiresAt);
-    const currency = form.discountKind === 'fixed' ? form.currency : form.currency || null;
+    const currency = form.discountKind === 'fixed' ? form.currency || baseCurrency : form.currency || null;
 
     if (editing) {
       const inUse = editing.redemptionCount > 0;
@@ -533,6 +540,7 @@ export function PromoCodesTab({ canEdit, baseCurrency }: { canEdit: boolean; bas
         <Input
           aria-label={t('searchLabel')}
           placeholder={t('searchPlaceholder')}
+          maxLength={64}
           value={search}
           onChange={(e) => setSearch(e.target.value)}
           className="w-full sm:w-64"
@@ -660,15 +668,11 @@ export function PromoCodesTab({ canEdit, baseCurrency }: { canEdit: boolean; bas
                         {promo.status === 'active' ? t('pause') : t('resume')}
                       </Button>
                       <ConfirmDialog
-                        render={
-                          <Button type="button" size="sm" variant="ghost" className={PHONE_TARGET}>
-                            {t('archive')}
-                          </Button>
-                        }
                         title={t('archiveTitle')}
                         description={t('archiveDescription', { code: promo.code })}
                         confirm={t('archiveConfirm')}
                         destructive
+                        render={<Button type="button" size="sm" variant="ghost" className={PHONE_TARGET} />}
                         onConfirm={() =>
                           statusMutation.mutate({
                             promoCodeId: promo.id,
@@ -686,6 +690,21 @@ export function PromoCodesTab({ canEdit, baseCurrency }: { canEdit: boolean; bas
             </TableRow>
           ))}
         </DataTable>
+      )}
+      {listQuery.hasNextPage && (
+        <div className="flex justify-center">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className={PHONE_TARGET}
+            loading={listQuery.isFetchingNextPage}
+            onClick={() => void listQuery.fetchNextPage()}
+            data-testid="promo-load-more"
+          >
+            {t('loadMore')}
+          </Button>
+        </div>
       )}
 
       <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
@@ -715,7 +734,7 @@ export function PromoCodesTab({ canEdit, baseCurrency }: { canEdit: boolean; bas
                   <Input
                     {...c}
                     required
-                    maxLength={160}
+                    maxLength={120}
                     placeholder={t('fieldNamePlaceholder')}
                     value={form.name}
                     onChange={(e) => setForm((prev) => ({ ...prev, name: e.target.value }))}
@@ -743,9 +762,14 @@ export function PromoCodesTab({ canEdit, baseCurrency }: { canEdit: boolean; bas
                     className="w-full"
                     disabled={Boolean(editing && editing.redemptionCount > 0)}
                     value={form.discountKind}
-                    onChange={(e) =>
-                      setForm((prev) => ({ ...prev, discountKind: e.target.value as CrmPromoDiscountKind }))
-                    }
+                    onChange={(e) => {
+                      const nextKind = e.target.value as CrmPromoDiscountKind;
+                      setForm((prev) => ({
+                        ...prev,
+                        discountKind: nextKind,
+                        currency: nextKind === 'fixed' ? prev.currency || baseCurrency : prev.currency,
+                      }));
+                    }}
                     data-testid="promo-field-kind"
                   >
                     {CRM_PROMO_DISCOUNT_KINDS.map((kind) => (
@@ -881,7 +905,7 @@ export function PromoCodesTab({ canEdit, baseCurrency }: { canEdit: boolean; bas
         <DialogContent closeLabel={tCommon('close')} className="max-h-[85dvh] overflow-y-auto sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>
-              {detailQuery.data ? `${detailQuery.data.promo.code} - ${detailQuery.data.promo.name}` : t('history')}
+              {detailQuery.data ? `${detailQuery.data.code} - ${detailQuery.data.name}` : t('history')}
             </DialogTitle>
             <DialogDescription>{t('historyDescription')}</DialogDescription>
           </DialogHeader>
@@ -890,11 +914,11 @@ export function PromoCodesTab({ canEdit, baseCurrency }: { canEdit: boolean; bas
           ) : detailQuery.error ? (
             <ErrorText>{errorMessage(detailQuery.error)}</ErrorText>
           ) : detailQuery.data ? (
-            detailQuery.data.redemptions.length === 0 ? (
+            detailQuery.data.recentRedemptions.length === 0 ? (
               <p className="text-sm text-muted-foreground">{t('historyEmpty')}</p>
             ) : (
               <ul className="space-y-2 text-sm" data-testid="promo-redemption-list">
-                {detailQuery.data.redemptions.map((item) => (
+                {detailQuery.data.recentRedemptions.map((item) => (
                   <li key={item.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border p-2.5">
                     <div className="space-y-0.5">
                       <div className="flex items-center gap-1.5">

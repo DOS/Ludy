@@ -612,14 +612,15 @@ export function QuoteEditor({
       return new Decimal(0);
     }
   }, [quote.promoDiscountAmount]);
+  const dirty = JSON.stringify([quoteCurrency, validUntil, notes.trim(), terms.trim(), lines.map(toInput)]) !== opened;
   const displayTotal = useMemo(() => {
-    if (promoDiscount.lessThanOrEqualTo(0)) return totals.total;
+    if (dirty || promoDiscount.lessThanOrEqualTo(0)) return totals.total;
     const sub = new Decimal(totals.subtotal);
     const vatDec = new Decimal(totals.vatAmount);
     const capped = Decimal.min(promoDiscount, sub);
     const net = sub.plus(vatDec).minus(capped);
     return net.greaterThan(0) ? net.toFixed() : '0';
-  }, [promoDiscount, totals.subtotal, totals.total, totals.vatAmount]);
+  }, [dirty, promoDiscount, totals.subtotal, totals.total, totals.vatAmount]);
 
   const submit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -641,7 +642,6 @@ export function QuoteEditor({
       lines: lines.map(toInput),
     });
   };
-  const dirty = JSON.stringify([quoteCurrency, validUntil, notes.trim(), terms.trim(), lines.map(toInput)]) !== opened;
   const others = (earlier.data?.items ?? []).filter(
     (q) => q.id !== quote.id && q.lineCount > 0 && (q.currency ?? orgBaseCurrency) === quoteCurrency,
   );
@@ -1064,7 +1064,7 @@ export function QuoteEditor({
                 <dd className="text-right text-foreground">
                   <MoneyText>{money(totals.vatAmount)}</MoneyText>
                 </dd>
-                {promoDiscount.greaterThan(0) && (
+                {!dirty && promoDiscount.greaterThan(0) && (
                   <>
                     <dt className="text-muted-foreground">
                       {t('editor.promoDiscount')}

@@ -82,6 +82,22 @@ describe('social.promo_copy_draft (Uy operational coworker, #12387)', () => {
       kind: 'refused',
       code: 'AI_OUTPUT_UNSAFE',
     });
+    // Bare currency token must not mask an invented monetary amount on an attached percent promo.
+    expect(
+      validatePromoCopyDraft(
+        { ...CLEAN_DRAFT, suggestedCode: 'TET2027', shortPost: 'Dùng mã TET2027 giảm thêm 500 VND cho mọi đơn hàng' },
+        {
+          code: 'TET2027',
+          name: 'Tết 2027',
+          discountKind: 'percent',
+          discountValue: '10',
+          currency: 'VND',
+          minOrderAmount: null,
+          maxDiscountAmount: null,
+          expiresAt: null,
+        },
+      ),
+    ).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
   });
 
   it('meters usage through social.promo_copy_draft and returns validated draft', async () => {
@@ -130,6 +146,14 @@ describe('extractDeterministicPromoCode (Dy Chat Commerce AI-off fallback, #1238
       extractDeterministicPromoCode(
         [{ body: 'Mình có mã FAKECODE99 nhé' }],
         ['WELCOME10', 'TET2027'],
+      ),
+    ).toBeNull();
+
+    // Whole-token boundary: SAVE100 must not match SAVE10.
+    expect(
+      extractDeterministicPromoCode(
+        [{ body: 'Mình nhập mã SAVE100 nhé' }],
+        ['SAVE10'],
       ),
     ).toBeNull();
   });

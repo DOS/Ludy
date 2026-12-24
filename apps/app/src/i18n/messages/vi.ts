@@ -23056,6 +23056,8 @@ export const vi = {
     columns: { no: 'STT', description: 'Mô tả', quantity: 'Số lượng', unit: 'Đơn vị', unitPrice: 'Đơn giá', discount: 'Giảm', vat: 'Thuế', amount: 'Thành tiền' },
     subtotal: 'Cộng tiền hàng',
     vatAmount: 'Thuế GTGT',
+    promoDiscount: 'Ưu đãi ({code})',
+    promoMinOrderWarning: 'Cần chọn thêm mục hàng đạt tối thiểu {amount} để giữ mã ưu đãi {code}.',
     total: 'Tổng cộng',
     notes: 'Ghi chú',
     terms: 'Điều khoản',
@@ -24046,6 +24048,7 @@ export const vi = {
       saveEdit: 'Lưu thay đổi',
       historyDescription: 'Các báo giá và đơn hàng đã áp dụng hoặc hoàn lại mã ưu đãi này.',
       historyEmpty: 'Chưa có lượt sử dụng nào.',
+      loadMore: 'Xem thêm mã ưu đãi',
       redemptionStatus: {
         applied: 'Đang áp dụng',
         released: 'Đã hoàn lượt',
