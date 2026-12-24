@@ -3,6 +3,7 @@
 // (Wave 41D, Slice 125, #12293). Always creates a new editable draft for human review (never auto-sends).
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
+import { Alert } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
@@ -15,7 +16,6 @@ import {
   type EnvelopeRecoverySignerLike,
 } from '../../features/sign/envelope-recovery.ts';
 import { useFormat } from '../../i18n/provider.tsx';
-import { ErrorText } from '../ui.tsx';
 
 export interface SignEnvelopeRecoveryBannerProps {
   readonly orgSlug: string;
@@ -314,9 +314,13 @@ export function SignEnvelopeRecoveryBanner({
         </div>
 
         {submitError ? (
-          <div data-testid="sign-recovery-error">
-            <ErrorText>{submitError}</ErrorText>
-          </div>
+          <Alert
+            variant="destructive"
+            className="border-destructive/30 bg-destructive/10"
+            data-testid="sign-recovery-error"
+          >
+            {submitError}
+          </Alert>
         ) : null}
 
         <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
