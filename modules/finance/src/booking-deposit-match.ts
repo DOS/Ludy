@@ -30,7 +30,6 @@ const REQUESTERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 const DEPOSIT_CODE_TOKEN_RE = /(?<![A-Z0-9])LDYDL[A-Z0-9]{8}(?![A-Z0-9])/g;
 const BANK_LINE_MATCH_LIMIT = 1000;
 const PAID_INTENT_MATCH_LIMIT = 500;
-const MAX_LOOKBACK_DAYS = 90;
 const SETTLEMENT_WINDOW_DAYS = 5;
 
 export interface BookingDepositMatchBankLine {
@@ -370,10 +369,6 @@ export function pairTingeeReceiptsWithBankLines(
   return { pairedBankLineByIntentKey, pairedBankLineIdsByIntentKey, pairedBankLineKeys };
 }
 
-function isoDateDaysAgo(now: Date, days: number): string {
-  return vietnamDayOf(new Date(now.getTime() - days * 86_400_000));
-}
-
 export const financeBookingDepositMatches = defineQuery({
   name: 'finance.bank.booking_deposit_matches',
   input: zFinanceBookingDepositMatchQuery,
@@ -385,8 +380,9 @@ export const financeBookingDepositMatches = defineQuery({
       (min, b) => (b.createdOn < min ? b.createdOn : min),
       input.bookings[0]!.createdOn,
     );
-    const minWindowDate = isoDateDaysAgo(new Date(), MAX_LOOKBACK_DAYS);
-    const sinceDate = earliestCreatedOn > minWindowDate ? earliestCreatedOn : minWindowDate;
+    // Do not silently clip bank lines at a fixed lookback cutoff: the query is already narrowed to the
+    // requested candidates' exact deposit codes and bounded by BANK_LINE_MATCH_LIMIT with explicit truncation (#12388).
+    const sinceDate = earliestCreatedOn;
 
     const refIds = [
       ...new Set(
@@ -565,12 +561,17 @@ export const financeBookingDepositMatches = defineQuery({
     for (const m of matches) {
       if (m.source === 'payment_collection' && m.pairedBankLineId) {
         const intentKey = `${m.bookingId}:${m.refId}`;
-        if (!pairedBankLineByIntentKey.has(intentKey)) {
-          pairedBankLineByIntentKey.set(intentKey, m.pairedBankLineId);
+        // Never union two conflicting pairings for the same intent (e.g. multi-partial 50k+200k settlement lines
+        // already paired by pairTingeeReceiptsWithBankLines plus an extra 250k duplicate bank line): keep one
+        // consistent pairing per intent so extra transfers stay visible in reviewEntries (#12388).
+        if (pairedBankLineIdsByIntentKey.has(intentKey)) {
+          const authPaired = pairedBankLineByIntentKey.get(intentKey);
+          if (authPaired) m.pairedBankLineId = authPaired;
+          else delete m.pairedBankLineId;
+          continue;
         }
-        const ids = pairedBankLineIdsByIntentKey.get(intentKey) ?? [];
-        if (!ids.includes(m.pairedBankLineId)) ids.push(m.pairedBankLineId);
-        pairedBankLineIdsByIntentKey.set(intentKey, ids);
+        pairedBankLineByIntentKey.set(intentKey, m.pairedBankLineId);
+        pairedBankLineIdsByIntentKey.set(intentKey, [m.pairedBankLineId]);
         pairedBankLineKeys.add(`${m.bookingId}:${m.pairedBankLineId}`);
       }
     }

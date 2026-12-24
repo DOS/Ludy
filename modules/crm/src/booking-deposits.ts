@@ -42,6 +42,7 @@ import type { MemberRole } from '@ludy/db';
 import { createMailMessage, isEmailUnsubscribed, isSuppressed, mailAddressHash } from '@ludy/kernel';
 import { money, vietQrForBank } from '@ludy/l10n-vn';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
+import { parseStoredAttributionJson, recordPartyAttributionTouch } from './attribution.ts';
 import {
   BOOKING_MAIL_TEMPLATE,
   SUBJECTS,
@@ -304,6 +305,33 @@ async function findClaimedDepositRefs(
 // - Queries Finance FIRST when active and throws retryable 409 `BOOKING_DEPOSIT_SYNC_INCOMPLETE` if the lookup fails or is truncated
 //   so an immutable `refund_marked` row can NEVER be committed with a partial credit list.
 // - Deduplicates paired Tingee + bank settlement refs into a single credit while preserving all distinct/duplicate transfers.
+// Serialize concurrent refund/claim checks on shared payment references (e.g. a multi-code bank line shared
+// across two bookings) with sorted transaction-scoped advisory locks before querying claimed refs (#12388).
+async function lockDepositRefKeys(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  refIds: readonly string[],
+  paired: Map<string, Set<string>>,
+): Promise<void> {
+  const keys = new Set<string>();
+  for (const id of refIds) {
+    keys.add(id);
+    for (const source of ['bank_feed', 'payment_collection'] as const) {
+      const mates = paired.get(`${source}:${id}`);
+      if (!mates) continue;
+      for (const mate of mates) {
+        const sep = mate.indexOf(':');
+        if (sep > 0) keys.add(mate.slice(sep + 1));
+      }
+    }
+  }
+  const sorted = [...keys].sort();
+  for (const refId of sorted) {
+    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`ludy_crm.booking_deposit_ref:${ctx.orgId}:${refId}`}, 0))`.execute(
+      ctx.trx,
+    );
+  }
+}
+
 async function collectAuthoritativeRefundCredits(
   ctx: Pick<QueryContext, 'trx' | 'orgId' | 'installed' | 'appEnabled' | 'query'>,
   booking: {
@@ -314,6 +342,9 @@ async function collectAuthoritativeRefundCredits(
     deposit_proposed_source: string | null;
     deposit_proposed_ref_id: string | null;
     deposit_proposed_amount: string | null;
+    deposit_dismissed_source: string | null;
+    deposit_dismissed_ref_id: string | null;
+    deposit_dismissed_paired_ref_id: string | null;
     created_at: Date | string;
   },
 ): Promise<BookingDepositReviewCredit[]> {
@@ -350,6 +381,7 @@ async function collectAuthoritativeRefundCredits(
 
   const paired = buildPairedCreditMap(financeMatches, financeReviews);
   const refIds = [...new Set([...financeReviews.map((e) => e.refId), ...financeMatches.map((m) => m.refId)])];
+  await lockDepositRefKeys(ctx, refIds, paired);
   const claimedByRef = await findClaimedDepositRefs(ctx, refIds, paired, booking.id);
 
   const collectedCredits: BookingDepositReviewCredit[] = [];
@@ -386,6 +418,7 @@ async function collectAuthoritativeRefundCredits(
 
   for (const e of financeReviews) {
     if (claimedByRef.has(`${e.source}:${e.refId}`)) continue;
+    if (isDismissedDepositRef(booking, e.source, e.refId, paired)) continue;
     pushCredit({
       source: e.source,
       refId: e.refId,
@@ -395,6 +428,7 @@ async function collectAuthoritativeRefundCredits(
   }
   for (const m of financeMatches) {
     if (claimedByRef.has(`${m.source}:${m.refId}`)) continue;
+    if (isDismissedDepositRef(booking, m.source, m.refId, paired)) continue;
     pushCredit({
       source: m.source,
       refId: m.refId,
@@ -1431,6 +1465,18 @@ export const bookingConfirmDeposit = defineCommand({
         'crm.booking.deposit_confirmed',
         `Xác nhận đặt cọc lịch hẹn lúc ${wallTime(tz, new Date(booking.starts_at).getTime())}`,
       );
+      const bookingUtm = parseStoredAttributionJson(booking.attribution);
+      await recordPartyAttributionTouch(ctx, {
+        partyId: booking.party_id,
+        sourceKind: 'booking',
+        sourceRefId: type.slug,
+        utmSource: bookingUtm.utmSource,
+        utmMedium: bookingUtm.utmMedium,
+        utmCampaign: bookingUtm.utmCampaign,
+        utmContent: bookingUtm.utmContent,
+        referrerHost: bookingUtm.referrerHost,
+        touchedAt: booking.created_at ? new Date(booking.created_at) : ctx.now,
+      });
     }
 
     ctx.audit({
@@ -1560,6 +1606,9 @@ export const bookingResolveLateDeposit = defineCommand({
         deposit_proposed_source: booking.deposit_proposed_source,
         deposit_proposed_ref_id: booking.deposit_proposed_ref_id,
         deposit_proposed_amount: booking.deposit_proposed_amount,
+        deposit_dismissed_source: booking.deposit_dismissed_source,
+        deposit_dismissed_ref_id: booking.deposit_dismissed_ref_id,
+        deposit_dismissed_paired_ref_id: booking.deposit_dismissed_paired_ref_id,
         created_at: booking.created_at,
       });
 
@@ -1688,6 +1737,18 @@ export const bookingResolveLateDeposit = defineCommand({
         'crm.booking.deposit_late_rebooked',
         `Xác nhận cọc đến muộn và đặt lại lịch hẹn lúc ${wallTime(tz, start)}`,
       );
+      const bookingUtm = parseStoredAttributionJson(booking.attribution);
+      await recordPartyAttributionTouch(ctx, {
+        partyId: booking.party_id,
+        sourceKind: 'booking',
+        sourceRefId: type.slug,
+        utmSource: bookingUtm.utmSource,
+        utmMedium: bookingUtm.utmMedium,
+        utmCampaign: bookingUtm.utmCampaign,
+        utmContent: bookingUtm.utmContent,
+        referrerHost: bookingUtm.referrerHost,
+        touchedAt: booking.created_at ? new Date(booking.created_at) : ctx.now,
+      });
     }
 
     ctx.audit({
@@ -1755,6 +1816,9 @@ export const bookingCancelDepositForRefund = defineCommand({
       deposit_proposed_source: booking.deposit_proposed_source,
       deposit_proposed_ref_id: booking.deposit_proposed_ref_id,
       deposit_proposed_amount: booking.deposit_proposed_amount,
+      deposit_dismissed_source: booking.deposit_dismissed_source,
+      deposit_dismissed_ref_id: booking.deposit_dismissed_ref_id,
+      deposit_dismissed_paired_ref_id: booking.deposit_dismissed_paired_ref_id,
       created_at: booking.created_at,
     });
 

@@ -90,13 +90,13 @@ function PublicBookingDepositPanel({
   const isPaid = deposit.status === 'paid';
   const isLateReceived = deposit.status === 'late_received';
   const isRefundMarked = deposit.status === 'refund_marked';
+  const hasPartial = deposit.hasPartialCollection === true;
   const isExpired =
     !isLateReceived &&
     !isRefundMarked &&
     (bookingStatus === 'deposit_expired' ||
       deposit.status === 'expired' ||
-      (bookingStatus === 'awaiting_deposit' && deposit.status === 'pending' && Number.isFinite(expiresMs) && remainingMs <= 0));
-  const hasPartial = deposit.hasPartialCollection === true;
+      (!hasPartial && bookingStatus === 'awaiting_deposit' && deposit.status === 'pending' && Number.isFinite(expiresMs) && remainingMs <= 0));
   const isProposedOrPaidIntent =
     !isPaid &&
     !isLateReceived &&
