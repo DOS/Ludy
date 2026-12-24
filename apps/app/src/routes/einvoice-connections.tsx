@@ -43,10 +43,10 @@ function SeriesRow({ series, canManage }: { series: EInvoiceSeries; canManage: b
         {parts && ` · ${parts.coded ? t('symbolCoded') : t('symbolUncoded')} · ${t('symbolYear', { year: parts.year })} · ${t('symbolType', { letter: parts.typeLetter })}`}
       </span>
       {series.isDefault ? (
-        <Badge variant="secondary">{t('defaultSeries')}</Badge>
+        <Badge variant="secondary" className="accounting-status-badge">{t('defaultSeries')}</Badge>
       ) : (
         canManage && (
-          <Button loading={setDefault.isPending} size="sm" variant="ghost" onClick={() => setDefault.mutate({ seriesId: series.id })}>
+          <Button loading={setDefault.isPending} size="sm" variant="ghost" className="max-md:min-h-11 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring" onClick={() => setDefault.mutate({ seriesId: series.id })}>
             {t('makeDefault')}
           </Button>
         )
@@ -74,7 +74,7 @@ function ConnectionItem({ connection, series, entities, canManage }: { connectio
     <li className="py-3">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <span className="text-sm font-medium">{connection.displayName}</span>
-        <Badge variant={live ? 'secondary' : 'outline'}>{t(badgeKey)}</Badge>
+        <Badge variant={live ? 'secondary' : 'outline'} className="accounting-status-badge">{t(badgeKey)}</Badge>
         {entity && <span className="text-xs text-muted-foreground">{entity.name}</span>}
         <span className="text-xs text-muted-foreground tabular-nums">{t('sellerTaxCodeIs', { code: connection.sellerTaxCode })}</span>
       </div>
@@ -83,7 +83,7 @@ function ConnectionItem({ connection, series, entities, canManage }: { connectio
           {t('ownerLeftNotice')}
         </p>
       )}
-      <p className="mt-1 text-sm text-muted-foreground">
+      <p className="mt-1 text-sm text-muted-foreground" role="status" aria-live="polite" data-testid="einvoice-test-status">
         {connection.lastTestState ? `${t(STATE_KEYS[connection.lastTestState])}${connection.lastTestedAt ? ` · ${t('testedAt', { when: f.dateTime(connection.lastTestedAt) })}` : ''}` : t('neverTested')}
       </p>
       {/* Registration (Decree 254, Circular 91 Art. 6): no adapter reports one today, so every connection says so in words and sends the seller to its provider; never a claim that the seller is registered (#5277). */}
@@ -93,22 +93,22 @@ function ConnectionItem({ connection, series, entities, canManage }: { connectio
       {canManage && (
         <div className="mt-2 flex flex-wrap gap-2">
           {live && (
-            <Button loading={test.isPending} size="sm" variant="outline" onClick={() => test.mutate({ id: connection.id })}>
+            <Button loading={test.isPending} size="sm" variant="outline" className="max-md:min-h-11 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring" onClick={() => test.mutate({ id: connection.id })}>
               {t('test')}
             </Button>
           )}
           {confirming ? (
             <>
               <span className="self-center text-xs text-muted-foreground">{t('disconnectConfirm')}</span>
-              <Button loading={disconnect.isPending} size="sm" variant="destructive" onClick={() => disconnect.mutate({ id: connection.id })}>
+              <Button loading={disconnect.isPending} size="sm" variant="destructive" className="max-md:min-h-11 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring" onClick={() => disconnect.mutate({ id: connection.id })}>
                 {t('disconnectYes')}
               </Button>
-              <Button size="sm" variant="ghost" onClick={() => setConfirming(false)}>
+              <Button size="sm" variant="ghost" className="max-md:min-h-11 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring" onClick={() => setConfirming(false)}>
                 {t('keep')}
               </Button>
             </>
           ) : (
-            <Button size="sm" variant="ghost" onClick={() => setConfirming(true)}>
+            <Button size="sm" variant="ghost" className="max-md:min-h-11 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring" onClick={() => setConfirming(true)}>
               {t('disconnect')}
             </Button>
           )}
@@ -299,7 +299,7 @@ function ConnectForm({ providers, entities }: { providers: readonly EInvoiceProv
           type="button"
           variant="outline"
           size="sm"
-          className="min-h-11"
+          className="min-h-11 focus-visible:ring-2 focus-visible:ring-ring"
           data-testid="einvoice-test-draft"
           loading={probe.isPending}
           disabled={!requiredFieldsFilled || probe.isPending}
@@ -307,7 +307,7 @@ function ConnectForm({ providers, entities }: { providers: readonly EInvoiceProv
         >
           {probe.isPending ? tp('testing') : tp('buttonBeforeSave')}
         </Button>
-        <Button loading={connect.isPending} type="submit" variant="outline" size="sm" className="min-h-11">
+        <Button loading={connect.isPending} type="submit" variant="outline" size="sm" className="min-h-11 focus-visible:ring-2 focus-visible:ring-ring">
           {t('connect')}
         </Button>
       </div>
@@ -337,19 +337,25 @@ export function EInvoiceConnectionsCard({ role }: { role: Role }) {
       <p className="text-sm font-medium text-muted-foreground">{t('title')}</p>
       <p className="mt-2 text-sm text-muted-foreground">{t('intro')}</p>
       {loading ? (
-        <RowsSkeleton />
+        <div aria-busy="true" className="mt-3" data-testid="einvoice-connections-skeleton">
+          <RowsSkeleton rows={3} className="mt-0 accounting-shimmer" />
+        </div>
       ) : failure ? (
-        <ErrorText>{errorMessage(failure)}</ErrorText>
+        <div className="accounting-panel-reveal mt-3">
+          <ErrorText>{errorMessage(failure)}</ErrorText>
+        </div>
       ) : (
         <>
           {list.length === 0 ? (
             <p className="mt-3 text-sm text-subtle-foreground">{t('noConnections')}</p>
           ) : (
-            <ul className="mt-3 divide-y">
-              {list.map((c) => (
-                <ConnectionItem key={c.id} connection={c} series={series.data ?? []} entities={entities.data ?? []} canManage={canManage} />
-              ))}
-            </ul>
+            <div className="accounting-table-region accounting-entry-reveal -mx-1 px-1">
+              <ul className="mt-3 divide-y">
+                {list.map((c) => (
+                  <ConnectionItem key={c.id} connection={c} series={series.data ?? []} entities={entities.data ?? []} canManage={canManage} />
+                ))}
+              </ul>
+            </div>
           )}
           {canManage && <ConnectForm providers={offered} entities={entities.data ?? []} />}
         </>

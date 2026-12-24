@@ -6,15 +6,16 @@
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
-import { vietnamToday, type FinanceQuarterSummary, type QuarterSummaryFigure, type QuarterSummaryRow, type QuarterTrend } from '@ludy/kernel-contract';
+import { QUARTER_SUMMARY_ROWS, vietnamToday, type FinanceQuarterSummary, type QuarterSummaryFigure, type QuarterSummaryRow, type QuarterTrend } from '@ludy/kernel-contract';
 import { Card } from '@ludy/ui/components/card';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { Skeleton } from '@ludy/ui/components/skeleton';
 import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { cn } from '@ludy/ui/lib/utils';
 import { useFormat } from '../i18n/provider.tsx';
 import { orpc } from '../lib/api.ts';
 import { TREND_ARROW, defaultQuarter, hasComparison, pickerQuarters, quarterParts } from '../lib/quarter-summary.ts';
-import { LoadError } from '../components/ui.tsx';
+import { LoadError, TableSkeleton } from '../components/ui.tsx';
 
 // How a figure moved against one basis, in words as well as a mark (never colour alone).
 function Trend({ label, basis }: { label: QuarterTrend; basis: string }) {
@@ -126,7 +127,7 @@ export function QuarterSummaryTable({ data, notes }: { data: FinanceQuarterSumma
       <p className="mb-2 text-xs text-subtle-foreground">{t('books', { regime: t(`regimes.${data.regime}`), kind: t(`kinds.${data.kind}`) })}</p>
       <StateLines data={data} />
       {notes.length > 0 && (
-        <div className="mb-4 rounded-md border bg-muted/40 p-3" data-testid="quarter-notes">
+        <div className="accounting-panel-reveal mb-4 rounded-md border bg-muted/40 p-3" data-testid="quarter-notes">
           <p className="text-xs font-medium text-muted-foreground">{t('notes.by')}</p>
           <ul className="mt-1 space-y-1.5">
             {notes.map((n) => (
@@ -144,33 +145,35 @@ export function QuarterSummaryTable({ data, notes }: { data: FinanceQuarterSumma
       ) : (
         // The table scrolls sideways on a phone and holds nothing a keyboard can focus, so the scroller itself is focusable and named (axe: scrollable-region-focusable). It is a group, not a region: the
         // section around it is already the landmark with this name, and a second landmark of the same name fails axe (landmark-unique).
-        <Table
-          container={{ role: 'group', tabIndex: 0, 'aria-label': t('title'), className: 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring' }}
-          className="min-w-[34rem] [&_td]:whitespace-normal"
-        >
-          <TableCaption className="sr-only">{t('title')}</TableCaption>
-          <TableHeader>
-            <TableRow className="text-xs text-muted-foreground hover:bg-transparent">
-              <TableHead scope="col" className="h-auto py-2 pr-3 pl-0 text-left font-medium text-muted-foreground">
-                {t('columns.figure')}
-              </TableHead>
-              <TableHead scope="col" className="h-auto px-2 py-2 text-right font-medium text-muted-foreground">
-                {t('columns.amount')}
-              </TableHead>
-              <TableHead scope="col" className="h-auto px-2 py-2 text-right font-medium text-muted-foreground">
-                {named('previous', data.previousQuarter)}
-              </TableHead>
-              <TableHead scope="col" className="h-auto px-2 py-2 text-right font-medium text-muted-foreground">
-                {named('lastYear', data.lastYearQuarter)}
-              </TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {data.figures.map((figure) => (
-              <FigureRow key={figure.key} figure={figure} data={data} noted={noted.has(figure.key)} />
-            ))}
-          </TableBody>
-        </Table>
+        <div className="accounting-table-region">
+          <Table
+            container={{ role: 'group', tabIndex: 0, 'aria-label': t('title'), className: 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring' }}
+            className="min-w-[34rem] [&_td]:whitespace-normal"
+          >
+            <TableCaption className="sr-only">{t('title')}</TableCaption>
+            <TableHeader>
+              <TableRow className="text-xs text-muted-foreground hover:bg-transparent">
+                <TableHead scope="col" className="h-auto py-2 pr-3 pl-0 text-left font-medium text-muted-foreground">
+                  {t('columns.figure')}
+                </TableHead>
+                <TableHead scope="col" className="h-auto px-2 py-2 text-right font-medium text-muted-foreground">
+                  {t('columns.amount')}
+                </TableHead>
+                <TableHead scope="col" className="h-auto px-2 py-2 text-right font-medium text-muted-foreground">
+                  {named('previous', data.previousQuarter)}
+                </TableHead>
+                <TableHead scope="col" className="h-auto px-2 py-2 text-right font-medium text-muted-foreground">
+                  {named('lastYear', data.lastYearQuarter)}
+                </TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {data.figures.map((figure) => (
+                <FigureRow key={figure.key} figure={figure} data={data} noted={noted.has(figure.key)} />
+              ))}
+            </TableBody>
+          </Table>
+        </div>
       )}
       {data.partialBasis && !data.empty && (
         <p className="mt-2 text-xs text-warning" data-testid="quarter-partial">
@@ -217,7 +220,7 @@ export function QuarterSummaryCard({ legalEntityId, ready }: { legalEntityId?: s
         </div>
         <label className="flex items-center gap-2 text-xs text-subtle-foreground">
           <span className="whitespace-nowrap">{t('quarter.label')}</span>
-          <NativeSelect className="min-h-11 w-44 md:min-h-8" value={quarter} onChange={(e) => setQuarter(e.target.value)}>
+          <NativeSelect className="min-h-11 w-44 md:min-h-8 pointer-coarse:[&_select]:min-h-11" value={quarter} onChange={(e) => setQuarter(e.target.value)}>
             {pickerQuarters(today).map((value) => (
               <NativeSelectOption key={value} value={value}>
                 {t('quarterName', quarterParts(value))}
@@ -227,14 +230,22 @@ export function QuarterSummaryCard({ legalEntityId, ready }: { legalEntityId?: s
         </label>
       </div>
       <Card className="mt-3 p-4">
+        {/* Always on the page, so a screen reader hears that the read is running and then which quarter is shown. */}
+        <p className="sr-only" role="status" aria-live="polite" data-testid="quarter-summary-live-status">
+          {read.isError ? '' : data ? `${t('title')}: ${t('quarterName', quarterParts(data.quarter))}` : t('loading')}
+        </p>
         {read.isError ? (
           <LoadError error={read.error} refetch={read.refetch} isFetching={read.isFetching} />
         ) : !data ? (
-          <p className="text-sm text-muted-foreground" aria-busy="true">
-            {t('loading')}
-          </p>
+          <div aria-busy="true" className="accounting-shimmer" data-testid="quarter-summary-skeleton">
+            <Skeleton className="mb-2 h-3 w-1/2" />
+            <Skeleton className="mb-3 h-3 w-1/3" />
+            <TableSkeleton columns={4} rows={QUARTER_SUMMARY_ROWS.length} className="rounded-none border-0" rowClassName="min-h-16 py-3" />
+          </div>
         ) : (
-          <QuarterSummaryTable data={data} notes={notes} />
+          <div className="accounting-entry-reveal flex flex-col gap-(--card-spacing)">
+            <QuarterSummaryTable data={data} notes={notes} />
+          </div>
         )}
       </Card>
     </section>
