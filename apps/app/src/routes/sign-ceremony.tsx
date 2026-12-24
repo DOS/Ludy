@@ -2907,7 +2907,7 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
 
   const handleJumpToSubmitDock = () => {
     submitDockRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
-    if (props.canSubmit && !props.submitting) {
+    if (stepperState.canSubmit && !props.submitting) {
       submitButtonRef.current?.focus?.();
       setFieldNavAnnouncement(t('stepper.jumpedSubmitReadyAnnouncement'));
     } else {
@@ -3478,7 +3478,7 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
           tabIndex={-1}
           data-testid="ceremony-shared-summary-section"
           className={cn(
-            'scroll-mt-24 rounded-xl transition-shadow focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2',
+            'scroll-mt-36 rounded-xl transition-shadow focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 sm:scroll-mt-28',
             sharedSummaryHighlighted ? 'ring-2 ring-primary ring-offset-2' : '',
           )}
         >
@@ -3526,7 +3526,7 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
       <div
         ref={documentViewerRef}
         tabIndex={-1}
-        className="scroll-mt-24 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+        className="scroll-mt-36 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 sm:scroll-mt-28"
       >
       <PdfCanvasViewer
         panelId={packetDocuments.length > 1 ? packetPanelId : undefined}
@@ -3917,7 +3917,7 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
         <div
           ref={fieldsSectionRef}
           tabIndex={-1}
-          className="scroll-mt-24 rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+          className="scroll-mt-36 rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 sm:scroll-mt-28"
         >
         <Card>
           <CardHeader className="pb-2">
@@ -4544,7 +4544,7 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
         />
       ) : null}
 
-      <div ref={consentCardRef} className="scroll-mt-24">
+      <div ref={consentCardRef} className="scroll-mt-36 sm:scroll-mt-28">
         <Card
           className={cn(
             'border-border/80 shadow-sm transition-shadow',
@@ -4590,7 +4590,7 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
             tabIndex={-1}
             data-testid="ceremony-submit-dock"
             className={cn(
-              'flex scroll-mt-24 flex-col-reverse gap-2.5 rounded-lg border-t border-border/60 pt-4 transition-shadow focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 sm:flex-row sm:items-center sm:justify-between',
+              'flex scroll-mt-36 flex-col-reverse gap-2.5 rounded-lg border-t border-border/60 pt-4 transition-shadow focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 sm:scroll-mt-28 sm:flex-row sm:items-center sm:justify-between',
               submitDockHighlighted ? 'ring-2 ring-primary ring-offset-2' : '',
             )}
           >

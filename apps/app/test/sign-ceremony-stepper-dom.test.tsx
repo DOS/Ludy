@@ -252,6 +252,15 @@ describe('Wave 42A: SignCeremonyStepper bilingual SSR & mounted DOM interactions
     expect(byTestId(container, 'ceremony-consent-card')?.getAttribute('class') ?? '').toContain('ring-2');
     expect(byTestId(container, 'ceremony-field-nav-status')?.textContent).toContain('đồng ý');
 
+    // Tap Step 3 while canSubmit is false -> scrolls & announces review dock fallback (never lost on disabled button)
+    scrollSpy.mockClear();
+    await act(async () => {
+      step3Btn?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    expect(scrollSpy).toHaveBeenCalled();
+    expect(byTestId(container, 'ceremony-submit-dock')?.getAttribute('class') ?? '').toContain('ring-2');
+    expect(byTestId(container, 'ceremony-field-nav-status')?.textContent).toContain('cuối trang');
+
     // State 2: consent ticked, 1/2 filled -> Step 2 current; tapping Step 2 jumps to page 2 signature
     await renderView({
       answers: { 'f-p1-name': { valueText: 'Nguyễn Văn A' } },
@@ -274,7 +283,7 @@ describe('Wave 42A: SignCeremonyStepper bilingual SSR & mounted DOM interactions
     expect(onOpenPad).toHaveBeenCalledWith('f-p2-sig');
     expect(onJumpToNext).toHaveBeenCalledTimes(1);
 
-    // State 3: consent ticked, 2/2 filled, canSubmit true -> Step 3 current; tapping Step 3 scrolls & highlights submit dock
+    // State 3: consent ticked, 2/2 filled, canSubmit true -> Step 3 current; tapping Step 2 reviews filled fields, Step 3 jumps to submit
     await renderView({
       answers: {
         'f-p1-name': { valueText: 'Nguyễn Văn A' },
@@ -289,6 +298,18 @@ describe('Wave 42A: SignCeremonyStepper bilingual SSR & mounted DOM interactions
 
     scrollSpy.mockClear();
     await act(async () => {
+      byTestId(container, 'ceremony-stepper-step-fill')?.dispatchEvent({
+        type: 'click',
+        button: 0,
+        bubbles: true,
+        cancelable: true,
+      });
+    });
+    expect(scrollSpy).toHaveBeenCalled();
+    expect(byTestId(container, 'ceremony-field-nav-status')?.textContent).toContain('rà soát');
+
+    scrollSpy.mockClear();
+    await act(async () => {
       byTestId(container, 'ceremony-stepper-step-submit')?.dispatchEvent({
         type: 'click',
         button: 0,
@@ -299,5 +320,51 @@ describe('Wave 42A: SignCeremonyStepper bilingual SSR & mounted DOM interactions
     expect(scrollSpy).toHaveBeenCalled();
     expect(byTestId(container, 'ceremony-submit-dock')?.getAttribute('class') ?? '').toContain('ring-2');
     expect(byTestId(container, 'ceremony-field-nav-status')?.textContent).toContain('sẵn sàng gửi');
+  });
+
+  it('handles 0-field approver ceremony Step 2 tap by scrolling to the document viewer', async () => {
+    harness = createScopedDomHarness();
+    const body = harness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    root = createRoot(container as unknown as Element);
+    harness.setMountedRoot(root);
+
+    const scrollSpy = vi.fn();
+    (FakeDomNode.prototype as unknown as { scrollIntoView: typeof scrollSpy }).scrollIntoView = scrollSpy;
+
+    const approverView: Extract<PublicSignViewState, { state: 'ready' }> = {
+      ...READY_VIEW_AI_OFF,
+      signerRole: 'approver',
+      fields: [],
+    };
+
+    await act(async () => {
+      root?.render(
+        <IntlProvider locale="vi" messages={catalog('vi')}>
+          <SignCeremonyReadyView
+            {...BASE_NOOP_HANDLERS}
+            viewState={approverView}
+            answers={{}}
+            consentChecked={true}
+            canSubmit={true}
+          />
+        </IntlProvider>,
+      );
+    });
+
+    expect(byTestId(container, 'ceremony-stepper-step-submit')?.getAttribute('aria-current')).toBe('step');
+    expect(byTestId(container, 'ceremony-stepper-badge-fill')?.textContent).toBe('Không cần');
+
+    await act(async () => {
+      byTestId(container, 'ceremony-stepper-step-fill')?.dispatchEvent({
+        type: 'click',
+        button: 0,
+        bubbles: true,
+        cancelable: true,
+      });
+    });
+    expect(scrollSpy).toHaveBeenCalled();
+    expect(byTestId(container, 'ceremony-field-nav-status')?.textContent).toContain('tài liệu');
   });
 });

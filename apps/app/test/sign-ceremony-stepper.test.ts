@@ -174,7 +174,7 @@ describe('Wave 42A: ceremony-stepper pure deterministic helper (#12406)', () => 
     };
     const fullProgress = getRequiredFieldProgress(SAMPLE_FIELDS, fullAnswers);
 
-    // Optional field has invalid format -> incompleteFieldCount = 1 keeps step 2 active
+    // Optional field has invalid format -> incompleteFieldCount = 1 keeps step 2 active with needs_fix badge
     const invalidOptional = buildCeremonyStepperState({
       consentChecked: true,
       requiredFieldProgress: fullProgress,
@@ -183,9 +183,21 @@ describe('Wave 42A: ceremony-stepper pure deterministic helper (#12406)', () => 
       canSubmit: false,
     });
     expect(invalidOptional.activeStepId).toBe('fill');
+    expect(invalidOptional.steps[1].badgeKind).toBe('needs_fix');
     expect(invalidOptional.steps[1].remainingCount).toBe(1);
     expect(invalidOptional.steps[1].nextFieldId).toBe('f-opt');
     expect(invalidOptional.canSubmit).toBe(false);
+
+    // Zero required fields + 1 invalid optional field also uses needs_fix instead of 0/0
+    const zeroRequiredInvalidOptional = buildCeremonyStepperState({
+      consentChecked: true,
+      requiredFieldProgress: getRequiredFieldProgress([], {}),
+      incompleteFieldCount: 1,
+      nextIncompleteFieldId: 'f-opt',
+      canSubmit: false,
+    });
+    expect(zeroRequiredInvalidOptional.activeStepId).toBe('fill');
+    expect(zeroRequiredInvalidOptional.steps[1].badgeKind).toBe('needs_fix');
 
     // PDF still loading / uploading attachment -> step 3 current with waiting badge
     const waitingPdf = buildCeremonyStepperState({
@@ -272,6 +284,7 @@ describe('Wave 42A: ceremony-stepper pure deterministic helper (#12406)', () => 
       'step3Label',
       'statusCompleted',
       'statusRequired',
+      'statusNeedsFix',
       'statusNoFields',
       'statusReady',
       'statusWaiting',

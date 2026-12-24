@@ -14,6 +14,7 @@ export type CeremonyStepJumpTarget = 'consent' | 'next_required_field' | 'submit
 export type CeremonyStepBadgeKind =
   | 'done'
   | 'required'
+  | 'needs_fix'
   | 'field_progress'
   | 'no_fields'
   | 'ready'
@@ -136,7 +137,9 @@ export function buildCeremonyStepperState(input: CeremonyStepperInput): Ceremony
       ? 'no_fields'
       : fieldsComplete
         ? 'done'
-        : 'field_progress';
+        : remainingRequired === 0
+          ? 'needs_fix'
+          : 'field_progress';
   const nextFieldId = fieldsComplete
     ? null
     : (input.nextIncompleteFieldId ?? input.requiredFieldProgress.firstIncompleteField?.id ?? null);

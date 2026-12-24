@@ -66,6 +66,8 @@ export function SignCeremonyStepper({
         };
       case 'required':
         return { label: t('statusRequired'), variant: 'warning' };
+      case 'needs_fix':
+        return { label: t('statusNeedsFix'), variant: 'warning' };
       case 'field_progress':
         return {
           label: t('fieldProgress', {
@@ -131,18 +133,18 @@ export function SignCeremonyStepper({
                   >
                     {step.isCompleted ? <StepCheckIcon /> : step.index}
                   </span>
-                  <span className="min-w-0 flex-1 truncate text-xs font-semibold leading-tight">
+                  <span className="min-w-0 flex-1 line-clamp-2 break-words text-xs font-semibold leading-tight sm:truncate">
                     <span className="sr-only">{`${step.index}. `}</span>
                     {stepLabel}
                   </span>
                 </span>
-
+                <span className="sr-only">{', '}</span>
                 <Badge
                   variant={badge.variant}
-                  className="max-w-full shrink-0 truncate px-1.5 text-xs tabular-nums"
+                  className="min-w-0 max-w-full shrink-0 px-1.5 text-xs tabular-nums"
                   data-testid={`ceremony-stepper-badge-${step.id}`}
                 >
-                  {badge.label}
+                  <span className="truncate">{badge.label}</span>
                 </Badge>
               </Button>
             </li>
