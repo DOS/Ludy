@@ -65238,6 +65238,8 @@ export const en = {
     askVyAction: 'Ask {name} to analyze margin',
     askVyPrompt: 'Analyze gross margin for {month} ({dimension}) and highlight loss-making or thin-margin items to address.',
     stockClosePendingNotice: 'Stock costing is not closed for this month yet. Close the stock period for full per-SKU and per-customer COGS.',
+    globalStandardFallback: 'Global GAAP / IFRS',
+    globalAccountsHint: '4000 / 4100 · 5000 · excl. 8900',
     stats: {
       netRevenue: 'Net revenue',
       cogs: 'Cost of goods sold',
@@ -65246,6 +65248,7 @@ export const en = {
       marginPctValue: '{pct}%',
       marginUnavailable: 'N/A',
       regimeHint: '{regime} regime',
+      globalRegimeHint: '{standard} · 4000/4100',
       stockPendingHint: 'Stock close pending',
       lossCountBadge: '{count} loss items',
       momDeltaHint: 'vs {priorMonth}: {delta}',

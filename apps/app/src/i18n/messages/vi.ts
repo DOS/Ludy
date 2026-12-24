@@ -65271,6 +65271,8 @@ export const vi = {
     askVyAction: 'Hỏi {name} phân tích biên lãi',
     askVyPrompt: 'Phân tích biên lãi gộp kỳ {month} theo {dimension} và chỉ ra các mục bán lỗ hoặc biên mỏng cần xử lý.',
     stockClosePendingNotice: 'Tháng này chưa chốt sổ kho nên giá vốn theo mặt hàng và khách hàng có thể chưa đầy đủ. Hãy chốt sổ kho để có số liệu chính xác.',
+    globalStandardFallback: 'Chuẩn kế toán Quốc tế',
+    globalAccountsHint: '4000 / 4100 · 5000 · trừ 8900',
     stats: {
       netRevenue: 'Doanh thu thuần',
       cogs: 'Giá vốn hàng bán',
@@ -65279,6 +65281,7 @@ export const vi = {
       marginPctValue: '{pct}%',
       marginUnavailable: 'Chưa có',
       regimeHint: 'Chế độ {regime}',
+      globalRegimeHint: 'Chuẩn {standard} · 4000/4100',
       stockPendingHint: 'Chưa chốt sổ kho',
       lossCountBadge: '{count} mã lỗ',
       momDeltaHint: 'So với {priorMonth}: {delta}',
