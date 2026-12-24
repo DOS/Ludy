@@ -406,7 +406,12 @@ export function clientUpdateDraftLeaksInternalNotes(
       const a = entryTokens[i];
       const b = entryTokens[i + 1];
       if (!a || !b) continue;
-      if (LEAK_STOP_WORDS.has(a) && LEAK_STOP_WORDS.has(b)) continue;
+      if (
+        (LEAK_STOP_WORDS.has(a) || publicTokenSet.has(a)) &&
+        (LEAK_STOP_WORDS.has(b) || publicTokenSet.has(b))
+      ) {
+        continue;
+      }
       const bigram = `${a} ${b}`;
       if (!publicBigrams.has(bigram) && draftBigrams.has(bigram)) {
         return true;
