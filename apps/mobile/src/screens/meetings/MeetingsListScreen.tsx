@@ -101,9 +101,21 @@ import {
   type UpcomingAgendaEvent,
 } from './model.ts';
 import { canViewMeetingHighlights } from './highlights.ts';
+import {
+  buildMobileMeetingListRows,
+  computeMobileSmartChipCounts,
+  filterMeetingsByMobileSmartChip,
+  getMobileHubSmartViewsCopy,
+  MOBILE_MEETING_GROUP_MODES,
+  MOBILE_MEETING_SMART_CHIPS,
+  type MobileMeetingGroupBy,
+  type MobileMeetingListRow,
+  type MobileMeetingSmartChip,
+} from './hub-smart-views-model.ts';
 import { MeetingsOrgAdminModal } from './MeetingsOrgAdminModal.tsx';
 import { MeetingsPersonalSettingsModal } from './MeetingsPersonalSettingsModal.tsx';
 import { HighlightReelModal } from './HighlightReelModal.tsx';
+import { QuickKnowledgeSearchModal } from './QuickKnowledgeSearchModal.tsx';
 import { reelText } from './i18n-reel-export.ts';
 import { canManageOrgMeetingsAdmin } from './slice3y-model.ts';
 import { OpenActionsView } from './OpenActionsView.tsx';
@@ -309,6 +321,10 @@ export function matchesOfflineMeetingTitle(title: string, query: string): boolea
   return foldMeetingTitleForOfflineSearch(title).includes(foldedQuery);
 }
 
+function extractMeetingListRowKey(row: MobileMeetingListRow | MeetingListItem): string {
+  return 'kind' in row ? row.key : row.id;
+}
+
 function RowSeparator() {
   return <View style={{ height: 12 }} />;
 }
@@ -365,6 +381,9 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
   const [personalSettingsOpen, setPersonalSettingsOpen] = useState(false);
   const [orgAdminOpen, setOrgAdminOpen] = useState(false);
   const [reelOpen, setReelOpen] = useState(false);
+  const [knowledgeSearchOpen, setKnowledgeSearchOpen] = useState(false);
+  const [smartChip, setSmartChip] = useState<MobileMeetingSmartChip>('all');
+  const [groupBy, setGroupBy] = useState<MobileMeetingGroupBy>('none');
   const [briefSheetEvent, setBriefSheetEvent] = useState<UpcomingAgendaEvent | null>(null);
   const [subTab, setSubTab] = useState<MeetingsSubTab>('meetings');
   const [openActionsTotal, setOpenActionsTotal] = useState<number | null>(null);
@@ -433,6 +452,9 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     setPersonalSettingsOpen(false);
     setOrgAdminOpen(false);
     setReelOpen(false);
+    setKnowledgeSearchOpen(false);
+    setSmartChip('all');
+    setGroupBy('none');
     setBriefSheetEvent(null);
     setSubTab('meetings');
     setOpenActionsTotal(null);
@@ -495,6 +517,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
       if (mountedRef.current) {
         if (session.state().status !== 'active') {
           setBriefSheetEvent(null);
+          setKnowledgeSearchOpen(false);
         }
         setSessionBindingTick((n) => n + 1);
       }
@@ -1142,6 +1165,26 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     setSelectedMeetingId(hit.meetingId);
   }
 
+  function handleOpenKnowledgeHit(
+    targetMeetingId: string,
+    targetSegmentId?: string | null,
+    targetSearchQuery?: string | null,
+  ) {
+    if (!isValidUuid(targetMeetingId)) return;
+    const matched =
+      displayedItems.find((item) => item.id === targetMeetingId) ??
+      cachedSnapshot?.meetings.find((item) => item.id === targetMeetingId) ??
+      null;
+    setSelectedMeetingSummary(matched);
+    setSelectedSegmentId(
+      targetSegmentId && isValidUuid(targetSegmentId) ? targetSegmentId : null,
+    );
+    setSelectedSearchQuery(
+      targetSearchQuery && targetSearchQuery.trim() !== '' ? targetSearchQuery.trim() : null,
+    );
+    setSelectedMeetingId(targetMeetingId);
+  }
+
   async function handleCopySearchQuote(hit: MeetingSearchHit) {
     if (copyingQuoteRef.current || copyingQuoteSegmentId !== null) return;
     const quoteText = formatSearchHitQuotePlainText(hit);
@@ -1202,6 +1245,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
       setOpenActionsTotal(null);
       setPersonalSettingsOpen(false);
       setOrgAdminOpen(false);
+      setKnowledgeSearchOpen(false);
       setBriefSheetEvent(null);
       setSelectedMeetingId(null);
       setSelectedMeetingSummary(null);
@@ -1209,6 +1253,12 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
       setSelectedSearchQuery(null);
     }
   }, [isBlocked]);
+
+  useEffect(() => {
+    if (role === 'viewer') {
+      setKnowledgeSearchOpen(false);
+    }
+  }, [role]);
 
   function handleRefreshMeetings() {
     setAgendaClockMs(Date.now());
@@ -1569,11 +1619,18 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     ? (latestUpcomingEvents.find((item) => item.id === briefSheetEvent.id) ?? briefSheetEvent)
     : null;
 
+  const hubViewsCopy = getMobileHubSmartViewsCopy(locale);
+  const smartChipCounts = computeMobileSmartChipCounts(displayedItems);
+  const filteredDisplayedItems = filterMeetingsByMobileSmartChip(displayedItems, smartChip);
+  const listRows: MobileMeetingListRow[] = isBlocked
+    ? []
+    : buildMobileMeetingListRows(filteredDisplayedItems, groupBy, locale);
+
   return (
     <View style={{ flex: 1, backgroundColor: palette.background }}>
       <FlatList
-        data={isBlocked ? [] : displayedItems}
-        keyExtractor={(item) => item.id}
+        data={listRows}
+        keyExtractor={extractMeetingListRowKey}
         ItemSeparatorComponent={RowSeparator}
         contentContainerStyle={styles.scrollContent}
         refreshControl={
@@ -1623,6 +1680,13 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
                 ) : null}
                 {!isReadOnly && !isBlocked && canViewMeetingHighlights({ role }) ? (
                   <SecondaryButton label={reelText(locale, 'reelOpen')} onPress={() => setReelOpen(true)} />
+                ) : null}
+                {!isBlocked && role !== 'viewer' ? (
+                  <SecondaryButton
+                    label={hubViewsCopy.openQuickSearch}
+                    accessibilityLabel={hubViewsCopy.openQuickSearchA11y}
+                    onPress={() => setKnowledgeSearchOpen(true)}
+                  />
                 ) : null}
                 {!isBlocked && canUsePersonalSettings ? (
                   <SecondaryButton
@@ -2062,6 +2126,37 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
                 </View>
               )
             ) : null}
+
+            {!isBlocked && (displayedItems.length > 0 || smartChip !== 'all' || groupBy !== 'none') ? (
+              <View style={{ gap: 8 }}>
+                <Text style={[styles.meta, { color: palette.muted, fontWeight: '600' }]}>
+                  {hubViewsCopy.chipsHeading}
+                </Text>
+                <View style={styles.actionsRow}>
+                  {MOBILE_MEETING_SMART_CHIPS.map((chip) => (
+                    <ChoiceChip
+                      key={chip}
+                      label={`${hubViewsCopy.chips[chip]} (${smartChipCounts[chip]})`}
+                      selected={smartChip === chip}
+                      onPress={() => setSmartChip(chip)}
+                    />
+                  ))}
+                </View>
+                <Text style={[styles.meta, { color: palette.muted, fontWeight: '600' }]}>
+                  {hubViewsCopy.groupByLabel}
+                </Text>
+                <View style={styles.actionsRow}>
+                  {MOBILE_MEETING_GROUP_MODES.map((mode) => (
+                    <ChoiceChip
+                      key={mode}
+                      label={hubViewsCopy.groupModes[mode]}
+                      selected={groupBy === mode}
+                      onPress={() => setGroupBy(mode)}
+                    />
+                  ))}
+                </View>
+              </View>
+            ) : null}
           </View>
         }
         ListEmptyComponent={
@@ -2069,6 +2164,16 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
             <View style={{ paddingVertical: 24, alignItems: 'center', gap: 10 }}>
               <ActivityIndicator accessibilityLabel={t('meetings.loading')} />
               <Body tone="muted">{t('meetings.loading')}</Body>
+            </View>
+          ) : !isBlocked && smartChip !== 'all' && displayedItems.length > 0 && filteredDisplayedItems.length === 0 ? (
+            <View style={{ gap: 8 }}>
+              <Banner tone="info">
+                <Body tone="muted">{hubViewsCopy.emptyFiltered}</Body>
+              </Banner>
+              <SecondaryButton
+                label={hubViewsCopy.resetFilter}
+                onPress={() => setSmartChip('all')}
+              />
             </View>
           ) : !isModuleDisabled &&
             !isForbidden &&
@@ -2099,17 +2204,28 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
           ) : undefined
         }
         renderItem={({ item }) => {
-          const dateLabel = formatMeetingDateTime(item, locale);
-          const durationLabel = formatMeetingDuration(item.lengthSeconds, locale);
+          const maybeRow = item as MobileMeetingListRow | MeetingListItem;
+          if ('kind' in maybeRow && maybeRow.kind === 'header') {
+            return (
+              <View accessibilityRole="header" style={styles.row}>
+                <SectionHeading>{maybeRow.title}</SectionHeading>
+                <Badge label={String(maybeRow.count)} tone="info" />
+              </View>
+            );
+          }
+          const meeting =
+            'kind' in maybeRow && maybeRow.kind === 'meeting' ? maybeRow.item : (maybeRow as MeetingListItem);
+          const dateLabel = formatMeetingDateTime(meeting, locale);
+          const durationLabel = formatMeetingDuration(meeting.lengthSeconds, locale);
           return (
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={`${item.title}${dateLabel ? `, ${dateLabel}` : ''}`}
+              accessibilityLabel={`${meeting.title}${dateLabel ? `, ${dateLabel}` : ''}`}
               onPress={() => {
-                setSelectedMeetingSummary(item);
+                setSelectedMeetingSummary(meeting);
                 setSelectedSegmentId(null);
                 setSelectedSearchQuery(null);
-                setSelectedMeetingId(item.id);
+                setSelectedMeetingId(meeting.id);
               }}
               style={[
                 styles.card,
@@ -2120,27 +2236,52 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
                 },
               ]}
             >
-              <Text style={[styles.cardTitle, { color: palette.text }]}>{item.title}</Text>
+              <Text style={[styles.cardTitle, { color: palette.text }]}>{meeting.title}</Text>
               <View style={styles.actionsRow}>
-                <Badge label={t(meetingVisibilityLabelKey(item.visibility))} tone="info" />
+                <Badge label={t(meetingVisibilityLabelKey(meeting.visibility))} tone="info" />
                 <Badge
-                  label={t(meetingStatusLabelKey(item.status))}
-                  tone={item.status === 'error' ? 'danger' : item.status === 'completed' ? 'success' : 'info'}
+                  label={t(meetingStatusLabelKey(meeting.status))}
+                  tone={meeting.status === 'error' ? 'danger' : meeting.status === 'completed' ? 'success' : 'info'}
                 />
-                {item.labels.map((label, idx) => (
-                  <Badge key={`${item.id}-lbl-${idx}`} label={label} tone="info" />
+                {meeting.labels.map((label, idx) => (
+                  <Badge key={`${meeting.id}-lbl-${idx}`} label={label} tone="info" />
                 ))}
               </View>
               <Text style={[styles.meta, { color: palette.muted }]}>
                 {durationLabel ? `${dateLabel} · ${durationLabel}` : dateLabel}
               </Text>
-              {item.place ? (
-                <Text style={[styles.meta, { color: palette.muted }]}>{item.place}</Text>
+              {meeting.place ? (
+                <Text style={[styles.meta, { color: palette.muted }]}>{meeting.place}</Text>
               ) : null}
             </Pressable>
           );
         }}
       />
+      {!isBlocked && role !== 'viewer' ? (
+        <QuickKnowledgeSearchModal
+          key={`knowledge-search:${serverUrl}:${orgSlug}:${userId ?? ''}`}
+          visible={knowledgeSearchOpen}
+          serverUrl={serverUrl}
+          orgSlug={orgSlug}
+          userId={userId}
+          role={role}
+          locale={locale}
+          isReadOnly={isReadOnly}
+          isBlocked={isBlocked}
+          meetings={liveItems}
+          cachedSnapshot={cachedSnapshot}
+          onClose={() => setKnowledgeSearchOpen(false)}
+          onOpenMeeting={handleOpenKnowledgeHit}
+          onScopeRevoked={(reason) => {
+            void meetingsCache.clearScope({ serverUrl, orgSlug, userId }).catch(() => undefined);
+            clearRevokedMeetingsQueries(qc, { serverUrl, orgSlug });
+            setKnowledgeSearchOpen(false);
+            setChildRevocationReason(reason);
+            setCachedSnapshot(null);
+            setOpenActionsTotal(null);
+          }}
+        />
+      ) : null}
       {reelOpen && !isBlocked && !isReadOnly && sessionBound ? (
         <HighlightReelModal
           key={`reel:${serverUrl}:${orgSlug}:${userId ?? ''}`}
