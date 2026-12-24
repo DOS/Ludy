@@ -466,6 +466,26 @@ describe('MeetingMinutesPdfExport component (#12392)', () => {
       for (let i = 0; i < 6; i += 1) await Promise.resolve();
     });
     expect(body.querySelector('[data-testid="meeting-minutes-pdf-highlights-error"]')).toBeNull();
+
+    // Draft-only transcript after publishing shows a dedicated notice instead of false empty message.
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={qc}>
+          <IntlProvider locale="vi" messages={catalog('vi')}>
+            <MeetingMinutesPdfExport
+              meeting={MEETING}
+              results={PUBLISHED_RESULTS}
+              orgName="Công ty TNHH Ánh Dương"
+              members={MEMBERS}
+              highlights={HIGHLIGHTS}
+              transcriptSegments={[{ ...SEGMENTS[0]!, stage: 'draft' }]}
+            />
+          </IntlProvider>
+        </QueryClientProvider>,
+      );
+    });
+    expect(body.querySelector('[data-testid="meeting-minutes-pdf-highlights-draft-notice"]')).not.toBeNull();
+    expect(body.querySelector('[data-testid="meeting-minutes-pdf-highlights-empty"]')).toBeNull();
   });
 
   it('renders optional Highlights Index section cleanly inside MinutesSheet when supplied', () => {

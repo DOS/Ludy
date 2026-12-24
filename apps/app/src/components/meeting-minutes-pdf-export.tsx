@@ -31,6 +31,7 @@ import {
   MEETING_MINUTES_PRINT_COPY,
   buildMeetingMinutesPrintHtml,
   buildMeetingMinutesPrintModel,
+  hasOnlyDraftTranscriptSegments,
   meetingMinutesPdfFilename,
   openPrintableMeetingMinutes,
   sameOriginStylesheetHrefs,
@@ -312,6 +313,8 @@ export interface MeetingMinutesPdfExportProps {
   readonly sectionTitleOf?: ((key: string) => string) | undefined;
   readonly highlights?: readonly Highlight[] | undefined;
   readonly transcriptSegments?: readonly PrintTranscriptSegmentLike[] | undefined;
+  readonly viewerUserId?: string | null | undefined;
+  readonly viewerDisplayName?: string | null | undefined;
   readonly buttonSize?: 'default' | 'sm' | undefined;
   readonly buttonVariant?: 'default' | 'outline' | 'secondary' | undefined;
   readonly buttonClassName?: string | undefined;
@@ -330,6 +333,8 @@ export function MeetingMinutesPdfExport({
   sectionTitleOf,
   highlights: highlightsProp,
   transcriptSegments: transcriptSegmentsProp,
+  viewerUserId: viewerUserIdProp,
+  viewerDisplayName: viewerDisplayNameProp,
   buttonSize = 'default',
   buttonVariant = 'outline',
   buttonClassName,
@@ -391,6 +396,7 @@ export function MeetingMinutesPdfExport({
   }, [meeting.id]);
 
   const trimmedMeetingId = typeof meeting.id === 'string' ? meeting.id.trim() : '';
+  const meQuery = useQuery({ ...orpc.me.get.queryOptions(), enabled: false });
   // Gate audited transcript/highlight queries on published minutes (ADR-0047).
   const hasPublishedMinutes =
     results.published !== null || results.items.some((item) => item.stage === 'published');
@@ -442,6 +448,15 @@ export function MeetingMinutesPdfExport({
     !loadingHighlights &&
     ((shouldQueryHighlights && highlightsQuery.isError) || (shouldQueryTranscript && transcriptQuery.isError));
 
+  const draftTranscriptBlockingHighlights =
+    open &&
+    hasPublishedMinutes &&
+    includeHighlights &&
+    !loadingHighlights &&
+    !highlightsLoadFailed &&
+    resolvedHighlights.length > 0 &&
+    hasOnlyDraftTranscriptSegments(resolvedSegments);
+
   const handleRetryHighlights = () => {
     if (shouldQueryHighlights && highlightsQuery.isError) {
       void highlightsQuery.refetch();
@@ -450,6 +465,9 @@ export function MeetingMinutesPdfExport({
       void transcriptQuery.refetch();
     }
   };
+
+  const resolvedViewerUserId = viewerUserIdProp ?? meQuery.data?.userId ?? null;
+  const resolvedViewerDisplayName = viewerDisplayNameProp ?? meQuery.data?.displayName ?? null;
 
   const model = useMemo(
     () =>
@@ -466,6 +484,8 @@ export function MeetingMinutesPdfExport({
         highlights: resolvedHighlights,
         transcriptSegments: resolvedSegments,
         includeHighlights,
+        viewerUserId: resolvedViewerUserId,
+        viewerDisplayName: resolvedViewerDisplayName,
       }),
     [
       meeting,
@@ -480,6 +500,8 @@ export function MeetingMinutesPdfExport({
       resolvedHighlights,
       resolvedSegments,
       includeHighlights,
+      resolvedViewerUserId,
+      resolvedViewerDisplayName,
     ],
   );
 
@@ -616,11 +638,24 @@ export function MeetingMinutesPdfExport({
                         </Button>
                       </div>
                     )}
-                    {!loadingHighlights && !highlightsLoadFailed && includeHighlights && model.highlightsIndex.length === 0 && (
-                      <span className="text-xs text-muted-foreground" data-testid="meeting-minutes-pdf-highlights-empty">
-                        {copy.includeHighlightsEmpty}
+                    {draftTranscriptBlockingHighlights && (
+                      <span
+                        className="text-xs text-muted-foreground"
+                        role="status"
+                        data-testid="meeting-minutes-pdf-highlights-draft-notice"
+                      >
+                        {copy.highlightsDraftTranscriptNotice}
                       </span>
                     )}
+                    {!loadingHighlights &&
+                      !highlightsLoadFailed &&
+                      !draftTranscriptBlockingHighlights &&
+                      includeHighlights &&
+                      model.highlightsIndex.length === 0 && (
+                        <span className="text-xs text-muted-foreground" data-testid="meeting-minutes-pdf-highlights-empty">
+                          {copy.includeHighlightsEmpty}
+                        </span>
+                      )}
                   </>
                 )}
               </div>

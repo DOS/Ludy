@@ -33,6 +33,7 @@ export interface MeetingMinutesPrintCopy {
   readonly close: string;
   readonly includeHighlights: string;
   readonly includeHighlightsEmpty: string;
+  readonly highlightsDraftTranscriptNotice: string;
   readonly loadingHighlights: string;
   readonly highlightsLoadFailed: string;
   readonly retryHighlights: string;
@@ -58,7 +59,6 @@ export interface MeetingMinutesPrintCopy {
   readonly recorderRole: string;
   readonly otherAttendeesNote: string;
   readonly unknownMember: string;
-  readonly youLabel: string;
   readonly sectionSummary: string;
   readonly sectionTranslation: string;
   readonly sectionDecisions: string;
@@ -95,6 +95,7 @@ export const MEETING_MINUTES_PRINT_COPY: Record<PrintLocale, MeetingMinutesPrint
     close: 'Đóng',
     includeHighlights: 'Kèm mục lục đoạn nổi bật',
     includeHighlightsEmpty: 'Chưa có đoạn nổi bật nào từ bản chép đã chia sẻ.',
+    highlightsDraftTranscriptNotice: 'Đang có bản chép nháp chưa chia sẻ lại nên mục lục đoạn nổi bật tạm thời chưa khả dụng.',
     loadingHighlights: 'Đang tải đoạn nổi bật...',
     highlightsLoadFailed: 'Không thể tải danh sách đoạn nổi bật hoặc bản chép lúc này.',
     retryHighlights: 'Thử lại',
@@ -120,7 +121,6 @@ export const MEETING_MINUTES_PRINT_COPY: Record<PrintLocale, MeetingMinutesPrint
     recorderRole: 'Người ghi biên bản',
     otherAttendeesNote: 'Và các thành viên khác tham dự',
     unknownMember: 'Thành viên',
-    youLabel: 'Bạn',
     sectionSummary: 'I. NỘI DUNG CUỘC HỌP',
     sectionTranslation: 'Bản dịch kèm theo',
     sectionDecisions: 'II. CÁC QUYẾT ĐỊNH CHÍNH',
@@ -155,6 +155,7 @@ export const MEETING_MINUTES_PRINT_COPY: Record<PrintLocale, MeetingMinutesPrint
     close: 'Close',
     includeHighlights: 'Include highlights & clips index',
     includeHighlightsEmpty: 'No highlights available from published transcript segments.',
+    highlightsDraftTranscriptNotice: 'A new draft transcript is in progress, so the published highlights index is temporarily unavailable.',
     loadingHighlights: 'Loading highlights...',
     highlightsLoadFailed: 'Could not load highlights or transcript right now.',
     retryHighlights: 'Retry',
@@ -180,7 +181,6 @@ export const MEETING_MINUTES_PRINT_COPY: Record<PrintLocale, MeetingMinutesPrint
     recorderRole: 'Recorder',
     otherAttendeesNote: 'And other organization attendees',
     unknownMember: 'Member',
-    youLabel: 'You',
     sectionSummary: 'I. MEETING SUMMARY',
     sectionTranslation: 'Translated version',
     sectionDecisions: 'II. KEY DECISIONS',
@@ -253,6 +253,8 @@ export interface BuildMeetingMinutesPrintInput {
   readonly highlights?: readonly Highlight[] | undefined;
   readonly transcriptSegments?: readonly PrintTranscriptSegmentLike[] | undefined;
   readonly includeHighlights?: boolean | undefined;
+  readonly viewerUserId?: string | null | undefined;
+  readonly viewerDisplayName?: string | null | undefined;
 }
 
 export interface MeetingMinutesPrintParticipant {
@@ -519,19 +521,37 @@ function finiteNonNegative(value: unknown): number | null {
   return value === 0 ? 0 : value;
 }
 
+/** Returns true when segments exist but all are unpublished drafts (so published highlights cannot be resolved). */
+export function hasOnlyDraftTranscriptSegments(
+  transcriptSegments: readonly PrintTranscriptSegmentLike[] | null | undefined,
+): boolean {
+  if (!Array.isArray(transcriptSegments) || transcriptSegments.length === 0) return false;
+  let sawValid = false;
+  for (const seg of transcriptSegments) {
+    if (!seg || typeof seg !== 'object' || finiteNonNegative(seg.startSeconds) === null) continue;
+    sawValid = true;
+    if (seg.stage === 'published') return false;
+  }
+  return sawValid;
+}
+
 /**
  * Resolves the optional Highlights / Clips Index from loaded highlights and PUBLISHED transcript segments only.
  * Unpublished draft transcript lines are never included; redacted transcript text stays redacted.
+ * Exporter's own marks (`mine: true` with `markedBy: null`) resolve to the exporter's display name (or generic
+ * fallback), never a relative "You" / "Bạn" label that would misattribute rows to other recipients.
  */
 export function buildMeetingMinutesHighlightsIndex(
   highlights: readonly Highlight[] | null | undefined,
   transcriptSegments: readonly PrintTranscriptSegmentLike[] | null | undefined,
   locale: PrintLocale,
+  viewerDisplayName?: string | null | undefined,
 ): MeetingMinutesHighlightItem[] {
   if (!Array.isArray(highlights) || highlights.length === 0) return [];
   if (!Array.isArray(transcriptSegments) || transcriptSegments.length === 0) return [];
 
   const copy = MEETING_MINUTES_PRINT_COPY[locale];
+  const resolvedViewerName = safeDisplayName(viewerDisplayName);
   // Strictly published transcript segments only (ADR-0047: draft transcript lines never leak into minutes export).
   const publishedSegments = transcriptSegments.filter(
     (seg): seg is PrintTranscriptSegmentLike =>
@@ -582,7 +602,7 @@ export function buildMeetingMinutesHighlightsIndex(
     const startLabel = formatHighlightTimestamp(firstCovered.startSeconds);
     const endLabel = formatHighlightTimestamp(maxEnd);
     const markedBy = h.mine
-      ? copy.youLabel
+      ? (safeDisplayName(h.markedBy) ?? resolvedViewerName ?? copy.unknownMember)
       : (safeDisplayName(h.markedBy) ?? copy.unknownMember);
 
     out.push({
@@ -708,7 +728,7 @@ export function buildMeetingMinutesPrintModel(input: BuildMeetingMinutesPrintInp
   if (isPublished) {
     canRenderBody = true;
     sections = resolveSectionTitles(activePublishedModel.sections, sectionTitleOf);
-    if (effectiveMode === 'bilingual' && translatedModel) {
+    if (effectiveMode === 'bilingual' && translatedModel && translatedModel.sections !== baseModel.sections) {
       translatedSections = resolveSectionTitles(translatedModel.sections, sectionTitleOf);
     }
     decisions = activePublishedModel.conclusions
@@ -788,9 +808,16 @@ export function buildMeetingMinutesPrintModel(input: BuildMeetingMinutesPrintInp
   const durationLabel = formatDurationLabel(computeDurationSeconds(meeting), locale);
   const visibilityLabel = meeting.visibility === 'org' ? copy.visibilityOrg : copy.visibilityAttendees;
 
+  const resolvedViewerName =
+    (typeof input.viewerUserId === 'string' && input.viewerUserId.trim() !== ''
+      ? safeDisplayName(displayNameOfMember(members, input.viewerUserId, ''))
+      : null) ??
+    safeDisplayName(input.viewerDisplayName) ??
+    (isRecorder ? safeDisplayName(displayNameOfMember(members, meeting.recorderUserId, '')) : null);
+
   const includeHighlights = isPublished && input.includeHighlights !== false;
   const highlightsIndex = includeHighlights
-    ? buildMeetingMinutesHighlightsIndex(input.highlights, input.transcriptSegments, locale)
+    ? buildMeetingMinutesHighlightsIndex(input.highlights, input.transcriptSegments, locale, resolvedViewerName)
     : [];
 
   return {

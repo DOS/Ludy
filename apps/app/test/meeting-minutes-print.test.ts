@@ -236,6 +236,21 @@ describe('meeting-minutes-print model & HTML builder (#12392)', () => {
     );
     expect(translatedOnly.sections[0]?.text).toContain('Completed 100% Vietnamese verification');
     expect(translatedOnly.actions[0]?.title).toBe('Send formal quotation to partner');
+
+    // Bilingual mode omits translatedSections when translatedVersion has no summary segment (never duplicates original).
+    const bilingualNoSummary = buildMeetingMinutesPrintModel(
+      makeInput({
+        locale: 'en',
+        translatedVersion: {
+          language: 'en',
+          publishedAt: '2026-11-14T09:00:00.000Z',
+          segments: [{ key: 'decision:0', text: 'Approved Q4 budget' }],
+        },
+        displayMode: 'bilingual',
+      }),
+    );
+    expect(bilingualNoSummary.translatedSections).toEqual([]);
+    expect(bilingualNoSummary.decisions[0]?.translatedText).toBe('Approved Q4 budget');
   });
 
   it('gates unpublished drafts strictly: non-recorders never see drafts, tainted/unread drafts are withheld, clean recorder drafts show DRAFT watermark', () => {
@@ -407,14 +422,14 @@ describe('meeting-minutes-print model & HTML builder (#12392)', () => {
       },
     ];
 
-    const index = buildMeetingMinutesHighlightsIndex(highlights, segments, 'vi');
+    const index = buildMeetingMinutesHighlightsIndex(highlights, segments, 'vi', 'Đặng Quốc Bảo');
     expect(index).toHaveLength(3);
     expect(index[0]).toEqual({
       id: 'hl-1',
       timestampRange: '[01:05 - 01:18]',
       speaker: 'Đặng Quốc Bảo',
       excerpt: 'Số điện thoại khách hàng là [đã ẩn] và ngân sách chốt 500 triệu.',
-      markedBy: 'Bạn',
+      markedBy: 'Đặng Quốc Bảo',
     });
     expect(index[1]).toEqual({
       id: 'hl-2',
@@ -432,13 +447,18 @@ describe('meeting-minutes-print model & HTML builder (#12392)', () => {
       markedBy: 'Thành viên',
     });
 
+    // Without a known viewer displayName, exporter's own mark falls back to generic member label (never "Bạn"/"You").
+    const indexNoViewer = buildMeetingMinutesHighlightsIndex(highlights, segments, 'vi');
+    expect(indexNoViewer[0]?.markedBy).toBe('Thành viên');
+
     const model = buildMeetingMinutesPrintModel(
-      makeInput({ highlights, transcriptSegments: segments, includeHighlights: true }),
+      makeInput({ highlights, transcriptSegments: segments, includeHighlights: true, viewerUserId: REC_ID }),
     );
     const html = buildMeetingMinutesPrintHtml(model);
     expect(html).toContain('IV. MỤC LỤC ĐOẠN NỔI BẬT');
     expect(html).toContain('[01:05 - 01:18]');
     expect(html).toContain('[đã ẩn]');
+    expect(html).not.toContain('<td>Bạn</td>');
     expect(html).not.toContain('Nội dung bản chép nháp không được phép xuất.');
     expect(html).not.toContain('secret@corp.vn');
     expect(html).not.toContain('admin@corp.vn');

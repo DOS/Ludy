@@ -1810,6 +1810,8 @@ export function MeetingDetailPage() {
                     results={resultsData}
                     orgName={orgQuery.data.name}
                     members={orgMembers}
+                    viewerUserId={meQuery.data?.userId ?? null}
+                    viewerDisplayName={meQuery.data?.displayName ?? null}
                     {...(!transcriptQuery.isPending && !transcriptQuery.error && transcriptData?.meetingId === id
                       ? { transcriptSegments: visibleTranscriptSegments }
                       : {})}

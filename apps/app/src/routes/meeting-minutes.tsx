@@ -29,6 +29,8 @@ import { applyMinutesVersion, buildMinutes, type MinutesModel } from '../lib/min
 import {
   MEETING_MINUTES_PRINT_COPY,
   buildMeetingMinutesHighlightsIndex,
+  hasOnlyDraftTranscriptSegments,
+  safeDisplayName,
   type MeetingMinutesHighlightItem,
   type PrintLocale,
 } from '../lib/meeting-minutes-print.ts';
@@ -456,6 +458,7 @@ export function MeetingMinutesPage() {
     enabled: hasPublishedResults && showSheetHighlights,
   });
   const org = useQuery(orpc.org.get.queryOptions());
+  const meQuery = useQuery({ ...orpc.me.get.queryOptions(), enabled: false });
   const back = (
     <Link to="/$slug/meetings/$id" params={{ slug, id }} className={`text-sm text-link underline max-md:gap-1 ${PHONE_TARGET}`}>
       <span aria-hidden="true">&larr;</span> {t('minutes.back')}
@@ -494,9 +497,36 @@ export function MeetingMinutesPage() {
     sheetTranscript.data.meetingId === id
       ? sheetTranscript.data.segments
       : [];
+  const sheetHighlightsLoading =
+    effectiveShowSheetHighlights && hasPublishedResults && (sheetHighlights.isPending || sheetTranscript.isPending);
+  const sheetHighlightsFailed =
+    effectiveShowSheetHighlights &&
+    hasPublishedResults &&
+    !sheetHighlightsLoading &&
+    (sheetHighlights.isError || sheetTranscript.isError);
+  const sheetHighlightsDraftBlocked =
+    effectiveShowSheetHighlights &&
+    hasPublishedResults &&
+    !sheetHighlightsLoading &&
+    !sheetHighlightsFailed &&
+    resolvedSheetHighlights.length > 0 &&
+    hasOnlyDraftTranscriptSegments(resolvedSheetSegments);
+  const sheetViewerUserId = meQuery.data?.userId ?? null;
+  const sheetViewerName =
+    (sheetViewerUserId
+      ? safeDisplayName(org.data?.members.find((m) => m.userId === sheetViewerUserId)?.displayName)
+      : null) ??
+    safeDisplayName(meQuery.data?.displayName) ??
+    (meeting.data?.isRecorder
+      ? safeDisplayName(org.data?.members.find((m) => m.userId === meeting.data?.recorderUserId)?.displayName)
+      : null);
   const sheetHighlightsIndex = effectiveShowSheetHighlights
-    ? buildMeetingMinutesHighlightsIndex(resolvedSheetHighlights, resolvedSheetSegments, printLocale)
+    ? buildMeetingMinutesHighlightsIndex(resolvedSheetHighlights, resolvedSheetSegments, printLocale, sheetViewerName)
     : [];
+  const handleRetrySheetHighlights = () => {
+    if (sheetHighlights.isError) void sheetHighlights.refetch();
+    if (sheetTranscript.isError) void sheetTranscript.refetch();
+  };
   const saveMatchesScope =
     savePlace.variables !== undefined &&
     savePlace.variables.scopeKey === scopeKey &&
@@ -739,13 +769,23 @@ export function MeetingMinutesPage() {
               {t('minutes.placeSave')}
             </Button>
           )}
-          <Button type="button" className={PHONE_TARGET} onClick={handlePrint} data-testid="minutes-print-btn">{t('minutes.print')}</Button>
+          <Button
+            type="button"
+            className={PHONE_TARGET}
+            disabled={sheetHighlightsLoading}
+            onClick={handlePrint}
+            data-testid="minutes-print-btn"
+          >
+            {t('minutes.print')}
+          </Button>
           <MeetingMinutesPdfExport
             key={`pdf-export-${scopeKey}`}
             meeting={meeting.data}
             results={results.data}
             orgName={org.data.name}
             members={members}
+            viewerUserId={sheetViewerUserId}
+            viewerDisplayName={meQuery.data?.displayName ?? null}
             placeOverride={normalizedPlace}
             translatedVersion={activeVersion}
             displayMode={effectiveViewMode}
@@ -773,6 +813,41 @@ export function MeetingMinutesPage() {
               {printCopy.sheetHighlightsToggle}
             </Button>
           )}
+          {model.published && sheetHighlightsLoading && (
+            <span className="text-xs text-muted-foreground" role="status" data-testid="minutes-highlights-loading">
+              {printCopy.loadingHighlights}
+            </span>
+          )}
+          {model.published && sheetHighlightsFailed && (
+            <div className="flex flex-wrap items-center gap-2" role="alert" data-testid="minutes-highlights-error">
+              <span className="text-xs text-destructive">{printCopy.highlightsLoadFailed}</span>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="min-h-11"
+                onClick={handleRetrySheetHighlights}
+                data-testid="minutes-highlights-retry"
+              >
+                {printCopy.retryHighlights}
+              </Button>
+            </div>
+          )}
+          {model.published && sheetHighlightsDraftBlocked && (
+            <span className="text-xs text-muted-foreground" role="status" data-testid="minutes-highlights-draft-notice">
+              {printCopy.highlightsDraftTranscriptNotice}
+            </span>
+          )}
+          {model.published &&
+            effectiveShowSheetHighlights &&
+            !sheetHighlightsLoading &&
+            !sheetHighlightsFailed &&
+            !sheetHighlightsDraftBlocked &&
+            sheetHighlightsIndex.length === 0 && (
+              <span className="text-xs text-muted-foreground" role="status" data-testid="minutes-highlights-empty">
+                {printCopy.includeHighlightsEmpty}
+              </span>
+            )}
           {canCopy && (
             <Button
               type="button"
