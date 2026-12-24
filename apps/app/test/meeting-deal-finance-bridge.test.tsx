@@ -27,6 +27,8 @@ const state = vi.hoisted(() => ({
   toasts: [] as Array<{ message: string; tone?: string | undefined }>,
   copiedTexts: [] as string[],
   copyShouldFail: false,
+  navigations: [] as Array<Record<string, unknown>>,
+  dealGetHandler: null as null | ((input: Record<string, unknown>) => Promise<unknown>),
   activityHandler: null as null | ((input: Record<string, unknown>) => Promise<unknown>),
 }));
 
@@ -74,6 +76,9 @@ vi.mock('../src/lib/api.ts', async () => {
               queryKey: opts?.input !== undefined && Object.keys(opts.input).length > 0 ? [...path, opts.input] : path,
               queryFn: async () => {
                 state.queryFnsCalled.push({ route, input });
+                if (route === 'crm.deals.get' && state.dealGetHandler) {
+                  return state.dealGetHandler(input);
+                }
                 return [];
               },
             };
@@ -108,7 +113,10 @@ vi.mock('../src/lib/api.ts', async () => {
 vi.mock('@tanstack/react-router', async () => {
   const { createElement } = await import('react');
   return {
-    useNavigate: () => () => Promise.resolve(),
+    useNavigate: () => (opts: Record<string, unknown>) => {
+      state.navigations.push(opts);
+      return Promise.resolve();
+    },
     useParams: () => ({ slug: 'acme' }),
     Link: ({
       children,
@@ -235,6 +243,8 @@ describe('<DealMeetingStalledBanner /> and <MeetingEcosystemHub /> Finance bridg
     state.toasts = [];
     state.copiedTexts = [];
     state.copyShouldFail = false;
+    state.navigations = [];
+    state.dealGetHandler = null;
     state.activityHandler = null;
   });
 
@@ -496,5 +506,123 @@ describe('<DealMeetingStalledBanner /> and <MeetingEcosystemHub /> Finance bridg
     await flushAsync();
     expect(readerContainer.querySelector('[data-testid="ecosystem-card-finance-payment-promise"]')).toBeNull();
     expect(readerContainer.querySelector('[data-testid="ecosystem-finance-publish-first"]')).toBeNull();
+  });
+
+  it('resolves uncached linked deal buyer lazily on invoice click (success + failure fallback) and guards global-pack non-VND orgs', async () => {
+    const OTHER_PARTY_ID = '33333333-3333-4333-8333-333333333333';
+    seedMeetingLinks([
+      makeLink({ id: 'l1', kind: 'deal', targetId: DEAL_ID, label: 'Gói ERP Q1' }),
+      makeLink({ id: 'l2', kind: 'party', targetId: OTHER_PARTY_ID, label: 'Đối tác khác' }),
+    ]);
+    // Do NOT seed crm.deals.get so deal buyer must be resolved lazily on click (never falling back to parties[0]).
+    const results: MeetingResults = {
+      meetingId: MEETING_ID,
+      isRecorder: true,
+      draft: null,
+      published: {
+        id: RESULT_ID_PUB,
+        feature: 'meetings.summary',
+        stage: 'published',
+        summary: '',
+        decisions: ['Khách hàng cam kết chuyển khoản 50 triệu trước 30/12/2026'],
+        tainted: false,
+        updatedAt: '2026-12-24T03:00:00.000Z',
+      },
+      items: [],
+      transcriptDraft: 0,
+      transcriptUnread: 0,
+      transcriptUnreadKey: '',
+    };
+
+    state.dealGetHandler = async () => ({
+      id: DEAL_ID,
+      partyId: PARTY_ID,
+      partyName: 'Công ty Minh Anh',
+      title: 'Gói ERP Q1',
+    });
+
+    const container = mountNode(
+      <MeetingEcosystemHub
+        slug="acme"
+        meetingId={MEETING_ID}
+        meetingTitle="Họp chốt"
+        isRecorder
+        orgRole="member"
+        results={results}
+      />,
+      'vi',
+    );
+    await flushAsync();
+
+    // Zero extra RPCs on mount and href MUST NOT leak unrelated OTHER_PARTY_ID
+    expect(state.queryFnsCalled).toEqual([]);
+    const link = container.querySelector('[data-testid="ecosystem-finance-invoice-link"]')!;
+    expect(link.getAttribute('href')).not.toContain(OTHER_PARTY_ID);
+    expect(container.querySelector('[data-testid="ecosystem-finance-vat-note"]')).not.toBeNull();
+
+    // Primary click resolves deal buyer and navigates with the deal's real partyId/buyerName
+    act(() => clickNode(link));
+    await flushAsync();
+    expect(state.navigations).toHaveLength(1);
+    expect(state.navigations[0]?.search).toMatchObject({
+      partyId: PARTY_ID,
+      buyerName: 'Công ty Minh Anh',
+      unitPrice: '50000000',
+    });
+
+    // Rejection fallback: clear cache, fail crm.deals.get, and confirm navigation still succeeds without OTHER_PARTY_ID
+    state.client.clear();
+    seedMeetingLinks([
+      makeLink({ id: 'l1', kind: 'deal', targetId: DEAL_ID, label: 'Gói ERP Q1' }),
+      makeLink({ id: 'l2', kind: 'party', targetId: OTHER_PARTY_ID, label: 'Đối tác khác' }),
+    ]);
+    state.navigations = [];
+    state.dealGetHandler = async () => {
+      throw new Error('network down');
+    };
+    const fallbackContainer = mountNode(
+      <MeetingEcosystemHub
+        slug="acme"
+        meetingId={MEETING_ID}
+        meetingTitle="Họp chốt"
+        isRecorder
+        orgRole="member"
+        results={results}
+      />,
+      'vi',
+    );
+    await flushAsync();
+    act(() => clickNode(fallbackContainer.querySelector('[data-testid="ecosystem-finance-invoice-link"]')!));
+    await flushAsync();
+    expect(state.navigations).toHaveLength(1);
+    expect((state.navigations[0]?.search as Record<string, unknown> | undefined)?.partyId).toBeUndefined();
+    expect((state.navigations[0]?.search as Record<string, unknown> | undefined)?.unitPrice).toBe('50000000');
+
+    // Global-pack org with USD baseCurrency MUST omit unitPrice and show org currency guard
+    state.client.clear();
+    seedMeetingLinks([makeLink({ id: 'l1', kind: 'party', targetId: PARTY_ID, label: 'Global Client' })]);
+    const orgOpts = orpc.org.get.queryOptions();
+    state.client.setQueryData(orgOpts.queryKey, {
+      slug: 'acme',
+      localizationPack: 'global',
+      baseCurrency: 'USD',
+      role: 'member',
+    });
+    const globalContainer = mountNode(
+      <MeetingEcosystemHub
+        slug="acme"
+        meetingId={MEETING_ID}
+        meetingTitle="Global call"
+        isRecorder
+        orgRole="member"
+        results={results}
+      />,
+      'en',
+    );
+    await flushAsync();
+    const globalLink = globalContainer.querySelector('[data-testid="ecosystem-finance-invoice-link"]')!;
+    expect(globalLink.getAttribute('href')).not.toContain('unitPrice=');
+    expect(globalContainer.querySelector('[data-testid="ecosystem-finance-org-currency-warning"]')?.textContent).toContain('USD');
+    expect(globalContainer.querySelector('[data-testid="ecosystem-finance-vat-note"]')).toBeNull();
   });
 });

@@ -267,7 +267,7 @@ describe('meeting-deal-finance-bridge pure engine (#12445)', () => {
       expect(negatedResolution.risk).toBe('warning');
       expect(negatedResolution.reasons).toContain('unresolved_pricing_objection');
 
-      // Positive/neutral phrases ("đánh giá cao", "cân nhắc gia hạn hợp đồng") MUST NOT trigger pricing objection
+      // Positive/neutral phrases ("đánh giá cao", "cân nhắc gia hạn hợp đồng", "không có vướng mắc về giá") MUST NOT trigger pricing objection
       const healthyReview = evaluateDealMeetingRisk({
         deal: makeDeal({ updatedAt: '2026-12-24T00:00:00.000Z' }),
         meetings: [
@@ -276,12 +276,33 @@ describe('meeting-deal-finance-bridge pure engine (#12445)', () => {
             title: 'Họp đánh giá sản phẩm',
             startedAt: '2026-12-24T00:00:00.000Z',
             openItems: 0,
-            publishedSummary: 'Khách đánh giá cao sản phẩm và đang cân nhắc gia hạn hợp đồng năm tới.',
+            publishedSummary: 'Khách đánh giá cao sản phẩm, không có vướng mắc về giá và đang cân nhắc gia hạn hợp đồng năm tới.',
           },
         ],
         now: NOW,
       });
       expect(healthyReview.risk).toBe('none');
+
+      // Bounded negation window on resolution ("chưa thể đồng ý giá", "not yet agreed on price") MUST keep pricing objection active
+      for (const unresolvedSummary of [
+        'Giá cao, khách chưa thể đồng ý giá.',
+        'Product is too expensive, client has not yet agreed on price.',
+      ]) {
+        const stillUnresolved = evaluateDealMeetingRisk({
+          deal: makeDeal({ updatedAt: '2026-12-24T00:00:00.000Z' }),
+          meetings: [
+            {
+              meetingId: MEETING_ID,
+              title: 'Họp giá',
+              startedAt: '2026-12-24T00:00:00.000Z',
+              openItems: 0,
+              publishedSummary: unresolvedSummary,
+            },
+          ],
+          now: NOW,
+        });
+        expect(stillUnresolved.reasons).toContain('unresolved_pricing_objection');
+      }
     });
 
     it('escalates past_expected_close to high risk and ignores expectedClose equal to Vietnam today', () => {
@@ -498,9 +519,13 @@ describe('meeting-deal-finance-bridge pure engine (#12445)', () => {
             'Khách chưa xác nhận chuyển khoản 50 triệu',
             'Khách không đồng ý sẽ chuyển khoản 50 triệu',
             'Khách không cần đặt cọc 50 triệu',
+            'Khách từ chối cam kết thanh toán 50 triệu',
             'Khách hủy chuyển khoản 50 triệu',
             'Bên mua chưa thanh toán 25.000.000 đ đợt 1',
             'Client cannot pay 500 USD until Q2',
+            'Client cannot commit to pay 50 million VND',
+            'Client will not commit to pay 500 USD',
+            'Client did not commit to paying 500 USD',
             'Client will not be able to pay by 30/12',
             'Client won\u2019t pay by 30/12',
             'Client never agreed to pay 500 USD',
@@ -509,6 +534,8 @@ describe('meeting-deal-finance-bridge pure engine (#12445)', () => {
             'Customer has not agreed to pay 500 USD',
             'Customer will not transfer deposit before sign-off',
             'Khách đã chuyển khoản 50 triệu cho đợt 1',
+            'Khách đã hoàn tất thanh toán 50 triệu đợt 1',
+            'Khách đã hoàn thành chuyển khoản 50 triệu',
             'Khách đã chuyển 50 triệu tiền đặt cọc',
             'Đã nhận 50 triệu tiền đặt cọc',
             'Đã nhận chuyển khoản 50 triệu từ khách',
@@ -693,6 +720,31 @@ describe('meeting-deal-finance-bridge pure engine (#12445)', () => {
       expect(conciseFuture.promises).toHaveLength(2);
       expect(conciseFuture.promises[0]).toMatchObject({ amount: '50000000', currency: 'VND', dueDate: '2026-12-30' });
       expect(conciseFuture.promises[1]).toMatchObject({ amount: '30000000', currency: 'VND', dueDate: '2027-01-05' });
+
+      // Ranges fail closed (amount: null) and non-committed contract signing date never becomes payment dueDate
+      const rangeAndSignDate = extractMeetingPaymentPromises({
+        results: makeResults({
+          published: {
+            id: RESULT_ID_PUB,
+            feature: 'meetings.summary',
+            stage: 'published',
+            summary: '',
+            decisions: [
+              'Khách sẽ thanh toán từ 50 đến 100 triệu trước 30/12/2026',
+              'Khách cam kết thanh toán 50 triệu - 100 triệu trước 30/12/2026',
+              'Hợp đồng ký 20/12/2026, khách sẽ thanh toán 40 triệu',
+            ],
+            tainted: false,
+            updatedAt: '2026-12-24T03:00:00.000Z',
+          },
+        }),
+        isRecorder: false,
+        referenceDay: '2026-12-24',
+      });
+      expect(rangeAndSignDate.promises).toHaveLength(3);
+      expect(rangeAndSignDate.promises[0]).toMatchObject({ amount: null, dueDate: '2026-12-30' });
+      expect(rangeAndSignDate.promises[1]).toMatchObject({ amount: null, dueDate: '2026-12-30' });
+      expect(rangeAndSignDate.promises[2]).toMatchObject({ amount: '40000000', dueDate: null });
     });
 
     it('never bridges unpublished draft promises (ADR-0047): flags publish-first for recorder only, hides completely for non-recorder', () => {
