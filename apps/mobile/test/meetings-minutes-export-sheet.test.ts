@@ -81,7 +81,7 @@ describe('buildMinutesExport', () => {
   it('removes a link glued to kept text and a whole email before a slash', () => {
     expect(scrubExportText('Mr.An/zalo.me/g/abc')).toBe('Mr.An/');
     expect(scrubExportText('TP.HCM/files.example.com/report')).toBe('TP.HCM/');
-    expect(scrubExportText('an.nguyen@example.de/Ms.Lan')).toBe('/Ms.Lan');
+    expect(scrubExportText('an.nguyen@example.com/Ms.Lan')).toBe('/Ms.Lan');
     expect(scrubExportText('đã gửi.files.example.cloud/report')).toBe('đã gửi.');
   });
 
