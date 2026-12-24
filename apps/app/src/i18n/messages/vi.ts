@@ -9302,7 +9302,7 @@ export const vi = {
           hint: 'Các thay đổi đã duyệt, đang chờ ngày hiệu lực. Áp dụng những thay đổi đã đến hạn.',
           empty: 'Chưa có thay đổi nào được lên lịch.',
         },
-        capped: 'Đang hiện {count} thay đổi đầu tiên.',
+        capped: 'Đang hiện {count} thay đổi có ngày muộn nhất. Xử lý bớt để thấy các thay đổi sớm hơn.',
       },
     },
     timeline: {

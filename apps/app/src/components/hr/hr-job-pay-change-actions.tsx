@@ -180,6 +180,7 @@ export function HrJobPayChangeActions({
           <Label htmlFor={`${id}-reason`}>{asking === 'reject' ? t('rejectReason') : t('cancelReason')}</Label>
           <Input
             id={`${id}-reason`}
+            autoFocus
             className={TARGET}
             value={reason}
             maxLength={1000}

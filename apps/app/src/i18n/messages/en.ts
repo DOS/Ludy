@@ -9273,7 +9273,7 @@ export const en = {
           hint: 'Approved changes waiting for their effective date. Apply the ones that are due.',
           empty: 'No scheduled changes.',
         },
-        capped: 'Showing the first {count} changes.',
+        capped: 'Showing the {count} changes with the latest dates. Settle some to see earlier ones.',
       },
     },
     timeline: {

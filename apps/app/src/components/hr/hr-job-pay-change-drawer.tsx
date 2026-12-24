@@ -40,7 +40,7 @@ import { client, errorMessage, orpc } from '../../lib/api.ts';
 import { normalizeHrCurrencyInput, sanitizeHrMoneyInput, useHrMoney } from '../../lib/hr-currency.ts';
 import { DateInput } from '../date-input.tsx';
 import type { HrContractSignSource } from '../hr-contract-sign-handoff.tsx';
-import { ErrorText, TableSkeleton } from '../ui.tsx';
+import { ErrorText, LoadError, TableSkeleton } from '../ui.tsx';
 import {
   HrJobPayChangeActions,
   HrJobPayChangeAddendumHandoff,
@@ -114,7 +114,8 @@ export function jobPayDraftInput(
     if (draft.amount.trim() !== '') {
       const amount = normalizeHrCurrencyInput(draft.amount, currency, locale);
       if (!/[1-9]/.test(amount)) return null;
-      if (basisChanged) input.newPayBasis = draft.payBasis;
+      // Always with its basis: the terms in force on the effective date may be paid another way than today's.
+      input.newPayBasis = draft.payBasis;
       if (draft.payBasis === 'hourly') input.newHourlyRate = amount;
       else if (draft.payBasis === 'piece_rate') input.newPieceRate = amount;
       else input.newBaseWage = amount;
@@ -212,6 +213,12 @@ export function HrJobPayChangeDrawer({
   const [note, setNote] = useState('');
   const [addendum, setAddendum] = useState(false);
   const [created, setCreated] = useState<HrJobPayChangeView | null>(null);
+  // The form, with the button just pressed, is gone once the change is saved: focus goes to what replaced it.
+  const resultRef = useRef<HTMLDivElement>(null);
+  const saved = created !== null;
+  useEffect(() => {
+    if (saved) resultRef.current?.focus?.();
+  }, [saved]);
   const patch = (next: Partial<JobPayDraft>) => setDraft((cur) => ({ ...cur, ...next }));
   const fields = JOB_PAY_KIND_FIELDS[draft.kind];
 
@@ -334,7 +341,13 @@ export function HrJobPayChangeDrawer({
         </SheetHeader>
         {created !== null ? (
           <SheetBody className="space-y-4">
-            <div className="space-y-3 rounded-md border p-3" role="status" data-testid="hr-job-pay-change-result">
+            <div
+              ref={resultRef}
+              tabIndex={-1}
+              className="space-y-3 rounded-md border p-3 outline-none"
+              role="status"
+              data-testid="hr-job-pay-change-result"
+            >
               <div className="flex flex-wrap items-center gap-2">
                 <Badge variant={JOB_PAY_STATUS_BADGE[created.status]}>{t(`statuses.${created.status}`)}</Badge>
                 <span className="text-sm font-medium text-foreground">{t(`kinds.${created.changeKind}`)}</span>
@@ -541,13 +554,13 @@ export function HrJobPayChangeDrawer({
               {signEnabled ? t('withAddendumSign') : t('withAddendum')}
             </label>
 
-            <section aria-label={t('impact.title')} aria-live="polite" className="space-y-3">
+            <section aria-label={t('impact.title')} className="space-y-3">
               {input === null ? (
                 <p className="text-sm text-muted-foreground" data-testid="hr-job-pay-change-nothing">
                   {t('nothingYet')}
                 </p>
               ) : previewQ.error && settled ? (
-                <ErrorText>{errorMessage(previewQ.error)}</ErrorText>
+                <LoadError error={previewQ.error} refetch={previewQ.refetch} isFetching={previewQ.isFetching} />
               ) : previewQ.data && asking ? (
                 <ImpactCard preview={previewQ.data} stale={!settled} />
               ) : (
@@ -557,7 +570,7 @@ export function HrJobPayChangeDrawer({
                 <div className="space-y-2" data-testid="hr-job-pay-change-checks">
                   <h3 className="text-sm font-medium text-foreground">{t('checks.title')}</h3>
                   {checksQ.error ? (
-                    <ErrorText>{errorMessage(checksQ.error)}</ErrorText>
+                    <LoadError error={checksQ.error} refetch={checksQ.refetch} isFetching={checksQ.isFetching} />
                   ) : (
                     <ul className="space-y-2">
                       {checks.map((check) => (
@@ -571,7 +584,7 @@ export function HrJobPayChangeDrawer({
                     </ul>
                   )}
                   {blocked && (
-                    <p className="text-xs text-destructive" data-testid="hr-job-pay-change-blocked">
+                    <p role="alert" className="text-xs text-destructive" data-testid="hr-job-pay-change-blocked">
                       {t('checks.blocked')}
                     </p>
                   )}

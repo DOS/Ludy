@@ -437,6 +437,7 @@ describe('what a draft sends', () => {
       employeeId: EMP,
       changeKind: 'raise',
       effectiveOn: '2027-01-01',
+      newPayBasis: 'monthly',
       newBaseWage: '6000.10',
     });
     expect(jobPayDraftInput(EMPLOYEE, { ...draft, amount: '25.000.000' }, 'VND', 'vi')?.newBaseWage).toBe('25000000');
@@ -475,9 +476,9 @@ describe('the drawer', () => {
     await settle();
     const impact = must(root, 'hr-job-pay-change-impact');
     expect(impact.getAttribute('data-pack')).toBe('global');
-    expect(impact.textContent).toContain('$5,000.00');
-    expect(impact.textContent).toContain('$6,000.00');
-    expect(impact.textContent).toContain('+$1,000.00');
+    expect(impact.textContent).toContain('US$5,000.00');
+    expect(impact.textContent).toContain('US$6,000.00');
+    expect(impact.textContent).toContain('+US$1,000.00');
     expect(impact.textContent).toContain('January 2027');
     expect(get(root, 'hr-job-pay-change-mid-month')).toBeTruthy();
     expect(root.textContent).not.toMatch(/BHXH|BHYT|BHTN|PIT|VND|₫/);
@@ -602,7 +603,7 @@ describe('the approval queue', () => {
     api.queries['hr.jobPayChange.list'] = () => ({ items: [change()] });
     api.reject.mockResolvedValue(change({ status: 'rejected' }));
     const root = await mount(queue('pending_approval'));
-    expect(must(root, 'hr-job-pay-change-row').textContent).toContain('$5,000.00 per month -> $6,000.00 per month');
+    expect(must(root, 'hr-job-pay-change-row').textContent).toContain('US$5,000.00 per month -> US$6,000.00 per month');
     expect(get(root, 'hr-job-pay-change-apply')).toBeNull();
     await click(root, 'hr-job-pay-change-reject');
     await click(root, 'hr-job-pay-change-confirm-btn');
@@ -670,7 +671,7 @@ describe('the lifecycle timeline', () => {
     const root = await mount(panel);
     expect(must(root, 'hr-lifecycle-upcoming').textContent).toContain('Engineer -> Lead');
     expect(root.querySelectorAll('[data-testid="hr-lifecycle-row"]')).toHaveLength(4);
-    expect(must(root, 'hr-lifecycle-list').textContent).toContain('$4,321.00 -> $5,432.00');
+    expect(must(root, 'hr-lifecycle-list').textContent).toContain('US$4,321.00 -> US$5,432.00');
     await click(root, 'hr-lifecycle-filter-recognition');
     expect(root.querySelectorAll('[data-testid="hr-lifecycle-row"]')).toHaveLength(1);
     expect(must(root, 'hr-lifecycle-filter-recognition').getAttribute('aria-pressed')).toBe('true');
