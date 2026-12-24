@@ -14,6 +14,7 @@ import {
   markHiddenText,
   resolveBookingTypeCreateInput,
   shippingCarrierLabel,
+  viettelPostProvinceNameById,
   type BookingTypeCreateProposal,
   type EngageProposalView,
   type OrderZnsNoticeType,
@@ -723,12 +724,18 @@ async function orderShipmentAbout(trx: Transaction<Database>, orgId: string, p: 
       if (s.to_district && !addrParts.some((part) => part.toLowerCase().includes(s.to_district!.toLowerCase()))) {
         addrParts.push(s.to_district);
       }
-      if (s.to_province && !addrParts.some((part) => part.toLowerCase().includes(s.to_province!.toLowerCase()))) {
+      if (s.to_province_id !== null) {
+        const resolvedName = viettelPostProvinceNameById(s.to_province_id);
+        const provinceLabel = resolvedName ? `${resolvedName} (#${s.to_province_id})` : `Province #${s.to_province_id}`;
+        if (s.to_province && !addrParts.some((part) => part.toLowerCase().includes(s.to_province!.toLowerCase()))) {
+          addrParts.push(`${s.to_province} -> ${provinceLabel}`);
+        } else {
+          addrParts.push(provinceLabel);
+        }
+      } else if (s.to_province && !addrParts.some((part) => part.toLowerCase().includes(s.to_province!.toLowerCase()))) {
         addrParts.push(s.to_province);
-      } else if (!s.to_province && s.to_province_id !== null) {
-        addrParts.push(`Province #${s.to_province_id}`);
       }
-      push(out, 'shipmentAddress', addrParts.length > 0 ? addrParts.join(', ') : null, 300);
+      push(out, 'shipmentAddress', addrParts.length > 0 ? addrParts.join(', ') : null, 600);
       push(out, 'shipmentCod', `${s.cod_amount_vnd} VND`);
       push(out, 'shipmentWeight', `${s.weight_grams} g`);
       if (

@@ -8,6 +8,7 @@ import {
   mapViettelPostTrackingStatus,
   resolveViettelPostProvinceId,
   VIETTEL_POST_HOSTS,
+  VTP_PROVINCE_IDS,
 } from '../src/viettel-post.ts';
 
 const SECRET_TOKEN = 'vtp-secret-token-777777';
@@ -22,14 +23,21 @@ function jsonResponse(body: unknown, status = 200, headers: Record<string, strin
 describe('ViettelPostShippingAdapter (#12305)', () => {
   it('resolves Vietnamese province names (diacritics, aliases, explicit IDs) to Viettel Post province IDs', () => {
     expect(resolveViettelPostProvinceId(null, 'Hà Nội')).toBe(1);
+    expect(resolveViettelPostProvinceId(null, 'Thành phố Hà Nội')).toBe(1);
     expect(resolveViettelPostProvinceId(null, 'TP. Hồ Chí Minh')).toBe(2);
     expect(resolveViettelPostProvinceId(null, 'Đà Nẵng')).toBe(4);
     expect(resolveViettelPostProvinceId(null, 'Cần Thơ')).toBe(5);
+    expect(resolveViettelPostProvinceId(null, 'Hà Tĩnh')).toBe(34);
+    expect(resolveViettelPostProvinceId(null, 'Tỉnh Hà Tĩnh')).toBe(34);
+    expect(resolveViettelPostProvinceId(null, 'Tỉnh Đắk Lắk')).toBe(45);
     expect(resolveViettelPostProvinceId(null, 'Bình Dương')).toBe(50);
     expect(resolveViettelPostProvinceId(null, 'Kiên Giang')).toBe(59);
     expect(resolveViettelPostProvinceId(null, 'Điện Biên')).toBe(64);
     expect(resolveViettelPostProvinceId(48, 'Ignored')).toBe(48);
     expect(resolveViettelPostProvinceId(null, 'Unknown Atlantis')).toBeNull();
+    for (const [key, expectedId] of Object.entries(VTP_PROVINCE_IDS)) {
+      expect(resolveViettelPostProvinceId(null, key)).toBe(expectedId);
+    }
   });
 
   it('quotes a Viettel Post shipping fee and computes ETA from KPI_HT hours', async () => {
@@ -154,6 +162,35 @@ describe('ViettelPostShippingAdapter (#12305)', () => {
       actualFeeVnd: '28500.00',
       expectedDeliveryAt: null,
     });
+
+    // Long street address (300 chars) must truncate street first so district and province are preserved.
+    let longBody = '';
+    const longAdapter = createViettelPostShippingAdapter(async (_url, init) => {
+      longBody = String(init?.body ?? '');
+      return jsonResponse({ status: 200, error: false, data: { ORDER_NUMBER: 'VTP-LONG', MONEY_TOTAL: 28500 } });
+    });
+    await longAdapter.createShipment({
+      token: SECRET_TOKEN,
+      shopId: '1001',
+      clientOrderCode: 'DH-LONG-ADDR',
+      fromAddress: '10 Nguyen Hue',
+      fromProvince: 'TP. Ho Chi Minh',
+      fromDistrict: 'Quan 1',
+      toName: 'Le Van C',
+      toPhone: '0912345678',
+      toAddress: 'A'.repeat(300),
+      toProvince: 'Ha Noi',
+      toDistrict: 'Quan Cau Giay',
+      toDistrictId: 0,
+      toWardCode: '0',
+      weightGrams: 500,
+      serviceTypeId: 2,
+      codAmountVnd: '0.00',
+      items: [{ name: 'Ao so mi', quantity: 1, weight: 500 }],
+    });
+    const parsedLong = JSON.parse(longBody) as { RECEIVER_ADDRESS: string };
+    expect(parsedLong.RECEIVER_ADDRESS.length).toBeLessThanOrEqual(300);
+    expect(parsedLong.RECEIVER_ADDRESS.endsWith(', Quan Cau Giay, Ha Noi')).toBe(true);
     expect(await adapter.cancelShipment({ token: SECRET_TOKEN, shopId: '1001', trackingCode: 'VTP99887766' })).toEqual({
       kind: 'cancelled',
     });

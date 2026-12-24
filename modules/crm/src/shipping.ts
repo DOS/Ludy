@@ -17,6 +17,7 @@ import { z } from 'zod';
 import {
   SHIPMENT_POLLABLE_STATUSES,
   SHIPPING_CARRIER_IDS,
+  resolveViettelPostProvinceId,
   shippingCarrierLabel,
   shippingCarrierProvider,
   zGhnConfigSet,
@@ -946,6 +947,12 @@ async function insertShipmentQuoteRow(
     throw new DomainError('SHIPMENT_ALREADY_LIVE', 409, 'Đơn hàng này đã có một vận đơn đang xử lý');
   }
   const codStr = formatMoney2(money(input.codAmountVnd ?? '0'));
+  if (input.toProvince && input.toProvinceId !== undefined && input.toProvinceId !== null) {
+    const resolvedId = resolveViettelPostProvinceId(null, input.toProvince);
+    if (resolvedId !== input.toProvinceId) {
+      throw new DomainError('VALIDATION', 422, 'Tên tỉnh/thành không khớp với mã tỉnh/thành Viettel Post');
+    }
+  }
   const serviceTypeId = input.serviceTypeId ?? cfg.default_service_type_id;
   const inserted = await ctx.trx
     .insertInto('ludy_crm.sales_order_shipment')
@@ -1068,6 +1075,12 @@ export const orderShipmentCompareRequest = defineCommand({
     }
 
     const codStr = formatMoney2(money(input.codAmountVnd ?? '0'));
+    if (input.toProvince && input.toProvinceId !== undefined && input.toProvinceId !== null) {
+      const resolvedId = resolveViettelPostProvinceId(null, input.toProvince);
+      if (resolvedId !== input.toProvinceId) {
+        throw new DomainError('VALIDATION', 422, 'Tên tỉnh/thành không khớp với mã tỉnh/thành Viettel Post');
+      }
+    }
     const quotes: OrderShipmentCompareResult['quotes'] = [];
     const skipped: OrderShipmentCompareResult['skipped'] = [];
 
@@ -1235,6 +1248,7 @@ export const orderShipmentCreate = defineCommand({
         'to_province',
         'to_district',
         'to_province_id',
+        'created_at',
         'quoted_at',
         'pii_redacted_at',
       ])
@@ -1249,7 +1263,7 @@ export const orderShipmentCreate = defineCommand({
     const carrierLabel = shippingCarrierLabel(existing.carrier);
     const cfg = await ctx.trx
       .selectFrom('ludy_crm.shipping_carrier_config')
-      .select(['channel_connection_id', 'enabled'])
+      .select(['channel_connection_id', 'enabled', 'updated_at'])
       .where('org_id', '=', ctx.orgId)
       .where('carrier', '=', existing.carrier)
       .executeTakeFirst();
@@ -1277,8 +1291,11 @@ export const orderShipmentCreate = defineCommand({
     if (quoteAgeMs > SHIPMENT_QUOTE_MAX_AGE_MINUTES * 60_000 || quoteAgeMs < -60_000) {
       throw new DomainError('SHIPMENT_QUOTE_EXPIRED', 409, `Báo phí ${carrierLabel} đã hết hạn quá 30 phút; hãy tính lại phí vận chuyển`);
     }
-    if (existing.channel_connection_id !== cfg.channel_connection_id) {
-      throw new DomainError('SHIPMENT_QUOTE_MISMATCH', 409, `Kết nối ${carrierLabel} đã thay đổi sau khi báo phí; hãy tính lại phí vận chuyển`);
+    if (
+      existing.channel_connection_id !== cfg.channel_connection_id ||
+      new Date(cfg.updated_at).getTime() > new Date(existing.created_at).getTime()
+    ) {
+      throw new DomainError('SHIPMENT_QUOTE_MISMATCH', 409, `Cấu hình ${carrierLabel} đã thay đổi sau khi báo phí; hãy tính lại phí vận chuyển`);
     }
     const isGhn = existing.carrier === 'ghn';
     const isGhtk = existing.carrier === 'ghtk';

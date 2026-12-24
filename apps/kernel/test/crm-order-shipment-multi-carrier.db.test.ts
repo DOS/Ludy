@@ -260,6 +260,44 @@ suite('Multi-carrier shipping (GHN, GHTK, Viettel Post) (#12305)', () => {
 
     // Parallel quote comparison across all 3 enabled carriers.
     const order1 = await a.makeOrder();
+
+    // Conflicting toProvince and toProvinceId (e.g., AI sending Ha Noi with HCM ID 2) must be rejected on both quote and compare paths.
+    await expect(
+      app.execute(
+        'crm.order.shipment_quote_request',
+        {
+          orderId: order1,
+          carrier: 'viettel_post',
+          recipientName: 'Nguyen Van Mismatch',
+          recipientPhone: '0901234567',
+          recipientAddress: '55 Xuan Thuy',
+          toProvince: 'Hà Nội',
+          toDistrict: 'Quận Cầu Giấy',
+          toProvinceId: 2,
+          weightGrams: 700,
+          codAmountVnd: '500000.00',
+        },
+        { actor: asUser(a.owner), orgId: a.orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'VALIDATION', status: 422 });
+    await expect(
+      app.execute(
+        'crm.order.shipment_compare_request',
+        {
+          orderId: order1,
+          recipientName: 'Nguyen Van Mismatch',
+          recipientPhone: '0901234567',
+          recipientAddress: '55 Xuan Thuy',
+          toProvince: 'Hà Nội',
+          toDistrict: 'Quận Cầu Giấy',
+          toProvinceId: 2,
+          weightGrams: 700,
+          codAmountVnd: '500000.00',
+        },
+        { actor: asUser(a.owner), orgId: a.orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'VALIDATION', status: 422 });
+
     const compared = await app.execute<OrderShipmentCompareResult>(
       'crm.order.shipment_compare_request',
       {
@@ -471,5 +509,33 @@ suite('Multi-carrier shipping (GHN, GHTK, Viettel Post) (#12305)', () => {
       { actor: asUser(a.owner), orgId: a.orgId },
     );
     expect(todayFlags.some((f) => f.id === 'shipments-delivery-failed' && f.count === 1)).toBe(true);
+
+    // Updating a carrier's pickup config (same channel_connection_id) after quoting must invalidate that quote at shipment_create.
+    const order3 = await a.makeOrder();
+    const ghtkQuote3 = await app.execute<{ shipmentId: string }>(
+      'crm.order.shipment_quote_request',
+      {
+        orderId: order3,
+        carrier: 'ghtk',
+        recipientName: 'Khach 3',
+        recipientPhone: '0907777777',
+        recipientAddress: '20 Tran Hung Dao',
+        toProvince: 'Hà Tĩnh',
+        toDistrict: 'TP Hà Tĩnh',
+        weightGrams: 500,
+        codAmountVnd: '100000.00',
+      },
+      { actor: asUser(a.owner), orgId: a.orgId },
+    );
+    await worker.execute('crm.order.shipment_quote_settle', { shipmentId: ghtkQuote3.shipmentId, status: 'quoted', quotedFeeVnd: '26000.00' }, { actor: SYSTEM, orgId: a.orgId });
+    await new Promise((r) => setTimeout(r, 5));
+    await app.execute(
+      'crm.shipping.carrier_config_set',
+      { carrier: 'ghtk', channelConnectionId: ghtkConnId, shopId: 'pick-2', enabled: true, fromAddress: '99 Hai Ba Trung' },
+      { actor: asUser(a.owner, true), orgId: a.orgId },
+    );
+    await expect(
+      app.execute('crm.order.shipment_create', { orderId: order3, shipmentId: ghtkQuote3.shipmentId }, { actor: asUser(a.owner), orgId: a.orgId }),
+    ).rejects.toMatchObject({ code: 'SHIPMENT_QUOTE_MISMATCH', status: 409 });
   });
 });

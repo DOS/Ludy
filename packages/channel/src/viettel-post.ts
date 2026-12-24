@@ -30,7 +30,7 @@ export const VIETTEL_POST_HOSTS = ['partner.viettelpost.vn'] as const;
 const VTP_BASE_URL = 'https://partner.viettelpost.vn/v2';
 
 // Official Viettel Post 63-province IDs verified against GET https://partner.viettelpost.vn/v2/categories/listProvinceById?provinceId=-1 (2026-12-24).
-const VTP_PROVINCE_IDS: Readonly<Record<string, number>> = Object.freeze({
+export const VTP_PROVINCE_IDS: Readonly<Record<string, number>> = Object.freeze({
   'ha noi': 1,
   'ho chi minh': 2,
   'tp ho chi minh': 2,
@@ -103,14 +103,15 @@ const VTP_PROVINCE_IDS: Readonly<Record<string, number>> = Object.freeze({
 });
 
 function normalizeProvinceKey(name: string): string {
-  return name
+  const base = name
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/đ/gi, 'd')
     .toLowerCase()
-    .replace(/\b(tinh|thanh pho|tp\.?)\b/g, ' ')
     .replace(/[^a-z0-9]+/g, ' ')
     .trim();
+  if (Object.hasOwn(VTP_PROVINCE_IDS, base)) return base;
+  return base.replace(/^(?:tinh|thanh pho|tp)\s+/, '').trim();
 }
 
 export function resolveViettelPostProvinceId(provinceId?: number | null, provinceName?: string | null): number | null {
@@ -198,16 +199,22 @@ function etaFromKpiHours(value: unknown, nowMs = Date.now()): string | null {
 }
 
 function formatViettelPostAddress(street?: string | null, district?: string | null, province?: string | null): string {
-  const parts: string[] = [];
+  const MAX_LEN = 300;
   const norm = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/gi, 'd').toLowerCase();
   const base = street?.trim() ?? '';
-  if (base) parts.push(base);
-  const existing = norm(parts.join(', '));
   const d = district?.trim() ?? '';
-  if (d && !existing.includes(norm(d))) parts.push(d);
   const p = province?.trim() ?? '';
-  if (p && !norm(parts.join(', ')).includes(norm(p))) parts.push(p);
-  return (parts.join(', ') || 'Vietnam').slice(0, 300);
+  const tailParts: string[] = [];
+  const baseNorm = norm(base);
+  if (d && !baseNorm.includes(norm(d))) tailParts.push(d);
+  if (p && !norm([base, ...tailParts].join(', ')).includes(norm(p))) tailParts.push(p);
+  if (tailParts.length === 0) return (base || 'Vietnam').slice(0, MAX_LEN);
+  const tail = tailParts.join(', ');
+  if (!base) return tail.slice(0, MAX_LEN);
+  const suffix = `, ${tail}`;
+  if (suffix.length >= MAX_LEN) return tail.slice(0, MAX_LEN);
+  const streetBudget = MAX_LEN - suffix.length;
+  return `${base.slice(0, streetBudget).trimEnd()}${suffix}`;
 }
 
 function vtpServiceCode(serviceTypeId: number): string {
