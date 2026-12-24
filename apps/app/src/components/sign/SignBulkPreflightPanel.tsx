@@ -69,11 +69,11 @@ export function formatPreflightRowIssue(
     case 'phone_too_long':
       return t('issues.phone_too_long');
     case 'missing_merge_var':
-      return t('issues.missing_merge_var', { field: issue.field });
+      return t('issues.missing_merge_var', { field: `{{${issue.field}}}` });
     case 'merge_var_too_long':
-      return t('issues.merge_var_too_long', { field: issue.field });
+      return t('issues.merge_var_too_long', { field: `{{${issue.field}}}` });
     case 'tag_injection_stripped':
-      return t('issues.tag_injection_stripped', { field: issue.field });
+      return t('issues.tag_injection_stripped', { field: `{{${issue.field}}}` });
   }
 }
 
@@ -146,13 +146,19 @@ export function SignBulkPreflightPanel({
         duplicates: String(report.duplicateEmailRows),
         whitespace: String(report.extraWhitespaceRows),
       })
-    : report.warningRows > 0
+    : report.warningRows > 0 && report.extraWhitespaceRows > 0
       ? t('liveWarningSummary', {
           ready: String(report.readyRows),
           total: String(report.totalRows),
           whitespace: String(report.extraWhitespaceRows),
         })
-      : t('liveReadySummary', { total: String(report.totalRows) });
+      : report.warningRows > 0
+        ? t('liveGeneralWarningSummary', {
+            ready: String(report.readyRows),
+            total: String(report.totalRows),
+            warnings: String(report.warningRows),
+          })
+        : t('liveReadySummary', { total: String(report.totalRows) });
 
   return (
     <section
@@ -294,7 +300,7 @@ export function SignBulkPreflightPanel({
             <p className="text-xs font-medium text-foreground">
               {t('issuesTableHeading', { count: String(filteredIssueRows.length) })}
             </p>
-            {(report.errorRows > 0 || cleanupIssueCount > 0) && report.issueRows.length > 0 ? (
+            {report.errorRows > 0 || cleanupIssueCount > 0 ? (
               <div
                 className="flex flex-wrap items-center gap-1.5"
                 role="group"

@@ -332,6 +332,43 @@ describe('bulk-csv-preflight pure analyzer & 1-click cleanup (#12412)', () => {
     expect(cleaned.keptRows).toBe(197);
     expect(cleaned.trimmedRows).toBe(197);
   });
+
+  it('never deduplicates or deletes malformed placeholder email strings like N/A or -', () => {
+    const table: ParsedCsv = {
+      header: ['Name', 'Email'],
+      rows: [
+        ['Alice', 'N/A'],
+        ['Bob', 'n/a'],
+        ['Carol', '-'],
+        ['Dave', '-'],
+        ['Eve', 'eve@example.com'],
+        ['Eve Dup', 'EVE@example.com'],
+      ],
+    };
+    const mapping: (BulkTargetField | null)[] = ['name', 'email'];
+    const draftRows = buildMappedBulkDraftRows(table, mapping, []);
+
+    const report = analyzeBulkPreflight({
+      rows: draftRows,
+      rawTable: table,
+      columnMapping: mapping,
+      deliveryMode: 'email',
+      requireEmailOtp: false,
+      mergeVariables: [],
+      requireMergeValues: false,
+    });
+    expect(report.invalidEmailRows).toBe(4);
+    expect(report.duplicateEmailRows).toBe(1); // Only Eve Dup duplicates valid eve@example.com
+
+    const cleaned = cleanBulkParsedTable(table, mapping);
+    expect(cleaned.removedDuplicateRows).toBe(1);
+    expect(cleaned.keptRows).toBe(5); // All 4 placeholder rows are preserved for manual fixing
+    expect(cleaned.table.rows.map((r) => r[0])).toEqual(['Alice', 'Bob', 'Carol', 'Dave', 'Eve']);
+
+    const cleanedDrafts = cleanBulkDraftRows(draftRows);
+    expect(cleanedDrafts.removedDuplicateRows).toBe(1);
+    expect(cleanedDrafts.keptRows).toBe(5);
+  });
 });
 
 describe('RFC 4180 formula-injection-safe error CSV export (#12412)', () => {
@@ -342,7 +379,10 @@ describe('RFC 4180 formula-injection-safe error CSV export (#12412)', () => {
     expect(escapePreflightCsvCell('@SUM(1,2)')).toBe('"\'@SUM(1,2)"');
     expect(escapePreflightCsvCell('\t=1+1')).toBe('"\'\t=1+1"');
     expect(escapePreflightCsvCell('\r=1+1')).toBe('"\'\r=1+1"');
+    expect(escapePreflightCsvCell(' \t=1+1')).toBe('"\' \t=1+1"');
+    expect(escapePreflightCsvCell('\u00A0=1+1')).toBe('"\'\u00A0=1+1"');
     expect(escapePreflightCsvCell(' =HYPERLINK("http://evil")')).toBe('"\' =HYPERLINK(""http://evil"")"');
+    expect(escapePreflightCsvCell('  Plain leading spaces')).toBe('"  Plain leading spaces"');
     expect(escapePreflightCsvCell('Normal "quoted", value')).toBe('"Normal ""quoted"", value"');
     expect(escapePreflightCsvCell('')).toBe('""');
   });

@@ -122,8 +122,12 @@ export interface BuildPreflightErrorCsvInput {
 
 const PHONE_DIGIT_PATTERN = /\d/g;
 const PHONE_ALLOWED_CHARS = /^[+\d\s().-]+$/;
-// OWASP CSV formula injection triggers: leading =, +, -, @, tab, CR, or spaces/newlines before a trigger.
-const FORMULA_INJECTION_PREFIX = /^(?:[=+\-@\t\r]|[ \n]+[=+\-@])/;
+// OWASP CSV formula injection triggers: leading =, +, -, @, tab, CR, or any leading whitespace before them.
+const FORMULA_INJECTION_PREFIX = /^\s*[=+\-@\t\r]/;
+
+function isValidDedupeEmail(normalizedEmail: string | null): normalizedEmail is string {
+  return Boolean(normalizedEmail && normalizedEmail.length <= 320 && isMailAddress(normalizedEmail));
+}
 
 export function cleanSingleLineBulkCell(value: string): string {
   return sanitizeBulkSingleLineText(value);
@@ -231,7 +235,7 @@ export function analyzeBulkPreflight(input: BulkPreflightInput): BulkPreflightRe
     const effectivePhoneRaw = isNumericXlsxPhone ? row.phone : rawPhone;
     const sanitizedPhone = cleanSingleLineBulkCell(effectivePhoneRaw) || null;
 
-    if (sanitizedEmail && !firstEmailRow.has(sanitizedEmail)) {
+    if (isValidDedupeEmail(sanitizedEmail) && !firstEmailRow.has(sanitizedEmail)) {
       firstEmailRow.set(sanitizedEmail, row.rowIndex);
     }
 
@@ -327,7 +331,8 @@ export function analyzeBulkPreflight(input: BulkPreflightInput): BulkPreflightRe
         });
       }
     } else {
-      if (sanitizedEmail.length > 320 || !isMailAddress(sanitizedEmail)) {
+      const emailValid = sanitizedEmail.length <= 320 && isMailAddress(sanitizedEmail);
+      if (!emailValid) {
         invalidEmailRows += 1;
         errors.push({
           rowIndex: row.rowIndex,
@@ -337,21 +342,22 @@ export function analyzeBulkPreflight(input: BulkPreflightInput): BulkPreflightRe
           autoFixable: false,
           detail: sanitizedEmail,
         });
-      }
-      const firstIdx = firstEmailRow.get(sanitizedEmail);
-      if (firstIdx !== undefined && firstIdx !== row.rowIndex) {
-        isDuplicateRepeat = true;
-        duplicateOfRowIndex = firstIdx;
-        duplicateEmailRows += 1;
-        errors.push({
-          rowIndex: row.rowIndex,
-          code: 'duplicate_email',
-          severity: 'error',
-          field: 'email',
-          autoFixable: true,
-          detail: sanitizedEmail,
-          duplicateOfRowIndex: firstIdx,
-        });
+      } else {
+        const firstIdx = firstEmailRow.get(sanitizedEmail);
+        if (firstIdx !== undefined && firstIdx !== row.rowIndex) {
+          isDuplicateRepeat = true;
+          duplicateOfRowIndex = firstIdx;
+          duplicateEmailRows += 1;
+          errors.push({
+            rowIndex: row.rowIndex,
+            code: 'duplicate_email',
+            severity: 'error',
+            field: 'email',
+            autoFixable: true,
+            detail: sanitizedEmail,
+            duplicateOfRowIndex: firstIdx,
+          });
+        }
       }
     }
 
@@ -500,7 +506,7 @@ export function cleanBulkParsedTable(
 
     if (emailColIdx >= 0) {
       const normalizedEmail = cleanSingleLineBulkCell(cleanedCells[emailColIdx] ?? '').toLowerCase();
-      if (normalizedEmail) {
+      if (isValidDedupeEmail(normalizedEmail)) {
         if (seenEmails.has(normalizedEmail)) {
           removedDuplicateRows += 1;
           return;
@@ -564,7 +570,7 @@ export function cleanBulkDraftRows(rows: readonly BulkDraftRowInput[]): CleanBul
     }
 
     const normalizedEmail = nextEmail.toLowerCase();
-    if (normalizedEmail) {
+    if (isValidDedupeEmail(normalizedEmail)) {
       if (seenEmails.has(normalizedEmail)) {
         removedDuplicateRows += 1;
         if (row.crmPartyId) {

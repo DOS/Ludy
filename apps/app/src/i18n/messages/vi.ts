@@ -63008,6 +63008,7 @@ export const vi = {
         downloadErrorsButton: 'Tải dòng lỗi (CSV) ({count})',
         liveBlockingSummary: 'Chạy thử: {ready}/{total} dòng sẵn sàng, {errors} dòng lỗi ({duplicates} trùng email, {whitespace} dòng có khoảng trắng thừa).',
         liveWarningSummary: 'Chạy thử: {ready}/{total} dòng đủ điều kiện gửi, có {whitespace} dòng chứa khoảng trắng thừa nên làm sạch.',
+        liveGeneralWarningSummary: 'Chạy thử: {ready}/{total} dòng đủ điều kiện gửi, có {warnings} dòng có cảnh báo cần lưu ý.',
         liveReadySummary: 'Chạy thử: toàn bộ {total} dòng hợp lệ và sẵn sàng khởi chạy.',
         metricReady: 'Sẵn sàng: {ready}/{total}',
         metricErrors: 'Dòng lỗi: {count}',

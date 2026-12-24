@@ -140,6 +140,7 @@ export function SignBulkWizard({
   const [previewPage, setPreviewPage] = useState(0);
   const [selectedCrmIds, setSelectedCrmIds] = useState<string[]>([]);
   const [selectedCrmContactsMap, setSelectedCrmContactsMap] = useState<Record<string, CrmContactCandidate>>({});
+  const [crmCleanedContacts, setCrmCleanedContacts] = useState<Record<string, CrmContactCandidate>>({});
   const [crmMergeOverrides, setCrmMergeOverrides] = useState<Record<string, Record<string, string>>>({});
 
   const [batchTitle, setBatchTitle] = useState('');
@@ -321,7 +322,7 @@ export function SignBulkWizard({
     const byId = new Map(crmContacts.map((c) => [c.id, c]));
     return selectedCrmIds
       .map((id, idx): BulkDraftRowInput | null => {
-        const contact = byId.get(id) ?? selectedCrmContactsMap[id];
+        const contact = crmCleanedContacts[id] ?? byId.get(id) ?? selectedCrmContactsMap[id];
         if (!contact) return null;
         return {
           rowIndex: idx + 1,
@@ -334,7 +335,7 @@ export function SignBulkWizard({
         };
       })
       .filter((r): r is BulkDraftRowInput => r !== null);
-  }, [crmContacts, selectedCrmContactsMap, selectedCrmIds, crmMergeOverrides]);
+  }, [crmContacts, crmCleanedContacts, selectedCrmContactsMap, selectedCrmIds, crmMergeOverrides]);
 
   const fileDraftRows = useMemo<BulkDraftRowInput[]>(() => {
     if (!parsedFile) return [];
@@ -590,14 +591,34 @@ export function SignBulkWizard({
           return next;
         });
       }
+      setCrmCleanedContacts((prev) => {
+        const next: Record<string, CrmContactCandidate> = { ...prev };
+        for (const id of cleaned.removedCrmPartyIds) {
+          delete next[id];
+        }
+        for (const row of cleaned.rows) {
+          if (row.crmPartyId) {
+            next[row.crmPartyId] = {
+              id: row.crmPartyId,
+              name: row.name,
+              email: row.email || null,
+              phone: row.phone || null,
+            };
+          }
+        }
+        return next;
+      });
       setCrmMergeOverrides((prev) => {
-        const next: Record<string, Record<string, string>> = {};
+        const next: Record<string, Record<string, string>> = { ...prev };
+        for (const id of cleaned.removedCrmPartyIds) {
+          delete next[id];
+        }
         for (const row of cleaned.rows) {
           if (row.crmPartyId && Object.keys(row.mergeValues).length > 0) {
             next[row.crmPartyId] = { ...row.mergeValues };
           }
         }
-        return Object.keys(next).length > 0 ? next : prev;
+        return next;
       });
       setPreviewPage(0);
       setConfirmedFingerprint(null);
@@ -618,9 +639,10 @@ export function SignBulkWizard({
       rawTable: sourceMode === 'file' ? (parsedFile?.table ?? null) : null,
       mergeVariables,
     });
-    const baseName = parsedFile?.name
-      ? parsedFile.name.replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9_-]+/g, '-').slice(0, 48)
-      : 'bulk-send';
+    const baseName =
+      sourceMode === 'file' && parsedFile?.name
+        ? parsedFile.name.replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9_-]+/g, '-').slice(0, 48)
+        : 'bulk-send';
     downloadBulkCsvFile(`${baseName || 'bulk-send'}-error-rows.csv`, csv);
     toast(preflightT('downloadedErrorsToast', { count: String(preflightReport.errorRows) }));
   };
@@ -631,8 +653,17 @@ export function SignBulkWizard({
   };
 
   const toggleCrmContact = (contact: CrmContactCandidate) => {
+    setLastCleanSummary(null);
     setSelectedCrmIds((prev) => {
-      if (prev.includes(contact.id)) return prev.filter((item) => item !== contact.id);
+      if (prev.includes(contact.id)) {
+        setCrmCleanedContacts((curr) => {
+          if (!(contact.id in curr)) return curr;
+          const next = { ...curr };
+          delete next[contact.id];
+          return next;
+        });
+        return prev.filter((item) => item !== contact.id);
+      }
       if (prev.length >= SIGN_BULK_MAX_RECIPIENTS) return prev;
       setSelectedCrmContactsMap((curr) => ({ ...curr, [contact.id]: contact }));
       return [...prev, contact.id];
@@ -640,6 +671,7 @@ export function SignBulkWizard({
   };
 
   const handleSelectAllVisibleCrm = () => {
+    setLastCleanSummary(null);
     setSelectedCrmIds((prev) => {
       const merged = [...prev];
       const added: Record<string, CrmContactCandidate> = {};
@@ -738,6 +770,7 @@ export function SignBulkWizard({
   const handleApplyVySuggestions = () => {
     if (!vyCheckResult || !parsedFile) return;
     checkSeqRef.current += 1;
+    setLastCleanSummary(null);
     setColumnMapping((prev) =>
       applyServerHeaderSuggestions(parsedFile.table.header, prev, vyCheckResult.headerMappings, mergeVariables),
     );
@@ -1191,8 +1224,10 @@ export function SignBulkWizard({
                           variant="ghost"
                           className="min-h-11"
                           onClick={() => {
+                            setLastCleanSummary(null);
                             setSelectedCrmIds([]);
                             setSelectedCrmContactsMap({});
+                            setCrmCleanedContacts({});
                           }}
                           data-testid="sign-bulk-crm-clear"
                         >
@@ -1275,7 +1310,10 @@ export function SignBulkWizard({
                   id="sign-bulk-delivery-mode"
                   className="min-h-11"
                   value={deliveryMode}
-                  onChange={(e) => setDeliveryMode(e.target.value as SignDeliveryMode)}
+                  onChange={(e) => {
+                    setLastCleanSummary(null);
+                    setDeliveryMode(e.target.value as SignDeliveryMode);
+                  }}
                   data-testid="sign-bulk-delivery-mode-select"
                 >
                   <NativeSelectOption value="email">{t('deliveryModeEmail')}</NativeSelectOption>
@@ -1286,7 +1324,10 @@ export function SignBulkWizard({
                 <Checkbox
                   id="sign-bulk-require-otp"
                   checked={requireEmailOtp}
-                  onCheckedChange={(checked) => setRequireEmailOtp(checked === true)}
+                  onCheckedChange={(checked) => {
+                    setLastCleanSummary(null);
+                    setRequireEmailOtp(checked === true);
+                  }}
                 />
                 <span>{t('requireOtpLabel')}</span>
               </label>
@@ -1584,6 +1625,7 @@ export function SignBulkWizard({
                                 onChange={(e) => {
                                   const partyId = row.crmPartyId!;
                                   const val = e.target.value;
+                                  setLastCleanSummary(null);
                                   setCrmMergeOverrides((prev) => ({
                                     ...prev,
                                     [partyId]: {
@@ -1660,7 +1702,10 @@ export function SignBulkWizard({
                   id="sign-bulk-delivery-mode"
                   className="min-h-11"
                   value={deliveryMode}
-                  onChange={(e) => setDeliveryMode(e.target.value as SignDeliveryMode)}
+                  onChange={(e) => {
+                    setLastCleanSummary(null);
+                    setDeliveryMode(e.target.value as SignDeliveryMode);
+                  }}
                   data-testid="sign-bulk-delivery-mode-select"
                 >
                   <NativeSelectOption value="email">{t('deliveryModeEmail')}</NativeSelectOption>
@@ -1723,7 +1768,10 @@ export function SignBulkWizard({
                 <Checkbox
                   id="sign-bulk-require-otp"
                   checked={requireEmailOtp}
-                  onCheckedChange={(checked) => setRequireEmailOtp(checked === true)}
+                  onCheckedChange={(checked) => {
+                    setLastCleanSummary(null);
+                    setRequireEmailOtp(checked === true);
+                  }}
                 />
                 <span>{t('requireOtpLabel')}</span>
               </label>

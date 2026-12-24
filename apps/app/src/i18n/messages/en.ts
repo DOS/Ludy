@@ -62975,6 +62975,7 @@ export const en = {
         downloadErrorsButton: 'Download error rows (CSV) ({count})',
         liveBlockingSummary: 'Dry-run: {ready}/{total} rows ready, {errors} error rows ({duplicates} duplicate emails, {whitespace} rows with extra whitespace).',
         liveWarningSummary: 'Dry-run: {ready}/{total} rows eligible to send, {whitespace} rows have extra whitespace recommended for cleanup.',
+        liveGeneralWarningSummary: 'Dry-run: {ready}/{total} rows eligible to send, {warnings} rows have non-blocking warnings to review.',
         liveReadySummary: 'Dry-run: all {total} rows are clean and ready to launch.',
         metricReady: 'Ready: {ready}/{total}',
         metricErrors: 'Error rows: {count}',
