@@ -17,7 +17,6 @@ import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { useLocaleSetting } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
-import { useCoworkerNames } from '../lib/coworker-names.ts';
 import { formatDateTime, formatMoney } from '../lib/format.ts';
 import { safeQrSvgPath } from '../lib/qr-svg.ts';
 import { copyTextToClipboard } from '../lib/sign-hash.ts';
@@ -25,7 +24,7 @@ import { PHONE_TARGET } from '../lib/touch-target.ts';
 import { ProposalSurface } from './proposal-surface.tsx';
 import { REPLY_INSERT_EVENT, type ReplyInsert } from './quote-send.tsx';
 import { financeModuleInstalled } from './quote-sign-handoff.tsx';
-import { ErrorText, Spinner } from './ui.tsx';
+import { ErrorText, RowsSkeleton } from './ui.tsx';
 
 function fullOrderUrl(path: string): string {
   if (typeof window === 'undefined') return path;
@@ -50,7 +49,6 @@ export function OrderPaymentPanel({
   const t = useTranslations('quotes.orders.paymentLink');
   const tPay = useTranslations('quotes.payment');
   const { locale } = useLocaleSetting();
-  const coworkerNames = useCoworkerNames();
   const withFinance = financeModuleInstalled();
 
   const infoQuery = useQuery({
@@ -203,7 +201,7 @@ export function OrderPaymentPanel({
 
       {infoQuery.isPending && (
         <div className="py-2">
-          <Spinner />
+          <RowsSkeleton rows={2} />
         </div>
       )}
       {infoQuery.error && <ErrorText>{errorMessage(infoQuery.error)}</ErrorText>}
@@ -229,7 +227,7 @@ export function OrderPaymentPanel({
           >
             {t('copyLink')}
           </Button>
-          {(!info || (info.paymentStatus === 'unpaid' && !linkedQuoteSettled)) && (
+          {(!info || (info.paymentStatus === 'unpaid' && !linkedQuoteSettled && !info.hasPartialCollection)) && (
             <Button
               type="button"
               size="sm"
@@ -279,7 +277,7 @@ export function OrderPaymentPanel({
         <ProposalSurface proposed={reminderDraft.tainted} className="space-y-2 p-2.5" data-testid="order-reminder-draft">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="font-medium text-foreground">
-              {reminderDraft.ai === 'used' ? t('reminderAiUsed', { sales: coworkerNames.sales }) : t('reminderAiFallback')}
+              {reminderDraft.ai === 'used' ? t('reminderAiUsed') : t('reminderAiFallback')}
             </span>
             <Button
               type="button"
@@ -302,7 +300,7 @@ export function OrderPaymentPanel({
       )}
 
       {/* VietQR / Payment Collection preview */}
-      {info && confirmed && info.paymentStatus !== 'paid' && !linkedQuoteSettled && (
+      {info && confirmed && info.paymentStatus !== 'paid' && !linkedQuoteSettled && !info.hasPartialCollection && (
         <>
           {pc && pc.status === 'pending' && (pcQrSvg?.ok || pcPayUrl) ? (
             <div className="flex flex-wrap items-start gap-3 rounded-md border border-border bg-background p-3" data-testid="order-payment-collection-preview">

@@ -2943,6 +2943,30 @@
       "outputSchemaSha256": "6a2710beeaa48f59a51090fd0cef183c79a1cdfb81024d63db444a755920ade3"
     },
     {
+      "name": "ludy_order_send_payment_link",
+      "module": "crm",
+      "writeScope": "ludy.engage.write",
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "conversationId",
+        "lastSeenSeq",
+        "message",
+        "orderId"
+      ],
+      "required": [
+        "conversationId",
+        "message",
+        "orderId"
+      ],
+      "inputSchemaSha256": "4df389733857297b81b83ede7178d2b36df0ab0be2456bf71298f426a5780a4f",
+      "outputSchemaSha256": "6a2710beeaa48f59a51090fd0cef183c79a1cdfb81024d63db444a755920ade3"
+    },
+    {
       "name": "ludy_order_shipment_create",
       "module": "crm",
       "writeScope": "ludy.engage.write",

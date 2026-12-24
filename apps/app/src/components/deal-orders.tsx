@@ -9,7 +9,7 @@ import { useMutation, useQueries, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
-import { ENGAGE_WAKE_ROWS_MAX, ORDER_LINE_INVOICE_ORDERS_MAX, QUOTE_ACCEPTED_VIA_MANUAL, SALES_ORDER_REASON_MAX, SIGN_BY_SOURCE_MAX, vietnamToday, type QuoteSummary, type ReviewAskCandidate, type ReviewLinkItem, type SalesOrder, type SalesOrderSettlementItem, type SalesOrderSummary, type SignEnvelopeBySourceItem } from '@ludy/kernel-contract';
+import { ENGAGE_WAKE_ROWS_MAX, ORDER_LINE_INVOICE_ORDERS_MAX, QUOTE_ACCEPTED_VIA_MANUAL, RETAINER_LIST_LIMIT_MAX, SALES_ORDER_REASON_MAX, SIGN_BY_SOURCE_MAX, vietnamToday, type QuoteSummary, type RetainerView, type ReviewAskCandidate, type ReviewLinkItem, type SalesOrder, type SalesOrderSettlementItem, type SalesOrderSummary, type SignEnvelopeBySourceItem } from '@ludy/kernel-contract';
 import { money } from '@ludy/l10n-vn';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -31,6 +31,7 @@ import { formatDate, formatMoney } from '../lib/format.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 import { useZaloZnsVisible } from '../lib/zns-visibility.ts';
 import { OrderSettlementChip, useOrderSettlements } from './order-settlement-chip.tsx';
+import { OrderRetainerTrigger } from './retainer-drawer.tsx';
 import { ReviewAskButton } from './review-ask-button.tsx';
 
 // Kế toán's commands exist only where its module runs; a business without it sees the order screen as before, with no invoice or stock button.
@@ -710,6 +711,7 @@ function OrderRow({
   reviewAsk,
   reviewLinks,
   znsVisible,
+  retainer,
 }: {
   order: SalesOrderSummary;
   canEdit: boolean;
@@ -724,6 +726,7 @@ function OrderRow({
   reviewAsk: ReviewAskCandidate | null;
   reviewLinks: readonly ReviewLinkItem[];
   znsVisible: boolean;
+  retainer: RetainerView | null;
 }) {
   const t = useTranslations('quotes.orders');
   const { locale } = useLocaleSetting();
@@ -816,6 +819,16 @@ function OrderRow({
                 locationLabel={t('reviewAskLocation')}
                 handoffError={t('reviewAskHandoffError')}
                 testId="order-review-ask"
+              />
+            )}
+            {confirmed && (
+              <OrderRetainerTrigger
+                orderId={order.id}
+                orderNumber={order.number}
+                orderSubtotal={order.subtotal}
+                orderCurrency={order.currency ?? fallbackCurrency}
+                retainer={retainer}
+                canEdit={canEdit}
               />
             )}
             {confirmed && (
@@ -958,7 +971,7 @@ function OrderRow({
           orderStatus={order.status}
           version={order.version}
           canEdit={canEdit}
-          conversationId={order.conversationId}
+          conversationId={order.conversationId ?? null}
         />
       )}
       {showDeliveryPanel && <DeliveryPanel orderId={order.id} canEdit={canEdit} />}
@@ -1046,6 +1059,18 @@ export function DealOrders({
   });
   const reviewAskByOrderId = new Map((reviewAsks.data?.items ?? []).filter((r) => r.source === 'order').map((r) => [r.sourceId, r] as const));
   const reviewLinks = reviewAsks.data?.reviewLinks ?? [];
+  const retainerOrderIds = confirmedIds.slice(0, RETAINER_LIST_LIMIT_MAX);
+  const retainersQuery = useQuery({
+    ...orpc.crm.retainers.list.queryOptions({ input: { sourceOrderIds: retainerOrderIds, limit: RETAINER_LIST_LIMIT_MAX } }),
+    enabled: retainerOrderIds.length > 0,
+    retry: false,
+  });
+  const retainerByOrderId = new Map<string, RetainerView>();
+  for (const r of retainersQuery.data?.retainers ?? []) {
+    if (r.sourceOrderId && !retainerByOrderId.has(r.sourceOrderId)) {
+      retainerByOrderId.set(r.sourceOrderId, r);
+    }
+  }
   return (
     <section className="space-y-3" aria-label={t('title')} data-testid="deal-orders">
       <div className="flex flex-wrap items-center gap-2">
@@ -1078,6 +1103,7 @@ export function DealOrders({
               reviewAsk={reviewAskByOrderId.get(o.id) ?? null}
               reviewLinks={reviewLinks}
               znsVisible={znsVisible}
+              retainer={retainerByOrderId.get(o.id) ?? null}
             />
           ))}
         </ul>

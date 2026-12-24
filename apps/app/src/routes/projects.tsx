@@ -220,6 +220,11 @@ const LazyProjectProofVyCard = lazy(() =>
     default: m.ProjectProofVyCard,
   })),
 );
+const LazyProjectSiteLogsPanel = lazy(() =>
+  import('../components/projects/project-site-logs-panel.tsx').then((m) => ({
+    default: m.ProjectSiteLogsPanel,
+  })),
+);
 const LazyProjectSnagsWarrantyPanel = lazy(() =>
   import('../components/projects/project-snags-warranty-panel.tsx').then((m) => ({
     default: m.ProjectSnagsWarrantyPanel,
@@ -3286,7 +3291,9 @@ export function ProjectDetailView({
               ? t('detail.viewPortal')
               : view === 'proofs'
                 ? t('detail.viewProofs')
-                : view === 'snags_warranty'
+                : view === 'site_logs'
+                  ? t('detail.viewSiteLogs')
+                  : view === 'snags_warranty'
                   ? t('detail.viewSnagsWarranty')
                   : view === 'notes'
                     ? t('detail.viewNotes')
@@ -3552,6 +3559,7 @@ export function ProjectDetailView({
     view === 'analytics' ||
     view === 'portal' ||
     view === 'proofs' ||
+    view === 'site_logs' ||
     view === 'snags_warranty' ||
     view === 'automations';
   const moreTabBadgeCount =
@@ -3864,6 +3872,18 @@ export function ProjectDetailView({
                   >
                     <span>{t('detail.viewProofs')}</span>
                     {view === 'proofs' && <ProjectIcon name="check" className="size-3.5" />}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    onClick={() => handleViewChange('site_logs')}
+                    data-testid="view-toggle-site-logs"
+                    aria-current={view === 'site_logs' ? 'page' : undefined}
+                    className={cn(
+                      'justify-between max-md:min-h-11',
+                      view === 'site_logs' && 'bg-primary/10 font-medium text-primary',
+                    )}
+                  >
+                    <span>{t('detail.viewSiteLogs')}</span>
+                    {view === 'site_logs' && <ProjectIcon name="check" className="size-3.5" />}
                   </DropdownMenuItem>
                   <DropdownMenuItem
                     onClick={() => handleViewChange('snags_warranty')}
@@ -5001,6 +5021,20 @@ export function ProjectDetailView({
                 </Suspense>
               ) : null
             }
+          />
+        </Suspense>
+      ) : view === 'site_logs' ? (
+        <Suspense fallback={<ListSkeleton rows={4} />}>
+          <LazyProjectSiteLogsPanel
+            key={project.id}
+            slug={slug}
+            projectId={project.id}
+            projectName={project.name}
+            projectStatus={project.status}
+            canWrite={project.canWrite}
+            canManage={project.canManage}
+            currentUserId={currentUserId}
+            onOpenPortalTab={() => handleViewChange('portal')}
           />
         </Suspense>
       ) : view === 'snags_warranty' ? (

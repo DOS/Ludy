@@ -11,7 +11,9 @@ import { useEffect, useMemo, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   ORDER_LINE_INVOICE_ORDERS_MAX,
+  RETAINER_LIST_LIMIT_MAX,
   SALES_ORDER_STATUSES,
+  type RetainerView,
   type SalesOrderStatus,
   type SalesOrderSummary,
 } from '@ludy/kernel-contract';
@@ -24,6 +26,7 @@ import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { DealsWorkspaceTabs } from '../components/deals-workspace-tabs.tsx';
 import { OrderSettlementChip, financeModuleEnabled, useOrderSettlements } from '../components/order-settlement-chip.tsx';
+import { OrderRetainerTrigger } from '../components/retainer-drawer.tsx';
 import { CodeText, DataTable, Empty, LoadError, MoneyText, ScreenTitle, TableSkeleton } from '../components/ui.tsx';
 import { useLocaleSetting } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc } from '../lib/api.ts';
@@ -211,7 +214,7 @@ export function SalesOrdersPage() {
   const [copiedOrderId, setCopiedOrderId] = useState<string | null>(null);
   const [copyingOrderId, setCopyingOrderId] = useState<string | null>(null);
   const [copyError, setCopyError] = useState<{ orderId: string; message: string } | null>(null);
-  const [cachedLinkPaths, setCachedLinkPaths] = useState<Record<string, string>>({});
+  const [cachedLinkPaths, setCachedLinkPaths] = useState<Record<string, { linkId: string; path: string }>>({});
   const [unfilteredSnapshot, setUnfilteredSnapshot] = useState<{
     slug: string;
     items: readonly SalesOrderSummary[];
@@ -316,6 +319,22 @@ export function SalesOrdersPage() {
     () => loadedRows.filter((order) => order.status === 'confirmed').map((order) => order.id),
     [loadedRows],
   );
+  const retainerOrderIds = useMemo(
+    () => confirmedOrderIds.slice(0, RETAINER_LIST_LIMIT_MAX),
+    [confirmedOrderIds],
+  );
+  const retainersQuery = useQuery({
+    ...orpc.crm.retainers.list.queryOptions({ input: { sourceOrderIds: retainerOrderIds, limit: RETAINER_LIST_LIMIT_MAX } }),
+    enabled: retainerOrderIds.length > 0,
+    retry: false,
+  });
+  const retainerByOrderId = useMemo(() => {
+    const map = new Map<string, RetainerView>();
+    for (const r of retainersQuery.data?.retainers ?? []) {
+      if (r.sourceOrderId && !map.has(r.sourceOrderId)) map.set(r.sourceOrderId, r);
+    }
+    return map;
+  }, [retainersQuery.data]);
   const settlements = useOrderSettlements(confirmedOrderIds, { enabled: withFinance });
 
   const invoiceOrderIds = useMemo(
@@ -640,11 +659,21 @@ export function SalesOrdersPage() {
                             setCopyingOrderId(order.id);
                             setCopyError(null);
                             try {
-                              let path = cachedLinkPaths[order.id];
+                              const cached = cachedLinkPaths[order.id];
+                              let path: string | null = null;
+                              if (cached) {
+                                const info = await client.crm.salesOrders.paymentInfo({ orderId: order.id });
+                                if (info.links.some((l) => l.id === cached.linkId && l.active)) {
+                                  path = cached.path;
+                                }
+                              }
                               if (!path) {
                                 const created = await client.crm.salesOrders.createLink({ orderId: order.id });
                                 path = created.path;
-                                setCachedLinkPaths((prev) => ({ ...prev, [order.id]: created.path }));
+                                setCachedLinkPaths((prev) => ({
+                                  ...prev,
+                                  [order.id]: { linkId: created.linkId, path: created.path },
+                                }));
                               }
                               const ok = await copyTextToClipboard(`${window.location.origin}${path}`);
                               if (ok) {
@@ -662,6 +691,16 @@ export function SalesOrdersPage() {
                         >
                           {copiedOrderId === order.id ? t('orders.paymentLink.copiedShort') : t('orders.paymentLink.copyLinkShort')}
                         </Button>
+                      )}
+                      {order.status === 'confirmed' && (
+                        <OrderRetainerTrigger
+                          orderId={order.id}
+                          orderNumber={order.number}
+                          orderSubtotal={order.subtotal}
+                          orderCurrency={order.currency ?? orgBaseCurrency}
+                          retainer={retainerByOrderId.get(order.id) ?? null}
+                          canEdit={canEdit}
+                        />
                       )}
                     </div>
                     {copyError?.orderId === order.id && copyingOrderId !== order.id && (

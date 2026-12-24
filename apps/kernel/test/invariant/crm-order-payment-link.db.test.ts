@@ -30,6 +30,8 @@ import { Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { crmCommands, crmQueries } from '@ludy/mod-crm';
 import { financeCommands, financeQueries } from '@ludy/mod-finance';
 import { orderView } from '../../src/order-link.ts';
+import { draftOrderPaymentReminderForOrder, orderPaymentAi } from '../../src/order-payment-ai.ts';
+import { DraftBudget } from '../../src/ai-draft-limit.ts';
 import { enterUser } from './fixtures/context-token.ts';
 import { createDbClient, createDbPool, resolveDbIdentifiers, setActiveRolePasswords, type DbIdentifiers } from './fixtures/db-identifiers.ts';
 import { TEST_MANIFESTS } from './fixtures/manifests.ts';
@@ -252,7 +254,7 @@ suite('Sales Order VietQR, public link & human-only paid confirmation invariants
         [s.orgId, settledDealId, s.partyId, settledStageId, s.member],
       );
       await c.query(
-        `INSERT INTO ludy_crm.quote (org_id, id, deal_id, party_id, valid_until, created_by, status, number, sent_at, sent_via, issuer_entity_id, buyer_name, currency, payment_status, payment_paid_at, payment_paid_by, payment_paid_source, payment_paid_amount, subtotal, vat_total, total)
+        `INSERT INTO ludy_crm.quote (org_id, id, deal_id, party_id, valid_until, created_by, status, number, sent_at, sent_via, issuer_entity_id, buyer_name, currency, payment_status, payment_paid_at, payment_paid_by, payment_paid_source, payment_paid_amount, subtotal, vat_amount, total)
          VALUES ($1, $2, $3, $4, current_date + 7, $5, 'accepted', 'BG-SETTLED-12303', now(), 'link', $6, $7, 'VND', 'paid', now(), $5, 'manual', 2200000, 2000000, 200000, 2200000)`,
         [s.orgId, settledQuoteId, settledDealId, s.partyId, s.member, s.legalEntityId, BUYER_CANARY],
       );
@@ -285,6 +287,59 @@ suite('Sales Order VietQR, public link & human-only paid confirmation invariants
     expect(settledPaymentInfo.paymentCollection).toBeNull();
     expect(settledPaymentInfo.bankNote).toBeNull();
     await admin((c) => c.query('UPDATE ludy_crm.sales_order SET quote_id = NULL, deal_id = NULL WHERE org_id = $1 AND id = $2', [s.orgId, s.order.id]));
+
+    // Sandbox payment_collection_intent rows must NEVER hijack public payment instructions or suppress real VietQR (#5041482167).
+    const sandboxIntentId = randomUUID();
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_finance.payment_collection_intent
+           (org_id, id, legal_entity_id, provider, reference_kind, reference_id, amount, currency, status, description, virtual_account_number, bank_code, qr_data, payment_url)
+         VALUES ($1, $2, $3, 'sandbox', 'sales_order', $4, 2200000, 'VND', 'pending', 'Thu tien don hang', '8888111222', 'MB', 'FAKEQR', 'https://sandbox.invalid/pay')`,
+        [s.orgId, sandboxIntentId, s.legalEntityId, s.order.id],
+      ),
+    );
+    const afterSandboxDoc = (await orderView(rt, { token: linkAfterSettledQuote.token })) as OrderPublicDocument;
+    expect(afterSandboxDoc.paymentCollection).toBeNull();
+    expect(afterSandboxDoc.vietQr?.status).toBe('pending');
+    expect(afterSandboxDoc.vietQr?.transferCode).toBe(s.order.paymentCode);
+    await admin((c) => c.query('DELETE FROM ludy_finance.payment_collection_intent WHERE org_id = $1 AND id = $2', [s.orgId, sandboxIntentId]));
+
+    // AI kill switches (org kill_switch & conversation_setting.auto_draft = false) suppress LLM calls in draftOrderPaymentReminderForOrder.
+    let aiCalled = 0;
+    const fakeAi = orderPaymentAi(
+      {
+        orderPaymentReminderWords: async () => {
+          aiCalled += 1;
+          return { kind: 'ok', words: { lead: 'Da em gui don hang a.', closing: 'Cam on anh/chi a.' } };
+        },
+      },
+      new DraftBudget(),
+    );
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.kill_switch (org_id, scope, target, reason, engaged_by)
+         VALUES ($1, 'module', 'crm', 'test ai kill switch', $2)`,
+        [s.orgId, s.owner],
+      ),
+    );
+    const killedDraft = await draftOrderPaymentReminderForOrder(rt, fakeAi, s.orgId, asUser(s.member), { orderId: s.order.id });
+    expect(killedDraft.ai).toBe('off');
+    expect(killedDraft.tainted).toBe(false);
+    expect(aiCalled).toBe(0);
+    await admin((c) => c.query("DELETE FROM ludy_kernel.kill_switch WHERE org_id = $1 AND scope = 'module' AND target = 'crm'", [s.orgId]));
+
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.conversation_setting (org_id, auto_draft) VALUES ($1, false)
+         ON CONFLICT (org_id) DO UPDATE SET auto_draft = false`,
+        [s.orgId],
+      ),
+    );
+    const autoDraftOff = await draftOrderPaymentReminderForOrder(rt, fakeAi, s.orgId, asUser(s.member), { orderId: s.order.id });
+    expect(autoDraftOff.ai).toBe('off');
+    expect(autoDraftOff.tainted).toBe(false);
+    expect(aiCalled).toBe(0);
+    await admin((c) => c.query('UPDATE ludy_kernel.conversation_setting SET auto_draft = true WHERE org_id = $1', [s.orgId]));
 
     // Non-VND orders never receive VND paymentCode or VietQR.
     const usd = await seedOrgWithOrder('USD');
@@ -406,7 +461,7 @@ suite('Sales Order VietQR, public link & human-only paid confirmation invariants
         [orgA.orgId, revDealId, orgA.partyId, revStageId, orgA.member],
       );
       await c.query(
-        `INSERT INTO ludy_crm.quote (org_id, id, deal_id, party_id, valid_until, created_by, status, number, sent_at, sent_via, issuer_entity_id, buyer_name, currency, payment_code, payment_status, subtotal, vat_total, total)
+        `INSERT INTO ludy_crm.quote (org_id, id, deal_id, party_id, valid_until, created_by, status, number, sent_at, sent_via, issuer_entity_id, buyer_name, currency, payment_code, payment_status, subtotal, vat_amount, total)
          VALUES ($1, $2, $3, $4, current_date - 2, $5, 'accepted', 'BG-REV-12303', now() - interval '3 days', 'link', $6, $7, 'VND', 'LDYQ99887766', 'unpaid', 2000000, 200000, 2200000)`,
         [orgA.orgId, revQuoteId, revDealId, orgA.partyId, orgA.member, orgA.legalEntityId, BUYER_CANARY],
       );

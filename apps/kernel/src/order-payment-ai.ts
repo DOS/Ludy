@@ -97,7 +97,7 @@ export async function draftOrderPaymentReminderForOrder(
   });
 
   const ask = ai.reader?.orderPaymentReminderWords;
-  if (!ask) return fallback('off');
+  if (source.aiBlocked || !ask) return fallback('off');
   const ticket = ai.budget.take(orgId, actor.userId);
   if (!ticket.allowed) return fallback('busy');
   try {

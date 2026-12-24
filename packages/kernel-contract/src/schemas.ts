@@ -1211,6 +1211,12 @@ export const zEngageProposalAbout = z.object({
     'paymentCode',
     'customFieldTarget',
     'customFieldUpdates',
+    'retainerTitle',
+    'retainerCadence',
+    'renewalDate',
+    'renewalDeal',
+    'renewalLines',
+    'renewalCheckin',
   ]),
   value: z.string(),
 });

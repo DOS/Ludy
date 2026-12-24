@@ -153,6 +153,8 @@ interface McpSalesOrderSummary {
   vatAmount: string;
   total: string;
   currency: string;
+  paymentStatus: 'unpaid' | 'proposed' | 'paid';
+  paymentCode: string | null;
   lineCount: number;
   deliverableLineCount: number;
   deliveredLineCount: number;

@@ -536,6 +536,7 @@ export interface OrderPublicDocument {
   };
   paymentCollection: PublicPaymentCollectionView | null;
   vietQr: PublicOrderVietQr | null;
+  hasPartialCollection?: boolean;
 }
 
 export const zOrderLinkCreate = z.strictObject({
@@ -597,6 +598,7 @@ export const zOrderPaymentInfo = z.strictObject({
   bankNote: z.string().nullable(),
   vietQr: zPublicOrderVietQr.nullable(),
   paymentCollection: zPublicPaymentCollectionView.nullable(),
+  hasPartialCollection: z.boolean().optional(),
   links: z.array(zOrderLinkSummary),
 });
 export type OrderPaymentInfo = z.infer<typeof zOrderPaymentInfo>;

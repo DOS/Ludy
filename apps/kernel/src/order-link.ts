@@ -65,7 +65,7 @@ export function sanitizePublicOrderVietQr(
     });
     return parsed.success ? parsed.data : null;
   }
-  if (order.status === 'cancelled' || order.paymentStatus === 'paid') return null;
+  if (order.status === 'cancelled' || order.paymentStatus !== 'unpaid') return null;
   const rawCandidates: Array<{ bankCode: string; accountNumber: string }> = [];
   if (Array.isArray(obj.candidates)) {
     for (const entry of obj.candidates) {
@@ -129,15 +129,18 @@ export async function orderView(runtime: Runtime, body: unknown): Promise<OrderP
   }
   const rawSanitizedPc = sanitizePublicPaymentCollection(rawPc);
   const paymentCollection =
-    (rest.status === 'cancelled' || rest.paymentStatus !== 'unpaid') && rawSanitizedPc?.status === 'pending'
+    (rest.status === 'cancelled' || rest.paymentStatus !== 'unpaid' || rest.hasPartialCollection === true) && rawSanitizedPc?.status === 'pending'
       ? null
       : rawSanitizedPc;
-  const vietQr = sanitizePublicOrderVietQr(rawVietQr, {
-    currency: rest.currency,
-    total: rest.total,
-    status: rest.status,
-    paymentStatus: rest.paymentStatus,
-  });
+  const vietQr =
+    rest.hasPartialCollection === true && rest.paymentStatus !== 'paid'
+      ? null
+      : sanitizePublicOrderVietQr(rawVietQr, {
+          currency: rest.currency,
+          total: rest.total,
+          status: rest.status,
+          paymentStatus: rest.paymentStatus,
+        });
   return {
     ...rest,
     paymentCollection,

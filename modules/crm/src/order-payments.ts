@@ -16,6 +16,7 @@ import {
   ORDER_PAGE_PATH,
   ORDER_PAYMENT_CODE_PATTERN,
   ORDER_PAYMENT_CODE_PREFIX,
+  QUOTE_PAYMENT_CODE_PATTERN,
   vietnamDayOf,
   zOrderConfirmPayment,
   zOrderDismissPaymentProposal,
@@ -276,7 +277,6 @@ export const salesOrderLinkCreate = defineCommand({
 
 export const salesOrderLinkRevoke = defineCommand({
   name: 'crm.sales_order.link_revoke',
-  runsWhenOff: 'revokes a public sales order link, so a leaked link can still be killed while the app is off',
   input: zOrderLinkRevoke,
   risk: 'R1',
   sideEffect: 'internal',
@@ -427,9 +427,13 @@ export const salesOrderPaymentInfo = defineQuery({
       paymentPaidAt: order.payment_paid_at ? iso(order.payment_paid_at) : null,
       paymentPaidSource: (order.payment_paid_source as SalesOrderPaymentPaidSource | null) ?? null,
       paymentPaidAmount: order.payment_paid_amount !== null ? money(order.payment_paid_amount).toFixed() : null,
-      bankNote: effectiveStatusForQr === 'unpaid' ? (setting?.bank_note ?? null) : null,
+      bankNote:
+        order.status === 'confirmed' && effectiveStatusForQr === 'unpaid' && !(financeInfo?.hasPartialCollection ?? false)
+          ? (setting?.bank_note ?? null)
+          : null,
       vietQr,
       paymentCollection,
+      hasPartialCollection: financeInfo?.hasPartialCollection ?? false,
       links,
     };
   },
@@ -473,6 +477,10 @@ export const salesOrderSyncPaymentMatches = defineCommand({
           query = query.where((eb) => eb.or([eb('id', '=', ref), eb('quote_id', '=', ref)]));
         } else if (ORDER_PAYMENT_CODE_PATTERN.test(upperRef)) {
           query = query.where('payment_code', '=', upperRef);
+        } else if (QUOTE_PAYMENT_CODE_PATTERN.test(upperRef)) {
+          query = query.where(
+            sql<boolean>`quote_id IN (SELECT id FROM ludy_crm.quote WHERE org_id = ${ctx.orgId}::uuid AND payment_code = ${upperRef})`,
+          );
         } else {
           break;
         }
@@ -778,6 +786,7 @@ export interface OrderPaymentReminderSource {
   bankNote: string | null;
   itemCount: number;
   localizationPack: LocalizationPack;
+  aiBlocked: boolean;
 }
 
 // Read-only minimal non-PII facts for Dy's payment reminder drafting (zero buyer phone/email/address/taxCode).
@@ -814,7 +823,7 @@ export const salesOrderPaymentReminderSource = defineQuery({
       throw new DomainError('ORDER_PAYMENT_PROPOSED', 409, 'Đơn hàng này đã có khoản khớp thanh toán đang chờ xác nhận');
     }
 
-    const [tenant, entity, setting, lineCountRow, linkedQuote] = await Promise.all([
+    const [tenant, entity, setting, lineCountRow, linkedQuote, gateResult] = await Promise.all([
       ctx.trx
         .selectFrom('ludy_kernel.tenant')
         .select(['name', 'localization_pack'])
@@ -841,12 +850,24 @@ export const salesOrderPaymentReminderSource = defineQuery({
       order.quote_id
         ? ctx.trx
             .selectFrom('ludy_crm.quote')
-            .select(['payment_status'])
+            .select(['payment_status', 'payment_code'])
             .where('org_id', '=', ctx.orgId)
             .where('id', '=', order.quote_id)
             .executeTakeFirst()
         : Promise.resolve(undefined),
+      sql<{ blocked: boolean }>`
+        SELECT (
+          ludy_kernel.global_kill_switch_on('ai')
+          OR EXISTS (
+            SELECT 1 FROM ludy_kernel.kill_switch k
+            WHERE k.org_id = ${ctx.orgId}::uuid
+              AND k.released_at IS NULL
+              AND (k.scope = 'org' OR (k.scope = 'module' AND k.target = 'crm'))
+          )
+          OR NOT coalesce((SELECT cs.auto_draft FROM ludy_kernel.conversation_setting cs WHERE cs.org_id = ${ctx.orgId}::uuid), true)
+        ) AS blocked`.execute(ctx.trx),
     ]);
+    const aiBlocked = gateResult.rows[0]?.blocked === true;
     if (linkedQuote && linkedQuote.payment_status !== 'unpaid') {
       throw new DomainError('ORDER_PAYMENT_PROPOSED', 409, 'Báo giá gốc của đơn hàng này đã ghi nhận thanh toán');
     }
@@ -858,6 +879,7 @@ export const salesOrderPaymentReminderSource = defineQuery({
         orderId: order.id,
         issuerEntityId: order.issuer_entity_id,
         quoteId: order.quote_id,
+        quotePaymentCode: linkedQuote?.payment_code ?? null,
         paymentCode: order.payment_code,
         total: money(order.total).toFixed(),
         currency: order.currency,
@@ -865,6 +887,13 @@ export const salesOrderPaymentReminderSource = defineQuery({
       });
       if (lookup.status === 'ok') {
         const info = lookup.value;
+        if (info.hasPartialCollection) {
+          throw new DomainError(
+            'ORDER_PAYMENT_PROPOSED',
+            409,
+            'Đơn hàng này đã có khoản thu một phần, hãy kiểm tra trước khi gửi nhắc thanh toán',
+          );
+        }
         const pcPending = info.paymentCollection?.status === 'pending' && Boolean(info.paymentCollection.qrData);
         const localQr =
           buildLocalOrderVietQr({
@@ -894,6 +923,7 @@ export const salesOrderPaymentReminderSource = defineQuery({
       bankNote: setting?.bank_note ?? null,
       itemCount: Number(lineCountRow?.n ?? 0),
       localizationPack: tenant?.localization_pack === 'global' ? 'global' : 'vn',
+      aiBlocked,
     };
   },
 });

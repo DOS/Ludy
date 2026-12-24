@@ -722,15 +722,15 @@ export const salesOrderSendPaymentLinkApproved = defineCommand({
     });
     ctx.audit({
       approved_command: 'crm.sales_order.send_payment_link_approved',
-      orderId: input.payload.orderId,
-      conversationId: input.payload.conversationId,
+      orderId: order.id,
+      conversationId: conv.id,
       linkId: link.linkId,
       messageId: reply.messageId,
     });
     // Strictly non-sensitive IDs only: never persist the raw capability token or message text in proposal.result.
     return {
-      orderId: input.payload.orderId,
-      conversationId: input.payload.conversationId,
+      orderId: order.id,
+      conversationId: conv.id,
       linkId: link.linkId,
       messageId: reply.messageId,
       seq: reply.seq,

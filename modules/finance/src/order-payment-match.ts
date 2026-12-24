@@ -286,7 +286,7 @@ export const financeOrderPaymentMatches = defineQuery({
 });
 
 // Read-only Finance port for seller-side VietQR bank account + Tingee payment collection lookup (#12303).
-// Mirrors the exact Finance lookup logic inside ludy_crm.sales_order_link_view(text).
+// Mirrors the exact Finance lookup logic used by the public sales order payment view.
 export const financeOrderVietQrInfo = defineQuery({
   name: 'finance.bank.order_vietqr_info',
   input: zFinanceOrderVietQrInfoQuery,
@@ -318,6 +318,7 @@ export const financeOrderVietQrInfo = defineQuery({
       ])
       .where('org_id', '=', ctx.orgId)
       .where('legal_entity_id', '=', input.issuerEntityId)
+      .where('provider', '=', 'tingee')
       .where((eb) => {
         const orderCond = eb.and([
           eb('reference_kind', '=', 'sales_order'),

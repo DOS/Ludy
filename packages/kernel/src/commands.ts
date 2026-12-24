@@ -165,6 +165,8 @@ const PROPOSAL_COMMANDS = new Set([
   ...ENGAGE_PROPOSALS.map((p) => p.command),
   // Campaign reply opt-out suppression proposed by Uy (#9834): runs kernel.mail.suppression.add as the approving owner or admin.
   'email.reply.suppress_approved',
+  // Recurring retainer renewal quote + check-in proposed by Dy (#12304, Wave E2): runs crm.quote.save as the approving owner or admin.
+  'crm.retainer.renewal_approve',
 ]);
 // The proposals a user may ask for and their preparers: PROPOSAL_PREPARERS in proposal-resubmit.ts.
 const ADMINS = ['owner', 'admin'] as const;
@@ -767,6 +769,7 @@ const SYSTEM_PREPARERS = {
   'ads.campaign.launch': 'ads.autoboost.prepare_approval',
   'finance.voucher.record': 'finance.payment_collection.prepare_receipt',
   'email.reply.suppress_approved': 'email.reply.prepare_suppression',
+  'crm.retainer.renewal_approve': 'crm.retainer.prepare_renewal_proposal',
 } as const;
 
 // The system files a proposal on a person's behalf (never in their name): the request is authored by the system, so with no person among its authors any eligible owner or admin approves
@@ -774,7 +777,10 @@ const SYSTEM_PREPARERS = {
 // database's gate. A draft is asked once: the preparer refuses a draft that already has a request.
 export const requestSystemProposal = defineCommand({
   name: 'kernel.proposal.request_system',
-  input: z.strictObject({ command: z.enum(['ads.campaign.launch', 'finance.voucher.record', 'email.reply.suppress_approved']), input: z.record(z.string(), z.unknown()) }),
+  input: z.strictObject({
+    command: z.enum(['ads.campaign.launch', 'finance.voucher.record', 'email.reply.suppress_approved', 'crm.retainer.renewal_approve']),
+    input: z.record(z.string(), z.unknown()),
+  }),
   risk: 'R1',
   sideEffect: 'internal',
   access: 'system',
@@ -809,6 +815,14 @@ export const requestSystemProposal = defineCommand({
         .where('source', '=', 'auto')
         .where('state', 'in', ['requested', 'live'])
         .execute();
+    }
+    if (draft.command === 'crm.retainer.renewal_approve' && typeof draft.payload.cycleId === 'string') {
+      await ctx.run('crm.retainer.link_proposal', {
+        cycleId: draft.payload.cycleId,
+        proposalId: proposal.id,
+        checkinDraft: typeof draft.payload.checkinDraft === 'string' ? draft.payload.checkinDraft : '',
+        aiOrigin: draft.payload.aiOrigin === 'ai' ? 'ai' : 'deterministic',
+      });
     }
     ctx.audit({ proposal_id: proposal.id, proposal_command: draft.command, requested_by: 'system' });
     await ctx.activity('kernel.proposal', proposal.id, 'proposal.created', 'Hệ thống tạo đề xuất');
@@ -1111,6 +1125,10 @@ export const BULK_ITEM_REFUSALS: ReadonlySet<string> = new Set([
   'NOT_OWN_SALE',
   'SALE_OTHER_ENTITY',
   'OWN_INVOICE',
+  // CRM recurring retainer renewal proposals (#12304): skip cancelled or already-quoted items without aborting the batch.
+  'RETAINER_CANCELLED',
+  'RETAINER_CYCLE_ALREADY_QUOTED',
+  'RETAINER_CYCLE_NOT_FOUND',
   // A line's account against its direction (#430): revenue on a sale line only.
   'NOT_REVENUE_ACCOUNT',
   'REVENUE_ACCOUNT_ON_PURCHASE',

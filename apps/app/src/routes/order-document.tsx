@@ -10,7 +10,7 @@ import { isSafeHttpsUrl, type OrderPublicDocument } from '@ludy/kernel-contract'
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
-import { ErrorText, isEmailAddress, Logo, ScreenTitle, Spinner } from '../components/ui.tsx';
+import { ErrorText, isEmailAddress, Logo, PageSkeleton, ScreenTitle } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { apiUrl } from '../lib/api-base.ts';
 import { errorMessage } from '../lib/api.ts';
@@ -91,7 +91,7 @@ const mailOf = (email: string): string | null => {
 
 const hasPercent = (value: string): boolean => !/^0*(\.0*)?$/.test(value);
 
-const SHIPMENT_STATUS_KEYS = new Set([
+const SHIPMENT_STATUS_KEYS = [
   'queued',
   'created',
   'picking',
@@ -103,7 +103,11 @@ const SHIPMENT_STATUS_KEYS = new Set([
   'returned',
   'cancelled',
   'lost',
-]);
+] as const;
+
+type ShipmentStatusKey = (typeof SHIPMENT_STATUS_KEYS)[number];
+const SHIPMENT_STATUS_SET = new Set<string>(SHIPMENT_STATUS_KEYS);
+const isShipmentStatusKey = (status: string): status is ShipmentStatusKey => SHIPMENT_STATUS_SET.has(status);
 
 export function OrderDocumentPage() {
   const token = useSyncExternalStore(subscribeToHash, orderTokenOfHash, orderTokenOfHash);
@@ -125,7 +129,7 @@ function OrderDocumentView({ token }: { token: string | null }) {
   const loading = token !== null && page.isLoading;
   const [copyStatus, setCopyStatus] = useState('');
 
-  const handleCopy = async (value: string, labelKey: 'copiedAccount' | 'copiedCode' | 'copiedTracking') => {
+  const handleCopy = async (value: string, labelKey: 'copiedAccount' | 'copiedAmount' | 'copiedCode' | 'copiedTracking') => {
     const ok = await copyTextToClipboard(value);
     setCopyStatus(ok ? t(`copy.${labelKey}`) : t('copy.failed'));
   };
@@ -134,9 +138,7 @@ function OrderDocumentView({ token }: { token: string | null }) {
     return (
       <main className="mx-auto max-w-3xl px-4 py-12" data-testid="order-document-loading">
         <ScreenTitle name={t('pageTitle')} />
-        <div className="flex justify-center py-12">
-          <Spinner />
-        </div>
+        <PageSkeleton />
       </main>
     );
   }
@@ -177,14 +179,15 @@ function OrderDocumentView({ token }: { token: string | null }) {
   const isConfirmed = doc.status === 'confirmed';
   const isPaid = doc.paymentStatus === 'paid';
   const pc = doc.paymentCollection;
-  const isAwaitingConfirm = isConfirmed && !isPaid && (doc.paymentStatus === 'proposed' || pc?.status === 'paid');
+  const hasPartialCollection = doc.hasPartialCollection === true;
+  const isAwaitingConfirm = isConfirmed && !isPaid && (doc.paymentStatus === 'proposed' || pc?.status === 'paid' || hasPartialCollection);
   const pcQrSvg = pc && pc.status === 'pending' && pc.qrData ? safeQrSvgPath(pc.qrData, 2) : null;
   const pcPayUrl = pc && pc.status === 'pending' && isSafeHttpsUrl(pc.paymentUrl) ? pc.paymentUrl : null;
   const showPc = Boolean(isConfirmed && !isPaid && !isAwaitingConfirm && pc && pc.status === 'pending' && (pcQrSvg?.ok || pcPayUrl));
   const vietQr = doc.vietQr;
   const vietQrSvg = vietQr && vietQr.status === 'pending' && vietQr.qrData ? safeQrSvgPath(vietQr.qrData, 2) : null;
   const showVietQr = Boolean(isConfirmed && !isPaid && !isAwaitingConfirm && !showPc && vietQr && vietQr.status === 'pending' && vietQrSvg?.ok);
-  const showBankNoteFallback = Boolean(isConfirmed && !isPaid && !isAwaitingConfirm && !showPc && !showVietQr && (doc.seller.bankNote || doc.paymentCode));
+  const showBankNoteFallback = Boolean(isConfirmed && !isPaid && !isAwaitingConfirm && !hasPartialCollection && !showPc && !showVietQr && (doc.seller.bankNote || doc.paymentCode));
   const phoneDial = doc.seller.phone ? dialOf(doc.seller.phone) : null;
   const phoneZalo = doc.seller.phone ? zaloOf(doc.seller.phone) : null;
   const sellerMail = doc.seller.email ? mailOf(doc.seller.email) : null;
@@ -320,9 +323,20 @@ function OrderDocumentView({ token }: { token: string | null }) {
               <div className="space-y-2.5 text-sm">
                 <p className="text-xs text-muted-foreground">{t('payment.collectionHint')}</p>
                 <dl className="space-y-1.5 text-xs">
-                  <div className="flex flex-wrap justify-between gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <dt className="text-muted-foreground">{t('payment.amountLabel')}</dt>
-                    <dd className="font-semibold text-foreground tabular-nums">{money(pc.amount)}</dd>
+                    <dd className="flex items-center gap-2">
+                      <span className="font-semibold text-foreground tabular-nums">{money(pc.amount)}</span>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className={PHONE_TARGET}
+                        onClick={() => void handleCopy(pc.amount, 'copiedAmount')}
+                      >
+                        {t('copy.button')}
+                      </Button>
+                    </dd>
                   </div>
                   {pc.bankCode && (
                     <div className="flex flex-wrap justify-between gap-2">
@@ -399,9 +413,20 @@ function OrderDocumentView({ token }: { token: string | null }) {
               <div className="space-y-2.5 text-sm">
                 <p className="text-xs text-muted-foreground">{t('payment.vietQrHint')}</p>
                 <dl className="space-y-2 text-xs">
-                  <div className="flex flex-wrap justify-between gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <dt className="text-muted-foreground">{t('payment.amountLabel')}</dt>
-                    <dd className="font-semibold text-foreground tabular-nums">{money(vietQr.amount)}</dd>
+                    <dd className="flex items-center gap-2">
+                      <span className="font-semibold text-foreground tabular-nums">{money(vietQr.amount)}</span>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className={PHONE_TARGET}
+                        onClick={() => void handleCopy(vietQr.amount, 'copiedAmount')}
+                      >
+                        {t('copy.button')}
+                      </Button>
+                    </dd>
                   </div>
                   {vietQr.bankCode && (
                     <div className="flex flex-wrap justify-between gap-2">
@@ -586,7 +611,7 @@ function OrderDocumentView({ token }: { token: string | null }) {
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span className="font-semibold uppercase text-foreground">{shipment.carrier}</span>
                         <Badge variant={shipment.status === 'delivered' ? 'success' : 'outline'}>
-                          {SHIPMENT_STATUS_KEYS.has(shipment.status)
+                          {isShipmentStatusKey(shipment.status)
                             ? t(`shipmentStatus.${shipment.status}`)
                             : shipment.status}
                         </Badge>
