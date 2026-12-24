@@ -30033,7 +30033,7 @@ export const en = {
       summaryShowing: 'Showing {shown, number} of {total, number} lines',
       summaryShowingPartial: 'Showing {shown, number} of first {loaded, number} loaded lines (partial)',
       summaryPartialNote: 'Totals and CSV cover only the first {loaded, number} loaded lines. Filter by bank account to see all lines.',
-      summaryExcludesReversed: 'Excludes {count, number} reversed {count, plural, one {entry} other {entries}} from posted totals.',
+      summaryExcludesReversed: 'Excludes {count, plural, one {# reversed entry} other {# reversed entries}} from posted totals.',
       liveSummary: '{title}: {shown, number} of {total, number} lines. Inflow {inflow}, outflow {outflow}, net {net}.',
       liveSummaryPartial: '{title}: {shown, number} of first {loaded, number} lines (partial). Inflow {inflow}, outflow {outflow}, net {net}.',
       filteredEmpty: 'No matched lines match the current filters.',

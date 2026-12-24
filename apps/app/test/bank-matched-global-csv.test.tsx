@@ -838,7 +838,9 @@ describe('BankMatchedPage & BankAccountNumbersCard Global COA (1010) SSR and mou
       expect(lastDownloadAnchor?.download).toContain('global-co-bank-matched-');
       expect(lastDownloadAnchor?.download?.endsWith('.csv')).toBe(true);
       expect(createdBlobs).toHaveLength(1);
-      const csvText = await createdBlobs[0]!.text();
+      const csvBytes = new Uint8Array(await createdBlobs[0]!.arrayBuffer());
+      expect(Array.from(csvBytes.slice(0, 3))).toEqual([0xef, 0xbb, 0xbf]);
+      const csvText = new TextDecoder('utf-8', { ignoreBOM: true }).decode(csvBytes);
       expect(csvText.startsWith(BANK_MATCHED_CSV_UTF8_BOM)).toBe(true);
       expect(csvText).toContain('BC-2026-001');
       expect(csvText).toContain('BN-2026-002');
