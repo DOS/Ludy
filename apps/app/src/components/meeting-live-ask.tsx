@@ -7,7 +7,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
-import { ASK_QUESTION_MAX, ASK_QUESTION_MIN, COWORKER_ROSTER, type AskAnswer, type MeetingSearchHit } from '@ludy/kernel-contract';
+import { ASK_QUESTION_MAX, ASK_QUESTION_MIN, type AskAnswer, type MeetingSearchHit } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
@@ -280,7 +280,6 @@ export function MeetingLiveAsk({
 
   const t = useTranslations('meetings.liveAsk');
   const ta = useTranslations('meetings.ask');
-  const gm = COWORKER_ROSTER.gm;
   const locale = resolveQuickTitleLocale(useLocale());
   const f = useFormat();
 
@@ -514,14 +513,14 @@ export function MeetingLiveAsk({
       <CardHeader className="pb-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <CardTitle role="heading" aria-level={2} className="text-base font-medium">
-            {t('title', { gm })}
+            {t('title')}
           </CardTitle>
           <Badge variant="outline" data-testid="live-ask-mode-badge">
             {liveNotes ? t('groundingLive') : t('groundingNotesOnly')}
           </Badge>
         </div>
         <CardDescription className="text-xs text-muted-foreground">
-          {liveNotes ? t('subtitle', { gm }) : t('subtitleNoLive', { gm })}
+          {liveNotes ? t('subtitle') : t('subtitleNoLive')}
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-3">
@@ -529,7 +528,7 @@ export function MeetingLiveAsk({
           <div className="space-y-1">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <Label htmlFor={inputId}>
-                {t('inputLabel', { gm })}
+                {t('inputLabel')}
               </Label>
               {charCount.visible && (
                 <span
@@ -555,7 +554,7 @@ export function MeetingLiveAsk({
               aria-describedby={describedBy}
               rows={2}
               maxLength={ASK_QUESTION_MAX}
-              placeholder={t('placeholder', { gm })}
+              placeholder={t('placeholder')}
               value={text}
               onChange={(e) => {
                 setText(e.target.value);
@@ -568,7 +567,7 @@ export function MeetingLiveAsk({
           <div
             className="flex flex-wrap items-center gap-2"
             role="group"
-            aria-label={t('promptsLabel', { gm })}
+            aria-label={t('promptsLabel')}
             data-testid="live-ask-chips"
           >
             {LIVE_ASK_SLASH_PROMPTS.map((prompt) => (
