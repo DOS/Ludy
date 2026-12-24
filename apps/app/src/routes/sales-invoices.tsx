@@ -2070,7 +2070,7 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
                     className="flex flex-wrap items-baseline gap-x-2 gap-y-1"
                   >
                     {summary.byCurrency.length > 1 && (
-                      <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] font-medium text-foreground">
+                      <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs font-medium text-foreground">
                         {group.currency}
                       </span>
                     )}
