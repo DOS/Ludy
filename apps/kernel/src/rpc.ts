@@ -9191,7 +9191,7 @@ export function createRpcHandler(
       note: os.conversations.note.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.note', input, { actor, orgId }))),
       linkContact: os.conversations.linkContact.handler(({ context, input }) =>
         inOrg(context, async (orgId, actor) => {
-          const linked = await runtime.execute('kernel.conversation.link_contact', input, { actor, orgId });
+          const linked = await runtime.execute<{ conversationId: string }>('kernel.conversation.link_contact', input, { actor, orgId });
           if (input.partyId && runtime.installed('crm')) {
             try {
               if (await runtime.appOn(orgId, 'crm')) {

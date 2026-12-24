@@ -314,7 +314,7 @@ export async function emailSignupFormSubmit(
       });
   }
 
-  if (result.partyId && result.recordAttribution && runtime.installed('crm')) {
+  if (result.partyId && result.recordAttribution && runtime.installed('crm') && (await runtime.appOn(result.orgId, 'crm', { fresh: true }))) {
     await runtime
       .execute(
         'crm.attribution.record',

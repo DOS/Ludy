@@ -18,7 +18,7 @@ import {
   type PipelineStage,
   type Quote,
 } from '@ludy/kernel-contract';
-import { Runtime, defineModule, defineQuery, type Actor, type UserActor } from '@ludy/kernel-runtime';
+import { Runtime, defineQuery, type Actor, type UserActor } from '@ludy/kernel-runtime';
 import { crmCommands, crmManifest, crmQueries, type AttributionBriefSourceOutput } from '../src/index.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -93,12 +93,6 @@ suite('CRM cross-channel attribution & UTM-to-revenue funnel on PostgreSQL (#123
     db = createDb(appPool);
     workerDb = createDb(workerPool);
 
-    const stubAdsManifest = defineModule({
-      id: 'ads',
-      dependsOn: ['kernel'],
-      tables: {},
-    });
-
     const stubAdsSpendQuery = defineQuery({
       name: 'ads.attribution.spend',
       input: z.strictObject({ fromDay: z.string(), toDay: z.string() }),
@@ -108,11 +102,11 @@ suite('CRM cross-channel attribution & UTM-to-revenue funnel on PostgreSQL (#123
 
     const commands = [...kernelCommands, ...crmCommands];
     const queries = [...kernelQueries({ inboundDomain: null }), ...crmQueries, stubAdsSpendQuery];
-    rt = new Runtime(db, { manifests: [kernelManifest, crmManifest, stubAdsManifest] }).register({
+    rt = new Runtime(db, { manifests: [kernelManifest.tables, crmManifest.tables] }).register({
       commands,
       queries,
     });
-    workerRt = new Runtime(workerDb, { manifests: [kernelManifest, crmManifest, stubAdsManifest] }).register({
+    workerRt = new Runtime(workerDb, { manifests: [kernelManifest.tables, crmManifest.tables] }).register({
       commands,
       queries,
     });
@@ -761,5 +755,132 @@ suite('CRM cross-channel attribution & UTM-to-revenue funnel on PostgreSQL (#123
     expect(dealLast?.source_kind).toBe('landing_page');
     expect(dealLast?.source_ref_id).toBe('promo-spring-slug');
     expect(Math.abs(dealLast!.touched_at.getTime() - submittedAt.getTime())).toBeLessThan(1000);
+  });
+
+  it('keeps distinct Meta campaign IDs separate during spend allocation when two campaigns share a display name', async () => {
+    const { orgId, owner, openStage, wonStage } = await seedOrg();
+    stubbedAdsSpend = {
+      hasConnectedAds: true,
+      accountSpend: [{ provider: 'meta_ads', currency: 'VND', spend: '10000000' }],
+      campaignSpend: [
+        { provider: 'meta_ads', externalObjectId: 'camp_same_1', objectName: 'Summer Sale', currency: 'VND', spend: '5000000' },
+        { provider: 'meta_ads', externalObjectId: 'camp_same_2', objectName: 'Summer Sale', currency: 'VND', spend: '5000000' },
+      ],
+      adToCampaign: [
+        { provider: 'meta_ads', externalAdId: 'ad_same_1', campaignExternalId: 'camp_same_1', campaignName: 'Summer Sale' },
+        { provider: 'meta_ads', externalAdId: 'ad_same_2', campaignExternalId: 'camp_same_2', campaignName: 'Summer Sale' },
+      ],
+    };
+
+    for (const [idx, adId] of ['ad_same_1', 'ad_same_2'].entries()) {
+      const p = await rt.execute<{ partyId: string }>(
+        'kernel.party.create',
+        { kind: 'person', name: `Khach Meta ${idx + 1}`, email: `same-name-${idx + 1}@attr.test` },
+        { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+      );
+      await workerRt.execute(
+        'crm.attribution.record',
+        { partyId: p.partyId, sourceKind: 'meta_ads', sourceRefId: adId },
+        { actor: SYSTEM, orgId, idempotencyKey: randomUUID() },
+      );
+      const d = await rt.execute<Deal>(
+        'crm.deal.create',
+        { partyId: p.partyId, title: `Deal Same Name ${idx + 1}`, amount: '15000000', currency: 'VND', expectedClose: null, stageId: openStage.id },
+        { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+      );
+      await rt.execute('crm.deal.move', { dealId: d.id, version: d.version, stageId: wonStage.id }, { actor: asUser(owner), orgId, idempotencyKey: randomUUID() });
+      await createConfirmedOrder({ orgId, owner, dealId: d.id, currency: 'VND', unitPrice: '15000000' });
+    }
+
+    const report = await rt.query<AttributionReport>('crm.attribution.report', { days: 30, model: 'first' }, { actor: asUser(owner), orgId });
+    const row = report.rows.find((r) => r.sourceKind === 'meta_ads' && r.utmCampaign === 'Summer Sale');
+    expect(row).toBeDefined();
+    expect(row!.leads).toBe(2);
+    expect(row!.wonDeals).toBe(2);
+    expect(row!.revenueByCurrency).toEqual([{ currency: 'VND', revenue: '30000000', wonDeals: 2 }]);
+    expect(row!.adSpendByCurrency).toEqual([{ currency: 'VND', spend: '10000000' }]);
+    expect(row!.roasByCurrency).toEqual([{ currency: 'VND', roas: '3.00' }]);
+  });
+
+  it('preserves both first-touch and returning last-touch UTMs when an unlinked web chat visitor returns from a second campaign', async () => {
+    stubbedAdsSpend = { hasConnectedAds: false, accountSpend: [], campaignSpend: [] };
+    const { orgId, owner } = await seedOrg();
+
+    const widgetId = randomUUID();
+    const sessionId = randomUUID();
+    const widgetKey = `wc_${randomUUID().replace(/-/g, '')}`;
+    await adminPool.query(
+      `INSERT INTO ludy_kernel.web_chat_widget (org_id, id, widget_key, enabled, title, allowed_origins, created_by, updated_by)
+       VALUES ($1, $2, $3, true, 'Widget Attr', ARRAY['https://example.test'], $4, $4)`,
+      [orgId, widgetId, widgetKey, owner],
+    );
+
+    const firstSent = new Date(Date.now() - 20 * 60 * 1000).toISOString();
+    const secondSent = new Date(Date.now() - 5 * 60 * 1000).toISOString();
+    const firstMsg = await workerRt.execute<{ conversationId: string | null }>(
+      'kernel.conversation.web_chat_ingest',
+      {
+        widgetId,
+        sessionId,
+        visitorName: 'Visitor A',
+        clientMessageId: randomUUID(),
+        sourceKind: 'external',
+        message: 'Chao shop, minh hoi goi A',
+        sentAt: firstSent,
+        utmSource: 'facebook',
+        utmMedium: 'cpc',
+        utmCampaign: 'camp_a',
+      },
+      { actor: SYSTEM, orgId, idempotencyKey: randomUUID() },
+    );
+    expect(firstMsg.conversationId).toBeTruthy();
+
+    await workerRt.execute(
+      'kernel.conversation.web_chat_ingest',
+      {
+        widgetId,
+        sessionId,
+        visitorName: 'Visitor A',
+        clientMessageId: randomUUID(),
+        sourceKind: 'external',
+        message: 'Minh quay lai tu chien dich B',
+        sentAt: secondSent,
+        utmSource: 'google',
+        utmMedium: 'cpc',
+        utmCampaign: 'camp_b',
+      },
+      { actor: SYSTEM, orgId, idempotencyKey: randomUUID() },
+    );
+
+    const party = await rt.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { kind: 'person', name: 'Khach Web Chat', email: 'webchat-returning@attr.test' },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    await rt.execute(
+      'kernel.conversation.link_contact',
+      { conversationId: firstMsg.conversationId!, partyId: party.partyId },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    await rt.execute(
+      'crm.attribution.record_from_conversation',
+      { conversationId: firstMsg.conversationId!, partyId: party.partyId },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+
+    const touches = (
+      await adminPool.query<{ touch_role: string; utm_source: string | null; utm_campaign: string | null }>(
+        `SELECT touch_role, utm_source, utm_campaign
+         FROM ludy_crm.attribution_touch
+         WHERE org_id = $1 AND party_id = $2 AND deal_id IS NULL
+         ORDER BY touch_role`,
+        [orgId, party.partyId],
+      )
+    ).rows;
+
+    expect(touches).toEqual([
+      { touch_role: 'first', utm_source: 'facebook', utm_campaign: 'camp_a' },
+      { touch_role: 'last', utm_source: 'google', utm_campaign: 'camp_b' },
+    ]);
   });
 });

@@ -476,7 +476,9 @@ export const dealCreate = defineCommand({
         changed_at: ctx.now,
       })
       .execute();
-    await snapshotDealAttribution(ctx, { dealId: row.id, partyId: input.partyId });
+    if (ctx.actor.type !== 'agent' && !(ctx.actor.type === 'user' && ctx.actor.mcp !== undefined)) {
+      await snapshotDealAttribution(ctx, { dealId: row.id, partyId: input.partyId });
+    }
     ctx.audit({ dealId: row.id, partyId: input.partyId, pipelineId: stage.pipelineId, stageId: stage.id, ownerUserId: owner, currency, ...(referredByPartyId ? { referredByPartyId } : {}) });
     await ctx.activity('kernel.party', input.partyId, 'deal.created', 'Tạo cơ hội bán hàng');
     return loadView(ctx, row.id);

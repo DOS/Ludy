@@ -343,6 +343,74 @@ suite('CRM cross-channel attribution security invariants (#12390)', () => {
     );
     expect(exported.length).toBeGreaterThanOrEqual(4); // first + last for contact, first + last for deal snapshot
 
+    // Non-owner (member) spoofing ludy.pdpl_erase GUC must be rejected by attribution_touch_immutable_guard.
+    const member = await upsertIdentity(appDb, {
+      issuer: 'test',
+      subject: randomUUID(),
+      email: `member-spoof-${randomUUID().slice(0, 6)}@attr-inv.test`,
+      name: 'Nhân viên không phải chủ',
+    });
+    await withClient(adminUrl, async (c) => {
+      await c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`, [orgA.orgId, member]);
+    });
+    await withClient(appUrl, async (c) => {
+      await c.query('BEGIN');
+      await c.query(`SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)`, [orgA.orgId, contextToken(member, orgA.orgId)]);
+      await c.query(`SELECT pg_catalog.set_config('ludy.pdpl_erase', $1, true)`, [orgA.orgId]);
+      await expect(
+        c.query(
+          `UPDATE ludy_crm.attribution_touch
+             SET source_ref_id = NULL,
+                 utm_source = NULL,
+                 utm_medium = NULL,
+                 utm_campaign = NULL,
+                 utm_content = NULL,
+                 referrer_host = NULL
+           WHERE org_id = $1 AND party_id = $2 AND deal_id IS NULL AND touch_role = 'first'`,
+          [orgA.orgId, orgA.partyId],
+        ),
+      ).rejects.toThrow(/ATTRIBUTION_FIRST_TOUCH_IMMUTABLE/);
+      await c.query('ROLLBACK');
+    });
+
+    // Seed an unlinked (party_id IS NULL) web-chat conversation carrying the erased email in its attribution/body
+    // to verify kernel.personal_data.erase scrubs unlinked conversations too, not only linked party conversations.
+    const unlinkedConvId = randomUUID();
+    const unlinkedEmail = `unlinked-${randomUUID().slice(0, 8)}@attr-inv.test`;
+    await withClient(adminUrl, async (c) => {
+      const connId = randomUUID();
+      await c.query(
+        `INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, status, connected_by)
+         VALUES ($1, $2, 'web_chat', $3, 'Web Chat', 'active', $4)`,
+        [orgA.orgId, connId, `wc-${connId}`, orgA.owner],
+      );
+      await c.query(
+        `INSERT INTO ludy_kernel.conversation (org_id, id, channel_connection_id, kind, external_thread_id, party_id, attribution)
+         VALUES ($1, $2, $3, 'dm', $4, NULL, $5::jsonb)`,
+        [
+          orgA.orgId,
+          unlinkedConvId,
+          connId,
+          `wc:${unlinkedConvId}`,
+          JSON.stringify({ utmSource: 'facebook', utmCampaign: unlinkedEmail }),
+        ],
+      );
+    });
+    await rt.execute(
+      'kernel.personal_data.erase',
+      { value: unlinkedEmail },
+      { actor: asMfa(orgA.owner), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+    );
+    await withClient(adminUrl, async (c) => {
+      const row = (
+        await c.query<{ attribution: unknown }>(`SELECT attribution FROM ludy_kernel.conversation WHERE org_id = $1 AND id = $2`, [
+          orgA.orgId,
+          unlinkedConvId,
+        ])
+      ).rows[0];
+      expect(row?.attribution).toBeNull();
+    });
+
     // PDPL erase scrubs utm_* / source_ref_id / referrer_host while keeping source_kind intact
     await rt.execute(
       'kernel.personal_data.erase',

@@ -44,7 +44,7 @@ CREATE TABLE IF NOT EXISTS ludy_crm.attribution_touch (
   created_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
   updated_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
   PRIMARY KEY (org_id, id),
-  CONSTRAINT attribution_touch_party_fk FOREIGN KEY (org_id, party_id) REFERENCES ludy_kernel.party (org_id, id),
+  CONSTRAINT attribution_touch_party_fk FOREIGN KEY (org_id, party_id) REFERENCES ludy_kernel.party (org_id, id) ON DELETE CASCADE,
   CONSTRAINT attribution_touch_deal_fk FOREIGN KEY (org_id, deal_id) REFERENCES ludy_crm.deal (org_id, id) ON DELETE CASCADE
 );
 
@@ -109,9 +109,23 @@ BEGIN
       ) THEN
         RETURN OLD;
       END IF;
+      -- Allow FK ON DELETE CASCADE when the parent party row has already been deleted.
+      IF NOT EXISTS (
+        SELECT 1 FROM ludy_kernel.party p WHERE p.org_id = OLD.org_id AND p.id = OLD.party_id
+      ) THEN
+        RETURN OLD;
+      END IF;
       RAISE EXCEPTION 'ATTRIBUTION_TOUCH_DELETE_FORBIDDEN' USING ERRCODE = '42501';
     END IF;
     RETURN OLD;
+  END IF;
+
+  -- Let PostgreSQL RLS WITH CHECK reject cross-org org_id moves with its standard 42501 policy error
+  -- instead of preempting it in BEFORE UPDATE (required by rls-matrix.db.test.ts).
+  IF NEW.org_id IS DISTINCT FROM OLD.org_id
+     AND ludy_kernel.ctx_org_id() IS NOT NULL
+     AND NEW.org_id IS DISTINCT FROM ludy_kernel.ctx_org_id() THEN
+    RETURN NEW;
   END IF;
 
   IF OLD.touch_role = 'first' OR OLD.deal_id IS NOT NULL THEN
@@ -132,9 +146,20 @@ BEGIN
       RETURN NEW;
     END IF;
 
-    -- Allow PDPL erasure scrubbing of optional reference/UTM fields to NULL while preserving structural keys.
+    -- Allow PDPL erasure scrubbing of optional reference/UTM fields to NULL while preserving structural keys,
+    -- strictly when executed by an authenticated org owner (never a non-owner or agent spoofing ludy.pdpl_erase).
     v_is_pdpl_scrub :=
       v_pdpl_org = OLD.org_id::text
+      AND ludy_kernel.ctx_actor_type() = 'user'
+      AND ludy_kernel.ctx_agent_id() IS NULL
+      AND ludy_kernel.ctx_org_id() = OLD.org_id
+      AND EXISTS (
+        SELECT 1
+          FROM ludy_kernel.tenant_member m
+         WHERE m.org_id = OLD.org_id
+           AND m.user_id = ludy_kernel.ctx_user_id()
+           AND m.role = 'owner'
+      )
       AND NEW.org_id IS NOT DISTINCT FROM OLD.org_id
       AND NEW.id IS NOT DISTINCT FROM OLD.id
       AND NEW.party_id IS NOT DISTINCT FROM OLD.party_id

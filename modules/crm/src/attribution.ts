@@ -92,6 +92,38 @@ export function parseStoredAttributionJson(raw: unknown): PublicUtmFields {
   return sanitizePublicUtmPayload(null);
 }
 
+export function parseStoredAttributionPair(raw: unknown): {
+  first: PublicUtmFields;
+  last: PublicUtmFields | null;
+} {
+  let obj: Record<string, unknown> | null = null;
+  if (typeof raw === 'string') {
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') obj = parsed as Record<string, unknown>;
+    } catch {
+      obj = null;
+    }
+  } else if (raw && typeof raw === 'object') {
+    obj = raw as Record<string, unknown>;
+  }
+  const first = sanitizePublicUtmPayload(obj);
+  const rawLast = obj?.last;
+  if (rawLast && typeof rawLast === 'object') {
+    const last = sanitizePublicUtmPayload(rawLast as Record<string, unknown>);
+    const differs =
+      last.utmSource !== first.utmSource ||
+      last.utmMedium !== first.utmMedium ||
+      last.utmCampaign !== first.utmCampaign ||
+      last.utmContent !== first.utmContent ||
+      last.referrerHost !== first.referrerHost;
+    if (hasAnyPublicUtm(last) && differs) {
+      return { first, last };
+    }
+  }
+  return { first, last: null };
+}
+
 export function deriveSourceKindFromConversation(params: {
   provider: string | null | undefined;
   referralAdId?: string | null | undefined;
@@ -303,6 +335,7 @@ export async function snapshotDealAttribution(
       campaign_id: string | null;
       attribution: unknown;
       opened_at: Date;
+      last_inbound_at: Date | null;
     }>`
       SELECT
         ch.provider,
@@ -310,7 +343,8 @@ export async function snapshotDealAttribution(
         c.lead_form_id,
         c.campaign_id,
         c.attribution,
-        c.opened_at
+        c.opened_at,
+        c.last_inbound_at
       FROM ludy_kernel.conversation c
       LEFT JOIN ludy_kernel.channel_connection ch
         ON ch.org_id = c.org_id
@@ -323,24 +357,43 @@ export async function snapshotDealAttribution(
 
     const conv = convRows[0];
     if (conv) {
-      const parsed = parseStoredAttributionJson(conv.attribution);
+      const pair = parseStoredAttributionPair(conv.attribution);
       const derivedKind = deriveSourceKindFromConversation({
         provider: conv.provider,
         referralAdId: conv.referral_ad_id,
         leadFormId: conv.lead_form_id,
         campaignId: conv.campaign_id,
       });
+      const sourceRef = conv.referral_ad_id ?? conv.lead_form_id ?? conv.campaign_id ?? null;
+      const firstAt = conv.opened_at ?? ctx.now;
       await recordPartyAttributionTouch(ctx, {
         partyId: params.partyId,
         sourceKind: derivedKind,
-        sourceRefId: conv.referral_ad_id ?? conv.lead_form_id ?? conv.campaign_id ?? null,
-        utmSource: parsed.utmSource,
-        utmMedium: parsed.utmMedium,
-        utmCampaign: parsed.utmCampaign,
-        utmContent: parsed.utmContent,
-        referrerHost: parsed.referrerHost,
-        touchedAt: conv.opened_at ?? ctx.now,
+        sourceRefId: sourceRef,
+        utmSource: pair.first.utmSource,
+        utmMedium: pair.first.utmMedium,
+        utmCampaign: pair.first.utmCampaign,
+        utmContent: pair.first.utmContent,
+        referrerHost: pair.first.referrerHost,
+        touchedAt: firstAt,
       });
+      if (pair.last) {
+        const lastAt =
+          conv.last_inbound_at && conv.last_inbound_at.getTime() >= firstAt.getTime()
+            ? conv.last_inbound_at
+            : ctx.now;
+        await recordPartyAttributionTouch(ctx, {
+          partyId: params.partyId,
+          sourceKind: derivedKind,
+          sourceRefId: sourceRef,
+          utmSource: pair.last.utmSource,
+          utmMedium: pair.last.utmMedium,
+          utmCampaign: pair.last.utmCampaign,
+          utmContent: pair.last.utmContent,
+          referrerHost: pair.last.referrerHost,
+          touchedAt: lastAt,
+        });
+      }
     } else {
       await recordPartyAttributionTouch(ctx, {
         partyId: params.partyId,
@@ -447,6 +500,7 @@ export const crmAttributionRecordFromConversation = defineCommand({
       campaign_id: string | null;
       attribution: unknown;
       opened_at: Date;
+      last_inbound_at: Date | null;
     }>`
       SELECT
         ch.provider,
@@ -454,7 +508,8 @@ export const crmAttributionRecordFromConversation = defineCommand({
         c.lead_form_id,
         c.campaign_id,
         c.attribution,
-        c.opened_at
+        c.opened_at,
+        c.last_inbound_at
       FROM ludy_kernel.conversation c
       LEFT JOIN ludy_kernel.channel_connection ch
         ON ch.org_id = c.org_id
@@ -473,29 +528,48 @@ export const crmAttributionRecordFromConversation = defineCommand({
     if (!conv) {
       return { recorded: false };
     }
-    const parsed = parseStoredAttributionJson(conv.attribution);
+    const pair = parseStoredAttributionPair(conv.attribution);
     const sourceKind = deriveSourceKindFromConversation({
       provider: conv.provider,
       referralAdId: conv.referral_ad_id,
       leadFormId: conv.lead_form_id,
       campaignId: conv.campaign_id,
     });
+    const sourceRef = conv.referral_ad_id ?? conv.lead_form_id ?? conv.campaign_id ?? null;
+    const firstAt = conv.opened_at ?? ctx.now;
     const result = await recordPartyAttributionTouch(ctx, {
       partyId: input.partyId,
       sourceKind,
-      sourceRefId: conv.referral_ad_id ?? conv.lead_form_id ?? conv.campaign_id ?? null,
-      utmSource: parsed.utmSource,
-      utmMedium: parsed.utmMedium,
-      utmCampaign: parsed.utmCampaign,
-      utmContent: parsed.utmContent,
-      referrerHost: parsed.referrerHost,
-      touchedAt: conv.opened_at ?? ctx.now,
+      sourceRefId: sourceRef,
+      utmSource: pair.first.utmSource,
+      utmMedium: pair.first.utmMedium,
+      utmCampaign: pair.first.utmCampaign,
+      utmContent: pair.first.utmContent,
+      referrerHost: pair.first.referrerHost,
+      touchedAt: firstAt,
     });
+    if (pair.last) {
+      const lastAt =
+        conv.last_inbound_at && conv.last_inbound_at.getTime() >= firstAt.getTime()
+          ? conv.last_inbound_at
+          : ctx.now;
+      await recordPartyAttributionTouch(ctx, {
+        partyId: input.partyId,
+        sourceKind,
+        sourceRefId: sourceRef,
+        utmSource: pair.last.utmSource,
+        utmMedium: pair.last.utmMedium,
+        utmCampaign: pair.last.utmCampaign,
+        utmContent: pair.last.utmContent,
+        referrerHost: pair.last.referrerHost,
+        touchedAt: lastAt,
+      });
+    }
     ctx.audit({
       partyId: input.partyId,
       conversationId: input.conversationId,
       sourceKind,
-      hasUtm: hasAnyPublicUtm(parsed),
+      hasUtm: hasAnyPublicUtm(pair.first) || (pair.last !== null && hasAnyPublicUtm(pair.last)),
     });
     return result;
   },
@@ -1053,6 +1127,7 @@ export async function loadAttributionReport(
 
   interface MutableBucket {
     key: string;
+    displayKey: string;
     sourceKind: AttributionSourceKind;
     utmSource: string | null;
     utmMedium: string | null;
@@ -1085,11 +1160,14 @@ export async function loadAttributionReport(
         utmMedium: raw.utm_medium,
         utmCampaign: resolvedCampaign,
       };
-      const key = makeGroupKey(fields);
+      const displayKey = makeGroupKey(fields);
+      // Keep distinct campaign external IDs separate during spend allocation even when two campaigns share a display name.
+      const key = `${displayKey}\u0000${campaignLookupKey ?? ''}`;
       let bucket = map.get(key);
       if (!bucket) {
         bucket = {
           key,
+          displayKey,
           ...fields,
           campaignLookupKey,
           leads: 0,
@@ -1098,8 +1176,6 @@ export async function loadAttributionReport(
           revenueMap: new Map(),
         };
         map.set(key, bucket);
-      } else if (!bucket.campaignLookupKey && campaignLookupKey) {
-        bucket.campaignLookupKey = campaignLookupKey;
       }
       bucket.leads += raw.leads;
       bucket.deals += raw.deals;
@@ -1240,7 +1316,70 @@ export async function loadAttributionReport(
   const totalDeals = totalDealsRes.rows[0]?.deals ?? 0;
   const totalWonDeals = totalDealsRes.rows[0]?.won_deals ?? 0;
 
-  const sortedBuckets = [...buckets.values()].sort((a, b) => {
+  // Fold per-campaign allocation buckets into display rows keyed by (sourceKind, utmSource, utmMedium, utmCampaign)
+  // while preserving exact spend sums and combined ROAS when distinct campaign IDs share a display name.
+  interface DisplayBucket {
+    displayKey: string;
+    sourceKind: AttributionSourceKind;
+    utmSource: string | null;
+    utmMedium: string | null;
+    utmCampaign: string | null;
+    leads: number;
+    deals: number;
+    wonDeals: number;
+    revenueMap: Map<string, { revenue: DecimalValue; wonDeals: number }>;
+    spendByCurrency: Map<string, DecimalValue>;
+    roasSourcesByCurrency: Map<string, Array<string | null>>;
+    mergedBucketCount: number;
+  }
+
+  const displayMap = new Map<string, DisplayBucket>();
+  for (const bucket of buckets.values()) {
+    let disp = displayMap.get(bucket.displayKey);
+    if (!disp) {
+      disp = {
+        displayKey: bucket.displayKey,
+        sourceKind: bucket.sourceKind,
+        utmSource: bucket.utmSource,
+        utmMedium: bucket.utmMedium,
+        utmCampaign: bucket.utmCampaign,
+        leads: 0,
+        deals: 0,
+        wonDeals: 0,
+        revenueMap: new Map(),
+        spendByCurrency: new Map(),
+        roasSourcesByCurrency: new Map(),
+        mergedBucketCount: 0,
+      };
+      displayMap.set(bucket.displayKey, disp);
+    }
+    disp.mergedBucketCount += 1;
+    disp.leads += bucket.leads;
+    disp.deals += bucket.deals;
+    disp.wonDeals += bucket.wonDeals;
+    for (const [curr, entry] of bucket.revenueMap.entries()) {
+      addCurrencyMap(disp.revenueMap, curr, entry.revenue.toFixed(), entry.wonDeals);
+    }
+    const alloc = bucketAdAllocation.get(bucket.key);
+    if (alloc) {
+      for (const [curr, amt] of alloc.spendByCurrency.entries()) {
+        disp.spendByCurrency.set(curr, (disp.spendByCurrency.get(curr) ?? money('0')).plus(amt));
+      }
+      for (const [curr, roas] of alloc.roasByCurrency.entries()) {
+        let arr = disp.roasSourcesByCurrency.get(curr);
+        if (!arr) {
+          arr = [];
+          disp.roasSourcesByCurrency.set(curr, arr);
+        }
+        arr.push(roas);
+      }
+    }
+  }
+
+  const sortedBuckets = [...displayMap.values()].sort((a, b) => {
+    const hasRevA = a.revenueMap.size > 0 ? 1 : 0;
+    const hasRevB = b.revenueMap.size > 0 ? 1 : 0;
+    if (hasRevB !== hasRevA) return hasRevB - hasRevA;
     if (b.wonDeals !== a.wonDeals) return b.wonDeals - a.wonDeals;
     if (b.deals !== a.deals) return b.deals - a.deals;
     if (b.leads !== a.leads) return b.leads - a.leads;
@@ -1258,17 +1397,24 @@ export async function loadAttributionReport(
 
   for (const bucket of sortedBuckets) {
     const revenueByCurrency = sortRevenueByCurrency(bucket.revenueMap);
-    const alloc = bucketAdAllocation.get(bucket.key);
-    const adSpendByCurrency = alloc ? sortSpendByCurrency(alloc.spendByCurrency) : [];
-    const roasByCurrency: AttributionCurrencyRoas[] = alloc
-      ? [...alloc.roasByCurrency.entries()]
-          .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-          .map(([currency, roas]) => ({ currency, roas }))
-      : [];
-    if (alloc) {
-      for (const [curr, amt] of alloc.spendByCurrency.entries()) {
-        filteredAdSpendMap.set(curr, (filteredAdSpendMap.get(curr) ?? money('0')).plus(amt));
-      }
+    const adSpendByCurrency = sortSpendByCurrency(bucket.spendByCurrency);
+    const roasByCurrency: AttributionCurrencyRoas[] = [...bucket.roasSourcesByCurrency.entries()]
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .map(([currency, roasList]) => {
+        if (bucket.mergedBucketCount === 1 && roasList.length === 1) {
+          return { currency, roas: roasList[0] ?? null };
+        }
+        // Merged distinct campaigns sharing a display name: recompute combined ROAS from combined revenue & spend
+        // unless any component had null ROAS (e.g. truncated or cross-currency mismatch).
+        if (roasList.some((r) => r === null)) {
+          return { currency, roas: null };
+        }
+        const combinedSpend = bucket.spendByCurrency.get(currency) ?? money('0');
+        const combinedRev = bucket.revenueMap.get(currency)?.revenue ?? money('0');
+        return { currency, roas: safeRoas(combinedRev, combinedSpend) };
+      });
+    for (const [curr, amt] of bucket.spendByCurrency.entries()) {
+      filteredAdSpendMap.set(curr, (filteredAdSpendMap.get(curr) ?? money('0')).plus(amt));
     }
 
     allRows.push({

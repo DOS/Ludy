@@ -10963,6 +10963,37 @@ export const personalDataErase = defineCommand({
         SELECT ludy_kernel.personal_data_erase_conversation_attachments(NULL::uuid[], ${probe.kind}, ${probeValue(probe)}) AS rows`.execute(ctx.trx);
       add('ludy_kernel.conversation_attachment.file_name', Number(erasedMatchingConvAttachments[0]?.rows ?? 0));
 
+      // Cross-channel attribution (#12390): scrub raw UTM/referrer JSON on any conversation (including unlinked
+      // party_id IS NULL web-chat threads) whose attribution JSON, identity, or messages match the erased subject.
+      const convAttrJsonMatch = projectSavedViewFiltersMatch(probe, sql.ref('c.attribution'));
+      const convAttrIdentityMatch = sql<boolean>`EXISTS (
+        SELECT 1
+          FROM ludy_kernel.conversation_identity ci
+         WHERE ci.org_id = c.org_id
+           AND ci.id = c.identity_id
+           AND (
+             ${freeTextMatch(probe, sql.ref('ci.display_name'))}
+             OR ${match('email', 'ci.external_user_id') ?? never}
+             OR ${match('phone', 'ci.external_user_id') ?? never}
+           )
+      )`;
+      const convAttrMessageMatch = sql<boolean>`EXISTS (
+        SELECT 1
+          FROM ludy_kernel.conversation_message cm
+         WHERE cm.org_id = c.org_id
+           AND cm.conversation_id = c.id
+           AND ${freeTextMatch(probe, sql.ref('cm.body'))}
+      )`;
+      const { rows: clearedMatchedConvAttribution } = await sql<{ id: string }>`
+        UPDATE ludy_kernel.conversation c
+           SET attribution = NULL,
+               updated_at = ${ctx.now}
+         WHERE c.org_id = ${ctx.orgId}::uuid
+           AND c.attribution IS NOT NULL
+           AND (${convAttrJsonMatch} OR ${convAttrIdentityMatch} OR ${convAttrMessageMatch})
+         RETURNING c.id`.execute(ctx.trx);
+      add('ludy_kernel.conversation.attribution', clearedMatchedConvAttribution.length);
+
       // Wake-driven Dy pre-meeting brief drafts quoting the probe in summary, points, or facts (#9751): redact inside !shortNumber.
       const briefSummaryMatch = freeTextMatch(probe, sql.ref('pb.summary'));
       const briefPointsMatch = projectSavedViewFiltersMatch(probe, sql.ref('pb.points'));

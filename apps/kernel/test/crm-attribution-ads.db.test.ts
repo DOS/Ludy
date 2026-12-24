@@ -65,11 +65,11 @@ suite('CRM attribution with real multi-provider ads.attribution.spend on Postgre
 
     const commands = [...kernelCommands, ...crmCommands, ...adsCommands];
     const queries = [...kernelQueries({ inboundDomain: null }), ...crmQueries, ...adsQueries];
-    rt = new Runtime(db, { manifests: [kernelManifest, crmManifest, adsManifest] }).register({
+    rt = new Runtime(db, { manifests: [kernelManifest.tables, crmManifest.tables, adsManifest.tables] }).register({
       commands,
       queries,
     });
-    workerRt = new Runtime(workerDb, { manifests: [kernelManifest, crmManifest, adsManifest] }).register({
+    workerRt = new Runtime(workerDb, { manifests: [kernelManifest.tables, crmManifest.tables, adsManifest.tables] }).register({
       commands,
       queries,
     });
