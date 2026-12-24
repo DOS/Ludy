@@ -103,11 +103,12 @@ const TINY_PNG_DATA_URL =
 function renderLocale(node: ReactNode, locale: 'vi' | 'en' = 'vi'): string {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return renderToStaticMarkup(
-    createElement(
-      IntlProvider,
-      { locale, messages: catalog(locale), timeZone: 'Asia/Ho_Chi_Minh' },
-      createElement(QueryClientProvider, { client: qc }, node),
-    ),
+    createElement(IntlProvider, {
+      locale,
+      messages: catalog(locale),
+      timeZone: 'Asia/Ho_Chi_Minh',
+      children: createElement(QueryClientProvider, { client: qc }, node),
+    }),
   );
 }
 
@@ -380,7 +381,7 @@ describe('SignaturePadModal & SignSettings caption composer SSR (#12486)', () =>
     expect(html).toContain('data-testid="signature-caption-counter"');
     expect(html).toContain('data-testid="signature-caption-live-preview"');
     expect(html).toContain('Kế toán trưởng - Phòng Tài chính');
-    expect(html).toContain('maxlength="80"');
+    expect(html).toContain('maxLength="80"');
     expect(html).toContain('min-h-11');
   });
 
@@ -414,21 +415,19 @@ describe('SignaturePadModal & SignSettings caption composer SSR (#12486)', () =>
   });
 
   it('maintains VI/EN i18n key parity and zero em or en dashes in caption copy', () => {
-    const viMsg = catalog('vi') as {
-      sign: { ceremony: Record<string, string>; settings: Record<string, string> };
-    };
-    const enMsg = catalog('en') as {
-      sign: { ceremony: Record<string, string>; settings: Record<string, string> };
-    };
+    const viMsg = catalog('vi');
+    const enMsg = catalog('en');
 
     const ceremonyKeys = ['captionLabel', 'captionPlaceholder', 'captionHint'] as const;
     for (const key of ceremonyKeys) {
-      expect(typeof viMsg.sign.ceremony[key]).toBe('string');
-      expect(typeof enMsg.sign.ceremony[key]).toBe('string');
-      expect(viMsg.sign.ceremony[key]!.length).toBeGreaterThan(0);
-      expect(enMsg.sign.ceremony[key]!.length).toBeGreaterThan(0);
-      expect(viMsg.sign.ceremony[key]).not.toMatch(/[\u2013\u2014]/);
-      expect(enMsg.sign.ceremony[key]).not.toMatch(/[\u2013\u2014]/);
+      const viVal = viMsg.sign.ceremony[key];
+      const enVal = enMsg.sign.ceremony[key];
+      expect(typeof viVal).toBe('string');
+      expect(typeof enVal).toBe('string');
+      expect(viVal.length).toBeGreaterThan(0);
+      expect(enVal.length).toBeGreaterThan(0);
+      expect(viVal).not.toMatch(/[\u2013\u2014]/);
+      expect(enVal).not.toMatch(/[\u2013\u2014]/);
     }
 
     const settingsKeys = [
@@ -438,12 +437,14 @@ describe('SignaturePadModal & SignSettings caption composer SSR (#12486)', () =>
       'signatureCaptionPreviewLabel',
     ] as const;
     for (const key of settingsKeys) {
-      expect(typeof viMsg.sign.settings[key]).toBe('string');
-      expect(typeof enMsg.sign.settings[key]).toBe('string');
-      expect(viMsg.sign.settings[key]!.length).toBeGreaterThan(0);
-      expect(enMsg.sign.settings[key]!.length).toBeGreaterThan(0);
-      expect(viMsg.sign.settings[key]).not.toMatch(/[\u2013\u2014]/);
-      expect(enMsg.sign.settings[key]).not.toMatch(/[\u2013\u2014]/);
+      const viVal = viMsg.sign.settings[key];
+      const enVal = enMsg.sign.settings[key];
+      expect(typeof viVal).toBe('string');
+      expect(typeof enVal).toBe('string');
+      expect(viVal.length).toBeGreaterThan(0);
+      expect(enVal.length).toBeGreaterThan(0);
+      expect(viVal).not.toMatch(/[\u2013\u2014]/);
+      expect(enVal).not.toMatch(/[\u2013\u2014]/);
     }
   });
 });
