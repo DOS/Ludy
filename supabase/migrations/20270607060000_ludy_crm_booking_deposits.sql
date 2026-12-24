@@ -721,7 +721,7 @@ BEGIN
           AND i.reference_kind = 'deposit'
           AND (i.reference_id = v_bk.id::text OR (v_bk.deposit_payment_code IS NOT NULL AND i.reference_id = v_bk.deposit_payment_code))
           AND (i.status IN ('partial', 'paid') OR COALESCE(i.paid_amount, 0) > 0)
-          AND NOT (v_bk.deposit_dismissed_source = 'payment_collection' AND v_bk.deposit_dismissed_ref_id = i.id)
+          AND (v_bk.deposit_dismissed_source IS DISTINCT FROM 'payment_collection' OR v_bk.deposit_dismissed_ref_id IS DISTINCT FROM i.id)
       ) INTO v_has_partial;
 
       IF NOT v_has_partial AND v_bk.deposit_payment_code IS NOT NULL THEN
@@ -733,7 +733,7 @@ BEGIN
             AND bl.amount > 0
             AND bl.value_date >= (v_bk.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
             AND pg_catalog.upper(COALESCE(bl.description, '') || ' ' || COALESCE(bl.bank_ref, '')) ~ ('(^|[^A-Z0-9])' || v_bk.deposit_payment_code || '([^A-Z0-9]|$)')
-            AND NOT (v_bk.deposit_dismissed_source = 'bank_feed' AND v_bk.deposit_dismissed_ref_id = bl.id)
+            AND (v_bk.deposit_dismissed_source IS DISTINCT FROM 'bank_feed' OR v_bk.deposit_dismissed_ref_id IS DISTINCT FROM bl.id)
         ) INTO v_has_partial;
       END IF;
     END IF;
@@ -771,6 +771,7 @@ BEGIN
         AND (i.reference_id = v_bk.id::text OR (v_bk.deposit_payment_code IS NOT NULL AND i.reference_id = v_bk.deposit_payment_code))
         AND i.amount = v_bk.deposit_amount
         AND i.currency = v_bk.deposit_currency
+        AND (v_bk.deposit_dismissed_source IS DISTINCT FROM 'payment_collection' OR v_bk.deposit_dismissed_ref_id IS DISTINCT FROM i.id)
         AND (
           i.status = 'paid'
           OR (
@@ -923,7 +924,7 @@ BEGIN
           AND i.reference_kind = 'deposit'
           AND (i.reference_id = v_bk.id::text OR (v_bk.deposit_payment_code IS NOT NULL AND i.reference_id = v_bk.deposit_payment_code))
           AND (i.status IN ('partial', 'paid') OR COALESCE(i.paid_amount, 0) > 0)
-          AND NOT (v_bk.deposit_dismissed_source = 'payment_collection' AND v_bk.deposit_dismissed_ref_id = i.id)
+          AND (v_bk.deposit_dismissed_source IS DISTINCT FROM 'payment_collection' OR v_bk.deposit_dismissed_ref_id IS DISTINCT FROM i.id)
       ) INTO v_has_partial;
 
       IF NOT v_has_partial AND v_bk.deposit_payment_code IS NOT NULL THEN
@@ -935,7 +936,7 @@ BEGIN
             AND bl.amount > 0
             AND bl.value_date >= (v_bk.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
             AND pg_catalog.upper(COALESCE(bl.description, '') || ' ' || COALESCE(bl.bank_ref, '')) ~ ('(^|[^A-Z0-9])' || v_bk.deposit_payment_code || '([^A-Z0-9]|$)')
-            AND NOT (v_bk.deposit_dismissed_source = 'bank_feed' AND v_bk.deposit_dismissed_ref_id = bl.id)
+            AND (v_bk.deposit_dismissed_source IS DISTINCT FROM 'bank_feed' OR v_bk.deposit_dismissed_ref_id IS DISTINCT FROM bl.id)
         ) INTO v_has_partial;
       END IF;
     END IF;
@@ -973,6 +974,7 @@ BEGIN
         AND (i.reference_id = v_bk.id::text OR (v_bk.deposit_payment_code IS NOT NULL AND i.reference_id = v_bk.deposit_payment_code))
         AND i.amount = v_bk.deposit_amount
         AND i.currency = v_bk.deposit_currency
+        AND (v_bk.deposit_dismissed_source IS DISTINCT FROM 'payment_collection' OR v_bk.deposit_dismissed_ref_id IS DISTINCT FROM i.id)
         AND (
           i.status = 'paid'
           OR (

@@ -63,6 +63,7 @@ import { isFinanceActive, resolveQuoteIssuerEntityId } from './quote-stock-catal
 
 const STAFF: readonly MemberRole[] = ['owner', 'admin', 'member'];
 const EXPIRE_BATCH_MAX = 200;
+const EXPIRE_PAGES_MAX = 5;
 const SYNC_BOOKINGS_MAX = 200;
 const SYNC_PAGES_MAX = 5;
 const SYNC_RETRY_CHUNK_SIZE = 25;
@@ -525,6 +526,8 @@ async function loadBookingDepositInfo(
       currency: 'VND',
       depositStatus,
       canShowPay,
+      dismissedCollectionRefId:
+        row.deposit_dismissed_source === 'payment_collection' ? row.deposit_dismissed_ref_id : null,
     });
     if (lookup.status === 'ok') {
       financeInfo = lookup.value;
@@ -714,41 +717,54 @@ export const bookingExpireDeposits = defineCommand({
   sideEffect: 'external',
   access: 'system',
   handler: async (ctx): Promise<{ expired: number; bookingIds: string[]; proposed?: number; truncated?: boolean }> => {
-    const due = await ctx.trx
-      .selectFrom('ludy_crm.booking')
-      .select([
-        'id',
-        'calendar_event_id',
-        'hold_event_ids',
-        'revision',
-        'party_id',
-        'party_unverified',
-        'event_type_id',
-        'deposit_payment_code',
-        'deposit_amount',
-        'deposit_currency',
-        'deposit_dismissed_source',
-        'deposit_dismissed_ref_id',
-        'created_at',
-      ])
-      .where('org_id', '=', ctx.orgId)
-      .where('status', '=', 'awaiting_deposit')
-      .where('deposit_status', '=', 'pending')
-      .where('deposit_expires_at', '<=', ctx.now)
-      .orderBy('deposit_expires_at', 'asc')
-      .orderBy('id', 'asc')
-      .limit(EXPIRE_BATCH_MAX)
-      .forUpdate()
-      .execute();
+    const financeOn = await isFinanceActive(ctx);
+    const legalEntityId = financeOn ? await resolveQuoteIssuerEntityId(ctx) : null;
 
-    if (due.length === 0) return { expired: 0, bookingIds: [] };
-
-    const protectedIds = new Set<string>();
+    const expiredBookingIds: string[] = [];
     const proposedIds: string[] = [];
     let anyTruncated = false;
+    let cursor: { expiresAtText: string; id: string } | null = null;
 
-    if (await isFinanceActive(ctx)) {
-      const legalEntityId = await resolveQuoteIssuerEntityId(ctx);
+    // Page past protected holds (partial, abnormal, or truncated) with a bounded microsecond-exact cursor
+    // so protected rows at the front of the queue never starve newer unpaid holds (#12388).
+    for (let page = 0; page < EXPIRE_PAGES_MAX && expiredBookingIds.length < EXPIRE_BATCH_MAX; page += 1) {
+      let query = ctx.trx
+        .selectFrom('ludy_crm.booking')
+        .select([
+          'id',
+          'calendar_event_id',
+          'hold_event_ids',
+          'revision',
+          'party_id',
+          'party_unverified',
+          'event_type_id',
+          'deposit_payment_code',
+          'deposit_amount',
+          'deposit_currency',
+          'deposit_dismissed_source',
+          'deposit_dismissed_ref_id',
+          'created_at',
+          sql<string>`deposit_expires_at::text`.as('deposit_expires_at_text'),
+        ])
+        .where('org_id', '=', ctx.orgId)
+        .where('status', '=', 'awaiting_deposit')
+        .where('deposit_status', '=', 'pending')
+        .where('deposit_expires_at', '<=', ctx.now);
+      if (cursor) {
+        query = query.where(sql<boolean>`(deposit_expires_at, id) > (${cursor.expiresAtText}::timestamptz, ${cursor.id}::uuid)`);
+      }
+
+      const due = await query
+        .orderBy('deposit_expires_at', 'asc')
+        .orderBy('id', 'asc')
+        .limit(EXPIRE_BATCH_MAX)
+        .forUpdate()
+        .execute();
+
+      if (due.length === 0) break;
+
+      const protectedIds = new Set<string>();
+
       if (legalEntityId) {
         const candidates: FinanceBookingDepositMatchCandidate[] = due.flatMap((row) => {
           if (row.deposit_currency !== 'VND' || !row.deposit_payment_code || row.deposit_amount === null) return [];
@@ -849,64 +865,68 @@ export const bookingExpireDeposits = defineCommand({
           }
         }
       }
-    }
 
-    const toExpire = due.filter((row) => !protectedIds.has(row.id));
-    if (toExpire.length === 0) {
-      if (proposedIds.length > 0 || anyTruncated) {
-        ctx.audit({
-          expired: 0,
-          bookingIds: [],
-          ...(proposedIds.length > 0 ? { proposed: proposedIds.length, proposedIds } : {}),
-          ...(anyTruncated ? { truncated: true } : {}),
-        });
+      const remainingBudget = EXPIRE_BATCH_MAX - expiredBookingIds.length;
+      const toExpire = due.filter((row) => !protectedIds.has(row.id)).slice(0, remainingBudget);
+      if (toExpire.length > 0) {
+        const pageBookingIds: string[] = [];
+        const eventIds: string[] = [];
+        for (const row of toExpire) {
+          pageBookingIds.push(row.id);
+          if (row.calendar_event_id) eventIds.push(row.calendar_event_id);
+          for (const h of row.hold_event_ids) eventIds.push(h);
+        }
+
+        if (eventIds.length > 0) {
+          await ctx.trx
+            .updateTable('ludy_kernel.calendar_event')
+            .set({ status: 'cancelled', cancelled_at: ctx.now })
+            .where('org_id', '=', ctx.orgId)
+            .where('id', 'in', [...new Set(eventIds)])
+            .where('status', '=', 'active')
+            .execute();
+        }
+
+        await ctx.trx
+          .updateTable('ludy_crm.booking')
+          .set({
+            status: 'deposit_expired',
+            deposit_status: 'expired',
+            deposit_expired_at: ctx.now,
+            revision: sql`revision + 1`,
+          })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', 'in', pageBookingIds)
+          .where('status', '=', 'awaiting_deposit')
+          .where('deposit_status', '=', 'pending')
+          .execute();
+
+        for (const id of pageBookingIds) {
+          await ctx.emit('crm.booking.deposit_expired', { booking_id: id });
+          expiredBookingIds.push(id);
+        }
       }
-      return {
-        expired: 0,
-        bookingIds: [],
-        ...(proposedIds.length > 0 ? { proposed: proposedIds.length } : {}),
+
+      if (due.length < EXPIRE_BATCH_MAX) break;
+      const last = due[due.length - 1];
+      if (!last?.deposit_expires_at_text) break;
+      cursor = { expiresAtText: last.deposit_expires_at_text, id: last.id };
+    }
+
+    if (expiredBookingIds.length > 0 || proposedIds.length > 0 || anyTruncated) {
+      ctx.audit({
+        expired: expiredBookingIds.length,
+        bookingIds: expiredBookingIds,
+        ...(proposedIds.length > 0 ? { proposed: proposedIds.length, proposedIds } : {}),
         ...(anyTruncated ? { truncated: true } : {}),
-      };
+      });
     }
-
-    const bookingIds: string[] = [];
-    const eventIds: string[] = [];
-    for (const row of toExpire) {
-      bookingIds.push(row.id);
-      if (row.calendar_event_id) eventIds.push(row.calendar_event_id);
-      for (const h of row.hold_event_ids) eventIds.push(h);
-    }
-
-    if (eventIds.length > 0) {
-      await ctx.trx
-        .updateTable('ludy_kernel.calendar_event')
-        .set({ status: 'cancelled', cancelled_at: ctx.now })
-        .where('org_id', '=', ctx.orgId)
-        .where('id', 'in', [...new Set(eventIds)])
-        .where('status', '=', 'active')
-        .execute();
-    }
-
-    await ctx.trx
-      .updateTable('ludy_crm.booking')
-      .set({
-        status: 'deposit_expired',
-        deposit_status: 'expired',
-        deposit_expired_at: ctx.now,
-        revision: sql`revision + 1`,
-      })
-      .where('org_id', '=', ctx.orgId)
-      .where('id', 'in', bookingIds)
-      .where('status', '=', 'awaiting_deposit')
-      .where('deposit_status', '=', 'pending')
-      .execute();
-
-    for (const id of bookingIds) {
-      await ctx.emit('crm.booking.deposit_expired', { booking_id: id });
-    }
-
-    ctx.audit({ expired: bookingIds.length, bookingIds, ...(proposedIds.length > 0 ? { proposed: proposedIds.length, proposedIds } : {}) });
-    return { expired: bookingIds.length, bookingIds, ...(proposedIds.length > 0 ? { proposed: proposedIds.length } : {}) };
+    return {
+      expired: expiredBookingIds.length,
+      bookingIds: expiredBookingIds,
+      ...(proposedIds.length > 0 ? { proposed: proposedIds.length } : {}),
+      ...(anyTruncated ? { truncated: true } : {}),
+    };
   },
 });
 

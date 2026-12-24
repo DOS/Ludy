@@ -690,6 +690,7 @@ export const zFinanceBookingDepositVietQrInfoQuery = z.strictObject({
   currency: z.literal('VND'),
   depositStatus: z.enum(BOOKING_DEPOSIT_STATUSES),
   canShowPay: z.boolean(),
+  dismissedCollectionRefId: zId.nullable().optional(),
 });
 export type FinanceBookingDepositVietQrInfoQuery = z.infer<typeof zFinanceBookingDepositVietQrInfoQuery>;
 
