@@ -36,6 +36,8 @@ export interface RecorderSnapshot {
   // The recording being uploaded (a recovered one or the one just stopped).
   busyId: string | null;
   withVideo: boolean;
+  // Whether live notes were opted in for the active recording; false when idle.
+  liveNotes: boolean;
   // The org the running recording belongs to; null when none runs.
   slug: string | null;
   // The meeting being recorded; null when no live recording is active.
@@ -202,7 +204,7 @@ const requestWakeLock = async (): Promise<{ release(): Promise<void> } | null> =
   }
 };
 
-const IDLE: RecorderSnapshot = { phase: 'idle', error: null, busyId: null, withVideo: false, slug: null, meetingId: null, stream: null, context: null };
+const IDLE: RecorderSnapshot = { phase: 'idle', error: null, busyId: null, withVideo: false, liveNotes: false, slug: null, meetingId: null, stream: null, context: null };
 // The longest a sign-out or an org switch waits for the recording to be saved; the copy stays on the device if the upload is still running.
 const SAVE_WAIT_MS = 60_000;
 const MAX_MS = MAX_MEETING_SECONDS * 1000;
@@ -417,7 +419,7 @@ async function cleanupUnstartedCapture(
   const finalError = abortStart ? null : error;
   quiet = false;
   abortStart = false;
-  patch({ phase: 'idle', slug: null, meetingId: null, stream: null, context: null, error: finalError });
+  patch({ phase: 'idle', liveNotes: false, slug: null, meetingId: null, stream: null, context: null, error: finalError });
 }
 
 export async function startRecording(input: StartInput): Promise<void> {
@@ -433,7 +435,7 @@ export async function startRecording(input: StartInput): Promise<void> {
     partyId: input.partyId?.trim() ?? '',
     dealId: input.dealId?.trim() ?? '',
   };
-  patch({ phase: 'starting', error: null, withVideo, slug, meetingId: null, context: activeContext });
+  patch({ phase: 'starting', error: null, withVideo, liveNotes: input.liveNotes, slug, meetingId: null, context: activeContext });
   const result = await prepareCapture<MediaStream, MediaRecorder>({
     openStore: async () => void (await store.list(scope)),
     getStream: () =>
@@ -530,7 +532,7 @@ export async function startRecording(input: StartInput): Promise<void> {
   if (result.status === 'aborted') {
     quiet = false;
     abortStart = false;
-    patch({ phase: 'idle', slug: null, meetingId: null, stream: null, context: null });
+    patch({ phase: 'idle', liveNotes: false, slug: null, meetingId: null, stream: null, context: null });
     return;
   }
   if (result.status === 'failed') {
@@ -541,6 +543,7 @@ export async function startRecording(input: StartInput): Promise<void> {
     }
     patch({
       phase: 'idle',
+      liveNotes: false,
       slug: null,
       meetingId: null,
       stream: null,
@@ -634,7 +637,7 @@ export async function startRecording(input: StartInput): Promise<void> {
     }
     quiet = false;
     abortStart = false;
-    patch({ phase: 'idle', slug: null, meetingId: null, error: errorMessage(err), stream: null, context: null });
+    patch({ phase: 'idle', liveNotes: false, slug: null, meetingId: null, error: errorMessage(err), stream: null, context: null });
   }
 }
 
@@ -759,7 +762,7 @@ async function onStopped(l: Live): Promise<void> {
   } catch (err) {
     // The devices are released in finally; nothing can be uploaded without the recording's details.
     const [stillBusy = null] = inFlight;
-    patch({ phase: 'idle', busyId: stillBusy, slug: null, meetingId: null, context: null, stream: null, error: `${translate('record.uploadFailed')} ${errorMessage(err)}` });
+    patch({ phase: 'idle', liveNotes: false, busyId: stillBusy, slug: null, meetingId: null, context: null, stream: null, error: `${translate('record.uploadFailed')} ${errorMessage(err)}` });
     quiet = false;
     return;
   } finally {
@@ -788,7 +791,7 @@ async function onStopped(l: Live): Promise<void> {
     // uploadRecording returns the recorder to 'idle'; this covers a failure before it ran.
     if (state.phase === 'uploading') {
       const [stillBusy = null] = inFlight;
-      patch({ phase: 'idle', busyId: stillBusy, slug: null, meetingId: null, context: null });
+      patch({ phase: 'idle', liveNotes: false, busyId: stillBusy, slug: null, meetingId: null, context: null });
       quiet = false;
     }
   }
@@ -866,7 +869,7 @@ export async function uploadRecording(store: ChunkStore, slug: string, meta: Rec
     inFlight.delete(meta.id);
     // Another upload still running keeps the list busy, so a Retry of it cannot start it twice.
     const [stillBusy = null] = inFlight;
-    patch({ busyId: stillBusy, ...(justStopped ? { phase: 'idle' as const, slug: null, meetingId: null, context: null } : {}) });
+    patch({ busyId: stillBusy, ...(justStopped ? { phase: 'idle' as const, liveNotes: false, slug: null, meetingId: null, context: null } : {}) });
     if (justStopped) quiet = false;
   }
 }

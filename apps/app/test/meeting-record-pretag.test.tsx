@@ -204,6 +204,7 @@ vi.mock('../src/lib/api.ts', async () => {
       state.uploadCalls.push({ meetingId, kind, file });
     }),
     sendLiveChunk: vi.fn(),
+    assembleLivePieces: vi.fn(),
   };
 });
 

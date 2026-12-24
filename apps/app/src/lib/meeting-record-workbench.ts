@@ -3,13 +3,70 @@
 // quick-tag timestamp insertion with NOTES_BODY_MAX code-point guard, pre-recording countdown pills,
 // start-readiness blocker detection, Vietnamese diacritic-insensitive live transcript filtering,
 // and sanitized plain-text copy formatters. Zero RPCs; works 100% with AI off.
-import { NOTES_BODY_MAX, WRITTEN_CONSENT_METHODS, type ActionItemView, type LiveLine, type MeetingConsentPolicy, type MeetingResults } from '@ludy/kernel-contract';
+import { ASK_QUESTION_MAX, NOTES_BODY_MAX, WRITTEN_CONSENT_METHODS, type ActionItemView, type LiveLine, type MeetingConsentPolicy, type MeetingResults } from '@ludy/kernel-contract';
 import { formatClock, startBlocker } from '@ludy/meeting-recorder';
 import { foldWord } from './search-fold.ts';
 import { foldSegmentWords, parseSearchTerms } from './transcript-search.ts';
 
-export const SCRATCHPAD_QUICK_TAGS = ['decision', 'action', 'question'] as const;
+export const SCRATCHPAD_QUICK_TAGS = ['important', 'action', 'decision', 'pricing'] as const;
 export type ScratchpadQuickTag = (typeof SCRATCHPAD_QUICK_TAGS)[number];
+
+export interface ScratchpadBookmark {
+  readonly time: string;
+  readonly seconds: number;
+  readonly tag: ScratchpadQuickTag | 'legacy';
+  readonly tagLabel: string;
+  readonly text: string;
+}
+
+export const LIVE_ASK_SLASH_COMMANDS = ['/nhacviec', '/camket', '/phanhoi', '/tomtat'] as const;
+export type LiveAskSlashCommand = (typeof LIVE_ASK_SLASH_COMMANDS)[number];
+
+export interface LiveAskSlashPrompt {
+  readonly id: 'action_items' | 'commitments' | 'reply' | 'summary';
+  readonly command: LiveAskSlashCommand;
+  readonly label: { readonly vi: string; readonly en: string };
+  readonly question: { readonly vi: string; readonly en: string };
+}
+
+export const LIVE_ASK_SLASH_PROMPTS: readonly LiveAskSlashPrompt[] = Object.freeze([
+  Object.freeze({
+    id: 'action_items',
+    command: '/nhacviec',
+    label: Object.freeze({ vi: 'Nhắc việc', en: 'Action items' }),
+    question: Object.freeze({
+      vi: 'Liệt kê các việc cần làm, người phụ trách và hạn chót được nhắc tới trong cuộc họp đến lúc này.',
+      en: 'List the action items, owners, and deadlines mentioned so far in this meeting.',
+    }),
+  }),
+  Object.freeze({
+    id: 'commitments',
+    command: '/camket',
+    label: Object.freeze({ vi: 'Cam kết & giá', en: 'Commitments & pricing' }),
+    question: Object.freeze({
+      vi: 'Những cam kết, mức giá, chiết khấu hoặc điều khoản nào đã được nhắc tới trong cuộc họp đến lúc này?',
+      en: 'What commitments, pricing, discounts, or terms have been mentioned so far in this meeting?',
+    }),
+  }),
+  Object.freeze({
+    id: 'reply',
+    command: '/phanhoi',
+    label: Object.freeze({ vi: 'Gợi ý phản hồi', en: 'Draft reply' }),
+    question: Object.freeze({
+      vi: 'Dựa trên nội dung vừa trao đổi và thông tin trước họp, tôi nên làm rõ hoặc phản hồi điểm nào tiếp theo?',
+      en: 'Based on the live discussion and pre-meeting context, what points should I clarify or respond to next?',
+    }),
+  }),
+  Object.freeze({
+    id: 'summary',
+    command: '/tomtat',
+    label: Object.freeze({ vi: 'Tóm tắt nhanh', en: 'Quick recap' }),
+    question: Object.freeze({
+      vi: 'Tóm tắt ngắn gọn những ý chính và quyết định quan trọng từ đầu cuộc họp đến giờ.',
+      en: 'Briefly summarize the key points and decisions from the start of this meeting so far.',
+    }),
+  }),
+]);
 
 export const RECORD_STARTING_SOON_WINDOW_MS = 5 * 60_000;
 export const RECORD_COUNTDOWN_MAX_WINDOW_MS = 60 * 60_000;
@@ -58,15 +115,31 @@ export interface RunningVyNotesSnapshot {
 
 const QUICK_TAG_LABELS: Record<'vi' | 'en', Record<ScratchpadQuickTag, string>> = {
   vi: {
-    decision: 'Quyết định',
+    important: 'Quan trọng',
     action: 'Việc cần làm',
-    question: 'Câu hỏi',
+    decision: 'Quyết định',
+    pricing: 'Giá/Chốt',
   },
   en: {
-    decision: 'Decision',
+    important: 'Important',
     action: 'Action',
-    question: 'Question',
+    decision: 'Decision',
+    pricing: 'Pricing/Deal',
   },
+};
+
+const BOOKMARK_LINE_RE = /^\[((?:(\d{1,2}):)?(\d{1,2}):(\d{2}))\]\s+\[([^\]]+)\](?:\s*(.*))?$/;
+const BOOKMARK_TAG_ALIASES: Record<string, ScratchpadQuickTag | 'legacy'> = {
+  'quan trong': 'important',
+  important: 'important',
+  'viec can lam': 'action',
+  action: 'action',
+  'quyet dinh': 'decision',
+  decision: 'decision',
+  'gia/chot': 'pricing',
+  'pricing/deal': 'pricing',
+  'cau hoi': 'legacy',
+  question: 'legacy',
 };
 
 const MAX_CLOCK_SECONDS = 99 * 3600 + 59 * 60 + 59;
@@ -294,6 +367,59 @@ export function insertScratchpadQuickTag(
     return { ok: false, reason: 'too_long' };
   }
   return { ok: true, value: next, cursor: before.length + insertion.length };
+}
+
+/**
+ * Extracts timestamped Moment Bookmarks (`[MM:SS] [Tag] ...`) from scratchpad notes for the live
+ * bookmark counter and preview. Backward-tolerant for legacy `[Câu hỏi]` / `[Question]` tags.
+ */
+export function extractScratchpadBookmarks(text: string): ScratchpadBookmark[] {
+  if (typeof text !== 'string' || text.trim() === '') return [];
+  const bookmarks: ScratchpadBookmark[] = [];
+  for (const rawLine of text.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (trimmed === '') continue;
+    const match = BOOKMARK_LINE_RE.exec(trimmed);
+    if (!match) continue;
+    const time = match[1] ?? '';
+    const hours = match[2] === undefined ? 0 : Number(match[2]);
+    const minutes = Number(match[3]);
+    const seconds = Number(match[4]);
+    if (!Number.isInteger(hours) || !Number.isInteger(minutes) || !Number.isInteger(seconds)) continue;
+    if (seconds >= 60 || (match[2] !== undefined && minutes >= 60)) continue;
+    const rawTagLabel = cleanInlineText(match[5] ?? '');
+    if (rawTagLabel === '') continue;
+    const foldedTag = foldWord(rawTagLabel);
+    const resolvedTag = Object.hasOwn(BOOKMARK_TAG_ALIASES, foldedTag) ? BOOKMARK_TAG_ALIASES[foldedTag] : undefined;
+    if (resolvedTag === undefined) continue;
+    bookmarks.push({
+      time,
+      seconds: hours * 3600 + minutes * 60 + seconds,
+      tag: resolvedTag,
+      tagLabel: rawTagLabel,
+      text: cleanInlineText(match[6] ?? ''),
+    });
+  }
+  return bookmarks;
+}
+
+/**
+ * Expands a leading Live Ask Vy slash command (`/nhacviec`, `/camket`, `/phanhoi`, `/tomtat`)
+ * into its full localized prompt (optionally preserving trailing user context), bounded to `ASK_QUESTION_MAX`.
+ */
+export function resolveLiveAskSlashPrompt(input: string, locale: 'vi' | 'en' = 'vi'): string {
+  if (typeof input !== 'string') return '';
+  const trimmed = cleanInlineText(input);
+  if (trimmed === '' || !trimmed.startsWith('/')) return trimmed;
+  const spaceIdx = trimmed.search(/\s/);
+  const command = (spaceIdx === -1 ? trimmed : trimmed.slice(0, spaceIdx)).toLowerCase();
+  const rest = spaceIdx === -1 ? '' : trimmed.slice(spaceIdx).trim();
+  const match = LIVE_ASK_SLASH_PROMPTS.find((entry) => entry.command === command);
+  if (!match) return trimmed;
+  const safeLocale = normalizeLocale(locale);
+  const expanded = match.question[safeLocale];
+  const combined = rest !== '' ? `${expanded} ${rest}` : expanded;
+  return combined.length <= ASK_QUESTION_MAX ? combined : combined.slice(0, ASK_QUESTION_MAX).trimEnd();
 }
 
 /** Sanitizes a recording title for readiness checks and submission (strips lone surrogates, bidi/control/fillers, NFC). */
