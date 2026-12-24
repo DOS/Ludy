@@ -9,10 +9,11 @@ import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { Skeleton } from '@ludy/ui/components/skeleton';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
-import { CardSkeleton, DataTable, Empty, ErrorText, ListSkeleton, LoadError, PageHeader } from '../components/ui.tsx';
+import { CardSkeleton, DataTable, Empty, ErrorText, LoadError, PageHeader, TableSkeleton } from '../components/ui.tsx';
 import { PortalSyncPanel } from '../components/portal-sync.tsx';
 import { getConfig } from '../lib/auth.ts';
 import { keepEntity } from '../lib/legal-entity-choice.ts';
@@ -116,12 +117,12 @@ function ItemRow({ item, slug, direction }: { item: ReconcileItem; slug: string;
             </Badge>
           ))}
           {item.ludy?.kind === 'proposal' && (
-            <Link to="/$slug/inbox/$id" params={{ slug, id: item.ludy.id }} className="text-xs text-link underline-offset-4 hover:underline">
+            <Link to="/$slug/inbox/$id" params={{ slug, id: item.ludy.id }} className="inline-flex items-center rounded-sm text-xs text-link underline-offset-4 hover:underline focus-visible:outline-none max-md:min-h-11 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring">
               {t('openProposal')}
             </Link>
           )}
           {item.ludy?.kind === 'document' && (
-            <Link to="/$slug/documents" params={{ slug }} className="text-xs text-link underline-offset-4 hover:underline">
+            <Link to="/$slug/documents" params={{ slug }} className="inline-flex items-center rounded-sm text-xs text-link underline-offset-4 hover:underline focus-visible:outline-none max-md:min-h-11 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring">
               {t('openDocuments')}
             </Link>
           )}
@@ -138,11 +139,13 @@ function Section({ outcome, items, total, folded, slug, direction }: { outcome: 
   // The server lists the first items of a long section; the count and the summary still cover all of them.
   const truncated = total > items.length ? <p className="mt-2 text-sm text-muted-foreground">{t('truncatedSection', { shown: items.length, total })}</p> : null;
   const table = (
-    <DataTable numeric={[3, 4]} head={[t('columns.issueDate'), t('columns.invoice'), sales ? t('sale.columns.buyer') : t('columns.seller'), t('columns.portalTotal'), t('columns.ludyTotal'), t('columns.notes')]}>
-      {items.map((item) => (
-        <ItemRow key={`${item.portal?.listId ?? 'ludy'}-${item.portal?.rowNo ?? item.ludy?.id}`} item={item} slug={slug} direction={direction} />
-      ))}
-    </DataTable>
+    <div className="accounting-table-region">
+      <DataTable numeric={[3, 4]} head={[t('columns.issueDate'), t('columns.invoice'), sales ? t('sale.columns.buyer') : t('columns.seller'), t('columns.portalTotal'), t('columns.ludyTotal'), t('columns.notes')]}>
+        {items.map((item) => (
+          <ItemRow key={`${item.portal?.listId ?? 'ludy'}-${item.portal?.rowNo ?? item.ludy?.id}`} item={item} slug={slug} direction={direction} />
+        ))}
+      </DataTable>
+    </div>
   );
   const title = t(`${prefix}.${outcome}.title`, { count: String(total) });
   if (folded) {
@@ -196,7 +199,7 @@ function MissingInvoiceRequest({ period, missing, editor, canManage, slug, legal
           <AlertTitle>{t('noContact')}</AlertTitle>
           <AlertDescription>
             {canManage ? (
-              <Link to="/$slug/settings" params={{ slug }} className="text-link underline-offset-4 hover:underline">
+              <Link to="/$slug/settings" params={{ slug }} className="inline-flex items-center rounded-sm text-link underline-offset-4 hover:underline focus-visible:outline-none max-md:min-h-11 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring">
                 {t('noContactManage')}
               </Link>
             ) : (
@@ -209,6 +212,7 @@ function MissingInvoiceRequest({ period, missing, editor, canManage, slug, legal
         <div className="mt-3 flex flex-wrap items-end gap-3">
           {missing > 0 && contact && (
             <Button
+              className="max-md:min-h-11 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring"
               loading={send.isPending}
               onClick={() => {
                 send.reset();
@@ -223,7 +227,7 @@ function MissingInvoiceRequest({ period, missing, editor, canManage, slug, legal
             <span className="text-subtle-foreground">{t('reminder')}</span>
             <NativeSelect
               aria-label={t('reminder')}
-              className="mt-1 w-36"
+              className="mt-1 w-36 max-md:min-h-11 pointer-coarse:[&_select]:min-h-11"
               value={data.reminderDay ?? ''}
               disabled={reminder.isPending}
               onChange={(e) => reminder.mutate({ day: e.target.value ? Number(e.target.value) : null })}
@@ -240,12 +244,12 @@ function MissingInvoiceRequest({ period, missing, editor, canManage, slug, legal
         </div>
       )}
       {send.data && (
-        <p role="status" className={`mt-2 text-sm ${send.data.status === 'suppressed' ? 'text-warning' : 'text-muted-foreground'}`}>
+        <p role="status" aria-live="polite" className={`accounting-panel-reveal mt-2 text-sm ${send.data.status === 'suppressed' ? 'text-warning' : 'text-muted-foreground'}`}>
           {send.data.status === 'suppressed' ? t('suppressed') : t('queued')}
         </p>
       )}
       {(send.error || reminder.error) && (
-        <div className="mt-2">
+        <div className="accounting-panel-reveal mt-2">
           <ErrorText>{errorMessage(send.error ?? reminder.error)}</ErrorText>
         </div>
       )}
@@ -380,12 +384,12 @@ export function PortalListPage() {
           editor ? (
             <>
               {canSync && !sales && (
-                <Button size="lg" variant="outline" onClick={() => setSyncOpen(true)} disabled={syncOpen}>
+                <Button size="lg" variant="outline" className="max-md:min-h-11 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring" onClick={() => setSyncOpen(true)} disabled={syncOpen}>
                   {t('sync.open')}
                 </Button>
               )}
               <input ref={input} type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" className="hidden" aria-label={t('upload')} onChange={(e) => choose(e.target.files?.[0])} />
-              <Button loading={importList.isPending} size="lg" onClick={() => input.current?.click()} disabled={importList.isPending || !entity.ready}>
+              <Button loading={importList.isPending} size="lg" className="max-md:min-h-11 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring" onClick={() => input.current?.click()} disabled={importList.isPending || !entity.ready}>
                 {t('upload')}
               </Button>
             </>
@@ -409,7 +413,7 @@ export function PortalListPage() {
       >
         <TabsList aria-label={t('title')}>
           {(['purchase', 'sale'] as const).map((d) => (
-            <TabsTrigger key={d} value={d} className="flex-none px-3">
+            <TabsTrigger key={d} value={d} className="flex-none px-3 max-md:min-h-11 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring">
               {t(`tabs.${d}`)}
             </TabsTrigger>
           ))}
@@ -421,7 +425,7 @@ export function PortalListPage() {
                 <div className="mb-4 flex flex-wrap items-end gap-3">
         <label className="text-xs">
           <span className="text-subtle-foreground">{tv('kind')}</span>
-          <NativeSelect aria-label={tv('kind')} className="mt-1 w-32" value={choice.kind} onChange={(e) => setChoice(switchKind(choice, e.target.value as PeriodKind))}>
+          <NativeSelect aria-label={tv('kind')} className="mt-1 w-32 max-md:min-h-11 pointer-coarse:[&_select]:min-h-11" value={choice.kind} onChange={(e) => setChoice(switchKind(choice, e.target.value as PeriodKind))}>
             <NativeSelectOption value="month">{tv('month')}</NativeSelectOption>
             <NativeSelectOption value="quarter">{tv('quarter')}</NativeSelectOption>
           </NativeSelect>
@@ -430,7 +434,7 @@ export function PortalListPage() {
           <span className="text-subtle-foreground">{choice.kind === 'month' ? tv('month') : tv('quarter')}</span>
           <NativeSelect
             aria-label={choice.kind === 'month' ? tv('month') : tv('quarter')}
-            className="mt-1 w-28"
+            className="mt-1 w-28 max-md:min-h-11 pointer-coarse:[&_select]:min-h-11"
             value={choice.index}
             onChange={(e) => setChoice({ ...choice, index: Number(e.target.value) })}>
             {indexes.map((n) => (
@@ -442,7 +446,7 @@ export function PortalListPage() {
         </label>
         <label className="text-xs">
           <span className="text-subtle-foreground">{tv('year')}</span>
-          <NativeSelect aria-label={tv('year')} className="mt-1 w-28" value={choice.year} onChange={(e) => setChoice({ ...choice, year: Number(e.target.value) })}>
+          <NativeSelect aria-label={tv('year')} className="mt-1 w-28 max-md:min-h-11 pointer-coarse:[&_select]:min-h-11" value={choice.year} onChange={(e) => setChoice({ ...choice, year: Number(e.target.value) })}>
             {yearOptions().map((y) => (
               <NativeSelectOption key={y} value={y}>
                 {y}
@@ -450,7 +454,10 @@ export function PortalListPage() {
             ))}
           </NativeSelect>
         </label>
-        {data && <p className="pb-1.5 text-sm text-muted-foreground">{t('range', { from: f.date(data.period.from), to: f.date(data.period.to) })}</p>}
+        {/* Always on the page, so a screen reader hears the period whose comparison is on screen when it arrives. */}
+        <p className="pb-1.5 text-sm text-muted-foreground" role="status" aria-live="polite" data-testid="portal-live-status">
+          {data ? t('range', { from: f.date(data.period.from), to: f.date(data.period.to) }) : null}
+        </p>
       </div>
 
       {canSync && !sales && syncOpen && (
@@ -471,11 +478,19 @@ export function PortalListPage() {
       )}
 
       {report.isPending ? (
-        <ListSkeleton />
+        <div aria-busy="true" className="accounting-shimmer space-y-8" data-testid="portal-list-skeleton">
+          <CardSkeleton className="min-h-[140px]" />
+          <div>
+            <Skeleton className="mb-2 h-6 w-48" />
+            <TableSkeleton columns={5} rows={3} rowClassName="min-h-11 py-2" />
+          </div>
+        </div>
       ) : report.error ? (
-        <ErrorText>{errorMessage(report.error)}</ErrorText>
+        <div className="accounting-panel-reveal">
+          <ErrorText>{errorMessage(report.error)}</ErrorText>
+        </div>
       ) : data ? (
-        <div className="space-y-8">
+        <div className="accounting-entry-reveal space-y-8">
           <Card className="block p-4">
             <h2 className="text-sm font-medium text-foreground">{t('howTitle')}</h2>
             <ol className="mt-2 list-decimal space-y-1 pl-5 text-sm text-muted-foreground">
@@ -491,41 +506,43 @@ export function PortalListPage() {
             {data.lists.length === 0 ? (
               <Empty title={t('noLists')} hint={t(`${sx}noListsHint`)} />
             ) : (
-              <DataTable head={[t('columns.file'), t('columns.importedAt'), t('columns.listRange'), t('columns.status'), '']}>
-                {data.lists.map((list) => (
-                  <TableRow key={list.id}>
-                    <TableCell className="text-foreground">{list.filename}</TableCell>
-                    <TableCell className="text-muted-foreground tabular-nums">{f.dateTime(list.createdAt)}</TableCell>
-                    <TableCell className="text-muted-foreground">
-                      {list.listFrom && list.listTo ? t('listRange', { from: f.date(list.listFrom), to: f.date(list.listTo) }) : '-'}
-                    </TableCell>
-                    <TableCell>
-                      {list.status === 'pending' ? (
-                        <Badge variant="brand">{t('listStatus.pending')}</Badge>
-                      ) : list.status === 'done' ? (
-                        <div className="flex flex-wrap gap-1">
-                          <Badge variant="success">{t('listStatus.done', { count: list.rowCount ?? 0 })}</Badge>
-                          {list.skippedCount > 0 && <Badge variant="warning">{t('listStatus.skipped', { count: list.skippedCount })}</Badge>}
-                          {list.ownSalesCount > 0 && <Badge variant="outline">{t(`${sx}listStatus.ownSales`, { count: list.ownSalesCount })}</Badge>}
-                          {list.otherBuyerCount > 0 && <Badge variant="outline">{t(`${sx}listStatus.otherBuyers`, { count: list.otherBuyerCount })}</Badge>}
-                        </div>
-                      ) : (
-                        <div className="space-y-1">
-                          <Badge variant="destructive">{t('listStatus.failed')}</Badge>
-                          {list.error && <p className="text-xs text-destructive">{list.error}</p>}
-                        </div>
-                      )}
-                    </TableCell>
-                    <TableCell className="text-right">
-                      {editor && (
-                        <Button variant="ghost" size="sm" disabled={removeList.isPending} onClick={() => removeList.mutate({ listId: list.id })}>
-                          {t('remove')}
-                        </Button>
-                      )}
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </DataTable>
+              <div className="accounting-table-region">
+                <DataTable head={[t('columns.file'), t('columns.importedAt'), t('columns.listRange'), t('columns.status'), '']}>
+                  {data.lists.map((list) => (
+                    <TableRow key={list.id}>
+                      <TableCell className="text-foreground">{list.filename}</TableCell>
+                      <TableCell className="text-muted-foreground tabular-nums">{f.dateTime(list.createdAt)}</TableCell>
+                      <TableCell className="text-muted-foreground">
+                        {list.listFrom && list.listTo ? t('listRange', { from: f.date(list.listFrom), to: f.date(list.listTo) }) : '-'}
+                      </TableCell>
+                      <TableCell>
+                        {list.status === 'pending' ? (
+                          <Badge variant="brand" className="accounting-status-badge">{t('listStatus.pending')}</Badge>
+                        ) : list.status === 'done' ? (
+                          <div className="flex flex-wrap gap-1">
+                            <Badge variant="success" className="accounting-status-badge">{t('listStatus.done', { count: list.rowCount ?? 0 })}</Badge>
+                            {list.skippedCount > 0 && <Badge variant="warning">{t('listStatus.skipped', { count: list.skippedCount })}</Badge>}
+                            {list.ownSalesCount > 0 && <Badge variant="outline">{t(`${sx}listStatus.ownSales`, { count: list.ownSalesCount })}</Badge>}
+                            {list.otherBuyerCount > 0 && <Badge variant="outline">{t(`${sx}listStatus.otherBuyers`, { count: list.otherBuyerCount })}</Badge>}
+                          </div>
+                        ) : (
+                          <div className="space-y-1">
+                            <Badge variant="destructive" className="accounting-status-badge">{t('listStatus.failed')}</Badge>
+                            {list.error && <p className="text-xs text-destructive">{list.error}</p>}
+                          </div>
+                        )}
+                      </TableCell>
+                      <TableCell className="text-right">
+                        {editor && (
+                          <Button variant="ghost" size="sm" className="max-md:min-h-11 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring" disabled={removeList.isPending} onClick={() => removeList.mutate({ listId: list.id })}>
+                            {t('remove')}
+                          </Button>
+                        )}
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </DataTable>
+              </div>
             )}
           </section>
 
@@ -569,7 +586,7 @@ export function PortalListPage() {
                       </div>
                       <Button
                         variant="ghost"
-                        className="min-h-11"
+                        className="min-h-11 focus-visible:ring-2 focus-visible:ring-ring"
                         loading={exportXlsx.isPending}
                         disabled={exportXlsx.isPending || !entity.ready}
                         onClick={() => {
@@ -581,7 +598,11 @@ export function PortalListPage() {
                         {t('threeWay.exportXlsx')}
                       </Button>
                     </div>
-                    {exportXlsx.error && <ErrorText>{errorMessage(exportXlsx.error)}</ErrorText>}
+                    {exportXlsx.error && (
+                      <div className="accounting-panel-reveal">
+                        <ErrorText>{errorMessage(exportXlsx.error)}</ErrorText>
+                      </div>
+                    )}
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 lg:grid-cols-5">
                       <Card className="block p-4">
                         <p className="text-xs text-subtle-foreground">{t('threeWay.portalCard')}</p>
@@ -626,7 +647,7 @@ export function PortalListPage() {
                             type="button"
                             size="sm"
                             variant={active ? 'default' : 'outline'}
-                            className="min-h-11 px-3"
+                            className="min-h-11 px-3 focus-visible:ring-2 focus-visible:ring-ring"
                             aria-pressed={active}
                             onClick={() => setFilterKey(key)}
                             data-testid={`portal-filter-${key}`}
@@ -648,7 +669,7 @@ export function PortalListPage() {
                               type="button"
                               size="sm"
                               variant={active ? 'default' : 'outline'}
-                              className="min-h-11 px-3"
+                              className="min-h-11 px-3 focus-visible:ring-2 focus-visible:ring-ring"
                               aria-pressed={active}
                               onClick={() => setCategoryKey(key)}
                               data-testid={`portal-category-${key}`}
@@ -678,7 +699,7 @@ export function PortalListPage() {
                   ))}
                 </div>
               </section>
-              <div className="space-y-1 text-sm text-muted-foreground">
+              <div className="space-y-1 text-sm text-muted-foreground" role="status" aria-live="polite" data-testid="portal-summary-status">
                 <p>{t(`${sx}summaryLine`, { portal: data.summary.portalInvoices, matched: data.summary.matched, inbox: data.summary.inInbox })}</p>
                 {data.summary.unvaluedCount > 0 && (
                   <p className="text-warning" data-testid="portal-unvalued-summary">

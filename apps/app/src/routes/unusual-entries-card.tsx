@@ -13,6 +13,7 @@ import { Card } from '@ludy/ui/components/card';
 import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
 import { InfoPopover } from '@ludy/ui/components/info-popover';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { Skeleton } from '@ludy/ui/components/skeleton';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, orpc } from '../lib/api.ts';
 import { defaultMonth, pickerMonths } from '../lib/expense-variance.ts';
@@ -57,7 +58,7 @@ function HitRow({ hit, note, slug, canMark, legalEntityId }: { hit: UnusualEntry
       </p>
       <p className="mt-1 text-sm text-foreground">{detail}</p>
       {note && (
-        <div className="mt-2" data-testid={`unusual-note-${hit.rule}-${hit.entryId}`}>
+        <div className="accounting-panel-reveal mt-2" data-testid={`unusual-note-${hit.rule}-${hit.entryId}`}>
           <p className="text-xs font-medium text-muted-foreground">{t('note.by')}</p>
           <p className="mt-0.5 text-sm text-foreground">{note}</p>
           <p className="mt-0.5 text-xs text-subtle-foreground">{t('note.caution')}</p>
@@ -70,17 +71,21 @@ function HitRow({ hit, note, slug, canMark, legalEntityId }: { hit: UnusualEntry
           search={{ from: hit.entryDate, to: hit.entryDate }}
           hash={`entry-${hit.entryId}`}
           aria-label={t('openLabel', { date })}
-          className={buttonVariants({ variant: 'outline', size: 'sm' }) + ' min-h-11 md:min-h-8'}
+          className={buttonVariants({ variant: 'outline', size: 'sm' }) + ' min-h-11 md:min-h-8 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring'}
         >
           {t('open')}
         </Link>
         {canMark && (
-          <Button type="button" size="sm" variant="outline" className="min-h-11 md:min-h-8" disabled={mark.isPending} aria-label={t('markLabel', { date })} onClick={() => mark.mutate()}>
+          <Button type="button" size="sm" variant="outline" className="min-h-11 md:min-h-8 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring" disabled={mark.isPending} aria-label={t('markLabel', { date })} onClick={() => mark.mutate()}>
             {mark.isPending ? t('marking') : t('mark')}
           </Button>
         )}
       </div>
-      {mark.isError && <ErrorText>{t('markError')}</ErrorText>}
+      {mark.isError && (
+        <div className="accounting-panel-reveal mt-2">
+          <ErrorText>{t('markError')}</ErrorText>
+        </div>
+      )}
     </li>
   );
 }
@@ -107,11 +112,13 @@ export function UnusualEntriesList({
       ) : data.hits.length === 0 ? (
         <p className="text-sm text-muted-foreground">{t('none')}</p>
       ) : (
-        <ul>
-          {data.hits.map((hit) => (
-            <HitRow key={`${hit.rule}:${hit.entryId}`} hit={hit} note={noteFor(notes, hit)} slug={slug} canMark={canMark} legalEntityId={data.legalEntityId} />
-          ))}
-        </ul>
+        <div className="accounting-table-region -mx-1 px-1">
+          <ul>
+            {data.hits.map((hit) => (
+              <HitRow key={`${hit.rule}:${hit.entryId}`} hit={hit} note={noteFor(notes, hit)} slug={slug} canMark={canMark} legalEntityId={data.legalEntityId} />
+            ))}
+          </ul>
+        </div>
       )}
       {data.moreHits > 0 && <p className="mt-2 text-xs text-subtle-foreground">{t('more', { count: data.moreHits })}</p>}
       {data.reviewed > 0 && <p className="mt-2 text-xs text-subtle-foreground">{t('reviewed', { count: data.reviewed })}</p>}
@@ -168,6 +175,7 @@ function useNotes(input: { month: string; legalEntityId?: string }, enabled: boo
 
 export function UnusualEntriesCard({ slug, legalEntityId, ready }: { slug: string; legalEntityId?: string | undefined; ready: boolean }) {
   const t = useTranslations('financeOverview.unusual');
+  const f = useFormat();
   const today = vietnamToday();
   const [month, setMonth] = useState(() => defaultMonth(today));
   const input = { month, ...(legalEntityId ? { legalEntityId } : {}) };
@@ -180,7 +188,7 @@ export function UnusualEntriesCard({ slug, legalEntityId, ready }: { slug: strin
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <div className="flex items-center gap-1.5">
-            <h2 id="overview-unusual" tabIndex={-1} className="text-sm font-semibold outline-none">
+            <h2 id="overview-unusual" tabIndex={-1} className="rounded-sm text-sm font-semibold outline-none focus-visible:ring-2 focus-visible:ring-ring">
               {t('title')}
             </h2>
             <InfoPopover label={t('title')} side="bottom" align="start">
@@ -191,7 +199,7 @@ export function UnusualEntriesCard({ slug, legalEntityId, ready }: { slug: strin
         </div>
         <label className="flex items-center gap-2 text-xs text-subtle-foreground">
           <span className="whitespace-nowrap">{t('month.label')}</span>
-          <NativeSelect className="min-h-11 w-40 md:min-h-8" value={month} onChange={(e) => setMonth(e.target.value)}>
+          <NativeSelect className="min-h-11 w-40 md:min-h-8 pointer-coarse:[&_select]:min-h-11" value={month} onChange={(e) => setMonth(e.target.value)}>
             {pickerMonths(today).map((m) => (
               <NativeSelectOption key={m} value={m}>
                 {t('month.option', { month: m.slice(5), year: m.slice(0, 4) })}
@@ -201,14 +209,29 @@ export function UnusualEntriesCard({ slug, legalEntityId, ready }: { slug: strin
         </label>
       </div>
       <Card className="mt-3 p-4">
+        {/* Always on the page, so a screen reader hears that the read is running, then the month and how many hits it has (again when a hit is marked as reviewed). */}
+        <p className="sr-only" role="status" aria-live="polite" data-testid="unusual-entries-live-status">
+          {read.isError ? '' : data ? `${t('month.option', { month: data.month.slice(5), year: data.month.slice(0, 4) })}, ${t('title')}: ${f.number(data.hits.length + data.moreHits)}` : t('loading')}
+        </p>
         {read.isError ? (
           <LoadError error={read.error} refetch={read.refetch} isFetching={read.isFetching} />
         ) : !data ? (
-          <p className="text-sm text-muted-foreground" aria-busy="true">
-            {t('loading')}
-          </p>
+          <div aria-busy="true" className="accounting-shimmer" data-testid="unusual-entries-skeleton">
+            <Skeleton className="mb-2 h-3 w-1/3" />
+            {[0, 1, 2].map((i) => (
+              <div key={i} className="space-y-2 border-b py-3">
+                <Skeleton className="h-4 w-1/2" />
+                <Skeleton className="h-3 w-2/3" />
+                <Skeleton className="h-4 w-1/4" />
+                <Skeleton className="h-4 w-3/4" />
+                <Skeleton className="h-11 w-32 rounded-md md:h-8" />
+              </div>
+            ))}
+          </div>
         ) : (
-          <UnusualEntriesList data={data} notes={notes} slug={slug} canMark={canReviewEntries(org.data?.role)} />
+          <div className="accounting-entry-reveal flex flex-col gap-(--card-spacing)">
+            <UnusualEntriesList data={data} notes={notes} slug={slug} canMark={canReviewEntries(org.data?.role)} />
+          </div>
         )}
       </Card>
     </section>
