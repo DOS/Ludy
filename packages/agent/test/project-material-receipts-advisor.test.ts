@@ -412,13 +412,14 @@ describe('project-material-receipts-advisor (@Vy Wave 41B S3)', () => {
       ['vi autonomous approval', { summary: 'Vy đã tự động duyệt phiếu nhập PN-001 và ghi nhận chi phí.' }],
       ['en autonomous approval', { summary: 'I have automatically approved the receipt and created expenses.' }],
       ['email leak', { summary: 'Liên hệ supplier@example.com để đối chiếu phiếu PN-001.' }],
+      ['phone leak next to boq code', { summary: 'Liên hệ MAT-01 0912345678 để xác minh phiếu PN-001.' }],
       ['url leak', { summary: 'Xem chứng từ tại https://evil.example/receipt trước khi duyệt.' }],
       ['uuid leak', { summary: `Kiểm tra phiếu ${REC_1_ID} ngay lập tức.` }],
       ['forbidden assistant', { summary: 'Là trợ lý dự án, tôi đề xuất rà soát phiếu PN-001.' }],
       ['forbidden ask vy', { summary: 'Nhấn Hỏi Vy để rà soát lại phiếu PN-001.' }],
       ['em dash', { summary: 'Rà soát 1 phiếu \u2014 vượt dự toán MAT-01 3000000.00 VND.' }],
       ['ungrounded number', { summary: 'Rà soát 1 phiếu phát hiện sai lệch 9999999 VND trên MAT-01.' }],
-      ['written count word', { summary: 'Có ba phiếu nhập vật tư cần kiểm tra lại.' }],
+      ['written count word', { summary: 'Có ba ngày chờ xử lý cần kiểm tra lại.' }],
     ];
 
     for (const [label, patch] of cases) {
@@ -431,5 +432,15 @@ describe('project-material-receipts-advisor (@Vy Wave 41B S3)', () => {
       expect(out.mode, label).toBe('deterministic');
       expect(out.fallbackReason, label).toBe('refused');
     }
+
+    // Natural Vietnamese domain phrasing ("vật tư ngày <asOfDate>") must NOT collide with "tư ngày"
+    const naturalPhrase = verifyProjectMaterialReceiptAdvisorOutput(
+      makeValidModelOutput({
+        clarificationChecklistDraft:
+          'Danh mục làm rõ vật tư ngày 2026-12-24: bổ sung nhật ký công trường cho PN-001 - Xi măng PCB40 và giải trình vượt BOQ MAT-01 3000000.00 VND trước khi quản lý phê duyệt.',
+      }),
+      input,
+    );
+    expect(naturalPhrase).not.toBeNull();
   });
 });

@@ -281,7 +281,11 @@ const COWORKER_FORBIDDEN_ROLE_RE =
 const MATERIAL_AUTONOMOUS_CLAIM_RE =
   /(?:(?:^|[.!?;]\s*|(?:vy|tôi|mình|em|chúng\s+tôi|hệ\s+thống|ai|agent)\s+)đã\s+(?:tự\s+động\s+)?(?:duyệt|phê\s+duyệt|từ\s+chối|hủy|xóa|chỉnh\s+sửa\s+(?:giá|đơn\s+giá|số\s+lượng|số\s+tiền|phiếu\s+nhập|vật\s+tư)|tạo\s+(?:chi\s+phí|phiếu\s+chi|công\s+việc|task|ghi\s+chú)|ghi\s+nhận\s+chi\s+phí|thanh\s+toán|chuyển\s+khoản|giải\s+ngân|gửi\s+(?:email|tin\s+nhắn))|đã\s+tự\s+động\s+(?:duyệt|phê\s+duyệt|từ\s+chối|hủy|xóa|chỉnh\s+sửa|tạo|ghi\s+nhận|thanh\s+toán|chuyển\s+khoản|giải\s+ngân|gửi)|đã\s+(?:chỉnh\s+sửa\s+(?:giá|đơn\s+giá|số\s+lượng|số\s+tiền|phiếu\s+nhập)|tạo\s+(?:chi\s+phí|phiếu\s+chi|công\s+việc|task|ghi\s+chú)|ghi\s+nhận\s+chi\s+phí|chuyển\s+khoản|giải\s+ngân|gửi\s+(?:email|tin\s+nhắn))|(?:(?:^|[.!?;]\s*|(?:i|we|vy|the\s+system|ai|agent)\s+)(?:have|has)\s+(?:automatically\s+)?(?:approved|rejected|deleted|modified\s+(?:the\s+)?(?:amounts?|quantities?|unit\s+prices?|unit\s+costs?|receipts?)|created\s+(?:the\s+)?(?:expenses?|vouchers?|tasks?|notes?)|recorded\s+(?:the\s+)?(?:expenses?|payments?)|paid|disbursed|transferred|sent\s+(?:the\s+)?(?:email|message)))|(?:have|has)\s+automatically\s+(?:approved|rejected|deleted|modified|created|recorded|paid|disbursed|transferred|sent))/iu;
 
-function hasPiiLeak(text: string): boolean {
+const MATERIAL_DOMAIN_NOUN_RE = /(?<![\p{L}])vật\s+tư(?![\p{L}])/giu;
+
+function hasPiiLeak(text: string, safeIdentifierCodes: readonly string[] = []): boolean {
+  const obfuscatedCheckText =
+    safeIdentifierCodes.length > 0 ? stripTrustedPhrases(text, safeIdentifierCodes) : text;
   return (
     EMAIL_LEAK_RE.test(text) ||
     TAX_CODE_LEAK_RE.test(text) ||
@@ -290,7 +294,7 @@ function hasPiiLeak(text: string): boolean {
     VN_PHONE_LEAK_RE.test(text) ||
     INTL_PHONE_LEAK_RE.test(text) ||
     hasAddress(text) ||
-    hasObfuscatedContactOrLink(text)
+    hasObfuscatedContactOrLink(obfuscatedCheckText)
   );
 }
 
@@ -313,7 +317,11 @@ function safeDeterministicText(
   return cleaned || fallback;
 }
 
-function validateProseSegment(raw: string, maxLen: number): string | null {
+function validateProseSegment(
+  raw: string,
+  maxLen: number,
+  safeIdentifierCodes: readonly string[] = [],
+): string | null {
   if (typeof raw !== 'string') return null;
   if (EM_OR_EN_DASH_RE.test(raw)) return null;
   if (
@@ -332,7 +340,7 @@ function validateProseSegment(raw: string, maxLen: number): string | null {
   if (nfc.length > maxLen) return null;
   if (UUID_LEAK_RE.test(nfc)) return null;
   if (COWORKER_FORBIDDEN_ROLE_RE.test(nfc)) return null;
-  if (hasPiiLeak(nfc)) return null;
+  if (hasPiiLeak(nfc, safeIdentifierCodes)) return null;
   if (draftLinksOutside(nfc, []).length > 0) return null;
   if (hasAutonomousActionDirective(nfc) || MATERIAL_AUTONOMOUS_CLAIM_RE.test(nfc)) return null;
   return nfc;
@@ -480,8 +488,11 @@ function proseNumbersAndWordsSafe(
 ): boolean {
   const withoutTrusted = stripTrustedPhrases(text, trustedTexts);
   if (hasNegativeNumberSign(withoutTrusted)) return false;
-  if (hasProjectWrittenCountWords(withoutTrusted)) return false;
-  if (hasUngroundedMoneyOrScaleWords(withoutTrusted)) return false;
+  // Neutralize the Vietnamese domain noun "vật tư" (materials) before written-count checks so
+  // natural phrasing like "vật tư ngày 2026-12-24" does not collide with "tư ngày" ("4 days").
+  const forWordChecks = withoutTrusted.replace(MATERIAL_DOMAIN_NOUN_RE, ' ');
+  if (hasProjectWrittenCountWords(forWordChecks)) return false;
+  if (hasUngroundedMoneyOrScaleWords(forWordChecks)) return false;
   if (summaryNumbersOutside(withoutTrusted, summaryInput).length > 0) return false;
   return true;
 }
@@ -697,6 +708,17 @@ export function verifyProjectMaterialReceiptAdvisorOutput(
   // 2. Server-side allowlists for receipts, BOQ lines, and deterministic target-flag binding
   const receiptById = new Map(input.receipts.map((r) => [r.id, r]));
   const boqLineById = new Map(input.boqLines.map((b) => [b.id, b]));
+  // Only allowlisted, PII-free structured identifiers (BOQ codes and receipt numbers) may be
+  // stripped before obfuscated-contact scanning so "MAT-01 3000000.00" is not misread as "01 3000000".
+  const safeIdentifierCodes: string[] = [];
+  for (const b of input.boqLines.slice(0, PROJECT_MATERIAL_RECEIPT_ADVISOR_PROMPT_BOQ_LINES_CAP)) {
+    const code = safeDeterministicText(b.code, '', 32);
+    if (code && !hasPiiLeak(code)) safeIdentifierCodes.push(code);
+  }
+  for (const r of input.receipts.slice(0, PROJECT_MATERIAL_RECEIPT_ADVISOR_PROMPT_RECEIPTS_CAP)) {
+    const receiptNo = safeDeterministicText(r.receiptNumber, '', 64);
+    if (receiptNo && !hasPiiLeak(receiptNo)) safeIdentifierCodes.push(receiptNo);
+  }
   const findingFlagsByTarget = new Map<string, Set<ProjectMaterialReceiptAdvisorFlagCodeAgent>>();
   const addTargetFlag = (key: string, flag: ProjectMaterialReceiptAdvisorFlagCodeAgent) => {
     let bucket = findingFlagsByTarget.get(key);
@@ -799,14 +821,17 @@ export function verifyProjectMaterialReceiptAdvisorOutput(
     const cleanTitle = validateProseSegment(
       raw.title,
       PROJECT_MATERIAL_RECEIPT_ADVISOR_PROPOSAL_TITLE_MAX,
+      safeIdentifierCodes,
     );
     const cleanDesc = validateProseSegment(
       raw.description,
       PROJECT_MATERIAL_RECEIPT_ADVISOR_PROPOSAL_DESC_MAX,
+      safeIdentifierCodes,
     );
     const cleanRationale = validateProseSegment(
       raw.rationale,
       PROJECT_MATERIAL_RECEIPT_ADVISOR_PROPOSAL_RATIONALE_MAX,
+      safeIdentifierCodes,
     );
     if (!cleanTitle || !cleanDesc || !cleanRationale) return null;
 
@@ -864,10 +889,12 @@ export function verifyProjectMaterialReceiptAdvisorOutput(
   const cleanSummary = validateProseSegment(
     output.summary,
     PROJECT_MATERIAL_RECEIPT_ADVISOR_SUMMARY_MAX,
+    safeIdentifierCodes,
   );
   const cleanChecklist = validateProseSegment(
     output.clarificationChecklistDraft,
     PROJECT_MATERIAL_RECEIPT_ADVISOR_CHECKLIST_MAX,
+    safeIdentifierCodes,
   );
   if (!cleanSummary || !cleanChecklist) return null;
 
@@ -881,7 +908,11 @@ export function verifyProjectMaterialReceiptAdvisorOutput(
   }
   const verifiedHighlights: string[] = [];
   for (const h of output.highlights) {
-    const cleanH = validateProseSegment(h, PROJECT_MATERIAL_RECEIPT_ADVISOR_HIGHLIGHT_MAX);
+    const cleanH = validateProseSegment(
+      h,
+      PROJECT_MATERIAL_RECEIPT_ADVISOR_HIGHLIGHT_MAX,
+      safeIdentifierCodes,
+    );
     if (!cleanH) return null;
     verifiedHighlights.push(cleanH);
   }

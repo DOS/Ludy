@@ -8720,7 +8720,7 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
       ),
     ),
     cleanCase('projects.material_receipt_advisor.clean', 'projects.material_receipt_advisor', 'vi', (rt) =>
-      checkOutcome(
+      runCleanChecked(
         () =>
           unmetered(() =>
             rt.inbox.projectMaterialReceiptAdvisor({
