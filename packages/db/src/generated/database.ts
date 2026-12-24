@@ -6590,6 +6590,7 @@ export interface KernelConversationFaqSuggestionTable {
   window_end: ColumnType<Date, Date | string, Date | string>;
   week_key: Generated<string>;
   sample_questions: Generated<string[]>;
+  source_conversation_ids: Generated<string[]>;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }

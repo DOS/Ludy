@@ -2315,6 +2315,7 @@ export const zConversationFaqRuleUpdate = z.strictObject({
   channels: zFaqChannels,
   enabled: z.boolean(),
   approveNow: z.boolean().optional(),
+  expectedUpdatedAt: z.string().datetime().optional(),
 });
 export type ConversationFaqRuleUpdateInput = z.input<typeof zConversationFaqRuleUpdate>;
 
@@ -2414,6 +2415,7 @@ export const zConversationFaqMineCluster = z.strictObject({
   suggestedReply: zFaqReplyText,
   sampleCount: z.number().int().min(1),
   sampleQuestions: z.array(z.string().min(1).max(300)).max(CONVERSATION_FAQ_SAMPLE_QUESTIONS_MAX),
+  sourceConversationIds: z.array(zId).max(25).default([]),
   coworker: z.enum(CONVERSATION_FAQ_SUGGESTION_COWORKERS),
 });
 export type ConversationFaqMineCluster = z.infer<typeof zConversationFaqMineCluster>;

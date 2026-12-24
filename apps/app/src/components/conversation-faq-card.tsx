@@ -53,6 +53,7 @@ function parseKeywordsInput(raw: string): string[] {
 
 interface RuleFormState {
   id: string | null;
+  updatedAt: string | null;
   name: string;
   priority: string;
   matchMode: ConversationFaqMatchMode;
@@ -66,6 +67,7 @@ interface RuleFormState {
 
 const EMPTY_FORM: RuleFormState = {
   id: null,
+  updatedAt: null,
   name: '',
   priority: '10',
   matchMode: 'contains',
@@ -171,6 +173,7 @@ export function ConversationFaqCard() {
           channels: form.channels,
           enabled: shouldEnable,
           approveNow: form.approveNow,
+          ...(form.updatedAt ? { expectedUpdatedAt: form.updatedAt } : {}),
         });
       } else {
         await client.conversations.createFaqRule({
@@ -227,6 +230,7 @@ export function ConversationFaqCard() {
         replyText: rule.replyText,
         channels: rule.channels,
         enabled: !rule.enabled,
+        expectedUpdatedAt: rule.updatedAt,
       });
       return { org, orgEpoch };
     },
@@ -357,6 +361,7 @@ export function ConversationFaqCard() {
   const openStarterTemplate = (tpl: ConversationFaqStarterTemplate) => {
     setForm({
       id: null,
+      updatedAt: null,
       name: isEn ? tpl.nameEn : tpl.nameVi,
       priority: String(rules.length * 10 + 10),
       matchMode: tpl.matchMode,
@@ -373,6 +378,7 @@ export function ConversationFaqCard() {
   const openEditRule = (rule: ConversationFaqRuleView) => {
     setForm({
       id: rule.id,
+      updatedAt: rule.updatedAt,
       name: rule.name,
       priority: String(rule.priority),
       matchMode: rule.matchMode,

@@ -224,6 +224,20 @@ export async function deleteThreads(
            (SELECT count(*) FROM ludy_kernel.conversation_message m WHERE m.org_id = ${ctx.orgId}::uuid AND m.conversation_id IN (SELECT id FROM gone))::text AS messages`.execute(ctx.trx);
   const threads = Number(rows[0]?.threads ?? 0);
   const messages = Number(rows[0]?.messages ?? 0);
+  // Drop pending FAQ suggestions derived from any erased conversation and clear sample_questions on any other
+  // rows referencing them so customer text never survives erase_contact, purge_expired, or erase_channel (#12306).
+  await sql`
+    DELETE FROM ludy_kernel.conversation_faq_suggestion
+    WHERE org_id = ${ctx.orgId}::uuid
+      AND status = 'pending'
+      AND source_conversation_ids && ${lockedTargetIds}::uuid[]`.execute(ctx.trx);
+  await sql`
+    UPDATE ludy_kernel.conversation_faq_suggestion
+    SET sample_questions = ARRAY[]::text[],
+        source_conversation_ids = ARRAY[]::uuid[],
+        updated_at = ${ctx.now}
+    WHERE org_id = ${ctx.orgId}::uuid
+      AND source_conversation_ids && ${lockedTargetIds}::uuid[]`.execute(ctx.trx);
   if (threads > 0 && ytRows.length > 0) {
     const lockedIds = ytRows.map((r) => r.id);
     await sql`

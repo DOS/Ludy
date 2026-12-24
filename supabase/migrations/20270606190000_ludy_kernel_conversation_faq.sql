@@ -260,7 +260,6 @@ BEGIN
        AND NEW.org_id IS DISTINCT FROM OLD.org_id
      )
      OR NEW.id IS DISTINCT FROM OLD.id
-     OR NEW.conversation_id IS DISTINCT FROM OLD.conversation_id
      OR NEW.rule_id IS DISTINCT FROM OLD.rule_id
      OR NEW.sent_at IS DISTINCT FROM OLD.sent_at THEN
     RAISE EXCEPTION 'CONVERSATION_FAQ_HIT_IMMUTABLE_COLUMNS' USING ERRCODE = '42501';
@@ -366,6 +365,7 @@ CREATE TABLE IF NOT EXISTS ludy_kernel.conversation_faq_suggestion (
   window_end timestamptz NOT NULL,
   week_key text NOT NULL DEFAULT '1970-W01' CHECK (pg_catalog.char_length(pg_catalog.btrim(week_key)) BETWEEN 1 AND 32),
   sample_questions text[] NOT NULL DEFAULT ARRAY[]::text[] CHECK (pg_catalog.cardinality(sample_questions) <= 5),
+  source_conversation_ids uuid[] NOT NULL DEFAULT ARRAY[]::uuid[] CHECK (pg_catalog.cardinality(source_conversation_ids) <= 25),
   created_at timestamptz NOT NULL DEFAULT pg_catalog.clock_timestamp(),
   updated_at timestamptz NOT NULL DEFAULT pg_catalog.clock_timestamp(),
   PRIMARY KEY (org_id, id),
@@ -507,7 +507,7 @@ BEGIN
   ) THEN
     ALTER TABLE ludy_kernel.conversation_message
       ADD CONSTRAINT conversation_message_auto_reply_kind_ck
-      CHECK (auto_reply_kind IS NULL OR auto_reply_kind IN ('away', 'faq'));
+      CHECK (auto_reply_kind IS NULL OR auto_reply_kind IN ('away', 'faq')) NOT VALID;
   END IF;
 
   IF NOT EXISTS (
@@ -517,7 +517,7 @@ BEGIN
   ) THEN
     ALTER TABLE ludy_kernel.conversation_message
       ADD CONSTRAINT conversation_message_auto_reply_flag_ck
-      CHECK (auto_reply_kind IS NULL OR is_auto_reply = true);
+      CHECK (auto_reply_kind IS NULL OR is_auto_reply = true) NOT VALID;
   END IF;
 
   IF NOT EXISTS (
@@ -528,13 +528,16 @@ BEGIN
     ALTER TABLE ludy_kernel.conversation_message
       ADD CONSTRAINT conversation_message_auto_reply_rule_fk
       FOREIGN KEY (org_id, auto_reply_rule_id)
-      REFERENCES ludy_kernel.conversation_faq_rule (org_id, id) ON DELETE SET NULL (auto_reply_rule_id);
+      REFERENCES ludy_kernel.conversation_faq_rule (org_id, id) ON DELETE SET NULL (auto_reply_rule_id) NOT VALID;
   END IF;
 END $$;
 
-CREATE INDEX IF NOT EXISTS conversation_message_auto_reply_rule_fk_idx
-  ON ludy_kernel.conversation_message (org_id, auto_reply_rule_id)
-  WHERE auto_reply_rule_id IS NOT NULL;
+ALTER TABLE ludy_kernel.conversation_message
+  VALIDATE CONSTRAINT conversation_message_auto_reply_kind_ck;
+ALTER TABLE ludy_kernel.conversation_message
+  VALIDATE CONSTRAINT conversation_message_auto_reply_flag_ck;
+ALTER TABLE ludy_kernel.conversation_message
+  VALIDATE CONSTRAINT conversation_message_auto_reply_rule_fk;
 
 -- ============================================================================
 -- 6. Worker-only org discovery definer for weekly FAQ repeated-question mining

@@ -216,22 +216,29 @@ describe('PII scrubbing and deterministic repeated-question clustering (AI-off p
     expect(hasUnfilledFaqPlaceholder('Sản phẩm mẫu [a]')).toBe(false);
   });
 
-  it('scrubs URLs, emails, phone numbers, order codes, addresses, and personal names', () => {
+  it('scrubs URLs, emails, phone numbers, order codes, addresses, and personal names without corrupting normal Vietnamese questions', () => {
     const out = scrubFaqMiningText(
-      'Chào shop, anh Minh ở 123 Đường Lê Lợi, Phường Bến Nghé muốn kiểm tra đơn #DH-9912, gọi 0901 234 567 hoặc email khach@example.com, link https://shop.vn/a',
+      'Chào shop, ông Nam và anh Minh (em tên lan) ở 123 Đường Lê Lợi, Phường Bến Nghé hoặc 12 duong nguyen trai muốn kiểm tra đơn #DH-9912, gọi 0901 234 567 hoặc email khach@example.com, link https://shop.vn/a',
     );
     expect(out).not.toContain('0901');
     expect(out).not.toContain('khach@example.com');
     expect(out).not.toContain('https://shop.vn');
     expect(out).not.toContain('#DH-9912');
     expect(out).not.toContain('Lê Lợi');
+    expect(out).not.toContain('nguyen trai');
+    expect(out).not.toContain('ông Nam');
     expect(out).not.toContain('anh Minh');
+    expect(out).not.toContain('tên lan');
     expect(out).toContain('[SDT]');
     expect(out).toContain('[EMAIL]');
     expect(out).toContain('[LINK]');
     expect(out).toContain('[MA]');
     expect(out).toContain('[DIA_CHI]');
     expect(out).toContain('[KHACH]');
+
+    // Ordinary unaccented Vietnamese questions must NEVER be corrupted into [DIA_CHI].
+    expect(scrubFaqMiningText('Cho minh hoi tinh phi ship the nao?')).toBe('Cho minh hoi tinh phi ship the nao?');
+    expect(scrubFaqMiningText('Shop co quan ao size M khong?')).toBe('Shop co quan ao size M khong?');
   });
 
   it('computes Vietnam ISO week key consistently', () => {
@@ -272,5 +279,15 @@ describe('PII scrubbing and deterministic repeated-question clustering (AI-off p
     const filtered = clusterRepeatedQuestions(samples, new Set(['gio mo cua']), new Set([zaloCluster!.clusterKey]));
     expect(filtered.some((c) => c.clusterKey === zaloCluster!.clusterKey)).toBe(false);
     expect(filtered.some((c) => c.clusterKey === fbCluster!.clusterKey)).toBe(true);
+
+    // Non-contiguous words across numbers or scrub markers must never be glued into fake keywords.
+    const nonContiguous = clusterRepeatedQuestions(
+      [
+        { conversationId: 'n1', provider: 'zalo_oa', body: 'size 40 giay https://shop.vn/a' },
+        { conversationId: 'n2', provider: 'zalo_oa', body: 'size 40 giay https://shop.vn/b' },
+      ],
+      new Set(),
+    );
+    expect(nonContiguous).toHaveLength(0);
   });
 });

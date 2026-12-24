@@ -293,32 +293,42 @@ const FAQ_MINING_STOP_WORDS: ReadonlySet<string> = new Set([
   'vui', 'long', 'xin', 'xuong', 'you', 'your', 'for', 'and', 'with', 'how', 'much', 'what', 'when',
 ]);
 
+const SCRUB_MARKER_RE = /\[(?:LINK|EMAIL|MA|SDT|DIA_CHI|KHACH)\]/g;
+
 /**
  * Strips URLs, email addresses, phone/account digit runs, order codes, street addresses, and named
  * honorific phrases before clustering or optional AI refinement.
  * Strictly linear patterns with bounded input length (500 chars) so no PII leaves or enters the miner.
+ * Uses explicit non-ASCII-safe boundaries and case-sensitive prefix lists so ordinary unaccented
+ * Vietnamese questions (e.g. "tinh phi ship", "quan ao size") are never falsely redacted.
  */
 export function scrubFaqMiningText(raw: string): string {
   const bounded = raw.slice(0, 500);
   const scrubbed = bounded
     .replace(/https?:\/\/\S+/gi, '[LINK]')
-    .replace(/\bwww\.\S+/gi, '[LINK]')
+    .replace(/(^|[\s,.;:!?()[\]"'/-])www\.\S+/gi, '$1[LINK]')
     .replace(/[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,120}\.[A-Za-z]{2,24}/g, '[EMAIL]')
     .replace(/#[A-Za-z0-9_-]{3,32}/g, '[MA]')
     .replace(/\+?\d(?:[\s.-]?\d){6,15}/g, '[SDT]')
-    // Strip street numbers + road/ward/district tokens (e.g. "12 Nguyễn Trãi, Quận 1", "số 45 đường Lê Lợi").
+    // Strip street numbers + road/alley tokens (accented or unaccented) or 2+ capitalized street words.
     .replace(
-      /(?:(?:số|so)\s+)?\d{1,5}[A-Za-z]?(?:\/\d{1,4})?\s+(?:(?:đường|duong|phố|pho|ngõ|ngo|hẻm|hem)\s+)?\p{Lu}\p{L}*(?:\s+\p{Lu}\p{L}*){0,3}/gu,
-      '[DIA_CHI]',
+      /(^|[\s,.;:!?()[\]"'/-])(?:(?:số|Số|so|So)\s+)?\d{1,5}[A-Za-z]?(?:\/\d{1,4})?\s+(?:(?:đường|Đường|duong|Duong|phố|Phố|pho|Pho|ngõ|Ngõ|ngo|Ngo|hẻm|Hẻm|hem|Hem)\s+\p{L}{2,20}(?:\s+\p{L}{1,20}){0,3}|\p{Lu}\p{L}*(?:\s+\p{Lu}\p{L}*){1,3})/gu,
+      '$1[DIA_CHI]',
     )
+    // Strip administrative district/ward/city tokens case-sensitively so "tinh phi ship" / "quan ao size" stay intact.
     .replace(
-      /\b(?:quận|quan|phường|phuong|huyện|huyen|thành phố|thanh pho|tỉnh|tinh|q\.|p\.)\s*(?:\d{1,2}|\p{Lu}\p{L}*(?:\s+\p{Lu}\p{L}*){0,2})/giu,
-      '[DIA_CHI]',
+      /(^|[\s,.;:!?()[\]"'/-])(?:(?:Quận|quận|Phường|phường|Huyện|huyện|Thành phố|thành phố|Tỉnh|tỉnh)\s+(?:\d{1,2}|\p{Lu}\p{L}*(?:\s+\p{Lu}\p{L}*){0,2})|(?:TP\.|Q\.|P\.|H\.)\s*(?:\d{1,2}|\p{Lu}\p{L}*(?:\s+\p{Lu}\p{L}*){0,2}))/gu,
+      '$1[DIA_CHI]',
     )
-    // Strip personal names following common Vietnamese honorifics (e.g. "chị Lan", "anh Minh Anh").
+    // Strip personal names following common Vietnamese honorifics with Unicode-safe boundaries (e.g. "ông Nam", "chị Lan").
     .replace(
-      /\b(?:anh|chị|chi|cô|co|chú|chu|bác|bac|ông|ong|bà|ba|bạn|ban|khách|khach)\s+\p{Lu}\p{L}*(?:\s+\p{Lu}\p{L}*){0,2}/gu,
-      '[KHACH]',
+      /(^|[\s,.;:!?()[\]"'/-])(?:anh|Anh|chị|Chị|chi|Chi|cô|Cô|chú|Chú|bác|Bác|ông|Ông|bà|Bà|bạn|Bạn|khách|Khách)\s+\p{Lu}\p{L}*(?:\s+\p{Lu}\p{L}*){0,2}/gu,
+      '$1[KHACH]',
+    )
+    // Strip explicit self-introduced names even in lowercase (e.g. "mình tên lan", "em tên là minh").
+    .replace(
+      /(^|[\s,.;:!?()[\]"'/-])(mình|Mình|minh|Minh|em|Em|anh|Anh|chị|Chị|chi|Chi|tôi|Tôi|toi|Toi)\s+(?:tên|Tên|ten|Ten)\s+(?:(?:là|la)\s+)?\p{L}{2,20}/gu,
+      '$1$2 tên [KHACH]',
     )
     .replace(/\s+/g, ' ')
     .trim();
@@ -394,23 +404,29 @@ export function clusterRepeatedQuestions(
     }
     if (alreadyCovered) continue;
 
-    const words = norm.split(' ').filter((w) => w.length >= 2 && !/^\d+$/.test(w));
-    if (words.length < 2) continue;
+    // Split around scrub markers BEFORE normalizing so scrubbed PII markers never become keywords
+    // and words separated by a redacted token, number, or 1-char token are never falsely joined.
+    const isEligibleWord = (w: string): boolean =>
+      w.length >= 2 && !/^\d+$/.test(w) && !FAQ_MINING_STOP_WORDS.has(w);
 
-    // Extract contiguous 2-word (and optional 3-word) phrases directly from the normalized question
-    // where both endpoints are meaningful non-stop-words, guaranteeing word-boundary matchFaqRule hits.
     const bigrams = new Set<string>();
     const trigrams = new Set<string>();
-    for (let i = 0; i < words.length - 1; i += 1) {
-      const w1 = words[i]!;
-      const w2 = words[i + 1]!;
-      if (FAQ_MINING_STOP_WORDS.has(w1) || FAQ_MINING_STOP_WORDS.has(w2)) continue;
-      if (w1 === w2) continue;
-      bigrams.add(`${w1} ${w2}`);
-      if (i + 2 < words.length) {
-        const w3 = words[i + 2]!;
-        if (!FAQ_MINING_STOP_WORDS.has(w3) && w3 !== w2) {
-          trigrams.add(`${w1} ${w2} ${w3}`);
+    for (const seg of scrubbed.split(SCRUB_MARKER_RE)) {
+      const segNorm = normalizeFaqText(seg);
+      if (segNorm.length < 4) continue;
+      const rawWords = segNorm.split(' ');
+      if (rawWords.length < 2) continue;
+      for (let i = 0; i < rawWords.length - 1; i += 1) {
+        const w1 = rawWords[i]!;
+        const w2 = rawWords[i + 1]!;
+        if (!isEligibleWord(w1) || !isEligibleWord(w2)) continue;
+        if (w1 === w2) continue;
+        bigrams.add(`${w1} ${w2}`);
+        if (i + 2 < rawWords.length) {
+          const w3 = rawWords[i + 2]!;
+          if (isEligibleWord(w3) && w3 !== w2) {
+            trigrams.add(`${w1} ${w2} ${w3}`);
+          }
         }
       }
     }
@@ -472,7 +488,8 @@ export function clusterRepeatedQuestions(
     selected.push(cand);
   }
 
-  return selected.map((b) => {
+  const results: ConversationFaqMineCluster[] = [];
+  for (const b of selected) {
     const extra = [...b.extraPhrases.entries()]
       .filter(([, count]) => count >= MINING_MIN_DISTINCT_CONVERSATIONS)
       .sort((a, c) => c[1] - a[1] || a[0].localeCompare(c[0]))
@@ -496,21 +513,23 @@ export function clusterRepeatedQuestions(
       };
       return b.sampleQuestions.some((q) => matchFaqRule([probe], q) !== null);
     });
-    const finalKeywords = verifiedKeywords.length > 0 ? verifiedKeywords : [b.phrase];
+    if (verifiedKeywords.length === 0) continue;
     const title = `Câu hỏi lặp lại: ${b.phrase}`.slice(0, CONVERSATION_FAQ_NAME_MAX);
     const coworker: ConversationFaqSuggestionCoworker = b.facebookCount > b.zaloCount ? 'uy' : 'dy';
-    return {
+    results.push({
       clusterKey: b.key,
       title,
-      keywords: finalKeywords,
+      keywords: verifiedKeywords,
       matchMode: 'contains' as const,
       suggestedReply:
         'Chào anh/chị, cảm ơn anh/chị đã nhắn shop. [Nhập nội dung trả lời cố định cho câu hỏi này rồi bấm Duyệt & bật.]',
       sampleCount: b.conversations.size,
       sampleQuestions: b.sampleQuestions,
+      sourceConversationIds: [...b.conversations].slice(0, 25),
       coworker,
-    };
-  });
+    });
+  }
+  return results;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -806,6 +825,15 @@ async function storeFaqSuggestionsInTx(
   await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`ludy:faq_sug:${ctx.orgId}`}, 0))`.execute(
     ctx.trx,
   );
+  // Expire unreviewed pending suggestions older than 30 days so customer sample text never lingers indefinitely.
+  const staleCutoff = new Date(ctx.now.getTime() - 30 * DAY_MS);
+  await ctx.trx
+    .deleteFrom('ludy_kernel.conversation_faq_suggestion')
+    .where('org_id', '=', ctx.orgId)
+    .where('status', '=', 'pending')
+    .where('created_at', '<', staleCutoff)
+    .execute();
+
   const existingPending = await ctx.trx
     .selectFrom('ludy_kernel.conversation_faq_suggestion')
     .select(['cluster_key'])
@@ -842,6 +870,7 @@ async function storeFaqSuggestionsInTx(
           .map((q) => scrubFaqMiningText(q))
           .filter((q) => q !== '')
           .slice(0, CONVERSATION_FAQ_SAMPLE_QUESTIONS_MAX),
+        source_conversation_ids: [...new Set(item.sourceConversationIds ?? [])].slice(0, 25),
         source: input.source,
         tainted: true,
         status: 'pending',
@@ -1178,6 +1207,13 @@ export const conversationFaqRuleUpdate = defineCommand({
     if (!existing) {
       throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy quy tắc trả lời FAQ');
     }
+    if (input.expectedUpdatedAt !== undefined && existing.updated_at.toISOString() !== input.expectedUpdatedAt) {
+      throw new DomainError(
+        'CONFLICT',
+        409,
+        'Quy tắc FAQ vừa được người khác cập nhật, hãy tải lại trang trước khi lưu',
+      );
+    }
     const replyTextChanged = existing.reply_text !== input.replyText;
     let approvedAt: Date | null;
     let approvedBy: string | null;
@@ -1261,6 +1297,13 @@ export const conversationFaqRuleApprove = defineCommand({
       .executeTakeFirst();
     if (!existing) {
       throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy quy tắc trả lời FAQ');
+    }
+    if (input.expectedUpdatedAt !== undefined && existing.updated_at.toISOString() !== input.expectedUpdatedAt) {
+      throw new DomainError(
+        'CONFLICT',
+        409,
+        'Quy tắc FAQ vừa được người khác cập nhật, hãy tải lại trang trước khi lưu',
+      );
     }
     if (existing.reply_text !== input.replyText) {
       throw new DomainError(
@@ -1603,6 +1646,8 @@ export const conversationFaqSuggestionApprove = defineCommand({
       .set({
         status: 'approved',
         approved_rule_id: inserted.id,
+        sample_questions: [],
+        source_conversation_ids: [],
         decided_at: ctx.now,
         decided_by: me,
         updated_at: ctx.now,
@@ -1649,6 +1694,8 @@ export const conversationFaqSuggestionDismiss = defineCommand({
       .updateTable('ludy_kernel.conversation_faq_suggestion')
       .set({
         status: 'dismissed',
+        sample_questions: [],
+        source_conversation_ids: [],
         decided_at: ctx.now,
         decided_by: me,
         updated_at: ctx.now,

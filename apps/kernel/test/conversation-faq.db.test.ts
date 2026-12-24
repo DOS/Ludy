@@ -43,6 +43,7 @@ suite('inbox fixed FAQ auto-replies & Uy/Dy mining on PostgreSQL (#12306)', () =
   let rt: Runtime;
   let worker: Runtime;
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const, sessionId: randomUUID() });
+  const asMfa = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal2' as const, sessionId: randomUUID(), mfaAt: Math.floor(Date.now() / 1000) });
 
   async function admin<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
     const client = new pg.Client({ connectionString: adminUrl });
@@ -252,6 +253,25 @@ suite('inbox fixed FAQ auto-replies & Uy/Dy mining on PostgreSQL (#12306)', () =
     expect(edited.approved).toBe(false);
     expect(edited.enabled).toBe(false);
     expect(edited.approvedAt).toBeNull();
+
+    // Stale expectedUpdatedAt is refused 409 CONFLICT so concurrent admins never overwrite newer edits.
+    await expect(
+      rt.execute(
+        'kernel.conversation.faq_rule_update',
+        {
+          id: draftRule.id,
+          name: draftRule.name,
+          priority: draftRule.priority,
+          matchMode: draftRule.matchMode,
+          keywords: draftRule.keywords,
+          replyText: draftRule.replyText,
+          channels: draftRule.channels,
+          enabled: false,
+          expectedUpdatedAt: '2020-01-01T00:00:00.000Z',
+        },
+        { actor: asUser(o.owner), orgId: o.orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'CONFLICT', status: 409 });
   });
 
   it('queues fixed FAQ reply before away auto-reply so customer never gets both, and stamps conversationGet badges', async () => {
@@ -426,6 +446,13 @@ suite('inbox fixed FAQ auto-replies & Uy/Dy mining on PostgreSQL (#12306)', () =
 
     const pendingAfter = await rt.query<ConversationFaqSuggestionList>('kernel.conversation.faq_suggestions', {}, { actor: asUser(o.owner), orgId: o.orgId });
     expect(pendingAfter.suggestions.some((s) => s.id === suggestion.id)).toBe(false);
+    // Approving a suggestion clears stored customer sample_questions and source_conversation_ids.
+    const [approvedSugRow] = await rows<{ sample_questions: string[]; source_conversation_ids: string[] }>(
+      'SELECT sample_questions, source_conversation_ids FROM ludy_kernel.conversation_faq_suggestion WHERE org_id = $1 AND id = $2',
+      [o.orgId, suggestion.id],
+    );
+    expect(approvedSugRow?.sample_questions).toEqual([]);
+    expect(approvedSugRow?.source_conversation_ids).toEqual([]);
 
     const rulesAfter = await rt.query<ConversationFaqRuleList>('kernel.conversation.faq_rules', {}, { actor: asUser(o.owner), orgId: o.orgId });
     expect(rulesAfter.rules.some((r) => r.id === approvedRule.id)).toBe(true);
@@ -469,6 +496,12 @@ suite('inbox fixed FAQ auto-replies & Uy/Dy mining on PostgreSQL (#12306)', () =
 
     const vatSuggestion = autoDraftOffRes.suggestions[0]!;
     await rt.execute('kernel.conversation.faq_suggestion_dismiss', { id: vatSuggestion.id }, { actor: asUser(o.owner), orgId: o.orgId });
+    const [dismissedSugRow] = await rows<{ sample_questions: string[]; source_conversation_ids: string[] }>(
+      'SELECT sample_questions, source_conversation_ids FROM ludy_kernel.conversation_faq_suggestion WHERE org_id = $1 AND id = $2',
+      [o.orgId, vatSuggestion.id],
+    );
+    expect(dismissedSugRow?.sample_questions).toEqual([]);
+    expect(dismissedSugRow?.source_conversation_ids).toEqual([]);
     const rescanAfterDismiss = await runConversationFaqMiningForOrg({
       runtime: rt,
       orgId: o.orgId,
@@ -478,7 +511,46 @@ suite('inbox fixed FAQ auto-replies & Uy/Dy mining on PostgreSQL (#12306)', () =
     });
     expect(rescanAfterDismiss.suggestions.some((s) => s.clusterKey === vatSuggestion.clusterKey)).toBe(false);
 
-    // 4. Weekly sweep via worker definer runs cleanly with mocked AI refiner.
+    // 4. Mine -> erase_contact leaves ZERO customer sample text in conversation_faq_suggestion.
+    for (const [idx, text] of [
+      'Đổi trả hàng hóa trong bao nhiêu ngày vậy shop?',
+      'Cho mình hỏi đổi trả hàng hóa mất phí không ạ?',
+    ].entries()) {
+      await worker.execute(
+        'kernel.conversation.ingest',
+        {
+          connectionId: o.zalo,
+          events: [{ kind: 'direct', threadId: `z-erase-${idx}`, messageId: `m-erase-${idx}`, direction: 'in', contact: { id: `c-erase-${idx}` }, text, at: nowIso }],
+        },
+        { actor: SYSTEM, orgId: o.orgId },
+      );
+    }
+    await rows("UPDATE ludy_kernel.conversation SET status = 'resolved' WHERE org_id = $1", [o.orgId]);
+    const eraseMine = await runConversationFaqMiningForOrg({
+      runtime: rt,
+      orgId: o.orgId,
+      actor: asUser(o.owner),
+      days: 14,
+      miner: null,
+    });
+    expect(eraseMine.createdCount).toBeGreaterThanOrEqual(1);
+    const [eraseConv] = await rows<{ id: string }>(
+      "SELECT id FROM ludy_kernel.conversation WHERE org_id = $1 AND external_thread_id = 'z-erase-0'",
+      [o.orgId],
+    );
+    await rt.execute(
+      'kernel.conversation.erase_contact',
+      { conversationId: eraseConv!.id, confirm: true },
+      { actor: asMfa(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    const survivingSamples = await rows<{ sample_questions: string[] }>(
+      `SELECT sample_questions FROM ludy_kernel.conversation_faq_suggestion
+       WHERE org_id = $1 AND pg_catalog.cardinality(sample_questions) > 0`,
+      [o.orgId],
+    );
+    expect(survivingSamples).toHaveLength(0);
+
+    // 5. Weekly sweep via worker definer runs cleanly with mocked AI refiner.
     await rows('UPDATE ludy_kernel.conversation_setting SET auto_draft = true WHERE org_id = $1', [o.orgId]);
     const sweepRes = await sweepConversationFaqMining({
       runtime: worker,
