@@ -220,7 +220,7 @@ describe('direct Sales Orders from Inbox / Chat Commerce (#12121)', () => {
     expect(zChatOrderSuggestInput.safeParse({ conversationId: id() }).success).toBe(true);
     expect(zChatOrderSuggestInput.safeParse({ conversationId: id(), currency: 'VND' }).success).toBe(true);
     expect(zChatOrderSuggestInput.safeParse({ conversationId: 'not-a-uuid' }).success).toBe(false);
-    expect(CHAT_ORDER_PRICE_FROM).toEqual(['earlier', 'preset', 'message', 'catalog']);
+    expect(CHAT_ORDER_PRICE_FROM).toEqual(['earlier', 'preset', 'message', 'catalog', 'price_list']);
     expect(
       zChatOrderSuggested.safeParse({
         ai: 'used',

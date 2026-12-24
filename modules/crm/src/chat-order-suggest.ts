@@ -11,10 +11,16 @@ import {
   zChatOrderSuggestInput,
   type LocalizationPack,
   type StockItem,
+  type SuggestedBundle,
 } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { money } from '@ludy/l10n-vn';
 import { DomainError, defineQuery } from '@ludy/kernel-runtime';
+import {
+  loadActiveSuggestedBundlesInTrx,
+  resolvePartyPriceListInTrx,
+  type LoadedPartyPriceList,
+} from './price-lists.ts';
 import { isFinanceActive, resolveQuoteIssuerEntityId } from './quote-stock-catalog.ts';
 import type { QuoteSuggestStockItem } from './quote-suggest.ts';
 
@@ -62,10 +68,12 @@ export interface ChatOrderSuggestSource {
   aiStopped: boolean;
   messages: ChatOrderSuggestMessage[];
   earlier: Array<{ description: string; unit: string | null; unitPrice: string; vatRate: string; stockItemId?: string }>;
-  presets: Array<{ name: string; description: string; unit: string | null; unitPrice: string; vatRate: string }>;
+  presets: Array<{ id?: string; name: string; description: string; unit: string | null; unitPrice: string; vatRate: string }>;
   stockItems: QuoteSuggestStockItem[];
   stockCatalogTruncated: boolean;
   activePromos: ChatOrderSuggestPromo[];
+  activePriceList?: LoadedPartyPriceList;
+  activeBundles?: SuggestedBundle[];
 }
 
 export const chatOrderSuggestSource = defineQuery({
@@ -201,20 +209,31 @@ export const chatOrderSuggestSource = defineQuery({
 
     const presetRows =
       currency === orgBaseCurrency
-        ? await sql<{ name: string; description: string; unit: string | null; unit_price: string; vat_rate: string }>`
-            SELECT p.name, p.description, p.unit, p.unit_price::text AS unit_price, p.vat_rate
+        ? await sql<{ id: string; name: string; description: string; unit: string | null; unit_price: string; vat_rate: string }>`
+            SELECT p.id, p.name, p.description, p.unit, p.unit_price::text AS unit_price, p.vat_rate
             FROM ludy_crm.quote_preset p
             WHERE p.org_id = ${ctx.orgId}::uuid AND p.active
             ORDER BY pg_catalog.lower(p.name) ASC, p.created_at DESC, p.id ASC
             LIMIT ${CHAT_ORDER_SUGGEST_PRESETS_MAX}`.execute(ctx.trx)
         : { rows: [] };
     const presets = presetRows.rows.map((r) => ({
+      id: r.id,
       name: r.name,
       description: r.description,
       unit: r.unit,
       unitPrice: money(r.unit_price).toFixed(),
       vatRate: r.vat_rate,
     }));
+
+    const [activePriceList, activeBundles] = await Promise.all([
+      conv.party_id
+        ? resolvePartyPriceListInTrx(ctx, conv.party_id, currency).catch((err: unknown) => {
+            if (err instanceof DomainError && err.code === 'PARTY_NOT_FOUND') return null;
+            throw err;
+          })
+        : Promise.resolve(null),
+      loadActiveSuggestedBundlesInTrx(ctx, currency),
+    ]);
 
     const stockItems: QuoteSuggestStockItem[] = [];
     let stockCatalogTruncated = false;
@@ -340,6 +359,8 @@ export const chatOrderSuggestSource = defineQuery({
       stockItems,
       stockCatalogTruncated,
       activePromos,
+      ...(activePriceList && activePriceList.info.source !== 'default' ? { activePriceList } : {}),
+      ...(activeBundles.length > 0 ? { activeBundles } : {}),
     };
   },
 });
