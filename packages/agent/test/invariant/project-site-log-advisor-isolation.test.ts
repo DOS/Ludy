@@ -207,7 +207,7 @@ describe('invariant (#12367): project site log advisor client-draft isolation an
       }),
     });
     expect(out.mode).toBe('ai');
-    expect(out.fallbackReason).toBeNull();
+    expect(out.fallbackReason).toBeUndefined();
     expect(out.tainted).toBe(true);
     expect(out.humanApprovalRequired).toBe(true);
   });
