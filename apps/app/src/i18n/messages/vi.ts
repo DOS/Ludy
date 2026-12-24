@@ -65723,12 +65723,12 @@ export const vi = {
       showing: 'Đang hiển thị {shown} / {total} lịch định kỳ',
       cycleTotal: 'Tổng theo kỳ',
       estimatedMrr: 'Ước tính hàng tháng (MRR)',
-      exported: 'Đã xuất {count} lịch hóa đơn định kỳ ra CSV.',
+      exported: 'Đã xuất {count, number} lịch hóa đơn định kỳ ra CSV.',
       mixedCurrencies: 'Nhóm theo loại tiền',
     },
     csv: {
       export: 'Xuất CSV',
-      exportAria: 'Xuất {count} lịch hóa đơn định kỳ đang lọc ra CSV',
+      exportAria: 'Xuất {count, number} lịch hóa đơn định kỳ đang lọc ra CSV',
       headers: {
         name: 'Tên lịch định kỳ',
         status: 'Trạng thái',
