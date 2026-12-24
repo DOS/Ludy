@@ -20,6 +20,7 @@ import {
   type StudioNudgeDirection,
 } from '../../features/sign/studio-field-geometry.ts';
 export { PricingTableConfigEditor } from './pricing-table-config-editor.tsx';
+export { SignStudioRoleBalanceBar } from './SignStudioRoleBalanceBar.tsx';
 
 export interface FieldOverlayProps {
   pageNumber: number;
@@ -361,6 +362,8 @@ export function FieldOverlayLayer({
             tabIndex={0}
             aria-label={`${field.label?.trim() || t(`fields.types.${field.fieldType}`)}${prefillPreview ? `: ${prefillPreview}` : ''}${signerName ? ` - ${signerName}` : ''}`}
             data-testid={`placed-field-${field.localId}`}
+            data-signer-id={field.signerId}
+            data-field-page={field.pageNumber}
             data-selected={isSelected ? 'true' : undefined}
             onClick={(e) => {
               e.stopPropagation();
@@ -382,7 +385,7 @@ export function FieldOverlayLayer({
               height: `${displayBox.hNorm * 100}%`,
             }}
             className={cn(
-              'pointer-events-auto absolute flex flex-col justify-between rounded-md border-2 p-1 text-xs select-none focus-visible:ring-3 focus-visible:ring-ring/60 focus-visible:outline-none',
+              'pointer-events-auto absolute flex scroll-mt-20 flex-col justify-between rounded-md border-2 p-1 text-xs select-none focus-visible:ring-3 focus-visible:ring-ring/60 focus-visible:outline-none',
               palette.border,
               palette.fill,
               palette.text,

@@ -1390,7 +1390,8 @@ export const projectBudgetLineDelete = defineCommand({
     tableWrite(TABLES, 'ludy_projects', 'project_material_issue', ['budget_line_id']),
     tableWrite(TABLES, 'ludy_projects', 'project_work_order', ['budget_line_id']),
     tableWrite(TABLES, 'ludy_projects', 'project_cash_advance', ['budget_line_id']),
-    tableWrite(TABLES, 'ludy_projects', 'project_subcontract', ['budget_line_id']),
+    tableWrite(TABLES, 'ludy_projects', 'project_subcontract', ['budget_line_id', 'updated_at']),
+    tableWrite(TABLES, 'ludy_projects', 'project_subcontract_cert', ['updated_at']),
   ],
   target: projectTarget,
   handler: async (ctx, input): Promise<ProjectBudgetLineDeleteResult> => {
@@ -1421,6 +1422,45 @@ export const projectBudgetLineDelete = defineCommand({
         'Hạng mục dự toán đã khóa nên không thể xóa; hãy mở khóa trước',
       );
     }
+
+    await sql`
+      WITH locked_subs AS MATERIALIZED (
+        SELECT ps.id
+        FROM ludy_projects.project_subcontract ps
+        WHERE ps.org_id = ${ctx.orgId}::uuid
+          AND ps.project_id = ${project.id}::uuid
+          AND ps.budget_line_id = ${existing.id}::uuid
+        ORDER BY ps.id ASC
+        FOR UPDATE
+      )
+      UPDATE ludy_projects.project_subcontract ps
+      SET updated_at = GREATEST(ps.updated_at + interval '1 millisecond', ${ctx.now}::timestamptz)
+      FROM locked_subs
+      WHERE ps.org_id = ${ctx.orgId}::uuid
+        AND ps.project_id = ${project.id}::uuid
+        AND ps.id = locked_subs.id`.execute(ctx.trx);
+
+    await sql`
+      WITH locked_certs AS MATERIALIZED (
+        SELECT c.id
+        FROM ludy_projects.project_subcontract_cert c
+        JOIN ludy_projects.project_subcontract ps
+          ON ps.org_id = c.org_id
+         AND ps.project_id = c.project_id
+         AND ps.id = c.subcontract_id
+        WHERE c.org_id = ${ctx.orgId}::uuid
+          AND c.project_id = ${project.id}::uuid
+          AND ps.budget_line_id = ${existing.id}::uuid
+          AND c.status IN ('draft', 'submitted')
+        ORDER BY c.id ASC
+        FOR UPDATE OF c
+      )
+      UPDATE ludy_projects.project_subcontract_cert c
+      SET updated_at = GREATEST(c.updated_at + interval '1 millisecond', ${ctx.now}::timestamptz)
+      FROM locked_certs
+      WHERE c.org_id = ${ctx.orgId}::uuid
+        AND c.project_id = ${project.id}::uuid
+        AND c.id = locked_certs.id`.execute(ctx.trx);
 
     await ctx.trx
       .deleteFrom('ludy_projects.project_budget_line')

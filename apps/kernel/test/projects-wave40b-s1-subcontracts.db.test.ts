@@ -915,4 +915,501 @@ suite('Wave 40B Slice 1 (#12415): subcontractor work packages, acceptance certif
     expect(afterErase.sub.vendor_name.trim().length).toBeGreaterThan(0);
     expect(afterErase.sub.title.trim().length).toBeGreaterThan(0);
   });
+
+  it('invalidates pending subcontract certs on linked site-log/photo/budget-line mutations, blocks non-manager member edits on linked evidence, and rejects archived budget lines on approval (#12462)', async () => {
+    // Invite a regular non-manager member into the org
+    const member = await createPerson('member-12462');
+    const inv = await rt.execute<{ acceptPath: string }>(
+      'kernel.member.invite.create',
+      { email: member.email, role: 'member' },
+      { actor: asMfa(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    await rt.executeOrgless(
+      'kernel.member.invite.accept',
+      { token: inv.acceptPath.split('#')[1] },
+      { actor: asUser(member) },
+    );
+
+    const proj = await exec<{ projectId: string }>(owner, 'projects.project.create', {
+      name: 'Du an Kiem thu Invalidation 12462',
+      visibility: 'org',
+      budgetCurrency: 'VND',
+    });
+    const projectId = proj.projectId;
+
+    // -------------------------------------------------------------------------
+    // 1. Site-log & photo mutation invalidation + non-manager member 403 guard
+    // -------------------------------------------------------------------------
+    const subEvidence = (
+      await exec<ProjectSubcontractMutateResult>(owner, 'projects.subcontract.create', {
+        projectId,
+        vendorName: 'Nha thau Dien Nuoc 12462',
+        title: 'Goi dien nuoc tang 1',
+        contractAmount: '80000000.00',
+        retentionPercent: '5.00',
+        status: 'active',
+      })
+    ).subcontract;
+
+    // Member creates a draft site log and attaches an initial photo (allowed before cert links it)
+    const draftLog = (
+      await exec<ProjectSiteLogMutateResult>(member, 'projects.site_log.create', {
+        projectId,
+        logDate: '2026-12-22',
+        title: 'Nhat ky thi cong ban dau',
+      })
+    ).siteLog;
+    const initialPhotoId = randomUUID();
+    const initialPhoto = await exec<{ photo: { id: string } }>(member, 'projects.site_log.photo_attach', {
+      photoId: initialPhotoId,
+      projectId,
+      siteLogId: draftLog.id,
+      filename: 'before-12462.jpg',
+      contentType: 'image/jpeg',
+      sizeBytes: 2048,
+      sha256: '1'.repeat(64),
+      storageKey: `projects/${orgId}/${initialPhotoId}`,
+    });
+    await exec<ProjectSiteLogMutateResult>(member, 'projects.site_log.update', {
+      projectId,
+      siteLogId: draftLog.id,
+      title: 'Nhat ky thi cong truoc khi gan bien ban',
+    });
+
+    // Manager links draftLog to both a submitted cert and a draft cert
+    const submittedCert = (
+      await exec<ProjectSubcontractCertMutateResult>(owner, 'projects.subcontract.create_cert', {
+        projectId,
+        subcontractId: subEvidence.id,
+        siteLogId: draftLog.id,
+        claimedAmount: '20000000.00',
+        status: 'submitted',
+      })
+    ).cert;
+    const draftCert = (
+      await exec<ProjectSubcontractCertMutateResult>(owner, 'projects.subcontract.create_cert', {
+        projectId,
+        subcontractId: subEvidence.id,
+        siteLogId: draftLog.id,
+        claimedAmount: '10000000.00',
+        status: 'draft',
+      })
+    ).cert;
+
+    // Non-manager member must receive clean 403 FORBIDDEN (never raw PG RLS 42501) on all site-log/photo mutations
+    const memberExtraPhotoId = randomUUID();
+    await expectErrorCode(
+      exec(member, 'projects.site_log.update', {
+        projectId,
+        siteLogId: draftLog.id,
+        title: 'Member edit blocked',
+      }),
+      'FORBIDDEN',
+    );
+    await expectErrorCode(
+      exec(member, 'projects.site_log.photo_attach', {
+        photoId: memberExtraPhotoId,
+        projectId,
+        siteLogId: draftLog.id,
+        filename: 'blocked.jpg',
+        contentType: 'image/jpeg',
+        sizeBytes: 1024,
+        sha256: '2'.repeat(64),
+        storageKey: `projects/${orgId}/${memberExtraPhotoId}`,
+      }),
+      'FORBIDDEN',
+    );
+    await expectErrorCode(
+      exec(member, 'projects.site_log.photo_update', {
+        projectId,
+        siteLogId: draftLog.id,
+        photoId: initialPhoto.photo.id,
+        caption: 'Member caption blocked',
+      }),
+      'FORBIDDEN',
+    );
+    await expectErrorCode(
+      exec(member, 'projects.site_log.photo_delete', {
+        projectId,
+        siteLogId: draftLog.id,
+        photoId: initialPhoto.photo.id,
+      }),
+      'FORBIDDEN',
+    );
+    await expectErrorCode(
+      exec(member, 'projects.site_log.delete', {
+        projectId,
+        siteLogId: draftLog.id,
+      }),
+      'FORBIDDEN',
+    );
+
+    const reloadCertUpdatedAt = async (subId: string, certId: string) => {
+      const d = await query<ProjectSubcontractDetail>(owner, 'projects.subcontract.get', {
+        projectId,
+        subcontractId: subId,
+      });
+      return {
+        subUpdatedAt: d.subcontract.updatedAt,
+        budgetLineId: d.subcontract.budgetLineId,
+        cert: d.certs.find((c) => c.id === certId)!,
+      };
+    };
+
+    // (a) Manager edits linked site log -> both submitted & draft cert updated_at bump; stale decide_cert fails 409
+    let staleCertUpdatedAt = submittedCert.updatedAt;
+    const draftUpdatedBeforeEdit = draftCert.updatedAt;
+    await exec<ProjectSiteLogMutateResult>(owner, 'projects.site_log.update', {
+      projectId,
+      siteLogId: draftLog.id,
+      summary: 'Cap nhat khoi luong thuc te sau kiem tra',
+    });
+    await expectErrorCode(
+      exec(owner, 'projects.subcontract.decide_cert', {
+        projectId,
+        subcontractId: subEvidence.id,
+        certId: submittedCert.id,
+        expectedUpdatedAt: staleCertUpdatedAt,
+        decision: 'approve',
+      }),
+      'PROJECT_SUBCONTRACT_CERT_STALE',
+    );
+    const afterSiteLogEdit = await reloadCertUpdatedAt(subEvidence.id, submittedCert.id);
+    expect(new Date(afterSiteLogEdit.cert.updatedAt).getTime()).toBeGreaterThan(
+      new Date(staleCertUpdatedAt).getTime(),
+    );
+    const draftAfterEdit = await reloadCertUpdatedAt(subEvidence.id, draftCert.id);
+    expect(new Date(draftAfterEdit.cert.updatedAt).getTime()).toBeGreaterThan(
+      new Date(draftUpdatedBeforeEdit).getTime(),
+    );
+
+    // (b) Manager attaches a photo -> pending cert updated_at bumps; stale decide_cert fails 409
+    staleCertUpdatedAt = afterSiteLogEdit.cert.updatedAt;
+    const managerPhotoId = randomUUID();
+    const attachedPhoto = await exec<{ photo: { id: string } }>(owner, 'projects.site_log.photo_attach', {
+      photoId: managerPhotoId,
+      projectId,
+      siteLogId: draftLog.id,
+      filename: 'after-12462.jpg',
+      contentType: 'image/jpeg',
+      sizeBytes: 4096,
+      sha256: '3'.repeat(64),
+      storageKey: `projects/${orgId}/${managerPhotoId}`,
+    });
+    await expectErrorCode(
+      exec(owner, 'projects.subcontract.decide_cert', {
+        projectId,
+        subcontractId: subEvidence.id,
+        certId: submittedCert.id,
+        expectedUpdatedAt: staleCertUpdatedAt,
+        decision: 'approve',
+      }),
+      'PROJECT_SUBCONTRACT_CERT_STALE',
+    );
+    const afterPhotoAttach = await reloadCertUpdatedAt(subEvidence.id, submittedCert.id);
+    expect(new Date(afterPhotoAttach.cert.updatedAt).getTime()).toBeGreaterThan(
+      new Date(staleCertUpdatedAt).getTime(),
+    );
+
+    // (c) Manager updates a photo -> pending cert updated_at bumps; stale decide_cert fails 409
+    staleCertUpdatedAt = afterPhotoAttach.cert.updatedAt;
+    await exec(owner, 'projects.site_log.photo_update', {
+      projectId,
+      siteLogId: draftLog.id,
+      photoId: attachedPhoto.photo.id,
+      caption: 'Anh nghiem thu da cap nhat',
+    });
+    await expectErrorCode(
+      exec(owner, 'projects.subcontract.decide_cert', {
+        projectId,
+        subcontractId: subEvidence.id,
+        certId: submittedCert.id,
+        expectedUpdatedAt: staleCertUpdatedAt,
+        decision: 'approve',
+      }),
+      'PROJECT_SUBCONTRACT_CERT_STALE',
+    );
+    const afterPhotoUpdate = await reloadCertUpdatedAt(subEvidence.id, submittedCert.id);
+    expect(new Date(afterPhotoUpdate.cert.updatedAt).getTime()).toBeGreaterThan(
+      new Date(staleCertUpdatedAt).getTime(),
+    );
+
+    // (d) Manager deletes a photo -> pending cert updated_at bumps; stale decide_cert fails 409
+    staleCertUpdatedAt = afterPhotoUpdate.cert.updatedAt;
+    await exec(owner, 'projects.site_log.photo_delete', {
+      projectId,
+      siteLogId: draftLog.id,
+      photoId: attachedPhoto.photo.id,
+    });
+    await expectErrorCode(
+      exec(owner, 'projects.subcontract.decide_cert', {
+        projectId,
+        subcontractId: subEvidence.id,
+        certId: submittedCert.id,
+        expectedUpdatedAt: staleCertUpdatedAt,
+        decision: 'approve',
+      }),
+      'PROJECT_SUBCONTRACT_CERT_STALE',
+    );
+    const afterPhotoDelete = await reloadCertUpdatedAt(subEvidence.id, submittedCert.id);
+    expect(new Date(afterPhotoDelete.cert.updatedAt).getTime()).toBeGreaterThan(
+      new Date(staleCertUpdatedAt).getTime(),
+    );
+
+    // (e) Manager publishes the linked site log -> pending cert updated_at bumps; stale decide_cert fails 409
+    staleCertUpdatedAt = afterPhotoDelete.cert.updatedAt;
+    const currentLogDetail = await query<{ siteLog: { updatedAt: string } }>(owner, 'projects.site_log.get', {
+      projectId,
+      siteLogId: draftLog.id,
+    });
+    await exec<ProjectSiteLogMutateResult>(owner, 'projects.site_log.publish', {
+      projectId,
+      siteLogId: draftLog.id,
+      status: 'published',
+      portalVisible: true,
+      expectedUpdatedAt: currentLogDetail.siteLog.updatedAt,
+    });
+    await expectErrorCode(
+      exec(owner, 'projects.subcontract.decide_cert', {
+        projectId,
+        subcontractId: subEvidence.id,
+        certId: submittedCert.id,
+        expectedUpdatedAt: staleCertUpdatedAt,
+        decision: 'approve',
+      }),
+      'PROJECT_SUBCONTRACT_CERT_STALE',
+    );
+    const afterSiteLogPublish = await reloadCertUpdatedAt(subEvidence.id, submittedCert.id);
+    expect(new Date(afterSiteLogPublish.cert.updatedAt).getTime()).toBeGreaterThan(
+      new Date(staleCertUpdatedAt).getTime(),
+    );
+
+    // Reloading fresh updatedAt allows approval cleanly
+    const approvedEvidence = await exec<ProjectSubcontractCertDecideResult>(
+      owner,
+      'projects.subcontract.decide_cert',
+      {
+        projectId,
+        subcontractId: subEvidence.id,
+        certId: submittedCert.id,
+        expectedUpdatedAt: afterSiteLogPublish.cert.updatedAt,
+        decision: 'approve',
+        recordExpense: false,
+      },
+    );
+    expect(approvedEvidence.cert.status).toBe('approved');
+
+    // -------------------------------------------------------------------------
+    // 2. Archived budget line rejected on cert approval with recordExpense: true
+    // -------------------------------------------------------------------------
+    const boqArchived = (
+      await exec<ProjectBudgetLineMutateResult>(owner, 'projects.budget_line.create', {
+        projectId,
+        code: 'BOQ-ARCH-12462',
+        name: 'Hang muc se luu tru',
+        category: 'subcontractor',
+        plannedAmount: '50000000.00',
+      })
+    ).line;
+    const subArchivedBoq = (
+      await exec<ProjectSubcontractMutateResult>(owner, 'projects.subcontract.create', {
+        projectId,
+        budgetLineId: boqArchived.id,
+        vendorName: 'Nha thau BOQ Luu tru',
+        title: 'Goi gan BOQ luu tru',
+        contractAmount: '40000000.00',
+        status: 'active',
+      })
+    ).subcontract;
+    const certArchivedBoq = (
+      await exec<ProjectSubcontractCertMutateResult>(owner, 'projects.subcontract.create_cert', {
+        projectId,
+        subcontractId: subArchivedBoq.id,
+        claimedAmount: '15000000.00',
+        status: 'submitted',
+      })
+    ).cert;
+
+    // Archive the budget line after the subcontract was linked
+    await exec<ProjectBudgetLineMutateResult>(owner, 'projects.budget_line.update', {
+      projectId,
+      budgetLineId: boqArchived.id,
+      status: 'archived',
+    });
+
+    // Approving with recordExpense: true must fail with PROJECT_BUDGET_LINE_ARCHIVED (both positive and zero netPayable) and create no expense
+    await expectErrorCode(
+      exec(owner, 'projects.subcontract.decide_cert', {
+        projectId,
+        subcontractId: subArchivedBoq.id,
+        certId: certArchivedBoq.id,
+        expectedUpdatedAt: certArchivedBoq.updatedAt,
+        decision: 'approve',
+        recordExpense: true,
+      }),
+      'PROJECT_BUDGET_LINE_ARCHIVED',
+    );
+    await expectErrorCode(
+      exec(owner, 'projects.subcontract.decide_cert', {
+        projectId,
+        subcontractId: subArchivedBoq.id,
+        certId: certArchivedBoq.id,
+        expectedUpdatedAt: certArchivedBoq.updatedAt,
+        certifiedAmount: '15000000.00',
+        retentionHeld: '15000000.00',
+        decision: 'approve',
+        recordExpense: true,
+      }),
+      'PROJECT_BUDGET_LINE_ARCHIVED',
+    );
+    const archivedCheck = await reloadCertUpdatedAt(subArchivedBoq.id, certArchivedBoq.id);
+    expect(archivedCheck.cert.status).toBe('submitted');
+    expect(archivedCheck.cert.expenseId).toBeNull();
+    const archivedExpenseCount = await admin(async (c) => {
+      const r = await c.query<{ n: string }>(
+        `SELECT count(*)::text AS n
+           FROM ludy_projects.project_expense
+          WHERE org_id = $1 AND project_id = $2 AND budget_line_id = $3`,
+        [orgId, projectId, boqArchived.id],
+      );
+      return Number(r.rows[0]?.n ?? 0);
+    });
+    expect(archivedExpenseCount).toBe(0);
+
+    // Approving with recordExpense: false still succeeds without creating an expense
+    const approvedNoExpense = await exec<ProjectSubcontractCertDecideResult>(
+      owner,
+      'projects.subcontract.decide_cert',
+      {
+        projectId,
+        subcontractId: subArchivedBoq.id,
+        certId: certArchivedBoq.id,
+        expectedUpdatedAt: certArchivedBoq.updatedAt,
+        decision: 'approve',
+        recordExpense: false,
+      },
+    );
+    expect(approvedNoExpense.cert.status).toBe('approved');
+    expect(approvedNoExpense.expenseId).toBeNull();
+
+    // -------------------------------------------------------------------------
+    // 3. Deleting a linked budget line bumps updated_at on subcontract & pending certs
+    // -------------------------------------------------------------------------
+    const boqToDelete = (
+      await exec<ProjectBudgetLineMutateResult>(owner, 'projects.budget_line.create', {
+        projectId,
+        code: 'BOQ-DEL-12462',
+        name: 'Hang muc se xoa',
+        category: 'subcontractor',
+        plannedAmount: '60000000.00',
+      })
+    ).line;
+    const subDeletedBoq = (
+      await exec<ProjectSubcontractMutateResult>(owner, 'projects.subcontract.create', {
+        projectId,
+        budgetLineId: boqToDelete.id,
+        vendorName: 'Nha thau BOQ Xoa',
+        title: 'Goi gan BOQ xoa',
+        contractAmount: '50000000.00',
+        status: 'active',
+      })
+    ).subcontract;
+    const certDelSubmitted = (
+      await exec<ProjectSubcontractCertMutateResult>(owner, 'projects.subcontract.create_cert', {
+        projectId,
+        subcontractId: subDeletedBoq.id,
+        claimedAmount: '12000000.00',
+        status: 'submitted',
+      })
+    ).cert;
+    const certDelDraft = (
+      await exec<ProjectSubcontractCertMutateResult>(owner, 'projects.subcontract.create_cert', {
+        projectId,
+        subcontractId: subDeletedBoq.id,
+        claimedAmount: '8000000.00',
+        status: 'draft',
+      })
+    ).cert;
+    const preDeleteSnap = await reloadCertUpdatedAt(subDeletedBoq.id, certDelSubmitted.id);
+    const preDeleteDraftSnap = await reloadCertUpdatedAt(subDeletedBoq.id, certDelDraft.id);
+
+    await exec(owner, 'projects.budget_line.delete', {
+      projectId,
+      budgetLineId: boqToDelete.id,
+    });
+
+    // Stale subcontract update & stale cert approval both fail with optimistic concurrency conflict
+    await expectErrorCode(
+      exec(owner, 'projects.subcontract.update', {
+        projectId,
+        subcontractId: subDeletedBoq.id,
+        expectedUpdatedAt: preDeleteSnap.subUpdatedAt,
+        title: 'Stale after BOQ delete',
+      }),
+      'PROJECT_SUBCONTRACT_STALE',
+    );
+    await expectErrorCode(
+      exec(owner, 'projects.subcontract.decide_cert', {
+        projectId,
+        subcontractId: subDeletedBoq.id,
+        certId: certDelSubmitted.id,
+        expectedUpdatedAt: preDeleteSnap.cert.updatedAt,
+        decision: 'approve',
+        recordExpense: true,
+      }),
+      'PROJECT_SUBCONTRACT_CERT_STALE',
+    );
+
+    const postDeleteSnap = await reloadCertUpdatedAt(subDeletedBoq.id, certDelSubmitted.id);
+    const postDeleteDraftSnap = await reloadCertUpdatedAt(subDeletedBoq.id, certDelDraft.id);
+    expect(postDeleteSnap.budgetLineId).toBeNull();
+    expect(new Date(postDeleteSnap.subUpdatedAt).getTime()).toBeGreaterThan(
+      new Date(preDeleteSnap.subUpdatedAt).getTime(),
+    );
+    expect(new Date(postDeleteSnap.cert.updatedAt).getTime()).toBeGreaterThan(
+      new Date(preDeleteSnap.cert.updatedAt).getTime(),
+    );
+    expect(new Date(postDeleteDraftSnap.cert.updatedAt).getTime()).toBeGreaterThan(
+      new Date(preDeleteDraftSnap.cert.updatedAt).getTime(),
+    );
+
+    // Passing stale expectedSubcontractUpdatedAt with fresh cert updatedAt also fails PROJECT_SUBCONTRACT_STALE
+    await expectErrorCode(
+      exec(owner, 'projects.subcontract.decide_cert', {
+        projectId,
+        subcontractId: subDeletedBoq.id,
+        certId: certDelSubmitted.id,
+        expectedUpdatedAt: postDeleteSnap.cert.updatedAt,
+        expectedSubcontractUpdatedAt: preDeleteSnap.subUpdatedAt,
+        decision: 'approve',
+        recordExpense: true,
+      }),
+      'PROJECT_SUBCONTRACT_STALE',
+    );
+
+    // Reloading fresh timestamps allows explicit approval (now knowing budgetLineId is null)
+    const approvedUnallocated = await exec<ProjectSubcontractCertDecideResult>(
+      owner,
+      'projects.subcontract.decide_cert',
+      {
+        projectId,
+        subcontractId: subDeletedBoq.id,
+        certId: certDelSubmitted.id,
+        expectedUpdatedAt: postDeleteSnap.cert.updatedAt,
+        expectedSubcontractUpdatedAt: postDeleteSnap.subUpdatedAt,
+        decision: 'approve',
+        recordExpense: true,
+      },
+    );
+    expect(approvedUnallocated.cert.status).toBe('approved');
+    expect(approvedUnallocated.expenseId).toBeTruthy();
+    const unallocatedExp = await admin(async (c) => {
+      const r = await c.query<{ budget_line_id: string | null }>(
+        `SELECT budget_line_id FROM ludy_projects.project_expense WHERE org_id = $1 AND id = $2`,
+        [orgId, approvedUnallocated.expenseId],
+      );
+      return r.rows[0]!;
+    });
+    expect(unallocatedExp.budget_line_id).toBeNull();
+  });
 });
