@@ -15,6 +15,7 @@ import { sql, type RawBuilder } from 'kysely';
 import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
 import {
+  TAX_AUDIT_DOSSIER_NON_FILING_BANNER_GLOBAL_EN,
   TAX_AUDIT_DOSSIER_NON_FILING_BANNER_VI,
   TAX_AUDIT_DOSSIER_STATUS,
   TB_SUPPORTING_ACCOUNT_CODES,
@@ -1864,7 +1865,9 @@ export const financeTaxAuditDossierPreviewQuery = defineQuery({
       humanSigningRequired: true,
       autoSigned: false,
       autoFiled: false,
-      nonFilingBannerVi: TAX_AUDIT_DOSSIER_NON_FILING_BANNER_VI,
+      nonFilingBannerVi: isInternationalRegime(collected.regime)
+        ? TAX_AUDIT_DOSSIER_NON_FILING_BANNER_GLOBAL_EN
+        : TAX_AUDIT_DOSSIER_NON_FILING_BANNER_VI,
       folderCounts,
       tbAccountStatuses: [...collected.tbAccountStatuses],
       periodStatuses: [...collected.periodStatuses],
@@ -2039,6 +2042,8 @@ export const financeTaxAuditDossierExportCommand = defineCommand({
       fiscalYearEndMonth: collected.fiscalYearEndMonth,
       periods: collected.periods,
       legalEntityId: collected.legalEntityId,
+      regime: collected.regime,
+      bookCurrency: collected.bookCurrency,
       invoices: collected.invoices,
       originalFiles: verifiedOriginals,
       originalFilesSkippedCount,
@@ -2072,11 +2077,15 @@ export const financeTaxAuditDossierExportCommand = defineCommand({
       scope: input.scope,
       period: input.period,
       legalEntityId: collected.legalEntityId,
+      regime: collected.regime,
+      bookCurrency: collected.bookCurrency,
       status: TAX_AUDIT_DOSSIER_STATUS,
       humanSigningRequired: true,
       autoSigned: false,
       autoFiled: false,
-      nonFilingBannerVi: TAX_AUDIT_DOSSIER_NON_FILING_BANNER_VI,
+      nonFilingBannerVi: isInternationalRegime(collected.regime)
+        ? TAX_AUDIT_DOSSIER_NON_FILING_BANNER_GLOBAL_EN
+        : TAX_AUDIT_DOSSIER_NON_FILING_BANNER_VI,
       fileName: built.fileName,
       contentType: 'application/zip',
       sizeBytes: built.zipBytes.byteLength,

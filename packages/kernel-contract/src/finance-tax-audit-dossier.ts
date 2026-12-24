@@ -164,6 +164,8 @@ export const TAX_AUDIT_DOSSIER_SCHEMA_VERSION = 'ludy.tax-audit-dossier.v1' as c
 export const TAX_AUDIT_DOSSIER_STATUS = 'DECLARATION_NOT_SENT' as const;
 export const TAX_AUDIT_DOSSIER_NON_FILING_BANNER_VI =
   'Hồ sơ kiểm tra thuế chỉ dùng để đối chiếu, lưu trữ và chuẩn bị giải trình; Ludy không tự động ký số hoặc nộp tờ khai lên cơ quan thuế. Kế toán và chủ doanh nghiệp cần tự kiểm tra, ký số và nộp theo quy định.';
+export const TAX_AUDIT_DOSSIER_NON_FILING_BANNER_GLOBAL_EN =
+  'This month-end supporting pack is for reconciliation, audit review, and archiving only; Ludy never auto-signs or files returns. An accountant must review, sign, and file separately.';
 
 export const zTaxAuditDossierFolderCounts = z.object({
   invoices: z.number().int().nonnegative(),
@@ -218,6 +220,8 @@ export const zTaxAuditDossierManifest = z.object({
   fiscalYearEndMonth: z.number().int().min(1).max(12),
   periods: z.array(zMonth).min(1).max(12),
   legalEntityId: zId,
+  regime: zAccountingRegime.optional(),
+  bookCurrency: zBaseCurrency.optional(),
   status: z.literal(TAX_AUDIT_DOSSIER_STATUS),
   humanSigningRequired: z.literal(true),
   autoSigned: z.literal(false),
@@ -310,6 +314,8 @@ export const zTaxAuditDossierExportOut = z.object({
   scope: zTaxAuditDossierScope,
   period: z.string().min(4).max(7),
   legalEntityId: zId,
+  regime: zAccountingRegime.optional(),
+  bookCurrency: zBaseCurrency.optional(),
   status: z.literal(TAX_AUDIT_DOSSIER_STATUS),
   humanSigningRequired: z.literal(true),
   autoSigned: z.literal(false),

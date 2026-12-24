@@ -6,10 +6,17 @@
 import { describe, expect, it } from 'vitest';
 import {
   TB_SUPPORTING_ACCOUNT_CODES,
+  zTaxAuditDossierManifest,
   zTbSupportingRollForwardOut,
   type AccountingRegime,
   type InternationalAccountingRegime,
 } from '@ludy/kernel-contract';
+import { evaluateCitExpenseEvidence } from '../src/domain/cit-expense-evidence.ts';
+import {
+  prepareTaxAuditDossierPlan,
+  verifyTaxAuditDossierManifest,
+  type TaxAuditDossierBuildInput,
+} from '../src/domain/tax-audit-dossier-zip.ts';
 import {
   evaluateTbSupportingRollForward,
   getTrackedAccountForRegime,
@@ -360,5 +367,194 @@ describe('tb-supporting-rollforward Global pack & 5-regime parity (#12513)', () 
     });
     expect(vnFindings.find((f) => f.code === 'NO_BANK_RECONCILIATION')?.messageVi).toContain('TK 112');
     expect(vnFindings.find((f) => f.code === 'CIT_EVIDENCE_INCOMPLETE')?.messageVi).toContain('TNDN');
+  });
+
+  it('builds Global ZIP export plan with USD currency headers, Account_1100..Account_2400-2500 paths, bank_1010, and zero VN leaks (#12513)', () => {
+    const tbGlobal = evaluateTbSupportingRollForward({
+      month: '2026-10',
+      legalEntityId: ENTITY_ID,
+      asOfDate: '2026-10-31',
+      regime: 'us_gaap',
+      bookCurrency: 'USD',
+      accounts: [
+        {
+          accountCode: '131',
+          priorCumulativeDebit: '12500.50',
+          priorCumulativeCredit: '0',
+          currentCumulativeDebit: '12500.50',
+          currentCumulativeCredit: '0',
+          evidence: [
+            {
+              id: 'bcr-1100',
+              source: 'balance_confirmation_request',
+              date: '2026-09-30',
+              periodYm: '2026-09',
+              reference: 'BCR-1100-2026-09-30',
+              summary: 'Balance confirmation: Acme Corp',
+              amount: '12500.50',
+              status: 'confirmed',
+              fileId: null,
+              filename: null,
+            },
+          ],
+        },
+        {
+          accountCode: '341',
+          priorCumulativeDebit: '0',
+          priorCumulativeCredit: '15000.00',
+          currentCumulativeDebit: '0',
+          currentCumulativeCredit: '27500.75',
+          evidence: [],
+        },
+      ],
+    });
+
+    const cit = evaluateCitExpenseEvidence([], {
+      month: '2026-10',
+      legalEntityId: ENTITY_ID,
+      asOfDate: '2026-10-31',
+      citRate: '0.2',
+    });
+
+    const buildInput: TaxAuditDossierBuildInput = {
+      scope: 'month',
+      period: '2026-10',
+      fiscalYearEndMonth: 12,
+      periods: ['2026-10'],
+      legalEntityId: ENTITY_ID,
+      regime: 'us_gaap',
+      bookCurrency: 'USD',
+      invoices: [
+        {
+          documentId: '00000000-0000-4000-8000-000000000301',
+          periodYm: '2026-10',
+          direction: 'purchase',
+          invoiceDate: '2026-10-12',
+          entryDate: '2026-10-12',
+          invoiceSeries: 'INV',
+          invoiceNumber: '000123',
+          partyName: 'Northwind Supplies LLC',
+          partyTaxCode: '99-1234567',
+          currency: 'USD',
+          subtotal: '1000.00',
+          vatAmount: '0',
+          total: '1000.00',
+          paymentMethod: 'ACH',
+          taxAuthorityCode: null,
+          hasOriginalFile: false,
+        },
+      ],
+      originalFiles: [],
+      originalFilesSkippedCount: 0,
+      bankChecks: [
+        {
+          periodYm: '2026-10',
+          check: {
+            bankAccount: '1010',
+            asOfDate: '2026-10-31',
+            statementBalance: '50000.00',
+            ledgerBalance: '50000.00',
+            difference: '0',
+            matched: true,
+            likelyCause: null,
+          },
+        },
+      ],
+      tbRollForwards: [tbGlobal],
+      citChecklists: [cit],
+      taxFilingReceipts: [],
+      vatFiledReturns: [],
+      vatDraftXmls: [],
+      periodStatuses: [
+        {
+          periodYm: '2026-10',
+          locked: false,
+          invoiceCount: 1,
+          bankAccountCheckCount: 1,
+          bankMismatchedCount: 0,
+          tbAttentionCount: 1,
+          citFlaggedInvoiceCount: 0,
+          citIncompleteInvoiceCount: 0,
+          taxFilingReceiptCount: 0,
+          hasVatDraftXml: false,
+          hasAnyData: true,
+        },
+      ],
+      missingSourcePeriods: [],
+      missingSourceFindings: [],
+    };
+
+    const plan = prepareTaxAuditDossierPlan(buildInput);
+    expect(plan.fileName).toBe('Ludy_SupportingPack_2026-10.zip');
+    expect(plan.manifest.regime).toBe('us_gaap');
+    expect(plan.manifest.bookCurrency).toBe('USD');
+    expect(zTaxAuditDossierManifest.safeParse(plan.manifest).success).toBe(true);
+
+    const entryMap = new Map(plan.zipEntries.map((e) => [e.path, Buffer.from(e.data).toString('utf8')]));
+    const paths = [...entryMap.keys()];
+
+    // Global paths present; zero VN paths
+    expect(paths).toContain('01_Invoices/00_Invoices_Register.csv');
+    expect(paths).toContain('02_Bank_Reconciliation/bank_1010_reconciliation.csv');
+    expect(paths).toContain('03_TB_Supporting_Docs/Account_1100/supporting_docs.csv');
+    expect(paths).toContain('03_TB_Supporting_Docs/Account_2400-2500/rollforward.json');
+    expect(paths).toContain('04_CIT_Expense_Evidence/expense_evidence.csv');
+
+    for (const p of paths) {
+      expect(p, p).not.toContain('TK_');
+      expect(p, p).not.toContain('tk112');
+      expect(p, p).not.toContain('DanhMucHoaDon');
+      expect(p, p).not.toContain('HTKK_01GTGT');
+    }
+
+    for (const entry of plan.manifest.entries) {
+      expect(entry.group, entry.path).not.toContain('TK ');
+      expect(entry.group, entry.path).not.toContain('TNDN');
+      expect(entry.group, entry.path).not.toContain('kiểm tra thuế');
+    }
+
+    // CSV currency headers use USD, never (VND)
+    const invCsv = entryMap.get('01_Invoices/00_Invoices_Register.csv')!;
+    const invSummaryCsv = entryMap.get('01_Invoices/invoices_summary.csv')!;
+    const bankCsv = entryMap.get('02_Bank_Reconciliation/bank_1010_reconciliation.csv')!;
+    const tbIndexCsv = entryMap.get('03_TB_Supporting_Docs/tb_supporting_index.csv')!;
+    const expCsv = entryMap.get('04_CIT_Expense_Evidence/expense_evidence.csv')!;
+    const tbSummaryJson = JSON.parse(entryMap.get('03_TB_Supporting_Docs/tb_supporting_summary.json')!) as {
+      regime?: string;
+      bookCurrency?: string;
+      periods: Array<{ accounts: Array<{ accountCode: string }> }>;
+    };
+
+    for (const [label, csv] of [
+      ['invCsv', invCsv],
+      ['invSummaryCsv', invSummaryCsv],
+      ['bankCsv', bankCsv],
+      ['tbIndexCsv', tbIndexCsv],
+      ['expCsv', expCsv],
+    ] as const) {
+      expect(csv, label).toContain('(USD)');
+      expect(csv, label).not.toContain('(VND)');
+      expect(csv, label).not.toContain('TK 112');
+      expect(csv, label).not.toContain('TNDN');
+    }
+    expect(tbIndexCsv).toContain('1100');
+    expect(tbIndexCsv).toContain('2400/2500');
+    expect(tbSummaryJson.regime).toBe('us_gaap');
+    expect(tbSummaryJson.bookCurrency).toBe('USD');
+    expect(tbSummaryJson.periods[0]?.accounts.map((a) => a.accountCode)).toEqual([
+      '1100',
+      '1130',
+      '1300',
+      '1350',
+      '2000',
+      '2100',
+      '2400/2500',
+    ]);
+
+    const verified = verifyTaxAuditDossierManifest(
+      plan.manifest,
+      plan.zipEntries.filter((e) => e.path !== 'MANIFEST.sha256.json'),
+    );
+    expect(verified.ok).toBe(true);
   });
 });

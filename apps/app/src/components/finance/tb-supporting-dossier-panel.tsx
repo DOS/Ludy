@@ -622,8 +622,13 @@ export function TbSupportingDossierPanel({
     });
   }, [preview, isGlobal, t]);
 
+  const serverSummarySafeForRegime =
+    aiUsed ||
+    !isGlobal ||
+    (preview?.regime !== undefined && isInternationalRegime(preview.regime));
   const readinessText =
-    (aiUsed ? readinessData?.summary?.trim() : '') || localDeterministicReadiness;
+    (serverSummarySafeForRegime ? readinessData?.summary?.trim() : '') ||
+    localDeterministicReadiness;
 
   const toggleAccount = (accountCode: TbSupportingAccountCodeContract) => {
     setExpandedAccounts((prev) => {
