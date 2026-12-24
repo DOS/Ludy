@@ -529,8 +529,10 @@ BEGIN
       END AS effective_payment_status
     ) eff
     CROSS JOIN LATERAL (
+      -- Money already collected blocks a second transfer whether or not Finance is on now (#12423): seller.bankNote
+      -- and transfer instructions are shown with Finance off, so this check must not depend on v_finance_on.
       SELECT CASE
-        WHEN v_finance_on AND o.status = 'confirmed' THEN EXISTS (
+        WHEN o.status = 'confirmed' THEN EXISTS (
           SELECT 1 FROM ludy_finance.payment_collection_intent i
           WHERE i.org_id = o.org_id
             AND (o.issuer_entity_id IS NULL OR i.legal_entity_id = o.issuer_entity_id)
@@ -604,6 +606,9 @@ BEGIN
         WHERE sh.org_id = o.org_id
           AND sh.order_id = o.id
           AND sh.status NOT IN ('quoting', 'quoted')
+          -- A quote that failed or was cancelled before the carrier took the parcel has no tracking code; it must not
+          -- consume the five-row limit and hide real shipments (#12423).
+          AND NOT (sh.status IN ('failed', 'cancelled') AND sh.tracking_code IS NULL)
         ORDER BY sh.created_at DESC
         LIMIT 5
       ) s
