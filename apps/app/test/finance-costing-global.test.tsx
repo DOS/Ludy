@@ -30,6 +30,7 @@ const testState = vi.hoisted(() => ({
     localizationPack: 'global',
     baseCurrency: 'USD',
   } as Record<string, unknown> | undefined,
+  orgPending: false,
   costingFetchCount: 0,
   report: undefined as CostingProfitabilityReportOut | undefined,
 }));
@@ -64,7 +65,9 @@ vi.mock('../src/lib/api.ts', async () => {
             return {
               queryKey: opts && 'input' in opts ? [...path, opts.input] : path,
               queryFn: async () => {
-                if (joined === 'org.get') return testState.org;
+                if (joined === 'org.get') {
+                  return testState.orgPending ? new Promise(() => undefined) : testState.org;
+                }
                 if (joined === 'financeCosting.profitability') {
                   testState.costingFetchCount += 1;
                   return testState.report;
@@ -237,6 +240,7 @@ describe('FinanceCostingPage Global & VN parity (#12437)', () => {
   beforeEach(() => {
     testState.qc.clear();
     testState.costingFetchCount = 0;
+    testState.orgPending = false;
     testState.slug = 'acme-global';
     testState.legalEntityId = ENTITY_GLOBAL;
     testState.org = {
@@ -249,6 +253,7 @@ describe('FinanceCostingPage Global & VN parity (#12437)', () => {
   });
 
   afterEach(async () => {
+    setActiveLocale('vi');
     await domHarness.teardownScopedDom();
   });
 
@@ -259,7 +264,7 @@ describe('FinanceCostingPage Global & VN parity (#12437)', () => {
   ])(
     'renders Global $regime badge, 4000/4100/5000/8900 copy, and $currency amounts with zero VN Circular 133/99 codes',
     async ({ regime, currency, expectedBadge, expectedShort }) => {
-      domHarness.installScopedDom();
+      const body = domHarness.installScopedDom();
       setActiveLocale('en');
       testState.org = {
         slug: 'acme-global',
@@ -269,9 +274,10 @@ describe('FinanceCostingPage Global & VN parity (#12437)', () => {
       };
       testState.report = makeReport(regime);
 
-      const container = domHarness.createContainer();
-      const root = createRoot(container as unknown as Element);
-      domHarness.trackRoot(root);
+      const container = document.createElement('div');
+      document.body.appendChild(container);
+      const root = createRoot(container);
+      domHarness.setMountedRoot(root);
 
       await act(async () => {
         root.render(
@@ -286,7 +292,7 @@ describe('FinanceCostingPage Global & VN parity (#12437)', () => {
         await flushDom();
       });
 
-      const text = container.textContent;
+      const text = body.textContent;
       expect(text).toContain(expectedBadge);
       expect(text).toContain('4000 / 4100 · 5000 · excl. 8900');
       expect(text).toContain(`${expectedShort} · 4000/4100`);
@@ -301,7 +307,7 @@ describe('FinanceCostingPage Global & VN parity (#12437)', () => {
   it('preserves 100% Vietnam TT133 and TT99 rendering in VND without Global regime banner', async () => {
     for (const regime of ['tt133', 'tt99'] as const) {
       testState.qc.clear();
-      domHarness.installScopedDom();
+      const body = domHarness.installScopedDom();
       setActiveLocale('vi');
       testState.slug = 'hoa-mai-vn';
       testState.legalEntityId = ENTITY_VN;
@@ -313,9 +319,10 @@ describe('FinanceCostingPage Global & VN parity (#12437)', () => {
       };
       testState.report = makeReport(regime);
 
-      const container = domHarness.createContainer();
-      const root = createRoot(container as unknown as Element);
-      domHarness.trackRoot(root);
+      const container = document.createElement('div');
+      document.body.appendChild(container);
+      const root = createRoot(container);
+      domHarness.setMountedRoot(root);
 
       await act(async () => {
         root.render(
@@ -330,19 +337,48 @@ describe('FinanceCostingPage Global & VN parity (#12437)', () => {
         await flushDom();
       });
 
-      const text = container.textContent;
+      const text = body.textContent;
       expect(text).toContain(`Chế độ ${regime.toUpperCase()}`);
       expect(text).toContain(formatMoney('30000000', 'vi', 'VND'));
       expect(text).toContain('Cà phê rang xay');
-      expect(container.querySelector('[data-testid="costing-global-regime-bar"]')).toBeNull();
+      expect(body.querySelector('[data-testid="costing-global-regime-bar"]')).toBeNull();
       expect(text).not.toContain('4000 / 4100');
 
       await domHarness.teardownScopedDom();
     }
   });
 
+  it('does not fetch costing query while org.get is pending (fail-closed initial load)', async () => {
+    const body = domHarness.installScopedDom();
+    setActiveLocale('en');
+    testState.orgPending = true;
+    testState.org = undefined;
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={testState.qc}>
+          <OrgCurrencyProvider currency="VND">
+            <I18nProvider>
+              <FinanceCostingPage />
+            </I18nProvider>
+          </OrgCurrencyProvider>
+        </QueryClientProvider>,
+      );
+      await flushDom();
+    });
+
+    expect(testState.costingFetchCount).toBe(0);
+    expect(body.querySelector('[data-testid="costing-stat-strip-skeleton"]')).not.toBeNull();
+    expect(body.querySelector('[data-testid="costing-global-regime-bar"]')).toBeNull();
+  });
+
   it('fails closed during org switch when org.data.slug does not match route slug and resets local filters on scope change', async () => {
-    domHarness.installScopedDom();
+    const body = domHarness.installScopedDom();
     setActiveLocale('en');
     testState.slug = 'acme-global';
     testState.legalEntityId = ENTITY_GLOBAL;
@@ -354,9 +390,10 @@ describe('FinanceCostingPage Global & VN parity (#12437)', () => {
     };
     testState.report = makeReport('us_gaap');
 
-    const container = domHarness.createContainer();
-    const root = createRoot(container as unknown as Element);
-    domHarness.trackRoot(root);
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    domHarness.setMountedRoot(root);
 
     const renderPage = () => (
       <QueryClientProvider client={testState.qc}>
@@ -374,17 +411,17 @@ describe('FinanceCostingPage Global & VN parity (#12437)', () => {
     });
 
     // Verify Global data loaded (formatted in matched org's USD despite VND fallback context) and filter to "loss" status
-    expect(container.querySelector('[data-testid="costing-global-regime-bar"]')).not.toBeNull();
-    expect(container.textContent).toContain(formatMoney('12000.25', 'en', 'USD'));
-    expect(container.querySelector('[data-testid="costing-row-sku-pro"]')).not.toBeNull();
-    const lossBtn = container.querySelector('[data-testid="costing-status-loss"]') as FakeDomNode;
+    expect(body.querySelector('[data-testid="costing-global-regime-bar"]')).not.toBeNull();
+    expect(body.textContent).toContain(formatMoney('12000.25', 'en', 'USD'));
+    expect(body.querySelector('[data-testid="costing-row-sku-pro"]')).not.toBeNull();
+    const lossBtn = body.querySelector('[data-testid="costing-status-loss"]') as FakeDomNode;
     await act(async () => {
       clickNode(lossBtn);
       await flushDom();
     });
     expect(lossBtn.getAttribute('aria-pressed')).toBe('true');
-    expect(container.querySelector('[data-testid="costing-row-sku-pro"]')).toBeNull();
-    expect(container.querySelector('[data-testid="costing-row-sku-loss"]')).not.toBeNull();
+    expect(body.querySelector('[data-testid="costing-row-sku-pro"]')).toBeNull();
+    expect(body.querySelector('[data-testid="costing-row-sku-loss"]')).not.toBeNull();
 
     const fetchesBeforeSwitch = testState.costingFetchCount;
 
@@ -398,21 +435,21 @@ describe('FinanceCostingPage Global & VN parity (#12437)', () => {
     });
 
     // Fail-closed: skeletons shown, stale Global badge & rows hidden, CSV + Ask Vy disabled, no query fired
-    expect(container.querySelector('[data-testid="costing-global-regime-bar"]')).toBeNull();
-    expect(container.querySelector('[data-testid="costing-stat-strip-skeleton"]')).not.toBeNull();
-    expect(container.querySelector('[data-testid="costing-table-skeleton"]')).not.toBeNull();
-    expect(container.textContent).not.toContain('Enterprise Widget');
-    expect(container.textContent).not.toContain('US GAAP');
-    const csvBtn = container.querySelector('[data-testid="costing-csv-export"]') as FakeDomNode;
-    const vyBtn = container.querySelector('[data-testid="costing-ask-vy"]') as FakeDomNode;
+    expect(body.querySelector('[data-testid="costing-global-regime-bar"]')).toBeNull();
+    expect(body.querySelector('[data-testid="costing-stat-strip-skeleton"]')).not.toBeNull();
+    expect(body.querySelector('[data-testid="costing-table-skeleton"]')).not.toBeNull();
+    expect(body.textContent).not.toContain('Enterprise Widget');
+    expect(body.textContent).not.toContain('US GAAP');
+    const csvBtn = body.querySelector('[data-testid="costing-csv-export"]') as FakeDomNode;
+    const vyBtn = body.querySelector('[data-testid="costing-ask-vy"]') as FakeDomNode;
     expect(csvBtn.disabled).toBe(true);
     expect(vyBtn.disabled).toBe(true);
     expect(testState.costingFetchCount).toBe(fetchesBeforeSwitch);
 
     // Local filter state must have reset back to "all" on [slug, legalEntityId] change
-    const allBtn = container.querySelector('[data-testid="costing-status-all"]') as FakeDomNode;
+    const allBtn = body.querySelector('[data-testid="costing-status-all"]') as FakeDomNode;
     expect(allBtn.getAttribute('aria-pressed')).toBe('true');
-    expect((container.querySelector('[data-testid="costing-status-loss"]') as FakeDomNode).getAttribute('aria-pressed')).toBe('false');
+    expect((body.querySelector('[data-testid="costing-status-loss"]') as FakeDomNode).getAttribute('aria-pressed')).toBe('false');
   });
 
   it('satisfies 44px mobile touch targets, accounting-table-region containment, WCAG 2.5.3, Vy-only rule, and 1:1 en/vi i18n parity', () => {

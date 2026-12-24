@@ -90,6 +90,7 @@ export function FinanceCostingPage() {
   const gmName = useCoworkerNames().gm;
   const org = useQuery(orpc.org.get.queryOptions());
   const orgMatchesSlug = org.data?.slug === undefined || org.data.slug === slug;
+  const orgVerified = !org.isPending && (slug === undefined || org.data?.slug === slug);
   const isGlobalOrg = Boolean(slug && org.data?.slug === slug && isGlobalPack(org.data));
   const effectiveCurrency =
     slug && org.data?.slug === slug && org.data.baseCurrency
@@ -129,7 +130,7 @@ export function FinanceCostingPage() {
 
   const costingQuery = useQuery({
     ...orpc.financeCosting.profitability.queryOptions({ input: queryInput }),
-    enabled: entity.ready && orgMatchesSlug,
+    enabled: entity.ready && orgVerified,
   });
   const report = orgMatchesSlug ? costingQuery.data : undefined;
   const isIntlReport = report ? isInternationalRegime(report.regime) : false;
