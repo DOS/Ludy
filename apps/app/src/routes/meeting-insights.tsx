@@ -29,7 +29,9 @@ export function MeetingInsightsPage() {
   const search = useMemo<MeetingInsightsSearch>(() => parseMeetingInsightsSearch(rawSearch), [rawSearch]);
 
   const orgQuery = useQuery({ ...orpc.org.get.queryOptions(), enabled: slug !== null });
-  const isViewer = orgQuery.data?.role === 'viewer';
+  const orgMatchesSlug = orgQuery.data !== undefined && orgQuery.data.slug === slug;
+  const verifiedOrg = orgMatchesSlug ? orgQuery.data : undefined;
+  const isViewer = verifiedOrg?.role === 'viewer';
 
   const handleSearchChange = useCallback(
     (next: MeetingInsightsSearch) => {
@@ -69,13 +71,13 @@ export function MeetingInsightsPage() {
         }
       />
 
-      {orgQuery.error && !orgQuery.data ? (
+      {orgQuery.error && !verifiedOrg ? (
         <LoadError
           error={orgQuery.error}
           refetch={() => void orgQuery.refetch()}
           isFetching={orgQuery.isFetching}
         />
-      ) : orgQuery.isLoading || !orgQuery.data ? (
+      ) : orgQuery.isLoading || !verifiedOrg ? (
         <ListSkeleton rows={4} />
       ) : isViewer ? (
         <div data-testid="insights-page-viewer-denied">
@@ -85,8 +87,8 @@ export function MeetingInsightsPage() {
         <MeetingTeamInsightsDashboard
           key={slug}
           slug={slug}
-          role={orgQuery.data.role}
-          members={orgQuery.data.members}
+          role={verifiedOrg.role}
+          members={verifiedOrg.members}
           initialSearch={search}
           onSearchChange={handleSearchChange}
         />

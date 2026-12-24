@@ -83,6 +83,7 @@ const state = vi.hoisted(() => ({
     tracker: null as Error | null,
     load: null as Error | null,
   },
+  orgSlugOverride: null as string | null,
   vyPrompts: [] as Array<{ prompt?: string }>,
 }));
 
@@ -113,7 +114,7 @@ vi.mock('../src/lib/api.ts', async () => {
                 if (route === 'org.get') {
                   return {
                     orgId: 'org-acme',
-                    slug: String(state.params.slug ?? 'acme'),
+                    slug: state.orgSlugOverride ?? String(state.params.slug ?? 'acme'),
                     role: state.orgRole,
                     members: state.orgMembers,
                   };
@@ -391,6 +392,7 @@ describe('MeetingTeamInsightsDashboard and MeetingInsightsPage (#12574)', () => 
     state.params = { slug: 'acme' };
     state.search = {};
     state.orgRole = 'member';
+    state.orgSlugOverride = null;
     state.errors = { meetings: null, actions: null, decisions: null, tracker: null, load: null };
     state.meetingsData = [];
   });
@@ -639,7 +641,7 @@ describe('MeetingTeamInsightsDashboard and MeetingInsightsPage (#12574)', () => 
     expect(view.container.textContent).not.toContain('Họp giao ban đầu tuần');
   });
 
-  it('preserves deep-linked recorder option even when the recorder has 0 loaded meetings', async () => {
+  it('preserves and sanitizes deep-linked recorder option even when the recorder has 0 loaded meetings or unknown member', async () => {
     seedSampleData();
     const extraRecorder = '00000000-0000-4000-8000-000000000099';
     const membersWithExtra = [
@@ -660,5 +662,37 @@ describe('MeetingTeamInsightsDashboard and MeetingInsightsPage (#12574)', () => 
     const select = view.container.querySelector('[data-testid="insights-filter-recorder"]');
     expect(select).not.toBeNull();
     expect(select?.textContent).toContain('Chị Hoa');
+
+    // Unknown recorder UUID is never leaked raw into the <option> label.
+    await domHarness.teardownScopedDom();
+    state.queryClient.clear();
+    const unknownRecorder = '00000000-0000-4000-8000-000000000088';
+    const unknownView = mount(
+      <MeetingTeamInsightsDashboard
+        slug="acme"
+        role="member"
+        members={state.orgMembers}
+        initialSearch={{ recorder: unknownRecorder }}
+      />,
+    );
+    await unknownView.render();
+    await flushMicrotasks();
+
+    const unknownSelect = unknownView.container.querySelector('[data-testid="insights-filter-recorder"]');
+    expect(unknownSelect).not.toBeNull();
+    expect(unknownSelect?.textContent).not.toContain(unknownRecorder);
+  });
+
+  it('fails closed in MeetingInsightsPage with 0 meeting RPCs when org.get slug does not match route slug', async () => {
+    seedSampleData();
+    state.orgRole = 'owner';
+    state.params = { slug: 'org-next' };
+    state.orgSlugOverride = 'org-prev';
+    const view = mount(<MeetingInsightsPage />);
+    await view.render();
+    await flushMicrotasks();
+    // Mismatched org-prev data must NOT mount the dashboard or fire any meeting RPCs.
+    expect(view.container.querySelector('[data-testid="meeting-team-insights-dashboard"]')).toBeNull();
+    expect(state.rpcCalls).toHaveLength(0);
   });
 });

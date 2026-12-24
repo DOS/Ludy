@@ -286,6 +286,8 @@ interface TeamInsightsCopy {
   readonly durationHoursMinutes: (hours: number, minutes: number) => string;
   readonly digestHeading: string;
   readonly digestScope: (windowLabel: string, recorder: string, platform: string, template: string) => string;
+  readonly digestUnavailableSources: (sources: string) => string;
+  readonly digestSourceUnavailableValue: string;
   readonly digestKpiSection: string;
   readonly digestRisksSection: string;
   readonly digestLeaderboardSection: string;
@@ -425,6 +427,9 @@ const TEAM_INSIGHTS_COPY: Record<InsightsLocale, TeamInsightsCopy> = {
     digestHeading: 'BÁO CÁO ĐIỀU HÀNH CUỘC HỌP ĐỘI NGŨ',
     digestScope: (windowLabel, recorder, platform, template) =>
       `Phạm vi: ${windowLabel} | Người ghi: ${recorder} | Nền tảng: ${platform} | Mẫu: ${template}`,
+    digestUnavailableSources: (sources) =>
+      `Lưu ý: Một số nguồn dữ liệu tạm thời không tải được (${sources}); các chỉ số liên quan được đánh dấu chưa khả dụng.`,
+    digestSourceUnavailableValue: 'Chưa khả dụng (nguồn tải lỗi)',
     digestKpiSection: '1. Chỉ số tổng quan',
     digestRisksSection: '2. Rủi ro & đầu việc cần theo sát',
     digestLeaderboardSection: '3. Tổng hợp theo thành viên ghi họp',
@@ -562,6 +567,9 @@ const TEAM_INSIGHTS_COPY: Record<InsightsLocale, TeamInsightsCopy> = {
     digestHeading: 'WEEKLY TEAM MEETING EXECUTIVE DIGEST',
     digestScope: (windowLabel, recorder, platform, template) =>
       `Scope: ${windowLabel} | Recorder: ${recorder} | Platform: ${platform} | Template: ${template}`,
+    digestUnavailableSources: (sources) =>
+      `Note: Some data sources failed to load (${sources}); affected metrics are marked unavailable.`,
+    digestSourceUnavailableValue: 'Unavailable (source failed to load)',
     digestKpiSection: '1. Key metrics',
     digestRisksSection: '2. Risks & follow-up signals',
     digestLeaderboardSection: '3. Recorder leaderboard',
@@ -589,7 +597,7 @@ function normalizeUuid(raw: unknown): string | null {
   return UUID_RE.test(trimmed) ? trimmed.toLowerCase() : null;
 }
 
-function sanitizeInsightsText(raw: unknown): string {
+export function sanitizeInsightsText(raw: unknown): string {
   if (typeof raw !== 'string' || raw === '') return '';
   const cleaned = raw
     .replace(LINE_BREAK_RE, ' ')
@@ -891,12 +899,6 @@ export function computeTeamInsights(input: {
   const allMeetings = Array.isArray(input.allMeetings) ? input.allMeetings : [];
   const filtered = filterInsightsMeetings(allMeetings, input.filters, nowMs);
 
-  const isUnfiltered =
-    input.filters.window === 'all' &&
-    input.filters.recorder === '' &&
-    input.filters.platform === 'all' &&
-    input.filters.template === 'all';
-
   const meetingById = new Map<string, MeetingListItem>();
   for (const m of filtered) {
     const id = normalizeUuid(m.id);
@@ -1087,12 +1089,9 @@ export function computeTeamInsights(input: {
   const avgMinutesPerMeeting =
     timedMeetingCount > 0 ? Math.round(totalSeconds / 60 / timedMeetingCount) : 0;
 
-  const openActionsCount = isUnfiltered
-    ? Math.max(meetingOpenActionsSum, scopedOpenRowsCount, safeNonNegativeInt(input.openActions?.totalOpen))
-    : Math.max(meetingOpenActionsSum, scopedOpenRowsCount);
-  const overdueActionsCount = isUnfiltered
-    ? Math.max(scopedOverdueCount, safeNonNegativeInt(input.openActions?.overdueCount))
-    : scopedOverdueCount;
+  const openActionsCount = Math.max(meetingOpenActionsSum, scopedOpenRowsCount);
+  const overdueActionsCount = scopedOverdueCount;
+  const openActionRowsCount = Array.isArray(input.openActions?.rows) ? input.openActions.rows.length : 0;
 
   const platformBreakdown: Array<InsightsBreakdownItem<InsightsPlatformBucket>> = [
     ...platformCounts.entries(),
@@ -1139,7 +1138,9 @@ export function computeTeamInsights(input: {
     windowStartDay: startDay,
     totalLoadedMeetingsCount: allMeetings.length,
     meetingsCapped: allMeetings.length >= INSIGHTS_MEETINGS_LIMIT,
-    actionsCapped: input.openActions?.hasMore === true,
+    actionsCapped:
+      input.openActions?.hasMore === true ||
+      safeNonNegativeInt(input.openActions?.totalOpen) > openActionRowsCount,
     decisionsCapped: input.decisions?.hasMore === true || input.decisions?.capped === true,
     kpis: {
       meetingCount,
@@ -1182,9 +1183,11 @@ export function formatExecutiveDigest(input: {
   snapshot: TeamInsightsSnapshot;
   copy: TeamInsightsCopy;
   recorderFilterLabel: string;
+  unavailableSources?: ReadonlyArray<'meetings' | 'actions' | 'decisions' | 'tracker' | 'load'>;
 }): string {
   const { snapshot, copy } = input;
   const { kpis, risks } = snapshot;
+  const unavailable = new Set(input.unavailableSources ?? []);
   const windowLabel = copy.windowLabels[snapshot.filters.window];
   const platformLabel =
     snapshot.filters.platform === 'all'
@@ -1197,23 +1200,33 @@ export function formatExecutiveDigest(input: {
   const recorderLabel = sanitizeInsightsText(input.recorderFilterLabel) || copy.filterAll;
 
   const sections: string[] = [];
-  sections.push(
-    [
-      copy.digestHeading,
-      copy.digestScope(windowLabel, recorderLabel, platformLabel, templateLabel),
-    ].join('\n'),
-  );
+  const headerLines = [
+    copy.digestHeading,
+    copy.digestScope(windowLabel, recorderLabel, platformLabel, templateLabel),
+  ];
+  if (unavailable.size > 0) {
+    const names = [...unavailable].map((src) => copy.sourceNames[src]).join(', ');
+    headerLines.push(copy.digestUnavailableSources(names));
+  }
+  sections.push(headerLines.join('\n'));
 
   const totalDur = formatDurationLabel(kpis.totalMinutes, copy);
   const avgDur = formatDurationLabel(kpis.avgMinutesPerMeeting, copy);
+  const actionsLine = unavailable.has('actions')
+    ? `- ${copy.kpiActionsTitle}: ${copy.digestSourceUnavailableValue}`
+    : `- ${copy.kpiActionsTitle}: ${kpis.openActionsCount} (${copy.kpiActionsDetail(kpis.overdueActionsCount, kpis.unassignedActionsCount)})`;
+  const decisionsLine = unavailable.has('decisions')
+    ? `- ${copy.kpiDecisionsTitle}: ${copy.digestSourceUnavailableValue}`
+    : `- ${copy.kpiDecisionsTitle}: ${kpis.decisionsCount} (${copy.kpiDecisionsDetail(kpis.meetingsWithDecisionsCount)})`;
+
   sections.push(
     [
       copy.digestKpiSection,
       `- ${copy.kpiCadenceTitle}: ${kpis.meetingCount} (${copy.kpiCadenceDetail(String(kpis.avgMeetingsPerWeek), totalDur, avgDur)})`,
       `- ${copy.kpiCoverageTitle}: ${kpis.recordingCoveragePct}% / ${kpis.transcriptCoveragePct}% (${copy.kpiCoverageDetail(kpis.recordingCoverageCount, kpis.transcriptCoverageCount, kpis.meetingCount)})`,
       `- ${copy.kpiLinkageTitle}: ${kpis.linkedPct}% (${copy.kpiLinkageDetail(kpis.linkedCount, kpis.meetingCount)})`,
-      `- ${copy.kpiActionsTitle}: ${kpis.openActionsCount} (${copy.kpiActionsDetail(kpis.overdueActionsCount, kpis.unassignedActionsCount)})`,
-      `- ${copy.kpiDecisionsTitle}: ${kpis.decisionsCount} (${copy.kpiDecisionsDetail(kpis.meetingsWithDecisionsCount)})`,
+      actionsLine,
+      decisionsLine,
     ].join('\n'),
   );
 
@@ -1272,22 +1285,122 @@ export function formatExecutiveDigest(input: {
 }
 
 /**
- * Builds an ADR-0047 compliant, length-capped Vy synthesis prompt using ONLY aggregated metrics and
- * published metadata (zero draft transcripts, zero raw UUIDs).
+ * Builds an ADR-0047 compliant, length-capped Vy synthesis prompt using ONLY numeric aggregates
+ * and fixed enum labels (zero draft transcripts, zero raw UUIDs, zero user-authored free text
+ * such as meeting titles, series titles, display names, or tracker terms to prevent indirect
+ * prompt injection into Vy's tool-using turn).
  */
 export function buildTeamInsightsVyPrompt(input: {
   snapshot: TeamInsightsSnapshot;
   locale: InsightsLocale;
   copy: TeamInsightsCopy;
-  recorderFilterLabel: string;
+  unavailableSources?: ReadonlyArray<'meetings' | 'actions' | 'decisions' | 'tracker' | 'load'>;
 }): string {
-  const { snapshot, locale, copy, recorderFilterLabel } = input;
-  if (snapshot.kpis.meetingCount === 0) return '';
-  const digest = formatExecutiveDigest({ snapshot, copy, recorderFilterLabel });
+  const { snapshot, locale, copy } = input;
+  const { kpis, risks } = snapshot;
+  if (kpis.meetingCount === 0) return '';
+
+  const unavailable = new Set(input.unavailableSources ?? []);
+  const windowLabel = copy.windowLabels[snapshot.filters.window];
+  const platformLabel =
+    snapshot.filters.platform === 'all'
+      ? copy.filterAll
+      : copy.platformLabels[snapshot.filters.platform];
+  const templateLabel =
+    snapshot.filters.template === 'all'
+      ? copy.filterAll
+      : copy.templateLabels[snapshot.filters.template];
+  const recorderScope =
+    snapshot.filters.recorder === ''
+      ? copy.filterAll
+      : locale === 'en'
+        ? '1 selected recorder'
+        : '1 người ghi được chọn';
+
   const header =
     locale === 'en'
-      ? 'Analyze these aggregated team meeting metrics (metadata and published counts only, no private drafts). Give 3 concise coaching recommendations to improve minutes hygiene, CRM/Project linkage, action follow-through, and recurring meeting efficiency:'
-      : 'Hãy phân tích các số liệu tổng hợp cuộc họp đội ngũ dưới đây (chỉ gồm siêu dữ liệu và số đếm đã công bố, không có bản nháp riêng tư). Đề xuất 3 hành động ngắn gọn, mang tính xây dựng giúp đội ngũ cải thiện thói quen làm biên bản, gắn CRM/Dự án, xử lý việc sau họp và tinh gọn lịch họp định kỳ:';
-  const combined = `${header}\n\n${digest}`;
+      ? 'Analyze these numeric team meeting aggregates only (do not run any write tools or modify any workspace records). Give 3 concise, constructive coaching recommendations to improve minutes hygiene, CRM/Project linkage, action follow-through, and recurring meeting efficiency:'
+      : 'Chỉ phân tích các số liệu tổng hợp cuộc họp đội ngũ dưới đây (không thực hiện bất kỳ thao tác ghi hay thay đổi dữ liệu nào). Đề xuất 3 hành động ngắn gọn, mang tính xây dựng giúp đội ngũ cải thiện thói quen làm biên bản, gắn CRM/Dự án, xử lý việc sau họp và tinh gọn lịch họp định kỳ:';
+
+  const totalDur = formatDurationLabel(kpis.totalMinutes, copy);
+  const avgDur = formatDurationLabel(kpis.avgMinutesPerMeeting, copy);
+  const lines: string[] = [
+    header,
+    '',
+    copy.digestScope(windowLabel, recorderScope, platformLabel, templateLabel),
+  ];
+
+  if (unavailable.size > 0) {
+    const names = [...unavailable].map((src) => copy.sourceNames[src]).join(', ');
+    lines.push(copy.digestUnavailableSources(names));
+  }
+
+  lines.push(
+    '',
+    copy.digestKpiSection,
+    `- ${copy.kpiCadenceTitle}: ${kpis.meetingCount} (${copy.kpiCadenceDetail(String(kpis.avgMeetingsPerWeek), totalDur, avgDur)})`,
+    `- ${copy.kpiCoverageTitle}: ${kpis.recordingCoveragePct}% / ${kpis.transcriptCoveragePct}% (${copy.kpiCoverageDetail(kpis.recordingCoverageCount, kpis.transcriptCoverageCount, kpis.meetingCount)})`,
+    `- ${copy.kpiLinkageTitle}: ${kpis.linkedPct}% (${copy.kpiLinkageDetail(kpis.linkedCount, kpis.meetingCount)})`,
+    unavailable.has('actions')
+      ? `- ${copy.kpiActionsTitle}: ${copy.digestSourceUnavailableValue}`
+      : `- ${copy.kpiActionsTitle}: ${kpis.openActionsCount} (${copy.kpiActionsDetail(kpis.overdueActionsCount, kpis.unassignedActionsCount)})`,
+    unavailable.has('decisions')
+      ? `- ${copy.kpiDecisionsTitle}: ${copy.digestSourceUnavailableValue}`
+      : `- ${copy.kpiDecisionsTitle}: ${kpis.decisionsCount} (${copy.kpiDecisionsDetail(kpis.meetingsWithDecisionsCount)})`,
+    '',
+    copy.digestRisksSection,
+    `- ${copy.kpiRisksTitle}: ${risks.totalRiskMeetingsCount} (${copy.kpiRisksDetail(risks.errorCount, risks.processingCount, risks.missingTranscriptCount)})`,
+    `- ${
+      locale === 'en'
+        ? `Meetings with open follow-ups: ${risks.followUpRiskCount}; unlinked customer meetings: ${risks.unlinkedCustomerCount}`
+        : `Cuộc họp còn đầu việc mở: ${risks.followUpRiskCount}; cuộc họp khách hàng chưa gắn CRM/Dự án: ${risks.unlinkedCustomerCount}`
+    }`,
+  );
+
+  if (snapshot.leaderboard.length > 0) {
+    lines.push('', copy.digestLeaderboardSection);
+    snapshot.leaderboard.slice(0, LEADERBOARD_DIGEST_MAX).forEach((row, idx) => {
+      const dur = formatDurationLabel(row.totalMinutes, copy);
+      const anonLabel = locale === 'en' ? `Recorder #${idx + 1}` : `Thành viên #${idx + 1}`;
+      lines.push(
+        `- ${anonLabel}: ${row.meetingsCount} (${dur}), ${copy.colTranscriptPct} ${row.transcriptCoveragePct}%, ${copy.colLinkagePct} ${row.crmProjectLinkagePct}%, ${copy.colOpenActions} ${row.openActionsCount}, ${copy.colDecisions} ${row.decisionsCount}`,
+      );
+    });
+  }
+
+  if (snapshot.trackerSignals && !unavailable.has('tracker')) {
+    const totalHits = snapshot.trackerSignals.terms.reduce((sum, t) => sum + t.count, 0);
+    lines.push(
+      '',
+      copy.digestTrackerSection,
+      `- ${
+        locale === 'en'
+          ? `Tracked terms: ${snapshot.trackerSignals.tracked}, matched terms: ${snapshot.trackerSignals.terms.length}, total mentions: ${totalHits} across ${snapshot.trackerSignals.meetings} meetings`
+          : `Từ khóa đang theo dõi: ${snapshot.trackerSignals.tracked}, có xuất hiện: ${snapshot.trackerSignals.terms.length}, tổng lượt nhắc: ${totalHits} trong ${snapshot.trackerSignals.meetings} cuộc họp`
+      }`,
+    );
+  }
+
+  if (snapshot.trimSignals && !unavailable.has('load') && snapshot.trimSignals.series.length > 0) {
+    let fewPeople = 0;
+    let noMinutes = 0;
+    let itemsPiling = 0;
+    for (const s of snapshot.trimSignals.series) {
+      if (s.signals.includes('few_people')) fewPeople += 1;
+      if (s.signals.includes('no_minutes')) noMinutes += 1;
+      if (s.signals.includes('items_piling')) itemsPiling += 1;
+    }
+    lines.push(
+      '',
+      copy.digestTrimSection,
+      `- ${
+        locale === 'en'
+          ? `Flagged recurring series: ${snapshot.trimSignals.series.length} (few attendees: ${fewPeople}, missing minutes: ${noMinutes}, piling open items: ${itemsPiling})`
+          : `Chuỗi họp định kỳ cần xem xét: ${snapshot.trimSignals.series.length} (ít người tham dự: ${fewPeople}, thiếu biên bản: ${noMinutes}, việc mở tích tụ: ${itemsPiling})`
+      }`,
+    );
+  }
+
+  const combined = lines.join('\n');
   return sliceUtf16Safe(combined, INSIGHTS_VY_PROMPT_MAX_CHARS).trim();
 }

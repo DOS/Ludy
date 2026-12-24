@@ -37,6 +37,7 @@ import {
   getTeamInsightsCopy,
   parseMeetingInsightsSearch,
   resolveInsightsLocale,
+  sanitizeInsightsText,
   toFilterState,
   toInsightsSearch,
   type InsightsFilterState,
@@ -260,11 +261,12 @@ function MeetingTeamInsightsDashboardInner({
     if (filters.recorder === '' || collected.some((opt) => opt.userId === filters.recorder)) {
       return collected;
     }
+    const sanitized = sanitizeInsightsText(resolveMemberName(filters.recorder)) || copy.unknownMember;
     return [
       ...collected,
       {
         userId: filters.recorder,
-        label: resolveMemberName(filters.recorder),
+        label: sanitized,
       },
     ];
   }, [safeMeetings, resolveMemberName, copy.unknownMember, filters.recorder]);
@@ -298,8 +300,9 @@ function MeetingTeamInsightsDashboardInner({
   const recorderFilterLabel = useMemo(() => {
     if (filters.recorder === '') return copy.filterAll;
     const match = recorderOptions.find((opt) => opt.userId === filters.recorder);
-    return match ? match.label : resolveMemberName(filters.recorder);
-  }, [filters.recorder, recorderOptions, resolveMemberName, copy.filterAll]);
+    if (match) return match.label;
+    return sanitizeInsightsText(resolveMemberName(filters.recorder)) || copy.unknownMember;
+  }, [filters.recorder, recorderOptions, resolveMemberName, copy.filterAll, copy.unknownMember]);
 
   const failedSources: Array<'meetings' | 'actions' | 'decisions' | 'tracker' | 'load'> = [];
   if (meetingsFailed) failedSources.push('meetings');
@@ -331,6 +334,14 @@ function MeetingTeamInsightsDashboardInner({
     safeMeetings === undefined &&
     failedSources.length === 0;
 
+  const isAnyExportSourcePending =
+    canQuery &&
+    (meetingsQuery.isPending ||
+      actionsQuery.isPending ||
+      decisionsQuery.isPending ||
+      trackerQuery.isPending ||
+      (canSeeLoad && loadQuery.isPending));
+
   const hasNonDefaultFilters =
     filters.window !== DEFAULT_INSIGHTS_WINDOW ||
     filters.recorder !== '' ||
@@ -354,13 +365,23 @@ function MeetingTeamInsightsDashboardInner({
   };
 
   const handleCopyDigest = () => {
-    const plain = formatExecutiveDigest({ snapshot, copy, recorderFilterLabel });
+    const plain = formatExecutiveDigest({
+      snapshot,
+      copy,
+      recorderFilterLabel,
+      unavailableSources: failedSources,
+    });
     if (plain === '') return;
     runCopy(plain);
   };
 
   const handleAskVy = () => {
-    const prompt = buildTeamInsightsVyPrompt({ snapshot, locale, copy, recorderFilterLabel });
+    const prompt = buildTeamInsightsVyPrompt({
+      snapshot,
+      locale,
+      copy,
+      unavailableSources: failedSources,
+    });
     if (prompt === '') {
       setVyNotice(copy.vyNoDataNote);
       return;
@@ -424,7 +445,7 @@ function MeetingTeamInsightsDashboardInner({
                 size="sm"
                 variant="outline"
                 className={PHONE_TARGET}
-                disabled={isInitialLoading || allFailed || meetingsFailed}
+                disabled={isInitialLoading || isAnyExportSourcePending || allFailed || meetingsFailed}
                 onClick={handleCopyDigest}
                 data-testid="insights-copy-digest"
               >
@@ -435,7 +456,13 @@ function MeetingTeamInsightsDashboardInner({
                 size="sm"
                 variant="default"
                 className={PHONE_TARGET}
-                disabled={isInitialLoading || allFailed || meetingsFailed || kpis.meetingCount === 0}
+                disabled={
+                  isInitialLoading ||
+                  isAnyExportSourcePending ||
+                  allFailed ||
+                  meetingsFailed ||
+                  kpis.meetingCount === 0
+                }
                 onClick={handleAskVy}
                 data-testid="insights-ask-vy"
               >
