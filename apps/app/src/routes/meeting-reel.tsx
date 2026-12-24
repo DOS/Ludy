@@ -2,9 +2,9 @@
 // Authenticated multi-meeting Highlight Reels page (/$slug/meetings/reel, #12393): compiles highlights
 // across a Customer, Deal, Project, selected meetings, or all accessible meetings via meetings.highlight.listReel
 // and plays them sequentially. Works 100% with AI off; viewers are refused cleanly before firing the sensitive RPC.
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
-import { useCallback, useMemo } from 'react';
+import { useCallback, useEffect, useMemo } from 'react';
 import { useLocale } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
@@ -24,8 +24,10 @@ import { PHONE_TARGET } from '../lib/touch-target.ts';
 
 // Sensitive audited query: always refetch on mount so live redactions and added/removed highlights
 // appear immediately when returning from a meeting detail page, while avoiding redundant audit rows on tab focus.
+// gcTime 0: transcript lines never outlive the page in the query cache.
 const REEL_QUERY_POLICY = {
   staleTime: 0,
+  gcTime: 0,
   refetchOnMount: 'always',
   refetchOnWindowFocus: false,
   refetchOnReconnect: false,
@@ -51,6 +53,15 @@ export function MeetingReelPage() {
     ...REEL_QUERY_POLICY,
     enabled: allowed,
   });
+
+  // A failed refetch can mean revoked access or a redaction: drop the lines read before it, not only hide them.
+  const queryClient = useQueryClient();
+  const reelFailed = reelQuery.error !== null;
+  useEffect(() => {
+    if (!reelFailed) return;
+    const { queryKey } = orpc.meetings.highlight.listReel.queryOptions({ input: rpcInput });
+    queryClient.getQueryCache().find({ queryKey, exact: true })?.setState({ data: undefined });
+  }, [reelFailed, queryClient, rpcInput]);
 
   const updateSearch = useCallback(
     (patch: Partial<MeetingReelSearch>) => {
@@ -157,10 +168,11 @@ export function MeetingReelPage() {
             </Button>
           </div>
 
-          {reelQuery.isLoading ? (
-            <ListSkeleton rows={4} />
-          ) : reelQuery.error && !reelQuery.data ? (
+          {reelQuery.error ? (
             <LoadError error={reelQuery.error} refetch={() => void reelQuery.refetch()} isFetching={reelQuery.isFetching} />
+          ) : reelQuery.isLoading || !reelQuery.isFetchedAfterMount ? (
+            // Data cached before this mount stays hidden until the server confirms it.
+            <ListSkeleton rows={4} />
           ) : items.length === 0 ? (
             <Empty
               title={search.mine === true ? copy.emptyMineTitle : copy.emptyTitle}
