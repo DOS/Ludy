@@ -71,6 +71,10 @@ const queryHarness = vi.hoisted(() => ({
   isError: false,
   refetchCalls: 0,
   linksListCalls: [] as Array<{ meetingId: string }>,
+  cacheListeners: new Set<(event: unknown) => void>(),
+  invalidatedKeys: [] as Array<readonly unknown[]>,
+  removedKeys: [] as Array<readonly unknown[]>,
+  setDataCalls: [] as Array<{ key: readonly unknown[]; data: unknown }>,
 }));
 
 const runtimeHarness = vi.hoisted(() => ({
@@ -151,6 +155,25 @@ vi.mock('react', async (importOriginal) => {
 });
 
 vi.mock('@tanstack/react-query', () => ({
+  useQueryClient: () => ({
+    getQueryCache: () => ({
+      subscribe: (listener: (event: unknown) => void) => {
+        queryHarness.cacheListeners.add(listener);
+        return () => {
+          queryHarness.cacheListeners.delete(listener);
+        };
+      },
+    }),
+    invalidateQueries: async (opts: { queryKey: readonly unknown[] }) => {
+      queryHarness.invalidatedKeys.push(opts.queryKey);
+    },
+    removeQueries: (opts: { queryKey: readonly unknown[] }) => {
+      queryHarness.removedKeys.push(opts.queryKey);
+    },
+    setQueryData: (key: readonly unknown[], data: unknown) => {
+      queryHarness.setDataCalls.push({ key, data });
+    },
+  }),
   useQuery: (opts: {
     queryKey: readonly unknown[];
     queryFn: (ctx: { signal: AbortSignal }) => Promise<unknown>;
@@ -388,6 +411,10 @@ describe('<SmartShareAudienceCard /> (#12525)', () => {
     queryHarness.isPending = false;
     queryHarness.isError = false;
     queryHarness.refetchCalls = 0;
+    queryHarness.cacheListeners.clear();
+    queryHarness.invalidatedKeys = [];
+    queryHarness.removedKeys = [];
+    queryHarness.setDataCalls = [];
     queryHarness.linksData = [
       {
         id: 'link-1',
@@ -636,5 +663,48 @@ describe('<SmartShareAudienceCard /> (#12525)', () => {
     expect(retryBtn).toBeDefined();
     (retryBtn!.props['onPress'] as () => void)();
     expect(queryHarness.refetchCalls).toBe(1);
+  });
+
+  it('mirrors MeetingLinksCard link mutations, fresh snapshots, and cache removals onto smart-share-links', () => {
+    renderCard(baseProps());
+    expect(queryHarness.cacheListeners.size).toBe(1);
+    const linksKey = ['meetings', 'links', 'https://api.example.test', 'org-alpha', USER_AN, MEETING_ID];
+
+    for (const listener of queryHarness.cacheListeners) {
+      listener({
+        type: 'updated',
+        action: { type: 'invalidate' },
+        query: { queryKey: linksKey, state: {} },
+      });
+    }
+    expect(queryHarness.invalidatedKeys.some((k) => k[1] === 'smart-share-links' && k[5] === MEETING_ID)).toBe(true);
+
+    const updatedLinks: ResolvedMeetingLink[] = [
+      {
+        id: 'link-2',
+        meetingId: MEETING_ID,
+        kind: 'party',
+        targetId: PARTY_ID,
+        displayName: 'Công ty Mới',
+        createdBy: USER_AN,
+        createdAt: '2026-12-24T09:00:00.000Z',
+      },
+    ];
+    for (const listener of queryHarness.cacheListeners) {
+      listener({
+        type: 'updated',
+        action: { type: 'success' },
+        query: { queryKey: linksKey, state: { data: { links: updatedLinks } } },
+      });
+    }
+    expect(queryHarness.setDataCalls.some((c) => c.key[1] === 'smart-share-links' && c.data === updatedLinks)).toBe(true);
+
+    for (const listener of queryHarness.cacheListeners) {
+      listener({
+        type: 'removed',
+        query: { queryKey: linksKey, state: {} },
+      });
+    }
+    expect(queryHarness.removedKeys.some((k) => k[1] === 'smart-share-links' && k[5] === MEETING_ID)).toBe(true);
   });
 });

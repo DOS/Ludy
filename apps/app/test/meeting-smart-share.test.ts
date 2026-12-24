@@ -187,12 +187,13 @@ describe('meeting-smart-share PII scrubbing and Zalo 2000-char bound', () => {
     const dirty = [
       'Liên hệ khach@congty.vn hoặc https://files.example.com/bao-gia?ticket=abc và www.demo.vn/x',
       'Link nội bộ /api/meetings/123/audio?ticket=xyz và zalo.me/g/room123',
-      'SĐT: +84 912 345 678 hoặc +84.912.345.678 hoặc +84 (0)912 345 678 hoặc (+84) 912 345 678 hoặc (+84)912345678 hoặc (84) 912 345 678 hoặc +84 91 234 56 78 hoặc +84 9 1234 5678 hoặc 84912345678 hoặc 0912.345.678 hoặc (028) 3822 1234',
-      'Số cố định và di động: 028 38256789, 024 38256789, 091 2345678, 090 123 45 67, 0912\u00a0345\u00a0678',
+      'SĐT: +84 912 345 678 hoặc +84.912.345.678 đã đổi hoặc +84 (0)912 345 678 hoặc (+84) 912 345 678 hoặc (+84)912345678 hoặc (84) 912 345 678 hoặc +84 91 234 56 78 hoặc +84 9 1234 5678 hoặc 84912345678 hoặc 0912.345.678 hoặc (028) 3822 1234',
+      'Số quốc tế và nội địa: +33 6 12 34 56 78, +49 30 12 34 56 78, 09 1234 5678, 028 38256789, 024 38256789, 091 2345678, 090 123 45 67, 0912\u00a0345\u00a0678',
       '0912 345 678\n0987 654 321 và 0901 222 333 0909 888 777',
       '0912 345 678\n15 người tham dự',
-      'UUID 11111111-1111-4111-8111-111111111111 và CCCD: 079\u00a0123\u00a0456\u00a0789 và CMND 012.345.678 và STK 190.345.678',
+      'UUID 11111111-1111-4111-8111-111111111111 và CCCD: 079\u00a0123\u00a0456\u00a0789 và CMND 012.345.678 và STK 190.345.678 được dùng và STK 190.345.679 để chuyển',
       'STK Vietcombank 1234567890, chuyển vào số tài khoản 19001234567, mã số thuế là 3701234567, căn cước công dân: 001095012345',
+      'Gửi MST, thanh toán 50.000.000 đồng; gửi CCCD cọc 20.000.000đ; gửi CMND phí 10.000.000 VND',
       'Doanh thu +500.000.000đ, họp ngày 05-01-2026 14:00 và lịch 08.02.2026 09:30',
       'Giao hàng TP.HCM/Hà Nội \u2014 giá 1.500.000/tháng \u2013 Mr.An/Ms.Binh theo 01.2026.TT/BTC',
     ].join('\n');
@@ -215,6 +216,10 @@ describe('meeting-smart-share PII scrubbing and Zalo 2000-char bound', () => {
     expect(cleaned).not.toContain('024 38256789');
     expect(cleaned).not.toContain('091 2345678');
     expect(cleaned).not.toContain('090 123 45 67');
+    expect(cleaned).not.toContain('09 1234 5678');
+    expect(cleaned).not.toContain('+33');
+    expect(cleaned).not.toContain('+49');
+    expect(cleaned).not.toContain('56 78');
     expect(cleaned).not.toContain('0912.345.678');
     expect(cleaned).not.toContain('0987 654 321');
     expect(cleaned).not.toContain('0901 222 333');
@@ -224,12 +229,19 @@ describe('meeting-smart-share PII scrubbing and Zalo 2000-char bound', () => {
     expect(cleaned).not.toContain('079');
     expect(cleaned).not.toContain('012.345.678');
     expect(cleaned).not.toContain('190.345.678');
+    expect(cleaned).not.toContain('190.345.679');
     expect(cleaned).not.toContain('1234567890');
     expect(cleaned).not.toContain('19001234567');
     expect(cleaned).not.toContain('3701234567');
     expect(cleaned).not.toContain('001095012345');
     expect(cleaned).not.toMatch(/[\u2013\u2014]/);
     // Valid Vietnamese business prose, amounts, headcounts, and date+time strings are preserved.
+    expect(cleaned).toContain('đã đổi');
+    expect(cleaned).toContain('được dùng');
+    expect(cleaned).toContain('để chuyển');
+    expect(cleaned).toContain('50.000.000 đồng');
+    expect(cleaned).toContain('20.000.000đ');
+    expect(cleaned).toContain('10.000.000 VND');
     expect(cleaned).toContain('15 người tham dự');
     expect(cleaned).toContain('+500.000.000đ');
     expect(cleaned).toContain('05-01-2026 14:00');

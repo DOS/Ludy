@@ -3508,6 +3508,10 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       exact: true,
     });
     void qc.invalidateQueries({
+      queryKey: ['meetings', 'smart-share-links', serverUrl, orgSlug, userId ?? '', meetingId],
+      exact: true,
+    });
+    void qc.invalidateQueries({
       queryKey: ['meetings', 'link-suggestions', serverUrl, orgSlug, userId ?? '', meetingId],
       exact: true,
     });

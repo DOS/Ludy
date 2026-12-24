@@ -4,7 +4,7 @@
 // native Share.share + Clipboard copy, 100% offline/AI-off compatible, fenced by serverUrl+orgSlug+userId+meetingId,
 // meetingsCache.epoch(), and session.subscribe cleanup. Zero Unicode property regexes (Hermes-safe).
 
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Clipboard, Share, Text, View } from 'react-native';
 import { createSharePort, type SharePort } from '../../platform/share.ts';
@@ -111,6 +111,7 @@ export function SmartShareAudienceCard(props: SmartShareAudienceCardProps) {
   } = props;
 
   const palette = usePalette();
+  const qc = useQueryClient();
   const copy = getMobileSmartShareCopy(locale);
   const client = useMemo(() => clientFor(serverUrl), [serverUrl]);
 
@@ -229,6 +230,9 @@ export function SmartShareAudienceCard(props: SmartShareAudienceCardProps) {
 
       if (epochChanged || scopeMismatch) {
         resetCardState();
+        if (typeof qc.removeQueries === 'function') {
+          qc.removeQueries({ queryKey: ['meetings', 'smart-share-links'], exact: false });
+        }
       }
       if (mountedRef.current && (epochChanged || scopeMismatch || isBound !== wasBound)) {
         setSessionRevision((n) => n + 1);
@@ -238,7 +242,7 @@ export function SmartShareAudienceCard(props: SmartShareAudienceCardProps) {
     return () => {
       unsubscribe();
     };
-  }, [serverUrl, orgSlug, userId]);
+  }, [qc, serverUrl, orgSlug, userId]);
 
   const hasStrictOnlineBinding = useMemo(
     () => isBoundOnlineSessionActive(),
@@ -273,10 +277,51 @@ export function SmartShareAudienceCard(props: SmartShareAudienceCardProps) {
 
   // Use an isolated query key so this read-only card never overwrites MeetingLinksCard's
   // `['meetings', 'links', ...]` observer options, revocation error wrapper, or module flags.
+  // Mirror invalidations, fresh snapshots, and cache removals from `['meetings', 'links', ...]`
+  // via QueryCache subscription so link/unlink mutations and session purges stay in sync.
   const linksQueryKey = useMemo(
     () => ['meetings', 'smart-share-links', serverUrl, orgSlug, userId ?? '', meetingId] as const,
     [serverUrl, orgSlug, userId, meetingId],
   );
+
+  useEffect(() => {
+    if (typeof qc.getQueryCache !== 'function') return;
+    const cache = qc.getQueryCache();
+    if (!cache || typeof cache.subscribe !== 'function') return;
+    const targetUser = userId ?? '';
+    return cache.subscribe((event) => {
+      const key = event.query?.queryKey;
+      if (
+        !Array.isArray(key) ||
+        key.length < 6 ||
+        key[0] !== 'meetings' ||
+        key[1] !== 'links' ||
+        key[2] !== serverUrl ||
+        key[3] !== orgSlug ||
+        key[4] !== targetUser ||
+        key[5] !== meetingId
+      ) {
+        return;
+      }
+      if (event.type === 'removed') {
+        if (typeof qc.removeQueries === 'function') {
+          qc.removeQueries({ queryKey: linksQueryKey, exact: true });
+        }
+        return;
+      }
+      if (event.type === 'updated') {
+        const actionType = event.action?.type;
+        if (actionType === 'invalidate' && typeof qc.invalidateQueries === 'function') {
+          void qc.invalidateQueries({ queryKey: linksQueryKey, exact: true });
+        } else if (actionType === 'success' && typeof qc.setQueryData === 'function') {
+          const snap = event.query.state?.data as { links?: readonly ResolvedMeetingLink[] } | undefined;
+          if (snap && Array.isArray(snap.links)) {
+            qc.setQueryData<readonly ResolvedMeetingLink[]>(linksQueryKey, snap.links);
+          }
+        }
+      }
+    });
+  }, [qc, linksQueryKey, serverUrl, orgSlug, userId, meetingId]);
 
   const linksQueryEnabled = gate.allowed && hasStrictOnlineBinding && !isReadOnly && hasLiveDetail;
   const linksQuery = useQuery<readonly ResolvedMeetingLink[]>({

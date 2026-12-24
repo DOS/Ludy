@@ -124,18 +124,19 @@ const EMAIL_LIKE_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/;
 const VN_84_PHONE_RE =
   /(?:\(\+?84\)|\+84|\b84)(?:[ \t.-]?\(0\))?(?:[ \t.-]?[35789](?:[ \t.-]?\d){8}|[ \t.-]?2(?:[ \t.-]?\d){8,9})\b/g;
 const INTL_PHONE_RE =
-  /(?:\(\+\d{1,3}\)|\+\d{1,3})(?:[ \t.-]?\(0?\d{0,3}\))?(?:[ \t.-]?\d{2,4}(?:[ \t.-]\d{2,4}){1,2}|[ \t.-]?\d{6,12})\b/g;
+  /(?:\(\+\d{1,3}\)|\+\d{1,3})(?:[ \t.-]?\(0?\d{0,3}\))?(?:[ \t.-]?\d{1,4}(?:[ \t.-]\d{1,4}){1,4}|[ \t.-]?\d{6,12})\b/g;
 const LOCAL_PHONE_RE =
-  /(?:\(0\d{1,3}\)[ \t.-]?\d(?:[ \t.-]?\d){6,8}\b|\b0(?:[35789]\d(?:[ \t.-]?\d){7}|2\d(?:[ \t.-]?\d){7,8}|1\d(?:[ \t.-]?\d){8})\b)/g;
+  /(?:\(0\d{1,3}\)[ \t.-]?\d(?:[ \t.-]?\d){6,8}\b|\b0(?:[ \t.-]?[35789](?:[ \t.-]?\d){8}|[ \t.-]?2(?:[ \t.-]?\d){8,9}|[ \t.-]?1(?:[ \t.-]?\d){9})\b)/g;
 const UNSIGNED_THOUSANDS_RE = /^\d{1,3}(?:\.\d{3}){2,}$/;
 const SIGNED_THOUSANDS_RE = /^\+\d{1,3}(?:\.\d{3}){2,}$/;
-const CURRENCY_AFTER_RE = /^[ \t]*(?:đ|₫|vnd\b|usd\b|eur\b|đồng|triệu|tỷ|%)/i;
+const CURRENCY_AFTER_RE =
+  /^[ \t]*(?:(?:đ|đồng|triệu|tỷ)(?![a-z0-9\u00c0-\u024f\u1e00-\u1eff])|₫|vnd\b|usd\b|eur\b|%)/i;
 const DATE_PREFIX_RE = /^(?:0[1-9]|[12]\d|3[01])([.-])(?:0[1-9]|1[0-2])\1(?:19|20)\d{2}(?:$|[\s.-])/;
 const ISO_DATE_PREFIX_RE = /^(?:19|20)\d{2}([.-])(?:0[1-9]|1[0-2])\1(?:0[1-9]|[12]\d|3[01])(?:$|[\s.-])/;
 const LABELED_ID_RE =
-  /\b(CCCD|CMND|MST|STK|TK)[^\d\r\n.;!?()[\]|]{0,30}(\d[\d \t.-]{6,18}\d)\b/gi;
+  /\b(?:CCCD|CMND|MST|STK|TK)[^\d\r\n.;!?()[\]|]{0,30}(\d[\d \t.-]{6,18}\d)\b/gi;
 const SPELLED_LABELED_ID_RE =
-  /(^|[\s(,;:])(số[ \t]+tài[ \t]+khoản|mã[ \t]+số[ \t]+thuế|căn[ \t]+cước[ \t]+công[ \t]+dân)[^\d\r\n.;!?()[\]|]{0,30}(\d[\d \t.-]{6,18}\d)\b/gi;
+  /(^|[\s(,;:])(?:số[ \t]+tài[ \t]+khoản|mã[ \t]+số[ \t]+thuế|căn[ \t]+cước[ \t]+công[ \t]+dân)[^\d\r\n.;!?()[\]|]{0,30}(\d[\d \t.-]{6,18}\d)\b/gi;
 const TWELVE_DIGIT_ID_RE = /\b\d{12}\b/g;
 
 const words = (list: string): ReadonlySet<string> => new Set(list.split(' '));
@@ -269,36 +270,26 @@ function isSignedGroupedAmount(match: string, after: string): boolean {
 }
 
 function scrubLabeledIds(text: string): string {
-  const isStrictIdLabel = (label: string): boolean => {
-    const norm = label.toLowerCase();
-    return (
-      norm === 'cccd' ||
-      norm === 'cmnd' ||
-      norm === 'mst' ||
-      norm.startsWith('mã') ||
-      norm.startsWith('căn')
-    );
-  };
-  const isSensitiveNumber = (label: string, num: string, after: string): boolean => {
+  const isSensitiveNumber = (num: string, after: string): boolean => {
     if (DATE_PREFIX_RE.test(num) || ISO_DATE_PREFIX_RE.test(num)) {
       return false;
     }
-    if (!isStrictIdLabel(label) && UNSIGNED_THOUSANDS_RE.test(num) && CURRENCY_AFTER_RE.test(after)) {
+    if (UNSIGNED_THOUSANDS_RE.test(num) && CURRENCY_AFTER_RE.test(after)) {
       return false;
     }
     const digits = num.replace(/\D/g, '');
     return digits.length >= 8 && digits.length <= 18;
   };
   return text
-    .replace(LABELED_ID_RE, (match, label: string, num: string, offset: number, full: string) => {
+    .replace(LABELED_ID_RE, (match, num: string, offset: number, full: string) => {
       const after = full.slice(offset + match.length);
-      return isSensitiveNumber(label, num, after) ? '' : match;
+      return isSensitiveNumber(num, after) ? '' : match;
     })
     .replace(
       SPELLED_LABELED_ID_RE,
-      (match, prefix: string, label: string, num: string, offset: number, full: string) => {
+      (match, prefix: string, num: string, offset: number, full: string) => {
         const after = full.slice(offset + match.length);
-        return isSensitiveNumber(label, num, after) ? prefix : match;
+        return isSensitiveNumber(num, after) ? prefix : match;
       },
     );
 }
