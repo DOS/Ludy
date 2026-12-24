@@ -21,6 +21,7 @@ import { MeetingLinks } from '../components/meeting-links.tsx';
 import { MeetingEcosystemHub } from '../components/meeting-ecosystem-hub.tsx';
 import { SendToTriageDialog } from '../components/send-to-triage-dialog.tsx';
 import { canCreateMeetingMinutesEnvelope } from '../components/meeting-minutes-sign-handoff.tsx';
+import { MeetingMinutesPdfExport } from '../components/meeting-minutes-pdf-export.tsx';
 import { PostMeetingHubTrigger } from '../components/meeting-post-hub.tsx';
 import {
   MeetingResults,
@@ -1802,6 +1803,24 @@ export function MeetingDetailPage() {
                   results={resultsData}
                   className="max-md:min-h-11"
                 />
+                {resultsData && orgQuery.data && (
+                  <MeetingMinutesPdfExport
+                    key={`pdf-export-${slug}-${id}`}
+                    meeting={meeting}
+                    results={resultsData}
+                    orgName={orgQuery.data.name}
+                    members={orgMembers}
+                    {...(meQuery.data
+                      ? { viewerUserId: meQuery.data.userId, viewerDisplayName: meQuery.data.displayName }
+                      : {})}
+                    {...(!transcriptQuery.isPending && !transcriptQuery.error && transcriptData?.meetingId === id
+                      ? { transcriptSegments: visibleTranscriptSegments }
+                      : {})}
+                    sectionTitleOf={(key) => t(`templates.sections.${meeting.summaryTemplate}.${key}` as never)}
+                    buttonSize="sm"
+                    buttonVariant="outline"
+                  />
+                )}
                 {canQuickShare && resultsData && (
                   <MeetingQuickShareSheet
                     key={`${id}:${quickShareOpenSeq}`}

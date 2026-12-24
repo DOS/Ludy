@@ -3,8 +3,10 @@ import { sql } from 'kysely';
 import type { MemberRole } from '@ludy/db';
 import {
   DEBT_OFFSET_CANDIDATES_MAX,
+  isInternationalRegime,
   zDebtOffsetCandidates,
   zDebtOffsetCandidatesInput,
+  type AccountingRegime,
   type DebtOffsetCandidatesInput,
   type DebtOffsetCandidate,
   type DebtOffsetCandidates,
@@ -13,18 +15,35 @@ import {
   type JournalVoucherRequest,
 } from '@ludy/kernel-contract';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
-import { Decimal } from "@ludy/l10n-vn";
-import { canonical } from "./domain/money.ts";
+import { Decimal } from '@ludy/l10n-vn';
 import { prefixConditionSql } from './account-prefix-sql.ts';
+import { assertBookAmount, orgBookCurrency } from './book-currency.ts';
+import { accountFor } from './domain/account-map.ts';
+import { canonical } from './domain/money.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { databaseToday } from './period-lock.ts';
+import { effectiveBooksRegime } from './statements-regime.ts';
 
 const STAFF: readonly MemberRole[] = ['owner', 'admin', 'member'];
 
-async function debtOffsetCandidates(ctx: QueryContext, input: DebtOffsetCandidatesInput): Promise<DebtOffsetCandidates> {
+export interface DebtOffsetAccounts {
+  readonly receivable: string;
+  readonly payable: string;
+}
+
+export function debtOffsetAccountsForRegime(regime: AccountingRegime): DebtOffsetAccounts {
+  return {
+    receivable: accountFor(regime, 'accounts_receivable'),
+    payable: accountFor(regime, 'accounts_payable'),
+  };
+}
+
+export async function debtOffsetCandidates(ctx: QueryContext, input: DebtOffsetCandidatesInput): Promise<DebtOffsetCandidates> {
   const entity = await resolveLegalEntity(ctx, input.legalEntityId);
   const today = await databaseToday(ctx.trx);
   const asOf = input.asOf !== undefined && input.asOf < today ? input.asOf : today;
+  const { regime } = await effectiveBooksRegime(ctx, entity, asOf);
+  const accounts = debtOffsetAccountsForRegime(regime);
 
   const rows = await sql<{
     kept_id: string;
@@ -35,14 +54,14 @@ async function debtOffsetCandidates(ctx: QueryContext, input: DebtOffsetCandidat
     WITH balances AS (
       SELECT
         coalesce(p.duplicate_of, p.id) AS party_id,
-        sum(CASE WHEN ${prefixConditionSql(sql.ref('l.account_code'), '131')} THEN l.debit - l.credit ELSE 0 END) AS open131,
-        sum(CASE WHEN ${prefixConditionSql(sql.ref('l.account_code'), '331')} THEN l.credit - l.debit ELSE 0 END) AS open331
+        sum(CASE WHEN ${prefixConditionSql(sql.ref('l.account_code'), accounts.receivable)} THEN l.debit - l.credit ELSE 0 END) AS open131,
+        sum(CASE WHEN ${prefixConditionSql(sql.ref('l.account_code'), accounts.payable)} THEN l.credit - l.debit ELSE 0 END) AS open331
       FROM ludy_finance.journal_line l
       JOIN ludy_finance.journal_entry j ON j.org_id = l.org_id AND j.id = l.entry_id
       JOIN ludy_kernel.party p ON p.org_id = l.org_id AND p.id = l.party_id
       WHERE l.org_id = ${ctx.orgId}::uuid
         AND l.legal_entity_id = ${entity}::uuid
-        AND (${prefixConditionSql(sql.ref('l.account_code'), '131')} OR ${prefixConditionSql(sql.ref('l.account_code'), '331')})
+        AND (${prefixConditionSql(sql.ref('l.account_code'), accounts.receivable)} OR ${prefixConditionSql(sql.ref('l.account_code'), accounts.payable)})
         AND j.entry_date <= ${asOf}::date
       GROUP BY coalesce(p.duplicate_of, p.id)
     )
@@ -90,10 +109,13 @@ export const financeDebtOffsetCandidatesQuery = defineQuery({
   handler: (ctx, input) => debtOffsetCandidates(ctx, input),
 });
 
-async function debtOffsetPropose(ctx: QueryContext, input: DebtOffsetProposeInput): Promise<JournalVoucherRequest> {
+export async function debtOffsetPropose(ctx: QueryContext, input: DebtOffsetProposeInput): Promise<JournalVoucherRequest> {
+  const bookCurrency = await orgBookCurrency(ctx);
   const entity = await resolveLegalEntity(ctx, input.legalEntityId);
   const today = await databaseToday(ctx.trx);
   const asOf = input.asOf !== undefined && input.asOf < today ? input.asOf : today;
+  const { regime } = await effectiveBooksRegime(ctx, entity, asOf);
+  const accounts = debtOffsetAccountsForRegime(regime);
 
   const partyRow = await ctx.trx
     .selectFrom('ludy_kernel.party as p')
@@ -107,15 +129,15 @@ async function debtOffsetPropose(ctx: QueryContext, input: DebtOffsetProposeInpu
   if (!partyRow) throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy đối tượng');
   const keptPartyId = partyRow.kept_id;
 
-  const balRes = await sql<{ open131: string; open331: string }>`
+  const balRes = await sql<{ open131: string | null; open331: string | null }>`
     SELECT
-      sum(CASE WHEN ${prefixConditionSql(sql.ref('l.account_code'), '131')} THEN l.debit - l.credit ELSE 0 END) AS open131,
-      sum(CASE WHEN ${prefixConditionSql(sql.ref('l.account_code'), '331')} THEN l.credit - l.debit ELSE 0 END) AS open331
+      sum(CASE WHEN ${prefixConditionSql(sql.ref('l.account_code'), accounts.receivable)} THEN l.debit - l.credit ELSE 0 END) AS open131,
+      sum(CASE WHEN ${prefixConditionSql(sql.ref('l.account_code'), accounts.payable)} THEN l.credit - l.debit ELSE 0 END) AS open331
     FROM ludy_finance.journal_line l
     JOIN ludy_finance.journal_entry j ON j.org_id = l.org_id AND j.id = l.entry_id
     WHERE l.org_id = ${ctx.orgId}::uuid
       AND l.legal_entity_id = ${entity}::uuid
-      AND (${prefixConditionSql(sql.ref('l.account_code'), '131')} OR ${prefixConditionSql(sql.ref('l.account_code'), '331')})
+      AND (${prefixConditionSql(sql.ref('l.account_code'), accounts.receivable)} OR ${prefixConditionSql(sql.ref('l.account_code'), accounts.payable)})
       AND j.entry_date <= ${asOf}::date
       AND l.party_id IN (
         SELECT pg.id FROM ludy_kernel.party pg WHERE pg.org_id = ${ctx.orgId}::uuid AND (pg.id = ${keptPartyId}::uuid OR pg.duplicate_of = ${keptPartyId}::uuid)
@@ -125,17 +147,33 @@ async function debtOffsetPropose(ctx: QueryContext, input: DebtOffsetProposeInpu
   const raw331 = new Decimal(balRes.rows[0]?.open331 ?? '0');
   const maxOffsetable = raw131.lessThan(raw331) ? raw131 : raw331;
 
-  const amount = new Decimal(input.amount);
-  if (amount.lessThanOrEqualTo(0)) throw new DomainError('AMOUNT_TOO_SMALL', 422, 'Số tiền bù trừ phải lớn hơn 0');
-  if (amount.greaterThan(maxOffsetable)) throw new DomainError('AMOUNT_TOO_LARGE', 422, 'Số tiền bù trừ không được vượt quá số dư tối đa có thể bù trừ');
+  const amountStr = assertBookAmount(input.amount, bookCurrency);
+  const amount = new Decimal(amountStr);
+  const international = isInternationalRegime(regime);
+  if (amount.lessThanOrEqualTo(0)) {
+    throw new DomainError(
+      'AMOUNT_TOO_SMALL',
+      422,
+      international ? 'Offset amount must be greater than 0' : 'Số tiền bù trừ phải lớn hơn 0',
+    );
+  }
+  if (amount.greaterThan(maxOffsetable)) {
+    throw new DomainError(
+      'AMOUNT_TOO_LARGE',
+      422,
+      international
+        ? 'Offset amount cannot exceed the maximum offsetable balance'
+        : 'Số tiền bù trừ không được vượt quá số dư tối đa có thể bù trừ',
+    );
+  }
 
   return {
     date: asOf,
-    description: 'Bù trừ công nợ',
+    description: international ? 'Bilateral debt offset' : 'Bù trừ công nợ',
     legalEntityId: entity,
     lines: [
-      { account: '331', partyId: keptPartyId, debit: canonical(amount), credit: '0' },
-      { account: '131', partyId: keptPartyId, debit: '0', credit: canonical(amount) },
+      { account: accounts.payable, partyId: keptPartyId, debit: canonical(amount), credit: '0' },
+      { account: accounts.receivable, partyId: keptPartyId, debit: '0', credit: canonical(amount) },
     ],
   };
 }

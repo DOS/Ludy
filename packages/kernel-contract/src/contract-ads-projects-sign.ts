@@ -38,6 +38,26 @@ import {
   zProjectSiteLogUpdateInput,
 } from './projects-site-logs.ts';
 import {
+  zProjectSubcontractCertCreateInput,
+  zProjectSubcontractCertDecideInput,
+  zProjectSubcontractCertDecideResult,
+  zProjectSubcontractCertDeleteInput,
+  zProjectSubcontractCertDeleteResult,
+  zProjectSubcontractCertMutateResult,
+  zProjectSubcontractCertUpdateInput,
+  zProjectSubcontractCreateInput,
+  zProjectSubcontractDeleteInput,
+  zProjectSubcontractDeleteResult,
+  zProjectSubcontractDetail,
+  zProjectSubcontractGetInput,
+  zProjectSubcontractListInput,
+  zProjectSubcontractListResult,
+  zProjectSubcontractMutateResult,
+  zProjectSubcontractSummaryInput,
+  zProjectSubcontractSummaryResult,
+  zProjectSubcontractUpdateInput,
+} from './projects-subcontracts.ts';
+import {
   zProjectMessengerCardPreviewInput,
   zProjectMessengerCardPreviewResult,
   zProjectMessengerThreadActionsInput,
@@ -2576,6 +2596,32 @@ export const projectsContract = {
     applyProposal: oc
       .input(zProjectSiteLogApplyProposalInput.extend({ idempotencyKey: zId }))
       .output(zProjectSiteLogApplyProposalResult),
+  },
+  subcontracts: {
+    list: oc.input(zProjectSubcontractListInput).output(zProjectSubcontractListResult),
+    get: oc.input(zProjectSubcontractGetInput).output(zProjectSubcontractDetail),
+    summary: oc.input(zProjectSubcontractSummaryInput).output(zProjectSubcontractSummaryResult),
+    create: oc
+      .input(zProjectSubcontractCreateInput.extend({ idempotencyKey: zId }))
+      .output(zProjectSubcontractMutateResult),
+    update: oc
+      .input(zProjectSubcontractUpdateInput.extend({ idempotencyKey: zId }))
+      .output(zProjectSubcontractMutateResult),
+    delete: oc
+      .input(zProjectSubcontractDeleteInput.extend({ idempotencyKey: zId }))
+      .output(zProjectSubcontractDeleteResult),
+    createCert: oc
+      .input(zProjectSubcontractCertCreateInput.extend({ idempotencyKey: zId }))
+      .output(zProjectSubcontractCertMutateResult),
+    updateCert: oc
+      .input(zProjectSubcontractCertUpdateInput.extend({ idempotencyKey: zId }))
+      .output(zProjectSubcontractCertMutateResult),
+    decideCert: oc
+      .input(zProjectSubcontractCertDecideInput.extend({ idempotencyKey: zId }))
+      .output(zProjectSubcontractCertDecideResult),
+    deleteCert: oc
+      .input(zProjectSubcontractCertDeleteInput.extend({ idempotencyKey: zId }))
+      .output(zProjectSubcontractCertDeleteResult),
   },
   costControl: {
     summary: oc

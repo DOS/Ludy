@@ -205,6 +205,13 @@ const PENDING_TABLES = new Set<string>([
   // #12122 (Wave D2, graduated from Step 0 #12140): ludy_crm.custom_field_definition and ludy_crm.custom_field_value graduated to active RLS checks.
   // #12304 (Wave E2, graduated from Step 0 #12317): ludy_crm.retainer and ludy_crm.retainer_cycle graduated to active RLS checks.
   // #12303 (Wave E1, graduated from Step 0 #12323): ludy_crm.sales_order_link graduated to active RLS checks.
+  // #12390 (Wave F4, Step 0): cross-channel attribution touches per party and deal-creation snapshot (org_id, PRIMARY KEY (org_id, id), apply_tenant_rls). Lands before its table.
+  'ludy_crm.attribution_touch',
+  // #12389 (Wave F3 Step 0): unified customer self-service hub capability-token link table (SHA-256 hash only, apply_tenant_rls, column-level GRANT UPDATE (revoked_at, revoked_by)).
+  'ludy_crm.customer_portal_link',
+  // #12391 (Wave F5, Step 0): org loyalty tiers and per-party repeat-buyer LTV & tier projection (org_id, PRIMARY KEY (org_id, id), apply_tenant_rls). Land before their migration.
+  'ludy_crm.loyalty_tier',
+  'ludy_crm.party_loyalty',
   // #12387 (Wave F1, Step 0): CRM/Marketing promo codes and atomic quote/order redemptions. Land before their migration.
   'ludy_crm.promo_code',
   'ludy_crm.promo_redemption',
@@ -304,9 +311,7 @@ const PENDING_TABLES = new Set<string>([
   // #11829 Step 0 (#11799) -> Slice 1 (Wave 37C): ludy_projects.project_snag and ludy_projects.project_warranty graduated to active RLS checks under #2604 project_visibility + user/system read + briefing_sealed_closed (plus project_owner_write_allowed on project_warranty).
   // #12078 Step 0 (#12051) -> Slice 1 (Wave 38A): ludy_projects.project_deliverable_proof, project_deliverable_proof_revision, and project_deliverable_proof_pin graduated to active RLS checks under #2604 project_visibility + user/system read + briefing_sealed_closed.
   // #12328 Step 0 (#12301) -> Slice 1 (Wave 39B): ludy_projects.project_site_log and project_site_log_photo graduated to active RLS checks under #2604 project_visibility + user/system read + briefing_sealed_closed.
-  // #12380 (Projects Wave 40B Step 0): subcontractor work packages and progress acceptance certificates. Land before their tables.
-  'ludy_projects.project_subcontract',
-  'ludy_projects.project_subcontract_cert',
+  // #12415 Step 0 (#12380) -> Slice 1 (Wave 40B): ludy_projects.project_subcontract and project_subcontract_cert graduated to active RLS checks under #2604 project_visibility + user/system read + project_owner_write_allowed + briefing_sealed_closed.
   // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
   'ludy_sign.bulk_send',
   'ludy_sign.bulk_send_recipient',
@@ -653,6 +658,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
 const MEMBER_VY_UNREACHED = new Map<string, ReadonlyArray<'update' | 'delete'>>([
   ['ludy_ads.ad_flag_setting', ['update', 'delete']],
   ['ludy_crm.activity_log', ['update']],
+  ['ludy_crm.customer_portal_link', ['update']],
   ['ludy_crm.deal_next_step', ['update', 'delete']],
   ['ludy_crm.deal_setting', ['update', 'delete']],
   ['ludy_crm.enrichment_run', ['update']],
@@ -1567,6 +1573,8 @@ let stagePosition = 1;
 let pipelinePosition = 2;
 // Each CRM custom field definition takes the next display position (#12122).
 let customFieldPosition = 1;
+// Each CRM loyalty tier takes the next display position, leaving 0..9 free for org defaults (#12391).
+let loyaltyTierPosition = 10;
 // A staged import row's number is unique per batch (#2229): each factory row takes the next one.
 let importRowNo = 1;
 // An org's weekly digest is marked sent once per ISO week (#1104): each row its own year.
@@ -2577,6 +2585,29 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     }),
     update: { set: 'title = title' },
   },
+  // #12390 (Wave F4, Step 0): cross-channel UTM and source attribution touches per party and deal-creation snapshot (org_id, PRIMARY KEY (org_id, id), apply_tenant_rls). Lands in PENDING_TABLES before its migration.
+  'ludy_crm.attribution_touch': {
+    make: (o) => {
+      const party = randomUUID();
+      return {
+        setup: [{ table: 'ludy_kernel.party', values: { org_id: o.id, id: party, name: 'RLS attribution party' } }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          party_id: party,
+          touch_role: 'last',
+          source_kind: 'landing_page',
+          source_ref_id: `rls-${tag()}`,
+          utm_source: 'facebook',
+          utm_medium: 'cpc',
+          utm_campaign: 'rls-campaign',
+          utm_content: 'hero',
+          referrer_host: 'ludy.vn',
+        },
+      };
+    },
+    update: { set: 'updated_at = updated_at' },
+  },
   // #1318: a visitor's booking of an event type, holding an event on the host's calendar.
   'ludy_crm.booking': {
     make: (o) => {
@@ -2752,6 +2783,21 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     },
     update: { set: 'updated_at = updated_at' },
   },
+  // #12389 (Wave F3 Step 0): public capability-token link for the unified Customer Self-Service Hub (/-/customer#<token>),
+  // storing SHA-256 token hash only, column-level GRANT UPDATE (revoked_at, revoked_by), and RESTRICTIVE human/system insert and update policies.
+  'ludy_crm.customer_portal_link': {
+    update: { set: 'revoked_at = revoked_at' },
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        party_id: o.party,
+        token_sha256: hex64(),
+        expires_at: new Date(Date.now() + 86_400_000).toISOString(),
+        created_by: o.owner,
+      },
+    }),
+  },
   // A deal of the CRM pipeline (#2225): on a party of the org and in an open stage made for the row. Tenant roles write
   // it whole but who created it and its ids, so the update probe assigns a column they may change.
   'ludy_crm.deal': {
@@ -2920,6 +2966,28 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // #12391 (Wave F5, Step 0): configurable org loyalty tier thresholds (org_id, PRIMARY KEY (org_id, id), UNIQUE (org_id, code), NUMERIC(20,4) min_spend, apply_tenant_rls). Lands in PENDING_TABLES before its migration.
+  'ludy_crm.loyalty_tier': {
+    make: (o) => {
+      const pos = loyaltyTierPosition++;
+      return {
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          code: `rls_tier_${tag()}`,
+          name: `RLS tier ${tag()}`,
+          min_spend: `${100000 + pos * 1000}.0000`,
+          currency: 'VND',
+          window_mode: 'rolling_12m',
+          accent_color: 'amber',
+          position: pos,
+          created_by: o.owner,
+          updated_by: o.owner,
+        },
+      };
+    },
+    update: { set: 'name = name' },
+  },
   // #8178 (Zalo ZNS order notices, step 0): per-notice-type owner-approved fixed template and switch (UNIQUE (org_id, notice_type), default off). Lands in PENDING_TABLES before its migration.
   'ludy_crm.order_zns_template': {
     noInsertControl: 'at most three rows per org (UNIQUE (org_id, notice_type)); only the org owner with fresh MFA writes it through crm.order.zns_template_set (crm-order-zns.db.test.ts tests it)',
@@ -2953,6 +3021,52 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       },
     }),
     update: { set: 'seen_event_at = seen_event_at' },
+  },
+  // #12391 (Wave F5, Step 0): per-party deterministic LTV, order count, computed tier, and optional manual VIP override (org_id, PRIMARY KEY (org_id, id), UNIQUE (org_id, party_id), apply_tenant_rls). Lands in PENDING_TABLES before its migration.
+  'ludy_crm.party_loyalty': {
+    make: (o) => {
+      const partyId = randomUUID();
+      const tierId = randomUUID();
+      const tierCode = `rls_pl_${tag()}`;
+      const pos = loyaltyTierPosition++;
+      return {
+        setup: [
+          { table: 'ludy_kernel.party', values: { org_id: o.id, id: partyId, kind: 'person', name: `RLS loyalty party ${tag()}` } },
+          {
+            table: 'ludy_crm.loyalty_tier',
+            values: {
+              org_id: o.id,
+              id: tierId,
+              code: tierCode,
+              name: `RLS loyalty tier ${tag()}`,
+              min_spend: `${100000 + pos * 1000}.0000`,
+              currency: 'VND',
+              window_mode: 'rolling_12m',
+              accent_color: 'amber',
+              position: pos,
+              created_by: o.owner,
+              updated_by: o.owner,
+            },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          party_id: partyId,
+          currency: 'VND',
+          ltv_total: '10000000.0000',
+          window_spend: '10000000.0000',
+          order_count: 2,
+          window_order_count: 2,
+          computed_tier_id: tierId,
+          computed_tier_code: tierCode,
+          effective_tier_id: tierId,
+          effective_tier_code: tierCode,
+          updated_by: o.owner,
+        },
+      };
+    },
+    update: { set: 'updated_at = updated_at' },
   },
   // #9551 (Slice 2, step 0): CRM-local Target Accounts & Contact Lifecycle Stage profile (1:1 per org+party, DELETE revoked, column update grant, owner/admin/member write). Lands in PENDING_TABLES before its migration.
   'ludy_crm.party_profile': {

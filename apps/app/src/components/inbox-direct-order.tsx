@@ -49,6 +49,9 @@ type DirectLineDraft = {
   unit: string;
   quantity: string;
   unitPrice: string;
+  // The canonical dot-decimal the system filled in (stock last-sold price or AI draft). While the field still shows
+  // exactly that text, also after an edit was undone, it is not re-read as a locale string: "1.125" VND is not 1125 (#12309).
+  systemUnitPrice?: string;
   vatRate: string;
   stockItemId: string | null;
   stockSku: string | null;
@@ -123,6 +126,11 @@ function parseUnitPriceInput(raw: string, minorUnits: number): string | null {
   return PRICE_DECIMAL.test(commaDecimal) ? commaDecimal : null;
 }
 
+function resolveLineUnitPrice(line: DirectLineDraft, minorUnits: number): string | null {
+  if (line.unitPrice === line.systemUnitPrice && PRICE_DECIMAL.test(line.unitPrice)) return line.unitPrice;
+  return parseUnitPriceInput(line.unitPrice, minorUnits);
+}
+
 function computeDraftTotals(
   lines: readonly DirectLineDraft[],
   currency: string,
@@ -131,7 +139,7 @@ function computeDraftTotals(
   const computed: Array<{ amount: string; vatAmount: string }> = [];
   for (const line of lines) {
     const qty = parseQuantityInput(line.quantity);
-    const price = parseUnitPriceInput(line.unitPrice, minorUnits);
+    const price = resolveLineUnitPrice(line, minorUnits);
     if (!qty || !price) continue;
     const calc = tryComputeLineTotals({
       quantity: qty,
@@ -477,6 +485,7 @@ export function InboxDirectOrderSection({
       unit: built.unit ?? '',
       quantity: built.quantity,
       unitPrice: built.unitPrice,
+      systemUnitPrice: built.unitPrice,
       vatRate: defaultVat,
       stockItemId: built.stockItemId,
       stockSku: built.stockSku,
@@ -511,6 +520,7 @@ export function InboxDirectOrderSection({
           unit: l.unit ?? '',
           quantity: l.quantity,
           unitPrice: l.unitPrice ?? '',
+          systemUnitPrice: l.unitPrice ?? '',
           vatRate: l.vatRate ?? defaultVat,
           stockItemId: l.stockItemId ?? null,
           stockSku: l.stockSku ?? null,
@@ -534,7 +544,7 @@ export function InboxDirectOrderSection({
     for (const line of lines) {
       const desc = line.description.trim();
       const qty = parseQuantityInput(line.quantity);
-      const price = parseUnitPriceInput(line.unitPrice, orgMinorUnits);
+      const price = resolveLineUnitPrice(line, orgMinorUnits);
       if (!desc) {
         setValidationError(t('lineDescRequired'));
         return;

@@ -3,7 +3,7 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
-import { useTranslations } from 'use-intl';
+import { useLocale, useTranslations } from 'use-intl';
 import type { MeetingLinkKind } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
@@ -13,6 +13,7 @@ import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { getCurrentOrg } from '../lib/http-fetch.ts';
 import { formatSafeDate, resolveLinkedMeetingsSlug } from '../lib/linked-meetings-utils.ts';
+import { getMeetingReelCopy, resolveReelLocale } from '../lib/meeting-reel.ts';
 import { installedModules } from '../lib/org-modules.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 import { MeetingAskCustomer } from './meeting-ask-customer.tsx';
@@ -55,6 +56,7 @@ export function LinkedMeetings({
 }) {
   const t = useTranslations('meetings');
   const tc = useTranslations('common');
+  const reelCopy = getMeetingReelCopy(resolveReelLocale(useLocale()));
   const f = useFormat();
   const baseId = useId();
   const pickerId = `${baseId}-picker`;
@@ -259,6 +261,17 @@ export function LinkedMeetings({
         <p className="text-sm font-medium text-muted-foreground">{t('links.forTarget')}</p>
         {canRecordOrLink && (
           <div className="flex flex-wrap items-center gap-2">
+            {(meetings.data?.length ?? 0) > 0 && (
+              <Link
+                to="/$slug/meetings/reel"
+                params={{ slug }}
+                search={{ targetKind: kind, targetId: normalizedTargetId }}
+                className={buttonVariants({ variant: 'outline', size: 'sm', className: PHONE_TARGET })}
+                data-testid="linked-meetings-open-reel"
+              >
+                {reelCopy.entryButton}
+              </Link>
+            )}
             <Button
               type="button"
               variant="outline"

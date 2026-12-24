@@ -1390,6 +1390,7 @@ export const projectBudgetLineDelete = defineCommand({
     tableWrite(TABLES, 'ludy_projects', 'project_material_issue', ['budget_line_id']),
     tableWrite(TABLES, 'ludy_projects', 'project_work_order', ['budget_line_id']),
     tableWrite(TABLES, 'ludy_projects', 'project_cash_advance', ['budget_line_id']),
+    tableWrite(TABLES, 'ludy_projects', 'project_subcontract', ['budget_line_id']),
   ],
   target: projectTarget,
   handler: async (ctx, input): Promise<ProjectBudgetLineDeleteResult> => {
