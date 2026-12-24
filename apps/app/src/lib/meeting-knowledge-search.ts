@@ -115,6 +115,7 @@ export interface KnowledgeReelScope {
 export interface KnowledgeVyPromptPayload {
   readonly prompt: string;
   readonly includedCount: number;
+  readonly publishedTotal: number;
   readonly excludedDraftCount: number;
 }
 
@@ -138,8 +139,12 @@ export interface KnowledgeCopy {
   readonly typeLabels: Record<KnowledgeArtifactType, string>;
   readonly summary: (hits: number, meetings: number) => string;
   readonly summaryFiltered: (shown: number, total: number, meetings: number) => string;
+  readonly summaryPartial: (hits: number, meetings: number) => string;
+  readonly summaryFilteredPartial: (shown: number, total: number, meetings: number) => string;
   readonly emptyTitle: string;
   readonly emptyHint: string;
+  readonly emptyPartialTitle: string;
+  readonly emptyPartialHint: string;
   readonly filterEmpty: string;
   readonly filterReset: string;
   readonly compileReel: (count: number) => string;
@@ -150,6 +155,7 @@ export interface KnowledgeCopy {
   readonly copyBriefFailed: string;
   readonly synthesizeVy: string;
   readonly vyDraftExcludedNote: (count: number) => string;
+  readonly vyTruncatedNote: (included: number, total: number) => string;
   readonly vyOnlyDraftsNote: string;
   readonly vyOpenedStatus: string;
   readonly draftBadge: string;
@@ -163,6 +169,8 @@ export interface KnowledgeCopy {
   readonly viewerDeniedTitle: string;
   readonly viewerDeniedDesc: string;
   readonly partialErrorBanner: (sources: string) => string;
+  readonly truncatedNoticeBanner: (sources: string) => string;
+  readonly truncatedHighlightsNote: (limit: number) => string;
   readonly retryFailed: string;
   readonly sourceNames: Record<KnowledgeSourceType, string>;
   readonly briefHeading: (query: string) => string;
@@ -196,8 +204,15 @@ export const MEETING_KNOWLEDGE_COPY: Record<KnowledgeLocale, KnowledgeCopy> = {
     },
     summary: (hits, meetings) => `Tìm thấy ${hits} mục trong ${meetings} cuộc họp`,
     summaryFiltered: (shown, total, meetings) => `Đang hiện ${shown}/${total} mục trong ${meetings} cuộc họp`,
+    summaryPartial: (hits, meetings) =>
+      `Tìm thấy ít nhất ${hits} mục trong ${meetings} cuộc họp (một số nguồn chưa tải hết)`,
+    summaryFilteredPartial: (shown, total, meetings) =>
+      `Đang hiện ${shown}/${total} mục trong ${meetings} cuộc họp (một số nguồn chưa tải hết)`,
     emptyTitle: 'Không tìm thấy kết quả phù hợp',
     emptyHint: 'Thử rút ngắn từ khóa hoặc kiểm tra lại chính tả. Tìm kiếm chỉ quét các cuộc họp bạn có quyền đọc.',
+    emptyPartialTitle: 'Chưa thấy kết quả trong phạm vi đã quét',
+    emptyPartialHint:
+      'Một số nguồn bị giới hạn số lượng tải nên kết quả phù hợp có thể nằm ngoài phạm vi đã quét. Hãy nhập từ khóa cụ thể hơn.',
     filterEmpty: 'Không có mục nào thuộc nhóm đang chọn.',
     filterReset: 'Xem tất cả kết quả',
     compileReel: (count) => `Tạo tuyển tập (${count} cuộc họp)`,
@@ -208,6 +223,8 @@ export const MEETING_KNOWLEDGE_COPY: Record<KnowledgeLocale, KnowledgeCopy> = {
     copyBriefFailed: 'Không thể sao chép bản tóm tắt.',
     synthesizeVy: 'Tổng hợp với Vy',
     vyDraftExcludedNote: (count) => `Đã tự động loại ${count} trích dẫn bản nháp khi gửi cho Vy.`,
+    vyTruncatedNote: (included, total) =>
+      `Đã gửi ${included}/${total} mục đã công bố do giới hạn độ dài prompt.`,
     vyOnlyDraftsNote: 'Chỉ có trích dẫn bản nháp; hãy công bố biên bản trước khi nhờ Vy tổng hợp.',
     vyOpenedStatus: 'Đã mở khung chat Vy với các bằng chứng đã công bố.',
     draftBadge: 'Bản nháp',
@@ -221,6 +238,9 @@ export const MEETING_KNOWLEDGE_COPY: Record<KnowledgeLocale, KnowledgeCopy> = {
     viewerDeniedTitle: 'Không có quyền truy cập Trung tâm tri thức',
     viewerDeniedDesc: 'Tài khoản chỉ xem không thể tra cứu nội dung xuyên cuộc họp.',
     partialErrorBanner: (sources) => `Không thể tải dữ liệu từ: ${sources}. Dữ liệu cũ của nguồn lỗi đã được xóa.`,
+    truncatedNoticeBanner: (sources) =>
+      `Kết quả có thể chưa đầy đủ do giới hạn tải ở: ${sources}. Hãy nhập từ khóa cụ thể hơn để thu hẹp phạm vi.`,
+    truncatedHighlightsNote: (limit) => `Đoạn nổi bật (chỉ quét ${limit} đoạn gần nhất)`,
     retryFailed: 'Thử tải lại',
     sourceNames: {
       decision: 'Sổ quyết định',
@@ -257,8 +277,15 @@ export const MEETING_KNOWLEDGE_COPY: Record<KnowledgeLocale, KnowledgeCopy> = {
     },
     summary: (hits, meetings) => `Found ${hits} items across ${meetings} meetings`,
     summaryFiltered: (shown, total, meetings) => `Showing ${shown}/${total} items across ${meetings} meetings`,
+    summaryPartial: (hits, meetings) =>
+      `Found at least ${hits} items across ${meetings} meetings (some sources truncated)`,
+    summaryFilteredPartial: (shown, total, meetings) =>
+      `Showing ${shown}/${total} items across ${meetings} meetings (some sources truncated)`,
     emptyTitle: 'No matching knowledge found',
     emptyHint: 'Try shorter keywords. Search only includes meetings you have permission to read.',
+    emptyPartialTitle: 'No matches found in the scanned slice',
+    emptyPartialHint:
+      'Some sources hit bounded fetch limits, so matching items may exist outside the scanned slice. Try a more specific keyword.',
     filterEmpty: 'No items match the selected filter.',
     filterReset: 'Show all results',
     compileReel: (count) => `Compile reel (${count} meetings)`,
@@ -269,6 +296,8 @@ export const MEETING_KNOWLEDGE_COPY: Record<KnowledgeLocale, KnowledgeCopy> = {
     copyBriefFailed: 'Could not copy brief.',
     synthesizeVy: 'Synthesize with Vy',
     vyDraftExcludedNote: (count) => `Excluded ${count} draft quote(s) before sending to Vy.`,
+    vyTruncatedNote: (included, total) =>
+      `Included ${included} of ${total} published items due to prompt size limits.`,
     vyOnlyDraftsNote: 'Only draft quotes matched; publish minutes before asking Vy to synthesize.',
     vyOpenedStatus: 'Opened Vy drawer with published evidence.',
     draftBadge: 'Draft',
@@ -282,6 +311,9 @@ export const MEETING_KNOWLEDGE_COPY: Record<KnowledgeLocale, KnowledgeCopy> = {
     viewerDeniedTitle: 'Access restricted',
     viewerDeniedDesc: 'Viewer accounts cannot run cross-meeting knowledge searches.',
     partialErrorBanner: (sources) => `Could not load: ${sources}. Stale data for failed sources was cleared.`,
+    truncatedNoticeBanner: (sources) =>
+      `Results may be incomplete due to bounded limits in: ${sources}. Try a more specific keyword to narrow matches.`,
+    truncatedHighlightsNote: (limit) => `Highlights (searched latest ${limit} highlights only)`,
     retryFailed: 'Retry',
     sourceNames: {
       decision: 'Decision register',
@@ -414,25 +446,45 @@ export function resolveMeetingDay(
   return new Date(parsed + VN_OFFSET_MS).toISOString().slice(0, 10);
 }
 
-/** Deterministic Payment Promise tagging via `@ludy/kernel-contract` helpers (zero float money math). */
+/**
+ * Deterministic Payment Promise tagging via `@ludy/kernel-contract` helpers (zero float money math).
+ * Matches `detectPayPromise` semantics: requires a valid meeting day and at least one valid extracted
+ * promise date, optionally falling back to an action item's drafted `when` field when the title has no date.
+ */
 export function detectPaymentPromise(
   rawText: string,
   meetingDay: string,
+  fallbackWhen?: string | null | undefined,
 ): { isPaymentPromise: boolean; promiseDates: string[] } {
   // Check raw text first so meeting-pay-promise's hidden-character negation guard remains intact.
   if (typeof rawText !== 'string' || rawText === '' || !isPayPromiseLine(rawText)) {
     return { isPaymentPromise: false, promiseDates: [] };
   }
   const cleaned = sanitizeKnowledgeText(rawText);
-  if (cleaned === '' || !isPayPromiseLine(cleaned)) {
+  if (cleaned === '' || !isPayPromiseLine(cleaned) || meetingDay === '') {
     return { isPaymentPromise: false, promiseDates: [] };
   }
-  if (meetingDay === '') {
-    return { isPaymentPromise: true, promiseDates: [] };
+  let extracted = extractDatesFromPayLine(cleaned, meetingDay);
+  if (extracted.invalid) {
+    return { isPaymentPromise: false, promiseDates: [] };
   }
-  const extracted = extractDatesFromPayLine(cleaned, meetingDay);
-  if (extracted.invalid || !Array.isArray(extracted.dates)) {
-    return { isPaymentPromise: true, promiseDates: [] };
+  if (
+    extracted.dates.length === 0 &&
+    typeof fallbackWhen === 'string' &&
+    fallbackWhen.trim() !== ''
+  ) {
+    const cleanedWhen = sanitizeKnowledgeText(fallbackWhen);
+    if (cleanedWhen !== '') {
+      const rawCombined = `${rawText} (${fallbackWhen})`;
+      const cleanedCombined = `${cleaned} (${cleanedWhen})`;
+      if (!isPayPromiseLine(rawCombined) || !isPayPromiseLine(cleanedCombined)) {
+        return { isPaymentPromise: false, promiseDates: [] };
+      }
+      extracted = extractDatesFromPayLine(cleanedCombined, meetingDay);
+    }
+  }
+  if (extracted.invalid || !Array.isArray(extracted.dates) || extracted.dates.length === 0) {
+    return { isPaymentPromise: false, promiseDates: [] };
   }
   return { isPaymentPromise: true, promiseDates: [...extracted.dates] };
 }
@@ -550,7 +602,13 @@ export function buildKnowledgeHits(
       const meetingTitle = sanitizeKnowledgeText(row.meetingTitle);
       const heldAt = typeof row.heldAt === 'string' ? row.heldAt : '';
       const meetingDay = resolveMeetingDay(heldAt);
-      const payment = detectPaymentPromise(row.title, meetingDay);
+      const fallbackWhen =
+        typeof row.when === 'string' && row.when.trim() !== ''
+          ? row.when
+          : typeof row.whenDate === 'string' && row.whenDate.trim() !== ''
+            ? row.whenDate
+            : undefined;
+      const payment = detectPaymentPromise(row.title, meetingDay, fallbackWhen);
       const speakerOrOwner = sanitizeKnowledgeText(row.who) || sanitizeKnowledgeText(row.assigneeSeat);
       const rawDue = typeof row.whenDate === 'string' && row.whenDate.trim() !== ''
         ? row.whenDate.trim()
@@ -726,7 +784,7 @@ export function summarizeKnowledgeHits(hits: readonly KnowledgeHit[]): Knowledge
   };
 }
 
-/** Collects unique valid meeting UUIDs from matched hits, capped strictly at `HIGHLIGHT_REEL_MEETING_IDS_MAX` (50). */
+/** Collects unique valid meeting UUIDs from matched highlight hits, capped strictly at `HIGHLIGHT_REEL_MEETING_IDS_MAX` (50). */
 export function collectReelMeetingIds(hits: readonly KnowledgeHit[]): KnowledgeReelScope {
   const seen = new Set<string>();
   const meetingIds: string[] = [];
@@ -734,7 +792,8 @@ export function collectReelMeetingIds(hits: readonly KnowledgeHit[]): KnowledgeR
 
   if (Array.isArray(hits)) {
     for (const hit of hits) {
-      const id = normalizeUuid(hit?.meetingId);
+      if (!hit || hit.type !== 'highlight') continue;
+      const id = normalizeUuid(hit.meetingId);
       if (!id || seen.has(id)) continue;
       seen.add(id);
       totalMeetings += 1;
@@ -838,7 +897,7 @@ export function buildVySynthesisPrompt(options: {
   const published = safeHits.filter((hit) => hit && typeof hit === 'object' && hit.isDraft === false);
   const excludedDraftCount = safeHits.length - published.length;
   if (published.length === 0) {
-    return { prompt: '', includedCount: 0, excludedDraftCount };
+    return { prompt: '', includedCount: 0, publishedTotal: 0, excludedDraftCount };
   }
 
   const copy = getKnowledgeCopy(locale);
@@ -895,6 +954,7 @@ export function buildVySynthesisPrompt(options: {
   return {
     prompt: lines.join('\n'),
     includedCount,
+    publishedTotal: published.length,
     excludedDraftCount,
   };
 }

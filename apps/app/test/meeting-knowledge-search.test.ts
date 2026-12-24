@@ -189,6 +189,50 @@ describe('deterministic Payment Promise detection (#12524)', () => {
       isPaymentPromise: false,
       promiseDates: [],
     });
+
+    // Undated payment lines and missing meetingDay must NOT be tagged as payment promises.
+    expect(
+      detectPaymentPromise('Khách hẹn thanh toán đợt 1 theo hợp đồng', '2026-12-03'),
+    ).toEqual({
+      isPaymentPromise: false,
+      promiseDates: [],
+    });
+    expect(
+      detectPaymentPromise('Khách hẹn thanh toán vào ngày 15/12/2026', ''),
+    ).toEqual({
+      isPaymentPromise: false,
+      promiseDates: [],
+    });
+
+    // Action items whose title lacks a date fall back to row.when / row.whenDate when still a payment promise.
+    expect(
+      detectPaymentPromise('Khách hẹn thanh toán đợt 1', '2026-12-03', '15/12/2026'),
+    ).toEqual({
+      isPaymentPromise: true,
+      promiseDates: ['2026-12-15'],
+    });
+    expect(
+      detectPaymentPromise('Khách hẹn thanh toán đợt 1', '2026-12-03', 'không thanh toán trước 15/12/2026'),
+    ).toEqual({
+      isPaymentPromise: false,
+      promiseDates: [],
+    });
+
+    const fallbackActionHits = buildKnowledgeHits(
+      {
+        actions: [
+          sampleAction({
+            title: 'Khách hẹn thanh toán đợt 1',
+            when: '15/12/2026',
+            whenDate: '2026-12-15',
+          }),
+        ],
+      },
+      'thanh toan',
+    );
+    expect(fallbackActionHits).toHaveLength(1);
+    expect(fallbackActionHits[0]!.isPaymentPromise).toBe(true);
+    expect(fallbackActionHits[0]!.promiseDates).toEqual(['2026-12-15']);
   });
 });
 
@@ -237,6 +281,7 @@ describe('unified KnowledgeHit aggregation, filtering, jump links, reel cap, bri
 
     const quoteHit = hits.find((h) => h.key === `quote:${SEG1}`)!;
     expect(quoteHit.isDraft).toBe(false);
+    expect(quoteHit.isPaymentPromise).toBe(false);
     expect(buildKnowledgeJumpHref('acme', quoteHit)).toBe(`/acme/meetings/${M3}?seg=${SEG1}`);
 
     const draftHit = hits.find((h) => h.key === `quote:${SEG2}`)!;
@@ -261,13 +306,39 @@ describe('unified KnowledgeHit aggregation, filtering, jump links, reel cap, bri
     expect(filterKnowledgeHits(hits, 'quote')).toHaveLength(2);
   });
 
-  it('caps Compile Reel meetingIds strictly at HIGHLIGHT_REEL_MEETING_IDS_MAX (50)', () => {
-    const manyHits = Array.from({ length: HIGHLIGHT_REEL_MEETING_IDS_MAX + 12 }, (_, idx) => {
-      const hex = (idx + 1).toString(16).padStart(12, '0');
-      const id = `01900000-0000-7000-8000-${hex}`;
-      return sampleDecision({ meetingId: id, position: 1, text: `Chốt thanh toán đợt ${idx + 1}` });
+  it('caps Compile Reel meetingIds strictly at HIGHLIGHT_REEL_MEETING_IDS_MAX (50) using highlight hits only', () => {
+    const nonHighlightHits = buildKnowledgeHits(
+      {
+        decisions: [sampleDecision()],
+        actions: [sampleAction()],
+        quotes: [sampleQuote()],
+      },
+      'thanh toan',
+    );
+    expect(collectReelMeetingIds(nonHighlightHits)).toEqual({
+      meetingIds: [],
+      totalMeetings: 0,
+      capped: false,
     });
-    const hits = buildKnowledgeHits({ decisions: [...manyHits, manyHits[0]!] }, 'thanh toan');
+
+    const manyHighlights = Array.from({ length: HIGHLIGHT_REEL_MEETING_IDS_MAX + 12 }, (_, idx) => {
+      const hex = (idx + 1).toString(16).padStart(12, '0');
+      const meetingId = `01900000-0000-7000-8000-${hex}`;
+      const highlightId = `22222222-2222-4222-8222-${hex}`;
+      return sampleHighlight({
+        highlightId,
+        meetingId,
+        quote: `Chốt thanh toán đợt ${idx + 1} vào ngày 15/12/2026`,
+        captionSegments: [],
+      });
+    });
+    const hits = buildKnowledgeHits(
+      {
+        decisions: [sampleDecision()],
+        highlights: [...manyHighlights, manyHighlights[0]!],
+      },
+      'thanh toan',
+    );
     const reel = collectReelMeetingIds(hits);
     expect(reel.meetingIds).toHaveLength(HIGHLIGHT_REEL_MEETING_IDS_MAX);
     expect(reel.totalMeetings).toBe(HIGHLIGHT_REEL_MEETING_IDS_MAX + 12);
@@ -316,6 +387,7 @@ describe('unified KnowledgeHit aggregation, filtering, jump links, reel cap, bri
       formatDate: (iso) => iso.slice(0, 10),
     });
     expect(mixedVy.includedCount).toBe(1);
+    expect(mixedVy.publishedTotal).toBe(1);
     expect(mixedVy.excludedDraftCount).toBe(1);
     expect(mixedVy.prompt).toContain('Đã thống nhất thanh toán vào 18/12/2026');
     expect(mixedVy.prompt).not.toContain('SECRET_DRAFT_LINE');
@@ -327,7 +399,29 @@ describe('unified KnowledgeHit aggregation, filtering, jump links, reel cap, bri
       hits: draftOnlyHits,
       locale: 'vi',
     });
-    expect(draftOnlyVy).toEqual({ prompt: '', includedCount: 0, excludedDraftCount: 1 });
+    expect(draftOnlyVy).toEqual({
+      prompt: '',
+      includedCount: 0,
+      publishedTotal: 0,
+      excludedDraftCount: 1,
+    });
+
+    // Prompt cap discloses publishedTotal when published hits exceed the 25-item / 3200-char budget.
+    const manyPublished = Array.from({ length: 30 }, (_, idx) =>
+      sampleDecision({
+        meetingId: `01900000-0000-7000-8000-${(idx + 50).toString(16).padStart(12, '0')}`,
+        position: 1,
+        text: `Thống nhất tiến độ thanh toán cho gói dịch vụ số ${idx + 1} vào ngày 20/12/2026`,
+      }),
+    );
+    const cappedVy = buildVySynthesisPrompt({
+      query: 'thanh toan',
+      hits: buildKnowledgeHits({ decisions: manyPublished }, 'thanh toan'),
+      locale: 'vi',
+    });
+    expect(cappedVy.publishedTotal).toBe(30);
+    expect(cappedVy.includedCount).toBeLessThan(30);
+    expect(cappedVy.includedCount).toBeGreaterThan(0);
 
     // Embedded double quotes inside meeting text are neutralized so quoted-data boundaries stay intact.
     const quotedHit = buildKnowledgeHits(

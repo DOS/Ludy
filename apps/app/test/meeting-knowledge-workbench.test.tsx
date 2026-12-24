@@ -524,26 +524,37 @@ describe('MeetingKnowledgeWorkbench and MeetingKnowledgePage (#12524)', () => {
     });
 
     seedSampleData();
-    // Add 55 distinct meetings in decisions to verify the 50-meeting reel cap.
-    const extraDecisions = Array.from({ length: HIGHLIGHT_REEL_MEETING_IDS_MAX + 5 }, (_, idx) => {
+    // Add 55 distinct meetings with matching highlights to verify the 50-meeting reel cap.
+    const extraHighlights = Array.from({ length: HIGHLIGHT_REEL_MEETING_IDS_MAX + 5 }, (_, idx) => {
       const hex = (idx + 200).toString(16).padStart(12, '0');
       return {
+        highlightId: `22222222-2222-4222-8222-${hex}`,
         meetingId: `01900000-0000-7000-8000-${hex}`,
         meetingTitle: `Họp dự án ${idx + 1}`,
-        heldAt: '2026-12-02T03:00:00.000Z',
-        heldOn: '2026-12-02',
-        seriesId: null,
-        position: 1,
-        text: `Thống nhất tiến độ thanh toán hạng mục ${idx + 1}`,
+        meetingStartedAt: '2026-12-02T03:00:00.000Z',
+        startSeconds: 30,
+        endSeconds: 45,
+        clipEndSeconds: 50,
+        quote: `Thống nhất tiến độ thanh toán hạng mục ${idx + 1} ngày 20/12/2026`,
+        speakerLabel: 'Anh Tuấn',
+        captionSegments: [],
+        mine: true,
+        markedBy: null,
+        hasAudio: true,
+        hasVideo: false,
+        durationSeconds: 900,
       };
     });
-    state.decisionsData = { ...state.decisionsData, rows: [...state.decisionsData.rows, ...extraDecisions] };
+    state.highlightsData = {
+      ...state.highlightsData,
+      items: [...state.highlightsData.items, ...extraHighlights],
+    };
 
     const view = mount(<MeetingKnowledgeWorkbench slug="acme" role="member" initialQuery="thanh toan" />);
     await view.render();
     await flushMicrotasks();
 
-    // Compile Reel link caps meetingIds strictly at 50.
+    // Compile Reel link caps highlight-backed meetingIds strictly at 50.
     const reelLink = view.container.querySelector('[data-testid="knowledge-compile-reel"]')!;
     const reelHref = reelLink.getAttribute('href') ?? '';
     const reelIds = new URL(`https://app.ludy.vn${reelHref}`).searchParams.get('meetingIds')?.split(',') ?? [];
@@ -563,15 +574,55 @@ describe('MeetingKnowledgeWorkbench and MeetingKnowledgePage (#12524)', () => {
       'Đã sao chép bản tóm tắt',
     );
 
-    // Vy synthesis dispatches prompt strictly excluding draft hits (PRIVATE_DRAFT_SECRET).
+    // Vy synthesis dispatches prompt strictly excluding draft hits (PRIVATE_DRAFT_SECRET) and discloses truncation.
     await act(async () => {
       clickNode(view.container.querySelector('[data-testid="knowledge-synthesize-vy"]'));
     });
     expect(state.vyPrompts).toHaveLength(1);
     expect(state.vyPrompts[0]?.prompt).toContain('Khách hẹn thanh toán');
     expect(state.vyPrompts[0]?.prompt).not.toContain('PRIVATE_DRAFT_SECRET');
-    expect(view.container.querySelector('[data-testid="knowledge-vy-status"]')?.textContent).toContain(
-      'Đã tự động loại 1 trích dẫn bản nháp',
+    const vyStatusText = view.container.querySelector('[data-testid="knowledge-vy-status"]')?.textContent ?? '';
+    expect(vyStatusText).toContain('Đã tự động loại 1 trích dẫn bản nháp');
+    expect(vyStatusText).toContain('Đã gửi');
+  });
+
+  it('discloses truncated sources in both empty and non-empty views and omits Compile Reel when no highlights match', async () => {
+    state.highlightsData = { items: [], truncated: true };
+    const emptyView = mount(<MeetingKnowledgeWorkbench slug="acme" role="member" initialQuery="thanh toan" />);
+    await emptyView.render();
+    await flushMicrotasks();
+
+    const truncatedEmptyNotice = emptyView.container.querySelector('[data-testid="knowledge-truncated-notice"]');
+    expect(truncatedEmptyNotice).not.toBeNull();
+    expect(truncatedEmptyNotice?.textContent).toContain('chỉ quét 50 đoạn gần nhất');
+    expect(emptyView.container.textContent).toContain('Chưa thấy kết quả trong phạm vi đã quét');
+    expect(emptyView.container.querySelector('[data-testid="knowledge-compile-reel"]')).toBeNull();
+
+    // Non-empty results with only decisions (0 highlights) + truncated decisions/highlights must disclose truncation and hide Compile Reel.
+    state.decisionsData = {
+      ...state.decisionsData,
+      hasMore: true,
+      rows: [
+        {
+          meetingId: M1,
+          meetingTitle: 'Họp chốt hợp đồng Q4',
+          heldAt: '2026-12-03T03:00:00.000Z',
+          heldOn: '2026-12-03',
+          seriesId: null,
+          position: 1,
+          text: 'Khách hẹn thanh toán 50.000.000 VND vào ngày 15/12/2026',
+        },
+      ],
+    };
+    await emptyView.render(<MeetingKnowledgeWorkbench slug="org-b" role="member" initialQuery="thanh toan" />);
+    await flushMicrotasks();
+
+    expect(emptyView.container.querySelector('[data-testid="knowledge-compile-reel"]')).toBeNull();
+    const partialNotice = emptyView.container.querySelector('[data-testid="knowledge-truncated-notice"]');
+    expect(partialNotice?.textContent).toContain('Sổ quyết định');
+    expect(partialNotice?.textContent).toContain('chỉ quét 50 đoạn gần nhất');
+    expect(emptyView.container.querySelector('[data-testid="knowledge-summary"]')?.textContent).toContain(
+      'Tìm thấy ít nhất 1 mục',
     );
   });
 

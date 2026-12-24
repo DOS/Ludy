@@ -406,6 +406,28 @@ function MeetingKnowledgeWorkbenchInner({
   if (highlightsQuery.error) failedSources.push('highlight');
   if (quotesQuery.error) failedSources.push('quote');
 
+  const truncatedSources: KnowledgeSourceType[] = [];
+  if (!decisionsQuery.error && (decisionsQuery.data?.hasMore || decisionsQuery.data?.capped)) {
+    truncatedSources.push('decision');
+  }
+  if (!actionsQuery.error && actionsQuery.data?.hasMore) {
+    truncatedSources.push('action');
+  }
+  if (!highlightsQuery.error && highlightsQuery.data?.truncated) {
+    truncatedSources.push('highlight');
+  }
+  if (!quotesQuery.error && (quotesQuery.data?.hasMore || quotesQuery.data?.capped)) {
+    truncatedSources.push('quote');
+  }
+  const hasTruncatedSources = truncatedSources.length > 0;
+  const truncatedSourceLabels = truncatedSources
+    .map((source) =>
+      source === 'highlight'
+        ? copy.truncatedHighlightsNote(KNOWLEDGE_HIGHLIGHTS_LIMIT)
+        : copy.sourceNames[source],
+    )
+    .join(', ');
+
   const isFetchingAny =
     canQuery &&
     (decisionsQuery.isFetching ||
@@ -443,11 +465,14 @@ function MeetingKnowledgeWorkbenchInner({
       return;
     }
     dispatchOpenVyDrawer({ prompt: vyPayload.prompt });
-    setVyNotice(
-      vyPayload.excludedDraftCount > 0
-        ? `${copy.vyOpenedStatus} ${copy.vyDraftExcludedNote(vyPayload.excludedDraftCount)}`
-        : copy.vyOpenedStatus,
-    );
+    const notes: string[] = [copy.vyOpenedStatus];
+    if (vyPayload.excludedDraftCount > 0) {
+      notes.push(copy.vyDraftExcludedNote(vyPayload.excludedDraftCount));
+    }
+    if (vyPayload.includedCount < vyPayload.publishedTotal) {
+      notes.push(copy.vyTruncatedNote(vyPayload.includedCount, vyPayload.publishedTotal));
+    }
+    setVyNotice(notes.join(' '));
   };
 
   if (isViewer) {
@@ -616,11 +641,25 @@ function MeetingKnowledgeWorkbenchInner({
             </fieldset>
           </div>
 
+          {hasTruncatedSources && (
+            <div
+              className="rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-foreground"
+              role="status"
+              aria-live="polite"
+              data-testid="knowledge-truncated-notice"
+            >
+              {copy.truncatedNoticeBanner(truncatedSourceLabels)}
+            </div>
+          )}
+
           {allHits.length === 0 ? (
             isFetchingAny ? (
               <ListSkeleton rows={4} />
             ) : (
-              <Empty title={copy.emptyTitle} hint={copy.emptyHint} />
+              <Empty
+                title={hasTruncatedSources ? copy.emptyPartialTitle : copy.emptyTitle}
+                hint={hasTruncatedSources ? copy.emptyPartialHint : copy.emptyHint}
+              />
             )
           ) : (
             <>
@@ -632,8 +671,12 @@ function MeetingKnowledgeWorkbenchInner({
                   data-testid="knowledge-summary"
                 >
                   {activeFilter === 'all'
-                    ? copy.summary(counts.all, counts.meetingCount)
-                    : copy.summaryFiltered(visibleHits.length, counts.all, visibleCounts.meetingCount)}
+                    ? hasTruncatedSources
+                      ? copy.summaryPartial(counts.all, counts.meetingCount)
+                      : copy.summary(counts.all, counts.meetingCount)
+                    : hasTruncatedSources
+                      ? copy.summaryFilteredPartial(visibleHits.length, counts.all, visibleCounts.meetingCount)
+                      : copy.summaryFiltered(visibleHits.length, counts.all, visibleCounts.meetingCount)}
                 </p>
 
                 <div className="flex flex-wrap items-center gap-2">
