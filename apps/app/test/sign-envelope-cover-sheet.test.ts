@@ -321,6 +321,28 @@ describe('envelope-cover-sheet pure builder (Wave 42B, Slice 128)', () => {
     expect(usdFormulaModel.financials?.contractValueFormatted).toBeNull();
     expect(usdFormulaModel.financials?.depositAmountFormatted).toBeNull();
     expect(usdFormulaModel.financials?.depositPercent).toBe(25);
+
+    // When deposit.formulaFieldKey targets a hidden/null field, never fall back to an unrelated pricing table total.
+    const hiddenFormulaTargetModel = buildEnvelopeCoverSheet({
+      envelope: makeBaseEnvelope(),
+      signers: makeBaseSigners(),
+      fields: [
+        { fieldType: 'pricing_table', fieldKey: 'pricing', valueText: pricingJson },
+        { fieldType: 'number', fieldKey: 'service_fee', valueText: null },
+      ],
+      deposit: {
+        amountMode: 'formula',
+        amount: null,
+        formulaFieldKey: 'service_fee',
+        depositPercent: 30,
+        currency: 'VND',
+      },
+      origin: ORIGIN,
+      locale: 'vi',
+    });
+    expect(hiddenFormulaTargetModel.financials?.contractValueFormatted).toBe('55.000.000 VND');
+    expect(hiddenFormulaTargetModel.financials?.depositAmountFormatted).toBeNull();
+    expect(hiddenFormulaTargetModel.financials?.depositPercent).toBe(30);
   });
 
   it('enforces hr_contract and meeting_minutes confidentiality boundaries by omitting commercials and summaries', () => {
@@ -420,6 +442,9 @@ describe('envelope-cover-sheet pure builder (Wave 42B, Slice 128)', () => {
     expect(serialized).not.toContain('654321');
     expect(serialized).not.toContain('token_very_secret_abc');
     expect(serialized).not.toMatch(DASH_RE);
+
+    // Ordinary Vietnamese "pin" (battery) titles must not be falsely redacted.
+    expect(redactCoverSheetText('Hợp đồng mua pin: Lithium 48V')).toBe('Hợp đồng mua pin: Lithium 48V');
   });
 
   it('adapts signer row budget to optional sections so fullest cover sheet stays compact for A4', () => {

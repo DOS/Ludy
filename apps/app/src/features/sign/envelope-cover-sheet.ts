@@ -55,7 +55,8 @@ const JWT_TOKEN_RE = /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{6
 const PREFIXED_API_SECRET_RE =
   /\b(?:ludy_sk|ludy_tok|ludy_key|sk_live|sk_test|pk_live|pk_test|whsec|ghp|gho|ghs|xoxb|xoxp)_[A-Za-z0-9_-]{6,}\b/g;
 const LABELED_OTP_OR_SECRET_RE =
-  /\b(?:otp|pin|passcode|mã\s*xác\s*thực|mã\s*otp|mã\s*pin|secret|password|mật\s*khẩu)\s*[:=]\s*[^\s,;)]{3,64}/giu;
+  /\b(?:otp|passcode|mã\s*xác\s*thực|mã\s*otp|mã\s*pin|secret|password|mật\s*khẩu)\s*[:=]\s*[^\s,;)]{3,64}/giu;
+const BARE_NUMERIC_PIN_RE = /\bpin\s*[:=]\s*\d{4,12}\b/gi;
 
 const REDACTED_MARKER = '[REDACTED]';
 
@@ -223,7 +224,8 @@ export function redactCoverSheetText(raw: string | null | undefined): string {
     .replace(BEARER_SECRET_RE, `Bearer ${REDACTED_MARKER}`)
     .replace(JWT_TOKEN_RE, REDACTED_MARKER)
     .replace(PREFIXED_API_SECRET_RE, REDACTED_MARKER)
-    .replace(LABELED_OTP_OR_SECRET_RE, REDACTED_MARKER);
+    .replace(LABELED_OTP_OR_SECRET_RE, REDACTED_MARKER)
+    .replace(BARE_NUMERIC_PIN_RE, REDACTED_MARKER);
 }
 
 /** Cleans a single-line display string, strips control chars, redacts secrets, and caps length. */
@@ -362,8 +364,9 @@ function buildFinancials(
     }
   }
 
-  const formulaField = input.deposit?.formulaFieldKey
-    ? extractFieldDecimalByKey(input.fields, input.deposit.formulaFieldKey)
+  const hasFormulaFieldKey = Boolean(input.deposit?.formulaFieldKey?.trim());
+  const formulaField = hasFormulaFieldKey
+    ? extractFieldDecimalByKey(input.fields, input.deposit?.formulaFieldKey)
     : null;
   const isUnsupportedFormulaCurrency =
     formulaField !== null &&
@@ -386,8 +389,8 @@ function buildFinancials(
   let depositDec = parseNonNegativeDecimal(input.deposit?.amount);
   if (!depositDec && input.deposit?.amountMode === 'formula' && depositPercent !== null) {
     let formulaBase: InstanceType<typeof Decimal> | null = null;
-    if (formulaField) {
-      formulaBase = isUnsupportedFormulaCurrency ? null : formulaField.amount;
+    if (hasFormulaFieldKey) {
+      formulaBase = formulaField && !isUnsupportedFormulaCurrency ? formulaField.amount : null;
     } else if (contractCurrency === depositCurrency) {
       formulaBase = contractDec;
     }
