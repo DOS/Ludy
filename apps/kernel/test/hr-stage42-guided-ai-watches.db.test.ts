@@ -36,6 +36,7 @@ import type {
   HrPayrollGuidedBriefAuditInput,
   HrPayrollGuidedBriefAsk,
   HrPayrollGuidedPublishPayslipsResult,
+  HrPayrollGuidedStateResult,
   HrPayrollGuidedSyncAllResult,
   HrRunSheet,
   HrRunWritten,
@@ -44,6 +45,7 @@ import type {
 } from '@ludy/kernel-contract';
 import {
   CredentialVault,
+  DomainError,
   Runtime,
   SUBJECT_WRAP_INFO,
   SubjectVault,
@@ -52,9 +54,11 @@ import {
 } from '@ludy/kernel-runtime';
 import { financeCommands, financeQueries } from '@ludy/mod-finance';
 import {
+  evaluateGuidedPayrollChecks,
   hrCommands,
   hrQueries,
   hrToday,
+  loadGuidedPayrollTodayWatchSignals,
   payrollGuidedBriefAudit,
   payrollGuidedBriefRead,
   type HrGuidedPayrollBriefSourceData,
@@ -753,5 +757,259 @@ suite('HR Stage 42 S42-2 Ly Guided Payroll AI Brief & Content-Free Vy Watches (#
     ).rejects.toMatchObject({ status: 404 });
 
     expect(empGlobal.employeeId).toBeTruthy();
+  });
+
+  it('re-throws auth/not-found errors from audit write, logs only orgId/runId on non-auth audit errors, uses lightweight hr.today watch loader, and counts refused lines once (#12461)', async () => {
+    const o = await setupOrg('s42-12461');
+
+    // Complete employee with normal wage
+    await o.exec<HrWritten>(o.owner, 'hr.payroll.employee.add', {
+      legalEntityId: o.legalEntityId,
+      displayName: 'Le Thi Normal 12461',
+      birthDate: '1993-04-12',
+      phone: '0909123456',
+      address: '10 Le Loi, Q1, HCMC',
+      emergencyContact: 'Le Van Cha - 0900000222',
+      identityNumber: RAW_CCCD_VN,
+      taxCode: RAW_TAX_VN,
+      insuranceNumber: RAW_BHXH_VN,
+      bankCode: 'VCB',
+      accountNumber: RAW_BANK_VN,
+      employment: {
+        effectiveFrom: '2026-01-01',
+        contractType: 'indefinite',
+        baseWage: '18000000',
+        region: 'I',
+      },
+    });
+
+    // Fixed-term employee without `termMonths` -> produces a genuine refused line with `refused` + `fixed_term_months_missing`.
+    const empRefused = await o.exec<HrWritten>(o.owner, 'hr.payroll.employee.add', {
+      legalEntityId: o.legalEntityId,
+      displayName: 'Tran Van Refused 12461',
+      birthDate: '1995-07-20',
+      phone: '0909123456',
+      address: '20 Le Loi, Q1, HCMC',
+      emergencyContact: 'Tran Van Bo - 0900000333',
+      identityNumber: '079095000002',
+      taxCode: RAW_TAX_VN,
+      insuranceNumber: '7920100002',
+      bankCode: 'VCB',
+      accountNumber: '19038888000002',
+      employment: {
+        effectiveFrom: '2026-01-01',
+        contractType: 'fixed_term',
+        baseWage: '12000000',
+        region: 'I',
+      },
+    });
+
+    const syncRes = await o.exec<HrPayrollGuidedSyncAllResult>(
+      o.owner,
+      'hr.payroll.guided.sync_all',
+      { month: '2026-10', legalEntityId: o.legalEntityId, openIfMissing: true },
+    );
+
+    // 1. Mid-call authorization/authentication/not-found errors from `ports.record` MUST be re-thrown (never return `finalResult`).
+    const basePorts = o.briefPorts(o.owner);
+    for (const authErr of [
+      new DomainError('FORBIDDEN', 403, 'Pháp nhân nằm ngoài phạm vi quản lý của bạn'),
+      new DomainError('UNAUTHORIZED', 401, 'Phiên đăng nhập đã hết hạn'),
+      new DomainError('HR_RUN_NOT_FOUND', 404, 'Không tìm thấy bảng lương'),
+    ]) {
+      await expect(
+        generateHrGuidedPayrollBrief(
+          hrGuidedPayrollAi(null, new DraftBudget()),
+          {
+            ...basePorts,
+            record: async () => {
+              throw authErr;
+            },
+          },
+          rt,
+          o.orgId,
+          asMfa(o.owner),
+          { runId: syncRes.runId, lang: 'vi' },
+        ),
+      ).rejects.toMatchObject({ code: authErr.code, status: authErr.status });
+    }
+
+    // Real PG17 mid-call `le_scope` revocation: `ports.read` runs with full access, then `ports.record` executes under
+    // narrowed `le_scope` (second branch only) -> rejects with 404 HR_RUN_NOT_FOUND instead of returning payroll totals.
+    const secondBranch = await o.exec<{ id: string }>(o.owner, 'kernel.legal_entity.create', {
+      name: 'Branch Two 12461',
+      kind: 'branch',
+      taxCode: null,
+      parentId: o.legalEntityId,
+    });
+    const adminDb = createDb(adminPool);
+    await expect(
+      generateHrGuidedPayrollBrief(
+        hrGuidedPayrollAi(null, new DraftBudget()),
+        {
+          ...basePorts,
+          record: async (auditInput) =>
+            adminDb.transaction().execute(async (trx) => {
+              await sql`SELECT ludy_kernel.ctx_write(jsonb_build_object(
+                'v', 1, 'org', ${o.orgId}::uuid, 'actor', 'user', 'user', ${o.admin}::uuid,
+                'role', 'admin', 'le_scope', jsonb_build_array(${secondBranch.id}::text), 'flags', '[]'::jsonb
+              ))`.execute(trx);
+              await sql`SET LOCAL ROLE ludy_tenant`.execute(trx);
+              const revokedCtx = {
+                trx,
+                orgId: o.orgId,
+                actor: asMfa(o.admin),
+                role: 'admin' as const,
+                audit: () => undefined,
+              };
+              return payrollGuidedBriefAudit.handler(
+                revokedCtx as unknown as Parameters<typeof payrollGuidedBriefAudit.handler>[0],
+                auditInput,
+              );
+            }),
+        },
+        rt,
+        o.orgId,
+        asMfa(o.admin),
+        { runId: syncRes.runId, lang: 'vi' },
+      ),
+    ).rejects.toMatchObject({ code: 'HR_RUN_NOT_FOUND', status: 404 });
+
+    // 2. Non-auth unexpected audit error degrades gracefully and logs ONLY `orgId` and `runId` (zero payroll amounts or PII).
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const degradedBrief = await generateHrGuidedPayrollBrief(
+      hrGuidedPayrollAi(null, new DraftBudget()),
+      {
+        ...basePorts,
+        record: async () => {
+          throw new Error('transient db write error: 18000000 Le Thi Normal 12461');
+        },
+      },
+      rt,
+      o.orgId,
+      asMfa(o.owner),
+      { runId: syncRes.runId, lang: 'en' },
+    );
+    expect(degradedBrief.runId).toBe(syncRes.runId);
+    expect(degradedBrief.ai).toEqual({ ok: false, reason: 'off' });
+    expect(errorSpy).toHaveBeenCalledTimes(1);
+    const [logPrefix, logPayload] = errorSpy.mock.calls[0]!;
+    expect(logPrefix).toBe('[hr-guided-payroll-ai] audit write failed');
+    expect(logPayload).toEqual({ orgId: o.orgId, runId: syncRes.runId });
+    expect(JSON.stringify(errorSpy.mock.calls[0])).not.toContain('18000000');
+    expect(JSON.stringify(errorSpy.mock.calls[0])).not.toContain('Le Thi Normal');
+    errorSpy.mockRestore();
+
+    // 3. Refused employee is counted ONCE (not twice) across backend `hr.payroll.guided.state`,
+    //    coworker `generateHrGuidedPayrollBrief`, and direct `evaluateGuidedPayrollChecks`.
+    const guidedState = await o.query<HrPayrollGuidedStateResult>(
+      o.owner,
+      'hr.payroll.guided.state',
+      { runId: syncRes.runId },
+    );
+    expect(guidedState.finalize.refusedCount).toBe(1);
+    const stateCompliance = guidedState.variance.checks.find(
+      (c) => c.code === 'guided_compliance_blockers',
+    )!;
+    const briefCompliance = degradedBrief.checks.find(
+      (c) => c.code === 'guided_compliance_blockers',
+    )!;
+    expect(stateCompliance.severity).toBe('block');
+    expect(stateCompliance.count).toBe(1);
+    expect(stateCompliance.aliases).toHaveLength(1);
+    expect(briefCompliance.severity).toBe('block');
+    expect(briefCompliance.count).toBe(1);
+    expect(briefCompliance.aliases).toEqual(stateCompliance.aliases);
+
+    // Direct backend evaluator check: even if a refused employee ID is also passed in `complianceFlaggedEmployeeIds`,
+    // it is counted once, not twice.
+    const directChecks = evaluateGuidedPayrollChecks({
+      localizationPack: 'vn',
+      currency: 'VND',
+      runStatus: 'draft',
+      timesheetStatus: 'locked',
+      leavePending: 0,
+      overtimePending: 0,
+      stage6bPendingSync: 0,
+      unsyncedCommissions: 0,
+      staleCount: 0,
+      onboardingBlockersTotal: 0,
+      onboardingBlockerEmployeeIds: [],
+      varianceOutlierEmployeeIds: [empRefused.employeeId],
+      refusedCount: 1,
+      refusedEmployeeIds: [empRefused.employeeId],
+      blockingRulesCount: 0,
+      complianceFlaggedEmployeeIds: [empRefused.employeeId],
+      vnStatutoryLeakEmployeeIds: [],
+      aliasByEmployeeId: new Map([[empRefused.employeeId, 'E1']]),
+    });
+    expect(directChecks.find((c) => c.code === 'guided_compliance_blockers')).toMatchObject({
+      severity: 'block',
+      count: 1,
+      aliases: ['E1'],
+    });
+
+    // 4. Lightweight `loadGuidedPayrollTodayWatchSignals` / `hr.today`:
+    //    matches exact 4-check count & blocking severity WITHOUT touching payslip delivery, finance settlement,
+    //    dependents, global deduction rules, or department tables.
+    const expectedTotalCount = guidedState.variance.checks.reduce((sum, c) => sum + c.count, 0);
+    const expectedHasBlocking = guidedState.variance.checks.some((c) => c.severity === 'block');
+    const queriedTables: string[] = [];
+    const crossModuleQueries: string[] = [];
+
+    const watchSignals = await adminDb.transaction().execute(async (trx) => {
+      await sql`SELECT ludy_kernel.ctx_write(jsonb_build_object(
+        'v', 1, 'org', ${o.orgId}::uuid, 'actor', 'user', 'user', ${o.owner}::uuid,
+        'role', 'owner', 'le_scope', jsonb_build_array('*'), 'flags', '[]'::jsonb
+      ))`.execute(trx);
+      await sql`SET LOCAL ROLE ludy_tenant`.execute(trx);
+
+      const trackedTrx = new Proxy(trx, {
+        get(target, prop, receiver) {
+          if (prop === 'selectFrom') {
+            return (table: unknown) => {
+              if (typeof table === 'string') queriedTables.push(table);
+              return target.selectFrom(table as Parameters<typeof target.selectFrom>[0]);
+            };
+          }
+          return Reflect.get(target, prop, receiver);
+        },
+      });
+      const watchCtx = {
+        trx: trackedTrx,
+        orgId: o.orgId,
+        actor: asMfa(o.owner),
+        role: 'owner' as const,
+        installed: () => true,
+        query: async (name: string) => {
+          crossModuleQueries.push(name);
+          return { status: 'not_installed' as const, module: 'finance' };
+        },
+      };
+      return loadGuidedPayrollTodayWatchSignals(
+        watchCtx as unknown as Parameters<typeof loadGuidedPayrollTodayWatchSignals>[0],
+      );
+    });
+
+    expect(watchSignals.readyToReview).toEqual({
+      runId: syncRes.runId,
+      month: '2026-10',
+      count: expectedTotalCount,
+      hasBlocking: expectedHasBlocking,
+    });
+    expect(crossModuleQueries).toEqual([]);
+    expect(queriedTables).not.toContain('ludy_hr.payslip_email_delivery');
+    expect(queriedTables).not.toContain('ludy_hr.chat_delivery');
+    expect(queriedTables).not.toContain('ludy_hr.payroll_dependent');
+    expect(queriedTables).not.toContain('ludy_hr.global_deduction_rule');
+    expect(queriedTables).not.toContain('ludy_hr.department');
+    expect(queriedTables).not.toContain('ludy_hr.recurring_allowance');
+
+    // Confirm `hr.today` watch reflects the exact same count & blocking severity.
+    const todayItems = await o.query<TodayItem[]>(o.owner, 'hr.today', {});
+    const readyWatch = todayItems.find((i) => i.id === 'hr-guided-payroll-ready-to-review');
+    expect(readyWatch).toBeDefined();
+    expect(readyWatch!.count).toBe(expectedTotalCount);
+    expect(readyWatch!.severity).toBe('block');
   });
 });
