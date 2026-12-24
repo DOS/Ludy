@@ -65,6 +65,10 @@ import { SignPacketManager } from '../components/sign/sign-packet-manager.tsx';
 import { SignPacketTabs } from '../components/sign/sign-packet-tabs.tsx';
 import { PostSealBridgeCard } from '../components/sign/post-seal-bridge-card.tsx';
 import { SignHandoverPackageCard } from '../components/sign/sign-handover-package-card.tsx';
+import {
+  DualCaChallengePanel,
+  selectLatestDualCaRequests,
+} from '../components/sign/dual-ca-challenge-panel.tsx';
 import { SignCompletionHandoffKit } from '../components/sign/sign-completion-handoff-kit.tsx';
 import { clearCompletionKitDrafts, isCompletionHandoffEligible } from '../lib/sign-completion-handoff.ts';
 import { SignDepositConfigCard } from '../components/sign/sign-deposit-config-card.tsx';
@@ -1501,15 +1505,16 @@ export function SignEnvelopeDetailPage() {
     return conns.find((c) => c.provider !== 'sandbox') ?? conns[0] ?? null;
   }, [memberCaSettingsQuery.data]);
 
-  const latestCaRequest = caRequestsQuery.data?.items[0] ?? null;
-  const signedCaRequests = (caRequestsQuery.data?.items ?? []).filter(
+  const caRequestItems = caRequestsQuery.data?.items ?? [];
+  const { latestOrgCaRequest, latestMemberCaRequest } = selectLatestDualCaRequests(caRequestItems);
+  const signedCaRequests = caRequestItems.filter(
     (r) => r.status === 'signed' && Boolean(r.padesFileId),
   );
-  const latestMemberCaRequest =
-    caRequestsQuery.data?.items.find((r) => r.caScope === 'member' && r.memberCaConnectionId === activeMemberCaConnection?.id) ??
+  const latestActiveMemberCaRequest =
+    caRequestItems.find((r) => r.memberCaConnectionId != null && r.memberCaConnectionId === activeMemberCaConnection?.id) ??
     null;
-  const latestOrgCaRequest =
-    caRequestsQuery.data?.items.find((r) => r.caScope === 'org' && r.caConnectionId === activeCaConnection?.id) ??
+  const latestActiveOrgCaRequest =
+    caRequestItems.find((r) => r.caConnectionId != null && r.caConnectionId === activeCaConnection?.id) ??
     null;
   const canInitiateCa = canManageSignCa(orgQuery.data?.role) && activeCaConnection !== null;
   const canInitiateMemberCa =
@@ -5243,89 +5248,15 @@ export function SignEnvelopeDetailPage() {
                   </Button>
                 </div>
 
-                {isCompletedAndSealed && (activeCaConnection || activeMemberCaConnection || latestCaRequest) ? (
+                {isCompletedAndSealed &&
+                (activeCaConnection || activeMemberCaConnection || latestOrgCaRequest || latestMemberCaRequest) ? (
                   <div className="space-y-2 border-t pt-2.5" data-testid="sign-ca-pades-section">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="font-medium text-foreground">{t('ca.envelopeSectionTitle')}</span>
-                      {latestCaRequest ? (
-                        <Badge
-                          variant={
-                            latestCaRequest.status === 'signed' && latestCaRequest.padesFileId
-                              ? 'success'
-                              : latestCaRequest.status === 'pending' ||
-                                  (latestCaRequest.status === 'signed' && !latestCaRequest.padesFileId)
-                                ? 'brand'
-                                : 'destructive'
-                          }
-                          data-testid="sign-ca-request-status"
-                        >
-                          {t(
-                            `ca.requestStatus.${
-                              latestCaRequest.status === 'signed' && !latestCaRequest.padesFileId
-                                ? 'pending'
-                                : latestCaRequest.status
-                            }`,
-                          )}
-                        </Badge>
-                      ) : activeMemberCaConnection ? (
-                        <span className="text-xs text-muted-foreground">
-                          {t('ca.personalActiveProvider', {
-                            provider: t(`ca.providers.${activeMemberCaConnection.provider}`),
-                          })}
-                        </span>
-                      ) : activeCaConnection ? (
-                        <span className="text-xs text-muted-foreground">
-                          {t('ca.envelopeActiveProvider', {
-                            provider: t(`ca.providers.${activeCaConnection.provider}`),
-                          })}
-                        </span>
-                      ) : null}
-                    </div>
-
-                    {latestCaRequest?.challengeCode && latestCaRequest.status === 'pending' ? (
-                      <p className="font-mono text-xs text-foreground" data-testid="sign-ca-challenge-code">
-                        {t('ca.challengeCodeLabel', { challenge: latestCaRequest.challengeCode })}
-                      </p>
-                    ) : null}
-
-                    {latestMemberCaRequest && latestMemberCaRequest.id !== latestCaRequest?.id ? (
-                      <div
-                        className="space-y-1 rounded border border-border bg-muted/30 px-2 py-1.5"
-                        data-testid="sign-member-ca-request-status-row"
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span className="text-xs text-muted-foreground">
-                            {t('ca.personalActiveProvider', {
-                              provider: t(`ca.providers.${latestMemberCaRequest.provider}`),
-                            })}
-                          </span>
-                          <Badge
-                            variant={
-                              latestMemberCaRequest.status === 'signed' && latestMemberCaRequest.padesFileId
-                                ? 'success'
-                                : latestMemberCaRequest.status === 'pending' ||
-                                    (latestMemberCaRequest.status === 'signed' && !latestMemberCaRequest.padesFileId)
-                                  ? 'brand'
-                                  : 'destructive'
-                            }
-                            data-testid="sign-member-ca-request-status"
-                          >
-                            {t(
-                              `ca.requestStatus.${
-                                latestMemberCaRequest.status === 'signed' && !latestMemberCaRequest.padesFileId
-                                  ? 'pending'
-                                  : latestMemberCaRequest.status
-                              }`,
-                            )}
-                          </Badge>
-                        </div>
-                        {latestMemberCaRequest.challengeCode && latestMemberCaRequest.status === 'pending' ? (
-                          <p className="font-mono text-xs text-foreground" data-testid="sign-member-ca-challenge-code">
-                            {t('ca.challengeCodeLabel', { challenge: latestMemberCaRequest.challengeCode })}
-                          </p>
-                        ) : null}
-                      </div>
-                    ) : null}
+                    <DualCaChallengePanel
+                      latestOrgCaRequest={latestOrgCaRequest}
+                      latestMemberCaRequest={latestMemberCaRequest}
+                      activeCaConnection={activeCaConnection}
+                      activeMemberCaConnection={activeMemberCaConnection}
+                    />
 
                     {signedCaRequests.map((signedReq) => (
                       <div key={signedReq.id} className="space-y-1.5">
@@ -5374,8 +5305,8 @@ export function SignEnvelopeDetailPage() {
 
                     {canInitiateMemberCa &&
                     activeMemberCaConnection &&
-                    latestMemberCaRequest?.status !== 'pending' &&
-                    latestMemberCaRequest?.status !== 'signed' ? (
+                    latestActiveMemberCaRequest?.status !== 'pending' &&
+                    latestActiveMemberCaRequest?.status !== 'signed' ? (
                       <Button
                         type="button"
                         size="sm"
@@ -5398,8 +5329,8 @@ export function SignEnvelopeDetailPage() {
 
                     {canInitiateCa &&
                     activeCaConnection &&
-                    latestOrgCaRequest?.status !== 'pending' &&
-                    latestOrgCaRequest?.status !== 'signed' ? (
+                    latestActiveOrgCaRequest?.status !== 'pending' &&
+                    latestActiveOrgCaRequest?.status !== 'signed' ? (
                       <Button
                         type="button"
                         size="sm"

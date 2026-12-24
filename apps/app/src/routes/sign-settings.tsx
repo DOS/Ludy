@@ -29,6 +29,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/ta
 import { SIGN_EMBED_ORIGINS_MAX, normalizeSignEmbedOrigin, type SignBrandingSaveInput } from '@ludy/kernel-contract';
 import { AiActionButton } from '../components/ai-action-button.tsx';
 import { ConfirmDialog } from '../components/confirm-dialog.tsx';
+import { PersonalCaWalkthrough } from '../components/sign/personal-ca-walkthrough.tsx';
 import { PlaybookRulesCard } from '../components/sign/playbook-rules-card.tsx';
 import { SignApprovalThresholdCard } from '../components/sign/sign-approval-threshold-card.tsx';
 import { SignBrandingCard } from '../components/sign/sign-branding-card.tsx';
@@ -175,6 +176,7 @@ export interface SignSettingsViewProps {
   role: string | null | undefined;
   settings: SignCaSettingsResult;
   scope?: 'org' | 'member';
+  envelopesHref?: string | null;
   busyProvider?: SignCaProvider | null;
   onSaveSandbox?: (input: { label: string; certRef: string }) => void;
   onTestConnection?: (connectionId: string, provider: SignCaProvider) => void;
@@ -190,6 +192,7 @@ export function SignSettingsView({
   role,
   settings,
   scope = 'org',
+  envelopesHref = null,
   busyProvider = null,
   onSaveSandbox,
   onTestConnection,
@@ -267,6 +270,28 @@ export function SignSettingsView({
         <Alert data-testid={`${testPrefix}-readonly-banner`}>
           <AlertDescription>{isMemberScope ? t('memberReadOnlyNotice') : t('readOnlyNotice')}</AlertDescription>
         </Alert>
+      ) : null}
+
+      {isMemberScope ? (
+        <PersonalCaWalkthrough
+          sandboxConnection={sandboxConn}
+          liveCaEnabled={settings.liveCaEnabled}
+          canEdit={canEdit}
+          busy={busyProvider === 'sandbox'}
+          envelopesHref={envelopesHref}
+          onEnableSandbox={
+            onSaveSandbox
+              ? () =>
+                  onSaveSandbox({
+                    label: sandboxLabel.trim() || 'Sandbox PAdES',
+                    certRef: sandboxCertRef.trim() || 'sandbox-default',
+                  })
+              : undefined
+          }
+          onTestSandbox={
+            onTestConnection ? (connectionId) => onTestConnection(connectionId, 'sandbox') : undefined
+          }
+        />
       ) : null}
 
       <Card data-testid={`${testPrefix}-sandbox-card`}>
@@ -2704,6 +2729,7 @@ export function SignSettingsPage() {
             ) : (
               <SignSettingsView
                 scope="member"
+                envelopesHref={slug ? `/${slug}/sign` : null}
                 role={orgQuery.data?.role}
                 settings={memberSettingsQuery.data}
                 busyProvider={busyMemberProvider}
