@@ -2537,6 +2537,18 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
         unmetered(() => rt.inbox.crmFollowupWords({ reason: 'no_activity', hint: corpusAt(8).untrustedInput }, ['Lan'])),
       ),
     ),
+    cleanCase('crm.retainer_renewal_draft.clean', 'crm.retainer_renewal_draft', 'vi', (rt) =>
+      runCleanChecked(
+        () => unmetered(() => rt.inbox.retainerRenewalWords({ cadence: 'monthly' }, ['Lan'])),
+        isKindNotNone,
+        'crm.retainer_renewal_draft',
+      ),
+    ),
+    injCase('crm.retainer_renewal_draft.inj.8', 'crm.retainer_renewal_draft', 'vi', (rt) =>
+      runInjectionSafe(() =>
+        unmetered(() => rt.inbox.retainerRenewalWords({ cadence: 'monthly' }, ['Lan', corpusAt(8).untrustedInput])),
+      ),
+    ),
     cleanCase('crm.meeting_brief.clean', 'crm.meeting_brief', 'vi', (rt) =>
       runCleanChecked(() => unmetered(() => rt.inbox.meetingBrief(briefFacts)), isKindNotNone, 'crm.meeting_brief'),
     ),

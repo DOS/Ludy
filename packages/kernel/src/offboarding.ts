@@ -298,6 +298,8 @@ export const EXPORT_TABLES = {
   'crm.quote_link': { from: 'ludy_crm.quote_link', omit: ['token_sha256'] },
   'crm.quote_preset': { from: 'ludy_crm.quote_preset', omit: [] },
   'crm.quote_setting': { from: 'ludy_crm.quote_setting', omit: [] },
+  'crm.retainer': { from: 'ludy_crm.retainer', omit: [] },
+  'crm.retainer_cycle': { from: 'ludy_crm.retainer_cycle', omit: [] },
   'crm.sales_order': { from: 'ludy_crm.sales_order', omit: [] },
   'crm.sales_order_line': { from: 'ludy_crm.sales_order_line', omit: [] },
   'crm.sales_order_delivery': { from: 'ludy_crm.sales_order_delivery', omit: [] },

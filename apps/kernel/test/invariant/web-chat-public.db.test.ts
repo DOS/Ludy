@@ -213,9 +213,9 @@ suite('website live chat widget public edge & DB security invariants (#12307)', 
       expect(eraseRows[0]?.prosecdef).toBe(true);
       expect(eraseRows[0]?.proconfig).toContain('search_path=pg_catalog, pg_temp');
       expect(eraseRows[0]?.public_exec).toBe(false);
-      const eraseExec = await auditRoleFunctionExecute(c, dbIds, eraseDefiner, ['ludy_tenant']);
+      const eraseExec = await auditRoleFunctionExecute(c, dbIds, eraseDefiner, ['ludy_tenant', 'ludy_app', 'ludy_worker']);
       expect(eraseExec.rows.length).toBeGreaterThan(0);
-      expect(eraseExec.rows.every((r) => r.ok === r.expected)).toBe(true);
+      expect(eraseExec.rows.every((r) => r.ok === r.expected), JSON.stringify(eraseExec.rows.filter((r) => r.ok !== r.expected))).toBe(true);
 
       // MACHINERY table: neither ludy_tenant nor ludy_app has direct table privileges on web_chat_session.
       for (const roleKey of ['ludy_tenant', 'ludy_app', 'ludy_worker'] as const) {
@@ -565,7 +565,7 @@ suite('website live chat widget public edge & DB security invariants (#12307)', 
       ).rejects.toThrow(/WEB_CHAT_SENDER_UNVERIFIED_REQUIRED/);
     });
 
-    const partyA = await rt.execute<{ id: string }>(
+    const partyA = await rt.execute<{ partyId: string }>(
       'kernel.party.create',
       { kind: 'person', name: 'Khách A' },
       { actor: asUser(orgA.owner), orgId: orgA.orgId },
@@ -576,8 +576,8 @@ suite('website live chat widget public edge & DB security invariants (#12307)', 
       await workerClient.query(`SELECT ludy_kernel.enter_system_context($1::uuid)`, [orgA.orgId]);
       await expect(
         workerClient.query(
-          `UPDATE ludy_kernel.conversation SET party_id = $3, party_linked_by = $4 WHERE org_id = $1 AND id = $2`,
-          [orgA.orgId, ingested.conversationId, partyA.id, orgA.owner],
+          `UPDATE ludy_kernel.conversation SET party_id = $3, party_linked_by = 'person' WHERE org_id = $1 AND id = $2`,
+          [orgA.orgId, ingested.conversationId, partyA.partyId],
         ),
       ).rejects.toThrow(/WEB_CHAT_PARTY_LINK_FORBIDDEN/);
       await workerClient.query('ROLLBACK');

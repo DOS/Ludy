@@ -57,6 +57,7 @@ const ENGAGE_PROPOSAL_KINDS = new Set([
   'crm.sales_order_deliver',
   'crm.sales_order_cancel',
   'crm.custom_field_fill',
+  'crm.retainer_renewal',
   'social.post_submit',
   'social.variant_schedule',
   'social.occasion_pack_apply',

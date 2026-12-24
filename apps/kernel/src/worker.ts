@@ -105,7 +105,7 @@ import { runBankStatementRetention } from './bank-statement-retention.ts';
 import { runMeetingsTranscribe, type MeetingsTranscribeDeps, type MeetingsTranscribeJob } from './meetings-transcribe.ts';
 import { runMeetingsLiveNotes, type MeetingsLiveNotesDeps, type MeetingsLiveNotesJob } from './meetings-live-notes.ts';
 import { createShredRefSync, pruneStaleBriefDrafts, pruneStaleCalendarAgenda, replayShreds, runMeetingsRetention, sweepMeetingMedia } from './meetings-retention.ts';
-import { CRM_BOOKING_PREP_CRON, CRM_DEAL_STALE_CRON, CRM_ENRICHMENT_SWEEP_CRON, CRM_IMPORT_EXPIRE_CRON, CRM_SHIPMENT_STALE_CRON, CRM_SHIPMENT_TRACK_CRON, CRM_WHATSAPP_TEMPLATE_STALE_CRON, CRM_ZNS_STALE_CRON, listPendingShipmentQuotes, raiseCrmNextSteps, sweepBookingPrep, sweepBookingPrepEnded, sweepCrmEnrichmentBatches, sweepCrmImports, sweepCrmShipmentPii, sweepExpiredDyBundles, sweepPendingQuoteSelfAccepts, sweepPreMeetingBriefs, sweepPreMeetingBriefsExpired, sweepShipmentTracking, sweepStaleOrderShipments, sweepStaleWhatsAppTemplateQueued, sweepStaleZnsQueued } from './crm-worker.ts';
+import { CRM_BOOKING_PREP_CRON, CRM_DEAL_STALE_CRON, CRM_ENRICHMENT_SWEEP_CRON, CRM_IMPORT_EXPIRE_CRON, CRM_RETAINER_RENEWAL_CRON, CRM_SHIPMENT_STALE_CRON, CRM_SHIPMENT_TRACK_CRON, CRM_WHATSAPP_TEMPLATE_STALE_CRON, CRM_ZNS_STALE_CRON, listPendingShipmentQuotes, raiseCrmNextSteps, sweepBookingPrep, sweepBookingPrepEnded, sweepCrmEnrichmentBatches, sweepCrmImports, sweepCrmRetainerRenewals, sweepCrmShipmentPii, sweepExpiredDyBundles, sweepPendingQuoteSelfAccepts, sweepPreMeetingBriefs, sweepPreMeetingBriefsExpired, sweepShipmentTracking, sweepStaleOrderShipments, sweepStaleWhatsAppTemplateQueued, sweepStaleZnsQueued } from './crm-worker.ts';
 import { runDyBundleEval, runDyBundleGenerate, type DyBundleEvalJob, type DyBundleGenerateJob } from './dy-bundle-worker.ts';
 import { runCrmEnrichmentBatchJob } from './crm-enrichment-batch.ts';
 import { createCompanyWebsiteProbeService } from './crm-enrichment-website.ts';
@@ -1041,6 +1041,8 @@ export interface WorkerDeps {
   emailReplyOptOutWriter?: Pick<EmailReplyOptOutWriter, 'classify'> | null;
   // Dy's words before a customer booking (#6512): the model that writes a short summary and points from a contact's deal facts; null prepares every booking as facts alone.
   bookingBriefReader?: Pick<InboxReader, 'meetingBrief'> | null;
+  // Dy's recurring retainer renewal check-in drafter (#12304, Wave E2): writes polite lead-in and closing; null uses deterministic Vietnamese template.
+  retainerRenewalWriter?: Pick<InboxReader, 'retainerRenewalWords'> | null;
   // Daily morning briefing Vy prep lines writer (#5073): wraps writeBrief({ feature: 'meetings.brief_daily' }) behind member-vy-ports.ts;
   // null runs without AI (cron unscheduled, no runs or writes).
   meetingsBriefWriter?: MeetingsBriefWriter | null;
@@ -2529,6 +2531,27 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       }
     });
     await boss.schedule(QUEUES.crmEnrichmentBatchSweep, CRM_ENRICHMENT_SWEEP_CRON, null, { tz: RETENTION_TZ, missed: 'once' });
+    // Daily CRM recurring retainer auto-renewal sweep (#12304, Wave E2): opens due renewal deals and files Dy quote + check-in proposals in Inbox.
+    await boss.work(QUEUES.crmRetainerRenewal, { batchSize: 1 }, async () => {
+      await deps.workerDb.connection().execute(async (db) => {
+        const { rows: lock } = await sql<{ locked: boolean }>`SELECT pg_catalog.pg_try_advisory_lock(pg_catalog.hashtextextended('ludy.crm-retainer-renewal', 0)) AS locked`.execute(db);
+        if (!lock[0]?.locked) return;
+        try {
+          const { orgs, cyclesOpened, proposalsFiled } = await sweepCrmRetainerRenewals({
+            runtime: deps.runtime,
+            workerDb: deps.workerDb,
+            retainerRenewalWriter: deps.retainerRenewalWriter ?? null,
+            meter: deps.retainerRenewalWriter ? aiMeter : null,
+          });
+          if (cyclesOpened > 0 || proposalsFiled > 0) {
+            console.log(`[crm-retainer-renewal] orgs=${orgs} cycles=${cyclesOpened} proposals=${proposalsFiled}`);
+          }
+        } finally {
+          await sql`SELECT pg_catalog.pg_advisory_unlock(pg_catalog.hashtextextended('ludy.crm-retainer-renewal', 0))`.execute(db);
+        }
+      });
+    });
+    await boss.schedule(QUEUES.crmRetainerRenewal, CRM_RETAINER_RENEWAL_CRON, null, { tz: RETENTION_TZ, missed: 'once' });
   } else {
     await dropCron(QUEUES.crmImportExpire);
     await dropCron(QUEUES.crmDealStale);
@@ -2538,6 +2561,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     await dropCron(QUEUES.crmWhatsAppTemplateStale);
     await dropCron(QUEUES.crmOrderShipmentStale);
     await dropCron(QUEUES.crmEnrichmentBatchSweep);
+    await dropCron(QUEUES.crmRetainerRenewal);
   }
 
   // Meetings transcription (#2578, M4b): one job per run the recorder started, never retried by the queue (a retry would send the audio again).

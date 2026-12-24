@@ -116,6 +116,8 @@ export async function engageAboutOf(
       return salesOrderAbout(trx, orgId, p);
     case 'crm.custom_field.fill_approved':
       return crmCustomFieldFillAbout(trx, orgId, p);
+    case 'crm.retainer.renewal_approve':
+      return crmRetainerRenewalAbout(trx, orgId, p);
     case 'social.post.submit_approved':
     case 'social.variant.schedule_approved':
       return postAbout(trx, orgId, p);
@@ -1429,5 +1431,85 @@ async function crmCustomFieldFillAbout(trx: Transaction<Database>, orgId: string
     }
   }
   if (typeof p.reason === 'string' && p.reason.trim()) push(out, 'fillEvidence', p.reason, 240);
+  return out;
+}
+
+// Dy recurring retainer renewal quote + check-in proposal (#12304, Wave E2): resolves the retainer, customer party,
+// renewal deal, computed quote total via decimal.js, line summary, and check-in draft so a human approver reviews every detail.
+async function crmRetainerRenewalAbout(trx: Transaction<Database>, orgId: string, p: Record<string, unknown>): Promise<About> {
+  const retainerId = idOf(p.retainerId);
+  const renewalDealId = idOf(p.renewalDealId);
+  const partyId = idOf(p.partyId);
+  const out: About = [];
+  if (retainerId) {
+    const { rows } = await sql<{ title: string | null; status: string | null; cadence: string | null }>`
+      SELECT title, status, cadence FROM ludy_crm.retainer WHERE org_id = ${orgId}::uuid AND id = ${retainerId}::uuid LIMIT 1`.execute(trx);
+    const r = rows[0];
+    if (r?.title) {
+      const suffix = r.status && r.status !== 'active' ? ` [${r.status}]` : '';
+      push(out, 'retainerTitle', `${r.title}${suffix}`);
+    }
+  }
+  if (partyId) {
+    const { rows } = await sql<{ name: string | null; erased_at: Date | string | null }>`
+      SELECT name, erased_at FROM ludy_kernel.party WHERE org_id = ${orgId}::uuid AND id = ${partyId}::uuid LIMIT 1`.execute(trx);
+    const pt = rows[0];
+    if (pt?.name) {
+      push(out, 'party', pt.erased_at ? `${pt.name} [WARNING: erased]` : pt.name);
+    }
+  }
+  if (typeof p.cadence === 'string' && p.cadence) push(out, 'retainerCadence', p.cadence, 40);
+  if (typeof p.renewalDate === 'string' && p.renewalDate) push(out, 'renewalDate', p.renewalDate, 40);
+  if (renewalDealId) {
+    const { rows } = await sql<{ title: string | null }>`
+      SELECT title FROM ludy_crm.deal WHERE org_id = ${orgId}::uuid AND id = ${renewalDealId}::uuid LIMIT 1`.execute(trx);
+    push(out, 'renewalDeal', rows[0]?.title ?? renewalDealId);
+  }
+  const currency = typeof p.currency === 'string' && /^[A-Z]{3}$/.test(p.currency) ? p.currency : 'VND';
+  const minor = CURRENCY_MINOR_UNITS[currency] ?? 2;
+  const rawLines = Array.isArray(p.lines) ? p.lines : [];
+  const summaryLines: string[] = [];
+  const computed: Array<{ amount: string; vatAmount: string }> = [];
+  let totalItemLines = 0;
+  for (const raw of rawLines) {
+    if (!raw || typeof raw !== 'object') continue;
+    const item = raw as Record<string, unknown>;
+    if (item.kind !== 'item') continue;
+    totalItemLines += 1;
+    const desc = typeof item.description === 'string' ? item.description.trim() : '';
+    const qty = typeof item.quantity === 'string' ? item.quantity : '0';
+    const unitPrice = typeof item.unitPrice === 'string' ? item.unitPrice : '0';
+    const discountPercent = typeof item.discountPercent === 'string' ? item.discountPercent : '0';
+    const vatRateRaw = typeof item.vatRate === 'string' ? item.vatRate : QUOTE_DEFAULT_VAT;
+    try {
+      const normalizedVat = normalizeVatRate(vatRateRaw) ?? QUOTE_DEFAULT_VAT;
+      const totals = computeLineTotals({
+        quantity: qty,
+        unitPrice,
+        discountPercent,
+        vatRate: normalizedVat,
+        minorUnits: minor,
+      });
+      computed.push({ amount: totals.amount, vatAmount: totals.vatAmount });
+      if (summaryLines.length < 20) {
+        const unitLabel = typeof item.unit === 'string' && item.unit.trim() ? ` ${item.unit.trim()}` : '';
+        summaryLines.push(`${desc} (${qty}${unitLabel} x ${money(unitPrice).toFixed(minor)} ${currency}, VAT ${normalizedVat})`);
+      }
+    } catch {
+      if (summaryLines.length < 20 && desc) summaryLines.push(desc);
+    }
+  }
+  if (summaryLines.length > 0) {
+    const omitted = totalItemLines - summaryLines.length;
+    if (omitted > 0) summaryLines.push(`... (+${omitted})`);
+    push(out, 'renewalLines', summaryLines.join('\n'), 2000);
+  }
+  if (computed.length > 0) {
+    const summed = sumLineTotals(computed);
+    push(out, 'quoteTotal', `${money(summed.total).toFixed(minor)} ${currency}`, 80);
+  }
+  if (typeof p.checkinDraft === 'string' && p.checkinDraft.trim()) {
+    push(out, 'renewalCheckin', p.checkinDraft, 1000);
+  }
   return out;
 }

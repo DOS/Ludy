@@ -481,6 +481,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_social_landing_pages.sql',
       // #12328 (Projects Wave 39B Slice 1): org_purge restates the full table list adding ludy_projects.project_site_log_photo and project_site_log ahead of project_task/project and unioning site log photo storage keys, preserving the meetings translation policy intact.
       'ludy_projects_site_logs.sql',
+      // #12304 (Wave E2 CRM recurring retainers): org_purge restates the full table list adding ludy_crm.retainer_cycle and ludy_crm.retainer ahead of ludy_crm.sales_order and ludy_crm.deal, preserving the meetings translation policy intact.
+      'ludy_crm_recurring_retainers.sql',
       // #12307 (Wave E5 website live chat widget): org_purge restates the full table list adding ludy_kernel.web_chat_session and ludy_kernel.web_chat_widget in v_kernel_first, preserving the meetings translation policy intact.
       'ludy_kernel_web_chat_widget.sql',
     ]);

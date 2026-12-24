@@ -448,6 +448,19 @@ import {
   zQuoteSyncPaymentMatchesResult,
 } from './crm-quotes.ts';
 import {
+  zRetainerBySourceQuery,
+  zRetainerCancel,
+  zRetainerCreate,
+  zRetainerDetail,
+  zRetainerListQuery,
+  zRetainerListResult,
+  zRetainerPause,
+  zRetainerRef,
+  zRetainerResume,
+  zRetainerUpdate,
+  zRetainerView,
+} from './crm-retainers.ts';
+import {
   zBoard,
   zBoardQuery,
   zDeal,
@@ -1712,6 +1725,17 @@ export const crmContract = {
     get: oc.input(z.object({})).output(z.object({ createdAt: z.string() }).nullable()),
     create: oc.input(z.strictObject({})).output(z.object({ token: z.string() })),
     revoke: oc.input(z.strictObject({})).output(z.object({ revoked: z.boolean() })),
+  },
+  // Recurring retainers and auto-renewal pipeline (#12304, Wave E2).
+  retainers: {
+    list: oc.input(zRetainerListQuery).output(zRetainerListResult),
+    get: oc.input(zRetainerRef).output(zRetainerDetail),
+    bySource: oc.input(zRetainerBySourceQuery).output(zRetainerView.nullable()),
+    create: oc.input(zRetainerCreate).output(zRetainerView),
+    update: oc.input(zRetainerUpdate).output(zRetainerView),
+    pause: oc.input(zRetainerPause).output(zRetainerView),
+    resume: oc.input(zRetainerResume).output(zRetainerView),
+    cancel: oc.input(zRetainerCancel).output(zRetainerView),
   },
 };
 
