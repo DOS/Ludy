@@ -8,8 +8,8 @@ import { CRM_DOSSIER_REQUESTED_EVENT, CRM_QUOTE_PUBLIC_DECLINED_EVENT, CRM_QUOTE
 import { DomainError, inboundKey, moduleOffOf, type AgentProgram, type BlobStore, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
 import { KERNEL_NOTIFYING_EVENTS, PUSH_EVENTS, MCP_ENGAGE_READS_NOTICE_SWEEP_MS, MCP_PROPOSAL_NOTICE_SWEEP_MS, PROPOSAL_NUDGE_SWEEP_MS, TODAY_MAIL_SWEEP_MS, TaxLookupLimiter, runAgentWake, sweepMcpEngageReadsNotices, sweepMcpProposalNotices, sweepProposalNudges, sweepTodayMail, type SealedChannelCredential, type UsageLimits, type ZaloBroadcastBeginResult } from '@ludy/kernel';
 import { NOOP_AGENT_PROVISIONING_PORT, aiDocumentFailure, type AdsCampaignWriter, type AgentProvisioningPort, type ConversationWriter, type DyBundleWriter, type EmailReplyOptOutWriter, type InboxReader, type InvoiceReader } from '@ludy/agent';
-import type { CalendarAdapter, ConversationAdapter, MeetingPlatformAdapter, OAuthHubSlug, Publisher, Refresher, ShippingCarrierAdapter } from '@ludy/channel';
-import { isWhatsAppTemplateStubAllowed, type OrderShipmentWorkerPayload } from '@ludy/mod-crm';
+import type { CalendarAdapter, ConversationAdapter, MeetingPlatformAdapter, OAuthHubSlug, Publisher, Refresher, ShippingCarrierAdapter, ShippingCarrierId } from '@ludy/channel';
+import { isWhatsAppTemplateStubAllowed, type OrderShipmentWorkerPayload, type ShippingCarrierTestPayload } from '@ludy/mod-crm';
 import { postMessage, type WebhookTarget } from './alert.ts';
 import { HUB_REVOKE_SWEEP_MS, REFRESH_SWEEP_MS, refreshChannels, sweepChannelHubRevokes } from './channel-refresh.ts';
 import { RESEAL_SWEEP_MS, resealCredentials, unopenableKeysLog } from './credential-reseal.ts';
@@ -1140,7 +1140,7 @@ export interface WorkerDeps {
     // The meeting platform adapters this deployment offers (C1, #3173), by provider id: the sandbox, then Google Meet, Zoom and Teams (C2 to C4).
     meetingPlatforms?: Readonly<Partial<Record<string, MeetingPlatformAdapter>>>;
     // The shipping carrier adapters for CRM sales orders (#6823, GHN first): host-allowlisted to online-gateway.ghn.vn.
-    shippingCarriers?: Readonly<Partial<Record<'ghn', ShippingCarrierAdapter>>>;
+    shippingCarriers?: Readonly<Partial<Record<ShippingCarrierId, ShippingCarrierAdapter>>>;
     // GitHub, GitLab, and Bitbucket REST clients for Projects Git Integration hydration and outbound sync (#5158, #7031, ADR-0060).
     github?: GithubClient;
     gitlab?: GitlabClient;
@@ -2207,7 +2207,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         { actor, orgId },
       );
     });
-    // GHN shipping fee quote (#6823): calls GHN's read-only fee quote API using the org's sealed GHN token.
+    // Multi-carrier shipping fee quote (#6823, #12305): calls the carrier's read-only fee quote API using the org's sealed token.
     await boss.work<{ orgId: string; shipmentId: string }>(QUEUES.crmOrderShipmentQuote, { batchSize: 1 }, async ([job]) => {
       if (!job) return;
       const { orgId, shipmentId } = job.data;
@@ -2222,9 +2222,10 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         return;
       }
       const broker = deps.channels?.broker;
-      const ghn = deps.channels?.shippingCarriers?.ghn;
-      if (!broker || !ghn) {
-        await deps.runtime.execute('crm.order.shipment_quote_settle', { shipmentId, status: 'failed', errorCode: 'GHN_NOT_CONFIGURED', onlyUnclaimed: true }, { actor, orgId });
+      const adapter = deps.channels?.shippingCarriers?.[payload.carrier];
+      if (!broker || !adapter) {
+        const notConfigured = payload.carrier === 'ghn' ? 'GHN_NOT_CONFIGURED' : 'CARRIER_NOT_CONFIGURED';
+        await deps.runtime.execute('crm.order.shipment_quote_settle', { shipmentId, status: 'failed', errorCode: notConfigured, onlyUnclaimed: true }, { actor, orgId });
         return;
       }
       let token: string;
@@ -2232,22 +2233,29 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         const sealed = await deps.runtime.query<SealedChannelCredential>('kernel.channel.credential', { connectionId: payload.channelConnectionId }, { actor, orgId });
         token = broker.open({ keyId: sealed.keyId, envelope: Buffer.from(sealed.envelope, 'base64') }, { orgId, provider: sealed.provider, externalAccountId: sealed.externalAccountId });
       } catch (error) {
-        const code = error instanceof DomainError ? error.code : 'GHN_CREDENTIAL_ERROR';
+        const code = error instanceof DomainError ? error.code : payload.carrier === 'ghn' ? 'GHN_CREDENTIAL_ERROR' : 'CARRIER_CREDENTIAL_ERROR';
         await deps.runtime.execute('crm.order.shipment_quote_settle', { shipmentId, status: 'failed', errorCode: code.slice(0, 64), onlyUnclaimed: true }, { actor, orgId });
         return;
       }
       const claim = await deps.runtime.execute<{ claimed: boolean }>('crm.order.shipment_claim', { shipmentId, expectedStatus: 'quoting' }, { actor, orgId });
       if (!claim.claimed) return;
-      const quoted = await ghn.quoteFee({
+      const quoted = await adapter.quoteFee({
         token,
         shopId: payload.shopId,
         fromDistrictId: payload.fromDistrictId,
         fromWardCode: payload.fromWardCode,
+        fromProvince: payload.fromProvince,
+        fromDistrict: payload.fromDistrict,
+        fromProvinceId: payload.fromProvinceId,
         toDistrictId: payload.toDistrictId,
         toWardCode: payload.toWardCode,
+        toProvince: payload.toProvince,
+        toDistrict: payload.toDistrict,
+        toProvinceId: payload.toProvinceId,
         weightGrams: payload.weightGrams,
         serviceTypeId: payload.serviceTypeId,
         insuranceValueVnd: payload.orderTotalVnd,
+        codAmountVnd: payload.codAmountVnd,
       });
       await deps.runtime.execute(
         'crm.order.shipment_quote_settle',
@@ -2261,7 +2269,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         { actor, orgId },
       );
     });
-    // GHN shipment creation (#6823): creates a GHN shipment only after human approval (or direct AI-off click).
+    // Multi-carrier shipment creation (#6823, #12305): creates a carrier shipment only after human approval (or direct AI-off click).
     // Never retried blindly (retryLimit: 0): ambiguous provider responses settle as 'unknown'.
     await boss.work<{ orgId: string; shipmentId: string }>(QUEUES.crmOrderShipmentCreate, { batchSize: 1 }, async ([job]) => {
       if (!job) return;
@@ -2277,9 +2285,10 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         return;
       }
       const broker = deps.channels?.broker;
-      const ghn = deps.channels?.shippingCarriers?.ghn;
-      if (!broker || !ghn) {
-        await deps.runtime.execute('crm.order.shipment_settle', { shipmentId, status: 'failed', errorCode: 'GHN_NOT_CONFIGURED', onlyUnclaimed: true }, { actor, orgId });
+      const adapter = deps.channels?.shippingCarriers?.[payload.carrier];
+      if (!broker || !adapter) {
+        const notConfigured = payload.carrier === 'ghn' ? 'GHN_NOT_CONFIGURED' : 'CARRIER_NOT_CONFIGURED';
+        await deps.runtime.execute('crm.order.shipment_settle', { shipmentId, status: 'failed', errorCode: notConfigured, onlyUnclaimed: true }, { actor, orgId });
         return;
       }
       let token: string;
@@ -2287,24 +2296,30 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         const sealed = await deps.runtime.query<SealedChannelCredential>('kernel.channel.credential', { connectionId: payload.channelConnectionId }, { actor, orgId });
         token = broker.open({ keyId: sealed.keyId, envelope: Buffer.from(sealed.envelope, 'base64') }, { orgId, provider: sealed.provider, externalAccountId: sealed.externalAccountId });
       } catch (error) {
-        const code = error instanceof DomainError ? error.code : 'GHN_CREDENTIAL_ERROR';
+        const code = error instanceof DomainError ? error.code : payload.carrier === 'ghn' ? 'GHN_CREDENTIAL_ERROR' : 'CARRIER_CREDENTIAL_ERROR';
         await deps.runtime.execute('crm.order.shipment_settle', { shipmentId, status: 'failed', errorCode: code.slice(0, 64), onlyUnclaimed: true }, { actor, orgId });
         return;
       }
       const claim = await deps.runtime.execute<{ claimed: boolean }>('crm.order.shipment_claim', { shipmentId, expectedStatus: 'queued' }, { actor, orgId });
       if (!claim.claimed) return;
-      const created = await ghn.createShipment({
+      const created = await adapter.createShipment({
         token,
         shopId: payload.shopId,
-        clientOrderCode: payload.orderNumber,
+        clientOrderCode: `${payload.orderNumber.slice(0, 41)}-${payload.shipmentId.slice(0, 8)}`,
         fromName: payload.fromName,
         fromPhone: payload.fromPhone,
         fromAddress: payload.fromAddress,
+        fromProvince: payload.fromProvince,
+        fromDistrict: payload.fromDistrict,
+        fromProvinceId: payload.fromProvinceId,
         fromDistrictId: payload.fromDistrictId,
         fromWardCode: payload.fromWardCode,
         toName: payload.recipientName,
         toPhone: payload.recipientPhone,
         toAddress: payload.recipientAddress,
+        toProvince: payload.toProvince,
+        toDistrict: payload.toDistrict,
+        toProvinceId: payload.toProvinceId,
         toDistrictId: payload.toDistrictId,
         toWardCode: payload.toWardCode,
         weightGrams: payload.weightGrams,
@@ -2323,6 +2338,92 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
           actualFeeVnd: created.kind === 'created' ? created.actualFeeVnd : null,
           expectedDeliveryAt: created.kind === 'created' ? created.expectedDeliveryAt : null,
           errorCode: created.kind === 'created' ? null : created.code,
+        },
+        { actor, orgId },
+      );
+    });
+    // Live carrier shipment cancellation (#12305): calls carrier cancel API using the org's sealed token.
+    await boss.work<{ orgId: string; shipmentId: string }>(QUEUES.crmOrderShipmentCancel, { batchSize: 1 }, async ([job]) => {
+      if (!job) return;
+      const { orgId, shipmentId } = job.data;
+      const actor = { type: 'system' as const, component: 'crm.order.shipment' };
+      const payload = await deps.runtime.query<OrderShipmentWorkerPayload | null>(
+        'crm.order.shipment_send_read',
+        { shipmentId, expectedStatus: 'cancel' },
+        { actor, orgId },
+      );
+      if (!payload || !payload.trackingCode) {
+        await deps.runtime.execute(
+          'crm.order.shipment_cancel_settle',
+          { shipmentId, outcome: 'failed', errorCode: 'SKIPPED_BEFORE_CANCEL' },
+          { actor, orgId },
+        );
+        return;
+      }
+      const broker = deps.channels?.broker;
+      const adapter = deps.channels?.shippingCarriers?.[payload.carrier];
+      if (!broker || !adapter || !adapter.cancelShipment) {
+        await deps.runtime.execute('crm.order.shipment_cancel_settle', { shipmentId, outcome: 'failed', errorCode: 'CARRIER_CANCEL_UNSUPPORTED' }, { actor, orgId });
+        return;
+      }
+      let token: string;
+      try {
+        const sealed = await deps.runtime.query<SealedChannelCredential>('kernel.channel.credential', { connectionId: payload.channelConnectionId }, { actor, orgId });
+        token = broker.open({ keyId: sealed.keyId, envelope: Buffer.from(sealed.envelope, 'base64') }, { orgId, provider: sealed.provider, externalAccountId: sealed.externalAccountId });
+      } catch (error) {
+        const code = error instanceof DomainError ? error.code : 'CARRIER_CREDENTIAL_ERROR';
+        await deps.runtime.execute('crm.order.shipment_cancel_settle', { shipmentId, outcome: 'failed', errorCode: code.slice(0, 64) }, { actor, orgId });
+        return;
+      }
+      const res = await adapter.cancelShipment({
+        token,
+        shopId: payload.shopId,
+        trackingCode: payload.trackingCode,
+        carrierOrderId: payload.carrierOrderId,
+      });
+      await deps.runtime.execute(
+        'crm.order.shipment_cancel_settle',
+        {
+          shipmentId,
+          outcome: res.kind === 'cancelled' ? 'cancelled' : 'failed',
+          errorCode: res.kind === 'cancelled' ? null : res.code,
+        },
+        { actor, orgId },
+      );
+    });
+    // Worker-executed shipping carrier connection test (#12305): opens sealed token only inside worker and records closed test status.
+    await boss.work<{ orgId: string; carrier: ShippingCarrierId }>(QUEUES.crmShippingCarrierTest, { batchSize: 1 }, async ([job]) => {
+      if (!job) return;
+      const { orgId, carrier } = job.data;
+      const actor = { type: 'system' as const, component: 'crm.shipping.carrier_test' };
+      const payload = await deps.runtime.query<ShippingCarrierTestPayload | null>(
+        'crm.shipping.carrier_test_read',
+        { carrier },
+        { actor, orgId },
+      );
+      if (!payload) return;
+      const broker = deps.channels?.broker;
+      const adapter = deps.channels?.shippingCarriers?.[payload.carrier];
+      if (!broker || !adapter || !adapter.testConnection) {
+        await deps.runtime.execute('crm.shipping.carrier_test_record', { carrier, status: 'failed', errorCode: 'CARRIER_NOT_CONFIGURED' }, { actor, orgId });
+        return;
+      }
+      let token: string;
+      try {
+        const sealed = await deps.runtime.query<SealedChannelCredential>('kernel.channel.credential', { connectionId: payload.channelConnectionId }, { actor, orgId });
+        token = broker.open({ keyId: sealed.keyId, envelope: Buffer.from(sealed.envelope, 'base64') }, { orgId, provider: sealed.provider, externalAccountId: sealed.externalAccountId });
+      } catch (error) {
+        const code = error instanceof DomainError ? error.code : 'CARRIER_CREDENTIAL_ERROR';
+        await deps.runtime.execute('crm.shipping.carrier_test_record', { carrier, status: 'failed', errorCode: code.slice(0, 64) }, { actor, orgId });
+        return;
+      }
+      const tested = await adapter.testConnection({ token, shopId: payload.shopId });
+      await deps.runtime.execute(
+        'crm.shipping.carrier_test_record',
+        {
+          carrier,
+          status: tested.status,
+          errorCode: tested.status === 'ok' ? null : tested.code,
         },
         { actor, orgId },
       );
@@ -2377,7 +2478,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
             runtime: deps.runtime,
             workerDb: deps.workerDb,
             broker: deps.channels?.broker ?? null,
-            ghn: deps.channels?.shippingCarriers?.ghn ?? null,
+            carriers: deps.channels?.shippingCarriers ?? null,
           });
           if (changed > 0) console.log(`[crm-order-shipment-track] polled ${polled} shipments, updated ${changed} in ${orgs} orgs`);
         } finally {
@@ -6373,6 +6474,23 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                 if (!shipmentId) return null;
                 return boss.send(QUEUES.crmOrderShipmentCreate, { orgId: row.org_id, shipmentId }, {
                   singletonKey: jobKey(row.org_id, QUEUES.crmOrderShipmentCreate, shipmentId),
+                  retryLimit: 0,
+                });
+              }
+              if (crm && row.type === 'crm.order.shipment_cancel_requested') {
+                const shipmentId = String(row.payload.shipment_id ?? row.payload.shipmentId ?? '');
+                if (!shipmentId) return null;
+                return boss.send(QUEUES.crmOrderShipmentCancel, { orgId: row.org_id, shipmentId }, {
+                  singletonKey: jobKey(row.org_id, QUEUES.crmOrderShipmentCancel, shipmentId),
+                  retryLimit: 0,
+                });
+              }
+              if (crm && row.type === 'crm.shipping.carrier_test_requested') {
+                const carrier = String(row.payload.carrier ?? '');
+                if (carrier !== 'ghn' && carrier !== 'ghtk' && carrier !== 'viettel_post') return null;
+                return boss.send(QUEUES.crmShippingCarrierTest, { orgId: row.org_id, carrier }, {
+                  singletonKey: jobKey(row.org_id, QUEUES.crmShippingCarrierTest, carrier),
+                  singletonSeconds: 15,
                   retryLimit: 0,
                 });
               }

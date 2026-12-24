@@ -600,6 +600,8 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
           'project_meta_field_value',
           'project_milestone',
           'project_saved_view',
+          'project_site_log',
+          'project_site_log_photo',
           'project_snag',
           'project_task',
           'project_task_field_value',

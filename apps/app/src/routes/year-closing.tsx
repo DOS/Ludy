@@ -7,6 +7,7 @@ import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { Skeleton } from '@ludy/ui/components/skeleton';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { ErrorText, LoadError } from '../components/ui.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
@@ -32,10 +33,14 @@ export function YearClosingFormCard({ slug, onClose }: { slug: string; onClose: 
 
   if (request.data) {
     return (
-      <Alert className="mb-6">
+      <Alert role="status" aria-live="polite" className="accounting-panel-reveal mb-6" data-testid="year-closing-live-status">
         <AlertDescription>
           {t('created', { year: String(submittedYear ?? year) })}{' '}
-          <Link to="/$slug/inbox/$id" params={{ slug, id: request.data.proposalId }} className="text-link underline">
+          <Link
+            to="/$slug/inbox/$id"
+            params={{ slug, id: request.data.proposalId }}
+            className="inline-flex items-center rounded-sm text-link underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-md:min-h-11"
+          >
             {t('viewProposal')}
           </Link>
         </AlertDescription>
@@ -44,7 +49,7 @@ export function YearClosingFormCard({ slug, onClose }: { slug: string; onClose: 
   }
 
   return (
-    <Card className="mb-6 block p-4">
+    <Card className="accounting-entry-reveal mb-6 block p-4">
       <form
         className="space-y-4"
         aria-label={t('title')}
@@ -58,23 +63,58 @@ export function YearClosingFormCard({ slug, onClose }: { slug: string; onClose: 
           <h2 className="text-sm font-semibold">{t('title')}</h2>
           <p className="mt-1 text-xs text-subtle-foreground">{t('intro')}</p>
         </div>
-        <label className="block text-xs">
-          <span className="text-subtle-foreground">{t('year')}</span>
-          <NativeSelect className="mt-1 w-32" value={String(year)} onChange={(e) => setPickedYear(Number(e.target.value))} disabled={request.isPending || !taxProfile.isSuccess}>
-            {years.map((y) => (
-              <NativeSelectOption key={y} value={String(y)}>
-                {y}
-              </NativeSelectOption>
-            ))}
-          </NativeSelect>
-        </label>
-        {taxProfile.isError && <LoadError error={taxProfile.error} refetch={taxProfile.refetch} isFetching={taxProfile.isFetching} />}
-        {request.error && <ErrorText>{errorMessage(request.error)}</ErrorText>}
+        <p className="sr-only" role="status" aria-live="polite" data-testid="year-closing-live-status">
+          {taxProfile.isSuccess ? `${t('year')}: ${year}` : ''}
+        </p>
+        {taxProfile.isPending ? (
+          <div aria-busy="true" className="accounting-shimmer space-y-1.5" data-testid="year-closing-skeleton">
+            <span className="sr-only">{root('common.loading')}</span>
+            <Skeleton className="h-3.5 w-20" />
+            <Skeleton className="h-11 w-32 rounded-lg md:h-8" />
+          </div>
+        ) : (
+          <label className="block text-xs">
+            <span className="text-subtle-foreground">{t('year')}</span>
+            <NativeSelect
+              className="mt-1 w-32 max-md:min-h-11 focus-visible:ring-2 focus-visible:ring-ring"
+              value={String(year)}
+              onChange={(e) => setPickedYear(Number(e.target.value))}
+              disabled={request.isPending || !taxProfile.isSuccess}
+            >
+              {years.map((y) => (
+                <NativeSelectOption key={y} value={String(y)}>
+                  {y}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+          </label>
+        )}
+        {taxProfile.isError && (
+          <div className="accounting-panel-reveal">
+            <LoadError error={taxProfile.error} refetch={taxProfile.refetch} isFetching={taxProfile.isFetching} />
+          </div>
+        )}
+        {request.error && (
+          <div className="accounting-panel-reveal">
+            <ErrorText>{errorMessage(request.error)}</ErrorText>
+          </div>
+        )}
         <div className="flex gap-2">
-          <Button loading={request.isPending} type="submit" disabled={request.isPending || !entity.ready || !taxProfile.isSuccess}>
+          <Button
+            loading={request.isPending}
+            type="submit"
+            className="max-md:min-h-11 focus-visible:ring-2 focus-visible:ring-ring"
+            disabled={request.isPending || !entity.ready || !taxProfile.isSuccess}
+          >
             {t('submit')}
           </Button>
-          <Button type="button" variant="ghost" onClick={onClose} disabled={request.isPending}>
+          <Button
+            type="button"
+            variant="ghost"
+            className="max-md:min-h-11 focus-visible:ring-2 focus-visible:ring-ring"
+            onClick={onClose}
+            disabled={request.isPending}
+          >
             {root('common.cancel')}
           </Button>
         </div>

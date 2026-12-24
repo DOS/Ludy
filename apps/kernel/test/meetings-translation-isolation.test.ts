@@ -479,6 +479,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_crm_custom_fields.sql',
       // #12123 (Wave D3 campaign landing pages): org_purge restates the full table list adding ludy_social.landing_page_submission ahead of ludy_social.landing_page, preserving the meetings translation policy intact.
       'ludy_social_landing_pages.sql',
+      // #12328 (Projects Wave 39B Slice 1): org_purge restates the full table list adding ludy_projects.project_site_log_photo and project_site_log ahead of project_task/project and unioning site log photo storage keys, preserving the meetings translation policy intact.
+      'ludy_projects_site_logs.sql',
       // #12306 (Wave E4 Inbox FAQ auto-replies): org_purge restates the full table list adding ludy_kernel.conversation_faq_hit and ludy_kernel.conversation_faq_suggestion ahead of conversation_message and ludy_kernel.conversation_faq_rule after conversation, preserving the meetings translation policy intact.
       'ludy_kernel_conversation_faq.sql',
     ]);

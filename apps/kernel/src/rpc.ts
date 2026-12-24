@@ -22,7 +22,7 @@ import { RPCHandler } from '@orpc/server/fetch';
 import { ResponseHeadersPlugin } from '@orpc/server/plugins';
 import type { Db } from '@ludy/db';
 import { EXTRACT_LIMITS, encodePdfTransformInput, type ExtractClient } from '@ludy/extract-contract';
-import { CALENDAR_OAUTH_PROVIDERS, DEFAULT_TIME_ZONE, MARKETPLACE_PLATFORM_KEYS, MARKETPLACE_PUSH_ADAPTERS, PARTY_SEARCH_LIMIT, PROJECT_PORTAL_PAGE_PREFIX, addTodoLocalDays, lintEmailCampaignContent, marketplaceHookAddress, marketplaceHookBaseUsable, MEETING_PLATFORM_CONNECT_PROVIDERS, canReadEventsWith, meetingPlatformBinding, COWORKER_ROSTER as COWORKERS, OAUTH_MAX_ACCOUNTS_PER_GRANT, calendarBinding, contract, isAdProviderId, isAdWriteProviderId, isOAuthMultiAccountProvider, vietnamToday, zEmailSegmentFilter, zonedDate } from '@ludy/kernel-contract';
+import { CALENDAR_OAUTH_PROVIDERS, DEFAULT_TIME_ZONE, MARKETPLACE_PLATFORM_KEYS, MARKETPLACE_PUSH_ADAPTERS, PARTY_SEARCH_LIMIT, PROJECT_PORTAL_PAGE_PREFIX, addTodoLocalDays, lintEmailCampaignContent, marketplaceHookAddress, marketplaceHookBaseUsable, MEETING_PLATFORM_CONNECT_PROVIDERS, canReadEventsWith, meetingPlatformBinding, COWORKER_ROSTER as COWORKERS, OAUTH_MAX_ACCOUNTS_PER_GRANT, calendarBinding, contract, isAdProviderId, isAdWriteProviderId, isOAuthMultiAccountProvider, shippingCarrierLabel, shippingCarrierProvider, vietnamToday, zEmailSegmentFilter, zonedDate, type OrderShipmentView, type ShippingCarrierConfigView } from '@ludy/kernel-contract';
 import { SepayError, TingeeError, sandboxBankFeed, type BankFeedProvider } from '@ludy/bank-feed';
 import { sepayConnectionKey } from './bank-feed-sepay-key.ts';
 import { GithubError, type BitbucketClient, type GithubClient, type GitlabClient } from '@ludy/github';
@@ -215,7 +215,7 @@ import {
 } from './crm-company-dossier.ts';
 import type { z } from 'zod';
 import type { CompanyCandidates, ConversationAutoDraft, ConversationTaskTitleSourceOutput, QuoteDecided, zAgentBudget, zAgentTemplate, zAiMeter, zAiUsageReport, zSignEnvelopeDetail, zSignTemplateDetail, zTask } from '@ludy/kernel-contract';
-import { attestSentQuoteLogoPdf, readLogoImage, renderQuotePdf, type DealInsightsSourceOutput, type EnrichmentAiSourceOutput, type FollowupSource, type MeetingBriefSource, type QuoteDocumentData, type SuggestedSlots } from '@ludy/mod-crm';
+import { attestSentQuoteLogoPdf, buildOrderShipmentRecommendation, readLogoImage, renderQuotePdf, selectFreshShippingQuoteCandidates, type DealInsightsSourceOutput, type EnrichmentAiSourceOutput, type FollowupSource, type MeetingBriefSource, type QuoteDocumentData, type SuggestedSlots } from '@ludy/mod-crm';
 import type { MeetingResults, MeetingPortalUpdateSource, Notes, Transcript } from '@ludy/kernel-contract';
 import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectBudgetHealthInputsSource, ProjectCommsAiDigestSource, ProjectCommsCheckinBlockerSummarySource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectMetaFieldsAiSchemaSource, ProjectOkrRiskBriefInputs, ProjectCashGapBriefInputs, ProjectExpenseCostAuditSource, ProjectTimeBillingAuditSource, ProjectChangeOrderDraftSource, ProjectMessengerThreadActionsSource, ProjectRetainerAdvisorInputs, ProjectPortfolioMarginAuditInputs, ProjectRetainerMonthEndBriefInputs, ProjectsMobileDailyBriefStatus, ProjectHandoverVyClientSummarySource, ProjectHandoverVyRetrospectiveSource, ProjectTaskBulkTriageSource, SopPlaybookAdvisorInputs, ProjectCrmKickoffPlanSource, ProjectPortalFeedbackDigestSource, ProjectPortalReplyDraftSource, ProjectPortalDocReminderSource, ProjectEsignHandoffVyDraftSource, ProjectClientDeliveryBriefSource, ProjectPortalStatusDraftSource, ProjectPortfolioExecutiveBriefInputs, ProjectTriageAssistSource, ProjectTriageResolutionDraftSource, ProjectTriageThreadExtractSource, ProjectTriageVyInputsSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource, ProjectPortalCashCsatVySource, PortalNotificationVyDraftSource, ProjectWorkOrderDraftBriefSource, ProjectWorkOrderAuditSubmissionSource, ProjectCostControlAuditSource, ProjectBoqAdvisorInputsSource, ProjectWarrantyAdvisorSource, ProjectProofAdvisorSource, ProjectImportAssistSource, ProjectVoiceCaptureContextSource } from '@ludy/mod-projects';
 import { enrichMeetingSignalMatchSource, starterPlaybookSopNotes } from '@ludy/mod-projects';
@@ -6511,15 +6511,131 @@ export function createRpcHandler(
                 ...(input.fromDistrictId !== undefined ? { fromDistrictId: input.fromDistrictId } : {}),
                 ...(input.fromWardCode !== undefined ? { fromWardCode: input.fromWardCode } : {}),
                 ...(input.defaultServiceTypeId !== undefined ? { defaultServiceTypeId: input.defaultServiceTypeId } : {}),
+                ...(input.apiToken ? { credentialRotated: true } : {}),
               },
               { actor, orgId },
             );
           }),
         ),
         disableGhn: os.crm.salesOrders.disableGhn.handler(crmCommand('crm.shipping.ghn_config_disable')),
+        carrierConfigs: os.crm.salesOrders.carrierConfigs.handler(({ context }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.shipping.carrier_configs', {}, { actor, orgId })),
+        ),
+        connectCarrier: os.crm.salesOrders.connectCarrier.handler(({ context, input }) =>
+          inCrm(context, async (orgId, actor) => {
+            const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
+            const label = shippingCarrierLabel(input.carrier);
+            if (role !== 'owner') {
+              throw new DomainError('FORBIDDEN', 403, `Chỉ chủ sở hữu mới cấu hình được kết nối vận chuyển ${label}`);
+            }
+            if (!hasFreshMfa(actor)) {
+              throw new DomainError('STEP_UP_REQUIRED', 403, `Cần xác thực hai lớp (MFA) trong 5 phút gần nhất để cấu hình đơn vị vận chuyển ${label}`);
+            }
+            if (!channels || channels.broker.id === 'none') {
+              throw new DomainError('BROKER_NOT_CONFIGURED', 503, 'Chưa cấu hình khóa mã hóa thông tin kết nối (CREDENTIAL_KEY)');
+            }
+            const provider = shippingCarrierProvider(input.carrier);
+            // GHTK and Viettel Post treat shopId as an optional pickup/warehouse ID; bind the channel_connection
+            // to a stable carrier account identity so changing warehouse ID never orphans in-flight shipments.
+            const externalAccountId = input.carrier === 'ghn' ? input.shopId : input.carrier;
+            let channelConnectionId: string | null = null;
+            if (input.apiToken) {
+              const sealed = channels.broker.seal(input.apiToken, { orgId, provider, externalAccountId });
+              const connected = await runtime.execute<{ connectionId: string }>(
+                'kernel.channel.connect',
+                {
+                  provider,
+                  externalAccountId,
+                  displayName: `${label} ${input.shopId}`,
+                  scopes: ['shipping'],
+                  expiresAt: null,
+                  credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') },
+                },
+                { actor, orgId },
+              );
+              channelConnectionId = connected.connectionId;
+            } else {
+              const existingList = await runtime.query<ShippingCarrierConfigView[]>('crm.shipping.carrier_configs', {}, { actor, orgId });
+              const existing = existingList.find((c) => c.carrier === input.carrier);
+              channelConnectionId = existing?.channelConnectionId ?? null;
+            }
+            if (!channelConnectionId) {
+              throw new DomainError('VALIDATION', 422, `Cần nhập API Token của ${label} trong lần kết nối đầu tiên`);
+            }
+            return runtime.execute<{ id: string; carrier: 'ghn' | 'ghtk' | 'viettel_post'; enabled: boolean }>(
+              'crm.shipping.carrier_config_set',
+              {
+                carrier: input.carrier,
+                channelConnectionId,
+                shopId: input.shopId,
+                enabled: input.enabled,
+                ...(input.fromName !== undefined ? { fromName: input.fromName } : {}),
+                ...(input.fromPhone !== undefined ? { fromPhone: input.fromPhone } : {}),
+                ...(input.fromAddress !== undefined ? { fromAddress: input.fromAddress } : {}),
+                ...(input.fromProvince !== undefined ? { fromProvince: input.fromProvince } : {}),
+                ...(input.fromDistrict !== undefined ? { fromDistrict: input.fromDistrict } : {}),
+                ...(input.fromProvinceId !== undefined ? { fromProvinceId: input.fromProvinceId } : {}),
+                ...(input.fromDistrictId !== undefined ? { fromDistrictId: input.fromDistrictId } : {}),
+                ...(input.fromWardCode !== undefined ? { fromWardCode: input.fromWardCode } : {}),
+                ...(input.defaultServiceTypeId !== undefined ? { defaultServiceTypeId: input.defaultServiceTypeId } : {}),
+                ...(input.apiToken ? { credentialRotated: true } : {}),
+              },
+              { actor, orgId },
+            );
+          }),
+        ),
+        disableCarrier: os.crm.salesOrders.disableCarrier.handler(crmCommand('crm.shipping.carrier_config_disable')),
+        testCarrier: os.crm.salesOrders.testCarrier.handler(crmCommand('crm.shipping.carrier_test_request')),
         shipments: os.crm.salesOrders.shipments.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.order.shipments', input, { actor, orgId }))),
         requestShipmentQuote: os.crm.salesOrders.requestShipmentQuote.handler(crmCommand('crm.order.shipment_quote_request')),
+        compareShipmentQuotes: os.crm.salesOrders.compareShipmentQuotes.handler(crmCommand('crm.order.shipment_compare_request')),
         createShipment: os.crm.salesOrders.createShipment.handler(crmCommand('crm.order.shipment_create')),
+        cancelShipment: os.crm.salesOrders.cancelShipment.handler(crmCommand('crm.order.shipment_cancel')),
+        recommendShipment: os.crm.salesOrders.recommendShipment.handler(({ context, input }) =>
+          inCrm(context, async (orgId, actor) => {
+            const [rows, configs] = await Promise.all([
+              runtime.query<OrderShipmentView[]>('crm.order.shipments', input, { actor, orgId }),
+              runtime.query<ShippingCarrierConfigView[]>('crm.shipping.carrier_configs', {}, { actor, orgId }),
+            ]);
+            const enabledCarriers = configs.filter((c) => c.enabled).map((c) => c.carrier);
+            const freshRows = selectFreshShippingQuoteCandidates(rows, { enabledCarriers });
+            const deterministic = buildOrderShipmentRecommendation(freshRows, { enabledCarriers });
+            const deterministicFallback = {
+              ...deterministic,
+              rationale: deterministic.summaryVi,
+              aiUsed: false,
+              tainted: false,
+            };
+            if (deterministic.comparedCount === 0 || !conversationReader?.recommendShipping) {
+              return deterministicFallback;
+            }
+            const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
+            if (role === 'viewer') return deterministicFallback;
+            const { aiBlocked } = await runtime.query<{ aiBlocked: boolean }>('crm.shipping.ai_gate', {}, { actor, orgId });
+            if (aiBlocked) return deterministicFallback;
+            const ticket = drafts.take(orgId, actor.userId);
+            if (!ticket.allowed) return deterministicFallback;
+            try {
+              const candidates = freshRows.map((r) => ({
+                shipmentId: r.id,
+                carrier: r.carrier,
+                status: r.status as 'quoted' | 'quoting' | 'failed',
+                quotedFeeVnd: r.status === 'quoted' ? r.quotedFeeVnd : null,
+                expectedDeliveryAt: r.expectedDeliveryAt,
+                errorCode: r.errorCode,
+              }));
+              const result = await conversationReader.recommendShipping(candidates);
+              return {
+                ...result.recommendation,
+                rationale: result.rationale,
+                aiUsed: result.aiUsed,
+                tainted: result.tainted,
+              };
+            } finally {
+              ticket.release();
+            }
+          }),
+        ),
         // Zalo ZNS order notices within the shared monthly VND cap (#8178, extends #6829).
         znsTemplates: os.crm.salesOrders.znsTemplates.handler(({ context }) => inCrm(context, (orgId, actor) => runtime.query('crm.order.zns_templates', {}, { actor, orgId }))),
         setZnsCap: os.crm.salesOrders.setZnsCap.handler(crmCommand('crm.zns.cap_set')),
@@ -16417,6 +16533,16 @@ export function createRpcHandler(
         applyProposal: os.projects.proofs.applyProposal.handler(
           projectsCommand('projects.proof.apply_proposal'),
         ),
+      },
+      siteLogs: {
+        list: os.projects.siteLogs.list.handler(projectsQuery('projects.site_log.list')),
+        get: os.projects.siteLogs.get.handler(projectsQuery('projects.site_log.get')),
+        create: os.projects.siteLogs.create.handler(projectsCommand('projects.site_log.create')),
+        update: os.projects.siteLogs.update.handler(projectsCommand('projects.site_log.update')),
+        publish: os.projects.siteLogs.publish.handler(projectsCommand('projects.site_log.publish')),
+        delete: os.projects.siteLogs.delete.handler(projectsCommand('projects.site_log.delete')),
+        photoUpdate: os.projects.siteLogs.photoUpdate.handler(projectsCommand('projects.site_log.photo_update')),
+        photoDelete: os.projects.siteLogs.photoDelete.handler(projectsCommand('projects.site_log.photo_delete')),
       },
       costControl: {
         summary: os.projects.costControl.summary.handler(({ context, input }) =>

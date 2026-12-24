@@ -603,7 +603,7 @@ SELECT ludy_jobs.create_queue('kernel-conversation-faq-mine', '{"policy":"standa
 -- ============================================================================
 -- 8. Restate ludy_kernel.org_purge(integer) adding conversation_faq_* tables
 -- ============================================================================
--- migration-lint: cross-module #12306 org_purge restates the full cross-module table list from 20270606180000_ludy_social_landing_pages.sql to delete conversation_faq_hit and conversation_faq_suggestion ahead of conversation_message and conversation_faq_rule after conversation
+-- migration-lint: cross-module #12306 org_purge restates the full cross-module table list from 20270606190000_ludy_projects_site_logs.sql to delete conversation_faq_hit and conversation_faq_suggestion ahead of conversation_message and conversation_faq_rule after conversation
 CREATE OR REPLACE FUNCTION ludy_kernel.org_purge(p_min_days integer)
  RETURNS TABLE(outcome text, counts jsonb, blob_keys text[])
  LANGUAGE plpgsql
@@ -670,6 +670,7 @@ DECLARE
     'ludy_finance.ad_invoice_posting', 'ludy_ads.ad_style_profile', 'ludy_ads.ad_flag_setting', 'ludy_ads.ad_campaign_request', 'ludy_ads.ad_campaign_draft', 'ludy_ads.ad_spend_cap', 'ludy_ads.ad_org_setting', 'ludy_ads.ad_sync_run', 'ludy_ads.ad_spend_day', 'ludy_ads.ad_invoice', 'ludy_ads.ad_account',
     'ludy_kernel.member_coworker_thread', 'ludy_kernel.org_coworker_entitlement', 'ludy_kernel.member_home_layout', 'ludy_kernel.member_nav_prefs', 'ludy_kernel.today_mail', 'ludy_kernel.saved_view', 'ludy_notes.todo_filter', 'ludy_notes.todo_feed', 'ludy_notes.link', 'ludy_notes.todo', 'ludy_notes.todo_list', 'ludy_notes.attachment', 'ludy_notes.note_version', 'ludy_notes.note_meta', 'ludy_notes.note_share_otp', 'ludy_notes.note_share_link', 'ludy_notes.notebook_share_otp', 'ludy_notes.notebook_share_link', 'ludy_notes.sop_onboarding_assignment', 'ludy_notes.sop_onboarding_pack_item', 'ludy_notes.sop_onboarding_pack', 'ludy_notes.note_comment', 'ludy_notes.note_read_ack', 'ludy_notes.note', 'ludy_notes.notebook', 'ludy_notes.note_template',
     'ludy_projects.roadmap_signal', 'ludy_projects.roadmap_announcement', 'ludy_projects.roadmap_vote', 'ludy_projects.roadmap_subscriber', 'ludy_projects.roadmap_otp', 'ludy_projects.roadmap_item', 'ludy_projects.roadmap_board',
+    'ludy_projects.project_site_log_photo', 'ludy_projects.project_site_log',
     'ludy_projects.project_deliverable_proof_pin', 'ludy_projects.project_deliverable_proof_revision', 'ludy_projects.project_deliverable_proof',
     'ludy_projects.project_snag', 'ludy_projects.project_warranty',
     'ludy_projects.project_cash_advance_settlement', 'ludy_projects.project_cash_advance', 'ludy_projects.project_material_return', 'ludy_projects.project_material_issue',
@@ -1076,6 +1077,9 @@ BEGIN
       UNION
       SELECT pr.storage_key AS k FROM ludy_projects.project_deliverable_proof_revision pr
       WHERE pr.org_id = v_org AND pr.storage_key LIKE 'projects/' || v_org::text || '/%'
+      UNION
+      SELECT slp.storage_key AS k FROM ludy_projects.project_site_log_photo slp
+      WHERE slp.org_id = v_org AND slp.storage_key LIKE 'projects/' || v_org::text || '/%'
     ) s ORDER BY 1);
   v_hr_cv_keys := ARRAY(
     SELECT DISTINCT c.cv_storage_key FROM ludy_hr.candidate c

@@ -1,4 +1,5 @@
 export * from './schemas.ts';
+export * from './viettel-post-provinces.ts';
 export * from './localization-pack.ts';
 export * from './org-api-keys.ts';
 export * from './external-mcp.ts';
@@ -422,6 +423,7 @@ export * from './projects-portal-cash-csat.ts';
 export * from './projects-budget-lines.ts';
 export * from './projects-snags-warranty.ts';
 export * from './projects-proofs.ts';
+export * from './projects-site-logs.ts';
 export * from './projects-proof-advisor.ts';
 export * from './projects-warranty-advisor.ts';
 export * from './projects-boq-advisor.ts';

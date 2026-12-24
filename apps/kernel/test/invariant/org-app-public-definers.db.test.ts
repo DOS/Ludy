@@ -71,18 +71,7 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
   // #11940 (Wave C5b per-org BYO email provider accounts, graduated from Step 0 #11996): ludy_email.provider_account_webhook_lookup and provider_event_enqueue graduated to CHECKED below.
   // #12078 (Projects Wave 38A Slice 1, graduated from Step 0 #12051): ludy_projects.portal_proof_{file,pin_create,decide} graduated to CHECKED below.
   // #12123 (Wave D3 campaign landing pages, graduated from Step 0 #12131): ludy_social.landing_page_{view,file,submit} graduated to CHECKED below.
-  // #12301 (Projects Wave 39B Step 0): Client Portal daily site log photo metadata public definer enforcing org_app_on(org_id, 'projects') + publicPageAllowed in projects-portal.ts.
-  {
-    fn: 'ludy_projects.portal_site_log_photo_meta(text,uuid,text)',
-    app: 'projects',
-    mode: 'direct',
-    entitlement: 'public_page_gate',
-    callerFile: 'projects-portal.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#12301 (Wave 39B Step 0: Client Portal daily site log photo metadata definer enforcing org_app_on(org_id, projects), portal_visible = true, optional OTP verification, and publicPageAllowed in projects-portal.ts)',
-    expires: '2027-07-31',
-  },
+  // #12328 (Projects Wave 39B Slice 1, graduated from Step 0 #12301): ludy_projects.portal_site_log_photo_meta graduated to CHECKED below.
   // #12307 (Wave E5 Step 0): website live chat widget public config, session creation, message enqueue/poll, and read receipt definers enforcing org_app_on(org_id, 'social') + publicPageAllowed in web-chat-http.ts.
   {
     fn: 'ludy_kernel.web_chat_widget_public_config(text)',
@@ -137,6 +126,29 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
     secdef: true,
     appExecutable: true,
     reason: '#12307 (Wave E5 Step 0: website live chat visitor read-receipt definer enforcing org_app_on(org_id, social), active tenant, enabled widget, scoped session token hash, outbound delivery_state read mark, and publicPageAllowed in web-chat-http.ts)',
+    expires: '2027-07-31',
+  },
+  // #12303 (Wave E1 Step 0): public Sales Order tracking and payment link view and logo definers enforcing org_app_on(org_id, 'crm') + publicPageAllowed in order-link.ts.
+  {
+    fn: 'ludy_crm.sales_order_link_view(text)',
+    app: 'crm',
+    mode: 'direct',
+    entitlement: 'public_page_gate',
+    callerFile: 'order-link.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#12303 (Wave E1 Step 0: public Sales Order tracking/payment view definer enforcing org_app_on(org_id, crm), active tenant, unrevoked unexpired token, and publicPageAllowed in order-link.ts)',
+    expires: '2027-07-31',
+  },
+  {
+    fn: 'ludy_crm.sales_order_link_logo(text)',
+    app: 'crm',
+    mode: 'direct',
+    entitlement: 'public_page_gate',
+    callerFile: 'order-link.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#12303 (Wave E1 Step 0: public Sales Order seller logo lookup definer enforcing org_app_on(org_id, crm), active tenant, unrevoked unexpired token, and publicPageAllowed in order-link.ts)',
     expires: '2027-07-31',
   },
 ];
@@ -424,6 +436,8 @@ const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_projects.portal_proof_file(text,uuid,text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-portal.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_projects.portal_proof_pin_create(text,uuid,uuid,integer,numeric,numeric,text,text,text,text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-portal.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_projects.portal_proof_decide(text,uuid,uuid,text,text,text,text,text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-portal.ts', secdef: true, appExecutable: true },
+  // #12328 (Projects Wave 39B Slice 1, graduated from Step 0 #12301): orgless ludy_app definer enforcing ludy_kernel.org_app_on(..., 'projects') + publicPageAllowed in projects-portal.ts.
+  { fn: 'ludy_projects.portal_site_log_photo_meta(text,uuid,text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-portal.ts', secdef: true, appExecutable: true },
 ];
 
 // Every SECURITY DEFINER in ludy_* schemas executable by ludy_app that is not a public/webhook org-lookup definer.

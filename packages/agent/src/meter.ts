@@ -216,6 +216,10 @@ export const AI_FEATURES = {
   // Dy's structured auto-fill suggestions for CRM custom fields on Contacts, Companies, and Deals (#12122, Wave D2):
   // reads bounded recent context snippets fenced per ADR-0018, strictly validates types/options/citations, skips human-verified fields, never writes to DB.
   'crm.custom_fields_fill_suggest': 'crm',
+  // Dy's multi-carrier shipping recommendation rationale (#12305, Wave E3):
+  // reads strictly non-PII carrier codes, VND fee strings, ETA ISO timestamps, and deterministic recommendation summary;
+  // zero DB writes, fail-closed verification, and 100% deterministic AI-off fallback.
+  'crm.shipping_recommendation': 'crm',
   // Speech to text for the meetings module (#2578, M4a): one call per audio chunk of a meeting, through the deployment's OpenAI-compatible transcription endpoint.
   'meetings.transcribe': 'meetings',
   // The recorder's Vy summarizing one meeting (#2580, M6 part B2): one call over the transcript, the member waiting for it, through their own meter.

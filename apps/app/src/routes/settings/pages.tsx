@@ -411,7 +411,12 @@ export function SettingsConnectionsPage() {
           {/* The numbers of the bank accounts (#2183): how a statement file finds its account without a bank feed; owners and admins. */}
           {modules.includes('finance') && canManage && (
             <Anchor id={SETTINGS_CARD.bankAccountNumbers}>
-              <BankAccountNumbersCard key={`bank-account-numbers:${org.slug}`} canManage={canManage} />
+              <BankAccountNumbersCard
+                key={`bank-account-numbers:${org.slug}`}
+                canManage={canManage}
+                isGlobal={isGlobalPack(org)}
+                orgSlug={org.slug}
+              />
             </Anchor>
           )}
           {/* eSign CA, company stamps, playbook rules, API keys, and deposit profile (#4797): one click from Settings when eSign is installed. */}

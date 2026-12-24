@@ -17,6 +17,7 @@ import {
   BOOKING_ZNS_PER_PHONE_MONTHLY_MAX,
   ORDER_ZNS_CONSENT_VERSION,
   ORDER_ZNS_NOTICE_TYPES,
+  shippingCarrierLabel,
   zId,
   zOrderZnsNotify,
   zOrderZnsParamMap,
@@ -1138,14 +1139,14 @@ export const orderZnsSendRead = defineQuery({
       }
       if (!inactive && row.tracking_code) {
         trackingCode = row.tracking_code;
-        carrierName = row.carrier ? row.carrier.toUpperCase() : 'GHN';
+        carrierName = row.carrier ? shippingCarrierLabel(row.carrier) : 'GHN';
       }
     }
     if (row.notice_type === 'order_shipped' && !trackingCode) {
       const latest = await resolveOrderShipmentForZns(ctx, row.order_id);
       if (!latest) return null;
       trackingCode = latest.tracking_code;
-      carrierName = latest.carrier.toUpperCase();
+      carrierName = shippingCarrierLabel(latest.carrier);
     }
     if (row.notice_type === 'order_delivered') {
       if (!(await isOrderDeliveredForZns(ctx, row.order_id, row.shipment_id))) return null;

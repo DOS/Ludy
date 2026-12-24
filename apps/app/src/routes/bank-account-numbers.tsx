@@ -8,7 +8,7 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useId, useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
-import type { BankAccountNumberView, LegalEntity } from '@ludy/kernel-contract';
+import { isGlobalPack, vietnamToday, type BankAccountNumberView, type LegalEntity } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
@@ -17,7 +17,7 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { ConfirmDialog } from '../components/confirm-dialog.tsx';
 import { DuplicateHint } from '../components/form-panel.tsx';
 import { FormDialog } from '../components/form-dialog.tsx';
-import { ErrorText, Field, focusFirstInvalid, RowsSkeleton, useFieldErrors } from '../components/ui.tsx';
+import { ErrorText, Field, focusFirstInvalid, LoadError, RowsSkeleton, useFieldErrors } from '../components/ui.tsx';
 import { StepUpDialog } from '../components/two-factor.tsx';
 import { errorMessage, isStepUpRequired, orpc, queryClient, type client } from '../lib/api.ts';
 import { accountLabel, type ChartAccount } from '../lib/accounts.ts';
@@ -79,11 +79,13 @@ export function AddBankNumberDialog({
   bankAccounts,
   entities,
   numbers,
+  international,
   onClose,
 }: {
   bankAccounts: readonly ChartAccount[];
   entities: readonly LegalEntity[];
   numbers: readonly BankAccountNumberView[];
+  international?: boolean | undefined;
   onClose: () => void;
 }) {
   const t = useTranslations('bankAccountNumbers');
@@ -99,8 +101,18 @@ export function AddBankNumberDialog({
     if (name === 'bankAccount') return bankAccount ? null : t('bankAccountNeeded');
     return number.trim() ? null : t('numberNeeded');
   });
-  const choices = bankAccountChoices(bankAccounts);
   const several = entities.length > 1;
+  const switchedEntity = several && Boolean(international) && Boolean(legalEntityId) && legalEntityId !== defaultEntity?.id;
+  const entityChart = useQuery({
+    ...orpc.accounts.list.queryOptions({ input: { legalEntityId } }),
+    enabled: switchedEntity,
+  });
+  const effectiveAccounts = switchedEntity ? (entityChart.data ?? []) : bankAccounts;
+  const choices = bankAccountChoices(
+    effectiveAccounts,
+    undefined,
+    international !== undefined ? { international } : undefined,
+  );
   // The number already recorded, flagged as it is typed: the module refuses a second one, so this saves a round trip.
   const repeated = duplicateBankNumber(numbers, number);
   const { set, record, error, stepUpDialog } = useRecordNumber(onClose);
@@ -172,7 +184,14 @@ export function AddBankNumberDialog({
         {several && (
           <Field label={t('legalEntity')}>
             {(control) => (
-              <NativeSelect {...control} value={legalEntityId} onChange={(e) => setLegalEntityId(e.target.value)}>
+              <NativeSelect
+                {...control}
+                value={legalEntityId}
+                onChange={(e) => {
+                  setLegalEntityId(e.target.value);
+                  if (international) setBankAccount('');
+                }}
+              >
                 {entities.map((e) => (
                   <NativeSelectOption key={e.id} value={e.id}>
                     {e.name}
@@ -182,7 +201,16 @@ export function AddBankNumberDialog({
             )}
           </Field>
         )}
-        {choices.length === 0 && <p className="text-xs text-subtle-foreground">{t('noBankAccounts')}</p>}
+        {switchedEntity && entityChart.error && !entityChart.data ? (
+          <LoadError error={entityChart.error} refetch={entityChart.refetch} isFetching={entityChart.isFetching} />
+        ) : (
+          choices.length === 0 &&
+          !entityChart.isLoading && (
+            <p className="text-xs text-subtle-foreground">
+              {international ? t('noBankAccountsIntl') : t('noBankAccounts')}
+            </p>
+          )
+        )}
         {error && <ErrorText>{errorMessage(error)}</ErrorText>}
       </FormDialog>
     {stepUpDialog}
@@ -226,11 +254,39 @@ function ChangeBankDialog({ number, onClose }: { number: BankAccountNumberView; 
   );
 }
 
-export function BankAccountNumbersCard({ canManage }: { canManage: boolean }) {
+export function BankAccountNumbersCard({
+  canManage,
+  isGlobal,
+  orgSlug,
+}: {
+  canManage: boolean;
+  isGlobal?: boolean | undefined;
+  orgSlug?: string | undefined;
+}) {
   const t = useTranslations('bankAccountNumbers');
-  const numbers = useQuery({ ...orpc.bankAccountNumbers.list.queryOptions(), enabled: canManage });
-  const chart = useQuery({ ...orpc.accounts.list.queryOptions(), enabled: canManage });
-  const entities = useQuery({ ...orpc.legalEntities.list.queryOptions(), enabled: canManage });
+  const todayYmd = vietnamToday();
+  const org = useQuery({ ...orpc.org.get.queryOptions(), enabled: canManage });
+  const orgMatchesSlug =
+    orgSlug === undefined || org.data?.slug === undefined || org.data.slug === orgSlug;
+  const isGlobalOrg =
+    isGlobal !== undefined
+      ? isGlobal && orgMatchesSlug
+      : Boolean(org.data && orgMatchesSlug && isGlobalPack(org.data));
+  const numbers = useQuery({ ...orpc.bankAccountNumbers.list.queryOptions(), enabled: canManage && orgMatchesSlug });
+  const entities = useQuery({ ...orpc.legalEntities.list.queryOptions(), enabled: canManage && orgMatchesSlug });
+  const defaultEntity = (entities.data ?? []).find((e) => e.isDefault) ?? entities.data?.[0];
+  const explicitInternational =
+    orgMatchesSlug && (isGlobal !== undefined || org.data !== undefined)
+      ? isGlobalOrg
+      : undefined;
+  const chart = useQuery({
+    ...(isGlobalOrg
+      ? orpc.accounts.list.queryOptions({
+          input: defaultEntity?.id ? { legalEntityId: defaultEntity.id } : { date: todayYmd },
+        })
+      : orpc.accounts.list.queryOptions()),
+    enabled: canManage && orgMatchesSlug && (!isGlobalOrg || !entities.isLoading),
+  });
   const clear = useMutation(orpc.bankAccountNumbers.clear.mutationOptions({ onSuccess: () => refresh() }));
   const [adding, setAdding] = useState(false);
   const [changing, setChanging] = useState<BankAccountNumberView | null>(null);
@@ -239,8 +295,11 @@ export function BankAccountNumbersCard({ canManage }: { canManage: boolean }) {
   // Recording a number is the owners' and admins'; nobody else is told anything about it.
   if (!canManage) return null;
   // With several legal entities the same bank account code may carry numbers in each: the row says which entity.
-  const entityNames = new Map((entities.data ?? []).map((e) => [e.id, e.name] as const));
-  const loading = numbers.isLoading || chart.isLoading || entities.isLoading;
+  const scopedEntities = orgMatchesSlug ? (entities.data ?? []) : [];
+  const scopedNumbers = orgMatchesSlug ? (numbers.data ?? []) : [];
+  const scopedChart = orgMatchesSlug ? (chart.data ?? []) : [];
+  const entityNames = new Map(scopedEntities.map((e) => [e.id, e.name] as const));
+  const loading = !orgMatchesSlug || numbers.isLoading || chart.isLoading || entities.isLoading;
   const failure = numbers.error ?? chart.error ?? entities.error;
   return (
     <Card className="block p-4" role="region" aria-label={t('title')}>
@@ -252,11 +311,11 @@ export function BankAccountNumbersCard({ canManage }: { canManage: boolean }) {
         <ErrorText>{errorMessage(failure)}</ErrorText>
       ) : (
         <>
-          {(numbers.data ?? []).length === 0 ? (
+          {scopedNumbers.length === 0 ? (
             <p className="mt-3 text-sm text-subtle-foreground">{t('none')}</p>
           ) : (
             <ul className="mt-3 divide-y">
-              {(numbers.data ?? []).map((n) => (
+              {scopedNumbers.map((n) => (
                 <li key={n.id} className="flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
                   <p className="text-foreground">
                     <span className="font-mono">{n.accountNumber}</span> <span className="text-subtle-foreground">{t('on', { account: n.bankAccount })}</span>
@@ -306,7 +365,15 @@ export function BankAccountNumbersCard({ canManage }: { canManage: boolean }) {
             </Button>
           </div>
           {changing && <ChangeBankDialog number={changing} onClose={() => setChanging(null)} />}
-          {adding && <AddBankNumberDialog bankAccounts={chart.data ?? []} entities={entities.data ?? []} numbers={numbers.data ?? []} onClose={() => setAdding(false)} />}
+          {adding && (
+            <AddBankNumberDialog
+              bankAccounts={scopedChart}
+              entities={scopedEntities}
+              numbers={scopedNumbers}
+              international={explicitInternational}
+              onClose={() => setAdding(false)}
+            />
+          )}
         </>
       )}
     </Card>
