@@ -63061,7 +63061,7 @@ export const vi = {
         cleanSummaryDedupeOnly: 'Đã bỏ {removedDuplicates} dòng trùng email.',
         cleanNothingToFix: 'Không còn khoảng trắng thừa hoặc dòng trùng email nào cần dọn.',
         downloadedErrorsToast: 'Đã tải tệp CSV gồm {count} dòng lỗi để bạn sửa nhanh.',
-        step2PreviewHint: 'Kiểm tra nhanh phát hiện {errors} dòng lỗi ({duplicates} trùng email) và {whitespace} dòng có khoảng trắng thừa. Bạn có thể bấm làm sạch 1 chạm ở bước 3.',
+        step2PreviewHint: 'Chạy thử phát hiện {errors} dòng lỗi ({duplicates} trùng email), {whitespace} dòng dư khoảng trắng. Dọn nhanh ở bước 3.',
       },
     },
     bulkRoster: {

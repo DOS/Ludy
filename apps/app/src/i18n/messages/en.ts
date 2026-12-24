@@ -63028,7 +63028,7 @@ export const en = {
         cleanSummaryDedupeOnly: 'Removed {removedDuplicates} duplicate email rows.',
         cleanNothingToFix: 'No extra whitespace or duplicate email rows left to clean.',
         downloadedErrorsToast: 'Downloaded error-rows CSV ({count} rows) for quick fixing.',
-        step2PreviewHint: 'Quick pre-flight spotted {errors} error rows ({duplicates} duplicate emails) and {whitespace} rows with extra whitespace. Use 1-click cleanup in Step 3.',
+        step2PreviewHint: 'Pre-flight found {errors} error rows ({duplicates} duplicates) and {whitespace} whitespace rows. Auto-clean in Step 3.',
       },
     },
     bulkRoster: {

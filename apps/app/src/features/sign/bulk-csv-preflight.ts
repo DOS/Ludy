@@ -2,6 +2,7 @@
 // Deterministic client-side Bulk Send CSV/XLSX Pre-Flight Dry-Run, 1-click auto-trim & deduplicate,
 // and RFC 4180 formula-injection-safe error-row CSV exporter (#12412, Wave 42D Slice 130).
 import {
+  SIGN_BULK_CHECK_HEADERS_MAX,
   SIGN_DOCX_MAX_VAR_VALUE_CHARS,
   isMailAddress,
   sanitizeBulkMergeValue,
@@ -54,6 +55,7 @@ export interface BulkPreflightRowReport {
   readonly phone: string;
   readonly normalizedEmail: string | null;
   readonly mergeValues: Readonly<Record<string, string>>;
+  readonly rawMergeValues: Readonly<Record<string, string>>;
   readonly errors: readonly BulkPreflightRowIssue[];
   readonly warnings: readonly BulkPreflightRowIssue[];
   readonly isDuplicateRepeat: boolean;
@@ -505,6 +507,7 @@ export function analyzeBulkPreflight(input: BulkPreflightInput): BulkPreflightRe
       phone: sanitizedPhone ?? '',
       normalizedEmail: sanitizedEmail,
       mergeValues: displayMergeValues,
+      rawMergeValues,
       errors,
       warnings,
       isDuplicateRepeat,
@@ -755,7 +758,34 @@ export function buildPreflightErrorRowsCsv(input: BuildPreflightErrorCsvInput): 
 
   if (input.rawTable) {
     const phoneColIdx = input.columnMapping ? input.columnMapping.lastIndexOf('phone') : -1;
-    const header = [rowColHeader, issuesColHeader, ...input.rawTable.header];
+    const maxSourceCols = Math.max(0, SIGN_BULK_CHECK_HEADERS_MAX - 2);
+    const totalCols = input.rawTable.header.length;
+    let selectedColIndices: number[];
+    if (totalCols <= maxSourceCols) {
+      selectedColIndices = input.rawTable.header.map((_, idx) => idx);
+    } else {
+      // Keep mapped columns first and fill remaining slots in source order so total columns stay <= SIGN_BULK_CHECK_HEADERS_MAX.
+      const mappedSet = new Set<number>();
+      if (input.columnMapping) {
+        input.columnMapping.forEach((target, idx) => {
+          if (target && idx < totalCols) mappedSet.add(idx);
+        });
+      }
+      const chosen = new Set<number>();
+      for (const idx of mappedSet) {
+        if (chosen.size < maxSourceCols) chosen.add(idx);
+      }
+      for (let idx = 0; idx < totalCols && chosen.size < maxSourceCols; idx += 1) {
+        chosen.add(idx);
+      }
+      selectedColIndices = [...chosen].sort((a, b) => a - b);
+    }
+
+    const header = [
+      rowColHeader,
+      issuesColHeader,
+      ...selectedColIndices.map((colIdx) => input.rawTable!.header[colIdx] ?? ''),
+    ];
     lines.push(header.map(escapePreflightCsvCell).join(','));
 
     for (const row of input.report.errorRowsList) {
@@ -764,7 +794,7 @@ export function buildPreflightErrorRowsCsv(input: BuildPreflightErrorCsvInput): 
       const values = [
         String(row.rowIndex),
         issuesText,
-        ...input.rawTable.header.map((_, colIdx) => {
+        ...selectedColIndices.map((colIdx) => {
           // Preserve restored leading zero for XLSX numeric phone cells so re-uploading the CSV keeps valid VN phone numbers.
           if (
             colIdx === phoneColIdx &&
@@ -780,13 +810,15 @@ export function buildPreflightErrorRowsCsv(input: BuildPreflightErrorCsvInput): 
     }
   } else {
     const mergeVars = input.mergeVariables ?? [];
+    const maxMergeCols = Math.max(0, SIGN_BULK_CHECK_HEADERS_MAX - 5);
+    const exportedMergeVars = mergeVars.slice(0, maxMergeCols);
     const header = [
       rowColHeader,
       issuesColHeader,
       input.locale === 'vi' ? 'Họ và tên' : 'Full name',
       'Email',
       input.locale === 'vi' ? 'Số điện thoại' : 'Phone',
-      ...mergeVars,
+      ...exportedMergeVars,
     ];
     lines.push(header.map(escapePreflightCsvCell).join(','));
 
@@ -798,7 +830,7 @@ export function buildPreflightErrorRowsCsv(input: BuildPreflightErrorCsvInput): 
         row.name,
         row.email,
         row.phone,
-        ...mergeVars.map((varKey) => row.mergeValues[varKey] ?? ''),
+        ...exportedMergeVars.map((varKey) => row.rawMergeValues[varKey] ?? row.mergeValues[varKey] ?? ''),
       ];
       lines.push(values.map(escapePreflightCsvCell).join(','));
     }

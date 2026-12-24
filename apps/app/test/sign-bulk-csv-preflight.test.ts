@@ -545,6 +545,65 @@ describe('RFC 4180 formula-injection-safe error CSV export (#12412)', () => {
     expect(reparsed.rows[1]?.[4]).toBe('+84 901 234 567');
     expect(reparsed.rows[1]?.[5]).toBe('+120000');
   });
+
+  it('preserves full untruncated merge values in CRM error CSV and caps 60-col exports within import header limit', async () => {
+    const longVal = 'A'.repeat(550);
+    const crmRows: BulkDraftRowInput[] = [
+      {
+        rowIndex: 1,
+        name: 'Alice',
+        email: 'alice@example.com',
+        phone: '0901234567',
+        crmPartyId: 'c1',
+        mergeValues: { note: longVal },
+        rawCells: {},
+      },
+    ];
+    const crmReport = analyzeBulkPreflight({
+      rows: crmRows,
+      deliveryMode: 'email',
+      requireEmailOtp: false,
+      mergeVariables: ['note'],
+      requireMergeValues: true,
+    });
+    expect(crmReport.rows[0]?.errors[0]?.code).toBe('merge_var_too_long');
+    const crmCsv = buildPreflightErrorRowsCsv({
+      report: crmReport,
+      locale: 'en',
+      formatIssue: (issue) => issue.code,
+      mergeVariables: ['note'],
+    });
+    const reparsedCrm = await parseBulkSpreadsheetFile(new File([crmCsv], 'crm-errors.csv', { type: 'text/csv' }));
+    expect(reparsedCrm.rows[0]?.[5]).toBe(longVal);
+
+    // 60-column source CSV exports <= 60 columns (preserving mapped columns) so re-upload succeeds
+    const wideHeaders = Array.from({ length: 60 }, (_, i) => (i === 0 ? 'Name' : i === 59 ? 'Email' : `Extra_${i}`));
+    const wideRow = Array.from({ length: 60 }, (_, i) => (i === 0 ? 'Bob' : i === 59 ? 'not-an-email' : `v${i}`));
+    const wideTable: ParsedCsv = { header: wideHeaders, rows: [wideRow] };
+    const wideMapping: (BulkTargetField | null)[] = wideHeaders.map((_, i) =>
+      i === 0 ? 'name' : i === 59 ? 'email' : null,
+    );
+    const wideReport = analyzeBulkPreflight({
+      rows: buildMappedBulkDraftRows(wideTable, wideMapping, []),
+      rawTable: wideTable,
+      columnMapping: wideMapping,
+      deliveryMode: 'email',
+      requireEmailOtp: false,
+      mergeVariables: [],
+      requireMergeValues: false,
+    });
+    const wideCsv = buildPreflightErrorRowsCsv({
+      report: wideReport,
+      locale: 'en',
+      formatIssue: (issue) => issue.code,
+      rawTable: wideTable,
+      columnMapping: wideMapping,
+    });
+    const reparsedWide = await parseBulkSpreadsheetFile(new File([wideCsv], 'wide-errors.csv', { type: 'text/csv' }));
+    expect(reparsedWide.header).toHaveLength(60);
+    expect(reparsedWide.header).toContain('Name');
+    expect(reparsedWide.header).toContain('Email');
+  });
 });
 
 describe('SignBulkPreflightPanel SSR, accessibility & bilingual parity (#12412)', () => {
