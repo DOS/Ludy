@@ -10544,7 +10544,6 @@ export interface SignCaSigningRequestTable {
   envelope_id: string;
   signer_id: string | null;
   ca_connection_id: string | null;
-  member_ca_connection_id: string | null;
   provider: string;
   idempotency_key: string;
   digest_sha256: string;
@@ -10565,6 +10564,7 @@ export interface SignCaSigningRequestTable {
   created_by: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  member_ca_connection_id: string | null;
 }
 
 /** ludy_sign.clause_snippet */

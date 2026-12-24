@@ -183,19 +183,59 @@ suite('eSign Wave 43-CA Step 1: Per-member personal Remote Signing CA isolation 
     );
     expect(inspectResult.status).toBe('passed');
 
-    // Mark completed and run real PDF seal worker so CA PAdES initiation is unlocked.
-    const sealClient = new pg.Client({ connectionString: adminUrl });
-    await sealClient.connect();
-    try {
-      await sealClient.query(
-        `UPDATE ludy_sign.envelope
-         SET status = 'completed', completed_at = now(), seal_status = 'pending'
-         WHERE org_id = $1::uuid AND id = $2::uuid`,
-        [org.orgId, envelopeId],
-      );
-    } finally {
-      await sealClient.end();
-    }
+    const signerRes = await rpc<{ signerId: string }>('sign/signer/add', creator, {
+      envelopeId,
+      signerRole: 'signer',
+      roleLabel: 'Nguoi lao dong',
+      name: 'Nguyen Van A',
+      deliveryMode: 'link',
+      requireEmailOtp: false,
+      idempotencyKey: randomUUID(),
+    });
+    expect(signerRes.status).toBe(200);
+
+    const fieldRes = await rpc<{ fieldIds: string[] }>('sign/field/set', creator, {
+      envelopeId,
+      fields: [
+        {
+          signerId: signerRes.body.signerId,
+          fieldType: 'signature',
+          pageNumber: 1,
+          xNorm: 0.55,
+          yNorm: 0.72,
+          wNorm: 0.28,
+          hNorm: 0.08,
+          required: true,
+          proposedByAi: false,
+        },
+      ],
+      idempotencyKey: randomUUID(),
+    });
+    expect(fieldRes.status).toBe(200);
+
+    const sendRes = await rpc<{ links: Array<{ token: string }> }>('sign/envelope/send', creator, { envelopeId });
+    expect(sendRes.status).toBe(200);
+
+    const valid1x1Png =
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+    const submitRes = await app.request('/api/sign/submit', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        token: sendRes.body.links[0]!.token,
+        consentAccepted: true,
+        signatureKind: 'type',
+        signatureTypedText: 'Nguyen Van A',
+        fields: [
+          {
+            fieldId: fieldRes.body.fieldIds[0]!,
+            signaturePngBase64: valid1x1Png,
+            valueText: 'Nguyen Van A',
+          },
+        ],
+      }),
+    });
+    expect(submitRes.status).toBe(200);
 
     const sealResult = await runSignPdfSealJob(
       { runtime: workerRuntime, workerDb, store, extract },
