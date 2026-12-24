@@ -57,8 +57,11 @@ vi.mock('../src/lib/api.ts', async () => {
   };
 });
 
+// Install scoped DOM with `oninput` and `onchange` before loading react-dom/client so React 19 tracks form input events on FakeDomNode.
 const bootstrapDom = createScopedDomHarness();
 bootstrapDom.installScopedDom();
+(globalThis.document as unknown as Record<string, unknown>).oninput = null;
+(globalThis.document as unknown as Record<string, unknown>).onchange = null;
 const { createRoot } = await import('react-dom/client');
 await bootstrapDom.teardownScopedDom();
 
@@ -99,6 +102,8 @@ describe('ReviewChecklistCard slow-network and draft stability (#12433)', () => 
 
   function mountCard() {
     const body = domHarness.installScopedDom();
+    (globalThis.document as unknown as Record<string, unknown>).oninput = null;
+    (globalThis.document as unknown as Record<string, unknown>).onchange = null;
     const container = new FakeDomNode(1, 'div');
     body.appendChild(container);
     const root = createRoot(container as unknown as Element);
@@ -229,6 +234,7 @@ describe('ReviewChecklistCard slow-network and draft stability (#12433)', () => 
     await act(async () => {
       setInputValue(container.querySelectorAll('input')[1]!, 'Liên kết mở được');
     });
+    expect(container.querySelectorAll('input')[1]?.value).toBe('Liên kết mở được');
 
     // Trigger a failing background refetch after initial data was already loaded.
     await act(async () => {
