@@ -55,19 +55,23 @@ import {
   buildJobPayChangePreviewInput,
   buildJobPayChangeRejectInput,
   canManageJobPayChanges,
+  canSubmitApproveForRole,
   classifyJobPayChangeError,
   countJobPayChangesByStatus,
   createEmptyJobPayChangeDraft,
   filterJobPayChanges,
-  filterTimelineEventsByCategory,
+  filterTimelineEvents,
   firstOfNextMonthIso,
   formatJobPayDeltaPct,
   formatJobPaySignedDelta,
   HR_JOB_PAY_CHANGE_CHECK_CODES,
   HR_JOB_PAY_CHANGE_KINDS,
   HR_JOB_PAY_CHANGE_PAY_BASES,
+  HR_JOB_PAY_CHANGE_QUEUE_FILTERS,
   HR_JOB_PAY_CHANGE_STATUSES,
   HR_TIMELINE_FILTER_CATEGORIES,
+  isClosedJobPayTimelineEvent,
+  isHrJobPayChangeStatus,
   isSelfApprovalBlockedForChange,
   isValidLocalIsoDate,
   jobPayBasisMessageKey,
@@ -80,10 +84,14 @@ import {
   jobPayCheckCodeMessageKey,
   jobPayCheckSeverityMessageKey,
   jobPayCheckSeverityTone,
+  jobPayQueueFilterMessageKey,
+  jobPayQueueFilterTabLabelKey,
   normalizeStage43MoneyInput,
   projectSalaryFreeStaffMilestones,
   projectSalaryFreeTimelineEvents,
+  resolvePayRateForBasis,
   resolvePayrollEffectiveMonth,
+  resolveTimelineEventTitleKey,
   timelineFilterCategoryMessageKey,
   type HrJobPayChangeApplyDueResult,
   type HrJobPayChangeBriefResult,
@@ -211,7 +219,7 @@ function makeGlobalPreview(
     localizationPack: 'global',
     currency: 'USD',
     effectiveOn: '2027-02-15',
-    payrollEffectiveMonth: '2027-02',
+    payrollEffectiveMonth: '2027-03',
     isMidMonth: true,
     midMonthProRataDelta: '12345.67',
     hasPayChange: true,
@@ -253,7 +261,7 @@ function makeGlobalPreview(
       {
         code: 'mid_month_effective_proration',
         severity: 'info',
-        detail: 'Mid-month effective date will pro-rate pay in 2027-02.',
+        detail: 'Mid-month effective date activates in 2027-03 with pro-rata estimate.',
       },
     ],
     ...overrides,
@@ -311,9 +319,9 @@ function makeTimelineEvents(): HrTimelineEvent[] {
       id: 'ev-hire',
       kind: 'employment_started',
       occurredOn: '2025-03-01',
-      title: 'Joined company as Sales Executive',
+      title: 'indefinite',
       subtitle: 'Base wage: 20,000,000 VND',
-      status: 'active',
+      status: 'recorded',
       refId: EMPLOYMENT_ID_1,
       metadata: {
         contractType: 'indefinite',
@@ -325,7 +333,7 @@ function makeTimelineEvents(): HrTimelineEvent[] {
       id: 'ev-raise-only',
       kind: 'job_pay_change',
       occurredOn: '2026-01-01',
-      title: 'Annual salary adjustment',
+      title: 'raise',
       subtitle: '20,000,000 VND -> 22,000,000 VND',
       status: 'applied',
       refId: CHANGE_ID_1,
@@ -341,7 +349,7 @@ function makeTimelineEvents(): HrTimelineEvent[] {
       id: 'ev-promotion',
       kind: 'job_pay_change',
       occurredOn: '2026-07-01',
-      title: 'Promoted to Sales Team Lead',
+      title: 'promotion',
       subtitle: 'Sales Executive -> Sales Team Lead',
       status: 'applied',
       refId: CHANGE_ID_2,
@@ -355,10 +363,24 @@ function makeTimelineEvents(): HrTimelineEvent[] {
       },
     },
     {
+      id: 'ev-rejected',
+      kind: 'job_pay_change',
+      occurredOn: '2026-08-01',
+      title: 'title_change',
+      subtitle: 'Sales Team Lead -> Regional Manager',
+      status: 'rejected',
+      refId: CHANGE_ID_2,
+      metadata: {
+        changeKind: 'title_change',
+        previousTitle: 'Sales Team Lead',
+        newTitle: 'Regional Manager',
+      },
+    },
+    {
       id: 'ev-addendum',
       kind: 'addendum_issued',
       occurredOn: '2026-07-02',
-      title: 'Contract addendum ADD-2026-02',
+      title: 'ADD-2026-02',
       subtitle: 'Lương cơ bản tăng lên 26,000,000 ₫',
       status: 'issued',
       refId: ADDENDUM_ID_1,
@@ -405,6 +427,24 @@ describe('Stage 43 S43-4: Contract Zod Schema Sync (@ludy/kernel-contract)', () 
     expect(createBuilt.ok).toBe(true);
     if (createBuilt.ok) {
       expect(contract.zHrJobPayChangeCreateInput.safeParse(createBuilt.payload).success).toBe(true);
+    }
+
+    // Switching pay basis strips stale rates from inactive basis fields
+    const hourlyDraft = createEmptyJobPayChangeDraft(EMP_ID_1, '2027-02-01');
+    hourlyDraft.newPayBasis = 'hourly';
+    hourlyDraft.newBaseWage = '24000000';
+    hourlyDraft.newHourlyRate = '150000';
+    hourlyDraft.newPieceRate = '99999';
+    const hourlyBuilt = buildJobPayChangePreviewInput(hourlyDraft);
+    expect(hourlyBuilt.ok).toBe(true);
+    if (hourlyBuilt.ok) {
+      expect(hourlyBuilt.payload.newPayBasis).toBe('hourly');
+      expect(hourlyBuilt.payload.newHourlyRate).toBe('150000');
+      expect(hourlyBuilt.payload.newBaseWage).toBeUndefined();
+      expect(hourlyBuilt.payload.newPieceRate).toBeUndefined();
+      expect(contract.zHrJobPayChangePreviewInput.safeParse(hourlyBuilt.payload).success).toBe(
+        true,
+      );
     }
 
     // Empty delta is refused before RPC
@@ -498,20 +538,10 @@ describe('Stage 43 S43-4: Contract Zod Schema Sync (@ludy/kernel-contract)', () 
       expect(contract.zHrTimelineAsk.safeParse(timelineAsk.payload).success).toBe(true);
     }
 
-    const vnDetBrief = buildDeterministicJobPayChangeBrief({
-      preview: makeVnPreview(),
-      locale: 'vi',
-      reason: 'off',
-      changeId: CHANGE_ID_1,
-    });
+    const vnDetBrief = buildDeterministicJobPayChangeBrief(makeVnPreview(), 'vi', 'off');
     expect(contract.zHrJobPayChangeBriefResult.safeParse(vnDetBrief).success).toBe(true);
 
-    const globalDetBrief = buildDeterministicJobPayChangeBrief({
-      preview: makeGlobalPreview(),
-      locale: 'en',
-      reason: 'budget',
-      changeId: null,
-    });
+    const globalDetBrief = buildDeterministicJobPayChangeBrief(makeGlobalPreview(), 'en', 'budget');
     expect(contract.zHrJobPayChangeBriefResult.safeParse(globalDetBrief).success).toBe(true);
   });
 });
@@ -521,32 +551,32 @@ describe('Stage 43 S43-4: VN + Global Adaptive Preview, BigInt Money Formatting,
     const vnPreview = makeVnPreview();
     const vnRows = buildBeforeAfterComparisonRows(vnPreview, 'vi');
     expect(vnRows).toHaveLength(6);
-    expect(vnRows.find((r) => r.key === 'employeeDeductions')?.labelKey).toBe(
+    expect(vnRows.find((r) => r.id === 'employeeDeductions')?.labelKey).toBe(
       'hr.jobPay.preview.row.employeeDeductionsVn',
     );
-    expect(vnRows.find((r) => r.key === 'taxWithholding')?.labelKey).toBe(
+    expect(vnRows.find((r) => r.id === 'taxWithholding')?.labelKey).toBe(
       'hr.jobPay.preview.row.taxVn',
     );
-    expect(vnRows.find((r) => r.key === 'employerStatutoryCost')?.labelKey).toBe(
+    expect(vnRows.find((r) => r.id === 'employerStatutoryCost')?.labelKey).toBe(
       'hr.jobPay.preview.row.employerStatutoryVn',
     );
-    expect(vnRows.find((r) => r.key === 'gross')?.afterText).toContain('24.000.000');
+    expect(vnRows.find((r) => r.id === 'gross')?.after).toContain('24.000.000');
 
     const globalPreview = makeGlobalPreview();
     const globalRows = buildBeforeAfterComparisonRows(globalPreview, 'en');
     expect(globalRows).toHaveLength(6);
-    expect(globalRows.find((r) => r.key === 'employeeDeductions')?.labelKey).toBe(
+    expect(globalRows.find((r) => r.id === 'employeeDeductions')?.labelKey).toBe(
       'hr.jobPay.preview.row.employeeDeductionsGlobal',
     );
-    expect(globalRows.find((r) => r.key === 'taxWithholding')?.labelKey).toBe(
+    expect(globalRows.find((r) => r.id === 'taxWithholding')?.labelKey).toBe(
       'hr.jobPay.preview.row.taxGlobal',
     );
-    expect(globalRows.find((r) => r.key === 'employerStatutoryCost')?.labelKey).toBe(
+    expect(globalRows.find((r) => r.id === 'employerStatutoryCost')?.labelKey).toBe(
       'hr.jobPay.preview.row.employerStatutoryGlobal',
     );
-    const globalGrossRow = globalRows.find((r) => r.key === 'gross')!;
-    expect(globalGrossRow.afterText).toContain('123,456,789,012,345.67');
-    expect(globalGrossRow.afterText).not.toMatch(/VND|₫|BHXH|BHYT|BHTN/i);
+    const globalGrossRow = globalRows.find((r) => r.id === 'gross')!;
+    expect(globalGrossRow.after).toContain('123,456,789,012,345.67');
+    expect(globalGrossRow.after).not.toMatch(/VND|₫|BHXH|BHYT|BHTN/i);
 
     const kwdPreview = makeGlobalPreview({
       currency: 'KWD',
@@ -554,32 +584,71 @@ describe('Stage 43 S43-4: VN + Global Adaptive Preview, BigInt Money Formatting,
       deltas: { ...makeGlobalPreview().deltas, gross: '125.500' },
     });
     const kwdRows = buildBeforeAfterComparisonRows(kwdPreview, 'en');
-    expect(kwdRows.find((r) => r.key === 'gross')?.afterText).toContain('KWD');
-    expect(kwdRows.find((r) => r.key === 'gross')?.afterText).toContain('1,250.500');
+    expect(kwdRows.find((r) => r.id === 'gross')?.after).toContain('KWD');
+    expect(kwdRows.find((r) => r.id === 'gross')?.after).toContain('1,250.500');
 
     expect(formatJobPaySignedDelta('12345.67', 'USD', 'en')).toContain('+');
     expect(formatJobPaySignedDelta('-500.25', 'USD', 'en')).toContain('-');
     expect(formatJobPayDeltaPct('20.00', 'en')).toBe('+20%');
     expect(formatJobPayDeltaPct('-12.50', 'vi')).toBe('-12,5%');
+
+    // Basis-aware pay rate selector avoids showing baseWage on hourly/piece rows
+    expect(
+      resolvePayRateForBasis('hourly', {
+        baseWage: '20000000',
+        hourlyRate: '120000',
+        pieceRate: null,
+      }),
+    ).toBe('120000');
+    expect(
+      resolvePayRateForBasis('piece_rate', {
+        baseWage: '20000000',
+        hourlyRate: null,
+        pieceRate: '45000',
+      }),
+    ).toBe('45000');
+    expect(
+      resolvePayRateForBasis('monthly', {
+        baseWage: '20000000',
+        hourlyRate: '120000',
+        pieceRate: '45000',
+      }),
+    ).toBe('20000000');
   });
 
-  it('computes 1st of next month preset (including year rollover), validates ISO dates and money inputs', () => {
+  it('computes 1st of next month preset (including year rollover), validates ISO dates, payroll effective month, and money inputs', () => {
     expect(firstOfNextMonthIso('2026-12-25')).toBe('2027-01-01');
     expect(firstOfNextMonthIso('2026-01-31')).toBe('2026-02-01');
     expect(firstOfNextMonthIso('2026-05-01')).toBe('2026-06-01');
-    expect(firstOfNextMonthIso('not-a-date')).toBe('');
+    expect(firstOfNextMonthIso('not-a-date')).toMatch(/^\d{4}-\d{2}-01$/);
 
     expect(isValidLocalIsoDate('2027-02-28')).toBe(true);
     expect(isValidLocalIsoDate('2027-02-29')).toBe(false);
     expect(isValidLocalIsoDate('2028-02-29')).toBe(true);
-    expect(resolvePayrollEffectiveMonth('2027-02-15')).toBe('2027-02');
-    expect(resolvePayrollEffectiveMonth('bad')).toBeNull();
+
+    // Day 01 activates in same month; mid-month (day > 01) activates in next calendar month
+    expect(resolvePayrollEffectiveMonth('2027-02-01')).toEqual({
+      payrollEffectiveMonth: '2027-02',
+      isMidMonth: false,
+    });
+    expect(resolvePayrollEffectiveMonth('2027-02-15')).toEqual({
+      payrollEffectiveMonth: '2027-03',
+      isMidMonth: true,
+    });
+    expect(resolvePayrollEffectiveMonth('2027-12-15')).toEqual({
+      payrollEffectiveMonth: '2028-01',
+      isMidMonth: true,
+    });
+    expect(resolvePayrollEffectiveMonth('bad')).toEqual({
+      payrollEffectiveMonth: '',
+      isMidMonth: false,
+    });
 
     expect(normalizeStage43MoneyInput(' 24000000 ')).toBe('24000000');
     expect(normalizeStage43MoneyInput('1250.5000')).toBe('1250.5000');
-    expect(normalizeStage43MoneyInput('1250.50001')).toBe('invalid');
-    expect(normalizeStage43MoneyInput('-100')).toBe('invalid');
-    expect(normalizeStage43MoneyInput('abc')).toBe('invalid');
+    expect(normalizeStage43MoneyInput('1250.50001')).toBeNull();
+    expect(normalizeStage43MoneyInput('-100')).toBeNull();
+    expect(normalizeStage43MoneyInput('abc')).toBeNull();
     expect(normalizeStage43MoneyInput('  ')).toBeNull();
   });
 
@@ -606,12 +675,7 @@ describe('Stage 43 S43-4: VN + Global Adaptive Preview, BigInt Money Formatting,
       expect(['info', 'warn']).toContain(jobPayBriefAiReasonTone(reason));
     }
 
-    const globalBrief = buildDeterministicJobPayChangeBrief({
-      preview: makeGlobalPreview(),
-      locale: 'en',
-      reason: 'off',
-      changeId: null,
-    });
+    const globalBrief = buildDeterministicJobPayChangeBrief(makeGlobalPreview(), 'en', 'off');
     expect(globalBrief.ai).toEqual({ ok: false, reason: 'off' });
     expect(globalBrief.tainted).toBe(true);
     expect(globalBrief.humanApprovalRequired).toBe(true);
@@ -620,27 +684,56 @@ describe('Stage 43 S43-4: VN + Global Adaptive Preview, BigInt Money Formatting,
     expect(globalBrief.summary).not.toMatch(/BHXH|BHYT|BHTN|VND|₫/i);
   });
 
-  it('covers queue filtering, status counts, self-approval guards, and label helpers', () => {
+  it('covers queue filtering, status counts, sole-owner OPC vs admin self-approval policy, and label helpers', () => {
     const items = [
       makeChangeView({ id: CHANGE_ID_1, status: 'pending_approval', createdBy: USER_CREATOR_ID }),
       makeChangeView({ id: CHANGE_ID_2, status: 'scheduled', createdBy: USER_APPROVER_ID }),
     ];
-    expect(countJobPayChangesByStatus(items, 'all')).toBe(2);
-    expect(countJobPayChangesByStatus(items, 'pending_approval')).toBe(1);
-    expect(countJobPayChangesByStatus(items, 'scheduled')).toBe(1);
+    const counts = countJobPayChangesByStatus(items);
+    expect(counts.all).toBe(2);
+    expect(counts.pending_approval).toBe(1);
+    expect(counts.scheduled).toBe(1);
+    expect(counts.applied).toBe(0);
     expect(filterJobPayChanges(items, 'pending_approval')).toHaveLength(1);
 
-    // Creator cannot self-approve; target employee cannot self-approve
+    // Creator or subject is flagged; admin is blocked while owner keeps advisory-enabled for OPCs
     expect(isSelfApprovalBlockedForChange(items[0]!, USER_CREATOR_ID, null)).toBe(true);
     expect(isSelfApprovalBlockedForChange(items[0]!, USER_APPROVER_ID, EMP_ID_1)).toBe(true);
     expect(isSelfApprovalBlockedForChange(items[0]!, USER_APPROVER_ID, EMP_ID_2)).toBe(false);
+
+    expect(canSubmitApproveForRole(items[0]!, 'admin', USER_CREATOR_ID, null)).toEqual({
+      allowed: false,
+      showSelfApprovalNotice: true,
+      isOwnerAdvisory: false,
+    });
+    expect(canSubmitApproveForRole(items[0]!, 'owner', USER_CREATOR_ID, null)).toEqual({
+      allowed: true,
+      showSelfApprovalNotice: true,
+      isOwnerAdvisory: true,
+    });
+    expect(canSubmitApproveForRole(items[0]!, 'admin', USER_APPROVER_ID, EMP_ID_2)).toEqual({
+      allowed: true,
+      showSelfApprovalNotice: false,
+      isOwnerAdvisory: false,
+    });
+    expect(canSubmitApproveForRole(items[0]!, 'member', USER_APPROVER_ID, EMP_ID_2)).toEqual({
+      allowed: false,
+      showSelfApprovalNotice: false,
+      isOwnerAdvisory: false,
+    });
 
     for (const kind of HR_JOB_PAY_CHANGE_KINDS) {
       expect(jobPayChangeKindMessageKey(kind)).toBe(`hr.jobPay.kind.${kind}`);
     }
     for (const status of HR_JOB_PAY_CHANGE_STATUSES) {
+      expect(isHrJobPayChangeStatus(status)).toBe(true);
       expect(jobPayChangeStatusMessageKey(status)).toBe(`hr.jobPay.status.${status}`);
       expect(['info', 'warn', 'danger', 'success']).toContain(jobPayChangeStatusTone(status));
+    }
+    expect(isHrJobPayChangeStatus('unknown_status')).toBe(false);
+    for (const filter of HR_JOB_PAY_CHANGE_QUEUE_FILTERS) {
+      expect(jobPayQueueFilterMessageKey(filter)).toBe(`hr.jobPay.queue.${filter}`);
+      expect(jobPayQueueFilterTabLabelKey(filter)).toBe(`hr.jobPay.queue.tab.${filter}`);
     }
     for (const basis of HR_JOB_PAY_CHANGE_PAY_BASES) {
       expect(jobPayBasisMessageKey(basis)).toBe(`hr.jobPay.payBasis.${basis}`);
@@ -653,9 +746,9 @@ describe('Stage 43 S43-4: VN + Global Adaptive Preview, BigInt Money Formatting,
 
 describe('Stage 43 S43-4: RBAC, Offline 0-RPC Guard, MFA Step-Up Approve, Reject/Cancel/ApplyDue & Error Classification', () => {
   function makeMockClient() {
-    const employeesList = vi.fn(async () => ({ items: [] }));
-    const departmentsList = vi.fn(async () => ({ items: [] }));
-    const locationsList = vi.fn(async () => ({ items: [] }));
+    const employeesList = vi.fn(async () => []);
+    const departmentsList = vi.fn(async () => []);
+    const locationsList = vi.fn(async () => ({ locations: [] }));
     const list = vi.fn(async () => ({ items: [makeChangeView()] }));
     const preview = vi.fn(async () => makeVnPreview());
     const create = vi.fn(async () => makeChangeView());
@@ -683,12 +776,7 @@ describe('Stage 43 S43-4: RBAC, Offline 0-RPC Guard, MFA Step-Up Approve, Reject
     );
     const brief = vi.fn(
       async (): Promise<HrJobPayChangeBriefResult> =>
-        buildDeterministicJobPayChangeBrief({
-          preview: makeVnPreview(),
-          locale: 'vi',
-          reason: 'not_requested',
-          changeId: CHANGE_ID_1,
-        }),
+        buildDeterministicJobPayChangeBrief(makeVnPreview(), 'vi', 'not_requested'),
     );
     const timelineGet = vi.fn(
       async (): Promise<HrTimelineResult> => ({
@@ -818,7 +906,7 @@ describe('Stage 43 S43-4: RBAC, Offline 0-RPC Guard, MFA Step-Up Approve, Reject
     expect(mocks.timelineGet).not.toHaveBeenCalled();
   });
 
-  it('handles STEP_UP_REQUIRED (MFA) on approve and classifies all Stage 43 error codes', async () => {
+  it('handles STEP_UP_REQUIRED (MFA) on approve and classifies all real Stage 43 kernel error codes', async () => {
     const mocks = makeMockClient();
     const onKernelError = vi.fn();
     mocks.approve.mockRejectedValueOnce({ code: 'STEP_UP_REQUIRED', status: 403, message: 'MFA' });
@@ -844,39 +932,49 @@ describe('Stage 43 S43-4: RBAC, Offline 0-RPC Guard, MFA Step-Up Approve, Reject
 
     const codeExpectations = [
       ['HR_SELF_APPROVAL_BLOCKED', 'self-approval'],
-      ['HR_MANAGER_CYCLE', 'manager-cycle'],
-      ['HR_PAYROLL_LOCKED', 'locked-payroll'],
-      ['HR_JOB_PAY_CHANGE_NOT_PENDING', 'not-pending'],
-      ['HR_JOB_PAY_CHANGE_TERMINAL', 'terminal-status'],
-      ['HR_AMOUNT_PRECISION', 'amount-precision'],
-      ['HR_RATE_REQUIRED', 'rate-required'],
-      ['HR_EMPLOYMENT_CONFLICT', 'employment-conflict'],
-      ['HR_ADDENDUM_ALREADY_SYNCED', 'addendum-synced'],
-      ['RATE_LIMITED', 'rate-limited'],
+      ['HR_MANAGER_CYCLE_DETECTED', 'manager-cycle'],
+      ['HR_RUN_NOT_DRAFT', 'locked-payroll'],
+      ['HR_PAYROLL_MONTH_LOCKED', 'locked-payroll'],
+      ['HR_LIFECYCLE_CHANGE_NOT_PENDING', 'not-pending'],
+      ['HR_LIFECYCLE_CHANGE_TERMINAL', 'terminal-status'],
+      ['HR_LIFECYCLE_CHANGE_CLOSED', 'terminal-status'],
+      ['HR_LIFECYCLE_CHANGE_NO_DELTA', 'no-delta'],
+      ['HR_LIFECYCLE_CHANGE_AMOUNT_PRECISION', 'amount-precision'],
+      ['HR_LIFECYCLE_CHANGE_RATE_REQUIRED', 'rate-required'],
+      ['HR_LIFECYCLE_CHANGE_EMPLOYMENT_CONFLICT', 'employment-conflict'],
+      ['HR_LIFECYCLE_CHANGE_ADDENDUM_SYNCED', 'addendum-synced'],
+      ['HR_LIFECYCLE_CHANGE_NOT_FOUND', 'not-found'],
+      ['HR_EMPLOYEE_NOT_FOUND', 'not-found'],
       ['NOT_FOUND', 'not-found'],
+      ['RATE_LIMITED', 'rate-limited'],
     ] as const;
 
     for (const [code, expectedReason] of codeExpectations) {
       const classified = classifyJobPayChangeError({ code, status: 400, message: code });
-      expect(classified.reason).toBe(expectedReason);
+      expect(classified.reason, code).toBe(expectedReason);
       expect(jobPayChangeFailureMessageKey(classified.reason)).toMatch(/^hr\./);
     }
   });
 });
 
-describe('Stage 43 S43-4: Strictly Salary-Free Staff Projection & Lifecycle Timeline Filtering', () => {
+describe('Stage 43 S43-4: Strictly Salary-Free Staff Projection, Closed-Event Filtering & Localized Timeline Titles', () => {
   it('strips all pay rates, baseWage, currency, pay-only events, and pay subtitles in salary-free mode', () => {
     const rawEvents = makeTimelineEvents();
     const safeEvents = projectSalaryFreeTimelineEvents(rawEvents);
 
     // Pay-only raise event ('ev-raise-only') must be excluded completely
-    expect(safeEvents.map((e) => e.id)).toEqual(['ev-hire', 'ev-promotion', 'ev-addendum']);
+    expect(safeEvents.map((e) => e.id)).toEqual([
+      'ev-hire',
+      'ev-promotion',
+      'ev-rejected',
+      'ev-addendum',
+    ]);
 
     for (const ev of safeEvents) {
-      expect(ev.metadata.baseWage).toBeUndefined();
-      expect(ev.metadata.previousPayRate).toBeUndefined();
-      expect(ev.metadata.newPayRate).toBeUndefined();
-      expect(ev.metadata.currency).toBeUndefined();
+      expect('baseWage' in ev.metadata).toBe(false);
+      expect('previousPayRate' in ev.metadata).toBe(false);
+      expect('newPayRate' in ev.metadata).toBe(false);
+      expect('currency' in ev.metadata).toBe(false);
       if (ev.subtitle) {
         expect(ev.subtitle).not.toMatch(/VND|USD|₫|\$|lương|salary|wage/i);
       }
@@ -891,10 +989,22 @@ describe('Stage 43 S43-4: Strictly Salary-Free Staff Projection & Lifecycle Time
     expect(safeEvents.find((e) => e.id === 'ev-hire')?.subtitle).toBeNull();
     expect(safeEvents.find((e) => e.id === 'ev-addendum')?.subtitle).toBeNull();
 
+    // Closed job-pay events (rejected/cancelled) are identified for default-hidden toggle
+    expect(isClosedJobPayTimelineEvent(rawEvents[3]!)).toBe(true);
+    expect(isClosedJobPayTimelineEvent(rawEvents[2]!)).toBe(false);
+
+    // Localized timeline titles resolve server code titles cleanly and preserve free text
+    expect(resolveTimelineEventTitleKey(rawEvents[0]!)).toBe(
+      'hr.jobPay.timeline.contractType.indefinite',
+    );
+    expect(resolveTimelineEventTitleKey(rawEvents[1]!)).toBe('hr.jobPay.kind.raise');
+    expect(resolveTimelineEventTitleKey(rawEvents[2]!)).toBe('hr.jobPay.kind.promotion');
+    expect(resolveTimelineEventTitleKey(rawEvents[4]!)).toBeNull();
+
     // Category filter works cleanly
-    expect(filterTimelineEventsByCategory(rawEvents, 'all')).toHaveLength(4);
-    expect(filterTimelineEventsByCategory(rawEvents, 'job_pay_change')).toHaveLength(2);
-    expect(filterTimelineEventsByCategory(rawEvents, 'addendum_issued')).toHaveLength(1);
+    expect(filterTimelineEvents(rawEvents, 'all')).toHaveLength(5);
+    expect(filterTimelineEvents(rawEvents, 'job_pay_change')).toHaveLength(3);
+    expect(filterTimelineEvents(rawEvents, 'addendum_issued')).toHaveLength(1);
   });
 
   it('projects strictly salary-free job & org milestones for staff views from HrSelfProfile', () => {
@@ -960,7 +1070,7 @@ describe('Stage 43 S43-4: 5-Trigger Sensitive Cache Purge & gcTime: 0', () => {
       hrJobPayChangeLocationsQueryKey('https://app.ludy.vn', 'acme', USER_APPROVER_ID),
       hrJobPayChangeTimelineQueryKey('https://app.ludy.vn', 'acme', USER_APPROVER_ID, EMP_ID_1, true),
       hrJobPayChangePreviewQueryKey('https://app.ludy.vn', 'acme', USER_APPROVER_ID, EMP_ID_1, 'h1'),
-      hrJobPayChangeBriefQueryKey('https://app.ludy.vn', 'acme', USER_APPROVER_ID, CHANGE_ID_1, 'vi'),
+      hrJobPayChangeBriefQueryKey('https://app.ludy.vn', 'acme', USER_APPROVER_ID, CHANGE_ID_1, 'vi', true),
     ];
 
     for (const trigger of JOB_PAY_CHANGE_CACHE_PURGE_TRIGGERS) {
@@ -985,7 +1095,7 @@ describe('Stage 43 S43-4: 5-Trigger Sensitive Cache Purge & gcTime: 0', () => {
     expect(qc.getQueryData(keys[2]!)).toBeUndefined();
   });
 
-  it('wires 5-trigger cache purge, gcTime: 0, and session.stepUpMfa() across HR screens', () => {
+  it('wires 5-trigger cache purge, gcTime: 0, stable refresh guards, and MFA-safe AppState handling across HR screens', () => {
     const workspaceSrc = readFileSync(
       join(MOBILE_ROOT, 'src/screens/hr/HrWorkspaceScreen.tsx'),
       'utf8',
@@ -1011,10 +1121,15 @@ describe('Stage 43 S43-4: 5-Trigger Sensitive Cache Purge & gcTime: 0', () => {
     );
     expect(sectionSrc).toContain('gcTime: HR_JOB_PAY_CHANGE_GC_TIME_MS');
     expect(sectionSrc).toContain('session.stepUpMfa()');
-    expect(sectionSrc).toContain("purgeJobPayChangeQueriesForTrigger(qc, 'app-background')");
-    expect(sectionSrc).toContain("purgeJobPayChangeQueriesForTrigger(qc, 'session-inactive')");
-    expect(sectionSrc).toContain("purgeJobPayChangeQueriesForTrigger(qc, 'org-switch')");
-    expect(sectionSrc).toContain("purgeJobPayChangeQueriesForTrigger(qc, 'tab-leave')");
+    expect(sectionSrc).toContain('purgeJobPayChangeQueriesForTrigger(qc, trigger)');
+    expect(sectionSrc).toContain("wipeVolatileStateAndPurge('org-switch')");
+    expect(sectionSrc).toContain("wipeVolatileStateAndPurge('tab-leave')");
+    expect(sectionSrc).toContain("wipeVolatileStateAndPurge('app-background')");
+    expect(sectionSrc).toContain("wipeVolatileStateAndPurge('lock')");
+    expect(sectionSrc).toContain("wipeVolatileStateAndPurge('session-inactive')");
+    expect(sectionSrc).toContain('lastRefreshSignalRef');
+    expect(sectionSrc).toContain('mfaEpochRef');
+    expect(sectionSrc).toContain('isAppActive');
 
     const timelineSrc = readFileSync(
       join(MOBILE_ROOT, 'src/screens/hr/HrEmployeeTimelineSheet.tsx'),
@@ -1022,6 +1137,8 @@ describe('Stage 43 S43-4: 5-Trigger Sensitive Cache Purge & gcTime: 0', () => {
     );
     expect(timelineSrc).toContain('gcTime: HR_JOB_PAY_CHANGE_GC_TIME_MS');
     expect(timelineSrc).toContain('projectSalaryFreeTimelineEvents');
+    expect(timelineSrc).toContain('isClosedJobPayTimelineEvent');
+    expect(timelineSrc).toContain('resolveTimelineEventTitleKey');
   });
 });
 

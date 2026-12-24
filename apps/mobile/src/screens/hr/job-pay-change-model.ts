@@ -210,10 +210,35 @@ export function resolvePayrollEffectiveMonth(effectiveOn: string): {
   if (!isValidLocalIsoDate(trimmed)) {
     return { payrollEffectiveMonth: '', isMidMonth: false };
   }
+  const isMidMonth = trimmed.slice(8, 10) !== '01';
+  if (!isMidMonth) {
+    return {
+      payrollEffectiveMonth: trimmed.slice(0, 7),
+      isMidMonth: false,
+    };
+  }
+  const nextFirst = firstOfNextMonthIso(trimmed);
   return {
-    payrollEffectiveMonth: trimmed.slice(0, 7),
-    isMidMonth: trimmed.slice(8, 10) !== '01',
+    payrollEffectiveMonth: nextFirst.slice(0, 7),
+    isMidMonth: true,
   };
+}
+
+/**
+ * Selects the decimal rate matching the specified pay basis so hourly/piece-rate
+ * rows never display a stale `baseWage` snapshot as the before/after figure.
+ */
+export function resolvePayRateForBasis(
+  basis: HrJobPayChangePayBasis | null | undefined,
+  rates: {
+    baseWage?: string | null;
+    hourlyRate?: string | null;
+    pieceRate?: string | null;
+  },
+): string | null {
+  if (basis === 'hourly') return rates.hourlyRate ?? null;
+  if (basis === 'piece_rate') return rates.pieceRate ?? null;
+  return rates.baseWage ?? null;
 }
 
 /**
@@ -442,6 +467,7 @@ export function classifyJobPayChangeError(error: unknown): {
   }
   const { code, status, message } = readErrorCodeAndStatus(error);
   if (
+    code === 'HR_SELF_APPROVAL_BLOCKED' ||
     code === 'HR_SELF_APPROVAL_FORBIDDEN' ||
     code === 'SELF_APPROVAL_FORBIDDEN' ||
     code === 'HR_STAGE6B_SELF_APPROVAL' ||
@@ -454,8 +480,8 @@ export function classifyJobPayChangeError(error: unknown): {
     return { reason: 'manager-cycle', code, status, message };
   }
   if (
+    code === 'HR_RUN_NOT_DRAFT' ||
     code === 'HR_PAYROLL_MONTH_LOCKED' ||
-    code === 'HR_LIFECYCLE_CHANGE_CLOSED' ||
     code === 'HR_PAYROLL_RUN_LOCKED'
   ) {
     return { reason: 'locked-payroll', code, status, message };
@@ -463,7 +489,7 @@ export function classifyJobPayChangeError(error: unknown): {
   if (code === 'HR_LIFECYCLE_CHANGE_NOT_PENDING') {
     return { reason: 'not-pending', code, status, message };
   }
-  if (code === 'HR_LIFECYCLE_CHANGE_TERMINAL') {
+  if (code === 'HR_LIFECYCLE_CHANGE_TERMINAL' || code === 'HR_LIFECYCLE_CHANGE_CLOSED') {
     return { reason: 'terminal-status', code, status, message };
   }
   if (code === 'HR_LIFECYCLE_CHANGE_NO_DELTA') {
@@ -482,11 +508,13 @@ export function classifyJobPayChangeError(error: unknown): {
     return { reason: 'addendum-synced', code, status, message };
   }
   if (
+    code === 'NOT_FOUND' ||
     code === 'HR_LIFECYCLE_CHANGE_NOT_FOUND' ||
     code === 'HR_EMPLOYEE_NOT_FOUND' ||
     code === 'HR_EMPLOYMENT_NOT_FOUND' ||
     code === 'HR_MANAGER_NOT_FOUND' ||
-    code === 'HR_DEPARTMENT_NOT_FOUND'
+    code === 'HR_DEPARTMENT_NOT_FOUND' ||
+    status === 404
   ) {
     return { reason: 'not-found', code, status, message };
   }
@@ -581,24 +609,31 @@ export function buildJobPayChangePreviewInput(
       : undefined;
 
   let newBaseWage: string | undefined;
-  if (draft.newBaseWage.trim().length > 0) {
-    const parsed = normalizeStage43MoneyInput(draft.newBaseWage);
-    if (!parsed) return { ok: false, reason: 'validation' };
-    newBaseWage = parsed;
-  }
-
   let newHourlyRate: string | undefined;
-  if (draft.newHourlyRate.trim().length > 0) {
-    const parsed = normalizeStage43MoneyInput(draft.newHourlyRate);
-    if (!parsed) return { ok: false, reason: 'validation' };
-    newHourlyRate = parsed;
+  let newPieceRate: string | undefined;
+
+  if (newPayBasis === undefined || newPayBasis === 'monthly') {
+    if (draft.newBaseWage.trim().length > 0) {
+      const parsed = normalizeStage43MoneyInput(draft.newBaseWage);
+      if (!parsed) return { ok: false, reason: 'validation' };
+      newBaseWage = parsed;
+    }
   }
 
-  let newPieceRate: string | undefined;
-  if (draft.newPieceRate.trim().length > 0) {
-    const parsed = normalizeStage43MoneyInput(draft.newPieceRate);
-    if (!parsed) return { ok: false, reason: 'validation' };
-    newPieceRate = parsed;
+  if (newPayBasis === undefined || newPayBasis === 'hourly') {
+    if (draft.newHourlyRate.trim().length > 0) {
+      const parsed = normalizeStage43MoneyInput(draft.newHourlyRate);
+      if (!parsed) return { ok: false, reason: 'validation' };
+      newHourlyRate = parsed;
+    }
+  }
+
+  if (newPayBasis === undefined || newPayBasis === 'piece_rate') {
+    if (draft.newPieceRate.trim().length > 0) {
+      const parsed = normalizeStage43MoneyInput(draft.newPieceRate);
+      if (!parsed) return { ok: false, reason: 'validation' };
+      newPieceRate = parsed;
+    }
   }
 
   const hasAnyDelta = Boolean(
@@ -818,10 +853,10 @@ export function buildDeterministicJobPayChangeBrief(
       llmCost: 0,
       aliases: [],
       summaryVi: preview.isMidMonth
-        ? `Ngày hiệu lực ${preview.effectiveOn} rơi vào giữa tháng (${preview.payrollEffectiveMonth}), bảng lương sẽ tính tỷ lệ ngày.`
+        ? `Ngày hiệu lực ${preview.effectiveOn} rơi vào giữa tháng; kỳ lương áp dụng bắt đầu từ ${preview.payrollEffectiveMonth} (có ước tính chênh lệch tỷ lệ giữa tháng).`
         : `Ngày hiệu lực ${preview.effectiveOn} trùng đầu tháng (${preview.payrollEffectiveMonth}), không cần tách tỷ lệ giữa tháng.`,
       summaryEn: preview.isMidMonth
-        ? `Effective date ${preview.effectiveOn} falls mid-month (${preview.payrollEffectiveMonth}); payroll will pro-rate the month.`
+        ? `Effective date ${preview.effectiveOn} falls mid-month; payroll activates in ${preview.payrollEffectiveMonth} with an estimated mid-month pro-rata delta.`
         : `Effective date ${preview.effectiveOn} starts on the 1st of ${preview.payrollEffectiveMonth} with no mid-month split.`,
     },
     {
@@ -929,6 +964,83 @@ export function isSelfApprovalBlockedForChange(
   if (userId && change.createdBy && change.createdBy === userId) return true;
   if (selfEmployeeId && change.employeeId === selfEmployeeId) return true;
   return false;
+}
+
+/**
+ * Mirrors server four-eyes + sole-owner OPC policy (`assertStage6bNotSelfApprover`):
+ * - `admin` self-approval is blocked client-side and server-side.
+ * - `owner` keeps Approve enabled with an advisory notice so single-owner OPCs can approve,
+ *   while multi-owner/admin orgs are enforced server-side (`HR_SELF_APPROVAL_BLOCKED`).
+ */
+export function canSubmitApproveForRole(
+  change: Pick<HrJobPayChangeView, 'createdBy' | 'employeeId'>,
+  role: OrgRole,
+  userId: string | null,
+  selfEmployeeId: string | null,
+): {
+  allowed: boolean;
+  showSelfApprovalNotice: boolean;
+  isOwnerAdvisory: boolean;
+} {
+  if (!canManageJobPayChanges(role)) {
+    return { allowed: false, showSelfApprovalNotice: false, isOwnerAdvisory: false };
+  }
+  const isSelf = isSelfApprovalBlockedForChange(change, userId, selfEmployeeId);
+  if (!isSelf) {
+    return { allowed: true, showSelfApprovalNotice: false, isOwnerAdvisory: false };
+  }
+  if (role === 'owner') {
+    return { allowed: true, showSelfApprovalNotice: true, isOwnerAdvisory: true };
+  }
+  return { allowed: false, showSelfApprovalNotice: true, isOwnerAdvisory: false };
+}
+
+export function isClosedJobPayTimelineEvent(
+  event: Pick<HrTimelineEvent, 'kind' | 'status'>,
+): boolean {
+  return (
+    event.kind === 'job_pay_change' &&
+    (event.status === 'rejected' || event.status === 'cancelled')
+  );
+}
+
+export function isHrJobPayChangeStatus(raw: string): raw is HrJobPayChangeStatus {
+  return (HR_JOB_PAY_CHANGE_STATUSES as readonly string[]).includes(raw);
+}
+
+const TIMELINE_CONTRACT_TYPE_KEYS: Record<string, MessageKey> = {
+  indefinite: 'hr.jobPay.timeline.contractType.indefinite',
+  fixed_term: 'hr.jobPay.timeline.contractType.fixed_term',
+  probation: 'hr.jobPay.timeline.contractType.probation',
+  seasonal: 'hr.jobPay.timeline.contractType.seasonal',
+  part_time: 'hr.jobPay.timeline.contractType.part_time',
+  contractor: 'hr.jobPay.timeline.contractType.contractor',
+};
+
+const TIMELINE_PROBATION_DECISION_KEYS: Record<string, MessageKey> = {
+  passed: 'hr.jobPay.timeline.probationDecision.passed',
+  extended: 'hr.jobPay.timeline.probationDecision.extended',
+  terminated: 'hr.jobPay.timeline.probationDecision.terminated',
+  failed: 'hr.jobPay.timeline.probationDecision.failed',
+  pending: 'hr.jobPay.timeline.probationDecision.pending',
+};
+
+export function resolveTimelineEventTitleKey(
+  event: Pick<HrTimelineEvent, 'kind' | 'title'>,
+): MessageKey | null {
+  if (event.kind === 'job_pay_change') {
+    if ((HR_JOB_PAY_CHANGE_KINDS as readonly string[]).includes(event.title)) {
+      return jobPayChangeKindMessageKey(event.title as HrJobPayChangeKind);
+    }
+    return null;
+  }
+  if (event.kind === 'employment_started') {
+    return TIMELINE_CONTRACT_TYPE_KEYS[event.title] ?? null;
+  }
+  if (event.kind === 'probation_reviewed') {
+    return TIMELINE_PROBATION_DECISION_KEYS[event.title] ?? null;
+  }
+  return null;
 }
 
 export function filterJobPayChanges(
@@ -1198,6 +1310,23 @@ export function jobPayQueueFilterMessageKey(filter: HrJobPayChangeQueueFilter): 
       return 'hr.jobPay.queue.cancelled';
     case 'rejected':
       return 'hr.jobPay.queue.rejected';
+  }
+}
+
+export function jobPayQueueFilterTabLabelKey(filter: HrJobPayChangeQueueFilter): MessageKey {
+  switch (filter) {
+    case 'all':
+      return 'hr.jobPay.queue.tab.all';
+    case 'pending_approval':
+      return 'hr.jobPay.queue.tab.pending_approval';
+    case 'scheduled':
+      return 'hr.jobPay.queue.tab.scheduled';
+    case 'applied':
+      return 'hr.jobPay.queue.tab.applied';
+    case 'cancelled':
+      return 'hr.jobPay.queue.tab.cancelled';
+    case 'rejected':
+      return 'hr.jobPay.queue.tab.rejected';
   }
 }
 

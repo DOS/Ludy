@@ -33,9 +33,16 @@ import {
   filterTimelineEvents,
   formatJobPayOptionalMoney,
   HR_TIMELINE_FILTER_CATEGORIES,
+  isClosedJobPayTimelineEvent,
+  isHrJobPayChangeStatus,
+  jobPayBasisMessageKey,
   jobPayChangeFailureMessageKey,
   jobPayChangeKindMessageKey,
+  jobPayChangeStatusMessageKey,
+  jobPayChangeStatusTone,
   projectSalaryFreeTimelineEvents,
+  resolvePayRateForBasis,
+  resolveTimelineEventTitleKey,
   timelineFilterCategoryMessageKey,
   type HrJobPayChangeView,
   type HrTimelineEvent,
@@ -93,6 +100,7 @@ export function HrEmployeeTimelineSheet(props: HrEmployeeTimelineSheetProps) {
   const todayIso = vietnamTodayDate();
 
   const [categoryFilter, setCategoryFilter] = useState<HrTimelineFilterCategory>('all');
+  const [showClosedChanges, setShowClosedChanges] = useState(false);
   const revokedNotifiedRef = useRef<string | null>(null);
   const currentScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${employeeId}`;
   const scopeRef = useRef(currentScope);
@@ -100,6 +108,7 @@ export function HrEmployeeTimelineSheet(props: HrEmployeeTimelineSheetProps) {
 
   useEffect(() => {
     setCategoryFilter('all');
+    setShowClosedChanges(false);
     revokedNotifiedRef.current = null;
   }, [serverUrl, orgSlug, userId, employeeId]);
 
@@ -178,15 +187,23 @@ export function HrEmployeeTimelineSheet(props: HrEmployeeTimelineSheetProps) {
     [upcomingScheduledChanges, employeeId],
   );
 
+  const closedJobPayCount = useMemo(() => {
+    const rawEvents: readonly HrTimelineEvent[] = timelineQuery.data?.events ?? [];
+    const base = salaryShown ? rawEvents : projectSalaryFreeTimelineEvents(rawEvents);
+    return base.filter((ev) => isClosedJobPayTimelineEvent(ev)).length;
+  }, [timelineQuery.data?.events, salaryShown]);
+
   const visibleEvents = useMemo(() => {
     const rawEvents: readonly HrTimelineEvent[] = timelineQuery.data?.events ?? [];
-    if (!salaryShown) {
-      const safe = projectSalaryFreeTimelineEvents(rawEvents);
-      if (categoryFilter === 'all') return safe;
-      return safe.filter((ev) => ev.kind === categoryFilter);
-    }
-    return filterTimelineEvents(rawEvents, categoryFilter);
-  }, [timelineQuery.data?.events, salaryShown, categoryFilter]);
+    const base = salaryShown
+      ? filterTimelineEvents(rawEvents, categoryFilter)
+      : (() => {
+          const safe = projectSalaryFreeTimelineEvents(rawEvents);
+          return categoryFilter === 'all' ? safe : safe.filter((ev) => ev.kind === categoryFilter);
+        })();
+    if (showClosedChanges) return base;
+    return base.filter((ev) => !isClosedJobPayTimelineEvent(ev));
+  }, [timelineQuery.data?.events, salaryShown, categoryFilter, showClosedChanges]);
 
   if (!canManage) {
     return (
@@ -243,10 +260,21 @@ export function HrEmployeeTimelineSheet(props: HrEmployeeTimelineSheetProps) {
 
           {scheduledForEmployee.map((item) => {
             const itemCurrency = resolveHrCurrency(item.currency, displayCurrency);
+            const previousBasis = item.previousPayBasis ?? 'monthly';
+            const nextBasis = item.newPayBasis ?? previousBasis;
+            const payBasisChanged = Boolean(
+              item.newPayBasis &&
+                item.previousPayBasis &&
+                item.newPayBasis !== item.previousPayBasis,
+            );
             const beforePay =
               salaryShown
                 ? formatJobPayOptionalMoney(
-                    item.previousBaseWage ?? item.previousHourlyRate ?? item.previousPieceRate,
+                    resolvePayRateForBasis(previousBasis, {
+                      baseWage: item.previousBaseWage,
+                      hourlyRate: item.previousHourlyRate,
+                      pieceRate: item.previousPieceRate,
+                    }),
                     itemCurrency,
                     locale,
                   )
@@ -254,7 +282,11 @@ export function HrEmployeeTimelineSheet(props: HrEmployeeTimelineSheetProps) {
             const afterPay =
               salaryShown
                 ? formatJobPayOptionalMoney(
-                    item.newBaseWage ?? item.newHourlyRate ?? item.newPieceRate,
+                    resolvePayRateForBasis(nextBasis, {
+                      baseWage: item.newBaseWage,
+                      hourlyRate: item.newHourlyRate,
+                      pieceRate: item.newPieceRate,
+                    }),
                     itemCurrency,
                     locale,
                   )
@@ -291,9 +323,19 @@ export function HrEmployeeTimelineSheet(props: HrEmployeeTimelineSheetProps) {
                   </Text>
                 ) : null}
 
+                {salaryShown && payBasisChanged ? (
+                  <Text style={[styles.meta, { color: palette.muted }]}>
+                    {t('hr.jobPay.queue.payBasisLine', {
+                      before: t(jobPayBasisMessageKey(previousBasis)),
+                      after: t(jobPayBasisMessageKey(nextBasis)),
+                    })}
+                  </Text>
+                ) : null}
+
                 {salaryShown && afterPay ? (
                   <Text style={[styles.meta, { color: palette.text }]}>
-                    {t('hr.jobPay.timeline.payDetail', {
+                    {t('hr.jobPay.queue.payChangeLine', {
+                      basis: t(jobPayBasisMessageKey(nextBasis)),
                       before: beforePay ?? t('hr.jobPay.queue.unassigned'),
                       after: afterPay,
                     })}
@@ -351,6 +393,20 @@ export function HrEmployeeTimelineSheet(props: HrEmployeeTimelineSheetProps) {
         ))}
       </ScrollView>
 
+      {closedJobPayCount > 0 ? (
+        <View style={styles.actionsRow}>
+          <ChoiceChip
+            label={
+              showClosedChanges
+                ? t('hr.jobPay.timeline.hideClosed', { count: String(closedJobPayCount) })
+                : t('hr.jobPay.timeline.showClosed', { count: String(closedJobPayCount) })
+            }
+            selected={showClosedChanges}
+            onPress={() => setShowClosedChanges((prev) => !prev)}
+          />
+        </View>
+      ) : null}
+
       {isReadOnly ? (
         <Banner tone="warn">
           <Body tone="warning">{t('hr.jobPay.offlineNotice')}</Body>
@@ -391,6 +447,13 @@ export function HrEmployeeTimelineSheet(props: HrEmployeeTimelineSheetProps) {
                 ? formatJobPayOptionalMoney(rawMeta.baseWage, evCurrency, locale)
                 : null;
 
+            const titleKey = resolveTimelineEventTitleKey(ev);
+            const displayTitle = titleKey ? t(titleKey) : ev.title;
+            const jobPayStatus =
+              ev.kind === 'job_pay_change' && isHrJobPayChangeStatus(ev.status)
+                ? ev.status
+                : null;
+
             return (
               <View
                 key={ev.id}
@@ -401,10 +464,19 @@ export function HrEmployeeTimelineSheet(props: HrEmployeeTimelineSheetProps) {
               >
                 <View style={styles.row}>
                   <Text style={[styles.body, { color: palette.text, fontWeight: '700', flex: 1 }]}>
-                    {ev.title}
+                    {displayTitle}
                   </Text>
                   <Badge tone="info" label={formatDateShort(ev.occurredOn, locale)} />
                 </View>
+
+                {jobPayStatus ? (
+                  <View style={styles.actionsRow}>
+                    <Badge
+                      tone={jobPayChangeStatusTone(jobPayStatus)}
+                      label={t(jobPayChangeStatusMessageKey(jobPayStatus))}
+                    />
+                  </View>
+                ) : null}
 
                 {ev.subtitle ? (
                   <Text style={[styles.meta, { color: palette.muted }]}>{ev.subtitle}</Text>
