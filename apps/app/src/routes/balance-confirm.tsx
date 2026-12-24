@@ -77,6 +77,10 @@ export interface BalanceConfirmFormValues {
 
 export type BalanceConfirmInvalidField = 'responderName' | 'claimedAmount' | 'disputeNote';
 
+// Orgless public view DTO (zBalanceConfirmationPublicView) currently carries currency without localizationPack
+// (zero-migration / zero-protected-path scope for #12343). Because VN pack enforces VND (org-locale.ts),
+// non-VND currency is strictly a Global pack org; Global+VND public links can be driven explicitly once
+// balance_confirmation_public_view exposes localizationPack in a dedicated migration.
 export function isGlobalPublicBalanceConfirmation(
   view: Pick<BalanceConfirmationPublicView, 'currency'>,
 ): boolean {

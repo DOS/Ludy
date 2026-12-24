@@ -163,8 +163,10 @@ export function resolveDisplayAccountCode(
   },
 ): string {
   const role = accountCode === '131' ? 'accounts_receivable' : 'accounts_payable';
-  if (options?.regime && isInternationalRegime(options.regime)) {
-    return accountFor(options.regime, role);
+  // Explicit books regime always takes precedence so a Global org still on TT133/TT99 books
+  // displays the actual queried ledger code (131/331) rather than 1100/2000.
+  if (options?.regime !== undefined) {
+    return isInternationalRegime(options.regime) ? accountFor(options.regime, role) : accountCode;
   }
   if (options?.localizationPack === 'global') {
     return accountFor('us_gaap', role);

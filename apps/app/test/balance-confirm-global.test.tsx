@@ -328,6 +328,18 @@ describe('Balance Confirmation Global pack UI & accessibility (#12343)', () => {
     expect(apHtml).toContain('2000 - Accounts payable');
     expect(apHtml).toContain('ACCOUNTS PAYABLE BALANCE CONFIRMATION (2000)');
     expect(apHtml).not.toContain('SOCIALIST REPUBLIC OF VIETNAM');
+
+    const globalVndOverrideHtml = renderToStaticMarkup(
+      <IntlProvider locale="en" messages={catalog('en')} timeZone="UTC">
+        <BalanceConfirmView
+          state={{ kind: 'ok', view: globalPublicView({ direction: '131', currency: 'VND' }) }}
+          isGlobalPack={true}
+        />
+      </IntlProvider>,
+    );
+    expect(globalVndOverrideHtml).toContain('1100 - Accounts receivable');
+    expect(globalVndOverrideHtml).toContain('ACCOUNTS RECEIVABLE BALANCE CONFIRMATION (1100)');
+    expect(globalVndOverrideHtml).not.toContain('SOCIALIST REPUBLIC OF VIETNAM');
   });
 
   it('maintains 1:1 en.ts/vi.ts key parity and zero em dashes across balanceConfirmation and balanceConfirmPage', () => {

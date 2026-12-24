@@ -457,6 +457,12 @@ export function PartyBalanceConfirmationDialog({
 
   const invalidRange = fromDate > asOfDate;
   const data = load.data;
+  // Once the server snapshot resolves the entity's effective books regime, let the queried account code
+  // in wording.subtitle take precedence so a Global org on legacy TT133/TT99 books shows 131/331 rather than 1100/2000.
+  const useIntlAccountLabels =
+    data !== undefined
+      ? /\((?:Account|Tài khoản)\s+(?:1100|2000)\)/.test(data.wording.subtitle)
+      : isGlobal;
 
   const createOnlineLink = useMutation({
     mutationFn: (vars: { fromDate: string; asOfDate: string; direction: PartyBalanceConfirmationAccount }) =>
@@ -687,8 +693,8 @@ export function PartyBalanceConfirmationDialog({
                   onChange={(e) => setAccountCode(e.target.value as PartyBalanceConfirmationAccount)}
                   aria-label={t('account')}
                 >
-                  <NativeSelectOption value="131">{isGlobal ? t('account1100') : t('account131')}</NativeSelectOption>
-                  <NativeSelectOption value="331">{isGlobal ? t('account2000') : t('account331')}</NativeSelectOption>
+                  <NativeSelectOption value="131">{useIntlAccountLabels ? t('account1100') : t('account131')}</NativeSelectOption>
+                  <NativeSelectOption value="331">{useIntlAccountLabels ? t('account2000') : t('account331')}</NativeSelectOption>
                 </NativeSelect>
               </div>
               <div className="flex flex-wrap gap-2">

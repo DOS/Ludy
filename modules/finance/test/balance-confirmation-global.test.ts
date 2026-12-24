@@ -199,6 +199,9 @@ describe('Balance Confirmation Global pack (1100/2000) & bilingual parity (#1234
     expect(resolveDisplayAccountCode('331', { regime: 'ifrs_sme', localizationPack: 'global' })).toBe('2000');
     expect(resolveDisplayAccountCode('131', { localizationPack: 'global' })).toBe('1100');
     expect(resolveDisplayAccountCode('331', { localizationPack: 'global' })).toBe('2000');
+    // Explicit TT133/TT99 regime takes precedence even on a Global org with legacy VN books.
+    expect(resolveDisplayAccountCode('131', { regime: 'tt133', localizationPack: 'global' })).toBe('131');
+    expect(resolveDisplayAccountCode('331', { regime: 'tt99', localizationPack: 'global' })).toBe('331');
   });
 
   it('emits clean English international wording for Global AR (1100) and AP (2000) with zero VN boilerplate or em dashes', () => {
