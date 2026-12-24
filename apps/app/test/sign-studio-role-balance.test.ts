@@ -57,8 +57,12 @@ vitest.mock('../src/lib/api.ts', async () => {
   };
 });
 
+const pdfLoader = vitest.hoisted(() => ({
+  loadPdfDocument: vitest.fn((_bytes: Uint8Array) => new Promise(() => {})),
+}));
+
 vitest.mock('../src/lib/sign-pdf.ts', () => ({
-  loadPdfDocument: vitest.fn(() => new Promise(() => {})),
+  loadPdfDocument: (bytes: Uint8Array) => pdfLoader.loadPdfDocument(bytes),
   PDF_UNSUPPORTED_IMAGE_DECODER_ERROR: 'PDF_UNSUPPORTED_IMAGE_DECODER_ERROR',
 }));
 
@@ -228,32 +232,46 @@ describe('studio-role-balance helper (#12409)', () => {
     });
   });
 
-  it('flags a signer whose only placed fields are optional or read-only formula outputs', () => {
+  it('aligns zero-field warning with checkSendReadiness (warns on date/text/formula-only signers, accepts optional signature or stamp)', () => {
     const signers: StudioRoleBalanceSignerInput[] = [
-      { id: 's-opt', name: 'Optional Only', signerRole: 'signer' },
+      { id: 's-date', name: 'Date Only', signerRole: 'signer' },
       { id: 's-formula', name: 'Formula Only', signerRole: 'signer' },
-      { id: 's-input', name: 'Required Input', signerRole: 'signer' },
+      { id: 's-opt-sig', name: 'Optional Signature', signerRole: 'signer' },
+      { id: 's-stamp', name: 'Company Stamp', signerRole: 'signer' },
     ];
     const fields: StudioRoleBalanceFieldInput[] = [
-      { localId: 'f-opt', signerId: 's-opt', fieldType: 'text', pageNumber: 1, required: false },
+      { localId: 'f-date', signerId: 's-date', fieldType: 'date', pageNumber: 1, required: true },
       { localId: 'f-form', signerId: 's-formula', fieldType: 'formula', pageNumber: 1, required: true },
-      { localId: 'f-req', signerId: 's-input', fieldType: 'stamp', pageNumber: 1, required: true },
+      { localId: 'f-opt-sig', signerId: 's-opt-sig', fieldType: 'signature', pageNumber: 1, required: false },
+      { localId: 'f-stamp', signerId: 's-stamp', fieldType: 'stamp', pageNumber: 1, required: true },
     ];
 
     const summary = computeStudioRoleBalance({ signers, fields });
+    // Date-only signer has 1 required field but 0 signature/stamp fields -> warns (matches MISSING_SIGNATURE_FIELD)
     expect(summary.entries[0]?.totalFields).toBe(1);
-    expect(summary.entries[0]?.requiredFields).toBe(0);
+    expect(summary.entries[0]?.requiredFields).toBe(1);
+    expect(summary.entries[0]?.signatureFields).toBe(0);
     expect(summary.entries[0]?.hasZeroFieldWarning).toBe(true);
 
+    // Formula-only signer -> warns
     expect(summary.entries[1]?.totalFields).toBe(1);
     expect(summary.entries[1]?.requiredFields).toBe(0);
+    expect(summary.entries[1]?.signatureFields).toBe(0);
     expect(summary.entries[1]?.hasZeroFieldWarning).toBe(true);
 
+    // Optional signature field satisfies checkSendReadiness -> does NOT false-warn
     expect(summary.entries[2]?.totalFields).toBe(1);
-    expect(summary.entries[2]?.requiredFields).toBe(1);
+    expect(summary.entries[2]?.requiredFields).toBe(0);
     expect(summary.entries[2]?.signatureFields).toBe(1);
     expect(summary.entries[2]?.hasZeroFieldWarning).toBe(false);
-    expect(summary.warningSignerIds).toEqual(['s-opt', 's-formula']);
+
+    // Stamp field satisfies checkSendReadiness -> does NOT warn
+    expect(summary.entries[3]?.totalFields).toBe(1);
+    expect(summary.entries[3]?.requiredFields).toBe(1);
+    expect(summary.entries[3]?.signatureFields).toBe(1);
+    expect(summary.entries[3]?.hasZeroFieldWarning).toBe(false);
+
+    expect(summary.warningSignerIds).toEqual(['s-date', 's-formula']);
   });
 
   it('prefers activeDocFields for jump target while preserving envelope-wide counts and falling back across packet docs', () => {
@@ -347,6 +365,8 @@ describe('SignStudioRoleBalanceBar SSR & mounted DOM behavior (#12409)', () => {
 
   afterEach(async () => {
     aiState.status = 'off';
+    pdfLoader.loadPdfDocument.mockReset();
+    pdfLoader.loadPdfDocument.mockImplementation(() => new Promise(() => {}));
     vitest.clearAllMocks();
     await domHarness.teardownScopedDom();
   });
@@ -491,7 +511,7 @@ describe('SignStudioRoleBalanceBar SSR & mounted DOM behavior (#12409)', () => {
       // Live region stays empty on mount, summary reports all signers covered
       const liveRegion = byTestId(container, 'studio-live-region');
       expect(liveRegion?.textContent).toBe('');
-      expect(byTestId(container, 'studio-role-balance-summary')?.textContent).toContain('Đủ ô người ký');
+      expect(byTestId(container, 'studio-role-balance-summary')?.textContent).toContain('Đủ ô ký');
 
       // Initially on page 1, s1 is active, s2 is not active
       const chipS1 = byTestId(container, 'role-balance-chip-s1');
@@ -751,6 +771,204 @@ describe('SignStudioRoleBalanceBar SSR & mounted DOM behavior (#12409)', () => {
       expect(jumpedField).not.toBeNull();
       expect(jumpedField?.getAttribute('data-selected')).toBe('true');
       expect(jumpedField?.getAttribute('data-field-page')).toBe('2');
+      expect(scrollIntoViewMock).toHaveBeenCalledTimes(1);
+      expect(activeEl()).toBe(jumpedField);
+    } finally {
+      if (origScrollIntoView === undefined) {
+        delete (FakeDomNode.prototype as unknown as Record<string, unknown>).scrollIntoView;
+      } else {
+        (FakeDomNode.prototype as unknown as Record<string, unknown>).scrollIntoView = origScrollIntoView;
+      }
+    }
+  });
+
+  it('retries scroll and focus once a newly loaded multi-doc PDF renders a higher page number than the previous doc', async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const doc1Bytes = new Uint8Array([1, 2, 3]);
+    const doc2Bytes = new Uint8Array([4, 5, 6]);
+
+    let resolveDoc2Load!: (handle: unknown) => void;
+    pdfLoader.loadPdfDocument.mockImplementation((bytes: Uint8Array) => {
+      if (bytes === doc1Bytes) {
+        return Promise.resolve({
+          pageCount: 1,
+          getPageSize: async () => ({ width: 595, height: 842 }),
+          renderPage: async () => ({ width: 595, height: 842 }),
+          destroy: async () => {},
+        });
+      }
+      return new Promise((resolve) => {
+        resolveDoc2Load = resolve;
+      });
+    });
+
+    const signers: SignSignerRecord[] = [
+      makeSignerRecord({ id: 's1', name: 'Bên A', signerRole: 'signer', routingOrder: 1 }),
+      makeSignerRecord({ id: 's2', name: 'Bên B', signerRole: 'signer', routingOrder: 2 }),
+    ];
+    const allFields: DraftFieldPlacement[] = [
+      makeField({ localId: 'f-doc1-p1', signerId: 's1', documentId: 'doc-1', docIndex: undefined, pageNumber: 1 }),
+      makeField({ localId: 'f-doc2-p3', signerId: 's2', documentId: 'doc-2', docIndex: undefined, pageNumber: 3 }),
+    ];
+    const documents: SignEnvelopeDocumentSummary[] = [
+      {
+        id: 'doc-1',
+        docIndex: 1,
+        title: 'Tờ bìa (1 trang)',
+        fileId: 'file-1',
+        sourceSha256: 'c'.repeat(64),
+        inspectStatus: 'passed',
+        inspectError: null,
+        pageCount: 1,
+        pageDimensions: null,
+        detectedTags: [],
+        sizeBytes: 1024,
+        createdAt: '2026-12-24T00:00:00Z',
+        updatedAt: '2026-12-24T00:00:00Z',
+      },
+      {
+        id: 'doc-2',
+        docIndex: 2,
+        title: 'Hợp đồng chính (3 trang)',
+        fileId: 'file-2',
+        sourceSha256: 'd'.repeat(64),
+        inspectStatus: 'passed',
+        inspectError: null,
+        pageCount: 3,
+        pageDimensions: null,
+        detectedTags: [],
+        sizeBytes: 2048,
+        createdAt: '2026-12-24T00:00:00Z',
+        updatedAt: '2026-12-24T00:00:00Z',
+      },
+    ];
+    const scrollIntoViewMock = vitest.fn();
+
+    let deliverDoc2Bytes!: () => void;
+
+    function AsyncPdfMultiDocHost() {
+      const [activeDocId, setActiveDocId] = useState<string>('doc-1');
+      const [loadedBytes, setLoadedBytes] = useState<Uint8Array>(doc1Bytes);
+      const [activeSignerId, setActiveSignerId] = useState<string | null>('s1');
+      const [pageNumber, setPageNumber] = useState(1);
+      const [selectedFieldId, setSelectedFieldId] = useState<string | null>(null);
+      const activeDoc = documents.find((d) => d.id === activeDocId) ?? documents[0]!;
+      const fieldsOnDoc = allFields.filter((f) => f.documentId === activeDocId);
+      deliverDoc2Bytes = () => setLoadedBytes(doc2Bytes);
+
+      return createElement(SignPrepareStudio, {
+        open: true,
+        onClose: () => {},
+        orgKey: 'org-multidoc-async',
+        envelopeTitle: 'Bộ hồ sơ có PDF nhiều trang',
+        pdfBytes: loadedBytes,
+        pageNumber,
+        pageCount: activeDoc.pageCount ?? 1,
+        scale: 1,
+        onPageChange: setPageNumber,
+        onScaleChange: () => {},
+        documents,
+        activeDocKey: activeDocId,
+        onSelectDocument: (docId) => {
+          setActiveDocId(docId ?? 'doc-1');
+          setPageNumber(1);
+        },
+        signers,
+        activeSignerId,
+        onSelectSigner: setActiveSignerId,
+        fields: allFields,
+        fieldsOnDoc,
+        proposals: [],
+        selectedFieldId,
+        onSelectField: setSelectedFieldId,
+        onAddField: () => {},
+        onUpdateFieldBox: () => {},
+        onDeleteField: () => {},
+        onApplyProposal: () => {},
+        onDismissProposal: () => {},
+        onAddAttachmentPack: () => {},
+        initialAllPosition: 'bottom-right',
+        onChangeInitialAllPosition: () => {},
+        initialAllScope: 'preceding',
+        onChangeInitialAllScope: () => {},
+        onInitialAllPrecedingPages: () => {},
+        signingSignersCount: 2,
+        onInitialAllSigners: () => {},
+        initialCoverage: { coveredPages: 0, targetPages: 2 },
+        docInitialsCount: 0,
+        onClearPlacedInitials: () => {},
+        canUndo: false,
+        canRedo: false,
+        onUndo: () => {},
+        onRedo: () => {},
+        snappingEnabled: true,
+        onToggleSnapping: () => {},
+        fieldsDirty: false,
+        savingFields: false,
+        onSaveDraft: () => {},
+        canSend: true,
+        onOpenSend: () => {},
+        inspectorContent: null,
+      });
+    }
+
+    const body = domHarness.installScopedDom();
+    const origScrollIntoView = (FakeDomNode.prototype as unknown as Record<string, unknown>).scrollIntoView;
+    (FakeDomNode.prototype as unknown as Record<string, unknown>).scrollIntoView = scrollIntoViewMock;
+
+    try {
+      const container = new FakeDomNode(1, 'div');
+      body.appendChild(container);
+      const root = createRoot(container as unknown as Element);
+      domHarness.setMountedRoot(root);
+
+      await act(async () => {
+        root.render(
+          createElement(
+            QueryClientProvider,
+            { client: qc },
+            createElement(
+              IntlProvider,
+              { locale: 'vi', messages: catalog('vi'), timeZone: 'Asia/Ho_Chi_Minh' },
+              createElement(AsyncPdfMultiDocHost),
+            ),
+          ),
+        );
+      });
+
+      // Wait for doc-1 (1 page) to finish rendering
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      // Click s2 whose field is on doc-2 page 3 while doc-1 (1 page) is still the loaded PDF
+      const chipS2 = byTestId(container, 'role-balance-chip-s2');
+      await clickNode(chipS2);
+      // PdfCanvasViewer clamps safePage to doc-1's 1 page until doc-2 PDF loads, so page-3 field is not mounted yet
+      expect(byTestId(container, 'placed-field-f-doc2-p3')).toBeNull();
+      expect(scrollIntoViewMock).toHaveBeenCalledTimes(0);
+
+      // Deliver doc-2 PDF bytes, resolve doc-2 (3 pages), and let renderPage settle
+      await act(async () => {
+        deliverDoc2Bytes();
+      });
+      await act(async () => {
+        resolveDoc2Load({
+          pageCount: 3,
+          getPageSize: async () => ({ width: 595, height: 842 }),
+          renderPage: async () => ({ width: 595, height: 842 }),
+          destroy: async () => {},
+        });
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      const jumpedField = byTestId(container, 'placed-field-f-doc2-p3');
+      expect(jumpedField).not.toBeNull();
+      expect(jumpedField?.getAttribute('data-selected')).toBe('true');
+      expect(jumpedField?.getAttribute('data-field-page')).toBe('3');
       expect(scrollIntoViewMock).toHaveBeenCalledTimes(1);
       expect(activeEl()).toBe(jumpedField);
     } finally {

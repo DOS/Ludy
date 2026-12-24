@@ -58513,8 +58513,8 @@ export const en = {
       roleBalance: {
         toolbarLabel: 'Role color legend and field balance',
         readyBadge: 'All signers covered',
-        missingBadge: '{count, plural, one {# signer missing fields} other {# signers missing fields}}',
-        missingFieldChip: 'Needs field',
+        missingBadge: '{count, plural, one {# signer missing signature field} other {# signers missing signature field}}',
+        missingFieldChip: 'Needs signature',
         approverRoleTag: 'Approver',
         ccRoleTag: 'CC',
         fieldCount: '{count, plural, one {# field} other {# fields}}',

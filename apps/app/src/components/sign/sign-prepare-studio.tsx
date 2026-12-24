@@ -1194,6 +1194,31 @@ export function SignPrepareStudio({
     targetEl.focus?.();
   }, [open, pageNumber, activeDocKey, fieldsOnDoc, selectedFieldId, pendingJumpNonce]);
 
+  const handleCanvasRenderStatusChange = useCallback(
+    (status: { rendered: boolean; error: string | null }) => {
+      if (status.rendered && pendingJumpFieldIdRef.current) {
+        setPendingJumpNonce((prev) => prev + 1);
+      }
+    },
+    [],
+  );
+
+  const handleManualPageChange = useCallback(
+    (nextPage: number) => {
+      pendingJumpFieldIdRef.current = null;
+      onPageChange(nextPage);
+    },
+    [onPageChange],
+  );
+
+  const handleManualSelectDocument = useCallback(
+    (docId: string | null, docIndex: number) => {
+      pendingJumpFieldIdRef.current = null;
+      onSelectDocument(docId, docIndex);
+    },
+    [onSelectDocument],
+  );
+
   const handleSelectRoleFromBalanceBar = useCallback(
     (entry: StudioRoleBalanceEntry) => {
       onSelectSigner(entry.signerId);
@@ -1229,7 +1254,7 @@ export function SignPrepareStudio({
       }
       pendingJumpFieldIdRef.current = null;
       setAnnouncement(
-        entry.hasZeroFieldWarning
+        entry.totalFields === 0 && entry.signerRole === 'signer'
           ? tStudio('roleBalance.announceSwitchedEmpty', { name: entry.name })
           : tStudio('roleBalance.announceSwitched', { name: entry.name }),
       );
@@ -1387,6 +1412,7 @@ export function SignPrepareStudio({
     yNorm: number,
   ) => {
     if (!activeSignerId) return;
+    pendingJumpFieldIdRef.current = null;
     onAddField(fieldType, { pageNumber: targetPage, xCenterNorm: xNorm, yCenterNorm: yNorm });
     setAnnouncement(
       tStudio('announceFieldDropped', {
@@ -1403,6 +1429,7 @@ export function SignPrepareStudio({
     yNorm: number,
   ) => {
     if (!activeSignerId || !onAddContactPreset) return;
+    pendingJumpFieldIdRef.current = null;
     onAddContactPreset(presetId, { pageNumber: targetPage, xCenterNorm: xNorm, yCenterNorm: yNorm });
     setAnnouncement(
       tStudio('senderPrefill.announceContactDropped', {
@@ -1687,6 +1714,7 @@ export function SignPrepareStudio({
             fields={fields}
             editable
             onAddField={(fieldType, labelOverride) => {
+              pendingJumpFieldIdRef.current = null;
               onAddField(fieldType, undefined, labelOverride);
               setAnnouncement(
                 tStudio('announceFieldAdded', { field: t(`fields.types.${fieldType}`) }),
@@ -1695,6 +1723,7 @@ export function SignPrepareStudio({
             {...(onAddContactPreset
               ? {
                   onAddContactPreset: (presetId: StudioContactPresetId) => {
+                    pendingJumpFieldIdRef.current = null;
                     onAddContactPreset(presetId);
                     setAnnouncement(
                       tStudio('senderPrefill.announceContactAdded', {
@@ -1766,7 +1795,10 @@ export function SignPrepareStudio({
                     variant="outline"
                     className="min-h-11 text-xs"
                     disabled={!activeSignerId}
-                    onClick={() => onAddField('text')}
+                    onClick={() => {
+                      pendingJumpFieldIdRef.current = null;
+                      onAddField('text');
+                    }}
                     data-testid="studio-prefill-add-text-btn"
                   >
                     {tStudio('senderPrefill.addQuickTextButton')}
@@ -1964,9 +1996,10 @@ export function SignPrepareStudio({
             pageNumber={pageNumber}
             pageCount={pageCount}
             scale={scale}
-            onPageChange={onPageChange}
+            onPageChange={handleManualPageChange}
             onScaleChange={onScaleChange}
             {...(onPageCountDetected ? { onPageCountDetected } : {})}
+            onRenderStatusChange={handleCanvasRenderStatusChange}
             onPaletteDrop={handleStudioPaletteDrop}
             {...(onAddContactPreset ? { onContactPresetDrop: handleStudioContactPresetDrop } : {})}
             renderOverlay={(page) => (
@@ -2033,8 +2066,8 @@ export function SignPrepareStudio({
                 fieldsOnDoc={fieldsOnDoc}
                 documents={documents}
                 activeDocKey={activeDocKey}
-                onSelectDocument={onSelectDocument}
-                onSelectPage={onPageChange}
+                onSelectDocument={handleManualSelectDocument}
+                onSelectPage={handleManualPageChange}
                 canPrepPages={canPrepPages}
                 preppingPages={preppingPages}
                 {...(onApplyPagePrep ? { onApplyPagePrep } : {})}

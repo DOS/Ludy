@@ -193,8 +193,9 @@ export function computeStudioRoleBalance(
     const signatureFields = stats?.signatureFields ?? 0;
     totalPlacedFields += totalFields;
 
-    // Only signer roles require signature/input boxes; approver and cc roles legitimately have 0 fields.
-    const hasZeroFieldWarning = signerRole === 'signer' && requiredFields === 0;
+    // Mirror checkSendReadiness (sign-fields.ts): every signer role needs at least one signature/stamp
+    // box before send, regardless of required flag. Approver and cc roles legitimately have 0 signature boxes.
+    const hasZeroFieldWarning = signerRole === 'signer' && signatureFields === 0;
     if (hasZeroFieldWarning) {
       warningSignerIds.push(signer.id);
     }

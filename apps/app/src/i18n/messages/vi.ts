@@ -58545,8 +58545,8 @@ export const vi = {
       },
       roleBalance: {
         toolbarLabel: 'Cân bằng ô ký theo vai trò',
-        readyBadge: 'Đủ ô người ký',
-        missingBadge: '{count, plural, other {# người ký thiếu ô}}',
+        readyBadge: 'Đủ ô ký',
+        missingBadge: '{count, plural, other {# người ký thiếu ô ký}}',
         missingFieldChip: 'Thiếu ô ký',
         approverRoleTag: 'Duyệt',
         ccRoleTag: 'CC',
