@@ -16,6 +16,7 @@ import { fileURLToPath } from 'node:url';
 import { sql } from 'kysely';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { PayrollPromptLeakError, askGuidedPayrollBrief } from '@ludy/agent';
 import { createDb } from '@ludy/db';
 import { migrate } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
@@ -84,7 +85,7 @@ const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_UR
 const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', import.meta.url));
 const suite = ADMIN ? describe : describe.skip;
 
-const RAW_CCCD = '079095000042';
+const RAW_CCCD = '079095000044';
 const RAW_TAX = '8012344242';
 const RAW_BHXH = '7920124242';
 const RAW_BANK = '19038888424242';
@@ -255,10 +256,12 @@ suite('Stage 42 S42-5 Guided Payroll Security Invariants (#12354)', () => {
       );
     }
 
-    // R3 with no agent approver: an agent can only ever propose it, never run or approve it.
+    // R3 by a role list: no agent template, agent approver or member-mode Vy is declared for it.
     const approveDef = hrCommands.find((c) => c.name === 'hr.payroll.run.approve');
     expect(approveDef?.risk).toBe('R3');
     expect(approveDef?.agent).toBeUndefined();
+    expect(approveDef?.agentApprovers).toBeUndefined();
+    expect(approveDef?.memberVy).toBeUndefined();
 
     const before = await sheetOf(o, runId);
     const approve = { runId, fingerprint: before.fingerprint, acceptFlags: true };
@@ -278,7 +281,17 @@ suite('Stage 42 S42-5 Guided Payroll Security Invariants (#12354)', () => {
       code: 'HR_RUN_CHANGED',
       status: 409,
     });
-    expect((await sheetOf(o, runId)).fingerprint).not.toBe(before.fingerprint);
+    const edited = await sheetOf(o, runId);
+    expect(edited.fingerprint).not.toBe(before.fingerprint);
+
+    // A later batch sync keeps the person's manual figures.
+    const resync = await o.exec<HrPayrollGuidedSyncAllResult>(o.owner, 'hr.payroll.guided.sync_all', { runId });
+    expect(resync.sources.find((s) => s.source === 'overtime')).toMatchObject({
+      status: 'skipped',
+      skippedManualOverrides: 1,
+      messageCode: 'MANUAL_OVERRIDE_PRESERVED',
+    });
+    expect(resync.fingerprint).toBe(edited.fingerprint);
   }, 120_000);
 
   it('isolates runs across organizations and legal entity scope', async () => {
@@ -294,11 +307,13 @@ suite('Stage 42 S42-5 Guided Payroll Security Invariants (#12354)', () => {
     await expect(
       other.exec(other.owner, 'hr.payroll.guided.publish_payslips', { runId }),
     ).rejects.toMatchObject(notFound);
-    // Another org naming this org's legal entity reads nothing of it.
-    const crossEntity = await other
-      .query(other.owner, 'hr.payroll.guided.state', { month: '2026-09', legalEntityId: o.legalEntityId })
-      .catch((error: unknown) => error);
-    expectNoPayrollData(crossEntity, [runId]);
+    // Another org naming this org's legal entity neither reads nor opens a run in it.
+    const ask = { month: '2026-09', legalEntityId: o.legalEntityId };
+    const noEntity = { code: 'HR_LEGAL_ENTITY_NOT_FOUND', status: 404 };
+    await expect(other.query(other.owner, 'hr.payroll.guided.state', ask)).rejects.toMatchObject(noEntity);
+    await expect(
+      other.exec(other.owner, 'hr.payroll.guided.sync_all', { ...ask, openIfMissing: true }),
+    ).rejects.toMatchObject(noEntity);
 
     const branch = await o.exec<{ id: string }>(o.owner, 'kernel.legal_entity.create', {
       name: 'S425 Scoped Branch',
@@ -332,7 +347,6 @@ suite('Stage 42 S42-5 Guided Payroll Security Invariants (#12354)', () => {
           now: new Date(),
         };
         const forbidden = { code: 'FORBIDDEN', status: 403 };
-        const ask = { month: '2026-09', legalEntityId: o.legalEntityId };
         await expect(
           payrollGuidedState.handler(ctx as unknown as Parameters<typeof payrollGuidedState.handler>[0], ask),
         ).rejects.toMatchObject(forbidden);
@@ -373,6 +387,26 @@ suite('Stage 42 S42-5 Guided Payroll Security Invariants (#12354)', () => {
     expect(brief.checks.every((c) => c.llmCost === 0)).toBe(true);
     expect(brief.humanApprovalRequired).toBe(true);
 
+    // The prompt builder refuses a name, ID, bank account, email or UUID slipped into its source, AI on or off.
+    const { source } = await o.query<HrGuidedPayrollBriefSourceData>(o.owner, 'hr.payroll.guided.brief_read', {
+      runId,
+      lang: 'vi',
+    });
+    for (const leak of [
+      { employeeName: NAME_FULL },
+      { identityNumber: RAW_CCCD },
+      { accountNumber: RAW_BANK },
+      { email: 'leak@hr42w2-inv.test' },
+      { employeeId: full.employeeId },
+    ]) {
+      const employees = source.employees.map((e) => ({ ...e, ...leak }));
+      for (const poisoned of [{ ...source, ...leak }, { ...source, employees }]) {
+        await expect(askGuidedPayrollBrief({ source: poisoned, language: 'vi' })).rejects.toThrow(
+          PayrollPromptLeakError,
+        );
+      }
+    }
+
     const draftWatch = (await o.query<TodayItem[]>(o.owner, 'hr.today', {})).find(
       (i) => i.id === 'hr-guided-payroll-ready-to-review',
     );
@@ -385,6 +419,10 @@ suite('Stage 42 S42-5 Guided Payroll Security Invariants (#12354)', () => {
       status: 409,
     });
     const sheet = await sheetOf(o, runId);
+    const figures = [sheet.totals.gross, sheet.totals.net, ...sheet.lines.map((l) => l.net)]
+      .map((v) => String(v ?? '').split('.')[0]!)
+      .filter((v) => v.length >= 6);
+    expect(figures.length).toBeGreaterThan(0);
     await o.exec<HrRunWritten>(o.owner, 'hr.payroll.run.approve', {
       runId,
       fingerprint: sheet.fingerprint,
@@ -429,8 +467,8 @@ suite('Stage 42 S42-5 Guided Payroll Security Invariants (#12354)', () => {
     const publish = { runId, publishReceipts: true, sendEmails: true, notifyChat: true };
     await o.exec(o.owner, 'hr.payroll.guided.publish_payslips', publish);
     const first = await counts();
-    expect(first.receipts).toBe(2);
-    expect(first.chat).toBe(1);
+    // One queued and one skipped_no_email delivery, one message: nothing below passes as zero equals zero.
+    expect(first).toEqual({ receipts: 2, emails: 2, mail: 1, chat: 1 });
     await o.exec(o.owner, 'hr.payroll.guided.publish_payslips', publish);
     expect(await counts()).toEqual(first);
 
@@ -442,7 +480,7 @@ suite('Stage 42 S42-5 Guided Payroll Security Invariants (#12354)', () => {
       [o.orgId],
     );
     expect(new Set(audit.rows.map((r) => r.command)).size).toBe(4);
-    expectNoPayrollData(audit.rows);
+    expectNoPayrollData(audit.rows, [...figures, sheet.fingerprint, sync.fingerprint]);
   }, 120_000);
 
   it('skips VN-only sources on a global payroll and shows no VN statutory wording', async () => {

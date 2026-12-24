@@ -50,6 +50,7 @@ describe('Stage 42 S42-5: web cross-channel contract (#12354)', () => {
       join(REPO_ROOT, 'apps/app/src/components/hr/HrGuidedPayrollWizard.tsx'),
       'utf8',
     );
-    expect(wizard).not.toMatch(/Hỏi Ly|Ask Ly|trợ lý Ly|chatbot/i);
+    // Comment lines quote the banned labels to forbid them.
+    expect(wizard.replace(/^\s*\/\/.*$/gm, '')).not.toMatch(/Hỏi Ly|Ask Ly|trợ lý Ly|chatbot/i);
   });
 });
