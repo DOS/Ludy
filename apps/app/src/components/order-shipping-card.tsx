@@ -162,6 +162,12 @@ function selectFreshBatchQuotes(
   return latestByCarrier;
 }
 
+function carrierOrderRank(carrier: ShippingCarrierId): number {
+  if (carrier === 'ghn') return 0;
+  if (carrier === 'ghtk') return 1;
+  return 2;
+}
+
 function computeLocalRecommendation(latestByCarrier: ReadonlyMap<ShippingCarrierId, OrderShipmentView>): LocalCarrierRecommendation {
   const quoted = [...latestByCarrier.values()].filter((r) => r.status === 'quoted');
   if (quoted.length === 0) {
@@ -172,13 +178,20 @@ function computeLocalRecommendation(latestByCarrier: ReadonlyMap<ShippingCarrier
     if (cmp !== 0) return cmp;
     const aMs = a.expectedDeliveryAt ? Date.parse(a.expectedDeliveryAt) : Number.POSITIVE_INFINITY;
     const bMs = b.expectedDeliveryAt ? Date.parse(b.expectedDeliveryAt) : Number.POSITIVE_INFINITY;
-    return aMs - bMs;
+    if (aMs !== bMs) return aMs - bMs;
+    return carrierOrderRank(a.carrier) - carrierOrderRank(b.carrier);
   });
   const cheapest = byFee[0]!;
   const highest = byFee[byFee.length - 1]!;
   const withEta = quoted
     .filter((r) => r.expectedDeliveryAt !== null && Number.isFinite(Date.parse(r.expectedDeliveryAt)))
-    .sort((a, b) => Date.parse(a.expectedDeliveryAt!) - Date.parse(b.expectedDeliveryAt!));
+    .sort((a, b) => {
+      const diff = Date.parse(a.expectedDeliveryAt!) - Date.parse(b.expectedDeliveryAt!);
+      if (diff !== 0) return diff;
+      const feeCmp = money(a.quotedFeeVnd).comparedTo(money(b.quotedFeeVnd));
+      if (feeCmp !== 0) return feeCmp;
+      return carrierOrderRank(a.carrier) - carrierOrderRank(b.carrier);
+    });
   const fastest = withEta[0] ?? null;
   const savings = money(highest.quotedFeeVnd).minus(money(cheapest.quotedFeeVnd));
   return {
@@ -894,7 +907,16 @@ export function OrderShippingPanel({ orderId, orderNumber, canEdit }: { orderId:
                 className="min-h-11"
                 loading={quoteMut.isPending}
                 disabled={hasLiveShipment}
-                onClick={() => quoteMut.mutate({ ...buildBasePayload(), carrier: enabledCarriers[0] })}
+                onClick={() => {
+                  const carrier = enabledCarriers[0];
+                  const base = buildBasePayload();
+                  if (carrier && carrier !== 'ghn') {
+                    const { toDistrictId: _d, toWardCode: _w, ...nonGhnBase } = base;
+                    quoteMut.mutate({ ...nonGhnBase, carrier });
+                  } else {
+                    quoteMut.mutate({ ...base, carrier });
+                  }
+                }}
               >
                 {t('quoteFee')}
               </Button>

@@ -129,9 +129,9 @@ suite('Multi-carrier shipping cross-org RLS and recommendShipment AI gate invari
         [orgId, orderId, quoteId, dealId, partyId, entityId, `DH-2026-I${seq}`, owner],
       );
       await queryAdmin(
-        `INSERT INTO ludy_crm.sales_order_line (org_id, order_id, line_no, kind, description, quantity, unit, unit_price, amount, vat_rate, vat_amount, total)
-         VALUES ($1, $2, 1, 'item', 'Hop qua Tet', 1, 'hop', 500000, 500000, 0, 0, 500000)`,
-        [orgId, orderId],
+        `INSERT INTO ludy_crm.sales_order_line (org_id, id, order_id, line_no, kind, description, quantity, unit_price, vat_rate, amount, vat_amount)
+         VALUES ($1, $2, $3, 1, 'item', 'Hop qua Tet', 1, 500000, '0%', 500000, 0)`,
+        [orgId, randomUUID(), orderId],
       );
       return orderId;
     };

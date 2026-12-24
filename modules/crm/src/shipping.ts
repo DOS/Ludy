@@ -1211,7 +1211,7 @@ export const orderShipmentCompareRequest = defineCommand({
     ctx.audit({
       order_id: orderId,
       carriers: quotes.map((q) => q.carrier),
-      skipped_carriers: skipped.map((s) => `${s.carrier}:${s.reason}`),
+      skipped_carriers: skipped.map((s) => s.carrier),
       phase: 'compare_quote',
     });
     return { quotes, skipped };

@@ -68,7 +68,7 @@ export const QUEUES = {
   // Created by the WhatsApp outbound templates migration (20270601180000, #9795): sends one fixed approved WhatsApp Business template message and sweeps stale queued sends.
   crmWhatsAppTemplateSend: 'crm-whatsapp-template-send',
   crmWhatsAppTemplateStale: 'crm-whatsapp-template-stale',
-  // Created by the shipping migrations (20270509030000, 20270516040000, 20270525040000, 20270606190000): quotes shipping fees, creates/cancels shipments, tests carrier connections, polls tracking status, and settles stale quoting/queued shipments (#6823, #8176, #8428, #12305).
+  // Created by the shipping migrations (20270509030000, 20270516040000, 20270525040000, 20270606200000): quotes shipping fees, creates/cancels shipments, tests carrier connections, polls tracking status, and settles stale quoting/queued shipments (#6823, #8176, #8428, #12305).
   crmOrderShipmentQuote: 'crm-order-shipment-quote',
   crmOrderShipmentCreate: 'crm-order-shipment-create',
   crmOrderShipmentCancel: 'crm-order-shipment-cancel',
