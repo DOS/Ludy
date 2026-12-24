@@ -8,6 +8,7 @@ import {
   normalizeEmailEmbedOrigin,
   normalizeEmailSignupRedirectUrl,
   type EmailSignupAccentPreset,
+  type PublicUtmFields,
 } from '@ludy/kernel-contract';
 import { DomainError, type Runtime } from '@ludy/kernel-runtime';
 import { formatSignupConfirmMailBody, normalizeContactEmail, sanitizeContactText } from '@ludy/mod-email';
@@ -119,6 +120,8 @@ export interface EmailSignupFormPublicView {
 interface SqlSubmitResult {
   orgId: string;
   formId: string;
+  partyId?: string | null;
+  recordAttribution?: boolean;
   doubleOptIn: boolean;
   sendConfirmation: boolean;
   contactPointId?: string;
@@ -199,6 +202,7 @@ export async function emailSignupFormSubmit(
     expectedFormVersion?: string | null | undefined;
     mailer?: MailProvider | undefined;
     publicUrl: string;
+    utm?: PublicUtmFields | null | undefined;
   },
 ): Promise<{ status: string; doubleOptIn: boolean } | null> {
   if (!SLUG.test(opts.slug)) return null;
@@ -307,6 +311,27 @@ export async function emailSignupFormSubmit(
       )
       .catch((err: unknown) => {
         console.error('[email.welcome] enqueue failed on signup submit', err instanceof Error ? err.message : String(err));
+      });
+  }
+
+  if (result.partyId && result.recordAttribution && runtime.installed('crm') && (await runtime.appOn(result.orgId, 'crm', { fresh: true }))) {
+    await runtime
+      .execute(
+        'crm.attribution.record',
+        {
+          partyId: result.partyId,
+          sourceKind: 'email_campaign',
+          sourceRefId: `form:${opts.slug}`,
+          ...(opts.utm?.utmSource ? { utmSource: opts.utm.utmSource } : {}),
+          ...(opts.utm?.utmMedium ? { utmMedium: opts.utm.utmMedium } : {}),
+          ...(opts.utm?.utmCampaign ? { utmCampaign: opts.utm.utmCampaign } : {}),
+          ...(opts.utm?.utmContent ? { utmContent: opts.utm.utmContent } : {}),
+          ...(opts.utm?.referrerHost ? { referrerHost: opts.utm.referrerHost } : {}),
+        },
+        { actor: { type: 'system', component: 'email.signup' }, orgId: result.orgId },
+      )
+      .catch((err: unknown) => {
+        console.error('[crm.attribution] record failed on email signup submit', err instanceof Error ? err.message : String(err));
       });
   }
 
@@ -434,6 +459,7 @@ export function renderSignupFormPage(opts: {
   staleForm?: boolean | undefined;
   embed?: boolean | undefined;
   scriptNonce?: string | null | undefined;
+  utm?: PublicUtmFields | undefined;
 }): string {
   const f = opts.form;
   const embed = Boolean(opts.embed);
@@ -476,9 +502,21 @@ export function renderSignupFormPage(opts: {
   const submitLabel = f.buttonLabel?.trim() || (f.doubleOptIn ? 'Đăng ký và nhận email xác nhận' : 'Đăng ký nhận email');
   const formAction = `/-/f/${encodeURIComponent(f.slug)}${embed ? '?embed=1' : ''}`;
   const formVersion = computeSignupFormVersion(f);
+  const utmHiddenInputs = opts.utm
+    ? [
+        opts.utm.utmSource ? `<input type="hidden" name="utm_source" value="${escapeHtml(opts.utm.utmSource)}" />` : '',
+        opts.utm.utmMedium ? `<input type="hidden" name="utm_medium" value="${escapeHtml(opts.utm.utmMedium)}" />` : '',
+        opts.utm.utmCampaign ? `<input type="hidden" name="utm_campaign" value="${escapeHtml(opts.utm.utmCampaign)}" />` : '',
+        opts.utm.utmContent ? `<input type="hidden" name="utm_content" value="${escapeHtml(opts.utm.utmContent)}" />` : '',
+        opts.utm.referrerHost ? `<input type="hidden" name="referrer_host" value="${escapeHtml(opts.utm.referrerHost)}" />` : '',
+      ]
+        .filter(Boolean)
+        .join('\n      ')
+    : '';
   const formHtml = `
     <form method="post" action="${escapeHtml(formAction)}">
       <input type="hidden" name="formVersion" value="${escapeHtml(formVersion)}" />
+      ${utmHiddenInputs}
       <label for="email">Địa chỉ email</label>
       <input id="email" name="email" type="email" required maxlength="254" autocomplete="email" placeholder="ten@example.com" />
       <label for="name">Họ và tên (không bắt buộc)</label>

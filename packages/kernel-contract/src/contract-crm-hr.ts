@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { oc } from '@orpc/contract';
 import {
+  zAttributionBriefQuery,
+  zAttributionBriefResult,
+  zAttributionReport,
+  zAttributionReportQuery,
+} from './crm-attribution.ts';
+import {
   zCrmActivityCreate,
   zCrmActivityDelete,
   zCrmActivityDeleted,
@@ -1592,6 +1598,11 @@ export const crmContract = {
     importCsv: oc.input(zDealImportCsvInput).output(zDealImportCsvResult),
     // Bounded multi-select bulk update (#11030): up to 50 deals atomically (move stage, reassign owner, or set close date).
     bulkUpdate: oc.input(zDealBulkUpdate).output(zDealBulkUpdateResult),
+  },
+  // Cross-Channel Attribution & UTM-to-Revenue Funnel Report with Uy Monthly Brief (#12390, Wave F4).
+  attribution: {
+    report: oc.input(zAttributionReportQuery).output(zAttributionReport),
+    brief: oc.input(zAttributionBriefQuery).output(zAttributionBriefResult),
   },
   // Manual CRM meetings, calls, and deal/contact activity notes (#9550).
   activities: {

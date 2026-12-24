@@ -1683,6 +1683,28 @@ export type CrmPipelineStageTable = Refine<
   'pipeline_id'
 >;
 export type CrmDealTable = Refine<G.CrmDealTable, { actor_origin: Generated<ActorOrigin>; referred_by_origin: Generated<ActorOrigin> }>;
+
+// Cross-channel marketing attribution touches per contact and immutable deal snapshots (#12390, Wave F4).
+export const CRM_ATTRIBUTION_TOUCH_ROLES = ['first', 'last'] as const;
+export type CrmAttributionTouchRole = (typeof CRM_ATTRIBUTION_TOUCH_ROLES)[number];
+export const CRM_ATTRIBUTION_SOURCE_KINDS = [
+  'landing_page',
+  'bio_page',
+  'web_chat',
+  'email_campaign',
+  'booking',
+  'meta_ads',
+  'social_inbox',
+  'direct',
+] as const;
+export type CrmAttributionSourceKind = (typeof CRM_ATTRIBUTION_SOURCE_KINDS)[number];
+export type CrmAttributionTouchTable = Refine<
+  G.CrmAttributionTouchTable,
+  {
+    touch_role: CrmAttributionTouchRole;
+    source_kind: CrmAttributionSourceKind;
+  }
+>;
 // A quote of a deal (#2693): a draft until a person sends it (crm.quote.send, #2694); the status, the number and the sent columns change only through the guard trigger's transitions.
 export const QUOTE_STATUSES = ['draft', 'sent', 'accepted', 'declined', 'superseded'] as const;
 export const QUOTE_SENT_VIA = ['link', 'email'] as const;
@@ -5177,6 +5199,7 @@ type Refined = Tables<{
   'ludy_crm.company_dossier': CrmCompanyDossierTable;
   'ludy_crm.custom_field_definition': CrmCustomFieldDefinitionTable;
   'ludy_crm.custom_field_value': CrmCustomFieldValueTable;
+  'ludy_crm.attribution_touch': CrmAttributionTouchTable;
   'ludy_crm.deal': CrmDealTable;
   'ludy_crm.deal_next_step': CrmDealNextStepTable;
   'ludy_crm.dy_action_bundle': CrmDyActionBundleTable;

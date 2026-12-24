@@ -1,15 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Circular 45/2013/TT-BTC Capitalization Guard Panel + 1-Click Reclassification Proposal Flow (Issue #10817).
-// Surfaces direct-expensed >= 30M fixed asset candidates (TK 211/213) and 10M-30M prepaid/CCDC candidates (TK 242)
-// returned by finance.fixed_asset.capitalization_guard, with offline bitemporal legal citation inspection via
-// @ludy/l10n-vn, autonomous Ly classification badges (100% deterministic fallback when AI is off; zero "Hỏi Ly"
-// chat UI per DESIGN.md 1.1 / #1210), fail-closed RBAC, and human-approved journal voucher proposal handoff.
+// Capitalization Guard Panel + 1-Click Reclassification Proposal Flow (Issues #10817, #12440).
+// Surfaces direct-expensed fixed asset candidates (VN 211/213 or Global 1500/1600) and prepaid/tool
+// candidates (VN 242 or Global 1300) returned by finance.fixed_asset.capitalization_guard, with offline
+// bitemporal legal citation inspection for VN orgs via @ludy/l10n-vn, international accounting policy
+// guidance for Global orgs, autonomous Ly classification badges (100% deterministic fallback when AI is
+// off; zero "Hỏi Ly" chat UI per DESIGN.md 1.1 / #1210), fail-closed RBAC + orgMatchesSlug guard,
+// and human-approved journal voucher proposal handoff.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
+  ACCOUNTING_STANDARD_META,
   JOURNAL_VOUCHER_COMMAND,
+  isGlobalPack,
+  isInternationalRegime,
   type CapitalizationAiVerdict,
   type CapitalizationGuardCandidate,
   type CapitalizationGuardReport,
@@ -37,7 +42,7 @@ import { cn } from '@ludy/ui/lib/utils';
 import { useChosenEntity } from '../entity-switcher.tsx';
 import { CoworkerAttribution } from '../proposal-surface.tsx';
 import { CardSkeleton, ErrorText, LoadError, MoneyText, PeekSheet } from '../ui.tsx';
-import { useOrgCurrency } from '../../i18n/provider.tsx';
+import { normalizeOrgCurrency, useOrgCurrency } from '../../i18n/provider.tsx';
 import { useAiAvailability } from '../../lib/ai-availability.ts';
 import { errorMessage, orpc, queryClient } from '../../lib/api.ts';
 import type { FixedAssetKind } from '../../lib/fixed-assets.ts';
@@ -187,16 +192,28 @@ export function candidatePendingProposalId(candidate: CapitalizationGuardCandida
   return null;
 }
 
-/** Builds a reviewable prefill payload for AssetFormPanel from a capitalization candidate. */
+/** Builds a reviewable prefill payload for AssetFormPanel from a capitalization candidate (VN and Global COA). */
 export function buildAssetPrefillFromCandidate(
   candidate: CapitalizationGuardCandidate,
   proposalId?: string,
 ): CapitalizationAssetPrefill {
   const suggestedAssetAccount = candidate.reclassificationProposal.suggestedAssetAccount.trim();
-  const isPrepaid = suggestedAssetAccount.startsWith('242');
+  const isGlobalPrepaid = suggestedAssetAccount.startsWith('1300');
+  const isVnPrepaid = suggestedAssetAccount.startsWith('242');
+  const isPrepaid = isGlobalPrepaid || isVnPrepaid;
   const kind: FixedAssetKind = isPrepaid ? 'prepaid_cost' : 'fixed_asset';
-  const isIntangible = suggestedAssetAccount.startsWith('213') || suggestedAssetAccount === '2113';
-  const accumulatedAccount = isPrepaid ? '' : isIntangible ? '2143' : '2141';
+  const isGlobalTangible = suggestedAssetAccount.startsWith('1500');
+  const isGlobalIntangible = suggestedAssetAccount.startsWith('1600');
+  const isVnIntangible = suggestedAssetAccount.startsWith('213') || suggestedAssetAccount === '2113';
+  const accumulatedAccount = isPrepaid
+    ? ''
+    : isGlobalIntangible
+      ? '1610'
+      : isGlobalTangible
+        ? '1510'
+        : isVnIntangible
+          ? '2143'
+          : '2141';
   const rawName = candidate.description.trim() || candidate.sanitizedDescription.trim();
   const reclassificationDate = candidate.reclassificationProposal.input.date;
   const startMonth = reclassificationDate.slice(0, 7);
@@ -254,6 +271,7 @@ interface ActiveReclassDrawerState {
 export interface CapitalizationGuardPanelProps {
   slug: string;
   canReclassify: boolean;
+  isGlobalOrg?: boolean | undefined;
   period?: string | undefined;
   fullYear?: string | undefined;
   highlighted?: boolean | undefined;
@@ -264,6 +282,7 @@ export interface CapitalizationGuardPanelProps {
 export function CapitalizationGuardPanel({
   slug,
   canReclassify,
+  isGlobalOrg: isGlobalOrgProp,
   period,
   fullYear,
   highlighted = false,
@@ -273,9 +292,21 @@ export function CapitalizationGuardPanel({
   const t = useTranslations('fixedAssets.capitalizationGuard');
   const root = useTranslations();
   const locale = useLocale() === 'en' ? 'en' : 'vi';
-  const bookCurrency = useOrgCurrency();
+  const contextCurrency = useOrgCurrency();
   const entity = useChosenEntity();
   const ai = useAiAvailability('finance');
+
+  // Always keep org.get enabled (deduplicated by TanStack Query) so orgMatchesSlug/orgMismatchedSlug
+  // recover immediately on org switches even when a caller supplies isGlobalOrgProp.
+  const org = useQuery(orpc.org.get.queryOptions());
+  // Fail-closed org slug guard: never leak stale cached Global/VN pack or currency across an org switch.
+  const orgMatchesSlug = org.data?.slug === slug;
+  const orgMismatchedSlug = org.data != null && org.data.slug !== slug;
+  const effectiveCanReclassify = canReclassify && !orgMismatchedSlug;
+  const bookCurrency =
+    orgMatchesSlug && org.data?.baseCurrency
+      ? normalizeOrgCurrency(org.data.baseCurrency)
+      : contextCurrency;
 
   const headingId = useId();
   const legalSheetId = useId();
@@ -283,7 +314,7 @@ export function CapitalizationGuardPanel({
   const sectionRef = useRef<HTMLElement | null>(null);
   const legalTriggerRef = useRef<HTMLButtonElement | null>(null);
   const reclassTriggerRef = useRef<HTMLButtonElement | null>(null);
-  const activeScope = `${entity.legalEntityId ?? ''}|${period ?? ''}|${fullYear ?? ''}`;
+  const activeScope = `${slug}|${entity.legalEntityId ?? ''}|${period ?? ''}|${fullYear ?? ''}`;
   const activeScopeRef = useRef(activeScope);
   activeScopeRef.current = activeScope;
 
@@ -392,14 +423,14 @@ export function CapitalizationGuardPanel({
   const requestResetRef = useRef(requestMutation.reset);
   requestResetRef.current = requestMutation.reset;
 
-  // Reset transient drawers, mutation state, and submitted cache when switching legal entity, period, or year.
+  // Reset transient drawers, mutation state, and submitted cache when switching org, legal entity, period, or year.
   useEffect(() => {
     setLegalDrawer(null);
     setReclassDrawer(null);
     setSeverityFilter('all');
     setSubmittedProposals({});
     requestResetRef.current();
-  }, [entity.legalEntityId, period, fullYear]);
+  }, [slug, entity.legalEntityId, period, fullYear]);
 
   // Scroll into view cleanly when navigated via #capitalization-guard deep-link.
   useEffect(() => {
@@ -428,7 +459,7 @@ export function CapitalizationGuardPanel({
     candidate: CapitalizationGuardCandidate,
     trigger: HTMLButtonElement | null,
   ) => {
-    if (!canReclassify) return;
+    if (!effectiveCanReclassify) return;
     if (resolvePendingProposalId(candidate)) return;
     setLegalDrawer(null);
     reclassTriggerRef.current = trigger;
@@ -445,7 +476,7 @@ export function CapitalizationGuardPanel({
   };
 
   const handleSubmitReclassification = () => {
-    if (!reclassDrawer || !canReclassify || !entity.ready) return;
+    if (!reclassDrawer || !effectiveCanReclassify || !entity.ready) return;
     const candidateKey = reclassDrawer.candidate.candidateKey;
     if (resolvePendingProposalId(reclassDrawer.candidate)) return;
     const proposal = reclassDrawer.candidate.reclassificationProposal;
@@ -477,9 +508,21 @@ export function CapitalizationGuardPanel({
   };
 
   const handleAssetHandoff = (candidate: CapitalizationGuardCandidate, proposalId?: string) => {
+    if (orgMismatchedSlug) return;
     setReclassDrawer(null);
     onOpenAssetPrefill?.(buildAssetPrefillFromCandidate(candidate, proposalId));
   };
+
+  const orgIsGlobal =
+    isGlobalOrgProp !== undefined
+      ? isGlobalOrgProp && !orgMismatchedSlug
+      : orgMatchesSlug && isGlobalPack(org.data);
+  const isGlobal =
+    orgIsGlobal ||
+    (!orgMismatchedSlug &&
+      report !== undefined &&
+      (isInternationalRegime(report.regime) || report.localizationPack === 'global'));
+  const panelTitle = isGlobal ? t('global.title') : t('title');
 
   if (baseQuery.isError) {
     return (
@@ -491,7 +534,7 @@ export function CapitalizationGuardPanel({
         data-testid="capitalization-guard-panel"
       >
         <h2 id={headingId} className="sr-only">
-          {t('title')}
+          {panelTitle}
         </h2>
         <LoadError
           error={baseQuery.error}
@@ -513,13 +556,22 @@ export function CapitalizationGuardPanel({
         data-testid="capitalization-guard-panel"
       >
         <h2 id={headingId} className="sr-only">
-          {t('title')}
+          {panelTitle}
         </h2>
         <CardSkeleton />
       </section>
     );
   }
 
+  const isIntlChart = isInternationalRegime(report.regime);
+  const regimeLabel =
+    ACCOUNTING_STANDARD_META[report.regime]?.shortLabel ?? report.regime.toUpperCase();
+  const policyStandardLabel = isIntlChart ? regimeLabel : t('global.policyStandardFallback');
+  const expensePrefixesLabel = isIntlChart ? '6100/6200/6300/1220' : '641/642/627/154';
+  const fixedAssetAccountsLabel = isIntlChart ? '1500/1600' : '211/213';
+  const prepaidAccountLabel = isIntlChart ? '1300' : '242';
+  const tscdThresholdText = formatMoney(report.thresholds.tscdMinVnd, locale, bookCurrency);
+  const prepaidMinText = formatMoney(report.thresholds.prepaidMinVnd, locale, bookCurrency);
   const hasCandidates = report.candidates.length > 0;
   const visibleCandidates = filterCandidatesBySeverity(report.candidates, severityFilter);
   const aiUsed = report.ai === 'used';
@@ -551,15 +603,16 @@ export function CapitalizationGuardPanel({
       data-testid="capitalization-guard-panel"
       data-candidate-count={String(report.summary.totalCandidates)}
       data-ai-state={report.ai}
+      data-pack={isGlobal ? 'global' : 'vn'}
     >
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0 flex-1 space-y-1">
           <div className="flex flex-wrap items-center gap-2">
             <h2 id={headingId} className="text-sm font-semibold text-foreground">
-              {t('title')}
+              {panelTitle}
             </h2>
             <Badge variant="outline" className="h-auto max-w-full whitespace-normal text-left leading-snug">
-              {report.regime.toUpperCase()}
+              {regimeLabel}
             </Badge>
             {hasCandidates && report.summary.tscdCount > 0 && (
               <Badge
@@ -567,7 +620,12 @@ export function CapitalizationGuardPanel({
                 className="h-auto max-w-full whitespace-normal text-left leading-snug tabular-nums"
                 data-testid="cap-guard-high-count"
               >
-                {t('badges.highCount', { count: String(report.summary.tscdCount) })}
+                {isGlobal
+                  ? t('global.badges.highCount', {
+                      count: String(report.summary.tscdCount),
+                      threshold: tscdThresholdText,
+                    })
+                  : t('badges.highCount', { count: String(report.summary.tscdCount) })}
               </Badge>
             )}
             {hasCandidates && report.summary.prepaidCount > 0 && (
@@ -576,15 +634,28 @@ export function CapitalizationGuardPanel({
                 className="h-auto max-w-full whitespace-normal text-left leading-snug tabular-nums"
                 data-testid="cap-guard-medium-count"
               >
-                {t('badges.mediumCount', { count: String(report.summary.prepaidCount) })}
+                {isGlobal
+                  ? t('global.badges.mediumCount', {
+                      count: String(report.summary.prepaidCount),
+                      min: prepaidMinText,
+                      max: tscdThresholdText,
+                      account: prepaidAccountLabel,
+                    })
+                  : t('badges.mediumCount', { count: String(report.summary.prepaidCount) })}
               </Badge>
             )}
           </div>
           <p className="text-xs text-muted-foreground">
-            {t('subtitle', {
-              from: formatDate(report.fromDate, locale),
-              to: formatDate(report.toDate, locale),
-            })}
+            {isGlobal
+              ? t('global.subtitle', {
+                  prefixes: expensePrefixesLabel,
+                  from: formatDate(report.fromDate, locale),
+                  to: formatDate(report.toDate, locale),
+                })
+              : t('subtitle', {
+                  from: formatDate(report.fromDate, locale),
+                  to: formatDate(report.toDate, locale),
+                })}
           </p>
         </div>
         {period && onClearPeriod && (
@@ -592,7 +663,7 @@ export function CapitalizationGuardPanel({
             type="button"
             variant="outline"
             size="sm"
-            className="h-auto min-h-11 max-w-full whitespace-normal py-2"
+            className="h-auto min-h-11 pointer-coarse:min-h-11 max-w-full whitespace-normal py-2"
             onClick={onClearPeriod}
             data-testid="cap-guard-clear-period"
           >
@@ -627,7 +698,16 @@ export function CapitalizationGuardPanel({
                   <Badge variant="secondary" data-testid="cap-guard-deterministic-badge">
                     {t('ruleBadge')}
                   </Badge>
-                  <span>{aiQuery.isFetching ? t('aiLoading') : t('ruleSource')}</span>
+                  <span>
+                    {aiQuery.isFetching
+                      ? t('aiLoading')
+                      : isGlobal
+                        ? t('global.ruleSource', {
+                            standard: policyStandardLabel,
+                            threshold: tscdThresholdText,
+                          })
+                        : t('ruleSource')}
+                  </span>
                 </div>
               )}
             </div>
@@ -658,12 +738,23 @@ export function CapitalizationGuardPanel({
                 {
                   key: 'high',
                   count: report.summary.tscdCount,
-                  label: t('filters.high', { count: String(report.summary.tscdCount) }),
+                  label: isGlobal
+                    ? t('global.filters.high', {
+                        count: String(report.summary.tscdCount),
+                        threshold: tscdThresholdText,
+                      })
+                    : t('filters.high', { count: String(report.summary.tscdCount) }),
                 },
                 {
                   key: 'medium',
                   count: report.summary.prepaidCount,
-                  label: t('filters.medium', { count: String(report.summary.prepaidCount) }),
+                  label: isGlobal
+                    ? t('global.filters.medium', {
+                        count: String(report.summary.prepaidCount),
+                        min: prepaidMinText,
+                        max: tscdThresholdText,
+                      })
+                    : t('filters.medium', { count: String(report.summary.prepaidCount) }),
                 },
               ] as const
             ).map((item) => {
@@ -676,7 +767,7 @@ export function CapitalizationGuardPanel({
                   variant={active ? 'default' : 'outline'}
                   aria-pressed={active}
                   disabled={!active && item.count === 0}
-                  className="h-auto min-h-11 max-w-full whitespace-normal py-2"
+                  className="h-auto min-h-11 pointer-coarse:min-h-11 max-w-full whitespace-normal py-2"
                   onClick={() => setSeverityFilter(item.key)}
                   data-testid={`cap-guard-filter-${item.key}`}
                 >
@@ -703,6 +794,13 @@ export function CapitalizationGuardPanel({
               const legalExpanded = legalDrawer?.candidateKey === candidate.candidateKey;
               const reclassExpanded =
                 reclassDrawer?.candidate.candidateKey === candidate.candidateKey;
+              const verdictLabel = isGlobal
+                ? candidate.classification.verdict === 'tscd_211_213'
+                  ? t('global.verdicts.tscd_211_213', { accounts: fixedAssetAccountsLabel })
+                  : candidate.classification.verdict === 'prepaid_242'
+                    ? t('global.verdicts.prepaid_242', { account: prepaidAccountLabel })
+                    : t('global.verdicts.valid_period_service')
+                : t(`verdicts.${candidate.classification.verdict}`);
 
               return (
                 <li
@@ -718,7 +816,16 @@ export function CapitalizationGuardPanel({
                           variant={candidate.severity === 'high' ? 'destructive' : 'warning'}
                           className="h-auto max-w-full whitespace-normal text-left leading-snug"
                         >
-                          {candidate.severity === 'high' ? t('severity.high') : t('severity.medium')}
+                          {candidate.severity === 'high'
+                            ? isGlobal
+                              ? t('global.severity.high', { threshold: tscdThresholdText })
+                              : t('severity.high')
+                            : isGlobal
+                              ? t('global.severity.medium', {
+                                  min: prepaidMinText,
+                                  max: tscdThresholdText,
+                                })
+                              : t('severity.medium')}
                         </Badge>
                         <Badge
                           variant={verdictBadgeVariant(
@@ -730,10 +837,8 @@ export function CapitalizationGuardPanel({
                           data-classification-source={candidate.classification.source}
                         >
                           {isAiClassification
-                            ? t('lyVerdictTag', {
-                                verdict: t(`verdicts.${candidate.classification.verdict}`),
-                              })
-                            : t(`verdicts.${candidate.classification.verdict}`)}
+                            ? t('lyVerdictTag', { verdict: verdictLabel })
+                            : verdictLabel}
                         </Badge>
                         {candidate.classification.usefulLifeMonths !== null && (
                           <Badge
@@ -741,9 +846,13 @@ export function CapitalizationGuardPanel({
                             className="h-auto max-w-full whitespace-normal text-left leading-snug tabular-nums"
                             data-testid={`cap-guard-months-${candidate.candidateKey}`}
                           >
-                            {t('suggestedMonths', {
-                              months: String(candidate.classification.usefulLifeMonths),
-                            })}
+                            {isGlobal
+                              ? t('global.suggestedMonths', {
+                                  months: String(candidate.classification.usefulLifeMonths),
+                                })
+                              : t('suggestedMonths', {
+                                  months: String(candidate.classification.usefulLifeMonths),
+                                })}
                           </Badge>
                         )}
                       </div>
@@ -789,22 +898,40 @@ export function CapitalizationGuardPanel({
                   </div>
 
                   <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-border/70 pt-2.5">
-                    <LegalCitationBadge
-                      legalRefId={candidate.legalRefId}
-                      asOfDate={candidate.entryDate}
-                      compact
-                      isOpen={legalExpanded}
-                      drawerId={legalSheetId}
-                      onOpen={(resolved, triggerEl) =>
-                        openLegalSheet(
-                          candidate.candidateKey,
-                          resolved.citation.id,
-                          candidate.entryDate,
-                          triggerEl,
-                        )
-                      }
-                      data-testid={`cap-guard-legal-btn-${candidate.candidateKey}`}
-                    />
+                    {isGlobal ? (
+                      <Badge
+                        variant="outline"
+                        className="h-auto max-w-full whitespace-normal text-left leading-snug text-xs text-muted-foreground"
+                        data-testid={`cap-guard-policy-ref-${candidate.candidateKey}`}
+                      >
+                        {candidate.kind === 'tscd_candidate'
+                          ? t('global.policyRef.fixedAsset', {
+                              standard: policyStandardLabel,
+                              threshold: tscdThresholdText,
+                            })
+                          : t('global.policyRef.prepaid', {
+                              standard: policyStandardLabel,
+                              min: prepaidMinText,
+                            })}
+                      </Badge>
+                    ) : (
+                      <LegalCitationBadge
+                        legalRefId={candidate.legalRefId}
+                        asOfDate={candidate.entryDate}
+                        compact
+                        isOpen={legalExpanded}
+                        drawerId={legalSheetId}
+                        onOpen={(resolved, triggerEl) =>
+                          openLegalSheet(
+                            candidate.candidateKey,
+                            resolved.citation.id,
+                            candidate.entryDate,
+                            triggerEl,
+                          )
+                        }
+                        data-testid={`cap-guard-legal-btn-${candidate.candidateKey}`}
+                      />
+                    )}
 
                     <div className="flex flex-wrap items-center gap-2">
                       {createdProposalId && (
@@ -820,12 +947,12 @@ export function CapitalizationGuardPanel({
                           >
                             {t('viewProposal')}
                           </Link>
-                          {canReclassify && onOpenAssetPrefill && (
+                          {effectiveCanReclassify && onOpenAssetPrefill && (
                             <Button
                               type="button"
                               size="sm"
                               variant="outline"
-                              className="h-auto min-h-11 max-w-full whitespace-normal py-2"
+                              className="h-auto min-h-11 pointer-coarse:min-h-11 max-w-full whitespace-normal py-2"
                               onClick={() => handleAssetHandoff(candidate, createdProposalId)}
                               data-testid={`cap-guard-row-handoff-${candidate.candidateKey}`}
                             >
@@ -835,14 +962,14 @@ export function CapitalizationGuardPanel({
                         </>
                       )}
 
-                      {canReclassify && !createdProposalId && (
+                      {effectiveCanReclassify && !createdProposalId && (
                         <Button
                           type="button"
                           size="sm"
                           variant="default"
                           aria-expanded={reclassExpanded}
                           aria-controls={reclassExpanded ? reclassSheetId : undefined}
-                          className="h-auto min-h-11 max-w-full whitespace-normal py-2"
+                          className="h-auto min-h-11 pointer-coarse:min-h-11 max-w-full whitespace-normal py-2"
                           onClick={(event) => openReclassSheet(candidate, event.currentTarget)}
                           data-testid={`cap-guard-reclass-btn-${candidate.candidateKey}`}
                         >
@@ -906,7 +1033,7 @@ export function CapitalizationGuardPanel({
                 className="h-auto min-h-11 max-w-full whitespace-normal py-2"
                 loading={requestMutation.isPending}
                 disabled={
-                  !canReclassify ||
+                  !effectiveCanReclassify ||
                   !activeReclassBalanced ||
                   requestMutation.isPending ||
                   !entity.ready
@@ -1060,10 +1187,16 @@ export function CapitalizationGuardPanel({
 
                 {activeReclassProposal.roundedToWholeVnd && (
                   <p className="text-xs text-muted-foreground" data-testid="cap-guard-rounding-note">
-                    {t('roundedToWholeVndNote', {
-                      exact: formatMoney(reclassDrawer.candidate.netAmount, locale, bookCurrency),
-                      rounded: formatMoney(activeReclassProposal.amount, locale, bookCurrency),
-                    })}
+                    {isGlobal || bookCurrency !== 'VND'
+                      ? t('global.roundedToBookCurrencyNote', {
+                          exact: formatMoney(reclassDrawer.candidate.netAmount, locale, bookCurrency),
+                          rounded: formatMoney(activeReclassProposal.amount, locale, bookCurrency),
+                          currency: bookCurrency,
+                        })
+                      : t('roundedToWholeVndNote', {
+                          exact: formatMoney(reclassDrawer.candidate.netAmount, locale, bookCurrency),
+                          rounded: formatMoney(activeReclassProposal.amount, locale, bookCurrency),
+                        })}
                   </p>
                 )}
 

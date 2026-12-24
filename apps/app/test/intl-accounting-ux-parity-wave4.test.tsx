@@ -473,10 +473,35 @@ describe('Fixed Assets regime & currency parity (#12202)', () => {
         covered: 0,
       });
       state.qc.setQueryData(['fixedAssets', 'openingCheck', { legalEntityId: undefined }], null);
+      state.qc.setQueryData(
+        ['fixedAssets', 'capitalizationGuard', { includeAi: false, language: locale }],
+        {
+          legalEntityId: '0190a000-0000-7000-8000-0000000000e1',
+          regime: 'us_gaap',
+          chartVersion: '2026.1',
+          fromDate: '2026-01-01',
+          toDate: '2026-03-31',
+          thresholds: { tscdMinVnd: '2500', prepaidMinVnd: '1000', prepaidMaxVnd: '2499.99' },
+          summary: {
+            totalCandidates: 0,
+            tscdCount: 0,
+            prepaidCount: 0,
+            totalAtRiskVnd: '0',
+            tscdExposureVnd: '0',
+            prepaidExposureVnd: '0',
+            truncated: false,
+          },
+          ai: 'off',
+          fallback: true,
+          candidates: [],
+        },
+      );
 
       const html = render(<FixedAssetsPage />, locale, 'USD');
       const msgs = (locale === 'en' ? en : viMessages).fixedAssets;
-      expect(html).not.toContain('capitalization-guard');
+      expect(html).toContain('data-testid="capitalization-guard-panel"');
+      expect(html).toContain('data-pack="global"');
+      expect(html).toContain('US GAAP');
       expect(html).not.toMatch(/Circular 45|Thông tư 45|TT45|TT 45|30M|30tr|\b(?:211|213|214|242)\b/);
       expect(html).toContain(msgs.intl.tabs.prepaid);
       expect(html).toContain(msgs.intl.tabs.fixed_asset);
@@ -489,6 +514,32 @@ describe('Fixed Assets regime & currency parity (#12202)', () => {
       expect(formHtml).toContain('USD');
       expect(formHtml).toContain('inputMode="decimal"');
       expect(formHtml).not.toMatch(/Circular 45|Thông tư 45|TT45|VND|\b(?:211|214|242)\b/);
+
+      const prefilledFormHtml = render(
+        <AssetFormPanel
+          line={null}
+          prefill={{
+            kind: 'fixed_asset',
+            name: 'Office Server',
+            cost: '3250.75',
+            assetAccount: '1500',
+            accumulatedAccount: '1510',
+            expenseAccount: '6200',
+            startMonth: '2026-06',
+            months: '36',
+            candidateKey: 'entry-1:1',
+            reclassificationDate: '2026-06-15',
+          }}
+          isGlobalOrg
+          regime="us_gaap"
+          bookCurrency="USD"
+          onClose={() => undefined}
+        />,
+        locale,
+        'USD',
+      );
+      expect(prefilledFormHtml).not.toMatch(/Circular 45|Thông tư 45|TT45|TT 45|VND|\b(?:211|214|242)\b/);
+      expect(prefilledFormHtml).toContain(locale === 'vi' ? '3.250,75' : '3,250.75');
 
       const endHtml = render(<EndPanel asset={usdAsset} slug="acme" isGlobalOrg onClose={() => undefined} />, locale, 'USD');
       expect(endHtml).not.toMatch(/\b214\b|\b811\b/);
@@ -506,7 +557,7 @@ describe('Fixed Assets regime & currency parity (#12202)', () => {
     const vnHtml = render(<FixedAssetsPage />, 'en', 'VND');
     expect(vnHtml).toContain('capitalization-guard');
 
-    // Org switch guard: stale Global org ('other') must NOT hide CapitalizationGuardPanel on route 'acme'.
+    // Org switch guard: stale Global org ('other') must NOT flip CapitalizationGuardPanel to Global on route 'acme'.
     state.qc.setQueryData(['org', 'get'], {
       slug: 'other',
       role: 'owner',
@@ -515,6 +566,7 @@ describe('Fixed Assets regime & currency parity (#12202)', () => {
     });
     const switchedHtml = render(<FixedAssetsPage />, 'en', 'VND');
     expect(switchedHtml).toContain('capitalization-guard');
+    expect(switchedHtml).not.toContain('data-pack="global"');
   });
 
   it('renders neutral Global copy on UnregisteredLines and OpeningCheck', () => {

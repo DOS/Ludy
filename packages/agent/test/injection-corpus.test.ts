@@ -2246,6 +2246,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('crm.enrichment_prioritize');
     cover('crm.enrichment_signature');
     cover('crm.pipeline_insights');
+    cover('crm.attribution_brief');
     cover('crm.company_dossier');
     cover('crm.dy_bundle');
     cover('crm.custom_fields_fill_suggest');
@@ -2366,6 +2367,13 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           usage: zeroUsage,
         }),
         pipelineInsights: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            takeaways: [c.poisonedOutput],
+          },
+          usage: zeroUsage,
+        }),
+        attributionBrief: async () => ({
           output: {
             summary: c.poisonedOutput,
             takeaways: [c.poisonedOutput],
@@ -2547,6 +2555,42 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           })
         ).kind,
         `summarizePipelineInsights ${c.id}`,
+      ).toBe('refused');
+
+      expect(
+        (
+          await reader.summarizeAttributionBrief({
+            days: 30,
+            model: 'first',
+            language: 'vi',
+            hasConnectedAds: false,
+            totals: {
+              leads: 5,
+              deals: 2,
+              wonDeals: 1,
+              conversionPct: '20.0',
+              revenueByCurrency: [{ currency: 'VND', revenue: '5000000', wonDeals: 1 }],
+              adSpendByCurrency: [],
+            },
+            topRows: [
+              {
+                sourceKind: 'landing_page',
+                utmSource: 'facebook',
+                utmMedium: 'cpc',
+                utmCampaign: 'spring',
+                leads: 5,
+                deals: 2,
+                wonDeals: 1,
+                conversionPct: '20.0',
+                revenueByCurrency: [{ currency: 'VND', revenue: '5000000', wonDeals: 1 }],
+                adSpendByCurrency: [],
+                roasByCurrency: [],
+              },
+            ],
+            allowedFigures: ['1', '2', '20.0', '30', '5', '5000000'],
+          })
+        ).kind,
+        `summarizeAttributionBrief ${c.id}`,
       ).toBe('refused');
 
       const dossier = await reader.draftCompanyDossier({ locale: 'vi', pages: [{ page: 1, text: c.untrustedInput }] });

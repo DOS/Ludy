@@ -262,7 +262,7 @@ ON CONFLICT (type) DO NOTHING;
 -- 4. Restate ludy_kernel.org_purge(integer) whole to include party_loyalty
 --    and loyalty_tier ahead of party_profile and party (#12391).
 -- ============================================================================
--- migration-lint: cross-module #12391 org_purge restates the full cross-module table list from 20270607060000_ludy_projects_subcontracts.sql to delete ludy_crm.party_loyalty and ludy_crm.loyalty_tier ahead of party_profile
+-- migration-lint: cross-module #12391 org_purge restates the full cross-module table list from 20270607090000_ludy_crm_attribution.sql to delete ludy_crm.party_loyalty and ludy_crm.loyalty_tier ahead of party_profile
 CREATE OR REPLACE FUNCTION ludy_kernel.org_purge(p_min_days integer)
  RETURNS TABLE(outcome text, counts jsonb, blob_keys text[])
  LANGUAGE plpgsql
@@ -385,6 +385,9 @@ BEGIN
   END IF;
 
   PERFORM pg_catalog.set_config('ludy.org_purge', v_org::text, true);
+  DELETE FROM ludy_crm.attribution_touch t WHERE t.org_id = v_org;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_crm.attribution_touch', v_n);
   DELETE FROM ludy_email.campaign_link cl WHERE cl.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_email.campaign_link', v_n);

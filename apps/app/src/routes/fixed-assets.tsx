@@ -25,6 +25,7 @@ import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { DataTable, Empty, ErrorText, FieldError, fieldControl, fieldErrorId, focusFirstInvalid, LoadError, MoneyText, PageCanvas, PageHeader, TableSkeleton, useFieldErrors } from '../components/ui.tsx';
 import { normalizeOrgCurrency, useFormat, useLocaleSetting, useOrgCurrency } from '../i18n/provider.tsx';
 import { groupAmount } from '../lib/amount-input.ts';
+import { showDecimal } from '../lib/decimal-input.ts';
 import { apiFetch, errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/api.ts';
 import { exportQuery } from '../lib/legal-entity-choice.ts';
 import {
@@ -103,7 +104,7 @@ export function AssetFormPanel({
         ? {
             kind: prefill.kind,
             name: prefill.name,
-            cost: prefill.cost,
+            cost: decimalCurrency ? showDecimal(prefill.cost, locale) : prefill.cost,
             costLocale: locale,
             assetAccount: prefill.assetAccount,
             accumulatedAccount: prefill.accumulatedAccount,
@@ -250,7 +251,9 @@ export function AssetFormPanel({
             ? t('intl.fromLineIntro', { date: line ? f.date(line.invoiceDate) : '' })
             : t('fromLineIntro', { date: line ? f.date(line.invoiceDate) : '' })
           : prefill
-            ? t('fromGuardIntro', { date: f.date(prefill.reclassificationDate) })
+            ? isGlobalOrg || (regime !== undefined && isInternationalRegime(regime))
+              ? t('intl.fromGuardIntro', { date: f.date(prefill.reclassificationDate) })
+              : t('fromGuardIntro', { date: f.date(prefill.reclassificationDate) })
             : isGlobalOrg
               ? t('intl.newIntro', { currency: bookCurrency })
               : t('newIntro')
@@ -1002,17 +1005,16 @@ export function FixedAssetsPage() {
       )}
       {depreciating && <DepreciationPanel slug={slug} isGlobalOrg={isGlobalOrg} onClose={() => setDepreciating(false)} />}
       {ending && <EndPanel key={ending.id} asset={ending} slug={slug} isGlobalOrg={isGlobalOrg} onClose={() => setEnding(null)} />}
-      {!isGlobalOrg && (
-        <CapitalizationGuardPanel
-          slug={slug}
-          canReclassify={canReclassify}
-          period={guardPeriod}
-          fullYear={guardFullYear}
-          highlighted={guardHighlighted}
-          onClearPeriod={handleClearGuardPeriod}
-          onOpenAssetPrefill={(prefill) => setAdding({ line: null, kind: prefill.kind, prefill })}
-        />
-      )}
+      <CapitalizationGuardPanel
+        slug={slug}
+        canReclassify={canReclassify}
+        isGlobalOrg={isGlobalOrg}
+        period={guardPeriod}
+        fullYear={guardFullYear}
+        highlighted={guardHighlighted}
+        onClearPeriod={handleClearGuardPeriod}
+        onOpenAssetPrefill={(prefill) => setAdding({ line: null, kind: prefill.kind, prefill })}
+      />
       <UnregisteredLines canEnter={canEnter} isGlobalOrg={isGlobalOrg} onEnter={(line) => setAdding({ line, kind: line.kind })} />
       <OpeningCheck isGlobalOrg={isGlobalOrg} />
       {assets.isPending ? (
