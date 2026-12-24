@@ -26,7 +26,9 @@ import {
 import {
   buildEnvelopeCoverSheet,
   type CoverSheetDepositLike,
+  type CoverSheetDocumentLike,
   type CoverSheetEnvelopeLike,
+  type CoverSheetFieldLike,
   type CoverSheetLocale,
   type CoverSheetMoneyOverride,
   type CoverSheetSignerLike,
@@ -34,7 +36,6 @@ import {
 import { usePrintInLight } from '../../lib/print.ts';
 import { safeQrSvgPath } from '../../lib/qr-svg.ts';
 import { copyTextToClipboard } from '../../lib/sign-hash.ts';
-import type { SignPricingFieldLike } from '../../lib/sign-pricing-invoice.ts';
 import { toast } from '../../lib/toast.ts';
 
 const COVER_SHEET_QR_QUIET_ZONE = 4;
@@ -84,7 +85,8 @@ export interface SignEnvelopeCoverSheetDialogProps {
   readonly onOpenChange: (open: boolean) => void;
   readonly envelope: CoverSheetEnvelopeLike;
   readonly signers: readonly CoverSheetSignerLike[];
-  readonly fields?: readonly SignPricingFieldLike[] | null | undefined;
+  readonly documents?: readonly CoverSheetDocumentLike[] | null | undefined;
+  readonly fields?: readonly CoverSheetFieldLike[] | null | undefined;
   readonly deposit?: CoverSheetDepositLike | null | undefined;
   readonly contractValue?: CoverSheetMoneyOverride | null | undefined;
   readonly orgName?: string | null | undefined;
@@ -105,6 +107,7 @@ function SignEnvelopeCoverSheetDialogBody({
   onOpenChange,
   envelope,
   signers,
+  documents,
   fields,
   deposit,
   contractValue,
@@ -123,15 +126,12 @@ function SignEnvelopeCoverSheetDialogBody({
 
   const [copiedVerifyLink, setCopiedVerifyLink] = useState(false);
 
-  useEffect(() => {
-    setCopiedVerifyLink(false);
-  }, [envelope.id, envelope.sealedSha256, envelope.sourceSha256]);
-
   const model = useMemo(
     () =>
       buildEnvelopeCoverSheet({
         envelope,
         signers,
+        documents,
         fields,
         deposit,
         contractValue,
@@ -140,8 +140,12 @@ function SignEnvelopeCoverSheetDialogBody({
         locale,
         generatedAtIso,
       }),
-    [envelope, signers, fields, deposit, contractValue, orgName, origin, locale, generatedAtIso],
+    [envelope, signers, documents, fields, deposit, contractValue, orgName, origin, locale, generatedAtIso],
   );
+
+  useEffect(() => {
+    setCopiedVerifyLink(false);
+  }, [envelope.id, model.documentSha256]);
 
   const qr = useMemo(() => {
     if (!model.verifyQrUrl) return null;
@@ -293,11 +297,26 @@ function SignEnvelopeCoverSheetDialogBody({
 
               <div className="space-y-0.5">
                 <dt className="text-muted-foreground">{t('labelSigningProgress')}</dt>
-                <dd className="font-medium text-foreground tabular-nums">
-                  {t('progressSummary', {
-                    signed: String(model.signerCounts.signedSigners),
-                    total: String(model.signerCounts.totalSigners),
-                  })}
+                <dd
+                  className="font-medium text-foreground tabular-nums"
+                  data-testid="sign-cover-sheet-progress"
+                >
+                  {model.signerCounts.totalApprovers > 0 && model.signerCounts.totalSigners > 0
+                    ? t('progressCombinedSummary', {
+                        signed: String(model.signerCounts.signedSigners),
+                        total: String(model.signerCounts.totalSigners),
+                        approved: String(model.signerCounts.approvedApprovers),
+                        approvers: String(model.signerCounts.totalApprovers),
+                      })
+                    : model.signerCounts.totalApprovers > 0
+                      ? t('progressApproversSummary', {
+                          approved: String(model.signerCounts.approvedApprovers),
+                          approvers: String(model.signerCounts.totalApprovers),
+                        })
+                      : t('progressSummary', {
+                          signed: String(model.signerCounts.signedSigners),
+                          total: String(model.signerCounts.totalSigners),
+                        })}
                 </dd>
               </div>
 

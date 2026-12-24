@@ -1437,6 +1437,13 @@ export function SignEnvelopeDetailPage() {
   const primarySource = envelope
     ? resolvePrimaryEnvelopeSource(envelope, documents, activeDoc, pdfQuery.data ?? null)
     : null;
+  const coverSheetEnvelope = useMemo(
+    () =>
+      envelope
+        ? { ...envelope, sourceSha256: primarySource?.sourceSha256 ?? envelope.sourceSha256 }
+        : null,
+    [envelope, primarySource?.sourceSha256],
+  );
 
   const aiQuery = useQuery({
     queryKey: ['sign', 'ai', id],
@@ -5858,14 +5865,15 @@ export function SignEnvelopeDetailPage() {
           />
         </Suspense>
       ) : null}
-      {mountCoverSheetDialog ? (
+      {mountCoverSheetDialog && coverSheetEnvelope ? (
         <Suspense fallback={null}>
           <SignEnvelopeCoverSheetDialog
             open={coverSheetOpen}
             onOpenChange={setCoverSheetOpen}
             triggerRef={coverSheetTriggerRef}
-            envelope={envelope}
+            envelope={coverSheetEnvelope}
             signers={signers}
+            documents={documents}
             fields={detailQuery.data?.fields ?? []}
             deposit={detailQuery.data?.deposit ?? null}
             orgName={orgQuery.data?.name ?? null}

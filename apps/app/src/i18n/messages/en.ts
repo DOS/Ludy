@@ -57516,6 +57516,8 @@ export const en = {
       labelEnvelopeId: 'Envelope ID',
       labelSigningProgress: 'Signing progress',
       progressSummary: '{signed}/{total} signers completed',
+      progressApproversSummary: '{approved}/{approvers} approvers completed',
+      progressCombinedSummary: '{signed}/{total} signers · {approved}/{approvers} approvers',
       labelCreatedAt: 'Created',
       labelSentAt: 'Sent',
       labelCompletedAt: 'Completed',

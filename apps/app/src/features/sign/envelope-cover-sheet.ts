@@ -123,10 +123,20 @@ export interface CoverSheetMoneyOverride {
   readonly currency?: string | null | undefined;
 }
 
+export interface CoverSheetFieldLike extends SignPricingFieldLike {
+  readonly formula?: { readonly currency?: string | null | undefined } | null | undefined;
+}
+
+export interface CoverSheetDocumentLike {
+  readonly sourceSha256?: string | null | undefined;
+  readonly docIndex?: number | null | undefined;
+}
+
 export interface EnvelopeCoverSheetInput {
   readonly envelope: CoverSheetEnvelopeLike;
   readonly signers: readonly CoverSheetSignerLike[];
-  readonly fields?: readonly SignPricingFieldLike[] | null | undefined;
+  readonly documents?: readonly CoverSheetDocumentLike[] | null | undefined;
+  readonly fields?: readonly CoverSheetFieldLike[] | null | undefined;
   readonly deposit?: CoverSheetDepositLike | null | undefined;
   readonly contractValue?: CoverSheetMoneyOverride | null | undefined;
   readonly orgName?: string | null | undefined;
@@ -299,22 +309,35 @@ function normalizeSignerRole(raw: string | null | undefined): 'signer' | 'approv
   return 'signer';
 }
 
+interface ExtractedFieldAmount {
+  readonly amount: InstanceType<typeof Decimal>;
+  readonly currency: string | null;
+}
+
+function normalizeFormulaCurrency(raw: string | null | undefined): string | null {
+  if (typeof raw !== 'string') return null;
+  const upper = raw.trim().toUpperCase();
+  if (!upper || upper === 'NONE') return null;
+  return CURRENCY_CODE_RE.test(upper) ? upper : null;
+}
+
 function extractFieldDecimalByKey(
-  fields: readonly SignPricingFieldLike[] | null | undefined,
+  fields: readonly CoverSheetFieldLike[] | null | undefined,
   fieldKey: string | null | undefined,
-): InstanceType<typeof Decimal> | null {
+): ExtractedFieldAmount | null {
   if (!fields || fields.length === 0 || typeof fieldKey !== 'string') return null;
   const target = fieldKey.trim();
   if (!target) return null;
   for (const field of fields) {
     if ((field.fieldKey ?? '').trim() !== target) continue;
+    const formulaCurrency = normalizeFormulaCurrency(field.formula?.currency);
     if (field.fieldType === 'pricing_table') {
       const pricing = extractSignedPricingTable([field]);
       const parsedPricing = parseNonNegativeDecimal(pricing?.grandTotal);
-      if (parsedPricing) return parsedPricing;
+      if (parsedPricing) return { amount: parsedPricing, currency: 'VND' };
     }
     const direct = parseNonNegativeDecimal(field.valueText);
-    if (direct) return direct;
+    if (direct) return { amount: direct, currency: formulaCurrency };
   }
   return null;
 }
@@ -325,21 +348,33 @@ function buildFinancials(
 ): CoverSheetFinancials | null {
   if (isConfidential) return null;
 
-  const contractCurrency = normalizeCurrencyCode(input.contractValue?.currency ?? input.deposit?.currency ?? 'VND');
+  const depositCurrency = normalizeCurrencyCode(input.deposit?.currency ?? 'VND');
+  let contractCurrency = normalizeCurrencyCode(
+    input.contractValue?.currency ?? input.deposit?.currency ?? 'VND',
+  );
   let contractDec = parseNonNegativeDecimal(input.contractValue?.amount);
 
   if (!contractDec && input.fields && input.fields.length > 0) {
     const pricing = extractSignedPricingTable(input.fields);
     if (pricing?.grandTotal) {
       contractDec = parseNonNegativeDecimal(pricing.grandTotal);
+      contractCurrency = 'VND';
     }
   }
 
-  if (!contractDec && input.deposit?.formulaFieldKey) {
-    contractDec = extractFieldDecimalByKey(input.fields, input.deposit.formulaFieldKey);
+  const formulaField = input.deposit?.formulaFieldKey
+    ? extractFieldDecimalByKey(input.fields, input.deposit.formulaFieldKey)
+    : null;
+  const isUnsupportedFormulaCurrency =
+    formulaField !== null &&
+    formulaField.currency !== null &&
+    formulaField.currency !== depositCurrency;
+
+  if (!contractDec && formulaField && !isUnsupportedFormulaCurrency) {
+    contractDec = formulaField.amount;
+    contractCurrency = formulaField.currency ?? depositCurrency;
   }
 
-  const depositCurrency = normalizeCurrencyCode(input.deposit?.currency ?? contractCurrency);
   const depositPercent =
     typeof input.deposit?.depositPercent === 'number' &&
     Number.isInteger(input.deposit.depositPercent) &&
@@ -350,9 +385,12 @@ function buildFinancials(
 
   let depositDec = parseNonNegativeDecimal(input.deposit?.amount);
   if (!depositDec && input.deposit?.amountMode === 'formula' && depositPercent !== null) {
-    const formulaFieldDec = extractFieldDecimalByKey(input.fields, input.deposit.formulaFieldKey);
-    const formulaBase =
-      formulaFieldDec ?? (contractCurrency === depositCurrency ? contractDec : null);
+    let formulaBase: InstanceType<typeof Decimal> | null = null;
+    if (formulaField) {
+      formulaBase = isUnsupportedFormulaCurrency ? null : formulaField.amount;
+    } else if (contractCurrency === depositCurrency) {
+      formulaBase = contractDec;
+    }
     if (formulaBase) {
       const scale = depositCurrency === 'VND' ? 0 : 2;
       depositDec = formulaBase
@@ -438,6 +476,25 @@ function buildApprovedSummary(
   return { lines, keyTerms };
 }
 
+function resolvePrimaryDocumentSha256(
+  documents: readonly CoverSheetDocumentLike[] | null | undefined,
+): string | null {
+  if (!documents || documents.length === 0) return null;
+  let primaryDoc: CoverSheetDocumentLike | null = null;
+  let bestIndex = Number.MAX_SAFE_INTEGER;
+  for (const doc of documents) {
+    const idx =
+      typeof doc.docIndex === 'number' && Number.isFinite(doc.docIndex)
+        ? doc.docIndex
+        : Number.MAX_SAFE_INTEGER;
+    if (primaryDoc === null || idx < bestIndex) {
+      primaryDoc = doc;
+      bestIndex = idx;
+    }
+  }
+  return normalizeVerifySha256(primaryDoc?.sourceSha256);
+}
+
 /**
  * Builds the deterministic, secret-free 1-page A4 binder cover sheet view model.
  * Strictly enforces hr_contract/meeting_minutes boundaries, decimal.js money formatting,
@@ -449,7 +506,8 @@ export function buildEnvelopeCoverSheet(input: EnvelopeCoverSheetInput): Envelop
   const isConfidential = isConfidentialSignSourceKind(sourceKind);
 
   const sealedSha256 = normalizeVerifySha256(envelope.sealedSha256);
-  const sourceSha256 = normalizeVerifySha256(envelope.sourceSha256);
+  const primaryDocSha256 = resolvePrimaryDocumentSha256(input.documents);
+  const sourceSha256 = primaryDocSha256 ?? normalizeVerifySha256(envelope.sourceSha256);
   const documentSha256 = sealedSha256 ?? sourceSha256;
   const sha256Source: 'sealed' | 'source' | null = sealedSha256
     ? 'sealed'

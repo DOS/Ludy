@@ -57549,6 +57549,8 @@ export const vi = {
       labelEnvelopeId: 'Mã hồ sơ',
       labelSigningProgress: 'Tiến độ ký',
       progressSummary: '{signed}/{total} người ký hoàn tất',
+      progressApproversSummary: '{approved}/{approvers} người duyệt hoàn tất',
+      progressCombinedSummary: '{signed}/{total} người ký · {approved}/{approvers} người duyệt',
       labelCreatedAt: 'Ngày tạo',
       labelSentAt: 'Ngày gửi',
       labelCompletedAt: 'Hoàn tất lúc',

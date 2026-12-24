@@ -158,6 +158,26 @@ describe('envelope-cover-sheet pure builder (Wave 42B, Slice 128)', () => {
     expect(draftModel.certificateCode).toBeNull();
     expect(draftModel.verifyQrUrl).toBe(`${ORIGIN}/-/sign/verify#sha256=${VALID_SOURCE_SHA}`);
 
+    // Unsealed packet whose original Doc 1 was removed uses active documents[0].sourceSha256 over stale envelope.sourceSha256.
+    const activeDoc1Sha = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+    const reindexedPacketModel = buildEnvelopeCoverSheet({
+      envelope: makeBaseEnvelope({
+        status: 'draft',
+        sealStatus: null,
+        sealedSha256: null,
+        sourceSha256: VALID_SOURCE_SHA,
+      }),
+      documents: [
+        { docIndex: 2, sourceSha256: 'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc' },
+        { docIndex: 1, sourceSha256: activeDoc1Sha },
+      ],
+      signers: [],
+      origin: ORIGIN,
+      locale: 'vi',
+    });
+    expect(reindexedPacketModel.documentSha256).toBe(activeDoc1Sha);
+    expect(reindexedPacketModel.verifyQrUrl).toBe(`${ORIGIN}/-/sign/verify#sha256=${activeDoc1Sha}`);
+
     const hostileOriginModel = buildEnvelopeCoverSheet({
       envelope: makeBaseEnvelope(),
       signers: [],
@@ -275,6 +295,32 @@ describe('envelope-cover-sheet pure builder (Wave 42B, Slice 128)', () => {
     expect(mismatchedCurrencyModel.financials?.contractValueFormatted).toBe('10,000 USD');
     expect(mismatchedCurrencyModel.financials?.depositAmountFormatted).toBeNull();
     expect(mismatchedCurrencyModel.financials?.depositPercent).toBe(20);
+
+    // Non-VND formula field referenced by VND deposit must NOT be mislabeled as VND or used for a VND deposit.
+    const usdFormulaModel = buildEnvelopeCoverSheet({
+      envelope: makeBaseEnvelope(),
+      signers: makeBaseSigners(),
+      fields: [
+        {
+          fieldType: 'formula',
+          fieldKey: 'usd_total',
+          valueText: '10000',
+          formula: { currency: 'USD' },
+        },
+      ],
+      deposit: {
+        amountMode: 'formula',
+        amount: null,
+        formulaFieldKey: 'usd_total',
+        depositPercent: 25,
+        currency: 'VND',
+      },
+      origin: ORIGIN,
+      locale: 'vi',
+    });
+    expect(usdFormulaModel.financials?.contractValueFormatted).toBeNull();
+    expect(usdFormulaModel.financials?.depositAmountFormatted).toBeNull();
+    expect(usdFormulaModel.financials?.depositPercent).toBe(25);
   });
 
   it('enforces hr_contract and meeting_minutes confidentiality boundaries by omitting commercials and summaries', () => {
@@ -480,6 +526,33 @@ describe('SignEnvelopeCoverSheetDialog SSR & wiring', () => {
     );
     expect(noticeHtml).toContain('data-testid="sign-cover-sheet-deposit-notice-badge"');
     expect(noticeHtml).not.toContain('data-testid="sign-cover-sheet-deposit-proof-badge"');
+
+    // Mixed signer + approver progress renders both counts cleanly.
+    const mixedApproverHtml = renderToStaticMarkup(
+      createElement(IntlProvider, {
+        locale: 'en',
+        messages: catalog('en'),
+        children: createElement(SignEnvelopeCoverSheetDialog, {
+          open: true,
+          onOpenChange: () => {},
+          envelope: makeBaseEnvelope({ status: 'in_progress' }),
+          signers: [
+            ...makeBaseSigners().slice(0, 1),
+            {
+              id: 'appr-1',
+              name: 'CFO Approver',
+              roleLabel: 'Finance Director',
+              signerRole: 'approver',
+              routingOrder: 1,
+              status: 'pending',
+              signedAt: null,
+            },
+          ],
+          origin: ORIGIN,
+        }),
+      }),
+    );
+    expect(mixedApproverHtml).toContain('1/1 signers · 0/1 approvers');
   });
 
   it('mounts nothing when closed and omits financials/summary on hr_contract', () => {
