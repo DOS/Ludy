@@ -509,7 +509,9 @@ export const bookingConfirm = defineCommand({
     if (requiresDeposit && type.deposit_amount !== null) {
       const depositAmount = money(type.deposit_amount).toFixed(0);
       const depositPaymentCode = await allocateBookingDepositPaymentCode(ctx);
-      const depositExpiresAt = new Date(ctx.now.getTime() + type.deposit_hold_minutes * 60_000);
+      const rawExpiryMs = ctx.now.getTime() + type.deposit_hold_minutes * 60_000;
+      const startMs = new Date(booking.starts_at).getTime();
+      const depositExpiresAt = new Date(Math.min(rawExpiryMs, startMs));
       if (!partyUnverified) {
         await ctx.activity(
           'kernel.party',
@@ -603,6 +605,8 @@ export interface BookingMailData {
   visitor: { name: string | null; email: string | null; phone: string | null; note: string | null } | null;
   // The Google Meet of the booking as it is now (C7, #1375): ready with the join link, failed (the fixed link is used), or none.
   meeting: { state: 'none' | 'pending' | 'ready' | 'failed'; url: string | null };
+  // Whether a pending deposit hold is still payable right now (checked at send time for `deposit_remind` mails; #12388).
+  depositPayable?: boolean;
 }
 
 // What a booking mail being sent now needs beyond its merge data (the worker's mail template asks for it): the
@@ -617,18 +621,83 @@ export const bookingMailData = defineCommand({
   handler: async (ctx, input): Promise<BookingMailData> => {
     const booking = await ctx.trx
       .selectFrom('ludy_crm.booking')
-      .select(['revision', 'visitor_name', 'email', 'phone', 'note', 'meeting_state', 'meeting_url'])
+      .select([
+        'revision',
+        'status',
+        'visitor_name',
+        'email',
+        'phone',
+        'note',
+        'meeting_state',
+        'meeting_url',
+        'deposit_status',
+        'deposit_amount',
+        'deposit_currency',
+        'deposit_payment_code',
+        'deposit_expires_at',
+      ])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.bookingId)
       // Held until the token is read, so a move cannot commit between the revision check and the token.
       .forShare()
       .executeTakeFirst();
     const { rows } = await sql<{ token: string | null }>`SELECT ludy_crm.booking_manage_token(${input.bookingId}::uuid) AS token`.execute(ctx.trx);
+    let depositPayable = false;
+    if (
+      booking &&
+      booking.status === 'awaiting_deposit' &&
+      booking.deposit_status === 'pending' &&
+      booking.deposit_amount !== null &&
+      booking.deposit_currency === 'VND' &&
+      booking.deposit_payment_code !== null &&
+      booking.deposit_expires_at !== null &&
+      new Date(booking.deposit_expires_at).getTime() > ctx.now.getTime()
+    ) {
+      depositPayable = true;
+      // Also fail closed if Finance already recorded a live Tingee paid or partial collection for this booking.
+      const refs = [input.bookingId, booking.deposit_payment_code];
+      const hasFinance = await ctx.trx
+        .selectFrom('ludy_kernel.org_module')
+        .select('module')
+        .where('org_id', '=', ctx.orgId)
+        .where('module', '=', 'finance')
+        .where('status', '=', 'active')
+        .executeTakeFirst();
+      if (hasFinance) {
+        const le = await ctx.trx
+          .selectFrom('ludy_kernel.legal_entity')
+          .select('id')
+          .where('org_id', '=', ctx.orgId)
+          .orderBy('is_default', 'desc')
+          .orderBy('created_at', 'asc')
+          .limit(1)
+          .executeTakeFirst();
+        if (le) {
+          const info = await ctx.query<{ hasPartialCollection?: boolean; paymentCollection?: { status: string } | null }>(
+            'finance.bank.booking_deposit_vietqr_info',
+            {
+              bookingId: input.bookingId,
+              legalEntityId: le.id,
+              paymentCode: booking.deposit_payment_code,
+              amount: money(booking.deposit_amount).toFixed(0),
+              currency: 'VND',
+              depositStatus: 'pending',
+              canShowPay: true,
+            },
+          );
+          if (info.status === 'ok' && (info.value.hasPartialCollection || info.value.paymentCollection?.status === 'paid')) {
+            depositPayable = false;
+          }
+        }
+      }
+      void refs;
+    }
     return {
       // A mail of an earlier revision (sent after a move) carries no link: links of earlier revisions are dead.
       token: booking?.revision === input.revision ? (rows[0]?.token ?? null) : null,
       visitor: booking ? { name: booking.visitor_name, email: booking.email, phone: booking.phone, note: booking.note } : null,
       meeting: { state: booking?.meeting_state ?? 'none', url: booking?.meeting_url ?? null },
+      depositPayable,
     };
   },
 });

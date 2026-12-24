@@ -268,7 +268,39 @@ export const financeBookingDepositMatches = defineQuery({
       paidOn: vietnamDayOf(row.paid_at ?? row.created_at),
     }));
 
-    return { matches: matchBookingDepositCredits(input.bookings, bankLines, paidIntents) };
+    // Also check ALL live Tingee intents with any collected payment (paid, partial, or paid_amount > 0)
+    // so the hold expiry sweep never releases a slot where Tingee already collected money (#12388).
+    const collectedRows = await ctx.trx
+      .selectFrom('ludy_finance.payment_collection_intent')
+      .select(['legal_entity_id', 'reference_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', 'in', entityIds)
+      .where('provider', '=', 'tingee')
+      .where('reference_kind', '=', 'deposit')
+      .where('reference_id', 'in', refIds)
+      .where((eb) =>
+        eb.or([
+          eb('status', 'in', ['paid', 'partial']),
+          eb(sql<boolean>`paid_amount > 0`, '=', true),
+        ]),
+      )
+      .execute();
+
+    const collectedBookingIds = new Set<string>();
+    for (const row of collectedRows) {
+      const upperRef = row.reference_id.toUpperCase();
+      for (const b of input.bookings) {
+        if (b.legalEntityId !== row.legal_entity_id) continue;
+        if (b.bookingId === row.reference_id || b.paymentCode.toUpperCase() === upperRef) {
+          collectedBookingIds.add(b.bookingId);
+        }
+      }
+    }
+
+    return {
+      matches: matchBookingDepositCredits(input.bookings, bankLines, paidIntents),
+      ...(collectedBookingIds.size > 0 ? { collectedBookingIds: [...collectedBookingIds] } : {}),
+    };
   },
 });
 
@@ -282,35 +314,53 @@ export const financeBookingDepositVietQrInfo = defineQuery({
     const depositAmount = money(input.amount).toFixed();
     const refs = [input.bookingId, ...(input.paymentCode ? [input.paymentCode] : [])];
 
-    const intentRows = await ctx.trx
-      .selectFrom('ludy_finance.payment_collection_intent')
-      .select([
-        'provider',
-        'status',
-        'amount',
-        'paid_amount',
-        'currency',
-        'payment_url',
-        'qr_data',
-        'virtual_account_number',
-        'bank_code',
-        'expires_at',
-        'paid_at',
-        'created_at',
-      ])
-      .where('org_id', '=', ctx.orgId)
-      .where('legal_entity_id', '=', input.legalEntityId)
-      .where('provider', '=', 'tingee')
-      .where('reference_kind', '=', 'deposit')
-      .where('reference_id', 'in', refs)
-      .orderBy('created_at', 'desc')
-      .limit(20)
-      .execute();
+    // Unbounded existence check across ALL live Tingee intents for this booking so older paid/partial intents
+    // beyond the 20-row display window can never be missed and cause double-payment (#12388).
+    const [partialHit, intentRows] = await Promise.all([
+      ctx.trx
+        .selectFrom('ludy_finance.payment_collection_intent')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('legal_entity_id', '=', input.legalEntityId)
+        .where('provider', '=', 'tingee')
+        .where('reference_kind', '=', 'deposit')
+        .where('reference_id', 'in', refs)
+        .where((eb) =>
+          eb.or([
+            eb('status', 'in', ['partial', 'paid']),
+            eb(sql<boolean>`paid_amount > 0`, '=', true),
+          ]),
+        )
+        .limit(1)
+        .executeTakeFirst(),
+      ctx.trx
+        .selectFrom('ludy_finance.payment_collection_intent')
+        .select([
+          'provider',
+          'status',
+          'amount',
+          'paid_amount',
+          'currency',
+          'payment_url',
+          'qr_data',
+          'virtual_account_number',
+          'bank_code',
+          'expires_at',
+          'paid_at',
+          'created_at',
+        ])
+        .where('org_id', '=', ctx.orgId)
+        .where('legal_entity_id', '=', input.legalEntityId)
+        .where('provider', '=', 'tingee')
+        .where('reference_kind', '=', 'deposit')
+        .where('reference_id', 'in', refs)
+        .orderBy('created_at', 'desc')
+        .limit(20)
+        .execute(),
+    ]);
 
     const nowMs = Date.now();
-    const hasPartialCollection = intentRows.some(
-      (i) => i.status === 'partial' || i.status === 'paid' || money(i.paid_amount).greaterThan(0),
-    );
+    const hasPartialCollection = Boolean(partialHit);
 
     const canOfferPendingPay =
       input.canShowPay && input.depositStatus === 'pending' && !hasPartialCollection;

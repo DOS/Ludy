@@ -816,6 +816,9 @@ export interface McpBooking {
   meetingState: string | null;
   noShowAt: string | null;
   rebookInvitedAt: string | null;
+  depositStatus: string;
+  depositExpiresAt: string | null;
+  depositRemindedAt: string | null;
   znsSends: McpBookingZnsSend[];
 }
 export interface McpBookings {
@@ -839,10 +842,10 @@ export const mcpBookings = defineQuery({
       .innerJoin('ludy_crm.event_type as e', (j) => j.onRef('e.org_id', '=', 'b.org_id').onRef('e.id', '=', 'b.event_type_id'))
       .leftJoin('ludy_crm.deal as dl', (j) => j.onRef('dl.org_id', '=', 'b.org_id').onRef('dl.id', '=', 'b.deal_id'))
       .leftJoin('ludy_crm.pipeline_stage as ds', (j) => j.onRef('ds.org_id', '=', 'dl.org_id').onRef('ds.id', '=', 'dl.stage_id'))
-      .select(['b.id', 'b.status', 'b.starts_at', 'b.ends_at', 'b.time_zone', 'b.visitor_name', 'b.email', 'b.phone', 'b.note', 'b.party_id', 'b.party_unverified', 'b.zns_consent_at', 'b.zns_consent_version', 'b.zns_consent_source', 'b.meeting_state', 'b.no_show_at', 'b.rebook_invited_at', 'b.deal_id', 'dl.title as deal_title', 'ds.name as deal_stage', 'ds.kind as deal_status', 'e.id as type_id', 'e.slug', 'e.title'])
+      .select(['b.id', 'b.status', 'b.starts_at', 'b.ends_at', 'b.time_zone', 'b.visitor_name', 'b.email', 'b.phone', 'b.note', 'b.party_id', 'b.party_unverified', 'b.zns_consent_at', 'b.zns_consent_version', 'b.zns_consent_source', 'b.meeting_state', 'b.no_show_at', 'b.rebook_invited_at', 'b.deposit_status', 'b.deposit_expires_at', 'b.deposit_reminded_at', 'b.deal_id', 'dl.title as deal_title', 'ds.name as deal_stage', 'ds.kind as deal_status', 'e.id as type_id', 'e.slug', 'e.title'])
       .where('b.org_id', '=', ctx.orgId)
-      // The bookings the screen lists: confirmed, cancelled and no_show ones (requests the worker refused are not bookings).
-      .where('b.status', 'in', ['confirmed', 'cancelled', 'no_show'])
+      // The bookings the screen lists: confirmed, awaiting_deposit, deposit_expired, cancelled and no_show ones (requests the worker refused are not bookings).
+      .where('b.status', 'in', ['confirmed', 'awaiting_deposit', 'deposit_expired', 'cancelled', 'no_show'])
       .where('b.ends_at', upcoming ? '>' : '<=', new Date());
     if (input.dealId) q = q.where('b.deal_id', '=', input.dealId);
     if (input.partyId) {
@@ -936,6 +939,9 @@ export const mcpBookings = defineQuery({
           meetingState: r.meeting_state,
           noShowAt: r.no_show_at === null ? null : iso(r.no_show_at),
           rebookInvitedAt: r.rebook_invited_at === null ? null : iso(r.rebook_invited_at),
+          depositStatus: r.deposit_status,
+          depositExpiresAt: r.deposit_expires_at === null ? null : iso(r.deposit_expires_at),
+          depositRemindedAt: r.deposit_reminded_at === null ? null : iso(r.deposit_reminded_at),
           znsSends: znsByBooking.get(r.id) ?? [],
         };
       },

@@ -152,6 +152,8 @@ export async function renderBookingMail(input: MailTemplateInput, now: () => Dat
   const parsed = zPayload.safeParse(input.payload);
   if (!parsed.success) return null;
   const data = await input.execute<BookingMailData>('crm.booking.mail_data', { bookingId: parsed.data.bookingId, revision: parsed.data.revision });
+  // Skip sending a queued deposit reminder if the deposit is no longer payable at send time (paid, proposed, expired, cancelled, or partially collected; #12388).
+  if (parsed.data.kind === 'deposit_remind' && data.depositPayable === false) return null;
   const visitor = data.visitor;
   const name = [...oneLine(visitor?.name ?? '')].slice(0, 100).join('');
   const p: Booking = { ...parsed.data, visitorName: name || 'Khách', meeting: data.meeting ?? { state: 'none', url: null } };
@@ -200,6 +202,7 @@ export async function renderBookingMail(input: MailTemplateInput, now: () => Dat
   const greeting = p.recipient === 'visitor' && name ? `Chào ${name},` : 'Chào bạn,';
   const manageActionLabel = p.kind === 'deposit_remind' ? 'Mở mã VietQR đặt cọc' : 'Đổi giờ hoặc hủy lịch';
   const manageActionColor = p.kind === 'deposit_remind' ? '#0f766e' : '#b91c1c';
+  const manageOneTimeNote = p.kind === 'deposit_remind' ? null : 'Liên kết này chỉ dùng được một lần.';
   const text = [
     greeting,
     '',
@@ -207,7 +210,7 @@ export async function renderBookingMail(input: MailTemplateInput, now: () => Dat
     '',
     ...details.map(([k, v]) => `${k}: ${v}`),
     ...(rebookUrl ? ['', `Đặt lại lịch hẹn: ${rebookUrl}`] : []),
-    ...(manageUrl ? ['', `${manageActionLabel}: ${manageUrl}`, 'Liên kết này chỉ dùng được một lần.'] : []),
+    ...(manageUrl ? ['', `${manageActionLabel}: ${manageUrl}`, ...(manageOneTimeNote ? [manageOneTimeNote] : [])] : []),
     '',
     footer,
   ].join('\n');
@@ -218,7 +221,7 @@ export async function renderBookingMail(input: MailTemplateInput, now: () => Dat
     .map(([k, v]) => `<tr><td style="padding:2px 12px 2px 0;color:#71717a;vertical-align:top">${escapeHtml(k)}</td><td style="padding:2px 0;white-space:pre-line">${escapeHtml(v)}</td></tr>`)
     .join('')}</table>
 ${rebookUrl ? `<p style="margin:16px 0"><a href="${escapeHtml(rebookUrl)}" style="color:#0f766e">Đặt lại lịch hẹn</a></p>` : ''}
-${manageUrl ? `<p style="margin:16px 0"><a href="${escapeHtml(manageUrl)}" style="color:${manageActionColor}">${escapeHtml(manageActionLabel)}</a><br><span style="font-size:12px;color:#71717a">Liên kết này chỉ dùng được một lần.</span></p>` : ''}
+${manageUrl ? `<p style="margin:16px 0"><a href="${escapeHtml(manageUrl)}" style="color:${manageActionColor}">${escapeHtml(manageActionLabel)}</a>${manageOneTimeNote ? `<br><span style="font-size:12px;color:#71717a">${escapeHtml(manageOneTimeNote)}</span>` : ''}</p>` : ''}
 <p style="font-size:12px;color:#71717a">${escapeHtml(footer)}</p>
 </body></html>`;
   const subject = [...oneLine(input.subject ?? lead)].slice(0, 200).join('');

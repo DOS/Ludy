@@ -256,17 +256,33 @@ export const bookingDepositInfo = defineQuery({
 // System-only hold expiry sweep (`crm.booking.expire_deposits`, #12388):
 // Releases up to 200 expired unpaid holds (`status = 'awaiting_deposit'`, `deposit_status = 'pending'`,
 // `deposit_expires_at <= now`) by cancelling their held calendar events and moving the booking to `deposit_expired`.
-// NEVER expires a booking whose deposit match is already staged (`deposit_status = 'proposed'`).
+// NEVER expires a booking whose deposit match is already staged (`deposit_status = 'proposed'`), or whose payment
+// already arrived in Finance (bank feed exact match or live Tingee paid/partial collection): exact matches are staged
+// as `proposed` and partial/paid collections are skipped so a customer who paid never loses their slot.
 export const bookingExpireDeposits = defineCommand({
   name: 'crm.booking.expire_deposits',
   input: z.strictObject({}),
   risk: 'R1',
   sideEffect: 'internal',
   access: 'system',
-  handler: async (ctx): Promise<{ expired: number; bookingIds: string[] }> => {
+  handler: async (ctx): Promise<{ expired: number; bookingIds: string[]; proposed?: number }> => {
     const due = await ctx.trx
       .selectFrom('ludy_crm.booking')
-      .select(['id', 'calendar_event_id', 'hold_event_ids', 'revision', 'party_id', 'party_unverified', 'event_type_id'])
+      .select([
+        'id',
+        'calendar_event_id',
+        'hold_event_ids',
+        'revision',
+        'party_id',
+        'party_unverified',
+        'event_type_id',
+        'deposit_payment_code',
+        'deposit_amount',
+        'deposit_currency',
+        'deposit_dismissed_source',
+        'deposit_dismissed_ref_id',
+        'created_at',
+      ])
       .where('org_id', '=', ctx.orgId)
       .where('status', '=', 'awaiting_deposit')
       .where('deposit_status', '=', 'pending')
@@ -279,9 +295,105 @@ export const bookingExpireDeposits = defineCommand({
 
     if (due.length === 0) return { expired: 0, bookingIds: [] };
 
+    const protectedIds = new Set<string>();
+    const proposedIds: string[] = [];
+
+    if (await isFinanceActive(ctx)) {
+      const legalEntityId = await resolveQuoteIssuerEntityId(ctx);
+      if (legalEntityId) {
+        const candidates: FinanceBookingDepositMatchCandidate[] = due.flatMap((row) => {
+          if (row.deposit_currency !== 'VND' || !row.deposit_payment_code || row.deposit_amount === null) return [];
+          const amount = money(row.deposit_amount).toFixed(0);
+          if (money(amount).lessThanOrEqualTo(0)) return [];
+          return [
+            {
+              bookingId: row.id,
+              legalEntityId,
+              paymentCode: row.deposit_payment_code,
+              amount,
+              currency: 'VND' as const,
+              createdOn: vietnamDayOf(row.created_at),
+            },
+          ];
+        });
+        if (candidates.length > 0) {
+          const lookup = await ctx.query<FinanceBookingDepositMatchResult>('finance.bank.booking_deposit_matches', {
+            bookings: candidates,
+          });
+          if (lookup.status === 'ok') {
+            for (const cid of lookup.value.collectedBookingIds ?? []) {
+              protectedIds.add(cid);
+            }
+            const byId = new Map(due.map((r) => [r.id, r]));
+            const matchRefIds = [...new Set(lookup.value.matches.map((m) => m.refId))];
+            const claimedRows =
+              matchRefIds.length > 0
+                ? await ctx.trx
+                    .selectFrom('ludy_crm.booking')
+                    .select(['id', 'deposit_status', 'deposit_proposed_source', 'deposit_proposed_ref_id', 'deposit_paid_source', 'deposit_paid_ref_id'])
+                    .where('org_id', '=', ctx.orgId)
+                    .where((eb) =>
+                      eb.or([
+                        eb.and([eb('deposit_status', '=', 'proposed'), eb('deposit_proposed_ref_id', 'in', matchRefIds)]),
+                        eb.and([eb('deposit_status', '=', 'paid'), eb('deposit_paid_ref_id', 'in', matchRefIds)]),
+                      ]),
+                    )
+                    .execute()
+                : [];
+            const claimedByRef = new Map<string, string>();
+            for (const c of claimedRows) {
+              if (c.deposit_status === 'proposed' && c.deposit_proposed_source && c.deposit_proposed_ref_id) {
+                claimedByRef.set(`${c.deposit_proposed_source}:${c.deposit_proposed_ref_id}`, c.id);
+              }
+              if (c.deposit_status === 'paid' && c.deposit_paid_source && c.deposit_paid_ref_id) {
+                claimedByRef.set(`${c.deposit_paid_source}:${c.deposit_paid_ref_id}`, c.id);
+              }
+            }
+            for (const match of lookup.value.matches) {
+              const row = byId.get(match.bookingId);
+              if (!row || row.deposit_amount === null) continue;
+              if (!money(match.amount).equals(money(row.deposit_amount))) continue;
+              if (row.deposit_dismissed_source === match.source && row.deposit_dismissed_ref_id === match.refId) {
+                continue;
+              }
+              const refKey = `${match.source}:${match.refId}`;
+              const existingOwner = claimedByRef.get(refKey);
+              if (existingOwner && existingOwner !== row.id) continue;
+              claimedByRef.set(refKey, row.id);
+              protectedIds.add(row.id);
+              await ctx.trx
+                .updateTable('ludy_crm.booking')
+                .set({
+                  deposit_status: 'proposed',
+                  deposit_proposed_at: ctx.now,
+                  deposit_proposed_source: match.source,
+                  deposit_proposed_ref_id: match.refId,
+                  deposit_proposed_amount: money(match.amount).toFixed(),
+                  deposit_dismissed_source: null,
+                  deposit_dismissed_ref_id: null,
+                })
+                .where('org_id', '=', ctx.orgId)
+                .where('id', '=', row.id)
+                .execute();
+              if (row.party_id && !row.party_unverified) {
+                await ctx.activity('kernel.party', row.party_id, 'crm.booking.deposit_proposed', 'Đề xuất xác nhận đặt cọc lịch hẹn từ giao dịch khớp mã');
+              }
+              proposedIds.push(row.id);
+            }
+          }
+        }
+      }
+    }
+
+    const toExpire = due.filter((row) => !protectedIds.has(row.id));
+    if (toExpire.length === 0) {
+      if (proposedIds.length > 0) ctx.audit({ expired: 0, bookingIds: [], proposed: proposedIds.length, proposedIds });
+      return { expired: 0, bookingIds: [], ...(proposedIds.length > 0 ? { proposed: proposedIds.length } : {}) };
+    }
+
     const bookingIds: string[] = [];
     const eventIds: string[] = [];
-    for (const row of due) {
+    for (const row of toExpire) {
       bookingIds.push(row.id);
       if (row.calendar_event_id) eventIds.push(row.calendar_event_id);
       for (const h of row.hold_event_ids) eventIds.push(h);
@@ -311,14 +423,15 @@ export const bookingExpireDeposits = defineCommand({
       .where('deposit_status', '=', 'pending')
       .execute();
 
-    ctx.audit({ expired: bookingIds.length, bookingIds });
-    return { expired: bookingIds.length, bookingIds };
+    ctx.audit({ expired: bookingIds.length, bookingIds, ...(proposedIds.length > 0 ? { proposed: proposedIds.length, proposedIds } : {}) });
+    return { expired: bookingIds.length, bookingIds, ...(proposedIds.length > 0 ? { proposed: proposedIds.length } : {}) };
   },
 });
 
 // Deterministic bank-feed / live-Tingee matcher for awaiting-deposit bookings (#12388).
 // Callable by human editors or system worker after bank-feed sync / payment-collection webhook; refuses AI agents & MCP grants.
 // Always stages `deposit_status = 'proposed'` ONLY, never `'paid'`.
+// Non-owner/non-admin members are scoped strictly to bookings they host/co-host or hold calendar events for.
 export const bookingSyncDepositMatches = defineCommand({
   name: 'crm.booking.sync_deposit_matches',
   input: zBookingDepositSyncMatches,
@@ -329,6 +442,8 @@ export const bookingSyncDepositMatches = defineCommand({
     if (ctx.actor.type === 'agent' || (ctx.actor.type === 'user' && ctx.actor.mcp !== undefined)) {
       throw new DomainError('FORBIDDEN', 403, 'Tác tử AI không được chạy khớp đặt cọc lịch hẹn');
     }
+    const scopedMemberId =
+      ctx.actor.type === 'user' && ctx.role !== 'owner' && ctx.role !== 'admin' ? ctx.actor.userId : null;
     if (!(await isFinanceActive(ctx))) return { checked: 0, proposed: 0, proposedBookingIds: [] };
     const legalEntityId = await resolveQuoteIssuerEntityId(ctx);
     if (!legalEntityId) return { checked: 0, proposed: 0, proposedBookingIds: [] };
@@ -340,31 +455,49 @@ export const bookingSyncDepositMatches = defineCommand({
 
     for (let page = 0; page < maxPages; page += 1) {
       let query = ctx.trx
-        .selectFrom('ludy_crm.booking')
-        .select(['id', 'deposit_payment_code', 'deposit_amount', 'deposit_currency', 'created_at'])
-        .where('org_id', '=', ctx.orgId)
-        .where('status', '=', 'awaiting_deposit')
-        .where('deposit_status', '=', 'pending')
-        .where('deposit_currency', '=', 'VND')
-        .where('deposit_payment_code', 'is not', null)
-        .where('deposit_amount', 'is not', null);
-      if (input.bookingId) query = query.where('id', '=', input.bookingId);
+        .selectFrom('ludy_crm.booking as b')
+        .select(['b.id', 'b.deposit_payment_code', 'b.deposit_amount', 'b.deposit_currency', 'b.created_at'])
+        .where('b.org_id', '=', ctx.orgId)
+        .where('b.status', '=', 'awaiting_deposit')
+        .where('b.deposit_status', '=', 'pending')
+        .where('b.deposit_currency', '=', 'VND')
+        .where('b.deposit_payment_code', 'is not', null)
+        .where('b.deposit_amount', 'is not', null);
+      if (scopedMemberId) {
+        query = query.where(
+          sql<boolean>`(
+            EXISTS (
+              SELECT 1 FROM ludy_crm.event_type et
+              WHERE et.org_id = b.org_id
+                AND et.id = b.event_type_id
+                AND (et.host_user_id = ${scopedMemberId}::uuid OR ${scopedMemberId}::uuid = ANY(et.co_host_user_ids))
+            )
+            OR EXISTS (
+              SELECT 1 FROM ludy_kernel.calendar_event ev
+              WHERE ev.org_id = b.org_id
+                AND ev.user_id = ${scopedMemberId}::uuid
+                AND (ev.id = b.calendar_event_id OR ev.id = ANY(b.hold_event_ids))
+            )
+          )`,
+        );
+      }
+      if (input.bookingId) query = query.where('b.id', '=', input.bookingId);
       if (input.referenceId) {
         const ref = input.referenceId.trim();
         const upperRef = ref.toUpperCase();
         if (UUID_RE.test(ref)) {
-          query = query.where('id', '=', ref);
+          query = query.where('b.id', '=', ref);
         } else if (BOOKING_DEPOSIT_PAYMENT_CODE_PATTERN.test(upperRef)) {
-          query = query.where('deposit_payment_code', '=', upperRef);
+          query = query.where('b.deposit_payment_code', '=', upperRef);
         } else {
           break;
         }
       }
       if (cursor) {
-        query = query.where(sql<boolean>`(created_at, id) < (${cursor.createdAt}::timestamptz, ${cursor.id}::uuid)`);
+        query = query.where(sql<boolean>`(b.created_at, b.id) < (${cursor.createdAt}::timestamptz, ${cursor.id}::uuid)`);
       }
 
-      const rows = await query.orderBy('created_at', 'desc').orderBy('id', 'desc').limit(SYNC_BOOKINGS_MAX).execute();
+      const rows = await query.orderBy('b.created_at', 'desc').orderBy('b.id', 'desc').limit(SYNC_BOOKINGS_MAX).execute();
       if (rows.length === 0) break;
 
       const candidates: FinanceBookingDepositMatchCandidate[] = rows.flatMap((row) => {
@@ -390,79 +523,92 @@ export const bookingSyncDepositMatches = defineCommand({
         });
         if (lookup.status !== 'ok') break;
 
-        for (const match of lookup.value.matches) {
-          const locked = await ctx.trx
-            .selectFrom('ludy_crm.booking')
-            .select([
-              'id',
-              'party_id',
-              'party_unverified',
-              'status',
-              'deposit_status',
-              'deposit_currency',
-              'deposit_payment_code',
-              'deposit_amount',
-              'deposit_dismissed_source',
-              'deposit_dismissed_ref_id',
-            ])
-            .where('org_id', '=', ctx.orgId)
-            .where('id', '=', match.bookingId)
-            .forUpdate()
-            .executeTakeFirst();
-          if (!locked) continue;
-          if (locked.status !== 'awaiting_deposit' || locked.deposit_status !== 'pending') continue;
-          if (locked.deposit_currency !== 'VND' || locked.deposit_payment_code === null || locked.deposit_amount === null) continue;
-          if (!money(match.amount).equals(money(locked.deposit_amount))) continue;
-          if (
-            ctx.actor.type === 'system' &&
-            locked.deposit_dismissed_source === match.source &&
-            locked.deposit_dismissed_ref_id === match.refId
-          ) {
-            continue;
+        if (lookup.value.matches.length > 0) {
+          const matchedIds = [...new Set(lookup.value.matches.map((m) => m.bookingId))];
+          const matchRefIds = [...new Set(lookup.value.matches.map((m) => m.refId))];
+          const [lockedRows, claimedRows] = await Promise.all([
+            ctx.trx
+              .selectFrom('ludy_crm.booking')
+              .select([
+                'id',
+                'party_id',
+                'party_unverified',
+                'status',
+                'deposit_status',
+                'deposit_currency',
+                'deposit_payment_code',
+                'deposit_amount',
+                'deposit_dismissed_source',
+                'deposit_dismissed_ref_id',
+              ])
+              .where('org_id', '=', ctx.orgId)
+              .where('id', 'in', matchedIds)
+              .orderBy('id', 'asc')
+              .forUpdate()
+              .execute(),
+            ctx.trx
+              .selectFrom('ludy_crm.booking')
+              .select(['id', 'deposit_status', 'deposit_proposed_source', 'deposit_proposed_ref_id', 'deposit_paid_source', 'deposit_paid_ref_id'])
+              .where('org_id', '=', ctx.orgId)
+              .where((eb) =>
+                eb.or([
+                  eb.and([eb('deposit_status', '=', 'proposed'), eb('deposit_proposed_ref_id', 'in', matchRefIds)]),
+                  eb.and([eb('deposit_status', '=', 'paid'), eb('deposit_paid_ref_id', 'in', matchRefIds)]),
+                ]),
+              )
+              .execute(),
+          ]);
+
+          const lockedById = new Map(lockedRows.map((r) => [r.id, r]));
+          const claimedByRef = new Map<string, string>();
+          for (const c of claimedRows) {
+            if (c.deposit_status === 'proposed' && c.deposit_proposed_source && c.deposit_proposed_ref_id) {
+              claimedByRef.set(`${c.deposit_proposed_source}:${c.deposit_proposed_ref_id}`, c.id);
+            }
+            if (c.deposit_status === 'paid' && c.deposit_paid_source && c.deposit_paid_ref_id) {
+              claimedByRef.set(`${c.deposit_paid_source}:${c.deposit_paid_ref_id}`, c.id);
+            }
           }
 
-          const claimedByOther = await ctx.trx
-            .selectFrom('ludy_crm.booking')
-            .select('id')
-            .where('org_id', '=', ctx.orgId)
-            .where('id', '<>', locked.id)
-            .where((eb) =>
-              eb.or([
-                eb.and([
-                  eb('deposit_status', '=', 'proposed'),
-                  eb('deposit_proposed_source', '=', match.source),
-                  eb('deposit_proposed_ref_id', '=', match.refId),
-                ]),
-                eb.and([
-                  eb('deposit_status', '=', 'paid'),
-                  eb('deposit_paid_source', '=', match.source),
-                  eb('deposit_paid_ref_id', '=', match.refId),
-                ]),
-              ]),
-            )
-            .limit(1)
-            .executeTakeFirst();
-          if (claimedByOther) continue;
+          for (const match of lookup.value.matches) {
+            const locked = lockedById.get(match.bookingId);
+            if (!locked) continue;
+            if (locked.status !== 'awaiting_deposit' || locked.deposit_status !== 'pending') continue;
+            if (locked.deposit_currency !== 'VND' || locked.deposit_payment_code === null || locked.deposit_amount === null) continue;
+            if (!money(match.amount).equals(money(locked.deposit_amount))) continue;
+            if (
+              ctx.actor.type === 'system' &&
+              locked.deposit_dismissed_source === match.source &&
+              locked.deposit_dismissed_ref_id === match.refId
+            ) {
+              continue;
+            }
 
-          await ctx.trx
-            .updateTable('ludy_crm.booking')
-            .set({
-              deposit_status: 'proposed',
-              deposit_proposed_at: ctx.now,
-              deposit_proposed_source: match.source,
-              deposit_proposed_ref_id: match.refId,
-              deposit_proposed_amount: money(match.amount).toFixed(),
-              deposit_dismissed_source: null,
-              deposit_dismissed_ref_id: null,
-            })
-            .where('org_id', '=', ctx.orgId)
-            .where('id', '=', locked.id)
-            .execute();
+            const refKey = `${match.source}:${match.refId}`;
+            const claimedBy = claimedByRef.get(refKey);
+            if (claimedBy && claimedBy !== locked.id) continue;
+            claimedByRef.set(refKey, locked.id);
 
-          if (locked.party_id && !locked.party_unverified) {
-            await ctx.activity('kernel.party', locked.party_id, 'crm.booking.deposit_proposed', 'Đề xuất xác nhận đặt cọc lịch hẹn từ giao dịch khớp mã');
+            await ctx.trx
+              .updateTable('ludy_crm.booking')
+              .set({
+                deposit_status: 'proposed',
+                deposit_proposed_at: ctx.now,
+                deposit_proposed_source: match.source,
+                deposit_proposed_ref_id: match.refId,
+                deposit_proposed_amount: money(match.amount).toFixed(),
+                deposit_dismissed_source: null,
+                deposit_dismissed_ref_id: null,
+              })
+              .where('org_id', '=', ctx.orgId)
+              .where('id', '=', locked.id)
+              .execute();
+
+            if (locked.party_id && !locked.party_unverified) {
+              await ctx.activity('kernel.party', locked.party_id, 'crm.booking.deposit_proposed', 'Đề xuất xác nhận đặt cọc lịch hẹn từ giao dịch khớp mã');
+            }
+            proposedBookingIds.push(locked.id);
           }
-          proposedBookingIds.push(locked.id);
         }
       }
 

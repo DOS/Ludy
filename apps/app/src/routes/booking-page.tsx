@@ -89,11 +89,13 @@ function PublicBookingDepositPanel({
   const isPaid = deposit.status === 'paid';
   const isExpired = bookingStatus === 'deposit_expired' || deposit.status === 'expired' || (bookingStatus === 'awaiting_deposit' && deposit.status === 'pending' && Number.isFinite(expiresMs) && remainingMs <= 0);
   const hasPartial = deposit.hasPartialCollection === true;
-  const isAwaitingConfirm =
+  const isProposedOrPaidIntent =
     !isPaid &&
     !isExpired &&
     bookingStatus === 'awaiting_deposit' &&
-    (deposit.status === 'proposed' || deposit.paymentCollection?.status === 'paid' || hasPartial);
+    (deposit.status === 'proposed' || deposit.paymentCollection?.status === 'paid');
+  const isPartialOnly = !isPaid && !isExpired && bookingStatus === 'awaiting_deposit' && !isProposedOrPaidIntent && hasPartial;
+  const isAwaitingConfirm = isProposedOrPaidIntent;
 
   const canPay = bookingStatus === 'awaiting_deposit' && deposit.status === 'pending' && !isExpired && !isAwaitingConfirm && !hasPartial;
   const pc = canPay ? deposit.paymentCollection : null;
@@ -123,9 +125,11 @@ function PublicBookingDepositPanel({
               ? t('deposit.statusPaid')
               : isExpired
                 ? t('deposit.statusExpired')
-                : isAwaitingConfirm
-                  ? t('deposit.statusProposed')
-                  : t('deposit.statusPending')}
+                : isPartialOnly
+                  ? t('deposit.statusPartial')
+                  : isAwaitingConfirm
+                    ? t('deposit.statusProposed')
+                    : t('deposit.statusPending')}
           </Badge>
         </div>
         {amountLabel && (
@@ -150,6 +154,12 @@ function PublicBookingDepositPanel({
       {isAwaitingConfirm && (
         <p className="text-sm text-foreground" role="status" data-testid="public-booking-deposit-awaiting-confirm">
           {t('deposit.proposedMessage')}
+        </p>
+      )}
+
+      {isPartialOnly && (
+        <p className="text-sm text-foreground" role="status" data-testid="public-booking-deposit-partial">
+          {t('deposit.partialMessage')}
         </p>
       )}
 
@@ -434,7 +444,9 @@ function Followed({ path, token, when, onAgain }: { path: string; token: string;
       if (data.status === 'pending' && Date.now() - since < POLL_FOR_MS) return POLL_MS;
       if (data.status === 'awaiting_deposit') {
         const exp = data.deposit?.expiresAt ? Date.parse(data.deposit.expiresAt) : NaN;
-        if (!Number.isFinite(exp) || exp > Date.now() || data.deposit?.status === 'proposed') {
+        // Keep polling for up to 6 minutes past local expiry so the 5-minute expiry sweep or a late-arriving
+        // payment match updates the page automatically without stranding the visitor.
+        if (!Number.isFinite(exp) || exp + 6 * 60_000 > Date.now() || data.deposit?.status === 'proposed') {
           return DEPOSIT_POLL_MS;
         }
       }
@@ -511,7 +523,7 @@ function Manage({ path, token, zone }: { path: string; token: string; zone: stri
       }
       if (q.state.data?.status === 'awaiting_deposit') {
         const exp = q.state.data.deposit?.expiresAt ? Date.parse(q.state.data.deposit.expiresAt) : NaN;
-        if (!Number.isFinite(exp) || exp > Date.now() || q.state.data.deposit?.status === 'proposed') {
+        if (!Number.isFinite(exp) || exp + 6 * 60_000 > Date.now() || q.state.data.deposit?.status === 'proposed') {
           return DEPOSIT_POLL_MS;
         }
       }
@@ -574,6 +586,8 @@ function Manage({ path, token, zone }: { path: string; token: string; zone: stri
     body = <p className="text-sm text-muted-foreground">{t('manage.isCancelled')}</p>;
   } else if (b.status === 'deposit_expired') {
     body = <p className="text-sm text-muted-foreground">{t('deposit.expiredMessage')}</p>;
+  } else if (b.status === 'awaiting_deposit') {
+    body = <p className="text-sm text-muted-foreground">{t('deposit.slotHeldTitle')}</p>;
   } else if (!b.usable) {
     body = <p className="text-sm text-muted-foreground">{t('manage.used')}</p>;
   } else if (mode === 'cancel') {

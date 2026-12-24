@@ -368,7 +368,10 @@ BEGIN
 
   -- System worker hold expiry (awaiting_deposit + pending -> deposit_expired + expired).
   -- Never auto-expires a booking whose deposit match is already staged as proposed.
-  IF NEW.status = 'deposit_expired' OR NEW.deposit_status = 'expired' THEN
+  -- Only applies on transition into deposit_expired/expired so subsequent unrelated updates
+  -- (such as PDPL erasure scrubbing visitor fields on an already-expired booking) succeed.
+  IF (NEW.status = 'deposit_expired' AND OLD.status IS DISTINCT FROM 'deposit_expired')
+     OR (NEW.deposit_status = 'expired' AND OLD.deposit_status IS DISTINCT FROM 'expired') THEN
     IF v_actor IS DISTINCT FROM 'system' THEN
       RAISE EXCEPTION 'BOOKING_DEPOSIT_INVALID'
         USING ERRCODE = '42501', DETAIL = 'only the expiry worker may expire an unpaid deposit hold';
@@ -384,11 +387,28 @@ BEGIN
     RETURN NEW;
   END IF;
 
-  -- Allow cancelling an awaiting_deposit hold only when no payment proposal is pending.
+  -- Allow cancelling an awaiting_deposit hold only when no payment proposal is pending
+  -- and protected deposit fields remain unchanged.
   IF OLD.status = 'awaiting_deposit' AND NEW.status = 'cancelled' THEN
     IF OLD.deposit_status <> 'pending' THEN
       RAISE EXCEPTION 'BOOKING_DEPOSIT_LOCKED'
         USING ERRCODE = '42501', DETAIL = 'an awaiting_deposit booking with a staged deposit proposal cannot be cancelled before resolving the proposal';
+    END IF;
+    IF NEW.deposit_status IS DISTINCT FROM OLD.deposit_status
+       OR NEW.deposit_proposed_at IS DISTINCT FROM OLD.deposit_proposed_at
+       OR NEW.deposit_proposed_source IS DISTINCT FROM OLD.deposit_proposed_source
+       OR NEW.deposit_proposed_ref_id IS DISTINCT FROM OLD.deposit_proposed_ref_id
+       OR NEW.deposit_proposed_amount IS DISTINCT FROM OLD.deposit_proposed_amount
+       OR NEW.deposit_dismissed_source IS DISTINCT FROM OLD.deposit_dismissed_source
+       OR NEW.deposit_dismissed_ref_id IS DISTINCT FROM OLD.deposit_dismissed_ref_id
+       OR NEW.deposit_paid_at IS DISTINCT FROM OLD.deposit_paid_at
+       OR NEW.deposit_paid_by IS DISTINCT FROM OLD.deposit_paid_by
+       OR NEW.deposit_paid_source IS DISTINCT FROM OLD.deposit_paid_source
+       OR NEW.deposit_paid_ref_id IS DISTINCT FROM OLD.deposit_paid_ref_id
+       OR NEW.deposit_paid_amount IS DISTINCT FROM OLD.deposit_paid_amount
+       OR NEW.deposit_expired_at IS DISTINCT FROM OLD.deposit_expired_at THEN
+      RAISE EXCEPTION 'BOOKING_DEPOSIT_INVALID'
+        USING ERRCODE = '42501', DETAIL = 'cancelling a pending deposit hold cannot mutate deposit settlement columns';
     END IF;
     RETURN NEW;
   END IF;

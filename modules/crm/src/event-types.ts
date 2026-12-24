@@ -109,8 +109,17 @@ function view(r: Row): EventType {
   };
 }
 
-const columnsOf = (input: EventTypeInput) => {
-  const depositRequired = input.depositRequired === true;
+const columnsOf = (input: EventTypeInput, before?: Row) => {
+  const keepDeposit = before !== undefined && input.depositRequired === undefined;
+  const depositRequired = keepDeposit ? before.deposit_required : input.depositRequired === true;
+  const depositAmount = keepDeposit
+    ? before.deposit_amount
+    : depositRequired && input.depositAmount
+      ? money(input.depositAmount).toFixed(0)
+      : null;
+  const depositHoldMinutes = keepDeposit
+    ? (input.depositHoldMinutes ?? before.deposit_hold_minutes)
+    : (input.depositHoldMinutes ?? BOOKING_DEPOSIT_HOLD_DEFAULT);
   return {
     slug: input.slug,
     title: input.title,
@@ -128,9 +137,9 @@ const columnsOf = (input: EventTypeInput) => {
     co_host_user_ids: input.coHostUserIds,
     due_back_days: input.dueBackDays,
     deposit_required: depositRequired,
-    deposit_amount: depositRequired && input.depositAmount ? money(input.depositAmount).toFixed(0) : null,
+    deposit_amount: depositAmount,
     deposit_currency: 'VND',
-    deposit_hold_minutes: input.depositHoldMinutes ?? BOOKING_DEPOSIT_HOLD_DEFAULT,
+    deposit_hold_minutes: depositHoldMinutes,
   };
 };
 
@@ -287,7 +296,7 @@ export const eventTypeUpdate = defineCommand({
     if (!(await slugFree(ctx, fields.slug, eventTypeId))) throw slugTaken(fields.slug);
     const row = await ctx.trx
       .updateTable('ludy_crm.event_type')
-      .set({ ...columnsOf(fields), updated_by: userId, updated_at: ctx.now })
+      .set({ ...columnsOf(fields, before), updated_by: userId, updated_at: ctx.now })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', eventTypeId)
       .returning(COLUMNS)

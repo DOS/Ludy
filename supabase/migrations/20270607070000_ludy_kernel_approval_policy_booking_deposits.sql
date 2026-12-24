@@ -456,13 +456,16 @@ INSERT INTO ludy_kernel.mcp_wake_event_type (type, scope, fields, adr) VALUES
   (
     'engage.booking_deposit_pending',
     'ludy.engage.write',
-    '{"booking_id":"id","expires_on":"date","amount":"amount","currency":["vnd","usd","eur","gbp","jpy","krw","cny","thb","sgd","myr","idr","php","aud","twd","other"]}'::jsonb,
+    '{"booking_id":"id","event_type_id":"id","expires_on":"date","amount":"amount","currency":["vnd","usd","eur","gbp","jpy","krw","cny","thb","sgd","myr","idr","php","aud","twd","other"]}'::jsonb,
     'ADR-0051'
   ),
   (
     'engage.booking_deposit_confirmed',
     'ludy.engage.write',
-    '{"booking_id":"id","paid_on":"date","amount":"amount","currency":["vnd","usd","eur","gbp","jpy","krw","cny","thb","sgd","myr","idr","php","aud","twd","other"]}'::jsonb,
+    '{"booking_id":"id","event_type_id":"id","paid_on":"date","amount":"amount","currency":["vnd","usd","eur","gbp","jpy","krw","cny","thb","sgd","myr","idr","php","aud","twd","other"]}'::jsonb,
     'ADR-0051'
   )
-ON CONFLICT (type) DO NOTHING;
+ON CONFLICT (type) DO UPDATE
+  SET scope = EXCLUDED.scope,
+      fields = EXCLUDED.fields,
+      adr = EXCLUDED.adr;

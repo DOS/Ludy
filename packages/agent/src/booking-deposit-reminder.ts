@@ -126,11 +126,12 @@ export function checkBookingDepositReminderWords(
 }
 
 function formatDepositFactAmount(amount: string, currency: 'VND', locale: BookingDepositReminderLocale): string {
-  const formatted = crmFollowupAmount(amount, currency);
   if (locale === 'en') {
-    return formatted.replace(/\s+đồng$/, ' VND');
+    const integerPart = amount.trim().split('.')[0]?.replace(/[^0-9]/g, '') ?? '';
+    const grouped = integerPart.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+    return grouped ? `${grouped} ${currency}` : `${amount} ${currency}`;
   }
-  return formatted;
+  return crmFollowupAmount(amount, currency);
 }
 
 export function composeBookingDepositReminder(

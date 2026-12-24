@@ -6663,7 +6663,7 @@ export const personalDataErase = defineCommand({
         UPDATE ludy_kernel.mail_message
            SET payload = NULL
          WHERE org_id = ${ctx.orgId}::uuid
-           AND source IN ('crm.booking.rebook_invite', 'crm.booking.send_deposit_reminder')
+           AND source IN ('crm.booking.rebook_invite', 'crm.booking.deposit_remind')
            AND source_id = ANY(${bookings.map((b) => b.id)}::uuid[])
            AND payload IS NOT NULL
         RETURNING id`.execute(ctx.trx);

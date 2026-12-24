@@ -18,7 +18,6 @@
 // Set LUDY_TEST_ADMIN_URL or CROVE_TEST_ADMIN_URL to a superuser URL; each run makes its own database.
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { sql } from 'kysely';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, type Db } from '@ludy/db';
@@ -361,25 +360,22 @@ suite('Booking Deposits, VietQR Hold & Dy Reminder Invariants (#12388)', () => {
       worker.execute('crm.booking.confirm_deposit', { bookingId: booking1Id, mode: 'confirm_proposal' }, { actor: SYSTEM, orgId: o.orgId }),
     ).rejects.toThrow();
 
-    await expect(
-      admin(async (c) => {
-        await c.query('BEGIN');
-        try {
-          await c.query("SELECT set_config('app.org_id', $1, true)", [o.orgId]);
-          await c.query("SELECT set_config('app.actor_type', 'system', true)");
-          await c.query(
-            `UPDATE ludy_crm.booking
-                SET status = 'confirmed', deposit_status = 'paid', deposit_paid_at = now(), deposit_paid_source = 'bank_feed', deposit_paid_amount = 250000
-              WHERE org_id = $1 AND id = $2`,
-            [o.orgId, booking1Id],
-          );
-          await c.query('COMMIT');
-        } catch (err) {
-          await c.query('ROLLBACK');
-          throw err;
-        }
-      }),
-    ).rejects.toThrow(/BOOKING_DEPOSIT_HUMAN_ONLY/);
+    const wc = await workerPool!.connect();
+    try {
+      await wc.query('BEGIN');
+      await wc.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [o.orgId]);
+      await expect(
+        wc.query(
+          `UPDATE ludy_crm.booking
+              SET status = 'confirmed', deposit_status = 'paid', deposit_paid_at = now(), deposit_paid_source = 'bank_feed', deposit_paid_amount = 250000
+            WHERE org_id = $1 AND id = $2`,
+          [o.orgId, booking1Id],
+        ),
+      ).rejects.toThrow(/BOOKING_DEPOSIT_HUMAN_ONLY/);
+    } finally {
+      await wc.query('ROLLBACK').catch(() => undefined);
+      wc.release();
+    }
 
     // 7. Proposed booking cannot be cancelled while proposal is pending review.
     await expect(
@@ -387,18 +383,20 @@ suite('Booking Deposits, VietQR Hold & Dy Reminder Invariants (#12388)', () => {
     ).rejects.toThrow();
 
     // 8. Direct human confirmation finalizes booking and never auto-posts to Finance ledger.
-    const vouchersBefore = await admin((c) =>
-      c.query<{ n: string }>('SELECT count(*)::text AS n FROM ludy_finance.voucher WHERE org_id = $1', [o.orgId]).then((r) => Number(r.rows[0]!.n)),
-    );
+    const financeCounts = () =>
+      admin(async (c) => {
+        const je = await c.query<{ n: string }>('SELECT count(*)::text AS n FROM ludy_finance.journal_entry WHERE org_id = $1', [o.orgId]);
+        const cv = await c.query<{ n: string }>('SELECT count(*)::text AS n FROM ludy_finance.cash_voucher WHERE org_id = $1', [o.orgId]);
+        return { je: Number(je.rows[0]!.n), cv: Number(cv.rows[0]!.n) };
+      });
+    const financeBefore = await financeCounts();
     await rt.execute(
       'crm.booking.confirm_deposit',
       { bookingId: booking1Id, mode: 'confirm_proposal' },
       { actor: asUser(o.owner), orgId: o.orgId },
     );
-    const vouchersAfter = await admin((c) =>
-      c.query<{ n: string }>('SELECT count(*)::text AS n FROM ludy_finance.voucher WHERE org_id = $1', [o.orgId]).then((r) => Number(r.rows[0]!.n)),
-    );
-    expect(vouchersAfter).toBe(vouchersBefore);
+    const financeAfter = await financeCounts();
+    expect(financeAfter).toEqual(financeBefore);
 
     const stPaid = await bookingStatus(rt, o.orgSlug, o.depositType.slug, { token: req1!.token });
     expect(stPaid?.status).toBe('confirmed');
@@ -430,13 +428,16 @@ suite('Booking Deposits, VietQR Hold & Dy Reminder Invariants (#12388)', () => {
     );
     await worker.execute('crm.booking.confirm', { bookingId }, { actor: SYSTEM, orgId: o.orgId });
 
-    // Non-worker role (`ludy_app`) must be denied executing `ludy_crm.booking_deposit_hold_orgs()`.
-    await expect(
-      db.transaction().execute(async (trx) => {
-        await enterUser(trx, o.orgId, o.owner);
-        await sql`SELECT * FROM ludy_crm.booking_deposit_hold_orgs()`.execute(trx);
-      }),
-    ).rejects.toThrow();
+    // Non-worker role (`ludy_app`) must be denied executing `ludy_crm.booking_deposit_hold_orgs(timestamptz, uuid, integer)`.
+    const ac = await pool!.connect();
+    try {
+      await ac.query('BEGIN');
+      await enterUser(ac, o.owner, o.orgId);
+      await expect(ac.query('SELECT * FROM ludy_crm.booking_deposit_hold_orgs(now(), NULL::uuid, 10)')).rejects.toMatchObject({ code: '42501' });
+    } finally {
+      await ac.query('ROLLBACK').catch(() => undefined);
+      ac.release();
+    }
 
     // Push deposit_expires_at into the past: public view immediately withholds VietQR + bankNote even before sweep.
     await admin((c) =>
@@ -630,8 +631,8 @@ suite('Booking Deposits, VietQR Hold & Dy Reminder Invariants (#12388)', () => {
     await rt.execute('kernel.proposal.approve', { id: proposed.proposalId, revision: proposalRev }, { actor: asUser(o.adminUser, true), orgId: o.orgId });
     const mailRow = await admin((c) =>
       c
-        .query<{ subject: string; payload: Record<string, unknown> }>(
-          "SELECT subject, payload FROM ludy_kernel.mail_message WHERE org_id = $1 AND source = 'crm.booking.deposit_remind' ORDER BY created_at DESC LIMIT 1",
+        .query<{ id: string; subject: string; payload: Record<string, unknown> }>(
+          "SELECT id, subject, payload FROM ludy_kernel.mail_message WHERE org_id = $1 AND source = 'crm.booking.deposit_remind' ORDER BY created_at DESC LIMIT 1",
           [o.orgId],
         )
         .then((r) => r.rows[0]),
@@ -641,16 +642,31 @@ suite('Booking Deposits, VietQR Hold & Dy Reminder Invariants (#12388)', () => {
 
     // Verify rendered deposit_remind mail contains VietQR manage link, amount, code, and NO .ics attachment.
     const rendered = await renderBookingMail({
+      messageId: mailRow!.id,
+      inboundAddress: null,
       payload: mailRow!.payload,
       subject: mailRow!.subject,
       publicUrl: 'https://app.ludy.vn',
       brand: 'Ludy',
-      execute: (cmd, input) => worker.query(cmd, input, { actor: SYSTEM, orgId: o.orgId }),
+      execute: (cmd, input) => worker.execute(cmd, input, { actor: SYSTEM, orgId: o.orgId }),
     });
     expect(rendered).not.toBeNull();
     expect(rendered!.attachments).toBeUndefined();
     expect(rendered!.text).toContain(used.paymentCode);
     expect(rendered!.text).toContain('#m=');
     expect(rendered!.text).toContain('Moi anh hoan tat dat coc som');
+
+    // Once deposit is confirmed, re-rendering a stale queued deposit_remind mail returns null (fail-closed).
+    await rt.execute('crm.booking.confirm_deposit', { bookingId, mode: 'manual' }, { actor: asUser(o.owner), orgId: o.orgId });
+    const renderedAfterPaid = await renderBookingMail({
+      messageId: mailRow!.id,
+      inboundAddress: null,
+      payload: mailRow!.payload,
+      subject: mailRow!.subject,
+      publicUrl: 'https://app.ludy.vn',
+      brand: 'Ludy',
+      execute: (cmd, input) => worker.execute(cmd, input, { actor: SYSTEM, orgId: o.orgId }),
+    });
+    expect(renderedAfterPaid).toBeNull();
   });
 });

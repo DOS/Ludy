@@ -321,17 +321,19 @@ export async function bookingStatus(runtime: Runtime, org: string, type: string,
   const s = slugs(org, type);
   const parsed = z.strictObject({ token: zToken }).safeParse(body);
   if (!parsed.success) return null;
-  const orgId = await publicPageAllowedOrg(runtime, { module: 'crm', kind: 'booking_page' }, `${s.org}/${s.type}`);
-  if (orgId === null) return null;
+  if (!(await publicPageAllowed(runtime, { module: 'crm', kind: 'booking_page' }, `${s.org}/${s.type}`))) return null;
   const row = await runtime.orgless(async (db) => {
     const { rows } = await sql<{ status: unknown }>`SELECT ludy_crm.booking_status(${s.org}, ${s.type}, ${sha256(parsed.data.token)}) AS status`.execute(db);
     return rows[0]?.status ?? null;
   });
   if (!row) return null;
-  const financeEntitled =
-    runtime.installed('finance') && (await runtime.appEntitled(orgId, 'finance').catch(() => false));
   const rawObj = row as Record<string, unknown>;
   const bookingState = String(rawObj.status ?? '');
+  let financeEntitled = false;
+  if (rawObj.deposit !== undefined && runtime.installed('finance')) {
+    const orgId = await publicPageAllowedOrg(runtime, { module: 'crm', kind: 'booking_page' }, `${s.org}/${s.type}`);
+    if (orgId !== null) financeEntitled = await runtime.appEntitled(orgId, 'finance').catch(() => false);
+  }
   const deposit = rawObj.deposit !== undefined ? sanitizePublicBookingDeposit(rawObj.deposit, bookingState, financeEntitled) : undefined;
   const status = zBookingStatus.parse({
     ...rawObj,
@@ -349,16 +351,18 @@ export async function bookingManageView(runtime: Runtime, org: string, type: str
   const s = slugs(org, type);
   const parsed = z.strictObject({ manage: z.string().regex(BOOKING_MANAGE_TOKEN) }).safeParse(body);
   if (!parsed.success) return null;
-  const orgId = await publicPageAllowedOrg(runtime, { module: 'crm', kind: 'booking_manage' }, `${s.org}/${s.type}/${parsed.data.manage}`);
-  if (orgId === null) return null;
+  if (!(await publicPageAllowed(runtime, { module: 'crm', kind: 'booking_manage' }, `${s.org}/${s.type}/${parsed.data.manage}`))) return null;
   const row = await runtime.orgless(async (db) => {
     const { rows } = await sql<{ view: Record<string, unknown> | null }>`SELECT ludy_crm.booking_manage_view(${s.org}, ${s.type}, ${parsed.data.manage}) AS view`.execute(db);
     return rows[0]?.view ?? null;
   });
   if (!row) return null;
-  const financeEntitled =
-    runtime.installed('finance') && (await runtime.appEntitled(orgId, 'finance').catch(() => false));
   const bookingState = String(row.status ?? '');
+  let financeEntitled = false;
+  if (row.deposit !== undefined && runtime.installed('finance')) {
+    const orgId = await publicPageAllowedOrg(runtime, { module: 'crm', kind: 'booking_manage' }, `${s.org}/${s.type}/${parsed.data.manage}`);
+    if (orgId !== null) financeEntitled = await runtime.appEntitled(orgId, 'finance').catch(() => false);
+  }
   const deposit = row.deposit !== undefined ? sanitizePublicBookingDeposit(row.deposit, bookingState, financeEntitled) : undefined;
   return zBookingManage.parse({
     ...row,

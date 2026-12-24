@@ -115,7 +115,11 @@ export function withTitle(draft: EventTypeDraft, title: string): EventTypeDraft 
 
 const whole = (text: string): number | null => (/^\d+$/.test(text.trim()) ? Number(text.trim()) : null);
 const vndDigits = (text: string): string | null => {
-  const cleaned = text.trim().replace(/[.,\s_]/g, '');
+  const trimmed = text.trim();
+  // Accept plain integer digits or valid thousands-grouped integers (e.g. 200000, 200.000, 200,000, 200 000).
+  // Reject decimals or ambiguous separators (e.g. 200000.00) instead of silently multiplying by 100 (#12388).
+  if (!/^(?:\d+|\d{1,3}(?:[.,\s]\d{3})+)$/.test(trimmed)) return null;
+  const cleaned = trimmed.replace(/[.,\s]/g, '');
   return /^[1-9]\d{0,15}$/.test(cleaned) ? cleaned : null;
 };
 

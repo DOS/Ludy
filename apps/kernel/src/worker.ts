@@ -6707,10 +6707,10 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                   retryBackoff: true,
                 });
               }
-              // Payment-collection webhook matched to a CRM quote (#6822) or sales order (#12303): stage human-confirmable `proposed` status (runs with AI off).
+              // Payment-collection webhook matched to a CRM quote (#6822), sales order (#12303), or booking deposit (#12388): stage human-confirmable `proposed` status (runs with AI off).
               if (
                 row.type === PAYMENT_COLLECTION_RECEIVED_EVENT &&
-                (row.payload?.referenceKind === 'quote' || row.payload?.referenceKind === 'sales_order') &&
+                (row.payload?.referenceKind === 'quote' || row.payload?.referenceKind === 'sales_order' || row.payload?.referenceKind === 'deposit') &&
                 deps.runtime.installed('crm')
               ) {
                 const rawRefId = row.payload?.referenceId;

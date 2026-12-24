@@ -87,13 +87,13 @@ function validateEventTypeDeposit(
   const required = val.depositRequired === true;
   if (required) {
     if (!val.depositAmount) {
-      ctx.addIssue({ code: 'custom', path: ['depositAmount'], message: 'Cần nhập số tiền đặt cọc VND lớn hơn 0' });
+      ctx.addIssue({ code: 'custom', path: ['depositAmount'], message: 'depositAmount is required when depositRequired is true' });
     }
     if (val.depositCurrency !== undefined && val.depositCurrency !== 'VND') {
-      ctx.addIssue({ code: 'custom', path: ['depositCurrency'], message: 'Đặt cọc lịch hẹn hiện chỉ hỗ trợ VND' });
+      ctx.addIssue({ code: 'custom', path: ['depositCurrency'], message: 'depositCurrency must be VND' });
     }
   } else if (val.depositAmount !== undefined && val.depositAmount !== null) {
-    ctx.addIssue({ code: 'custom', path: ['depositAmount'], message: 'Tắt đặt cọc thì không nhập số tiền đặt cọc' });
+    ctx.addIssue({ code: 'custom', path: ['depositAmount'], message: 'depositAmount must be omitted when depositRequired is false' });
   }
 }
 
@@ -625,6 +625,7 @@ export type FinanceBookingDepositMatchItem = z.infer<typeof zFinanceBookingDepos
 
 export const zFinanceBookingDepositMatchResult = z.strictObject({
   matches: z.array(zFinanceBookingDepositMatchItem),
+  collectedBookingIds: z.array(zId).optional(),
 });
 export type FinanceBookingDepositMatchResult = z.infer<typeof zFinanceBookingDepositMatchResult>;
 
