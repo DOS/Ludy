@@ -3019,13 +3019,18 @@ async function buildCommissionAttributionPlan(
   let totalProjected = ZERO;
 
   for (const order of orders) {
+    // Self-service landing-page orders awaiting confirmation are never commissionable (#12504).
+    if (order.status !== 'confirmed' && order.status !== 'cancelled') {
+      continue;
+    }
     // Stage 39C commission calculation is VND-only; skip non-VND orders rather than summing foreign amounts as VND.
     if ((order.currency ?? 'VND').trim().toUpperCase() !== 'VND') {
       continue;
     }
     const orderIdLower = order.orderId.toLowerCase();
     const isPriorMonthOrder = order.orderDate < periodStart;
-    const repUserId = order.ownerUserId ?? order.createdBy;
+    // Self-service landing-page orders have no deal owner by default; never credit the landing-page builder via createdBy (#12504).
+    const repUserId = order.ownerUserId ?? (order.sourceChannel === 'landing_page' ? null : order.createdBy);
     const emp = repUserId ? activeEmployeeByUserId.get(repUserId) : undefined;
     const planRow =
       explicitPlan ??
@@ -3732,7 +3737,8 @@ export const commissionClawbackScan = defineQuery({
         sourceOrderNumber: line.source_order_number,
         originalCommissionAmountVnd: line.commission_amount_vnd,
         reason,
-        currentOrderStatus: crmFact?.status ?? null,
+        currentOrderStatus:
+          crmFact?.status === 'confirmed' || crmFact?.status === 'cancelled' ? crmFact.status : null,
         currentSettlementState,
         suggestedRefundRatioPct: cb.refundRatioPct,
         suggestedClawbackAmountVnd: cb.clawbackAmountVnd,

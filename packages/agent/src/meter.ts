@@ -34,6 +34,8 @@ export const AI_FEATURES = {
   'social.inbox_bottleneck_digest': 'social',
   // Uy operational coworker one-page campaign landing page copy draft (#12123): structured headline/benefits/offer/FAQ/CTA tainted draft, zero DB writes, human approves before Publish.
   'social.landing_page_draft': 'social',
+  // Uy operational coworker grounded offer & FAQ copy draft for landing page mini-catalog (#12504, Wave G1): grounded strictly on attached catalog items, zero DB writes, always tainted=true.
+  'social.landing_catalog_copy_draft': 'social',
   // Uy operational coworker promo & voucher campaign copy draft (#12387, Wave F1): margin-safe headline/post/chat/CTA tainted draft, zero DB writes or auto-sends.
   'social.promo_copy_draft': 'social',
   // Uy operational coworker Social quote post draft from an owner-approved 4-5 star verified testimonial (#12508, Wave G4): tainted draft, human approves before publishing.
@@ -201,6 +203,8 @@ export const AI_FEATURES = {
   'crm.order_payment_reminder': 'crm',
   // Dy's deposit payment reminder lead-in and closing for an awaiting-deposit public booking (Wave F2, #12388): told no figures, transfer codes, links, or visitor PII; exact booking deposit facts are composed by code with deterministic AI-off fallback.
   'crm.booking_deposit_reminder': 'crm',
+  // Dy's prepaid service pack renewal reminder lead-in and closing (Wave G2, #12506): told no pack names, session counts, prices, expiry dates, links, or customer PII; exact balance facts are composed by code with deterministic AI-off fallback.
+  'crm.service_pack_renewal': 'crm',
   // Dy's inbox reply wording suggesting a customer's active self-service portal hub link (Wave F3, #12389): told only locale and inquiry topic categories (zero PII, messages, numbers, or URLs), with deterministic AI-off fallback.
   'crm.customer_portal_suggest': 'crm',
   // Dy's grounded R2 apology & recovery reply draft for low 1-3 star CSAT feedback (#12508, Wave G4): fenced untrusted comment, forbids inventing refunds/discounts/links, deterministic VI/EN AI-off fallback, human approves before sending.

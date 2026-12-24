@@ -1217,6 +1217,9 @@ export const zEngageProposalAbout = z.object({
     'renewalDeal',
     'renewalLines',
     'renewalCheckin',
+    'servicePack',
+    'servicePackRemaining',
+    'servicePackExpiresAt',
   ]),
   value: z.string(),
 });

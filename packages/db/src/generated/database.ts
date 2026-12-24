@@ -52,6 +52,7 @@ export interface LudyCrmSchema {
   'ludy_crm.custom_field_value': CrmCustomFieldValueTable;
   'ludy_crm.customer_feedback': CrmCustomerFeedbackTable;
   'ludy_crm.customer_portal_link': CrmCustomerPortalLinkTable;
+  'ludy_crm.customer_service_pack': CrmCustomerServicePackTable;
   'ludy_crm.deal': CrmDealTable;
   'ludy_crm.deal_next_step': CrmDealNextStepTable;
   'ludy_crm.deal_setting': CrmDealSettingTable;
@@ -94,6 +95,8 @@ export interface LudyCrmSchema {
   'ludy_crm.sales_order_link': CrmSalesOrderLinkTable;
   'ludy_crm.sales_order_shipment': CrmSalesOrderShipmentTable;
   'ludy_crm.sales_target': CrmSalesTargetTable;
+  'ludy_crm.service_pack_template': CrmServicePackTemplateTable;
+  'ludy_crm.session_credit_ledger': CrmSessionCreditLedgerTable;
   'ludy_crm.shipping_carrier_config': CrmShippingCarrierConfigTable;
   'ludy_crm.whatsapp_template': CrmWhatsappTemplateTable;
   'ludy_crm.whatsapp_template_config': CrmWhatsappTemplateConfigTable;
@@ -263,6 +266,7 @@ export interface LudyHrSchema {
   'ludy_hr.employee_asset_handover': HrEmployeeAssetHandoverTable;
   'ludy_hr.employee_certificate': HrEmployeeCertificateTable;
   'ludy_hr.employee_document': HrEmployeeDocumentTable;
+  'ludy_hr.employee_lifecycle_change': HrEmployeeLifecycleChangeTable;
   'ludy_hr.employee_profile_change_request': HrEmployeeProfileChangeRequestTable;
   'ludy_hr.employee_recognition_discipline': HrEmployeeRecognitionDisciplineTable;
   'ludy_hr.employment_letter_request': HrEmploymentLetterRequestTable;
@@ -536,6 +540,7 @@ export interface LudyProjectsSchema {
   'ludy_projects.project_issue_template': ProjectsProjectIssueTemplateTable;
   'ludy_projects.project_label': ProjectsProjectLabelTable;
   'ludy_projects.project_material_issue': ProjectsProjectMaterialIssueTable;
+  'ludy_projects.project_material_receipt': ProjectsProjectMaterialReceiptTable;
   'ludy_projects.project_material_return': ProjectsProjectMaterialReturnTable;
   'ludy_projects.project_member': ProjectsProjectMemberTable;
   'ludy_projects.project_meta_field': ProjectsProjectMetaFieldTable;
@@ -632,6 +637,7 @@ export interface LudySocialSchema {
   'ludy_social.idea_label': SocialIdeaLabelTable;
   'ludy_social.label': SocialLabelTable;
   'ludy_social.landing_page': SocialLandingPageTable;
+  'ludy_social.landing_page_catalog_item': SocialLandingPageCatalogItemTable;
   'ludy_social.landing_page_submission': SocialLandingPageSubmissionTable;
   'ludy_social.link_preview': SocialLinkPreviewTable;
   'ludy_social.listening_item': SocialListeningItemTable;
@@ -1217,6 +1223,8 @@ export interface CrmBookingTable {
   deposit_refund_credits: ColumnType<unknown, string | null | undefined, string | null>;
   deposit_reminded_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   deposit_reminded_by: string | null;
+  attended_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  attended_by: string | null;
 }
 
 /** ludy_crm.booking_zns_config */
@@ -1359,6 +1367,32 @@ export interface CrmCustomerPortalLinkTable {
   first_viewed_at: ColumnType<Date | null, Date | string | null, NotGranted>;
   last_viewed_at: ColumnType<Date | null, Date | string | null, NotGranted>;
   views: ColumnType<number, number | undefined, NotGranted>;
+}
+
+/** ludy_crm.customer_service_pack */
+export interface CrmCustomerServicePackTable {
+  org_id: string;
+  id: Generated<string>;
+  party_id: string;
+  template_id: string | null;
+  sales_order_id: string | null;
+  quote_id: string | null;
+  name: string;
+  total_sessions: number;
+  remaining_sessions: number;
+  price: Generated<string>;
+  currency: Generated<string>;
+  eligible_event_type_ids: Generated<string[]>;
+  granted_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  expires_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  status: Generated<string>;
+  notes: string | null;
+  renewal_reminded_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  renewal_reminded_by: string | null;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_by: string | null;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_crm.deal_next_step */
@@ -2207,7 +2241,7 @@ export interface CrmSalesOrderTable {
   vat_amount: ColumnType<string, string | undefined, NotGranted>;
   total: ColumnType<string, string | undefined, NotGranted>;
   accepted_via: ColumnType<string | null, string | null, NotGranted>;
-  confirmed_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  confirmed_at: ColumnType<Date, Date | string | undefined, Date | string>;
   cancelled_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   cancel_reason: string | null;
   version: Generated<number>;
@@ -2234,6 +2268,7 @@ export interface CrmSalesOrderTable {
   promo_code_id: ColumnType<string | null, string | null, NotGranted>;
   promo_code: ColumnType<string | null, string | null, NotGranted>;
   promo_discount_amount: ColumnType<string, string | undefined, NotGranted>;
+  landing_page_id: ColumnType<string | null, string | null, NotGranted>;
 }
 
 /** ludy_crm.sales_target */
@@ -2251,6 +2286,40 @@ export interface CrmSalesTargetTable {
   updated_by_user_id: string | null;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_crm.service_pack_template */
+export interface CrmServicePackTemplateTable {
+  org_id: string;
+  id: Generated<string>;
+  name: string;
+  total_sessions: number;
+  price: Generated<string>;
+  currency: Generated<string>;
+  validity_days: number | null;
+  eligible_event_type_ids: Generated<string[]>;
+  active: Generated<boolean>;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_by: string | null;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_crm.session_credit_ledger */
+export interface CrmSessionCreditLedgerTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  pack_id: ColumnType<string, string, NotGranted>;
+  party_id: ColumnType<string, string, NotGranted>;
+  booking_id: ColumnType<string | null, string | null, NotGranted>;
+  entry_kind: ColumnType<string, string, NotGranted>;
+  delta: ColumnType<number, number, NotGranted>;
+  balance_after: ColumnType<number, number, NotGranted>;
+  reversed_entry_id: ColumnType<string | null, string | null, NotGranted>;
+  reason_code: ColumnType<string | null, string | null, NotGranted>;
+  actor_user_id: ColumnType<string | null, string | null, NotGranted>;
+  occurred_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
 }
 
 /** ludy_crm.shipping_carrier_config */
@@ -5250,6 +5319,50 @@ export interface HrEmployeeDocumentTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
+/** ludy_hr.employee_lifecycle_change */
+export interface HrEmployeeLifecycleChangeTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  employee_id: ColumnType<string, string, NotGranted>;
+  change_kind: ColumnType<string, string, NotGranted>;
+  effective_on: ColumnType<string, string, NotGranted>;
+  status: Generated<string>;
+  currency: ColumnType<string, string | undefined, NotGranted>;
+  previous_job_title: string | null;
+  new_job_title: string | null;
+  previous_department_id: ColumnType<string | null, string | null, NotGranted>;
+  new_department_id: ColumnType<string | null, string | null, NotGranted>;
+  previous_home_location_id: ColumnType<string | null, string | null, NotGranted>;
+  new_home_location_id: ColumnType<string | null, string | null, NotGranted>;
+  previous_manager_employee_id: ColumnType<string | null, string | null, NotGranted>;
+  new_manager_employee_id: ColumnType<string | null, string | null, NotGranted>;
+  previous_pay_basis: ColumnType<string | null, string | null, NotGranted>;
+  new_pay_basis: ColumnType<string | null, string | null, NotGranted>;
+  previous_base_wage: ColumnType<string | null, string | null, NotGranted>;
+  new_base_wage: ColumnType<string | null, string | null, NotGranted>;
+  previous_hourly_rate: ColumnType<string | null, string | null, NotGranted>;
+  new_hourly_rate: ColumnType<string | null, string | null, NotGranted>;
+  previous_piece_rate: ColumnType<string | null, string | null, NotGranted>;
+  new_piece_rate: ColumnType<string | null, string | null, NotGranted>;
+  reason_code: ColumnType<string | null, string | null, NotGranted>;
+  note: string | null;
+  decision_note: string | null;
+  contract_addendum_id: ColumnType<string | null, string | null, NotGranted>;
+  applied_employment_id: string | null;
+  approved_by: string | null;
+  approved_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  rejected_by: string | null;
+  rejected_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  applied_by: string | null;
+  applied_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  cancelled_by: string | null;
+  cancelled_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_hr.employee_profile_change_request */
 export interface HrEmployeeProfileChangeRequestTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -5861,6 +5974,7 @@ export interface HrPayrollEmployeeTable {
   emergency_contact: string | null;
   home_location_id: string | null;
   allow_cross_branch_shifts: Generated<boolean>;
+  manager_employee_id: string | null;
 }
 
 /** ludy_hr.payroll_employment */
@@ -9910,6 +10024,33 @@ export interface ProjectsProjectMaterialIssueTable {
   budget_line_id: string | null;
 }
 
+/** ludy_projects.project_material_receipt */
+export interface ProjectsProjectMaterialReceiptTable {
+  org_id: string;
+  id: Generated<string>;
+  project_id: string;
+  budget_line_id: string | null;
+  site_log_id: string | null;
+  expense_id: string | null;
+  receipt_number: Generated<string>;
+  material_name: string;
+  unit: string;
+  quantity: string;
+  unit_cost: string;
+  total_amount: string;
+  currency: Generated<string>;
+  supplier_name: Generated<string>;
+  supplier_contact: Generated<string>;
+  delivery_date: string;
+  status: Generated<string>;
+  notes: Generated<string>;
+  decided_by: string | null;
+  decided_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_by: string;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_projects.project_material_return */
 export interface ProjectsProjectMaterialReturnTable {
   org_id: string;
@@ -11715,6 +11856,29 @@ export interface SocialLabelTable {
   utm_medium: string | null;
 }
 
+/** ludy_social.landing_page_catalog_item */
+export interface SocialLandingPageCatalogItemTable {
+  org_id: string;
+  id: Generated<string>;
+  page_id: string;
+  sort_order: Generated<number>;
+  source_kind: string;
+  source_id: string | null;
+  display_title: string;
+  description: string | null;
+  unit: string | null;
+  media_file_id: string | null;
+  unit_price: string;
+  currency: Generated<string>;
+  vat_rate: Generated<string>;
+  max_qty: Generated<number>;
+  active: Generated<boolean>;
+  created_by: string;
+  updated_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_social.landing_page_submission */
 export interface SocialLandingPageSubmissionTable {
   org_id: string;
@@ -11738,6 +11902,8 @@ export interface SocialLandingPageSubmissionTable {
   referrer_host: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   promo_code_id: string | null;
+  submission_kind: Generated<string>;
+  sales_order_id: string | null;
 }
 
 /** ludy_social.landing_page */
@@ -11774,6 +11940,8 @@ export interface SocialLandingPageTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   web_chat_enabled: Generated<boolean>;
   allow_promo_code: Generated<boolean>;
+  catalog_enabled: Generated<boolean>;
+  checkout_cta_label: string | null;
   show_testimonials: Generated<boolean>;
   testimonial_ids: Generated<string[]>;
 }

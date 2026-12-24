@@ -20,6 +20,11 @@ import { ProofreadChangedError, proofreadChanges } from './proofread.ts';
 import { SUMMARY_MAX, SummaryFigureError, summaryAsk, summaryNumbersOutside, type SummaryRequest } from './summary.ts';
 import { triageSocialListeningWithUy, type SocialListeningAiTriageCheckResult, type SocialListeningAiTriageInput } from './social-listening.ts';
 import { draftLandingPageWithUy, type LandingPageAiDraftCheckResult, type LandingPageAiDraftInput } from './social-landing-page.ts';
+import {
+  draftLandingCatalogCopyWithUy,
+  type LandingCatalogCopyAiDraftCheckResult,
+  type LandingCatalogCopyAiDraftInput,
+} from './social-landing-catalog-copy.ts';
 import { draftPromoCopyWithUy, type PromoCopyAiDraftCheckResult, type PromoCopyAiDraftInput } from './social-promo-copy.ts';
 import {
   draftTestimonialQuoteWithUy,
@@ -553,6 +558,12 @@ export class SocialWriter {
   // social.landing_page_draft, fail-closed on prompt injection or unsafe outputs, always tainted until a human publishes.
   draftLandingPage(input: LandingPageAiDraftInput): Promise<LandingPageAiDraftCheckResult> {
     return draftLandingPageWithUy(this.aiConfig, input);
+  }
+
+  // Uy's grounded offer & FAQ copy draft for one landing page mini-catalog (#12504, Wave G1): strictly outside DB
+  // transactions, metered under social.landing_catalog_copy_draft, fail-closed on injection or ungrounded figures.
+  draftLandingCatalogCopy(input: LandingCatalogCopyAiDraftInput): Promise<LandingCatalogCopyAiDraftCheckResult> {
+    return draftLandingCatalogCopyWithUy(this.aiConfig, input);
   }
 
   // Uy's margin-safe promo & voucher campaign copy draft (#12387, Wave F1): strictly outside DB transactions, metered

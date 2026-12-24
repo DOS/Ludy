@@ -475,6 +475,10 @@ export const zBookingItem = z.strictObject({
   dealSuggestions: z.array(zBookingDealSuggestion),
   // No-show timestamp (nullable, set when status is 'no_show'; undoable within 24 hours; #8185).
   noShowAt: z.string().nullable(),
+  // Attended check-in timestamp and linked redeemed service pack (#12506, Wave G2).
+  attendedAt: z.string().nullable().optional(),
+  redeemedPackId: z.string().nullable().optional(),
+  redeemedLedgerEntryId: z.string().nullable().optional(),
   // Timestamp of the single rebook invite email queued for a no-show or cancelled booking (#8185), or null.
   rebookInvitedAt: z.string().nullable(),
   // Booking deposit hold summary (#12388, Wave F2): null/omitted for bookings without a deposit.
@@ -515,6 +519,24 @@ export const zBookingMarkNoShow = z.strictObject({
   noShow: z.boolean().default(true),
 });
 export type BookingMarkNoShowInput = z.infer<typeof zBookingMarkNoShow>;
+// Mark a confirmed booking attended (atomically redeeming 1 credit from an eligible active service pack if available or specified), or undo (#12506, Wave G2).
+export const zBookingMarkAttended = z.strictObject({
+  bookingId: zId,
+  attended: z.boolean().default(true),
+  packId: zId.optional(),
+});
+export type BookingMarkAttendedInput = z.infer<typeof zBookingMarkAttended>;
+export const zBookingMarkAttendedResult = z.strictObject({
+  bookingId: z.string(),
+  attended: z.boolean(),
+  attendedAt: z.string().nullable(),
+  redeemedPackId: z.string().nullable(),
+  redeemedLedgerEntryId: z.string().nullable(),
+  undoneLedgerEntryId: z.string().nullable(),
+  remainingSessions: z.number().int().min(0).nullable(),
+  creditRestoreSkipped: z.boolean().optional(),
+});
+export type BookingMarkAttendedResult = z.infer<typeof zBookingMarkAttendedResult>;
 // Queue ONE rebook invite email for a no-show or cancelled booking (#8185).
 export const zBookingRebookInvite = z.strictObject({
   bookingId: zId,

@@ -221,6 +221,7 @@ export const LOCALE_CHUNK_SPECS: Readonly<Record<LocaleChunkId, LocaleChunkSpec>
       'eventTypes',
       'feedback',
       'reports',
+      'servicePacks',
     ],
   },
 

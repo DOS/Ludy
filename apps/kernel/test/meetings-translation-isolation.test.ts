@@ -503,6 +503,14 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_sign_member_ca_connection.sql',
       // #12509 (Wave G5 customer-group & loyalty-tier price lists and combo bundles): org_purge restates the full table list adding ludy_crm.price_list_item, ludy_crm.price_list, ludy_crm.item_bundle_line, and ludy_crm.item_bundle, preserving the meetings translation policy intact.
       'ludy_crm_price_lists_bundles.sql',
+      // #12504 (Wave G1 landing-page mini-catalog & direct checkout): org_purge restates the full table list adding ludy_social.landing_page_catalog_item ahead of ludy_social.landing_page, preserving the meetings translation policy intact.
+      'ludy_social_landing_catalog_checkout.sql',
+      // #12551 (Projects Wave 41B Slice 1): org_purge restates the full table list adding ludy_projects.project_material_receipt ahead of project_subcontract_cert/project_site_log/project_expense/project_budget_line/project, preserving the meetings translation policy intact.
+      'ludy_projects_materials.sql',
+      // #12518 (HR Stage 43 S43-1): org_purge restates the full table list deleting ludy_hr.employee_lifecycle_change and clearing payroll_employee.manager_employee_id ahead of payroll_employee, preserving the meetings translation policy intact.
+      'ludy_hr_stage43_job_pay_changes.sql',
+      // #12506 (Wave G2 prepaid service packages & session credit packs): org_purge restates the full table list adding ludy_crm.session_credit_ledger, ludy_crm.customer_service_pack, and ludy_crm.service_pack_template, preserving the meetings translation policy intact.
+      'ludy_crm_service_packs.sql',
       // #12508 (Wave G4 CSAT collector & verified testimonials): org_purge restates the full table list adding ludy_crm.customer_feedback ahead of ludy_crm.booking, preserving the meetings translation policy intact.
       'ludy_crm_csat_testimonials.sql',
     ]);

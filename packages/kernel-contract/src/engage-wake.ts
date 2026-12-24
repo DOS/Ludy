@@ -34,6 +34,7 @@ export const ENGAGE_WAKE_READ_NAMES = [
   'crm.wake.referrals',
   'crm.wake.zns_unknown',
   'crm.wake.loyalty',
+  'crm.wake.service_packs',
   'crm.wake.csat_low',
   'email.mcp.campaigns',
   'email.wake.facts',
@@ -528,6 +529,36 @@ export const zEngageWakeAdsAutoboostRefusals = z.strictObject({
 });
 export type EngageWakeAdsAutoboostRefusals = z.infer<typeof zEngageWakeAdsAutoboostRefusals>;
 
+// crm.wake.self_service_orders (#12504, Wave G1): ids-and-amount-only company-grant wake read for
+// pending/unpaid self-service landing-page orders in the last 7 days (zero customer PII).
+export const SELF_SERVICE_ORDER_WAKE_TYPE = 'engage.self_service_order_placed';
+export const SELF_SERVICE_ORDER_VIP_TIERS = ['none', 'member', 'silver', 'gold', 'platinum', 'vip', 'custom'] as const;
+export type SelfServiceOrderVipTier = (typeof SELF_SERVICE_ORDER_VIP_TIERS)[number];
+const SELF_SERVICE_ORDER_VIP_SET = new Set<string>(SELF_SERVICE_ORDER_VIP_TIERS);
+export function normalizeSelfServiceOrderVipTier(tierCode: string | null | undefined): SelfServiceOrderVipTier {
+  if (!tierCode) return 'none';
+  const normalized = tierCode.trim().toLowerCase();
+  if (SELF_SERVICE_ORDER_VIP_SET.has(normalized)) return normalized as SelfServiceOrderVipTier;
+  return 'custom';
+}
+export const zEngageWakeSelfServiceOrders = z.strictObject({
+  orders: z
+    .array(
+      z.strictObject({
+        orderId: zId,
+        pageId: zId,
+        status: z.enum(['pending_confirmation', 'confirmed']),
+        paymentStatus: z.enum(['unpaid', 'proposed', 'paid']),
+        placedOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+        amount: z.string().regex(/^-?(0|[1-9]\d{0,17})(\.\d{1,4})?$/),
+        currency: z.string().regex(/^[A-Z]{3}$/),
+        vipTier: z.enum(SELF_SERVICE_ORDER_VIP_TIERS),
+      }),
+    )
+    .max(ENGAGE_WAKE_ROWS_MAX),
+});
+export type EngageWakeSelfServiceOrders = z.infer<typeof zEngageWakeSelfServiceOrders>;
+
 // The day in Vietnam's calendar (UTC+7, no daylight saving) an instant falls on.
 export const vietnamDayOf = (instant: string | Date): string => new Date((typeof instant === 'string' ? Date.parse(instant) : instant.getTime()) + 7 * 3_600_000).toISOString().slice(0, 10);
 
@@ -563,6 +594,7 @@ export const ENGAGE_WAKE_RULES = [
   { type: 'engage.zns_send_unknown', scope: 'ludy.engage.write' },
   { type: 'engage.customer_tier_upgraded', scope: 'ludy.engage.write' },
   { type: 'engage.customer_near_tier', scope: 'ludy.engage.write' },
+  { type: 'engage.pack_low_or_expiring', scope: 'ludy.engage.write' },
   { type: 'engage.csat_low_received', scope: 'ludy.engage.write' },
   { type: 'engage.sales_week_ready', scope: 'ludy.engage.write' },
   { type: 'social.post_comment_new', scope: 'ludy.social.draft' },

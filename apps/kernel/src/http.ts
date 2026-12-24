@@ -669,15 +669,19 @@ import {
   LANDING_PAGE_IMAGE_MAX_CONCURRENT_READS,
   LANDING_PAGE_PER_IP_PER_SLUG_PER_HOUR,
   LANDING_PAGE_PER_SLUG_PER_MINUTE,
+  LANDING_PAGE_PROMO_CHECKS_PER_MINUTE,
   LANDING_PAGE_SUBMITS_PER_MINUTE,
   LANDING_PAGE_SUBMIT_BODY_MAX,
   LANDING_PAGE_VIEWS_PER_MINUTE,
   extractReferrerHost,
   isValidLandingSlug,
+  landingPageCheckout,
   landingPageCsp,
   landingPageImage,
+  landingPagePromoPreview,
   landingPageSubmit,
   landingPageView,
+  normalizeLandingCatalogPayload,
   renderLandingPage,
   type LandingPageRenderValues,
   type LandingPageUtms,
@@ -1226,6 +1230,7 @@ export interface HttpDeps {
   landingPageLimits?: {
     views?: RateLimiter;
     submits?: RateLimiter;
+    promoChecks?: RateLimiter;
     perSlug?: RateLimiter;
     perIpPerSlugHour?: WindowRateLimiter;
     now?: () => number;
@@ -8602,6 +8607,8 @@ export function createHttpApp(deps: HttpDeps) {
     // optional Turnstile verification -> opaque 404 when unpublished or social app disabled.
     const landingViews = deps.landingPageLimits?.views ?? new RateLimiter({ perMinute: LANDING_PAGE_VIEWS_PER_MINUTE });
     const landingSubmits = deps.landingPageLimits?.submits ?? new RateLimiter({ perMinute: LANDING_PAGE_SUBMITS_PER_MINUTE });
+    const landingPromoChecks =
+      deps.landingPageLimits?.promoChecks ?? new RateLimiter({ perMinute: LANDING_PAGE_PROMO_CHECKS_PER_MINUTE });
     const landingPerSlug = deps.landingPageLimits?.perSlug ?? new RateLimiter({ perMinute: LANDING_PAGE_PER_SLUG_PER_MINUTE });
     const landingPerIpPerSlugHour =
       deps.landingPageLimits?.perIpPerSlugHour ??
@@ -8664,6 +8671,32 @@ export function createHttpApp(deps: HttpDeps) {
             ? 'Bạn đã đạt giới hạn gửi thông tin trong giờ này cho trang này, vui lòng thử lại sau.'
             : 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau';
         return formError(c, null, message, {
+          status: 429,
+          code: 'RATE_LIMITED',
+          retryAfterSeconds: rl.retryAfterSeconds,
+          backHref: `/p/${slug}`,
+          brand: config.BRAND_NAME,
+        });
+      }
+      landingRefunds.set(c.req.raw, rl.refundNotStored);
+      await next();
+    };
+    const landingPromoPreBodyGuard: MiddlewareHandler = async (c, next) => {
+      c.header('cache-control', 'no-store');
+      c.header('referrer-policy', 'no-referrer');
+      c.header('x-content-type-options', 'nosniff');
+      const slug = c.req.param('slug') ?? '';
+      if (!isValidLandingSlug(slug)) return landingNotFound(c);
+      const ipKey = clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS));
+      const rl = rateLimit(c, {
+        ipKey,
+        target: slug,
+        perIp: landingPromoChecks,
+        perTarget: landingPerSlug,
+        onUntrustedProxy: () => warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS),
+      });
+      if (!rl.allowed) {
+        return formError(c, null, 'Bạn gửi quá nhiều yêu cầu kiểm tra mã, hãy thử lại sau', {
           status: 429,
           code: 'RATE_LIMITED',
           retryAfterSeconds: rl.retryAfterSeconds,
@@ -8828,6 +8861,339 @@ export function createHttpApp(deps: HttpDeps) {
           }
           c.header('cache-control', 'no-store');
           return isJson ? c.json({ accepted: true }, 202) : c.redirect(`/p/${slug}?submitted=1`, 303);
+        } catch (error) {
+          if (
+            error instanceof DomainError &&
+            error.code !== 'PROMO_CODE_INVALID' &&
+            (error.status === 409 || error.status === 422 || error.status === 429)
+          ) {
+            refundNotStored();
+          }
+          const domain = error instanceof DomainError ? error : null;
+          const status: 400 | 403 | 404 | 409 | 413 | 422 | 429 | 500 | 503 =
+            domain &&
+            (domain.status === 400 ||
+              domain.status === 403 ||
+              domain.status === 404 ||
+              domain.status === 409 ||
+              domain.status === 413 ||
+              domain.status === 422 ||
+              domain.status === 429 ||
+              domain.status === 503)
+              ? domain.status
+              : 500;
+          if (status === 500) console.error('[http]', error);
+          const message = domain ? domain.message : 'Lỗi hệ thống, vui lòng thử lại sau';
+          const code = domain ? domain.code : 'INTERNAL';
+          const canRenderPage =
+            !isJson && (status === 409 || status === 422 || status === 429) && landingErrorRenders.take(ipKey).allowed;
+          return formError(
+            c,
+            canRenderPage
+              ? () =>
+                  renderLandingErrorPage(slug, {
+                    error: message,
+                    values: safeValues,
+                    utms: safeUtms,
+                    referrerHost: typeof payloadObj.referrerHost === 'string' ? payloadObj.referrerHost : undefined,
+                  })
+              : null,
+            message,
+            {
+              status,
+              code,
+              backHref: `/p/${slug}`,
+              brand: config.BRAND_NAME,
+              headers: landingPageHeaders(Boolean(landingTurnstileSiteKey)),
+            },
+          );
+        }
+      },
+    );
+    app.post(
+      '/p/:slug/promo-check',
+      landingPromoPreBodyGuard,
+      bodyLimit({
+        maxSize: LANDING_PAGE_SUBMIT_BODY_MAX,
+        onError: async (c) => {
+          landingRefunds.get(c.req.raw)?.();
+          const slug = c.req.param('slug') ?? '';
+          const message = 'Nội dung gửi lên quá dài, vui lòng rút ngắn và thử lại';
+          const ipKey = clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS));
+          const canRenderPage = !wantsJson(c) && isValidLandingSlug(slug) && landingErrorRenders.take(ipKey).allowed;
+          return formError(
+            c,
+            canRenderPage ? () => renderLandingErrorPage(slug, { error: message }) : null,
+            message,
+            {
+              status: 413,
+              code: 'TOO_LARGE',
+              backHref: isValidLandingSlug(slug) ? `/p/${slug}` : undefined,
+              brand: config.BRAND_NAME,
+              headers: landingPageHeaders(Boolean(landingTurnstileSiteKey)),
+            },
+          );
+        },
+      }),
+      async (c) => {
+        const slug = c.req.param('slug');
+        const refundNotStored = landingRefunds.get(c.req.raw) ?? (() => {});
+        const isJson = wantsJson(c);
+        const ipKey = clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS));
+        const contentType = (c.req.header('content-type') ?? '').toLowerCase();
+        let rawPayload: Record<string, unknown> | null = null;
+        if (contentType.includes('application/json') || contentType.includes('+json')) {
+          const parsed = await c.req.json().catch(() => null);
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            rawPayload = parsed as Record<string, unknown>;
+          }
+        } else {
+          const form = await c.req.parseBody().catch(() => null);
+          if (form && typeof form === 'object') {
+            const obj: Record<string, unknown> = {};
+            for (const [k, v] of Object.entries(form)) {
+              if (typeof v === 'string') obj[k] = v;
+            }
+            rawPayload = obj;
+          }
+        }
+        const { payload: normalized, quantities } = normalizeLandingCatalogPayload(rawPayload);
+        const safeValues: LandingPageRenderValues = {
+          ...(typeof rawPayload?.buyerName === 'string' ? { buyerName: rawPayload.buyerName } : {}),
+          ...(typeof rawPayload?.name === 'string' ? { name: rawPayload.name } : {}),
+          ...(typeof rawPayload?.email === 'string' ? { email: rawPayload.email } : {}),
+          ...(typeof rawPayload?.phone === 'string' ? { phone: rawPayload.phone } : {}),
+          ...(typeof rawPayload?.shippingAddress === 'string' ? { shippingAddress: rawPayload.shippingAddress } : {}),
+          ...(typeof rawPayload?.note === 'string' ? { note: rawPayload.note } : {}),
+          ...(typeof rawPayload?.promoCode === 'string' ? { promoCode: rawPayload.promoCode } : {}),
+          ...(rawPayload?.consent === true || rawPayload?.consent === 'on' || rawPayload?.consent === 'true' || rawPayload?.consent === '1'
+            ? { consent: true }
+            : {}),
+          quantities,
+        };
+        const safeUtms: LandingPageUtms = {
+          ...(typeof rawPayload?.utm_source === 'string' ? { utm_source: rawPayload.utm_source } : {}),
+          ...(typeof rawPayload?.utm_medium === 'string' ? { utm_medium: rawPayload.utm_medium } : {}),
+          ...(typeof rawPayload?.utm_campaign === 'string' ? { utm_campaign: rawPayload.utm_campaign } : {}),
+          ...(typeof rawPayload?.utm_content === 'string' ? { utm_content: rawPayload.utm_content } : {}),
+          ...(typeof rawPayload?.utm_term === 'string' ? { utm_term: rawPayload.utm_term } : {}),
+        };
+        const referrerHost =
+          typeof normalized.referrerHost === 'string' && normalized.referrerHost.trim()
+            ? normalized.referrerHost
+            : extractReferrerHost(c.req.header('referer'));
+        try {
+          const preview = await landingPagePromoPreview(runtime, slug, {
+            items: normalized.items,
+            ...(typeof normalized.promoCode === 'string' ? { promoCode: normalized.promoCode } : {}),
+          });
+          if (!preview) {
+            refundNotStored();
+            return landingNotFound(c);
+          }
+          c.header('cache-control', 'no-store');
+          c.header('referrer-policy', 'no-referrer');
+          c.header('x-content-type-options', 'nosniff');
+          if (isJson) return c.json(preview, 200);
+          const view = await landingPageView(runtime, slug);
+          if (!view) return landingNotFound(c);
+          return c.html(
+            renderLandingPage(slug, view, config.BRAND_NAME, {
+              values: safeValues,
+              promoPreview: preview,
+              utms: safeUtms,
+              referrerHost,
+              turnstileSiteKey: landingTurnstileSiteKey,
+            }),
+            200,
+            landingPageHeaders(Boolean(landingTurnstileSiteKey), Boolean(view.webChatWidgetKey)),
+          );
+        } catch (error) {
+          if (
+            error instanceof DomainError &&
+            error.code !== 'PROMO_CODE_INVALID' &&
+            (error.status === 409 || error.status === 422 || error.status === 429)
+          ) {
+            refundNotStored();
+          }
+          const domain = error instanceof DomainError ? error : null;
+          const status: 400 | 403 | 404 | 409 | 413 | 422 | 429 | 500 | 503 =
+            domain &&
+            (domain.status === 400 ||
+              domain.status === 403 ||
+              domain.status === 404 ||
+              domain.status === 409 ||
+              domain.status === 413 ||
+              domain.status === 422 ||
+              domain.status === 429 ||
+              domain.status === 503)
+              ? domain.status
+              : 500;
+          if (status === 500) console.error('[http]', error);
+          const message = domain ? domain.message : 'Lỗi hệ thống, vui lòng thử lại sau';
+          const code = domain ? domain.code : 'INTERNAL';
+          const canRenderPage =
+            !isJson && (status === 409 || status === 422 || status === 429) && landingErrorRenders.take(ipKey).allowed;
+          return formError(
+            c,
+            canRenderPage
+              ? () =>
+                  renderLandingErrorPage(slug, {
+                    error: message,
+                    values: safeValues,
+                    utms: safeUtms,
+                    referrerHost,
+                  })
+              : null,
+            message,
+            {
+              status,
+              code,
+              backHref: `/p/${slug}`,
+              brand: config.BRAND_NAME,
+              headers: landingPageHeaders(Boolean(landingTurnstileSiteKey)),
+            },
+          );
+        }
+      },
+    );
+    app.post(
+      '/p/:slug/checkout',
+      landingSubmitPreBodyGuard,
+      bodyLimit({
+        maxSize: LANDING_PAGE_SUBMIT_BODY_MAX,
+        onError: async (c) => {
+          landingRefunds.get(c.req.raw)?.();
+          const slug = c.req.param('slug') ?? '';
+          const message = 'Nội dung gửi lên quá dài, vui lòng rút ngắn và thử lại';
+          const ipKey = clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS));
+          const canRenderPage = !wantsJson(c) && isValidLandingSlug(slug) && landingErrorRenders.take(ipKey).allowed;
+          return formError(
+            c,
+            canRenderPage ? () => renderLandingErrorPage(slug, { error: message }) : null,
+            message,
+            {
+              status: 413,
+              code: 'TOO_LARGE',
+              backHref: isValidLandingSlug(slug) ? `/p/${slug}` : undefined,
+              brand: config.BRAND_NAME,
+              headers: landingPageHeaders(Boolean(landingTurnstileSiteKey)),
+            },
+          );
+        },
+      }),
+      async (c) => {
+        const slug = c.req.param('slug');
+        const refundNotStored = landingRefunds.get(c.req.raw) ?? (() => {});
+        const isJson = wantsJson(c);
+        const ipKey = clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS));
+        const contentType = (c.req.header('content-type') ?? '').toLowerCase();
+        let rawPayload: Record<string, unknown> | null = null;
+        if (contentType.includes('application/json') || contentType.includes('+json')) {
+          const parsed = await c.req.json().catch(() => null);
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            rawPayload = parsed as Record<string, unknown>;
+          }
+        } else {
+          const form = await c.req.parseBody().catch(() => null);
+          if (form && typeof form === 'object') {
+            const obj: Record<string, unknown> = {};
+            for (const [k, v] of Object.entries(form)) {
+              if (typeof v === 'string') obj[k] = v;
+            }
+            rawPayload = obj;
+          }
+        }
+        const turnstileToken =
+          typeof rawPayload?.['cf-turnstile-response'] === 'string'
+            ? rawPayload['cf-turnstile-response']
+            : typeof rawPayload?.turnstile === 'string'
+              ? rawPayload.turnstile
+              : undefined;
+        const { payload: payloadObj, quantities } = normalizeLandingCatalogPayload(rawPayload);
+        if (typeof payloadObj.referrerHost !== 'string' || !payloadObj.referrerHost.trim()) {
+          const headerRefHost = extractReferrerHost(c.req.header('referer'));
+          if (headerRefHost) payloadObj.referrerHost = headerRefHost;
+        }
+        const safeValues: LandingPageRenderValues = {
+          ...(typeof rawPayload?.buyerName === 'string' ? { buyerName: rawPayload.buyerName } : {}),
+          ...(typeof rawPayload?.name === 'string' ? { name: rawPayload.name } : {}),
+          ...(typeof rawPayload?.email === 'string' ? { email: rawPayload.email } : {}),
+          ...(typeof rawPayload?.phone === 'string' ? { phone: rawPayload.phone } : {}),
+          ...(typeof rawPayload?.shippingAddress === 'string' ? { shippingAddress: rawPayload.shippingAddress } : {}),
+          ...(typeof rawPayload?.note === 'string' ? { note: rawPayload.note } : {}),
+          ...(typeof rawPayload?.promoCode === 'string' ? { promoCode: rawPayload.promoCode } : {}),
+          ...(rawPayload?.consent === true || rawPayload?.consent === 'on' || rawPayload?.consent === 'true' || rawPayload?.consent === '1'
+            ? { consent: true }
+            : {}),
+          quantities,
+        };
+        const safeUtms: LandingPageUtms = {
+          ...(typeof rawPayload?.utm_source === 'string' ? { utm_source: rawPayload.utm_source } : {}),
+          ...(typeof rawPayload?.utm_medium === 'string' ? { utm_medium: rawPayload.utm_medium } : {}),
+          ...(typeof rawPayload?.utm_campaign === 'string' ? { utm_campaign: rawPayload.utm_campaign } : {}),
+          ...(typeof rawPayload?.utm_content === 'string' ? { utm_content: rawPayload.utm_content } : {}),
+          ...(typeof rawPayload?.utm_term === 'string' ? { utm_term: rawPayload.utm_term } : {}),
+        };
+        if (landingTurnstile) {
+          const ip = clientIp(c, config.TRUSTED_PROXY_HOPS);
+          const verified = typeof turnstileToken === 'string' && (await landingTurnstile(turnstileToken, ip));
+          if (!verified) {
+            refundNotStored();
+            const message = 'Xác minh chống tự động không hợp lệ, vui lòng thử lại';
+            const canRenderPage = !isJson && landingErrorRenders.take(ipKey).allowed;
+            return formError(
+              c,
+              canRenderPage
+                ? () =>
+                    renderLandingErrorPage(slug, {
+                      error: message,
+                      values: safeValues,
+                      utms: safeUtms,
+                      referrerHost: typeof payloadObj.referrerHost === 'string' ? payloadObj.referrerHost : undefined,
+                    })
+                : null,
+              message,
+              {
+                status: 403,
+                code: 'TURNSTILE_FAILED',
+                backHref: `/p/${slug}`,
+                brand: config.BRAND_NAME,
+                headers: landingPageHeaders(Boolean(landingTurnstileSiteKey)),
+              },
+            );
+          }
+        }
+        try {
+          const result = await landingPageCheckout(runtime, slug, payloadObj);
+          if (!result) {
+            refundNotStored();
+            return landingNotFound(c);
+          }
+          c.header('cache-control', 'no-store');
+          c.header('referrer-policy', 'no-referrer');
+          c.header('x-content-type-options', 'nosniff');
+          if (!result.orderUrl) {
+            return isJson ? c.json({ accepted: true }, 202) : c.redirect(`/p/${slug}?submitted=1`, 303);
+          }
+          return isJson
+            ? c.json(
+                {
+                  accepted: result.accepted,
+                  orderUrl: result.orderUrl,
+                  orderNumber: result.orderNumber,
+                  status: result.status,
+                  currency: result.currency,
+                  subtotal: result.subtotal,
+                  vatAmount: result.vatAmount,
+                  promoCode: result.promoCode,
+                  promoDiscountAmount: result.promoDiscountAmount,
+                  total: result.total,
+                  paymentCode: result.paymentCode,
+                },
+                201,
+              )
+            : c.redirect(result.orderUrl, 303);
         } catch (error) {
           if (
             error instanceof DomainError &&

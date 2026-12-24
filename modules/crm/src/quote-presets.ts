@@ -100,6 +100,7 @@ export const quotePresetList = defineQuery({
   access: ALL,
   handler: async (ctx, input): Promise<QuotePreset[]> => {
     const includeArchived = input.includeArchived ?? false;
+    const ids = input.ids && input.ids.length > 0 ? [...new Set(input.ids.map((id) => id.toLowerCase()))] : null;
     const rawSearch = input.q?.trim() ?? '';
     const pattern = rawSearch === '' ? null : `%${rawSearch.replace(/[\\%_]/g, '\\$&').toLowerCase()}%`;
     const limit = input.limit ?? LIST_LIMIT;
@@ -109,6 +110,7 @@ export const quotePresetList = defineQuery({
       FROM ludy_crm.quote_preset p
       WHERE p.org_id = ${ctx.orgId}::uuid
         AND (${includeArchived}::boolean OR p.active)
+        AND (${ids}::uuid[] IS NULL OR p.id = ANY(${ids}::uuid[]))
         AND (${pattern}::text IS NULL OR pg_catalog.lower(p.name) LIKE ${pattern} ESCAPE '\\' OR pg_catalog.lower(p.description) LIKE ${pattern} ESCAPE '\\')
       ORDER BY p.active DESC, pg_catalog.lower(p.name) ASC, p.created_at DESC, p.id ASC
       LIMIT ${limit} OFFSET ${offset}

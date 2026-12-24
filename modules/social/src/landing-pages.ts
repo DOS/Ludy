@@ -5,26 +5,45 @@
 import { sql } from 'kysely';
 import { z } from 'zod';
 import {
+  LANDING_PAGE_CATALOG_VAT_RATES,
   LANDING_PAGE_DEFAULT_FORM_FIELDS,
   LANDING_PAGE_MAX_PUBLISHED,
   zId,
   zLandingPageArchiveInput,
+  zLandingPageCatalogSaveInput,
   zLandingPageCreateInput,
   zLandingPageDeleteInput,
   zLandingPagePublishInput,
   zLandingPageSubmissionLinkInput,
   zLandingPageUpdateInput,
   type LandingPageAccent,
+  type LandingPageCatalogItem,
+  type LandingPageCatalogSourceItem,
+  type LandingPageCatalogSourceKind,
+  type LandingPageCatalogSourcesOutput,
+  type LandingPageCatalogVatRate,
   type LandingPageDetail,
   type LandingPageFaq,
   type LandingPageFormFields,
   type LandingPageStatus,
   type LandingPageSubmissionItem,
+  type LandingPageSubmissionKind,
   type LandingPageSubmissionStatus,
   type LandingPageSummary,
+  type QuotePreset,
+  type StockItem,
 } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
+
+function normalizeDecimal(raw: string): string {
+  const s = raw.trim();
+  if (!/^\d+(?:\.\d+)?$/.test(s)) return s;
+  const [intPartRaw, fracPartRaw] = s.split('.');
+  const intPart = (intPartRaw ?? '0').replace(/^0+(?=\d)/, '');
+  const fracPart = (fracPartRaw ?? '').replace(/0+$/, '');
+  return fracPart ? `${intPart}.${fracPart}` : intPart;
+}
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const ADMINS: readonly MemberRole[] = ['owner', 'admin'];
@@ -132,32 +151,99 @@ function parseFormFields(raw: unknown): LandingPageFormFields {
 
 interface PageCounts {
   submissionCount: number;
+  orderCount: number;
   dealCount: number;
   emailEnrolledCount: number;
+  catalogItemCount: number;
 }
 
 async function loadPageCounts(ctx: Pick<QueryContext, 'trx' | 'orgId'>, pageIds: readonly string[]): Promise<Map<string, PageCounts>> {
   const counts = new Map<string, PageCounts>();
   if (pageIds.length === 0) return counts;
-  const { rows } = await sql<{ page_id: string; submissions: string; deals: string; enrolled: string }>`
-    SELECT
-      page_id,
-      pg_catalog.count(*)::text AS submissions,
-      pg_catalog.count(deal_id)::text AS deals,
-      pg_catalog.count(email_enrollment_id)::text AS enrolled
-    FROM ludy_social.landing_page_submission
-    WHERE org_id = ${ctx.orgId}::uuid
-      AND page_id = ANY(${pageIds}::uuid[])
-    GROUP BY page_id
-  `.execute(ctx.trx);
-  for (const r of rows) {
+  const [subRes, catRes] = await Promise.all([
+    sql<{ page_id: string; submissions: string; orders: string; deals: string; enrolled: string }>`
+      SELECT
+        page_id,
+        pg_catalog.count(*)::text AS submissions,
+        pg_catalog.count(sales_order_id)::text AS orders,
+        pg_catalog.count(deal_id)::text AS deals,
+        pg_catalog.count(email_enrollment_id)::text AS enrolled
+      FROM ludy_social.landing_page_submission
+      WHERE org_id = ${ctx.orgId}::uuid
+        AND page_id = ANY(${pageIds}::uuid[])
+      GROUP BY page_id
+    `.execute(ctx.trx),
+    sql<{ page_id: string; items: string }>`
+      SELECT
+        page_id,
+        pg_catalog.count(*)::text AS items
+      FROM ludy_social.landing_page_catalog_item
+      WHERE org_id = ${ctx.orgId}::uuid
+        AND page_id = ANY(${pageIds}::uuid[])
+      GROUP BY page_id
+    `.execute(ctx.trx),
+  ]);
+  for (const r of subRes.rows) {
     counts.set(r.page_id, {
       submissionCount: Number(r.submissions),
+      orderCount: Number(r.orders),
       dealCount: Number(r.deals),
       emailEnrolledCount: Number(r.enrolled),
+      catalogItemCount: 0,
     });
   }
+  for (const r of catRes.rows) {
+    const existing = counts.get(r.page_id) ?? {
+      submissionCount: 0,
+      orderCount: 0,
+      dealCount: 0,
+      emailEnrolledCount: 0,
+      catalogItemCount: 0,
+    };
+    existing.catalogItemCount = Number(r.items);
+    counts.set(r.page_id, existing);
+  }
   return counts;
+}
+
+async function loadCatalogItems(ctx: Pick<QueryContext, 'trx' | 'orgId'>, pageId: string): Promise<LandingPageCatalogItem[]> {
+  const rows = await ctx.trx
+    .selectFrom('ludy_social.landing_page_catalog_item')
+    .select([
+      'id',
+      'sort_order',
+      'source_kind',
+      'source_id',
+      'display_title',
+      'description',
+      'unit',
+      'media_file_id',
+      'unit_price',
+      'currency',
+      'vat_rate',
+      'max_qty',
+      'active',
+    ])
+    .where('org_id', '=', ctx.orgId)
+    .where('page_id', '=', pageId)
+    .orderBy('sort_order', 'asc')
+    .orderBy('id', 'asc')
+    .execute();
+  return rows.map((r) => ({
+    id: r.id,
+    sortOrder: r.sort_order,
+    sourceKind: r.source_kind as LandingPageCatalogSourceKind,
+    sourceId: r.source_id,
+    displayTitle: r.display_title,
+    description: r.description,
+    unit: r.unit,
+    mediaFileId: r.media_file_id,
+    unitPrice: normalizeDecimal(r.unit_price),
+    currency: r.currency,
+    vatRate: r.vat_rate as LandingPageCatalogVatRate,
+    maxQty: r.max_qty,
+    active: r.active,
+  }));
 }
 
 const isoOrNull = (d: Date | string | null): string | null => (d === null ? null : new Date(d).toISOString());
@@ -170,10 +256,13 @@ async function loadPageDetail(ctx: Pick<QueryContext, 'trx' | 'orgId'>, id: stri
     .where('id', '=', id)
     .executeTakeFirst();
   if (!row) throw new DomainError('LANDING_PAGE_NOT_FOUND', 404, 'Không tìm thấy trang đích này');
-  const counts = (await loadPageCounts(ctx, [row.id])).get(row.id) ?? {
+  const [countsMap, catalogItems] = await Promise.all([loadPageCounts(ctx, [row.id]), loadCatalogItems(ctx, row.id)]);
+  const counts = countsMap.get(row.id) ?? {
     submissionCount: 0,
+    orderCount: 0,
     dealCount: 0,
     emailEnrolledCount: 0,
+    catalogItemCount: catalogItems.length,
   };
   return {
     id: row.id,
@@ -199,6 +288,8 @@ async function loadPageDetail(ctx: Pick<QueryContext, 'trx' | 'orgId'>, id: stri
     emailConsentLabel: row.email_consent_label,
     webChatEnabled: row.web_chat_enabled,
     allowPromoCode: row.allow_promo_code,
+    catalogEnabled: row.catalog_enabled,
+    checkoutCtaLabel: row.checkout_cta_label,
     showTestimonials: row.show_testimonials,
     testimonialIds: Array.isArray(row.testimonial_ids) ? row.testimonial_ids : [],
     tainted: row.tainted,
@@ -206,6 +297,7 @@ async function loadPageDetail(ctx: Pick<QueryContext, 'trx' | 'orgId'>, id: stri
     archivedAt: isoOrNull(row.archived_at),
     createdAt: new Date(row.created_at).toISOString(),
     updatedAt: new Date(row.updated_at).toISOString(),
+    catalogItems,
     ...counts,
   };
 }
@@ -261,6 +353,8 @@ export const landingPageCreate = defineCommand({
         email_consent_label: input.emailConsentLabel || null,
         web_chat_enabled: input.webChatEnabled ?? true,
         allow_promo_code: input.allowPromoCode ?? false,
+        catalog_enabled: input.catalogEnabled ?? false,
+        checkout_cta_label: input.checkoutCtaLabel || null,
         show_testimonials: input.showTestimonials ?? true,
         testimonial_ids: input.testimonialIds ?? [],
         tainted: input.tainted ?? false,
@@ -340,6 +434,8 @@ export const landingPageUpdate = defineCommand({
     if (input.emailConsentLabel !== undefined) patch.email_consent_label = input.emailConsentLabel || null;
     if (input.webChatEnabled !== undefined) patch.web_chat_enabled = input.webChatEnabled;
     if (input.allowPromoCode !== undefined) patch.allow_promo_code = input.allowPromoCode;
+    if (input.catalogEnabled !== undefined) patch.catalog_enabled = input.catalogEnabled;
+    if (input.checkoutCtaLabel !== undefined) patch.checkout_cta_label = input.checkoutCtaLabel || null;
     if (input.showTestimonials !== undefined) patch.show_testimonials = input.showTestimonials;
     if (input.testimonialIds !== undefined) patch.testimonial_ids = input.testimonialIds;
     if (input.tainted !== undefined) patch.tainted = input.tainted;
@@ -542,6 +638,7 @@ export const landingPageSubmissionLink = defineCommand({
     if (input.conversationId !== undefined) patch.conversation_id = input.conversationId;
     if (input.partyId !== undefined) patch.party_id = input.partyId;
     if (input.dealId !== undefined) patch.deal_id = input.dealId;
+    if (input.salesOrderId !== undefined) patch.sales_order_id = input.salesOrderId;
     if (input.emailContactPointId !== undefined) patch.email_contact_point_id = input.emailContactPointId;
     if (input.emailEnrollmentId !== undefined && input.emailEnrollmentId !== null && existingEnrollmentId === null) {
       patch.email_enrollment_id = input.emailEnrollmentId;
@@ -571,6 +668,250 @@ export const landingPageSubmissionLink = defineCommand({
   },
 });
 
+const isModuleOffError = (error: unknown): boolean =>
+  error instanceof DomainError && (error.code === 'MODULE_OFF' || error.code === 'MODULE_DISABLED' || error.code === 'APP_DISABLED');
+
+const CATALOG_VAT_SET = new Set<string>(LANDING_PAGE_CATALOG_VAT_RATES);
+
+function normalizeCatalogVat(raw: string | null | undefined): LandingPageCatalogVatRate {
+  if (!raw) return '0%';
+  const trimmed = raw.trim().toLowerCase();
+  if (trimmed === 'exempt' || trimmed === 'kct' || trimmed === 'kkknt') return 'exempt';
+  const withPct = trimmed.endsWith('%') ? trimmed : `${trimmed}%`;
+  return CATALOG_VAT_SET.has(withPct) ? (withPct as LandingPageCatalogVatRate) : '0%';
+}
+
+// Replaces the ordered mini-catalog items (0..12) attached to a Landing Page (#12504, Wave G1).
+// Validates every media image in ludy_kernel.file and every quote_preset / stock_item reference
+// through cross-module queries (zero cross-module SQL). Works 100% with AI off.
+export const landingPageCatalogSave = defineCommand({
+  name: 'social.landing_page.catalog_save',
+  input: zLandingPageCatalogSaveInput,
+  risk: 'R2',
+  sideEffect: 'external',
+  access: ADMINS,
+  target: (input) => ({ type: 'social.landing_page', id: input.pageId }),
+  handler: async (ctx, input): Promise<LandingPageDetail> => {
+    const userId = requireHumanUser(ctx);
+    const existing = await ctx.trx
+      .selectFrom('ludy_social.landing_page')
+      .select(['id', 'slug'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.pageId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!existing) throw new DomainError('LANDING_PAGE_NOT_FOUND', 404, 'Không tìm thấy trang đích này');
+
+    const mediaIds = [...new Set(input.items.map((item) => item.mediaFileId).filter((id): id is string => Boolean(id)))];
+    for (const fileId of mediaIds) {
+      await assertHeroImage(ctx, fileId);
+    }
+
+    const presetIds = [...new Set(input.items.filter((i) => i.sourceKind === 'quote_preset' && i.sourceId).map((i) => (i.sourceId as string).toLowerCase()))];
+    if (presetIds.length > 0) {
+      let lookup: Awaited<ReturnType<CommandContext['query']>>;
+      try {
+        lookup = await ctx.query<QuotePreset[]>('crm.quote_preset.list', {
+          includeArchived: true,
+          ids: presetIds,
+          limit: presetIds.length,
+        });
+      } catch (error) {
+        if (isModuleOffError(error)) {
+          throw new DomainError('CATALOG_SOURCE_UNAVAILABLE', 422, 'Mô-đun CRM đang tắt nên chưa thể gắn mẫu báo giá vào danh mục bán hàng');
+        }
+        throw error;
+      }
+      if (lookup.status !== 'ok') {
+        throw new DomainError('CATALOG_SOURCE_UNAVAILABLE', 422, 'Mô-đun CRM chưa sẵn sàng nên chưa thể gắn mẫu báo giá');
+      }
+      const validSet = new Set((lookup.value as QuotePreset[]).map((p) => p.id.toLowerCase()));
+      for (const id of presetIds) {
+        if (!validSet.has(id)) {
+          throw new DomainError('CATALOG_SOURCE_NOT_FOUND', 404, 'Không tìm thấy mẫu báo giá được chọn trong doanh nghiệp');
+        }
+      }
+    }
+
+    const stockIds = [...new Set(input.items.filter((i) => i.sourceKind === 'stock_item' && i.sourceId).map((i) => (i.sourceId as string).toLowerCase()))];
+    if (stockIds.length > 0) {
+      let lookup: Awaited<ReturnType<CommandContext['query']>>;
+      try {
+        lookup = await ctx.query<StockItem[]>('finance.stock_item.list', { includeInactive: false, ids: stockIds });
+      } catch (error) {
+        if (isModuleOffError(error)) {
+          throw new DomainError('CATALOG_SOURCE_UNAVAILABLE', 422, 'Mô-đun Kế toán đang tắt nên chưa thể gắn mặt hàng kho vào danh mục bán hàng');
+        }
+        throw error;
+      }
+      if (lookup.status !== 'ok') {
+        throw new DomainError('CATALOG_SOURCE_UNAVAILABLE', 422, 'Mô-đun Kế toán chưa sẵn sàng nên chưa thể gắn mặt hàng kho');
+      }
+      const validSet = new Set((lookup.value as StockItem[]).filter((s) => s.active).map((s) => s.id.toLowerCase()));
+      for (const id of stockIds) {
+        if (!validSet.has(id)) {
+          throw new DomainError('CATALOG_SOURCE_NOT_FOUND', 404, 'Mặt hàng kho được chọn không tồn tại hoặc đã ngừng hoạt động');
+        }
+      }
+    }
+
+    const currencies = [...new Set(input.items.map((item) => item.currency))];
+    if (currencies.length > 0) {
+      const validCurrencies = await ctx.trx
+        .selectFrom('ludy_kernel.currency')
+        .select('code')
+        .where('code', 'in', currencies)
+        .execute();
+      const validSet = new Set(validCurrencies.map((c) => c.code));
+      for (const code of currencies) {
+        if (!validSet.has(code)) {
+          throw new DomainError('INVALID_CURRENCY', 422, 'Đơn vị tiền tệ không được hỗ trợ');
+        }
+      }
+    }
+
+    const ownedRows = await ctx.trx
+      .selectFrom('ludy_social.landing_page_catalog_item')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('page_id', '=', input.pageId)
+      .execute();
+    const ownedIds = new Set(ownedRows.map((r) => r.id));
+    const reusedIds = new Set<string>();
+
+    await ctx.trx
+      .deleteFrom('ludy_social.landing_page_catalog_item')
+      .where('org_id', '=', ctx.orgId)
+      .where('page_id', '=', input.pageId)
+      .execute();
+
+    if (input.items.length > 0) {
+      await ctx.trx
+        .insertInto('ludy_social.landing_page_catalog_item')
+        .values(
+          input.items.map((item, idx) => {
+            const keepId = item.id && ownedIds.has(item.id) && !reusedIds.has(item.id) ? item.id : undefined;
+            if (keepId) reusedIds.add(keepId);
+            return {
+              org_id: ctx.orgId,
+              ...(keepId ? { id: keepId } : {}),
+              page_id: input.pageId,
+              sort_order: idx,
+              source_kind: item.sourceKind,
+              source_id: item.sourceKind === 'custom' ? null : (item.sourceId ?? null),
+              display_title: item.displayTitle,
+              description: item.description || null,
+              unit: item.unit || null,
+              media_file_id: item.mediaFileId ?? null,
+              unit_price: normalizeDecimal(item.unitPrice),
+              currency: item.currency,
+              vat_rate: item.vatRate,
+              max_qty: item.maxQty,
+              active: item.active,
+              created_by: userId,
+              updated_by: userId,
+              created_at: ctx.now,
+              updated_at: ctx.now,
+            };
+          }),
+        )
+        .execute();
+    }
+
+    const pagePatch: Record<string, unknown> = {
+      updated_by: userId,
+      updated_at: ctx.now,
+    };
+    if (input.catalogEnabled !== undefined) pagePatch.catalog_enabled = input.catalogEnabled;
+    if (input.checkoutCtaLabel !== undefined) pagePatch.checkout_cta_label = input.checkoutCtaLabel || null;
+    await ctx.trx
+      .updateTable('ludy_social.landing_page')
+      .set(pagePatch)
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.pageId)
+      .execute();
+
+    ctx.audit({
+      page_id: input.pageId,
+      slug: existing.slug,
+      item_count: input.items.length,
+      catalog_enabled: input.catalogEnabled ?? null,
+    });
+    return loadPageDetail(ctx, input.pageId);
+  },
+});
+
+// Lists active CRM quote presets and Finance stock items for the Landing Page mini-catalog picker (#12504).
+export const landingPageCatalogSources = defineQuery({
+  name: 'social.landing_page.catalog_sources',
+  input: z.strictObject({}),
+  access: ALL,
+  handler: async (ctx): Promise<LandingPageCatalogSourcesOutput> => {
+    let crmEnabled = false;
+    let financeEnabled = false;
+    const presets: LandingPageCatalogSourceItem[] = [];
+    const stockItems: LandingPageCatalogSourceItem[] = [];
+
+    const orgRow = await ctx.trx
+      .selectFrom('ludy_kernel.tenant')
+      .select('base_currency')
+      .where('org_id', '=', ctx.orgId)
+      .executeTakeFirst();
+    const baseCurrency = orgRow?.base_currency ?? 'VND';
+
+    if (ctx.installed('crm')) {
+      try {
+        const res = await ctx.query<QuotePreset[]>('crm.quote_preset.list', { includeArchived: false, limit: 100 });
+        if (res.status === 'ok') {
+          crmEnabled = true;
+          for (const preset of res.value) {
+            presets.push({
+              sourceKind: 'quote_preset',
+              sourceId: preset.id,
+              displayTitle: preset.name.slice(0, 160),
+              description: preset.description ? preset.description.slice(0, 400) : null,
+              unit: preset.unit ? preset.unit.slice(0, 30) : null,
+              unitPrice: normalizeDecimal(preset.unitPrice),
+              currency: baseCurrency,
+              vatRate: normalizeCatalogVat(preset.vatRate),
+              sku: null,
+            });
+          }
+        }
+      } catch (error) {
+        if (!isModuleOffError(error)) throw error;
+      }
+    }
+
+    if (ctx.installed('finance')) {
+      try {
+        const res = await ctx.query<StockItem[]>('finance.stock_item.list', { includeInactive: false, limit: 100 });
+        if (res.status === 'ok') {
+          financeEnabled = true;
+          for (const item of res.value) {
+            if (!item.active) continue;
+            stockItems.push({
+              sourceKind: 'stock_item',
+              sourceId: item.id,
+              displayTitle: item.name.slice(0, 160),
+              description: null,
+              unit: item.unit ? item.unit.slice(0, 30) : null,
+              unitPrice: null,
+              currency: baseCurrency,
+              vatRate: '0%',
+              sku: item.code,
+            });
+          }
+        }
+      } catch (error) {
+        if (!isModuleOffError(error)) throw error;
+      }
+    }
+
+    return { crmEnabled, financeEnabled, presets, stockItems };
+  },
+});
+
 export const landingPageList = defineQuery({
   name: 'social.landing_page.list',
   input: z.strictObject({}),
@@ -592,6 +933,8 @@ export const landingPageList = defineQuery({
           'email_sequence_id',
           'web_chat_enabled',
           'allow_promo_code',
+          'catalog_enabled',
+          'checkout_cta_label',
           'show_testimonials',
           'tainted',
           'published_at',
@@ -621,8 +964,10 @@ export const landingPageList = defineQuery({
     const pages: LandingPageSummary[] = rows.map((row) => {
       const counts = countsByPage.get(row.id) ?? {
         submissionCount: 0,
+        orderCount: 0,
         dealCount: 0,
         emailEnrolledCount: 0,
+        catalogItemCount: 0,
       };
       return {
         id: row.id,
@@ -637,6 +982,8 @@ export const landingPageList = defineQuery({
         emailSequenceId: row.email_sequence_id,
         webChatEnabled: row.web_chat_enabled,
         allowPromoCode: row.allow_promo_code,
+        catalogEnabled: row.catalog_enabled,
+        checkoutCtaLabel: row.checkout_cta_label,
         showTestimonials: row.show_testimonials,
         tainted: row.tainted,
         publishedAt: isoOrNull(row.published_at),
@@ -740,10 +1087,12 @@ export const landingPageSubmissions = defineQuery({
       .select([
         'id',
         'page_id',
+        'submission_kind',
         'status',
         'conversation_id',
         'party_id',
         'deal_id',
+        'sales_order_id',
         'email_enrollment_id',
         'promo_code_id',
         'consent_version',
@@ -768,10 +1117,12 @@ export const landingPageSubmissions = defineQuery({
       items: rows.map((r) => ({
         id: r.id,
         pageId: r.page_id,
+        submissionKind: r.submission_kind as LandingPageSubmissionKind,
         status: r.status as LandingPageSubmissionStatus,
         conversationId: r.conversation_id,
         partyId: r.party_id,
         dealId: r.deal_id,
+        salesOrderId: r.sales_order_id,
         emailEnrollmentId: r.email_enrollment_id,
         promoCodeId: r.promo_code_id,
         consentVersion: r.consent_version,
@@ -796,6 +1147,7 @@ export const landingPageCommands = [
   landingPageArchive,
   landingPageDelete,
   landingPageSubmissionLink,
+  landingPageCatalogSave,
 ];
 
 export const landingPageQueries = [
@@ -803,4 +1155,5 @@ export const landingPageQueries = [
   landingPageGet,
   landingPageAiStatus,
   landingPageSubmissions,
+  landingPageCatalogSources,
 ];

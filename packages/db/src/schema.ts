@@ -1484,13 +1484,19 @@ export const SOCIAL_REVIEW_LINK_KINDS = ['post', 'plan'] as const;
 // What an in-app notification is about (#637); a member may turn each kind off. weekly_digest is the weekly email
 // digest (#1104): never a notification row, only a member's switch to turn the digest off.
 export const SOCIAL_NOTIFICATION_KINDS = ['review_requested', 'decided', 'failed', 'needs_attention', 'channel_expired', 'comment', 'client_answer', 'assigned', 'review_reminder', 'feed_paused', 'mention', 'publishing_hold', 'queue_low', 'weekly_digest', 'post_outperforming', 'assignment_due', 'listening_urgent'] as const;
-// Campaign landing pages (#12123).
+// Campaign landing pages (#12123, #12504).
 export const SOCIAL_LANDING_PAGE_STATUSES = ['draft', 'published', 'archived'] as const;
 export const SOCIAL_LANDING_PAGE_ACCENTS = ['brand', 'emerald', 'amber', 'rose', 'slate'] as const;
 export const SOCIAL_LANDING_PAGE_SUBMISSION_STATUSES = ['queued', 'processed', 'failed'] as const;
+export const SOCIAL_LANDING_PAGE_SUBMISSION_KINDS = ['lead', 'order'] as const;
+export const SOCIAL_LANDING_PAGE_CATALOG_SOURCE_KINDS = ['quote_preset', 'stock_item', 'custom'] as const;
+export const SOCIAL_LANDING_PAGE_CATALOG_VAT_RATES = ['0%', '5%', '8%', '10%', 'exempt'] as const;
 export type SocialLandingPageStatus = (typeof SOCIAL_LANDING_PAGE_STATUSES)[number];
 export type SocialLandingPageAccent = (typeof SOCIAL_LANDING_PAGE_ACCENTS)[number];
 export type SocialLandingPageSubmissionStatus = (typeof SOCIAL_LANDING_PAGE_SUBMISSION_STATUSES)[number];
+export type SocialLandingPageSubmissionKind = (typeof SOCIAL_LANDING_PAGE_SUBMISSION_KINDS)[number];
+export type SocialLandingPageCatalogSourceKind = (typeof SOCIAL_LANDING_PAGE_CATALOG_SOURCE_KINDS)[number];
+export type SocialLandingPageCatalogVatRate = (typeof SOCIAL_LANDING_PAGE_CATALOG_VAT_RATES)[number];
 // BYO social listening & review connector enums (#9894).
 export const SOCIAL_LISTENING_SOURCE_KINDS = ['webhook', 'mcp', 'rss', 'owned_mentions'] as const;
 export const SOCIAL_LISTENING_INGEST_CHANNELS = ['webhook', 'mcp_external', 'rss', 'owned_scan', 'manual'] as const;
@@ -1582,10 +1588,18 @@ export type SocialLandingPageTable = Refine<
     accent: Generated<SocialLandingPageAccent>;
   }
 >;
+export type SocialLandingPageCatalogItemTable = Refine<
+  G.SocialLandingPageCatalogItemTable,
+  {
+    source_kind: SocialLandingPageCatalogSourceKind;
+    vat_rate: Generated<SocialLandingPageCatalogVatRate>;
+  }
+>;
 export type SocialLandingPageSubmissionTable = Refine<
   G.SocialLandingPageSubmissionTable,
   {
     status: Generated<SocialLandingPageSubmissionStatus>;
+    submission_kind: Generated<SocialLandingPageSubmissionKind>;
   }
 >;
 export type SocialListeningSourceTable = Refine<
@@ -1737,8 +1751,8 @@ export type CrmQuoteTable = Refine<
   }
 >;
 export type CrmQuoteLineTable = Refine<G.CrmQuoteLineTable, { kind: (typeof QUOTE_LINE_KINDS)[number]; actor_origin: Generated<ActorOrigin> }>;
-// The sales order of an accepted quote or direct chat-commerce order (#2696, #12121, ADR-0050): confirmed until a person cancels it; a person records how the customer's yes arrived and optional source channel.
-export const SALES_ORDER_STATUSES = ['confirmed', 'cancelled'] as const;
+// The sales order of an accepted quote, direct chat-commerce order, or self-service landing-page order (#2696, #12121, #12504, ADR-0050).
+export const SALES_ORDER_STATUSES = ['pending_confirmation', 'confirmed', 'cancelled'] as const;
 export const QUOTE_ACCEPTED_VIA = ['chat', 'email', 'phone', 'in_person', 'other', 'esign', 'public_link'] as const;
 export const SALES_ORDER_SOURCE_CHANNELS = [
   'zalo_oa',
@@ -1753,6 +1767,7 @@ export const SALES_ORDER_SOURCE_CHANNELS = [
   'email',
   'bio_inquiry',
   'web_chat',
+  'landing_page',
   'sandbox',
 ] as const;
 export type CrmSalesOrderTable = Refine<
@@ -1946,6 +1961,41 @@ export type CrmLoyaltyTierTable = Refine<
   }
 >;
 export type CrmPartyLoyaltyTable = G.CrmPartyLoyaltyTable;
+// Prepaid service packages and append-only session credit ledger (#12506, Wave G2).
+export const CRM_SERVICE_PACK_STATUSES = ['active', 'exhausted', 'expired', 'cancelled'] as const;
+export const CRM_SESSION_CREDIT_ENTRY_KINDS = ['grant', 'redeem', 'undo', 'expire', 'adjust'] as const;
+export const CRM_SESSION_CREDIT_REASON_CODES = [
+  'manual_grant',
+  'order_grant',
+  'quote_grant',
+  'booking_attended',
+  'staff_checkin',
+  'staff_undo',
+  'pack_expired',
+  'manual_adjustment',
+] as const;
+export type CrmServicePackTemplateTable = G.CrmServicePackTemplateTable;
+export type CrmCustomerServicePackTable = Refine<
+  G.CrmCustomerServicePackTable,
+  {
+    status: Generated<(typeof CRM_SERVICE_PACK_STATUSES)[number]>;
+  }
+>;
+export type CrmSessionCreditLedgerTable = Refine<
+  G.CrmSessionCreditLedgerTable,
+  {
+    entry_kind: ColumnType<
+      (typeof CRM_SESSION_CREDIT_ENTRY_KINDS)[number],
+      (typeof CRM_SESSION_CREDIT_ENTRY_KINDS)[number],
+      G.NotGranted
+    >;
+    reason_code: ColumnType<
+      (typeof CRM_SESSION_CREDIT_REASON_CODES)[number] | null,
+      (typeof CRM_SESSION_CREDIT_REASON_CODES)[number] | null,
+      G.NotGranted
+    >;
+  }
+>;
 // Customer-group & loyalty-tier price lists and multi-line combo bundles (#12509, Wave G5).
 export const CRM_PRICE_LIST_STATUSES = ['active', 'archived'] as const;
 export const CRM_PRICE_LIST_ITEM_TARGET_KINDS = ['stock_item', 'quote_preset', 'description'] as const;
@@ -3593,6 +3643,36 @@ export type HrGlobalDeductionRuleTable = Refine<
   },
   'legal_entity_id'
 >;
+export const HR_LIFECYCLE_CHANGE_KINDS = [
+  'raise',
+  'promotion',
+  'transfer',
+  'title_change',
+  'manager_change',
+  'location_change',
+  'pay_adjustment',
+  'probation_conversion',
+] as const;
+export type HrLifecycleChangeKind = (typeof HR_LIFECYCLE_CHANGE_KINDS)[number];
+export const HR_LIFECYCLE_CHANGE_STATUSES = [
+  'pending_approval',
+  'scheduled',
+  'applied',
+  'cancelled',
+  'rejected',
+] as const;
+export type HrLifecycleChangeStatus = (typeof HR_LIFECYCLE_CHANGE_STATUSES)[number];
+export type HrEmployeeLifecycleChangeTable = Refine<
+  G.HrEmployeeLifecycleChangeTable,
+  {
+    legal_entity_id: LegalEntityColumn;
+    change_kind: ColumnType<HrLifecycleChangeKind, HrLifecycleChangeKind, G.NotGranted>;
+    status: Generated<HrLifecycleChangeStatus>;
+    previous_pay_basis: ColumnType<(typeof HR_PAY_BASES)[number] | null, (typeof HR_PAY_BASES)[number] | null, G.NotGranted>;
+    new_pay_basis: ColumnType<(typeof HR_PAY_BASES)[number] | null, (typeof HR_PAY_BASES)[number] | null, G.NotGranted>;
+  },
+  'legal_entity_id'
+>;
 export type HrPayrollRunTable = Refine<
   G.HrPayrollRunTable,
   {
@@ -4463,6 +4543,20 @@ export type ProjectsProjectSubcontractCertTable = Refine<
   }
 >;
 
+export const PROJECT_MATERIAL_RECEIPT_CURRENCIES = ['VND', 'USD'] as const;
+export type ProjectMaterialReceiptCurrency = (typeof PROJECT_MATERIAL_RECEIPT_CURRENCIES)[number];
+
+export const PROJECT_MATERIAL_RECEIPT_STATUSES = ['draft', 'submitted', 'approved', 'rejected'] as const;
+export type ProjectMaterialReceiptStatus = (typeof PROJECT_MATERIAL_RECEIPT_STATUSES)[number];
+
+export type ProjectsProjectMaterialReceiptTable = Refine<
+  G.ProjectsProjectMaterialReceiptTable,
+  {
+    currency: Generated<ProjectMaterialReceiptCurrency>;
+    status: Generated<ProjectMaterialReceiptStatus>;
+  }
+>;
+
 export const PORTAL_UPDATE_STATUSES = ['draft', 'published'] as const;
 export type PortalUpdateStatus = (typeof PORTAL_UPDATE_STATUSES)[number];
 
@@ -5265,6 +5359,7 @@ type Refined = Tables<{
   'ludy_crm.custom_field_definition': CrmCustomFieldDefinitionTable;
   'ludy_crm.custom_field_value': CrmCustomFieldValueTable;
   'ludy_crm.customer_feedback': CrmCustomerFeedbackTable;
+  'ludy_crm.customer_service_pack': CrmCustomerServicePackTable;
   'ludy_crm.attribution_touch': CrmAttributionTouchTable;
   'ludy_crm.deal': CrmDealTable;
   'ludy_crm.deal_next_step': CrmDealNextStepTable;
@@ -5302,6 +5397,8 @@ type Refined = Tables<{
   'ludy_crm.sales_order_line': CrmSalesOrderLineTable;
   'ludy_crm.sales_order_shipment': CrmSalesOrderShipmentTable;
   'ludy_crm.sales_target': CrmSalesTargetTable;
+  'ludy_crm.service_pack_template': CrmServicePackTemplateTable;
+  'ludy_crm.session_credit_ledger': CrmSessionCreditLedgerTable;
   'ludy_crm.shipping_carrier_config': CrmShippingCarrierConfigTable;
   'ludy_crm.whatsapp_template': CrmWhatsappTemplateTable;
   'ludy_crm.whatsapp_template_config': CrmWhatsappTemplateConfigTable;
@@ -5332,6 +5429,7 @@ type Refined = Tables<{
   'ludy_hr.employee_asset_handover': HrEmployeeAssetHandoverTable;
   'ludy_hr.employee_certificate': HrEmployeeCertificateTable;
   'ludy_hr.employee_document': HrEmployeeDocumentTable;
+  'ludy_hr.employee_lifecycle_change': HrEmployeeLifecycleChangeTable;
   'ludy_hr.employee_profile_change_request': HrEmployeeProfileChangeRequestTable;
   'ludy_hr.employee_recognition_discipline': HrEmployeeRecognitionDisciplineTable;
   'ludy_hr.employment_letter_request': HrEmploymentLetterRequestTable;
@@ -5450,6 +5548,7 @@ type Refined = Tables<{
   'ludy_projects.project_issue_template': ProjectsProjectIssueTemplateTable;
   'ludy_projects.project_label': ProjectsProjectLabelTable;
   'ludy_projects.project_material_issue': ProjectsProjectMaterialIssueTable;
+  'ludy_projects.project_material_receipt': ProjectsProjectMaterialReceiptTable;
   'ludy_projects.project_material_return': ProjectsProjectMaterialReturnTable;
   'ludy_projects.project_meta_field': ProjectsProjectMetaFieldTable;
   'ludy_projects.project_meta_field_value': G.ProjectsProjectMetaFieldValueTable;
@@ -5693,6 +5792,7 @@ type Refined = Tables<{
   'ludy_social.account_snapshot': SocialAccountSnapshotTable;
   'ludy_social.external_import': SocialExternalImportTable;
   'ludy_social.landing_page': SocialLandingPageTable;
+  'ludy_social.landing_page_catalog_item': SocialLandingPageCatalogItemTable;
   'ludy_social.landing_page_submission': SocialLandingPageSubmissionTable;
   'ludy_social.link_preview': SocialLinkPreviewTable;
   'ludy_social.listening_item': SocialListeningItemTable;
