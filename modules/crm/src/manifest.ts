@@ -21,6 +21,8 @@ export const crmManifest = defineModule({
       custom_field_value: columns(['org_id', 'id', 'field_id', 'entity_type', 'entity_id', 'party_id', 'deal_id', 'numeric_value', 'date_value', 'bool_value', 'option_key', 'source', 'human_verified_at', 'updated_by', 'created_at', 'updated_at'], { text_value: 'pii' }),
       // The hash of a unified customer self-service hub capability token, optional expiry, revocation metadata, and view metrics (#12389): no free text.
       customer_portal_link: columns(['org_id', 'id', 'party_id', 'token_sha256', 'expires_at', 'created_by', 'created_at', 'revoked_at', 'revoked_by', 'first_viewed_at', 'last_viewed_at', 'views']),
+      // Post-order and post-booking CSAT collector and verified testimonials (#12508, Wave G4): customer comment, optional public display name, and internal recovery note are pii for PDPL find/erase coverage.
+      customer_feedback: columns(['org_id', 'id', 'party_id', 'source_kind', 'sales_order_id', 'booking_id', 'token_hash', 'expires_at', 'created_by', 'revoked_at', 'revoked_by', 'submitted_at', 'rating', 'public_consent', 'moderation_status', 'moderated_by', 'moderated_at', 'recovery_status', 'recovery_resolved_by', 'recovery_resolved_at', 'erased_at', 'created_at', 'updated_at'], { comment: 'pii', display_name: 'pii', recovery_note: 'pii' }),
       deal: columns(['org_id', 'id', 'party_id', 'amount', 'currency', 'stage_id', 'sort_key', 'expected_close', 'owner_user_id', 'closed_at', 'version', 'created_by', 'created_at', 'updated_by', 'updated_at', 'actor_origin', 'tainted', 'ai_grant_id', 'source_conversation_id', 'referred_by_party_id', 'referred_by_origin', 'referral_won_at'], { title: 'pii', lost_reason: 'pii' }),
       // A reason code, a state and dates: no text, so every column is internal (the deal's own title stays in ludy_crm.deal).
       deal_next_step: columns(['org_id', 'id', 'deal_id', 'reason', 'assignee_user_id', 'since_on', 'raised_at', 'status', 'snoozed_until', 'resolved_at', 'resolved_by', 'closed_reason']),
@@ -101,6 +103,7 @@ export const crmManifest = defineModule({
     { type: 'crm.booking', table: 'booking', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.company_dossier', table: 'company_dossier', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.custom_field', table: 'custom_field_definition', legalEntityScoped: false, audit: 'command' },
+    { type: 'crm.customer_feedback', table: 'customer_feedback', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.deal', table: 'deal', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.dy_bundle', table: 'dy_action_bundle', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.enrichment_connector', table: 'enrichment_connector', legalEntityScoped: false, audit: 'command' },

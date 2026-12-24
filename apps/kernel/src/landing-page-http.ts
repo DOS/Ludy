@@ -11,14 +11,16 @@ import {
   LANDING_PAGE_EMAIL_CONSENT_DEFAULT_VI,
   LANDING_PAGE_SLUG,
   WEB_CHAT_WIDGET_KEY,
+  zPublicVerifiedTestimonial,
   type LandingPageAccent,
   type LandingPageFaq,
   type LandingPageFormFields,
+  type PublicVerifiedTestimonial,
 } from '@ludy/kernel-contract';
 import { DomainError, readVerified, type BlobStore, type Runtime } from '@ludy/kernel-runtime';
 import { DEFAULT_BRAND_NAME } from './config.ts';
 import { ConcurrencySemaphore, PUBLIC_CSS_TOKENS, escapeHtml } from './public-edge.ts';
-import { publicPageAllowed } from './public-page-gate.ts';
+import { publicPageAllowed, publicPageAllowedOrg } from './public-page-gate.ts';
 
 export const LANDING_PAGE_VIEWS_PER_MINUTE = 120;
 export const LANDING_PAGE_SUBMITS_PER_MINUTE = 5;
@@ -106,6 +108,7 @@ export interface LandingPagePublicView {
   emailConsentLabel: string | null;
   allowPromoCode?: boolean;
   webChatWidgetKey?: string | null;
+  testimonials?: PublicVerifiedTestimonial[];
 }
 
 export interface LandingPageUtms {
@@ -171,11 +174,21 @@ export function extractReferrerHost(referer: string | undefined): string | null 
 
 export async function landingPageView(runtime: Runtime, slug: string): Promise<LandingPagePublicView | null> {
   if (!isValidLandingSlug(slug)) return null;
-  if (!(await publicPageAllowed(runtime, { module: 'social', kind: 'landing_page' }, slug))) return null;
-  return runtime.orgless(async (db) => {
-    const { rows } = await sql<{ page: LandingPagePublicView | null }>`SELECT ludy_social.landing_page_view(${slug}) AS page`.execute(db);
+  const orgId = await publicPageAllowedOrg(runtime, { module: 'social', kind: 'landing_page' }, slug);
+  if (!orgId) return null;
+  const raw = await runtime.orgless(async (db) => {
+    const { rows } = await sql<{ page: (LandingPagePublicView & { testimonials?: unknown }) | null }>`SELECT ludy_social.landing_page_view(${slug}) AS page`.execute(db);
     return rows[0]?.page ?? null;
   });
+  if (!raw) return null;
+  const crmEntitled = runtime.installed('crm') && (await runtime.appEntitled(orgId, 'crm').catch(() => false));
+  const rawList = crmEntitled && Array.isArray(raw.testimonials) ? raw.testimonials : [];
+  const testimonials: PublicVerifiedTestimonial[] = [];
+  for (const entry of rawList) {
+    const parsed = zPublicVerifiedTestimonial.safeParse(entry);
+    if (parsed.success) testimonials.push(parsed.data);
+  }
+  return { ...raw, testimonials };
 }
 
 export async function landingPageImage(
@@ -460,6 +473,24 @@ ${view.offerNote ? `<p class="offer-note">${escapeHtml(view.offerNote)}</p>` : '
 </section>`
       : '';
 
+  const testimonials = Array.isArray(view.testimonials) ? view.testimonials : [];
+  const testimonialsHtml =
+    testimonials.length > 0
+      ? `<section class="card" aria-labelledby="testimonials-heading">
+<h2 id="testimonials-heading">Khách hàng đã xác thực nói gì</h2>
+<div class="testimonials">${testimonials
+          .map((item) => {
+            const stars = '★'.repeat(Math.max(4, Math.min(5, item.rating)));
+            return `<article class="testimonial-item">
+<div class="testimonial-head"><span class="testimonial-stars" aria-label="${item.rating} trên 5 sao">${stars}</span><span class="testimonial-badge">Khách hàng đã xác thực</span></div>
+${item.comment ? `<p class="testimonial-quote">${escapeHtml(item.comment)}</p>` : ''}
+<p class="testimonial-author">${escapeHtml(item.displayName)}</p>
+</article>`;
+          })
+          .join('')}</div>
+</section>`
+      : '';
+
   const renderField = (
     key: keyof LandingPageFormFields,
     label: string,
@@ -548,6 +579,13 @@ h1 { font-size: clamp(1.625rem, 3vw, 2.25rem); line-height: 1.2; margin: 0 0 0.7
 .faqs details { border: 1px solid var(--line); border-radius: 0.5rem; padding: 0.625rem 0.75rem; background: var(--bg); }
 .faqs summary { font-weight: 600; cursor: pointer; min-height: 44px; display: flex; align-items: center; }
 .faqs details p { margin: 0.5rem 0 0; color: var(--muted); font-size: 0.9375rem; }
+.testimonials { display: grid; gap: 0.75rem; }
+.testimonial-item { border: 1px solid var(--line); border-radius: 0.625rem; padding: 0.875rem; background: var(--bg); }
+.testimonial-head { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; margin-bottom: 0.375rem; }
+.testimonial-stars { color: #d97706; font-size: 0.9375rem; letter-spacing: 0.05em; }
+.testimonial-badge { font-size: 0.75rem; font-weight: 600; color: var(--lp-eyebrow-fg); background: var(--lp-soft); border: 1px solid var(--lp-soft-border); padding: 0.125rem 0.5rem; border-radius: 999px; }
+.testimonial-quote { margin: 0 0 0.5rem; font-size: 0.9375rem; white-space: pre-line; }
+.testimonial-author { margin: 0; font-size: 0.8125rem; font-weight: 600; color: var(--muted); }
 .form-card { position: sticky; top: 1.5rem; }
 .notice { padding: 0.875rem; border: 1px solid var(--lp-soft-border); background: var(--lp-soft); color: var(--lp-soft-fg); border-radius: 0.5rem; margin: 0 0 1rem; font-size: 0.9375rem; }
 .error { padding: 0.875rem; border: 1px solid var(--error-border); background: var(--error-bg); color: var(--error-fg); border-radius: 0.5rem; margin: 0 0 1rem; font-size: 0.9375rem; }
@@ -576,6 +614,7 @@ ${view.subheadline ? `<p class="subheadline">${escapeHtml(view.subheadline)}</p>
 ${heroHtml}
 ${benefitsHtml}
 ${offerHtml}
+${testimonialsHtml}
 ${faqsHtml}
 </div>
 <section class="card form-card" aria-labelledby="form-heading">

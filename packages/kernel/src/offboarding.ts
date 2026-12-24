@@ -316,6 +316,8 @@ export const EXPORT_TABLES = {
   'crm.sales_order_link': { from: 'ludy_crm.sales_order_link', omit: ['token_sha256'] },
   // Unified Customer Self-Service Hub capability links (#12389, Wave F3); token_sha256 is the visitor's credential and stays out.
   'crm.customer_portal_link': { from: 'ludy_crm.customer_portal_link', omit: ['token_sha256'] },
+  // Post-order and post-booking CSAT collector and verified testimonials (#12508, Wave G4); token_hash is the visitor's credential and stays out.
+  'crm.customer_feedback': { from: 'ludy_crm.customer_feedback', omit: ['token_hash'] },
   'crm.sales_order_delivery': { from: 'ludy_crm.sales_order_delivery', omit: [] },
   'crm.shipping_carrier_config': { from: 'ludy_crm.shipping_carrier_config', omit: [] },
   'crm.sales_order_shipment': { from: 'ludy_crm.sales_order_shipment', omit: [] },

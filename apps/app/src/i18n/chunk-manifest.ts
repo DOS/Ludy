@@ -93,9 +93,9 @@ export const LOCALE_CHUNK_SPECS: Readonly<Record<LocaleChunkId, LocaleChunkSpec>
     },
   },
 
-  // Public quote, sales order tracking/payment, and unified customer hub pages (/-/quote, /-/order, /-/customer).
+  // Public quote, sales order tracking/payment, unified customer hub, and CSAT collector pages (/-/quote, /-/order, /-/customer, /-/feedback).
   'public-quote': {
-    namespaces: ['quoteDocument', 'orderDocument', 'customerPortal'],
+    namespaces: ['quoteDocument', 'orderDocument', 'customerPortal', 'feedbackPublic'],
   },
 
   // Small public token pages (/-/b, /-/invite, /-/minutes, /-/doc-upload, /-/balance-confirm, /-/note, /-/wiki, /careers, /-/interview, /-/preboard, /kiosk).
@@ -219,6 +219,7 @@ export const LOCALE_CHUNK_SPECS: Readonly<Record<LocaleChunkId, LocaleChunkSpec>
       'whatsappTemplates',
       'booking',
       'eventTypes',
+      'feedback',
       'reports',
     ],
   },
@@ -387,7 +388,12 @@ function isPathOrPrefix(pathname: string, prefix: string): boolean {
 export function initialChunksForPath(pathname: string): readonly LocaleChunkId[] {
   const p = pathname || '/';
   if (isPathOrPrefix(p, '/-/sign')) return ['public-core', 'public-sign'];
-  if (isPathOrPrefix(p, '/-/quote') || isPathOrPrefix(p, '/-/order') || isPathOrPrefix(p, '/-/customer')) {
+  if (
+    isPathOrPrefix(p, '/-/quote') ||
+    isPathOrPrefix(p, '/-/order') ||
+    isPathOrPrefix(p, '/-/customer') ||
+    isPathOrPrefix(p, '/-/feedback')
+  ) {
     return ['public-core', 'public-quote'];
   }
   if (isPathOrPrefix(p, '/-/review') || isPathOrPrefix(p, '/-/report')) return ['public-core', 'social'];

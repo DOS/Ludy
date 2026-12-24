@@ -199,6 +199,8 @@ async function loadPageDetail(ctx: Pick<QueryContext, 'trx' | 'orgId'>, id: stri
     emailConsentLabel: row.email_consent_label,
     webChatEnabled: row.web_chat_enabled,
     allowPromoCode: row.allow_promo_code,
+    showTestimonials: row.show_testimonials,
+    testimonialIds: Array.isArray(row.testimonial_ids) ? row.testimonial_ids : [],
     tainted: row.tainted,
     publishedAt: isoOrNull(row.published_at),
     archivedAt: isoOrNull(row.archived_at),
@@ -259,6 +261,8 @@ export const landingPageCreate = defineCommand({
         email_consent_label: input.emailConsentLabel || null,
         web_chat_enabled: input.webChatEnabled ?? true,
         allow_promo_code: input.allowPromoCode ?? false,
+        show_testimonials: input.showTestimonials ?? true,
+        testimonial_ids: input.testimonialIds ?? [],
         tainted: input.tainted ?? false,
         created_by: userId,
         updated_by: userId,
@@ -336,6 +340,8 @@ export const landingPageUpdate = defineCommand({
     if (input.emailConsentLabel !== undefined) patch.email_consent_label = input.emailConsentLabel || null;
     if (input.webChatEnabled !== undefined) patch.web_chat_enabled = input.webChatEnabled;
     if (input.allowPromoCode !== undefined) patch.allow_promo_code = input.allowPromoCode;
+    if (input.showTestimonials !== undefined) patch.show_testimonials = input.showTestimonials;
+    if (input.testimonialIds !== undefined) patch.testimonial_ids = input.testimonialIds;
     if (input.tainted !== undefined) patch.tainted = input.tainted;
 
     await ctx.trx
@@ -586,6 +592,7 @@ export const landingPageList = defineQuery({
           'email_sequence_id',
           'web_chat_enabled',
           'allow_promo_code',
+          'show_testimonials',
           'tainted',
           'published_at',
           'archived_at',
@@ -630,6 +637,7 @@ export const landingPageList = defineQuery({
         emailSequenceId: row.email_sequence_id,
         webChatEnabled: row.web_chat_enabled,
         allowPromoCode: row.allow_promo_code,
+        showTestimonials: row.show_testimonials,
         tainted: row.tainted,
         publishedAt: isoOrNull(row.published_at),
         archivedAt: isoOrNull(row.archived_at),

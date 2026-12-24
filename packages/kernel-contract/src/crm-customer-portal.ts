@@ -5,6 +5,7 @@
 //   (with VietQR & zero-PII multi-carrier shipping tracking), Recurring Retainers, and verified Bookings.
 import { z } from 'zod';
 import { zPublicOrderVietQr, ORDER_FULFILLMENT_STATUSES } from './crm-sales-orders.ts';
+import { zCustomerPortalPublicFeedbackStatus } from './crm-feedback.ts';
 import { QUOTE_PAYMENT_STATUSES } from './crm-quotes.ts';
 import { RETAINER_CADENCES } from './crm-retainers.ts';
 import { zId, zLocalizationPack } from './schemas.ts';
@@ -139,6 +140,7 @@ export const zCustomerPortalPublicOrder = z.strictObject({
     totalLines: z.number().int(),
     shipments: z.array(zCustomerPortalPublicShipment),
   }),
+  feedback: zCustomerPortalPublicFeedbackStatus.optional(),
 });
 export type CustomerPortalPublicOrder = z.infer<typeof zCustomerPortalPublicOrder>;
 
@@ -160,6 +162,7 @@ export const zCustomerPortalPublicBooking = z.strictObject({
   timeZone: z.string(),
   status: z.enum(['confirmed', 'pending', 'cancelled']),
   locationKind: z.string(),
+  feedback: zCustomerPortalPublicFeedbackStatus.optional(),
 });
 export type CustomerPortalPublicBooking = z.infer<typeof zCustomerPortalPublicBooking>;
 

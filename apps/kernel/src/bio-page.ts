@@ -14,7 +14,9 @@ import {
   sanitizePublicUtmPayload,
   serializePublicUtmGuc,
   zPublicUtmInputShape,
+  zPublicVerifiedTestimonial,
   type PublicUtmFields,
+  type PublicVerifiedTestimonial,
 } from '@ludy/kernel-contract';
 import { DomainError, readVerified, type BlobStore, type Runtime } from '@ludy/kernel-runtime';
 import { DEFAULT_BRAND_NAME } from './config.ts';
@@ -26,7 +28,7 @@ import {
   isAutomated,
   type EdgeChallengePrompt,
 } from './public-edge.ts';
-import { publicPageAllowed } from './public-page-gate.ts';
+import { publicPageAllowed, publicPageAllowedOrg } from './public-page-gate.ts';
 
 export const BIO_HITS_PER_MINUTE = 120;
 // Fair abuse-gate defaults (#8199): 3/min burst per IP (trips lightweight challenge), 5/hour fair share per (IP, slug)
@@ -86,6 +88,7 @@ export interface BioView {
   posts: { postId: string; fileId: string; excerpt: string | null; linked: boolean }[];
   inquiryEnabled: boolean;
   webChatWidgetKey?: string | null;
+  testimonials?: PublicVerifiedTestimonial[];
 }
 
 export interface BioInquiryFormValues {
@@ -112,11 +115,21 @@ export interface BioImageOptions {
 
 export async function bioView(runtime: Runtime, slug: string): Promise<BioView | null> {
   if (!SLUG.test(slug)) return null;
-  if (!(await publicPageAllowed(runtime, { module: 'social', kind: 'bio' }, slug))) return null;
-  return runtime.orgless(async (db) => {
-    const { rows } = await sql<{ page: BioView | null }>`SELECT ludy_social.bio_page_view(${slug}) AS page`.execute(db);
+  const orgId = await publicPageAllowedOrg(runtime, { module: 'social', kind: 'bio' }, slug);
+  if (!orgId) return null;
+  const raw = await runtime.orgless(async (db) => {
+    const { rows } = await sql<{ page: (BioView & { testimonials?: unknown }) | null }>`SELECT ludy_social.bio_page_view(${slug}) AS page`.execute(db);
     return rows[0]?.page ?? null;
   });
+  if (!raw) return null;
+  const crmEntitled = runtime.installed('crm') && (await runtime.appEntitled(orgId, 'crm').catch(() => false));
+  const rawList = crmEntitled && Array.isArray(raw.testimonials) ? raw.testimonials : [];
+  const testimonials: PublicVerifiedTestimonial[] = [];
+  for (const entry of rawList) {
+    const parsed = zPublicVerifiedTestimonial.safeParse(entry);
+    if (parsed.success) testimonials.push(parsed.data);
+  }
+  return { ...raw, testimonials };
 }
 
 // The link behind a button or a shown post, counted unless the visitor is automated; null for anything else.
@@ -270,6 +283,23 @@ export function renderBioPage(
         .filter(Boolean)
         .join('\n')
     : '';
+  const testimonials = Array.isArray(view.testimonials) ? view.testimonials : [];
+  const testimonialsSection =
+    testimonials.length > 0
+      ? `<section class="testimonials" aria-labelledby="bio-testimonials-heading">
+<h2 id="bio-testimonials-heading">Đánh giá đã xác thực</h2>
+${testimonials
+          .map((item) => {
+            const stars = '★'.repeat(Math.max(4, Math.min(5, item.rating)));
+            return `<article class="testimonial-item">
+<div class="testimonial-head"><span class="testimonial-stars" aria-label="${item.rating} trên 5 sao">${stars}</span><span class="testimonial-badge">Đã xác thực</span></div>
+${item.comment ? `<p class="testimonial-quote">${escapeHtml(item.comment)}</p>` : ''}
+<p class="testimonial-author">${escapeHtml(item.displayName)}</p>
+</article>`;
+          })
+          .join('\n')}
+</section>`
+      : '';
   const inquirySection = view.inquiryEnabled
     ? `<section class="inquiry" aria-labelledby="inquiry-heading">
 <h2 id="inquiry-heading">Gửi tin nhắn</h2>
@@ -313,6 +343,14 @@ p.about { color: var(--muted); margin: 0 0 1.5rem; white-space: pre-line; }
 .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.25rem; margin-top: 1.5rem; }
 .post { display: block; aspect-ratio: 1; overflow: hidden; border-radius: 0.375rem; background: var(--line); }
 .post img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.testimonials { margin-top: 1.5rem; padding: 1.125rem; border: 1px solid var(--line); border-radius: 0.75rem; background: var(--card); text-align: left; display: grid; gap: 0.625rem; }
+.testimonials h2 { font-size: 1rem; margin: 0 0 0.25rem; }
+.testimonial-item { border: 1px solid var(--line); border-radius: 0.5rem; padding: 0.75rem; background: var(--bg); }
+.testimonial-head { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; margin-bottom: 0.25rem; }
+.testimonial-stars { color: #d97706; font-size: 0.875rem; letter-spacing: 0.05em; }
+.testimonial-badge { font-size: 0.75rem; font-weight: 600; color: var(--muted); }
+.testimonial-quote { margin: 0 0 0.375rem; font-size: 0.875rem; white-space: pre-line; }
+.testimonial-author { margin: 0; font-size: 0.8125rem; font-weight: 600; color: var(--muted); }
 .inquiry { margin-top: 1.75rem; padding: 1.25rem; border: 1px solid var(--line); border-radius: 0.75rem; background: var(--card); text-align: left; }
 .inquiry h2 { font-size: 1.125rem; margin: 0 0 0.75rem; }
 .inquiry .notice { padding: 0.75rem; border: 1px solid var(--line); border-radius: 0.5rem; margin: 0 0 0.75rem; font-size: 0.875rem; }
@@ -334,6 +372,7 @@ ${avatar}
 ${view.about ? `<p class="about">${escapeHtml(view.about)}</p>` : ''}
 ${buttons}
 ${posts ? `<div class="grid">\n${posts}\n</div>` : ''}
+${testimonialsSection}
 ${inquirySection}
 <footer>${escapeHtml(brand)}</footer>
 </main>

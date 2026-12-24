@@ -36,6 +36,10 @@ export const AI_FEATURES = {
   'social.landing_page_draft': 'social',
   // Uy operational coworker promo & voucher campaign copy draft (#12387, Wave F1): margin-safe headline/post/chat/CTA tainted draft, zero DB writes or auto-sends.
   'social.promo_copy_draft': 'social',
+  // Uy operational coworker Social quote post draft from an owner-approved 4-5 star verified testimonial (#12508, Wave G4): tainted draft, human approves before publishing.
+  'social.testimonial_quote': 'social',
+  // Uy operational coworker verified testimonials picker for Landing Page editor (#12508, Wave G4): strict allowlist ID intersection over owner-approved 4-5 star testimonials, deterministic AI-off fallback.
+  'social.landing_testimonials': 'social',
   'crm.booking_schedule': 'crm',
   // The reply drafts of the conversation core (CV8, #2310).
   'conversation.draft': 'conversation',
@@ -199,6 +203,8 @@ export const AI_FEATURES = {
   'crm.booking_deposit_reminder': 'crm',
   // Dy's inbox reply wording suggesting a customer's active self-service portal hub link (Wave F3, #12389): told only locale and inquiry topic categories (zero PII, messages, numbers, or URLs), with deterministic AI-off fallback.
   'crm.customer_portal_suggest': 'crm',
+  // Dy's grounded R2 apology & recovery reply draft for low 1-3 star CSAT feedback (#12508, Wave G4): fenced untrusted comment, forbids inventing refunds/discounts/links, deterministic VI/EN AI-off fallback, human approves before sending.
+  'crm.csat_recovery': 'crm',
   // The sales coworker's lead-in and closing of a follow-up message about a quiet deal or an unanswered quote (#3101): told none of the facts (the name, the quote, the total, the link and the days are
   // composed by code), and its words are refused when they hold a figure, a link or a name; a person reads, edits and sends the message.
   'crm.followup_draft': 'crm',

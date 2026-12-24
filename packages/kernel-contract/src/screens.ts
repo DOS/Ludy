@@ -198,9 +198,10 @@ const CRM_SCREENS = {
     { path: 'bookings' },
     { path: 'deals' },
     { path: 'deals/$dealId', app: 'crm' },
-    // Org-wide Quotes and Sales Orders workspaces (#10657): tabs of Deals, found in Ctrl K.
+    // Org-wide Quotes, Sales Orders, and CSAT Feedback workspaces (#10657, #12508): found in Ctrl K.
     { path: 'quotes', app: 'crm', find: 'quotes' },
     { path: 'orders', app: 'crm', find: 'salesOrders' },
+    { path: 'feedback', app: 'crm', find: 'feedback' },
     { path: 'contacts' },
     { path: 'contacts/$contactId', app: 'crm' },
     { path: 'contacts/import' },
@@ -214,8 +215,8 @@ const CRM_SCREENS = {
     { path: 'crm/contacts', app: 'crm' },
     { path: 'crm/contacts/import', app: 'crm' },
   ],
-  // The public booking page (#1318), sent quote page (#2694), and public sales order tracking/payment page (#12303), no account.
-  outside: [{ path: '/-/b/$org/$type', public: true }, { path: '/-/quote', public: true }, { path: '/-/order', public: true }, { path: '/-/customer', public: true }],
+  // The public booking page (#1318), sent quote page (#2694), public sales order tracking/payment page (#12303), customer self-service hub (#12389), and post-order/post-booking CSAT collector (#12508), no account.
+  outside: [{ path: '/-/b/$org/$type', public: true }, { path: '/-/quote', public: true }, { path: '/-/order', public: true }, { path: '/-/customer', public: true }, { path: '/-/feedback', public: true }],
   nav: [
     // The contacts: the org's parties with search, filters and saved views (K4, #2228).
     { app: 'crm', group: 'crm', path: 'contacts', label: 'contacts' },

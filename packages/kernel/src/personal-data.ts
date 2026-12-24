@@ -359,6 +359,22 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'erase',
     reason: 'Optional free-text reason recorded for a manual customer loyalty tier override; cleared on PDPL erasure of the person contact or redacted on free-text match (#12391)',
   },
+  // Post-order and post-booking CSAT collector and verified testimonials (#12508, Wave G4): customer comment, optional public display name, and internal recovery note are scrubbed, unpublished, and token-revoked on PDPL erasure and redacted on free-text match.
+  'ludy_crm.customer_feedback.comment': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Customer-submitted CSAT feedback comment; scrubbed and unpublished on PDPL erasure of the contact or redacted on free-text match (#12508)',
+  },
+  'ludy_crm.customer_feedback.display_name': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Optional customer-provided display name or initials on a CSAT testimonial; scrubbed and unpublished on PDPL erasure of the contact or redacted on free-text match (#12508)',
+  },
+  'ludy_crm.customer_feedback.recovery_note': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Internal staff recovery note on a 1-3 star CSAT alert; scrubbed on PDPL erasure of the contact or redacted on free-text match (#12508)',
+  },
   // CRM Contact & Company profile tags (#11198): free-text labels cleared for erased persons and matching tags removed on mention redaction.
   'ludy_crm.party_profile.tags': {
     kind: 'free_text',
@@ -5480,6 +5496,85 @@ async function findPersonalData(
       row: r.row,
     });
   }
+  // Customer CSAT feedback (#12508, Wave G4): add person-linked comment, display_name, and recovery_note not already matched by the generic free-text scan above.
+  const seenFeedbackCommentIds = new Set(
+    matches.filter((m) => m.column === 'ludy_crm.customer_feedback.comment' && m.rowId !== null).map((m) => m.rowId!),
+  );
+  const seenFeedbackDisplayNameIds = new Set(
+    matches.filter((m) => m.column === 'ludy_crm.customer_feedback.display_name' && m.rowId !== null).map((m) => m.rowId!),
+  );
+  const seenFeedbackRecoveryNoteIds = new Set(
+    matches.filter((m) => m.column === 'ludy_crm.customer_feedback.recovery_note' && m.rowId !== null).map((m) => m.rowId!),
+  );
+  const feedbackRows = await sql<{
+    id: string;
+    has_comment: boolean;
+    has_display_name: boolean;
+    has_recovery_note: boolean;
+    row: Record<string, unknown>;
+  }>`
+    SELECT cf.id,
+           (cf.comment IS NOT NULL) AS has_comment,
+           (cf.display_name IS NOT NULL) AS has_display_name,
+           (cf.recovery_note IS NOT NULL) AS has_recovery_note,
+           pg_catalog.jsonb_build_object(
+             'id', cf.id,
+             'party_id', cf.party_id,
+             'source_kind', cf.source_kind,
+             'rating', cf.rating,
+             'comment', cf.comment,
+             'display_name', cf.display_name,
+             'recovery_note', cf.recovery_note
+           ) AS row
+      FROM ludy_crm.customer_feedback cf
+      JOIN ludy_kernel.party lp ON lp.org_id = cf.org_id AND lp.id = cf.party_id
+     WHERE cf.org_id = ${orgId}::uuid
+       AND cf.erased_at IS NULL
+       AND (cf.comment IS NOT NULL OR cf.display_name IS NOT NULL OR cf.recovery_note IS NOT NULL)
+       AND lp.kind = 'person'
+       AND EXISTS (
+         SELECT 1
+           FROM ludy_kernel.party p
+          WHERE p.org_id = cf.org_id
+            AND COALESCE(p.duplicate_of, p.id) = COALESCE(lp.duplicate_of, lp.id)
+            AND p.kind = 'person'
+            AND ${partySignalFilter}
+       )
+     ORDER BY cf.updated_at DESC, cf.id
+     LIMIT ${PERSONAL_DATA_ROW_LIMIT + 1}`.execute(trx);
+  if (feedbackRows.rows.length > PERSONAL_DATA_ROW_LIMIT) truncated = true;
+  const feedbackCommentEntry = PERSONAL_DATA_COLUMNS['ludy_crm.customer_feedback.comment'];
+  const feedbackDisplayNameEntry = PERSONAL_DATA_COLUMNS['ludy_crm.customer_feedback.display_name'];
+  const feedbackRecoveryNoteEntry = PERSONAL_DATA_COLUMNS['ludy_crm.customer_feedback.recovery_note'];
+  for (const r of feedbackRows.rows.slice(0, PERSONAL_DATA_ROW_LIMIT)) {
+    if (r.has_comment && !seenFeedbackCommentIds.has(r.id)) {
+      matches.push({
+        column: 'ludy_crm.customer_feedback.comment',
+        handling: feedbackCommentEntry.handling,
+        reason: feedbackCommentEntry.reason,
+        rowId: r.id,
+        row: r.row,
+      });
+    }
+    if (r.has_display_name && !seenFeedbackDisplayNameIds.has(r.id)) {
+      matches.push({
+        column: 'ludy_crm.customer_feedback.display_name',
+        handling: feedbackDisplayNameEntry.handling,
+        reason: feedbackDisplayNameEntry.reason,
+        rowId: r.id,
+        row: r.row,
+      });
+    }
+    if (r.has_recovery_note && !seenFeedbackRecoveryNoteIds.has(r.id)) {
+      matches.push({
+        column: 'ludy_crm.customer_feedback.recovery_note',
+        handling: feedbackRecoveryNoteEntry.handling,
+        reason: feedbackRecoveryNoteEntry.reason,
+        rowId: r.id,
+        row: r.row,
+      });
+    }
+  }
   // CRM Contact & Company profile tags (#11198): add person-linked non-empty tags not already matched by the generic free-text scan above.
   const seenPartyProfileTagIds = new Set(
     matches.filter((m) => m.column === 'ludy_crm.party_profile.tags' && m.rowId !== null).map((m) => m.rowId!),
@@ -5934,6 +6029,9 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_crm.party_profile.target_notes',
   'ludy_crm.party_profile.tags',
   'ludy_crm.party_loyalty.manual_override_reason',
+  'ludy_crm.customer_feedback.comment',
+  'ludy_crm.customer_feedback.display_name',
+  'ludy_crm.customer_feedback.recovery_note',
   'ludy_crm.custom_field_definition.name',
   'ludy_crm.custom_field_definition.options',
   'ludy_crm.custom_field_value.text_value',
@@ -6782,6 +6880,72 @@ export const personalDataErase = defineCommand({
              )
            RETURNING t.id`.execute(ctx.trx);
         add('ludy_crm.attribution_touch.utm_source', clearedAttributionTouches.length);
+        // Post-order/post-booking CSAT feedback (#12508, Wave G4): immediately scrub text, revoke active links,
+        // unpublish approved testimonials (public_consent = false, moderation_status = 'hidden'), close recovery,
+        // and stamp erased_at across the full multi-hop canonical merge cluster.
+        const { rows: clearedFeedback } = await sql<{
+          had_comment: boolean;
+          had_display_name: boolean;
+          had_recovery_note: boolean;
+        }>`
+          WITH RECURSIVE up_chain(id, duplicate_of, depth) AS (
+            SELECT p.id, p.duplicate_of, 1
+              FROM ludy_kernel.party p
+             WHERE p.org_id = ${ctx.orgId}::uuid
+               AND p.id = ANY(${linkedPartyIds}::uuid[])
+               AND (p.kind = 'person' OR p.erased_at IS NOT NULL)
+            UNION
+            SELECT p.id, p.duplicate_of, u.depth + 1
+              FROM up_chain u
+              JOIN ludy_kernel.party p
+                ON p.org_id = ${ctx.orgId}::uuid AND p.id = u.duplicate_of
+             WHERE u.depth < 10
+          ),
+          cluster(id, depth) AS (
+            SELECT id, 1 FROM up_chain
+            UNION
+            SELECT p.id, c.depth + 1
+              FROM cluster c
+              JOIN ludy_kernel.party p
+                ON p.org_id = ${ctx.orgId}::uuid AND p.duplicate_of = c.id
+             WHERE c.depth < 10
+          )
+          UPDATE ludy_crm.customer_feedback cf
+             SET comment = NULL,
+                 display_name = NULL,
+                 recovery_note = NULL,
+                 public_consent = false,
+                 moderation_status = 'hidden',
+                 recovery_status = 'none',
+                 recovery_resolved_by = NULL,
+                 recovery_resolved_at = NULL,
+                 revoked_at = COALESCE(cf.revoked_at, ${ctx.now}),
+                 revoked_by = COALESCE(cf.revoked_by, ${revokedByUserId}::uuid),
+                 erased_at = COALESCE(cf.erased_at, ${ctx.now}),
+                 updated_at = ${ctx.now}
+            FROM (
+              SELECT id, comment, display_name, recovery_note
+                FROM ludy_crm.customer_feedback
+               WHERE org_id = ${ctx.orgId}::uuid
+            ) o
+           WHERE cf.org_id = ${ctx.orgId}::uuid
+             AND cf.id = o.id
+             AND cf.party_id IN (SELECT id FROM cluster)
+             AND (
+               cf.erased_at IS NULL
+               OR cf.comment IS NOT NULL
+               OR cf.display_name IS NOT NULL
+               OR cf.recovery_note IS NOT NULL
+               OR cf.public_consent IS TRUE
+               OR cf.moderation_status <> 'hidden'
+               OR cf.revoked_at IS NULL
+             )
+           RETURNING (o.comment IS NOT NULL) AS had_comment,
+                     (o.display_name IS NOT NULL) AS had_display_name,
+                     (o.recovery_note IS NOT NULL) AS had_recovery_note`.execute(ctx.trx);
+        add('ludy_crm.customer_feedback.comment', clearedFeedback.filter((r) => r.had_comment).length);
+        add('ludy_crm.customer_feedback.display_name', clearedFeedback.filter((r) => r.had_display_name).length);
+        add('ludy_crm.customer_feedback.recovery_note', clearedFeedback.filter((r) => r.had_recovery_note).length);
       } finally {
         await sql`SELECT pg_catalog.set_config('ludy.pdpl_erase', '', true)`.execute(ctx.trx);
       }
@@ -11146,6 +11310,46 @@ export const personalDataErase = defineCommand({
            AND ${loyaltyReasonMentionPred}
          RETURNING pl.id`.execute(ctx.trx);
       add('ludy_crm.party_loyalty.manual_override_reason', redactedLoyaltyReasons.length);
+
+      // Customer CSAT feedback (#12508, Wave G4): redact third-party free-text mentions in comment, display_name,
+      // and recovery_note inside the ludy.pdpl_erase guard window when not a short number.
+      const feedbackCommentPred = freeTextMatch(probe, sql.ref('cf.comment'));
+      const feedbackDisplayPred = freeTextMatch(probe, sql.ref('cf.display_name'));
+      const feedbackRecoveryPred = freeTextMatch(probe, sql.ref('cf.recovery_note'));
+      await sql`SELECT pg_catalog.set_config('ludy.pdpl_erase', ${ctx.orgId}, true)`.execute(ctx.trx);
+      try {
+        const { rows: redactedFeedbackComments } = await sql<{ id: string }>`
+          UPDATE ludy_crm.customer_feedback cf
+             SET comment = NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('cf.comment'), REDACTED_MARK)}, 1000)), ''),
+                 updated_at = ${ctx.now}
+           WHERE cf.org_id = ${ctx.orgId}::uuid
+             AND cf.comment IS NOT NULL
+             AND ${feedbackCommentPred}
+           RETURNING cf.id`.execute(ctx.trx);
+        add('ludy_crm.customer_feedback.comment', redactedFeedbackComments.length);
+
+        const { rows: redactedFeedbackDisplayNames } = await sql<{ id: string }>`
+          UPDATE ludy_crm.customer_feedback cf
+             SET display_name = NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('cf.display_name'), REDACTED_MARK)}, 80)), ''),
+                 updated_at = ${ctx.now}
+           WHERE cf.org_id = ${ctx.orgId}::uuid
+             AND cf.display_name IS NOT NULL
+             AND ${feedbackDisplayPred}
+           RETURNING cf.id`.execute(ctx.trx);
+        add('ludy_crm.customer_feedback.display_name', redactedFeedbackDisplayNames.length);
+
+        const { rows: redactedFeedbackRecoveryNotes } = await sql<{ id: string }>`
+          UPDATE ludy_crm.customer_feedback cf
+             SET recovery_note = NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('cf.recovery_note'), REDACTED_MARK)}, 1000)), ''),
+                 updated_at = ${ctx.now}
+           WHERE cf.org_id = ${ctx.orgId}::uuid
+             AND cf.recovery_note IS NOT NULL
+             AND ${feedbackRecoveryPred}
+           RETURNING cf.id`.execute(ctx.trx);
+        add('ludy_crm.customer_feedback.recovery_note', redactedFeedbackRecoveryNotes.length);
+      } finally {
+        await sql`SELECT pg_catalog.set_config('ludy.pdpl_erase', '', true)`.execute(ctx.trx);
+      }
 
       // CRM Contact & Company profile tags (#11198): remove matching tags (or clear all tags when the value spans across tags) when not a short number.
       const profileTagsText = sql`pg_catalog.array_to_string(pp.tags, ' ')`;

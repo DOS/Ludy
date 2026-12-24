@@ -24,7 +24,7 @@ import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
 import { DomainError, toDomainError, type Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { defaultCoworkers, zMcpPartiesInput, zMcpConversationsInput, zMcpConversationInput, zMcpPartyTimelineInput, zMcpSeatsInput, zMcpMyProposalsInput, zMcpSavedRepliesInput, myOrgs } from '@ludy/kernel';
-import { CRM_DOSSIER_GAP_CODES, CRM_DOSSIER_STATUSES, MCP_WRITE_SCOPE_IDS, MONTH_CLOSE_ITEMS, REP_STYLE_HINTS, REP_STYLE_LENGTH_PREFS, REP_STYLE_SALUTATIONS, SALES_WEEK_CONTACT_SOURCES, SALES_WEEK_STALE_REASONS, SIGNAL_PARTIAL_VIEW_CODE, type McpWriteScopeId, type TodayCoworkers, zCrmMcpCustomFieldsInput, zCrmMcpDossierGetInput, zGrantCoworkerKey, zMcpConversationContextInput, zMcpDealContextInput, zMcpDecisionsInput, zMcpLoyaltyStatusInput, zMcpMeetingsInput, zMcpMyMeetingsInput, zMcpMyNotesInput, zMcpMyTasksInput, zMcpOpenActionsInput, zMcpRepStyleGetInput, zMcpSearchInput, zMcpSeriesOpenItemsInput, zMcpMinutesInput, zMcpSignEnvelopeGetInput, zMcpSignEnvelopesInput, zMcpSignRenewalsInput, zMcpSignTemplatesInput, zMcpZaloBroadcastDraftSave, zSalesWeekSummaryInput, zZaloAudienceInput } from '@ludy/kernel-contract';
+import { CRM_DOSSIER_GAP_CODES, CRM_DOSSIER_STATUSES, FEEDBACK_MODERATION_STATUSES, FEEDBACK_RECOVERY_STATUSES, FEEDBACK_SOURCE_KINDS, MCP_WRITE_SCOPE_IDS, MONTH_CLOSE_ITEMS, REP_STYLE_HINTS, REP_STYLE_LENGTH_PREFS, REP_STYLE_SALUTATIONS, SALES_WEEK_CONTACT_SOURCES, SALES_WEEK_STALE_REASONS, SIGNAL_PARTIAL_VIEW_CODE, type McpWriteScopeId, type TodayCoworkers, zCrmMcpCustomFieldsInput, zCrmMcpDossierGetInput, zGrantCoworkerKey, zMcpConversationContextInput, zMcpDealContextInput, zMcpDecisionsInput, zMcpFeedbackListInput, zMcpLoyaltyStatusInput, zMcpMeetingsInput, zMcpMyMeetingsInput, zMcpMyNotesInput, zMcpMyTasksInput, zMcpOpenActionsInput, zMcpRepStyleGetInput, zMcpSearchInput, zMcpSeriesOpenItemsInput, zMcpMinutesInput, zMcpSignEnvelopeGetInput, zMcpSignEnvelopesInput, zMcpSignRenewalsInput, zMcpSignTemplatesInput, zMcpZaloBroadcastDraftSave, zSalesWeekSummaryInput, zZaloAudienceInput } from '@ludy/kernel-contract';
 import { zMcpEmailApiMessagesInput, zMcpEmailAudiencesInput, zMcpEmailCampaignResultsInput, zMcpEmailCampaignsInput, zMcpEmailChangeRequestsInput, zMcpEmailSegmentPresetsInput, zMcpEmailSendersInput, zMcpEmailSequencesInput, zMcpEmailTemplatesInput, zMcpEmailTopicsInput } from '@ludy/mod-email';
 import { zMcpAdsAttributionInput, zMcpAdsDraftsInput, zMcpAdsFlagsInput, zMcpAdsLaunchesInput, zMcpAdsPagesInput, zMcpAdsSpendInput, zMcpAdsTodayInput } from '@ludy/mod-ads';
 import { zMcpBookingSlotsInput, zMcpBookingsInput, zMcpDealInput, zMcpDealsInput, zMcpItemsListInput, zMcpQuoteInput, zMcpQuotePresetsInput, zMcpQuotesInput, zMcpSalesOrderInput, zMcpSalesOrdersInput } from '@ludy/mod-crm';
@@ -2620,6 +2620,60 @@ function engageReadTools(runtime: Runtime, actor: UserActor, orgId: string): Too
       annotations: READ_ONLY,
       read: run('crm.mcp.loyalty_status'),
       rows: () => 1,
+    },
+    {
+      name: 'ludy_crm_feedback_list',
+      title: 'Customer CSAT feedback list',
+      description:
+        'Lists submitted post-order and post-booking CSAT feedback rows for the organization with strictly zero customer PII (returns id, partyId, sourceKind, sourceId, rating 1-5, publicConsent, moderationStatus, recoveryStatus, and Vietnam submittedOn date; never returns comment text, displayName, phone, email, or recovery notes). Use after engage.csat_low_received wakes to inspect open low-CSAT recovery items or to find owner-approved 4-5 star testimonials. Read only.',
+      module: 'crm',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          bucket: { enum: ['recovery_open', 'moderation_pending', 'approved', 'all'] },
+          limit: { type: 'integer', minimum: 1, maximum: 50 },
+        },
+        additionalProperties: false,
+      },
+      argsSchema: zMcpFeedbackListInput,
+      outputSchema: {
+        type: 'object',
+        properties: {
+          items: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                id: { type: 'string' },
+                partyId: { type: 'string' },
+                sourceKind: { enum: [...FEEDBACK_SOURCE_KINDS] },
+                sourceId: { type: 'string' },
+                rating: { type: 'integer' },
+                publicConsent: { type: 'boolean' },
+                moderationStatus: { enum: [...FEEDBACK_MODERATION_STATUSES] },
+                recoveryStatus: { enum: [...FEEDBACK_RECOVERY_STATUSES] },
+                submittedOn: { type: 'string' },
+              },
+              required: [
+                'id',
+                'partyId',
+                'sourceKind',
+                'sourceId',
+                'rating',
+                'publicConsent',
+                'moderationStatus',
+                'recoveryStatus',
+                'submittedOn',
+              ],
+            },
+          },
+          tainted: { enum: [true] },
+        },
+        required: ['items', 'tainted'],
+      },
+      annotations: READ_ONLY,
+      read: run('crm.mcp.feedback_list'),
+      rows: (value) => rowCount(value.items),
     },
     {
       name: 'ludy_order_shipments',

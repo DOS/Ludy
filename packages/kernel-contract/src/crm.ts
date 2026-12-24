@@ -3,6 +3,7 @@
 import { z } from 'zod';
 import { isTimeZone } from './calendar.ts';
 import { zPublicUtmInputShape } from './crm-attribution.ts';
+import { zPublicVerifiedTestimonial } from './crm-feedback.ts';
 import { DEAL_STAGE_KINDS } from './crm-deals.ts';
 import { zPublicPaymentCollectionView } from './payment-collection.ts';
 import { zId } from './schemas.ts';
@@ -241,6 +242,8 @@ export const zBookingPage = z.strictObject({
     depositHoldMinutes: z.number().int().optional(),
   }),
   slots: z.array(z.strictObject({ start: z.string(), end: z.string() })),
+  // Verified owner-approved 4-5 star testimonials with explicit public consent (#12508, Wave G4).
+  testimonials: z.array(zPublicVerifiedTestimonial).optional(),
 });
 export type BookingPage = z.infer<typeof zBookingPage>;
 

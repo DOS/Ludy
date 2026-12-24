@@ -22,6 +22,14 @@ import { triageSocialListeningWithUy, type SocialListeningAiTriageCheckResult, t
 import { draftLandingPageWithUy, type LandingPageAiDraftCheckResult, type LandingPageAiDraftInput } from './social-landing-page.ts';
 import { draftPromoCopyWithUy, type PromoCopyAiDraftCheckResult, type PromoCopyAiDraftInput } from './social-promo-copy.ts';
 import {
+  draftTestimonialQuoteWithUy,
+  suggestLandingTestimonialsWithUy,
+  type LandingTestimonialsCheckResult,
+  type LandingTestimonialsSuggestInput,
+  type TestimonialQuoteCheckResult,
+  type TestimonialQuoteDraftInput,
+} from './social-testimonials.ts';
+import {
   analyzeInboxBottlenecksWithUy,
   type InboxBottleneckDigestCheckResult,
   type InboxBottleneckDigestInput,
@@ -551,6 +559,21 @@ export class SocialWriter {
   // under social.promo_copy_draft, fail-closed on prompt injection or unsafe outputs, always tainted until human review.
   draftPromoCopy(input: PromoCopyAiDraftInput): Promise<PromoCopyAiDraftCheckResult> {
     return draftPromoCopyWithUy(this.aiConfig, input);
+  }
+
+  // Uy's Social quote post draft from an owner-approved 4-5 star verified testimonial (#12508, Wave G4):
+  // metered under social.testimonial_quote, fail-closed on unsafe output, always tainted until human review.
+  draftTestimonialQuote(input: TestimonialQuoteDraftInput, onUsage?: AiUsageSink): Promise<TestimonialQuoteCheckResult> {
+    return draftTestimonialQuoteWithUy(this.aiConfig, input, onUsage ? { onUsage } : undefined);
+  }
+
+  // Uy's top verified testimonials picker for the Landing Page editor (#12508, Wave G4):
+  // metered under social.landing_testimonials, strict allowlist ID intersection.
+  suggestLandingTestimonials(
+    input: LandingTestimonialsSuggestInput,
+    onUsage?: AiUsageSink,
+  ): Promise<LandingTestimonialsCheckResult> {
+    return suggestLandingTestimonialsWithUy(this.aiConfig, input, onUsage ? { onUsage } : undefined);
   }
 
   // Uy's optional label suggestions for a draft or existing post (#10318): strictly outside DB transactions, metered
