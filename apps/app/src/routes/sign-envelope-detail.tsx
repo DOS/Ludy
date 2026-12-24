@@ -96,6 +96,7 @@ import {
   planSendPreflightJump,
   type SendPreflightJumpTarget,
 } from '../features/sign/send-preflight.ts';
+import { summarizeActingDelegateSigners } from '../features/sign/acting-delegate.ts';
 import type { PreSendJumpTarget } from '../lib/sign-presend-validator.ts';
 import { SignZaloHandoffPanel } from '../components/sign/sign-zalo-handoff-panel.tsx';
 import { VyClauseTrigger } from '../components/sign/vy-clause-panel.tsx';
@@ -2810,12 +2811,25 @@ export function SignEnvelopeDetailPage() {
           nextRoutingOrder += 1;
         }
       }
+      const { enableAllowDelegation, ...signerPayload } = input;
       const res = await signApi.addSigner({
         envelopeId: id,
         routingOrder: nextRoutingOrder,
-        ...input,
+        ...signerPayload,
       });
       syncMetaBaseVersion(res.version);
+      if (enableAllowDelegation && !envelope?.allowDelegation) {
+        try {
+          const updated = await signApi.updateEnvelope({
+            envelopeId: id,
+            expectedVersion: res.version,
+            allowDelegation: true,
+          });
+          syncMetaBaseVersion(updated.version);
+        } catch (metaErr) {
+          toast(errorMessage(metaErr), 'error');
+        }
+      }
       if (input.signerRole !== 'cc') {
         addedSignerId = res.signerId;
         pendingActiveSignerIdRef.current = addedSignerId;
@@ -3325,6 +3339,14 @@ export function SignEnvelopeDetailPage() {
                 {t('allowDelegationBadge')}
               </Badge>
             ) : null}
+            {(() => {
+              const actingSummary = summarizeActingDelegateSigners(signers);
+              return actingSummary.count > 0 ? (
+                <Badge variant="warning" data-testid="sign-acting-delegate-header-badge">
+                  {t('actingDelegateHeaderBadge', { count: String(actingSummary.count) })}
+                </Badge>
+              ) : null;
+            })()}
             {envelope.sourceKind !== 'external_archived' && (envelope.sealStatus || envelope.status === 'completed') ? (
               <Badge variant="secondary">{t(`sealStatuses.${envelope.sealStatus ?? 'pending'}`)}</Badge>
             ) : null}
@@ -4219,6 +4241,7 @@ export function SignEnvelopeDetailPage() {
             {...(canRemindViaZalo ? { onRemindViaZalo: focusZaloRemind } : {})}
             directoryOptions={directoryOptions}
             orgSlug={slug}
+            allowDelegation={Boolean(envelope.allowDelegation)}
             {...(canCorrectRecipients ? { onCorrectSigner: openCorrectRecipientDialog } : {})}
             onStartInPerson={
               canRemind && !envelope.isDirectLink
@@ -4322,8 +4345,14 @@ export function SignEnvelopeDetailPage() {
                 <VyInviteComposer
                   envelopeId={id}
                   docTitle={titleInput.trim() || envelope?.title}
-                  recipientRoleLabel={signers.find((s) => s.signerRole !== 'cc')?.roleLabel}
-                  recipientName={signers.find((s) => s.signerRole !== 'cc')?.name}
+                  recipientRoleLabel={
+                    (signers.find((s) => s.id === activeSignerId && s.signerRole !== 'cc') ??
+                      signers.find((s) => s.signerRole !== 'cc'))?.roleLabel
+                  }
+                  recipientName={
+                    (signers.find((s) => s.id === activeSignerId && s.signerRole !== 'cc') ??
+                      signers.find((s) => s.signerRole !== 'cc'))?.name
+                  }
                   triggerTestId="sign-env-vy-invite-btn"
                   testIdPrefix="sign-env-vy-invite"
                   onApply={({ subject, message }) => {

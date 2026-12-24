@@ -13,6 +13,10 @@ import {
   formatShortSha256,
   normalizeVerifySha256,
 } from './verify-fragment.ts';
+import {
+  parseActingDelegateRoleLabel,
+  type ParsedActingDelegate,
+} from './acting-delegate.ts';
 
 export type CoverSheetLocale = 'vi' | 'en';
 
@@ -34,7 +38,7 @@ export function resolveCoverSheetMaxSignerRows(
 const TITLE_MAX_CHARS = 240;
 const ORG_MAX_CHARS = 160;
 const NAME_MAX_CHARS = 90;
-const ROLE_MAX_CHARS = 60;
+const ROLE_MAX_CHARS = 100;
 const SUMMARY_LINE_MAX_CHARS = 160;
 const SUMMARY_SINGLE_LINE_MAX_CHARS = 380;
 const TERM_LABEL_MAX_CHARS = 60;
@@ -157,6 +161,7 @@ export interface CoverSheetSignerRow {
   readonly viewedAtLabel: string | null;
   readonly otpVerified: boolean;
   readonly delegatedFromName: string | null;
+  readonly actingDelegate: ParsedActingDelegate | null;
 }
 
 export interface CoverSheetFinancials {
@@ -201,6 +206,7 @@ export interface EnvelopeCoverSheetModel {
     readonly generatedAt: string | null;
   };
   readonly signers: readonly CoverSheetSignerRow[];
+  readonly actingDelegateCount: number;
   readonly totalRecipients: number;
   readonly omittedSignersCount: number;
   readonly signerCounts: {
@@ -551,6 +557,7 @@ export function buildEnvelopeCoverSheet(input: EnvelopeCoverSheetInput): Envelop
         : idx + 1;
     const roleLabel = cleanCoverSheetLine(signer.roleLabel, ROLE_MAX_CHARS) || null;
     const delegatedFromName = cleanCoverSheetLine(signer.delegatedFromName, NAME_MAX_CHARS) || null;
+    const actingDelegate = parseActingDelegateRoleLabel(roleLabel);
     return {
       id: cleanCoverSheetLine(signer.id, 64) || `signer-${idx + 1}`,
       order,
@@ -562,6 +569,7 @@ export function buildEnvelopeCoverSheet(input: EnvelopeCoverSheetInput): Envelop
       viewedAtLabel: formatCoverSheetTimestamp(signer.viewedAt, locale),
       otpVerified: Boolean(signer.otpVerifiedAt),
       delegatedFromName,
+      actingDelegate,
     };
   });
 
@@ -595,6 +603,8 @@ export function buildEnvelopeCoverSheet(input: EnvelopeCoverSheetInput): Envelop
 
   const certificateSha256 = normalizeVerifySha256(envelope.certificateSha256);
 
+  const actingDelegateCount = allSignerRows.filter((row) => row.actingDelegate !== null).length;
+
   return {
     envelopeId: cleanCoverSheetLine(envelope.id, 64),
     title:
@@ -622,6 +632,7 @@ export function buildEnvelopeCoverSheet(input: EnvelopeCoverSheetInput): Envelop
       generatedAt: formatCoverSheetTimestamp(generatedIso, locale),
     },
     signers: visibleSigners,
+    actingDelegateCount,
     totalRecipients: allSignerRows.length,
     omittedSignersCount,
     signerCounts: {

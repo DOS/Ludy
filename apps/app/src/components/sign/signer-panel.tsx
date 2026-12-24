@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Left-rail signer roster, routing toggle, delivery/OTP settings, and active Zalo/email controls (#3325).
 import { useEffect, useMemo, useState } from 'react';
-import { useTranslations } from 'use-intl';
+import { useLocale, useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@ludy/ui/components/card';
@@ -23,6 +23,18 @@ import {
   type SignRoutingMode,
   type SignSignerRole,
 } from '../../lib/sign-fields.ts';
+import {
+  ACTING_DELEGATE_MODES,
+  ACTING_DELEGATE_PRESETS,
+  DEFAULT_ACTING_DELEGATE_PRESET,
+  formatActingDelegateBaseTitle,
+  formatActingDelegateMemoSummary,
+  formatActingDelegateRoleLabel,
+  formatActingDelegateRoleLabelWithMeta,
+  isActingDelegateWindowInvalid,
+  parseActingDelegateRoleLabel,
+  type ActingDelegateMode,
+} from '../../features/sign/acting-delegate.ts';
 import { ErrorText, isEmailAddress } from '../ui.tsx';
 
 export interface AddSignerFormInput {
@@ -35,6 +47,7 @@ export interface AddSignerFormInput {
   requireEmailOtp: boolean;
   passcode?: string;
   passcodeHint?: string;
+  enableAllowDelegation?: boolean;
 }
 
 export type SignerDirectorySource = 'past' | 'crm' | 'team';
@@ -173,6 +186,7 @@ export interface SignerPanelProps {
   selfSignPendingId?: string | null | undefined;
   directoryOptions?: readonly SignerDirectoryOption[] | undefined;
   orgSlug?: string | undefined;
+  allowDelegation?: boolean | undefined;
   // False when the caller reads the draft but may not change it (a meeting-minutes envelope of another member, #4530): the add form and the order and remove controls are not offered. Default true.
   canEditDraft?: boolean | undefined;
 }
@@ -212,9 +226,12 @@ export function SignerPanel({
   selfSignPendingId,
   directoryOptions,
   orgSlug,
+  allowDelegation = false,
   canEditDraft = true,
 }: SignerPanelProps) {
   const t = useTranslations('sign');
+  const rawLocale = useLocale();
+  const locale: 'vi' | 'en' = rawLocale === 'en' ? 'en' : 'vi';
   const f = useFormat();
   const isDraft = envelopeStatus === 'draft';
   const canEdit = isDraft && canEditDraft;
@@ -229,6 +246,14 @@ export function SignerPanel({
   const [passcodeEnabled, setPasscodeEnabled] = useState(false);
   const [passcode, setPasscode] = useState('');
   const [passcodeHint, setPasscodeHint] = useState('');
+  const [actingDelegateEnabled, setActingDelegateEnabled] = useState(false);
+  const [actingMode, setActingMode] = useState<ActingDelegateMode>(DEFAULT_ACTING_DELEGATE_PRESET.mode);
+  const [actingPrincipal, setActingPrincipal] = useState(DEFAULT_ACTING_DELEGATE_PRESET.principalTitle);
+  const [actingDelegateTitle, setActingDelegateTitle] = useState(DEFAULT_ACTING_DELEGATE_PRESET.delegateTitle);
+  const [actingAuthRef, setActingAuthRef] = useState('');
+  const [actingValidFrom, setActingValidFrom] = useState('');
+  const [actingValidUntil, setActingValidUntil] = useState('');
+  const [enableEnvelopeDelegation, setEnableEnvelopeDelegation] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [directoryOpen, setDirectoryOpen] = useState(false);
@@ -254,6 +279,45 @@ export function SignerPanel({
       .slice(0, 20);
   }, [directoryOptions, directorySearch]);
 
+  const actingFormattedMeta = useMemo(() => {
+    if (!actingDelegateEnabled || signerRole === 'cc') {
+      return { formatted: '', truncated: false };
+    }
+    return formatActingDelegateRoleLabelWithMeta({
+      mode: actingMode,
+      principalTitle: actingPrincipal,
+      delegateTitle: actingDelegateTitle,
+      authorizationRef: actingAuthRef,
+      validFrom: actingValidFrom,
+      validUntil: actingValidUntil,
+    });
+  }, [
+    actingDelegateEnabled,
+    signerRole,
+    actingMode,
+    actingPrincipal,
+    actingDelegateTitle,
+    actingAuthRef,
+    actingValidFrom,
+    actingValidUntil,
+  ]);
+  const actingFormattedPreview = actingFormattedMeta.formatted;
+  const actingFormattedTruncated = actingFormattedMeta.truncated;
+
+  const handleToggleActingDelegate = (nextEnabled: boolean) => {
+    setActingDelegateEnabled(nextEnabled);
+    setFormError(null);
+    if (nextEnabled) {
+      const principal = actingPrincipal.trim() ? actingPrincipal : DEFAULT_ACTING_DELEGATE_PRESET.principalTitle;
+      const delegate = actingDelegateTitle.trim() ? actingDelegateTitle : DEFAULT_ACTING_DELEGATE_PRESET.delegateTitle;
+      setActingPrincipal(principal);
+      setActingDelegateTitle(delegate);
+      setEnableEnvelopeDelegation(!allowDelegation);
+    } else {
+      setEnableEnvelopeDelegation(false);
+    }
+  };
+
   const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setFormError(null);
@@ -267,6 +331,20 @@ export function SignerPanel({
       setFormError(t('signer.emailNeededForOtp'));
       return;
     }
+    const useActingDelegate = actingDelegateEnabled && signerRole !== 'cc';
+    if (useActingDelegate && (!actingPrincipal.trim() || !actingFormattedPreview)) {
+      setFormError(t('signer.actingDelegate.principalRequiredError'));
+      return;
+    }
+    if (useActingDelegate && isActingDelegateWindowInvalid(actingValidFrom, actingValidUntil)) {
+      setFormError(t('signer.actingDelegate.invalidWindowError'));
+      return;
+    }
+    if (useActingDelegate && actingFormattedTruncated) {
+      setFormError(t('signer.actingDelegate.tooLongError'));
+      return;
+    }
+    const effectiveRoleLabel = useActingDelegate ? actingFormattedPreview : roleLabel.trim();
     const trimmedPasscode = passcodeEnabled && signerRole !== 'cc' ? passcode.trim() : '';
     if (passcodeEnabled && signerRole !== 'cc' && (trimmedPasscode.length < 4 || trimmedPasscode.length > 12)) {
       setFormError(t('signer.passcodeInvalidLength'));
@@ -280,11 +358,14 @@ export function SignerPanel({
         ...(trimmedEmail ? { email: trimmedEmail } : {}),
         ...(phone.trim() ? { phone: phone.trim() } : {}),
         signerRole,
-        ...(roleLabel.trim() ? { roleLabel: roleLabel.trim() } : {}),
+        ...(effectiveRoleLabel ? { roleLabel: effectiveRoleLabel } : {}),
         deliveryMode,
         requireEmailOtp,
         ...(trimmedPasscode ? { passcode: trimmedPasscode } : {}),
         ...(trimmedPasscodeHint ? { passcodeHint: trimmedPasscodeHint } : {}),
+        ...(useActingDelegate && enableEnvelopeDelegation && !allowDelegation
+          ? { enableAllowDelegation: true }
+          : {}),
       });
       setName('');
       setEmail('');
@@ -294,6 +375,14 @@ export function SignerPanel({
       setPasscodeEnabled(false);
       setPasscode('');
       setPasscodeHint('');
+      setActingDelegateEnabled(false);
+      setActingMode(DEFAULT_ACTING_DELEGATE_PRESET.mode);
+      setActingPrincipal(DEFAULT_ACTING_DELEGATE_PRESET.principalTitle);
+      setActingDelegateTitle(DEFAULT_ACTING_DELEGATE_PRESET.delegateTitle);
+      setActingAuthRef('');
+      setActingValidFrom('');
+      setActingValidUntil('');
+      setEnableEnvelopeDelegation(false);
     } catch (err) {
       setFormError(err instanceof Error ? err.message : null);
     } finally {
@@ -339,6 +428,8 @@ export function SignerPanel({
               const canLinkOrRemind = !isDraft && (signer.status === 'pending' || signer.status === 'viewed');
               const isUnsigned = signer.status === 'waiting' || signer.status === 'pending' || signer.status === 'viewed';
               const canCorrect = Boolean(onCorrectSigner && isActiveEnvelope && isUnsigned);
+              const actingDelegate = parseActingDelegateRoleLabel(signer.roleLabel);
+              const actingMemo = actingDelegate ? formatActingDelegateMemoSummary(actingDelegate, locale) : null;
               return (
                 <li
                   key={signer.id}
@@ -365,6 +456,22 @@ export function SignerPanel({
                         {signer.email ? (
                           <span className="block truncate text-xs text-muted-foreground">{signer.email}</span>
                         ) : null}
+                        {actingDelegate ? (
+                          <span
+                            className="mt-0.5 block text-xs font-medium text-foreground [overflow-wrap:anywhere]"
+                            data-testid={`signer-acting-delegate-label-${signer.id}`}
+                          >
+                            {formatActingDelegateBaseTitle(actingDelegate)}
+                          </span>
+                        ) : null}
+                        {actingMemo ? (
+                          <span
+                            className="block text-xs text-muted-foreground [overflow-wrap:anywhere]"
+                            data-testid={`signer-acting-delegate-memo-${signer.id}`}
+                          >
+                            {actingMemo}
+                          </span>
+                        ) : null}
                         {signer.delegatedFromName ? (
                           <span
                             className="mt-0.5 block truncate text-xs text-muted-foreground"
@@ -384,6 +491,13 @@ export function SignerPanel({
 
                   <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
                     <Badge variant="secondary">{t(`signer.roles.${signer.signerRole}`)}</Badge>
+                    {actingDelegate ? (
+                      <Badge variant="warning" data-testid={`signer-acting-delegate-badge-${signer.id}`}>
+                        {actingDelegate.mode === 'tl'
+                          ? t('signer.actingDelegate.badgeTl')
+                          : t('signer.actingDelegate.badgeKt')}
+                      </Badge>
+                    ) : null}
                     <Badge variant="outline">{t(`signer.deliveries.${signer.deliveryMode}`)}</Badge>
                     {routingMode === 'sequential' ? (
                       <Badge variant="outline">{t('signer.orderBadge', { order: String(signer.routingOrder) })}</Badge>
@@ -777,7 +891,14 @@ export function SignerPanel({
                   id="signer-role"
                   value={signerRole}
                   className="w-full"
-                  onChange={(e) => setSignerRole(e.target.value as SignSignerRole)}
+                  onChange={(e) => {
+                    const nextRole = e.target.value as SignSignerRole;
+                    setSignerRole(nextRole);
+                    if (nextRole === 'cc') {
+                      setActingDelegateEnabled(false);
+                      setEnableEnvelopeDelegation(false);
+                    }
+                  }}
                 >
                   {SIGN_SIGNER_ROLES.map((role) => (
                     <NativeSelectOption key={role} value={role}>
@@ -816,9 +937,212 @@ export function SignerPanel({
                 <Label htmlFor="signer-role-label" className="text-xs">
                   {t('signer.roleLabelHint')}
                 </Label>
-                <Input id="signer-role-label" value={roleLabel} onChange={(e) => setRoleLabel(e.target.value)} />
+                <Input
+                  id="signer-role-label"
+                  maxLength={100}
+                  value={actingDelegateEnabled && signerRole !== 'cc' ? actingFormattedPreview : roleLabel}
+                  readOnly={actingDelegateEnabled && signerRole !== 'cc'}
+                  onChange={(e) => setRoleLabel(e.target.value)}
+                />
               </div>
             </div>
+
+            {signerRole !== 'cc' ? (
+              <div className="space-y-2">
+                <label
+                  htmlFor="signer-acting-delegate-checkbox"
+                  className="flex min-h-11 cursor-pointer items-center gap-2 text-xs text-foreground"
+                >
+                  <Checkbox
+                    id="signer-acting-delegate-checkbox"
+                    checked={actingDelegateEnabled}
+                    onCheckedChange={(checked) => handleToggleActingDelegate(Boolean(checked))}
+                    data-testid="signer-acting-delegate-toggle"
+                  />
+                  <span className="font-medium">{t('signer.actingDelegate.toggleLabel')}</span>
+                </label>
+
+                {actingDelegateEnabled ? (
+                  <div
+                    className="space-y-2.5 rounded-md border border-border bg-muted/20 p-2.5"
+                    data-testid="signer-acting-delegate-panel"
+                  >
+                    <p className="text-xs text-muted-foreground">{t('signer.actingDelegate.toggleHint')}</p>
+
+                    <div className="space-y-1">
+                      <p className="text-xs font-medium text-muted-foreground">
+                        {t('signer.actingDelegate.presetsLabel')}
+                      </p>
+                      <div className="flex flex-wrap gap-1.5">
+                        {ACTING_DELEGATE_PRESETS.map((preset) => {
+                          const presetLabel = formatActingDelegateRoleLabel(preset);
+                          const isSelectedPreset =
+                            actingMode === preset.mode &&
+                            actingPrincipal.trim() === preset.principalTitle &&
+                            actingDelegateTitle.trim() === preset.delegateTitle;
+                          return (
+                            <Button
+                              key={preset.id}
+                              type="button"
+                              size="sm"
+                              variant={isSelectedPreset ? 'secondary' : 'outline'}
+                              className="min-h-11 text-xs"
+                              onClick={() => {
+                                setActingMode(preset.mode);
+                                setActingPrincipal(preset.principalTitle);
+                                setActingDelegateTitle(preset.delegateTitle);
+                                setFormError(null);
+                              }}
+                              data-testid={`signer-acting-preset-${preset.id}`}
+                            >
+                              {presetLabel}
+                            </Button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div className="space-y-1">
+                      <Label htmlFor="signer-acting-mode" className="text-xs">
+                        {t('signer.actingDelegate.modeLabel')}
+                      </Label>
+                      <NativeSelect
+                        id="signer-acting-mode"
+                        value={actingMode}
+                        className="w-full"
+                        onChange={(e) => {
+                          setActingMode(e.target.value as ActingDelegateMode);
+                        }}
+                        data-testid="signer-acting-mode-select"
+                      >
+                        {ACTING_DELEGATE_MODES.map((mode) => (
+                          <NativeSelectOption key={mode} value={mode}>
+                            {t(`signer.actingDelegate.modes.${mode}`)}
+                          </NativeSelectOption>
+                        ))}
+                      </NativeSelect>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      <div className="space-y-1">
+                        <Label htmlFor="signer-acting-principal" className="text-xs">
+                          {t('signer.actingDelegate.principalLabel')}
+                        </Label>
+                        <Input
+                          id="signer-acting-principal"
+                          value={actingPrincipal}
+                          placeholder={t('signer.actingDelegate.principalPlaceholder')}
+                          className="min-h-11 sm:min-h-9"
+                          onChange={(e) => {
+                            setActingPrincipal(e.target.value);
+                          }}
+                          data-testid="signer-acting-principal-input"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <Label htmlFor="signer-acting-delegate-title" className="text-xs">
+                          {t('signer.actingDelegate.delegateLabel')}
+                        </Label>
+                        <Input
+                          id="signer-acting-delegate-title"
+                          value={actingDelegateTitle}
+                          placeholder={t('signer.actingDelegate.delegatePlaceholder')}
+                          className="min-h-11 sm:min-h-9"
+                          onChange={(e) => {
+                            setActingDelegateTitle(e.target.value);
+                          }}
+                          data-testid="signer-acting-delegate-input"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="space-y-1">
+                      <Label htmlFor="signer-acting-auth-ref" className="text-xs">
+                        {t('signer.actingDelegate.authRefLabel')}
+                      </Label>
+                      <Input
+                        id="signer-acting-auth-ref"
+                        value={actingAuthRef}
+                        placeholder={t('signer.actingDelegate.authRefPlaceholder')}
+                        className="min-h-11 sm:min-h-9"
+                        onChange={(e) => {
+                          setActingAuthRef(e.target.value);
+                        }}
+                        data-testid="signer-acting-auth-ref-input"
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      <div className="space-y-1">
+                        <Label htmlFor="signer-acting-valid-from" className="text-xs">
+                          {t('signer.actingDelegate.validFromLabel')}
+                        </Label>
+                        <Input
+                          id="signer-acting-valid-from"
+                          type="date"
+                          value={actingValidFrom}
+                          className="min-h-11 sm:min-h-9"
+                          onChange={(e) => {
+                            setActingValidFrom(e.target.value);
+                          }}
+                          data-testid="signer-acting-valid-from-input"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <Label htmlFor="signer-acting-valid-until" className="text-xs">
+                          {t('signer.actingDelegate.validUntilLabel')}
+                        </Label>
+                        <Input
+                          id="signer-acting-valid-until"
+                          type="date"
+                          value={actingValidUntil}
+                          className="min-h-11 sm:min-h-9"
+                          onChange={(e) => {
+                            setActingValidUntil(e.target.value);
+                          }}
+                          data-testid="signer-acting-valid-until-input"
+                        />
+                      </div>
+                    </div>
+
+                    {actingFormattedPreview ? (
+                      <div className="space-y-0.5 rounded border border-border bg-card px-2.5 py-1.5 text-xs">
+                        <p className="text-muted-foreground">{t('signer.actingDelegate.previewLabel')}</p>
+                        <p
+                          className="font-medium text-foreground [overflow-wrap:anywhere]"
+                          data-testid="signer-acting-preview"
+                        >
+                          {actingFormattedPreview}
+                        </p>
+                        {actingFormattedTruncated ? (
+                          <p
+                            className="text-xs text-destructive"
+                            data-testid="signer-acting-truncated-warning"
+                          >
+                            {t('signer.actingDelegate.tooLongError')}
+                          </p>
+                        ) : null}
+                      </div>
+                    ) : null}
+
+                    {!allowDelegation ? (
+                      <label
+                        htmlFor="signer-acting-enable-delegation"
+                        className="flex min-h-11 cursor-pointer items-center gap-2 text-xs text-foreground"
+                      >
+                        <Checkbox
+                          id="signer-acting-enable-delegation"
+                          checked={enableEnvelopeDelegation}
+                          onCheckedChange={(checked) => setEnableEnvelopeDelegation(Boolean(checked))}
+                          data-testid="signer-acting-enable-delegation-checkbox"
+                        />
+                        <span>{t('signer.actingDelegate.enableEnvelopeDelegationLabel')}</span>
+                      </label>
+                    ) : null}
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
 
             <label htmlFor="signer-otp-checkbox" className="flex min-h-11 cursor-pointer items-center gap-2 text-xs text-foreground sm:min-h-9">
               <Checkbox id="signer-otp-checkbox" checked={requireEmailOtp} onCheckedChange={(checked) => setRequireEmailOtp(Boolean(checked))} />
