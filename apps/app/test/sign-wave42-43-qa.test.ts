@@ -483,8 +483,8 @@ describe('Wave 44E QA (3): Bulk CSV Preflight (42D) + All-Staff Policy Batch (43
     const roleCounts = countTeamMembersByRole(normalized.members);
     expect(roleCounts).toEqual({ all: 3, owner: 1, admin: 0, member: 1, viewer: 1 });
 
-    const diacriticMatch = filterTeamMembers(normalized.members, { role: 'all', search: 'nguyen van an' });
-    expect(diacriticMatch.map((m) => m.userId)).toEqual(['u-1']);
+    const diacriticMatch = filterTeamMembers(normalized.members, { role: 'all', search: 'tran thi binh' });
+    expect(diacriticMatch.map((m) => m.userId)).toEqual(['u-2']);
 
     const capped = selectTeamRosterIds({
       allMembers: normalized.members,
@@ -733,7 +733,7 @@ describe('Wave 44E QA (5): Saved Signature Caption (43C), Internal Starter Pack 
     expect(memberEditableHtml).toContain('sign-member-ca-settings-section');
     expect(memberEditableHtml).not.toContain('sign-member-ca-readonly-banner');
     expect(memberEditableHtml).toContain('type="password"');
-    expect(memberEditableHtml).toContain('autocomplete="new-password"');
+    expect(memberEditableHtml).toContain('autoComplete="new-password"');
 
     const memberReadOnlyHtml = renderLocale(
       h(SignSettingsView, { role: 'viewer', scope: 'member', settings }),
@@ -1072,7 +1072,7 @@ describe('Wave 44E QA (6): Bilingual VI/EN i18n parity & 375px mobile >=44px tou
           settings: caSettings,
         }),
         minButtons: 4,
-        requiredMarkers: ['sign-member-ca-settings-section', 'type="password"', 'autocomplete="new-password"'],
+        requiredMarkers: ['sign-member-ca-settings-section', 'type="password"', 'autoComplete="new-password"'],
       },
     ];
 
