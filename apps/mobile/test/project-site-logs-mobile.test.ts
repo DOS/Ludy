@@ -2005,7 +2005,7 @@ describe('static hygiene, VI/EN parity, click-only advisor, and app wiring invar
     expect(privacySrc).toContain('clearTeamworkSiteLogsCache');
     expect(privacySrc).toContain('clearTeamworkSiteLogPhotoQueue');
     expect(privacySrc).toContain('teamwork.siteLogs.queue.disconnectWarning');
-    expect(privacySrc).toContain('peekPendingCount');
+    expect(privacySrc).toContain('watchSiteLogPhotoQueuePendingCount');
 
     const pulseSrc = readFileSync(
       join(mobileRoot, 'src/screens/teamwork/ProjectsPulseView.tsx'),

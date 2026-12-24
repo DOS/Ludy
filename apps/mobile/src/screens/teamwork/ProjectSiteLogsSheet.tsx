@@ -1489,13 +1489,15 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
                 }
 
                 idempotencyStore.clearKey(scopeKey, actionKey);
-                sheetController.supersedeLoads();
-                setLoading(false);
-                setRefreshing(false);
-                setDetailLoading(false);
-                setSelectedLogId(null);
-                setDetail(null);
-                setDetailIsLive(false);
+                if (selectedLogIdRef.current === log.id) {
+                  sheetController.supersedeLoads();
+                  setLoading(false);
+                  setRefreshing(false);
+                  setDetailLoading(false);
+                  setSelectedLogId(null);
+                  setDetail(null);
+                  setDetailIsLive(false);
+                }
                 setSnapshot((prev) =>
                   prev
                     ? {
