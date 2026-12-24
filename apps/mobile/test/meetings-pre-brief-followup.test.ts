@@ -624,6 +624,59 @@ describe('pre-brief-followup-model pure logic (#12446)', () => {
     expect(model.decisions[0]).not.toContain(MEETING_1);
     expect(model.openActions[0]?.owner).toBe('Lan');
     expect(model.openActions[0]?.dueDisplay).toBe('26/12/2026');
+
+    // Includes supplier payables, overdue receivables, and sign contracts/obligations even with no deals/decisions
+    const financeAndSignFacts: MeetingBriefFacts = {
+      previous: null,
+      decisions: [],
+      items: [],
+      customer: null,
+      deals: [],
+      supplier: {
+        partyId: PARTY_1,
+        payableCount: 2,
+        payableTotals: [{ currency: 'VND', amount: '45000000' }],
+        omittedCurrencyCount: 0,
+        oldestPayableDate: '2026-12-01',
+        recentBills: [],
+      },
+      receivable: {
+        partyId: PARTY_1,
+        openCount: 3,
+        overdueCount: 1,
+        openTotals: [{ currency: 'VND', amount: '80000000' }],
+        overdueTotals: [{ currency: 'VND', amount: '20000000' }],
+        omittedCurrencyCount: 0,
+        oldestOverdueDate: '2026-11-15',
+        lastPaidDate: null,
+        recentInvoices: [],
+      },
+      sign: {
+        partyId: PARTY_1,
+        contracts: [
+          {
+            id: ITEM_1,
+            title: 'Hợp đồng cung cấp dịch vụ 2027',
+            status: 'in_progress',
+            signedCount: 1,
+            signerCount: 2,
+            expiresAt: null,
+            completedAt: null,
+          },
+        ],
+        obligations: [],
+      },
+      empty: false,
+    };
+    const financeModel = buildPreMeetingBriefFromFacts({
+      facts: financeAndSignFacts,
+      locale: 'vi',
+    });
+    expect(financeModel.empty).toBe(false);
+    expect(financeModel.hasCachedMatch).toBe(true);
+    expect(financeModel.receivableSummary).toContain('80.000.000 VND');
+    expect(financeModel.supplierSummary).toContain('45.000.000 VND');
+    expect(financeModel.signSummaryLines[0]).toContain('Hợp đồng cung cấp dịch vụ 2027 (1/2 đã ký)');
   });
 
   it('builds offline/party fallback strictly from cached published minutes without leaking drafts or cross-customer data', () => {
@@ -683,9 +736,55 @@ describe('pre-brief-followup-model pure logic (#12446)', () => {
     });
     expect(stopWordOnlyCustomer.decisions).toHaveLength(0);
     expect(stopWordOnlyCustomer.openActions).toHaveLength(0);
+    expect(stopWordOnlyCustomer.hasCachedMatch).toBe(false);
+
+    // Vietnamese company names containing common syllables ("An Phát" vs "Hòa Phát",
+    // "Nam Long" vs "Hoàng Long") must require contiguous whole-word phrase match and never leak.
+    const multiCustomerSnap: CachedMeetingsSnapshot = {
+      ...snapshot,
+      details: {
+        'm-hoa-phat': {
+          meetingId: '00000000-0000-4000-8000-000000000901',
+          cachedAt: Date.now(),
+          meeting: {
+            ...snapshot.details[MEETING_1]!.meeting,
+            id: '00000000-0000-4000-8000-000000000901',
+            title: 'Họp Hòa Phát quý 4',
+          },
+          results: snapshot.details[MEETING_1]!.results,
+        },
+        'm-hoang-long': {
+          meetingId: '00000000-0000-4000-8000-000000000902',
+          cachedAt: Date.now(),
+          meeting: {
+            ...snapshot.details[MEETING_1]!.meeting,
+            id: '00000000-0000-4000-8000-000000000902',
+            title: 'Họp Hoàng Long tháng 12',
+          },
+          results: snapshot.details[MEETING_1]!.results,
+        },
+      },
+    };
+    const anPhat = buildOfflinePreMeetingBriefFromCache({
+      snapshot: multiCustomerSnap,
+      customerName: 'Công ty An Phát',
+      locale: 'vi',
+    });
+    expect(anPhat.decisions).toHaveLength(0);
+    expect(anPhat.openActions).toHaveLength(0);
+    expect(anPhat.hasCachedMatch).toBe(false);
+
+    const namLong = buildOfflinePreMeetingBriefFromCache({
+      snapshot: multiCustomerSnap,
+      customerName: 'Nam Long',
+      locale: 'vi',
+    });
+    expect(namLong.decisions).toHaveLength(0);
+    expect(namLong.openActions).toHaveLength(0);
+    expect(namLong.hasCachedMatch).toBe(false);
   });
 
-  it('enforces viewer, active-recording, offline, pending-upload, and already-recorded CTA guards', () => {
+  it('enforces viewer, active-recording, offline, ended, pending-upload, and already-recorded CTA guards', () => {
     expect(resolvePreMeetingRecordCtaState({ role: 'viewer', isRecordingActive: false })).toEqual({
       canRecord: false,
       disabled: true,
@@ -706,6 +805,18 @@ describe('pre-brief-followup-model pure logic (#12446)', () => {
       canRecord: false,
       disabled: true,
       reason: 'offline',
+    });
+    expect(
+      resolvePreMeetingRecordCtaState({
+        role: 'member',
+        isRecordingActive: false,
+        endsAt: '2026-12-24T08:00:00.000Z',
+        nowMs: Date.parse('2026-12-24T09:00:00.000Z'),
+      }),
+    ).toEqual({
+      canRecord: false,
+      disabled: true,
+      reason: 'ended',
     });
     expect(
       resolvePreMeetingRecordCtaState({
@@ -935,15 +1046,19 @@ describe('Component behavior: UpcomingMeetingsCard, PreMeetingBriefSheet, PreRec
     driver.unmount();
   });
 
-  it('PreMeetingBriefSheet loads live facts, disables Record CTA for viewer/recordingActive, and closes on auto-lock', async () => {
+  it('PreMeetingBriefSheet loads live facts, disables Record CTA for viewer/recordingActive/offline/ended, and closes on auto-lock', async () => {
     runtimeHarness.briefFactsMock.mockResolvedValue(makeFacts());
     const onClose = vi.fn();
     const onRecordNow = vi.fn();
     const driver = createDriver(PreMeetingBriefSheet);
+    const liveEvent = makeEvent({
+      startsAt: new Date(Date.now() + 30 * 60_000).toISOString(),
+      endsAt: new Date(Date.now() + 90 * 60_000).toISOString(),
+    });
 
     let tree = driver.render({
       visible: true,
-      event: makeEvent(),
+      event: liveEvent,
       serverUrl: SERVER,
       orgSlug: ORG,
       userId: USER_1,
@@ -968,7 +1083,7 @@ describe('Component behavior: UpcomingMeetingsCard, PreMeetingBriefSheet, PreRec
     // Active recording disables CTA
     tree = driver.render({
       visible: true,
-      event: makeEvent(),
+      event: liveEvent,
       serverUrl: SERVER,
       orgSlug: ORG,
       userId: USER_1,
@@ -981,11 +1096,32 @@ describe('Component behavior: UpcomingMeetingsCard, PreMeetingBriefSheet, PreRec
     });
     expect(findByType(tree, stubComponents.PrimaryButton)[0]?.props['disabled']).toBe(true);
 
+    // Ended event disables CTA and shows ended hint
+    const endedEvent = makeEvent({
+      startsAt: new Date(Date.now() - 90 * 60_000).toISOString(),
+      endsAt: new Date(Date.now() - 30 * 60_000).toISOString(),
+    });
+    tree = driver.render({
+      visible: true,
+      event: endedEvent,
+      serverUrl: SERVER,
+      orgSlug: ORG,
+      userId: USER_1,
+      role: 'member',
+      locale: 'vi',
+      isReadOnly: false,
+      isRecordingActive: false,
+      onClose,
+      onRecordNow,
+    });
+    expect(findByType(tree, stubComponents.PrimaryButton)[0]?.props['disabled']).toBe(true);
+    expect(collectAllText(tree)).toContain('Cuộc họp này đã kết thúc.');
+
     // Offline read-only mode disables CTA and ignores stale cross-tenant cachedSnapshot
     const otherOrgSnap = { ...makeCachedSnapshot(), orgSlug: 'other-org' };
     tree = driver.render({
       visible: true,
-      event: makeEvent(),
+      event: liveEvent,
       serverUrl: SERVER,
       orgSlug: ORG,
       userId: USER_1,
@@ -1000,12 +1136,15 @@ describe('Component behavior: UpcomingMeetingsCard, PreMeetingBriefSheet, PreRec
     tree = await driver.settle();
     expect(findByType(tree, stubComponents.PrimaryButton)[0]?.props['disabled']).toBe(true);
     expect(collectAllText(tree)).toContain('Đang ngoại tuyến: không thể bắt đầu ghi âm mới.');
+    expect(collectAllText(tree)).toContain(
+      'Đang ngoại tuyến và chưa có ngữ cảnh nào được lưu trên máy.',
+    );
     expect(collectAllText(tree).join(' ')).not.toContain('Chốt giá 150 triệu');
 
     // Viewer role disables CTA
     tree = driver.render({
       visible: true,
-      event: makeEvent(),
+      event: liveEvent,
       serverUrl: SERVER,
       orgSlug: ORG,
       userId: USER_1,

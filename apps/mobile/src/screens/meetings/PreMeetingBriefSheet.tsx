@@ -150,6 +150,35 @@ function BriefSectionsContent(props: {
         </View>
       ) : null}
 
+      {model.receivableSummary ? (
+        <View style={{ gap: 4 }}>
+          <Text style={[styles.meta, { color: palette.muted, fontWeight: '600' }]}>
+            {preBriefText(locale, 'preBriefReceivableHeading')}
+          </Text>
+          <Body>{model.receivableSummary}</Body>
+        </View>
+      ) : null}
+
+      {model.supplierSummary ? (
+        <View style={{ gap: 4 }}>
+          <Text style={[styles.meta, { color: palette.muted, fontWeight: '600' }]}>
+            {preBriefText(locale, 'preBriefSupplierHeading')}
+          </Text>
+          <Body>{model.supplierSummary}</Body>
+        </View>
+      ) : null}
+
+      {model.signSummaryLines.length > 0 ? (
+        <View style={{ gap: 4 }}>
+          <Text style={[styles.meta, { color: palette.muted, fontWeight: '600' }]}>
+            {preBriefText(locale, 'preBriefSignHeading')}
+          </Text>
+          {model.signSummaryLines.slice(0, maxItems).map((line, idx) => (
+            <Body key={`sign-${idx}`}>{`- ${line}`}</Body>
+          ))}
+        </View>
+      ) : null}
+
       {model.previousMeetingTitle ? (
         <Text style={[styles.meta, { color: palette.muted, fontWeight: '600' }]}>
           {model.previousMeetingDateDisplay
@@ -251,6 +280,7 @@ export function PreMeetingBriefSheet(props: PreMeetingBriefSheetProps) {
   const [offlineFallback, setOfflineFallback] = useState(false);
   const [loadError, setLoadError] = useState(false);
   const [retryToken, setRetryToken] = useState(0);
+  const [clockCheckMs, setClockCheckMs] = useState(() => Date.now());
 
   const mountedRef = useRef(true);
   const scopeRef = useRef(scopeKey);
@@ -427,6 +457,8 @@ export function PreMeetingBriefSheet(props: PreMeetingBriefSheetProps) {
     role,
     isRecordingActive,
     isReadOnly,
+    endsAt: event.endsAt,
+    nowMs: Math.max(clockCheckMs, Date.now()),
     isPendingUpload,
     recordedMeetingId: event.meetingId,
   });
@@ -434,6 +466,12 @@ export function PreMeetingBriefSheet(props: PreMeetingBriefSheetProps) {
   function handleRecordPress() {
     if (recordCta.disabled || recordTapLockedRef.current || !event) return;
     if (!isSessionActiveForScope({ serverUrl, orgSlug, userId })) return;
+    const now = Date.now();
+    const endMs = Date.parse(event.endsAt);
+    if (!Number.isNaN(endMs) && endMs <= now) {
+      setClockCheckMs(now);
+      return;
+    }
     recordTapLockedRef.current = true;
     const target = event;
     try {
@@ -478,7 +516,7 @@ export function PreMeetingBriefSheet(props: PreMeetingBriefSheetProps) {
         {offlineFallback ? (
           <Banner tone="warn">
             <Body tone="warning">
-              {model && !model.empty
+              {model?.hasCachedMatch
                 ? preBriefText(locale, 'preBriefOfflineNotice')
                 : preBriefText(locale, 'preBriefOfflineEmpty')}
             </Body>
@@ -518,6 +556,8 @@ export function PreMeetingBriefSheet(props: PreMeetingBriefSheetProps) {
           <Body tone="muted">{preBriefText(locale, 'preBriefRecordingActiveHint')}</Body>
         ) : recordCta.reason === 'offline' ? (
           <Body tone="muted">{preBriefText(locale, 'preBriefOfflineRecordHint')}</Body>
+        ) : recordCta.reason === 'ended' ? (
+          <Body tone="muted">{preBriefText(locale, 'preBriefEndedHint')}</Body>
         ) : recordCta.reason === 'pending-upload' ? (
           <Body tone="muted">{preBriefText(locale, 'preBriefPendingUploadHint')}</Body>
         ) : recordCta.reason === 'already-recorded' ? (
@@ -795,7 +835,7 @@ export function PreRecordBriefCard(props: PreRecordBriefCardProps) {
           {offlineFallback ? (
             <Banner tone="warn">
               <Body tone="warning">
-                {model && !model.empty
+                {model?.hasCachedMatch
                   ? preBriefText(locale, 'preBriefOfflineNotice')
                   : preBriefText(locale, 'preBriefOfflineEmpty')}
               </Body>
