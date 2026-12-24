@@ -212,6 +212,9 @@ const CloneEnvelopeDialog = lazy(() =>
 const FollowupEnvelopeDialog = lazy(() =>
   import('../components/sign/followup-envelope-dialog.tsx').then((m) => ({ default: m.FollowupEnvelopeDialog })),
 );
+const AddendumComposer = lazy(() =>
+  import('../components/sign/addendum-composer.tsx').then((m) => ({ default: m.AddendumComposer })),
+);
 const RevisionEnvelopeDialog = lazy(() =>
   import('../components/sign/revision-envelope-dialog.tsx').then((m) => ({ default: m.RevisionEnvelopeDialog })),
 );
@@ -695,6 +698,9 @@ export function SignEnvelopeDetailPage() {
   const [smartRemindOpen, setSmartRemindOpen] = useState(false);
   const [smartRemindSignerId, setSmartRemindSignerId] = useState<string | null>(null);
   const [followupOpen, setFollowupOpen] = useState(false);
+  const [addendumOpen, setAddendumOpen] = useState(false);
+  const mountAddendumDialog = useEverOpened(addendumOpen);
+  const addendumTriggerRef = useRef<HTMLButtonElement | null>(null);
   const [cloneDialogOpen, setCloneDialogOpen] = useState(false);
   const [saveTemplateOpen, setSaveTemplateOpen] = useState(false);
   const [revisionOpen, setRevisionOpen] = useState(false);
@@ -731,6 +737,7 @@ export function SignEnvelopeDetailPage() {
     setDetailTab('documents');
     setDryRunOpen(false);
     setCoverSheetOpen(false);
+    setAddendumOpen(false);
     setStudioOpen(typeof window !== 'undefined' ? hasStudioQueryParam(window.location.search) : false);
   }, [slug, id]);
   const kycSectionRef = useRef<HTMLDivElement | null>(null);
@@ -3556,15 +3563,27 @@ export function SignEnvelopeDetailPage() {
               </Button>
             ) : null}
             {canCreateFollowup ? (
-              <Button
-                type="button"
-                variant="outline"
-                className="max-md:min-h-11"
-                onClick={() => setFollowupOpen(true)}
-                data-testid="sign-detail-followup-btn"
-              >
-                {t('followup.openButton')}
-              </Button>
+              <>
+                <Button
+                  ref={addendumTriggerRef}
+                  type="button"
+                  variant="outline"
+                  className="min-h-11"
+                  onClick={() => setAddendumOpen(true)}
+                  data-testid="sign-detail-addendum-btn"
+                >
+                  {t('addendumComposer.openButton')}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="max-md:min-h-11"
+                  onClick={() => setFollowupOpen(true)}
+                  data-testid="sign-detail-followup-btn"
+                >
+                  {t('followup.openButton')}
+                </Button>
+              </>
             ) : null}
             {canCreateRevision ? (
               <Button
@@ -5872,6 +5891,26 @@ export function SignEnvelopeDetailPage() {
             onClose={() => setFollowupOpen(false)}
             onCreated={(newEnvelopeId) => {
               setFollowupOpen(false);
+              void navigate({ to: '/$slug/sign/envelopes/$id', params: { slug, id: newEnvelopeId } });
+            }}
+          />
+        </Suspense>
+      ) : null}
+      {mountAddendumDialog ? (
+        <Suspense fallback={null}>
+          <AddendumComposer
+            open={addendumOpen}
+            onOpenChange={setAddendumOpen}
+            triggerRef={addendumTriggerRef}
+            parentEnvelopeId={envelope.id}
+            parentTitle={envelope.title}
+            completedAt={envelope.completedAt}
+            certificateCode={envelope.certificateCode}
+            sealedSha256={envelope.sealedSha256}
+            sourceSha256={primarySource?.sourceSha256 ?? envelope.sourceSha256}
+            parentSigners={signers}
+            onCreated={(newEnvelopeId) => {
+              setAddendumOpen(false);
               void navigate({ to: '/$slug/sign/envelopes/$id', params: { slug, id: newEnvelopeId } });
             }}
           />
