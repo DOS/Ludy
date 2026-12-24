@@ -1824,3 +1824,124 @@ export function createSiteLogsSheetSessionController(deps?: {
     },
   };
 }
+
+export const MAX_SITE_LOG_PREVIEW_CACHE_BYTES = 16 * 1024 * 1024;
+export const MAX_SITE_LOG_AUTO_PREVIEW_COUNT = 6;
+
+export interface SiteLogPreviewCacheEntry {
+  loading: boolean;
+  error: boolean;
+  data: SiteLogPhotoPreviewData | null;
+}
+
+/**
+ * Computes which photo IDs should be queued for authenticated preview fetching:
+ * - Auto-previews up to 6 photos whose combined size stays within the 16 MiB budget
+ *   (always allowing at least 1 photo so a single <= 10 MiB photo still loads).
+ * - Adds explicitly requested photo IDs.
+ * - Excludes photos that are already loaded, currently loading, or were previously evicted
+ *   by the memory budget (until the user explicitly taps "Load preview" again, which removes
+ *   them from `evictedIds`).
+ * - Prioritizes `pinnedFullscreenId` and `pinnedTappedId` first so tapped or fullscreen
+ *   photos never wait behind background thumbnails.
+ */
+export function selectPendingSiteLogPreviewIds(input: {
+  photos: readonly Pick<CachedSiteLogPhotoItem, 'id' | 'sizeBytes'>[];
+  currentMap: Readonly<Record<string, SiteLogPreviewCacheEntry>>;
+  requestedIds: readonly string[];
+  evictedIds: ReadonlySet<string>;
+  pinnedTappedId?: string | null;
+  pinnedFullscreenId?: string | null;
+  budgetBytes?: number;
+  maxAutoCount?: number;
+}): string[] {
+  const budgetBytes = input.budgetBytes ?? MAX_SITE_LOG_PREVIEW_CACHE_BYTES;
+  const maxAutoCount = input.maxAutoCount ?? MAX_SITE_LOG_AUTO_PREVIEW_COUNT;
+  const knownIds = new Set(input.photos.map((p) => p.id));
+
+  const candidateIds: string[] = [];
+  const pushUnique = (id: string | null | undefined) => {
+    if (!id || !knownIds.has(id)) return;
+    if (candidateIds.includes(id)) return;
+    candidateIds.push(id);
+  };
+
+  pushUnique(input.pinnedFullscreenId);
+  pushUnique(input.pinnedTappedId);
+
+  let autoCount = 0;
+  let autoBytes = 0;
+  for (const photo of input.photos) {
+    const sz = Math.max(0, photo.sizeBytes);
+    if (autoCount >= maxAutoCount || (autoCount > 0 && autoBytes + sz > budgetBytes)) {
+      break;
+    }
+    autoCount += 1;
+    autoBytes += sz;
+    if (!input.evictedIds.has(photo.id)) {
+      pushUnique(photo.id);
+    }
+  }
+
+  for (const reqId of input.requestedIds) {
+    if (!input.evictedIds.has(reqId)) {
+      pushUnique(reqId);
+    }
+  }
+
+  return candidateIds.filter((id) => {
+    if (input.evictedIds.has(id)) return false;
+    const cur = input.currentMap[id];
+    return !cur || (!cur.data && !cur.loading);
+  });
+}
+
+/**
+ * Inserts a newly loaded preview at the newest end of the cache map and evicts oldest loaded
+ * entries until total loaded bytes <= `budgetBytes`, never evicting `justLoadedId`,
+ * `pinnedTappedId`, or `pinnedFullscreenId`. Returns both the updated map and the evicted IDs
+ * so the caller can mark them evicted and prevent the effect from auto-refetching them.
+ */
+export function evictSiteLogPreviewsOverBudget(input: {
+  currentMap: Readonly<Record<string, SiteLogPreviewCacheEntry>>;
+  justLoadedId: string;
+  loadedData: SiteLogPhotoPreviewData;
+  pinnedTappedId?: string | null;
+  pinnedFullscreenId?: string | null;
+  budgetBytes?: number;
+}): {
+  next: Record<string, SiteLogPreviewCacheEntry>;
+  evictedIds: string[];
+} {
+  const budgetBytes = input.budgetBytes ?? MAX_SITE_LOG_PREVIEW_CACHE_BYTES;
+  const next: Record<string, SiteLogPreviewCacheEntry> = { ...input.currentMap };
+  delete next[input.justLoadedId];
+  next[input.justLoadedId] = { loading: false, error: false, data: input.loadedData };
+
+  const protectedIds = new Set<string>([input.justLoadedId]);
+  if (input.pinnedTappedId) protectedIds.add(input.pinnedTappedId);
+  if (input.pinnedFullscreenId) protectedIds.add(input.pinnedFullscreenId);
+
+  let totalBytes = 0;
+  const loadedKeys: string[] = [];
+  for (const [key, entry] of Object.entries(next)) {
+    if (entry.data) {
+      loadedKeys.push(key);
+      totalBytes += Math.max(0, entry.data.sizeBytes);
+    }
+  }
+
+  const evictedIds: string[] = [];
+  for (const key of loadedKeys) {
+    if (totalBytes <= budgetBytes) break;
+    if (protectedIds.has(key)) continue;
+    const entry = next[key];
+    if (entry?.data) {
+      totalBytes -= Math.max(0, entry.data.sizeBytes);
+      delete next[key];
+      evictedIds.push(key);
+    }
+  }
+
+  return { next, evictedIds };
+}

@@ -749,7 +749,9 @@ export function createTeamworkSiteLogPhotoQueue(store: KeyValue): TeamworkSiteLo
                 !(item.status === 'failed' && !item.retryable),
             );
             if (existing) {
-              const nextCaption = sanitizeCaption(input.caption);
+              const nextCaption = (input.caption ?? '')
+                .trim()
+                .slice(0, MAX_SITE_LOG_PHOTO_CAPTION_LEN);
               const nextPortalVisible = input.portalVisible === true;
               const canUpdateMetadata =
                 existing.status === 'queued' || (existing.status === 'failed' && existing.retryable);
@@ -770,11 +772,12 @@ export function createTeamworkSiteLogPhotoQueue(store: KeyValue): TeamworkSiteLo
                 const nextItems = current.map((it) =>
                   it.id === existing.id ? updatedExisting : it,
                 );
-                const saved = await writeUnlocked(scope, nextItems, guard);
-                if (!saved) {
+                const saved = await saveUnlocked(scope, nextItems, guard);
+                if (!saved.saved) {
+                  if (saved.tooLarge) return { ok: false, reason: 'too_large' };
                   return { ok: false, reason: 'stale_epoch' };
                 }
-                return { ok: true, item: updatedExisting, items: nextItems, deduplicated: true };
+                return { ok: true, item: updatedExisting, items: saved.items, deduplicated: true };
               }
               return { ok: true, item: existing, items: current, deduplicated: true };
             }

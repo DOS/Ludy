@@ -50,6 +50,7 @@ import {
 } from '../src/screens/teamwork/site-logs-cache.ts';
 import {
   MAX_SITE_LOG_CREW_COUNT,
+  MAX_SITE_LOG_PREVIEW_CACHE_BYTES,
   MAX_SITE_LOG_TITLE_LEN,
   SITE_LOG_ADVISOR_WINDOWS,
   SITE_LOG_LIST_LIMIT,
@@ -75,6 +76,7 @@ import {
   createSiteLogsSheetSessionController,
   deleteProjectSiteLogOnServer,
   deleteProjectSiteLogPhotoOnServer,
+  evictSiteLogPreviewsOverBudget,
   fetchProjectSiteLogPhotoPreviewOnServer,
   filterProjectSiteLogs,
   hashSiteLogActionPayload,
@@ -85,6 +87,8 @@ import {
   pairBeforeAfterPhotos,
   publishProjectSiteLogOnServer,
   purgeSiteLogsCacheOnError,
+  selectPendingSiteLogPreviewIds,
+  type SiteLogPreviewCacheEntry,
   shouldPurgeSiteLogsCacheForError,
   shouldRetainSiteLogIdempotencyKeyAfterError,
   siteLogAdvisorFallbackLabelKey,
@@ -2623,5 +2627,114 @@ describe('static hygiene, VI/EN parity, click-only advisor, and app wiring invar
     expect(d3.uploadedCount).toBe(2);
     expect(d3.items).toHaveLength(0);
     expect(fetchCalls).toBe(3);
+  });
+
+  it('preview cache eviction (> 8 MiB photos): evicted photo is not auto-refetched on tapping another photo, and tapped/fullscreen photos are pinned', () => {
+    const NINE_MIB = 9 * 1024 * 1024;
+    expect(MAX_SITE_LOG_PREVIEW_CACHE_BYTES).toBe(16 * 1024 * 1024);
+
+    const photos = [
+      { id: PHOTO_1_ID, sizeBytes: NINE_MIB },
+      { id: PHOTO_2_ID, sizeBytes: NINE_MIB },
+      { id: '99999999-9999-4999-8999-999999999993', sizeBytes: NINE_MIB },
+    ];
+    const photo3Id = photos[2]!.id;
+    const makeLoaded = (id: string) => ({
+      dataUri: `data:image/jpeg;base64,${id}`,
+      mimeType: 'image/jpeg' as const,
+      sizeBytes: NINE_MIB,
+    });
+
+    let cache: Record<string, SiteLogPreviewCacheEntry> = {};
+    const evictedIds = new Set<string>();
+    const requestedIds: string[] = [];
+
+    // 1. Initial load: only photo 1 fits the 16 MiB auto-preview budget (9 + 9 > 16)
+    const initialPending = selectPendingSiteLogPreviewIds({
+      photos,
+      currentMap: cache,
+      requestedIds,
+      evictedIds,
+    });
+    expect(initialPending).toEqual([PHOTO_1_ID]);
+
+    const afterLoad1 = evictSiteLogPreviewsOverBudget({
+      currentMap: cache,
+      justLoadedId: PHOTO_1_ID,
+      loadedData: makeLoaded(PHOTO_1_ID),
+    });
+    cache = afterLoad1.next;
+    expect(afterLoad1.evictedIds).toEqual([]);
+    expect(Object.keys(cache)).toEqual([PHOTO_1_ID]);
+
+    // 2. User taps "Load preview" on photo 2: loads photo 2 and evicts photo 1 (9 + 9 > 16)
+    requestedIds.push(PHOTO_2_ID);
+    const tap2Pending = selectPendingSiteLogPreviewIds({
+      photos,
+      currentMap: cache,
+      requestedIds,
+      evictedIds,
+      pinnedTappedId: PHOTO_2_ID,
+    });
+    expect(tap2Pending).toEqual([PHOTO_2_ID]);
+
+    const afterLoad2 = evictSiteLogPreviewsOverBudget({
+      currentMap: cache,
+      justLoadedId: PHOTO_2_ID,
+      loadedData: makeLoaded(PHOTO_2_ID),
+      pinnedTappedId: PHOTO_2_ID,
+    });
+    cache = afterLoad2.next;
+    for (const id of afterLoad2.evictedIds) evictedIds.add(id);
+    expect(afterLoad2.evictedIds).toEqual([PHOTO_1_ID]);
+    expect(Object.keys(cache)).toEqual([PHOTO_2_ID]);
+
+    // 3. User taps "Load preview" on photo 3: evicted photo 1 MUST NOT be refetched!
+    // Only photo 3 is queued, and photo 3 loads first without being evicted.
+    requestedIds.push(photo3Id);
+    const tap3Pending = selectPendingSiteLogPreviewIds({
+      photos,
+      currentMap: cache,
+      requestedIds,
+      evictedIds,
+      pinnedTappedId: photo3Id,
+    });
+    expect(tap3Pending).toEqual([photo3Id]);
+
+    // 4. If photo 2 is currently open in fullscreen when photo 3 finishes, neither photo 3 nor
+    // fullscreen photo 2 is evicted.
+    const afterLoad3WithFullscreen = evictSiteLogPreviewsOverBudget({
+      currentMap: cache,
+      justLoadedId: photo3Id,
+      loadedData: makeLoaded(photo3Id),
+      pinnedTappedId: photo3Id,
+      pinnedFullscreenId: PHOTO_2_ID,
+    });
+    expect(afterLoad3WithFullscreen.evictedIds).toEqual([]);
+    expect(Object.keys(afterLoad3WithFullscreen.next).sort()).toEqual([PHOTO_2_ID, photo3Id].sort());
+
+    // Without fullscreen open, photo 3 evicts photo 2 (not itself)
+    const afterLoad3 = evictSiteLogPreviewsOverBudget({
+      currentMap: cache,
+      justLoadedId: photo3Id,
+      loadedData: makeLoaded(photo3Id),
+      pinnedTappedId: photo3Id,
+      pinnedFullscreenId: null,
+    });
+    cache = afterLoad3.next;
+    for (const id of afterLoad3.evictedIds) evictedIds.add(id);
+    expect(afterLoad3.evictedIds).toEqual([PHOTO_2_ID]);
+    expect(Object.keys(cache)).toEqual([photo3Id]);
+
+    // 5. Explicitly tapping previously-evicted photo 1 clears it from evictedIds and loads it first
+    evictedIds.delete(PHOTO_1_ID);
+    const tap1AgainPending = selectPendingSiteLogPreviewIds({
+      photos,
+      currentMap: cache,
+      requestedIds,
+      evictedIds,
+      pinnedTappedId: PHOTO_1_ID,
+    });
+    expect(tap1AgainPending).toEqual([PHOTO_1_ID]);
   });
 });

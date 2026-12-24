@@ -98,12 +98,14 @@ import {
   createSiteLogsSheetSessionController,
   deleteProjectSiteLogOnServer,
   deleteProjectSiteLogPhotoOnServer,
+  evictSiteLogPreviewsOverBudget,
   fetchProjectSiteLogPhotoPreviewOnServer,
   filterProjectSiteLogs,
   hashSiteLogActionPayload,
   isProjectArchivedStatus,
   pairBeforeAfterPhotos,
   publishProjectSiteLogOnServer,
+  selectPendingSiteLogPreviewIds,
   sharedSiteLogsIdempotencyStore,
   shouldRetainSiteLogIdempotencyKeyAfterError,
   siteLogAdvisorFallbackLabelKey,
@@ -128,7 +130,7 @@ import {
   type SiteLogAdvisorTaskProposal,
   type SiteLogAdvisorWindowDays,
   type SiteLogFatalErrorSource,
-  type SiteLogPhotoPreviewData,
+  type SiteLogPreviewCacheEntry,
   type SiteLogProjectGenerationToken,
   type SiteLogStatusFilter,
   type SiteLogsActionOutcome,
@@ -341,19 +343,18 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
   const [editPhotoKind, setEditPhotoKind] = useState<CachedSiteLogPhotoKind>('progress');
   const [editPhotoPortal, setEditPhotoPortal] = useState(false);
   const [savingPhotoEdit, setSavingPhotoEdit] = useState(false);
-  const [photoPreviews, setPhotoPreviews] = useState<
-    Record<string, { loading: boolean; error: boolean; data: SiteLogPhotoPreviewData | null }>
-  >({});
-  const photoPreviewStateRef = useRef<
-    Record<string, { loading: boolean; error: boolean; data: SiteLogPhotoPreviewData | null }>
-  >({});
+  const [photoPreviews, setPhotoPreviews] = useState<Record<string, SiteLogPreviewCacheEntry>>({});
+  const photoPreviewStateRef = useRef<Record<string, SiteLogPreviewCacheEntry>>({});
   photoPreviewStateRef.current = photoPreviews;
-const MAX_SITE_LOG_PREVIEW_CACHE_BYTES = 16 * 1024 * 1024; // 16 MiB decoded byte budget
+  const evictedPreviewIdsRef = useRef<Set<string>>(new Set());
+  const lastTappedPreviewIdRef = useRef<string | null>(null);
 
   const wasOfflineRef = useRef(isOfflineOrReadOnly);
   const [previewRetryNonce, setPreviewRetryNonce] = useState(0);
   const [requestedPreviewIds, setRequestedPreviewIds] = useState<string[]>([]);
   const [fullscreenPhoto, setFullscreenPhoto] = useState<CachedSiteLogPhotoItem | null>(null);
+  const fullscreenPhotoIdRef = useRef<string | null>(null);
+  fullscreenPhotoIdRef.current = fullscreenPhoto?.id ?? null;
 
   // Click-only @{gm} Weekly Field Progress Advisor state
   const [advisorWindow, setAdvisorWindow] = useState<SiteLogAdvisorWindowDays>(7);
@@ -387,8 +388,11 @@ const MAX_SITE_LOG_PREVIEW_CACHE_BYTES = 16 * 1024 * 1024; // 16 MiB decoded byt
     setSavingPhotoEdit(false);
     setDrainingQueue(false);
     setFullscreenPhoto(null);
+    fullscreenPhotoIdRef.current = null;
     setPhotoPreviews({});
     photoPreviewStateRef.current = {};
+    evictedPreviewIdsRef.current.clear();
+    lastTappedPreviewIdRef.current = null;
     setRequestedPreviewIds([]);
     setAdvisorResult(null);
     setAdvisorLoading(false);
@@ -709,6 +713,9 @@ const MAX_SITE_LOG_PREVIEW_CACHE_BYTES = 16 * 1024 * 1024; // 16 MiB decoded byt
     setUploadPhotoKind('progress');
     setPhotoPreviews({});
     photoPreviewStateRef.current = {};
+    evictedPreviewIdsRef.current.clear();
+    lastTappedPreviewIdRef.current = null;
+    fullscreenPhotoIdRef.current = null;
     setRequestedPreviewIds([]);
     if (!selectedLogId) {
       setDetail(null);
@@ -827,47 +834,27 @@ const MAX_SITE_LOG_PREVIEW_CACHE_BYTES = 16 * 1024 * 1024; // 16 MiB decoded byt
   }, [flushPhotoQueue, isArchived, isOfflineOrReadOnly, queueScope]);
 
   // Authenticated photo preview loader (Bearer + org header only, zero query tokens, abortable,
-  // skips already-loaded photos, caps concurrency to 3, enforces a 16 MiB decoded byte cache budget
-  // with LRU eviction so 20 x 10 MiB photos never OOM low-end devices, and clears aborted loading flags)
+  // skips already-loaded and previously-evicted photos until tapped, pins tapped/fullscreen
+  // photos first, caps concurrency to 3, enforces a 16 MiB decoded byte cache budget with LRU
+  // eviction so 20 x 10 MiB photos never OOM low-end devices, and clears aborted loading flags)
   const activePhotos = useMemo(() => detail?.siteLog.photos ?? [], [detail?.siteLog.photos]);
-  const photoBytesById = useMemo(() => {
-    const map = new Map<string, number>();
-    for (const p of activePhotos) {
-      map.set(p.id, Math.max(0, p.sizeBytes));
-    }
-    return map;
-  }, [activePhotos]);
-  const autoPreviewPhotoIds = useMemo(() => {
-    const ids: string[] = [];
-    let budget = 0;
-    for (const p of activePhotos) {
-      const sz = Math.max(0, p.sizeBytes);
-      if (ids.length >= 6 || (ids.length > 0 && budget + sz > MAX_SITE_LOG_PREVIEW_CACHE_BYTES)) {
-        break;
-      }
-      ids.push(p.id);
-      budget += sz;
-    }
-    for (const reqId of requestedPreviewIds) {
-      if (!ids.includes(reqId) && photoBytesById.has(reqId)) {
-        ids.push(reqId);
-      }
-    }
-    return ids;
-  }, [activePhotos, photoBytesById, requestedPreviewIds]);
-  const activePhotoIdsKey = useMemo(
-    () => autoPreviewPhotoIds.join(','),
-    [autoPreviewPhotoIds],
+  const previewCatalogKey = useMemo(
+    () =>
+      `${activePhotos.map((p) => `${p.id}:${p.sizeBytes}`).join(',')}|${requestedPreviewIds.join(',')}`,
+    [activePhotos, requestedPreviewIds],
   );
 
   useEffect(() => {
-    if (!selectedLogId || isOfflineOrReadOnly || !activePhotoIdsKey) {
+    if (!selectedLogId || isOfflineOrReadOnly || activePhotos.length === 0) {
       return;
     }
-    const photoIds = activePhotoIdsKey.split(',').filter(Boolean);
-    const pendingIds = photoIds.filter((id) => {
-      const cur = photoPreviewStateRef.current[id];
-      return !cur || (!cur.data && !cur.loading);
+    const pendingIds = selectPendingSiteLogPreviewIds({
+      photos: activePhotos,
+      currentMap: photoPreviewStateRef.current,
+      requestedIds: requestedPreviewIds,
+      evictedIds: evictedPreviewIdsRef.current,
+      pinnedTappedId: lastTappedPreviewIdRef.current,
+      pinnedFullscreenId: fullscreenPhotoIdRef.current,
     });
     if (pendingIds.length === 0) return;
 
@@ -926,35 +913,31 @@ const MAX_SITE_LOG_PREVIEW_CACHE_BYTES = 16 * 1024 * 1024; // 16 MiB decoded byt
           }));
           continue;
         }
-        const loadedEntry = { loading: false, error: false, data: res.value };
-        const evictOverBudget = (
-          currentMap: Record<
-            string,
-            { loading: boolean; error: boolean; data: SiteLogPhotoPreviewData | null }
-          >,
-        ) => {
-          const next = { ...currentMap, [photoId]: loadedEntry };
-          let totalBytes = 0;
-          const loadedKeys: string[] = [];
-          for (const [k, v] of Object.entries(next)) {
-            if (v.data) {
-              loadedKeys.push(k);
-              totalBytes += v.data.sizeBytes;
-            }
+        evictedPreviewIdsRef.current.delete(photoId);
+        const refEvicted = evictSiteLogPreviewsOverBudget({
+          currentMap: photoPreviewStateRef.current,
+          justLoadedId: photoId,
+          loadedData: res.value,
+          pinnedTappedId: lastTappedPreviewIdRef.current,
+          pinnedFullscreenId: fullscreenPhotoIdRef.current,
+        });
+        for (const evictedId of refEvicted.evictedIds) {
+          evictedPreviewIdsRef.current.add(evictedId);
+        }
+        photoPreviewStateRef.current = refEvicted.next;
+        setPhotoPreviews((prev) => {
+          const stateEvicted = evictSiteLogPreviewsOverBudget({
+            currentMap: prev,
+            justLoadedId: photoId,
+            loadedData: res.value,
+            pinnedTappedId: lastTappedPreviewIdRef.current,
+            pinnedFullscreenId: fullscreenPhotoIdRef.current,
+          });
+          for (const evictedId of stateEvicted.evictedIds) {
+            evictedPreviewIdsRef.current.add(evictedId);
           }
-          for (const k of loadedKeys) {
-            if (totalBytes <= MAX_SITE_LOG_PREVIEW_CACHE_BYTES) break;
-            if (k === photoId) continue;
-            const entry = next[k];
-            if (entry?.data) {
-              totalBytes -= entry.data.sizeBytes;
-              delete next[k];
-            }
-          }
-          return next;
-        };
-        photoPreviewStateRef.current = evictOverBudget(photoPreviewStateRef.current);
-        setPhotoPreviews((prev) => evictOverBudget(prev));
+          return stateEvicted.next;
+        });
       }
     };
 
@@ -994,12 +977,14 @@ const MAX_SITE_LOG_PREVIEW_CACHE_BYTES = 16 * 1024 * 1024; // 16 MiB decoded byt
       }
     };
   }, [
-    activePhotoIdsKey,
+    activePhotos,
     applyFatalError,
     isContextValid,
     isOfflineOrReadOnly,
     orgSlug,
+    previewCatalogKey,
     previewRetryNonce,
+    requestedPreviewIds,
     selectedLogId,
     serverUrl,
     sheetController,
@@ -1528,7 +1513,10 @@ const MAX_SITE_LOG_PREVIEW_CACHE_BYTES = 16 * 1024 * 1024; // 16 MiB decoded byt
       }
 
       const existingCount = detail.siteLog.photos.length;
-      if (existingCount + activeLogQueuedPhotos.length >= MAX_SITE_LOG_PHOTOS_PER_LOG) {
+      const activeQueuedCount = activeLogQueuedPhotos.filter(
+        (item) => !(item.status === 'failed' && !item.retryable),
+      ).length;
+      if (existingCount + activeQueuedCount >= MAX_SITE_LOG_PHOTOS_PER_LOG) {
         setFeedback({
           tone: 'warn',
           text: t('teamwork.siteLogs.photos.limitReached', {
@@ -1591,7 +1579,7 @@ const MAX_SITE_LOG_PREVIEW_CACHE_BYTES = 16 * 1024 * 1024; // 16 MiB decoded byt
       }
     },
     [
-      activeLogQueuedPhotos.length,
+      activeLogQueuedPhotos,
       detail,
       isArchived,
       isContextValid,
@@ -1600,6 +1588,7 @@ const MAX_SITE_LOG_PREVIEW_CACHE_BYTES = 16 * 1024 * 1024; // 16 MiB decoded byt
       photoController,
       projectId,
       queueScope,
+      sheetController,
       uploadCaption,
       uploadPhotoKind,
       uploadPortalVisible,
@@ -2040,7 +2029,10 @@ const MAX_SITE_LOG_PREVIEW_CACHE_BYTES = 16 * 1024 * 1024; // 16 MiB decoded byt
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={photo.caption || photo.filename}
-          onPress={() => setFullscreenPhoto(photo)}
+          onPress={() => {
+            fullscreenPhotoIdRef.current = photo.id;
+            setFullscreenPhoto(photo);
+          }}
           style={{ minHeight: 48 }}
         >
           <Image
@@ -2069,7 +2061,14 @@ const MAX_SITE_LOG_PREVIEW_CACHE_BYTES = 16 * 1024 * 1024; // 16 MiB decoded byt
           {!isOfflineOrReadOnly ? (
             <SecondaryButton
               label={t('teamwork.siteLogs.queue.retryItem')}
-              onPress={() => setPreviewRetryNonce((n) => n + 1)}
+              onPress={() => {
+                evictedPreviewIdsRef.current.delete(photo.id);
+                lastTappedPreviewIdRef.current = photo.id;
+                setRequestedPreviewIds((prev) =>
+                  prev.includes(photo.id) ? prev : [...prev, photo.id],
+                );
+                setPreviewRetryNonce((n) => n + 1);
+              }}
             />
           ) : null}
         </View>
@@ -2092,6 +2091,8 @@ const MAX_SITE_LOG_PREVIEW_CACHE_BYTES = 16 * 1024 * 1024; // 16 MiB decoded byt
           <SecondaryButton
             label={t('teamwork.siteLogs.photos.loadPreview')}
             onPress={() => {
+              evictedPreviewIdsRef.current.delete(photo.id);
+              lastTappedPreviewIdRef.current = photo.id;
               setRequestedPreviewIds((prev) =>
                 prev.includes(photo.id) ? prev : [...prev, photo.id],
               );
