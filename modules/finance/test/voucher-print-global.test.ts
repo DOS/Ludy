@@ -398,6 +398,9 @@ describe('signatures, partyName, and amountInWords (#12382)', () => {
     expect(formatVoucherPrintAmountInWords('1.01', 'GBP', true)).toBe('One pound sterling and one penny');
     expect(formatVoucherPrintAmountInWords('100', 'GBP', true)).toBe('One hundred pounds sterling only');
     expect(formatVoucherPrintAmountInWords('50000', 'JPY', true)).toBe('Fifty thousand Japanese yen only');
+    expect(formatVoucherPrintAmountInWords('100.50', 'JPY', true)).toBeNull();
+    expect(formatVoucherPrintAmountInWords('1.005', 'USD', true)).toBeNull();
+    expect(formatVoucherPrintAmountInWords('1.234', 'KWD', true)).toBe('One KWD and 234/1000');
     expect(formatVoucherPrintAmountInWords('1000000', 'VND', true)).toBe('One million VND only');
     // Pure string digits preserve precision past JS MAX_SAFE_INTEGER (2^53 - 1 = 9007199254740991).
     expect(formatVoucherPrintAmountInWords('9007199254740993', 'USD', true)).toContain('three US dollars only');
@@ -858,7 +861,7 @@ describe('finance.voucher.print_payload handler (#12382)', () => {
         tenant_address: 'Hà Nội',
         book_currency: 'VND',
         localization_pack: 'vn',
-        company_tax_code: '0108888888',
+        company_tax_code: '0109999999',
         entry_id: 'je-vn',
         reversed_by_id: null,
       },

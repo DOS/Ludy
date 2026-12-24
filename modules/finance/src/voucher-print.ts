@@ -196,7 +196,8 @@ function englishAmountInWords(amount: string, currency: string): string | null {
   if (wholeDigits.length > AMOUNT_IN_WORDS_MAX_DIGITS) return null;
   const fracDigits = rawFrac.replace(/0+$/, '');
 
-  const unit: CurrencyWordUnit = ENGLISH_CURRENCY_UNITS[code] ?? {
+  const knownUnit = ENGLISH_CURRENCY_UNITS[code];
+  const unit: CurrencyWordUnit = knownUnit ?? {
     majorSingular: code,
     majorPlural: code,
     minorDigits: 0,
@@ -207,6 +208,10 @@ function englishAmountInWords(amount: string, currency: string): string | null {
 
   if (fracDigits === '') {
     return `${capitalized} ${majorLabel} only`;
+  }
+
+  if (knownUnit && fracDigits.length > knownUnit.minorDigits) {
+    return null;
   }
 
   if (unit.minorDigits === 2 && fracDigits.length <= 2 && unit.minorSingular && unit.minorPlural) {

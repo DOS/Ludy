@@ -167,6 +167,7 @@ describe('VoucherPrintSheet Global & VN parity (#12382)', () => {
   afterEach(async () => {
     setActiveLocale('vi');
     delete (globalThis as Record<string, unknown>).print;
+    vi.useRealTimers();
     vi.restoreAllMocks();
     await domHarness.teardownScopedDom();
   });
@@ -360,27 +361,42 @@ describe('VoucherPrintSheet Global & VN parity (#12382)', () => {
     });
     expect((container as unknown as FakeDomNode).querySelector('[data-testid="voucher-print-trigger"]')?.disabled).toBe(true);
 
-    // 3. Switch org mid-print before 50ms timeout -> cancels window.print() and clears portal.
+    // 3. Switch org mid-print (both while fetch is in flight and during the 50ms print timer) -> cancels window.print() and clears portal.
     testState.orgPending = false;
     testState.slug = 'global-co';
     testState.org = { slug: 'global-co', role: 'owner', localizationPack: 'global', baseCurrency: 'USD' };
     testState.qc.setQueryData(['org', 'get'], testState.org);
-    testState.printPayload.mockResolvedValueOnce(makeGlobalPayload('02-TT'));
+    let resolveInFlight!: (payload: FinanceVoucherPrintPayloadResult) => void;
+    testState.printPayload.mockImplementationOnce(
+      () => new Promise<FinanceVoucherPrintPayloadResult>((res) => {
+        resolveInFlight = res;
+      }),
+    );
 
     await act(async () => {
       root.render(renderTree('v-2', 'Print voucher', 'en', 'USD'));
       await flushDom();
     });
+    vi.useFakeTimers();
     await act(async () => {
       clickNode((container as unknown as FakeDomNode).querySelector('[data-testid="voucher-print-trigger"]')!);
       for (let i = 0; i < 6; i += 1) await Promise.resolve();
     });
-    // Switch slug before the 50ms print timer fires.
+    // Resolve payload so the 50ms print timer is armed under fake timers (deterministic, never races CI clock).
+    await act(async () => {
+      resolveInFlight(makeGlobalPayload('02-TT'));
+      for (let i = 0; i < 6; i += 1) await Promise.resolve();
+    });
+    expect(body.querySelector('[data-testid="voucher-print-sheet"]')).not.toBeNull();
+    // Switch slug before the 50ms print timer fires -> must cancel timer and unmount portal.
     testState.slug = 'another-org';
     await act(async () => {
       root.render(renderTree('v-2', 'Print voucher', 'en', 'USD'));
-      await flushDom(70);
+      for (let i = 0; i < 6; i += 1) await Promise.resolve();
+      vi.advanceTimersByTime(100);
+      for (let i = 0; i < 6; i += 1) await Promise.resolve();
     });
+    vi.useRealTimers();
     expect(printSpy).not.toHaveBeenCalled();
     expect(body.querySelector('[data-testid="voucher-print-sheet"]')).toBeNull();
 
