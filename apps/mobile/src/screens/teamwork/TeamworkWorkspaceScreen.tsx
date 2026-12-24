@@ -1764,7 +1764,6 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       } finally {
         if (isScopeStillActive()) {
           setSyncingTaskPhotos(false);
-      setSyncingSiteLogPhotos(false);
         }
       }
     },

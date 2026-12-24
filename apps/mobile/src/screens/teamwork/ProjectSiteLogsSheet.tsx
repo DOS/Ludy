@@ -103,6 +103,7 @@ import {
   deleteProjectSiteLogPhotoOnServer,
   fetchProjectSiteLogPhotoPreviewOnServer,
   filterProjectSiteLogs,
+  hashSiteLogActionPayload,
   isProjectArchivedStatus,
   loadProjectSiteLogDetailFromServer,
   loadProjectSiteLogsFromServer,
@@ -446,12 +447,17 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
     [projectQueuedPhotos, selectedLogId],
   );
 
+  const loadDetailRef = useRef<
+    ((siteLogId: string, options?: { silent?: boolean }) => Promise<void>) | null
+  >(null);
+
   const applyFatalError = useCallback(
     async (
       outcome: Extract<SiteLogsActionOutcome<never>, { ok: false }>,
       source: SiteLogFatalErrorSource,
       token: { scopeKey: string; projectId: string; runGeneration: number },
       siteLogId?: string | null,
+      photoId?: string | null,
     ): Promise<boolean> => {
       if (!isContextValid(token)) return true;
 
@@ -501,7 +507,40 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
         return true;
       }
       if (action === 'drop-photo') {
+        if (photoId) {
+          if (editingPhotoId === photoId) setEditingPhotoId(null);
+          if (fullscreenPhoto?.id === photoId) setFullscreenPhoto(null);
+          setDetail((prev) => {
+            if (!prev || (siteLogId && prev.siteLog.id !== siteLogId)) return prev;
+            const nextPhotos = prev.siteLog.photos.filter((p) => p.id !== photoId);
+            if (nextPhotos.length === prev.siteLog.photos.length) return prev;
+            return {
+              ...prev,
+              siteLog: {
+                ...prev.siteLog,
+                photos: nextPhotos,
+                photoCount: nextPhotos.length,
+              },
+            };
+          });
+          setSnapshot((prev) => {
+            if (!prev || !siteLogId) return prev;
+            const nextItems = prev.items.map((it) => {
+              if (it.id !== siteLogId) return it;
+              const nextPhotos = it.photos.filter((p) => p.id !== photoId);
+              return { ...it, photos: nextPhotos, photoCount: nextPhotos.length };
+            });
+            return {
+              ...prev,
+              items: nextItems,
+              summary: prev.truncated ? prev.summary : computeSiteLogSummaryFromItems(nextItems),
+            };
+          });
+        }
         setFeedback({ tone: 'warn', text: t('teamwork.siteLogs.error.conflict') });
+        if (siteLogId) {
+          void loadDetailRef.current?.(siteLogId, { silent: true });
+        }
         return true;
       }
 
@@ -522,7 +561,7 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
       );
       return true;
     },
-    [cache, clearAllState, isContextValid, orgId, orgSlug, projectId, serverUrl, userId],
+    [cache, clearAllState, editingPhotoId, fullscreenPhoto?.id, isContextValid, orgId, orgSlug, projectId, serverUrl, userId],
   );
 
   const loadList = useCallback(
@@ -694,6 +733,9 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
     ],
   );
 
+  // Keep ref in sync so applyFatalError can trigger silent detail reconciliation without circular deps
+  loadDetailRef.current = loadDetail;
+
   // Initial load & parent refreshToken sync
   useEffect(() => {
     void loadList();
@@ -850,6 +892,10 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
         if (cur && (cur.data || cur.loading)) continue;
 
         inFlightIds.add(photoId);
+        photoPreviewStateRef.current = {
+          ...photoPreviewStateRef.current,
+          [photoId]: { loading: true, error: false, data: null },
+        };
         setPhotoPreviews((prev) => {
           const existing = prev[photoId];
           if (existing && (existing.data || existing.loading)) return prev;
@@ -876,15 +922,25 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
         if (controller.signal.aborted || !isContextValid(token)) return;
         if (!res.ok) {
           void applyFatalError(res, 'preview', token, selectedLogId);
+          const errorEntry = { loading: false, error: true, data: null };
+          photoPreviewStateRef.current = {
+            ...photoPreviewStateRef.current,
+            [photoId]: errorEntry,
+          };
           setPhotoPreviews((prev) => ({
             ...prev,
-            [photoId]: { loading: false, error: true, data: null },
+            [photoId]: errorEntry,
           }));
           continue;
         }
+        const loadedEntry = { loading: false, error: false, data: res.value };
+        photoPreviewStateRef.current = {
+          ...photoPreviewStateRef.current,
+          [photoId]: loadedEntry,
+        };
         setPhotoPreviews((prev) => ({
           ...prev,
-          [photoId]: { loading: false, error: false, data: res.value },
+          [photoId]: loadedEntry,
         }));
       }
     };
@@ -897,13 +953,26 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
       controller.abort();
       if (inFlightIds.size > 0) {
         const aborted = new Set(inFlightIds);
+        const curRef = photoPreviewStateRef.current;
+        let refChanged = false;
+        const nextRef = { ...curRef };
+        for (const id of aborted) {
+          const entry = nextRef[id];
+          if (entry && entry.loading && !entry.data) {
+            delete nextRef[id];
+            refChanged = true;
+          }
+        }
+        if (refChanged) {
+          photoPreviewStateRef.current = nextRef;
+        }
         setPhotoPreviews((prev) => {
           let changed = false;
           const next = { ...prev };
           for (const id of aborted) {
             const entry = next[id];
             if (entry && entry.loading && !entry.data) {
-              next[id] = { loading: false, error: false, data: null };
+              delete next[id];
               changed = true;
             }
           }
@@ -960,24 +1029,27 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
     await actionLockRef.current.run(async () => {
       setCreating(true);
       setFeedback(null);
-      const actionKey = `create:${projectId}:${validDate}:${titleCheck.value}`;
+      const createPayload = {
+        projectId,
+        logDate: validDate,
+        title: titleCheck.value,
+        weather: createWeather,
+        crewCount: crew,
+        summary: createSummary,
+        workCompleted: createWorkCompleted,
+        blockers: createBlockers,
+        safetyNotes: createSafetyNotes,
+        status: 'draft' as const,
+        portalVisible: false,
+      };
+      const actionKey = `create:${projectId}:${hashSiteLogActionPayload(createPayload)}`;
       const idempotencyKey = idempotencyStore.getOrCreate(scopeKey, actionKey, crypto);
       const startEpoch = cache.epoch();
 
       const res = await createProjectSiteLogOnServer(
         client,
         {
-          projectId,
-          logDate: validDate,
-          title: titleCheck.value,
-          weather: createWeather,
-          crewCount: crew,
-          summary: createSummary,
-          workCompleted: createWorkCompleted,
-          blockers: createBlockers,
-          safetyNotes: createSafetyNotes,
-          status: 'draft',
-          portalVisible: false,
+          ...createPayload,
           idempotencyKey,
         },
         (err) => onKernelErrorRef.current?.(err),
@@ -999,6 +1071,9 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
                 ? t('teamwork.siteLogs.error.archived')
                 : t('teamwork.siteLogs.error.generic');
           setFeedback({ tone: 'danger', text: msg });
+          if (res.kind === 'unknown') {
+            void loadList({ silent: true });
+          }
         }
         return;
       }
@@ -1060,6 +1135,7 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
     crypto,
     idempotencyStore,
     isContextValid,
+    loadList,
     locale,
     projectId,
     projectName,
@@ -1124,7 +1200,7 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
     await actionLockRef.current.run(async () => {
       setSavingEdit(true);
       setFeedback(null);
-      const actionKey = `update:${targetLogId}:${editBaseline.updatedAt}`;
+      const actionKey = `update:${targetLogId}:${editBaseline.updatedAt}:${hashSiteLogActionPayload(patch)}`;
       const idempotencyKey = idempotencyStore.getOrCreate(scopeKey, actionKey, crypto);
       const startEpoch = cache.epoch();
 
@@ -1222,7 +1298,8 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
       await actionLockRef.current.run(async () => {
         setPublishing(true);
         setFeedback(null);
-        const actionKey = `publish:${targetLog.id}:${nextStatus}:${targetLog.updatedAt}`;
+        const nextPortalVisible = nextStatus === 'published' ? publishPortalChecked : false;
+        const actionKey = `publish:${targetLog.id}:${nextStatus}:${nextPortalVisible}:${targetLog.updatedAt}`;
         const idempotencyKey = idempotencyStore.getOrCreate(scopeKey, actionKey, crypto);
         const startEpoch = cache.epoch();
 
@@ -1232,7 +1309,7 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
             projectId,
             siteLogId: targetLog.id,
             status: nextStatus,
-            portalVisible: nextStatus === 'published' ? publishPortalChecked : false,
+            portalVisible: nextPortalVisible,
             expectedUpdatedAt: targetLog.updatedAt,
             idempotencyKey,
           },
@@ -1515,7 +1592,7 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
         if (!shouldRetainSiteLogIdempotencyKeyAfterError(res.kind)) {
           idempotencyStore.clearKey(scopeKey, actionKey);
         }
-        const fatal = await applyFatalError(res, 'mutation', token, logId);
+        const fatal = await applyFatalError(res, 'mutation', token, logId, targetPhotoId);
         if (!fatal && isContextValid(token)) {
           setFeedback({ tone: 'danger', text: t('teamwork.siteLogs.error.generic') });
         }
@@ -1572,7 +1649,7 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
                   if (!shouldRetainSiteLogIdempotencyKeyAfterError(res.kind)) {
                     idempotencyStore.clearKey(scopeKey, actionKey);
                   }
-                  const fatal = await applyFatalError(res, 'mutation', token, logId);
+                  const fatal = await applyFatalError(res, 'mutation', token, logId, photo.id);
                   if (!fatal && isContextValid(token)) {
                     setFeedback({ tone: 'danger', text: t('teamwork.siteLogs.error.generic') });
                   }

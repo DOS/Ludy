@@ -38,6 +38,7 @@ import type {
   CachedSiteLogPhotoItem,
   CachedSiteLogPhotoKind,
 } from './site-logs-cache.ts';
+import { sanitizeHeaderFilename } from './task-photo-uploader.ts';
 
 const META_KEY = 'ludy.teamwork.siteLogPhotoQueue.meta.v1';
 const STAGE_KEY = 'ludy.teamwork.siteLogPhotoQueue.stage.v1';
@@ -1163,6 +1164,38 @@ async function resolvePhotoBytes(
   return { ok: true, bytes, mimeType: sniffed as CachedSiteLogPhotoAllowedMime };
 }
 
+const CANONICAL_MIME_EXT: Record<CachedSiteLogPhotoAllowedMime, string> = {
+  'image/jpeg': 'jpg',
+  'image/png': 'png',
+  'image/webp': 'webp',
+};
+
+/**
+ * Produces an HTTP-header-safe ASCII filename for `x-file-name` with a per-queue-item token
+ * (`<base>-<itemToken>.<ext>`) matching the server's canonical extension rules. Prevents
+ * Fetch ByteString failures on Vietnamese/Unicode filenames and prevents ambiguous retry
+ * reconciliation from colliding across two distinct queued photos with the same original name.
+ */
+export function buildSiteLogUploadHeaderFilename(
+  rawFilename: string,
+  contentType: CachedSiteLogPhotoAllowedMime,
+  itemId: string,
+): string {
+  const canonicalExt = CANONICAL_MIME_EXT[contentType] ?? 'jpg';
+  const ascii = sanitizeHeaderFilename(rawFilename);
+  const dot = ascii.lastIndexOf('.');
+  const strippedBase = (dot > 0 ? ascii.slice(0, dot) : ascii).replace(/\.+$/g, '').trim();
+  const token = itemId.replace(/[^a-zA-Z0-9]/g, '').slice(0, 8).toLowerCase() || 'item';
+  const suffix = `-${token}`;
+  const maxBaseLen = 100 - suffix.length - canonicalExt.length - 1;
+  let base = (strippedBase || 'anh-cong-truong').slice(0, Math.max(1, maxBaseLen)).replace(/\.+$/g, '');
+  if (!base) base = 'anh-cong-truong';
+  if (!base.toLowerCase().endsWith(suffix)) {
+    base = `${base}${suffix}`;
+  }
+  return `${base}.${canonicalExt}`;
+}
+
 export interface SiteLogPhotoReconcileContext {
   uploadedBy: string;
   filename: string;
@@ -1189,7 +1222,8 @@ export function findMatchingSiteLogPhoto(
   }
   // Server strips EXIF/GPS/XMP metadata before hashing (potentially keeping a minimal 1-tag
   // orientation segment). When reconciling an ambiguous retry where raw bytes contained removable
-  // metadata, fall back to exact uploader + filename + kind + MIME + caption + size/time bounds.
+  // metadata, fall back to exact uploader + per-item tokenized header filename + kind + MIME +
+  // caption + size/time bounds. Only called when `ambiguousUpload` is true.
   if (fallbackContext) {
     const expectedName = fallbackContext.filename.trim();
     const expectedCaption = fallbackContext.caption.trim();
@@ -1272,6 +1306,11 @@ export async function uploadSingleSiteLogPhoto(
   }
 
   const sha256 = await computeBytesSha256Hex(deps.crypto, loaded.bytes);
+  const uploadHeaderFilename = buildSiteLogUploadHeaderFilename(
+    input.item.filename,
+    loaded.mimeType,
+    input.item.id,
+  );
 
   if (input.item.ambiguousUpload || input.item.attempts > 0) {
     try {
@@ -1284,15 +1323,17 @@ export async function uploadSingleSiteLogPhoto(
         detail.siteLog.photos,
         sha256,
         loaded.bytes.byteLength,
-        {
-          uploadedBy: input.scope.userId,
-          filename: input.item.filename,
-          photoKind: input.item.photoKind,
-          contentType: loaded.mimeType,
-          caption: input.item.caption,
-          minCreatedAtMs: input.item.createdAt,
-          maxSizeBytes: loaded.bytes.byteLength,
-        },
+        input.item.ambiguousUpload
+          ? {
+              uploadedBy: input.scope.userId,
+              filename: uploadHeaderFilename,
+              photoKind: input.item.photoKind,
+              contentType: loaded.mimeType,
+              caption: input.item.caption,
+              minCreatedAtMs: input.item.createdAt,
+              maxSizeBytes: loaded.bytes.byteLength,
+            }
+          : undefined,
       );
       if (existing) {
         return {
@@ -1373,7 +1414,7 @@ export async function uploadSingleSiteLogPhoto(
   const headers: Record<string, string> = {
     ...requestHeaders(token, input.scope.orgSlug),
     'content-type': loaded.mimeType,
-    'x-file-name': input.item.filename,
+    'x-file-name': uploadHeaderFilename,
     'x-site-log-photo-kind': input.item.photoKind,
     'x-site-log-portal-visible': input.item.portalVisible ? 'true' : 'false',
   };

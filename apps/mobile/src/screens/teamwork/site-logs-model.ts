@@ -1439,3 +1439,42 @@ export function siteLogAdvisorFlagLabelKey(code: SiteLogAdvisorFlagCode): Messag
       return 'teamwork.siteLogs.advisor.flag.MISSING_PHOTO_EVIDENCE';
   }
 }
+
+function stableSerializeValue(value: unknown): string {
+  if (value === null || value === undefined) return 'null';
+  if (typeof value === 'boolean' || typeof value === 'number') return JSON.stringify(value);
+  if (typeof value === 'string') return JSON.stringify(value);
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => stableSerializeValue(item)).join(',')}]`;
+  }
+  if (typeof value === 'object') {
+    const record = value as Record<string, unknown>;
+    const keys = Object.keys(record).sort();
+    const parts: string[] = [];
+    for (const key of keys) {
+      if (record[key] === undefined) continue;
+      parts.push(`${JSON.stringify(key)}:${stableSerializeValue(record[key])}`);
+    }
+    return `{${parts.join(',')}}`;
+  }
+  return JSON.stringify(String(value));
+}
+
+/**
+ * Deterministic 64-bit (dual 32-bit FNV-1a) payload digest for idempotency action keys.
+ * Ensures modifying any form field before retrying after an ambiguous failure generates a fresh
+ * idempotency key instead of hitting server-side 422 IDEMPOTENCY_MISMATCH.
+ */
+export function hashSiteLogActionPayload(payload: unknown): string {
+  const canonical = stableSerializeValue(payload);
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b1;
+  for (let i = 0; i < canonical.length; i += 1) {
+    const ch = canonical.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= ch ^ ((i & 0xff) + 1);
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  return `${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0).toString(16).padStart(8, '0')}`;
+}

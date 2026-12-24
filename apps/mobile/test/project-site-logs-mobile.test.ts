@@ -25,6 +25,7 @@ import {
   SITE_LOG_PHOTO_BASE_BACKOFF_MS,
   SITE_LOG_PHOTO_KINDS,
   SITE_LOG_PHOTO_MAX_BACKOFF_MS,
+  buildSiteLogUploadHeaderFilename,
   computeSiteLogPhotoBackoffMs,
   createSiteLogPhotoUploadController,
   createTeamworkSiteLogPhotoQueue,
@@ -75,6 +76,7 @@ import {
   deleteProjectSiteLogPhotoOnServer,
   fetchProjectSiteLogPhotoPreviewOnServer,
   filterProjectSiteLogs,
+  hashSiteLogActionPayload,
   isEntityLevelSiteLogNotFoundCode,
   isProjectArchivedStatus,
   loadProjectSiteLogDetailFromServer,
@@ -1388,7 +1390,9 @@ describe('site-log-photo-queue validation, offline persistence, retry/4xx stop &
     expect(drain1.items[0]?.ambiguousUpload).toBe(true);
     expect(drain1.items[0]?.nextRetryAt).toBe(nowMs + computeSiteLogPhotoBackoffMs(1));
     expect(seenContentType).toBe('image/png');
-    expect(seenFileName).toBe('p1.png');
+    expect(seenFileName).toBe(
+      buildSiteLogUploadHeaderFilename('p1.png', 'image/png', drain1.items[0]!.id),
+    );
     expect(seenKind).toBe('progress');
     expect(decodeURIComponent(seenCaption)).toBe('Hoan thien san tang 2');
     expect(seenPortal).toBe('true');
@@ -1521,11 +1525,12 @@ describe('site-log-photo-queue validation, offline persistence, retry/4xx stop &
     });
     const rawShaHex = await computeBytesSha256Hex(counterCrypto(), PNG_BYTES);
     // Simulate server EXIF/metadata stripping producing a DIFFERENT sha256 and slightly smaller sizeBytes
+    const expectedServerName = buildSiteLogUploadHeaderFilename('p1.png', 'image/png', enq.item.id);
     const strippedServerPhoto = makePhoto({
       id: PHOTO_3_ID,
       photoKind: 'after',
       caption: 'Sau khi hoan thien',
-      filename: 'p1.png',
+      filename: expectedServerName,
       contentType: 'image/png',
       sizeBytes: PNG_BYTES.byteLength - 2,
       sha256: 'b'.repeat(64),
@@ -1560,6 +1565,128 @@ describe('site-log-photo-queue validation, offline persistence, retry/4xx stop &
     expect(drain.uploadedCount).toBe(0);
     expect(drain.items).toHaveLength(0);
     expect(fetchNeverCalled).not.toHaveBeenCalled();
+  });
+
+  it('prevents same-named queued photos from colliding on 503/ambiguous retry and sanitizes Vietnamese filenames for x-file-name', async () => {
+    const kv = memoryStore();
+    const store = createTeamworkSiteLogPhotoQueue(kv);
+    const scope = { serverUrl: SERVER, orgId: ORG_A_ID, orgSlug: 'cong-ty-a', userId: USER_1_ID };
+    const nowMs = Date.parse('2026-12-24T08:10:00.000Z');
+    const photoABytes = new Uint8Array([...JPEG_BYTES, 0x01, 0x02, 0x03, 0x04]);
+    const photoBBytes = new Uint8Array([...JPEG_BYTES, 0x09, 0x08, 0x07, 0x06]);
+    const uploadedServerPhotos: CachedSiteLogPhotoItem[] = [];
+    const sentFilenames: string[] = [];
+    let callCount = 0;
+
+    const controller = createSiteLogPhotoUploadController({
+      store,
+      crypto: counterCrypto(),
+      createClient: () => makePhotoUploadClient(uploadedServerPhotos),
+      blobPort: makeBlobPort({
+        'file:///var/mobile/photo-a.jpg': photoABytes,
+        'file:///var/mobile/photo-b.jpg': photoBBytes,
+      }),
+      fetchFn: async (_url, init) => {
+        callCount += 1;
+        const headers = new Headers(init?.headers);
+        const fname = headers.get('x-file-name') ?? '';
+        // Ensure every x-file-name is strictly ASCII ByteString-safe (char codes <= 0x7e)
+        for (let i = 0; i < fname.length; i += 1) {
+          expect(fname.charCodeAt(i)).toBeLessThanOrEqual(0x7e);
+        }
+        sentFilenames.push(fname);
+        if (callCount === 2) {
+          return new Response(JSON.stringify({ code: 'SERVICE_UNAVAILABLE' }), {
+            status: 503,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        const saved = makePhoto({
+          id: callCount === 1 ? PHOTO_1_ID : PHOTO_2_ID,
+          photoKind: 'progress',
+          caption: 'Cot tang 2',
+          filename: fname,
+          contentType: 'image/jpeg',
+          sizeBytes: photoABytes.byteLength - 1,
+          sha256: callCount === 1 ? 'a'.repeat(64) : 'c'.repeat(64),
+          uploadedBy: USER_1_ID,
+          createdAt: '2026-12-24T08:10:01.000Z',
+        });
+        uploadedServerPhotos.push(saved);
+        return new Response(JSON.stringify({ photo: saved }), {
+          status: 201,
+          headers: { 'content-type': 'application/json' },
+        });
+      },
+      getAccessToken: async () => 'tok-live',
+      now: () => nowMs,
+    });
+
+    const first = await controller.enqueue(
+      scope,
+      {
+        projectId: PROJECT_1_ID,
+        siteLogId: LOG_1_ID,
+        photoKind: 'progress',
+        caption: 'Cot tang 2',
+        portalVisible: false,
+        existingServerPhotoCount: 0,
+        asset: {
+          uri: 'file:///var/mobile/photo-a.jpg',
+          filename: 'Ảnh hiện trường.jpg',
+          mimeType: 'image/jpeg',
+          sizeBytes: photoABytes.byteLength,
+          bytes: photoABytes,
+        },
+      },
+      { isOffline: true, autoDrain: false },
+    );
+    const second = await controller.enqueue(
+      scope,
+      {
+        projectId: PROJECT_1_ID,
+        siteLogId: LOG_1_ID,
+        photoKind: 'progress',
+        caption: 'Cot tang 2',
+        portalVisible: false,
+        existingServerPhotoCount: 0,
+        asset: {
+          uri: 'file:///var/mobile/photo-b.jpg',
+          filename: 'Ảnh hiện trường.jpg',
+          mimeType: 'image/jpeg',
+          sizeBytes: photoBBytes.byteLength,
+          bytes: photoBBytes,
+        },
+      },
+      { isOffline: true, autoDrain: false },
+    );
+    expect(first.ok && second.ok).toBe(true);
+
+    // First drain: A uploads, B hits transient 503 (stays queued, never silently dropped)
+    const drain1 = await controller.drain(scope, { force: true });
+    expect(drain1.uploadedCount).toBe(1);
+    expect(drain1.reconciledCount).toBe(0);
+    expect(drain1.items).toHaveLength(1);
+    expect(sentFilenames[0]).toMatch(/^Anh hien truong-[a-z0-9]{8}\.jpg$/);
+
+    // Retry drain: B must NOT falsely match A's server row and must upload cleanly as photo 2
+    const drain2 = await controller.drain(scope, { force: true });
+    expect(drain2.uploadedCount).toBe(1);
+    expect(drain2.reconciledCount).toBe(0);
+    expect(drain2.items).toHaveLength(0);
+    expect(uploadedServerPhotos).toHaveLength(2);
+    expect(sentFilenames[0]).not.toBe(sentFilenames[2]);
+  });
+
+  it('hashes full mutation payloads deterministically so edited fields never collide on idempotency keys', () => {
+    const h1 = hashSiteLogActionPayload({ a: 1, b: 'hello', nested: { y: true, x: 2 } });
+    const h2 = hashSiteLogActionPayload({ nested: { x: 2, y: true }, b: 'hello', a: 1 });
+    const h3 = hashSiteLogActionPayload({ a: 1, b: 'hello!', nested: { x: 2, y: true } });
+    const h4 = hashSiteLogActionPayload({ a: 1, b: 'hello', nested: { x: 2, y: false } });
+    expect(h1).toBe(h2);
+    expect(h1).not.toBe(h3);
+    expect(h1).not.toBe(h4);
+    expect(h1).toMatch(/^[0-9a-f]{16}$/);
   });
 
   it('pauses drain on 401/MFA and forwards error to onKernelError without leaking query tokens', async () => {
