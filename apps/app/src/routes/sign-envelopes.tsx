@@ -56,7 +56,7 @@ import {
 } from '../components/sign/sign-counterparty-lineage-panel.tsx';
 import { SignConversionPulseStrip } from '../components/sign/conversion-pulse-strip.tsx';
 import { SignMonthlyValueStrip } from '../components/sign/SignMonthlyValueStrip.tsx';
-import { OnboardingPacketProgressStrip } from '../components/sign/onboarding-packet-drawer.tsx';
+import { OnboardingPacketDrawer, OnboardingPacketProgressStrip } from '../components/sign/onboarding-packet-drawer.tsx';
 import { SignShortcutsDialog } from '../components/sign/SignShortcutsDialog.tsx';
 import {
   SignSignerProgressPanel,
@@ -215,11 +215,6 @@ const BulkArchiveExternalDialog = lazy(() =>
 const SignCounterKioskQueueDialog = lazy(() =>
   import('../components/sign/sign-counter-kiosk-queue-dialog.tsx').then((m) => ({
     default: m.SignCounterKioskQueueDialog,
-  })),
-);
-const OnboardingPacketDrawer = lazy(() =>
-  import('../components/sign/onboarding-packet-drawer.tsx').then((m) => ({
-    default: m.OnboardingPacketDrawer,
   })),
 );
 
@@ -6050,18 +6045,16 @@ export function SignEnvelopesPage() {
         </Suspense>
       ) : null}
       {mountOnboardingPacketDrawer ? (
-        <Suspense fallback={null}>
-          <OnboardingPacketDrawer
-            open={onboardingPacketOpen}
-            onOpenChange={setOnboardingPacketOpen}
-            slug={slug}
-            currentUser={{
-              name: meQuery.data?.displayName ?? meQuery.data?.email ?? null,
-              email: meQuery.data?.email ?? null,
-            }}
-            teamMembers={orgQuery.data?.slug === slug ? orgQuery.data.members : undefined}
-          />
-        </Suspense>
+        <OnboardingPacketDrawer
+          open={onboardingPacketOpen}
+          onOpenChange={setOnboardingPacketOpen}
+          slug={slug}
+          currentUser={{
+            name: meQuery.data?.displayName ?? meQuery.data?.email ?? null,
+            email: meQuery.data?.email ?? null,
+          }}
+          teamMembers={orgQuery.data?.slug === slug ? orgQuery.data.members : undefined}
+        />
       ) : null}
       <SignShortcutsDialog
         open={shortcutsOpen}

@@ -234,14 +234,6 @@ export function groupOnboardingPackets(
     if (!parsed) continue;
     const key = parsed.packetCode;
     const existing = byPacket.get(key);
-    const matchedRecipientEmail =
-      env.recipients?.find(
-        (rec) =>
-          rec.email &&
-          normalizeMatchText(rec.name) === normalizeMatchText(parsed.hireName),
-      )?.email ??
-      env.recipients?.find((rec) => rec.email)?.email ??
-      null;
 
     const docItem: OnboardingPacketDocSummary = {
       envelopeId: env.id,
@@ -257,15 +249,12 @@ export function groupOnboardingPackets(
       byPacket.set(key, {
         packetCode: parsed.packetCode,
         hireName: parsed.hireName,
-        hireEmail: matchedRecipientEmail,
+        hireEmail: null,
         docs: [docItem],
         latestUpdatedAt: env.updatedAt,
       });
     } else {
       existing.docs.push(docItem);
-      if (!existing.hireEmail && matchedRecipientEmail) {
-        existing.hireEmail = matchedRecipientEmail;
-      }
       if (env.updatedAt > existing.latestUpdatedAt) {
         existing.latestUpdatedAt = env.updatedAt;
       }
@@ -385,6 +374,18 @@ const EMPLOYEE_ROLE_HINTS = [
   'party b',
 ];
 
+function sanitizeRecipientEmail(email: string | null | undefined): string | null {
+  const trimmed = email?.trim() ?? '';
+  if (!trimmed || trimmed.length > 254) return null;
+  return isEmailAddress(trimmed) ? trimmed : null;
+}
+
+function sanitizeRecipientPhone(phone: string | null | undefined): string | null {
+  const trimmed = phone?.trim() ?? '';
+  if (trimmed.length < 6 || trimmed.length > 32) return null;
+  return trimmed;
+}
+
 export function buildOnboardingTemplateRecipients(
   roles: readonly Pick<
     SignTemplateRoleRecord,
@@ -402,8 +403,10 @@ export function buildOnboardingTemplateRecipients(
     return [];
   }
 
+  const safeHireEmail = sanitizeRecipientEmail(hire.email);
+  const safeHirePhone = sanitizeRecipientPhone(hire.phone);
   const effectiveHireDelivery: SignDeliveryMode =
-    preferredDeliveryMode === 'email' && hire.email && isEmailAddress(hire.email) ? 'email' : 'link_only';
+    preferredDeliveryMode === 'email' && safeHireEmail ? 'email' : 'link_only';
 
   if (nonCcRoles.length === 1) {
     const onlyRole = nonCcRoles[0]!;
@@ -411,8 +414,8 @@ export function buildOnboardingTemplateRecipients(
       {
         roleKey: onlyRole.roleKey,
         name: hire.name,
-        email: hire.email,
-        phone: hire.phone,
+        email: safeHireEmail,
+        phone: safeHirePhone,
         deliveryMode: effectiveHireDelivery,
         requireEmailOtp: onlyRole.requireEmailOtp,
       },
@@ -430,9 +433,10 @@ export function buildOnboardingTemplateRecipients(
   }
 
   const repName = companyRep?.name.trim() || hire.name;
-  const repEmail = companyRep?.email?.trim() || null;
+  const safeRepEmail = sanitizeRecipientEmail(companyRep?.email);
+  const safeRepPhone = sanitizeRecipientPhone(companyRep?.phone);
   const repDelivery: SignDeliveryMode =
-    preferredDeliveryMode === 'email' && repEmail && isEmailAddress(repEmail) ? 'email' : 'link_only';
+    preferredDeliveryMode === 'email' && safeRepEmail ? 'email' : 'link_only';
 
   return nonCcRoles.map((role, index) => {
     const isEmployeeRole = index === employeeRoleIndex;
@@ -440,8 +444,8 @@ export function buildOnboardingTemplateRecipients(
       return {
         roleKey: role.roleKey,
         name: hire.name,
-        email: hire.email,
-        phone: hire.phone,
+        email: safeHireEmail,
+        phone: safeHirePhone,
         deliveryMode: effectiveHireDelivery,
         requireEmailOtp: role.requireEmailOtp,
       };
@@ -449,8 +453,8 @@ export function buildOnboardingTemplateRecipients(
     return {
       roleKey: role.roleKey,
       name: repName,
-      email: repEmail,
-      phone: companyRep?.phone ?? null,
+      email: safeRepEmail,
+      phone: safeRepPhone,
       deliveryMode: repDelivery,
       requireEmailOtp: role.requireEmailOtp,
     };
@@ -495,12 +499,13 @@ export function buildVyOnboardingPacketPrompt(
 ): string {
   const unsignedNames = packet.docs
     .filter((doc) => doc.status !== 'completed')
-    .map((doc) => `${doc.docTitle} (${doc.status})`)
+    .map((doc) => `${doc.docTitle.slice(0, 60)} (${doc.status})`)
     .join(', ');
-  if (locale === 'en') {
-    return `Summarize onboarding signing packet ${packet.packetCode} for new hire ${packet.hireName}: ${packet.completedDocs}/${packet.totalDocs} signed. Remaining unsigned documents: ${unsignedNames || 'none'}. List what HR should follow up on next in 2-3 short bullets.`;
-  }
-  return `Tóm tắt tiến độ bộ hồ sơ nhận việc ${packet.packetCode} của nhân sự ${packet.hireName}: đã ký ${packet.completedDocs}/${packet.totalDocs}. Các tài liệu chưa ký xong: ${unsignedNames || 'không còn'}. Nêu ngắn gọn 2-3 ý những tài liệu cần HR nhắc ký tiếp theo.`;
+  const raw =
+    locale === 'en'
+      ? `Summarize onboarding packet ${packet.packetCode} for ${packet.hireName}: ${packet.completedDocs}/${packet.totalDocs} signed. Unsigned: ${unsignedNames || 'none'}. List 2-3 short follow-up bullets.`
+      : `Tóm tắt bộ hồ sơ nhận việc ${packet.packetCode} của ${packet.hireName}: đã ký ${packet.completedDocs}/${packet.totalDocs}. Chưa ký: ${unsignedNames || 'không còn'}. Nêu ngắn gọn 2-3 ý cần nhắc ký.`;
+  return raw.length > 480 ? `${raw.slice(0, 477)}...` : raw;
 }
 
 function getTeamRoleLabel(
@@ -560,9 +565,11 @@ export function OnboardingPacketDrawer({
     retry: false,
   });
 
+  const scopedOrgMembers =
+    orgMembersQuery.data?.slug === slug ? (orgMembersQuery.data.members ?? []) : [];
   const normalizedRoster = useMemo(
-    () => normalizeTeamMembers(propTeamMembers ?? orgMembersQuery.data?.members ?? []),
-    [propTeamMembers, orgMembersQuery.data?.members],
+    () => normalizeTeamMembers(propTeamMembers ?? scopedOrgMembers),
+    [propTeamMembers, scopedOrgMembers],
   );
   const teamMembers = normalizedRoster.members;
 
@@ -579,6 +586,7 @@ export function OnboardingPacketDrawer({
   const [hireSource, setHireSource] = useState<'team' | 'manual'>(() =>
     teamMembers.length > 0 ? 'team' : 'manual',
   );
+  const [hasToggledHireSource, setHasToggledHireSource] = useState(false);
   const [teamSearch, setTeamSearch] = useState('');
   const [selectedMemberId, setSelectedMemberId] = useState<string | null>(null);
   const [hireName, setHireName] = useState('');
@@ -600,6 +608,37 @@ export function OnboardingPacketDrawer({
     outcomes: OnboardingSendDocOutcome[];
   } | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
+
+  // Reset all org-scoped drawer state when switching workspace slug.
+  useEffect(() => {
+    setSelectedMemberId(null);
+    setTeamSearch('');
+    setHireName('');
+    setHireEmail('');
+    setHirePhone('');
+    setHasCustomizedTemplates(false);
+    setHasToggledHireSource(false);
+    setSendResult(null);
+    setSubmitError(null);
+    setPacketCode(generateOnboardingPacketCode());
+  }, [slug]);
+
+  // Clear previous completion summary and generate a fresh packet code whenever reopened.
+  useEffect(() => {
+    if (open && sendResult) {
+      setSendResult(null);
+      setSubmitError(null);
+      setPacketCode(generateOnboardingPacketCode());
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
+
+  // Default to team picker once workspace members finish loading, unless user already chose a mode.
+  useEffect(() => {
+    if (!hasToggledHireSource && teamMembers.length > 0 && hireSource !== 'team') {
+      setHireSource('team');
+    }
+  }, [hasToggledHireSource, hireSource, teamMembers.length]);
 
   useEffect(() => {
     if (!hasCustomizedTemplates) {
@@ -933,7 +972,10 @@ export function OnboardingPacketDrawer({
                     size="sm"
                     variant={hireSource === 'team' ? 'default' : 'outline'}
                     className="min-h-11"
-                    onClick={() => setHireSource('team')}
+                    onClick={() => {
+                      setHasToggledHireSource(true);
+                      setHireSource('team');
+                    }}
                     aria-pressed={hireSource === 'team'}
                     data-testid="sign-onboarding-source-team-btn"
                   >
@@ -944,7 +986,10 @@ export function OnboardingPacketDrawer({
                     size="sm"
                     variant={hireSource === 'manual' ? 'default' : 'outline'}
                     className="min-h-11"
-                    onClick={() => setHireSource('manual')}
+                    onClick={() => {
+                      setHasToggledHireSource(true);
+                      setHireSource('manual');
+                    }}
                     aria-pressed={hireSource === 'manual'}
                     data-testid="sign-onboarding-source-manual-btn"
                   >
@@ -1234,21 +1279,21 @@ export function OnboardingPacketProgressStrip({
       setActiveVyPacketCode(packet.packetCode);
       const prompt = buildVyOnboardingPacketPrompt(packet, locale);
       const res = await signApi.askVault({ question: prompt, limit: 10 });
-      return { packetCode: packet.packetCode, answer: res.ai?.answer?.trim() || '' };
+      return { packetCode: packet.packetCode, answer: res.summary?.answer?.trim() || '' };
     },
     onSuccess: ({ packetCode: code, answer }) => {
       setVySummaries((prev) => ({
         ...prev,
         [code]: { answer: answer || t('vySummaryEmpty'), error: null },
       }));
-      setActiveVyPacketCode(null);
+      setActiveVyPacketCode((curr) => (curr === code ? null : curr));
     },
     onError: (_err, packet) => {
       setVySummaries((prev) => ({
         ...prev,
         [packet.packetCode]: { answer: '', error: t('vyErrorFallback', { gm: COWORKER_ROSTER.gm.name }) },
       }));
-      setActiveVyPacketCode(null);
+      setActiveVyPacketCode((curr) => (curr === packet.packetCode ? null : curr));
     },
   });
 
@@ -1364,12 +1409,12 @@ export function OnboardingPacketProgressStrip({
                     return (
                       <li
                         key={doc.envelopeId}
-                        className="flex items-center justify-between gap-2 rounded-md border border-border px-2.5 py-1.5 text-xs"
+                        className="flex min-h-11 items-center justify-between gap-2 rounded-md border border-border px-2.5 py-2 text-xs"
                       >
                         <Link
                           to="/$slug/sign/envelopes/$id"
                           params={{ slug, id: doc.envelopeId }}
-                          className="min-w-0 flex-1 truncate font-medium text-foreground hover:underline"
+                          className="flex min-h-11 min-w-0 flex-1 items-center truncate font-medium text-foreground hover:underline"
                         >
                           {doc.docTitle}
                         </Link>
@@ -1401,7 +1446,7 @@ export function OnboardingPacketProgressStrip({
                       size="sm"
                       aiModule="sign"
                       className="min-h-11"
-                      disabled={isVyRunning}
+                      disabled={vySummaryMutation.isPending}
                       onClick={() => vySummaryMutation.mutate(packet)}
                       data-testid={`sign-onboarding-vy-summary-btn-${packet.packetCode}`}
                     >

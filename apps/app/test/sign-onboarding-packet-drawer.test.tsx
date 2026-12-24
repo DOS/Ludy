@@ -204,7 +204,16 @@ describe('Wave 44A Onboarding Packet pure helpers (#12560)', () => {
         title: '[ONB-261224-AB12] Tran Minh Khoi - Internal Employee NDA',
         status: 'completed',
         updatedAt: '2026-12-24T03:00:00Z',
-        recipients: [{ name: 'Tran Minh Khoi', email: 'khoi.tran@example.com', role: 'signer', status: 'signed' }],
+        recipients: [
+          {
+            displayName: 'Tran Minh Khoi',
+            initials: 'TK',
+            signerRole: 'signer',
+            status: 'signed',
+            viewedAt: '2026-12-24T02:00:00Z',
+            signedAt: '2026-12-24T03:00:00Z',
+          },
+        ],
       }),
       makeEnvelope({
         id: 'env-2',
@@ -230,7 +239,7 @@ describe('Wave 44A Onboarding Packet pure helpers (#12560)', () => {
     const packet = groups[0]!;
     expect(packet.packetCode).toBe('ONB-261224-AB12');
     expect(packet.hireName).toBe('Tran Minh Khoi');
-    expect(packet.hireEmail).toBe('khoi.tran@example.com');
+    expect(packet.hireEmail).toBeNull();
     expect(packet.totalDocs).toBe(3);
     expect(packet.completedDocs).toBe(1);
     expect(packet.pendingDocs).toBe(1);
@@ -338,6 +347,34 @@ describe('Wave 44A Onboarding Packet pure helpers (#12560)', () => {
     const vyPrompt = buildVyOnboardingPacketPrompt(packet!, 'vi');
     expect(vyPrompt).toContain('ONB-261224-XY99');
     expect(vyPrompt).toContain('Company Handbook Ack');
+    expect(vyPrompt.length).toBeLessThanOrEqual(500);
+  });
+
+  it('sanitizes invalid email and short phone values before template instantiation', () => {
+    const recipients = buildOnboardingTemplateRecipients(
+      [
+        {
+          roleKey: 'r1',
+          signerRole: 'signer',
+          roleLabel: 'Employee',
+          routingOrder: 1,
+          deliveryMode: 'email',
+          requireEmailOtp: false,
+        },
+      ],
+      { name: 'Tran Minh Khoi', email: 'not-an-email', phone: '123' },
+      null,
+      'email',
+    );
+
+    expect(recipients).toHaveLength(1);
+    expect(recipients[0]).toMatchObject({
+      roleKey: 'r1',
+      name: 'Tran Minh Khoi',
+      email: null,
+      phone: null,
+      deliveryMode: 'link_only',
+    });
   });
 });
 
