@@ -758,7 +758,7 @@ GRANT EXECUTE ON FUNCTION ludy_crm.customer_portal_link_view(text) TO ludy_app;
 -- 6. Restate ludy_kernel.org_purge(integer) whole to include service packs
 --    ahead of ludy_crm.booking, sales_order, quote, and party (#12506).
 -- ============================================================================
--- migration-lint: cross-module #12506 org_purge restates the full cross-module table list from 20270607210000_ludy_projects_materials.sql to delete ludy_crm.session_credit_ledger, ludy_crm.customer_service_pack, and ludy_crm.service_pack_template ahead of ludy_crm.booking
+-- migration-lint: cross-module #12506 org_purge restates the full cross-module table list from 20270607220000_ludy_hr_stage43_job_pay_changes.sql to delete ludy_crm.session_credit_ledger, ludy_crm.customer_service_pack, and ludy_crm.service_pack_template ahead of ludy_crm.booking
 CREATE OR REPLACE FUNCTION ludy_kernel.org_purge(p_min_days integer)
  RETURNS TABLE(outcome text, counts jsonb, blob_keys text[])
  LANGUAGE plpgsql
@@ -1066,6 +1066,9 @@ BEGIN
   DELETE FROM ludy_hr.payroll_run r WHERE r.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.payroll_run', v_n);
+  DELETE FROM ludy_hr.employee_lifecycle_change elc WHERE elc.org_id = v_org;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.employee_lifecycle_change', v_n);
   DELETE FROM ludy_hr.contract_addendum ca WHERE ca.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.contract_addendum', v_n);
@@ -1252,6 +1255,9 @@ BEGIN
   FROM ludy_kernel.org_coworker_entitlement e
   WHERE e.org_id = v_org AND e.coworker_key = 'gm' AND e.external_agent_id IS NOT NULL
   ON CONFLICT (org_id, external_agent_id) DO NOTHING;
+
+  UPDATE ludy_hr.payroll_employee pe SET manager_employee_id = NULL
+  WHERE pe.org_id = v_org AND pe.manager_employee_id IS NOT NULL;
 
   FOREACH v_t IN ARRAY v_kernel_first || v_social LOOP
     EXECUTE pg_catalog.format('DELETE FROM %s WHERE org_id = $1', v_t::regclass) USING v_org;
