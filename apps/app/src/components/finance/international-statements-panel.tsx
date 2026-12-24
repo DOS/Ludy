@@ -32,6 +32,12 @@ import { DataTable, ErrorText, MoneyText, TOTAL_RULE } from '../ui.tsx';
 
 const NUM = 'text-right tabular-nums';
 
+export interface InternationalStatementLineClick {
+  statement: 'b01' | 'b02';
+  lineCode: string;
+  lineLabel: string;
+}
+
 export interface InternationalStatementsPanelProps {
   international: InternationalStatementsPayload;
   period: { from: string; to: string; period?: string };
@@ -40,6 +46,49 @@ export interface InternationalStatementsPanelProps {
   onExportExcel?: (() => void) | undefined;
   isExportingExcel?: boolean | undefined;
   exportExcelError?: string | null | undefined;
+  activeDrilldown?: { statement: 'b01' | 'b02'; lineCode: string } | null | undefined;
+  drilldownSheetId?: string | undefined;
+  onLineClick?: ((line: InternationalStatementLineClick, trigger: HTMLButtonElement) => void) | undefined;
+}
+
+function DrilldownLineCell({
+  label,
+  statement,
+  lineCode,
+  indent = false,
+  activeLineCode,
+  drilldownSheetId,
+  onLineClick,
+}: {
+  label: string;
+  statement?: 'b01' | 'b02' | undefined;
+  lineCode: string;
+  indent?: boolean;
+  activeLineCode?: string | null | undefined;
+  drilldownSheetId?: string | undefined;
+  onLineClick?: ((line: InternationalStatementLineClick, trigger: HTMLButtonElement) => void) | undefined;
+}) {
+  const t = useTranslations('globalBooks');
+  if (!onLineClick || !statement) {
+    return <TableCell className={indent ? 'pl-5 text-foreground' : 'text-foreground'}>{label}</TableCell>;
+  }
+  const isExpanded = activeLineCode === lineCode;
+  return (
+    <TableCell className="p-0 text-foreground">
+      <button
+        type="button"
+        className={`flex min-h-11 pointer-coarse:min-h-11 w-full max-w-full items-center justify-between gap-2 ${indent ? 'pl-5 pr-3' : 'px-3'} py-2 text-left text-foreground transition-colors motion-reduce:transition-none hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50`}
+        aria-haspopup="dialog"
+        aria-expanded={isExpanded}
+        aria-controls={isExpanded ? drilldownSheetId : undefined}
+        aria-label={t('statements.drilldownLineAria', { label })}
+        data-testid={`intl-statement-row-${statement}-${lineCode}`}
+        onClick={(event) => onLineClick({ statement, lineCode, lineLabel: label }, event.currentTarget)}
+      >
+        <span className="min-w-0 break-words">{label}</span>
+      </button>
+    </TableCell>
+  );
 }
 
 function BalanceStatusBadge({
@@ -102,14 +151,24 @@ function SectionRows({
   currency,
   locale,
   isEn,
+  statement,
+  activeLineCode,
+  drilldownSheetId,
+  onLineClick,
 }: {
   section: IntlReportSectionOut;
   currency: string;
   locale: 'vi' | 'en';
   isEn: boolean;
+  statement?: 'b01' | 'b02' | undefined;
+  activeLineCode?: string | null | undefined;
+  drilldownSheetId?: string | undefined;
+  onLineClick?: ((line: InternationalStatementLineClick, trigger: HTMLButtonElement) => void) | undefined;
 }) {
   const t = useTranslations('globalBooks');
   const sectionLabel = isEn ? section.labelEn : section.labelVi;
+  const sectionTotalLabel = t('statements.sectionTotal', { section: sectionLabel });
+  const sectionTotalCode = `${section.key}_total`;
   return (
     <Fragment>
       <TableRow className="bg-muted/40 font-semibold">
@@ -119,7 +178,15 @@ function SectionRows({
       </TableRow>
       {section.lines.map((line) => (
         <TableRow key={`${section.key}:${line.key}`} className={line.total ? `font-medium ${TOTAL_RULE}` : ''}>
-          <TableCell className="pl-5 text-foreground">{isEn ? line.labelEn : line.labelVi}</TableCell>
+          <DrilldownLineCell
+            label={isEn ? line.labelEn : line.labelVi}
+            statement={statement}
+            lineCode={line.key}
+            indent
+            activeLineCode={activeLineCode}
+            drilldownSheetId={drilldownSheetId}
+            onLineClick={onLineClick}
+          />
           <TableCell className="font-mono text-xs text-muted-foreground">
             {line.accountCodes && line.accountCodes.length > 0 ? line.accountCodes.join(', ') : ''}
           </TableCell>
@@ -129,7 +196,14 @@ function SectionRows({
         </TableRow>
       ))}
       <TableRow className={`font-medium ${TOTAL_RULE}`}>
-        <TableCell className="text-foreground">{t('statements.sectionTotal', { section: sectionLabel })}</TableCell>
+        <DrilldownLineCell
+          label={sectionTotalLabel}
+          statement={statement}
+          lineCode={sectionTotalCode}
+          activeLineCode={activeLineCode}
+          drilldownSheetId={drilldownSheetId}
+          onLineClick={onLineClick}
+        />
         <TableCell />
         <TableCell className={NUM}>
           <MoneyText>{formatMoney(section.total, locale, currency)}</MoneyText>
@@ -144,11 +218,17 @@ function InternationalBalanceSheetSection({
   asOf,
   locale,
   isEn,
+  activeLineCode,
+  drilldownSheetId,
+  onLineClick,
 }: {
   bs: InternationalBalanceSheetOut;
   asOf: string;
   locale: 'vi' | 'en';
   isEn: boolean;
+  activeLineCode?: string | null | undefined;
+  drilldownSheetId?: string | undefined;
+  onLineClick?: ((line: InternationalStatementLineClick, trigger: HTMLButtonElement) => void) | undefined;
 }) {
   const t = useTranslations('globalBooks');
   const f = useFormat();
@@ -158,9 +238,10 @@ function InternationalBalanceSheetSection({
   return (
     <section className="space-y-3" aria-label={title} data-testid="intl-balance-sheet">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
+        <div className="space-y-0.5">
           <h2 className="text-base font-semibold text-foreground">{title}</h2>
           <p className="text-xs text-subtle-foreground">{t('statements.asOf', { date: f.date(asOf) })}</p>
+          {onLineClick ? <p className="text-xs text-subtle-foreground">{t('statements.clickLineHint')}</p> : null}
         </div>
         <BalanceStatusBadge
           balanced={bs.balanced}
@@ -179,36 +260,109 @@ function InternationalBalanceSheetSection({
         numeric={[2]}
         head={[t('statements.columns.lineItem'), t('statements.columns.accounts'), t('statements.columns.amount', { currency: bs.currency })]}
       >
-        <SectionRows section={bs.currentAssets} currency={bs.currency} locale={locale} isEn={isEn} />
-        <SectionRows section={bs.nonCurrentAssets} currency={bs.currency} locale={locale} isEn={isEn} />
+        <SectionRows
+          section={bs.currentAssets}
+          currency={bs.currency}
+          locale={locale}
+          isEn={isEn}
+          statement="b01"
+          activeLineCode={activeLineCode}
+          drilldownSheetId={drilldownSheetId}
+          onLineClick={onLineClick}
+        />
+        <SectionRows
+          section={bs.nonCurrentAssets}
+          currency={bs.currency}
+          locale={locale}
+          isEn={isEn}
+          statement="b01"
+          activeLineCode={activeLineCode}
+          drilldownSheetId={drilldownSheetId}
+          onLineClick={onLineClick}
+        />
         <TableRow className={`font-semibold ${TOTAL_RULE}`}>
-          <TableCell className="text-foreground">{pickLabel(bs.totalLabels.totalAssets)}</TableCell>
+          <DrilldownLineCell
+            label={pickLabel(bs.totalLabels.totalAssets)}
+            statement="b01"
+            lineCode="total_assets"
+            activeLineCode={activeLineCode}
+            drilldownSheetId={drilldownSheetId}
+            onLineClick={onLineClick}
+          />
           <TableCell />
           <TableCell className={NUM}>
             <MoneyText>{formatMoney(bs.totalAssets, locale, bs.currency)}</MoneyText>
           </TableCell>
         </TableRow>
 
-        <SectionRows section={bs.currentLiabilities} currency={bs.currency} locale={locale} isEn={isEn} />
-        <SectionRows section={bs.nonCurrentLiabilities} currency={bs.currency} locale={locale} isEn={isEn} />
+        <SectionRows
+          section={bs.currentLiabilities}
+          currency={bs.currency}
+          locale={locale}
+          isEn={isEn}
+          statement="b01"
+          activeLineCode={activeLineCode}
+          drilldownSheetId={drilldownSheetId}
+          onLineClick={onLineClick}
+        />
+        <SectionRows
+          section={bs.nonCurrentLiabilities}
+          currency={bs.currency}
+          locale={locale}
+          isEn={isEn}
+          statement="b01"
+          activeLineCode={activeLineCode}
+          drilldownSheetId={drilldownSheetId}
+          onLineClick={onLineClick}
+        />
         <TableRow className={`font-semibold ${TOTAL_RULE}`}>
-          <TableCell className="text-foreground">{pickLabel(bs.totalLabels.totalLiabilities)}</TableCell>
+          <DrilldownLineCell
+            label={pickLabel(bs.totalLabels.totalLiabilities)}
+            statement="b01"
+            lineCode="total_liabilities"
+            activeLineCode={activeLineCode}
+            drilldownSheetId={drilldownSheetId}
+            onLineClick={onLineClick}
+          />
           <TableCell />
           <TableCell className={NUM}>
             <MoneyText>{formatMoney(bs.totalLiabilities, locale, bs.currency)}</MoneyText>
           </TableCell>
         </TableRow>
 
-        <SectionRows section={bs.equity} currency={bs.currency} locale={locale} isEn={isEn} />
+        <SectionRows
+          section={bs.equity}
+          currency={bs.currency}
+          locale={locale}
+          isEn={isEn}
+          statement="b01"
+          activeLineCode={activeLineCode}
+          drilldownSheetId={drilldownSheetId}
+          onLineClick={onLineClick}
+        />
         <TableRow className={`font-semibold ${TOTAL_RULE}`}>
-          <TableCell className="text-foreground">{pickLabel(bs.totalLabels.totalEquity)}</TableCell>
+          <DrilldownLineCell
+            label={pickLabel(bs.totalLabels.totalEquity)}
+            statement="b01"
+            lineCode="total_equity"
+            activeLineCode={activeLineCode}
+            drilldownSheetId={drilldownSheetId}
+            onLineClick={onLineClick}
+          />
           <TableCell />
           <TableCell className={NUM}>
             <MoneyText>{formatMoney(bs.totalEquity, locale, bs.currency)}</MoneyText>
           </TableCell>
         </TableRow>
         <TableRow className={`font-semibold ${TOTAL_RULE}`}>
-          <TableCell className="text-foreground">{pickLabel(bs.totalLabels.totalLiabilitiesAndEquity)}</TableCell>
+          <DrilldownLineCell
+            label={pickLabel(bs.totalLabels.totalLiabilitiesAndEquity)}
+            statement="b01"
+            lineCode="total_liabilities_and_equity"
+            activeLineCode={activeLineCode}
+            drilldownSheetId={drilldownSheetId}
+            onLineClick={onLineClick}
+          />
           <TableCell />
           <TableCell className={NUM}>
             <MoneyText>{formatMoney(bs.totalLiabilitiesAndEquity, locale, bs.currency)}</MoneyText>
@@ -225,12 +379,18 @@ function InternationalIncomeStatementSection({
   to,
   locale,
   isEn,
+  activeLineCode,
+  drilldownSheetId,
+  onLineClick,
 }: {
   incomeStatement: InternationalIncomeStatementOut;
   from: string;
   to: string;
   locale: 'vi' | 'en';
   isEn: boolean;
+  activeLineCode?: string | null | undefined;
+  drilldownSheetId?: string | undefined;
+  onLineClick?: ((line: InternationalStatementLineClick, trigger: HTMLButtonElement) => void) | undefined;
 }) {
   const t = useTranslations('globalBooks');
   const f = useFormat();
@@ -238,11 +398,12 @@ function InternationalIncomeStatementSection({
 
   return (
     <section className="space-y-3" aria-label={title} data-testid="intl-income-statement">
-      <div>
+      <div className="space-y-0.5">
         <h2 className="text-base font-semibold text-foreground">{title}</h2>
         <p className="text-xs text-subtle-foreground">
           {t('statements.periodRange', { from: f.date(from), to: f.date(to) })}
         </p>
+        {onLineClick ? <p className="text-xs text-subtle-foreground">{t('statements.clickLineHint')}</p> : null}
       </div>
 
       <UnmappedAlert unmapped={incomeStatement.unmapped} currency={incomeStatement.currency} locale={locale} />
@@ -259,7 +420,14 @@ function InternationalIncomeStatementSection({
       >
         {incomeStatement.lines.map((line) => (
           <TableRow key={line.key} className={line.total ? `font-semibold ${TOTAL_RULE}` : ''}>
-            <TableCell className="text-foreground">{isEn ? line.labelEn : line.labelVi}</TableCell>
+            <DrilldownLineCell
+              label={isEn ? line.labelEn : line.labelVi}
+              statement="b02"
+              lineCode={line.key}
+              activeLineCode={activeLineCode}
+              drilldownSheetId={drilldownSheetId}
+              onLineClick={onLineClick}
+            />
             <TableCell className="font-mono text-xs text-muted-foreground">
               {line.accountCodes && line.accountCodes.length > 0 ? line.accountCodes.join(', ') : ''}
             </TableCell>
@@ -345,6 +513,9 @@ export function InternationalStatementsPanel({
   onExportExcel,
   isExportingExcel = false,
   exportExcelError = null,
+  activeDrilldown,
+  drilldownSheetId,
+  onLineClick,
 }: InternationalStatementsPanelProps) {
   const t = useTranslations('globalBooks');
   const locale: 'vi' | 'en' = useLocale() === 'en' ? 'en' : 'vi';
@@ -464,13 +635,24 @@ export function InternationalStatementsPanel({
         </ul>
       </ProposalSurface>
 
-      <InternationalBalanceSheetSection bs={balanceSheet} asOf={period.to} locale={locale} isEn={isEn} />
+      <InternationalBalanceSheetSection
+        bs={balanceSheet}
+        asOf={period.to}
+        locale={locale}
+        isEn={isEn}
+        activeLineCode={activeDrilldown?.statement === 'b01' ? activeDrilldown.lineCode : null}
+        drilldownSheetId={drilldownSheetId}
+        onLineClick={onLineClick}
+      />
       <InternationalIncomeStatementSection
         incomeStatement={incomeStatement}
         from={period.from}
         to={period.to}
         locale={locale}
         isEn={isEn}
+        activeLineCode={activeDrilldown?.statement === 'b02' ? activeDrilldown.lineCode : null}
+        drilldownSheetId={drilldownSheetId}
+        onLineClick={onLineClick}
       />
       {cashFlow && (
         <InternationalCashFlowSection

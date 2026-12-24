@@ -30913,6 +30913,8 @@ export const vi = {
       exportActionsLabel: 'Xuất báo cáo tài chính',
       pdfPrintHint: 'Dùng hộp thoại In của trình duyệt (Ctrl+P / Cmd+P) và chọn "Lưu dưới dạng PDF" để lưu bản PDF hoàn chỉnh.',
       pdfFallbackNotice: 'Trình duyệt chặn cửa sổ bật lên nên đã tải tệp HTML có thể in. Hãy mở tệp trong trình duyệt và chọn In ra PDF.',
+      clickLineHint: 'Nhấn vào bất kỳ chỉ tiêu nào trên Bảng cân đối kế toán hoặc Báo cáo kết quả kinh doanh để xem tài khoản sổ cái và bút toán cấu thành.',
+      drilldownLineAria: '{label}: xem tài khoản sổ cái và bút toán cấu thành',
     },
   },
   tt58Profile: {
@@ -31807,6 +31809,12 @@ export const vi = {
       periodRange: 'Từ {from} đến {to}',
       summaryCurrent: 'Kỳ này',
       summaryPrior: 'Kỳ so sánh',
+      deltaAmount: 'Chênh lệch ({currency})',
+      intlStatementBadge: {
+        b01: 'BS',
+        b02: 'IS',
+        b03: 'CF',
+      },
       accountsTitle: 'Tài khoản sổ cái cấu thành',
       accountsCount: '{count} tài khoản',
       accountsEmpty: 'Chưa có tài khoản nào phát sinh cho chỉ tiêu này',

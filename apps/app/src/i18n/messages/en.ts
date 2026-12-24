@@ -30885,6 +30885,8 @@ export const en = {
       exportActionsLabel: 'Export financial statements',
       pdfPrintHint: 'Use your browser Print dialog (Ctrl+P / Cmd+P) and choose "Save as PDF" to save an audit-ready PDF copy.',
       pdfFallbackNotice: 'Pop-up was blocked, so a printable HTML file was downloaded instead. Open it in your browser and print to PDF.',
+      clickLineHint: 'Select any Balance Sheet or Income Statement line to inspect contributing GL accounts and entries.',
+      drilldownLineAria: '{label}: inspect contributing GL accounts and entries',
     },
   },
   tt58Profile: {
@@ -31779,6 +31781,12 @@ export const en = {
       periodRange: '{from} to {to}',
       summaryCurrent: 'Current',
       summaryPrior: 'Comparison',
+      deltaAmount: 'Delta ({currency})',
+      intlStatementBadge: {
+        b01: 'BS',
+        b02: 'IS',
+        b03: 'CF',
+      },
       accountsTitle: 'Contributing GL accounts',
       accountsCount: '{count} accounts',
       accountsEmpty: 'No contributing GL accounts for this line',
