@@ -296,10 +296,9 @@ export function CapitalizationGuardPanel({
   const entity = useChosenEntity();
   const ai = useAiAvailability('finance');
 
-  const org = useQuery({
-    ...orpc.org.get.queryOptions(),
-    enabled: isGlobalOrgProp === undefined,
-  });
+  // Always keep org.get enabled (deduplicated by TanStack Query) so orgMatchesSlug/orgMismatchedSlug
+  // recover immediately on org switches even when a caller supplies isGlobalOrgProp.
+  const org = useQuery(orpc.org.get.queryOptions());
   // Fail-closed org slug guard: never leak stale cached Global/VN pack or currency across an org switch.
   const orgMatchesSlug = org.data?.slug === slug;
   const orgMismatchedSlug = org.data != null && org.data.slug !== slug;
