@@ -177,17 +177,20 @@ function OrderDocumentView({ token }: { token: string | null }) {
   const hasDiscount = items.some((l) => hasPercent(l.discountPercent));
   const hasVat = items.some((l) => l.vatRate !== null && l.vatRate !== '0%');
   const isConfirmed = doc.status === 'confirmed';
+  const isPendingConfirmation = doc.status === 'pending_confirmation';
+  const isCancelled = doc.status === 'cancelled';
+  const isPayable = isConfirmed || isPendingConfirmation;
   const isPaid = doc.paymentStatus === 'paid';
   const pc = doc.paymentCollection;
   const hasPartialCollection = doc.hasPartialCollection === true;
-  const isAwaitingConfirm = isConfirmed && !isPaid && (doc.paymentStatus === 'proposed' || pc?.status === 'paid' || hasPartialCollection);
+  const isAwaitingConfirm = isPayable && !isPaid && (doc.paymentStatus === 'proposed' || pc?.status === 'paid' || hasPartialCollection);
   const pcQrSvg = pc && pc.status === 'pending' && pc.qrData ? safeQrSvgPath(pc.qrData, 2) : null;
   const pcPayUrl = pc && pc.status === 'pending' && isSafeHttpsUrl(pc.paymentUrl) ? pc.paymentUrl : null;
-  const showPc = Boolean(isConfirmed && !isPaid && !isAwaitingConfirm && pc && pc.status === 'pending' && (pcQrSvg?.ok || pcPayUrl));
+  const showPc = Boolean(isPayable && !isPaid && !isAwaitingConfirm && pc && pc.status === 'pending' && (pcQrSvg?.ok || pcPayUrl));
   const vietQr = doc.vietQr;
   const vietQrSvg = vietQr && vietQr.status === 'pending' && vietQr.qrData ? safeQrSvgPath(vietQr.qrData, 2) : null;
-  const showVietQr = Boolean(isConfirmed && !isPaid && !isAwaitingConfirm && !showPc && vietQr && vietQr.status === 'pending' && vietQrSvg?.ok);
-  const showBankNoteFallback = Boolean(isConfirmed && !isPaid && !isAwaitingConfirm && !hasPartialCollection && !showPc && !showVietQr && (doc.seller.bankNote || doc.paymentCode));
+  const showVietQr = Boolean(isPayable && !isPaid && !isAwaitingConfirm && !showPc && vietQr && vietQr.status === 'pending' && vietQrSvg?.ok);
+  const showBankNoteFallback = Boolean(isPayable && !isPaid && !isAwaitingConfirm && !hasPartialCollection && !showPc && !showVietQr && (doc.seller.bankNote || doc.paymentCode));
   const phoneDial = doc.seller.phone ? dialOf(doc.seller.phone) : null;
   const phoneZalo = doc.seller.phone ? zaloOf(doc.seller.phone) : null;
   const sellerMail = doc.seller.email ? mailOf(doc.seller.email) : null;
@@ -238,7 +241,10 @@ function OrderDocumentView({ token }: { token: string | null }) {
               {t('orderDate', { date: f.date(doc.orderDate) })}
             </p>
             <div className="flex flex-wrap gap-1.5 sm:justify-end">
-              <Badge variant={isConfirmed ? 'success' : 'destructive'} data-testid="order-document-status">
+              <Badge
+                variant={isConfirmed ? 'success' : isPendingConfirmation ? 'warning' : 'destructive'}
+                data-testid="order-document-status"
+              >
                 {t(`status.${doc.status}`)}
               </Badge>
               <Badge
@@ -271,6 +277,15 @@ function OrderDocumentView({ token }: { token: string | null }) {
             </p>
           )}
 
+          {isPendingConfirmation && !isPaid && (
+            <p
+              className="rounded-lg border border-warning/40 bg-warning/10 p-3 text-xs text-foreground"
+              data-testid="order-document-pending-note"
+            >
+              {t('payment.pendingConfirmationNote')}
+            </p>
+          )}
+
           {isPaid ? (
             <div className="rounded-lg border border-border bg-muted/30 p-4 space-y-1" data-testid="order-document-paid-banner">
               <p className="text-sm font-medium text-foreground">{t('payment.paidHeading')}</p>
@@ -285,7 +300,7 @@ function OrderDocumentView({ token }: { token: string | null }) {
                 </p>
               )}
             </div>
-          ) : !isConfirmed ? (
+          ) : isCancelled ? (
             <p className="rounded-lg border border-border bg-muted/20 p-3.5 text-sm text-muted-foreground">
               {t('payment.cancelledNote')}
             </p>

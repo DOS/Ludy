@@ -116,6 +116,9 @@ export const einvoiceDraftFromOrder = defineCommand({
     if (ctx.installed('crm') && (!ctx.appEnabled || (await ctx.appEnabled('crm')))) {
       const orderLookup = await ctx.query<SalesOrder>('crm.sales_order.get', { orderId: handoff.orderId });
       if (orderLookup.status === 'ok') {
+        if (orderLookup.value.status === 'pending_confirmation') {
+          throw new DomainError('ORDER_NOT_CONFIRMED', 409, 'Đơn hàng đang chờ xác nhận; hãy xác nhận đơn hàng trước khi lập hóa đơn');
+        }
         if (orderLookup.value.status !== 'confirmed') {
           throw new DomainError('ORDER_CANCELLED', 409, 'Đơn hàng đã hủy nên không lập hóa đơn được');
         }

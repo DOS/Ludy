@@ -503,6 +503,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_sign_member_ca_connection.sql',
       // #12509 (Wave G5 customer-group & loyalty-tier price lists and combo bundles): org_purge restates the full table list adding ludy_crm.price_list_item, ludy_crm.price_list, ludy_crm.item_bundle_line, and ludy_crm.item_bundle, preserving the meetings translation policy intact.
       'ludy_crm_price_lists_bundles.sql',
+      // #12504 (Wave G1 landing-page mini-catalog & direct checkout): org_purge restates the full table list adding ludy_social.landing_page_catalog_item ahead of ludy_social.landing_page, preserving the meetings translation policy intact.
+      'ludy_social_landing_catalog_checkout.sql',
       // #12551 (Projects Wave 41B Slice 1): org_purge restates the full table list adding ludy_projects.project_material_receipt ahead of project_subcontract_cert/project_site_log/project_expense/project_budget_line/project, preserving the meetings translation policy intact.
       'ludy_projects_materials.sql',
     ]);

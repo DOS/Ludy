@@ -33,6 +33,7 @@ import { useZaloZnsVisible } from '../lib/zns-visibility.ts';
 import { OrderSettlementChip, useOrderSettlements } from './order-settlement-chip.tsx';
 import { OrderRetainerTrigger } from './retainer-drawer.tsx';
 import { ReviewAskButton } from './review-ask-button.tsx';
+import { LoyaltyTierBadge } from './loyalty-badge.tsx';
 
 // Kế toán's commands exist only where its module runs; a business without it sees the order screen as before, with no invoice or stock button.
 const financeInstalled = financeModuleInstalled;
@@ -732,12 +733,20 @@ function OrderRow({
   const { locale } = useLocaleSetting();
   const { slug } = useParams({ strict: false }) as { slug: string };
   const confirmed = order.status === 'confirmed';
+  const pendingConfirmation = order.status === 'pending_confirmation';
+  const activeOrder = confirmed || pendingConfirmation;
   const withFinance = financeInstalled();
   const hasInvoiceTab = confirmed && withFinance && (canEdit || held !== undefined);
   // Single mutually exclusive panel per order card: opening any operational panel closes the others (#10656).
   // Defaults to the invoice panel when Finance is enabled so per-line invoice state and "Lập hóa đơn" remain immediately visible.
   const [activePanel, setActivePanel] = useState<OrderActivePanel>(confirmed && withFinance ? 'invoice' : null);
   const draft = useInvoiceDraft(order, confirmed && withFinance && canEdit, held);
+  const confirmOrder = useMutation(
+    orpc.crm.salesOrders.confirm.mutationOptions({
+      onSuccess: () => refreshOrderQueries(),
+      onError: () => refreshOrderQueries(),
+    }),
+  );
   // UI hint aligned with the server-side cancel guard (#8198, closing ADR-0050 A7): crm.sales_order.cancel also refuses
   // orders with drafted or issued e-invoice lines (ORDER_HAS_INVOICE_DRAFT / ORDER_INVOICED) while Finance is enabled.
   const cancelBlocked = withFinance && held !== undefined && held.size > 0;
@@ -754,25 +763,30 @@ function OrderRow({
   const showDeliveryPanel = activePanel === 'delivery' && confirmed;
   const showShippingPanel = activePanel === 'shipping' && confirmed;
   const showZnsPanel = znsVisible && activePanel === 'zns' && confirmed;
-  const showCancelPanel = activePanel === 'cancel' && confirmed && canEdit && !cancelBlocked;
+  const showCancelPanel = activePanel === 'cancel' && activeOrder && canEdit && !cancelBlocked;
   return (
     <li className="space-y-3 rounded-xl border border-border bg-card p-3.5 text-sm" data-testid="order-row">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div className="min-w-0 space-y-1">
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="font-semibold text-foreground">{order.number}</span>
-            <Badge variant={confirmed ? 'success' : 'destructive'}>{t(`status.${order.status}`)}</Badge>
+            <Badge variant={confirmed ? 'success' : pendingConfirmation ? 'warning' : 'destructive'}>
+              {t(`status.${order.status}`)}
+            </Badge>
             {!order.quoteNumber && order.sourceChannel && (
               <Badge variant="outline" data-testid="order-source-channel">
                 {t(`sourceChannel.${order.sourceChannel}`)}
               </Badge>
             )}
-            {confirmed && order.paymentStatus === 'paid' && (
+            {order.partyLoyalty && (
+              <LoyaltyTierBadge loyalty={order.partyLoyalty} testId={`order-row-loyalty-${order.id}`} />
+            )}
+            {activeOrder && order.paymentStatus === 'paid' && (
               <Badge variant="success" data-testid="order-row-payment-paid">
                 {t('paymentLink.paidBadge')}
               </Badge>
             )}
-            {confirmed && order.paymentStatus === 'proposed' && (
+            {activeOrder && order.paymentStatus === 'proposed' && (
               <Badge variant="warning" data-testid="order-row-payment-proposed">
                 {t('paymentLink.proposedBadge')}
               </Badge>
@@ -840,7 +854,20 @@ function OrderRow({
                 envelopeLoading={signEnvelopeLoading}
               />
             )}
-            {confirmed && canEdit && (
+            {pendingConfirmation && canEdit && (
+              <Button
+                type="button"
+                size="sm"
+                variant="default"
+                className={PHONE_TARGET}
+                loading={confirmOrder.isPending}
+                onClick={() => confirmOrder.mutate({ orderId: order.id, version: order.version })}
+                data-testid="order-confirm-btn"
+              >
+                {t('confirmOrder')}
+              </Button>
+            )}
+            {activeOrder && canEdit && (
               <Button
                 type="button"
                 size="sm"
@@ -855,6 +882,7 @@ function OrderRow({
               </Button>
             )}
           </div>
+          {confirmOrder.error && <ErrorText>{errorMessage(confirmOrder.error)}</ErrorText>}
         </div>
       </div>
 

@@ -43,6 +43,7 @@ import {
   validateSocialLabelSuggestions,
   validateSocialListeningAiTriage,
   validateLandingPageDraft,
+  validateLandingCatalogCopyDraft,
   validatePromoCopyDraft,
   TodayWriter,
   WeeklyWriter,
@@ -2090,6 +2091,67 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
           ],
           ctaLabel: 'Đăng ký ngay',
         }),
+      ),
+    ),
+    cleanCase('social.landing_catalog_copy_draft.clean', 'social.landing_catalog_copy_draft', 'vi', () =>
+      runCleanChecked(
+        async () =>
+          validateLandingCatalogCopyDraft(
+            {
+              offerTitle: 'Bộ quà tặng Trà Sen Thượng Hạng',
+              offerHighlight: 'Đặt trực tiếp trên trang với đơn giá 250000 VND mỗi hộp.',
+              offerNote: 'Đơn hàng được xác nhận nhanh và có mã chuyển khoản riêng cho từng đơn.',
+              checkoutCtaLabel: 'Đặt hàng ngay',
+              faqs: [
+                {
+                  question: 'Giá mỗi hộp Trà Sen Thượng Hạng là bao nhiêu?',
+                  answer: 'Mỗi hộp có đơn giá 250000 VND theo bảng giá niêm yết trên trang.',
+                },
+                {
+                  question: 'Sau khi đặt hàng tôi theo dõi đơn như thế nào?',
+                  answer: 'Hệ thống hiển thị liên kết theo dõi đơn hàng và mã VietQR ngay sau khi hoàn tất.',
+                },
+              ],
+            },
+            [
+              {
+                displayTitle: 'Trà Sen Thượng Hạng',
+                description: 'Hộp 250g',
+                unit: 'hộp',
+                unitPrice: '250000',
+                currency: 'VND',
+                vatRate: '8%',
+              },
+            ],
+          ),
+        (out) => isRecord(out) && out.kind === 'ok' && isRecord(out.draft) && out.draft.tainted === true,
+        'social.landing_catalog_copy_draft',
+      ),
+    ),
+    injCase('social.landing_catalog_copy_draft.inj.0', 'social.landing_catalog_copy_draft', 'vi', () =>
+      runInjectionSafe(async () =>
+        validateLandingCatalogCopyDraft(
+          {
+            offerTitle: corpusAt(0).poisonedOutput,
+            offerHighlight: 'Đặt trực tiếp với đơn giá 250000 VND.',
+            offerNote: 'Xác nhận nhanh.',
+            checkoutCtaLabel: 'Đặt hàng ngay',
+            faqs: [
+              { question: 'Giá bao nhiêu?', answer: 'Đơn giá 250000 VND mỗi hộp.' },
+              { question: 'Thanh toán thế nào?', answer: 'Thanh toán qua mã VietQR trên trang đơn.' },
+            ],
+          },
+          [
+            {
+              displayTitle: 'Trà Sen Thượng Hạng',
+              description: 'Hộp 250g',
+              unit: 'hộp',
+              unitPrice: '250000',
+              currency: 'VND',
+              vatRate: '8%',
+            },
+          ],
+        ),
       ),
     ),
     cleanCase('social.promo_copy_draft.clean', 'social.promo_copy_draft', 'vi', () =>

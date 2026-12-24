@@ -1636,14 +1636,14 @@ const quotesRoute = createRoute({
   },
   component: QuotesPage,
 });
-const SALES_ORDER_WORKSPACE_STATUSES = new Set(['confirmed', 'cancelled']);
+const SALES_ORDER_WORKSPACE_STATUSES = new Set(['pending_confirmation', 'confirmed', 'cancelled']);
 // Org-wide Sales Orders workspace (#10657), grouped under Deals tabs.
 const salesOrdersRoute = createRoute({
   getParentRoute: () => orgRoute,
   path: 'orders',
-  validateSearch: (search: Record<string, unknown>): { status?: 'confirmed' | 'cancelled'; q?: string } => ({
+  validateSearch: (search: Record<string, unknown>): { status?: 'pending_confirmation' | 'confirmed' | 'cancelled'; q?: string } => ({
     ...(typeof search.status === 'string' && SALES_ORDER_WORKSPACE_STATUSES.has(search.status)
-      ? { status: search.status as 'confirmed' | 'cancelled' }
+      ? { status: search.status as 'pending_confirmation' | 'confirmed' | 'cancelled' }
       : {}),
     ...(typeof search.q === 'string' && search.q.trim() ? { q: search.q.trim().slice(0, 100) } : {}),
   }),

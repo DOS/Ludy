@@ -1484,13 +1484,19 @@ export const SOCIAL_REVIEW_LINK_KINDS = ['post', 'plan'] as const;
 // What an in-app notification is about (#637); a member may turn each kind off. weekly_digest is the weekly email
 // digest (#1104): never a notification row, only a member's switch to turn the digest off.
 export const SOCIAL_NOTIFICATION_KINDS = ['review_requested', 'decided', 'failed', 'needs_attention', 'channel_expired', 'comment', 'client_answer', 'assigned', 'review_reminder', 'feed_paused', 'mention', 'publishing_hold', 'queue_low', 'weekly_digest', 'post_outperforming', 'assignment_due', 'listening_urgent'] as const;
-// Campaign landing pages (#12123).
+// Campaign landing pages (#12123, #12504).
 export const SOCIAL_LANDING_PAGE_STATUSES = ['draft', 'published', 'archived'] as const;
 export const SOCIAL_LANDING_PAGE_ACCENTS = ['brand', 'emerald', 'amber', 'rose', 'slate'] as const;
 export const SOCIAL_LANDING_PAGE_SUBMISSION_STATUSES = ['queued', 'processed', 'failed'] as const;
+export const SOCIAL_LANDING_PAGE_SUBMISSION_KINDS = ['lead', 'order'] as const;
+export const SOCIAL_LANDING_PAGE_CATALOG_SOURCE_KINDS = ['quote_preset', 'stock_item', 'custom'] as const;
+export const SOCIAL_LANDING_PAGE_CATALOG_VAT_RATES = ['0%', '5%', '8%', '10%', 'exempt'] as const;
 export type SocialLandingPageStatus = (typeof SOCIAL_LANDING_PAGE_STATUSES)[number];
 export type SocialLandingPageAccent = (typeof SOCIAL_LANDING_PAGE_ACCENTS)[number];
 export type SocialLandingPageSubmissionStatus = (typeof SOCIAL_LANDING_PAGE_SUBMISSION_STATUSES)[number];
+export type SocialLandingPageSubmissionKind = (typeof SOCIAL_LANDING_PAGE_SUBMISSION_KINDS)[number];
+export type SocialLandingPageCatalogSourceKind = (typeof SOCIAL_LANDING_PAGE_CATALOG_SOURCE_KINDS)[number];
+export type SocialLandingPageCatalogVatRate = (typeof SOCIAL_LANDING_PAGE_CATALOG_VAT_RATES)[number];
 // BYO social listening & review connector enums (#9894).
 export const SOCIAL_LISTENING_SOURCE_KINDS = ['webhook', 'mcp', 'rss', 'owned_mentions'] as const;
 export const SOCIAL_LISTENING_INGEST_CHANNELS = ['webhook', 'mcp_external', 'rss', 'owned_scan', 'manual'] as const;
@@ -1582,10 +1588,18 @@ export type SocialLandingPageTable = Refine<
     accent: Generated<SocialLandingPageAccent>;
   }
 >;
+export type SocialLandingPageCatalogItemTable = Refine<
+  G.SocialLandingPageCatalogItemTable,
+  {
+    source_kind: SocialLandingPageCatalogSourceKind;
+    vat_rate: Generated<SocialLandingPageCatalogVatRate>;
+  }
+>;
 export type SocialLandingPageSubmissionTable = Refine<
   G.SocialLandingPageSubmissionTable,
   {
     status: Generated<SocialLandingPageSubmissionStatus>;
+    submission_kind: Generated<SocialLandingPageSubmissionKind>;
   }
 >;
 export type SocialListeningSourceTable = Refine<
@@ -1737,8 +1751,8 @@ export type CrmQuoteTable = Refine<
   }
 >;
 export type CrmQuoteLineTable = Refine<G.CrmQuoteLineTable, { kind: (typeof QUOTE_LINE_KINDS)[number]; actor_origin: Generated<ActorOrigin> }>;
-// The sales order of an accepted quote or direct chat-commerce order (#2696, #12121, ADR-0050): confirmed until a person cancels it; a person records how the customer's yes arrived and optional source channel.
-export const SALES_ORDER_STATUSES = ['confirmed', 'cancelled'] as const;
+// The sales order of an accepted quote, direct chat-commerce order, or self-service landing-page order (#2696, #12121, #12504, ADR-0050).
+export const SALES_ORDER_STATUSES = ['pending_confirmation', 'confirmed', 'cancelled'] as const;
 export const QUOTE_ACCEPTED_VIA = ['chat', 'email', 'phone', 'in_person', 'other', 'esign', 'public_link'] as const;
 export const SALES_ORDER_SOURCE_CHANNELS = [
   'zalo_oa',
@@ -1753,6 +1767,7 @@ export const SALES_ORDER_SOURCE_CHANNELS = [
   'email',
   'bio_inquiry',
   'web_chat',
+  'landing_page',
   'sandbox',
 ] as const;
 export type CrmSalesOrderTable = Refine<
@@ -5695,6 +5710,7 @@ type Refined = Tables<{
   'ludy_social.account_snapshot': SocialAccountSnapshotTable;
   'ludy_social.external_import': SocialExternalImportTable;
   'ludy_social.landing_page': SocialLandingPageTable;
+  'ludy_social.landing_page_catalog_item': SocialLandingPageCatalogItemTable;
   'ludy_social.landing_page_submission': SocialLandingPageSubmissionTable;
   'ludy_social.link_preview': SocialLinkPreviewTable;
   'ludy_social.listening_item': SocialListeningItemTable;
