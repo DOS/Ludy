@@ -119,6 +119,17 @@ describe('book currency and chart parity of the accounting cards (#12515)', () =
     expect(deposit).toContain('₫');
   });
 
+  it('compares a dollar ad account with dollar books', () => {
+    const acc = { id: 'ad-1', currency: 'USD', expenseAccountCode: '6300', legalEntityId: 'e1', provider: 'sandbox_ads' } as never;
+    cache.current.setQueryData(['ledger', 'account'], {
+      account: { code: '6300', name: 'Bank and platform charges' },
+      lines: [{ debit: '900.0000', credit: '0.0000', counterAccounts: ['2000'], reversal: false }],
+    });
+    const html = render(<AdsBooksStrip account={acc} slug="acme" months={[{ month: '2026-11', spend: '1200' } as never]} todayMonth="2026-12" financeOn shellEntityId="e1" />, 'USD');
+    for (const amount of ['$1,200', '$900', '$300']) expect(html).toContain(amount);
+    expect(html).not.toContain('₫');
+  });
+
   it('says an ad account outside the book currency is not compared, naming the book currency', () => {
     const acc = { id: 'ad-1', currency: 'VND', expenseAccountCode: '6300', legalEntityId: 'e1', provider: 'sandbox' } as never;
     const html = render(<AdsBooksStrip account={acc} slug="acme" months={[]} todayMonth="2026-12" financeOn shellEntityId="e1" />, 'USD');
