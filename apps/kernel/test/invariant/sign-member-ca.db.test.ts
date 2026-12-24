@@ -491,6 +491,7 @@ suite('eSign Wave 43-CA Step 1 security invariants (#12483)', () => {
         `UPDATE ludy_sign.envelope
          SET source_kind = 'meeting_minutes',
              source_id = $3::uuid,
+             source_revision = 'legacy',
              retained_org_visible = false,
              retained_reader_ids = ARRAY[$4::uuid]
          WHERE org_id = $1::uuid AND id = $2::uuid`,
