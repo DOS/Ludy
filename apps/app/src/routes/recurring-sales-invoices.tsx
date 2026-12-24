@@ -653,7 +653,7 @@ export function RecurringSalesInvoicesPage() {
         // The KPI strip, the 3-row filter/summary card and the table, near the heights they load into.
         <>
           <p className="sr-only" role="status" aria-live="polite" data-testid="recurring-sales-live-status" />
-          <div aria-busy="true" className="accounting-shimmer" data-testid="recurring-sales-skeleton">
+          <div className="accounting-shimmer" data-testid="recurring-sales-skeleton">
             <StatStrip columns={4} className="mb-6">
               {[0, 1, 2, 3].map((i) => (
                 <CardSkeleton key={i} className="min-h-[110px]" />
@@ -1614,7 +1614,9 @@ export function RecurringSalesInvoicesPage() {
             isFetching={detailQuery.isFetching}
           />
         ) : detailQuery.isPending || !detailQuery.data ? (
-          <RowsSkeleton rows={3} className="mt-0 accounting-shimmer" />
+          <div className="accounting-shimmer">
+            <RowsSkeleton rows={3} className="mt-0" />
+          </div>
         ) : detailQuery.data.runs.length === 0 ? (
           <Empty title={t('history.emptyTitle')} hint={t('history.emptyHint')} compact />
         ) : (

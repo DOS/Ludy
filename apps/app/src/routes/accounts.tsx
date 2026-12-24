@@ -308,7 +308,7 @@ export function ChartOfAccountsCard({
         <p className="sr-only" role="status" aria-live="polite" data-testid="coa-live-status" />
       )}
       {accounts.isLoading ? (
-        <div aria-busy="true" className="accounting-shimmer" data-testid="coa-skeleton">
+        <div className="accounting-shimmer" data-testid="coa-skeleton">
           <RowsSkeleton />
         </div>
       ) : accounts.error && !accounts.data ? (
@@ -352,7 +352,7 @@ export function ChartOfAccountsCard({
                 </div>
               ) : browserAccountsQuery.isPending ? (
                 // Search bar, class filter pills, and 6-column COA table near the heights they load into.
-                <div aria-busy="true" className="accounting-shimmer space-y-3" data-testid="coa-browser-skeleton">
+                <div className="accounting-shimmer space-y-3" data-testid="coa-browser-skeleton">
                   <div className="flex flex-wrap items-center gap-2">
                     <Skeleton className="h-11 min-w-48 flex-1 md:h-9" />
                     <Skeleton className="h-11 w-28 md:h-8" />

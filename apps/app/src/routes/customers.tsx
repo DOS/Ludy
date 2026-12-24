@@ -314,9 +314,9 @@ export function CustomersPage() {
           {t('csv.exportButton')}
         </Button>
       </div>
-      {rows.length === 0 && (
-        <p className="sr-only" role="status" aria-live="polite" data-testid="customers-live-status" />
-      )}
+      <p className="sr-only" role="status" aria-live="polite" data-testid="customers-live-status">
+        {!customers.isPending && !customers.error && rows.length === 0 ? (term ? t('noMatch') : t('empty')) : ''}
+      </p>
       {rows.length > 0 && (
         <div
           className="accounting-panel-reveal mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/30 px-3 py-2 text-xs text-muted-foreground"

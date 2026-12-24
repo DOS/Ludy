@@ -696,7 +696,7 @@ export function TaxCalendarPage() {
         // not held: it is optional and loads after the hub.
         <>
           <p className="sr-only" role="status" aria-live="polite" data-testid="tax-calendar-live-status" />
-          <div aria-busy="true" className="accounting-shimmer" data-testid="tax-calendar-skeleton">
+          <div className="accounting-shimmer" data-testid="tax-calendar-skeleton">
             <StatStrip columns={4} className="mb-6">
               {[0, 1, 2, 3].map((i) => (
                 <CardSkeleton key={i} className="min-h-[110px]" />

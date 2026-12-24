@@ -562,7 +562,9 @@ export function RiskControlView({ slug }: { slug: string }) {
             </Link>
           </div>
           {summaryQuery.isPending ? (
-            <TableSkeleton columns={6} rows={2} className="accounting-shimmer" />
+            <div className="accounting-shimmer">
+              <TableSkeleton columns={6} rows={2} />
+            </div>
           ) : !hasSummaryError && summary ? (
             summary.duplicateInvoices.length === 0 ? (
               summary.purchaseInvoicesTruncated ? (
@@ -674,7 +676,9 @@ export function RiskControlView({ slug }: { slug: string }) {
             </Link>
           </div>
           {summaryQuery.isPending ? (
-            <TableSkeleton columns={5} rows={2} className="accounting-shimmer" />
+            <div className="accounting-shimmer">
+              <TableSkeleton columns={5} rows={2} />
+            </div>
           ) : !hasSummaryError && summary ? (
             summary.highValueMissingTaxCode.length === 0 ? (
               summary.purchaseInvoicesTruncated ? (
@@ -796,7 +800,9 @@ export function RiskControlView({ slug }: { slug: string }) {
             </Link>
           </div>
           {summaryQuery.isPending ? (
-            <TableSkeleton columns={4} rows={2} className="accounting-shimmer" />
+            <div className="accounting-shimmer">
+              <TableSkeleton columns={4} rows={2} />
+            </div>
           ) : !hasSummaryError && summary ? (
             summary.stalePendingProposals.length === 0 ? (
               <Empty title={t('sections.staleProposals.emptyTitle')} hint={t('sections.staleProposals.emptyBody')} />
@@ -879,7 +885,7 @@ export function RiskControlView({ slug }: { slug: string }) {
             </div>
           </div>
           {crossAuditQuery.isPending ? (
-            <div aria-busy="true" className="accounting-shimmer grid gap-3 md:grid-cols-2" data-testid="risk-control-cross-audit-skeleton">
+            <div className="accounting-shimmer grid gap-3 md:grid-cols-2" data-testid="risk-control-cross-audit-skeleton">
               {TAX_RISK_PAIR_KEY_VALUES.map((key) => (
                 <CardSkeleton key={key} className="min-h-[102px]" />
               ))}

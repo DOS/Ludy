@@ -398,7 +398,7 @@ function VendorsPageBody({ legalEntityId }: { legalEntityId: string | undefined 
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-3">
           <div className="w-full max-w-sm">
-            <Input type="search" placeholder={searchLabel} aria-label={searchLabel} className="max-md:min-h-11 pointer-coarse:min-h-11" value={q} maxLength={100} onChange={(e) => setQ(e.target.value)} />
+            <Input type="search" placeholder={searchLabel} aria-label={searchLabel} value={q} maxLength={100} className="max-md:min-h-11 pointer-coarse:min-h-11" onChange={(e) => setQ(e.target.value)} />
           </div>
           <div
             className="flex flex-wrap items-center gap-1.5"
@@ -447,9 +447,9 @@ function VendorsPageBody({ legalEntityId }: { legalEntityId: string | undefined 
           {t('csv.exportButton')}
         </Button>
       </div>
-      {rows.length === 0 && (
-        <p className="sr-only" role="status" aria-live="polite" data-testid="vendors-live-status" />
-      )}
+      <p className="sr-only" role="status" aria-live="polite" data-testid="vendors-live-status">
+        {!vendors.isPending && !vendors.error && rows.length === 0 ? (term ? t('noMatch') : t('empty')) : ''}
+      </p>
       {rows.length > 0 && (
         <div
           className="accounting-panel-reveal mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/30 px-3 py-2 text-xs text-muted-foreground"
