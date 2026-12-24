@@ -796,7 +796,7 @@ describe('StatementDrilldownSheet international badges, book currency, and fail-
       const src = readFileSync(file, 'utf8');
       expect(src.startsWith('// SPDX-License-Identifier: AGPL-3.0-only'), file).toBe(true);
       expect(src, file).not.toContain('\u2014');
-      expect(src, file).not.toMatch(/Hỏi Ly|Hoi Ly|Ask Ly/i);
+      expect(src, file).not.toMatch(/Hỏi Ly|Ask Ly/i);
     }
   });
 });

@@ -323,8 +323,8 @@ suite('International Financial Statement Line Drilldown (#12511)', () => {
       description: 'Reversal of erroneous duplicate invoice',
       reversesEntryId: errSaleId,
       lines: [
-        { account: '4000', debit: '1000.00', credit: '0' },
         { account: '1100', debit: '0', credit: '1000.00', partyId: custMain },
+        { account: '4000', debit: '1000.00', credit: '0' },
       ],
     });
     // Receipt from custMain
@@ -839,7 +839,7 @@ suite('International Financial Statement Line Drilldown (#12511)', () => {
       date: '2026-07-08',
       description: 'Doanh thu ban hang TT99',
       lines: [
-        { account: '1121', debit: '22000000', credit: '0' },
+        { account: '112', debit: '22000000', credit: '0' },
         { account: '511', debit: '0', credit: '22000000' },
       ],
     });

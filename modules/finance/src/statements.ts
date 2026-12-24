@@ -1946,7 +1946,8 @@ async function queryInternationalStatementDrilldown(
 
   const rules: readonly ExpandedAccountRule[] = resolved.rules;
   const prefixes = collectDisjointPrefixes(rules);
-  const hasComparison = compareToDate !== null;
+  const hasComparison =
+    statement === 'b01' ? compareToDate !== null : compareFromDate !== null && compareToDate !== null;
   if (prefixes.length === 0) {
     return {
       legalEntityId,
@@ -1980,11 +1981,11 @@ async function queryInternationalStatementDrilldown(
       : balances(ctx, legalEntityId, fromDate, toDate, true, prefixes, undefined, regime);
 
   let balUnion = currentBalQuery.select(sql.lit('current').as('part'));
-  if (hasComparison) {
+  if (hasComparison && compareToDate !== null) {
     const priorBalQuery =
       statement === 'b01'
         ? balances(ctx, legalEntityId, null, compareToDate, false, prefixes, undefined, regime)
-        : balances(ctx, legalEntityId, compareFromDate!, compareToDate, true, prefixes, undefined, regime);
+        : balances(ctx, legalEntityId, compareFromDate, compareToDate, true, prefixes, undefined, regime);
     balUnion = balUnion.unionAll(priorBalQuery.select(sql.lit('prior').as('part')));
   }
 
@@ -2068,12 +2069,6 @@ async function queryInternationalStatementDrilldown(
   const [{ rows }, chart] = await Promise.all([
     sql<IntlDrilldownSnapshotRow>`
       WITH bal AS (${balUnion}),
-      cur_acct_net AS (
-        SELECT b.account_code, COALESCE(SUM(b.debit - b.credit), 0::numeric) AS net
-        FROM bal AS b
-        WHERE b.part = 'current'
-        GROUP BY b.account_code
-      ),
       cur_party_net AS (
         SELECT b.account_code, b.party_id, COALESCE(SUM(b.debit - b.credit), 0::numeric) AS net
         FROM bal AS b

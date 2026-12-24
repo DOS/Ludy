@@ -765,18 +765,6 @@ function evaluateSection(
   };
 }
 
-/**
- * Builds an International Balance Sheet / Statement of Financial Position for US GAAP, UK GAAP, or IFRS for SMEs.
- *
- * Sign conventions:
- * - Asset lines use netDebit (debit - credit), so contra-assets (accumulated depreciation, accumulated amortization,
- *   allowance for doubtful accounts, inventory provision) carry negative amounts and directly reduce their section.
- * - Liability and Equity lines use netCredit (credit - debit), so drawings / treasury stock carry negative amounts
- *   and directly reduce Total Equity.
- * - Unclosed P&L accounts (4xxx..8xxx, including 8900 pnl_summary) roll into Current Period Net Income so pre-close
- *   and post-close trial balances both satisfy Assets = Liabilities + Equity.
- * - `diff = totalAssets - totalLiabilitiesAndEquity`, and `balanced = diff === "0"`.
- */
 const APIC_PREFIXES = ['301', '302', '303', '304', '305', '306', '307', '308', '309'] as const;
 const CURRENT_ASSET_CLASS_PREFIXES = ['10', '11', '12', '13', '14'] as const;
 const NON_CURRENT_ASSET_CLASS_PREFIXES = ['15', '16', '17', '18', '19'] as const;
@@ -1194,6 +1182,18 @@ export function resolveInternationalStatementLine(
   return allIs.find((item) => item.code === code) ?? null;
 }
 
+/**
+ * Builds an International Balance Sheet / Statement of Financial Position for US GAAP, UK GAAP, or IFRS for SMEs.
+ *
+ * Sign conventions:
+ * - Asset lines use netDebit (debit - credit), so contra-assets (accumulated depreciation, accumulated amortization,
+ *   allowance for doubtful accounts, inventory provision) carry negative amounts and directly reduce their section.
+ * - Liability and Equity lines use netCredit (credit - debit), so drawings / treasury stock carry negative amounts
+ *   and directly reduce Total Equity.
+ * - Unclosed P&L accounts (4xxx..8xxx, including 8900 pnl_summary) roll into Current Period Net Income so pre-close
+ *   and post-close trial balances both satisfy Assets = Liabilities + Equity.
+ * - `diff = totalAssets - totalLiabilitiesAndEquity`, and `balanced = diff === "0"`.
+ */
 export function buildInternationalBalanceSheet(
   regime: InternationalAccountingRegime,
   balances: ReadonlyArray<IntlAccountBalance>,
