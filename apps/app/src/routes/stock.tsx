@@ -795,6 +795,8 @@ export function StockPage() {
     }),
     enabled: entity.ready && orgMatchesSlug,
   });
+  const defaultAccountReady =
+    orgMatchesSlug && entity.ready && (booksEffective.isSuccess || booksEffective.isError);
   const defaultStockAccount = defaultStockAccountForOrg({
     isGlobalOrg,
     regime: booksEffective.isSuccess ? booksEffective.data?.regime : undefined,
@@ -872,7 +874,7 @@ export function StockPage() {
           canWrite ? (
             <Button
               className="min-h-11 pointer-coarse:min-h-11 md:min-h-10"
-              disabled={editing !== null || !orgMatchesSlug}
+              disabled={editing !== null || !defaultAccountReady}
               onClick={() => setEditing(blankItem(defaultStockAccount))}
               data-testid="stock-new"
             >

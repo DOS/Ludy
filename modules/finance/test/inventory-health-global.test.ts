@@ -75,7 +75,7 @@ function makeInput(
 }
 
 describe('Inventory Capital Health Global pack parity (#12438)', () => {
-  it('maps canonical Global COA accounts (1200-1230, 1290, 1120, 5000, 8900) and preserves VN TT133/TT99 accounts', () => {
+  it('maps canonical Global COA accounts (1200-1230, 1290, 5000, 8900, shortage null) and preserves VN TT133/TT99 accounts', () => {
     for (const regime of INTERNATIONAL_ACCOUNTING_REGIMES) {
       expect(inventoryHealthAccountsFor(regime)).toEqual({
         rawMaterials: '1210',
@@ -83,7 +83,7 @@ describe('Inventory Capital Health Global pack parity (#12438)', () => {
         finishedGoods: '1230',
         merchandise: '1200',
         provision: '1290',
-        shortage: '1120',
+        shortage: null,
         cogs: '5000',
         pnlSummary: '8900',
       });
@@ -111,7 +111,7 @@ describe('Inventory Capital Health Global pack parity (#12438)', () => {
     }
   });
 
-  it('builds Global GL/COGS tie-out on 1200-1230, 1290, 1120, 5000 and validates contract across all international regimes', () => {
+  it('builds Global GL/COGS tie-out across 1200, 1210, 1230 (and 1220 when WIP SKUs exist) without canceling opposite gaps', () => {
     const skus: InventoryHealthSkuInput[] = [
       makeSku({
         itemId: '00000000-0000-4000-8000-000000000001',
@@ -130,7 +130,6 @@ describe('Inventory Capital Health Global pack parity (#12438)', () => {
         lastOutDate: null,
         lastInDate: '2026-04-01',
       }),
-      // Raw materials SKU on 1210 counts in subledgerTotalValue but not merchandise 1200 tie-out
       makeSku({
         itemId: '00000000-0000-4000-8000-000000000003',
         code: 'US-RAW-1',
@@ -139,16 +138,25 @@ describe('Inventory Capital Health Global pack parity (#12438)', () => {
         closingValue: '250.25',
         lastOutDate: '2026-11-25',
       }),
+      makeSku({
+        itemId: '00000000-0000-4000-8000-000000000004',
+        code: 'US-FG-1',
+        stockAccount: '1230',
+        closingQuantity: '5',
+        closingValue: '500.75',
+        lastOutDate: '2026-11-22',
+      }),
     ];
 
+    // Non-SKU WIP balance on 1220 (125.00) does NOT cause a false mismatch when no SKUs use 1220
     for (const regime of INTERNATIONAL_ACCOUNTING_REGIMES) {
       const out = buildInventoryHealthWorkbench(
         makeInput(regime, {
           bookCurrency: 'USD',
-          gl152: '250.25',
-          gl153: '125.00',
-          gl155: '500.75',
-          gl156: '2000.50', // matches 1200.25 + 800.25
+          gl152: '250.25', // matches 1210 SKU
+          gl153: '125.00', // non-SKU WIP on 1220
+          gl155: '500.75', // matches 1230 SKU
+          gl156: '2000.50', // matches 1200 SKUs (1200.25 + 800.25)
           existingProvision2294: '150.25',
           periodCogs: '1438.25',
           skus,
@@ -161,8 +169,8 @@ describe('Inventory Capital Health Global pack parity (#12438)', () => {
       // Gross = 250.25 + 125.00 + 500.75 + 2000.50 = 2876.5; Net = 2876.5 - 150.25 = 2726.25
       expect(out.gl.glInventoryGross).toBe('2876.5');
       expect(out.gl.glInventoryNet).toBe('2726.25');
-      expect(out.gl.subledger156Value).toBe('2000.5');
-      expect(out.gl.subledgerTotalValue).toBe('2250.75');
+      expect(out.gl.subledger156Value).toBe('2751.5');
+      expect(out.gl.subledgerTotalValue).toBe('2751.5');
       expect(out.gl.reconciliationGap156).toBe('0');
       expect(out.gl.glSubledgerMismatch).toBe(false);
       // DIO = 2876.5 * 30 / 1438.25 = 60.0
@@ -172,7 +180,7 @@ describe('Inventory Capital Health Global pack parity (#12438)', () => {
       expect(out.provisionHint.prerequisites.readyForProposal).toBe(true);
     }
 
-    // Sub-cent gap (< 0.01 USD) ties out; >= 0.01 EUR gap flags mismatch and blocks provision proposal
+    // Sub-cent gap (< 0.01 EUR) ties out; >= 0.01 GBP gap on 1200 flags mismatch
     const subCentOut = buildInventoryHealthWorkbench(
       makeInput('ifrs_sme', {
         bookCurrency: 'EUR',
@@ -195,6 +203,80 @@ describe('Inventory Capital Health Global pack parity (#12438)', () => {
     expect(centGapOut.gl.glSubledgerMismatch).toBe(true);
     expect(centGapOut.cogsHealth.status).toBe('warning');
     expect(centGapOut.provisionHint.prerequisites.readyForProposal).toBe(false);
+
+    // 1210-only raw materials gap MUST flag glSubledgerMismatch and block provision even when 1200 ties out!
+    const rawGapOut = buildInventoryHealthWorkbench(
+      makeInput('us_gaap', {
+        bookCurrency: 'USD',
+        gl152: '350.25', // +100.00 gap on 1210
+        gl155: '500.75',
+        gl156: '2000.50',
+        skus,
+        itemsScanned: skus.length,
+      }),
+    );
+    expect(rawGapOut.gl.glSubledgerMismatch).toBe(true);
+    expect(rawGapOut.gl.reconciliationGap156).toBe('100');
+    expect(rawGapOut.cogsHealth.status).toBe('warning');
+    expect(rawGapOut.provisionHint.prerequisites.readyForProposal).toBe(false);
+
+    // 1230-only finished goods gap MUST flag glSubledgerMismatch and block provision
+    const fgGapOut = buildInventoryHealthWorkbench(
+      makeInput('ifrs_sme', {
+        bookCurrency: 'EUR',
+        gl152: '250.25',
+        gl155: '550.75', // +50.00 gap on 1230
+        gl156: '2000.50',
+        skus,
+        itemsScanned: skus.length,
+      }),
+    );
+    expect(fgGapOut.gl.glSubledgerMismatch).toBe(true);
+    expect(fgGapOut.gl.reconciliationGap156).toBe('50');
+    expect(fgGapOut.provisionHint.prerequisites.readyForProposal).toBe(false);
+
+    // Opposite-sign gaps (+100 on 1210 and -100 on 1230) MUST NOT cancel out!
+    const cancelingGapsOut = buildInventoryHealthWorkbench(
+      makeInput('us_gaap', {
+        bookCurrency: 'USD',
+        gl152: '350.25', // +100 on 1210
+        gl155: '400.75', // -100 on 1230
+        gl156: '2000.50',
+        skus,
+        itemsScanned: skus.length,
+      }),
+    );
+    expect(cancelingGapsOut.gl.glSubledgerMismatch).toBe(true);
+    expect(cancelingGapsOut.gl.reconciliationGap156).toBe('200');
+    expect(cancelingGapsOut.cogsHealth.status).toBe('warning');
+    expect(cancelingGapsOut.provisionHint.prerequisites.readyForProposal).toBe(false);
+
+    // WIP 1220 gap IS flagged whenever SKUs are assigned to 1220
+    const wipSkus: InventoryHealthSkuInput[] = [
+      ...skus,
+      makeSku({
+        itemId: '00000000-0000-4000-8000-000000000005',
+        code: 'US-WIP-1',
+        stockAccount: '1220',
+        closingQuantity: '4',
+        closingValue: '100.00',
+        lastOutDate: '2026-11-21',
+      }),
+    ];
+    const wipGapOut = buildInventoryHealthWorkbench(
+      makeInput('us_gaap', {
+        bookCurrency: 'USD',
+        gl152: '250.25',
+        gl153: '125.00', // +25.00 gap vs 100.00 WIP SKU
+        gl155: '500.75',
+        gl156: '2000.50',
+        skus: wipSkus,
+        itemsScanned: wipSkus.length,
+      }),
+    );
+    expect(wipGapOut.gl.glSubledgerMismatch).toBe(true);
+    expect(wipGapOut.gl.reconciliationGap156).toBe('25');
+    expect(wipGapOut.provisionHint.prerequisites.readyForProposal).toBe(false);
   });
 
   it('rounds negative-stock understated COGS and unposted provisional COGS to book-currency minor units', () => {
@@ -223,19 +305,23 @@ describe('Inventory Capital Health Global pack parity (#12438)', () => {
     expect(usdOut.cogsHealth.status).toBe('critical');
     expect(usdOut.provisionHint.prerequisites.readyForProposal).toBe(false);
 
-    // 1120 waiting shortage flags warning and blocks provision proposal on Global org
-    const shortageOut = buildInventoryHealthWorkbench(
+    // Unrelated general 1120 Other Receivables balance MUST NOT block provision drafting on Global orgs
+    const nonBlockingOtherReceivableOut = buildInventoryHealthWorkbench(
       makeInput('ifrs_sme', {
         bookCurrency: 'SGD',
+        gl152: '0',
+        gl153: '0',
+        gl155: '0',
         gl156: '0',
         waitingShortage1381: '12.50',
         skus: [],
         itemsScanned: 0,
       }),
     );
-    expect(shortageOut.cogsHealth.status).toBe('warning');
-    expect(shortageOut.provisionHint.prerequisites.hasWaitingShortage1381).toBe(true);
-    expect(shortageOut.provisionHint.prerequisites.readyForProposal).toBe(false);
+    expect(nonBlockingOtherReceivableOut.gl.waitingShortage1381).toBe('0');
+    expect(nonBlockingOtherReceivableOut.cogsHealth.status).toBe('healthy');
+    expect(nonBlockingOtherReceivableOut.provisionHint.prerequisites.hasWaitingShortage1381).toBe(false);
+    expect(nonBlockingOtherReceivableOut.provisionHint.prerequisites.readyForProposal).toBe(true);
   });
 
   it('builds balanced decimal USD/EUR/GBP/SGD provision lines on 5000/1290 and enforces currency minor units', () => {

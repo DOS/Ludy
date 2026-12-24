@@ -766,4 +766,26 @@ describe('InventoryHealthWorkbench Global SSR & interactive DOM parity (#12438)'
 
     expect(container.querySelector('[data-testid="stock-new"]')).toBeNull();
   });
+
+  it('keeps stock-new disabled until booksRegime.effective resolves so pack/regime mismatches never open with the wrong account', async () => {
+    state.qc.clear();
+    state.slug = 'vn-co';
+    state.org = { slug: 'vn-co', localizationPack: 'vn', baseCurrency: 'VND', role: 'owner' };
+    // Pre-seed org.get so canWrite is true while booksRegime.effective stays pending on first render
+    state.qc.setQueryData(['org', 'get'], state.org);
+    state.booksRegime = { regime: 'us_gaap' };
+
+    const html = renderToStaticMarkup(
+      <QueryClientProvider client={state.qc}>
+        <OrgCurrencyProvider currency="VND">
+          <IntlProvider locale="en" messages={catalog('en')} timeZone="UTC">
+            <StockPage />
+          </IntlProvider>
+        </OrgCurrencyProvider>
+      </QueryClientProvider>,
+    );
+    const newBtn = /<button[^>]*data-testid="stock-new"[^>]*>/.exec(html)?.[0] ?? '';
+    expect(newBtn).not.toBe('');
+    expect(newBtn).toMatch(/\sdisabled(?:=""|(?=[\s>]))/);
+  });
 });

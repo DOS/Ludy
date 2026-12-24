@@ -82,7 +82,7 @@ interface GlInventoryBalances {
   waitingShortage1381: string;
 }
 
-/** Q1: Single sargable GL balance aggregate on regime inventory accounts, provision, and shortage as of `asOf`. */
+/** Q1: Single sargable GL balance aggregate on regime inventory accounts, provision, and dedicated shortage suspense (VN 1381) as of `asOf`. */
 async function readGlInventoryBalances(
   ctx: QueryContext,
   entity: string,
@@ -90,6 +90,14 @@ async function readGlInventoryBalances(
   regime: AccountingRegime,
 ): Promise<GlInventoryBalances> {
   const accounts = inventoryHealthAccountsFor(regime);
+  const shortageSelectSql =
+    accounts.shortage !== null
+      ? sql`COALESCE(pg_catalog.sum(l.debit - l.credit) FILTER (WHERE ${prefixConditionSql(sql.ref('l.account_code'), accounts.shortage)}), 0)::text`
+      : sql`'0'::text`;
+  const shortageWhereSql =
+    accounts.shortage !== null
+      ? sql`OR ${prefixConditionSql(sql.ref('l.account_code'), accounts.shortage)}`
+      : sql``;
   const { rows } = await sql<{
     gl_152: string;
     gl_153: string;
@@ -104,7 +112,7 @@ async function readGlInventoryBalances(
       COALESCE(pg_catalog.sum(l.debit - l.credit) FILTER (WHERE ${prefixConditionSql(sql.ref('l.account_code'), accounts.finishedGoods)}), 0)::text AS gl_155,
       COALESCE(pg_catalog.sum(l.debit - l.credit) FILTER (WHERE ${prefixConditionSql(sql.ref('l.account_code'), accounts.merchandise)}), 0)::text AS gl_156,
       COALESCE(pg_catalog.sum(l.credit - l.debit) FILTER (WHERE ${prefixConditionSql(sql.ref('l.account_code'), accounts.provision)}), 0)::text AS provision_2294,
-      COALESCE(pg_catalog.sum(l.debit - l.credit) FILTER (WHERE ${prefixConditionSql(sql.ref('l.account_code'), accounts.shortage)}), 0)::text AS shortage_1381
+      ${shortageSelectSql} AS shortage_1381
     FROM ludy_finance.journal_line l
     JOIN ludy_finance.journal_entry j
       ON j.org_id = l.org_id AND j.id = l.entry_id
@@ -117,7 +125,7 @@ async function readGlInventoryBalances(
         OR ${prefixConditionSql(sql.ref('l.account_code'), accounts.finishedGoods)}
         OR ${prefixConditionSql(sql.ref('l.account_code'), accounts.merchandise)}
         OR ${prefixConditionSql(sql.ref('l.account_code'), accounts.provision)}
-        OR ${prefixConditionSql(sql.ref('l.account_code'), accounts.shortage)}
+        ${shortageWhereSql}
       )`.execute(ctx.trx);
 
   const row = rows[0];
