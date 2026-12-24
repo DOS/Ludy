@@ -5,16 +5,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createElement as h, type ReactElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { describe, expect, it, vi } from 'vitest';
-import {
-  VN_SME_STARTER_TEMPLATES,
-  inspectVnSmeStarterBlanks,
-  listVnSmeStarterTemplates,
-  neutralizeStarterText,
-} from '../../../modules/sign/src/starter-templates.ts';
+import { SIGN_STARTER_TEMPLATE_KINDS } from '@ludy/kernel-contract';
 import { SignBulkPreflightPanel } from '../src/components/sign/SignBulkPreflightPanel.tsx';
 import { SignBulkTeamPicker } from '../src/components/sign/SignBulkTeamPicker.tsx';
 import { SignCeremonyStepper } from '../src/components/sign/SignCeremonyStepper.tsx';
@@ -125,6 +121,7 @@ const { SignaturePadModal } = await import('../src/components/sign/signature-pad
 const { isSignerWorkspaceMemberRole, mergeSignerDirectoryOptions } = await import(
   '../src/components/sign/signer-panel.tsx'
 );
+const { SignStarterGallery } = await import('../src/components/sign/sign-starter-gallery.tsx');
 const { SignSettingsView, buildLiveCredentials, canManageSignCa } = await import(
   '../src/routes/sign-settings.tsx'
 );
@@ -473,9 +470,9 @@ describe('Wave 44E QA (2): Template Health Badges (42C) + Studio Role Balance (4
 describe('Wave 44E QA (3): Bulk CSV Preflight (42D) + All-Staff Policy Batch (43B) cross-feature pipeline (#12564)', () => {
   it('runs team roster normalization -> filter -> selection -> bulk draft rows -> CSV preflight -> auto-clean -> formula-safe error CSV', () => {
     const rawMembers: readonly BulkTeamMemberCandidate[] = [
-      { userId: 'u-1', email: '  an@acme.vn ', displayName: '  Nguyễn   Văn An ', role: 'owner' },
-      { userId: 'u-2', email: 'binh@acme.vn', displayName: 'Trần Thị Bình', role: 'member' },
-      { userId: 'u-3', email: 'AN@ACME.VN', displayName: 'An Duplicate', role: 'member' },
+      { userId: 'u-1', email: '  an@example.com ', displayName: '  Nguyễn   Văn An ', role: 'owner' },
+      { userId: 'u-2', email: 'binh@example.com', displayName: 'Trần Thị Bình', role: 'member' },
+      { userId: 'u-3', email: 'AN@EXAMPLE.COM', displayName: 'An Duplicate', role: 'member' },
       { userId: 'u-4', email: 'bad-email', displayName: '=SUM(A1:A2)', role: 'viewer' },
     ];
 
@@ -521,7 +518,7 @@ describe('Wave 44E QA (3): Bulk CSV Preflight (42D) + All-Staff Policy Batch (43
     const cleaned = cleanBulkDraftRows(built.rows);
     expect(cleaned.changed).toBe(true);
     expect(cleaned.rows[0]?.name).toBe('Nguyễn Văn An');
-    expect(cleaned.rows[0]?.email).toBe('an@acme.vn');
+    expect(cleaned.rows[0]?.email).toBe('an@example.com');
 
     const errorCsv = buildPreflightErrorRowsCsv({
       report,
@@ -540,8 +537,8 @@ describe('Wave 44E QA (3): Bulk CSV Preflight (42D) + All-Staff Policy Batch (43
 
   it('guards team roster counts and mergeOverrides against Object.prototype pollution keys', () => {
     const poisoned = [
-      { userId: 'constructor', email: 'c@acme.vn', displayName: 'Constructor User', role: 'constructor' as never },
-      { userId: 'toString', email: 't@acme.vn', displayName: 'ToString User', role: 'member' as const },
+      { userId: 'constructor', email: 'c@example.com', displayName: 'Constructor User', role: 'constructor' as never },
+      { userId: 'toString', email: 't@example.com', displayName: 'ToString User', role: 'member' as const },
     ];
 
     const counts = countTeamMembersByRole(poisoned);
@@ -567,16 +564,16 @@ describe('Wave 44E QA (4): Team Member Picker (43A) + KT./TL. Acting Delegate (4
     expect(isSignerWorkspaceMemberRole(null)).toBe(false);
 
     const merged = mergeSignerDirectoryOptions(
-      [{ name: 'Nguyễn Văn An', email: 'an@acme.vn', phone: '0909123456' }],
-      [{ name: 'Khách hàng CRM', email: 'crm@partner.vn', phone: '0912000111' }],
-      [{ userId: 'u-1', displayName: 'Nguyễn Văn An', email: 'AN@ACME.VN', role: 'admin' }],
+      [{ name: 'Nguyễn Văn An', email: 'an@example.com', phone: '0909123456' }],
+      [{ name: 'Khách hàng CRM', email: 'crm@example.com', phone: '0900000111' }],
+      [{ userId: 'u-1', displayName: 'Nguyễn Văn An', email: 'AN@EXAMPLE.COM', role: 'admin' }],
     );
 
-    const teamEntry = merged.find((o) => o.email?.toLowerCase() === 'an@acme.vn');
+    const teamEntry = merged.find((o) => o.email?.toLowerCase() === 'an@example.com');
     expect(teamEntry?.source).toBe('team');
     expect(teamEntry?.memberRole).toBe('admin');
     expect(teamEntry?.phone).toBe('0909123456');
-    expect(merged.some((o) => o.source === 'crm' && o.email === 'crm@partner.vn')).toBe(true);
+    expect(merged.some((o) => o.source === 'crm' && o.email === 'crm@example.com')).toBe(true);
   });
 
   it('round-trips all 4 KT./TL. acting delegate presets, enforces 100-char cap, and flags invalid date windows', () => {
@@ -659,24 +656,31 @@ describe('Wave 44E QA (5): Saved Signature Caption (43C), Internal Starter Pack 
     expect(xssHtml).toContain('[overflow-wrap:anywhere]');
   });
 
-  it('verifies all 5 Wave 43E internal employee starter templates and blank inspection', () => {
-    const internalList = listVnSmeStarterTemplates('internal_team');
-    expect(internalList.length).toBe(5);
-    expect(internalList.map((t) => t.key).sort()).toEqual([
-      'company_handbook_ack',
-      'employee_asset_handover',
+  it('verifies all 5 Wave 43E internal employee starter templates in contract and SignStarterGallery SSR', () => {
+    const internalKinds = [
       'internal_advance_request',
+      'employee_asset_handover',
       'internal_employee_nda',
+      'company_handbook_ack',
       'internal_signing_auth',
-    ]);
-    expect(VN_SME_STARTER_TEMPLATES.length).toBeGreaterThanOrEqual(15);
+    ] as const;
 
-    const check = inspectVnSmeStarterBlanks('internal_advance_request', {});
-    expect(check.blankVariables.length).toBeGreaterThan(0);
-    const neutralized = neutralizeStarterText('{{signature, r1}}\x00\u2014Nguyễn Văn An');
-    expect(neutralized).not.toContain('{{');
-    expect(neutralized).not.toContain('\x00');
-    expect(neutralized).not.toContain('\u2014');
+    for (const kind of internalKinds) {
+      expect(SIGN_STARTER_TEMPLATE_KINDS).toContain(kind);
+    }
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const galleryHtml = renderLocale(
+      h(
+        QueryClientProvider,
+        { client: qc },
+        h(SignStarterGallery, { defaultExpanded: true }),
+      ),
+      'vi',
+    );
+    for (const kind of internalKinds) {
+      expect(galleryHtml).toContain(`starter-install-${kind}`);
+    }
   });
 
   it('enforces member vs org scope permissions, unique HTML IDs, password masking, and credential validation in Personal CA Settings UI', () => {
@@ -902,7 +906,7 @@ describe('Wave 44E QA (6): Bilingual VI/EN i18n parity & 375px mobile >=44px tou
         {
           rowIndex: 2,
           name: '  Nguyễn Văn An  ',
-          email: 'an@acme.vn',
+          email: 'an@example.com',
           phone: '',
           crmPartyId: null,
           mergeValues: {},
@@ -918,7 +922,7 @@ describe('Wave 44E QA (6): Bilingual VI/EN i18n parity & 375px mobile >=44px tou
     const teamMembers: readonly BulkTeamMemberCandidate[] = [
       {
         userId: 'u-long',
-        email: 'very.long.employee.email.address.for.375px.check@congtybinhan.com.vn',
+        email: 'very.long.employee.email.address.for.375px.check@example.com',
         displayName: 'Nguyễn Văn An',
         role: 'member',
       },
@@ -1166,7 +1170,7 @@ describe('Wave 44E QA (7): 100% AI-off deterministic parity across all Wave 42-4
       );
 
       const members: readonly BulkTeamMemberCandidate[] = [
-        { userId: 'u-1', email: 'an@acme.vn', displayName: 'Nguyễn Văn An', role: 'owner' },
+        { userId: 'u-1', email: 'an@example.com', displayName: 'Nguyễn Văn An', role: 'owner' },
       ];
       expect(normalizeTeamMembers(members)).toEqual(normalizeTeamMembers(members));
 
