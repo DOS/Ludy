@@ -172,11 +172,7 @@ export function BalanceConfirmView({
         <h1 className="break-words text-xl font-semibold text-foreground">{t('heading')}</h1>
       )}
 
-      {state.kind === 'loading' && (
-        <div role="status" aria-live="polite">
-          <Spinner />
-        </div>
-      )}
+      {state.kind === 'loading' && <Spinner />}
 
       {state.kind === 'invalid' && (
         <div
