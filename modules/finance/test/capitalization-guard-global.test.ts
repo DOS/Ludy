@@ -311,7 +311,8 @@ describe('Capitalization Guard Global detection and decimal reclassification pro
     expect(report.summary.prepaidExposureVnd).toBe('2499.99');
     expect(report.summary.totalAtRiskVnd).toBe('8250.74');
 
-    // Strips foreign currency amounts ($/€/£/USD/EUR/GBP) from fallback sanitizedDescription.
+    // Strips foreign currency amounts ($/US$/A$/S$/HK$/€/£/USD/EUR/GBP) from fallback sanitizedDescription
+    // and matches plural English equipment/furniture nouns in prepaid heuristics and useful-life estimates.
     const piiReport = detectCapitalizationCandidates({
       legalEntityId: LE_ID,
       regime: 'us_gaap',
@@ -326,17 +327,28 @@ describe('Capitalization Guard Global detection and decimal reclassification pro
         makeGlobalLine({
           entryId: ENTRY_A,
           debitAmount: '3250.75',
-          description: 'Rack server $3250.75 USD 2500 €1800 £2000.50',
+          description: 'Dell laptops x2 US$3250.75 A$2500 S$1800 HK$9500 €1800 £2000.50',
+        }),
+        makeGlobalLine({
+          entryId: ENTRY_B,
+          debitAmount: '1800.00',
+          description: 'Standing desks and ergonomic chairs for office',
         }),
       ],
       priorReclassifications: [],
     });
-    const sanitized = piiReport.candidates[0]?.sanitizedDescription ?? '';
-    expect(sanitized).toContain('Rack server');
-    expect(sanitized).not.toContain('3250.75');
-    expect(sanitized).not.toContain('2500');
-    expect(sanitized).not.toContain('1800');
-    expect(sanitized).not.toContain('2000.50');
+    expect(piiReport.candidates).toHaveLength(2);
+    const laptopsCand = piiReport.candidates[0]!;
+    expect(laptopsCand.classification.usefulLifeMonths).toBe(36);
+    expect(laptopsCand.sanitizedDescription).toContain('Dell laptops');
+    expect(laptopsCand.sanitizedDescription).not.toContain('3250.75');
+    expect(laptopsCand.sanitizedDescription).not.toContain('2500');
+    expect(laptopsCand.sanitizedDescription).not.toContain('1800');
+    expect(laptopsCand.sanitizedDescription).not.toContain('9500');
+    expect(laptopsCand.sanitizedDescription).not.toContain('2000.50');
+    const furnitureCand = piiReport.candidates[1]!;
+    expect(furnitureCand.kind).toBe('prepaid_candidate');
+    expect(furnitureCand.matchedKeywords).toContain('office_furniture_appliance');
   });
 
   it('supports GBP (UK GAAP), EUR and JPY (IFRS for SMEs), 1220 WIP lines, and 3-decimal KWD precision', () => {

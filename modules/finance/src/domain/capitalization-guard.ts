@@ -191,17 +191,17 @@ const PREPAID_HEURISTIC_RULES: readonly HeuristicRule[] = [
   {
     label: 'it_hardware',
     pattern:
-      /\b(?:laptop|macbook|may tinh|workstation|server|may chu|man hinh|monitor|may in|printer|may chieu|projector|may photocopy|photocopier|may scan|scanner|may cham cong|camera|router|switch|nas|ups|ipad|tablet)\b/i,
+      /\b(?:laptops?|macbooks?|may tinh|workstations?|servers?|may chu|man hinh|monitors?|may in|printers?|may chieu|projectors?|may photocopy|photocopiers?|may scan|scanners?|may cham cong|cameras?|routers?|switch(?:es)?|nas|ups|ipads?|tablets?)\b/i,
   },
   {
     label: 'office_furniture_appliance',
     pattern:
-      /\b(?:dieu hoa|may lanh|air conditioner|tu lanh|ban ghe|tu ke|noi that|furniture|desk|chair|cabinet|machinery|may moc)\b/i,
+      /\b(?:dieu hoa|may lanh|air conditioners?|tu lanh|ban ghe|tu ke|noi that|furniture|desks?|chairs?|cabinets?|machinery|may moc)\b/i,
   },
   {
     label: 'software_subscription',
     pattern:
-      /\b(?:phan mem|software|ban quyen|license|licence|subscription|goi nam|gia han nam|annual|yearly|saas|cloud|hosting|ten mien|domain)\b/i,
+      /\b(?:phan mem|software|ban quyen|licen[sc]es?|subscriptions?|goi nam|gia han nam|annual|yearly|saas|cloud|hosting|ten mien|domains?)\b/i,
   },
   {
     label: 'insurance_rent_prepaid',
@@ -216,13 +216,13 @@ const PREPAID_HEURISTIC_RULES: readonly HeuristicRule[] = [
 ];
 
 const INTANGIBLE_ASSET_RE =
-  /\b(?:phan mem|software|ban quyen|license|licence|erp|crm license|quyen su dung dat|thuong hieu|trademark|sang che|patent|copyright|website|source code|ma nguon|ung dung|app development)\b/i;
+  /\b(?:phan mem|software|ban quyen|licen[sc]es?|erp|crm licen[sc]es?|quyen su dung dat|thuong hieu|trademarks?|sang che|patents?|copyrights?|websites?|source code|ma nguon|ung dung|app development)\b/i;
 
 const IT_OR_SOFTWARE_RE =
-  /\b(?:laptop|macbook|may tinh|pc|server|may chu|workstation|phan mem|software|ban quyen|license|licence|erp|website|app)\b/i;
-const VEHICLE_RE = /\b(?:o to|xe tai|xe hoi|xe ban tai|vehicle|truck|van|car)\b/i;
+  /\b(?:laptops?|macbooks?|may tinh|pcs?|servers?|may chu|workstations?|phan mem|software|ban quyen|licen[sc]es?|erp|websites?|apps?)\b/i;
+const VEHICLE_RE = /\b(?:o to|xe tai|xe hoi|xe ban tai|vehicles?|trucks?|vans?|cars?)\b/i;
 const ANNUAL_SERVICE_PREPAID_RE =
-  /\b(?:bao hiem(?!\s+(?:xa hoi|y te|that nghiep))|insurance|thue van phong|office rent|rent|lease|subscription|gia han|annual|yearly|12 thang|1 nam|domain|ten mien|hosting|cloud|saas)\b/i;
+  /\b(?:bao hiem(?!\s+(?:xa hoi|y te|that nghiep))|insurance|thue van phong|office rent|rent|leases?|subscriptions?|gia han|annual|yearly|12 thang|1 nam|domains?|ten mien|hosting|cloud|saas)\b/i;
 const PERIOD_SERVICE_HINT_RE =
   /\b(?:marketing|quang cao|ads|facebook ads|google ads|tiktok ads|truyen thong|pr|event|su kien|tu van|consulting|outsourcing|gia cong|dich vu|service fee|audit|kiem toan|luat su|legal fee)\b/i;
 
@@ -235,7 +235,7 @@ const FALLBACK_EMAIL_RE =
 const FALLBACK_FORMATTED_MONEY_RE =
   /(?<![\p{L}\p{N}])\d{1,3}(?:[.,\s]\d{3})+(?:[.,]\d{1,4})?(?:\s*(?:đ|₫|vnđ|vnd|đồng|dong))?(?![\p{L}\p{N}])/giu;
 const FALLBACK_FOREIGN_MONEY_RE =
-  /(?<![\p{L}\p{N}])(?:(?:[$€£¥]|(?:usd|eur|gbp|jpy|krw|cny|sgd|thb|aud|cad|hkd|aed|nzd|inr|kwd|bhd|clf))\s*\d+(?:[.,]\d+)?|\d+(?:[.,]\d+)?\s*(?:[$€£¥]|(?:usd|eur|gbp|jpy|krw|cny|sgd|thb|aud|cad|hkd|aed|nzd|inr|kwd|bhd|clf)))(?![\p{L}\p{N}])/giu;
+  /(?<![\p{L}\p{N}])(?:(?:(?:us|au|ca|sg|hk|nz|a|c|s)\$|[$€£¥]|(?:usd|eur|gbp|jpy|krw|cny|sgd|thb|aud|cad|hkd|aed|nzd|inr|kwd|bhd|clf))\s*\d+(?:[.,]\d+)?|\d+(?:[.,]\d+)?\s*(?:(?:us|au|ca|sg|hk|nz|a|c|s)\$|[$€£¥]|(?:usd|eur|gbp|jpy|krw|cny|sgd|thb|aud|cad|hkd|aed|nzd|inr|kwd|bhd|clf)))(?![\p{L}\p{N}])/giu;
 const FALLBACK_LONG_DIGITS_RE = /(?<![\p{L}\p{N}])\d{7,20}(?:-\d{3})?(?![\p{L}\p{N}])/gu;
 const FALLBACK_LABEL_RE =
   /(?<![\p{L}\p{N}])(?:mst|mã\s+số\s+thuế|ma\s+so\s+thue|stk|tknh|số\s+tài\s+khoản|so\s+tai\s+khoan|lh|liên\s+hệ)\s*[:#.-]?\s*/giu;

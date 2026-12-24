@@ -409,4 +409,92 @@ describe('TT45 Capitalization Guard Ly classifier (#10815)', () => {
       expect(res.items[0]?.verdict).toBe('valid_period_service');
     }
   });
+
+  it('supports Global pack accounts (6100/6200/6300/1220), strips foreign currency amounts, and rejects Circular 45 leakage (#12440)', async () => {
+    const cleaned = sanitizeCapitalizationDescription(
+      'Dell laptops US$3250.75 A$2500 S$1800 HK$9500 USD 2500 €1800 £2000.50 from Acme Corp.',
+    );
+    expect(cleaned).toContain('Dell laptops');
+    expect(cleaned).not.toContain('3250.75');
+    expect(cleaned).not.toContain('2500');
+    expect(cleaned).not.toContain('1800');
+    expect(cleaned).not.toContain('9500');
+    expect(cleaned).not.toContain('2000.50');
+    expect(cleaned).not.toContain('Acme');
+
+    const globalFacts: CapGuardClassifyFacts = {
+      language: 'en',
+      candidates: [
+        {
+          row: 1,
+          sanitizedDescription: 'Dell laptops x2 for engineering team',
+          amountBand: '15m_to_30m',
+          accountPrefix: '6200',
+        },
+        {
+          row: 2,
+          sanitizedDescription: 'Rack servers for production cluster',
+          amountBand: '30m_to_100m',
+          accountPrefix: '6300',
+        },
+      ],
+    };
+
+    const prompt = capitalizationGuardClassifyPrompt(globalFacts);
+    expect(prompt).toContain('1500/1600');
+    expect(prompt).toContain('1300');
+    expect(prompt).toContain('amountBand=below_policy_high');
+    expect(prompt).toContain('amountBand=at_or_above_policy_low');
+    expect(prompt).not.toMatch(/TT45|TT96|15m_to_30m|30m_to_100m/);
+
+    const fallback = deterministicCapitalizationGuardClassifyFallback(globalFacts);
+    expect(fallback).toHaveLength(2);
+    expect(fallback[0]?.verdict).toBe('prepaid_242');
+    expect(fallback[0]?.reason).toContain('1300');
+    expect(fallback[0]?.reason).not.toMatch(/Circular 96|242/);
+    expect(fallback[1]?.verdict).toBe('tscd_211_213');
+    expect(fallback[1]?.usefulLifeMonths).toBe(36);
+    expect(fallback[1]?.reason).toContain('1500/1600');
+    expect(fallback[1]?.reason).not.toMatch(/Circular 45|211/);
+
+    // Accepts valid international 1500/1600 and 1300 advisory reasons.
+    expect(
+      checkCapitalizationGuardClassifyOutput(globalFacts, {
+        items: [
+          {
+            row: 1,
+            verdict: 'prepaid_242',
+            usefulLifeMonths: 24,
+            confidence: 'medium',
+            reason: 'Suggested prepaid expense allocation via 1300 over 24 months; review policy.',
+          },
+          {
+            row: 2,
+            verdict: 'tscd_211_213',
+            usefulLifeMonths: 36,
+            confidence: 'medium',
+            reason: 'Suggested fixed asset capitalization to 1500 over 36 months; review invoice scope.',
+          },
+        ],
+      }),
+    ).toMatchObject({ kind: 'suggestions' });
+
+    // Rejects Circular 45 or TK 211 leakage on Global facts.
+    expect(
+      checkCapitalizationGuardClassifyOutput(
+        { language: 'en', candidates: [globalFacts.candidates[1]!] },
+        {
+          items: [
+            {
+              row: 2,
+              verdict: 'tscd_211_213',
+              usefulLifeMonths: 36,
+              confidence: 'medium',
+              reason: 'Suggested capitalization to 211 under Circular 45.',
+            },
+          ],
+        },
+      ),
+    ).toEqual({ kind: 'none', code: 'FORMAT' });
+  });
 });

@@ -127,9 +127,16 @@ const FORMATTED_MONEY_RE =
 const CURRENCY_AMOUNT_RE =
   /(?<![\p{L}\p{N}])\d+(?:[.,]\d+)?\s*(?:đ|₫|vnđ|vnd|đồng|dong|triệu|trieu|tr)(?![\p{L}\p{N}])/giu;
 const FOREIGN_CURRENCY_AMOUNT_RE =
-  /(?<![\p{L}\p{N}])(?:(?:[$€£¥]|(?:usd|eur|gbp|jpy|krw|cny|sgd|thb|aud|cad|hkd|aed|nzd|inr|kwd|bhd|clf))\s*\d+(?:[.,]\d+)?|\d+(?:[.,]\d+)?\s*(?:[$€£¥]|(?:usd|eur|gbp|jpy|krw|cny|sgd|thb|aud|cad|hkd|aed|nzd|inr|kwd|bhd|clf)))(?![\p{L}\p{N}])/giu;
+  /(?<![\p{L}\p{N}])(?:(?:(?:us|au|ca|sg|hk|nz|a|c|s)\$|[$€£¥]|(?:usd|eur|gbp|jpy|krw|cny|sgd|thb|aud|cad|hkd|aed|nzd|inr|kwd|bhd|clf))\s*\d+(?:[.,]\d+)?|\d+(?:[.,]\d+)?\s*(?:(?:us|au|ca|sg|hk|nz|a|c|s)\$|[$€£¥]|(?:usd|eur|gbp|jpy|krw|cny|sgd|thb|aud|cad|hkd|aed|nzd|inr|kwd|bhd|clf)))(?![\p{L}\p{N}])/giu;
 const GLOBAL_VN_STATUTE_RE =
   /(?:circular\s*(?:45|96)|thông\s*tư\s*(?:45|96)|tt\s*(?:45|96)|tt-btc|(?<![\p{L}\p{N}])(?:211|213|242)(?![\p{L}\p{N}]))/iu;
+const GLOBAL_AMOUNT_BAND_LABELS: Readonly<Record<CapGuardAmountBand, string>> = {
+  '10m_to_15m': 'below_policy_low',
+  '15m_to_30m': 'below_policy_high',
+  '30m_to_100m': 'at_or_above_policy_low',
+  '100m_to_500m': 'at_or_above_policy_medium',
+  over_500m: 'at_or_above_policy_high',
+};
 const LONG_DIGIT_RUN_RE = /(?<![\p{L}\p{N}])\d{7,20}(?![\p{L}\p{N}])/gu;
 const CONTROL_CHAR_RE = /\p{Cc}+/gu;
 
@@ -199,10 +206,10 @@ function normalizeAscii(text: string): string {
 }
 
 const IT_OR_SOFTWARE_RE =
-  /\b(?:laptop|macbook|may tinh|pc|server|may chu|workstation|phan mem|software|ban quyen|license|licence|erp|website|app)\b/i;
-const VEHICLE_RE = /\b(?:o to|xe tai|xe hoi|xe ban tai|vehicle|truck|van|car)\b/i;
+  /\b(?:laptops?|macbooks?|may tinh|pcs?|servers?|may chu|workstations?|phan mem|software|ban quyen|licen[sc]es?|erp|websites?|apps?)\b/i;
+const VEHICLE_RE = /\b(?:o to|xe tai|xe hoi|xe ban tai|vehicles?|trucks?|vans?|cars?)\b/i;
 const ANNUAL_SERVICE_PREPAID_RE =
-  /\b(?:bao hiem|insurance|thue van phong|office rent|rent|lease|subscription|gia han|annual|yearly|12 thang|1 nam|domain|ten mien|hosting|cloud|saas)\b/i;
+  /\b(?:bao hiem|insurance|thue van phong|office rent|rent|leases?|subscriptions?|gia han|annual|yearly|12 thang|1 nam|domains?|ten mien|hosting|cloud|saas)\b/i;
 const PERIOD_SERVICE_HINT_RE =
   /\b(?:marketing|quang cao|ads|facebook ads|google ads|tiktok ads|truyen thong|pr|event|su kien|tu van|consulting|outsourcing|gia cong|dich vu|service fee|audit|kiem toan|luat su|legal fee)\b/i;
 
@@ -371,6 +378,7 @@ export function capitalizationGuardClassifyInstructions(language: 'vi' | 'en', i
     return [
       'You are Ly, the accounting coworker classifying direct-expensed debit lines under international SME capitalization policy (US GAAP, UK GAAP, or IFRS for SMEs).',
       'For each numbered row, classify into exactly one verdict: "tscd_211_213" (tangible fixed asset 1500 or intangible asset 1600), "prepaid_242" (multi-period prepaid expense 1300), or "valid_period_service" (single-period service such as marketing, consulting, outsourcing, or recurring period utilities).',
+      'The amountBand field is a relative policy tier: rows with amountBand "below_policy_low" or "below_policy_high" are below the capitalization policy threshold and must NEVER be classified as "tscd_211_213" (use only "prepaid_242" or "valid_period_service").',
       `Set usefulLifeMonths to an integer in ${CAP_GUARD_TSCD_MIN_MONTHS}..${CAP_GUARD_TSCD_MAX_MONTHS} for "tscd_211_213", an integer in ${CAP_GUARD_PREPAID_MIN_MONTHS}..${CAP_GUARD_PREPAID_MAX_MONTHS} for "prepaid_242", or null for "valid_period_service".`,
       `Write one short hedged advisory reason in plain ${langName} (<= ${CAP_GUARD_REASON_MAX} characters, e.g. "Suggested..." or "Gợi ý..."). Do not cite Vietnam Circular 45/96 or accounts 211/213/242.`,
       'Never state exact currency amounts, dates, vendor names, tax codes, URLs, markdown, HTML, or claim anything was posted or reclassified. A human accountant reviews and approves every entry.',
@@ -391,7 +399,8 @@ export function capitalizationGuardClassifyPrompt(facts: CapGuardClassifyFacts):
   const isGlobal = isGlobalClassifyFacts(facts);
   const lines = facts.candidates.map((c) => {
     const safeDesc = sanitizeCapitalizationDescription(c.sanitizedDescription);
-    return `Row ${c.row}: accountPrefix=${c.accountPrefix}, amountBand=${c.amountBand}, item="${safeDesc.replaceAll('"', "'")}"`;
+    const bandLabel = isGlobal ? GLOBAL_AMOUNT_BAND_LABELS[c.amountBand] : c.amountBand;
+    return `Row ${c.row}: accountPrefix=${c.accountPrefix}, amountBand=${bandLabel}, item="${safeDesc.replaceAll('"', "'")}"`;
   });
   return [
     isGlobal
