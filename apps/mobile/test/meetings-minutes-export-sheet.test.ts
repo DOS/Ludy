@@ -41,7 +41,7 @@ describe('buildMinutesExport', () => {
   });
 
   it('strips emails, media links and long dashes', () => {
-    expect(scrubExportText('a@b.co https://x.test/a?ticket=1 www.y.test meet.host.test/abc /api/meetings/x/audio?ticket=2 \u2013 \u2014')).not.toMatch(/@|ticket|www|meet\.|\u2013|\u2014/);
+    expect(scrubExportText('a@example.com https://x.test/a?ticket=1 www.y.test meet.host.test/abc /api/meetings/x/audio?ticket=2 \u2013 \u2014')).not.toMatch(/@|ticket|www|meet\.|\u2013|\u2014/);
   });
 
   it('removes links with a port, query or parentheses', () => {
