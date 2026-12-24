@@ -1499,7 +1499,7 @@ export function ProjectMaterialReceiptsPanel({
 
   const scopedDetail: ProjectMaterialReceiptDetail | null = useMemo(() => {
     if (
-      detailQuery.data &&
+      detailQuery.data?.receipt &&
       detailQuery.data.receipt.projectId === projectId &&
       detailQuery.data.receipt.id === selectedReceiptId
     ) {

@@ -543,6 +543,9 @@ describe('ProjectMaterialReceiptsPanel SSR & RBAC rendering', () => {
     expect(archivedHtml).not.toContain('data-testid="material-receipt-decide-btn"');
     expect(archivedHtml).not.toContain('data-testid="material-receipt-delete-btn"');
 
+    // Clear query cache between SSR renders sharing PROJECT_ID so EUR initialData is not shadowed
+    rpcState.queryClient.clear();
+
     const approvedReceipt = sampleReceipt({
       status: 'approved',
       expenseId: EXPENSE_ID,
@@ -694,7 +697,9 @@ describe('ProjectMaterialReceiptsPanel interactive mounted flows', () => {
       setFakeInputValue(findTestId('material-receipt-form-budget-line')!, BOQ_1_ID);
     });
 
-    expect(findTestId('material-receipt-form-preview-total')?.textContent).toContain('18.562.500');
+    expect(findTestId('material-receipt-form-preview-total')?.textContent).toContain(
+      formatMoney('18562500', activeLocale(), 'VND'),
+    );
 
     await act(async () => {
       submitFakeForm(findTestId('material-receipt-form-submit')!);
@@ -1113,6 +1118,9 @@ describe('ProjectMaterialReceiptsPanel interactive mounted flows', () => {
     rpcState.createError = { data: { code: 'PROJECT_BUDGET_LINE_ARCHIVED' } };
     rpcState.queryHandler = async (path) => {
       if (path === 'projects.materialReceipts.list') return sampleListResult([]);
+      if (path === 'projects.materialReceipts.get') {
+        return sampleDetailResult(sampleReceipt({ id: RECEIPT_2_ID }));
+      }
       if (path === 'projects.budgetLines.list') return { lines: linesState };
       if (path === 'projects.siteLogs.list') return { items: [sampleSiteLog()] };
       return {};
