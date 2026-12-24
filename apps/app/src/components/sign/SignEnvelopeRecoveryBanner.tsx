@@ -15,7 +15,6 @@ import {
   type EnvelopeRecoverySignerLike,
 } from '../../features/sign/envelope-recovery.ts';
 import { useFormat } from '../../i18n/provider.tsx';
-import { errorMessage } from '../../lib/api.ts';
 import { ErrorText } from '../ui.tsx';
 
 export interface SignEnvelopeRecoveryBannerProps {
@@ -239,7 +238,7 @@ export function SignEnvelopeRecoveryBanner({
       }
     } catch (err) {
       if (scopeKeyRef.current === actionScope) {
-        const msg = errorMessage(err) || t('recoverFailedFallback');
+        const msg = err instanceof Error && err.message ? err.message : t('recoverFailedFallback');
         setSubmitError(msg);
         setAnnouncement(msg);
       }
