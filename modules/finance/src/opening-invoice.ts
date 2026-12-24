@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The open invoices behind an opening balance (#6898, Refs #689). The opening entry holds ONE amount per customer (131) or supplier (331); an invoice still open on the switch date could not age, be reminded or enter the
-// forecast. This file keeps the breakdown a person enters, in ludy_finance.opening_invoice, one row per invoice hanging on one line of the opening entry in force of the entity:
-// - finance.opening_invoice.list (every member): the lines of that opening entry that may take invoices (a debit line on 131*, a credit line on 331*, with a party), each with its invoices, what they add up to and
+// The open invoices behind an opening balance (#6898, Refs #689, #12512). The opening entry holds ONE amount per customer (131 on VN, 1100 on Global) or supplier (331 on VN, 2000 on Global); an invoice still open on
+// the switch date could not age, be reminded or enter the forecast. This file keeps the breakdown a person enters, in ludy_finance.opening_invoice, one row per invoice hanging on one line of the opening entry in force of the entity:
+// - finance.opening_invoice.list (every member): the lines of that opening entry that may take invoices (a debit line on AR, a credit line on AP, with a party), each with its invoices, what they add up to and
 //   what of the line they leave. Rows that hang on a REVERSED opening entry count for nothing (the readers join the entry in force only); their number is shown so the person knows to enter them again.
 // - finance.opening_invoice.replace (R2, owners and admins, a human actor, audited): swaps the whole breakdown of one party's line on one account in one transaction; an empty list clears it. It posts nothing and moves
-//   no money. The rules are the database's (migration 20270506100000: the line is an opening line on the right side, the invoices add up to at most the line, the issue date is on or before the opening date) and are
+//   no money. The rules are the database's (opening_invoice_check trigger: the line is an opening line on the right side for the entity's effective regime, the invoices add up to at most the line, the issue date is on or before the opening date) and are
 //   checked here first, so a person gets a sentence and not a constraint name. Writers of one line queue on the advisory lock the database trigger takes too (re-entrant in one transaction).
 // No settlement is stored: the aging readers lay the party's CURRENT balance over these invoices like over any other, newest first, so receipts settle the oldest ones first; what the breakdown leaves of the line has
-// no due date and stays as it is today (never guessed). Amounts are whole VND decimal strings through decimal.js, never JS numbers.
+// no due date and stays as it is today (never guessed). Amounts are book-currency decimal strings validated against minorUnits(bookCurrency) through decimal.js, never JS numbers.
 import { sql } from 'kysely';
 import {
   zOpeningInvoiceCarryOverInput,
@@ -17,6 +17,7 @@ import {
   zOpeningInvoiceListResult,
   zOpeningInvoiceReplace,
   zOpeningInvoiceReplaceResult,
+  type AccountingRegime,
   type OpeningInvoiceCarryOverFittingItem,
   type OpeningInvoiceCarryOverInput,
   type OpeningInvoiceCarryOverPreviewResult,
@@ -32,10 +33,13 @@ import { DomainError, defineCommand, defineQuery, type QueryContext } from '@lud
 import { Decimal } from '@ludy/l10n-vn';
 import { prefixConditionSql } from './account-prefix-sql.ts';
 import { assertBookAmount, orgBookCurrency } from './book-currency.ts';
+import { dayAfter } from './books.ts';
+import { accountFor } from './domain/account-map.ts';
 import { canonical } from './domain/money.ts';
 import { OPENING_BALANCE_SOURCE } from './domain/opening-balance.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { openingEntryInForce } from './opening-balance.ts';
+import { effectiveBooksRegime } from './statements-regime.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const MANAGERS: readonly MemberRole[] = ['owner', 'admin'];
@@ -44,17 +48,34 @@ const MANAGERS: readonly MemberRole[] = ['owner', 'admin'];
 const LINES_MAX = 1000;
 const INVOICES_MAX = 5000;
 
+export interface OpeningAccountPrefixes {
+  receivable: string;
+  payable: string;
+}
+
+export function openingAccountPrefixes(regime: AccountingRegime): OpeningAccountPrefixes {
+  return {
+    receivable: accountFor(regime, 'accounts_receivable'),
+    payable: accountFor(regime, 'accounts_payable'),
+  };
+}
+
 const noOpeningEntry = () => new DomainError('OPENING_INVOICE_NO_OPENING_ENTRY', 409, 'Pháp nhân này chưa có bút toán số dư đầu kỳ; hãy ghi sổ số dư đầu kỳ trước khi chia theo hóa đơn');
-const noOpeningLine = () =>
-  new DomainError(
+const noOpeningLine = (regime: AccountingRegime = 'tt133') => {
+  const { receivable, payable } = openingAccountPrefixes(regime);
+  return new DomainError(
     'OPENING_INVOICE_NO_OPENING_LINE',
     404,
-    'Không có dòng số dư đầu kỳ phải thu (131, bên Nợ) hoặc phải trả (331, bên Có) của đối tượng này trên tài khoản đã chọn; chỉ chia được các dòng đó theo hóa đơn',
+    `Không có dòng số dư đầu kỳ phải thu (${receivable}, bên Nợ) hoặc phải trả (${payable}, bên Có) của đối tượng này trên tài khoản đã chọn; chỉ chia được các dòng đó theo hóa đơn`,
   );
+};
 const usersOnly = () => new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới chia số dư đầu kỳ theo hóa đơn');
 
-// 131 is the receivables (a debit balance is owed to the entity), 331 the payables (a credit balance is owed by it): the side of the line an invoice breaks down.
-const sideOfAccount = (accountCode: string): 'receivable' | 'payable' | null => (accountCode.startsWith('131') ? 'receivable' : accountCode.startsWith('331') ? 'payable' : null);
+// AR (131 on VN, 1100 on Global) is receivable (debit balance), AP (331 on VN, 2000 on Global) is payable (credit balance).
+export function sideOfAccount(accountCode: string, regime: AccountingRegime = 'tt133'): 'receivable' | 'payable' | null {
+  const { receivable, payable } = openingAccountPrefixes(regime);
+  return accountCode.startsWith(receivable) ? 'receivable' : accountCode.startsWith(payable) ? 'payable' : null;
+}
 
 async function listOpeningInvoices(ctx: QueryContext, input: OpeningInvoiceList): Promise<OpeningInvoiceListResult> {
   const entity = await resolveLegalEntity(ctx, input.legalEntityId);
@@ -69,6 +90,9 @@ async function listOpeningInvoices(ctx: QueryContext, input: OpeningInvoiceList)
   const inertInvoices = Number(inert?.n ?? 0);
   if (!opening) return zOpeningInvoiceListResult.parse({ legalEntityId: entity, openingEntry: null, lines: [], inertInvoices, truncated: false });
 
+  const { regime } = await effectiveBooksRegime(ctx, entity, dayAfter(opening.entryDate));
+  const { receivable: arPrefix, payable: apPrefix } = openingAccountPrefixes(regime);
+
   const lineRows = await ctx.trx
     .selectFrom('ludy_finance.journal_line as l')
     .innerJoin('ludy_kernel.party as p', (join) => join.onRef('p.org_id', '=', 'l.org_id').onRef('p.id', '=', 'l.party_id'))
@@ -77,7 +101,7 @@ async function listOpeningInvoices(ctx: QueryContext, input: OpeningInvoiceList)
     .where('l.entry_id', '=', opening.id)
     // One parenthesized term: kysely joins the where clauses with AND, so an OR outside the parentheses would escape the org and entry filters.
     .where(
-      sql<boolean>`((${prefixConditionSql(sql.ref('l.account_code'), '131')} AND l.debit > 0) OR (${prefixConditionSql(sql.ref('l.account_code'), '331')} AND l.credit > 0))`,
+      sql<boolean>`((${prefixConditionSql(sql.ref('l.account_code'), arPrefix)} AND l.debit > 0) OR (${prefixConditionSql(sql.ref('l.account_code'), apPrefix)} AND l.credit > 0))`,
     )
     .orderBy('l.account_code')
     .orderBy('p.name')
@@ -107,7 +131,7 @@ async function listOpeningInvoices(ctx: QueryContext, input: OpeningInvoiceList)
     legalEntityId: entity,
     openingEntry: { id: opening.id, entryDate: opening.entryDate },
     lines: lines.map((l) => {
-      const side = sideOfAccount(l.account_code) ?? 'receivable';
+      const side = sideOfAccount(l.account_code, regime) ?? 'receivable';
       const amount = new Decimal(side === 'receivable' ? l.debit : l.credit);
       const invoices = byLine.get(l.line_no) ?? [];
       const invoiced = invoices.reduce((sum, i) => sum.plus(i.amount), new Decimal(0));
@@ -151,8 +175,9 @@ export const openingInvoiceReplace = defineCommand({
     ]);
     const opening = await openingEntryInForce(ctx, entity);
     if (!opening) throw noOpeningEntry();
-    const side = sideOfAccount(input.accountCode);
-    if (side === null) throw noOpeningLine();
+    const { regime } = await effectiveBooksRegime(ctx, entity, dayAfter(opening.entryDate));
+    const side = sideOfAccount(input.accountCode, regime);
+    if (side === null) throw noOpeningLine(regime);
 
     // The party's line of the opening entry on that account, on the side an open invoice sits on.
     const line = await ctx.trx
@@ -164,7 +189,7 @@ export const openingInvoiceReplace = defineCommand({
       .where('l.party_id', '=', input.partyId)
       .where(side === 'receivable' ? sql<boolean>`l.debit > 0` : sql<boolean>`l.credit > 0`)
       .executeTakeFirst();
-    if (!line) throw noOpeningLine();
+    if (!line) throw noOpeningLine(regime);
     const cap = new Decimal(side === 'receivable' ? line.debit : line.credit);
 
     // The checks a person can fix, before anything is written.
@@ -195,10 +220,17 @@ export const openingInvoiceReplace = defineCommand({
       return { invoiceNumber, issueDate: invoice.issueDate, dueDate: invoice.dueDate, amount: canonical(amount) };
     });
     if (total.greaterThan(cap)) {
-      throw new DomainError('OPENING_INVOICE_EXCEEDS_LINE', 422, `Các hóa đơn cộng lại ${canonical(total)} đồng, vượt số dư đầu kỳ ${canonical(cap)} đồng của đối tượng này`, {
-        lineAmount: canonical(cap),
-        invoiced: canonical(total),
-      });
+      const unit = bookCurrency === 'VND' ? 'đồng' : bookCurrency;
+      throw new DomainError(
+        'OPENING_INVOICE_EXCEEDS_LINE',
+        422,
+        `Các hóa đơn cộng lại ${canonical(total)} ${unit}, vượt số dư đầu kỳ ${canonical(cap)} ${unit} của đối tượng này`,
+        {
+          lineAmount: canonical(cap),
+          invoiced: canonical(total),
+          currency: bookCurrency,
+        },
+      );
     }
 
     // Writers of this line queue here (the database trigger takes the same lock for each row, re-entrant in this transaction), then the old breakdown is swapped for the new one.
@@ -314,6 +346,9 @@ async function computeCarryOver(ctx: QueryContext, entity: string, options: { lo
     .limit(INVOICES_MAX)
     .execute();
 
+  const { regime } = await effectiveBooksRegime(ctx, entity, dayAfter(opening.entryDate));
+  const { receivable: arPrefix, payable: apPrefix } = openingAccountPrefixes(regime);
+
   const targetLines = await ctx.trx
     .selectFrom('ludy_finance.journal_line as l')
     .select(['l.line_no', 'l.account_code', 'l.debit', 'l.credit', 'l.party_id'])
@@ -321,7 +356,7 @@ async function computeCarryOver(ctx: QueryContext, entity: string, options: { lo
     .where('l.entry_id', '=', opening.id)
     .where('l.party_id', 'is not', null)
     .where(
-      sql<boolean>`((${prefixConditionSql(sql.ref('l.account_code'), '131')} AND l.debit > 0) OR (${prefixConditionSql(sql.ref('l.account_code'), '331')} AND l.credit > 0))`,
+      sql<boolean>`((${prefixConditionSql(sql.ref('l.account_code'), arPrefix)} AND l.debit > 0) OR (${prefixConditionSql(sql.ref('l.account_code'), apPrefix)} AND l.credit > 0))`,
     )
     .limit(LINES_MAX)
     .execute();
@@ -329,7 +364,7 @@ async function computeCarryOver(ctx: QueryContext, entity: string, options: { lo
   const targetByKey = new Map<string, { lineNo: number; side: 'receivable' | 'payable'; cap: InstanceType<typeof Decimal> }>();
   for (const l of targetLines) {
     if (!l.party_id) continue;
-    const side = sideOfAccount(l.account_code);
+    const side = sideOfAccount(l.account_code, regime);
     if (!side) continue;
     targetByKey.set(`${l.account_code}\0${l.party_id}`, {
       lineNo: l.line_no,

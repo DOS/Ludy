@@ -6,7 +6,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 import { useState } from 'react';
 import { useTranslations } from 'use-intl';
-import { SURPLUS_ACCOUNTS, vietnamToday, type StockCount, type StockWarehouse, type SurplusAccount } from '@ludy/kernel-contract';
+import { SURPLUS_ACCOUNTS, isGlobalPack, isInternationalRegime, vietnamToday, type StockCount, type StockWarehouse, type SurplusAccount } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -33,6 +33,21 @@ const decimalOf = (value: string, locale: string) => (locale.startsWith('vi') ? 
 const STATUS_VARIANT = { draft: 'secondary', confirmed: 'success', cancelled: 'outline' } as const;
 
 // Makes a draft count: the day, the norm for a shortage, and what was counted of each item (an item left empty is not counted).
+// Display only: the payload keeps the contract's codes and the server maps them by the books regime of the legal entity on the day posted (stock-surplus.ts), so that regime decides the labels, not the
+// org's pack (a Global org may still keep TT133 books). The pack only stands in until the regime is read, and nothing of another address's org is used.
+function useChartSuffix(slug: string, legalEntityId: string | undefined, date: string): '' | 'Global' {
+  const org = useQuery(orpc.org.get.queryOptions());
+  const matches = org.data?.slug === slug;
+  const books = useQuery({
+    ...orpc.booksRegime.effective.queryOptions({ input: { ...(legalEntityId ? { legalEntityId } : {}), ...(/^\d{4}-\d{2}-\d{2}$/.test(date) ? { date } : {}) } }),
+    enabled: matches,
+    retry: false,
+  });
+  if (!matches) return '';
+  const global = books.data ? isInternationalRegime(books.data.regime) : isGlobalPack(org.data);
+  return global ? 'Global' : '';
+}
+
 function CountForm({
   legalEntityId,
   warehouses,
@@ -46,9 +61,11 @@ function CountForm({
 }) {
   const t = useTranslations('stock.counts');
   const tw = useTranslations('stock.warehouses');
+  const { slug } = useParams({ strict: false }) as { slug: string };
   const f = useFormat();
   const { locale } = useLocaleSetting();
   const [date, setDate] = useState(() => vietnamToday());
+  const chart = useChartSuffix(slug, legalEntityId, date);
   const [warehouseId, setWarehouseId] = useState('');
   const activeWarehouseId = warehouses.length > 1 && warehouseId !== '' ? warehouseId : undefined;
   const [norm, setNorm] = useState('0');
@@ -130,7 +147,7 @@ function CountForm({
             <Input id="stock-count-note" maxLength={300} value={note} onChange={(e) => setNote(e.target.value)} />
           </div>
         </div>
-        <p className="max-w-3xl text-xs text-subtle-foreground">{t('normHint')}</p>
+        <p className="max-w-3xl text-xs text-subtle-foreground">{t(`normHint${chart}`)}</p>
         {preview.isPending && validDate ? (
           <TableSkeleton columns={5} />
         ) : preview.error ? (
@@ -158,7 +175,7 @@ function CountForm({
                     {...fieldControl(`stock-count-cost-${r.itemId}`, { error: costBad(r.itemId) })}
                     aria-label={`${t('unitCost')} ${r.code}`}
                     title={t('unitCostHint')}
-                    placeholder={r.averageCost === null ? '' : f.money(r.averageCost, 'VND')}
+                    placeholder={r.averageCost === null ? '' : f.money(r.averageCost)}
                     inputMode="decimal"
                     className="ml-auto w-28 text-right"
                     value={costs[r.itemId] ?? ''}
@@ -196,10 +213,14 @@ function CountForm({
 function SurplusResolution({ count, canWrite, slug }: { count: StockCount; canWrite: boolean; slug: string }) {
   const t = useTranslations('stock.counts');
   const f = useFormat();
-  const [account, setAccount] = useState<SurplusAccount>('711');
+  const [picked, setAccount] = useState<SurplusAccount>('711');
+  const today = vietnamToday();
+  const chart = useChartSuffix(slug, count.legalEntityId, today < count.countDate ? count.countDate : today);
+  // A Global chart has no 3388 (the server refuses it), also when it was picked before the regime was read.
+  const account: SurplusAccount = chart === 'Global' && picked === '3388' ? '711' : picked;
+  const parties = useQuery({ ...orpc.parties.list.queryOptions({ input: { all: true } }), enabled: account === '331' });
   const [partyId, setPartyId] = useState('');
   const [idempotencyKey, setIdempotencyKey] = useState(() => crypto.randomUUID());
-  const parties = useQuery({ ...orpc.parties.list.queryOptions({ input: { all: true } }), enabled: account === '331' });
   const { locale } = useLocaleSetting();
   const waiting = count.status === 'confirmed' && !isZero(count.surplus) && !count.surplusVoucherId && !count.surplusProposalId;
   // The facts (items, total, supplier hint, manual-entry flag) come from the books and the coworker's words are an extra: with AI off, busy or refused the screen shows its own line. Kept for a while.
@@ -241,14 +262,15 @@ function SurplusResolution({ count, canWrite, slug }: { count: StockCount; canWr
         </Alert>
       ) : (
         <>
-          <p className="mt-1 text-sm text-subtle-foreground">{t('surplusWaits', { amount: f.money(count.surplus, 'VND') })}</p>
+          <p className="mt-1 text-sm text-subtle-foreground">{t(`surplusWaits${chart}`, { amount: f.money(count.surplus) })}</p>
           {note.data && (
             <div className="mt-2 flex flex-col gap-1 text-sm" data-testid="stock-surplus-note">
               <p className="text-subtle-foreground" data-testid="stock-surplus-items">
                 {t('surplusItems', { items: note.data.items.map((i) => `${i.name} ${i.quantity} ${i.unit}`).join(', ') })}
                 {note.data.moreItems > 0 ? `, ${t('surplusMoreItems', { count: String(note.data.moreItems) })}` : ''}
               </p>
-              {note.data.explanation && (
+              {/* The coworker's words are still written for the Vietnam chart and dong (stock-surplus-note.ts): not shown beside Global labels. */}
+              {chart === '' && note.data.explanation && (
                 <p className="text-subtle-foreground" data-testid="stock-surplus-explanation">
                   <span className="font-medium">{t('surplusAiLabel')}: </span>
                   {note.data.explanation} <span className="text-xs">({t('surplusAiNote')})</span>
@@ -275,7 +297,7 @@ function SurplusResolution({ count, canWrite, slug }: { count: StockCount; canWr
               )}
               {note.data.manualEntry && (
                 <Alert>
-                  <AlertDescription data-testid="stock-surplus-manual-entry">{t('surplusManualEntry')}</AlertDescription>
+                  <AlertDescription data-testid="stock-surplus-manual-entry">{t(`surplusManualEntry${chart}`)}</AlertDescription>
                 </Alert>
               )}
             </div>
@@ -284,13 +306,13 @@ function SurplusResolution({ count, canWrite, slug }: { count: StockCount; canWr
             <div className="mt-2 flex flex-col gap-2">
               <Label className="text-xs">
                 {t('surplusChoose')}
-                <NativeSelect className="mt-1 w-full" value={account} onChange={(e) => {
+                <NativeSelect className="mt-1 w-full [&_select]:min-h-11" value={account} onChange={(e) => {
                     setAccount(e.target.value as SurplusAccount);
                     setIdempotencyKey(crypto.randomUUID());
                   }} data-testid="stock-surplus-account">
-                  {SURPLUS_ACCOUNTS.map((a) => (
+                  {SURPLUS_ACCOUNTS.filter((a) => chart === '' || a !== '3388').map((a) => (
                     <NativeSelectOption key={a} value={a}>
-                      {t(`surplusAccount${a}`)}
+                      {a === '3388' ? t('surplusAccount3388') : t(`surplusAccount${chart}${a}`)}
                     </NativeSelectOption>
                   ))}
                 </NativeSelect>
@@ -298,7 +320,7 @@ function SurplusResolution({ count, canWrite, slug }: { count: StockCount; canWr
               {account === '331' && (
                 <Label className="text-xs">
                   {t('surplusParty')}
-                  <NativeSelect className="mt-1 w-full" value={partyId} onChange={(e) => {
+                  <NativeSelect className="mt-1 w-full [&_select]:min-h-11" value={partyId} onChange={(e) => {
                       setPartyId(e.target.value);
                       setIdempotencyKey(crypto.randomUUID());
                     }} data-testid="stock-surplus-party">
@@ -313,6 +335,7 @@ function SurplusResolution({ count, canWrite, slug }: { count: StockCount; canWr
               )}
               <div>
                 <Button
+                  className="min-h-11"
                   loading={request.isPending}
                   disabled={account === '331' && partyId === ''}
                   onClick={() => request.mutate()}
@@ -365,7 +388,7 @@ function CountCard({ count, canWrite, slug }: { count: StockCount; canWrite: boo
             <TableCell data-label={t('book')} className={NUM}>{l.bookQuantity}</TableCell>
             <TableCell data-label={t('counted')} className={NUM}>{l.countedQuantity}</TableCell>
             <TableCell data-label={t('difference')} className={NUM}>{isZero(l.difference) ? '' : l.difference}</TableCell>
-            <TableCell data-label={t('value')} className={NUM}>{isZero(l.value) ? '' : f.money(l.value, 'VND')}</TableCell>
+            <TableCell data-label={t('value')} className={NUM}>{isZero(l.value) ? '' : f.money(l.value)}</TableCell>
           </TableRow>
         ))}
       </DataTable>
@@ -473,6 +496,7 @@ export function StockCounts({
 }) {
   const t = useTranslations('stock.counts');
   const { slug } = useParams({ strict: false }) as { slug: string };
+  const chart = useChartSuffix(slug, legalEntityId, vietnamToday());
   const [making, setMaking] = useState(false);
   const counts = useQuery({ ...orpc.stock.counts.list.queryOptions({ input: { legalEntityId } }), enabled: ready });
   return (
@@ -482,10 +506,10 @@ export function StockCounts({
           <div className="flex items-center gap-1.5">
             <h2 className="text-base font-medium text-foreground">{t('title')}</h2>
             <InfoPopover label={t('title')} side="bottom" align="start">
-              {t('hintInfo')}
+              {t(chart ? 'hintGlobalInfo' : 'hintInfo')}
             </InfoPopover>
           </div>
-          <p className="max-w-3xl text-sm text-subtle-foreground">{t('hint')}</p>
+          <p className="max-w-3xl text-sm text-subtle-foreground">{t(`hint${chart}`)}</p>
         </div>
         {canWrite && !making && (
           <Button variant="outline" onClick={() => setMaking(true)} data-testid="stock-count-new">

@@ -1872,6 +1872,7 @@ describe('authenticated header-only photo preview, Before/After pairing, and UI 
       'PROJECT_SITE_LOG_NOT_FOUND',
       'FORBIDDEN',
       'LOCAL_FILE_MISSING',
+      'LOCAL_FILE_INTEGRITY_MISMATCH',
       'NETWORK_ERROR',
       null,
     ]) {
@@ -2988,5 +2989,109 @@ describe('static hygiene, VI/EN parity, click-only advisor, and app wiring invar
       maxSizeBytes: PNG_BYTES.byteLength,
     });
     expect(matched?.id).toBe(PHOTO_1_ID);
+  });
+
+  it('refuses upload before any network call when local file SHA-256 changes after enqueue, and uploads normally when SHA-256 matches', async () => {
+    const kv = memoryStore();
+    const store = createTeamworkSiteLogPhotoQueue(kv);
+    const scope = { serverUrl: SERVER, orgId: ORG_A_ID, orgSlug: 'cong-ty-a', userId: USER_1_ID };
+    const nowMs = Date.parse('2026-12-24T08:30:00.000Z');
+    const originalBytes = new Uint8Array([...PNG_BYTES, 0x11, 0x22, 0x33]);
+    const overwrittenBytes = new Uint8Array([...PNG_BYTES, 0x99, 0x88, 0x77]);
+    const photoUri = 'file:///var/mobile/camera-temp.png';
+    const bytesByUri: Record<string, Uint8Array> = { [photoUri]: originalBytes };
+    const originalSha256 = await computeBytesSha256Hex(counterCrypto(), originalBytes);
+
+    const createClientMock = vi.fn(() => makePhotoUploadClient([]));
+    const fetchMock = vi.fn(async () =>
+      new Response(JSON.stringify({ photo: makePhoto({ id: PHOTO_1_ID, sha256: originalSha256 }) }), {
+        status: 201,
+        headers: { 'content-type': 'application/json' },
+      }),
+    );
+
+    const controller = createSiteLogPhotoUploadController({
+      store,
+      crypto: counterCrypto(),
+      createClient: createClientMock,
+      blobPort: makeBlobPort(bytesByUri),
+      fetchFn: fetchMock,
+      getAccessToken: async () => 'tok-live',
+      now: () => nowMs,
+    });
+
+    // 1. Enqueue while offline with original bytes
+    const queued = await controller.enqueue(
+      scope,
+      {
+        projectId: PROJECT_1_ID,
+        siteLogId: LOG_1_ID,
+        photoKind: 'before',
+        caption: 'Original site photo',
+        portalVisible: true,
+        existingServerPhotoCount: 0,
+        asset: {
+          uri: photoUri,
+          filename: 'camera-temp.png',
+          mimeType: 'image/png',
+          sizeBytes: originalBytes.byteLength,
+          bytes: originalBytes,
+        },
+      },
+      { isOffline: true, autoDrain: false },
+    );
+    expect(queued.ok).toBe(true);
+    if (!queued.ok) return;
+    expect(queued.item.sha256).toBe(originalSha256);
+
+    // 2. Overwrite the local temp file with different valid PNG bytes before sync
+    bytesByUri[photoUri] = overwrittenBytes;
+
+    const drainMismatch = await controller.drain(scope, { force: true });
+    expect(drainMismatch.uploadedCount).toBe(0);
+    expect(drainMismatch.failedCount).toBe(1);
+    expect(drainMismatch.items).toHaveLength(1);
+    expect(drainMismatch.items[0]?.status).toBe('failed');
+    expect(drainMismatch.items[0]?.retryable).toBe(false);
+    expect(drainMismatch.items[0]?.nextRetryAt).toBeNull();
+    expect(drainMismatch.items[0]?.lastErrorCode).toBe('LOCAL_FILE_INTEGRITY_MISMATCH');
+    expect(drainMismatch.items[0]?.sha256).toBe(originalSha256);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(createClientMock).not.toHaveBeenCalled();
+
+    // Non-retryable integrity failure must not retry on subsequent drains or manual retryItem
+    const drainAgain = await controller.drain(scope, { force: true, includeRetryableFailed: true });
+    expect(drainAgain.uploadedCount).toBe(0);
+    expect(fetchMock).not.toHaveBeenCalled();
+    const afterManualRetry = await controller.retryItem(scope, queued.item.id);
+    expect(afterManualRetry[0]?.status).toBe('failed');
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    // 3. Matching SHA-256 (including case-insensitive normalized hex) uploads normally
+    bytesByUri[photoUri] = originalBytes;
+    const matchOut = await uploadSingleSiteLogPhoto(
+      {
+        fetchFn: fetchMock,
+        getAccessToken: async () => 'tok-live',
+        createClient: createClientMock,
+        blobPort: makeBlobPort(bytesByUri),
+        crypto: counterCrypto(),
+        now: () => nowMs + 1_000,
+      },
+      {
+        scope,
+        item: {
+          ...queued.item,
+          status: 'uploading',
+          sha256: `  ${originalSha256.toUpperCase()}  `,
+        },
+        memoryBytes: null,
+      },
+    );
+    expect(matchOut.ok).toBe(true);
+    if (matchOut.ok) {
+      expect(matchOut.sha256).toBe(originalSha256);
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });

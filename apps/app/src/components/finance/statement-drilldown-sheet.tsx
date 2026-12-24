@@ -7,7 +7,10 @@ import { Link } from '@tanstack/react-router';
 import { useMemo, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
+  ACCOUNTING_STANDARD_META,
   STATEMENT_DRILLDOWN_LIMIT_DEFAULT,
+  isInternationalRegime,
+  type AccountingRegime,
   type StatementKind,
   type StatementLineDrilldown,
   type StatementsVariance,
@@ -102,6 +105,8 @@ export interface StatementDrilldownTarget {
   compareFromDate?: string | undefined;
   compareToDate?: string | undefined;
   compareLabel?: string | undefined;
+  regime?: AccountingRegime | undefined;
+  currency?: string | undefined;
 }
 
 export interface StatementDrilldownSheetProps {
@@ -110,6 +115,7 @@ export interface StatementDrilldownSheetProps {
   slug: string;
   period: string;
   legalEntityId?: string | undefined;
+  orgMatchesSlug?: boolean | undefined;
   target: StatementDrilldownTarget | null;
   sheetId: string;
   finalFocus?: PeekSheetProps['finalFocus'];
@@ -121,6 +127,7 @@ export function StatementDrilldownSheet({
   slug,
   period,
   legalEntityId,
+  orgMatchesSlug = true,
   target,
   sheetId,
   finalFocus,
@@ -128,8 +135,10 @@ export function StatementDrilldownSheet({
   const t = useTranslations('ledger');
   const tc = useTranslations('common');
   const f = useFormat();
-  const bookCurrency = useOrgCurrency();
+  const orgCurrency = useOrgCurrency();
+  const bookCurrency = target?.currency ?? orgCurrency;
   const locale = useLocale() === 'en' ? 'en' : 'vi';
+  const canOpen = open && orgMatchesSlug && target !== null;
 
   const queryInput = useMemo(
     () =>
@@ -156,11 +165,11 @@ export function StatementDrilldownSheet({
 
   const drilldownQuery = useQuery<StatementLineDrilldown>({
     ...orpc.ledger.statementLineDrilldown.queryOptions({ input: queryInput }),
-    enabled: open && target !== null,
+    enabled: canOpen,
   });
 
   const data =
-    target &&
+    canOpen &&
     drilldownQuery.data &&
     drilldownQuery.data.statement === target.statement &&
     drilldownQuery.data.lineCode === target.lineCode &&
@@ -170,7 +179,14 @@ export function StatementDrilldownSheet({
       ? drilldownQuery.data
       : undefined;
 
-  const statementCodeLabel = target ? target.statement.toUpperCase() : '';
+  const effectiveRegime = data?.regime ?? target?.regime;
+  const isIntl = effectiveRegime !== undefined && isInternationalRegime(effectiveRegime);
+  const statementCodeLabel = target
+    ? isIntl
+      ? t(`drilldown.intlStatementBadge.${target.statement}`)
+      : target.statement.toUpperCase()
+    : '';
+  const deltaAmountLabel = isIntl ? t('drilldown.deltaAmount', { currency: bookCurrency }) : t('columns.deltaVnd');
   const hasComparison = data !== undefined && data.lineTotal.prior !== null;
 
   const rangeDescription = target
@@ -181,7 +197,7 @@ export function StatementDrilldownSheet({
 
   return (
     <PeekSheet
-      open={open}
+      open={canOpen}
       onClose={onClose}
       peekId={sheetId}
       size="wide"
@@ -190,15 +206,24 @@ export function StatementDrilldownSheet({
       badges={
         target ? (
           <>
-            <Badge variant="brand" className={WRAP_BADGE_CLASS}>
+            <Badge variant="brand" className={WRAP_BADGE_CLASS} data-testid="statement-drilldown-statement-badge">
               {statementCodeLabel}
             </Badge>
             <Badge variant="outline" className={cn(WRAP_BADGE_CLASS, 'font-mono')}>
               {t('drilldown.lineCodeBadge', { code: target.lineCode })}
             </Badge>
-            {data ? (
-              <Badge variant="secondary" className={WRAP_BADGE_CLASS}>
-                {data.regime.toUpperCase()}
+            {effectiveRegime ? (
+              <Badge variant="secondary" className={WRAP_BADGE_CLASS} data-testid="statement-drilldown-regime-badge">
+                {ACCOUNTING_STANDARD_META[effectiveRegime].shortLabel}
+              </Badge>
+            ) : null}
+            {isIntl ? (
+              <Badge
+                variant="outline"
+                className={cn(WRAP_BADGE_CLASS, 'font-mono')}
+                data-testid="statement-drilldown-currency-badge"
+              >
+                {bookCurrency}
               </Badge>
             ) : null}
           </>
@@ -268,7 +293,7 @@ export function StatementDrilldownSheet({
                     </p>
                   </div>
                   <div className="min-w-0 rounded-lg border border-border bg-muted/30 p-3">
-                    <p className="text-xs text-muted-foreground">{t('columns.deltaVnd')}</p>
+                    <p className="text-xs text-muted-foreground">{deltaAmountLabel}</p>
                     <p
                       className={cn(
                         'mt-1 text-sm font-semibold',
@@ -315,7 +340,7 @@ export function StatementDrilldownSheet({
                     t('columns.name'),
                     t('drilldown.summaryCurrent'),
                     ...(hasComparison
-                      ? [t('drilldown.summaryPrior'), t('columns.deltaVnd'), t('columns.deltaPct')]
+                      ? [t('drilldown.summaryPrior'), deltaAmountLabel, t('columns.deltaPct')]
                       : []),
                   ]}
                 >
@@ -345,7 +370,7 @@ export function StatementDrilldownSheet({
                             <MoneyText>{formatMoney(acc.prior ?? '0', locale, bookCurrency)}</MoneyText>
                           </TableCell>
                           <TableCell
-                            data-label={t('columns.deltaVnd')}
+                            data-label={deltaAmountLabel}
                             className={cn(NUM, varianceAmountToneClass(acc.direction ?? 'flat'))}
                           >
                             <MoneyText>{formatDeltaMoney(acc.deltaVnd ?? '0', locale, bookCurrency)}</MoneyText>
