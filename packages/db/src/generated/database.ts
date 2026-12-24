@@ -50,6 +50,7 @@ export interface LudyCrmSchema {
   'ludy_crm.company_dossier': CrmCompanyDossierTable;
   'ludy_crm.custom_field_definition': CrmCustomFieldDefinitionTable;
   'ludy_crm.custom_field_value': CrmCustomFieldValueTable;
+  'ludy_crm.customer_portal_link': CrmCustomerPortalLinkTable;
   'ludy_crm.deal': CrmDealTable;
   'ludy_crm.deal_next_step': CrmDealNextStepTable;
   'ludy_crm.deal_setting': CrmDealSettingTable;
@@ -1305,6 +1306,22 @@ export interface CrmCustomFieldValueTable {
   updated_by: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_crm.customer_portal_link */
+export interface CrmCustomerPortalLinkTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  party_id: ColumnType<string, string, NotGranted>;
+  token_sha256: ColumnType<string, string, NotGranted>;
+  expires_at: ColumnType<Date | null, Date | string | null, NotGranted>;
+  created_by: ColumnType<string, string, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  revoked_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  revoked_by: string | null;
+  first_viewed_at: ColumnType<Date | null, Date | string | null, NotGranted>;
+  last_viewed_at: ColumnType<Date | null, Date | string | null, NotGranted>;
+  views: ColumnType<number, number | undefined, NotGranted>;
 }
 
 /** ludy_crm.deal_next_step */

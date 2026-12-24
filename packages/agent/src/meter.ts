@@ -197,6 +197,8 @@ export const AI_FEATURES = {
   'crm.order_payment_reminder': 'crm',
   // Dy's deposit payment reminder lead-in and closing for an awaiting-deposit public booking (Wave F2, #12388): told no figures, transfer codes, links, or visitor PII; exact booking deposit facts are composed by code with deterministic AI-off fallback.
   'crm.booking_deposit_reminder': 'crm',
+  // Dy's inbox reply wording suggesting a customer's active self-service portal hub link (Wave F3, #12389): told only locale and inquiry topic categories (zero PII, messages, numbers, or URLs), with deterministic AI-off fallback.
+  'crm.customer_portal_suggest': 'crm',
   // The sales coworker's lead-in and closing of a follow-up message about a quiet deal or an unanswered quote (#3101): told none of the facts (the name, the quote, the total, the link and the days are
   // composed by code), and its words are refused when they hold a figure, a link or a name; a person reads, edits and sends the message.
   'crm.followup_draft': 'crm',

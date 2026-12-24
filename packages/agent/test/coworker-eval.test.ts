@@ -412,6 +412,10 @@ function createStubRuntime() {
       output: { lead: 'Da em gui anh/chi thong tin dat coc giu lich hen a.', closing: 'Cam on anh/chi nhieu a.' },
       usage: zeroUsage,
     }),
+    customerPortalSuggest: async () => ({
+      output: { lead: 'Da em gui anh/chi cong thong tin khach hang de theo doi tien loi a.', closing: 'Cam on anh/chi nhieu a.' },
+      usage: zeroUsage,
+    }),
     meetingBrief: async () => ({
       output: {
         summary: 'Cuoc hop ngay 2026-10-05 trao doi hop dong 20.000.000 dong.',

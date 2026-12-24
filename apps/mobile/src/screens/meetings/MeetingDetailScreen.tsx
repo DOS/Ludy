@@ -110,6 +110,7 @@ import { MinutesLinkCard } from './MinutesLinkCard.tsx';
 import { MinutesTranslationCard } from './MinutesTranslationCard.tsx';
 import { NextMeetingCard } from './NextMeetingCard.tsx';
 import { OverdueReminderCard } from './OverdueReminderCard.tsx';
+import { PostMeetingQuickFollowupBar } from './PostMeetingQuickFollowupBar.tsx';
 import {
   planAutoFollowScroll,
   resetFocusedSegmentYForJump,
@@ -233,6 +234,7 @@ interface MeetingDetailScreenProps {
   isReadOnly?: boolean;
   onBack: () => void;
   onOpenMeeting?: (meetingId: string) => void;
+  onOpenApprovals?: () => void;
   onMeetingNotFound?: (meetingId: string) => void;
   onMeetingRenamed?: (meetingId: string, title: string) => void;
   sharePort?: SharePort;
@@ -771,6 +773,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     isReadOnly = false,
     onBack,
     onOpenMeeting,
+    onOpenApprovals,
     onMeetingNotFound,
     onMeetingRenamed,
   } = props;
@@ -5314,6 +5317,25 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
                   </View>
                 ) : null}
               </View>
+
+              {!resultsRestricted ? (
+                <PostMeetingQuickFollowupBar
+                  key={`quick-followup:${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`}
+                  meetingId={meetingId}
+                  meetingTitle={meeting.title}
+                  heldAtLabel={dateLabel || null}
+                  results={results}
+                  serverUrl={serverUrl}
+                  orgSlug={orgSlug}
+                  userId={userId}
+                  role={role}
+                  locale={locale}
+                  isReadOnly={effectiveReadOnly}
+                  accessRevoked={accessRevoked}
+                  sharePort={activeSharePort}
+                  onOpenApprovals={onOpenApprovals}
+                />
+              ) : null}
 
               {!effectiveIsRecorder && role !== 'viewer' && hasPublishedMinutes && !resultsRestricted ? (
                 <CatchUpCard

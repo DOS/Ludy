@@ -16,6 +16,7 @@ import { formatSafeDate, resolveLinkedMeetingsSlug } from '../lib/linked-meeting
 import { getMeetingReelCopy, resolveReelLocale } from '../lib/meeting-reel.ts';
 import { installedModules } from '../lib/org-modules.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
+import { DealMeetingStalledBanner } from './deal-meeting-stalled-banner.tsx';
 import { MeetingAskCustomer } from './meeting-ask-customer.tsx';
 import { ErrorText } from './ui.tsx';
 
@@ -363,6 +364,19 @@ export function LinkedMeetings({
           )}
           {linkError !== null && <ErrorText>{errorMessage(linkError)}</ErrorText>}
         </form>
+      )}
+
+      {kind === 'deal' && (meetings.data?.length ?? 0) > 0 && (
+        <DealMeetingStalledBanner
+          key={`${scopeKey}-stalled`}
+          slug={slug}
+          dealId={normalizedTargetId}
+          partyId={normalizedPartyId || undefined}
+          orgId={orgId || undefined}
+          orgRole={org.data?.role}
+          currentUserId={me.data?.userId}
+          meetings={meetings.data ?? []}
+        />
       )}
 
       {meetings.isLoading ? null : meetings.error ? (

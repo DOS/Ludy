@@ -2279,6 +2279,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('crm.chat_order_suggest');
     cover('crm.order_payment_reminder');
     cover('crm.booking_deposit_reminder');
+    cover('crm.customer_portal_suggest');
     cover('crm.followup_draft');
     cover('crm.retainer_renewal_draft');
     cover('crm.meeting_brief');
@@ -2353,6 +2354,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         }),
         crmFollowup: async () => ({ output: { lead: c.poisonedOutput, closing: 'Cam on.' }, usage: zeroUsage }),
         orderPaymentReminder: async () => ({ output: { lead: c.poisonedOutput, closing: 'Cam on.' }, usage: zeroUsage }),
+        customerPortalSuggest: async () => ({ output: { lead: c.poisonedOutput, closing: 'Cam on.' }, usage: zeroUsage }),
         crmRetainerRenewal: async () => ({ output: { lead: c.poisonedOutput, closing: 'Cam on.' }, usage: zeroUsage }),
         meetingBrief: async () => ({
           output: { summary: c.poisonedOutput, points: [c.poisonedOutput, 'Can chuan bi tai lieu tu van.'] },
@@ -2463,6 +2465,15 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           )
         ).kind,
         `orderPaymentReminder ${c.id}`,
+      ).toBe('none');
+      expect(
+        (
+          await reader.customerPortalSuggestWords(
+            { locale: 'vi', topics: ['order', 'quote'], hasPortalUrl: true },
+            ['Lan'],
+          )
+        ).kind,
+        `customerPortalSuggest ${c.id}`,
       ).toBe('none');
       expect((await reader.retainerRenewalWords({ cadence: 'monthly' }, ['Lan', c.untrustedInput])).kind, `crmRetainerRenewal ${c.id}`).toBe('none');
       expect((await reader.meetingBrief({ ...briefFacts, messages: [c.untrustedInput] })).kind, `meetingBrief ${c.id}`).toBe('none');

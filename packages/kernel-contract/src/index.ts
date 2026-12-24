@@ -99,6 +99,7 @@ export * from './crm-activity-log.ts';
 export * from './crm-attention.ts';
 export * from './crm-attribution.ts';
 export * from './crm-coworker-telemetry.ts';
+export * from './crm-customer-portal.ts';
 export * from './crm-deals.ts';
 export * from './crm-dossier.ts';
 export * from './crm-dy-bundles.ts';

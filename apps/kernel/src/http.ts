@@ -393,6 +393,12 @@ import {
 } from './hr-kiosk-http.ts';
 import { QuoteAcceptError, quoteAcceptPublic, quoteDeclinePublic, quoteLogo, quoteView, readLogoFile, QUOTE_ACCEPTS_PER_MINUTE, QUOTE_DECLINES_PER_MINUTE, QUOTE_LOGO_READS_MAX, QUOTE_VIEWS_PER_MINUTE } from './quote-link.ts';
 import { orderLogo, orderView, ORDER_LOGO_READS_MAX, ORDER_VIEWS_PER_MINUTE } from './order-link.ts';
+import {
+  customerPortalLogo,
+  customerPortalView,
+  CUSTOMER_PORTAL_LOGO_READS_MAX,
+  CUSTOMER_PORTAL_VIEWS_PER_MINUTE,
+} from './customer-portal-link.ts';
 import { reportView, REPORT_VIEWS_PER_MINUTE } from './report-link.ts';
 import { registerSignDossierRoutes } from './sign-dossier-http.ts';
 import {
@@ -1006,6 +1012,10 @@ export interface HttpDeps {
   orderLimit?: RateLimiter;
   orderLogoLimit?: RateLimiter;
   orderLogoReads?: ConcurrencyLimiter;
+  // The public Unified Customer Self-Service Hub page's budgets per client (#12389). Unset: CUSTOMER_PORTAL_VIEWS_PER_MINUTE / CUSTOMER_PORTAL_LOGO_READS_MAX.
+  customerPortalLimit?: RateLimiter;
+  customerPortalLogoLimit?: RateLimiter;
+  customerPortalLogoReads?: ConcurrencyLimiter;
   // Plan entitlements lookup used to fail closed on disabled or un-entitled modules on public edge routes (#3324).
   billing?: SignBilling;
   // Per-client, per-token-hash, and bounded PDF read concurrency limiters for public eSign routes (#3324).
@@ -3733,6 +3743,67 @@ export function createHttpApp(deps: HttpDeps) {
       try {
         const image = await orderLogo(runtime, store, await c.req.json().catch(() => null));
         if (!image) return c.json({ code: 'ORDER_LINK_INVALID', message: 'Liên kết đơn hàng không hợp lệ, đã bị thu hồi hoặc đã hết hạn' }, 404);
+        return new Response(body(image.bytes), {
+          headers: {
+            'content-type': image.contentType,
+            'cache-control': 'no-store',
+            'referrer-policy': 'no-referrer',
+            'x-robots-tag': 'noindex, nofollow',
+            'x-content-type-options': 'nosniff',
+            'content-security-policy': "default-src 'none'; sandbox",
+          },
+        });
+      } catch (error) {
+        return problem(c, error);
+      } finally {
+        release();
+      }
+    });
+    // Public Unified Customer Self-Service Hub (/-/customer#<token>, #12389, Wave F3):
+    // fragment token in POST JSON body (never URL), 1 KB cap, strict per-IP budget, uniform opaque 404, no-store/no-referrer/noindex.
+    const customerPortalLimit = deps.customerPortalLimit ?? new RateLimiter({ perMinute: CUSTOMER_PORTAL_VIEWS_PER_MINUTE });
+    app.post('/api/customer-portal/view', bodyLimit({ maxSize: 1024 }), async (c) => {
+      c.header('cache-control', 'no-store');
+      c.header('referrer-policy', 'no-referrer');
+      c.header('x-robots-tag', 'noindex, nofollow');
+      const decision = customerPortalLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+      if (!decision.allowed) {
+        warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+        c.header('retry-after', String(decision.retryAfterSeconds));
+        return c.json({ code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds: decision.retryAfterSeconds }, 429);
+      }
+      try {
+        const view = await customerPortalView(runtime, await c.req.json().catch(() => null));
+        return view
+          ? c.json(view)
+          : c.json({ code: 'CUSTOMER_PORTAL_LINK_INVALID', message: 'Liên kết cổng khách hàng không hợp lệ, đã bị thu hồi hoặc đã hết hạn' }, 404);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+    const customerPortalLogoLimit = deps.customerPortalLogoLimit ?? new RateLimiter({ perMinute: CUSTOMER_PORTAL_VIEWS_PER_MINUTE });
+    const customerPortalLogoReads =
+      deps.customerPortalLogoReads ?? new ConcurrencyLimiter({ total: CUSTOMER_PORTAL_LOGO_READS_MAX, perKey: CUSTOMER_PORTAL_LOGO_READS_MAX });
+    app.post('/api/customer-portal/logo', bodyLimit({ maxSize: 1024 }), async (c) => {
+      c.header('cache-control', 'no-store');
+      c.header('referrer-policy', 'no-referrer');
+      c.header('x-robots-tag', 'noindex, nofollow');
+      const decision = customerPortalLogoLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+      if (!decision.allowed) {
+        warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+        c.header('retry-after', String(decision.retryAfterSeconds));
+        return c.json({ code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds: decision.retryAfterSeconds }, 429);
+      }
+      const release = customerPortalLogoReads.tryAcquire('customer-portal-logo');
+      if (!release) {
+        c.header('retry-after', '2');
+        return c.json({ code: 'CUSTOMER_PORTAL_LOGO_BUSY', message: 'Máy chủ đang bận, hãy thử lại sau vài giây' }, 503);
+      }
+      try {
+        const image = await customerPortalLogo(runtime, store, await c.req.json().catch(() => null));
+        if (!image) {
+          return c.json({ code: 'CUSTOMER_PORTAL_LINK_INVALID', message: 'Liên kết cổng khách hàng không hợp lệ, đã bị thu hồi hoặc đã hết hạn' }, 404);
+        }
         return new Response(body(image.bytes), {
           headers: {
             'content-type': image.contentType,

@@ -495,6 +495,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_crm_attribution.sql',
       // #12387 (Wave F1 promo and voucher codes): org_purge restates the full table list adding ludy_crm.promo_redemption ahead of ludy_crm.sales_order/quote and ludy_crm.promo_code after ludy_crm.quote, preserving the meetings translation policy intact.
       'ludy_crm_promo_codes.sql',
+      // #12389 (Wave F3 Unified Customer Self-Service Hub): org_purge restates the full table list adding ludy_crm.customer_portal_link ahead of ludy_crm.sales_order_link, preserving the meetings translation policy intact.
+      'ludy_crm_customer_portal.sql',
     ]);
   });
 });
