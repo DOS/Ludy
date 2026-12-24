@@ -44,7 +44,7 @@ import {
 } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { money, vietQrForBank } from '@ludy/l10n-vn';
-import { DomainError, defineCommand, defineQuery, type CommandContext } from '@ludy/kernel-runtime';
+import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { loadOrder, orderNotFound } from './sales-orders.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -100,6 +100,14 @@ function assertUserEditor(actor: CommandContext['actor']): string {
     throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới thực hiện được thao tác liên kết đơn hàng');
   }
   return actor.userId;
+}
+
+// Whether a payment collection of the order or its quote already received money. Finance's own query answers this while the
+// app is on; with Finance off it answers `not_installed`, and the customer must still not be asked to pay twice (#12423).
+export async function orderHasCollection(ctx: Pick<QueryContext, 'trx' | 'orgId'>, orderId: string): Promise<boolean> {
+  const { rows } = await sql<{ collected: boolean }>`
+    SELECT ludy_crm.sales_order_has_collection(${ctx.orgId}::uuid, ${orderId}::uuid) AS collected`.execute(ctx.trx);
+  return rows[0]?.collected === true;
 }
 
 function buildLocalOrderVietQr(params: {
@@ -386,6 +394,8 @@ export const salesOrderPaymentInfo = defineQuery({
       }
     }
 
+    const hasPartialCollection = financeInfo ? financeInfo.hasPartialCollection : await orderHasCollection(ctx, order.id);
+
     const rawPc = financeInfo?.paymentCollection ?? null;
     const paymentCollection: PublicPaymentCollectionView | null =
       effectiveStatusForQr !== 'unpaid' && rawPc?.status === 'pending' ? null : rawPc;
@@ -428,12 +438,12 @@ export const salesOrderPaymentInfo = defineQuery({
       paymentPaidSource: (order.payment_paid_source as SalesOrderPaymentPaidSource | null) ?? null,
       paymentPaidAmount: order.payment_paid_amount !== null ? money(order.payment_paid_amount).toFixed() : null,
       bankNote:
-        order.status === 'confirmed' && effectiveStatusForQr === 'unpaid' && !(financeInfo?.hasPartialCollection ?? false)
+        order.status === 'confirmed' && effectiveStatusForQr === 'unpaid' && !hasPartialCollection
           ? (setting?.bank_note ?? null)
           : null,
       vietQr,
       paymentCollection,
-      hasPartialCollection: financeInfo?.hasPartialCollection ?? false,
+      hasPartialCollection,
       links,
     };
   },
@@ -872,6 +882,14 @@ export const salesOrderPaymentReminderSource = defineQuery({
       throw new DomainError('ORDER_PAYMENT_PROPOSED', 409, 'Báo giá gốc của đơn hàng này đã ghi nhận thanh toán');
     }
 
+    if (await orderHasCollection(ctx, order.id)) {
+      throw new DomainError(
+        'ORDER_PAYMENT_PROPOSED',
+        409,
+        'Đơn hàng này đã có khoản thu một phần, hãy kiểm tra trước khi gửi nhắc thanh toán',
+      );
+    }
+
     let hasVietQr = false;
     const financeEnabled = ctx.installed('finance') && (!ctx.appEnabled || (await ctx.appEnabled('finance')));
     if (financeEnabled && order.currency === 'VND' && order.payment_code !== null) {
@@ -887,13 +905,6 @@ export const salesOrderPaymentReminderSource = defineQuery({
       });
       if (lookup.status === 'ok') {
         const info = lookup.value;
-        if (info.hasPartialCollection) {
-          throw new DomainError(
-            'ORDER_PAYMENT_PROPOSED',
-            409,
-            'Đơn hàng này đã có khoản thu một phần, hãy kiểm tra trước khi gửi nhắc thanh toán',
-          );
-        }
         const pcPending = info.paymentCollection?.status === 'pending' && Boolean(info.paymentCollection.qrData);
         const localQr =
           buildLocalOrderVietQr({
