@@ -758,7 +758,7 @@ GRANT EXECUTE ON FUNCTION ludy_crm.customer_portal_link_view(text) TO ludy_app;
 -- 6. Restate ludy_kernel.org_purge(integer) whole to include service packs
 --    ahead of ludy_crm.booking, sales_order, quote, and party (#12506).
 -- ============================================================================
--- migration-lint: cross-module #12506 org_purge restates the full cross-module table list from 20270607190000_ludy_social_landing_catalog_checkout.sql to delete ludy_crm.session_credit_ledger, ludy_crm.customer_service_pack, and ludy_crm.service_pack_template ahead of ludy_crm.booking
+-- migration-lint: cross-module #12506 org_purge restates the full cross-module table list from 20270607210000_ludy_projects_materials.sql to delete ludy_crm.session_credit_ledger, ludy_crm.customer_service_pack, and ludy_crm.service_pack_template ahead of ludy_crm.booking
 CREATE OR REPLACE FUNCTION ludy_kernel.org_purge(p_min_days integer)
  RETURNS TABLE(outcome text, counts jsonb, blob_keys text[])
  LANGUAGE plpgsql
@@ -825,6 +825,7 @@ DECLARE
     'ludy_finance.ad_invoice_posting', 'ludy_ads.ad_style_profile', 'ludy_ads.ad_flag_setting', 'ludy_ads.ad_campaign_request', 'ludy_ads.ad_campaign_draft', 'ludy_ads.ad_spend_cap', 'ludy_ads.ad_org_setting', 'ludy_ads.ad_sync_run', 'ludy_ads.ad_spend_day', 'ludy_ads.ad_invoice', 'ludy_ads.ad_account',
     'ludy_kernel.member_coworker_thread', 'ludy_kernel.org_coworker_entitlement', 'ludy_kernel.member_home_layout', 'ludy_kernel.member_nav_prefs', 'ludy_kernel.today_mail', 'ludy_kernel.saved_view', 'ludy_notes.todo_filter', 'ludy_notes.todo_feed', 'ludy_notes.link', 'ludy_notes.todo', 'ludy_notes.todo_list', 'ludy_notes.attachment', 'ludy_notes.note_version', 'ludy_notes.note_meta', 'ludy_notes.note_share_otp', 'ludy_notes.note_share_link', 'ludy_notes.notebook_share_otp', 'ludy_notes.notebook_share_link', 'ludy_notes.sop_onboarding_assignment', 'ludy_notes.sop_onboarding_pack_item', 'ludy_notes.sop_onboarding_pack', 'ludy_notes.note_comment', 'ludy_notes.note_read_ack', 'ludy_notes.note', 'ludy_notes.notebook', 'ludy_notes.note_template',
     'ludy_projects.roadmap_signal', 'ludy_projects.roadmap_announcement', 'ludy_projects.roadmap_vote', 'ludy_projects.roadmap_subscriber', 'ludy_projects.roadmap_otp', 'ludy_projects.roadmap_item', 'ludy_projects.roadmap_board',
+    'ludy_projects.project_material_receipt',
     'ludy_projects.project_subcontract_cert', 'ludy_projects.project_subcontract',
     'ludy_projects.project_site_log_photo', 'ludy_projects.project_site_log',
     'ludy_projects.project_deliverable_proof_pin', 'ludy_projects.project_deliverable_proof_revision', 'ludy_projects.project_deliverable_proof',
