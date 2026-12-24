@@ -39,7 +39,7 @@ import {
   type ProjectSiteLogSummary,
   type ProjectSiteLogWeather,
 } from '@ludy/kernel-contract';
-import { DomainError, defineCommand, defineQuery } from '@ludy/kernel-runtime';
+import { DomainError, defineCommand, defineQuery, type CommandContext } from '@ludy/kernel-runtime';
 import { toDateString, toIso } from './expenses.ts';
 import { projectsManifest } from './manifest.ts';
 import {
@@ -53,6 +53,7 @@ import {
   ownerDisplayName,
   userOf,
   type MemberProfile,
+  type ProjectRow,
   type Trx,
 } from './shared.ts';
 
@@ -93,6 +94,46 @@ async function assertSiteLogNotLockedByApprovedSubcontractCert(
       'Không thể chỉnh sửa hoặc xóa nhật ký công trường đã được gắn làm hồ sơ nghiệm thu cho biên bản thầu phụ đã phê duyệt',
     );
   }
+}
+
+async function invalidatePendingSubcontractCertsForSiteLog(
+  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'now' | 'role'>,
+  project: Pick<ProjectRow, 'id' | 'owner_user_id'>,
+  userId: string,
+  siteLogId: string,
+): Promise<void> {
+  // Plain SELECT first (no FOR UPDATE) so non-manager members still detect linked pending certs
+  // under project_subcontract_cert's RESTRICTIVE FOR UPDATE RLS policy and receive 403 FORBIDDEN.
+  const pendingCert = await ctx.trx
+    .selectFrom('ludy_projects.project_subcontract_cert')
+    .select('id')
+    .where('org_id', '=', ctx.orgId)
+    .where('project_id', '=', project.id)
+    .where('site_log_id', '=', siteLogId)
+    .where('status', 'in', ['draft', 'submitted'])
+    .limit(1)
+    .executeTakeFirst();
+  if (!pendingCert) return;
+
+  assertCanManage(ctx, project, userId);
+
+  await sql`
+    WITH locked AS MATERIALIZED (
+      SELECT c.id
+      FROM ludy_projects.project_subcontract_cert c
+      WHERE c.org_id = ${ctx.orgId}::uuid
+        AND c.project_id = ${project.id}::uuid
+        AND c.site_log_id = ${siteLogId}::uuid
+        AND c.status IN ('draft', 'submitted')
+      ORDER BY c.id ASC
+      FOR UPDATE
+    )
+    UPDATE ludy_projects.project_subcontract_cert c
+    SET updated_at = GREATEST(c.updated_at + interval '1 millisecond', ${ctx.now}::timestamptz)
+    FROM locked
+    WHERE c.org_id = ${ctx.orgId}::uuid
+      AND c.project_id = ${project.id}::uuid
+      AND c.id = locked.id`.execute(ctx.trx);
 }
 
 export interface ProjectSiteLogPhotoDownloadMeta {
@@ -610,6 +651,7 @@ export const projectSiteLogUpdate = defineCommand({
       'portal_visible',
       'updated_at',
     ]),
+    tableWrite(TABLES, 'ludy_projects', 'project_subcontract_cert', ['updated_at']),
   ],
   target: projectTarget,
   handler: async (ctx, input): Promise<ProjectSiteLogMutateResult> => {
@@ -646,6 +688,7 @@ export const projectSiteLogUpdate = defineCommand({
     }
 
     await assertSiteLogNotLockedByApprovedSubcontractCert(ctx.trx, ctx.orgId, project.id, existing.id);
+    await invalidatePendingSubcontractCertsForSiteLog(ctx, project, userId, existing.id);
 
     const existingDate = toDateString(existing.log_date);
     if (input.logDate !== undefined && input.logDate !== existingDate) {
@@ -731,6 +774,7 @@ export const projectSiteLogPublish = defineCommand({
       'published_at',
       'updated_at',
     ]),
+    tableWrite(TABLES, 'ludy_projects', 'project_subcontract_cert', ['updated_at']),
   ],
   target: projectTarget,
   handler: async (ctx, input): Promise<ProjectSiteLogMutateResult> => {
@@ -768,6 +812,8 @@ export const projectSiteLogPublish = defineCommand({
         'Nhật ký công trường đã được chỉnh sửa sau khi bạn mở; vui lòng tải lại và kiểm tra trước khi phát hành',
       );
     }
+
+    await invalidatePendingSubcontractCertsForSiteLog(ctx, project, userId, existing.id);
 
     const nextPortalVisible =
       input.status === 'draft'
@@ -890,29 +936,7 @@ export const projectSiteLogDelete = defineCommand({
     }
 
     await assertSiteLogNotLockedByApprovedSubcontractCert(ctx.trx, ctx.orgId, project.id, existing.id);
-
-    const unapprovedLinkedCert = await ctx.trx
-      .selectFrom('ludy_projects.project_subcontract_cert')
-      .select('id')
-      .where('org_id', '=', ctx.orgId)
-      .where('project_id', '=', project.id)
-      .where('site_log_id', '=', existing.id)
-      .where('status', 'in', ['draft', 'submitted'])
-      .limit(1)
-      .executeTakeFirst();
-    if (unapprovedLinkedCert) {
-      assertCanManage(ctx, project, userId);
-      await ctx.trx
-        .updateTable('ludy_projects.project_subcontract_cert')
-        .set({
-          updated_at: sql<Date>`GREATEST(updated_at + interval '1 millisecond', ${ctx.now}::timestamptz)`,
-        })
-        .where('org_id', '=', ctx.orgId)
-        .where('project_id', '=', project.id)
-        .where('site_log_id', '=', existing.id)
-        .where('status', 'in', ['draft', 'submitted'])
-        .execute();
-    }
+    await invalidatePendingSubcontractCertsForSiteLog(ctx, project, userId, existing.id);
 
     const storageKeys = photos.map((p) => p.storage_key);
 
@@ -989,6 +1013,7 @@ export const projectSiteLogPhotoAttach = defineCommand({
       'created_at',
     ]),
     tableWrite(TABLES, 'ludy_projects', 'project_site_log', ['updated_at']),
+    tableWrite(TABLES, 'ludy_projects', 'project_subcontract_cert', ['updated_at']),
   ],
   target: projectTarget,
   handler: async (ctx, input): Promise<ProjectSiteLogPhotoUploadResult> => {
@@ -1018,6 +1043,7 @@ export const projectSiteLogPhotoAttach = defineCommand({
     }
 
     await assertSiteLogNotLockedByApprovedSubcontractCert(ctx.trx, ctx.orgId, project.id, siteLog.id);
+    await invalidatePendingSubcontractCertsForSiteLog(ctx, project, userId, siteLog.id);
 
     const countRow = await ctx.trx
       .selectFrom('ludy_projects.project_site_log_photo')
@@ -1103,6 +1129,7 @@ export const projectSiteLogPhotoUpdate = defineCommand({
       'portal_visible',
     ]),
     tableWrite(TABLES, 'ludy_projects', 'project_site_log', ['updated_at']),
+    tableWrite(TABLES, 'ludy_projects', 'project_subcontract_cert', ['updated_at']),
   ],
   target: projectTarget,
   handler: async (ctx, input): Promise<ProjectSiteLogPhotoMutateResult> => {
@@ -1143,6 +1170,7 @@ export const projectSiteLogPhotoUpdate = defineCommand({
     }
 
     await assertSiteLogNotLockedByApprovedSubcontractCert(ctx.trx, ctx.orgId, project.id, siteLog.id);
+    await invalidatePendingSubcontractCertsForSiteLog(ctx, project, userId, siteLog.id);
 
     const patch: {
       photo_kind?: ProjectSiteLogPhotoKind;
@@ -1207,6 +1235,7 @@ export const projectSiteLogPhotoDelete = defineCommand({
   writes: [
     tableWrite(TABLES, 'ludy_projects', 'project_site_log_photo', ['org_id', 'project_id', 'site_log_id', 'id']),
     tableWrite(TABLES, 'ludy_projects', 'project_site_log', ['updated_at']),
+    tableWrite(TABLES, 'ludy_projects', 'project_subcontract_cert', ['updated_at']),
     // AFTER DELETE trigger project_site_log_photo_enqueue_blob_cleanup enqueues the doomed storage_key.
     tableWrite(TABLES, 'ludy_projects', 'task_attachment_blob_cleanup', [
       'org_id',
@@ -1262,6 +1291,7 @@ export const projectSiteLogPhotoDelete = defineCommand({
     }
 
     await assertSiteLogNotLockedByApprovedSubcontractCert(ctx.trx, ctx.orgId, project.id, siteLog.id);
+    await invalidatePendingSubcontractCertsForSiteLog(ctx, project, userId, siteLog.id);
 
     await ctx.trx
       .deleteFrom('ludy_projects.project_site_log_photo')
