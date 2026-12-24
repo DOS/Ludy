@@ -5,10 +5,24 @@
 // The rate table is dated: Circular 48 is in force from 10/10/2019 (Art. 8 cl. 1) and, by Decision 1760/QĐ-BTC of 1/7/2026 (read in a press article, not the decision), applies to the 2025 CIT period until it is replaced or
 // repealed and at the latest to 31/12/2026. After that the worksheet still computes and says so (`expired`). Money is decimal.js and decimal strings, never JS numbers; each line is rounded once, half up, to whole dong
 // (a voucher takes whole dong only), so the lines add up to the total.
-import { BAD_DEBT_KINDS, type BadDebtOverride, type BadDebtProvision, type BadDebtRow, type ReceivableReview } from '@ludy/kernel-contract';
+import {
+  BAD_DEBT_KINDS,
+  isInternationalRegime,
+  type AccountingRegime,
+  type BadDebtAccounts,
+  type BadDebtOverride,
+  type BadDebtProvision,
+  type BadDebtRow,
+  type InternationalAccountingRegime,
+  type ReceivableReview,
+} from '@ludy/kernel-contract';
 import { Decimal } from '@ludy/l10n-vn';
+import { accountFor } from './account-map.ts';
 import { canonical, minorUnits } from './money.ts';
 import { REFERENCE_PERCENT } from './receivable-review.ts';
+
+export const VN_BAD_DEBT_EXPENSE_ACCOUNT = '642';
+export const VN_BAD_DEBT_PROVISION_ACCOUNT = '2293';
 
 export const BAD_DEBT_RATE_RULE = {
   source: 'Điều 6 khoản 2 điểm a TT48/2019/TT-BTC',
@@ -16,7 +30,45 @@ export const BAD_DEBT_RATE_RULE = {
   validTo: '2026-12-31',
 } as const;
 
-export function ruleFor(asOf: string): BadDebtProvision['rule'] {
+export const INTERNATIONAL_BAD_DEBT_RATE_RULES: Readonly<
+  Record<InternationalAccountingRegime, { readonly source: string; readonly validFrom: string; readonly validTo: string }>
+> = {
+  us_gaap: {
+    source: 'US GAAP ASC 326 (CECL)',
+    validFrom: '2020-01-01',
+    validTo: '2099-12-31',
+  },
+  uk_gaap: {
+    source: 'UK GAAP FRS 102 (Section 11)',
+    validFrom: '2015-01-01',
+    validTo: '2099-12-31',
+  },
+  ifrs_sme: {
+    source: 'IFRS for SMEs (Section 11)',
+    validFrom: '2015-01-01',
+    validTo: '2099-12-31',
+  },
+};
+
+export function badDebtAccountsFor(regime: AccountingRegime): BadDebtAccounts {
+  const provision = accountFor(regime, 'allowance_doubtful_accounts');
+  if (isInternationalRegime(regime)) {
+    return {
+      expense: accountFor(regime, 'admin_expense'),
+      provision,
+    };
+  }
+  return {
+    expense: VN_BAD_DEBT_EXPENSE_ACCOUNT,
+    provision,
+  };
+}
+
+export function ruleFor(asOf: string, regime: AccountingRegime = 'tt133'): BadDebtProvision['rule'] {
+  if (isInternationalRegime(regime)) {
+    const intl = INTERNATIONAL_BAD_DEBT_RATE_RULES[regime];
+    return { source: intl.source, validFrom: intl.validFrom, validTo: intl.validTo, expired: false };
+  }
   return { source: BAD_DEBT_RATE_RULE.source, validFrom: BAD_DEBT_RATE_RULE.validFrom, validTo: BAD_DEBT_RATE_RULE.validTo, expired: asOf > BAD_DEBT_RATE_RULE.validTo };
 }
 
