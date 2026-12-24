@@ -136,6 +136,70 @@ async function invalidatePendingSubcontractCertsForSiteLog(
       AND c.id = locked.id`.execute(ctx.trx);
 }
 
+async function assertSiteLogNotLockedByApprovedMaterialReceipt(
+  trx: Trx,
+  orgId: string,
+  projectId: string,
+  siteLogId: string,
+): Promise<void> {
+  const approvedLinkedReceipt = await trx
+    .selectFrom('ludy_projects.project_material_receipt')
+    .select('id')
+    .where('org_id', '=', orgId)
+    .where('project_id', '=', projectId)
+    .where('site_log_id', '=', siteLogId)
+    .where('status', '=', 'approved')
+    .limit(1)
+    .executeTakeFirst();
+  if (approvedLinkedReceipt) {
+    throw new DomainError(
+      'PROJECT_SITE_LOG_LOCKED_BY_APPROVED_MATERIAL_RECEIPT',
+      409,
+      'Không thể chỉnh sửa hoặc xóa nhật ký công trường đã được gắn làm chứng từ cho phiếu nhập vật tư đã phê duyệt',
+    );
+  }
+}
+
+async function invalidatePendingMaterialReceiptsForSiteLog(
+  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'now' | 'role'>,
+  project: Pick<ProjectRow, 'id' | 'owner_user_id'>,
+  userId: string,
+  siteLogId: string,
+): Promise<void> {
+  // Plain SELECT first (no FOR UPDATE) so non-manager members still detect linked pending receipts
+  // under project_material_receipt's RESTRICTIVE FOR UPDATE RLS policy and receive 403 FORBIDDEN.
+  const pendingReceipt = await ctx.trx
+    .selectFrom('ludy_projects.project_material_receipt')
+    .select('id')
+    .where('org_id', '=', ctx.orgId)
+    .where('project_id', '=', project.id)
+    .where('site_log_id', '=', siteLogId)
+    .where('status', 'in', ['draft', 'submitted'])
+    .limit(1)
+    .executeTakeFirst();
+  if (!pendingReceipt) return;
+
+  assertCanManage(ctx, project, userId);
+
+  await sql`
+    WITH locked AS MATERIALIZED (
+      SELECT r.id
+      FROM ludy_projects.project_material_receipt r
+      WHERE r.org_id = ${ctx.orgId}::uuid
+        AND r.project_id = ${project.id}::uuid
+        AND r.site_log_id = ${siteLogId}::uuid
+        AND r.status IN ('draft', 'submitted')
+      ORDER BY r.id ASC
+      FOR UPDATE
+    )
+    UPDATE ludy_projects.project_material_receipt r
+    SET updated_at = GREATEST(r.updated_at + interval '1 millisecond', ${ctx.now}::timestamptz)
+    FROM locked
+    WHERE r.org_id = ${ctx.orgId}::uuid
+      AND r.project_id = ${project.id}::uuid
+      AND r.id = locked.id`.execute(ctx.trx);
+}
+
 export interface ProjectSiteLogPhotoDownloadMeta {
   photoId: string;
   projectId: string;
@@ -652,6 +716,7 @@ export const projectSiteLogUpdate = defineCommand({
       'updated_at',
     ]),
     tableWrite(TABLES, 'ludy_projects', 'project_subcontract_cert', ['updated_at']),
+    tableWrite(TABLES, 'ludy_projects', 'project_material_receipt', ['updated_at']),
   ],
   target: projectTarget,
   handler: async (ctx, input): Promise<ProjectSiteLogMutateResult> => {
@@ -689,6 +754,8 @@ export const projectSiteLogUpdate = defineCommand({
 
     await assertSiteLogNotLockedByApprovedSubcontractCert(ctx.trx, ctx.orgId, project.id, existing.id);
     await invalidatePendingSubcontractCertsForSiteLog(ctx, project, userId, existing.id);
+    await assertSiteLogNotLockedByApprovedMaterialReceipt(ctx.trx, ctx.orgId, project.id, existing.id);
+    await invalidatePendingMaterialReceiptsForSiteLog(ctx, project, userId, existing.id);
 
     const existingDate = toDateString(existing.log_date);
     if (input.logDate !== undefined && input.logDate !== existingDate) {
@@ -775,6 +842,7 @@ export const projectSiteLogPublish = defineCommand({
       'updated_at',
     ]),
     tableWrite(TABLES, 'ludy_projects', 'project_subcontract_cert', ['updated_at']),
+    tableWrite(TABLES, 'ludy_projects', 'project_material_receipt', ['updated_at']),
   ],
   target: projectTarget,
   handler: async (ctx, input): Promise<ProjectSiteLogMutateResult> => {
@@ -814,6 +882,8 @@ export const projectSiteLogPublish = defineCommand({
     }
 
     await invalidatePendingSubcontractCertsForSiteLog(ctx, project, userId, existing.id);
+    await assertSiteLogNotLockedByApprovedMaterialReceipt(ctx.trx, ctx.orgId, project.id, existing.id);
+    await invalidatePendingMaterialReceiptsForSiteLog(ctx, project, userId, existing.id);
 
     const nextPortalVisible =
       input.status === 'draft'
@@ -882,6 +952,7 @@ export const projectSiteLogDelete = defineCommand({
     tableWrite(TABLES, 'ludy_projects', 'project_site_log', ['org_id', 'project_id', 'id']),
     tableWrite(TABLES, 'ludy_projects', 'project_site_log_photo', ['org_id', 'project_id', 'site_log_id', 'id']),
     tableWrite(TABLES, 'ludy_projects', 'project_subcontract_cert', ['site_log_id', 'updated_at']),
+    tableWrite(TABLES, 'ludy_projects', 'project_material_receipt', ['site_log_id', 'updated_at']),
     // AFTER DELETE trigger project_site_log_photo_enqueue_blob_cleanup enqueues doomed storage keys.
     tableWrite(TABLES, 'ludy_projects', 'task_attachment_blob_cleanup', [
       'org_id',
@@ -937,6 +1008,8 @@ export const projectSiteLogDelete = defineCommand({
 
     await assertSiteLogNotLockedByApprovedSubcontractCert(ctx.trx, ctx.orgId, project.id, existing.id);
     await invalidatePendingSubcontractCertsForSiteLog(ctx, project, userId, existing.id);
+    await assertSiteLogNotLockedByApprovedMaterialReceipt(ctx.trx, ctx.orgId, project.id, existing.id);
+    await invalidatePendingMaterialReceiptsForSiteLog(ctx, project, userId, existing.id);
 
     const storageKeys = photos.map((p) => p.storage_key);
 
@@ -1014,6 +1087,7 @@ export const projectSiteLogPhotoAttach = defineCommand({
     ]),
     tableWrite(TABLES, 'ludy_projects', 'project_site_log', ['updated_at']),
     tableWrite(TABLES, 'ludy_projects', 'project_subcontract_cert', ['updated_at']),
+    tableWrite(TABLES, 'ludy_projects', 'project_material_receipt', ['updated_at']),
   ],
   target: projectTarget,
   handler: async (ctx, input): Promise<ProjectSiteLogPhotoUploadResult> => {
@@ -1044,6 +1118,8 @@ export const projectSiteLogPhotoAttach = defineCommand({
 
     await assertSiteLogNotLockedByApprovedSubcontractCert(ctx.trx, ctx.orgId, project.id, siteLog.id);
     await invalidatePendingSubcontractCertsForSiteLog(ctx, project, userId, siteLog.id);
+    await assertSiteLogNotLockedByApprovedMaterialReceipt(ctx.trx, ctx.orgId, project.id, siteLog.id);
+    await invalidatePendingMaterialReceiptsForSiteLog(ctx, project, userId, siteLog.id);
 
     const countRow = await ctx.trx
       .selectFrom('ludy_projects.project_site_log_photo')
@@ -1130,6 +1206,7 @@ export const projectSiteLogPhotoUpdate = defineCommand({
     ]),
     tableWrite(TABLES, 'ludy_projects', 'project_site_log', ['updated_at']),
     tableWrite(TABLES, 'ludy_projects', 'project_subcontract_cert', ['updated_at']),
+    tableWrite(TABLES, 'ludy_projects', 'project_material_receipt', ['updated_at']),
   ],
   target: projectTarget,
   handler: async (ctx, input): Promise<ProjectSiteLogPhotoMutateResult> => {
@@ -1171,6 +1248,8 @@ export const projectSiteLogPhotoUpdate = defineCommand({
 
     await assertSiteLogNotLockedByApprovedSubcontractCert(ctx.trx, ctx.orgId, project.id, siteLog.id);
     await invalidatePendingSubcontractCertsForSiteLog(ctx, project, userId, siteLog.id);
+    await assertSiteLogNotLockedByApprovedMaterialReceipt(ctx.trx, ctx.orgId, project.id, siteLog.id);
+    await invalidatePendingMaterialReceiptsForSiteLog(ctx, project, userId, siteLog.id);
 
     const patch: {
       photo_kind?: ProjectSiteLogPhotoKind;
@@ -1236,6 +1315,7 @@ export const projectSiteLogPhotoDelete = defineCommand({
     tableWrite(TABLES, 'ludy_projects', 'project_site_log_photo', ['org_id', 'project_id', 'site_log_id', 'id']),
     tableWrite(TABLES, 'ludy_projects', 'project_site_log', ['updated_at']),
     tableWrite(TABLES, 'ludy_projects', 'project_subcontract_cert', ['updated_at']),
+    tableWrite(TABLES, 'ludy_projects', 'project_material_receipt', ['updated_at']),
     // AFTER DELETE trigger project_site_log_photo_enqueue_blob_cleanup enqueues the doomed storage_key.
     tableWrite(TABLES, 'ludy_projects', 'task_attachment_blob_cleanup', [
       'org_id',
@@ -1292,6 +1372,8 @@ export const projectSiteLogPhotoDelete = defineCommand({
 
     await assertSiteLogNotLockedByApprovedSubcontractCert(ctx.trx, ctx.orgId, project.id, siteLog.id);
     await invalidatePendingSubcontractCertsForSiteLog(ctx, project, userId, siteLog.id);
+    await assertSiteLogNotLockedByApprovedMaterialReceipt(ctx.trx, ctx.orgId, project.id, siteLog.id);
+    await invalidatePendingMaterialReceiptsForSiteLog(ctx, project, userId, siteLog.id);
 
     await ctx.trx
       .deleteFrom('ludy_projects.project_site_log_photo')

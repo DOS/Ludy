@@ -531,6 +531,7 @@ export interface LudyProjectsSchema {
   'ludy_projects.project_issue_template': ProjectsProjectIssueTemplateTable;
   'ludy_projects.project_label': ProjectsProjectLabelTable;
   'ludy_projects.project_material_issue': ProjectsProjectMaterialIssueTable;
+  'ludy_projects.project_material_receipt': ProjectsProjectMaterialReceiptTable;
   'ludy_projects.project_material_return': ProjectsProjectMaterialReturnTable;
   'ludy_projects.project_member': ProjectsProjectMemberTable;
   'ludy_projects.project_meta_field': ProjectsProjectMetaFieldTable;
@@ -9798,6 +9799,33 @@ export interface ProjectsProjectMaterialIssueTable {
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   budget_line_id: string | null;
+}
+
+/** ludy_projects.project_material_receipt */
+export interface ProjectsProjectMaterialReceiptTable {
+  org_id: string;
+  id: Generated<string>;
+  project_id: string;
+  budget_line_id: string | null;
+  site_log_id: string | null;
+  expense_id: string | null;
+  receipt_number: Generated<string>;
+  material_name: string;
+  unit: string;
+  quantity: string;
+  unit_cost: string;
+  total_amount: string;
+  currency: Generated<string>;
+  supplier_name: Generated<string>;
+  supplier_contact: Generated<string>;
+  delivery_date: string;
+  status: Generated<string>;
+  notes: Generated<string>;
+  decided_by: string | null;
+  decided_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_by: string;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_projects.project_material_return */

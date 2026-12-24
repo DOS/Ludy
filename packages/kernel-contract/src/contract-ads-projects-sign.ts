@@ -58,6 +58,21 @@ import {
   zProjectSubcontractUpdateInput,
 } from './projects-subcontracts.ts';
 import {
+  zProjectMaterialReceiptCreateInput,
+  zProjectMaterialReceiptDecideInput,
+  zProjectMaterialReceiptDecideResult,
+  zProjectMaterialReceiptDeleteInput,
+  zProjectMaterialReceiptDeleteResult,
+  zProjectMaterialReceiptDetail,
+  zProjectMaterialReceiptGetInput,
+  zProjectMaterialReceiptListInput,
+  zProjectMaterialReceiptListResult,
+  zProjectMaterialReceiptMutateResult,
+  zProjectMaterialReceiptSummaryInput,
+  zProjectMaterialReceiptSummaryResult,
+  zProjectMaterialReceiptUpdateInput,
+} from './projects-material-receipts.ts';
+import {
   zProjectMessengerCardPreviewInput,
   zProjectMessengerCardPreviewResult,
   zProjectMessengerThreadActionsInput,
@@ -2634,6 +2649,25 @@ export const projectsContract = {
     applyProposal: oc
       .input(zProjectSubcontractApplyProposalInput.extend({ idempotencyKey: zId }))
       .output(zProjectSubcontractApplyProposalResult),
+  },
+  materialReceipts: {
+    list: oc.input(zProjectMaterialReceiptListInput).output(zProjectMaterialReceiptListResult),
+    get: oc.input(zProjectMaterialReceiptGetInput).output(zProjectMaterialReceiptDetail),
+    summary: oc
+      .input(zProjectMaterialReceiptSummaryInput)
+      .output(zProjectMaterialReceiptSummaryResult),
+    create: oc
+      .input(zProjectMaterialReceiptCreateInput.extend({ idempotencyKey: zId }))
+      .output(zProjectMaterialReceiptMutateResult),
+    update: oc
+      .input(zProjectMaterialReceiptUpdateInput.extend({ idempotencyKey: zId }))
+      .output(zProjectMaterialReceiptMutateResult),
+    delete: oc
+      .input(zProjectMaterialReceiptDeleteInput.extend({ idempotencyKey: zId }))
+      .output(zProjectMaterialReceiptDeleteResult),
+    decide: oc
+      .input(zProjectMaterialReceiptDecideInput.extend({ idempotencyKey: zId }))
+      .output(zProjectMaterialReceiptDecideResult),
   },
   costControl: {
     summary: oc

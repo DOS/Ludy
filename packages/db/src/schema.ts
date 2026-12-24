@@ -4424,6 +4424,20 @@ export type ProjectsProjectSubcontractCertTable = Refine<
   }
 >;
 
+export const PROJECT_MATERIAL_RECEIPT_CURRENCIES = ['VND', 'USD'] as const;
+export type ProjectMaterialReceiptCurrency = (typeof PROJECT_MATERIAL_RECEIPT_CURRENCIES)[number];
+
+export const PROJECT_MATERIAL_RECEIPT_STATUSES = ['draft', 'submitted', 'approved', 'rejected'] as const;
+export type ProjectMaterialReceiptStatus = (typeof PROJECT_MATERIAL_RECEIPT_STATUSES)[number];
+
+export type ProjectsProjectMaterialReceiptTable = Refine<
+  G.ProjectsProjectMaterialReceiptTable,
+  {
+    currency: Generated<ProjectMaterialReceiptCurrency>;
+    status: Generated<ProjectMaterialReceiptStatus>;
+  }
+>;
+
 export const PORTAL_UPDATE_STATUSES = ['draft', 'published'] as const;
 export type PortalUpdateStatus = (typeof PORTAL_UPDATE_STATUSES)[number];
 
@@ -5406,6 +5420,7 @@ type Refined = Tables<{
   'ludy_projects.project_issue_template': ProjectsProjectIssueTemplateTable;
   'ludy_projects.project_label': ProjectsProjectLabelTable;
   'ludy_projects.project_material_issue': ProjectsProjectMaterialIssueTable;
+  'ludy_projects.project_material_receipt': ProjectsProjectMaterialReceiptTable;
   'ludy_projects.project_material_return': ProjectsProjectMaterialReturnTable;
   'ludy_projects.project_meta_field': ProjectsProjectMetaFieldTable;
   'ludy_projects.project_meta_field_value': G.ProjectsProjectMetaFieldValueTable;

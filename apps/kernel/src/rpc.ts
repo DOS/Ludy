@@ -16963,6 +16963,29 @@ export function createRpcHandler(
           projectsCommand('projects.subcontract.apply_proposal'),
         ),
       },
+      materialReceipts: {
+        list: os.projects.materialReceipts.list.handler(
+          projectsQuery('projects.material_receipt.list'),
+        ),
+        get: os.projects.materialReceipts.get.handler(
+          projectsQuery('projects.material_receipt.get'),
+        ),
+        summary: os.projects.materialReceipts.summary.handler(
+          projectsQuery('projects.material_receipt.summary'),
+        ),
+        create: os.projects.materialReceipts.create.handler(
+          projectsCommand('projects.material_receipt.create'),
+        ),
+        update: os.projects.materialReceipts.update.handler(
+          projectsCommand('projects.material_receipt.update'),
+        ),
+        delete: os.projects.materialReceipts.delete.handler(
+          projectsCommand('projects.material_receipt.delete'),
+        ),
+        decide: os.projects.materialReceipts.decide.handler(
+          projectsCommand('projects.material_receipt.decide'),
+        ),
+      },
       costControl: {
         summary: os.projects.costControl.summary.handler(({ context, input }) =>
           inProjects(context, async (orgId, actor) => {

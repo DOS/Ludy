@@ -69,6 +69,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'project_issue_template',
       'project_label',
       'project_material_issue',
+      'project_material_receipt',
       'project_material_return',
       'project_member',
       'project_meta_field',
@@ -275,6 +276,12 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(projectsManifest.tables.ludy_projects.project_subcontract_cert.inspection_notes).toBe('pii');
     expect(projectsManifest.tables.ludy_projects.project_subcontract_cert.net_payable).toBe('internal');
     expect(projectsManifest.tables.ludy_projects.project_subcontract_cert.status).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.project_material_receipt.material_name).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_material_receipt.supplier_name).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_material_receipt.supplier_contact).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_material_receipt.notes).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_material_receipt.total_amount).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.project_material_receipt.status).toBe('internal');
     expect(projectsManifest.entities).toEqual([
       { type: 'projects.github_task_link', table: 'github_task_link', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.portal_csat_rating', table: 'portal_csat_rating', legalEntityScoped: false, audit: 'command' },
@@ -315,6 +322,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       { type: 'projects.project_snag', table: 'project_snag', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_subcontract', table: 'project_subcontract', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_subcontract_cert', table: 'project_subcontract_cert', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.project_material_receipt', table: 'project_material_receipt', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_triage_item', table: 'project_triage_item', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_warranty', table: 'project_warranty', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_work_order', table: 'project_work_order', legalEntityScoped: false, audit: 'command' },
@@ -457,6 +465,10 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.material.return',
       'projects.material.sync_finance_costs',
       'projects.material.update_manual',
+      'projects.material_receipt.create',
+      'projects.material_receipt.decide',
+      'projects.material_receipt.delete',
+      'projects.material_receipt.update',
       'projects.member.add',
       'projects.member.remove',
       'projects.meta_field.archive',
@@ -716,6 +728,9 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.material.finance_catalog',
       'projects.material.get',
       'projects.material.list',
+      'projects.material_receipt.get',
+      'projects.material_receipt.list',
+      'projects.material_receipt.summary',
       'projects.mcp.roadmap_demand_summary',
       'projects.mcp.roadmap_ideas',
       'projects.mcp.triage_summary',
