@@ -101,12 +101,40 @@ export async function prepareProjectMaterialReceiptAdvisor(
   locale: 'vi' | 'en' = source.locale,
   options?: PrepareProjectMaterialReceiptAdvisorOptions,
 ): Promise<ProjectMaterialReceiptAdvisorResult> {
+  // Prioritize finding/proposal-referenced BOQ lines and receipts within prompt caps
+  // so large projects (> 20 BOQ lines or > 30 receipts) keep AI active without hitting cap fallback.
+  const referencedBoqIds = new Set<string>();
+  const referencedReceiptIds = new Set<string>();
+  for (const f of source.deterministicFindings) {
+    if (f.budgetLineId) referencedBoqIds.add(f.budgetLineId);
+    if (f.receiptId) referencedReceiptIds.add(f.receiptId);
+  }
+  for (const p of source.deterministicProposals) {
+    if (p.budgetLineId) referencedBoqIds.add(p.budgetLineId);
+    if (p.receiptId) referencedReceiptIds.add(p.receiptId);
+  }
+  const promptBoqLines = [...source.boqLines]
+    .sort((a, b) => {
+      const ar = referencedBoqIds.has(a.id) ? 0 : 1;
+      const br = referencedBoqIds.has(b.id) ? 0 : 1;
+      return ar - br;
+    })
+    .slice(0, PROJECT_MATERIAL_RECEIPT_ADVISOR_PROMPT_BOQ_LINES_CAP);
+  const promptReceipts = [...source.receipts]
+    .sort((a, b) => {
+      const ar = referencedReceiptIds.has(a.id) ? 0 : 1;
+      const br = referencedReceiptIds.has(b.id) ? 0 : 1;
+      return ar - br;
+    })
+    .slice(0, PROJECT_MATERIAL_RECEIPT_ADVISOR_PROMPT_RECEIPTS_CAP);
+
   const input: ProjectMaterialReceiptAdvisorAgentInput = {
     locale,
     asOfDate: source.asOfDate,
     projectName: source.projectName,
-    boqLines: source.boqLines,
-    receipts: source.receipts,
+    notesEnabled: source.notesEnabled,
+    boqLines: promptBoqLines,
+    receipts: promptReceipts,
     stats: source.stats,
     verifiedFlagCodes: source.verifiedFlagCodes,
     deterministicSummary: source.deterministicSummary,

@@ -268,7 +268,7 @@ describe('project-material-receipts-advisor (@Vy Wave 41B S3)', () => {
 
     const budgetRes = await runProjectMaterialReceiptAdvisor(input, {
       generate: async () => {
-        throw new AiBudgetExhaustedError('cap');
+        throw new AiBudgetExhaustedError('org', null);
       },
     });
     expect(budgetRes.mode).toBe('deterministic');
@@ -378,6 +378,31 @@ describe('project-material-receipts-advisor (@Vy Wave 41B S3)', () => {
       proposals: [makeValidModelOutput().proposals[0]!],
     });
     expect(verifyProjectMaterialReceiptAdvisorOutput(missingCritical, input)).toBeNull();
+
+    // BOQ-only proposal citing a receipt-bound flag (MISSING_SITE_LOG) must be refused
+    const boqWithReceiptFlag = makeValidModelOutput({
+      proposals: [
+        {
+          ...makeValidModelOutput().proposals[0]!,
+          receiptId: null,
+          budgetLineId: BOQ_1_ID,
+          flagCodes: ['MISSING_SITE_LOG'],
+        },
+        makeValidModelOutput().proposals[1]!,
+      ],
+    });
+    expect(verifyProjectMaterialReceiptAdvisorOutput(boqWithReceiptFlag, input)).toBeNull();
+
+    // create_audit_note proposal must be refused when Notes is disabled for the org
+    expect(
+      verifyProjectMaterialReceiptAdvisorOutput(
+        makeValidModelOutput(),
+        makeInput({ notesEnabled: false }),
+      ),
+    ).toBeNull();
+    expect(projectMaterialReceiptAdvisorInstructions('en', false)).toContain(
+      'NEVER emit create_audit_note',
+    );
   });
 
   it('refuses autonomous approval claims, PII/URL/UUID leaks, forbidden coworker terms, em dashes, and ungrounded numbers', async () => {

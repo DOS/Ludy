@@ -487,7 +487,7 @@ suite(
       });
 
       // Receipt 6: unallocated (no budgetLineId -> BOQ_UNALLOCATED) + missing receiptNumber & supplierName (-> INCOMPLETE_RECEIPT_REFERENCE)
-      await exec<ProjectMaterialReceiptMutateResult>(
+      const recUnallocated = await exec<ProjectMaterialReceiptMutateResult>(
         orgId,
         owner.userId,
         'projects.material_receipt.create',
@@ -818,6 +818,44 @@ suite(
         }),
       ).rejects.toMatchObject({ code: 'PROJECT_MATERIAL_RECEIPT_TARGET_MISMATCH', status: 422 });
 
+      // Scoped to unallocated receipt must NOT leak unrelated project BOQ overrun findings
+      const unallocatedScoped = await query<ProjectMaterialReceiptAdvisorSource>(
+        orgId,
+        owner.userId,
+        'projects.material_receipt.advisor_source',
+        {
+          projectId: proj.projectId,
+          receiptId: recUnallocated.receipt.id,
+          locale: 'en',
+        },
+      );
+      expect(unallocatedScoped.boqLines).toHaveLength(0);
+      expect(unallocatedScoped.verifiedFlagCodes).toEqual(
+        expect.arrayContaining(['BOQ_UNALLOCATED', 'INCOMPLETE_RECEIPT_REFERENCE']),
+      );
+      expect(unallocatedScoped.verifiedFlagCodes).not.toContain('BOQ_OVER_BUDGET');
+
+      // Own receiptId + foreign/non-existent budgetLineId must return 404 (never 422 mismatch leak)
+      const otherBoq = await exec<{ line: { id: string } }>(
+        otherOrgId,
+        otherOwner.userId,
+        'projects.budget_line.create',
+        {
+          projectId: otherProj.projectId,
+          code: 'OTH-01',
+          name: 'Other Tenant BOQ',
+          category: 'other',
+          plannedAmount: '1000000',
+        },
+      );
+      await expect(
+        query(orgId, owner.userId, 'projects.material_receipt.advisor_source', {
+          projectId: proj.projectId,
+          receiptId: recSpike.receipt.id,
+          budgetLineId: otherBoq.line.id,
+        }),
+      ).rejects.toMatchObject({ code: 'PROJECT_BUDGET_LINE_NOT_FOUND', status: 404 });
+
       // Verify task & note are tainted=true, replay did not duplicate, receipts untouched, expenses untouched
       await withAdmin(async (c) => {
         const taskRows = await c.query(
@@ -924,6 +962,97 @@ suite(
           priority: 'high',
         }),
       ).rejects.toMatchObject({ code: 'PROJECT_ARCHIVED', status: 409 });
+
+      // 8. Large BOQ project (> 50 lines): line #52 overrun & line #53 archived receipt are still detected
+      const largeProj = await exec<{ projectId: string }>(
+        orgId,
+        owner.userId,
+        'projects.project.create',
+        { name: 'Large BOQ Project', visibility: 'org', budgetCurrency: 'VND' },
+      );
+      let line52Id = '';
+      let line53Id = '';
+      for (let i = 1; i <= 53; i += 1) {
+        const res = await exec<{ line: { id: string } }>(
+          orgId,
+          owner.userId,
+          'projects.budget_line.create',
+          {
+            projectId: largeProj.projectId,
+            code: `L-${String(i).padStart(3, '0')}`,
+            name: `BOQ Line ${i}`,
+            category: 'other',
+            plannedAmount: '1000000',
+          },
+        );
+        if (i === 52) line52Id = res.line.id;
+        if (i === 53) line53Id = res.line.id;
+      }
+      await exec<ProjectMaterialReceiptMutateResult>(
+        orgId,
+        owner.userId,
+        'projects.material_receipt.create',
+        {
+          projectId: largeProj.projectId,
+          budgetLineId: line52Id,
+          receiptNumber: 'PN-L52',
+          materialName: 'Thep xay dung D16',
+          unit: 'tan',
+          quantity: '1',
+          unitCost: '2500000',
+          supplierName: 'VLXD L52',
+          deliveryDate: today,
+          status: 'submitted',
+        },
+      );
+      await exec<ProjectMaterialReceiptMutateResult>(
+        orgId,
+        owner.userId,
+        'projects.material_receipt.create',
+        {
+          projectId: largeProj.projectId,
+          budgetLineId: line53Id,
+          receiptNumber: 'PN-L53',
+          materialName: 'Gach ong tuynel',
+          unit: 'vien',
+          quantity: '100',
+          unitCost: '2000',
+          supplierName: 'VLXD L53',
+          deliveryDate: today,
+          status: 'submitted',
+        },
+      );
+      await exec(orgId, owner.userId, 'projects.budget_line.update', {
+        projectId: largeProj.projectId,
+        budgetLineId: line53Id,
+        status: 'archived',
+      });
+
+      const largeSource = await query<ProjectMaterialReceiptAdvisorSource>(
+        orgId,
+        owner.userId,
+        'projects.material_receipt.advisor_source',
+        { projectId: largeProj.projectId, locale: 'en' },
+      );
+      expect(largeSource.verifiedFlagCodes).toEqual(
+        expect.arrayContaining(['BOQ_OVER_BUDGET', 'BOQ_LINE_ARCHIVED']),
+      );
+      expect(largeSource.deterministicFindings.some((f) => f.budgetLineCode === 'L-052')).toBe(
+        true,
+      );
+      expect(largeSource.deterministicFindings.some((f) => f.budgetLineCode === 'L-053')).toBe(
+        true,
+      );
+      // AI orchestrator must cap prompt inputs cleanly and still succeed on > 50 BOQ lines
+      const largeAi = await prepareProjectMaterialReceiptAdvisor(
+        projectMaterialReceiptAdvisorAi(fakeReader, new DraftBudget()),
+        orgId,
+        owner.userId,
+        largeSource,
+        'vi',
+        { meter: mockMeter },
+      );
+      expect(zProjectMaterialReceiptAdvisorResult.parse(largeAi).mode).toBe('ai');
     }, 120_000);
   },
 );

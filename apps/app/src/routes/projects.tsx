@@ -5230,11 +5230,21 @@ export function ProjectDetailView({
             canManage={project.canManage}
             onOpenTimeTab={() => handleViewChange('time')}
             onOpenSiteLogsTab={() => handleViewChange('site_logs')}
-            advisorSlot={({ projectId: activeProjectId, selectedReceipt, onReload }) =>
+            advisorSlot={({
+              projectId: activeProjectId,
+              selectedReceiptId,
+              selectedReceiptLabel,
+              selectedReceiptLoading,
+              selectedReceipt,
+              onReload,
+            }) =>
               project.canManage ? (
                 <Suspense fallback={<ListSkeleton rows={2} />}>
                   <LazyProjectMaterialReceiptsAdvisor
                     projectId={activeProjectId}
+                    selectedReceiptId={selectedReceiptId}
+                    selectedReceiptLabel={selectedReceiptLabel}
+                    selectedReceiptLoading={selectedReceiptLoading}
                     selectedReceipt={selectedReceipt}
                     canManage={project.canManage}
                     isArchived={project.status === 'archived'}

@@ -95,6 +95,9 @@ import { Empty, ErrorText, ListSkeleton } from '../ui.tsx';
 
 export interface ProjectMaterialReceiptsAdvisorSlotContext {
   projectId: string;
+  selectedReceiptId: string | null;
+  selectedReceiptLabel: string | null;
+  selectedReceiptLoading: boolean;
   selectedReceipt: ProjectMaterialReceiptDetail | null;
   summary: ProjectMaterialReceiptSummary | null;
   onReload: () => void;
@@ -1721,18 +1724,44 @@ export function ProjectMaterialReceiptsPanel({
     }),
   );
 
+  const selectedListReceipt = useMemo(() => {
+    if (!selectedReceiptId) return null;
+    if (scopedDetail && scopedDetail.receipt.id === selectedReceiptId) {
+      return scopedDetail.receipt;
+    }
+    return combinedItems.find((item) => item.id === selectedReceiptId) ?? null;
+  }, [selectedReceiptId, scopedDetail, combinedItems]);
+
+  const selectedReceiptLabel = selectedListReceipt
+    ? selectedListReceipt.receiptNumber
+      ? `${selectedListReceipt.receiptNumber} - ${selectedListReceipt.materialName}`
+      : selectedListReceipt.materialName
+    : null;
+
   const renderedAdvisorSlot = useMemo(() => {
     if (!advisorSlot) return null;
     if (typeof advisorSlot === 'function') {
       return advisorSlot({
         projectId,
+        selectedReceiptId: selectedReceiptId || null,
+        selectedReceiptLabel,
+        selectedReceiptLoading: Boolean(selectedReceiptId) && scopedDetail === null && detailQuery.isFetching,
         selectedReceipt: scopedDetail,
         summary,
         onReload: reloadAll,
       });
     }
     return advisorSlot;
-  }, [advisorSlot, projectId, scopedDetail, summary, reloadAll]);
+  }, [
+    advisorSlot,
+    projectId,
+    selectedReceiptId,
+    selectedReceiptLabel,
+    detailQuery.isFetching,
+    scopedDetail,
+    summary,
+    reloadAll,
+  ]);
 
   // Strict RBAC defense in depth: never render financial data or fire queries for non-managers.
   if (!canManage) {

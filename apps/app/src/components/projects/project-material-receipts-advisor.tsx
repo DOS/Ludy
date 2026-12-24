@@ -44,6 +44,9 @@ export type ProjectMaterialReceiptsAdvisorScope = 'all' | 'selected';
 
 export interface ProjectMaterialReceiptsAdvisorProps {
   projectId: string;
+  selectedReceiptId?: string | null | undefined;
+  selectedReceiptLabel?: string | null | undefined;
+  selectedReceiptLoading?: boolean | undefined;
   selectedReceipt?: ProjectMaterialReceiptDetail | null | undefined;
   canManage?: boolean | undefined;
   isArchived?: boolean | undefined;
@@ -115,6 +118,9 @@ function proposalSignature(proposal: ProjectMaterialReceiptAdvisorProposal): str
 
 export function ProjectMaterialReceiptsAdvisor({
   projectId,
+  selectedReceiptId: selectedReceiptIdProp,
+  selectedReceiptLabel: selectedReceiptLabelProp,
+  selectedReceiptLoading = false,
   selectedReceipt = null,
   canManage = true,
   isArchived = false,
@@ -127,12 +133,17 @@ export function ProjectMaterialReceiptsAdvisor({
   const scopeSelectId = useId();
   const checklistTextareaId = useId();
 
-  const selectedReceiptId = selectedReceipt?.receipt.id ?? null;
-  const selectedReceiptLabel = selectedReceipt
-    ? selectedReceipt.receipt.receiptNumber
-      ? `${selectedReceipt.receipt.receiptNumber} - ${selectedReceipt.receipt.materialName}`
-      : selectedReceipt.receipt.materialName
-    : null;
+  const selectedReceiptId =
+    selectedReceiptIdProp !== undefined
+      ? selectedReceiptIdProp
+      : (selectedReceipt?.receipt.id ?? null);
+  const selectedReceiptLabel =
+    selectedReceiptLabelProp ??
+    (selectedReceipt
+      ? selectedReceipt.receipt.receiptNumber
+        ? `${selectedReceipt.receipt.receiptNumber} - ${selectedReceipt.receipt.materialName}`
+        : selectedReceipt.receipt.materialName
+      : null);
 
   const [scope, setScope] = useState<ProjectMaterialReceiptsAdvisorScope>(() =>
     initialResult?.receiptId ? 'selected' : 'all',
@@ -150,6 +161,7 @@ export function ProjectMaterialReceiptsAdvisor({
 
   const effectiveReceiptId = scope === 'selected' ? selectedReceiptId : null;
   const isApplyDisabled = isArchived || !canManage;
+  const isWaitingForSelectedDetail = scope === 'selected' && selectedReceiptLoading;
 
   const proposalIdempotencyKeysRef = useRef<Map<string, string>>(new Map());
   const getProposalIdempotencyKey = (proposal: ProjectMaterialReceiptAdvisorProposal): string => {
@@ -267,6 +279,9 @@ export function ProjectMaterialReceiptsAdvisor({
     onSuccess: async (data, _vars, ctx) => {
       if (ctx && ctx.epoch === getCacheEpoch(queryClient) && isSameOrgContext(ctx.orgId)) {
         await queryClient.invalidateQueries({ queryKey: orpc.projects.key() });
+        if (data.kind === 'create_audit_note') {
+          await queryClient.invalidateQueries({ queryKey: orpc.notes.key() });
+        }
       }
       if (
         !ctx ||
@@ -390,7 +405,13 @@ export function ProjectMaterialReceiptsAdvisor({
   };
 
   const handleAdviseClick = () => {
-    if (advisorMutation.isPending || applyProposalMutation.isPending) return;
+    if (
+      advisorMutation.isPending ||
+      applyProposalMutation.isPending ||
+      isWaitingForSelectedDetail
+    ) {
+      return;
+    }
     advisorMutation.mutate({
       projectId,
       ...(effectiveReceiptId ? { receiptId: effectiveReceiptId } : {}),
@@ -549,7 +570,11 @@ export function ProjectMaterialReceiptsAdvisor({
             size="sm"
             variant={result ? 'outline' : 'default'}
             className="min-h-11 shrink-0 gap-1.5"
-            disabled={advisorMutation.isPending || applyProposalMutation.isPending}
+            disabled={
+              advisorMutation.isPending ||
+              applyProposalMutation.isPending ||
+              isWaitingForSelectedDetail
+            }
             onClick={handleAdviseClick}
             data-testid="material-receipts-vy-advise-btn"
           >

@@ -560,4 +560,24 @@ describe('ProjectMaterialReceiptsAdvisor (Wave 41B S3 #12616)', () => {
       root.unmount();
     });
   });
+
+  it('preserves selected scope when switching receipts while detail is loading and disables advise button until loaded', () => {
+    const html = renderToStaticMarkup(
+      wrap(
+        <ProjectMaterialReceiptsAdvisor
+          projectId={PROJECT_A}
+          selectedReceiptId={REC_1}
+          selectedReceiptLabel="PN-001 - Xi măng PCB40"
+          selectedReceiptLoading
+          selectedReceipt={null}
+          canManage
+          initialResult={makeAdvisorResult({ receiptId: REC_1 })}
+        />,
+        'vi',
+      ),
+    );
+    expect(html).toContain('material-receipts-vy-scope-select');
+    expect(html).toContain('PN-001 - Xi măng PCB40');
+    expect(html).toMatch(/disabled=""[^>]*data-testid="material-receipts-vy-advise-btn"|data-testid="material-receipts-vy-advise-btn"[^>]*disabled/);
+  });
 });

@@ -271,6 +271,7 @@ export interface ProjectMaterialReceiptAdvisorSource {
   aiAllowed: boolean;
   aiStopped: boolean;
   aiBudgetSpent: boolean;
+  notesEnabled: boolean;
 }
 
 interface RawBoqLineRow {
@@ -282,9 +283,17 @@ interface RawBoqLineRow {
   currency: string;
 }
 
+interface RawBoqSpendTotalsRow {
+  budget_line_id: string;
+  status: string;
+  total_sum: string;
+}
+
 interface RawReceiptAdvisorRow {
   id: string;
   budget_line_id: string | null;
+  budget_line_code: string | null;
+  budget_line_status: string | null;
   site_log_id: string | null;
   site_log_status: 'draft' | 'published' | null;
   site_log_date: string | null;
@@ -367,8 +376,15 @@ function buildDeterministicHighlights(args: {
   stats: ProjectMaterialReceiptAdvisorStats;
   receiptsTruncated?: boolean;
   boqTruncated?: boolean;
+  historyTruncated?: boolean;
 }): string[] {
-  const { locale, stats, receiptsTruncated = false, boqTruncated = false } = args;
+  const {
+    locale,
+    stats,
+    receiptsTruncated = false,
+    boqTruncated = false,
+    historyTruncated = false,
+  } = args;
   const out: string[] = [];
   if (locale === 'en') {
     if (stats.scannedReceiptCount === 0) {
@@ -380,6 +396,11 @@ function buildDeterministicHighlights(args: {
     if (receiptsTruncated || boqTruncated) {
       out.push(
         `Bounded scan applied (${stats.scannedReceiptCount} receipt(s), ${stats.scannedBoqLineCount} BOQ line(s)); filter by a specific receipt or BOQ line for focused audit.`,
+      );
+    }
+    if (historyTruncated) {
+      out.push(
+        'Duplicate and unit-price median baselines used the newest 2000 non-rejected receipts; BOQ spend totals remain exact across the full project.',
       );
     }
     if (stats.boqRiskCount > 0) {
@@ -415,6 +436,11 @@ function buildDeterministicHighlights(args: {
     if (receiptsTruncated || boqTruncated) {
       out.push(
         `Phạm vi đối chiếu giới hạn ${stats.scannedReceiptCount} phiếu và ${stats.scannedBoqLineCount} hạng mục BOQ; chọn riêng từng phiếu hoặc hạng mục để rà soát sâu.`,
+      );
+    }
+    if (historyTruncated) {
+      out.push(
+        'Cơ sở kiểm tra trùng phiếu và đơn giá trung vị dùng 2000 phiếu gần nhất; tổng tiêu thụ BOQ vẫn tính đầy đủ toàn dự án.',
       );
     }
     if (stats.boqRiskCount > 0) {
@@ -606,6 +632,7 @@ export const projectMaterialReceiptAdvisorSource = defineQuery({
 
     const scopedReceiptId: string | null = input.receiptId ?? null;
     let scopedBudgetLineId: string | null = input.budgetLineId ?? null;
+    let receiptCheckBudgetLineId: string | null = null;
 
     if (scopedReceiptId !== null) {
       const receiptCheck = await ctx.trx
@@ -622,17 +649,10 @@ export const projectMaterialReceiptAdvisorSource = defineQuery({
           'Không tìm thấy phiếu nhập vật tư này trong dự án',
         );
       }
-      if (scopedBudgetLineId !== null && receiptCheck.budget_line_id !== scopedBudgetLineId) {
-        throw new DomainError(
-          'PROJECT_MATERIAL_RECEIPT_NOT_FOUND',
-          404,
-          'Phiếu nhập vật tư không thuộc hạng mục BOQ đã chọn',
-        );
-      }
-      if (scopedBudgetLineId === null && receiptCheck.budget_line_id !== null) {
-        scopedBudgetLineId = receiptCheck.budget_line_id;
-      }
-    } else if (scopedBudgetLineId !== null) {
+      receiptCheckBudgetLineId = receiptCheck.budget_line_id;
+    }
+
+    if (scopedBudgetLineId !== null) {
       const boqCheck = await ctx.trx
         .selectFrom('ludy_projects.project_budget_line')
         .select('id')
@@ -649,6 +669,21 @@ export const projectMaterialReceiptAdvisorSource = defineQuery({
       }
     }
 
+    if (
+      scopedReceiptId !== null &&
+      scopedBudgetLineId !== null &&
+      receiptCheckBudgetLineId !== scopedBudgetLineId
+    ) {
+      throw new DomainError(
+        'PROJECT_MATERIAL_RECEIPT_TARGET_MISMATCH',
+        422,
+        'Phiếu nhập vật tư không thuộc hạng mục BOQ đã chỉ định',
+      );
+    }
+    if (scopedReceiptId !== null && scopedBudgetLineId === null && receiptCheckBudgetLineId !== null) {
+      scopedBudgetLineId = receiptCheckBudgetLineId;
+    }
+
     const receiptFilterSql =
       scopedReceiptId !== null
         ? sql`r.id = ${scopedReceiptId}::uuid`
@@ -659,16 +694,21 @@ export const projectMaterialReceiptAdvisorSource = defineQuery({
     const boqFilterSql =
       scopedBudgetLineId !== null
         ? sql`bl.id = ${scopedBudgetLineId}::uuid`
-        : sql`TRUE`;
+        : scopedReceiptId !== null
+          ? sql`FALSE`
+          : sql`TRUE`;
 
     const [
       { rows: rawBoqLinesFetched },
+      { rows: boqSpendTotalsRows },
       { rows: activeBoqCountRows },
       { rows: rawReceiptsFetched },
-      { rows: projectReceiptIndexRows },
+      { rows: projectReceiptIndexRowsFetched },
       aiAccess,
       aiMeta,
     ] = await Promise.all([
+      // Fetch all active BOQ lines and any archived lines referenced by non-rejected receipts (bounded at 500)
+      // so overruns on line #51+ are never silently missed; output/prompt slicing happens after risk scoring.
       sql<RawBoqLineRow>`
         SELECT
           bl.id::text AS id,
@@ -681,8 +721,31 @@ export const projectMaterialReceiptAdvisorSource = defineQuery({
         WHERE bl.org_id = ${ctx.orgId}::uuid
           AND bl.project_id = ${project.id}::uuid
           AND ${boqFilterSql}
+          AND (
+            bl.status <> 'archived'
+            OR EXISTS (
+              SELECT 1
+              FROM ludy_projects.project_material_receipt mr
+              WHERE mr.org_id = ${ctx.orgId}::uuid
+                AND mr.project_id = ${project.id}::uuid
+                AND mr.budget_line_id = bl.id
+                AND mr.status <> 'rejected'
+            )
+          )
         ORDER BY bl.sort_order ASC, bl.code ASC, bl.id ASC
-        LIMIT ${PROJECT_MATERIAL_RECEIPT_ADVISOR_BOQ_LINES_SCAN_MAX + 1}`.execute(ctx.trx),
+        LIMIT 500`.execute(ctx.trx),
+      // Exact uncapped SQL totals per BOQ line across all non-rejected receipts (matches summary)
+      sql<RawBoqSpendTotalsRow>`
+        SELECT
+          r.budget_line_id::text AS budget_line_id,
+          r.status::text AS status,
+          COALESCE(pg_catalog.sum(r.total_amount), 0)::text AS total_sum
+        FROM ludy_projects.project_material_receipt r
+        WHERE r.org_id = ${ctx.orgId}::uuid
+          AND r.project_id = ${project.id}::uuid
+          AND r.budget_line_id IS NOT NULL
+          AND r.status <> 'rejected'
+        GROUP BY r.budget_line_id, r.status`.execute(ctx.trx),
       sql<{ active_count: number }>`
         SELECT pg_catalog.count(*)::int AS active_count
         FROM ludy_projects.project_budget_line bl
@@ -693,6 +756,8 @@ export const projectMaterialReceiptAdvisorSource = defineQuery({
         SELECT
           r.id::text AS id,
           r.budget_line_id::text AS budget_line_id,
+          bl.code AS budget_line_code,
+          bl.status::text AS budget_line_status,
           r.site_log_id::text AS site_log_id,
           sl.status::text AS site_log_status,
           sl.log_date::text AS site_log_date,
@@ -721,6 +786,10 @@ export const projectMaterialReceiptAdvisorSource = defineQuery({
           r.created_by::text AS created_by,
           r.updated_at::text AS updated_at
         FROM ludy_projects.project_material_receipt r
+        LEFT JOIN ludy_projects.project_budget_line bl
+          ON bl.org_id = ${ctx.orgId}::uuid
+         AND bl.project_id = ${project.id}::uuid
+         AND bl.id = r.budget_line_id
         LEFT JOIN ludy_projects.project_site_log sl
           ON sl.org_id = ${ctx.orgId}::uuid
          AND sl.project_id = ${project.id}::uuid
@@ -734,8 +803,8 @@ export const projectMaterialReceiptAdvisorSource = defineQuery({
           r.delivery_date DESC,
           r.id DESC
         LIMIT ${PROJECT_MATERIAL_RECEIPT_ADVISOR_RECEIPTS_SCAN_MAX + 1}`.execute(ctx.trx),
-      // Project-wide non-rejected snapshot for accurate BOQ totals, duplicate detection, and
-      // approved historical unit-price baselines (bounded at 2000 rows for safety).
+      // Project-wide non-rejected snapshot for duplicate detection and approved historical
+      // unit-price baselines (bounded at 2000 rows; +1 detects truncation).
       sql<RawProjectReceiptIndexRow>`
         SELECT
           r.id::text AS id,
@@ -753,22 +822,25 @@ export const projectMaterialReceiptAdvisorSource = defineQuery({
           AND r.project_id = ${project.id}::uuid
           AND r.status <> 'rejected'
         ORDER BY r.delivery_date DESC, r.id DESC
-        LIMIT 2000`.execute(ctx.trx),
+        LIMIT 2001`.execute(ctx.trx),
       checkProjectsVyAccess(ctx, { requireNotes: false }),
       loadProjectsAiMeta(ctx.trx, ctx.orgId),
     ]);
 
     const boqTruncated =
       rawBoqLinesFetched.length > PROJECT_MATERIAL_RECEIPT_ADVISOR_BOQ_LINES_SCAN_MAX;
-    const rawBoqLines = boqTruncated
-      ? rawBoqLinesFetched.slice(0, PROJECT_MATERIAL_RECEIPT_ADVISOR_BOQ_LINES_SCAN_MAX)
-      : rawBoqLinesFetched;
+    const rawBoqLines = rawBoqLinesFetched;
 
     const receiptsTruncated =
       rawReceiptsFetched.length > PROJECT_MATERIAL_RECEIPT_ADVISOR_RECEIPTS_SCAN_MAX;
     const rawReceipts = receiptsTruncated
       ? rawReceiptsFetched.slice(0, PROJECT_MATERIAL_RECEIPT_ADVISOR_RECEIPTS_SCAN_MAX)
       : rawReceiptsFetched;
+
+    const historyTruncated = projectReceiptIndexRowsFetched.length > 2000;
+    const projectReceiptIndexRows = historyTruncated
+      ? projectReceiptIndexRowsFetched.slice(0, 2000)
+      : projectReceiptIndexRowsFetched;
 
     const activeBoqLineCount = Number(activeBoqCountRows[0]?.active_count ?? 0);
 
@@ -797,9 +869,25 @@ export const projectMaterialReceiptAdvisorSource = defineQuery({
       if (cleanEmail && cleanEmail.length >= 3) dynamicRedactTokens.push(cleanEmail);
     }
 
-    // Build project-wide BOQ spend totals, duplicate indexes, and approved historical unit-cost baselines
+    // Build exact project-wide BOQ spend totals from SQL GROUP BY (never truncated)
     const boqApprovedByLine = new Map<string, InstanceType<typeof Decimal>>();
     const boqPendingByLine = new Map<string, InstanceType<typeof Decimal>>();
+    for (const totRow of boqSpendTotalsRows) {
+      const sumDec = money(totRow.total_sum).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+      if (totRow.status === 'approved') {
+        boqApprovedByLine.set(
+          totRow.budget_line_id,
+          (boqApprovedByLine.get(totRow.budget_line_id) ?? ZERO).plus(sumDec),
+        );
+      } else if (totRow.status === 'draft' || totRow.status === 'submitted') {
+        boqPendingByLine.set(
+          totRow.budget_line_id,
+          (boqPendingByLine.get(totRow.budget_line_id) ?? ZERO).plus(sumDec),
+        );
+      }
+    }
+
+    // Build duplicate indexes and approved historical unit-cost baselines from project snapshot
     const receiptIdsByNumberKey = new Map<string, Array<{ id: string; status: string }>>();
     const receiptIdsBySupplierDeliveryKey = new Map<
       string,
@@ -810,20 +898,6 @@ export const projectMaterialReceiptAdvisorSource = defineQuery({
     for (const idxRow of projectReceiptIndexRows) {
       const totalDec = money(idxRow.total_amount).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
       const unitCostDec = money(idxRow.unit_cost).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
-
-      if (idxRow.budget_line_id !== null) {
-        if (idxRow.status === 'approved') {
-          boqApprovedByLine.set(
-            idxRow.budget_line_id,
-            (boqApprovedByLine.get(idxRow.budget_line_id) ?? ZERO).plus(totalDec),
-          );
-        } else if (idxRow.status === 'draft' || idxRow.status === 'submitted') {
-          boqPendingByLine.set(
-            idxRow.budget_line_id,
-            (boqPendingByLine.get(idxRow.budget_line_id) ?? ZERO).plus(totalDec),
-          );
-        }
-      }
 
       const numKey = normalizeMatchKey(idxRow.receipt_number);
       if (numKey.length > 0) {
@@ -950,8 +1024,8 @@ export const projectMaterialReceiptAdvisorSource = defineQuery({
         deliveryDate: toDateString(row.delivery_date),
         status: row.status,
         budgetLineId: row.budget_line_id,
-        budgetLineCode: boq?.code ?? null,
-        budgetLineStatus: boq?.status ?? null,
+        budgetLineCode: row.budget_line_code ?? boq?.code ?? null,
+        budgetLineStatus: row.budget_line_status ?? boq?.status ?? null,
         siteLogId: row.site_log_id,
         siteLogStatus: row.site_log_status,
         siteLogDate: row.site_log_date === null ? null : toDateString(row.site_log_date),
@@ -1387,12 +1461,14 @@ export const projectMaterialReceiptAdvisorSource = defineQuery({
       staleReceiptCount: staleReceiptIds.size,
     };
 
+    const notesEnabled = ctx.installed('notes');
     const deterministicSummary = buildDeterministicSummary({ locale, stats });
     const deterministicHighlights = buildDeterministicHighlights({
       locale,
       stats,
       receiptsTruncated,
       boqTruncated,
+      historyTruncated,
     });
     const deterministicClarificationChecklist = buildDeterministicClarificationChecklist({
       locale,
@@ -1403,8 +1479,32 @@ export const projectMaterialReceiptAdvisorSource = defineQuery({
     const deterministicProposals = buildDeterministicProposals({
       locale,
       findings: boundedFindings,
-      notesEnabled: ctx.installed('notes'),
+      notesEnabled,
     });
+
+    // Prioritize BOQ lines referenced by findings/proposals or receipts, then by projected utilization,
+    // before capping at PROJECT_MATERIAL_RECEIPT_ADVISOR_BOQ_LINES_SCAN_MAX for output/agent allowlist.
+    const findingBoqIds = new Set(
+      boundedFindings.map((f) => f.budgetLineId).filter((id): id is string => id !== null),
+    );
+    const receiptBoqIds = new Set(
+      receipts.map((r) => r.budgetLineId).filter((id): id is string => id !== null),
+    );
+    const prioritizedBoqLines = [...boqLines]
+      .sort((a, b) => {
+        const aFinding = findingBoqIds.has(a.id) ? 0 : 1;
+        const bFinding = findingBoqIds.has(b.id) ? 0 : 1;
+        if (aFinding !== bFinding) return aFinding - bFinding;
+        const aRec = receiptBoqIds.has(a.id) ? 0 : 1;
+        const bRec = receiptBoqIds.has(b.id) ? 0 : 1;
+        if (aRec !== bRec) return aRec - bRec;
+        const pctCmp = money(b.projectedUtilizationPercent).comparedTo(
+          money(a.projectedUtilizationPercent),
+        );
+        if (pctCmp !== 0) return pctCmp;
+        return a.code.localeCompare(b.code);
+      })
+      .slice(0, PROJECT_MATERIAL_RECEIPT_ADVISOR_BOQ_LINES_SCAN_MAX);
 
     return {
       projectId: project.id,
@@ -1414,7 +1514,7 @@ export const projectMaterialReceiptAdvisorSource = defineQuery({
       budgetLineId: scopedBudgetLineId,
       asOfDate,
       locale,
-      boqLines,
+      boqLines: prioritizedBoqLines,
       receipts,
       stats,
       verifiedFlagCodes,
@@ -1426,6 +1526,7 @@ export const projectMaterialReceiptAdvisorSource = defineQuery({
       aiAllowed: aiAccess.reason !== 'forbidden',
       aiStopped: aiAccess.reason === 'paused' || aiMeta.aiStopped,
       aiBudgetSpent: aiAccess.reason === 'budget' || aiMeta.aiBudgetSpent,
+      notesEnabled,
     };
   },
 });
