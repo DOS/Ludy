@@ -383,6 +383,7 @@ describe('the Chat Commerce direct sales order proposal tool (#12121)', () => {
     buyerName: 'Chị Lan',
     buyerPhone: '0912345678',
     buyerAddress: '12 Lê Lợi, Q1',
+    currency: 'VND' as const,
     lines: [{ kind: 'item' as const, description: 'Áo thun trắng size M', unit: 'cái', quantity: '2', unitPrice: '250000', vatRate: '10%' }],
   };
   const tool = () => listed(grant(['ludy.read', 'ludy.engage.write'])).find((t) => t.name === 'ludy_sales_order_create_direct');

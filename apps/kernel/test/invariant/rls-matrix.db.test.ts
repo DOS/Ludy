@@ -207,6 +207,9 @@ const PENDING_TABLES = new Set<string>([
   // #12303 (Wave E1, graduated from Step 0 #12323): ludy_crm.sales_order_link graduated to active RLS checks.
   // #12390 (Wave F4, Step 0): cross-channel attribution touches per party and deal-creation snapshot (org_id, PRIMARY KEY (org_id, id), apply_tenant_rls). Lands before its table.
   'ludy_crm.attribution_touch',
+  // #12391 (Wave F5, Step 0): org loyalty tiers and per-party repeat-buyer LTV & tier projection (org_id, PRIMARY KEY (org_id, id), apply_tenant_rls). Land before their migration.
+  'ludy_crm.loyalty_tier',
+  'ludy_crm.party_loyalty',
   // #12387 (Wave F1, graduated from Step 0 #12397): ludy_crm.promo_code and ludy_crm.promo_redemption graduated to active RLS checks.
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',
@@ -1567,6 +1570,8 @@ let stagePosition = 1;
 let pipelinePosition = 2;
 // Each CRM custom field definition takes the next display position (#12122).
 let customFieldPosition = 1;
+// Each CRM loyalty tier takes the next display position, leaving 0..9 free for org defaults (#12391).
+let loyaltyTierPosition = 10;
 // A staged import row's number is unique per batch (#2229): each factory row takes the next one.
 let importRowNo = 1;
 // An org's weekly digest is marked sent once per ISO week (#1104): each row its own year.
@@ -2943,6 +2948,28 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // #12391 (Wave F5, Step 0): configurable org loyalty tier thresholds (org_id, PRIMARY KEY (org_id, id), UNIQUE (org_id, code), NUMERIC(20,4) min_spend, apply_tenant_rls). Lands in PENDING_TABLES before its migration.
+  'ludy_crm.loyalty_tier': {
+    make: (o) => {
+      const pos = loyaltyTierPosition++;
+      return {
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          code: `rls_tier_${tag()}`,
+          name: `RLS tier ${tag()}`,
+          min_spend: `${100000 + pos * 1000}.0000`,
+          currency: 'VND',
+          window_mode: 'rolling_12m',
+          accent_color: 'amber',
+          position: pos,
+          created_by: o.owner,
+          updated_by: o.owner,
+        },
+      };
+    },
+    update: { set: 'name = name' },
+  },
   // #8178 (Zalo ZNS order notices, step 0): per-notice-type owner-approved fixed template and switch (UNIQUE (org_id, notice_type), default off). Lands in PENDING_TABLES before its migration.
   'ludy_crm.order_zns_template': {
     noInsertControl: 'at most three rows per org (UNIQUE (org_id, notice_type)); only the org owner with fresh MFA writes it through crm.order.zns_template_set (crm-order-zns.db.test.ts tests it)',
@@ -2976,6 +3003,52 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       },
     }),
     update: { set: 'seen_event_at = seen_event_at' },
+  },
+  // #12391 (Wave F5, Step 0): per-party deterministic LTV, order count, computed tier, and optional manual VIP override (org_id, PRIMARY KEY (org_id, id), UNIQUE (org_id, party_id), apply_tenant_rls). Lands in PENDING_TABLES before its migration.
+  'ludy_crm.party_loyalty': {
+    make: (o) => {
+      const partyId = randomUUID();
+      const tierId = randomUUID();
+      const tierCode = `rls_pl_${tag()}`;
+      const pos = loyaltyTierPosition++;
+      return {
+        setup: [
+          { table: 'ludy_kernel.party', values: { org_id: o.id, id: partyId, kind: 'person', name: `RLS loyalty party ${tag()}` } },
+          {
+            table: 'ludy_crm.loyalty_tier',
+            values: {
+              org_id: o.id,
+              id: tierId,
+              code: tierCode,
+              name: `RLS loyalty tier ${tag()}`,
+              min_spend: `${100000 + pos * 1000}.0000`,
+              currency: 'VND',
+              window_mode: 'rolling_12m',
+              accent_color: 'amber',
+              position: pos,
+              created_by: o.owner,
+              updated_by: o.owner,
+            },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          party_id: partyId,
+          currency: 'VND',
+          ltv_total: '10000000.0000',
+          window_spend: '10000000.0000',
+          order_count: 2,
+          window_order_count: 2,
+          computed_tier_id: tierId,
+          computed_tier_code: tierCode,
+          effective_tier_id: tierId,
+          effective_tier_code: tierCode,
+          updated_by: o.owner,
+        },
+      };
+    },
+    update: { set: 'updated_at = updated_at' },
   },
   // #9551 (Slice 2, step 0): CRM-local Target Accounts & Contact Lifecycle Stage profile (1:1 per org+party, DELETE revoked, column update grant, owner/admin/member write). Lands in PENDING_TABLES before its migration.
   'ludy_crm.party_profile': {

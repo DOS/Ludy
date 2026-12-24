@@ -232,21 +232,32 @@ const zDirectUnitPrice = z.string().regex(/^\d{1,16}(?:\.\d{1,8})?$/, 'decimal s
 const zDirectDiscount = z.string().regex(/^\d{1,3}(?:\.\d{1,2})?$/, 'decimal string, at most two decimals');
 const DIRECT_VAT_RATE_INPUT_MAX = QUOTE_VAT_RATE_MAX - 1;
 
-export const zDirectOrderLineInput = z.discriminatedUnion('kind', [
-  z.strictObject({
-    kind: z.literal('item'),
-    description: z.string().trim().min(1).max(QUOTE_DESCRIPTION_MAX),
-    unit: z.string().trim().min(1).max(QUOTE_UNIT_MAX).nullable().optional(),
-    quantity: zDirectQuantity,
-    unitPrice: zDirectUnitPrice,
-    discountPercent: zDirectDiscount.optional(),
-    vatRate: z.string().trim().min(1).max(DIRECT_VAT_RATE_INPUT_MAX).optional(),
-    stockItemId: zId.nullable().optional(),
+const zDirectOrderItemLineInput = z.strictObject({
+  kind: z.literal('item'),
+  description: z.string().trim().min(1).max(QUOTE_DESCRIPTION_MAX),
+  unit: z.string().trim().min(1).max(QUOTE_UNIT_MAX).nullable().optional(),
+  quantity: zDirectQuantity,
+  unitPrice: zDirectUnitPrice,
+  discountPercent: zDirectDiscount.optional(),
+  vatRate: z.string().trim().min(1).max(DIRECT_VAT_RATE_INPUT_MAX).optional(),
+  stockItemId: zId.nullable().optional(),
+});
+const zDirectOrderTextLineInput = z.strictObject({
+  kind: z.literal('text'),
+  description: z.string().trim().min(1).max(QUOTE_DESCRIPTION_MAX),
+});
+
+export const zDirectOrderLineInput = z.discriminatedUnion('kind', [zDirectOrderItemLineInput, zDirectOrderTextLineInput]);
+// An AI proposal states the VAT rate on every priced line, and the published JSON Schema says so (#12309).
+const zProposalOrderLineInput = z.discriminatedUnion('kind', [
+  zDirectOrderItemLineInput.extend({
+    vatRate: z
+      .string({ error: 'Đề xuất đơn hàng từ AI phải ghi rõ thuế suất cho từng dòng hàng; hãy đề xuất lại' })
+      .trim()
+      .min(1)
+      .max(DIRECT_VAT_RATE_INPUT_MAX),
   }),
-  z.strictObject({
-    kind: z.literal('text'),
-    description: z.string().trim().min(1).max(QUOTE_DESCRIPTION_MAX),
-  }),
+  zDirectOrderTextLineInput,
 ]);
 export type DirectOrderLineInput = z.infer<typeof zDirectOrderLineInput>;
 
@@ -323,9 +334,11 @@ export const zSalesOrderCreateDirectProposal = z
     buyerAddress: z.string().trim().min(1).max(500).nullable().optional(),
     buyerEmail: z.string().trim().min(3).max(254).nullable().optional(),
     orderDate: zDate.optional(),
-    currency: zBaseCurrency.optional(),
+    // Required here, optional for a person: a proposal waits for approval, and an omitted currency or VAT rate would be
+    // filled from the org defaults of that later moment, so the approved total could differ from the stored order (#12309).
+    currency: zBaseCurrency,
     acceptedVia: z.enum(QUOTE_ACCEPTED_VIA_PROPOSAL).optional(),
-    lines: z.array(zDirectOrderLineInput).min(1).max(DIRECT_ORDER_PROPOSAL_LINES_MAX),
+    lines: z.array(zProposalOrderLineInput).min(1).max(DIRECT_ORDER_PROPOSAL_LINES_MAX),
   })
   .superRefine((v, ctx) => {
     const issue = findDirectOrderProposalLinesIssue(v.lines);

@@ -630,11 +630,12 @@ describe('the menu budget of the apps and of Settings (lean nav F11, #4801)', ()
 });
 
 describe('meetings route lazy loading (#6546)', () => {
-  it('lazy-loads all 6 meetings routes with lazyRouteComponent and avoids static route imports', () => {
+  it('lazy-loads all 7 meetings routes with lazyRouteComponent and avoids static route imports', () => {
     const meetingRouteIds = [
       '/$slug/meetings',
       '/$slug/meetings/record',
       '/$slug/meetings/sample',
+      '/$slug/meetings/reel',
       '/$slug/meetings/$id',
       '/$slug/print/meeting-minutes/$id',
       '/meetings/oauth/$provider/callback',
@@ -648,6 +649,7 @@ describe('meetings route lazy loading (#6546)', () => {
     for (const file of [
       './routes/meetings.tsx',
       './routes/meeting-sample.tsx',
+      './routes/meeting-reel.tsx',
       './routes/meeting-detail.tsx',
       './routes/meeting-record.tsx',
       './routes/meeting-minutes.tsx',
