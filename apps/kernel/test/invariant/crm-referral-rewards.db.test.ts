@@ -64,8 +64,10 @@ suite('Customer Referral Codes, Reward Vouchers, Anti-Fraud, MCP & PDPL Invarian
   let appUrlStr = '';
   let dbIds: DbIdentifiers | undefined;
   let pool: pg.Pool | undefined;
+  let workerPool: pg.Pool | undefined;
   let db!: Db;
   let rt!: Runtime;
+  let workerRt!: Runtime;
 
   const asUser = (userId: string, mfa = true): UserActor => ({
     type: 'user',
@@ -180,9 +182,19 @@ suite('Customer Referral Codes, Reward Vouchers, Anti-Fraud, MCP & PDPL Invarian
       commands: [...kernelCommands, ...crmCommands, ...emailCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...crmQueries, ...emailQueries],
     });
+
+    const workerUrl = new URL(adminUrl);
+    workerUrl.username = dbIds ? dbIds.roleName('ludy_worker') : 'ludy_worker';
+    workerUrl.password = 'test-worker-pw';
+    workerPool = createDbPool({ connectionString: workerUrl.toString(), max: 4 }, dbIds);
+    workerRt = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS }).register({
+      commands: [...kernelCommands, ...crmCommands, ...emailCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...crmQueries, ...emailQueries],
+    });
   }, 240_000);
 
   afterAll(async () => {
+    await workerPool?.end();
     await pool?.end();
     if (!ADMIN) return;
     const root = new pg.Client({ connectionString: ADMIN });
@@ -904,7 +916,7 @@ suite('Customer Referral Codes, Reward Vouchers, Anti-Fraud, MCP & PDPL Invarian
     expect(JSON.stringify(wakeRead)).not.toContain(advocateB);
 
     // 2b. Fail-closed suppression post-filtering in engageWakeFeed: suppressing advocateA's email suppresses engage.referral_reward_earned.
-    const wakeFeed = engageWakeFeed(rt);
+    const wakeFeed = engageWakeFeed(workerRt);
     const wakeGrant = { orgId: orgA.orgId, grantId: ownerGrantA, userId: orgA.owner };
     const wakePlan = {
       kind: 'company' as const,
