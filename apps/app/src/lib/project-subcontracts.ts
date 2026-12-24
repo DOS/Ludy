@@ -32,13 +32,14 @@ import {
   type ProjectSubcontractUpdateInput,
 } from '@ludy/kernel-contract';
 import { Decimal, money } from '@ludy/l10n-vn';
+import { parseMoneyInput } from './money-input.ts';
 
 const ZERO = new Decimal(0);
 const HUNDRED = new Decimal(100);
 const AMOUNT_MAX_DEC = new Decimal(PROJECT_SUBCONTRACT_AMOUNT_MAX);
 const RETENTION_MAX_DEC = new Decimal(PROJECT_SUBCONTRACT_RETENTION_PERCENT_MAX);
 
-const DECIMAL_NON_NEGATIVE_INPUT_RE = /^\d{1,16}(?:\.\d{1,4})?$/;
+const DECIMAL_CANONICAL_RE = /^\d{1,16}(?:\.\d{1,4})?$/;
 const RETENTION_PERCENT_INPUT_RE = /^\d{1,2}(?:\.\d{1,2})?$/;
 
 export const PROJECT_SUBCONTRACT_DEFAULT_LIMIT = 50;
@@ -68,7 +69,9 @@ export function formatDecimal2(value: InstanceType<typeof Decimal>): string {
 
 /**
  * Parses and normalizes a non-negative decimal money input matching server rules:
- * VND rounds HALF_UP to 0dp, USD rounds HALF_UP to 2dp, capped at PROJECT_SUBCONTRACT_AMOUNT_MAX.
+ * runs typed text through `parseMoneyInput` first (so Vietnamese-grouped "500.000", "5.000.000"
+ * and English-grouped "5,000,000" parse as millions/thousands rather than decimals), then
+ * rounds VND HALF_UP to 0dp and USD HALF_UP to 2dp, capped at PROJECT_SUBCONTRACT_AMOUNT_MAX.
  */
 export function parseSubcontractMoneyInput(
   raw: string,
@@ -77,11 +80,11 @@ export function parseSubcontractMoneyInput(
     currency: ProjectSubcontractCurrencyContract;
   },
 ): InstanceType<typeof Decimal> | null {
-  const trimmed = raw.trim();
-  if (!DECIMAL_NON_NEGATIVE_INPUT_RE.test(trimmed)) return null;
+  const canonical = parseMoneyInput(raw.trim());
+  if (canonical === null || !DECIMAL_CANONICAL_RE.test(canonical)) return null;
   let parsed: InstanceType<typeof Decimal>;
   try {
-    parsed = money(trimmed);
+    parsed = money(canonical);
   } catch {
     return null;
   }

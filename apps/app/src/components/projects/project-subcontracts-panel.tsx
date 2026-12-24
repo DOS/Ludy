@@ -908,6 +908,17 @@ function SubcontractCertFormDialog({
               data-testid="cert-form-site-log"
             >
               <NativeSelectOption value="">{t('certForm.noSiteLogOption')}</NativeSelectOption>
+              {mode === 'edit' &&
+                cert?.siteLogId &&
+                !siteLogs.some((log) => log.id === cert.siteLogId) && (
+                  <NativeSelectOption key={cert.siteLogId} value={cert.siteLogId}>
+                    {t('certForm.siteLogOption', {
+                      date: cert.siteLogDate ?? '',
+                      title: cert.siteLogTitle ?? cert.siteLogId,
+                      photos: String(cert.siteLogPhotoCount),
+                    })}
+                  </NativeSelectOption>
+                )}
               {siteLogs.map((log) => (
                 <NativeSelectOption key={log.id} value={log.id}>
                   {t('certForm.siteLogOption', {
@@ -1668,6 +1679,7 @@ export function ProjectSubcontractsPanel({
 
   const [packageDialogOpen, setPackageDialogOpen] = useState(false);
   const [packageDialogMode, setPackageDialogMode] = useState<'create' | 'edit'>('create');
+  const [editingPackageId, setEditingPackageId] = useState<string | null>(null);
   const [deletePackageTarget, setDeletePackageTarget] = useState<ProjectSubcontractItem | null>(null);
   const [deletePackageError, setDeletePackageError] = useState<string | null>(null);
 
@@ -1713,6 +1725,7 @@ export function ProjectSubcontractsPanel({
           : '',
     );
     setPackageDialogOpen(false);
+    setEditingPackageId(null);
     setDeletePackageTarget(null);
     setDeletePackageError(null);
     setCertDialogOpen(false);
@@ -1733,6 +1746,7 @@ export function ProjectSubcontractsPanel({
     setLoadMoreBusy(false);
     setLoadMoreError(null);
     setRecentSavedPackage(null);
+    setSelectedSubcontractId('');
   }, [statusFilter, budgetLineFilter]);
 
   const resolvedCurrency = resolveSubcontractProjectCurrency(projectCurrency);
@@ -1801,23 +1815,6 @@ export function ProjectSubcontractsPanel({
   const activeNextCursor =
     extraNextCursor !== undefined ? extraNextCursor : (scopedListData?.nextCursor ?? null);
 
-  // Keep selectedSubcontractId valid against current project items
-  useEffect(() => {
-    if (!scopedListData) return;
-    if (combinedItems.length === 0) {
-      if (selectedSubcontractId !== '' && recentSavedPackage?.id !== selectedSubcontractId) {
-        setSelectedSubcontractId('');
-      }
-      return;
-    }
-    if (
-      !combinedItems.some((item) => item.id === selectedSubcontractId) &&
-      recentSavedPackage?.id !== selectedSubcontractId
-    ) {
-      setSelectedSubcontractId(combinedItems[0]!.id);
-    }
-  }, [scopedListData, combinedItems, selectedSubcontractId, recentSavedPackage]);
-
   const detailQuery = useQuery({
     ...orpc.projects.subcontracts.get.queryOptions({
       input: { projectId, subcontractId: selectedSubcontractId },
@@ -1842,6 +1839,40 @@ export function ProjectSubcontractsPanel({
     return null;
   }, [detailQuery.data, projectId, selectedSubcontractId]);
 
+  // Keep selectedSubcontractId valid against current project items without dropping
+  // a valid page-2 selection when reloadAll() clears extraItems before detailQuery refetches.
+  useEffect(() => {
+    if (!scopedListData) return;
+    if (selectedSubcontractId === '') {
+      if (combinedItems.length > 0) {
+        setSelectedSubcontractId(combinedItems[0]!.id);
+      }
+      return;
+    }
+    const inList = combinedItems.some((item) => item.id === selectedSubcontractId);
+    const matchesRecent =
+      recentSavedPackage?.projectId === projectId &&
+      recentSavedPackage.id === selectedSubcontractId;
+    if (inList || matchesRecent) return;
+
+    // Preserve a selected package loaded via "Load more" while its detail query is valid or refetching.
+    if (scopedDetail !== null || detailQuery.isLoading || detailQuery.isFetching) {
+      return;
+    }
+
+    // Detail query failed (e.g. 404 after deletion) or has no backing record: fall back cleanly.
+    setSelectedSubcontractId(combinedItems[0]?.id ?? '');
+  }, [
+    scopedListData,
+    combinedItems,
+    selectedSubcontractId,
+    recentSavedPackage,
+    projectId,
+    scopedDetail,
+    detailQuery.isLoading,
+    detailQuery.isFetching,
+  ]);
+
   const activePackage: ProjectSubcontractItem | null = useMemo(() => {
     if (scopedDetail) return scopedDetail.subcontract;
     const fromList = combinedItems.find((item) => item.id === selectedSubcontractId);
@@ -1855,6 +1886,23 @@ export function ProjectSubcontractsPanel({
     }
     return null;
   }, [scopedDetail, combinedItems, selectedSubcontractId, recentSavedPackage, projectId]);
+
+  const editingPackage: ProjectSubcontractItem | null = useMemo(() => {
+    if (!editingPackageId) return null;
+    if (scopedDetail && scopedDetail.subcontract.id === editingPackageId) {
+      return scopedDetail.subcontract;
+    }
+    const fromList = combinedItems.find((item) => item.id === editingPackageId);
+    if (fromList) return fromList;
+    if (
+      recentSavedPackage &&
+      recentSavedPackage.projectId === projectId &&
+      recentSavedPackage.id === editingPackageId
+    ) {
+      return recentSavedPackage;
+    }
+    return null;
+  }, [editingPackageId, scopedDetail, combinedItems, recentSavedPackage, projectId]);
 
   const activeCerts: readonly ProjectSubcontractCertItem[] = scopedDetail?.certs ?? [];
   const editingCert = useMemo(
@@ -1919,6 +1967,7 @@ export function ProjectSubcontractsPanel({
     listFenceRef.current.invalidate();
     setExtraItems([]);
     setExtraNextCursor(undefined);
+    setLoadMoreBusy(false);
     setLoadMoreError(null);
     void queryClient.invalidateQueries({ queryKey: orpc.projects.subcontracts.list.key() });
     void queryClient.invalidateQueries({ queryKey: orpc.projects.subcontracts.get.key() });
@@ -2072,6 +2121,7 @@ export function ProjectSubcontractsPanel({
               className="min-h-11"
               onClick={() => {
                 setPackageDialogMode('create');
+                setEditingPackageId(null);
                 setPackageDialogOpen(true);
               }}
               data-testid="subcontracts-create-btn"
@@ -2425,6 +2475,7 @@ export function ProjectSubcontractsPanel({
                             className="min-h-11"
                             onClick={() => {
                               setPackageDialogMode('edit');
+                              setEditingPackageId(activePackage.id);
                               setPackageDialogOpen(true);
                             }}
                             data-testid="subcontract-edit-btn"
@@ -2849,10 +2900,13 @@ export function ProjectSubcontractsPanel({
           mode={packageDialogMode}
           projectId={projectId}
           currency={resolvedCurrency}
-          subcontract={packageDialogMode === 'edit' ? activePackage : null}
+          subcontract={packageDialogMode === 'edit' ? editingPackage : null}
           budgetLines={budgetLines}
-          open={packageDialogOpen}
-          onOpenChange={setPackageDialogOpen}
+          open={packageDialogOpen && (packageDialogMode === 'create' || editingPackage !== null)}
+          onOpenChange={(next) => {
+            setPackageDialogOpen(next);
+            if (!next) setEditingPackageId(null);
+          }}
           onSaved={(savedPkg) => {
             setRecentSavedPackage(savedPkg);
             setSelectedSubcontractId(savedPkg.id);

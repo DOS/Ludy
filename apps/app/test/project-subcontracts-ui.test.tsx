@@ -870,4 +870,212 @@ describe('ProjectSubcontractsPanel interactive mounted flows', () => {
       status: 'active',
     });
   });
+
+  it('preserves a page-2 package selection across cert mutation reloadAll() without jumping to page 1', async () => {
+    const page2Sub = sampleSubcontract({
+      id: SUB_2_ID,
+      code: 'SC-002',
+      title: 'Gói thầu sơn nước tầng 2',
+      cumulativeCertified: '0.00',
+      remainingBalance: '50000000.00',
+    });
+    const page2Cert = sampleCert({
+      id: CERT_2_ID,
+      subcontractId: SUB_2_ID,
+      certNo: 1,
+      claimedAmount: '10000000.00',
+      certifiedAmount: '10000000.00',
+      retentionHeld: '500000.00',
+      netPayable: '9500000.00',
+    });
+    const listWithCursor = sampleListResult([sampleSubcontract()], {
+      updatedAt: '2026-12-20T09:00:00Z',
+      id: SUB_1_ID,
+    });
+    rpcState.queryHandler = async (path, input) => {
+      if (path === 'projects.subcontracts.list') return listWithCursor;
+      if (path === 'projects.subcontracts.get') {
+        const subId = (input as { subcontractId?: string } | undefined)?.subcontractId;
+        if (subId === SUB_2_ID) return sampleDetailResult(page2Sub, [page2Cert]);
+        return sampleDetailResult();
+      }
+      if (path === 'projects.budgetLines.list') return { lines: [sampleBudgetLine()] };
+      if (path === 'projects.siteLogs.list') return { items: [sampleSiteLog()] };
+      return {};
+    };
+
+    const fakeRpc = {
+      list: vi.fn(async () => ({
+        projectId: PROJECT_ID,
+        items: [page2Sub],
+        nextCursor: null,
+        summary: sampleSummary(),
+        canManage: true,
+      })),
+    } as unknown as ProjectSubcontractsRpcClient;
+
+    await act(async () => {
+      root.render(
+        wrap(
+          'vi',
+          <ProjectSubcontractsPanel
+            slug="demo-org"
+            projectId={PROJECT_ID}
+            projectName="Dự án A"
+            projectStatus="active"
+            projectCurrency="VND"
+            canManage={true}
+            initialListData={listWithCursor}
+            initialDetailData={sampleDetailResult()}
+            rpcClient={fakeRpc}
+          />,
+        ),
+      );
+    });
+
+    // Load page 2 and select SUB_2_ID
+    await waitForAct(() => findTestId('subcontracts-load-more-btn') !== null);
+    await act(async () => {
+      findTestId('subcontracts-load-more-btn')!.click();
+    });
+    await waitForAct(() => findTestId(`subcontract-row-${SUB_2_ID}`) !== null);
+    await act(async () => {
+      findTestId(`subcontract-row-${SUB_2_ID}`)!.click();
+    });
+    await waitForAct(() => findTestId(`cert-decide-btn-${CERT_2_ID}`) !== null);
+    expect(findTestId('subcontract-detail-title')!.textContent).toContain('Gói thầu sơn nước tầng 2');
+
+    // Approve cert on page-2 package (triggers reloadAll() which clears extraItems)
+    await act(async () => {
+      findTestId(`cert-decide-btn-${CERT_2_ID}`)!.click();
+    });
+    await waitForAct(() => findTestId('cert-decide-submit') !== null);
+    await act(async () => {
+      findTestId('cert-decide-submit')!.click();
+    });
+    await waitForAct(() => rpcState.decideCertCalls.length === 1);
+
+    // Selection must remain on SUB_2_ID rather than jumping back to SUB_1_ID
+    expect(findTestId('subcontract-detail-title')!.textContent).toContain('Gói thầu sơn nước tầng 2');
+  });
+
+  it('resets loadMoreBusy when reloadAll() runs while a Load More request is in flight', async () => {
+    const listWithCursor = sampleListResult([sampleSubcontract()], {
+      updatedAt: '2026-12-20T09:00:00Z',
+      id: SUB_1_ID,
+    });
+    let resolvePendingLoadMore: ((val: ProjectSubcontractListResult) => void) | null = null;
+    const fakeRpc = {
+      list: vi.fn(
+        async () =>
+          new Promise<ProjectSubcontractListResult>((resolvePromise) => {
+            resolvePendingLoadMore = resolvePromise;
+          }),
+      ),
+    } as unknown as ProjectSubcontractsRpcClient;
+    rpcState.queryHandler = async (path) => {
+      if (path === 'projects.subcontracts.list') return listWithCursor;
+      if (path === 'projects.subcontracts.get') return sampleDetailResult();
+      if (path === 'projects.budgetLines.list') return { lines: [sampleBudgetLine()] };
+      if (path === 'projects.siteLogs.list') return { items: [sampleSiteLog()] };
+      return {};
+    };
+
+    await act(async () => {
+      root.render(
+        wrap(
+          'vi',
+          <ProjectSubcontractsPanel
+            slug="demo-org"
+            projectId={PROJECT_ID}
+            projectName="Dự án A"
+            projectStatus="active"
+            projectCurrency="VND"
+            canManage={true}
+            initialListData={listWithCursor}
+            initialDetailData={sampleDetailResult()}
+            rpcClient={fakeRpc}
+          />,
+        ),
+      );
+    });
+
+    await waitForAct(() => findTestId('subcontracts-load-more-btn') !== null);
+    await act(async () => {
+      findTestId('subcontracts-load-more-btn')!.click();
+    });
+    expect(findTestId('subcontracts-load-more-btn')!.disabled).toBe(true);
+
+    // Trigger a mutation that invokes reloadAll() while Load More is still pending
+    await act(async () => {
+      findTestId('subcontracts-create-btn')!.click();
+    });
+    await waitForAct(() => findTestId('subcontract-form-dialog') !== null);
+    await act(async () => {
+      setFakeInputValue(findTestId('subcontract-form-vendor-name')!, 'Nhà thầu B');
+      setFakeInputValue(findTestId('subcontract-form-title')!, 'Gói thầu B');
+      setFakeInputValue(findTestId('subcontract-form-amount')!, '5.000.000');
+      setFakeInputValue(findTestId('subcontract-form-retention')!, '5');
+    });
+    await act(async () => {
+      findTestId('subcontract-form-submit')!.click();
+    });
+    await waitForAct(() => rpcState.createCalls.length === 1);
+    expect(rpcState.createCalls[0]).toMatchObject({ contractAmount: '5000000.00' });
+
+    // Load More button must no longer be stuck disabled
+    await waitForAct(() => findTestId('subcontracts-load-more-btn')?.disabled === false);
+    expect(findTestId('subcontracts-load-more-btn')!.disabled).toBe(false);
+
+    // Resolving the superseded Load More request afterwards must remain harmless
+    await act(async () => {
+      resolvePendingLoadMore?.({
+        projectId: PROJECT_ID,
+        items: [],
+        nextCursor: null,
+        summary: sampleSummary(),
+        canManage: true,
+      });
+    });
+  });
+
+  it('shows a fallback option in Edit Certificate when linked siteLogId is outside the loaded siteLogs list', async () => {
+    const olderSiteLogId = '01900000-0000-7000-8000-000000040b88';
+    const certWithOlderLog = sampleCert({
+      siteLogId: olderSiteLogId,
+      siteLogDate: '2026-10-05',
+      siteLogTitle: 'Nhật ký nền móng cũ',
+      siteLogPhotoCount: 4,
+    });
+
+    await act(async () => {
+      root.render(
+        wrap(
+          'vi',
+          <ProjectSubcontractsPanel
+            slug="demo-org"
+            projectId={PROJECT_ID}
+            projectName="Dự án A"
+            projectStatus="active"
+            projectCurrency="VND"
+            canManage={true}
+            initialListData={sampleListResult()}
+            initialDetailData={sampleDetailResult(sampleSubcontract(), [certWithOlderLog])}
+            initialBudgetLines={[sampleBudgetLine()]}
+            initialSiteLogs={[sampleSiteLog()]}
+          />,
+        ),
+      );
+    });
+
+    await waitForAct(() => findTestId(`cert-edit-btn-${CERT_1_ID}`) !== null);
+    await act(async () => {
+      findTestId(`cert-edit-btn-${CERT_1_ID}`)!.click();
+    });
+    await waitForAct(() => findTestId('subcontract-cert-form-dialog') !== null);
+
+    const selectEl = findTestId('cert-form-site-log')!;
+    expect(selectEl.textContent).toContain('Nhật ký nền móng cũ');
+    expect(selectEl.textContent).toContain('2026-10-05');
+  });
 });

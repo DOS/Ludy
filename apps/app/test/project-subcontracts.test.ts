@@ -165,9 +165,28 @@ function flattenStrings(obj: unknown, prefix = ''): Record<string, string> {
 }
 
 describe('project-subcontracts decimal.js financial math', () => {
-  it('normalizes money inputs with VND 0dp HALF_UP and USD 2dp HALF_UP', () => {
+  it('normalizes money inputs including Vietnamese/English grouped thousands with VND 0dp and USD 2dp HALF_UP', () => {
     expect(normalizeSubcontractMoneyInput('12500000', { allowZero: false, currency: 'VND' })).toBe(
       '12500000.00',
+    );
+    // Vietnamese & English thousand-grouped inputs must NOT be misparsed as decimals
+    expect(normalizeSubcontractMoneyInput('500.000', { allowZero: false, currency: 'VND' })).toBe(
+      '500000.00',
+    );
+    expect(normalizeSubcontractMoneyInput('5.000.000', { allowZero: false, currency: 'VND' })).toBe(
+      '5000000.00',
+    );
+    expect(normalizeSubcontractMoneyInput('5,000,000', { allowZero: false, currency: 'VND' })).toBe(
+      '5000000.00',
+    );
+    expect(
+      normalizeSubcontractMoneyInput('5.000.000,50', { allowZero: false, currency: 'VND' }),
+    ).toBe('5000001.00');
+    expect(
+      normalizeSubcontractMoneyInput('5.000.000,50', { allowZero: false, currency: 'USD' }),
+    ).toBe('5000000.50');
+    expect(normalizeSubcontractMoneyInput('1,234.56', { allowZero: false, currency: 'USD' })).toBe(
+      '1234.56',
     );
     expect(normalizeSubcontractMoneyInput('1000.5', { allowZero: false, currency: 'VND' })).toBe(
       '1001.00',
@@ -175,12 +194,11 @@ describe('project-subcontracts decimal.js financial math', () => {
     expect(normalizeSubcontractMoneyInput('1000.4', { allowZero: false, currency: 'VND' })).toBe(
       '1000.00',
     );
-    expect(normalizeSubcontractMoneyInput('1234.565', { allowZero: false, currency: 'USD' })).toBe(
-      '1234.57',
-    );
-    expect(normalizeSubcontractMoneyInput('1234.564', { allowZero: false, currency: 'USD' })).toBe(
+    expect(normalizeSubcontractMoneyInput('1234.56', { allowZero: false, currency: 'USD' })).toBe(
       '1234.56',
     );
+    // Ambiguous 3-decimal input is rejected by parseMoneyInput rather than silently scaled
+    expect(normalizeSubcontractMoneyInput('1234.565', { allowZero: false, currency: 'USD' })).toBeNull();
     expect(normalizeSubcontractMoneyInput('0', { allowZero: true, currency: 'VND' })).toBe('0.00');
     expect(normalizeSubcontractMoneyInput('0', { allowZero: false, currency: 'VND' })).toBeNull();
     expect(normalizeSubcontractMoneyInput('-100', { allowZero: true, currency: 'VND' })).toBeNull();
