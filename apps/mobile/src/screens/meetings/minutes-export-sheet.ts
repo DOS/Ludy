@@ -45,6 +45,8 @@ const COUNTRY_TLDS = words(
 );
 // Shorthand that comes before a name or a place: "TP.HN/...", "Mr.My/...".
 const ABBREVIATIONS = words('tp tt tx q p h kcn kdt mr mrs ms dr ts ths pgs gs');
+// Country codes that are also file extensions: "README.md/...".
+const FILE_EXTENSIONS = words('md sh py rs pl');
 const ACCENTED_RE = /[\u00c0-\u024f\u1e00-\u1eff]|[\u0300-\u036f]/;
 
 /**
@@ -59,25 +61,41 @@ function isBareLink(labels: readonly string[], tld: string, tail: string, before
   if (isLower && TLDS_COMMON.has(lower)) return true;
   // \b also matches inside a Vietnamese word: "gửi.Link/..." is seen as "i.Link/...".
   if (ACCENTED_RE.test(before)) return false;
-  if (ABBREVIATIONS.has((labels[0] ?? '').toLowerCase())) return false;
+  const single = labels.length === 1;
+  if ((single || !isLower) && ABBREVIATIONS.has((labels[0] ?? '').toLowerCase())) return false;
   if (TLDS_ANY_CASE.has(lower) || lower.startsWith('xn--')) return true;
   const generic = TLDS_GENERIC.has(lower);
   if (!generic && !COUNTRY_TLDS.has(lower)) return false;
-  if (isLower || labels.length >= 2) return true;
-  // One name and a capitalized TLD: only an all-uppercase generic host, the .NET platform aside.
+  if (isLower) return !(single && FILE_EXTENSIONS.has(lower));
+  // Capitals: a country code alone proves nothing ("01.2026.TT/BTC", "Team.Sales.HN/..."), "FILES.COM.SG/..." does.
+  const parent = (labels[labels.length - 1] ?? '').toLowerCase();
+  if (!single) return generic || parent === 'net' || TLDS_ANY_CASE.has(parent);
+  // One name: only an all-uppercase generic host, the .NET platform aside.
   const host = [...labels, tld].join('.');
   return generic && host === host.toUpperCase() && host !== 'ASP.NET';
 }
 
+function scrubBareLinks(text: string): string {
+  let out = '';
+  let kept = 0;
+  BARE_HOST_RE.lastIndex = 0;
+  for (let match = BARE_HOST_RE.exec(text); match; match = BARE_HOST_RE.exec(text)) {
+    const [link, labels = '', tld = '', tail = ''] = match;
+    if (isBareLink(labels.slice(0, -1).split('.'), tld, tail, text.charAt(match.index - 1))) {
+      out += text.slice(kept, match.index);
+      kept = match.index + link.length;
+    } else {
+      // Not a link: its tail can still hold one ("Mr.An/zalo.me/...").
+      BARE_HOST_RE.lastIndex = match.index + link.length - tail.length;
+    }
+  }
+  return out + text.slice(kept);
+}
+
 /** Removes email addresses and URLs (media links and tickets included) and replaces long dashes. */
 export function scrubExportText(text: string): string {
-  return text
-    .replace(SCHEME_URL_RE, '')
-    .replace(BARE_HOST_RE, (link: string, labels: string, tld: string, tail: string, at: number, all: string) =>
-      isBareLink(labels.slice(0, -1).split('.'), tld, tail, all.charAt(at - 1)) ? '' : link,
-    )
+  return scrubBareLinks(text.replace(SCHEME_URL_RE, '').replace(EMAIL_RE, ''))
     .replace(MEDIA_PATH_RE, '')
-    .replace(EMAIL_RE, '')
     .replace(/[\u2013\u2014]/g, '-')
     .replace(/[ \t]+$/gm, '');
 }

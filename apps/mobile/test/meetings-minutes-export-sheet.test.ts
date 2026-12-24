@@ -62,6 +62,8 @@ describe('buildMinutesExport', () => {
       'forms.gle/AbC123',
       'we.tl/t-AbC123',
       'We.tl/t-AbC123',
+      'ms.example.cloud/report',
+      'FILES.COM.SG/x',
       'Zalo.me/g/abc',
       'meet.jit.si/PhongHop',
       'files.example.com/api/meetings/x/audio?ticket=2',
@@ -71,6 +73,12 @@ describe('buildMinutesExport', () => {
     ]) {
       expect(scrubExportText(`Xem ${link} nhé`), link).toBe('Xem  nhé');
     }
+  });
+
+  it('removes a link glued to kept text and a whole email before a slash', () => {
+    expect(scrubExportText('Mr.An/zalo.me/g/abc')).toBe('Mr.An/');
+    expect(scrubExportText('TP.HCM/files.example.com/report')).toBe('TP.HCM/');
+    expect(scrubExportText('an.nguyen@example.de/Ms.Lan')).toBe('/Ms.Lan');
   });
 
   it('keeps dotted abbreviations, names and dates followed by a slash', () => {
@@ -87,6 +95,11 @@ describe('buildMinutesExport', () => {
       'Mr.Tuan.Anh/Ms.Lan',
       'Ms.Thanh.Mai/kế toán',
       'Hợp đồng 01.2026.HDMB/ABC',
+      '05.2026.BB/ABC',
+      'Thông tư 01.2026.TT/BTC',
+      'Nguyen.Thu.Ly/Ms.Lan',
+      'Team.Sales.HN/HCM',
+      'README.md/CHANGELOG.md',
       'Admin.HR/Kế toán',
       'Team.HN/HCM',
       'Sales.IT/Marketing',
