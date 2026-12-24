@@ -194,6 +194,7 @@ import {
   type ConversationSavedReplyContext,
   type ConversationDetail,
   type ConversationEvent,
+  type ConversationFaqReplyEnqueue,
   type ConversationKind,
   type ConversationStatus,
   type ConversationIngested,
@@ -222,6 +223,7 @@ import {
   conversationRoutingQueries,
   lockOrgRoutingIfEnabled,
 } from './conversation-routing.ts';
+import { conversationFaqCommands, conversationFaqQueries } from './conversation-faq.ts';
 import { acquireDyBundleConvLocks, deleteOrphanIdentities, deleteThreads, EMAIL_REPLY_SOURCE, eraseConnectionConversations, eraseGoneProposals, lockSourceConversationParties, scrubRemovedInboundBundles, scrubSupersededInboundBundles } from './conversation-erase.ts';
 import { evaluateAwayReplyGate, formatAwayReplySetting, type AwayReplySettingRow } from './conversations-away-reply.ts';
 import { createMailMessage, mailAddressHash, unsubscribedEmailPartyIds } from './mail.ts';
@@ -735,6 +737,7 @@ async function ingestEvents(
   const out: ConversationIngested = { stored: 0, duplicates: 0, ignored: 0 };
   const reserved: MailImageSlot[] = [];
   const awayCandidates: ConversationAwayReplyEnqueue[] = [];
+  const faqCandidates: ConversationFaqReplyEnqueue[] = [];
   const connection = await connectionOf(ctx, connectionId, true);
   const rules = connection && connection.status === 'active' ? conversationRules(connection.provider) : null;
   if (!connection || !rules) {
@@ -1325,7 +1328,7 @@ async function ingestEvents(
       continue;
     }
     if (needLockSet.has(eventIdx)) mutatingMsgIdsSeen.add(event.messageId);
-    const result = await ingestEvent(ctx, connectionId, connection.provider, accountScope, event.replyWindowHours ?? rules.windowHours, event, reserved, awayCandidates, tombstoneKeyByContact, priorExistingMsgIds, observedTs, receivedTs, observedInBatch, bundleScrubQueue);
+    const result = await ingestEvent(ctx, connectionId, connection.provider, accountScope, event.replyWindowHours ?? rules.windowHours, event, reserved, awayCandidates, faqCandidates, tombstoneKeyByContact, priorExistingMsgIds, observedTs, receivedTs, observedInBatch, bundleScrubQueue);
     if (result === 'deferred') out.deferred = (out.deferred ?? 0) + 1;
     else out[result]++;
   }
@@ -1352,7 +1355,7 @@ async function ingestEvents(
       for (const entry of entries) {
         if (updatedIds.has(entry.id)) continue;
         out.duplicates--;
-        const result = await ingestEvent(ctx, connectionId, connection.provider, accountScope, entry.event.replyWindowHours ?? rules.windowHours, entry.event, reserved, awayCandidates, tombstoneKeyByContact, priorExistingMsgIds, observedTs, receivedTs, observedInBatch, bundleScrubQueue);
+        const result = await ingestEvent(ctx, connectionId, connection.provider, accountScope, entry.event.replyWindowHours ?? rules.windowHours, entry.event, reserved, awayCandidates, faqCandidates, tombstoneKeyByContact, priorExistingMsgIds, observedTs, receivedTs, observedInBatch, bundleScrubQueue);
         if (result === 'deferred') out.deferred = (out.deferred ?? 0) + 1;
         else out[result]++;
       }
@@ -1397,6 +1400,7 @@ async function ingestEvents(
     ...out,
     ...(reserved.length > 0 ? { images: reserved } : {}),
     ...(awayCandidates.length > 0 ? { awayReplyCandidates: awayCandidates } : {}),
+    ...(faqCandidates.length > 0 ? { faqReplyCandidates: faqCandidates } : {}),
   };
 }
 
@@ -2884,6 +2888,7 @@ async function ingestEvent(
   original: ConversationEvent,
   reserved: MailImageSlot[],
   awayCandidates: ConversationAwayReplyEnqueue[],
+  faqCandidates: ConversationFaqReplyEnqueue[],
   tombstoneKeyByContact: ReadonlyMap<string, string>,
   priorExistingMsgIds: ReadonlySet<string>,
   observedTs: TimestampValue | null = null,
@@ -3491,7 +3496,7 @@ async function ingestEvent(
     .where('id', '=', conversation.id)
     .execute();
   if (inbound && event.kind === 'direct' && status === 'new') {
-    awayCandidates.push({
+    const candidateBase: ConversationAwayReplyEnqueue = {
       conversationId: conversation.id,
       connectionId,
       provider,
@@ -3504,6 +3509,11 @@ async function ingestEvent(
       edited: event.edited === true,
       hiddenOnly: event.hiddenOnly === true,
       predatesResolution,
+    };
+    awayCandidates.push(candidateBase);
+    faqCandidates.push({
+      ...candidateBase,
+      inboundMessageId: stored.id,
     });
   }
   const folded = await foldThreadsOpenedByMessage(ctx, connectionId, provider, event, conversation.id);
@@ -4148,7 +4158,7 @@ export const conversationGet = defineQuery({
     if (!row) throw notFound();
     let messageQuery = ctx.trx
       .selectFrom('ludy_kernel.conversation_message')
-      .select(['id', 'seq', 'direction', 'author_kind', 'author_user_id', 'author_identity_id', 'external_message_id', 'body', 'attachments', 'sent_at', 'send_state', 'send_error_code', 'hidden_at', 'hide_request', 'hide_error_code', 'hide_uncertain', 'hide_rejected', 'platform_removed_at', 'is_auto_reply', 'template_kind'])
+      .select(['id', 'seq', 'direction', 'author_kind', 'author_user_id', 'author_identity_id', 'external_message_id', 'body', 'attachments', 'sent_at', 'send_state', 'send_error_code', 'hidden_at', 'hide_request', 'hide_error_code', 'hide_uncertain', 'hide_rejected', 'platform_removed_at', 'is_auto_reply', 'auto_reply_kind', 'auto_reply_rule_id', 'template_kind'])
       .where('org_id', '=', ctx.orgId)
       .where('conversation_id', '=', input.conversationId);
     if (input.afterSeq !== undefined) {
@@ -4472,6 +4482,13 @@ export const conversationGet = defineQuery({
           ...(m.hide_uncertain && m.hide_request === null && m.hide_error_code !== null && m.hide_rejected ? { hideRejected: true } : {}),
           removed: m.platform_removed_at !== null,
           templateKind: m.template_kind === 'zalo_share_info' ? ('zalo_share_info' as const) : null,
+          ...(m.is_auto_reply
+            ? {
+                isAutoReply: true,
+                autoReplyKind: m.auto_reply_kind === 'faq' ? ('faq' as const) : ('away' as const),
+                autoReplyRuleId: m.auto_reply_rule_id ?? null,
+              }
+            : {}),
           privateReplyConversationId: m.external_message_id ? (privateReplies.get(m.external_message_id) ?? null) : null,
         })),
       notes: notes.map((n) => ({
@@ -9742,6 +9759,7 @@ export const conversationAwayReplyEnqueue = defineCommand({
         send_attempt: 1,
         tainted: false,
         is_auto_reply: true,
+        auto_reply_kind: 'away',
       })
       .returning('id')
       .executeTakeFirstOrThrow();
@@ -10240,6 +10258,7 @@ export function buildConversationCommands(options: ConversationQuotaOptions = {}
     conversationDraftRecord,
     conversationDraftDiscard,
     ...conversationRoutingCommands,
+    ...conversationFaqCommands,
   ];
 }
 export const conversationCommands = buildConversationCommands();
@@ -10275,6 +10294,7 @@ export function buildConversationQueries(options: ConversationQuotaOptions & { n
     conversationDraftSource,
     conversationDraftOutcomes,
     ...conversationRoutingQueries,
+    ...conversationFaqQueries,
   ];
 }
 export const conversationQueries = buildConversationQueries();

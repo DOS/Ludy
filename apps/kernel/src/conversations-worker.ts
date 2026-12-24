@@ -756,7 +756,23 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
               }
             }
           }
+          const faqRepliedConversations = new Set<string>();
+          for (const candidate of done.faqReplyCandidates ?? []) {
+            try {
+              const faqRes = await deps.runtime.execute<{ queued: boolean; messageId: string | null; ruleId: string | null }>(
+                'kernel.conversation.faq_reply_enqueue',
+                candidate,
+                { actor: SYSTEM, orgId: target.orgId },
+              );
+              if (faqRes.queued) faqRepliedConversations.add(candidate.conversationId);
+            } catch (faqError) {
+              const code = faqError instanceof DomainError ? faqError.code : 'UNKNOWN';
+              log(`faq auto-reply enqueue skipped (${notice.provider}, ${code})`);
+            }
+          }
           for (const candidate of done.awayReplyCandidates ?? []) {
+            // FAQ rule already queued a fixed reply for this inbound message: suppress away reply to avoid double auto-replies.
+            if (faqRepliedConversations.has(candidate.conversationId)) continue;
             try {
               await deps.runtime.execute('kernel.conversation.away_reply_enqueue', candidate, { actor: SYSTEM, orgId: target.orgId });
             } catch (awayError) {

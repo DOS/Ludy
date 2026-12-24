@@ -40,6 +40,7 @@ vi.mock('@tanstack/react-router', async (importOriginal) => ({
 // A card of another app, or one with its own tests, as a marker: what is checked here is which tab holds it.
 const stub = (name: string) => () => <div data-card={name} />;
 vi.mock('../src/components/conversation-retention.tsx', () => ({ ConversationRetentionCard: stub('conversation-retention') }));
+vi.mock('../src/components/conversation-faq-card.tsx', () => ({ ConversationFaqCard: stub('conversation-faq') }));
 vi.mock('../src/components/conversation-routing-card.tsx', () => ({ ConversationRoutingCard: stub('conversation-routing') }));
 vi.mock('../src/components/engage-wake-rules.tsx', () => ({ EngageWakeRulesCard: stub('engage-wake-rules') }));
 vi.mock('../src/components/extension-devices.tsx', () => ({ ExtensionDevices: stub('extension-devices') }));

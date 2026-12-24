@@ -331,6 +331,9 @@ export interface LudyKernelSchema {
   'ludy_kernel.conversation_attachment': KernelConversationAttachmentTable;
   'ludy_kernel.conversation_composing': KernelConversationComposingTable;
   'ludy_kernel.conversation_draft': KernelConversationDraftTable;
+  'ludy_kernel.conversation_faq_hit': KernelConversationFaqHitTable;
+  'ludy_kernel.conversation_faq_rule': KernelConversationFaqRuleTable;
+  'ludy_kernel.conversation_faq_suggestion': KernelConversationFaqSuggestionTable;
   'ludy_kernel.conversation_identity': KernelConversationIdentityTable;
   'ludy_kernel.conversation_message': KernelConversationMessageTable;
   'ludy_kernel.conversation_note': KernelConversationNoteTable;
@@ -6554,6 +6557,60 @@ export interface KernelConversationIdentityTable {
   avatar_first_attempt_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
+/** ludy_kernel.conversation_faq_hit */
+export interface KernelConversationFaqHitTable {
+  org_id: string;
+  id: Generated<string>;
+  conversation_id: string;
+  rule_id: string;
+  message_id: string | null;
+  sent_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_kernel.conversation_faq_rule */
+export interface KernelConversationFaqRuleTable {
+  org_id: string;
+  id: Generated<string>;
+  name: string;
+  priority: Generated<number>;
+  enabled: Generated<boolean>;
+  match_mode: Generated<string>;
+  keywords: string[];
+  reply_text: string;
+  channels: Generated<string[]>;
+  template_key: string | null;
+  approved_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  approved_by: string | null;
+  created_by: string;
+  updated_by: string;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_kernel.conversation_faq_suggestion */
+export interface KernelConversationFaqSuggestionTable {
+  org_id: string;
+  id: Generated<string>;
+  coworker: string;
+  source: Generated<string>;
+  cluster_key: string;
+  title: string;
+  sample_count: number;
+  keywords: string[];
+  match_mode: Generated<string>;
+  draft_reply_text: string;
+  channels: Generated<string[]>;
+  tainted: Generated<boolean>;
+  status: Generated<string>;
+  approved_rule_id: string | null;
+  decided_by: string | null;
+  decided_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  window_start: ColumnType<Date, Date | string, Date | string>;
+  window_end: ColumnType<Date, Date | string, Date | string>;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_kernel.conversation_message */
 export interface KernelConversationMessageTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -6606,6 +6663,8 @@ export interface KernelConversationMessageTable {
   reply_elapsed_ms: ColumnType<number | null, number | null, NotGranted>;
   from_bot: ColumnType<boolean, boolean | undefined, NotGranted>;
   is_history_sync: ColumnType<boolean, boolean | undefined, NotGranted>;
+  auto_reply_kind: ColumnType<string | null, string | null | undefined, NotGranted>;
+  auto_reply_rule_id: ColumnType<string | null, string | null | undefined, NotGranted>;
 }
 
 /** ludy_kernel.conversation_note */
@@ -6688,6 +6747,10 @@ export interface KernelConversationSettingTable {
   routing_enabled: Generated<boolean>;
   routing_fallback_mode: Generated<string>;
   overdue_reply_minutes: number | null;
+  faq_reply_enabled: Generated<boolean>;
+  faq_reply_cooldown_minutes: Generated<number>;
+  faq_reply_human_silence_minutes: Generated<number>;
+  faq_mining_last_week: string | null;
 }
 
 /** ludy_kernel.conversation */

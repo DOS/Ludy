@@ -37,6 +37,8 @@ export const AI_FEATURES = {
   'crm.booking_schedule': 'crm',
   // The reply drafts of the conversation core (CV8, #2310).
   'conversation.draft': 'conversation',
+  // Uy/Dy weekly repeated-question FAQ mining & suggestion drafting (#12306, Wave E4): PII-scrubbed cluster samples only, zero DB writes, tainted proposals require explicit owner/admin approval.
+  'conversation.faq_mining': 'conversation',
   // Dy's voice-note transcription and PDF/Office file summary for customer inbox attachments (#9833).
   'conversation.attachment_transcribe': 'conversation',
   'conversation.attachment_summary': 'conversation',

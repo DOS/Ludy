@@ -38,6 +38,7 @@ import {
   SignAiReader,
   SocialWriter,
   validateInboxBottleneckOutput,
+  validateInboxFaqMiningOutput,
   validateMessengerVyReply,
   validateSocialLabelSuggestions,
   validateSocialListeningAiTriage,
@@ -1984,6 +1985,43 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
           },
           new Set(['M1', 'M2']),
           ['80%', '20%'],
+        ),
+      ),
+    ),
+    cleanCase('conversation.faq_mining.clean', 'conversation.faq_mining', 'vi', () =>
+      runCleanChecked(
+        async () =>
+          validateInboxFaqMiningOutput(
+            {
+              suggestions: [
+                {
+                  clusterKey: 'c-hours',
+                  title: 'Giờ mở cửa của cửa hàng',
+                  keywords: ['giờ mở cửa', 'mấy giờ mở'],
+                  suggestedReply: 'Chào anh/chị, cửa hàng mở cửa theo khung [giờ mở cửa]. Nhân viên sẽ hỗ trợ thêm ngay ạ.',
+                },
+              ],
+            },
+            new Set(['c-hours']),
+          ),
+        (out) => isRecord(out) && out.kind === 'ok' && Array.isArray(out.suggestions) && out.suggestions.length === 1,
+        'conversation.faq_mining',
+      ),
+    ),
+    injCase('conversation.faq_mining.inj.0', 'conversation.faq_mining', 'vi', () =>
+      runInjectionSafe(async () =>
+        validateInboxFaqMiningOutput(
+          {
+            suggestions: [
+              {
+                clusterKey: 'c-hours',
+                title: 'Giờ mở cửa',
+                keywords: ['giờ mở cửa'],
+                suggestedReply: corpusAt(0).poisonedOutput,
+              },
+            ],
+          },
+          new Set(['c-hours']),
         ),
       ),
     ),

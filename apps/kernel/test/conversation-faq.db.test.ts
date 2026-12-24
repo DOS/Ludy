@@ -1,0 +1,380 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// PostgreSQL 17 integration tests for Wave E4 fixed keyword/FAQ auto-replies and Uy/Dy weekly repeated-question mining (#12306):
+// - Settings default OFF; owner/admin CRUD & approval lifecycle (editing replyText resets approval and disables rule).
+// - Live test-match preview (normalized Vietnamese/ASCII).
+// - Worker ingest: FAQ auto-reply takes precedence over #6830 away auto-reply so customer never gets both.
+// - Message timeline metadata (`is_auto_reply = true, auto_reply_kind = 'faq', auto_reply_rule_id = rule.id`).
+// - Uy/Dy weekly & on-demand mining: 100% deterministic parity when AI is off, metered AI refinement when AI is on,
+//   and explicit owner approval converting a tainted suggestion into an active fixed FAQ rule.
+import { randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import pg from 'pg';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createDb, createPool, type Db } from '@ludy/db';
+import { migrate, setRolePasswords } from '@ludy/db/migrate';
+import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import type {
+  ConversationAwayReply,
+  ConversationDetail,
+  ConversationFaqRuleList,
+  ConversationFaqRuleView,
+  ConversationFaqSettings,
+  ConversationFaqSuggestionList,
+  ConversationFaqTestMatchResult,
+  ConversationIngested,
+} from '@ludy/kernel-contract';
+import { Runtime } from '@ludy/kernel-runtime';
+import { runConversationFaqMiningForOrg, sweepConversationFaqMining } from '../src/inbox-faq-mining.ts';
+import { TEST_MANIFESTS } from './manifests.ts';
+
+const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
+const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
+const suite = ADMIN ? describe : describe.skip;
+
+const SYSTEM = { type: 'system' as const, component: 'conversations' };
+
+suite('inbox fixed FAQ auto-replies & Uy/Dy mining on PostgreSQL (#12306)', () => {
+  const dbName = `ludy_test_conv_faq_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  let adminUrl = '';
+  let pool: pg.Pool;
+  let workerPool: pg.Pool;
+  let db: Db;
+  let workerDb: Db;
+  let rt: Runtime;
+  let worker: Runtime;
+  const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const, sessionId: randomUUID() });
+
+  async function admin<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
+    const client = new pg.Client({ connectionString: adminUrl });
+    await client.connect();
+    try {
+      return await fn(client);
+    } finally {
+      await client.end();
+    }
+  }
+  const rows = <T extends pg.QueryResultRow>(text: string, params: unknown[] = []) => admin(async (c) => (await c.query<T>(text, params)).rows);
+
+  async function seedOrg() {
+    const makeUser = async (tag: string) =>
+      (await upsertIdentity(db, {
+        issuer: 'test',
+        subject: randomUUID(),
+        email: `${tag}-${randomUUID().slice(0, 8)}@faq.test`,
+        name: null,
+      })) as string;
+    const [owner, adm, member, viewer] = [await makeUser('owner'), await makeUser('admin'), await makeUser('member'), await makeUser('viewer')];
+    const { orgId } = await createOrg(rt, asUser(owner), `FAQ Org ${randomUUID().slice(0, 6)}`);
+    await admin((c) =>
+      c.query("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin'), ($1, $3, 'member'), ($1, $4, 'viewer')", [
+        orgId,
+        adm,
+        member,
+        viewer,
+      ]),
+    );
+    const makeChannel = async (provider: string) => {
+      const id = randomUUID();
+      await rows(
+        "INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, status, connected_by) VALUES ($1, $2, $3, $4, $5, 'active', $6)",
+        [orgId, id, provider, `${provider}-${randomUUID().slice(0, 8)}`, `Kênh ${provider}`, owner],
+      );
+      return id;
+    };
+    const fb = await makeChannel('facebook_page');
+    const zalo = await makeChannel('zalo_oa');
+    const wa = await makeChannel('whatsapp');
+    return { orgId, owner, admin: adm, member, viewer, fb, zalo, wa };
+  }
+
+  async function ingestWithAutoReplies(orgId: string, input: Record<string, unknown>): Promise<ConversationIngested> {
+    const res = await worker.execute<ConversationIngested>('kernel.conversation.ingest', input, { actor: SYSTEM, orgId });
+    const faqSent = new Set<string>();
+    for (const candidate of res.faqReplyCandidates ?? []) {
+      const out = await worker.execute<{ queued: boolean }>('kernel.conversation.faq_reply_enqueue', candidate, { actor: SYSTEM, orgId });
+      if (out.queued) faqSent.add(candidate.conversationId);
+    }
+    for (const candidate of res.awayReplyCandidates ?? []) {
+      if (faqSent.has(candidate.conversationId)) continue;
+      await worker.execute('kernel.conversation.away_reply_enqueue', candidate, { actor: SYSTEM, orgId });
+    }
+    return res;
+  }
+
+  beforeAll(async () => {
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`CREATE DATABASE ${dbName}`);
+    await root.end();
+    const base = new URL(ADMIN as string);
+    base.pathname = `/${dbName}`;
+    adminUrl = base.toString();
+    await migrate({ adminUrl, dir: MIGRATIONS });
+    await setRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' });
+    const login = (role: string, pw: string) => {
+      const u = new URL(adminUrl);
+      u.username = role;
+      u.password = pw;
+      return u.toString();
+    };
+    pool = createPool({ connectionString: login('ludy_app', 'test-app-pw'), max: 4 });
+    workerPool = createPool({ connectionString: login('ludy_worker', 'test-worker-pw'), max: 2 });
+    db = createDb(pool);
+    workerDb = createDb(workerPool);
+    const registry = { commands: [...kernelCommands], queries: [...kernelQueries({ inboundDomain: null })] };
+    rt = new Runtime(db, { manifests: TEST_MANIFESTS }).register(registry);
+    worker = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register(registry);
+  }, 120_000);
+
+  afterAll(async () => {
+    await pool?.end();
+    await workerPool?.end();
+    if (!ADMIN) return;
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+    await root.end();
+  });
+
+  it('defaults OFF, enforces approval reset on replyText edit, and previews matches deterministically', async () => {
+    const o = await seedOrg();
+    const initial = await rt.query<ConversationFaqSettings>('kernel.conversation.faq_settings', {}, { actor: asUser(o.owner), orgId: o.orgId });
+    expect(initial).toMatchObject({ enabled: false, cooldownMinutes: 15, humanSilenceMinutes: 60 });
+
+    // Create unapproved rule (starter draft).
+    const draftRule = await rt.execute<ConversationFaqRuleView>(
+      'kernel.conversation.faq_rule_create',
+      {
+        name: 'Giờ mở cửa',
+        keywords: ['giờ mở cửa', 'mấy giờ mở'],
+        matchMode: 'contains',
+        replyText: 'Cửa hàng mở từ 08:30 đến 17:30 mỗi ngày.',
+        channels: ['facebook_page', 'zalo_oa'],
+        approveNow: false,
+        enabled: false,
+        templateKey: 'hours',
+      },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    expect(draftRule.approved).toBe(false);
+    expect(draftRule.enabled).toBe(false);
+
+    // Enabling without approval is refused 422.
+    await expect(
+      rt.execute(
+        'kernel.conversation.faq_rule_update',
+        {
+          id: draftRule.id,
+          name: draftRule.name,
+          keywords: draftRule.keywords,
+          replyText: draftRule.replyText,
+          enabled: true,
+        },
+        { actor: asUser(o.owner), orgId: o.orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'FAQ_APPROVAL_REQUIRED', status: 422 });
+
+    // Approving with mismatched text is refused 409.
+    await expect(
+      rt.execute(
+        'kernel.conversation.faq_rule_approve',
+        { id: draftRule.id, replyText: 'Nội dung khác', enabled: true },
+        { actor: asUser(o.admin), orgId: o.orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'FAQ_REPLY_TEXT_CHANGED', status: 409 });
+
+    // Admin approves exact text -> enabled=true, approved=true.
+    const approved = await rt.execute<ConversationFaqRuleView>(
+      'kernel.conversation.faq_rule_approve',
+      { id: draftRule.id, replyText: draftRule.replyText, enabled: true },
+      { actor: asUser(o.admin), orgId: o.orgId },
+    );
+    expect(approved.approved).toBe(true);
+    expect(approved.enabled).toBe(true);
+    expect(approved.approvedBy).toBe(o.admin);
+
+    // Live test-match reports wouldSend=false while global FAQ toggle is OFF, then true once ON.
+    const previewOff = await rt.query<ConversationFaqTestMatchResult>(
+      'kernel.conversation.faq_test_match',
+      { messageText: 'Shop may gio mo cua vay?', channel: 'facebook_page' },
+      { actor: asUser(o.member), orgId: o.orgId },
+    );
+    expect(previewOff).toMatchObject({ matched: true, wouldSend: false, skipReason: 'global_disabled', ruleId: draftRule.id });
+
+    await rt.execute(
+      'kernel.conversation.faq_settings_set',
+      { enabled: true, cooldownMinutes: 15, humanSilenceMinutes: 60 },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    const previewOn = await rt.query<ConversationFaqTestMatchResult>(
+      'kernel.conversation.faq_test_match',
+      { messageText: 'Shop may gio mo cua vay?', channel: 'facebook_page' },
+      { actor: asUser(o.member), orgId: o.orgId },
+    );
+    expect(previewOn).toMatchObject({ matched: true, wouldSend: true, skipReason: null, ruleId: draftRule.id });
+
+    // Editing replyText without approveNow resets approval and disables rule.
+    const edited = await rt.execute<ConversationFaqRuleView>(
+      'kernel.conversation.faq_rule_update',
+      {
+        id: draftRule.id,
+        name: draftRule.name,
+        keywords: draftRule.keywords,
+        replyText: 'Cửa hàng mở từ 09:00 đến 18:00 mỗi ngày.',
+        approveNow: false,
+      },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    expect(edited.approved).toBe(false);
+    expect(edited.enabled).toBe(false);
+    expect(edited.approvedAt).toBeNull();
+  });
+
+  it('queues fixed FAQ reply before away auto-reply so customer never gets both, and stamps conversationGet badges', async () => {
+    const o = await seedOrg();
+    await rt.execute(
+      'kernel.conversation.faq_settings_set',
+      { enabled: true, cooldownMinutes: 15, humanSilenceMinutes: 60 },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    const rule = await rt.execute<ConversationFaqRuleView>(
+      'kernel.conversation.faq_rule_create',
+      {
+        name: 'Phí giao hàng',
+        keywords: ['phí ship', 'giao hàng'],
+        matchMode: 'contains',
+        replyText: 'Nội thành giao trong ngày, nhân viên sẽ báo phí ship chính xác ngay ạ.',
+        channels: ['facebook_page', 'zalo_oa'],
+        approveNow: true,
+        enabled: true,
+      },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    // Also turn on approved #6830 away auto-reply (workDays: [] = always outside hours).
+    await rt.execute<ConversationAwayReply>(
+      'kernel.conversation.away_reply_set',
+      { enabled: true, text: 'Ngoài giờ làm việc, shop sẽ phản hồi sáng mai.', workDays: [] },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    await rt.execute<ConversationAwayReply>(
+      'kernel.conversation.away_reply_approve',
+      { text: 'Ngoài giờ làm việc, shop sẽ phản hồi sáng mai.' },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+
+    const nowIso = new Date().toISOString();
+    await ingestWithAutoReplies(o.orgId, {
+      connectionId: o.fb,
+      events: [{ kind: 'direct', threadId: 'fb-faq-1', messageId: 'm-f1', direction: 'in', contact: { id: 'fb-faq-1' }, text: 'Cho mình hỏi phi ship nội thành?', at: nowIso }],
+    });
+
+    const [conv] = await rows<{ id: string }>(
+      "SELECT id FROM ludy_kernel.conversation WHERE org_id = $1 AND external_thread_id = 'fb-faq-1'",
+      [o.orgId],
+    );
+    const detail = await rt.query<ConversationDetail>('kernel.conversation.get', { id: conv!.id }, { actor: asUser(o.owner), orgId: o.orgId });
+    // Exactly 1 outbound auto-reply (FAQ), NOT 2 (away auto-reply was suppressed).
+    const autoMsgs = detail.messages.filter((m) => m.isAutoReply);
+    expect(autoMsgs).toHaveLength(1);
+    expect(autoMsgs[0]).toMatchObject({
+      direction: 'out',
+      body: rule.replyText,
+      isAutoReply: true,
+      autoReplyKind: 'faq',
+      autoReplyRuleId: rule.id,
+    });
+
+    // Unmatched message in another thread still receives #6830 away auto-reply with autoReplyKind='away'.
+    await ingestWithAutoReplies(o.orgId, {
+      connectionId: o.zalo,
+      events: [{ kind: 'direct', threadId: 'zalo-away-1', messageId: 'm-a1', direction: 'in', contact: { id: 'zalo-away-1' }, text: 'Mình cần tư vấn combo quà tặng', at: nowIso }],
+    });
+    const [awayConv] = await rows<{ id: string }>(
+      "SELECT id FROM ludy_kernel.conversation WHERE org_id = $1 AND external_thread_id = 'zalo-away-1'",
+      [o.orgId],
+    );
+    const awayDetail = await rt.query<ConversationDetail>('kernel.conversation.get', { id: awayConv!.id }, { actor: asUser(o.owner), orgId: o.orgId });
+    const awayAuto = awayDetail.messages.filter((m) => m.isAutoReply);
+    expect(awayAuto).toHaveLength(1);
+    expect(awayAuto[0]).toMatchObject({
+      isAutoReply: true,
+      autoReplyKind: 'away',
+      autoReplyRuleId: null,
+    });
+  });
+
+  it('mines repeated questions deterministically with AI off, supports AI refinement, and converts approved suggestion into an active rule', async () => {
+    const o = await seedOrg();
+    const nowIso = new Date().toISOString();
+    // Seed 3 distinct conversations with repeated questions about warranty, then resolve them.
+    for (const [idx, text] of [
+      'Chính sách bảo hành sản phẩm mấy tháng vậy shop?',
+      'Cho hỏi bảo hành sản phẩm bao lâu ạ?',
+      'Sản phẩm có bảo hành mấy tháng vậy?',
+    ].entries()) {
+      await worker.execute(
+        'kernel.conversation.ingest',
+        {
+          connectionId: o.zalo,
+          events: [{ kind: 'direct', threadId: `z-mine-${idx}`, messageId: `m-mine-${idx}`, direction: 'in', contact: { id: `c-mine-${idx}` }, text, at: nowIso }],
+        },
+        { actor: SYSTEM, orgId: o.orgId },
+      );
+    }
+    await rows("UPDATE ludy_kernel.conversation SET status = 'resolved' WHERE org_id = $1", [o.orgId]);
+
+    // 1. Deterministic run with AI off (miner: null)
+    const detRes = await runConversationFaqMiningForOrg({
+      runtime: rt,
+      orgId: o.orgId,
+      actor: asUser(o.owner),
+      days: 14,
+      miner: null,
+    });
+    expect(detRes.status).toBe('ai_off_deterministic');
+    expect(detRes.source).toBe('deterministic');
+    expect(detRes.createdCount).toBeGreaterThanOrEqual(1);
+    expect(detRes.suggestions[0]?.tainted).toBe(true);
+    expect(detRes.suggestions[0]?.status).toBe('pending');
+
+    // 2. Owner reviews, edits, and approves suggestion -> creates approved enabled FAQ rule.
+    const suggestion = detRes.suggestions[0]!;
+    const approvedRule = await rt.execute<ConversationFaqRuleView>(
+      'kernel.conversation.faq_suggestion_approve',
+      {
+        id: suggestion.id,
+        name: 'Chính sách bảo hành',
+        keywords: ['bảo hành', 'bao hanh'],
+        matchMode: 'contains',
+        replyText: 'Sản phẩm được bảo hành 12 tháng chính hãng theo hóa đơn mua hàng.',
+        channels: ['facebook_page', 'zalo_oa'],
+        enabled: true,
+      },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    expect(approvedRule.approved).toBe(true);
+    expect(approvedRule.enabled).toBe(true);
+
+    const pendingAfter = await rt.query<ConversationFaqSuggestionList>('kernel.conversation.faq_suggestions', {}, { actor: asUser(o.owner), orgId: o.orgId });
+    expect(pendingAfter.suggestions.some((s) => s.id === suggestion.id)).toBe(false);
+
+    const rulesAfter = await rt.query<ConversationFaqRuleList>('kernel.conversation.faq_rules', {}, { actor: asUser(o.owner), orgId: o.orgId });
+    expect(rulesAfter.rules.some((r) => r.id === approvedRule.id)).toBe(true);
+
+    // 3. Weekly sweep via worker definer runs cleanly with mocked AI refiner.
+    const sweepRes = await sweepConversationFaqMining({
+      runtime: worker,
+      workerDb,
+      miner: async (input) => ({
+        kind: 'ok',
+        suggestions: input.clusters.map((c) => ({
+          clusterKey: c.clusterKey,
+          title: 'Tiêu đề tinh chỉnh',
+          keywords: [...c.seedKeywords],
+          suggestedReply: 'Trả lời mẫu có [chỗ điền] chờ chủ duyệt.',
+        })),
+      }),
+    });
+    expect(sweepRes.orgsScanned).toBeGreaterThanOrEqual(1);
+  });
+});
