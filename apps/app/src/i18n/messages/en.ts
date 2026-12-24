@@ -67064,6 +67064,7 @@ export const en = {
         evidence: 'Docs',
       },
       accountPrefix: 'TK {code}',
+      accountPrefixGlobal: '{code}',
       expandRow: 'Expand supporting documents for account {code}',
       collapseRow: 'Collapse supporting documents for account {code}',
       evidenceCount: '{count} item(s)',
@@ -67105,15 +67106,23 @@ export const en = {
         tax_risk_explanation: 'Tax risk explanation',
       },
       links: {
-        arBalanceConfirm: 'AR balance confirmation (131)',
-        apBalanceConfirm: 'AP balance confirmation (331)',
-        employeeAdvances: 'Employee advances (141)',
-        fixedAssets242: 'Fixed assets & prepaid (242)',
+        arBalanceConfirm: 'AR balance confirmation ({code})',
+        apBalanceConfirm: 'AP balance confirmation ({code})',
+        employeeAdvances: 'Employee advances ({code})',
+        fixedAssets242: 'Fixed assets & prepaid ({code})',
         generalLedger: 'General ledger {code}',
+        generalLedgerGlobal: 'General ledger {code}',
         uploadIntake: 'Upload supporting docs in Intake',
       },
       emptyTitle: 'No balance-sheet supporting docs needed',
       emptyBody: 'All 7 tracked accounts (131, 141, 242, 244, 331, 335, 341) have zero prior and current closing balances for {month}.',
+      global: {
+        title: 'Balance-sheet supporting docs roll-forward (7 accounts)',
+        subtitle: 'Compares {month} vs {priorMonth} balances and carries supporting docs across 7 tracked balance-sheet accounts.',
+        tableCaption: 'Balance-sheet roll-forward and supporting-documents readiness across 7 tracked accounts for {month}',
+        emptyBody: 'All 7 tracked accounts (1100, 1130, 1300, 1350, 2000, 2100, 2400/2500) have zero prior and current closing balances for {month}.',
+        taxRiskExplanationSource: 'Period review explanation',
+      },
     },
     exportCard: {
       title: 'Export tax-audit dossier (5-folder ZIP)',
@@ -67170,6 +67179,34 @@ export const en = {
       copiedChecksum: 'Copied',
       copyChecksumSuccess: 'Copied {label} checksum to clipboard.',
       copyChecksumFailed: 'Could not copy checksum to clipboard. Please try again.',
+      global: {
+        title: 'Export month-end supporting pack (5-folder ZIP)',
+        subtitle: 'Packages 5 folders with INDEX.csv and MANIFEST.sha256.json for period review and audit archive.',
+        statusBadge: 'Review & archive only',
+        scopeGroupLabel: 'Month-end supporting pack export scope',
+        nonFilingBanner: 'For reconciliation, audit review, and archiving only; Ludy never auto-signs or files returns. An accountant must review and file.',
+        folders: {
+          '01_Invoices': {
+            description: 'Purchase & sales invoice register and optional original XML/PDF files',
+          },
+          '02_Bank_Reconciliation': {
+            description: 'Bank account (1010) statement vs general ledger reconciliation per period',
+          },
+          '03_TB_Supporting_Docs': {
+            description: '7-account balance-sheet roll-forward index and supporting evidence',
+          },
+          '04_CIT_Expense_Evidence': {
+            description: 'Per-invoice expense supporting-document checklist & summary',
+          },
+          '05_Tax_Filings': {
+            description: 'Archived tax filing receipts and period filing summary',
+          },
+        },
+        exportButton: 'Download supporting pack (.zip)',
+        exportingButton: 'Packaging supporting pack (.zip)...',
+        viewerReadOnlyHint: 'Viewer accounts cannot export the audited supporting pack ZIP. Contact an owner, admin, or accountant.',
+        exportSuccessTitle: 'Supporting pack ZIP generated and downloaded',
+      },
     },
     lyReadiness: {
       title: 'Tax-audit dossier readiness summary',
@@ -67179,6 +67216,11 @@ export const en = {
       fallbackSource: 'Deterministic summary when AI is off or out of budget',
       fallbackReady: 'Period {period}: {folders} files across 5 folders with no missing-source warnings. Human review and filing still required.',
       fallbackAttention: 'Period {period}: {warnings} missing-source warning(s) and {tbAttention} balance-sheet account(s) need supporting docs review.',
+      global: {
+        title: 'Month-end supporting pack readiness summary',
+        fallbackReady: 'Period {period}: {folders} files across 5 folders with no missing-source warnings. Accountant review and sign-off still required.',
+        fallbackAttention: 'Period {period}: {warnings} missing-source warning(s) and {tbAttention} balance-sheet account(s) need supporting docs review.',
+      },
     },
   },
   analyticsPage: {

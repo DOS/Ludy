@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Shared contracts for Wave 8B-1 (issue #11096):
-// 1. Balance-sheet supporting-docs roll-forward across 7 VN accounts (TK 131/141/242/244/331/335/341)
-//    (finance.tb_supporting.period).
-// 2. Deterministic 5-folder Tax-Audit Dossier ZIP preview & audited R1 export
+// Shared contracts for Wave 8B-1 (issue #11096) & Wave 17-3 (issue #12513):
+// 1. Balance-sheet supporting-docs roll-forward across 7 tracked balance-sheet roles:
+//    VN TT133/TT99 (TK 131/141/242/244/331/335/341) and Global US GAAP/UK GAAP/IFRS for SMEs
+//    (1100/1130/1300/1350/2000/2100/2400-2500) (finance.tb_supporting.period).
+// 2. Deterministic 5-folder Tax-Audit Dossier / Month-End Supporting Pack ZIP preview & audited R1 export
 //    (finance.tax_audit_dossier.preview, finance.tax_audit_dossier.export) with INDEX.csv + MANIFEST.sha256.json.
 // 3. Metered, strictly PII-free Ly readiness brief (finance.tax_dossier_readiness) with deterministic AI-off fallback.
 import { z } from 'zod';
+import { zAccountingRegime } from './accounting-standards.ts';
 import { zMonth } from './journal-voucher.ts';
-import { zId } from './schemas.ts';
+import { zBaseCurrency, zId } from './schemas.ts';
 
 const zIsoDateContract = z.string().regex(/^(20[0-9]{2}|2100)-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$/);
 const zFiscalYearContract = z.string().regex(/^(20[0-9]{2}|2100)$/);
@@ -76,6 +78,7 @@ export type TbSupportingEvidenceItemContract = z.infer<typeof zTbSupportingEvide
 
 export const zTbSupportingAccountRow = z.object({
   accountCode: zTbSupportingAccountCode,
+  displayAccountCode: z.string().min(1).max(32).optional(),
   accountNameVi: z.string().min(1),
   accountNameEn: z.string().min(1),
   normalSide: zTbSupportingAccountSide,
@@ -121,6 +124,8 @@ export const zTbSupportingRollForwardOut = z.object({
   priorMonth: zMonth,
   legalEntityId: zId,
   asOfDate: zIsoDateContract,
+  regime: zAccountingRegime.optional(),
+  bookCurrency: zBaseCurrency.optional(),
   summary: zTbSupportingRollForwardSummary,
   accounts: z.array(zTbSupportingAccountRow),
 });
@@ -231,6 +236,7 @@ export type TaxAuditDossierManifestContract = z.infer<typeof zTaxAuditDossierMan
 
 export const zTaxAuditDossierTbAccountStatus = z.object({
   accountCode: zTbSupportingAccountCode,
+  displayAccountCode: z.string().min(1).max(32).optional(),
   folderStatus: zTbSupportingFolderStatus,
   balanceChange: zTbSupportingBalanceChange,
   evidenceCount: z.number().int().nonnegative(),
@@ -283,6 +289,8 @@ export const zTaxAuditDossierPreviewOut = z.object({
   fiscalYearEndMonth: z.number().int().min(1).max(12),
   periods: z.array(zMonth).min(1).max(12),
   legalEntityId: zId,
+  regime: zAccountingRegime.optional(),
+  bookCurrency: zBaseCurrency.optional(),
   status: z.literal(TAX_AUDIT_DOSSIER_STATUS),
   humanSigningRequired: z.literal(true),
   autoSigned: z.literal(false),

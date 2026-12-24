@@ -11,7 +11,7 @@
 // - finance.tax_audit_dossier.export: R1 audited command (owner/admin/member only; viewer forbidden)
 //   returning base64 deterministic 5-folder ZIP + INDEX.csv + MANIFEST.sha256.json and recording
 //   metadata-only audit_event via Runtime.execute().
-import { sql } from 'kysely';
+import { sql, type RawBuilder } from 'kysely';
 import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
 import {
@@ -20,10 +20,12 @@ import {
   TB_SUPPORTING_ACCOUNT_CODES,
   fiscalYearMonths,
   fiscalYearOfDate,
+  isInternationalRegime,
   zId,
   zTaxAuditDossierAsk,
   zTaxAuditDossierExportAsk,
   zTbSupportingRollForwardAsk,
+  type AccountingRegime,
   type TaxAuditDossierAsk,
   type TaxAuditDossierExportOut,
   type TaxAuditDossierMissingSourceFindingContract,
@@ -38,7 +40,9 @@ import {
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { prefixConditionSql } from './account-prefix-sql.ts';
 import { bankBalanceChecks } from './bank-balance-check.ts';
+import { orgBookCurrency } from './book-currency.ts';
 import { evaluateCitExpenseEvidencePeriod } from './cit-expense-evidence.ts';
+import { accountFor } from './domain/account-map.ts';
 import type { CitEvidenceChecklistResult } from './domain/cit-expense-evidence.ts';
 import { monthBounds } from './domain/month-close.ts';
 import {
@@ -57,12 +61,15 @@ import {
 } from './tax-audit-dossier-zip.ts';
 import {
   evaluateTbSupportingRollForward,
+  getTrackedAccountForRegime,
   previousMonthYm,
+  trackedAccountPrefixesForRegime,
   type TbSupportingAccountInput,
 } from './domain/tb-supporting-rollforward.ts';
 import { readFiscalYearEndMonth } from './fiscal-year.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { databaseToday, periodLockedThrough } from './period-lock.ts';
+import { effectiveBooksRegime } from './statements-regime.ts';
 import { loadVatReport } from './vat.ts';
 import { buildVat01Xml } from './vat-xml.ts';
 
@@ -214,15 +221,40 @@ export async function withTaxAuditDossierOriginalFiles<T>(
   }
 }
 
-const TRACKED_ACCOUNT_TOKEN_REGEXES: readonly {
+function anyPrefixConditionSql(
+  col: ReturnType<typeof sql.ref>,
+  prefixes: readonly string[],
+): RawBuilder<boolean> {
+  if (prefixes.length === 0) throw new Error('Expected at least one account prefix');
+  if (prefixes.length === 1) return prefixConditionSql(col, prefixes[0]!);
+  return sql<boolean>`(${sql.join(
+    prefixes.map((p) => prefixConditionSql(col, p)),
+    sql` OR `,
+  )})`;
+}
+
+function buildTrackedAccountTokenMatchers(regime: AccountingRegime): readonly {
   readonly code: TbSupportingAccountCodeContract;
   readonly regex: RegExp;
-}[] = TB_SUPPORTING_ACCOUNT_CODES.map((code) => ({
-  code,
-  regex: new RegExp(`(?<![A-Za-z0-9])${code}(?![A-Za-z0-9])`),
-}));
+}[] {
+  const prefixesByCode = trackedAccountPrefixesForRegime(regime);
+  const out: Array<{ readonly code: TbSupportingAccountCodeContract; readonly regex: RegExp }> = [];
+  for (const code of TB_SUPPORTING_ACCOUNT_CODES) {
+    for (const prefix of prefixesByCode[code]) {
+      out.push({
+        code,
+        regex: new RegExp(`(?<![A-Za-z0-9])${prefix}(?![A-Za-z0-9])`),
+      });
+    }
+  }
+  return out;
+}
 
-const TRACKED_ACCOUNTS_PG_REGEX = `(^|[^A-Za-z0-9])(${TB_SUPPORTING_ACCOUNT_CODES.join('|')})([^A-Za-z0-9]|$)`;
+function trackedAccountsPgRegex(regime: AccountingRegime): string {
+  const prefixesByCode = trackedAccountPrefixesForRegime(regime);
+  const allPrefixes = TB_SUPPORTING_ACCOUNT_CODES.flatMap((code) => [...prefixesByCode[code]]);
+  return `(^|[^A-Za-z0-9])(${allPrefixes.join('|')})([^A-Za-z0-9]|$)`;
+}
 
 export function normalizeExplanationPeriodYm(
   period: string,
@@ -244,11 +276,14 @@ export function normalizeExplanationPeriodYm(
 export function detectTrackedAccountsFromExplanation(
   findingCode: string,
   findingKey: string,
+  regime: AccountingRegime = 'tt133',
 ): TbSupportingAccountCodeContract[] {
   const text = `${findingCode} ${findingKey}`;
+  const seen = new Set<TbSupportingAccountCodeContract>();
   const hits: TbSupportingAccountCodeContract[] = [];
-  for (const { code, regex } of TRACKED_ACCOUNT_TOKEN_REGEXES) {
-    if (regex.test(text)) {
+  for (const { code, regex } of buildTrackedAccountTokenMatchers(regime)) {
+    if (!seen.has(code) && regex.test(text)) {
+      seen.add(code);
       hits.push(code);
     }
   }
@@ -273,21 +308,27 @@ export function taxFilingPeriodsForMonths(
 
 /**
  * Evaluates the 7-account Balance-Sheet Supporting-Docs Roll-Forward for one
- * (org_id, legal_entity_id, month). Uses a single indexed period_balance_delta query for
- * 141/242/244/335/341, per-canonical-party two-sided (luong tinh) journal_line aggregation for
- * 131/331, plus bounded RLS-scoped auto-harvest from existing Ludy tables (zero migrations).
+ * (org_id, legal_entity_id, month). Resolves the entity's active accounting regime via
+ * effectiveBooksRegime() (VN TT133/TT99: 131/141/242/244/331/335/341; Global US GAAP/UK GAAP/
+ * IFRS for SMEs: 1100/1130/1300/1350/2000/2100/2400-2500). Uses a single indexed
+ * period_balance_delta query for non-two-sided accounts, per-canonical-party two-sided
+ * journal_line aggregation for AR/AP, plus bounded RLS-scoped auto-harvest (zero migrations).
  */
 export async function evaluateTbSupportingRollForwardPeriod(
   ctx: QueryContext,
   input: TbSupportingRollForwardAsk,
-  options?: { fiscalYearEndMonth?: number },
+  options?: { fiscalYearEndMonth?: number; bookCurrency?: string },
 ): Promise<TbSupportingRollForwardOut> {
   const entity = await resolveLegalEntity(ctx, input.legalEntityId);
-  const fiscalYearEndMonth =
-    options?.fiscalYearEndMonth ?? (await readFiscalYearEndMonth(ctx, entity));
   const b = monthBounds(input.month);
   const priorMonth = previousMonthYm(b.month);
   const priorBounds = monthBounds(priorMonth);
+  const fiscalYearEndMonth =
+    options?.fiscalYearEndMonth ?? (await readFiscalYearEndMonth(ctx, entity));
+  const { regime } = await effectiveBooksRegime(ctx, entity, b.last);
+  const bookCurrency = options?.bookCurrency ?? (await orgBookCurrency(ctx));
+  const isIntl = isInternationalRegime(regime);
+  const prefixesByCode = trackedAccountPrefixesForRegime(regime);
 
   // 1A. Single indexed query on ludy_finance.period_balance_delta for non-two-sided accounts
   const deltaRes = await sql<{
@@ -300,11 +341,11 @@ export async function evaluateTbSupportingRollForwardPeriod(
   }>`
     SELECT
       CASE
-        WHEN ${prefixConditionSql(sql.ref('d.account_code'), '141')} THEN '141'
-        WHEN ${prefixConditionSql(sql.ref('d.account_code'), '242')} THEN '242'
-        WHEN ${prefixConditionSql(sql.ref('d.account_code'), '244')} THEN '244'
-        WHEN ${prefixConditionSql(sql.ref('d.account_code'), '335')} THEN '335'
-        WHEN ${prefixConditionSql(sql.ref('d.account_code'), '341')} THEN '341'
+        WHEN ${anyPrefixConditionSql(sql.ref('d.account_code'), prefixesByCode['141'])} THEN '141'
+        WHEN ${anyPrefixConditionSql(sql.ref('d.account_code'), prefixesByCode['242'])} THEN '242'
+        WHEN ${anyPrefixConditionSql(sql.ref('d.account_code'), prefixesByCode['244'])} THEN '244'
+        WHEN ${anyPrefixConditionSql(sql.ref('d.account_code'), prefixesByCode['335'])} THEN '335'
+        WHEN ${anyPrefixConditionSql(sql.ref('d.account_code'), prefixesByCode['341'])} THEN '341'
       END AS bucket,
       COALESCE(pg_catalog.sum(d.debit) FILTER (WHERE d.period_month <= ${priorBounds.from}::date), 0)::text AS prior_debit,
       COALESCE(pg_catalog.sum(d.credit) FILTER (WHERE d.period_month <= ${priorBounds.from}::date), 0)::text AS prior_credit,
@@ -319,11 +360,11 @@ export async function evaluateTbSupportingRollForwardPeriod(
       AND d.legal_entity_id = ${entity}::uuid
       AND d.period_month <= ${b.from}::date
       AND (
-        ${prefixConditionSql(sql.ref('d.account_code'), '141')}
-        OR ${prefixConditionSql(sql.ref('d.account_code'), '242')}
-        OR ${prefixConditionSql(sql.ref('d.account_code'), '244')}
-        OR ${prefixConditionSql(sql.ref('d.account_code'), '335')}
-        OR ${prefixConditionSql(sql.ref('d.account_code'), '341')}
+        ${anyPrefixConditionSql(sql.ref('d.account_code'), prefixesByCode['141'])}
+        OR ${anyPrefixConditionSql(sql.ref('d.account_code'), prefixesByCode['242'])}
+        OR ${anyPrefixConditionSql(sql.ref('d.account_code'), prefixesByCode['244'])}
+        OR ${anyPrefixConditionSql(sql.ref('d.account_code'), prefixesByCode['335'])}
+        OR ${anyPrefixConditionSql(sql.ref('d.account_code'), prefixesByCode['341'])}
       )
     GROUP BY 1`.execute(ctx.trx);
 
@@ -338,7 +379,7 @@ export async function evaluateTbSupportingRollForwardPeriod(
     }
   >(deltaRes.rows.map((r) => [r.bucket, r]));
 
-  // 1B. Two-sided (luong tinh) TK 131 & TK 331 aggregated per canonical party
+  // 1B. Two-sided (luong tinh) AR (131/1100) & AP (331/2000) aggregated per canonical party
   //     COALESCE(dp.duplicate_of, jl.party_id) so offsetting customers/suppliers never net to zero.
   const partyDeltaRes = await sql<{
     bucket: '131' | '331';
@@ -356,8 +397,8 @@ export async function evaluateTbSupportingRollForwardPeriod(
     WITH per_party AS (
       SELECT
         CASE
-          WHEN ${prefixConditionSql(sql.ref('jl.account_code'), '131')} THEN '131'
-          WHEN ${prefixConditionSql(sql.ref('jl.account_code'), '331')} THEN '331'
+          WHEN ${anyPrefixConditionSql(sql.ref('jl.account_code'), prefixesByCode['131'])} THEN '131'
+          WHEN ${anyPrefixConditionSql(sql.ref('jl.account_code'), prefixesByCode['331'])} THEN '331'
         END AS bucket,
         COALESCE(dp.duplicate_of, jl.party_id) AS canonical_party_id,
         COALESCE(pg_catalog.sum(jl.debit) FILTER (WHERE je.entry_date <= ${priorBounds.last}::date), 0) AS prior_debit,
@@ -380,8 +421,8 @@ export async function evaluateTbSupportingRollForwardPeriod(
         AND je.legal_entity_id = ${entity}::uuid
         AND je.entry_date <= ${b.last}::date
         AND (
-          ${prefixConditionSql(sql.ref('jl.account_code'), '131')}
-          OR ${prefixConditionSql(sql.ref('jl.account_code'), '331')}
+          ${anyPrefixConditionSql(sql.ref('jl.account_code'), prefixesByCode['131'])}
+          OR ${anyPrefixConditionSql(sql.ref('jl.account_code'), prefixesByCode['331'])}
         )
       GROUP BY 1, 2
     )
@@ -456,13 +497,16 @@ export async function evaluateTbSupportingRollForwardPeriod(
   }
   for (const row of bcrRes.rows.slice(0, TB_EVIDENCE_LIMIT)) {
     const code: TbSupportingAccountCodeContract = row.direction === '131' ? '131' : '331';
+    const displayCode = getTrackedAccountForRegime(code, regime).displayAccountCode;
     pushEvidence(code, {
       id: row.id,
       source: 'balance_confirmation_request',
       date: row.as_of_date,
       periodYm: row.as_of_date.slice(0, 7),
-      reference: `BCR-${row.direction}-${row.as_of_date}`,
-      summary: `Đối chiếu công nợ ${row.party_name}`,
+      reference: `BCR-${displayCode}-${row.as_of_date}`,
+      summary: isIntl
+        ? `Balance confirmation: ${row.party_name}`
+        : `Đối chiếu công nợ ${row.party_name}`,
       amount: row.closing_balance,
       status: row.status,
       fileId: null,
@@ -550,8 +594,9 @@ export async function evaluateTbSupportingRollForwardPeriod(
     });
   }
 
-  // 4. TK 242: fixed_asset (prepaid_cost or asset_account LIKE '242%') + depreciation_line
+  // 4. Prepaid expenses (VN 242 / Global 1300): fixed_asset + depreciation_line
   //    Note: start_month, ended_month, and depreciation_line.month are PostgreSQL date (YYYY-MM-01).
+  const prepaidDisplayCode = getTrackedAccountForRegime('242', regime).displayAccountCode;
   const prepaidRes = await sql<{
     id: string;
     name: string;
@@ -570,7 +615,7 @@ export async function evaluateTbSupportingRollForwardPeriod(
     FROM ludy_finance.fixed_asset fa
     WHERE fa.org_id = ${ctx.orgId}::uuid
       AND fa.legal_entity_id = ${entity}::uuid
-      AND (fa.kind = 'prepaid_cost' OR ${prefixConditionSql(sql.ref('fa.asset_account'), '242')})
+      AND (fa.kind = 'prepaid_cost' OR ${anyPrefixConditionSql(sql.ref('fa.asset_account'), prefixesByCode['242'])})
       AND fa.start_month <= ${b.from}::date
     ORDER BY fa.start_month DESC, fa.id ASC
     LIMIT ${TB_EVIDENCE_LIMIT + 1}`.execute(ctx.trx);
@@ -582,8 +627,8 @@ export async function evaluateTbSupportingRollForwardPeriod(
       source: 'fixed_asset',
       date: `${row.start_month}-01`,
       periodYm: row.start_month,
-      reference: `242-${row.start_month}`,
-      summary: `${row.name} (${row.months} kỳ)`,
+      reference: `${prepaidDisplayCode}-${row.start_month}`,
+      summary: isIntl ? `${row.name} (${row.months} mo)` : `${row.name} (${row.months} kỳ)`,
       amount: row.cost,
       status: row.ended_month ? 'ended' : 'active',
       fileId: null,
@@ -607,7 +652,7 @@ export async function evaluateTbSupportingRollForwardPeriod(
       ON fa.org_id = dl.org_id AND fa.id = dl.asset_id AND fa.legal_entity_id = dl.legal_entity_id
     WHERE dl.org_id = ${ctx.orgId}::uuid
       AND dl.legal_entity_id = ${entity}::uuid
-      AND (fa.kind = 'prepaid_cost' OR ${prefixConditionSql(sql.ref('fa.asset_account'), '242')})
+      AND (fa.kind = 'prepaid_cost' OR ${anyPrefixConditionSql(sql.ref('fa.asset_account'), prefixesByCode['242'])})
       AND dl.month <= ${b.from}::date
       AND NOT EXISTS (
         SELECT 1 FROM ludy_finance.journal_entry rev
@@ -627,7 +672,9 @@ export async function evaluateTbSupportingRollForwardPeriod(
       date: depBounds.last,
       periodYm: row.month,
       reference: `ALLOC-${row.month}`,
-      summary: `Phân bổ ${row.asset_name} kỳ ${row.month}`,
+      summary: isIntl
+        ? `Amortization ${row.asset_name} (${row.month})`
+        : `Phân bổ ${row.asset_name} kỳ ${row.month}`,
       amount: row.amount,
       status: 'posted',
       fileId: null,
@@ -635,10 +682,11 @@ export async function evaluateTbSupportingRollForwardPeriod(
     });
   }
 
-  // 5. TK 244 / 335 / 341: bounded LIMIT 500 open-balance sources backed by real supporting
-  //    evidence (file-attached purchase_document, bank-line-verified cash_voucher including
-  //    bank_line_voucher_link, plus linked document_request_item files). Bare journal_entry /
-  //    journal_voucher / unverified cash_voucher rows never self-certify as complete evidence.
+  // 5. Deposits / Accruals / Loans (VN 244/335/341; Global 1350/2100/2400-2500): bounded LIMIT 500
+  //    open-balance sources backed by real supporting evidence (file-attached purchase_document,
+  //    bank-line-verified cash_voucher including bank_line_voucher_link, plus linked
+  //    document_request_item files). Bare journal_entry / journal_voucher / unverified cash_voucher
+  //    rows never self-certify as complete evidence.
   const openSourcesRes = await sql<{
     bucket: '244' | '335' | '341';
     entry_id: string;
@@ -659,9 +707,9 @@ export async function evaluateTbSupportingRollForwardPeriod(
     WITH matched_lines AS (
       SELECT
         CASE
-          WHEN ${prefixConditionSql(sql.ref('jl.account_code'), '244')} THEN '244'
-          WHEN ${prefixConditionSql(sql.ref('jl.account_code'), '335')} THEN '335'
-          WHEN ${prefixConditionSql(sql.ref('jl.account_code'), '341')} THEN '341'
+          WHEN ${anyPrefixConditionSql(sql.ref('jl.account_code'), prefixesByCode['244'])} THEN '244'
+          WHEN ${anyPrefixConditionSql(sql.ref('jl.account_code'), prefixesByCode['335'])} THEN '335'
+          WHEN ${anyPrefixConditionSql(sql.ref('jl.account_code'), prefixesByCode['341'])} THEN '341'
         END AS bucket,
         je.id AS entry_id,
         je.entry_date,
@@ -692,9 +740,9 @@ export async function evaluateTbSupportingRollForwardPeriod(
             AND rev.entry_date <= ${b.last}::date
         )
         AND (
-          ${prefixConditionSql(sql.ref('jl.account_code'), '244')}
-          OR ${prefixConditionSql(sql.ref('jl.account_code'), '335')}
-          OR ${prefixConditionSql(sql.ref('jl.account_code'), '341')}
+          ${anyPrefixConditionSql(sql.ref('jl.account_code'), prefixesByCode['244'])}
+          OR ${anyPrefixConditionSql(sql.ref('jl.account_code'), prefixesByCode['335'])}
+          OR ${anyPrefixConditionSql(sql.ref('jl.account_code'), prefixesByCode['341'])}
         )
       GROUP BY 1, je.id, je.entry_date, je.source_type, je.source_id, je.description
       ORDER BY je.entry_date DESC, je.id ASC, 1 ASC
@@ -875,9 +923,13 @@ export async function evaluateTbSupportingRollForwardPeriod(
           date: row.ev_date,
           periodYm: row.ev_date.slice(0, 7),
           reference: `DOCREQ-${row.ev_date}`,
-          summary: row.filename
-            ? `Chứng từ bổ sung: ${row.filename}`
-            : 'Chứng từ đã đối chiếu theo yêu cầu',
+          summary: isIntl
+            ? row.filename
+              ? `Supporting document: ${row.filename}`
+              : 'Matched supporting document'
+            : row.filename
+              ? `Chứng từ bổ sung: ${row.filename}`
+              : 'Chứng từ đã đối chiếu theo yêu cầu',
           amount: null,
           status: row.status,
           fileId: row.file_id,
@@ -891,6 +943,7 @@ export async function evaluateTbSupportingRollForwardPeriod(
   //    with SQL-level normalized period cutoff and 7-account token filter before LIMIT + 1.
   const maxYearUpper = `${b.month.slice(0, 4)}-Q4`;
   const fyEndMm = String(fiscalYearEndMonth).padStart(2, '0');
+  const expRegex = trackedAccountsPgRegex(regime);
   const expRes = await sql<{
     id: string;
     period: string;
@@ -927,7 +980,7 @@ export async function evaluateTbSupportingRollForwardPeriod(
           ELSE NULL
         END
       ) <= ${b.month}
-      AND (e.finding_code || ' ' || e.finding_key) ~ ${TRACKED_ACCOUNTS_PG_REGEX}
+      AND (e.finding_code || ' ' || e.finding_key) ~ ${expRegex}
     ORDER BY e.period DESC, e.finding_key ASC, e.version DESC
     LIMIT ${TB_EVIDENCE_LIMIT + 1}`.execute(ctx.trx);
 
@@ -940,7 +993,7 @@ export async function evaluateTbSupportingRollForwardPeriod(
   for (const row of expRes.rows.slice(0, TB_EVIDENCE_LIMIT)) {
     const periodYm = normalizeExplanationPeriodYm(row.period, fiscalYearEndMonth);
     if (!periodYm || periodYm > b.month) continue;
-    const hits = detectTrackedAccountsFromExplanation(row.finding_code, row.finding_key);
+    const hits = detectTrackedAccountsFromExplanation(row.finding_code, row.finding_key, regime);
     if (hits.length === 0) continue;
     const expBounds = monthBounds(periodYm);
     for (const code of hits) {
@@ -997,6 +1050,8 @@ export async function evaluateTbSupportingRollForwardPeriod(
     month: b.month,
     legalEntityId: entity,
     asOfDate: b.last,
+    regime,
+    bookCurrency,
     accounts: accountInputs,
   });
 }
@@ -1122,6 +1177,8 @@ async function loadOriginalFileCandidates(
 
 interface CollectedDossierData {
   readonly legalEntityId: string;
+  readonly regime: AccountingRegime;
+  readonly bookCurrency: string;
   readonly fiscalYearEndMonth: number;
   readonly periods: readonly string[];
   readonly invoices: readonly DossierInvoiceRecord[];
@@ -1142,6 +1199,7 @@ interface CollectedDossierData {
 
 export interface PeriodMissingSourceFindingInput {
   periodYm: string;
+  regime?: AccountingRegime;
   invoiceCount: number;
   bankCheckCount: number;
   bankMismatchedCount: number;
@@ -1163,6 +1221,9 @@ export function collectPeriodMissingSourceFindings(
 ): TaxAuditDossierMissingSourceFindingContract[] {
   const findings: TaxAuditDossierMissingSourceFindingContract[] = [];
   const ym = input.periodYm;
+  const regime: AccountingRegime = input.regime ?? 'tt133';
+  const isIntl = isInternationalRegime(regime);
+  const bankCode = isIntl ? accountFor(regime, 'bank_account') : '112';
 
   if (input.invoiceCount === 0) {
     findings.push({
@@ -1180,8 +1241,12 @@ export function collectPeriodMissingSourceFindings(
       folder: '02_Bank_Reconciliation',
       periodYm: ym,
       severity: 'warning',
-      messageVi: `Kỳ ${ym} chưa có số dư sao kê ngân hàng TK 112 để đối chiếu với sổ cái.`,
-      messageEn: `Period ${ym} has no imported TK 112 bank statement running balance for reconciliation.`,
+      messageVi: isIntl
+        ? `Kỳ ${ym} chưa có số dư sao kê ngân hàng (${bankCode}) để đối chiếu với sổ cái.`
+        : `Kỳ ${ym} chưa có số dư sao kê ngân hàng TK 112 để đối chiếu với sổ cái.`,
+      messageEn: isIntl
+        ? `Period ${ym} has no imported bank statement running balance (${bankCode}) for reconciliation.`
+        : `Period ${ym} has no imported TK 112 bank statement running balance for reconciliation.`,
     });
   } else if (input.bankMismatchedCount > 0) {
     findings.push({
@@ -1189,8 +1254,12 @@ export function collectPeriodMissingSourceFindings(
       folder: '02_Bank_Reconciliation',
       periodYm: ym,
       severity: 'warning',
-      messageVi: `Kỳ ${ym} có ${input.bankMismatchedCount} tài khoản ngân hàng TK 112 lệch số dư giữa sao kê và sổ cái.`,
-      messageEn: `Period ${ym} has ${input.bankMismatchedCount} TK 112 bank account(s) with statement-vs-ledger balance mismatch.`,
+      messageVi: isIntl
+        ? `Kỳ ${ym} có ${input.bankMismatchedCount} tài khoản ngân hàng (${bankCode}) lệch số dư giữa sao kê và sổ cái.`
+        : `Kỳ ${ym} có ${input.bankMismatchedCount} tài khoản ngân hàng TK 112 lệch số dư giữa sao kê và sổ cái.`,
+      messageEn: isIntl
+        ? `Period ${ym} has ${input.bankMismatchedCount} bank account(s) (${bankCode}) with statement-vs-ledger balance mismatch.`
+        : `Period ${ym} has ${input.bankMismatchedCount} TK 112 bank account(s) with statement-vs-ledger balance mismatch.`,
     });
   }
   if (input.tbAttentionCount > 0) {
@@ -1199,7 +1268,9 @@ export function collectPeriodMissingSourceFindings(
       folder: '03_TB_Supporting_Docs',
       periodYm: ym,
       severity: 'warning',
-      messageVi: `Kỳ ${ym} có ${input.tbAttentionCount} tài khoản CĐKT cần bổ sung hoặc rà soát chứng từ gốc.`,
+      messageVi: isIntl
+        ? `Kỳ ${ym} có ${input.tbAttentionCount} nhóm tài khoản bảng cân đối kế toán cần bổ sung hoặc rà soát chứng từ gốc.`
+        : `Kỳ ${ym} có ${input.tbAttentionCount} tài khoản CĐKT cần bổ sung hoặc rà soát chứng từ gốc.`,
       messageEn: `Period ${ym} has ${input.tbAttentionCount} balance-sheet account(s) requiring supporting documents or settlement checks.`,
     });
   }
@@ -1209,7 +1280,9 @@ export function collectPeriodMissingSourceFindings(
       folder: '03_TB_Supporting_Docs',
       periodYm: ym,
       severity: 'warning',
-      messageVi: `Kỳ ${ym} có tài khoản CĐKT chạm giới hạn ${TB_EVIDENCE_LIMIT} chứng từ mỗi nguồn; danh sách chứng từ đã được cắt bớt.`,
+      messageVi: isIntl
+        ? `Kỳ ${ym} có tài khoản bảng cân đối kế toán chạm giới hạn ${TB_EVIDENCE_LIMIT} chứng từ mỗi nguồn; danh sách chứng từ đã được cắt bớt.`
+        : `Kỳ ${ym} có tài khoản CĐKT chạm giới hạn ${TB_EVIDENCE_LIMIT} chứng từ mỗi nguồn; danh sách chứng từ đã được cắt bớt.`,
       messageEn: `Period ${ym} has one or more balance-sheet accounts exceeding the ${TB_EVIDENCE_LIMIT}-record per-source evidence cap; supporting docs list was truncated.`,
     });
   }
@@ -1237,8 +1310,12 @@ export function collectPeriodMissingSourceFindings(
       folder: '04_CIT_Expense_Evidence',
       periodYm: ym,
       severity: 'warning',
-      messageVi: `Kỳ ${ym} còn ${citUnresolvedCount} hóa đơn chưa hoàn tất chứng từ chi phí được trừ thuế TNDN (${viParts.join(', ')}).`,
-      messageEn: `Period ${ym} has ${citUnresolvedCount} invoice(s) with unresolved CIT deductible expense evidence (${enParts.join(', ')}).`,
+      messageVi: isIntl
+        ? `Kỳ ${ym} còn ${citUnresolvedCount} hóa đơn chưa hoàn tất chứng từ chi phí (${viParts.join(', ')}).`
+        : `Kỳ ${ym} còn ${citUnresolvedCount} hóa đơn chưa hoàn tất chứng từ chi phí được trừ thuế TNDN (${viParts.join(', ')}).`,
+      messageEn: isIntl
+        ? `Period ${ym} has ${citUnresolvedCount} invoice(s) with unresolved expense supporting evidence (${enParts.join(', ')}).`
+        : `Period ${ym} has ${citUnresolvedCount} invoice(s) with unresolved CIT deductible expense evidence (${enParts.join(', ')}).`,
     });
   }
   if (input.citSourceTruncated) {
@@ -1247,8 +1324,12 @@ export function collectPeriodMissingSourceFindings(
       folder: '04_CIT_Expense_Evidence',
       periodYm: ym,
       severity: 'warning',
-      messageVi: `Kỳ ${ym} có danh mục chứng từ chi phí TNDN chạm giới hạn quét; một số hóa đơn mua vào chưa được kiểm tra đầy đủ.`,
-      messageEn: `Period ${ym} CIT expense evidence checklist reached the scan cap; some purchase invoices were truncated.`,
+      messageVi: isIntl
+        ? `Kỳ ${ym} có danh mục chứng từ chi phí chạm giới hạn quét; một số hóa đơn mua vào chưa được kiểm tra đầy đủ.`
+        : `Kỳ ${ym} có danh mục chứng từ chi phí TNDN chạm giới hạn quét; một số hóa đơn mua vào chưa được kiểm tra đầy đủ.`,
+      messageEn: isIntl
+        ? `Period ${ym} expense evidence checklist reached the scan cap; some purchase invoices were truncated.`
+        : `Period ${ym} CIT expense evidence checklist reached the scan cap; some purchase invoices were truncated.`,
     });
   }
   if (input.receiptCount === 0) {
@@ -1257,8 +1338,12 @@ export function collectPeriodMissingSourceFindings(
       folder: '05_Tax_Filings',
       periodYm: ym,
       severity: 'info',
-      messageVi: `Kỳ ${ym} chưa lưu biên nhận nộp tờ khai thuế điện tử nào.`,
-      messageEn: `Period ${ym} has no archived electronic tax filing receipts.`,
+      messageVi: isIntl
+        ? `Kỳ ${ym} chưa lưu biên nhận nộp tờ khai nào.`
+        : `Kỳ ${ym} chưa lưu biên nhận nộp tờ khai thuế điện tử nào.`,
+      messageEn: isIntl
+        ? `Period ${ym} has no archived tax filing receipts.`
+        : `Period ${ym} has no archived electronic tax filing receipts.`,
     });
   }
 
@@ -1281,6 +1366,7 @@ async function collectTaxAuditDossierData(
   const lastTo = monthBounds(periods[periods.length - 1]!).last;
   const lockedThrough = await periodLockedThrough(ctx, legalEntityId);
   const today = await databaseToday(ctx.trx);
+  const bookCurrency = await orgBookCurrency(ctx);
 
   // Folder 01: purchase & sales invoices in scope (bounded)
   const invRes = await sql<{
@@ -1390,7 +1476,7 @@ async function collectTaxAuditDossierData(
     const tbRf = await evaluateTbSupportingRollForwardPeriod(
       ctx,
       { month: ym, legalEntityId },
-      { fiscalYearEndMonth },
+      { fiscalYearEndMonth, bookCurrency },
     );
     tbRollForwards.push(tbRf);
 
@@ -1531,9 +1617,14 @@ async function collectTaxAuditDossierData(
   const missingSourceFindings: TaxAuditDossierMissingSourceFindingContract[] = [];
   const vatDraftXmls: DossierVatDraftXmlRecord[] = [];
   const vatDraftPeriodsCovered = new Set<string>();
+  const latestTb = tbRollForwards[tbRollForwards.length - 1]!;
+  const dossierRegime: AccountingRegime = latestTb.regime ?? 'tt133';
+  const dossierIsIntl = isInternationalRegime(dossierRegime);
 
   if (entityRow?.kind === 'household') {
     // Household entities file 01/CNKD (TT 40/TT 88), never 01/GTGT XML.
+  } else if (dossierIsIntl) {
+    // International regimes (US GAAP, UK GAAP, IFRS for SMEs) do not generate Vietnam HTKK 01/GTGT XML.
   } else if (!effectiveTaxCode) {
     missingSourceFindings.push({
       code: 'VAT_XML_SKIPPED_NO_TAX_CODE',
@@ -1669,6 +1760,7 @@ async function collectTaxAuditDossierData(
     missingSourceFindings.push(
       ...collectPeriodMissingSourceFindings({
         periodYm: ym,
+        regime: tbRf.regime ?? dossierRegime,
         invoiceCount: invCount,
         bankCheckCount: bChecks.length,
         bankMismatchedCount,
@@ -1698,9 +1790,9 @@ async function collectTaxAuditDossierData(
   }
 
   // Snapshot of the latest period's 7-account statuses (for UI preview & Ly readiness brief)
-  const latestTb = tbRollForwards[tbRollForwards.length - 1]!;
   const tbAccountStatuses: TaxAuditDossierTbAccountStatusContract[] = latestTb.accounts.map((a) => ({
     accountCode: a.accountCode,
+    ...(a.displayAccountCode ? { displayAccountCode: a.displayAccountCode } : {}),
     folderStatus: a.folderStatus,
     balanceChange: a.balanceChange,
     evidenceCount: a.totalEvidenceCount,
@@ -1708,6 +1800,8 @@ async function collectTaxAuditDossierData(
 
   return {
     legalEntityId,
+    regime: dossierRegime,
+    bookCurrency,
     fiscalYearEndMonth,
     periods,
     invoices,
@@ -1764,6 +1858,8 @@ export const financeTaxAuditDossierPreviewQuery = defineQuery({
       fiscalYearEndMonth: collected.fiscalYearEndMonth,
       periods: [...collected.periods],
       legalEntityId: collected.legalEntityId,
+      regime: collected.regime,
+      bookCurrency: collected.bookCurrency,
       status: TAX_AUDIT_DOSSIER_STATUS,
       humanSigningRequired: true,
       autoSigned: false,

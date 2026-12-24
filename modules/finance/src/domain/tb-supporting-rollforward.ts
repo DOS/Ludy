@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Pure domain engine for Wave 8B-1 (issue #11096):
-// Balance-Sheet Supporting-Docs Roll-Forward across 7 tracked Vietnamese accounts
-// (TK 131/141/242/244/331/335/341).
+// Pure domain engine for Wave 8B-1 (issue #11096) & Wave 17-3 (issue #12513):
+// Balance-Sheet Supporting-Docs Roll-Forward across 7 tracked balance-sheet roles:
+// - Vietnam TT133/TT99: TK 131/141/242/244/331/335/341 (100% unchanged)
+// - Global (US GAAP, UK GAAP, IFRS for SMEs): 1100/1130/1300/1350/2000/2100/2400-2500
 // All balance arithmetic strictly uses decimal.js (@ludy/l10n-vn); zero JS float math.
 import {
   TB_SUPPORTING_ACCOUNT_CODES,
+  isInternationalRegime,
+  type AccountingRegime,
+  type InternationalAccountingRegime,
   type TbSupportingAccountCodeContract,
   type TbSupportingAccountRowContract,
   type TbSupportingAccountSideContract,
@@ -15,6 +19,7 @@ import {
   type TbSupportingRollForwardSummaryContract,
 } from '@ludy/kernel-contract';
 import { money } from '@ludy/l10n-vn';
+import { accountFor, type AccountRole } from './account-map.ts';
 
 export interface TbTrackedAccountMeta {
   readonly accountCode: TbSupportingAccountCodeContract;
@@ -94,6 +99,138 @@ export function getTrackedAccountMeta(code: TbSupportingAccountCodeContract): Tb
     throw new Error(`Unsupported TB supporting account code: ${code}`);
   }
   return found;
+}
+
+export interface TbTrackedAccountRegimeMeta extends TbTrackedAccountMeta {
+  readonly displayAccountCode: string;
+  readonly prefixes: readonly string[];
+}
+
+interface GlobalBucketConfig {
+  readonly roles: readonly AccountRole[];
+  readonly accountNameVi: string;
+  readonly accountNameEn: Readonly<Record<InternationalAccountingRegime, string>>;
+}
+
+const GLOBAL_BUCKET_CONFIG: Readonly<Record<TbSupportingAccountCodeContract, GlobalBucketConfig>> = {
+  '131': {
+    roles: ['accounts_receivable'],
+    accountNameVi: 'Phải thu của khách hàng',
+    accountNameEn: {
+      us_gaap: 'Accounts Receivable',
+      uk_gaap: 'Trade Debtors',
+      ifrs_sme: 'Trade Receivables',
+    },
+  },
+  '141': {
+    roles: ['employee_advances'],
+    accountNameVi: 'Tạm ứng nhân viên',
+    accountNameEn: {
+      us_gaap: 'Employee Advances',
+      uk_gaap: 'Staff Advances',
+      ifrs_sme: 'Employee Advances',
+    },
+  },
+  '242': {
+    roles: ['prepaid_expenses'],
+    accountNameVi: 'Chi phí trả trước',
+    accountNameEn: {
+      us_gaap: 'Prepaid Expenses',
+      uk_gaap: 'Prepayments',
+      ifrs_sme: 'Prepaid Expenses',
+    },
+  },
+  '244': {
+    roles: ['security_deposits_paid'],
+    accountNameVi: 'Tiền đặt cọc, ký quỹ đã trả',
+    accountNameEn: {
+      us_gaap: 'Security Deposits Paid',
+      uk_gaap: 'Deposits Paid',
+      ifrs_sme: 'Refundable Deposits Paid',
+    },
+  },
+  '331': {
+    roles: ['accounts_payable'],
+    accountNameVi: 'Phải trả cho người bán',
+    accountNameEn: {
+      us_gaap: 'Accounts Payable',
+      uk_gaap: 'Trade Creditors',
+      ifrs_sme: 'Trade Payables',
+    },
+  },
+  '335': {
+    roles: ['accrued_expenses'],
+    accountNameVi: 'Chi phí phải trả',
+    accountNameEn: {
+      us_gaap: 'Accrued Expenses',
+      uk_gaap: 'Accruals',
+      ifrs_sme: 'Accrued Liabilities',
+    },
+  },
+  '341': {
+    roles: ['short_term_loans', 'long_term_loans'],
+    accountNameVi: 'Vay ngắn hạn và dài hạn',
+    accountNameEn: {
+      us_gaap: 'Short-Term & Long-Term Debt',
+      uk_gaap: 'Short-Term & Long-Term Borrowings',
+      ifrs_sme: 'Current & Non-Current Borrowings',
+    },
+  },
+};
+
+/**
+ * Resolves metadata, display account code, and SQL account-code prefixes for one tracked bucket
+ * under the active accounting regime.
+ * - VN (tt133 / tt99): 131, 141, 242, 244, 331, 335, 341 (100% unchanged).
+ * - Global (us_gaap / uk_gaap / ifrs_sme): 1100, 1130, 1300, 1350, 2000, 2100, 2400/2500 via accountFor().
+ */
+export function getTrackedAccountForRegime(
+  code: TbSupportingAccountCodeContract,
+  regime: AccountingRegime = 'tt133',
+): TbTrackedAccountRegimeMeta {
+  const base = getTrackedAccountMeta(code);
+  if (!isInternationalRegime(regime)) {
+    return {
+      ...base,
+      displayAccountCode: base.accountCode,
+      prefixes: [base.accountCode],
+    };
+  }
+  const cfg = GLOBAL_BUCKET_CONFIG[code];
+  const prefixes = cfg.roles.map((role) => accountFor(regime, role));
+  return {
+    ...base,
+    accountNameVi: cfg.accountNameVi,
+    accountNameEn: cfg.accountNameEn[regime],
+    displayAccountCode: prefixes.join('/'),
+    prefixes,
+  };
+}
+
+/**
+ * Returns all 7 tracked balance-sheet accounts resolved for the given accounting regime.
+ */
+export function getTrackedAccountsForRegime(
+  regime: AccountingRegime = 'tt133',
+): readonly TbTrackedAccountRegimeMeta[] {
+  return TB_SUPPORTING_ACCOUNT_CODES.map((code) => getTrackedAccountForRegime(code, regime));
+}
+
+/**
+ * Returns the lookup map of canonical bucket code -> regime-specific account prefixes for SQL queries.
+ */
+export function trackedAccountPrefixesForRegime(
+  regime: AccountingRegime = 'tt133',
+): Readonly<Record<TbSupportingAccountCodeContract, readonly string[]>> {
+  return {
+    '131': getTrackedAccountForRegime('131', regime).prefixes,
+    '141': getTrackedAccountForRegime('141', regime).prefixes,
+    '242': getTrackedAccountForRegime('242', regime).prefixes,
+    '244': getTrackedAccountForRegime('244', regime).prefixes,
+    '331': getTrackedAccountForRegime('331', regime).prefixes,
+    '335': getTrackedAccountForRegime('335', regime).prefixes,
+    '341': getTrackedAccountForRegime('341', regime).prefixes,
+  };
 }
 
 /**
@@ -223,6 +360,8 @@ export function isSubstantiveSupportingEvidence(
 
 export interface FolderStatusGuidanceInput {
   readonly accountCode: TbSupportingAccountCodeContract;
+  readonly displayAccountCode?: string;
+  readonly regime?: AccountingRegime;
   readonly month: string;
   readonly currentClosingNet: string;
   readonly hasOpenBalance?: boolean;
@@ -246,10 +385,13 @@ export interface FolderStatusGuidanceResult {
 export function resolveFolderStatusAndGuidance(
   input: FolderStatusGuidanceInput,
 ): FolderStatusGuidanceResult {
-  const meta = getTrackedAccountMeta(input.accountCode);
+  const regime: AccountingRegime = input.regime ?? 'tt133';
+  const isIntl = isInternationalRegime(regime);
+  const meta = getTrackedAccountForRegime(input.accountCode, regime);
   const current = money(input.currentClosingNet);
   const hasOpenBalance = input.hasOpenBalance ?? !current.isZero();
-  const code = meta.accountCode;
+  const code = input.displayAccountCode ?? meta.displayAccountCode;
+  const acctVi = isIntl ? `Tài khoản ${code}` : `TK ${code}`;
   const carriedLabel = input.carriedFromPeriodYm ?? input.originPeriodYm ?? 'kỳ trước';
   const carriedLabelEn = input.carriedFromPeriodYm ?? input.originPeriodYm ?? 'prior period';
 
@@ -257,13 +399,17 @@ export function resolveFolderStatusAndGuidance(
     if (input.balanceChange === 'settled_zero') {
       return {
         folderStatus: 'settled',
-        guidanceVi: `TK ${code} (${meta.accountNameVi}) đã tất toán về 0 trong kỳ ${input.month}; lưu giữ chứng từ tất toán hoặc thanh lý để đối chiếu khi kiểm tra thuế.`,
-        guidanceEn: `Account ${code} (${meta.accountNameEn}) was settled to zero in ${input.month}; retain settlement or liquidation proof for tax audit.`,
+        guidanceVi: isIntl
+          ? `${acctVi} (${meta.accountNameVi}) đã tất toán về 0 trong kỳ ${input.month}; lưu giữ chứng từ tất toán hoặc thanh lý để đối chiếu khi kiểm toán cuối kỳ.`
+          : `TK ${code} (${meta.accountNameVi}) đã tất toán về 0 trong kỳ ${input.month}; lưu giữ chứng từ tất toán hoặc thanh lý để đối chiếu khi kiểm tra thuế.`,
+        guidanceEn: isIntl
+          ? `Account ${code} (${meta.accountNameEn}) was settled to zero in ${input.month}; retain settlement or payoff proof for month-end review and audit.`
+          : `Account ${code} (${meta.accountNameEn}) was settled to zero in ${input.month}; retain settlement or liquidation proof for tax audit.`,
       };
     }
     return {
       folderStatus: 'no_balance',
-      guidanceVi: `TK ${code} (${meta.accountNameVi}) không có số dư cuối kỳ ${input.month}; không cần bổ sung hồ sơ gốc.`,
+      guidanceVi: `${acctVi} (${meta.accountNameVi}) không có số dư cuối kỳ ${input.month}; không cần bổ sung hồ sơ gốc.`,
       guidanceEn: `Account ${code} (${meta.accountNameEn}) has no closing balance in ${input.month}; no supporting folder is required.`,
     };
   }
@@ -272,7 +418,9 @@ export function resolveFolderStatusAndGuidance(
     if (input.currentPeriodEvidenceCount > 0) {
       return {
         folderStatus: 'complete',
-        guidanceVi: `TK ${code} (${meta.accountNameVi}) đã có ${input.currentPeriodEvidenceCount} chứng từ đối chiếu mới trong kỳ ${input.month}; hồ sơ đầy đủ cho kỳ kiểm tra.`,
+        guidanceVi: isIntl
+          ? `${acctVi} (${meta.accountNameVi}) đã có ${input.currentPeriodEvidenceCount} chứng từ đối chiếu mới trong kỳ ${input.month}; hồ sơ đầy đủ cho kỳ kiểm toán.`
+          : `TK ${code} (${meta.accountNameVi}) đã có ${input.currentPeriodEvidenceCount} chứng từ đối chiếu mới trong kỳ ${input.month}; hồ sơ đầy đủ cho kỳ kiểm tra.`,
         guidanceEn: `Account ${code} (${meta.accountNameEn}) has ${input.currentPeriodEvidenceCount} current-period supporting record(s) in ${input.month}; folder is complete.`,
       };
     }
@@ -284,19 +432,19 @@ export function resolveFolderStatusAndGuidance(
       ) {
         return {
           folderStatus: 'needs_new_evidence',
-          guidanceVi: `Số dư TK ${code} giữ nguyên trong kỳ ${input.month} nhưng có biến động ở kỳ ${input.lastMovementPeriodYm} sau chứng từ gần nhất (${carriedLabel}); cần bổ sung chứng từ cho phần phát sinh chưa đối chiếu (${meta.expectedDocsVi}).`,
+          guidanceVi: `Số dư ${acctVi} giữ nguyên trong kỳ ${input.month} nhưng có biến động ở kỳ ${input.lastMovementPeriodYm} sau chứng từ gần nhất (${carriedLabel}); cần bổ sung chứng từ cho phần phát sinh chưa đối chiếu (${meta.expectedDocsVi}).`,
           guidanceEn: `Account ${code} balance is unchanged in ${input.month}, but ledger movement occurred in ${input.lastMovementPeriodYm} after the latest evidence (${carriedLabelEn}); add supporting records for the undocumented movement (${meta.expectedDocsEn}).`,
         };
       }
       return {
         folderStatus: 'carried_forward',
-        guidanceVi: `Số dư TK ${code} không đổi so với kỳ trước; tiếp tục kế thừa ảo ${input.carriedEvidenceCount} chứng từ gốc từ kỳ ${carriedLabel}, không cần tải lại.`,
+        guidanceVi: `Số dư ${acctVi} không đổi so với kỳ trước; tiếp tục kế thừa ảo ${input.carriedEvidenceCount} chứng từ gốc từ kỳ ${carriedLabel}, không cần tải lại.`,
         guidanceEn: `Account ${code} balance is unchanged from prior period; virtually carrying forward ${input.carriedEvidenceCount} supporting record(s) from ${carriedLabelEn} without re-upload.`,
       };
     }
     return {
       folderStatus: 'needs_evidence',
-      guidanceVi: `TK ${code} (${meta.accountNameVi}) còn số dư cuối kỳ ${input.month} nhưng chưa có chứng từ gốc; cần bổ sung ${meta.expectedDocsVi}.`,
+      guidanceVi: `${acctVi} (${meta.accountNameVi}) còn số dư cuối kỳ ${input.month} nhưng chưa có chứng từ gốc; cần bổ sung ${meta.expectedDocsVi}.`,
       guidanceEn: `Account ${code} (${meta.accountNameEn}) carries a closing balance in ${input.month} without supporting documents; add ${meta.expectedDocsEn}.`,
     };
   }
@@ -305,13 +453,13 @@ export function resolveFolderStatusAndGuidance(
     if (input.currentPeriodEvidenceCount > 0) {
       return {
         folderStatus: 'complete',
-        guidanceVi: `TK ${code} phát sinh số dư mới trong kỳ ${input.month} và đã có ${input.currentPeriodEvidenceCount} chứng từ gốc đối chiếu.`,
+        guidanceVi: `${acctVi} phát sinh số dư mới trong kỳ ${input.month} và đã có ${input.currentPeriodEvidenceCount} chứng từ gốc đối chiếu.`,
         guidanceEn: `Account ${code} has a new balance in ${input.month} backed by ${input.currentPeriodEvidenceCount} current-period supporting record(s).`,
       };
     }
     return {
       folderStatus: 'needs_evidence',
-      guidanceVi: `TK ${code} (${meta.accountNameVi}) phát sinh số dư mới trong kỳ ${input.month} nhưng chưa có hồ sơ; cần bổ sung ${meta.expectedDocsVi}.`,
+      guidanceVi: `${acctVi} (${meta.accountNameVi}) phát sinh số dư mới trong kỳ ${input.month} nhưng chưa có hồ sơ; cần bổ sung ${meta.expectedDocsVi}.`,
       guidanceEn: `Account ${code} (${meta.accountNameEn}) has a new balance in ${input.month} without supporting records; add ${meta.expectedDocsEn}.`,
     };
   }
@@ -320,20 +468,20 @@ export function resolveFolderStatusAndGuidance(
     if (input.currentPeriodEvidenceCount > 0) {
       return {
         folderStatus: 'complete',
-        guidanceVi: `TK ${code} tăng số dư trong kỳ ${input.month} và đã có ${input.currentPeriodEvidenceCount} chứng từ mới ghi nhận phần phát sinh tăng.`,
+        guidanceVi: `${acctVi} tăng số dư trong kỳ ${input.month} và đã có ${input.currentPeriodEvidenceCount} chứng từ mới ghi nhận phần phát sinh tăng.`,
         guidanceEn: `Account ${code} balance increased in ${input.month} with ${input.currentPeriodEvidenceCount} new supporting record(s) for the increase.`,
       };
     }
     if (input.carriedEvidenceCount > 0) {
       return {
         folderStatus: 'needs_new_evidence',
-        guidanceVi: `Số dư TK ${code} tăng thêm trong kỳ ${input.month}; đã kế thừa ${input.carriedEvidenceCount} hồ sơ từ kỳ ${carriedLabel} nhưng cần bổ sung chứng từ cho phần phát sinh tăng mới (${meta.expectedDocsVi}).`,
+        guidanceVi: `Số dư ${acctVi} tăng thêm trong kỳ ${input.month}; đã kế thừa ${input.carriedEvidenceCount} hồ sơ từ kỳ ${carriedLabel} nhưng cần bổ sung chứng từ cho phần phát sinh tăng mới (${meta.expectedDocsVi}).`,
         guidanceEn: `Account ${code} balance increased in ${input.month}; ${input.carriedEvidenceCount} prior record(s) carried forward from ${carriedLabelEn}, but new evidence is needed for the incremental increase (${meta.expectedDocsEn}).`,
       };
     }
     return {
       folderStatus: 'needs_evidence',
-      guidanceVi: `Số dư TK ${code} tăng thêm trong kỳ ${input.month} nhưng chưa có hồ sơ gốc nào; cần bổ sung ${meta.expectedDocsVi}.`,
+      guidanceVi: `Số dư ${acctVi} tăng thêm trong kỳ ${input.month} nhưng chưa có hồ sơ gốc nào; cần bổ sung ${meta.expectedDocsVi}.`,
       guidanceEn: `Account ${code} balance increased in ${input.month} with no supporting records; add ${meta.expectedDocsEn}.`,
     };
   }
@@ -342,20 +490,20 @@ export function resolveFolderStatusAndGuidance(
   if (input.currentPeriodEvidenceCount > 0) {
     return {
       folderStatus: 'complete',
-      guidanceVi: `TK ${code} giảm số dư trong kỳ ${input.month} và đã có ${input.currentPeriodEvidenceCount} chứng từ đối chiếu phần tất toán/phân bổ.`,
+      guidanceVi: `${acctVi} giảm số dư trong kỳ ${input.month} và đã có ${input.currentPeriodEvidenceCount} chứng từ đối chiếu phần tất toán/phân bổ.`,
       guidanceEn: `Account ${code} balance decreased in ${input.month} with ${input.currentPeriodEvidenceCount} current-period supporting record(s).`,
     };
   }
   if (input.carriedEvidenceCount > 0) {
     return {
       folderStatus: 'partial_settlement_check',
-      guidanceVi: `Số dư TK ${code} giảm một phần trong kỳ ${input.month}; cần rà soát chứng từ thanh toán, hoàn ứng hoặc phân bổ của phần đã giảm bên cạnh ${input.carriedEvidenceCount} hồ sơ kế thừa từ kỳ ${carriedLabel}.`,
+      guidanceVi: `Số dư ${acctVi} giảm một phần trong kỳ ${input.month}; cần rà soát chứng từ thanh toán, hoàn ứng hoặc phân bổ của phần đã giảm bên cạnh ${input.carriedEvidenceCount} hồ sơ kế thừa từ kỳ ${carriedLabel}.`,
       guidanceEn: `Account ${code} balance decreased partially in ${input.month}; verify partial settlement or amortization proof alongside ${input.carriedEvidenceCount} carried-forward record(s) from ${carriedLabelEn}.`,
     };
   }
   return {
     folderStatus: 'needs_evidence',
-    guidanceVi: `Số dư TK ${code} giảm một phần trong kỳ ${input.month} nhưng chưa có hồ sơ chứng minh số dư còn lại; cần bổ sung ${meta.expectedDocsVi}.`,
+    guidanceVi: `Số dư ${acctVi} giảm một phần trong kỳ ${input.month} nhưng chưa có hồ sơ chứng minh số dư còn lại; cần bổ sung ${meta.expectedDocsVi}.`,
     guidanceEn: `Account ${code} balance decreased partially in ${input.month} with no supporting records for the remaining balance; add ${meta.expectedDocsEn}.`,
   };
 }
@@ -389,8 +537,14 @@ export function evaluateTbSupportingRollForward(params: {
   readonly month: string;
   readonly legalEntityId: string;
   readonly asOfDate: string;
+  readonly regime?: AccountingRegime;
+  readonly bookCurrency?: string;
   readonly accounts: readonly TbSupportingAccountInput[];
 }): TbSupportingRollForwardOut {
+  const regime: AccountingRegime = params.regime ?? 'tt133';
+  const normalizedCurrency = params.bookCurrency?.trim().toUpperCase();
+  const bookCurrency =
+    normalizedCurrency && /^[A-Z]{3}$/.test(normalizedCurrency) ? normalizedCurrency : undefined;
   const priorMonth = previousMonthYm(params.month);
   const inputByCode = new Map<TbSupportingAccountCodeContract, TbSupportingAccountInput>();
   for (const item of params.accounts) {
@@ -408,7 +562,7 @@ export function evaluateTbSupportingRollForward(params: {
   let totalEvidenceCount = 0;
 
   for (const code of TB_SUPPORTING_ACCOUNT_CODES) {
-    const meta = getTrackedAccountMeta(code);
+    const meta = getTrackedAccountForRegime(code, regime);
     const raw = inputByCode.get(code);
     const priorClosingNet = computeNormalSideClosingNet(
       meta.normalSide,
@@ -472,6 +626,8 @@ export function evaluateTbSupportingRollForward(params: {
 
     const { folderStatus, guidanceVi, guidanceEn } = resolveFolderStatusAndGuidance({
       accountCode: code,
+      displayAccountCode: meta.displayAccountCode,
+      regime,
       month: params.month,
       currentClosingNet,
       hasOpenBalance,
@@ -495,6 +651,7 @@ export function evaluateTbSupportingRollForward(params: {
 
     rows.push({
       accountCode: code,
+      displayAccountCode: meta.displayAccountCode,
       accountNameVi: meta.accountNameVi,
       accountNameEn: meta.accountNameEn,
       normalSide: meta.normalSide,
@@ -533,6 +690,8 @@ export function evaluateTbSupportingRollForward(params: {
     priorMonth,
     legalEntityId: params.legalEntityId,
     asOfDate: params.asOfDate,
+    regime,
+    ...(bookCurrency ? { bookCurrency } : {}),
     summary,
     accounts: rows,
   };
