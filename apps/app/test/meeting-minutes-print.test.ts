@@ -287,7 +287,7 @@ describe('meeting-minutes-print model & HTML builder (#12392)', () => {
         results: makeResults({
           isRecorder: true,
           published: null,
-          draft: { id: 'd2', feature: 'summary', stage: 'draft', summary: draftSummary, decisions: [draftDecision], tainted: true },
+          draft: { id: 'd2', feature: 'meetings.summary', stage: 'draft', summary: draftSummary, decisions: [draftDecision], tainted: true },
           items: [draftItem],
         }),
       }),

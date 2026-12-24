@@ -131,7 +131,7 @@ vi.mock('@ludy/ui/components/checkbox', () => ({
     <button
       type="button"
       role="checkbox"
-      aria-checked={String(Boolean(checked))}
+      aria-checked={Boolean(checked)}
       disabled={Boolean(disabled)}
       onClick={() => {
         if (!disabled) onCheckedChange?.(!checked);
