@@ -285,6 +285,40 @@ suite('campaign landing pages public edge & DB security invariants (#12123)', ()
       ),
     ).rejects.toMatchObject({ code: '22023' });
 
+    const edgeApp = makeApp();
+    // #12310: a submission without the page version is refused, not bound to the latest version.
+    const unversioned = await edgeApp.request(`/p/${slug}/submit`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify({ pageId: created.id, name: 'No Version', phone: '0900000333', consent: true, consentVersion: LANDING_PAGE_CONSENT_VERSION }),
+    });
+    expect(unversioned.status).toBe(422);
+
+    // A stale form gets its typed fields back with consent cleared; another page's id gets nothing back.
+    const resubmit = (pageId: string) =>
+      edgeApp.request(`/p/${slug}/submit`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          pageId,
+          pageUpdatedAt: '2020-01-01T00:00:00.000Z',
+          name: 'Stale Visitor',
+          phone: '0900000444',
+          consent: 'on',
+          consentVersion: LANDING_PAGE_CONSENT_VERSION,
+        }).toString(),
+      });
+    const stale = await resubmit(created.id);
+    expect(stale.status).toBe(409);
+    const staleHtml = await stale.text();
+    expect(staleHtml).toContain('0900000444');
+    expect(staleHtml).not.toMatch(/<input[^>]*name="consent"[^>]*checked/);
+    const moved = await resubmit(randomUUID());
+    expect(moved.status).toBe(409);
+    const movedHtml = await moved.text();
+    expect(movedHtml).not.toContain('0900000444');
+    expect(movedHtml).not.toContain('Stale Visitor');
+
     // Pre-body guard order: invalid slug returns 404 even with oversized body.
     const oversized = 'x'.repeat(LANDING_PAGE_SUBMIT_BODY_MAX + 512);
     const badSlugRes = await app.request('/p/BAD_SLUG!!/submit', {
