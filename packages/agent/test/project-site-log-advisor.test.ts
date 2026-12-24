@@ -111,7 +111,7 @@ function makeInput(
     deterministicPhotoEvidenceSummary:
       'Đã lưu 6 ảnh hiện trường (3 ảnh trước, 3 ảnh sau), trong đó 2 ảnh hiển thị trên cổng khách hàng.',
     deterministicClientUpdateDraft:
-      'Cập nhật tiến độ dự án Thi công cải tạo văn phòng Q1 (2026-12-18 đến 2026-12-24): Ghi nhận 2 ngày thi công với 20 lượt nhân công. Hạng mục nổi bật: hoàn thành khung xương trần tầng 2 và sơn lót tường sảnh. Hiện có 2 ảnh tiến độ hiển thị trên cổng khách hàng.',
+      'Cập nhật tiến độ dự án Thi công cải tạo văn phòng Q1 (2026-12-18 đến 2026-12-24): Ghi nhận 1 ngày thi công đã phát hành với 12 lượt nhân công. Hạng mục nổi bật: hoàn thành 80m2 khung xương trần tầng 2. Hiện có 2 ảnh tiến độ hiển thị trên cổng khách hàng.',
     deterministicTaskProposals: [
       {
         id: 'proposal-1',
@@ -148,13 +148,13 @@ function makeValidModelOutput(): ProjectSiteLogAdvisorModelOutput {
       'Đã lưu 6 ảnh hiện trường, trong đó 2 ảnh hiển thị cổng khách hàng.',
     ],
     workCompletedSummary:
-      'Đội thi công đã lắp đặt khung xương trần tầng 2 ngày 2026-12-22 và sơn lót tường khu vực sảnh ngày 2026-12-23.',
+      'Đội thi công đã lắp xong 80m2 khung xương trần tầng 2 ngày 2026-12-22 và sơn lót tường khu vực sảnh ngày 2026-12-23.',
     weatherCrewImpact:
       'Tổng 20 lượt nhân công (trung bình 10 người/ngày) trên 2 nhật ký; có 1 ngày mưa ngày 2026-12-23.',
     photoEvidenceSummary:
       'Tổng 6 ảnh (3 trước, 3 sau), với 2 ảnh đã bật hiển thị cổng khách hàng.',
     clientUpdateDraft:
-      'Kính gửi Quý khách, cập nhật tiến độ dự án Thi công cải tạo văn phòng Q1 từ 2026-12-18 đến 2026-12-24: đội ngũ đã ghi nhận 2 ngày thi công với 20 lượt nhân công, hoàn thiện lắp khung xương trần tầng 2 và sơn lót tường khu vực sảnh. Hiện có 2 ảnh tiến độ trên cổng khách hàng.',
+      'Kính gửi Quý khách, cập nhật tiến độ dự án Thi công cải tạo văn phòng Q1 từ 2026-12-18 đến 2026-12-24: đội ngũ đã ghi nhận 1 ngày thi công đã phát hành với 12 lượt nhân công, hoàn thiện lắp 80m2 khung xương trần tầng 2. Hiện có 2 ảnh tiến độ trên cổng khách hàng.',
     taskProposals: [
       {
         title: 'Kiểm tra tuân thủ dây đai an toàn trên giàn giáo',
@@ -257,17 +257,25 @@ describe('projectSiteLogAdvisor (@Vy Wave 39B S3 #12367)', () => {
     expect(out.clientUpdateDraft).not.toContain('giàn giáo');
   });
 
-  it('refuses AI output when clientUpdateDraft mentions internal-only blocker/safety labels', () => {
+  it('refuses AI output when clientUpdateDraft mentions internal-only blocker/safety labels or unpublished draft log text', () => {
     const input = makeInput();
-    const leaky = makeValidModelOutput();
-    leaky.clientUpdateDraft =
-      'Cập nhật tiến độ 7 ngày: đã ghi nhận 2 nhật ký, hiện có 1 vướng mắc nội bộ đang được xử lý.';
+    const leakyLabel = makeValidModelOutput();
+    leakyLabel.clientUpdateDraft =
+      'Cập nhật tiến độ 7 ngày: đã ghi nhận 1 điểm nghẽn và lưu ý an toàn đang được xử lý.';
 
-    expect(clientUpdateDraftLeaksInternalNotes(leaky.clientUpdateDraft, input)).toBe(true);
-    expect(verifyProjectSiteLogAdvisorOutput(leaky, input)).toBeNull();
+    expect(clientUpdateDraftLeaksInternalNotes(leakyLabel.clientUpdateDraft, input)).toBe(true);
+    expect(verifyProjectSiteLogAdvisorOutput(leakyLabel, input)).toBeNull();
+
+    // LOG_2_ID is a draft (portalVisible: false) -> leaking its text ("sơn lót tường sảnh") must be refused
+    const leakyDraftLog = makeValidModelOutput();
+    leakyDraftLog.clientUpdateDraft =
+      'Cập nhật tiến độ từ 2026-12-18 đến 2026-12-24: đội ngũ hoàn tất sơn lót tường khu vực sảnh chính.';
+
+    expect(clientUpdateDraftLeaksInternalNotes(leakyDraftLog.clientUpdateDraft, input)).toBe(true);
+    expect(verifyProjectSiteLogAdvisorOutput(leakyDraftLog, input)).toBeNull();
   });
 
-  it('refuses AI output with invented siteLogIds, flag mismatch, or dropped blocker proposals', () => {
+  it('refuses AI output with invented siteLogIds, flag mismatch, partial escalation coverage, or clean-log misattribution', () => {
     const input = makeInput();
 
     const badLogId = makeValidModelOutput();
@@ -281,6 +289,16 @@ describe('projectSiteLogAdvisor (@Vy Wave 39B S3 #12367)', () => {
     const emptyProposalsWhenBlockersExist = makeValidModelOutput();
     emptyProposalsWhenBlockersExist.taskProposals = [];
     expect(verifyProjectSiteLogAdvisorOutput(emptyProposalsWhenBlockersExist, input)).toBeNull();
+
+    // Missing blocker proposal (only safety proposal present when LOG_1_ID has both safety & blocker)
+    const missingBlocker = makeValidModelOutput();
+    missingBlocker.taskProposals = [missingBlocker.taskProposals[0]!];
+    expect(verifyProjectSiteLogAdvisorOutput(missingBlocker, input)).toBeNull();
+
+    // Tagging clean LOG_2_ID as blocker does not satisfy LOG_1_ID blocker coverage
+    const wrongLogTagged = makeValidModelOutput();
+    wrongLogTagged.taskProposals[1]!.siteLogIds = [LOG_2_ID];
+    expect(verifyProjectSiteLogAdvisorOutput(wrongLogTagged, input)).toBeNull();
   });
 
   it('refuses AI output claiming autonomous publish/task creation, PII, URLs, or forbidden roles', () => {
@@ -327,7 +345,7 @@ describe('projectSiteLogAdvisor (@Vy Wave 39B S3 #12367)', () => {
     const input = makeInput();
     const budgetOut = await runProjectSiteLogAdvisor(input, {
       generate: async () => {
-        throw new AiBudgetExhaustedError('limit reached');
+        throw new AiBudgetExhaustedError('org', null);
       },
     });
     expect(budgetOut.mode).toBe('deterministic');
@@ -336,7 +354,7 @@ describe('projectSiteLogAdvisor (@Vy Wave 39B S3 #12367)', () => {
     await expect(
       runProjectSiteLogAdvisor(input, {
         generate: async () => {
-          throw new AiMeterMissingError();
+          throw new AiMeterMissingError('projects.site_log_advisor');
         },
       }),
     ).rejects.toThrow(AiMeterMissingError);

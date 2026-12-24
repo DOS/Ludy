@@ -104,6 +104,7 @@ export function ProjectSiteLogVyCard({
   const [copiedDraft, setCopiedDraft] = useState(false);
   const [appliedProposalIds, setAppliedProposalIds] = useState<string[]>([]);
   const [applyingProposalId, setApplyingProposalId] = useState<string | null>(null);
+  const [advisorError, setAdvisorError] = useState<string | null>(null);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
@@ -145,6 +146,7 @@ export function ProjectSiteLogVyCard({
           seq: nextSeq,
         };
         setCopiedDraft(false);
+        setAdvisorError(null);
         setActionNotice(null);
         setActionError(null);
         return {
@@ -167,11 +169,25 @@ export function ProjectSiteLogVyCard({
           return;
         }
         setResult(data);
+        setAdvisorError(null);
         proposalIdempotencyKeysRef.current.clear();
         setClientDraftText(data.clientUpdateDraft);
         setAppliedProposalIds([]);
         setApplyingProposalId(null);
         setCopiedDraft(false);
+      },
+      onError: (err, _vars, ctx) => {
+        if (
+          !ctx ||
+          ctx.seq !== requestContextRef.current.seq ||
+          ctx.projectId !== projectId ||
+          ctx.windowDays !== requestContextRef.current.windowDays ||
+          ctx.epoch !== getCacheEpoch(queryClient) ||
+          !isSameOrgContext(ctx.orgId)
+        ) {
+          return;
+        }
+        setAdvisorError(errorMessage(err));
       },
     }),
   );
@@ -205,6 +221,7 @@ export function ProjectSiteLogVyCard({
       }
       if (
         !ctx ||
+        ctx.seq !== requestContextRef.current.seq ||
         ctx.projectId !== projectId ||
         ctx.epoch !== getCacheEpoch(queryClient) ||
         !isSameOrgContext(ctx.orgId)
@@ -222,6 +239,7 @@ export function ProjectSiteLogVyCard({
     onError: (err, _vars, ctx) => {
       if (
         !ctx ||
+        ctx.seq !== requestContextRef.current.seq ||
         ctx.projectId !== projectId ||
         ctx.epoch !== getCacheEpoch(queryClient) ||
         !isSameOrgContext(ctx.orgId)
@@ -257,6 +275,7 @@ export function ProjectSiteLogVyCard({
     setAppliedProposalIds([]);
     setApplyingProposalId(null);
     setCopiedDraft(false);
+    setAdvisorError(null);
     setActionNotice(null);
     setActionError(null);
   }, [projectId, initialResult]);
@@ -284,6 +303,7 @@ export function ProjectSiteLogVyCard({
     setAppliedProposalIds([]);
     setApplyingProposalId(null);
     setCopiedDraft(false);
+    setAdvisorError(null);
     setActionNotice(null);
     setActionError(null);
   };
@@ -432,7 +452,7 @@ export function ProjectSiteLogVyCard({
         </div>
       </div>
 
-      {!result && !advisorMutation.isPending && !advisorMutation.isError && (
+      {!result && !advisorMutation.isPending && !advisorError && (
         <p className="text-xs text-muted-foreground" data-testid="site-log-vy-idle-hint">
           {t('idleHint')}
         </p>
@@ -440,7 +460,7 @@ export function ProjectSiteLogVyCard({
 
       {advisorMutation.isPending && <RowsSkeleton rows={3} />}
 
-      {advisorMutation.isError && <ErrorText>{errorMessage(advisorMutation.error)}</ErrorText>}
+      {advisorError && <ErrorText>{advisorError}</ErrorText>}
 
       {actionError && <ErrorText>{actionError}</ErrorText>}
 

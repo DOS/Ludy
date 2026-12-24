@@ -251,7 +251,7 @@ suite('Projects Wave 39B Slice 3: Metered @Vy Weekly Field Progress Report & Blo
         logDate: day1,
         title: `Lap ong gio hanh lang tang 2 - ${member.email} 0912345678`,
         summary: 'Hoan thanh 80% tuyen ong gio chinh tang 2 theo ban ve.',
-        weather: 'heavy_rain',
+        weather: 'stormy',
         crewCount: 12,
         workCompleted: 'Lap dat ong gio hanh lang tang 2 va thu kin duong ong.',
         blockers: 'INTERNAL_BLOCKER_SECRET_GACH_LAT cham giao tu nha cung cap khu vuc Kho B',
@@ -261,28 +261,30 @@ suite('Projects Wave 39B Slice 3: Metered @Vy Weekly Field Progress Report & Blo
       },
     );
     // Attach 2 photos to log1 (1 portal visible, 1 internal)
+    const photo1Id = randomUUID();
     await exec(orgId, owner.userId, 'projects.site_log.photo_attach', {
-      photoId: randomUUID(),
+      photoId: photo1Id,
       projectId: proj.projectId,
       siteLogId: log1.siteLog.id,
       filename: 'after-corridor.jpg',
       contentType: 'image/jpeg',
       sizeBytes: 2048,
       sha256: sha256Hex('photo-1'),
-      storageKey: `projects/${orgId}/site-log-photo-1`,
+      storageKey: `projects/${orgId}/${photo1Id}`,
       photoKind: 'after',
       caption: 'Ong gio hanh lang tang 2',
       portalVisible: true,
     });
+    const photo2Id = randomUUID();
     await exec(orgId, owner.userId, 'projects.site_log.photo_attach', {
-      photoId: randomUUID(),
+      photoId: photo2Id,
       projectId: proj.projectId,
       siteLogId: log1.siteLog.id,
       filename: 'internal-check.jpg',
       contentType: 'image/jpeg',
       sizeBytes: 1024,
       sha256: sha256Hex('photo-2'),
-      storageKey: `projects/${orgId}/site-log-photo-2`,
+      storageKey: `projects/${orgId}/${photo2Id}`,
       photoKind: 'progress',
       caption: 'Kiem tra noi bo',
       portalVisible: false,
@@ -393,13 +395,13 @@ suite('Projects Wave 39B Slice 3: Metered @Vy Weekly Field Progress Report & Blo
     expect(adminSource7.stats.logCount).toBe(2);
     expect(memberSource7.stats.logCount).toBe(2);
     expect(source7.stats.publishedCount).toBe(1);
-    expect(source7.stats.draftCount).toBe(1);
+    expect(source7.stats.logCount - source7.stats.publishedCount).toBe(1);
     expect(source7.stats.portalVisibleCount).toBe(1);
     expect(source7.stats.totalCrewManDays).toBe(20);
     expect(source7.stats.avgCrewCount).toBe(10);
     expect(source7.stats.blockerLogCount).toBe(1);
     expect(source7.stats.safetyLogCount).toBe(1);
-    expect(source7.stats.severeWeatherLogCount).toBe(1);
+    expect(source7.stats.severeWeatherDays).toBe(1);
     expect(source7.stats.photoCount).toBe(2);
     expect(source7.stats.portalVisiblePhotoCount).toBe(1);
     expect(source7.verifiedFlagCodes).toEqual(
@@ -423,9 +425,10 @@ suite('Projects Wave 39B Slice 3: Metered @Vy Weekly Field Progress Report & Blo
     expect(promptJson).not.toContain(member.email);
     expect(promptJson).not.toContain('Pham MemberSecret');
 
-    // 3. STRICT Client-Safe Draft Isolation (deterministic builder NEVER leaks blockers or safetyNotes)
+    // 3. STRICT Client-Safe Draft Isolation (deterministic builder NEVER leaks blockers, safetyNotes, or draft logs)
     expect(source7.deterministicClientUpdateDraft).not.toContain('INTERNAL_BLOCKER_SECRET_GACH_LAT');
     expect(source7.deterministicClientUpdateDraft).not.toContain('INTERNAL_SAFETY_SECRET_GIAN_GIAO');
+    expect(source7.deterministicClientUpdateDraft).not.toContain('phong khach');
     expect(source7.deterministicClientUpdateDraft.toLowerCase()).not.toContain('an toàn');
     expect(source7.deterministicClientUpdateDraft.toLowerCase()).not.toContain('giàn giáo');
 
@@ -498,8 +501,16 @@ suite('Projects Wave 39B Slice 3: Metered @Vy Weekly Field Progress Report & Blo
               workCompletedSummary: 'Hoàn thành tuyến ống gió tầng 2 và đi ống điện âm tường tầng 1.',
               weatherCrewImpact: 'Tổng 20 lượt công nhân (trung bình 10 người/ngày), có 1 ngày mưa lớn.',
               photoEvidenceSummary: 'Đã lưu 2 ảnh tiến độ, trong đó 1 ảnh chia sẻ cổng khách hàng.',
-              clientUpdateDraft: `Cập nhật tiến độ công trường từ ${input.fromDate} đến ${input.toDate}: đội ngũ đã hoàn thành lắp đặt tuyến ống gió hành lang tầng 2 và đi ống điện âm tường tầng 1 với ảnh minh chứng cập nhật.`,
+              clientUpdateDraft: `Cập nhật tiến độ công trường từ ${input.fromDate} đến ${input.toDate}: ghi nhận 1 ngày thi công đã phát hành với 12 lượt nhân công, hoàn thành 80% tuyến ống gió hành lang tầng 2 với 1 ảnh tiến độ chia sẻ trên cổng khách hàng.`,
               taskProposals: [
+                {
+                  title: 'Kiểm tra an toàn lan can giàn giáo khu vực ban công',
+                  description: 'Kiểm tra và siết chặt ốc giàn giáo trước ca làm tiếp theo.',
+                  kind: 'safety' as const,
+                  priority: 'high' as const,
+                  siteLogIds: [log1.siteLog.id],
+                  rationale: 'Ghi chú an toàn ghi nhận từ nhật ký công trường.',
+                },
                 {
                   title: 'Xử lý chậm giao gạch lát từ nhà cung cấp',
                   description: 'Xác nhận lịch giao bổ sung để không ảnh hưởng công tác ốp lát.',
@@ -634,7 +645,24 @@ suite('Projects Wave 39B Slice 3: Metered @Vy Weekly Field Progress Report & Blo
               photoEvidenceSummary: '2 ảnh.',
               clientUpdateDraft:
                 'Kính gửi khách hàng: tiến độ đang gặp INTERNAL_BLOCKER_SECRET_GACH_LAT cham giao tu nha cung cap.',
-              taskProposals: [],
+              taskProposals: [
+                {
+                  title: 'Kiểm tra an toàn lan can giàn giáo',
+                  description: 'Kiểm tra và siết chặt ốc giàn giáo.',
+                  kind: 'safety' as const,
+                  priority: 'high' as const,
+                  siteLogIds: [log1.siteLog.id],
+                  rationale: 'Ghi chú an toàn từ hiện trường.',
+                },
+                {
+                  title: 'Xử lý chậm giao gạch lát',
+                  description: 'Liên hệ nhà cung cấp.',
+                  kind: 'blocker' as const,
+                  priority: 'high' as const,
+                  siteLogIds: [log1.siteLog.id],
+                  rationale: 'Vướng mắc vật tư.',
+                },
+              ],
               verifiedFlagCodes: [...input.verifiedFlagCodes],
             },
             usage: { inputTokens: 15, outputTokens: 15 },
@@ -710,7 +738,6 @@ suite('Projects Wave 39B Slice 3: Metered @Vy Weekly Field Progress Report & Blo
     );
     expect(applied.tainted).toBe(true);
     expect(applied.siteLogIds.sort()).toEqual([log1.siteLog.id, log2.siteLog.id].sort());
-    expect(applied.logDates).toEqual([day1, day3]);
 
     const verifiedAfterApply = await withAdmin(async (c) => {
       const taskRes = await c.query<{ tainted: boolean; title: string; description: string | null }>(
@@ -725,6 +752,7 @@ suite('Projects Wave 39B Slice 3: Metered @Vy Weekly Field Progress Report & Blo
     });
     expect(verifiedAfterApply.task?.tainted).toBe(true);
     expect(verifiedAfterApply.task?.description).toContain(day1);
+    expect(verifiedAfterApply.task?.description).toContain(day3);
     expect(verifiedAfterApply.task?.description).toContain(log1.siteLog.id);
     // Draft site log must NEVER be auto-published by apply_proposal
     expect(verifiedAfterApply.log2?.status).toBe('draft');

@@ -70,7 +70,6 @@ vi.mock('../src/lib/api.ts', async () => {
       return Promise.resolve({
         taskId: '99999999-9999-4999-8999-999999999991',
         siteLogIds: [],
-        logDates: ['2026-12-23'],
         tainted: true,
       });
     }
@@ -144,17 +143,20 @@ function makeAdvisorResult(
     summary:
       'Trong 7 ngày qua có 2 nhật ký công trường (1 đã phát hành), ghi nhận 1 điểm nghẽn vật tư và 1 lưu ý an toàn cần theo dõi.',
     stats: {
+      windowDays: 7,
       logCount: 2,
       publishedCount: 1,
-      draftCount: 1,
       portalVisibleCount: 1,
       totalCrewManDays: 22,
       avgCrewCount: 11,
+      severeWeatherDays: 1,
       blockerLogCount: 1,
       safetyLogCount: 1,
-      severeWeatherLogCount: 1,
       photoCount: 3,
       portalVisiblePhotoCount: 2,
+      beforePhotoCount: 1,
+      afterPhotoCount: 2,
+      openTaskCount: 1,
     },
     highlights: [
       'Ngày 2026-12-23 hoàn thành lắp ống gió hành lang tầng 2.',
@@ -428,7 +430,6 @@ describe('ProjectSiteLogVyCard (#12367, Wave 39B Slice 3)', () => {
         return {
           taskId: '99999999-9999-4999-8999-999999999911',
           siteLogIds: payload.siteLogIds ?? [],
-          logDates: ['2026-12-22'],
           tainted: true,
         };
       });
