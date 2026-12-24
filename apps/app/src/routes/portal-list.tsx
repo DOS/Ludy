@@ -413,7 +413,7 @@ export function PortalListPage() {
       >
         <TabsList aria-label={t('title')}>
           {(['purchase', 'sale'] as const).map((d) => (
-            <TabsTrigger key={d} value={d} className="flex-none px-3 max-md:min-h-11 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring">
+            <TabsTrigger key={d} value={d} className="flex-none px-3 max-md:min-h-11 focus-visible:ring-2 focus-visible:ring-ring">
               {t(`tabs.${d}`)}
             </TabsTrigger>
           ))}
