@@ -2,14 +2,18 @@
 // Stage 43 (S43-1, #12518, docs/plan/payroll.md section 45):
 // Effective-dated Job & Pay Change engine, VN + Global payroll impact preview,
 // transitive manager cycle guard, atomic addendum draft link, and eSign anti-double-sync.
+// S43-2 (#12519): the pseudonymized source of Ly's risk checks and brief, and its audit command.
 import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import {
   HR_DEFAULT_WORKING_DAYS,
+  HR_ERASED_NAME,
   tableWrite,
   vietnamToday,
   zHrJobPayChangeApplyDueInput,
   zHrJobPayChangeApproveInput,
+  zHrJobPayChangeBriefAsk,
+  zHrJobPayChangeBriefAuditInput,
   zHrJobPayChangeCancelInput,
   zHrJobPayChangeCreateInput,
   zHrJobPayChangeListInput,
@@ -66,6 +70,7 @@ import {
 import { loadActiveGlobalDeductionRules } from './global-deduction-rules.ts';
 import { hrManifest } from './manifest.ts';
 import { isoDate as iso } from './payroll-dates.ts';
+import { readHrSelfAiMeta } from './self-coworker.ts';
 import {
   assertDraftOrNoPayrollRun,
   assertStage6bNotSelfApprover,
@@ -507,7 +512,7 @@ function mapSnapshotFromCalculation(
   };
 }
 
-async function computePreviewForEmployee(
+async function computePreviewWithCalculations(
   trx: Trx,
   orgId: string,
   employee: {
@@ -523,7 +528,7 @@ async function computePreviewForEmployee(
     newHourlyRate?: string | null | undefined;
     newPieceRate?: string | null | undefined;
   },
-): Promise<HrJobPayChangePreviewResult> {
+): Promise<{ preview: HrJobPayChangePreviewResult; beforeCalc: PayrollCalculation; afterCalc: PayrollCalculation }> {
   const locale = await readOrgLocaleAndCurrency(trx, orgId);
   const currency = locale.baseCurrency;
   const minorUnits = payrollCurrencyMinorUnits(currency);
@@ -839,7 +844,7 @@ async function computePreviewForEmployee(
     });
   }
 
-  return {
+  const preview: HrJobPayChangePreviewResult = {
     employeeId: employee.id,
     legalEntityId: employee.legal_entity_id,
     localizationPack: locale.localizationPack,
@@ -856,6 +861,7 @@ async function computePreviewForEmployee(
     deltas,
     riskFindings,
   };
+  return { preview, beforeCalc, afterCalc };
 }
 
 /**
@@ -1186,7 +1192,8 @@ export const jobPayChangePreview = defineQuery({
       input.effectiveOn,
     );
 
-    return computePreviewForEmployee(ctx.trx, ctx.orgId, employee, baseline, input);
+    const { preview } = await computePreviewWithCalculations(ctx.trx, ctx.orgId, employee, baseline, input);
+    return preview;
   },
 });
 
@@ -1956,12 +1963,451 @@ export const jobPayChangeList = defineQuery({
   },
 });
 
+type HierarchyIssue = 'none' | 'self' | 'cycle' | 'ended' | 'cross_entity';
+
+/** What Ly's checks and brief read about one change: aliases, dates, decimals and closed codes, and beside it the terms no model may see. */
+export interface HrJobPayChangeBriefSourceData {
+  changeId: string | null;
+  lang: 'vi' | 'en';
+  aiStopped: boolean;
+  aiBudgetSpent: boolean;
+  source: {
+    localizationPack: LocalizationPack;
+    currency: string;
+    changeKind: HrJobPayChangeKind;
+    status: 'draft' | 'pending_approval' | 'scheduled';
+    employeeAlias: string;
+    previousDepartmentAlias: string | null;
+    newDepartmentAlias: string | null;
+    previousLocationAlias: string | null;
+    newLocationAlias: string | null;
+    newManagerAlias: string | null;
+    titleChanged: boolean;
+    effectiveOn: string;
+    payrollEffectiveMonth: string;
+    isMidMonth: boolean;
+    midMonthProRataDelta: string;
+    hasPayChange: boolean;
+    previousPayBasis: HrJobPayChangePayBasis;
+    newPayBasis: HrJobPayChangePayBasis;
+    grossBefore: string;
+    grossAfter: string;
+    netBefore: string;
+    netAfter: string;
+    employerCostBefore: string;
+    employerCostAfter: string;
+    payDeltaPct: string | null;
+    statutory: {
+      minimumWage: { actual: string; floor: string } | null;
+      socialCeiling: { insurableBefore: string; insurableAfter: string; ceiling: string } | null;
+      unemploymentCeiling: { insurableBefore: string; insurableAfter: string; ceiling: string } | null;
+    } | null;
+    lockedPayrollMonths: string[];
+    duplicateEffectiveDate: boolean;
+    activeProbation: boolean;
+    contractEndsBeforeEffective: boolean;
+    hierarchyIssue: HierarchyIssue;
+  };
+  forbiddenTerms: string[];
+}
+
+// The guard of create/approve/apply, read as a finding: the brief names the problem instead of refusing the ask.
+async function hierarchyIssueOf(
+  trx: Trx,
+  orgId: string,
+  legalEntityId: string,
+  employeeId: string,
+  newManagerEmployeeId: string,
+  isSaved: boolean,
+): Promise<HierarchyIssue> {
+  try {
+    await assertValidManagerAssignment(trx, orgId, legalEntityId, employeeId, newManagerEmployeeId);
+    return 'none';
+  } catch (error: unknown) {
+    if (!(error instanceof DomainError)) throw error;
+    if (error.code === 'HR_MANAGER_CYCLE_DETECTED') return newManagerEmployeeId === employeeId ? 'self' : 'cycle';
+    if (error.code === 'HR_MANAGER_CROSS_ENTITY') return 'cross_entity';
+    if (error.code === 'HR_MANAGER_NOT_ACTIVE') return 'ended';
+    // A manager valid when the change was saved and erased since is a manager who left; on a draft the id is a wrong one.
+    if (isSaved && error.code === 'HR_MANAGER_NOT_FOUND') return 'ended';
+    throw error;
+  }
+}
+
+function statutoryFigures(
+  beforeCalc: PayrollCalculation,
+  afterCalc: PayrollCalculation,
+): NonNullable<HrJobPayChangeBriefSourceData['source']['statutory']> {
+  const min = afterCalc.checks.find((c) => c.id === 'minimum_wage');
+  const ceiling = (base: 'social' | 'unemployment') => {
+    // A fund the employee does not pay into has no bound here: uninsured, or a foreigner outside BHTN.
+    const bound = afterCalc.breakdown.insurance.bounds.find((b) => b.base === base);
+    return bound === undefined
+      ? null
+      : {
+          insurableBefore: beforeCalc.breakdown.insurance.insurablePay,
+          insurableAfter: afterCalc.breakdown.insurance.insurablePay,
+          ceiling: bound.cap,
+        };
+  };
+  return {
+    minimumWage: min === undefined ? null : { actual: min.actual, floor: min.limit },
+    socialCeiling: ceiling('social'),
+    unemploymentCeiling: ceiling('unemployment'),
+  };
+}
+
+export const jobPayChangeBriefRead = defineQuery({
+  name: 'hr.job_pay_change.brief_read',
+  input: zHrJobPayChangeBriefAsk,
+  access: MANAGERS,
+  sensitive: true,
+  target: (input) =>
+    input.changeId !== undefined
+      ? { type: 'hr.employee_lifecycle_change', id: input.changeId }
+      : input.draft !== undefined
+        ? { type: 'hr.payroll_employee', id: input.draft.employeeId }
+        : null,
+  handler: async (ctx, input): Promise<HrJobPayChangeBriefSourceData> => {
+    userOf(ctx.actor);
+
+    const saved =
+      input.changeId === undefined
+        ? null
+        : await ctx.trx
+            .selectFrom('ludy_hr.employee_lifecycle_change')
+            .selectAll()
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', input.changeId)
+            .executeTakeFirst();
+    if (saved === undefined) throw changeNotFound();
+    if (saved !== null) {
+      await assertLegalEntityAllowed(ctx, saved.legal_entity_id);
+      if (saved.status !== 'pending_approval' && saved.status !== 'scheduled') {
+        throw new DomainError(
+          'HR_LIFECYCLE_CHANGE_CLOSED',
+          409,
+          'Yêu cầu này đã áp dụng, đã hủy hoặc đã từ chối nên không còn gì để rà soát',
+        );
+      }
+    }
+
+    // A null is "leave as is" on a saved change, so it is one on a draft too: the checks read what would be applied.
+    const change =
+      saved !== null
+        ? {
+            employeeId: saved.employee_id,
+            changeKind: saved.change_kind as HrJobPayChangeKind,
+            effectiveOn: iso(saved.effective_on),
+            newJobTitle: saved.new_job_title,
+            newDepartmentId: saved.new_department_id,
+            newHomeLocationId: saved.new_home_location_id,
+            newManagerEmployeeId: saved.new_manager_employee_id,
+            newPayBasis: saved.new_pay_basis as HrJobPayChangePayBasis | null,
+            newBaseWage: saved.new_base_wage,
+            newHourlyRate: saved.new_hourly_rate,
+            newPieceRate: saved.new_piece_rate,
+          }
+        : input.draft;
+    if (change === undefined) throw changeNotFound();
+    const effectiveOn = change.effectiveOn;
+
+    const employee = await ctx.trx
+      .selectFrom('ludy_hr.payroll_employee')
+      .select([
+        'id',
+        'legal_entity_id',
+        'is_foreign',
+        'status',
+        'erased_at',
+        'display_name',
+        'job_title',
+        'department_id',
+        'home_location_id',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', change.employeeId)
+      .executeTakeFirst();
+    if (!employee || employee.erased_at !== null) {
+      throw new DomainError('HR_EMPLOYEE_NOT_FOUND', 404, 'Không tìm thấy nhân viên này');
+    }
+    await assertLegalEntityAllowed(ctx, employee.legal_entity_id);
+    requireActive(employee);
+
+    // Terms a signed addendum of this same change already wrote are its result, not its baseline and not a duplicate of it.
+    const ownAddendum =
+      saved !== null && saved.contract_addendum_id !== null
+        ? await ctx.trx
+            .selectFrom('ludy_hr.contract_addendum')
+            .select('synced_employment_id')
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', saved.contract_addendum_id)
+            .executeTakeFirst()
+        : undefined;
+    const { allRows } = await loadBaselineEmployment(
+      ctx.trx,
+      ctx.orgId,
+      employee.legal_entity_id,
+      employee.id,
+      effectiveOn,
+    );
+    const terms = allRows.filter((r) => r.id !== (ownAddendum?.synced_employment_id ?? null));
+    const baseline = terms.find((r) => iso(r.effective_from) <= effectiveOn) ?? terms[0];
+    if (!baseline) {
+      throw new DomainError(
+        'HR_EMPLOYMENT_NOT_FOUND',
+        404,
+        'Không tìm thấy hợp đồng lao động hiện tại của nhân viên này',
+      );
+    }
+
+    const { preview, beforeCalc, afterCalc } = await computePreviewWithCalculations(
+      ctx.trx,
+      ctx.orgId,
+      employee,
+      baseline,
+      {
+        effectiveOn,
+        newPayBasis: change.newPayBasis ?? undefined,
+        newBaseWage: change.newBaseWage ?? undefined,
+        newHourlyRate: change.newHourlyRate ?? undefined,
+        newPieceRate: change.newPieceRate ?? undefined,
+      },
+    );
+
+    const lockedPayrollMonths: string[] = [];
+    let duplicateEffectiveDate = false;
+    if (preview.hasPayChange) {
+      for (const month of new Set([effectiveOn.slice(0, 7), preview.payrollEffectiveMonth])) {
+        const { rows } = await sql<{ locked: boolean | null }>`
+          SELECT ludy_hr.hr_stage6b_payroll_run_locked(
+            ${ctx.orgId}::uuid,
+            ${employee.legal_entity_id}::uuid,
+            ${month}
+          ) AS locked
+        `.execute(ctx.trx);
+        if (rows[0]?.locked !== false) lockedPayrollMonths.push(month);
+      }
+      const sameDay = await ctx.trx
+        .selectFrom('ludy_hr.employee_lifecycle_change')
+        .select([
+          'id',
+          'previous_pay_basis',
+          'new_pay_basis',
+          'previous_base_wage',
+          'new_base_wage',
+          'previous_hourly_rate',
+          'new_hourly_rate',
+          'previous_piece_rate',
+          'new_piece_rate',
+        ])
+        .where('org_id', '=', ctx.orgId)
+        .where('employee_id', '=', employee.id)
+        .where('effective_on', '=', effectiveOn)
+        .where('status', 'in', ['pending_approval', 'scheduled'])
+        .execute();
+      duplicateEffectiveDate =
+        terms.some((r) => iso(r.effective_from) === effectiveOn) ||
+        sameDay.some((r) => r.id !== saved?.id && rowHasPayChange(r));
+    }
+
+    const managerId = change.newManagerEmployeeId ?? null;
+    const hierarchyIssue =
+      managerId === null
+        ? 'none'
+        : await hierarchyIssueOf(ctx.trx, ctx.orgId, employee.legal_entity_id, employee.id, managerId, saved !== null);
+
+    const newDepartmentId = change.newDepartmentId ?? null;
+    const newLocationId = change.newHomeLocationId ?? null;
+    const departmentIds = [employee.department_id, newDepartmentId].filter((id): id is string => id !== null);
+    const locationIds = [employee.home_location_id, newLocationId].filter((id): id is string => id !== null);
+    const aiMeta = await readHrSelfAiMeta(ctx, false);
+    const entity = await ctx.trx
+      .selectFrom('ludy_kernel.legal_entity')
+      .select('name')
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', employee.legal_entity_id)
+      .executeTakeFirst();
+    const manager =
+      managerId === null
+        ? undefined
+        : await ctx.trx
+            .selectFrom('ludy_hr.payroll_employee')
+            .select('display_name')
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', managerId)
+            .executeTakeFirst();
+    const departments =
+      departmentIds.length === 0
+        ? []
+        : await ctx.trx
+            .selectFrom('ludy_hr.department')
+            .select('name')
+            .where('org_id', '=', ctx.orgId)
+            .where('id', 'in', departmentIds)
+            .execute();
+    const locations =
+      locationIds.length === 0
+        ? []
+        : await ctx.trx
+            .selectFrom('ludy_hr.work_location')
+            .select('name')
+            .where('org_id', '=', ctx.orgId)
+            .where('id', 'in', locationIds)
+            .execute();
+
+    // The first id is 1, a different second one is 2, and an unchanged one keeps its alias.
+    const aliasPair = (prefix: 'D' | 'L', previous: string | null, next: string | null) => {
+      const previousAlias = previous === null ? null : `${prefix}1`;
+      const nextAlias = next === null ? null : next === previous || previous === null ? `${prefix}1` : `${prefix}2`;
+      return { previousAlias, nextAlias };
+    };
+    const department = aliasPair('D', employee.department_id, newDepartmentId);
+    const location = aliasPair('L', employee.home_location_id, newLocationId);
+
+    const forbidden = new Set<string>();
+    for (const term of [
+      employee.display_name,
+      manager?.display_name,
+      entity?.name,
+      employee.job_title,
+      change.newJobTitle,
+      ...departments.map((d) => d.name),
+      ...locations.map((l) => l.name),
+      saved?.id,
+      employee.id,
+      employee.legal_entity_id,
+      managerId,
+      ...departmentIds,
+      ...locationIds,
+    ]) {
+      const trimmed = term?.trim();
+      if (trimmed && trimmed !== HR_ERASED_NAME) forbidden.add(trimmed);
+    }
+
+    return {
+      changeId: saved?.id ?? null,
+      lang: input.lang ?? 'vi',
+      aiStopped: aiMeta.aiStopped,
+      aiBudgetSpent: aiMeta.aiBudgetSpent,
+      source: {
+        localizationPack: preview.localizationPack,
+        currency: preview.currency,
+        changeKind: change.changeKind,
+        status: saved === null ? 'draft' : saved.status === 'scheduled' ? 'scheduled' : 'pending_approval',
+        employeeAlias: 'E1',
+        previousDepartmentAlias: department.previousAlias,
+        newDepartmentAlias: department.nextAlias,
+        previousLocationAlias: location.previousAlias,
+        newLocationAlias: location.nextAlias,
+        newManagerAlias: managerId === null ? null : managerId === employee.id ? 'E1' : 'E2',
+        titleChanged: (change.newJobTitle ?? null) !== null && change.newJobTitle !== employee.job_title,
+        effectiveOn,
+        payrollEffectiveMonth: preview.payrollEffectiveMonth,
+        isMidMonth: preview.isMidMonth,
+        midMonthProRataDelta: preview.midMonthProRataDelta,
+        hasPayChange: preview.hasPayChange,
+        previousPayBasis: preview.before.payBasis,
+        newPayBasis: preview.after.payBasis,
+        grossBefore: preview.before.gross,
+        grossAfter: preview.after.gross,
+        netBefore: preview.before.net,
+        netAfter: preview.after.net,
+        employerCostBefore: preview.before.totalEmployerCost,
+        employerCostAfter: preview.after.totalEmployerCost,
+        payDeltaPct: preview.payDeltaPct,
+        statutory:
+          preview.localizationPack === 'vn' && preview.hasPayChange ? statutoryFigures(beforeCalc, afterCalc) : null,
+        lockedPayrollMonths,
+        duplicateEffectiveDate,
+        // Ending the probation is what a conversion is for.
+        activeProbation:
+          change.changeKind !== 'probation_conversion' &&
+          baseline.probation_end_on !== null &&
+          iso(baseline.probation_end_on) >= effectiveOn,
+        contractEndsBeforeEffective: baseline.contract_end_on !== null && iso(baseline.contract_end_on) < effectiveOn,
+        hierarchyIssue,
+      },
+      forbiddenTerms: [...forbidden],
+    };
+  },
+});
+
+export const jobPayChangeBriefAudit = defineCommand({
+  name: 'hr.job_pay_change.brief_audit',
+  input: zHrJobPayChangeBriefAuditInput,
+  risk: 'R0',
+  sideEffect: 'none',
+  access: MANAGERS,
+  writes: [],
+  handler: async (ctx, input): Promise<{ ok: true }> => {
+    userOf(ctx.actor);
+    if (input.changeId !== null) {
+      const change = await ctx.trx
+        .selectFrom('ludy_hr.employee_lifecycle_change')
+        .select('legal_entity_id')
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.changeId)
+        .executeTakeFirst();
+      if (!change) throw changeNotFound();
+      await assertLegalEntityAllowed(ctx, change.legal_entity_id);
+    }
+    // Codes and counts only: no amount, name, title or note in the append-only audit event.
+    ctx.audit({
+      changeId: input.changeId,
+      lang: input.lang,
+      aiOk: input.aiOk,
+      aiOutcome: input.aiOutcome,
+      checkCount: input.checkCount,
+      flaggedCheckCount: input.flaggedCheckCount,
+      blockingCheckCount: input.blockingCheckCount,
+    });
+    return { ok: true };
+  },
+});
+
+export interface JobPayChangeTodayWatchSignals {
+  pendingApprovalCount: number;
+  scheduledDueCount: number;
+  /** The earliest effective date among the due ones. */
+  scheduledDueSince: string | null;
+}
+
+/**
+ * The two Stage 43 watches of `hr.today`: one grouped count over the open changes the caller's legal
+ * entity scope covers. It reads no name, title, note or amount, and unseals nothing.
+ */
+export async function loadJobPayChangeTodayWatchSignals(
+  ctx: QueryContext,
+  todayVn: string,
+): Promise<JobPayChangeTodayWatchSignals> {
+  const { rows } = await sql<{ pending: number; due: number; due_since: string | null }>`
+    SELECT
+      pg_catalog.count(*) FILTER (WHERE c.status = 'pending_approval')::int AS pending,
+      pg_catalog.count(*) FILTER (WHERE c.status = 'scheduled')::int AS due,
+      (pg_catalog.min(c.effective_on) FILTER (WHERE c.status = 'scheduled'))::text AS due_since
+    FROM ludy_hr.employee_lifecycle_change c
+    INNER JOIN ludy_hr.payroll_employee e ON e.org_id = c.org_id AND e.id = c.employee_id
+    WHERE c.org_id = ${ctx.orgId}::uuid
+      AND (c.status = 'pending_approval' OR (c.status = 'scheduled' AND c.effective_on <= ${todayVn}::date))
+      AND e.erased_at IS NULL
+      AND ${legalEntityScopeSql('c.legal_entity_id')}
+  `.execute(ctx.trx);
+  const row = rows[0];
+  return {
+    pendingApprovalCount: row?.pending ?? 0,
+    scheduledDueCount: row?.due ?? 0,
+    scheduledDueSince: row?.due_since ?? null,
+  };
+}
+
 export const hrJobPayChangeCommands = [
   jobPayChangeCreate,
   jobPayChangeApprove,
   jobPayChangeReject,
   jobPayChangeCancel,
   jobPayChangeApplyDue,
+  jobPayChangeBriefAudit,
 ];
 
-export const hrJobPayChangeQueries = [jobPayChangePreview, jobPayChangeList];
+export const hrJobPayChangeQueries = [jobPayChangePreview, jobPayChangeList, jobPayChangeBriefRead];

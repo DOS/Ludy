@@ -972,6 +972,8 @@ export const vi = {
         timesheetUnconfirmedDeadline: '{count, plural, other {# nhân sự chưa xác nhận bảng chấm công tháng sắp đến hoặc quá hạn}}',
         guidedPayrollReadyToReview: '{count, plural, other {Bảng lương tháng {month} có # mục cần rà soát trước khi duyệt}}',
         guidedPayrollPayslipsUnpublished: '{count, plural, other {Bảng lương tháng {month} đã duyệt nhưng còn # phiếu lương chưa phát hành}}',
+        jobPayChangePendingApproval: '{count, plural, other {# thay đổi công việc hoặc lương đang chờ duyệt}}',
+        jobPayChangeScheduledDue: '{count, plural, other {# thay đổi công việc hoặc lương đã đến ngày hiệu lực nhưng chưa áp dụng}}',
       },
       meetings: {
         draftsWaiting: '{count, plural, other {# biên bản nháp}} đang chờ bạn công bố',
@@ -35506,6 +35508,7 @@ export const vi = {
       hr_budget_brief: 'Tóm tắt ngân sách quỹ lương, tỷ lệ quỹ lương trên doanh thu và đỉnh chi tiền mặt 60 ngày (chỉ mã ẩn danh D1..Dn, B1..Bn)',
       hr_global_payroll_brief: 'Tóm tắt kiểm tra bảng lương đa tiền tệ chế độ Toàn cầu, mức sẵn sàng chi trả và biến động lương thực nhận (chỉ mã ẩn danh E1..En)',
       hr_guided_payroll_brief: 'Tóm tắt kiểm tra trước khi duyệt bảng lương 3 bước, biến động thực nhận và cảnh báo tuân thủ (chỉ mã ẩn danh E1..En, D1..Dn)',
+      hr_job_pay_change_brief: 'Tóm tắt kiểm tra rủi ro của một thay đổi công việc hoặc lương (chỉ mã ẩn danh E1..En, D1..Dn, L1..Ln)',
       today_brief: 'Bản tin hằng ngày của Vy trên Tổng quan',
       today_weekly: 'Mục "Tuần này" của Vy trên Tổng quan',
       kernel_coworker_chat: 'Trò chuyện với cộng sự AI qua cổng agent bên ngoài',
@@ -50492,6 +50495,7 @@ export const vi = {
       HR_ADDENDUM_LINKED_TERMS_LOCKED: 'Phụ lục gắn với yêu cầu thay đổi công việc hoặc lương không được sửa ngày hiệu lực, mức lương hoặc chức danh',
       HR_LIFECYCLE_CHANGE_ADDENDUM_SYNCED: 'Không thể hủy yêu cầu vì phụ lục liên kết đã đồng bộ điều khoản lương vào hợp đồng',
       HR_LIFECYCLE_CHANGE_AMOUNT_PRECISION: 'Mức lương hoặc đơn giá vượt quá số chữ số thập phân cho phép của loại tiền này',
+      HR_LIFECYCLE_CHANGE_CLOSED: 'Yêu cầu này đã áp dụng, đã hủy hoặc đã từ chối nên không còn gì để rà soát',
       HR_LIFECYCLE_CHANGE_EMPLOYMENT_CONFLICT: 'Nhân viên đã có dòng hợp đồng lương hiệu lực cùng ngày với thay đổi này',
       HR_LIFECYCLE_CHANGE_NOT_FOUND: 'Không tìm thấy yêu cầu thay đổi công việc hoặc lương này',
       HR_LIFECYCLE_CHANGE_NOT_PENDING: 'Chỉ có thể phê duyệt hoặc từ chối yêu cầu đang chờ duyệt',
@@ -55095,6 +55099,8 @@ export const vi = {
       job_pay_change: {
         apply_due: 'Áp dụng các thay đổi công việc và lương đã đến ngày hiệu lực',
         approve: 'Phê duyệt yêu cầu thay đổi công việc hoặc lương của nhân viên',
+        brief_audit: 'Ghi nhận một lần tạo tóm tắt rủi ro thay đổi công việc hoặc lương (chỉ số đếm, không có dữ liệu cá nhân hay số tiền)',
+        brief_read: 'Đọc dữ liệu đã ẩn danh của một thay đổi công việc hoặc lương để kiểm tra rủi ro',
         cancel: 'Hủy yêu cầu thay đổi công việc hoặc lương đang chờ duyệt hoặc đã lên lịch',
         create: 'Tạo yêu cầu thay đổi công việc hoặc lương theo ngày hiệu lực',
         list: 'Xem danh sách yêu cầu thay đổi công việc và lương của nhân viên',

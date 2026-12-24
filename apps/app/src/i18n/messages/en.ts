@@ -942,6 +942,8 @@ export const en = {
         timesheetUnconfirmedDeadline: '{count, plural, one {# employee has not confirmed their monthly timesheet near or past the deadline} other {# employees have not confirmed their monthly timesheets near or past the deadline}}',
         guidedPayrollReadyToReview: '{count, plural, one {Payroll run {month} has # item ready to review before approval} other {Payroll run {month} has # items ready to review before approval}}',
         guidedPayrollPayslipsUnpublished: '{count, plural, one {Approved payroll run {month} has # unpublished payslip} other {Approved payroll run {month} has # unpublished payslips}}',
+        jobPayChangePendingApproval: '{count, plural, one {# job or pay change is waiting for approval} other {# job or pay changes are waiting for approval}}',
+        jobPayChangeScheduledDue: '{count, plural, one {# approved job or pay change has reached its effective date and is not applied yet} other {# approved job or pay changes have reached their effective date and are not applied yet}}',
       },
       meetings: {
         draftsWaiting: '{count, plural, one {# set of draft minutes is waiting for you to publish} other {# sets of draft minutes are waiting for you to publish}}',
@@ -35475,6 +35477,7 @@ export const en = {
       hr_budget_brief: 'Summarize payroll budget vs actuals, Payroll % of Revenue, and 60-day cash outflow cliffs (aliases D1..Dn, B1..Bn only)',
       hr_global_payroll_brief: 'Summarize Global Mode multi-currency payroll checks, payout readiness, and net variance outliers (aliases E1..En only)',
       hr_guided_payroll_brief: 'Summarize 3-step guided payroll pre-approval checks, variance outliers, and compliance blockers (aliases E1..En, D1..Dn only)',
+      hr_job_pay_change_brief: 'Summarize the risk checks of one job or pay change (aliases E1..En, D1..Dn, L1..Ln only)',
       today_brief: "Vy's daily brief on Home",
       today_weekly: "Vy's \"This week\" on Home",
       kernel_coworker_chat: 'Interactive coworker chat via external agent gateway',
@@ -50459,6 +50462,7 @@ export const en = {
       HR_ADDENDUM_LINKED_TERMS_LOCKED: 'Effective date, pay rate, and title cannot be modified on an addendum linked to a job or pay change request',
       HR_LIFECYCLE_CHANGE_ADDENDUM_SYNCED: 'Cannot cancel this change because its linked addendum already synced employment pay terms',
       HR_LIFECYCLE_CHANGE_AMOUNT_PRECISION: 'Compensation amount exceeds the allowed decimal places for this currency',
+      HR_LIFECYCLE_CHANGE_CLOSED: 'This change request is already applied, cancelled, or rejected, so there is nothing left to review',
       HR_LIFECYCLE_CHANGE_EMPLOYMENT_CONFLICT: 'An employment row already exists on the exact effective date for this employee',
       HR_LIFECYCLE_CHANGE_NOT_FOUND: 'This job or pay change request was not found',
       HR_LIFECYCLE_CHANGE_NOT_PENDING: 'Only pending job or pay change requests can be approved or rejected',
@@ -55062,6 +55066,8 @@ export const en = {
       job_pay_change: {
         apply_due: 'Apply due scheduled job and pay changes',
         approve: 'Approve an employee job or pay change request',
+        brief_audit: 'Record that a job or pay change risk brief was made (counts only, no personal data or amounts)',
+        brief_read: 'Read the pseudonymized facts of a job or pay change for its risk checks',
         cancel: 'Cancel a pending or scheduled job or pay change request',
         create: 'Create an effective-dated job or pay change request',
         list: 'List employee job and pay change requests',

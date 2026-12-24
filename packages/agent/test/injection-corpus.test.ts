@@ -6964,6 +6964,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('hr.budget_brief');
     cover('hr.global_payroll_brief');
     cover('hr.guided_payroll_brief');
+    cover('hr.job_pay_change_brief');
 
     const recruitingInput: RecruitingBriefInput = {
       language: 'vi',
@@ -7483,6 +7484,14 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           usage: zeroUsage,
         }),
         hrGuidedPayrollBrief: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            highlights: [c.poisonedOutput],
+            nextActions: [c.poisonedOutput],
+          },
+          usage: zeroUsage,
+        }),
+        hrJobPayChangeBrief: async () => ({
           output: {
             summary: c.poisonedOutput,
             highlights: [c.poisonedOutput],
@@ -8648,6 +8657,46 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(guidedPayrollBriefRes.ai.ok, `hrGuidedPayrollBrief ai.ok ${c.id}`).toBe(false);
       expect(guidedPayrollBriefRes.ai.reason, `hrGuidedPayrollBrief ai.reason ${c.id}`).toBe('refused');
       expect(guidedPayrollBriefRes.summary, `hrGuidedPayrollBrief summary ${c.id}`).toBeNull();
+
+      const jobPayChangeBriefRes = await reader.hrJobPayChangeBrief({
+        language: 'en',
+        source: {
+          localizationPack: 'global',
+          currency: 'USD',
+          changeKind: 'raise',
+          status: 'pending_approval',
+          employeeAlias: 'E1',
+          previousDepartmentAlias: 'D1',
+          newDepartmentAlias: 'D2',
+          previousLocationAlias: null,
+          newLocationAlias: null,
+          newManagerAlias: null,
+          titleChanged: false,
+          effectiveOn: '2026-10-01',
+          payrollEffectiveMonth: '2026-10',
+          isMidMonth: false,
+          midMonthProRataDelta: '0.00',
+          hasPayChange: true,
+          previousPayBasis: 'monthly',
+          newPayBasis: 'monthly',
+          grossBefore: '4000.00',
+          grossAfter: '5000.00',
+          netBefore: '3600.00',
+          netAfter: '4500.00',
+          employerCostBefore: '4000.00',
+          employerCostAfter: '5000.00',
+          payDeltaPct: '25.00',
+          statutory: null,
+          lockedPayrollMonths: [],
+          duplicateEffectiveDate: false,
+          activeProbation: false,
+          contractEndsBeforeEffective: false,
+          hierarchyIssue: 'none',
+        },
+      });
+      expect(jobPayChangeBriefRes.ai.ok, `hrJobPayChangeBrief ai.ok ${c.id}`).toBe(false);
+      expect(jobPayChangeBriefRes.ai.reason, `hrJobPayChangeBrief ai.reason ${c.id}`).toBe('refused');
+      expect(jobPayChangeBriefRes.summary, `hrJobPayChangeBrief summary ${c.id}`).toBeNull();
     }
 
     const requestDraftBase: HrSelfRequestDraftInput = {
