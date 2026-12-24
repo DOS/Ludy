@@ -9182,7 +9182,7 @@ export const en = {
       note: 'Reason or note (optional)',
       withAddendum: 'Also draft a contract addendum',
       withAddendumSign: 'Also draft a contract addendum to sign online',
-      addendumMonthlyVndOnly: 'The addendum form states pay only as VND per month. For this change, write the addendum separately.',
+      addendumMonthlyVndOnly: 'Automatic addendum drafts support Vietnam monthly pay only. For this change, write the addendum separately.',
       addendumSummary: '{kind}, effective {date}.',
       addendumWaiting: 'The contract addendum can be issued and signed once this change is approved.',
       addendumNumber: 'Addendum {number}',

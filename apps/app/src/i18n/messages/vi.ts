@@ -9211,7 +9211,7 @@ export const vi = {
       note: 'Lý do hoặc ghi chú (không bắt buộc)',
       withAddendum: 'Soạn kèm phụ lục hợp đồng',
       withAddendumSign: 'Soạn kèm phụ lục hợp đồng để ký điện tử',
-      addendumMonthlyVndOnly: 'Mẫu phụ lục chỉ ghi được lương theo đồng mỗi tháng. Với thay đổi này, hãy soạn phụ lục riêng.',
+      addendumMonthlyVndOnly: 'Phụ lục tự động chỉ hỗ trợ lương tháng theo chuẩn Việt Nam. Với thay đổi này, hãy soạn phụ lục riêng.',
       addendumSummary: '{kind}, hiệu lực từ {date}.',
       addendumWaiting: 'Phụ lục hợp đồng phát hành và ký được sau khi thay đổi này được duyệt.',
       addendumNumber: 'Phụ lục {number}',

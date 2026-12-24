@@ -37,7 +37,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import type { Locale } from '../../i18n/locale.ts';
 import { useFormat } from '../../i18n/provider.tsx';
 import { client, errorMessage, orpc } from '../../lib/api.ts';
-import { normalizeHrCurrencyInput, sanitizeHrMoneyInput, useHrMoney } from '../../lib/hr-currency.ts';
+import { isVnAddendumCurrency, normalizeHrCurrencyInput, sanitizeHrMoneyInput, useHrMoney } from '../../lib/hr-currency.ts';
 import { DateInput } from '../date-input.tsx';
 import type { HrContractSignSource } from '../hr-contract-sign-handoff.tsx';
 import { ErrorText, LoadError, TableSkeleton } from '../ui.tsx';
@@ -89,9 +89,16 @@ export interface JobPayDraft {
 }
 
 /** The addendum PDF prints a pay rate as dong per month and nothing else, so no other pay may be written into one. */
-export function addendumCanState(preview: Pick<HrJobPayChangePreviewResult, 'hasPayChange' | 'currency' | 'before' | 'after'>): boolean {
+export function addendumCanState(
+  preview: Pick<HrJobPayChangePreviewResult, 'hasPayChange' | 'localizationPack' | 'currency' | 'before' | 'after'>,
+): boolean {
   if (!preview.hasPayChange) return true;
-  return preview.currency === 'VND' && preview.before.payBasis === 'monthly' && preview.after.payBasis === 'monthly';
+  return (
+    preview.localizationPack === 'vn' &&
+    isVnAddendumCurrency(preview.currency) &&
+    preview.before.payBasis === 'monthly' &&
+    preview.after.payBasis === 'monthly'
+  );
 }
 
 /** What the server is asked about: only fields of this kind that differ from today's. Null while nothing changes or an amount is unclear. */
