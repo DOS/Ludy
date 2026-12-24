@@ -329,7 +329,7 @@ export const quoteAccept = defineCommand({
       ...(acceptedEnvelopeId ? { acceptedEnvelopeId } : {}),
     });
     await ctx.activity('kernel.party', quote.party_id, 'quote.accepted', 'Ghi nhận khách chấp nhận báo giá');
-    await recomputePartyLoyaltyInTrx(ctx, quote.party_id, { userId });
+    await recomputePartyLoyaltyInTrx(ctx, quote.party_id, { userId, newOrderId: orderId });
     // Internal zero-egress trigger for optional automatic Zalo ZNS order confirmation (#8178); feeds crm-order-zns-auto (egress: 'none').
     await ctx.emit(ORDER_ZNS_AUTO_TRIGGER_EVENT, { orderId, noticeType: 'order_confirmed' });
     return { quoteId: quote.id, status: 'accepted', orderId, orderNumber: number };
@@ -538,7 +538,7 @@ async function ensurePublicAcceptedSalesOrder(
       .execute();
   }
   await ctx.activity('kernel.party', quote.party_id, 'quote.self_accepted', 'Khách hàng tự chấp nhận báo giá qua liên kết');
-  await recomputePartyLoyaltyInTrx(ctx, quote.party_id, { userId: ownerUserId });
+  await recomputePartyLoyaltyInTrx(ctx, quote.party_id, { userId: ownerUserId, newOrderId: orderId });
   await ctx.emit(ORDER_ZNS_AUTO_TRIGGER_EVENT, { orderId, noticeType: 'order_confirmed' });
 
   return { orderId, orderNumber, createdOrder: true, selectedLineCount: selectedItems.length };
@@ -1241,7 +1241,7 @@ export const salesOrderCreateDirect = defineCommand({
       autoCreatedParty,
     });
     await ctx.activity('kernel.party', party.id, 'order.created_direct', 'Tạo đơn hàng trực tiếp');
-    await recomputePartyLoyaltyInTrx(ctx, party.id, { userId });
+    await recomputePartyLoyaltyInTrx(ctx, party.id, { userId, newOrderId: orderId });
     await ctx.emit(ORDER_ZNS_AUTO_TRIGGER_EVENT, { orderId, noticeType: 'order_confirmed' });
     return loadOrder(ctx, orderId);
   },

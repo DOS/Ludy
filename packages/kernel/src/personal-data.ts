@@ -5413,11 +5413,18 @@ async function findPersonalData(
              'manual_override_reason', pl.manual_override_reason
            ) AS row
       FROM ludy_crm.party_loyalty pl
-      JOIN ludy_kernel.party p ON p.org_id = pl.org_id AND p.id = pl.party_id
+      JOIN ludy_kernel.party lp ON lp.org_id = pl.org_id AND lp.id = pl.party_id
      WHERE pl.org_id = ${orgId}::uuid
        AND pl.manual_override_reason IS NOT NULL
-       AND p.kind = 'person'
-       AND ${partySignalFilter}
+       AND lp.kind = 'person'
+       AND EXISTS (
+         SELECT 1
+           FROM ludy_kernel.party p
+          WHERE p.org_id = pl.org_id
+            AND (p.id = lp.id OR p.id = lp.duplicate_of)
+            AND p.kind = 'person'
+            AND ${partySignalFilter}
+       )
      ORDER BY pl.updated_at DESC, pl.id
      LIMIT ${PERSONAL_DATA_ROW_LIMIT + 1}`.execute(trx);
   if (partyLoyaltyReasons.rows.length > PERSONAL_DATA_ROW_LIMIT) truncated = true;
@@ -6567,7 +6574,7 @@ export const personalDataErase = defineCommand({
                    (pg_catalog.cardinality(o.tags) > 0) AS had_tags`.execute(ctx.trx);
       add('ludy_crm.party_profile.target_notes', clearedPersonProfiles.filter((r) => r.had_notes).length);
       add('ludy_crm.party_profile.tags', clearedPersonProfiles.filter((r) => r.had_tags).length);
-      // Customer loyalty manual override reason (#12391, Wave F5): clear free-text override reason on erased person parties.
+      // Customer loyalty manual override reason (#12391, Wave F5): clear free-text override reason on erased person parties and their merged duplicates.
       const { rows: clearedPartyLoyaltyReasons } = await sql<{ id: string }>`
         UPDATE ludy_crm.party_loyalty pl
            SET manual_override_reason = NULL,
@@ -6577,7 +6584,9 @@ export const personalDataErase = defineCommand({
            AND pl.party_id IN (
              SELECT lp.id
                FROM ludy_kernel.party lp
-              WHERE lp.org_id = pl.org_id AND lp.id = ANY(${linkedPartyIds}::uuid[]) AND lp.kind = 'person'
+              WHERE lp.org_id = pl.org_id
+                AND (lp.id = ANY(${linkedPartyIds}::uuid[]) OR lp.duplicate_of = ANY(${linkedPartyIds}::uuid[]))
+                AND lp.kind = 'person'
            )
          RETURNING pl.id`.execute(ctx.trx);
       add('ludy_crm.party_loyalty.manual_override_reason', clearedPartyLoyaltyReasons.length);

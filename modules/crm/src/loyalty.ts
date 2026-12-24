@@ -510,6 +510,7 @@ export async function recomputePartyLoyaltyInTrx(
     userId?: string | null;
     manualOverride?: { tierCode: string | null; reason: string | null };
     adoptDuplicatePartyId?: string;
+    newOrderId?: string;
     recordUpgrades?: boolean;
   } = {},
 ): Promise<PartyLoyaltySummary | null> {
@@ -583,6 +584,8 @@ export async function recomputePartyLoyaltyInTrx(
     sql<{
       ltv_total: string;
       window_spend: string;
+      prev_ltv_total: string;
+      prev_window_spend: string;
       order_count: number;
       window_order_count: number;
       last_order_at: Date | null;
@@ -595,6 +598,19 @@ export async function recomputePartyLoyaltyInTrx(
           ),
           0
         )::text AS window_spend,
+        COALESCE(
+          pg_catalog.sum(so.total) FILTER (
+            WHERE ${opts.newOrderId === undefined} OR so.id <> ${opts.newOrderId ?? '00000000-0000-0000-0000-000000000000'}::uuid
+          ),
+          0
+        )::text AS prev_ltv_total,
+        COALESCE(
+          pg_catalog.sum(so.total) FILTER (
+            WHERE (${windowMode === 'lifetime'} OR so.confirmed_at >= ${windowCutoff}::timestamptz)
+              AND (${opts.newOrderId === undefined} OR so.id <> ${opts.newOrderId ?? '00000000-0000-0000-0000-000000000000'}::uuid)
+          ),
+          0
+        )::text AS prev_window_spend,
         pg_catalog.count(*)::int AS order_count,
         pg_catalog.count(*) FILTER (
           WHERE ${windowMode === 'lifetime'} OR so.confirmed_at >= ${windowCutoff}::timestamptz
@@ -643,19 +659,28 @@ export async function recomputePartyLoyaltyInTrx(
     manualOverrideReason = resolvedOverrideTierId !== null ? opts.manualOverride.reason : null;
     updatedBy = opts.userId ?? null;
   } else if (manualTierId === null && canAdoptDuplicateOverride && opts.adoptDuplicatePartyId) {
-    // Carry a manual VIP override from the newly merged duplicate's own party_loyalty row onto an un-overridden keeper
-    // inside the same atomic transaction (FOR SHARE on both party rows was already acquired above).
+    // Move (never duplicate) a manual VIP tier from the newly merged duplicate's own party_loyalty row onto an
+    // un-overridden keeper inside the same atomic transaction (FOR SHARE on both party rows was acquired above).
+    // Do NOT copy free-text manual_override_reason across parties (avoids PDPL PII leakage if duplicate is erased)
+    // and clear the duplicate's manual_tier_id so neither re-adoption nor unmerge can leave two VIP overrides.
     const dupRow = await ctx.trx
       .selectFrom('ludy_crm.party_loyalty')
-      .select(['manual_tier_id', 'manual_override_reason'])
+      .select(['manual_tier_id'])
       .where('org_id', '=', ctx.orgId)
       .where('party_id', '=', opts.adoptDuplicatePartyId)
       .where('manual_tier_id', 'is not', null)
+      .forUpdate()
       .executeTakeFirst();
     if (dupRow?.manual_tier_id) {
       manualTierId = dupRow.manual_tier_id;
-      manualOverrideReason = dupRow.manual_override_reason;
+      manualOverrideReason = null;
       updatedBy = opts.userId ?? updatedBy;
+      await ctx.trx
+        .updateTable('ludy_crm.party_loyalty')
+        .set({ manual_tier_id: null, updated_at: ctx.now })
+        .where('org_id', '=', ctx.orgId)
+        .where('party_id', '=', opts.adoptDuplicatePartyId)
+        .execute();
     }
   }
 
@@ -672,7 +697,16 @@ export async function recomputePartyLoyaltyInTrx(
   const minSpends = tierMinSpendMap(tiers);
   const baseCode = tiers[0]?.code ?? 'member';
   const baseMin = money(tiers[0]?.minSpend ?? '0');
-  const prevEffectiveCode = existing?.effective_tier_code ?? baseCode;
+  let prevEffectiveCode = existing?.effective_tier_code ?? baseCode;
+  if (opts.newOrderId !== undefined) {
+    // Derive pre-order live tier (excluding the newly confirmed order) so a lapsed rolling_12m customer who
+    // re-qualifies for a tier still records a fresh tier_upgraded_at wake.
+    const prevQualifying =
+      windowMode === 'rolling_12m'
+        ? trimDecimalString(agg?.prev_window_spend ?? '0')
+        : trimDecimalString(agg?.prev_ltv_total ?? '0');
+    prevEffectiveCode = resolveLoyaltyTierProgress(tiers, prevQualifying, manualTier?.code ?? null).effectiveTier.code;
+  }
   const prevMin = minSpends.get(prevEffectiveCode) ?? baseMin;
   const newMin = minSpends.get(resolved.effectiveTier.code) ?? baseMin;
 
@@ -1313,12 +1347,24 @@ export const loyaltyRecompute = defineCommand({
   handler: async (ctx, input) => {
     const userId = userIdOf(ctx.actor);
     if (input.partyId !== undefined) {
+      if (input.adoptDuplicatePartyId !== undefined) {
+        if (ctx.role !== 'owner' && ctx.role !== 'admin') {
+          throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới chuyển ghi đè hạng thành viên');
+        }
+        assertHumanManager(ctx.actor);
+      }
       const res = await recomputePartyLoyaltyInTrx(ctx, input.partyId, {
         userId,
         ...(input.adoptDuplicatePartyId !== undefined ? { adoptDuplicatePartyId: input.adoptDuplicatePartyId } : {}),
       });
       if (!res) throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy liên hệ hoặc công ty này');
-      ctx.audit({ partyId: res.partyId, recomputedCount: 1 });
+      ctx.audit({
+        partyId: res.partyId,
+        recomputedCount: 1,
+        ...(input.adoptDuplicatePartyId !== undefined
+          ? { adoptedFromPartyId: input.adoptDuplicatePartyId, manualTierCode: res.manualTierCode }
+          : {}),
+      });
       return zLoyaltyRecomputeResult.parse({ recomputedCount: 1 });
     }
     if (ctx.actor.type !== 'system' && ctx.role !== 'owner' && ctx.role !== 'admin') {

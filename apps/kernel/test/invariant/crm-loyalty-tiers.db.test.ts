@@ -853,5 +853,67 @@ suite('Customer Loyalty Tiers, Repeat-Buyer LTV, AI Kill Switches & PDPL Invaria
         .then((r) => r.rows[0]),
     );
     expect(afterRaceErase?.manual_override_reason).toBeNull();
+
+    // 8. RBAC + PDPL merge-adoption invariants:
+    //    - member is refused 403 when passing adoptDuplicatePartyId to crm.loyalty.recompute
+    //    - admin adopting a merged duplicate moves manual_tier_id (without copying PII reason) and clears duplicate's manual_tier_id
+    //    - erasing keeper clears manual_override_reason on a merged duplicate that lacks the keeper's email.
+    const mergeKeep = await createParty(rt, orgB.orgId, orgB.owner, {
+      kind: 'person',
+      name: 'Merge Keeper B',
+      email: 'merge-keeper-b-12391@example.com',
+    });
+    const mergeDup = await createParty(rt, orgB.orgId, orgB.owner, {
+      kind: 'person',
+      name: 'Merge Dup B',
+    });
+    await rt.execute(
+      'crm.loyalty.override.set',
+      { partyId: mergeDup, tierCode: 'vip', reason: 'Confidential VIP note on duplicate only' },
+      { actor: asUser(orgB.owner), orgId: orgB.orgId, idempotencyKey: randomUUID() },
+    );
+    await rt.execute(
+      'kernel.party.mark_duplicate',
+      { partyId: mergeDup, keepId: mergeKeep },
+      { actor: asUser(orgB.admin), orgId: orgB.orgId, idempotencyKey: randomUUID() },
+    );
+    const memberAdoptErr = await refusal(
+      rt.execute(
+        'crm.loyalty.recompute',
+        { partyId: mergeKeep, adoptDuplicatePartyId: mergeDup },
+        { actor: asUser(orgB.member), orgId: orgB.orgId, idempotencyKey: randomUUID() },
+      ),
+    );
+    expect(memberAdoptErr.status).toBe(403);
+
+    await rt.execute(
+      'crm.loyalty.recompute',
+      { partyId: mergeKeep, adoptDuplicatePartyId: mergeDup },
+      { actor: asUser(orgB.admin), orgId: orgB.orgId, idempotencyKey: randomUUID() },
+    );
+    const keepAfterAdopt = await rt.query<PartyLoyaltySummary>(
+      'crm.loyalty.party.get',
+      { partyId: mergeKeep },
+      { actor: asUser(orgB.owner), orgId: orgB.orgId },
+    );
+    expect(keepAfterAdopt.manualTierCode).toBe('vip');
+    expect(keepAfterAdopt.manualOverrideReason).toBeNull();
+
+    // Erasing keeper by keeper's email also clears manual_override_reason on the merged duplicate row.
+    await rt.execute(
+      'kernel.personal_data.erase',
+      { value: 'merge-keeper-b-12391@example.com' },
+      { actor: asUser(orgB.owner), orgId: orgB.orgId, idempotencyKey: randomUUID() },
+    );
+    const dupReasonAfterKeeperErase = await admin((c) =>
+      c
+        .query<{ manual_tier_id: string | null; manual_override_reason: string | null }>(
+          'SELECT manual_tier_id, manual_override_reason FROM ludy_crm.party_loyalty WHERE org_id = $1 AND party_id = $2',
+          [orgB.orgId, mergeDup],
+        )
+        .then((r) => r.rows[0]),
+    );
+    expect(dupReasonAfterKeeperErase?.manual_tier_id).toBeNull();
+    expect(dupReasonAfterKeeperErase?.manual_override_reason).toBeNull();
   });
 });
