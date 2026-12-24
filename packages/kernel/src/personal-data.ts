@@ -6645,6 +6645,38 @@ export const personalDataErase = defineCommand({
            )
          RETURNING rc.id`.execute(ctx.trx);
       add('ludy_crm.retainer_cycle.checkin_draft', clearedPersonRetainerCycles.length);
+      // Unified Customer Self-Service Hub links (#12389): revoke all active portal links across the full
+      // multi-hop merged party cluster for any person party reached by erasure or any party whose erased_at was set.
+      const revokedByUserId = ctx.actor.type === 'user' ? ctx.actor.userId : null;
+      await sql`
+        WITH RECURSIVE up_chain(id, duplicate_of, depth) AS (
+          SELECT p.id, p.duplicate_of, 1
+            FROM ludy_kernel.party p
+           WHERE p.org_id = ${ctx.orgId}::uuid
+             AND p.id = ANY(${linkedPartyIds}::uuid[])
+             AND (p.kind = 'person' OR p.erased_at IS NOT NULL)
+          UNION
+          SELECT p.id, p.duplicate_of, u.depth + 1
+            FROM up_chain u
+            JOIN ludy_kernel.party p
+              ON p.org_id = ${ctx.orgId}::uuid AND p.id = u.duplicate_of
+           WHERE u.depth < 10
+        ),
+        cluster(id, depth) AS (
+          SELECT id, 1 FROM up_chain
+          UNION
+          SELECT p.id, c.depth + 1
+            FROM cluster c
+            JOIN ludy_kernel.party p
+              ON p.org_id = ${ctx.orgId}::uuid AND p.duplicate_of = c.id
+           WHERE c.depth < 10
+        )
+        UPDATE ludy_crm.customer_portal_link cpl
+           SET revoked_at = ${ctx.now},
+               revoked_by = ${revokedByUserId}::uuid
+         WHERE cpl.org_id = ${ctx.orgId}::uuid
+           AND cpl.revoked_at IS NULL
+           AND cpl.party_id IN (SELECT id FROM cluster)`.execute(ctx.trx);
     }
     // The calendar events a cleared booking holds are titled "<event type>: <visitor name>": the title goes back to the event type's alone (the booking's own name column may be cleared already, so every
     // cleared booking's events are looked at, not only those that held a name just now).

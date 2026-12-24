@@ -45,6 +45,7 @@ import { addMentionedUserId, filterMentionMembers, findActiveMentionQuery, inser
 import { MessageAttachment } from './conversation-attachments.tsx';
 import { PersonalDataSection } from './conversation-erase.tsx';
 import { DraftAskTrigger, DraftPanel, activeOrg, activeOrgEpoch, isSameOrgEpoch, refetchCancelledSnapshots, replyTextFor, restoreQueryCaches, snapshotQueryCaches, type QueryCacheClientOps, type QueryCacheSnapshot } from './conversation-drafts.tsx';
+import { ConversationPortalSuggest } from './conversation-portal-suggest.tsx';
 import { IntentBadge, IntentBar, useCustomerAiState, useSpamSuggested } from './conversation-intent.tsx';
 import { PaneError, ThreadSkeleton } from './conversation-states.tsx';
 import { REPLY_INSERT_EVENT, type ReplyInsert } from './quote-send.tsx';
@@ -3632,6 +3633,21 @@ export function ReplyBox({
                   setText(replyTextFor(reply.body, detail, { locale }));
                   // The text is now the saved reply's, so it no longer began from a draft.
                   setFrom({ savedReplyId: reply.id });
+                }}
+              />
+            </div>
+          )}
+          {canInsertQuoteLink(kind) && detail.savedReplyContext?.hasActivePortalLink && (
+            <div className="border-b border-border/50 bg-muted/20 px-3 py-2">
+              <ConversationPortalSuggest
+                detail={detail}
+                onInsert={(suggested) => {
+                  const next = appendQuoteMessage(textNow.current, suggested, replyMax);
+                  setInsertTooLong(!next.fits);
+                  if (!next.fits) return;
+                  timerRef.current?.markActivity(Date.now());
+                  setText(next.text);
+                  setFrom({});
                 }}
               />
             </div>

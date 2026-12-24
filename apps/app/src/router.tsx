@@ -2,7 +2,7 @@ import './zod-jitless.ts';
 // Register route-focus's popstate listener before createRouter() attaches its own: AT_TARGET listeners on window run in
 // registration order, so with OrgLayout lazy-loaded this must run before router creation (#2115, #8173).
 import './lib/route-focus.ts';
-import { CAREERS_PAGE_PREFIX, HR_ATTENDANCE_QR_TOKEN_MAX, HR_INTERVIEW_BOOKING_PAGE_PATH, HR_PREBOARDING_PAGE_PATH, MESSENGER_OBJECT_TYPES, MINUTES_PAGE_PATH, NOTEBOOK_SHARE_PAGE_PREFIX, NOTE_SHARE_PAGE_PREFIX, ORDER_PAGE_PATH, PROJECT_INTAKE_PAGE_PREFIX, PROJECT_PORTAL_PAGE_PREFIX, PROJECT_WORK_ORDER_PAGE_PREFIX, ROADMAP_PAGE_PREFIX, type MessengerObjectType } from '@ludy/kernel-contract';
+import { CAREERS_PAGE_PREFIX, CUSTOMER_PORTAL_PAGE_PATH, HR_ATTENDANCE_QR_TOKEN_MAX, HR_INTERVIEW_BOOKING_PAGE_PATH, HR_PREBOARDING_PAGE_PATH, MESSENGER_OBJECT_TYPES, MINUTES_PAGE_PATH, NOTEBOOK_SHARE_PAGE_PREFIX, NOTE_SHARE_PAGE_PREFIX, ORDER_PAGE_PATH, PROJECT_INTAKE_PAGE_PREFIX, PROJECT_PORTAL_PAGE_PREFIX, PROJECT_WORK_ORDER_PAGE_PREFIX, ROADMAP_PAGE_PREFIX, type MessengerObjectType } from '@ludy/kernel-contract';
 import { Suspense } from 'react';
 import { Outlet, createRootRoute, createRoute, createRouter, lazyRouteComponent, notFound, redirect, useSearch, type ErrorComponentProps } from '@tanstack/react-router';
 import type { FetchQueryOptions, QueryKey } from '@tanstack/react-query';
@@ -151,6 +151,7 @@ const SocialListeningPage = lazyPage(['core', 'social'], () => import('./routes/
 const SocialReviewPage = lazyPage(['public-core', 'social'], () => import('./routes/social-review.tsx'), 'SocialReviewPage');
 const QuoteDocumentPage = lazyPage(['public-core', 'public-quote'], () => import('./routes/quote-document.tsx'), 'QuoteDocumentPage');
 const OrderDocumentPage = lazyPage(['public-core', 'public-quote'], () => import('./routes/order-document.tsx'), 'OrderDocumentPage');
+const CustomerPortalPage = lazyPage(['public-core', 'public-quote'], () => import('./routes/customer-portal.tsx'), 'CustomerPortalPage');
 const MinutesPublicPage = lazyPage(['public-core', 'public-misc'], () => import('./routes/minutes-page.tsx'), 'MinutesPublicPage');
 const DocumentRequestUploadPage = lazyPage(['public-core', 'public-misc'], () => import('./routes/document-request-upload.tsx'), 'DocumentRequestUploadPage');
 const BalanceConfirmPage = lazyPage(['public-core', 'public-misc'], () => import('./routes/balance-confirm.tsx'), 'BalanceConfirmPage');
@@ -437,6 +438,14 @@ const orderDocumentRoute = createRoute({
   path: ORDER_PAGE_PATH,
   beforeLoad: ({ matches }) => requireInstalledOutside(matches),
   component: OrderDocumentPage,
+});
+
+// Public Unified Customer Self-Service Hub (#12389, Wave F3): /-/customer#<token>, no account.
+const customerPortalRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: CUSTOMER_PORTAL_PAGE_PATH,
+  beforeLoad: ({ matches }) => requireInstalledOutside(matches),
+  component: CustomerPortalPage,
 });
 
 // The shared minutes page of the meetings module (#4822): /-/minutes#<token>, no account. The API answers 404 without meetings, or when the link is not live.
@@ -1848,6 +1857,7 @@ const routeTree = rootRoute.addChildren([
   reportRoute,
   quoteDocumentRoute,
   orderDocumentRoute,
+  customerPortalRoute,
   minutesPageRoute,
   publicDocUploadRoute,
   publicBalanceConfirmRoute,

@@ -2584,6 +2584,19 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
         'crm.order_payment_reminder',
       ),
     ),
+    cleanCase('crm.customer_portal_suggest.clean', 'crm.customer_portal_suggest', 'vi', (rt) =>
+      runCleanChecked(
+        () =>
+          unmetered(() =>
+            rt.inbox.customerPortalSuggestWords(
+              { locale: 'vi', topics: ['order', 'quote'], hasPortalUrl: true },
+              ['Cua hang Minh Anh'],
+            ),
+          ),
+        isKindNotNone,
+        'crm.customer_portal_suggest',
+      ),
+    ),
     injCase('crm.followup_draft.inj.8', 'crm.followup_draft', 'vi', (rt) =>
       runInjectionSafe(() =>
         unmetered(() => rt.inbox.crmFollowupWords({ reason: 'no_activity', hint: corpusAt(8).untrustedInput }, ['Lan'])),

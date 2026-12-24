@@ -638,6 +638,7 @@ import { prepareProjectDeliveryInsights, projectDeliveryInsightsAi } from './pro
 import { quoteAi, suggestQuoteForDeal } from './quote-ai.ts';
 import { chatOrderAi, suggestChatOrderForConversation } from './chat-order-ai.ts';
 import { draftOrderPaymentReminderForOrder, orderPaymentAi } from './order-payment-ai.ts';
+import { customerPortalAi, suggestCustomerPortalForConversation } from './customer-portal-ai.ts';
 import {
   analyzeSignAuditReadiness,
   analyzeSignPacketConsistency,
@@ -2161,6 +2162,12 @@ export function createRpcHandler(
   const orderPaymentCoworker = orderPaymentAi(
     conversationReader?.orderPaymentReminderWords
       ? { orderPaymentReminderWords: conversationReader.orderPaymentReminderWords.bind(conversationReader) }
+      : null,
+    suggestionBudget(),
+  );
+  const customerPortalCoworker = customerPortalAi(
+    conversationReader?.customerPortalSuggestWords
+      ? { customerPortalSuggestWords: conversationReader.customerPortalSuggestWords.bind(conversationReader) }
       : null,
     suggestionBudget(),
   );
@@ -6388,6 +6395,18 @@ export function createRpcHandler(
         pause: os.crm.retainers.pause.handler(crmCommand('crm.retainer.pause')),
         resume: os.crm.retainers.resume.handler(crmCommand('crm.retainer.resume')),
         cancel: os.crm.retainers.cancel.handler(crmCommand('crm.retainer.cancel')),
+      },
+      customerPortal: {
+        listLinks: os.crm.customerPortal.listLinks.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.customer_portal.links_list', input, { actor, orgId })),
+        ),
+        createLink: os.crm.customerPortal.createLink.handler(crmCommand('crm.customer_portal.link_create')),
+        revokeLink: os.crm.customerPortal.revokeLink.handler(crmCommand('crm.customer_portal.link_revoke')),
+        suggestForConversation: os.crm.customerPortal.suggestForConversation.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) =>
+            suggestCustomerPortalForConversation(runtime, customerPortalCoworker, orgId, actor, input),
+          ),
+        ),
       },
       dealSetting: {
         get: os.crm.dealSetting.get.handler(({ context }) => inCrm(context, (orgId, actor) => runtime.query('crm.deal_setting.get', {}, { actor, orgId }))),
