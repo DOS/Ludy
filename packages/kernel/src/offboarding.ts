@@ -515,6 +515,7 @@ export const EXPORT_TABLES = {
   'projects.project_issue_template': { from: 'ludy_projects.project_issue_template', omit: [] },
   'projects.project_label': { from: 'ludy_projects.project_label', omit: [] },
   'projects.project_material_issue': { from: 'ludy_projects.project_material_issue', omit: [] },
+  'projects.project_material_receipt': { from: 'ludy_projects.project_material_receipt', omit: [] },
   'projects.project_material_return': { from: 'ludy_projects.project_material_return', omit: [] },
   'projects.project_member': { from: 'ludy_projects.project_member', omit: [] },
   'projects.project_meta_field': { from: 'ludy_projects.project_meta_field', omit: [] },

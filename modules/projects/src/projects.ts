@@ -363,6 +363,7 @@ export const projectUpdate = defineCommand({
         existingMaterialIssue,
         existingBudgetLine,
         existingSubcontract,
+        existingMaterialReceipt,
       ] = await Promise.all([
         ctx.trx
           .selectFrom('ludy_projects.project_expense')
@@ -417,6 +418,13 @@ export const projectUpdate = defineCommand({
           .where('project_id', '=', row.id)
           .limit(1)
           .executeTakeFirst(),
+        ctx.trx
+          .selectFrom('ludy_projects.project_material_receipt')
+          .select('id')
+          .where('org_id', '=', ctx.orgId)
+          .where('project_id', '=', row.id)
+          .limit(1)
+          .executeTakeFirst(),
       ]);
       if (
         existingExpense ||
@@ -425,7 +433,8 @@ export const projectUpdate = defineCommand({
         existingCashAdvance ||
         existingMaterialIssue ||
         existingBudgetLine ||
-        existingSubcontract
+        existingSubcontract ||
+        existingMaterialReceipt
       ) {
         throw new DomainError(
           'PROJECT_EXPENSE_CURRENCY_MISMATCH',
