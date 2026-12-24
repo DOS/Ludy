@@ -202,74 +202,14 @@ export const financeBookingDepositMatches = defineQuery({
     const minWindowDate = isoDateDaysAgo(new Date(), MAX_LOOKBACK_DAYS);
     const sinceDate = earliestCreatedOn > minWindowDate ? earliestCreatedOn : minWindowDate;
 
-    const bookCurrency = await orgBookCurrency(ctx);
-    let bankLines: BookingDepositMatchBankLine[] = [];
-    if (bookCurrency === 'VND') {
-      const lineRows = await ctx.trx
-        .selectFrom('ludy_finance.bank_line')
-        .select(['id', 'legal_entity_id', 'value_date', 'amount', 'description', 'bank_ref', 'ambiguous'])
-        .where('org_id', '=', ctx.orgId)
-        .where('legal_entity_id', 'in', entityIds)
-        .where('value_date', '>=', sinceDate)
-        .where('ambiguous', '=', false)
-        .where(sql<boolean>`pg_catalog.left(bank_account, 4) <> '1122'`)
-        .where(sql<boolean>`amount > 0`)
-        .where(sql<boolean>`amount = ANY(${exactAmounts}::numeric[])`)
-        .where(sql<boolean>`pg_catalog.upper(COALESCE(description, '') || ' ' || COALESCE(bank_ref, '')) LIKE '%LDYDL%'`)
-        .orderBy('value_date', 'desc')
-        .orderBy('id', 'desc')
-        .limit(BANK_LINE_MATCH_LIMIT + 1)
-        .execute();
-
-      if (lineRows.length > BANK_LINE_MATCH_LIMIT) return { matches: [] };
-      bankLines = lineRows.map((row) => ({
-        id: row.id,
-        legalEntityId: row.legal_entity_id,
-        valueDate:
-          typeof row.value_date === 'string'
-            ? row.value_date.slice(0, 10)
-            : new Date(row.value_date).toISOString().slice(0, 10),
-        amount: money(row.amount).toFixed(),
-        description: row.description,
-        reference: row.bank_ref,
-        ambiguous: row.ambiguous,
-      }));
-    }
-
     const refIds = [
       ...new Set(
         input.bookings.flatMap((b) => [b.bookingId, b.paymentCode]),
       ),
     ];
-    // Strictly live provider = 'tingee' (never 'sandbox') to preserve sandbox isolation (#12388).
-    const intentRows = await ctx.trx
-      .selectFrom('ludy_finance.payment_collection_intent')
-      .select(['id', 'legal_entity_id', 'reference_kind', 'reference_id', 'amount', 'paid_amount', 'currency', 'paid_at', 'created_at'])
-      .where('org_id', '=', ctx.orgId)
-      .where('legal_entity_id', 'in', entityIds)
-      .where('provider', '=', 'tingee')
-      .where('reference_kind', '=', 'deposit')
-      .where('status', '=', 'paid')
-      .where('currency', '=', 'VND')
-      .where('reference_id', 'in', refIds)
-      .orderBy('created_at', 'desc')
-      .limit(PAID_INTENT_MATCH_LIMIT + 1)
-      .execute();
 
-    if (intentRows.length > PAID_INTENT_MATCH_LIMIT) return { matches: [] };
-    const paidIntents: BookingDepositMatchPaidIntent[] = intentRows.map((row) => ({
-      id: row.id,
-      legalEntityId: row.legal_entity_id,
-      referenceKind: 'deposit',
-      referenceId: row.reference_id,
-      amount: money(row.amount).toFixed(),
-      paidAmount: money(row.paid_amount).toFixed(),
-      currency: row.currency,
-      paidOn: vietnamDayOf(row.paid_at ?? row.created_at),
-    }));
-
-    // Also check ALL live Tingee intents with any collected payment (paid, partial, or paid_amount > 0)
-    // so the hold expiry sweep never releases a slot where Tingee already collected money (#12388).
+    // Check ALL live Tingee intents with any collected payment (paid, partial, or paid_amount > 0) FIRST,
+    // before bounded bank-line/paid-intent queries, so an overflow path can never fail open and drop collectedBookingIds (#12388).
     const collectedRows = await ctx.trx
       .selectFrom('ludy_finance.payment_collection_intent')
       .select(['legal_entity_id', 'reference_id'])
@@ -296,10 +236,72 @@ export const financeBookingDepositMatches = defineQuery({
         }
       }
     }
+    const collectedField = collectedBookingIds.size > 0 ? { collectedBookingIds: [...collectedBookingIds] } : {};
+
+    const bookCurrency = await orgBookCurrency(ctx);
+    let bankLines: BookingDepositMatchBankLine[] = [];
+    if (bookCurrency === 'VND') {
+      const lineRows = await ctx.trx
+        .selectFrom('ludy_finance.bank_line')
+        .select(['id', 'legal_entity_id', 'value_date', 'amount', 'description', 'bank_ref', 'ambiguous'])
+        .where('org_id', '=', ctx.orgId)
+        .where('legal_entity_id', 'in', entityIds)
+        .where('value_date', '>=', sinceDate)
+        .where('ambiguous', '=', false)
+        .where(sql<boolean>`pg_catalog.left(bank_account, 4) <> '1122'`)
+        .where(sql<boolean>`amount > 0`)
+        .where(sql<boolean>`amount = ANY(${exactAmounts}::numeric[])`)
+        .where(sql<boolean>`pg_catalog.upper(COALESCE(description, '') || ' ' || COALESCE(bank_ref, '')) LIKE '%LDYDL%'`)
+        .orderBy('value_date', 'desc')
+        .orderBy('id', 'desc')
+        .limit(BANK_LINE_MATCH_LIMIT + 1)
+        .execute();
+
+      if (lineRows.length > BANK_LINE_MATCH_LIMIT) return { matches: [], ...collectedField, truncated: true };
+      bankLines = lineRows.map((row) => ({
+        id: row.id,
+        legalEntityId: row.legal_entity_id,
+        valueDate:
+          typeof row.value_date === 'string'
+            ? row.value_date.slice(0, 10)
+            : new Date(row.value_date).toISOString().slice(0, 10),
+        amount: money(row.amount).toFixed(),
+        description: row.description,
+        reference: row.bank_ref,
+        ambiguous: row.ambiguous,
+      }));
+    }
+
+    // Strictly live provider = 'tingee' (never 'sandbox') to preserve sandbox isolation (#12388).
+    const intentRows = await ctx.trx
+      .selectFrom('ludy_finance.payment_collection_intent')
+      .select(['id', 'legal_entity_id', 'reference_kind', 'reference_id', 'amount', 'paid_amount', 'currency', 'paid_at', 'created_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', 'in', entityIds)
+      .where('provider', '=', 'tingee')
+      .where('reference_kind', '=', 'deposit')
+      .where('status', '=', 'paid')
+      .where('currency', '=', 'VND')
+      .where('reference_id', 'in', refIds)
+      .orderBy('created_at', 'desc')
+      .limit(PAID_INTENT_MATCH_LIMIT + 1)
+      .execute();
+
+    if (intentRows.length > PAID_INTENT_MATCH_LIMIT) return { matches: [], ...collectedField, truncated: true };
+    const paidIntents: BookingDepositMatchPaidIntent[] = intentRows.map((row) => ({
+      id: row.id,
+      legalEntityId: row.legal_entity_id,
+      referenceKind: 'deposit',
+      referenceId: row.reference_id,
+      amount: money(row.amount).toFixed(),
+      paidAmount: money(row.paid_amount).toFixed(),
+      currency: row.currency,
+      paidOn: vietnamDayOf(row.paid_at ?? row.created_at),
+    }));
 
     return {
       matches: matchBookingDepositCredits(input.bookings, bankLines, paidIntents),
-      ...(collectedBookingIds.size > 0 ? { collectedBookingIds: [...collectedBookingIds] } : {}),
+      ...collectedField,
     };
   },
 });

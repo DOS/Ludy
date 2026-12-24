@@ -1180,6 +1180,8 @@ export interface CrmBookingTable {
   deposit_paid_source: string | null;
   deposit_paid_ref_id: string | null;
   deposit_paid_amount: string | null;
+  deposit_refund_marked_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  deposit_refund_marked_by: string | null;
   deposit_reminded_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   deposit_reminded_by: string | null;
 }

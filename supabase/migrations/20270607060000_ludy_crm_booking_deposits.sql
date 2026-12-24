@@ -80,6 +80,8 @@ ALTER TABLE ludy_crm.booking
   ADD COLUMN IF NOT EXISTS deposit_paid_source text,
   ADD COLUMN IF NOT EXISTS deposit_paid_ref_id uuid,
   ADD COLUMN IF NOT EXISTS deposit_paid_amount numeric(20,4),
+  ADD COLUMN IF NOT EXISTS deposit_refund_marked_at timestamptz,
+  ADD COLUMN IF NOT EXISTS deposit_refund_marked_by uuid REFERENCES ludy_kernel.user_account(id),
   ADD COLUMN IF NOT EXISTS deposit_reminded_at timestamptz,
   ADD COLUMN IF NOT EXISTS deposit_reminded_by uuid;
 
@@ -96,7 +98,7 @@ ALTER TABLE ludy_crm.booking
 ALTER TABLE ludy_crm.booking DROP CONSTRAINT IF EXISTS booking_deposit_status_check;
 ALTER TABLE ludy_crm.booking
   ADD CONSTRAINT booking_deposit_status_check
-  CHECK (deposit_status IN ('none', 'pending', 'proposed', 'paid', 'expired'));
+  CHECK (deposit_status IN ('none', 'pending', 'proposed', 'paid', 'expired', 'late_received', 'refund_marked'));
 
 ALTER TABLE ludy_crm.booking DROP CONSTRAINT IF EXISTS booking_deposit_code_check;
 ALTER TABLE ludy_crm.booking
@@ -141,7 +143,12 @@ ALTER TABLE ludy_crm.booking
 ALTER TABLE ludy_crm.booking DROP CONSTRAINT IF EXISTS booking_deposit_expired_at_check;
 ALTER TABLE ludy_crm.booking
   ADD CONSTRAINT booking_deposit_expired_at_check
-  CHECK ((status = 'deposit_expired') = (deposit_expired_at IS NOT NULL));
+  CHECK (status <> 'deposit_expired' OR deposit_expired_at IS NOT NULL);
+
+ALTER TABLE ludy_crm.booking DROP CONSTRAINT IF EXISTS booking_deposit_refund_marked_meta;
+ALTER TABLE ludy_crm.booking
+  ADD CONSTRAINT booking_deposit_refund_marked_meta
+  CHECK ((deposit_status = 'refund_marked') = (deposit_refund_marked_at IS NOT NULL AND deposit_refund_marked_by IS NOT NULL));
 
 ALTER TABLE ludy_crm.booking DROP CONSTRAINT IF EXISTS booking_deposit_reminded_meta;
 ALTER TABLE ludy_crm.booking
@@ -157,7 +164,7 @@ ALTER TABLE ludy_crm.booking
       OR (deposit_status <> 'none' AND deposit_amount IS NOT NULL AND deposit_currency = 'VND' AND deposit_payment_code IS NOT NULL AND deposit_expires_at IS NOT NULL)
     )
     AND (status <> 'awaiting_deposit' OR deposit_status IN ('pending', 'proposed'))
-    AND ((status = 'deposit_expired') = (deposit_status = 'expired'))
+    AND ((status = 'deposit_expired') = (deposit_status IN ('expired', 'late_received', 'refund_marked')))
     AND (status <> 'confirmed' OR deposit_status IN ('none', 'paid'))
   );
 
@@ -171,7 +178,7 @@ CREATE INDEX IF NOT EXISTS booking_deposit_hold_expires_idx
 
 CREATE INDEX IF NOT EXISTS booking_deposit_proposed_ref_idx
   ON ludy_crm.booking (org_id, deposit_proposed_source, deposit_proposed_ref_id)
-  WHERE deposit_status = 'proposed' AND deposit_proposed_ref_id IS NOT NULL;
+  WHERE deposit_status IN ('proposed', 'late_received', 'refund_marked') AND deposit_proposed_ref_id IS NOT NULL;
 
 CREATE INDEX IF NOT EXISTS booking_deposit_paid_ref_idx
   ON ludy_crm.booking (org_id, deposit_paid_source, deposit_paid_ref_id)
@@ -195,6 +202,8 @@ GRANT UPDATE (
   deposit_paid_source,
   deposit_paid_ref_id,
   deposit_paid_amount,
+  deposit_refund_marked_at,
+  deposit_refund_marked_by,
   deposit_reminded_at,
   deposit_reminded_by
 ) ON ludy_crm.booking TO ludy_tenant;
@@ -222,9 +231,12 @@ BEGIN
       RAISE EXCEPTION 'BOOKING_DEPOSIT_HUMAN_ONLY'
         USING ERRCODE = '42501', DETAIL = 'a booking cannot be created with deposit already confirmed paid';
     END IF;
-    IF NEW.deposit_status = 'proposed' OR NEW.deposit_proposed_at IS NOT NULL THEN
+    IF NEW.deposit_status IN ('proposed', 'late_received', 'refund_marked')
+       OR NEW.deposit_proposed_at IS NOT NULL
+       OR NEW.deposit_refund_marked_at IS NOT NULL
+       OR NEW.deposit_refund_marked_by IS NOT NULL THEN
       RAISE EXCEPTION 'BOOKING_DEPOSIT_INVALID'
-        USING ERRCODE = '42501', DETAIL = 'a booking cannot start with a deposit match proposal';
+        USING ERRCODE = '42501', DETAIL = 'a booking cannot start with a deposit match proposal or refund state';
     END IF;
     IF NEW.status = 'deposit_expired' OR NEW.deposit_status = 'expired' THEN
       RAISE EXCEPTION 'BOOKING_DEPOSIT_INVALID'
@@ -253,7 +265,9 @@ BEGIN
      AND NEW.deposit_paid_by IS NOT DISTINCT FROM OLD.deposit_paid_by
      AND NEW.deposit_paid_source IS NOT DISTINCT FROM OLD.deposit_paid_source
      AND NEW.deposit_paid_ref_id IS NOT DISTINCT FROM OLD.deposit_paid_ref_id
-     AND NEW.deposit_paid_amount IS NOT DISTINCT FROM OLD.deposit_paid_amount THEN
+     AND NEW.deposit_paid_amount IS NOT DISTINCT FROM OLD.deposit_paid_amount
+     AND NEW.deposit_refund_marked_at IS NOT DISTINCT FROM OLD.deposit_refund_marked_at
+     AND NEW.deposit_refund_marked_by IS NOT DISTINCT FROM OLD.deposit_refund_marked_by THEN
     RETURN NEW;
   END IF;
 
@@ -278,37 +292,63 @@ BEGIN
        OR NEW.deposit_paid_by IS DISTINCT FROM OLD.deposit_paid_by
        OR NEW.deposit_paid_source IS DISTINCT FROM OLD.deposit_paid_source
        OR NEW.deposit_paid_ref_id IS DISTINCT FROM OLD.deposit_paid_ref_id
-       OR NEW.deposit_paid_amount IS DISTINCT FROM OLD.deposit_paid_amount THEN
+       OR NEW.deposit_paid_amount IS DISTINCT FROM OLD.deposit_paid_amount
+       OR NEW.deposit_refund_marked_at IS DISTINCT FROM OLD.deposit_refund_marked_at
+       OR NEW.deposit_refund_marked_by IS DISTINCT FROM OLD.deposit_refund_marked_by THEN
       RAISE EXCEPTION 'BOOKING_DEPOSIT_IMMUTABLE'
         USING ERRCODE = '42501', DETAIL = 'confirmed booking deposit facts cannot be modified';
     END IF;
     RETURN NEW;
   END IF;
 
+  -- Once marked for refund after late payment, deposit settlement facts are immutable (PDPL erasure still allowed).
+  IF OLD.deposit_status = 'refund_marked' THEN
+    IF NEW.status IS DISTINCT FROM OLD.status
+       OR NEW.deposit_status IS DISTINCT FROM OLD.deposit_status
+       OR NEW.deposit_proposed_at IS DISTINCT FROM OLD.deposit_proposed_at
+       OR NEW.deposit_proposed_source IS DISTINCT FROM OLD.deposit_proposed_source
+       OR NEW.deposit_proposed_ref_id IS DISTINCT FROM OLD.deposit_proposed_ref_id
+       OR NEW.deposit_proposed_amount IS DISTINCT FROM OLD.deposit_proposed_amount
+       OR NEW.deposit_paid_at IS DISTINCT FROM OLD.deposit_paid_at
+       OR NEW.deposit_paid_by IS DISTINCT FROM OLD.deposit_paid_by
+       OR NEW.deposit_paid_source IS DISTINCT FROM OLD.deposit_paid_source
+       OR NEW.deposit_paid_ref_id IS DISTINCT FROM OLD.deposit_paid_ref_id
+       OR NEW.deposit_paid_amount IS DISTINCT FROM OLD.deposit_paid_amount
+       OR NEW.deposit_refund_marked_at IS DISTINCT FROM OLD.deposit_refund_marked_at
+       OR NEW.deposit_refund_marked_by IS DISTINCT FROM OLD.deposit_refund_marked_by THEN
+      RAISE EXCEPTION 'BOOKING_DEPOSIT_IMMUTABLE'
+        USING ERRCODE = '42501', DETAIL = 'refund-marked booking deposit facts cannot be modified';
+    END IF;
+    RETURN NEW;
+  END IF;
+
   -- Hard human-only invariant (#12388): NO actor (not system, agent, or MCP) can mark a booking deposit paid
   -- except a real human user session (`ctx_actor_type() = 'user'` with a non-null `ctx_user_id()`).
+  -- Allowed either from awaiting_deposit (pending/proposed) or human-approved late-payment rebook (deposit_expired + late_received).
   IF NEW.deposit_status = 'paid' AND OLD.deposit_status IS DISTINCT FROM 'paid' THEN
     IF v_actor IS DISTINCT FROM 'user' OR ludy_kernel.ctx_user_id() IS NULL THEN
       RAISE EXCEPTION 'BOOKING_DEPOSIT_HUMAN_ONLY'
         USING ERRCODE = '42501', DETAIL = 'only a human user may confirm a booking deposit as paid';
     END IF;
-    IF OLD.status <> 'awaiting_deposit'
+    IF NOT (
+      (OLD.status = 'awaiting_deposit' AND OLD.deposit_status IN ('pending', 'proposed'))
+      OR (OLD.status = 'deposit_expired' AND OLD.deposit_status = 'late_received')
+    )
        OR NEW.status <> 'confirmed'
-       OR OLD.deposit_status NOT IN ('pending', 'proposed')
        OR NEW.deposit_paid_by IS DISTINCT FROM ludy_kernel.ctx_user_id()
        OR NEW.deposit_paid_at IS NULL
        OR NEW.deposit_paid_source IS NULL
        OR NEW.deposit_paid_amount IS DISTINCT FROM OLD.deposit_amount THEN
       RAISE EXCEPTION 'BOOKING_DEPOSIT_INVALID'
-        USING ERRCODE = '42501', DETAIL = 'confirming a booking deposit requires awaiting_deposit, confirming user, timestamp, source, and exact deposit amount';
+        USING ERRCODE = '42501', DETAIL = 'confirming a booking deposit requires awaiting_deposit or late_received, confirming user, timestamp, source, and exact deposit amount';
     END IF;
     RETURN NEW;
   END IF;
 
-  -- Prevent confirming an awaiting_deposit booking without confirming its deposit paid.
-  IF OLD.status = 'awaiting_deposit' AND NEW.status = 'confirmed' AND NEW.deposit_status IS DISTINCT FROM 'paid' THEN
+  -- Prevent confirming an awaiting_deposit or deposit_expired booking without confirming its deposit paid.
+  IF OLD.status IN ('awaiting_deposit', 'deposit_expired') AND NEW.status = 'confirmed' AND NEW.deposit_status IS DISTINCT FROM 'paid' THEN
     RAISE EXCEPTION 'BOOKING_DEPOSIT_INVALID'
-      USING ERRCODE = '42501', DETAIL = 'an awaiting_deposit booking cannot move to confirmed without human deposit confirmation';
+      USING ERRCODE = '42501', DETAIL = 'a deposit booking cannot move to confirmed without human deposit confirmation';
   END IF;
 
   -- System worker initializes deposit hold on pending -> awaiting_deposit.
@@ -342,6 +382,41 @@ BEGIN
        OR NEW.deposit_proposed_amount IS DISTINCT FROM OLD.deposit_amount THEN
       RAISE EXCEPTION 'BOOKING_DEPOSIT_INVALID'
         USING ERRCODE = '42501', DETAIL = 'deposit proposal requires awaiting_deposit and exact deposit amount match';
+    END IF;
+    RETURN NEW;
+  END IF;
+
+  -- Late payment arrival on a recently expired booking (expired -> late_received): allowed for human editors or system worker,
+  -- never AI/MCP; strictly keeps status = 'deposit_expired' so the released slot is NOT revived without human review.
+  IF OLD.deposit_status = 'expired' AND NEW.deposit_status = 'late_received' THEN
+    IF v_actor NOT IN ('user', 'system') OR (v_actor = 'user' AND ludy_kernel.ctx_user_id() IS NULL) THEN
+      RAISE EXCEPTION 'BOOKING_DEPOSIT_HUMAN_ONLY'
+        USING ERRCODE = '42501', DETAIL = 'AI coworkers cannot stage late booking deposit arrivals';
+    END IF;
+    IF OLD.status <> 'deposit_expired'
+       OR NEW.status <> 'deposit_expired'
+       OR NEW.deposit_proposed_at IS NULL
+       OR NEW.deposit_proposed_source IS NULL
+       OR NEW.deposit_proposed_ref_id IS NULL
+       OR NEW.deposit_proposed_amount IS DISTINCT FROM OLD.deposit_amount THEN
+      RAISE EXCEPTION 'BOOKING_DEPOSIT_INVALID'
+        USING ERRCODE = '42501', DETAIL = 'late deposit arrival requires deposit_expired status and exact deposit amount match';
+    END IF;
+    RETURN NEW;
+  END IF;
+
+  -- Strictly human-only refund marking on a late payment (late_received -> refund_marked).
+  IF OLD.deposit_status = 'late_received' AND NEW.deposit_status = 'refund_marked' THEN
+    IF v_actor IS DISTINCT FROM 'user' OR ludy_kernel.ctx_user_id() IS NULL THEN
+      RAISE EXCEPTION 'BOOKING_DEPOSIT_HUMAN_ONLY'
+        USING ERRCODE = '42501', DETAIL = 'only a human user may mark a late booking deposit for refund';
+    END IF;
+    IF OLD.status <> 'deposit_expired'
+       OR NEW.status <> 'deposit_expired'
+       OR NEW.deposit_refund_marked_at IS NULL
+       OR NEW.deposit_refund_marked_by IS DISTINCT FROM ludy_kernel.ctx_user_id() THEN
+      RAISE EXCEPTION 'BOOKING_DEPOSIT_INVALID'
+        USING ERRCODE = '42501', DETAIL = 'marking a late deposit for refund requires deposit_expired status and confirming user';
     END IF;
     RETURN NEW;
   END IF;
@@ -406,6 +481,8 @@ BEGIN
        OR NEW.deposit_paid_source IS DISTINCT FROM OLD.deposit_paid_source
        OR NEW.deposit_paid_ref_id IS DISTINCT FROM OLD.deposit_paid_ref_id
        OR NEW.deposit_paid_amount IS DISTINCT FROM OLD.deposit_paid_amount
+       OR NEW.deposit_refund_marked_at IS DISTINCT FROM OLD.deposit_refund_marked_at
+       OR NEW.deposit_refund_marked_by IS DISTINCT FROM OLD.deposit_refund_marked_by
        OR NEW.deposit_expired_at IS DISTINCT FROM OLD.deposit_expired_at THEN
       RAISE EXCEPTION 'BOOKING_DEPOSIT_INVALID'
         USING ERRCODE = '42501', DETAIL = 'cancelling a pending deposit hold cannot mutate deposit settlement columns';
@@ -427,6 +504,8 @@ BEGIN
      AND NEW.deposit_paid_source IS NOT DISTINCT FROM OLD.deposit_paid_source
      AND NEW.deposit_paid_ref_id IS NOT DISTINCT FROM OLD.deposit_paid_ref_id
      AND NEW.deposit_paid_amount IS NOT DISTINCT FROM OLD.deposit_paid_amount
+     AND NEW.deposit_refund_marked_at IS NOT DISTINCT FROM OLD.deposit_refund_marked_at
+     AND NEW.deposit_refund_marked_by IS NOT DISTINCT FROM OLD.deposit_refund_marked_by
      AND NEW.deposit_expired_at IS NOT DISTINCT FROM OLD.deposit_expired_at THEN
     RETURN NEW;
   END IF;

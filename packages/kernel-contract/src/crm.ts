@@ -23,7 +23,7 @@ export const EVENT_TYPE_DUE_BACK_DAYS_MAX = 365;
 // Opt-in VND booking deposit constants (#12388, Wave F2).
 export const BOOKING_DEPOSIT_PAYMENT_CODE_PREFIX = 'LDYDL' as const;
 export const BOOKING_DEPOSIT_PAYMENT_CODE_PATTERN = /^LDYDL[A-Z0-9]{8}$/;
-export const BOOKING_DEPOSIT_STATUSES = ['none', 'pending', 'proposed', 'paid', 'expired'] as const;
+export const BOOKING_DEPOSIT_STATUSES = ['none', 'pending', 'proposed', 'paid', 'expired', 'late_received', 'refund_marked'] as const;
 export type BookingDepositStatus = (typeof BOOKING_DEPOSIT_STATUSES)[number];
 export const BOOKING_DEPOSIT_MATCH_SOURCES = ['bank_feed', 'payment_collection'] as const;
 export type BookingDepositMatchSource = (typeof BOOKING_DEPOSIT_MATCH_SOURCES)[number];
@@ -486,6 +486,7 @@ export const zBookingItem = z.strictObject({
       paidAt: z.string().nullable(),
       paidSource: z.enum(BOOKING_DEPOSIT_PAID_SOURCES).nullable(),
       paidAmount: z.string().nullable(),
+      refundMarkedAt: z.string().nullable().optional(),
       remindedAt: z.string().nullable(),
     })
     .nullable()
@@ -535,6 +536,7 @@ export const zBookingDepositInfo = z.strictObject({
   paidAt: z.string().nullable(),
   paidSource: z.enum(BOOKING_DEPOSIT_PAID_SOURCES).nullable(),
   paidAmount: z.string().nullable(),
+  refundMarkedAt: z.string().nullable().optional(),
   remindedAt: z.string().nullable(),
   bankNote: z.string().nullable(),
   vietQr: zPublicBookingDepositVietQr.nullable(),
@@ -554,6 +556,12 @@ export const zBookingDepositDismiss = z.strictObject({
 });
 export type BookingDepositDismissInput = z.infer<typeof zBookingDepositDismiss>;
 
+export const zBookingDepositResolveLate = z.strictObject({
+  bookingId: zId,
+  action: z.enum(['rebook', 'mark_refund']),
+});
+export type BookingDepositResolveLateInput = z.infer<typeof zBookingDepositResolveLate>;
+
 export const zBookingDepositSyncMatches = z.strictObject({
   bookingId: zId.optional(),
   referenceId: z.string().trim().min(1).max(128).optional(),
@@ -564,6 +572,8 @@ export const zBookingDepositSyncMatchesResult = z.strictObject({
   checked: z.number().int().min(0),
   proposed: z.number().int().min(0),
   proposedBookingIds: z.array(zId),
+  lateReceived: z.number().int().min(0).optional(),
+  lateReceivedBookingIds: z.array(zId).optional(),
 });
 export type BookingDepositSyncMatchesResult = z.infer<typeof zBookingDepositSyncMatchesResult>;
 
@@ -626,6 +636,7 @@ export type FinanceBookingDepositMatchItem = z.infer<typeof zFinanceBookingDepos
 export const zFinanceBookingDepositMatchResult = z.strictObject({
   matches: z.array(zFinanceBookingDepositMatchItem),
   collectedBookingIds: z.array(zId).optional(),
+  truncated: z.boolean().optional(),
 });
 export type FinanceBookingDepositMatchResult = z.infer<typeof zFinanceBookingDepositMatchResult>;
 

@@ -16,7 +16,7 @@
 //     org/module `kill_switch`, `conversation_setting.auto_draft`) with 100% deterministic AI-off fallback parity.
 //   - Cross-org tenant isolation across deposit RPCs.
 // Set LUDY_TEST_ADMIN_URL or CROVE_TEST_ADMIN_URL to a superuser URL; each run makes its own database.
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -25,12 +25,14 @@ import { migrate } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import {
   BOOKING_DEPOSIT_PAYMENT_CODE_PATTERN,
+  GOOGLE_CALENDAR_EVENTS_SCOPE,
+  calendarBinding,
   type BookingDepositInfo,
   type BookingDepositSyncMatchesResult,
   type EngageWakeCrm,
   type EventType,
 } from '@ludy/kernel-contract';
-import { Runtime, type UserActor } from '@ludy/kernel-runtime';
+import { CredentialVault, Runtime, parseVaultKey, type UserActor } from '@ludy/kernel-runtime';
 import { crmCommands, crmQueries } from '@ludy/mod-crm';
 import { financeCommands, financeQueries } from '@ludy/mod-finance';
 import { DraftBudget } from '../../src/ai-draft-limit.ts';
@@ -668,5 +670,348 @@ suite('Booking Deposits, VietQR Hold & Dy Reminder Invariants (#12388)', () => {
       execute: (cmd, input) => worker.execute(cmd, input, { actor: SYSTEM, orgId: o.orgId }),
     });
     expect(renderedAfterPaid).toBeNull();
+  });
+
+  it('protects paid/partial holds during expiry sweep, queues deposit_hold mails, resolves late payments safely, and preserves cross-host Google Meet', async () => {
+    const o = await seedOrg('late-meet');
+    const from = new Date(Date.now() + 2 * 86_400_000);
+    const to = new Date(from.getTime() + 21 * 86_400_000);
+    const page = await bookingView(rt, o.orgSlug, o.depositType.slug, { from: from.toISOString(), to: to.toISOString() });
+    // Pick one slot per distinct day so o.depositType's dailyLimit (2/day) never interferes.
+    const distinctDaySlots: Array<{ start: string; end: string }> = [];
+    const seenDays = new Set<string>();
+    for (const s of page!.slots) {
+      const day = s.start.slice(0, 10);
+      if (!seenDays.has(day)) {
+        seenDays.add(day);
+        distinctDaySlots.push(s);
+      }
+    }
+    expect(distinctDaySlots.length).toBeGreaterThanOrEqual(5);
+
+    async function createHeldBooking(slotIdx: number, tag: string) {
+      const slot = distinctDaySlots[slotIdx]!;
+      const req = await bookingRequest(rt, o.orgSlug, o.depositType.slug, {
+        startsAt: slot.start,
+        name: `Guest ${tag}`,
+        email: `${tag}@example.com`,
+        timeZone: 'Asia/Ho_Chi_Minh',
+      });
+      expect(req).not.toBeNull();
+      const row = await admin((c) =>
+        c
+          .query<{ id: string }>('SELECT id FROM ludy_crm.booking WHERE org_id = $1 AND email = $2 ORDER BY created_at DESC LIMIT 1', [o.orgId, `${tag}@example.com`])
+          .then((r) => r.rows[0]!),
+      );
+      await worker.execute('crm.booking.confirm', { bookingId: row.id }, { actor: SYSTEM, orgId: o.orgId });
+      const info = await rt.query<BookingDepositInfo>('crm.booking.deposit_info', { bookingId: row.id }, { actor: asUser(o.owner), orgId: o.orgId });
+      return { bookingId: row.id, token: req!.token, paymentCode: info.paymentCode!, slot };
+    }
+
+    // 1. Hold creation queues deposit_hold mails to visitor (with manage/VietQR link) and host (no .ics).
+    const bBankSweep = await createHeldBooking(0, 'sweep-bank');
+    const holdMails = await admin((c) =>
+      c
+        .query<{ id: string; subject: string; payload: Record<string, unknown> }>(
+          `SELECT id, subject, payload FROM ludy_kernel.mail_message
+           WHERE org_id = $1 AND source = 'crm.booking.deposit_hold' AND payload ->> 'bookingId' = $2`,
+          [o.orgId, bBankSweep.bookingId],
+        )
+        .then((r) => r.rows),
+    );
+    expect(holdMails.map((m) => m.payload.recipient).sort()).toEqual(['host', 'visitor']);
+    const visitorHoldMail = holdMails.find((m) => m.payload.recipient === 'visitor')!;
+    const renderedHold = await renderBookingMail({
+      messageId: visitorHoldMail.id,
+      inboundAddress: null,
+      payload: visitorHoldMail.payload,
+      subject: visitorHoldMail.subject,
+      publicUrl: 'https://app.ludy.vn',
+      brand: 'Ludy',
+      execute: (cmd, input) => worker.execute(cmd, input, { actor: SYSTEM, orgId: o.orgId }),
+    });
+    expect(renderedHold).not.toBeNull();
+    expect(renderedHold!.attachments).toBeUndefined();
+    expect(renderedHold!.text).toContain(bBankSweep.paymentCode);
+    expect(renderedHold!.text).toContain('#m=');
+
+    // 2. Sweep payment protection:
+    //    - Exact bank credit arriving before sweep stages 'proposed' instead of expiring.
+    //    - Live Tingee paid intent stages 'proposed' instead of expiring.
+    //    - Live Tingee partial intent protects the hold from expiring (remains pending).
+    const bTingeeSweep = await createHeldBooking(1, 'sweep-tingee');
+    const bPartialSweep = await createHeldBooking(2, 'sweep-partial');
+
+    const sweepBankLineId = randomUUID();
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_finance.bank_line
+           (org_id, id, legal_entity_id, bank_account, import_id, position, value_date, description, amount, bank_ref, dedupe_key, ambiguous)
+         VALUES ($1, $2, $3, '1121', $4, 1, (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date, $5, 250000, NULL, $6, false)`,
+        [o.orgId, sweepBankLineId, o.legalEntityId, randomUUID(), `COC ${bBankSweep.paymentCode}`, `dedupe-${sweepBankLineId}`],
+      ),
+    );
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_finance.payment_collection_intent
+           (org_id, id, legal_entity_id, provider, reference_kind, reference_id, amount, paid_amount, currency, status, description, qr_data, payment_url, paid_at)
+         VALUES ($1, $2, $3, 'tingee', 'deposit', $4, 250000, 250000, 'VND', 'paid', 'Paid Tingee deposit', 'QR', 'https://pay.tingee.vn/paid', now())`,
+        [o.orgId, randomUUID(), o.legalEntityId, bTingeeSweep.bookingId],
+      ),
+    );
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_finance.payment_collection_intent
+           (org_id, id, legal_entity_id, provider, reference_kind, reference_id, amount, paid_amount, currency, status, description, qr_data, payment_url)
+         VALUES ($1, $2, $3, 'tingee', 'deposit', $4, 250000, 100000, 'VND', 'partial', 'Partial Tingee deposit', 'QR', 'https://pay.tingee.vn/partial')`,
+        [o.orgId, randomUUID(), o.legalEntityId, bPartialSweep.bookingId],
+      ),
+    );
+    await admin((c) =>
+      c.query(
+        `UPDATE ludy_crm.booking SET deposit_expires_at = now() - interval '2 minutes'
+         WHERE org_id = $1 AND id = ANY($2::uuid[])`,
+        [o.orgId, [bBankSweep.bookingId, bTingeeSweep.bookingId, bPartialSweep.bookingId]],
+      ),
+    );
+
+    const protectedSweep = await worker.execute<{ expired: number; proposed?: number }>(
+      'crm.booking.expire_deposits',
+      {},
+      { actor: SYSTEM, orgId: o.orgId },
+    );
+    expect(protectedSweep.expired).toBe(0);
+    expect(protectedSweep.proposed).toBe(2);
+
+    const bankSweepState = await rt.query<BookingDepositInfo>('crm.booking.deposit_info', { bookingId: bBankSweep.bookingId }, { actor: asUser(o.owner), orgId: o.orgId });
+    const tingeeSweepState = await rt.query<BookingDepositInfo>('crm.booking.deposit_info', { bookingId: bTingeeSweep.bookingId }, { actor: asUser(o.owner), orgId: o.orgId });
+    const partialSweepState = await rt.query<BookingDepositInfo>('crm.booking.deposit_info', { bookingId: bPartialSweep.bookingId }, { actor: asUser(o.owner), orgId: o.orgId });
+    expect(bankSweepState.bookingStatus).toBe('awaiting_deposit');
+    expect(bankSweepState.depositStatus).toBe('proposed');
+    expect(tingeeSweepState.bookingStatus).toBe('awaiting_deposit');
+    expect(tingeeSweepState.depositStatus).toBe('proposed');
+    expect(partialSweepState.bookingStatus).toBe('awaiting_deposit');
+    expect(partialSweepState.depositStatus).toBe('pending');
+    expect(partialSweepState.hasPartialCollection).toBe(true);
+
+    // Once bBankSweep is proposed, re-rendering its stale deposit_hold mail returns null (fail-closed send-time guard).
+    const renderedHoldAfterProposed = await renderBookingMail({
+      messageId: visitorHoldMail.id,
+      inboundAddress: null,
+      payload: visitorHoldMail.payload,
+      subject: visitorHoldMail.subject,
+      publicUrl: 'https://app.ludy.vn',
+      brand: 'Ludy',
+      execute: (cmd, input) => worker.execute(cmd, input, { actor: SYSTEM, orgId: o.orgId }),
+    });
+    expect(renderedHoldAfterProposed).toBeNull();
+
+    // 3. Late payment after expiry (bank_feed AND live Tingee):
+    //    - Sync records 'late_received' WITHOUT reviving the released slot.
+    //    - Human-only resolve_late_deposit('rebook') succeeds when free, fails BOOKING_TIME_TAKEN when occupied.
+    //    - Human-only resolve_late_deposit('mark_refund') marks 'refund_marked' and rejects system actors.
+    const bLateBank = await createHeldBooking(3, 'late-bank');
+    const bLateTingee = await createHeldBooking(4, 'late-tingee');
+    await admin((c) =>
+      c.query(
+        `UPDATE ludy_crm.booking SET deposit_expires_at = now() - interval '2 minutes'
+         WHERE org_id = $1 AND id = ANY($2::uuid[])`,
+        [o.orgId, [bLateBank.bookingId, bLateTingee.bookingId]],
+      ),
+    );
+    const expiredTwo = await worker.execute<{ expired: number; bookingIds: string[] }>(
+      'crm.booking.expire_deposits',
+      {},
+      { actor: SYSTEM, orgId: o.orgId },
+    );
+    expect(expiredTwo.expired).toBe(2);
+    expect(expiredTwo.bookingIds.sort()).toEqual([bLateBank.bookingId, bLateTingee.bookingId].sort());
+
+    // Outbox must carry crm.booking.deposit_expired for immediate calendar write-back.
+    const expiredOutbox = await admin((c) =>
+      c
+        .query<{ n: string }>(
+          "SELECT count(*)::text AS n FROM ludy_kernel.outbox WHERE org_id = $1 AND event_type = 'crm.booking.deposit_expired'",
+          [o.orgId],
+        )
+        .then((r) => Number(r.rows[0]!.n)),
+    );
+    expect(expiredOutbox).toBeGreaterThanOrEqual(2);
+
+    // Payment arrives AFTER expiry for both bookings.
+    const lateBankLineId = randomUUID();
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_finance.bank_line
+           (org_id, id, legal_entity_id, bank_account, import_id, position, value_date, description, amount, bank_ref, dedupe_key, ambiguous)
+         VALUES ($1, $2, $3, '1121', $4, 1, (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date, $5, 250000, NULL, $6, false)`,
+        [o.orgId, lateBankLineId, o.legalEntityId, randomUUID(), `LATE ${bLateBank.paymentCode}`, `dedupe-${lateBankLineId}`],
+      ),
+    );
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_finance.payment_collection_intent
+           (org_id, id, legal_entity_id, provider, reference_kind, reference_id, amount, paid_amount, currency, status, description, qr_data, payment_url, paid_at)
+         VALUES ($1, $2, $3, 'tingee', 'deposit', $4, 250000, 250000, 'VND', 'paid', 'Late Tingee deposit', 'QR', 'https://pay.tingee.vn/late', now())`,
+        [o.orgId, randomUUID(), o.legalEntityId, bLateTingee.bookingId],
+      ),
+    );
+
+    const lateSync = await rt.execute<BookingDepositSyncMatchesResult>(
+      'crm.booking.sync_deposit_matches',
+      {},
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    expect(lateSync.lateReceived).toBe(2);
+    expect([...(lateSync.lateReceivedBookingIds ?? [])].sort()).toEqual([bLateBank.bookingId, bLateTingee.bookingId].sort());
+
+    const latePublic = await bookingStatus(rt, o.orgSlug, o.depositType.slug, { token: bLateBank.token });
+    expect(latePublic?.status).toBe('deposit_expired');
+    expect(latePublic?.deposit?.status).toBe('late_received');
+    expect(latePublic?.deposit?.vietQr).toBeNull();
+    expect(latePublic?.deposit?.bankNote).toBeNull();
+
+    // System actor cannot resolve late deposit (human-only).
+    await expect(
+      worker.execute('crm.booking.resolve_late_deposit', { bookingId: bLateBank.bookingId, action: 'rebook' }, { actor: SYSTEM, orgId: o.orgId }),
+    ).rejects.toThrow();
+
+    // Rebooking succeeds when slot is still free -> transitions to confirmed + paid!
+    const rebooked = await rt.execute<BookingDepositInfo>(
+      'crm.booking.resolve_late_deposit',
+      { bookingId: bLateBank.bookingId, action: 'rebook' },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    expect(rebooked.bookingStatus).toBe('confirmed');
+    expect(rebooked.depositStatus).toBe('paid');
+
+    // Occupy bLateTingee's slot with a new booking -> rebook MUST fail BOOKING_TIME_TAKEN, then mark_refund succeeds.
+    const reqTakeSlot = await bookingRequest(rt, o.orgSlug, o.depositType.slug, {
+      startsAt: bLateTingee.slot.start,
+      name: 'Slot Taker',
+      email: 'slot-taker@example.com',
+      timeZone: 'Asia/Ho_Chi_Minh',
+    });
+    expect(reqTakeSlot).not.toBeNull();
+    const takerId = await admin((c) =>
+      c
+        .query<{ id: string }>("SELECT id FROM ludy_crm.booking WHERE org_id = $1 AND email = 'slot-taker@example.com' ORDER BY created_at DESC LIMIT 1", [o.orgId])
+        .then((r) => r.rows[0]!.id),
+    );
+    await worker.execute('crm.booking.confirm', { bookingId: takerId }, { actor: SYSTEM, orgId: o.orgId });
+
+    await expect(
+      rt.execute('crm.booking.resolve_late_deposit', { bookingId: bLateTingee.bookingId, action: 'rebook' }, { actor: asUser(o.owner), orgId: o.orgId }),
+    ).rejects.toMatchObject({ code: 'BOOKING_TIME_TAKEN' });
+
+    const refundMarked = await rt.execute<BookingDepositInfo>(
+      'crm.booking.resolve_late_deposit',
+      { bookingId: bLateTingee.bookingId, action: 'mark_refund' },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    expect(refundMarked.bookingStatus).toBe('deposit_expired');
+    expect(refundMarked.depositStatus).toBe('refund_marked');
+    expect(refundMarked.refundMarkedAt).toBeTruthy();
+
+    // 4. Cross-host Google Meet confirmation: owner confirms deposit for a DIFFERENT member host who has
+    //    an active Google calendar_connection (write_back = true). System-context crm.booking.deposit_meet_prepare
+    //    sees the host's connection and sets calendar_event.conference = true instead of marking meeting_state = 'failed'.
+    const memberHost = await upsertIdentity(db, {
+      issuer: 'inv-booking-dep-12388',
+      subject: `host-meet-${randomUUID()}`,
+      email: `host-meet-${randomUUID().slice(0, 8)}@inv-dep.test`,
+      name: 'Chuyên viên Meet',
+    });
+    await admin((c) =>
+      c.query("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')", [o.orgId, memberHost]),
+    );
+    await rt.execute(
+      'kernel.calendar.hours.save',
+      { timeZone: 'Asia/Ho_Chi_Minh', windows: [1, 2, 3, 4, 5, 6, 7].map((weekday) => ({ weekday, start: 0, end: 1440 })) },
+      { actor: asUser(memberHost), orgId: o.orgId },
+    );
+    const vault = new CredentialVault([parseVaultKey(randomBytes(32).toString('base64'))]);
+    const googleAccount = `${randomUUID().slice(0, 8)}@gmail.test`;
+    const sealed = vault.seal(JSON.stringify({ accessToken: 'a', refreshToken: 'r' }), calendarBinding(o.orgId, 'google', googleAccount));
+    const connected = await rt.execute<{ connectionId: string }>(
+      'kernel.calendar.connect',
+      {
+        provider: 'google',
+        externalAccount: googleAccount,
+        displayName: googleAccount,
+        scopes: ['https://www.googleapis.com/auth/calendar.freebusy', GOOGLE_CALENDAR_EVENTS_SCOPE],
+        expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+        credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') },
+      },
+      { actor: asUser(memberHost), orgId: o.orgId },
+    );
+    await rt.execute('kernel.calendar.write_back.set', { connectionId: connected.connectionId, enabled: true }, { actor: asUser(memberHost), orgId: o.orgId });
+
+    const meetDepositType = await rt.execute<EventType>(
+      'crm.event_type.create',
+      {
+        slug: 'meet-deposit',
+        title: 'Tư vấn Meet có đặt cọc',
+        description: null,
+        durationMin: 30,
+        bufferBeforeMin: 0,
+        bufferAfterMin: 0,
+        minNoticeMin: 0,
+        horizonDays: 60,
+        dailyLimit: null,
+        dueBackDays: null,
+        locationKind: 'google_meet',
+        locationValue: null,
+        hostUserId: memberHost,
+        assignment: 'single',
+        coHostUserIds: [],
+        depositRequired: true,
+        depositAmount: '250000',
+        depositCurrency: 'VND',
+        depositHoldMinutes: 30,
+      },
+      { actor: asUser(memberHost), orgId: o.orgId },
+    );
+    const meetSlot = await nextAvailableSlot(o.orgSlug, meetDepositType.slug);
+    const meetReq = await bookingRequest(rt, o.orgSlug, meetDepositType.slug, {
+      startsAt: meetSlot.start,
+      name: 'Meet Guest',
+      email: 'meet-guest@example.com',
+      timeZone: 'Asia/Ho_Chi_Minh',
+    });
+    expect(meetReq).not.toBeNull();
+    const meetBookingId = await admin((c) =>
+      c
+        .query<{ id: string }>("SELECT id FROM ludy_crm.booking WHERE org_id = $1 AND email = 'meet-guest@example.com' ORDER BY created_at DESC LIMIT 1", [o.orgId])
+        .then((r) => r.rows[0]!.id),
+    );
+    await worker.execute('crm.booking.confirm', { bookingId: meetBookingId }, { actor: SYSTEM, orgId: o.orgId });
+
+    // Owner (NOT memberHost) confirms the deposit manually; meeting_state stays 'pending' (NOT 'failed').
+    await rt.execute('crm.booking.confirm_deposit', { bookingId: meetBookingId, mode: 'manual' }, { actor: asUser(o.owner), orgId: o.orgId });
+    const afterOwnerConfirm = await admin((c) =>
+      c
+        .query<{ status: string; meeting_state: string; calendar_event_id: string }>(
+          'SELECT status, meeting_state, calendar_event_id FROM ludy_crm.booking WHERE org_id = $1 AND id = $2',
+          [o.orgId, meetBookingId],
+        )
+        .then((r) => r.rows[0]!),
+    );
+    expect(afterOwnerConfirm.status).toBe('confirmed');
+    expect(afterOwnerConfirm.meeting_state).toBe('pending');
+
+    // System worker runs crm.booking.deposit_meet_prepare -> sees memberHost's Google connection & enables conference!
+    const prepared = await worker.execute<{ bookingId: string; meetingState: string }>(
+      'crm.booking.deposit_meet_prepare',
+      { bookingId: meetBookingId },
+      { actor: SYSTEM, orgId: o.orgId },
+    );
+    expect(prepared.meetingState).toBe('pending');
+    const calEv = await admin((c) =>
+      c
+        .query<{ conference: boolean }>('SELECT conference FROM ludy_kernel.calendar_event WHERE org_id = $1 AND id = $2', [o.orgId, afterOwnerConfirm.calendar_event_id])
+        .then((r) => r.rows[0]!),
+    );
+    expect(calEv.conference).toBe(true);
   });
 });

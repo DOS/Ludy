@@ -383,10 +383,11 @@ type BookingJob =
   // A member who left the org or whose role changed (#1382): their booking feed may need revoking.
   | { orgId: string; memberEventId: string };
 
-// A booking waiting for its Google Meet (C7, #1375): settled as failed when no outcome came in time.
+// A booking waiting for its Google Meet (C7, #1375), or checking host Meet readiness after human deposit confirmation (#12388).
 interface BookingMeetJob {
   orgId: string;
   bookingId: string;
+  action?: 'check_meet' | 'timeout';
 }
 // How long a booking may wait for its Meet before it goes on without one (the mails wait for the outcome).
 const BOOKING_MEET_WAIT_SECONDS = 180;
@@ -2004,6 +2005,10 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     // holding back go out with the type's fixed link, if it has one. A booking whose Meet was settled meanwhile is left alone.
     await boss.work<BookingMeetJob>(QUEUES.crmBookingMeet, { batchSize: 1 }, async ([job]) => {
       if (!job) return;
+      if (job.data.action === 'check_meet') {
+        await deps.runtime.execute('crm.booking.deposit_meet_prepare', { bookingId: job.data.bookingId }, { actor: { type: 'system', component: 'crm.booking' }, orgId: job.data.orgId });
+        return;
+      }
       await deps.runtime.execute('crm.booking.meeting_settle', { bookingId: job.data.bookingId, url: null }, { actor: { type: 'system', component: 'crm.booking' }, orgId: job.data.orgId });
     });
     // Reminders (#1319): a job per booking, time and lead, run when it is due; the command mails only while the booking
@@ -6410,6 +6415,16 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                   retryBackoff: true,
                 });
               }
+              // A booking confirmed via human deposit confirmation whose host Google Meet readiness must be checked in system context (#12388).
+              if (crm && row.type === 'crm.booking.deposit_meet_check') {
+                const bookingId = String(row.payload.booking_id);
+                return boss.send(QUEUES.crmBookingMeet, { orgId: row.org_id, bookingId, action: 'check_meet' } satisfies BookingMeetJob, {
+                  singletonKey: jobKey(row.org_id, QUEUES.crmBookingMeet, `check:${bookingId}`),
+                  retryLimit: BOOKING_RETRY_LIMIT,
+                  retryDelay: 10,
+                  retryBackoff: true,
+                });
+              }
               // A booking waiting for its Google Meet (C7, #1375): the job that settles it as failed if the Meet has not come by then.
               if (crm && row.type === 'crm.booking.meeting_pending') {
                 const bookingId = String(row.payload.booking_id);
@@ -6421,13 +6436,11 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                   retryBackoff: true,
                 });
               }
-              // A booking confirmed, moved or cancelled (#2124), or a connection's to-do write-back flags toggled (#6753): the
-              // events of the org's write-back connections are made to match it, beside whatever else the event starts. Ongoing
-              // R1 internal to-do timeblock changes sync via calendarSweep rather than direct outbox-to-egress triggers. One job
-              // per event; the jobs name the org only.
+              // A booking confirmed, moved, cancelled (#2124), or expired after unpaid deposit hold (#12388), or a connection's
+              // to-do write-back flags toggled (#6753): the events of the org's write-back connections are made to match it.
               if (
                 calendarWriteBackOn &&
-                ((crm && (row.type === 'crm.booking.scheduled' || row.type === 'crm.booking.cancelled')) ||
+                ((crm && (row.type === 'crm.booking.scheduled' || row.type === 'crm.booking.cancelled' || row.type === 'crm.booking.deposit_expired')) ||
                   row.type === 'kernel.calendar.write_back_changed')
               ) {
                 await boss.send(QUEUES.calendarWriteback, { orgId: row.org_id } satisfies CalendarWriteBackJob, {

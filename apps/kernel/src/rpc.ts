@@ -7147,6 +7147,7 @@ export function createRpcHandler(
         ),
         confirmDeposit: os.crm.bookings.confirmDeposit.handler(crmCommand('crm.booking.confirm_deposit')),
         dismissDepositProposal: os.crm.bookings.dismissDepositProposal.handler(crmCommand('crm.booking.dismiss_deposit_proposal')),
+        resolveLateDeposit: os.crm.bookings.resolveLateDeposit.handler(crmCommand('crm.booking.resolve_late_deposit')),
         syncDepositMatches: os.crm.bookings.syncDepositMatches.handler(crmCommand('crm.booking.sync_deposit_matches')),
         sendDepositReminder: os.crm.bookings.sendDepositReminder.handler(crmCommand('crm.booking.send_deposit_reminder')),
         draftDepositReminder: os.crm.bookings.draftDepositReminder.handler(({ context, input }) =>

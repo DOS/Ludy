@@ -87,17 +87,26 @@ function PublicBookingDepositPanel({
   const currency = deposit.currency || 'VND';
   const amountLabel = deposit.amount ? formatMoney(deposit.amount, locale, currency) : '';
   const isPaid = deposit.status === 'paid';
-  const isExpired = bookingStatus === 'deposit_expired' || deposit.status === 'expired' || (bookingStatus === 'awaiting_deposit' && deposit.status === 'pending' && Number.isFinite(expiresMs) && remainingMs <= 0);
+  const isLateReceived = deposit.status === 'late_received';
+  const isRefundMarked = deposit.status === 'refund_marked';
+  const isExpired =
+    !isLateReceived &&
+    !isRefundMarked &&
+    (bookingStatus === 'deposit_expired' ||
+      deposit.status === 'expired' ||
+      (bookingStatus === 'awaiting_deposit' && deposit.status === 'pending' && Number.isFinite(expiresMs) && remainingMs <= 0));
   const hasPartial = deposit.hasPartialCollection === true;
   const isProposedOrPaidIntent =
     !isPaid &&
+    !isLateReceived &&
+    !isRefundMarked &&
     !isExpired &&
     bookingStatus === 'awaiting_deposit' &&
     (deposit.status === 'proposed' || deposit.paymentCollection?.status === 'paid');
-  const isPartialOnly = !isPaid && !isExpired && bookingStatus === 'awaiting_deposit' && !isProposedOrPaidIntent && hasPartial;
+  const isPartialOnly = !isPaid && !isLateReceived && !isRefundMarked && !isExpired && bookingStatus === 'awaiting_deposit' && !isProposedOrPaidIntent && hasPartial;
   const isAwaitingConfirm = isProposedOrPaidIntent;
 
-  const canPay = bookingStatus === 'awaiting_deposit' && deposit.status === 'pending' && !isExpired && !isAwaitingConfirm && !hasPartial;
+  const canPay = bookingStatus === 'awaiting_deposit' && deposit.status === 'pending' && !isExpired && !isAwaitingConfirm && !hasPartial && !isLateReceived && !isRefundMarked;
   const pc = canPay ? deposit.paymentCollection : null;
   const pcQrSvg = pc && pc.status === 'pending' && pc.qrData ? safeQrSvgPath(pc.qrData, 2) : null;
   const pcPayUrl = pc && pc.status === 'pending' && isSafeHttpsUrl(pc.paymentUrl) ? pc.paymentUrl : null;
@@ -118,18 +127,22 @@ function PublicBookingDepositPanel({
         <div className="flex flex-wrap items-center gap-2">
           <h2 className="text-sm font-semibold text-foreground">{t('deposit.title')}</h2>
           <Badge
-            variant={isPaid ? 'success' : isExpired ? 'outline' : 'warning'}
+            variant={isPaid ? 'success' : isExpired || isRefundMarked ? 'outline' : 'warning'}
             data-testid="public-booking-deposit-status"
           >
             {isPaid
               ? t('deposit.statusPaid')
-              : isExpired
-                ? t('deposit.statusExpired')
-                : isPartialOnly
-                  ? t('deposit.statusPartial')
-                  : isAwaitingConfirm
-                    ? t('deposit.statusProposed')
-                    : t('deposit.statusPending')}
+              : isLateReceived
+                ? t('deposit.statusLateReceived')
+                : isRefundMarked
+                  ? t('deposit.statusRefundMarked')
+                  : isExpired
+                    ? t('deposit.statusExpired')
+                    : isPartialOnly
+                      ? t('deposit.statusPartial')
+                      : isAwaitingConfirm
+                        ? t('deposit.statusProposed')
+                        : t('deposit.statusPending')}
           </Badge>
         </div>
         {amountLabel && (
@@ -160,6 +173,18 @@ function PublicBookingDepositPanel({
       {isPartialOnly && (
         <p className="text-sm text-foreground" role="status" data-testid="public-booking-deposit-partial">
           {t('deposit.partialMessage')}
+        </p>
+      )}
+
+      {isLateReceived && (
+        <p className="text-sm text-foreground" role="status" data-testid="public-booking-deposit-late-received">
+          {t('deposit.lateReceivedMessage')}
+        </p>
+      )}
+
+      {isRefundMarked && (
+        <p className="text-sm text-foreground" role="status" data-testid="public-booking-deposit-refund-marked">
+          {t('deposit.refundMarkedMessage')}
         </p>
       )}
 
@@ -477,9 +502,14 @@ function Followed({ path, token, when, onAgain }: { path: string; token: string;
     );
   }
   if (s.status === 'deposit_expired') {
+    const hasLatePayment = s.deposit?.status === 'late_received' || s.deposit?.status === 'refund_marked';
     return (
-      <div className="space-y-2" role="alert">
-        <p className="text-sm text-foreground">{t('deposit.expiredMessage')}</p>
+      <div className="space-y-3" role={hasLatePayment ? 'status' : 'alert'}>
+        {hasLatePayment && s.deposit ? (
+          <PublicBookingDepositPanel bookingStatus={s.status} deposit={s.deposit} />
+        ) : (
+          <p className="text-sm text-foreground">{t('deposit.expiredMessage')}</p>
+        )}
         <Button type="button" variant="outline" size="sm" className={PHONE_TARGET} onClick={onAgain}>
           {t('pickAnother')}
         </Button>
@@ -585,7 +615,12 @@ function Manage({ path, token, zone }: { path: string; token: string; zone: stri
   } else if (b.status === 'cancelled') {
     body = <p className="text-sm text-muted-foreground">{t('manage.isCancelled')}</p>;
   } else if (b.status === 'deposit_expired') {
-    body = <p className="text-sm text-muted-foreground">{t('deposit.expiredMessage')}</p>;
+    body =
+      b.deposit && (b.deposit.status === 'late_received' || b.deposit.status === 'refund_marked') ? (
+        <PublicBookingDepositPanel bookingStatus={b.status} deposit={b.deposit} />
+      ) : (
+        <p className="text-sm text-muted-foreground">{t('deposit.expiredMessage')}</p>
+      );
   } else if (b.status === 'awaiting_deposit') {
     body = <p className="text-sm text-muted-foreground">{t('deposit.slotHeldTitle')}</p>;
   } else if (!b.usable) {

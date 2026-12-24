@@ -133,7 +133,13 @@ export function BookingDetailSheet({
             )}
             {booking?.deposit && booking.deposit.status !== 'none' && (
               <Badge
-                variant={booking.deposit.status === 'paid' ? 'success' : booking.deposit.status === 'proposed' ? 'warning' : 'outline'}
+                variant={
+                  booking.deposit.status === 'paid'
+                    ? 'success'
+                    : booking.deposit.status === 'proposed' || booking.deposit.status === 'late_received'
+                      ? 'warning'
+                      : 'outline'
+                }
                 data-testid="booking-detail-deposit-badge"
               >
                 {t(`deposit.status.${booking.deposit.status}`)}

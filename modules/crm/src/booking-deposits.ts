@@ -17,7 +17,9 @@ import {
   zBookingDepositDismiss,
   zBookingDepositInfoQuery,
   zBookingDepositRemind,
+  zBookingDepositResolveLate,
   zBookingDepositSyncMatches,
+  zId,
   zPublicBookingDepositVietQr,
   type BookingDepositInfo,
   type BookingDepositMatchSource,
@@ -43,10 +45,14 @@ import {
   eventTypeOf,
   eventsOf,
   holdHosts,
+  hostsOf,
+  lockBooking,
+  lockHosts,
   meetReady,
   queueBookingMails,
   readableBooking,
   scheduled,
+  slotCheck,
   wallTime,
 } from './bookings.ts';
 import { isFinanceActive, resolveQuoteIssuerEntityId } from './quote-stock-catalog.ts';
@@ -55,6 +61,7 @@ const STAFF: readonly MemberRole[] = ['owner', 'admin', 'member'];
 const EXPIRE_BATCH_MAX = 200;
 const SYNC_BOOKINGS_MAX = 200;
 const SYNC_PAGES_MAX = 5;
+const LATE_MATCH_WINDOW_MS = 30 * 86_400_000;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const iso = (value: Date | string): string => new Date(value).toISOString();
@@ -155,6 +162,7 @@ async function loadBookingDepositInfo(
       'deposit_paid_at',
       'deposit_paid_source',
       'deposit_paid_amount',
+      'deposit_refund_marked_at',
       'deposit_reminded_at',
     ])
     .where('org_id', '=', ctx.orgId)
@@ -233,6 +241,7 @@ async function loadBookingDepositInfo(
     paidAt: row.deposit_paid_at ? iso(row.deposit_paid_at) : null,
     paidSource: (row.deposit_paid_source as BookingDepositPaidSource | null) ?? null,
     paidAmount: row.deposit_paid_amount !== null ? money(row.deposit_paid_amount).toFixed(0) : null,
+    refundMarkedAt: row.deposit_refund_marked_at ? iso(row.deposit_refund_marked_at) : null,
     remindedAt: row.deposit_reminded_at ? iso(row.deposit_reminded_at) : null,
     // Withhold bankNote whenever the hold is not actively payable or already has a partial/paid collection (#12388).
     bankNote: canShowPay && !hasPartialCollection ? (setting?.bank_note ?? null) : null,
@@ -255,17 +264,19 @@ export const bookingDepositInfo = defineQuery({
 
 // System-only hold expiry sweep (`crm.booking.expire_deposits`, #12388):
 // Releases up to 200 expired unpaid holds (`status = 'awaiting_deposit'`, `deposit_status = 'pending'`,
-// `deposit_expires_at <= now`) by cancelling their held calendar events and moving the booking to `deposit_expired`.
-// NEVER expires a booking whose deposit match is already staged (`deposit_status = 'proposed'`), or whose payment
-// already arrived in Finance (bank feed exact match or live Tingee paid/partial collection): exact matches are staged
-// as `proposed` and partial/paid collections are skipped so a customer who paid never loses their slot.
+// `deposit_expires_at <= now`) by cancelling their held calendar events and moving the booking to `deposit_expired`,
+// emitting `crm.booking.deposit_expired` so external calendar write-back removes the cancelled hold immediately.
+// NEVER expires a booking whose deposit match is already staged (`deposit_status = 'proposed'`), whose payment
+// already arrived in Finance (bank feed exact match or live Tingee paid/partial collection), or when the Finance
+// match lookup fails or is truncated (fail closed).
 export const bookingExpireDeposits = defineCommand({
   name: 'crm.booking.expire_deposits',
   input: z.strictObject({}),
-  risk: 'R1',
-  sideEffect: 'internal',
+  // Emits crm.booking.deposit_expired which feeds calendarWriteback (external calendar sync; derived risk R2).
+  risk: 'R2',
+  sideEffect: 'external',
   access: 'system',
-  handler: async (ctx): Promise<{ expired: number; bookingIds: string[]; proposed?: number }> => {
+  handler: async (ctx): Promise<{ expired: number; bookingIds: string[]; proposed?: number; truncated?: boolean }> => {
     const due = await ctx.trx
       .selectFrom('ludy_crm.booking')
       .select([
@@ -320,66 +331,73 @@ export const bookingExpireDeposits = defineCommand({
           const lookup = await ctx.query<FinanceBookingDepositMatchResult>('finance.bank.booking_deposit_matches', {
             bookings: candidates,
           });
-          if (lookup.status === 'ok') {
-            for (const cid of lookup.value.collectedBookingIds ?? []) {
-              protectedIds.add(cid);
+          // Fail closed if Finance lookup fails or hit its row-limit overflow so paid/partial holds are never released.
+          if (lookup.status !== 'ok' || lookup.value.truncated === true) {
+            ctx.audit({ expired: 0, bookingIds: [], truncated: true });
+            return { expired: 0, bookingIds: [], truncated: true };
+          }
+          for (const cid of lookup.value.collectedBookingIds ?? []) {
+            protectedIds.add(cid);
+          }
+          const byId = new Map(due.map((r) => [r.id, r]));
+          const matchRefIds = [...new Set(lookup.value.matches.map((m) => m.refId))];
+          const claimedRows =
+            matchRefIds.length > 0
+              ? await ctx.trx
+                  .selectFrom('ludy_crm.booking')
+                  .select(['id', 'deposit_status', 'deposit_proposed_source', 'deposit_proposed_ref_id', 'deposit_paid_source', 'deposit_paid_ref_id'])
+                  .where('org_id', '=', ctx.orgId)
+                  .where((eb) =>
+                    eb.or([
+                      eb.and([eb('deposit_status', 'in', ['proposed', 'late_received', 'refund_marked']), eb('deposit_proposed_ref_id', 'in', matchRefIds)]),
+                      eb.and([eb('deposit_status', '=', 'paid'), eb('deposit_paid_ref_id', 'in', matchRefIds)]),
+                    ]),
+                  )
+                  .execute()
+              : [];
+          const claimedByRef = new Map<string, string>();
+          for (const c of claimedRows) {
+            if (
+              (c.deposit_status === 'proposed' || c.deposit_status === 'late_received' || c.deposit_status === 'refund_marked') &&
+              c.deposit_proposed_source &&
+              c.deposit_proposed_ref_id
+            ) {
+              claimedByRef.set(`${c.deposit_proposed_source}:${c.deposit_proposed_ref_id}`, c.id);
             }
-            const byId = new Map(due.map((r) => [r.id, r]));
-            const matchRefIds = [...new Set(lookup.value.matches.map((m) => m.refId))];
-            const claimedRows =
-              matchRefIds.length > 0
-                ? await ctx.trx
-                    .selectFrom('ludy_crm.booking')
-                    .select(['id', 'deposit_status', 'deposit_proposed_source', 'deposit_proposed_ref_id', 'deposit_paid_source', 'deposit_paid_ref_id'])
-                    .where('org_id', '=', ctx.orgId)
-                    .where((eb) =>
-                      eb.or([
-                        eb.and([eb('deposit_status', '=', 'proposed'), eb('deposit_proposed_ref_id', 'in', matchRefIds)]),
-                        eb.and([eb('deposit_status', '=', 'paid'), eb('deposit_paid_ref_id', 'in', matchRefIds)]),
-                      ]),
-                    )
-                    .execute()
-                : [];
-            const claimedByRef = new Map<string, string>();
-            for (const c of claimedRows) {
-              if (c.deposit_status === 'proposed' && c.deposit_proposed_source && c.deposit_proposed_ref_id) {
-                claimedByRef.set(`${c.deposit_proposed_source}:${c.deposit_proposed_ref_id}`, c.id);
-              }
-              if (c.deposit_status === 'paid' && c.deposit_paid_source && c.deposit_paid_ref_id) {
-                claimedByRef.set(`${c.deposit_paid_source}:${c.deposit_paid_ref_id}`, c.id);
-              }
+            if (c.deposit_status === 'paid' && c.deposit_paid_source && c.deposit_paid_ref_id) {
+              claimedByRef.set(`${c.deposit_paid_source}:${c.deposit_paid_ref_id}`, c.id);
             }
-            for (const match of lookup.value.matches) {
-              const row = byId.get(match.bookingId);
-              if (!row || row.deposit_amount === null) continue;
-              if (!money(match.amount).equals(money(row.deposit_amount))) continue;
-              if (row.deposit_dismissed_source === match.source && row.deposit_dismissed_ref_id === match.refId) {
-                continue;
-              }
-              const refKey = `${match.source}:${match.refId}`;
-              const existingOwner = claimedByRef.get(refKey);
-              if (existingOwner && existingOwner !== row.id) continue;
-              claimedByRef.set(refKey, row.id);
-              protectedIds.add(row.id);
-              await ctx.trx
-                .updateTable('ludy_crm.booking')
-                .set({
-                  deposit_status: 'proposed',
-                  deposit_proposed_at: ctx.now,
-                  deposit_proposed_source: match.source,
-                  deposit_proposed_ref_id: match.refId,
-                  deposit_proposed_amount: money(match.amount).toFixed(),
-                  deposit_dismissed_source: null,
-                  deposit_dismissed_ref_id: null,
-                })
-                .where('org_id', '=', ctx.orgId)
-                .where('id', '=', row.id)
-                .execute();
-              if (row.party_id && !row.party_unverified) {
-                await ctx.activity('kernel.party', row.party_id, 'crm.booking.deposit_proposed', 'Đề xuất xác nhận đặt cọc lịch hẹn từ giao dịch khớp mã');
-              }
-              proposedIds.push(row.id);
+          }
+          for (const match of lookup.value.matches) {
+            const row = byId.get(match.bookingId);
+            if (!row || row.deposit_amount === null) continue;
+            if (!money(match.amount).equals(money(row.deposit_amount))) continue;
+            if (row.deposit_dismissed_source === match.source && row.deposit_dismissed_ref_id === match.refId) {
+              continue;
             }
+            const refKey = `${match.source}:${match.refId}`;
+            const existingOwner = claimedByRef.get(refKey);
+            if (existingOwner && existingOwner !== row.id) continue;
+            claimedByRef.set(refKey, row.id);
+            protectedIds.add(row.id);
+            await ctx.trx
+              .updateTable('ludy_crm.booking')
+              .set({
+                deposit_status: 'proposed',
+                deposit_proposed_at: ctx.now,
+                deposit_proposed_source: match.source,
+                deposit_proposed_ref_id: match.refId,
+                deposit_proposed_amount: money(match.amount).toFixed(),
+                deposit_dismissed_source: null,
+                deposit_dismissed_ref_id: null,
+              })
+              .where('org_id', '=', ctx.orgId)
+              .where('id', '=', row.id)
+              .execute();
+            if (row.party_id && !row.party_unverified) {
+              await ctx.activity('kernel.party', row.party_id, 'crm.booking.deposit_proposed', 'Đề xuất xác nhận đặt cọc lịch hẹn từ giao dịch khớp mã');
+            }
+            proposedIds.push(row.id);
           }
         }
       }
@@ -423,14 +441,20 @@ export const bookingExpireDeposits = defineCommand({
       .where('deposit_status', '=', 'pending')
       .execute();
 
+    for (const id of bookingIds) {
+      await ctx.emit('crm.booking.deposit_expired', { booking_id: id });
+    }
+
     ctx.audit({ expired: bookingIds.length, bookingIds, ...(proposedIds.length > 0 ? { proposed: proposedIds.length, proposedIds } : {}) });
     return { expired: bookingIds.length, bookingIds, ...(proposedIds.length > 0 ? { proposed: proposedIds.length } : {}) };
   },
 });
 
-// Deterministic bank-feed / live-Tingee matcher for awaiting-deposit bookings (#12388).
+// Deterministic bank-feed / live-Tingee matcher for awaiting-deposit AND recently expired deposit bookings (#12388).
 // Callable by human editors or system worker after bank-feed sync / payment-collection webhook; refuses AI agents & MCP grants.
-// Always stages `deposit_status = 'proposed'` ONLY, never `'paid'`.
+// - For active `awaiting_deposit + pending` holds: stages `deposit_status = 'proposed'` ONLY, never `'paid'`.
+// - For recently expired `deposit_expired + expired` bookings: records `deposit_status = 'late_received'` WITHOUT reviving
+//   the released slot so staff can review and either rebook (if free) or mark for refund.
 // Non-owner/non-admin members are scoped strictly to bookings they host/co-host or hold calendar events for.
 export const bookingSyncDepositMatches = defineCommand({
   name: 'crm.booking.sync_deposit_matches',
@@ -450,6 +474,8 @@ export const bookingSyncDepositMatches = defineCommand({
 
     let checked = 0;
     const proposedBookingIds: string[] = [];
+    const lateReceivedBookingIds: string[] = [];
+    const recentExpiredSince = new Date(ctx.now.getTime() - LATE_MATCH_WINDOW_MS);
     const maxPages = input.bookingId || input.referenceId ? 1 : SYNC_PAGES_MAX;
     let cursor: { createdAt: Date; id: string } | null = null;
 
@@ -458,8 +484,16 @@ export const bookingSyncDepositMatches = defineCommand({
         .selectFrom('ludy_crm.booking as b')
         .select(['b.id', 'b.deposit_payment_code', 'b.deposit_amount', 'b.deposit_currency', 'b.created_at'])
         .where('b.org_id', '=', ctx.orgId)
-        .where('b.status', '=', 'awaiting_deposit')
-        .where('b.deposit_status', '=', 'pending')
+        .where((eb) =>
+          eb.or([
+            eb.and([eb('b.status', '=', 'awaiting_deposit'), eb('b.deposit_status', '=', 'pending')]),
+            eb.and([
+              eb('b.status', '=', 'deposit_expired'),
+              eb('b.deposit_status', '=', 'expired'),
+              eb('b.deposit_expired_at', '>=', recentExpiredSince),
+            ]),
+          ]),
+        )
         .where('b.deposit_currency', '=', 'VND')
         .where('b.deposit_payment_code', 'is not', null)
         .where('b.deposit_amount', 'is not', null);
@@ -552,7 +586,7 @@ export const bookingSyncDepositMatches = defineCommand({
               .where('org_id', '=', ctx.orgId)
               .where((eb) =>
                 eb.or([
-                  eb.and([eb('deposit_status', '=', 'proposed'), eb('deposit_proposed_ref_id', 'in', matchRefIds)]),
+                  eb.and([eb('deposit_status', 'in', ['proposed', 'late_received', 'refund_marked']), eb('deposit_proposed_ref_id', 'in', matchRefIds)]),
                   eb.and([eb('deposit_status', '=', 'paid'), eb('deposit_paid_ref_id', 'in', matchRefIds)]),
                 ]),
               )
@@ -562,7 +596,11 @@ export const bookingSyncDepositMatches = defineCommand({
           const lockedById = new Map(lockedRows.map((r) => [r.id, r]));
           const claimedByRef = new Map<string, string>();
           for (const c of claimedRows) {
-            if (c.deposit_status === 'proposed' && c.deposit_proposed_source && c.deposit_proposed_ref_id) {
+            if (
+              (c.deposit_status === 'proposed' || c.deposit_status === 'late_received' || c.deposit_status === 'refund_marked') &&
+              c.deposit_proposed_source &&
+              c.deposit_proposed_ref_id
+            ) {
               claimedByRef.set(`${c.deposit_proposed_source}:${c.deposit_proposed_ref_id}`, c.id);
             }
             if (c.deposit_status === 'paid' && c.deposit_paid_source && c.deposit_paid_ref_id) {
@@ -573,10 +611,13 @@ export const bookingSyncDepositMatches = defineCommand({
           for (const match of lookup.value.matches) {
             const locked = lockedById.get(match.bookingId);
             if (!locked) continue;
-            if (locked.status !== 'awaiting_deposit' || locked.deposit_status !== 'pending') continue;
+            const isPendingHold = locked.status === 'awaiting_deposit' && locked.deposit_status === 'pending';
+            const isExpiredHold = locked.status === 'deposit_expired' && locked.deposit_status === 'expired';
+            if (!isPendingHold && !isExpiredHold) continue;
             if (locked.deposit_currency !== 'VND' || locked.deposit_payment_code === null || locked.deposit_amount === null) continue;
             if (!money(match.amount).equals(money(locked.deposit_amount))) continue;
             if (
+              isPendingHold &&
               ctx.actor.type === 'system' &&
               locked.deposit_dismissed_source === match.source &&
               locked.deposit_dismissed_ref_id === match.refId
@@ -589,25 +630,33 @@ export const bookingSyncDepositMatches = defineCommand({
             if (claimedBy && claimedBy !== locked.id) continue;
             claimedByRef.set(refKey, locked.id);
 
+            const nextDepositStatus = isPendingHold ? 'proposed' : 'late_received';
             await ctx.trx
               .updateTable('ludy_crm.booking')
               .set({
-                deposit_status: 'proposed',
+                deposit_status: nextDepositStatus,
                 deposit_proposed_at: ctx.now,
                 deposit_proposed_source: match.source,
                 deposit_proposed_ref_id: match.refId,
                 deposit_proposed_amount: money(match.amount).toFixed(),
-                deposit_dismissed_source: null,
-                deposit_dismissed_ref_id: null,
+                ...(isPendingHold ? { deposit_dismissed_source: null, deposit_dismissed_ref_id: null } : {}),
               })
               .where('org_id', '=', ctx.orgId)
               .where('id', '=', locked.id)
               .execute();
 
             if (locked.party_id && !locked.party_unverified) {
-              await ctx.activity('kernel.party', locked.party_id, 'crm.booking.deposit_proposed', 'Đề xuất xác nhận đặt cọc lịch hẹn từ giao dịch khớp mã');
+              await ctx.activity(
+                'kernel.party',
+                locked.party_id,
+                isPendingHold ? 'crm.booking.deposit_proposed' : 'crm.booking.deposit_late_received',
+                isPendingHold
+                  ? 'Đề xuất xác nhận đặt cọc lịch hẹn từ giao dịch khớp mã'
+                  : 'Ghi nhận khoản đặt cọc đến sau khi hết hạn giữ chỗ; cần kiểm tra đặt lại lịch hoặc hoàn tiền',
+              );
             }
-            proposedBookingIds.push(locked.id);
+            if (isPendingHold) proposedBookingIds.push(locked.id);
+            else lateReceivedBookingIds.push(locked.id);
           }
         }
       }
@@ -618,14 +667,26 @@ export const bookingSyncDepositMatches = defineCommand({
       cursor = { createdAt: last.created_at, id: last.id };
     }
 
-    ctx.audit({ checked, proposed: proposedBookingIds.length, bookingIds: proposedBookingIds });
-    return { checked, proposed: proposedBookingIds.length, proposedBookingIds };
+    ctx.audit({
+      checked,
+      proposed: proposedBookingIds.length,
+      bookingIds: proposedBookingIds,
+      ...(lateReceivedBookingIds.length > 0 ? { lateReceived: lateReceivedBookingIds.length, lateReceivedBookingIds } : {}),
+    });
+    return {
+      checked,
+      proposed: proposedBookingIds.length,
+      proposedBookingIds,
+      ...(lateReceivedBookingIds.length > 0 ? { lateReceived: lateReceivedBookingIds.length, lateReceivedBookingIds } : {}),
+    };
   },
 });
 
 // Strictly human-only R2 confirmation of a booking deposit (#12388).
 // Transitions `awaiting_deposit -> confirmed`, increments `revision` (invalidating pre-confirm reminder manage links),
-// queues confirmation mail + optional Google Meet + booking reminders, and NEVER auto-posts to the Finance ledger (#61).
+// queues confirmation mail + optional Google Meet (checked in system context via `crm.booking.deposit_meet_check`
+// so confirming for another host never loses their Google connection behind `own_calendar_connection` RLS) + booking
+// reminders, and NEVER auto-posts to the Finance ledger (#61).
 export const bookingConfirmDeposit = defineCommand({
   name: 'crm.booking.confirm_deposit',
   input: zBookingDepositConfirm,
@@ -667,21 +728,7 @@ export const bookingConfirmDeposit = defineCommand({
     const type = await eventTypeOf(ctx, booking.event_type_id);
     const held = await holdHosts(ctx, await eventsOf(ctx, booking));
     const wantsMeet = type.location_kind === 'google_meet';
-    const meet =
-      wantsMeet &&
-      type.assignment === 'single' &&
-      held.length === 1 &&
-      booking.calendar_event_id !== null &&
-      (await meetReady(ctx, held[0]!.userId));
-
-    if (meet && booking.calendar_event_id) {
-      await ctx.trx
-        .updateTable('ludy_kernel.calendar_event')
-        .set({ conference: true })
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', booking.calendar_event_id)
-        .execute();
-    }
+    const checkMeetInWorker = wantsMeet && type.assignment === 'single' && held.length === 1 && booking.calendar_event_id !== null;
 
     const nextRevision = booking.revision + 1;
     const paidAmount = money(booking.deposit_amount).toFixed();
@@ -690,7 +737,7 @@ export const bookingConfirmDeposit = defineCommand({
       .set({
         status: 'confirmed',
         revision: nextRevision,
-        meeting_state: meet ? 'pending' : wantsMeet ? 'failed' : 'none',
+        meeting_state: checkMeetInWorker ? 'pending' : wantsMeet ? 'failed' : 'none',
         deposit_status: 'paid',
         deposit_paid_at: ctx.now,
         deposit_paid_by: userId,
@@ -718,16 +765,220 @@ export const bookingConfirmDeposit = defineCommand({
       mode: input.mode,
       source: paidSource,
       refId: paidRefId,
-      ...(wantsMeet ? { meet: meet ? 'pending' : 'failed' } : {}),
+      ...(wantsMeet ? { meet: checkMeetInWorker ? 'pending' : 'failed' } : {}),
     });
 
-    if (meet) {
+    if (checkMeetInWorker) {
+      // Resolve host Google Calendar write-back readiness in system context (bypasses own_calendar_connection RLS).
+      await ctx.emit('crm.booking.deposit_meet_check', { booking_id: booking.id });
+    } else {
+      if (held.length > 0) {
+        await queueBookingMails(ctx, 'confirmed', { ...booking, revision: nextRevision }, type, held, false);
+      }
+      await scheduled(ctx, booking.id, booking.starts_at);
+    }
+    return loadBookingDepositInfo(ctx, booking.id, ctx.now.getTime());
+  },
+});
+
+// System-only post-confirmation Google Meet readiness check (`crm.booking.deposit_meet_prepare`, #12388).
+// Runs in system context so owner/admin deposit confirmations for a different host see that host's Google
+// `calendar_connection` cleanly without needing a new public SECURITY DEFINER.
+export const bookingDepositMeetPrepare = defineCommand({
+  name: 'crm.booking.deposit_meet_prepare',
+  input: z.strictObject({ bookingId: zId }),
+  risk: 'R2',
+  sideEffect: 'external',
+  access: 'system',
+  handler: async (ctx, input): Promise<{ bookingId: string; meetingState: 'pending' | 'failed' | 'unchanged' }> => {
+    const booking = await lockBooking(ctx, input.bookingId);
+    if (!booking || booking.status !== 'confirmed' || booking.meeting_state !== 'pending' || booking.calendar_event_id === null) {
+      return { bookingId: input.bookingId, meetingState: 'unchanged' };
+    }
+    const type = await eventTypeOf(ctx, booking.event_type_id);
+    const held = await holdHosts(ctx, await eventsOf(ctx, booking));
+    const ready =
+      type.location_kind === 'google_meet' &&
+      type.assignment === 'single' &&
+      held.length === 1 &&
+      (await meetReady(ctx, held[0]!.userId));
+
+    if (ready) {
+      await ctx.trx
+        .updateTable('ludy_kernel.calendar_event')
+        .set({ conference: true })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', booking.calendar_event_id)
+        .execute();
       await ctx.emit('crm.booking.meeting_pending', { booking_id: booking.id });
-    } else if (held.length > 0) {
-      // User-actor confirmation mails the visitor alone (ludy_kernel.member_emails is worker-only).
-      await queueBookingMails(ctx, 'confirmed', { ...booking, revision: nextRevision }, type, held, false);
+      await scheduled(ctx, booking.id, booking.starts_at);
+      ctx.audit({ bookingId: booking.id, eventTypeId: type.id, meet: 'pending' });
+      return { bookingId: booking.id, meetingState: 'pending' };
+    }
+
+    await ctx.trx
+      .updateTable('ludy_crm.booking')
+      .set({ meeting_state: 'failed' })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', booking.id)
+      .execute();
+    if (held.length > 0) {
+      await queueBookingMails(ctx, 'confirmed', booking, type, held, true);
     }
     await scheduled(ctx, booking.id, booking.starts_at);
+    ctx.audit({ bookingId: booking.id, eventTypeId: type.id, meet: 'failed' });
+    return { bookingId: booking.id, meetingState: 'failed' };
+  },
+});
+
+// Strictly human-only resolution for a late deposit payment that arrived after hold expiry (`deposit_expired + late_received`, #12388).
+// - `rebook`: verifies the original slot is still free for all hosts, re-activates held calendar events, confirms the booking + paid deposit,
+//   and resolves Google Meet in system context when applicable (or throws `BOOKING_TIME_TAKEN`/`BOOKING_TIME_UNAVAILABLE` if occupied).
+// - `mark_refund`: keeps `status = 'deposit_expired'` and marks `deposit_status = 'refund_marked'` for manual refund handling (never auto-posts to Finance).
+export const bookingResolveLateDeposit = defineCommand({
+  name: 'crm.booking.resolve_late_deposit',
+  input: zBookingDepositResolveLate,
+  risk: 'R2',
+  sideEffect: 'external',
+  access: STAFF,
+  target: (input) => ({ type: 'crm.booking', id: input.bookingId }),
+  handler: async (ctx, input): Promise<BookingDepositInfo> => {
+    const userId = assertDirectHuman(ctx.actor);
+    const booking = await bookingOfCaller(ctx, input.bookingId);
+    if (
+      booking.status !== 'deposit_expired' ||
+      booking.deposit_status !== 'late_received' ||
+      booking.deposit_amount === null ||
+      booking.deposit_currency !== 'VND' ||
+      booking.deposit_proposed_source === null ||
+      booking.deposit_proposed_amount === null ||
+      !money(booking.deposit_proposed_amount).equals(money(booking.deposit_amount))
+    ) {
+      throw new DomainError(
+        'BOOKING_DEPOSIT_LATE_MISSING',
+        409,
+        'Lịch hẹn này không có khoản đặt cọc đến muộn nào đang chờ xử lý',
+      );
+    }
+
+    const type = await eventTypeOf(ctx, booking.event_type_id);
+
+    if (input.action === 'mark_refund') {
+      await ctx.trx
+        .updateTable('ludy_crm.booking')
+        .set({
+          deposit_status: 'refund_marked',
+          deposit_refund_marked_at: ctx.now,
+          deposit_refund_marked_by: userId,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', booking.id)
+        .execute();
+      if (booking.party_id && !booking.party_unverified) {
+        await ctx.activity(
+          'kernel.party',
+          booking.party_id,
+          'crm.booking.deposit_refund_marked',
+          `Đánh dấu cần hoàn tiền đặt cọc đến muộn cho lịch hẹn ${type.title}`,
+        );
+      }
+      ctx.audit({
+        bookingId: booking.id,
+        eventTypeId: type.id,
+        action: 'mark_refund',
+        refId: booking.deposit_proposed_ref_id,
+      });
+      return loadBookingDepositInfo(ctx, booking.id, ctx.now.getTime());
+    }
+
+    const start = new Date(booking.starts_at).getTime();
+    const end = new Date(booking.ends_at).getTime();
+    if (!type.active || start <= ctx.now.getTime()) {
+      throw new DomainError('BOOKING_TIME_UNAVAILABLE', 409, 'Khung giờ cũ không còn nhận đặt lại; hãy đánh dấu cần hoàn tiền');
+    }
+    const held = await holdHosts(ctx, await eventsOf(ctx, booking));
+    const activeHosts = new Set(await hostsOf(ctx, type));
+    if (held.length === 0 || held.some((h) => !activeHosts.has(h.userId))) {
+      throw new DomainError('BOOKING_TIME_UNAVAILABLE', 409, 'Người chủ trì hoặc khung giờ cũ không còn trống; hãy đánh dấu cần hoàn tiền');
+    }
+    await lockHosts(
+      ctx,
+      held.map((h) => h.userId),
+    );
+    const checks: Array<'free' | 'taken' | 'unavailable'> = [];
+    for (const h of held) {
+      checks.push(await slotCheck(ctx, type, h.userId, h.hours, start, end));
+    }
+    if (checks.some((c) => c !== 'free')) {
+      if (checks.includes('taken')) {
+        throw new DomainError('BOOKING_TIME_TAKEN', 409, 'Khung giờ cũ đã có lịch khác; hãy đánh dấu cần hoàn tiền hoặc hẹn khách giờ mới');
+      }
+      throw new DomainError('BOOKING_TIME_UNAVAILABLE', 409, 'Khung giờ cũ không còn khả dụng; hãy đánh dấu cần hoàn tiền');
+    }
+
+    try {
+      await ctx.trx
+        .updateTable('ludy_kernel.calendar_event')
+        .set({ status: 'active', cancelled_at: null })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', 'in', held.map((h) => h.eventId))
+        .execute();
+    } catch (error) {
+      if ((error as { code?: string } | null)?.code === '23P01') {
+        throw new DomainError('BOOKING_TIME_TAKEN', 409, 'Khung giờ cũ đã có lịch khác; hãy đánh dấu cần hoàn tiền hoặc hẹn khách giờ mới');
+      }
+      throw error;
+    }
+
+    const wantsMeet = type.location_kind === 'google_meet';
+    const checkMeetInWorker = wantsMeet && type.assignment === 'single' && held.length === 1 && booking.calendar_event_id !== null;
+    const nextRevision = booking.revision + 1;
+    const paidSource = booking.deposit_proposed_source as BookingDepositPaidSource;
+    const paidRefId = booking.deposit_proposed_ref_id;
+    const paidAmount = money(booking.deposit_amount).toFixed();
+
+    await ctx.trx
+      .updateTable('ludy_crm.booking')
+      .set({
+        status: 'confirmed',
+        revision: nextRevision,
+        meeting_state: checkMeetInWorker ? 'pending' : wantsMeet ? 'failed' : 'none',
+        deposit_status: 'paid',
+        deposit_paid_at: ctx.now,
+        deposit_paid_by: userId,
+        deposit_paid_source: paidSource,
+        deposit_paid_ref_id: paidRefId,
+        deposit_paid_amount: paidAmount,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', booking.id)
+      .execute();
+
+    if (booking.party_id && !booking.party_unverified) {
+      const tz = held[0]?.hours.timeZone ?? booking.time_zone;
+      await ctx.activity(
+        'kernel.party',
+        booking.party_id,
+        'crm.booking.deposit_late_rebooked',
+        `Xác nhận cọc đến muộn và đặt lại lịch hẹn ${type.title} lúc ${wallTime(tz, start)}`,
+      );
+    }
+
+    ctx.audit({
+      bookingId: booking.id,
+      eventTypeId: type.id,
+      action: 'rebook',
+      source: paidSource,
+      refId: paidRefId,
+      ...(wantsMeet ? { meet: checkMeetInWorker ? 'pending' : 'failed' } : {}),
+    });
+
+    if (checkMeetInWorker) {
+      await ctx.emit('crm.booking.deposit_meet_check', { booking_id: booking.id });
+    } else {
+      await queueBookingMails(ctx, 'confirmed', { ...booking, revision: nextRevision }, type, held, false);
+      await scheduled(ctx, booking.id, booking.starts_at);
+    }
     return loadBookingDepositInfo(ctx, booking.id, ctx.now.getTime());
   },
 });
@@ -1050,6 +1301,8 @@ export const bookingDepositCommands = [
   bookingExpireDeposits,
   bookingSyncDepositMatches,
   bookingConfirmDeposit,
+  bookingDepositMeetPrepare,
+  bookingResolveLateDeposit,
   bookingDismissDepositProposal,
   bookingSendDepositReminder,
 ];

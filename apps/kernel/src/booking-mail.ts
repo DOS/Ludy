@@ -14,7 +14,7 @@ import type { MailTemplate, MailTemplateInput } from './mail-queue.ts';
 
 const zText = (max: number) => z.string().max(max);
 const zPayload = z.object({
-  kind: z.enum(['confirmed', 'moved', 'cancelled', 'reminder', 'rebook_invite', 'deposit_remind']),
+  kind: z.enum(['confirmed', 'moved', 'cancelled', 'reminder', 'rebook_invite', 'deposit_hold', 'deposit_remind']),
   recipient: z.enum(['visitor', 'host']),
   bookingId: z.uuid(),
   revision: z.number().int().min(0),
@@ -46,9 +46,9 @@ const LOCATIONS: Record<Payload['locationKind'], string> = { in_person: 'Gặp t
 // is not made yet, leaves the booking valid), else only that it is online. A cancelled booking names no link.
 export function bookingPlace(p: Pick<Payload, 'kind' | 'locationKind' | 'location'> & { meeting: BookingMailData['meeting'] }): { label: string; link: string | null } {
   // A booking whose Meet is ready has its link whatever kind the type has now: the host may have changed the type since, and the visitor's reminders and moves keep the link.
-  if (p.kind !== 'cancelled' && p.kind !== 'rebook_invite' && p.kind !== 'deposit_remind' && p.meeting.state === 'ready' && p.meeting.url) return { label: LOCATIONS.google_meet, link: p.meeting.url };
+  if (p.kind !== 'cancelled' && p.kind !== 'rebook_invite' && p.kind !== 'deposit_hold' && p.kind !== 'deposit_remind' && p.meeting.state === 'ready' && p.meeting.url) return { label: LOCATIONS.google_meet, link: p.meeting.url };
   if (p.locationKind !== 'google_meet') return { label: LOCATIONS[p.locationKind], link: p.location };
-  if (p.kind === 'cancelled' || p.kind === 'rebook_invite' || p.kind === 'deposit_remind') return { label: LOCATIONS.google_meet, link: null };
+  if (p.kind === 'cancelled' || p.kind === 'rebook_invite' || p.kind === 'deposit_hold' || p.kind === 'deposit_remind') return { label: LOCATIONS.google_meet, link: null };
   return { label: LOCATIONS.video, link: p.location };
 }
 
@@ -72,6 +72,10 @@ const LEADS: Record<Payload['kind'], Record<Payload['recipient'], (p: Booking) =
   rebook_invite: {
     visitor: (p) => `Bạn có thể chọn lại một khung giờ thuận tiện hơn cho lịch hẹn với ${p.orgName}.`,
     host: (p) => `Đã gửi lời mời đặt lại lịch hẹn cho ${p.visitorName}.`,
+  },
+  deposit_hold: {
+    visitor: (p) => `Khung giờ lịch hẹn của bạn với ${p.orgName} đang được tạm giữ. Hãy hoàn tất đặt cọc trước hạn để xác nhận lịch.`,
+    host: (p) => `${p.visitorName} vừa giữ chỗ lịch hẹn với bạn và đang chờ đặt cọc. Bạn cần xác nhận đặt cọc thủ công khi tiền về.`,
   },
   deposit_remind: {
     visitor: (p) => `Nhắc bạn hoàn tất đặt cọc giữ chỗ cho lịch hẹn với ${p.orgName}.`,
@@ -152,8 +156,8 @@ export async function renderBookingMail(input: MailTemplateInput, now: () => Dat
   const parsed = zPayload.safeParse(input.payload);
   if (!parsed.success) return null;
   const data = await input.execute<BookingMailData>('crm.booking.mail_data', { bookingId: parsed.data.bookingId, revision: parsed.data.revision });
-  // Skip sending a queued deposit reminder if the deposit is no longer payable at send time (paid, proposed, expired, cancelled, or partially collected; #12388).
-  if (parsed.data.kind === 'deposit_remind' && data.depositPayable === false) return null;
+  // Skip sending a queued deposit hold/reminder mail if the deposit is no longer payable at send time (#12388).
+  if ((parsed.data.kind === 'deposit_hold' || parsed.data.kind === 'deposit_remind') && data.depositPayable === false) return null;
   const visitor = data.visitor;
   const name = [...oneLine(visitor?.name ?? '')].slice(0, 100).join('');
   const p: Booking = { ...parsed.data, visitorName: name || 'Khách', meeting: data.meeting ?? { state: 'none', url: null } };
@@ -171,7 +175,7 @@ export async function renderBookingMail(input: MailTemplateInput, now: () => Dat
           ['Lịch hẹn trước', bookingWhen(p.startsAt, p.endsAt, p.timeZone)],
           ...(p.note?.trim() ? [['Lời nhắn', p.note.trim()] as [string, string]] : []),
         ]
-      : p.kind === 'deposit_remind'
+      : p.kind === 'deposit_hold' || p.kind === 'deposit_remind'
         ? [
             ['Lịch hẹn', oneLine(p.title)],
             ['Thời gian', bookingWhen(p.startsAt, p.endsAt, p.timeZone)],
@@ -200,9 +204,10 @@ export async function renderBookingMail(input: MailTemplateInput, now: () => Dat
   }
   const footer = `Thư này được gửi từ ${input.brand} thay mặt ${oneLine(p.orgName)}.`;
   const greeting = p.recipient === 'visitor' && name ? `Chào ${name},` : 'Chào bạn,';
-  const manageActionLabel = p.kind === 'deposit_remind' ? 'Mở mã VietQR đặt cọc' : 'Đổi giờ hoặc hủy lịch';
-  const manageActionColor = p.kind === 'deposit_remind' ? '#0f766e' : '#b91c1c';
-  const manageOneTimeNote = p.kind === 'deposit_remind' ? null : 'Liên kết này chỉ dùng được một lần.';
+  const isDepositMail = p.kind === 'deposit_hold' || p.kind === 'deposit_remind';
+  const manageActionLabel = isDepositMail ? 'Mở mã VietQR đặt cọc' : 'Đổi giờ hoặc hủy lịch';
+  const manageActionColor = isDepositMail ? '#0f766e' : '#b91c1c';
+  const manageOneTimeNote = isDepositMail ? null : 'Liên kết này chỉ dùng được một lần.';
   const text = [
     greeting,
     '',
@@ -226,7 +231,7 @@ ${manageUrl ? `<p style="margin:16px 0"><a href="${escapeHtml(manageUrl)}" style
 </body></html>`;
   const subject = [...oneLine(input.subject ?? lead)].slice(0, 200).join('');
   const attachments =
-    p.kind === 'reminder' || p.kind === 'rebook_invite' || p.kind === 'deposit_remind'
+    p.kind === 'reminder' || p.kind === 'rebook_invite' || p.kind === 'deposit_hold' || p.kind === 'deposit_remind'
       ? []
       : [{ filename: 'lich-hen.ics', contentType: `text/calendar; method=${p.kind === 'cancelled' ? 'CANCEL' : 'PUBLISH'}; charset=UTF-8`, content: bookingIcs(p, input.brand, now()) }];
   return { subject, text, html, ...(attachments.length ? { attachments } : {}) };

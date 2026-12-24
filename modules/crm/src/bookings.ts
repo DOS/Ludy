@@ -102,7 +102,7 @@ type Outcome = {
 };
 
 // Takes every host's lock, in one order, so two bookings of overlapping teams cannot wait on each other.
-async function lockHosts(ctx: CommandContext, hostUserIds: readonly string[]): Promise<void> {
+export async function lockHosts(ctx: CommandContext, hostUserIds: readonly string[]): Promise<void> {
   for (const id of [...new Set(hostUserIds)].sort()) {
     await acquireAdvisoryXactLock(ctx.trx, hostCalendarLockKey(ctx.orgId, id));
   }
@@ -151,7 +151,7 @@ export const eventTypeOf = (ctx: Pick<CommandContext, 'trx' | 'orgId'>, id: stri
 
 // The type's hosts who may still be booked (members who keep a calendar), lead first: the lead alone for a single
 // type. None when the type is archived.
-async function hostsOf(ctx: Pick<CommandContext, 'trx' | 'orgId'>, type: BookingEventTypeRow): Promise<string[]> {
+export async function hostsOf(ctx: Pick<CommandContext, 'trx' | 'orgId'>, type: BookingEventTypeRow): Promise<string[]> {
   if (!type.active) return [];
   const ids = type.assignment === 'single' ? [type.host_user_id] : [type.host_user_id, ...type.co_host_user_ids];
   const members = await ctx.trx
@@ -200,7 +200,7 @@ async function leastBooked(ctx: CommandContext, type: BookingEventTypeRow, free:
 
 // Whether [start, end) is one of the type's free slots of this host now: 'free', or why not. A booking being moved passes its own
 // calendar event and its own row, so it does not stand in its own way.
-async function slotCheck(
+export async function slotCheck(
   ctx: CommandContext,
   type: BookingEventTypeRow,
   hostUserId: string,
@@ -249,7 +249,7 @@ async function slotCheck(
   return busy.some(overlaps) ? 'taken' : 'unavailable';
 }
 
-export type BookingMailKind = 'confirmed' | 'moved' | 'cancelled' | 'reminder' | 'rebook_invite' | 'deposit_remind';
+export type BookingMailKind = 'confirmed' | 'moved' | 'cancelled' | 'reminder' | 'rebook_invite' | 'deposit_hold' | 'deposit_remind';
 export interface BookingForMail {
   id: string;
   revision: number;
@@ -268,6 +268,7 @@ export const SUBJECTS: Record<BookingMailKind, { visitor: (title: string) => str
   cancelled: { visitor: (t) => `Lịch hẹn đã hủy: ${t}`, host: (t) => `Lịch hẹn đã hủy: ${t}` },
   reminder: { visitor: (t) => `Nhắc lịch hẹn: ${t}`, host: (t) => `Nhắc lịch hẹn: ${t}` },
   rebook_invite: { visitor: (t) => `Mời bạn đặt lại lịch hẹn: ${t}`, host: (t) => `Mời bạn đặt lại lịch hẹn: ${t}` },
+  deposit_hold: { visitor: (t) => `Đã giữ chỗ lịch hẹn - cần đặt cọc: ${t}`, host: (t) => `Giữ chỗ chờ đặt cọc lịch hẹn: ${t}` },
   deposit_remind: { visitor: (t) => `Nhắc đặt cọc giữ chỗ lịch hẹn: ${t}`, host: (t) => `Nhắc đặt cọc giữ chỗ lịch hẹn: ${t}` },
 };
 
@@ -288,6 +289,7 @@ export async function queueBookingMails(
   type: BookingEventTypeRow,
   hosts: readonly Pick<Held, 'userId' | 'hours'>[],
   toHost = true,
+  extraPayload?: Record<string, unknown>,
 ): Promise<void> {
   if (!booking.email || !booking.visitor_name) return;
   const tenant = await ctx.trx.selectFrom('ludy_kernel.tenant').select(['slug', 'name']).where('org_id', '=', ctx.orgId).executeTakeFirstOrThrow();
@@ -312,6 +314,7 @@ export async function queueBookingMails(
     endsAt: new Date(booking.ends_at).toISOString(),
     locationKind: type.location_kind,
     location: type.location_value,
+    ...extraPayload,
   };
   const source = `crm.booking.${kind}`;
   const subject = SUBJECTS[kind];
@@ -554,6 +557,12 @@ export const bookingConfirm = defineCommand({
         ...(partyUnverified ? { partyUnverified: true } : {}),
         ...(upgradedZnsSource ? { znsConsentSource: upgradedZnsSource } : {}),
         ...(booking.deal_id !== null ? { dealId: booking.deal_id } : {}),
+      });
+      await queueBookingMails(ctx, 'deposit_hold', booking, type, held, true, {
+        depositAmount,
+        depositCurrency: 'VND',
+        depositPaymentCode,
+        depositExpiresAt: depositExpiresAt.toISOString(),
       });
       return { bookingId: booking.id, status: 'awaiting_deposit' };
     }
@@ -1440,6 +1449,7 @@ async function loadBookings(
       'b.deposit_paid_at',
       'b.deposit_paid_source',
       'b.deposit_paid_amount',
+      'b.deposit_refund_marked_at',
       'b.deposit_reminded_at',
       'dl.title as deal_title',
       'ds.name as deal_stage',
@@ -1533,6 +1543,7 @@ async function loadBookings(
               paidAt: r.deposit_paid_at ? new Date(r.deposit_paid_at).toISOString() : null,
               paidSource: (r.deposit_paid_source as BookingDepositPaidSource | null) ?? null,
               paidAmount: r.deposit_paid_amount !== null ? money(r.deposit_paid_amount).toFixed(0) : null,
+              refundMarkedAt: r.deposit_refund_marked_at ? new Date(r.deposit_refund_marked_at).toISOString() : null,
               remindedAt: r.deposit_reminded_at ? new Date(r.deposit_reminded_at).toISOString() : null,
             }
           : null,

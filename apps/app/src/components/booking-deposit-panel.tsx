@@ -73,7 +73,11 @@ export function BookingDepositPanel({
   const syncMutation = useMutation({
     mutationFn: () => client.crm.bookings.syncDepositMatches({ bookingId: booking.id }),
     onSuccess: (res) => {
-      setStatusNote(res.proposed > 0 ? t('deposit.syncProposed') : t('deposit.syncNone'));
+      if ((res.lateReceived ?? 0) > 0) {
+        setStatusNote(t('deposit.syncLateReceived'));
+      } else {
+        setStatusNote(res.proposed > 0 ? t('deposit.syncProposed') : t('deposit.syncNone'));
+      }
       refresh();
     },
   });
@@ -92,6 +96,15 @@ export function BookingDepositPanel({
     mutationFn: () => client.crm.bookings.dismissDepositProposal({ bookingId: booking.id }),
     onSuccess: () => {
       setStatusNote(t('deposit.proposalDismissed'));
+      refresh();
+    },
+  });
+
+  const resolveLateMutation = useMutation({
+    mutationFn: (action: 'rebook' | 'mark_refund') =>
+      client.crm.bookings.resolveLateDeposit({ bookingId: booking.id, action }),
+    onSuccess: (_res, action) => {
+      setStatusNote(action === 'rebook' ? t('deposit.lateRebooked') : t('deposit.lateRefundMarked'));
       refresh();
     },
   });
@@ -132,12 +145,15 @@ export function BookingDepositPanel({
   const paymentCode = info?.paymentCode ?? booking.deposit?.paymentCode ?? null;
   const expiresAt = info?.expiresAt ?? booking.deposit?.expiresAt ?? null;
   const paidAt = info?.paidAt ?? booking.deposit?.paidAt ?? null;
+  const refundMarkedAt = info?.refundMarkedAt ?? booking.deposit?.refundMarkedAt ?? null;
   const remindedAt = info?.remindedAt ?? booking.deposit?.remindedAt ?? null;
   const isAwaiting = bookingStatus === 'awaiting_deposit';
   const isPending = isAwaiting && depositStatus === 'pending';
   const isProposed = isAwaiting && depositStatus === 'proposed';
   const isPaid = depositStatus === 'paid';
-  const isExpired = depositStatus === 'expired' || bookingStatus === 'deposit_expired';
+  const isLateReceived = depositStatus === 'late_received';
+  const isRefundMarked = depositStatus === 'refund_marked';
+  const isExpired = depositStatus === 'expired' || (bookingStatus === 'deposit_expired' && !isLateReceived && !isRefundMarked);
   const hasPartialCollection = info?.hasPartialCollection === true;
 
   const pc = info?.paymentCollection ?? null;
@@ -150,11 +166,9 @@ export function BookingDepositPanel({
 
   const badgeVariant = isPaid
     ? 'success'
-    : isProposed
+    : isProposed || isPending || isLateReceived
       ? 'warning'
-      : isPending
-        ? 'warning'
-        : 'outline';
+      : 'outline';
 
   return (
     <section
@@ -421,15 +435,77 @@ export function BookingDepositPanel({
         </p>
       )}
 
-      {isExpired && (
-        <p className="text-xs text-muted-foreground" data-testid="booking-deposit-expired-note">
-          {t('deposit.expiredNote')}
+      {/* Late payment received after hold expiry: human-only rebook (if free) or mark for refund */}
+      {isLateReceived && (
+        <div className="space-y-2 rounded-md border border-border bg-background p-3" data-testid="booking-deposit-late-received">
+          <p className="font-medium text-foreground">{t('deposit.lateReceivedTitle')}</p>
+          <p className="text-muted-foreground">
+            {t('deposit.lateReceivedHint', {
+              amount: formatMoney(info?.proposedAmount ?? amount ?? '0', locale, currency),
+              code: paymentCode ?? '',
+              source: info?.proposedSource === 'payment_collection' ? t('deposit.sourceCollection') : t('deposit.sourceBankFeed'),
+            })}
+          </p>
+          {canEdit && (
+            <div className="flex flex-wrap gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="default"
+                className={PHONE_TARGET}
+                loading={resolveLateMutation.isPending}
+                onClick={() => resolveLateMutation.mutate('rebook')}
+                data-testid="booking-deposit-late-rebook"
+              >
+                {t('deposit.rebookLateButton')}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className={PHONE_TARGET}
+                loading={resolveLateMutation.isPending}
+                onClick={() => resolveLateMutation.mutate('mark_refund')}
+                data-testid="booking-deposit-late-refund"
+              >
+                {t('deposit.markRefundButton')}
+              </Button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {isRefundMarked && (
+        <p className="text-xs text-muted-foreground" data-testid="booking-deposit-refund-marked">
+          {t('deposit.refundMarkedNote', { date: refundMarkedAt ? formatDateTime(refundMarkedAt, locale) : '' })}
         </p>
+      )}
+
+      {isExpired && (
+        <div className="space-y-2">
+          <p className="text-xs text-muted-foreground" data-testid="booking-deposit-expired-note">
+            {t('deposit.expiredNote')}
+          </p>
+          {canEdit && withFinance && paymentCode && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className={PHONE_TARGET}
+              loading={syncMutation.isPending}
+              onClick={() => syncMutation.mutate()}
+              data-testid="booking-deposit-sync-expired"
+            >
+              {t('deposit.checkBankMatch')}
+            </Button>
+          )}
+        </div>
       )}
 
       {syncMutation.error && <ErrorText>{errorMessage(syncMutation.error)}</ErrorText>}
       {confirmMutation.error && <ErrorText>{errorMessage(confirmMutation.error)}</ErrorText>}
       {dismissMutation.error && <ErrorText>{errorMessage(dismissMutation.error)}</ErrorText>}
+      {resolveLateMutation.error && <ErrorText>{errorMessage(resolveLateMutation.error)}</ErrorText>}
       {draftReminderMutation.error && <ErrorText>{errorMessage(draftReminderMutation.error)}</ErrorText>}
 
       {/* Manual deposit paid confirmation dialog */}

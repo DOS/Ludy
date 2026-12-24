@@ -391,7 +391,13 @@ function BookingRow({
             </Badge>
             {b.deposit && b.deposit.status !== 'none' && (
               <Badge
-                variant={b.deposit.status === 'paid' ? 'success' : b.deposit.status === 'proposed' ? 'warning' : 'outline'}
+                variant={
+                  b.deposit.status === 'paid'
+                    ? 'success'
+                    : b.deposit.status === 'proposed' || b.deposit.status === 'late_received'
+                      ? 'warning'
+                      : 'outline'
+                }
                 data-testid="booking-row-deposit-badge"
               >
                 {t(`deposit.status.${b.deposit.status}`)}

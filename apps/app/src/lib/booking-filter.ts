@@ -58,15 +58,15 @@ function matchesTokens(haystackParts: ReadonlyArray<string | null | undefined>, 
   return tokens.every((token) => words.some((word) => word.startsWith(token)));
 }
 
-/** True when a booking still needs staff confirmation for an unverified contact, staged deposit match, or (when enabled) unproven Zalo ZNS consent. */
+/** True when a booking still needs staff confirmation for an unverified contact, staged/late deposit match, or (when enabled) unproven Zalo ZNS consent. */
 export function bookingNeedsReview(booking: BookingItem, options?: { znsVisible?: boolean }): boolean {
   const znsVisible = options?.znsVisible ?? true;
   const unverifiedContact = Boolean(booking.partyId && booking.partyUnverified);
-  const depositProposed = booking.deposit?.status === 'proposed';
+  const depositNeedsAction = booking.deposit?.status === 'proposed' || booking.deposit?.status === 'late_received';
   const unprovenZns = Boolean(
     znsVisible && booking.status === 'confirmed' && booking.visitor.phone && booking.znsConsent.recorded && !booking.znsConsent.proven,
   );
-  return unverifiedContact || depositProposed || unprovenZns;
+  return unverifiedContact || depositNeedsAction || unprovenZns;
 }
 
 /** Number of active popover filters (excluding the inline search box). */
