@@ -159,7 +159,7 @@ export function MeetingReelPage() {
 
           {reelQuery.isLoading ? (
             <ListSkeleton rows={4} />
-          ) : reelQuery.error ? (
+          ) : reelQuery.error && !reelQuery.data ? (
             <LoadError error={reelQuery.error} refetch={() => void reelQuery.refetch()} isFetching={reelQuery.isFetching} />
           ) : items.length === 0 ? (
             <Empty

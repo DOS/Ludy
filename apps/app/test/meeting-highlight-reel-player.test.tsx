@@ -629,6 +629,63 @@ describe('MeetingHighlightReelPlayer & reel entry points (#12393)', () => {
       pRoot.unmount();
     });
     harness.setMountedRoot(null);
+
+    // Rerendering with updated quote on the active clip during playback MUST keep end-bound enforcement active.
+    const videoB1 = makeReelItem({
+      highlightId: HL_1,
+      meetingId: MEETING_1,
+      meetingTitle: 'Video Refetch Clip 1',
+      startSeconds: 10,
+      endSeconds: 20,
+      clipEndSeconds: 25,
+      quote: 'Initial quote',
+      hasVideo: true,
+      hasAudio: true,
+    });
+    const videoB2 = makeReelItem({
+      highlightId: HL_2,
+      meetingId: MEETING_2,
+      meetingTitle: 'Video Refetch Clip 2',
+      startSeconds: 5,
+      endSeconds: 12,
+      clipEndSeconds: 15,
+      hasVideo: false,
+      hasAudio: false,
+    });
+    const rContainer = new FakeDomNode(1, 'div');
+    body.appendChild(rContainer);
+    const rRoot = createRoot(rContainer as unknown as Element);
+    harness.setMountedRoot(rRoot);
+    const renderRefetchPlayer = (list: HighlightReelItem[]) => {
+      act(() => {
+        rRoot.render(
+          <QueryClientProvider client={state.queryClient}>
+            <IntlProvider locale="vi" messages={catalog('vi')}>
+              <MeetingHighlightReelPlayer slug="acme" items={list} initialClipId={HL_1} />
+            </IntlProvider>
+          </QueryClientProvider>,
+        );
+      });
+    };
+    renderRefetchPlayer([videoB1, videoB2]);
+    await flushMicrotasks();
+    const vEl = findByTestId(rContainer, 'reel-video-el')!;
+    const vFake = attachFakeMedia(vEl);
+    // Simulate a background refetch changing only `quote` on active clip HL_1.
+    renderRefetchPlayer([{ ...videoB1, quote: 'Refetched redacted quote' }, videoB2]);
+    await flushMicrotasks();
+    act(() => {
+      vFake.media.currentTime = 25;
+      vEl.dispatchEvent({ type: 'timeupdate' });
+    });
+    await flushMicrotasks();
+    expect(vFake.pauseCalls.length).toBeGreaterThanOrEqual(1);
+    expect(findByTestId(rContainer, 'reel-clip-counter')?.textContent).toBe('2 / 2');
+
+    act(() => {
+      rRoot.unmount();
+    });
+    harness.setMountedRoot(null);
   });
 
   it('renders reel entry link in LinkedMeetings and preserves project-meetings-empty-card when ProjectMeetingsCard has zero rows', async () => {

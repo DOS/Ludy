@@ -172,14 +172,15 @@ export function MeetingHighlightReelPlayer({
   const activeHighlightId = activeItem?.highlightId ?? null;
   const activeStartSeconds = activeItem?.startSeconds ?? 0;
 
-  // Reset clip playback position and seek gate on clip switch, then notify parent.
+  // Reset clip playback position and seek gate only when the active clip identity or start anchor changes
+  // (never on a background refetch that only refreshes quote/caption/title fields).
   useEffect(() => {
     seekedHighlightIdRef.current = null;
-    if (!activeItem) return;
-    setCurrentTime(activeItem.startSeconds);
-    lastEmittedClipIdRef.current = activeItem.highlightId;
-    onActiveClipChangeRef.current?.(activeItem.highlightId);
-  }, [activeItem]);
+    if (!activeHighlightId) return;
+    setCurrentTime(activeStartSeconds);
+    lastEmittedClipIdRef.current = activeHighlightId;
+    onActiveClipChangeRef.current?.(activeHighlightId);
+  }, [activeHighlightId, activeMeetingId, activeStartSeconds]);
 
   // Acquire per-meeting video ticket OR audio blob URL, strictly disposing previous ticket/blob/playback on meeting switch or unmount.
   useEffect(() => {
@@ -373,15 +374,17 @@ export function MeetingHighlightReelPlayer({
           const latest = activeItemRef.current;
           if (!latest) return;
           const pos = Number.isFinite(el.currentTime) ? el.currentTime : -1;
+          let resolvedTime = pos;
           if (pos < latest.startSeconds - 0.5 || pos >= latest.clipEndSeconds) {
             try {
               el.currentTime = latest.startSeconds;
             } catch {
               // Ignore unready media elements.
             }
+            resolvedTime = latest.startSeconds;
           }
           seekedHighlightIdRef.current = latest.highlightId;
-          setCurrentTime(latest.startSeconds);
+          setCurrentTime(resolvedTime);
         };
         alignToClip();
         // Run after all synchronous loadedmetadata listeners (including video-ticket.ts restore) finish.
@@ -466,10 +469,17 @@ export function MeetingHighlightReelPlayer({
   const handleSelectIndex = useCallback((nextIndex: number) => {
     if (nextIndex < 0 || nextIndex >= itemsRef.current.length) return;
     const targetItem = itemsRef.current[nextIndex];
-    const shouldContinue = isPlayingRef.current && targetItem !== undefined && resolveReelMediaKind(targetItem) !== 'text';
+    if (!targetItem) return;
+    if (
+      activeItemRef.current &&
+      targetItem.highlightId.trim().toLowerCase() === activeItemRef.current.highlightId.trim().toLowerCase()
+    ) {
+      return;
+    }
+    const shouldContinue = isPlayingRef.current && resolveReelMediaKind(targetItem) !== 'text';
     pendingAutoPlayRef.current = shouldContinue;
     setRequestedClipMissing(false);
-    setSelectedHighlightId(targetItem?.highlightId ?? null);
+    setSelectedHighlightId(targetItem.highlightId);
   }, []);
 
   const handleStep = useCallback(
