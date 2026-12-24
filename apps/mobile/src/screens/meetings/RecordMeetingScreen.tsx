@@ -53,6 +53,7 @@ import { formatDateTimeShort, type Locale } from '../approvals/format.ts';
 import { formatFileSize } from '../capture/validation.ts';
 import type { OrgRole } from '../conversations/model.ts';
 import { loadMeetingLinkTargets } from './actions.ts';
+import { PreRecordBriefCard } from './PreMeetingBriefSheet.tsx';
 import {
   meetingVisibilityLabelKey,
   type MeetingLinkTargetOption,
@@ -125,6 +126,7 @@ export interface RecordMeetingScreenProps {
   onBack: () => void;
   onRecordingUploaded?: () => void;
   onOpenMeeting?: (meetingId: string) => void;
+  onScopeRevoked?: (reason: 'module-disabled' | 'auth') => void;
   recorderPort?: AudioRecorderPort;
   controller?: MeetingRecordingController;
   activeStore?: ActiveRecordingStore;
@@ -273,6 +275,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     onBack,
     onRecordingUploaded,
     onOpenMeeting,
+    onScopeRevoked,
   } = props;
   const recorder = props.recorderPort ?? deviceAudioRecorder;
   const ctrl = props.controller ?? meetingRecordingController;
@@ -705,6 +708,10 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     selectedProjectId && projectTargets.some((p) => p.id === selectedProjectId) ? selectedProjectId : null;
   const effectivePartyId =
     selectedPartyId && partyTargets.some((p) => p.id === selectedPartyId) ? selectedPartyId : null;
+  const effectivePartyName =
+    effectivePartyId
+      ? (partyTargets.find((p) => p.id === effectivePartyId)?.name ?? null)
+      : null;
 
   useEffect(() => {
     const prev = prevScopeKeyRef.current;
@@ -2034,6 +2041,23 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
             selectedId={effectivePartyId}
             onSelect={setSelectedPartyId}
           />
+
+          {pendingAgendaId || effectivePartyId ? (
+            <PreRecordBriefCard
+              key={`pre-record-brief:${serverUrl}:${orgSlug}:${userId ?? ''}:${pendingAgendaId ?? ''}:${effectivePartyId ?? ''}`}
+              agendaId={pendingAgendaId}
+              partyId={effectivePartyId}
+              partyName={effectivePartyName}
+              meetingTitle={title}
+              serverUrl={serverUrl}
+              orgSlug={orgSlug}
+              userId={userId}
+              role={role}
+              locale={locale}
+              isReadOnly={isReadOnly}
+              onScopeRevoked={onScopeRevoked}
+            />
+          ) : null}
 
           {showConsentBox ? (
             <View style={{ gap: 10 }}>
