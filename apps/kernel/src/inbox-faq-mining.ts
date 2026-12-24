@@ -34,6 +34,7 @@ export interface RunConversationFaqMiningParams {
   readonly meter?: AiMeter | null;
   readonly budget?: DraftBudget;
   readonly language?: 'vi' | 'en';
+  readonly skipIfCurrentWeekStamped?: boolean;
 }
 
 const SYSTEM_MINER: SystemActor = { type: 'system', component: 'conversation-faq-mine' };
@@ -41,7 +42,17 @@ const SYSTEM_MINER: SystemActor = { type: 'system', component: 'conversation-faq
 export async function runConversationFaqMiningForOrg(
   params: RunConversationFaqMiningParams,
 ): Promise<ConversationFaqMineResult> {
-  const { runtime, orgId, actor, days = 14, miner, meter = null, budget, language = 'vi' } = params;
+  const {
+    runtime,
+    orgId,
+    actor,
+    days = 14,
+    miner,
+    meter = null,
+    budget,
+    language = 'vi',
+    skipIfCurrentWeekStamped = false,
+  } = params;
   const isSystem = actor.type === 'system';
 
   const candidatesQuery = isSystem
@@ -54,9 +65,26 @@ export async function runConversationFaqMiningForOrg(
     ? 'kernel.conversation.faq_suggestions_store_system'
     : 'kernel.conversation.faq_suggestions_store';
 
-  const [candidates, gate, meterStatus] = await Promise.all([
+  const gate = await runtime.query<{
+    stopped: boolean;
+    autoDraft: boolean;
+    miningLastWeek: string | null;
+    currentWeek: string;
+  }>(aiGateQuery, {}, { actor, orgId });
+
+  if (skipIfCurrentWeekStamped && gate.miningLastWeek === gate.currentWeek) {
+    return {
+      status: 'no_candidates',
+      weekKey: gate.currentWeek,
+      scannedMessages: 0,
+      createdCount: 0,
+      source: 'deterministic',
+      suggestions: [],
+    };
+  }
+
+  const [candidates, meterStatus] = await Promise.all([
     runtime.query<ConversationFaqMineCandidatesOutput>(candidatesQuery, { days }, { actor, orgId }),
-    runtime.query<{ stopped: boolean; autoDraft: boolean }>(aiGateQuery, {}, { actor, orgId }),
     runtime.query<{ state: 'none' | 'ok' | 'warn' | 'stop' }>(
       'kernel.ai.meter.status',
       { module: 'conversation' },
@@ -204,6 +232,7 @@ export async function sweepConversationFaqMining(
           days: 14,
           miner: deps.miner,
           meter: deps.meter ?? null,
+          skipIfCurrentWeekStamped: true,
           ...(deps.budget ? { budget: deps.budget } : {}),
         });
         suggestionsCreated += res.createdCount;

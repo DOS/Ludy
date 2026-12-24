@@ -224,7 +224,7 @@ import {
   lockOrgRoutingIfEnabled,
 } from './conversation-routing.ts';
 import { conversationFaqCommands, conversationFaqQueries } from './conversation-faq.ts';
-import { acquireDyBundleConvLocks, deleteOrphanIdentities, deleteThreads, EMAIL_REPLY_SOURCE, eraseConnectionConversations, eraseGoneProposals, lockSourceConversationParties, scrubRemovedInboundBundles, scrubSupersededInboundBundles } from './conversation-erase.ts';
+import { acquireDyBundleConvLocks, deleteOrphanIdentities, deleteThreads, EMAIL_REPLY_SOURCE, eraseConnectionConversations, eraseGoneProposals, lockSourceConversationParties, scrubFaqSuggestionsForConversations, scrubRemovedInboundBundles, scrubSupersededInboundBundles } from './conversation-erase.ts';
 import { evaluateAwayReplyGate, formatAwayReplySetting, type AwayReplySettingRow } from './conversations-away-reply.ts';
 import { createMailMessage, mailAddressHash, unsubscribedEmailPartyIds } from './mail.ts';
 import { notifyMembers, ownersAndAdmins } from './notifications.ts';
@@ -2957,6 +2957,7 @@ async function ingestEvent(
       await ctx.trx.deleteFrom('ludy_kernel.conversation_attachment').where('org_id', '=', ctx.orgId).where('message_id', '=', existing.id).execute();
       // A draft Vy wrote from what the person has now removed goes stale with its text.
       await staleDrafts(ctx, existing.conversation_id);
+      await scrubFaqSuggestionsForConversations(ctx, [existing.conversation_id]);
       if (bundleScrubQueue) {
         bundleScrubQueue.removedMessageIds.push(existing.id);
         bundleScrubQueue.removedConversationIds.push(existing.conversation_id);
@@ -3019,6 +3020,7 @@ async function ingestEvent(
           .where('id', '=', existing.id)
           .execute();
         await staleDrafts(ctx, existing.conversation_id);
+        await scrubFaqSuggestionsForConversations(ctx, [existing.conversation_id]);
         if (bundleScrubQueue) {
           bundleScrubQueue.editedMessageIds.push(existing.id);
           bundleScrubQueue.editedConversationIds.push(existing.conversation_id);

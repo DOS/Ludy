@@ -2323,6 +2323,7 @@ export const zConversationFaqRuleApprove = z.strictObject({
   id: zId,
   replyText: zFaqReplyText,
   enabled: z.boolean().optional(),
+  expectedUpdatedAt: z.string().datetime().optional(),
 });
 export type ConversationFaqRuleApproveInput = z.infer<typeof zConversationFaqRuleApprove>;
 

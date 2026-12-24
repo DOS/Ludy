@@ -207,6 +207,7 @@ export function ConversationFaqCard() {
         id: rule.id,
         replyText: rule.replyText,
         enabled: true,
+        expectedUpdatedAt: rule.updatedAt,
       });
       return { org, orgEpoch };
     },

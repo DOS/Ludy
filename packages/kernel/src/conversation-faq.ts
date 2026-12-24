@@ -375,6 +375,7 @@ export function clusterRepeatedQuestions(
     readonly phrase: string;
     readonly conversations: Set<string>;
     readonly sampleQuestions: string[];
+    readonly sampleConversationIds: string[];
     readonly seenSamples: Set<string>;
     readonly extraPhrases: Map<string, number>;
     facebookCount: number;
@@ -443,6 +444,7 @@ export function clusterRepeatedQuestions(
           phrase: bigram.slice(0, CONVERSATION_FAQ_KEYWORD_MAX),
           conversations: new Set(),
           sampleQuestions: [],
+          sampleConversationIds: [],
           seenSamples: new Set(),
           extraPhrases: new Map(),
           facebookCount: 0,
@@ -465,6 +467,7 @@ export function clusterRepeatedQuestions(
       if (bucket.sampleQuestions.length < CONVERSATION_FAQ_SAMPLE_QUESTIONS_MAX && !bucket.seenSamples.has(norm)) {
         bucket.seenSamples.add(norm);
         bucket.sampleQuestions.push(scrubbed);
+        bucket.sampleConversationIds.push(sample.conversationId);
       }
     }
   }
@@ -525,7 +528,9 @@ export function clusterRepeatedQuestions(
         'Chào anh/chị, cảm ơn anh/chị đã nhắn shop. [Nhập nội dung trả lời cố định cho câu hỏi này rồi bấm Duyệt & bật.]',
       sampleCount: b.conversations.size,
       sampleQuestions: b.sampleQuestions,
-      sourceConversationIds: [...b.conversations].slice(0, 25),
+      // Always place the conversations whose scrubbed sample text was captured FIRST so none can be
+      // truncated past the 25-id cap and every sample text remains erasable by source conversation id.
+      sourceConversationIds: [...new Set([...b.sampleConversationIds, ...b.conversations])].slice(0, 25),
       coworker,
     });
   }
@@ -713,7 +718,7 @@ function isDirectReplyWindowClosed(
 
 async function readAiMiningGate(
   ctx: Pick<QueryContext, 'trx' | 'orgId'>,
-): Promise<{ stopped: boolean; autoDraft: boolean }> {
+): Promise<{ stopped: boolean; autoDraft: boolean; miningLastWeek: string | null; currentWeek: string }> {
   const [res, setting] = await Promise.all([
     sql<{ stopped: boolean }>`
       SELECT (
@@ -727,13 +732,15 @@ async function readAiMiningGate(
       ) AS stopped`.execute(ctx.trx),
     ctx.trx
       .selectFrom('ludy_kernel.conversation_setting')
-      .select(['auto_draft'])
+      .select(['auto_draft', 'faq_mining_last_week'])
       .where('org_id', '=', ctx.orgId)
       .executeTakeFirst(),
   ]);
   return {
     stopped: Boolean(res.rows[0]?.stopped),
     autoDraft: setting ? setting.auto_draft : true,
+    miningLastWeek: setting?.faq_mining_last_week ?? null,
+    currentWeek: vietnamIsoWeekKey(new Date()),
   };
 }
 
@@ -852,6 +859,20 @@ async function storeFaqSuggestionsInTx(
     if (pendingKeys.has(item.clusterKey)) continue;
     const keywords = normalizeFaqKeywords(item.keywords);
     if (keywords.length === 0) continue;
+    const sourceIds = [...new Set(item.sourceConversationIds ?? [])].sort().slice(0, 25);
+    // Lock source conversations FOR KEY SHARE in ascending id order so a concurrent erase_contact /
+    // purge_expired / erase_channel never races with suggestion insertion and erased text is never reinserted.
+    if (sourceIds.length > 0) {
+      const liveSources = await ctx.trx
+        .selectFrom('ludy_kernel.conversation')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('id', 'in', sourceIds)
+        .orderBy('id', 'asc')
+        .forKeyShare()
+        .execute();
+      if (liveSources.length !== sourceIds.length) continue;
+    }
     pendingKeys.add(item.clusterKey);
     const inserted = await ctx.trx
       .insertInto('ludy_kernel.conversation_faq_suggestion')
@@ -870,7 +891,7 @@ async function storeFaqSuggestionsInTx(
           .map((q) => scrubFaqMiningText(q))
           .filter((q) => q !== '')
           .slice(0, CONVERSATION_FAQ_SAMPLE_QUESTIONS_MAX),
-        source_conversation_ids: [...new Set(item.sourceConversationIds ?? [])].slice(0, 25),
+        source_conversation_ids: sourceIds,
         source: input.source,
         tainted: true,
         status: 'pending',

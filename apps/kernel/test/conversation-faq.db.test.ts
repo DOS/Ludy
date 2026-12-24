@@ -204,10 +204,19 @@ suite('inbox fixed FAQ auto-replies & Uy/Dy mining on PostgreSQL (#12306)', () =
       ),
     ).rejects.toMatchObject({ code: 'FAQ_REPLY_TEXT_CHANGED', status: 409 });
 
-    // Admin approves exact text -> enabled=true, approved=true.
+    // Approving with stale expectedUpdatedAt is refused 409 CONFLICT.
+    await expect(
+      rt.execute(
+        'kernel.conversation.faq_rule_approve',
+        { id: draftRule.id, replyText: draftRule.replyText, enabled: true, expectedUpdatedAt: '2020-01-01T00:00:00.000Z' },
+        { actor: asUser(o.admin), orgId: o.orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'CONFLICT', status: 409 });
+
+    // Admin approves exact text with matching expectedUpdatedAt -> enabled=true, approved=true.
     const approved = await rt.execute<ConversationFaqRuleView>(
       'kernel.conversation.faq_rule_approve',
-      { id: draftRule.id, replyText: draftRule.replyText, enabled: true },
+      { id: draftRule.id, replyText: draftRule.replyText, enabled: true, expectedUpdatedAt: draftRule.updatedAt },
       { actor: asUser(o.admin), orgId: o.orgId },
     );
     expect(approved.approved).toBe(true);
@@ -550,21 +559,90 @@ suite('inbox fixed FAQ auto-replies & Uy/Dy mining on PostgreSQL (#12306)', () =
     );
     expect(survivingSamples).toHaveLength(0);
 
-    // 5. Weekly sweep via worker definer runs cleanly with mocked AI refiner.
+    // 5. Mine -> customer unsends/removes message leaves ZERO surviving sample_questions.
+    for (const [idx, text] of [
+      'Cửa hàng có giao hàng hỏa tốc buổi tối không?',
+      'Cho hỏi giao hàng hỏa tốc trong bao lâu ạ?',
+    ].entries()) {
+      await worker.execute(
+        'kernel.conversation.ingest',
+        {
+          connectionId: o.fb,
+          events: [{ kind: 'direct', threadId: `fb-rm-${idx}`, messageId: `m-rm-${idx}`, direction: 'in', contact: { id: `c-rm-${idx}` }, text, at: nowIso }],
+        },
+        { actor: SYSTEM, orgId: o.orgId },
+      );
+    }
+    await rows("UPDATE ludy_kernel.conversation SET status = 'resolved' WHERE org_id = $1", [o.orgId]);
+    const rmMine = await runConversationFaqMiningForOrg({
+      runtime: rt,
+      orgId: o.orgId,
+      actor: asUser(o.owner),
+      days: 14,
+      miner: null,
+    });
+    expect(rmMine.createdCount).toBeGreaterThanOrEqual(1);
+    await worker.execute(
+      'kernel.conversation.ingest',
+      {
+        connectionId: o.fb,
+        events: [{ kind: 'direct', threadId: 'fb-rm-0', messageId: 'm-rm-0', direction: 'in', contact: { id: 'c-rm-0' }, text: '', removed: true, at: nowIso }],
+      },
+      { actor: SYSTEM, orgId: o.orgId },
+    );
+    const survivingAfterRemove = await rows<{ sample_questions: string[] }>(
+      `SELECT sample_questions FROM ludy_kernel.conversation_faq_suggestion
+       WHERE org_id = $1 AND pg_catalog.cardinality(sample_questions) > 0`,
+      [o.orgId],
+    );
+    expect(survivingAfterRemove).toHaveLength(0);
+
+    // 6. Weekly sweep skips already-stamped orgs (zero duplicate AI spend on retry), then mines cleanly when unstamped.
+    for (const [idx, text] of [
+      'Cửa hàng có hỗ trợ thanh toán chuyển khoản không?',
+      'Cho hỏi thanh toán chuyển khoản ngân hàng nào ạ?',
+    ].entries()) {
+      await worker.execute(
+        'kernel.conversation.ingest',
+        {
+          connectionId: o.fb,
+          events: [{ kind: 'direct', threadId: `fb-sweep-${idx}`, messageId: `m-sweep-${idx}`, direction: 'in', contact: { id: `c-sweep-${idx}` }, text, at: nowIso }],
+        },
+        { actor: SYSTEM, orgId: o.orgId },
+      );
+    }
+    await rows("UPDATE ludy_kernel.conversation SET status = 'resolved' WHERE org_id = $1", [o.orgId]);
     await rows('UPDATE ludy_kernel.conversation_setting SET auto_draft = true WHERE org_id = $1', [o.orgId]);
+    let sweepMinerCalls = 0;
+    const skippedSweep = await sweepConversationFaqMining({
+      runtime: worker,
+      workerDb,
+      miner: async () => {
+        sweepMinerCalls += 1;
+        return { kind: 'ok', suggestions: [] };
+      },
+    });
+    expect(skippedSweep.orgsScanned).toBeGreaterThanOrEqual(1);
+    expect(sweepMinerCalls).toBe(0);
+
+    await rows('UPDATE ludy_kernel.conversation_setting SET faq_mining_last_week = NULL WHERE org_id = $1', [o.orgId]);
     const sweepRes = await sweepConversationFaqMining({
       runtime: worker,
       workerDb,
-      miner: async (input) => ({
-        kind: 'ok',
-        suggestions: input.clusters.map((c) => ({
-          clusterKey: c.clusterKey,
-          title: 'Tiêu đề tinh chỉnh',
-          keywords: [...c.seedKeywords],
-          suggestedReply: 'Trả lời mẫu có [chỗ điền] chờ chủ duyệt.',
-        })),
-      }),
+      miner: async (input) => {
+        sweepMinerCalls += 1;
+        return {
+          kind: 'ok',
+          suggestions: input.clusters.map((c) => ({
+            clusterKey: c.clusterKey,
+            title: 'Tiêu đề tinh chỉnh',
+            keywords: [...c.seedKeywords],
+            suggestedReply: 'Trả lời mẫu có [chỗ điền] chờ chủ duyệt.',
+          })),
+        };
+      },
     });
     expect(sweepRes.orgsScanned).toBeGreaterThanOrEqual(1);
+    expect(sweepMinerCalls).toBeGreaterThanOrEqual(1);
   });
 });
