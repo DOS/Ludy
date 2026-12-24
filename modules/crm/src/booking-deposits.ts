@@ -492,6 +492,11 @@ export const bookingSyncDepositMatches = defineCommand({
               eb('b.deposit_status', '=', 'expired'),
               eb('b.deposit_expired_at', '>=', recentExpiredSince),
             ]),
+            eb.and([
+              eb('b.status', '=', 'cancelled'),
+              eb('b.deposit_status', '=', 'pending'),
+              eb('b.cancelled_at', '>=', recentExpiredSince),
+            ]),
           ]),
         )
         .where('b.deposit_currency', '=', 'VND')
@@ -613,11 +618,13 @@ export const bookingSyncDepositMatches = defineCommand({
             if (!locked) continue;
             const isPendingHold = locked.status === 'awaiting_deposit' && locked.deposit_status === 'pending';
             const isExpiredHold = locked.status === 'deposit_expired' && locked.deposit_status === 'expired';
-            if (!isPendingHold && !isExpiredHold) continue;
+            const isCancelledHold = locked.status === 'cancelled' && locked.deposit_status === 'pending';
+            if (!isPendingHold && !isExpiredHold && !isCancelledHold) continue;
             if (locked.deposit_currency !== 'VND' || locked.deposit_payment_code === null || locked.deposit_amount === null) continue;
             if (!money(match.amount).equals(money(locked.deposit_amount))) continue;
+            // Apply dismissed-reference suppression to ALL holds (pending, expired, and cancelled) during system syncs
+            // so a match staff already dismissed never resurfaces after expiry/cancellation; explicit human re-checks override.
             if (
-              isPendingHold &&
               ctx.actor.type === 'system' &&
               locked.deposit_dismissed_source === match.source &&
               locked.deposit_dismissed_ref_id === match.refId
@@ -639,7 +646,8 @@ export const bookingSyncDepositMatches = defineCommand({
                 deposit_proposed_source: match.source,
                 deposit_proposed_ref_id: match.refId,
                 deposit_proposed_amount: money(match.amount).toFixed(),
-                ...(isPendingHold ? { deposit_dismissed_source: null, deposit_dismissed_ref_id: null } : {}),
+                deposit_dismissed_source: null,
+                deposit_dismissed_ref_id: null,
               })
               .where('org_id', '=', ctx.orgId)
               .where('id', '=', locked.id)
@@ -736,6 +744,7 @@ export const bookingConfirmDeposit = defineCommand({
       .updateTable('ludy_crm.booking')
       .set({
         status: 'confirmed',
+        cancelled_at: null,
         revision: nextRevision,
         meeting_state: checkMeetInWorker ? 'pending' : wantsMeet ? 'failed' : 'none',
         deposit_status: 'paid',
@@ -846,7 +855,7 @@ export const bookingResolveLateDeposit = defineCommand({
     const userId = assertDirectHuman(ctx.actor);
     const booking = await bookingOfCaller(ctx, input.bookingId);
     if (
-      booking.status !== 'deposit_expired' ||
+      (booking.status !== 'deposit_expired' && booking.status !== 'cancelled') ||
       booking.deposit_status !== 'late_received' ||
       booking.deposit_amount === null ||
       booking.deposit_currency !== 'VND' ||
@@ -941,6 +950,7 @@ export const bookingResolveLateDeposit = defineCommand({
       .updateTable('ludy_crm.booking')
       .set({
         status: 'confirmed',
+        cancelled_at: null,
         revision: nextRevision,
         meeting_state: checkMeetInWorker ? 'pending' : wantsMeet ? 'failed' : 'none',
         deposit_status: 'paid',

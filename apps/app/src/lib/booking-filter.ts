@@ -58,11 +58,19 @@ function matchesTokens(haystackParts: ReadonlyArray<string | null | undefined>, 
   return tokens.every((token) => words.some((word) => word.startsWith(token)));
 }
 
-/** True when a booking still needs staff confirmation for an unverified contact, staged/late deposit match, or (when enabled) unproven Zalo ZNS consent. */
-export function bookingNeedsReview(booking: BookingItem, options?: { znsVisible?: boolean }): boolean {
+/** True when a booking still needs staff confirmation for an unverified contact, staged/late/overdue deposit hold, or (when enabled) unproven Zalo ZNS consent. */
+export function bookingNeedsReview(booking: BookingItem, options?: { znsVisible?: boolean; nowMs?: number }): boolean {
   const znsVisible = options?.znsVisible ?? true;
+  const nowMs = options?.nowMs ?? Date.now();
   const unverifiedContact = Boolean(booking.partyId && booking.partyUnverified);
-  const depositNeedsAction = booking.deposit?.status === 'proposed' || booking.deposit?.status === 'late_received';
+  const overduePendingDeposit = Boolean(
+    booking.status === 'awaiting_deposit' &&
+      booking.deposit?.status === 'pending' &&
+      booking.deposit.expiresAt !== null &&
+      Date.parse(booking.deposit.expiresAt) <= nowMs,
+  );
+  const depositNeedsAction =
+    booking.deposit?.status === 'proposed' || booking.deposit?.status === 'late_received' || overduePendingDeposit;
   const unprovenZns = Boolean(
     znsVisible && booking.status === 'confirmed' && booking.visitor.phone && booking.znsConsent.recorded && !booking.znsConsent.proven,
   );

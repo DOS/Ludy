@@ -501,14 +501,14 @@ function Followed({ path, token, when, onAgain }: { path: string; token: string;
       </div>
     );
   }
-  if (s.status === 'deposit_expired') {
+  if (s.status === 'deposit_expired' || s.status === 'cancelled') {
     const hasLatePayment = s.deposit?.status === 'late_received' || s.deposit?.status === 'refund_marked';
     return (
       <div className="space-y-3" role={hasLatePayment ? 'status' : 'alert'}>
         {hasLatePayment && s.deposit ? (
           <PublicBookingDepositPanel bookingStatus={s.status} deposit={s.deposit} />
         ) : (
-          <p className="text-sm text-foreground">{t('deposit.expiredMessage')}</p>
+          <p className="text-sm text-foreground">{s.status === 'cancelled' ? t('manage.isCancelled') : t('deposit.expiredMessage')}</p>
         )}
         <Button type="button" variant="outline" size="sm" className={PHONE_TARGET} onClick={onAgain}>
           {t('pickAnother')}
@@ -613,7 +613,15 @@ function Manage({ path, token, zone }: { path: string; token: string; zone: stri
       </p>
     );
   } else if (b.status === 'cancelled') {
-    body = <p className="text-sm text-muted-foreground">{t('manage.isCancelled')}</p>;
+    body =
+      b.deposit && (b.deposit.status === 'late_received' || b.deposit.status === 'refund_marked') ? (
+        <div className="space-y-3">
+          <p className="text-sm text-muted-foreground">{t('manage.isCancelled')}</p>
+          <PublicBookingDepositPanel bookingStatus={b.status} deposit={b.deposit} />
+        </div>
+      ) : (
+        <p className="text-sm text-muted-foreground">{t('manage.isCancelled')}</p>
+      );
   } else if (b.status === 'deposit_expired') {
     body =
       b.deposit && (b.deposit.status === 'late_received' || b.deposit.status === 'refund_marked') ? (

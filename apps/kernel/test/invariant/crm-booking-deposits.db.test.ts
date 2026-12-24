@@ -675,7 +675,7 @@ suite('Booking Deposits, VietQR Hold & Dy Reminder Invariants (#12388)', () => {
   it('protects paid/partial holds during expiry sweep, queues deposit_hold mails, resolves late payments safely, and preserves cross-host Google Meet', async () => {
     const o = await seedOrg('late-meet');
     const from = new Date(Date.now() + 2 * 86_400_000);
-    const to = new Date(from.getTime() + 21 * 86_400_000);
+    const to = new Date(from.getTime() + 28 * 86_400_000);
     const page = await bookingView(rt, o.orgSlug, o.depositType.slug, { from: from.toISOString(), to: to.toISOString() });
     // Pick one slot per distinct day so o.depositType's dailyLimit (2/day) never interferes.
     const distinctDaySlots: Array<{ start: string; end: string }> = [];
@@ -687,7 +687,7 @@ suite('Booking Deposits, VietQR Hold & Dy Reminder Invariants (#12388)', () => {
         distinctDaySlots.push(s);
       }
     }
-    expect(distinctDaySlots.length).toBeGreaterThanOrEqual(5);
+    expect(distinctDaySlots.length).toBeGreaterThanOrEqual(8);
 
     async function createHeldBooking(slotIdx: number, tag: string) {
       const slot = distinctDaySlots[slotIdx]!;
@@ -831,7 +831,7 @@ suite('Booking Deposits, VietQR Hold & Dy Reminder Invariants (#12388)', () => {
     const expiredOutbox = await admin((c) =>
       c
         .query<{ n: string }>(
-          "SELECT count(*)::text AS n FROM ludy_kernel.outbox WHERE org_id = $1 AND event_type = 'crm.booking.deposit_expired'",
+          "SELECT count(*)::text AS n FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = 'crm.booking.deposit_expired'",
           [o.orgId],
         )
         .then((r) => Number(r.rows[0]!.n)),
@@ -912,6 +912,98 @@ suite('Booking Deposits, VietQR Hold & Dy Reminder Invariants (#12388)', () => {
     expect(refundMarked.bookingStatus).toBe('deposit_expired');
     expect(refundMarked.depositStatus).toBe('refund_marked');
     expect(refundMarked.refundMarkedAt).toBeTruthy();
+
+    // 3b. Cancel payment protection + late payment after cancel + dismissed-match suppression after expiry:
+    //     - Cancelling a hold with a partial Tingee payment MUST fail with BOOKING_DEPOSIT_LOCKED.
+    await expect(
+      rt.execute('crm.booking.cancel', { bookingId: bPartialSweep.bookingId }, { actor: asUser(o.owner), orgId: o.orgId }),
+    ).rejects.toMatchObject({ code: 'BOOKING_DEPOSIT_LOCKED' });
+
+    //     - Cancelling a hold with an unsynced exact bank credit MUST fail with BOOKING_DEPOSIT_LOCKED.
+    const bCancelGuard = await createHeldBooking(5, 'cancel-guard');
+    const unsyncedBankId = randomUUID();
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_finance.bank_line
+           (org_id, id, legal_entity_id, bank_account, import_id, position, value_date, description, amount, bank_ref, dedupe_key, ambiguous)
+         VALUES ($1, $2, $3, '1121', $4, 1, (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date, $5, 250000, NULL, $6, false)`,
+        [o.orgId, unsyncedBankId, o.legalEntityId, randomUUID(), `UNSYNCED ${bCancelGuard.paymentCode}`, `dedupe-${unsyncedBankId}`],
+      ),
+    );
+    await expect(
+      rt.execute('crm.booking.cancel', { bookingId: bCancelGuard.bookingId }, { actor: asUser(o.owner), orgId: o.orgId }),
+    ).rejects.toMatchObject({ code: 'BOOKING_DEPOSIT_LOCKED' });
+
+    //     - Dismissed match does NOT resurface as late_received during system sync after expiry.
+    await rt.execute('crm.booking.sync_deposit_matches', { bookingId: bCancelGuard.bookingId }, { actor: asUser(o.owner), orgId: o.orgId });
+    await rt.execute('crm.booking.dismiss_deposit_proposal', { bookingId: bCancelGuard.bookingId }, { actor: asUser(o.owner), orgId: o.orgId });
+    await admin((c) =>
+      c.query("UPDATE ludy_crm.booking SET deposit_expires_at = now() - interval '2 minutes' WHERE org_id = $1 AND id = $2", [
+        o.orgId,
+        bCancelGuard.bookingId,
+      ]),
+    );
+    const expiredDismissed = await worker.execute<{ expired: number; bookingIds: string[] }>(
+      'crm.booking.expire_deposits',
+      {},
+      { actor: SYSTEM, orgId: o.orgId },
+    );
+    expect(expiredDismissed.bookingIds).toContain(bCancelGuard.bookingId);
+    const sysSyncDismissed = await worker.execute<BookingDepositSyncMatchesResult>(
+      'crm.booking.sync_deposit_matches',
+      { bookingId: bCancelGuard.bookingId },
+      { actor: SYSTEM, orgId: o.orgId },
+    );
+    expect(sysSyncDismissed.lateReceived ?? 0).toBe(0);
+
+    //     - Cancelling a clean unpaid hold succeeds, and a payment arriving AFTER cancel transitions to late_received
+    //       while keeping status = 'cancelled', allowing human rebook (clearing cancelled_at) or mark_refund.
+    const bCancelLateRefund = await createHeldBooking(6, 'cancel-late-refund');
+    const bCancelLateRebook = await createHeldBooking(7, 'cancel-late-rebook');
+    await rt.execute('crm.booking.cancel', { bookingId: bCancelLateRefund.bookingId }, { actor: asUser(o.owner), orgId: o.orgId });
+    await rt.execute('crm.booking.cancel', { bookingId: bCancelLateRebook.bookingId }, { actor: asUser(o.owner), orgId: o.orgId });
+    const afterCancelBank1 = randomUUID();
+    const afterCancelBank2 = randomUUID();
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_finance.bank_line
+           (org_id, id, legal_entity_id, bank_account, import_id, position, value_date, description, amount, bank_ref, dedupe_key, ambiguous)
+         VALUES ($1, $2, $3, '1121', $4, 1, (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date, $5, 250000, NULL, $6, false),
+                ($1, $7, $3, '1121', $4, 2, (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date, $8, 250000, NULL, $9, false)`,
+        [
+          o.orgId,
+          afterCancelBank1,
+          o.legalEntityId,
+          randomUUID(),
+          `AFTER CANCEL 1 ${bCancelLateRefund.paymentCode}`,
+          `dedupe-${afterCancelBank1}`,
+          afterCancelBank2,
+          `AFTER CANCEL 2 ${bCancelLateRebook.paymentCode}`,
+          `dedupe-${afterCancelBank2}`,
+        ],
+      ),
+    );
+    const cancelLateSync = await worker.execute<BookingDepositSyncMatchesResult>(
+      'crm.booking.sync_deposit_matches',
+      {},
+      { actor: SYSTEM, orgId: o.orgId },
+    );
+    expect(cancelLateSync.lateReceivedBookingIds).toEqual(expect.arrayContaining([bCancelLateRefund.bookingId, bCancelLateRebook.bookingId]));
+    const cancelRefunded = await rt.execute<BookingDepositInfo>(
+      'crm.booking.resolve_late_deposit',
+      { bookingId: bCancelLateRefund.bookingId, action: 'mark_refund' },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    expect(cancelRefunded.bookingStatus).toBe('cancelled');
+    expect(cancelRefunded.depositStatus).toBe('refund_marked');
+
+    const cancelRebooked = await rt.execute<BookingDepositInfo>(
+      'crm.booking.resolve_late_deposit',
+      { bookingId: bCancelLateRebook.bookingId, action: 'rebook' },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    expect(cancelRebooked.bookingStatus).toBe('confirmed');
+    expect(cancelRebooked.depositStatus).toBe('paid');
 
     // 4. Cross-host Google Meet confirmation: owner confirms deposit for a DIFFERENT member host who has
     //    an active Google calendar_connection (write_back = true). System-context crm.booking.deposit_meet_prepare

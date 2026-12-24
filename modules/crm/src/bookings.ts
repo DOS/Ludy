@@ -34,6 +34,7 @@ import {
   freeSlots,
   isProvenZnsConsentSource,
   normalizeVietnamZnsPhone,
+  vietnamDayOf,
   zBookingCancel,
   zBookingConfirmContact,
   zBookingCreate,
@@ -53,6 +54,7 @@ import {
   type BookingDepositStatus,
   type BookingItem,
   type DealBookings,
+  type FinanceBookingDepositMatchResult,
   type Interval,
   type WorkingHours,
 } from '@ludy/kernel-contract';
@@ -62,6 +64,7 @@ import { money } from '@ludy/l10n-vn';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { openDealsFor, suggestDeals } from './booking-deals.ts';
 import { maybeQueueAutoZnsReminder, verifiedZaloSharedPhones } from './booking-zns.ts';
+import { isFinanceActive, resolveQuoteIssuerEntityId } from './quote-stock-catalog.ts';
 
 const DAY_MS = 86_400_000;
 // Who may still host a booking: anyone who can change their own calendar.
@@ -923,6 +926,86 @@ async function hostBooking(
         409,
         'Lịch hẹn này đã có khoản khớp đặt cọc đang chờ xác nhận; hãy xác nhận hoặc bỏ qua đề xuất trước khi hủy',
       );
+    }
+    // Check Finance under the booking lock before cancelling a pending hold so paid/partial or unsynced deposits
+    // are never silently dropped; fail closed if the Finance lookup fails or truncates (#12388).
+    if (
+      (await isFinanceActive(ctx)) &&
+      booking.deposit_currency === 'VND' &&
+      booking.deposit_payment_code !== null &&
+      booking.deposit_amount !== null
+    ) {
+      const legalEntityId = await resolveQuoteIssuerEntityId(ctx);
+      const amount = money(booking.deposit_amount).toFixed(0);
+      if (legalEntityId && money(amount).greaterThan(0)) {
+        const lookup = await ctx.query<FinanceBookingDepositMatchResult>('finance.bank.booking_deposit_matches', {
+          bookings: [
+            {
+              bookingId: booking.id,
+              legalEntityId,
+              paymentCode: booking.deposit_payment_code,
+              amount,
+              currency: 'VND',
+              createdOn: vietnamDayOf(booking.created_at),
+            },
+          ],
+        });
+        if (lookup.status !== 'ok' || lookup.value.truncated === true) {
+          throw new DomainError(
+            'BOOKING_DEPOSIT_LOCKED',
+            409,
+            'Không thể kiểm tra giao dịch đặt cọc lúc này; hãy kiểm tra khớp cọc trước khi hủy lịch hẹn',
+          );
+        }
+        if (lookup.value.collectedBookingIds?.includes(booking.id)) {
+          throw new DomainError(
+            'BOOKING_DEPOSIT_LOCKED',
+            409,
+            'Lịch hẹn này đã ghi nhận khoản thu đặt cọc từ cổng thanh toán; hãy kiểm tra và xử lý trước khi hủy',
+          );
+        }
+        const candidates = lookup.value.matches.filter(
+          (m) =>
+            m.bookingId === booking.id &&
+            money(m.amount).equals(money(booking.deposit_amount!)) &&
+            !(booking.deposit_dismissed_source === m.source && booking.deposit_dismissed_ref_id === m.refId),
+        );
+        if (candidates.length > 0) {
+          const refIds = [...new Set(candidates.map((m) => m.refId))];
+          const claimed = await ctx.trx
+            .selectFrom('ludy_crm.booking')
+            .select(['id', 'deposit_status', 'deposit_proposed_source', 'deposit_proposed_ref_id', 'deposit_paid_source', 'deposit_paid_ref_id'])
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '<>', booking.id)
+            .where((eb) =>
+              eb.or([
+                eb.and([eb('deposit_status', 'in', ['proposed', 'late_received', 'refund_marked']), eb('deposit_proposed_ref_id', 'in', refIds)]),
+                eb.and([eb('deposit_status', '=', 'paid'), eb('deposit_paid_ref_id', 'in', refIds)]),
+              ]),
+            )
+            .execute();
+          const claimedKeys = new Set<string>();
+          for (const c of claimed) {
+            if (
+              (c.deposit_status === 'proposed' || c.deposit_status === 'late_received' || c.deposit_status === 'refund_marked') &&
+              c.deposit_proposed_source &&
+              c.deposit_proposed_ref_id
+            ) {
+              claimedKeys.add(`${c.deposit_proposed_source}:${c.deposit_proposed_ref_id}`);
+            }
+            if (c.deposit_status === 'paid' && c.deposit_paid_source && c.deposit_paid_ref_id) {
+              claimedKeys.add(`${c.deposit_paid_source}:${c.deposit_paid_ref_id}`);
+            }
+          }
+          if (candidates.some((m) => !claimedKeys.has(`${m.source}:${m.refId}`))) {
+            throw new DomainError(
+              'BOOKING_DEPOSIT_LOCKED',
+              409,
+              'Đã phát hiện giao dịch chuyển khoản khớp mã đặt cọc; hãy bấm Kiểm tra khớp cọc trước khi hủy',
+            );
+          }
+        }
+      }
     }
     return { booking: booking as HeldBooking, type, held: await holdHosts(ctx, events) };
   }

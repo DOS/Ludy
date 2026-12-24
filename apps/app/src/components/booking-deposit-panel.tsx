@@ -481,11 +481,13 @@ export function BookingDepositPanel({
         </p>
       )}
 
-      {isExpired && (
+      {(isExpired || (bookingStatus === 'cancelled' && depositStatus === 'pending')) && (
         <div className="space-y-2">
-          <p className="text-xs text-muted-foreground" data-testid="booking-deposit-expired-note">
-            {t('deposit.expiredNote')}
-          </p>
+          {isExpired && (
+            <p className="text-xs text-muted-foreground" data-testid="booking-deposit-expired-note">
+              {t('deposit.expiredNote')}
+            </p>
+          )}
           {canEdit && withFinance && paymentCode && (
             <Button
               type="button"

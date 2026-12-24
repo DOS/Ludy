@@ -164,7 +164,9 @@ ALTER TABLE ludy_crm.booking
       OR (deposit_status <> 'none' AND deposit_amount IS NOT NULL AND deposit_currency = 'VND' AND deposit_payment_code IS NOT NULL AND deposit_expires_at IS NOT NULL)
     )
     AND (status <> 'awaiting_deposit' OR deposit_status IN ('pending', 'proposed'))
-    AND ((status = 'deposit_expired') = (deposit_status IN ('expired', 'late_received', 'refund_marked')))
+    AND (status <> 'deposit_expired' OR deposit_status IN ('expired', 'late_received', 'refund_marked'))
+    AND (deposit_status <> 'expired' OR status = 'deposit_expired')
+    AND (deposit_status NOT IN ('late_received', 'refund_marked') OR status IN ('deposit_expired', 'cancelled'))
     AND (status <> 'confirmed' OR deposit_status IN ('none', 'paid'))
   );
 
@@ -324,7 +326,8 @@ BEGIN
 
   -- Hard human-only invariant (#12388): NO actor (not system, agent, or MCP) can mark a booking deposit paid
   -- except a real human user session (`ctx_actor_type() = 'user'` with a non-null `ctx_user_id()`).
-  -- Allowed either from awaiting_deposit (pending/proposed) or human-approved late-payment rebook (deposit_expired + late_received).
+  -- Allowed either from awaiting_deposit (pending/proposed) or human-approved late-payment rebook
+  -- (deposit_expired or cancelled + late_received).
   IF NEW.deposit_status = 'paid' AND OLD.deposit_status IS DISTINCT FROM 'paid' THEN
     IF v_actor IS DISTINCT FROM 'user' OR ludy_kernel.ctx_user_id() IS NULL THEN
       RAISE EXCEPTION 'BOOKING_DEPOSIT_HUMAN_ONLY'
@@ -332,7 +335,7 @@ BEGIN
     END IF;
     IF NOT (
       (OLD.status = 'awaiting_deposit' AND OLD.deposit_status IN ('pending', 'proposed'))
-      OR (OLD.status = 'deposit_expired' AND OLD.deposit_status = 'late_received')
+      OR (OLD.status IN ('deposit_expired', 'cancelled') AND OLD.deposit_status = 'late_received')
     )
        OR NEW.status <> 'confirmed'
        OR NEW.deposit_paid_by IS DISTINCT FROM ludy_kernel.ctx_user_id()
@@ -345,8 +348,10 @@ BEGIN
     RETURN NEW;
   END IF;
 
-  -- Prevent confirming an awaiting_deposit or deposit_expired booking without confirming its deposit paid.
-  IF OLD.status IN ('awaiting_deposit', 'deposit_expired') AND NEW.status = 'confirmed' AND NEW.deposit_status IS DISTINCT FROM 'paid' THEN
+  -- Prevent confirming an awaiting_deposit, deposit_expired, or cancelled deposit booking without confirming its deposit paid.
+  IF (OLD.status IN ('awaiting_deposit', 'deposit_expired') OR (OLD.status = 'cancelled' AND OLD.deposit_status <> 'none'))
+     AND NEW.status = 'confirmed'
+     AND NEW.deposit_status IS DISTINCT FROM 'paid' THEN
     RAISE EXCEPTION 'BOOKING_DEPOSIT_INVALID'
       USING ERRCODE = '42501', DETAIL = 'a deposit booking cannot move to confirmed without human deposit confirmation';
   END IF;
@@ -386,21 +391,25 @@ BEGIN
     RETURN NEW;
   END IF;
 
-  -- Late payment arrival on a recently expired booking (expired -> late_received): allowed for human editors or system worker,
-  -- never AI/MCP; strictly keeps status = 'deposit_expired' so the released slot is NOT revived without human review.
-  IF OLD.deposit_status = 'expired' AND NEW.deposit_status = 'late_received' THEN
+  -- Late payment arrival on a recently expired or cancelled deposit hold:
+  -- allowed for human editors or system worker, never AI/MCP; strictly keeps status unchanged
+  -- (`deposit_expired` or `cancelled`) so the released slot is NOT revived without human review.
+  IF NEW.deposit_status = 'late_received' AND OLD.deposit_status IS DISTINCT FROM 'late_received' THEN
     IF v_actor NOT IN ('user', 'system') OR (v_actor = 'user' AND ludy_kernel.ctx_user_id() IS NULL) THEN
       RAISE EXCEPTION 'BOOKING_DEPOSIT_HUMAN_ONLY'
         USING ERRCODE = '42501', DETAIL = 'AI coworkers cannot stage late booking deposit arrivals';
     END IF;
-    IF OLD.status <> 'deposit_expired'
-       OR NEW.status <> 'deposit_expired'
+    IF NOT (
+      (OLD.status = 'deposit_expired' AND OLD.deposit_status = 'expired')
+      OR (OLD.status = 'cancelled' AND OLD.deposit_status = 'pending')
+    )
+       OR NEW.status IS DISTINCT FROM OLD.status
        OR NEW.deposit_proposed_at IS NULL
        OR NEW.deposit_proposed_source IS NULL
        OR NEW.deposit_proposed_ref_id IS NULL
        OR NEW.deposit_proposed_amount IS DISTINCT FROM OLD.deposit_amount THEN
       RAISE EXCEPTION 'BOOKING_DEPOSIT_INVALID'
-        USING ERRCODE = '42501', DETAIL = 'late deposit arrival requires deposit_expired status and exact deposit amount match';
+        USING ERRCODE = '42501', DETAIL = 'late deposit arrival requires expired or cancelled deposit hold and exact deposit amount match';
     END IF;
     RETURN NEW;
   END IF;
@@ -411,12 +420,12 @@ BEGIN
       RAISE EXCEPTION 'BOOKING_DEPOSIT_HUMAN_ONLY'
         USING ERRCODE = '42501', DETAIL = 'only a human user may mark a late booking deposit for refund';
     END IF;
-    IF OLD.status <> 'deposit_expired'
-       OR NEW.status <> 'deposit_expired'
+    IF OLD.status NOT IN ('deposit_expired', 'cancelled')
+       OR NEW.status IS DISTINCT FROM OLD.status
        OR NEW.deposit_refund_marked_at IS NULL
        OR NEW.deposit_refund_marked_by IS DISTINCT FROM ludy_kernel.ctx_user_id() THEN
       RAISE EXCEPTION 'BOOKING_DEPOSIT_INVALID'
-        USING ERRCODE = '42501', DETAIL = 'marking a late deposit for refund requires deposit_expired status and confirming user';
+        USING ERRCODE = '42501', DETAIL = 'marking a late deposit for refund requires deposit_expired or cancelled status and confirming user';
     END IF;
     RETURN NEW;
   END IF;
