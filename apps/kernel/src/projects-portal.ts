@@ -19,6 +19,7 @@ import {
   PROJECT_PORTAL_RETAINER_ROLLOVER_MODES,
   PROJECT_PORTAL_TOKEN_PATTERN,
   PROJECT_PROOF_REVISION_MAX_BYTES,
+  PROJECT_SITE_LOG_PHOTO_MAX_BYTES,
   PROJECT_SNAG_PHOTO_ALLOWED_MIMES,
   PROJECT_SNAG_PHOTO_MAX_BYTES,
   PROJECT_TASK_ATTACHMENT_MAX_BYTES,
@@ -43,6 +44,7 @@ import {
   zProjectPortalProofPinCreateInput,
   zProjectPortalProofPinCreateResult,
   zProjectPortalPublicView,
+  zProjectPortalSiteLogPhotoInput,
   type ProjectPortalChangeOrderDecideResult,
   type ProjectPortalCsatSubmitResult,
   type ProjectPortalDefectSubmitResult,
@@ -120,6 +122,10 @@ export const PORTAL_PUBLIC_PROOF_PINS_PER_MINUTE = 20;
 export const PORTAL_PUBLIC_PROOF_TOKEN_PINS_PER_MINUTE = 20;
 export const PORTAL_PUBLIC_PROOF_DECIDES_PER_MINUTE = 10;
 export const PORTAL_PUBLIC_PROOF_TOKEN_DECIDES_PER_MINUTE = 10;
+export const PORTAL_PUBLIC_SITE_LOG_PHOTOS_PER_MINUTE = 30;
+export const PORTAL_PUBLIC_SITE_LOG_TOKEN_PHOTOS_PER_MINUTE = 30;
+export const PORTAL_PUBLIC_SITE_LOG_PHOTO_MAX_CONCURRENT = 16;
+export const PORTAL_PUBLIC_SITE_LOG_PHOTO_PER_IP_CONCURRENT = 4;
 
 export const PORTAL_SESSION_COOKIE_NAME = 'ludy_portal_session';
 export const PORTAL_SESSION_DEFAULT_TTL_MS = 24 * 60 * 60 * 1000;
@@ -1986,4 +1992,99 @@ export async function portalProofDecide(
 
   const parsed = zProjectPortalProofDecideResult.parse({ proof: res.proof });
   return { status: 'ok', result: parsed };
+}
+
+type SqlSiteLogPhotoMetaRow =
+  | {
+      orgId: string;
+      projectId: string;
+      photoId: string;
+      status: 'ok';
+      storageKey: string;
+      filename: string;
+      contentType: string;
+      sizeBytes: number;
+      sha256: string;
+    }
+  | SqlErrorPayload
+  | null;
+
+export async function portalSiteLogPhoto(
+  runtime: Runtime,
+  store: BlobStore,
+  token: string,
+  body: unknown,
+  cookieHeader: string | undefined,
+  sessionKey: Buffer,
+  sessionHeader?: string | undefined,
+): Promise<
+  | { status: 'not_found' }
+  | { status: 'otp_required'; message: string }
+  | { status: 'validation_error'; message: string }
+  | {
+      status: 'ok';
+      bytes: Uint8Array;
+      filename: string;
+      contentType: string;
+      sizeBytes: number;
+    }
+> {
+  if (!PROJECT_PORTAL_TOKEN_PATTERN.test(token)) {
+    return { status: 'not_found' };
+  }
+  if (!(await publicPageAllowed(runtime, { module: 'projects', kind: 'portal_link' }, token))) {
+    return { status: 'not_found' };
+  }
+  const input = zProjectPortalSiteLogPhotoInput.safeParse(body);
+  if (!input.success) {
+    return {
+      status: 'validation_error',
+      message: input.error.issues[0]?.message ?? 'Yêu cầu tải ảnh nhật ký công trường không hợp lệ',
+    };
+  }
+
+  const tokenHash = sha256Hex(token);
+  const verified =
+    (sessionHeader !== undefined && sessionHeader.trim().length > 0
+      ? verifyPortalSessionToken(sessionHeader, sessionKey, tokenHash)
+      : null) ?? verifyPortalSessionCookie(cookieHeader, sessionKey, tokenHash);
+
+  const res = await runtime.orgless(async (db) => {
+    const { rows } = await sql<{ result: SqlSiteLogPhotoMetaRow }>`
+      SELECT ludy_projects.portal_site_log_photo_meta(
+        ${tokenHash},
+        ${input.data.photoId}::uuid,
+        ${verified?.emailHash ?? null}
+      ) AS result`.execute(db);
+    return rows[0]?.result ?? null;
+  });
+
+  if (!res) return { status: 'not_found' };
+  if (res.status === 'error') {
+    const msg = res.message ?? 'Không thể tải ảnh nhật ký công trường';
+    if (res.code === 'PORTAL_OTP_REQUIRED') return { status: 'otp_required', message: msg };
+    return { status: 'validation_error', message: msg };
+  }
+
+  let bytes: Uint8Array;
+  try {
+    bytes = await readVerified(
+      store,
+      { key: res.storageKey, generation: null, sha256: res.sha256 },
+      PROJECT_SITE_LOG_PHOTO_MAX_BYTES,
+    );
+  } catch (error) {
+    if (error instanceof BlobNotFoundError) {
+      return { status: 'not_found' };
+    }
+    throw error;
+  }
+
+  return {
+    status: 'ok',
+    bytes,
+    filename: res.filename,
+    contentType: res.contentType,
+    sizeBytes: bytes.byteLength,
+  };
 }

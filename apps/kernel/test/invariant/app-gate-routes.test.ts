@@ -232,8 +232,8 @@ const CLASSES: Record<string, { app: string; gate: Gate; why: string }> = {
   '/p/:slug': { app: 'social', gate: 'sql', why: '#12123 (Wave D3: ludy_social.public_page_org + runtime.appEntitled + landing_page_view gate org_app_on + entitlement -> opaque 404)' },
   '/p/:slug/submit': { app: 'social', gate: 'sql', why: '#12123 (Wave D3: ludy_social.public_page_org + runtime.appEntitled + landing_page_submit gate org_app_on + entitlement -> opaque 404)' },
   '/p/:slug/img/:file': { app: 'social', gate: 'sql', why: '#12123 (Wave D3: ludy_social.public_page_org + runtime.appEntitled + landing_page_file gate org_app_on + entitlement -> opaque 404)' },
-  // #12301 (Projects Wave 39B Step 0): pending Slice 1 PR moves this Client Portal daily site log photo route from 'pending' to 'sql'.
-  '/api/projects/portal/site-log/photo': { app: 'projects', gate: 'pending', why: '#12301 (Wave 39B Step 0: ludy_projects.public_page_org + runtime.appEntitled + portal_site_log_photo_meta gate org_app_on + entitlement -> opaque 404)' },
+  // #12328 (Projects Wave 39B Slice 1, graduated from Step 0 #12301): Client Portal daily site log photo route gated in SQL + publicPageAllowed -> opaque 404.
+  '/api/projects/portal/site-log/photo': { app: 'projects', gate: 'sql', why: '#12328 (Wave 39B Slice 1, graduated from Step 0 #12301: ludy_projects.public_page_org + runtime.appEntitled + portal_site_log_photo_meta gate org_app_on + entitlement -> opaque 404)' },
   // #12307 (Wave E5 Step 0): pending Step 1 PR moves /api/web-chat/widget.js to app 'kernel' gate 'kernel' and the 4 tenant-backed /api/web-chat/* routes to gate 'sql'.
   '/api/web-chat/widget.js': { app: 'social', gate: 'pending', why: '#12307 (Wave E5 Step 0: static zero-tenant-data embeddable widget script; graduates to kernel/kernel in Step 1)' },
   '/api/web-chat/config': { app: 'social', gate: 'pending', why: '#12307 (Wave E5 Step 0: ludy_social.public_page_org + runtime.appEntitled + ludy_kernel.web_chat_widget_public_config gate org_app_on + entitlement -> opaque 404)' },

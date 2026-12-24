@@ -274,6 +274,8 @@ const BRIEFING_SEALED_CLOSED_POLICIES: readonly BriefingSealedClosedPolicyEntry[
   { t: "ludy_projects.project_deliverable_proof", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
   { t: "ludy_projects.project_deliverable_proof_pin", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
   { t: "ludy_projects.project_deliverable_proof_revision", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "ludy_projects.project_site_log", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "ludy_projects.project_site_log_photo", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
   { t: "ludy_projects.sop_playbook", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
   { t: "ludy_projects.sop_playbook_run", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
 ];
@@ -287,9 +289,7 @@ const PENDING_BRIEFING_SEALED_CLOSED_POLICIES: readonly BriefingSealedClosedPoli
   // #11763 (Projects Wave 37A Slice 1, graduated from Step 0 #11746): ludy_projects.project_budget_line graduated to BRIEFING_SEALED_CLOSED_POLICIES above.
   // #11829 (Projects Wave 37C Slice 1, graduated from Step 0 #11799): ludy_projects.project_snag and ludy_projects.project_warranty graduated to BRIEFING_SEALED_CLOSED_POLICIES above.
   // #12078 (Projects Wave 38A Slice 1, graduated from Step 0 #12051): ludy_projects.project_deliverable_proof, project_deliverable_proof_pin, and project_deliverable_proof_revision graduated to BRIEFING_SEALED_CLOSED_POLICIES above.
-  // #12301 (Projects Wave 39B Step 0): daily site log and before/after photo tables graduate to BRIEFING_SEALED_CLOSED_POLICIES in Slice 1.
-  { t: "ludy_projects.project_site_log", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
-  { t: "ludy_projects.project_site_log_photo", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  // #12328 (Projects Wave 39B Slice 1, graduated from Step 0 #12301): ludy_projects.project_site_log and project_site_log_photo graduated to BRIEFING_SEALED_CLOSED_POLICIES above.
 ];
 const ALL_BRIEFING_SEALED_CLOSED_POLICIES: readonly BriefingSealedClosedPolicyEntry[] = [
   ...BRIEFING_SEALED_CLOSED_POLICIES,

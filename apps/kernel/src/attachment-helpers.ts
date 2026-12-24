@@ -311,6 +311,7 @@ export async function readBoundedStream(
   maxBytes: number,
 ): Promise<Uint8Array> {
   if (!stream) return new Uint8Array(0);
+  const maxMb = Math.max(1, Math.round(maxBytes / (1024 * 1024)));
   const reader = stream.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
@@ -322,7 +323,7 @@ export async function readBoundedStream(
       total += value.byteLength;
       if (total > maxBytes) {
         await reader.cancel().catch(() => undefined);
-        throw new DomainError('TOO_LARGE', 413, 'Tệp đính kèm vượt quá giới hạn 25 MB');
+        throw new DomainError('TOO_LARGE', 413, `Tệp đính kèm vượt quá giới hạn ${maxMb} MB`);
       }
       chunks.push(value);
     }
@@ -346,13 +347,15 @@ export async function readAttachmentUploadRequest(
   rawName: string;
   declaredType: string | null;
   formNotes?: string | null;
+  formFields?: Record<string, string>;
 }> {
+  const maxMb = Math.max(1, Math.round(maxBytes / (1024 * 1024)));
   const contentLengthHeader = req.headers.get('content-length');
   if (contentLengthHeader !== null && req.headers.get('transfer-encoding') === null) {
     const declaredLength = Number(contentLengthHeader);
     // Allow 128 KiB multipart envelope overhead before parsing; file bytes themselves stay strictly capped at maxBytes.
     if (Number.isFinite(declaredLength) && declaredLength > maxBytes + 128 * 1024) {
-      throw new DomainError('TOO_LARGE', 413, 'Tệp đính kèm vượt quá giới hạn 25 MB');
+      throw new DomainError('TOO_LARGE', 413, `Tệp đính kèm vượt quá giới hạn ${maxMb} MB`);
     }
   }
 
@@ -375,16 +378,25 @@ export async function readAttachmentUploadRequest(
     const file = entries[0] as File;
     if (file.size === 0) throw new DomainError('NO_FILE', 400, 'Tệp đính kèm rỗng');
     if (file.size > maxBytes) {
-      throw new DomainError('TOO_LARGE', 413, `${file.name || 'Tệp'} vượt quá giới hạn 25 MB`);
+      throw new DomainError('TOO_LARGE', 413, `${file.name || 'Tệp'} vượt quá giới hạn ${maxMb} MB`);
     }
     const bytes = new Uint8Array(await file.arrayBuffer());
     if (bytes.byteLength === 0) throw new DomainError('NO_FILE', 400, 'Tệp đính kèm rỗng');
     if (bytes.byteLength > maxBytes) {
-      throw new DomainError('TOO_LARGE', 413, `${file.name || 'Tệp'} vượt quá giới hạn 25 MB`);
+      throw new DomainError('TOO_LARGE', 413, `${file.name || 'Tệp'} vượt quá giới hạn ${maxMb} MB`);
     }
     const rawNotes = form.get('notes');
     const formNotes = typeof rawNotes === 'string' ? rawNotes : null;
-    return { bytes, rawName: file.name, declaredType: file.type || null, formNotes };
+    const formFields: Record<string, string> = {};
+    let fieldCount = 0;
+    for (const [k, v] of form.entries()) {
+      if (typeof v === 'string' && !(k in formFields)) {
+        formFields[k] = v;
+        fieldCount += 1;
+        if (fieldCount >= 16) break;
+      }
+    }
+    return { bytes, rawName: file.name, declaredType: file.type || null, formNotes, formFields };
   }
 
   const bytes = await readBoundedStream(req.body, maxBytes);
