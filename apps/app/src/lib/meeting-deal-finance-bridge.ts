@@ -128,6 +128,8 @@ export interface DealFinanceBridgeCopy {
     amountLabel: string;
     dueDateLabel: string;
     nonVndWarning: (currency: string) => string;
+    nonVndOrgWarning: (invoiceCurrency: string) => string;
+    vatExcludeNote: string;
     createInvoiceDraftButton: string;
     openPaymentRemindersButton: string;
     invoiceDescPrefix: string;
@@ -204,6 +206,10 @@ export const DEAL_FINANCE_BRIDGE_COPY: Record<BridgeLocale, DealFinanceBridgeCop
       dueDateLabel: 'Hạn thanh toán',
       nonVndWarning: (currency) =>
         `Cam kết bằng ${currency}: không tự điền đơn giá VND. Vui lòng kiểm tra và quy đổi tỷ giá trên màn hình Hóa đơn bán ra.`,
+      nonVndOrgWarning: (invoiceCurrency) =>
+        `Tổ chức đang dùng đơn vị tiền tệ ${invoiceCurrency}: không tự điền đơn giá VND. Vui lòng kiểm tra và nhập lại số tiền trên màn hình Hóa đơn bán ra.`,
+      vatExcludeNote:
+        'Lưu ý: Đơn giá điền sẵn chưa gồm thuế GTGT (VAT), vui lòng kiểm tra mức thuế và tổng tiền đã thống nhất trước khi lưu hóa đơn nháp.',
       createInvoiceDraftButton: 'Lập hóa đơn nháp',
       openPaymentRemindersButton: 'Nhắc thu nợ (AR)',
       invoiceDescPrefix: 'Cam kết thanh toán',
@@ -258,6 +264,10 @@ export const DEAL_FINANCE_BRIDGE_COPY: Record<BridgeLocale, DealFinanceBridgeCop
       dueDateLabel: 'Promised date',
       nonVndWarning: (currency) =>
         `Commitment is in ${currency}: VND unit price is not auto-filled. Review and convert on the Sales Invoices screen.`,
+      nonVndOrgWarning: (invoiceCurrency) =>
+        `Organization invoices use ${invoiceCurrency}: VND unit price is not auto-filled. Review and enter the amount on the Sales Invoices screen.`,
+      vatExcludeNote:
+        'Note: Prefilled unit price excludes VAT; review the tax rate and agreed total before saving the draft invoice.',
       createInvoiceDraftButton: 'Create draft invoice',
       openPaymentRemindersButton: 'Payment reminders (AR)',
       invoiceDescPrefix: 'Payment commitment',
@@ -387,17 +397,17 @@ function parseTimestampMs(raw: string | null | undefined): number | null {
 }
 
 const PRICING_OBJECTION_PATTERNS: readonly RegExp[] = [
-  /\bgia\s+(?:hoi\s+)?cao\b/,
-  /\bvuong mac\s+(?:ve\s+)?gia\b/,
+  /(?<!\bdanh\s)\bgia\s+(?:hoi\s+)?cao\b/,
+  /\bvuong mac\s+(?:ve\s+)?gia(?!\s+han\b)\b/,
   /\bchi phi\s+(?:hoi\s+)?cao\b/,
   /\bvuot\s+ngan sach\b/,
   /\bngan sach\s+(?:khong du|han che|thap|vuot)\b/,
   /\bxin\s+giam gia\b/,
   /\byeu cau\s+(?:giam gia|chiet khau)\b/,
   /\bde nghi\s+(?:giam gia|chiet khau)\b/,
-  /\bcan nhac\s+(?:ve\s+)?(?:gia|chi phi|ngan sach)\b/,
-  /\bchua chot\s+(?:duoc\s+)?gia\b/,
-  /\bphan doi\s+gia\b/,
+  /\bcan nhac\s+(?:ve\s+)?(?:gia(?!\s+han\b)|chi phi|ngan sach)\b/,
+  /\bchua chot\s+(?:duoc\s+)?gia(?!\s+han\b)\b/,
+  /\bphan doi\s+gia(?!\s+han\b)\b/,
   /\bpricing objection\b/,
   /\bprice objection\b/,
   /\bpricing concern\b/,
@@ -804,6 +814,10 @@ const NEXT_WORD_RE = /^\s+([a-zA-Z\u00C0-\u024F\u1E00-\u1EFF]+)/u;
 const ORDINAL_PREFIX_RE =
   /(?:^|[\s(,;:-])(?:dot|lan|ky|giai\s+doan|ngay|mung|hom|tuan|thang|quy|nam|so|phan|muc|goi|installment|stage|phase|tranche|day|week|month|quarter|year|part)$/;
 
+// Single `\d{1,3},\d{3}` before a Vietnamese scale unit ("1,250 triệu") is ambiguous between VI decimal (1.25) and EN thousands (1,250).
+const AMBIGUOUS_COMMA_THOUSANDS_RE = /^[1-9]\d{0,2},\d{3}$/;
+const VI_SCALE_UNITS = new Set(['ty', 'ti', 'trieu', 'tr', 'nghin', 'ngan']);
+
 interface IndexedMoneyAmount extends ParsedMeetingMoneyAmount {
   index: number;
   endIndex: number;
@@ -854,6 +868,12 @@ function collectMeetingMoneyAmounts(rawText: string): IndexedMoneyAmount[] {
           continue;
         }
       }
+    }
+
+    // Reject ambiguous single-comma 3-digit numbers before Vietnamese scale units (e.g. "1,250 triệu")
+    // rather than risking a 1000x overstatement if the comma was meant as a Vietnamese decimal separator.
+    if (rawScale && VI_SCALE_UNITS.has(normalizeAsciiCorpus(rawScale)) && AMBIGUOUS_COMMA_THOUSANDS_RE.test(rawNum)) {
+      continue;
     }
 
     const base = parseCanonicalDecimalToken(rawNum);
@@ -1185,8 +1205,7 @@ export function extractPaymentDueDate(
 // --- Payment Promise Commitment Detection with Clause-Level Negation, Completed-Payment & Internal-Reminder Guards ---
 
 const NEGATION_EXCLUSION_PATTERNS: readonly RegExp[] = [
-  /\bkhong\s+(?:the\s+|dong y\s+|cam ket\s+|chac\s+|xac nhan\s+|chot\s+|quyet dinh\s+|san sang\s+|co kha nang\s+|du kha nang\s+|muon\s+|can\s+|phai\s+|chiu\s+|co nhu cau\s+)?(?:se\s+|viec\s+)?(?:thanh toan|chuyen khoan|dat coc|tam ung|tra tien|dong tien)\b/,
-  /\bchua\s+(?:the\s+|duoc\s+|co\s+|dong y\s+|cam ket\s+|chac\s+|xac nhan\s+|chot\s+|quyet dinh\s+|san sang\s+|can\s+)?(?:se\s+|viec\s+)?(?:thanh toan|chuyen khoan|dat coc|tam ung|tra tien|dong tien)\b/,
+  /\b(?:khong|chua)(?:\s+(?!va\b|nhung\b|nen\b|do\s+do\b)[a-z0-9']+){0,4}\s+(?:thanh toan|chuyen khoan|dat coc|tam ung|tra tien|dong tien|chuyen\s+(?:tien|coc|\d)|tra\s+(?:tien|coc|\d))\b/,
   /\btu choi\s+(?:thanh toan|chuyen khoan|dat coc|tam ung)\b/,
   /\bngung\s+(?:thanh toan|chuyen khoan)\b/,
   /\bhoan\s+thanh toan\s+vo thoi han\b/,
@@ -1245,6 +1264,7 @@ const EXPLICIT_FUTURE_COMMITMENT_PATTERNS: readonly RegExp[] = [
   /\bcam ket\s+(?:thanh toan|chuyen khoan|dat coc|tam ung|tra)\b/,
   /\bhen\s+(?:thanh toan|chuyen khoan|dat coc|tam ung)\b/,
   /\bse\s+(?:thanh toan|chuyen khoan|dat coc|tam ung|tra truoc)\b/,
+  /\bse\s+(?:chuyen|tra|dong|nop|coc)\s+(?:tien\b|coc\b|\d)/,
   /\bpromise[ds]?\s+to\s+(?:pay|transfer|wire|remit)\b/,
   /\bcommit(?:s|ted)?\s+to\s+(?:pay|paying|transfer|transferring)\b/,
   /\bpayment\s+commitment\b/,
@@ -1545,7 +1565,8 @@ export function extractMeetingPaymentPromises(input: {
 
 /**
  * Builds ADR-0050 browser handoff search params for `/$slug/sales-invoices` from a published payment promise.
- * CRITICAL currency guard: non-VND promises (e.g. USD/EUR) NEVER prefill raw foreign numbers into VND `unitPrice`.
+ * CRITICAL currency guard: non-VND promises (e.g. USD/EUR) AND global-pack orgs whose invoice base currency
+ * is not VND NEVER prefill raw VND numbers into `unitPrice`.
  */
 export function buildPaymentPromiseInvoiceSearch(input: {
   promise: ExtractedPaymentPromise;
@@ -1553,6 +1574,8 @@ export function buildPaymentPromiseInvoiceSearch(input: {
   meetingTitle?: string | null | undefined;
   partyId?: string | null | undefined;
   buyerName?: string | null | undefined;
+  /** Active org invoice currency (defaults to 'VND'; global-pack orgs pass their baseCurrency). */
+  invoiceCurrency?: string | null | undefined;
   locale: BridgeLocale;
 }): SalesInvoiceHandoffSearch {
   const copy = DEAL_FINANCE_BRIDGE_COPY[input.locale].paymentPromise;
@@ -1569,8 +1592,13 @@ export function buildPaymentPromiseInvoiceSearch(input: {
     : `${copy.invoiceDescPrefix}: ${input.promise.citedText}`;
   const description = sliceCodePoints(sanitizeBridgeText(rawDesc), ACCEPTANCE_SEARCH_DESCRIPTION_MAX);
 
-  // Only prefill unitPrice when amount is valid AND denominated in VND.
-  const canPrefillVndUnitPrice = input.promise.amount !== null && !input.promise.isNonVnd;
+  const resolvedInvoiceCurrency =
+    typeof input.invoiceCurrency === 'string' && input.invoiceCurrency.trim() !== ''
+      ? input.invoiceCurrency.trim().toUpperCase()
+      : 'VND';
+  // Only prefill unitPrice when amount is valid, denominated in VND, AND the active org invoices in VND.
+  const canPrefillVndUnitPrice =
+    input.promise.amount !== null && !input.promise.isNonVnd && resolvedInvoiceCurrency === 'VND';
 
   const candidate: Record<string, unknown> = {
     description,

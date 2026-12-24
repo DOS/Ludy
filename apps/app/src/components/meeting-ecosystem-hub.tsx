@@ -158,6 +158,16 @@ export function MeetingEcosystemHub({
     retry: false,
   });
 
+  // Cache-only read of `org.get` so global-pack orgs with non-VND baseCurrency never prefill VND amounts into invoices (zero extra RPCs).
+  const cachedOrgQuery = useQuery({
+    ...orpc.org.get.queryOptions(),
+    enabled: false,
+  });
+  const orgInvoiceCurrency =
+    cachedOrgQuery.data?.slug === slug && cachedOrgQuery.data?.localizationPack === 'global'
+      ? (cachedOrgQuery.data?.baseCurrency?.trim().toUpperCase() || 'VND')
+      : 'VND';
+
   // Cache-only read of `meetings.links.byTarget` when cached from the Deal sheet so latest-meeting and openItems stay in exact parity with the Deal banner (zero extra RPCs).
   const cachedDealMeetingsQuery = useQuery({
     ...orpc.meetings.links.byTarget.queryOptions({
@@ -1516,8 +1526,13 @@ export function MeetingEcosystemHub({
                     meetingTitle,
                     partyId: resolvedPartyId,
                     buyerName: resolvedBuyerName,
+                    invoiceCurrency: orgInvoiceCurrency,
                     locale: bridgeLocale,
                   });
+                  const willPrefillUnitPrice =
+                    promise.amount !== null && !promise.isNonVnd && orgInvoiceCurrency === 'VND';
+                  const showNonVndOrgGuard =
+                    promise.amount !== null && !promise.isNonVnd && orgInvoiceCurrency !== 'VND';
                   const formattedAmount = promise.amount
                     ? formatMoney(promise.amount, bridgeLocale, promise.currency)
                     : null;
@@ -1562,6 +1577,24 @@ export function MeetingEcosystemHub({
                         </Alert>
                       )}
 
+                      {showNonVndOrgGuard && (
+                        <Alert
+                          role="status"
+                          className="border-warning/40 bg-warning/10 p-2 text-xs text-foreground"
+                          data-testid="ecosystem-finance-org-currency-warning"
+                        >
+                          <AlertDescription className="text-xs text-foreground">
+                            {ppCopy.nonVndOrgWarning(orgInvoiceCurrency)}
+                          </AlertDescription>
+                        </Alert>
+                      )}
+
+                      {willPrefillUnitPrice && (
+                        <p className="text-xs text-muted-foreground" data-testid="ecosystem-finance-vat-note">
+                          {ppCopy.vatExcludeNote}
+                        </p>
+                      )}
+
                       <div className="flex flex-wrap items-center gap-2">
                         <Link
                           to="/$slug/sales-invoices"
@@ -1595,6 +1628,7 @@ export function MeetingEcosystemHub({
                                   meetingTitle,
                                   partyId: deal?.partyId ?? null,
                                   buyerName: deal?.partyName ?? null,
+                                  invoiceCurrency: orgInvoiceCurrency,
                                   locale: bridgeLocale,
                                 });
                               } catch {

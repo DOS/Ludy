@@ -266,6 +266,22 @@ describe('meeting-deal-finance-bridge pure engine (#12445)', () => {
       });
       expect(negatedResolution.risk).toBe('warning');
       expect(negatedResolution.reasons).toContain('unresolved_pricing_objection');
+
+      // Positive/neutral phrases ("đánh giá cao", "cân nhắc gia hạn hợp đồng") MUST NOT trigger pricing objection
+      const healthyReview = evaluateDealMeetingRisk({
+        deal: makeDeal({ updatedAt: '2026-12-24T00:00:00.000Z' }),
+        meetings: [
+          {
+            meetingId: MEETING_ID,
+            title: 'Họp đánh giá sản phẩm',
+            startedAt: '2026-12-24T00:00:00.000Z',
+            openItems: 0,
+            publishedSummary: 'Khách đánh giá cao sản phẩm và đang cân nhắc gia hạn hợp đồng năm tới.',
+          },
+        ],
+        now: NOW,
+      });
+      expect(healthyReview.risk).toBe('none');
     });
 
     it('escalates past_expected_close to high risk and ignores expectedClose equal to Vietnam today', () => {
@@ -371,6 +387,7 @@ describe('meeting-deal-finance-bridge pure engine (#12445)', () => {
       expect(parseMeetingMoneyAmount('Đặt cọc 2tr50')).toBeNull();
       expect(parseMeetingMoneyAmount('Đặt cọc 1,5tr2')).toBeNull();
       expect(parseMeetingMoneyAmount('Cam kết thanh toán 1 tỷ 250')).toBeNull();
+      expect(parseMeetingMoneyAmount('Cam kết thanh toán 1,250 triệu')).toBeNull();
       expect(parseMeetingMoneyAmount('Thanh toán 1e6 VND')).toBeNull();
       expect(parseMeetingMoneyAmount('Thanh toán 25..000 đ')).toBeNull();
       expect(parseMeetingMoneyAmount('Thanh toán 1,2,3 USD')).toBeNull();
@@ -474,6 +491,8 @@ describe('meeting-deal-finance-bridge pure engine (#12445)', () => {
           decisions: [
             'Khách hàng không thanh toán 50 triệu trong tháng này',
             'Khách hàng không cam kết thanh toán 50 triệu',
+            'Khách không chắc chắn sẽ thanh toán 50 triệu trước 30/12',
+            'Khách không kịp thanh toán 50 triệu trước 30/12',
             'Khách chưa cam kết sẽ thanh toán 50 triệu',
             'Khách chưa chắc sẽ thanh toán 50 triệu',
             'Khách chưa xác nhận chuyển khoản 50 triệu',
@@ -651,6 +670,29 @@ describe('meeting-deal-finance-bridge pure engine (#12445)', () => {
       expect(out.promises[2]).toMatchObject({ amount: null, dueDate: '2026-12-30' });
       expect(out.promises[3]).toMatchObject({ amount: null, dueDate: '2026-12-30' });
       expect(out.promises[4]).toMatchObject({ amount: '45000000', currency: 'VND', dueDate: '2026-12-30' });
+
+      // Concise future Vietnamese phrasings ("sẽ chuyển 50 triệu", "sẽ trả 30 triệu") are extracted cleanly
+      const conciseFuture = extractMeetingPaymentPromises({
+        results: makeResults({
+          published: {
+            id: RESULT_ID_PUB,
+            feature: 'meetings.summary',
+            stage: 'published',
+            summary: '',
+            decisions: [
+              'Khách sẽ chuyển 50 triệu trước 30/12/2026',
+              'Khách sẽ trả 30 triệu vào ngày 05/01/2027',
+            ],
+            tainted: false,
+            updatedAt: '2026-12-24T03:00:00.000Z',
+          },
+        }),
+        isRecorder: false,
+        referenceDay: '2026-12-24',
+      });
+      expect(conciseFuture.promises).toHaveLength(2);
+      expect(conciseFuture.promises[0]).toMatchObject({ amount: '50000000', currency: 'VND', dueDate: '2026-12-30' });
+      expect(conciseFuture.promises[1]).toMatchObject({ amount: '30000000', currency: 'VND', dueDate: '2027-01-05' });
     });
 
     it('never bridges unpublished draft promises (ADR-0047): flags publish-first for recorder only, hides completely for non-recorder', () => {
@@ -733,6 +775,28 @@ describe('meeting-deal-finance-bridge pure engine (#12445)', () => {
       expect(usdSearch.quantity).toBeUndefined();
       expect(usdSearch.sourceKind).toBe('meeting_payment_promise');
       expect(usdSearch.description).toContain('500 USD');
+
+      // Global-pack org whose invoice base currency is USD MUST NEVER receive a raw VND unitPrice prefill.
+      const globalOrgSearch = buildPaymentPromiseInvoiceSearch({
+        promise: {
+          id: 'd-2',
+          sourceKind: 'decision',
+          sourceId: 'd-2',
+          citedText: 'Cam kết thanh toán 50 triệu đồng trước 30/12/2026',
+          amount: '50000000',
+          currency: 'VND',
+          isNonVnd: false,
+          dueDate: '2026-12-30',
+        },
+        meetingId: MEETING_ID,
+        meetingTitle: 'Global call',
+        partyId: PARTY_ID,
+        buyerName: 'Global Client',
+        invoiceCurrency: 'USD',
+        locale: 'en',
+      });
+      expect(globalOrgSearch.unitPrice).toBeUndefined();
+      expect(globalOrgSearch.quantity).toBeUndefined();
     });
 
     it('adds finance_payment_promise card in buildMeetingEcosystemHubModel only when finance module is installed and role can write', () => {
@@ -925,8 +989,10 @@ describe('meeting-deal-finance-bridge pure engine (#12445)', () => {
         vi.stalled.summaryOpenItems(2),
         vi.stalled.summaryPastClose(3),
         vi.paymentPromise.nonVndWarning('USD'),
+        vi.paymentPromise.nonVndOrgWarning('USD'),
         DEAL_FINANCE_BRIDGE_COPY.en.stalled.summaryDaysSince(4, 'Demo'),
         DEAL_FINANCE_BRIDGE_COPY.en.paymentPromise.nonVndWarning('USD'),
+        DEAL_FINANCE_BRIDGE_COPY.en.paymentPromise.nonVndOrgWarning('USD'),
       );
 
       for (const s of allStrings) {
