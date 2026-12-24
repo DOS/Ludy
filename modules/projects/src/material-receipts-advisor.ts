@@ -701,6 +701,7 @@ export const projectMaterialReceiptAdvisorSource = defineQuery({
     const [
       { rows: rawBoqLinesFetched },
       { rows: boqSpendTotalsRows },
+      { rows: scopedSpendTotalsRows },
       { rows: activeBoqCountRows },
       { rows: rawReceiptsFetched },
       { rows: projectReceiptIndexRowsFetched },
@@ -746,6 +747,18 @@ export const projectMaterialReceiptAdvisorSource = defineQuery({
           AND r.budget_line_id IS NOT NULL
           AND r.status <> 'rejected'
         GROUP BY r.budget_line_id, r.status`.execute(ctx.trx),
+      // Exact uncapped SQL spend totals for the requested audit scope (never skewed by 100-row scan cap)
+      sql<{ status: string; is_unallocated: boolean; total_sum: string }>`
+        SELECT
+          r.status::text AS status,
+          (r.budget_line_id IS NULL) AS is_unallocated,
+          COALESCE(pg_catalog.sum(r.total_amount), 0)::text AS total_sum
+        FROM ludy_projects.project_material_receipt r
+        WHERE r.org_id = ${ctx.orgId}::uuid
+          AND r.project_id = ${project.id}::uuid
+          AND ${receiptFilterSql}
+          AND r.status <> 'rejected'
+        GROUP BY r.status, (r.budget_line_id IS NULL)`.execute(ctx.trx),
       sql<{ active_count: number }>`
         SELECT pg_catalog.count(*)::int AS active_count
         FROM ludy_projects.project_budget_line bl
@@ -1430,13 +1443,13 @@ export const projectMaterialReceiptAdvisorSource = defineQuery({
     let totalApprovedSpendDec = ZERO;
     let totalPendingSpendDec = ZERO;
     let unallocatedPendingSpendDec = ZERO;
-    for (const r of receipts) {
-      const amt = money(r.totalAmount);
-      if (r.status === 'approved') {
+    for (const row of scopedSpendTotalsRows) {
+      const amt = money(row.total_sum).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+      if (row.status === 'approved') {
         totalApprovedSpendDec = totalApprovedSpendDec.plus(amt);
-      } else if (r.status === 'draft' || r.status === 'submitted') {
+      } else if (row.status === 'draft' || row.status === 'submitted') {
         totalPendingSpendDec = totalPendingSpendDec.plus(amt);
-        if (r.budgetLineId === null) {
+        if (row.is_unallocated) {
           unallocatedPendingSpendDec = unallocatedPendingSpendDec.plus(amt);
         }
       }

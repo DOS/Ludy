@@ -1028,12 +1028,35 @@ suite(
         status: 'archived',
       });
 
+      // Also create 32 receipts (> 30 prompt receipt cap) so both BOQ and receipt prompt-cap
+      // prioritization paths are exercised under metered AI mode.
+      for (let i = 1; i <= 32; i += 1) {
+        await exec<ProjectMaterialReceiptMutateResult>(
+          orgId,
+          owner.userId,
+          'projects.material_receipt.create',
+          {
+            projectId: largeProj.projectId,
+            budgetLineId: line52Id,
+            receiptNumber: `PN-BULK-${String(i).padStart(3, '0')}`,
+            materialName: `Vat tu phu ${i}`,
+            unit: 'cai',
+            quantity: '1',
+            unitCost: '10000',
+            supplierName: 'VLXD Bulk',
+            deliveryDate: today,
+            status: 'draft',
+          },
+        );
+      }
+
       const largeSource = await query<ProjectMaterialReceiptAdvisorSource>(
         orgId,
         owner.userId,
         'projects.material_receipt.advisor_source',
         { projectId: largeProj.projectId, locale: 'en' },
       );
+      expect(largeSource.receipts.length).toBeGreaterThan(30);
       expect(largeSource.verifiedFlagCodes).toEqual(
         expect.arrayContaining(['BOQ_OVER_BUDGET', 'BOQ_LINE_ARCHIVED']),
       );
@@ -1043,7 +1066,7 @@ suite(
       expect(largeSource.deterministicFindings.some((f) => f.budgetLineCode === 'L-053')).toBe(
         true,
       );
-      // AI orchestrator must cap prompt inputs cleanly and still succeed on > 50 BOQ lines
+      // AI orchestrator must cap prompt inputs cleanly and still succeed on > 50 BOQ lines & > 30 receipts
       const largeAi = await prepareProjectMaterialReceiptAdvisor(
         projectMaterialReceiptAdvisorAi(fakeReader, new DraftBudget()),
         orgId,

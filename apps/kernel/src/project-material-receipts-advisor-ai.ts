@@ -2,11 +2,12 @@
 // Projects Wave 41B Slice 3 (#12616): Kernel orchestrator for metered @Vy (gm) Material Waste
 // & Over-Budget Consumption Audit Advisor.
 // Consumes manager-gated, PII-stripped deterministic material receipt audit source loaded inside
-// a read transaction under caller RLS, enforces forbidden/off/paused/budget/busy/cap pre-check
-// short-circuits strictly outside any DB transaction before consuming model tokens, runs
-// metered Vy generation ('projects.material_receipt_advisor') under withAiScope, and degrades
-// fail-closed to 100% deterministic VI/EN audit findings, verification checklist, and safe
-// non-financial task/note proposals. Strictly read-only: zero DB writes.
+// a read transaction under caller RLS, enforces forbidden/off/paused/budget/busy pre-check
+// short-circuits strictly outside any DB transaction before consuming model tokens, prioritizes
+// finding-referenced BOQ lines and receipts within prompt caps, runs metered Vy generation
+// ('projects.material_receipt_advisor') under withAiScope, and degrades fail-closed to 100%
+// deterministic VI/EN audit findings, verification checklist, and safe non-financial task/note
+// proposals. Strictly read-only: zero DB writes.
 import {
   AiBudgetExhaustedError,
   AiMeterMissingError,
@@ -204,17 +205,6 @@ export async function prepareProjectMaterialReceiptAdvisor(
   }
   if (source.aiBudgetSpent) {
     return deterministicFallback('budget');
-  }
-  if (
-    source.boqLines.length > PROJECT_MATERIAL_RECEIPT_ADVISOR_PROMPT_BOQ_LINES_CAP ||
-    source.receipts.length > PROJECT_MATERIAL_RECEIPT_ADVISOR_PROMPT_RECEIPTS_CAP
-  ) {
-    return deterministicFallback(
-      'unavailable',
-      locale === 'en'
-        ? `Showing deterministic material audit because this scope exceeds ${PROJECT_MATERIAL_RECEIPT_ADVISOR_PROMPT_BOQ_LINES_CAP} BOQ lines or ${PROJECT_MATERIAL_RECEIPT_ADVISOR_PROMPT_RECEIPTS_CAP} material receipts.`
-        : `Đang hiển thị kết quả đối chiếu vật tư theo quy tắc vì phạm vi vượt quá ${PROJECT_MATERIAL_RECEIPT_ADVISOR_PROMPT_BOQ_LINES_CAP} hạng mục BOQ hoặc ${PROJECT_MATERIAL_RECEIPT_ADVISOR_PROMPT_RECEIPTS_CAP} phiếu nhập vật tư.`,
-    );
   }
 
   const ticket = ai.budget.take(orgId, userId);
