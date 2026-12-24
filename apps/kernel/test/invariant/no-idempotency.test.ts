@@ -91,7 +91,12 @@ interface PendingNoIdempotency {
 // #10619 (Wave 34D Slice 1, graduated from Step 0 #10622): notes.notebook_share_link.create graduated to active list below.
 // #11031 (Wave 36A Slice 1, graduated from Step 0 #10977): projects.work_order.create and projects.work_order.rotate_link graduated to active list below.
 // #12303 (Wave E1, graduated from Step 0 #12323): crm.sales_order.link_create graduated to active list below.
-const PENDING_NO_IDEMPOTENCY_COMMANDS: Readonly<Record<string, PendingNoIdempotency>> = {};
+const PENDING_NO_IDEMPOTENCY_COMMANDS: Readonly<Record<string, PendingNoIdempotency>> = {
+  'crm.customer_portal.link_create': {
+    reason: 'returns a one-time 256-bit customer portal capability token stored only as SHA-256 (#12389, Wave F3 Step 0)',
+    expires: '2027-07-31',
+  },
+};
 
 // What is wrong between the commands that declare noIdempotency and the two lists, one line each.
 function noIdempotencyListProblems(
