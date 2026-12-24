@@ -254,16 +254,26 @@ function LiveScratchpad({
   const save = useMutation({
     mutationFn: async (payload: { rawText: string; body: string; basedOn: string | null }) => {
       const req = orpc.meetings.results.notesSave.call({ meetingId, body: payload.body, basedOn: payload.basedOn });
+      let entry: { body: string; promise: Promise<{ updatedAt: string | null } | null> } | null = null;
+      const clearEntry = () => {
+        if (entry !== null && inFlightPromiseRef.current === entry) inFlightPromiseRef.current = null;
+      };
       const tracked = req.then(
-        (done) => ({ updatedAt: done.updatedAt }),
-        () => null,
+        (done) => {
+          clearEntry();
+          return { updatedAt: done.updatedAt };
+        },
+        () => {
+          clearEntry();
+          return null;
+        },
       );
-      const entry = { body: payload.body, promise: tracked };
+      entry = { body: payload.body, promise: tracked };
       inFlightPromiseRef.current = entry;
       try {
         return await req;
       } finally {
-        if (inFlightPromiseRef.current === entry) inFlightPromiseRef.current = null;
+        clearEntry();
       }
     },
     onSuccess: (done, payload) => {
@@ -336,61 +346,80 @@ function LiveScratchpad({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [text, dirty, stale]);
 
-  // Expose an awaitable flush called before Live Ask Vy (so brand-new bookmarks/notes are persisted first) and on Stop/unmount without duplicate requests.
-  const inFlightFlushRef = useRef<{ key: string; promise: Promise<boolean> } | null>(null);
+  // Expose an awaitable serialized flush called before Live Ask Vy (so brand-new bookmarks/notes are persisted first)
+  // and on Stop/unmount. Shares `inFlightPromiseRef` with autosave so two `notesSave` calls never overlap or trigger false NOTES_STALE.
   useEffect(() => {
-    const flush = (): Promise<boolean> => {
+    const flush = async (): Promise<boolean> => {
+      clearDebounce();
+      if (latestRef.current.stale) return false;
+      let latestStamp: string | null | undefined;
+      while (inFlightPromiseRef.current !== null) {
+        const pending = inFlightPromiseRef.current;
+        const settled = await pending.promise;
+        if (settled !== null) {
+          latestStamp = settled.updatedAt;
+          if (latestRef.current.text.trim() === pending.body) {
+            queuedSaveRef.current = false;
+            return true;
+          }
+        } else if (latestRef.current.stale) {
+          return false;
+        }
+      }
       clearDebounce();
       const cur = latestRef.current;
-      if (cur.stale) return Promise.resolve(false);
-      const pending = inFlightPromiseRef.current;
-      if (!cur.dirty) {
-        if (pending) return pending.promise.then((prev) => prev !== null, () => false);
-        return Promise.resolve(true);
-      }
-      const bodyToSave = cur.text.trim();
-      const dedupeKey = `${cur.basedOn ?? ''}:${bodyToSave}`;
-      if (inFlightFlushRef.current?.key === dedupeKey) return inFlightFlushRef.current.promise;
-      const runSave = (stamp: string | null): Promise<boolean> =>
-        orpc.meetings.results.notesSave
-          .call(notesSaveInput(meetingId, cur.text, stamp))
-          .then((done) => {
-            queryClient.setQueryData(
-              orpc.meetings.results.notesGet.queryKey({ input: { meetingId } }),
-              { meetingId, body: done.saved ? bodyToSave : '', updatedAt: done.updatedAt },
-            );
-            // Still on screen (Stop or Live Ask flushed while the scratchpad stays up): the draft now builds on the stamp just saved,
-            // or is cleared when unchanged, so the next save does not hit a false NOTES_STALE.
-            if (mountedRef.current) {
-              setDraft((d) => {
-                if (d === null) return null;
-                if (d.text !== cur.text || d.text !== bodyToSave) return { text: d.text, basedOn: done.updatedAt };
-                return null;
-              });
-            }
-            void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.notesGet.key() });
-            void queryClient.invalidateQueries({ queryKey: orpc.meetings.notesMinutes.status.key() });
-            return true;
-          })
-          .catch(() => false);
+      if (cur.stale) return false;
+      if (!cur.dirty) return true;
 
-      let promise: Promise<boolean>;
-      if (pending && pending.body === bodyToSave) {
-        // The autosave already sends this exact body: wait for it and only retry when it failed.
-        promise = pending.promise.then((prev) => (prev === null ? runSave(cur.basedOn) : true), () => runSave(cur.basedOn));
-      } else if (pending) {
-        promise = pending.promise.then(
-          (prev) => runSave(prev !== null ? prev.updatedAt : cur.basedOn),
-          () => runSave(cur.basedOn),
+      // Take over any queued autosave so an earlier save's onSettled does not send a duplicate request with an outdated stamp.
+      queuedSaveRef.current = false;
+      const rawText = cur.text;
+      const bodyToSave = rawText.trim();
+      const stamp = latestStamp !== undefined ? latestStamp : cur.basedOn;
+      const req = orpc.meetings.results.notesSave.call(notesSaveInput(meetingId, rawText, stamp));
+      let entry: { body: string; promise: Promise<{ updatedAt: string | null } | null> } | null = null;
+      const clearEntry = () => {
+        if (entry !== null && inFlightPromiseRef.current === entry) inFlightPromiseRef.current = null;
+      };
+      const tracked = req.then(
+        (done) => {
+          clearEntry();
+          return { updatedAt: done.updatedAt };
+        },
+        () => {
+          clearEntry();
+          return null;
+        },
+      );
+      entry = { body: bodyToSave, promise: tracked };
+      inFlightPromiseRef.current = entry;
+      try {
+        const done = await req;
+        queryClient.setQueryData(
+          orpc.meetings.results.notesGet.queryKey({ input: { meetingId } }),
+          { meetingId, body: done.saved ? bodyToSave : '', updatedAt: done.updatedAt },
         );
-      } else {
-        promise = runSave(cur.basedOn);
+        // Still on screen (Stop or Live Ask flushed while the scratchpad stays up): the draft now builds on the stamp just saved,
+        // or is cleared when unchanged, so the next save does not hit a false NOTES_STALE.
+        if (mountedRef.current) {
+          setDraft((d) => {
+            if (d === null) return null;
+            if (d.text !== rawText || d.text !== bodyToSave) return { text: d.text, basedOn: done.updatedAt };
+            return null;
+          });
+        }
+        void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.notesGet.key() });
+        void queryClient.invalidateQueries({ queryKey: orpc.meetings.notesMinutes.status.key() });
+        return true;
+      } catch {
+        return false;
+      } finally {
+        clearEntry();
+        if (mountedRef.current && queuedSaveRef.current) {
+          queuedSaveRef.current = false;
+          setFlushTick((n) => n + 1);
+        }
       }
-      const tracked = promise.finally(() => {
-        if (inFlightFlushRef.current?.key === dedupeKey) inFlightFlushRef.current = null;
-      });
-      inFlightFlushRef.current = { key: dedupeKey, promise: tracked };
-      return tracked;
     };
     flushRef.current = flush;
     return () => {

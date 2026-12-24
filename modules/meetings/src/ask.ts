@@ -557,6 +557,8 @@ export function selectLiveAskLines(
         ...[...timelinePicked, ...timelineBackfill].sort(compareSegmentPosition),
       ].slice(0, ASK_LINES_MAX);
     }
+    // Specific non-broad question with 0 keyword hits returns empty so AI-off local search never displays unrelated lines as matches.
+    if (!options.broad) return [];
   }
 
   return pickBalancedLiveFallback(sources, ASK_LINES_MAX, new Set());

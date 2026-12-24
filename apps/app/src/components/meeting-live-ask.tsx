@@ -33,6 +33,14 @@ import { resolveQuickTitleLocale } from '../lib/meeting-quick-title.ts';
 import { LIVE_ASK_SLASH_PROMPTS, resolveLiveAskSlashPrompt } from '../lib/meeting-record-workbench.ts';
 
 const READ_ONCE = { staleTime: 60_000, refetchOnWindowFocus: false } as const;
+const LIVE_ASK_FALLBACK_ERROR_CODES = new Set(['ASK_OFF', 'VY_NOT_ALLOWED', 'AI_BUDGET_EXHAUSTED', 'AI_STOPPED']);
+
+function shouldFallbackToPlainOnError(err: unknown): boolean {
+  if (isAiStatusError(err)) return true;
+  if (typeof err !== 'object' || err === null) return false;
+  const code = (err as { code?: unknown }).code;
+  return typeof code === 'string' && LIVE_ASK_FALLBACK_ERROR_CODES.has(code);
+}
 
 const LIVE_SPEAKER_SOURCE_KIND: Readonly<Record<string, 'live' | 'note' | 'brief'>> = Object.freeze({
   'Bản nháp trực tiếp': 'live',
@@ -311,12 +319,19 @@ export function MeetingLiveAsk({
       setPendingState(null);
       setAnswerState({ meetingId: targetMeetingId, answer: data });
     },
-    onError: (err, { meetingId: targetMeetingId, seq }) => {
-      if (mountedRef.current && activeMeetingIdRef.current === targetMeetingId && isAiStatusError(err)) {
+    onError: (err, { question, meetingId: targetMeetingId, seq }) => {
+      const fallbackToPlain = shouldFallbackToPlainOnError(err);
+      if (mountedRef.current && activeMeetingIdRef.current === targetMeetingId && fallbackToPlain) {
         invalidateAiStatus();
       }
       if (!mountedRef.current || reqSeqRef.current !== seq || activeMeetingIdRef.current !== targetMeetingId) return;
       setPendingState(null);
+      if (fallbackToPlain) {
+        setAskError(null);
+        setAnswerState(null);
+        setPlain(question);
+        return;
+      }
       setAskError({ meetingId: targetMeetingId, error: err });
     },
     onSettled: (_data, _err, { meetingId: targetMeetingId, seq }) => {

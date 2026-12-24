@@ -27,6 +27,7 @@ const state = vi.hoisted(() => ({
   askCalls: [] as Array<Record<string, unknown>>,
   linesCalls: [] as Array<Record<string, unknown>>,
   nextAnswer: null as AskAnswer | null,
+  nextAskError: null as unknown,
   nextLines: { lines: [] } as AskLines,
 }));
 
@@ -66,6 +67,11 @@ vi.mock('../src/lib/api.ts', async () => {
             const route = path.join('.');
             if (route === 'meetings.ask.ask') {
               state.askCalls.push(input);
+              if (state.nextAskError !== null) {
+                const err = state.nextAskError;
+                state.nextAskError = null;
+                throw err;
+              }
               return (
                 state.nextAnswer ?? {
                   state: 'none',
@@ -153,6 +159,7 @@ describe('MeetingLiveAsk mid-call copilot (#12364)', () => {
     };
     state.aiMeter = { aiOn: true, state: 'ok', resetAt: null, percent: 25 };
     state.nextAnswer = null;
+    state.nextAskError = null;
     state.nextLines = { lines: [] };
   });
 
@@ -428,5 +435,23 @@ describe('MeetingLiveAsk mid-call copilot (#12364)', () => {
     expect(container.querySelector('[data-testid="live-ask-unsaved-warning"]')?.textContent).toBe(
       viMessages.meetings.liveAsk.unsavedNotesWarning,
     );
+  });
+
+  it('falls back automatically to local lines search when meetings.ask.ask fails mid-flight with AI_BUDGET_EXHAUSTED or ASK_OFF', async () => {
+    state.nextAskError = Object.assign(new Error('AI_BUDGET_EXHAUSTED'), { code: 'AI_BUDGET_EXHAUSTED' });
+    state.nextLines = {
+      lines: [makeSource('Ghi chú của tôi', 45, '[00:45] [Giá/Chốt] Giữ nguyên chiết khấu 8%', 1)],
+    };
+
+    const { container } = await mount(<MeetingLiveAsk meetingId={MEETING_ID_A} liveNotes={true} />, 'vi');
+    await waitUntil(() => container.querySelector('[data-testid="meeting-live-ask"]') !== null, 'live ask mounted');
+
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="live-ask-chip-commitments"]'));
+    });
+    await waitUntil(() => container.querySelector('[data-testid="live-ask-plain-list"]') !== null, 'automatic plain fallback rendered');
+    expect(state.askCalls).toHaveLength(1);
+    expect(state.linesCalls).toHaveLength(1);
+    expect(state.linesCalls[0]).toMatchObject({ meetingId: MEETING_ID_A, live: true });
   });
 });

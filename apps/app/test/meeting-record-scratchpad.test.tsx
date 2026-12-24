@@ -29,6 +29,7 @@ const testState = vi.hoisted(() => ({
   phase: 'recording' as 'idle' | 'starting' | 'recording' | 'paused' | 'uploading',
   meetingId: '00000000-0000-4000-8000-000000000647' as string | null,
   liveNotes: false,
+  aiOn: false,
   askStatus: null as { enabled: boolean; reason: null | 'off'; estimate: null } | null,
   elapsedMs: 65_000,
   search: {} as { title?: string; partyId?: string; calendarEventId?: string; agendaId?: string },
@@ -37,6 +38,8 @@ const testState = vi.hoisted(() => ({
   notesUpdatedAt: null as string | null,
   saveCalls: [] as Array<{ meetingId: string; body: string; basedOn?: string | null }>,
   saveError: null as unknown,
+  saveHandler: null as ((input: { meetingId: string; body: string; basedOn?: string | null }) => Promise<{ meetingId: string; saved: boolean; updatedAt: string | null }>) | null,
+  askCalls: [] as Array<Record<string, unknown>>,
   stopCalls: 0,
 }));
 
@@ -166,7 +169,7 @@ vi.mock('../src/lib/api.ts', async () => {
                   return { drafts: [] };
                 }
                 if (route === 'ai.meter') {
-                  return { aiOn: false, state: 'ok', resetAt: null, percent: null };
+                  return { aiOn: testState.aiOn, state: 'ok', resetAt: null, percent: null };
                 }
                 if (route === 'org.get') {
                   return { id: 'o1', name: 'Acme', slug: 'acme', role: 'owner', permissions: [], members: [] };
@@ -198,8 +201,20 @@ vi.mock('../src/lib/api.ts', async () => {
                 assemble: { available: false, reason: 'no_pieces', pieces: 0, missing: [] },
               };
             }
+            if (route === 'meetings.ask.ask') {
+              testState.askCalls.push(input);
+              return {
+                state: 'none',
+                errorCode: null,
+                sentences: [],
+                sources: [],
+                hits: [],
+                dropped: 0,
+              };
+            }
             if (route === 'meetings.results.notesSave') {
               testState.saveCalls.push(input);
+              if (testState.saveHandler) return testState.saveHandler(input);
               if (testState.saveError) throw testState.saveError;
               testState.notesBody = input.body;
               testState.notesUpdatedAt = `2026-12-05T02:00:0${testState.saveCalls.length}.000Z`;
@@ -296,6 +311,7 @@ describe('MeetingRecordPage live scratchpad & prep context (#6547)', () => {
     testState.phase = 'recording';
     testState.meetingId = MEETING_ID;
     testState.liveNotes = false;
+    testState.aiOn = false;
     testState.askStatus = null;
     testState.elapsedMs = 65_000;
     testState.search = {};
@@ -304,6 +320,8 @@ describe('MeetingRecordPage live scratchpad & prep context (#6547)', () => {
     testState.notesUpdatedAt = null;
     testState.saveCalls = [];
     testState.saveError = null;
+    testState.saveHandler = null;
+    testState.askCalls = [];
     testState.stopCalls = 0;
   });
 
@@ -511,5 +529,147 @@ describe('MeetingRecordPage live scratchpad & prep context (#6547)', () => {
     });
     await waitUntil(() => testState.saveCalls.length === 1, 'moment bookmarks saved');
     expect(testState.saveCalls[0]?.body).toBe('[01:05] [Quan trọng] \n[01:05] [Giá/Chốt]');
+  });
+
+  it('serializes autosave + edit + Live Ask flush without overlapping notesSave calls or false NOTES_STALE (#12364)', async () => {
+    testState.aiOn = true;
+    testState.askStatus = { enabled: true, reason: null, estimate: null };
+    let inFlight = 0;
+    let maxInFlight = 0;
+    let serverStamp: string | null = null;
+    const resolvers: Array<() => void> = [];
+    testState.saveHandler = async (input) => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      if ((input.basedOn ?? null) !== serverStamp) {
+        inFlight -= 1;
+        throw Object.assign(new Error('NOTES_STALE'), { code: 'NOTES_STALE' });
+      }
+      await new Promise<void>((resolve) => {
+        resolvers.push(resolve);
+      });
+      inFlight -= 1;
+      serverStamp = `2026-12-05T02:00:0${testState.saveCalls.length}.000Z`;
+      testState.notesBody = input.body;
+      testState.notesUpdatedAt = serverStamp;
+      return { meetingId: input.meetingId, saved: input.body !== '', updatedAt: serverStamp };
+    };
+
+    const root = await mount(<MeetingRecordPage />, 'vi');
+    await waitUntil(() => root.querySelector('[data-testid="meeting-live-ask"]') !== null, 'LiveAsk mounted');
+    const area = root.querySelector('[data-testid="scratchpad-textarea"]')!;
+
+    // 1. Start autosave A via Save button (in flight).
+    await act(async () => {
+      typeTextarea(area, 'Bản A');
+    });
+    await act(async () => {
+      clickNode(root.querySelector('[data-testid="scratchpad-save"]')!);
+    });
+    expect(testState.saveCalls).toHaveLength(1);
+
+    // 2. Edit B while A is in flight, blur (queues autosave), and immediately click Ask chip.
+    await act(async () => {
+      typeTextarea(area, 'Bản B mới nhất');
+      area.dispatchEvent({ type: 'blur', bubbles: true, cancelable: true });
+      clickNode(root.querySelector('[data-testid="live-ask-chip-summary"]')!);
+    });
+    // Still only 1 save in flight; Ask waits for flush.
+    expect(testState.saveCalls).toHaveLength(1);
+    expect(testState.askCalls).toHaveLength(0);
+
+    // 3. Resolve save A -> flush sends B chained on A's stamp (never overlapping).
+    await act(async () => {
+      resolvers.shift()?.();
+      await Promise.resolve();
+    });
+    await waitUntil(() => testState.saveCalls.length === 2, 'chained flush save B started');
+    expect(testState.saveCalls[1]).toEqual({
+      meetingId: MEETING_ID,
+      body: 'Bản B mới nhất',
+      basedOn: '2026-12-05T02:00:01.000Z',
+    });
+    expect(testState.askCalls).toHaveLength(0);
+
+    // 4. Resolve save B -> Ask runs with final text persisted and zero NOTES_STALE.
+    await act(async () => {
+      resolvers.shift()?.();
+      await Promise.resolve();
+    });
+    await waitUntil(() => testState.askCalls.length === 1, 'Ask executed after serialized flush');
+    expect(maxInFlight).toBe(1);
+    expect(testState.saveCalls).toHaveLength(2);
+    expect(testState.notesBody).toBe('Bản B mới nhất');
+    expect(root.querySelector('[data-testid="scratchpad-reload-latest"]')).toBeNull();
+    expect(root.querySelector('[data-testid="live-ask-unsaved-warning"]')).toBeNull();
+  });
+
+  it('serializes in-flight Live Ask flush + edit + Stop flush so final text persists with zero NOTES_STALE (#12364)', async () => {
+    testState.aiOn = true;
+    testState.askStatus = { enabled: true, reason: null, estimate: null };
+    let inFlight = 0;
+    let maxInFlight = 0;
+    let serverStamp: string | null = null;
+    const resolvers: Array<() => void> = [];
+    testState.saveHandler = async (input) => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      if ((input.basedOn ?? null) !== serverStamp) {
+        inFlight -= 1;
+        throw Object.assign(new Error('NOTES_STALE'), { code: 'NOTES_STALE' });
+      }
+      await new Promise<void>((resolve) => {
+        resolvers.push(resolve);
+      });
+      inFlight -= 1;
+      serverStamp = `2026-12-05T02:01:0${testState.saveCalls.length}.000Z`;
+      testState.notesBody = input.body;
+      testState.notesUpdatedAt = serverStamp;
+      return { meetingId: input.meetingId, saved: input.body !== '', updatedAt: serverStamp };
+    };
+
+    const root = await mount(<MeetingRecordPage />, 'vi');
+    await waitUntil(() => root.querySelector('[data-testid="meeting-live-ask"]') !== null, 'LiveAsk mounted');
+    const area = root.querySelector('[data-testid="scratchpad-textarea"]')!;
+
+    // 1. Type B and click Ask -> starts flush 1 (in flight).
+    await act(async () => {
+      typeTextarea(area, 'Ghi chú B');
+    });
+    await act(async () => {
+      clickNode(root.querySelector('[data-testid="live-ask-chip-summary"]')!);
+    });
+    await waitUntil(() => testState.saveCalls.length === 1, 'flush 1 started');
+
+    // 2. Edit C while flush 1 is in flight, then click Stop (triggers flush 2).
+    await act(async () => {
+      typeTextarea(area, 'Ghi chú C cuối cùng');
+    });
+    const stopBtn = root.querySelectorAll('button').find((b) => b.textContent.includes('Dừng và tải lên'))!;
+    await act(async () => {
+      clickNode(stopBtn);
+    });
+    expect(testState.stopCalls).toBe(1);
+    expect(testState.saveCalls).toHaveLength(1);
+
+    // 3. Resolve flush 1 -> flush 2 sends C with flush 1's stamp.
+    await act(async () => {
+      resolvers.shift()?.();
+      await Promise.resolve();
+    });
+    await waitUntil(() => testState.saveCalls.length === 2, 'flush 2 started after flush 1');
+    expect(testState.saveCalls[1]).toEqual({
+      meetingId: MEETING_ID,
+      body: 'Ghi chú C cuối cùng',
+      basedOn: '2026-12-05T02:01:01.000Z',
+    });
+
+    await act(async () => {
+      resolvers.shift()?.();
+      await Promise.resolve();
+    });
+    await waitUntil(() => testState.notesBody === 'Ghi chú C cuối cùng', 'final text C persisted');
+    expect(maxInFlight).toBe(1);
+    expect(root.querySelector('[data-testid="scratchpad-reload-latest"]')).toBeNull();
   });
 });

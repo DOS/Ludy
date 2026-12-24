@@ -142,7 +142,7 @@ describe('selectLiveAskLines (#12364)', () => {
     const brief = Array.from({ length: 12 }, (_, i) => makeHit('brief', i + 1, `Thông tin trước họp số ${i + 1}`, 0));
 
     // Broad slash prompt whose words match nothing in the lines still yields balanced grounded context.
-    const fallbackOnZeroHits = selectLiveAskLines({ notes, live, brief }, ['tomtat', 'nhanh']);
+    const fallbackOnZeroHits = selectLiveAskLines({ notes, live, brief }, ['tomtat', 'nhanh'], { broad: true });
     expect(fallbackOnZeroHits).toHaveLength(ASK_LINES_MAX);
     expect(fallbackOnZeroHits.filter((h) => h.speakerLabel === LIVE_ASK_SPEAKER_NOTE)).toHaveLength(16);
     expect(fallbackOnZeroHits.filter((h) => h.speakerLabel === LIVE_ASK_SPEAKER_BRIEF)).toHaveLength(8);
@@ -150,6 +150,9 @@ describe('selectLiveAskLines (#12364)', () => {
     // Latest notes and latest live lines are preserved when capping.
     expect(fallbackOnZeroHits.some((h) => h.text.includes('Mục ghi chú 20'))).toBe(true);
     expect(fallbackOnZeroHits.some((h) => h.text.includes('Lời thoại trực tiếp số 30'))).toBe(true);
+
+    // Specific non-broad question with 0 keyword hits returns [] instead of showing unrelated lines as matches.
+    expect(selectLiveAskLines({ notes, live, brief }, ['khongtontai'])).toEqual([]);
 
     // Empty words behaves identically to broad prompt fallback.
     const fallbackOnEmptyWords = selectLiveAskLines({ notes, live, brief }, []);
