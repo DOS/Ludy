@@ -10,7 +10,7 @@
 --     (`ludy_crm.booking_request`, `ludy_social.bio_page_inquiry_submit`,
 --     `ludy_kernel.web_chat_message_enqueue`, `ludy_email.signup_form_submit`) to read the
 --     optional transaction-local `ludy.public_utm` JSON setting.
---   - Restates `ludy_kernel.org_purge(integer)` verbatim from 20270607050000_ludy_kernel_web_chat_widget.sql
+--   - Restates `ludy_kernel.org_purge(integer)` verbatim from 20270607060000_ludy_projects_subcontracts.sql
 --     deleting `ludy_crm.attribution_touch` ahead of `ludy_crm.deal`.
 -- Idempotent; applied files stay untouched.
 SET LOCAL lock_timeout = '2s';
@@ -1159,10 +1159,10 @@ GRANT EXECUTE ON FUNCTION ludy_email.signup_form_submit(text, text, text, text, 
 
 -- ============================================================================
 -- 7. Restate ludy_kernel.org_purge(integer) verbatim from
---    20270607050000_ludy_kernel_web_chat_widget.sql adding
+--    20270607060000_ludy_projects_subcontracts.sql adding
 --    ludy_crm.attribution_touch ahead of ludy_crm.deal (#12390).
 -- ============================================================================
--- migration-lint: cross-module #12390 org_purge restates the full cross-module table list from 20270607050000_ludy_kernel_web_chat_widget.sql to delete ludy_crm.attribution_touch ahead of ludy_crm.deal
+-- migration-lint: cross-module #12390 org_purge restates the full cross-module table list from 20270607060000_ludy_projects_subcontracts.sql to delete ludy_crm.attribution_touch ahead of ludy_crm.deal
 CREATE OR REPLACE FUNCTION ludy_kernel.org_purge(p_min_days integer)
  RETURNS TABLE(outcome text, counts jsonb, blob_keys text[])
  LANGUAGE plpgsql
@@ -1229,6 +1229,7 @@ DECLARE
     'ludy_finance.ad_invoice_posting', 'ludy_ads.ad_style_profile', 'ludy_ads.ad_flag_setting', 'ludy_ads.ad_campaign_request', 'ludy_ads.ad_campaign_draft', 'ludy_ads.ad_spend_cap', 'ludy_ads.ad_org_setting', 'ludy_ads.ad_sync_run', 'ludy_ads.ad_spend_day', 'ludy_ads.ad_invoice', 'ludy_ads.ad_account',
     'ludy_kernel.member_coworker_thread', 'ludy_kernel.org_coworker_entitlement', 'ludy_kernel.member_home_layout', 'ludy_kernel.member_nav_prefs', 'ludy_kernel.today_mail', 'ludy_kernel.saved_view', 'ludy_notes.todo_filter', 'ludy_notes.todo_feed', 'ludy_notes.link', 'ludy_notes.todo', 'ludy_notes.todo_list', 'ludy_notes.attachment', 'ludy_notes.note_version', 'ludy_notes.note_meta', 'ludy_notes.note_share_otp', 'ludy_notes.note_share_link', 'ludy_notes.notebook_share_otp', 'ludy_notes.notebook_share_link', 'ludy_notes.sop_onboarding_assignment', 'ludy_notes.sop_onboarding_pack_item', 'ludy_notes.sop_onboarding_pack', 'ludy_notes.note_comment', 'ludy_notes.note_read_ack', 'ludy_notes.note', 'ludy_notes.notebook', 'ludy_notes.note_template',
     'ludy_projects.roadmap_signal', 'ludy_projects.roadmap_announcement', 'ludy_projects.roadmap_vote', 'ludy_projects.roadmap_subscriber', 'ludy_projects.roadmap_otp', 'ludy_projects.roadmap_item', 'ludy_projects.roadmap_board',
+    'ludy_projects.project_subcontract_cert', 'ludy_projects.project_subcontract',
     'ludy_projects.project_site_log_photo', 'ludy_projects.project_site_log',
     'ludy_projects.project_deliverable_proof_pin', 'ludy_projects.project_deliverable_proof_revision', 'ludy_projects.project_deliverable_proof',
     'ludy_projects.project_snag', 'ludy_projects.project_warranty',
@@ -1284,6 +1285,9 @@ BEGIN
   END IF;
 
   PERFORM pg_catalog.set_config('ludy.org_purge', v_org::text, true);
+  DELETE FROM ludy_crm.attribution_touch t WHERE t.org_id = v_org;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_crm.attribution_touch', v_n);
   DELETE FROM ludy_email.campaign_link cl WHERE cl.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_email.campaign_link', v_n);
@@ -1480,6 +1484,8 @@ BEGIN
   -- ludy_kernel.tax_profile_purge_gate() (BEFORE DELETE trigger a_tax_profile_purge_gate) checks the exact
   -- PG_CONTEXT caller frame for the statement below: keep `DELETE FROM ludy_kernel.tax_profile tp WHERE tp.org_id = v_org;`
   -- verbatim inside the ludy.org_purge window (covered by books-regime-write-path.db.test.ts).
+  -- Pin lc_messages to 'C' when running as superuser so non-English server locales do not translate PG_CONTEXT
+  -- frames (#6293), then restore the prior lc_messages value immediately after.
   v_prev_lc_messages := pg_catalog.current_setting('lc_messages', true);
   v_pin_lc_messages := coalesce(v_prev_lc_messages, '') NOT IN ('C', 'POSIX')
     AND EXISTS (SELECT 1 FROM pg_catalog.pg_roles r WHERE r.rolname = CURRENT_USER AND r.rolsuper);
@@ -1492,9 +1498,6 @@ BEGIN
   IF v_pin_lc_messages THEN
     PERFORM pg_catalog.set_config('lc_messages', coalesce(v_prev_lc_messages, ''), true);
   END IF;
-  DELETE FROM ludy_crm.attribution_touch at WHERE at.org_id = v_org;
-  GET DIAGNOSTICS v_n = ROW_COUNT;
-  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_crm.attribution_touch', v_n);
   PERFORM pg_catalog.set_config('ludy.org_purge', '', true);
 
   v_keep_proposal := ARRAY(
