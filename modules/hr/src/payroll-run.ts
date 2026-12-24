@@ -1562,6 +1562,7 @@ export interface OpenDraftPayrollRunCoreResult {
   legalEntityId: string;
   month: string;
   lines: number;
+  people: readonly { employeeId: string }[];
   copiedFromLastMonth: number;
 }
 
@@ -1710,6 +1711,7 @@ export async function openDraftPayrollRunCore(
     legalEntityId: entity.id,
     month: input.month,
     lines: people.length,
+    people,
     copiedFromLastMonth: people.filter((p) => lastInputs.has(p.employeeId)).length,
   };
 }
@@ -1735,9 +1737,9 @@ export const runOpen = defineCommand({
     tableWrite(hrManifest.tables, 'ludy_hr', 'kpi_commission_entry', ['payroll_run_id', 'updated_at']),
   ],
   handler: async (ctx, input): Promise<HrRunWritten> => {
-    const res = await openDraftPayrollRunCore(ctx, input);
-    ctx.audit({ runId: res.runId, month: res.month, lines: res.lines, copiedFromLastMonth: res.copiedFromLastMonth });
-    return { runId: res.runId, lines: res.lines };
+    const { people, ...opened } = await openDraftPayrollRunCore(ctx, input);
+    ctx.audit({ runId: opened.runId, month: opened.month, lines: people.length, copiedFromLastMonth: opened.copiedFromLastMonth });
+    return { runId: opened.runId, lines: people.length };
   },
 });
 

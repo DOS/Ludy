@@ -285,7 +285,7 @@ suite('HR Stage 42 S42-1 3-Step Guided Payroll Run Contract, Readiness, Sync & P
     await adminPool.query(
       `INSERT INTO ludy_hr.staff_expense_claim
          (org_id, legal_entity_id, employee_id, category, expense_on, amount, status, settlement_mode, settlement_month, created_by)
-       VALUES ($1, $2, $3, 'transport', '2026-09-12', '250000', 'approved', 'payroll_reimbursement', '2026-09', $4)`,
+       VALUES ($1, $2, $3, 'transport_grab', '2026-09-12', '250000', 'approved', 'payroll_reimbursement', '2026-09', $4)`,
       [o.orgId, o.legalEntityId, empComplete.employeeId, o.owner],
     );
 
@@ -398,7 +398,8 @@ suite('HR Stage 42 S42-1 3-Step Guided Payroll Run Contract, Readiness, Sync & P
       runId: sync1.runId,
     });
     const manualLine = sheetVerified.lines.find((l) => l.employeeId === empComplete.employeeId)!;
-    expect(manualLine.inputs.overtime[0]?.hours).toBe('7');
+    const overtimeEntries = manualLine.inputs.overtime as Array<{ hours: string }>;
+    expect(overtimeEntries[0]?.hours).toBe('7');
 
     // 4. Draft run rejects publish_payslips with 409 HR_RUN_NOT_APPROVED.
     await expect(
@@ -774,7 +775,7 @@ suite('HR Stage 42 S42-1 3-Step Guided Payroll Run Contract, Readiness, Sync & P
       emergencyContact: 'Tran Van Ba - 0900000222',
       identityNumber: '079092000111',
       taxCode: '8000001111',
-      insuranceNumber: '7900001111',
+      insuranceNumber: '7900001112',
       bankCode: 'VCB',
       accountNumber: '190011112222',
       employment: {
@@ -908,30 +909,34 @@ suite('HR Stage 42 S42-1 3-Step Guided Payroll Run Contract, Readiness, Sync & P
     expect(stateAfterZeroOverrides.recommendedStep).toBe(2);
 
     // 3. Stage 6B installment-1 manual override on empA must NOT double-count and hide empB's pending retro_pay.
+    // Set manual advance override on empA BEFORE final approval so approve_final preserves the override and leaves
+    // installment #1 unlinked (`payroll_run_id IS NULL`) while empB has a pending approved retro_pay.
+    await o.exec(o.owner, 'hr.payroll.line.inputs.set', {
+      lineId: empALine.id,
+      inputs: { advance: '300000' },
+    });
     const advReqId = randomUUID();
     await adminPool.query(
       `INSERT INTO ludy_hr.salary_advance_request
          (org_id, id, legal_entity_id, employee_id, month, amount, status, installment_months, created_by)
-       VALUES ($1, $2, $3, $4, '2026-10', '2000000', 'approved', 2, $5)`,
+       VALUES ($1, $2, $3, $4, '2026-10', '2000000', 'pending_l1', 2, $5)`,
       [o.orgId, advReqId, o.legalEntityId, empA.employeeId, o.owner],
     );
     await adminPool.query(
       `INSERT INTO ludy_hr.salary_advance_installment
          (org_id, legal_entity_id, request_id, employee_id, installment_no, month, amount, status, created_by)
-       VALUES ($1, $2, $3, $4, 1, '2026-10', '1000000', 'scheduled', $5)`,
+       VALUES ($1, $2, $3, $4, 1, '2026-10', '1000000', 'scheduled', $5),
+              ($1, $2, $3, $4, 2, '2026-11', '1000000', 'scheduled', $5)`,
       [o.orgId, o.legalEntityId, advReqId, empA.employeeId, o.owner],
     );
+    await o.exec(o.admin, 'hr.salary_advance.approve_l1', { requestId: advReqId });
+    await o.exec(o.admin, 'hr.salary_advance.approve_final', { requestId: advReqId });
     await adminPool.query(
       `INSERT INTO ludy_hr.payroll_adjustment_item
          (org_id, legal_entity_id, employee_id, month, kind, amount, status, created_by)
        VALUES ($1, $2, $3, '2026-10', 'retro_pay', '500000', 'approved', $4)`,
       [o.orgId, o.legalEntityId, empB.employeeId, o.owner],
     );
-    // Set manual advance override on empA so advance is skipped during Stage 6B sync.
-    await o.exec(o.owner, 'hr.payroll.line.inputs.set', {
-      lineId: empALine.id,
-      inputs: { advance: '300000' },
-    });
 
     const stateAdvVsRetro = await o.query<HrPayrollGuidedStateResult>(
       o.admin,
@@ -955,7 +960,7 @@ suite('HR Stage 42 S42-1 3-Step Guided Payroll Run Contract, Readiness, Sync & P
     await adminPool.query(
       `INSERT INTO ludy_hr.staff_expense_claim
          (org_id, legal_entity_id, employee_id, category, expense_on, amount, status, settlement_mode, settlement_month, created_by)
-       VALUES ($1, $2, $3, 'meals', '2026-10-15', '400000', 'approved', 'payroll_reimbursement', '2026-10', $4)`,
+       VALUES ($1, $2, $3, 'client_hospitality', '2026-10-15', '400000', 'approved', 'payroll_reimbursement', '2026-10', $4)`,
       [o.orgId, o.legalEntityId, empA.employeeId, o.owner],
     );
     await o.exec(o.owner, 'hr.payroll.line.inputs.set', {

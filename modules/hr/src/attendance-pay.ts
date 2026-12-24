@@ -773,7 +773,7 @@ export const hrPayrollAttendancePayPreview = defineQuery({
 export interface SyncAttendancePayCoreResult {
   runId: string;
   month: string;
-  lines: number;
+  updatedLineCount: number;
   syncedAttendanceBonusLines: number;
   syncedPerDayAllowanceLines: number;
   skippedManualOverrideLines: number;
@@ -1112,7 +1112,7 @@ export async function syncAttendancePayForDraftRunCore(
   return {
     runId: payRun.id,
     month: payRun.month,
-    lines: updates.length,
+    updatedLineCount: updates.length,
     syncedAttendanceBonusLines,
     syncedPerDayAllowanceLines,
     skippedManualOverrideLines,
@@ -1150,7 +1150,7 @@ export const hrPayrollRunSyncAttendancePay = defineCommand({
     // Zero raw VND amounts in WORM audit_event.
     ctx.audit({
       month: res.month,
-      updatedLineCount: res.lines,
+      updatedLineCount: res.updatedLineCount,
       syncedAttendanceBonusLines: res.syncedAttendanceBonusLines,
       syncedPerDayAllowanceLines: res.syncedPerDayAllowanceLines,
       skippedManualOverrideLines: res.skippedManualOverrideLines,
@@ -1161,7 +1161,7 @@ export const hrPayrollRunSyncAttendancePay = defineCommand({
 
     return zHrRunSyncAttendancePayResult.parse({
       runId: res.runId,
-      lines: res.lines,
+      lines: res.updatedLineCount,
       syncedAttendanceBonusLines: res.syncedAttendanceBonusLines,
       syncedPerDayAllowanceLines: res.syncedPerDayAllowanceLines,
       skippedManualOverrideLines: res.skippedManualOverrideLines,

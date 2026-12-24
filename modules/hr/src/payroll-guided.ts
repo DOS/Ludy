@@ -449,10 +449,13 @@ function chooseRecommendedStep(args: {
   return 3;
 }
 
-export async function computePayrollGuidedStateCore(
+async function computePayrollGuidedStateWithMeta(
   ctx: QueryContext,
   rawInput: HrPayrollGuidedStateAsk,
-): Promise<HrPayrollGuidedStateResult> {
+): Promise<{
+  state: HrPayrollGuidedStateResult;
+  runMeta: HrPayrollGuidedInputsStep['run'];
+}> {
   userOf(ctx.actor);
   const parsed = zHrPayrollGuidedStateAsk.parse(rawInput);
 
@@ -941,20 +944,21 @@ export async function computePayrollGuidedStateCore(
       aliasByEmployeeId,
     });
 
+    const runMeta: HrPayrollGuidedInputsStep['run'] = {
+      runId: null,
+      status: 'missing',
+      month,
+      currency,
+      localizationPack,
+      fingerprint: null,
+      workingDays: HR_DEFAULT_WORKING_DAYS,
+      approvable: false,
+      obstacles: ['no_lines'],
+      approvedAt: null,
+      headcount: 0,
+    };
     const inputsStep: HrPayrollGuidedInputsStep = {
-      run: {
-        runId: null,
-        status: 'missing',
-        month,
-        currency,
-        localizationPack,
-        fingerprint: null,
-        workingDays: HR_DEFAULT_WORKING_DAYS,
-        approvable: false,
-        obstacles: ['no_lines'],
-        approvedAt: null,
-        headcount: 0,
-      },
+      run: runMeta,
       sources,
       onboardingBlockers,
       onboardingBlockersTotal,
@@ -1014,13 +1018,16 @@ export async function computePayrollGuidedStateCore(
     };
 
     return {
-      legalEntityId,
-      employerName: resolvedEmployerName,
-      month,
-      recommendedStep: 1,
-      inputs: inputsStep,
-      variance: varianceStep,
-      finalize: finalizeStep,
+      runMeta,
+      state: {
+        legalEntityId,
+        employerName: resolvedEmployerName,
+        month,
+        recommendedStep: 1,
+        inputs: inputsStep,
+        variance: varianceStep,
+        finalize: finalizeStep,
+      },
     };
   }
 
@@ -1637,81 +1644,94 @@ export async function computePayrollGuidedStateCore(
     globalDeductionRulesCount,
   };
 
+  const runMeta: HrPayrollGuidedInputsStep['run'] = {
+    runId: runRow.id,
+    status: runStatus,
+    month: runRow.month,
+    currency,
+    localizationPack,
+    fingerprint,
+    workingDays: runRow.working_days,
+    approvable,
+    obstacles,
+    approvedAt: runRow.approved_at ? new Date(runRow.approved_at).toISOString() : null,
+    headcount,
+  };
+
   return {
-    legalEntityId,
-    employerName: resolvedEmployerName,
-    month,
-    recommendedStep,
-    inputs: {
-      run: {
-        runId: runRow.id,
-        status: runStatus,
-        month: runRow.month,
-        currency,
-        localizationPack,
-        fingerprint,
-        workingDays: runRow.working_days,
-        approvable,
-        obstacles,
-        approvedAt: runRow.approved_at ? new Date(runRow.approved_at).toISOString() : null,
-        headcount,
+    runMeta,
+    state: {
+      legalEntityId,
+      employerName: resolvedEmployerName,
+      month,
+      recommendedStep,
+      inputs: {
+        run: runMeta,
+        sources,
+        onboardingBlockers,
+        onboardingBlockersTotal,
+        onboardingBlockersTruncated,
       },
-      sources,
-      onboardingBlockers,
-      onboardingBlockersTotal,
-      onboardingBlockersTruncated,
-    },
-    variance: {
-      hasRun: true,
-      baselineRunId: varianceCore.baselineRun?.id ?? null,
-      baselineMonth: varianceCore.baselineRun?.month ?? null,
-      totals: varianceTotals,
-      headcount: varianceCore.headcount,
-      rows: varianceRows,
-      totalRowCount,
-      truncated,
-      checks,
-    },
-    finalize: {
-      canApprove: approvable,
-      requiresFlagAck,
-      flaggedCount,
-      staleCount,
-      refusedCount,
-      blockingRulesCount,
-      payslips: {
-        receipts: {
-          eligibleCount: emailState.summary.totalEligible,
-          publishedCount: receiptRows.length,
-          viewedCount,
-          confirmedCount,
-          disputedCount,
-        },
-        email: {
-          totalEligible: emailState.summary.totalEligible,
-          readyToSend: emailState.summary.readyToSend,
-          queued: emailState.summary.queued,
-          sent: emailState.summary.sent,
-          failed: emailState.summary.failed,
-          skippedNoEmail: emailState.summary.skippedNoEmail,
-        },
-        chat: {
-          enabledChannelsCount: chatState.enabledTelegramChannelsCount,
-          eligibleCount: chatState.eligibleCount,
-          optedInCount: chatState.targets.length,
-          notifiedCount: Number(chatNotifiedRow?.n ?? 0),
-        },
+      variance: {
+        hasRun: true,
+        baselineRunId: varianceCore.baselineRun?.id ?? null,
+        baselineMonth: varianceCore.baselineRun?.month ?? null,
+        totals: varianceTotals,
+        headcount: varianceCore.headcount,
+        rows: varianceRows,
+        totalRowCount,
+        truncated,
+        checks,
       },
-      payout: {
-        showVietQr: localizationPack === 'vn' && currency === 'VND',
-        payableCount,
-        bankReadyCount,
-        missingBankCount,
-        financeInstalled: ctx.installed('finance'),
-        glPosted: financeSettlement?.posting.status === 'posted',
+      finalize: {
+        canApprove: approvable,
+        requiresFlagAck,
+        flaggedCount,
+        staleCount,
+        refusedCount,
+        blockingRulesCount,
+        payslips: {
+          receipts: {
+            eligibleCount: emailState.summary.totalEligible,
+            publishedCount: receiptRows.length,
+            viewedCount,
+            confirmedCount,
+            disputedCount,
+          },
+          email: {
+            totalEligible: emailState.summary.totalEligible,
+            readyToSend: emailState.summary.readyToSend,
+            queued: emailState.summary.queued,
+            sent: emailState.summary.sent,
+            failed: emailState.summary.failed,
+            skippedNoEmail: emailState.summary.skippedNoEmail,
+          },
+          chat: {
+            enabledChannelsCount: chatState.enabledTelegramChannelsCount,
+            eligibleCount: chatState.eligibleCount,
+            optedInCount: chatState.targets.length,
+            notifiedCount: Number(chatNotifiedRow?.n ?? 0),
+          },
+        },
+        payout: {
+          showVietQr: localizationPack === 'vn' && currency === 'VND',
+          payableCount,
+          bankReadyCount,
+          missingBankCount,
+          financeInstalled: ctx.installed('finance'),
+          glPosted: financeSettlement?.posting.status === 'posted',
+        },
       },
     },
   };
+}
+
+export async function computePayrollGuidedStateCore(
+  ctx: QueryContext,
+  rawInput: HrPayrollGuidedStateAsk,
+): Promise<HrPayrollGuidedStateResult> {
+  const { state } = await computePayrollGuidedStateWithMeta(ctx, rawInput);
+  return state;
 }
 
 // ---------------------------------------------------------------------------
@@ -1761,8 +1781,8 @@ export const payrollGuidedBrief = defineQuery({
   handler: async (ctx, input): Promise<HrPayrollGuidedBriefResult> => {
     const parsed = zHrPayrollGuidedBriefAsk.parse(input);
     const lang = parsed.lang ?? 'vi';
-    const [state, aiMeta] = await Promise.all([
-      computePayrollGuidedStateCore(ctx, {
+    const [{ state, runMeta }, aiMeta] = await Promise.all([
+      computePayrollGuidedStateWithMeta(ctx, {
         ...(parsed.runId !== undefined ? { runId: parsed.runId } : {}),
         ...(parsed.month !== undefined ? { month: parsed.month } : {}),
         ...(parsed.legalEntityId !== undefined ? { legalEntityId: parsed.legalEntityId } : {}),
@@ -1795,7 +1815,7 @@ export const payrollGuidedBrief = defineQuery({
           ? 'Review Step 2 variance outliers and compliance flags before approving.'
           : 'Kiểm tra Bước 2 cho các biến động bất thường và cờ tuân thủ trước khi duyệt bảng lương.',
       );
-    } else if (state.inputs.run.status === 'draft') {
+    } else if (runMeta.status === 'draft') {
       nextActions.push(
         lang === 'en'
           ? 'Proceed to Step 3 to approve the payroll run with MFA.'
@@ -1811,14 +1831,14 @@ export const payrollGuidedBrief = defineQuery({
 
     const summary =
       lang === 'en'
-        ? `Month ${state.month} (${state.inputs.run.status}): recommended Step ${state.recommendedStep}. ${flaggedChecks.length} of ${checks.length} deterministic check(s) require attention.`
-        : `Kỳ lương tháng ${state.month} (${state.inputs.run.status}): khuyến nghị Bước ${state.recommendedStep}. Có ${flaggedChecks.length}/${checks.length} kiểm tra tự động cần lưu ý.`;
+        ? `Month ${state.month} (${runMeta.status}): recommended Step ${state.recommendedStep}. ${flaggedChecks.length} of ${checks.length} deterministic check(s) require attention.`
+        : `Kỳ lương tháng ${state.month} (${runMeta.status}): khuyến nghị Bước ${state.recommendedStep}. Có ${flaggedChecks.length}/${checks.length} kiểm tra tự động cần lưu ý.`;
 
     return {
-      runId: state.inputs.run.runId,
+      runId: runMeta.runId,
       month: state.month,
-      currency: state.inputs.run.currency,
-      localizationPack: state.inputs.run.localizationPack,
+      currency: runMeta.currency,
+      localizationPack: runMeta.localizationPack,
       recommendedStep: state.recommendedStep,
       checks,
       summary,
@@ -2123,7 +2143,7 @@ export const payrollGuidedSyncAll = defineCommand({
     } else {
       const attRes = await syncAttendancePayForDraftRunCore(ctx, runId, { skipLock: true });
       const attStatus: HrGuidedSyncStatus =
-        attRes.lines > 0
+        attRes.updatedLineCount > 0
           ? 'synced'
           : attRes.skippedManualOverrideLines > 0
             ? 'skipped'
@@ -2131,7 +2151,7 @@ export const payrollGuidedSyncAll = defineCommand({
       sources.push({
         source: 'attendance_pay',
         status: attStatus,
-        updatedLines: attRes.lines,
+        updatedLines: attRes.updatedLineCount,
         skippedManualOverrides: attRes.skippedManualOverrideLines,
         ...(attStatus === 'skipped' ? { messageCode: 'MANUAL_OVERRIDE_PRESERVED' } : {}),
       });
@@ -2333,18 +2353,18 @@ export const payrollGuidedPublishPayslips = defineCommand({
         noticeKind: 'payslip',
         resendFailed: false,
       });
-      emailsQueued = emailOut.result.queuedCount;
-      emailsAlreadySent = emailOut.result.skippedAlreadySentCount;
-      emailsSkippedInFlight = emailOut.result.skippedInFlightCount;
-      emailsSkippedNoEmail = emailOut.result.skippedNoEmailCount;
-      emailsSkippedFailed = emailOut.result.skippedFailedCount;
-      emailsSuppressed = emailOut.result.suppressedCount;
+      emailsQueued = emailOut.queuedCount;
+      emailsAlreadySent = emailOut.skippedAlreadySentCount;
+      emailsSkippedInFlight = emailOut.skippedInFlightCount;
+      emailsSkippedNoEmail = emailOut.skippedNoEmailCount;
+      emailsSkippedFailed = emailOut.skippedFailedCount;
+      emailsSuppressed = emailOut.suppressedCount;
     }
 
     if (input.notifyChat) {
       const chatOut = await notifyPayslipChatCore(ctx, run.id);
-      chatQueued = chatOut.result.queuedCount;
-      chatAlreadyNotified = chatOut.result.deduplicatedCount;
+      chatQueued = chatOut.queuedCount;
+      chatAlreadyNotified = chatOut.deduplicatedCount;
       chatOptedIn = chatOut.optedInCount;
     }
 

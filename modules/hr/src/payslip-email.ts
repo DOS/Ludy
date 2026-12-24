@@ -280,7 +280,7 @@ export async function sendPayslipEmailsCore(
     employeeIds?: readonly string[] | undefined;
     resendFailed?: boolean | undefined;
   },
-): Promise<{ legalEntityId: string; month: string; result: HrPayslipEmailSendResult }> {
+): Promise<HrPayslipEmailSendResult & { legalEntityId: string; month: string }> {
   const callerUserId = userOf(ctx.actor);
   const run = await ctx.trx
     .selectFrom('ludy_hr.payroll_run')
@@ -539,16 +539,14 @@ export async function sendPayslipEmailsCore(
   return {
     legalEntityId: run.legal_entity_id,
     month: run.month,
-    result: {
-      runId: run.id,
-      noticeKind: input.noticeKind,
-      queuedCount,
-      skippedAlreadySentCount,
-      skippedInFlightCount,
-      skippedFailedCount,
-      skippedNoEmailCount,
-      suppressedCount,
-    },
+    runId: run.id,
+    noticeKind: input.noticeKind,
+    queuedCount,
+    skippedAlreadySentCount,
+    skippedInFlightCount,
+    skippedFailedCount,
+    skippedNoEmailCount,
+    suppressedCount,
   };
 }
 
@@ -594,19 +592,28 @@ export const payslipEmailSend = defineCommand({
     ]),
   ],
   handler: async (ctx, input): Promise<HrPayslipEmailSendResult> => {
-    const { legalEntityId, result } = await sendPayslipEmailsCore(ctx, input);
+    const out = await sendPayslipEmailsCore(ctx, input);
     ctx.audit({
-      runId: result.runId,
-      legalEntityId,
-      noticeKind: result.noticeKind,
-      queuedCount: result.queuedCount,
-      skippedAlreadySentCount: result.skippedAlreadySentCount,
-      skippedInFlightCount: result.skippedInFlightCount,
-      skippedFailedCount: result.skippedFailedCount,
-      skippedNoEmailCount: result.skippedNoEmailCount,
-      suppressedCount: result.suppressedCount,
+      runId: out.runId,
+      legalEntityId: out.legalEntityId,
+      noticeKind: out.noticeKind,
+      queuedCount: out.queuedCount,
+      skippedAlreadySentCount: out.skippedAlreadySentCount,
+      skippedInFlightCount: out.skippedInFlightCount,
+      skippedFailedCount: out.skippedFailedCount,
+      skippedNoEmailCount: out.skippedNoEmailCount,
+      suppressedCount: out.suppressedCount,
     });
-    return result;
+    return {
+      runId: out.runId,
+      noticeKind: out.noticeKind,
+      queuedCount: out.queuedCount,
+      skippedAlreadySentCount: out.skippedAlreadySentCount,
+      skippedInFlightCount: out.skippedInFlightCount,
+      skippedFailedCount: out.skippedFailedCount,
+      skippedNoEmailCount: out.skippedNoEmailCount,
+      suppressedCount: out.suppressedCount,
+    };
   },
 });
 

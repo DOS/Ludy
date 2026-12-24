@@ -167,11 +167,7 @@ export const payslipChatStatus = defineQuery({
 export async function notifyPayslipChatCore(
   ctx: CommandContext,
   runId: string,
-): Promise<{
-  legalEntityId: string;
-  optedInCount: number;
-  result: HrPayslipChatNotifyResult;
-}> {
+): Promise<HrPayslipChatNotifyResult & { legalEntityId: string; optedInCount: number }> {
   userOf(ctx.actor);
   const state = await loadPayslipChatState(ctx.trx, ctx.orgId, runId, true);
   if (!PUBLISHED_PAY_RUN_STATUSES.has(state.payRun.status)) {
@@ -237,17 +233,19 @@ export async function notifyPayslipChatCore(
     });
   }
 
+  const parsedNotify = zHrPayslipChatNotifyResult.parse({
+    runId: state.payRun.id,
+    month: state.payRun.month,
+    enabledTelegramChannelsCount: state.enabledTelegramChannelsCount,
+    queuedCount,
+    deduplicatedCount,
+    skippedNoOptInCount,
+  });
+
   return {
     legalEntityId: state.payRun.legal_entity_id,
     optedInCount: state.targets.length,
-    result: zHrPayslipChatNotifyResult.parse({
-      runId: state.payRun.id,
-      month: state.payRun.month,
-      enabledTelegramChannelsCount: state.enabledTelegramChannelsCount,
-      queuedCount,
-      deduplicatedCount,
-      skippedNoOptInCount,
-    }),
+    ...parsedNotify,
   };
 }
 
@@ -271,16 +269,23 @@ export const payslipChatNotify = defineCommand({
     ]),
   ],
   handler: async (ctx: CommandContext, input): Promise<HrPayslipChatNotifyResult> => {
-    const { legalEntityId, result } = await notifyPayslipChatCore(ctx, input.runId);
+    const out = await notifyPayslipChatCore(ctx, input.runId);
     ctx.audit({
-      runId: result.runId,
-      legalEntityId,
-      enabledTelegramChannelsCount: result.enabledTelegramChannelsCount,
-      queuedCount: result.queuedCount,
-      deduplicatedCount: result.deduplicatedCount,
-      skippedNoOptInCount: result.skippedNoOptInCount,
+      runId: out.runId,
+      legalEntityId: out.legalEntityId,
+      enabledTelegramChannelsCount: out.enabledTelegramChannelsCount,
+      queuedCount: out.queuedCount,
+      deduplicatedCount: out.deduplicatedCount,
+      skippedNoOptInCount: out.skippedNoOptInCount,
     });
-    return result;
+    return {
+      runId: out.runId,
+      month: out.month,
+      enabledTelegramChannelsCount: out.enabledTelegramChannelsCount,
+      queuedCount: out.queuedCount,
+      deduplicatedCount: out.deduplicatedCount,
+      skippedNoOptInCount: out.skippedNoOptInCount,
+    };
   },
 });
 
