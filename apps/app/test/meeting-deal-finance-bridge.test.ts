@@ -308,6 +308,11 @@ describe('meeting-deal-finance-bridge pure engine (#12445)', () => {
       ['Cam kết thanh toán 50 triệu đồng', '50000000', 'VND', false],
       ['Tạm ứng 50 triệu đợt 1', '50000000', 'VND', false],
       ['Thanh toán 1,5 tỷ trước cuối tháng', '1500000000', 'VND', false],
+      ['Khách cam kết thanh toán 0,125 tỷ', '125000000', 'VND', false],
+      ['Khách cam kết thanh toán 0.125 tỷ', '125000000', 'VND', false],
+      ['Khách hẹn thanh toán ngày 15 200 triệu', '200000000', 'VND', false],
+      ['Khách cam kết thanh toán trước ngày 30 500 triệu', '500000000', 'VND', false],
+      ['Khách sẽ chuyển khoản 50 triệu VCB', '50000000', 'VND', false],
       ['Will transfer 15,000,000 VND by Friday', '15000000', 'VND', false],
       ['Will transfer 15,000,000.25 VND', '15000000.25', 'VND', false],
       ['Thanh toán 500 nghìn vào thứ Hai', '500000', 'VND', false],
@@ -554,6 +559,24 @@ describe('meeting-deal-finance-bridge pure engine (#12445)', () => {
       expect(out.promises[3]).toMatchObject({ amount: '40000000', dueDate: '2026-12-30' });
       // 5. Structured item.whenDate beats uncued 20/12/2026 and ignores đợt 1/3 fraction
       expect(out.promises[4]).toMatchObject({ amount: '30000000', dueDate: '2026-12-29' });
+
+      // Unrelated clause deadline ("Gửi hợp đồng trước 28/12") must NOT override structured item.whenDate
+      const unrelatedDeadlineOut = extractMeetingPaymentPromises({
+        results: makeResults({
+          items: [
+            makeItem({
+              id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa8',
+              stage: 'published',
+              status: 'suggested',
+              title: 'Gửi hợp đồng trước 28/12, khách sẽ đặt cọc 50 triệu',
+              whenDate: '2027-01-05',
+            }),
+          ],
+        }),
+        isRecorder: false,
+        referenceDay: '2026-12-24',
+      });
+      expect(unrelatedDeadlineOut.promises[0]).toMatchObject({ amount: '50000000', dueDate: '2027-01-05' });
     });
 
     it('never prefills an already-paid amount in mixed completed+future clauses and parses full text across the 300-char boundary', () => {

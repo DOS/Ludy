@@ -641,9 +641,11 @@ export function buildDealFollowUpEmailStarter(input: {
 
 // --- Money-safe decimal parsing via @ludy/l10n-vn (zero JS float arithmetic) ---
 
-const VI_THOUSANDS_RE = /^\d{1,3}(?:\.\d{3})+(?:,\d{1,4})?$/;
-const EN_THOUSANDS_RE = /^\d{1,3}(?:,\d{3})+(?:\.\d{1,4})?$/;
-const SPACE_THOUSANDS_RE = /^\d{1,3}(?:\s\d{3})+(?:[.,]\d{1,4})?$/;
+// Require non-zero leading group (`[1-9]\d{0,2}`) in thousands patterns so zero-led 3-digit decimals ("0,125 tỷ", "0.125 tỷ")
+// fall through to decimal parsing instead of being overstated by 1000x.
+const VI_THOUSANDS_RE = /^[1-9]\d{0,2}(?:\.\d{3})+(?:,\d{1,4})?$/;
+const EN_THOUSANDS_RE = /^[1-9]\d{0,2}(?:,\d{3})+(?:\.\d{1,4})?$/;
+const SPACE_THOUSANDS_RE = /^[1-9]\d{0,2}(?:\s\d{3})+(?:[.,]\d{1,4})?$/;
 const COMMA_DECIMAL_RE = /^\d+,\d{1,4}$/;
 const PLAIN_DECIMAL_RE = /^\d+(?:\.\d{1,4})?$/;
 const HALF_MULTIPLIER = money('0.5');
@@ -685,20 +687,25 @@ function multiplierForScaleUnit(rawUnit: string | undefined): DecimalValue | nul
   return null;
 }
 
+// Complete active ISO 4217 currency codes (excluding VND) so every real foreign currency triggers the non-VND guard
+// while Vietnamese bank/business acronyms (VCB, ACB, TCB, VAT, etc.) never cause false non-VND warnings.
 const FOREIGN_ISO_CURRENCIES = new Set([
-  'USD', 'EUR', 'SGD', 'JPY', 'GBP', 'AUD', 'CNY', 'RMB',
-  'KRW', 'THB', 'CAD', 'CHF', 'HKD', 'TWD', 'MYR', 'IDR',
-  'PHP', 'NZD', 'INR', 'SEK', 'NOK', 'DKK', 'AED', 'SAR',
-  'RUB', 'BRL', 'PLN', 'MXN', 'ZAR', 'TRY', 'KWD', 'QAR',
-  'CZK', 'HUF', 'ILS', 'CLP', 'COP', 'PEN', 'ARS', 'LAK',
-  'KHR', 'MMK', 'BND',
-]);
-
-// Common uppercase 3-letter business/tax acronyms that may follow a VND amount without denoting a foreign currency.
-const NON_CURRENCY_UPPER_ACRONYMS = new Set([
-  'VND', 'VAT', 'CRM', 'ERP', 'KPI', 'SLA', 'MVP', 'API',
-  'PDF', 'DOC', 'CSV', 'ROI', 'B2B', 'B2C', 'SME', 'OPC',
-  'NDA', 'MSA', 'SOW', 'UAT',
+  'AED', 'AFN', 'ALL', 'AMD', 'ANG', 'AOA', 'ARS', 'AUD', 'AWG', 'AZN',
+  'BAM', 'BBD', 'BDT', 'BGN', 'BHD', 'BIF', 'BMD', 'BND', 'BOB', 'BRL',
+  'BSD', 'BTN', 'BWP', 'BYN', 'BZD', 'CAD', 'CDF', 'CHF', 'CLP', 'CNY',
+  'COP', 'CRC', 'CUP', 'CVE', 'CZK', 'DJF', 'DKK', 'DOP', 'DZD', 'EGP',
+  'ERN', 'ETB', 'EUR', 'FJD', 'FKP', 'GBP', 'GEL', 'GHS', 'GIP', 'GMD',
+  'GNF', 'GTQ', 'GYD', 'HKD', 'HNL', 'HTG', 'HUF', 'IDR', 'ILS', 'INR',
+  'IQD', 'IRR', 'ISK', 'JMD', 'JOD', 'JPY', 'KES', 'KGS', 'KHR', 'KMF',
+  'KPW', 'KRW', 'KWD', 'KYD', 'KZT', 'LAK', 'LBP', 'LKR', 'LRD', 'LSL',
+  'LYD', 'MAD', 'MDL', 'MGA', 'MKD', 'MMK', 'MNT', 'MOP', 'MRU', 'MUR',
+  'MVR', 'MWK', 'MXN', 'MYR', 'MZN', 'NAD', 'NGN', 'NIO', 'NOK', 'NPR',
+  'NZD', 'OMR', 'PAB', 'PEN', 'PGK', 'PHP', 'PKR', 'PLN', 'PYG', 'QAR',
+  'RMB', 'RON', 'RSD', 'RUB', 'RWF', 'SAR', 'SBD', 'SCR', 'SDG', 'SEK',
+  'SGD', 'SHP', 'SLE', 'SOS', 'SRD', 'SSP', 'STN', 'SYP', 'SZL', 'THB',
+  'TJS', 'TMT', 'TND', 'TOP', 'TRY', 'TTD', 'TWD', 'TZS', 'UAH', 'UGX',
+  'USD', 'UYU', 'UZS', 'VES', 'VUV', 'WST', 'XAF', 'XCD', 'XCG', 'XOF',
+  'XPF', 'YER', 'ZAR', 'ZMW', 'ZWL',
 ]);
 
 // Words that form non-currency Vietnamese compounds with "đồng" (e.g. "đồng ý", "đồng thời", "đồng bộ", "đồng hành").
@@ -754,11 +761,10 @@ function currencyCodeFromToken(rawCurrency: string | undefined): string | null {
   if (norm === 'thb' || norm === 'baht') return 'THB';
   const upper = trimmed.toUpperCase();
   if (FOREIGN_ISO_CURRENCIES.has(upper)) return upper;
-  if (/^[A-Z]{3}$/.test(upper) && !NON_CURRENCY_UPPER_ACRONYMS.has(upper)) return upper;
   return null;
 }
 
-const NUMBER_CORE = '(?:\\d{1,3}(?:\\.\\d{3})+(?:,\\d{1,4})?|\\d{1,3}(?:,\\d{3})+(?:\\.\\d{1,4})?|\\d{1,3}(?:\\s\\d{3})+(?:[.,]\\d{1,4})?|\\d+(?:[.,]\\d{1,4})?)';
+const NUMBER_CORE = '(?:[1-9]\\d{0,2}(?:\\.\\d{3})+(?:,\\d{1,4})?|[1-9]\\d{0,2}(?:,\\d{3})+(?:\\.\\d{1,4})?|[1-9]\\d{0,2}(?:\\s\\d{3})+(?:[.,]\\d{1,4})?|\\d+(?:[.,]\\d{1,4})?)';
 const SCALE_UNIT_SRC = '(?:t[yỷỉi]|tri[eệ]u|ngh[iì]n|ng[aà]n|billion|million|bn|tr|k)';
 const SHARED_ISO_CURRENCY_SRC =
   'usd|eur|sgd|jpy|gbp|aud|cny|rmb|krw|thb|cad|chf|hkd|twd|myr|idr|php|nzd|inr|sek|nok|dkk|aed|sar|rub|brl|pln|mxn|zar|try|kwd|qar|czk|huf|ils|clp|cop|pen|ars|lak|khr|mmk|bnd';
@@ -793,10 +799,10 @@ const TRAILING_UNKNOWN_ISO_RE = /^\s+([A-Z]{3})(?![a-zA-Z\u00C0-\u024F\u1E00-\u1
 const TRAILING_SPACE_THOUSANDS_RE = /^\s+\d{3}(?!\d)/;
 const NEXT_WORD_RE = /^\s+([a-zA-Z\u00C0-\u024F\u1E00-\u1EFF]+)/u;
 
-// Ordinal/label nouns whose immediately following digit (e.g. "đợt 1 500 triệu", "đợt 2 300 triệu")
-// must never be merged into a space-grouped thousands number ("1 500").
+// Ordinal/date/label nouns whose immediately following number (e.g. "đợt 1 500 triệu", "ngày 15 200 triệu")
+// must never be merged into a space-grouped thousands number ("1 500" or "15 200").
 const ORDINAL_PREFIX_RE =
-  /(?:^|[\s(,;:-])(?:dot|lan|ky|giai\s+doan|thang|quy|so|phan|muc|goi|installment|stage|phase|tranche|month|quarter|part)$/;
+  /(?:^|[\s(,;:-])(?:dot|lan|ky|giai\s+doan|ngay|mung|hom|tuan|thang|quy|nam|so|phan|muc|goi|installment|stage|phase|tranche|day|week|month|quarter|year|part)$/;
 
 interface IndexedMoneyAmount extends ParsedMeetingMoneyAmount {
   index: number;
@@ -941,7 +947,7 @@ function collectMeetingMoneyAmounts(rawText: string): IndexedMoneyAmount[] {
               if (!isFalsePositiveCurrencyCompound(curMatch.groups.cur, afterCur)) return true;
             }
             const isoMatch = TRAILING_UNKNOWN_ISO_RE.exec(afterText);
-            if (isoMatch?.[1] && !NON_CURRENCY_UPPER_ACRONYMS.has(isoMatch[1])) return true;
+            if (isoMatch?.[1] && FOREIGN_ISO_CURRENCIES.has(isoMatch[1])) return true;
             const nextWord = NEXT_WORD_RE.exec(afterText);
             return Boolean(nextWord?.[1] && SHORTHAND_ALLOWED_AFTER_DIGIT.has(normalizeAsciiCorpus(nextWord[1])));
           };
@@ -988,12 +994,12 @@ function collectMeetingMoneyAmounts(rawText: string): IndexedMoneyAmount[] {
       }
     }
 
-    // Check for any preceding unknown 3-letter ISO code or currency symbol before a scaled amount (e.g. "XOF 5 million", "R$5 million")
+    // Check for any preceding ISO 4217 code or currency symbol before a scaled amount (e.g. "XOF 5 million", "R$5 million")
     // so unrecognized foreign prefixes never default to VND.
     if (!rawCur && rawScale) {
       const prefixSlice = text.slice(Math.max(0, idx - 12), idx);
       const prevIso = PRECEDING_UNKNOWN_ISO_RE.exec(prefixSlice);
-      if (prevIso?.[1] && !NON_CURRENCY_UPPER_ACRONYMS.has(prevIso[1])) {
+      if (prevIso?.[1] && FOREIGN_ISO_CURRENCIES.has(prevIso[1])) {
         rawCur = prevIso[1];
       } else {
         const prevSym = PRECEDING_CURRENCY_SYM_RE.exec(prefixSlice);
@@ -1003,7 +1009,8 @@ function collectMeetingMoneyAmounts(rawText: string): IndexedMoneyAmount[] {
       }
     }
 
-    // Check for any trailing currency token or unknown uppercase 3-letter ISO code so foreign amounts never default to VND.
+    // Check for any trailing currency token or ISO 4217 code so foreign amounts never default to VND,
+    // while Vietnamese bank codes like VCB/ACB/TCB remain VND.
     if (!rawCur) {
       const trailingCur = TRAILING_CURRENCY_RE.exec(rest);
       if (trailingCur?.groups?.cur) {
@@ -1015,7 +1022,7 @@ function collectMeetingMoneyAmounts(rawText: string): IndexedMoneyAmount[] {
         }
       } else {
         const unknownIso = TRAILING_UNKNOWN_ISO_RE.exec(rest);
-        if (unknownIso?.[1] && !NON_CURRENCY_UPPER_ACRONYMS.has(unknownIso[1])) {
+        if (unknownIso?.[1] && FOREIGN_ISO_CURRENCIES.has(unknownIso[1])) {
           rawCur = unknownIso[1];
           cursor += unknownIso[0].length;
           rest = text.slice(cursor);
@@ -1456,11 +1463,11 @@ export function extractMeetingPaymentPromises(input: {
     const dedupeKey = normalizeAsciiCorpus(fullText);
     const existingIdx = seenNormalized.get(dedupeKey);
     const parsedMoney = selectCommittedMoneyAmount(analyzed.committedClauses);
-    // Priority: deadline-cued date ("trước", "hạn", "by") -> structured server `whenDate` -> uncued full date -> other cued d/m.
+    // Priority: committed-clause deadline-cued date -> structured server `whenDate` -> other active-clause deadline-cued date -> uncued full date -> other cued d/m.
     const parsedDue =
       extractFirstDueDateFromClauses(analyzed.committedClauses, extractDeadlineCuedDueDate, refDay) ??
-      extractFirstDueDateFromClauses(analyzed.activeClauses, extractDeadlineCuedDueDate, refDay) ??
       validateIsoCalendarDay(candidate.fallbackDueDate) ??
+      extractFirstDueDateFromClauses(analyzed.activeClauses, extractDeadlineCuedDueDate, refDay) ??
       extractFirstDueDateFromClauses(analyzed.committedClauses, extractExplicitFullDueDate, refDay) ??
       extractFirstDueDateFromClauses(analyzed.activeClauses, extractExplicitFullDueDate, refDay) ??
       extractFirstDueDateFromClauses(analyzed.committedClauses, extractCuedDayMonthDueDate, refDay) ??
