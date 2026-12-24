@@ -75,6 +75,7 @@ import { SignTemplatePacketManager } from '../components/sign/sign-template-pack
 import { SignRecentTemplatesStrip } from '../components/sign/sign-recent-templates-strip.tsx';
 import { SignTemplateFilterBar } from '../components/sign/sign-template-filter-bar.tsx';
 import { SenderSharedSummaryEditor } from '../components/sign/shared-summary-card.tsx';
+import { SignTemplateVariablePreviewCard } from '../components/sign/SignTemplateVariablePreviewCard.tsx';
 import { TemplateApproversCard } from '../components/sign/template-approvers-card.tsx';
 import { Empty, ErrorText, ListSkeleton, PageCanvas, PageHeader } from '../components/ui.tsx';
 import { errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/api.ts';
@@ -4087,6 +4088,15 @@ export function SignTemplatesPage() {
                   editable={editable && canWriteSign}
                   saving={setTemplateApproversMutation.isPending}
                   onSave={(input) => handleSaveTemplateApprovers(detail.template.id, input)}
+                />
+
+                <SignTemplateVariablePreviewCard
+                  templateId={detail.template.id}
+                  templateTitle={metaTitle}
+                  templateDescription={metaDesc}
+                  templateSubject={metaSubject}
+                  templateMessage={metaMessage}
+                  mergeVariables={detail.template.mergeVariables}
                 />
 
                 <DirectLinkCard
