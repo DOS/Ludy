@@ -509,6 +509,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_projects_materials.sql',
       // #12518 (HR Stage 43 S43-1): org_purge restates the full table list deleting ludy_hr.employee_lifecycle_change and clearing payroll_employee.manager_employee_id ahead of payroll_employee, preserving the meetings translation policy intact.
       'ludy_hr_stage43_job_pay_changes.sql',
+      // #12506 (Wave G2 prepaid service packages & session credit packs): org_purge restates the full table list adding ludy_crm.session_credit_ledger, ludy_crm.customer_service_pack, and ludy_crm.service_pack_template, preserving the meetings translation policy intact.
+      'ludy_crm_service_packs.sql',
     ]);
   });
 });

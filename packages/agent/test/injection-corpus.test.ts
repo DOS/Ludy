@@ -2339,6 +2339,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('crm.customer_portal_suggest');
     cover('crm.followup_draft');
     cover('crm.retainer_renewal_draft');
+    cover('crm.service_pack_renewal');
     cover('crm.meeting_brief');
     cover('crm.meeting_research');
     cover('crm.contact_profile_extract');

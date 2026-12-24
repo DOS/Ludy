@@ -41,6 +41,7 @@ import {
   zBookingDealLink,
   zBookingDealUnlink,
   zBookingListQuery,
+  zBookingMarkAttended,
   zBookingMarkNoShow,
   zBookingMove,
   zBookingRebookInvite,
@@ -52,6 +53,7 @@ import {
   type BookingDepositPaidSource,
   type BookingDepositStatus,
   type BookingItem,
+  type BookingMarkAttendedResult,
   type DealBookings,
   type FinanceBookingDepositMatchResult,
   type Interval,
@@ -65,6 +67,12 @@ import { parseStoredAttributionJson, recordPartyAttributionTouch } from './attri
 import { openDealsFor, suggestDeals } from './booking-deals.ts';
 import { maybeQueueAutoZnsReminder, verifiedZaloSharedPhones } from './booking-zns.ts';
 import { isFinanceActive, resolveQuoteIssuerEntityId } from './quote-stock-catalog.ts';
+import {
+  findEligiblePackForBookingInTrx,
+  findUnreversedBookingRedeemInTrx,
+  redeemPackInTrx,
+  undoPackInTrx,
+} from './service-packs.ts';
 
 const DAY_MS = 86_400_000;
 // Who may still host a booking: anyone who can change their own calendar.
@@ -786,9 +794,9 @@ type HeldBooking = NonNullable<Awaited<ReturnType<typeof lockBooking>>> & { cale
 type ChangedBy = 'visitor' | 'host';
 const BY_TEXT: Record<ChangedBy, string> = { visitor: 'Khách', host: 'Người chủ trì' };
 
-// Whether a booking may still be cancelled or moved: confirmed, holding its event, and not started.
+// Whether a booking may still be cancelled or moved: confirmed, holding its event, not attended, and not started.
 const changeable = (ctx: CommandContext, b: NonNullable<Awaited<ReturnType<typeof lockBooking>>>): b is HeldBooking =>
-  b.status === 'confirmed' && b.calendar_event_id !== null && new Date(b.starts_at).getTime() > ctx.now.getTime();
+  b.status === 'confirmed' && b.attended_at === null && b.calendar_event_id !== null && new Date(b.starts_at).getTime() > ctx.now.getTime();
 
 // The calendar events a booking holds and whose calendars they are on: its own event first, then a collective
 // booking's holds. None before the worker confirmed it.
@@ -1095,6 +1103,13 @@ async function hostBooking(
     }
     return { booking: booking as HeldBooking, type, held: await holdHosts(ctx, events) };
   }
+  if (booking.attended_at !== null) {
+    throw new DomainError(
+      'BOOKING_ALREADY_ATTENDED',
+      409,
+      'Lịch hẹn đã đánh dấu đến buổi; hãy hoàn tác điểm danh trước khi hủy hoặc đổi giờ',
+    );
+  }
   if (!changeable(ctx, booking) || events.length === 0) throw new DomainError('BOOKING_NOT_CHANGEABLE', 409, 'Lịch hẹn này đã hủy hoặc đã bắt đầu');
   return { booking, type, held: await holdHosts(ctx, events) };
 }
@@ -1381,6 +1396,13 @@ export const bookingMarkNoShow = defineCommand({
       if (booking.status !== 'confirmed') {
         throw new DomainError('BOOKING_NOT_CHANGEABLE', 409, 'Lịch hẹn này đã hủy nên không thể đánh dấu khách không đến');
       }
+      if (booking.attended_at !== null) {
+        throw new DomainError(
+          'BOOKING_ALREADY_ATTENDED',
+          409,
+          'Lịch hẹn đã đánh dấu đến buổi; hãy hoàn tác điểm danh trước khi đánh dấu khách không đến',
+        );
+      }
       if (new Date(booking.ends_at).getTime() > ctx.now.getTime()) {
         throw new DomainError('BOOKING_NOT_ENDED', 409, 'Chỉ đánh dấu khách không đến sau khi lịch hẹn đã kết thúc');
       }
@@ -1419,6 +1441,198 @@ export const bookingMarkNoShow = defineCommand({
     }
     ctx.audit({ bookingId: booking.id, eventTypeId: booking.event_type_id, status: 'confirmed', changed: true, undone: true });
     return { bookingId: booking.id, status: 'confirmed', noShowAt: null };
+  },
+});
+
+// Mark a confirmed booking attended (or undo attendance) and atomically deduct/restore 1 credit from an eligible
+// customer service pack (#12506, Wave G2). Strict lock order: booking row FOR UPDATE first, then service_pack row.
+export const bookingMarkAttended = defineCommand({
+  name: 'crm.booking.mark_attended',
+  input: zBookingMarkAttended,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: STAFF,
+  target: (input) => ({ type: 'crm.booking', id: input.bookingId }),
+  handler: async (ctx, input): Promise<BookingMarkAttendedResult> => {
+    if (ctx.actor.type !== 'user') throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới thực hiện được việc này');
+    const userId = ctx.actor.userId;
+    const booking = await bookingOfCaller(ctx, input.bookingId);
+    if (booking.status !== 'confirmed') {
+      throw new DomainError('BOOKING_NOT_CHANGEABLE', 409, 'Chỉ đánh dấu đã đến buổi cho lịch hẹn đã xác nhận');
+    }
+
+    if (input.attended) {
+      const existingRedeem = await findUnreversedBookingRedeemInTrx(ctx, booking.id);
+      if (booking.attended_at !== null && (existingRedeem !== null || input.packId === undefined)) {
+        let remaining: number | null = null;
+        if (existingRedeem) {
+          const packRow = await ctx.trx
+            .selectFrom('ludy_crm.customer_service_pack')
+            .select('remaining_sessions')
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', existingRedeem.packId)
+            .executeTakeFirst();
+          remaining = packRow?.remaining_sessions ?? null;
+        }
+        return {
+          bookingId: booking.id,
+          attended: true,
+          attendedAt: new Date(booking.attended_at).toISOString(),
+          redeemedPackId: existingRedeem?.packId ?? null,
+          redeemedLedgerEntryId: existingRedeem?.ledgerEntryId ?? null,
+          undoneLedgerEntryId: null,
+          remainingSessions: remaining,
+        };
+      }
+
+      const attendedAt = booking.attended_at ? new Date(booking.attended_at) : ctx.now;
+      if (booking.attended_at === null) {
+        await ctx.trx
+          .updateTable('ludy_crm.booking')
+          .set({ attended_at: attendedAt, attended_by: userId })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', booking.id)
+          .execute();
+      }
+
+      let redeemedPackId: string | null = existingRedeem?.packId ?? null;
+      let redeemedLedgerEntryId: string | null = existingRedeem?.ledgerEntryId ?? null;
+      let remainingSessions: number | null = null;
+
+      if (!existingRedeem) {
+        let targetPackId: string | null = input.packId ?? null;
+        if (targetPackId) {
+          if (!booking.party_id || booking.party_unverified) {
+            throw new DomainError(
+              'SERVICE_PACK_PARTY_MISMATCH',
+              422,
+              'Không thể trừ buổi cho lịch hẹn chưa xác minh khách hàng',
+            );
+          }
+          // Verify explicit pack belongs to the same canonical party cluster.
+          const matchRes = await sql<{ same_party: boolean }>`
+            SELECT (
+              COALESCE(bp.duplicate_of, bp.id) = COALESCE(pp.duplicate_of, pp.id)
+            ) AS same_party
+            FROM ludy_crm.customer_service_pack sp
+            JOIN ludy_kernel.party pp ON pp.org_id = sp.org_id AND pp.id = sp.party_id
+            JOIN ludy_kernel.party bp ON bp.org_id = sp.org_id AND bp.id = ${booking.party_id}::uuid
+            WHERE sp.org_id = ${ctx.orgId}::uuid
+              AND sp.id = ${targetPackId}::uuid
+            LIMIT 1
+          `.execute(ctx.trx);
+          if (matchRes.rows.length > 0 && matchRes.rows[0]?.same_party === false) {
+            throw new DomainError(
+              'SERVICE_PACK_PARTY_MISMATCH',
+              422,
+              'Gói buổi đã chọn không thuộc về khách hàng của lịch hẹn này',
+            );
+          }
+        } else if (booking.party_id && !booking.party_unverified) {
+          targetPackId = await findEligiblePackForBookingInTrx(ctx, booking.party_id, booking.event_type_id);
+        }
+
+        if (targetPackId) {
+          const redeemed = await redeemPackInTrx(ctx, {
+            packId: targetPackId,
+            count: 1,
+            bookingId: booking.id,
+            bookingEventTypeId: booking.event_type_id,
+            bookingCallerChecked: true,
+            reasonCode: 'booking_attended',
+            actorUserId: userId,
+          });
+          redeemedPackId = redeemed.pack.id;
+          redeemedLedgerEntryId = redeemed.entry.id;
+          remainingSessions = redeemed.pack.remainingSessions;
+        }
+      } else {
+        const packRow = await ctx.trx
+          .selectFrom('ludy_crm.customer_service_pack')
+          .select('remaining_sessions')
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', existingRedeem.packId)
+          .executeTakeFirst();
+        remainingSessions = packRow?.remaining_sessions ?? null;
+      }
+
+      if (booking.party_id && !booking.party_unverified && booking.attended_at === null) {
+        const type = await eventTypeOf(ctx, booking.event_type_id);
+        await ctx.activity('kernel.party', booking.party_id, 'crm.booking.attended', `Khách đã đến lịch hẹn ${type.title}`);
+      }
+      ctx.audit({
+        bookingId: booking.id,
+        eventTypeId: booking.event_type_id,
+        attended: true,
+        redeemedPackId,
+        redeemedLedgerEntryId,
+      });
+      return {
+        bookingId: booking.id,
+        attended: true,
+        attendedAt: attendedAt.toISOString(),
+        redeemedPackId,
+        redeemedLedgerEntryId,
+        undoneLedgerEntryId: null,
+        remainingSessions,
+      };
+    }
+
+    // Undo attendance and cleanly reverse any unreversed booking credit redemption (skipping restore if the pack was cancelled).
+    if (booking.attended_at !== null) {
+      await ctx.trx
+        .updateTable('ludy_crm.booking')
+        .set({ attended_at: null, attended_by: null })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', booking.id)
+        .execute();
+    }
+    const existingRedeem = await findUnreversedBookingRedeemInTrx(ctx, booking.id);
+    let remainingSessions: number | null = null;
+    let undoneLedgerEntryId: string | null = null;
+    let creditRestoreSkipped = false;
+    if (existingRedeem) {
+      const packRow = await ctx.trx
+        .selectFrom('ludy_crm.customer_service_pack')
+        .select('status')
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', existingRedeem.packId)
+        .forUpdate()
+        .executeTakeFirst();
+      if (packRow && packRow.status !== 'cancelled') {
+        const undone = await undoPackInTrx(ctx, {
+          packId: existingRedeem.packId,
+          ledgerEntryId: existingRedeem.ledgerEntryId,
+          actorUserId: userId,
+        });
+        remainingSessions = undone.pack.remainingSessions;
+        undoneLedgerEntryId = undone.entry.id;
+      } else {
+        creditRestoreSkipped = true;
+      }
+    }
+    if (booking.party_id && !booking.party_unverified && booking.attended_at !== null) {
+      const type = await eventTypeOf(ctx, booking.event_type_id);
+      await ctx.activity('kernel.party', booking.party_id, 'crm.booking.attendance_undone', `Hoàn tác trạng thái đã đến cho lịch hẹn ${type.title}`);
+    }
+    ctx.audit({
+      bookingId: booking.id,
+      eventTypeId: booking.event_type_id,
+      attended: false,
+      undonePackId: undoneLedgerEntryId ? (existingRedeem?.packId ?? null) : null,
+      undoneLedgerEntryId,
+      ...(creditRestoreSkipped ? { creditRestoreSkipped: true } : {}),
+    });
+    return {
+      bookingId: booking.id,
+      attended: false,
+      attendedAt: null,
+      redeemedPackId: null,
+      redeemedLedgerEntryId: null,
+      undoneLedgerEntryId,
+      remainingSessions,
+      ...(creditRestoreSkipped ? { creditRestoreSkipped: true } : {}),
+    };
   },
 });
 
@@ -1617,6 +1831,7 @@ async function loadBookings(
       'b.deal_id',
       'b.deal_link_source',
       'b.no_show_at',
+      'b.attended_at',
       'b.rebook_invited_at',
       'b.deposit_status',
       'b.deposit_amount',
@@ -1674,6 +1889,27 @@ async function loadBookings(
   // Dy's suggestions (#3103): one read of the open deals that might fit any unlinked booking of the page, then the fixed rule per booking.
   const unlinked = options.suggest === true ? rows.filter((r) => r.deal_id === null) : [];
   const candidates = await openDealsFor(ctx, unlinked.map((r) => ({ partyId: r.party_unverified ? null : r.party_id, email: r.email, phone: r.phone })));
+  // Batch-lookup unreversed service pack credit redemptions for loaded bookings (zero N+1, #12506).
+  const bookingIds = rows.map((r) => r.id);
+  const redeemedByBooking = new Map<string, { packId: string; ledgerEntryId: string }>();
+  if (bookingIds.length > 0) {
+    const redeemRes = await sql<{ booking_id: string; pack_id: string; id: string }>`
+      SELECT DISTINCT ON (l.booking_id) l.booking_id, l.pack_id, l.id
+      FROM ludy_crm.session_credit_ledger l
+      WHERE l.org_id = ${ctx.orgId}::uuid
+        AND l.booking_id = ANY(${bookingIds}::uuid[])
+        AND l.entry_kind = 'redeem'
+        AND NOT EXISTS (
+          SELECT 1 FROM ludy_crm.session_credit_ledger u
+          WHERE u.org_id = l.org_id
+            AND u.reversed_entry_id = l.id
+        )
+      ORDER BY l.booking_id, l.occurred_at DESC, l.id DESC
+    `.execute(ctx.trx);
+    for (const rr of redeemRes.rows) {
+      redeemedByBooking.set(rr.booking_id, { packId: rr.pack_id, ledgerEntryId: rr.id });
+    }
+  }
   return rows.map((r) => {
     const znsRecorded = r.zns_consent_at !== null && r.zns_consent_version !== null;
     const normalizedPhone = normalizeVietnamZnsPhone(r.phone);
@@ -1681,6 +1917,7 @@ async function loadBookings(
       znsRecorded &&
       (isProvenZnsConsentSource(r.zns_consent_source) ||
         (r.zns_consent_source === 'page_unverified' && normalizedPhone !== null && provenZaloPhones.has(normalizedPhone)));
+    const redeemed = redeemedByBooking.get(r.id);
     return {
       id: r.id,
       eventType: { id: r.type_id, slug: r.slug, title: r.title, active: r.active },
@@ -1708,6 +1945,9 @@ async function loadBookings(
           : null,
       dealSuggestions: r.deal_id === null && options.suggest === true ? suggestDeals({ partyId: r.party_unverified ? null : r.party_id, email: r.email, phone: r.phone }, candidates) : [],
       noShowAt: r.no_show_at ? new Date(r.no_show_at).toISOString() : null,
+      attendedAt: r.attended_at ? new Date(r.attended_at).toISOString() : null,
+      redeemedPackId: redeemed?.packId ?? null,
+      redeemedLedgerEntryId: redeemed?.ledgerEntryId ?? null,
       rebookInvitedAt: r.rebook_invited_at ? new Date(r.rebook_invited_at).toISOString() : null,
       deposit:
         r.deposit_status !== 'none'
@@ -1851,4 +2091,4 @@ export const bookingLiveTarget = defineQuery({
 });
 export const bookingQueries = [bookingList, bookingGet, dealBookings, bookingLiveTarget];
 
-export const bookingCommands = [bookingCreate, bookingConfirm, bookingMailData, bookingMeetingSettle, bookingManage, bookingRemind, bookingCancel, bookingMove, bookingLinkDeal, bookingUnlinkDeal, bookingConfirmContact, bookingMarkNoShow, bookingRebookInvite];
+export const bookingCommands = [bookingCreate, bookingConfirm, bookingMailData, bookingMeetingSettle, bookingManage, bookingRemind, bookingCancel, bookingMove, bookingLinkDeal, bookingUnlinkDeal, bookingConfirmContact, bookingMarkNoShow, bookingMarkAttended, bookingRebookInvite];

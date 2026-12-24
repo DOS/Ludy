@@ -154,7 +154,7 @@ describe('which commands an MCP grant may reach as a proposal (#3858 slice d)', 
       'crm.booking.send_deposit_reminder_approved': 'ludy.engage.write',
       // #12504 (Wave G1, graduated from Step 0 #12533): proposal-only twin for Dy to propose confirming a pending self-service landing-page Sales Order (R2: runs only from an approved proposal, as the approver; never auto-posts ledger, invoice, or stock).
       'crm.sales_order.confirm_approved': 'ludy.engage.write',
-      // #12506 (Wave G2, Step 0): proposal-only twin for Dy to propose sending a grounded prepaid service package renewal reminder/offer for a low-session or expiring pack (R2: runs only from an approved proposal, as the approver).
+      // #12506 (Wave G2, graduated from Step 0 #12528): proposal-only twin for Dy to propose sending a grounded prepaid service package renewal reminder/offer for a low-session or expiring pack (R2: runs only from an approved proposal, as the approver).
       'crm.service_pack.send_renewal_approved': 'ludy.engage.write',
     };
     const all = [...kernelCommands, ...financeCommands, ...meetingsCommands, ...socialCommands, ...adsCommands, ...crmCommands, ...hrCommands, ...notesCommands, ...emailCommands];

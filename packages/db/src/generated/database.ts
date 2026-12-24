@@ -51,6 +51,7 @@ export interface LudyCrmSchema {
   'ludy_crm.custom_field_definition': CrmCustomFieldDefinitionTable;
   'ludy_crm.custom_field_value': CrmCustomFieldValueTable;
   'ludy_crm.customer_portal_link': CrmCustomerPortalLinkTable;
+  'ludy_crm.customer_service_pack': CrmCustomerServicePackTable;
   'ludy_crm.deal': CrmDealTable;
   'ludy_crm.deal_next_step': CrmDealNextStepTable;
   'ludy_crm.deal_setting': CrmDealSettingTable;
@@ -93,6 +94,8 @@ export interface LudyCrmSchema {
   'ludy_crm.sales_order_link': CrmSalesOrderLinkTable;
   'ludy_crm.sales_order_shipment': CrmSalesOrderShipmentTable;
   'ludy_crm.sales_target': CrmSalesTargetTable;
+  'ludy_crm.service_pack_template': CrmServicePackTemplateTable;
+  'ludy_crm.session_credit_ledger': CrmSessionCreditLedgerTable;
   'ludy_crm.shipping_carrier_config': CrmShippingCarrierConfigTable;
   'ludy_crm.whatsapp_template': CrmWhatsappTemplateTable;
   'ludy_crm.whatsapp_template_config': CrmWhatsappTemplateConfigTable;
@@ -1219,6 +1222,8 @@ export interface CrmBookingTable {
   deposit_refund_credits: ColumnType<unknown, string | null | undefined, string | null>;
   deposit_reminded_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   deposit_reminded_by: string | null;
+  attended_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  attended_by: string | null;
 }
 
 /** ludy_crm.booking_zns_config */
@@ -1331,6 +1336,32 @@ export interface CrmCustomerPortalLinkTable {
   first_viewed_at: ColumnType<Date | null, Date | string | null, NotGranted>;
   last_viewed_at: ColumnType<Date | null, Date | string | null, NotGranted>;
   views: ColumnType<number, number | undefined, NotGranted>;
+}
+
+/** ludy_crm.customer_service_pack */
+export interface CrmCustomerServicePackTable {
+  org_id: string;
+  id: Generated<string>;
+  party_id: string;
+  template_id: string | null;
+  sales_order_id: string | null;
+  quote_id: string | null;
+  name: string;
+  total_sessions: number;
+  remaining_sessions: number;
+  price: Generated<string>;
+  currency: Generated<string>;
+  eligible_event_type_ids: Generated<string[]>;
+  granted_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  expires_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  status: Generated<string>;
+  notes: string | null;
+  renewal_reminded_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  renewal_reminded_by: string | null;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_by: string | null;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_crm.deal_next_step */
@@ -2224,6 +2255,40 @@ export interface CrmSalesTargetTable {
   updated_by_user_id: string | null;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_crm.service_pack_template */
+export interface CrmServicePackTemplateTable {
+  org_id: string;
+  id: Generated<string>;
+  name: string;
+  total_sessions: number;
+  price: Generated<string>;
+  currency: Generated<string>;
+  validity_days: number | null;
+  eligible_event_type_ids: Generated<string[]>;
+  active: Generated<boolean>;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_by: string | null;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_crm.session_credit_ledger */
+export interface CrmSessionCreditLedgerTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  pack_id: ColumnType<string, string, NotGranted>;
+  party_id: ColumnType<string, string, NotGranted>;
+  booking_id: ColumnType<string | null, string | null, NotGranted>;
+  entry_kind: ColumnType<string, string, NotGranted>;
+  delta: ColumnType<number, number, NotGranted>;
+  balance_after: ColumnType<number, number, NotGranted>;
+  reversed_entry_id: ColumnType<string | null, string | null, NotGranted>;
+  reason_code: ColumnType<string | null, string | null, NotGranted>;
+  actor_user_id: ColumnType<string | null, string | null, NotGranted>;
+  occurred_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
 }
 
 /** ludy_crm.shipping_carrier_config */
