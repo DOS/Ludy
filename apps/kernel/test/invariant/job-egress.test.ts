@@ -251,7 +251,6 @@ const OTHER_SENDS: Readonly<Record<string, OtherSendWhy>> = {
 // Graduated [otherSendKey('crm-dy-bundle-eval handler', QUEUES.mcpWake)] into OTHER_SENDS in #9313 Step 1, email-hook-sweep -> email-hook-deliver in #10370 Step 1, and messenger-hook-sweep -> messenger-hook-deliver in #11757 Step 1.
 const OTHER_SENDS_PENDING: Readonly<Record<string, string>> = {
   [otherSendKey('startWorker', 'kernel-conversation-faq-mine')]: '#12306',
-  [otherSendKey('startWorker', 'crm-retainer-renewal')]: '#12304',
 };
 
 // Events that feed a queue with egress and that no command emits: a definer writes them for a request without one.

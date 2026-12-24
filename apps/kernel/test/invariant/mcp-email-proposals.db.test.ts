@@ -5,7 +5,7 @@
 // `email.campaign.pause_approved` (`ludy_email_campaign_pause`).
 // Pinned here:
 //   - DB catalog and policy registration: all 3 twins are present in `ludy_kernel.mcp_proposal_command`,
-//     `ludy_kernel.approval_command_policy`, and `ludy_kernel.approval_command_live`, with `APPROVAL_POLICY_VERSION = 38`.
+//     `ludy_kernel.approval_command_policy`, and `ludy_kernel.approval_command_live`, with `APPROVAL_POLICY_VERSION = 43`.
 //   - Zero auto-execution (RED TEAM): calling any of the 3 tools leaves ONE pending, tainted proposal stamped with the grant,
 //     changes zero email rows, and a rejection never mutates state and blocks later approval.
 //   - Approval E2E with fresh MFA (including second-approver execution): `email.sequence.create_approved` forces `ai_drafted = true`,
@@ -436,7 +436,7 @@ suite('Email MCP draft-proposal and safety-pause invariants (#10763)', () => {
     expect(twinAudit[0]?.detail.mcpCall).toBeUndefined();
     expect(twinAudit[0]?.detail.mcpGrant).toBeUndefined();
 
-    // Approval audit records APPROVAL_POLICY_VERSION = 42 (+1 for #12304 `crm.retainer.renewal_approve`, +1 for #12303 `crm.sales_order.send_payment_link_approved`).
+    // Approval audit records APPROVAL_POLICY_VERSION = 43 (#12304 `crm.retainer.renewal_approve`, graduated from Step 0 #12317; +1 for #12303 `crm.sales_order.send_payment_link_approved`).
     const approveAudit = (
       await sqlAdmin<{ detail: Record<string, unknown> }>(
         `SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.proposal.approve' AND outcome = 'ok' AND target_id::text = $2`,
@@ -447,9 +447,9 @@ suite('Email MCP draft-proposal and safety-pause invariants (#10763)', () => {
     const registeredPolicies = approvalPolicies();
     expect(registeredPolicies.some((p) => p.command === 'crm.sales_order.create_direct_approved')).toBe(true);
     expect(registeredPolicies.some((p) => p.command === 'crm.custom_field.fill_approved')).toBe(true);
-    const hasCrmRetainerRenewal = registeredPolicies.some((p) => p.command === 'crm.retainer.renewal_approve');
+    expect(registeredPolicies.some((p) => p.command === 'crm.retainer.renewal_approve')).toBe(true);
     const hasOrderPaymentLinkProposal = registeredPolicies.some((p) => p.command === 'crm.sales_order.send_payment_link_approved');
-    expect(approveAudit[0]?.detail.policy_version).toBe(42 + Number(hasCrmRetainerRenewal) + Number(hasOrderPaymentLinkProposal));
+    expect(approveAudit[0]?.detail.policy_version).toBe(43 + Number(hasOrderPaymentLinkProposal));
 
     // Second approval is refused and never runs again.
     await refusal(approve(draftAsk.proposalId, 'owner'));

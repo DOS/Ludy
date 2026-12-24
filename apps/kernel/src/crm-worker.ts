@@ -5,7 +5,7 @@
 // installed (Runtime.installed('crm'), LUDY_MODULES). The definer lists org ids; the deletion runs as the crm.import.expire
 // command in each org's system context. Logs carry ids and codes only.
 import { sql } from 'kysely';
-import { AiBudgetExhaustedError, withAiScope, type AiMeter, type InboxReader, type MeetingBriefFacts } from '@ludy/agent';
+import { AiBudgetExhaustedError, buildRetainerRenewalCheckin, withAiScope, type AiMeter, type InboxReader, type MeetingBriefFacts, type RetainerRenewalWords } from '@ludy/agent';
 import type { ShippingCarrierAdapter, ShippingCarrierId } from '@ludy/channel';
 import type { Db } from '@ludy/db';
 import type { SealedChannelCredential } from '@ludy/kernel';
@@ -17,7 +17,7 @@ import {
   PRE_MEETING_BRIEF_MIN_MINUTES,
 } from '@ludy/kernel-contract';
 import { DomainError, moduleOffOf, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
-import { buildFallbackPreMeetingBrief, ENRICHMENT_BATCH_RESULTS_RETENTION_DAYS, ENRICHMENT_BATCH_STALE_QUEUED_MINUTES, ENRICHMENT_BATCH_STALE_RUNNING_MINUTES, ENRICHMENT_BATCH_SWEEP_ORGS_BATCH, SHIPMENT_QUOTE_RETENTION_HOURS, SHIPMENT_STALE_ORGS_BATCH, SHIPMENT_STALE_TIMEOUT_MINUTES, WHATSAPP_TEMPLATE_QUEUED_TIMEOUT_MINUTES, WHATSAPP_TEMPLATE_STALE_ORGS_BATCH, ZNS_QUEUED_TIMEOUT_MINUTES, ZNS_STALE_ORGS_BATCH, type BookingPrepDue, type BookingPrepSource, type OrderShipmentTrackTarget, type PreMeetingBriefDueTarget, type PreMeetingBriefSource } from '@ludy/mod-crm';
+import { buildFallbackPreMeetingBrief, ENRICHMENT_BATCH_RESULTS_RETENTION_DAYS, ENRICHMENT_BATCH_STALE_QUEUED_MINUTES, ENRICHMENT_BATCH_STALE_RUNNING_MINUTES, ENRICHMENT_BATCH_SWEEP_ORGS_BATCH, SHIPMENT_QUOTE_RETENTION_HOURS, SHIPMENT_STALE_ORGS_BATCH, SHIPMENT_STALE_TIMEOUT_MINUTES, WHATSAPP_TEMPLATE_QUEUED_TIMEOUT_MINUTES, WHATSAPP_TEMPLATE_STALE_ORGS_BATCH, ZNS_QUEUED_TIMEOUT_MINUTES, ZNS_STALE_ORGS_BATCH, type BookingPrepDue, type BookingPrepSource, type OrderShipmentTrackTarget, type PreMeetingBriefDueTarget, type PreMeetingBriefSource, type RetainerDueSweepItem, type RetainerOpenCycleResult } from '@ludy/mod-crm';
 
 // After the nightly retention purge (02:30) and the notes trash (02:45), on the same clock.
 export const CRM_IMPORT_EXPIRE_CRON = '0 3 * * *';
@@ -829,4 +829,160 @@ export async function sweepPreMeetingBriefsExpired(
     after = last.org_id;
   }
   return { orgs, expired };
+}
+
+// Daily CRM recurring retainer auto-renewal sweep (#12304, Wave E2): 07:30 Vietnam time (after finance recurring sales at 07:00).
+// Deterministically opens due renewal deals via `crm.retainer.open_cycle`, optionally asks Dy for lead-in/closing wording
+// outside any DB transaction (with 100% deterministic AI-off fallback), and files a human-approved proposal in Inbox.
+export const CRM_RETAINER_RENEWAL_CRON = '30 7 * * *';
+const RETAINER_ORGS_BATCH = 100;
+const RETAINER_MAX_BATCHES = 20;
+const RETAINER_ASK_COOLDOWN_MS = 24 * 3_600_000;
+const RETAINER_SWEEP_ACTOR = { type: 'system' as const, component: 'crm.retainer' };
+// Hold each attempted cycle for 24h so a transient failure never meters a second AI call for the same renewal cycle.
+const retainerAskedUntil = new Map<string, number>();
+
+export interface RetainerRenewalDeps {
+  runtime: Runtime;
+  workerDb: Db;
+  retainerRenewalWriter: Pick<InboxReader, 'retainerRenewalWords'> | null;
+  meter: AiMeter | null;
+}
+
+async function wordRetainerRenewal(
+  deps: RetainerRenewalDeps,
+  orgId: string,
+  cycleId: string,
+  item: RetainerDueSweepItem,
+): Promise<RetainerRenewalWords | null> {
+  if (!item.aiWordsAllowed || !deps.retainerRenewalWriter || !deps.meter) return null;
+  const nowMs = Date.now();
+  const key = `${orgId}:${cycleId}`;
+  const until = retainerAskedUntil.get(key);
+  if (until !== undefined && until > nowMs) return null;
+  if (retainerAskedUntil.size > 2000) {
+    for (const [k, exp] of retainerAskedUntil) {
+      if (exp <= nowMs) retainerAskedUntil.delete(k);
+    }
+  }
+  retainerAskedUntil.set(key, nowMs + RETAINER_ASK_COOLDOWN_MS);
+  const writer = deps.retainerRenewalWriter;
+  const meter = deps.meter;
+  try {
+    const names = [item.partyName, item.orgName].filter((n) => n.trim() !== '');
+    const result = await withAiScope({ orgId, meter }, () =>
+      writer.retainerRenewalWords({ cadence: item.cadence }, names),
+    );
+    if (result.kind === 'none') {
+      console.warn(`[crm-retainer-renewal] words refused: ${result.code}`);
+      return null;
+    }
+    return result.words;
+  } catch (error: unknown) {
+    console.warn(
+      '[crm-retainer-renewal] words failed',
+      error instanceof AiBudgetExhaustedError ? 'budget' : error instanceof Error ? error.name : 'error',
+    );
+    return null;
+  }
+}
+
+export async function sweepCrmRetainerRenewals(
+  deps: RetainerRenewalDeps,
+): Promise<{ orgs: number; cyclesOpened: number; proposalsFiled: number }> {
+  let after: string | null = null;
+  let orgs = 0;
+  let cyclesOpened = 0;
+  let proposalsFiled = 0;
+  for (let batch = 0; batch < RETAINER_MAX_BATCHES; batch += 1) {
+    const { rows } = await sql<{ org_id: string }>`
+      SELECT org_id
+      FROM ludy_crm.retainer_due_orgs(${after}::uuid, ${RETAINER_ORGS_BATCH}::int)
+      ORDER BY org_id
+    `.execute(deps.workerDb);
+    for (const row of rows) {
+      const options = { actor: RETAINER_SWEEP_ACTOR, orgId: row.org_id };
+      try {
+        if (!(await deps.runtime.appOn(row.org_id, 'crm'))) continue;
+        const items = await deps.runtime.query<RetainerDueSweepItem[]>('crm.retainer.due_for_sweep', {}, options);
+        if (items.length === 0) continue;
+        orgs += 1;
+        for (const item of items) {
+          try {
+            let cycleId = item.existingCycleId;
+            let renewalDealId = item.existingRenewalDealId;
+            let renewalDate = item.renewalDate;
+            if (!cycleId || !renewalDealId) {
+              const opened = await deps.runtime.execute<RetainerOpenCycleResult>(
+                'crm.retainer.open_cycle',
+                {
+                  retainerId: item.retainerId,
+                  dueDate: item.renewalDate,
+                  expectedVersion: item.retainerVersion,
+                  skipProposal: item.lines.length === 0,
+                },
+                options,
+              );
+              cycleId = opened.cycleId;
+              renewalDealId = opened.renewalDealId;
+              renewalDate = opened.renewalDate;
+              if (opened.opened) cyclesOpened += 1;
+            }
+            // Skip filing an unapprovable zero-amount quote proposal; the renewal deal stays open for manual pricing.
+            if (item.lines.length === 0) continue;
+            const words = await wordRetainerRenewal(deps, row.org_id, cycleId, item);
+            const draft = buildRetainerRenewalCheckin(
+              {
+                contactName: item.partyName,
+                retainerTitle: item.title,
+                cadence: item.cadence,
+                renewalDate,
+                total: item.total,
+                currency: item.currency,
+              },
+              words,
+            );
+            const aiOrigin = draft.aiWords ? 'ai' : 'deterministic';
+            await deps.runtime.execute<{ proposalId: string }>(
+              'kernel.proposal.request_system',
+              {
+                command: 'crm.retainer.renewal_approve',
+                input: {
+                  retainerId: item.retainerId,
+                  cycleId,
+                  renewalDealId,
+                  partyId: item.partyId,
+                  cadence: item.cadence,
+                  renewalDate,
+                  currency: item.currency,
+                  validUntil: item.validUntil,
+                  lines: item.lines,
+                  checkinDraft: draft.text,
+                  aiOrigin,
+                },
+              },
+              options,
+            );
+            proposalsFiled += 1;
+          } catch (error) {
+            if (error instanceof DomainError && error.code === 'PROPOSAL_ALREADY_EXISTS') continue;
+            console.warn(
+              `[crm-retainer-renewal] retainer ${item.retainerId.slice(0, 8)}`,
+              error instanceof DomainError ? error.code : error instanceof Error ? error.name : 'error',
+            );
+          }
+        }
+      } catch (error) {
+        if (moduleOffOf(error)) continue;
+        console.warn(
+          `[crm-retainer-renewal] org ${row.org_id.slice(0, 8)}`,
+          error instanceof DomainError ? error.code : error instanceof Error ? error.name : 'error',
+        );
+      }
+    }
+    const last = rows.at(-1);
+    if (rows.length < RETAINER_ORGS_BATCH || !last) break;
+    after = last.org_id;
+  }
+  return { orgs, cyclesOpened, proposalsFiled };
 }

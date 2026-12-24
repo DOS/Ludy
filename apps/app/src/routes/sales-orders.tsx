@@ -11,7 +11,9 @@ import { useEffect, useMemo, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   ORDER_LINE_INVOICE_ORDERS_MAX,
+  RETAINER_LIST_LIMIT_MAX,
   SALES_ORDER_STATUSES,
+  type RetainerView,
   type SalesOrderStatus,
   type SalesOrderSummary,
 } from '@ludy/kernel-contract';
@@ -24,6 +26,7 @@ import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { DealsWorkspaceTabs } from '../components/deals-workspace-tabs.tsx';
 import { OrderSettlementChip, financeModuleEnabled, useOrderSettlements } from '../components/order-settlement-chip.tsx';
+import { OrderRetainerTrigger } from '../components/retainer-drawer.tsx';
 import { CodeText, DataTable, Empty, LoadError, MoneyText, ScreenTitle, TableSkeleton } from '../components/ui.tsx';
 import { useLocaleSetting } from '../i18n/provider.tsx';
 import { orpc } from '../lib/api.ts';
@@ -223,6 +226,8 @@ export function SalesOrdersPage() {
   const withFinance = financeModuleEnabled();
   const org = useQuery(orpc.org.get.queryOptions());
   const orgBaseCurrency = org.data?.baseCurrency ?? 'VND';
+  const role = org.data?.role;
+  const canEdit = role === 'owner' || role === 'admin' || role === 'member';
 
   const listOptions = orpc.crm.salesOrders.list.infiniteOptions({
     input: (cursor: SalesOrderCursor | undefined) => ({
@@ -303,6 +308,22 @@ export function SalesOrdersPage() {
     () => loadedRows.filter((order) => order.status === 'confirmed').map((order) => order.id),
     [loadedRows],
   );
+  const retainerOrderIds = useMemo(
+    () => confirmedOrderIds.slice(0, RETAINER_LIST_LIMIT_MAX),
+    [confirmedOrderIds],
+  );
+  const retainersQuery = useQuery({
+    ...orpc.crm.retainers.list.queryOptions({ input: { sourceOrderIds: retainerOrderIds, limit: RETAINER_LIST_LIMIT_MAX } }),
+    enabled: retainerOrderIds.length > 0,
+    retry: false,
+  });
+  const retainerByOrderId = useMemo(() => {
+    const map = new Map<string, RetainerView>();
+    for (const r of retainersQuery.data?.retainers ?? []) {
+      if (r.sourceOrderId && !map.has(r.sourceOrderId)) map.set(r.sourceOrderId, r);
+    }
+    return map;
+  }, [retainersQuery.data]);
   const settlements = useOrderSettlements(confirmedOrderIds, { enabled: withFinance });
 
   const invoiceOrderIds = useMemo(
@@ -598,12 +619,24 @@ export function SalesOrdersPage() {
                     </Link>
                   </TableCell>
                   <TableCell data-label={t('ordersWorkspace.columns.status')} className="text-sm">
-                    <Badge
-                      variant={order.status === 'confirmed' ? 'success' : 'outline'}
-                      data-testid="order-workspace-status"
-                    >
-                      {t(`orders.status.${order.status}`)}
-                    </Badge>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Badge
+                        variant={order.status === 'confirmed' ? 'success' : 'outline'}
+                        data-testid="order-workspace-status"
+                      >
+                        {t(`orders.status.${order.status}`)}
+                      </Badge>
+                      {order.status === 'confirmed' && (
+                        <OrderRetainerTrigger
+                          orderId={order.id}
+                          orderNumber={order.number}
+                          orderSubtotal={order.subtotal}
+                          orderCurrency={order.currency ?? orgBaseCurrency}
+                          retainer={retainerByOrderId.get(order.id) ?? null}
+                          canEdit={canEdit}
+                        />
+                      )}
+                    </div>
                   </TableCell>
                   <TableCell data-label={t('ordersWorkspace.columns.orderDate')} className="text-sm tabular-nums">
                     {formatDate(order.orderDate, locale)}

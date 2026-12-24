@@ -75,6 +75,8 @@ export interface LudyCrmSchema {
   'ludy_crm.quote_preset': CrmQuotePresetTable;
   'ludy_crm.quote_setting': CrmQuoteSettingTable;
   'ludy_crm.rep_style_profile': CrmRepStyleProfileTable;
+  'ludy_crm.retainer': CrmRetainerTable;
+  'ludy_crm.retainer_cycle': CrmRetainerCycleTable;
   'ludy_crm.sales_order': CrmSalesOrderTable;
   'ludy_crm.sales_order_delivery': CrmSalesOrderDeliveryTable;
   'ludy_crm.sales_order_line': CrmSalesOrderLineTable;
@@ -1769,6 +1771,55 @@ export interface CrmRepStyleProfileTable {
   default_sign_off: string | null;
   style_hints: Generated<string[]>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_crm.retainer_cycle */
+export interface CrmRetainerCycleTable {
+  org_id: string;
+  id: Generated<string>;
+  retainer_id: string;
+  cycle_no: number;
+  renewal_date: string;
+  renewal_deal_id: string;
+  proposal_id: string | null;
+  quote_id: string | null;
+  status: Generated<string>;
+  proposal_skipped: Generated<boolean>;
+  ai_origin: Generated<string>;
+  checkin_draft: string | null;
+  opened_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_crm.retainer */
+export interface CrmRetainerTable {
+  org_id: string;
+  id: Generated<string>;
+  source_kind: string;
+  source_deal_id: string | null;
+  source_order_id: string | null;
+  party_id: string;
+  title: string;
+  cadence: string;
+  status: Generated<string>;
+  amount: Generated<string>;
+  currency: Generated<string>;
+  next_renewal_date: string;
+  anchor_day: Generated<number>;
+  lead_days: Generated<number>;
+  target_pipeline_id: string | null;
+  target_stage_id: string | null;
+  owner_user_id: string | null;
+  notes: string | null;
+  cycle_count: Generated<number>;
+  paused_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  cancelled_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  cancel_reason: string | null;
+  version: Generated<number>;
+  created_by: string;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_by: string;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 

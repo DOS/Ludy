@@ -65,7 +65,7 @@ export const DEPS_REACH: Readonly<Record<string, readonly Reach[]>> = {
   dyBundleWriter: ['provider:ai'],
   // Uy's campaign-reply opt-out classifier (#9834, graduated from PENDING_DEPS in Step 1): calls packages/agent classifier (metered under email.reply_opt_out) only after deterministic keyword rules miss and AI is enabled.
   emailReplyOptOutWriter: ['provider:ai'],
-  // Dy's recurring retainer renewal check-in drafter (#12304, Wave E2, step 0, PENDING_DEPS pattern): calls packages/agent drafter (metered under crm.retainer_renewal_draft) when a renewal cycle opens, with deterministic AI-off fallback; nothing is sent to customers.
+  // Dy's recurring retainer renewal check-in drafter (#12304, Wave E2, graduated from Step 0 #12317): calls packages/agent drafter (metered under crm.retainer_renewal_draft) when a renewal cycle opens, with deterministic AI-off fallback; nothing is sent to customers.
   retainerRenewalWriter: ['provider:ai'],
   // The audio extraction of a video-only meeting platform recording (C2a, #3306): the import job streams the video into ludy-media, a service of the stack itself (its network has no route out), which returns
   // mono Opus. The job's call to the platform still goes through guardedStream; this field reaches only ludy-media, so it classifies as nothing. Classified before the field exists (step 0, the PENDING_DEPS pattern).
@@ -194,7 +194,6 @@ export const DEPS_REACH: Readonly<Record<string, readonly Reach[]>> = {
 // base copy already knows it. Remove the entry once the field is on the base branch.
 export const PENDING_DEPS: Readonly<Record<string, string>> = {
   meetingsBriefWriter: '#5073',
-  retainerRenewalWriter: '#12304',
 };
 
 // What the classification of WorkerDeps gets wrong (#1663), given its top-level fields: a field DEPS_REACH does not

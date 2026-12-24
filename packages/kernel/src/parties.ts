@@ -133,6 +133,8 @@ export const PARTY_KIND_HOLDERS = [
   ['ludy_crm.sales_order', 'party_id'],
   // Custom field values bind a party as either contact (person) or company (organization) (#12122): a kind flip would orphan them and skip PDPL erasure.
   ['ludy_crm.custom_field_value', 'party_id'],
+  // Recurring retainers bind a customer party to its renewal schedule (#12304): the same kind rule as deals and sales orders.
+  ['ludy_crm.retainer', 'party_id'],
   // A marketplace platform's party (#2516): the entries that name it as the counterparty of 131 must keep reading an organization.
   ['ludy_finance.marketplace_party', 'party_id'],
   ['ludy_kernel.conversation_identity', 'party_id'],

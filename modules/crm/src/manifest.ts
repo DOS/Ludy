@@ -55,6 +55,9 @@ export const crmManifest = defineModule({
       quote_setting: columns(['org_id', 'id', 'valid_days', 'default_vat', 'set_by', 'created_at', 'updated_at', 'logo_file_id'], { default_terms: 'pii', phone: 'contact', email: 'contact', bank_note: 'payment' }),
       // Lightweight PDPL-safe per-rep writing style memory for Dy drafts (#9314): default_sign_off is user-typed free text (pii); salutation/length_pref/style_hints are closed-vocabulary internal preferences.
       rep_style_profile: columns(['org_id', 'id', 'user_id', 'salutation', 'length_pref', 'style_hints', 'created_at', 'updated_at'], { default_sign_off: 'pii' }),
+      // Recurring retainers and auto-renewal cycle tracking (#12304, Wave E2): free-text title, notes, cancel_reason, and checkin_draft are classified pii for PDPL find/erase coverage.
+      retainer: columns(['org_id', 'id', 'source_kind', 'source_deal_id', 'source_order_id', 'party_id', 'cadence', 'status', 'amount', 'currency', 'next_renewal_date', 'anchor_day', 'lead_days', 'target_pipeline_id', 'target_stage_id', 'owner_user_id', 'cycle_count', 'paused_at', 'cancelled_at', 'version', 'created_by', 'created_at', 'updated_by', 'updated_at'], { title: 'pii', notes: 'pii', cancel_reason: 'pii' }),
+      retainer_cycle: columns(['org_id', 'id', 'retainer_id', 'cycle_no', 'renewal_date', 'renewal_deal_id', 'proposal_id', 'quote_id', 'status', 'proposal_skipped', 'ai_origin', 'opened_at', 'updated_at'], { checkin_draft: 'pii' }),
       // The sales order of an accepted quote or direct chat order (#2696, #12121, ADR-0050): the buyer snapshot is frozen at creation and classed as the quote's is; conversation_id and source_channel are internal attribution; the cancel reason is free text.
       sales_order: columns(['org_id', 'id', 'quote_id', 'deal_id', 'party_id', 'issuer_entity_id', 'number', 'order_date', 'status', 'currency', 'subtotal', 'vat_amount', 'total', 'accepted_via', 'conversation_id', 'source_channel', 'confirmed_at', 'cancelled_at', 'version', 'created_by', 'created_at', 'updated_by', 'updated_at'], { buyer_name: 'pii', buyer_tax_code: 'national_id_if_individual', buyer_address: 'contact', buyer_email: 'contact', cancel_reason: 'pii' }),
       // The delivery of a sales order line or its reversal (#2697, #11937, ADR-0050 point 4): ids, a line number, a kind, a numeric quantity and a day; no text.
@@ -89,6 +92,7 @@ export const crmManifest = defineModule({
     { type: 'crm.pre_meeting_brief', table: 'pre_meeting_brief', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.quote', table: 'quote', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.quote_preset', table: 'quote_preset', legalEntityScoped: false, audit: 'command' },
+    { type: 'crm.retainer', table: 'retainer', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.sales_order', table: 'sales_order', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.sales_target', table: 'sales_target', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.stage', table: 'pipeline_stage', legalEntityScoped: false, audit: 'command' },
