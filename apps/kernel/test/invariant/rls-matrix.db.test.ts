@@ -309,6 +309,8 @@ const PENDING_TABLES = new Set<string>([
   // #12078 Step 0 (#12051) -> Slice 1 (Wave 38A): ludy_projects.project_deliverable_proof, project_deliverable_proof_revision, and project_deliverable_proof_pin graduated to active RLS checks under #2604 project_visibility + user/system read + briefing_sealed_closed.
   // #12328 Step 0 (#12301) -> Slice 1 (Wave 39B): ludy_projects.project_site_log and project_site_log_photo graduated to active RLS checks under #2604 project_visibility + user/system read + briefing_sealed_closed.
   // #12415 Step 0 (#12380) -> Slice 1 (Wave 40B): ludy_projects.project_subcontract and project_subcontract_cert graduated to active RLS checks under #2604 project_visibility + user/system read + project_owner_write_allowed + briefing_sealed_closed.
+  // #12510 (Projects Wave 41B Step 0): site material delivery receipts & BOQ consumption tracking. Lands before its table.
+  'ludy_projects.project_material_receipt',
   // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
   'ludy_sign.bulk_send',
   'ludy_sign.bulk_send_recipient',
@@ -600,6 +602,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_projects.project_issue_template', () => 'false'], // Projects Software Core (#6290 / #6338 / #6340, ADR-0064); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_label', () => 'false'], // Projects Software Core (#6290 / #6338 / #6339, ADR-0064); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_material_issue', () => 'false'], // Projects Wave 36C Step 0 (#11384 -> #11385); per-project material consumption issues, read in user and system contexts only, agent contexts read none.
+  ['ludy_projects.project_material_receipt', () => 'false'], // Projects Wave 41B Step 0 (#12510); per-project site material delivery receipts, read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_material_return', () => 'false'], // Projects Wave 36C Step 0 (#11384 -> #11385); per-project material consumption returns, read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_meta_field', () => 'false'], // Projects Wave 24 Slice 1 (#9476 / #9475); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_meta_field_value', () => 'false'], // Projects Wave 24 Slice 1 (#9476 / #9475); read in user and system contexts only, agent contexts read none.
@@ -1065,6 +1068,7 @@ const USER_OR_SYSTEM_ONLY_READ_TABLES = new Set<string>([
   'ludy_projects.project_issue_template',
   'ludy_projects.project_label',
   'ludy_projects.project_material_issue',
+  'ludy_projects.project_material_receipt',
   'ludy_projects.project_material_return',
   'ludy_projects.project_meta_field',
   'ludy_projects.project_meta_field_value',
@@ -1100,6 +1104,7 @@ const PROJECT_OWNER_WRITE_TABLES = new Set<string>([
   'ludy_projects.project_goal_link',
   'ludy_projects.project_issue_template',
   'ludy_projects.project_material_issue',
+  'ludy_projects.project_material_receipt',
   'ludy_projects.project_material_return',
   'ludy_projects.project_meta_field_value',
   'ludy_projects.project_milestone',
@@ -1165,6 +1170,7 @@ const USER_OR_SYSTEM_ONLY_REQUIRED_APP_OPS = new Map<string, readonly Op[]>([
   ['ludy_projects.project_issue_template', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_label', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_material_issue', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
+  ['ludy_projects.project_material_receipt', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_material_return', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_meta_field', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_meta_field_value', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
@@ -10772,6 +10778,31 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       return {
         setup: [{ table: 'ludy_projects.project', values: project }],
         row: projectsMaterialIssueRow(o, project.id),
+      };
+    },
+  },
+  // Projects Wave 41B Step 0 (#12510): per-project site material delivery receipt under #2604 project_visibility + user/system read + project_owner_write_allowed + briefing_sealed_closed; lands in PENDING_TABLES before its migration.
+  'ludy_projects.project_material_receipt': {
+    update: { set: 'notes = notes', blindSet: "notes = 'RLS matrix material receipt updated'" },
+    make: (o) => {
+      const project = projectsProjectRow(o);
+      return {
+        setup: [{ table: 'ludy_projects.project', values: project }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          project_id: project.id,
+          material_name: 'RLS matrix cement PCB40',
+          unit: 'bag',
+          quantity: '10.0000',
+          unit_cost: '95000.00',
+          total_amount: '950000.00',
+          supplier_name: 'RLS matrix supplier',
+          delivery_date: '2026-12-24',
+          status: 'draft',
+          notes: 'RLS matrix material receipt',
+          created_by: o.owner,
+        },
       };
     },
   },

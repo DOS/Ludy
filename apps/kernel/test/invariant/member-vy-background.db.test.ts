@@ -293,6 +293,8 @@ const PENDING_BRIEFING_SEALED_CLOSED_POLICIES: readonly BriefingSealedClosedPoli
   // #12078 (Projects Wave 38A Slice 1, graduated from Step 0 #12051): ludy_projects.project_deliverable_proof, project_deliverable_proof_pin, and project_deliverable_proof_revision graduated to BRIEFING_SEALED_CLOSED_POLICIES above.
   // #12328 (Projects Wave 39B Slice 1, graduated from Step 0 #12301): ludy_projects.project_site_log and project_site_log_photo graduated to BRIEFING_SEALED_CLOSED_POLICIES above.
   // #12415 (Projects Wave 40B Slice 1, graduated from Step 0 #12380): ludy_projects.project_subcontract and project_subcontract_cert graduated to BRIEFING_SEALED_CLOSED_POLICIES above.
+  // #12510 (Projects Wave 41B Step 0): site material delivery receipts table graduates to BRIEFING_SEALED_CLOSED_POLICIES in Slice 1.
+  { t: "ludy_projects.project_material_receipt", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
 ];
 const ALL_BRIEFING_SEALED_CLOSED_POLICIES: readonly BriefingSealedClosedPolicyEntry[] = [
   ...BRIEFING_SEALED_CLOSED_POLICIES,
