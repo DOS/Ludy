@@ -63,6 +63,7 @@ vi.mock('../src/lib/api.ts', async () => {
     orpc: {},
     queryClient: new QC(),
     client: {},
+    clientForOrg: undefined,
     getCurrentOrg: () => 'acme',
     errorMessage: (e: unknown) => (e instanceof Error ? e.message : String(e)),
     isStepUpRequired: () => false,
@@ -315,6 +316,33 @@ describe('Wave 44A Onboarding Packet pure helpers (#12560)', () => {
       email: 'khoi.tran@example.com',
       deliveryMode: 'email',
     });
+
+    // Regression check for company_handbook_ack where r1 contains "Nhân sự" in "Đại diện Công ty (Nhân sự / Ban Giám đốc)".
+    const handbookRecipients = buildOnboardingTemplateRecipients(
+      [
+        {
+          roleKey: 'r1',
+          signerRole: 'signer',
+          roleLabel: 'Đại diện Công ty (Nhân sự / Ban Giám đốc)',
+          routingOrder: 1,
+          deliveryMode: 'email',
+          requireEmailOtp: false,
+        },
+        {
+          roleKey: 'r2',
+          signerRole: 'signer',
+          roleLabel: 'Nhân viên xác nhận',
+          routingOrder: 2,
+          deliveryMode: 'email',
+          requireEmailOtp: false,
+        },
+      ],
+      { name: 'Tran Minh Khoi', email: 'khoi.tran@example.com', phone: null },
+      { name: 'Le Thu Ha', email: 'ha.le@example.com', phone: null },
+      'email',
+    );
+    expect(handbookRecipients[0]?.name).toBe('Le Thu Ha');
+    expect(handbookRecipients[1]?.name).toBe('Tran Minh Khoi');
   });
 
   it('builds bilingual 1-click reminder copy and Vy summary prompt without em dashes', () => {
@@ -373,8 +401,24 @@ describe('Wave 44A Onboarding Packet pure helpers (#12560)', () => {
       name: 'Tran Minh Khoi',
       email: null,
       phone: null,
-      deliveryMode: 'link_only',
+      deliveryMode: 'link',
     });
+  });
+
+  it('tracks expectedTotalDocs from packet title counter so truncated windows never report false 100%', () => {
+    const title = buildOnboardingEnvelopeTitle('ONB-261224-ZZ11', 'Tran Minh Khoi', 'Internal Employee NDA', 1, 3);
+    expect(title).toBe('[ONB-261224-ZZ11 1/3] Tran Minh Khoi - Internal Employee NDA');
+    const [packet] = groupOnboardingPackets([
+      makeEnvelope({
+        id: 'env-only-visible',
+        title,
+        status: 'completed',
+      }),
+    ]);
+    expect(packet?.totalDocs).toBe(3);
+    expect(packet?.completedDocs).toBe(1);
+    expect(packet?.pendingDocs).toBe(2);
+    expect(packet?.completionPct).toBe(33);
   });
 });
 

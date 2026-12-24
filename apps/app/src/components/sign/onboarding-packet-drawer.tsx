@@ -32,7 +32,7 @@ import {
   resolveTeamMemberDisplayName,
   type BulkTeamMemberCandidate,
 } from '../../features/sign/bulk-team-roster.ts';
-import { errorMessage, orpc, queryClient } from '../../lib/api.ts';
+import { clientForOrg, errorMessage, getCurrentOrg, orpc, queryClient } from '../../lib/api.ts';
 import {
   signApi,
   type SignDeliveryMode,
@@ -109,6 +109,7 @@ export interface ParsedOnboardingEnvelopeTitle {
   readonly packetCode: string;
   readonly hireName: string;
   readonly docTitle: string;
+  readonly expectedTotalDocs?: number | undefined;
 }
 
 export interface OnboardingPacketDocSummary {
@@ -195,24 +196,41 @@ export function buildOnboardingEnvelopeTitle(
   packetCode: string,
   hireName: string,
   docTitle: string,
+  docIndex?: number,
+  totalDocs?: number,
 ): string {
   const cleanCode = cleanSingleLine(packetCode).toUpperCase();
   const cleanHire = cleanSingleLine(hireName).slice(0, 80);
   const cleanDoc = cleanSingleLine(docTitle).slice(0, 160);
-  return `[${cleanCode}] ${cleanHire} - ${cleanDoc}`;
+  const countSuffix =
+    typeof docIndex === 'number' && typeof totalDocs === 'number' && totalDocs >= 2
+      ? ` ${docIndex}/${totalDocs}`
+      : '';
+  return `[${cleanCode}${countSuffix}] ${cleanHire} - ${cleanDoc}`;
 }
 
-const ONBOARDING_TITLE_REGEX = /^\[(ONB-[A-Z0-9-]{4,24})\]\s+([^[\]]{1,120}?)\s+-\s+(.{1,240})$/;
+const ONBOARDING_TITLE_REGEX =
+  /^\[(ONB-[A-Z0-9-]{4,24})(?:\s+\d+\/(\d+))?\]\s+([^[\]]{1,120}?)\s+-\s+(.{1,240})$/;
 
 export function parseOnboardingEnvelopeTitle(title: string): ParsedOnboardingEnvelopeTitle | null {
   const trimmed = cleanSingleLine(title);
   const match = ONBOARDING_TITLE_REGEX.exec(trimmed);
   if (!match) return null;
   const packetCode = match[1]?.trim() ?? '';
-  const hireName = match[2]?.trim() ?? '';
-  const docTitle = match[3]?.trim() ?? '';
+  const totalRaw = match[2] ? Number.parseInt(match[2], 10) : undefined;
+  const expectedTotalDocs =
+    typeof totalRaw === 'number' && Number.isFinite(totalRaw) && totalRaw >= 2 && totalRaw <= 10
+      ? totalRaw
+      : undefined;
+  const hireName = match[3]?.trim() ?? '';
+  const docTitle = match[4]?.trim() ?? '';
   if (!packetCode || !hireName || !docTitle) return null;
-  return { packetCode, hireName, docTitle };
+  return {
+    packetCode,
+    hireName,
+    docTitle,
+    ...(expectedTotalDocs !== undefined ? { expectedTotalDocs } : {}),
+  };
 }
 
 export function groupOnboardingPackets(
@@ -225,6 +243,7 @@ export function groupOnboardingPackets(
       hireName: string;
       hireEmail: string | null;
       docs: OnboardingPacketDocSummary[];
+      expectedTotalDocs: number;
       latestUpdatedAt: string;
     }
   >();
@@ -251,10 +270,14 @@ export function groupOnboardingPackets(
         hireName: parsed.hireName,
         hireEmail: null,
         docs: [docItem],
+        expectedTotalDocs: parsed.expectedTotalDocs ?? 1,
         latestUpdatedAt: env.updatedAt,
       });
     } else {
       existing.docs.push(docItem);
+      if (parsed.expectedTotalDocs && parsed.expectedTotalDocs > existing.expectedTotalDocs) {
+        existing.expectedTotalDocs = parsed.expectedTotalDocs;
+      }
       if (env.updatedAt > existing.latestUpdatedAt) {
         existing.latestUpdatedAt = env.updatedAt;
       }
@@ -276,7 +299,9 @@ export function groupOnboardingPackets(
         pendingDocs += 1;
       }
     }
-    const totalDocs = sortedDocs.length;
+    const totalDocs = Math.max(sortedDocs.length, entry.expectedTotalDocs);
+    const missingFromWindow = Math.max(0, totalDocs - sortedDocs.length);
+    const effectivePendingDocs = pendingDocs + missingFromWindow;
     const completionPct = totalDocs > 0 ? Math.round((completedDocs / totalDocs) * 100) : 0;
     groups.push({
       packetCode: entry.packetCode,
@@ -285,7 +310,7 @@ export function groupOnboardingPackets(
       docs: sortedDocs,
       totalDocs,
       completedDocs,
-      pendingDocs,
+      pendingDocs: effectivePendingDocs,
       blockedDocs,
       completionPct,
       latestUpdatedAt: entry.latestUpdatedAt,
@@ -364,7 +389,8 @@ export function getDefaultSelectedOnboardingOptionIds(
 
 const EMPLOYEE_ROLE_HINTS = [
   'nhân viên',
-  'nhân sự',
+  'nhân sự cam kết',
+  'nhân sự được ủy quyền',
   'bên nhận',
   'người đề nghị',
   'bên b',
@@ -372,6 +398,18 @@ const EMPLOYEE_ROLE_HINTS = [
   'new hire',
   'staff',
   'party b',
+];
+
+const EMPLOYER_ROLE_HINTS = [
+  'đại diện công ty',
+  'người sử dụng lao động',
+  'bên giao',
+  'người phê duyệt',
+  'người ủy quyền',
+  'bên a',
+  'employer',
+  'company',
+  'party a',
 ];
 
 function sanitizeRecipientEmail(email: string | null | undefined): string | null {
@@ -406,7 +444,7 @@ export function buildOnboardingTemplateRecipients(
   const safeHireEmail = sanitizeRecipientEmail(hire.email);
   const safeHirePhone = sanitizeRecipientPhone(hire.phone);
   const effectiveHireDelivery: SignDeliveryMode =
-    preferredDeliveryMode === 'email' && safeHireEmail ? 'email' : 'link_only';
+    preferredDeliveryMode === 'email' && safeHireEmail ? 'email' : 'link';
 
   if (nonCcRoles.length === 1) {
     const onlyRole = nonCcRoles[0]!;
@@ -422,9 +460,11 @@ export function buildOnboardingTemplateRecipients(
     ];
   }
 
-  // Pick which role belongs to the new hire (prefer matching employee hint or r2 / last signer role).
+  // Pick which role belongs to the new hire: ignore employer-labelled roles first, then prefer explicit employee hints or r2.
   let employeeRoleIndex = nonCcRoles.findIndex((role) => {
     const label = normalizeMatchText(role.roleLabel);
+    const isEmployerLabel = EMPLOYER_ROLE_HINTS.some((hint) => label.includes(normalizeMatchText(hint)));
+    if (isEmployerLabel) return false;
     return EMPLOYEE_ROLE_HINTS.some((hint) => label.includes(normalizeMatchText(hint)));
   });
   if (employeeRoleIndex < 0) {
@@ -436,7 +476,7 @@ export function buildOnboardingTemplateRecipients(
   const safeRepEmail = sanitizeRecipientEmail(companyRep?.email);
   const safeRepPhone = sanitizeRecipientPhone(companyRep?.phone);
   const repDelivery: SignDeliveryMode =
-    preferredDeliveryMode === 'email' && safeRepEmail ? 'email' : 'link_only';
+    preferredDeliveryMode === 'email' && safeRepEmail ? 'email' : 'link';
 
   return nonCcRoles.map((role, index) => {
     const isEmployeeRole = index === employeeRoleIndex;
@@ -670,7 +710,7 @@ export function OnboardingPacketDrawer({
   const trimmedHirePhone = cleanSingleLine(hirePhone);
   const isHireNameValid = trimmedHireName.length > 0;
   const isHireEmailValid =
-    deliveryMode === 'link_only' || (trimmedHireEmail.length > 0 && isEmailAddress(trimmedHireEmail));
+    deliveryMode === 'link' || (trimmedHireEmail.length > 0 && isEmailAddress(trimmedHireEmail));
   const isTemplateCountValid =
     selectedOptions.length >= ONBOARDING_PACKET_MIN_TEMPLATES &&
     selectedOptions.length <= ONBOARDING_PACKET_MAX_TEMPLATES;
@@ -714,6 +754,14 @@ export function OnboardingPacketDrawer({
   const handleSendPacket = async () => {
     if (!canSubmit) return;
     setSubmitError(null);
+    const targetSlug = slug;
+    const pinnedClient =
+      targetSlug && typeof clientForOrg === 'function' ? clientForOrg(targetSlug) : null;
+    const isStillActiveOrg = () => {
+      if (typeof getCurrentOrg !== 'function') return true;
+      const liveOrg = getCurrentOrg();
+      return !liveOrg || liveOrg === targetSlug;
+    };
     const activeCode = packetCode || generateOnboardingPacketCode();
     const outcomes: OnboardingSendDocOutcome[] = [];
     const hireIdentity: OnboardingRecipientIdentity = {
@@ -730,8 +778,35 @@ export function OnboardingPacketDrawer({
           }
         : null;
 
+    const sendWithInspectRetry = async (
+      envelopeId: string,
+      expectedVersion: number,
+    ): Promise<'sent' | 'draft'> => {
+      for (let attempt = 0; attempt < 4; attempt += 1) {
+        if (!isStillActiveOrg()) return 'draft';
+        try {
+          if (pinnedClient) {
+            await pinnedClient.sign.envelope.send({ envelopeId, expectedVersion });
+          } else {
+            await signApi.sendEnvelope(envelopeId, { expectedVersion });
+          }
+          return 'sent';
+        } catch (sendErr) {
+          const msg = errorMessage(sendErr);
+          const isInspectPending =
+            /SIGN_DOCUMENT_NOT_INSPECTED|not inspected|inspect/i.test(msg);
+          if (!isInspectPending || attempt === 3) {
+            return 'draft';
+          }
+          await new Promise((resolve) => setTimeout(resolve, 1200));
+        }
+      }
+      return 'draft';
+    };
+
     try {
       for (let idx = 0; idx < selectedOptions.length; idx += 1) {
+        if (!isStillActiveOrg()) break;
         const option = selectedOptions[idx]!;
         setSendingState({
           current: idx + 1,
@@ -741,41 +816,54 @@ export function OnboardingPacketDrawer({
         try {
           let resolvedTemplateId = option.templateId;
           if (!resolvedTemplateId && option.starterKind) {
-            const installed = await signApi.installStarter({
+            const installInput = {
               kind: option.starterKind,
               title: option.title,
-            });
+              ...(companyRepName.trim()
+                ? { variables: { partyA: { representative: companyRepName.trim() } } }
+                : {}),
+            };
+            const installed = pinnedClient
+              ? await pinnedClient.sign.template.installStarter(installInput)
+              : await signApi.installStarter(installInput);
             resolvedTemplateId = installed.templateId;
           }
           if (!resolvedTemplateId) {
             throw new Error('Template could not be resolved');
           }
+          if (!isStillActiveOrg()) break;
 
-          const templateDetail = await signApi.getTemplate(resolvedTemplateId);
+          const templateDetail = pinnedClient
+            ? await pinnedClient.sign.template.get({ templateId: resolvedTemplateId })
+            : await signApi.getTemplate(resolvedTemplateId);
           const recipients = buildOnboardingTemplateRecipients(
             templateDetail.roles,
             hireIdentity,
             repIdentity,
             deliveryMode,
           );
-          const envelopeTitle = buildOnboardingEnvelopeTitle(activeCode, trimmedHireName, option.title);
-          const inst = await signApi.instantiateTemplate({
+          const envelopeTitle = buildOnboardingEnvelopeTitle(
+            activeCode,
+            trimmedHireName,
+            option.title,
+            idx + 1,
+            selectedOptions.length,
+          );
+          // Instantiate as draft first so freshly installed starter PDFs waiting for async inspection still yield a draft envelope.
+          const instantiateInput = {
             templateId: resolvedTemplateId,
             title: envelopeTitle,
-            autoSend: true,
+            autoSend: false,
             recipients,
-          });
+          };
+          const inst = pinnedClient
+            ? await pinnedClient.sign.template.instantiate(instantiateInput)
+            : await signApi.instantiateTemplate(instantiateInput);
 
-          let finalStatus: 'sent' | 'draft' = inst.status === 'sent' ? 'sent' : 'draft';
-          if (finalStatus === 'draft') {
-            try {
-              await signApi.sendEnvelope(inst.envelopeId, { expectedVersion: inst.version });
-              finalStatus = 'sent';
-            } catch {
-              // Keep as draft so HR can still open and complete merge variables if required.
-              finalStatus = 'draft';
-            }
-          }
+          const finalStatus =
+            inst.status === 'sent'
+              ? 'sent'
+              : await sendWithInspectRetry(inst.envelopeId, inst.version);
 
           outcomes.push({
             optionId: option.optionId,
@@ -795,6 +883,7 @@ export function OnboardingPacketDrawer({
         }
       }
 
+      if (!isStillActiveOrg()) return;
       setSendResult({
         packetCode: activeCode,
         hireName: trimmedHireName,
@@ -810,7 +899,9 @@ export function OnboardingPacketDrawer({
         await onPacketSent();
       }
     } catch (err) {
-      setSubmitError(errorMessage(err));
+      if (isStillActiveOrg()) {
+        setSubmitError(errorMessage(err));
+      }
     } finally {
       setSendingState(null);
     }
@@ -856,6 +947,7 @@ export function OnboardingPacketDrawer({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         className="max-h-[90vh] w-full max-w-2xl overflow-y-auto"
+        closeLabel={t('closeButton')}
         data-testid="sign-onboarding-packet-drawer"
       >
         <DialogHeader>
@@ -1100,7 +1192,7 @@ export function OnboardingPacketDrawer({
                     data-testid="sign-onboarding-delivery-mode"
                   >
                     <NativeSelectOption value="email">{t('deliveryEmail')}</NativeSelectOption>
-                    <NativeSelectOption value="link_only">{t('deliveryLinkOnly')}</NativeSelectOption>
+                    <NativeSelectOption value="link">{t('deliveryLinkOnly')}</NativeSelectOption>
                   </NativeSelect>
                 </div>
               </div>
@@ -1291,7 +1383,7 @@ export function OnboardingPacketProgressStrip({
     onError: (_err, packet) => {
       setVySummaries((prev) => ({
         ...prev,
-        [packet.packetCode]: { answer: '', error: t('vyErrorFallback', { gm: COWORKER_ROSTER.gm.name }) },
+        [packet.packetCode]: { answer: '', error: t('vyErrorFallback', { name: COWORKER_ROSTER.gm }) },
       }));
       setActiveVyPacketCode((curr) => (curr === packet.packetCode ? null : curr));
     },
@@ -1450,7 +1542,7 @@ export function OnboardingPacketProgressStrip({
                       onClick={() => vySummaryMutation.mutate(packet)}
                       data-testid={`sign-onboarding-vy-summary-btn-${packet.packetCode}`}
                     >
-                      {isVyRunning ? t('vySummarizingButton') : t('vySummarizeButton', { gm: COWORKER_ROSTER.gm.name })}
+                      {isVyRunning ? t('vySummarizingButton') : t('vySummarizeButton', { name: COWORKER_ROSTER.gm })}
                     </AiActionButton>
                   ) : null}
                 </div>
@@ -1460,14 +1552,14 @@ export function OnboardingPacketProgressStrip({
                     className="rounded-md border border-border bg-muted/30 p-2.5 text-xs"
                     data-testid={`sign-onboarding-vy-summary-${packet.packetCode}`}
                   >
-                    <p className="font-medium text-foreground">{t('vySummaryTitle', { gm: COWORKER_ROSTER.gm.name })}</p>
+                    <p className="font-medium text-foreground">{t('vySummaryTitle', { name: COWORKER_ROSTER.gm })}</p>
                     {vyState.error ? (
                       <p className="mt-1 text-destructive">{vyState.error}</p>
                     ) : (
                       <>
                         <p className="mt-1 whitespace-pre-line text-foreground">{vyState.answer}</p>
                         <p className="mt-1.5 text-muted-foreground">
-                          {t('vySummaryDisclaimer', { gm: COWORKER_ROSTER.gm.name })}
+                          {t('vySummaryDisclaimer', { name: COWORKER_ROSTER.gm })}
                         </p>
                       </>
                     )}
