@@ -247,7 +247,7 @@ export function HighlightReelModal(props: HighlightReelModalProps) {
                 <Body>{caption.speakerLabel ? `${caption.speakerLabel}: ${caption.text}` : caption.text}</Body>
               </View>
             ) : null}
-            {!caption ? <Body tone="muted">{say('noCaptions')}</Body> : null}
+            {clip.captions.length === 0 ? <Body tone="muted">{say('noCaptions')}</Body> : null}
             {!clip.hasAudio ? <Body tone="muted">{say('noAudio')}</Body> : null}
             <PrimaryButton label={say(wantsPlay ? 'pause' : 'play')} disabled={!clip.hasAudio} onPress={togglePlay} />
             <SecondaryButton label={say('previous')} disabled={index === 0} onPress={() => move(-1)} />

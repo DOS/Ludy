@@ -8635,6 +8635,7 @@ export function createHttpApp(deps: HttpDeps) {
           ...(typeof rawPayload?.phone === 'string' ? { phone: rawPayload.phone } : {}),
           ...(typeof rawPayload?.company === 'string' ? { company: rawPayload.company } : {}),
           ...(typeof rawPayload?.note === 'string' ? { note: rawPayload.note } : {}),
+          ...(typeof rawPayload?.promoCode === 'string' ? { promoCode: rawPayload.promoCode } : {}),
           ...(rawPayload?.consent === true || rawPayload?.consent === 'on' || rawPayload?.consent === 'true' || rawPayload?.consent === '1'
             ? { consent: true }
             : {}),
@@ -8690,7 +8691,11 @@ export function createHttpApp(deps: HttpDeps) {
           c.header('cache-control', 'no-store');
           return isJson ? c.json({ accepted: true }, 202) : c.redirect(`/p/${slug}?submitted=1`, 303);
         } catch (error) {
-          if (error instanceof DomainError && (error.status === 409 || error.status === 422 || error.status === 429)) {
+          if (
+            error instanceof DomainError &&
+            error.code !== 'PROMO_CODE_INVALID' &&
+            (error.status === 409 || error.status === 422 || error.status === 429)
+          ) {
             refundNotStored();
           }
           const domain = error instanceof DomainError ? error : null;

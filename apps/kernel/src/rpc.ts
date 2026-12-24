@@ -141,6 +141,8 @@ import {
   type EmailWriterBlock,
   type LandingPageAiDraftCheckResult,
   type LandingPageAiDraftInput,
+  type PromoCopyAiDraftCheckResult,
+  type PromoCopyAiDraftInput,
   type ScheduleReading,
   type ScheduleWindow,
   type SchedulingReader,
@@ -493,7 +495,7 @@ import { meetingResearchAi, prepareMeetingResearch } from './crm-meeting-researc
 import { contactProfileExtractAi, extractContactProfileWithDy } from './contact-profile-ai.ts';
 import { crmEnrichmentAi, prioritizeCrmEnrichmentWithDy } from './crm-enrichment-ai.ts';
 import { crmCustomFieldsAi, suggestCrmCustomFieldsWithDy } from './crm-custom-fields-ai.ts';
-import type { AttributionBriefSourceOutput, CrmCustomFieldSuggestSource } from '@ludy/mod-crm';
+import type { AttributionBriefSourceOutput, CrmCustomFieldSuggestSource, PromoAiStatusResult } from '@ludy/mod-crm';
 import {
   crmEnrichmentSignatureAi,
   runCrmEnrichmentSignatureRefinement,
@@ -892,6 +894,8 @@ export type SocialDrafter = Pick<SocialWriter, 'draft' | 'rewrite'> &
     mineFaqSuggestions?: (input: InboxFaqMiningInput) => Promise<InboxFaqMiningCheckResult>;
     // Uy's campaign landing page copy draft (#12123), through the same endpoint and budget meter.
     draftLandingPage?: (input: LandingPageAiDraftInput) => Promise<LandingPageAiDraftCheckResult>;
+    // Uy's margin-safe promo & voucher campaign copy draft (#12387, Wave F1), through the same endpoint and budget meter.
+    draftPromoCopy?: (input: PromoCopyAiDraftInput) => Promise<PromoCopyAiDraftCheckResult>;
   };
 
 // A stored file as the vision reads take it: the row's reference, hash and recorded size.
@@ -6478,6 +6482,8 @@ export function createRpcHandler(
           }),
         ),
         save: os.crm.quotes.save.handler(crmCommand('crm.quote.save')),
+        applyPromo: os.crm.quotes.applyPromo.handler(crmCommand('crm.quote.apply_promo')),
+        removePromo: os.crm.quotes.removePromo.handler(crmCommand('crm.quote.remove_promo')),
         deleteDraft: os.crm.quotes.deleteDraft.handler(crmCommand('crm.quote.delete_draft')),
         revise: os.crm.quotes.revise.handler(crmCommand('crm.quote.revise')),
         accept: os.crm.quotes.accept.handler(({ context, input }) =>
@@ -6564,6 +6570,78 @@ export function createRpcHandler(
         revokeLink: os.crm.quotes.revokeLink.handler(crmCommand('crm.quote.revoke_link')),
         liveLinks: os.crm.quotes.liveLinks.handler(({ context }) => inCrm(context, (orgId, actor) => runtime.query('crm.quote.live_links', {}, { actor, orgId }))),
         setting: os.crm.quotes.setting.handler(({ context }) => inCrm(context, (orgId, actor) => runtime.query('crm.quote_setting.get', {}, { actor, orgId }))),
+      },
+      promoCodes: {
+        list: os.crm.promoCodes.list.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.promo_code.list', input, { actor, orgId })),
+        ),
+        get: os.crm.promoCodes.get.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.promo_code.get', input, { actor, orgId })),
+        ),
+        create: os.crm.promoCodes.create.handler(crmCommand('crm.promo_code.create')),
+        update: os.crm.promoCodes.update.handler(crmCommand('crm.promo_code.update')),
+        setStatus: os.crm.promoCodes.setStatus.handler(crmCommand('crm.promo_code.set_status')),
+        preview: os.crm.promoCodes.preview.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.promo_code.preview', input, { actor, orgId })),
+        ),
+        draftCopy: os.crm.promoCodes.draftCopy.handler(({ context, input }) =>
+          inCrm(context, async (orgId, actor) => {
+            const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
+            if (role === 'viewer') {
+              throw new DomainError('FORBIDDEN', 403, 'Vai trò chỉ xem không thể soạn nội dung chiến dịch ưu đãi bằng AI');
+            }
+            if (!socialWriter?.draftPromoCopy) {
+              return { state: 'off' as const, draft: null };
+            }
+            const status = await runtime.query<PromoAiStatusResult>(
+              'crm.promo_code.ai_status',
+              input.promoCodeId ? { promoCodeId: input.promoCodeId } : {},
+              { actor, orgId },
+            );
+            if (status.aiStopped) return { state: 'paused' as const, draft: null };
+            if (status.aiBudgetSpent) return { state: 'budget' as const, draft: null };
+            const ticket = drafts.take(orgId, actor.userId);
+            if (!ticket.allowed) {
+              return { state: 'busy' as const, draft: null };
+            }
+            try {
+              const res = await socialWriter.draftPromoCopy({
+                goal: input.goal,
+                audience: input.audience ?? null,
+                channel: input.channel,
+                marginNote: input.marginNote ?? null,
+                language: input.language,
+                existingPromo: status.promo
+                  ? {
+                      code: status.promo.code,
+                      name: status.promo.name,
+                      discountKind: status.promo.discountKind,
+                      discountValue: status.promo.discountValue,
+                      currency: status.promo.currency,
+                      minOrderAmount: status.promo.minOrderAmount,
+                      maxDiscountAmount: status.promo.maxDiscountAmount,
+                      expiresAt: status.promo.expiresAt,
+                    }
+                  : null,
+              });
+              if (res.kind !== 'ok') {
+                return { state: 'refused' as const, draft: null };
+              }
+              return { state: 'ok' as const, draft: res.draft };
+            } catch (error: unknown) {
+              if (error instanceof AiBudgetExhaustedError) {
+                return { state: 'budget' as const, draft: null };
+              }
+              if (error instanceof Error && error.name === 'AiMeterMissingError') {
+                throw error;
+              }
+              console.error('[crm-ai] promo copy draft failed', error instanceof Error ? error.name : typeof error);
+              return { state: 'failed' as const, draft: null };
+            } finally {
+              ticket.release();
+            }
+          }),
+        ),
       },
       salesOrders: {
         list: os.crm.salesOrders.list.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.sales_order.list', input, { actor, orgId }))),

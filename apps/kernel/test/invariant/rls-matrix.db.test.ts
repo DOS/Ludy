@@ -210,9 +210,7 @@ const PENDING_TABLES = new Set<string>([
   // #12391 (Wave F5, Step 0): org loyalty tiers and per-party repeat-buyer LTV & tier projection (org_id, PRIMARY KEY (org_id, id), apply_tenant_rls). Land before their migration.
   'ludy_crm.loyalty_tier',
   'ludy_crm.party_loyalty',
-  // #12387 (Wave F1, Step 0): CRM/Marketing promo codes and atomic quote/order redemptions. Land before their migration.
-  'ludy_crm.promo_code',
-  'ludy_crm.promo_redemption',
+  // #12387 (Wave F1, graduated from Step 0 #12397): ludy_crm.promo_code and ludy_crm.promo_redemption graduated to active RLS checks.
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',
   'ludy_email.opt_in_token',

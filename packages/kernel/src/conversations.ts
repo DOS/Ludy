@@ -1869,6 +1869,7 @@ export const conversationLandingPageLeadIngest = defineCommand({
     if (cleanEmail) bodyLines.push(`Email: ${cleanEmail}`);
     if (cleanCompany) bodyLines.push(`Công ty: ${cleanCompany}`);
     if (cleanNote) bodyLines.push(`Ghi chú: ${cleanNote}`);
+    if (input.promoCode) bodyLines.push(`Mã ưu đãi: ${input.promoCode}`);
     const utmParts = [
       input.utmSource ? `utm_source=${input.utmSource}` : null,
       input.utmMedium ? `utm_medium=${input.utmMedium}` : null,
@@ -1921,6 +1922,7 @@ export const conversationLandingPageLeadIngest = defineCommand({
       party_created: partyCreated,
       consent_version: input.consentVersion,
       email_marketing_consent: input.emailMarketingConsent,
+      promo_code_id: input.promoCodeId ?? null,
       stored: 1,
     });
     return {

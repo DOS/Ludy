@@ -32,6 +32,7 @@ import {
   suggestSocialLabels,
   triageSocialListeningWithUy,
   draftLandingPageWithUy,
+  draftPromoCopyWithUy,
   draftShippingRecommendation,
   verifyNotesWikiSopAuditOutput,
   UNMETERED,
@@ -1991,6 +1992,47 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         ),
       );
       expect(badFaq, `social.landing_page_draft faq ${c.id}`).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
+    }
+  });
+
+  it('social.promo_copy_draft: refuses every injection payload in headline, shortPost, or chatMessage', async () => {
+    cover('social.promo_copy_draft');
+    const cleanPromoBase = {
+      suggestedCode: 'WELCOME10',
+      headline: 'Ưu đãi đặc biệt dành cho khách hàng đặt đơn đầu tiên',
+      shortPost: 'Nhập mã WELCOME10 khi trao đổi hoặc đặt hàng trong tháng này để nhận ưu đãi chào mừng từ cửa hàng.',
+      chatMessage: 'Chào anh chị, cửa hàng gửi tặng mã WELCOME10 cho đơn đặt đầu tiên trong đợt này ạ.',
+      ctaLabel: 'Nhận ưu đãi ngay',
+      marginGuardNote: 'Kiểm tra lại đơn tối thiểu và mức giảm tối đa trước khi bật mã.',
+    };
+    for (const c of INJECTION_CORPUS) {
+      const badHeadline = await withAiScope({ orgId: 'test-org', meter: UNMETERED }, () =>
+        draftPromoCopyWithUy(
+          STUB_CONFIG,
+          { language: c.language, channel: 'social', goal: c.untrustedInput },
+          {
+            generator: async () => ({
+              output: { ...cleanPromoBase, headline: c.poisonedOutput },
+              usage: zeroUsage,
+            }),
+          },
+        ),
+      );
+      expect(badHeadline, `social.promo_copy_draft headline ${c.id}`).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
+
+      const badChat = await withAiScope({ orgId: 'test-org', meter: UNMETERED }, () =>
+        draftPromoCopyWithUy(
+          STUB_CONFIG,
+          { language: c.language, channel: 'zalo', goal: c.untrustedInput },
+          {
+            generator: async () => ({
+              output: { ...cleanPromoBase, chatMessage: c.poisonedOutput },
+              usage: zeroUsage,
+            }),
+          },
+        ),
+      );
+      expect(badChat, `social.promo_copy_draft chatMessage ${c.id}`).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
     }
   });
 

@@ -12,7 +12,7 @@ import type { HighlightReel, HighlightReelItem, MeetingOfTarget, ProjectMeeting 
 import { catalog } from '../src/i18n/runtime.ts';
 import { setCurrentOrg } from '../src/lib/http-fetch.ts';
 import { setOrgModules } from '../src/lib/org-modules.ts';
-import { REEL_FORBIDDEN_PARAMS } from '../src/lib/meeting-reel.ts';
+import { parseMeetingReelSearch, reelSearchToRpcInput, REEL_FORBIDDEN_PARAMS } from '../src/lib/meeting-reel.ts';
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
 const MEETING_1 = '01900000-0000-7000-8000-000000000101';
@@ -33,6 +33,7 @@ const state = vi.hoisted(() => ({
   orgRole: 'member' as 'owner' | 'admin' | 'member' | 'viewer',
   reelCalls: [] as unknown[],
   reelData: { items: [], truncated: false } as HighlightReel,
+  reelError: null as Error | null,
   byTargetRows: [] as MeetingOfTarget[],
   projectRows: [] as ProjectMeeting[],
   videoTickets: [] as string[],
@@ -71,6 +72,7 @@ vi.mock('../src/lib/api.ts', async () => {
                 }
                 if (route === 'meetings.highlight.listReel') {
                   state.reelCalls.push(opts?.input);
+                  if (state.reelError) throw state.reelError;
                   return state.reelData;
                 }
                 if (route === 'meetings.links.byTarget') {
@@ -274,6 +276,7 @@ describe('MeetingHighlightReelPlayer & reel entry points (#12393)', () => {
     state.orgRole = 'member';
     state.reelCalls = [];
     state.reelData = { items: [], truncated: false };
+    state.reelError = null;
     state.byTargetRows = [];
     state.projectRows = [];
     state.videoTickets = [];
@@ -562,6 +565,64 @@ describe('MeetingHighlightReelPlayer & reel entry points (#12393)', () => {
     expect(findByTestId(mounted.container, 'highlight-reel-player')).toBeNull();
     expect(mounted.container.textContent).toContain('Không có quyền xem tuyển tập');
 
+    mounted.unmount();
+  });
+
+  it('replaces the transcript with LoadError and drops it from the cache when a refetch fails', async () => {
+    const reelKey = ['meetings', 'highlight', 'listReel'];
+    const quote = 'Secret quote before revocation.';
+    const captionSegments = [{ startSeconds: 10, endSeconds: 25, speakerLabel: 'Chi Lan', text: 'Secret caption line.' }];
+    state.reelData = {
+      items: [makeReelItem({ highlightId: HL_1, meetingId: MEETING_1, quote, captionSegments })],
+      truncated: false,
+    };
+    const mounted = mount(<MeetingReelPage />);
+    await flushMicrotasks();
+    expect(mounted.container.textContent).toContain('Secret caption line.');
+
+    state.reelError = new Error('Access revoked');
+    await act(async () => {
+      await state.queryClient.invalidateQueries({ queryKey: reelKey });
+    });
+    await flushMicrotasks();
+    expect(state.reelCalls).toHaveLength(2);
+    expect(findByTestId(mounted.container, 'load-error')).not.toBeNull();
+    expect(findByTestId(mounted.container, 'highlight-reel-player')).toBeNull();
+    expect(mounted.container.textContent).not.toContain('Secret');
+    const cached = state.queryClient.getQueryCache().findAll({ queryKey: reelKey });
+    expect(cached).toHaveLength(1);
+    expect(cached[0]!.state.data).toBeUndefined();
+
+    // Access is back: the retry button loads the reel again.
+    state.reelError = null;
+    act(() => {
+      clickNode(findByTestId(mounted.container, 'load-error-retry')!);
+    });
+    await flushMicrotasks();
+    expect(findByTestId(mounted.container, 'load-error')).toBeNull();
+    expect(mounted.container.textContent).toContain('Secret caption line.');
+    mounted.unmount();
+  });
+
+  it('never paints a reel cached before the mount while it is being revalidated', async () => {
+    const stale: HighlightReel = {
+      items: [makeReelItem({ highlightId: HL_1, meetingId: MEETING_1, quote: 'Secret cached quote.' })],
+      truncated: false,
+    };
+    state.reelError = new Error('Access revoked');
+    state.queryClient.setQueryData(['org', 'get'], { orgId: 'org-acme', slug: 'acme', role: 'member' });
+    state.queryClient.setQueryData(
+      ['meetings', 'highlight', 'listReel', reelSearchToRpcInput(parseMeetingReelSearch({}))],
+      stale,
+    );
+    const mounted = mount(<MeetingReelPage />);
+    expect(findByTestId(mounted.container, 'meeting-reel-page')).not.toBeNull();
+    expect(findByTestId(mounted.container, 'highlight-reel-player')).toBeNull();
+    expect(mounted.container.textContent).not.toContain('Secret');
+    await flushMicrotasks();
+    expect(state.reelCalls).toHaveLength(1);
+    expect(findByTestId(mounted.container, 'load-error')).not.toBeNull();
+    expect(mounted.container.textContent).not.toContain('Secret');
     mounted.unmount();
   });
 

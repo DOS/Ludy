@@ -5,9 +5,20 @@
 // their shipped lines that named no item wait next to the invoice ones, assigned the same way.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useLocation, useParams } from '@tanstack/react-router';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useTranslations } from 'use-intl';
-import { STOCK_ITEM_LIST_SEARCH_MAX, STOCK_REVERSE_REASON_MAX, STOCK_TRADES, vietnamToday, type StockItem, type StockTradeKey, type StockUnassignedLine, type StockWarehouse } from '@ludy/kernel-contract';
+import {
+  STOCK_ITEM_LIST_SEARCH_MAX,
+  STOCK_REVERSE_REASON_MAX,
+  STOCK_TRADES,
+  isGlobalPack,
+  isInternationalRegime,
+  vietnamToday,
+  type StockItem,
+  type StockTradeKey,
+  type StockUnassignedLine,
+  type StockWarehouse,
+} from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -54,7 +65,23 @@ const refresh = () =>
     queryClient.invalidateQueries({ queryKey: orpc.financeInventoryHealth.workbench.key() }),
   ]);
 
-interface ItemFormState {
+export const VN_DEFAULT_STOCK_ACCOUNT = '156';
+export const GLOBAL_DEFAULT_STOCK_ACCOUNT = '1200';
+
+/** Resolves the default stock item account code for the active org/regime (1200 on Global/intl, 156 on VN). */
+export function defaultStockAccountForOrg(opts: {
+  isGlobalOrg: boolean;
+  regime?: string | null | undefined;
+}): string {
+  if (opts.regime) {
+    return isInternationalRegime(opts.regime)
+      ? GLOBAL_DEFAULT_STOCK_ACCOUNT
+      : VN_DEFAULT_STOCK_ACCOUNT;
+  }
+  return opts.isGlobalOrg ? GLOBAL_DEFAULT_STOCK_ACCOUNT : VN_DEFAULT_STOCK_ACCOUNT;
+}
+
+export interface ItemFormState {
   itemId: string | null;
   code: string;
   name: string;
@@ -63,7 +90,15 @@ interface ItemFormState {
   trade: StockTradeKey;
   trackLots: boolean;
 }
-const blankItem = (): ItemFormState => ({ itemId: null, code: '', name: '', unit: '', stockAccount: '156', trade: 'goods', trackLots: false });
+export const blankItem = (stockAccount: string = VN_DEFAULT_STOCK_ACCOUNT): ItemFormState => ({
+  itemId: null,
+  code: '',
+  name: '',
+  unit: '',
+  stockAccount,
+  trade: 'goods',
+  trackLots: false,
+});
 const fromItem = (i: StockItem): ItemFormState => ({ itemId: i.id, code: i.code, name: i.name, unit: i.unit, stockAccount: i.stockAccount, trade: i.trade, trackLots: i.trackLots });
 
 type ItemField = 'code' | 'unit' | 'account';
@@ -748,10 +783,29 @@ export function StockPage() {
   const t = useTranslations('stock');
   const tPage = useTranslations('sign.fields');
   const tSearch = useTranslations('personalData');
+  const { slug } = useParams({ strict: false }) as { slug: string };
   const entity = useChosenEntity();
   const org = useQuery(orpc.org.get.queryOptions());
-  const canWrite = org.data?.role === 'owner' || org.data?.role === 'admin' || org.data?.role === 'member';
+  // Fail-closed slug guard so stale cached org pack/role never leaks across org switches.
+  const orgMatchesSlug = org.isSuccess && org.data !== undefined && org.data.slug === slug;
+  const isGlobalOrg = orgMatchesSlug && isGlobalPack(org.data);
+  const booksEffective = useQuery({
+    ...orpc.booksRegime.effective.queryOptions({
+      input: entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {},
+    }),
+    enabled: entity.ready && orgMatchesSlug,
+  });
+  const defaultAccountReady =
+    orgMatchesSlug && entity.ready && (booksEffective.isSuccess || booksEffective.isError);
+  const defaultStockAccount = defaultStockAccountForOrg({
+    isGlobalOrg,
+    regime: booksEffective.isSuccess ? booksEffective.data?.regime : undefined,
+  });
+  const canWrite =
+    orgMatchesSlug &&
+    (org.data.role === 'owner' || org.data.role === 'admin' || org.data.role === 'member');
   const canRecordOpening = org.data?.role === 'owner' || org.data?.role === 'admin';
+  const canManageScoped = orgMatchesSlug && canRecordOpening;
   const [showInactive, setShowInactive] = useState(false);
   const [searchInput, setSearchInput] = useState('');
   const searchTerm = useDebounced(searchInput.trim(), ITEMS_SEARCH_PAUSE_MS);
@@ -802,7 +856,13 @@ export function StockPage() {
   const negative = [...negativeById.values()];
   const lines = unassigned.data ?? [];
   const suggestions = useLineSuggestions(lines, catalogList);
-  const { slug } = useParams({ strict: false }) as { slug: string };
+
+  // Reset open item form and row panels when switching org or legal entity so stale defaults/entities never leak.
+  useEffect(() => {
+    setEditing(null);
+    setViewing(null);
+    setViewingNames(null);
+  }, [slug, entity.legalEntityId]);
 
   return (
     <PageCanvas>
@@ -812,7 +872,12 @@ export function StockPage() {
         info={t('subtitleInfo')}
         actions={
           canWrite ? (
-            <Button className="min-h-11 md:min-h-10" disabled={editing !== null} onClick={() => setEditing(blankItem())} data-testid="stock-new">
+            <Button
+              className="min-h-11 pointer-coarse:min-h-11 md:min-h-10"
+              disabled={editing !== null || !defaultAccountReady}
+              onClick={() => setEditing(blankItem(defaultStockAccount))}
+              data-testid="stock-new"
+            >
               {t('new')}
             </Button>
           ) : undefined
@@ -827,7 +892,7 @@ export function StockPage() {
       )}
       {editing && (
         <ItemForm
-          key={editing.itemId ?? 'new'}
+          key={`${slug}:${entity.legalEntityId ?? 'all'}:${editing.itemId ?? 'new'}`}
           initial={editing}
           legalEntityId={entity.legalEntityId}
           locked={editing.itemId !== null && ((list.find((i) => i.id === editing.itemId) ?? catalogList.find((i) => i.id === editing.itemId))?.moves ?? 0) > 0}
@@ -1012,18 +1077,18 @@ export function StockPage() {
 
         <TabsContent value="health" className="accounting-entry-reveal pt-4">
           <InventoryHealthWorkbench
-            key={`health-${entity.legalEntityId ?? 'all'}`}
+            key={`health-${slug}-${entity.legalEntityId ?? 'all'}`}
             slug={slug}
             legalEntityId={entity.legalEntityId}
             ready={entity.ready}
-            role={org.data?.role}
-            orgLoaded={org.isSuccess && org.data !== undefined}
+            role={orgMatchesSlug ? org.data.role : undefined}
+            orgLoaded={orgMatchesSlug}
             onNavigateTab={setActiveTab}
           />
         </TabsContent>
 
         <TabsContent value="movements" className="accounting-entry-reveal pt-4">
-          <StockOpeningPanel key={`opening-${entity.legalEntityId ?? 'all'}`} legalEntityId={entity.legalEntityId} ready={entity.ready} items={catalogList} warehouses={activeWarehouses} canRecord={canRecordOpening} />
+          <StockOpeningPanel key={`opening-${entity.legalEntityId ?? 'all'}`} legalEntityId={entity.legalEntityId} ready={entity.ready} items={catalogList} warehouses={activeWarehouses} canRecord={canManageScoped} />
           <StockTransfersSection
             key={`transfers-${entity.legalEntityId ?? 'all'}`}
             legalEntityId={entity.legalEntityId}
@@ -1031,7 +1096,7 @@ export function StockPage() {
             items={catalogList}
             warehouses={activeWarehouses}
             canWrite={canWrite}
-            canReverse={canRecordOpening}
+            canReverse={canManageScoped}
           />
         </TabsContent>
 
@@ -1043,9 +1108,9 @@ export function StockPage() {
             items={catalogList}
             warehouses={activeWarehouses}
             canWrite={canWrite}
-            canManageSettings={canRecordOpening}
+            canManageSettings={canManageScoped}
           />
-          <StockWarehousesCard key={`warehouses-${entity.legalEntityId ?? 'all'}`} legalEntityId={entity.legalEntityId} ready={entity.ready} canManage={canRecordOpening} />
+          <StockWarehousesCard key={`warehouses-${entity.legalEntityId ?? 'all'}`} legalEntityId={entity.legalEntityId} ready={entity.ready} canManage={canManageScoped} />
         </TabsContent>
 
         <TabsContent value="settings" className="accounting-entry-reveal pt-4">
@@ -1054,7 +1119,7 @@ export function StockPage() {
               {t('marketplaceLink')}
             </Link>
           </p>
-          <StockCostingCard key={`costing-${entity.legalEntityId ?? 'all'}`} legalEntityId={entity.legalEntityId} ready={entity.ready} canManage={canRecordOpening} />
+          <StockCostingCard key={`costing-${entity.legalEntityId ?? 'all'}`} legalEntityId={entity.legalEntityId} ready={entity.ready} canManage={canManageScoped} />
           <StockMarketplaceWritebackSection
             key={`mp-writeback-${entity.legalEntityId ?? 'all'}`}
             legalEntityId={entity.legalEntityId}
@@ -1062,7 +1127,7 @@ export function StockPage() {
             items={catalogList}
             warehouses={activeWarehouses}
             canWrite={canWrite}
-            canManage={canRecordOpening}
+            canManage={canManageScoped}
           />
         </TabsContent>
       </Tabs>
