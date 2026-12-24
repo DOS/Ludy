@@ -429,7 +429,7 @@ export function JournalPage() {
   };
   useEffect(() => {
     const syncHashTarget = () => {
-      const hash = window.location.hash;
+      const hash = typeof window !== 'undefined' && window.location ? window.location.hash : '';
       if (!hash.startsWith('#entry-') || lastHandledHashRef.current === hash) return;
       const targetId = hash.slice('#entry-'.length);
       if (!targetId) return;
@@ -449,8 +449,15 @@ export function JournalPage() {
       syncHashTarget();
     };
     syncHashTarget();
-    window.addEventListener('hashchange', onHashChange);
-    return () => window.removeEventListener('hashchange', onHashChange);
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('hashchange', onHashChange);
+      return () => {
+        if (typeof window.removeEventListener === 'function') {
+          window.removeEventListener('hashchange', onHashChange);
+        }
+      };
+    }
+    return undefined;
   }, [rows, filteredEntries]);
 
   return (

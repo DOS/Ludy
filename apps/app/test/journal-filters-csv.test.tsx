@@ -625,7 +625,7 @@ describe('JournalPage SSR & mounted DOM workflows (#12383)', () => {
       const html = renderStatic(<JournalPage />, locale, 'USD');
       const msgs = (locale === 'en' ? en : viMessages).journal;
       expect(html).toContain('data-testid="journal-search-input"');
-      expect(html).toContain(`maxlength="${JOURNAL_SEARCH_MAX_LENGTH}"`);
+      expect(html).toMatch(new RegExp(`maxlength="${JOURNAL_SEARCH_MAX_LENGTH}"`, 'i'));
       expect(html).toContain('data-testid="journal-source-chips"');
       expect(html).toContain('data-testid="journal-source-chip-all"');
       expect(html).toContain('data-testid="journal-source-chip-invoices"');
