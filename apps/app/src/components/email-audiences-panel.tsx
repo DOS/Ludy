@@ -20,6 +20,7 @@ import {
   type EmailSegmentFilter,
   type EmailSegmentMatchMode,
   type EmailTopic,
+  type LoyaltyCampaignSuggestOutput,
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -41,6 +42,7 @@ import {
 } from '@ludy/ui/components/sheet';
 import { Switch } from '@ludy/ui/components/switch';
 import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
+import { Textarea } from '@ludy/ui/components/textarea';
 import { cn } from '@ludy/ui/lib/utils';
 import { AiActionButton } from './ai-action-button.tsx';
 import { CardSkeleton, Empty, ErrorText, Field } from './ui.tsx';
@@ -49,7 +51,7 @@ import { installedModules } from '../lib/org-modules.ts';
 import { toast } from '../lib/toast.ts';
 import { TOUCH_BUTTON } from '../lib/touch.ts';
 
-export type EmailSegmentPresetKey = 'b2bTaxCode' | 'newLeadsNeverEmailed' | 'openDeals' | 'clickedLinks60d';
+export type EmailSegmentPresetKey = 'b2bTaxCode' | 'newLeadsNeverEmailed' | 'openDeals' | 'clickedLinks60d' | 'goldVip';
 
 export interface EmailSegmentPresetDefinition {
   key: EmailSegmentPresetKey;
@@ -57,6 +59,13 @@ export interface EmailSegmentPresetDefinition {
 }
 
 export const EMAIL_SEGMENT_PRESETS: readonly EmailSegmentPresetDefinition[] = [
+  {
+    key: 'goldVip',
+    filter: {
+      matchMode: 'all',
+      loyaltyTiers: ['gold', 'vip'],
+    },
+  },
   {
     key: 'b2bTaxCode',
     filter: {
@@ -105,6 +114,15 @@ const refreshAudiences = () => {
   void queryClient.invalidateQueries({ queryKey: orpc.email.audiences.key() });
   void queryClient.invalidateQueries({ queryKey: orpc.email.audience.key() });
 };
+
+const MIN_LTV_RE = /^(0|[1-9]\d{0,15})(\.\d{1,4})?$/;
+
+function parseOptionalMinLtv(raw: string): { ok: true; value: string | undefined } | { ok: false } {
+  const trimmed = raw.trim();
+  if (!trimmed) return { ok: true, value: undefined };
+  if (!MIN_LTV_RE.test(trimmed)) return { ok: false };
+  return { ok: true, value: trimmed };
+}
 
 function parseOptionalBoundedDays(
   raw: string,
@@ -183,6 +201,16 @@ export function EmailAudiencesPanel({
     initialFilter?.clickedWithinDays !== undefined ? String(initialFilter.clickedWithinDays) : '',
   );
   const [filterNeverEmailed, setFilterNeverEmailed] = useState(initialFilter?.neverEmailed ?? false);
+  const [filterLoyaltyTiers, setFilterLoyaltyTiers] = useState<string[]>(initialFilter?.loyaltyTiers ?? []);
+  const [filterMinLtv, setFilterMinLtv] = useState(initialFilter?.minLtv ?? '');
+  const [filterRepeatBuyer, setFilterRepeatBuyer] = useState<TaxCodeChoice>(
+    initialFilter?.repeatBuyer === true ? 'yes' : initialFilter?.repeatBuyer === false ? 'no' : '',
+  );
+  const [minLtvError, setMinLtvError] = useState<string | null>(null);
+  const [loyaltyCampaignDraft, setLoyaltyCampaignDraft] = useState<LoyaltyCampaignSuggestOutput | null>(null);
+  const [loyaltyDraftSubject, setLoyaltyDraftSubject] = useState('');
+  const [loyaltyDraftPreheader, setLoyaltyDraftPreheader] = useState('');
+  const [loyaltyDraftBody, setLoyaltyDraftBody] = useState('');
 
   const [aiDescription, setAiDescription] = useState('');
   const [aiDraftApplied, setAiDraftApplied] = useState(false);
@@ -218,6 +246,11 @@ export function EmailAudiencesPanel({
     setFilterReceivedWithinDays(next.receivedWithinDays !== undefined ? String(next.receivedWithinDays) : '');
     setFilterClickedWithinDays(next.clickedWithinDays !== undefined ? String(next.clickedWithinDays) : '');
     setFilterNeverEmailed(next.neverEmailed === true);
+    setFilterLoyaltyTiers(next.loyaltyTiers ? [...next.loyaltyTiers] : []);
+    setFilterMinLtv(next.minLtv ?? '');
+    setFilterRepeatBuyer(next.repeatBuyer === true ? 'yes' : next.repeatBuyer === false ? 'no' : '');
+    setMinLtvError(null);
+    setLoyaltyCampaignDraft(null);
     setBehaviourDaysError(null);
     setCreatedDaysError(null);
     setReceivedDaysError(null);
@@ -275,12 +308,14 @@ export function EmailAudiencesPanel({
       EMAIL_SEGMENT_MIN_DAYS,
       EMAIL_SEGMENT_MAX_DAYS,
     );
+    const minLtvParsed = parseOptionalMinLtv(filterMinLtv);
 
     const valid =
       (!filterBehaviourPreset || (behaviourDays.ok && behaviourDays.value !== undefined)) &&
       createdDays.ok &&
       receivedDays.ok &&
-      clickedDays.ok;
+      clickedDays.ok &&
+      minLtvParsed.ok;
 
     const filter: EmailSegmentFilter = {
       ...(matchMode === 'any' ? { matchMode: 'any' } : {}),
@@ -305,9 +340,12 @@ export function EmailAudiencesPanel({
       ...(receivedDays.ok && receivedDays.value !== undefined ? { receivedWithinDays: receivedDays.value } : {}),
       ...(clickedDays.ok && clickedDays.value !== undefined ? { clickedWithinDays: clickedDays.value } : {}),
       ...(filterNeverEmailed ? { neverEmailed: true } : {}),
+      ...(filterLoyaltyTiers.length > 0 ? { loyaltyTiers: filterLoyaltyTiers } : {}),
+      ...(minLtvParsed.ok && minLtvParsed.value !== undefined ? { minLtv: minLtvParsed.value } : {}),
+      ...(filterRepeatBuyer === 'yes' ? { repeatBuyer: true } : filterRepeatBuyer === 'no' ? { repeatBuyer: false } : {}),
     };
 
-    return { valid, filter, behaviourDays, createdDays, receivedDays, clickedDays };
+    return { valid, filter, behaviourDays, createdDays, receivedDays, clickedDays, minLtvParsed };
   }, [
     matchMode,
     filterTopicId,
@@ -325,6 +363,9 @@ export function EmailAudiencesPanel({
     filterReceivedWithinDays,
     filterClickedWithinDays,
     filterNeverEmailed,
+    filterLoyaltyTiers,
+    filterMinLtv,
+    filterRepeatBuyer,
   ]);
 
   const draftPreviewKey = useMemo(() => JSON.stringify(draftFilterResult.filter), [draftFilterResult.filter]);
@@ -379,6 +420,22 @@ export function EmailAudiencesPanel({
     enabled: editorOpen && kind === 'segment' && crmAvailable,
     retry: false,
   });
+  const crmLoyaltyTiersQuery = useQuery({
+    ...orpc.crm.loyalty.tiers.queryOptions({ input: {} }),
+    enabled: editorOpen && kind === 'segment' && crmAvailable,
+    retry: false,
+  });
+  const loyaltyCampaignSuggestMutation = useMutation(
+    orpc.crm.loyalty.suggestCampaign.mutationOptions({
+      onSuccess: (res) => {
+        setLoyaltyCampaignDraft(res);
+        setLoyaltyDraftSubject(res.subject);
+        setLoyaltyDraftPreheader(res.preheader);
+        setLoyaltyDraftBody(res.body);
+      },
+      onError: (err) => toast(errorMessage(err), 'error'),
+    }),
+  );
 
   const createMutation = useMutation(
     orpc.email.createAudience.mutationOptions({
@@ -464,6 +521,12 @@ export function EmailAudiencesPanel({
         hasFieldError = true;
       } else {
         setCreatedDaysError(null);
+      }
+      if (!draftFilterResult.minLtvParsed.ok) {
+        setMinLtvError(t('loyaltyMinLtvInvalid'));
+        hasFieldError = true;
+      } else {
+        setMinLtvError(null);
       }
       if (!draftFilterResult.receivedDays.ok) {
         setReceivedDaysError(segmentDaysMsg);
@@ -1037,6 +1100,171 @@ export function EmailAudiencesPanel({
                       </div>
                     </div>
                   </DisclosureCard>
+
+                  {/* Customer Loyalty & Repeat-Buyer LTV filters (#12391, Wave F5) */}
+                  {crmAvailable && (
+                    <DisclosureCard title={t('loyaltyRulesTitle')} keepMounted>
+                      <div className="space-y-3" data-testid="email-segment-loyalty-rules">
+                        {(crmLoyaltyTiersQuery.data?.tiers ?? []).length > 0 && (
+                          <div className="space-y-1.5">
+                            <p className="text-xs font-medium text-foreground">{t('loyaltyTiersLabel')}</p>
+                            <div className="flex flex-wrap gap-2" role="group" aria-label={t('loyaltyTiersLabel')}>
+                              {(crmLoyaltyTiersQuery.data?.tiers ?? []).map((tier) => {
+                                const selected = filterLoyaltyTiers.includes(tier.code);
+                                return (
+                                  <Button
+                                    key={tier.code}
+                                    type="button"
+                                    size="sm"
+                                    variant={selected ? 'default' : 'outline'}
+                                    className={TOUCH_BUTTON}
+                                    aria-pressed={selected}
+                                    data-testid={`email-segment-loyalty-tier-${tier.code}`}
+                                    onClick={() => toggleIdInList(tier.code, filterLoyaltyTiers, setFilterLoyaltyTiers)}
+                                  >
+                                    {tier.name}
+                                  </Button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
+                        <div className="grid gap-3 sm:grid-cols-2">
+                          <Field
+                            label={t('loyaltyMinLtvLabel', { currency: crmLoyaltyTiersQuery.data?.currency ?? 'VND' })}
+                            id="email-segment-min-ltv"
+                            error={minLtvError ?? undefined}
+                          >
+                            {(control) => (
+                              <Input
+                                {...control}
+                                type="text"
+                                inputMode="decimal"
+                                className="min-h-11 tabular-nums"
+                                placeholder={t('loyaltyMinLtvPlaceholder')}
+                                value={filterMinLtv}
+                                data-testid="email-segment-min-ltv-input"
+                                onChange={(e) => {
+                                  setFilterMinLtv(e.target.value);
+                                  setMinLtvError(null);
+                                }}
+                              />
+                            )}
+                          </Field>
+                          <Field label={t('loyaltyRepeatBuyerLabel')} id="email-segment-repeat-buyer">
+                            {(control) => (
+                              <NativeSelect
+                                {...control}
+                                className="min-h-11 w-full"
+                                value={filterRepeatBuyer}
+                                data-testid="email-segment-repeat-buyer-select"
+                                onChange={(e) => setFilterRepeatBuyer(e.target.value as TaxCodeChoice)}
+                              >
+                                <NativeSelectOption value="">{t('loyaltyRepeatAny')}</NativeSelectOption>
+                                <NativeSelectOption value="yes">{t('loyaltyRepeatYes')}</NativeSelectOption>
+                                <NativeSelectOption value="no">{t('loyaltyRepeatNo')}</NativeSelectOption>
+                              </NativeSelect>
+                            )}
+                          </Field>
+                        </div>
+
+                        <div className="space-y-2 border-t border-border/60 pt-2.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-xs text-muted-foreground">{t('loyaltyCampaignSuggestHint')}</span>
+                            <AiActionButton
+                              aiModule="email"
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              className={TOUCH_BUTTON}
+                              disabled={loyaltyCampaignSuggestMutation.isPending || !draftFilterResult.minLtvParsed.ok}
+                              data-testid="email-segment-loyalty-campaign-btn"
+                              onClick={() =>
+                                loyaltyCampaignSuggestMutation.mutate({
+                                  ...(filterLoyaltyTiers.length > 0 ? { loyaltyTiers: filterLoyaltyTiers } : {}),
+                                  ...(draftFilterResult.minLtvParsed.ok && draftFilterResult.minLtvParsed.value !== undefined
+                                    ? { minLtv: draftFilterResult.minLtvParsed.value }
+                                    : {}),
+                                  ...(filterRepeatBuyer === 'yes'
+                                    ? { repeatBuyer: true }
+                                    : filterRepeatBuyer === 'no'
+                                      ? { repeatBuyer: false }
+                                      : {}),
+                                  locale: locale.startsWith('en') ? 'en' : 'vi',
+                                })
+                              }
+                            >
+                              {t('loyaltyCampaignSuggestAction')}
+                            </AiActionButton>
+                          </div>
+                          {loyaltyCampaignDraft && (
+                            <div
+                              className="space-y-2 rounded-md border border-border bg-muted/30 p-3"
+                              data-testid="email-segment-loyalty-campaign-draft"
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="text-xs font-medium text-foreground">
+                                  {t('loyaltyCampaignDraftTitle', { count: String(loyaltyCampaignDraft.matchedCount) })}
+                                </span>
+                                <Badge variant={loyaltyCampaignDraft.tainted ? 'proposal' : 'outline'}>
+                                  {loyaltyCampaignDraft.ai === 'used' ? t('loyaltyDraftStateAi') : t('loyaltyDraftStateTemplate')}
+                                </Badge>
+                              </div>
+                              <Field label={t('loyaltyCampaignSubjectLabel')} id="loyalty-campaign-subject">
+                                {(control) => (
+                                  <Input
+                                    {...control}
+                                    className="min-h-11"
+                                    value={loyaltyDraftSubject}
+                                    onChange={(e) => setLoyaltyDraftSubject(e.target.value)}
+                                  />
+                                )}
+                              </Field>
+                              <Field label={t('loyaltyCampaignPreheaderLabel')} id="loyalty-campaign-preheader">
+                                {(control) => (
+                                  <Input
+                                    {...control}
+                                    className="min-h-11"
+                                    value={loyaltyDraftPreheader}
+                                    onChange={(e) => setLoyaltyDraftPreheader(e.target.value)}
+                                  />
+                                )}
+                              </Field>
+                              <Field label={t('loyaltyCampaignBodyLabel')} id="loyalty-campaign-body">
+                                {(control) => (
+                                  <Textarea
+                                    {...control}
+                                    rows={4}
+                                    className="text-xs"
+                                    value={loyaltyDraftBody}
+                                    onChange={(e) => setLoyaltyDraftBody(e.target.value)}
+                                  />
+                                )}
+                              </Field>
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="text-xs text-muted-foreground">{t('loyaltyCampaignReviewHint')}</span>
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  className={TOUCH_BUTTON}
+                                  onClick={() => {
+                                    const fullText = `${loyaltyDraftSubject}\n\n${loyaltyDraftBody}`;
+                                    void navigator.clipboard
+                                      .writeText(fullText)
+                                      .then(() => toast(t('loyaltyCampaignCopiedToast'), 'success'))
+                                      .catch(() => toast(t('loyaltyCampaignCopyFailedToast'), 'error'));
+                                  }}
+                                >
+                                  {t('loyaltyCampaignCopyButton')}
+                                </Button>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    </DisclosureCard>
+                  )}
 
                   {/* Opt-in email activity rules */}
                   <DisclosureCard title={t('activityRulesTitle')} keepMounted>

@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { containsGoogleReviewLink, isSalesWeekWakeDue, previousCompletedSalesWeekStart, type AdsFlag } from '@ludy/kernel-contract';
 import { LINE_WAKE_EVENTS, wakeBody } from '../src/mcp-wake-body.ts';
-import { SHIPMENT_STATUS_KEY_IDS, adsAutoboostRefusalItems, adsItems, channelItems, contactShareItems, conversationItems, crmDueBackItems, crmItems, crmReferralItems, crmReviewAskItems, crmShipmentItems, crmSignalItems, crmZnsUnknownItems, emailItems, emailWelcomeMissingItems, engageWakeFeed, leadItems, occasionItems, OCCASION_KEY_IDS, salesWeekItems, socialItems, wakeAmount, wakeKey } from '../src/mcp-wake-engage.ts';
+import { SHIPMENT_STATUS_KEY_IDS, adsAutoboostRefusalItems, adsItems, channelItems, contactShareItems, conversationItems, crmDueBackItems, crmItems, crmLoyaltyItems, crmReferralItems, crmReviewAskItems, crmShipmentItems, crmSignalItems, crmZnsUnknownItems, emailItems, emailWelcomeMissingItems, engageWakeFeed, leadItems, occasionItems, OCCASION_KEY_IDS, salesWeekItems, socialItems, wakeAmount, wakeKey } from '../src/mcp-wake-engage.ts';
 import type { Runtime } from '@ludy/kernel-runtime';
 
 const KEY = /^(engage|social|ads)(_[a-z]+)+(:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}){1,3}:\d{4}-\d{2}-\d{2}$/;
@@ -520,5 +520,31 @@ describe('Engage wake feed helpers', () => {
       expect(Object.hasOwn(LINE_WAKE_EVENTS, i.type)).toBe(true);
       expect(() => wakeBody({ ...head(i.type), data: i.data })).not.toThrow();
     }
+  });
+
+  it('turns customer loyalty tier upgrades and near-next-tier signals into zero-PII wake events with composite keys (#12391)', () => {
+    const [partyA, tierGold, partyB, tierVip] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+    const items = crmLoyaltyItems({
+      upgraded: [{ partyId: partyA, tierId: tierGold, ltv: '22500000.0000', currency: 'VND', upgradedOn: '2026-12-20' }],
+      nearTier: [{ partyId: partyB, nextTierId: tierVip, remaining: '150.5000', currency: 'USD', asOf: '2026-12-21' }],
+    });
+    expect(items).toEqual([
+      {
+        type: 'engage.customer_tier_upgraded',
+        key: `engage_customer_tier_upgraded:${partyA}:${tierGold}:2026-12-20`,
+        data: { party_id: partyA, tier_id: tierGold, ltv: '22500000', currency: 'vnd', upgraded_on: '2026-12-20' },
+      },
+      {
+        type: 'engage.customer_near_tier',
+        key: `engage_customer_near_tier:${partyB}:${tierVip}:2026-12-21`,
+        data: { party_id: partyB, next_tier_id: tierVip, remaining: '150.5', currency: 'usd', as_of: '2026-12-21' },
+      },
+    ]);
+    for (const i of items) {
+      expect(i.key).toMatch(KEY);
+      expect(Object.hasOwn(LINE_WAKE_EVENTS, i.type)).toBe(true);
+      expect(() => wakeBody({ ...head(i.type), data: i.data })).not.toThrow();
+    }
+    expect(crmLoyaltyItems({ upgraded: [], nearTier: [] })).toEqual([]);
   });
 });

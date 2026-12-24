@@ -1901,6 +1901,17 @@ export type CrmRetainerCycleTable = Refine<
     ai_origin: Generated<(typeof CRM_RETAINER_CYCLE_AI_ORIGINS)[number]>;
   }
 >;
+// Customer loyalty tiers and per-party repeat-buyer LTV projection (#12391, Wave F5).
+export const CRM_LOYALTY_WINDOW_MODES = ['rolling_12m', 'lifetime'] as const;
+export const CRM_LOYALTY_ACCENT_COLORS = ['slate', 'sky', 'amber', 'violet', 'emerald', 'rose'] as const;
+export type CrmLoyaltyTierTable = Refine<
+  G.CrmLoyaltyTierTable,
+  {
+    window_mode: Generated<(typeof CRM_LOYALTY_WINDOW_MODES)[number]>;
+    accent_color: Generated<(typeof CRM_LOYALTY_ACCENT_COLORS)[number]>;
+  }
+>;
+export type CrmPartyLoyaltyTable = G.CrmPartyLoyaltyTable;
 // Contact import staging (#2229): a batch is staged until it is committed, cancelled or expired; a row is classified as
 // new, a duplicate of a party or of an earlier row, a conflict between two parties, or invalid.
 export const IMPORT_BATCH_STATUSES = ['staged', 'committed', 'cancelled', 'expired'] as const;
@@ -5151,8 +5162,10 @@ type Refined = Tables<{
   'ludy_crm.event_type': CrmEventTypeTable;
   'ludy_crm.import_batch': CrmImportBatchTable;
   'ludy_crm.import_row': CrmImportRowTable;
+  'ludy_crm.loyalty_tier': CrmLoyaltyTierTable;
   'ludy_crm.order_zns_template': CrmOrderZnsTemplateTable;
   'ludy_crm.party_attention_seen': CrmPartyAttentionSeenTable;
+  'ludy_crm.party_loyalty': CrmPartyLoyaltyTable;
   'ludy_crm.party_profile': CrmPartyProfileTable;
   'ludy_crm.party_whatsapp_consent': CrmPartyWhatsappConsentTable;
   'ludy_crm.party_zns_consent': CrmPartyZnsConsentTable;

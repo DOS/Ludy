@@ -16,6 +16,8 @@ import {
   type CrmSegmentBehaviourPartiesResult,
   type CrmSegmentDealPartiesInput,
   type CrmSegmentDealPartiesResult,
+  type CrmSegmentLoyaltyPartiesInput,
+  type CrmSegmentLoyaltyPartiesResult,
   type EmailAudience,
   type EmailAudienceContactPreview,
   type EmailAudienceDetail,
@@ -131,10 +133,31 @@ export async function resolveDealPartyIds(
   }
 }
 
+export async function resolveLoyaltyPartyIds(
+  ctx: AudienceQueryContext,
+  input: CrmSegmentLoyaltyPartiesInput,
+): Promise<string[]> {
+  if (!ctx.installed('crm')) return [];
+  if (ctx.appEnabled && !(await ctx.appEnabled('crm'))) return [];
+  try {
+    const res = await ctx.query<CrmSegmentLoyaltyPartiesResult>('crm.segment.loyalty_parties', input);
+    if (res.status !== 'ok') return [];
+    return res.value.partyIds;
+  } catch (error) {
+    if (error instanceof DomainError && (error.code === 'MODULE_OFF' || error.code === 'FORBIDDEN')) {
+      return [];
+    }
+    throw error;
+  }
+}
+
 interface ResolvedSegmentPartySets {
   behaviourPartyIds?: readonly string[];
   dealStagePartyIds?: readonly string[];
   dealStatusPartyIds?: readonly string[];
+  loyaltyTiersPartyIds?: readonly string[];
+  minLtvPartyIds?: readonly string[];
+  repeatBuyerPartyIds?: readonly string[];
 }
 
 async function resolveSegmentExternalPartySets(
@@ -173,6 +196,37 @@ async function resolveSegmentExternalPartySets(
       cache?.set(key, partyIds);
     }
     resolved.dealStatusPartyIds = partyIds;
+  }
+
+  if (filter.loyaltyTiers && filter.loyaltyTiers.length > 0) {
+    const sortedTiers = [...new Set(filter.loyaltyTiers)].sort();
+    const key = `loyaltyTiers:${sortedTiers.join(',')}`;
+    let partyIds = cache?.get(key);
+    if (!partyIds) {
+      partyIds = await resolveLoyaltyPartyIds(ctx, { loyaltyTiers: sortedTiers });
+      cache?.set(key, partyIds);
+    }
+    resolved.loyaltyTiersPartyIds = partyIds;
+  }
+
+  if (filter.minLtv !== undefined) {
+    const key = `minLtv:${filter.minLtv}`;
+    let partyIds = cache?.get(key);
+    if (!partyIds) {
+      partyIds = await resolveLoyaltyPartyIds(ctx, { minLtv: filter.minLtv });
+      cache?.set(key, partyIds);
+    }
+    resolved.minLtvPartyIds = partyIds;
+  }
+
+  if (typeof filter.repeatBuyer === 'boolean') {
+    const key = `repeatBuyer:${filter.repeatBuyer ? '1' : '0'}`;
+    let partyIds = cache?.get(key);
+    if (!partyIds) {
+      partyIds = await resolveLoyaltyPartyIds(ctx, { repeatBuyer: filter.repeatBuyer });
+      cache?.set(key, partyIds);
+    }
+    resolved.repeatBuyerPartyIds = partyIds;
   }
 
   return resolved;
@@ -297,7 +351,10 @@ function buildAudienceBaseQuery(
       filter.createdWithinDays !== undefined ||
       filter.receivedWithinDays !== undefined ||
       filter.clickedWithinDays !== undefined ||
-      filter.neverEmailed === true;
+      filter.neverEmailed === true ||
+      (filter.loyaltyTiers !== undefined && filter.loyaltyTiers.length > 0) ||
+      filter.minLtv !== undefined ||
+      typeof filter.repeatBuyer === 'boolean';
 
     if (hasRules) {
       q = q.where((eb) => {
@@ -350,6 +407,30 @@ function buildAudienceBaseQuery(
         }
         if (filter.dealStatus) {
           const ids = resolved?.dealStatusPartyIds;
+          if (!ids || ids.length === 0) {
+            predicates.push(sql<SqlBool>`false`);
+          } else {
+            predicates.push(sql<SqlBool>`cp.party_id = ANY(${[...ids]}::uuid[])`);
+          }
+        }
+        if (filter.loyaltyTiers && filter.loyaltyTiers.length > 0) {
+          const ids = resolved?.loyaltyTiersPartyIds;
+          if (!ids || ids.length === 0) {
+            predicates.push(sql<SqlBool>`false`);
+          } else {
+            predicates.push(sql<SqlBool>`cp.party_id = ANY(${[...ids]}::uuid[])`);
+          }
+        }
+        if (filter.minLtv !== undefined) {
+          const ids = resolved?.minLtvPartyIds;
+          if (!ids || ids.length === 0) {
+            predicates.push(sql<SqlBool>`false`);
+          } else {
+            predicates.push(sql<SqlBool>`cp.party_id = ANY(${[...ids]}::uuid[])`);
+          }
+        }
+        if (typeof filter.repeatBuyer === 'boolean') {
+          const ids = resolved?.repeatBuyerPartyIds;
           if (!ids || ids.length === 0) {
             predicates.push(sql<SqlBool>`false`);
           } else {

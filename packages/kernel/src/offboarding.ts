@@ -265,6 +265,8 @@ export const EXPORT_TABLES = {
   'crm.booking_zns_config': { from: 'ludy_crm.booking_zns_config', omit: [] },
   'crm.booking_zns_send': { from: 'ludy_crm.booking_zns_send', omit: [] },
   'crm.order_zns_template': { from: 'ludy_crm.order_zns_template', omit: [] },
+  'crm.loyalty_tier': { from: 'ludy_crm.loyalty_tier', omit: [] },
+  'crm.party_loyalty': { from: 'ludy_crm.party_loyalty', omit: [] },
   'crm.party_profile': { from: 'ludy_crm.party_profile', omit: [] },
   'crm.party_whatsapp_consent': { from: 'ludy_crm.party_whatsapp_consent', omit: [] },
   'crm.party_zns_consent': { from: 'ludy_crm.party_zns_consent', omit: [] },

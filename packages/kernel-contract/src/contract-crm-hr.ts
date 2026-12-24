@@ -377,6 +377,19 @@ import {
   zSalesWeekSummaryInput,
 } from './crm-sales-week.ts';
 import {
+  zLoyaltyCampaignSuggestInput,
+  zLoyaltyCampaignSuggestOutput,
+  zLoyaltyMessageSuggestInput,
+  zLoyaltyMessageSuggestOutput,
+  zLoyaltyRecomputeInput,
+  zLoyaltyRecomputeResult,
+  zLoyaltyTierListResult,
+  zLoyaltyTierSaveInput,
+  zPartyLoyaltyGetInput,
+  zPartyLoyaltyOverrideInput,
+  zPartyLoyaltySummary,
+} from './crm-loyalty.ts';
+import {
   zPartyBulkUpdate,
   zPartyBulkUpdateResult,
   zPartyProfile,
@@ -1767,6 +1780,16 @@ export const crmContract = {
     pause: oc.input(zRetainerPause).output(zRetainerView),
     resume: oc.input(zRetainerResume).output(zRetainerView),
     cancel: oc.input(zRetainerCancel).output(zRetainerView),
+  },
+  // Customer Loyalty Tiers & Repeat-Buyer LTV Recognition (#12391, Wave F5).
+  loyalty: {
+    tiers: oc.input(z.strictObject({})).output(zLoyaltyTierListResult),
+    saveTiers: oc.input(zLoyaltyTierSaveInput).output(zLoyaltyTierListResult),
+    getParty: oc.input(zPartyLoyaltyGetInput).output(zPartyLoyaltySummary),
+    setOverride: oc.input(zPartyLoyaltyOverrideInput).output(zPartyLoyaltySummary),
+    recompute: oc.input(zLoyaltyRecomputeInput).output(zLoyaltyRecomputeResult),
+    suggestMessage: oc.input(zLoyaltyMessageSuggestInput).output(zLoyaltyMessageSuggestOutput),
+    suggestCampaign: oc.input(zLoyaltyCampaignSuggestInput).output(zLoyaltyCampaignSuggestOutput),
   },
 };
 

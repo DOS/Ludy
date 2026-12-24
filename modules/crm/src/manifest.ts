@@ -34,8 +34,11 @@ export const crmManifest = defineModule({
       event_type: columns(['org_id', 'id', 'slug', 'title', 'description', 'duration_min', 'buffer_before_min', 'buffer_after_min', 'min_notice_min', 'horizon_days', 'daily_limit', 'location_kind', 'location_value', 'host_user_id', 'active', 'created_by', 'created_at', 'updated_by', 'updated_at', 'assignment', 'co_host_user_ids', 'due_back_days']),
       import_batch: columns(['org_id', 'id', 'status', 'on_duplicate', 'total_rows', 'new_rows', 'duplicate_rows', 'conflict_rows', 'invalid_rows', 'created_rows', 'updated_rows', 'new_companies', 'created_companies', 'linked_rows', 'created_by', 'created_at', 'decided_at'], { filename: 'pii' }),
       import_row: columns(['org_id', 'id', 'batch_id', 'row_no', 'kind', 'outcome', 'reason', 'match_party_id', 'company_state', 'company_party_id'], { name: 'pii', company_name: 'pii', tax_code: 'national_id_if_individual', address: 'contact', email: 'contact', phone: 'contact', custom_fields: 'pii' }),
+      // Customer loyalty tiers and per-party repeat-buyer LTV projection (#12391, Wave F5): manual_override_reason is free text (pii) for PDPL find/erase coverage; tier names/thresholds/LTV figures are internal.
+      loyalty_tier: columns(['org_id', 'id', 'code', 'name', 'min_spend', 'currency', 'window_mode', 'accent_color', 'position', 'created_by', 'created_at', 'updated_by', 'updated_at']),
       order_zns_template: columns(['org_id', 'id', 'notice_type', 'enabled', 'template_id', 'template_name', 'template_preview', 'param_map', 'unit_cost_vnd', 'approved_by', 'approved_at', 'updated_by', 'updated_at']),
       party_attention_seen: columns(['org_id', 'id', 'user_id', 'party_id', 'kind', 'target_id', 'seen_event_at', 'seen_at']),
+      party_loyalty: columns(['org_id', 'id', 'party_id', 'currency', 'ltv_total', 'window_spend', 'order_count', 'window_order_count', 'last_order_at', 'computed_tier_id', 'computed_tier_code', 'manual_tier_id', 'effective_tier_id', 'effective_tier_code', 'previous_tier_code', 'tier_upgraded_at', 'computed_at', 'updated_by', 'updated_at'], { manual_override_reason: 'pii' }),
       // Target Accounts, Contact Lifecycle Stage, Tags & Soft Archive (#9551 Slice 2, #11198): free-text target_notes and tags are pii; stage/tier/owner/archive timestamps are internal.
       party_profile: columns(['org_id', 'id', 'party_id', 'lifecycle_stage', 'target_tier', 'target_owner_user_id', 'updated_by', 'created_at', 'updated_at', 'archived_at', 'archived_by'], { target_notes: 'pii', tags: 'pii' }),
       party_whatsapp_consent: columns(['org_id', 'id', 'party_id', 'phone_hash', 'consent_version', 'consent_source', 'consented_at', 'confirmed_by', 'confirmed_at', 'revoked_at', 'revoked_by']),
@@ -89,6 +92,8 @@ export const crmManifest = defineModule({
     { type: 'crm.enrichment_connector', table: 'enrichment_connector', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.enrichment_external_proposal', table: 'enrichment_external_proposal', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.import', table: 'import_batch', legalEntityScoped: false, audit: 'command' },
+    { type: 'crm.loyalty_tier', table: 'loyalty_tier', legalEntityScoped: false, audit: 'command' },
+    { type: 'crm.party_loyalty', table: 'party_loyalty', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.party_profile', table: 'party_profile', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.pipeline', table: 'pipeline', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.pre_meeting_brief', table: 'pre_meeting_brief', legalEntityScoped: false, audit: 'command' },

@@ -24,7 +24,7 @@ import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
 import { DomainError, toDomainError, type Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { defaultCoworkers, zMcpPartiesInput, zMcpConversationsInput, zMcpConversationInput, zMcpPartyTimelineInput, zMcpSeatsInput, zMcpMyProposalsInput, zMcpSavedRepliesInput, myOrgs } from '@ludy/kernel';
-import { CRM_DOSSIER_GAP_CODES, CRM_DOSSIER_STATUSES, MCP_WRITE_SCOPE_IDS, MONTH_CLOSE_ITEMS, REP_STYLE_HINTS, REP_STYLE_LENGTH_PREFS, REP_STYLE_SALUTATIONS, SALES_WEEK_CONTACT_SOURCES, SALES_WEEK_STALE_REASONS, SIGNAL_PARTIAL_VIEW_CODE, type McpWriteScopeId, type TodayCoworkers, zCrmMcpCustomFieldsInput, zCrmMcpDossierGetInput, zGrantCoworkerKey, zMcpConversationContextInput, zMcpDealContextInput, zMcpDecisionsInput, zMcpMeetingsInput, zMcpMyMeetingsInput, zMcpMyNotesInput, zMcpMyTasksInput, zMcpOpenActionsInput, zMcpRepStyleGetInput, zMcpSearchInput, zMcpSeriesOpenItemsInput, zMcpMinutesInput, zMcpSignEnvelopeGetInput, zMcpSignEnvelopesInput, zMcpSignRenewalsInput, zMcpSignTemplatesInput, zMcpZaloBroadcastDraftSave, zSalesWeekSummaryInput, zZaloAudienceInput } from '@ludy/kernel-contract';
+import { CRM_DOSSIER_GAP_CODES, CRM_DOSSIER_STATUSES, MCP_WRITE_SCOPE_IDS, MONTH_CLOSE_ITEMS, REP_STYLE_HINTS, REP_STYLE_LENGTH_PREFS, REP_STYLE_SALUTATIONS, SALES_WEEK_CONTACT_SOURCES, SALES_WEEK_STALE_REASONS, SIGNAL_PARTIAL_VIEW_CODE, type McpWriteScopeId, type TodayCoworkers, zCrmMcpCustomFieldsInput, zCrmMcpDossierGetInput, zGrantCoworkerKey, zMcpConversationContextInput, zMcpDealContextInput, zMcpDecisionsInput, zMcpLoyaltyStatusInput, zMcpMeetingsInput, zMcpMyMeetingsInput, zMcpMyNotesInput, zMcpMyTasksInput, zMcpOpenActionsInput, zMcpRepStyleGetInput, zMcpSearchInput, zMcpSeriesOpenItemsInput, zMcpMinutesInput, zMcpSignEnvelopeGetInput, zMcpSignEnvelopesInput, zMcpSignRenewalsInput, zMcpSignTemplatesInput, zMcpZaloBroadcastDraftSave, zSalesWeekSummaryInput, zZaloAudienceInput } from '@ludy/kernel-contract';
 import { zMcpEmailApiMessagesInput, zMcpEmailAudiencesInput, zMcpEmailCampaignResultsInput, zMcpEmailCampaignsInput, zMcpEmailChangeRequestsInput, zMcpEmailSegmentPresetsInput, zMcpEmailSendersInput, zMcpEmailSequencesInput, zMcpEmailTemplatesInput, zMcpEmailTopicsInput } from '@ludy/mod-email';
 import { zMcpAdsAttributionInput, zMcpAdsDraftsInput, zMcpAdsFlagsInput, zMcpAdsLaunchesInput, zMcpAdsPagesInput, zMcpAdsSpendInput, zMcpAdsTodayInput } from '@ludy/mod-ads';
 import { zMcpBookingSlotsInput, zMcpBookingsInput, zMcpDealInput, zMcpDealsInput, zMcpItemsListInput, zMcpQuoteInput, zMcpQuotePresetsInput, zMcpQuotesInput, zMcpSalesOrderInput, zMcpSalesOrdersInput } from '@ludy/mod-crm';
@@ -2567,6 +2567,59 @@ function engageReadTools(runtime: Runtime, actor: UserActor, orgId: string): Too
       annotations: READ_ONLY,
       read: run('crm.mcp.sales_week_summary'),
       rows: (value) => 1 + rowCount(value.openDealsByStage) + rowCount(value.staleDeals),
+    },
+    {
+      name: 'ludy_crm_loyalty_status',
+      title: 'Customer loyalty status',
+      description:
+        'Reads the deterministic customer loyalty tier, lifetime value (LTV), rolling 12-month spend, order counts, repeat-buyer flag, and remaining spend to next tier for one party (canonical keeper). Zero customer PII (no names, emails, phones, addresses, or manual override reasons). Use after engage.customer_tier_upgraded or engage.customer_near_tier wake events to inspect tier status before proposing a loyalty recognition reply. Read only.',
+      module: 'crm',
+      inputSchema: { type: 'object', properties: { partyId: { type: 'string', format: 'uuid' } }, required: ['partyId'], additionalProperties: false },
+      argsSchema: zMcpLoyaltyStatusInput,
+      outputSchema: {
+        type: 'object',
+        properties: {
+          partyId: { type: 'string' },
+          effectiveTierCode: { type: 'string' },
+          computedTierCode: { type: 'string' },
+          isManualOverride: { type: 'boolean' },
+          isRepeatBuyer: { type: 'boolean' },
+          ltvTotal: { type: 'string' },
+          windowSpend: { type: 'string' },
+          orderCount: { type: 'integer' },
+          windowOrderCount: { type: 'integer' },
+          currency: { type: 'string' },
+          windowMode: { enum: ['rolling_12m', 'lifetime'] },
+          nextTierCode: NS,
+          amountToNextTier: NS,
+          progressPct: { type: 'integer' },
+          tierUpgradedAt: NS,
+          lastOrderAt: NS,
+          tainted: { enum: [false] },
+        },
+        required: [
+          'partyId',
+          'effectiveTierCode',
+          'computedTierCode',
+          'isManualOverride',
+          'isRepeatBuyer',
+          'ltvTotal',
+          'windowSpend',
+          'orderCount',
+          'windowOrderCount',
+          'currency',
+          'windowMode',
+          'nextTierCode',
+          'amountToNextTier',
+          'progressPct',
+          'tierUpgradedAt',
+          'lastOrderAt',
+          'tainted',
+        ],
+      },
+      annotations: READ_ONLY,
+      read: run('crm.mcp.loyalty_status'),
+      rows: () => 1,
     },
     {
       name: 'ludy_order_shipments',

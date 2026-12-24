@@ -1,0 +1,1484 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Customer Loyalty Tiers and Repeat-Buyer LTV Recognition (#12391, Wave F5):
+// - Zero-setup default tier thresholds for Vietnam (VND) and Global orgs, customizable by owner/admin.
+// - Deterministic LTV & order-count rollups from confirmed, non-cancelled ludy_crm.sales_order rows in the org's
+//   primary currency using Decimal (@ludy/l10n-vn), respecting merged canonical parties (COALESCE(p.duplicate_of, p.id)).
+// - Optional owner/admin manual VIP override (refused to member and viewer).
+// - Zero-N+1 batch org recomputation, Email Marketing segment party lookup, zero-PII Dy wake/MCP reads, and
+//   AI kill-switch gated suggestion sources for Dy (message) & Uy (VIP retention campaign).
+import { randomUUID } from 'node:crypto';
+import { sql } from 'kysely';
+import type { MemberRole } from '@ludy/db';
+import { Decimal, money } from '@ludy/l10n-vn';
+import {
+  ENGAGE_WAKE_LOOKBACK_DAYS,
+  ENGAGE_WAKE_ROWS_MAX,
+  LOYALTY_NEAR_TIER_RATIO,
+  LOYALTY_REPEAT_BUYER_MIN_ORDERS,
+  LOYALTY_SEGMENT_MAX_PARTIES,
+  defaultLoyaltyTiersForCurrency,
+  vietnamToday,
+  zCrmSegmentLoyaltyPartiesInput,
+  zCrmSegmentLoyaltyPartiesResult,
+  zEngageWakeCrmLoyalty,
+  zEngageWakeOffsetInput,
+  zLoyaltyCampaignSuggestInput,
+  zLoyaltyMessageSuggestInput,
+  zLoyaltyRecomputeInput,
+  zLoyaltyRecomputeResult,
+  zLoyaltyTierListResult,
+  zLoyaltyTierSaveInput,
+  zMcpLoyaltyStatusInput,
+  zMcpLoyaltyStatusOutput,
+  zPartyLoyaltyGetInput,
+  zPartyLoyaltyOverrideInput,
+  type CrmSegmentLoyaltyPartiesResult,
+  type EngageWakeCrmLoyalty,
+  type LoyaltyAccentColor,
+  type LoyaltyMessageKind,
+  type LoyaltyTierListResult,
+  type LoyaltyTierView,
+  type LoyaltyWindowMode,
+  type McpLoyaltyStatusOutput,
+  type PartyLoyaltyCompact,
+  type PartyLoyaltySummary,
+} from '@ludy/kernel-contract';
+import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
+import { z } from 'zod';
+import { loadOrgBaseCurrency } from './org-currency.ts';
+
+const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
+const EDITORS: readonly MemberRole[] = ['owner', 'admin', 'member'];
+const MANAGERS: readonly MemberRole[] = ['owner', 'admin'];
+const DAY_MS = 86_400_000;
+const ROLLING_WINDOW_DAYS = 365;
+const NEAR_TIER_ACTIVE_DAYS = 30;
+const ORG_RECOMPUTE_BATCH_MAX = 10_000;
+
+type DbReader = Pick<QueryContext, 'trx' | 'orgId'> | Pick<CommandContext, 'trx' | 'orgId'>;
+
+export interface EffectiveLoyaltyTier {
+  id: string | null;
+  code: string;
+  name: string;
+  minSpend: string;
+  currency: string;
+  windowMode: LoyaltyWindowMode;
+  accentColor: LoyaltyAccentColor;
+  position: number;
+}
+
+export interface EffectiveLoyaltyConfig {
+  currency: string;
+  windowMode: LoyaltyWindowMode;
+  isDefault: boolean;
+  tiers: EffectiveLoyaltyTier[];
+}
+
+export function trimDecimalString(value: Decimal | string): string {
+  const d = value instanceof Decimal ? value : money(value);
+  if (d.isZero()) return '0';
+  const fixed = d.toFixed(4);
+  if (!fixed.includes('.')) return fixed;
+  return fixed.replace(/\.?0+$/, '');
+}
+
+function compareTiersBySpend(a: { minSpend: string; position: number }, b: { minSpend: string; position: number }): number {
+  const diff = money(a.minSpend).comparedTo(money(b.minSpend));
+  if (diff !== 0) return diff;
+  return a.position - b.position;
+}
+
+function userIdOf(actor: CommandContext['actor']): string | null {
+  return actor.type === 'user' ? actor.userId : null;
+}
+
+function assertHumanManager(actor: CommandContext['actor']): string {
+  if (actor.type !== 'user' || actor.mcp) {
+    throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới thực hiện được thao tác này');
+  }
+  return actor.userId;
+}
+
+/** Loads the org's configured tiers, or virtual zero-setup defaults matching the org's primary currency. */
+export async function loadEffectiveLoyaltyConfig(ctx: DbReader): Promise<EffectiveLoyaltyConfig> {
+  const [currency, rows] = await Promise.all([
+    loadOrgBaseCurrency(ctx),
+    ctx.trx
+      .selectFrom('ludy_crm.loyalty_tier')
+      .select(['id', 'code', 'name', 'min_spend', 'currency', 'window_mode', 'accent_color', 'position'])
+      .where('org_id', '=', ctx.orgId)
+      .orderBy('min_spend', 'asc')
+      .orderBy('position', 'asc')
+      .execute(),
+  ]);
+
+  if (rows.length === 0) {
+    const defaults = defaultLoyaltyTiersForCurrency(currency);
+    return {
+      currency,
+      windowMode: 'rolling_12m',
+      isDefault: true,
+      tiers: defaults.map((t) => ({
+        id: null,
+        code: t.code,
+        name: t.name,
+        minSpend: trimDecimalString(t.minSpend),
+        currency,
+        windowMode: 'rolling_12m',
+        accentColor: t.accentColor,
+        position: t.position,
+      })),
+    };
+  }
+
+  const windowMode = (rows[0]?.window_mode === 'lifetime' ? 'lifetime' : 'rolling_12m') as LoyaltyWindowMode;
+  const tierCurrency = rows[0]?.currency ?? currency;
+  const tiers: EffectiveLoyaltyTier[] = rows
+    .map((r) => ({
+      id: r.id,
+      code: r.code,
+      name: r.name,
+      minSpend: trimDecimalString(r.min_spend),
+      currency: r.currency,
+      windowMode: (r.window_mode === 'lifetime' ? 'lifetime' : 'rolling_12m') as LoyaltyWindowMode,
+      accentColor: r.accent_color as LoyaltyAccentColor,
+      position: r.position,
+    }))
+    .sort(compareTiersBySpend);
+
+  return {
+    currency: tierCurrency,
+    windowMode,
+    isDefault: false,
+    tiers,
+  };
+}
+
+/** Lazily persists zero-setup default tiers for the org inside a write transaction if none exist yet. */
+export async function ensureLoyaltyTiersSeeded(
+  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'now'>,
+  userId: string | null,
+): Promise<Array<EffectiveLoyaltyTier & { id: string }>> {
+  const existing = await ctx.trx
+    .selectFrom('ludy_crm.loyalty_tier')
+    .select(['id', 'code', 'name', 'min_spend', 'currency', 'window_mode', 'accent_color', 'position'])
+    .where('org_id', '=', ctx.orgId)
+    .orderBy('min_spend', 'asc')
+    .orderBy('position', 'asc')
+    .execute();
+
+  if (existing.length > 0) {
+    return existing
+      .map((r) => ({
+        id: r.id,
+        code: r.code,
+        name: r.name,
+        minSpend: trimDecimalString(r.min_spend),
+        currency: r.currency,
+        windowMode: (r.window_mode === 'lifetime' ? 'lifetime' : 'rolling_12m') as LoyaltyWindowMode,
+        accentColor: r.accent_color as LoyaltyAccentColor,
+        position: r.position,
+      }))
+      .sort(compareTiersBySpend);
+  }
+
+  await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`crm.loyalty.tiers:${ctx.orgId}`}, 0))`.execute(ctx.trx);
+
+  const recheck = await ctx.trx
+    .selectFrom('ludy_crm.loyalty_tier')
+    .select(['id', 'code', 'name', 'min_spend', 'currency', 'window_mode', 'accent_color', 'position'])
+    .where('org_id', '=', ctx.orgId)
+    .orderBy('min_spend', 'asc')
+    .orderBy('position', 'asc')
+    .execute();
+
+  if (recheck.length > 0) {
+    return recheck
+      .map((r) => ({
+        id: r.id,
+        code: r.code,
+        name: r.name,
+        minSpend: trimDecimalString(r.min_spend),
+        currency: r.currency,
+        windowMode: (r.window_mode === 'lifetime' ? 'lifetime' : 'rolling_12m') as LoyaltyWindowMode,
+        accentColor: r.accent_color as LoyaltyAccentColor,
+        position: r.position,
+      }))
+      .sort(compareTiersBySpend);
+  }
+
+  const currency = await loadOrgBaseCurrency(ctx);
+  const defaults = defaultLoyaltyTiersForCurrency(currency);
+  for (const t of defaults) {
+    await ctx.trx
+      .insertInto('ludy_crm.loyalty_tier')
+      .values({
+        org_id: ctx.orgId,
+        id: randomUUID(),
+        code: t.code,
+        name: t.name,
+        min_spend: money(t.minSpend).toFixed(4),
+        currency,
+        window_mode: 'rolling_12m',
+        accent_color: t.accentColor,
+        position: t.position,
+        created_by: userId,
+        created_at: ctx.now,
+        updated_by: userId,
+        updated_at: ctx.now,
+      })
+      .onConflict((oc) => oc.columns(['org_id', 'code']).doNothing())
+      .execute();
+  }
+
+  const seeded = await ctx.trx
+    .selectFrom('ludy_crm.loyalty_tier')
+    .select(['id', 'code', 'name', 'min_spend', 'currency', 'window_mode', 'accent_color', 'position'])
+    .where('org_id', '=', ctx.orgId)
+    .orderBy('min_spend', 'asc')
+    .orderBy('position', 'asc')
+    .execute();
+
+  return seeded
+    .map((r) => ({
+      id: r.id,
+      code: r.code,
+      name: r.name,
+      minSpend: trimDecimalString(r.min_spend),
+      currency: r.currency,
+      windowMode: (r.window_mode === 'lifetime' ? 'lifetime' : 'rolling_12m') as LoyaltyWindowMode,
+      accentColor: r.accent_color as LoyaltyAccentColor,
+      position: r.position,
+    }))
+    .sort(compareTiersBySpend);
+}
+
+export interface ComputedTierResolution {
+  computedTier: EffectiveLoyaltyTier;
+  effectiveTier: EffectiveLoyaltyTier;
+  nextTier: EffectiveLoyaltyTier | null;
+  amountToNextTier: string | null;
+  progressPct: number;
+  computedIndex: number;
+  effectiveIndex: number;
+}
+
+/** Deterministically resolves computed tier, effective tier (honoring manual override), next tier, and progress % using Decimal. */
+export function resolveLoyaltyTierProgress(
+  tiers: readonly EffectiveLoyaltyTier[],
+  qualifyingSpendRaw: string,
+  manualTierCode: string | null,
+): ComputedTierResolution {
+  if (tiers.length === 0) {
+    throw new Error('resolveLoyaltyTierProgress requires at least one tier');
+  }
+  const sorted = [...tiers].sort(compareTiersBySpend);
+  const spend = money(qualifyingSpendRaw);
+
+  let computedIdx = 0;
+  for (let i = 0; i < sorted.length; i += 1) {
+    if (spend.gte(money(sorted[i]!.minSpend))) {
+      computedIdx = i;
+    }
+  }
+
+  let effectiveIdx = computedIdx;
+  if (manualTierCode !== null) {
+    const manualIdx = sorted.findIndex((t) => t.code === manualTierCode);
+    if (manualIdx >= 0) {
+      effectiveIdx = manualIdx;
+    }
+  }
+
+  const computedTier = sorted[computedIdx]!;
+  const effectiveTier = sorted[effectiveIdx]!;
+  const nextTier = effectiveIdx + 1 < sorted.length ? sorted[effectiveIdx + 1]! : null;
+
+  if (!nextTier) {
+    return {
+      computedTier,
+      effectiveTier,
+      nextTier: null,
+      amountToNextTier: null,
+      progressPct: 100,
+      computedIndex: computedIdx,
+      effectiveIndex: effectiveIdx,
+    };
+  }
+
+  const nextMin = money(nextTier.minSpend);
+  const currentMin = money(effectiveTier.minSpend);
+  const remaining = nextMin.minus(spend);
+  const amountToNextTier = remaining.gt(0) ? trimDecimalString(remaining) : '0';
+
+  let progressPct = 0;
+  if (spend.gte(nextMin)) {
+    progressPct = 100;
+  } else {
+    const span = nextMin.minus(currentMin);
+    if (span.gt(0)) {
+      const earnedInBand = spend.minus(currentMin);
+      if (earnedInBand.gt(0)) {
+        const pct = earnedInBand.dividedBy(span).times(100).floor().toNumber();
+        progressPct = Math.max(0, Math.min(100, pct));
+      }
+    }
+  }
+
+  return {
+    computedTier,
+    effectiveTier,
+    nextTier,
+    amountToNextTier,
+    progressPct,
+    computedIndex: computedIdx,
+    effectiveIndex: effectiveIdx,
+  };
+}
+
+/** Builds a compact loyalty badge object for Contacts list / Inbox sidebar with zero extra DB queries. */
+export function buildPartyLoyaltyCompact(
+  config: EffectiveLoyaltyConfig,
+  row: {
+    ltv_total: string | null;
+    window_spend: string | null;
+    order_count: number | null;
+    window_order_count: number | null;
+    currency: string | null;
+    manual_tier_id: string | null;
+    effective_tier_code: string | null;
+  } | null,
+): PartyLoyaltyCompact {
+  const ltvTotal = trimDecimalString(row?.ltv_total ?? '0');
+  const windowSpend = trimDecimalString(row?.window_spend ?? '0');
+  const orderCount = row?.order_count ?? 0;
+  const windowOrderCount = row?.window_order_count ?? 0;
+  const currency = row?.currency ?? config.currency;
+  const qualifyingSpend = config.windowMode === 'rolling_12m' ? windowSpend : ltvTotal;
+  const manualTierCode =
+    row?.manual_tier_id !== null && row?.manual_tier_id !== undefined
+      ? (config.tiers.find((t) => t.id === row.manual_tier_id)?.code ?? row.effective_tier_code ?? null)
+      : null;
+
+  const resolved = resolveLoyaltyTierProgress(config.tiers, qualifyingSpend, manualTierCode);
+  return {
+    tierCode: resolved.effectiveTier.code,
+    tierName: resolved.effectiveTier.name,
+    accentColor: resolved.effectiveTier.accentColor,
+    ltvTotal,
+    windowSpend,
+    orderCount,
+    windowOrderCount,
+    currency,
+    isManualOverride: manualTierCode !== null && resolved.effectiveTier.code === manualTierCode,
+    isRepeatBuyer: orderCount >= LOYALTY_REPEAT_BUYER_MIN_ORDERS,
+    nextTierCode: resolved.nextTier?.code ?? null,
+    nextTierName: resolved.nextTier?.name ?? null,
+    amountToNextTier: resolved.amountToNextTier,
+    progressPct: resolved.progressPct,
+  };
+}
+
+function tierRankMap(tiers: readonly EffectiveLoyaltyTier[]): Map<string, number> {
+  const sorted = [...tiers].sort(compareTiersBySpend);
+  return new Map(sorted.map((t, idx) => [t.code, idx]));
+}
+
+/**
+ * Deterministically recomputes and persists ludy_crm.party_loyalty for one canonical party inside an active
+ * write transaction. Safe to call after sales_order creation, acceptance, or cancellation.
+ */
+export async function recomputePartyLoyaltyInTrx(
+  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'now'>,
+  partyId: string,
+  opts: {
+    userId?: string | null;
+    manualOverride?: { tierId: string | null; tierCode: string | null; reason: string | null };
+  } = {},
+): Promise<PartyLoyaltySummary | null> {
+  const partyRes = await sql<{ canonical_id: string }>`
+    SELECT COALESCE(p.duplicate_of, p.id) AS canonical_id
+    FROM ludy_kernel.party p
+    WHERE p.org_id = ${ctx.orgId}::uuid
+      AND p.id = ${partyId}::uuid
+  `.execute(ctx.trx);
+  const canonicalId = partyRes.rows[0]?.canonical_id;
+  if (!canonicalId) return null;
+
+  const tiers = await ensureLoyaltyTiersSeeded(ctx, opts.userId ?? null);
+  const windowMode = tiers[0]?.windowMode ?? 'rolling_12m';
+  const currency = tiers[0]?.currency ?? (await loadOrgBaseCurrency(ctx));
+  const windowCutoff = new Date(ctx.now.getTime() - ROLLING_WINDOW_DAYS * DAY_MS);
+
+  const [aggRes, existing] = await Promise.all([
+    sql<{
+      ltv_total: string;
+      window_spend: string;
+      order_count: number;
+      window_order_count: number;
+      last_order_at: Date | null;
+    }>`
+      SELECT
+        COALESCE(pg_catalog.sum(so.total), 0)::text AS ltv_total,
+        COALESCE(
+          pg_catalog.sum(so.total) FILTER (
+            WHERE ${windowMode === 'lifetime'} OR so.confirmed_at >= ${windowCutoff}::timestamptz
+          ),
+          0
+        )::text AS window_spend,
+        pg_catalog.count(*)::int AS order_count,
+        pg_catalog.count(*) FILTER (
+          WHERE ${windowMode === 'lifetime'} OR so.confirmed_at >= ${windowCutoff}::timestamptz
+        )::int AS window_order_count,
+        pg_catalog.max(so.confirmed_at) AS last_order_at
+      FROM ludy_crm.sales_order so
+      JOIN ludy_kernel.party p
+        ON p.org_id = so.org_id
+       AND p.id = so.party_id
+      WHERE so.org_id = ${ctx.orgId}::uuid
+        AND COALESCE(p.duplicate_of, p.id) = ${canonicalId}::uuid
+        AND so.status = 'confirmed'
+        AND so.cancelled_at IS NULL
+        AND so.currency = ${currency}
+    `.execute(ctx.trx),
+    ctx.trx
+      .selectFrom('ludy_crm.party_loyalty')
+      .select([
+        'id',
+        'manual_tier_id',
+        'manual_override_reason',
+        'effective_tier_code',
+        'previous_tier_code',
+        'tier_upgraded_at',
+        'updated_by',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('party_id', '=', canonicalId)
+      .forUpdate()
+      .executeTakeFirst(),
+  ]);
+
+  const agg = aggRes.rows[0];
+  const ltvTotal = trimDecimalString(agg?.ltv_total ?? '0');
+  const windowSpend = trimDecimalString(agg?.window_spend ?? '0');
+  const orderCount = agg?.order_count ?? 0;
+  const windowOrderCount = agg?.window_order_count ?? 0;
+  const lastOrderAt = agg?.last_order_at ? new Date(agg.last_order_at) : null;
+
+  let manualTierId: string | null = existing?.manual_tier_id ?? null;
+  let manualOverrideReason: string | null = existing?.manual_override_reason ?? null;
+  let updatedBy: string | null = existing?.updated_by ?? opts.userId ?? null;
+
+  if (opts.manualOverride !== undefined) {
+    manualTierId = opts.manualOverride.tierId;
+    manualOverrideReason = opts.manualOverride.reason;
+    updatedBy = opts.userId ?? null;
+  }
+
+  const manualTier = manualTierId !== null ? (tiers.find((t) => t.id === manualTierId) ?? null) : null;
+  if (manualTier === null) {
+    manualTierId = null;
+    if (opts.manualOverride === undefined) {
+      manualOverrideReason = null;
+    }
+  }
+
+  const qualifyingSpend = windowMode === 'rolling_12m' ? windowSpend : ltvTotal;
+  const resolved = resolveLoyaltyTierProgress(tiers, qualifyingSpend, manualTier?.code ?? null);
+  const ranks = tierRankMap(tiers);
+  const baseCode = tiers[0]?.code ?? 'member';
+  const prevEffectiveCode = existing?.effective_tier_code ?? baseCode;
+  const prevRank = ranks.get(prevEffectiveCode) ?? 0;
+  const newRank = ranks.get(resolved.effectiveTier.code) ?? 0;
+
+  let previousTierCode = existing?.previous_tier_code ?? null;
+  let tierUpgradedAt: Date | null = existing?.tier_upgraded_at ? new Date(existing.tier_upgraded_at) : null;
+  if (newRank > prevRank) {
+    previousTierCode = prevEffectiveCode;
+    tierUpgradedAt = ctx.now;
+  }
+
+  const computedTierId = resolved.computedTier.id!;
+  const effectiveTierId = resolved.effectiveTier.id!;
+
+  await ctx.trx
+    .insertInto('ludy_crm.party_loyalty')
+    .values({
+      org_id: ctx.orgId,
+      id: existing?.id ?? randomUUID(),
+      party_id: canonicalId,
+      currency,
+      ltv_total: money(ltvTotal).toFixed(4),
+      window_spend: money(windowSpend).toFixed(4),
+      order_count: orderCount,
+      window_order_count: windowOrderCount,
+      last_order_at: lastOrderAt,
+      computed_tier_id: computedTierId,
+      computed_tier_code: resolved.computedTier.code,
+      manual_tier_id: manualTierId,
+      manual_override_reason: manualOverrideReason,
+      effective_tier_id: effectiveTierId,
+      effective_tier_code: resolved.effectiveTier.code,
+      previous_tier_code: previousTierCode,
+      tier_upgraded_at: tierUpgradedAt,
+      computed_at: ctx.now,
+      updated_by: updatedBy,
+      updated_at: ctx.now,
+    })
+    .onConflict((oc) =>
+      oc.columns(['org_id', 'party_id']).doUpdateSet({
+        currency,
+        ltv_total: money(ltvTotal).toFixed(4),
+        window_spend: money(windowSpend).toFixed(4),
+        order_count: orderCount,
+        window_order_count: windowOrderCount,
+        last_order_at: lastOrderAt,
+        computed_tier_id: computedTierId,
+        computed_tier_code: resolved.computedTier.code,
+        manual_tier_id: manualTierId,
+        manual_override_reason: manualOverrideReason,
+        effective_tier_id: effectiveTierId,
+        effective_tier_code: resolved.effectiveTier.code,
+        previous_tier_code: previousTierCode,
+        tier_upgraded_at: tierUpgradedAt,
+        computed_at: ctx.now,
+        updated_by: updatedBy,
+        updated_at: ctx.now,
+      }),
+    )
+    .execute();
+
+  return {
+    partyId: canonicalId,
+    tierCode: resolved.effectiveTier.code,
+    tierName: resolved.effectiveTier.name,
+    accentColor: resolved.effectiveTier.accentColor,
+    ltvTotal,
+    windowSpend,
+    orderCount,
+    windowOrderCount,
+    currency,
+    isManualOverride: manualTier !== null,
+    isRepeatBuyer: orderCount >= LOYALTY_REPEAT_BUYER_MIN_ORDERS,
+    nextTierCode: resolved.nextTier?.code ?? null,
+    nextTierName: resolved.nextTier?.name ?? null,
+    amountToNextTier: resolved.amountToNextTier,
+    progressPct: resolved.progressPct,
+    computedTierCode: resolved.computedTier.code,
+    computedTierName: resolved.computedTier.name,
+    manualTierCode: manualTier?.code ?? null,
+    manualOverrideReason,
+    lastOrderAt: lastOrderAt ? lastOrderAt.toISOString() : null,
+    previousTierCode,
+    tierUpgradedAt: tierUpgradedAt ? tierUpgradedAt.toISOString() : null,
+    windowMode,
+    computedAt: ctx.now.toISOString(),
+  };
+}
+
+/**
+ * Set-based, zero-N+1 batch recomputation of ludy_crm.party_loyalty for all canonical parties in the org
+ * that have confirmed orders or existing party_loyalty rows (bounded to ORG_RECOMPUTE_BATCH_MAX).
+ */
+export async function recomputeOrgLoyaltyInTrx(
+  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'now'>,
+  userId: string | null,
+): Promise<number> {
+  const tiers = await ensureLoyaltyTiersSeeded(ctx, userId);
+  const windowMode = tiers[0]?.windowMode ?? 'rolling_12m';
+  const currency = tiers[0]?.currency ?? (await loadOrgBaseCurrency(ctx));
+  const windowCutoff = new Date(ctx.now.getTime() - ROLLING_WINDOW_DAYS * DAY_MS);
+
+  const rowsRes = await sql<{
+    party_id: string;
+    ltv_total: string;
+    window_spend: string;
+    order_count: number;
+    window_order_count: number;
+    last_order_at: Date | null;
+    existing_id: string | null;
+    manual_tier_id: string | null;
+    manual_override_reason: string | null;
+    effective_tier_code: string | null;
+    previous_tier_code: string | null;
+    tier_upgraded_at: Date | null;
+    updated_by: string | null;
+  }>`
+    WITH order_agg AS (
+      SELECT
+        COALESCE(p.duplicate_of, p.id) AS party_id,
+        COALESCE(pg_catalog.sum(so.total), 0)::text AS ltv_total,
+        COALESCE(
+          pg_catalog.sum(so.total) FILTER (
+            WHERE ${windowMode === 'lifetime'} OR so.confirmed_at >= ${windowCutoff}::timestamptz
+          ),
+          0
+        )::text AS window_spend,
+        pg_catalog.count(*)::int AS order_count,
+        pg_catalog.count(*) FILTER (
+          WHERE ${windowMode === 'lifetime'} OR so.confirmed_at >= ${windowCutoff}::timestamptz
+        )::int AS window_order_count,
+        pg_catalog.max(so.confirmed_at) AS last_order_at
+      FROM ludy_crm.sales_order so
+      JOIN ludy_kernel.party p
+        ON p.org_id = so.org_id
+       AND p.id = so.party_id
+      WHERE so.org_id = ${ctx.orgId}::uuid
+        AND so.status = 'confirmed'
+        AND so.cancelled_at IS NULL
+        AND so.currency = ${currency}
+      GROUP BY COALESCE(p.duplicate_of, p.id)
+    ),
+    target_parties AS (
+      SELECT party_id FROM order_agg
+      UNION
+      SELECT pl.party_id FROM ludy_crm.party_loyalty pl WHERE pl.org_id = ${ctx.orgId}::uuid
+    )
+    SELECT
+      tp.party_id,
+      COALESCE(oa.ltv_total, '0') AS ltv_total,
+      COALESCE(oa.window_spend, '0') AS window_spend,
+      COALESCE(oa.order_count, 0) AS order_count,
+      COALESCE(oa.window_order_count, 0) AS window_order_count,
+      oa.last_order_at,
+      pl.id AS existing_id,
+      pl.manual_tier_id,
+      pl.manual_override_reason,
+      pl.effective_tier_code,
+      pl.previous_tier_code,
+      pl.tier_upgraded_at,
+      pl.updated_by
+    FROM target_parties tp
+    JOIN ludy_kernel.party keeper
+      ON keeper.org_id = ${ctx.orgId}::uuid
+     AND keeper.id = tp.party_id
+     AND keeper.duplicate_of IS NULL
+    LEFT JOIN order_agg oa ON oa.party_id = tp.party_id
+    LEFT JOIN ludy_crm.party_loyalty pl
+      ON pl.org_id = ${ctx.orgId}::uuid
+     AND pl.party_id = tp.party_id
+    ORDER BY tp.party_id
+    LIMIT ${ORG_RECOMPUTE_BATCH_MAX}
+  `.execute(ctx.trx);
+
+  if (rowsRes.rows.length === 0) return 0;
+
+  const ranks = tierRankMap(tiers);
+  const baseCode = tiers[0]?.code ?? 'member';
+  const tierById = new Map(tiers.map((t) => [t.id, t]));
+
+  const ids: string[] = [];
+  const partyIds: string[] = [];
+  const ltvTotals: string[] = [];
+  const windowSpends: string[] = [];
+  const orderCounts: number[] = [];
+  const windowOrderCounts: number[] = [];
+  const lastOrderAts: Array<string | null> = [];
+  const computedTierIds: string[] = [];
+  const computedTierCodes: string[] = [];
+  const manualTierIds: Array<string | null> = [];
+  const manualReasons: Array<string | null> = [];
+  const effectiveTierIds: string[] = [];
+  const effectiveTierCodes: string[] = [];
+  const previousTierCodes: Array<string | null> = [];
+  const tierUpgradedAts: Array<string | null> = [];
+  const updatedBys: Array<string | null> = [];
+
+  for (const r of rowsRes.rows) {
+    const ltvTotal = trimDecimalString(r.ltv_total);
+    const windowSpend = trimDecimalString(r.window_spend);
+    const qualifyingSpend = windowMode === 'rolling_12m' ? windowSpend : ltvTotal;
+    const manualTier = r.manual_tier_id !== null ? (tierById.get(r.manual_tier_id) ?? null) : null;
+    const resolved = resolveLoyaltyTierProgress(tiers, qualifyingSpend, manualTier?.code ?? null);
+
+    const prevCode = r.effective_tier_code ?? baseCode;
+    const prevRank = ranks.get(prevCode) ?? 0;
+    const newRank = ranks.get(resolved.effectiveTier.code) ?? 0;
+    let previousTierCode = r.previous_tier_code;
+    let tierUpgradedAt = r.tier_upgraded_at ? new Date(r.tier_upgraded_at).toISOString() : null;
+    if (newRank > prevRank) {
+      previousTierCode = prevCode;
+      tierUpgradedAt = ctx.now.toISOString();
+    }
+
+    ids.push(r.existing_id ?? randomUUID());
+    partyIds.push(r.party_id);
+    ltvTotals.push(money(ltvTotal).toFixed(4));
+    windowSpends.push(money(windowSpend).toFixed(4));
+    orderCounts.push(r.order_count);
+    windowOrderCounts.push(r.window_order_count);
+    lastOrderAts.push(r.last_order_at ? new Date(r.last_order_at).toISOString() : null);
+    computedTierIds.push(resolved.computedTier.id!);
+    computedTierCodes.push(resolved.computedTier.code);
+    manualTierIds.push(manualTier?.id ?? null);
+    manualReasons.push(manualTier ? r.manual_override_reason : null);
+    effectiveTierIds.push(resolved.effectiveTier.id!);
+    effectiveTierCodes.push(resolved.effectiveTier.code);
+    previousTierCodes.push(previousTierCode);
+    tierUpgradedAts.push(tierUpgradedAt);
+    updatedBys.push(r.updated_by ?? userId);
+  }
+
+  await sql`
+    INSERT INTO ludy_crm.party_loyalty (
+      org_id, id, party_id, currency,
+      ltv_total, window_spend, order_count, window_order_count, last_order_at,
+      computed_tier_id, computed_tier_code,
+      manual_tier_id, manual_override_reason,
+      effective_tier_id, effective_tier_code,
+      previous_tier_code, tier_upgraded_at,
+      computed_at, updated_by, updated_at
+    )
+    SELECT
+      ${ctx.orgId}::uuid,
+      u.id, u.party_id, ${currency},
+      u.ltv_total, u.window_spend, u.order_count, u.window_order_count, u.last_order_at,
+      u.computed_tier_id, u.computed_tier_code,
+      u.manual_tier_id, u.manual_override_reason,
+      u.effective_tier_id, u.effective_tier_code,
+      u.previous_tier_code, u.tier_upgraded_at,
+      ${ctx.now}::timestamptz, u.updated_by, ${ctx.now}::timestamptz
+    FROM pg_catalog.unnest(
+      ${ids}::uuid[],
+      ${partyIds}::uuid[],
+      ${ltvTotals}::numeric(20,4)[],
+      ${windowSpends}::numeric(20,4)[],
+      ${orderCounts}::integer[],
+      ${windowOrderCounts}::integer[],
+      ${lastOrderAts}::timestamptz[],
+      ${computedTierIds}::uuid[],
+      ${computedTierCodes}::text[],
+      ${manualTierIds}::uuid[],
+      ${manualReasons}::text[],
+      ${effectiveTierIds}::uuid[],
+      ${effectiveTierCodes}::text[],
+      ${previousTierCodes}::text[],
+      ${tierUpgradedAts}::timestamptz[],
+      ${updatedBys}::uuid[]
+    ) AS u(
+      id, party_id, ltv_total, window_spend, order_count, window_order_count, last_order_at,
+      computed_tier_id, computed_tier_code, manual_tier_id, manual_override_reason,
+      effective_tier_id, effective_tier_code, previous_tier_code, tier_upgraded_at, updated_by
+    )
+    ON CONFLICT (org_id, party_id) DO UPDATE SET
+      currency = EXCLUDED.currency,
+      ltv_total = EXCLUDED.ltv_total,
+      window_spend = EXCLUDED.window_spend,
+      order_count = EXCLUDED.order_count,
+      window_order_count = EXCLUDED.window_order_count,
+      last_order_at = EXCLUDED.last_order_at,
+      computed_tier_id = EXCLUDED.computed_tier_id,
+      computed_tier_code = EXCLUDED.computed_tier_code,
+      manual_tier_id = EXCLUDED.manual_tier_id,
+      manual_override_reason = EXCLUDED.manual_override_reason,
+      effective_tier_id = EXCLUDED.effective_tier_id,
+      effective_tier_code = EXCLUDED.effective_tier_code,
+      previous_tier_code = EXCLUDED.previous_tier_code,
+      tier_upgraded_at = EXCLUDED.tier_upgraded_at,
+      computed_at = EXCLUDED.computed_at,
+      updated_by = EXCLUDED.updated_by,
+      updated_at = EXCLUDED.updated_at
+  `.execute(ctx.trx);
+
+  return rowsRes.rows.length;
+}
+
+/** Reads live/persisted loyalty summary for one party (resolving duplicate_of to canonical keeper). */
+async function loadPartyLoyaltySummary(ctx: DbReader, partyId: string): Promise<PartyLoyaltySummary> {
+  const partyRes = await sql<{ canonical_id: string }>`
+    SELECT COALESCE(p.duplicate_of, p.id) AS canonical_id
+    FROM ludy_kernel.party p
+    WHERE p.org_id = ${ctx.orgId}::uuid
+      AND p.id = ${partyId}::uuid
+  `.execute(ctx.trx);
+  const canonicalId = partyRes.rows[0]?.canonical_id;
+  if (!canonicalId) {
+    throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy liên hệ hoặc công ty này');
+  }
+
+  const [config, row] = await Promise.all([
+    loadEffectiveLoyaltyConfig(ctx),
+    ctx.trx
+      .selectFrom('ludy_crm.party_loyalty')
+      .select([
+        'currency',
+        'ltv_total',
+        'window_spend',
+        'order_count',
+        'window_order_count',
+        'last_order_at',
+        'computed_tier_code',
+        'manual_tier_id',
+        'manual_override_reason',
+        'effective_tier_code',
+        'previous_tier_code',
+        'tier_upgraded_at',
+        'computed_at',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('party_id', '=', canonicalId)
+      .executeTakeFirst(),
+  ]);
+
+  let ltvTotal = trimDecimalString(row?.ltv_total ?? '0');
+  let windowSpend = trimDecimalString(row?.window_spend ?? '0');
+  let orderCount = row?.order_count ?? 0;
+  let windowOrderCount = row?.window_order_count ?? 0;
+  let lastOrderAt: string | null = row?.last_order_at ? new Date(row.last_order_at).toISOString() : null;
+
+  // If no projection row exists yet (e.g. legacy confirmed orders prior to backfill), compute live in one query.
+  if (!row) {
+    const windowCutoff = new Date(Date.now() - ROLLING_WINDOW_DAYS * DAY_MS);
+    const live = await sql<{
+      ltv_total: string;
+      window_spend: string;
+      order_count: number;
+      window_order_count: number;
+      last_order_at: Date | null;
+    }>`
+      SELECT
+        COALESCE(pg_catalog.sum(so.total), 0)::text AS ltv_total,
+        COALESCE(
+          pg_catalog.sum(so.total) FILTER (
+            WHERE ${config.windowMode === 'lifetime'} OR so.confirmed_at >= ${windowCutoff}::timestamptz
+          ),
+          0
+        )::text AS window_spend,
+        pg_catalog.count(*)::int AS order_count,
+        pg_catalog.count(*) FILTER (
+          WHERE ${config.windowMode === 'lifetime'} OR so.confirmed_at >= ${windowCutoff}::timestamptz
+        )::int AS window_order_count,
+        pg_catalog.max(so.confirmed_at) AS last_order_at
+      FROM ludy_crm.sales_order so
+      JOIN ludy_kernel.party p
+        ON p.org_id = so.org_id
+       AND p.id = so.party_id
+      WHERE so.org_id = ${ctx.orgId}::uuid
+        AND COALESCE(p.duplicate_of, p.id) = ${canonicalId}::uuid
+        AND so.status = 'confirmed'
+        AND so.cancelled_at IS NULL
+        AND so.currency = ${config.currency}
+    `.execute(ctx.trx);
+    const agg = live.rows[0];
+    if (agg) {
+      ltvTotal = trimDecimalString(agg.ltv_total);
+      windowSpend = trimDecimalString(agg.window_spend);
+      orderCount = agg.order_count;
+      windowOrderCount = agg.window_order_count;
+      lastOrderAt = agg.last_order_at ? new Date(agg.last_order_at).toISOString() : null;
+    }
+  }
+
+  const manualTier =
+    row?.manual_tier_id !== null && row?.manual_tier_id !== undefined
+      ? (config.tiers.find((t) => t.id === row.manual_tier_id) ?? null)
+      : null;
+  const qualifyingSpend = config.windowMode === 'rolling_12m' ? windowSpend : ltvTotal;
+  const resolved = resolveLoyaltyTierProgress(config.tiers, qualifyingSpend, manualTier?.code ?? null);
+
+  return {
+    partyId: canonicalId,
+    tierCode: resolved.effectiveTier.code,
+    tierName: resolved.effectiveTier.name,
+    accentColor: resolved.effectiveTier.accentColor,
+    ltvTotal,
+    windowSpend,
+    orderCount,
+    windowOrderCount,
+    currency: row?.currency ?? config.currency,
+    isManualOverride: manualTier !== null,
+    isRepeatBuyer: orderCount >= LOYALTY_REPEAT_BUYER_MIN_ORDERS,
+    nextTierCode: resolved.nextTier?.code ?? null,
+    nextTierName: resolved.nextTier?.name ?? null,
+    amountToNextTier: resolved.amountToNextTier,
+    progressPct: resolved.progressPct,
+    computedTierCode: resolved.computedTier.code,
+    computedTierName: resolved.computedTier.name,
+    manualTierCode: manualTier?.code ?? null,
+    manualOverrideReason: manualTier ? (row?.manual_override_reason ?? null) : null,
+    lastOrderAt,
+    previousTierCode: row?.previous_tier_code ?? null,
+    tierUpgradedAt: row?.tier_upgraded_at ? new Date(row.tier_upgraded_at).toISOString() : null,
+    windowMode: config.windowMode,
+    computedAt: row?.computed_at ? new Date(row.computed_at).toISOString() : null,
+  };
+}
+
+// ============================================================================
+// Queries & Commands
+// ============================================================================
+
+export const loyaltyTiersList = defineQuery({
+  name: 'crm.loyalty.tiers.list',
+  input: z.strictObject({}),
+  access: ALL,
+  handler: async (ctx): Promise<LoyaltyTierListResult> => {
+    const config = await loadEffectiveLoyaltyConfig(ctx);
+    return zLoyaltyTierListResult.parse({
+      currency: config.currency,
+      windowMode: config.windowMode,
+      isDefault: config.isDefault,
+      tiers: config.tiers.map(
+        (t): LoyaltyTierView => ({
+          id: t.id,
+          code: t.code,
+          name: t.name,
+          minSpend: t.minSpend,
+          currency: t.currency,
+          windowMode: t.windowMode,
+          accentColor: t.accentColor,
+          position: t.position,
+        }),
+      ),
+    });
+  },
+});
+
+export const loyaltyTiersSave = defineCommand({
+  name: 'crm.loyalty.tiers.save',
+  input: zLoyaltyTierSaveInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: MANAGERS,
+  handler: async (ctx, input): Promise<LoyaltyTierListResult> => {
+    const userId = assertHumanManager(ctx.actor);
+    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`crm.loyalty.tiers:${ctx.orgId}`}, 0))`.execute(ctx.trx);
+
+    const currency = await loadOrgBaseCurrency(ctx);
+    const sorted = [...input.tiers]
+      .map((t, idx) => ({
+        code: t.code.trim().toLowerCase(),
+        name: t.name.trim(),
+        minSpend: trimDecimalString(t.minSpend),
+        accentColor: t.accentColor,
+        origIdx: idx,
+      }))
+      .sort((a, b) => {
+        const diff = money(a.minSpend).comparedTo(money(b.minSpend));
+        return diff !== 0 ? diff : a.origIdx - b.origIdx;
+      });
+
+    // Validate distinct minSpend thresholds so tiers are strictly ordered.
+    for (let i = 1; i < sorted.length; i += 1) {
+      if (money(sorted[i]!.minSpend).eq(money(sorted[i - 1]!.minSpend))) {
+        throw new DomainError('VALIDATION', 422, 'Ngưỡng chi tiêu của mỗi hạng thành viên phải khác nhau');
+      }
+    }
+
+    const existingRows = await ctx.trx
+      .selectFrom('ludy_crm.loyalty_tier')
+      .select(['id', 'code'])
+      .where('org_id', '=', ctx.orgId)
+      .execute();
+    const existingByCode = new Map(existingRows.map((r) => [r.code, r.id]));
+    const nextCodes = new Set(sorted.map((t) => t.code));
+    const removedIds = existingRows.filter((r) => !nextCodes.has(r.code)).map((r) => r.id);
+
+    if (removedIds.length > 0) {
+      await ctx.trx
+        .updateTable('ludy_crm.party_loyalty')
+        .set({ manual_tier_id: null, manual_override_reason: null, updated_at: ctx.now })
+        .where('org_id', '=', ctx.orgId)
+        .where('manual_tier_id', 'in', removedIds)
+        .execute();
+      await ctx.trx
+        .deleteFrom('ludy_crm.loyalty_tier')
+        .where('org_id', '=', ctx.orgId)
+        .where('id', 'in', removedIds)
+        .execute();
+    }
+
+    for (let pos = 0; pos < sorted.length; pos += 1) {
+      const t = sorted[pos]!;
+      const existingId = existingByCode.get(t.code);
+      if (existingId) {
+        await ctx.trx
+          .updateTable('ludy_crm.loyalty_tier')
+          .set({
+            name: t.name,
+            min_spend: money(t.minSpend).toFixed(4),
+            currency,
+            window_mode: input.windowMode,
+            accent_color: t.accentColor,
+            position: pos,
+            updated_by: userId,
+            updated_at: ctx.now,
+          })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', existingId)
+          .execute();
+      } else {
+        await ctx.trx
+          .insertInto('ludy_crm.loyalty_tier')
+          .values({
+            org_id: ctx.orgId,
+            id: randomUUID(),
+            code: t.code,
+            name: t.name,
+            min_spend: money(t.minSpend).toFixed(4),
+            currency,
+            window_mode: input.windowMode,
+            accent_color: t.accentColor,
+            position: pos,
+            created_by: userId,
+            created_at: ctx.now,
+            updated_by: userId,
+            updated_at: ctx.now,
+          })
+          .execute();
+      }
+    }
+
+    const recomputedCount = await recomputeOrgLoyaltyInTrx(ctx, userId);
+    ctx.audit({ windowMode: input.windowMode, tierCount: sorted.length, recomputedCount });
+
+    const config = await loadEffectiveLoyaltyConfig(ctx);
+    return zLoyaltyTierListResult.parse({
+      currency: config.currency,
+      windowMode: config.windowMode,
+      isDefault: false,
+      tiers: config.tiers.map((t) => ({
+        id: t.id,
+        code: t.code,
+        name: t.name,
+        minSpend: t.minSpend,
+        currency: t.currency,
+        windowMode: t.windowMode,
+        accentColor: t.accentColor,
+        position: t.position,
+      })),
+    });
+  },
+});
+
+export const loyaltyPartyGet = defineQuery({
+  name: 'crm.loyalty.party.get',
+  input: zPartyLoyaltyGetInput,
+  access: ALL,
+  handler: async (ctx, input): Promise<PartyLoyaltySummary> => loadPartyLoyaltySummary(ctx, input.partyId),
+});
+
+export const loyaltyOverrideSet = defineCommand({
+  name: 'crm.loyalty.override.set',
+  input: zPartyLoyaltyOverrideInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: MANAGERS,
+  target: (input) => ({ type: 'crm.party_loyalty', id: input.partyId }),
+  handler: async (ctx, input): Promise<PartyLoyaltySummary> => {
+    const userId = assertHumanManager(ctx.actor);
+    const tiers = await ensureLoyaltyTiersSeeded(ctx, userId);
+
+    let tierId: string | null = null;
+    let tierCode: string | null = null;
+    if (input.tierCode !== null) {
+      const matched = tiers.find((t) => t.code === input.tierCode);
+      if (!matched) {
+        throw new DomainError('VALIDATION', 422, 'Không tìm thấy hạng thành viên đã chọn');
+      }
+      tierId = matched.id;
+      tierCode = matched.code;
+    }
+
+    const reason = tierId !== null ? (input.reason?.trim() || null) : null;
+    const summary = await recomputePartyLoyaltyInTrx(ctx, input.partyId, {
+      userId,
+      manualOverride: { tierId, tierCode, reason },
+    });
+    if (!summary) {
+      throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy liên hệ hoặc công ty này');
+    }
+
+    ctx.audit({
+      partyId: summary.partyId,
+      manualTierCode: tierCode,
+      effectiveTierCode: summary.tierCode,
+      cleared: tierId === null,
+    });
+    await ctx.activity(
+      'kernel.party',
+      summary.partyId,
+      tierId === null ? 'loyalty.override_cleared' : 'loyalty.override_set',
+      tierId === null ? 'Đã gỡ ghi đè hạng thành viên' : `Đã ghi đè hạng thành viên thành ${summary.tierName}`,
+    );
+
+    return summary;
+  },
+});
+
+export const loyaltyRecompute = defineCommand({
+  name: 'crm.loyalty.recompute',
+  input: zLoyaltyRecomputeInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: EDITORS,
+  handler: async (ctx, input) => {
+    const userId = userIdOf(ctx.actor);
+    if (input.partyId !== undefined) {
+      const res = await recomputePartyLoyaltyInTrx(ctx, input.partyId, { userId });
+      if (!res) throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy liên hệ hoặc công ty này');
+      ctx.audit({ partyId: res.partyId, recomputedCount: 1 });
+      return zLoyaltyRecomputeResult.parse({ recomputedCount: 1 });
+    }
+    if (ctx.actor.type !== 'system' && ctx.role !== 'owner' && ctx.role !== 'admin') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới tính lại toàn bộ hạng thành viên');
+    }
+    const recomputedCount = await recomputeOrgLoyaltyInTrx(ctx, userId);
+    ctx.audit({ scope: 'org', recomputedCount });
+    return zLoyaltyRecomputeResult.parse({ recomputedCount });
+  },
+});
+
+// ============================================================================
+// Internal Email Segment Query (zero cross-module schema reads)
+// ============================================================================
+
+export const crmSegmentLoyaltyParties = defineQuery({
+  name: 'crm.segment.loyalty_parties',
+  input: zCrmSegmentLoyaltyPartiesInput,
+  access: EDITORS,
+  handler: async (ctx, input): Promise<CrmSegmentLoyaltyPartiesResult> => {
+    const config = await loadEffectiveLoyaltyConfig(ctx);
+    const baseCode = config.tiers[0]?.code ?? 'member';
+    const tiersFilter = input.loyaltyTiers && input.loyaltyTiers.length > 0 ? [...new Set(input.loyaltyTiers)] : null;
+    const minLtv = input.minLtv !== undefined ? money(input.minLtv).toFixed(4) : null;
+    const repeatBuyer = input.repeatBuyer;
+
+    // Include canonical parties without a party_loyalty row only when they satisfy the filter
+    // (i.e. base tier is allowed, minLtv is absent or 0, and repeatBuyer is not required to be true).
+    const includesUnprojected =
+      (tiersFilter === null || tiersFilter.includes(baseCode)) &&
+      (minLtv === null || money(minLtv).lte(0)) &&
+      repeatBuyer !== true;
+
+    const canonicalRes = await sql<{ party_id: string }>`
+      SELECT p.id AS party_id
+      FROM ludy_kernel.party p
+      LEFT JOIN ludy_crm.party_loyalty pl
+        ON pl.org_id = p.org_id
+       AND pl.party_id = p.id
+      WHERE p.org_id = ${ctx.orgId}::uuid
+        AND p.duplicate_of IS NULL
+        AND p.erased_at IS NULL
+        ${includesUnprojected ? sql`` : sql`AND pl.id IS NOT NULL`}
+        ${tiersFilter !== null ? sql`AND COALESCE(pl.effective_tier_code, ${baseCode}) = ANY(${tiersFilter}::text[])` : sql``}
+        ${minLtv !== null ? sql`AND COALESCE(pl.ltv_total, 0) >= ${minLtv}::numeric(20,4)` : sql``}
+        ${repeatBuyer === true ? sql`AND COALESCE(pl.order_count, 0) >= ${LOYALTY_REPEAT_BUYER_MIN_ORDERS}` : sql``}
+        ${repeatBuyer === false ? sql`AND COALESCE(pl.order_count, 0) < ${LOYALTY_REPEAT_BUYER_MIN_ORDERS}` : sql``}
+      ORDER BY p.id
+      LIMIT ${LOYALTY_SEGMENT_MAX_PARTIES}
+    `.execute(ctx.trx);
+
+    const canonicalIds = canonicalRes.rows.map((r) => r.party_id);
+    if (canonicalIds.length === 0) {
+      return zCrmSegmentLoyaltyPartiesResult.parse({ partyIds: [] });
+    }
+
+    // Expand to include merged duplicate party IDs so contact_point.party_id matches email records linked to duplicates.
+    const expandedRes = await sql<{ id: string }>`
+      SELECT p.id
+      FROM ludy_kernel.party p
+      WHERE p.org_id = ${ctx.orgId}::uuid
+        AND (p.id = ANY(${canonicalIds}::uuid[]) OR p.duplicate_of = ANY(${canonicalIds}::uuid[]))
+      ORDER BY p.id
+      LIMIT ${LOYALTY_SEGMENT_MAX_PARTIES}
+    `.execute(ctx.trx);
+
+    return zCrmSegmentLoyaltyPartiesResult.parse({
+      partyIds: expandedRes.rows.map((r) => r.id),
+    });
+  },
+});
+
+// ============================================================================
+// Zero-PII MCP Read Tool & Wake Read for Dy
+// ============================================================================
+
+export const crmMcpLoyaltyStatus = defineQuery({
+  name: 'crm.mcp.loyalty_status',
+  input: zMcpLoyaltyStatusInput,
+  access: MANAGERS,
+  mcp: { scope: 'ludy.read' },
+  handler: async (ctx, input): Promise<McpLoyaltyStatusOutput> => {
+    if (ctx.actor.type !== 'user' || ctx.actor.mcp === undefined || ctx.actor.mcp.kind === 'member') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ khách MCP của công ty mới dùng được truy vấn này');
+    }
+    const summary = await loadPartyLoyaltySummary(ctx, input.partyId);
+    return zMcpLoyaltyStatusOutput.parse({
+      partyId: summary.partyId,
+      effectiveTierCode: summary.tierCode,
+      computedTierCode: summary.computedTierCode,
+      isManualOverride: summary.isManualOverride,
+      isRepeatBuyer: summary.isRepeatBuyer,
+      ltvTotal: summary.ltvTotal,
+      windowSpend: summary.windowSpend,
+      orderCount: summary.orderCount,
+      windowOrderCount: summary.windowOrderCount,
+      currency: summary.currency,
+      windowMode: summary.windowMode,
+      nextTierCode: summary.nextTierCode,
+      amountToNextTier: summary.amountToNextTier,
+      progressPct: summary.progressPct,
+      tierUpgradedAt: summary.tierUpgradedAt,
+      lastOrderAt: summary.lastOrderAt,
+      tainted: false,
+    });
+  },
+});
+
+export const crmWakeLoyalty = defineQuery({
+  name: 'crm.wake.loyalty',
+  input: zEngageWakeOffsetInput,
+  access: MANAGERS,
+  mcp: { scope: 'ludy.read' },
+  handler: async (ctx, input): Promise<EngageWakeCrmLoyalty> => {
+    if (ctx.actor.type !== 'user' || ctx.actor.mcp === undefined || ctx.actor.mcp.kind === 'member') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ khách MCP của công ty mới dùng được truy vấn này');
+    }
+    const now = new Date();
+    const todayVn = vietnamToday(now);
+    const upgradeSince = new Date(now.getTime() - ENGAGE_WAKE_LOOKBACK_DAYS * DAY_MS);
+    const activeSince = new Date(now.getTime() - NEAR_TIER_ACTIVE_DAYS * DAY_MS);
+
+    const [config, upgradedRes, candidateRes] = await Promise.all([
+      loadEffectiveLoyaltyConfig(ctx),
+      sql<{
+        party_id: string;
+        tier_id: string;
+        ltv: string;
+        currency: string;
+        upgraded_on: string;
+      }>`
+        SELECT
+          pl.party_id,
+          pl.effective_tier_id AS tier_id,
+          pg_catalog.trim_scale(pl.ltv_total)::text AS ltv,
+          pl.currency,
+          (pl.tier_upgraded_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date::text AS upgraded_on
+        FROM ludy_crm.party_loyalty pl
+        WHERE pl.org_id = ${ctx.orgId}::uuid
+          AND pl.effective_tier_id IS NOT NULL
+          AND pl.tier_upgraded_at IS NOT NULL
+          AND pl.tier_upgraded_at >= ${upgradeSince}::timestamptz
+        ORDER BY pl.tier_upgraded_at DESC, pl.party_id
+        LIMIT ${ENGAGE_WAKE_ROWS_MAX} OFFSET ${input.offset}
+      `.execute(ctx.trx),
+      sql<{
+        party_id: string;
+        ltv_total: string;
+        window_spend: string;
+        currency: string;
+        manual_tier_id: string | null;
+      }>`
+        SELECT
+          pl.party_id,
+          pl.ltv_total::text AS ltv_total,
+          pl.window_spend::text AS window_spend,
+          pl.currency,
+          pl.manual_tier_id
+        FROM ludy_crm.party_loyalty pl
+        WHERE pl.org_id = ${ctx.orgId}::uuid
+          AND pl.order_count >= 1
+          AND pl.last_order_at IS NOT NULL
+          AND pl.last_order_at >= ${activeSince}::timestamptz
+        ORDER BY pl.last_order_at DESC, pl.party_id
+        LIMIT ${ENGAGE_WAKE_ROWS_MAX} OFFSET ${input.offset}
+      `.execute(ctx.trx),
+    ]);
+
+    const ratio = new Decimal(LOYALTY_NEAR_TIER_RATIO);
+    const nearTier: EngageWakeCrmLoyalty['nearTier'] = [];
+    for (const row of candidateRes.rows) {
+      const manualTier =
+        row.manual_tier_id !== null ? (config.tiers.find((t) => t.id === row.manual_tier_id) ?? null) : null;
+      const qualifying = config.windowMode === 'rolling_12m' ? row.window_spend : row.ltv_total;
+      const resolved = resolveLoyaltyTierProgress(config.tiers, qualifying, manualTier?.code ?? null);
+      if (!resolved.nextTier || !resolved.nextTier.id || resolved.amountToNextTier === null) continue;
+      const nextMin = money(resolved.nextTier.minSpend);
+      const spend = money(qualifying);
+      if (nextMin.gt(0) && spend.lt(nextMin) && spend.gte(nextMin.times(ratio))) {
+        nearTier.push({
+          partyId: row.party_id,
+          nextTierId: resolved.nextTier.id,
+          remaining: resolved.amountToNextTier,
+          currency: row.currency,
+          asOf: todayVn,
+        });
+      }
+    }
+
+    return zEngageWakeCrmLoyalty.parse({
+      upgraded: upgradedRes.rows.map((r) => ({
+        partyId: r.party_id,
+        tierId: r.tier_id,
+        ltv: trimDecimalString(r.ltv),
+        currency: r.currency,
+        upgradedOn: r.upgraded_on,
+      })),
+      nearTier,
+    });
+  },
+});
+
+// ============================================================================
+// AI Kill-Switch Gated Suggestion Sources (Dy message & Uy VIP campaign)
+// ============================================================================
+
+export interface LoyaltyMessageSuggestSource {
+  partyId: string;
+  kind: LoyaltyMessageKind;
+  tierCode: string;
+  tierName: string;
+  nextTierName: string | null;
+  amountToNextTier: string | null;
+  ltvTotal: string;
+  orderCount: number;
+  currency: string;
+  sellerName: string;
+  localizationPack: 'vn' | 'global';
+  aiBlocked: boolean;
+}
+
+export const loyaltySuggestMessageSource = defineQuery({
+  name: 'crm.loyalty.suggest_message_source',
+  input: zLoyaltyMessageSuggestInput,
+  access: EDITORS,
+  handler: async (ctx, input): Promise<LoyaltyMessageSuggestSource> => {
+    const [summary, tenant, gateResult] = await Promise.all([
+      loadPartyLoyaltySummary(ctx, input.partyId),
+      ctx.trx
+        .selectFrom('ludy_kernel.tenant')
+        .select(['name', 'localization_pack'])
+        .where('org_id', '=', ctx.orgId)
+        .executeTakeFirst(),
+      sql<{ blocked: boolean }>`
+        SELECT (
+          ludy_kernel.global_kill_switch_on('ai')
+          OR EXISTS (
+            SELECT 1 FROM ludy_kernel.kill_switch k
+            WHERE k.org_id = ${ctx.orgId}::uuid
+              AND k.released_at IS NULL
+              AND (k.scope = 'org' OR (k.scope = 'module' AND k.target = 'crm'))
+          )
+          OR NOT COALESCE((SELECT cs.auto_draft FROM ludy_kernel.conversation_setting cs WHERE cs.org_id = ${ctx.orgId}::uuid), true)
+        ) AS blocked
+      `.execute(ctx.trx),
+    ]);
+
+    const inferredKind: LoyaltyMessageKind =
+      input.kind ??
+      (summary.nextTierName !== null && summary.progressPct >= 75
+        ? 'near_tier'
+        : summary.tierUpgradedAt !== null
+          ? 'tier_upgrade'
+          : 'vip_thanks');
+
+    return {
+      partyId: summary.partyId,
+      kind: inferredKind,
+      tierCode: summary.tierCode,
+      tierName: summary.tierName,
+      nextTierName: summary.nextTierName,
+      amountToNextTier: summary.amountToNextTier,
+      ltvTotal: summary.ltvTotal,
+      orderCount: summary.orderCount,
+      currency: summary.currency,
+      sellerName: tenant?.name?.trim() || 'Shop',
+      localizationPack: tenant?.localization_pack === 'global' ? 'global' : 'vn',
+      aiBlocked: gateResult.rows[0]?.blocked === true,
+    };
+  },
+});
+
+export interface LoyaltyCampaignSuggestSource {
+  matchedCount: number;
+  tierLabels: string[];
+  minLtv: string | null;
+  repeatBuyer: boolean | null;
+  currency: string;
+  sellerName: string;
+  localizationPack: 'vn' | 'global';
+  aiBlocked: boolean;
+}
+
+export const loyaltySuggestCampaignSource = defineQuery({
+  name: 'crm.loyalty.suggest_campaign_source',
+  input: zLoyaltyCampaignSuggestInput,
+  access: EDITORS,
+  handler: async (ctx, input): Promise<LoyaltyCampaignSuggestSource> => {
+    const [config, tenant, gateResult] = await Promise.all([
+      loadEffectiveLoyaltyConfig(ctx),
+      ctx.trx
+        .selectFrom('ludy_kernel.tenant')
+        .select(['name', 'localization_pack'])
+        .where('org_id', '=', ctx.orgId)
+        .executeTakeFirst(),
+      sql<{ blocked: boolean }>`
+        SELECT (
+          ludy_kernel.global_kill_switch_on('ai')
+          OR EXISTS (
+            SELECT 1 FROM ludy_kernel.kill_switch k
+            WHERE k.org_id = ${ctx.orgId}::uuid
+              AND k.released_at IS NULL
+              AND (k.scope = 'org' OR (k.scope = 'module' AND k.target IN ('crm', 'email')))
+          )
+          OR NOT COALESCE((SELECT cs.auto_draft FROM ludy_kernel.conversation_setting cs WHERE cs.org_id = ${ctx.orgId}::uuid), true)
+        ) AS blocked
+      `.execute(ctx.trx),
+    ]);
+
+    const baseCode = config.tiers[0]?.code ?? 'member';
+    const tiersFilter =
+      input.loyaltyTiers && input.loyaltyTiers.length > 0
+        ? [...new Set(input.loyaltyTiers)]
+        : config.tiers.slice(-2).map((t) => t.code);
+    const minLtv = input.minLtv !== undefined ? money(input.minLtv).toFixed(4) : null;
+    const repeatBuyer = input.repeatBuyer ?? null;
+
+    const includesUnprojected =
+      tiersFilter.includes(baseCode) && (minLtv === null || money(minLtv).lte(0)) && repeatBuyer !== true;
+
+    const countRes = await sql<{ cnt: string }>`
+      SELECT pg_catalog.count(*)::text AS cnt
+      FROM ludy_kernel.party p
+      LEFT JOIN ludy_crm.party_loyalty pl
+        ON pl.org_id = p.org_id
+       AND pl.party_id = p.id
+      WHERE p.org_id = ${ctx.orgId}::uuid
+        AND p.duplicate_of IS NULL
+        AND p.erased_at IS NULL
+        ${includesUnprojected ? sql`` : sql`AND pl.id IS NOT NULL`}
+        AND COALESCE(pl.effective_tier_code, ${baseCode}) = ANY(${tiersFilter}::text[])
+        ${minLtv !== null ? sql`AND COALESCE(pl.ltv_total, 0) >= ${minLtv}::numeric(20,4)` : sql``}
+        ${repeatBuyer === true ? sql`AND COALESCE(pl.order_count, 0) >= ${LOYALTY_REPEAT_BUYER_MIN_ORDERS}` : sql``}
+        ${repeatBuyer === false ? sql`AND COALESCE(pl.order_count, 0) < ${LOYALTY_REPEAT_BUYER_MIN_ORDERS}` : sql``}
+    `.execute(ctx.trx);
+
+    const tierLabels = tiersFilter
+      .map((code) => config.tiers.find((t) => t.code === code)?.name ?? code)
+      .slice(0, 5);
+
+    return {
+      matchedCount: Number(countRes.rows[0]?.cnt ?? '0'),
+      tierLabels,
+      minLtv: input.minLtv !== undefined ? trimDecimalString(input.minLtv) : null,
+      repeatBuyer,
+      currency: config.currency,
+      sellerName: tenant?.name?.trim() || 'Shop',
+      localizationPack: tenant?.localization_pack === 'global' ? 'global' : 'vn',
+      aiBlocked: gateResult.rows[0]?.blocked === true,
+    };
+  },
+});
+
+export const loyaltyCommands = [loyaltyTiersSave, loyaltyOverrideSet, loyaltyRecompute];
+export const loyaltyQueries = [
+  loyaltyTiersList,
+  loyaltyPartyGet,
+  crmSegmentLoyaltyParties,
+  crmMcpLoyaltyStatus,
+  crmWakeLoyalty,
+  loyaltySuggestMessageSource,
+  loyaltySuggestCampaignSource,
+];

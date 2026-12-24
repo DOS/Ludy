@@ -223,6 +223,7 @@ import { enrichMeetingSignalMatchSource, starterPlaybookSopNotes } from '@ludy/m
 import { sql } from 'kysely';
 import { AiBudgetExhaustedError, GITHUB_ISSUE_MATCH_CANDIDATES_MAX, withAiScope, type AiMeter, type BriefFacts, type BriefResult, type ProjectGithubIssueMatchCandidateInput, type ProjectTriageThreadAiPort, type WeeklyFacts, type WeeklyResult } from '@ludy/agent';
 import { IntentCache, matchContacts, suggestIntents, type ConversationAi, type ConversationReader } from './conversations-ai.ts';
+import { loyaltyAi, suggestLoyaltyCampaignForOrg, suggestLoyaltyMessageForParty } from './loyalty-ai.ts';
 import { conversationTaskTitleAi, suggestConversationTaskTitleWithDy } from './conversation-task-ai.ts';
 import { suggestCompanies, type CompanyAi } from './contact-company-ai.ts';
 import { wordReminder, type ReminderAi } from './payment-reminder-ai.ts';
@@ -2149,6 +2150,15 @@ export function createRpcHandler(
   const orderPaymentCoworker = orderPaymentAi(
     conversationReader?.orderPaymentReminderWords
       ? { orderPaymentReminderWords: conversationReader.orderPaymentReminderWords.bind(conversationReader) }
+      : null,
+    suggestionBudget(),
+  );
+  const loyaltyCoworker = loyaltyAi(
+    conversationReader?.loyaltyMessageWords || conversationReader?.loyaltyCampaignWords
+      ? {
+          ...(conversationReader.loyaltyMessageWords ? { loyaltyMessageWords: conversationReader.loyaltyMessageWords.bind(conversationReader) } : {}),
+          ...(conversationReader.loyaltyCampaignWords ? { loyaltyCampaignWords: conversationReader.loyaltyCampaignWords.bind(conversationReader) } : {}),
+        }
       : null,
     suggestionBudget(),
   );
@@ -6354,6 +6364,23 @@ export function createRpcHandler(
         pause: os.crm.retainers.pause.handler(crmCommand('crm.retainer.pause')),
         resume: os.crm.retainers.resume.handler(crmCommand('crm.retainer.resume')),
         cancel: os.crm.retainers.cancel.handler(crmCommand('crm.retainer.cancel')),
+      },
+      loyalty: {
+        tiers: os.crm.loyalty.tiers.handler(({ context }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.loyalty.tiers.list', {}, { actor, orgId })),
+        ),
+        saveTiers: os.crm.loyalty.saveTiers.handler(crmCommand('crm.loyalty.tiers.save')),
+        getParty: os.crm.loyalty.getParty.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.loyalty.party.get', input, { actor, orgId })),
+        ),
+        setOverride: os.crm.loyalty.setOverride.handler(crmCommand('crm.loyalty.override.set')),
+        recompute: os.crm.loyalty.recompute.handler(crmCommand('crm.loyalty.recompute')),
+        suggestMessage: os.crm.loyalty.suggestMessage.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => suggestLoyaltyMessageForParty(runtime, loyaltyCoworker, orgId, actor, input)),
+        ),
+        suggestCampaign: os.crm.loyalty.suggestCampaign.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => suggestLoyaltyCampaignForOrg(runtime, loyaltyCoworker, orgId, actor, input)),
+        ),
       },
       dealSetting: {
         get: os.crm.dealSetting.get.handler(({ context }) => inCrm(context, (orgId, actor) => runtime.query('crm.deal_setting.get', {}, { actor, orgId }))),

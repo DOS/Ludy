@@ -30,6 +30,7 @@ import {
   readPartyHygieneResult,
 } from '../components/crm-hygiene-badge.tsx';
 import { CreateDealDialog } from '../components/deal-create-dialog.tsx';
+import { LoyaltyTierBadge, PartyLoyaltyCard } from '../components/loyalty-badge.tsx';
 import { EditParty } from '../components/party-edit.tsx';
 import {
   PartyDetailWorkspace,
@@ -145,6 +146,7 @@ export function ContactDetailPage() {
 
   const org = useQuery(orpc.org.get.queryOptions());
   const canEdit = org.data?.role === 'owner' || org.data?.role === 'admin' || org.data?.role === 'member';
+  const canManage = org.data?.role === 'owner' || org.data?.role === 'admin';
   const stages = useQuery({ ...orpc.crm.pipeline.stages.queryOptions({ input: {} }), enabled: canEdit });
 
   const contactQuery = useQuery({
@@ -296,6 +298,9 @@ export function ContactDetailPage() {
               <h1 className="truncate text-2xl font-semibold tracking-tight text-foreground" data-testid="contact-detail-title">
                 {contact.name}
               </h1>
+              {contact.loyalty && (contact.loyalty.orderCount > 0 || contact.loyalty.isManualOverride) && (
+                <LoyaltyTierBadge loyalty={contact.loyalty} testId="contact-detail-loyalty-badge" />
+              )}
               {contact.kind === 'organization' && (
                 <Badge variant="outline" data-testid="contact-detail-kind-badge">
                   {t('kind.organization')}
@@ -520,6 +525,14 @@ export function ContactDetailPage() {
               />
             )}
           </Card>
+
+          <PartyLoyaltyCard
+            key={`loyalty-${contact.id}`}
+            partyId={contact.id}
+            canEdit={canEdit}
+            canManage={canManage}
+            initialLoyalty={contact.loyalty ?? null}
+          />
 
           {!editing && (
             <ContactLifecycleEditor

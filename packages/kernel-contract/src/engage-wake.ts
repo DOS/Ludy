@@ -33,6 +33,7 @@ export const ENGAGE_WAKE_READ_NAMES = [
   'crm.wake.due_back',
   'crm.wake.referrals',
   'crm.wake.zns_unknown',
+  'crm.wake.loyalty',
   'email.mcp.campaigns',
   'email.wake.facts',
   'social.wake.facts',
@@ -371,6 +372,29 @@ export const zEngageWakeCrmZnsUnknown = z.strictObject({
 });
 export type EngageWakeCrmZnsUnknown = z.infer<typeof zEngageWakeCrmZnsUnknown>;
 
+// crm.wake.loyalty (#12391): ids, decimal amounts, currency, and Vietnam calendar day only for
+// `engage.customer_tier_upgraded` and `engage.customer_near_tier`. Never returns customer names, tier names,
+// override reasons, emails, or phones. Company grants alone.
+const zEngageWakeCrmLoyaltyUpgradedItem = z.strictObject({
+  partyId: zId,
+  tierId: zId,
+  ltv: z.string().regex(/^-?(0|[1-9]\d{0,17})(\.\d{1,4})?$/),
+  currency: z.string().regex(/^[A-Z]{3}$/),
+  upgradedOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+});
+const zEngageWakeCrmLoyaltyNearTierItem = z.strictObject({
+  partyId: zId,
+  nextTierId: zId,
+  remaining: z.string().regex(/^-?(0|[1-9]\d{0,17})(\.\d{1,4})?$/),
+  currency: z.string().regex(/^[A-Z]{3}$/),
+  asOf: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+});
+export const zEngageWakeCrmLoyalty = z.strictObject({
+  upgraded: z.array(zEngageWakeCrmLoyaltyUpgradedItem).max(ENGAGE_WAKE_ROWS_MAX),
+  nearTier: z.array(zEngageWakeCrmLoyaltyNearTierItem).max(ENGAGE_WAKE_ROWS_MAX),
+});
+export type EngageWakeCrmLoyalty = z.infer<typeof zEngageWakeCrmLoyalty>;
+
 // Org's active Google Business Profile location review links (#8180): connectionId, plainLine displayName, and verified reviewUrl only.
 // plainLine caps at 120 Unicode code points (up to 240 UTF-16 code units with astral emoji), so Zod allows 240 UTF-16 units.
 const zReviewLinkItem = z.strictObject({
@@ -489,6 +513,8 @@ export const ENGAGE_WAKE_RULES = [
   { type: 'engage.customer_due_back', scope: 'ludy.engage.write' },
   { type: 'engage.referral_won', scope: 'ludy.engage.write' },
   { type: 'engage.zns_send_unknown', scope: 'ludy.engage.write' },
+  { type: 'engage.customer_tier_upgraded', scope: 'ludy.engage.write' },
+  { type: 'engage.customer_near_tier', scope: 'ludy.engage.write' },
   { type: 'engage.sales_week_ready', scope: 'ludy.engage.write' },
   { type: 'social.post_comment_new', scope: 'ludy.social.draft' },
   { type: 'social.post_failed', scope: 'ludy.social.draft' },

@@ -39,6 +39,7 @@ import {
   zEngageWakeConversations,
   zEngageWakeCrm,
   zEngageWakeCrmDueBack,
+  zEngageWakeCrmLoyalty,
   zEngageWakeCrmReferrals,
   zEngageWakeCrmReviewAsks,
   zEngageWakeCrmShipments,
@@ -58,6 +59,7 @@ import {
   type EngageWakeConversations,
   type EngageWakeCrm,
   type EngageWakeCrmDueBack,
+  type EngageWakeCrmLoyalty,
   type EngageWakeCrmReferrals,
   type EngageWakeCrmReviewAsks,
   type EngageWakeCrmShipments,
@@ -219,6 +221,44 @@ export function crmDueBackItems(read: EngageWakeCrmDueBack): LineWakeItem[] {
       due_on: r.dueOn,
     },
   }));
+}
+
+// Customer loyalty tier upgrade and near-next-tier wake rules (crm.wake.loyalty, #12391): zero-PII ids, decimal amount, currency word, and Vietnam day only.
+export function crmLoyaltyItems(read: EngageWakeCrmLoyalty): LineWakeItem[] {
+  const out: LineWakeItem[] = [];
+  for (const u of read.upgraded) {
+    const ltv = wakeAmount(u.ltv);
+    if (ltv !== null) {
+      out.push({
+        type: 'engage.customer_tier_upgraded',
+        key: `engage_customer_tier_upgraded:${u.partyId}:${u.tierId}:${u.upgradedOn}`,
+        data: {
+          party_id: u.partyId,
+          tier_id: u.tierId,
+          ltv,
+          currency: currencyWord(u.currency),
+          upgraded_on: u.upgradedOn,
+        },
+      });
+    }
+  }
+  for (const n of read.nearTier) {
+    const remaining = wakeAmount(n.remaining);
+    if (remaining !== null) {
+      out.push({
+        type: 'engage.customer_near_tier',
+        key: `engage_customer_near_tier:${n.partyId}:${n.nextTierId}:${n.asOf}`,
+        data: {
+          party_id: n.partyId,
+          next_tier_id: n.nextTierId,
+          remaining,
+          currency: currencyWord(n.currency),
+          as_of: n.asOf,
+        },
+      });
+    }
+  }
+  return out;
 }
 
 // Deal referral won wake rule (crm.wake.referrals, #8184): once per referred deal's first win day (`referral_won_at`).
@@ -507,7 +547,7 @@ async function readPages<T>(runtime: Runtime, name: string, base: Record<string,
 // `now` is the clock of the date rules (the occasion pack); a test pins it so a rule that depends on the calendar does not change its answer with the day the test runs.
 export function engageWakeFeed(runtime: Runtime, now: () => Date = () => new Date()): LineWakeFeed {
   return {
-    types: ['engage.conversation_new', 'engage.conversation_unanswered', 'engage.reply_window_closing', 'engage.quote_unanswered', 'engage.quote_paid', 'engage.quote_overdue', 'engage.order_unpaid', 'engage.booking_tomorrow', 'engage.booking_no_show', 'engage.email_campaign_sent', 'engage.email_marketing_paused', 'engage.email_welcome_missing', 'engage.review_new', 'engage.customer_quiet', 'engage.quote_viewed', 'engage.deal_stale', 'engage.channel_broken', 'engage.shipment_update', 'engage.order_unshipped', 'engage.lead_new', 'engage.review_ask_due', 'engage.contact_shared', 'engage.customer_due_back', 'engage.referral_won', 'engage.zns_send_unknown', 'engage.sales_week_ready', 'social.post_comment_new', 'social.post_failed', 'social.queue_low', 'social.occasion_ahead', 'ads.pace_over', 'ads.daily_cap_over', 'ads.monthly_cap_over', 'ads.autoboost_refused'],
+    types: ['engage.conversation_new', 'engage.conversation_unanswered', 'engage.reply_window_closing', 'engage.quote_unanswered', 'engage.quote_paid', 'engage.quote_overdue', 'engage.order_unpaid', 'engage.booking_tomorrow', 'engage.booking_no_show', 'engage.email_campaign_sent', 'engage.email_marketing_paused', 'engage.email_welcome_missing', 'engage.review_new', 'engage.customer_quiet', 'engage.quote_viewed', 'engage.deal_stale', 'engage.channel_broken', 'engage.shipment_update', 'engage.order_unshipped', 'engage.lead_new', 'engage.review_ask_due', 'engage.contact_shared', 'engage.customer_due_back', 'engage.customer_tier_upgraded', 'engage.customer_near_tier', 'engage.referral_won', 'engage.zns_send_unknown', 'engage.sales_week_ready', 'social.post_comment_new', 'social.post_failed', 'social.queue_low', 'social.occasion_ahead', 'ads.pace_over', 'ads.daily_cap_over', 'ads.monthly_cap_over', 'ads.autoboost_refused'],
     read: async (grant, plan) => {
       const out: LineWakeItem[] = [];
       const tracker: PassFaultTracker = { failed: new Map(), succeeded: new Set() };
@@ -695,6 +735,51 @@ export function engageWakeFeed(runtime: Runtime, now: () => Date = () => new Dat
           }
           if (suppressionOk) {
             out.push(...crmDueBackItems({ items: dueBack.items.filter((r) => !suppressed.has(r.partyId)) }));
+          }
+        }
+        // Customer loyalty tier upgrades & near-next-tier signals (#12391): zero-PII ids, amounts, and Vietnam day only.
+        // Post-filter partyIds through SYSTEM-only `kernel.mail.suppressed_parties` (fail-closed on error) so opted-out customers are never woken.
+        const loyalty = await readPages<EngageWakeCrmLoyalty>(
+          runtime,
+          'crm.wake.loyalty',
+          {},
+          grant,
+          plan,
+          (raw) => parsedOrNote('crm.wake.loyalty', grant, zEngageWakeCrmLoyalty, raw, tracker),
+          (pages) => ({
+            upgraded: pages.flatMap((p) => p.upgraded),
+            nearTier: pages.flatMap((p) => p.nearTier),
+          }),
+          (p) => p.upgraded.length >= ENGAGE_WAKE_ROWS_MAX || p.nearTier.length >= ENGAGE_WAKE_ROWS_MAX,
+          tracker,
+        );
+        if (loyalty && (loyalty.upgraded.length > 0 || loyalty.nearTier.length > 0)) {
+          const uniquePartyIds = [
+            ...new Set([...loyalty.upgraded.map((u) => u.partyId), ...loyalty.nearTier.map((n) => n.partyId)]),
+          ];
+          const suppressed = new Set<string>();
+          let suppressionOk = true;
+          try {
+            for (let i = 0; i < uniquePartyIds.length; i += SUPPRESSED_PARTIES_CHUNK_MAX) {
+              const chunk = uniquePartyIds.slice(i, i + SUPPRESSED_PARTIES_CHUNK_MAX);
+              const res = await runtime.query<{ suppressedPartyIds: string[] }>(
+                'kernel.mail.suppressed_parties',
+                { partyIds: chunk },
+                { actor: WAKE_ENGAGE_SYSTEM, orgId: grant.orgId },
+              );
+              for (const id of res.suppressedPartyIds) suppressed.add(id);
+            }
+          } catch {
+            console.warn(`[mcp-wake-engage] kernel.mail.suppressed_parties failed for ${grant.grantId.slice(0, 8)}: skipping loyalty wake items`);
+            suppressionOk = false;
+          }
+          if (suppressionOk) {
+            out.push(
+              ...crmLoyaltyItems({
+                upgraded: loyalty.upgraded.filter((u) => !suppressed.has(u.partyId)),
+                nearTier: loyalty.nearTier.filter((n) => !suppressed.has(n.partyId)),
+              }),
+            );
           }
         }
         // Deal referral won (#8184): ids and first-win Vietnam day only; wakes Dy once per referred deal so Dy can propose a thank-you.
