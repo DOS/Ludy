@@ -748,6 +748,21 @@ describe('Stage 42 S42-3 Web 3-Step Guided Payroll Run Wizard (#12352)', () => {
       expect(legacyPayload?.bonus).toBe('9000000');
       expect(legacyPayload?.advance).toBe('333333.5');
       expect(legacyPayload?.advanceFromRequests).toBe(true);
+
+      // Untouched unpaidLeaveDays must preserve freshly synced existingInputs value (never revert to stale initial)
+      const syncedExisting = { ...existing, unpaidLeaveDays: '2', unpaidLeaveFromLedger: true };
+      const syncedPayload = buildQuickAdjustInputsPayload(
+        syncedExisting,
+        { ...initial, bonus: '9500000' },
+        initial,
+        'VND',
+        'en',
+      );
+      expect(syncedPayload).not.toBeNull();
+      expect(syncedPayload?.bonus).toBe('9500000');
+      expect(syncedPayload?.unpaidLeaveDays).toBe('2');
+      expect(syncedPayload?.unpaidLeaveFromLedger).toBe(true);
+      expect(syncedPayload?.unpaidLeaveManualOverride).toBeUndefined();
     });
 
     it('builds /hr/employees?missing=payroll_blocking deep-link cleanly', () => {
@@ -1038,6 +1053,31 @@ describe('Stage 42 S42-3 Web 3-Step Guided Payroll Run Wizard (#12352)', () => {
         const advanceInput = container.querySelector('[data-testid="hr-guided-qa-advance"]');
         expect(bonusInput?.value).toBe('7000000');
         expect(advanceInput?.value).toBe('1000000');
+
+        // Leaving quick-adjust open, going back to Step 1, and running Sync All must close the stale form
+        apiMocks.guidedSyncAll.mockResolvedValueOnce({
+          runId: RUN_VN,
+          legalEntityId: LE_ID,
+          month: '2026-12',
+          openedRun: false,
+          fingerprint: FINGERPRINT,
+          totalUpdatedLines: 1,
+          totalSkippedManualOverrides: 0,
+          sources: [{ source: 'leave', status: 'synced', updatedLines: 1, skippedManualOverrides: 0 }],
+        });
+        const step1Tab = container.querySelector('[data-testid="hr-guided-step-tab-1"]');
+        await act(async () => {
+          step1Tab?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+        });
+        const syncBtn = container.querySelector('[data-testid="hr-guided-sync-all-btn"]');
+        await act(async () => {
+          syncBtn?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+        });
+        const step2Tab = container.querySelector('[data-testid="hr-guided-step-tab-2"]');
+        await act(async () => {
+          step2Tab?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+        });
+        expect(container.querySelector('[data-testid="hr-guided-quick-adjust-form"]')).toBeNull();
       } finally {
         await domHarness.teardownScopedDom();
       }
@@ -1143,6 +1183,10 @@ describe('Stage 42 S42-3 Web 3-Step Guided Payroll Run Wizard (#12352)', () => {
         expect(container.querySelector('[data-testid="hr-guided-publish-retry-alert"]')).toBeNull();
         expect(container.querySelector('[data-testid="hr-guided-publish-result"]')?.textContent).toContain(
           'Receipts published: 2',
+        );
+        // Non-zero skipped/failed/suppressed email count is surfaced clearly alongside the summary
+        expect(container.querySelector('[data-testid="hr-guided-publish-skipped-emails"]')?.textContent).toContain(
+          '1 missing email',
         );
       } finally {
         await domHarness.teardownScopedDom();
@@ -1934,6 +1978,18 @@ describe('Stage 42 S42-3 Web 3-Step Guided Payroll Run Wizard (#12352)', () => {
         expect(container.querySelector('[data-testid="hr-guided-month-input"]')?.value).toBe('2025-11');
         expect(container.querySelector('[data-testid="hr-guided-step3-panel"]')).toBeTruthy();
         expect(container.querySelector('[data-testid="hr-guided-approve-btn"]')?.getAttribute('disabled')).toBeNull();
+
+        // Toggling to Advanced and back to Guided preserves the prior-month draft runId
+        const advancedBtn = container.querySelector('[data-testid="hr-payroll-mode-advanced"]');
+        await act(async () => {
+          advancedBtn?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+        });
+        expect(container.querySelector('[data-testid="hr-guided-payroll-wizard"]')).toBeNull();
+        const guidedBtn = container.querySelector('[data-testid="hr-payroll-mode-guided"]');
+        await act(async () => {
+          guidedBtn?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+        });
+        expect(container.querySelector('[data-testid="hr-guided-month-input"]')?.value).toBe('2025-11');
 
         // Trigger a failed refetch while stale data remains cached -> inline refresh error appears & Approve disables
         await act(async () => {

@@ -288,8 +288,14 @@ export function buildQuickAdjustInputsPayload(
 
   const next: Record<string, unknown> = { ...existingInputs };
   next.bonus = bonus;
-  next.unpaidLeaveDays = values.unpaidLeaveDays.trim();
-  if (values.unpaidLeaveDays.trim() !== initial.unpaidLeaveDays.trim()) {
+  const unpaidChanged = values.unpaidLeaveDays.trim() !== initial.unpaidLeaveDays.trim();
+  const existingUnpaid = existingInputs.unpaidLeaveDays;
+  next.unpaidLeaveDays = unpaidChanged
+    ? values.unpaidLeaveDays.trim()
+    : typeof existingUnpaid === 'string' && existingUnpaid !== ''
+      ? existingUnpaid
+      : '0';
+  if (unpaidChanged) {
     next.unpaidLeaveFromLedger = false;
     next.unpaidLeaveManualOverride = true;
   }
@@ -579,6 +585,11 @@ export function HrGuidedPayrollWizard({
         await invalidateAll();
         return;
       }
+      quickInitKeyRef.current = null;
+      setEditingLineId(null);
+      setQuickForm(null);
+      setQuickInitial(null);
+      setQuickInvalid(false);
       setSelectedRunId(res.runId);
       setMonthDraft(null);
       setSyncResult(res);
@@ -2279,14 +2290,50 @@ export function HrGuidedPayrollWizard({
 
                 {/* Zero-PII Publish Counter Summary */}
                 {visiblePublishResult && (
-                  <Notice data-testid="hr-guided-publish-result">
-                    {t('step3.publishResultSummary', {
-                      receipts: String(visiblePublishResult.receiptsPublished),
-                      receiptsExisting: String(visiblePublishResult.receiptsAlreadyPublished),
-                      emails: String(visiblePublishResult.emailsQueued),
-                      chat: String(visiblePublishResult.chatQueued),
-                    })}
-                  </Notice>
+                  <div className="space-y-2" data-testid="hr-guided-publish-result">
+                    <Notice>
+                      {t('step3.publishResultSummary', {
+                        receipts: String(visiblePublishResult.receiptsPublished),
+                        receiptsExisting: String(visiblePublishResult.receiptsAlreadyPublished),
+                        emails: String(visiblePublishResult.emailsQueued),
+                        chat: String(visiblePublishResult.chatQueued),
+                      })}
+                    </Notice>
+                    {visiblePublishResult.emailsSkippedFailed +
+                      visiblePublishResult.emailsSuppressed +
+                      visiblePublishResult.emailsSkippedNoEmail >
+                      0 && (
+                      <div
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs"
+                        data-testid="hr-guided-publish-skipped-emails"
+                      >
+                        <span className="text-foreground">
+                          {t('step3.publishSkippedEmailsNote', {
+                            failed: String(visiblePublishResult.emailsSkippedFailed),
+                            suppressed: String(visiblePublishResult.emailsSuppressed),
+                            noEmail: String(visiblePublishResult.emailsSkippedNoEmail),
+                          })}
+                        </span>
+                        {onSwitchToAdvanced && (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className={PHONE_TARGET}
+                            onClick={() =>
+                              onSwitchToAdvanced({
+                                runId: visiblePublishResult.runId,
+                                anchor: 'hr-payroll-payslips',
+                              })
+                            }
+                            data-testid="hr-guided-open-email-panel-btn"
+                          >
+                            {t('step3.openEmailPanelBtn')}
+                          </Button>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 )}
 
                 {/* Primary Step 3 CTA */}

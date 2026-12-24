@@ -4773,6 +4773,8 @@ export const en = {
         retryPublishBtn: 'Retry payslip delivery',
         publishNowBtn: 'Publish / send payslips',
         publishResultSummary: 'Receipts published: {receipts} ({receiptsExisting} already published) · Emails queued: {emails} · Telegram queued: {chat}',
+        publishSkippedEmailsNote: 'Emails not sent: {failed} prior failed, {suppressed} suppressed, {noEmail} missing email.',
+        openEmailPanelBtn: 'Open payslip email panel',
         handoffHeading: 'Payout & accounting handoff',
         handoffSubtitleVn: 'Jump directly to bank salary export, per-employee VietQR, or Finance ledger settlement.',
         handoffSubtitleGlobal: 'Jump directly to MFA-gated generic CSV bank payout export, English payslip PDFs, or multi-currency GL posting.',

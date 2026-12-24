@@ -4802,6 +4802,8 @@ export const vi = {
         retryPublishBtn: 'Thử phát hành lại phiếu lương',
         publishNowBtn: 'Phát hành / gửi bổ sung phiếu lương',
         publishResultSummary: 'Biên nhận mới: {receipts} (đã có {receiptsExisting}) · Email xếp hàng: {emails} · Thông báo Telegram: {chat}',
+        publishSkippedEmailsNote: 'Email chưa gửi: {failed} lỗi trước đó, {suppressed} đã chặn, {noEmail} thiếu email.',
+        openEmailPanelBtn: 'Mở bảng email phiếu lương',
         handoffHeading: 'Bàn giao chi trả & hạch toán',
         handoffSubtitleVn: 'Chuyển nhanh sang công cụ chuyển khoản ngân hàng, VietQR hoặc đề xuất hạch toán sổ cái.',
         handoffSubtitleGlobal: 'Chuyển nhanh sang xuất tệp CSV ngân hàng (MFA), tải phiếu lương PDF tiếng Anh và đề xuất hạch toán sổ cái đa tiền tệ.',

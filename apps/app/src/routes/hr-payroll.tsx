@@ -2353,7 +2353,6 @@ export function HrPayrollContent({ orgSlug: orgSlugProp }: { orgSlug?: string | 
   );
   const [explicitMode, setExplicitMode] = useState<HrGuidedPayrollMode | null>(initialGuided.mode);
   const [pinnedDefaultMode, setPinnedDefaultMode] = useState<HrGuidedPayrollMode | null>(null);
-  const [pinnedDefaultRunId, setPinnedDefaultRunId] = useState<string | null>(null);
   const [guidedStep, setGuidedStep] = useState<HrGuidedPayrollStep | null>(initialGuided.step);
   const [guidedRunId, setGuidedRunId] = useState<string | null>(initialGuided.runId);
   const [deductionRulesOpen, setDeductionRulesOpen] = useState(false);
@@ -2546,6 +2545,9 @@ export function HrPayrollContent({ orgSlug: orgSlugProp }: { orgSlug?: string | 
   const handleSwitchToAdvanced = useCallback(
     (opts?: { runId?: string | null; anchor?: string | null }) => {
       setExplicitMode('advanced');
+      if (opts?.runId) {
+        setGuidedRunId(opts.runId);
+      }
       syncPayrollGuidedUrl('advanced', null, null);
       const targetAnchor = opts?.anchor?.replace(/^#/, '') ?? null;
       const targetRunId = opts?.runId ?? null;
@@ -2584,7 +2586,9 @@ export function HrPayrollContent({ orgSlug: orgSlugProp }: { orgSlug?: string | 
     : null;
   if (pinnedDefaultMode === null && (list.isSuccess || list.isError)) {
     setPinnedDefaultMode(computedDefaultMode);
-    setPinnedDefaultRunId(priorMonthDraftRunId);
+    if (guidedRunId === null && priorMonthDraftRunId !== null) {
+      setGuidedRunId(priorMonthDraftRunId);
+    }
   }
   const defaultModeResolved = explicitMode !== null || pinnedDefaultMode !== null || !list.isPending;
   const activeMode: HrGuidedPayrollMode = explicitMode ?? pinnedDefaultMode ?? computedDefaultMode;
@@ -2785,8 +2789,6 @@ export function HrPayrollContent({ orgSlug: orgSlugProp }: { orgSlug?: string | 
                 className={PHONE_TARGET}
                 onClick={() => {
                   setExplicitMode('advanced');
-                  setGuidedRunId(null);
-                  setGuidedStep(null);
                   syncPayrollGuidedUrl('advanced', null, null);
                 }}
                 data-testid="hr-payroll-mode-advanced"
@@ -2801,7 +2803,7 @@ export function HrPayrollContent({ orgSlug: orgSlugProp }: { orgSlug?: string | 
               orgSlug={orgSlugProp}
               legalEntities={entities}
               initialStep={guidedStep}
-              initialRunId={guidedRunId ?? (explicitMode === null ? pinnedDefaultRunId : null)}
+              initialRunId={guidedRunId}
               isGlobalOrg={isGlobalOrg}
               orgCurrency={orgCurrency}
               isOwnerOrAdmin={isOwnerOrAdmin}
