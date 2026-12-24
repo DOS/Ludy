@@ -269,7 +269,9 @@ export function PartyLoyaltyCard({
       {summary && (
         <div className="space-y-1">
           <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
-            {summary.nextTierName && summary.amountToNextTier ? (
+            {summary.nextTierName &&
+            summary.amountToNextTier &&
+            !/^0+(?:\.0+)?$/.test(summary.amountToNextTier) ? (
               <span data-testid="party-loyalty-next-tier">
                 {t('nextTierProgress', {
                   amount: f.money(summary.amountToNextTier, summary.currency),

@@ -8983,9 +8983,21 @@ export function createRpcHandler(
       ),
       unmarkDuplicate: os.parties.unmarkDuplicate.handler(({ context, input }) =>
         inOrg(context, async (orgId, actor) => {
+          let formerKeeperId: string | null = null;
+          try {
+            const before = await runtime.query<{ partyId: string }>('crm.loyalty.party.get', { partyId: input.partyId }, { actor, orgId });
+            if (before.partyId && before.partyId !== input.partyId) {
+              formerKeeperId = before.partyId;
+            }
+          } catch {
+            // Best-effort lookup when CRM module is disabled or party is unknown.
+          }
           const res = await runtime.execute<{ partyId: string }>('kernel.party.unmark_duplicate', input, { actor, orgId });
           try {
             await runtime.execute('crm.loyalty.recompute', { partyId: res.partyId }, { actor, orgId });
+            if (formerKeeperId && formerKeeperId !== res.partyId) {
+              await runtime.execute('crm.loyalty.recompute', { partyId: formerKeeperId }, { actor, orgId });
+            }
           } catch {
             // Best-effort projection refresh; live loyalty reads also group by COALESCE(duplicate_of, party_id).
           }

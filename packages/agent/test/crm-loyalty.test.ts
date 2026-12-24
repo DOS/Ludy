@@ -167,6 +167,16 @@ describe('crm-loyalty wording guards and deterministic parity (#12391)', () => {
     expect(enMsg).toContain('USD');
     expect(enMsg).not.toContain('more to unlock');
 
+    // Manual override below earned spend yields amountToNextTier = '0': omit "0 more to unlock" line in both VI and EN.
+    const viZeroGap = buildFallbackLoyaltyMessage({ ...SAMPLE_MSG_VI, amountToNextTier: '0' });
+    expect(viZeroGap).not.toContain('Còn thiếu');
+    const enZeroGap = buildFallbackLoyaltyMessage({
+      ...SAMPLE_MSG_EN,
+      nextTierName: 'Gold',
+      amountToNextTier: '0.00',
+    });
+    expect(enZeroGap).not.toContain('more to unlock');
+
     const viCamp = buildFallbackLoyaltyCampaign(SAMPLE_CAMPAIGN_VI);
     expect(viCamp.subject).toBe(LOYALTY_CAMPAIGN_TEMPLATES.vi.subject);
     expect(viCamp.body).toContain('Vàng, VIP');

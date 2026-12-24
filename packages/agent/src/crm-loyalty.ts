@@ -240,24 +240,31 @@ function formatLoyaltyAmount(amount: string, currency: string, locale: LoyaltyWo
   return formatted;
 }
 
+function isPositiveDecimalString(value: string | null | undefined): value is string {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  return trimmed.length > 0 && !/^0+(?:\.0+)?$/.test(trimmed);
+}
+
 export function composeLoyaltyMessage(facts: LoyaltyMessageFacts, words: LoyaltyMessageWords): string {
   const lines: string[] = [words.lead, ''];
+  const positiveGap = isPositiveDecimalString(facts.amountToNextTier) ? facts.amountToNextTier : null;
   if (facts.locale === 'en') {
     lines.push(`Current tier: ${facts.tierName}`);
     lines.push(
       `Total spend: ${formatLoyaltyAmount(facts.ltvTotal, facts.currency, 'en')} (${facts.orderCount} ${facts.orderCount === 1 ? 'order' : 'orders'})`,
     );
-    if (facts.nextTierName && facts.amountToNextTier) {
+    if (facts.nextTierName && positiveGap) {
       lines.push(
-        `${formatLoyaltyAmount(facts.amountToNextTier, facts.currency, 'en')} more to unlock ${facts.nextTierName}`,
+        `${formatLoyaltyAmount(positiveGap, facts.currency, 'en')} more to unlock ${facts.nextTierName}`,
       );
     }
   } else {
     lines.push(`Hạng hiện tại: ${facts.tierName}`);
     lines.push(`Tổng chi tiêu: ${formatLoyaltyAmount(facts.ltvTotal, facts.currency, 'vi')} (${facts.orderCount} đơn)`);
-    if (facts.nextTierName && facts.amountToNextTier) {
+    if (facts.nextTierName && positiveGap) {
       lines.push(
-        `Còn thiếu ${formatLoyaltyAmount(facts.amountToNextTier, facts.currency, 'vi')} để lên hạng ${facts.nextTierName}`,
+        `Còn thiếu ${formatLoyaltyAmount(positiveGap, facts.currency, 'vi')} để lên hạng ${facts.nextTierName}`,
       );
     }
   }

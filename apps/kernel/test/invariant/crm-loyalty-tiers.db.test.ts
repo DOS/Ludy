@@ -762,5 +762,56 @@ suite('Customer Loyalty Tiers, Repeat-Buyer LTV, AI Kill Switches & PDPL Invaria
     expect(Number(remA?.tiers ?? 1)).toBe(0);
     expect(Number(remA?.loyalties ?? 1)).toBe(0);
     expect(Number(remB?.loyalties ?? 0)).toBeGreaterThanOrEqual(1);
+
+    // 5. Rejects tier minSpend exceeding numeric(20,4) integer precision (17+ integer digits -> 422, never 22003 500).
+    const overflowErr = await refusal(
+      rt.execute(
+        'crm.loyalty.tiers.save',
+        {
+          windowMode: 'rolling_12m',
+          tiers: [
+            { code: 'member', name: 'Member', minSpend: '0', accentColor: 'slate' },
+            { code: 'mega', name: 'Mega', minSpend: '10000000000000000', accentColor: 'violet' },
+          ],
+        },
+        { actor: asUser(orgB.owner), orgId: orgB.orgId, idempotencyKey: randomUUID() },
+      ),
+    );
+    expect(overflowErr.status).toBe(422);
+
+    // 6. Concurrent tier removal + sales order + manual override serialize via strict org->party->tiers lock order (zero 40P01 deadlocks).
+    await rt.execute(
+      'crm.loyalty.override.set',
+      { partyId: buyerB, tierCode: 'silver', reason: 'Before concurrent tier save' },
+      { actor: asUser(orgB.owner), orgId: orgB.orgId, idempotencyKey: randomUUID() },
+    );
+    const concurrentResults = await Promise.all([
+      rt.execute(
+        'crm.loyalty.tiers.save',
+        {
+          windowMode: 'rolling_12m',
+          tiers: [
+            { code: 'member', name: 'Member', minSpend: '0', accentColor: 'slate' },
+            { code: 'vip', name: 'VIP', minSpend: '2000', accentColor: 'violet' },
+          ],
+        },
+        { actor: asUser(orgB.owner), orgId: orgB.orgId, idempotencyKey: randomUUID() },
+      ),
+      rt.execute<SalesOrder>(
+        'crm.sales_order.create_direct',
+        {
+          partyId: buyerB,
+          currency: 'USD',
+          lines: [{ kind: 'item', description: 'Concurrent order', unit: 'item', quantity: '1', unitPrice: '300', vatRate: '0%' }],
+        },
+        { actor: asUser(orgB.member), orgId: orgB.orgId, idempotencyKey: randomUUID() },
+      ),
+      rt.execute(
+        'crm.loyalty.override.set',
+        { partyId: buyerB, tierCode: 'vip', reason: 'Concurrent VIP override' },
+        { actor: asUser(orgB.owner), orgId: orgB.orgId, idempotencyKey: randomUUID() },
+      ),
+    ]);
+    expect(concurrentResults).toHaveLength(3);
   });
 });

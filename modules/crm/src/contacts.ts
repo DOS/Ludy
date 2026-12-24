@@ -96,7 +96,7 @@ const companyIs: FieldCondition = (op, value) =>
 
 // The condition of each field of the `crm.party` scope over the party table (alias p). A contact "has an open deal" when a
 // deal of it sits in an open stage (not Won or Lost); deals are the crm module's own tables (step K1).
-export function contactFields(opts?: { loyaltyConfig?: EffectiveLoyaltyConfig; now?: Date }): Record<string, FieldCondition> {
+export function contactFields(opts?: { loyaltyConfig?: EffectiveLoyaltyConfig; useLoyaltyJoin?: boolean }): Record<string, FieldCondition> {
   return {
     search: searchContacts,
     kind: valueIs(sql`p.kind`),
@@ -112,16 +112,14 @@ export function contactFields(opts?: { loyaltyConfig?: EffectiveLoyaltyConfig; n
     target_tier: (_op, value) =>
       sql<boolean>`EXISTS (SELECT 1 FROM ludy_crm.party_profile pp WHERE pp.org_id = p.org_id AND pp.party_id = p.id AND pp.target_tier = ${value as string})`,
     loyalty_tier: (op, value) => {
-      let effectiveExpr;
-      if (opts?.loyaltyConfig) {
-        const cfg = opts.loyaltyConfig;
-        const cutoff = new Date((opts.now ?? new Date()).getTime() - 365 * 86_400_000);
-        const liveSpendExpr = sql`(SELECT COALESCE(pg_catalog.sum(so.total), 0)::numeric(28,4) FROM ludy_crm.sales_order so JOIN ludy_kernel.party op ON op.org_id = so.org_id AND op.id = so.party_id WHERE so.org_id = p.org_id AND COALESCE(op.duplicate_of, op.id) = p.id AND so.status = 'confirmed' AND so.cancelled_at IS NULL AND so.currency = ${cfg.currency} AND (${cfg.windowMode === 'lifetime'} OR so.confirmed_at >= ${cutoff}::timestamptz))`;
-        const manualCodeExpr = sql`(SELECT lt.code FROM ludy_crm.party_loyalty pl JOIN ludy_crm.loyalty_tier lt ON lt.org_id = pl.org_id AND lt.id = pl.manual_tier_id WHERE pl.org_id = p.org_id AND pl.party_id = p.id)`;
-        effectiveExpr = buildEffectiveTierSql(cfg.tiers, liveSpendExpr, manualCodeExpr);
-      } else {
-        effectiveExpr = sql`COALESCE((SELECT pl.effective_tier_code FROM ludy_crm.party_loyalty pl WHERE pl.org_id = p.org_id AND pl.party_id = p.id), COALESCE((SELECT lt.code FROM ludy_crm.loyalty_tier lt WHERE lt.org_id = p.org_id ORDER BY lt.min_spend ASC, lt.position ASC LIMIT 1), 'member'))`;
-      }
+      const effectiveExpr =
+        opts?.loyaltyConfig && opts.useLoyaltyJoin
+          ? buildEffectiveTierSql(
+              opts.loyaltyConfig.tiers,
+              sql`COALESCE(loa.qualifying_spend, 0::numeric(28,4))`,
+              sql`lmlt.code`,
+            )
+          : sql`COALESCE((SELECT pl.effective_tier_code FROM ludy_crm.party_loyalty pl WHERE pl.org_id = p.org_id AND pl.party_id = p.id), COALESCE((SELECT lt.code FROM ludy_crm.loyalty_tier lt WHERE lt.org_id = p.org_id ORDER BY lt.min_spend ASC, lt.position ASC LIMIT 1), 'member'))`;
       if (op === 'in') {
         const codes = Array.isArray(value) ? value.map(String) : [String(value)];
         return sql<boolean>`${effectiveExpr} = ANY(${codes}::text[])`;
@@ -262,10 +260,11 @@ export const contactList = defineQuery({
     // A query has no command clock: one read takes the process clock once, for "created within the last N days" and rolling_12m loyalty.
     const now = new Date();
     const loyaltyConfig = await loadEffectiveLoyaltyConfig(ctx);
+    const hasLoyaltyTierFilter = filters.all.some((c) => c.field === 'loyalty_tier');
     const where = filterCondition(
       'crm.party',
       filters,
-      contactFields({ loyaltyConfig, now }),
+      contactFields({ loyaltyConfig, useLoyaltyJoin: hasLoyaltyTierFilter }),
       { me, today: vietnamToday(now), now },
       crmCustomFieldFilterResolver('party', sql`p.id`, sql`p.org_id`, sql`p.kind`),
     );
@@ -293,15 +292,48 @@ export const contactList = defineQuery({
     const archiveDefault: Expression<SqlBool> =
       hasArchivedFilter || input.includeArchived === true ? sql<boolean>`true` : sql<boolean>`pp.archived_at IS NULL`;
 
-    const result = await sql<Row>`
-      SELECT ${CONTACT_DETAILS_SELECT}, (${by.text}) AS sort_value
-      FROM ludy_kernel.party p
-      LEFT JOIN ludy_kernel.party c0 ON c0.org_id = p.org_id AND c0.id = p.company_id
-      LEFT JOIN ludy_kernel.party c ON c.org_id = c0.org_id AND c.id = coalesce(c0.duplicate_of, c0.id)
-      LEFT JOIN ludy_crm.party_profile pp ON pp.org_id = p.org_id AND pp.party_id = p.id
-      WHERE p.org_id = ${ctx.orgId}::uuid AND p.duplicate_of IS NULL AND ${archiveDefault} AND ${where} AND ${after}
-      ORDER BY ${sql.join(order, sql`, `)}
-      LIMIT ${limit + 1}`.execute(ctx.trx);
+    const loyaltyCutoff = new Date(now.getTime() - 365 * 86_400_000);
+    const result = hasLoyaltyTierFilter
+      ? await sql<Row>`
+          WITH loyalty_order_agg AS (
+            SELECT
+              COALESCE(op.duplicate_of, op.id) AS party_id,
+              COALESCE(
+                pg_catalog.sum(so.total) FILTER (
+                  WHERE ${loyaltyConfig.windowMode === 'lifetime'} OR so.confirmed_at >= ${loyaltyCutoff}::timestamptz
+                ),
+                0
+              )::numeric(28,4) AS qualifying_spend
+            FROM ludy_crm.sales_order so
+            JOIN ludy_kernel.party op
+              ON op.org_id = so.org_id
+             AND op.id = so.party_id
+            WHERE so.org_id = ${ctx.orgId}::uuid
+              AND so.status = 'confirmed'
+              AND so.cancelled_at IS NULL
+              AND so.currency = ${loyaltyConfig.currency}
+            GROUP BY COALESCE(op.duplicate_of, op.id)
+          )
+          SELECT ${CONTACT_DETAILS_SELECT}, (${by.text}) AS sort_value
+          FROM ludy_kernel.party p
+          LEFT JOIN loyalty_order_agg loa ON loa.party_id = p.id
+          LEFT JOIN ludy_crm.party_loyalty lpl ON lpl.org_id = p.org_id AND lpl.party_id = p.id
+          LEFT JOIN ludy_crm.loyalty_tier lmlt ON lmlt.org_id = lpl.org_id AND lmlt.id = lpl.manual_tier_id
+          LEFT JOIN ludy_kernel.party c0 ON c0.org_id = p.org_id AND c0.id = p.company_id
+          LEFT JOIN ludy_kernel.party c ON c.org_id = c0.org_id AND c.id = coalesce(c0.duplicate_of, c0.id)
+          LEFT JOIN ludy_crm.party_profile pp ON pp.org_id = p.org_id AND pp.party_id = p.id
+          WHERE p.org_id = ${ctx.orgId}::uuid AND p.duplicate_of IS NULL AND ${archiveDefault} AND ${where} AND ${after}
+          ORDER BY ${sql.join(order, sql`, `)}
+          LIMIT ${limit + 1}`.execute(ctx.trx)
+      : await sql<Row>`
+          SELECT ${CONTACT_DETAILS_SELECT}, (${by.text}) AS sort_value
+          FROM ludy_kernel.party p
+          LEFT JOIN ludy_kernel.party c0 ON c0.org_id = p.org_id AND c0.id = p.company_id
+          LEFT JOIN ludy_kernel.party c ON c.org_id = c0.org_id AND c.id = coalesce(c0.duplicate_of, c0.id)
+          LEFT JOIN ludy_crm.party_profile pp ON pp.org_id = p.org_id AND pp.party_id = p.id
+          WHERE p.org_id = ${ctx.orgId}::uuid AND p.duplicate_of IS NULL AND ${archiveDefault} AND ${where} AND ${after}
+          ORDER BY ${sql.join(order, sql`, `)}
+          LIMIT ${limit + 1}`.execute(ctx.trx);
 
     const rows = result.rows.slice(0, limit);
     const last = rows.at(-1);

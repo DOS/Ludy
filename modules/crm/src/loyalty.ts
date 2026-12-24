@@ -508,7 +508,7 @@ export async function recomputePartyLoyaltyInTrx(
   partyId: string,
   opts: {
     userId?: string | null;
-    manualOverride?: { tierId: string | null; tierCode: string | null; reason: string | null };
+    manualOverride?: { tierCode: string | null; reason: string | null };
     recordUpgrades?: boolean;
   } = {},
 ): Promise<PartyLoyaltySummary | null> {
@@ -521,11 +521,19 @@ export async function recomputePartyLoyaltyInTrx(
   const canonicalId = partyRes.rows[0]?.canonical_id;
   if (!canonicalId) return null;
 
-  // Serialize against concurrent org-wide recomputes (shared org lock) and per-party concurrent order/override writes.
+  // Strict global lock order across all loyalty paths: org -> party -> tiers -> row locks.
   await sql`SELECT pg_catalog.pg_advisory_xact_lock_shared(pg_catalog.hashtextextended(${orgLoyaltyLockKey(ctx.orgId)}, 0))`.execute(ctx.trx);
   await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${partyLoyaltyLockKey(ctx.orgId, canonicalId)}, 0))`.execute(ctx.trx);
 
   const tiers = await ensureLoyaltyTiersSeeded(ctx, opts.userId ?? null);
+  let resolvedOverrideTierId: string | null = null;
+  if (opts.manualOverride !== undefined && opts.manualOverride.tierCode !== null) {
+    const matched = tiers.find((t) => t.code === opts.manualOverride!.tierCode);
+    if (!matched || !matched.id) {
+      throw new DomainError('VALIDATION', 422, 'Không tìm thấy hạng thành viên đã chọn');
+    }
+    resolvedOverrideTierId = matched.id;
+  }
   const windowMode = tiers[0]?.windowMode ?? 'rolling_12m';
   const currency = tiers[0]?.currency ?? (await loadOrgBaseCurrency(ctx));
   const windowCutoff = new Date(ctx.now.getTime() - ROLLING_WINDOW_DAYS * DAY_MS);
@@ -590,8 +598,8 @@ export async function recomputePartyLoyaltyInTrx(
   let updatedBy: string | null = existing?.updated_by ?? opts.userId ?? null;
 
   if (opts.manualOverride !== undefined) {
-    manualTierId = opts.manualOverride.tierId;
-    manualOverrideReason = opts.manualOverride.reason;
+    manualTierId = resolvedOverrideTierId;
+    manualOverrideReason = resolvedOverrideTierId !== null ? opts.manualOverride.reason : null;
     updatedBy = opts.userId ?? null;
   }
 
@@ -1074,6 +1082,8 @@ export const loyaltyTiersSave = defineCommand({
   access: MANAGERS,
   handler: async (ctx, input): Promise<LoyaltyTierListResult> => {
     const userId = assertHumanManager(ctx.actor);
+    // Strict global lock order: exclusive org lock first, then tiers lock, then table rows.
+    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${orgLoyaltyLockKey(ctx.orgId)}, 0))`.execute(ctx.trx);
     await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`crm.loyalty.tiers:${ctx.orgId}`}, 0))`.execute(ctx.trx);
 
     const currency = await loadOrgBaseCurrency(ctx);
@@ -1199,23 +1209,10 @@ export const loyaltyOverrideSet = defineCommand({
   target: (input) => ({ type: 'crm.party_loyalty', id: input.partyId }),
   handler: async (ctx, input): Promise<PartyLoyaltySummary> => {
     const userId = assertHumanManager(ctx.actor);
-    const tiers = await ensureLoyaltyTiersSeeded(ctx, userId);
-
-    let tierId: string | null = null;
-    let tierCode: string | null = null;
-    if (input.tierCode !== null) {
-      const matched = tiers.find((t) => t.code === input.tierCode);
-      if (!matched) {
-        throw new DomainError('VALIDATION', 422, 'Không tìm thấy hạng thành viên đã chọn');
-      }
-      tierId = matched.id;
-      tierCode = matched.code;
-    }
-
-    const reason = tierId !== null ? (input.reason?.trim() || null) : null;
+    const reason = input.tierCode !== null ? (input.reason?.trim() || null) : null;
     const summary = await recomputePartyLoyaltyInTrx(ctx, input.partyId, {
       userId,
-      manualOverride: { tierId, tierCode, reason },
+      manualOverride: { tierCode: input.tierCode, reason },
     });
     if (!summary) {
       throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy liên hệ hoặc công ty này');
@@ -1223,15 +1220,15 @@ export const loyaltyOverrideSet = defineCommand({
 
     ctx.audit({
       partyId: summary.partyId,
-      manualTierCode: tierCode,
+      manualTierCode: summary.manualTierCode,
       effectiveTierCode: summary.tierCode,
-      cleared: tierId === null,
+      cleared: summary.manualTierCode === null,
     });
     await ctx.activity(
       'kernel.party',
       summary.partyId,
-      tierId === null ? 'loyalty.override_cleared' : 'loyalty.override_set',
-      tierId === null ? 'Đã gỡ ghi đè hạng thành viên' : `Đã ghi đè hạng thành viên thành ${summary.tierName}`,
+      summary.manualTierCode === null ? 'loyalty.override_cleared' : 'loyalty.override_set',
+      summary.manualTierCode === null ? 'Đã gỡ ghi đè hạng thành viên' : `Đã ghi đè hạng thành viên thành ${summary.tierName}`,
     );
 
     return summary;
@@ -1316,17 +1313,19 @@ export const crmSegmentLoyaltyParties = defineQuery({
       WHERE p.org_id = ${ctx.orgId}::uuid
         AND p.duplicate_of IS NULL
         AND p.erased_at IS NULL
+        ${input.afterPartyId !== undefined ? sql`AND p.id > ${input.afterPartyId}::uuid` : sql``}
         ${tiersFilter !== null ? sql`AND ${effectiveTierExpr} = ANY(${tiersFilter}::text[])` : sql``}
         ${minLtv !== null ? sql`AND COALESCE(oa.ltv_total, 0::numeric(28,4)) >= ${minLtv}::numeric(28,4)` : sql``}
         ${repeatBuyer === true ? sql`AND COALESCE(oa.order_count, 0) >= ${LOYALTY_REPEAT_BUYER_MIN_ORDERS}` : sql``}
         ${repeatBuyer === false ? sql`AND COALESCE(oa.order_count, 0) < ${LOYALTY_REPEAT_BUYER_MIN_ORDERS}` : sql``}
       ORDER BY p.id
-      LIMIT ${LOYALTY_SEGMENT_MAX_PARTIES}
+      LIMIT ${LOYALTY_SEGMENT_MAX_PARTIES + 1}
     `.execute(ctx.trx);
 
-    const canonicalIds = canonicalRes.rows.map((r) => r.party_id);
+    const hasMore = canonicalRes.rows.length > LOYALTY_SEGMENT_MAX_PARTIES;
+    const canonicalIds = canonicalRes.rows.slice(0, LOYALTY_SEGMENT_MAX_PARTIES).map((r) => r.party_id);
     if (canonicalIds.length === 0) {
-      return zCrmSegmentLoyaltyPartiesResult.parse({ partyIds: [] });
+      return zCrmSegmentLoyaltyPartiesResult.parse({ partyIds: [], nextAfterPartyId: null });
     }
 
     // Expand to include merged duplicate party IDs so contact_point.party_id matches email records linked to duplicates.
@@ -1336,11 +1335,11 @@ export const crmSegmentLoyaltyParties = defineQuery({
       WHERE p.org_id = ${ctx.orgId}::uuid
         AND (p.id = ANY(${canonicalIds}::uuid[]) OR p.duplicate_of = ANY(${canonicalIds}::uuid[]))
       ORDER BY p.id
-      LIMIT ${LOYALTY_SEGMENT_MAX_PARTIES}
     `.execute(ctx.trx);
 
     return zCrmSegmentLoyaltyPartiesResult.parse({
       partyIds: expandedRes.rows.map((r) => r.id),
+      nextAfterPartyId: hasMore ? canonicalIds[canonicalIds.length - 1] ?? null : null,
     });
   },
 });

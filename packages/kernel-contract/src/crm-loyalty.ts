@@ -20,6 +20,9 @@ export const zLoyaltyTierCode = z.string().trim().regex(LOYALTY_TIER_CODE_PATTER
 export const LOYALTY_AMOUNT_PATTERN = /^\d{1,24}(?:\.\d{1,4})?$/;
 export const zLoyaltyAmount = z.string().trim().regex(LOYALTY_AMOUNT_PATTERN, 'non-negative decimal string');
 
+export const LOYALTY_TIER_MIN_SPEND_PATTERN = /^\d{1,16}(?:\.\d{1,4})?$/;
+export const zLoyaltyTierMinSpend = z.string().trim().regex(LOYALTY_TIER_MIN_SPEND_PATTERN, 'non-negative decimal string up to 16 integer digits');
+
 export const LOYALTY_CURRENCY_PATTERN = /^[A-Z]{3}$/;
 const zLoyaltyCurrency = z.string().regex(LOYALTY_CURRENCY_PATTERN, 'ISO 4217 currency code');
 
@@ -68,7 +71,7 @@ export const zLoyaltyTierView = z.strictObject({
   id: zId.nullable(),
   code: zLoyaltyTierCode,
   name: z.string().min(1).max(LOYALTY_TIER_NAME_MAX),
-  minSpend: zLoyaltyAmount,
+  minSpend: zLoyaltyTierMinSpend,
   currency: zLoyaltyCurrency,
   windowMode: zLoyaltyWindowMode,
   accentColor: zLoyaltyAccentColor,
@@ -87,7 +90,7 @@ export type LoyaltyTierListResult = z.infer<typeof zLoyaltyTierListResult>;
 export const zLoyaltyTierSaveItem = z.strictObject({
   code: zLoyaltyTierCode,
   name: z.string().trim().min(1).max(LOYALTY_TIER_NAME_MAX),
-  minSpend: zLoyaltyAmount,
+  minSpend: zLoyaltyTierMinSpend,
   accentColor: zLoyaltyAccentColor,
 });
 export type LoyaltyTierSaveItem = z.infer<typeof zLoyaltyTierSaveItem>;
@@ -229,6 +232,7 @@ export const zCrmSegmentLoyaltyPartiesInput = z
     loyaltyTiers: z.array(zLoyaltyTierCode).min(1).max(LOYALTY_TIERS_MAX).optional(),
     minLtv: zLoyaltyAmount.optional(),
     repeatBuyer: z.boolean().optional(),
+    afterPartyId: zId.optional(),
   })
   .refine(
     (v) => v.loyaltyTiers !== undefined || v.minLtv !== undefined || v.repeatBuyer !== undefined,
@@ -238,6 +242,7 @@ export type CrmSegmentLoyaltyPartiesInput = z.infer<typeof zCrmSegmentLoyaltyPar
 
 export const zCrmSegmentLoyaltyPartiesResult = z.strictObject({
   partyIds: z.array(zId),
+  nextAfterPartyId: zId.nullable().optional(),
 });
 export type CrmSegmentLoyaltyPartiesResult = z.infer<typeof zCrmSegmentLoyaltyPartiesResult>;
 
