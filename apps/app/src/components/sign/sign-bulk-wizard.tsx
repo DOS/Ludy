@@ -41,6 +41,12 @@ import {
   type SignTemplateSummary,
 } from '../../lib/sign-api.ts';
 import {
+  analyzeBulkPreflight,
+  buildPreflightErrorRowsCsv,
+  cleanBulkDraftRows,
+  cleanBulkParsedTable,
+} from '../../features/sign/bulk-csv-preflight.ts';
+import {
   BulkFileParseError,
   applyServerHeaderSuggestions,
   buildMappedBulkDraftRows,
@@ -56,6 +62,7 @@ import {
 } from '../../lib/sign-bulk-csv.ts';
 import { toast } from '../../lib/toast.ts';
 import { CoworkerAttribution, ProposalSurface } from '../proposal-surface.tsx';
+import { SignBulkPreflightPanel, formatPreflightRowIssue } from './SignBulkPreflightPanel.tsx';
 import { VyInviteComposer } from './vy-invite-composer.tsx';
 import { StepUpPrompt } from '../two-factor.tsx';
 import { DataTable, Empty, ErrorText, ListSkeleton, LoadError } from '../ui.tsx';
@@ -113,17 +120,20 @@ export function SignBulkWizard({
   onBatchCreated,
 }: SignBulkWizardProps) {
   const t = useTranslations('sign.bulk');
+  const preflightT = useTranslations('sign.bulk.preflight');
   const locale = useLocale() === 'en' ? 'en' : 'vi';
 
   const [step, setStep] = useState<WizardStep>(1);
   const [sourceMode, setSourceMode] = useState<SourceMode>('file');
   const [parsedFile, setParsedFile] = useState<{
+    sourceSeq: number;
     name: string;
     kind: 'csv' | 'xlsx';
     table: ParsedCsv;
   } | null>(null);
   const [fileError, setFileError] = useState<string | null>(null);
   const [columnMapping, setColumnMapping] = useState<(BulkTargetField | null)[]>([]);
+  const [lastCleanSummary, setLastCleanSummary] = useState<string | null>(null);
 
   const [crmSearch, setCrmSearch] = useState('');
   const [debouncedCrmSearch, setDebouncedCrmSearch] = useState('');
@@ -153,6 +163,7 @@ export function SignBulkWizard({
   const [vyCheckedFingerprint, setVyCheckedFingerprint] = useState<string | null>(null);
 
   const initializedTplRef = useRef<string | null>(null);
+  const lastGuessedKeyRef = useRef<string | null>(null);
   const pendingCreateRef = useRef<{ fingerprint: string; payload: SignBulkCreateInput } | null>(null);
   const fileReadSeqRef = useRef(0);
   const checkSeqRef = useRef(0);
@@ -201,6 +212,7 @@ export function SignBulkWizard({
       setRequireEmailOtp(eligibility.targetRole.requireEmailOtp);
     }
     setConfirmedFingerprint(null);
+    setLastCleanSummary(null);
     setSubmitError(null);
     stepUpTokenRef.current += 1;
     setStepUpToken(null);
@@ -211,10 +223,18 @@ export function SignBulkWizard({
     setVyCheckedFingerprint(null);
   }, [templateDetail, eligibility]);
 
-  // Re-guess mappings whenever template merge variables change on an already loaded spreadsheet.
+  // Re-guess mappings only when a new spreadsheet loads or template merge variables change
+  // (in-place pre-flight row cleanup preserves sourceSeq and keeps user/Vy column mappings intact).
   useEffect(() => {
-    if (!parsedFile) return;
+    if (!parsedFile) {
+      lastGuessedKeyRef.current = null;
+      return;
+    }
+    const guessKey = `${parsedFile.sourceSeq}|${mergeVariables.join('|')}`;
+    if (lastGuessedKeyRef.current === guessKey) return;
+    lastGuessedKeyRef.current = guessKey;
     setColumnMapping(guessBulkColumnMapping(parsedFile.table.header, mergeVariables));
+    setLastCleanSummary(null);
     checkSeqRef.current += 1;
     setVyCheckState(null);
     setVyCheckDismissed(false);
@@ -331,6 +351,29 @@ export function SignBulkWizard({
         requireMergeValues: Boolean(eligibility?.hasSourceDocx && mergeVariables.length > 0),
       }),
     [activeDraftRows, deliveryMode, requireEmailOtp, mergeVariables, eligibility?.hasSourceDocx],
+  );
+
+  const preflightReport = useMemo(
+    () =>
+      analyzeBulkPreflight({
+        rows: activeDraftRows,
+        rawTable: sourceMode === 'file' ? (parsedFile?.table ?? null) : null,
+        columnMapping: sourceMode === 'file' ? columnMapping : undefined,
+        deliveryMode,
+        requireEmailOtp,
+        mergeVariables,
+        requireMergeValues: Boolean(eligibility?.hasSourceDocx && mergeVariables.length > 0),
+      }),
+    [
+      activeDraftRows,
+      sourceMode,
+      parsedFile?.table,
+      columnMapping,
+      deliveryMode,
+      requireEmailOtp,
+      mergeVariables,
+      eligibility?.hasSourceDocx,
+    ],
   );
 
   const recipientsFingerprint = useMemo(
@@ -455,11 +498,13 @@ export function SignBulkWizard({
     const seq = ++fileReadSeqRef.current;
     checkSeqRef.current += 1;
     setFileError(null);
+    setLastCleanSummary(null);
     setVyCheckState(null);
     setVyCheckDismissed(false);
     setVyCheckedFingerprint(null);
     if (!file) {
       setIsParsingFile(false);
+      lastGuessedKeyRef.current = null;
       setParsedFile(null);
       setColumnMapping([]);
       return;
@@ -469,11 +514,13 @@ export function SignBulkWizard({
       const table = await parseBulkSpreadsheetFile(file);
       if (seq !== fileReadSeqRef.current) return;
       const kind: 'csv' | 'xlsx' = isBulkSpreadsheetXlsx(file) ? 'xlsx' : 'csv';
-      setParsedFile({ name: file.name, kind, table });
+      lastGuessedKeyRef.current = `${seq}|${mergeVariables.join('|')}`;
+      setParsedFile({ sourceSeq: seq, name: file.name, kind, table });
       setColumnMapping(guessBulkColumnMapping(table.header, mergeVariables));
       setSourceMode('file');
     } catch (error) {
       if (seq !== fileReadSeqRef.current) return;
+      lastGuessedKeyRef.current = null;
       setParsedFile(null);
       setColumnMapping([]);
       if (error instanceof BulkFileParseError) {
@@ -486,6 +533,96 @@ export function SignBulkWizard({
         setIsParsingFile(false);
       }
     }
+  };
+
+  const handlePreflightAutoClean = () => {
+    const buildSummary = (trimmedRows: number, removedDuplicates: number): string => {
+      if (trimmedRows > 0 && removedDuplicates > 0) {
+        return preflightT('cleanSummaryBoth', {
+          trimmedRows: String(trimmedRows),
+          removedDuplicates: String(removedDuplicates),
+        });
+      }
+      if (trimmedRows > 0) {
+        return preflightT('cleanSummaryTrimOnly', { trimmedRows: String(trimmedRows) });
+      }
+      if (removedDuplicates > 0) {
+        return preflightT('cleanSummaryDedupeOnly', { removedDuplicates: String(removedDuplicates) });
+      }
+      return preflightT('cleanNothingToFix');
+    };
+
+    if (sourceMode === 'file' && parsedFile) {
+      const cleaned = cleanBulkParsedTable(parsedFile.table, columnMapping);
+      const summary = buildSummary(cleaned.trimmedRows, cleaned.removedDuplicateRows);
+      setLastCleanSummary(summary);
+      if (!cleaned.changed) {
+        toast(summary);
+        return;
+      }
+      setParsedFile((prev) => (prev ? { ...prev, table: cleaned.table } : prev));
+      setPreviewPage(0);
+      setConfirmedFingerprint(null);
+      checkSeqRef.current += 1;
+      setVyCheckState(null);
+      setVyCheckDismissed(false);
+      setVyCheckedFingerprint(null);
+      toast(summary);
+      return;
+    }
+
+    if (sourceMode === 'crm') {
+      const cleaned = cleanBulkDraftRows(selectedCrmRows);
+      const summary = buildSummary(cleaned.trimmedRows, cleaned.removedDuplicateRows);
+      setLastCleanSummary(summary);
+      if (!cleaned.changed) {
+        toast(summary);
+        return;
+      }
+      if (cleaned.removedCrmPartyIds.length > 0) {
+        const dropSet = new Set(cleaned.removedCrmPartyIds);
+        setSelectedCrmIds((prev) => prev.filter((id) => !dropSet.has(id)));
+        setSelectedCrmContactsMap((prev) => {
+          const next = { ...prev };
+          for (const id of cleaned.removedCrmPartyIds) {
+            delete next[id];
+          }
+          return next;
+        });
+      }
+      setCrmMergeOverrides((prev) => {
+        const next: Record<string, Record<string, string>> = {};
+        for (const row of cleaned.rows) {
+          if (row.crmPartyId && Object.keys(row.mergeValues).length > 0) {
+            next[row.crmPartyId] = { ...row.mergeValues };
+          }
+        }
+        return Object.keys(next).length > 0 ? next : prev;
+      });
+      setPreviewPage(0);
+      setConfirmedFingerprint(null);
+      checkSeqRef.current += 1;
+      setVyCheckState(null);
+      setVyCheckDismissed(false);
+      setVyCheckedFingerprint(null);
+      toast(summary);
+    }
+  };
+
+  const handleDownloadPreflightErrorsCsv = () => {
+    if (preflightReport.errorRows === 0) return;
+    const csv = buildPreflightErrorRowsCsv({
+      report: preflightReport,
+      locale,
+      formatIssue: (issue) => formatPreflightRowIssue(issue, preflightT),
+      rawTable: sourceMode === 'file' ? (parsedFile?.table ?? null) : null,
+      mergeVariables,
+    });
+    const baseName = parsedFile?.name
+      ? parsedFile.name.replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9_-]+/g, '-').slice(0, 48)
+      : 'bulk-send';
+    downloadBulkCsvFile(`${baseName || 'bulk-send'}-error-rows.csv`, csv);
+    toast(preflightT('downloadedErrorsToast', { count: String(preflightReport.errorRows) }));
   };
 
   const handleDownloadSample = () => {
@@ -927,7 +1064,10 @@ export function SignBulkWizard({
                   aria-selected={sourceMode === 'file'}
                   variant={sourceMode === 'file' ? 'default' : 'outline'}
                   className="min-h-11"
-                  onClick={() => setSourceMode('file')}
+                  onClick={() => {
+                    setLastCleanSummary(null);
+                    setSourceMode('file');
+                  }}
                   data-testid="sign-bulk-source-tab-file"
                 >
                   {t('sourceTabFile')}
@@ -943,6 +1083,7 @@ export function SignBulkWizard({
                       fileReadSeqRef.current += 1;
                       setIsParsingFile(false);
                     }
+                    setLastCleanSummary(null);
                     setSourceMode('crm');
                   }}
                   data-testid="sign-bulk-source-tab-crm"
@@ -983,13 +1124,24 @@ export function SignBulkWizard({
                   </ErrorText>
                 ) : null}
                 {parsedFile ? (
-                  <p className="text-xs font-medium text-foreground" aria-live="polite" data-testid="sign-bulk-file-loaded">
-                    {t('selectedFileInfo', {
-                      name: parsedFile.name,
-                      rows: String(parsedFile.table.rows.length),
-                      cols: String(parsedFile.table.header.length),
-                    })}
-                  </p>
+                  <div className="space-y-1">
+                    <p className="text-xs font-medium text-foreground" aria-live="polite" data-testid="sign-bulk-file-loaded">
+                      {t('selectedFileInfo', {
+                        name: parsedFile.name,
+                        rows: String(parsedFile.table.rows.length),
+                        cols: String(parsedFile.table.header.length),
+                      })}
+                    </p>
+                    {preflightReport.errorRows > 0 || preflightReport.extraWhitespaceRows > 0 ? (
+                      <p className="text-xs text-muted-foreground" aria-live="polite" data-testid="sign-bulk-step2-preflight-hint">
+                        {preflightT('step2PreviewHint', {
+                          errors: String(preflightReport.errorRows),
+                          duplicates: String(preflightReport.duplicateEmailRows),
+                          whitespace: String(preflightReport.extraWhitespaceRows),
+                        })}
+                      </p>
+                    ) : null}
+                  </div>
                 ) : null}
               </div>
             ) : (
@@ -1158,6 +1310,7 @@ export function SignBulkWizard({
                           value={current}
                           onChange={(e) => {
                             const val = e.target.value as BulkTargetField | '';
+                            setLastCleanSummary(null);
                             setColumnMapping((prev) => {
                               const next = [...prev];
                               if (val) {
@@ -1192,6 +1345,13 @@ export function SignBulkWizard({
                 ) : null}
               </div>
             ) : null}
+
+            <SignBulkPreflightPanel
+              report={preflightReport}
+              onAutoClean={handlePreflightAutoClean}
+              onDownloadErrorCsv={handleDownloadPreflightErrorsCsv}
+              lastCleanSummary={lastCleanSummary}
+            />
 
             <div className="space-y-3 border-t border-border pt-4">
               <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
