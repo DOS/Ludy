@@ -3571,10 +3571,11 @@
       ],
       "required": [
         "conversationId",
+        "currency",
         "lines",
         "messageId"
       ],
-      "inputSchemaSha256": "f0564dd2d7e65009a68f0c20768cb9575b8e275b2a238e1162bc86fbbec7865a",
+      "inputSchemaSha256": "93e1d87cfe62a1b9aa690e534fb44731a64e0f2ee878ad7770023f0b3529f790",
       "outputSchemaSha256": "6a2710beeaa48f59a51090fd0cef183c79a1cdfb81024d63db444a755920ade3"
     },
     {
