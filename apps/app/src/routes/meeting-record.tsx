@@ -34,6 +34,10 @@ import {
 import { ImportAutoClaim } from '../components/meeting-import-claim.tsx';
 import { MeetingLive } from '../components/meeting-live.tsx';
 import { MeetingLiveAsk } from '../components/meeting-live-ask.tsx';
+import {
+  MeetingRecordPlaybookChecklist,
+  MeetingRecordPlaybookPicker,
+} from '../components/meeting-playbook-studio.tsx';
 import { editNotes, notesSaveInput, withinNotesLimit, type NotesDraft } from '../components/meeting-notes.tsx';
 import { MeetingSeries } from '../components/meeting-series.tsx';
 import { RecordingNotice } from '../components/recording-notice.tsx';
@@ -62,6 +66,7 @@ import {
   sanitizeScratchpadForCopy,
   type ScratchpadQuickTag,
 } from '../lib/meeting-record-workbench.ts';
+import type { MeetingPlaybook } from '../lib/meeting-playbooks.ts';
 import { copyPlainText } from '../lib/open-actions-filters.ts';
 import { installedModules, useModulesVersion } from '../lib/org-modules.ts';
 import { toast } from '../lib/toast.ts';
@@ -688,6 +693,8 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
   const [visibility, setVisibility] = useState<MeetingVisibility>('attendees');
   // The minutes template (A4, #3162): the general summary unless the recorder picks another; changeable later on the meeting's page.
   const [summaryTemplate, setSummaryTemplate] = useState<BuiltInSummaryTemplate>('general');
+  const [selectedPlaybookId, setSelectedPlaybookId] = useState<string>('');
+  const [tickedPlaybookCues, setTickedPlaybookCues] = useState<ReadonlySet<number>>(() => new Set());
   const [context, setContext] = useState<MeetingContextValue>(() => ({
     projectId: normalizePrefillId(prefill.projectId),
     partyId: normalizePrefillId(prefill.partyId),
@@ -743,6 +750,8 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
     setUploadAudioFile(null);
     setUploadVideoFile(null);
     setFormError(null);
+    setSelectedPlaybookId('');
+    setTickedPlaybookCues(new Set());
     // Project, customer and deal ids picked in the org left do not exist in this one.
     setContext({
       projectId: normalizePrefillId(prefill.projectId),
@@ -839,10 +848,33 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
     setSelectedAgenda(null);
     setTitle((current) => (current.trim() === prevTitle.trim() ? '' : current));
   };
+  const handleSelectPlaybook = (playbook: MeetingPlaybook | null) => {
+    if (titleLocked) return;
+    setSelectedPlaybookId(playbook?.id ?? '');
+    setTickedPlaybookCues(new Set());
+    if (playbook) {
+      setSummaryTemplate(playbook.baseTemplate);
+    }
+  };
+  const handleTogglePlaybookCue = (index: number) => {
+    setTickedPlaybookCues((prev) => {
+      const next = new Set(prev);
+      if (next.has(index)) next.delete(index);
+      else next.add(index);
+      return next;
+    });
+  };
   const [elapsed, setElapsed] = useState(0);
   const [recoverable, setRecoverable] = useState<RecordingMeta[]>([]);
   const busyId = recorder.busyId;
   const activeMeetingId = typeof recorder.meetingId === 'string' && recorder.meetingId !== '' ? recorder.meetingId : null;
+  const prevActiveMeetingIdRef = useRef<string | null>(activeMeetingId);
+  useEffect(() => {
+    if (prevActiveMeetingIdRef.current !== activeMeetingId) {
+      prevActiveMeetingIdRef.current = activeMeetingId;
+      setTickedPlaybookCues(new Set());
+    }
+  }, [activeMeetingId]);
   const flushScratchpadRef = useRef<(() => Promise<boolean>) | null>(null);
 
   const store = useMemo<ChunkStore | null>(() => {
@@ -1354,15 +1386,24 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
                 </NativeSelect>
               </div>
             </div>
-            <div className="min-w-0 space-y-1">
-              <Label htmlFor="record-template">{t('templates.label')}</Label>
-              <NativeSelect id="record-template" className="w-full min-w-0" value={summaryTemplate} onChange={(e) => setSummaryTemplate(e.target.value as BuiltInSummaryTemplate)} disabled={uploadMeetingCreated}>
-                {MEETING_SUMMARY_TEMPLATES.map((code) => (
-                  <NativeSelectOption key={code} value={code}>
-                    {t(`templates.names.${code}`)}
-                  </NativeSelectOption>
-                ))}
-              </NativeSelect>
+            <div className="min-w-0 space-y-2">
+              <div className="min-w-0 space-y-1">
+                <Label htmlFor="record-template">{t('templates.label')}</Label>
+                <NativeSelect id="record-template" className="w-full min-w-0" value={summaryTemplate} onChange={(e) => setSummaryTemplate(e.target.value as BuiltInSummaryTemplate)} disabled={uploadMeetingCreated}>
+                  {MEETING_SUMMARY_TEMPLATES.map((code) => (
+                    <NativeSelectOption key={code} value={code}>
+                      {t(`templates.names.${code}`)}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              </div>
+              <MeetingRecordPlaybookPicker
+                orgSlug={slug}
+                userId={userId}
+                selectedPlaybookId={selectedPlaybookId}
+                onSelectPlaybook={handleSelectPlaybook}
+                disabled={titleLocked}
+              />
             </div>
             <MeetingContextPickers
               idPrefix="record-context"
@@ -1498,6 +1539,19 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
       {recording && activeMeetingId !== null && (
         <div className="space-y-4">
           <LiveScratchpad key={activeMeetingId} meetingId={activeMeetingId} elapsedMs={elapsed} flushRef={flushScratchpadRef} />
+          <MeetingRecordPlaybookChecklist
+            key={`playbook-checklist-${activeMeetingId}`}
+            orgSlug={slug}
+            userId={userId}
+            meetingTitle={cleanedTitle}
+            selectedPlaybookId={selectedPlaybookId}
+            onSelectPlaybookId={(nextId) => {
+              setSelectedPlaybookId(nextId);
+              setTickedPlaybookCues(new Set());
+            }}
+            tickedCues={tickedPlaybookCues}
+            onToggleCue={handleTogglePlaybookCue}
+          />
           {recorder.liveNotes === true && (
             <MeetingLive meetingId={activeMeetingId} liveNotes={true} isRecorder={true} />
           )}
