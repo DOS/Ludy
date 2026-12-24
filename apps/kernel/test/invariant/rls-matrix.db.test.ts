@@ -204,8 +204,7 @@ const PENDING_TABLES = new Set<string>([
   // #11938 Step 0 -> Step 1: ludy_crm.pipeline graduated to active RLS checks.
   // #12122 (Wave D2, graduated from Step 0 #12140): ludy_crm.custom_field_definition and ludy_crm.custom_field_value graduated to active RLS checks.
   // #12304 (Wave E2, graduated from Step 0 #12317): ludy_crm.retainer and ludy_crm.retainer_cycle graduated to active RLS checks.
-  // #12303 (Wave E1, Step 0): public capability-token link table for confirmed Sales Order tracking/payment page (/-/order#<token>); SHA-256 token hash only, column-level UPDATE (revoked_at, revoked_by), RESTRICTIVE insert/update policies. Lands before its migration.
-  'ludy_crm.sales_order_link',
+  // #12303 (Wave E1, graduated from Step 0 #12323): ludy_crm.sales_order_link graduated to active RLS checks.
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',
   'ludy_email.opt_in_token',
@@ -3307,7 +3306,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // #12303 (Wave E1, step 0): public capability-token link for a confirmed sales order tracking/payment page (/-/order#<token>), storing SHA-256 token hash only, column-level GRANT UPDATE (revoked_at, revoked_by), and RESTRICTIVE human/system insert and update policies. Lands in PENDING_TABLES before its migration.
+  // #12303 (Wave E1, graduated from Step 0 #12323): public capability-token link for a confirmed sales order tracking/payment page (/-/order#<token>), storing SHA-256 token hash only, column-level GRANT UPDATE (revoked_at, revoked_by), and RESTRICTIVE human/system insert and update policies.
   'ludy_crm.sales_order_link': {
     noInsertControl: 'a link is made for a confirmed sales order, which needs a sent quote (or direct order command), so the own-org insert control cannot build its setup as a login role; crm-order-payment-link.db.test.ts tests the link insert as the runtime login',
     make: (o) => {

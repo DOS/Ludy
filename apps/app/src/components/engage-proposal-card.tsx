@@ -39,7 +39,7 @@ function screenOf(
     const postId = fields.find((f) => f.key === "postId")?.value;
     return postId ? { to: "social", postId, label: "engageOpenPost" } : null;
   }
-  if (kind === "email.reply_suppress" || kind === "crm.sales_order_create_direct") {
+  if (kind === "email.reply_suppress" || kind === "crm.sales_order_create_direct" || kind === "crm.order_payment_link_send") {
     const threadId = fields.find(
       (f) => f.key === "conversationId" && UUID_TEXT.test(f.value),
     )?.value;
@@ -77,6 +77,7 @@ const KIND_KEYS = [
   "crm_sales_order_create_direct",
   "crm_sales_order_deliver",
   "crm_sales_order_cancel",
+  "crm_order_payment_link_send",
   "crm_custom_field_fill",
   "crm_retainer_renewal",
   "social_post_submit",
@@ -134,6 +135,7 @@ const FIELD_KEYS = [
   "due",
   "sendAt",
   "orderId",
+  "message",
   "lineNo",
   "quantity",
   "deliveredOn",
@@ -286,6 +288,8 @@ const ABOUT_KEYS = [
   "orderStockLinks",
   "customFieldTarget",
   "customFieldUpdates",
+  "paymentStatus",
+  "paymentCode",
   "retainerTitle",
   "retainerCadence",
   "renewalDate",

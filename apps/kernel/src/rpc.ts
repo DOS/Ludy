@@ -627,6 +627,7 @@ import { prepareProjectWorkloadRebalanceAssist, projectWorkloadAi } from './proj
 import { prepareProjectDeliveryInsights, projectDeliveryInsightsAi } from './project-delivery-insights-ai.ts';
 import { quoteAi, suggestQuoteForDeal } from './quote-ai.ts';
 import { chatOrderAi, suggestChatOrderForConversation } from './chat-order-ai.ts';
+import { draftOrderPaymentReminderForOrder, orderPaymentAi } from './order-payment-ai.ts';
 import {
   analyzeSignAuditReadiness,
   analyzeSignPacketConsistency,
@@ -2139,6 +2140,12 @@ export function createRpcHandler(
   const quoteCoworker = quoteAi(conversationReader?.quoteLines ? { quoteLines: conversationReader.quoteLines.bind(conversationReader) } : null, suggestionBudget());
   const chatOrderCoworker = chatOrderAi(
     conversationReader?.chatOrderDraft ? { chatOrderDraft: conversationReader.chatOrderDraft.bind(conversationReader) } : null,
+    suggestionBudget(),
+  );
+  const orderPaymentCoworker = orderPaymentAi(
+    conversationReader?.orderPaymentReminderWords
+      ? { orderPaymentReminderWords: conversationReader.orderPaymentReminderWords.bind(conversationReader) }
+      : null,
     suggestionBudget(),
   );
 
@@ -6480,6 +6487,17 @@ export function createRpcHandler(
         cancel: os.crm.salesOrders.cancel.handler(crmCommand('crm.sales_order.cancel')),
         deliver: os.crm.salesOrders.deliver.handler(crmOptionalKeyCommand('crm.sales_order.deliver')),
         undeliver: os.crm.salesOrders.undeliver.handler(crmCommand('crm.sales_order.undeliver')),
+        createLink: os.crm.salesOrders.createLink.handler(crmCommand('crm.sales_order.link_create')),
+        revokeLink: os.crm.salesOrders.revokeLink.handler(crmCommand('crm.sales_order.link_revoke')),
+        paymentInfo: os.crm.salesOrders.paymentInfo.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.sales_order.payment_info', input, { actor, orgId })),
+        ),
+        confirmPayment: os.crm.salesOrders.confirmPayment.handler(crmCommand('crm.sales_order.confirm_payment')),
+        dismissPaymentProposal: os.crm.salesOrders.dismissPaymentProposal.handler(crmCommand('crm.sales_order.dismiss_payment_proposal')),
+        syncPaymentMatches: os.crm.salesOrders.syncPaymentMatches.handler(crmCommand('crm.sales_order.sync_payment_matches')),
+        draftPaymentReminder: os.crm.salesOrders.draftPaymentReminder.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => draftOrderPaymentReminderForOrder(runtime, orderPaymentCoworker, orgId, actor, input)),
+        ),
         ghnConfig: os.crm.salesOrders.ghnConfig.handler(({ context }) => inCrm(context, (orgId, actor) => runtime.query('crm.shipping.ghn_config', {}, { actor, orgId }))),
         connectGhn: os.crm.salesOrders.connectGhn.handler(({ context, input }) =>
           inCrm(context, async (orgId, actor) => {

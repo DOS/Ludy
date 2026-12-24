@@ -9,7 +9,7 @@ export type PaymentCollectionProviderKey = z.infer<typeof zPaymentCollectionProv
 export const zPaymentCollectionCurrency = z.enum(['VND']);
 export type PaymentCollectionCurrencyKey = z.infer<typeof zPaymentCollectionCurrency>;
 
-export const zPaymentCollectionReferenceKind = z.enum(['invoice', 'quote', 'deposit', 'manual']);
+export const zPaymentCollectionReferenceKind = z.enum(['invoice', 'quote', 'sales_order', 'deposit', 'manual']);
 export type PaymentCollectionReferenceKindKey = z.infer<typeof zPaymentCollectionReferenceKind>;
 
 export const zPaymentCollectionIntentStatus = z.enum(['pending', 'partial', 'paid', 'cancelled', 'expired']);

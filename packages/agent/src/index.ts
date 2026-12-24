@@ -190,6 +190,7 @@ export * from './marketplace-stock-anomaly.ts';
 export * from './einvoice-reason.ts';
 export * from './quote-lines.ts';
 export * from './chat-order-suggest.ts';
+export * from './order-payment-reminder.ts';
 export * from './crm-followup.ts';
 export * from './crm-retainer-renewal.ts';
 export * from './meeting-brief.ts';

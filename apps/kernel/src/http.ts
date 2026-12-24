@@ -389,6 +389,7 @@ import {
   runKioskStatus,
 } from './hr-kiosk-http.ts';
 import { QuoteAcceptError, quoteAcceptPublic, quoteDeclinePublic, quoteLogo, quoteView, readLogoFile, QUOTE_ACCEPTS_PER_MINUTE, QUOTE_DECLINES_PER_MINUTE, QUOTE_LOGO_READS_MAX, QUOTE_VIEWS_PER_MINUTE } from './quote-link.ts';
+import { orderLogo, orderView, ORDER_LOGO_READS_MAX, ORDER_VIEWS_PER_MINUTE } from './order-link.ts';
 import { reportView, REPORT_VIEWS_PER_MINUTE } from './report-link.ts';
 import { registerSignDossierRoutes } from './sign-dossier-http.ts';
 import {
@@ -998,6 +999,10 @@ export interface HttpDeps {
   quoteLogoLimit?: RateLimiter;
   // How many logo reads (a stored file read whole into memory) run at once in this process, across every client (#2814). Unset: QUOTE_LOGO_READS_MAX.
   quoteLogoReads?: ConcurrencyLimiter;
+  // The public sales order tracking/payment page's budgets per client (#12303). Unset: ORDER_VIEWS_PER_MINUTE / ORDER_LOGO_READS_MAX.
+  orderLimit?: RateLimiter;
+  orderLogoLimit?: RateLimiter;
+  orderLogoReads?: ConcurrencyLimiter;
   // Plan entitlements lookup used to fail closed on disabled or un-entitled modules on public edge routes (#3324).
   billing?: SignBilling;
   // Per-client, per-token-hash, and bounded PDF read concurrency limiters for public eSign routes (#3324).
@@ -3672,6 +3677,62 @@ export function createHttpApp(deps: HttpDeps) {
         if (!image) return c.json({ code: 'QUOTE_LINK_INVALID', message: 'Liên kết báo giá không hợp lệ, đã bị thu hồi hoặc đã hết hạn' }, 404);
         return new Response(body(image.bytes), {
           headers: { 'content-type': image.contentType, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer', 'x-content-type-options': 'nosniff', 'content-security-policy': "default-src 'none'; sandbox" },
+        });
+      } catch (error) {
+        return problem(c, error);
+      } finally {
+        release();
+      }
+    });
+    // Public sales order tracking & VietQR payment page (#12303, Wave E1):
+    // fragment token in POST JSON body (never URL), strict per-IP budget, uniform opaque 404, no-store/no-referrer/noindex.
+    const orderLimit = deps.orderLimit ?? new RateLimiter({ perMinute: ORDER_VIEWS_PER_MINUTE });
+    app.post('/api/order/view', bodyLimit({ maxSize: 1024 }), async (c) => {
+      const decision = orderLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+      if (!decision.allowed) {
+        warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+        c.header('retry-after', String(decision.retryAfterSeconds));
+        return c.json({ code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds: decision.retryAfterSeconds }, 429);
+      }
+      c.header('cache-control', 'no-store');
+      c.header('referrer-policy', 'no-referrer');
+      c.header('x-robots-tag', 'noindex, nofollow');
+      try {
+        const view = await orderView(runtime, await c.req.json().catch(() => null));
+        return view ? c.json(view) : c.json({ code: 'ORDER_LINK_INVALID', message: 'Liên kết đơn hàng không hợp lệ, đã bị thu hồi hoặc đã hết hạn' }, 404);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+    const orderLogoLimit = deps.orderLogoLimit ?? new RateLimiter({ perMinute: ORDER_VIEWS_PER_MINUTE });
+    const orderLogoReads = deps.orderLogoReads ?? new ConcurrencyLimiter({ total: ORDER_LOGO_READS_MAX, perKey: ORDER_LOGO_READS_MAX });
+    app.post('/api/order/logo', bodyLimit({ maxSize: 1024 }), async (c) => {
+      const decision = orderLogoLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+      if (!decision.allowed) {
+        warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+        c.header('retry-after', String(decision.retryAfterSeconds));
+        return c.json({ code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds: decision.retryAfterSeconds }, 429);
+      }
+      c.header('cache-control', 'no-store');
+      c.header('referrer-policy', 'no-referrer');
+      c.header('x-robots-tag', 'noindex, nofollow');
+      const release = orderLogoReads.tryAcquire('order-logo');
+      if (!release) {
+        c.header('retry-after', '2');
+        return c.json({ code: 'ORDER_LOGO_BUSY', message: 'Máy chủ đang bận, hãy thử lại sau vài giây' }, 503);
+      }
+      try {
+        const image = await orderLogo(runtime, store, await c.req.json().catch(() => null));
+        if (!image) return c.json({ code: 'ORDER_LINK_INVALID', message: 'Liên kết đơn hàng không hợp lệ, đã bị thu hồi hoặc đã hết hạn' }, 404);
+        return new Response(body(image.bytes), {
+          headers: {
+            'content-type': image.contentType,
+            'cache-control': 'no-store',
+            'referrer-policy': 'no-referrer',
+            'x-robots-tag': 'noindex, nofollow',
+            'x-content-type-options': 'nosniff',
+            'content-security-policy': "default-src 'none'; sandbox",
+          },
         });
       } catch (error) {
         return problem(c, error);

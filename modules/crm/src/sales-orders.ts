@@ -45,6 +45,9 @@ import {
   type SalesOrderDeliveryChanged,
   type SalesOrderHandoff,
   type SalesOrderPage,
+  type SalesOrderPaymentPaidSource,
+  type SalesOrderPaymentProposedSource,
+  type SalesOrderPaymentStatus,
   type SalesOrderSourceChannel,
   type SalesOrderStatus,
   type SalesOrderSummary,
@@ -54,6 +57,7 @@ import type { MemberRole } from '@ludy/db';
 import { computeLineTotals, Decimal, money, normalizeVatRate, sumLineTotals, type DecimalValue } from '@ludy/l10n-vn';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { z } from 'zod';
+import { allocateOrderPaymentCode } from './order-payments.ts';
 import { ORDER_ZNS_AUTO_TRIGGER_EVENT } from './order-zns.ts';
 import { getAttestedSentQuoteLogoPdf } from './quote-pdf.ts';
 import { resolveQuoteIssuerEntityId } from './quote-stock-catalog.ts';
@@ -252,6 +256,7 @@ export const quoteAccept = defineCommand({
     const allocated = await ctx.numbering.allocate({ legalEntityId: quote.issuer_entity_id, docType: 'crm.sales_order', documentDate: acceptedOn, targetType: 'crm.sales_order', targetId: orderId });
     const year = /^\d{4}/.test(allocated.periodKey) ? allocated.periodKey.slice(0, 4) : acceptedOn.slice(0, 4);
     const number = `DH-${year}-${String(allocated.number).padStart(4, '0')}`;
+    const paymentCode = quote.currency === 'VND' ? await allocateOrderPaymentCode(ctx) : null;
     await ctx.trx
       .insertInto('ludy_crm.sales_order')
       .values({
@@ -271,6 +276,7 @@ export const quoteAccept = defineCommand({
         subtotal: quote.subtotal,
         vat_amount: quote.vat_amount,
         total: quote.total,
+        payment_code: paymentCode,
         accepted_via: input.acceptedVia ?? null,
         conversation_id: null,
         source_channel: null,
@@ -478,6 +484,7 @@ async function ensurePublicAcceptedSalesOrder(
   });
   const year = /^\d{4}/.test(allocated.periodKey) ? allocated.periodKey.slice(0, 4) : acceptedOn.slice(0, 4);
   const orderNumber = `DH-${year}-${String(allocated.number).padStart(4, '0')}`;
+  const paymentCode = quote.currency === 'VND' ? await allocateOrderPaymentCode(ctx) : null;
 
   await ctx.trx
     .insertInto('ludy_crm.sales_order')
@@ -498,6 +505,7 @@ async function ensurePublicAcceptedSalesOrder(
       subtotal: totals.subtotal,
       vat_amount: totals.vatAmount,
       total: totals.total,
+      payment_code: paymentCode,
       accepted_via: 'public_link',
       conversation_id: null,
       source_channel: null,
@@ -1162,6 +1170,7 @@ export const salesOrderCreateDirect = defineCommand({
     });
     const year = /^\d{4}/.test(allocated.periodKey) ? allocated.periodKey.slice(0, 4) : orderDate.slice(0, 4);
     const number = `DH-${year}-${String(allocated.number).padStart(4, '0')}`;
+    const paymentCode = currency === 'VND' ? await allocateOrderPaymentCode(ctx) : null;
 
     await ctx.trx
       .insertInto('ludy_crm.sales_order')
@@ -1182,6 +1191,7 @@ export const salesOrderCreateDirect = defineCommand({
         subtotal: computed.subtotal,
         vat_amount: computed.vatAmount,
         total: computed.total,
+        payment_code: paymentCode,
         accepted_via: acceptedVia,
         conversation_id: input.conversationId ?? null,
         source_channel: sourceChannel,
@@ -1259,6 +1269,15 @@ interface OrderRow {
   accepted_envelope_id: string | null;
   conversation_id: string | null;
   source_channel: string | null;
+  payment_code: string | null;
+  payment_status: string;
+  payment_proposed_at: Date | string | null;
+  payment_proposed_source: string | null;
+  payment_proposed_ref_id: string | null;
+  payment_proposed_amount: string | null;
+  payment_paid_at: Date | string | null;
+  payment_paid_source: string | null;
+  payment_paid_amount: string | null;
   line_count: number;
 }
 
@@ -1283,6 +1302,15 @@ function base(ctx: Reader) {
       'o.accepted_via',
       'o.conversation_id',
       'o.source_channel',
+      'o.payment_code',
+      'o.payment_status',
+      'o.payment_proposed_at',
+      'o.payment_proposed_source',
+      'o.payment_proposed_ref_id',
+      'o.payment_proposed_amount',
+      'o.payment_paid_at',
+      'o.payment_paid_source',
+      'o.payment_paid_amount',
       'o.version',
       'o.confirmed_at',
       'o.cancelled_at',
@@ -1318,6 +1346,15 @@ function summary(r: OrderRow): SalesOrderSummary {
     acceptedEnvelopeId: r.accepted_envelope_id,
     conversationId: r.conversation_id,
     sourceChannel: r.source_channel as SalesOrderSourceChannel | null,
+    paymentCode: r.payment_code,
+    paymentStatus: r.payment_status as SalesOrderPaymentStatus,
+    paymentProposedAt: r.payment_proposed_at === null ? null : iso(r.payment_proposed_at),
+    paymentProposedSource: r.payment_proposed_source as SalesOrderPaymentProposedSource | null,
+    paymentProposedRefId: r.payment_proposed_ref_id,
+    paymentProposedAmount: r.payment_proposed_amount === null ? null : money(r.payment_proposed_amount).toFixed(),
+    paymentPaidAt: r.payment_paid_at === null ? null : iso(r.payment_paid_at),
+    paymentPaidSource: r.payment_paid_source as SalesOrderPaymentPaidSource | null,
+    paymentPaidAmount: r.payment_paid_amount === null ? null : money(r.payment_paid_amount).toFixed(),
   };
 }
 
@@ -1375,7 +1412,7 @@ export async function loadDeliveries(ctx: Reader, orderId: string): Promise<Sale
   }));
 }
 
-async function loadOrder(ctx: Reader, orderId: string): Promise<SalesOrder> {
+export async function loadOrder(ctx: Reader, orderId: string): Promise<SalesOrder> {
   const row = await base(ctx).where('o.id', '=', orderId).executeTakeFirst();
   if (!row) throw orderNotFound();
   const extra = await ctx.trx
@@ -1538,7 +1575,7 @@ export const salesOrderCancel = defineCommand({
     await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${orderEinvoiceLockKey(ctx.orgId, input.orderId)}, 0))`.execute(ctx.trx);
     const order = await ctx.trx
       .selectFrom('ludy_crm.sales_order')
-      .select(['id', 'deal_id', 'party_id', 'status', 'version'])
+      .select(['id', 'deal_id', 'party_id', 'status', 'payment_status', 'version'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.orderId)
       .forUpdate()
@@ -1546,6 +1583,12 @@ export const salesOrderCancel = defineCommand({
     if (!order) throw orderNotFound();
     if (order.status !== 'confirmed') throw new DomainError('ORDER_ALREADY_CANCELLED', 409, 'Đơn hàng này đã hủy');
     if (order.version !== input.version) throw new DomainError('STALE_VERSION', 409, 'Đơn hàng này vừa được người khác sửa; hãy mở lại để xem bản mới');
+    if (order.payment_status === 'paid') {
+      throw new DomainError('ORDER_ALREADY_PAID', 409, 'Đơn hàng đã được xác nhận thanh toán nên không thể hủy');
+    }
+    if (order.payment_status === 'proposed') {
+      throw new DomainError('ORDER_PAYMENT_PROPOSAL_PENDING', 409, 'Đơn hàng đang có đề xuất khớp thanh toán chờ xác nhận; hãy xác nhận hoặc bỏ qua trước khi hủy');
+    }
     // A delivery nobody took back means goods left: the order is kept (the database guard says the same).
     if ((await loadDeliveries(ctx, order.id)).some((d) => !d.reversed)) throw new DomainError('ORDER_DELIVERED', 409, 'Đơn hàng đã giao hàng nên không hủy được');
     await assertOrderNotInvoiced(ctx, order.id);

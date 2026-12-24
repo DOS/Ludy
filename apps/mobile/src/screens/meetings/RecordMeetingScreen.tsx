@@ -63,6 +63,7 @@ import {
 import {
   acquireQueueItemLock,
   allowedConsentMethodsForPolicy,
+  appendPendingMomentNote,
   appendPendingRecordingNote,
   collectNewConsentRejectionIds,
   consentMethodLabelKey,
@@ -77,6 +78,8 @@ import {
   formatRecordingClock,
   MEETING_SUMMARY_TEMPLATES,
   MEETING_TITLE_MAX,
+  MOBILE_MOMENT_TAGS,
+  momentTagLabelKey,
   normalizeSummaryTemplate,
   NOTES_APPEND_TEXT_MAX,
   NOTES_BODY_MAX,
@@ -96,6 +99,7 @@ import {
   type LiveConsentMethod,
   type MeetingConsentPolicy,
   type MeetingLanguage,
+  type MobileMomentTag,
   type QueueItemBusyAction,
 } from './recording-model.ts';
 import {
@@ -321,6 +325,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
   const noteDraftRef = useRef(noteDraft);
   noteDraftRef.current = noteDraft;
   const [noteError, setNoteError] = useState<string | null>(null);
+  const [momentFeedback, setMomentFeedback] = useState<string | null>(null);
 
   const [busyAction, setBusyAction] = useState<'starting' | 'pausing' | 'stopping' | 'discarding' | null>(null);
   const [feedback, setFeedback] = useState<{ tone: 'info' | 'warn' | 'danger'; text: string } | null>(null);
@@ -438,6 +443,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     setStrictFallbackAfterReject(false);
     setConsentConfirmed(false);
     setConsentMethod(null);
+    setMomentFeedback(null);
     setFeedback(null);
     discardConfirmRef.current = null;
     setConfirmingDiscard(false);
@@ -529,6 +535,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
         nextStatus.state === 'idle' &&
         (prevState === 'recording' || prevState === 'paused' || orphanedHere)
       ) {
+        setMomentFeedback(null);
         setFeedback({ tone: 'warn', text: t('meetings.record.error.generic') });
       }
     },
@@ -708,6 +715,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     noteDraftRef.current = '';
     setNoteDraft('');
     setNoteError(null);
+    setMomentFeedback(null);
     if (prev !== '' && prev !== scopeKey) {
       resetScopedUiState();
     }
@@ -1029,6 +1037,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
       noteDraftRef.current = '';
       setNoteDraft('');
       setNoteError(null);
+      setMomentFeedback(null);
       const nextStatus: AudioRecorderStatus = status ?? {
         state: 'recording',
         durationMs: 0,
@@ -1116,6 +1125,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     noteDraftRef.current = '';
     setNoteDraft('');
     setNoteError(null);
+    setMomentFeedback(null);
   }
 
   async function handleStopAndSave() {
@@ -1133,6 +1143,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     recorderStatusSeqRef.current += 1;
     setBusyAction('stopping');
     setFeedback(null);
+    setMomentFeedback(null);
     try {
       const stopped = await recorder.stop();
       recorderStatusSeqRef.current += 1;
@@ -1235,6 +1246,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     actionLockRef.current = true;
     setBusyAction('stopping');
     setFeedback(null);
+    setMomentFeedback(null);
     try {
       const enqueued = await enqueueSafely(targetScope, targetHeld.meta, targetHeld.asset);
       const stale =
@@ -1335,6 +1347,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
       noteDraftRef.current = '';
       setNoteDraft('');
       setNoteError(null);
+      setMomentFeedback(null);
       setFeedback({ tone: 'danger', text: refusalText(reason) });
     }
   }
@@ -1544,10 +1557,53 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
       return { ...current, pendingNotes: next.notes };
     });
     if (box.outcome && !box.outcome.ok && box.outcome.reason === 'too_long') {
+      setMomentFeedback(null);
       setNoteError(t('meetings.record.notesLimitReached', { max: String(NOTES_BODY_MAX) }));
       return;
     }
-    if (box.outcome?.ok) setNoteError(null);
+    if (box.outcome?.ok) {
+      setMomentFeedback(null);
+      setNoteError(null);
+    }
+  }
+
+  function handleAddMomentBookmark(tag: MobileMomentTag) {
+    if (busyAction !== null || actionLockRef.current || startLockRef.current || !activeMetaHere) return;
+    const draftSnapshot = noteDraftRef.current;
+    const box: { outcome: ReturnType<typeof appendPendingMomentNote> | null } = { outcome: null };
+    activeStore.update((current) => {
+      if (!recordingBelongsTo(current, scopeIdentityRef.current)) return current;
+      const next = appendPendingMomentNote(current.pendingNotes ?? [], {
+        durationMs: recorderStatus.durationMs,
+        tag,
+        locale,
+        draftText: draftSnapshot,
+      });
+      box.outcome = next;
+      if (!next.ok) return current;
+      return { ...current, pendingNotes: next.notes };
+    });
+    if (box.outcome && !box.outcome.ok) {
+      if (box.outcome.reason === 'too_long') {
+        setMomentFeedback(null);
+        setNoteError(t('meetings.record.notesLimitReached', { max: String(NOTES_BODY_MAX) }));
+      }
+      return;
+    }
+    if (box.outcome?.ok) {
+      if (box.outcome.includedDraft) {
+        noteDraftRef.current = '';
+        setNoteDraft('');
+      }
+      setNoteError(null);
+      const stamp = formatNoteTimestamp(box.outcome.note.elapsedSeconds);
+      setMomentFeedback(
+        t('meetings.record.momentSaved', {
+          time: stamp,
+          tag: t(momentTagLabelKey(tag)),
+        }),
+      );
+    }
   }
 
   function handleAddQuickNote() {
@@ -1567,6 +1623,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     });
     if (box.outcome && !box.outcome.ok) {
       if (box.outcome.reason === 'too_long') {
+        setMomentFeedback(null);
         setNoteError(t('meetings.record.notesLimitReached', { max: String(NOTES_BODY_MAX) }));
       }
       return;
@@ -1574,6 +1631,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     if (box.outcome?.ok) {
       noteDraftRef.current = '';
       setNoteDraft('');
+      setMomentFeedback(null);
       setNoteError(null);
     }
   }
@@ -1716,6 +1774,53 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
             <Text style={[styles.meta, { color: palette.text, fontWeight: '600' }]}>
               {t('meetings.record.notesHeading')}
             </Text>
+
+            <View style={styles.actionsRow}>
+              {MOBILE_MOMENT_TAGS.map((tag) => {
+                const tagLabel = t(momentTagLabelKey(tag));
+                const disabled = busyAction !== null || !activeMetaHere;
+                return (
+                  <Pressable
+                    key={tag}
+                    accessibilityRole="button"
+                    accessibilityLabel={t('meetings.record.momentTagA11y', {
+                      tag: tagLabel,
+                      time: currentNoteTimestamp,
+                    })}
+                    accessibilityState={{ disabled }}
+                    disabled={disabled}
+                    onPress={() => handleAddMomentBookmark(tag)}
+                    style={{
+                      minHeight: 48,
+                      minWidth: 48,
+                      flexGrow: 1,
+                      flexBasis: '45%',
+                      borderRadius: 10,
+                      borderWidth: 1,
+                      borderColor: palette.primary,
+                      backgroundColor: palette.background,
+                      paddingHorizontal: 12,
+                      paddingVertical: 10,
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      opacity: disabled ? 0.55 : 1,
+                    }}
+                  >
+                    <Text style={{ fontSize: 14, fontWeight: '600', color: palette.primary }}>
+                      {tagLabel}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+
+            {momentFeedback ? (
+              <View accessibilityLiveRegion="polite">
+                <Text style={[styles.meta, { color: palette.success, fontWeight: '600' }]}>
+                  {momentFeedback}
+                </Text>
+              </View>
+            ) : null}
 
             <SecondaryButton
               label={t('meetings.record.bookmarkButton', { time: currentNoteTimestamp })}

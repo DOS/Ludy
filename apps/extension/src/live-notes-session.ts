@@ -8,7 +8,7 @@ export const LIVE_NOTES_SESSION_MAX = 20;
 export const LIVE_NOTE_TEXT_MAX = 500;
 export const LIVE_NOTE_ELAPSED_MAX = 3_599_999; // [999:59:59]
 
-export type LiveNoteQuickTagId = 'decision' | 'action' | 'question';
+export type LiveNoteQuickTagId = 'important' | 'action' | 'decision' | 'pricing';
 export type LiveNoteQuickTagLang = 'vi' | 'en';
 
 export interface LiveNoteQuickTagSpec {
@@ -20,10 +20,10 @@ export interface LiveNoteQuickTagSpec {
 
 export const LIVE_NOTE_QUICK_TAGS: readonly LiveNoteQuickTagSpec[] = Object.freeze([
   Object.freeze<LiveNoteQuickTagSpec>({
-    id: 'decision',
-    elementId: 'rec-tag-decision',
-    labels: Object.freeze({ vi: 'Quyết định', en: 'Decision' }),
-    prefixes: Object.freeze({ vi: '[Quyết định] ', en: '[Decision] ' }),
+    id: 'important',
+    elementId: 'rec-tag-important',
+    labels: Object.freeze({ vi: 'Quan trọng', en: 'Important' }),
+    prefixes: Object.freeze({ vi: '[Quan trọng] ', en: '[Important] ' }),
   }),
   Object.freeze<LiveNoteQuickTagSpec>({
     id: 'action',
@@ -32,15 +32,22 @@ export const LIVE_NOTE_QUICK_TAGS: readonly LiveNoteQuickTagSpec[] = Object.free
     prefixes: Object.freeze({ vi: '[Việc cần làm] ', en: '[Action] ' }),
   }),
   Object.freeze<LiveNoteQuickTagSpec>({
-    id: 'question',
-    elementId: 'rec-tag-question',
-    labels: Object.freeze({ vi: 'Câu hỏi', en: 'Question' }),
-    prefixes: Object.freeze({ vi: '[Câu hỏi] ', en: '[Question] ' }),
+    id: 'decision',
+    elementId: 'rec-tag-decision',
+    labels: Object.freeze({ vi: 'Quyết định', en: 'Decision' }),
+    prefixes: Object.freeze({ vi: '[Quyết định] ', en: '[Decision] ' }),
+  }),
+  Object.freeze<LiveNoteQuickTagSpec>({
+    id: 'pricing',
+    elementId: 'rec-tag-pricing',
+    labels: Object.freeze({ vi: 'Giá/Chốt', en: 'Pricing/Deal' }),
+    prefixes: Object.freeze({ vi: '[Giá/Chốt] ', en: '[Pricing/Deal] ' }),
   }),
 ]);
 
+// Backward-tolerant for legacy [Câu hỏi] / [Question] prefixes alongside the 4 canonical Moment Tags.
 const LEADING_QUICK_TAG_RE =
-  /^\[(Quyết định|Việc cần làm|Câu hỏi|Decision|Action|Question)\](?:\s+|$)/;
+  /^\[(Quan trọng|Việc cần làm|Quyết định|Giá\/Chốt|Câu hỏi|Important|Action|Decision|Pricing\/Deal|Question)\](?:\s+|$)/;
 
 export interface LiveNoteSessionEntry {
   elapsedSeconds: number;
@@ -460,7 +467,7 @@ function scanLeadingWsAndFormat(value: string, from: number): { index: number; s
   return { index: i, sawWhitespace };
 }
 
-function matchLeadingQuickTag(raw: string): { id: LiveNoteQuickTagId; bodyStart: number } | null {
+function matchLeadingQuickTag(raw: string): { id: LiveNoteQuickTagId | null; bodyStart: number } | null {
   const { index: start } = scanLeadingWsAndFormat(raw, 0);
   if (start >= raw.length || raw.charCodeAt(start) !== 0x5b /* '[' */) return null;
   const maxEnd = Math.min(raw.length, start + QUICK_TAG_BRACKET_SCAN_MAX + 1);
@@ -479,8 +486,7 @@ function matchLeadingQuickTag(raw: string): { id: LiveNoteQuickTagId; bodyStart:
   if (!match) return null;
   const label = match[1];
   const found = LIVE_NOTE_QUICK_TAGS.find((tag) => tag.labels.vi === label || tag.labels.en === label);
-  if (!found) return null;
-  return { id: found.id, bodyStart };
+  return { id: found ? found.id : null, bodyStart };
 }
 
 /** Normalizes elapsed seconds to a finite integer in `[0, LIVE_NOTE_ELAPSED_MAX]`. */
@@ -574,6 +580,32 @@ export function applyLiveNoteQuickTagPrefix(
   const bodyStart = matched ? matched.bodyStart : scanLeadingWsAndFormat(raw, 0).index;
   const boundedBody = stripUnsafeCharsBounded(raw, bodyStart, LIVE_NOTE_TEXT_MAX * 4 + 4).normalize('NFC');
   return clampCodePointsGraphemeSafe(`${tag.prefixes[normalizedLang]}${boundedBody}`, LIVE_NOTE_TEXT_MAX);
+}
+
+/**
+ * Formats a 1-tap Moment Bookmark payload or toggles/applies a canonical Moment Tag prefix on a typed draft:
+ * - Empty or whitespace/invisible-only `draftText`: returns `[Tag]` (no trailing space) for instant 1-tap save.
+ * - Non-empty `draftText` already leading with `tagId` (VI or EN, NFC or NFD): toggles the prefix off cleanly.
+ * - Non-empty `draftText` without `tagId` (or with another canonical/legacy tag): applies/replaces with `[Tag] ` without stacking.
+ */
+export function formatMomentBookmarkPayload(
+  tagId: LiveNoteQuickTagId,
+  lang: LiveNoteQuickTagLang = 'vi',
+  draftText?: string,
+): string {
+  const raw = typeof draftText === 'string' ? draftText : '';
+  const tag = LIVE_NOTE_QUICK_TAGS.find((item) => item.id === tagId);
+  if (!tag) return cleanQuickNoteText(raw);
+  const normalizedLang: LiveNoteQuickTagLang = lang === 'en' ? 'en' : 'vi';
+  if (cleanQuickNoteText(raw) === '') {
+    return `[${tag.labels[normalizedLang]}]`;
+  }
+  const matched = matchLeadingQuickTag(raw);
+  if (matched?.id === tag.id) {
+    const boundedBody = stripUnsafeCharsBounded(raw, matched.bodyStart, LIVE_NOTE_TEXT_MAX * 4 + 4).normalize('NFC');
+    return clampCodePointsGraphemeSafe(boundedBody, LIVE_NOTE_TEXT_MAX);
+  }
+  return applyLiveNoteQuickTagPrefix(raw, tag.id, normalizedLang);
 }
 
 /**

@@ -114,6 +114,8 @@ export async function engageAboutOf(
     case 'crm.sales_order.deliver_approved':
     case 'crm.sales_order.cancel_approved':
       return salesOrderAbout(trx, orgId, p);
+    case 'crm.sales_order.send_payment_link_approved':
+      return salesOrderSendPaymentLinkAbout(trx, orgId, p);
     case 'crm.custom_field.fill_approved':
       return crmCustomFieldFillAbout(trx, orgId, p);
     case 'crm.retainer.renewal_approve':
@@ -953,6 +955,45 @@ async function salesOrderAbout(trx: Transaction<Database>, orgId: string, p: Rec
   const out: About = [];
   push(out, 'order', row.number);
   push(out, 'party', row.buyer);
+  return out;
+}
+
+// Sending an order payment/tracking link reminder to a customer conversation (#12303, Wave E1):
+// shows order number, total/currency, payment status, transfer code, conversation channel, and customer name.
+async function salesOrderSendPaymentLinkAbout(trx: Transaction<Database>, orgId: string, p: Record<string, unknown>): Promise<About> {
+  const orderId = idOf(p.orderId);
+  const conversationId = idOf(p.conversationId);
+  if (!orderId) return [];
+  const { rows } = await sql<{
+    number: string | null;
+    buyer: string | null;
+    total: string | null;
+    currency: string | null;
+    payment_status: string | null;
+    payment_code: string | null;
+    channel: string | null;
+  }>`
+    SELECT o.number AS number,
+           o.buyer_name AS buyer,
+           pg_catalog.trim_scale(o.total)::text AS total,
+           o.currency AS currency,
+           o.payment_status AS payment_status,
+           o.payment_code AS payment_code,
+           COALESCE(cc.display_name, cc.provider) AS channel
+    FROM ludy_crm.sales_order o
+    LEFT JOIN ludy_kernel.conversation c ON c.org_id = o.org_id AND c.id = ${conversationId}::uuid
+    LEFT JOIN ludy_kernel.channel_connection cc ON cc.org_id = c.org_id AND cc.id = c.channel_connection_id
+    WHERE o.org_id = ${orgId}::uuid AND o.id = ${orderId}::uuid
+    LIMIT 1`.execute(trx);
+  const row = rows[0];
+  if (!row) return [];
+  const out: About = [];
+  push(out, 'order', row.number);
+  push(out, 'orderTotal', row.total ? [row.total, row.currency].filter(Boolean).join(' ') : null);
+  push(out, 'paymentStatus', row.payment_status);
+  push(out, 'paymentCode', row.payment_code);
+  push(out, 'party', row.buyer);
+  push(out, 'channel', row.channel);
   return out;
 }
 

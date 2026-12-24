@@ -845,7 +845,7 @@ export function renderWebChatWidgetScript(): string {
     });
 
     textarea.addEventListener('keydown', function (ev) {
-      if (ev.key === 'Enter' && !ev.shiftKey) {
+      if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing && ev.keyCode !== 229) {
         ev.preventDefault();
         composer.dispatchEvent(new Event('submit', { cancelable: true }));
       }

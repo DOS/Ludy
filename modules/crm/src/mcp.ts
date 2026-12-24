@@ -26,7 +26,7 @@
 // security and the `org_id` filters keep other orgs out.
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { CALENDAR_RANGE_MAX_DAYS, DEAL_STAGE_KINDS, QUOTE_STATUSES, SALES_ORDER_STATUSES, isProvenZnsConsentSource, normalizeVietnamZnsPhone, plainLine, zId, zMcpDealContextInput, zonedDate, zonedInstant, type DealStageKind, type DyBundleOrigin, type DyBundleSourceKind, type DyBundleStatus, type EventTypeAssignment, type EventTypeLocationKind, type OrderZnsNoticeType, type SalesOrderDelivery, type SalesOrderStatus, type ZnsNoticeConsent } from '@ludy/kernel-contract';
+import { CALENDAR_RANGE_MAX_DAYS, DEAL_STAGE_KINDS, QUOTE_STATUSES, SALES_ORDER_STATUSES, isProvenZnsConsentSource, normalizeVietnamZnsPhone, plainLine, zId, zMcpDealContextInput, zonedDate, zonedInstant, type DealStageKind, type DyBundleOrigin, type DyBundleSourceKind, type DyBundleStatus, type EventTypeAssignment, type EventTypeLocationKind, type OrderZnsNoticeType, type SalesOrderDelivery, type SalesOrderPaymentStatus, type SalesOrderStatus, type ZnsNoticeConsent } from '@ludy/kernel-contract';
 import { computeMcpSourceSnapshotToken, resolvePartyZnsConsents } from '@ludy/kernel';
 import type { MemberRole } from '@ludy/db';
 import { money } from '@ludy/l10n-vn';
@@ -469,6 +469,7 @@ export interface McpSalesOrderSummary {
   partyName: string;
   orderDate: string;
   status: SalesOrderStatus;
+  paymentStatus: SalesOrderPaymentStatus;
   subtotal: string;
   vatAmount: string;
   total: string;
@@ -529,6 +530,7 @@ interface SalesOrderBaseRow {
   order_date: Date | string;
   currency: string;
   status: string;
+  payment_status: string;
   subtotal: string;
   vat_amount: string;
   total: string;
@@ -557,6 +559,7 @@ function salesOrderBase(ctx: Pick<QueryContext, 'trx' | 'orgId'>) {
       'o.order_date',
       'o.currency',
       'o.status',
+      'o.payment_status',
       'o.subtotal',
       'o.vat_amount',
       'o.total',
@@ -587,6 +590,7 @@ function salesOrderSummaryOf(
     partyName: plainLine(row.party_name, TEXT_MAX),
     orderDate: day(row.order_date),
     status: row.status as SalesOrderStatus,
+    paymentStatus: row.payment_status as SalesOrderPaymentStatus,
     subtotal: money(row.subtotal).toFixed(),
     vatAmount: money(row.vat_amount).toFixed(),
     total: money(row.total).toFixed(),

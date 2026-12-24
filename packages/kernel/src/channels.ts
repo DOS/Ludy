@@ -426,7 +426,8 @@ export const channelDisconnect = defineCommand({
       ctx.audit({ connection_id: input.connectionId, provider: row.provider, erased_threads: erased.threads, erased_messages: erased.messages, erased_identities: erased.identities });
     }
     // Website live chat widget (#12307): disconnecting an active/non-revoked web_chat channel disables the public widget immediately
-    // so visitors cannot open new sessions or post messages into a disconnected channel, while repeated disconnect of an already-revoked row stays idempotent.
+    // and invalidates visitor sessions attached to this connection so a later reconnect never desyncs client seq cursors across a new conversation,
+    // while repeated disconnect of an already-revoked row stays idempotent.
     if (row.provider === 'web_chat' && row.status !== 'revoked') {
       await ctx.trx
         .updateTable('ludy_kernel.web_chat_widget')
@@ -434,6 +435,16 @@ export const channelDisconnect = defineCommand({
         .where('org_id', '=', ctx.orgId)
         .where('enabled', '=', true)
         .execute();
+      const convRows = await ctx.trx
+        .selectFrom('ludy_kernel.conversation')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('channel_connection_id', '=', input.connectionId)
+        .execute();
+      if (convRows.length > 0) {
+        const ids = convRows.map((r) => r.id);
+        await sql`SELECT ludy_kernel.web_chat_sessions_erase_for_conversations(${ids}::uuid[])`.execute(ctx.trx);
+      }
     }
     return { connectionId: input.connectionId, status: 'revoked' as const };
   },
@@ -527,7 +538,8 @@ export const channelRevokeByPlatform = defineCommand({
       ctx.audit({ connection_id: input.connectionId, provider: row.provider, erased_threads: erased.threads, erased_messages: erased.messages, erased_identities: erased.identities });
     }
     // Website live chat widget (#12307): disconnecting an active/non-revoked web_chat channel disables the public widget immediately
-    // so visitors cannot open new sessions or post messages into a disconnected channel, while repeated disconnect of an already-revoked row stays idempotent.
+    // and invalidates visitor sessions attached to this connection so a later reconnect never desyncs client seq cursors across a new conversation,
+    // while repeated disconnect of an already-revoked row stays idempotent.
     if (row.provider === 'web_chat' && row.status !== 'revoked') {
       await ctx.trx
         .updateTable('ludy_kernel.web_chat_widget')
@@ -535,6 +547,16 @@ export const channelRevokeByPlatform = defineCommand({
         .where('org_id', '=', ctx.orgId)
         .where('enabled', '=', true)
         .execute();
+      const convRows = await ctx.trx
+        .selectFrom('ludy_kernel.conversation')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('channel_connection_id', '=', input.connectionId)
+        .execute();
+      if (convRows.length > 0) {
+        const ids = convRows.map((r) => r.id);
+        await sql`SELECT ludy_kernel.web_chat_sessions_erase_for_conversations(${ids}::uuid[])`.execute(ctx.trx);
+      }
     }
     return { connectionId: input.connectionId, status: 'revoked' as const };
   },

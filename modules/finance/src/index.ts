@@ -97,6 +97,14 @@ import { stockLotCommands, stockLotQueries } from './stock-lot.ts';
 import { paymentCollectionCommands, paymentCollectionQueries } from './payment-collection.ts';
 import { financeQuotePaymentMatches, matchQuoteBankCredits, type QuoteMatchBankLine, type QuoteMatchPaidIntent } from './quote-payment-match.ts';
 export { matchQuoteBankCredits, type QuoteMatchBankLine, type QuoteMatchPaidIntent };
+import {
+  financeOrderPaymentMatches,
+  financeOrderVietQrInfo,
+  matchOrderBankCredits,
+  type OrderMatchBankLine,
+  type OrderMatchPaidIntent,
+} from './order-payment-match.ts';
+export { matchOrderBankCredits, type OrderMatchBankLine, type OrderMatchPaidIntent };
 import { paymentReminderCommands, paymentReminderQueries } from './payment-reminders.ts';
 import { financeAgingQuery } from './aging.ts';
 import { financeCashForecastQuery } from './cash-forecast.ts';
@@ -917,6 +925,8 @@ export const financeQueries: FinanceQueryList = [
   ...stockLotQueries,
   ...paymentCollectionQueries,
   financeQuotePaymentMatches,
+  financeOrderPaymentMatches,
+  financeOrderVietQrInfo,
   ...paymentReminderQueries,
   ...einvoiceQueries,
   ...einvoiceCorrectionQueries,

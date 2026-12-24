@@ -148,7 +148,7 @@ describe('which commands an MCP grant may reach as a proposal (#3858 slice d)', 
       'crm.sales_order.create_direct_approved': 'ludy.engage.write',
       // #12122 (Wave D2, graduated from Step 0 #12140): proposal-only twin for Dy to propose filling CRM custom field values on a contact, company, or deal with source citations (R2: runs only from an approved proposal, as the approver, and never silently overwrites human-verified values).
       'crm.custom_field.fill_approved': 'ludy.engage.write',
-      // #12303 (Wave E1, Step 0): proposal-only twin for Dy to propose sending a confirmed unpaid Sales Order's public tracking/payment link and VietQR reminder to the customer in Inbox (R2: runs only from an approved proposal, as the approver).
+      // #12303 (Wave E1, graduated from Step 0 #12323): proposal-only twin for Dy to propose sending a confirmed unpaid Sales Order's public tracking/payment link and VietQR reminder to the customer in Inbox (R2: runs only from an approved proposal, as the approver).
       'crm.sales_order.send_payment_link_approved': 'ludy.engage.write',
     };
     const all = [...kernelCommands, ...financeCommands, ...meetingsCommands, ...socialCommands, ...adsCommands, ...crmCommands, ...hrCommands, ...notesCommands, ...emailCommands];
