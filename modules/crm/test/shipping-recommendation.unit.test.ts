@@ -28,6 +28,7 @@ describe('buildOrderShipmentRecommendation speed comparison (#12424)', () => {
     ['no delivery time', null],
     ['an unreadable delivery time', 'not a date'],
     ['the same delivery time', ghn.expectedDeliveryAt],
+    ['a later time on the same Vietnam day', '2026-12-25T12:00:00.000Z'],
   ])('makes no speed claim when the cheapest carrier has %s', (_label, eta) => {
     const rec = buildOrderShipmentRecommendation([ghn, quote('ghtk', '24000.00', eta)], NOW);
     expect(rec.recommendedCarrier).toBe('ghtk');

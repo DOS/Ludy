@@ -199,6 +199,11 @@ export function selectFreshShippingQuoteCandidates<T extends ShippingQuoteCandid
   return [...latestByCarrier.values()];
 }
 
+// Carriers answer a bare date (stored as 00:00 Vietnam time) or a full time, so two answers compare only by Vietnam day.
+const vietnamDayNumber = (ms: number): number => Math.floor((ms + 7 * 3_600_000) / 86_400_000);
+const isEarlierVietnamDay = (a: number | null, b: number | null): boolean =>
+  a !== null && b !== null && vietnamDayNumber(a) < vietnamDayNumber(b);
+
 /** Deterministic recommendation across latest fresh quote rows per enabled carrier (100% AI-off safe, decimal.js math). */
 export function buildOrderShipmentRecommendation(
   rows: readonly ShippingQuoteCandidateRow[],
@@ -277,9 +282,8 @@ export function buildOrderShipmentRecommendation(
   const fastest = byEta[0] ?? null;
 
   const recommended = cheapest;
-  // Only a strictly earlier delivery time than a known one is "faster" (#12424): a carrier without an ETA proves nothing.
-  const fasterThanRecommended =
-    fastest !== null && recommended.etaMs !== null && fastest.etaMs !== null && fastest.etaMs < recommended.etaMs ? fastest : null;
+  // Only a strictly earlier delivery day than a known one is "faster" (#12424): a carrier without an ETA proves nothing.
+  const fasterThanRecommended = fastest !== null && isEarlierVietnamDay(fastest.etaMs, recommended.etaMs) ? fastest : null;
   const recLabel = shippingCarrierLabel(recommended.carrier);
   const recFeePlain = formatVndPlain(formatMoney2(recommended.feeDecimal));
   const savingsPlain = formatVndPlain(savingsVnd);

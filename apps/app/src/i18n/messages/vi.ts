@@ -22974,6 +22974,7 @@ export const vi = {
         cancelKeep: 'Không hủy',
         cancellingShipment: 'Đang hủy vận đơn...',
         shipmentErrorLine: 'Lỗi vận đơn: {code}',
+        shipmentConfigChanged: 'Cài đặt hãng vận chuyển đã thay đổi sau khi duyệt phí nên vận đơn chưa được gửi. Hãy tính lại phí rồi tạo lại vận đơn.',
         carrierFeeLine: 'Phí {carrier}: {fee}',
         carrierDeliveredHint: '{carrier} báo đã giao hàng ({date}). Bấm để chỉ ghi nhận đã giao trên đơn (không tự động xuất kho hay hạch toán COD).',
         carrierTrackingMessage: 'Đơn hàng {order} đã được gửi qua {carrier}, mã vận đơn của bạn là {code}.',

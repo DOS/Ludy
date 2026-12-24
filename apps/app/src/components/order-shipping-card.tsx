@@ -1059,7 +1059,7 @@ export function OrderShippingPanel({ orderId, orderNumber, canEdit }: { orderId:
                     </p>
                     {s.errorCode && s.status !== 'cancelled' && (
                       <p className="text-destructive" role="alert" data-testid={`shipment-error-${s.id}`}>
-                        {t('shipmentErrorLine', { code: s.errorCode })}
+                        {s.errorCode === 'CARRIER_CONFIG_CHANGED' ? t('shipmentConfigChanged') : t('shipmentErrorLine', { code: s.errorCode })}
                       </p>
                     )}
                   </div>

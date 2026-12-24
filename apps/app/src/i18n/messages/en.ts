@@ -22945,6 +22945,7 @@ export const en = {
         cancelKeep: 'Keep shipment',
         cancellingShipment: 'Cancelling shipment...',
         shipmentErrorLine: 'Shipment error: {code}',
+        shipmentConfigChanged: 'The carrier settings changed after this fee was approved, so nothing was sent. Get a new quote and create the shipment again.',
         carrierFeeLine: '{carrier} fee: {fee}',
         carrierDeliveredHint: '{carrier} reported delivery ({date}). Click to mark this order delivered (delivery record only; no stock move or COD posting).',
         carrierTrackingMessage: 'Order {order} has shipped via {carrier}. Your tracking code is {code}.',
