@@ -2128,7 +2128,7 @@ export function MeetingDetailPage() {
               <MeetingAdherence key={`adherence-${id}`} meetingId={id} isRecorder={meeting.isRecorder} onJump={jumpTo} redactedEpoch={redactedEpoch} />
               {/* Unified deterministic meeting coaching & sales scorecard (#12444): works 100% with AI off, zero extra RPCs */}
               <MeetingCoachingScorecard
-                key={`coaching-scorecard:${orgQuery.data?.orgId ?? slug}:${id}:${redactedEpoch}`}
+                key={`coaching-scorecard:${slug}:${id}:${redactedEpoch}`}
                 slug={slug}
                 orgId={orgQuery.data?.orgId ?? slug}
                 meetingId={id}

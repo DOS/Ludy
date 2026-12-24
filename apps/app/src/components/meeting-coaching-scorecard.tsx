@@ -28,6 +28,7 @@ import {
   type TalkBalanceStatus,
 } from '../lib/meeting-coaching-scorecard.ts';
 import { useOrgPermissions } from '../lib/permissions.ts';
+import { toast } from '../lib/toast.ts';
 import { useCopyFeedback } from '../lib/use-copy-feedback.ts';
 
 // Shared READ_ONCE query options with MeetingTranscript and MeetingTalkTime so zero extra RPC or audit row fires.
@@ -135,12 +136,21 @@ function MeetingCoachingScorecardCard({
 
   const handleVyClick = () => {
     if (vyPrompt !== '') {
-      void copyScorecardText(vyPrompt);
+      void copyScorecardText(vyPrompt).then((ok) => {
+        if (!ok) {
+          toast(copy.vyCopyFailedToast, 'error');
+        }
+      });
     }
   };
 
   return (
-    <Card data-testid="meeting-coaching-scorecard" data-mode={model.mode} aria-labelledby={headingId}>
+    <Card
+      role="region"
+      data-testid="meeting-coaching-scorecard"
+      data-mode={model.mode}
+      aria-labelledby={headingId}
+    >
       <CardHeader className="space-y-2">
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div className="min-w-0 space-y-1">
@@ -406,13 +416,20 @@ export function MeetingCoachingScorecard({
   const meetingsAi = useAiAvailability('meetings', { enabled: false });
   const orgPermissions = useOrgPermissions(false);
 
+  const cleanSlug = typeof slug === 'string' ? slug.trim() : '';
   const aiEnabled =
     (orgAi.status === 'ready' || meetingsAi.status === 'ready') &&
     orgAi.status !== 'off' &&
     orgAi.status !== 'budgetStop' &&
     meetingsAi.status !== 'off' &&
     meetingsAi.status !== 'budgetStop';
-  const showVyCoaching = aiEnabled && (!orgPermissions.permissionsLoaded || orgPermissions.canUseVy);
+  // Fail closed until org permissions resolve for the active org slug, preventing unauthorized Vy flashes.
+  const orgMatchesSlug =
+    orgPermissions.permissionsLoaded &&
+    (typeof orgPermissions.orgDetail.data?.slug !== 'string' ||
+      cleanSlug === '' ||
+      orgPermissions.orgDetail.data.slug === cleanSlug);
+  const showVyCoaching = aiEnabled && orgMatchesSlug && orgPermissions.canUseVy;
 
   const transcriptData = transcriptQuery.data;
   const hasValidTranscript =
@@ -436,7 +453,12 @@ export function MeetingCoachingScorecard({
       ? speakingStyleQuery.data
       : undefined;
 
-  const links = !linksQuery.error && Array.isArray(linksQuery.data) ? linksQuery.data : EMPTY_LINKS;
+  const links =
+    !linksQuery.error && Array.isArray(linksQuery.data)
+      ? linksQuery.data.filter(
+          (link) => link && (typeof link.meetingId !== 'string' || link.meetingId === cleanMeetingId),
+        )
+      : EMPTY_LINKS;
 
   const model = useMemo(() => {
     if (!hasValidTranscript || !transcriptData) return null;

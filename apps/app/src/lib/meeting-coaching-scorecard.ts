@@ -4,13 +4,14 @@
 // question engagement cadence, optional cached speaking-style snapshot, a 5-point VI/EN diacritic-safe
 // SME Sales/Discovery coverage checklist with clickable [mm:ss] citations, sanitized plain-text export,
 // and optional Vy coaching prompt handoff. 100% AI-off compatible, ADR-0047 reader-scoped, zero RPCs.
-import type {
-  ActionItemView,
-  MeetingLink,
-  MeetingResults,
-  SpeakerFigure,
-  SpeakingStyle,
-  TranscriptSegment,
+import {
+  coveredSeconds,
+  type ActionItemView,
+  type MeetingLink,
+  type MeetingResults,
+  type SpeakerFigure,
+  type SpeakingStyle,
+  type TranscriptSegment,
 } from '@ludy/kernel-contract';
 import {
   QUESTION_RATE_MIN_SECONDS,
@@ -22,7 +23,6 @@ import { copyAnalyticsText, sanitizeInlineText } from './meeting-analytics-workb
 export const LONGEST_MONOLOGUE_ALERT_SECONDS = 90;
 export const TOP_BAR_SPEAKERS_MAX = 4;
 export const DOMINANT_SHARE_PERCENT = 70;
-export const BALANCED_SHARE_MIN_PERCENT = 35;
 export const BALANCED_SHARE_MAX_PERCENT = 65;
 
 export const SCORECARD_CHECKLIST_IDS = [
@@ -158,6 +158,7 @@ export interface ScorecardCopy {
   copyFailedStatus: string;
   vyCoachingButton: string;
   vyCoachingHint: string;
+  vyCopyFailedToast: string;
   disclaimer: string;
   copyLabels: {
     modeSales: string;
@@ -215,6 +216,7 @@ export const SCORECARD_COPY: Record<ScorecardLocale, ScorecardCopy> = {
     copyFailedStatus: 'Không thể sao chép bảng điểm. Vui lòng thử lại.',
     vyCoachingButton: 'Nhờ Vy gợi ý cải thiện cuộc họp',
     vyCoachingHint: 'Mở Vy với bản tóm tắt bảng điểm đã sao chép sẵn.',
+    vyCopyFailedToast: 'Đã mở Vy nhưng không thể tự sao chép bảng điểm. Bạn có thể sao chép lại từ cuộc họp.',
     disclaimer: 'Số liệu từ lời thoại hiển thị nhằm hỗ trợ tự rà soát cuộc họp, không phải đánh giá nhân sự.',
     copyLabels: {
       modeSales: 'Chế độ: Cuộc gọi bán hàng',
@@ -270,6 +272,7 @@ export const SCORECARD_COPY: Record<ScorecardLocale, ScorecardCopy> = {
     copyFailedStatus: 'Could not copy scorecard. Please try again.',
     vyCoachingButton: 'Get coaching tips from Vy',
     vyCoachingHint: 'Opens Vy with the structured coaching prompt copied to your clipboard.',
+    vyCopyFailedToast: 'Opened Vy, but could not copy the scorecard prompt automatically.',
     disclaimer: 'Transcript facts for self-coaching only, not an employee performance rating.',
     copyLabels: {
       modeSales: 'Mode: Sales call',
@@ -289,6 +292,19 @@ export function resolveScorecardLocale(locale: string | null | undefined): Score
   return 'vi';
 }
 
+const VIETNAMESE_DIACRITICS_RE = /[àáảãạăằắẳẵặâầấẩẫậèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵđ]/i;
+
+/** Normalizes Vietnamese/English text to lowercase NFC while preserving Vietnamese diacritics. */
+function normalizeDiacriticText(raw: string): string {
+  if (typeof raw !== 'string' || raw === '') return '';
+  return raw
+    .normalize('NFC')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}%$?]+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 /** Normalizes Vietnamese/English text to ASCII lowercase for diacritic-safe deterministic keyword matching. */
 export function normalizeScorecardText(raw: string): string {
   if (typeof raw !== 'string' || raw === '') return '';
@@ -306,7 +322,6 @@ export function normalizeScorecardText(raw: string): string {
 const CHECKLIST_PATTERNS: Record<Exclude<ScorecardChecklistId, 'next_step'>, readonly RegExp[]> = {
   needs: [
     /\bnhu cau\b/,
-    /\bvan de\b/,
     /\bkho khan\b/,
     /\bmong muon\b/,
     /\bmuc tieu\b/,
@@ -356,10 +371,8 @@ const CHECKLIST_PATTERNS: Record<Exclude<ScorecardChecklistId, 'next_step'>, rea
     /\bvuong mac\b/,
     /\bchua yen tam\b/,
     /\bhoi cao\b/,
-    /\bdat qua\b/,
     /\bgia cao\b/,
     /\bcan nhac\b/,
-    /\be ngai\b/,
     /\btro ngai\b/,
     /\bobjections?\b/,
     /\bconcerns?\b/,
@@ -396,6 +409,21 @@ const CHECKLIST_PATTERNS: Record<Exclude<ScorecardChecklistId, 'next_step'>, rea
   ],
 };
 
+// Diacritic-sensitive Vietnamese phrases whose stripped ASCII forms collide with unrelated words
+// (e.g. "đặt qua app" vs "đắt quá", "vẫn để" vs "vấn đề"). Match with diacritics first when diacritics exist;
+// fall back to ASCII form only for diacritic-free text.
+const AMBIGUOUS_DIACRITIC_PATTERNS: Partial<
+  Record<Exclude<ScorecardChecklistId, 'next_step'>, readonly { diacritic: RegExp; ascii: RegExp }[]>
+> = {
+  needs: [
+    { diacritic: /(?:^|\s)vấn đề(?=$|\s)/u, ascii: /\bvan de\b/ },
+  ],
+  objections: [
+    { diacritic: /(?:^|\s)đắt quá(?=$|\s)/u, ascii: /\bdat qua\b/ },
+    { diacritic: /(?:^|\s)e ngại(?=$|\s)/u, ascii: /\be ngai\b/ },
+  ],
+};
+
 const NEXT_STEP_PATTERNS: readonly RegExp[] = [
   /\bbuoc tiep theo\b/,
   /\bke hoach tiep theo\b/,
@@ -425,29 +453,11 @@ interface NormalizedSegment {
   speaker: string;
   text: string;
   normalizedText: string;
+  diacriticText: string;
+  hasDiacritics: boolean;
 }
 
 type Span = readonly [start: number, end: number];
-
-function coveredSpanSeconds(spans: readonly Span[]): number {
-  if (spans.length === 0) return 0;
-  const sorted = [...spans].sort((a, b) => (a[0] !== b[0] ? a[0] - b[0] : a[1] - b[1]));
-  let total = 0;
-  let from = sorted[0]![0];
-  let to = sorted[0]![1];
-  for (let i = 1; i < sorted.length; i += 1) {
-    const [start, end] = sorted[i]!;
-    if (start > to) {
-      total += to - from;
-      from = start;
-      to = end;
-    } else if (end > to) {
-      to = end;
-    }
-  }
-  total += to - from;
-  return Number.isFinite(total) && total > 0 ? total : 0;
-}
 
 function safeNonNegative(value: unknown): number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
@@ -489,6 +499,25 @@ function matchesAny(normalizedText: string, patterns: readonly RegExp[]): boolea
   return false;
 }
 
+function matchesChecklistCategory(
+  id: Exclude<ScorecardChecklistId, 'next_step'>,
+  normalizedText: string,
+  diacriticText: string,
+  hasDiacritics: boolean,
+): boolean {
+  if (matchesAny(normalizedText, CHECKLIST_PATTERNS[id])) return true;
+  const ambiguous = AMBIGUOUS_DIACRITIC_PATTERNS[id];
+  if (!ambiguous) return false;
+  for (const entry of ambiguous) {
+    if (hasDiacritics) {
+      if (entry.diacritic.test(diacriticText)) return true;
+    } else if (entry.ascii.test(normalizedText)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function selectVisibleSegments(
   segments: readonly TranscriptSegment[],
   isRecorder: boolean,
@@ -514,6 +543,7 @@ function selectVisibleSegments(
     const speaker = sanitizeInlineText(raw.speakerLabel);
     const text = sanitizeInlineText(raw.text);
     if (speaker === '' || text === '') continue;
+    const diacriticText = normalizeDiacriticText(text);
     visible.push({
       id: typeof raw.id === 'string' ? raw.id : '',
       startSeconds: startSeconds === 0 ? 0 : startSeconds,
@@ -521,6 +551,8 @@ function selectVisibleSegments(
       speaker,
       text,
       normalizedText: normalizeScorecardText(text),
+      diacriticText,
+      hasDiacritics: VIETNAMESE_DIACRITICS_RE.test(diacriticText),
     });
   }
   visible.sort((a, b) => (a.startSeconds < b.startSeconds ? -1 : a.startSeconds > b.startSeconds ? 1 : 0));
@@ -530,9 +562,9 @@ function selectVisibleSegments(
 function selectVisibleMinutesText(
   results: MeetingResults | null | undefined,
   isRecorder: boolean,
-): { corpus: string; decisions: string[]; items: ActionItemView[] } {
+): { corpus: string; diacriticCorpus: string; hasDiacritics: boolean; items: ActionItemView[] } {
   if (!results) {
-    return { corpus: '', decisions: [], items: [] };
+    return { corpus: '', diacriticCorpus: '', hasDiacritics: false, items: [] };
   }
   const summaries: string[] = [];
   const decisions: string[] = [];
@@ -556,8 +588,15 @@ function selectVisibleMinutesText(
         return isRecorder || item.stage === 'published';
       })
     : [];
-  const corpus = normalizeScorecardText([...summaries, ...decisions].join(' '));
-  return { corpus, decisions, items };
+  const rawCombined = [...summaries, ...decisions].join(' ');
+  const diacriticCorpus = normalizeDiacriticText(rawCombined);
+  const corpus = normalizeScorecardText(rawCombined);
+  return {
+    corpus,
+    diacriticCorpus,
+    hasDiacritics: VIETNAMESE_DIACRITICS_RE.test(diacriticCorpus),
+    items,
+  };
 }
 
 function findLongestMonologue(segments: readonly NormalizedSegment[]): LongestMonologueInfo {
@@ -572,7 +611,8 @@ function findLongestMonologue(segments: readonly NormalizedSegment[]): LongestMo
 
   const commitRun = () => {
     if (!run) return;
-    const duration = coveredSpanSeconds(run.spans);
+    const duration = coveredSeconds(run.spans);
+    const wholeDuration = Math.floor(duration);
     if (
       duration > best.durationSeconds ||
       (duration === best.durationSeconds && run.startSeconds < best.startSeconds)
@@ -582,7 +622,8 @@ function findLongestMonologue(segments: readonly NormalizedSegment[]): LongestMo
         durationSeconds: duration,
         startSeconds: run.startSeconds,
         segmentId: run.segmentId,
-        exceedsThreshold: duration > LONGEST_MONOLOGUE_ALERT_SECONDS,
+        // Align threshold with displayed m:ss clock (Math.floor) so 1:30 never shows beside "> 90s".
+        exceedsThreshold: wholeDuration > LONGEST_MONOLOGUE_ALERT_SECONDS,
       };
     }
     run = null;
@@ -701,16 +742,15 @@ function computeSpeakingStyleSnapshot(
 
 function buildChecklist(
   segments: readonly NormalizedSegment[],
-  minutes: { corpus: string; decisions: string[]; items: ActionItemView[] },
+  minutes: { corpus: string; diacriticCorpus: string; hasDiacritics: boolean; items: ActionItemView[] },
 ): ScorecardChecklistItem[] {
   const items: ScorecardChecklistItem[] = [];
 
   for (const id of ['needs', 'pricing', 'objections', 'timeline'] as const) {
-    const patterns = CHECKLIST_PATTERNS[id];
     let firstCitation: ScorecardCitation | null = null;
     let matchedSegments = 0;
     for (const seg of segments) {
-      if (matchesAny(seg.normalizedText, patterns)) {
+      if (matchesChecklistCategory(id, seg.normalizedText, seg.diacriticText, seg.hasDiacritics)) {
         matchedSegments += 1;
         if (firstCitation === null) {
           firstCitation = {
@@ -721,7 +761,12 @@ function buildChecklist(
         }
       }
     }
-    const matchedInMinutes = matchesAny(minutes.corpus, patterns);
+    const matchedInMinutes = matchesChecklistCategory(
+      id,
+      minutes.corpus,
+      minutes.diacriticCorpus,
+      minutes.hasDiacritics,
+    );
     let status: ScorecardChecklistStatus = 'missing';
     if (matchedSegments >= 2 || (matchedSegments >= 1 && matchedInMinutes)) {
       status = 'covered';
@@ -783,9 +828,7 @@ function buildChecklist(
   }
 
   const matchedNextStepInMinutes =
-    minutes.items.length > 0 ||
-    minutes.decisions.length > 0 ||
-    matchesAny(minutes.corpus, NEXT_STEP_PATTERNS);
+    minutes.items.length > 0 || matchesAny(minutes.corpus, NEXT_STEP_PATTERNS);
 
   let nextStepStatus: ScorecardChecklistStatus = 'missing';
   if (

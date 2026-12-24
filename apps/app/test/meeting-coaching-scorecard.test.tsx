@@ -5,7 +5,7 @@
 // sanitized 1-click Copy Scorecard with polite live region, state reset across orgId:meetingId:redactedEpoch,
 // and >= 44px mobile touch targets (max-md:min-h-11).
 import { QueryClientProvider } from '@tanstack/react-query';
-import { act, createElement, type ReactNode } from 'react';
+import { act, type ReactNode } from 'react';
 import { IntlProvider } from 'use-intl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
@@ -26,6 +26,7 @@ const USER_UUID = '20000000-0000-4000-8000-000000012441';
 const state = vi.hoisted(() => ({
   client: null as unknown as import('@tanstack/react-query').QueryClient,
   queryFetches: [] as string[],
+  toasts: [] as Array<{ message: string; kind: string | undefined }>,
 }));
 
 vi.mock('../src/lib/api.ts', async () => {
@@ -67,19 +68,28 @@ vi.mock('../src/lib/http-fetch.ts', () => ({
   getCurrentOrg: () => 'acme',
 }));
 
-vi.mock('@tanstack/react-router', () => ({
-  Link: ({
-    children,
-    to,
-    params,
-    ...rest
-  }: {
-    children?: ReactNode;
-    to: string;
-    params?: Record<string, string>;
-  } & Record<string, unknown>) =>
-    createElement('a', { href: to.replace('$slug', params?.slug ?? ''), ...rest }, children),
+vi.mock('../src/lib/toast.ts', () => ({
+  toast: (message: string, kind?: string) => {
+    state.toasts.push({ message, kind });
+  },
 }));
+
+vi.mock('@tanstack/react-router', async () => {
+  const { createElement } = await import('react');
+  return {
+    Link: ({
+      children,
+      to,
+      params,
+      ...rest
+    }: {
+      children?: ReactNode;
+      to: string;
+      params?: Record<string, string>;
+    } & Record<string, unknown>) =>
+      createElement('a', { href: to.replace('$slug', params?.slug ?? ''), ...rest }, children),
+  };
+});
 
 const bootstrapDom = createScopedDomHarness();
 bootstrapDom.installScopedDom();
@@ -93,6 +103,12 @@ const { MeetingCoachingScorecard } = await import('../src/components/meeting-coa
 function clickNode(node: FakeDomNode | null | undefined): void {
   if (!node) throw new Error('Expected DOM node to click');
   node.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+}
+
+async function flushMicrotasks(): Promise<void> {
+  for (let i = 0; i < 8; i += 1) {
+    await Promise.resolve();
+  }
 }
 
 function seedRoute(path: string[], input: Record<string, unknown> | undefined, data: unknown): void {
@@ -237,10 +253,19 @@ const AI_METER_ON: AiMeter = {
   resetAt: '2027-01-01T00:00:00.000Z',
 };
 
+const AI_METER_BUDGET_STOP: AiMeter = {
+  aiOn: true,
+  state: 'stop',
+  percent: 100,
+  scope: null,
+  resetAt: '2027-01-01T00:00:00.000Z',
+};
+
 describe('<MeetingCoachingScorecard /> mounted DOM tests (#12444)', () => {
   const domHarness = createScopedDomHarness(() => {
     state.client.clear();
     state.queryFetches.length = 0;
+    state.toasts.length = 0;
   });
 
   const originalNavigatorDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
@@ -315,6 +340,8 @@ describe('<MeetingCoachingScorecard /> mounted DOM tests (#12444)', () => {
 
     const card = container.querySelector('[data-testid="meeting-coaching-scorecard"]');
     expect(card).not.toBeNull();
+    expect(card?.getAttribute('role')).toBe('region');
+    expect(card?.getAttribute('aria-labelledby')).toBeTruthy();
     expect(card?.getAttribute('data-mode')).toBe('sales');
     expect(card?.textContent).toContain('Bảng điểm huấn luyện bán hàng');
     expect(card?.textContent).toContain('Cuộc gọi bán hàng');
@@ -368,23 +395,24 @@ describe('<MeetingCoachingScorecard /> mounted DOM tests (#12444)', () => {
     }
   });
 
-  it('switches to General mode when not deal-linked, shows Vy-only action when AI is ON, and respects vy.use permission', async () => {
-    seedRoute(['meetings', 'transcript', 'get'], { meetingId: MEETING_1 }, TRANSCRIPT_SALES);
-    seedRoute(['ai', 'meter'], undefined, AI_METER_ON);
-    seedRoute(['org', 'get'], undefined, {
-      orgId: 'org-1',
-      slug: 'acme',
-      name: 'Acme',
-      role: 'member',
-      permissions: ['vy.use'],
+  it('switches to General mode, fails closed on unloaded/mismatched org permissions or budgetStop, and handles Vy click copy success and failure', async () => {
+    const copiedPrompts: string[] = [];
+    let shouldFailClipboard = false;
+    stubClipboard(async (text) => {
+      if (shouldFailClipboard) throw new Error('clipboard denied');
+      copiedPrompts.push(text);
     });
 
+    seedRoute(['meetings', 'transcript', 'get'], { meetingId: MEETING_1 }, TRANSCRIPT_SALES);
+    seedRoute(['ai', 'meter'], undefined, AI_METER_ON);
+
+    // Unloaded org.get fails closed: Vy coaching action stays hidden until permissions resolve.
     const { container, render } = mount(
       <MeetingCoachingScorecard
         slug="acme"
         orgId="org-1"
         meetingId={MEETING_1}
-        meetingTitle="Họp giao ban tuần"
+        meetingTitle={`Họp giao ban tuần (${MEETING_1})`}
         isRecorder={false}
         onJump={() => undefined}
       />,
@@ -392,28 +420,84 @@ describe('<MeetingCoachingScorecard /> mounted DOM tests (#12444)', () => {
     );
     await render();
 
-    // Zero extra RPCs even when links/speakingStyle are NOT cached.
+    // Zero extra RPCs even when links/speakingStyle/org.get are NOT cached.
     expect(state.queryFetches).toEqual([]);
     expect(container.querySelector('[data-testid="coaching-scorecard-speaking-style"]')).toBeNull();
+    expect(container.querySelector('[data-testid="coaching-scorecard-vy-action"]')).toBeNull();
 
     const card = container.querySelector('[data-testid="meeting-coaching-scorecard"]');
     expect(card?.getAttribute('data-mode')).toBe('general');
     expect(card?.textContent).toContain('Bảng điểm cuộc họp');
 
-    // Vy coaching action renders when AI is ON and routes strictly to /$slug/vy.
+    // Seed matching org with vy.use: Vy action appears and routes strictly to /$slug/vy.
+    await act(async () => {
+      seedRoute(['org', 'get'], undefined, {
+        orgId: 'org-1',
+        slug: 'acme',
+        name: 'Acme',
+        role: 'member',
+        permissions: ['vy.use'],
+      });
+    });
+    await render();
+
     const vyLink = container.querySelector('[data-testid="coaching-scorecard-vy-action"]');
     expect(vyLink).not.toBeNull();
     expect(vyLink?.textContent).toBe('Nhờ Vy gợi ý cải thiện cuộc họp');
     expect(vyLink?.getAttribute('href')).toBe('/acme/vy');
     expect(vyLink?.className).toContain('max-md:min-h-11');
 
-    // If org permissions lack vy.use, Vy action hides cleanly.
-    seedRoute(['org', 'get'], undefined, {
-      orgId: 'org-1',
-      slug: 'acme',
-      name: 'Acme',
-      role: 'viewer',
-      permissions: [],
+    // Clicking Vy link copies sanitized prompt (zero UUIDs, zero draft leaks).
+    await act(async () => {
+      clickNode(vyLink);
+      await flushMicrotasks();
+    });
+    expect(copiedPrompts).toHaveLength(1);
+    expect(copiedPrompts[0]).toContain('Nhờ Vy');
+    expect(copiedPrompts[0]).not.toContain(MEETING_1);
+    expect(copiedPrompts[0]).not.toContain(USER_UUID);
+    expect(copiedPrompts[0]).not.toContain('Bản Nháp Ẩn');
+    expect(state.toasts).toEqual([]);
+
+    // Clicking Vy link when clipboard fails notifies via toast (surviving navigation).
+    shouldFailClipboard = true;
+    await act(async () => {
+      clickNode(vyLink);
+      await flushMicrotasks();
+    });
+    expect(state.toasts).toHaveLength(1);
+    expect(state.toasts[0]?.kind).toBe('error');
+
+    // Budget stop hides Vy action cleanly.
+    await act(async () => {
+      seedRoute(['ai', 'meter'], undefined, AI_METER_BUDGET_STOP);
+    });
+    await render();
+    expect(container.querySelector('[data-testid="coaching-scorecard-vy-action"]')).toBeNull();
+
+    // Org slug mismatch hides Vy action cleanly.
+    await act(async () => {
+      seedRoute(['ai', 'meter'], undefined, AI_METER_ON);
+      seedRoute(['org', 'get'], undefined, {
+        orgId: 'org-2',
+        slug: 'other-org',
+        name: 'Other',
+        role: 'owner',
+        permissions: ['vy.use'],
+      });
+    });
+    await render();
+    expect(container.querySelector('[data-testid="coaching-scorecard-vy-action"]')).toBeNull();
+
+    // Missing vy.use permission hides Vy action cleanly.
+    await act(async () => {
+      seedRoute(['org', 'get'], undefined, {
+        orgId: 'org-1',
+        slug: 'acme',
+        name: 'Acme',
+        role: 'viewer',
+        permissions: [],
+      });
     });
     await render();
     expect(container.querySelector('[data-testid="coaching-scorecard-vy-action"]')).toBeNull();
@@ -468,8 +552,7 @@ describe('<MeetingCoachingScorecard /> mounted DOM tests (#12444)', () => {
 
     await act(async () => {
       clickNode(copyBtn);
-      await Promise.resolve();
-      await Promise.resolve();
+      await flushMicrotasks();
     });
 
     expect(copiedTexts).toHaveLength(1);
@@ -511,6 +594,61 @@ describe('<MeetingCoachingScorecard /> mounted DOM tests (#12444)', () => {
       />,
     );
     expect(container.querySelector('[data-testid="meeting-coaching-scorecard"]')?.textContent).toContain('Anh Dũng');
+  });
+
+  it('surfaces copyFailedStatus on clipboard failure and rejects stale meetingId cache entries', async () => {
+    stubClipboard(async () => {
+      throw new Error('blocked');
+    });
+
+    seedRoute(['meetings', 'transcript', 'get'], { meetingId: MEETING_1 }, TRANSCRIPT_SALES);
+    // Seed stale links and speakingStyle belonging to MEETING_2 under MEETING_1 cache key.
+    seedRoute(['meetings', 'links', 'list'], { meetingId: MEETING_1 }, [
+      { ...DEAL_LINKS[0]!, meetingId: MEETING_2 },
+    ]);
+    seedRoute(['meetings', 'speakingStyle', 'get'], { meetingId: MEETING_1 }, {
+      ...SPEAKING_STYLE,
+      meetingId: MEETING_2,
+    });
+
+    const { container, render } = mount(
+      <MeetingCoachingScorecard
+        slug="acme"
+        orgId="org-1"
+        meetingId={MEETING_1}
+        meetingTitle="Cuộc họp hiện tại"
+        isRecorder={false}
+        resultsData={{ ...RESULTS_SALES, meetingId: MEETING_2 }}
+        onJump={() => undefined}
+      />,
+      'en',
+    );
+    await render();
+
+    // Stale MEETING_2 deal link and speaking style must be ignored.
+    const card = container.querySelector('[data-testid="meeting-coaching-scorecard"]');
+    expect(card?.getAttribute('data-mode')).toBe('general');
+    expect(container.querySelector('[data-testid="coaching-scorecard-speaking-style"]')).toBeNull();
+
+    // Copy failure announces polite error status.
+    const copyBtn = container.querySelector('[data-testid="coaching-scorecard-copy"]');
+    await act(async () => {
+      clickNode(copyBtn);
+      await flushMicrotasks();
+    });
+    expect(container.querySelector('[data-testid="coaching-scorecard-copy-status"]')?.textContent).toBe(
+      'Could not copy scorecard. Please try again.',
+    );
+
+    // Stale transcript meetingId hides card completely.
+    await act(async () => {
+      seedRoute(['meetings', 'transcript', 'get'], { meetingId: MEETING_1 }, {
+        ...TRANSCRIPT_SALES,
+        meetingId: MEETING_2,
+      });
+    });
+    await render();
+    expect(container.querySelector('[data-testid="meeting-coaching-scorecard"]')).toBeNull();
   });
 
   it('renders nothing when transcript has no valid segments or query errored', async () => {

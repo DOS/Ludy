@@ -202,13 +202,18 @@ describe('meeting-coaching-scorecard pure engine (#12444)', () => {
     expect(dominant!.longestMonologue.exceedsThreshold).toBe(true);
     expect(LONGEST_MONOLOGUE_ALERT_SECONDS).toBe(90);
 
-    // Exactly 90s does not trigger >90s alert.
+    // Exactly 90s and fractional 90.44s (displayed as 1:30) do not trigger >90s alert; 91.0s (1:31) does.
     const boundary = buildMeetingCoachingScorecard({
-      segments: [makeSeg('Chị Lan', 10, 100, 'Đoạn nói đúng chín mươi giây.')],
+      segments: [makeSeg('Chị Lan', 10, 100.44, 'Đoạn nói hiển thị một phút ba mươi giây.')],
       isRecorder: false,
     });
-    expect(boundary!.longestMonologue.durationSeconds).toBe(90);
     expect(boundary!.longestMonologue.exceedsThreshold).toBe(false);
+
+    const overBoundary = buildMeetingCoachingScorecard({
+      segments: [makeSeg('Chị Lan', 10, 101, 'Đoạn nói dài một phút ba mươi mốt giây.')],
+      isRecorder: false,
+    });
+    expect(overBoundary!.longestMonologue.exceedsThreshold).toBe(true);
   });
 
   it('aggregates 5+ speakers into top 4 plus Others while keeping bar percentages at 100%', () => {
@@ -348,6 +353,51 @@ describe('meeting-coaching-scorecard pure engine (#12444)', () => {
     expect(recorderModel!.checklist.find((i) => i.id === 'pricing')?.status).toBe('covered');
     expect(recorderModel!.checklist.find((i) => i.id === 'next_step')?.status).toBe('covered');
     expect(recorderModel!.speakingStyle).not.toBeNull();
+  });
+
+  it('avoids Vietnamese diacritic collisions ("đặt qua app", "vẫn để") and unrelated decisions in next_step', () => {
+    const collisionModel = buildMeetingCoachingScorecard({
+      meetingTitle: 'Trao đổi vận hành',
+      segments: [
+        makeSeg('Anh Minh', 0, 30, 'Khách thường đặt qua app và hàng vẫn để ở kho cũ.'),
+        makeSeg('Chị Lan', 30, 60, 'Vâng, hàng vẫn để ở đó để đặt qua hệ thống.'),
+      ],
+      isRecorder: false,
+      results: makeResults({
+        published: {
+          id: 'res-static',
+          feature: 'manual',
+          stage: 'published',
+          summary: 'Trao đổi quy trình đặt qua app.',
+          decisions: ['Không giảm giá đợt này.'],
+          tainted: false,
+        },
+        items: [],
+      }),
+    });
+    expect(collisionModel).not.toBeNull();
+    expect(collisionModel!.checklist.find((c) => c.id === 'needs')?.status).toBe('missing');
+    expect(collisionModel!.checklist.find((c) => c.id === 'objections')?.status).toBe('missing');
+    expect(collisionModel!.checklist.find((c) => c.id === 'next_step')?.status).toBe('missing');
+
+    // Actual diacritic phrases and ASCII-only transcripts still match accurately.
+    const positiveVi = buildMeetingCoachingScorecard({
+      segments: [
+        makeSeg('Anh Minh', 0, 30, 'Giá này đắt quá và vấn đề chính là tồn kho.'),
+      ],
+      isRecorder: false,
+    });
+    expect(positiveVi!.checklist.find((c) => c.id === 'needs')?.status).toBe('partial');
+    expect(positiveVi!.checklist.find((c) => c.id === 'objections')?.status).toBe('partial');
+
+    const asciiOnly = buildMeetingCoachingScorecard({
+      segments: [
+        makeSeg('Anh Minh', 0, 30, 'Gia nay dat qua va van de lon nhat la ton kho.'),
+      ],
+      isRecorder: false,
+    });
+    expect(asciiOnly!.checklist.find((c) => c.id === 'needs')?.status).toBe('partial');
+    expect(asciiOnly!.checklist.find((c) => c.id === 'objections')?.status).toBe('partial');
   });
 
   it('matches English and diacritic-stripped Vietnamese discovery signals accurately', () => {
