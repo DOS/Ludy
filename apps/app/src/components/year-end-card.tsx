@@ -255,15 +255,14 @@ export function YearEndCard({ slug, today = new Date() }: { slug: string; today?
     setPickedYear(null);
   }
   const org = useQuery(orpc.org.get.queryOptions());
-  // Fail-closed org slug guard: never leak a previous org's Global pack or year-end checklist across a tenant switch.
+  // Fail-closed org slug guard: never fire queries or leak a previous org's Global pack or year-end checklist while org is pending or mismatched.
   const orgMatchesSlug = org.data?.slug === slug;
-  const orgMismatch = org.data?.slug !== undefined && org.data.slug !== slug;
   const isGlobalOrg = orgMatchesSlug && isGlobalPack(org.data);
-  const taxProfile = useQuery({ ...orpc.org.taxProfile.queryOptions(), enabled: !orgMismatch });
+  const taxProfile = useQuery({ ...orpc.org.taxProfile.queryOptions(), enabled: orgMatchesSlug });
   const fyEndMonth = effectiveFiscalYearEndMonth(
     entity.entities,
     entity.legalEntityId,
-    orgMismatch ? undefined : taxProfile.data?.fiscalYearEndMonth,
+    orgMatchesSlug ? taxProfile.data?.fiscalYearEndMonth : undefined,
   );
   const years = closeYears(today, fyEndMonth);
   const year = pickedYear !== null && years.includes(pickedYear) ? pickedYear : defaultCloseYear(today, fyEndMonth);
@@ -271,18 +270,18 @@ export function YearEndCard({ slug, today = new Date() }: { slug: string; today?
   const live = useStreamLive();
   const checklist = useQuery({
     ...orpc.financeYearEnd.get.queryOptions({ input }),
-    enabled: entity.ready && !orgMismatch,
-    refetchInterval: !orgMismatch ? pollEvery(live, 60_000, SAFETY_POLL_MS) : false,
+    enabled: entity.ready && orgMatchesSlug,
+    refetchInterval: orgMatchesSlug ? pollEvery(live, 60_000, SAFETY_POLL_MS) : false,
   });
-  const data = orgMismatch ? undefined : checklist.data;
+  const data = orgMatchesSlug ? checklist.data : undefined;
   const visibleItems = data ? filterYearEndItems(data.items, { isGlobal: isGlobalOrg }) : [];
-  // The note is written from which items can be done now, so it is asked again only when that set changes: a poll that finds the same items keeps it, and the order does not jump.
+  // The note is written from which items can be done now on VN books (suppressed on Global orgs where VN statutory returns are filtered client-side so the model never references hidden CIT/PIT/e-invoice items).
   const note = useNote(
     input,
-    entity.ready && !orgMismatch && data !== undefined,
+    entity.ready && orgMatchesSlug && !isGlobalOrg && data !== undefined,
     data ? visibleItems.filter(isReady).map((item) => item.key).join(',') : '',
   );
-  const items = data ? orderYearEndItems(visibleItems, note?.order ?? []) : [];
+  const items = data ? orderYearEndItems(visibleItems, isGlobalOrg ? [] : (note?.order ?? [])) : [];
   const applicable = items.filter((item) => item.state !== 'na');
   const openCount = applicable.filter((item) => item.state === 'open').length;
   const carryReady = items.some((item) => item.key === 'result_carried' && isReady(item));
@@ -312,13 +311,13 @@ export function YearEndCard({ slug, today = new Date() }: { slug: string; today?
             </NativeSelect>
           </label>
         </div>
-        {!orgMismatch && checklist.isError && <LoadError error={checklist.error} refetch={checklist.refetch} isFetching={checklist.isFetching} />}
-        {!data && (orgMismatch || !checklist.isError) && (
+        {orgMatchesSlug && checklist.isError && <LoadError error={checklist.error} refetch={checklist.refetch} isFetching={checklist.isFetching} />}
+        {!data && (!orgMatchesSlug || !checklist.isError) && (
           <div aria-busy="true" className="mt-3">
             <CardSkeleton />
           </div>
         )}
-        {data && note && (
+        {data && !isGlobalOrg && note && (
           <div className="mt-3 rounded-md bg-muted/50 p-3" data-testid="year-end-note">
             <p className="text-xs font-medium text-muted-foreground">{t('note.title')}</p>
             <p className="mt-1 text-sm text-foreground">{note.text}</p>

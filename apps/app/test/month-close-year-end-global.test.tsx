@@ -182,7 +182,9 @@ function renderWithContext(
     currency?: string;
     org?: Record<string, unknown>;
     monthClose?: MonthClose;
+    monthCloseNote?: { openKeys: string; note: { ai: 'used'; text: string; order: MonthCloseKey[] } };
     yearEnd?: YearEnd;
+    yearEndNote?: { openKeys: string; note: { ai: 'used'; text: string; order: YearEndKey[] } };
     taxProfile?: { obligations?: string[]; fiscalYearEndMonth?: number };
     booksEffective?: Record<string, unknown>;
   } = {},
@@ -192,7 +194,13 @@ function renderWithContext(
   const qc = new QueryClient();
   if (opts.org) qc.setQueryData(['org', 'get'], opts.org);
   if (opts.monthClose) qc.setQueryData(['financeMonthClose', 'get'], opts.monthClose);
+  if (opts.monthCloseNote) {
+    qc.setQueryData(['financeMonthClose', 'explain', opts.monthCloseNote.openKeys], opts.monthCloseNote.note);
+  }
   if (opts.yearEnd) qc.setQueryData(['financeYearEnd', 'get'], opts.yearEnd);
+  if (opts.yearEndNote) {
+    qc.setQueryData(['financeYearEnd', 'explain', opts.yearEndNote.openKeys], opts.yearEndNote.note);
+  }
   if (opts.taxProfile) qc.setQueryData(['org', 'taxProfile'], opts.taxProfile);
   if (opts.booksEffective) qc.setQueryData(['booksRegime', 'effective'], opts.booksEffective);
   return renderToStaticMarkup(
@@ -308,7 +316,13 @@ describe('MonthCloseCard & InternationalMonthEndHubView Global parity (#12572)',
       currency: 'VND',
       org: { slug: 'acme-us', role: 'owner', localizationPack: 'global', baseCurrency: 'USD' },
       monthClose: FULL_MONTH_CLOSE,
+      monthCloseNote: {
+        openKeys: 'proposals,bank,cash,advances,depreciation,opening_depreciation,lock',
+        note: { ai: 'used', text: 'File VAT first.', order: ['lock'] },
+      },
     });
+    expect(usdHtml).not.toContain('data-testid="month-close-note"');
+    expect(usdHtml).not.toContain('File VAT first.');
     expect(usdHtml).toContain('data-testid="month-close-bank-balance-mismatch"');
     expect(usdHtml).toContain('$125.50');
     expect(usdHtml).not.toContain('₫');
@@ -417,6 +431,14 @@ describe('MonthCloseCard & InternationalMonthEndHubView Global parity (#12572)',
   });
 
   it('fails closed on org slug mismatch in MonthCloseCard and preserves 100% VN TT133/VND behavior', () => {
+    const pending = renderWithContext(<MonthCloseCard slug="vn-shop" today={TODAY_MONTH} />, {
+      locale: 'en',
+      currency: 'VND',
+      monthClose: FULL_MONTH_CLOSE,
+    });
+    expect(pending).toContain('aria-busy="true"');
+    expect(pending).not.toContain('data-testid="month-close-item-bank"');
+
     const mismatched = renderWithContext(<MonthCloseCard slug="vn-shop" today={TODAY_MONTH} />, {
       locale: 'en',
       currency: 'VND',
@@ -457,8 +479,14 @@ describe('YearEndCard & YearClosingFormCard Global parity (#12572)', () => {
       currency: 'USD',
       org: { slug: 'acme-us', role: 'owner', localizationPack: 'global', baseCurrency: 'USD' },
       yearEnd: FULL_YEAR_END,
+      yearEndNote: {
+        openKeys: 'balances,depreciation,closing_entry,result_carried,months_locked,statements',
+        note: { ai: 'used', text: 'File CIT and PIT returns.', order: ['balances'] },
+      },
       taxProfile: { fiscalYearEndMonth: 12 },
     });
+    expect(enHtml).not.toContain('data-testid="year-end-note"');
+    expect(enHtml).not.toContain('File CIT and PIT returns.');
     expect(enHtml).not.toContain('data-testid="year-end-item-cit"');
     expect(enHtml).not.toContain('data-testid="year-end-item-pit"');
     expect(enHtml).not.toContain('data-testid="year-end-item-einvoice_series"');
@@ -496,6 +524,15 @@ describe('YearEndCard & YearClosingFormCard Global parity (#12572)', () => {
   });
 
   it('fails closed on org slug mismatch in YearEndCard and preserves 100% VN statutory checklist & DUE_BASIS', () => {
+    const pending = renderWithContext(<YearEndCard slug="vn-shop" today={TODAY_YEAR} />, {
+      locale: 'en',
+      currency: 'VND',
+      yearEnd: FULL_YEAR_END,
+      taxProfile: { fiscalYearEndMonth: 12 },
+    });
+    expect(pending).toContain('aria-busy="true"');
+    expect(pending).not.toContain('data-testid="year-end-item-balances"');
+
     const mismatched = renderWithContext(<YearEndCard slug="vn-shop" today={TODAY_YEAR} />, {
       locale: 'en',
       currency: 'VND',

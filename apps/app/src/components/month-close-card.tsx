@@ -128,9 +128,8 @@ export function MonthCloseCard({ slug, today = new Date() }: { slug: string; tod
     setMonth(defaultCloseMonth(today));
   }
   const org = useQuery(orpc.org.get.queryOptions());
-  // Fail-closed org slug guard: never leak a previous org's Global pack, book currency, or checklist across a tenant switch.
+  // Fail-closed org slug guard: never fire queries or leak a previous org's Global pack, book currency, or checklist while org is pending or mismatched.
   const orgMatchesSlug = org.data?.slug === slug;
-  const orgMismatch = org.data?.slug !== undefined && org.data.slug !== slug;
   const isGlobalOrg = orgMatchesSlug && isGlobalPack(org.data);
   const bookCurrency = normalizeOrgCurrency(
     orgMatchesSlug && org.data?.baseCurrency ? org.data.baseCurrency : orgCurrency,
@@ -139,18 +138,18 @@ export function MonthCloseCard({ slug, today = new Date() }: { slug: string; tod
   const live = useStreamLive();
   const checklist = useQuery({
     ...orpc.financeMonthClose.get.queryOptions({ input }),
-    enabled: entity.ready && !orgMismatch,
-    refetchInterval: !orgMismatch ? pollEvery(live, 60_000, SAFETY_POLL_MS) : false,
+    enabled: entity.ready && orgMatchesSlug,
+    refetchInterval: orgMatchesSlug ? pollEvery(live, 60_000, SAFETY_POLL_MS) : false,
   });
-  const data = orgMismatch ? undefined : checklist.data;
+  const data = orgMatchesSlug ? checklist.data : undefined;
   const visibleItems = data ? filterMonthCloseItems(data.items, { isGlobal: isGlobalOrg }) : [];
-  // The note is written from which items are open, so it is asked again only when that set changes: a poll that finds the same items keeps it, and the order does not jump.
+  // The note is written from which items are open on VN books (suppressed on Global orgs where VN-only items are filtered client-side so the model never references hidden VAT/invoice/marketplace items).
   const note = useNote(
     input,
-    entity.ready && !orgMismatch && data !== undefined,
+    entity.ready && orgMatchesSlug && !isGlobalOrg && data !== undefined,
     data ? visibleItems.filter((item) => item.count > 0).map((item) => item.key).join(',') : '',
   );
-  const items = data ? orderItems(visibleItems, note?.order ?? []) : [];
+  const items = data ? orderItems(visibleItems, isGlobalOrg ? [] : (note?.order ?? [])) : [];
   const openCount = items.filter((item) => item.count > 0 || (item.key === 'bank' && Boolean(item.bankBalanceMismatch))).length;
   const stepperSteps: StepperStep[] = data
     ? monthClosePhaseStates(visibleItems, { isGlobal: isGlobalOrg }).map((phase) => ({
@@ -188,13 +187,13 @@ export function MonthCloseCard({ slug, today = new Date() }: { slug: string; tod
             </label>
           </div>
         </div>
-        {!orgMismatch && checklist.isError && <LoadError error={checklist.error} refetch={checklist.refetch} isFetching={checklist.isFetching} />}
-        {!data && (orgMismatch || !checklist.isError) && (
+        {orgMatchesSlug && checklist.isError && <LoadError error={checklist.error} refetch={checklist.refetch} isFetching={checklist.isFetching} />}
+        {!data && (!orgMatchesSlug || !checklist.isError) && (
           <div aria-busy="true" className="mt-3">
             <CardSkeleton />
           </div>
         )}
-        {data && note && (
+        {data && !isGlobalOrg && note && (
           <div className="mt-3 rounded-md bg-muted/50 p-3" data-testid="month-close-note">
             <p className="text-xs font-medium text-muted-foreground">{t('note.title')}</p>
             <p className="mt-1 text-sm text-foreground">{note.text}</p>

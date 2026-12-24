@@ -24,21 +24,20 @@ export function YearClosingFormCard({ slug, onClose }: { slug: string; onClose: 
   // Each entity closes its own books (#1280): the one chosen in the shell.
   const entity = useChosenEntity();
   const org = useQuery(orpc.org.get.queryOptions());
-  // Fail-closed org slug guard: never leak a previous org's Global pack or year-closing state across a tenant switch.
+  // Fail-closed org slug guard: never fire queries or leak a previous org's Global pack or year-closing state while org is pending or mismatched.
   const orgMatchesSlug = org.data?.slug === slug;
-  const orgMismatch = org.data?.slug !== undefined && org.data.slug !== slug;
   const isGlobalOrg = orgMatchesSlug && isGlobalPack(org.data);
-  const taxProfile = useQuery({ ...orpc.org.taxProfile.queryOptions(), enabled: !orgMismatch });
+  const taxProfile = useQuery({ ...orpc.org.taxProfile.queryOptions(), enabled: orgMatchesSlug });
   const fyEndMonth = effectiveFiscalYearEndMonth(
     entity.entities,
     entity.legalEntityId,
-    orgMismatch ? undefined : taxProfile.data?.fiscalYearEndMonth,
+    orgMatchesSlug ? taxProfile.data?.fiscalYearEndMonth : undefined,
   );
   const lastYear = fiscalYearOfDate(vietnamToday(), fyEndMonth) - 1;
   const years = Array.from({ length: 5 }, (_, i) => lastYear - i);
   const [pickedYear, setPickedYear] = useState<number | null>(null);
   const [submittedYear, setSubmittedYear] = useState<number | null>(null);
-  const [submittedScope, setSubmittedScope] = useState<{ slug: string; legalEntityId: string | null } | null>(null);
+  const [submittedScope, setSubmittedScope] = useState<{ slug: string; legalEntityId: string | undefined } | null>(null);
   // One key per form scope: a retry of the same request returns the same proposal.
   const [idempotencyKey, setIdempotencyKey] = useState(() => crypto.randomUUID());
   const request = useMutation(orpc.inbox.request.mutationOptions({ onSettled: () => void queryClient.invalidateQueries() }));
@@ -62,7 +61,7 @@ export function YearClosingFormCard({ slug, onClose }: { slug: string; onClose: 
   const submittedScopeMatches =
     submittedScope !== null && submittedScope.slug === slug && submittedScope.legalEntityId === entity.legalEntityId;
 
-  if (!orgMismatch && submittedScopeMatches && request.data) {
+  if (orgMatchesSlug && submittedScopeMatches && request.data) {
     return (
       <Alert role="status" aria-live="polite" className="accounting-panel-reveal mb-6" data-testid="year-closing-live-status">
         <AlertDescription>
@@ -86,7 +85,7 @@ export function YearClosingFormCard({ slug, onClose }: { slug: string; onClose: 
         aria-label={t('title')}
         onSubmit={(event) => {
           event.preventDefault();
-          if (orgMismatch || !entity.ready || !taxProfile.isSuccess) return;
+          if (!orgMatchesSlug || !entity.ready || !taxProfile.isSuccess) return;
           setSubmittedYear(year);
           setSubmittedScope({ slug, legalEntityId: entity.legalEntityId });
           request.mutate({ command: 'finance.closing.record', idempotencyKey, input: { year, legalEntityId: entity.legalEntityId } });
@@ -99,9 +98,9 @@ export function YearClosingFormCard({ slug, onClose }: { slug: string; onClose: 
           </p>
         </div>
         <p className="sr-only" role="status" aria-live="polite" data-testid="year-closing-live-status">
-          {!orgMismatch && taxProfile.isSuccess ? `${t('year')}: ${year}` : ''}
+          {orgMatchesSlug && taxProfile.isSuccess ? `${t('year')}: ${year}` : ''}
         </p>
-        {taxProfile.isPending || orgMismatch ? (
+        {!orgMatchesSlug || taxProfile.isPending ? (
           <div aria-busy="true" className="accounting-shimmer space-y-1.5" data-testid="year-closing-skeleton">
             <span className="sr-only">{root('common.loading')}</span>
             <Skeleton className="h-3.5 w-20" />
@@ -114,7 +113,7 @@ export function YearClosingFormCard({ slug, onClose }: { slug: string; onClose: 
               className="mt-1 w-32 max-md:min-h-11 focus-visible:ring-2 focus-visible:ring-ring"
               value={String(year)}
               onChange={(e) => setPickedYear(Number(e.target.value))}
-              disabled={request.isPending || !taxProfile.isSuccess || orgMismatch}
+              disabled={request.isPending || !taxProfile.isSuccess || !orgMatchesSlug}
             >
               {years.map((y) => (
                 <NativeSelectOption key={y} value={String(y)}>
@@ -124,12 +123,12 @@ export function YearClosingFormCard({ slug, onClose }: { slug: string; onClose: 
             </NativeSelect>
           </label>
         )}
-        {!orgMismatch && taxProfile.isError && (
+        {orgMatchesSlug && taxProfile.isError && (
           <div className="accounting-panel-reveal">
             <LoadError error={taxProfile.error} refetch={taxProfile.refetch} isFetching={taxProfile.isFetching} />
           </div>
         )}
-        {!orgMismatch && submittedScopeMatches && request.error && (
+        {orgMatchesSlug && submittedScopeMatches && request.error && (
           <div className="accounting-panel-reveal">
             <ErrorText>{errorMessage(request.error)}</ErrorText>
           </div>
@@ -139,7 +138,7 @@ export function YearClosingFormCard({ slug, onClose }: { slug: string; onClose: 
             loading={request.isPending}
             type="submit"
             className="max-md:min-h-11 focus-visible:ring-2 focus-visible:ring-ring"
-            disabled={request.isPending || !entity.ready || !taxProfile.isSuccess || orgMismatch}
+            disabled={request.isPending || !entity.ready || !taxProfile.isSuccess || !orgMatchesSlug}
           >
             {t('submit')}
           </Button>
