@@ -617,6 +617,21 @@ suite('Wave 39B Slice 1 (#12328): Daily Site Logs, Before/After Photos & Client 
     expect(photo1.photoKind).toBe('before');
     expect(photo1.portalVisible).toBe(false);
 
+    // Attaching a photo bumps parent siteLog.updatedAt so stale publish expectedUpdatedAt is rejected
+    const afterAttachDetail = zProjectSiteLogDetail.parse(
+      await query<ProjectSiteLogDetail>(owner, 'projects.site_log.get', { projectId, siteLogId: log.id }),
+    );
+    expect(afterAttachDetail.siteLog.updatedAt).not.toBe(log.updatedAt);
+    await expectErrorCode(
+      exec(owner, 'projects.site_log.publish', {
+        projectId,
+        siteLogId: log.id,
+        status: 'published',
+        expectedUpdatedAt: log.updatedAt,
+      }),
+      'CONFLICT',
+    );
+
     const jpgUp = await uploadSiteLogPhoto(owner, projectId, log.id, JPEG_BYTES, 'after-room.jpeg', {
       declaredType: 'image/jpeg',
       photoKind: 'after',
@@ -666,7 +681,10 @@ suite('Wave 39B Slice 1 (#12328): Daily Site Logs, Before/After Photos & Client 
     });
     expect(crossOrgDl.status).toBe(404);
 
-    // Photo metadata update & delete RBAC
+    // Photo metadata update & delete RBAC (and parent updatedAt versioning)
+    const beforePhotoUpdateAt = (
+      await query<ProjectSiteLogDetail>(owner, 'projects.site_log.get', { projectId, siteLogId: log.id })
+    ).siteLog.updatedAt;
     const updatedPhoto = zProjectSiteLogPhotoMutateResult.parse(
       await exec<ProjectSiteLogPhotoMutateResult>(member, 'projects.site_log.photo_update', {
         projectId,
@@ -676,6 +694,19 @@ suite('Wave 39B Slice 1 (#12328): Daily Site Logs, Before/After Photos & Client 
       }),
     ).photo;
     expect(updatedPhoto.caption).toBe('Hien trang truoc khi son lot');
+    const afterPhotoUpdateAt = (
+      await query<ProjectSiteLogDetail>(owner, 'projects.site_log.get', { projectId, siteLogId: log.id })
+    ).siteLog.updatedAt;
+    expect(afterPhotoUpdateAt).not.toBe(beforePhotoUpdateAt);
+    await expectErrorCode(
+      exec(owner, 'projects.site_log.publish', {
+        projectId,
+        siteLogId: log.id,
+        status: 'published',
+        expectedUpdatedAt: beforePhotoUpdateAt,
+      }),
+      'CONFLICT',
+    );
 
     await expectErrorCode(
       exec(member, 'projects.site_log.photo_update', {
@@ -722,7 +753,10 @@ suite('Wave 39B Slice 1 (#12328): Daily Site Logs, Before/After Photos & Client 
     expect((overflow.body as { code?: string } | null)?.code).toBe('PROJECT_SITE_LOG_PHOTO_LIMIT');
     expect(store.blobs.size).toBe(blobsAtCap);
 
-    // Delete one photo and check photo_delete result
+    // Delete one photo and check photo_delete result + parent updatedAt bump
+    const beforePhotoDeleteAt = (
+      await query<ProjectSiteLogDetail>(owner, 'projects.site_log.get', { projectId, siteLogId: log.id })
+    ).siteLog.updatedAt;
     const delPhoto = zProjectSiteLogPhotoDeleteResult.parse(
       await exec<ProjectSiteLogPhotoDeleteResult>(owner, 'projects.site_log.photo_delete', {
         projectId,
@@ -732,6 +766,19 @@ suite('Wave 39B Slice 1 (#12328): Daily Site Logs, Before/After Photos & Client 
     );
     expect(delPhoto.deleted).toBe(true);
     expect(delPhoto.storageKey).toContain(photo3.id);
+    const afterPhotoDeleteAt = (
+      await query<ProjectSiteLogDetail>(owner, 'projects.site_log.get', { projectId, siteLogId: log.id })
+    ).siteLog.updatedAt;
+    expect(afterPhotoDeleteAt).not.toBe(beforePhotoDeleteAt);
+    await expectErrorCode(
+      exec(owner, 'projects.site_log.publish', {
+        projectId,
+        siteLogId: log.id,
+        status: 'published',
+        expectedUpdatedAt: beforePhotoDeleteAt,
+      }),
+      'CONFLICT',
+    );
 
     // Clean up test log
     await exec(owner, 'projects.site_log.delete', { projectId, siteLogId: log.id });

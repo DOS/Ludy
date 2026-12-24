@@ -154,6 +154,11 @@ const PHOTO_SELECT_COLS = [
   'created_at',
 ] as const;
 
+function nextSiteLogUpdatedAt(now: Date, previous: Date | string): Date {
+  const prevMs = previous instanceof Date ? previous.getTime() : Date.parse(previous);
+  return new Date(Math.max(now.getTime(), (Number.isFinite(prevMs) ? prevMs : 0) + 1));
+}
+
 function isPgUniqueDateViolation(err: unknown): boolean {
   const candidates: unknown[] = [err];
   if (err && typeof err === 'object' && 'cause' in err) {
@@ -643,7 +648,7 @@ export const projectSiteLogUpdate = defineCommand({
           ...(input.blockers !== undefined ? { blockers: input.blockers } : {}),
           ...(input.safetyNotes !== undefined ? { safety_notes: input.safetyNotes } : {}),
           ...(input.portalVisible !== undefined ? { portal_visible: input.portalVisible } : {}),
-          updated_at: ctx.now,
+          updated_at: nextSiteLogUpdatedAt(ctx.now, existing.updated_at),
         })
         .where('org_id', '=', ctx.orgId)
         .where('project_id', '=', project.id)
@@ -755,7 +760,7 @@ export const projectSiteLogPublish = defineCommand({
         status: input.status,
         portal_visible: nextPortalVisible,
         published_at: nextPublishedAt,
-        updated_at: ctx.now,
+        updated_at: nextSiteLogUpdatedAt(ctx.now, existing.updated_at),
       })
       .where('org_id', '=', ctx.orgId)
       .where('project_id', '=', project.id)
@@ -930,6 +935,7 @@ export const projectSiteLogPhotoAttach = defineCommand({
       'uploaded_by',
       'created_at',
     ]),
+    tableWrite(TABLES, 'ludy_projects', 'project_site_log', ['updated_at']),
   ],
   target: projectTarget,
   handler: async (ctx, input): Promise<ProjectSiteLogPhotoUploadResult> => {
@@ -944,13 +950,13 @@ export const projectSiteLogPhotoAttach = defineCommand({
 
     const siteLog = (await ctx.trx
       .selectFrom('ludy_projects.project_site_log')
-      .select(['id', 'status', 'portal_visible'])
+      .select(['id', 'status', 'portal_visible', 'updated_at'])
       .where('org_id', '=', ctx.orgId)
       .where('project_id', '=', project.id)
       .where('id', '=', input.siteLogId)
       .forUpdate()
       .executeTakeFirst()) as
-      | { id: string; status: ProjectSiteLogStatus; portal_visible: boolean }
+      | { id: string; status: ProjectSiteLogStatus; portal_visible: boolean; updated_at: Date | string }
       | undefined;
     if (!siteLog) throw siteLogNotFound();
 
@@ -995,6 +1001,14 @@ export const projectSiteLogPhotoAttach = defineCommand({
       .returning(PHOTO_SELECT_COLS)
       .executeTakeFirstOrThrow()) as RawSiteLogPhotoRow;
 
+    await ctx.trx
+      .updateTable('ludy_projects.project_site_log')
+      .set({ updated_at: nextSiteLogUpdatedAt(ctx.now, siteLog.updated_at) })
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('id', '=', siteLog.id)
+      .execute();
+
     const profiles = await memberProfilesMap(ctx.trx, [userId]);
 
     ctx.audit({
@@ -1033,6 +1047,7 @@ export const projectSiteLogPhotoUpdate = defineCommand({
       'sort_order',
       'portal_visible',
     ]),
+    tableWrite(TABLES, 'ludy_projects', 'project_site_log', ['updated_at']),
   ],
   target: projectTarget,
   handler: async (ctx, input): Promise<ProjectSiteLogPhotoMutateResult> => {
@@ -1042,13 +1057,13 @@ export const projectSiteLogPhotoUpdate = defineCommand({
 
     const siteLog = (await ctx.trx
       .selectFrom('ludy_projects.project_site_log')
-      .select(['id', 'status', 'portal_visible'])
+      .select(['id', 'status', 'portal_visible', 'updated_at'])
       .where('org_id', '=', ctx.orgId)
       .where('project_id', '=', project.id)
       .where('id', '=', input.siteLogId)
-      .forShare()
+      .forUpdate()
       .executeTakeFirst()) as
-      | { id: string; status: ProjectSiteLogStatus; portal_visible: boolean }
+      | { id: string; status: ProjectSiteLogStatus; portal_visible: boolean; updated_at: Date | string }
       | undefined;
     if (!siteLog) throw siteLogNotFound();
 
@@ -1096,6 +1111,14 @@ export const projectSiteLogPhotoUpdate = defineCommand({
       .returning(PHOTO_SELECT_COLS)
       .executeTakeFirstOrThrow()) as RawSiteLogPhotoRow;
 
+    await ctx.trx
+      .updateTable('ludy_projects.project_site_log')
+      .set({ updated_at: nextSiteLogUpdatedAt(ctx.now, siteLog.updated_at) })
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('id', '=', siteLog.id)
+      .execute();
+
     const profiles = await memberProfilesMap(ctx.trx, [updated.uploaded_by]);
 
     ctx.audit({
@@ -1126,6 +1149,7 @@ export const projectSiteLogPhotoDelete = defineCommand({
   access: WRITERS,
   writes: [
     tableWrite(TABLES, 'ludy_projects', 'project_site_log_photo', ['org_id', 'project_id', 'site_log_id', 'id']),
+    tableWrite(TABLES, 'ludy_projects', 'project_site_log', ['updated_at']),
     // AFTER DELETE trigger project_site_log_photo_enqueue_blob_cleanup enqueues the doomed storage_key.
     tableWrite(TABLES, 'ludy_projects', 'task_attachment_blob_cleanup', [
       'org_id',
@@ -1142,13 +1166,13 @@ export const projectSiteLogPhotoDelete = defineCommand({
 
     const siteLog = (await ctx.trx
       .selectFrom('ludy_projects.project_site_log')
-      .select(['id', 'status', 'portal_visible'])
+      .select(['id', 'status', 'portal_visible', 'updated_at'])
       .where('org_id', '=', ctx.orgId)
       .where('project_id', '=', project.id)
       .where('id', '=', input.siteLogId)
-      .forShare()
+      .forUpdate()
       .executeTakeFirst()) as
-      | { id: string; status: ProjectSiteLogStatus; portal_visible: boolean }
+      | { id: string; status: ProjectSiteLogStatus; portal_visible: boolean; updated_at: Date | string }
       | undefined;
     if (!siteLog) throw siteLogNotFound();
 
@@ -1186,6 +1210,14 @@ export const projectSiteLogPhotoDelete = defineCommand({
       .where('project_id', '=', project.id)
       .where('site_log_id', '=', siteLog.id)
       .where('id', '=', existing.id)
+      .execute();
+
+    await ctx.trx
+      .updateTable('ludy_projects.project_site_log')
+      .set({ updated_at: nextSiteLogUpdatedAt(ctx.now, siteLog.updated_at) })
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('id', '=', siteLog.id)
       .execute();
 
     ctx.audit({
