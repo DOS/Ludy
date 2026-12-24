@@ -29379,6 +29379,35 @@ export const en = {
       roundedToWholeVndNote: 'Rounded from {exact} to whole VND {rounded} to match journal voucher precision.',
       humanApprovalNotice: 'Human approval required: submitting creates a pending general journal voucher proposal in the approval queue and never auto-posts.',
       unbalancedError: 'Draft entry is not balanced and cannot be submitted.',
+      global: {
+        title: 'Capitalization guard',
+        subtitle: 'Operating expense lines ({prefixes}) from {from} to {to} to review.',
+        policyStandardFallback: 'SME',
+        badges: {
+          highCount: '{count} high (>= {threshold} fixed asset)',
+          mediumCount: '{count} medium ({min} to {max} prepaid {account})',
+        },
+        ruleSource: 'Deterministic {standard} capitalization policy check (>= {threshold}; works identically with AI off).',
+        filters: {
+          high: 'High >= {threshold} ({count})',
+          medium: 'Medium {min}-{max} ({count})',
+        },
+        severity: {
+          high: 'High (>= {threshold})',
+          medium: 'Medium ({min}-{max})',
+        },
+        verdicts: {
+          tscd_211_213: 'Fixed asset {accounts}',
+          prepaid_242: 'Prepaid {account}',
+          valid_period_service: 'Valid period service',
+        },
+        suggestedMonths: 'Suggested {months} mos',
+        policyRef: {
+          fixedAsset: '{standard} capitalization policy (>= {threshold})',
+          prepaid: '{standard} prepaid recognition (>= {min})',
+        },
+        roundedToBookCurrencyNote: 'Rounded from {exact} to {rounded} to match {currency} journal voucher precision.',
+      },
     },
     intl: {
       subtitleInfo: 'Register of fixed assets and prepaid expenses: cost, useful life, posted depreciation or amortization, and remaining value. Straight-line by month.',
@@ -29387,6 +29416,7 @@ export const en = {
       broughtForwardHint: 'For an asset carried in with the opening balances: enter its original cost and start month above, plus the opening accumulated depreciation and months already used.',
       broughtAmount: 'Opening accumulated depreciation ({currency})',
       fromLineIntro: 'From the purchase invoice dated {date}: cost and asset account come from the line. Enter the useful life in months.',
+      fromGuardIntro: 'Prefilled from the capitalization reclassification dated {date}. Review cost, accounts, and useful life before saving.',
       depreciationIntro: '{brand} builds the monthly journal entry from the register dated the last day of the month. An owner or admin approves it in the Inbox before posting.',
       endKindHint: 'Disposal or write-off: {finance} prepares the disposal journal voucher proposal. It posts only after human approval; sale proceeds are recorded separately.',
       newPrepaid: 'Add prepaid expense',

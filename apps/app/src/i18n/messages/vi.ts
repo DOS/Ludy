@@ -29406,6 +29406,35 @@ export const vi = {
       roundedToWholeVndNote: 'Đã làm tròn từ {exact} sang số nguyên đồng {rounded} theo quy định phiếu kế toán.',
       humanApprovalNotice: 'Cần người duyệt: thao tác này chỉ tạo phiếu kế toán chờ duyệt trong Chứng từ chờ duyệt, không tự động ghi vào sổ cái.',
       unbalancedError: 'Bút toán dự thảo chưa cân bằng Nợ/Có nên không thể gửi.',
+      global: {
+        title: 'Cảnh báo vốn hóa tài sản',
+        subtitle: 'Chi phí vận hành ({prefixes}) từ {from} đến {to} cần rà soát vốn hóa.',
+        policyStandardFallback: 'doanh nghiệp',
+        badges: {
+          highCount: '{count} mức cao (>= {threshold} tài sản cố định)',
+          mediumCount: '{count} mức vừa ({min} đến {max} trả trước {account})',
+        },
+        ruleSource: 'Kiểm tra tự động theo chính sách vốn hóa {standard} (>= {threshold}; hoạt động đầy đủ khi tắt AI).',
+        filters: {
+          high: 'Cao >= {threshold} ({count})',
+          medium: 'Vừa {min}-{max} ({count})',
+        },
+        severity: {
+          high: 'Mức cao (>= {threshold})',
+          medium: 'Mức vừa ({min}-{max})',
+        },
+        verdicts: {
+          tscd_211_213: 'Tài sản cố định {accounts}',
+          prepaid_242: 'Trả trước {account}',
+          valid_period_service: 'Chi phí dịch vụ hợp lệ',
+        },
+        suggestedMonths: 'Gợi ý {months} tháng',
+        policyRef: {
+          fixedAsset: 'Chính sách vốn hóa {standard} (>= {threshold})',
+          prepaid: 'Ghi nhận chi phí trả trước {standard} (>= {min})',
+        },
+        roundedToBookCurrencyNote: 'Đã làm tròn từ {exact} sang {rounded} theo độ chính xác của đồng tiền {currency}.',
+      },
     },
     intl: {
       subtitleInfo: 'Sổ tài sản cố định và chi phí trả trước: nguyên giá, số tháng sử dụng, giá trị đã khấu hao hoặc phân bổ và giá trị còn lại theo đường thẳng.',
@@ -29414,6 +29443,7 @@ export const vi = {
       broughtForwardHint: 'Với tài sản mang sang từ số dư đầu kỳ: nhập nguyên giá, tháng bắt đầu ở trên, cùng khấu hao lũy kế và số tháng đã dùng.',
       broughtAmount: 'Khấu hao lũy kế mang sang ({currency})',
       fromLineIntro: 'Từ hóa đơn mua ngày {date}: nguyên giá và tài khoản tài sản lấy theo dòng hóa đơn. Hãy nhập số tháng sử dụng.',
+      fromGuardIntro: 'Điền sẵn từ đề xuất chuyển loại vốn hóa ngày {date}. Kiểm tra nguyên giá, tài khoản và số tháng sử dụng trước khi lưu.',
       depreciationIntro: '{brand} lập bút toán khấu hao cuối tháng từ sổ tài sản. Chủ sở hữu hoặc quản trị duyệt ở Hộp thư trước khi ghi sổ.',
       endKindHint: 'Thanh lý hoặc xóa sổ: {finance} lập đề xuất bút toán ghi giảm tài sản để người duyệt xác nhận; tiền thu thanh lý ghi riêng.',
       newPrepaid: 'Thêm chi phí trả trước',
