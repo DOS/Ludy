@@ -427,6 +427,7 @@ export * from './projects-budget-lines.ts';
 export * from './projects-snags-warranty.ts';
 export * from './projects-proofs.ts';
 export * from './projects-site-logs.ts';
+export * from './projects-subcontracts.ts';
 export * from './projects-site-log-advisor.ts';
 export * from './projects-proof-advisor.ts';
 export * from './projects-warranty-advisor.ts';

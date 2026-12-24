@@ -16647,6 +16647,26 @@ export function createRpcHandler(
           projectsCommand('projects.site_log.apply_proposal'),
         ),
       },
+      subcontracts: {
+        list: os.projects.subcontracts.list.handler(projectsQuery('projects.subcontract.list')),
+        get: os.projects.subcontracts.get.handler(projectsQuery('projects.subcontract.get')),
+        summary: os.projects.subcontracts.summary.handler(projectsQuery('projects.subcontract.summary')),
+        create: os.projects.subcontracts.create.handler(projectsCommand('projects.subcontract.create')),
+        update: os.projects.subcontracts.update.handler(projectsCommand('projects.subcontract.update')),
+        delete: os.projects.subcontracts.delete.handler(projectsCommand('projects.subcontract.delete')),
+        createCert: os.projects.subcontracts.createCert.handler(
+          projectsCommand('projects.subcontract.create_cert'),
+        ),
+        updateCert: os.projects.subcontracts.updateCert.handler(
+          projectsCommand('projects.subcontract.update_cert'),
+        ),
+        decideCert: os.projects.subcontracts.decideCert.handler(
+          projectsCommand('projects.subcontract.decide_cert'),
+        ),
+        deleteCert: os.projects.subcontracts.deleteCert.handler(
+          projectsCommand('projects.subcontract.delete_cert'),
+        ),
+      },
       costControl: {
         summary: os.projects.costControl.summary.handler(({ context, input }) =>
           inProjects(context, async (orgId, actor) => {
