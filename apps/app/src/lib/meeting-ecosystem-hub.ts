@@ -684,6 +684,8 @@ export function buildMeetingEcosystemHubModel(input: MeetingEcosystemHubInput): 
   });
 
   const openPublishedCount = context.publishedActionItems.filter((item) => item.status === 'suggested').length;
+  // Any published non-dismissed item (including already-accepted tasks) means a next step exists after the meeting.
+  const hasConfirmedNextStep = context.publishedActionItems.length > 0;
   const evaluatedDealRisk =
     input.modules.crm && targets.deal !== null && input.linkedDeal
       ? evaluateDealMeetingRisk({
@@ -695,6 +697,7 @@ export function buildMeetingEcosystemHubModel(input: MeetingEcosystemHubInput): 
               startedAt: input.meetingOccurredAt ?? null,
               openItems: openPublishedCount,
               decisions: context.publishedDecisions.length,
+              hasConfirmedNextStep,
               publishedSummary: context.publishedSummary,
               publishedDecisions: context.publishedDecisions,
             },

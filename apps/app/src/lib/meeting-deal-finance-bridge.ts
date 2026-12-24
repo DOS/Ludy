@@ -8,7 +8,7 @@ import {
   vietnamToday,
   type MeetingResults,
 } from '@ludy/kernel-contract';
-import { Decimal, money, toMoney } from '@ludy/l10n-vn';
+import { money, toMoney, type DecimalValue } from '@ludy/l10n-vn';
 import {
   ACCEPTANCE_SEARCH_DESCRIPTION_MAX,
   ACCEPTANCE_SEARCH_REFERENCE_MAX,
@@ -43,6 +43,8 @@ export interface DealRiskMeetingSnapshot {
   startedAt: string | null;
   openItems?: number | undefined;
   decisions?: number | undefined;
+  /** True when the meeting already has an accepted/published next step logged (suppresses false "no next step" alerts). */
+  hasConfirmedNextStep?: boolean | undefined;
   publishedSummary?: string | null | undefined;
   publishedDecisions?: readonly string[] | undefined;
 }
@@ -407,17 +409,17 @@ const PRICING_OBJECTION_PATTERNS: readonly RegExp[] = [
 ];
 
 const PRICING_RESOLUTION_PATTERNS: readonly RegExp[] = [
-  /\bda chot gia\b/,
-  /\bdong y gia\b/,
-  /\bchot bao gia\b/,
-  /\bxac nhan bao gia\b/,
-  /\bda ky hop dong\b/,
-  /\bthong nhat gia\b/,
-  /\bagreed on price\b/,
-  /\bapproved pricing\b/,
-  /\bpricing approved\b/,
-  /\bconfirmed next step\b/,
-  /\bsigned contract\b/,
+  /(?<!\bkhong\s+)(?<!\bchua\s+)\bda chot gia\b/,
+  /(?<!\bkhong\s+)(?<!\bchua\s+)\bdong y gia\b/,
+  /(?<!\bkhong\s+)(?<!\bchua\s+)\bchot bao gia\b/,
+  /(?<!\bkhong\s+)(?<!\bchua\s+)\bxac nhan bao gia\b/,
+  /(?<!\bkhong\s+)(?<!\bchua\s+)\bda ky hop dong\b/,
+  /(?<!\bkhong\s+)(?<!\bchua\s+)\bthong nhat gia\b/,
+  /(?<!\bnot\s+)(?<!\bnever\s+)\bagreed on price\b/,
+  /(?<!\bnot\s+)(?<!\bnever\s+)\bapproved pricing\b/,
+  /(?<!\bnot\s+)(?<!\bnever\s+)\bpricing approved\b/,
+  /(?<!\bno\s+)(?<!\bnot\s+)\bconfirmed next step\b/,
+  /(?<!\bnot\s+)\bsigned contract\b/,
 ];
 
 function hasUnresolvedPricingObjection(meetings: readonly DealRiskMeetingSnapshot[]): boolean {
@@ -471,10 +473,14 @@ export function evaluateDealMeetingRisk(input: EvaluateDealMeetingRiskInput): De
   let latestMeetingMs: number | null = null;
   let totalOpenItems = 0;
   let hasStaleOpenActions = false;
+  let hasAnyConfirmedNextStep = false;
 
   for (const meeting of input.meetings) {
     const openCount = typeof meeting.openItems === 'number' && Number.isFinite(meeting.openItems) && meeting.openItems > 0 ? Math.floor(meeting.openItems) : 0;
     totalOpenItems += openCount;
+    if (meeting.hasConfirmedNextStep === true) {
+      hasAnyConfirmedNextStep = true;
+    }
 
     const meetingDay = toVietnamCalendarDay(meeting.startedAt);
     if (openCount > 0 && meetingDay !== null) {
@@ -521,6 +527,7 @@ export function evaluateDealMeetingRisk(input: EvaluateDealMeetingRiskInput): De
 
   if (
     totalOpenItems === 0 &&
+    !hasAnyConfirmedNextStep &&
     !dealUpdatedAfterLatestMeeting &&
     hasUnresolvedPricingObjection(input.meetings)
   ) {
@@ -531,6 +538,7 @@ export function evaluateDealMeetingRisk(input: EvaluateDealMeetingRiskInput): De
     daysSinceLatestMeeting !== null &&
     daysSinceLatestMeeting >= DEAL_STALLED_NO_NEXT_STEP_DAYS &&
     totalOpenItems === 0 &&
+    !hasAnyConfirmedNextStep &&
     !dealUpdatedAfterLatestMeeting
   ) {
     reasons.push('no_next_step_after_meeting');
@@ -637,8 +645,9 @@ const EN_THOUSANDS_RE = /^\d{1,3}(?:,\d{3})+(?:\.\d{1,4})?$/;
 const SPACE_THOUSANDS_RE = /^\d{1,3}(?:\s\d{3})+(?:[.,]\d{1,4})?$/;
 const COMMA_DECIMAL_RE = /^\d+,\d{1,4}$/;
 const PLAIN_DECIMAL_RE = /^\d+(?:\.\d{1,4})?$/;
+const HALF_MULTIPLIER = money('0.5');
 
-function parseCanonicalDecimalToken(rawToken: string): InstanceType<typeof Decimal> | null {
+function parseCanonicalDecimalToken(rawToken: string): DecimalValue | null {
   const trimmed = rawToken.trim();
   if (trimmed === '') return null;
   if (/[eE+-]/.test(trimmed)) return null;
@@ -666,7 +675,7 @@ function parseCanonicalDecimalToken(rawToken: string): InstanceType<typeof Decim
   }
 }
 
-function multiplierForScaleUnit(rawUnit: string | undefined): InstanceType<typeof Decimal> | null {
+function multiplierForScaleUnit(rawUnit: string | undefined): DecimalValue | null {
   if (!rawUnit) return ONE_MULTIPLIER;
   const u = normalizeAsciiCorpus(rawUnit);
   if (u === 'ty' || u === 'ti' || u === 'billion' || u === 'bn') return BILLION_MULTIPLIER;
@@ -674,6 +683,12 @@ function multiplierForScaleUnit(rawUnit: string | undefined): InstanceType<typeo
   if (u === 'nghin' || u === 'ngan' || u === 'k') return THOUSAND_MULTIPLIER;
   return null;
 }
+
+const FOREIGN_ISO_CURRENCIES = new Set([
+  'USD', 'EUR', 'SGD', 'JPY', 'GBP', 'AUD', 'CNY', 'RMB',
+  'KRW', 'THB', 'CAD', 'CHF', 'HKD', 'TWD', 'MYR', 'IDR',
+  'PHP', 'NZD', 'INR', 'SEK', 'NOK', 'DKK', 'AED', 'SAR',
+]);
 
 function currencyCodeFromToken(rawCurrency: string | undefined): string | null {
   if (!rawCurrency) return null;
@@ -683,35 +698,56 @@ function currencyCodeFromToken(rawCurrency: string | undefined): string | null {
   if (trimmed === '€') return 'EUR';
   if (trimmed === '£') return 'GBP';
   if (trimmed === '¥') return 'JPY';
+  if (trimmed === '₩') return 'KRW';
+  if (trimmed === '฿') return 'THB';
   const norm = normalizeAsciiCorpus(trimmed);
   if (norm === 'vnd' || norm === 'dong' || norm === 'd') return 'VND';
   if (norm === 'usd' || norm === 'us$' || norm === 'do' || norm === 'do la' || norm === 'dollar' || norm === 'dollars') return 'USD';
-  if (norm === 'eur' || norm === 'euro') return 'EUR';
+  if (norm === 'eur' || norm === 'euro' || norm === 'euros') return 'EUR';
   if (norm === 'sgd' || norm === 's$') return 'SGD';
   if (norm === 'jpy' || norm === 'yen') return 'JPY';
-  if (norm === 'gbp') return 'GBP';
+  if (norm === 'gbp' || norm === 'pound' || norm === 'pounds') return 'GBP';
   if (norm === 'aud' || norm === 'a$') return 'AUD';
   if (norm === 'cny' || norm === 'rmb') return 'CNY';
+  if (norm === 'krw' || norm === 'won') return 'KRW';
+  if (norm === 'thb' || norm === 'baht') return 'THB';
+  const upper = trimmed.toUpperCase();
+  if (FOREIGN_ISO_CURRENCIES.has(upper)) return upper;
   return null;
 }
 
 const NUMBER_CORE = '(?:\\d{1,3}(?:\\.\\d{3})+(?:,\\d{1,4})?|\\d{1,3}(?:,\\d{3})+(?:\\.\\d{1,4})?|\\d{1,3}(?:\\s\\d{3})+(?:[.,]\\d{1,4})?|\\d+(?:[.,]\\d{1,4})?)';
 const SCALE_UNIT_SRC = '(?:t[yỷỉi]|tri[eệ]u|ngh[iì]n|ng[aà]n|billion|million|bn|tr|k)';
-const SUFFIX_CURRENCY_SRC = '(?:vn[dđ]|đ[oồ]ng|dong|usd|eur|sgd|jpy|gbp|aud|cny|rmb|dollars?|đô\\s+la|do\\s+la|đô|₫|đ|\\$|€|£|¥)';
-const PREFIX_CURRENCY_SRC = '(?:us\\$|s\\$|a\\$|usd|eur|sgd|jpy|gbp|aud|cny|vnd|\\$|€|£|¥)';
+const SUFFIX_CURRENCY_SRC = '(?:vn[dđ]|đ[oồ]ng|dong|euros?|y[eê]n|pounds?|won|baht|dollars?|đô\\s+la|do\\s+la|đô|usd|eur|sgd|jpy|gbp|aud|cny|rmb|krw|thb|cad|chf|hkd|twd|myr|idr|php|nzd|inr|₫|đ|\\$|€|£|¥|₩|฿)';
+const PREFIX_CURRENCY_SRC = '(?:us\\$|s\\$|a\\$|usd|eur|sgd|jpy|gbp|aud|cny|krw|thb|cad|chf|hkd|twd|vnd|\\$|€|£|¥|₩|฿)';
+const NOT_LETTER_AFTER = '(?![a-zA-Z\\u00C0-\\u024F\\u1E00-\\u1EFF])';
+const NOT_NUM_CONT_AFTER = '(?!\\d|[.,]\\d|\\/(?=\\d))';
 
 // Matches either:
-// 1. Prefix currency + number + optional scale unit (e.g. "$500", "USD 1,250.50", "$1.5 million")
-// 2. Number + scale unit + optional suffix currency (e.g. "50 triệu", "1,5 tỷ", "1,5 triệu USD", "500k")
-// 3. Number + suffix currency (e.g. "25.000.000 đ", "15,000,000 VND", "500 USD")
+// 1. Prefix currency + number + optional scale unit (e.g. "$500", "USD 1,250.50", "$1.5 million.")
+// 2. Number + scale unit + optional suffix currency (e.g. "50 triệu.", "1,5 tỷ", "1,5 triệu USD.", "2 triệu euro", "500k")
+// 3. Number + suffix currency (e.g. "25.000.000 đ,", "15,000,000 VND.", "500 USD.")
+// Uses `(?!\\d|[.,]\\d|\\/(?=\\d))` instead of rejecting trailing sentence punctuation `.` / `,` / `/thang`,
+// preventing regex backtracking from silently dropping scale units or foreign currency tags.
 const MONEY_EXPRESSION_RE = new RegExp(
-  `(?<![0-9a-zA-Z.,+\\-−/])(?:(?<prefixCur>${PREFIX_CURRENCY_SRC})\\s*(?<prefixNum>${NUMBER_CORE})(?:\\s*(?<prefixScale>${SCALE_UNIT_SRC})(?![a-zA-Z\\u00C0-\\u024F\\u1E00-\\u1EFF]))?|(?<suffixNum>${NUMBER_CORE})(?:\\s*(?<scale>${SCALE_UNIT_SRC})(?![a-zA-Z\\u00C0-\\u024F\\u1E00-\\u1EFF])(?:\\s*(?<scaleCur>${SUFFIX_CURRENCY_SRC})(?![a-zA-Z\\u00C0-\\u024F\\u1E00-\\u1EFF]))?|\\s*(?<suffixCur>${SUFFIX_CURRENCY_SRC})(?![a-zA-Z\\u00C0-\\u024F\\u1E00-\\u1EFF])))(?![0-9.,/])`,
+  `(?<![0-9a-zA-Z.,+\\-−/])(?:(?<prefixCur>${PREFIX_CURRENCY_SRC})\\s*(?<prefixNum>${NUMBER_CORE})${NOT_NUM_CONT_AFTER}(?:\\s*(?<prefixScale>${SCALE_UNIT_SRC})${NOT_LETTER_AFTER})?|(?<suffixNum>${NUMBER_CORE})${NOT_NUM_CONT_AFTER}(?:\\s*(?<scale>${SCALE_UNIT_SRC})${NOT_LETTER_AFTER}(?:\\s*(?<scaleCur>${SUFFIX_CURRENCY_SRC})${NOT_LETTER_AFTER})?|\\s*(?<suffixCur>${SUFFIX_CURRENCY_SRC})${NOT_LETTER_AFTER}))`,
   'giu',
 );
 
+const COMPOUND_SEGMENT_RE = new RegExp(
+  `^\\s+(?<segNum>${NUMBER_CORE})${NOT_NUM_CONT_AFTER}\\s*(?<segScale>${SCALE_UNIT_SRC})${NOT_LETTER_AFTER}`,
+  'iu',
+);
+const COMPOUND_HALF_RE = /^\s+(?:rưỡi|ruoi)(?![a-zA-Z\u00C0-\u024F\u1E00-\u1EFF])/iu;
+const TRAILING_CURRENCY_RE = new RegExp(`^\\s*(?<cur>${SUFFIX_CURRENCY_SRC})${NOT_LETTER_AFTER}`, 'iu');
+const TRAILING_UNKNOWN_ISO_RE = /^\s+([A-Z]{3})(?![a-zA-Z\u00C0-\u024F\u1E00-\u1EFF])/u;
+const TRAILING_SPACE_THOUSANDS_RE = /^\s+\d{3}(?!\d)/;
+
 /**
  * Parses the first valid money expression from VI/EN text using @ludy/l10n-vn Decimal arithmetic.
- * Rejects <= 0, non-finite, malformed, negative, or > 999,999,999,999 amounts, and preserves currency.
+ * Supports compound Vietnamese amounts (`1 tỷ 200 triệu`, `1 triệu 500 nghìn`, `1 tỷ rưỡi`),
+ * rejects <= 0, non-finite, malformed, negative (`-`, `âm`), or > 999,999,999,999 amounts,
+ * and preserves foreign currency tags so non-VND amounts never bypass the currency guard.
  */
 export function parseMeetingMoneyAmount(rawText: string): ParsedMeetingMoneyAmount | null {
   const text = sanitizeBridgeText(rawText);
@@ -721,16 +757,17 @@ export function parseMeetingMoneyAmount(rawText: string): ParsedMeetingMoneyAmou
   let match: RegExpExecArray | null;
   while ((match = MONEY_EXPRESSION_RE.exec(text)) !== null) {
     const idx = match.index;
-    // Reject negative expressions like "-25.000.000 đ", "- 500 USD", "âm 50 triệu", or malformed "1e6 VND" / "25..000 đ".
-    const beforeWindow = text.slice(Math.max(0, idx - 8), idx);
-    if (/(?:[-−]\s*|\b(?:am|âm)\s+|[\deE][.,]+)$/iu.test(beforeWindow)) {
+    const endIdx = idx + match[0].length;
+    // Reject negative expressions ("-25.000.000 đ", "- 500 USD", "âm 50 triệu") or malformed tokens ("1e6 VND", "25..000 đ").
+    const beforeWindow = text.slice(Math.max(0, idx - 10), idx);
+    if (/(?:[-−]\s*|(?<![\p{L}\p{N}_])(?:am|âm)\s+|[\deE][.,]+)$/iu.test(beforeWindow)) {
       continue;
     }
 
     const groups = match.groups ?? {};
     const rawNum = groups.prefixNum ?? groups.suffixNum;
     const rawScale = groups.prefixScale ?? groups.scale;
-    const rawCur = groups.prefixCur ?? groups.scaleCur ?? groups.suffixCur;
+    let rawCur = groups.prefixCur ?? groups.scaleCur ?? groups.suffixCur;
 
     if (!rawNum) continue;
     const base = parseCanonicalDecimalToken(rawNum);
@@ -739,7 +776,65 @@ export function parseMeetingMoneyAmount(rawText: string): ParsedMeetingMoneyAmou
     const multiplier = multiplierForScaleUnit(rawScale);
     if (!multiplier) continue;
 
-    const total = base.times(multiplier);
+    let cursor = endIdx;
+    let rest = text.slice(cursor);
+
+    // Guard against truncated space-grouped numbers when followed by another 3-digit group (e.g. "VND 25 000 000").
+    if (!rawScale && !groups.suffixCur && TRAILING_SPACE_THOUSANDS_RE.test(rest)) {
+      continue;
+    }
+
+    let total = base.times(multiplier);
+    let lastMultiplier = multiplier;
+
+    // Handle compound Vietnamese scale phrases when a scale unit was matched (e.g. "1 tỷ 200 triệu", "1 triệu 500 nghìn", "1 tỷ rưỡi").
+    if (rawScale && !groups.scaleCur) {
+      let consumedCompound = false;
+      const halfMatch = COMPOUND_HALF_RE.exec(rest);
+      if (halfMatch && base.isInteger()) {
+        total = total.plus(HALF_MULTIPLIER.times(lastMultiplier));
+        cursor += halfMatch[0].length;
+        rest = text.slice(cursor);
+        consumedCompound = true;
+      } else {
+        while (true) {
+          const segMatch = COMPOUND_SEGMENT_RE.exec(rest);
+          if (!segMatch?.groups?.segNum || !segMatch.groups.segScale) break;
+          const segBase = parseCanonicalDecimalToken(segMatch.groups.segNum);
+          const segMult = multiplierForScaleUnit(segMatch.groups.segScale);
+          if (!segBase || !segMult || !segMult.lt(lastMultiplier)) break;
+          total = total.plus(segBase.times(segMult));
+          lastMultiplier = segMult;
+          cursor += segMatch[0].length;
+          rest = text.slice(cursor);
+          consumedCompound = true;
+        }
+      }
+      if (consumedCompound && !rawCur) {
+        const trailingCur = TRAILING_CURRENCY_RE.exec(rest);
+        if (trailingCur?.groups?.cur) {
+          rawCur = trailingCur.groups.cur;
+          cursor += trailingCur[0].length;
+          rest = text.slice(cursor);
+        }
+      }
+    }
+
+    // Check for any trailing currency token not yet captured (prevents silently defaulting foreign amounts to VND).
+    if (!rawCur) {
+      const trailingCur = TRAILING_CURRENCY_RE.exec(rest);
+      if (trailingCur?.groups?.cur) {
+        rawCur = trailingCur.groups.cur;
+        cursor += trailingCur[0].length;
+        rest = text.slice(cursor);
+      } else {
+        const unknownIso = TRAILING_UNKNOWN_ISO_RE.exec(rest);
+        if (unknownIso?.[1] && FOREIGN_ISO_CURRENCIES.has(unknownIso[1])) {
+          rawCur = unknownIso[1];
+        }
+      }
+    }
+
     if (!total.isFinite() || total.lte(ZERO_MONEY) || total.gt(MAX_PROMISE_MONEY)) {
       continue;
     }
@@ -757,9 +852,10 @@ export function parseMeetingMoneyAmount(rawText: string): ParsedMeetingMoneyAmou
 // --- Real-calendar-validated due date extraction ---
 
 const ISO_DATE_IN_TEXT_RE = /(?<!\d)(\d{4})-(\d{1,2})-(\d{1,2})(?!\d)/g;
-const DMY_DATE_IN_TEXT_RE = /(?<!\d)(\d{1,2})[/. -](\d{1,2})[/. -](\d{4})(?!\d)/g;
+const DMY_DATE_IN_TEXT_RE = /(?<!\d)(\d{1,2})([/.-])(\d{1,2})\2(\d{4})(?!\d)/g;
 const VI_NAMED_DATE_RE = /ng[aà]y\s+(\d{1,2})\s+th[aá]ng\s+(\d{1,2})(?:\s+n[aă]m\s+(\d{4}))?/giu;
-const DM_DATE_IN_TEXT_RE = /(?<![\d/%])(\d{1,2})\/(\d{1,2})(?![\d/%])/g;
+const CUED_DM_DATE_IN_TEXT_RE =
+  /(?:(?<![\p{L}\p{N}_])(?:ng[aà]y|tr[uư][oớ]c|v[aà]o|h[aạ]n|[đd][eế]n|t[oớ]i|by|before|on|due|until)\s+)(?<day>\d{1,2})\/(?<month>\d{1,2})(?![\d/%])/giu;
 
 function resolveYearForDayMonth(day: number, month: number, referenceDay: string): string | null {
   const ref = validateIsoCalendarDay(referenceDay);
@@ -777,17 +873,7 @@ function resolveYearForDayMonth(day: number, month: number, referenceDay: string
   return null;
 }
 
-/**
- * Extracts a real-calendar-validated due date (YYYY-MM-DD) from VI/EN payment promise text.
- * Supports `yyyy-mm-dd`, `dd/mm/yyyy`, `ngay D thang M (nam YYYY)?`, and `dd/mm`.
- */
-export function extractPaymentDueDate(
-  rawText: string,
-  referenceDay: string = vietnamToday(),
-): string | null {
-  const text = sanitizeBridgeText(rawText);
-  if (!text) return null;
-
+function extractExplicitFullDueDate(text: string, referenceDay: string): string | null {
   ISO_DATE_IN_TEXT_RE.lastIndex = 0;
   let m: RegExpExecArray | null;
   while ((m = ISO_DATE_IN_TEXT_RE.exec(text)) !== null) {
@@ -797,7 +883,7 @@ export function extractPaymentDueDate(
 
   DMY_DATE_IN_TEXT_RE.lastIndex = 0;
   while ((m = DMY_DATE_IN_TEXT_RE.exec(text)) !== null) {
-    const valid = formatValidCalendarDay(Number(m[3]), Number(m[2]), Number(m[1]));
+    const valid = formatValidCalendarDay(Number(m[4]), Number(m[3]), Number(m[1]));
     if (valid) return valid;
   }
 
@@ -814,64 +900,97 @@ export function extractPaymentDueDate(
     }
   }
 
-  DM_DATE_IN_TEXT_RE.lastIndex = 0;
-  while ((m = DM_DATE_IN_TEXT_RE.exec(text)) !== null) {
-    const day = Number(m[1]);
-    const month = Number(m[2]);
-    const resolved = resolveYearForDayMonth(day, month, referenceDay);
-    if (resolved) return resolved;
-  }
-
   return null;
 }
 
-// --- Payment Promise Commitment Detection with Negation & Internal-Reminder Guards ---
+function extractCuedDayMonthDueDate(text: string, referenceDay: string): string | null {
+  CUED_DM_DATE_IN_TEXT_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = CUED_DM_DATE_IN_TEXT_RE.exec(text)) !== null) {
+    const before = normalizeAsciiCorpus(text.slice(Math.max(0, m.index - 20), m.index));
+    if (/\b(?:dot|lan|phan|ty le|giai doan|ky)$/.test(before)) {
+      continue;
+    }
+    const day = Number(m.groups?.day);
+    const month = Number(m.groups?.month);
+    const resolved = resolveYearForDayMonth(day, month, referenceDay);
+    if (resolved) return resolved;
+  }
+  return null;
+}
+
+/**
+ * Extracts a real-calendar-validated due date (YYYY-MM-DD) from VI/EN payment promise text.
+ * Supports `yyyy-mm-dd`, `dd/mm/yyyy`, `ngay D thang M (nam YYYY)?`, and date-cued `dd/mm`
+ * (rejecting payment installment fractions such as `dot 1/3` or `dat coc 1/2`).
+ */
+export function extractPaymentDueDate(
+  rawText: string,
+  referenceDay: string = vietnamToday(),
+): string | null {
+  const text = sanitizeBridgeText(rawText);
+  if (!text) return null;
+  return extractExplicitFullDueDate(text, referenceDay) ?? extractCuedDayMonthDueDate(text, referenceDay);
+}
+
+// --- Payment Promise Commitment Detection with Negation, Completed-Payment & Internal-Reminder Guards ---
 
 const NEGATION_EXCLUSION_PATTERNS: readonly RegExp[] = [
-  /\bkhong\s+(?:the\s+|dong y\s+|co kha nang\s+|muon\s+)?(?:thanh toan|chuyen khoan|dat coc|tam ung|tra tien|dong tien)\b/,
-  /\bchua\s+(?:the\s+|duoc\s+|co\s+)?(?:thanh toan|chuyen khoan|dat coc|tam ung|tra tien|dong tien)\b/,
+  /\bkhong\s+(?:the\s+|dong y\s+|cam ket\s+|co kha nang\s+|muon\s+)?(?:thanh toan|chuyen khoan|dat coc|tam ung|tra tien|dong tien)\b/,
+  /\bchua\s+(?:the\s+|duoc\s+|co\s+|dong y\s+|cam ket\s+)?(?:thanh toan|chuyen khoan|dat coc|tam ung|tra tien|dong tien)\b/,
   /\btu choi\s+(?:thanh toan|chuyen khoan|dat coc|tam ung)\b/,
   /\bhuy\s+(?:thanh toan|chuyen khoan|dat coc|tam ung)\b/,
   /\bngung\s+(?:thanh toan|chuyen khoan)\b/,
   /\bhoan\s+thanh toan\s+vo thoi han\b/,
-  /\bcannot\s+(?:pay|transfer|wire|deposit)\b/,
-  /\bcan't\s+(?:pay|transfer|wire|deposit)\b/,
-  /\bwill not\s+(?:pay|transfer|wire|deposit)\b/,
-  /\bwon't\s+(?:pay|transfer|wire|deposit)\b/,
-  /\bunable to\s+(?:pay|transfer|wire|deposit)\b/,
-  /\brefus(?:e|ed|es|ing)\s+to\s+(?:pay|transfer|deposit)\b/,
-  /\bdeclin(?:e|ed|es|ing)\s+to\s+(?:pay|transfer|deposit)\b/,
+  /\bcannot\s+(?:pay|transfer|wire|remit|deposit)\b/,
+  /\bcan't\s+(?:pay|transfer|wire|remit|deposit)\b/,
+  /\bwill not\s+(?:pay|transfer|wire|remit|deposit)\b/,
+  /\bwon't\s+(?:pay|transfer|wire|remit|deposit)\b/,
+  /\bunable to\s+(?:pay|transfer|wire|remit|deposit)\b/,
+  /\brefus(?:e|ed|es|ing)\s+to\s+(?:pay|transfer|wire|remit|deposit)\b/,
+  /\bdeclin(?:e|ed|es|ing)\s+to\s+(?:pay|transfer|wire|remit|deposit)\b/,
+  /\b(?:has|have|did)\s+not\s+agreed?\s+to\s+(?:pay|transfer|wire|remit|deposit)\b/,
+  /\b(?:hasn't|haven't|didn't)\s+agreed?\s+to\s+(?:pay|transfer|wire|remit|deposit)\b/,
   /\bnot\s+(?:yet\s+)?(?:paid|paying|going to pay)\b/,
   /\b(?:didn't|did not|haven't|have not)\s+pay\b/,
   /\bno\s+(?:payment|deposit|transfer)\b/,
 ];
 
 const INTERNAL_REMINDER_EXCLUSION_PATTERNS: readonly RegExp[] = [
-  /\bnhac\s+(?:nho\s+)?(?:khach|khach hang|doi tac|ben mua)?\s*(?:thanh toan|chuyen khoan|dat coc|tam ung|tra tien)\b/,
+  /\bnhac(?:\s+nho)?(?:\s+\w+){0,4}\s+(?:thanh toan|chuyen khoan|dat coc|tam ung|tra tien)\b/,
   /\b(?:gui|goi|nhan)\s+(?:mail|email|tin nhan|dien|zalo)?\s*nhac\s+(?:khach\s+)?(?:thanh toan|no|thu no|chuyen khoan)\b/,
   /\b(?:nhac no|doi no|thu hoi cong no|kiem tra thanh toan|hoi khach thanh toan|theo doi thanh toan)\b/,
-  /\bremind\s+(?:the\s+)?(?:customer|client|buyer|them)\s+to\s+(?:pay|transfer|deposit)\b/,
+  /\bremind\s+(?:the\s+)?(?:customer|client|buyer|them)\s+to\s+(?:pay|transfer|wire|deposit)\b/,
   /\bsend\s+(?:a\s+)?payment\s+reminder\b/,
   /\bchase\s+(?:the\s+)?payment\b/,
   /\bfollow\s*up\s+on\s+payment\b/,
   /\bask\s+(?:the\s+)?(?:customer|client)\s+to\s+pay\b/,
 ];
 
-const PAYMENT_COMMITMENT_PATTERNS: readonly RegExp[] = [
+const COMPLETED_PAYMENT_PATTERNS: readonly RegExp[] = [
+  /\b(?:da|vua|moi)\s+(?:thanh toan|chuyen khoan|dat coc|tam ung|dong tien|nop tien)\b/,
+  /\b(?:already|has|have)\s+(?:paid|transferred|wired|remitted|deposited)\b/,
+];
+
+const EXPLICIT_FUTURE_COMMITMENT_PATTERNS: readonly RegExp[] = [
   /\bcam ket\s+(?:thanh toan|chuyen khoan|dat coc|tam ung|tra)\b/,
   /\bhen\s+(?:thanh toan|chuyen khoan|dat coc|tam ung)\b/,
   /\bse\s+(?:thanh toan|chuyen khoan|dat coc|tam ung|tra truoc)\b/,
+  /\bpromise[ds]?\s+to\s+(?:pay|transfer|wire|remit)\b/,
+  /\bcommit(?:s|ted)?\s+to\s+(?:pay|paying|transfer|transferring)\b/,
+  /\bpayment\s+commitment\b/,
+  /\bwill\s+(?:pay|transfer|wire|remit|send\s+(?:the\s+)?(?:payment|deposit))\b/,
+  /\bpay\s+(?:by|before|on)\b/,
+];
+
+const PAYMENT_COMMITMENT_PATTERNS: readonly RegExp[] = [
+  ...EXPLICIT_FUTURE_COMMITMENT_PATTERNS,
   /\bchuyen khoan\b/,
   /\bdat coc\b/,
   /\btam ung\b/,
   /\bthanh toan\s+(?:dot|truoc|vao|ngay|trong|lan|phan|so tien|theo|bang)\b/,
   /\bthanh toan\s+\d/,
-  /\bpromise[ds]?\s+to\s+(?:pay|transfer|wire|remit)\b/,
-  /\bcommit(?:s|ted)?\s+to\s+(?:pay|paying|transfer|transferring)\b/,
-  /\bpayment\s+commitment\b/,
-  /\bwill\s+(?:pay|transfer|wire|remit|send\s+(?:the\s+)?(?:payment|deposit))\b/,
-  /\bagreed\s+to\s+(?:pay|transfer|deposit)\b/,
-  /\bpay\s+(?:by|before|on)\b/,
+  /\bagreed\s+to\s+(?:pay|transfer|wire|deposit)\b/,
   /\b(?:pay|paying|wire|transfer)\s+(?:a\s+|the\s+)?deposit\b/,
   /\bdeposit\s+(?:of\s+)?(?:\d|[\$€£¥]|usd|eur|vnd)/,
   /\badvance\s+payment\b/,
@@ -883,6 +1002,13 @@ function isPaymentCommitmentLine(text: string): boolean {
   if (!norm) return false;
   if (NEGATION_EXCLUSION_PATTERNS.some((re) => re.test(norm))) return false;
   if (INTERNAL_REMINDER_EXCLUSION_PATTERNS.some((re) => re.test(norm))) return false;
+  // Exclude already-completed payments ("Khách đã chuyển khoản 50 triệu") unless an explicit future commitment also appears.
+  if (
+    COMPLETED_PAYMENT_PATTERNS.some((re) => re.test(norm)) &&
+    !EXPLICIT_FUTURE_COMMITMENT_PATTERNS.some((re) => re.test(norm))
+  ) {
+    return false;
+  }
   return PAYMENT_COMMITMENT_PATTERNS.some((re) => re.test(norm));
 }
 
@@ -917,8 +1043,11 @@ export function extractMeetingPaymentPromises(input: {
     const dedupeKey = normalizeAsciiCorpus(citedText);
     const existingIdx = seenNormalized.get(dedupeKey);
     const parsedMoney = parseMeetingMoneyAmount(citedText);
+    // Prefer explicit full calendar dates first, then structured server-parsed `whenDate`, then cue-prefixed `d/m`.
     const parsedDue =
-      extractPaymentDueDate(citedText, refDay) ?? validateIsoCalendarDay(candidate.fallbackDueDate);
+      extractExplicitFullDueDate(citedText, refDay) ??
+      validateIsoCalendarDay(candidate.fallbackDueDate) ??
+      extractCuedDayMonthDueDate(citedText, refDay);
 
     if (existingIdx !== undefined) {
       const existing = promises[existingIdx];

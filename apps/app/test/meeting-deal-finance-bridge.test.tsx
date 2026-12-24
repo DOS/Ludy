@@ -288,9 +288,9 @@ describe('<DealMeetingStalledBanner /> and <MeetingEcosystemHub /> Finance bridg
     expect(banner?.getAttribute('data-risk-level')).toBe('warning');
     expect(container.querySelector('[data-testid="deal-stalled-reason-no_next_step_after_meeting"]')).not.toBeNull();
 
-    // Follow-up Vy link points to meeting detail #followup and never auto-sends; zero "Hỏi <coworker>" buttons
+    // Follow-up Vy link points to meeting detail #handoff-followup and never auto-sends; zero "Hỏi <coworker>" buttons
     const vyLink = container.querySelector('[data-testid="deal-stalled-vy-followup"]');
-    expect(vyLink?.getAttribute('href')).toBe(`/acme/meetings/${MEETING_ID}#followup`);
+    expect(vyLink?.getAttribute('href')).toBe(`/acme/meetings/${MEETING_ID}#handoff-followup`);
     expect(vyLink?.textContent).toBe('Soạn email theo sát qua Vy');
     expect(banner?.textContent).not.toMatch(/Hỏi\s+(Vy|Ly|Uy|Dy|My|Ty)/i);
 

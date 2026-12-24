@@ -101,6 +101,8 @@ export function DealMeetingStalledBanner({
               closedAt: deal.closedAt,
             }
           : null,
+        // Note: MeetingOfTarget carries published counts only (not summary/decision text), so
+        // unresolved_pricing_objection is evaluated on MeetingEcosystemHub where published minutes are loaded.
         meetings: meetings.map((m) => ({
           meetingId: m.meetingId,
           title: m.title,
@@ -135,7 +137,10 @@ export function DealMeetingStalledBanner({
   const activeSlugRef = useRef(slug);
   const activeOrgIdRef = useRef(orgId);
   const prevScopeRef = useRef(scopeKey);
+  const resetMutationRef = useRef<() => void>(() => undefined);
+  const toggleBtnRef = useRef<HTMLButtonElement | null>(null);
   const titleInputRef = useRef<HTMLInputElement | null>(null);
+  const wasFormOpenRef = useRef(false);
 
   useEffect(() => {
     if (editedRef.current) return;
@@ -166,11 +171,16 @@ export function DealMeetingStalledBanner({
     setTaskSaved(false);
     setLiveStatus('');
     resetCopy();
+    resetMutationRef.current();
   }, [scopeKey, slug, orgId, resetCopy]);
 
   useEffect(() => {
     if (formOpen) {
+      wasFormOpenRef.current = true;
       titleInputRef.current?.focus();
+    } else if (wasFormOpenRef.current) {
+      wasFormOpenRef.current = false;
+      toggleBtnRef.current?.focus();
     }
   }, [formOpen]);
 
@@ -224,6 +234,10 @@ export function DealMeetingStalledBanner({
     },
   });
 
+  useEffect(() => {
+    resetMutationRef.current = createTaskMutation.reset;
+  }, [createTaskMutation.reset]);
+
   if (riskResult.risk === 'none' || !riskResult.latestMeeting) {
     return null;
   }
@@ -231,7 +245,7 @@ export function DealMeetingStalledBanner({
   const latestMeeting = riskResult.latestMeeting;
   const resolvedPartyId = (deal?.partyId ?? partyId ?? '').trim();
   const isHigh = riskResult.risk === 'high';
-  const isPending = createTaskMutation.isPending;
+  const isPending = createTaskMutation.isPending && createTaskMutation.variables?.scopeKey === scopeKey;
 
   const handleTaskSubmit = (e: FormEvent) => {
     e.preventDefault();
@@ -337,6 +351,7 @@ export function DealMeetingStalledBanner({
           <div className="space-y-2.5">
             <div className="flex flex-wrap items-center gap-2">
               <Button
+                ref={toggleBtnRef}
                 type="button"
                 size="sm"
                 variant={formOpen ? 'outline' : 'default'}
@@ -354,7 +369,7 @@ export function DealMeetingStalledBanner({
               <Link
                 to="/$slug/meetings/$id"
                 params={{ slug, id: latestMeeting.meetingId }}
-                hash="followup"
+                hash="handoff-followup"
                 className={buttonVariants({ variant: 'outline', size: 'sm', className: PHONE_TARGET })}
                 data-testid="deal-stalled-vy-followup"
               >
