@@ -436,7 +436,7 @@ suite('Email MCP draft-proposal and safety-pause invariants (#10763)', () => {
     expect(twinAudit[0]?.detail.mcpCall).toBeUndefined();
     expect(twinAudit[0]?.detail.mcpGrant).toBeUndefined();
 
-    // Approval audit records APPROVAL_POLICY_VERSION = 42 (#12121 + #12122 both graduated from Step 0 #12139 / #12140).
+    // Approval audit records APPROVAL_POLICY_VERSION = 42 (+1 once #12304 `crm.retainer.renewal_approve` lands in Step 1).
     const approveAudit = (
       await sqlAdmin<{ detail: Record<string, unknown> }>(
         `SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.proposal.approve' AND outcome = 'ok' AND target_id::text = $2`,
@@ -446,7 +446,8 @@ suite('Email MCP draft-proposal and safety-pause invariants (#10763)', () => {
     expect(approveAudit).toHaveLength(1);
     expect(approvalPolicies().some((p) => p.command === 'crm.sales_order.create_direct_approved')).toBe(true);
     expect(approvalPolicies().some((p) => p.command === 'crm.custom_field.fill_approved')).toBe(true);
-    expect(approveAudit[0]?.detail.policy_version).toBe(42);
+    const hasCrmRetainerRenewal = approvalPolicies().some((p) => p.command === 'crm.retainer.renewal_approve');
+    expect(approveAudit[0]?.detail.policy_version).toBe(42 + Number(hasCrmRetainerRenewal));
 
     // Second approval is refused and never runs again.
     await refusal(approve(draftAsk.proposalId, 'owner'));
