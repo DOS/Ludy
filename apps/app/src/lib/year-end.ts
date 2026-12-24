@@ -6,6 +6,40 @@ import { YEAR_END_ITEMS, fiscalYearOfDate, vietnamToday, type YearEndItem, type 
 // The items that count things (a number is shown); the others are a state.
 export const COUNTED_ITEMS: readonly YearEndKey[] = ['balances', 'depreciation'];
 
+// Vietnam-only statutory returns and e-invoice series hidden on Global orgs.
+export const VN_ONLY_YEAR_END_KEYS: readonly YearEndKey[] = ['cit', 'pit', 'einvoice_series', 'household_return'];
+
+// Year-end close items applicable on Global orgs.
+export const GLOBAL_YEAR_END_KEYS: readonly YearEndKey[] = [
+  'balances',
+  'depreciation',
+  'stock_count',
+  'closing_entry',
+  'result_carried',
+  'months_locked',
+  'statements',
+];
+
+// Vietnam statutory items that carry a Vietnam legal due-date basis line.
+export const VN_YEAR_END_DUE_BASIS_KEYS = ['statements', 'cit', 'pit', 'household_return'] as const;
+export type YearEndBasisKey = (typeof VN_YEAR_END_DUE_BASIS_KEYS)[number];
+
+export function filterYearEndItems(
+  items: readonly YearEndItem[],
+  opts?: { isGlobal?: boolean },
+): YearEndItem[] {
+  if (!opts?.isGlobal) return [...items];
+  return items.filter((item) => !VN_ONLY_YEAR_END_KEYS.includes(item.key));
+}
+
+export function yearEndBasisKey(
+  key: YearEndKey,
+  opts?: { isGlobal?: boolean },
+): YearEndBasisKey | null {
+  if (opts?.isGlobal) return null;
+  return (VN_YEAR_END_DUE_BASIS_KEYS as readonly string[]).includes(key) ? (key as YearEndBasisKey) : null;
+}
+
 // The years the picker offers, newest first: the current fiscal year of `today` in Vietnam (the books' own clock, as the server's) and the 3 before it.
 export function closeYears(today: Date, fiscalYearEndMonth = 12): number[] {
   const fy = fiscalYearOfDate(vietnamToday(today), fiscalYearEndMonth);

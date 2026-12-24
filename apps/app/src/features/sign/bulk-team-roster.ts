@@ -144,7 +144,7 @@ export function countTeamMembersByRole(
     viewer: 0,
   };
   for (const member of members) {
-    if (member.role in counts) {
+    if (Object.hasOwn(counts, member.role)) {
       counts[member.role] += 1;
     }
   }
@@ -288,7 +288,10 @@ export function buildTeamBulkDraftRows(
     }
 
     const shouldTrim = trimmedSet.has(userId);
-    const overrides = input.mergeOverrides?.[userId];
+    const overrides =
+      input.mergeOverrides && Object.hasOwn(input.mergeOverrides, userId)
+        ? input.mergeOverrides[userId]
+        : undefined;
 
     rows.push({
       rowIndex: rows.length + 1,

@@ -8,8 +8,15 @@
 // candidate that stands out, none at all, or an amount with fractions of a dong answers `none` with no call. When there is no model, the AI budget is spent, the member's calls are too frequent, the call fails
 // or its text is refused, the answer names the state (`ai`) with no words and the screen shows the line as it is. An answer is kept for a while by its facts. A failure is named, never quoted.
 import { Decimal } from '@ludy/l10n-vn';
-import { AiBudgetExhaustedError, bankCandidatesLineFactsText, type BankCandidatesLineFacts, type InboxReader } from '@ludy/agent';
-import type { BankCandidatesLine, BankLineVoucher } from '@ludy/kernel-contract';
+import {
+  AiBudgetExhaustedError,
+  agentCurrencyMinorUnits,
+  bankCandidatesLineFactsText,
+  normalizeAgentCurrency,
+  type BankCandidatesLineFacts,
+  type InboxReader,
+} from '@ludy/agent';
+import { CURRENCY_MINOR_UNITS, type BankCandidatesLine, type BankLineVoucher } from '@ludy/kernel-contract';
 import type { DraftBudget } from './ai-draft-limit.ts';
 
 export interface BankCandidatesLineAi {
@@ -29,15 +36,28 @@ export function bankCandidatesLineAi(reader: BankCandidatesLineAi['reader'], bud
 
 // The look list on the screen comes from finance.bank.match_groups (withBalances=false), while this RPC rereads the line with finance.bank.line_voucher (withBalances=true), so the server's candidate count may differ
 // from the screen's: when it does and nothing is open to choice, the answer is `none` with no model call.
-/** The facts of the line, by code, or null when the matcher left nothing open to choice: the line is not open, it has no candidate, it has exactly one and that one is the suggestion, or its amount has
- * fractions of a dong (the amount is written whole). The candidates are counted as the matcher listed them. */
-export function bankCandidatesLineFacts(read: BankLineVoucher, language: 'vi' | 'en'): BankCandidatesLineFacts | null {
+/** The facts of the line, by code, or null when the matcher left nothing open to choice: the line is not open, it has no candidate, it has exactly one and that one is the suggestion, or its amount exceeds
+ * the book currency's ISO 4217 minor units (whole units for VND/JPY/KRW; 2 decimals for USD/EUR/GBP/SGD; 3 decimals for KWD/BHD). The candidates are counted as the matcher listed them. */
+export function bankCandidatesLineFacts(
+  read: BankLineVoucher,
+  language: 'vi' | 'en',
+  bookCurrency: string = 'VND',
+): BankCandidatesLineFacts | null {
   if (read.line.state.status !== 'open') return null;
   const candidates = read.candidates.length;
   if (candidates === 0 || (candidates === 1 && read.suggested !== null)) return null;
+  const currency = normalizeAgentCurrency(bookCurrency);
+  const minorUnits = CURRENCY_MINOR_UNITS[currency] ?? agentCurrencyMinorUnits(currency);
   const amount = new Decimal(read.line.amount);
-  if (amount.isZero() || !amount.isInteger()) return null;
-  return { language, direction: amount.isNegative() ? 'out' : 'in', date: read.line.date, amount: amount.abs().toFixed(0), candidates };
+  if (!amount.isFinite() || amount.isZero() || amount.decimalPlaces() > minorUnits) return null;
+  return {
+    language,
+    direction: amount.isNegative() ? 'out' : 'in',
+    date: read.line.date,
+    amount: amount.abs().toFixed(minorUnits),
+    candidates,
+    ...(currency !== 'VND' ? { currency } : {}),
+  };
 }
 
 export async function explainBankCandidatesLine(
@@ -47,9 +67,10 @@ export async function explainBankCandidatesLine(
   read: BankLineVoucher,
   language: 'vi' | 'en',
   now: () => number = Date.now,
+  bookCurrency: string = 'VND',
 ): Promise<BankCandidatesLine> {
   const answer = (state: BankCandidatesLine['ai'], text: string | null = null): BankCandidatesLine => ({ ai: state, text });
-  const told = bankCandidatesLineFacts(read, language);
+  const told = bankCandidatesLineFacts(read, language, bookCurrency);
   if (told === null) return answer('none');
   if (!ai.reader) return answer('off');
   const key = `${orgId}\n${language}\n${bankCandidatesLineFactsText(told)}`;

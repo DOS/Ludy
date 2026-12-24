@@ -84,6 +84,7 @@ import {
 } from '../lib/meeting-hub-views.ts';
 import { formatQuickMeetingTitle, QUICK_TITLE_MAX_CHARS, resolveQuickTitleLocale } from '../lib/meeting-quick-title.ts';
 import { getMeetingReelCopy } from '../lib/meeting-reel.ts';
+import { getTeamInsightsCopy } from '../lib/meeting-team-insights.ts';
 import { isConsentMethodNotAllowed } from '../lib/meeting-record-workbench.ts';
 import {
   checkDocxTranscriptSize,
@@ -1415,6 +1416,16 @@ export function MeetingsPage() {
               >
                 {getMeetingReelCopy(locale).entryButton}
               </Link>
+              {canCompileReel && (
+                <Link
+                  to="/$slug/meetings/insights"
+                  params={{ slug }}
+                  className={buttonVariants({ variant: 'outline', className: 'max-md:min-h-11' })}
+                  data-testid="meetings-open-insights"
+                >
+                  {getTeamInsightsCopy(locale).entryButton}
+                </Link>
+              )}
               <Link to="/$slug/meetings/record" params={{ slug }} className={buttonVariants({ variant: 'outline', className: 'max-md:min-h-11' })}>
                 {t('record.open')}
               </Link>

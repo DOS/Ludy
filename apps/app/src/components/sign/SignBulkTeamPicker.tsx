@@ -177,9 +177,9 @@ export function SignBulkTeamPicker({
                   <label
                     key={member.userId}
                     htmlFor={boxId}
-                    className="flex min-h-11 cursor-pointer items-center justify-between gap-3 rounded-md border border-border px-3 py-2 text-sm hover:bg-muted/30"
+                    className="flex min-h-11 cursor-pointer flex-col items-start gap-1.5 rounded-md border border-border px-3 py-2 text-sm hover:bg-muted/30 sm:flex-row sm:items-center sm:justify-between sm:gap-3"
                   >
-                    <span className="flex min-w-0 items-center gap-3">
+                    <span className="flex w-full min-w-0 items-center gap-3 sm:w-auto">
                       <Checkbox
                         id={boxId}
                         checked={isChecked}
@@ -191,7 +191,7 @@ export function SignBulkTeamPicker({
                         {t(`teamRoles.${member.role}`)}
                       </Badge>
                     </span>
-                    <span className="shrink-0 text-xs text-muted-foreground">
+                    <span className="min-w-0 max-w-full pl-7 text-xs text-muted-foreground [overflow-wrap:anywhere] sm:shrink-0 sm:pl-0">
                       {member.email || t('crmNoEmailNote')}
                     </span>
                   </label>
