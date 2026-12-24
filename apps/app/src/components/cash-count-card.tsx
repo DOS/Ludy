@@ -15,7 +15,7 @@ import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Table, TableBody, TableCell, TableRow } from '@ludy/ui/components/table';
-import { useFormat, useOrgCurrency } from '../i18n/provider.tsx';
+import { useFormat, useLocaleSetting, useOrgCurrency } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
 import {
   buildCashCountCsv,
@@ -27,7 +27,7 @@ import {
   denominationProblems,
   denominationTotal,
   isInternationalCashAccountCode,
-  isValidCashCountAmount,
+  parseCashCountAmount,
   resolveCashGapAccounts,
   type CashCountRecord,
   type CashGapKind,
@@ -139,6 +139,7 @@ function PrintedRecord({
 export function CashCountCard({ slug, legalEntityId, ready, today = new Date() }: { slug: string; legalEntityId?: string | undefined; ready: boolean; today?: Date }) {
   const t = useTranslations('financeOverview.cashCount');
   const f = useFormat();
+  const { locale } = useLocaleSetting();
   const [date, setDate] = useState(() => localToday(today));
   const [account, setAccount] = useState('');
   const [countedText, setCountedText] = useState('');
@@ -183,19 +184,32 @@ export function CashCountCard({ slug, legalEntityId, ready, today = new Date() }
   const useInternationalAccounts = chosen ? isInternationalCashAccountCode(chosen.account) : isGlobalOrg;
   const suspenseAccounts = resolveCashGapAccounts({ account: chosen?.account, isGlobalPack: useInternationalAccounts });
 
-  const rowProblems = denominationProblems(rows, bookCurrency);
-  const fromRows = rows.length > 0 ? denominationTotal(rows, bookCurrency) : null;
+  const rowProblems = denominationProblems(rows, bookCurrency, locale);
+  const fromRows = rows.length > 0 ? denominationTotal(rows, bookCurrency, locale) : null;
   const typed = countedText.trim();
-  const typedValid = isValidCashCountAmount(typed, bookCurrency);
-  const counted = rows.length > 0 ? fromRows : typedValid ? typed : null;
-  const countedBad = rows.length > 0 ? rowProblems.length > 0 : typed !== '' && !typedValid;
+  const parsedTyped = parseCashCountAmount(typed, bookCurrency, locale);
+  const counted = rows.length > 0 ? fromRows : parsedTyped;
+  const countedBad = rows.length > 0 ? rowProblems.length > 0 : typed !== '' && parsedTyped === null;
   const gap = bookBalance !== null && counted !== null ? cashGap(bookBalance, counted) : null;
   const canPropose = orgMatchesSlug && canEnterVoucher(org.data?.role);
   const household = data?.books === 'household';
 
   const record: CashCountRecord | null =
     chosen && counted !== null
-      ? { date, account: chosen.account, bookBalance, counted, rows: rows.map(({ denomination, count }) => ({ denomination: denomination.trim(), count: count.trim() })), reason, conclusion, accountantName, treasurerName }
+      ? {
+          date,
+          account: chosen.account,
+          bookBalance,
+          counted,
+          rows: rows.map(({ denomination, count }) => ({
+            denomination: parseCashCountAmount(denomination, bookCurrency, locale) ?? denomination.trim(),
+            count: count.trim(),
+          })),
+          reason,
+          conclusion,
+          accountantName,
+          treasurerName,
+        }
       : null;
 
   const startVoucher = () => {
@@ -349,7 +363,7 @@ export function CashCountCard({ slug, legalEntityId, ready, today = new Date() }
                       onChange={(e) => setRows(rows.map((r) => (r.id === row.id ? { ...r, count: e.target.value } : r)))}
                     />
                   </div>
-                  <span className="pb-2 text-sm tabular-nums">{rowProblems.includes(index) ? '' : f.money(denominationTotal([row], bookCurrency) ?? '0', bookCurrency)}</span>
+                  <span className="pb-2 text-sm tabular-nums">{rowProblems.includes(index) ? '' : f.money(denominationTotal([row], bookCurrency, locale) ?? '0', bookCurrency)}</span>
                   <Button type="button" variant="outline" className={FIELD} aria-label={`${t('removeRow')} ${index + 1}`} onClick={() => setRows(rows.filter((r) => r.id !== row.id))}>
                     {t('removeRow')}
                   </Button>

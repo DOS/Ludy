@@ -1,9 +1,9 @@
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { Fragment, useEffect, useId, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { useTranslations } from 'use-intl';
-import { JOURNAL_VOUCHER_MAX_LINES, needsParty, vietnamToday, type AccountingRegime } from '@ludy/kernel-contract';
+import { JOURNAL_VOUCHER_MAX_LINES, isCalendarDate, needsParty, vietnamToday, type AccountingRegime } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Button } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
@@ -47,7 +47,8 @@ const newLine = (locale: Locale, account = ''): Line => ({
 const formatCopyAmount = (value: string, locale: Locale, currency: string): string => {
   const trimmed = value.trim();
   if (!trimmed) return '';
-  return minorUnitsOf(currency) > 0 ? showDecimal(trimmed, locale) : trimmed;
+  const canonical = trimmed.includes('.') ? trimmed.replace(/\.?0+$/, '') : trimmed;
+  return minorUnitsOf(currency) > 0 ? showDecimal(canonical, locale) : canonical;
 };
 
 // Enters a phiếu kế toán khác, NVK (#888): a balanced entry by hand, for accruals, salaries, depreciation and the like.
@@ -62,9 +63,25 @@ export function JournalVoucherFormPanel({ slug, onClose, copyFrom }: { slug: str
   const orgCurrency = useOrgCurrency();
   const org = useQuery(orpc.org.get.queryOptions());
   const bookCurrency = org.data?.slug === slug && org.data?.baseCurrency ? org.data.baseCurrency : orgCurrency;
-  const accounts = useQuery(orpc.accounts.list.queryOptions());
-  const parties = useQuery(orpc.parties.list.queryOptions({ input: { all: true } }));
+  // The voucher goes to the books of the entity chosen in the shell (#1280).
+  const entity = useChosenEntity();
   const [date, setDate] = useState(() => copyFrom?.date ?? vietnamToday());
+  const effectiveDate = isCalendarDate(date) ? date : vietnamToday();
+  const booksEffective = useQuery({
+    ...orpc.booksRegime.effective.queryOptions({
+      input: { legalEntityId: entity.legalEntityId, date: effectiveDate },
+    }),
+    enabled: entity.ready,
+    placeholderData: keepPreviousData,
+  });
+  const accounts = useQuery({
+    ...orpc.accounts.list.queryOptions({
+      input: { legalEntityId: entity.legalEntityId, date: effectiveDate },
+    }),
+    enabled: entity.ready,
+    placeholderData: keepPreviousData,
+  });
+  const parties = useQuery(orpc.parties.list.queryOptions({ input: { all: true } }));
   const [description, setDescription] = useState(copyFrom?.description ?? '');
   const [lines, setLines] = useState<Line[]>(() =>
     copyFrom
@@ -102,11 +119,10 @@ export function JournalVoucherFormPanel({ slug, onClose, copyFrom }: { slug: str
   // One key per form: a retry of the same request returns the same proposal.
   const [idempotencyKey, setIdempotencyKey] = useState(() => crypto.randomUUID());
   const request = useMutation(orpc.inbox.request.mutationOptions({ onSettled: () => void queryClient.invalidateQueries() }));
-  // The voucher goes to the books of the entity chosen in the shell (#1280).
-  const entity = useChosenEntity();
 
   const chart = accounts.data ?? [];
-  const chartRegime: AccountingRegime | undefined = detectChartStyle(chart) === 'global' ? 'us_gaap' : undefined;
+  const chartRegime: AccountingRegime | undefined =
+    booksEffective.data?.regime ?? (detectChartStyle(chart) === 'global' ? 'us_gaap' : undefined);
   // The first account of the chart until the user picks one.
   const account = (l: Line) => l.account || chart[0]?.code || '';
   const form = {

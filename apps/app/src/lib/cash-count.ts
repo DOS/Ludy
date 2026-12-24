@@ -10,8 +10,10 @@
 // - A voucher holds no fraction of a dong, so the entry is the difference in whole dong.
 import { CURRENCY_MINOR_UNITS } from '@ludy/kernel-contract';
 import { Decimal, money } from '@ludy/l10n-vn';
+import type { Locale } from '../i18n/locale.ts';
 import type { JournalCopy } from './journal-voucher.ts';
 import { CSV_UTF8_BOM, sanitizeCsvCell } from './project-csv-export.ts';
+import { normalizeAmount } from './vouchers.ts';
 
 export const CASH_SHORTAGE_ACCOUNT = '1381';
 export const CASH_SURPLUS_ACCOUNT = '3381';
@@ -83,33 +85,57 @@ function allowedCashCountDecimals(currency?: string | null): number {
   return cashCountMinorUnits(currency);
 }
 
-export function isValidCashCountAmount(value: string, currency?: string | null): boolean {
-  const match = AMOUNT_DECIMAL.exec(value.trim());
-  if (!match) return false;
+// Parses a typed cash-count amount or denomination into a canonical dot-decimal string, respecting currency minor units and active UI locale (e.g. "12,50" in vi for USD).
+export function parseCashCountAmount(value: string, currency?: string | null, locale?: Locale): string | null {
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  const maxDecimals = allowedCashCountDecimals(currency);
+  const candidate =
+    currency !== undefined && currency !== null && currency.trim() !== '' && maxDecimals > 0
+      ? normalizeAmount(trimmed, currency, locale)
+      : trimmed;
+  const match = AMOUNT_DECIMAL.exec(candidate);
+  if (!match) return null;
   const frac = match[1];
-  if (!frac) return true;
-  return frac.length <= allowedCashCountDecimals(currency);
+  if (frac && frac.length > maxDecimals) return null;
+  return candidate;
+}
+
+export function isValidCashCountAmount(value: string, currency?: string | null, locale?: Locale): boolean {
+  return parseCashCountAmount(value, currency, locale) !== null;
 }
 
 // The rows that can be added up: a denomination above zero and a whole count. Anything else is named by its index so the screen can point at the row.
-export function denominationProblems(rows: readonly DenominationRow[], currency?: string | null): number[] {
+export function denominationProblems(rows: readonly DenominationRow[], currency?: string | null, locale?: Locale): number[] {
   const maxDecimals = allowedCashCountDecimals(currency);
   const bad: number[] = [];
   rows.forEach((row, index) => {
-    const denomination = row.denomination.trim();
+    const rawDenomination = row.denomination.trim();
     const count = row.count.trim();
-    const match = DENOMINATION.exec(denomination);
+    const candidate =
+      currency !== undefined && currency !== null && currency.trim() !== '' && maxDecimals > 0
+        ? normalizeAmount(rawDenomination, currency, locale)
+        : rawDenomination;
+    const match = DENOMINATION.exec(candidate);
     const decimalsOk = match !== null && (!match[1] || match[1].length <= maxDecimals);
-    if (!decimalsOk || money(denomination).lessThanOrEqualTo(0) || !COUNT.test(count)) bad.push(index);
+    if (!decimalsOk || money(candidate).lessThanOrEqualTo(0) || !COUNT.test(count)) bad.push(index);
   });
   return bad;
 }
 
 // The sum of denomination times count over the rows, or null when a row cannot be added up (the screen shows the problem first).
-export function denominationTotal(rows: readonly DenominationRow[], currency?: string | null): string | null {
-  if (denominationProblems(rows, currency).length > 0) return null;
+export function denominationTotal(rows: readonly DenominationRow[], currency?: string | null, locale?: Locale): string | null {
+  if (denominationProblems(rows, currency, locale).length > 0) return null;
+  const maxDecimals = allowedCashCountDecimals(currency);
   let sum = money(0);
-  for (const row of rows) sum = sum.plus(money(row.denomination.trim()).times(row.count.trim()));
+  for (const row of rows) {
+    const rawDenomination = row.denomination.trim();
+    const parsed =
+      currency !== undefined && currency !== null && currency.trim() !== '' && maxDecimals > 0
+        ? normalizeAmount(rawDenomination, currency, locale)
+        : rawDenomination;
+    sum = sum.plus(money(parsed).times(row.count.trim()));
+  }
   return plain(sum);
 }
 

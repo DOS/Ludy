@@ -23,10 +23,12 @@ import {
   denominationProblems,
   denominationTotal,
   isValidCashCountAmount,
+  parseCashCountAmount,
   resolveCashGapAccounts,
 } from '../src/lib/cash-count.ts';
 import {
   journalAmount,
+  journalCopyOf,
   journalFormProblem,
   journalLineProblem,
   journalTotals,
@@ -74,8 +76,17 @@ vi.mock('../src/lib/api.ts', () => {
   return { orpc: node([]), client: node([]), queryClient: {}, errorMessage: (e: unknown) => String(e) };
 });
 
+vi.mock('../src/components/entity-switcher.tsx', () => ({
+  useChosenEntity: () => ({
+    ready: true,
+    legalEntityId: '0192f0aa-1111-7222-8333-944445555777',
+    entities: [{ id: '0192f0aa-1111-7222-8333-944445555777', name: 'Acme US LLC', isDefault: true }],
+  }),
+}));
+
 const { CashCountCard } = await import('../src/components/cash-count-card.tsx');
 const { CashForecastView } = await import('../src/components/cash-forecast-card.tsx');
+const { JournalVoucherFormPanel } = await import('../src/routes/journal-voucher.tsx');
 
 const ENTITY_ID = '0192f0aa-1111-7222-8333-944445555777';
 const day = (n: number) => new Date(Date.UTC(2026, 11, 1 + n)).toISOString().slice(0, 10);
@@ -87,6 +98,8 @@ function renderWithContext(
     currency?: string;
     org?: Record<string, unknown>;
     worksheet?: CashCountWorksheet;
+    accounts?: Array<{ code: string; name: string; parentCode: string | null; rootCode: string; active: boolean; custom: boolean }>;
+    booksRegime?: { regime: string; chartVersion: string };
   } = {},
 ): string {
   const locale = opts.locale ?? 'en';
@@ -94,6 +107,8 @@ function renderWithContext(
   const qc = new QueryClient();
   if (opts.org) qc.setQueryData(['org', 'get'], opts.org);
   if (opts.worksheet) qc.setQueryData(['cashCount', 'worksheet'], opts.worksheet);
+  if (opts.accounts) qc.setQueryData(['accounts', 'list'], opts.accounts);
+  if (opts.booksRegime) qc.setQueryData(['booksRegime', 'effective'], opts.booksRegime);
   return renderToStaticMarkup(
     <QueryClientProvider client={qc}>
       <OrgCurrencyProvider currency={opts.currency ?? 'VND'}>
@@ -286,12 +301,46 @@ describe('Global Cash Count decimal currency & suspense logic (#12342)', () => {
         'us_gaap',
       ),
     ).toBeNull();
+    // Copying a posted numeric(20,4) voucher strips trailing fractional zeros so USD/KWD amounts stay valid.
+    expect(
+      journalCopyOf({
+        description: 'Posted USD entry',
+        lines: [
+          { lineNo: 1, accountCode: '1120', debit: '12.5000', credit: '0.0000' },
+          { lineNo: 2, accountCode: '1000', debit: '0.0000', credit: '12.5000' },
+        ],
+      }),
+    ).toEqual({
+      description: 'Posted USD entry',
+      lines: [
+        { account: '1120', debit: '12.5', credit: '' },
+        { account: '1000', debit: '', credit: '12.5' },
+      ],
+    });
+    expect(
+      journalCopyOf({
+        description: 'Posted KWD entry',
+        lines: [
+          { lineNo: 1, accountCode: '1120', debit: '1.2550', credit: '0.0000' },
+          { lineNo: 2, accountCode: '1000', debit: '0.0000', credit: '1.2550' },
+        ],
+      }).lines,
+    ).toEqual([
+      { account: '1120', debit: '1.255', credit: '' },
+      { account: '1000', debit: '', credit: '1.255' },
+    ]);
+    // International AR/AP control accounts (1100/2000) require a party when chart regime is international.
+    expect(journalLineProblem({ account: '1100', partyId: '', debit: '12.50', credit: '' }, 'USD', 'en', 'us_gaap')).toBe('party');
+    expect(journalLineProblem({ account: '2000', partyId: '', debit: '', credit: '12.50' }, 'USD', 'en', 'us_gaap')).toBe('party');
   });
 
-  it('validates decimal amounts and coin denominations per currency, rejects fractional JPY/KRW/VND, and formats Global CSV filename', () => {
-    expect(isValidCashCountAmount('12.50', 'USD')).toBe(true);
-    expect(isValidCashCountAmount('12.505', 'USD')).toBe(false);
-    expect(isValidCashCountAmount('12.505', 'KWD')).toBe(true);
+  it('validates decimal amounts and coin denominations per currency & locale, rejects fractional JPY/KRW/VND, and formats Global CSV filename', () => {
+    expect(isValidCashCountAmount('12.50', 'USD', 'en')).toBe(true);
+    expect(parseCashCountAmount('12,50', 'USD', 'vi')).toBe('12.5');
+    expect(parseCashCountAmount('1,255', 'KWD', 'vi')).toBe('1.255');
+    expect(denominationTotal([{ denomination: '0,25', count: '5' }], 'USD', 'vi')).toBe('1.25');
+    expect(isValidCashCountAmount('12.505', 'USD', 'en')).toBe(false);
+    expect(isValidCashCountAmount('12.505', 'KWD', 'en')).toBe(true);
     expect(isValidCashCountAmount('100.25', 'JPY')).toBe(false);
     expect(isValidCashCountAmount('100.25', 'KRW')).toBe(false);
     expect(isValidCashCountAmount('100.25', 'VND')).toBe(false);
@@ -430,6 +479,81 @@ describe('CashCountCard & CashForecastView Global pack UI and fail-closed guards
     expect(html).toContain('Tax due dates in the next 30 days');
     expect(html).toContain('Payroll &amp; BHXH');
     expect(html).toContain('AR 131');
+  });
+
+  it('renders JournalVoucherFormPanel with international chart accounts and decimal USD/KWD pre-fill in both en and vi locales', () => {
+    const intlChart = [
+      { code: '1000', name: 'Cash on Hand', parentCode: null, rootCode: '1000', active: true, custom: false },
+      { code: '1100', name: 'Accounts Receivable', parentCode: null, rootCode: '1100', active: true, custom: false },
+      { code: '1120', name: 'Other Receivables', parentCode: null, rootCode: '1120', active: true, custom: false },
+      { code: '2390', name: 'Other Current Liabilities', parentCode: null, rootCode: '2390', active: true, custom: false },
+    ];
+    const usdCopy = {
+      description: 'Cash count difference on 01/12/2026',
+      date: '2026-12-01',
+      note: 'Started from cash count',
+      lines: [
+        { account: '1120', debit: '12.5000', credit: '' },
+        { account: '1000', debit: '', credit: '12.5000' },
+      ],
+    };
+    const enHtml = renderWithContext(
+      <JournalVoucherFormPanel slug="acme-us" onClose={() => undefined} copyFrom={usdCopy} />,
+      {
+        locale: 'en',
+        currency: 'USD',
+        org: { slug: 'acme-us', role: 'owner', localizationPack: 'global', baseCurrency: 'USD' },
+        accounts: intlChart,
+        booksRegime: { regime: 'us_gaap', chartVersion: '2026.1' },
+      },
+    );
+    expect(enHtml).toContain('1000 · Cash on Hand');
+    expect(enHtml).toContain('1120 · Other Receivables');
+    expect(enHtml).toContain('$12.50');
+
+    const viHtml = renderWithContext(
+      <JournalVoucherFormPanel slug="acme-us" onClose={() => undefined} copyFrom={usdCopy} />,
+      {
+        locale: 'vi',
+        currency: 'USD',
+        org: { slug: 'acme-us', role: 'owner', localizationPack: 'global', baseCurrency: 'USD' },
+        accounts: intlChart,
+        booksRegime: { regime: 'us_gaap', chartVersion: '2026.1' },
+      },
+    );
+    expect(viHtml).toContain('1120 · Other Receivables');
+    expect(viHtml).toContain('12,50');
+
+    const kwdCopy = {
+      description: 'Cash count difference KWD',
+      date: '2026-12-01',
+      lines: [
+        { account: '1120', debit: '1.2550', credit: '' },
+        { account: '1000', debit: '', credit: '1.2550' },
+      ],
+    };
+    const kwdEnHtml = renderWithContext(
+      <JournalVoucherFormPanel slug="acme-kw" onClose={() => undefined} copyFrom={kwdCopy} />,
+      {
+        locale: 'en',
+        currency: 'KWD',
+        org: { slug: 'acme-kw', role: 'owner', localizationPack: 'global', baseCurrency: 'KWD' },
+        accounts: intlChart,
+        booksRegime: { regime: 'ifrs_sme', chartVersion: '2026.1' },
+      },
+    );
+    expect(kwdEnHtml).toContain('1.255');
+    const kwdViHtml = renderWithContext(
+      <JournalVoucherFormPanel slug="acme-kw" onClose={() => undefined} copyFrom={kwdCopy} />,
+      {
+        locale: 'vi',
+        currency: 'KWD',
+        org: { slug: 'acme-kw', role: 'owner', localizationPack: 'global', baseCurrency: 'KWD' },
+        accounts: intlChart,
+        booksRegime: { regime: 'ifrs_sme', chartVersion: '2026.1' },
+      },
+    );
+    expect(kwdViHtml).toContain('1,255');
   });
 
   it('keeps 1:1 en.ts and vi.ts i18n key parity and zero em dashes in Cash Forecast and Cash Count messages', () => {

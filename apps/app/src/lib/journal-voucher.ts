@@ -26,7 +26,11 @@ export interface JournalCopy {
 
 // The description and the lines (account, debit, credit) of an entry, in line order. The entry view carries no party or note per line, so those start empty (a line on 131 or 331 asks for its party on the form).
 export function journalCopyOf(entry: { description: string; lines: ReadonlyArray<{ lineNo: number; accountCode: string; debit: string; credit: string }> }): JournalCopy {
-  const amount = (value: string): string => (isZeroAmount(value) ? '' : value.trim().replace(/^(\d+)\.0+$/, '$1'));
+  const amount = (value: string): string => {
+    if (isZeroAmount(value)) return '';
+    const trimmed = value.trim();
+    return trimmed.includes('.') ? trimmed.replace(/\.?0+$/, '') : trimmed;
+  };
   return {
     description: entry.description,
     lines: entry.lines.toSorted((a, b) => a.lineNo - b.lineNo).map((l) => ({ account: l.accountCode, debit: amount(l.debit), credit: amount(l.credit) })),
