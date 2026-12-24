@@ -420,6 +420,8 @@ function MeetingKnowledgeWorkbenchInner({
     truncatedSources.push('quote');
   }
   const hasTruncatedSources = truncatedSources.length > 0;
+  const isHighlightOnlyTruncated =
+    truncatedSources.length === 1 && truncatedSources[0] === 'highlight';
   const truncatedSourceLabels = truncatedSources
     .map((source) =>
       source === 'highlight'
@@ -427,6 +429,9 @@ function MeetingKnowledgeWorkbenchInner({
         : copy.sourceNames[source],
     )
     .join(', ');
+  const truncatedBannerText = isHighlightOnlyTruncated
+    ? copy.truncatedHighlightsOnlyBanner(KNOWLEDGE_HIGHLIGHTS_LIMIT)
+    : copy.truncatedNoticeBanner(truncatedSourceLabels);
 
   const isFetchingAny =
     canQuery &&
@@ -648,7 +653,7 @@ function MeetingKnowledgeWorkbenchInner({
               aria-live="polite"
               data-testid="knowledge-truncated-notice"
             >
-              {copy.truncatedNoticeBanner(truncatedSourceLabels)}
+              {truncatedBannerText}
             </div>
           )}
 

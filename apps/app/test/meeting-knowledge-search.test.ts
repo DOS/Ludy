@@ -244,14 +244,26 @@ describe('deterministic Payment Promise detection (#12524)', () => {
             title: 'Khách hẹn thanh toán đợt 1',
             when: 'cuối tháng',
             whenDate: '2026-12-31',
+            assigned: false,
+          }),
+          sampleAction({
+            id: '11111111-1111-4111-8111-111111111112',
+            title: 'Khách hẹn thanh toán đợt 2',
+            when: 'theo hợp đồng',
+            whenDate: '2026-12-31',
+            assigned: true,
           }),
         ],
       },
       'thanh toan',
     );
-    expect(fallbackActionHits).toHaveLength(1);
-    expect(fallbackActionHits[0]!.isPaymentPromise).toBe(true);
-    expect(fallbackActionHits[0]!.promiseDates).toEqual(['2026-12-31']);
+    expect(fallbackActionHits).toHaveLength(2);
+    const unassignedHit = fallbackActionHits.find((h) => h.key === `action:${ACT1}`)!;
+    const assignedHit = fallbackActionHits.find((h) => h.key === 'action:11111111-1111-4111-8111-111111111112')!;
+    expect(unassignedHit.isPaymentPromise).toBe(true);
+    expect(unassignedHit.promiseDates).toEqual(['2026-12-31']);
+    expect(assignedHit.isPaymentPromise).toBe(false);
+    expect(assignedHit.promiseDates).toEqual([]);
   });
 });
 
@@ -441,6 +453,27 @@ describe('unified KnowledgeHit aggregation, filtering, jump links, reel cap, bri
     expect(cappedVy.publishedTotal).toBe(30);
     expect(cappedVy.includedCount).toBeLessThan(30);
     expect(cappedVy.includedCount).toBeGreaterThan(0);
+    expect(cappedVy.prompt.length).toBeLessThanOrEqual(3200);
+
+    // Oversized first item still stays strictly within KNOWLEDGE_VY_PROMPT_MAX_CHARS (3200).
+    const giantHit = buildKnowledgeHits(
+      {
+        decisions: [
+          sampleDecision({
+            meetingTitle: 'Cuộc họp '.repeat(350),
+            text: `Khách hẹn thanh toán 15/12/2026 ${'chi tiết '.repeat(200)}`,
+          }),
+        ],
+      },
+      'thanh toan',
+    );
+    const giantVy = buildVySynthesisPrompt({
+      query: 'thanh toan',
+      hits: giantHit,
+      locale: 'vi',
+    });
+    expect(giantVy.includedCount).toBe(1);
+    expect(giantVy.prompt.length).toBeLessThanOrEqual(3200);
 
     // Embedded double quotes inside meeting text are neutralized so quoted-data boundaries stay intact.
     const quotedHit = buildKnowledgeHits(

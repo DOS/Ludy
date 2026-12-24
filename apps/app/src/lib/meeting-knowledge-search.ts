@@ -170,6 +170,7 @@ export interface KnowledgeCopy {
   readonly viewerDeniedDesc: string;
   readonly partialErrorBanner: (sources: string) => string;
   readonly truncatedNoticeBanner: (sources: string) => string;
+  readonly truncatedHighlightsOnlyBanner: (limit: number) => string;
   readonly truncatedHighlightsNote: (limit: number) => string;
   readonly retryFailed: string;
   readonly sourceNames: Record<KnowledgeSourceType, string>;
@@ -240,6 +241,8 @@ export const MEETING_KNOWLEDGE_COPY: Record<KnowledgeLocale, KnowledgeCopy> = {
     partialErrorBanner: (sources) => `Không thể tải dữ liệu từ: ${sources}. Dữ liệu cũ của nguồn lỗi đã được xóa.`,
     truncatedNoticeBanner: (sources) =>
       `Kết quả có thể chưa đầy đủ do giới hạn tải ở: ${sources}. Hãy nhập từ khóa cụ thể hơn để thu hẹp phạm vi.`,
+    truncatedHighlightsOnlyBanner: (limit) =>
+      `Nguồn Đoạn nổi bật chỉ quét ${limit} đoạn gần nhất nên các đoạn cũ hơn có thể chưa xuất hiện.`,
     truncatedHighlightsNote: (limit) => `Đoạn nổi bật (chỉ quét ${limit} đoạn gần nhất)`,
     retryFailed: 'Thử tải lại',
     sourceNames: {
@@ -313,6 +316,8 @@ export const MEETING_KNOWLEDGE_COPY: Record<KnowledgeLocale, KnowledgeCopy> = {
     partialErrorBanner: (sources) => `Could not load: ${sources}. Stale data for failed sources was cleared.`,
     truncatedNoticeBanner: (sources) =>
       `Results may be incomplete due to bounded limits in: ${sources}. Try a more specific keyword to narrow matches.`,
+    truncatedHighlightsOnlyBanner: (limit) =>
+      `Highlights only scans the latest ${limit} highlights, so older matching clips may not appear here.`,
     truncatedHighlightsNote: (limit) => `Highlights (searched latest ${limit} highlights only)`,
     retryFailed: 'Retry',
     sourceNames: {
@@ -336,10 +341,6 @@ export function getKnowledgeCopy(locale: KnowledgeLocale): KnowledgeCopy {
 
 export function isKnowledgeArtifactType(value: unknown): value is KnowledgeArtifactType {
   return typeof value === 'string' && (KNOWLEDGE_ARTIFACT_TYPES as readonly string[]).includes(value);
-}
-
-export function isKnowledgeFilterTab(value: unknown): value is KnowledgeFilterTab {
-  return typeof value === 'string' && (KNOWLEDGE_FILTER_TABS as readonly string[]).includes(value);
 }
 
 function normalizeUuid(raw: unknown): string | null {
@@ -616,7 +617,13 @@ export function buildKnowledgeHits(
       const meetingTitle = sanitizeKnowledgeText(row.meetingTitle);
       const heldAt = typeof row.heldAt === 'string' ? row.heldAt : '';
       const meetingDay = resolveMeetingDay(heldAt);
-      const payment = detectPaymentPromise(row.title, meetingDay, row.when, row.whenDate);
+      // Only fall back to whenDate when unassigned; assigned tasks return the task's mutable due date.
+      const payment = detectPaymentPromise(
+        row.title,
+        meetingDay,
+        row.when,
+        row.assigned ? undefined : row.whenDate,
+      );
       const speakerOrOwner = sanitizeKnowledgeText(row.who) || sanitizeKnowledgeText(row.assigneeSeat);
       const rawDue = typeof row.whenDate === 'string' && row.whenDate.trim() !== ''
         ? row.whenDate.trim()
@@ -648,9 +655,10 @@ export function buildKnowledgeHits(
       const meetingId = normalizeUuid(item.meetingId);
       const highlightId = normalizeUuid(item.highlightId);
       if (!meetingId || !highlightId) continue;
-      const captionTexts = Array.isArray(item.captionSegments)
-        ? item.captionSegments.map((seg) => (seg && typeof seg.text === 'string' ? seg.text : ''))
+      const rawCaptions: readonly { readonly text?: unknown }[] = Array.isArray(item.captionSegments)
+        ? item.captionSegments
         : [];
+      const captionTexts = rawCaptions.map((seg) => (seg && typeof seg.text === 'string' ? seg.text : ''));
       const rawHighlightText =
         typeof item.quote === 'string' && sanitizeKnowledgeText(item.quote) !== ''
           ? item.quote
@@ -841,10 +849,11 @@ export function formatKnowledgePlainBrief(options: {
   formatDate?: ((iso: string) => string) | undefined;
 }): string {
   const { query, hits, locale, formatDate } = options;
-  if (!Array.isArray(hits) || hits.length === 0) return '';
+  const safeHits: readonly KnowledgeHit[] = Array.isArray(hits) ? hits : [];
+  if (safeHits.length === 0) return '';
   const copy = getKnowledgeCopy(locale);
   const cleanQ = sanitizeKnowledgeText(query);
-  const slice = hits.slice(0, KNOWLEDGE_BRIEF_MAX_ITEMS);
+  const slice = safeHits.slice(0, KNOWLEDGE_BRIEF_MAX_ITEMS);
   const lines: string[] = [];
   if (cleanQ !== '') {
     lines.push(copy.briefHeading(cleanQ));
@@ -883,8 +892,8 @@ export function formatKnowledgePlainBrief(options: {
     lines.push(`- ${head}: ${body}`);
   }
 
-  if (hits.length > slice.length) {
-    lines.push(copy.briefTruncated(slice.length, hits.length));
+  if (safeHits.length > slice.length) {
+    lines.push(copy.briefTruncated(slice.length, safeHits.length));
   }
 
   return lines.join('\n');
@@ -901,8 +910,10 @@ export function buildVySynthesisPrompt(options: {
   formatDate?: ((iso: string) => string) | undefined;
 }): KnowledgeVyPromptPayload {
   const { query, hits, locale, formatDate } = options;
-  const safeHits = Array.isArray(hits) ? hits : [];
-  const published = safeHits.filter((hit) => hit && typeof hit === 'object' && hit.isDraft === false);
+  const safeHits: readonly KnowledgeHit[] = Array.isArray(hits) ? hits : [];
+  const published: KnowledgeHit[] = safeHits.filter(
+    (hit): hit is KnowledgeHit => Boolean(hit && typeof hit === 'object' && hit.isDraft === false),
+  );
   const excludedDraftCount = safeHits.length - published.length;
   if (published.length === 0) {
     return { prompt: '', includedCount: 0, publishedTotal: 0, excludedDraftCount };
@@ -947,10 +958,17 @@ export function buildVySynthesisPrompt(options: {
     const line = `${prefix}${quotedText}"${promiseSuffix}`;
     if (totalChars + line.length + 1 > KNOWLEDGE_VY_PROMPT_MAX_CHARS) {
       if (includedCount === 0) {
-        const suffix = `..."${promiseSuffix}`;
-        const textBudget = Math.max(20, KNOWLEDGE_VY_PROMPT_MAX_CHARS - totalChars - 1 - prefix.length - suffix.length);
-        lines.push(`${prefix}${sliceUtf16Safe(quotedText, textBudget)}${suffix}`);
-        includedCount += 1;
+        const remaining = KNOWLEDGE_VY_PROMPT_MAX_CHARS - totalChars - 1;
+        if (remaining > 0) {
+          const suffix = `..."${promiseSuffix}`;
+          const textBudget = remaining - prefix.length - suffix.length;
+          if (textBudget >= 1) {
+            lines.push(`${prefix}${sliceUtf16Safe(quotedText, textBudget)}${suffix}`);
+          } else {
+            lines.push(sliceUtf16Safe(line, remaining));
+          }
+          includedCount += 1;
+        }
       }
       break;
     }
