@@ -15,6 +15,7 @@ import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Table, TableBody, TableCell, TableRow } from '@ludy/ui/components/table';
+import type { Locale } from '../i18n/locale.ts';
 import { useFormat, useLocaleSetting, useOrgCurrency } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
 import {
@@ -35,7 +36,7 @@ import {
 } from '../lib/cash-count.ts';
 import type { JournalCopy } from '../lib/journal-voucher.ts';
 import { downloadProjectTasksCsv } from '../lib/project-csv-export.ts';
-import { canEnterVoucher } from '../lib/vouchers.ts';
+import { canEnterVoucher, reformatVoucherLineAmount } from '../lib/vouchers.ts';
 import { JournalVoucherFormPanel } from '../routes/journal-voucher.tsx';
 import { DateInput } from './date-input.tsx';
 import { ErrorText } from './ui.tsx';
@@ -44,6 +45,7 @@ const FIELD = 'min-h-11 md:min-h-8';
 
 interface RowDraft extends DenominationRow {
   id: number;
+  amountLocale: Locale;
 }
 
 function localToday(now: Date): string {
@@ -143,6 +145,7 @@ export function CashCountCard({ slug, legalEntityId, ready, today = new Date() }
   const [date, setDate] = useState(() => localToday(today));
   const [account, setAccount] = useState('');
   const [countedText, setCountedText] = useState('');
+  const [countedLocale, setCountedLocale] = useState<Locale>(locale);
   const [rows, setRows] = useState<RowDraft[]>([]);
   const [nextRowId, setNextRowId] = useState(1);
   const [reason, setReason] = useState('');
@@ -184,10 +187,38 @@ export function CashCountCard({ slug, legalEntityId, ready, today = new Date() }
   const useInternationalAccounts = chosen ? isInternationalCashAccountCode(chosen.account) : isGlobalOrg;
   const suspenseAccounts = resolveCashGapAccounts({ account: chosen?.account, isGlobalPack: useInternationalAccounts });
 
-  const rowProblems = denominationProblems(rows, bookCurrency, locale);
-  const fromRows = rows.length > 0 ? denominationTotal(rows, bookCurrency, locale) : null;
+  // Reformat typed counted amount and denominations when UI locale switches mid-edit so decimal vs thousands separators never flip.
+  useEffect(() => {
+    if (countedLocale !== locale) {
+      const next = reformatVoucherLineAmount(countedText, countedLocale, locale, bookCurrency);
+      setCountedText(next.amount);
+      setCountedLocale(next.amountLocale);
+    }
+    setRows((current) => {
+      if (!current.some((r) => r.amountLocale !== locale)) return current;
+      return current.map((r) => {
+        if (r.amountLocale === locale) return r;
+        const next = reformatVoucherLineAmount(r.denomination, r.amountLocale, locale, bookCurrency);
+        return { ...r, denomination: next.amount, amountLocale: next.amountLocale };
+      });
+    });
+  }, [locale, bookCurrency, countedLocale, countedText]);
+
+  const normalizedRows = rows.map((row) => ({
+    ...row,
+    parsedDenomination: parseCashCountAmount(row.denomination, bookCurrency, row.amountLocale),
+  }));
+  const rowProblems = normalizedRows
+    .map((row, index) => (denominationProblems([{ denomination: row.denomination, count: row.count }], bookCurrency, row.amountLocale).length > 0 ? index : -1))
+    .filter((index) => index >= 0);
+  const fromRows =
+    rows.length > 0 && rowProblems.length === 0
+      ? denominationTotal(
+          normalizedRows.map((row) => ({ denomination: row.parsedDenomination ?? row.denomination, count: row.count })),
+        )
+      : null;
   const typed = countedText.trim();
-  const parsedTyped = parseCashCountAmount(typed, bookCurrency, locale);
+  const parsedTyped = parseCashCountAmount(typed, bookCurrency, countedLocale);
   const counted = rows.length > 0 ? fromRows : parsedTyped;
   const countedBad = rows.length > 0 ? rowProblems.length > 0 : typed !== '' && parsedTyped === null;
   const gap = bookBalance !== null && counted !== null ? cashGap(bookBalance, counted) : null;
@@ -201,8 +232,8 @@ export function CashCountCard({ slug, legalEntityId, ready, today = new Date() }
           account: chosen.account,
           bookBalance,
           counted,
-          rows: rows.map(({ denomination, count }) => ({
-            denomination: parseCashCountAmount(denomination, bookCurrency, locale) ?? denomination.trim(),
+          rows: normalizedRows.map(({ parsedDenomination, denomination, count }) => ({
+            denomination: parsedDenomination ?? denomination.trim(),
             count: count.trim(),
           })),
           reason,
@@ -327,7 +358,18 @@ export function CashCountCard({ slug, legalEntityId, ready, today = new Date() }
                   {fromRows === null ? '' : f.money(fromRows, bookCurrency)} <span className="text-xs text-subtle-foreground">{t('countedFromRows')}</span>
                 </p>
               ) : (
-                <Input id="cc-counted" className={`${FIELD} w-56`} inputMode="decimal" autoComplete="off" value={countedText} aria-invalid={countedBad} onChange={(e) => setCountedText(e.target.value)} />
+                <Input
+                  id="cc-counted"
+                  className={`${FIELD} w-56`}
+                  inputMode="decimal"
+                  autoComplete="off"
+                  value={countedText}
+                  aria-invalid={countedBad}
+                  onChange={(e) => {
+                    setCountedText(e.target.value);
+                    setCountedLocale(locale);
+                  }}
+                />
               )}
             </div>
             <div className="space-y-2" data-testid="cash-count-rows">
@@ -346,7 +388,7 @@ export function CashCountCard({ slug, legalEntityId, ready, today = new Date() }
                       autoComplete="off"
                       value={row.denomination}
                       aria-invalid={rowProblems.includes(index)}
-                      onChange={(e) => setRows(rows.map((r) => (r.id === row.id ? { ...r, denomination: e.target.value } : r)))}
+                      onChange={(e) => setRows(rows.map((r) => (r.id === row.id ? { ...r, denomination: e.target.value, amountLocale: locale } : r)))}
                     />
                   </div>
                   <div>
@@ -363,7 +405,7 @@ export function CashCountCard({ slug, legalEntityId, ready, today = new Date() }
                       onChange={(e) => setRows(rows.map((r) => (r.id === row.id ? { ...r, count: e.target.value } : r)))}
                     />
                   </div>
-                  <span className="pb-2 text-sm tabular-nums">{rowProblems.includes(index) ? '' : f.money(denominationTotal([row], bookCurrency, locale) ?? '0', bookCurrency)}</span>
+                  <span className="pb-2 text-sm tabular-nums">{rowProblems.includes(index) ? '' : f.money(denominationTotal([row], bookCurrency, row.amountLocale) ?? '0', bookCurrency)}</span>
                   <Button type="button" variant="outline" className={FIELD} aria-label={`${t('removeRow')} ${index + 1}`} onClick={() => setRows(rows.filter((r) => r.id !== row.id))}>
                     {t('removeRow')}
                   </Button>
@@ -374,7 +416,7 @@ export function CashCountCard({ slug, legalEntityId, ready, today = new Date() }
                 variant="outline"
                 className={FIELD}
                 onClick={() => {
-                  setRows([...rows, { id: nextRowId, denomination: '', count: '' }]);
+                  setRows([...rows, { id: nextRowId, denomination: '', count: '', amountLocale: locale }]);
                   setNextRowId(nextRowId + 1);
                 }}
               >
