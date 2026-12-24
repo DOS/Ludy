@@ -333,12 +333,28 @@ describe('SignShortcutsDialog bilingual SSR & accessibility', () => {
   });
 });
 
-function installFakeWindowAndDoc(body: FakeDomNode): {
+function installFakeWindowAndDoc(
+  body: FakeDomNode,
+  pendingTimers: Array<ReturnType<typeof setTimeout>>,
+): {
   dispatchWindowKeydown: (event: Record<string, unknown>) => void;
+  restoreTimers: () => void;
 } {
   const win = globalThis.window as unknown as Record<string, unknown>;
   const doc = globalThis.document as unknown as Record<string, unknown>;
   const listeners = new Map<string, Set<(e: Event) => void>>();
+  const realSetTimeout = globalThis.setTimeout;
+  const realClearTimeout = globalThis.clearTimeout;
+  const prevWinSetTimeout = win.setTimeout;
+  const prevWinClearTimeout = win.clearTimeout;
+  win.setTimeout = (cb: (...args: unknown[]) => void, delay?: number, ...args: unknown[]) => {
+    const id = realSetTimeout(cb, delay, ...args);
+    pendingTimers.push(id);
+    return id;
+  };
+  win.clearTimeout = (id: ReturnType<typeof setTimeout>) => {
+    realClearTimeout(id);
+  };
   const pathname = `/${routerState.slug}/sign/envelopes`;
   win.location = {
     href: `http://localhost:8080${pathname}`,
@@ -399,11 +415,23 @@ function installFakeWindowAndDoc(body: FakeDomNode): {
       };
       (win.dispatchEvent as (e: unknown) => boolean)(event);
     },
+    restoreTimers: () => {
+      for (const id of pendingTimers.splice(0)) realClearTimeout(id);
+      win.setTimeout = prevWinSetTimeout;
+      win.clearTimeout = prevWinClearTimeout;
+    },
   };
 }
 
 describe('SignEnvelopesPage keyboard navigation shortcuts (mounted DOM)', () => {
-  const domHarness = createScopedDomHarness();
+  const pendingTimers: Array<ReturnType<typeof setTimeout>> = [];
+  let restoreTimers: (() => void) | null = null;
+  const domHarness = createScopedDomHarness({
+    onTeardown: () => {
+      restoreTimers?.();
+      restoreTimers = null;
+    },
+  });
 
   afterEach(async () => {
     routerState.navigateMock.mockReset();
@@ -413,7 +441,9 @@ describe('SignEnvelopesPage keyboard navigation shortcuts (mounted DOM)', () => 
 
   async function mountSignEnvelopes() {
     const body = domHarness.installScopedDom();
-    const { dispatchWindowKeydown } = installFakeWindowAndDoc(body);
+    const winHarness = installFakeWindowAndDoc(body, pendingTimers);
+    const { dispatchWindowKeydown } = winHarness;
+    restoreTimers = winHarness.restoreTimers;
     const { SignEnvelopesPage } = await import('../src/routes/sign-envelopes.tsx');
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     qc.setQueryData(['me', 'get'], {
