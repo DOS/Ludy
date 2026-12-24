@@ -1121,16 +1121,75 @@ export function filterVietQrItems(
   return items.filter((item) => item.status !== 'ready');
 }
 
+export const NEW_CURRENT_MONTH_RUN_SENTINEL = '__new_current_month__';
+
 export function resolveSelectedPayrollRun(
   runs: readonly HrPayrollRunSummary[],
   selectedRunId: string | null,
 ): HrPayrollRunSummary | null {
   if (runs.length === 0) return null;
+  if (selectedRunId === NEW_CURRENT_MONTH_RUN_SENTINEL) {
+    return null;
+  }
   if (selectedRunId) {
     const found = runs.find((r) => r.id === selectedRunId);
     if (found) return found;
   }
   return runs[0] ?? null;
+}
+
+export interface PayrollCloseSelection {
+  selectedRun: HrPayrollRunSummary | null;
+  effectiveRunId: string;
+  effectiveMonth: string;
+  effectiveLegalEntityId: string | undefined;
+  isNewCurrentMonth: boolean;
+  showNewCurrentMonthChip: boolean;
+}
+
+/**
+ * Resolves the active Payroll Close run/month selection while allowing owners to open
+ * a brand-new draft run for `fallbackMonth` even when prior months' runs already exist.
+ */
+export function resolvePayrollCloseSelection(params: {
+  runs: readonly HrPayrollRunSummary[];
+  selectedRunId: string | null;
+  fallbackMonth: string;
+}): PayrollCloseSelection {
+  const { runs, selectedRunId, fallbackMonth } = params;
+  const currentMonthRun = runs.find((r) => r.month === fallbackMonth) ?? null;
+  const showNewCurrentMonthChip = runs.length > 0 && currentMonthRun === null;
+
+  if (selectedRunId === NEW_CURRENT_MONTH_RUN_SENTINEL) {
+    if (currentMonthRun) {
+      return {
+        selectedRun: currentMonthRun,
+        effectiveRunId: currentMonthRun.id,
+        effectiveMonth: currentMonthRun.month,
+        effectiveLegalEntityId: currentMonthRun.legalEntityId,
+        isNewCurrentMonth: false,
+        showNewCurrentMonthChip: false,
+      };
+    }
+    return {
+      selectedRun: null,
+      effectiveRunId: '',
+      effectiveMonth: fallbackMonth,
+      effectiveLegalEntityId: runs[0]?.legalEntityId,
+      isNewCurrentMonth: true,
+      showNewCurrentMonthChip,
+    };
+  }
+
+  const selectedRun = resolveSelectedPayrollRun(runs, selectedRunId);
+  return {
+    selectedRun,
+    effectiveRunId: selectedRun?.id ?? '',
+    effectiveMonth: selectedRun?.month ?? fallbackMonth,
+    effectiveLegalEntityId: selectedRun?.legalEntityId,
+    isNewCurrentMonth: false,
+    showNewCurrentMonthChip,
+  };
 }
 
 export function overallStatusBadgeTone(

@@ -898,9 +898,7 @@ export function HrGuidedPayrollWizardCard(props: HrGuidedPayrollWizardCardProps)
                         ) : null}
                         {state.finalize.requiresFlagAck ? (
                           <CheckboxRow
-                            label={t('hr.payrollClose.guided.step3.flagAckLabel', {
-                              count: String(Math.max(1, state.finalize.flaggedCount)),
-                            })}
+                            label={t('hr.payrollClose.guided.step3.flagAckLabel')}
                             checked={acceptFlags}
                             disabled={isReadOnly || approveBusy}
                             onToggle={onToggleAcceptFlags}

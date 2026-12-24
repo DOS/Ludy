@@ -63,17 +63,21 @@ import {
   isGuidedVarianceOutlier,
   isTenantCurrent,
   mapRetryFailedEmailResultToPublishSummary,
+  NEW_CURRENT_MONTH_RUN_SENTINEL,
   payrollCloseFailureMessageKey,
   purgeGuidedPayrollQueries,
   purgeGuidedPayrollQueriesForTrigger,
   purgePayrollCloseQueries,
   resetPayrollCloseRunScopedState,
+  resolvePayrollCloseSelection,
   type HrGuidedPayrollVarianceReason,
   type HrGuidedPayrollVarianceRow,
   type HrPayrollGuidedPublishPayslipsResult,
   type HrPayrollGuidedStateResult,
   type HrPayrollGuidedSyncAllResult,
+  type HrPayrollRunSummary,
 } from '../src/screens/hr/payroll-close-model.ts';
+import { resolveInitialSelfOnboardingFilter } from '../src/screens/hr/self-onboarding-model.ts';
 
 interface SafeParseResult {
   success: boolean;
@@ -1102,6 +1106,81 @@ describe('Stage 42 S42-4: Ops Pulse Watch Mapping Without Altering HR_OPS_PILLS'
         { canOpenTeam: true },
       ),
     ).toEqual({ kind: 'web-only', guidanceKey: 'hr.ops.feed.guidance.payroll' });
+  });
+
+  it('preserves payroll_blocking filter on Payroll Close -> Pulse remount and opens new current-month run when only prior runs exist', () => {
+    // Remounting HrOpsSelfOnboardingSection with focusSignal > 0 seeds payroll_blocking immediately
+    expect(resolveInitialSelfOnboardingFilter('payroll_blocking', 1)).toBe('payroll_blocking');
+    expect(resolveInitialSelfOnboardingFilter('pending_review', 2)).toBe('pending_review');
+    expect(resolveInitialSelfOnboardingFilter('payroll_blocking', 0)).toBe('all');
+    expect(resolveInitialSelfOnboardingFilter(null, 3)).toBe('all');
+
+    const selfOnboardingSrc = readFileSync(
+      join(MOBILE_ROOT, 'src/screens/hr/HrOpsSelfOnboardingSection.tsx'),
+      'utf8',
+    );
+    expect(selfOnboardingSrc).toContain(
+      'resolveInitialSelfOnboardingFilter(focusedFilter, focusSignal)',
+    );
+    const opsCmdSrc = readFileSync(
+      join(MOBILE_ROOT, 'src/screens/hr/HrOpsCommandView.tsx'),
+      'utf8',
+    );
+    expect(opsCmdSrc).toContain('onFocusSelfOnboarding: handleFocusSelfOnboarding');
+    expect(opsCmdSrc).toContain('setSelfOnboardingFocusFilter(null)');
+
+    // When only a prior approved run exists, selecting NEW_CURRENT_MONTH_RUN_SENTINEL clears effectiveRunId and keeps entity
+    const priorApprovedRun = {
+      id: RUN_ID_B,
+      legalEntityId: LEGAL_ENTITY_ID,
+      month: '2026-11',
+      status: 'approved',
+      currency: 'VND',
+      localizationPack: 'vn',
+      lines: 2,
+      refused: 0,
+      totals: {
+        gross: '35000000',
+        net: '31500000',
+        pit: '875000',
+        employeeInsurance: '2625000',
+        employerInsurance: '5000000',
+        unionFee: '700000',
+        employerCost: '41200000',
+      },
+    } as unknown as HrPayrollRunSummary;
+
+    const defaultSel = resolvePayrollCloseSelection({
+      runs: [priorApprovedRun],
+      selectedRunId: null,
+      fallbackMonth: '2026-12',
+    });
+    expect(defaultSel.showNewCurrentMonthChip).toBe(true);
+    expect(defaultSel.effectiveRunId).toBe(RUN_ID_B);
+    expect(defaultSel.isNewCurrentMonth).toBe(false);
+
+    const newMonthSel = resolvePayrollCloseSelection({
+      runs: [priorApprovedRun],
+      selectedRunId: NEW_CURRENT_MONTH_RUN_SENTINEL,
+      fallbackMonth: '2026-12',
+    });
+    expect(newMonthSel.isNewCurrentMonth).toBe(true);
+    expect(newMonthSel.selectedRun).toBeNull();
+    expect(newMonthSel.effectiveRunId).toBe('');
+    expect(newMonthSel.effectiveMonth).toBe('2026-12');
+    expect(newMonthSel.effectiveLegalEntityId).toBe(LEGAL_ENTITY_ID);
+    expect(newMonthSel.showNewCurrentMonthChip).toBe(true);
+
+    // Once current-month run exists after Sync All, sentinel resolves to that run automatically
+    const currentRun = { ...priorApprovedRun, id: RUN_ID_A, month: '2026-12', status: 'draft' };
+    const afterOpenSel = resolvePayrollCloseSelection({
+      runs: [currentRun, priorApprovedRun],
+      selectedRunId: NEW_CURRENT_MONTH_RUN_SENTINEL,
+      fallbackMonth: '2026-12',
+    });
+    expect(afterOpenSel.isNewCurrentMonth).toBe(false);
+    expect(afterOpenSel.effectiveRunId).toBe(RUN_ID_A);
+    expect(afterOpenSel.showNewCurrentMonthChip).toBe(false);
   });
 });
 

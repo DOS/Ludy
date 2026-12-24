@@ -111,6 +111,7 @@ import {
   isPositiveDecimalString,
   isTenantCurrent,
   mapRetryFailedEmailResultToPublishSummary,
+  NEW_CURRENT_MONTH_RUN_SENTINEL,
   overallStatusBadgeTone,
   payrollCloseFailureMessageKey,
   purgeGlobalPayrollQueries,
@@ -120,7 +121,7 @@ import {
   resolveAttendancePayReadiness,
   resolveGlobalPayrollCheckDisplayItems,
   resolvePayrollCloseAuditDisplay,
-  resolveSelectedPayrollRun,
+  resolvePayrollCloseSelection,
   resolveVisibleCloseHubOverallStatus,
   resolveVisibleCloseHubReadiness,
   selectServerGlobalPayrollBrief,
@@ -483,6 +484,7 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
   const [guidedPublishResult, setGuidedPublishResult] =
     useState<HrPayrollGuidedPublishPayslipsResult | null>(null);
   const [guidedPublishError, setGuidedPublishError] = useState<string | null>(null);
+  const [deepLinkMissingRun, setDeepLinkMissingRun] = useState(false);
 
   const mountedRef = useRef(true);
   const isActiveRef = useRef(isActiveTab);
@@ -559,6 +561,7 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
     setGuidedPublishBusy(false);
     setGuidedPublishResult(null);
     setGuidedPublishError(null);
+    setDeepLinkMissingRun(false);
   }, []);
 
   const clearSensitiveUiState = useCallback(() => {
@@ -747,17 +750,28 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
   });
 
   const runs = runsQuery.data ?? [];
-  const selectedRun = useMemo(
-    () => resolveSelectedPayrollRun(runs, selectedRunId),
-    [runs, selectedRunId],
-  );
   const fallbackMonth = useMemo(() => vietnamCurrentMonth(), []);
-  const effectiveMonth = selectedRun?.month ?? fallbackMonth;
-  const effectiveLegalEntityId = selectedRun?.legalEntityId;
-  const effectiveRunId = selectedRun?.id ?? '';
+  const selection = useMemo(
+    () => resolvePayrollCloseSelection({ runs, selectedRunId, fallbackMonth }),
+    [runs, selectedRunId, fallbackMonth],
+  );
+  const {
+    selectedRun,
+    effectiveRunId,
+    effectiveMonth,
+    effectiveLegalEntityId,
+    isNewCurrentMonth,
+    showNewCurrentMonthChip,
+  } = selection;
   const isSelectedRunApproved = selectedRun?.status === 'approved';
-  const effectiveCurrency = resolveHrCurrency(selectedRun?.currency, baseCurrency);
-  const effectivePack = resolveHrLocalizationPack(selectedRun?.localizationPack, localizationPack);
+  const effectiveCurrency = resolveHrCurrency(
+    selectedRun?.currency ?? runs[0]?.currency,
+    baseCurrency,
+  );
+  const effectivePack = resolveHrLocalizationPack(
+    selectedRun?.localizationPack ?? runs[0]?.localizationPack,
+    localizationPack,
+  );
   const isGlobalMode = isGlobalHrPack(effectivePack);
   const showVietQr = shouldShowVietQrSection(effectivePack, effectiveCurrency);
 
@@ -794,9 +808,16 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
 
   useEffect(() => {
     if (!gateUnlocked || guidedFocusSignal <= 0) return;
+    if (initialGuidedRunId && !runsQuery.isSuccess) return;
     if (lastConsumedFocusSignalRef.current === guidedFocusSignal) return;
     lastConsumedFocusSignalRef.current = guidedFocusSignal;
     if (initialGuidedRunId) {
+      const matched = runs.some((r) => r.id === initialGuidedRunId);
+      if (!matched) {
+        setDeepLinkMissingRun(true);
+        return;
+      }
+      setDeepLinkMissingRun(false);
       if (
         initialGuidedStep &&
         prevEffectiveRunIdRef.current.length > 0 &&
@@ -805,12 +826,14 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
         pendingDeepLinkStepRef.current = initialGuidedStep;
       }
       setSelectedRunId(initialGuidedRunId);
+    } else {
+      setDeepLinkMissingRun(false);
     }
     if (initialGuidedStep) {
       guidedStepManualRef.current = true;
       setGuidedStep(initialGuidedStep);
     }
-  }, [gateUnlocked, guidedFocusSignal, initialGuidedRunId, initialGuidedStep]);
+  }, [gateUnlocked, guidedFocusSignal, initialGuidedRunId, initialGuidedStep, runsQuery.isSuccess, runs]);
 
   const guidedStateQueryKey = useMemo(
     () =>
@@ -1153,6 +1176,7 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
     setGuidedApproveError(null);
     setGuidedApproveErrorReason(null);
     setGuidedPublishError(null);
+    setDeepLinkMissingRun(false);
     setMfaFeedback(null);
     void runsQuery.refetch();
     void closeHubQuery.refetch();
@@ -1176,12 +1200,17 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
   }
 
   function handleSelectRun(runId: string) {
-    if (runId === effectiveRunId) return;
+    if (runId === NEW_CURRENT_MONTH_RUN_SENTINEL) {
+      if (isNewCurrentMonth) return;
+    } else if (runId === effectiveRunId) {
+      return;
+    }
     pendingDeepLinkStepRef.current = null;
+    setDeepLinkMissingRun(false);
     setSelectedRunId(runId);
     resetPayrollCloseRunScopedState({
       qc,
-      nextRunId: runId,
+      nextRunId: runId === NEW_CURRENT_MONTH_RUN_SENTINEL ? '' : runId,
       bumpRequestEpoch: () => {
         requestEpochRef.current += 1;
       },
@@ -1404,6 +1433,7 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
           if (!unlocked.ok) return;
         }
         if (!isGateUnlockedForScope(callScope)) return;
+        setGuidedApproveBusy(true);
         setSelectedRunId(targetRunId);
         guidedStepManualRef.current = true;
         setGuidedStep(3);
@@ -1979,11 +2009,22 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
               ) : (
                 <>
                   <View style={styles.actionsRow}>
+                    {showNewCurrentMonthChip ? (
+                      <ChoiceChip
+                        key={NEW_CURRENT_MONTH_RUN_SENTINEL}
+                        label={t('hr.payrollClose.runs.newCurrentMonthChip', {
+                          month: fallbackMonth,
+                        })}
+                        selected={isNewCurrentMonth}
+                        disabled={guidedMutationBusy}
+                        onPress={() => handleSelectRun(NEW_CURRENT_MONTH_RUN_SENTINEL)}
+                      />
+                    ) : null}
                     {runs.slice(0, 8).map((run) => (
                       <ChoiceChip
                         key={run.id}
                         label={`${run.month} (${t(runStateKey(run.status))})`}
-                        selected={selectedRun?.id === run.id}
+                        selected={!isNewCurrentMonth && selectedRun?.id === run.id}
                         disabled={guidedMutationBusy}
                         onPress={() => handleSelectRun(run.id)}
                       />
@@ -2020,6 +2061,12 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
               )}
             </View>
           )}
+
+          {deepLinkMissingRun ? (
+            <Banner tone="warn">
+              <Body tone="warning">{t('hr.payrollClose.error.runNotFound')}</Body>
+            </Banner>
+          ) : null}
 
           {runsQuery.isSuccess ? (
             <HrGuidedPayrollWizardCard
