@@ -302,7 +302,7 @@ export function SignaturePadModal({
               />
               {sanitizedCaption ? (
                 <div
-                  className="border-t border-field-border px-4 py-1.5 text-center text-xs font-medium text-foreground"
+                  className="border-t border-field-border px-4 py-1.5 text-center text-xs font-medium text-foreground dark:text-background"
                   data-testid="signature-caption-live-preview"
                 >
                   {sanitizedCaption}

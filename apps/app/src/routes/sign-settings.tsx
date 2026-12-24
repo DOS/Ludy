@@ -1160,7 +1160,7 @@ export function SignMemberSignaturesAndStampsSection({ slug }: { slug: string | 
             </p>
             {sanitizedSignatureCaption ? (
               <div
-                className="flex flex-wrap items-center gap-2 rounded-md border border-field-border bg-image-surface px-3 py-2 text-xs text-foreground"
+                className="flex flex-wrap items-center gap-2 rounded-md border border-field-border bg-background px-3 py-2 text-xs text-foreground"
                 data-testid="member-signature-caption-preview"
               >
                 <span className="text-muted-foreground">{t('signatureCaptionPreviewLabel')}</span>

@@ -28,6 +28,7 @@ function isDisallowedCaptionCodePoint(cp: number): boolean {
   return (
     cp <= 0x1f ||
     (cp >= 0x7f && cp <= 0x9f) ||
+    cp === 0x061c ||
     (cp >= 0x200b && cp <= 0x200f) ||
     (cp >= 0x202a && cp <= 0x202e) ||
     (cp >= 0x2060 && cp <= 0x2069) ||
@@ -100,14 +101,16 @@ export function computeSignatureCaptionLayout(
     signatureHeight?: number;
   } = {},
 ): SignatureCaptionLayout {
-  const width = Math.max(
-    1,
-    Math.min(SIGN_SIGNATURE_PNG_MAX_WIDTH, Math.round(options.signatureWidth ?? SIGNATURE_CANVAS_WIDTH)),
-  );
-  const requestedSigHeight = Math.max(
-    1,
-    Math.min(SIGN_SIGNATURE_PNG_MAX_HEIGHT, Math.round(options.signatureHeight ?? SIGNATURE_CANVAS_HEIGHT)),
-  );
+  const rawWidth =
+    typeof options.signatureWidth === 'number' && Number.isFinite(options.signatureWidth)
+      ? options.signatureWidth
+      : SIGNATURE_CANVAS_WIDTH;
+  const rawHeight =
+    typeof options.signatureHeight === 'number' && Number.isFinite(options.signatureHeight)
+      ? options.signatureHeight
+      : SIGNATURE_CANVAS_HEIGHT;
+  const width = Math.max(1, Math.min(SIGN_SIGNATURE_PNG_MAX_WIDTH, Math.round(rawWidth)));
+  const requestedSigHeight = Math.max(1, Math.min(SIGN_SIGNATURE_PNG_MAX_HEIGHT, Math.round(rawHeight)));
   const caption = sanitizeSignatureCaption(options.caption ?? '');
   const captionMaxWidth = Math.max(1, width - SIGNATURE_CAPTION_PADDING_X * 2);
 
@@ -295,6 +298,7 @@ export function typedTextWithCaptionToPngDataUrl(
     if (outCtx.measureText(cleanName).width <= maxWidth) break;
     fontSize -= 2;
   }
+  outCtx.font = `italic 600 ${fontSize}px ${fontFamily}`;
   outCtx.fillText(cleanName, layout.width / 2, layout.signatureHeight / 2, maxWidth);
   renderCaptionBandToContext(outCtx, layout, { fontFamily });
 
