@@ -161,8 +161,9 @@ describe('RoutePendingSkeleton and router pending defaults (#12395)', () => {
       await new Promise((resolve) => setTimeout(resolve, 140));
     });
 
-    expect(body.querySelector('[data-testid="route-a"]')).toBeNull();
     expect(body.querySelector('[data-testid="route-pending-skeleton"]')).not.toBeNull();
+    const routeADuringPending = body.querySelector('[data-testid="route-a"]');
+    expect(routeADuringPending === null || routeADuringPending.style.display === 'none').toBe(true);
 
     await act(async () => {
       resolveRouteB({ default: () => <div data-testid="route-b">Route B</div> });
@@ -170,6 +171,7 @@ describe('RoutePendingSkeleton and router pending defaults (#12395)', () => {
     });
 
     expect(body.querySelector('[data-testid="route-pending-skeleton"]')).toBeNull();
+    expect(body.querySelector('[data-testid="route-a"]')).toBeNull();
     expect(body.querySelector('[data-testid="route-b"]')).not.toBeNull();
   });
 

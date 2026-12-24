@@ -90,11 +90,19 @@ export class FakeDomNode {
   scrollLeft = 0;
   scrollTop = 0;
   scrollHeight = 40;
-  style = Object.assign(Object.create(null) as Record<string, unknown>, {
-    setProperty: (_name: string, _val: string) => undefined,
-    removeProperty: (_name: string) => '',
-    getPropertyValue: (_name: string) => '',
-  });
+  style: Record<string, unknown> = (() => {
+    const bag = Object.create(null) as Record<string, unknown>;
+    bag.setProperty = (name: string, val: string) => {
+      bag[name] = String(val ?? '');
+    };
+    bag.removeProperty = (name: string) => {
+      const prev = typeof bag[name] === 'string' ? (bag[name] as string) : '';
+      delete bag[name];
+      return prev;
+    };
+    bag.getPropertyValue = (name: string) => (typeof bag[name] === 'string' ? (bag[name] as string) : '');
+    return bag;
+  })();
   classList = {
     add: (...tokens: string[]) => {
       const next = new Set(this.className.split(/\s+/).filter(Boolean));
