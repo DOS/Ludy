@@ -46,26 +46,57 @@ export function VoucherPrintPage() {
   const entry = useQuery({ ...orpc.journal.get.queryOptions({ input: { id: voucher.data?.journalEntryId ?? '' } }), enabled: state === 'ready' });
   const entities = useQuery(orpc.legalEntities.list.queryOptions());
 
-  if (voucher.isLoading || org.isLoading || (org.data !== undefined && !orgMatchesSlug)) return <RowsSkeleton />;
-  if (voucher.error) return <ErrorText>{errorMessage(voucher.error)}</ErrorText>;
-  if (org.error) return <ErrorText>{errorMessage(org.error)}</ErrorText>;
-  if (!org.data) return <RowsSkeleton />;
+  const loading = voucher.isLoading || org.isLoading || (org.data !== undefined && !orgMatchesSlug) || (!org.error && !org.data);
+  const v = voucher.data;
+  const ready = !loading && !voucher.error && !org.error && Boolean(v) && state === 'ready' && Boolean(v && isPrintableVoucherType(v.type));
+  const liveStatus = (
+    <p className="sr-only" role="status" aria-live="polite" data-testid="voucher-print-live-status">
+      {ready && v && isPrintableVoucherType(v.type) ? `${t(`types.${v.type}`)} ${v.code}` : ''}
+    </p>
+  );
+
+  if (loading) {
+    return (
+      <>
+        {liveStatus}
+        <div aria-busy="true" className="accounting-shimmer" data-testid="voucher-print-skeleton">
+          <RowsSkeleton />
+        </div>
+      </>
+    );
+  }
+  if (voucher.error) {
+    return (
+      <>
+        {liveStatus}
+        <ErrorText>{errorMessage(voucher.error)}</ErrorText>
+      </>
+    );
+  }
+  if (org.error) {
+    return (
+      <>
+        {liveStatus}
+        <ErrorText>{errorMessage(org.error)}</ErrorText>
+      </>
+    );
+  }
   const back = (
     <Link
       to="/$slug/vouchers"
       params={{ slug: slug ?? '' }}
-      className="inline-flex min-h-11 items-center rounded-sm text-sm text-link hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring print:hidden"
+      className="inline-flex min-h-11 items-center rounded-sm text-sm text-link hover:underline focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:min-h-11 print:hidden"
     >
       {t('print.back')}
     </Link>
   );
-  const v = voucher.data;
   if (!v || state !== 'ready' || !isPrintableVoucherType(v.type)) {
     const why = state === 'not_cash' ? 'print.notCash' : state === 'not_posted' ? 'print.notPosted' : 'print.notFound';
     return (
-      <div className="space-y-3">
+      <div className="accounting-panel-reveal space-y-3">
+        {liveStatus}
         {back}
-        <p role="status" className="text-sm text-muted-foreground" data-testid="voucher-print-unavailable">
+        <p role="status" aria-live="polite" className="text-sm text-muted-foreground" data-testid="voucher-print-unavailable">
           {t(why)}
         </p>
       </div>
@@ -79,9 +110,10 @@ export function VoucherPrintPage() {
 
   return (
     <div className="mx-auto max-w-3xl">
+      {liveStatus}
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3 print:hidden">
         {back}
-        <Button type="button" className="min-h-11" onClick={() => window.print()}>
+        <Button type="button" className="min-h-11 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring" onClick={() => window.print()}>
           {t('print.button')}
         </Button>
       </div>
@@ -89,7 +121,7 @@ export function VoucherPrintPage() {
         aria-labelledby="voucher-print-title"
         data-testid="voucher-print"
         data-reversed={v.reversal ? 'true' : 'false'}
-        className="relative overflow-hidden rounded-md border bg-card p-6 text-foreground sm:p-8 print:rounded-none print:border-0 print:p-0"
+        className="accounting-entry-reveal relative overflow-hidden rounded-md border bg-card p-6 text-foreground sm:p-8 print:rounded-none print:border-0 print:p-0 print:transition-none"
       >
         {v.reversal && (
           <p
@@ -141,31 +173,33 @@ export function VoucherPrintPage() {
           </Row>
         </dl>
         {lines.length > 0 && (
-          <Table container={{ className: 'mt-6 print:overflow-visible' }} className="relative caption-top [&_td]:whitespace-normal">
-            <TableCaption className="mt-0 mb-1 text-left font-medium text-foreground">{t('print.linesTitle')}</TableCaption>
-            <TableHeader>
-              <TableRow className="text-left text-muted-foreground hover:bg-transparent">
-                <TableHead scope="col" className="h-auto py-1 pr-2 pl-0 font-medium text-muted-foreground">
-                  {t('print.account')}
-                </TableHead>
-                <TableHead scope="col" className="h-auto px-2 py-1 text-right font-medium text-muted-foreground">
-                  {t('print.debit')}
-                </TableHead>
-                <TableHead scope="col" className="h-auto py-1 pr-0 pl-2 text-right font-medium text-muted-foreground">
-                  {t('print.credit')}
-                </TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {lines.map((l) => (
-                <TableRow key={l.lineNo}>
-                  <TableCell className="py-1 pr-2 pl-0">{l.account}</TableCell>
-                  <TableCell className="px-2 py-1 text-right tabular-nums">{l.debit ? f.money(l.debit, effectiveCurrency) : ''}</TableCell>
-                  <TableCell className="py-1 pr-0 pl-2 text-right tabular-nums">{l.credit ? f.money(l.credit, effectiveCurrency) : ''}</TableCell>
+          <div className="accounting-table-region">
+            <Table container={{ className: 'mt-6 print:overflow-visible' }} className="relative caption-top [&_td]:whitespace-normal">
+              <TableCaption className="mt-0 mb-1 text-left font-medium text-foreground">{t('print.linesTitle')}</TableCaption>
+              <TableHeader>
+                <TableRow className="text-left text-muted-foreground hover:bg-transparent">
+                  <TableHead scope="col" className="h-auto py-1 pr-2 pl-0 font-medium text-muted-foreground">
+                    {t('print.account')}
+                  </TableHead>
+                  <TableHead scope="col" className="h-auto px-2 py-1 text-right font-medium text-muted-foreground">
+                    {t('print.debit')}
+                  </TableHead>
+                  <TableHead scope="col" className="h-auto py-1 pr-0 pl-2 text-right font-medium text-muted-foreground">
+                    {t('print.credit')}
+                  </TableHead>
                 </TableRow>
-              ))}
-            </TableBody>
-          </Table>
+              </TableHeader>
+              <TableBody>
+                {lines.map((l) => (
+                  <TableRow key={l.lineNo}>
+                    <TableCell className="py-1 pr-2 pl-0">{l.account}</TableCell>
+                    <TableCell className="px-2 py-1 text-right tabular-nums">{l.debit ? f.money(l.debit, effectiveCurrency) : ''}</TableCell>
+                    <TableCell className="py-1 pr-0 pl-2 text-right tabular-nums">{l.credit ? f.money(l.credit, effectiveCurrency) : ''}</TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </div>
         )}
         <ul className="relative mt-10 flex flex-wrap gap-6 text-center text-sm print:flex-nowrap" data-testid="voucher-print-signatures">
           {VOUCHER_SIGNATURES[v.type].map((key) => (
