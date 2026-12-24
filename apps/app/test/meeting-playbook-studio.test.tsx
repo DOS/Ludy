@@ -80,15 +80,17 @@ vi.mock('@ludy/ui/components/checkbox', async () => {
 
 vi.mock('@ludy/ui/components/dialog', async () => {
   const { createContext, createElement: h, useContext } = await import('react');
-  const DialogCtx = createContext<{ open: boolean; onOpenChange?: (next: boolean) => void }>({ open: false });
+  const DialogCtx = createContext<{ open: boolean; onOpenChange?: ((next: boolean) => void) | undefined }>({
+    open: false,
+  });
   return {
     Dialog: ({
       open,
       onOpenChange,
       children,
     }: {
-      open?: boolean;
-      onOpenChange?: (next: boolean) => void;
+      open?: boolean | undefined;
+      onOpenChange?: ((next: boolean) => void) | undefined;
       children?: ReactNode;
     }) => h(DialogCtx.Provider, { value: { open: Boolean(open), onOpenChange } }, children),
     DialogContent: ({
@@ -444,7 +446,7 @@ describe('MeetingPlaybookStudio viewer/recorder gates, a11y, and ADR-0047 compli
       expect(copiedTexts[0]).toContain('- [x] Ngân sách dự kiến và biên độ chi trả');
       expect(copiedTexts[0]).toContain('- [ ] Người quyết định và quy trình duyệt mua');
 
-      // Ask Vy dispatches global Vy drawer with playbook structure only (no draft or raw untrusted summary injection).
+      // Ask Vy dispatches global Vy drawer with playbook structure only (no recorder-authored title, draft, or raw summary injection).
       const askVyBtn = container.querySelector('[data-testid="detail-playbook-ask-vy"]')!;
       await act(async () => {
         clickNode(askVyBtn);
@@ -452,6 +454,7 @@ describe('MeetingPlaybookStudio viewer/recorder gates, a11y, and ADR-0047 compli
       expect(dispatched).toHaveLength(1);
       expect(dispatched[0]?.prompt).toContain('Khám nhu cầu bán hàng (BANT)');
       expect(dispatched[0]?.prompt).toContain('biên bản đã công bố');
+      expect(dispatched[0]?.prompt).not.toContain('Trao đổi khách hàng Minh Anh');
       expect(dispatched[0]?.prompt).not.toContain('Khách quan tâm gói SME 12 tháng.');
       expect(dispatched[0]?.prompt).not.toContain('SECRET_DRAFT_DO_NOT_LEAK');
       expect(container.textContent).not.toContain('\u2014');

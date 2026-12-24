@@ -1191,9 +1191,9 @@ function truncateByCharsAndUtf8Bytes(text: string, maxChars: number, maxBytes: n
 
 /**
  * Builds a bounded, ADR-0047-safe and prompt-injection-safe Vy prompt for a meeting playbook.
- * Never embeds unpublished `draftSummary` (ADR-0047) or raw untrusted `publishedSummary` prose
- * directly into the auto-submitted Vy drawer prompt; uses only the playbook structure and
- * cues, noting whether published minutes exist so Vy reads them through governed tools.
+ * Never embeds recorder-authored text (`meetingTitle`, unpublished `draftSummary`, or raw
+ * untrusted `publishedSummary` prose) into the auto-submitted Vy drawer prompt; uses only the
+ * caller's selected playbook structure and checklist cues, noting whether published minutes exist.
  */
 export function buildPlaybookVyPrompt(params: {
   readonly playbook: MeetingPlaybook;
@@ -1205,7 +1205,6 @@ export function buildPlaybookVyPrompt(params: {
   readonly locale: PlaybookLocale;
 }): string {
   const { playbook, locale } = params;
-  const safeTitle = sanitizeInlineText(params.meetingTitle ?? '', 90);
   const safePlaybook = sanitizeInlineText(playbook.title, PLAYBOOK_TITLE_MAX);
   const hasPublishedSummary = sanitizeInlineText(params.publishedSummary ?? '', 16) !== '';
 
@@ -1233,21 +1232,13 @@ export function buildPlaybookVyPrompt(params: {
     const action = hasPublishedSummary
       ? 'hãy rà soát biên bản đã công bố và sắp xếp ghi chú theo các mục'
       : 'hãy chuẩn bị khung ghi chú theo các mục';
-    parts.push(
-      safeTitle !== ''
-        ? `Dựa trên playbook "${safePlaybook}" cho cuộc họp "${safeTitle}", ${action}: ${headingPreview}.`
-        : `Dựa trên playbook "${safePlaybook}", ${action}: ${headingPreview}.`,
-    );
+    parts.push(`Dựa trên playbook "${safePlaybook}", ${action}: ${headingPreview}.`);
     if (cuePreview !== '') parts.push(`Checklist: ${cuePreview}.`);
   } else {
     const action = hasPublishedSummary
       ? 'review the published minutes and organize takeaways under'
       : 'prepare a structured note outline under';
-    parts.push(
-      safeTitle !== ''
-        ? `Using playbook "${safePlaybook}" for meeting "${safeTitle}", ${action}: ${headingPreview}.`
-        : `Using playbook "${safePlaybook}", ${action}: ${headingPreview}.`,
-    );
+    parts.push(`Using playbook "${safePlaybook}", ${action}: ${headingPreview}.`);
     if (cuePreview !== '') parts.push(`Checklist: ${cuePreview}.`);
   }
 
