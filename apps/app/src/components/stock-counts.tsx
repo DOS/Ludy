@@ -6,7 +6,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 import { useState } from 'react';
 import { useTranslations } from 'use-intl';
-import { SURPLUS_ACCOUNTS, isGlobalPack, vietnamToday, type StockCount, type StockWarehouse, type SurplusAccount } from '@ludy/kernel-contract';
+import { SURPLUS_ACCOUNTS, isGlobalPack, isInternationalRegime, vietnamToday, type StockCount, type StockWarehouse, type SurplusAccount } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -33,10 +33,19 @@ const decimalOf = (value: string, locale: string) => (locale.startsWith('vi') ? 
 const STATUS_VARIANT = { draft: 'secondary', confirmed: 'success', cancelled: 'outline' } as const;
 
 // Makes a draft count: the day, the norm for a shortage, and what was counted of each item (an item left empty is not counted).
-// Display only: the payload keeps the contract's codes and the server maps them to the entity's chart (stock-surplus.ts). Fails closed to the Vietnam labels until the org of this address is read.
-function useChartSuffix(slug: string): '' | 'Global' {
+// Display only: the payload keeps the contract's codes and the server maps them by the books regime of the legal entity on the day posted (stock-surplus.ts), so that regime decides the labels, not the
+// org's pack (a Global org may still keep TT133 books). The pack only stands in until the regime is read, and nothing of another address's org is used.
+function useChartSuffix(slug: string, legalEntityId: string | undefined, date: string): '' | 'Global' {
   const org = useQuery(orpc.org.get.queryOptions());
-  return org.data?.slug === slug && isGlobalPack(org.data) ? 'Global' : '';
+  const matches = org.data?.slug === slug;
+  const books = useQuery({
+    ...orpc.booksRegime.effective.queryOptions({ input: { ...(legalEntityId ? { legalEntityId } : {}), ...(/^\d{4}-\d{2}-\d{2}$/.test(date) ? { date } : {}) } }),
+    enabled: matches,
+    retry: false,
+  });
+  if (!matches) return '';
+  const global = books.data ? isInternationalRegime(books.data.regime) : isGlobalPack(org.data);
+  return global ? 'Global' : '';
 }
 
 function CountForm({
@@ -53,10 +62,10 @@ function CountForm({
   const t = useTranslations('stock.counts');
   const tw = useTranslations('stock.warehouses');
   const { slug } = useParams({ strict: false }) as { slug: string };
-  const chart = useChartSuffix(slug);
   const f = useFormat();
   const { locale } = useLocaleSetting();
   const [date, setDate] = useState(() => vietnamToday());
+  const chart = useChartSuffix(slug, legalEntityId, date);
   const [warehouseId, setWarehouseId] = useState('');
   const activeWarehouseId = warehouses.length > 1 && warehouseId !== '' ? warehouseId : undefined;
   const [norm, setNorm] = useState('0');
@@ -205,7 +214,8 @@ function SurplusResolution({ count, canWrite, slug }: { count: StockCount; canWr
   const t = useTranslations('stock.counts');
   const f = useFormat();
   const [account, setAccount] = useState<SurplusAccount>('711');
-  const chart = useChartSuffix(slug);
+  const today = vietnamToday();
+  const chart = useChartSuffix(slug, count.legalEntityId, today < count.countDate ? count.countDate : today);
   const [partyId, setPartyId] = useState('');
   const [idempotencyKey, setIdempotencyKey] = useState(() => crypto.randomUUID());
   const parties = useQuery({ ...orpc.parties.list.queryOptions({ input: { all: true } }), enabled: account === '331' });
@@ -483,7 +493,7 @@ export function StockCounts({
 }) {
   const t = useTranslations('stock.counts');
   const { slug } = useParams({ strict: false }) as { slug: string };
-  const chart = useChartSuffix(slug);
+  const chart = useChartSuffix(slug, legalEntityId, vietnamToday());
   const [making, setMaking] = useState(false);
   const counts = useQuery({ ...orpc.stock.counts.list.queryOptions({ input: { legalEntityId } }), enabled: ready });
   return (

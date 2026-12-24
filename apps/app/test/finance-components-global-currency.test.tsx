@@ -87,6 +87,16 @@ describe('book currency and chart parity of the accounting cards (#12515)', () =
     expect(html.includes('₫')).toBe(currency === 'VND');
   });
 
+  it('labels by the books regime, not the pack, for a Global org that keeps TT133 books', () => {
+    cache.current.setQueryData(['org', 'get'], { slug: 'acme', localizationPack: 'global', baseCurrency: 'USD' });
+    cache.current.setQueryData(['booksRegime', 'effective'], { regime: 'tt133' });
+    cache.current.setQueryData(['stock', 'counts', 'list'], [count]);
+    const html = render(<StockCounts legalEntityId={undefined} ready canWrite />, 'USD');
+    expect(html).toContain('(711)');
+    expect(html).toContain('value="3388"');
+    expect(html).not.toContain('(4900)');
+  });
+
   it('keeps the Vietnam labels while the org of this address is not the one read', () => {
     cache.current.setQueryData(['org', 'get'], { slug: 'other', localizationPack: 'global', baseCurrency: 'USD' });
     cache.current.setQueryData(['stock', 'counts', 'list'], [count]);
@@ -95,13 +105,13 @@ describe('book currency and chart parity of the accounting cards (#12515)', () =
     expect(html).not.toContain('(4900)');
   });
 
-  it('writes a payroll candidate in the book currency and a signed deposit in its own currency', () => {
+  it('keeps the Vietnam payroll candidate in VND and a signed deposit in its own currency', () => {
     const payroll = render(
       <BankPayrollLine slug="acme" line={bankLine} bankAccount="1010" candidates={[{ runId: 'run-1', month: '2026-11', kind: 'net_pay', amount: '1250', reason: 'amount' } as never]} />,
       'USD',
     );
-    expect(payroll).toContain('$');
-    expect(payroll).not.toContain('₫');
+    expect(payroll).toContain('₫');
+    expect(payroll).not.toContain('$');
     const deposit = render(
       <BankSignDepositLine line={bankLine} onPrepareProposal={() => undefined} candidates={[{ envelopeId: 'env-1', title: 'Lease', memoToken: 'HD1', amount: '1250', currency: 'VND', reason: 'amount_memo' } as never]} />,
       'USD',
