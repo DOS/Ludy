@@ -9,6 +9,7 @@
 // same transaction as the order, so a rolled-back accept gives the number back.
 import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
+import { recomputePartyLoyaltyInTrx } from './loyalty.ts';
 import {
   CRM_QUOTE_PUBLIC_DECLINED_EVENT,
   CRM_QUOTE_SELF_ACCEPTED_EVENT,
@@ -59,6 +60,7 @@ import { DomainError, defineCommand, defineQuery, type CommandContext, type Quer
 import { z } from 'zod';
 import { allocateOrderPaymentCode } from './order-payments.ts';
 import { ORDER_ZNS_AUTO_TRIGGER_EVENT } from './order-zns.ts';
+import { insertPromoRedemptionRow, releasePromoRedemption, reservePromoCode, transferQuotePromoToOrder } from './promo-codes.ts';
 import { getAttestedSentQuoteLogoPdf } from './quote-pdf.ts';
 import { resolveQuoteIssuerEntityId } from './quote-stock-catalog.ts';
 import { logoFileOf } from './quotes.ts';
@@ -101,6 +103,9 @@ interface QuoteForDecision {
   subtotal: string;
   vat_amount: string;
   total: string;
+  promo_code_id: string | null;
+  promo_code: string | null;
+  promo_discount_amount: string;
   issuer_entity_id: string | null;
   sent_at: Date | null;
   sent_pdf_sha256: string | null;
@@ -115,7 +120,7 @@ interface QuoteForDecision {
 async function loadQuoteForDecision(ctx: Pick<CommandContext, 'trx' | 'orgId'>, quoteId: string): Promise<QuoteForDecision> {
   const quote = await ctx.trx
     .selectFrom('ludy_crm.quote')
-    .select(['id', 'deal_id', 'party_id', 'status', 'payment_status', 'version', 'valid_until', 'currency', 'subtotal', 'vat_amount', 'total', 'issuer_entity_id', 'sent_at', 'sent_pdf_sha256', 'seller_logo_file_id', 'seller_logo_frozen', 'buyer_name', 'buyer_tax_code', 'buyer_address', 'buyer_email'])
+    .select(['id', 'deal_id', 'party_id', 'status', 'payment_status', 'version', 'valid_until', 'currency', 'subtotal', 'vat_amount', 'total', 'promo_code_id', 'promo_code', 'promo_discount_amount', 'issuer_entity_id', 'sent_at', 'sent_pdf_sha256', 'seller_logo_file_id', 'seller_logo_frozen', 'buyer_name', 'buyer_tax_code', 'buyer_address', 'buyer_email'])
     .where('org_id', '=', ctx.orgId)
     .where('id', '=', quoteId)
     .forUpdate()
@@ -174,9 +179,18 @@ export const quoteAccept = defineCommand({
     // post-migration quotes already compute stored totals over selected lines only). accepted_line_nos stays NULL
     // (NotGranted for tenant UPDATE) so loadLines falls back to l.selected, matching the exact sales_order_line set.
     const orderLines = lines.filter((l) => l.kind === 'text' || l.selected);
-    // The stored totals must be the sums of the selected lines: a quote changed behind the command's back is refused, not repaired.
+    // The stored totals must match the sums of the selected lines minus any promo discount: a quote changed behind the command's back is refused, not repaired.
     const sums = sumLineTotals(orderLines.filter((l) => l.kind === 'item').map((l) => ({ amount: l.amount, vatAmount: l.vat_amount })));
-    if (!money(quote.subtotal).equals(sums.subtotal) || !money(quote.vat_amount).equals(sums.vatAmount) || !money(quote.total).equals(sums.total) || !money(quote.total).greaterThan(0)) {
+    const promoDiscount = money(quote.promo_discount_amount ?? '0');
+    const expectedTotal = money(sums.total).minus(promoDiscount);
+    if (
+      promoDiscount.lessThan(0) ||
+      promoDiscount.greaterThan(money(sums.subtotal)) ||
+      !money(quote.subtotal).equals(sums.subtotal) ||
+      !money(quote.vat_amount).equals(sums.vatAmount) ||
+      !money(quote.total).equals(expectedTotal) ||
+      !money(quote.total).greaterThan(0)
+    ) {
       throw new DomainError('QUOTE_TOTALS_MISMATCH', 409, 'Tổng tiền của báo giá không khớp các dòng; hãy mở lại báo giá');
     }
     const acceptedEnvelopeId = input.acceptedVia === 'esign' ? (input.acceptedEnvelopeId ?? null) : null;
@@ -276,6 +290,9 @@ export const quoteAccept = defineCommand({
         subtotal: quote.subtotal,
         vat_amount: quote.vat_amount,
         total: quote.total,
+        promo_code_id: quote.promo_code_id,
+        promo_code: quote.promo_code,
+        promo_discount_amount: quote.promo_discount_amount,
         payment_code: paymentCode,
         accepted_via: input.acceptedVia ?? null,
         conversation_id: null,
@@ -312,6 +329,9 @@ export const quoteAccept = defineCommand({
         )
         .execute();
     }
+    if (quote.promo_code_id) {
+      await transferQuotePromoToOrder(ctx, { quoteId: quote.id, salesOrderId: orderId });
+    }
     await ctx.trx
       .updateTable('ludy_crm.quote')
       .set({ status: 'accepted', decided_at: ctx.now, accepted_envelope_id: acceptedEnvelopeId, version: quote.version + 1, updated_by: userId, updated_at: ctx.now })
@@ -328,6 +348,7 @@ export const quoteAccept = defineCommand({
       ...(acceptedEnvelopeId ? { acceptedEnvelopeId } : {}),
     });
     await ctx.activity('kernel.party', quote.party_id, 'quote.accepted', 'Ghi nhận khách chấp nhận báo giá');
+    await recomputePartyLoyaltyInTrx(ctx, quote.party_id, { userId, newOrderId: orderId });
     // Internal zero-egress trigger for optional automatic Zalo ZNS order confirmation (#8178); feeds crm-order-zns-auto (egress: 'none').
     await ctx.emit(ORDER_ZNS_AUTO_TRIGGER_EVENT, { orderId, noticeType: 'order_confirmed' });
     return { quoteId: quote.id, status: 'accepted', orderId, orderNumber: number };
@@ -352,6 +373,12 @@ export const quoteDecline = defineCommand({
       throw new DomainError('QUOTE_PAYMENT_PROPOSAL_PENDING', 409, 'Báo giá đang có đề xuất thanh toán chờ xác nhận; hãy xác nhận hoặc bỏ qua trước khi từ chối');
     }
     const reason = input.reason === undefined || input.reason === null || input.reason === '' ? null : input.reason;
+    await releasePromoRedemption(ctx, {
+      targetKind: 'quote',
+      targetId: quote.id,
+      releasedBy: userId,
+      reason: 'quote_declined',
+    });
     await ctx.trx
       .updateTable('ludy_crm.quote')
       .set({ status: 'declined', decided_at: ctx.now, decline_reason: reason, version: quote.version + 1, updated_by: userId, updated_at: ctx.now })
@@ -393,6 +420,9 @@ interface SelfAcceptedQuoteRow {
   subtotal: string;
   vat_amount: string;
   total: string;
+  promo_code_id: string | null;
+  promo_code: string | null;
+  promo_discount_amount: string;
   accepted_line_nos: number[] | null;
   accepted_at: Date | null;
   decided_at: Date | null;
@@ -461,13 +491,17 @@ async function ensurePublicAcceptedSalesOrder(
     throw new DomainError('QUOTE_SELECTION_EMPTY', 422, 'Vui lòng chọn ít nhất một mục hàng để chấp nhận báo giá');
   }
 
-  // Verify selected-line stored amounts sum to the persisted NUMERIC totals using decimal.js (parity with quote_link_accept and manual quoteAccept).
+  // Verify selected-line stored amounts minus promo discount sum to the persisted NUMERIC totals using decimal.js.
   const totals = sumLineTotals(selectedItems.map((l) => ({ amount: l.amount, vatAmount: l.vat_amount })));
+  const promoDiscount = money(quote.promo_discount_amount ?? '0');
+  const expectedTotal = money(totals.total).minus(promoDiscount);
   if (
+    promoDiscount.lessThan(0) ||
+    promoDiscount.greaterThan(money(totals.subtotal)) ||
     !money(quote.subtotal).equals(totals.subtotal) ||
     !money(quote.vat_amount).equals(totals.vatAmount) ||
-    !money(quote.total).equals(totals.total) ||
-    !money(totals.total).greaterThan(0)
+    !money(quote.total).equals(expectedTotal) ||
+    !money(quote.total).greaterThan(0)
   ) {
     throw new DomainError('QUOTE_TOTALS_MISMATCH', 409, 'Tổng tiền của báo giá không khớp các dòng');
   }
@@ -504,7 +538,10 @@ async function ensurePublicAcceptedSalesOrder(
       buyer_email: quote.buyer_email,
       subtotal: totals.subtotal,
       vat_amount: totals.vatAmount,
-      total: totals.total,
+      total: expectedTotal.toFixed(),
+      promo_code_id: quote.promo_code_id,
+      promo_code: quote.promo_code,
+      promo_discount_amount: promoDiscount.toFixed(),
       payment_code: paymentCode,
       accepted_via: 'public_link',
       conversation_id: null,
@@ -535,7 +572,16 @@ async function ensurePublicAcceptedSalesOrder(
       )
       .execute();
   }
+  if (quote.promo_code_id) {
+    await transferQuotePromoToOrder(ctx, {
+      quoteId: quote.id,
+      salesOrderId: orderId,
+      discountAmount: promoDiscount.toFixed(),
+      orderSubtotal: totals.subtotal,
+    });
+  }
   await ctx.activity('kernel.party', quote.party_id, 'quote.self_accepted', 'Khách hàng tự chấp nhận báo giá qua liên kết');
+  await recomputePartyLoyaltyInTrx(ctx, quote.party_id, { userId: ownerUserId, newOrderId: orderId });
   await ctx.emit(ORDER_ZNS_AUTO_TRIGGER_EVENT, { orderId, noticeType: 'order_confirmed' });
 
   return { orderId, orderNumber, createdOrder: true, selectedLineCount: selectedItems.length };
@@ -589,6 +635,9 @@ export const quotePublicAcceptFinalize = defineCommand({
         'subtotal',
         'vat_amount',
         'total',
+        'promo_code_id',
+        'promo_code',
+        'promo_discount_amount',
         'accepted_line_nos',
         'accepted_at',
         'decided_at',
@@ -702,6 +751,15 @@ export const quotePublicDeclineFinalize = defineCommand({
       return null;
     }
 
+    if (payload.action === 'decline') {
+      await releasePromoRedemption(ctx, {
+        targetKind: 'quote',
+        targetId: quote.id,
+        releasedBy: null,
+        reason: 'quote_public_declined',
+      });
+    }
+
     const activityKind = payload.action === 'decline' ? 'quote.public_declined' : 'quote.revision_requested';
     // Deduplicate strictly per quote/event using prior ok audit rows bounded by event.created_at
     // (hits audit_event_time_idx (org_id, occurred_at DESC)) so rapid responses on two different quotes
@@ -797,6 +855,9 @@ export const quotePublicAcceptRecover = defineCommand({
         'q.subtotal',
         'q.vat_amount',
         'q.total',
+        'q.promo_code_id',
+        'q.promo_code',
+        'q.promo_discount_amount',
         'q.accepted_line_nos',
         'q.accepted_at',
         'q.decided_at',
@@ -1151,6 +1212,17 @@ export const salesOrderCreateDirect = defineCommand({
     const defaultVat = quoteSetting?.default_vat ?? (tenant?.localization_pack === 'global' ? '0%' : QUOTE_DEFAULT_VAT);
     const computed = computeDirectOrderRows(input.lines, currency, defaultVat);
 
+    const reservedPromo = input.promoCode
+      ? await reservePromoCode(ctx, {
+          code: input.promoCode,
+          partyId: party.id,
+          currency,
+          subtotal: computed.subtotal,
+          vatAmount: computed.vatAmount,
+        })
+      : null;
+    const finalTotal = reservedPromo ? reservedPromo.total : computed.total;
+
     const buyerName = clipBuyerText(input.buyerName ?? party.name, 400);
     if (!buyerName) {
       throw new DomainError('BUYER_NAME_REQUIRED', 422, 'Cần nhập tên khách hàng để tạo đơn hàng');
@@ -1190,7 +1262,10 @@ export const salesOrderCreateDirect = defineCommand({
         buyer_email: buyerEmail,
         subtotal: computed.subtotal,
         vat_amount: computed.vatAmount,
-        total: computed.total,
+        total: finalTotal,
+        promo_code_id: reservedPromo?.promoCodeId ?? null,
+        promo_code: reservedPromo?.code ?? null,
+        promo_discount_amount: reservedPromo?.discountAmount ?? '0',
         payment_code: paymentCode,
         accepted_via: acceptedVia,
         conversation_id: input.conversationId ?? null,
@@ -1227,9 +1302,24 @@ export const salesOrderCreateDirect = defineCommand({
       )
       .execute();
 
+    if (reservedPromo) {
+      await insertPromoRedemptionRow(ctx, {
+        promoCodeId: reservedPromo.promoCodeId,
+        targetKind: 'sales_order',
+        quoteId: null,
+        salesOrderId: orderId,
+        partyId: party.id,
+        currency,
+        subtotal: computed.subtotal,
+        discountAmount: reservedPromo.discountAmount,
+        appliedBy: userId,
+      });
+    }
+
     ctx.audit({
       orderId,
       partyId: party.id,
+      ...(reservedPromo ? { promoCodeId: reservedPromo.promoCodeId } : {}),
       ...(input.dealId ? { dealId: input.dealId } : {}),
       ...(input.conversationId ? { conversationId: input.conversationId } : {}),
       ...(sourceChannel ? { sourceChannel } : {}),
@@ -1238,6 +1328,7 @@ export const salesOrderCreateDirect = defineCommand({
       autoCreatedParty,
     });
     await ctx.activity('kernel.party', party.id, 'order.created_direct', 'Tạo đơn hàng trực tiếp');
+    await recomputePartyLoyaltyInTrx(ctx, party.id, { userId, newOrderId: orderId });
     await ctx.emit(ORDER_ZNS_AUTO_TRIGGER_EVENT, { orderId, noticeType: 'order_confirmed' });
     return loadOrder(ctx, orderId);
   },
@@ -1260,6 +1351,9 @@ interface OrderRow {
   subtotal: string;
   vat_amount: string;
   total: string;
+  promo_code_id: string | null;
+  promo_code: string | null;
+  promo_discount_amount: string;
   version: number;
   confirmed_at: Date | string;
   cancelled_at: Date | string | null;
@@ -1299,6 +1393,9 @@ function base(ctx: Reader) {
       'o.subtotal',
       'o.vat_amount',
       'o.total',
+      'o.promo_code_id',
+      'o.promo_code',
+      'o.promo_discount_amount',
       'o.accepted_via',
       'o.conversation_id',
       'o.source_channel',
@@ -1338,6 +1435,9 @@ function summary(r: OrderRow): SalesOrderSummary {
     subtotal: money(r.subtotal).toFixed(),
     vatAmount: money(r.vat_amount).toFixed(),
     total: money(r.total).toFixed(),
+    promoCodeId: r.promo_code_id ?? null,
+    promoCode: r.promo_code ?? null,
+    promoDiscountAmount: money(r.promo_discount_amount ?? '0').toFixed(),
     lineCount: r.line_count,
     version: r.version,
     confirmedAt: iso(r.confirmed_at),
@@ -1509,6 +1609,8 @@ export const salesOrderHandoff = defineQuery({
       subtotal: order.subtotal,
       vatAmount: order.vatAmount,
       total: order.total,
+      promoCode: order.promoCode ?? null,
+      promoDiscountAmount: order.promoDiscountAmount ?? '0',
     };
   },
 });
@@ -1592,6 +1694,12 @@ export const salesOrderCancel = defineCommand({
     // A delivery nobody took back means goods left: the order is kept (the database guard says the same).
     if ((await loadDeliveries(ctx, order.id)).some((d) => !d.reversed)) throw new DomainError('ORDER_DELIVERED', 409, 'Đơn hàng đã giao hàng nên không hủy được');
     await assertOrderNotInvoiced(ctx, order.id);
+    await releasePromoRedemption(ctx, {
+      targetKind: 'sales_order',
+      targetId: order.id,
+      releasedBy: userId,
+      reason: 'order_cancelled',
+    });
     await ctx.trx
       .updateTable('ludy_crm.sales_order')
       .set({ status: 'cancelled', cancelled_at: ctx.now, cancel_reason: input.reason, version: order.version + 1, updated_by: userId, updated_at: ctx.now })
@@ -1600,6 +1708,7 @@ export const salesOrderCancel = defineCommand({
       .execute();
     ctx.audit({ orderId: order.id, dealId: order.deal_id, partyId: order.party_id });
     await ctx.activity('kernel.party', order.party_id, 'order.cancelled', 'Hủy một đơn hàng');
+    await recomputePartyLoyaltyInTrx(ctx, order.party_id, { userId });
     const row = await base(ctx).where('o.id', '=', order.id).executeTakeFirstOrThrow();
     return summary(row);
   },
@@ -1907,6 +2016,7 @@ export const salesOrderCommissionFacts = defineQuery({
         'o.status',
         'o.currency',
         'o.subtotal',
+        'o.promo_discount_amount',
         'o.vat_amount',
         'o.total',
         'o.confirmed_at',
@@ -1960,23 +2070,26 @@ export const salesOrderCommissionFacts = defineQuery({
       .execute();
 
     const truncated = rows.length > limit;
-    const items: SalesOrderCommissionFact[] = rows.slice(0, limit).map((r) => ({
-      orderId: r.id,
-      orderNumber: r.number,
-      dealId: r.deal_id,
-      partyId: r.party_id,
-      issuerEntityId: r.issuer_entity_id ?? null,
-      ownerUserId: r.owner_user_id ?? null,
-      createdBy: r.created_by ?? null,
-      orderDate: day(r.order_date),
-      status: r.status as SalesOrderStatus,
-      currency: r.currency,
-      subtotal: r.subtotal,
-      vatAmount: r.vat_amount,
-      total: r.total,
-      confirmedAt: iso(r.confirmed_at),
-      cancelledAt: r.cancelled_at === null ? null : iso(r.cancelled_at),
-    }));
+    const items: SalesOrderCommissionFact[] = rows.slice(0, limit).map((r) => {
+      const netSubtotal = money(r.subtotal).minus(money(r.promo_discount_amount));
+      return {
+        orderId: r.id,
+        orderNumber: r.number,
+        dealId: r.deal_id,
+        partyId: r.party_id,
+        issuerEntityId: r.issuer_entity_id ?? null,
+        ownerUserId: r.owner_user_id ?? null,
+        createdBy: r.created_by ?? null,
+        orderDate: day(r.order_date),
+        status: r.status as SalesOrderStatus,
+        currency: r.currency,
+        subtotal: (netSubtotal.lessThan(0) ? money('0') : netSubtotal).toFixed(),
+        vatAmount: r.vat_amount,
+        total: r.total,
+        confirmedAt: iso(r.confirmed_at),
+        cancelledAt: r.cancelled_at === null ? null : iso(r.cancelled_at),
+      };
+    });
 
     return { items, truncated };
   },

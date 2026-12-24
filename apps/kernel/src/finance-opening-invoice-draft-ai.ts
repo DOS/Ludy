@@ -55,6 +55,8 @@ export async function draftOpeningInvoices(
       partyName: source.partyName,
       openingDate: source.openingDate,
       lineAmount: source.lineAmount,
+      ...(source.bookCurrency !== undefined ? { bookCurrency: source.bookCurrency } : {}),
+      ...(source.side !== undefined ? { side: source.side } : {}),
     });
 
     if (raw.aiStatus === 'off') {
@@ -87,7 +89,12 @@ export async function draftOpeningInvoices(
       });
     }
 
-    const validated = validateOpeningInvoiceDraftCandidates(raw.candidates, source.openingDate, source.lineAmount);
+    const validated = validateOpeningInvoiceDraftCandidates(
+      raw.candidates,
+      source.openingDate,
+      source.lineAmount,
+      source.bookCurrency,
+    );
     return zOpeningInvoiceDraftFromStatementResult.parse({
       ...source,
       aiStatus: 'ok',

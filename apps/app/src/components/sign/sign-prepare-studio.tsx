@@ -49,7 +49,8 @@ import {
   matchStudioHistoryShortcut,
   type StudioContactPresetId,
 } from '../../lib/sign-prepare-studio.ts';
-import { FieldOverlayLayer } from './field-placer.tsx';
+import type { StudioRoleBalanceEntry } from '../../features/sign/studio-role-balance.ts';
+import { FieldOverlayLayer, SignStudioRoleBalanceBar } from './field-placer.tsx';
 import { PdfCanvasViewer } from './pdf-canvas-viewer.tsx';
 import { PdfPageThumbnailsRail, type PdfPagePrepOp } from './pdf-page-thumbnails-rail.tsx';
 import { SignStudioCoachmark } from './sign-studio-coachmark.tsx';
@@ -738,6 +739,20 @@ export interface SignPrepareStudioProps {
   onApplyPagePrep?: (pages: PdfPagePrepOp[], confirmDropAffectedFields: boolean) => Promise<void> | void;
 }
 
+function findPlacedFieldElement(container: HTMLElement, fieldId: string): HTMLElement | null {
+  const expected = `placed-field-${fieldId}`;
+  if (/^[\w-]+$/.test(fieldId)) {
+    return container.querySelector(`[data-testid="${expected}"]`) as HTMLElement | null;
+  }
+  const candidates = container.querySelectorAll('[data-testid]');
+  for (const node of Array.from(candidates)) {
+    if (node.getAttribute('data-testid') === expected) {
+      return node as HTMLElement;
+    }
+  }
+  return null;
+}
+
 const MIN_STUDIO_SCALE = 0.4;
 const MAX_STUDIO_SCALE = 2.0;
 
@@ -888,6 +903,8 @@ export function SignPrepareStudio({
   const [extraSelectedFieldIds, setExtraSelectedFieldIds] = useState<string[]>([]);
   const skipClearExtraForIdRef = useRef<string | null>(null);
   const pendingFocusFieldChangeRef = useRef(false);
+  const pendingJumpFieldIdRef = useRef<string | null>(null);
+  const [pendingJumpNonce, setPendingJumpNonce] = useState(0);
 
   const selectedField = useMemo(
     () => (selectedFieldId ? fieldsOnDoc.find((field) => field.localId === selectedFieldId) ?? null : null),
@@ -1106,6 +1123,7 @@ export function SignPrepareStudio({
 
   const handleSelectSingleField = useCallback(
     (fieldId: string | null) => {
+      pendingJumpFieldIdRef.current = null;
       setExtraSelectedFieldIds([]);
       onSelectField(fieldId);
     },
@@ -1114,6 +1132,7 @@ export function SignPrepareStudio({
 
   const handleToggleFieldSelection = useCallback(
     (fieldId: string) => {
+      pendingJumpFieldIdRef.current = null;
       if (!selectedField) {
         setExtraSelectedFieldIds([]);
         onSelectField(fieldId);
@@ -1150,6 +1169,97 @@ export function SignPrepareStudio({
       }
     },
     [activeSelectedFields, extraSelectedFieldIds, fieldsOnDoc, onSelectField, selectedField],
+  );
+
+  // Scroll and focus the target placed field after role-balance jump switches page/document/selection.
+  useEffect(() => {
+    if (!open) {
+      pendingJumpFieldIdRef.current = null;
+      return;
+    }
+    if (!pendingJumpFieldIdRef.current || !dialogRef.current) return;
+    const targetFieldId = pendingJumpFieldIdRef.current;
+    const targetEl = findPlacedFieldElement(dialogRef.current, targetFieldId);
+    if (!targetEl) return;
+    pendingJumpFieldIdRef.current = null;
+    const prefersReducedMotion =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    targetEl.scrollIntoView?.({
+      block: 'center',
+      inline: 'nearest',
+      behavior: prefersReducedMotion ? 'auto' : 'smooth',
+    });
+    targetEl.focus?.();
+  }, [open, pageNumber, activeDocKey, fieldsOnDoc, selectedFieldId, pendingJumpNonce]);
+
+  const handleCanvasRenderStatusChange = useCallback(
+    (status: { rendered: boolean; error: string | null }) => {
+      if (status.rendered && pendingJumpFieldIdRef.current) {
+        setPendingJumpNonce((prev) => prev + 1);
+      }
+    },
+    [],
+  );
+
+  const handleManualPageChange = useCallback(
+    (nextPage: number) => {
+      pendingJumpFieldIdRef.current = null;
+      onPageChange(nextPage);
+    },
+    [onPageChange],
+  );
+
+  const handleManualSelectDocument = useCallback(
+    (docId: string | null, docIndex: number) => {
+      pendingJumpFieldIdRef.current = null;
+      onSelectDocument(docId, docIndex);
+    },
+    [onSelectDocument],
+  );
+
+  const handleSelectRoleFromBalanceBar = useCallback(
+    (entry: StudioRoleBalanceEntry) => {
+      onSelectSigner(entry.signerId);
+      if (entry.firstFieldId !== null && entry.firstFieldPage !== null) {
+        let switchedDoc = false;
+        if (!entry.firstFieldOnActiveDoc && documents.length > 1) {
+          const targetDoc =
+            (entry.firstFieldDocumentId !== null
+              ? documents.find((doc) => doc.id === entry.firstFieldDocumentId)
+              : undefined) ??
+            (entry.firstFieldDocIndex !== null
+              ? documents.find((doc) => doc.docIndex === entry.firstFieldDocIndex)
+              : undefined);
+          if (targetDoc) {
+            onSelectDocument(targetDoc.id ?? null, targetDoc.docIndex);
+            switchedDoc = true;
+          }
+        }
+        if (switchedDoc || entry.firstFieldPage !== pageNumber) {
+          onPageChange(entry.firstFieldPage);
+        }
+        setExtraSelectedFieldIds([]);
+        onSelectField(entry.firstFieldId);
+        pendingJumpFieldIdRef.current = entry.firstFieldId;
+        setPendingJumpNonce((prev) => prev + 1);
+        setAnnouncement(
+          tStudio('roleBalance.announceSwitchedAndJumped', {
+            name: entry.name,
+            page: String(entry.firstFieldPage),
+          }),
+        );
+        return;
+      }
+      pendingJumpFieldIdRef.current = null;
+      setAnnouncement(
+        entry.totalFields === 0 && entry.signerRole === 'signer'
+          ? tStudio('roleBalance.announceSwitchedEmpty', { name: entry.name })
+          : tStudio('roleBalance.announceSwitched', { name: entry.name }),
+      );
+    },
+    [documents, onPageChange, onSelectDocument, onSelectField, onSelectSigner, pageNumber, tStudio],
   );
 
   // Focus management: focus studio heading on open; restore triggerRef on close.
@@ -1302,6 +1412,7 @@ export function SignPrepareStudio({
     yNorm: number,
   ) => {
     if (!activeSignerId) return;
+    pendingJumpFieldIdRef.current = null;
     onAddField(fieldType, { pageNumber: targetPage, xCenterNorm: xNorm, yCenterNorm: yNorm });
     setAnnouncement(
       tStudio('announceFieldDropped', {
@@ -1318,6 +1429,7 @@ export function SignPrepareStudio({
     yNorm: number,
   ) => {
     if (!activeSignerId || !onAddContactPreset) return;
+    pendingJumpFieldIdRef.current = null;
     onAddContactPreset(presetId, { pageNumber: targetPage, xCenterNorm: xNorm, yCenterNorm: yNorm });
     setAnnouncement(
       tStudio('senderPrefill.announceContactDropped', {
@@ -1602,6 +1714,7 @@ export function SignPrepareStudio({
             fields={fields}
             editable
             onAddField={(fieldType, labelOverride) => {
+              pendingJumpFieldIdRef.current = null;
               onAddField(fieldType, undefined, labelOverride);
               setAnnouncement(
                 tStudio('announceFieldAdded', { field: t(`fields.types.${fieldType}`) }),
@@ -1610,6 +1723,7 @@ export function SignPrepareStudio({
             {...(onAddContactPreset
               ? {
                   onAddContactPreset: (presetId: StudioContactPresetId) => {
+                    pendingJumpFieldIdRef.current = null;
                     onAddContactPreset(presetId);
                     setAnnouncement(
                       tStudio('senderPrefill.announceContactAdded', {
@@ -1637,7 +1751,7 @@ export function SignPrepareStudio({
           />
         </aside>
 
-        {/* Center Canvas: Coachmark + PDF Viewer with drop + snapping overlays */}
+        {/* Center Canvas: Sticky Role Balance Bar + Coachmark + PDF Viewer with drop + snapping overlays */}
         <section
           aria-label={tStudio('canvasRailLabel')}
           className={cn(
@@ -1646,6 +1760,13 @@ export function SignPrepareStudio({
           )}
           data-testid="studio-center-canvas"
         >
+          <SignStudioRoleBalanceBar
+            signers={signers}
+            fields={fields}
+            activeDocFields={fieldsOnDoc}
+            activeSignerId={activeSignerId}
+            onSelectRole={handleSelectRoleFromBalanceBar}
+          />
           <SignStudioCoachmark orgKey={orgKey} />
           {canvasBanner}
           {senderPrefillMode && onUpdateFieldPrefill ? (
@@ -1674,7 +1795,10 @@ export function SignPrepareStudio({
                     variant="outline"
                     className="min-h-11 text-xs"
                     disabled={!activeSignerId}
-                    onClick={() => onAddField('text')}
+                    onClick={() => {
+                      pendingJumpFieldIdRef.current = null;
+                      onAddField('text');
+                    }}
                     data-testid="studio-prefill-add-text-btn"
                   >
                     {tStudio('senderPrefill.addQuickTextButton')}
@@ -1872,9 +1996,10 @@ export function SignPrepareStudio({
             pageNumber={pageNumber}
             pageCount={pageCount}
             scale={scale}
-            onPageChange={onPageChange}
+            onPageChange={handleManualPageChange}
             onScaleChange={onScaleChange}
             {...(onPageCountDetected ? { onPageCountDetected } : {})}
+            onRenderStatusChange={handleCanvasRenderStatusChange}
             onPaletteDrop={handleStudioPaletteDrop}
             {...(onAddContactPreset ? { onContactPresetDrop: handleStudioContactPresetDrop } : {})}
             renderOverlay={(page) => (
@@ -1941,8 +2066,8 @@ export function SignPrepareStudio({
                 fieldsOnDoc={fieldsOnDoc}
                 documents={documents}
                 activeDocKey={activeDocKey}
-                onSelectDocument={onSelectDocument}
-                onSelectPage={onPageChange}
+                onSelectDocument={handleManualSelectDocument}
+                onSelectPage={handleManualPageChange}
                 canPrepPages={canPrepPages}
                 preppingPages={preppingPages}
                 {...(onApplyPagePrep ? { onApplyPagePrep } : {})}

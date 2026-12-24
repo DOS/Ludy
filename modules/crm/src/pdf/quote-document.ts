@@ -27,7 +27,8 @@ export interface QuoteParty {
 export type QuoteDocumentRenderQuote = Pick<
   Quote,
   'number' | 'revision' | 'validUntil' | 'expired' | 'status' | 'lines' | 'subtotal' | 'vatAmount' | 'total' | 'notes' | 'terms' | 'currency'
->;
+> &
+  Partial<Pick<Quote, 'promoCode' | 'promoDiscountAmount'>>;
 
 export interface QuotePdfRenderInput {
   quote: QuoteDocumentRenderQuote;
@@ -512,9 +513,24 @@ function totals(w: Writer, quote: QuoteDocumentRenderQuote, ctx: RenderContext):
       : rates.size === 1
         ? `Thuế GTGT (${[...rates][0]})`
         : 'Thuế GTGT';
+  const hasPromoDiscount =
+    typeof quote.promoDiscountAmount === 'string' &&
+    quote.promoDiscountAmount.trim() !== '' &&
+    !ZERO_AMOUNT.test(quote.promoDiscountAmount.trim());
+  const promoLabel =
+    ctx.locale === 'en'
+      ? quote.promoCode
+        ? `Promo (${quote.promoCode})`
+        : 'Promo discount'
+      : quote.promoCode
+        ? `Ưu đãi (${quote.promoCode})`
+        : 'Giảm giá ưu đãi';
   const rows: Array<[string, string, FontWeight]> = [
     [ctx.locale === 'en' ? 'Subtotal' : 'Cộng tiền hàng', formatPdfNumber(quote.subtotal, ctx.locale, ctx.moneyDecimals), 'regular'],
     ...(ctx.showVat ? [[vatLabel, formatPdfNumber(quote.vatAmount, ctx.locale, ctx.moneyDecimals), 'regular'] as [string, string, FontWeight]] : []),
+    ...(hasPromoDiscount
+      ? [[promoLabel, `-${formatPdfNumber(quote.promoDiscountAmount as string, ctx.locale, ctx.moneyDecimals)}`, 'regular'] as [string, string, FontWeight]]
+      : []),
     [ctx.locale === 'en' ? `Total (${ctx.currency})` : `Tổng cộng (${ctx.currency})`, formatPdfNumber(quote.total, ctx.locale, ctx.moneyDecimals), 'bold'],
   ];
   const edge = MARGIN + WIDTH - PADDING;

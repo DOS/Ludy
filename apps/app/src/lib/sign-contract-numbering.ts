@@ -42,6 +42,11 @@ export const SIGN_STARTER_KIND_CODE: Record<SignStarterTemplateKind, string> = {
   goods_purchase: 'HĐMB',
   business_cooperation: 'HĐHT',
   combined_acceptance_liquidation: 'BBNTTL',
+  internal_advance_request: 'ĐNTU',
+  employee_asset_handover: 'BBBG',
+  internal_employee_nda: 'NDA',
+  company_handbook_ack: 'XNNQ',
+  internal_signing_auth: 'GUQ',
 };
 
 export interface ParsedContractNumber {

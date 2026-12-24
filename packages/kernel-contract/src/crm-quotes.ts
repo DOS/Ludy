@@ -110,6 +110,7 @@ export const zQuoteSave = z
     currency: zBaseCurrency.optional(),
     notes: zText.nullable().optional(),
     terms: zText.nullable().optional(),
+    removePromo: z.boolean().optional(),
     lines: z.array(zQuoteLineInput).max(QUOTE_LINES_MAX),
   })
   .superRefine((v, ctx) => {
@@ -181,6 +182,9 @@ export const zQuoteSummary = z.strictObject({
   subtotal: z.string(),
   vatAmount: z.string(),
   total: z.string(),
+  promoCodeId: zId.nullable().optional(),
+  promoCode: z.string().nullable().optional(),
+  promoDiscountAmount: z.string().optional(),
   lineCount: z.number().int(),
   // When and how the quote was sent, and the first time the customer opened a link (null until then).
   sentAt: z.string().nullable(),
@@ -306,6 +310,14 @@ export interface QuoteDocument {
   localizationPack?: LocalizationPack | undefined;
   subtotal: string;
   vatAmount: string;
+  promoCode?: string | null | undefined;
+  promoDiscountAmount?: string | undefined;
+  promoTerms?: {
+    discountKind: 'percent' | 'fixed';
+    discountValue: string;
+    minOrderAmount: string | null;
+    maxDiscountAmount: string | null;
+  } | null | undefined;
   total: string;
   seller: { name: string; taxCode: string | null; address: string | null; phone: string | null; email: string | null; bankNote: string | null };
   // Whether the letterhead has a logo; the image is asked for apart, by the same token (#2814).

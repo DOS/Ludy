@@ -110,6 +110,7 @@ import { MinutesLinkCard } from './MinutesLinkCard.tsx';
 import { MinutesTranslationCard } from './MinutesTranslationCard.tsx';
 import { NextMeetingCard } from './NextMeetingCard.tsx';
 import { OverdueReminderCard } from './OverdueReminderCard.tsx';
+import { PostMeetingQuickFollowupBar } from './PostMeetingQuickFollowupBar.tsx';
 import {
   planAutoFollowScroll,
   resetFocusedSegmentYForJump,
@@ -121,6 +122,7 @@ import {
   type AutoFollowScrollPlan,
 } from './playback-sync.ts';
 import { SeriesFollowThroughCard } from './SeriesFollowThroughCard.tsx';
+import { SmartShareAudienceCard } from './SmartShareAudienceCard.tsx';
 import { SpeakerRenameModal } from './SpeakerRenameModal.tsx';
 import { SpeakingStyleCard } from './SpeakingStyleCard.tsx';
 import { filterCounts, LINE_FILTERS, type LineFilter } from './transcript-filters.ts';
@@ -233,6 +235,7 @@ interface MeetingDetailScreenProps {
   isReadOnly?: boolean;
   onBack: () => void;
   onOpenMeeting?: (meetingId: string) => void;
+  onOpenApprovals?: () => void;
   onMeetingNotFound?: (meetingId: string) => void;
   onMeetingRenamed?: (meetingId: string, title: string) => void;
   sharePort?: SharePort;
@@ -771,6 +774,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     isReadOnly = false,
     onBack,
     onOpenMeeting,
+    onOpenApprovals,
     onMeetingNotFound,
     onMeetingRenamed,
   } = props;
@@ -3504,6 +3508,10 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       exact: true,
     });
     void qc.invalidateQueries({
+      queryKey: ['meetings', 'smart-share-links', serverUrl, orgSlug, userId ?? '', meetingId],
+      exact: true,
+    });
+    void qc.invalidateQueries({
       queryKey: ['meetings', 'link-suggestions', serverUrl, orgSlug, userId ?? '', meetingId],
       exact: true,
     });
@@ -5315,6 +5323,25 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
                 ) : null}
               </View>
 
+              {!resultsRestricted ? (
+                <PostMeetingQuickFollowupBar
+                  key={`quick-followup:${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`}
+                  meetingId={meetingId}
+                  meetingTitle={meeting.title}
+                  heldAtLabel={dateLabel || null}
+                  results={results}
+                  serverUrl={serverUrl}
+                  orgSlug={orgSlug}
+                  userId={userId}
+                  role={role}
+                  locale={locale}
+                  isReadOnly={effectiveReadOnly}
+                  accessRevoked={accessRevoked}
+                  sharePort={activeSharePort}
+                  onOpenApprovals={onOpenApprovals}
+                />
+              ) : null}
+
               {!effectiveIsRecorder && role !== 'viewer' && hasPublishedMinutes && !resultsRestricted ? (
                 <CatchUpCard
                   key={`catch-up:${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`}
@@ -6730,6 +6757,27 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
               onScopeRevoked={handleScopeRevokedFromDraft}
               onMeetingNotFound={handleMeetingNotFoundFromDraft}
             />
+
+            {role !== 'viewer' && !resultsRestricted && Boolean(results?.published) && results?.published?.tainted !== true ? (
+              <SmartShareAudienceCard
+                key={`smart-share:${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`}
+                meetingId={meetingId}
+                meetingTitle={meeting.title}
+                meetingVisibility={meeting.visibility}
+                heldAtLabel={dateLabel || null}
+                results={results}
+                readers={meetingReaders}
+                orgMembers={orgMembers}
+                serverUrl={serverUrl}
+                orgSlug={orgSlug}
+                userId={userId}
+                role={role}
+                locale={locale}
+                isReadOnly={effectiveReadOnly}
+                hasLiveDetail={Boolean(liveData?.meeting)}
+                sharePort={activeSharePort}
+              />
+            ) : null}
 
             {role !== 'viewer' ? (
               <MeetingEcosystemSyncCard

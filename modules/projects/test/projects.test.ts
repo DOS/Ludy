@@ -563,6 +563,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.sop_playbook.create',
       'projects.sop_playbook.run_now',
       'projects.sop_playbook.update',
+      'projects.subcontract.apply_proposal',
       'projects.subcontract.create',
       'projects.subcontract.create_cert',
       'projects.subcontract.decide_cert',
@@ -789,6 +790,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.sop_playbook.list',
       'projects.sop_playbook.preview_from_note',
       'projects.sop_playbook.runs',
+      'projects.subcontract.advisor_source',
       'projects.subcontract.get',
       'projects.subcontract.list',
       'projects.subcontract.summary',
@@ -923,6 +925,7 @@ describe('@ludy/mod-projects (#2591)', () => {
         command.name === 'projects.proof.pin_link_task' ||
         command.name === 'projects.proof.apply_proposal' ||
         command.name === 'projects.site_log.apply_proposal' ||
+        command.name === 'projects.subcontract.apply_proposal' ||
         command.name === 'projects.warranty.request_retention_release' ||
         command.name === 'projects.warranty.spawn_maintenance_task'
       ) {

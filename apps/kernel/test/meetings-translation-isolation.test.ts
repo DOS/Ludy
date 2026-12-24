@@ -491,6 +491,16 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_kernel_web_chat_widget.sql',
       // #12415 (Projects Wave 40B Slice 1): org_purge restates the full table list adding ludy_projects.project_subcontract_cert and ludy_projects.project_subcontract ahead of project_site_log/project_expense/project_budget_line/project, preserving the meetings translation policy intact.
       'ludy_projects_subcontracts.sql',
+      // #12390 (Wave F4 cross-channel attribution): org_purge restates the full table list adding ludy_crm.attribution_touch ahead of ludy_crm.deal, preserving the meetings translation policy intact.
+      'ludy_crm_attribution.sql',
+      // #12387 (Wave F1 promo and voucher codes): org_purge restates the full table list adding ludy_crm.promo_redemption ahead of ludy_crm.sales_order/quote and ludy_crm.promo_code after ludy_crm.quote, preserving the meetings translation policy intact.
+      'ludy_crm_promo_codes.sql',
+      // #12389 (Wave F3 Unified Customer Self-Service Hub): org_purge restates the full table list adding ludy_crm.customer_portal_link ahead of ludy_crm.sales_order_link, preserving the meetings translation policy intact.
+      'ludy_crm_customer_portal.sql',
+      // #12391 (Wave F5 customer loyalty tiers & repeat-buyer LTV): org_purge restates the full table list adding ludy_crm.party_loyalty and ludy_crm.loyalty_tier ahead of ludy_crm.party_profile, preserving the meetings translation policy intact.
+      'ludy_crm_loyalty_tiers.sql',
+      // #12483 (eSign Wave 43-CA Step 1): org_purge restates the full table list adding ludy_sign.member_ca_connection after ludy_sign.ca_signing_request, preserving the meetings translation policy intact.
+      'ludy_sign_member_ca_connection.sql',
     ]);
   });
 });

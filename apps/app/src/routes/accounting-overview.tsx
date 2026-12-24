@@ -23,6 +23,7 @@ import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { CollapsibleAlertBar } from '@ludy/ui/components/collapsible-alert-bar';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { Skeleton } from '@ludy/ui/components/skeleton';
 import { StatStrip } from '@ludy/ui/components/stat-card';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
@@ -87,11 +88,11 @@ export function InternationalOverviewBanner({
   const tg = useTranslations('globalBooks');
   const meta = ACCOUNTING_STANDARD_META[regime];
   return (
-    <Card className="mb-6 p-4" data-testid="overview-intl-banner">
+    <Card className="accounting-panel-reveal mb-6 p-4" data-testid="overview-intl-banner">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="space-y-1.5">
           <div className="flex flex-wrap items-center gap-2">
-            <Badge variant="secondary" data-testid="overview-intl-standard-badge">
+            <Badge variant="secondary" className="accounting-status-badge" data-testid="overview-intl-standard-badge">
               {meta.displayLabel}
             </Badge>
             <span className="text-xs text-muted-foreground">
@@ -127,7 +128,7 @@ export function InternationalOverviewBanner({
             to="/$slug/ledger"
             params={{ slug }}
             search={{ report: 'statements' }}
-            className={cn(buttonVariants({ variant: 'default', size: 'sm' }), 'min-h-11')}
+            className={cn(buttonVariants({ variant: 'default', size: 'sm' }), 'min-h-11 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring')}
             data-testid="overview-intl-statements-link"
           >
             {t('intl.openStatements')}
@@ -135,7 +136,7 @@ export function InternationalOverviewBanner({
           <Link
             to="/$slug/accounting/reports"
             params={{ slug }}
-            className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'min-h-11')}
+            className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'min-h-11 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring')}
             data-testid="overview-intl-reports-link"
           >
             {t('intl.openReportsHub')}
@@ -143,7 +144,7 @@ export function InternationalOverviewBanner({
           <Link
             to="/$slug/accounting/tax-calendar"
             params={{ slug }}
-            className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'min-h-11')}
+            className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'min-h-11 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring')}
             data-testid="overview-intl-tax-calendar-link"
           >
             {t('intl.openFilingReminders')}
@@ -152,7 +153,7 @@ export function InternationalOverviewBanner({
             to="/$slug/settings/accounting"
             params={{ slug }}
             hash="books-regime"
-            className={cn(buttonVariants({ variant: 'ghost', size: 'sm' }), 'min-h-11')}
+            className={cn(buttonVariants({ variant: 'ghost', size: 'sm' }), 'min-h-11 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring')}
             data-testid="overview-intl-settings-link"
           >
             {t('intl.openSettings')}
@@ -165,12 +166,32 @@ export function InternationalOverviewBanner({
 
 // What a card links to: the screen behind its figure.
 function CardLink({ card, slug, label }: { card: OverviewCard; slug: string; label: string }) {
-  const className =
-    'mt-auto inline-flex min-h-11 items-center rounded-sm text-xs text-link hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:min-h-0';
-  if (card === 'cash') return <Link to="/$slug/bank" params={{ slug }} className={className}>{label}</Link>;
-  if (card === 'profit') return <Link to="/$slug/ledger" params={{ slug }} search={{ report: 'statements' }} className={className}>{label}</Link>;
-  if (card === 'receivables') return <Link to="/$slug/customers" params={{ slug }} className={className}>{label}</Link>;
-  return <Link to="/$slug/vendors" params={{ slug }} className={className}>{label}</Link>;
+  if (card === 'cash') {
+    return (
+      <Link to="/$slug/bank" params={{ slug }} className="mt-auto inline-flex min-h-11 items-center rounded-sm text-xs text-link hover:underline focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring md:min-h-0 pointer-coarse:min-h-11">
+        {label}
+      </Link>
+    );
+  }
+  if (card === 'profit') {
+    return (
+      <Link to="/$slug/ledger" params={{ slug }} search={{ report: 'statements' }} className="mt-auto inline-flex min-h-11 items-center rounded-sm text-xs text-link hover:underline focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring md:min-h-0 pointer-coarse:min-h-11">
+        {label}
+      </Link>
+    );
+  }
+  if (card === 'receivables') {
+    return (
+      <Link to="/$slug/customers" params={{ slug }} className="mt-auto inline-flex min-h-11 items-center rounded-sm text-xs text-link hover:underline focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring md:min-h-0 pointer-coarse:min-h-11">
+        {label}
+      </Link>
+    );
+  }
+  return (
+    <Link to="/$slug/vendors" params={{ slug }} className="mt-auto inline-flex min-h-11 items-center rounded-sm text-xs text-link hover:underline focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring md:min-h-0 pointer-coarse:min-h-11">
+      {label}
+    </Link>
+  );
 }
 
 export function FigureCard({
@@ -207,7 +228,7 @@ export function FigureCard({
       <div className="flex items-center justify-between gap-2">
         <span className="text-sm font-medium text-muted-foreground">{t(`cards.${card}.label`)}</span>
         {coaHint && (
-          <Badge variant="outline" className="shrink-0 font-mono text-xs" data-testid={`overview-card-coa-${card}`}>
+          <Badge variant="outline" className="accounting-status-badge shrink-0 font-mono text-xs" data-testid={`overview-card-coa-${card}`}>
             {coaHint}
           </Badge>
         )}
@@ -232,10 +253,10 @@ function FirstSteps({ slug }: { slug: string }) {
       hint={t('empty.hint')}
       action={
         <div className="flex flex-wrap justify-center gap-2">
-          <Link to="/$slug/inbox" params={{ slug }} className={cn(buttonVariants(), 'min-h-11 md:min-h-9')}>
+          <Link to="/$slug/inbox" params={{ slug }} className={cn(buttonVariants(), 'min-h-11 md:min-h-9 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring')}>
             {t('empty.upload')}
           </Link>
-          <Link to="/$slug/bank" params={{ slug }} className={cn(buttonVariants({ variant: 'outline' }), 'min-h-11 md:min-h-9')}>
+          <Link to="/$slug/bank" params={{ slug }} className={cn(buttonVariants({ variant: 'outline' }), 'min-h-11 md:min-h-9 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring')}>
             {t('empty.statement')}
           </Link>
         </div>
@@ -363,7 +384,7 @@ function Explanation({ input, ready, version }: { input: { range: OverviewRange;
   const explain = useQuery({ ...base, queryKey: [...base.queryKey, version], enabled: ready, staleTime: Infinity, retry: false });
   if (explain.data?.ai !== 'used' || !explain.data.text) return null;
   return (
-    <Card className="mt-6 p-4" data-testid="overview-explanation">
+    <Card className="accounting-panel-reveal mt-6 p-4" data-testid="overview-explanation">
       <p className="text-xs font-medium text-muted-foreground">{t('explain.title')}</p>
       <p className="mt-1 text-sm text-foreground">{explain.data.text}</p>
       <p className="mt-2 text-xs text-subtle-foreground">{t('explain.note')}</p>
@@ -402,7 +423,7 @@ export function OverviewCards({
           count={data.unmapped}
           title={t('unmappedTitle')}
           defaultOpen
-          className="mt-3"
+          className="accounting-panel-reveal mt-3"
         >
           <p>{t('unmapped', { count: data.unmapped })}</p>
         </CollapsibleAlertBar>
@@ -413,7 +434,7 @@ export function OverviewCards({
           title={t('mixedChartsTitle')}
           defaultOpen
           role="status"
-          className="mt-3"
+          className="accounting-panel-reveal mt-3"
           data-testid="overview-mixed-charts"
         >
           <p>{t('mixedCharts')}</p>
@@ -458,7 +479,7 @@ export function AccountingOverviewPage() {
         actions={
           <label className="flex items-center gap-2 text-xs text-subtle-foreground">
             <span className="whitespace-nowrap">{t('range.label')}</span>
-            <NativeSelect className="w-36 text-xs" value={range} onChange={(e) => setRange(e.target.value as OverviewRange)}>
+            <NativeSelect className="w-36 min-h-11 text-xs md:min-h-8 pointer-coarse:[&_select]:min-h-11" value={range} onChange={(e) => setRange(e.target.value as OverviewRange)}>
               {OVERVIEW_RANGES.map((r) => (
                 <NativeSelectOption key={r} value={r}>
                   {t(`range.${r}`)}
@@ -494,9 +515,17 @@ export function AccountingOverviewPage() {
       <AccountingWorkbench slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} isGlobalPack={isGlobalOrg} />
       <PartnerRequestsPanel slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} role={org.data?.role} />
       {overview.isError && <LoadError error={overview.error} refetch={overview.refetch} isFetching={overview.isFetching} />}
+      <p
+        role="status"
+        aria-live="polite"
+        data-testid="accounting-overview-live-status"
+        className={data ? 'mb-3 text-xs text-subtle-foreground' : 'sr-only'}
+      >
+        {data ? t('period', { from: f.date(data.from), to: f.date(data.to), previousFrom: f.date(data.previousFrom), previousTo: f.date(data.previousTo) }) : ''}
+      </p>
       {!data && !overview.isError && (
-        <div aria-busy="true" className="space-y-3">
-          <div className="h-4 w-72 max-w-full rounded bg-muted" />
+        <div aria-busy="true" className="accounting-shimmer space-y-3" data-testid="accounting-overview-skeleton">
+          <Skeleton className="h-4 w-72 max-w-full" />
           <StatStrip columns={4}>
             {OVERVIEW_CARDS.map((card) => (
               <CardSkeleton key={card} className="min-h-[156px]" />
@@ -506,7 +535,6 @@ export function AccountingOverviewPage() {
       )}
       {data && (
         <>
-          <p role="status" aria-live="polite" className="mb-3 text-xs text-subtle-foreground">{t('period', { from: f.date(data.from), to: f.date(data.to), previousFrom: f.date(data.previousFrom), previousTo: f.date(data.previousTo) })}</p>
           {/* With no ledger data the next steps stand alone: four cards of 0 and "no change" say nothing (#3602). */}
           <OverviewCards data={data} slug={slug} isInternational={isInternational} />
           {data.empty && activeTab !== 'workingCapital' ? (
@@ -520,7 +548,7 @@ export function AccountingOverviewPage() {
                   type="button"
                   variant="outline"
                   size="sm"
-                  className="min-h-11"
+                  className="min-h-11 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring"
                   onClick={() => setActiveTab('overview')}
                   data-testid="working-capital-back-to-overview"
                 >
@@ -533,17 +561,17 @@ export function AccountingOverviewPage() {
             <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as (typeof OVERVIEW_TABS)[number])} className="mt-2">
               <div className="-mb-1 overflow-x-auto pb-1">
                 <TabsList variant="line" className="w-max min-w-full justify-start border-b border-border">
-                  <TabsTrigger value="overview" className="flex-none min-h-11 px-3" data-testid="overview-tab-overview">
+                  <TabsTrigger value="overview" className="flex-none min-h-11 px-3 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring" data-testid="overview-tab-overview">
                     {t('tabs.overview')}
                   </TabsTrigger>
                   <TabsTrigger
                     value="workingCapital"
-                    className="flex-none min-h-11 px-3"
+                    className="flex-none min-h-11 px-3 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring"
                     data-testid="overview-tab-workingCapital"
                   >
                     {t('tabs.workingCapital')}
                   </TabsTrigger>
-                  <TabsTrigger value="books" className="flex-none min-h-11 px-3" data-testid="overview-tab-books">
+                  <TabsTrigger value="books" className="flex-none min-h-11 px-3 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring" data-testid="overview-tab-books">
                     {t('tabs.books')}
                   </TabsTrigger>
                 </TabsList>

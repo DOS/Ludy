@@ -19,6 +19,7 @@ import { AgendaAttach } from '../components/meeting-agenda.tsx';
 import { ImportAutoClaim } from '../components/meeting-import-claim.tsx';
 import { MeetingLinks } from '../components/meeting-links.tsx';
 import { MeetingEcosystemHub } from '../components/meeting-ecosystem-hub.tsx';
+import { MeetingSmartShareCard } from '../components/meeting-smart-share-card.tsx';
 import { SendToTriageDialog } from '../components/send-to-triage-dialog.tsx';
 import { canCreateMeetingMinutesEnvelope } from '../components/meeting-minutes-sign-handoff.tsx';
 import { MeetingMinutesPdfExport } from '../components/meeting-minutes-pdf-export.tsx';
@@ -54,6 +55,7 @@ import { MeetingTemplateSuggest } from '../components/meeting-template-suggest.t
 import { MeetingAskThis } from '../components/meeting-ask-this.tsx';
 import { MeetingOpenPoints } from '../components/meeting-open-points.tsx';
 import { MeetingProcedure } from '../components/meeting-procedure.tsx';
+import { MeetingCoachingScorecard } from '../components/meeting-coaching-scorecard.tsx';
 import { MeetingSalesInsight } from '../components/meeting-sales-insight.tsx';
 import { MeetingNotes } from '../components/meeting-notes.tsx';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
@@ -2057,6 +2059,22 @@ export function MeetingDetailPage() {
 
           {/* Action Items & Follow-up tab */}
           <TabsContent value="followup" keepMounted className="min-w-0 space-y-6" data-testid="meeting-detail-panel-followup">
+            <MeetingSmartShareCard
+              key={`smart-share-${slug}-${id}-${redactedEpoch}`}
+              slug={slug}
+              meetingId={id}
+              meetingTitle={meeting.title}
+              meetingOccurredAtLabel={formatSafeMeetingDate(meeting.startedAt ?? meeting.createdAt, f.date) || createdAtLabel}
+              meetingLanguage={meeting.language}
+              meetingVisibility={meeting.visibility}
+              isRecorder={meeting.isRecorder}
+              orgRole={orgQuery.data?.role}
+              readers={meeting.readers}
+              orgMembers={orgMembers}
+              results={resultsData}
+              isActive={activeTab === 'followup'}
+              {...(canQuickShare ? { onOpenQuickShare: handleOpenQuickShare } : {})}
+            />
             <MeetingEcosystemHub
               key={`ecosystem-hub-${id}-${redactedEpoch}`}
               slug={slug}
@@ -2125,6 +2143,18 @@ export function MeetingDetailPage() {
               <MeetingProcedure key={`procedure-${id}-${redactedEpoch}`} slug={slug} meetingId={id} isRecorder={meeting.isRecorder} hasTranscript={hasTranscript} onJump={jumpTo} />
               {/* Did the meeting cover its agenda (#3959): the recorder's own click, Vy compares the agenda with the transcript above and cites the lines */}
               <MeetingAdherence key={`adherence-${id}`} meetingId={id} isRecorder={meeting.isRecorder} onJump={jumpTo} redactedEpoch={redactedEpoch} />
+              {/* Unified deterministic meeting coaching & sales scorecard (#12444): works 100% with AI off, zero extra RPCs */}
+              <MeetingCoachingScorecard
+                key={`coaching-scorecard:${slug}:${id}:${redactedEpoch}`}
+                slug={slug}
+                orgId={orgQuery.data?.orgId ?? slug}
+                meetingId={id}
+                meetingTitle={meeting.title}
+                isRecorder={meeting.isRecorder}
+                resultsData={resultsData}
+                redactedEpoch={redactedEpoch}
+                onJump={jumpTo}
+              />
               {/* Sales call insights for a meeting linked to an open deal (#4920, L26): recorder-only, ephemeral and clears on redaction */}
               <MeetingSalesInsight key={`sales-insight-${id}-${redactedEpoch}`} meetingId={id} isRecorder={meeting.isRecorder} hasTranscript={hasTranscript} onJump={jumpTo} />
             </section>

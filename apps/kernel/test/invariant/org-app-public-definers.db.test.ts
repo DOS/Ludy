@@ -74,27 +74,61 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
   // #12328 (Projects Wave 39B Slice 1, graduated from Step 0 #12301): ludy_projects.portal_site_log_photo_meta graduated to CHECKED below.
   // #12307 (Wave E5, graduated from Step 0 #12324): all 5 ludy_kernel.web_chat_* public definers graduated to CHECKED below.
   // #12303 (Wave E1, graduated from Step 0 #12323): ludy_crm.sales_order_link_view(text) and sales_order_link_logo(text) graduated to CHECKED below.
-  // #12389 (Wave F3 Step 0): public Unified Customer Self-Service Hub view and logo definers enforcing org_app_on(org_id, 'crm'), active tenant, non-erased canonical party, and publicPageAllowed in customer-portal-link.ts.
+  // #12389 (Wave F3, graduated from Step 0 #12399): ludy_crm.customer_portal_link_view(text) and customer_portal_link_logo(text) graduated to CHECKED below.
   {
-    fn: 'ludy_crm.customer_portal_link_view(text)',
+    fn: 'ludy_social.landing_page_checkout(text,jsonb,text)',
+    app: 'social',
+    mode: 'direct',
+    entitlement: 'public_page_gate',
+    callerFile: 'landing-page-http.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#12504 (Wave G1 landing page mini-catalog direct VietQR order checkout, Step 1 PR pending)',
+    expires: '2027-06-30',
+  },
+  {
+    fn: 'ludy_social.landing_page_promo_preview(text,jsonb)',
+    app: 'social',
+    mode: 'direct',
+    entitlement: 'public_page_gate',
+    callerFile: 'landing-page-http.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#12504 (Wave G1 landing page mini-catalog promo preview, Step 1 PR pending)',
+    expires: '2027-06-30',
+  },
+  // #12508 (Wave G4, Step 0): orgless ludy_app definers for post-order/post-booking CSAT collector and Customer Hub feedback submission, enforcing ludy_kernel.org_app_on(..., 'crm') + publicPageAllowed.
+  {
+    fn: 'ludy_crm.feedback_link_view(text)',
     app: 'crm',
     mode: 'direct',
     entitlement: 'public_page_gate',
-    callerFile: 'customer-portal-link.ts',
+    callerFile: 'feedback-link.ts',
     secdef: true,
     appExecutable: true,
-    reason: '#12389 (Wave F3 Step 0: public Unified Customer Self-Service Hub view definer enforcing org_app_on(org_id, crm), active tenant, non-erased canonical party, and publicPageAllowed in customer-portal-link.ts)',
+    reason: '#12508 (Wave G4 Step 0: post-order and post-booking CSAT feedback link view definer)',
     expires: '2027-07-31',
   },
   {
-    fn: 'ludy_crm.customer_portal_link_logo(text)',
+    fn: 'ludy_crm.feedback_link_submit(text,smallint,text,boolean,text)',
+    app: 'crm',
+    mode: 'direct',
+    entitlement: 'public_page_gate',
+    callerFile: 'feedback-link.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#12508 (Wave G4 Step 0: post-order and post-booking CSAT feedback link submit definer)',
+    expires: '2027-07-31',
+  },
+  {
+    fn: 'ludy_crm.customer_portal_feedback_submit(text,text,uuid,smallint,text,boolean,text)',
     app: 'crm',
     mode: 'direct',
     entitlement: 'public_page_gate',
     callerFile: 'customer-portal-link.ts',
     secdef: true,
     appExecutable: true,
-    reason: '#12389 (Wave F3 Step 0: public Unified Customer Self-Service Hub seller logo definer enforcing org_app_on(org_id, crm), active tenant, non-erased canonical party, and publicPageAllowed in customer-portal-link.ts)',
+    reason: '#12508 (Wave G4 Step 0: Customer Hub inline post-order and post-booking CSAT submit definer)',
     expires: '2027-07-31',
   },
 ];
@@ -170,36 +204,7 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
     "sealed-context definer (requires ctx_org_id, ctx_user_id owner/admin role, ludy_kernel.org_app_on(ctx_org_id, 'finance'), active global tenant, period_lock FOR UPDATE, and zero posted journal entries or pending posting proposals); configures international books regime and optional fiscal year-end before first posting (#11393)",
     { reason: '#11393 (International Accounting Standards Slice 1 configure_global_books definer, Step 1 PR pending)', expires: '2027-06-30' },
   ],
-  [
-    'ludy_sign.member_ca_connection_list()',
-    'sealed-context author-only definer (requires ctx_org_id/ctx_user_id and enforces owner_user_id = ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement',
-    { reason: '#12482 (Wave 43-CA Step 0: pre-register author-only personal CA connection list definer for #12483)', expires: '2027-06-30' },
-  ],
-  [
-    'ludy_sign.member_ca_connection_lookup_id(text)',
-    'sealed-context author-only definer (requires ctx_org_id/ctx_user_id and enforces owner_user_id = ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement',
-    { reason: '#12482 (Wave 43-CA Step 0: pre-register author-only personal CA connection lookup definer for #12483)', expires: '2027-06-30' },
-  ],
-  [
-    'ludy_sign.member_ca_connection_upsert(uuid,text,text,text,text,text,text)',
-    'sealed-context author-only definer (requires ctx_org_id/ctx_user_id and enforces owner_user_id = ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement',
-    { reason: '#12482 (Wave 43-CA Step 0: pre-register author-only personal CA connection upsert definer for #12483)', expires: '2027-06-30' },
-  ],
-  [
-    'ludy_sign.member_ca_connection_disable(uuid)',
-    'sealed-context author-only definer (requires ctx_org_id/ctx_user_id and enforces owner_user_id = ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement',
-    { reason: '#12482 (Wave 43-CA Step 0: pre-register author-only personal CA connection disable definer for #12483)', expires: '2027-06-30' },
-  ],
-  [
-    'ludy_sign.member_ca_connection_record_test(uuid,text)',
-    'sealed-context author-only definer (requires ctx_org_id/ctx_user_id and enforces owner_user_id = ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement',
-    { reason: '#12482 (Wave 43-CA Step 0: pre-register author-only personal CA connection test-state definer for #12483)', expires: '2027-06-30' },
-  ],
-  [
-    'ludy_sign.member_ca_connection_update_session_cas(uuid,text,text,text,text,text)',
-    'sealed-context author-only definer (requires ctx_org_id/ctx_user_id and enforces owner_user_id = ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement',
-    { reason: '#12482 (Wave 43-CA Step 0: pre-register author-only personal CA 2FA OTP session CAS definer for #12483)', expires: '2027-06-30' },
-  ],
+  // #12482 Step 0 -> #12483 (Wave 43-CA Step 1): all 6 ludy_sign.member_ca_connection_* author-only definers graduated to EXEMPT below.
   // #11699 (Accounting Partner Connect Slice 1, graduated from Step 0 #11706, ADR-0070): all 9 partner_grant_* and partner_access_audit_record definers graduated to EXEMPT below.
   // #11758 (Pillar 3 External MCP Connectors, graduated from Step 0 #11796): all 3 external_mcp_secret_{put,get,drop} definers graduated to EXEMPT below.
   // #11940 (Wave C5b per-org BYO email provider accounts, graduated from Step 0 #11996): all 3 ludy_email.provider_account_secret_{put,get,drop} definers graduated to EXEMPT below.
@@ -237,6 +242,8 @@ const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_crm.quote_link_decline(text,text,text,text,text)', app: 'crm', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'quote-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_crm.sales_order_link_view(text)', app: 'crm', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'order-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_crm.sales_order_link_logo(text)', app: 'crm', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'order-link.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_crm.customer_portal_link_view(text)', app: 'crm', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'customer-portal-link.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_crm.customer_portal_link_logo(text)', app: 'crm', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'customer-portal-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_crm.public_page_org(text,text)', app: 'crm', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'public-page-gate.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_crm.booking_page(text,text,timestamp with time zone,timestamp with time zone)', app: 'crm', mode: 'delegate', delegate: 'ludy_crm.booking_event_type(text,text)', entitlement: 'public_page_gate', callerFile: 'booking-page.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_crm.booking_request(text,text,timestamp with time zone,text,text,text,text,text,bytea)', app: 'crm', mode: 'delegate', delegate: 'ludy_crm.booking_event_type(text,text)', entitlement: 'public_page_gate', callerFile: 'booking-page.ts', secdef: true, appExecutable: true },
@@ -868,6 +875,12 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_sign.is_exportable_sign_file(uuid,uuid,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_sign.is_meeting_minutes_reader_for_user(uuid,uuid,uuid)', 'sealed-context definer (requires ctx_org_id, ctx_user_id, active non-agent org member and caller reader gate); only reachable inside Runtime-gated eSign approval commands and triggers'],
   ['ludy_sign.meeting_minutes_revision(uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_sign.member_ca_connection_disable(uuid)', 'sealed-context author-only definer (requires ctx_org_id/ctx_user_id and enforces owner_user_id = ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement'],
+  ['ludy_sign.member_ca_connection_list()', 'sealed-context author-only definer (requires ctx_org_id/ctx_user_id and enforces owner_user_id = ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement'],
+  ['ludy_sign.member_ca_connection_lookup_id(text)', 'sealed-context author-only definer (requires ctx_org_id/ctx_user_id and enforces owner_user_id = ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement'],
+  ['ludy_sign.member_ca_connection_record_test(uuid,text)', 'sealed-context author-only definer (requires ctx_org_id/ctx_user_id and enforces owner_user_id = ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement'],
+  ['ludy_sign.member_ca_connection_update_session_cas(uuid,text,text,text,text,text)', 'sealed-context author-only definer (requires ctx_org_id/ctx_user_id and enforces owner_user_id = ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement'],
+  ['ludy_sign.member_ca_connection_upsert(uuid,text,text,text,text,text,text)', 'sealed-context author-only definer (requires ctx_org_id/ctx_user_id and enforces owner_user_id = ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement'],
   ['ludy_sign.mint_in_person_signing_token(uuid,uuid,text,timestamp with time zone)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_sign.mint_signing_token(uuid,uuid,text,timestamp with time zone)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_sign.personal_data_erase_kyc_check(text,text)', 'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off'],

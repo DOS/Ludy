@@ -114,12 +114,31 @@ export interface ProjectsPulseViewProps {
         canWrite: boolean;
       }) => void)
     | undefined;
+  onOpenSubcontracts?:
+    | ((context: {
+        projectId: string;
+        projectName: string;
+        projectStatus: CachedProjectPulseItem['status'];
+        canManage: boolean;
+        canWrite: boolean;
+      }) => void)
+    | undefined;
   onOpenProofs?:
     | ((context: {
         projectId: string;
         projectName: string;
         canManage: boolean;
         canWrite: boolean;
+      }) => void)
+    | undefined;
+  onOpenSiteLogs?:
+    | ((context: {
+        projectId: string;
+        projectName: string;
+        projectStatus: CachedProjectPulseItem['status'];
+        canManage: boolean;
+        canWrite: boolean;
+        canAdvise?: boolean | undefined;
       }) => void)
     | undefined;
   onOpenTaskDetail?:
@@ -173,7 +192,9 @@ export function ProjectsPulseView(props: ProjectsPulseViewProps) {
     onOpenFieldOps,
     onOpenSnagsWarranty,
     onOpenBoq,
+    onOpenSubcontracts,
     onOpenProofs,
+    onOpenSiteLogs,
     onOpenTaskDetail,
     onToggleTaskStatus,
     onSelectTaskStatus,
@@ -318,7 +339,7 @@ export function ProjectsPulseView(props: ProjectsPulseViewProps) {
           </View>
         </Pressable>
 
-        {onOpenTimeLog || onOpenProofs ? (
+        {onOpenTimeLog || onOpenProofs || onOpenSiteLogs ? (
           <View style={styles.actionsRow}>
             {onOpenTimeLog ? (
               <SecondaryButton
@@ -342,6 +363,22 @@ export function ProjectsPulseView(props: ProjectsPulseViewProps) {
                     projectName: project.name,
                     canManage: project.canManage,
                     canWrite: snapshot?.canWrite ?? false,
+                  })
+                }
+              />
+            ) : null}
+            {onOpenSiteLogs ? (
+              <SecondaryButton
+                label={t('teamwork.siteLogs.trigger')}
+                accessibilityLabel={t('teamwork.siteLogs.triggerA11y', { name: project.name })}
+                onPress={() =>
+                  onOpenSiteLogs({
+                    projectId: project.id,
+                    projectName: project.name,
+                    projectStatus: project.status,
+                    canManage: project.canManage,
+                    canWrite: snapshot?.canWrite ?? false,
+                    canAdvise: project.canManage || (snapshot?.canWrite ?? false),
                   })
                 }
               />
@@ -736,7 +773,9 @@ export function ProjectsPulseView(props: ProjectsPulseViewProps) {
           (onOpenFieldOps && headerName) ||
           (onOpenSnagsWarranty && headerName) ||
           (onOpenBoq && headerName && headerCanManage) ||
+          (onOpenSubcontracts && headerName && headerCanManage) ||
           (onOpenProofs && headerName) ||
+          (onOpenSiteLogs && headerName) ||
           renderHeaderActionSlot ? (
             <View style={styles.actionsRow}>
               {onOpenTimeLog && headerName ? (
@@ -796,6 +835,23 @@ export function ProjectsPulseView(props: ProjectsPulseViewProps) {
                   }
                 />
               ) : null}
+              {onOpenSubcontracts && headerName && headerCanManage ? (
+                <SecondaryButton
+                  label={t('teamwork.subcontracts.trigger')}
+                  accessibilityLabel={t('teamwork.subcontracts.triggerA11y', {
+                    name: headerName,
+                  })}
+                  onPress={() =>
+                    onOpenSubcontracts({
+                      projectId: selectedProjectId,
+                      projectName: headerName,
+                      projectStatus: headerStatus,
+                      canManage: headerCanManage,
+                      canWrite: headerCanWrite,
+                    })
+                  }
+                />
+              ) : null}
               {onOpenProofs && headerName ? (
                 <SecondaryButton
                   label={t('teamwork.proofs.trigger')}
@@ -806,6 +862,22 @@ export function ProjectsPulseView(props: ProjectsPulseViewProps) {
                       projectName: headerName,
                       canManage: headerCanManage,
                       canWrite: headerCanWrite,
+                    })
+                  }
+                />
+              ) : null}
+              {onOpenSiteLogs && headerName ? (
+                <SecondaryButton
+                  label={t('teamwork.siteLogs.trigger')}
+                  accessibilityLabel={t('teamwork.siteLogs.triggerA11y', { name: headerName })}
+                  onPress={() =>
+                    onOpenSiteLogs({
+                      projectId: selectedProjectId,
+                      projectName: headerName,
+                      projectStatus: headerStatus,
+                      canManage: headerCanManage,
+                      canWrite: headerCanWrite,
+                      canAdvise: headerCanManage || headerCanWrite || (snapshot?.canWrite ?? false),
                     })
                   }
                 />

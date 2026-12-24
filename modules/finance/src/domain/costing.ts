@@ -3,7 +3,9 @@
 // Computes per-SKU, per-Customer, and per-Channel revenue, COGS, gross profit, gross margin %,
 // month-over-month margin delta, status classification, totals, and formula-safe CSV export.
 // All monetary math uses decimal.js (@ludy/l10n-vn), never JS floating-point numbers.
+import type { AccountingRegime } from '@ludy/kernel-contract';
 import { Decimal, money } from '@ludy/l10n-vn';
+import { accountFor } from './account-map.ts';
 import { canonical } from './money.ts';
 
 export const COSTING_PROFITABILITY_LIMIT_DEFAULT = 100;
@@ -46,11 +48,34 @@ export interface CostingProfitabilityTotals {
   readonly thinItemCount: number;
 }
 
+export interface CostingAccountPrefixes {
+  readonly revenue: string;
+  readonly salesDeductions: string | null;
+  readonly cogs: string;
+  readonly closing: string;
+}
+
+/**
+ * Resolves canonical revenue, sales-deductions, COGS, and P&L closing account prefixes for the
+ * given accounting regime (4000/4100/5000/8900 for Global US GAAP, UK GAAP, and IFRS for SMEs;
+ * 511/null/632/911 for VN TT133; 511/521/632/911 for VN TT99).
+ */
+export function costingAccountPrefixesFor(regime: AccountingRegime): CostingAccountPrefixes {
+  const revenue = accountFor(regime, 'operating_revenue');
+  const rawDeductions = accountFor(regime, 'sales_deductions');
+  return {
+    revenue,
+    salesDeductions: rawDeductions === revenue ? null : rawDeductions,
+    cogs: accountFor(regime, 'cost_of_goods_sold'),
+    closing: accountFor(regime, 'pnl_summary'),
+  };
+}
+
 export interface CostingProfitabilityReport {
   readonly month: string;
   readonly priorMonth: string;
   readonly legalEntityId: string;
-  readonly regime: 'tt133' | 'tt99';
+  readonly regime: AccountingRegime;
   readonly stockClosePending: boolean;
   readonly totals: CostingProfitabilityTotals;
   readonly bySku: readonly CostingProfitabilityRow[];
@@ -62,7 +87,7 @@ export interface BuildCostingProfitabilityInput {
   readonly month: string;
   readonly priorMonth: string;
   readonly legalEntityId: string;
-  readonly regime: 'tt133' | 'tt99';
+  readonly regime: AccountingRegime;
   readonly stockClosePending: boolean;
   readonly limit?: number | undefined;
   readonly ledgerRevenue?: string | undefined;

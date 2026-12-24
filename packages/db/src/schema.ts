@@ -1683,6 +1683,28 @@ export type CrmPipelineStageTable = Refine<
   'pipeline_id'
 >;
 export type CrmDealTable = Refine<G.CrmDealTable, { actor_origin: Generated<ActorOrigin>; referred_by_origin: Generated<ActorOrigin> }>;
+
+// Cross-channel marketing attribution touches per contact and immutable deal snapshots (#12390, Wave F4).
+export const CRM_ATTRIBUTION_TOUCH_ROLES = ['first', 'last'] as const;
+export type CrmAttributionTouchRole = (typeof CRM_ATTRIBUTION_TOUCH_ROLES)[number];
+export const CRM_ATTRIBUTION_SOURCE_KINDS = [
+  'landing_page',
+  'bio_page',
+  'web_chat',
+  'email_campaign',
+  'booking',
+  'meta_ads',
+  'social_inbox',
+  'direct',
+] as const;
+export type CrmAttributionSourceKind = (typeof CRM_ATTRIBUTION_SOURCE_KINDS)[number];
+export type CrmAttributionTouchTable = Refine<
+  G.CrmAttributionTouchTable,
+  {
+    touch_role: CrmAttributionTouchRole;
+    source_kind: CrmAttributionSourceKind;
+  }
+>;
 // A quote of a deal (#2693): a draft until a person sends it (crm.quote.send, #2694); the status, the number and the sent columns change only through the guard trigger's transitions.
 export const QUOTE_STATUSES = ['draft', 'sent', 'accepted', 'declined', 'superseded'] as const;
 export const QUOTE_SENT_VIA = ['link', 'email'] as const;
@@ -1901,6 +1923,36 @@ export type CrmRetainerCycleTable = Refine<
     ai_origin: Generated<(typeof CRM_RETAINER_CYCLE_AI_ORIGINS)[number]>;
   }
 >;
+// Customer loyalty tiers and per-party repeat-buyer LTV projection (#12391, Wave F5).
+export const CRM_LOYALTY_WINDOW_MODES = ['rolling_12m', 'lifetime'] as const;
+export const CRM_LOYALTY_ACCENT_COLORS = ['slate', 'sky', 'amber', 'violet', 'emerald', 'rose'] as const;
+export type CrmLoyaltyTierTable = Refine<
+  G.CrmLoyaltyTierTable,
+  {
+    window_mode: Generated<(typeof CRM_LOYALTY_WINDOW_MODES)[number]>;
+    accent_color: Generated<(typeof CRM_LOYALTY_ACCENT_COLORS)[number]>;
+  }
+>;
+export type CrmPartyLoyaltyTable = G.CrmPartyLoyaltyTable;
+// Promo and voucher codes for Quotes, Sales Orders, and Landing Pages (#12387, Wave F1).
+export const CRM_PROMO_DISCOUNT_KINDS = ['percent', 'fixed'] as const;
+export const CRM_PROMO_STATUSES = ['active', 'paused', 'archived'] as const;
+export const CRM_PROMO_REDEMPTION_TARGET_KINDS = ['quote', 'sales_order'] as const;
+export const CRM_PROMO_REDEMPTION_STATUSES = ['applied', 'released'] as const;
+export type CrmPromoCodeTable = Refine<
+  G.CrmPromoCodeTable,
+  {
+    discount_kind: (typeof CRM_PROMO_DISCOUNT_KINDS)[number];
+    status: Generated<(typeof CRM_PROMO_STATUSES)[number]>;
+  }
+>;
+export type CrmPromoRedemptionTable = Refine<
+  G.CrmPromoRedemptionTable,
+  {
+    target_kind: (typeof CRM_PROMO_REDEMPTION_TARGET_KINDS)[number];
+    status: Generated<(typeof CRM_PROMO_REDEMPTION_STATUSES)[number]>;
+  }
+>;
 // Contact import staging (#2229): a batch is staged until it is committed, cancelled or expired; a row is classified as
 // new, a duplicate of a party or of an earlier row, a conflict between two parties, or invalid.
 export const IMPORT_BATCH_STATUSES = ['staged', 'committed', 'cancelled', 'expired'] as const;
@@ -2097,8 +2149,11 @@ export type ConversationAttachmentTable = Refine<
     ai_state: Generated<(typeof ATTACHMENT_AI_STATES)[number]>;
   }
 >;
-// Bookings of the public booking page (#1318, #8185): requested, then confirmed or refused by the worker; ended confirmed bookings may be marked no_show.
-export const BOOKING_STATUSES = ['pending', 'confirmed', 'refused', 'cancelled', 'no_show'] as const;
+// Bookings of the public booking page (#1318, #8185, #12388): requested, then awaiting_deposit or confirmed or refused by the worker; expired unpaid holds move to deposit_expired; ended confirmed bookings may be marked no_show.
+export const BOOKING_STATUSES = ['pending', 'awaiting_deposit', 'confirmed', 'refused', 'cancelled', 'no_show', 'deposit_expired'] as const;
+export const BOOKING_DEPOSIT_STATUSES = ['none', 'pending', 'proposed', 'paid', 'expired', 'late_received', 'refund_marked'] as const;
+export const BOOKING_DEPOSIT_MATCH_SOURCES = ['bank_feed', 'payment_collection'] as const;
+export const BOOKING_DEPOSIT_PAID_SOURCES = ['bank_feed', 'payment_collection', 'manual'] as const;
 export const BOOKING_REFUSALS = ['taken', 'unavailable'] as const;
 // The Google Meet of a booking (C7, #1375).
 export const BOOKING_MEETING_STATES = ['none', 'pending', 'ready', 'failed'] as const;
@@ -2117,6 +2172,10 @@ export type CrmBookingTable = Refine<
   G.CrmBookingTable,
   {
     status: Generated<(typeof BOOKING_STATUSES)[number]>;
+    deposit_status: Generated<(typeof BOOKING_DEPOSIT_STATUSES)[number]>;
+    deposit_proposed_source: (typeof BOOKING_DEPOSIT_PAID_SOURCES)[number] | null;
+    deposit_dismissed_source: (typeof BOOKING_DEPOSIT_MATCH_SOURCES)[number] | null;
+    deposit_paid_source: (typeof BOOKING_DEPOSIT_PAID_SOURCES)[number] | null;
     refusal: (typeof BOOKING_REFUSALS)[number] | null;
     meeting_state: Generated<(typeof BOOKING_MEETING_STATES)[number]>;
     manage_action: (typeof BOOKING_MANAGE_ACTIONS)[number] | null;
@@ -5166,6 +5225,7 @@ type Refined = Tables<{
   'ludy_crm.company_dossier': CrmCompanyDossierTable;
   'ludy_crm.custom_field_definition': CrmCustomFieldDefinitionTable;
   'ludy_crm.custom_field_value': CrmCustomFieldValueTable;
+  'ludy_crm.attribution_touch': CrmAttributionTouchTable;
   'ludy_crm.deal': CrmDealTable;
   'ludy_crm.deal_next_step': CrmDealNextStepTable;
   'ludy_crm.dy_action_bundle': CrmDyActionBundleTable;
@@ -5176,14 +5236,18 @@ type Refined = Tables<{
   'ludy_crm.event_type': CrmEventTypeTable;
   'ludy_crm.import_batch': CrmImportBatchTable;
   'ludy_crm.import_row': CrmImportRowTable;
+  'ludy_crm.loyalty_tier': CrmLoyaltyTierTable;
   'ludy_crm.order_zns_template': CrmOrderZnsTemplateTable;
   'ludy_crm.party_attention_seen': CrmPartyAttentionSeenTable;
+  'ludy_crm.party_loyalty': CrmPartyLoyaltyTable;
   'ludy_crm.party_profile': CrmPartyProfileTable;
   'ludy_crm.party_whatsapp_consent': CrmPartyWhatsappConsentTable;
   'ludy_crm.party_zns_consent': CrmPartyZnsConsentTable;
   'ludy_crm.pipeline': CrmPipelineTable;
   'ludy_crm.pipeline_stage': CrmPipelineStageTable;
   'ludy_crm.pre_meeting_brief': CrmPreMeetingBriefTable;
+  'ludy_crm.promo_code': CrmPromoCodeTable;
+  'ludy_crm.promo_redemption': CrmPromoRedemptionTable;
   'ludy_crm.quote': CrmQuoteTable;
   'ludy_crm.quote_line': CrmQuoteLineTable;
   'ludy_crm.rep_style_profile': CrmRepStyleProfileTable;

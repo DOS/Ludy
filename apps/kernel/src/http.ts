@@ -43,6 +43,9 @@ import {
   ROADMAP_VOTER_HEADER,
   SIGN_DEPOSIT_PROOF_MAX_BYTES,
   SIGN_DIRECT_PAGE_PATH,
+  extractUtmFromUrl,
+  mergePublicUtm,
+  sanitizePublicUtmPayload,
   SIGN_PAGE_PATH,
   SIGN_PUBLIC_HUB_PAGE_PREFIX,
   SOCIAL_IMAGE_TYPES,
@@ -390,6 +393,12 @@ import {
 } from './hr-kiosk-http.ts';
 import { QuoteAcceptError, quoteAcceptPublic, quoteDeclinePublic, quoteLogo, quoteView, readLogoFile, QUOTE_ACCEPTS_PER_MINUTE, QUOTE_DECLINES_PER_MINUTE, QUOTE_LOGO_READS_MAX, QUOTE_VIEWS_PER_MINUTE } from './quote-link.ts';
 import { orderLogo, orderView, ORDER_LOGO_READS_MAX, ORDER_VIEWS_PER_MINUTE } from './order-link.ts';
+import {
+  customerPortalLogo,
+  customerPortalView,
+  CUSTOMER_PORTAL_LOGO_READS_MAX,
+  CUSTOMER_PORTAL_VIEWS_PER_MINUTE,
+} from './customer-portal-link.ts';
 import { reportView, REPORT_VIEWS_PER_MINUTE } from './report-link.ts';
 import { registerSignDossierRoutes } from './sign-dossier-http.ts';
 import {
@@ -1003,6 +1012,10 @@ export interface HttpDeps {
   orderLimit?: RateLimiter;
   orderLogoLimit?: RateLimiter;
   orderLogoReads?: ConcurrencyLimiter;
+  // The public Unified Customer Self-Service Hub page's budgets per client (#12389). Unset: CUSTOMER_PORTAL_VIEWS_PER_MINUTE / CUSTOMER_PORTAL_LOGO_READS_MAX.
+  customerPortalLimit?: RateLimiter;
+  customerPortalLogoLimit?: RateLimiter;
+  customerPortalLogoReads?: ConcurrencyLimiter;
   // Plan entitlements lookup used to fail closed on disabled or un-entitled modules on public edge routes (#3324).
   billing?: SignBilling;
   // Per-client, per-token-hash, and bounded PDF read concurrency limiters for public eSign routes (#3324).
@@ -3521,6 +3534,7 @@ export function createHttpApp(deps: HttpDeps) {
       const limited = budget(c, limits.views);
       if (limited) return limited;
       c.header('cache-control', 'no-store');
+      c.header('referrer-policy', 'no-referrer');
       try {
         const page = await bookingView(runtime, c.req.param('org'), c.req.param('type'), { from: c.req.query('from'), to: c.req.query('to') });
         return page ? c.json(page) : notFound(c);
@@ -3530,6 +3544,7 @@ export function createHttpApp(deps: HttpDeps) {
     });
     app.post('/api/booking/:org/:type', bodyLimit({ maxSize: 4096 }), async (c) => {
       c.header('cache-control', 'no-store');
+      c.header('referrer-policy', 'no-referrer');
       const body: unknown = await c.req.json().catch(() => null);
       const org = c.req.param('org');
       const type = c.req.param('type');
@@ -3569,7 +3584,11 @@ export function createHttpApp(deps: HttpDeps) {
             return c.json({ code: 'BOOKING_CHECK_FAILED', message: 'Chưa xác minh được bạn không phải máy, hãy thử lại' }, 403);
           }
         }
-        const request = await bookingRequest(runtime, org, type, requestBody, { broker: dealBookingBroker });
+        const bookingFallbackUtm = extractUtmFromUrl(c.req.url, c.req.header('referer'));
+        const request = await bookingRequest(runtime, org, type, requestBody, {
+          broker: dealBookingBroker,
+          fallbackUtm: bookingFallbackUtm,
+        });
         return request ? c.json(request, 202) : notFound(c);
       } catch (error) {
         return problem(c, error);
@@ -3724,6 +3743,67 @@ export function createHttpApp(deps: HttpDeps) {
       try {
         const image = await orderLogo(runtime, store, await c.req.json().catch(() => null));
         if (!image) return c.json({ code: 'ORDER_LINK_INVALID', message: 'Liên kết đơn hàng không hợp lệ, đã bị thu hồi hoặc đã hết hạn' }, 404);
+        return new Response(body(image.bytes), {
+          headers: {
+            'content-type': image.contentType,
+            'cache-control': 'no-store',
+            'referrer-policy': 'no-referrer',
+            'x-robots-tag': 'noindex, nofollow',
+            'x-content-type-options': 'nosniff',
+            'content-security-policy': "default-src 'none'; sandbox",
+          },
+        });
+      } catch (error) {
+        return problem(c, error);
+      } finally {
+        release();
+      }
+    });
+    // Public Unified Customer Self-Service Hub (/-/customer#<token>, #12389, Wave F3):
+    // fragment token in POST JSON body (never URL), 1 KB cap, strict per-IP budget, uniform opaque 404, no-store/no-referrer/noindex.
+    const customerPortalLimit = deps.customerPortalLimit ?? new RateLimiter({ perMinute: CUSTOMER_PORTAL_VIEWS_PER_MINUTE });
+    app.post('/api/customer-portal/view', bodyLimit({ maxSize: 1024 }), async (c) => {
+      c.header('cache-control', 'no-store');
+      c.header('referrer-policy', 'no-referrer');
+      c.header('x-robots-tag', 'noindex, nofollow');
+      const decision = customerPortalLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+      if (!decision.allowed) {
+        warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+        c.header('retry-after', String(decision.retryAfterSeconds));
+        return c.json({ code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds: decision.retryAfterSeconds }, 429);
+      }
+      try {
+        const view = await customerPortalView(runtime, await c.req.json().catch(() => null));
+        return view
+          ? c.json(view)
+          : c.json({ code: 'CUSTOMER_PORTAL_LINK_INVALID', message: 'Liên kết cổng khách hàng không hợp lệ, đã bị thu hồi hoặc đã hết hạn' }, 404);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+    const customerPortalLogoLimit = deps.customerPortalLogoLimit ?? new RateLimiter({ perMinute: CUSTOMER_PORTAL_VIEWS_PER_MINUTE });
+    const customerPortalLogoReads =
+      deps.customerPortalLogoReads ?? new ConcurrencyLimiter({ total: CUSTOMER_PORTAL_LOGO_READS_MAX, perKey: CUSTOMER_PORTAL_LOGO_READS_MAX });
+    app.post('/api/customer-portal/logo', bodyLimit({ maxSize: 1024 }), async (c) => {
+      c.header('cache-control', 'no-store');
+      c.header('referrer-policy', 'no-referrer');
+      c.header('x-robots-tag', 'noindex, nofollow');
+      const decision = customerPortalLogoLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+      if (!decision.allowed) {
+        warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+        c.header('retry-after', String(decision.retryAfterSeconds));
+        return c.json({ code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds: decision.retryAfterSeconds }, 429);
+      }
+      const release = customerPortalLogoReads.tryAcquire('customer-portal-logo');
+      if (!release) {
+        c.header('retry-after', '2');
+        return c.json({ code: 'CUSTOMER_PORTAL_LOGO_BUSY', message: 'Máy chủ đang bận, hãy thử lại sau vài giây' }, 503);
+      }
+      try {
+        const image = await customerPortalLogo(runtime, store, await c.req.json().catch(() => null));
+        if (!image) {
+          return c.json({ code: 'CUSTOMER_PORTAL_LINK_INVALID', message: 'Liên kết cổng khách hàng không hợp lệ, đã bị thu hồi hoặc đã hết hạn' }, 404);
+        }
         return new Response(body(image.bytes), {
           headers: {
             'content-type': image.contentType,
@@ -7782,6 +7862,7 @@ export function createHttpApp(deps: HttpDeps) {
       try {
         const form = await emailSignupFormView(runtime, c.req.param('form'));
         if (!form) return emailNotFound(c);
+        const pageUtm = extractUtmFromUrl(c.req.url, c.req.header('referer'));
         const embedRequested = c.req.query('embed') === '1';
         if (embedRequested) {
           const embedOrigins = form.embedEnabled ? validatedEmbedOrigins(form.embedAllowedOrigins) : [];
@@ -7796,13 +7877,14 @@ export function createHttpApp(deps: HttpDeps) {
               turnstileSiteKey: emailTurnstileSiteKey,
               embed: true,
               scriptNonce,
+              utm: pageUtm,
             }),
             200,
             emailPageHeaders(Boolean(emailTurnstileSiteKey), { embedOrigins, scriptNonce }),
           );
         }
         return c.html(
-          renderSignupFormPage({ form, brand: config.BRAND_NAME, turnstileSiteKey: emailTurnstileSiteKey }),
+          renderSignupFormPage({ form, brand: config.BRAND_NAME, turnstileSiteKey: emailTurnstileSiteKey, utm: pageUtm }),
           200,
           emailPageHeaders(Boolean(emailTurnstileSiteKey)),
         );
@@ -7834,6 +7916,7 @@ export function createHttpApp(deps: HttpDeps) {
         let company: string | null = null;
         let formVersion: string | undefined;
         let turnstileToken: unknown;
+        let bodyUtm = sanitizePublicUtmPayload(null);
         if (isJson) {
           const body: unknown = await c.req.json().catch(() => null);
           if (body && typeof body === 'object') {
@@ -7844,6 +7927,7 @@ export function createHttpApp(deps: HttpDeps) {
             if (typeof obj.company === 'string') company = obj.company;
             if (obj.formVersion !== undefined) formVersion = typeof obj.formVersion === 'string' ? obj.formVersion : '';
             turnstileToken = obj.turnstile;
+            bodyUtm = sanitizePublicUtmPayload(obj);
           }
         } else {
           const body = await c.req.parseBody().catch(() => ({} as Record<string, unknown>));
@@ -7853,6 +7937,7 @@ export function createHttpApp(deps: HttpDeps) {
           if (typeof body.company === 'string') company = body.company;
           if (body.formVersion !== undefined) formVersion = typeof body.formVersion === 'string' ? body.formVersion : '';
           turnstileToken = body['cf-turnstile-response'] ?? body.turnstile;
+          bodyUtm = sanitizePublicUtmPayload(body);
         }
         if (emailTurnstile) {
           const ip = clientIp(c, config.TRUSTED_PROXY_HOPS);
@@ -7864,6 +7949,7 @@ export function createHttpApp(deps: HttpDeps) {
           }
         }
         const metaSha256 = requestMetaSha256(clientIp(c, config.TRUSTED_PROXY_HOPS), c.req.header('user-agent'));
+        const signupUtm = mergePublicUtm(bodyUtm, extractUtmFromUrl(c.req.url, c.req.header('referer')));
         const submitted = await emailSignupFormSubmit(runtime, {
           slug,
           email,
@@ -7874,6 +7960,7 @@ export function createHttpApp(deps: HttpDeps) {
           expectedFormVersion: isJson ? formVersion : (formVersion ?? ''),
           mailer: deps.mailer,
           publicUrl: config.PUBLIC_URL,
+          utm: signupUtm,
         });
         if (!submitted) return emailNotFound(c);
         if (isJson) {
@@ -8177,8 +8264,12 @@ export function createHttpApp(deps: HttpDeps) {
         const slug = c.req.param('slug');
         const view = await bioView(runtime, slug);
         if (!view) return notFound(c);
-        const inquiryStatus = c.req.query('inquiry') === 'sent' ? 'sent' : undefined;
-        return c.html(renderBioPage(slug, view, config.BRAND_NAME, inquiryStatus), 200, {
+        const pageUtm = extractUtmFromUrl(c.req.url, c.req.header('referer'));
+        const inquiryState =
+          c.req.query('inquiry') === 'sent'
+            ? { status: 'sent' as const, utm: pageUtm }
+            : { utm: pageUtm };
+        return c.html(renderBioPage(slug, view, config.BRAND_NAME, inquiryState), 200, {
           'content-security-policy': bioPageCsp(Boolean(view.webChatWidgetKey)),
           'cache-control': 'no-store',
           'x-content-type-options': 'nosniff',
@@ -8270,6 +8361,8 @@ export function createHttpApp(deps: HttpDeps) {
           },
           onUntrustedProxy: () => warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS),
         });
+        const bioFallbackUtm = extractUtmFromUrl(c.req.url, c.req.header('referer'), new URL(c.req.url).hostname);
+        const safeBioUtm = mergePublicUtm(sanitizePublicUtmPayload(rawPayload), bioFallbackUtm);
         if (!rl.allowed) {
           const message = rl.challenge
             ? 'Bạn gửi nhiều yêu cầu liên tiếp. Vui lòng hoàn thành bước xác minh bên dưới để tiếp tục.'
@@ -8280,7 +8373,7 @@ export function createHttpApp(deps: HttpDeps) {
           return formError(
             c,
             canRenderPage
-              ? () => renderBioInquiryPage(slug, { error: message, values: safeValues, challenge: rl.challenge })
+              ? () => renderBioInquiryPage(slug, { error: message, values: safeValues, challenge: rl.challenge, utm: safeBioUtm })
               : null,
             message,
             {
@@ -8294,7 +8387,7 @@ export function createHttpApp(deps: HttpDeps) {
           );
         }
         try {
-          const result = await bioInquirySubmit(runtime, slug, inquiryPayload);
+          const result = await bioInquirySubmit(runtime, slug, inquiryPayload, bioFallbackUtm);
           if (!result) {
             rl.refundNotStored();
             return notFound(c);
@@ -8315,7 +8408,7 @@ export function createHttpApp(deps: HttpDeps) {
           const canRenderPage = !isJson && (status === 422 || status === 429) && bioInquiryErrorRenders.take(ipKey).allowed;
           return formError(
             c,
-            canRenderPage ? () => renderBioInquiryPage(slug, { error: message, values: safeValues }) : null,
+            canRenderPage ? () => renderBioInquiryPage(slug, { error: message, values: safeValues, utm: safeBioUtm }) : null,
             message,
             {
               status,
@@ -8544,6 +8637,7 @@ export function createHttpApp(deps: HttpDeps) {
           ...(typeof rawPayload?.phone === 'string' ? { phone: rawPayload.phone } : {}),
           ...(typeof rawPayload?.company === 'string' ? { company: rawPayload.company } : {}),
           ...(typeof rawPayload?.note === 'string' ? { note: rawPayload.note } : {}),
+          ...(typeof rawPayload?.promoCode === 'string' ? { promoCode: rawPayload.promoCode } : {}),
           ...(rawPayload?.consent === true || rawPayload?.consent === 'on' || rawPayload?.consent === 'true' || rawPayload?.consent === '1'
             ? { consent: true }
             : {}),
@@ -8599,7 +8693,11 @@ export function createHttpApp(deps: HttpDeps) {
           c.header('cache-control', 'no-store');
           return isJson ? c.json({ accepted: true }, 202) : c.redirect(`/p/${slug}?submitted=1`, 303);
         } catch (error) {
-          if (error instanceof DomainError && (error.status === 409 || error.status === 422 || error.status === 429)) {
+          if (
+            error instanceof DomainError &&
+            error.code !== 'PROMO_CODE_INVALID' &&
+            (error.status === 409 || error.status === 422 || error.status === 429)
+          ) {
             refundNotStored();
           }
           const domain = error instanceof DomainError ? error : null;
@@ -8868,7 +8966,10 @@ export function createHttpApp(deps: HttpDeps) {
           corsOrigin = cors.corsOrigin;
           if (!isValidWebChatToken(token)) return webChatNotFound(c, corsOrigin, 'GET, POST, OPTIONS');
           const payload = await c.req.json().catch(() => null);
-          const sent = await webChatMessageSend(runtime, widgetKey, token, payload);
+          // For embedded widgets, the HTTP Referer header is the embedding page itself (not an external referrer);
+          // extract only UTM query params from it and leave external referrerHost to the widget's document.referrer check.
+          const webChatFallbackUtm = extractUtmFromUrl(c.req.header('referer') ?? c.req.url, undefined);
+          const sent = await webChatMessageSend(runtime, widgetKey, token, payload, webChatFallbackUtm);
           if (!sent) return webChatNotFound(c, corsOrigin, 'GET, POST, OPTIONS');
           return c.json(
             { accepted: true, clientMessageId: sent.clientMessageId, expiresAt: sent.expiresAt },

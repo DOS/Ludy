@@ -159,6 +159,55 @@ export const crmWakeFacts = defineQuery({
       ORDER BY o.confirmed_at DESC, o.id
       LIMIT ${ENGAGE_WAKE_ROWS_MAX} OFFSET ${input.offset}`.execute(ctx.trx);
 
+    // Booking deposit wake facts (#12388, Wave F2): zero-PII ids, Vietnam days, and VND amounts only.
+    const depositPendingBefore = new Date(now.getTime() - 15 * 60_000);
+    const bookingsDepositPending = await sql<{
+      booking_id: string;
+      event_type_id: string;
+      expires_on: string;
+      amount: string;
+      currency: string;
+    }>`
+      SELECT b.id AS booking_id,
+             b.event_type_id,
+             (b.deposit_expires_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date::text AS expires_on,
+             pg_catalog.trim_scale(b.deposit_amount)::text AS amount,
+             b.deposit_currency AS currency
+      FROM ludy_crm.booking b
+      WHERE b.org_id = ${ctx.orgId}::uuid
+        AND b.status = 'awaiting_deposit'
+        AND b.deposit_status = 'pending'
+        AND b.deposit_amount IS NOT NULL
+        AND b.deposit_currency IS NOT NULL
+        AND b.deposit_expires_at IS NOT NULL
+        AND b.deposit_expires_at > ${now}::timestamptz
+        AND b.created_at <= ${depositPendingBefore}::timestamptz
+        AND b.created_at >= ${raisedSince}::timestamptz
+      ORDER BY b.deposit_expires_at ASC, b.id
+      LIMIT ${ENGAGE_WAKE_ROWS_MAX} OFFSET ${input.offset}`.execute(ctx.trx);
+
+    const bookingsDepositConfirmed = await sql<{
+      booking_id: string;
+      event_type_id: string;
+      paid_on: string;
+      amount: string;
+      currency: string;
+    }>`
+      SELECT b.id AS booking_id,
+             b.event_type_id,
+             (b.deposit_paid_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date::text AS paid_on,
+             pg_catalog.trim_scale(COALESCE(b.deposit_paid_amount, b.deposit_amount))::text AS amount,
+             b.deposit_currency AS currency
+      FROM ludy_crm.booking b
+      WHERE b.org_id = ${ctx.orgId}::uuid
+        AND b.status = 'confirmed'
+        AND b.deposit_status = 'paid'
+        AND b.deposit_paid_at IS NOT NULL
+        AND b.deposit_currency IS NOT NULL
+        AND b.deposit_paid_at >= ${raisedSince}::timestamptz
+      ORDER BY b.deposit_paid_at DESC, b.id
+      LIMIT ${ENGAGE_WAKE_ROWS_MAX} OFFSET ${input.offset}`.execute(ctx.trx);
+
     // Held to the contract before it leaves: ids, days, channel enum and an amount; never names, titles or messages.
     return zEngageWakeCrm.parse({
       quoteSteps: steps.rows.map((r) => ({ stepId: r.step_id, dealId: r.deal_id, sinceOn: r.since_on, dealAmount: r.amount, currency: r.currency })),
@@ -188,6 +237,20 @@ export const crmWakeFacts = defineQuery({
       ordersUnpaid: unpaidOrders.rows.map((r) => ({
         orderId: r.order_id,
         confirmedOn: r.confirmed_on,
+        amount: r.amount,
+        currency: r.currency,
+      })),
+      bookingsDepositPending: bookingsDepositPending.rows.map((r) => ({
+        bookingId: r.booking_id,
+        eventTypeId: r.event_type_id,
+        expiresOn: r.expires_on,
+        amount: r.amount,
+        currency: r.currency,
+      })),
+      bookingsDepositConfirmed: bookingsDepositConfirmed.rows.map((r) => ({
+        bookingId: r.booking_id,
+        eventTypeId: r.event_type_id,
+        paidOn: r.paid_on,
         amount: r.amount,
         currency: r.currency,
       })),

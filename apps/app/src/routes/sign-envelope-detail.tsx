@@ -96,6 +96,7 @@ import {
   planSendPreflightJump,
   type SendPreflightJumpTarget,
 } from '../features/sign/send-preflight.ts';
+import { summarizeActingDelegateSigners } from '../features/sign/acting-delegate.ts';
 import type { PreSendJumpTarget } from '../lib/sign-presend-validator.ts';
 import { SignZaloHandoffPanel } from '../components/sign/sign-zalo-handoff-panel.tsx';
 import { VyClauseTrigger } from '../components/sign/vy-clause-panel.tsx';
@@ -228,6 +229,11 @@ const SignCounterQrDialog = lazy(() =>
 );
 const SignSignerDryRunDialog = lazy(() =>
   import('../components/sign/sign-signer-dry-run-dialog.tsx').then((m) => ({ default: m.SignSignerDryRunDialog })),
+);
+const SignEnvelopeCoverSheetDialog = lazy(() =>
+  import('../components/sign/SignEnvelopeCoverSheetDialog.tsx').then((m) => ({
+    default: m.SignEnvelopeCoverSheetDialog,
+  })),
 );
 const VersionDiffDialog = lazy(() =>
   import('../components/sign/version-diff-dialog.tsx').then((m) => ({ default: m.VersionDiffDialog })),
@@ -717,10 +723,14 @@ export function SignEnvelopeDetailPage() {
   const [dryRunOpen, setDryRunOpen] = useState(false);
   const mountDryRunDialog = useEverOpened(dryRunOpen);
   const dryRunTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const [coverSheetOpen, setCoverSheetOpen] = useState(false);
+  const mountCoverSheetDialog = useEverOpened(coverSheetOpen);
+  const coverSheetTriggerRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
     setDetailTab('documents');
     setDryRunOpen(false);
+    setCoverSheetOpen(false);
     setStudioOpen(typeof window !== 'undefined' ? hasStudioQueryParam(window.location.search) : false);
   }, [slug, id]);
   const kycSectionRef = useRef<HTMLDivElement | null>(null);
@@ -1195,9 +1205,10 @@ export function SignEnvelopeDetailPage() {
         ? mergeSignerDirectoryOptions(
             signerDirectoryQuery.data?.items ?? [],
             (crmContactsForDirectoryQuery.data?.items ?? []) as readonly SignerCrmContactLike[],
+            orgQuery.data?.slug === slug ? (orgQuery.data.members ?? []) : [],
           )
         : [],
-    [hasWriterRole, signerDirectoryQuery.data, crmContactsForDirectoryQuery.data],
+    [hasWriterRole, slug, signerDirectoryQuery.data, crmContactsForDirectoryQuery.data, orgQuery.data],
   );
 
   const duplicateEnvelopeMutation = useMutation({
@@ -1428,6 +1439,13 @@ export function SignEnvelopeDetailPage() {
   const primarySource = envelope
     ? resolvePrimaryEnvelopeSource(envelope, documents, activeDoc, pdfQuery.data ?? null)
     : null;
+  const coverSheetEnvelope = useMemo(
+    () =>
+      envelope
+        ? { ...envelope, sourceSha256: primarySource?.sourceSha256 ?? envelope.sourceSha256 }
+        : null,
+    [envelope, primarySource?.sourceSha256],
+  );
 
   const aiQuery = useQuery({
     queryKey: ['sign', 'ai', id],
@@ -1455,6 +1473,12 @@ export function SignEnvelopeDetailPage() {
     enabled: Boolean(isCompletedAndSealed),
   });
 
+  const memberCaSettingsQuery = useQuery({
+    queryKey: ['sign', 'member-ca-settings'],
+    queryFn: () => signApi.getMemberCaSettings(),
+    enabled: Boolean(isCompletedAndSealed),
+  });
+
   const caRequestsQuery = useQuery({
     queryKey: ['sign', 'ca-requests', id],
     queryFn: () => signApi.listCaRequests(id),
@@ -1472,12 +1496,28 @@ export function SignEnvelopeDetailPage() {
     return conns.find((c) => c.provider !== 'sandbox') ?? conns[0] ?? null;
   }, [caSettingsQuery.data]);
 
+  const activeMemberCaConnection = useMemo(() => {
+    const conns = memberCaSettingsQuery.data?.connections.filter((c) => c.status === 'active') ?? [];
+    return conns.find((c) => c.provider !== 'sandbox') ?? conns[0] ?? null;
+  }, [memberCaSettingsQuery.data]);
+
   const latestCaRequest = caRequestsQuery.data?.items[0] ?? null;
+  const signedCaRequests = (caRequestsQuery.data?.items ?? []).filter(
+    (r) => r.status === 'signed' && Boolean(r.padesFileId),
+  );
+  const latestMemberCaRequest =
+    caRequestsQuery.data?.items.find((r) => r.caScope === 'member' && r.memberCaConnectionId === activeMemberCaConnection?.id) ??
+    null;
+  const latestOrgCaRequest =
+    caRequestsQuery.data?.items.find((r) => r.caScope === 'org' && r.caConnectionId === activeCaConnection?.id) ??
+    null;
   const canInitiateCa = canManageSignCa(orgQuery.data?.role) && activeCaConnection !== null;
+  const canInitiateMemberCa =
+    Boolean(orgQuery.data?.role && orgQuery.data.role !== 'viewer') && activeMemberCaConnection !== null;
 
   const initiateCaMutation = useMutation({
-    mutationFn: (caConnectionId: string) =>
-      signApi.initiateCaRequest({ envelopeId: id, caConnectionId }),
+    mutationFn: (input: { caScope: 'org'; caConnectionId: string } | { caScope: 'member'; memberCaConnectionId: string }) =>
+      signApi.initiateCaRequest({ envelopeId: id, ...input }),
     onSuccess: async () => {
       toast(t('ca.initiatingToast'));
       await queryClient.invalidateQueries({ queryKey: ['sign', 'ca-requests', id] });
@@ -2793,12 +2833,25 @@ export function SignEnvelopeDetailPage() {
           nextRoutingOrder += 1;
         }
       }
+      const { enableAllowDelegation, ...signerPayload } = input;
       const res = await signApi.addSigner({
         envelopeId: id,
         routingOrder: nextRoutingOrder,
-        ...input,
+        ...signerPayload,
       });
       syncMetaBaseVersion(res.version);
+      if (enableAllowDelegation && !envelope?.allowDelegation) {
+        try {
+          const updated = await signApi.updateEnvelope({
+            envelopeId: id,
+            expectedVersion: res.version,
+            allowDelegation: true,
+          });
+          syncMetaBaseVersion(updated.version);
+        } catch (metaErr) {
+          toast(errorMessage(metaErr), 'error');
+        }
+      }
       if (input.signerRole !== 'cc') {
         addedSignerId = res.signerId;
         pendingActiveSignerIdRef.current = addedSignerId;
@@ -3308,6 +3361,14 @@ export function SignEnvelopeDetailPage() {
                 {t('allowDelegationBadge')}
               </Badge>
             ) : null}
+            {(() => {
+              const actingSummary = summarizeActingDelegateSigners(signers);
+              return actingSummary.count > 0 ? (
+                <Badge variant="warning" data-testid="sign-acting-delegate-header-badge">
+                  {t('actingDelegateHeaderBadge', { count: String(actingSummary.count) })}
+                </Badge>
+              ) : null;
+            })()}
             {envelope.sourceKind !== 'external_archived' && (envelope.sealStatus || envelope.status === 'completed') ? (
               <Badge variant="secondary">{t(`sealStatuses.${envelope.sealStatus ?? 'pending'}`)}</Badge>
             ) : null}
@@ -3341,6 +3402,16 @@ export function SignEnvelopeDetailPage() {
               buttonRef={vyTriggerRef}
               proposalCount={pendingProposals.length}
             />
+            <Button
+              ref={coverSheetTriggerRef}
+              type="button"
+              variant="outline"
+              className="min-h-11"
+              onClick={() => setCoverSheetOpen(true)}
+              data-testid="sign-envelope-cover-sheet-open-btn"
+            >
+              {t('coverSheet.openButton')}
+            </Button>
             {envelope.sourceKind !== 'external_archived' && signers.length > 0 ? (
               <Button
                 ref={dryRunTriggerRef}
@@ -4192,6 +4263,7 @@ export function SignEnvelopeDetailPage() {
             {...(canRemindViaZalo ? { onRemindViaZalo: focusZaloRemind } : {})}
             directoryOptions={directoryOptions}
             orgSlug={slug}
+            allowDelegation={Boolean(envelope.allowDelegation)}
             {...(canCorrectRecipients ? { onCorrectSigner: openCorrectRecipientDialog } : {})}
             onStartInPerson={
               canRemind && !envelope.isDirectLink
@@ -4295,8 +4367,14 @@ export function SignEnvelopeDetailPage() {
                 <VyInviteComposer
                   envelopeId={id}
                   docTitle={titleInput.trim() || envelope?.title}
-                  recipientRoleLabel={signers.find((s) => s.signerRole !== 'cc')?.roleLabel}
-                  recipientName={signers.find((s) => s.signerRole !== 'cc')?.name}
+                  recipientRoleLabel={
+                    (signers.find((s) => s.id === activeSignerId && s.signerRole !== 'cc') ??
+                      signers.find((s) => s.signerRole !== 'cc'))?.roleLabel
+                  }
+                  recipientName={
+                    (signers.find((s) => s.id === activeSignerId && s.signerRole !== 'cc') ??
+                      signers.find((s) => s.signerRole !== 'cc'))?.name
+                  }
                   triggerTestId="sign-env-vy-invite-btn"
                   testIdPrefix="sign-env-vy-invite"
                   onApply={({ subject, message }) => {
@@ -5165,7 +5243,7 @@ export function SignEnvelopeDetailPage() {
                   </Button>
                 </div>
 
-                {isCompletedAndSealed && (activeCaConnection || latestCaRequest) ? (
+                {isCompletedAndSealed && (activeCaConnection || activeMemberCaConnection || latestCaRequest) ? (
                   <div className="space-y-2 border-t pt-2.5" data-testid="sign-ca-pades-section">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="font-medium text-foreground">{t('ca.envelopeSectionTitle')}</span>
@@ -5189,6 +5267,12 @@ export function SignEnvelopeDetailPage() {
                             }`,
                           )}
                         </Badge>
+                      ) : activeMemberCaConnection ? (
+                        <span className="text-xs text-muted-foreground">
+                          {t('ca.personalActiveProvider', {
+                            provider: t(`ca.providers.${activeMemberCaConnection.provider}`),
+                          })}
+                        </span>
                       ) : activeCaConnection ? (
                         <span className="text-xs text-muted-foreground">
                           {t('ca.envelopeActiveProvider', {
@@ -5199,57 +5283,135 @@ export function SignEnvelopeDetailPage() {
                     </div>
 
                     {latestCaRequest?.challengeCode && latestCaRequest.status === 'pending' ? (
-                      <p className="font-mono text-xs text-foreground">
+                      <p className="font-mono text-xs text-foreground" data-testid="sign-ca-challenge-code">
                         {t('ca.challengeCodeLabel', { challenge: latestCaRequest.challengeCode })}
                       </p>
                     ) : null}
 
-                    {latestCaRequest?.padesSha256 ? (
-                      <div className="space-y-1">
-                        <span className="block text-muted-foreground">{t('ca.padesSha256Label')}</span>
-                        <div className="flex items-center justify-between gap-2 rounded bg-muted/50 px-2 py-1 font-mono">
-                          <span className="truncate">{latestCaRequest.padesSha256}</span>
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="ghost"
-                            onClick={() => void copyDigest(latestCaRequest.padesSha256!)}
+                    {latestMemberCaRequest && latestMemberCaRequest.id !== latestCaRequest?.id ? (
+                      <div
+                        className="space-y-1 rounded border border-border bg-muted/30 px-2 py-1.5"
+                        data-testid="sign-member-ca-request-status-row"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-xs text-muted-foreground">
+                            {t('ca.personalActiveProvider', {
+                              provider: t(`ca.providers.${latestMemberCaRequest.provider}`),
+                            })}
+                          </span>
+                          <Badge
+                            variant={
+                              latestMemberCaRequest.status === 'signed' && latestMemberCaRequest.padesFileId
+                                ? 'success'
+                                : latestMemberCaRequest.status === 'pending' ||
+                                    (latestMemberCaRequest.status === 'signed' && !latestMemberCaRequest.padesFileId)
+                                  ? 'brand'
+                                  : 'destructive'
+                            }
+                            data-testid="sign-member-ca-request-status"
                           >
-                            {t('evidence.copyDigest')}
-                          </Button>
+                            {t(
+                              `ca.requestStatus.${
+                                latestMemberCaRequest.status === 'signed' && !latestMemberCaRequest.padesFileId
+                                  ? 'pending'
+                                  : latestMemberCaRequest.status
+                              }`,
+                            )}
+                          </Badge>
                         </div>
+                        {latestMemberCaRequest.challengeCode && latestMemberCaRequest.status === 'pending' ? (
+                          <p className="font-mono text-xs text-foreground" data-testid="sign-member-ca-challenge-code">
+                            {t('ca.challengeCodeLabel', { challenge: latestMemberCaRequest.challengeCode })}
+                          </p>
+                        ) : null}
                       </div>
                     ) : null}
 
-                    {latestCaRequest?.padesFileId ? (
+                    {signedCaRequests.map((signedReq) => (
+                      <div key={signedReq.id} className="space-y-1.5">
+                        {signedReq.padesSha256 ? (
+                          <div className="space-y-1">
+                            <span className="block text-muted-foreground">
+                              {t('ca.padesSha256Label')} ({t(`ca.providers.${signedReq.provider}`)})
+                            </span>
+                            <div className="flex items-center justify-between gap-2 rounded bg-muted/50 px-2 py-1 font-mono">
+                              <span className="truncate">{signedReq.padesSha256}</span>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="ghost"
+                                onClick={() => void copyDigest(signedReq.padesSha256!)}
+                              >
+                                {t('evidence.copyDigest')}
+                              </Button>
+                            </div>
+                          </div>
+                        ) : null}
+
+                        {signedReq.padesFileId ? (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="min-h-11 w-full"
+                            onClick={() =>
+                              void handleDownload(
+                                signedReq.padesFileId,
+                                `${envelope.certificateCode ?? envelope.id}-${signedReq.caScope}-pades.pdf`,
+                              )
+                            }
+                            data-testid={
+                              signedReq.caScope === 'member'
+                                ? 'sign-download-personal-pades-btn'
+                                : 'sign-download-pades-btn'
+                            }
+                          >
+                            {t('ca.downloadPadesButton')} ({t(`ca.providers.${signedReq.provider}`)})
+                          </Button>
+                        ) : null}
+                      </div>
+                    ))}
+
+                    {canInitiateMemberCa &&
+                    activeMemberCaConnection &&
+                    latestMemberCaRequest?.status !== 'pending' &&
+                    latestMemberCaRequest?.status !== 'signed' ? (
                       <Button
                         type="button"
                         size="sm"
                         variant="outline"
-                        className="w-full"
+                        className="min-h-11 w-full"
+                        loading={initiateCaMutation.isPending}
                         onClick={() =>
-                          void handleDownload(
-                            latestCaRequest.padesFileId,
-                            `${envelope.certificateCode ?? envelope.id}-pades.pdf`,
-                          )
+                          initiateCaMutation.mutate({
+                            caScope: 'member',
+                            memberCaConnectionId: activeMemberCaConnection.id,
+                          })
                         }
-                        data-testid="sign-download-pades-btn"
+                        data-testid="sign-apply-personal-pades-btn"
                       >
-                        {t('ca.downloadPadesButton')}
+                        {t('ca.applyPersonalPadesButton', {
+                          provider: t(`ca.providers.${activeMemberCaConnection.provider}`),
+                        })}
                       </Button>
                     ) : null}
 
                     {canInitiateCa &&
                     activeCaConnection &&
-                    latestCaRequest?.status !== 'pending' &&
-                    latestCaRequest?.status !== 'signed' ? (
+                    latestOrgCaRequest?.status !== 'pending' &&
+                    latestOrgCaRequest?.status !== 'signed' ? (
                       <Button
                         type="button"
                         size="sm"
                         variant="outline"
-                        className="w-full"
+                        className="min-h-11 w-full"
                         loading={initiateCaMutation.isPending}
-                        onClick={() => initiateCaMutation.mutate(activeCaConnection.id)}
+                        onClick={() =>
+                          initiateCaMutation.mutate({
+                            caScope: 'org',
+                            caConnectionId: activeCaConnection.id,
+                          })
+                        }
                         data-testid="sign-apply-pades-btn"
                       >
                         {t('ca.applyPadesButton', {
@@ -5740,7 +5902,7 @@ export function SignEnvelopeDetailPage() {
           open={studioOpen}
           onClose={() => setStudioOpen(false)}
           triggerRef={studioTriggerRef}
-          nestedDialogOpen={dryRunOpen || sendDialogOpen || sendLaterOpen || vyOpen}
+          nestedDialogOpen={dryRunOpen || coverSheetOpen || sendDialogOpen || sendLaterOpen || vyOpen}
           orgKey={noticeOrg ?? slug ?? 'default'}
           envelopeTitle={dirtyMetaFields.has('title') ? titleInput.trim() || envelope.title : envelope.title}
           pdfBytes={pdfQuery.data ?? null}
@@ -5836,6 +5998,21 @@ export function SignEnvelopeDetailPage() {
             deposit={dryRunDeposit}
             canWrite={Boolean(roleHere && roleHere !== 'viewer')}
             hasUnsavedChanges={isDraft && fieldsDirty}
+          />
+        </Suspense>
+      ) : null}
+      {mountCoverSheetDialog && coverSheetEnvelope ? (
+        <Suspense fallback={null}>
+          <SignEnvelopeCoverSheetDialog
+            open={coverSheetOpen}
+            onOpenChange={setCoverSheetOpen}
+            triggerRef={coverSheetTriggerRef}
+            envelope={coverSheetEnvelope}
+            signers={signers}
+            documents={documents}
+            fields={detailQuery.data?.fields ?? []}
+            deposit={detailQuery.data?.deposit ?? null}
+            orgName={orgQuery.data?.name ?? null}
           />
         </Suspense>
       ) : null}

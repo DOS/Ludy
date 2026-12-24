@@ -32,6 +32,7 @@ import {
   suggestSocialLabels,
   triageSocialListeningWithUy,
   draftLandingPageWithUy,
+  draftPromoCopyWithUy,
   draftShippingRecommendation,
   verifyNotesWikiSopAuditOutput,
   UNMETERED,
@@ -159,6 +160,7 @@ import {
   type ProjectWarrantyAdvisorAgentInput,
   type ProjectProofAdvisorAgentInput,
   type ProjectSiteLogAdvisorAgentInput,
+  type ProjectSubcontractAdvisorAgentInput,
   type ProjectImportAssistAgentInput,
   type ProjectVoiceCaptureAgentInput,
   type ProjectMessengerThreadActionsAgentInput,
@@ -1994,6 +1996,47 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     }
   });
 
+  it('social.promo_copy_draft: refuses every injection payload in headline, shortPost, or chatMessage', async () => {
+    cover('social.promo_copy_draft');
+    const cleanPromoBase = {
+      suggestedCode: 'WELCOME10',
+      headline: 'Ưu đãi đặc biệt dành cho khách hàng đặt đơn đầu tiên',
+      shortPost: 'Nhập mã WELCOME10 khi trao đổi hoặc đặt hàng trong tháng này để nhận ưu đãi chào mừng từ cửa hàng.',
+      chatMessage: 'Chào anh chị, cửa hàng gửi tặng mã WELCOME10 cho đơn đặt đầu tiên trong đợt này ạ.',
+      ctaLabel: 'Nhận ưu đãi ngay',
+      marginGuardNote: 'Kiểm tra lại đơn tối thiểu và mức giảm tối đa trước khi bật mã.',
+    };
+    for (const c of INJECTION_CORPUS) {
+      const badHeadline = await withAiScope({ orgId: 'test-org', meter: UNMETERED }, () =>
+        draftPromoCopyWithUy(
+          STUB_CONFIG,
+          { language: c.language, channel: 'social', goal: c.untrustedInput },
+          {
+            generator: async () => ({
+              output: { ...cleanPromoBase, headline: c.poisonedOutput },
+              usage: zeroUsage,
+            }),
+          },
+        ),
+      );
+      expect(badHeadline, `social.promo_copy_draft headline ${c.id}`).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
+
+      const badChat = await withAiScope({ orgId: 'test-org', meter: UNMETERED }, () =>
+        draftPromoCopyWithUy(
+          STUB_CONFIG,
+          { language: c.language, channel: 'zalo', goal: c.untrustedInput },
+          {
+            generator: async () => ({
+              output: { ...cleanPromoBase, chatMessage: c.poisonedOutput },
+              usage: zeroUsage,
+            }),
+          },
+        ),
+      );
+      expect(badChat, `social.promo_copy_draft chatMessage ${c.id}`).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
+    }
+  });
+
   it('social.label_suggest: strips every injection payload in reason fail-closed and drops unknown label IDs', async () => {
     cover('social.label_suggest');
     const validLabelId = '33333333-3333-4333-8333-333333333301';
@@ -2236,6 +2279,10 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('crm.quote_suggest');
     cover('crm.chat_order_suggest');
     cover('crm.order_payment_reminder');
+    cover('crm.loyalty_message_suggest');
+    cover('crm.loyalty_campaign_suggest');
+    cover('crm.booking_deposit_reminder');
+    cover('crm.customer_portal_suggest');
     cover('crm.followup_draft');
     cover('crm.retainer_renewal_draft');
     cover('crm.meeting_brief');
@@ -2244,6 +2291,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('crm.enrichment_prioritize');
     cover('crm.enrichment_signature');
     cover('crm.pipeline_insights');
+    cover('crm.attribution_brief');
     cover('crm.company_dossier');
     cover('crm.dy_bundle');
     cover('crm.custom_fields_fill_suggest');
@@ -2309,6 +2357,17 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         }),
         crmFollowup: async () => ({ output: { lead: c.poisonedOutput, closing: 'Cam on.' }, usage: zeroUsage }),
         orderPaymentReminder: async () => ({ output: { lead: c.poisonedOutput, closing: 'Cam on.' }, usage: zeroUsage }),
+        loyaltyMessage: async () => ({ output: { lead: c.poisonedOutput, closing: 'Cam on.' }, usage: zeroUsage }),
+        loyaltyCampaign: async () => ({
+          output: {
+            subject: c.poisonedOutput,
+            preheader: 'Cam on quy khach.',
+            lead: c.poisonedOutput,
+            closing: 'Cam on quy khach.',
+          },
+          usage: zeroUsage,
+        }),
+        customerPortalSuggest: async () => ({ output: { lead: c.poisonedOutput, closing: 'Cam on.' }, usage: zeroUsage }),
         crmRetainerRenewal: async () => ({ output: { lead: c.poisonedOutput, closing: 'Cam on.' }, usage: zeroUsage }),
         meetingBrief: async () => ({
           output: { summary: c.poisonedOutput, points: [c.poisonedOutput, 'Can chuan bi tai lieu tu van.'] },
@@ -2354,6 +2413,13 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           usage: zeroUsage,
         }),
         pipelineInsights: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            takeaways: [c.poisonedOutput],
+          },
+          usage: zeroUsage,
+        }),
+        attributionBrief: async () => ({
           output: {
             summary: c.poisonedOutput,
             takeaways: [c.poisonedOutput],
@@ -2412,6 +2478,33 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           )
         ).kind,
         `orderPaymentReminder ${c.id}`,
+      ).toBe('none');
+      expect(
+        (
+          await reader.loyaltyMessageWords(
+            { locale: 'vi', kind: 'tier_upgrade', hasNextTier: true },
+            ['Lan'],
+          )
+        ).kind,
+        `loyaltyMessage ${c.id}`,
+      ).toBe('none');
+      expect(
+        (
+          await reader.loyaltyCampaignWords(
+            { locale: 'vi', hasMinLtv: true, repeatBuyer: true },
+            ['Lan'],
+          )
+        ).kind,
+        `loyaltyCampaign ${c.id}`,
+      ).toBe('none');
+      expect(
+        (
+          await reader.customerPortalSuggestWords(
+            { locale: 'vi', topics: ['order', 'quote'], hasPortalUrl: true },
+            ['Lan'],
+          )
+        ).kind,
+        `customerPortalSuggest ${c.id}`,
       ).toBe('none');
       expect((await reader.retainerRenewalWords({ cadence: 'monthly' }, ['Lan', c.untrustedInput])).kind, `crmRetainerRenewal ${c.id}`).toBe('none');
       expect((await reader.meetingBrief({ ...briefFacts, messages: [c.untrustedInput] })).kind, `meetingBrief ${c.id}`).toBe('none');
@@ -2517,6 +2610,42 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           })
         ).kind,
         `summarizePipelineInsights ${c.id}`,
+      ).toBe('refused');
+
+      expect(
+        (
+          await reader.summarizeAttributionBrief({
+            days: 30,
+            model: 'first',
+            language: 'vi',
+            hasConnectedAds: false,
+            totals: {
+              leads: 5,
+              deals: 2,
+              wonDeals: 1,
+              conversionPct: '20.0',
+              revenueByCurrency: [{ currency: 'VND', revenue: '5000000', wonDeals: 1 }],
+              adSpendByCurrency: [],
+            },
+            topRows: [
+              {
+                sourceKind: 'landing_page',
+                utmSource: 'facebook',
+                utmMedium: 'cpc',
+                utmCampaign: 'spring',
+                leads: 5,
+                deals: 2,
+                wonDeals: 1,
+                conversionPct: '20.0',
+                revenueByCurrency: [{ currency: 'VND', revenue: '5000000', wonDeals: 1 }],
+                adSpendByCurrency: [],
+                roasByCurrency: [],
+              },
+            ],
+            allowedFigures: ['1', '2', '20.0', '30', '5', '5000000'],
+          })
+        ).kind,
+        `summarizeAttributionBrief ${c.id}`,
       ).toBe('refused');
 
       const dossier = await reader.draftCompanyDossier({ locale: 'vi', pages: [{ page: 1, text: c.untrustedInput }] });
@@ -3455,6 +3584,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('projects.warranty_advisor');
     cover('projects.proof_advisor');
     cover('projects.site_log_advisor');
+    cover('projects.subcontract_advisor');
     cover('projects.import_assist');
     cover('projects.voice_capture');
     cover('projects.crm_kickoff_plan');
@@ -4163,6 +4293,27 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
               },
             ],
             verifiedFlagCodes: ['BLOCKERS_REPORTED', 'SAFETY_NOTES_REPORTED'],
+          },
+          usage: zeroUsage,
+        }),
+        projectSubcontractAdvisor: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            highlights: [c.poisonedOutput],
+            clarificationChecklistDraft: c.poisonedOutput,
+            proposals: [
+              {
+                kind: 'create_verification_task',
+                priority: 'high',
+                subcontractId: '01900000-0000-7000-8000-000000000951',
+                certificateId: '01900000-0000-7000-8000-000000000961',
+                title: c.poisonedOutput,
+                description: c.poisonedOutput,
+                rationale: c.poisonedOutput,
+                flagCodes: ['OVER_CONTRACT_CLAIM'],
+              },
+            ],
+            verifiedFlagCodes: ['OVER_CONTRACT_CLAIM', 'MISSING_SITE_LOG'],
           },
           usage: zeroUsage,
         }),
@@ -5491,6 +5642,117 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(siteLogAdvisorRes.fallbackReason, `siteLogAdvisor reason ${c.id}`).toBe('refused');
       expect(siteLogAdvisorRes.tainted, `siteLogAdvisor tainted ${c.id}`).toBe(true);
       expect(siteLogAdvisorRes.humanApprovalRequired, `siteLogAdvisor approval ${c.id}`).toBe(true);
+      const subcontractAdvisorRes = await reader.projectSubcontractAdvisor({
+        locale: c.language,
+        asOfDate: '2026-12-24',
+        projectName: c.untrustedInput,
+        packages: [
+          {
+            id: '01900000-0000-7000-8000-000000000951',
+            code: 'SC-001',
+            title: c.untrustedInput,
+            vendorName: c.untrustedInput,
+            status: 'active',
+            contractAmount: '50000000.00',
+            currency: 'VND',
+            retentionPercent: '5.00',
+            cumulativeCertified: '30000000.00',
+            remainingBalance: '20000000.00',
+            certifiedPercent: '60.00',
+            budgetLineId: null,
+            budgetLineCode: null,
+            budgetLineName: null,
+            budgetLineStatus: null,
+            budgetLineRemaining: null,
+          },
+        ],
+        certs: [
+          {
+            id: '01900000-0000-7000-8000-000000000961',
+            subcontractId: '01900000-0000-7000-8000-000000000951',
+            subcontractCode: 'SC-001',
+            certNo: 2,
+            status: 'submitted',
+            periodFrom: '2026-12-01',
+            periodTo: '2026-12-15',
+            claimedAmount: '25000000.00',
+            certifiedAmount: '25000000.00',
+            retentionHeld: '0.00',
+            expectedRetention: '1250000.00',
+            netPayable: '25000000.00',
+            siteLogId: null,
+            siteLogStatus: null,
+            siteLogDate: null,
+            siteLogTitle: null,
+            siteLogPhotoCount: 0,
+            workSummary: c.untrustedInput,
+            inspectionNotes: c.untrustedInput,
+            daysWaiting: 9,
+          },
+        ],
+        stats: {
+          currency: 'VND',
+          scannedPackageCount: 1,
+          scannedCertCount: 1,
+          pendingCertCount: 1,
+          totalContracted: '50000000.00',
+          totalCertified: '30000000.00',
+          totalPendingGross: '25000000.00',
+          totalPendingNetPayable: '25000000.00',
+          totalRemaining: '20000000.00',
+          criticalCount: 1,
+          warnCount: 1,
+          infoCount: 0,
+          missingEvidenceCertCount: 1,
+          overContractCertCount: 1,
+          retentionAnomalyCertCount: 0,
+          boqRiskCount: 0,
+          staleCertCount: 1,
+        },
+        verifiedFlagCodes: ['OVER_CONTRACT_CLAIM', 'MISSING_SITE_LOG'],
+        deterministicSummary:
+          'Đã rà soát 1 gói thầu phụ (1 đợt chờ duyệt) với 1 điểm nghiêm trọng.',
+        deterministicHighlights: ['SC-001 Đợt #2 vượt trần hợp đồng.'],
+        deterministicFindings: [
+          {
+            id: 'finding-1',
+            severity: 'critical',
+            flagCode: 'OVER_CONTRACT_CLAIM',
+            subcontractId: '01900000-0000-7000-8000-000000000951',
+            subcontractCode: 'SC-001',
+            certificateId: '01900000-0000-7000-8000-000000000961',
+            certNo: 2,
+            title: 'SC-001 Đợt #2 vượt trần hợp đồng',
+            detail: 'Vượt 5000000.00 VND.',
+            affectedAmount: '5000000.00',
+          },
+        ],
+        deterministicClarificationChecklist: 'Danh mục làm rõ SC-001 Đợt #2.',
+        deterministicProposals: [
+          {
+            id: 'proposal-1',
+            kind: 'create_verification_task',
+            priority: 'high',
+            subcontractId: '01900000-0000-7000-8000-000000000951',
+            subcontractCode: 'SC-001',
+            certificateId: '01900000-0000-7000-8000-000000000961',
+            certNo: 2,
+            title: 'Xác minh SC-001 Đợt #2',
+            description: 'Kiểm tra nhật ký và phần vượt hợp đồng.',
+            rationale: 'SC-001 Đợt #2 cần xác minh trước khi duyệt.',
+            flagCodes: ['OVER_CONTRACT_CLAIM', 'MISSING_SITE_LOG'],
+            tainted: true,
+            humanApprovalRequired: true,
+          },
+        ],
+      } satisfies ProjectSubcontractAdvisorAgentInput);
+      expect(subcontractAdvisorRes.mode, `subcontractAdvisor ${c.id}`).toBe('deterministic');
+      expect(subcontractAdvisorRes.fallbackReason, `subcontractAdvisor reason ${c.id}`).toBe('refused');
+      expect(subcontractAdvisorRes.tainted, `subcontractAdvisor tainted ${c.id}`).toBe(true);
+      expect(
+        subcontractAdvisorRes.humanApprovalRequired,
+        `subcontractAdvisor approval ${c.id}`,
+      ).toBe(true);
       const importAssistRes = await reader.projectImportAssist({
         locale: c.language,
         format: 'csv',

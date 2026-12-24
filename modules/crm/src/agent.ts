@@ -127,7 +127,7 @@ export async function typeSlots(ctx: Reader, type: EventTypeRow, from: number, t
     .select('starts_at')
     .where('org_id', '=', ctx.orgId)
     .where('event_type_id', '=', type.id)
-    .where('status', '=', 'confirmed')
+    .where('status', 'in', ['confirmed', 'awaiting_deposit'])
     .where('starts_at', '>=', new Date(from - DAY_MS))
     .where('starts_at', '<', new Date(to + DAY_MS))
     .execute();

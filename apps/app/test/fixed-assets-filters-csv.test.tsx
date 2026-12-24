@@ -47,7 +47,9 @@ vi.mock('../src/components/entity-switcher.tsx', () => ({
 
 vi.mock('../src/components/finance/capitalization-guard-panel.tsx', () => ({
   CAPITALIZATION_GUARD_ANCHOR_ID: 'capitalization-guard',
-  CapitalizationGuardPanel: () => <div data-testid="capitalization-guard-stub" />,
+  CapitalizationGuardPanel: ({ isGlobalOrg }: { isGlobalOrg?: boolean }) => (
+    <div data-testid="capitalization-guard-stub" data-pack={isGlobalOrg ? 'global' : 'vn'} />
+  ),
   isAuthorizedForReclassification: () => true,
 }));
 
@@ -596,13 +598,13 @@ describe('FixedAssetsPage SSR: filters, Global parity, motion, table region, and
       const html = await renderInOrg(<FixedAssetsPage />, '/global-demo/fixed-assets', locale, 'USD');
       expect(html).toContain('data-testid="fixed-assets-search"');
       expect(html).toContain('data-testid="fixed-assets-export-csv"');
-      expect(html).not.toContain('capitalization-guard');
+      expect(html).toContain('data-testid="capitalization-guard-stub" data-pack="global"');
       expect(html).not.toMatch(/Circular 45|Thông tư 45|TT45|TT 45|30M|30tr|CCDC|TSCĐ|\b(?:211|213|214|242)\b/);
     }
 
     // Org-switch slug guard: stale Global org.data must not apply on a VN route slug.
     const switchedToVn = await renderInOrg(<FixedAssetsPage />, '/vn-demo/fixed-assets', 'vi', 'VND');
-    expect(switchedToVn).toContain('capitalization-guard-stub');
+    expect(switchedToVn).toContain('data-testid="capitalization-guard-stub" data-pack="vn"');
     expect(switchedToVn).toContain('TK 242');
   });
 

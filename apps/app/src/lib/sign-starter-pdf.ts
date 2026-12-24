@@ -123,6 +123,11 @@ const HEADINGS: Record<SignStarterTemplateKind, string> = {
   goods_purchase: 'HOP DONG MUA BAN HANG HOA / GOODS PURCHASE AGREEMENT',
   business_cooperation: 'HOP DONG HOP TAC KINH DOANH / BUSINESS COOPERATION AGREEMENT',
   combined_acceptance_liquidation: 'BIEN BAN NGHIEM THU VA THANH LY GOP / COMBINED ACCEPTANCE & LIQUIDATION',
+  internal_advance_request: 'DE NGHI TAM UNG THANH TOAN NOI BO / INTERNAL ADVANCE APPROVAL',
+  employee_asset_handover: 'BIEN BAN BAN GIAO TAI SAN THIET BI / EMPLOYEE ASSET HANDOVER',
+  internal_employee_nda: 'CAM KET BAO MAT THONG TIN NHAN SU / INTERNAL EMPLOYEE NDA',
+  company_handbook_ack: 'XAC NHAN DA DOC VA TUAN THU NOI QUY / COMPANY HANDBOOK ACKNOWLEDGEMENT',
+  internal_signing_auth: 'GIAY UY QUYEN KY DUYET NOI BO / INTERNAL SIGNING AUTHORIZATION',
 };
 
 interface TextDraw {
@@ -189,17 +194,19 @@ export function buildOfflineStarterContractPdfBytes(input: SignContractDraftVari
     addLine(clause.body, { gapAfter: 6 });
   }
 
-  if (y - 120 < bottomY) nextPage();
+  if (y - 132 < bottomY) nextPage();
   const sigTop = y - 12;
   currentPage.push({ x: 72, y: sigTop, size: 10, bold: true, text: 'DAI DIEN BEN A / PARTY A' });
   currentPage.push({ x: 72, y: sigTop - 36, size: 9, text: '{{signature, r1}}' });
-  currentPage.push({ x: 72, y: sigTop - 58, size: 9, text: '{{date, r1}}' });
-  currentPage.push({ x: 72, y: sigTop - 80, size: 9.5, text: toPdfAscii(input.partyA.name).slice(0, 34) });
+  currentPage.push({ x: 72, y: sigTop - 56, size: 9, text: '{{date, r1}}' });
+  currentPage.push({ x: 72, y: sigTop - 74, size: 9, text: '{{text, r1}}' });
+  currentPage.push({ x: 72, y: sigTop - 92, size: 9.5, text: toPdfAscii(input.partyA.name).slice(0, 34) });
 
   currentPage.push({ x: 335, y: sigTop, size: 10, bold: true, text: 'DAI DIEN BEN B / PARTY B' });
   currentPage.push({ x: 335, y: sigTop - 36, size: 9, text: '{{signature, r2}}' });
-  currentPage.push({ x: 335, y: sigTop - 58, size: 9, text: '{{date, r2}}' });
-  currentPage.push({ x: 335, y: sigTop - 80, size: 9.5, text: toPdfAscii(input.partyB.name).slice(0, 34) });
+  currentPage.push({ x: 335, y: sigTop - 56, size: 9, text: '{{date, r2}}' });
+  currentPage.push({ x: 335, y: sigTop - 74, size: 9, text: '{{text, r2}}' });
+  currentPage.push({ x: 335, y: sigTop - 92, size: 9.5, text: toPdfAscii(input.partyB.name).slice(0, 34) });
 
   return encodeAsciiPdfPages(pages);
 }

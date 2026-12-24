@@ -63,7 +63,7 @@ import { dispatchOpenVyDrawer } from '../lib/home-vy.ts';
 import { closeMonths, defaultCloseMonth } from '../lib/month-close.ts';
 import { pollEvery, SAFETY_POLL_MS, useStreamLive } from '../lib/stream-hook.ts';
 
-const LINK_CLASS = 'inline-flex min-h-11 max-w-full items-center rounded-sm text-sm font-medium text-link whitespace-normal break-words hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';
+const LINK_CLASS = 'inline-flex min-h-11 pointer-coarse:min-h-11 max-w-full items-center rounded-sm text-sm font-medium text-link whitespace-normal break-words hover:underline focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring';
 const WRAP_BADGE_CLASS = 'h-auto max-w-full whitespace-normal text-left leading-snug';
 
 const KNOWN_FINDING_CODES = new Set<string>([
@@ -358,7 +358,7 @@ export function RiskControlView({ slug }: { slug: string }) {
               aria-label={t('periodLabel')}
               value={month}
               onChange={(event) => setMonth(event.target.value)}
-              className="min-h-11"
+              className="min-h-11 pointer-coarse:min-h-11"
               data-testid="risk-control-period-select"
             >
               {months.map((m) => (
@@ -371,7 +371,7 @@ export function RiskControlView({ slug }: { slug: string }) {
               <Button
                 type="button"
                 variant="outline"
-                className="min-h-11"
+                className="min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
                 onClick={openVyDrawer}
                 data-testid="risk-control-ask-vy"
               >
@@ -382,12 +382,16 @@ export function RiskControlView({ slug }: { slug: string }) {
         }
       />
 
-      <StatStrip columns={4} className="mb-4" data-testid="risk-control-stat-strip">
+      <p className="sr-only" role="status" aria-live="polite" data-testid="risk-control-live-status">
+        {!summaryQuery.isPending && summary ? t(`status.${summary.status}`) : ''}
+      </p>
+
+      <StatStrip columns={4} className="accounting-entry-reveal mb-4" data-testid="risk-control-stat-strip">
         <StatCard
           label={t('kpi.overallStatus')}
           value={
             hasSummaryError ? (
-              <Badge variant="destructive">{t('kpi.errorValue')}</Badge>
+              <Badge variant="destructive" className="accounting-status-badge">{t('kpi.errorValue')}</Badge>
             ) : summaryQuery.isPending ? (
               '...'
             ) : summary ? (
@@ -422,6 +426,7 @@ export function RiskControlView({ slug }: { slug: string }) {
                   {t('kpi.scoreOutOf100', { score: String(audit.score) })}
                 </span>
                 <Badge
+                  className="accounting-status-badge"
                   variant={statusBadgeVariant(
                     audit.riskBand === 'low_risk'
                       ? 'clean'
@@ -557,7 +562,9 @@ export function RiskControlView({ slug }: { slug: string }) {
             </Link>
           </div>
           {summaryQuery.isPending ? (
-            <TableSkeleton columns={6} rows={2} />
+            <div className="accounting-shimmer">
+              <TableSkeleton columns={6} rows={2} />
+            </div>
           ) : !hasSummaryError && summary ? (
             summary.duplicateInvoices.length === 0 ? (
               summary.purchaseInvoicesTruncated ? (
@@ -574,7 +581,12 @@ export function RiskControlView({ slug }: { slug: string }) {
             ) : (
               <div className="accounting-table-region">
               <Table
-                container={{ tabIndex: 0, role: 'region', 'aria-labelledby': duplicatesHeadingId }}
+                container={{
+                  tabIndex: 0,
+                  role: 'region',
+                  'aria-labelledby': duplicatesHeadingId,
+                  className: 'focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring',
+                }}
                 data-testid="risk-control-duplicates-table"
               >
                 <TableCaption className="sr-only">{t('sections.duplicates.title')}</TableCaption>
@@ -664,7 +676,9 @@ export function RiskControlView({ slug }: { slug: string }) {
             </Link>
           </div>
           {summaryQuery.isPending ? (
-            <TableSkeleton columns={5} rows={2} />
+            <div className="accounting-shimmer">
+              <TableSkeleton columns={5} rows={2} />
+            </div>
           ) : !hasSummaryError && summary ? (
             summary.highValueMissingTaxCode.length === 0 ? (
               summary.purchaseInvoicesTruncated ? (
@@ -685,7 +699,12 @@ export function RiskControlView({ slug }: { slug: string }) {
             ) : (
               <div className="accounting-table-region">
               <Table
-                container={{ tabIndex: 0, role: 'region', 'aria-labelledby': missingTaxCodeHeadingId }}
+                container={{
+                  tabIndex: 0,
+                  role: 'region',
+                  'aria-labelledby': missingTaxCodeHeadingId,
+                  className: 'focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring',
+                }}
                 data-testid="risk-control-missing-mst-table"
               >
                 <TableCaption className="sr-only">
@@ -781,14 +800,21 @@ export function RiskControlView({ slug }: { slug: string }) {
             </Link>
           </div>
           {summaryQuery.isPending ? (
-            <TableSkeleton columns={4} rows={2} />
+            <div className="accounting-shimmer">
+              <TableSkeleton columns={4} rows={2} />
+            </div>
           ) : !hasSummaryError && summary ? (
             summary.stalePendingProposals.length === 0 ? (
               <Empty title={t('sections.staleProposals.emptyTitle')} hint={t('sections.staleProposals.emptyBody')} />
             ) : (
               <div className="accounting-table-region">
               <Table
-                container={{ tabIndex: 0, role: 'region', 'aria-labelledby': staleProposalsHeadingId }}
+                container={{
+                  tabIndex: 0,
+                  role: 'region',
+                  'aria-labelledby': staleProposalsHeadingId,
+                  className: 'focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring',
+                }}
                 data-testid="risk-control-stale-proposals-table"
               >
                 <TableCaption className="sr-only">{t('sections.staleProposals.title')}</TableCaption>
@@ -846,7 +872,7 @@ export function RiskControlView({ slug }: { slug: string }) {
                   type="button"
                   variant="outline"
                   size="sm"
-                  className="h-auto min-h-11 max-w-full whitespace-normal py-2 text-left"
+                  className="h-auto min-h-11 pointer-coarse:min-h-11 max-w-full whitespace-normal py-2 text-left focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
                   onClick={handleExportDecree441Csv}
                   data-testid="risk-control-decree441-export-csv"
                 >
@@ -859,7 +885,7 @@ export function RiskControlView({ slug }: { slug: string }) {
             </div>
           </div>
           {crossAuditQuery.isPending ? (
-            <div className="grid gap-3 md:grid-cols-2" data-testid="risk-control-cross-audit-skeleton">
+            <div className="accounting-shimmer grid gap-3 md:grid-cols-2" data-testid="risk-control-cross-audit-skeleton">
               {TAX_RISK_PAIR_KEY_VALUES.map((key) => (
                 <CardSkeleton key={key} className="min-h-[102px]" />
               ))}
@@ -995,7 +1021,7 @@ export function RiskControlView({ slug }: { slug: string }) {
                                             ? t('decree441Drawer.categoryShortPayroll')
                                             : t('decree441Drawer.categoryShortPurchase'),
                                       })}
-                                      className="h-auto min-h-11 max-w-full whitespace-normal py-2 text-left text-xs"
+                                      className="h-auto min-h-11 pointer-coarse:min-h-11 max-w-full whitespace-normal py-2 text-left text-xs focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
                                       onClick={(event) => {
                                         if (isDecree441FindingCode(finding.code)) {
                                           handleOpenDecree441Checklist(findingKey, finding.code, event.currentTarget);

@@ -221,6 +221,12 @@ import {
   zProjectSiteLogApplyProposalResult,
 } from './projects-site-log-advisor.ts';
 import {
+  zProjectSubcontractAdvisorInput,
+  zProjectSubcontractAdvisorResult,
+  zProjectSubcontractApplyProposalInput,
+  zProjectSubcontractApplyProposalResult,
+} from './projects-subcontracts-advisor.ts';
+import {
   zProjectCostControlAuditInput,
   zProjectCostControlAuditResult,
   zProjectCostControlSummaryResult,
@@ -2622,6 +2628,12 @@ export const projectsContract = {
     deleteCert: oc
       .input(zProjectSubcontractCertDeleteInput.extend({ idempotencyKey: zId }))
       .output(zProjectSubcontractCertDeleteResult),
+    advisor: oc
+      .input(zProjectSubcontractAdvisorInput)
+      .output(zProjectSubcontractAdvisorResult),
+    applyProposal: oc
+      .input(zProjectSubcontractApplyProposalInput.extend({ idempotencyKey: zId }))
+      .output(zProjectSubcontractApplyProposalResult),
   },
   costControl: {
     summary: oc

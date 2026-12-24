@@ -104,8 +104,14 @@ export const LINE_WAKE_EVENTS: LineWakeRegistry = Object.freeze({
   'engage.quote_overdue': { scope: ENGAGE, fields: { quote_id: 'id', deal_id: 'id', valid_until: 'date', amount: 'amount', currency: WAKE_CURRENCIES } },
   // Confirmed sales order remaining unpaid past 24h (#12303, Wave E1): order id, confirmed date, amount, and currency word only (zero PII).
   'engage.order_unpaid': { scope: ENGAGE, fields: { order_id: 'id', confirmed_on: 'date', amount: 'amount', currency: WAKE_CURRENCIES } },
+  // Customer loyalty tier upgrade & near-next-tier signals (#12391, Wave F5): ids, decimal amount, currency word, and Vietnam day only (zero PII).
+  'engage.customer_tier_upgraded': { scope: ENGAGE, fields: { party_id: 'id', tier_id: 'id', ltv: 'amount', currency: WAKE_CURRENCIES, upgraded_on: 'date' } },
+  'engage.customer_near_tier': { scope: ENGAGE, fields: { party_id: 'id', next_tier_id: 'id', remaining: 'amount', currency: WAKE_CURRENCIES, as_of: 'date' } },
   'engage.booking_tomorrow': { scope: ENGAGE, fields: { booking_id: 'id', on: 'date' } },
   'engage.booking_no_show': { scope: ENGAGE, fields: { booking_id: 'id', event_type_id: 'id', on: 'date' } },
+  // Booking deposit pending and human-confirmed paid wakes (#12388, Wave F2): ids, date, decimal amount, currency word only (zero PII).
+  'engage.booking_deposit_pending': { scope: ENGAGE, fields: { booking_id: 'id', event_type_id: 'id', expires_on: 'date', amount: 'amount', currency: WAKE_CURRENCIES } },
+  'engage.booking_deposit_confirmed': { scope: ENGAGE, fields: { booking_id: 'id', event_type_id: 'id', paid_on: 'date', amount: 'amount', currency: WAKE_CURRENCIES } },
   'engage.email_campaign_sent': { scope: ENGAGE, fields: { campaign_id: 'id', sent_on: 'date' } },
   'engage.email_marketing_paused': { scope: ENGAGE, fields: { subject_id: 'id', paused_on: 'date' } },
   // Active topic gained confirmed subscribers this week with no published welcome template (#8187): topic id + Vietnam week Monday only.

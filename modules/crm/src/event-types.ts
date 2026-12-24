@@ -8,8 +8,18 @@
 // type, change its co-hosts or change how it assigns; a member who leads one still edits everything else.
 import { z } from 'zod';
 import { sql } from 'kysely';
-import { GOOGLE_CALENDAR_EVENTS_SCOPE, zEventTypeInput, zEventTypeSetActive, zEventTypeUpdate, type EventType, type EventTypeAssignment, type EventTypeInput } from '@ludy/kernel-contract';
+import {
+  BOOKING_DEPOSIT_HOLD_DEFAULT,
+  GOOGLE_CALENDAR_EVENTS_SCOPE,
+  zEventTypeInput,
+  zEventTypeSetActive,
+  zEventTypeUpdate,
+  type EventType,
+  type EventTypeAssignment,
+  type EventTypeInput,
+} from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
+import { money } from '@ludy/l10n-vn';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -36,6 +46,10 @@ const COLUMNS = [
   'assignment',
   'co_host_user_ids',
   'due_back_days',
+  'deposit_required',
+  'deposit_amount',
+  'deposit_currency',
+  'deposit_hold_minutes',
   'active',
   'created_at',
   'updated_at',
@@ -58,6 +72,10 @@ interface Row {
   assignment: EventTypeAssignment;
   co_host_user_ids: string[];
   due_back_days: number | null;
+  deposit_required: boolean;
+  deposit_amount: string | null;
+  deposit_currency: string;
+  deposit_hold_minutes: number;
   active: boolean;
   created_at: Date | string;
   updated_at: Date | string;
@@ -81,29 +99,49 @@ function view(r: Row): EventType {
     assignment: r.assignment,
     coHostUserIds: r.co_host_user_ids,
     dueBackDays: r.due_back_days,
+    depositRequired: r.deposit_required,
+    depositAmount: r.deposit_required && r.deposit_amount !== null ? money(r.deposit_amount).toFixed(0) : null,
+    depositCurrency: 'VND',
+    depositHoldMinutes: r.deposit_hold_minutes,
     active: r.active,
     createdAt: new Date(r.created_at).toISOString(),
     updatedAt: new Date(r.updated_at).toISOString(),
   };
 }
 
-const columnsOf = (input: EventTypeInput) => ({
-  slug: input.slug,
-  title: input.title,
-  description: input.description?.trim() || null,
-  duration_min: input.durationMin,
-  buffer_before_min: input.bufferBeforeMin,
-  buffer_after_min: input.bufferAfterMin,
-  min_notice_min: input.minNoticeMin,
-  horizon_days: input.horizonDays,
-  daily_limit: input.dailyLimit,
-  location_kind: input.locationKind,
-  location_value: input.locationValue?.trim() || null,
-  host_user_id: input.hostUserId,
-  assignment: input.assignment,
-  co_host_user_ids: input.coHostUserIds,
-  due_back_days: input.dueBackDays,
-});
+const columnsOf = (input: EventTypeInput, before?: Row) => {
+  const keepDeposit = before !== undefined && input.depositRequired === undefined;
+  const depositRequired = keepDeposit ? before.deposit_required : input.depositRequired === true;
+  const depositAmount = keepDeposit
+    ? before.deposit_amount
+    : depositRequired && input.depositAmount
+      ? money(input.depositAmount).toFixed(0)
+      : null;
+  const depositHoldMinutes = keepDeposit
+    ? (input.depositHoldMinutes ?? before.deposit_hold_minutes)
+    : (input.depositHoldMinutes ?? BOOKING_DEPOSIT_HOLD_DEFAULT);
+  return {
+    slug: input.slug,
+    title: input.title,
+    description: input.description?.trim() || null,
+    duration_min: input.durationMin,
+    buffer_before_min: input.bufferBeforeMin,
+    buffer_after_min: input.bufferAfterMin,
+    min_notice_min: input.minNoticeMin,
+    horizon_days: input.horizonDays,
+    daily_limit: input.dailyLimit,
+    location_kind: input.locationKind,
+    location_value: input.locationValue?.trim() || null,
+    host_user_id: input.hostUserId,
+    assignment: input.assignment,
+    co_host_user_ids: input.coHostUserIds,
+    due_back_days: input.dueBackDays,
+    deposit_required: depositRequired,
+    deposit_amount: depositAmount,
+    deposit_currency: 'VND',
+    deposit_hold_minutes: depositHoldMinutes,
+  };
+};
 
 function userOf(actor: QueryContext['actor']): string {
   if (actor.type !== 'user') throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới thực hiện được việc này');
@@ -258,7 +296,7 @@ export const eventTypeUpdate = defineCommand({
     if (!(await slugFree(ctx, fields.slug, eventTypeId))) throw slugTaken(fields.slug);
     const row = await ctx.trx
       .updateTable('ludy_crm.event_type')
-      .set({ ...columnsOf(fields), updated_by: userId, updated_at: ctx.now })
+      .set({ ...columnsOf(fields, before), updated_by: userId, updated_at: ctx.now })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', eventTypeId)
       .returning(COLUMNS)

@@ -144,7 +144,7 @@ export function AddBankNumberDialog({
             <Input
               {...control}
               autoFocus
-              className="font-mono"
+              className="font-mono max-md:min-h-11 pointer-coarse:min-h-11"
               inputMode="numeric"
               autoComplete="off"
               placeholder={t('numberPlaceholder')}
@@ -161,6 +161,7 @@ export function AddBankNumberDialog({
           {(control) => (
             <NativeSelect
               {...control}
+              className="max-md:min-h-11 pointer-coarse:min-h-11"
               value={bankAccount}
               onChange={(e) => {
                 setBankAccount(e.target.value);
@@ -186,6 +187,7 @@ export function AddBankNumberDialog({
             {(control) => (
               <NativeSelect
                 {...control}
+                className="max-md:min-h-11 pointer-coarse:min-h-11"
                 value={legalEntityId}
                 onChange={(e) => {
                   setLegalEntityId(e.target.value);
@@ -302,65 +304,90 @@ export function BankAccountNumbersCard({
   const loading = !orgMatchesSlug || numbers.isLoading || chart.isLoading || entities.isLoading;
   const failure = numbers.error ?? chart.error ?? entities.error;
   return (
-    <Card className="block p-4" role="region" aria-label={t('title')}>
+    <Card className="accounting-entry-reveal block p-4" role="region" aria-label={t('title')}>
       <p className="text-sm font-medium text-muted-foreground">{t('title')}</p>
       <p className="mt-2 text-sm text-muted-foreground">{t('intro')}</p>
+      <p className="sr-only" role="status" aria-live="polite" data-testid="bank-account-numbers-live-status" />
       {loading ? (
-        <RowsSkeleton />
+        <div aria-busy="true" className="accounting-shimmer" data-testid="bank-account-numbers-skeleton">
+          <RowsSkeleton />
+        </div>
       ) : failure ? (
-        <ErrorText>{errorMessage(failure)}</ErrorText>
+        <div className="accounting-panel-reveal mt-3">
+          <ErrorText>{errorMessage(failure)}</ErrorText>
+        </div>
       ) : (
         <>
           {scopedNumbers.length === 0 ? (
-            <p className="mt-3 text-sm text-subtle-foreground">{t('none')}</p>
+            <p className="accounting-panel-reveal mt-3 text-sm text-subtle-foreground">{t('none')}</p>
           ) : (
-            <ul className="mt-3 divide-y">
-              {scopedNumbers.map((n) => (
-                <li key={n.id} className="flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
-                  <p className="text-foreground">
-                    <span className="font-mono">{n.accountNumber}</span> <span className="text-subtle-foreground">{t('on', { account: n.bankAccount })}</span>
-                    {entityNames.size > 1 && <span className="text-subtle-foreground"> · {entityNames.get(n.legalEntityId) ?? ''}</span>}
-                  </p>
-                  <span className="text-subtle-foreground">{n.bankCode ? (bankLabelOf(n.bankCode) ?? n.bankCode) : t('noBank')}</span>
-                  <Button type="button" variant="ghost" size="sm" className="max-md:min-h-11 pointer-coarse:min-h-11" onClick={() => setChanging(n)} aria-label={t('changeBankOf', { number: n.accountNumber })}>
-                    {t('changeBank')}
-                  </Button>
-                  <ConfirmDialog
-                    destructive
-                    disabled={clear.isPending}
-                    onOpenChange={(open) => {
-                      if (open) confirmedRemoveRef.current = false;
-                    }}
-                    finalFocus={() => (confirmedRemoveRef.current ? (addButtonRef.current ?? true) : true)}
-                    title={t('removeConfirmTitle')}
-                    description={t('removeConfirmDesc', { number: n.accountNumber })}
-                    confirm={t('removeConfirmBtn')}
-                    render={
-                      <Button
-                        loading={clear.isPending && clear.variables?.id === n.id}
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        className="max-md:min-h-11 pointer-coarse:min-h-11"
-                        aria-label={t('removeOf', { number: n.accountNumber })}
-                      />
-                    }
-                    onConfirm={() => {
-                      if (!clear.isPending) {
-                        confirmedRemoveRef.current = true;
-                        clear.mutate({ id: n.id, idempotencyKey: crypto.randomUUID() });
+            <div className="accounting-table-region">
+              <ul className="mt-3 divide-y">
+                {scopedNumbers.map((n) => (
+                  <li key={n.id} className="flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
+                    <p className="text-foreground">
+                      <span className="font-mono">{n.accountNumber}</span> <span className="text-subtle-foreground">{t('on', { account: n.bankAccount })}</span>
+                      {entityNames.size > 1 && <span className="text-subtle-foreground"> · {entityNames.get(n.legalEntityId) ?? ''}</span>}
+                    </p>
+                    <span className="text-subtle-foreground">{n.bankCode ? (bankLabelOf(n.bankCode) ?? n.bankCode) : t('noBank')}</span>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="max-md:min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
+                      onClick={() => setChanging(n)}
+                      aria-label={t('changeBankOf', { number: n.accountNumber })}
+                    >
+                      {t('changeBank')}
+                    </Button>
+                    <ConfirmDialog
+                      destructive
+                      disabled={clear.isPending}
+                      onOpenChange={(open) => {
+                        if (open) confirmedRemoveRef.current = false;
+                      }}
+                      finalFocus={() => (confirmedRemoveRef.current ? (addButtonRef.current ?? true) : true)}
+                      title={t('removeConfirmTitle')}
+                      description={t('removeConfirmDesc', { number: n.accountNumber })}
+                      confirm={t('removeConfirmBtn')}
+                      render={
+                        <Button
+                          loading={clear.isPending && clear.variables?.id === n.id}
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          className="max-md:min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
+                          aria-label={t('removeOf', { number: n.accountNumber })}
+                        />
                       }
-                    }}
-                  >
-                    {t('remove')}
-                  </ConfirmDialog>
-                </li>
-              ))}
-            </ul>
+                      onConfirm={() => {
+                        if (!clear.isPending) {
+                          confirmedRemoveRef.current = true;
+                          clear.mutate({ id: n.id, idempotencyKey: crypto.randomUUID() });
+                        }
+                      }}
+                    >
+                      {t('remove')}
+                    </ConfirmDialog>
+                  </li>
+                ))}
+              </ul>
+            </div>
           )}
-          {clear.error && <ErrorText>{errorMessage(clear.error)}</ErrorText>}
+          {clear.error && (
+            <div className="accounting-panel-reveal mt-2">
+              <ErrorText>{errorMessage(clear.error)}</ErrorText>
+            </div>
+          )}
           <div className="mt-4">
-            <Button ref={addButtonRef} type="button" variant="outline" size="sm" onClick={() => setAdding(true)}>
+            <Button
+              ref={addButtonRef}
+              type="button"
+              variant="outline"
+              size="sm"
+              className="max-md:min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
+              onClick={() => setAdding(true)}
+            >
               {t('addTitle')}
             </Button>
           </div>

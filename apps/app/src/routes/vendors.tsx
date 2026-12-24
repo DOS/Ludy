@@ -44,7 +44,7 @@ function DefaultAccount({ vendor, accounts, canManage }: { vendor: { id: string;
     <>
       <NativeSelect
         size="sm"
-        className="w-56"
+        className="w-56 max-md:min-h-11 pointer-coarse:min-h-11"
         value={vendor.defaultAccount ?? ''}
         disabled={set.isPending}
         aria-label={t('defaultAccountOf', { name: vendor.name })}
@@ -71,7 +71,7 @@ function DuplicateHints({ canManage }: { canManage: boolean }) {
   if (!hints.data || hints.data.length === 0) return null;
   const label = (p: { name: string; taxCode: string | null }) => (p.taxCode ? `${p.name} (${p.taxCode})` : p.name);
   return (
-    <section aria-label={t('hintsTitle')} className="mb-4 rounded-xl border bg-card p-4">
+    <section aria-label={t('hintsTitle')} className="accounting-panel-reveal mb-4 rounded-xl border bg-card p-4">
       <h2 className="text-sm font-medium text-foreground">{t('hintsTitle')}</h2>
       <p className="mb-2 text-xs text-subtle-foreground">{t('hintsIntro')}</p>
       <ul className="flex flex-col gap-2 text-sm">
@@ -92,7 +92,7 @@ function DuplicateHints({ canManage }: { canManage: boolean }) {
                     type="button"
                     variant="outline"
                     size="sm"
-                    className="min-h-11"
+                    className="min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
                     loading={mark.isPending && mark.variables?.partyId === h.duplicate.id}
                     disabled={mark.isPending}
                     data-testid="vendor-duplicate-merge"
@@ -162,26 +162,26 @@ function VendorRow({
                 type="button"
                 variant="ghost"
                 size="sm"
-                className="min-h-11"
+                className="min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
                 onClick={() => setConfirmOpen(true)}
                 aria-label={tc('actionOf', { name: vendor.name })}
               >
                 {tc('action')}
               </Button>
               {!editing && (
-                <Button variant="ghost" size="sm" className="min-h-11" onClick={() => setEditing(true)} aria-label={t('editOf', { name: vendor.name })}>
+                <Button variant="ghost" size="sm" className="min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring" onClick={() => setEditing(true)} aria-label={t('editOf', { name: vendor.name })}>
                   {t('edit')}
                 </Button>
               )}
               {/* A supplier's bank accounts (#3113): owners and admins only; the number is sealed and never shown. */}
               {canManage && (
-                <Button variant="ghost" size="sm" className="min-h-11" onClick={() => setBankOpen((o) => !o)} aria-expanded={bankOpen} aria-label={t('bank.openOf', { name: vendor.name })} data-testid="vendor-bank-open">
+                <Button variant="ghost" size="sm" className="min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring" onClick={() => setBankOpen((o) => !o)} aria-expanded={bankOpen} aria-label={`${t('bank.open')}: ${vendor.name}`} data-testid="vendor-bank-open">
                   {t('bank.open')}
                 </Button>
               )}
               {/* The party's notes (#1671), beside its other actions. */}
               {notesInstalled() && (
-                <Button variant="ghost" size="sm" className="min-h-11" onClick={() => setNotesOpen((o) => !o)} aria-expanded={notesOpen} aria-label={tn('panel.toggleOf', { name: vendor.name })}>
+                <Button variant="ghost" size="sm" className="min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring" onClick={() => setNotesOpen((o) => !o)} aria-expanded={notesOpen} aria-label={tn('panel.toggleOf', { name: vendor.name })}>
                   {tn('panel.title')}
                 </Button>
               )}
@@ -201,26 +201,32 @@ function VendorRow({
       {editing && (
         <TableRow>
           <TableCell colSpan={columns} className="py-3">
-            <EditParty party={vendor} ns="vendors" onDone={() => setEditing(false)} />
-            {canManage && (
-              <div className="mt-4 border-t pt-3">
-                <MergeParty party={vendor} others={others} ns="vendors" />
-              </div>
-            )}
+            <div className="accounting-panel-reveal">
+              <EditParty party={vendor} ns="vendors" onDone={() => setEditing(false)} />
+              {canManage && (
+                <div className="mt-4 border-t pt-3">
+                  <MergeParty party={vendor} others={others} ns="vendors" />
+                </div>
+              )}
+            </div>
           </TableCell>
         </TableRow>
       )}
       {bankOpen && canManage && (
         <TableRow>
           <TableCell colSpan={columns} className="py-3">
-            <SupplierBankPanel partyId={vendor.id} canErase={isOwner} />
+            <div className="accounting-panel-reveal">
+              <SupplierBankPanel partyId={vendor.id} canErase={isOwner} />
+            </div>
           </TableCell>
         </TableRow>
       )}
       {notesOpen && (
         <TableRow>
           <TableCell colSpan={columns} className="py-3">
-            <RecordNotesPanel slug={slug} target={{ targetType: 'kernel.party', targetId: vendor.id }} headingId={`notes-${vendor.id}`} label={tn('panel.toggleOf', { name: vendor.name })} />
+            <div className="accounting-panel-reveal">
+              <RecordNotesPanel slug={slug} target={{ targetType: 'kernel.party', targetId: vendor.id }} headingId={`notes-${vendor.id}`} label={tn('panel.toggleOf', { name: vendor.name })} />
+            </div>
           </TableCell>
         </TableRow>
       )}
@@ -392,7 +398,7 @@ function VendorsPageBody({ legalEntityId }: { legalEntityId: string | undefined 
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-3">
           <div className="w-full max-w-sm">
-            <Input type="search" placeholder={searchLabel} aria-label={searchLabel} value={q} maxLength={100} onChange={(e) => setQ(e.target.value)} />
+            <Input type="search" placeholder={searchLabel} aria-label={searchLabel} value={q} maxLength={100} className="max-md:min-h-11 pointer-coarse:min-h-11" onChange={(e) => setQ(e.target.value)} />
           </div>
           <div
             className="flex flex-wrap items-center gap-1.5"
@@ -409,7 +415,7 @@ function VendorsPageBody({ legalEntityId }: { legalEntityId: string | undefined 
                   size="sm"
                   variant={active ? 'default' : 'outline'}
                   aria-pressed={active}
-                  className="gap-1.5 max-md:min-h-11"
+                  className="gap-1.5 max-md:min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
                   onClick={() => setHygieneFilter(choice)}
                   data-testid={`vendors-filter-${choice}`}
                 >
@@ -432,7 +438,7 @@ function VendorsPageBody({ legalEntityId }: { legalEntityId: string | undefined 
           type="button"
           variant="outline"
           size="sm"
-          className="max-md:min-h-11"
+          className="max-md:min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
           disabled={vendors.isPending || Boolean(vendors.isPlaceholderData) || filteredRows.length === 0}
           aria-label={t('csv.exportAria')}
           onClick={handleExportCsv}
@@ -441,9 +447,16 @@ function VendorsPageBody({ legalEntityId }: { legalEntityId: string | undefined 
           {t('csv.exportButton')}
         </Button>
       </div>
+      <p className="sr-only" role="status" aria-live="polite" data-testid="vendors-live-status">
+        {!vendors.isPending && !vendors.error && rows.length === 0
+          ? isGlobalOrg
+            ? t('filters.summaryAllGlobal', { count: 0, missingTaxCount: 0, missingAccountCount: 0 })
+            : t('filters.summaryAll', { count: 0, missingTaxCount: 0, missingAccountCount: 0 })
+          : ''}
+      </p>
       {rows.length > 0 && (
         <div
-          className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/30 px-3 py-2 text-xs text-muted-foreground"
+          className="accounting-panel-reveal mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/30 px-3 py-2 text-xs text-muted-foreground"
           data-testid="vendors-loaded-summary"
         >
           <p role="status" aria-live="polite" data-testid="vendors-filter-summary">
@@ -453,43 +466,58 @@ function VendorsPageBody({ legalEntityId }: { legalEntityId: string | undefined 
         </div>
       )}
       {vendors.isPending ? (
-        <TableSkeleton columns={head.length} />
+        <div aria-busy="true" className="accounting-shimmer" data-testid="vendors-skeleton">
+          <TableSkeleton columns={head.length} />
+        </div>
       ) : vendors.error && rows.length === 0 ? (
-        <LoadError error={vendors.error} refetch={vendors.refetch} isFetching={vendors.isFetching} />
+        <div className="accounting-panel-reveal">
+          <LoadError error={vendors.error} refetch={vendors.refetch} isFetching={vendors.isFetching} />
+        </div>
       ) : rows.length === 0 ? (
-        term ? (
-          <Empty title={t('noMatch')} />
-        ) : (
-          <Empty
-            title={t('empty')}
-            hint={isGlobalOrg ? t('global.emptyHint') : t('emptyHint')}
-            action={
-              <Link to="/$slug/inbox" params={{ slug }} className={buttonVariants({ variant: 'outline', className: 'min-h-11' })}>
-                {t('openInbox')}
-              </Link>
-            }
-          />
-        )
-      ) : (
-        <>
-          {filteredRows.length === 0 ? (
+        <div className="accounting-entry-reveal">
+          {term ? (
+            <Empty title={t('noMatch')} />
+          ) : (
             <Empty
-              compact
-              title={t('filters.noMatch')}
-              hint={vendors.hasNextPage ? t('filters.noMatchMoreHint') : undefined}
+              title={t('empty')}
+              hint={isGlobalOrg ? t('global.emptyHint') : t('emptyHint')}
               action={
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  className="min-h-11"
-                  onClick={() => setHygieneFilter('all')}
-                  data-testid="vendors-filter-reset"
+                <Link
+                  to="/$slug/inbox"
+                  params={{ slug }}
+                  className={buttonVariants({
+                    variant: 'outline',
+                    className: 'min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring',
+                  })}
                 >
-                  {t('filters.reset')}
-                </Button>
+                  {t('openInbox')}
+                </Link>
               }
             />
+          )}
+        </div>
+      ) : (
+        <div className="accounting-entry-reveal">
+          {filteredRows.length === 0 ? (
+            <div className="accounting-panel-reveal">
+              <Empty
+                compact
+                title={t('filters.noMatch')}
+                hint={vendors.hasNextPage ? t('filters.noMatchMoreHint') : undefined}
+                action={
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
+                    onClick={() => setHygieneFilter('all')}
+                    data-testid="vendors-filter-reset"
+                  >
+                    {t('filters.reset')}
+                  </Button>
+                }
+              />
+            </div>
           ) : (
             <div className="accounting-table-region accounting-stacked-cv">
               <DataTable head={head} stacked>
@@ -511,20 +539,20 @@ function VendorsPageBody({ legalEntityId }: { legalEntityId: string | undefined 
             </div>
           )}
           {vendors.error && (
-            <div className="mt-3">
+            <div className="accounting-panel-reveal mt-3">
               <LoadError error={vendors.error} refetch={vendors.refetch} isFetching={vendors.isFetching} />
             </div>
           )}
           {vendors.hasNextPage && (
             <div className="mt-3 flex flex-wrap items-center gap-3">
-              <p className="text-xs text-muted-foreground" role="status" data-testid="vendors-more-status">
+              <p className="text-xs text-muted-foreground" role="status" aria-live="polite" data-testid="vendors-more-status">
                 {t('more', { count: rows.length })}
               </p>
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
-                className="min-h-11"
+                className="min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
                 loading={vendors.isFetchingNextPage}
                 disabled={vendors.isFetchingNextPage}
                 onClick={() => void vendors.fetchNextPage()}
@@ -534,7 +562,7 @@ function VendorsPageBody({ legalEntityId }: { legalEntityId: string | undefined 
               </Button>
             </div>
           )}
-        </>
+        </div>
       )}
     </PageCanvas>
   );

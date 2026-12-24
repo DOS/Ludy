@@ -141,6 +141,8 @@ import {
   type EmailWriterBlock,
   type LandingPageAiDraftCheckResult,
   type LandingPageAiDraftInput,
+  type PromoCopyAiDraftCheckResult,
+  type PromoCopyAiDraftInput,
   type ScheduleReading,
   type ScheduleWindow,
   type SchedulingReader,
@@ -218,11 +220,12 @@ import type { z } from 'zod';
 import type { CompanyCandidates, ConversationAutoDraft, ConversationTaskTitleSourceOutput, QuoteDecided, zAgentBudget, zAgentTemplate, zAiMeter, zAiUsageReport, zSignEnvelopeDetail, zSignTemplateDetail, zTask } from '@ludy/kernel-contract';
 import { attestSentQuoteLogoPdf, buildOrderShipmentRecommendation, readLogoImage, renderQuotePdf, selectFreshShippingQuoteCandidates, type DealInsightsSourceOutput, type EnrichmentAiSourceOutput, type FollowupSource, type MeetingBriefSource, type QuoteDocumentData, type SuggestedSlots } from '@ludy/mod-crm';
 import type { MeetingResults, MeetingPortalUpdateSource, Notes, Transcript } from '@ludy/kernel-contract';
-import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectBudgetHealthInputsSource, ProjectCommsAiDigestSource, ProjectCommsCheckinBlockerSummarySource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectMetaFieldsAiSchemaSource, ProjectOkrRiskBriefInputs, ProjectCashGapBriefInputs, ProjectExpenseCostAuditSource, ProjectTimeBillingAuditSource, ProjectChangeOrderDraftSource, ProjectMessengerThreadActionsSource, ProjectRetainerAdvisorInputs, ProjectPortfolioMarginAuditInputs, ProjectRetainerMonthEndBriefInputs, ProjectsMobileDailyBriefStatus, ProjectHandoverVyClientSummarySource, ProjectHandoverVyRetrospectiveSource, ProjectTaskBulkTriageSource, SopPlaybookAdvisorInputs, ProjectCrmKickoffPlanSource, ProjectPortalFeedbackDigestSource, ProjectPortalReplyDraftSource, ProjectPortalDocReminderSource, ProjectEsignHandoffVyDraftSource, ProjectClientDeliveryBriefSource, ProjectPortalStatusDraftSource, ProjectPortfolioExecutiveBriefInputs, ProjectTriageAssistSource, ProjectTriageResolutionDraftSource, ProjectTriageThreadExtractSource, ProjectTriageVyInputsSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource, ProjectPortalCashCsatVySource, PortalNotificationVyDraftSource, ProjectWorkOrderDraftBriefSource, ProjectWorkOrderAuditSubmissionSource, ProjectCostControlAuditSource, ProjectBoqAdvisorInputsSource, ProjectWarrantyAdvisorSource, ProjectProofAdvisorSource, ProjectSiteLogAdvisorSource, ProjectImportAssistSource, ProjectVoiceCaptureContextSource } from '@ludy/mod-projects';
+import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectBudgetHealthInputsSource, ProjectCommsAiDigestSource, ProjectCommsCheckinBlockerSummarySource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectMetaFieldsAiSchemaSource, ProjectOkrRiskBriefInputs, ProjectCashGapBriefInputs, ProjectExpenseCostAuditSource, ProjectTimeBillingAuditSource, ProjectChangeOrderDraftSource, ProjectMessengerThreadActionsSource, ProjectRetainerAdvisorInputs, ProjectPortfolioMarginAuditInputs, ProjectRetainerMonthEndBriefInputs, ProjectsMobileDailyBriefStatus, ProjectHandoverVyClientSummarySource, ProjectHandoverVyRetrospectiveSource, ProjectTaskBulkTriageSource, SopPlaybookAdvisorInputs, ProjectCrmKickoffPlanSource, ProjectPortalFeedbackDigestSource, ProjectPortalReplyDraftSource, ProjectPortalDocReminderSource, ProjectEsignHandoffVyDraftSource, ProjectClientDeliveryBriefSource, ProjectPortalStatusDraftSource, ProjectPortfolioExecutiveBriefInputs, ProjectTriageAssistSource, ProjectTriageResolutionDraftSource, ProjectTriageThreadExtractSource, ProjectTriageVyInputsSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource, ProjectPortalCashCsatVySource, PortalNotificationVyDraftSource, ProjectWorkOrderDraftBriefSource, ProjectWorkOrderAuditSubmissionSource, ProjectCostControlAuditSource, ProjectBoqAdvisorInputsSource, ProjectWarrantyAdvisorSource, ProjectProofAdvisorSource, ProjectSiteLogAdvisorSource, ProjectSubcontractAdvisorSource, ProjectImportAssistSource, ProjectVoiceCaptureContextSource } from '@ludy/mod-projects';
 import { enrichMeetingSignalMatchSource, starterPlaybookSopNotes } from '@ludy/mod-projects';
 import { sql } from 'kysely';
 import { AiBudgetExhaustedError, GITHUB_ISSUE_MATCH_CANDIDATES_MAX, withAiScope, type AiMeter, type BriefFacts, type BriefResult, type ProjectGithubIssueMatchCandidateInput, type ProjectTriageThreadAiPort, type WeeklyFacts, type WeeklyResult } from '@ludy/agent';
 import { IntentCache, matchContacts, suggestIntents, type ConversationAi, type ConversationReader } from './conversations-ai.ts';
+import { loyaltyAi, suggestLoyaltyCampaignForOrg, suggestLoyaltyMessageForParty } from './loyalty-ai.ts';
 import { conversationTaskTitleAi, suggestConversationTaskTitleWithDy } from './conversation-task-ai.ts';
 import { suggestCompanies, type CompanyAi } from './contact-company-ai.ts';
 import { wordReminder, type ReminderAi } from './payment-reminder-ai.ts';
@@ -493,12 +496,13 @@ import { meetingResearchAi, prepareMeetingResearch } from './crm-meeting-researc
 import { contactProfileExtractAi, extractContactProfileWithDy } from './contact-profile-ai.ts';
 import { crmEnrichmentAi, prioritizeCrmEnrichmentWithDy } from './crm-enrichment-ai.ts';
 import { crmCustomFieldsAi, suggestCrmCustomFieldsWithDy } from './crm-custom-fields-ai.ts';
-import type { CrmCustomFieldSuggestSource } from '@ludy/mod-crm';
+import type { AttributionBriefSourceOutput, CrmCustomFieldSuggestSource, PromoAiStatusResult } from '@ludy/mod-crm';
 import {
   crmEnrichmentSignatureAi,
   runCrmEnrichmentSignatureRefinement,
 } from './crm-enrichment-signature.ts';
 import { pipelineInsightsAi, summarizePipelineInsightsWithDy } from './crm-pipeline-insights-ai.ts';
+import { attributionBriefAi, summarizeAttributionBriefWithUy } from './crm-attribution-brief-ai.ts';
 import { runContactHygiene, runCrmEnrichmentPreview, runCrmHygieneSummary } from './crm-enrichment-preview.ts';
 import { createMxHealthChecker } from './crm-enrichment-mx.ts';
 import { createEnrichmentConnectorService } from './crm-enrichment-connector.ts';
@@ -537,6 +541,10 @@ import {
   prepareProjectSiteLogAdvisor,
   projectSiteLogAdvisorAi,
 } from './project-site-log-advisor-ai.ts';
+import {
+  prepareProjectSubcontractAdvisor,
+  projectSubcontractAdvisorAi,
+} from './project-subcontracts-advisor-ai.ts';
 import {
   prepareProjectImportAssist,
   projectImportAssistAi,
@@ -638,6 +646,8 @@ import { prepareProjectDeliveryInsights, projectDeliveryInsightsAi } from './pro
 import { quoteAi, suggestQuoteForDeal } from './quote-ai.ts';
 import { chatOrderAi, suggestChatOrderForConversation } from './chat-order-ai.ts';
 import { draftOrderPaymentReminderForOrder, orderPaymentAi } from './order-payment-ai.ts';
+import { bookingDepositAi, draftBookingDepositReminderForBooking } from './booking-deposit-ai.ts';
+import { customerPortalAi, suggestCustomerPortalForConversation } from './customer-portal-ai.ts';
 import {
   analyzeSignAuditReadiness,
   analyzeSignPacketConsistency,
@@ -890,6 +900,8 @@ export type SocialDrafter = Pick<SocialWriter, 'draft' | 'rewrite'> &
     mineFaqSuggestions?: (input: InboxFaqMiningInput) => Promise<InboxFaqMiningCheckResult>;
     // Uy's campaign landing page copy draft (#12123), through the same endpoint and budget meter.
     draftLandingPage?: (input: LandingPageAiDraftInput) => Promise<LandingPageAiDraftCheckResult>;
+    // Uy's margin-safe promo & voucher campaign copy draft (#12387, Wave F1), through the same endpoint and budget meter.
+    draftPromoCopy?: (input: PromoCopyAiDraftInput) => Promise<PromoCopyAiDraftCheckResult>;
   };
 
 // A stored file as the vision reads take it: the row's reference, hash and recorded size.
@@ -2164,6 +2176,27 @@ export function createRpcHandler(
       : null,
     suggestionBudget(),
   );
+  const loyaltyCoworker = loyaltyAi(
+    conversationReader?.loyaltyMessageWords || conversationReader?.loyaltyCampaignWords
+      ? {
+          ...(conversationReader.loyaltyMessageWords ? { loyaltyMessageWords: conversationReader.loyaltyMessageWords.bind(conversationReader) } : {}),
+          ...(conversationReader.loyaltyCampaignWords ? { loyaltyCampaignWords: conversationReader.loyaltyCampaignWords.bind(conversationReader) } : {}),
+        }
+      : null,
+    suggestionBudget(),
+  );
+  const bookingDepositCoworker = bookingDepositAi(
+    conversationReader?.bookingDepositReminderWords
+      ? { bookingDepositReminderWords: conversationReader.bookingDepositReminderWords.bind(conversationReader) }
+      : null,
+    suggestionBudget(),
+  );
+  const customerPortalCoworker = customerPortalAi(
+    conversationReader?.customerPortalSuggestWords
+      ? { customerPortalSuggestWords: conversationReader.customerPortalSuggestWords.bind(conversationReader) }
+      : null,
+    suggestionBudget(),
+  );
 
   // The sales coworker's draft of the follow-up message for a "Cần theo dõi" step (#3101): the same reader and model, a budget of its own. It is told only the reason of the step and a hint, never a fact
   // of the deal; the facts and the link are composed by code, and what it answers is a text for the person to read, edit and send. Nothing is stored or sent.
@@ -2210,6 +2243,11 @@ export function createRpcHandler(
   // Dy's optional pipeline conversion funnel & lost-reason insights (#9084): strictly zero-PII aggregates, sharing drafts' rate budget.
   const pipelineInsightsCoworker = pipelineInsightsAi(
     conversationReader?.summarizePipelineInsights ? { summarizePipelineInsights: conversationReader.summarizePipelineInsights.bind(conversationReader) } : null,
+    drafts,
+  );
+  // Uy's monthly cross-channel attribution & UTM-to-revenue brief (#12390, Wave F4): strictly zero-PII aggregates, deterministic AI-off fallback parity.
+  const attributionBriefCoworker = attributionBriefAi(
+    conversationReader?.summarizeAttributionBrief ? { summarizeAttributionBrief: conversationReader.summarizeAttributionBrief.bind(conversationReader) } : null,
     drafts,
   );
   const companyWebsiteProbe = getSharedWebsiteProbe(runtime);
@@ -2416,6 +2454,15 @@ export function createRpcHandler(
       ? {
           projectSiteLogAdvisor:
             conversationReader.projectSiteLogAdvisor.bind(conversationReader),
+        }
+      : null,
+    suggestionBudget(),
+  );
+  const projectSubcontractAdvisorCoworker = projectSubcontractAdvisorAi(
+    conversationReader?.projectSubcontractAdvisor
+      ? {
+          projectSubcontractAdvisor:
+            conversationReader.projectSubcontractAdvisor.bind(conversationReader),
         }
       : null,
     suggestionBudget(),
@@ -6318,6 +6365,18 @@ export function createRpcHandler(
         importCsv: os.crm.deals.importCsv.handler(crmCommand('crm.deal.import_csv')),
         bulkUpdate: os.crm.deals.bulkUpdate.handler(crmCommand('crm.deal.bulk_update')),
       },
+      attribution: {
+        report: os.crm.attribution.report.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.attribution.report', input, { actor, orgId })),
+        ),
+        brief: os.crm.attribution.brief.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) =>
+            summarizeAttributionBriefWithUy(attributionBriefCoworker, orgId, actor.userId, {
+              readSource: () => runtime.query<AttributionBriefSourceOutput>('crm.attribution.brief_source', input, { actor, orgId }),
+            }),
+          ),
+        ),
+      },
       activities: {
         byParty: os.crm.activities.byParty.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.party.activity_list', input, { actor, orgId }))),
         create: os.crm.activities.create.handler(crmCommand('crm.activity.create')),
@@ -6389,6 +6448,35 @@ export function createRpcHandler(
         resume: os.crm.retainers.resume.handler(crmCommand('crm.retainer.resume')),
         cancel: os.crm.retainers.cancel.handler(crmCommand('crm.retainer.cancel')),
       },
+      loyalty: {
+        tiers: os.crm.loyalty.tiers.handler(({ context }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.loyalty.tiers.list', {}, { actor, orgId })),
+        ),
+        saveTiers: os.crm.loyalty.saveTiers.handler(crmCommand('crm.loyalty.tiers.save')),
+        getParty: os.crm.loyalty.getParty.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.loyalty.party.get', input, { actor, orgId })),
+        ),
+        setOverride: os.crm.loyalty.setOverride.handler(crmCommand('crm.loyalty.override.set')),
+        recompute: os.crm.loyalty.recompute.handler(crmCommand('crm.loyalty.recompute')),
+        suggestMessage: os.crm.loyalty.suggestMessage.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => suggestLoyaltyMessageForParty(runtime, loyaltyCoworker, orgId, actor, input)),
+        ),
+        suggestCampaign: os.crm.loyalty.suggestCampaign.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => suggestLoyaltyCampaignForOrg(runtime, loyaltyCoworker, orgId, actor, input)),
+        ),
+      },
+      customerPortal: {
+        listLinks: os.crm.customerPortal.listLinks.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.customer_portal.links_list', input, { actor, orgId })),
+        ),
+        createLink: os.crm.customerPortal.createLink.handler(crmCommand('crm.customer_portal.link_create')),
+        revokeLink: os.crm.customerPortal.revokeLink.handler(crmCommand('crm.customer_portal.link_revoke')),
+        suggestForConversation: os.crm.customerPortal.suggestForConversation.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) =>
+            suggestCustomerPortalForConversation(runtime, customerPortalCoworker, orgId, actor, input),
+          ),
+        ),
+      },
       dealSetting: {
         get: os.crm.dealSetting.get.handler(({ context }) => inCrm(context, (orgId, actor) => runtime.query('crm.deal_setting.get', {}, { actor, orgId }))),
         set: os.crm.dealSetting.set.handler(crmCommand('crm.deal_setting.set')),
@@ -6441,6 +6529,8 @@ export function createRpcHandler(
           }),
         ),
         save: os.crm.quotes.save.handler(crmCommand('crm.quote.save')),
+        applyPromo: os.crm.quotes.applyPromo.handler(crmCommand('crm.quote.apply_promo')),
+        removePromo: os.crm.quotes.removePromo.handler(crmCommand('crm.quote.remove_promo')),
         deleteDraft: os.crm.quotes.deleteDraft.handler(crmCommand('crm.quote.delete_draft')),
         revise: os.crm.quotes.revise.handler(crmCommand('crm.quote.revise')),
         accept: os.crm.quotes.accept.handler(({ context, input }) =>
@@ -6527,6 +6617,78 @@ export function createRpcHandler(
         revokeLink: os.crm.quotes.revokeLink.handler(crmCommand('crm.quote.revoke_link')),
         liveLinks: os.crm.quotes.liveLinks.handler(({ context }) => inCrm(context, (orgId, actor) => runtime.query('crm.quote.live_links', {}, { actor, orgId }))),
         setting: os.crm.quotes.setting.handler(({ context }) => inCrm(context, (orgId, actor) => runtime.query('crm.quote_setting.get', {}, { actor, orgId }))),
+      },
+      promoCodes: {
+        list: os.crm.promoCodes.list.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.promo_code.list', input, { actor, orgId })),
+        ),
+        get: os.crm.promoCodes.get.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.promo_code.get', input, { actor, orgId })),
+        ),
+        create: os.crm.promoCodes.create.handler(crmCommand('crm.promo_code.create')),
+        update: os.crm.promoCodes.update.handler(crmCommand('crm.promo_code.update')),
+        setStatus: os.crm.promoCodes.setStatus.handler(crmCommand('crm.promo_code.set_status')),
+        preview: os.crm.promoCodes.preview.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.promo_code.preview', input, { actor, orgId })),
+        ),
+        draftCopy: os.crm.promoCodes.draftCopy.handler(({ context, input }) =>
+          inCrm(context, async (orgId, actor) => {
+            const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
+            if (role === 'viewer') {
+              throw new DomainError('FORBIDDEN', 403, 'Vai trò chỉ xem không thể soạn nội dung chiến dịch ưu đãi bằng AI');
+            }
+            if (!socialWriter?.draftPromoCopy) {
+              return { state: 'off' as const, draft: null };
+            }
+            const status = await runtime.query<PromoAiStatusResult>(
+              'crm.promo_code.ai_status',
+              input.promoCodeId ? { promoCodeId: input.promoCodeId } : {},
+              { actor, orgId },
+            );
+            if (status.aiStopped) return { state: 'paused' as const, draft: null };
+            if (status.aiBudgetSpent) return { state: 'budget' as const, draft: null };
+            const ticket = drafts.take(orgId, actor.userId);
+            if (!ticket.allowed) {
+              return { state: 'busy' as const, draft: null };
+            }
+            try {
+              const res = await socialWriter.draftPromoCopy({
+                goal: input.goal,
+                audience: input.audience ?? null,
+                channel: input.channel,
+                marginNote: input.marginNote ?? null,
+                language: input.language,
+                existingPromo: status.promo
+                  ? {
+                      code: status.promo.code,
+                      name: status.promo.name,
+                      discountKind: status.promo.discountKind,
+                      discountValue: status.promo.discountValue,
+                      currency: status.promo.currency,
+                      minOrderAmount: status.promo.minOrderAmount,
+                      maxDiscountAmount: status.promo.maxDiscountAmount,
+                      expiresAt: status.promo.expiresAt,
+                    }
+                  : null,
+              });
+              if (res.kind !== 'ok') {
+                return { state: 'refused' as const, draft: null };
+              }
+              return { state: 'ok' as const, draft: res.draft };
+            } catch (error: unknown) {
+              if (error instanceof AiBudgetExhaustedError) {
+                return { state: 'budget' as const, draft: null };
+              }
+              if (error instanceof Error && error.name === 'AiMeterMissingError') {
+                throw error;
+              }
+              console.error('[crm-ai] promo copy draft failed', error instanceof Error ? error.name : typeof error);
+              return { state: 'failed' as const, draft: null };
+            } finally {
+              ticket.release();
+            }
+          }),
+        ),
       },
       salesOrders: {
         list: os.crm.salesOrders.list.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.sales_order.list', input, { actor, orgId }))),
@@ -7135,6 +7297,18 @@ export function createRpcHandler(
         confirmZnsConsent: os.crm.bookings.confirmZnsConsent.handler(crmCommand('crm.booking.confirm_zns_consent')),
         markNoShow: os.crm.bookings.markNoShow.handler(crmCommand('crm.booking.mark_no_show')),
         rebookInvite: os.crm.bookings.rebookInvite.handler(crmCommand('crm.booking.rebook_invite')),
+        depositInfo: os.crm.bookings.depositInfo.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.booking.deposit_info', input, { actor, orgId })),
+        ),
+        confirmDeposit: os.crm.bookings.confirmDeposit.handler(crmCommand('crm.booking.confirm_deposit')),
+        dismissDepositProposal: os.crm.bookings.dismissDepositProposal.handler(crmCommand('crm.booking.dismiss_deposit_proposal')),
+        resolveLateDeposit: os.crm.bookings.resolveLateDeposit.handler(crmCommand('crm.booking.resolve_late_deposit')),
+        cancelDepositForRefund: os.crm.bookings.cancelDepositForRefund.handler(crmCommand('crm.booking.cancel_deposit_for_refund')),
+        syncDepositMatches: os.crm.bookings.syncDepositMatches.handler(crmCommand('crm.booking.sync_deposit_matches')),
+        sendDepositReminder: os.crm.bookings.sendDepositReminder.handler(crmCommand('crm.booking.send_deposit_reminder')),
+        draftDepositReminder: os.crm.bookings.draftDepositReminder.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => draftBookingDepositReminderForBooking(runtime, bookingDepositCoworker, orgId, actor, input)),
+        ),
         // Times to offer a client (#1440): the type's free slots, inside the days and times the client's message asks
         // for when the deployment's model can read it (a paid call, on the drafts' budget), else the next free ones.
         // Read-only: the member sends the reply. A model that fails or is off leaves the next free slots and says so.
@@ -8978,10 +9152,56 @@ export function createRpcHandler(
       create: os.parties.create.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.party.create', input, { actor, orgId }))),
       update: os.parties.update.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.party.update', input, { actor, orgId }))),
       markDuplicate: os.parties.markDuplicate.handler(({ context, input }) =>
-        inOrg(context, (orgId, actor) => runtime.execute('kernel.party.mark_duplicate', input, { actor, orgId })),
+        inOrg(context, async (orgId, actor) => {
+          const res = await runtime.execute<{ partyId: string; keepId: string }>('kernel.party.mark_duplicate', input, { actor, orgId });
+          try {
+            await runtime.execute(
+              'crm.loyalty.recompute',
+              { partyId: res.keepId, adoptDuplicatePartyId: res.partyId },
+              { actor, orgId },
+            );
+          } catch (err) {
+            if (!(err instanceof DomainError && err.code === 'MODULE_OFF')) {
+              console.warn('[crm.loyalty] post-markDuplicate recompute failed', {
+                orgId,
+                keepId: res.keepId,
+                duplicateId: res.partyId,
+                error: err instanceof Error ? err.message : String(err),
+              });
+            }
+          }
+          return res;
+        }),
       ),
       unmarkDuplicate: os.parties.unmarkDuplicate.handler(({ context, input }) =>
-        inOrg(context, (orgId, actor) => runtime.execute('kernel.party.unmark_duplicate', input, { actor, orgId })),
+        inOrg(context, async (orgId, actor) => {
+          let formerKeeperId: string | null = null;
+          try {
+            const before = await runtime.query<{ partyId: string }>('crm.loyalty.party.get', { partyId: input.partyId }, { actor, orgId });
+            if (before.partyId && before.partyId !== input.partyId) {
+              formerKeeperId = before.partyId;
+            }
+          } catch {
+            // Best-effort lookup when CRM module is disabled or party is unknown.
+          }
+          const res = await runtime.execute<{ partyId: string }>('kernel.party.unmark_duplicate', input, { actor, orgId });
+          try {
+            await runtime.execute('crm.loyalty.recompute', { partyId: res.partyId }, { actor, orgId });
+            if (formerKeeperId && formerKeeperId !== res.partyId) {
+              await runtime.execute('crm.loyalty.recompute', { partyId: formerKeeperId }, { actor, orgId });
+            }
+          } catch (err) {
+            if (!(err instanceof DomainError && err.code === 'MODULE_OFF')) {
+              console.warn('[crm.loyalty] post-unmarkDuplicate recompute failed', {
+                orgId,
+                partyId: res.partyId,
+                formerKeeperId,
+                error: err instanceof Error ? err.message : String(err),
+              });
+            }
+          }
+          return res;
+        }),
       ),
       setCompany: os.parties.setCompany.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.party.set_company', input, { actor, orgId }))),
       duplicateHints: os.parties.duplicateHints.handler(({ context }) => inOrg(context, (orgId, actor) => runtime.query('kernel.party.duplicate_hints', {}, { actor, orgId }))),
@@ -9171,7 +9391,25 @@ export function createRpcHandler(
       bulkResolve: os.conversations.bulkResolve.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.bulk_resolve', input, { actor, orgId }))),
       bulkAssign: os.conversations.bulkAssign.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.bulk_assign', input, { actor, orgId }))),
       note: os.conversations.note.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.note', input, { actor, orgId }))),
-      linkContact: os.conversations.linkContact.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.link_contact', input, { actor, orgId }))),
+      linkContact: os.conversations.linkContact.handler(({ context, input }) =>
+        inOrg(context, async (orgId, actor) => {
+          const linked = await runtime.execute<{ conversationId: string }>('kernel.conversation.link_contact', input, { actor, orgId });
+          if (input.partyId && runtime.installed('crm')) {
+            try {
+              if (await runtime.appOn(orgId, 'crm')) {
+                await runtime.execute(
+                  'crm.attribution.record_from_conversation',
+                  { conversationId: input.conversationId, partyId: input.partyId },
+                  { actor, orgId },
+                );
+              }
+            } catch {
+              // Attribution recording is best-effort and never blocks contact linking.
+            }
+          }
+          return linked;
+        }),
+      ),
       followUp: os.conversations.followUp.handler(({ context, input }) => keyed(context, 'kernel.conversation.follow_up', input)),
       tasks: os.conversations.tasks.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.query('kernel.conversation.tasks', input, { actor, orgId }))),
       suggestTaskTitle: os.conversations.suggestTaskTitle.handler(({ context, input }) =>
@@ -16700,6 +16938,30 @@ export function createRpcHandler(
         deleteCert: os.projects.subcontracts.deleteCert.handler(
           projectsCommand('projects.subcontract.delete_cert'),
         ),
+        advisor: os.projects.subcontracts.advisor.handler(({ context, input }) =>
+          inProjects(context, async (orgId, actor) => {
+            const source = await runtime.query<ProjectSubcontractAdvisorSource>(
+              'projects.subcontract.advisor_source',
+              {
+                projectId: input.projectId,
+                ...(input.subcontractId ? { subcontractId: input.subcontractId } : {}),
+                ...(input.certificateId ? { certificateId: input.certificateId } : {}),
+                ...(input.locale ? { locale: input.locale } : {}),
+              },
+              { actor, orgId },
+            );
+            return prepareProjectSubcontractAdvisor(
+              projectSubcontractAdvisorCoworker,
+              orgId,
+              actor.userId,
+              source,
+              input.locale ?? 'vi',
+            );
+          }),
+        ),
+        applyProposal: os.projects.subcontracts.applyProposal.handler(
+          projectsCommand('projects.subcontract.apply_proposal'),
+        ),
       },
       costControl: {
         summary: os.projects.costControl.summary.handler(({ context, input }) =>
@@ -17855,6 +18117,120 @@ export function createRpcHandler(
             }
             // Worker-only secret boundary (#11552, follow-up #11585): ludy_app must never call
             // worker-only ca_connection_secret_get or perform live MISA OTP calls in the API process.
+            throw new DomainError(
+              'SIGN_CA_PROVIDER_NOT_READY',
+              503,
+              'Live MISA eSign 2FA OTP verification runs through the background worker once #62 is enabled',
+            );
+          }),
+        ),
+        member_settings: os.sign.ca.member_settings.handler(({ context }) =>
+          inSign(context, (orgId, actor) => runtime.query<SignCaSettingsResult>('sign.ca.member.settings', {}, { actor, orgId })),
+        ),
+        member_save_connection: os.sign.ca.member_save_connection.handler(({ context, input }) =>
+          inSign(context, async (orgId, actor) => {
+            assertSignCaProviderAllowed(input.provider);
+            const certRef = input.certRef?.trim() || (input.provider === 'sandbox' ? 'sandbox-default' : `${input.provider}-default`);
+            if (input.provider === 'sandbox') {
+              return runtime.execute<SignCaConnectionRecord>(
+                'sign.ca.member.upsert',
+                {
+                  provider: 'sandbox',
+                  label: input.label,
+                  certRef,
+                  status: input.status,
+                  keyId: 'sandbox-local',
+                  secretEnvelope: 'sandbox-offline',
+                },
+                { actor, orgId },
+              );
+            }
+            if (input.status === 'disabled') {
+              return runtime.execute<SignCaConnectionRecord>(
+                'sign.ca.member.upsert',
+                {
+                  provider: input.provider,
+                  label: input.label,
+                  certRef,
+                  status: 'disabled',
+                  keyId: 'disabled',
+                  secretEnvelope: 'disabled',
+                },
+                { actor, orgId },
+              );
+            }
+            if (!input.credentials || input.credentials.provider !== input.provider) {
+              throw new DomainError('SIGN_CA_CREDENTIALS_REQUIRED', 422, 'Provider credentials matching the selected CA are required');
+            }
+            if (!channels?.broker) {
+              throw new DomainError('BROKER_NOT_CONFIGURED', 503, 'Credential broker is not configured');
+            }
+            const lookup = await runtime.query<{ id: string | null }>(
+              'sign.ca.member.lookup_id',
+              { provider: input.provider },
+              { actor, orgId },
+            );
+            const targetId = lookup.id ?? randomUUID();
+            const { provider: _providerTag, ...credentialFields } = input.credentials;
+            const sealed = channels.broker.seal(JSON.stringify(credentialFields), {
+              orgId,
+              provider: `sign_member_ca:${input.provider}`,
+              externalAccountId: targetId,
+            });
+            return runtime.execute<SignCaConnectionRecord>(
+              'sign.ca.member.upsert',
+              {
+                id: targetId,
+                provider: input.provider,
+                label: input.label,
+                certRef,
+                status: input.status,
+                keyId: sealed.keyId,
+                secretEnvelope: sealed.envelope.toString('base64'),
+              },
+              { actor, orgId },
+            );
+          }),
+        ),
+        member_disable_connection: os.sign.ca.member_disable_connection.handler(({ context, input }) =>
+          inSign(context, (orgId, actor) =>
+            runtime.execute<SignCaConnectionRecord>('sign.ca.member.disable', input, { actor, orgId }),
+          ),
+        ),
+        member_test_connection: os.sign.ca.member_test_connection.handler(({ context, input }) =>
+          inSign(context, async (orgId, actor) => {
+            const settings = await runtime.query<SignCaSettingsResult>('sign.ca.member.settings', {}, { actor, orgId });
+            const conn = settings.connections.find((c) => c.id === input.connectionId);
+            if (!conn) {
+              throw new DomainError('SIGN_CA_CONNECTION_NOT_FOUND', 404, 'Personal CA connection not found');
+            }
+            assertSignCaProviderAllowed(conn.provider);
+            if (conn.provider !== 'sandbox') {
+              throw new DomainError(
+                'SIGN_CA_PROVIDER_NOT_READY',
+                503,
+                'Live CA connection checks run through the background worker once #62 is enabled',
+              );
+            }
+            const state = await createSandboxCaAdapter().adapter.testConnection(SANDBOX_CA_SECRET);
+            return runtime.execute<SignCaConnectionRecord>(
+              'sign.ca.member.record_test',
+              { connectionId: conn.id, state },
+              { actor, orgId },
+            );
+          }),
+        ),
+        member_verify_misa_otp: os.sign.ca.member_verify_misa_otp.handler(({ context, input }) =>
+          inSign(context, async (orgId, actor) => {
+            assertSignCaProviderAllowed('misa_wesign');
+            const settings = await runtime.query<SignCaSettingsResult>('sign.ca.member.settings', {}, { actor, orgId });
+            const conn = settings.connections.find((c) => c.id === input.connectionId);
+            if (!conn || conn.provider !== 'misa_wesign') {
+              throw new DomainError('SIGN_CA_CONNECTION_NOT_FOUND', 404, 'Không tìm thấy kết nối MISA eSign cá nhân');
+            }
+            if (conn.status !== 'active') {
+              throw new DomainError('SIGN_CA_CONNECTION_DISABLED', 409, 'Kết nối MISA eSign cá nhân đang tắt');
+            }
             throw new DomainError(
               'SIGN_CA_PROVIDER_NOT_READY',
               503,

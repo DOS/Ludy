@@ -772,6 +772,7 @@ suite('eSign MCP company grant database and projection invariants (#4441)', () =
     for (const closedTable of [
       'api_key',
       'ca_connection',
+      'member_ca_connection',
       'member_signature',
       'org_stamp',
       'signing_otp',
