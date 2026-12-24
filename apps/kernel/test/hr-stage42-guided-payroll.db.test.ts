@@ -1,0 +1,765 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Stage 42 S42-1 PostgreSQL 17 DB integration tests (#12350):
+// 1. VN 3-step guided payroll state (`hr.payroll.guided.state`), Stage 41 onboarding payroll blockers
+//    with zero `ctx.openMany` unsealing, MoM variance outliers, and 4 deterministic `llmCost: 0` checks.
+// 2. Global Mode (`global`, `USD`) guided payroll state & batch sync: zero VN BHXH blocker leak,
+//    `showVietQr: false`, `globalDeductionRulesCount > 0`, and VN-only sync sources marked `skipped`.
+// 3. Idempotent `hr.payroll.guided.sync_all`: `openIfMissing: true`, repeated call no-op with identical
+//    fingerprint, manual override preservation, and `409 HR_RUN_NOT_DRAFT` on approved runs.
+// 4. Idempotent 3-channel `hr.payroll.guided.publish_payslips`: `409 HR_RUN_NOT_APPROVED` on draft,
+//    unified receipt/email/chat publish on approved run, and zero duplicate rows on repeated calls.
+// 5. RBAC (`member`/`viewer` 403), narrow `le_scope` isolation (403), and zero salary/PII/fingerprint
+//    persistence in WORM `ludy_kernel.audit_event`.
+import { randomBytes, randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import { sql } from 'kysely';
+import pg from 'pg';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { createDb, createPool } from '@ludy/db';
+import { migrate, setRolePasswords } from '@ludy/db/migrate';
+import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import type {
+  HrPayrollGuidedAiStatusResult,
+  HrPayrollGuidedBriefResult,
+  HrPayrollGuidedPublishPayslipsResult,
+  HrPayrollGuidedStateResult,
+  HrPayrollGuidedSyncAllResult,
+  HrRunSheet,
+  HrRunWritten,
+  HrWritten,
+} from '@ludy/kernel-contract';
+import {
+  CredentialVault,
+  Runtime,
+  SUBJECT_WRAP_INFO,
+  SubjectVault,
+  parseVaultKey,
+  type UserActor,
+} from '@ludy/kernel-runtime';
+import { financeCommands, financeQueries } from '@ludy/mod-finance';
+import {
+  hrCommands,
+  hrQueries,
+  payrollGuidedPublishPayslips,
+  payrollGuidedState,
+  payrollGuidedSyncAll,
+} from '@ludy/mod-hr';
+import { createSessionStatusSource } from '../src/sessions.ts';
+import { createTestDatabase, dropTestDatabase } from './fixtures/test-db.ts';
+import { TEST_MANIFESTS } from './manifests.ts';
+
+vi.mock('@ludy/l10n-vn', async (importOriginal) => {
+  const real = await importOriginal<typeof import('@ludy/l10n-vn')>();
+  return {
+    ...real,
+    PAYROLL_RULES: Object.freeze(
+      real.PAYROLL_RULES.map((row) => Object.freeze({ ...row, status: 'confirmed' as const })),
+    ),
+    PAYROLL_POSTING_MAPS: Object.freeze(
+      Object.fromEntries(
+        Object.entries(real.PAYROLL_POSTING_MAPS).map(([regime, map]) => [
+          regime,
+          Object.freeze({
+            ...map,
+            status: 'confirmed' as const,
+            adjustments: Object.freeze({ ...map.adjustments, status: 'confirmed' as const }),
+          }),
+        ]),
+      ),
+    ) as typeof real.PAYROLL_POSTING_MAPS,
+  };
+});
+
+const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
+const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
+const suite = ADMIN ? describe : describe.skip;
+
+const RAW_CCCD_VN = '079095004201';
+const RAW_TAX_VN = '8012344201';
+const RAW_BHXH_VN = '7920124201';
+const RAW_BANK_VN = '19038888420101';
+const RAW_CCCD_GLOBAL = 'US9900420001';
+const RAW_TAX_GLOBAL = '8099420001';
+const RAW_BANK_GLOBAL = 'US89370400440532014201';
+
+suite('HR Stage 42 S42-1 3-Step Guided Payroll Run Contract, Readiness, Sync & Publish (#12350)', () => {
+  const dbName = `ludy_test_hr42s1_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  let adminUrl = '';
+  let appUrl = '';
+  let adminPool: pg.Pool;
+  let appPool: pg.Pool;
+  let rt: Runtime;
+
+  const root = parseVaultKey(randomBytes(32).toString('base64'));
+  const subjectVault = new SubjectVault(
+    new CredentialVault([root]).deriveKeys(SUBJECT_WRAP_INFO),
+  );
+
+  const asUser = (userId: string): UserActor => ({
+    type: 'user',
+    userId,
+    aal: 'aal1',
+    sessionId: randomUUID(),
+  });
+
+  const asMfa = (userId: string): UserActor => ({
+    type: 'user',
+    userId,
+    aal: 'aal2',
+    mfaAt: Math.floor(Date.now() / 1000),
+    sessionId: randomUUID(),
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  beforeAll(async () => {
+    await createTestDatabase(ADMIN as string, dbName);
+
+    const base = new URL(ADMIN as string);
+    base.pathname = `/${dbName}`;
+    adminUrl = base.toString();
+    await migrate({ adminUrl, dir: MIGRATIONS });
+    await setRolePasswords(adminUrl, { ludy_app: 'app_pw', ludy_worker: 'worker_pw' });
+
+    const appUrlObj = new URL(adminUrl);
+    appUrlObj.username = 'ludy_app';
+    appUrlObj.password = 'app_pw';
+    appUrl = appUrlObj.toString();
+
+    adminPool = createPool({ connectionString: adminUrl, max: 2, resetOnRelease: false });
+    appPool = createPool({ connectionString: appUrl, max: 4 });
+
+    rt = new Runtime(createDb(appPool), {
+      manifests: TEST_MANIFESTS,
+      sessions: createSessionStatusSource('off'),
+      subjectVault,
+      readAuditKey: randomBytes(32),
+      stepUp: 'required',
+    }).register({
+      commands: [...kernelCommands, ...hrCommands, ...financeCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...hrQueries, ...financeQueries],
+    });
+  }, 120_000);
+
+  afterAll(async () => {
+    await Promise.all([adminPool?.end(), appPool?.end()]);
+    if (!ADMIN) return;
+    await dropTestDatabase(ADMIN, dbName);
+  });
+
+  async function setupOrg(
+    prefix: string,
+    locale?: { countryCode: string; localizationPack: 'vn' | 'global'; baseCurrency: string },
+  ) {
+    const tag = `${prefix}-${randomUUID().slice(0, 8)}`;
+    const db = createDb(appPool);
+    const person = (role: string, name: string) =>
+      upsertIdentity(db, {
+        issuer: 'hr42s1',
+        subject: `${role}-${tag}`,
+        email: `${role}-${tag}@hr42s1.test`,
+        name,
+      });
+
+    const owner = await person('owner', `Owner S42 ${tag}`);
+    const admin = await person('admin', `Admin S42 ${tag}`);
+    const staffEmail = await person('staff1', `Nguyen Van An S42 ${tag}`);
+    const member = await person('member', `Member S42 ${tag}`);
+    const viewer = await person('viewer', `Viewer S42 ${tag}`);
+
+    const { orgId } = await createOrg(rt, asMfa(owner), `Org S42 ${tag}`, undefined, undefined, locale);
+    await adminPool.query(
+      `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
+       VALUES ($1, $2, 'admin'),
+              ($1, $3, 'member'),
+              ($1, $4, 'member'),
+              ($1, $5, 'viewer')`,
+      [orgId, admin, staffEmail, member, viewer],
+    );
+
+    const legalEntityId = (
+      await adminPool.query<{ id: string }>(
+        `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 ORDER BY is_default DESC, id ASC LIMIT 1`,
+        [orgId],
+      )
+    ).rows[0]!.id;
+
+    const exec = <O>(
+      userId: string,
+      name: string,
+      input: unknown = {},
+      actor: UserActor = asMfa(userId),
+    ) => rt.execute<O>(name, input, { actor, orgId, idempotencyKey: randomUUID() });
+
+    const query = <O>(
+      userId: string,
+      name: string,
+      input: unknown = {},
+      actor: UserActor = asMfa(userId),
+    ) => rt.query<O>(name, input, { actor, orgId });
+
+    return {
+      tag,
+      orgId,
+      legalEntityId,
+      owner,
+      admin,
+      staffEmail,
+      member,
+      viewer,
+      exec,
+      query,
+    };
+  }
+
+  it('orchestrates VN 3-step guided payroll state, onboarding blockers without unsealing, idempotent sync_all + manual override preservation, and idempotent 3-channel publish_payslips', async () => {
+    const o = await setupOrg('vn-full');
+
+    // Employee 1: Complete VN profile, linked user with email + Telegram opt-in.
+    const empComplete = await o.exec<HrWritten>(o.owner, 'hr.payroll.employee.add', {
+      legalEntityId: o.legalEntityId,
+      displayName: 'Tran Thi Complete S42',
+      userId: o.staffEmail,
+      birthDate: '1995-05-12',
+      phone: '0909123456',
+      address: '123 Le Loi, Q1, HCMC',
+      emergencyContact: 'Tran Van Cha - 0909000111',
+      identityNumber: RAW_CCCD_VN,
+      taxCode: RAW_TAX_VN,
+      insuranceNumber: RAW_BHXH_VN,
+      bankCode: 'VCB',
+      accountNumber: RAW_BANK_VN,
+      employment: {
+        effectiveFrom: '2026-01-01',
+        contractType: 'indefinite',
+        baseWage: '18000000',
+        region: 'I',
+      },
+    });
+
+    // Employee 2: Incomplete VN profile (missing CCCD, taxCode, insuranceNumber, bankPayout) and no linked user (no email).
+    const empIncomplete = await o.exec<HrWritten>(o.owner, 'hr.payroll.employee.add', {
+      legalEntityId: o.legalEntityId,
+      displayName: 'Le Van Missing S42',
+      employment: {
+        effectiveFrom: '2026-01-01',
+        contractType: 'indefinite',
+        baseWage: '15000000',
+        region: 'I',
+      },
+    });
+
+    // Open & approve baseline month 2026-08 so 2026-09 produces real MoM variance.
+    const augRun = await o.exec<HrRunWritten>(o.owner, 'hr.payroll.run.open', {
+      month: '2026-08',
+      legalEntityId: o.legalEntityId,
+    });
+    const augSheet = await o.query<HrRunSheet>(o.owner, 'hr.payroll.run.sheet', {
+      runId: augRun.runId,
+    });
+    await o.exec<HrRunWritten>(o.owner, 'hr.payroll.run.approve', {
+      runId: augRun.runId,
+      fingerprint: augSheet.fingerprint,
+      acceptFlags: true,
+    });
+
+    // Give empComplete a +40% raise effective 2026-09-01 to trigger guided_variance_outlier (>20%).
+    await o.exec(o.owner, 'hr.payroll.employment.add', {
+      employeeId: empComplete.employeeId,
+      effectiveFrom: '2026-09-01',
+      contractType: 'indefinite',
+      baseWage: '25200000',
+      region: 'I',
+    });
+
+    // Seed an approved overtime request (with required `month`) and an approved unlinked staff expense
+    // claim (`settlement_mode = 'payroll_reimbursement'`) in 2026-09 so state counts and sync_all cover both.
+    await adminPool.query(
+      `INSERT INTO ludy_hr.overtime_request
+         (org_id, legal_entity_id, employee_id, month, work_date, day_type, is_night, hours, status, created_by)
+       VALUES ($1, $2, $3, '2026-09', '2026-09-10', 'weekday', false, 4, 'approved', $4)`,
+      [o.orgId, o.legalEntityId, empComplete.employeeId, o.owner],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.staff_expense_claim
+         (org_id, legal_entity_id, employee_id, category, expense_on, amount, status, settlement_mode, settlement_month, created_by)
+       VALUES ($1, $2, $3, 'transport', '2026-09-12', '250000', 'approved', 'payroll_reimbursement', '2026-09', $4)`,
+      [o.orgId, o.legalEntityId, empComplete.employeeId, o.owner],
+    );
+
+    // 1. Missing run state for 2026-09: ZERO SubjectVault unsealing!
+    const openSpy = vi.spyOn(subjectVault, 'open');
+    const unwrapSpy = vi.spyOn(subjectVault, 'unwrap');
+
+    const missingState = await o.query<HrPayrollGuidedStateResult>(
+      o.admin,
+      'hr.payroll.guided.state',
+      { month: '2026-09', legalEntityId: o.legalEntityId },
+    );
+    expect(openSpy).not.toHaveBeenCalled();
+    expect(unwrapSpy).not.toHaveBeenCalled();
+    expect(missingState.recommendedStep).toBe(1);
+    expect(missingState.inputs.run.status).toBe('missing');
+    expect(missingState.inputs.run.runId).toBeNull();
+    expect(missingState.inputs.run.localizationPack).toBe('vn');
+    expect(missingState.inputs.run.currency).toBe('VND');
+    expect(missingState.inputs.sources.overtimeApproved).toBe(1);
+    expect(missingState.inputs.sources.stage6bPendingSync).toBe(1);
+    expect(missingState.finalize.payout.showVietQr).toBe(true);
+
+    // Stage 41 onboarding payroll blockers: empComplete has 0 missing, empIncomplete has all 4 VN blockers.
+    expect(missingState.inputs.onboardingBlockersTotal).toBe(1);
+    expect(missingState.inputs.onboardingBlockers[0]).toMatchObject({
+      employeeId: empIncomplete.employeeId,
+      displayName: 'Le Van Missing S42',
+    });
+    expect(missingState.inputs.onboardingBlockers[0]!.payrollBlockingMissing).toEqual(
+      expect.arrayContaining(['nationalId', 'bankPayout', 'taxCode', 'insuranceNumber']),
+    );
+
+    // 2. Idempotent batch sync with openIfMissing: true opens draft run and syncs approved OT.
+    const sync1 = await o.exec<HrPayrollGuidedSyncAllResult>(
+      o.owner,
+      'hr.payroll.guided.sync_all',
+      { month: '2026-09', legalEntityId: o.legalEntityId, openIfMissing: true },
+    );
+    expect(sync1.openedRun).toBe(true);
+    expect(sync1.month).toBe('2026-09');
+    expect(sync1.fingerprint).toMatch(/^[0-9a-f]{64}$/);
+    expect(sync1.sources.map((s) => s.source)).toEqual([
+      'leave',
+      'overtime',
+      'stage6b',
+      'stage8c',
+      'attendance_pay',
+      'commission',
+      'recalculate',
+    ]);
+
+    // Second sync_all call is a clean idempotent no-op with identical fingerprint.
+    const sync2 = await o.exec<HrPayrollGuidedSyncAllResult>(
+      o.owner,
+      'hr.payroll.guided.sync_all',
+      { runId: sync1.runId },
+    );
+    expect(sync2.openedRun).toBe(false);
+    expect(sync2.totalUpdatedLines).toBe(0);
+    expect(sync2.fingerprint).toBe(sync1.fingerprint);
+
+    // 3. Manual override preservation: edit empComplete's overtime manually, then re-run sync_all.
+    const draftState = await o.query<HrPayrollGuidedStateResult>(
+      o.admin,
+      'hr.payroll.guided.state',
+      { runId: sync1.runId },
+    );
+    expect(openSpy).not.toHaveBeenCalled();
+    expect(unwrapSpy).not.toHaveBeenCalled();
+    expect(draftState.variance.hasRun).toBe(true);
+    expect(draftState.variance.baselineMonth).toBe('2026-08');
+    expect(draftState.variance.checks).toHaveLength(4);
+    expect(draftState.variance.checks.every((c) => c.llmCost === 0)).toBe(true);
+
+    const varianceCheck = draftState.variance.checks.find(
+      (c) => c.code === 'guided_variance_outlier',
+    )!;
+    expect(varianceCheck.count).toBeGreaterThanOrEqual(1);
+    expect(varianceCheck.severity).toBe('warn');
+    expect(varianceCheck.aliases.every((a) => /^E\d+$/.test(a))).toBe(true);
+
+    const emp1Row = draftState.variance.rows.find((r) => r.employeeId === empComplete.employeeId)!;
+    expect(emp1Row.lineId).toBeTruthy();
+    expect(emp1Row.editable).toBe(true);
+    expect(emp1Row.reasons).toContain('net_jump_over_20pct');
+
+    // Set a manual overtime override (7 hours instead of approved 4 hours, valid dayKind 'normal_day').
+    await o.exec(o.owner, 'hr.payroll.line.inputs.set', {
+      lineId: emp1Row.lineId,
+      inputs: {
+        overtime: [{ dayKind: 'normal_day', night: false, hours: '7' }],
+      },
+    });
+    const sheetAfterManual = await o.query<HrRunSheet>(o.owner, 'hr.payroll.run.sheet', {
+      runId: sync1.runId,
+    });
+    const syncAfterManual = await o.exec<HrPayrollGuidedSyncAllResult>(
+      o.owner,
+      'hr.payroll.guided.sync_all',
+      { runId: sync1.runId },
+    );
+    const otSource = syncAfterManual.sources.find((s) => s.source === 'overtime')!;
+    expect(otSource.skippedManualOverrides).toBe(1);
+    expect(otSource.status).toBe('skipped');
+    expect(otSource.messageCode).toBe('MANUAL_OVERRIDE_PRESERVED');
+    expect(syncAfterManual.fingerprint).toBe(sheetAfterManual.fingerprint);
+
+    const sheetVerified = await o.query<HrRunSheet>(o.owner, 'hr.payroll.run.sheet', {
+      runId: sync1.runId,
+    });
+    const manualLine = sheetVerified.lines.find((l) => l.employeeId === empComplete.employeeId)!;
+    expect(manualLine.inputs.overtime[0]?.hours).toBe('7');
+
+    // 4. Draft run rejects publish_payslips with 409 HR_RUN_NOT_APPROVED.
+    await expect(
+      o.exec(o.owner, 'hr.payroll.guided.publish_payslips', { runId: sync1.runId }),
+    ).rejects.toMatchObject({ code: 'HR_RUN_NOT_APPROVED', status: 409 });
+
+    // 5. Approve run via pure MFA-gated R3 command, then confirm sync_all rejects frozen run (409).
+    await o.exec<HrRunWritten>(o.owner, 'hr.payroll.run.approve', {
+      runId: sync1.runId,
+      fingerprint: syncAfterManual.fingerprint,
+      acceptFlags: true,
+    });
+
+    await expect(
+      o.exec(o.owner, 'hr.payroll.guided.sync_all', { runId: sync1.runId }),
+    ).rejects.toMatchObject({ code: 'HR_RUN_NOT_DRAFT', status: 409 });
+
+    // Confirm pure approve did not publish receipts/emails/chat on its own.
+    const approvedStateBeforePublish = await o.query<HrPayrollGuidedStateResult>(
+      o.admin,
+      'hr.payroll.guided.state',
+      { runId: sync1.runId },
+    );
+    expect(approvedStateBeforePublish.recommendedStep).toBe(3);
+    expect(approvedStateBeforePublish.finalize.payslips.receipts.publishedCount).toBe(0);
+    expect(approvedStateBeforePublish.finalize.payslips.email.queued).toBe(0);
+    expect(approvedStateBeforePublish.finalize.payslips.chat.notifiedCount).toBe(0);
+
+    // Seed enabled Telegram chat channel + consented member_chat_link for o.staffEmail.
+    const chRes = await adminPool.query<{ id: string }>(
+      `INSERT INTO ludy_hr.chat_channel (org_id, kind, label, enabled, saved_by)
+       VALUES ($1, 'telegram', 'HR Bot S42', true, $2)
+       RETURNING id`,
+      [o.orgId, o.owner],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.member_chat_link
+         (org_id, user_id, channel_id, kind, external_chat_id, consent_given_at)
+       VALUES ($1, $2, $3, 'telegram', '999420001', now())`,
+      [o.orgId, o.staffEmail, chRes.rows[0]!.id],
+    );
+
+    // 6. Default publish_payslips only publishes internal receipts (sendEmails/notifyChat default to false).
+    const pubDefault = await o.exec<HrPayrollGuidedPublishPayslipsResult>(
+      o.owner,
+      'hr.payroll.guided.publish_payslips',
+      { runId: sync1.runId },
+    );
+    expect(pubDefault).toMatchObject({
+      runId: sync1.runId,
+      month: '2026-09',
+      receiptsPublished: 2,
+      receiptsAlreadyPublished: 0,
+      emailsQueued: 0,
+      emailsAlreadySent: 0,
+      emailsSkippedNoEmail: 0,
+      emailsSkippedInFlight: 0,
+      chatQueued: 0,
+      chatAlreadyNotified: 0,
+      chatOptedIn: 0,
+    });
+
+    // Explicit 3-channel publish_payslips: receipts already published, queues 1 email (1 skipped no email), queues 1 chat.
+    const pub1 = await o.exec<HrPayrollGuidedPublishPayslipsResult>(
+      o.owner,
+      'hr.payroll.guided.publish_payslips',
+      { runId: sync1.runId, publishReceipts: true, sendEmails: true, notifyChat: true },
+    );
+    expect(pub1).toMatchObject({
+      runId: sync1.runId,
+      month: '2026-09',
+      receiptsPublished: 0,
+      receiptsAlreadyPublished: 2,
+      emailsQueued: 1,
+      emailsAlreadySent: 0,
+      emailsSkippedNoEmail: 1,
+      emailsSkippedInFlight: 0,
+      chatQueued: 1,
+      chatAlreadyNotified: 0,
+      chatOptedIn: 1,
+    });
+
+    // Immediate second call creates ZERO duplicate rows across all 3 channels (in-flight email is NOT miscounted as already sent).
+    const pub2 = await o.exec<HrPayrollGuidedPublishPayslipsResult>(
+      o.owner,
+      'hr.payroll.guided.publish_payslips',
+      { runId: sync1.runId, publishReceipts: true, sendEmails: true, notifyChat: true },
+    );
+    expect(pub2).toMatchObject({
+      runId: sync1.runId,
+      month: '2026-09',
+      receiptsPublished: 0,
+      receiptsAlreadyPublished: 2,
+      emailsQueued: 0,
+      emailsAlreadySent: 0,
+      emailsSkippedNoEmail: 1,
+      emailsSkippedInFlight: 1,
+      chatQueued: 0,
+      chatAlreadyNotified: 1,
+      chatOptedIn: 1,
+    });
+
+    const [receiptCount, emailQueuedCount, emailTotalCount, chatCount] = await Promise.all([
+      adminPool.query<{ n: string }>(
+        `SELECT COUNT(*)::text AS n FROM ludy_hr.payslip_receipt WHERE org_id = $1 AND run_id = $2`,
+        [o.orgId, sync1.runId],
+      ),
+      adminPool.query<{ n: string }>(
+        `SELECT COUNT(*)::text AS n FROM ludy_hr.payslip_email_delivery WHERE org_id = $1 AND run_id = $2 AND status = 'queued' AND mail_message_id IS NOT NULL`,
+        [o.orgId, sync1.runId],
+      ),
+      adminPool.query<{ n: string }>(
+        `SELECT COUNT(*)::text AS n FROM ludy_hr.payslip_email_delivery WHERE org_id = $1 AND run_id = $2`,
+        [o.orgId, sync1.runId],
+      ),
+      adminPool.query<{ n: string }>(
+        `SELECT COUNT(*)::text AS n FROM ludy_hr.chat_delivery WHERE org_id = $1 AND kind = 'payslip_published' AND dedupe_key LIKE $2`,
+        [o.orgId, `payslip:${sync1.runId}:%`],
+      ),
+    ]);
+    expect(Number(receiptCount.rows[0]!.n)).toBe(2);
+    expect(Number(emailQueuedCount.rows[0]!.n)).toBe(1);
+    expect(Number(emailTotalCount.rows[0]!.n)).toBe(2);
+    expect(Number(chatCount.rows[0]!.n)).toBe(1);
+
+    // 7. Verify AI status & deterministic AI-off brief contracts work cleanly.
+    const aiStatus = await o.query<HrPayrollGuidedAiStatusResult>(
+      o.admin,
+      'hr.payroll.guided.ai_status',
+      {},
+    );
+    expect(typeof aiStatus.aiStopped).toBe('boolean');
+    expect(typeof aiStatus.aiBudgetSpent).toBe('boolean');
+
+    const briefEn = await o.query<HrPayrollGuidedBriefResult>(
+      o.admin,
+      'hr.payroll.guided.brief',
+      { runId: sync1.runId, lang: 'en' },
+    );
+    expect(briefEn.ai.ok).toBe(false);
+    expect(briefEn.tainted).toBe(true);
+    expect(briefEn.humanApprovalRequired).toBe(true);
+    expect(briefEn.checks).toHaveLength(4);
+    expect(briefEn.summary).toContain('2026-09');
+
+    // 8. Verify WORM audit_event has ZERO raw salary figures, employee names, emails, bank/ID numbers, or fingerprint.
+    const auditRows = await adminPool.query<{ command: string; detail: unknown }>(
+      `SELECT command, detail
+         FROM ludy_kernel.audit_event
+        WHERE org_id = $1
+          AND command IN ('hr.payroll.guided.sync_all', 'hr.payroll.guided.publish_payslips')`,
+      [o.orgId],
+    );
+    expect(auditRows.rows.length).toBeGreaterThanOrEqual(4);
+    const auditBlob = JSON.stringify(auditRows.rows);
+    expect(auditBlob).not.toContain('25200000');
+    expect(auditBlob).not.toContain('18000000');
+    expect(auditBlob).not.toContain('15000000');
+    expect(auditBlob).not.toContain('Tran Thi Complete');
+    expect(auditBlob).not.toContain('Le Van Missing');
+    expect(auditBlob).not.toContain('@hr42s1.test');
+    expect(auditBlob).not.toContain(RAW_CCCD_VN);
+    expect(auditBlob).not.toContain(RAW_TAX_VN);
+    expect(auditBlob).not.toContain(RAW_BHXH_VN);
+    expect(auditBlob).not.toContain(RAW_BANK_VN);
+    expect(auditBlob).not.toContain(sync1.fingerprint);
+    expect(auditBlob).not.toContain(syncAfterManual.fingerprint);
+  }, 60_000);
+
+  it('supports Global Mode (USD) with zero VN BHXH blocker leak, showVietQr=false, and skips VN-only sync sources', async () => {
+    const o = await setupOrg('global-usd', {
+      countryCode: 'US',
+      localizationPack: 'global',
+      baseCurrency: 'USD',
+    });
+
+    // Global complete employee: has nationalId + taxCode + accountNumber (NO insuranceNumber, NO bankCode).
+    await o.exec<HrWritten>(o.owner, 'hr.payroll.employee.add', {
+      legalEntityId: o.legalEntityId,
+      displayName: 'Alice Global Complete',
+      identityNumber: RAW_CCCD_GLOBAL,
+      taxCode: RAW_TAX_GLOBAL,
+      accountNumber: RAW_BANK_GLOBAL,
+      employment: {
+        effectiveFrom: '2026-01-01',
+        contractType: 'indefinite',
+        baseWage: '5000.00',
+        region: 'I',
+      },
+    });
+
+    // Global incomplete employee: missing bank payout only.
+    const empMissingBank = await o.exec<HrWritten>(o.owner, 'hr.payroll.employee.add', {
+      legalEntityId: o.legalEntityId,
+      displayName: 'Bob Global No Bank',
+      identityNumber: 'US9900420002',
+      taxCode: '8099420002',
+      employment: {
+        effectiveFrom: '2026-01-01',
+        contractType: 'indefinite',
+        baseWage: '4000.00',
+        region: 'I',
+      },
+    });
+
+    // Active Global voluntary deduction rule (USD).
+    await o.exec(o.owner, 'hr.globalDeduction.rule.upsert', {
+      legalEntityId: o.legalEntityId,
+      code: 'US_WHT',
+      label: 'Federal Withholding',
+      kind: 'withholding_tax',
+      calcMode: 'pct_of_gross',
+      ratePct: '10',
+      appliesToAll: true,
+    });
+
+    const preState = await o.query<HrPayrollGuidedStateResult>(
+      o.admin,
+      'hr.payroll.guided.state',
+      { month: '2026-09', legalEntityId: o.legalEntityId },
+    );
+    expect(preState.inputs.run.localizationPack).toBe('global');
+    expect(preState.inputs.run.currency).toBe('USD');
+    expect(preState.inputs.sources.globalDeductionRulesCount).toBe(1);
+    expect(preState.inputs.sources.attendancePayReady).toBe(false);
+    expect(preState.inputs.sources.unsyncedCommissions).toBe(0);
+    expect(preState.finalize.payout.showVietQr).toBe(false);
+
+    // Zero VN BHXH leak: Alice has 0 blockers; Bob has only ['bankPayout']; check text has zero VN statutory strings.
+    expect(preState.inputs.onboardingBlockersTotal).toBe(1);
+    expect(preState.inputs.onboardingBlockers[0]).toMatchObject({
+      employeeId: empMissingBank.employeeId,
+      payrollBlockingMissing: ['bankPayout'],
+    });
+    expect(preState.inputs.onboardingBlockers[0]!.payrollBlockingMissing).not.toContain(
+      'insuranceNumber',
+    );
+    const globalOnboardingCheck = preState.variance.checks.find(
+      (c) => c.code === 'guided_onboarding_payroll_blockers',
+    )!;
+    expect(globalOnboardingCheck.summaryVi).not.toContain('BHXH');
+    expect(globalOnboardingCheck.summaryVi).not.toContain('CCCD');
+    expect(globalOnboardingCheck.summaryEn).not.toContain('compulsory social insurance');
+
+    const globalSync = await o.exec<HrPayrollGuidedSyncAllResult>(
+      o.owner,
+      'hr.payroll.guided.sync_all',
+      { month: '2026-09', legalEntityId: o.legalEntityId, openIfMissing: true },
+    );
+    expect(globalSync.openedRun).toBe(true);
+    const attSource = globalSync.sources.find((s) => s.source === 'attendance_pay')!;
+    const commSource = globalSync.sources.find((s) => s.source === 'commission')!;
+    expect(attSource).toMatchObject({
+      status: 'skipped',
+      updatedLines: 0,
+      messageCode: 'GLOBAL_MODE_VN_ONLY',
+    });
+    expect(commSource).toMatchObject({
+      status: 'skipped',
+      updatedLines: 0,
+      messageCode: 'GLOBAL_MODE_VN_ONLY',
+    });
+  }, 60_000);
+
+  it('enforces RBAC (member/viewer 403) and legal-entity le_scope isolation across all guided endpoints', async () => {
+    const o = await setupOrg('rbac-scope');
+
+    await o.exec<HrWritten>(o.owner, 'hr.payroll.employee.add', {
+      legalEntityId: o.legalEntityId,
+      displayName: 'Scoped Employee S42',
+      employment: {
+        effectiveFrom: '2026-01-01',
+        contractType: 'indefinite',
+        baseWage: '14000000',
+        region: 'I',
+      },
+    });
+    const run = await o.exec<HrRunWritten>(o.owner, 'hr.payroll.run.open', {
+      month: '2026-09',
+      legalEntityId: o.legalEntityId,
+    });
+
+    // Member & viewer denied 403 on all guided endpoints.
+    for (const nonManager of [o.member, o.viewer]) {
+      await expect(
+        o.query(nonManager, 'hr.payroll.guided.state', { runId: run.runId }, asUser(nonManager)),
+      ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+      await expect(
+        o.query(nonManager, 'hr.payroll.guided.ai_status', {}, asUser(nonManager)),
+      ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+      await expect(
+        o.query(nonManager, 'hr.payroll.guided.brief', { runId: run.runId }, asUser(nonManager)),
+      ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+      await expect(
+        o.exec(nonManager, 'hr.payroll.guided.sync_all', { runId: run.runId }, asMfa(nonManager)),
+      ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+      await expect(
+        o.exec(
+          nonManager,
+          'hr.payroll.guided.publish_payslips',
+          { runId: run.runId },
+          asMfa(nonManager),
+        ),
+      ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+    }
+
+    // Legal-entity `le_scope` isolation: admin restricted to `branch.id` gets 403 on `o.legalEntityId` / `run.runId`.
+    const branch = await o.exec<{ id: string }>(o.owner, 'kernel.legal_entity.create', {
+      name: 'Chi nhanh S42 Scope',
+      kind: 'branch',
+      taxCode: null,
+      parentId: o.legalEntityId,
+    });
+
+    const adminDb = createDb(adminPool);
+    await adminDb.transaction().execute(async (trx) => {
+      await sql`SELECT ludy_kernel.ctx_write(jsonb_build_object(
+        'v', 1, 'org', ${o.orgId}::uuid, 'actor', 'user', 'user', ${o.admin}::uuid,
+        'role', 'admin', 'le_scope', jsonb_build_array(${branch.id}::text), 'flags', '[]'::jsonb
+      ))`.execute(trx);
+      await sql`SET LOCAL ROLE ludy_tenant`.execute(trx);
+
+      const scopedCtx = {
+        trx,
+        orgId: o.orgId,
+        actor: asUser(o.admin),
+        role: 'admin' as const,
+        query: async () => ({ status: 'not_installed' as const, module: 'finance' }),
+        reviserOf: () => null,
+        agent: null,
+        memberVy: null,
+        installed: () => false,
+        command: () => null,
+        audit: () => undefined,
+        emit: async () => randomUUID(),
+        activity: async () => undefined,
+        permissionEntity: () => undefined,
+        now: new Date(),
+      };
+
+      await expect(
+        payrollGuidedState.handler(
+          scopedCtx as unknown as Parameters<typeof payrollGuidedState.handler>[0],
+          { month: '2026-09', legalEntityId: o.legalEntityId },
+        ),
+      ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+
+      await expect(
+        payrollGuidedSyncAll.handler(
+          scopedCtx as unknown as Parameters<typeof payrollGuidedSyncAll.handler>[0],
+          { month: '2026-09', legalEntityId: o.legalEntityId },
+        ),
+      ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+
+      // Under ludy_tenant RLS, out-of-scope payroll_run is hidden by le_scope policy -> 404 HR_RUN_NOT_FOUND.
+      await expect(
+        payrollGuidedPublishPayslips.handler(
+          scopedCtx as unknown as Parameters<typeof payrollGuidedPublishPayslips.handler>[0],
+          { runId: run.runId, publishReceipts: true, sendEmails: false, notifyChat: false },
+        ),
+      ).rejects.toMatchObject({ code: 'HR_RUN_NOT_FOUND', status: 404 });
+    });
+  }, 60_000);
+});

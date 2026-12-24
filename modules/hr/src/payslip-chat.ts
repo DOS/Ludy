@@ -30,7 +30,7 @@ interface PayslipChatTarget {
   channelId: string;
 }
 
-async function loadPayslipChatState(
+export async function loadPayslipChatState(
   trx: QueryContext['trx'],
   orgId: string,
   runId: string,
@@ -164,6 +164,93 @@ export const payslipChatStatus = defineQuery({
   },
 });
 
+export async function notifyPayslipChatCore(
+  ctx: CommandContext,
+  runId: string,
+): Promise<{
+  legalEntityId: string;
+  optedInCount: number;
+  result: HrPayslipChatNotifyResult;
+}> {
+  userOf(ctx.actor);
+  const state = await loadPayslipChatState(ctx.trx, ctx.orgId, runId, true);
+  if (!PUBLISHED_PAY_RUN_STATUSES.has(state.payRun.status)) {
+    throw new DomainError('HR_RUN_NOT_APPROVED', 409, 'Chỉ gửi thông báo phiếu lương cho bảng lương đã duyệt');
+  }
+
+  await sql`
+    SELECT pg_catalog.pg_advisory_xact_lock(
+      pg_catalog.hashtextextended(${`hr.payslip_chat:${ctx.orgId}:${state.payRun.id}`}, 0)
+    )
+  `.execute(ctx.trx);
+
+  const tenant = await ctx.trx
+    .selectFrom('ludy_kernel.tenant')
+    .select(['slug'])
+    .where('org_id', '=', ctx.orgId)
+    .executeTakeFirst();
+  const deepLinkPath = buildHrDeepLinkPath(tenant?.slug, `/hr/my?runId=${state.payRun.id}`);
+  if (!deepLinkPath) {
+    throw new DomainError('HR_CHAT_DEEP_LINK_INVALID', 422, 'Đường dẫn thông báo HR không hợp lệ');
+  }
+
+  const metaResult = validateHrChatSummaryMeta({
+    event: 'payslip_published',
+    kind: 'payslip_published',
+    period: state.payRun.month,
+    status: 'published',
+    title: 'Ludy HR: Có thông báo phát hành mới cần xem',
+  });
+  if (!metaResult.ok) {
+    throw new DomainError(metaResult.code, 422, metaResult.message);
+  }
+  const serializedMeta = JSON.stringify(metaResult.value);
+
+  let queuedCount = 0;
+  if (state.targets.length > 0) {
+    const inserted = await ctx.trx
+      .insertInto('ludy_hr.chat_delivery')
+      .values(
+        state.targets.map((target) => ({
+          org_id: ctx.orgId,
+          channel_id: target.channelId,
+          recipient_user_id: target.userId,
+          kind: 'payslip_published',
+          dedupe_key: `payslip:${state.payRun.id}:${target.employeeId}`,
+          deep_link_path: deepLinkPath,
+          summary_meta: serializedMeta,
+          status: 'queued',
+        })),
+      )
+      .onConflict((oc) => oc.constraint('chat_delivery_dedupe_uq').doNothing())
+      .returning(['id'])
+      .execute();
+    queuedCount = inserted.length;
+  }
+  const deduplicatedCount = state.targets.length - queuedCount;
+  const skippedNoOptInCount = Math.max(0, state.eligibleCount - state.targets.length);
+
+  if (state.eligibleCount > 0) {
+    await ctx.emit('hr.payslip.published', {
+      runId: state.payRun.id,
+      legalEntityId: state.payRun.legal_entity_id,
+    });
+  }
+
+  return {
+    legalEntityId: state.payRun.legal_entity_id,
+    optedInCount: state.targets.length,
+    result: zHrPayslipChatNotifyResult.parse({
+      runId: state.payRun.id,
+      month: state.payRun.month,
+      enabledTelegramChannelsCount: state.enabledTelegramChannelsCount,
+      queuedCount,
+      deduplicatedCount,
+      skippedNoOptInCount,
+    }),
+  };
+}
+
 export const payslipChatNotify = defineCommand({
   name: 'hr.payslip.chat_notify',
   input: zHrPayslipChatNotifyInput,
@@ -184,89 +271,16 @@ export const payslipChatNotify = defineCommand({
     ]),
   ],
   handler: async (ctx: CommandContext, input): Promise<HrPayslipChatNotifyResult> => {
-    userOf(ctx.actor);
-    const state = await loadPayslipChatState(ctx.trx, ctx.orgId, input.runId, true);
-    if (!PUBLISHED_PAY_RUN_STATUSES.has(state.payRun.status)) {
-      throw new DomainError('HR_RUN_NOT_APPROVED', 409, 'Chỉ gửi thông báo phiếu lương cho bảng lương đã duyệt');
-    }
-
-    await sql`
-      SELECT pg_catalog.pg_advisory_xact_lock(
-        pg_catalog.hashtextextended(${`hr.payslip_chat:${ctx.orgId}:${state.payRun.id}`}, 0)
-      )
-    `.execute(ctx.trx);
-
-    const tenant = await ctx.trx
-      .selectFrom('ludy_kernel.tenant')
-      .select(['slug'])
-      .where('org_id', '=', ctx.orgId)
-      .executeTakeFirst();
-    const deepLinkPath = buildHrDeepLinkPath(tenant?.slug, `/hr/my?runId=${state.payRun.id}`);
-    if (!deepLinkPath) {
-      throw new DomainError('HR_CHAT_DEEP_LINK_INVALID', 422, 'Đường dẫn thông báo HR không hợp lệ');
-    }
-
-    const metaResult = validateHrChatSummaryMeta({
-      event: 'payslip_published',
-      kind: 'payslip_published',
-      period: state.payRun.month,
-      status: 'published',
-      title: 'Ludy HR: Có thông báo phát hành mới cần xem',
-    });
-    if (!metaResult.ok) {
-      throw new DomainError(metaResult.code, 422, metaResult.message);
-    }
-    const serializedMeta = JSON.stringify(metaResult.value);
-
-    let queuedCount = 0;
-    if (state.targets.length > 0) {
-      const inserted = await ctx.trx
-        .insertInto('ludy_hr.chat_delivery')
-        .values(
-          state.targets.map((target) => ({
-            org_id: ctx.orgId,
-            channel_id: target.channelId,
-            recipient_user_id: target.userId,
-            kind: 'payslip_published',
-            dedupe_key: `payslip:${state.payRun.id}:${target.employeeId}`,
-            deep_link_path: deepLinkPath,
-            summary_meta: serializedMeta,
-            status: 'queued',
-          })),
-        )
-        .onConflict((oc) => oc.constraint('chat_delivery_dedupe_uq').doNothing())
-        .returning(['id'])
-        .execute();
-      queuedCount = inserted.length;
-    }
-    const deduplicatedCount = state.targets.length - queuedCount;
-
-    const skippedNoOptInCount = Math.max(0, state.eligibleCount - state.targets.length);
-
-    if (state.eligibleCount > 0) {
-      await ctx.emit('hr.payslip.published', {
-        runId: state.payRun.id,
-        legalEntityId: state.payRun.legal_entity_id,
-      });
-    }
-
+    const { legalEntityId, result } = await notifyPayslipChatCore(ctx, input.runId);
     ctx.audit({
-      runId: state.payRun.id,
-      legalEntityId: state.payRun.legal_entity_id,
-      enabledTelegramChannelsCount: state.enabledTelegramChannelsCount,
-      queuedCount,
-      deduplicatedCount,
-      skippedNoOptInCount,
+      runId: result.runId,
+      legalEntityId,
+      enabledTelegramChannelsCount: result.enabledTelegramChannelsCount,
+      queuedCount: result.queuedCount,
+      deduplicatedCount: result.deduplicatedCount,
+      skippedNoOptInCount: result.skippedNoOptInCount,
     });
-
-    return zHrPayslipChatNotifyResult.parse({
-      runId: state.payRun.id,
-      month: state.payRun.month,
-      enabledTelegramChannelsCount: state.enabledTelegramChannelsCount,
-      queuedCount,
-      deduplicatedCount,
-      skippedNoOptInCount,
-    });
+    return result;
   },
 });
 

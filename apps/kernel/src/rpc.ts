@@ -5029,6 +5029,17 @@ export function createRpcHandler(
             ),
           ),
         },
+        guided: {
+          state: os.hr.payroll.guided.state.handler(hrQuery('hr.payroll.guided.state')),
+          syncAll: os.hr.payroll.guided.syncAll.handler(hrCommand('hr.payroll.guided.sync_all')),
+          publishPayslips: os.hr.payroll.guided.publishPayslips.handler(
+            hrCommand('hr.payroll.guided.publish_payslips'),
+          ),
+          aiStatus: os.hr.payroll.guided.aiStatus.handler(
+            hrQuery('hr.payroll.guided.ai_status'),
+          ),
+          brief: os.hr.payroll.guided.brief.handler(hrQuery('hr.payroll.guided.brief')),
+        },
       },
       policies: {
         notes: os.hr.policies.notes.handler(hrQuery('hr.policy.notes.list')),

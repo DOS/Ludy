@@ -1,0 +1,2311 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// HR Stage 42 S42-1 (#12350): 3-Step Guided Payroll Run readiness aggregator,
+// idempotent batch sync (`hr.payroll.guided.sync_all`), idempotent 3-channel payslip
+// publish (`hr.payroll.guided.publish_payslips`), 4 deterministic llmCost: 0 Ly checks,
+// and AI-off baseline brief / AI status queries for S42-2 (#12351).
+//
+// Security & architecture invariants:
+// - Zero database migrations; zero `ctx.openMany` unsealing (boolean `*_sealed IS NOT NULL` only).
+// - Enforces MANAGERS + `assertLegalEntityAllowed` + `legalEntityScopeSql` on every read/write.
+// - Never writes raw salary figures, employee names, emails, bank numbers, or fingerprints to WORM `audit_event`.
+// - Keeps R3 MFA-gated `hr.payroll.run.approve` completely separate from R2 external `publish_payslips`.
+// - Acquires locks in canonical order (`lockOvertimeRun(periodMonth)` -> ascending carryover month ->
+//   ascending `lockEmployeeErasure` -> row `FOR UPDATE`) to prevent AB-BA deadlocks.
+import { sql } from 'kysely';
+import {
+  HR_DEFAULT_WORKING_DAYS,
+  HR_GUIDED_ONBOARDING_BLOCKERS_MAX,
+  HR_GUIDED_VARIANCE_ROWS_MAX,
+  kernelManifest,
+  tableWrite,
+  zHrPayrollGuidedAiStatusInput,
+  zHrPayrollGuidedBriefAsk,
+  zHrPayrollGuidedPublishPayslipsInput,
+  zHrPayrollGuidedStateAsk,
+  zHrPayrollGuidedSyncAllInput,
+  type HrContractType,
+  type HrEmployeeDocumentKind,
+  type HrGuidedPayrollObstacle,
+  type HrGuidedPayrollRunState,
+  type HrGuidedPayrollStep,
+  type HrGuidedSyncSource,
+  type HrGuidedSyncStatus,
+  type HrGuidedTimesheetState,
+  type HrLineFlag,
+  type HrPayrollGuidedAiStatusResult,
+  type HrPayrollGuidedBriefResult,
+  type HrPayrollGuidedDeterministicCheck,
+  type HrPayrollGuidedFinalizeStep,
+  type HrPayrollGuidedInputsStep,
+  type HrPayrollGuidedOnboardingBlocker,
+  type HrPayrollGuidedPublishPayslipsInput,
+  type HrPayrollGuidedPublishPayslipsResult,
+  type HrPayrollGuidedStateAsk,
+  type HrPayrollGuidedStateResult,
+  type HrPayrollGuidedSyncAllInput,
+  type HrPayrollGuidedSyncAllResult,
+  type HrPayrollGuidedSyncSourceResult,
+  type HrPayrollGuidedVarianceRow,
+  type HrPayrollGuidedVarianceStep,
+  type HrPayrollVarianceHeadcount,
+  type HrPayrollVarianceMetric,
+  type HrPayrollVarianceTotals,
+  type LocalizationPack,
+  type PayrollSettlement,
+} from '@ludy/kernel-contract';
+import {
+  countCompletedCalendarMonths,
+  formatPayrollAmount,
+  money,
+  payrollCurrencyMinorUnits,
+  type DecimalValue,
+} from '@ludy/l10n-vn';
+import {
+  DomainError,
+  defineCommand,
+  defineQuery,
+  type CommandContext,
+  type CommandDef,
+  type QueryContext,
+  type QueryDef,
+} from '@ludy/kernel-runtime';
+import { syncAttendancePayForDraftRunCore } from './attendance-pay.ts';
+import {
+  MANAGERS,
+  assertLegalEntityAllowed,
+  legalEntityScopeSql,
+  userOf,
+  vietnamDay,
+  workPermitAlertsFor,
+} from './employees.ts';
+import { resolveScopedEntity } from './executive-dashboard.ts';
+import { BRANCH_ALLOCATION_WRITE_COLUMNS, hrManifest } from './manifest.ts';
+import { evaluateEmployeeCompleteness } from './onboarding-completeness.ts';
+import {
+  isoDate as iso,
+  monthEnd,
+  monthStart,
+  termsInForceForMonth,
+} from './payroll-dates.ts';
+import {
+  LINE_COLUMNS,
+  LINE_UPDATE_COLUMNS,
+  checksOf,
+  computeDraftRunStalenessCore,
+  employerName,
+  failedChecks,
+  fingerprintOf,
+  formatSyncUnpaidDays,
+  loadApprovedStage6bByEmployee,
+  lockOvertimeRun,
+  openDraftPayrollRunCore,
+  parseInputs,
+  peopleOf,
+  readTenantPayrollPack,
+  recalculateDraftPayrollRunCore,
+  rulesOfLines,
+  runNotFound,
+  syncDraftPayrollCommissionsForRunCore,
+  syncLeaveForDraftRunCore,
+  syncOvertimeForDraftRunCore,
+  syncStage6bForDraftRunCore,
+  syncStage6bPatch,
+  syncStage8cForDraftRunCore,
+  type GuidedSyncStepCoreResult,
+  type Stage6bApprovedSummary,
+  type StoredLine,
+} from './payroll-run.ts';
+import { computePayrollVarianceCore } from './payroll-variance.ts';
+import { loadPayslipChatState, notifyPayslipChatCore } from './payslip-chat.ts';
+import { loadPayslipEmailRunState, sendPayslipEmailsCore } from './payslip-email.ts';
+import { publishPayslipReceiptsCore } from './payslip-policy.ts';
+import {
+  acquireCommissionSyncLocksCore,
+  reconcileCommissionCarryoversCore,
+} from './sales-commission.ts';
+import { readHrSelfAiMeta } from './self-coworker.ts';
+
+const CHECK_ALIAS_LIMIT = 20;
+
+const RECOVERABLE_FINANCE_CODES: ReadonlySet<string> = new Set([
+  'MODULE_OFF',
+  'FINANCE_LEDGER_UNCONFIGURED',
+  'FINANCE_BOOKS_UNCONFIGURED',
+  'PERIOD_TOO_LARGE',
+  'NOT_FOUND',
+  'QUERY_NOT_FOUND',
+  'COMMAND_NOT_FOUND',
+]);
+
+const COMPLIANCE_CHECK_FLAGS: ReadonlySet<HrLineFlag> = new Set([
+  'refused',
+  'check_minimum_wage',
+  'check_deduction_cap',
+  'check_overtime_cap',
+  'net_below_minimum',
+  'fixed_term_months_missing',
+]);
+
+function safeMoney(raw: unknown): DecimalValue {
+  if (raw === null || raw === undefined) return money(0);
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw)) return money(0);
+    try {
+      return money(String(raw));
+    } catch {
+      return money(0);
+    }
+  }
+  if (typeof raw === 'string') {
+    if (raw.trim() === '') return money(0);
+    try {
+      return money(raw);
+    } catch {
+      return money(0);
+    }
+  }
+  return money(0);
+}
+
+function formatGuidedMoney(value: DecimalValue, minorUnits: number): string {
+  return minorUnits > 2
+    ? formatPayrollAmount(value, minorUnits)
+    : value.toDecimalPlaces(2).toFixed();
+}
+
+function formatPercent(delta: DecimalValue, baseline: DecimalValue): string | null {
+  if (baseline.isZero()) return null;
+  return delta.div(baseline.abs()).times(100).toDecimalPlaces(1).toFixed(1);
+}
+
+function buildGuidedMetric(
+  current: DecimalValue,
+  baseline: DecimalValue,
+  minorUnits: number,
+): HrPayrollVarianceMetric {
+  const delta = current.minus(baseline);
+  return {
+    current: formatGuidedMoney(current, minorUnits),
+    baseline: formatGuidedMoney(baseline, minorUnits),
+    deltaAmount: formatGuidedMoney(delta, minorUnits),
+    deltaPercent: formatPercent(delta, baseline),
+  };
+}
+
+function zeroVarianceTotals(): HrPayrollVarianceTotals {
+  const zeroMetric = { current: '0', baseline: '0', deltaAmount: '0', deltaPercent: null };
+  return {
+    gross: { ...zeroMetric },
+    net: { ...zeroMetric },
+    employerCost: { ...zeroMetric },
+    employeeInsurance: { ...zeroMetric },
+    pit: { ...zeroMetric },
+  };
+}
+
+function zeroVarianceHeadcount(): HrPayrollVarianceHeadcount {
+  return {
+    current: 0,
+    baseline: 0,
+    joiners: 0,
+    leavers: 0,
+    unchanged: 0,
+    flaggedCount: 0,
+  };
+}
+
+function mapGuidedSyncStepResult(
+  source: HrGuidedSyncSource,
+  res: GuidedSyncStepCoreResult,
+): HrPayrollGuidedSyncSourceResult {
+  if (res.updatedLines > 0) {
+    return {
+      source,
+      status: 'synced',
+      updatedLines: res.updatedLines,
+      skippedManualOverrides: res.skippedManualOverrides,
+    };
+  }
+  if (res.skippedManualOverrides > 0) {
+    return {
+      source,
+      status: 'skipped',
+      updatedLines: 0,
+      skippedManualOverrides: res.skippedManualOverrides,
+      messageCode: 'MANUAL_OVERRIDE_PRESERVED',
+    };
+  }
+  return {
+    source,
+    status: 'empty',
+    updatedLines: 0,
+    skippedManualOverrides: 0,
+  };
+}
+
+async function queryFinanceSettlementSafely(
+  ctx: QueryContext,
+  runId: string,
+): Promise<PayrollSettlement | null> {
+  if (!ctx.installed('finance')) return null;
+  try {
+    const res = await ctx.query<PayrollSettlement>('finance.payroll.settlement', { runId });
+    if (res.status !== 'ok') return null;
+    return res.value;
+  } catch (error) {
+    if (error instanceof DomainError && RECOVERABLE_FINANCE_CODES.has(error.code)) {
+      return null;
+    }
+    throw error;
+  }
+}
+
+export interface EvaluateGuidedPayrollChecksInput {
+  localizationPack: LocalizationPack;
+  runStatus: HrGuidedPayrollRunState;
+  leavePending: number;
+  overtimePending: number;
+  stage6bPendingSync: number;
+  unsyncedCommissions: number;
+  unsyncedLeaveCount?: number | undefined;
+  staleCount: number;
+  onboardingBlockersTotal: number;
+  onboardingBlockerEmployeeIds: readonly string[];
+  varianceOutlierEmployeeIds: readonly string[];
+  refusedCount: number;
+  blockingRulesCount: number;
+  complianceFlaggedEmployeeIds: readonly string[];
+  aliasByEmployeeId: ReadonlyMap<string, string>;
+}
+
+function aliasesFor(
+  employeeIds: readonly string[],
+  aliasByEmployeeId: ReadonlyMap<string, string>,
+): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const empId of employeeIds) {
+    const alias = aliasByEmployeeId.get(empId);
+    if (!alias || seen.has(alias)) continue;
+    seen.add(alias);
+    out.push(alias);
+    if (out.length >= CHECK_ALIAS_LIMIT) break;
+  }
+  return out;
+}
+
+/**
+ * Pure deterministic Stage 42 Ly check evaluator (`llmCost: 0`).
+ * Always emits all 4 check codes in canonical order using pseudonymized `E1..En` aliases
+ * and localization-pack-aware summaries (zero VN statutory terminology on Global orgs).
+ */
+export function evaluateGuidedPayrollChecks(
+  input: EvaluateGuidedPayrollChecksInput,
+): HrPayrollGuidedDeterministicCheck[] {
+  const isDraft = input.runStatus === 'draft';
+  const isGlobal = input.localizationPack === 'global';
+  const unsyncedLeave = isDraft ? (input.unsyncedLeaveCount ?? 0) : 0;
+  const unsyncedCount =
+    input.leavePending +
+    input.overtimePending +
+    input.stage6bPendingSync +
+    input.unsyncedCommissions +
+    unsyncedLeave +
+    (isDraft ? input.staleCount : 0);
+
+  const unsyncedBlocksApproval =
+    isDraft && (input.unsyncedCommissions > 0 || input.staleCount > 0);
+  const unsyncedCheck: HrPayrollGuidedDeterministicCheck = {
+    code: 'guided_unsynced_inputs',
+    severity: unsyncedBlocksApproval ? 'block' : unsyncedCount > 0 ? 'warn' : 'info',
+    count: unsyncedCount,
+    llmCost: 0,
+    aliases: [],
+    summaryVi:
+      unsyncedCount === 0
+        ? 'Các nguồn dữ liệu đầu vào đã đồng bộ đầy đủ với kỳ lương.'
+        : `Còn ${unsyncedCount} mục chờ duyệt hoặc chưa đồng bộ vào bảng lương (nghỉ phép chờ: ${input.leavePending}, nghỉ phép chưa đồng bộ: ${unsyncedLeave}, OT chờ: ${input.overtimePending}, tạm ứng/điều chỉnh: ${input.stage6bPendingSync}, hoa hồng chưa đồng bộ: ${input.unsyncedCommissions}, dòng cần tính lại: ${isDraft ? input.staleCount : 0}).`,
+    summaryEn:
+      unsyncedCount === 0
+        ? 'All payroll input sources are synced for this pay run.'
+        : `${unsyncedCount} pending or unsynced payroll input item(s) remain (pending leave: ${input.leavePending}, unsynced leave: ${unsyncedLeave}, pending OT: ${input.overtimePending}, unlinked adjustments/advances: ${input.stage6bPendingSync}, unsynced commissions: ${input.unsyncedCommissions}, stale lines: ${isDraft ? input.staleCount : 0}).`,
+  };
+
+  const onboardingCheck: HrPayrollGuidedDeterministicCheck = {
+    code: 'guided_onboarding_payroll_blockers',
+    severity: input.onboardingBlockersTotal > 0 ? 'warn' : 'info',
+    count: input.onboardingBlockersTotal,
+    llmCost: 0,
+    aliases: aliasesFor(input.onboardingBlockerEmployeeIds, input.aliasByEmployeeId),
+    summaryVi:
+      input.onboardingBlockersTotal === 0
+        ? 'Tất cả nhân sự trong kỳ đã đủ thông tin hồ sơ phục vụ trả lương.'
+        : isGlobal
+          ? `${input.onboardingBlockersTotal} nhân sự còn thiếu thông tin hồ sơ trả lương (giấy tờ tùy thân, mã số thuế hoặc tài khoản ngân hàng/IBAN).`
+          : `${input.onboardingBlockersTotal} nhân sự còn thiếu thông tin hồ sơ trả lương (CCCD/giấy tờ, MST, tài khoản ngân hàng hoặc mã BHXH bắt buộc).`,
+    summaryEn:
+      input.onboardingBlockersTotal === 0
+        ? 'All active employees have complete payroll onboarding fields.'
+        : isGlobal
+          ? `${input.onboardingBlockersTotal} employee(s) are missing required payroll onboarding fields (government ID, tax ID, or bank/IBAN payout details).`
+          : `${input.onboardingBlockersTotal} employee(s) are missing required payroll onboarding fields (national ID, tax ID, bank payout, or compulsory social insurance number).`,
+  };
+
+  const outlierCount = input.varianceOutlierEmployeeIds.length;
+  const varianceCheck: HrPayrollGuidedDeterministicCheck = {
+    code: 'guided_variance_outlier',
+    severity: outlierCount > 0 ? 'warn' : 'info',
+    count: outlierCount,
+    llmCost: 0,
+    aliases: aliasesFor(input.varianceOutlierEmployeeIds, input.aliasByEmployeeId),
+    summaryVi:
+      outlierCount === 0
+        ? 'Không phát hiện biến động thực lĩnh từ 20% trở lên so với tháng trước.'
+        : `${outlierCount} nhân sự có biến động thực lĩnh từ 20% trở lên so với kỳ trước hoặc có dòng lỗi cần kiểm tra.`,
+    summaryEn:
+      outlierCount === 0
+        ? 'No net pay variance outliers >= 20% against the prior run.'
+        : `${outlierCount} employee(s) show net pay variance >= 20% vs baseline or have a refused line to review.`,
+  };
+
+  const complianceCount =
+    input.refusedCount +
+    input.blockingRulesCount +
+    input.complianceFlaggedEmployeeIds.length;
+  const complianceBlocking = input.refusedCount > 0 || input.blockingRulesCount > 0;
+  const complianceCheck: HrPayrollGuidedDeterministicCheck = {
+    code: 'guided_compliance_blockers',
+    severity: complianceBlocking
+      ? 'block'
+      : input.complianceFlaggedEmployeeIds.length > 0
+        ? 'warn'
+        : 'info',
+    count: complianceCount,
+    llmCost: 0,
+    aliases: aliasesFor(input.complianceFlaggedEmployeeIds, input.aliasByEmployeeId),
+    summaryVi:
+      complianceCount === 0
+        ? 'Không có cảnh báo tuân thủ hay dòng lương bị từ chối.'
+        : `Phát hiện ${input.refusedCount} dòng từ chối tính, ${input.blockingRulesCount} quy tắc chờ xác nhận và ${input.complianceFlaggedEmployeeIds.length} nhân sự có cờ kiểm tra tuân thủ.`,
+    summaryEn:
+      complianceCount === 0
+        ? 'No compliance blockers or refused payroll lines detected.'
+        : `Found ${input.refusedCount} refused line(s), ${input.blockingRulesCount} unconfirmed blocking rule(s), and ${input.complianceFlaggedEmployeeIds.length} employee(s) with compliance check flags.`,
+  };
+
+  return [unsyncedCheck, onboardingCheck, varianceCheck, complianceCheck];
+}
+
+function chooseRecommendedStep(args: {
+  runStatus: HrGuidedPayrollRunState;
+  headcount: number;
+  staleCount: number;
+  actionableStage6bPendingSync: number;
+  unsyncedCommissions: number;
+  unsyncedLeaveCount: number;
+  onboardingBlockersTotal: number;
+  refusedCount: number;
+  blockingRulesCount: number;
+  varianceOutlierCount: number;
+  flaggedCount: number;
+}): HrGuidedPayrollStep {
+  if (args.runStatus === 'missing') return 1;
+  if (
+    args.runStatus === 'approved' ||
+    args.runStatus === 'paid' ||
+    args.runStatus === 'closed'
+  ) {
+    return 3;
+  }
+  if (
+    args.headcount === 0 ||
+    args.staleCount > 0 ||
+    args.actionableStage6bPendingSync > 0 ||
+    args.unsyncedCommissions > 0 ||
+    args.unsyncedLeaveCount > 0 ||
+    args.onboardingBlockersTotal > 0
+  ) {
+    return 1;
+  }
+  if (
+    args.refusedCount > 0 ||
+    args.blockingRulesCount > 0 ||
+    args.varianceOutlierCount > 0 ||
+    args.flaggedCount > 0
+  ) {
+    return 2;
+  }
+  return 3;
+}
+
+export async function computePayrollGuidedStateCore(
+  ctx: QueryContext,
+  rawInput: HrPayrollGuidedStateAsk,
+): Promise<HrPayrollGuidedStateResult> {
+  userOf(ctx.actor);
+  const parsed = zHrPayrollGuidedStateAsk.parse(rawInput);
+
+  let runRow:
+    | {
+        id: string;
+        legal_entity_id: string;
+        month: string;
+        status: string;
+        working_days: string;
+        currency: string;
+        localization_pack: string;
+        approved_at: Date | string | null;
+      }
+    | undefined;
+  let legalEntityId: string;
+  let month: string;
+
+  if (parsed.runId !== undefined) {
+    runRow = await ctx.trx
+      .selectFrom('ludy_hr.payroll_run')
+      .select([
+        'id',
+        'legal_entity_id',
+        'month',
+        'status',
+        'working_days',
+        'currency',
+        'localization_pack',
+        'approved_at',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', parsed.runId)
+      .executeTakeFirst();
+    if (!runRow) throw runNotFound();
+    await assertLegalEntityAllowed(ctx, runRow.legal_entity_id);
+    if (parsed.legalEntityId !== undefined && parsed.legalEntityId !== runRow.legal_entity_id) {
+      throw runNotFound();
+    }
+    if (parsed.month !== undefined && parsed.month !== runRow.month) {
+      throw runNotFound();
+    }
+    legalEntityId = runRow.legal_entity_id;
+    month = runRow.month;
+  } else {
+    const entity = await resolveScopedEntity(ctx, parsed.legalEntityId);
+    await assertLegalEntityAllowed(ctx, entity.id);
+    legalEntityId = entity.id;
+    month = parsed.month ?? vietnamDay(new Date()).slice(0, 7);
+    runRow = await ctx.trx
+      .selectFrom('ludy_hr.payroll_run')
+      .select([
+        'id',
+        'legal_entity_id',
+        'month',
+        'status',
+        'working_days',
+        'currency',
+        'localization_pack',
+        'approved_at',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', legalEntityId)
+      .where('month', '=', month)
+      .where(legalEntityScopeSql('legal_entity_id'))
+      .executeTakeFirst();
+  }
+
+  const [tenantPack, resolvedEmployerName] = await Promise.all([
+    readTenantPayrollPack(ctx),
+    employerName(ctx, legalEntityId),
+  ]);
+
+  const localizationPack: LocalizationPack =
+    (runRow?.localization_pack as LocalizationPack | undefined) ?? tenantPack.localization_pack;
+  const currency = runRow?.currency ?? tenantPack.base_currency;
+  const minorUnits = payrollCurrencyMinorUnits(currency);
+  const mStart = monthStart(month);
+  const mEnd = monthEnd(month);
+  const today = vietnamDay(new Date());
+
+  // 1. Batch-load Step 1 source counts & presence-only employee onboarding columns (ZERO ctx.openMany).
+  const [
+    timesheetRow,
+    leaveAggRows,
+    otAggRows,
+    advLegacyAgg,
+    advInstAgg,
+    adjAgg,
+    tripExpAgg,
+    staffExpAgg,
+    allowanceAgg,
+    attLogProbe,
+    attPolicyProbe,
+    globalRulesAgg,
+    activeEmployees,
+  ] = await Promise.all([
+    ctx.trx
+      .selectFrom('ludy_hr.timesheet_period')
+      .select(['status'])
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', legalEntityId)
+      .where('month', '=', month)
+      .where(legalEntityScopeSql('legal_entity_id'))
+      .executeTakeFirst(),
+    ctx.trx
+      .selectFrom('ludy_hr.leave_request')
+      .select(['status', sql<number>`COUNT(*)::int`.as('n')])
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', legalEntityId)
+      .where('status', 'in', ['approved', 'pending_l1', 'pending_final'])
+      .where('start_on', '<=', mEnd)
+      .where('end_on', '>=', mStart)
+      .where(legalEntityScopeSql('legal_entity_id'))
+      .groupBy('status')
+      .execute(),
+    ctx.trx
+      .selectFrom('ludy_hr.overtime_request')
+      .select(['status', sql<number>`COUNT(*)::int`.as('n')])
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', legalEntityId)
+      .where('month', '=', month)
+      .where('credit_to_comp_off', '=', false)
+      .where('status', 'in', ['approved', 'pending_l1', 'pending_final'])
+      .where(legalEntityScopeSql('legal_entity_id'))
+      .groupBy('status')
+      .execute(),
+    // Legacy pre-installment approved salary advances (no installment rows).
+    ctx.trx
+      .selectFrom('ludy_hr.salary_advance_request as r')
+      .select([sql<number>`COUNT(*)::int`.as('n')])
+      .where('r.org_id', '=', ctx.orgId)
+      .where('r.legal_entity_id', '=', legalEntityId)
+      .where('r.month', '=', month)
+      .where('r.status', '=', 'approved')
+      .where('r.payroll_run_id', 'is', null)
+      .where(legalEntityScopeSql('r.legal_entity_id'))
+      .where((eb) =>
+        eb.not(
+          eb.exists(
+            eb
+              .selectFrom('ludy_hr.salary_advance_installment as i')
+              .select('i.id')
+              .whereRef('i.org_id', '=', 'r.org_id')
+              .whereRef('i.request_id', '=', 'r.id'),
+          ),
+        ),
+      )
+      .executeTakeFirst(),
+    // Scheduled salary advance installments whose parent request is approved (mirrors loadApprovedStage6bByEmployee).
+    ctx.trx
+      .selectFrom('ludy_hr.salary_advance_installment as i')
+      .innerJoin('ludy_hr.salary_advance_request as r', (j) =>
+        j.onRef('r.org_id', '=', 'i.org_id').onRef('r.id', '=', 'i.request_id'),
+      )
+      .select([sql<number>`COUNT(*)::int`.as('n')])
+      .where('i.org_id', '=', ctx.orgId)
+      .where('i.legal_entity_id', '=', legalEntityId)
+      .where('i.month', '=', month)
+      .where('i.status', '=', 'scheduled')
+      .where('i.payroll_run_id', 'is', null)
+      .where('r.status', '=', 'approved')
+      .where(legalEntityScopeSql('i.legal_entity_id'))
+      .executeTakeFirst(),
+    ctx.trx
+      .selectFrom('ludy_hr.payroll_adjustment_item')
+      .select([sql<number>`COUNT(*)::int`.as('n')])
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', legalEntityId)
+      .where('month', '=', month)
+      .where('status', '=', 'approved')
+      .where('payroll_run_id', 'is', null)
+      .where(legalEntityScopeSql('legal_entity_id'))
+      .executeTakeFirst(),
+    ctx.trx
+      .selectFrom('ludy_hr.business_trip_expense')
+      .select([sql<number>`COUNT(*)::int`.as('n')])
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', legalEntityId)
+      .where('status', '=', 'approved')
+      .where('settlement_mode', '=', 'payroll')
+      .where('settlement_month', '=', month)
+      .where('payroll_run_id', 'is', null)
+      .where(legalEntityScopeSql('legal_entity_id'))
+      .executeTakeFirst(),
+    ctx.trx
+      .selectFrom('ludy_hr.staff_expense_claim')
+      .select([sql<number>`COUNT(*)::int`.as('n')])
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', legalEntityId)
+      .where('status', '=', 'approved')
+      .where('settlement_mode', '=', 'payroll_reimbursement')
+      .where('settlement_month', '=', month)
+      .where('payroll_run_id', 'is', null)
+      .where(legalEntityScopeSql('legal_entity_id'))
+      .executeTakeFirst(),
+    ctx.trx
+      .selectFrom('ludy_hr.recurring_allowance')
+      .select([sql<number>`COUNT(*)::int`.as('n')])
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', legalEntityId)
+      .where('active', '=', true)
+      .where((eb) => eb.or([eb('effective_from', 'is', null), eb('effective_from', '<=', mEnd)]))
+      .where((eb) => eb.or([eb('effective_to', 'is', null), eb('effective_to', '>=', mStart)]))
+      .where(legalEntityScopeSql('legal_entity_id'))
+      .executeTakeFirst(),
+    localizationPack === 'vn'
+      ? ctx.trx
+          .selectFrom('ludy_hr.attendance_log')
+          .select(['id'])
+          .where('org_id', '=', ctx.orgId)
+          .where('legal_entity_id', '=', legalEntityId)
+          .where('work_date', '>=', mStart)
+          .where('work_date', '<=', mEnd)
+          .where(legalEntityScopeSql('legal_entity_id'))
+          .limit(1)
+          .executeTakeFirst()
+      : Promise.resolve(undefined),
+    localizationPack === 'vn'
+      ? ctx.trx
+          .selectFrom('ludy_hr.attendance_bonus_policy')
+          .select(['id'])
+          .where('org_id', '=', ctx.orgId)
+          .where('legal_entity_id', '=', legalEntityId)
+          .where('active', '=', true)
+          .where((eb) => eb.or([eb('effective_from', 'is', null), eb('effective_from', '<=', mEnd)]))
+          .where((eb) => eb.or([eb('effective_to', 'is', null), eb('effective_to', '>=', mStart)]))
+          .where(legalEntityScopeSql('legal_entity_id'))
+          .limit(1)
+          .executeTakeFirst()
+      : Promise.resolve(undefined),
+    ctx.trx
+      .selectFrom('ludy_hr.global_deduction_rule')
+      .select([sql<number>`COUNT(*)::int`.as('n')])
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', legalEntityId)
+      .where('active', '=', true)
+      .where('currency', '=', currency)
+      .where(legalEntityScopeSql('legal_entity_id'))
+      .executeTakeFirst(),
+    ctx.trx
+      .selectFrom('ludy_hr.payroll_employee')
+      .select([
+        'id',
+        'display_name',
+        'status',
+        'ended_on',
+        'erased_at',
+        'is_foreign',
+        'work_permit_exempt',
+        'work_permit_expires_on',
+        'birth_date',
+        'phone',
+        'address',
+        'emergency_contact',
+        'bank_code',
+        sql<boolean>`national_id_sealed IS NOT NULL`.as('has_national_id'),
+        sql<boolean>`tax_code_sealed IS NOT NULL`.as('has_tax_code'),
+        sql<boolean>`insurance_number_sealed IS NOT NULL`.as('has_insurance_number'),
+        sql<boolean>`bank_account_sealed IS NOT NULL`.as('has_bank_account'),
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', legalEntityId)
+      .where('erased_at', 'is', null)
+      .where((eb) => eb.or([eb('ended_on', 'is', null), eb('ended_on', '>=', mStart)]))
+      .where(legalEntityScopeSql('legal_entity_id'))
+      .orderBy('display_name', 'asc')
+      .orderBy('id', 'asc')
+      .execute(),
+  ]);
+
+  let leaveApproved = 0;
+  let leavePending = 0;
+  for (const row of leaveAggRows) {
+    if (row.status === 'approved') leaveApproved += Number(row.n);
+    else leavePending += Number(row.n);
+  }
+  let overtimeApproved = 0;
+  let overtimePending = 0;
+  for (const row of otAggRows) {
+    if (row.status === 'approved') overtimeApproved += Number(row.n);
+    else overtimePending += Number(row.n);
+  }
+
+  const stage6bPendingSync =
+    Number(advLegacyAgg?.n ?? 0) +
+    Number(advInstAgg?.n ?? 0) +
+    Number(adjAgg?.n ?? 0) +
+    Number(tripExpAgg?.n ?? 0) +
+    Number(staffExpAgg?.n ?? 0);
+  const stage8cAllowances = Number(allowanceAgg?.n ?? 0);
+  const attendancePayReady =
+    localizationPack === 'vn' && (Boolean(attLogProbe) || Boolean(attPolicyProbe));
+  const globalDeductionRulesCount = Number(globalRulesAgg?.n ?? 0);
+  const timesheetStatus: HrGuidedTimesheetState = timesheetRow
+    ? (timesheetRow.status as HrGuidedTimesheetState)
+    : 'unopened';
+
+  // 2. Evaluate Stage 41 onboarding payroll blockers without any `ctx.openMany` unsealing.
+  // Only evaluate employees with employment terms in force during `month` (matching `peopleOf`),
+  // so future hires starting in a later month never block the current month's Step 1.
+  const activeEmployeeIds = activeEmployees.map((e) => e.id);
+  const [empTermsRows, validDocRows] =
+    activeEmployeeIds.length > 0
+      ? await Promise.all([
+          ctx.trx
+            .selectFrom('ludy_hr.payroll_employment')
+            .select([
+              'id',
+              'employee_id',
+              'contract_type',
+              'effective_from',
+              'probation_end_on',
+              'contract_end_on',
+            ])
+            .where('org_id', '=', ctx.orgId)
+            .where('employee_id', 'in', activeEmployeeIds)
+            .orderBy('effective_from', 'asc')
+            .orderBy('id', 'asc')
+            .execute(),
+          ctx.trx
+            .selectFrom('ludy_hr.employee_document')
+            .select(['employee_id', 'document_kind'])
+            .where('org_id', '=', ctx.orgId)
+            .where('employee_id', 'in', activeEmployeeIds)
+            .where('erased_at', 'is', null)
+            .where('status', '=', 'valid')
+            .where((eb) => eb.or([eb('expires_on', 'is', null), eb('expires_on', '>=', today)]))
+            .execute(),
+        ])
+      : [[], []];
+
+  const termsAscByEmp = new Map<string, (typeof empTermsRows)[number][]>();
+  for (const t of empTermsRows) {
+    const list = termsAscByEmp.get(t.employee_id);
+    if (list) list.push(t);
+    else termsAscByEmp.set(t.employee_id, [t]);
+  }
+  const validDocsByEmp = new Map<string, Set<HrEmployeeDocumentKind>>();
+  for (const doc of validDocRows) {
+    let set = validDocsByEmp.get(doc.employee_id);
+    if (!set) {
+      set = new Set<HrEmployeeDocumentKind>();
+      validDocsByEmp.set(doc.employee_id, set);
+    }
+    set.add(doc.document_kind as HrEmployeeDocumentKind);
+  }
+
+  const employeeMetaById = new Map(activeEmployees.map((e) => [e.id, e]));
+  const allOnboardingBlockers: HrPayrollGuidedOnboardingBlocker[] = [];
+  for (const emp of activeEmployees) {
+    const empTerms = termsAscByEmp.get(emp.id) ?? [];
+    const termForMonth = termsInForceForMonth(empTerms, month);
+    if (!termForMonth) continue;
+    const completeness = evaluateEmployeeCompleteness({
+      localizationPack,
+      erased: false,
+      contractType: (termForMonth.contract_type as HrContractType | null) ?? null,
+      hasBirthDate: emp.birth_date !== null,
+      hasPhone: emp.phone !== null && emp.phone.trim().length > 0,
+      hasAddress: emp.address !== null && emp.address.trim().length > 0,
+      hasEmergencyContact: emp.emergency_contact !== null && emp.emergency_contact.trim().length > 0,
+      hasNationalId: emp.has_national_id === true,
+      hasTaxCode: emp.has_tax_code === true,
+      hasInsuranceNumber: emp.has_insurance_number === true,
+      hasBankCode: emp.bank_code !== null && emp.bank_code.trim().length > 0,
+      hasBankAccount: emp.has_bank_account === true,
+      validDocumentKinds: validDocsByEmp.get(emp.id) ?? new Set<HrEmployeeDocumentKind>(),
+    });
+    if (completeness.payrollBlockingMissing.length > 0) {
+      allOnboardingBlockers.push({
+        employeeId: emp.id,
+        displayName: emp.display_name,
+        payrollBlockingMissing: completeness.payrollBlockingMissing,
+        completenessDone: completeness.completenessDone,
+        completenessTotal: completeness.completenessTotal,
+      });
+    }
+  }
+
+  const onboardingBlockersTotal = allOnboardingBlockers.length;
+  const onboardingBlockersTruncated =
+    onboardingBlockersTotal > HR_GUIDED_ONBOARDING_BLOCKERS_MAX;
+  const onboardingBlockers = allOnboardingBlockers.slice(0, HR_GUIDED_ONBOARDING_BLOCKERS_MAX);
+  const onboardingBlockerIds = allOnboardingBlockers.map((b) => b.employeeId);
+
+  // Helper matching `runApprove` (`payroll-run.ts:4166-4188`):
+  // Count approved unsynced commissions strictly for paid employees on VND runs.
+  async function countUnsyncedCommissionsForEmployees(
+    paidEmployeeIds: readonly string[],
+  ): Promise<number> {
+    if (currency !== 'VND' || paidEmployeeIds.length === 0) return 0;
+    const row = await ctx.trx
+      .selectFrom('ludy_hr.commission_statement_line')
+      .select([sql<number>`COUNT(*)::int`.as('n')])
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', legalEntityId)
+      .where('period_month', '=', month)
+      .where('status', '=', 'approved')
+      .where('payroll_run_id', 'is', null)
+      .where('employee_id', 'in', [...paidEmployeeIds])
+      .where(legalEntityScopeSql('legal_entity_id'))
+      .executeTakeFirst();
+    return Number(row?.n ?? 0);
+  }
+
+  // 3. Fast path when no payroll run exists for `(legalEntityId, month)` yet.
+  if (!runRow) {
+    const eligiblePeople = currency === 'VND' ? await peopleOf(ctx, legalEntityId, month) : [];
+    const unsyncedCommissions = await countUnsyncedCommissionsForEmployees(
+      eligiblePeople.map((p) => p.employeeId),
+    );
+    const sources = {
+      timesheetStatus,
+      leaveApproved,
+      leavePending,
+      overtimeApproved,
+      overtimePending,
+      stage6bPendingSync,
+      stage8cAllowances,
+      attendancePayReady,
+      unsyncedCommissions,
+      globalDeductionRulesCount,
+    };
+
+    const aliasByEmployeeId = new Map<string, string>();
+    allOnboardingBlockers.forEach((b, idx) => {
+      aliasByEmployeeId.set(b.employeeId, `E${idx + 1}`);
+    });
+    const checks = evaluateGuidedPayrollChecks({
+      localizationPack,
+      runStatus: 'missing',
+      leavePending,
+      overtimePending,
+      stage6bPendingSync,
+      unsyncedCommissions,
+      unsyncedLeaveCount: 0,
+      staleCount: 0,
+      onboardingBlockersTotal,
+      onboardingBlockerEmployeeIds: onboardingBlockerIds,
+      varianceOutlierEmployeeIds: [],
+      refusedCount: 0,
+      blockingRulesCount: 0,
+      complianceFlaggedEmployeeIds: [],
+      aliasByEmployeeId,
+    });
+
+    const inputsStep: HrPayrollGuidedInputsStep = {
+      run: {
+        runId: null,
+        status: 'missing',
+        month,
+        currency,
+        localizationPack,
+        fingerprint: null,
+        workingDays: HR_DEFAULT_WORKING_DAYS,
+        approvable: false,
+        obstacles: ['no_lines'],
+        approvedAt: null,
+        headcount: 0,
+      },
+      sources,
+      onboardingBlockers,
+      onboardingBlockersTotal,
+      onboardingBlockersTruncated,
+    };
+
+    const varianceStep: HrPayrollGuidedVarianceStep = {
+      hasRun: false,
+      baselineRunId: null,
+      baselineMonth: null,
+      totals: zeroVarianceTotals(),
+      headcount: zeroVarianceHeadcount(),
+      rows: [],
+      totalRowCount: 0,
+      truncated: false,
+      checks,
+    };
+
+    const finalizeStep: HrPayrollGuidedFinalizeStep = {
+      canApprove: false,
+      requiresFlagAck: false,
+      flaggedCount: 0,
+      staleCount: 0,
+      refusedCount: 0,
+      blockingRulesCount: 0,
+      payslips: {
+        receipts: {
+          eligibleCount: 0,
+          publishedCount: 0,
+          viewedCount: 0,
+          confirmedCount: 0,
+          disputedCount: 0,
+        },
+        email: {
+          totalEligible: 0,
+          readyToSend: 0,
+          queued: 0,
+          sent: 0,
+          failed: 0,
+          skippedNoEmail: 0,
+        },
+        chat: {
+          enabledChannelsCount: 0,
+          eligibleCount: 0,
+          optedInCount: 0,
+          notifiedCount: 0,
+        },
+      },
+      payout: {
+        showVietQr: localizationPack === 'vn' && currency === 'VND',
+        payableCount: 0,
+        bankReadyCount: 0,
+        missingBankCount: 0,
+        financeInstalled: ctx.installed('finance'),
+        glPosted: false,
+      },
+    };
+
+    return {
+      legalEntityId,
+      employerName: resolvedEmployerName,
+      month,
+      recommendedStep: 1,
+      inputs: inputsStep,
+      variance: varianceStep,
+      finalize: finalizeStep,
+    };
+  }
+
+  // 4. Run exists: load lines, variance, payslip channels, and finance settlement in parallel.
+  const runStatus = runRow.status as HrGuidedPayrollRunState;
+  const isDraft = runStatus === 'draft';
+  const dedupePrefix = `payslip:${runRow.id}:%`;
+
+  const [
+    linesRaw,
+    varianceCore,
+    receiptRows,
+    emailState,
+    chatState,
+    chatNotifiedRow,
+    financeSettlement,
+  ] = await Promise.all([
+    ctx.trx
+      .selectFrom('ludy_hr.payroll_line')
+      .select([...LINE_COLUMNS, 'breakdown'])
+      .where('org_id', '=', ctx.orgId)
+      .where('run_id', '=', runRow.id)
+      .execute(),
+    computePayrollVarianceCore(ctx, { runId: runRow.id, includeNames: true }),
+    ctx.trx
+      .selectFrom('ludy_hr.payslip_receipt')
+      .select(['status', 'viewed_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('run_id', '=', runRow.id)
+      .execute(),
+    loadPayslipEmailRunState(ctx, runRow.id),
+    loadPayslipChatState(ctx.trx, ctx.orgId, runRow.id, false),
+    ctx.trx
+      .selectFrom('ludy_hr.chat_delivery')
+      .select([sql<number>`COUNT(*)::int`.as('n')])
+      .where('org_id', '=', ctx.orgId)
+      .where('kind', '=', 'payslip_published')
+      .where('dedupe_key', 'like', dedupePrefix)
+      .where('status', 'in', ['queued', 'sending', 'sent'])
+      .executeTakeFirst(),
+    queryFinanceSettlementSafely(ctx, runRow.id),
+  ]);
+
+  const lines = linesRaw as (StoredLine & { breakdown: unknown })[];
+  const payLines = lines.filter((l) => l.kind === 'pay');
+  const payLineByEmp = new Map(payLines.map((l) => [l.employee_id, l]));
+  const payLineEmployeeIds = [...new Set(payLines.map((l) => l.employee_id))];
+
+  // Load Stage 6B summaries (proper signature: `(ctx, employeeIds, legalEntityId, month)`),
+  // draft leave ledger entries (for unsynced leave detection), and baseline raw lines
+  // (for exact unrounded `>= 20%` outlier check & >2-decimal currency precision like KWD).
+  const [stage6bByEmployee, draftLeaveEntries, baselineRawLines, stalenessRes] =
+    await Promise.all([
+      isDraft && payLineEmployeeIds.length > 0
+        ? loadApprovedStage6bByEmployee(ctx, payLineEmployeeIds, legalEntityId, month)
+        : Promise.resolve(new Map<string, Stage6bApprovedSummary>()),
+      isDraft && payLineEmployeeIds.length > 0
+        ? ctx.trx
+            .selectFrom('ludy_hr.payroll_leave_entry')
+            .select(['employee_id', 'kind', 'days', 'approved'])
+            .where('org_id', '=', ctx.orgId)
+            .where('employee_id', 'in', payLineEmployeeIds)
+            .where('month', '=', month)
+            .where('kind', 'in', ['unpaid_leave', 'sickness_bhxh', 'maternity_bhxh'])
+            .execute()
+        : Promise.resolve([]),
+      varianceCore.baselineRun
+        ? ctx.trx
+            .selectFrom('ludy_hr.payroll_line')
+            .select([
+              'employee_id',
+              'status',
+              'gross',
+              'employee_insurance',
+              'pit',
+              'net',
+              'employer_cost',
+            ])
+            .where('org_id', '=', ctx.orgId)
+            .where('run_id', '=', varianceCore.baselineRun.id)
+            .execute()
+        : Promise.resolve([]),
+      isDraft
+        ? computeDraftRunStalenessCore(
+            ctx,
+            {
+              id: runRow.id,
+              legal_entity_id: runRow.legal_entity_id,
+              month: runRow.month,
+              working_days: runRow.working_days,
+              currency,
+              localization_pack: localizationPack,
+            },
+            lines,
+          )
+        : Promise.resolve({ staleCount: 0, paidEmployeeIds: payLineEmployeeIds }),
+    ]);
+
+  const staleCount = stalenessRes.staleCount;
+  const unsyncedCommissions = await countUnsyncedCommissionsForEmployees(
+    stalenessRes.paidEmployeeIds,
+  );
+
+  // Detect unsynced leave ledger entries on draft runs (respecting preserved manual overrides).
+  let unsyncedLeaveCount = 0;
+  if (isDraft && payLines.length > 0) {
+    const unpaidByEmp = new Map<string, string>();
+    const sicknessByEmp = new Map<string, string>();
+    const maternityByEmp = new Map<string, string>();
+    for (const entry of draftLeaveEntries) {
+      if (entry.kind === 'unpaid_leave') {
+        unpaidByEmp.set(entry.employee_id, formatSyncUnpaidDays(entry.days));
+      } else if (localizationPack !== 'global' && entry.approved && entry.kind === 'sickness_bhxh') {
+        sicknessByEmp.set(entry.employee_id, formatSyncUnpaidDays(entry.days));
+      } else if (localizationPack !== 'global' && entry.approved && entry.kind === 'maternity_bhxh') {
+        maternityByEmp.set(entry.employee_id, formatSyncUnpaidDays(entry.days));
+      }
+    }
+    for (const line of payLines) {
+      const parsedInputs = parseInputs(line.inputs);
+      const ledgerUnpaid = unpaidByEmp.get(line.employee_id);
+      const hasManualUnpaidOverride =
+        ledgerUnpaid !== undefined &&
+        parsedInputs.unpaidLeaveFromLedger === false &&
+        !money(parsedInputs.unpaidLeaveDays).isZero() &&
+        !money(parsedInputs.unpaidLeaveDays).equals(money(ledgerUnpaid));
+      const unpaidOutOfSync =
+        (!hasManualUnpaidOverride &&
+          ledgerUnpaid !== undefined &&
+          !money(parsedInputs.unpaidLeaveDays).equals(money(ledgerUnpaid))) ||
+        (ledgerUnpaid === undefined &&
+          parsedInputs.unpaidLeaveFromLedger === true &&
+          !money(parsedInputs.unpaidLeaveDays).isZero());
+
+      const ledgerSick = sicknessByEmp.get(line.employee_id);
+      const hasManualSickOverride =
+        ledgerSick !== undefined &&
+        parsedInputs.sicknessBhxhFromLedger === false &&
+        !money(parsedInputs.sicknessBhxhDays).isZero() &&
+        !money(parsedInputs.sicknessBhxhDays).equals(money(ledgerSick));
+      const sickOutOfSync =
+        (!hasManualSickOverride &&
+          ledgerSick !== undefined &&
+          !money(parsedInputs.sicknessBhxhDays).equals(money(ledgerSick))) ||
+        (ledgerSick === undefined &&
+          parsedInputs.sicknessBhxhFromLedger === true &&
+          !money(parsedInputs.sicknessBhxhDays).isZero());
+
+      const ledgerMat = maternityByEmp.get(line.employee_id);
+      const hasManualMatOverride =
+        ledgerMat !== undefined &&
+        parsedInputs.maternityBhxhFromLedger === false &&
+        !money(parsedInputs.maternityBhxhDays).isZero() &&
+        !money(parsedInputs.maternityBhxhDays).equals(money(ledgerMat));
+      const matOutOfSync =
+        (!hasManualMatOverride &&
+          ledgerMat !== undefined &&
+          !money(parsedInputs.maternityBhxhDays).equals(money(ledgerMat))) ||
+        (ledgerMat === undefined &&
+          parsedInputs.maternityBhxhFromLedger === true &&
+          !money(parsedInputs.maternityBhxhDays).isZero());
+
+      if (unpaidOutOfSync || sickOutOfSync || matOutOfSync) {
+        unsyncedLeaveCount += 1;
+      }
+    }
+  }
+
+  // Load any employees present on `lines` that were not in `activeEmployees` (e.g. historical/erased).
+  const missingMetaEmpIds = [
+    ...new Set(lines.map((l) => l.employee_id).filter((id) => !employeeMetaById.has(id))),
+  ];
+  if (missingMetaEmpIds.length > 0) {
+    const [extraEmps, extraTerms] = await Promise.all([
+      ctx.trx
+        .selectFrom('ludy_hr.payroll_employee')
+        .select([
+          'id',
+          'display_name',
+          'status',
+          'ended_on',
+          'erased_at',
+          'is_foreign',
+          'work_permit_exempt',
+          'work_permit_expires_on',
+          'birth_date',
+          'phone',
+          'address',
+          'emergency_contact',
+          'bank_code',
+          sql<boolean>`national_id_sealed IS NOT NULL`.as('has_national_id'),
+          sql<boolean>`tax_code_sealed IS NOT NULL`.as('has_tax_code'),
+          sql<boolean>`insurance_number_sealed IS NOT NULL`.as('has_insurance_number'),
+          sql<boolean>`bank_account_sealed IS NOT NULL`.as('has_bank_account'),
+        ])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', 'in', missingMetaEmpIds)
+        .execute(),
+      ctx.trx
+        .selectFrom('ludy_hr.payroll_employment')
+        .select([
+          'id',
+          'employee_id',
+          'contract_type',
+          'effective_from',
+          'probation_end_on',
+          'contract_end_on',
+        ])
+        .where('org_id', '=', ctx.orgId)
+        .where('employee_id', 'in', missingMetaEmpIds)
+        .orderBy('effective_from', 'asc')
+        .orderBy('id', 'asc')
+        .execute(),
+    ]);
+    for (const emp of extraEmps) employeeMetaById.set(emp.id, emp);
+    for (const t of extraTerms) {
+      const list = termsAscByEmp.get(t.employee_id);
+      if (list) list.push(t);
+      else termsAscByEmp.set(t.employee_id, [t]);
+    }
+  }
+
+  const refusedCount = lines.filter((l) => l.status === 'refused').length;
+  const rules = rulesOfLines(lines);
+  const blockingRulesCount = rules.blocking.length;
+  const headcount = payLines.length;
+  const fingerprint = fingerprintOf(runRow, lines);
+
+  const obstacles: HrGuidedPayrollObstacle[] = [];
+  if (lines.length === 0) obstacles.push('no_lines');
+  if (refusedCount > 0) obstacles.push('refused_lines');
+  if (blockingRulesCount > 0) obstacles.push('rules_commentary');
+  if (isDraft && staleCount > 0) obstacles.push('stale_lines');
+  if (isDraft && unsyncedCommissions > 0) obstacles.push('unsynced_commissions');
+  const approvable = isDraft && obstacles.length === 0;
+
+  // Compute per-employee line flags matching `runGet`, plus count Stage 6B items skipped due to manual overrides.
+  const inMonth = (day: Date | string | null | undefined): boolean => {
+    if (!day) return false;
+    const formatted = iso(day);
+    return formatted >= mStart && formatted <= mEnd;
+  };
+  const flagsByEmp = new Map<string, HrLineFlag[]>();
+  const complianceFlaggedEmpIds: string[] = [];
+  let flaggedCount = 0;
+  let skippedStage6bPendingItems = 0;
+
+  for (const line of payLines) {
+    const emp = employeeMetaById.get(line.employee_id);
+    const checks = checksOf(line.checks);
+    const ownTerms = termsAscByEmp.get(line.employee_id) ?? [];
+    const usedTerm = ownTerms.find((t) => t.id === line.employment_id);
+    const flags: HrLineFlag[] = [];
+
+    if (line.status === 'refused') flags.push('refused');
+    if (checks.some((c) => c.id === 'minimum_wage' && !c.ok)) flags.push('check_minimum_wage');
+    if (checks.some((c) => c.id === 'deduction_cap' && !c.ok)) flags.push('check_deduction_cap');
+    if (checks.some((c) => c.id === 'overtime_cap' && !c.ok)) flags.push('check_overtime_cap');
+    const minimum = checks.find((c) => c.id === 'minimum_wage');
+    if (minimum && line.net !== null && money(line.net).lessThan(money(minimum.limit))) {
+      flags.push('net_below_minimum');
+    }
+
+    const first = ownTerms[0];
+    if (first && iso(first.effective_from) > mStart && iso(first.effective_from) <= mEnd) {
+      flags.push('new_hire');
+    }
+    if (inMonth(emp?.ended_on) || inMonth(usedTerm?.contract_end_on)) {
+      flags.push('ends_this_month');
+    }
+    if (inMonth(usedTerm?.probation_end_on)) {
+      flags.push('probation_ends_this_month');
+    }
+    if (
+      inMonth(emp?.ended_on) &&
+      first &&
+      emp?.ended_on &&
+      countCompletedCalendarMonths(iso(first.effective_from), iso(emp.ended_on)) >= 12
+    ) {
+      flags.push('severance_check');
+    }
+
+    const breakdown = line.breakdown as
+      | { insurance?: { suspended?: string | null }; tax?: { mode?: string } }
+      | null;
+    if (
+      breakdown?.insurance?.suspended === 'sickness_leave' ||
+      breakdown?.insurance?.suspended === 'maternity_leave'
+    ) {
+      flags.push('bhxh_suspended_regime');
+    }
+    if (breakdown?.tax?.mode === 'non_resident_flat') {
+      flags.push('non_resident_flat_pit');
+    }
+
+    if (emp && emp.erased_at == null && emp.work_permit_expires_on != null) {
+      const isEndedBeforePeriod = emp.ended_on != null && iso(emp.ended_on) < mStart;
+      const isStillActiveToday = emp.ended_on == null || iso(emp.ended_on) >= today;
+      const permitArgs = {
+        status: isEndedBeforePeriod ? 'ended' : 'active',
+        erased: false,
+        isForeign: Boolean(emp.is_foreign),
+        workPermitExempt: Boolean(emp.work_permit_exempt),
+        workPermitExpiresOn: iso(emp.work_permit_expires_on),
+      };
+      if (
+        (isDraft && isStillActiveToday && workPermitAlertsFor(permitArgs, today, 30).length > 0) ||
+        workPermitAlertsFor(permitArgs, mEnd, 30).length > 0
+      ) {
+        flags.push('work_permit_expiring');
+      }
+    }
+
+    const parsedLineInputs = parseInputs(line.inputs);
+    if (isDraft) {
+      const empStage6b = stage6bByEmployee.get(line.employee_id);
+      const overrideCheck = syncStage6bPatch(parsedLineInputs, empStage6b);
+      if (overrideCheck.manualOverrides.length > 0) {
+        flags.push('stage6b_manual_override');
+        if (empStage6b) {
+          const skippedFields = new Set(overrideCheck.skippedManualOverrideFields);
+          if (skippedFields.has('advance')) {
+            skippedStage6bPendingItems +=
+              empStage6b.advanceIds.length + empStage6b.installmentIds.length;
+          }
+          if (skippedFields.has('retroPay')) {
+            skippedStage6bPendingItems +=
+              empStage6b.retroIds.length +
+              empStage6b.tripExpenseIds.length +
+              empStage6b.staffExpenseIds.length;
+          }
+          if (skippedFields.has('offsetDeduction')) {
+            skippedStage6bPendingItems += empStage6b.offsetIds.length;
+          }
+        }
+      }
+    }
+    if (
+      usedTerm?.contract_type === 'fixed_term' &&
+      line.status === 'refused' &&
+      parsedLineInputs.contractTermMonths === null
+    ) {
+      flags.push('fixed_term_months_missing');
+    }
+
+    flagsByEmp.set(line.employee_id, flags);
+    if (flags.length > 0) flaggedCount += 1;
+    if (flags.some((f) => COMPLIANCE_CHECK_FLAGS.has(f))) {
+      complianceFlaggedEmpIds.push(line.employee_id);
+    }
+  }
+
+  const actionableStage6bPendingSync = Math.max(0, stage6bPendingSync - skippedStage6bPendingItems);
+
+  // Fold exact unrounded current & baseline net/gross per employee for:
+  // (a) exact `>= 20%` variance outlier threshold (per docs/plan/payroll.md:1572), and
+  // (b) preserving >2-decimal currency precision (e.g. KWD 3 minor units) without 2-decimal truncation.
+  const exactCurrentGrossByEmp = new Map<string, DecimalValue>();
+  const exactCurrentNetByEmp = new Map<string, DecimalValue>();
+  const exactCurrentTotals = {
+    gross: money(0),
+    net: money(0),
+    employerCost: money(0),
+    employeeInsurance: money(0),
+    pit: money(0),
+  };
+  for (const line of lines) {
+    if (line.status !== 'calculated' || line.gross === null) continue;
+    const g = safeMoney(line.gross);
+    const n = safeMoney(line.net);
+    const ec = safeMoney(line.employer_cost);
+    const ei = safeMoney(line.employee_insurance);
+    const p = safeMoney(line.pit);
+    exactCurrentGrossByEmp.set(
+      line.employee_id,
+      (exactCurrentGrossByEmp.get(line.employee_id) ?? money(0)).plus(g),
+    );
+    exactCurrentNetByEmp.set(
+      line.employee_id,
+      (exactCurrentNetByEmp.get(line.employee_id) ?? money(0)).plus(n),
+    );
+    exactCurrentTotals.gross = exactCurrentTotals.gross.plus(g);
+    exactCurrentTotals.net = exactCurrentTotals.net.plus(n);
+    exactCurrentTotals.employerCost = exactCurrentTotals.employerCost.plus(ec);
+    exactCurrentTotals.employeeInsurance = exactCurrentTotals.employeeInsurance.plus(ei);
+    exactCurrentTotals.pit = exactCurrentTotals.pit.plus(p);
+  }
+
+  const exactBaselineNetByEmp = new Map<string, DecimalValue>();
+  const exactBaselineTotals = {
+    gross: money(0),
+    net: money(0),
+    employerCost: money(0),
+    employeeInsurance: money(0),
+    pit: money(0),
+  };
+  for (const bLine of baselineRawLines) {
+    if (bLine.status !== 'calculated' || bLine.gross === null) continue;
+    const g = safeMoney(bLine.gross);
+    const n = safeMoney(bLine.net);
+    const ec = safeMoney(bLine.employer_cost);
+    const ei = safeMoney(bLine.employee_insurance);
+    const p = safeMoney(bLine.pit);
+    exactBaselineNetByEmp.set(
+      bLine.employee_id,
+      (exactBaselineNetByEmp.get(bLine.employee_id) ?? money(0)).plus(n),
+    );
+    exactBaselineTotals.gross = exactBaselineTotals.gross.plus(g);
+    exactBaselineTotals.net = exactBaselineTotals.net.plus(n);
+    exactBaselineTotals.employerCost = exactBaselineTotals.employerCost.plus(ec);
+    exactBaselineTotals.employeeInsurance = exactBaselineTotals.employeeInsurance.plus(ei);
+    exactBaselineTotals.pit = exactBaselineTotals.pit.plus(p);
+  }
+
+  const hasBaselineRun = varianceCore.baselineRun !== null;
+  const varianceTotals: HrPayrollVarianceTotals =
+    minorUnits > 2
+      ? {
+          gross: buildGuidedMetric(exactCurrentTotals.gross, exactBaselineTotals.gross, minorUnits),
+          net: buildGuidedMetric(exactCurrentTotals.net, exactBaselineTotals.net, minorUnits),
+          employerCost: buildGuidedMetric(
+            exactCurrentTotals.employerCost,
+            exactBaselineTotals.employerCost,
+            minorUnits,
+          ),
+          employeeInsurance: buildGuidedMetric(
+            exactCurrentTotals.employeeInsurance,
+            exactBaselineTotals.employeeInsurance,
+            minorUnits,
+          ),
+          pit: buildGuidedMetric(exactCurrentTotals.pit, exactBaselineTotals.pit, minorUnits),
+        }
+      : varianceCore.totals;
+
+  // Build deterministic pseudonymized alias map (`E1..En`) across variance rows & onboarding blockers.
+  const aliasByEmployeeId = new Map<string, string>();
+  let nextAlias = 1;
+  for (const row of varianceCore.allRows) {
+    if (!aliasByEmployeeId.has(row.employeeId)) {
+      aliasByEmployeeId.set(row.employeeId, `E${nextAlias}`);
+      nextAlias += 1;
+    }
+  }
+  for (const b of allOnboardingBlockers) {
+    if (!aliasByEmployeeId.has(b.employeeId)) {
+      aliasByEmployeeId.set(b.employeeId, `E${nextAlias}`);
+      nextAlias += 1;
+    }
+  }
+
+  const varianceOutlierEmpIds = varianceCore.allRows
+    .filter((r) => {
+      if (r.reasons.includes('net_jump_over_20pct') || r.reasons.includes('refused_line')) {
+        return true;
+      }
+      if (!hasBaselineRun) return false;
+      const baseNet = exactBaselineNetByEmp.get(r.employeeId) ?? money(0);
+      if (baseNet.isZero()) return false;
+      const currNet = exactCurrentNetByEmp.get(r.employeeId) ?? money(0);
+      const deltaNet = currNet.minus(baseNet);
+      return deltaNet.abs().mul(100).greaterThanOrEqualTo(baseNet.abs().mul(20));
+    })
+    .map((r) => r.employeeId);
+
+  const checks = evaluateGuidedPayrollChecks({
+    localizationPack,
+    runStatus,
+    leavePending,
+    overtimePending,
+    stage6bPendingSync: actionableStage6bPendingSync,
+    unsyncedCommissions,
+    unsyncedLeaveCount,
+    staleCount,
+    onboardingBlockersTotal,
+    onboardingBlockerEmployeeIds: onboardingBlockerIds,
+    varianceOutlierEmployeeIds: varianceOutlierEmpIds,
+    refusedCount,
+    blockingRulesCount,
+    complianceFlaggedEmployeeIds: complianceFlaggedEmpIds,
+    aliasByEmployeeId,
+  });
+
+  const totalRowCount = varianceCore.allRows.length;
+  const truncated = totalRowCount > HR_GUIDED_VARIANCE_ROWS_MAX;
+  const varianceRows: HrPayrollGuidedVarianceRow[] = varianceCore.allRows
+    .slice(0, HR_GUIDED_VARIANCE_ROWS_MAX)
+    .map((row) => {
+      const payLine = payLineByEmp.get(row.employeeId);
+      if (minorUnits > 2) {
+        const currGross = exactCurrentGrossByEmp.get(row.employeeId) ?? money(0);
+        const currNet = exactCurrentNetByEmp.get(row.employeeId) ?? money(0);
+        const baseNet = exactBaselineNetByEmp.get(row.employeeId) ?? money(0);
+        const deltaNet = currNet.minus(baseNet);
+        return {
+          lineId: payLine?.id ?? null,
+          employeeId: row.employeeId,
+          employeeName: row.employeeName,
+          currentGross: formatGuidedMoney(currGross, minorUnits),
+          currentNet: formatGuidedMoney(currNet, minorUnits),
+          priorNet: formatGuidedMoney(baseNet, minorUnits),
+          deltaNet: formatGuidedMoney(deltaNet, minorUnits),
+          deltaPercent: hasBaselineRun ? formatPercent(deltaNet, baseNet) : null,
+          componentDeltas: row.componentDeltas,
+          reasons: row.reasons,
+          flags: flagsByEmp.get(row.employeeId) ?? [],
+          editable: isDraft && payLine !== undefined,
+        };
+      }
+      return {
+        lineId: payLine?.id ?? null,
+        employeeId: row.employeeId,
+        employeeName: row.employeeName,
+        currentGross: row.currentGross,
+        currentNet: row.currentNet,
+        priorNet: row.baselineNet,
+        deltaNet: row.deltaNet,
+        deltaPercent: row.deltaPercent,
+        componentDeltas: row.componentDeltas,
+        reasons: row.reasons,
+        flags: flagsByEmp.get(row.employeeId) ?? [],
+        editable: isDraft && payLine !== undefined,
+      };
+    });
+
+  // Compute Step 3 bank payout readiness via boolean `bank_account_sealed IS NOT NULL` only.
+  const payableIds = [...exactCurrentNetByEmp.entries()]
+    .filter(([, amt]) => amt.greaterThan(0))
+    .map(([empId]) => empId);
+  const payableCount = payableIds.length;
+  let bankReadyCount = 0;
+  for (const empId of payableIds) {
+    const emp = employeeMetaById.get(empId);
+    if (!emp || emp.erased_at !== null) continue;
+    const hasAccount = emp.has_bank_account === true;
+    const hasBankCode = emp.bank_code !== null && emp.bank_code.trim().length > 0;
+    if (localizationPack === 'global' ? hasAccount : hasAccount && hasBankCode) {
+      bankReadyCount += 1;
+    }
+  }
+  const missingBankCount = Math.max(0, payableCount - bankReadyCount);
+
+  let viewedCount = 0;
+  let confirmedCount = 0;
+  let disputedCount = 0;
+  for (const r of receiptRows) {
+    if (r.viewed_at !== null) viewedCount += 1;
+    if (r.status === 'confirmed') confirmedCount += 1;
+    else if (r.status === 'disputed') disputedCount += 1;
+  }
+
+  const requiresFlagAck = isDraft && failedChecks(lines) > 0;
+  const recommendedStep = chooseRecommendedStep({
+    runStatus,
+    headcount,
+    staleCount,
+    actionableStage6bPendingSync,
+    unsyncedCommissions,
+    unsyncedLeaveCount,
+    onboardingBlockersTotal,
+    refusedCount,
+    blockingRulesCount,
+    varianceOutlierCount: varianceOutlierEmpIds.length,
+    flaggedCount,
+  });
+
+  const sources = {
+    timesheetStatus,
+    leaveApproved,
+    leavePending,
+    overtimeApproved,
+    overtimePending,
+    stage6bPendingSync,
+    stage8cAllowances,
+    attendancePayReady,
+    unsyncedCommissions,
+    globalDeductionRulesCount,
+  };
+
+  return {
+    legalEntityId,
+    employerName: resolvedEmployerName,
+    month,
+    recommendedStep,
+    inputs: {
+      run: {
+        runId: runRow.id,
+        status: runStatus,
+        month: runRow.month,
+        currency,
+        localizationPack,
+        fingerprint,
+        workingDays: runRow.working_days,
+        approvable,
+        obstacles,
+        approvedAt: runRow.approved_at ? new Date(runRow.approved_at).toISOString() : null,
+        headcount,
+      },
+      sources,
+      onboardingBlockers,
+      onboardingBlockersTotal,
+      onboardingBlockersTruncated,
+    },
+    variance: {
+      hasRun: true,
+      baselineRunId: varianceCore.baselineRun?.id ?? null,
+      baselineMonth: varianceCore.baselineRun?.month ?? null,
+      totals: varianceTotals,
+      headcount: varianceCore.headcount,
+      rows: varianceRows,
+      totalRowCount,
+      truncated,
+      checks,
+    },
+    finalize: {
+      canApprove: approvable,
+      requiresFlagAck,
+      flaggedCount,
+      staleCount,
+      refusedCount,
+      blockingRulesCount,
+      payslips: {
+        receipts: {
+          eligibleCount: emailState.summary.totalEligible,
+          publishedCount: receiptRows.length,
+          viewedCount,
+          confirmedCount,
+          disputedCount,
+        },
+        email: {
+          totalEligible: emailState.summary.totalEligible,
+          readyToSend: emailState.summary.readyToSend,
+          queued: emailState.summary.queued,
+          sent: emailState.summary.sent,
+          failed: emailState.summary.failed,
+          skippedNoEmail: emailState.summary.skippedNoEmail,
+        },
+        chat: {
+          enabledChannelsCount: chatState.enabledTelegramChannelsCount,
+          eligibleCount: chatState.eligibleCount,
+          optedInCount: chatState.targets.length,
+          notifiedCount: Number(chatNotifiedRow?.n ?? 0),
+        },
+      },
+      payout: {
+        showVietQr: localizationPack === 'vn' && currency === 'VND',
+        payableCount,
+        bankReadyCount,
+        missingBankCount,
+        financeInstalled: ctx.installed('finance'),
+        glPosted: financeSettlement?.posting.status === 'posted',
+      },
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Queries
+// ---------------------------------------------------------------------------
+
+export const payrollGuidedState = defineQuery({
+  name: 'hr.payroll.guided.state',
+  input: zHrPayrollGuidedStateAsk,
+  access: MANAGERS,
+  sensitive: true,
+  target: (input) =>
+    input.runId
+      ? { type: 'hr.payroll_run', id: input.runId }
+      : input.legalEntityId
+        ? { type: 'ludy_kernel.legal_entity', id: input.legalEntityId }
+        : null,
+  handler: async (ctx, input: HrPayrollGuidedStateAsk): Promise<HrPayrollGuidedStateResult> =>
+    computePayrollGuidedStateCore(ctx, input),
+});
+
+export const payrollGuidedAiStatus = defineQuery({
+  name: 'hr.payroll.guided.ai_status',
+  input: zHrPayrollGuidedAiStatusInput,
+  access: MANAGERS,
+  handler: async (ctx): Promise<HrPayrollGuidedAiStatusResult> => {
+    userOf(ctx.actor);
+    const meta = await readHrSelfAiMeta(ctx, false);
+    return {
+      aiStopped: meta.aiStopped,
+      aiBudgetSpent: meta.aiBudgetSpent,
+    };
+  },
+});
+
+export const payrollGuidedBrief = defineQuery({
+  name: 'hr.payroll.guided.brief',
+  input: zHrPayrollGuidedBriefAsk,
+  access: MANAGERS,
+  sensitive: true,
+  target: (input) =>
+    input.runId
+      ? { type: 'hr.payroll_run', id: input.runId }
+      : input.legalEntityId
+        ? { type: 'ludy_kernel.legal_entity', id: input.legalEntityId }
+        : null,
+  handler: async (ctx, input): Promise<HrPayrollGuidedBriefResult> => {
+    const parsed = zHrPayrollGuidedBriefAsk.parse(input);
+    const lang = parsed.lang ?? 'vi';
+    const [state, aiMeta] = await Promise.all([
+      computePayrollGuidedStateCore(ctx, {
+        ...(parsed.runId !== undefined ? { runId: parsed.runId } : {}),
+        ...(parsed.month !== undefined ? { month: parsed.month } : {}),
+        ...(parsed.legalEntityId !== undefined ? { legalEntityId: parsed.legalEntityId } : {}),
+      }),
+      readHrSelfAiMeta(ctx, false),
+    ]);
+
+    const reason = aiMeta.aiStopped ? 'off' : aiMeta.aiBudgetSpent ? 'budget' : 'off';
+    const checks = state.variance.checks;
+    const flaggedChecks = checks.filter((c) => c.severity !== 'info');
+    const highlights =
+      flaggedChecks.length > 0
+        ? flaggedChecks.map((c) => (lang === 'en' ? c.summaryEn : c.summaryVi))
+        : [
+            lang === 'en'
+              ? 'All 4 deterministic payroll readiness checks passed with zero blockers.'
+              : 'Cả 4 kiểm tra tự động của kỳ lương đều sạch, không có điểm chặn.',
+          ];
+
+    const nextActions: string[] = [];
+    if (state.recommendedStep === 1) {
+      nextActions.push(
+        lang === 'en'
+          ? 'Complete Step 1: open/sync all payroll inputs and review onboarding blockers.'
+          : 'Hoàn tất Bước 1: mở hoặc đồng bộ toàn bộ nguồn dữ liệu lương và bổ sung hồ sơ nhân sự còn thiếu.',
+      );
+    } else if (state.recommendedStep === 2) {
+      nextActions.push(
+        lang === 'en'
+          ? 'Review Step 2 variance outliers and compliance flags before approving.'
+          : 'Kiểm tra Bước 2 cho các biến động bất thường và cờ tuân thủ trước khi duyệt bảng lương.',
+      );
+    } else if (state.inputs.run.status === 'draft') {
+      nextActions.push(
+        lang === 'en'
+          ? 'Proceed to Step 3 to approve the payroll run with MFA.'
+          : 'Chuyển sang Bước 3 để duyệt chốt bảng lương với xác thực MFA.',
+      );
+    } else {
+      nextActions.push(
+        lang === 'en'
+          ? 'Publish payslips across Portal, Email, and Chat, then proceed with bank payout.'
+          : 'Phát hành phiếu lương đồng loạt qua Cổng nhân sự, Email, Chat và thực hiện chi trả ngân hàng.',
+      );
+    }
+
+    const summary =
+      lang === 'en'
+        ? `Month ${state.month} (${state.inputs.run.status}): recommended Step ${state.recommendedStep}. ${flaggedChecks.length} of ${checks.length} deterministic check(s) require attention.`
+        : `Kỳ lương tháng ${state.month} (${state.inputs.run.status}): khuyến nghị Bước ${state.recommendedStep}. Có ${flaggedChecks.length}/${checks.length} kiểm tra tự động cần lưu ý.`;
+
+    return {
+      runId: state.inputs.run.runId,
+      month: state.month,
+      currency: state.inputs.run.currency,
+      localizationPack: state.inputs.run.localizationPack,
+      recommendedStep: state.recommendedStep,
+      checks,
+      summary,
+      highlights,
+      nextActions,
+      ai: { ok: false, reason },
+      tainted: true,
+      humanApprovalRequired: true,
+    };
+  },
+});
+
+// ---------------------------------------------------------------------------
+// Commands
+// ---------------------------------------------------------------------------
+
+export const payrollGuidedSyncAll = defineCommand({
+  name: 'hr.payroll.guided.sync_all',
+  input: zHrPayrollGuidedSyncAllInput,
+  risk: 'R2',
+  sideEffect: 'internal',
+  access: MANAGERS,
+  permission: 'hr.payroll.run',
+  target: (input) =>
+    input.runId
+      ? { type: 'hr.payroll_run', id: input.runId }
+      : input.legalEntityId
+        ? { type: 'ludy_kernel.legal_entity', id: input.legalEntityId }
+        : null,
+  writes: [
+    tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_run', [
+      'id',
+      'legal_entity_id',
+      'month',
+      'status',
+      'working_days',
+      'currency',
+      'localization_pack',
+      'created_by',
+      'created_at',
+      'updated_at',
+    ]),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_line', [
+      'legal_entity_id',
+      'run_id',
+      'employee_id',
+      'kind',
+      'created_by',
+      'created_at',
+      ...LINE_UPDATE_COLUMNS,
+    ]),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'salary_advance_request', [
+      'payroll_run_id',
+      'updated_at',
+    ]),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'salary_advance_installment', [
+      'payroll_run_id',
+      'updated_at',
+    ]),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_adjustment_item', [
+      'payroll_run_id',
+      'updated_at',
+    ]),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'business_trip_expense', [
+      'payroll_run_id',
+      'updated_at',
+    ]),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'staff_expense_claim', [
+      'payroll_run_id',
+      'updated_at',
+    ]),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'kpi_commission_entry', [
+      'payroll_run_id',
+      'updated_at',
+    ]),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_branch_allocation', [
+      ...BRANCH_ALLOCATION_WRITE_COLUMNS,
+    ]),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'commission_statement_line', [
+      'id',
+      'legal_entity_id',
+      'period_month',
+      'employee_id',
+      'plan_id',
+      'department_id',
+      'line_kind',
+      'source_kind',
+      'source_order_id',
+      'source_order_number',
+      'source_deal_id',
+      'order_date',
+      'settlement_state',
+      'split_pct',
+      'eligible_revenue_vnd',
+      'quota_target_vnd',
+      'quota_attainment_pct',
+      'effective_rate_pct',
+      'commission_amount_vnd',
+      'clawback_of_line_id',
+      'status',
+      'cancelled_by',
+      'note',
+      'created_by',
+      'created_at',
+      'payroll_run_id',
+      'synced_at',
+      'updated_at',
+    ]),
+  ],
+  handler: async (
+    ctx: CommandContext,
+    rawInput: HrPayrollGuidedSyncAllInput,
+  ): Promise<HrPayrollGuidedSyncAllResult> => {
+    const callerUserId = userOf(ctx.actor);
+    const input = zHrPayrollGuidedSyncAllInput.parse(rawInput);
+
+    // 1. Resolve target (legalEntityId, month) without row locks first.
+    let legalEntityId: string;
+    let month: string;
+    if (input.runId !== undefined) {
+      const peek = await ctx.trx
+        .selectFrom('ludy_hr.payroll_run')
+        .select(['id', 'legal_entity_id', 'month'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.runId)
+        .executeTakeFirst();
+      if (!peek) throw runNotFound();
+      await assertLegalEntityAllowed(ctx, peek.legal_entity_id);
+      if (input.legalEntityId !== undefined && input.legalEntityId !== peek.legal_entity_id) {
+        throw runNotFound();
+      }
+      if (input.month !== undefined && input.month !== peek.month) {
+        throw runNotFound();
+      }
+      legalEntityId = peek.legal_entity_id;
+      month = peek.month;
+    } else {
+      const entity = await resolveScopedEntity(ctx, input.legalEntityId);
+      await assertLegalEntityAllowed(ctx, entity.id);
+      legalEntityId = entity.id;
+      month = input.month!;
+    }
+
+    // 2. Canonical lock #1: serialize against concurrent open/sync/approve on (entity, month).
+    await lockOvertimeRun(ctx.trx, ctx.orgId, legalEntityId, month);
+
+    // 3. Re-read run status under lock (no row FOR UPDATE yet).
+    const existingRun =
+      input.runId !== undefined
+        ? await ctx.trx
+            .selectFrom('ludy_hr.payroll_run')
+            .select([
+              'id',
+              'legal_entity_id',
+              'month',
+              'status',
+              'working_days',
+              'currency',
+              'localization_pack',
+            ])
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', input.runId)
+            .executeTakeFirst()
+        : await ctx.trx
+            .selectFrom('ludy_hr.payroll_run')
+            .select([
+              'id',
+              'legal_entity_id',
+              'month',
+              'status',
+              'working_days',
+              'currency',
+              'localization_pack',
+            ])
+            .where('org_id', '=', ctx.orgId)
+            .where('legal_entity_id', '=', legalEntityId)
+            .where('month', '=', month)
+            .executeTakeFirst();
+
+    if (input.runId !== undefined && !existingRun) throw runNotFound();
+    if (existingRun && existingRun.status !== 'draft') {
+      throw new DomainError('HR_RUN_NOT_DRAFT', 409, 'Bảng lương này đã được duyệt');
+    }
+    if (!existingRun && !input.openIfMissing) {
+      throw runNotFound();
+    }
+
+    const tenantPack = existingRun ? null : await readTenantPayrollPack(ctx);
+    const effectivePack: LocalizationPack = existingRun
+      ? (existingRun.localization_pack as LocalizationPack)
+      : (tenantPack?.localization_pack ?? 'vn');
+    const effectiveCurrency = existingRun
+      ? existingRun.currency
+      : (tenantPack?.base_currency ?? 'VND');
+
+    // 4. Canonical lock #2 (VND runs): ascending carryover month + ascending employee erasure locks
+    //    BEFORE any row-level FOR UPDATE locks (matches `runApprove` currency === 'VND' gate).
+    let commissionLocks: { carryoverMonth: string; preLockedEmployeeIds: Set<string> } | null =
+      null;
+    if (effectiveCurrency === 'VND') {
+      commissionLocks = await acquireCommissionSyncLocksCore(ctx, legalEntityId, month);
+    }
+
+    // 5. Open draft run if missing and `openIfMissing: true`.
+    let runId: string;
+    let openedRun = false;
+    let recalcSource: HrPayrollGuidedSyncSourceResult;
+
+    if (!existingRun) {
+      const opened = await openDraftPayrollRunCore(ctx, {
+        month,
+        legalEntityId,
+        ...(input.workingDays !== undefined ? { workingDays: input.workingDays } : {}),
+        skipLock: true,
+      });
+      runId = opened.runId;
+      openedRun = true;
+      recalcSource = {
+        source: 'recalculate',
+        status: opened.lines > 0 ? 'synced' : 'empty',
+        updatedLines: opened.lines,
+        skippedManualOverrides: 0,
+      };
+    } else {
+      runId = existingRun.id;
+      // Compare decimal values (e.g. '26' vs PG NUMERIC(4,1) '26.0') to keep sync_all idempotent.
+      const workingDaysChanged =
+        input.workingDays !== undefined &&
+        !money(input.workingDays).equals(money(existingRun.working_days));
+      const currentLines = (await ctx.trx
+        .selectFrom('ludy_hr.payroll_line')
+        .select([...LINE_COLUMNS, 'breakdown'])
+        .where('org_id', '=', ctx.orgId)
+        .where('run_id', '=', runId)
+        .execute()) as (StoredLine & { breakdown: unknown })[];
+      const staleness = await computeDraftRunStalenessCore(
+        ctx,
+        {
+          id: existingRun.id,
+          legal_entity_id: existingRun.legal_entity_id,
+          month: existingRun.month,
+          working_days: existingRun.working_days,
+          currency: effectiveCurrency,
+          localization_pack: effectivePack,
+        },
+        currentLines,
+      );
+      if (workingDaysChanged || staleness.staleCount > 0) {
+        const recalcRes = await recalculateDraftPayrollRunCore(ctx, {
+          runId,
+          ...(workingDaysChanged && input.workingDays !== undefined
+            ? { workingDays: input.workingDays }
+            : {}),
+          skipLock: true,
+        });
+        const changedCount = Math.max(
+          staleness.staleCount,
+          recalcRes.added + recalcRes.removed,
+          recalcRes.workingDaysChanged ? recalcRes.lines : 0,
+        );
+        recalcSource = {
+          source: 'recalculate',
+          status: changedCount > 0 ? 'synced' : 'empty',
+          updatedLines: changedCount,
+          skippedManualOverrides: recalcRes.skippedManualOverrideLines,
+        };
+      } else {
+        recalcSource = {
+          source: 'recalculate',
+          status: 'empty',
+          updatedLines: 0,
+          skippedManualOverrides: 0,
+        };
+      }
+    }
+
+    // 6. Execute universal draft source syncs sequentially under the held run lock.
+    const leaveRes = await syncLeaveForDraftRunCore(ctx, runId, {
+      skipLock: true,
+      preserveManualOverrides: true,
+    });
+    const overtimeRes = await syncOvertimeForDraftRunCore(ctx, runId, { skipLock: true });
+    const stage6bRes = await syncStage6bForDraftRunCore(ctx, runId, { skipLock: true });
+    const stage8cRes = await syncStage8cForDraftRunCore(ctx, runId, { skipLock: true });
+
+    const sources: HrPayrollGuidedSyncSourceResult[] = [
+      mapGuidedSyncStepResult('leave', leaveRes),
+      mapGuidedSyncStepResult('overtime', overtimeRes),
+      mapGuidedSyncStepResult('stage6b', stage6bRes),
+      mapGuidedSyncStepResult('stage8c', stage8cRes),
+    ];
+
+    // 7. Attendance pay is VN-only; sales commissions align with `runApprove` (`currency === 'VND'`).
+    if (effectivePack === 'global') {
+      sources.push({
+        source: 'attendance_pay',
+        status: 'skipped',
+        updatedLines: 0,
+        skippedManualOverrides: 0,
+        messageCode: 'GLOBAL_MODE_VN_ONLY',
+      });
+    } else {
+      const attRes = await syncAttendancePayForDraftRunCore(ctx, runId, { skipLock: true });
+      const attStatus: HrGuidedSyncStatus =
+        attRes.lines > 0
+          ? 'synced'
+          : attRes.skippedManualOverrideLines > 0
+            ? 'skipped'
+            : 'empty';
+      sources.push({
+        source: 'attendance_pay',
+        status: attStatus,
+        updatedLines: attRes.lines,
+        skippedManualOverrides: attRes.skippedManualOverrideLines,
+        ...(attStatus === 'skipped' ? { messageCode: 'MANUAL_OVERRIDE_PRESERVED' } : {}),
+      });
+    }
+
+    if (effectiveCurrency !== 'VND' || !commissionLocks) {
+      sources.push({
+        source: 'commission',
+        status: 'skipped',
+        updatedLines: 0,
+        skippedManualOverrides: 0,
+        messageCode: effectivePack === 'global' ? 'GLOBAL_MODE_VN_ONLY' : 'NON_VND_RUN',
+      });
+    } else {
+      const commOut = await syncDraftPayrollCommissionsForRunCore(ctx, {
+        legalEntityId,
+        periodMonth: month,
+        runId,
+        onManualOverride: 'skip',
+      });
+      await reconcileCommissionCarryoversCore(ctx, {
+        callerUserId,
+        legalEntityId,
+        periodMonth: month,
+        carryoverMonth: commissionLocks.carryoverMonth,
+        preLockedEmployeeIds: commissionLocks.preLockedEmployeeIds,
+        art102FlooredEmployees: commOut.result.art102FlooredEmployees,
+      });
+      const commUpdated = commOut.result.updatedEmployeeCount;
+      const commSkipped = commOut.skippedManualOverrides;
+      const commStatus: HrGuidedSyncStatus =
+        commUpdated > 0 ? 'synced' : commSkipped > 0 ? 'skipped' : 'empty';
+      sources.push({
+        source: 'commission',
+        status: commStatus,
+        updatedLines: commUpdated,
+        skippedManualOverrides: commSkipped,
+        ...(commStatus === 'skipped' ? { messageCode: 'MANUAL_OVERRIDE_PRESERVED' } : {}),
+      });
+    }
+
+    sources.push(recalcSource);
+
+    // 8. Recompute fresh approval fingerprint after all sync steps.
+    const [finalRun, finalLines] = await Promise.all([
+      ctx.trx
+        .selectFrom('ludy_hr.payroll_run')
+        .select(['id', 'month', 'working_days'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', runId)
+        .executeTakeFirstOrThrow(),
+      ctx.trx
+        .selectFrom('ludy_hr.payroll_line')
+        .select([...LINE_COLUMNS, 'breakdown'])
+        .where('org_id', '=', ctx.orgId)
+        .where('run_id', '=', runId)
+        .execute(),
+    ]);
+
+    const fingerprint = fingerprintOf(
+      finalRun,
+      finalLines as (StoredLine & { breakdown: unknown })[],
+    );
+    const totalUpdatedLines = sources.reduce((acc, s) => acc + s.updatedLines, 0);
+    const totalSkippedManualOverrides = sources.reduce(
+      (acc, s) => acc + s.skippedManualOverrides,
+      0,
+    );
+
+    // Zero PII, zero salary amounts, zero fingerprint in WORM audit_event.
+    ctx.audit({
+      runId,
+      legalEntityId,
+      month,
+      openedRun,
+      localizationPack: effectivePack,
+      totalUpdatedLines,
+      totalSkippedManualOverrides,
+      sourceStatuses: Object.fromEntries(sources.map((s) => [s.source, s.status])),
+    });
+
+    return {
+      runId,
+      legalEntityId,
+      month,
+      openedRun,
+      fingerprint,
+      totalUpdatedLines,
+      totalSkippedManualOverrides,
+      sources,
+    };
+  },
+});
+
+export const payrollGuidedPublishPayslips = defineCommand({
+  name: 'hr.payroll.guided.publish_payslips',
+  input: zHrPayrollGuidedPublishPayslipsInput,
+  risk: 'R2',
+  sideEffect: 'external',
+  access: MANAGERS,
+  permission: 'hr.payroll.run',
+  target: (input) => ({ type: 'hr.payroll_run', id: input.runId }),
+  writes: [
+    tableWrite(hrManifest.tables, 'ludy_hr', 'payslip_receipt', [
+      'legal_entity_id',
+      'run_id',
+      'employee_id',
+      'status',
+      'published_by',
+      'published_at',
+      'created_by',
+    ]),
+    tableWrite(kernelManifest.tables, 'ludy_kernel', 'mail_message', [
+      'stream',
+      'source',
+      'source_id',
+      'template_key',
+      'to_address',
+      'to_hash',
+      'subject',
+      'payload',
+      'message_id_header',
+      'status',
+      'error_code',
+      'created_by',
+    ]),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'payslip_email_delivery', [
+      'legal_entity_id',
+      'run_id',
+      'employee_id',
+      'notice_kind',
+      'status',
+      'mail_message_id',
+      'recipient_hint',
+      'provider_message_id',
+      'error_code',
+      'queued_at',
+      'sent_at',
+      'failed_at',
+      'sent_by',
+      'created_by',
+      'updated_at',
+    ]),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'chat_delivery', [
+      'channel_id',
+      'recipient_user_id',
+      'kind',
+      'dedupe_key',
+      'deep_link_path',
+      'summary_meta',
+      'status',
+    ]),
+  ],
+  handler: async (
+    ctx: CommandContext,
+    rawInput: HrPayrollGuidedPublishPayslipsInput,
+  ): Promise<HrPayrollGuidedPublishPayslipsResult> => {
+    userOf(ctx.actor);
+    const input = zHrPayrollGuidedPublishPayslipsInput.parse(rawInput);
+
+    const run = await ctx.trx
+      .selectFrom('ludy_hr.payroll_run')
+      .select(['id', 'legal_entity_id', 'month', 'status'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.runId)
+      .forShare()
+      .executeTakeFirst();
+    if (!run) throw runNotFound();
+    await assertLegalEntityAllowed(ctx, run.legal_entity_id);
+    if (run.status === 'draft') {
+      throw new DomainError(
+        'HR_RUN_NOT_APPROVED',
+        409,
+        'Chỉ phát hành được phiếu lương cho bảng lương đã duyệt',
+      );
+    }
+
+    let receiptsPublished = 0;
+    let receiptsAlreadyPublished = 0;
+    let emailsQueued = 0;
+    let emailsAlreadySent = 0;
+    let emailsSkippedNoEmail = 0;
+    let emailsSkippedInFlight = 0;
+    let emailsSkippedFailed = 0;
+    let emailsSuppressed = 0;
+    let chatQueued = 0;
+    let chatAlreadyNotified = 0;
+    let chatOptedIn = 0;
+
+    if (input.publishReceipts) {
+      const receiptRes = await publishPayslipReceiptsCore(ctx, run.id);
+      receiptsPublished = receiptRes.publishedCount;
+      receiptsAlreadyPublished = receiptRes.alreadyPublishedCount;
+    }
+
+    if (input.sendEmails) {
+      const emailOut = await sendPayslipEmailsCore(ctx, {
+        runId: run.id,
+        noticeKind: 'payslip',
+        resendFailed: false,
+      });
+      emailsQueued = emailOut.result.queuedCount;
+      emailsAlreadySent = emailOut.result.skippedAlreadySentCount;
+      emailsSkippedInFlight = emailOut.result.skippedInFlightCount;
+      emailsSkippedNoEmail = emailOut.result.skippedNoEmailCount;
+      emailsSkippedFailed = emailOut.result.skippedFailedCount;
+      emailsSuppressed = emailOut.result.suppressedCount;
+    }
+
+    if (input.notifyChat) {
+      const chatOut = await notifyPayslipChatCore(ctx, run.id);
+      chatQueued = chatOut.result.queuedCount;
+      chatAlreadyNotified = chatOut.result.deduplicatedCount;
+      chatOptedIn = chatOut.optedInCount;
+    }
+
+    // Zero PII, zero salary amounts in WORM audit_event.
+    ctx.audit({
+      runId: run.id,
+      legalEntityId: run.legal_entity_id,
+      month: run.month,
+      publishReceipts: input.publishReceipts,
+      sendEmails: input.sendEmails,
+      notifyChat: input.notifyChat,
+      receiptsPublished,
+      receiptsAlreadyPublished,
+      emailsQueued,
+      emailsAlreadySent,
+      emailsSkippedNoEmail,
+      emailsSkippedInFlight,
+      emailsSkippedFailed,
+      emailsSuppressed,
+      chatQueued,
+      chatAlreadyNotified,
+      chatOptedIn,
+    });
+
+    return {
+      runId: run.id,
+      month: run.month,
+      receiptsPublished,
+      receiptsAlreadyPublished,
+      emailsQueued,
+      emailsAlreadySent,
+      emailsSkippedNoEmail,
+      emailsSkippedInFlight,
+      emailsSkippedFailed,
+      emailsSuppressed,
+      chatQueued,
+      chatAlreadyNotified,
+      chatOptedIn,
+    };
+  },
+});
+
+// oxlint-disable-next-line typescript/no-explicit-any -- matches Runtime.register() command collection shape.
+export const hrPayrollGuidedCommands: CommandDef<any, any>[] = [
+  payrollGuidedSyncAll,
+  payrollGuidedPublishPayslips,
+];
+
+// oxlint-disable-next-line typescript/no-explicit-any -- matches Runtime.register() query collection shape.
+export const hrPayrollGuidedQueries: QueryDef<any, any>[] = [
+  payrollGuidedState,
+  payrollGuidedAiStatus,
+  payrollGuidedBrief,
+];

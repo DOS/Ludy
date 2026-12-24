@@ -144,6 +144,18 @@ import {
   zHrGlobalPayrollBriefResult,
   zHrPayslipPdfResult,
 } from './hr-stage40.ts';
+import {
+  zHrPayrollGuidedAiStatusInput,
+  zHrPayrollGuidedAiStatusResult,
+  zHrPayrollGuidedBriefAsk,
+  zHrPayrollGuidedBriefResult,
+  zHrPayrollGuidedPublishPayslipsInput,
+  zHrPayrollGuidedPublishPayslipsResult,
+  zHrPayrollGuidedStateAsk,
+  zHrPayrollGuidedStateResult,
+  zHrPayrollGuidedSyncAllInput,
+  zHrPayrollGuidedSyncAllResult,
+} from './hr-stage42.ts';
 import { z } from 'zod';
 import {
   zContact,
@@ -2459,6 +2471,14 @@ export const hrContract = {
       read: oc.input(zHrPayrollCloseHubReadInput).output(zHrPayrollCloseHubResult),
       aiStatus: oc.input(zHrPayrollCloseHubAiStatusInput).output(zHrPayrollCloseHubAiStatusResult),
       audit: oc.input(zHrPayrollCloseHubAuditInput).output(zHrPayrollCloseHubAuditResult),
+    },
+    // Stage 42 (S42-1 #12350 & S42-2 #12351): 3-Step Guided Payroll Run aggregator, idempotent batch sync/publish & Ly guided brief.
+    guided: {
+      state: oc.input(zHrPayrollGuidedStateAsk).output(zHrPayrollGuidedStateResult),
+      syncAll: oc.input(zHrPayrollGuidedSyncAllInput).output(zHrPayrollGuidedSyncAllResult),
+      publishPayslips: oc.input(zHrPayrollGuidedPublishPayslipsInput).output(zHrPayrollGuidedPublishPayslipsResult),
+      aiStatus: oc.input(zHrPayrollGuidedAiStatusInput).output(zHrPayrollGuidedAiStatusResult),
+      brief: oc.input(zHrPayrollGuidedBriefAsk).output(zHrPayrollGuidedBriefResult),
     },
     lines: {
       setInputs: oc.input(zHrLineInputsSet).output(zHrRunWritten),
