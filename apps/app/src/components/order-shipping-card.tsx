@@ -13,6 +13,7 @@ import { useTranslations } from 'use-intl';
 import { money } from '@ludy/l10n-vn';
 import {
   SHIPPING_CARRIER_IDS,
+  resolveViettelPostProvinceId,
   shippingCarrierLabel,
   vietnamDayOf,
   vietnamToday,
@@ -98,6 +99,21 @@ interface LocalCarrierRecommendation {
   comparedCount: number;
 }
 
+function normalizedProvinceKey(row: { toProvince?: string | null; toProvinceId?: number | null }): string | null {
+  const resolved = resolveViettelPostProvinceId(row.toProvinceId, row.toProvince);
+  if (resolved !== null) return `id:${resolved}`;
+  if (typeof row.toProvince === 'string' && row.toProvince.trim()) {
+    return `name:${row.toProvince
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/đ/gi, 'd')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, ' ')
+      .trim()}`;
+  }
+  return null;
+}
+
 function selectFreshBatchQuotes(
   rows: readonly OrderShipmentView[],
   enabledCarriers: readonly ShippingCarrierId[],
@@ -117,7 +133,7 @@ function selectFreshBatchQuotes(
     ) ?? anchor;
   const anchorPhone = addressAnchor?.recipientPhone ?? null;
   const anchorAddress = addressAnchor?.recipientAddress ?? null;
-  const anchorProvince = addressAnchor?.toProvince ?? null;
+  const anchorProvinceKey = addressAnchor ? normalizedProvinceKey(addressAnchor) : null;
   const anchorDistrict = addressAnchor?.toDistrict ?? null;
 
   const latestByCarrier = new Map<ShippingCarrierId, OrderShipmentView>();
@@ -133,7 +149,8 @@ function selectFreshBatchQuotes(
     if (anchorCod !== undefined && !money(row.codAmountVnd).equals(money(anchorCod))) continue;
     if (anchorPhone && row.recipientPhone && row.recipientPhone !== anchorPhone) continue;
     if (anchorAddress && row.recipientAddress && row.recipientAddress !== anchorAddress) continue;
-    if (anchorProvince && row.toProvince && row.toProvince !== anchorProvince) continue;
+    const rowProvinceKey = normalizedProvinceKey(row);
+    if (anchorProvinceKey && rowProvinceKey && rowProvinceKey !== anchorProvinceKey) continue;
     if (anchorDistrict && row.toDistrict && row.toDistrict !== anchorDistrict) continue;
     if (row.status === 'quoted') {
       if (row.piiRedactedAt !== null || !row.quotedAt) continue;
@@ -365,15 +382,17 @@ export function OrderShippingPanel({ orderId, orderNumber, canEdit }: { orderId:
     }),
   );
 
-  const recommendMut = useMutation(
-    orpc.crm.salesOrders.recommendShipment.mutationOptions({
-      onSuccess: (res) => {
-        setErrorText(null);
-        setDyRecommendation({ fingerprint: quotedFingerprintRef.current, rec: res });
-      },
-      onError: (err) => setErrorText(errorMessage(err)),
-    }),
-  );
+  const recommendMut = useMutation({
+    mutationFn: async ({ orderId: targetOrderId }: { orderId: string; fingerprint: string }) =>
+      orpc.crm.salesOrders.recommendShipment.call({ orderId: targetOrderId }),
+    onSuccess: (res, variables) => {
+      setErrorText(null);
+      if (variables.fingerprint === quotedFingerprintRef.current) {
+        setDyRecommendation({ fingerprint: variables.fingerprint, rec: res });
+      }
+    },
+    onError: (err) => setErrorText(errorMessage(err)),
+  });
 
   const createMut = useMutation(
     orpc.crm.salesOrders.createShipment.mutationOptions({
@@ -971,7 +990,7 @@ export function OrderShippingPanel({ orderId, orderNumber, canEdit }: { orderId:
                   variant="outline"
                   className="min-h-11"
                   loading={recommendMut.isPending}
-                  onClick={() => recommendMut.mutate({ orderId })}
+                  onClick={() => recommendMut.mutate({ orderId, fingerprint: quotedFingerprint })}
                   data-testid="shipping-dy-recommend-refresh"
                 >
                   {t('dyRecommendationRefresh')}

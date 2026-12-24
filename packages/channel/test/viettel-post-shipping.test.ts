@@ -242,6 +242,13 @@ describe('ViettelPostShippingAdapter (#12305)', () => {
       kind: 'cancelled',
     });
 
+    // HTTP 200 with missing confirmation status (e.g., empty `{}`) must return `unknown`, never `cancelled`.
+    const unconfirmedCancel = createViettelPostShippingAdapter(async () => jsonResponse({}));
+    expect(await unconfirmedCancel.cancelShipment({ token: SECRET_TOKEN, shopId: '1001', trackingCode: 'VTP99887766' })).toEqual({
+      kind: 'unknown',
+      code: 'VTP_CANCEL_UNCONFIRMED',
+    });
+
     const unauth = createViettelPostShippingAdapter(async () => jsonResponse({ status: 401, message: SECRET_TOKEN }, 401));
     const authRes = await unauth.testConnection({ token: SECRET_TOKEN, shopId: '1001' });
     expect(authRes).toEqual({ status: 'auth_error', code: 'VTP_AUTH_INVALID' });

@@ -124,7 +124,23 @@ export interface ShippingQuoteCandidateRow {
   recipientPhone?: string | null;
   recipientAddress?: string | null;
   toProvince?: string | null;
+  toProvinceId?: number | null;
   toDistrict?: string | null;
+}
+
+function normalizedShippingProvinceKey(row: { toProvince?: string | null; toProvinceId?: number | null }): string | null {
+  const resolved = resolveViettelPostProvinceId(row.toProvinceId, row.toProvince);
+  if (resolved !== null) return `id:${resolved}`;
+  if (typeof row.toProvince === 'string' && row.toProvince.trim()) {
+    return `name:${row.toProvince
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/đ/gi, 'd')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, ' ')
+      .trim()}`;
+  }
+  return null;
 }
 
 /** Selects the freshest coherent set of quote/quoting/failed candidates per enabled carrier (same shipment batch). */
@@ -145,11 +161,15 @@ export function selectFreshShippingQuoteCandidates<T extends ShippingQuoteCandid
         (r.status === 'quoted' || r.status === 'quoting') &&
         (!enabledSet || enabledSet.has(r.carrier)) &&
         (!Number.isFinite(anchorCreatedMs) || Math.abs(anchorCreatedMs - Date.parse(r.createdAt)) <= QUOTE_BATCH_WINDOW_MS) &&
-        (r.recipientAddress !== undefined || r.recipientPhone !== undefined || r.toProvince !== undefined || r.toDistrict !== undefined),
+        (r.recipientAddress !== undefined ||
+          r.recipientPhone !== undefined ||
+          r.toProvince !== undefined ||
+          r.toProvinceId !== undefined ||
+          r.toDistrict !== undefined),
     ) ?? anchor;
   const anchorPhone = addressAnchor?.recipientPhone ?? null;
   const anchorAddress = addressAnchor?.recipientAddress ?? null;
-  const anchorProvince = addressAnchor?.toProvince ?? null;
+  const anchorProvinceKey = addressAnchor ? normalizedShippingProvinceKey(addressAnchor) : null;
   const anchorDistrict = addressAnchor?.toDistrict ?? null;
 
   const latestByCarrier = new Map<ShippingCarrierId, T>();
@@ -165,7 +185,8 @@ export function selectFreshShippingQuoteCandidates<T extends ShippingQuoteCandid
     if (anchorCod !== undefined && row.codAmountVnd !== undefined && !money(row.codAmountVnd).equals(money(anchorCod))) continue;
     if (anchorPhone && row.recipientPhone && row.recipientPhone !== anchorPhone) continue;
     if (anchorAddress && row.recipientAddress && row.recipientAddress !== anchorAddress) continue;
-    if (anchorProvince && row.toProvince && row.toProvince !== anchorProvince) continue;
+    const rowProvinceKey = normalizedShippingProvinceKey(row);
+    if (anchorProvinceKey && rowProvinceKey && rowProvinceKey !== anchorProvinceKey) continue;
     if (anchorDistrict && row.toDistrict && row.toDistrict !== anchorDistrict) continue;
     if (row.status === 'quoted') {
       if (row.piiRedactedAt) continue;
@@ -838,6 +859,7 @@ export const mcpOrderShipmentsList = defineQuery({
         'recipient_phone',
         'recipient_address',
         'to_province',
+        'to_province_id',
         'to_district',
       ])
       .where('org_id', '=', ctx.orgId)
@@ -898,6 +920,7 @@ export const mcpOrderShipmentsList = defineQuery({
         recipientPhone: r.recipient_phone,
         recipientAddress: r.recipient_address,
         toProvince: r.to_province,
+        toProvinceId: r.to_province_id,
         toDistrict: r.to_district,
       })),
       { enabledCarriers },
@@ -1175,7 +1198,7 @@ export const orderShipmentCompareRequest = defineCommand({
     ctx.audit({
       order_id: orderId,
       carriers: quotes.map((q) => q.carrier),
-      skipped: skipped.map((s) => `${s.carrier}:${s.reason}`),
+      skipped_carriers: skipped.map((s) => `${s.carrier}:${s.reason}`),
       phase: 'compare_quote',
     });
     return { quotes, skipped };
@@ -2014,6 +2037,26 @@ export interface OrderShipmentTrackTarget {
 }
 
 // System-only bounded read for the multi-carrier tracking cron worker (#8176, #12305): returns active non-final shipments due for polling.
+export const shippingAiGate = defineQuery({
+  name: 'crm.shipping.ai_gate',
+  input: z.strictObject({}),
+  access: ['owner', 'admin', 'member'],
+  handler: async (ctx): Promise<{ aiBlocked: boolean }> => {
+    const { rows } = await sql<{ blocked: boolean }>`
+      SELECT (
+        ludy_kernel.global_kill_switch_on('ai')
+        OR EXISTS (
+          SELECT 1 FROM ludy_kernel.kill_switch k
+          WHERE k.org_id = ${ctx.orgId}::uuid
+            AND k.released_at IS NULL
+            AND (k.scope = 'org' OR (k.scope = 'module' AND k.target = 'crm'))
+        )
+        OR NOT coalesce((SELECT cs.auto_draft FROM ludy_kernel.conversation_setting cs WHERE cs.org_id = ${ctx.orgId}::uuid), true)
+      ) AS blocked`.execute(ctx.trx);
+    return { aiBlocked: rows[0]?.blocked === true };
+  },
+});
+
 export const orderShipmentsDueTrack = defineQuery({
   name: 'crm.order.shipments_due_track',
   input: z.strictObject({
@@ -2023,36 +2066,56 @@ export const orderShipmentsDueTrack = defineQuery({
   handler: async (ctx, input): Promise<OrderShipmentTrackTarget[]> => {
     const limit = input.limit ?? 25;
     const now = new Date();
-    const rows = await ctx.trx
-      .selectFrom('ludy_crm.sales_order_shipment as s')
-      .innerJoin('ludy_crm.sales_order as o', (join) => join.onRef('o.org_id', '=', 's.org_id').onRef('o.id', '=', 's.order_id'))
-      .innerJoin('ludy_crm.shipping_carrier_config as cfg', (join) => join.onRef('cfg.org_id', '=', 's.org_id').onRef('cfg.carrier', '=', 's.carrier'))
-      .innerJoin('ludy_kernel.channel_connection as cc', (join) => join.onRef('cc.org_id', '=', 's.org_id').onRef('cc.id', '=', 's.channel_connection_id'))
-      .select([
-        's.id',
-        's.order_id',
-        's.carrier',
-        's.channel_connection_id',
-        's.tracking_code',
-        's.status',
-        'cfg.shop_id',
-      ])
-      .where('s.org_id', '=', ctx.orgId)
-      .where('s.carrier', 'in', [...SHIPPING_CARRIER_IDS])
-      .where('s.status', 'in', [...SHIPMENT_POLLABLE_STATUSES])
-      .where('s.tracking_code', 'is not', null)
-      .where(sql<boolean>`(s.next_poll_after IS NULL OR s.next_poll_after <= ${now}::timestamptz)`)
-      .where('o.status', '=', 'confirmed')
-      .where('cfg.enabled', '=', true)
-      .where('cc.status', '=', 'active')
-      .whereRef('s.channel_connection_id', '=', 'cfg.channel_connection_id')
-      .orderBy(sql`s.last_polled_at ASC NULLS FIRST`)
-      .orderBy('s.created_at', 'asc')
-      .orderBy('s.id', 'asc')
-      .limit(limit)
-      .execute();
+    // Round-robin fairly across enabled carriers before applying the per-pass limit so a backlog or 429 rate-limit on
+    // one carrier cannot starve healthy carriers out of the batch (#12305).
+    const { rows } = await sql<{
+      id: string;
+      order_id: string;
+      carrier: ShippingCarrierId;
+      channel_connection_id: string;
+      tracking_code: string;
+      status: string;
+      shop_id: string;
+    }>`
+      WITH due AS (
+        SELECT
+          s.id,
+          s.order_id,
+          s.carrier,
+          s.channel_connection_id,
+          s.tracking_code,
+          s.status,
+          cfg.shop_id,
+          s.last_polled_at,
+          s.created_at,
+          row_number() OVER (
+            PARTITION BY s.carrier
+            ORDER BY s.last_polled_at ASC NULLS FIRST, s.created_at ASC, s.id ASC
+          ) AS carrier_rank
+        FROM ludy_crm.sales_order_shipment s
+        INNER JOIN ludy_crm.sales_order o
+          ON o.org_id = s.org_id AND o.id = s.order_id
+        INNER JOIN ludy_crm.shipping_carrier_config cfg
+          ON cfg.org_id = s.org_id AND cfg.carrier = s.carrier
+        INNER JOIN ludy_kernel.channel_connection cc
+          ON cc.org_id = s.org_id AND cc.id = s.channel_connection_id
+        WHERE s.org_id = ${ctx.orgId}::uuid
+          AND s.carrier = ANY(${[...SHIPPING_CARRIER_IDS]}::text[])
+          AND s.status = ANY(${[...SHIPMENT_POLLABLE_STATUSES]}::text[])
+          AND s.tracking_code IS NOT NULL
+          AND (s.next_poll_after IS NULL OR s.next_poll_after <= ${now}::timestamptz)
+          AND o.status = 'confirmed'
+          AND cfg.enabled = true
+          AND cc.status = 'active'
+          AND s.channel_connection_id = cfg.channel_connection_id
+      )
+      SELECT id, order_id, carrier, channel_connection_id, tracking_code, status, shop_id
+      FROM due
+      ORDER BY carrier_rank ASC, last_polled_at ASC NULLS FIRST, created_at ASC, id ASC
+      LIMIT ${limit}
+    `.execute(ctx.trx);
     return rows
-      .filter((r): r is typeof r & { tracking_code: string } => typeof r.tracking_code === 'string' && r.tracking_code.length > 0)
+      .filter((r) => typeof r.tracking_code === 'string' && r.tracking_code.length > 0)
       .map((r) => ({
         shipmentId: r.id,
         orderId: r.order_id,
@@ -2212,6 +2275,7 @@ export const shippingQueries = [
   shippingGhnConfigGet,
   shippingCarrierConfigsList,
   shippingCarrierTestRead,
+  shippingAiGate,
   orderShipmentsList,
   mcpOrderShipmentsList,
   orderShipmentSendRead,

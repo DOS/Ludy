@@ -443,8 +443,11 @@ export class ViettelPostShippingAdapter implements ShippingCarrierAdapter {
     const parsed = await readBoundedJson(response, 'VTP');
     if (!parsed.ok) return { kind: 'unknown', code: parsed.code };
     const apiStatus = parsed.data.status;
-    if (response.status >= 400 || parsed.data.error === true || (apiStatus !== undefined && apiStatus !== 200)) {
+    if (response.status >= 400 || parsed.data.error === true || (typeof apiStatus === 'number' && apiStatus !== 200)) {
       return { kind: 'failed', code: typeof apiStatus === 'number' ? `VTP_API_${apiStatus}` : 'VTP_CANCEL_REFUSED' };
+    }
+    if (apiStatus !== 200) {
+      return { kind: 'unknown', code: 'VTP_CANCEL_UNCONFIRMED' };
     }
     return { kind: 'cancelled' };
   }

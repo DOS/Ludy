@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Multi-carrier shipping end-to-end DB tests (#12305 Wave E3) on PostgreSQL 17:
-// - Per-carrier config (GHN, GHTK, Viettel Post) with fresh MFA, sealed credentials, and cross-org RLS isolation.
+// - Per-carrier config (GHN, GHTK, Viettel Post) with fresh MFA and sealed credentials (cross-org RLS invariants live in test/invariant/crm-shipping-multi-carrier.db.test.ts).
 // - Carrier connection test queue flow (carrier_test_request -> carrier_test_read -> carrier_test_record).
-// - Parallel multi-carrier quote comparison with partial skip/failure isolation and deterministic recommendation.
+// - Parallel multi-carrier quote comparison with partial skip/failure isolation, province-ID destination matching, and deterministic recommendation.
 // - Single-live shipment enforcement across carriers + local and live shipment cancellation.
-// - Multi-carrier tracking sweep with per-carrier HTTP 429 rate-limit isolation (GHN 429 never blocks GHTK/VTP).
+// - Multi-carrier tracking sweep with fair carrier round-robin selection and per-carrier HTTP 429 rate-limit isolation (GHN 429 never blocks GHTK/VTP).
 // - Dy MCP multi-carrier quote -> crm.mcp.order_shipments recommendation (zero PII/tokens) -> approval flow.
 // Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; each run creates and drops its own database.
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -217,7 +217,6 @@ suite('Multi-carrier shipping (GHN, GHTK, Viettel Post) (#12305)', () => {
 
   it('supports multi-carrier config, connection test, parallel compare, single-live cross-carrier guard, cancel, isolated tracking, and Dy MCP flow', async () => {
     const a = await setupOrg('multi-a');
-    const b = await setupOrg('multi-b');
 
     await a.connectCarrier('ghn', '123456');
     const ghtkConnId = await a.connectCarrier('ghtk', 'pick-1');
@@ -230,12 +229,9 @@ suite('Multi-carrier shipping (GHN, GHTK, Viettel Post) (#12305)', () => {
       { actor: asUser(a.owner, true), orgId: a.orgId },
     );
 
-    // Cross-org RLS isolation: org B sees zero configured carriers from org A.
     const configsA = await app.query<ShippingCarrierConfigView[]>('crm.shipping.carrier_configs', {}, { actor: asUser(a.owner), orgId: a.orgId });
-    const configsB = await app.query<ShippingCarrierConfigView[]>('crm.shipping.carrier_configs', {}, { actor: asUser(b.owner), orgId: b.orgId });
     expect(configsA.filter((c) => c.enabled).map((c) => c.carrier).sort()).toEqual(['ghn', 'ghtk', 'viettel_post']);
     expect(configsA.find((c) => c.carrier === 'ghtk')).toMatchObject({ fromProvince: 'TP. Ho Chi Minh', fromDistrict: 'Quan 1' });
-    expect(configsB.every((c) => !c.configured)).toBe(true);
 
     // Carrier connection test flow.
     await app.execute('crm.shipping.carrier_test_request', { carrier: 'ghtk' }, { actor: asUser(a.owner), orgId: a.orgId });
@@ -549,5 +545,48 @@ suite('Multi-carrier shipping (GHN, GHTK, Viettel Post) (#12305)', () => {
     await expect(
       app.execute('crm.order.shipment_create', { orderId: order3, shipmentId: ghtkQuote3.shipmentId }, { actor: asUser(a.owner), orgId: a.orgId }),
     ).rejects.toMatchObject({ code: 'SHIPMENT_QUOTE_MISMATCH', status: 409 });
+
+    // Province-ID-only Viettel Post quote for a different province must not combine with an older quote for another province.
+    const order4 = await a.makeOrder();
+    const ghtkHn = await app.execute<{ shipmentId: string }>(
+      'crm.order.shipment_quote_request',
+      {
+        orderId: order4,
+        carrier: 'ghtk',
+        recipientName: 'Khach 4',
+        recipientPhone: '0908888888',
+        recipientAddress: '10 Le Loi',
+        toProvince: 'Hà Nội',
+        toDistrict: 'Quận 1',
+        weightGrams: 500,
+        codAmountVnd: '100000.00',
+      },
+      { actor: asUser(a.owner), orgId: a.orgId },
+    );
+    await worker.execute('crm.order.shipment_quote_settle', { shipmentId: ghtkHn.shipmentId, status: 'quoted', quotedFeeVnd: '19000.00' }, { actor: SYSTEM, orgId: a.orgId });
+    await new Promise((r) => setTimeout(r, 5));
+    const vtpHcmIdOnly = await app.execute<{ shipmentId: string }>(
+      'crm.order.shipment_quote_request',
+      {
+        orderId: order4,
+        carrier: 'viettel_post',
+        recipientName: 'Khach 4',
+        recipientPhone: '0908888888',
+        recipientAddress: '10 Le Loi',
+        toDistrict: 'Quận 1',
+        toProvinceId: 2,
+        weightGrams: 500,
+        codAmountVnd: '100000.00',
+      },
+      { actor: asUser(a.owner), orgId: a.orgId },
+    );
+    await worker.execute('crm.order.shipment_quote_settle', { shipmentId: vtpHcmIdOnly.shipmentId, status: 'quoted', quotedFeeVnd: '29000.00' }, { actor: SYSTEM, orgId: a.orgId });
+    const mcpOrder4 = await app.query<{ recommendation: OrderShipmentRecommendationView }>(
+      'crm.mcp.order_shipments',
+      { orderId: order4 },
+      { actor: dyActor, orgId: a.orgId },
+    );
+    expect(mcpOrder4.recommendation.comparedCount).toBe(1);
+    expect(mcpOrder4.recommendation.recommendedCarrier).toBe('viettel_post');
   });
 });

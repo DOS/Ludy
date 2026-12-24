@@ -6595,26 +6595,40 @@ export function createRpcHandler(
             const enabledCarriers = configs.filter((c) => c.enabled).map((c) => c.carrier);
             const freshRows = selectFreshShippingQuoteCandidates(rows, { enabledCarriers });
             const deterministic = buildOrderShipmentRecommendation(freshRows, { enabledCarriers });
-            if (deterministic.comparedCount === 0 || !conversationReader?.recommendShipping) {
-              return { ...deterministic, rationale: deterministic.summaryVi, aiUsed: false, tainted: false };
-            }
-            const candidates = freshRows.map((r) => ({
-              shipmentId: r.id,
-              carrier: r.carrier,
-              status: r.status as 'quoted' | 'quoting' | 'failed',
-              quotedFeeVnd: r.status === 'quoted' ? r.quotedFeeVnd : null,
-              expectedDeliveryAt: r.expectedDeliveryAt,
-              errorCode: r.errorCode,
-            }));
-            const result = await (aiMeter
-              ? withAiScope({ orgId, meter: aiMeter(actor) }, () => conversationReader.recommendShipping!(candidates))
-              : conversationReader.recommendShipping!(candidates));
-            return {
-              ...result.recommendation,
-              rationale: result.rationale,
-              aiUsed: result.aiUsed,
-              tainted: result.tainted,
+            const deterministicFallback = {
+              ...deterministic,
+              rationale: deterministic.summaryVi,
+              aiUsed: false,
+              tainted: false,
             };
+            if (deterministic.comparedCount === 0 || !conversationReader?.recommendShipping) {
+              return deterministicFallback;
+            }
+            const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
+            if (role === 'viewer') return deterministicFallback;
+            const { aiBlocked } = await runtime.query<{ aiBlocked: boolean }>('crm.shipping.ai_gate', {}, { actor, orgId });
+            if (aiBlocked) return deterministicFallback;
+            const ticket = drafts.take(orgId, actor.userId);
+            if (!ticket.allowed) return deterministicFallback;
+            try {
+              const candidates = freshRows.map((r) => ({
+                shipmentId: r.id,
+                carrier: r.carrier,
+                status: r.status as 'quoted' | 'quoting' | 'failed',
+                quotedFeeVnd: r.status === 'quoted' ? r.quotedFeeVnd : null,
+                expectedDeliveryAt: r.expectedDeliveryAt,
+                errorCode: r.errorCode,
+              }));
+              const result = await conversationReader.recommendShipping(candidates);
+              return {
+                ...result.recommendation,
+                rationale: result.rationale,
+                aiUsed: result.aiUsed,
+                tainted: result.tainted,
+              };
+            } finally {
+              ticket.release();
+            }
           }),
         ),
         // Zalo ZNS order notices within the shared monthly VND cap (#8178, extends #6829).
