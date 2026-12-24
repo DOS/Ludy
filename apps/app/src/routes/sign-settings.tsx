@@ -176,7 +176,7 @@ export interface SignSettingsViewProps {
   role: string | null | undefined;
   settings: SignCaSettingsResult;
   scope?: 'org' | 'member';
-  envelopesHref?: string | null;
+  envelopesHref?: string | null | undefined;
   busyProvider?: SignCaProvider | null;
   onSaveSandbox?: (input: { label: string; certRef: string }) => void;
   onTestConnection?: (connectionId: string, provider: SignCaProvider) => void;

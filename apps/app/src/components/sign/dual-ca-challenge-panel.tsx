@@ -11,16 +11,18 @@ export interface DualCaRequestSelection {
 }
 
 /**
- * Selects the newest Org CA request (`caConnectionId != null`) and newest
- * Member/Personal CA request (`memberCaConnectionId != null`) independently,
- * so a newer personal CA request never hides an active org CA challenge code
- * (or vice versa).
+ * Selects the newest Org CA request (`caConnectionId != null` or `caScope === 'org'`)
+ * and newest Member/Personal CA request (`memberCaConnectionId != null` or `caScope === 'member'`)
+ * independently, so a newer personal CA request never hides an active org CA challenge code
+ * (or vice versa), including when another member's `memberCaConnectionId` is redacted to `null`.
  */
 export function selectLatestDualCaRequests(
   items: readonly SignCaSigningRequestRecord[],
 ): DualCaRequestSelection {
-  const latestOrgCaRequest = items.find((r) => r.caConnectionId != null) ?? null;
-  const latestMemberCaRequest = items.find((r) => r.memberCaConnectionId != null) ?? null;
+  const latestOrgCaRequest =
+    items.find((r) => r.caConnectionId != null || r.caScope === 'org') ?? null;
+  const latestMemberCaRequest =
+    items.find((r) => r.memberCaConnectionId != null || r.caScope === 'member') ?? null;
   return { latestOrgCaRequest, latestMemberCaRequest };
 }
 

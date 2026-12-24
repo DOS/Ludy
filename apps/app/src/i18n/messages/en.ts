@@ -62019,7 +62019,7 @@ export const en = {
         stepStatusCurrent: 'Next step',
         stepStatusPending: 'Pending',
         readinessTitle: 'Live public CA activation readiness',
-        readinessHintGated: 'Live activation for MISA eSign, VNPT SmartCA, and Viettel MySign is gated on legal review (#62). Use Sandbox above to test the full flow today.',
+        readinessHintGated: 'MISA eSign, VNPT SmartCA, and Viettel MySign live activation is gated on legal review (#62). Use Sandbox above to test today.',
         readinessHintReady: 'Live public CA connections are enabled on this workspace. Configure your provider credentials below.',
         readinessGatedBadge: 'Gated on #62',
         readinessReadyBadge: 'Ready for live',

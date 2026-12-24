@@ -31,10 +31,10 @@ export interface PersonalCaWalkthroughProps {
   sandboxConnection: SignCaConnectionRecord | null;
   liveCaEnabled: boolean;
   canEdit: boolean;
-  busy?: boolean;
-  envelopesHref?: string | null;
-  onEnableSandbox?: () => void;
-  onTestSandbox?: (connectionId: string) => void;
+  busy?: boolean | undefined;
+  envelopesHref?: string | null | undefined;
+  onEnableSandbox?: (() => void) | undefined;
+  onTestSandbox?: ((connectionId: string) => void) | undefined;
 }
 
 export function PersonalCaWalkthrough({
@@ -163,7 +163,7 @@ export function PersonalCaWalkthrough({
               </div>
               <p className="text-xs text-muted-foreground">{t('walkthrough.step3Detail')}</p>
             </div>
-            {envelopesHref ? (
+            {envelopesHref && envelopesHref.startsWith('/') && !envelopesHref.startsWith('//') ? (
               <a
                 href={envelopesHref}
                 className="inline-flex min-h-11 w-full items-center justify-center rounded-md border border-border bg-background px-3 py-2 text-xs font-medium text-foreground transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"

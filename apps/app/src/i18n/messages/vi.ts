@@ -62052,7 +62052,7 @@ export const vi = {
         stepStatusCurrent: 'Bước tiếp theo',
         stepStatusPending: 'Chưa làm',
         readinessTitle: 'Trạng thái sẵn sàng kích hoạt CA công cộng thực',
-        readinessHintGated: 'Kích hoạt trực tiếp MISA eSign, VNPT SmartCA và Viettel MySign đang chờ hoàn tất thẩm định pháp lý (#62). Bạn có thể dùng Sandbox ở trên để thử trọn quy trình ngay hôm nay.',
+        readinessHintGated: 'MISA eSign, VNPT SmartCA và Viettel MySign đang chờ thẩm định pháp lý (#62). Dùng Sandbox ở trên để thử ngay.',
         readinessHintReady: 'Kết nối CA công cộng thực đã sẵn sàng trên không gian làm việc này. Bạn có thể cấu hình thông tin nhà cung cấp bên dưới.',
         readinessGatedBadge: 'Chờ duyệt (#62)',
         readinessReadyBadge: 'Sẵn sàng bật thực',

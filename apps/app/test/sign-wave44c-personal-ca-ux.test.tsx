@@ -292,6 +292,22 @@ describe('Wave 44C (#12562): Dual Org + Member CA challenge display', () => {
     expect(html).toContain('VT-4455');
   });
 
+  it('retains a member CA request when memberCaConnectionId is redacted to null for another viewer', () => {
+    const redactedMemberReq = makeCaRequest({
+      id: '01900000-0000-7000-8000-000000000105',
+      caScope: 'member',
+      caConnectionId: null,
+      memberCaConnectionId: null,
+      provider: 'misa_wesign',
+      status: 'signed',
+      padesFileId: '01900000-0000-7000-8000-000000000998',
+    });
+
+    const selection = selectLatestDualCaRequests([redactedMemberReq]);
+    expect(selection.latestOrgCaRequest).toBeNull();
+    expect(selection.latestMemberCaRequest?.id).toBe(redactedMemberReq.id);
+  });
+
   it('shows active provider hint when no CA requests have been initiated yet', () => {
     const html = renderWithIntl(
       'vi',
