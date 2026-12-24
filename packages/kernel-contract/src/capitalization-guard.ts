@@ -11,7 +11,7 @@ import {
   zJournalVoucherRequest,
   zMonth,
 } from './journal-voucher.ts';
-import { zAccountCode, zId, zJournalAmount, zLocalDate, zMoney } from './schemas.ts';
+import { zAccountCode, zId, zJournalAmount, zLocalDate, zLocalizationPack, zMoney } from './schemas.ts';
 
 export const CAPITALIZATION_GUARD_LIMIT_DEFAULT = 100;
 export const CAPITALIZATION_GUARD_LIMIT_MAX = 200;
@@ -199,6 +199,7 @@ export const zCapitalizationGuardReport = z.object({
   legalEntityId: zId,
   regime: zCapitalizationGuardRegime,
   chartVersion: z.string(),
+  localizationPack: zLocalizationPack.optional(),
   fromDate: zLocalDate,
   toDate: zLocalDate,
   thresholds: z.object({

@@ -993,6 +993,7 @@ export function detectCapitalizationCandidates(
     legalEntityId: input.legalEntityId,
     regime: input.regime,
     chartVersion: input.chartVersion,
+    ...(input.localizationPack !== undefined ? { localizationPack: input.localizationPack } : {}),
     fromDate: input.fromDate,
     toDate: input.toDate,
     thresholds: {

@@ -539,7 +539,7 @@ describe('Fixed Assets regime & currency parity (#12202)', () => {
         'USD',
       );
       expect(prefilledFormHtml).not.toMatch(/Circular 45|Thông tư 45|TT45|TT 45|VND|\b(?:211|214|242)\b/);
-      expect(prefilledFormHtml).toContain(locale === 'vi' ? '3250,75' : '3250.75');
+      expect(prefilledFormHtml).toContain(locale === 'vi' ? '3.250,75' : '3,250.75');
 
       const endHtml = render(<EndPanel asset={usdAsset} slug="acme" isGlobalOrg onClose={() => undefined} />, locale, 'USD');
       expect(endHtml).not.toMatch(/\b214\b|\b811\b/);

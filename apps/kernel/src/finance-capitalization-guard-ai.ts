@@ -119,6 +119,7 @@ export async function enrichCapitalizationGuardWithLy(
   if (!ai.reader) return asFallback('off');
 
   const isGlobal =
+    report.localizationPack === 'global' ||
     isInternationalRegime(report.regime) ||
     report.thresholds.tscdMinVnd !== CAPITALIZATION_TSCD_MIN_VND;
   const { facts, boundedCount } = buildCapitalizationGuardFacts(report.candidates, language, isGlobal);
