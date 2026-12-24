@@ -512,7 +512,7 @@ export function renderWebChatWidgetScript(): string {
 
   function mount(cfg) {
     var t = STRINGS[cfg.locale === 'en' ? 'en' : 'vi'];
-    var palette = ACCENTS[cfg.accent] || ACCENTS.blue;
+    var palette = Object.prototype.hasOwnProperty.call(ACCENTS, cfg.accent) ? ACCENTS[cfg.accent] : ACCENTS.blue;
     var host = document.createElement('div');
     host.id = 'ludy-web-chat-root';
     document.body.appendChild(host);

@@ -1957,7 +1957,9 @@ export function createHttpApp(deps: HttpDeps) {
       c.res.headers.set('cross-origin-resource-policy', 'cross-origin');
     }
   });
-  // Allow cross-origin iframe embedding on /-/sign ONLY when ?embed=1&org=<slug> emitted validated HTTPS frame-ancestors (#9930).
+  // Allow cross-origin iframe embedding on /-/sign ONLY when ?embed=1&org=<slug> emitted validated HTTPS frame-ancestors (#9930),
+  // and cross-origin script embedding for the public website live chat widget on GET/HEAD /api/web-chat/widget.js (#12307).
+  // Runs outside secureHeaders so the outer pass preserves Cross-Origin-Resource-Policy: cross-origin after secureHeaders runs.
   app.use('*', async (c, next) => {
     await next();
     if (c.req.path === SIGN_PAGE_PATH) {
@@ -1966,13 +1968,11 @@ export function createHttpApp(deps: HttpDeps) {
         c.res.headers.delete('x-frame-options');
         c.res.headers.set('cross-origin-resource-policy', 'cross-origin');
       }
-    }
-  });
-  // Allow cross-origin script embedding for the public website live chat widget (/api/web-chat/widget.js, #12307).
-  // Runs outside secureHeaders so the outer pass preserves Cross-Origin-Resource-Policy: cross-origin after secureHeaders runs.
-  app.use('/api/web-chat/widget.js', async (c, next) => {
-    await next();
-    if (c.res.status === 200) {
+    } else if (
+      c.req.path === '/api/web-chat/widget.js' &&
+      (c.req.method === 'GET' || c.req.method === 'HEAD') &&
+      c.res.status === 200
+    ) {
       c.res.headers.set('cross-origin-resource-policy', 'cross-origin');
     }
   });

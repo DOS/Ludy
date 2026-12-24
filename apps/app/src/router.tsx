@@ -140,7 +140,7 @@ const SocialPage = lazyPage(['core', 'social'], () => import('./routes/social.ts
 const SocialImportPage = lazyPage(['core', 'social'], () => import('./routes/social-import.tsx'), 'SocialImportPage');
 const SocialSnippetsPage = lazyPage(['core', 'social'], () => import('./routes/social-snippets.tsx'), 'SocialSnippetsPage');
 const SocialNotificationsPage = lazyPage(['core'], () => import('./routes/social-notifications.tsx'), 'SocialNotificationsPage');
-const SocialInboxPage = lazyPage(['core', 'crm', 'meetings', 'projects'], () => import('./routes/social-inbox.tsx'), 'SocialInboxPage');
+const SocialInboxPage = lazyPage(['core', 'crm', 'meetings', 'projects', 'social'], () => import('./routes/social-inbox.tsx'), 'SocialInboxPage');
 const SocialLabelsPage = lazyPage(['core', 'social'], () => import('./routes/social-labels.tsx'), 'SocialLabelsPage');
 const SocialIdeasPage = lazyPage(['core', 'social'], () => import('./routes/social-ideas.tsx'), 'SocialIdeasPage');
 const SocialBioPage = lazyPage(['core', 'social'], () => import('./routes/social-bio.tsx'), 'SocialBioPage');

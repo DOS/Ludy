@@ -897,6 +897,7 @@ BEGIN
      AND ch.provider = 'web_chat'
      AND ch.status = 'active'
     WHERE c.org_id = v_session.org_id
+      AND c.kind = 'direct'
       AND c.external_thread_id = 'web_chat:' OPERATOR(pg_catalog.||) v_session.id::text
     ORDER BY c.created_at DESC, c.id DESC
     LIMIT 1;
@@ -925,7 +926,7 @@ BEGIN
           ELSE 'sent'
         END AS delivery_state,
         CASE
-          WHEN m.external_message_id LIKE 'wc-msg:%' THEN pg_catalog.substring(m.external_message_id FROM 8)
+          WHEN m.external_message_id LIKE 'wc-msg:%' THEN pg_catalog.substr(m.external_message_id, 8)
           ELSE NULL
         END AS client_message_id
       FROM ludy_kernel.conversation_message m
@@ -1051,6 +1052,7 @@ BEGIN
      AND ch.provider = 'web_chat'
      AND ch.status = 'active'
     WHERE c.org_id = v_session.org_id
+      AND c.kind = 'direct'
       AND c.external_thread_id = 'web_chat:' OPERATOR(pg_catalog.||) v_session.id::text
     ORDER BY c.created_at DESC, c.id DESC
     LIMIT 1;
@@ -1132,7 +1134,7 @@ BEGIN
     AND (
       s.conversation_id = ANY (p_conversation_ids)
       OR s.id IN (
-        SELECT pg_catalog.substring(c.external_thread_id FROM 10)::uuid
+        SELECT pg_catalog.substr(c.external_thread_id, 10)::uuid
         FROM ludy_kernel.conversation c
         JOIN ludy_kernel.channel_connection ch
           ON ch.org_id = c.org_id
@@ -1140,7 +1142,7 @@ BEGIN
          AND ch.provider = 'web_chat'
         WHERE c.org_id = v_org
           AND c.id = ANY (p_conversation_ids)
-          AND c.external_thread_id ~ '^web_chat:[0-9a-f-]{36}$'
+          AND c.external_thread_id ~ '^web_chat:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
       )
     );
   GET DIAGNOSTICS v_deleted = ROW_COUNT;
