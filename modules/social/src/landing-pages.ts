@@ -705,7 +705,11 @@ export const landingPageCatalogSave = defineCommand({
     if (presetIds.length > 0) {
       let lookup: Awaited<ReturnType<CommandContext['query']>>;
       try {
-        lookup = await ctx.query<QuotePreset[]>('crm.quote_preset.list', { includeArchived: true, limit: 200 });
+        lookup = await ctx.query<QuotePreset[]>('crm.quote_preset.list', {
+          includeArchived: true,
+          ids: presetIds,
+          limit: presetIds.length,
+        });
       } catch (error) {
         if (isModuleOffError(error)) {
           throw new DomainError('CATALOG_SOURCE_UNAVAILABLE', 422, 'Mô-đun CRM đang tắt nên chưa thể gắn mẫu báo giá vào danh mục bán hàng');

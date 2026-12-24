@@ -2259,9 +2259,9 @@ export const salesOrderCommissionFacts = defineQuery({
         ]),
       );
     }
-    if (!input.includeCancelled) {
-      q = q.where('o.status', '=', 'confirmed');
-    }
+    q = input.includeCancelled
+      ? q.where('o.status', 'in', ['confirmed', 'cancelled'])
+      : q.where('o.status', '=', 'confirmed');
 
     const rows = await q
       .orderBy('o.order_date', 'asc')

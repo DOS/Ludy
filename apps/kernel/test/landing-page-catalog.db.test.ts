@@ -61,11 +61,12 @@ suite('landing page mini-catalog end-to-end checkout, promo, VietQR, attribution
   let rt: Runtime;
   let workerRt: Runtime;
 
-  const asUser = (userId: string): UserActor => ({
+  const asUser = (userId: string, mfa = false): UserActor => ({
     type: 'user',
     userId,
-    aal: 'aal1',
+    aal: mfa ? 'aal2' : 'aal1',
     sessionId: randomUUID(),
+    ...(mfa ? { mfaAt: Math.floor(Date.now() / 1000) } : {}),
   });
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
@@ -457,6 +458,54 @@ suite('landing page mini-catalog end-to-end checkout, promo, VietQR, attribution
       utm_campaign: 'tet-2027',
     });
 
+    // Pending self-service orders MUST NOT appear in HR commission facts (even with includeCancelled: true)
+    const pendingFactsNoCancel = await rt.query<{ items: Array<{ orderId: string }> }>(
+      'crm.sales_order.commission_facts',
+      { includeCancelled: false },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    const pendingFactsWithCancel = await rt.query<{ items: Array<{ orderId: string }> }>(
+      'crm.sales_order.commission_facts',
+      { includeCancelled: true },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    expect(pendingFactsNoCancel.items.some((i) => i.orderId === createdOrder.orderId)).toBe(false);
+    expect(pendingFactsWithCancel.items.some((i) => i.orderId === createdOrder.orderId)).toBe(false);
+
+    // WhatsApp order_confirmation notice MUST refuse pending_confirmation orders (409 ORDER_NOT_CONFIRMED),
+    // and pre-send recheck (template_send_read) MUST return null if an order is not confirmed.
+    await rt.execute(
+      'crm.whatsapp.config_set',
+      { enabled: true, channelConnectionId: null, monthlyCapVnd: '1000.00', defaultUnitCostVnd: '400.00' },
+      { actor: asUser(org.owner, true), orgId: org.orgId },
+    );
+    await rt.execute(
+      'crm.whatsapp.template_set',
+      {
+        noticeType: 'order_confirmation',
+        enabled: true,
+        templateName: 'ludy_order_confirm_v1',
+        languageCode: 'vi',
+        displayName: 'Xác nhận đơn hàng',
+        templatePreview: 'Xin chào {{1}}, đơn {{2}} tổng {{3}} ngày {{4}}',
+        paramMap: { '1': 'customer_name', '2': 'order_number', '3': 'order_total', '4': 'order_date' },
+        unitCostVnd: '400.00',
+      },
+      { actor: asUser(org.owner, true), orgId: org.orgId },
+    );
+    await rt.execute(
+      'crm.party.confirm_whatsapp_consent',
+      { partyId: found!.partyId },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    await expect(
+      rt.execute(
+        'crm.whatsapp.template_send',
+        { noticeType: 'order_confirmation', orderId: createdOrder.orderId },
+        { actor: asUser(org.owner), orgId: org.orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'ORDER_NOT_CONFIRMED', status: 409 });
+
     // 8. Staff confirms pending self-service order with one click -> status becomes confirmed
     const confirmed = await rt.execute<SalesOrderSummary>(
       'crm.sales_order.confirm',
@@ -464,5 +513,39 @@ suite('landing page mini-catalog end-to-end checkout, promo, VietQR, attribution
       { actor: asUser(org.owner), orgId: org.orgId },
     );
     expect(confirmed.status).toBe('confirmed');
+
+    // Once confirmed, the order becomes eligible in crm.sales_order.commission_facts and WhatsApp send succeeds
+    const confirmedFacts = await rt.query<{ items: Array<{ orderId: string; status: string }> }>(
+      'crm.sales_order.commission_facts',
+      { includeCancelled: true },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    expect(confirmedFacts.items.find((i) => i.orderId === createdOrder.orderId)?.status).toBe('confirmed');
+
+    const queuedWa = await rt.execute<{ sendId: string; status: string }>(
+      'crm.whatsapp.template_send',
+      { noticeType: 'order_confirmation', orderId: createdOrder.orderId, idempotencyKey: 'lp-confirm-1' },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    expect(queuedWa.status).toBe('queued');
+    // Simulate order reverting to pending_confirmation before worker dispatches -> pre-send recheck returns null
+    await admin(async (c) => {
+      await c.query(`UPDATE ludy_crm.sales_order SET status = 'pending_confirmation' WHERE org_id = $1 AND id = $2`, [
+        org.orgId,
+        createdOrder.orderId,
+      ]);
+    });
+    const skippedPayload = await workerRt.query(
+      'crm.whatsapp.template_send_read',
+      { sendId: queuedWa.sendId },
+      { actor: { type: 'system' }, orgId: org.orgId },
+    );
+    expect(skippedPayload).toBeNull();
+    await admin(async (c) => {
+      await c.query(`UPDATE ludy_crm.sales_order SET status = 'confirmed' WHERE org_id = $1 AND id = $2`, [
+        org.orgId,
+        createdOrder.orderId,
+      ]);
+    });
   });
 });

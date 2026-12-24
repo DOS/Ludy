@@ -3019,6 +3019,10 @@ async function buildCommissionAttributionPlan(
   let totalProjected = ZERO;
 
   for (const order of orders) {
+    // Self-service landing-page orders awaiting confirmation are never commissionable (#12504).
+    if (order.status !== 'confirmed' && order.status !== 'cancelled') {
+      continue;
+    }
     // Stage 39C commission calculation is VND-only; skip non-VND orders rather than summing foreign amounts as VND.
     if ((order.currency ?? 'VND').trim().toUpperCase() !== 'VND') {
       continue;
