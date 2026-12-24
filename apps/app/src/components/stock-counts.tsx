@@ -6,7 +6,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 import { useState } from 'react';
 import { useTranslations } from 'use-intl';
-import { SURPLUS_ACCOUNTS, vietnamToday, type StockCount, type StockWarehouse, type SurplusAccount } from '@ludy/kernel-contract';
+import { SURPLUS_ACCOUNTS, isGlobalPack, vietnamToday, type StockCount, type StockWarehouse, type SurplusAccount } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -158,7 +158,7 @@ function CountForm({
                     {...fieldControl(`stock-count-cost-${r.itemId}`, { error: costBad(r.itemId) })}
                     aria-label={`${t('unitCost')} ${r.code}`}
                     title={t('unitCostHint')}
-                    placeholder={r.averageCost === null ? '' : f.money(r.averageCost, 'VND')}
+                    placeholder={r.averageCost === null ? '' : f.money(r.averageCost)}
                     inputMode="decimal"
                     className="ml-auto w-28 text-right"
                     value={costs[r.itemId] ?? ''}
@@ -197,6 +197,9 @@ function SurplusResolution({ count, canWrite, slug }: { count: StockCount; canWr
   const t = useTranslations('stock.counts');
   const f = useFormat();
   const [account, setAccount] = useState<SurplusAccount>('711');
+  // Display only: the payload keeps the contract's codes and the server maps them to the entity's chart (stock-surplus.ts). Fail closed to the Vietnam labels until the org of this address is read.
+  const org = useQuery(orpc.org.get.queryOptions());
+  const chart = org.data?.slug === slug && isGlobalPack(org.data) ? 'Global' : '';
   const [partyId, setPartyId] = useState('');
   const [idempotencyKey, setIdempotencyKey] = useState(() => crypto.randomUUID());
   const parties = useQuery({ ...orpc.parties.list.queryOptions({ input: { all: true } }), enabled: account === '331' });
@@ -241,7 +244,7 @@ function SurplusResolution({ count, canWrite, slug }: { count: StockCount; canWr
         </Alert>
       ) : (
         <>
-          <p className="mt-1 text-sm text-subtle-foreground">{t('surplusWaits', { amount: f.money(count.surplus, 'VND') })}</p>
+          <p className="mt-1 text-sm text-subtle-foreground">{t(`surplusWaits${chart}`, { amount: f.money(count.surplus) })}</p>
           {note.data && (
             <div className="mt-2 flex flex-col gap-1 text-sm" data-testid="stock-surplus-note">
               <p className="text-subtle-foreground" data-testid="stock-surplus-items">
@@ -275,7 +278,7 @@ function SurplusResolution({ count, canWrite, slug }: { count: StockCount; canWr
               )}
               {note.data.manualEntry && (
                 <Alert>
-                  <AlertDescription data-testid="stock-surplus-manual-entry">{t('surplusManualEntry')}</AlertDescription>
+                  <AlertDescription data-testid="stock-surplus-manual-entry">{t(`surplusManualEntry${chart}`)}</AlertDescription>
                 </Alert>
               )}
             </div>
@@ -284,13 +287,13 @@ function SurplusResolution({ count, canWrite, slug }: { count: StockCount; canWr
             <div className="mt-2 flex flex-col gap-2">
               <Label className="text-xs">
                 {t('surplusChoose')}
-                <NativeSelect className="mt-1 w-full" value={account} onChange={(e) => {
+                <NativeSelect className="mt-1 w-full [&_select]:min-h-11" value={account} onChange={(e) => {
                     setAccount(e.target.value as SurplusAccount);
                     setIdempotencyKey(crypto.randomUUID());
                   }} data-testid="stock-surplus-account">
                   {SURPLUS_ACCOUNTS.map((a) => (
                     <NativeSelectOption key={a} value={a}>
-                      {t(`surplusAccount${a}`)}
+                      {t(`surplusAccount${chart}${a}`)}
                     </NativeSelectOption>
                   ))}
                 </NativeSelect>
@@ -298,7 +301,7 @@ function SurplusResolution({ count, canWrite, slug }: { count: StockCount; canWr
               {account === '331' && (
                 <Label className="text-xs">
                   {t('surplusParty')}
-                  <NativeSelect className="mt-1 w-full" value={partyId} onChange={(e) => {
+                  <NativeSelect className="mt-1 w-full [&_select]:min-h-11" value={partyId} onChange={(e) => {
                       setPartyId(e.target.value);
                       setIdempotencyKey(crypto.randomUUID());
                     }} data-testid="stock-surplus-party">
@@ -313,6 +316,7 @@ function SurplusResolution({ count, canWrite, slug }: { count: StockCount; canWr
               )}
               <div>
                 <Button
+                  className="min-h-11"
                   loading={request.isPending}
                   disabled={account === '331' && partyId === ''}
                   onClick={() => request.mutate()}
@@ -365,7 +369,7 @@ function CountCard({ count, canWrite, slug }: { count: StockCount; canWrite: boo
             <TableCell data-label={t('book')} className={NUM}>{l.bookQuantity}</TableCell>
             <TableCell data-label={t('counted')} className={NUM}>{l.countedQuantity}</TableCell>
             <TableCell data-label={t('difference')} className={NUM}>{isZero(l.difference) ? '' : l.difference}</TableCell>
-            <TableCell data-label={t('value')} className={NUM}>{isZero(l.value) ? '' : f.money(l.value, 'VND')}</TableCell>
+            <TableCell data-label={t('value')} className={NUM}>{isZero(l.value) ? '' : f.money(l.value)}</TableCell>
           </TableRow>
         ))}
       </DataTable>

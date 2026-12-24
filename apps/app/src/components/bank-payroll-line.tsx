@@ -37,7 +37,7 @@ function Candidate({ slug, line, bankAccount, candidate }: { slug: string; line:
   return (
     <li className="mt-2 rounded-md border border-border p-2 text-xs" data-testid={`bank-payroll-${candidate.kind}`}>
       <div className="flex flex-wrap items-center gap-2">
-        <span className="font-medium text-foreground">{t('candidate', { kind, month: candidate.month, amount: f.money(candidate.amount, 'VND') })}</span>
+        <span className="font-medium text-foreground">{t('candidate', { kind, month: candidate.month, amount: f.money(candidate.amount) })}</span>
         <Badge variant="secondary">{t(`reason.${candidate.reason}`)}</Badge>
       </div>
       {ask.data ? (

@@ -40,20 +40,26 @@ export function formatInvoiceRef(series: string, number: string): string {
   return `${series ? `${series}/` : ''}${number}`;
 }
 
-function isAllowedFeeAccountCode(code: string): boolean {
-  return ALLOWED_BANK_FEE_ACCOUNT_ROOTS.some((root) => code === root || code.startsWith(`${root}.`));
+const GLOBAL_FEE_ACCOUNT_ROOTS: readonly string[] = ['6300', '6200', '7100'];
+
+const underRoot = (code: string, root: string): boolean => code === root || code.startsWith(`${root}.`);
+
+/** The server suggests a code of the legal entity's own chart, so it tells which half of the allowlist applies. */
+function isAllowedFeeAccountCode(code: string, suggestedCode: string): boolean {
+  const global = GLOBAL_FEE_ACCOUNT_ROOTS.some((root) => underRoot(suggestedCode, root));
+  return ALLOWED_BANK_FEE_ACCOUNT_ROOTS.some((root) => GLOBAL_FEE_ACCOUNT_ROOTS.includes(root) === global && underRoot(code, root));
 }
 
 /**
  * Filters org chart accounts to active bank-fee expense accounts permitted by the server allowlist
- * (6425, 6422, 6427, 6428, 635 and their sub-accounts), always keeping the suggested code selectable.
+ * on the chart of the suggestion (Vietnam: 6425, 6422, 6427, 6428, 635; Global: 6300, 6200, 7100; with sub-accounts), always keeping the suggested code selectable.
  */
 export function allowedFeeAccounts(accounts: readonly ChartAccount[], suggestedCode: string): ChartAccount[] {
   if (accounts.length === 0) {
     const code = suggestedCode || '6425';
     return [{ code, name: '', parentCode: null, rootCode: code, active: true, custom: false }];
   }
-  const list = accounts.filter((a) => (a.active && isAllowedFeeAccountCode(a.code)) || a.code === suggestedCode);
+  const list = accounts.filter((a) => (a.active && isAllowedFeeAccountCode(a.code, suggestedCode)) || a.code === suggestedCode);
   if (suggestedCode && !list.some((a) => a.code === suggestedCode)) {
     return [
       {
@@ -193,7 +199,7 @@ export function BankFeeSettlementDialog({
   const activeCandidate = candidate ?? retainedCandidate;
   const isOpen = open && candidate !== null;
 
-  const [feeAccount, setFeeAccount] = useState(candidate?.suggestedFeeAccount ?? '6425');
+  const [feeAccount, setFeeAccount] = useState(candidate?.suggestedFeeAccount ?? '');
   const [idempotencyKey, setIdempotencyKey] = useState(() => crypto.randomUUID());
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<unknown>(null);
@@ -211,7 +217,7 @@ export function BankFeeSettlementDialog({
       setSubmitError(null);
       setSubmitting(false);
     }
-  }, [candidate?.bankLineId, candidate?.documentId]);
+  }, [candidate?.bankLineId, candidate?.documentId, legalEntityId]);
 
   const accountNameByCode = useMemo(
     () => new Map(accounts.map((a) => [a.code, a.name])),
