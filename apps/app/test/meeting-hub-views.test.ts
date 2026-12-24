@@ -349,7 +349,22 @@ describe('meeting-hub-views Saved Views storage, cap of 8 & sign-out eviction (#
 
     // Delete one view frees a slot
     const afterDelete = deleteMeetingHubSavedView('acme', USER_A, acmeUserA[0]!.id, store);
-    expect(afterDelete).toHaveLength(7);
+    expect(afterDelete.ok).toBe(true);
+    expect(afterDelete.views).toHaveLength(7);
+
+    // Failed delete write keeps existing list intact
+    const readOnlyStore: HubViewsStorageLike = {
+      getItem: (k) => store.getItem(k),
+      setItem: () => {
+        throw new Error('QuotaExceededError');
+      },
+      removeItem: () => {
+        throw new Error('SecurityError');
+      },
+    };
+    const failedDelete = deleteMeetingHubSavedView('acme', USER_A, afterDelete.views[0]!.id, readOnlyStore);
+    expect(failedDelete).toMatchObject({ ok: false, reason: 'storage_unavailable' });
+    expect(failedDelete.views).toHaveLength(7);
 
     const addedAfterDelete = saveMeetingHubView({
       orgSlug: 'acme',
@@ -458,6 +473,48 @@ describe('meeting-hub-views Saved Views storage, cap of 8 & sign-out eviction (#
     expect(store.getItem('unrelated:key')).toBe('keep-me');
     expect(clearAllMeetingHubSavedViews(store)).toBe(0);
     unsub();
+  });
+
+  it('evicts saved views via ceremony-boot defaultSignedOutCleanup even when MeetingsPage was never opened (cold reload)', async () => {
+    const store = createMemoryStorage();
+    const key = buildMeetingHubViewsStorageKey('acme', USER_A)!;
+    store.setItem(
+      key,
+      JSON.stringify([
+        {
+          id: 'cold-view',
+          name: 'Khách VIP',
+          chip: 'linked_crm',
+          groupBy: 'none',
+          filters: {},
+          createdAt: '2026-12-24T00:00:00.000Z',
+        },
+      ]),
+    );
+    store.setItem('unrelated:key', 'keep-me');
+
+    const savedStorage = (globalThis as { localStorage?: unknown }).localStorage;
+    (globalThis as unknown as { localStorage: HubViewsStorageLike }).localStorage = store;
+    try {
+      vi.resetModules();
+      const { ensureSignedOutListener } = await import('../src/lib/ceremony-boot.ts');
+      let authCallback: ((event: string) => void) | null = null;
+      const attached = ensureSignedOutListener({
+        isIsolated: () => false,
+        subscribeAuthState: (cb) => {
+          authCallback = cb;
+        },
+      });
+      expect(attached).toBe(true);
+      expect(authCallback).not.toBeNull();
+      authCallback!('SIGNED_OUT');
+
+      expect(store.getItem(key)).toBeNull();
+      expect(store.getItem('unrelated:key')).toBe('keep-me');
+    } finally {
+      if (savedStorage !== undefined) (globalThis as { localStorage?: unknown }).localStorage = savedStorage;
+      else delete (globalThis as { localStorage?: unknown }).localStorage;
+    }
   });
 });
 

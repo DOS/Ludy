@@ -292,7 +292,7 @@ describe('MeetingHubSmartViewsBar standalone rendering, viewer gating & a11y (#1
           canSaveViews
           onSaveView={() => ({ ok: false, reason: 'empty_name', views: [] })}
           onApplySavedView={() => undefined}
-          onDeleteSavedView={() => undefined}
+          onDeleteSavedView={() => ({ ok: true, views: [] })}
           canCompileReel
           reelSelection={selection}
           onCompileFilteredReel={() => undefined}
@@ -341,7 +341,7 @@ describe('MeetingHubSmartViewsBar standalone rendering, viewer gating & a11y (#1
           canSaveViews
           onSaveView={() => ({ ok: false, reason: 'empty_name', views: [] })}
           onApplySavedView={() => undefined}
-          onDeleteSavedView={() => undefined}
+          onDeleteSavedView={() => ({ ok: true, views: [] })}
           canCompileReel={false}
           reelSelection={buildFilteredReelSelection([makeMeeting()])}
           onCompileFilteredReel={() => undefined}
@@ -363,7 +363,7 @@ describe('MeetingHubSmartViewsBar standalone rendering, viewer gating & a11y (#1
           canSaveViews
           onSaveView={() => ({ ok: false, reason: 'empty_name', views: [] })}
           onApplySavedView={() => undefined}
-          onDeleteSavedView={() => undefined}
+          onDeleteSavedView={() => ({ ok: true, views: [] })}
           canCompileReel
           reelSelection={emptySelection}
           onCompileFilteredReel={() => undefined}

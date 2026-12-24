@@ -18,6 +18,7 @@ import {
   MEETING_SMART_CHIPS,
   getMeetingHubViewsCopy,
   resolveHubViewsLocale,
+  type DeleteMeetingHubViewResult,
   type FilteredReelSelection,
   type MeetingHubGroupBy,
   type MeetingHubSavedView,
@@ -37,7 +38,7 @@ export interface MeetingHubSmartViewsBarProps {
   readonly canSaveViews: boolean;
   readonly onSaveView: (name: string) => SaveMeetingHubViewResult;
   readonly onApplySavedView: (view: MeetingHubSavedView) => void;
-  readonly onDeleteSavedView: (viewId: string) => void;
+  readonly onDeleteSavedView: (viewId: string) => DeleteMeetingHubViewResult;
   readonly canCompileReel: boolean;
   readonly reelSelection: FilteredReelSelection;
   readonly onCompileFilteredReel: (selection: FilteredReelSelection) => void;
@@ -89,7 +90,13 @@ export function MeetingHubSmartViewsBar({
   };
 
   const handleDelete = (view: MeetingHubSavedView) => {
-    onDeleteSavedView(view.id);
+    const result = onDeleteSavedView(view.id);
+    if (!result.ok) {
+      if (popoverOpen) {
+        setFeedback({ kind: 'error', text: copy.saveErrors[result.reason] });
+      }
+      return;
+    }
     if (popoverOpen) {
       setFeedback({ kind: 'status', text: copy.deletedSuccess(view.name) });
     }

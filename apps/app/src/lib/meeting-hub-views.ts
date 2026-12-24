@@ -811,25 +811,6 @@ function defaultStorage(): HubViewsStorageLike | null {
 }
 
 const trackedStorageKeys = new Set<string>();
-let globalSignOutEvictionAttached = false;
-
-function ensureGlobalSignOutEviction(): void {
-  if (globalSignOutEvictionAttached || typeof window === 'undefined') return;
-  globalSignOutEvictionAttached = true;
-  void import('./ceremony-boot.ts')
-    .then((mod) => {
-      if (typeof mod.subscribeCeremonySignedOut !== 'function') {
-        globalSignOutEvictionAttached = false;
-        return;
-      }
-      mod.subscribeCeremonySignedOut(() => {
-        clearAllMeetingHubSavedViews();
-      });
-    })
-    .catch(() => {
-      globalSignOutEvictionAttached = false;
-    });
-}
 
 function sanitizeStoredView(raw: unknown): MeetingHubSavedView | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
@@ -860,7 +841,6 @@ export function readMeetingHubSavedViews(
 ): MeetingHubSavedView[] {
   const key = buildMeetingHubViewsStorageKey(orgSlug, userId);
   if (key === null) return [];
-  if (storage === undefined) ensureGlobalSignOutEviction();
   const store = storage === undefined ? defaultStorage() : storage;
   if (!store) return [];
   trackedStorageKeys.add(key);
@@ -945,7 +925,6 @@ export function saveMeetingHubView(params: {
   if (key === null) {
     return { ok: false, reason: 'missing_scope', views: [] };
   }
-  if (params.storage === undefined) ensureGlobalSignOutEviction();
   const existing = readMeetingHubSavedViews(params.orgSlug, params.userId, params.storage);
   const cleanName = sanitizeSavedViewName(params.name);
   if (cleanName === '') {
@@ -976,20 +955,27 @@ export function saveMeetingHubView(params: {
   return { ok: true, view, views: next };
 }
 
-/** Deletes a Saved View by ID for `orgSlug` + `userId` and returns the remaining views. */
+export type DeleteMeetingHubViewResult =
+  | { readonly ok: true; readonly views: readonly MeetingHubSavedView[] }
+  | { readonly ok: false; readonly reason: 'missing_scope' | 'storage_unavailable'; readonly views: readonly MeetingHubSavedView[] };
+
+/** Deletes a Saved View by ID for `orgSlug` + `userId`, keeping existing views intact if storage write fails. */
 export function deleteMeetingHubSavedView(
   orgSlug: unknown,
   userId: unknown,
   viewId: string,
   storage?: HubViewsStorageLike | null,
-): MeetingHubSavedView[] {
+): DeleteMeetingHubViewResult {
   const key = buildMeetingHubViewsStorageKey(orgSlug, userId);
-  if (key === null) return [];
+  if (key === null) return { ok: false, reason: 'missing_scope', views: [] };
   const existing = readMeetingHubSavedViews(orgSlug, userId, storage);
   const next = existing.filter((v) => v.id !== viewId);
-  if (next.length === existing.length) return existing;
-  writeMeetingHubSavedViews(key, next, storage);
-  return next;
+  if (next.length === existing.length) return { ok: true, views: existing };
+  const wrote = writeMeetingHubSavedViews(key, next, storage);
+  if (!wrote) {
+    return { ok: false, reason: 'storage_unavailable', views: existing };
+  }
+  return { ok: true, views: next };
 }
 
 /**
@@ -1029,13 +1015,14 @@ export function clearAllMeetingHubSavedViews(storage?: HubViewsStorageLike | nul
 }
 
 /**
- * Subscribes to `subscribeCeremonySignedOut` (or an injected subscriber in tests) so sign-out
- * evicts all stored Meetings Hub Saved Views and notifies the caller to clear in-memory state.
+ * Subscribes a mounted Meetings Hub view to sign-out notifications so in-memory React state
+ * resets alongside the synchronous localStorage eviction run by `defaultSignedOutCleanup` / `signOut`.
  */
 export function subscribeMeetingHubViewsSignOut(
   onSignedOut: () => void,
   options?: {
     readonly subscribeSignedOut?: ((cb: () => void) => () => void) | undefined;
+    readonly loadSubscriber?: (() => Promise<((cb: () => void) => () => void) | null | undefined>) | undefined;
     readonly storage?: HubViewsStorageLike | null | undefined;
   },
 ): () => void {
@@ -1054,16 +1041,17 @@ export function subscribeMeetingHubViewsSignOut(
     };
   }
 
-  if (typeof window === 'undefined') {
+  if (typeof window === 'undefined' || typeof options?.loadSubscriber !== 'function') {
     return () => {
       active = false;
     };
   }
 
-  void import('./ceremony-boot.ts')
-    .then((mod) => {
-      if (!active || typeof mod.subscribeCeremonySignedOut !== 'function') return;
-      unsubscribe = mod.subscribeCeremonySignedOut(handleSignedOut);
+  void options
+    .loadSubscriber()
+    .then((subscribe) => {
+      if (!active || typeof subscribe !== 'function') return;
+      unsubscribe = subscribe(handleSignedOut);
     })
     .catch(() => {
       // Ignore partial module mocks in isolated tests that do not expose full auth exports.

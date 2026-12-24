@@ -75,6 +75,7 @@ import {
   saveMeetingHubView,
   snapshotMeetingFilterForSavedView,
   subscribeMeetingHubViewsSignOut,
+  type DeleteMeetingHubViewResult,
   type FilteredReelSelection,
   type MeetingHubGroupBy,
   type MeetingHubSavedView,
@@ -1081,10 +1082,16 @@ export function MeetingsPage() {
   }
   useEffect(
     () =>
-      subscribeMeetingHubViewsSignOut(() => {
-        setSavedViews([]);
-        setActiveSavedViewId(null);
-      }),
+      subscribeMeetingHubViewsSignOut(
+        () => {
+          setSavedViews([]);
+          setActiveSavedViewId(null);
+        },
+        {
+          loadSubscriber: () =>
+            import('../lib/ceremony-boot.ts').then((mod) => mod.subscribeCeremonySignedOut),
+        },
+      ),
     [],
   );
   const meetingsQuery = useQuery(orpc.meetings.list.queryOptions({ input: { limit: 200 } }));
@@ -1209,6 +1216,8 @@ export function MeetingsPage() {
     if (result.ok) {
       setSavedViews(result.views);
       setActiveSavedViewId(result.view.id);
+    } else if (result.reason !== 'missing_scope') {
+      setSavedViews(result.views);
     }
     return result;
   };
@@ -1221,12 +1230,17 @@ export function MeetingsPage() {
     setActiveSavedViewId(view.id);
   };
 
-  const handleDeleteSavedView = (viewId: string) => {
-    const next = deleteMeetingHubSavedView(slug, currentUserId, viewId);
-    setSavedViews(next);
-    if (activeSavedViewId === viewId) {
-      setActiveSavedViewId(null);
+  const handleDeleteSavedView = (viewId: string): DeleteMeetingHubViewResult => {
+    const result = deleteMeetingHubSavedView(slug, currentUserId, viewId);
+    if (result.ok) {
+      setSavedViews(result.views);
+      if (activeSavedViewId === viewId) {
+        setActiveSavedViewId(null);
+      }
+    } else if (result.reason !== 'missing_scope') {
+      setSavedViews(result.views);
     }
+    return result;
   };
 
   const handleCompileFilteredReel = (selection: FilteredReelSelection) => {
