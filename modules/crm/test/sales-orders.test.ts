@@ -3,7 +3,7 @@
 // on all of them), each is R1 and internal (nothing posted, no stock moved, nothing sent), and the three that write are the writers' (owners, admins, members), not a viewer's.
 import { describe, expect, it } from 'vitest';
 import { zSalesOrderDeliver, zSalesOrderUndeliver } from '@ludy/kernel-contract';
-import { quoteAccept, quoteDecline, salesOrderCancel, salesOrderCommands, salesOrderCreateDirect, salesOrderDeliver, salesOrderGet, salesOrderHandoff, salesOrderList, salesOrderQueries, salesOrderUndeliver } from '../src/sales-orders.ts';
+import { quoteAccept, quoteDecline, salesOrderCancel, salesOrderCommands, salesOrderConfirm, salesOrderCreateDirect, salesOrderDeliver, salesOrderGet, salesOrderHandoff, salesOrderList, salesOrderQueries, salesOrderUndeliver } from '../src/sales-orders.ts';
 import { crmCommands, crmQueries } from '../src/index.ts';
 
 describe('the sales order commands', () => {
@@ -15,6 +15,8 @@ describe('the sales order commands', () => {
       'crm.quote.public_accept_recover',
       'crm.quote.public_decline_finalize',
       'crm.sales_order.create_direct',
+      'crm.sales_order.confirm',
+      'crm.sales_order.finalize_self_service',
       'crm.sales_order.cancel',
       'crm.sales_order.deliver',
       'crm.sales_order.undeliver',
@@ -29,7 +31,7 @@ describe('the sales order commands', () => {
   });
 
   it('makes each command R1 and internal, for owners, admins and members only', () => {
-    for (const command of [quoteAccept, quoteDecline, salesOrderCreateDirect, salesOrderCancel, salesOrderDeliver, salesOrderUndeliver]) {
+    for (const command of [quoteAccept, quoteDecline, salesOrderCreateDirect, salesOrderConfirm, salesOrderCancel, salesOrderDeliver, salesOrderUndeliver]) {
       expect(command.risk, command.name).toBe('R1');
       expect(command.sideEffect, command.name).toBe('internal');
       expect([...command.access].sort(), command.name).toEqual(['admin', 'member', 'owner']);

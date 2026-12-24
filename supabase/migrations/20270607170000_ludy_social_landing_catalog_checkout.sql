@@ -1346,7 +1346,8 @@ BEGIN
    AND ludy_kernel.org_app_on(t.org_id, 'crm')
   WHERE p.slug = p_slug
     AND p.status = 'published'
-    AND p.catalog_enabled;
+    AND p.catalog_enabled
+  FOR SHARE OF p;
   IF NOT FOUND THEN
     RETURN NULL;
   END IF;

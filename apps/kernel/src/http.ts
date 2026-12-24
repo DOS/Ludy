@@ -9040,7 +9040,24 @@ export function createHttpApp(deps: HttpDeps) {
           if (!result.orderUrl) {
             return isJson ? c.json({ accepted: true }, 202) : c.redirect(`/p/${slug}?submitted=1`, 303);
           }
-          return isJson ? c.json(result, 201) : c.redirect(result.orderUrl, 303);
+          return isJson
+            ? c.json(
+                {
+                  accepted: result.accepted,
+                  orderUrl: result.orderUrl,
+                  orderNumber: result.orderNumber,
+                  status: result.status,
+                  currency: result.currency,
+                  subtotal: result.subtotal,
+                  vatAmount: result.vatAmount,
+                  promoCode: result.promoCode,
+                  promoDiscountAmount: result.promoDiscountAmount,
+                  total: result.total,
+                  paymentCode: result.paymentCode,
+                },
+                201,
+              )
+            : c.redirect(result.orderUrl, 303);
         } catch (error) {
           if (
             error instanceof DomainError &&

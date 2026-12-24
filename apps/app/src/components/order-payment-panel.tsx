@@ -229,7 +229,7 @@ export function OrderPaymentPanel({
           >
             {t('copyLink')}
           </Button>
-          {(!info || (info.paymentStatus === 'unpaid' && !linkedQuoteSettled && !info.hasPartialCollection)) && (
+          {canConfirmPaid && (!info || (info.paymentStatus === 'unpaid' && !linkedQuoteSettled && !info.hasPartialCollection)) && (
             <Button
               type="button"
               size="sm"

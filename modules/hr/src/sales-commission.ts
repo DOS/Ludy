@@ -3737,7 +3737,8 @@ export const commissionClawbackScan = defineQuery({
         sourceOrderNumber: line.source_order_number,
         originalCommissionAmountVnd: line.commission_amount_vnd,
         reason,
-        currentOrderStatus: crmFact?.status ?? null,
+        currentOrderStatus:
+          crmFact?.status === 'confirmed' || crmFact?.status === 'cancelled' ? crmFact.status : null,
         currentSettlementState,
         suggestedRefundRatioPct: cb.refundRatioPct,
         suggestedClawbackAmountVnd: cb.clawbackAmountVnd,

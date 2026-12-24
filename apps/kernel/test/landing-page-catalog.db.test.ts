@@ -338,7 +338,6 @@ suite('landing page mini-catalog end-to-end checkout, promo, VietQR, attribution
     });
     expect(checkoutRes.status).toBe(201);
     const createdOrder = (await checkoutRes.json()) as {
-      orderId: string;
       orderNumber: string;
       orderUrl: string;
       status: string;
@@ -346,16 +345,27 @@ suite('landing page mini-catalog end-to-end checkout, promo, VietQR, attribution
       promoDiscountAmount: string;
       paymentCode: string;
     };
+    expect('orderId' in createdOrder).toBe(false);
+    expect('submissionId' in createdOrder).toBe(false);
     expect(createdOrder.status).toBe('pending_confirmation');
     expect(createdOrder.total).toBe('324000');
     expect(createdOrder.promoDiscountAmount).toBe('50000');
     expect(createdOrder.paymentCode).toBeTruthy();
 
+    const orderRow = await admin((c) =>
+      c.query<{ id: string }>(
+        `SELECT id FROM ludy_crm.sales_order WHERE org_id = $1 AND number = $2`,
+        [org.orgId, createdOrder.orderNumber],
+      ),
+    );
+    expect(orderRow.rows).toHaveLength(1);
+    const createdOrderId = orderRow.rows[0]!.id;
+
     // Buyer note persisted as kind='text' line with vat_rate IS NULL (satisfying sales_order_line_shape_check)
     const noteLines = await admin((c) =>
       c.query<{ kind: string; description: string; vat_rate: string | null }>(
         `SELECT kind, description, vat_rate FROM ludy_crm.sales_order_line WHERE org_id = $1 AND order_id = $2 AND kind = 'text'`,
-        [org.orgId, createdOrder.orderId],
+        [org.orgId, createdOrderId],
       ),
     );
     expect(noteLines.rows).toEqual([
@@ -424,7 +434,7 @@ suite('landing page mini-catalog end-to-end checkout, promo, VietQR, attribution
     expect(wakeRows.rows[0]!.body).toMatchObject({
       type: SELF_SERVICE_ORDER_WAKE_TYPE,
       data: {
-        order_id: createdOrder.orderId,
+        order_id: createdOrderId,
         page_id: published.id,
         amount: '324000',
         currency: 'vnd',
@@ -439,7 +449,7 @@ suite('landing page mini-catalog end-to-end checkout, promo, VietQR, attribution
       {},
       { actor: asUser(org.owner), orgId: org.orgId },
     );
-    const found = listed.items.find((o) => o.id === createdOrder.orderId);
+    const found = listed.items.find((o) => o.id === createdOrderId);
     expect(found).toBeDefined();
     expect(found?.status).toBe('pending_confirmation');
     expect(found?.sourceChannel).toBe('landing_page');
@@ -461,16 +471,16 @@ suite('landing page mini-catalog end-to-end checkout, promo, VietQR, attribution
     // Pending self-service orders MUST NOT appear in HR commission facts (even with includeCancelled: true)
     const pendingFactsNoCancel = await rt.query<{ items: Array<{ orderId: string }> }>(
       'crm.sales_order.commission_facts',
-      { orderIds: [createdOrder.orderId], includeCancelled: false },
+      { orderIds: [createdOrderId], includeCancelled: false },
       { actor: asUser(org.owner), orgId: org.orgId },
     );
     const pendingFactsWithCancel = await rt.query<{ items: Array<{ orderId: string }> }>(
       'crm.sales_order.commission_facts',
-      { orderIds: [createdOrder.orderId], includeCancelled: true },
+      { orderIds: [createdOrderId], includeCancelled: true },
       { actor: asUser(org.owner), orgId: org.orgId },
     );
-    expect(pendingFactsNoCancel.items.some((i) => i.orderId === createdOrder.orderId)).toBe(false);
-    expect(pendingFactsWithCancel.items.some((i) => i.orderId === createdOrder.orderId)).toBe(false);
+    expect(pendingFactsNoCancel.items.some((i) => i.orderId === createdOrderId)).toBe(false);
+    expect(pendingFactsWithCancel.items.some((i) => i.orderId === createdOrderId)).toBe(false);
 
     // WhatsApp order_confirmation notice MUST refuse pending_confirmation orders (409 ORDER_NOT_CONFIRMED),
     // and pre-send recheck (template_send_read) MUST return null if an order is not confirmed.
@@ -501,7 +511,7 @@ suite('landing page mini-catalog end-to-end checkout, promo, VietQR, attribution
     await expect(
       rt.execute(
         'crm.whatsapp.template_send',
-        { noticeType: 'order_confirmation', orderId: createdOrder.orderId },
+        { noticeType: 'order_confirmation', orderId: createdOrderId },
         { actor: asUser(org.owner), orgId: org.orgId },
       ),
     ).rejects.toMatchObject({ code: 'ORDER_NOT_CONFIRMED', status: 409 });
@@ -509,7 +519,7 @@ suite('landing page mini-catalog end-to-end checkout, promo, VietQR, attribution
     // 8. Staff confirms pending self-service order with one click -> status becomes confirmed
     const confirmed = await rt.execute<SalesOrderSummary>(
       'crm.sales_order.confirm',
-      { orderId: createdOrder.orderId, version: found!.version },
+      { orderId: createdOrderId, version: found!.version },
       { actor: asUser(org.owner), orgId: org.orgId },
     );
     expect(confirmed.status).toBe('confirmed');
@@ -517,16 +527,16 @@ suite('landing page mini-catalog end-to-end checkout, promo, VietQR, attribution
     // Once confirmed, the order becomes eligible in crm.sales_order.commission_facts (with sourceChannel: 'landing_page') and WhatsApp send succeeds
     const confirmedFacts = await rt.query<{ items: Array<{ orderId: string; status: string; sourceChannel?: string | null }> }>(
       'crm.sales_order.commission_facts',
-      { orderIds: [createdOrder.orderId], includeCancelled: true },
+      { orderIds: [createdOrderId], includeCancelled: true },
       { actor: asUser(org.owner), orgId: org.orgId },
     );
-    const fact = confirmedFacts.items.find((i) => i.orderId === createdOrder.orderId);
+    const fact = confirmedFacts.items.find((i) => i.orderId === createdOrderId);
     expect(fact?.status).toBe('confirmed');
     expect(fact?.sourceChannel).toBe('landing_page');
 
     const queuedWa = await rt.execute<{ sendId: string; status: string }>(
       'crm.whatsapp.template_send',
-      { noticeType: 'order_confirmation', orderId: createdOrder.orderId, idempotencyKey: 'lp-confirm-1' },
+      { noticeType: 'order_confirmation', orderId: createdOrderId, idempotencyKey: 'lp-confirm-1' },
       { actor: asUser(org.owner), orgId: org.orgId },
     );
     expect(queuedWa.status).toBe('queued');
@@ -534,7 +544,7 @@ suite('landing page mini-catalog end-to-end checkout, promo, VietQR, attribution
     await admin(async (c) => {
       await c.query(`UPDATE ludy_crm.sales_order SET status = 'pending_confirmation' WHERE org_id = $1 AND id = $2`, [
         org.orgId,
-        createdOrder.orderId,
+        createdOrderId,
       ]);
     });
     const skippedPayload = await workerRt.query(
@@ -546,7 +556,7 @@ suite('landing page mini-catalog end-to-end checkout, promo, VietQR, attribution
     await admin(async (c) => {
       await c.query(`UPDATE ludy_crm.sales_order SET status = 'confirmed' WHERE org_id = $1 AND id = $2`, [
         org.orgId,
-        createdOrder.orderId,
+        createdOrderId,
       ]);
     });
   });

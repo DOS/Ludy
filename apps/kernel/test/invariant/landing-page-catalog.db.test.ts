@@ -434,7 +434,7 @@ suite('landing page mini-catalog & direct VietQR checkout security invariants (#
         website: 'https://bot.spam',
         items: [{ itemId: activeItem.id, quantity: 1 }],
         buyerName: 'Spam Bot',
-        phone: '0909999999',
+        phone: '0900001122',
         consent: true,
         consentVersion: LANDING_PAGE_CONSENT_VERSION,
       }),
@@ -511,13 +511,16 @@ suite('landing page mini-catalog & direct VietQR checkout security invariants (#
     expect(okCheckout.headers.get('x-content-type-options')).toBe('nosniff');
 
     const checkoutJson = (await okCheckout.json()) as {
-      orderId: string;
+      orderNumber: string;
       orderUrl: string;
       status: string;
       subtotal: string;
       vatAmount: string;
       total: string;
     };
+    expect('orderId' in checkoutJson).toBe(false);
+    expect('submissionId' in checkoutJson).toBe(false);
+    expect(checkoutJson.orderNumber).toBeTruthy();
     expect(checkoutJson.status).toBe('pending_confirmation');
     expect(checkoutJson.orderUrl).toMatch(/^\/-\/order#[A-Za-z0-9_-]{43}$/);
     const rawToken = checkoutJson.orderUrl.split('#')[1]!;
@@ -525,11 +528,19 @@ suite('landing page mini-catalog & direct VietQR checkout security invariants (#
     expect(checkoutJson.vatAmount).toBe('32000');
     expect(checkoutJson.total).toBe('432000');
 
+    let checkoutOrderId = '';
     // Verify DB invariants: raw token never stored, zero PII in landing_page_submission & audit_event
     await withAdmin(async (c) => {
+      const orderRows = await c.query<{ id: string }>(
+        `SELECT id FROM ludy_crm.sales_order WHERE org_id = $1 AND number = $2`,
+        [orgA.orgId, checkoutJson.orderNumber],
+      );
+      expect(orderRows.rows).toHaveLength(1);
+      checkoutOrderId = orderRows.rows[0]!.id;
+
       const linkRows = await c.query<{ token_sha256: string }>(
         `SELECT token_sha256 FROM ludy_crm.sales_order_link WHERE org_id = $1 AND order_id = $2`,
-        [orgA.orgId, checkoutJson.orderId],
+        [orgA.orgId, checkoutOrderId],
       );
       expect(linkRows.rows).toHaveLength(1);
       expect(linkRows.rows[0]!.token_sha256).not.toBe(rawToken);
@@ -537,7 +548,7 @@ suite('landing page mini-catalog & direct VietQR checkout security invariants (#
 
       const subRows = await c.query(
         `SELECT * FROM ludy_social.landing_page_submission WHERE org_id = $1 AND sales_order_id = $2`,
-        [orgA.orgId, checkoutJson.orderId],
+        [orgA.orgId, checkoutOrderId],
       );
       expect(subRows.rows).toHaveLength(1);
       const subText = JSON.stringify(subRows.rows[0]);
@@ -562,7 +573,7 @@ suite('landing page mini-catalog & direct VietQR checkout security invariants (#
          FROM ludy_kernel.party p
          JOIN ludy_crm.sales_order o ON o.org_id = p.org_id AND o.party_id = p.id
          WHERE o.org_id = $1 AND o.id = $2`,
-        [orgA.orgId, checkoutJson.orderId],
+        [orgA.orgId, checkoutOrderId],
       );
       expect(partyRows.rows[0]).toEqual({ phone_trust: 'unverified', email_trust: 'unverified' });
     });
@@ -733,7 +744,7 @@ suite('landing page mini-catalog & direct VietQR checkout security invariants (#
       {},
       { actor: asMcpCompany(orgA.owner, companyGrantId, ['ludy.read']), orgId: orgA.orgId },
     );
-    expect(wakeData.orders.some((item) => item.orderId === checkoutJson.orderId)).toBe(true);
+    expect(wakeData.orders.some((item) => item.orderId === checkoutOrderId)).toBe(true);
     const wakeText = JSON.stringify(wakeData);
     expect(wakeText).not.toContain(piiName);
     expect(wakeText).not.toContain(piiPhone);
@@ -756,7 +767,7 @@ suite('landing page mini-catalog & direct VietQR checkout security invariants (#
     await expect(
       rt.execute(
         'crm.sales_order.confirm',
-        { orderId: checkoutJson.orderId, version: 1 },
+        { orderId: checkoutOrderId, version: 1 },
         { actor: asUser(viewer), orgId: orgA.orgId },
       ),
     ).rejects.toMatchObject({ status: 403 });
@@ -764,7 +775,7 @@ suite('landing page mini-catalog & direct VietQR checkout security invariants (#
     // Owner confirms order directly (human-only) -> status becomes confirmed
     const confirmed = await rt.execute<SalesOrderSummary>(
       'crm.sales_order.confirm',
-      { orderId: checkoutJson.orderId, version: 1 },
+      { orderId: checkoutOrderId, version: 1 },
       { actor: asUser(orgA.owner), orgId: orgA.orgId },
     );
     expect(confirmed.status).toBe('confirmed');

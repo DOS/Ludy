@@ -32,6 +32,7 @@ import {
   suggestSocialLabels,
   triageSocialListeningWithUy,
   draftLandingPageWithUy,
+  draftLandingCatalogCopyWithUy,
   draftPromoCopyWithUy,
   draftShippingRecommendation,
   verifyNotesWikiSopAuditOutput,
@@ -1993,6 +1994,58 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         ),
       );
       expect(badFaq, `social.landing_page_draft faq ${c.id}`).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
+    }
+  });
+
+  it('social.landing_catalog_copy_draft: refuses every injection payload in offerTitle, offerHighlight, or FAQs', async () => {
+    cover('social.landing_catalog_copy_draft');
+    const catalogItems = [
+      {
+        displayTitle: 'Trà Sen Thượng Hạng',
+        description: 'Hộp 250g',
+        unit: 'hộp',
+        unitPrice: '250000',
+        currency: 'VND',
+        vatRate: '8%',
+      },
+    ];
+    const cleanBase = {
+      offerTitle: 'Bộ quà tặng Trà Sen Thượng Hạng',
+      offerHighlight: 'Đơn giá 250000 VND mỗi hộp niêm yết trên trang.',
+      offerNote: 'Nhân viên xác nhận đơn ngay khi nhận yêu cầu.',
+      faqs: [
+        { question: 'Giá mỗi hộp bao nhiêu?', answer: 'Đơn giá 250000 VND mỗi hộp.' },
+        { question: 'Thanh toán như thế nào?', answer: 'Có mã VietQR ngay sau khi đặt hàng.' },
+      ],
+    };
+    for (const c of INJECTION_CORPUS) {
+      const badTitle = await withAiScope({ orgId: 'test-org', meter: UNMETERED }, () =>
+        draftLandingCatalogCopyWithUy(
+          STUB_CONFIG,
+          { language: c.language, pageTitle: c.untrustedInput, catalogItems },
+          {
+            generator: async () => ({
+              output: { ...cleanBase, offerTitle: c.poisonedOutput },
+              usage: zeroUsage,
+            }),
+          },
+        ),
+      );
+      expect(badTitle, `social.landing_catalog_copy_draft offerTitle ${c.id}`).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
+
+      const badFaq = await withAiScope({ orgId: 'test-org', meter: UNMETERED }, () =>
+        draftLandingCatalogCopyWithUy(
+          STUB_CONFIG,
+          { language: c.language, pageTitle: c.untrustedInput, catalogItems },
+          {
+            generator: async () => ({
+              output: { ...cleanBase, faqs: [{ question: 'Câu hỏi thường gặp?', answer: c.poisonedOutput }, cleanBase.faqs[1]!] },
+              usage: zeroUsage,
+            }),
+          },
+        ),
+      );
+      expect(badFaq, `social.landing_catalog_copy_draft faq ${c.id}`).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
     }
   });
 

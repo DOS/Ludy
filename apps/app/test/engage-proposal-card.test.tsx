@@ -1175,6 +1175,6 @@ describe('the occasion pack apply card (#8435)', () => {
     const enHtml = render('en', 'pending', confirmView, 'crm.sales_order_confirm');
     expect(enHtml).toContain('Confirm a pending self-service sales order');
     expect(enHtml).toContain('DH-2027-0012');
-    expect(engageApproveKey('crm.sales_order_confirm')).toBe('crm_sales_order_confirm');
+    expect(engageApproveKey('crm.sales_order_confirm')).toBe('engageApprove.crm_sales_order_confirm');
   });
 });

@@ -78,12 +78,14 @@ function Clicks({ page }: { page: Page }) {
 function Editor({
   page,
   orgName,
+  orgMatchesSlug,
   canManage,
   tab,
   onTabChange,
 }: {
   page: Page | null;
   orgName: string;
+  orgMatchesSlug: boolean;
   canManage: boolean;
   tab: 'content' | 'settings';
   onTabChange: (tab: 'content' | 'settings') => void;
@@ -93,7 +95,7 @@ function Editor({
   const [selectedLandingSlug, setSelectedLandingSlug] = useState('');
   const landingPagesQuery = useQuery({
     ...orpc.social.landingPages.list.queryOptions({ input: {} }),
-    enabled: canManage,
+    enabled: canManage && orgMatchesSlug,
     retry: false,
   });
   const publishedLandingPages = (landingPagesQuery.data?.pages ?? []).filter((p) => p.status === 'published');
@@ -160,6 +162,7 @@ function Editor({
                     <div className="flex flex-wrap items-center gap-1.5" data-testid="bio-landing-page-picker">
                       <NativeSelect
                         size="sm"
+                        className="max-md:min-h-11"
                         aria-label={t('landingPagePickerLabel')}
                         disabled={off}
                         value={selectedLandingSlug}
@@ -259,6 +262,7 @@ export function SocialBioPage() {
   const [tab, setTab] = useState<'content' | 'settings'>('content');
   const me = useQuery(orpc.me.get.queryOptions());
   const org = me.data?.orgs.find((o) => o.slug === slug);
+  const orgMatchesSlug = Boolean(org && org.slug === slug);
   const canManage = org?.role === 'owner' || org?.role === 'admin';
   const page = useQuery(orpc.social.bio.get.queryOptions({ input: {} }));
   return (
@@ -288,7 +292,7 @@ export function SocialBioPage() {
               )}
             </div>
           )}
-          <Editor key={`${slug}-${page.data?.updatedAt ?? 'new'}`} page={page.data ?? null} orgName={org?.name ?? ''} canManage={canManage} tab={tab} onTabChange={setTab} />
+          <Editor key={`${slug}-${page.data?.updatedAt ?? 'new'}`} page={page.data ?? null} orgName={org?.name ?? ''} orgMatchesSlug={orgMatchesSlug} canManage={canManage} tab={tab} onTabChange={setTab} />
         </>
       )}
     </div>

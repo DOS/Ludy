@@ -63,6 +63,7 @@ import { buildUtmUrl, landingPageUrl, slugFromTitle } from '../lib/social-landin
 type EditorTab = 'content' | 'catalog' | 'form' | 'share';
 
 interface CatalogItemDraft {
+  id?: string;
   sourceKind: LandingPageCatalogSourceKind;
   sourceId: string | null;
   displayTitle: string;
@@ -135,6 +136,7 @@ function draftFromDetail(page: LandingPageDetail): FormDraft {
     catalogEnabled: page.catalogEnabled ?? false,
     checkoutCtaLabel: page.checkoutCtaLabel ?? 'Đặt hàng ngay',
     catalogItems: (page.catalogItems ?? []).map((item) => ({
+      id: item.id,
       sourceKind: item.sourceKind,
       sourceId: item.sourceId,
       displayTitle: item.displayTitle,
@@ -288,6 +290,7 @@ function LivePreview({ draft }: { draft: FormDraft }) {
 function LandingPageEditor({
   orgSlug,
   orgName,
+  orgMatchesSlug,
   page,
   aiStopped,
   aiBudgetSpent,
@@ -297,6 +300,7 @@ function LandingPageEditor({
 }: {
   orgSlug: string;
   orgName: string;
+  orgMatchesSlug: boolean;
   page: LandingPageDetail | null;
   aiStopped: boolean;
   aiBudgetSpent: boolean;
@@ -348,7 +352,7 @@ function LandingPageEditor({
   });
   const catalogSourcesQuery = useQuery({
     ...orpc.social.landingPages.catalogSources.queryOptions({ input: {} }),
-    enabled: canManage,
+    enabled: canManage && orgMatchesSlug,
     retry: false,
   });
   const submissionsQuery = useQuery({
@@ -396,6 +400,7 @@ function LandingPageEditor({
   const buildCatalogItemsPayload = () =>
     draft.catalogItems
       .map((item) => ({
+        ...(item.id ? { id: item.id } : {}),
         sourceKind: item.sourceKind,
         sourceId: item.sourceKind === 'custom' ? null : item.sourceId,
         displayTitle: item.displayTitle.trim(),
@@ -1047,6 +1052,7 @@ function LandingPageEditor({
                     <div className="flex flex-wrap items-center gap-1.5">
                       <NativeSelect
                         size="sm"
+                        className="max-md:min-h-11"
                         aria-label={t('catalogPickPreset')}
                         disabled={disabled}
                         value={selectedPresetId}
@@ -1074,7 +1080,7 @@ function LandingPageEditor({
                             catalogItems: [
                               ...prev.catalogItems,
                               {
-                                sourceKind: 'quote_preset',
+                                sourceKind: 'quote_preset' as const,
                                 sourceId: p.sourceId,
                                 displayTitle: p.displayTitle,
                                 description: p.description ?? '',
@@ -1099,6 +1105,7 @@ function LandingPageEditor({
                     <div className="flex flex-wrap items-center gap-1.5">
                       <NativeSelect
                         size="sm"
+                        className="max-md:min-h-11"
                         aria-label={t('catalogPickStock')}
                         disabled={disabled}
                         value={selectedStockId}
@@ -1126,7 +1133,7 @@ function LandingPageEditor({
                             catalogItems: [
                               ...prev.catalogItems,
                               {
-                                sourceKind: 'stock_item',
+                                sourceKind: 'stock_item' as const,
                                 sourceId: s.sourceId,
                                 displayTitle: s.displayTitle,
                                 description: s.description ?? '',
@@ -1161,14 +1168,14 @@ function LandingPageEditor({
                         catalogItems: [
                           ...prev.catalogItems,
                           {
-                            sourceKind: 'custom',
+                            sourceKind: 'custom' as const,
                             sourceId: null,
                             displayTitle: '',
                             description: '',
                             unit: '',
                             unitPrice: '',
                             currency: 'VND',
-                            vatRate: '0%',
+                            vatRate: '0%' as const,
                             maxQty: 10,
                             media: [],
                             active: true,
@@ -1192,7 +1199,7 @@ function LandingPageEditor({
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2">
                         <Badge variant="outline">{t(`catalogSource.${item.sourceKind}`)}</Badge>
-                        <label className="flex min-h-9 items-center gap-1.5 text-xs text-foreground">
+                        <label className="flex min-h-11 items-center gap-1.5 text-xs text-foreground">
                           <Checkbox
                             checked={item.active}
                             disabled={disabled}
@@ -1399,7 +1406,7 @@ function LandingPageEditor({
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <p className="text-sm font-semibold text-foreground">{t('catalogAiTitle', { coworker })}</p>
-                    <p className="text-xs text-muted-foreground">{t('catalogAiHint', { coworker })}</p>
+                    <p className="text-xs text-muted-foreground">{t('catalogAiHint')}</p>
                   </div>
                   {(aiStopped || aiBudgetSpent) && (
                     <Badge variant="outline">
@@ -1444,7 +1451,7 @@ function LandingPageEditor({
                 {(catalogSaveMutation.error || catalogCopyDraftMutation.error) && (
                   <Alert variant="destructive">
                     <AlertDescription>
-                      {formatKernelError(catalogSaveMutation.error ?? catalogCopyDraftMutation.error, tErr)}
+                      {errorMessage(catalogSaveMutation.error ?? catalogCopyDraftMutation.error)}
                     </AlertDescription>
                   </Alert>
                 )}
@@ -1833,6 +1840,7 @@ export function SocialLandingPagesPage() {
   const f = useFormat();
   const me = useQuery(orpc.me.get.queryOptions());
   const org = me.data?.orgs.find((o) => o.slug === slug);
+  const orgMatchesSlug = Boolean(org && org.slug === slug);
   const canManage = org?.role === 'owner' || org?.role === 'admin';
   const listQuery = useQuery(orpc.social.landingPages.list.queryOptions({ input: {} }));
   const [selectedId, setSelectedId] = useState<string | 'new' | null>(null);
@@ -1932,6 +1940,7 @@ export function SocialLandingPagesPage() {
                 key="new"
                 orgSlug={slug}
                 orgName={org?.name ?? ''}
+                orgMatchesSlug={orgMatchesSlug}
                 page={null}
                 aiStopped={false}
                 aiBudgetSpent={false}
@@ -1948,6 +1957,7 @@ export function SocialLandingPagesPage() {
                 key={`${detailQuery.data.page.id}:${detailQuery.data.page.updatedAt}`}
                 orgSlug={slug}
                 orgName={org?.name ?? ''}
+                orgMatchesSlug={orgMatchesSlug}
                 page={detailQuery.data.page}
                 aiStopped={detailQuery.data.aiStopped}
                 aiBudgetSpent={detailQuery.data.aiBudgetSpent}

@@ -69,7 +69,6 @@ import { AVATAR_FETCH_TIMEOUT_MS, AVATAR_RAW_DATA_URL_FIT_BYTES, encodeVerifiedA
 import { fetchConversationAttachmentMedia, fetchConversationAttachmentUrl, mediaHostsOf, type FetchConversationImageOptions } from './conversation-media.ts';
 import type { CrmSelfServiceOrderFinalizeResult } from '@ludy/mod-crm';
 import { WAKE_CURRENCIES, wakeEvent } from './mcp-wake-body.ts';
-import type { WakeJob } from './mcp-wake.ts';
 import { opsAlert } from './ops-alert.ts';
 
 const SYSTEM = { type: 'system' as const, component: 'conversations' };
@@ -209,8 +208,10 @@ export interface IntakeDeps {
   // with the connected Page's sealed credential. Without it (no credential broker or no adapter in this deployment),
   // those lookups are skipped safely.
   businessLookup?: BusinessLookup | undefined;
-  // Optional zero-PII wake delivery sender for immediate coworker wakes (e.g. self-service landing-page orders, #12504).
-  wakeSend?: ((job: WakeJob) => Promise<unknown>) | null | undefined;
+  // Optional zero-PII wake delivery enqueue toggle and test hook for immediate coworker wakes (e.g. self-service landing-page orders, #12504).
+  // In production worker runs, wakeEnabled stores the delivery row via kernel.mcp.wake.enqueue and mcp-wake-sweep hands it to QUEUES.mcpWake.
+  wakeEnabled?: boolean | undefined;
+  wakeSend?: ((job: { orgId: string; id: string }) => Promise<unknown>) | null | undefined;
   now?: (() => Date) | undefined;
 }
 
@@ -523,7 +524,7 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
             { actor: SYSTEM, orgId },
           );
         }
-        if (finalized?.wake && deps.wakeSend && finalized.grants.length > 0) {
+        if (finalized?.wake && (deps.wakeEnabled || deps.wakeSend) && finalized.grants.length > 0) {
           const wake = finalized.wake;
           const wakeCurRaw = wake.currency.trim().toLowerCase();
           const wakeCurrency = (WAKE_CURRENCIES as readonly string[]).includes(wakeCurRaw) ? wakeCurRaw : 'other';
@@ -550,7 +551,7 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
                 { id, grantId, type: SELF_SERVICE_ORDER_WAKE_TYPE, body },
                 { actor: SYSTEM, orgId },
               );
-              if (stored.stored) {
+              if (stored.stored && deps.wakeSend) {
                 await deps.wakeSend({ orgId, id }).catch((error: unknown) => {
                   const code = error instanceof DomainError ? error.code : error instanceof Error ? error.name : 'error';
                   log(`self-service order wake ${id.slice(0, 8)} not handed over (${code}), will retry`);

@@ -7341,7 +7341,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         workerDb: deps.workerDb,
         runtime: deps.runtime,
         businessLookup,
-        wakeSend: wakeBroker && wakeBroker.id !== 'none' ? sendWake : null,
+        wakeEnabled: Boolean(wakeBroker && wakeBroker.id !== 'none'),
       });
       if (deps.nativePush && intake.stored > 0) void nativePushSweep();
       // Meta's data deletion requests that name conversations (CV6, #2305), the same callback as the Ads one above.

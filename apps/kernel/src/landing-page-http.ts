@@ -947,7 +947,7 @@ ${hiddenUtms}
 ${hiddenReferrer}
 ${catalogListHtml}
 ${
-  view.allowPromoCode !== false
+  view.allowPromoCode
     ? `<div class="field promo-row">
 <label for="lp-promo-code">Mã ưu đãi (tùy chọn)</label>
 <div class="promo-input-group">

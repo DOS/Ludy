@@ -7,11 +7,12 @@
 //   off or unavailable), and cursor pagination. Works fully with Finance off and AI off; zero coworker chat buttons.
 import { useInfiniteQuery, useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams, useSearch } from '@tanstack/react-router';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   ORDER_LINE_INVOICE_ORDERS_MAX,
   RETAINER_LIST_LIMIT_MAX,
+  SALES_ORDER_REASON_MAX,
   SALES_ORDER_STATUSES,
   type RetainerView,
   type SalesOrderStatus,
@@ -20,15 +21,24 @@ import {
 import { Decimal } from '@ludy/l10n-vn';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@ludy/ui/components/dialog';
 import { FilterBar } from '@ludy/ui/components/filter-bar';
 import { Input } from '@ludy/ui/components/input';
 import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { DealsWorkspaceTabs } from '../components/deals-workspace-tabs.tsx';
 import { LoyaltyTierBadge } from '../components/loyalty-badge.tsx';
+import { OrderPaymentPanel } from '../components/order-payment-panel.tsx';
 import { OrderSettlementChip, financeModuleEnabled, useOrderSettlements } from '../components/order-settlement-chip.tsx';
 import { OrderRetainerTrigger } from '../components/retainer-drawer.tsx';
-import { CodeText, DataTable, Empty, LoadError, MoneyText, ScreenTitle, TableSkeleton } from '../components/ui.tsx';
+import { CodeText, DataTable, Empty, ErrorText, Field, LoadError, MoneyText, RowsSkeleton, ScreenTitle, TableSkeleton } from '../components/ui.tsx';
 import { useLocaleSetting } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { copyTextToClipboard } from '../lib/sign-hash.ts';
@@ -244,6 +254,13 @@ export function SalesOrdersPage() {
   const [copyingOrderId, setCopyingOrderId] = useState<string | null>(null);
   const [copyError, setCopyError] = useState<{ orderId: string; message: string } | null>(null);
   const [confirmError, setConfirmError] = useState<{ orderId: string; message: string } | null>(null);
+  const [detailOrderId, setDetailOrderId] = useState<string | null>(null);
+  const [cancellingInDialog, setCancellingInDialog] = useState(false);
+  const [cancelReason, setCancelReason] = useState('');
+  const detailOrderQuery = useQuery({
+    ...orpc.crm.salesOrders.get.queryOptions({ input: { orderId: detailOrderId ?? '' } }),
+    enabled: Boolean(detailOrderId),
+  });
   const confirmOrderMutation = useMutation({
     mutationFn: (vars: { orderId: string; version: number }) =>
       client.crm.salesOrders.confirm({ orderId: vars.orderId, version: vars.version }),
@@ -256,6 +273,18 @@ export function SalesOrdersPage() {
       void queryClient.invalidateQueries({ queryKey: orpc.crm.salesOrders.key() });
     },
   });
+  const cancelOrderMutation = useMutation(
+    orpc.crm.salesOrders.cancel.mutationOptions({
+      onSuccess: () => {
+        setCancellingInDialog(false);
+        setCancelReason('');
+        void queryClient.invalidateQueries({ queryKey: orpc.crm.salesOrders.key() });
+      },
+      onError: () => {
+        void queryClient.invalidateQueries({ queryKey: orpc.crm.salesOrders.key() });
+      },
+    }),
+  );
   const [cachedLinkPaths, setCachedLinkPaths] = useState<Record<string, { linkId: string; path: string }>>({});
   const [unfilteredSnapshot, setUnfilteredSnapshot] = useState<{
     slug: string;
@@ -273,6 +302,9 @@ export function SalesOrdersPage() {
     setCachedLinkPaths({});
     setCopiedOrderId(null);
     setCopyError(null);
+    setDetailOrderId(null);
+    setCancellingInDialog(false);
+    setCancelReason('');
   }, [slug]);
 
   useModulesVersion();
@@ -648,9 +680,18 @@ export function SalesOrdersPage() {
                           <CodeText>{order.number}</CodeText>
                         </Link>
                       ) : (
-                        <span className="inline-flex w-fit items-center font-medium text-foreground" data-testid="order-workspace-open-link">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCancellingInDialog(false);
+                            setCancelReason('');
+                            setDetailOrderId(order.id);
+                          }}
+                          className={`inline-flex w-fit items-center rounded-sm font-medium text-foreground outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 ${PHONE_TARGET}`}
+                          data-testid="order-workspace-open-link"
+                        >
                           <CodeText>{order.number}</CodeText>
-                        </span>
+                        </button>
                       )}
                       {order.quoteNumber ? (
                         <span className="text-xs text-muted-foreground">
@@ -788,6 +829,22 @@ export function SalesOrdersPage() {
                           {copiedOrderId === order.id ? t('orders.paymentLink.copiedShort') : t('orders.paymentLink.copyLinkShort')}
                         </Button>
                       )}
+                      {!order.dealId && !order.conversationId && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className={PHONE_TARGET}
+                          onClick={() => {
+                            setCancellingInDialog(false);
+                            setCancelReason('');
+                            setDetailOrderId(order.id);
+                          }}
+                          data-testid="order-workspace-detail-btn"
+                        >
+                          {t('ordersWorkspace.openDetails')}
+                        </Button>
+                      )}
                       {order.status === 'confirmed' && (
                         <OrderRetainerTrigger
                           orderId={order.id}
@@ -863,6 +920,212 @@ export function SalesOrdersPage() {
           )}
         </>
       )}
+
+      <Dialog
+        open={Boolean(detailOrderId)}
+        onOpenChange={(open) => {
+          if (!open) {
+            setDetailOrderId(null);
+            setCancellingInDialog(false);
+            setCancelReason('');
+            cancelOrderMutation.reset();
+          }
+        }}
+      >
+        <DialogContent
+          className="max-h-[90vh] overflow-y-auto sm:max-w-2xl"
+          closeLabel={t('ordersWorkspace.closeDetails')}
+          data-testid="order-workspace-detail-dialog"
+        >
+          {detailOrderQuery.isPending ? (
+            <div className="py-4">
+              <RowsSkeleton rows={4} />
+            </div>
+          ) : detailOrderQuery.error ? (
+            <ErrorText>{errorMessage(detailOrderQuery.error)}</ErrorText>
+          ) : detailOrderQuery.data ? (
+            (() => {
+              const detail = detailOrderQuery.data;
+              const detailCurrency = detail.currency ?? orgBaseCurrency;
+              const detailInvoiceHeld =
+                withFinance &&
+                detail.status === 'confirmed' &&
+                (invoiceStateByOrder.get(detail.id)?.length ?? 0) > 0;
+              const handleCancelSubmit = (e: FormEvent) => {
+                e.preventDefault();
+                if (!cancelReason.trim()) return;
+                cancelOrderMutation.mutate({
+                  orderId: detail.id,
+                  version: detail.version,
+                  reason: cancelReason.trim(),
+                });
+              };
+              return (
+                <>
+                  <DialogHeader>
+                    <DialogTitle className="flex flex-wrap items-center gap-2">
+                      <CodeText>{detail.number}</CodeText>
+                      <Badge
+                        variant={
+                          detail.status === 'confirmed'
+                            ? 'success'
+                            : detail.status === 'pending_confirmation'
+                              ? 'warning'
+                              : 'outline'
+                        }
+                      >
+                        {t(`orders.status.${detail.status}`)}
+                      </Badge>
+                    </DialogTitle>
+                    <DialogDescription>{t('ordersWorkspace.detailDescription')}</DialogDescription>
+                  </DialogHeader>
+
+                  <div className="space-y-4 text-sm">
+                    <div className="rounded-lg border border-border bg-muted/20 p-3 text-xs space-y-1">
+                      <p className="font-medium text-foreground">{detail.buyer.name}</p>
+                      {detail.buyer.email && <p className="text-muted-foreground">{detail.buyer.email}</p>}
+                      {detail.buyer.address && <p className="text-muted-foreground">{detail.buyer.address}</p>}
+                      <p className="text-muted-foreground tabular-nums">{formatDate(detail.orderDate, locale)}</p>
+                    </div>
+
+                    <div className="divide-y divide-border rounded-lg border border-border">
+                      {detail.lines.map((line) => (
+                        <div key={line.lineNo} className="flex items-center justify-between gap-2 px-3 py-2 text-xs">
+                          <div className="min-w-0">
+                            <p className="font-medium text-foreground">{line.description}</p>
+                            {line.kind === 'item' && line.quantity !== null && line.unitPrice !== null && (
+                              <p className="text-muted-foreground tabular-nums">
+                                {line.quantity} {line.unit ?? ''} × {formatMoney(line.unitPrice, locale, detailCurrency)}
+                              </p>
+                            )}
+                          </div>
+                          {line.kind === 'item' && (
+                            <MoneyText className="shrink-0 font-medium text-foreground">
+                              {formatMoney(line.amount, locale, detailCurrency)}
+                            </MoneyText>
+                          )}
+                        </div>
+                      ))}
+                      <div className="flex items-center justify-between px-3 py-2 text-sm font-semibold">
+                        <span>{t('ordersWorkspace.columns.total')}</span>
+                        <MoneyText>{formatMoney(detail.total, locale, detailCurrency)}</MoneyText>
+                      </div>
+                    </div>
+
+                    {detail.status === 'pending_confirmation' && canEdit && (
+                      <div className="space-y-1.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Button
+                            type="button"
+                            size="sm"
+                            className={PHONE_TARGET}
+                            loading={confirmOrderMutation.isPending}
+                            disabled={confirmOrderMutation.isPending}
+                            onClick={() => confirmOrderMutation.mutate({ orderId: detail.id, version: detail.version })}
+                            data-testid="order-detail-confirm-btn"
+                          >
+                            {t('orders.confirmOrder')}
+                          </Button>
+                        </div>
+                        {confirmError?.orderId === detail.id && <ErrorText>{confirmError.message}</ErrorText>}
+                      </div>
+                    )}
+
+                    {(detail.status === 'pending_confirmation' || detail.status === 'confirmed') && (
+                      <OrderPaymentPanel
+                        orderId={detail.id}
+                        orderNumber={detail.number}
+                        orderStatus={detail.status}
+                        version={detail.version}
+                        canEdit={canEdit}
+                      />
+                    )}
+
+                    {(detail.status === 'pending_confirmation' || detail.status === 'confirmed') && canEdit && (
+                      <div className="space-y-2 border-t border-border pt-3">
+                        {detailInvoiceHeld ? (
+                          <p className="text-xs text-muted-foreground">{t('orders.cancelBlocked')}</p>
+                        ) : cancellingInDialog ? (
+                          <form
+                            onSubmit={handleCancelSubmit}
+                            className="space-y-2.5 rounded-lg border border-border bg-muted/20 p-3.5"
+                            data-testid="order-detail-cancel-form"
+                          >
+                            <h4 className="text-sm font-medium text-foreground">{t('orders.cancelTitle')}</h4>
+                            <p className="text-xs text-muted-foreground">{t('orders.cancelHint')}</p>
+                            <Field label={t('orders.cancelReason')}>
+                              {(c) => (
+                                <Input
+                                  {...c}
+                                  required
+                                  maxLength={SALES_ORDER_REASON_MAX}
+                                  autoComplete="off"
+                                  value={cancelReason}
+                                  onChange={(e) => setCancelReason(e.target.value)}
+                                />
+                              )}
+                            </Field>
+                            {cancelOrderMutation.error && <ErrorText>{errorMessage(cancelOrderMutation.error)}</ErrorText>}
+                            <div className="flex flex-wrap gap-2">
+                              <Button
+                                type="submit"
+                                size="sm"
+                                variant="destructive"
+                                className={PHONE_TARGET}
+                                loading={cancelOrderMutation.isPending}
+                                disabled={cancelReason.trim() === '' || cancelOrderMutation.isPending}
+                                data-testid="order-detail-cancel-confirm-btn"
+                              >
+                                {t('orders.cancelYes')}
+                              </Button>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="ghost"
+                                className={PHONE_TARGET}
+                                onClick={() => {
+                                  setCancellingInDialog(false);
+                                  setCancelReason('');
+                                  cancelOrderMutation.reset();
+                                }}
+                              >
+                                {t('decision.back')}
+                              </Button>
+                            </div>
+                          </form>
+                        ) : (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className={PHONE_TARGET}
+                            onClick={() => setCancellingInDialog(true)}
+                            data-testid="order-detail-cancel-btn"
+                          >
+                            {t('orders.cancelTitle')}
+                          </Button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  <DialogFooter>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className={PHONE_TARGET}
+                      onClick={() => setDetailOrderId(null)}
+                    >
+                      {t('ordersWorkspace.closeDetails')}
+                    </Button>
+                  </DialogFooter>
+                </>
+              );
+            })()
+          ) : null}
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
