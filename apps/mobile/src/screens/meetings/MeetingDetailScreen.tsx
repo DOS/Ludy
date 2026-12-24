@@ -122,6 +122,7 @@ import {
   type AutoFollowScrollPlan,
 } from './playback-sync.ts';
 import { SeriesFollowThroughCard } from './SeriesFollowThroughCard.tsx';
+import { SmartShareAudienceCard } from './SmartShareAudienceCard.tsx';
 import { SpeakerRenameModal } from './SpeakerRenameModal.tsx';
 import { SpeakingStyleCard } from './SpeakingStyleCard.tsx';
 import { filterCounts, LINE_FILTERS, type LineFilter } from './transcript-filters.ts';
@@ -6752,6 +6753,27 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
               onScopeRevoked={handleScopeRevokedFromDraft}
               onMeetingNotFound={handleMeetingNotFoundFromDraft}
             />
+
+            {role !== 'viewer' && !resultsRestricted && Boolean(results?.published) && results?.published?.tainted !== true ? (
+              <SmartShareAudienceCard
+                key={`smart-share:${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`}
+                meetingId={meetingId}
+                meetingTitle={meeting.title}
+                meetingVisibility={meeting.visibility}
+                heldAtLabel={dateLabel || null}
+                results={results}
+                readers={meetingReaders}
+                orgMembers={orgMembers}
+                serverUrl={serverUrl}
+                orgSlug={orgSlug}
+                userId={userId}
+                role={role}
+                locale={locale}
+                isReadOnly={effectiveReadOnly}
+                hasLiveDetail={Boolean(liveData?.meeting)}
+                sharePort={activeSharePort}
+              />
+            ) : null}
 
             {role !== 'viewer' ? (
               <MeetingEcosystemSyncCard

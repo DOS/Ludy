@@ -19,6 +19,7 @@ import { AgendaAttach } from '../components/meeting-agenda.tsx';
 import { ImportAutoClaim } from '../components/meeting-import-claim.tsx';
 import { MeetingLinks } from '../components/meeting-links.tsx';
 import { MeetingEcosystemHub } from '../components/meeting-ecosystem-hub.tsx';
+import { MeetingSmartShareCard } from '../components/meeting-smart-share-card.tsx';
 import { SendToTriageDialog } from '../components/send-to-triage-dialog.tsx';
 import { canCreateMeetingMinutesEnvelope } from '../components/meeting-minutes-sign-handoff.tsx';
 import { MeetingMinutesPdfExport } from '../components/meeting-minutes-pdf-export.tsx';
@@ -2058,6 +2059,21 @@ export function MeetingDetailPage() {
 
           {/* Action Items & Follow-up tab */}
           <TabsContent value="followup" keepMounted className="min-w-0 space-y-6" data-testid="meeting-detail-panel-followup">
+            <MeetingSmartShareCard
+              key={`smart-share-${slug}-${id}-${redactedEpoch}`}
+              slug={slug}
+              meetingId={id}
+              meetingTitle={meeting.title}
+              meetingOccurredAtLabel={formatSafeMeetingDate(meeting.startedAt ?? meeting.createdAt, f.date) || createdAtLabel}
+              meetingLanguage={meeting.language}
+              meetingVisibility={meeting.visibility}
+              isRecorder={meeting.isRecorder}
+              orgRole={orgQuery.data?.role}
+              readers={meeting.readers}
+              orgMembers={orgMembers}
+              results={resultsData}
+              {...(canQuickShare ? { onOpenQuickShare: handleOpenQuickShare } : {})}
+            />
             <MeetingEcosystemHub
               key={`ecosystem-hub-${id}-${redactedEpoch}`}
               slug={slug}

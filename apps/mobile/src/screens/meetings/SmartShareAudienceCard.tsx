@@ -1,0 +1,581 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Mobile Smart Post-Meeting Share & Audience Suggestions card (Issue #12525, ADR-0047 Safe):
+// Hidden for viewers (0 RPCs), blocked on draft-only or tainted minutes, 4 deterministic VI/EN formats,
+// native Share.share + Clipboard copy, 100% offline/AI-off compatible, fenced by serverUrl+orgSlug+userId+meetingId,
+// meetingsCache.epoch(), and session.subscribe cleanup. Zero Unicode property regexes (Hermes-safe).
+
+import { useQuery } from '@tanstack/react-query';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Clipboard, Share, Text, View } from 'react-native';
+import { createSharePort, type SharePort } from '../../platform/share.ts';
+import { clientFor, meetingsCache, session } from '../../runtime.ts';
+import {
+  Badge,
+  Banner,
+  Body,
+  ChoiceChip,
+  PrimaryButton,
+  SecondaryButton,
+  SectionHeading,
+} from '../../ui/parts.tsx';
+import { styles, usePalette } from '../../ui/theme.ts';
+import type { Locale } from '../approvals/format.ts';
+import type { OrgRole } from '../conversations/model.ts';
+import type {
+  MeetingLinksSnapshot,
+  MeetingResults,
+  OrgMemberSummary,
+  ResolvedMeetingLink,
+} from './model.ts';
+import {
+  MOBILE_SMART_SHARE_FORMATS,
+  MOBILE_SMART_SHARE_LOCALES,
+  buildMobileSmartSharePack,
+  buildMobileSmartShareScope,
+  canShowMobileSmartShare,
+  extractMobileSmartShareAudiences,
+  getMobileSmartShareCopy,
+  isMobileSmartShareSessionValid,
+  isStrictSmartShareUserMatch,
+  recommendMobileSmartShareFormat,
+  type MobileSmartShareAudienceChip,
+  type MobileSmartShareAudienceKind,
+  type MobileSmartShareFormat,
+  type MobileSmartShareLocale,
+} from './smart-share-model.ts';
+
+export interface SmartShareAudienceCardProps {
+  meetingId: string;
+  meetingTitle: string | null | undefined;
+  meetingVisibility?: string | null | undefined;
+  heldAtLabel: string | null;
+  results: MeetingResults | null | undefined;
+  readers: readonly string[];
+  orgMembers: readonly OrgMemberSummary[];
+  serverUrl: string;
+  orgSlug: string;
+  userId: string | null;
+  role: OrgRole;
+  locale: Locale;
+  isReadOnly: boolean;
+  hasLiveDetail: boolean;
+  sharePort?: SharePort;
+}
+
+const ALERT_A11Y = {
+  accessibilityRole: 'alert',
+  accessibilityLiveRegion: 'assertive',
+} as const;
+
+type FeedbackState = {
+  readonly tone: 'info' | 'danger';
+  readonly text: string;
+};
+
+function audienceKindLabel(
+  kind: MobileSmartShareAudienceKind,
+  copy: ReturnType<typeof getMobileSmartShareCopy>,
+): string {
+  switch (kind) {
+    case 'party':
+      return copy.kindParty;
+    case 'deal':
+      return copy.kindDeal;
+    case 'project':
+      return copy.kindProject;
+    case 'reader':
+      return copy.kindReader;
+  }
+}
+
+export function SmartShareAudienceCard(props: SmartShareAudienceCardProps) {
+  const {
+    meetingId,
+    meetingTitle,
+    meetingVisibility,
+    heldAtLabel,
+    results,
+    readers,
+    orgMembers,
+    serverUrl,
+    orgSlug,
+    userId,
+    role,
+    locale,
+    isReadOnly,
+    hasLiveDetail,
+    sharePort,
+  } = props;
+
+  const palette = usePalette();
+  const copy = getMobileSmartShareCopy(locale);
+  const client = useMemo(() => clientFor(serverUrl), [serverUrl]);
+
+  const activeSharePort = useMemo<SharePort>(
+    () =>
+      sharePort ??
+      createSharePort({
+        setClipboardString: (text) => Clipboard.setString(text),
+        openShareSheet: (content) => Share.share(content),
+        dismissedAction: Share.dismissedAction,
+      }),
+    [sharePort],
+  );
+
+  const gate = useMemo(
+    () => canShowMobileSmartShare({ role, results }),
+    [role, results],
+  );
+
+  const currentScope = buildMobileSmartShareScope(serverUrl, orgSlug, userId, meetingId);
+  const mountedRef = useRef(true);
+  const scopeRef = useRef(currentScope);
+  const actionSeqRef = useRef(0);
+
+  const [sessionRevision, setSessionRevision] = useState(0);
+  const [outputLocale, setOutputLocale] = useState<MobileSmartShareLocale>(locale);
+  const [format, setFormat] = useState<MobileSmartShareFormat>('client_safe');
+  const [formatTouched, setFormatTouched] = useState(false);
+  const [selectedAudienceIds, setSelectedAudienceIds] = useState<readonly string[]>([]);
+  const [sharing, setSharing] = useState(false);
+  const [copying, setCopying] = useState(false);
+  const [feedback, setFeedback] = useState<FeedbackState | null>(null);
+
+  function isBoundOnlineSessionActive(): boolean {
+    const cur = session.state();
+    return (
+      cur.status === 'active' &&
+      !cur.readOnly &&
+      cur.serverUrl === serverUrl &&
+      cur.orgSlug === orgSlug &&
+      isStrictSmartShareUserMatch(session.boundUserId(), userId)
+    );
+  }
+
+  function isScopeSessionAlive(startScope: string, startEpoch: number, allowReadOnly: boolean): boolean {
+    const cur = session.state();
+    return (
+      mountedRef.current &&
+      isMobileSmartShareSessionValid({
+        activeScope: startScope,
+        currentScope: scopeRef.current,
+        startEpoch,
+        currentEpoch: meetingsCache.epoch(),
+        sessionStatus: cur.status,
+        sessionReadOnly: cur.readOnly,
+        sessionServerUrl: cur.serverUrl,
+        sessionOrgSlug: cur.orgSlug,
+        boundUserId: session.boundUserId(),
+        serverUrl,
+        orgSlug,
+        userId,
+        allowReadOnly,
+      })
+    );
+  }
+
+  function resetCardState() {
+    actionSeqRef.current += 1;
+    if (!mountedRef.current) return;
+    setOutputLocale(locale);
+    setFormat('client_safe');
+    setFormatTouched(false);
+    setSelectedAudienceIds([]);
+    setSharing(false);
+    setCopying(false);
+    setFeedback(null);
+  }
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      actionSeqRef.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
+    scopeRef.current = currentScope;
+    resetCardState();
+  }, [currentScope]);
+
+  // Fence against org/account switches and cache epoch bumps via session.subscribe.
+  useEffect(() => {
+    let observedEpoch = meetingsCache.epoch();
+    let wasBound = isBoundOnlineSessionActive();
+    const unsubscribe = session.subscribe(() => {
+      const curEpoch = meetingsCache.epoch();
+      const epochChanged = curEpoch !== observedEpoch;
+      observedEpoch = curEpoch;
+      const curState = session.state();
+      const isBound = isBoundOnlineSessionActive();
+      const scopeMismatch =
+        curState.status !== 'active' ||
+        curState.serverUrl !== serverUrl ||
+        curState.orgSlug !== orgSlug ||
+        !isStrictSmartShareUserMatch(session.boundUserId(), userId);
+
+      if (epochChanged || scopeMismatch) {
+        resetCardState();
+      }
+      if (mountedRef.current && (epochChanged || scopeMismatch || isBound !== wasBound)) {
+        setSessionRevision((n) => n + 1);
+      }
+      wasBound = isBound;
+    });
+    return () => {
+      unsubscribe();
+    };
+  }, [serverUrl, orgSlug, userId]);
+
+  const hasStrictOnlineBinding = useMemo(
+    () => isBoundOnlineSessionActive(),
+    // sessionRevision triggers recomputation when session.subscribe notifies of a change.
+    [serverUrl, orgSlug, userId, sessionRevision],
+  );
+
+  // Share the exact cache key with MeetingLinksCard so online renders do zero duplicate RPCs,
+  // and offline renders still read cached links without firing network calls.
+  const linksQueryKey = useMemo(
+    () => ['meetings', 'links', serverUrl, orgSlug, userId ?? '', meetingId] as const,
+    [serverUrl, orgSlug, userId, meetingId],
+  );
+
+  const linksQuery = useQuery<MeetingLinksSnapshot>({
+    queryKey: linksQueryKey,
+    queryFn: async ({ signal }) => {
+      const startEpoch = meetingsCache.epoch();
+      const startScope = currentScope;
+      if (signal.aborted || !isScopeSessionAlive(startScope, startEpoch, false)) {
+        throw new Error('stale-session');
+      }
+      try {
+        const rawLinks = await client.meetings.links.list({ meetingId });
+        if (signal.aborted || !isScopeSessionAlive(startScope, startEpoch, false)) {
+          throw new Error('stale-session');
+        }
+        const resolved: ResolvedMeetingLink[] = Array.isArray(rawLinks)
+          ? rawLinks.map((link) => ({
+              id: link.id,
+              meetingId: link.meetingId,
+              kind: link.kind,
+              targetId: link.targetId,
+              displayName: link.label ?? null,
+              createdBy: link.createdBy,
+              createdAt: link.createdAt,
+            }))
+          : [];
+        return { links: resolved, crmUnavailable: false, projectsUnavailable: false };
+      } catch (error) {
+        if (!signal.aborted && isScopeSessionAlive(startScope, startEpoch, false)) {
+          void session.reportKernelError(error);
+        }
+        throw error;
+      }
+    },
+    // Strictly 0 RPCs for viewer, unpublished/tainted, offline, or unbound session.
+    enabled: gate.allowed && hasStrictOnlineBinding && !isReadOnly && hasLiveDetail,
+    staleTime: 60_000,
+    retry: false,
+    refetchOnWindowFocus: false,
+  });
+
+  const links = gate.allowed ? (linksQuery.data?.links ?? []) : [];
+
+  const audiences = useMemo(
+    () =>
+      gate.allowed
+        ? extractMobileSmartShareAudiences({
+            links,
+            readers,
+            orgMembers,
+            publishedItems: results?.items,
+            visibility: meetingVisibility,
+            locale,
+          })
+        : [],
+    [gate.allowed, links, readers, orgMembers, results?.items, meetingVisibility, locale],
+  );
+
+  useEffect(() => {
+    if (formatTouched) return;
+    setFormat(recommendMobileSmartShareFormat(audiences));
+  }, [audiences, formatTouched]);
+
+  useEffect(() => {
+    setSelectedAudienceIds((prev) => {
+      if (prev.length === 0) return prev;
+      const valid = new Set(audiences.map((a) => a.id));
+      const next = prev.filter((id) => valid.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [audiences]);
+
+  const selectedAudiences = useMemo<MobileSmartShareAudienceChip[]>(
+    () => audiences.filter((a) => selectedAudienceIds.includes(a.id)),
+    [audiences, selectedAudienceIds],
+  );
+
+  const linkedContext = useMemo(
+    () => ({
+      parties: links.filter((l) => l.kind === 'party' && l.displayName).map((l) => l.displayName as string),
+      deals: links.filter((l) => l.kind === 'deal' && l.displayName).map((l) => l.displayName as string),
+      projects: links.filter((l) => l.kind === 'project' && l.displayName).map((l) => l.displayName as string),
+    }),
+    [links],
+  );
+
+  const pack = useMemo(
+    () =>
+      buildMobileSmartSharePack({
+        role,
+        results,
+        format,
+        locale: outputLocale,
+        title: meetingTitle,
+        heldAtLabel,
+        orgMembers,
+        selectedAudiences,
+        linkedContext,
+      }),
+    [role, results, format, outputLocale, meetingTitle, heldAtLabel, orgMembers, selectedAudiences, linkedContext],
+  );
+
+  // Hard ADR-0047 guard: strictly hidden for viewer, draft-only, or tainted minutes.
+  if (!gate.allowed) {
+    return null;
+  }
+
+  function handleToggleAudience(id: string) {
+    setFeedback(null);
+    setSelectedAudienceIds((prev) =>
+      prev.includes(id) ? prev.filter((existing) => existing !== id) : [...prev, id],
+    );
+  }
+
+  function handleSelectFormat(next: MobileSmartShareFormat) {
+    setFormatTouched(true);
+    if (next !== format) {
+      setFormat(next);
+      setFeedback(null);
+    }
+  }
+
+  function handleSelectLocale(next: MobileSmartShareLocale) {
+    if (next !== outputLocale) {
+      setOutputLocale(next);
+      setFeedback(null);
+    }
+  }
+
+  async function handleShareNative() {
+    if (!pack.ok || sharing) return;
+    const seq = ++actionSeqRef.current;
+    const startScope = currentScope;
+    const startEpoch = meetingsCache.epoch();
+    setSharing(true);
+    setFeedback(null);
+    try {
+      const outcome = await activeSharePort.shareText({
+        title: pack.subject ?? (meetingTitle?.trim() || undefined),
+        message: pack.text,
+      });
+      if (!isScopeSessionAlive(startScope, startEpoch, true) || actionSeqRef.current !== seq) {
+        return;
+      }
+      if (outcome === 'shared') {
+        setFeedback({ tone: 'info', text: copy.sharedStatus });
+      } else if (outcome === 'dismissed') {
+        setFeedback({ tone: 'info', text: copy.shareDismissedStatus });
+      } else {
+        setFeedback({ tone: 'danger', text: copy.shareFailedStatus });
+      }
+    } finally {
+      if (mountedRef.current && actionSeqRef.current === seq) {
+        setSharing(false);
+      }
+    }
+  }
+
+  async function handleCopy() {
+    if (!pack.ok || copying) return;
+    const seq = ++actionSeqRef.current;
+    const startScope = currentScope;
+    const startEpoch = meetingsCache.epoch();
+    setCopying(true);
+    setFeedback(null);
+    try {
+      const ok = await activeSharePort.copyText(pack.text);
+      if (!isScopeSessionAlive(startScope, startEpoch, true) || actionSeqRef.current !== seq) {
+        return;
+      }
+      setFeedback(
+        ok
+          ? { tone: 'info', text: copy.copiedStatus }
+          : { tone: 'danger', text: copy.copyFailedStatus },
+      );
+    } finally {
+      if (mountedRef.current && actionSeqRef.current === seq) {
+        setCopying(false);
+      }
+    }
+  }
+
+  return (
+    <View
+      testID="smart-share-audience-card"
+      style={[
+        styles.card,
+        {
+          borderColor: palette.border,
+          backgroundColor: palette.surface,
+          gap: 12,
+        },
+      ]}
+    >
+      <View style={{ gap: 6 }}>
+        <SectionHeading>{copy.title}</SectionHeading>
+        <Body tone="muted">{copy.subtitle}</Body>
+        <View style={styles.actionsRow}>
+          <Badge label={copy.publishedOnlyBadge} tone="info" />
+          <Badge label={copy.offlineReadyBadge} tone="success" />
+        </View>
+      </View>
+
+      {/* Audience suggestions */}
+      <View style={{ gap: 6 }}>
+        <Text style={[styles.meta, { color: palette.text, fontWeight: '600' }]}>
+          {copy.audiencesHeading}
+        </Text>
+        {audiences.length > 0 ? (
+          <>
+            <Body tone="muted">{copy.audiencesHint}</Body>
+            <View style={styles.actionsRow}>
+              {audiences.map((chip) => (
+                <ChoiceChip
+                  key={chip.id}
+                  label={`${chip.label} (${audienceKindLabel(chip.kind, copy)})`}
+                  selected={selectedAudienceIds.includes(chip.id)}
+                  onPress={() => handleToggleAudience(chip.id)}
+                />
+              ))}
+            </View>
+          </>
+        ) : (
+          <Body tone="muted">{copy.audiencesEmpty}</Body>
+        )}
+      </View>
+
+      {/* Format selection */}
+      <View style={{ gap: 6 }}>
+        <Text style={[styles.meta, { color: palette.text, fontWeight: '600' }]}>
+          {copy.formatsHeading}
+        </Text>
+        <View style={styles.actionsRow}>
+          {MOBILE_SMART_SHARE_FORMATS.map((itemFormat) => (
+            <ChoiceChip
+              key={itemFormat}
+              label={copy.formatLabels[itemFormat]}
+              selected={format === itemFormat}
+              onPress={() => handleSelectFormat(itemFormat)}
+            />
+          ))}
+        </View>
+        <View style={styles.actionsRow}>
+          {MOBILE_SMART_SHARE_LOCALES.map((loc) => (
+            <ChoiceChip
+              key={loc}
+              label={loc === 'vi' ? copy.localeVi : copy.localeEn}
+              selected={outputLocale === loc}
+              onPress={() => handleSelectLocale(loc)}
+            />
+          ))}
+        </View>
+        <Body tone="muted">{copy.formatHints[format]}</Body>
+      </View>
+
+      {/* Redaction warning banner */}
+      {pack.ok && pack.redaction.hasRedactionMarks ? (
+        <Banner tone="warn" {...ALERT_A11Y}>
+          <View style={{ gap: 4 }}>
+            <Text style={[styles.cardTitle, { color: palette.warning }]}>
+              {copy.redactionWarningTitle}
+            </Text>
+            <Body tone="warning">{copy.redactionWarningBody(pack.redaction.marks)}</Body>
+          </View>
+        </Banner>
+      ) : null}
+
+      {/* Preview */}
+      {pack.ok ? (
+        <View style={{ gap: 6 }}>
+          <View style={styles.row}>
+            <Text style={[styles.meta, { color: palette.text, fontWeight: '600' }]}>
+              {copy.previewHeading}
+            </Text>
+            <Badge
+              label={
+                pack.maxChars !== null
+                  ? copy.zaloBudget(pack.charCount, pack.maxChars)
+                  : copy.charCount(pack.charCount)
+              }
+              tone="info"
+            />
+          </View>
+          {pack.subject ? (
+            <Text style={[styles.meta, { color: palette.text }]}>
+              {`${copy.subjectLabel}: ${pack.subject}`}
+            </Text>
+          ) : null}
+          {pack.truncated ? (
+            <Banner tone="warn" {...ALERT_A11Y}>
+              <Body tone="warning">{copy.zaloTruncatedNotice}</Body>
+            </Banner>
+          ) : null}
+          <View
+            style={[
+              styles.card,
+              {
+                borderColor: palette.border,
+                backgroundColor: palette.background,
+              },
+            ]}
+          >
+            <Body>{pack.text}</Body>
+          </View>
+        </View>
+      ) : (
+        <Banner tone="info">
+          <Body tone="muted">{copy.emptyNotice}</Body>
+        </Banner>
+      )}
+
+      {/* Explicit user actions (zero auto-send) */}
+      <View style={{ gap: 8 }}>
+        <PrimaryButton
+          label={copy.shareButton}
+          busy={sharing}
+          disabled={!pack.ok || sharing}
+          onPress={() => void handleShareNative()}
+        />
+        <SecondaryButton
+          label={copy.copyButton}
+          busy={copying}
+          disabled={!pack.ok || copying}
+          onPress={() => void handleCopy()}
+        />
+      </View>
+
+      {feedback ? (
+        <Banner
+          tone={feedback.tone}
+          {...(feedback.tone === 'danger' ? ALERT_A11Y : {})}
+        >
+          <Body tone={feedback.tone === 'danger' ? 'danger' : 'normal'}>{feedback.text}</Body>
+        </Banner>
+      ) : null}
+
+      <Body tone="muted">{copy.manualSendNotice}</Body>
+    </View>
+  );
+}
