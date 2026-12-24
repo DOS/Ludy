@@ -20,12 +20,12 @@ import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { bioUrl, slugFrom } from '../lib/social-bio.ts';
 
 type Page = NonNullable<Awaited<ReturnType<typeof client.social.bio.get>>>;
-type Draft = { slug: string; title: string; about: string; avatar: MediaItem[]; buttons: { label: string; url: string }[]; showPosts: boolean; published: boolean; inquiryEnabled: boolean };
+type Draft = { slug: string; title: string; about: string; avatar: MediaItem[]; buttons: { label: string; url: string }[]; showPosts: boolean; published: boolean; inquiryEnabled: boolean; webChatEnabled: boolean };
 
 const draftOf = (p: Page | null, orgName: string): Draft =>
   p
-    ? { slug: p.slug, title: p.title, about: p.about ?? '', avatar: p.avatarFileId ? [{ fileId: p.avatarFileId, altText: '', mime: 'image/jpeg', sizeBytes: 0 }] : [], buttons: p.buttons, showPosts: p.showPosts, published: p.published, inquiryEnabled: p.inquiryEnabled }
-    : { slug: slugFrom(orgName), title: orgName, about: '', avatar: [], buttons: [{ label: '', url: '' }], showPosts: true, published: false, inquiryEnabled: false };
+    ? { slug: p.slug, title: p.title, about: p.about ?? '', avatar: p.avatarFileId ? [{ fileId: p.avatarFileId, altText: '', mime: 'image/jpeg', sizeBytes: 0 }] : [], buttons: p.buttons, showPosts: p.showPosts, published: p.published, inquiryEnabled: p.inquiryEnabled, webChatEnabled: p.webChatEnabled }
+    : { slug: slugFrom(orgName), title: orgName, about: '', avatar: [], buttons: [{ label: '', url: '' }], showPosts: true, published: false, inquiryEnabled: false, webChatEnabled: true };
 
 function Preview({ d }: { d: Draft }) {
   const t = useTranslations('social.bio');
@@ -99,6 +99,7 @@ function Editor({
         showPosts: d.showPosts,
         published: d.published,
         inquiryEnabled: d.inquiryEnabled,
+        webChatEnabled: d.webChatEnabled,
       }),
     onSuccess: () => void queryClient.invalidateQueries({ queryKey: orpc.social.bio.key() }),
   });
@@ -168,6 +169,13 @@ function Editor({
                 {t('inquiryEnabled')}
               </label>
               <p className="text-xs text-subtle-foreground">{t('inquiryHint')}</p>
+            </div>
+            <div className="space-y-1">
+              <label className="flex min-h-11 items-center gap-2 text-sm text-muted-foreground">
+                <Checkbox checked={d.webChatEnabled} disabled={off} onCheckedChange={(checked) => setD({ ...d, webChatEnabled: checked === true })} />
+                {t('webChatEnabled')}
+              </label>
+              <p className="text-xs text-subtle-foreground">{t('webChatHint')}</p>
             </div>
             <label className="flex min-h-11 items-center gap-2 text-sm text-muted-foreground">
               <Checkbox checked={d.published} disabled={off} onCheckedChange={(checked) => setD({ ...d, published: checked === true })} />

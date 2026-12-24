@@ -32,6 +32,7 @@ export const SALES_ORDER_SOURCE_CHANNELS = [
   'tiktok_shop',
   'email',
   'bio_inquiry',
+  'web_chat',
   'sandbox',
 ] as const;
 export type SalesOrderSourceChannel = (typeof SALES_ORDER_SOURCE_CHANNELS)[number];

@@ -36,9 +36,11 @@ import type { Db } from '@ludy/db';
 import {
   BIO_INQUIRY_PROVIDER,
   LANDING_PAGE_PROVIDER,
+  WEB_CHAT_PROVIDER,
   conversationAttachmentMaxBytes,
   zConversationBioInquiryIngest,
   zConversationLandingPageLeadIngest,
+  zConversationWebChatIngest,
   zId,
   type ConversationLeadIngested,
 } from '@ludy/kernel-contract';
@@ -66,6 +68,7 @@ import { opsAlert } from './ops-alert.ts';
 
 const SYSTEM = { type: 'system' as const, component: 'conversations' };
 const zBioInquiryNotice = zConversationBioInquiryIngest.extend({ orgId: zId });
+const zWebChatNotice = zConversationWebChatIngest.extend({ orgId: zId });
 const zLandingPageNotice = zConversationLandingPageLeadIngest.extend({
   orgId: zId,
   pipelineId: zId.nullable().optional(),
@@ -317,6 +320,36 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
         if (done.conversationId && deps.runtime.installed('social')) {
           await deps.runtime.execute('social.bio.inquiry_link', { inquiryId: inquiry.inquiryId, conversationId: done.conversationId }, { actor: SYSTEM, orgId });
         }
+        out.stored += done.stored;
+        await finishNotice(deps.workerDb, notice.seq);
+      } catch (error) {
+        if (isPermanent(error)) {
+          log(`a ${notice.provider} notice was refused by ingest (${(error as DomainError).code})`);
+          await finishNotice(deps.workerDb, notice.seq);
+        }
+      }
+      continue;
+    }
+    if (notice.provider === WEB_CHAT_PROVIDER) {
+      let parsedWebChat: ReturnType<typeof zWebChatNotice.safeParse> | null = null;
+      try {
+        parsedWebChat = zWebChatNotice.safeParse(JSON.parse(notice.body.toString('utf8')));
+      } catch {
+        parsedWebChat = null;
+      }
+      if (!parsedWebChat?.success) {
+        await finishNotice(deps.workerDb, notice.seq);
+        out.dropped++;
+        log(`dropped notice ${notice.seq} (${notice.provider}): unreadable, ${notice.body.byteLength} bytes`);
+        continue;
+      }
+      const { orgId, ...webChatMsg } = parsedWebChat.data;
+      try {
+        const done = await deps.runtime.execute<{ stored: number; conversationId?: string | null }>(
+          'kernel.conversation.web_chat_ingest',
+          webChatMsg,
+          { actor: SYSTEM, orgId },
+        );
         out.stored += done.stored;
         await finishNotice(deps.workerDb, notice.seq);
       } catch (error) {

@@ -7,6 +7,7 @@ export * from './analytics.ts';
 export * from './messenger.ts';
 export * from './contact-detail.ts';
 export * from './social-landing-pages.ts';
+export * from './web-chat.ts';
 export * from './social-listening.ts';
 export * from './contract.ts';
 export * from './opening-balance.ts';

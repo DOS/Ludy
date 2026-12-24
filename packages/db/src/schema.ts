@@ -1730,6 +1730,7 @@ export const SALES_ORDER_SOURCE_CHANNELS = [
   'tiktok_shop',
   'email',
   'bio_inquiry',
+  'web_chat',
   'sandbox',
 ] as const;
 export type CrmSalesOrderTable = Refine<
@@ -1915,6 +1916,7 @@ export const CONVERSATION_ROUTING_PROVIDERS = [
   'email',
   'bio_inquiry',
   'landing_page',
+  'web_chat',
 ] as const;
 export type ConversationSettingTable = Refine<
   G.KernelConversationSettingTable,
@@ -1931,6 +1933,15 @@ export type ConversationRoutingRuleTable = Refine<
   }
 >;
 export type ConversationRoutingCursorTable = G.KernelConversationRoutingCursorTable;
+export const WEB_CHAT_ACCENTS = ['blue', 'emerald', 'amber', 'rose', 'slate'] as const;
+export const WEB_CHAT_LOCALES = ['vi', 'en'] as const;
+export type WebChatWidgetTable = Refine<
+  G.KernelWebChatWidgetTable,
+  {
+    accent: Generated<(typeof WEB_CHAT_ACCENTS)[number]>;
+    locale: Generated<(typeof WEB_CHAT_LOCALES)[number]>;
+  }
+>;
 export const MESSAGE_DIRECTIONS = ['in', 'out'] as const;
 export const MESSAGE_AUTHOR_KINDS = ['contact', 'member', 'system'] as const;
 export const MESSAGE_SEND_STATES = ['queued', 'sending', 'sent', 'failed', 'unknown'] as const;
@@ -5384,6 +5395,7 @@ type Refined = Tables<{
   'ludy_kernel.org_usage': OrgUsageTable;
   'ludy_kernel.today_mail': TodayMailTable;
   'ludy_kernel.usage_deferral': UsageDeferralTable;
+  'ludy_kernel.web_chat_widget': WebChatWidgetTable;
   'ludy_kernel.zalo_broadcast': ZaloBroadcastTable;
   'ludy_kernel.zalo_broadcast_config': ZaloBroadcastConfigTable;
   'ludy_kernel.zalo_broadcast_opt_out': ZaloBroadcastOptOutTable;

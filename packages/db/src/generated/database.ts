@@ -404,6 +404,7 @@ export interface LudyKernelSchema {
   'ludy_kernel.tenant_member': KernelTenantMemberTable;
   'ludy_kernel.today_mail': KernelTodayMailTable;
   'ludy_kernel.usage_deferral': KernelUsageDeferralTable;
+  'ludy_kernel.web_chat_widget': KernelWebChatWidgetTable;
   'ludy_kernel.zalo_broadcast': KernelZaloBroadcastTable;
   'ludy_kernel.zalo_broadcast_config': KernelZaloBroadcastConfigTable;
   'ludy_kernel.zalo_broadcast_opt_out': KernelZaloBroadcastOptOutTable;
@@ -7702,6 +7703,27 @@ export interface KernelUsageDeferralTable {
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
 }
 
+/** ludy_kernel.web_chat_widget */
+export interface KernelWebChatWidgetTable {
+  org_id: string;
+  id: Generated<string>;
+  widget_key: string;
+  enabled: Generated<boolean>;
+  show_on_bio_page: Generated<boolean>;
+  show_on_landing_pages: Generated<boolean>;
+  title: Generated<string>;
+  greeting: Generated<string>;
+  offline_message: Generated<string>;
+  accent: Generated<string>;
+  locale: Generated<string>;
+  require_contact_info: Generated<boolean>;
+  allowed_origins: Generated<string[]>;
+  created_by: string;
+  updated_by: string;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_kernel.zalo_broadcast_config */
 export interface KernelZaloBroadcastConfigTable {
   org_id: string;
@@ -11005,6 +11027,7 @@ export interface SocialBioPageTable {
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   inquiry_enabled: Generated<boolean>;
+  web_chat_enabled: Generated<boolean>;
 }
 
 /** ludy_social.brand_voice */
@@ -11278,6 +11301,7 @@ export interface SocialLandingPageTable {
   updated_by: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  web_chat_enabled: Generated<boolean>;
 }
 
 /** ludy_social.link_preview */

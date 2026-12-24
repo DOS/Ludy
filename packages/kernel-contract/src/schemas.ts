@@ -3054,6 +3054,7 @@ export const zSocialBioPage = z.object({
   showPosts: z.boolean(),
   published: z.boolean(),
   inquiryEnabled: z.boolean(),
+  webChatEnabled: z.boolean(),
   updatedAt: z.string(),
   clicks: z.record(z.string(), z.number()),
 });
@@ -3066,6 +3067,7 @@ export const zSocialBioSave = z.strictObject({
   showPosts: z.boolean(),
   published: z.boolean(),
   inquiryEnabled: z.boolean().optional(),
+  webChatEnabled: z.boolean().optional(),
 });
 // A blog feed an org drafts posts from (#708), and how its reads went.
 export const zSocialFeed = z.object({

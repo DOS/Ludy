@@ -218,6 +218,10 @@ export async function deleteThreads(
     WHERE mm.org_id = ${ctx.orgId}::uuid AND mm.source = ${EMAIL_REPLY_SOURCE} AND (mm.to_address IS NOT NULL OR mm.subject IS NOT NULL OR mm.payload IS NOT NULL)
       AND mm.source_id IN (SELECT m.id FROM ludy_kernel.conversation_message m JOIN ludy_kernel.conversation c ON c.org_id = m.org_id AND c.id = m.conversation_id
                            WHERE m.org_id = ${ctx.orgId}::uuid AND c.kind = 'email' AND c.id = ANY (${lockedTargetIds}::uuid[]))`.execute(ctx.trx);
+  // Erase any website live chat visitor sessions tied to the conversations being erased (#12307, PDPL erasure).
+  // Called BEFORE deleting ludy_kernel.conversation so even sessions not yet lazily bound via conversation_id
+  // match on external_thread_id = 'web_chat:' || session.id and are deleted cleanly.
+  await sql`SELECT ludy_kernel.web_chat_sessions_erase_for_conversations(${lockedTargetIds}::uuid[])`.execute(ctx.trx);
   const { rows } = await sql<{ threads: string; messages: string }>`
     WITH gone AS (DELETE FROM ludy_kernel.conversation c WHERE c.org_id = ${ctx.orgId}::uuid AND c.id = ANY (${lockedTargetIds}::uuid[]) RETURNING c.id)
     SELECT (SELECT count(*) FROM gone)::text AS threads,

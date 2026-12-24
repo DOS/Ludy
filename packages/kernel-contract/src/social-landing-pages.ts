@@ -68,6 +68,7 @@ export const zLandingPageSummary = z.strictObject({
   stageId: zId.nullable(),
   sourceTag: z.string().nullable(),
   emailSequenceId: zId.nullable(),
+  webChatEnabled: z.boolean(),
   tainted: z.boolean(),
   publishedAt: z.string().nullable(),
   archivedAt: z.string().nullable(),
@@ -114,6 +115,7 @@ export const zLandingPageCreateInput = z.strictObject({
   sourceTag: zSafeText(0, 80).nullable().optional(),
   emailSequenceId: zId.nullable().optional(),
   emailConsentLabel: zSafeText(0, 240).nullable().optional(),
+  webChatEnabled: z.boolean().optional(),
   tainted: z.boolean().optional(),
 });
 export type LandingPageCreateInput = z.infer<typeof zLandingPageCreateInput>;
@@ -139,6 +141,7 @@ export const zLandingPageUpdateInput = z.strictObject({
   sourceTag: zSafeText(0, 80).nullable().optional(),
   emailSequenceId: zId.nullable().optional(),
   emailConsentLabel: zSafeText(0, 240).nullable().optional(),
+  webChatEnabled: z.boolean().optional(),
   tainted: z.boolean().optional(),
 });
 export type LandingPageUpdateInput = z.infer<typeof zLandingPageUpdateInput>;

@@ -296,22 +296,22 @@ const PUBLIC: Record<string, string> = {
     'public one-page campaign landing page hero image (#12123, Wave D3, graduated from Step 0 #12131): validates slug and UUID before per-IP rate limit, gates via publicPageAllowed (org_app_on(social) + billing entitlement) and ludy_social.landing_page_file -> uniform opaque 404, and streams only the published page hero media blob with nosniff and safe headers',
   '/api/projects/portal/site-log/photo':
     'public Projects client portal daily site log photo binary fetch (#12328, Wave 39B Slice 1, graduated from Step 0 #12301): POST JSON with 43-char 256-bit capability token in x-portal-token header or body (never URL), enforces publicPageAllowed (org_app_on + billing entitlement) -> uniform opaque 404, optional OTP session cookie/header when allowed_emails is set, per-IP and per-token-hash rate limits plus bounded concurrency before bodyLimit, verifies portal_visible = true site log photo ownership via ludy_projects.portal_site_log_photo_meta, and streams isolated BlobStore bytes with attachment CSP, nosniff, no-store, no-referrer, and noindex headers',
+  '/api/web-chat/widget.js':
+    'public embeddable website live chat widget script (#12307, Wave E5, graduated from Step 0 #12324): GET-only static zero-tenant-data JavaScript bundle with Cross-Origin-Resource-Policy: cross-origin, nosniff, and plain-text XSS-safe rendering (zero raw HTML in messages)',
+  '/api/web-chat/config':
+    'public website live chat widget configuration read (#12307, Wave E5, graduated from Step 0 #12324): GET/OPTIONS validating widgetKey and explicit per-widget allowed_origins CORS (never wildcard with credentials), per-IP rate limit, publicPageAllowed (org_app_on(social) + billing entitlement) -> uniform opaque 404, no-store/no-referrer headers, and allowlisted public widget copy only',
+  '/api/web-chat/sessions':
+    'public website live chat visitor session bootstrap (#12307, Wave E5, graduated from Step 0 #12324): POST/OPTIONS validating widgetKey and explicit per-widget allowed_origins CORS, per-IP and DB hourly rate limits, 4 KB body cap, publicPageAllowed (org_app_on(social) + billing entitlement) -> uniform opaque 404, minting opaque 256-bit visitor session token stored only as SHA-256 in MACHINERY web_chat_session',
+  '/api/web-chat/messages':
+    'public website live chat visitor message poll and send (#12307, Wave E5, graduated from Step 0 #12324): GET/POST/OPTIONS authenticating strictly via X-Ludy-Web-Chat-Widget and X-Ludy-Web-Chat-Token headers (never URL query), explicit per-widget allowed_origins CORS, per-IP and per-session rate limits, 8 KB body cap, publicPageAllowed (org_app_on(social) + billing entitlement) -> uniform opaque 404, parking inbound visitor text into conversation_inbound_pending for worker Runtime.execute() ingestion with sender_unverified = true and returning bounded plain-text conversation messages only',
+  '/api/web-chat/read':
+    'public website live chat visitor read receipt (#12307, Wave E5, graduated from Step 0 #12324): POST/OPTIONS authenticating strictly via X-Ludy-Web-Chat-Widget and X-Ludy-Web-Chat-Token headers (never URL query), explicit per-widget allowed_origins CORS, per-IP and per-session rate limits, 2 KB body cap, publicPageAllowed (org_app_on(social) + billing entitlement) -> uniform opaque 404, and advancing visitor_read_seq and outbound delivery_state = read for that single session conversation only',
 };
 
 // Public routes an open PR adds. CI runs the base branch's copy of this suite on a PR, so a new public route is listed
 // here first, in a PR of its own; the PR that adds the route moves it into PUBLIC. A route here may be public and may
 // not exist yet; the stale-list check below skips it, and nothing else does.
 const PENDING: Record<string, string> = {
-  '/api/web-chat/widget.js':
-    'public embeddable website live chat widget script (#12307, Wave E5 Step 0): GET-only static zero-tenant-data JavaScript bundle with Cross-Origin-Resource-Policy: cross-origin, nosniff, and plain-text XSS-safe rendering (zero raw HTML in messages)',
-  '/api/web-chat/config':
-    'public website live chat widget configuration read (#12307, Wave E5 Step 0): GET/OPTIONS validating widgetKey and explicit per-widget allowed_origins CORS (never wildcard with credentials), per-IP rate limit, publicPageAllowed (org_app_on(social) + billing entitlement) -> uniform opaque 404, no-store/no-referrer headers, and allowlisted public widget copy only',
-  '/api/web-chat/sessions':
-    'public website live chat visitor session bootstrap (#12307, Wave E5 Step 0): POST/OPTIONS validating widgetKey and explicit per-widget allowed_origins CORS, per-IP and DB hourly rate limits, 4 KB body cap, publicPageAllowed (org_app_on(social) + billing entitlement) -> uniform opaque 404, minting opaque 256-bit visitor session token stored only as SHA-256 in MACHINERY web_chat_session',
-  '/api/web-chat/messages':
-    'public website live chat visitor message poll and send (#12307, Wave E5 Step 0): GET/POST/OPTIONS authenticating strictly via X-Ludy-Web-Chat-Widget and X-Ludy-Web-Chat-Token headers (never URL query), explicit per-widget allowed_origins CORS, per-IP and per-session rate limits, 8 KB body cap, publicPageAllowed (org_app_on(social) + billing entitlement) -> uniform opaque 404, parking inbound visitor text into conversation_inbound_pending for worker Runtime.execute() ingestion with sender_unverified = true and returning bounded plain-text conversation messages only',
-  '/api/web-chat/read':
-    'public website live chat visitor read receipt (#12307, Wave E5 Step 0): POST/OPTIONS authenticating strictly via X-Ludy-Web-Chat-Widget and X-Ludy-Web-Chat-Token headers (never URL query), explicit per-widget allowed_origins CORS, per-IP and per-session rate limits, 2 KB body cap, publicPageAllowed (org_app_on(social) + billing entitlement) -> uniform opaque 404, and advancing visitor_read_seq and outbound delivery_state = read for that single session conversation only',
   '/api/order/view':
     'public Sales Order tracking and payment page JSON read (#12303, Wave E1 Step 0): POST JSON with 43-char 256-bit capability token in body only (never URL), per-IP rate limit, publicPageAllowed (org_app_on(crm) + billing entitlement) -> uniform opaque 404, no-store, no-referrer, and noindex headers, returning only order summary, lines, VietQR/bank payment info, and shipment tracking status with zero buyer or recipient PII',
   '/api/order/logo':
@@ -489,9 +489,19 @@ describe('route enumeration (ADR-0028, gate T1)', () => {
     }
   });
 
-  it('pins HTTP methods on /api/web-chat/* routes once registered (#12307)', () => {
+  it('pins HTTP methods on /api/web-chat/* routes (#12307)', () => {
     const registered = routesOf(app(refusingAuthenticate({ count: 0 })));
-    for (const route of registered) {
+    const webChatRoutes = registered.filter((r) => r.path.startsWith('/api/web-chat/'));
+    expect(new Set(webChatRoutes.map((r) => r.path))).toEqual(
+      new Set([
+        '/api/web-chat/widget.js',
+        '/api/web-chat/config',
+        '/api/web-chat/sessions',
+        '/api/web-chat/messages',
+        '/api/web-chat/read',
+      ]),
+    );
+    for (const route of webChatRoutes) {
       if (route.path === '/api/web-chat/widget.js') {
         expect(['GET', 'HEAD'], `${route.path} must be GET-only, found ${route.method}`).toContain(route.method);
       } else if (route.path === '/api/web-chat/config') {

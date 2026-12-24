@@ -9179,6 +9179,27 @@ export function createRpcHandler(
       routingSettings: os.conversations.routingSettings.handler(({ context }) => inOrg(context, (orgId, actor) => runtime.query('kernel.conversation.routing_settings', {}, { actor, orgId }))),
       setRoutingSettings: os.conversations.setRoutingSettings.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.routing_settings_set', input, { actor, orgId }))),
       routingRules: os.conversations.routingRules.handler(({ context }) => inOrg(context, (orgId, actor) => runtime.query('kernel.conversation.routing_rules', {}, { actor, orgId }))),
+      webChatWidget: os.conversations.webChatWidget.handler(({ context }) =>
+        inOrg(context, async (orgId, actor) => {
+          const view = await runtime.query<Record<string, unknown>>('kernel.web_chat.get', {}, { actor, orgId });
+          const rawOrigin = (channels?.apiUrl ?? channels?.publicUrl ?? '').trim().replace(/\/+$/, '');
+          return { ...view, embedOrigin: rawOrigin || null };
+        }),
+      ),
+      saveWebChatWidget: os.conversations.saveWebChatWidget.handler(({ context, input }) =>
+        inOrg(context, async (orgId, actor) => {
+          const view = await runtime.execute<Record<string, unknown>>('kernel.web_chat.save', input, { actor, orgId });
+          const rawOrigin = (channels?.apiUrl ?? channels?.publicUrl ?? '').trim().replace(/\/+$/, '');
+          return { ...view, embedOrigin: rawOrigin || null };
+        }),
+      ),
+      rotateWebChatWidgetKey: os.conversations.rotateWebChatWidgetKey.handler(({ context, input }) =>
+        inOrg(context, async (orgId, actor) => {
+          const view = await runtime.execute<Record<string, unknown>>('kernel.web_chat.rotate_key', input, { actor, orgId });
+          const rawOrigin = (channels?.apiUrl ?? channels?.publicUrl ?? '').trim().replace(/\/+$/, '');
+          return { ...view, embedOrigin: rawOrigin || null };
+        }),
+      ),
       createRoutingRule: os.conversations.createRoutingRule.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.routing_rule_create', input, { actor, orgId }))),
       updateRoutingRule: os.conversations.updateRoutingRule.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.routing_rule_update', input, { actor, orgId }))),
       deleteRoutingRule: os.conversations.deleteRoutingRule.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.routing_rule_delete', input, { actor, orgId }))),
