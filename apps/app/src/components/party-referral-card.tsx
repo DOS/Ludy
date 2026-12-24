@@ -105,9 +105,10 @@ export function PartyReferralCard({
       </Card>
     );
   }
-  if (!summary) return null;
+  if (!summary || typeof summary.partyId !== 'string') return null;
 
-  const hasAvailableVoucher = summary.earnedVouchers.some((v) => v.status === 'available');
+  const earnedVouchers = Array.isArray(summary.earnedVouchers) ? summary.earnedVouchers : [];
+  const hasAvailableVoucher = earnedVouchers.some((v) => v.status === 'available');
 
   return (
     <Card className={compact ? 'space-y-2.5 p-3' : 'space-y-3 p-4'} data-testid="party-referral-card">
@@ -246,11 +247,11 @@ export function PartyReferralCard({
         </p>
       )}
 
-      {summary.earnedVouchers.length > 0 && (
+      {earnedVouchers.length > 0 && (
         <div className="space-y-1.5 border-t border-border/60 pt-2" data-testid="party-referral-vouchers">
           <p className="text-xs font-medium text-foreground">{t('vouchersTitle')}</p>
           <ul className="space-y-1.5">
-            {summary.earnedVouchers.slice(0, compact ? 3 : 10).map((voucher) => (
+            {earnedVouchers.slice(0, compact ? 3 : 10).map((voucher) => (
               <li
                 key={voucher.promoCodeId}
                 className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/70 px-2.5 py-1.5 text-xs"

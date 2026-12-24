@@ -73,11 +73,12 @@ const ROLLING_WINDOW_DAYS = 365;
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
 type DbReader = Pick<QueryContext, 'trx' | 'orgId'> | Pick<CommandContext, 'trx' | 'orgId'>;
+type ReferralQueryReader = Pick<QueryContext, 'trx' | 'orgId' | 'actor' | 'installed' | 'appEnabled' | 'query'>;
 type DbWriter = Pick<CommandContext, 'trx' | 'orgId' | 'now'>;
 
 const iso = (value: Date | string): string => new Date(value).toISOString();
 
-function trimDecimalString(value: Decimal | string): string {
+function trimDecimalString(value: ReturnType<typeof money> | string): string {
   const d = value instanceof Decimal ? value : money(value);
   if (d.isZero()) return '0';
   const fixed = d.toFixed(4);
@@ -251,10 +252,11 @@ export async function partiesShareContactPoint(
       .execute(),
     ctx.trx
       .selectFrom('ludy_kernel.contact_point')
-      .select(['party_id', 'kind', 'value'])
+      .select(['party_id', 'kind', 'value_norm'])
       .where('org_id', '=', ctx.orgId)
       .where('party_id', 'in', allIds)
       .where('kind', 'in', ['email', 'phone'])
+      .where('erased_at', 'is', null)
       .execute(),
   ]);
 
@@ -280,8 +282,8 @@ export async function partiesShareContactPoint(
   }
   for (const cp of cpRows) {
     const isA = setA.has(cp.party_id);
-    if (cp.kind === 'email') addEmail(isA, cp.value);
-    else if (cp.kind === 'phone') addPhone(isA, cp.value);
+    if (cp.kind === 'email') addEmail(isA, cp.value_norm);
+    else if (cp.kind === 'phone') addPhone(isA, cp.value_norm);
   }
 
   for (const e of emailsA) {
@@ -293,63 +295,77 @@ export async function partiesShareContactPoint(
   return false;
 }
 
+interface SocialLandingPageListItem {
+  slug: string;
+  status: string;
+  publishedAt: string | null;
+  createdAt: string;
+}
+
+interface SocialBioPageResult {
+  slug: string;
+  published: boolean;
+}
+
 async function resolveShareBasePath(
-  ctx: DbReader,
+  ctx: ReferralQueryReader,
   targetKind: ReferralShareTargetKind,
   targetSlug: string | null,
 ): Promise<string | null> {
-  const socialCheck = await sql<{ enabled: boolean }>`
-    SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'social') AS enabled
-  `.execute(ctx.trx);
-  if (socialCheck.rows[0]?.enabled !== true) return null;
+  if (!ctx.installed('social')) return null;
+  if (ctx.appEnabled && !(await ctx.appEnabled('social'))) return null;
+
+  // Non-user or MCP-scoped actors cannot invoke non-MCP Social queries; honor an explicit
+  // configured slug when social is enabled and otherwise return null without cross-module SQL.
+  if (ctx.actor.type !== 'user' || ctx.actor.mcp !== undefined) {
+    if (targetKind === 'landing_page' && targetSlug) return `/p/${targetSlug}`;
+    if (targetKind === 'bio_page' && targetSlug) return `/b/${targetSlug}`;
+    return null;
+  }
+
+  const loadLandingPages = async (): Promise<SocialLandingPageListItem[]> => {
+    try {
+      const res = await ctx.query<{ pages: SocialLandingPageListItem[] }>('social.landing_page.list', {});
+      return res.status === 'ok' ? res.value.pages : [];
+    } catch {
+      return [];
+    }
+  };
+
+  const loadBioPage = async (): Promise<SocialBioPageResult | null> => {
+    try {
+      const res = await ctx.query<SocialBioPageResult | null>('social.bio.get', {});
+      return res.status === 'ok' ? res.value : null;
+    } catch {
+      return null;
+    }
+  };
 
   if (targetKind === 'landing_page' && targetSlug) {
-    const lp = await ctx.trx
-      .selectFrom('ludy_social.landing_page')
-      .select('slug')
-      .where('org_id', '=', ctx.orgId)
-      .where('slug', '=', targetSlug)
-      .where('status', '=', 'published')
-      .executeTakeFirst();
+    const pages = await loadLandingPages();
+    const lp = pages.find((p) => p.slug === targetSlug && p.status === 'published');
     return lp ? `/p/${lp.slug}` : null;
   }
   if (targetKind === 'bio_page' && targetSlug) {
-    const bp = await ctx.trx
-      .selectFrom('ludy_social.bio_page')
-      .select('slug')
-      .where('org_id', '=', ctx.orgId)
-      .where('slug', '=', targetSlug)
-      .where('published', '=', true)
-      .executeTakeFirst();
-    return bp ? `/b/${bp.slug}` : null;
+    const bp = await loadBioPage();
+    return bp && bp.published && bp.slug === targetSlug ? `/b/${bp.slug}` : null;
   }
 
-  const [latestLp, latestBp] = await Promise.all([
-    ctx.trx
-      .selectFrom('ludy_social.landing_page')
-      .select('slug')
-      .where('org_id', '=', ctx.orgId)
-      .where('status', '=', 'published')
-      .orderBy('published_at', 'desc')
-      .orderBy('created_at', 'desc')
-      .limit(1)
-      .executeTakeFirst(),
-    ctx.trx
-      .selectFrom('ludy_social.bio_page')
-      .select('slug')
-      .where('org_id', '=', ctx.orgId)
-      .where('published', '=', true)
-      .orderBy('updated_at', 'desc')
-      .orderBy('created_at', 'desc')
-      .limit(1)
-      .executeTakeFirst(),
-  ]);
-  if (latestLp) return `/p/${latestLp.slug}`;
-  if (latestBp) return `/b/${latestBp.slug}`;
+  const [pages, bp] = await Promise.all([loadLandingPages(), loadBioPage()]);
+  const publishedPages = pages
+    .filter((p) => p.status === 'published')
+    .sort((a, b) => {
+      const aPub = a.publishedAt ? Date.parse(a.publishedAt) : 0;
+      const bPub = b.publishedAt ? Date.parse(b.publishedAt) : 0;
+      if (bPub !== aPub) return bPub - aPub;
+      return Date.parse(b.createdAt) - Date.parse(a.createdAt);
+    });
+  if (publishedPages[0]) return `/p/${publishedPages[0].slug}`;
+  if (bp?.published) return `/b/${bp.slug}`;
   return null;
 }
 
-export async function loadEffectiveReferralProgram(ctx: DbReader): Promise<ReferralProgramView> {
+export async function loadEffectiveReferralProgram(ctx: ReferralQueryReader): Promise<ReferralProgramView> {
   const [tenant, row] = await Promise.all([
     ctx.trx
       .selectFrom('ludy_kernel.tenant')
@@ -423,7 +439,7 @@ function classifyVoucherStatus(
 }
 
 async function loadReferralPartySummaryData(
-  ctx: DbReader,
+  ctx: ReferralQueryReader,
   partyId: string,
   now: Date = new Date(),
 ): Promise<ReferralPartySummary> {
@@ -1751,7 +1767,6 @@ export const referralProgramSave = defineCommand({
   risk: 'R1',
   sideEffect: 'internal',
   access: MANAGERS,
-  target: () => ({ type: 'crm.referral_program' }),
   handler: async (ctx, input): Promise<ReferralProgramView> => {
     const userId = assertHumanManager(ctx.actor);
     const [tenant, existing] = await Promise.all([
@@ -2081,7 +2096,7 @@ export const referralAttributeParty = defineCommand({
         referralAction: 'attribution_rejected',
         referralCodeId: codeRow.id,
         refereePartyId: input.refereePartyId,
-        reason: pair.reason,
+        rejectionCode: pair.reason,
       });
       return zReferralAttributePartyResult.parse({
         attributed: false,

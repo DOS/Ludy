@@ -158,6 +158,19 @@ CREATE TABLE IF NOT EXISTS ludy_crm.referral_conversion (
   FOREIGN KEY (org_id, reward_promo_code_id) REFERENCES ludy_crm.promo_code (org_id, id) ON DELETE RESTRICT
 );
 
+CREATE INDEX IF NOT EXISTS idx_crm_referral_conversion_org_code
+  ON ludy_crm.referral_conversion (org_id, referral_code_id);
+
+CREATE INDEX IF NOT EXISTS idx_crm_referral_conversion_org_referrer
+  ON ludy_crm.referral_conversion (org_id, referrer_party_id);
+
+CREATE INDEX IF NOT EXISTS idx_crm_referral_conversion_org_referee
+  ON ludy_crm.referral_conversion (org_id, referee_party_id);
+
+CREATE INDEX IF NOT EXISTS idx_crm_referral_conversion_org_order
+  ON ludy_crm.referral_conversion (org_id, sales_order_id)
+  WHERE sales_order_id IS NOT NULL;
+
 CREATE UNIQUE INDEX IF NOT EXISTS idx_crm_referral_conversion_active_referee
   ON ludy_crm.referral_conversion (org_id, referee_party_id)
   WHERE status IN ('pending', 'rewarded', 'capped');
