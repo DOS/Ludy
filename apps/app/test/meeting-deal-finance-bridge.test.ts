@@ -334,6 +334,9 @@ describe('meeting-deal-finance-bridge pure engine (#12445)', () => {
       ['Thanh toán 1 triệu 500 nghìn đồng', '1500000', 'VND', false],
       ['Cam kết thanh toán 1 tỷ rưỡi', '1500000000', 'VND', false],
       ['Khách đợt 1 đồng ý thanh toán 50 triệu', '50000000', 'VND', false],
+      ['Khách cam kết thanh toán đợt 1 500 triệu', '500000000', 'VND', false],
+      ['Khách cam kết thanh toán đợt 2 300 triệu', '300000000', 'VND', false],
+      ['Thanh toán đợt 1 500 000 VND', '500000', 'VND', false],
       ['Tháng 12 đồng ý chuyển khoản 50 triệu', '50000000', 'VND', false],
       ['Cam kết chuyển khoản 50 nghìn tệ', '50000', 'CNY', true],
       ['Cam kết chuyển khoản 2 triệu nhân dân tệ', '2000000', 'CNY', true],
@@ -530,6 +533,43 @@ describe('meeting-deal-finance-bridge pure engine (#12445)', () => {
       expect(out.promises[4]).toMatchObject({ amount: '30000000', dueDate: '2026-12-29' });
     });
 
+    it('never prefills an already-paid amount in mixed completed+future clauses and parses full text across the 300-char boundary', () => {
+      const longPrefix = `${'Bối cảnh cuộc họp chốt hạng mục triển khai giai đoạn quý một. '.repeat(4)}Khách cam kết chuyển khoản `;
+      // Place "50 triệu USD" so it straddles character 300.
+      const padLen = Math.max(0, 294 - longPrefix.length);
+      const longUsdDecision = `${longPrefix}${'a'.repeat(padLen)} 50 triệu USD trước 30/12/2026`;
+      expect(longUsdDecision.length).toBeGreaterThan(310);
+
+      const results = makeResults({
+        published: {
+          id: RESULT_ID_PUB,
+          feature: 'meetings.summary',
+          stage: 'published',
+          summary: '',
+          decisions: [
+            'Khách đã đặt cọc 50 triệu và sẽ thanh toán phần còn lại trước 30/12/2026',
+            'Khách đã đặt cọc 50 triệu và sẽ thanh toán 100 triệu trước 30/12/2026',
+            longUsdDecision,
+          ],
+          tainted: false,
+          updatedAt: '2026-12-24T03:00:00.000Z',
+        },
+      });
+      const out = extractMeetingPaymentPromises({
+        results,
+        isRecorder: false,
+        referenceDay: '2026-12-24',
+      });
+      expect(out.promises).toHaveLength(3);
+      // 1. Completed 50M before "sẽ thanh toán phần còn lại" -> amount MUST be null, never 50M
+      expect(out.promises[0]).toMatchObject({ amount: null, dueDate: '2026-12-30' });
+      // 2. Explicit 100M AFTER "sẽ thanh toán" -> picks 100M, ignores already-paid 50M
+      expect(out.promises[1]).toMatchObject({ amount: '100000000', currency: 'VND', dueDate: '2026-12-30' });
+      // 3. Full-text parse across char 300 preserves USD currency and non-VND flag while truncating display citedText
+      expect(out.promises[2]).toMatchObject({ amount: '50000000', currency: 'USD', isNonVnd: true, dueDate: '2026-12-30' });
+      expect(out.promises[2]!.citedText.length).toBeLessThanOrEqual(300);
+    });
+
     it('never bridges unpublished draft promises (ADR-0047): flags publish-first for recorder only, hides completely for non-recorder', () => {
       const draftOnlyResults = makeResults({
         draft: {
@@ -701,11 +741,62 @@ describe('meeting-deal-finance-bridge pure engine (#12445)', () => {
         role: 'member',
         modules: { crm: true, sign: false, projects: false, finance: true },
         meetingOccurredAt: '2026-12-20T03:00:00.000Z',
-        serverOpenItems: 1,
+        linkedDealMeetings: [
+          {
+            linkId: 'k1',
+            meetingId: MEETING_ID,
+            title: 'Họp chốt hợp đồng',
+            startedAt: '2026-12-20T03:00:00.000Z',
+            status: 'ready',
+            visibility: 'org',
+            recorderUserId: USER_ID,
+            decisions: 0,
+            openItems: 1,
+          },
+        ],
         linkedDeal: makeDeal({ updatedAt: '2026-12-20T03:00:00.000Z' }),
         now: new Date('2026-12-24T03:00:00.000Z'),
       });
       expect(withServerOpenItems.dealRisk?.reasons).toContain('unclosed_meeting_actions');
+
+      // When viewing an older meeting while a newer linked meeting exists (yesterday, 0 open items),
+      // cached linkedDealMeetings keeps the Hub in parity with the Deal banner (no false no_next_step alert).
+      const olderMeetingWithNewerLinked = buildMeetingEcosystemHubModel({
+        title: 'Họp cũ tuần trước',
+        results: makeResults({ meetingId: MEETING_ID }),
+        links: [makeLink({})],
+        isRecorder: true,
+        role: 'member',
+        modules: { crm: true, sign: false, projects: false, finance: true },
+        meetingOccurredAt: '2026-12-18T03:00:00.000Z',
+        linkedDealMeetings: [
+          {
+            linkId: 'k2',
+            meetingId: '00000000-0000-4000-8000-000000000099',
+            title: 'Họp hôm qua',
+            startedAt: '2026-12-23T03:00:00.000Z',
+            status: 'ready',
+            visibility: 'org',
+            recorderUserId: USER_ID,
+            decisions: 1,
+            openItems: 0,
+          },
+          {
+            linkId: 'k1',
+            meetingId: MEETING_ID,
+            title: 'Họp cũ tuần trước',
+            startedAt: '2026-12-18T03:00:00.000Z',
+            status: 'ready',
+            visibility: 'org',
+            recorderUserId: USER_ID,
+            decisions: 0,
+            openItems: 0,
+          },
+        ],
+        linkedDeal: makeDeal({ updatedAt: '2026-12-18T03:00:00.000Z' }),
+        now: new Date('2026-12-24T03:00:00.000Z'),
+      });
+      expect(olderMeetingWithNewerLinked.dealRisk).toBeNull();
 
       // When results is undefined (loading/failed/revoked), dealRisk MUST be null to avoid false alerts
       const loadingResults = buildMeetingEcosystemHubModel({

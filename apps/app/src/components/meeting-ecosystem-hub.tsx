@@ -158,17 +158,13 @@ export function MeetingEcosystemHub({
     retry: false,
   });
 
-  // Cache-only read of `meetings.links.byTarget` when cached from the Deal sheet so openItems stays in parity with the Deal banner (zero extra RPCs).
+  // Cache-only read of `meetings.links.byTarget` when cached from the Deal sheet so latest-meeting and openItems stay in exact parity with the Deal banner (zero extra RPCs).
   const cachedDealMeetingsQuery = useQuery({
     ...orpc.meetings.links.byTarget.queryOptions({
       input: { kind: 'deal', targetId: linkedTargets.deal?.targetId ?? '00000000-0000-0000-0000-000000000000' },
     }),
     enabled: false,
   });
-  const serverOpenItems = useMemo(() => {
-    const match = cachedDealMeetingsQuery.data?.find((m) => m.meetingId === meetingId);
-    return match ? match.openItems : undefined;
-  }, [cachedDealMeetingsQuery.data, meetingId]);
 
   const model = useMemo(
     () =>
@@ -180,7 +176,7 @@ export function MeetingEcosystemHub({
         role: orgRole,
         modules,
         meetingOccurredAt,
-        serverOpenItems,
+        linkedDealMeetings: cachedDealMeetingsQuery.data,
         linkedDeal: linkedDealQuery.data
           ? {
               id: linkedDealQuery.data.id,
@@ -194,7 +190,7 @@ export function MeetingEcosystemHub({
             }
           : null,
       }),
-    [meetingTitle, results, links, isRecorder, orgRole, modules, meetingOccurredAt, serverOpenItems, linkedDealQuery.data],
+    [meetingTitle, results, links, isRecorder, orgRole, modules, meetingOccurredAt, cachedDealMeetingsQuery.data, linkedDealQuery.data],
   );
 
   const mountedRef = useRef(true);

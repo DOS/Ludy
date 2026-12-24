@@ -11,6 +11,7 @@ import {
   zDealAmount,
   type ActionItemView,
   type MeetingLink,
+  type MeetingOfTarget,
   type MeetingResults,
   type SignStarterTemplateKind,
 } from '@ludy/kernel-contract';
@@ -20,6 +21,7 @@ import {
   extractMeetingPaymentPromises,
   toVietnamCalendarDay,
   type DealMeetingRiskResult,
+  type DealRiskMeetingSnapshot,
   type DealRiskSnapshot,
   type PaymentPromiseExtractionResult,
 } from './meeting-deal-finance-bridge.ts';
@@ -92,8 +94,8 @@ export interface MeetingEcosystemHubInput {
   modules: EcosystemHubModules;
   meetingOccurredAt?: string | null | undefined;
   linkedDeal?: DealRiskSnapshot | null | undefined;
-  /** Optional server-computed openItems count from cached `meetings.links.byTarget` for exact parity with the Deal banner. */
-  serverOpenItems?: number | null | undefined;
+  /** Optional cached `meetings.links.byTarget` rows for the linked deal so latest-meeting and openItems stay in exact parity with the Deal banner. */
+  linkedDealMeetings?: readonly MeetingOfTarget[] | null | undefined;
   now?: Date | undefined;
 }
 
@@ -688,32 +690,56 @@ export function buildMeetingEcosystemHubModel(input: MeetingEcosystemHubInput): 
   const fallbackOpenPublishedCount = context.publishedActionItems.filter(
     (item) => item.status === 'suggested' || (item.status === 'accepted' && item.taskId === null),
   ).length;
-  const openPublishedCount =
-    typeof input.serverOpenItems === 'number' && Number.isFinite(input.serverOpenItems) && input.serverOpenItems >= 0
-      ? Math.floor(input.serverOpenItems)
-      : fallbackOpenPublishedCount;
   // Any published non-dismissed item (including already-accepted tasks) means a next step exists after the meeting.
   const hasConfirmedNextStep = context.publishedActionItems.length > 0;
   // Require `input.results` to be loaded before evaluating deal risk so loading/failed/revoked states never emit false alerts.
-  const evaluatedDealRisk =
-    input.results !== undefined && input.modules.crm && targets.deal !== null && input.linkedDeal
-      ? evaluateDealMeetingRisk({
-          deal: input.linkedDeal,
-          meetings: [
-            {
-              meetingId: input.results.meetingId ?? targets.deal.meetingId,
-              title: input.title,
-              startedAt: input.meetingOccurredAt ?? null,
-              openItems: openPublishedCount,
-              decisions: context.publishedDecisions.length,
-              hasConfirmedNextStep,
-              publishedSummary: context.publishedSummary,
-              publishedDecisions: context.publishedDecisions,
-            },
-          ],
-          now: input.now,
-        })
-      : null;
+  let evaluatedDealRisk: DealMeetingRiskResult | null = null;
+  if (input.results !== undefined && input.modules.crm && targets.deal !== null && input.linkedDeal) {
+    const currentMeetingId = input.results.meetingId ?? targets.deal.meetingId;
+    const cachedList = input.linkedDealMeetings ?? [];
+    const riskMeetings: DealRiskMeetingSnapshot[] = [];
+    let sawCurrent = false;
+    for (const row of cachedList) {
+      if (row.meetingId === currentMeetingId) {
+        sawCurrent = true;
+        riskMeetings.push({
+          meetingId: row.meetingId,
+          title: row.title || input.title,
+          startedAt: row.startedAt ?? input.meetingOccurredAt ?? null,
+          openItems: row.openItems,
+          decisions: row.decisions,
+          hasConfirmedNextStep,
+          publishedSummary: context.publishedSummary,
+          publishedDecisions: context.publishedDecisions,
+        });
+      } else {
+        riskMeetings.push({
+          meetingId: row.meetingId,
+          title: row.title,
+          startedAt: row.startedAt ?? null,
+          openItems: row.openItems,
+          decisions: row.decisions,
+        });
+      }
+    }
+    if (!sawCurrent) {
+      riskMeetings.push({
+        meetingId: currentMeetingId,
+        title: input.title,
+        startedAt: input.meetingOccurredAt ?? null,
+        openItems: fallbackOpenPublishedCount,
+        decisions: context.publishedDecisions.length,
+        hasConfirmedNextStep,
+        publishedSummary: context.publishedSummary,
+        publishedDecisions: context.publishedDecisions,
+      });
+    }
+    evaluatedDealRisk = evaluateDealMeetingRisk({
+      deal: input.linkedDeal,
+      meetings: riskMeetings,
+      now: input.now,
+    });
+  }
   const dealRisk = evaluatedDealRisk && evaluatedDealRisk.risk !== 'none' ? evaluatedDealRisk : null;
 
   const cards: EcosystemHubCardModel[] = [];

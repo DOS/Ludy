@@ -783,6 +783,11 @@ const TRAILING_UNKNOWN_ISO_RE = /^\s+([A-Z]{3})(?![a-zA-Z\u00C0-\u024F\u1E00-\u1
 const TRAILING_SPACE_THOUSANDS_RE = /^\s+\d{3}(?!\d)/;
 const NEXT_WORD_RE = /^\s+([a-zA-Z\u00C0-\u024F\u1E00-\u1EFF]+)/u;
 
+// Ordinal/label nouns whose immediately following digit (e.g. "đợt 1 500 triệu", "đợt 2 300 triệu")
+// must never be merged into a space-grouped thousands number ("1 500").
+const ORDINAL_PREFIX_RE =
+  /(?:^|[\s(,;:-])(?:dot|lan|ky|giai\s+doan|thang|quy|so|phan|muc|goi|installment|stage|phase|tranche|month|quarter|part)$/;
+
 interface IndexedMoneyAmount extends ParsedMeetingMoneyAmount {
   index: number;
   endIndex: number;
@@ -821,6 +826,20 @@ function collectMeetingMoneyAmounts(rawText: string): IndexedMoneyAmount[] {
     let rawCur = groups.prefixCur ?? groups.scaleCur ?? groups.suffixCur;
 
     if (!rawNum) continue;
+
+    // Never merge an ordinal number after "đợt/lần/kỳ/giai đoạn/tháng/quý/installment/stage" into a space-grouped amount
+    // (e.g. "đợt 1 500 triệu" must parse as 500,000,000 rather than 1,500,000,000).
+    if (!groups.prefixCur && /\s/.test(rawNum)) {
+      const beforeOrdinal = normalizeAsciiCorpus(text.slice(Math.max(0, idx - 24), idx));
+      if (ORDINAL_PREFIX_RE.test(beforeOrdinal)) {
+        const firstSpace = rawNum.search(/\s/);
+        if (firstSpace > 0) {
+          MONEY_EXPRESSION_RE.lastIndex = idx + firstSpace;
+          continue;
+        }
+      }
+    }
+
     const base = parseCanonicalDecimalToken(rawNum);
     if (!base) continue;
 
@@ -1202,16 +1221,24 @@ function isExcludedClause(normClause: string): boolean {
   return false;
 }
 
-function findFirstCommitmentIndexInClause(clause: string): number {
+function findFirstPatternIndexInClause(clause: string, patterns: readonly RegExp[]): number {
   const norm = normalizeAsciiCorpus(clause);
   let best = -1;
-  for (const re of PAYMENT_COMMITMENT_PATTERNS) {
+  for (const re of patterns) {
     const m = re.exec(norm);
     if (m && (best === -1 || m.index < best)) {
       best = m.index;
     }
   }
   return best;
+}
+
+function findFirstCommitmentIndexInClause(clause: string): number {
+  return findFirstPatternIndexInClause(clause, PAYMENT_COMMITMENT_PATTERNS);
+}
+
+function findFirstExplicitFutureIndexInClause(clause: string): number {
+  return findFirstPatternIndexInClause(clause, EXPLICIT_FUTURE_COMMITMENT_PATTERNS);
 }
 
 interface AnalyzedCommitmentLine {
@@ -1261,6 +1288,23 @@ function selectCommittedMoneyAmount(committedClauses: readonly string[]): Parsed
   for (const clause of committedClauses) {
     const matches = collectMeetingMoneyAmounts(clause);
     if (matches.length === 0) continue;
+
+    const normClause = normalizeAsciiCorpus(clause);
+    // When a clause mentions BOTH an already-completed payment ("đã đặt cọc 50 triệu") AND a future commitment
+    // ("và sẽ thanh toán phần còn lại"), NEVER prefill the already-paid amount: accept ONLY amounts after the future verb.
+    if (COMPLETED_PAYMENT_PATTERNS.some((re) => re.test(normClause))) {
+      const futureVerbIdx = findFirstExplicitFutureIndexInClause(clause);
+      if (futureVerbIdx < 0) return null;
+      const postFutureMatches = matches.filter(
+        (m) => normalizeAsciiCorpus(clause.slice(0, m.index)).length >= futureVerbIdx,
+      );
+      if (postFutureMatches.length === 0) return null;
+      const postFutureUnique = selectUniqueMoneyFromMatches(postFutureMatches);
+      if (!postFutureUnique) return null;
+      perClauseSelections.push(postFutureUnique);
+      continue;
+    }
+
     const single = selectUniqueMoneyFromMatches(matches);
     if (single) {
       perClauseSelections.push(single);
@@ -1323,12 +1367,15 @@ export function extractMeetingPaymentPromises(input: {
     rawText: string;
     fallbackDueDate?: string | null | undefined;
   }) => {
-    const citedText = sanitizeBridgeText(candidate.rawText, 300);
-    if (!citedText) return;
-    const analyzed = analyzePaymentCommitmentLine(citedText);
+    // Analyze, parse money/currency/dates, and dedupe on the FULL sanitized text (up to RESULT_DECISION_MAX = 500 chars)
+    // so amounts or foreign currency tags straddling character 300 are never truncated; only truncate display `citedText`.
+    const fullText = sanitizeBridgeText(candidate.rawText);
+    if (!fullText) return;
+    const analyzed = analyzePaymentCommitmentLine(fullText);
     if (!analyzed) return;
 
-    const dedupeKey = normalizeAsciiCorpus(citedText);
+    const citedText = sliceCodePoints(fullText, 300);
+    const dedupeKey = normalizeAsciiCorpus(fullText);
     const existingIdx = seenNormalized.get(dedupeKey);
     const parsedMoney = selectCommittedMoneyAmount(analyzed.committedClauses);
     // Priority: deadline-cued date ("trước", "hạn", "by") -> structured server `whenDate` -> uncued full date -> other cued d/m.
@@ -1446,6 +1493,8 @@ export function buildPaymentPromiseInvoiceSearch(input: {
     ...(canPrefillVndUnitPrice ? { quantity: '1', unitPrice: input.promise.amount } : {}),
     ...(input.partyId ? { partyId: input.partyId } : {}),
     ...(input.buyerName ? { buyerName: sanitizeBridgeText(input.buyerName, 200) } : {}),
+    // Preserve `meeting_payment_promise` for ADR-0050 handoff tracking; Finance route banner copy (`sales-invoices.tsx`)
+    // is out of scope for this meetings-slice PR and tracked as a Finance follow-up.
     sourceKind: 'meeting_payment_promise',
   };
 
