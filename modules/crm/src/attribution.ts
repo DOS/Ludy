@@ -516,34 +516,22 @@ function makeGroupKey(fields: GroupKeyFields): string {
   ].join('\u0000');
 }
 
-interface LeadAggRow {
+interface FunnelGroupRevenueEntry {
+  currency: string;
+  revenue: string;
+  wonDeals: number;
+}
+
+interface FunnelGroupRow {
   source_kind: string;
   utm_source: string | null;
   utm_medium: string | null;
   utm_campaign: string | null;
   meta_ref_id: string | null;
   leads: number;
-}
-
-interface DealAggRow {
-  source_kind: string;
-  utm_source: string | null;
-  utm_medium: string | null;
-  utm_campaign: string | null;
-  meta_ref_id: string | null;
   deals: number;
   won_deals: number;
-}
-
-interface RevenueAggRow {
-  source_kind: string;
-  utm_source: string | null;
-  utm_medium: string | null;
-  utm_campaign: string | null;
-  meta_ref_id: string | null;
-  currency: string;
-  revenue: string;
-  won_deals: number;
+  revenue_entries: FunnelGroupRevenueEntry[] | string | null;
 }
 
 interface TotalRevenueRow {
@@ -557,6 +545,209 @@ interface AdsSpendLookupResult {
   accountSpend: Array<{ currency: string; spend: string }>;
   campaignSpend: Array<{ externalObjectId: string; objectName: string; currency: string; spend: string }>;
   adToCampaign?: Array<{ externalAdId: string; campaignExternalId: string; campaignName: string }>;
+}
+
+const PAID_UTM_MEDIUMS = new Set([
+  'cpc',
+  'ppc',
+  'paid',
+  'paid_social',
+  'paidsocial',
+  'paid_search',
+  'paidsearch',
+  'cpm',
+  'display',
+  'ads',
+  'ad',
+  'retargeting',
+]);
+
+const EXPLICIT_PAID_UTM_SOURCES = new Set(['meta_ads', 'facebook_ads', 'fb_ads', 'google_ads', 'tiktok_ads']);
+
+function isPaidEligibleBucket(bucket: {
+  sourceKind: AttributionSourceKind;
+  utmSource: string | null;
+  utmMedium: string | null;
+}): boolean {
+  if (bucket.sourceKind === 'meta_ads') return true;
+  if (bucket.sourceKind === 'email_campaign') return false;
+  const med = (bucket.utmMedium ?? '').trim().toLowerCase();
+  if (med && PAID_UTM_MEDIUMS.has(med)) return true;
+  const src = (bucket.utmSource ?? '').trim().toLowerCase();
+  return Boolean(src && EXPLICIT_PAID_UTM_SOURCES.has(src));
+}
+
+function parseRevenueEntries(raw: FunnelGroupRow['revenue_entries']): FunnelGroupRevenueEntry[] {
+  if (!raw) return [];
+  const parsed: unknown = typeof raw === 'string' ? JSON.parse(raw) : raw;
+  return Array.isArray(parsed) ? (parsed as FunnelGroupRevenueEntry[]) : [];
+}
+
+function queryFunnelGroups(
+  trx: QueryContext['trx'],
+  orgId: string,
+  model: AttributionModel,
+  fromDate: Date,
+  toDate: Date,
+  sourceKindFilter: AttributionSourceKind | null,
+  limit: number,
+) {
+  return sql<FunnelGroupRow>`
+    WITH canonical_touches AS (
+      SELECT DISTINCT ON (coalesce(p.duplicate_of, p.id))
+        coalesce(p.duplicate_of, p.id) AS canonical_party_id,
+        t.source_kind,
+        t.utm_source,
+        t.utm_medium,
+        t.utm_campaign,
+        CASE WHEN t.source_kind = 'meta_ads' AND t.utm_campaign IS NULL THEN t.source_ref_id ELSE NULL END AS meta_ref_id
+      FROM ludy_crm.attribution_touch t
+      JOIN ludy_kernel.party p
+        ON p.org_id = t.org_id
+       AND p.id = t.party_id
+      WHERE t.org_id = ${orgId}::uuid
+        AND t.deal_id IS NULL
+        AND t.touch_role = ${model}
+        AND t.touched_at >= ${fromDate}
+        AND t.touched_at <= ${toDate}
+      ORDER BY
+        coalesce(p.duplicate_of, p.id),
+        CASE WHEN ${model} = 'first' THEN t.touched_at END ASC,
+        CASE WHEN ${model} = 'last' THEN t.touched_at END DESC,
+        t.id ASC
+    ),
+    lead_agg AS (
+      SELECT
+        ct.source_kind,
+        ct.utm_source,
+        ct.utm_medium,
+        ct.utm_campaign,
+        ct.meta_ref_id,
+        pg_catalog.count(*)::int AS leads
+      FROM canonical_touches ct
+      WHERE (${sourceKindFilter}::text IS NULL OR ct.source_kind = ${sourceKindFilter}::text)
+      GROUP BY ct.source_kind, ct.utm_source, ct.utm_medium, ct.utm_campaign, ct.meta_ref_id
+    ),
+    deal_agg AS (
+      SELECT
+        coalesce(t.source_kind, 'direct') AS source_kind,
+        t.utm_source,
+        t.utm_medium,
+        t.utm_campaign,
+        CASE WHEN coalesce(t.source_kind, 'direct') = 'meta_ads' AND t.utm_campaign IS NULL THEN t.source_ref_id ELSE NULL END AS meta_ref_id,
+        pg_catalog.count(DISTINCT d.id)::int AS deals,
+        pg_catalog.count(DISTINCT CASE WHEN s.kind = 'won' THEN d.id END)::int AS won_deals
+      FROM ludy_crm.deal d
+      JOIN ludy_crm.pipeline_stage s
+        ON s.org_id = d.org_id
+       AND s.id = d.stage_id
+      LEFT JOIN ludy_crm.attribution_touch t
+        ON t.org_id = d.org_id
+       AND t.deal_id = d.id
+       AND t.touch_role = ${model}
+      WHERE d.org_id = ${orgId}::uuid
+        AND d.created_at >= ${fromDate}
+        AND d.created_at <= ${toDate}
+        AND (${sourceKindFilter}::text IS NULL OR coalesce(t.source_kind, 'direct') = ${sourceKindFilter}::text)
+      GROUP BY
+        coalesce(t.source_kind, 'direct'),
+        t.utm_source,
+        t.utm_medium,
+        t.utm_campaign,
+        CASE WHEN coalesce(t.source_kind, 'direct') = 'meta_ads' AND t.utm_campaign IS NULL THEN t.source_ref_id ELSE NULL END
+    ),
+    rev_per_curr AS (
+      SELECT
+        coalesce(t.source_kind, 'direct') AS source_kind,
+        t.utm_source,
+        t.utm_medium,
+        t.utm_campaign,
+        CASE WHEN coalesce(t.source_kind, 'direct') = 'meta_ads' AND t.utm_campaign IS NULL THEN t.source_ref_id ELSE NULL END AS meta_ref_id,
+        so.currency,
+        coalesce(pg_catalog.sum(so.total), 0)::text AS revenue,
+        pg_catalog.count(DISTINCT so.deal_id)::int AS won_deals
+      FROM ludy_crm.sales_order so
+      LEFT JOIN ludy_crm.attribution_touch t
+        ON t.org_id = so.org_id
+       AND t.deal_id = so.deal_id
+       AND t.touch_role = ${model}
+      WHERE so.org_id = ${orgId}::uuid
+        AND so.status = 'confirmed'
+        AND so.deal_id IS NOT NULL
+        AND coalesce(so.confirmed_at, so.created_at) >= ${fromDate}
+        AND coalesce(so.confirmed_at, so.created_at) <= ${toDate}
+        AND (${sourceKindFilter}::text IS NULL OR coalesce(t.source_kind, 'direct') = ${sourceKindFilter}::text)
+      GROUP BY
+        coalesce(t.source_kind, 'direct'),
+        t.utm_source,
+        t.utm_medium,
+        t.utm_campaign,
+        CASE WHEN coalesce(t.source_kind, 'direct') = 'meta_ads' AND t.utm_campaign IS NULL THEN t.source_ref_id ELSE NULL END,
+        so.currency
+    ),
+    rev_agg AS (
+      SELECT
+        r.source_kind,
+        r.utm_source,
+        r.utm_medium,
+        r.utm_campaign,
+        r.meta_ref_id,
+        pg_catalog.jsonb_agg(
+          pg_catalog.jsonb_build_object(
+            'currency', r.currency,
+            'revenue', r.revenue,
+            'wonDeals', r.won_deals
+          )
+          ORDER BY r.currency
+        ) AS revenue_entries
+      FROM rev_per_curr r
+      GROUP BY r.source_kind, r.utm_source, r.utm_medium, r.utm_campaign, r.meta_ref_id
+    ),
+    all_keys AS (
+      SELECT source_kind, utm_source, utm_medium, utm_campaign, meta_ref_id FROM lead_agg
+      UNION
+      SELECT source_kind, utm_source, utm_medium, utm_campaign, meta_ref_id FROM deal_agg
+      UNION
+      SELECT source_kind, utm_source, utm_medium, utm_campaign, meta_ref_id FROM rev_agg
+    )
+    SELECT
+      k.source_kind,
+      k.utm_source,
+      k.utm_medium,
+      k.utm_campaign,
+      k.meta_ref_id,
+      coalesce(l.leads, 0)::int AS leads,
+      coalesce(d.deals, 0)::int AS deals,
+      coalesce(d.won_deals, 0)::int AS won_deals,
+      coalesce(r.revenue_entries, '[]'::jsonb) AS revenue_entries
+    FROM all_keys k
+    LEFT JOIN lead_agg l
+      ON l.source_kind = k.source_kind
+     AND l.utm_source IS NOT DISTINCT FROM k.utm_source
+     AND l.utm_medium IS NOT DISTINCT FROM k.utm_medium
+     AND l.utm_campaign IS NOT DISTINCT FROM k.utm_campaign
+     AND l.meta_ref_id IS NOT DISTINCT FROM k.meta_ref_id
+    LEFT JOIN deal_agg d
+      ON d.source_kind = k.source_kind
+     AND d.utm_source IS NOT DISTINCT FROM k.utm_source
+     AND d.utm_medium IS NOT DISTINCT FROM k.utm_medium
+     AND d.utm_campaign IS NOT DISTINCT FROM k.utm_campaign
+     AND d.meta_ref_id IS NOT DISTINCT FROM k.meta_ref_id
+    LEFT JOIN rev_agg r
+      ON r.source_kind = k.source_kind
+     AND r.utm_source IS NOT DISTINCT FROM k.utm_source
+     AND r.utm_medium IS NOT DISTINCT FROM k.utm_medium
+     AND r.utm_campaign IS NOT DISTINCT FROM k.utm_campaign
+     AND r.meta_ref_id IS NOT DISTINCT FROM k.meta_ref_id
+    ORDER BY
+      coalesce(d.won_deals, 0) DESC,
+      coalesce(d.deals, 0) DESC,
+      coalesce(l.leads, 0) DESC,
+      k.source_kind ASC,
+      k.utm_source ASC NULLS FIRST,
+      k.utm_campaign ASC NULLS FIRST
+    LIMIT ${limit}
+  `.execute(trx);
 }
 
 function addCurrencyMap(
@@ -596,6 +787,54 @@ function sortSpendByCurrency(map: Map<string, DecimalValue>): AttributionCurrenc
     }));
 }
 
+function allocateSpendProportional(
+  totalSpend: DecimalValue,
+  weights: readonly DecimalValue[],
+): DecimalValue[] {
+  if (weights.length === 0) return [];
+  if (weights.length === 1) return [totalSpend];
+  const zero = money('0');
+  let weightSum = zero;
+  let lastPositiveIdx = -1;
+  for (let i = 0; i < weights.length; i++) {
+    const w = weights[i]!;
+    if (w.gt(0)) {
+      weightSum = weightSum.plus(w);
+      lastPositiveIdx = i;
+    }
+  }
+  if (weightSum.lte(0) || lastPositiveIdx < 0) {
+    const equalCount = new Decimal(weights.length);
+    const out: DecimalValue[] = [];
+    let allocated = zero;
+    for (let i = 0; i < weights.length; i++) {
+      if (i === weights.length - 1) {
+        out.push(totalSpend.minus(allocated));
+      } else {
+        const share = totalSpend.div(equalCount).toDecimalPlaces(2);
+        out.push(share);
+        allocated = allocated.plus(share);
+      }
+    }
+    return out;
+  }
+  const out: DecimalValue[] = [];
+  let allocated = zero;
+  for (let i = 0; i < weights.length; i++) {
+    const w = weights[i]!;
+    if (w.lte(0)) {
+      out.push(zero);
+    } else if (i === lastPositiveIdx) {
+      out.push(totalSpend.minus(allocated));
+    } else {
+      const share = totalSpend.times(w).div(weightSum).toDecimalPlaces(2);
+      out.push(share);
+      allocated = allocated.plus(share);
+    }
+  }
+  return out;
+}
+
 export async function loadAttributionReport(
   ctx: Pick<QueryContext, 'trx' | 'orgId' | 'installed' | 'query'>,
   input: { days: AttributionDays; model: AttributionModel; sourceKind?: AttributionSourceKind | undefined },
@@ -610,105 +849,8 @@ export async function loadAttributionReport(
   const sourceKindFilter = input.sourceKind ?? null;
   const sqlGroupLimit = ATTRIBUTION_REPORT_MAX_ROWS + 50;
 
-  const [leadsRes, dealsRes, revenueRes, totalLeadsRes, totalDealsRes, totalRevenueRes] = await Promise.all([
-    sql<LeadAggRow>`
-      WITH canonical_touches AS (
-        SELECT DISTINCT ON (coalesce(p.duplicate_of, p.id))
-          coalesce(p.duplicate_of, p.id) AS canonical_party_id,
-          t.source_kind,
-          t.utm_source,
-          t.utm_medium,
-          t.utm_campaign,
-          CASE WHEN t.source_kind = 'meta_ads' AND t.utm_campaign IS NULL THEN t.source_ref_id ELSE NULL END AS meta_ref_id
-        FROM ludy_crm.attribution_touch t
-        JOIN ludy_kernel.party p
-          ON p.org_id = t.org_id
-         AND p.id = t.party_id
-        WHERE t.org_id = ${ctx.orgId}::uuid
-          AND t.deal_id IS NULL
-          AND t.touch_role = ${input.model}
-          AND t.touched_at >= ${fromDate}
-          AND t.touched_at <= ${toDate}
-        ORDER BY
-          coalesce(p.duplicate_of, p.id),
-          CASE WHEN ${input.model} = 'first' THEN t.touched_at END ASC,
-          CASE WHEN ${input.model} = 'last' THEN t.touched_at END DESC,
-          t.id ASC
-      )
-      SELECT
-        ct.source_kind,
-        ct.utm_source,
-        ct.utm_medium,
-        ct.utm_campaign,
-        ct.meta_ref_id,
-        pg_catalog.count(*)::int AS leads
-      FROM canonical_touches ct
-      WHERE (${sourceKindFilter}::text IS NULL OR ct.source_kind = ${sourceKindFilter}::text)
-      GROUP BY ct.source_kind, ct.utm_source, ct.utm_medium, ct.utm_campaign, ct.meta_ref_id
-      ORDER BY leads DESC, ct.source_kind ASC
-      LIMIT ${sqlGroupLimit}
-    `.execute(ctx.trx),
-    sql<DealAggRow>`
-      SELECT
-        coalesce(t.source_kind, 'direct') AS source_kind,
-        t.utm_source,
-        t.utm_medium,
-        t.utm_campaign,
-        CASE WHEN coalesce(t.source_kind, 'direct') = 'meta_ads' AND t.utm_campaign IS NULL THEN t.source_ref_id ELSE NULL END AS meta_ref_id,
-        pg_catalog.count(DISTINCT d.id)::int AS deals,
-        pg_catalog.count(DISTINCT CASE WHEN s.kind = 'won' THEN d.id END)::int AS won_deals
-      FROM ludy_crm.deal d
-      JOIN ludy_crm.pipeline_stage s
-        ON s.org_id = d.org_id
-       AND s.id = d.stage_id
-      LEFT JOIN ludy_crm.attribution_touch t
-        ON t.org_id = d.org_id
-       AND t.deal_id = d.id
-       AND t.touch_role = ${input.model}
-      WHERE d.org_id = ${ctx.orgId}::uuid
-        AND d.created_at >= ${fromDate}
-        AND d.created_at <= ${toDate}
-        AND (${sourceKindFilter}::text IS NULL OR coalesce(t.source_kind, 'direct') = ${sourceKindFilter}::text)
-      GROUP BY
-        coalesce(t.source_kind, 'direct'),
-        t.utm_source,
-        t.utm_medium,
-        t.utm_campaign,
-        CASE WHEN coalesce(t.source_kind, 'direct') = 'meta_ads' AND t.utm_campaign IS NULL THEN t.source_ref_id ELSE NULL END
-      ORDER BY won_deals DESC, deals DESC, source_kind ASC
-      LIMIT ${sqlGroupLimit}
-    `.execute(ctx.trx),
-    sql<RevenueAggRow>`
-      SELECT
-        coalesce(t.source_kind, 'direct') AS source_kind,
-        t.utm_source,
-        t.utm_medium,
-        t.utm_campaign,
-        CASE WHEN coalesce(t.source_kind, 'direct') = 'meta_ads' AND t.utm_campaign IS NULL THEN t.source_ref_id ELSE NULL END AS meta_ref_id,
-        so.currency,
-        coalesce(pg_catalog.sum(so.total), 0)::text AS revenue,
-        pg_catalog.count(DISTINCT so.deal_id)::int AS won_deals
-      FROM ludy_crm.sales_order so
-      LEFT JOIN ludy_crm.attribution_touch t
-        ON t.org_id = so.org_id
-       AND t.deal_id = so.deal_id
-       AND t.touch_role = ${input.model}
-      WHERE so.org_id = ${ctx.orgId}::uuid
-        AND so.status = 'confirmed'
-        AND so.deal_id IS NOT NULL
-        AND coalesce(so.confirmed_at, so.created_at) >= ${fromDate}
-        AND coalesce(so.confirmed_at, so.created_at) <= ${toDate}
-        AND (${sourceKindFilter}::text IS NULL OR coalesce(t.source_kind, 'direct') = ${sourceKindFilter}::text)
-      GROUP BY
-        coalesce(t.source_kind, 'direct'),
-        t.utm_source,
-        t.utm_medium,
-        t.utm_campaign,
-        CASE WHEN coalesce(t.source_kind, 'direct') = 'meta_ads' AND t.utm_campaign IS NULL THEN t.source_ref_id ELSE NULL END,
-        so.currency
-      ORDER BY coalesce(pg_catalog.sum(so.total), 0) DESC, source_kind ASC
-      LIMIT ${sqlGroupLimit}
-    `.execute(ctx.trx),
+  const [groupsRes, totalLeadsRes, totalDealsRes, totalRevenueRes] = await Promise.all([
+    queryFunnelGroups(ctx.trx, ctx.orgId, input.model, fromDate, toDate, sourceKindFilter, sqlGroupLimit),
     sql<{ leads: number }>`
       WITH canonical_touches AS (
         SELECT DISTINCT ON (coalesce(p.duplicate_of, p.id))
@@ -829,6 +971,7 @@ export async function loadAttributionReport(
   }
 
   interface MutableBucket {
+    key: string;
     sourceKind: AttributionSourceKind;
     utmSource: string | null;
     utmMedium: string | null;
@@ -840,63 +983,143 @@ export async function loadAttributionReport(
     revenueMap: Map<string, { revenue: DecimalValue; wonDeals: number }>;
   }
 
-  const buckets = new Map<string, MutableBucket>();
-  const ensureBucket = (raw: {
-    source_kind: string;
-    utm_source: string | null;
-    utm_medium: string | null;
-    utm_campaign: string | null;
-    meta_ref_id?: string | null;
-  }): MutableBucket => {
-    const sourceKind: AttributionSourceKind = isAttributionSourceKind(raw.source_kind)
-      ? raw.source_kind
-      : 'direct';
-    // Resolve Meta ad source_ref_id -> campaign per ad before grouping so multi-campaign Meta Ads
-    // get exact per-campaign leads, deals, revenue, spend, and ROAS (and unmapped lead forms never borrow another campaign's spend).
-    let resolvedCampaign = raw.utm_campaign;
-    let campaignLookupKey: string | null = raw.utm_campaign ? raw.utm_campaign.trim().toLowerCase() : null;
-    if (sourceKind === 'meta_ads' && !resolvedCampaign && raw.meta_ref_id) {
-      const mapped = adIdToCampaign.get(raw.meta_ref_id.trim().toLowerCase());
-      if (mapped) {
-        resolvedCampaign = mapped.displayCampaign;
-        campaignLookupKey = mapped.lookupKey;
+  const buildBucketsFromRows = (rawRows: readonly FunnelGroupRow[]): Map<string, MutableBucket> => {
+    const map = new Map<string, MutableBucket>();
+    for (const raw of rawRows) {
+      const sourceKind: AttributionSourceKind = isAttributionSourceKind(raw.source_kind)
+        ? raw.source_kind
+        : 'direct';
+      let resolvedCampaign = raw.utm_campaign;
+      let campaignLookupKey: string | null = raw.utm_campaign ? raw.utm_campaign.trim().toLowerCase() : null;
+      if (sourceKind === 'meta_ads' && !resolvedCampaign && raw.meta_ref_id) {
+        const mapped = adIdToCampaign.get(raw.meta_ref_id.trim().toLowerCase());
+        if (mapped) {
+          resolvedCampaign = mapped.displayCampaign;
+          campaignLookupKey = mapped.lookupKey;
+        }
+      }
+      const fields: GroupKeyFields = {
+        sourceKind,
+        utmSource: raw.utm_source,
+        utmMedium: raw.utm_medium,
+        utmCampaign: resolvedCampaign,
+      };
+      const key = makeGroupKey(fields);
+      let bucket = map.get(key);
+      if (!bucket) {
+        bucket = {
+          key,
+          ...fields,
+          campaignLookupKey,
+          leads: 0,
+          deals: 0,
+          wonDeals: 0,
+          revenueMap: new Map(),
+        };
+        map.set(key, bucket);
+      } else if (!bucket.campaignLookupKey && campaignLookupKey) {
+        bucket.campaignLookupKey = campaignLookupKey;
+      }
+      bucket.leads += raw.leads;
+      bucket.deals += raw.deals;
+      bucket.wonDeals += raw.won_deals;
+      for (const rev of parseRevenueEntries(raw.revenue_entries)) {
+        addCurrencyMap(bucket.revenueMap, rev.currency, rev.revenue, rev.wonDeals);
       }
     }
-    const fields: GroupKeyFields = {
-      sourceKind,
-      utmSource: raw.utm_source,
-      utmMedium: raw.utm_medium,
-      utmCampaign: resolvedCampaign,
-    };
-    const key = makeGroupKey(fields);
-    let bucket = buckets.get(key);
-    if (!bucket) {
-      bucket = {
-        ...fields,
-        campaignLookupKey,
-        leads: 0,
-        deals: 0,
-        wonDeals: 0,
-        revenueMap: new Map(),
-      };
-      buckets.set(key, bucket);
-    } else if (!bucket.campaignLookupKey && campaignLookupKey) {
-      bucket.campaignLookupKey = campaignLookupKey;
-    }
-    return bucket;
+    return map;
   };
 
-  for (const row of leadsRes.rows) {
-    ensureBucket(row).leads += row.leads;
-  }
-  for (const row of dealsRes.rows) {
-    const bucket = ensureBucket(row);
-    bucket.deals += row.deals;
-    bucket.wonDeals += row.won_deals;
-  }
-  for (const row of revenueRes.rows) {
-    const bucket = ensureBucket(row);
-    addCurrencyMap(bucket.revenueMap, row.currency, row.revenue, row.won_deals);
+  const buckets = buildBucketsFromRows(groupsRes.rows);
+
+  const resolveCampaignEntry = (lookupKey: string | null): CampaignSpendEntry | undefined => {
+    if (!lookupKey) return undefined;
+    const byId = campaignSpendById.get(lookupKey);
+    if (byId) return byId;
+    const byName = campaignSpendByName.get(lookupKey);
+    if (byName && byName.size === 1) {
+      return [...byName.values()][0];
+    }
+    return undefined;
+  };
+
+  // Compute filter-invariant spend and ROAS across all paid-eligible buckets sharing a campaign before applying sourceKindFilter.
+  const bucketAdAllocation = new Map<
+    string,
+    { spendByCurrency: Map<string, DecimalValue>; roasByCurrency: Map<string, string | null> }
+  >();
+  const spendAllocatedToNonMetaSources = new Map<string, DecimalValue>();
+
+  if (hasConnectedAds) {
+    const allocationBuckets =
+      sourceKindFilter === null
+        ? buckets
+        : buildBucketsFromRows(
+            (await queryFunnelGroups(ctx.trx, ctx.orgId, input.model, fromDate, toDate, null, sqlGroupLimit)).rows,
+          );
+
+    const groupsByCampaign = new Map<string, { entry: CampaignSpendEntry; buckets: MutableBucket[] }>();
+    for (const b of allocationBuckets.values()) {
+      if (!isPaidEligibleBucket(b)) continue;
+      const entry = resolveCampaignEntry(b.campaignLookupKey);
+      if (!entry) continue;
+      let grp = groupsByCampaign.get(entry.canonicalKey);
+      if (!grp) {
+        grp = { entry, buckets: [] };
+        groupsByCampaign.set(entry.canonicalKey, grp);
+      }
+      grp.buckets.push(b);
+    }
+
+    for (const grp of groupsByCampaign.values()) {
+      grp.buckets.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+      const campHasAnyRevenue = grp.buckets.some((b) => b.revenueMap.size > 0);
+      for (const [curr, totalSpend] of [...grp.entry.byCurrency.entries()].sort(([a], [b]) =>
+        a < b ? -1 : a > b ? 1 : 0,
+      )) {
+        let totalCampRev = money('0');
+        const revWeights: DecimalValue[] = [];
+        const leadWeights: DecimalValue[] = [];
+        for (const b of grp.buckets) {
+          const revAmt = b.revenueMap.get(curr)?.revenue ?? money('0');
+          totalCampRev = totalCampRev.plus(revAmt);
+          revWeights.push(revAmt);
+          leadWeights.push(new Decimal(b.leads));
+        }
+
+        // Cross-currency safeguard: if the campaign earned revenue in another currency but 0 in spend currency,
+        // return null ROAS instead of misleading 0.00x.
+        let campRoas: string | null;
+        if (totalCampRev.gt(0)) {
+          campRoas = safeRoas(totalCampRev, totalSpend);
+        } else if (campHasAnyRevenue) {
+          campRoas = null;
+        } else {
+          campRoas = safeRoas(money('0'), totalSpend);
+        }
+
+        const shares = allocateSpendProportional(totalSpend, totalCampRev.gt(0) ? revWeights : leadWeights);
+        for (let i = 0; i < grp.buckets.length; i++) {
+          const b = grp.buckets[i]!;
+          const share = shares[i]!;
+          // When allocating by revenue across multiple buckets, skip buckets with zero share in this currency.
+          if (grp.buckets.length > 1 && totalCampRev.gt(0) && share.lte(0)) continue;
+          let alloc = bucketAdAllocation.get(b.key);
+          if (!alloc) {
+            alloc = { spendByCurrency: new Map(), roasByCurrency: new Map() };
+            bucketAdAllocation.set(b.key, alloc);
+          }
+          alloc.spendByCurrency.set(curr, (alloc.spendByCurrency.get(curr) ?? money('0')).plus(share));
+          alloc.roasByCurrency.set(curr, campRoas);
+          if (b.sourceKind !== 'meta_ads') {
+            spendAllocatedToNonMetaSources.set(
+              curr,
+              (spendAllocatedToNonMetaSources.get(curr) ?? money('0')).plus(share),
+            );
+          }
+        }
+      }
+    }
   }
 
   const totalRevenueMap = new Map<string, { revenue: DecimalValue; wonDeals: number }>();
@@ -920,39 +1143,22 @@ export async function loadAttributionReport(
     return ca < cb ? -1 : ca > cb ? 1 : 0;
   });
 
-  // Allocate each matched ad campaign's spend at most once across rows (highest-converting row first) to prevent double-counting.
-  // When multiple external campaigns share an identical display name, skip ambiguous name-only matching so ROAS is never overstated.
-  const allocatedCampaigns = new Set<string>();
   const filteredAdSpendMap = new Map<string, DecimalValue>();
   const allRows: AttributionChannelRow[] = [];
 
   for (const bucket of sortedBuckets) {
     const revenueByCurrency = sortRevenueByCurrency(bucket.revenueMap);
-    const matchedSpendMap = new Map<string, DecimalValue>();
-    if (hasConnectedAds && bucket.campaignLookupKey) {
-      let campaignEntry = campaignSpendById.get(bucket.campaignLookupKey);
-      if (!campaignEntry) {
-        const byName = campaignSpendByName.get(bucket.campaignLookupKey);
-        if (byName && byName.size === 1) {
-          campaignEntry = [...byName.values()][0];
-        }
+    const alloc = bucketAdAllocation.get(bucket.key);
+    const adSpendByCurrency = alloc ? sortSpendByCurrency(alloc.spendByCurrency) : [];
+    const roasByCurrency: AttributionCurrencyRoas[] = alloc
+      ? [...alloc.roasByCurrency.entries()]
+          .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+          .map(([currency, roas]) => ({ currency, roas }))
+      : [];
+    if (alloc) {
+      for (const [curr, amt] of alloc.spendByCurrency.entries()) {
+        filteredAdSpendMap.set(curr, (filteredAdSpendMap.get(curr) ?? money('0')).plus(amt));
       }
-      if (campaignEntry && !allocatedCampaigns.has(campaignEntry.canonicalKey)) {
-        allocatedCampaigns.add(campaignEntry.canonicalKey);
-        for (const [curr, amt] of campaignEntry.byCurrency.entries()) {
-          matchedSpendMap.set(curr, amt);
-          filteredAdSpendMap.set(curr, (filteredAdSpendMap.get(curr) ?? money('0')).plus(amt));
-        }
-      }
-    }
-    const adSpendByCurrency = sortSpendByCurrency(matchedSpendMap);
-    const roasByCurrency: AttributionCurrencyRoas[] = [];
-    for (const [curr, spendAmt] of [...matchedSpendMap.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
-      const revAmt = bucket.revenueMap.get(curr)?.revenue ?? money('0');
-      roasByCurrency.push({
-        currency: curr,
-        roas: safeRoas(revAmt, spendAmt),
-      });
     }
 
     allRows.push({
@@ -970,10 +1176,22 @@ export async function loadAttributionReport(
     });
   }
 
-  const sqlHitCap =
-    leadsRes.rows.length >= sqlGroupLimit ||
-    dealsRes.rows.length >= sqlGroupLimit ||
-    revenueRes.rows.length >= sqlGroupLimit;
+  // Under `meta_ads` filter, retain unmatched connected ad spend (so wasted spend with 0 leads is visible)
+  // while excluding spend already allocated to other paid source kinds (e.g. landing_page).
+  let effectiveTotalAdSpendMap = totalAdSpendMap;
+  if (sourceKindFilter === 'meta_ads') {
+    const metaTotalMap = new Map<string, DecimalValue>();
+    for (const [curr, amt] of totalAdSpendMap.entries()) {
+      const other = spendAllocatedToNonMetaSources.get(curr) ?? money('0');
+      const rem = amt.minus(other);
+      metaTotalMap.set(curr, rem.gt(0) ? rem : money('0'));
+    }
+    effectiveTotalAdSpendMap = metaTotalMap;
+  } else if (sourceKindFilter !== null) {
+    effectiveTotalAdSpendMap = filteredAdSpendMap;
+  }
+
+  const sqlHitCap = groupsRes.rows.length >= sqlGroupLimit;
   const truncated = allRows.length > ATTRIBUTION_REPORT_MAX_ROWS || sqlHitCap;
   const rows = allRows.length > ATTRIBUTION_REPORT_MAX_ROWS ? allRows.slice(0, ATTRIBUTION_REPORT_MAX_ROWS) : allRows;
 
@@ -989,7 +1207,7 @@ export async function loadAttributionReport(
       wonDeals: totalWonDeals,
       conversionPct: safeConversionPct(totalWonDeals, totalLeads),
       revenueByCurrency: sortRevenueByCurrency(totalRevenueMap),
-      adSpendByCurrency: sortSpendByCurrency(sourceKindFilter === null ? totalAdSpendMap : filteredAdSpendMap),
+      adSpendByCurrency: sortSpendByCurrency(effectiveTotalAdSpendMap),
     },
     rows,
     truncated,

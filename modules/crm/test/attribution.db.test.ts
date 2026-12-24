@@ -543,4 +543,129 @@ suite('CRM cross-channel attribution & UTM-to-revenue funnel on PostgreSQL (#123
     expect(convB.attribution?.utmSource).toBe('zalo');
     expect(convB.attribution?.utmCampaign).toBe('flash_sale');
   });
+
+  it('allocates campaign spend across paid source kinds filter-invariantly, excludes organic email reuse, and returns null ROAS on cross-currency mismatch', async () => {
+    const { orgId, owner, openStage, wonStage } = await seedOrg();
+
+    const makeWonDeal = async (opts: {
+      label: string;
+      sourceKind: 'landing_page' | 'meta_ads' | 'email_campaign';
+      utmSource?: string;
+      utmMedium?: string;
+      utmCampaign?: string;
+      sourceRefId?: string;
+      currency: 'VND' | 'USD';
+      amount: string;
+    }) => {
+      const party = await rt.execute<{ partyId: string }>(
+        'kernel.party.create',
+        { kind: 'person', name: `Multi ${opts.label}`, email: `multi-${opts.label.toLowerCase()}@attr.test` },
+        { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+      );
+      await workerRt.execute(
+        'crm.attribution.record',
+        {
+          partyId: party.partyId,
+          sourceKind: opts.sourceKind,
+          ...(opts.sourceRefId ? { sourceRefId: opts.sourceRefId } : {}),
+          ...(opts.utmSource ? { utmSource: opts.utmSource } : {}),
+          ...(opts.utmMedium ? { utmMedium: opts.utmMedium } : {}),
+          ...(opts.utmCampaign ? { utmCampaign: opts.utmCampaign } : {}),
+        },
+        { actor: SYSTEM, orgId, idempotencyKey: randomUUID() },
+      );
+      const deal = await rt.execute<Deal>(
+        'crm.deal.create',
+        { partyId: party.partyId, title: `Multi Deal ${opts.label}`, amount: opts.amount, currency: opts.currency, expectedClose: null, stageId: openStage.id },
+        { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+      );
+      await rt.execute(
+        'crm.deal.move',
+        { dealId: deal.id, version: deal.version, stageId: wonStage.id },
+        { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+      );
+      await createConfirmedOrder({ orgId, owner, dealId: deal.id, currency: opts.currency, unitPrice: opts.amount });
+    };
+
+    // Campaign `shared_tet` (10M VND spend) drives 20M VND via paid landing_page and 20M VND via meta_ads (total 40M -> 4.00x ROAS, 5M spend each).
+    await makeWonDeal({
+      label: 'PaidLP',
+      sourceKind: 'landing_page',
+      utmSource: 'facebook',
+      utmMedium: 'cpc',
+      utmCampaign: 'shared_tet',
+      currency: 'VND',
+      amount: '20000000',
+    });
+    await makeWonDeal({
+      label: 'MetaDirect',
+      sourceKind: 'meta_ads',
+      sourceRefId: 'ad-shared-1',
+      currency: 'VND',
+      amount: '20000000',
+    });
+    // Organic email campaign reusing `shared_tet` must NEVER receive Meta ad spend.
+    await makeWonDeal({
+      label: 'OrganicEmail',
+      sourceKind: 'email_campaign',
+      utmSource: 'newsletter',
+      utmMedium: 'email',
+      utmCampaign: 'shared_tet',
+      currency: 'VND',
+      amount: '50000000',
+    });
+    // Cross-currency campaign: USD ad spend driving VND revenue must yield null ROAS (not 0.00x).
+    await makeWonDeal({
+      label: 'CrossCurr',
+      sourceKind: 'meta_ads',
+      sourceRefId: 'ad-usd-1',
+      currency: 'VND',
+      amount: '15000000',
+    });
+
+    stubbedAdsSpend = {
+      hasConnectedAds: true,
+      accountSpend: [
+        { currency: 'USD', spend: '100' },
+        { currency: 'VND', spend: '10000000' },
+      ],
+      campaignSpend: [
+        { externalObjectId: 'camp-shared', objectName: 'shared_tet', currency: 'VND', spend: '10000000' },
+        { externalObjectId: 'camp-usd', objectName: 'usd_camp', currency: 'USD', spend: '100' },
+      ],
+      adToCampaign: [
+        { externalAdId: 'ad-shared-1', campaignExternalId: 'camp-shared', campaignName: 'shared_tet' },
+        { externalAdId: 'ad-usd-1', campaignExternalId: 'camp-usd', campaignName: 'usd_camp' },
+      ],
+    };
+
+    const full = await rt.query<AttributionReport>(
+      'crm.attribution.report',
+      { days: 30, model: 'first' },
+      { actor: asUser(owner), orgId },
+    );
+    const lpRow = full.rows.find((r) => r.sourceKind === 'landing_page' && r.utmCampaign === 'shared_tet')!;
+    const metaRow = full.rows.find((r) => r.sourceKind === 'meta_ads' && r.utmCampaign === 'shared_tet')!;
+    const emailRow = full.rows.find((r) => r.sourceKind === 'email_campaign' && r.utmCampaign === 'shared_tet')!;
+    const crossRow = full.rows.find((r) => r.sourceKind === 'meta_ads' && r.utmCampaign === 'usd_camp')!;
+
+    expect(lpRow.adSpendByCurrency).toEqual([{ currency: 'VND', spend: '5000000' }]);
+    expect(lpRow.roasByCurrency).toEqual([{ currency: 'VND', roas: '4.00' }]);
+    expect(metaRow.adSpendByCurrency).toEqual([{ currency: 'VND', spend: '5000000' }]);
+    expect(metaRow.roasByCurrency).toEqual([{ currency: 'VND', roas: '4.00' }]);
+    expect(emailRow.adSpendByCurrency).toEqual([]);
+    expect(emailRow.roasByCurrency).toEqual([]);
+    expect(crossRow.adSpendByCurrency).toEqual([{ currency: 'USD', spend: '100' }]);
+    expect(crossRow.roasByCurrency).toEqual([{ currency: 'USD', roas: null }]);
+
+    // Filter-invariance: filtering by landing_page still allocates only 5M (not full 10M) and keeps 4.00x ROAS.
+    const lpOnly = await rt.query<AttributionReport>(
+      'crm.attribution.report',
+      { days: 30, model: 'first', sourceKind: 'landing_page' },
+      { actor: asUser(owner), orgId },
+    );
+    expect(lpOnly.totals.adSpendByCurrency).toEqual([{ currency: 'VND', spend: '5000000' }]);
+    expect(lpOnly.rows[0]?.adSpendByCurrency).toEqual([{ currency: 'VND', spend: '5000000' }]);
+    expect(lpOnly.rows[0]?.roasByCurrency).toEqual([{ currency: 'VND', roas: '4.00' }]);
+  });
 });
