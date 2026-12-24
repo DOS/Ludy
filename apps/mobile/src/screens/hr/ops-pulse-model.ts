@@ -504,10 +504,19 @@ export type ActionFeedNavigationTarget =
     }
   | { kind: 'web-only'; guidanceKey: MessageKey };
 
-export function extractGuidedPayrollRunIdFromHref(href: string): string | null {
-  const queryStart = href.indexOf('?');
+const GUIDED_PAYROLL_UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function extractGuidedPayrollRunIdFromHref(href: string | null | undefined): string | null {
+  if (typeof href !== 'string') return null;
+  const trimmed = href.trim();
+  if (!trimmed.startsWith('/') || trimmed.startsWith('//')) return null;
+  const withoutHash = trimmed.split('#')[0] ?? '';
+  const queryStart = withoutHash.indexOf('?');
   if (queryStart === -1) return null;
-  const query = href.slice(queryStart + 1).split('#')[0] ?? '';
+  const path = withoutHash.slice(0, queryStart);
+  if (path !== '/hr/payroll' && !path.startsWith('/hr/payroll/')) return null;
+  const query = withoutHash.slice(queryStart + 1);
   for (const part of query.split('&')) {
     const eq = part.indexOf('=');
     if (eq === -1) continue;
@@ -515,7 +524,7 @@ export function extractGuidedPayrollRunIdFromHref(href: string): string | null {
     if (key !== 'runId') continue;
     try {
       const val = decodeURIComponent(part.slice(eq + 1)).trim();
-      return val.length > 0 && val.length <= 80 ? val : null;
+      return GUIDED_PAYROLL_UUID_RE.test(val) ? val : null;
     } catch {
       return null;
     }

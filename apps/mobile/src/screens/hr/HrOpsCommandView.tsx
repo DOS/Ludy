@@ -249,6 +249,7 @@ export function HrOpsCommandView(props: HrOpsCommandViewProps) {
   }
 
   function handleSelectPill(next: HrOpsPill) {
+    setGuidedPayrollFocus(null);
     if (activePill === 'pulse' && next !== 'pulse') {
       purgeOpsBranchCostQueries(qc);
       purgeBudgetForecastQueries(qc);

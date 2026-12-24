@@ -108,6 +108,9 @@ export type HrPayrollGuidedBriefResult = Awaited<
 export type HrPayrollRunApproveResult = Awaited<
   ReturnType<LudyClient['hr']['payroll']['runs']['approve']>
 >;
+export type HrPayslipEmailSendResult = Awaited<
+  ReturnType<LudyClient['hr']['payroll']['payslips']['emailSend']>
+>;
 
 export const HR_GUIDED_PAYROLL_STEPS = [1, 2, 3] as const;
 export type HrGuidedPayrollStep = (typeof HR_GUIDED_PAYROLL_STEPS)[number];
@@ -1452,6 +1455,9 @@ export function buildGuidedPayrollSyncAllInput(params?: {
   | { ok: false; reason: 'invalid-month' } {
   const runId = params?.runId?.trim() ?? '';
   const month = params?.month?.trim() ?? '';
+  if (!runId && !month) {
+    return { ok: false, reason: 'invalid-month' };
+  }
   if (month.length > 0 && !isValidPayrollMonth(month)) {
     return { ok: false, reason: 'invalid-month' };
   }
@@ -1467,6 +1473,74 @@ export function buildGuidedPayrollSyncAllInput(params?: {
       ...(workingDays ? { workingDays } : {}),
     },
   };
+}
+
+export function buildRetryFailedPayslipEmailsInput(runId: string):
+  | { ok: true; payload: { runId: string; noticeKind: 'payslip'; resendFailed: true } }
+  | { ok: false; reason: 'invalid-run-id' } {
+  const trimmed = runId.trim();
+  if (!trimmed) {
+    return { ok: false, reason: 'invalid-run-id' };
+  }
+  return {
+    ok: true,
+    payload: {
+      runId: trimmed,
+      noticeKind: 'payslip',
+      resendFailed: true,
+    },
+  };
+}
+
+export function mapRetryFailedEmailResultToPublishSummary(
+  res: HrPayslipEmailSendResult,
+  month: string,
+): HrPayrollGuidedPublishPayslipsResult {
+  return {
+    runId: res.runId,
+    month,
+    receiptsPublished: 0,
+    receiptsAlreadyPublished: 0,
+    emailsQueued: res.queuedCount,
+    emailsAlreadySent: res.skippedAlreadySentCount,
+    emailsSkippedNoEmail: res.skippedNoEmailCount,
+    emailsSkippedInFlight: res.skippedInFlightCount,
+    emailsSkippedFailed: res.skippedFailedCount,
+    emailsSuppressed: res.suppressedCount,
+    chatQueued: 0,
+    chatAlreadyNotified: 0,
+    chatOptedIn: 0,
+  };
+}
+
+export interface GuidedFlagAckTarget {
+  runId: string;
+  fingerprint: string;
+}
+
+export function isGuidedFlagAckValid(
+  ack: GuidedFlagAckTarget | null,
+  runId: string | null | undefined,
+  fingerprint: string | null | undefined,
+): boolean {
+  if (!ack || !runId || !fingerprint) return false;
+  return ack.runId === runId && ack.fingerprint === fingerprint;
+}
+
+export function canRefreshPayrollClose(params: {
+  gateUnlocked: boolean;
+  isReadOnly: boolean;
+  syncBusy: boolean;
+  publishBusy: boolean;
+  approveBusy: boolean;
+}): boolean {
+  return (
+    params.gateUnlocked &&
+    !params.isReadOnly &&
+    !params.syncBusy &&
+    !params.publishBusy &&
+    !params.approveBusy
+  );
 }
 
 export function buildGuidedPayrollPublishPayslipsInput(params: {

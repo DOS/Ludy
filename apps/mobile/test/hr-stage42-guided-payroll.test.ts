@@ -25,6 +25,7 @@ import {
   loadHrGuidedPayrollAiStatus,
   loadHrGuidedPayrollState,
   publishHrGuidedPayslips,
+  retryFailedHrPayslipEmails,
   runHrGuidedPayrollBrief,
   runHrGuidedPayrollSyncAll,
 } from '../src/screens/hr/payroll-close-actions.ts';
@@ -36,6 +37,8 @@ import {
   buildGuidedPayrollStateInput,
   buildGuidedPayrollSyncAllInput,
   buildGuidedSourceItems,
+  buildRetryFailedPayslipEmailsInput,
+  canRefreshPayrollClose,
   classifyPayrollCloseError,
   countGuidedRetryableEmailFailures,
   evictStaleRunGuidedPayrollQueries,
@@ -56,8 +59,10 @@ import {
   hrGuidedPayrollAiStatusQueryKey,
   hrGuidedPayrollScopeKey,
   hrGuidedPayrollStateQueryKey,
+  isGuidedFlagAckValid,
   isGuidedVarianceOutlier,
   isTenantCurrent,
+  mapRetryFailedEmailResultToPublishSummary,
   payrollCloseFailureMessageKey,
   purgeGuidedPayrollQueries,
   purgeGuidedPayrollQueriesForTrigger,
@@ -87,6 +92,7 @@ interface HrStage42ContractExports {
   zHrPayrollGuidedBriefAsk: ContractSchema;
   zHrPayrollGuidedBriefResult: ContractSchema;
   zHrRunApprove: ContractSchema;
+  zHrPayslipEmailSend: ContractSchema;
 }
 
 interface PackageManifest {
@@ -182,7 +188,7 @@ function makeGuidedState(
         {
           employeeId: EMP_ID_2,
           displayName: 'Tran Gia Bao',
-          payrollBlockingMissing: ['bank_account'],
+          payrollBlockingMissing: ['bankPayout'],
           completenessDone: 3,
           completenessTotal: 4,
         },
@@ -409,6 +415,25 @@ describe('Stage 42 S42-4: Contract Zod Schema Sync (@ludy/kernel-contract)', () 
     if (syncInput.ok) {
       expect(contract.zHrPayrollGuidedSyncAllInput.safeParse(syncInput.payload).success).toBe(true);
     }
+    expect(buildGuidedPayrollSyncAllInput({})).toEqual({
+      ok: false,
+      reason: 'invalid-month',
+    });
+
+    const retryEmailInput = buildRetryFailedPayslipEmailsInput(RUN_ID_A);
+    expect(retryEmailInput.ok).toBe(true);
+    if (retryEmailInput.ok) {
+      expect(retryEmailInput.payload).toEqual({
+        runId: RUN_ID_A,
+        noticeKind: 'payslip',
+        resendFailed: true,
+      });
+      expect(contract.zHrPayslipEmailSend.safeParse(retryEmailInput.payload).success).toBe(true);
+    }
+    expect(buildRetryFailedPayslipEmailsInput('  ')).toEqual({
+      ok: false,
+      reason: 'invalid-run-id',
+    });
 
     const publishDefault = buildGuidedPayrollPublishPayslipsInput({ runId: RUN_ID_A });
     expect(publishDefault.ok).toBe(true);
@@ -594,7 +619,17 @@ describe('Stage 42 S42-4: RBAC, Biometric/Offline 0-RPC Guards, MFA Approve & Pu
     const brief = vi.fn(async () =>
       buildDeterministicGuidedPayrollBrief({ state: makeGuidedState(), locale: 'vi' }),
     );
-    const approve = vi.fn(async () => ({ id: RUN_ID_A, status: 'approved' as const }));
+    const approve = vi.fn(async () => ({ runId: RUN_ID_A }));
+    const emailSend = vi.fn(async () => ({
+      runId: RUN_ID_A,
+      noticeKind: 'payslip' as const,
+      queuedCount: 1,
+      skippedAlreadySentCount: 1,
+      skippedInFlightCount: 0,
+      skippedFailedCount: 0,
+      skippedNoEmailCount: 0,
+      suppressedCount: 0,
+    }));
     const publishPayslips = vi.fn(
       async (): Promise<HrPayrollGuidedPublishPayslipsResult> => ({
         runId: RUN_ID_A,
@@ -617,10 +652,11 @@ describe('Stage 42 S42-4: RBAC, Biometric/Offline 0-RPC Guards, MFA Approve & Pu
         payroll: {
           guided: { state, aiStatus, syncAll, brief, publishPayslips },
           runs: { approve },
+          payslips: { emailSend },
         },
       },
     } as unknown as LudyClient;
-    return { client, state, aiStatus, syncAll, brief, approve, publishPayslips };
+    return { client, state, aiStatus, syncAll, brief, approve, publishPayslips, emailSend };
   }
 
   it('blocks non-owner/admin, locked biometric gate, and offline mode with 0 RPC calls across all 6 guided actions', async () => {
@@ -639,6 +675,7 @@ describe('Stage 42 S42-4: RBAC, Biometric/Offline 0-RPC Guards, MFA Approve & Pu
           .ok,
       ).toBe(false);
       expect((await publishHrGuidedPayslips(deps, { runId: RUN_ID_A }, role)).ok).toBe(false);
+      expect((await retryFailedHrPayslipEmails(deps, RUN_ID_A, role)).ok).toBe(false);
     }
 
     const lockedDeps = { client: mocks.client, isOffline: false, isGateUnlocked: () => false };
@@ -658,6 +695,10 @@ describe('Stage 42 S42-4: RBAC, Biometric/Offline 0-RPC Guards, MFA Approve & Pu
       ),
     ).toEqual({ ok: false, reason: 'biometric-locked' });
     expect(await publishHrGuidedPayslips(lockedDeps, { runId: RUN_ID_A }, 'owner')).toEqual({
+      ok: false,
+      reason: 'biometric-locked',
+    });
+    expect(await retryFailedHrPayslipEmails(lockedDeps, RUN_ID_A, 'owner')).toEqual({
       ok: false,
       reason: 'biometric-locked',
     });
@@ -689,6 +730,10 @@ describe('Stage 42 S42-4: RBAC, Biometric/Offline 0-RPC Guards, MFA Approve & Pu
       ok: false,
       reason: 'offline',
     });
+    expect(await retryFailedHrPayslipEmails(offlineDeps, RUN_ID_A, 'owner')).toEqual({
+      ok: false,
+      reason: 'offline',
+    });
 
     expect(mocks.state).not.toHaveBeenCalled();
     expect(mocks.aiStatus).not.toHaveBeenCalled();
@@ -696,6 +741,7 @@ describe('Stage 42 S42-4: RBAC, Biometric/Offline 0-RPC Guards, MFA Approve & Pu
     expect(mocks.brief).not.toHaveBeenCalled();
     expect(mocks.approve).not.toHaveBeenCalled();
     expect(mocks.publishPayslips).not.toHaveBeenCalled();
+    expect(mocks.emailSend).not.toHaveBeenCalled();
   });
 
   it('runs Sync All -> MFA Step-Up Approve -> Batch Publish -> Failed-Email Retry cleanly and classifies CAS/compliance errors', async () => {
@@ -745,19 +791,65 @@ describe('Stage 42 S42-4: RBAC, Biometric/Offline 0-RPC Guards, MFA Approve & Pu
       expect(countGuidedRetryableEmailFailures(pubRes.value, makeGuidedState())).toBe(1);
     }
 
-    // Retry only failed emails (publishReceipts: false, sendEmails: true, notifyChat: false)
-    const retryRes = await publishHrGuidedPayslips(
-      deps,
-      { runId: RUN_ID_A, publishReceipts: false, sendEmails: true, notifyChat: false },
-      'owner',
-    );
+    // Retry only failed emails via hr.payroll.payslips.emailSend({ resendFailed: true })
+    const retryRes = await retryFailedHrPayslipEmails(deps, RUN_ID_A, 'owner');
     expect(retryRes.ok).toBe(true);
-    expect(mocks.publishPayslips).toHaveBeenLastCalledWith({
+    expect(mocks.emailSend).toHaveBeenCalledWith({
       runId: RUN_ID_A,
-      publishReceipts: false,
-      sendEmails: true,
-      notifyChat: false,
+      noticeKind: 'payslip',
+      resendFailed: true,
     });
+    if (retryRes.ok) {
+      const mapped = mapRetryFailedEmailResultToPublishSummary(retryRes.value, '2026-12');
+      expect(mapped.emailsQueued).toBe(1);
+      expect(mapped.emailsAlreadySent).toBe(1);
+      expect(mapped.emailsSkippedFailed).toBe(0);
+    }
+
+    // Compliance-flag ack is bound to (runId, fingerprint) and invalidates when either changes
+    const ack = { runId: RUN_ID_A, fingerprint: VALID_FINGERPRINT };
+    expect(isGuidedFlagAckValid(ack, RUN_ID_A, VALID_FINGERPRINT)).toBe(true);
+    expect(isGuidedFlagAckValid(ack, RUN_ID_A, '0'.repeat(64))).toBe(false);
+    expect(isGuidedFlagAckValid(ack, RUN_ID_B, VALID_FINGERPRINT)).toBe(false);
+    expect(isGuidedFlagAckValid(null, RUN_ID_A, VALID_FINGERPRINT)).toBe(false);
+
+    // Refresh guard prevents bumping epoch while a guided mutation is in flight
+    expect(
+      canRefreshPayrollClose({
+        gateUnlocked: true,
+        isReadOnly: false,
+        syncBusy: false,
+        publishBusy: false,
+        approveBusy: false,
+      }),
+    ).toBe(true);
+    expect(
+      canRefreshPayrollClose({
+        gateUnlocked: true,
+        isReadOnly: false,
+        syncBusy: true,
+        publishBusy: false,
+        approveBusy: false,
+      }),
+    ).toBe(false);
+    expect(
+      canRefreshPayrollClose({
+        gateUnlocked: true,
+        isReadOnly: false,
+        syncBusy: false,
+        publishBusy: true,
+        approveBusy: false,
+      }),
+    ).toBe(false);
+    expect(
+      canRefreshPayrollClose({
+        gateUnlocked: true,
+        isReadOnly: false,
+        syncBusy: false,
+        publishBusy: false,
+        approveBusy: true,
+      }),
+    ).toBe(false);
 
     // Error classifications for approve/sync
     const errorMatrix: ReadonlyArray<[string, number, string]> = [
@@ -963,7 +1055,7 @@ describe('Stage 42 S42-4: Ops Pulse Watch Mapping Without Altering HR_OPS_PILLS'
       resolveActionFeedNavigation(
         {
           id: 'hr-guided-payroll-ready-to-review',
-          href: `/hr/payroll?run=${RUN_ID_A}&step=2`,
+          href: `/hr/payroll?mode=guided&step=2&runId=${RUN_ID_A}`,
         },
         { canOpenTeam: true },
       ),
@@ -979,7 +1071,7 @@ describe('Stage 42 S42-4: Ops Pulse Watch Mapping Without Altering HR_OPS_PILLS'
       resolveActionFeedNavigation(
         {
           id: 'hr-guided-payroll-payslips-unpublished',
-          href: `/hr/payroll?run=${RUN_ID_A}&step=3`,
+          href: `/hr/payroll?mode=guided&step=3&runId=${RUN_ID_A}`,
         },
         { canOpenTeam: false },
       ),
@@ -992,9 +1084,16 @@ describe('Stage 42 S42-4: Ops Pulse Watch Mapping Without Altering HR_OPS_PILLS'
     });
 
     // Reject unsafe or malformed hrefs without throwing
-    expect(extractGuidedPayrollRunIdFromHref('https://evil.example/hr/payroll?run=' + RUN_ID_A)).toBeNull();
-    expect(extractGuidedPayrollRunIdFromHref('/hr/payroll?run=not-a-uuid')).toBeNull();
+    expect(
+      extractGuidedPayrollRunIdFromHref('https://evil.example/hr/payroll?runId=' + RUN_ID_A),
+    ).toBeNull();
+    expect(
+      extractGuidedPayrollRunIdFromHref('//evil.example/hr/payroll?runId=' + RUN_ID_A),
+    ).toBeNull();
+    expect(extractGuidedPayrollRunIdFromHref('/other/path?runId=' + RUN_ID_A)).toBeNull();
+    expect(extractGuidedPayrollRunIdFromHref('/hr/payroll?runId=not-a-uuid')).toBeNull();
     expect(extractGuidedPayrollRunIdFromHref(null)).toBeNull();
+    expect(extractGuidedPayrollRunIdFromHref(undefined)).toBeNull();
 
     // Existing payroll watch routing remains unchanged
     expect(

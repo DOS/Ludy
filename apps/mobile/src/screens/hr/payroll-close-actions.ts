@@ -24,6 +24,7 @@ import {
   buildPayrollCloseHubReadInput,
   buildPayrollRunIdInput,
   buildPayrollRunsListInput,
+  buildRetryFailedPayslipEmailsInput,
   buildSelfAttendancePayInput,
   canAccessPayrollClose,
   classifyPayrollCloseError,
@@ -43,6 +44,7 @@ import {
   type HrPayrollRunApproveResult,
   type HrPayrollRunListResult,
   type HrPayrollVietQrList,
+  type HrPayslipEmailSendResult,
   type HrSelfAttendancePayResult,
   type PayrollCloseFailureReason,
 } from './payroll-close-model.ts';
@@ -391,6 +393,26 @@ export async function publishHrGuidedPayslips(
   if (!built.ok) return { ok: false, reason: built.reason };
   try {
     const value = await deps.client.hr.payroll.guided.publishPayslips(built.payload);
+    return { ok: true, value };
+  } catch (error) {
+    return mapPayrollCloseError(error, deps.onKernelError);
+  }
+}
+
+export async function retryFailedHrPayslipEmails(
+  deps: PayrollCloseActionDeps,
+  runId: string,
+  role?: OrgRole,
+): Promise<PayrollCloseActionOutcome<HrPayslipEmailSendResult>> {
+  if (role !== undefined && !canAccessPayrollClose(role)) {
+    return { ok: false, reason: 'forbidden' };
+  }
+  const blocked = guardGateAndNetwork<HrPayslipEmailSendResult>(deps);
+  if (blocked) return blocked;
+  const built = buildRetryFailedPayslipEmailsInput(runId);
+  if (!built.ok) return { ok: false, reason: built.reason };
+  try {
+    const value = await deps.client.hr.payroll.payslips.emailSend(built.payload);
     return { ok: true, value };
   } catch (error) {
     return mapPayrollCloseError(error, deps.onKernelError);

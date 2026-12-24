@@ -4,7 +4,7 @@
 // Step 3 1-Tap MFA Approve, Batch Payslip Publish with failed-email retry & Payout Handoff).
 // Rendered strictly inside the biometric-gated HrPayrollCloseSection (memory-only, 0 offline RPCs).
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, ScrollView, Text, View } from 'react-native';
 import { t } from '../../runtime.ts';
 import {
@@ -189,6 +189,12 @@ export function HrGuidedPayrollWizardCard(props: HrGuidedPayrollWizardCardProps)
   const [outliersOnly, setOutliersOnly] = useState(true);
   const [expandedRowEmployeeId, setExpandedRowEmployeeId] = useState<string | null>(null);
 
+  const stateRunId = state?.inputs.run.runId ?? '';
+  useEffect(() => {
+    setExpandedRowEmployeeId(null);
+    setOutliersOnly(true);
+  }, [stateRunId]);
+
   const effectivePack = state?.inputs.run.localizationPack ?? localizationPack;
   const isGlobal = isGlobalHrPack(effectivePack);
   const effectiveCurrency = state?.inputs.run.currency || currency;
@@ -211,6 +217,7 @@ export function HrGuidedPayrollWizardCard(props: HrGuidedPayrollWizardCardProps)
   const retryableEmailFailures = countGuidedRetryableEmailFailures(publishResult, state);
   const runMeta = state?.inputs.run ?? null;
   const hasRun = Boolean(runMeta?.runId);
+  const isRunApproved = runMeta?.status === 'approved';
   const isRunApprovedOrLater =
     runMeta?.status === 'approved' || runMeta?.status === 'paid' || runMeta?.status === 'closed';
   const showStaleReloadBtn =
@@ -290,6 +297,16 @@ export function HrGuidedPayrollWizardCard(props: HrGuidedPayrollWizardCardProps)
         </Banner>
       ) : state ? (
         <>
+          {errorReason ? (
+            <Banner tone="danger">
+              <Body tone="danger">{t(payrollCloseFailureMessageKey(errorReason))}</Body>
+              <SecondaryButton
+                label={t('hr.payrollClose.guided.step3.reloadStaleBtn')}
+                disabled={isReadOnly}
+                onPress={onReloadState}
+              />
+            </Banner>
+          ) : null}
           {activeStep === 1 ? (
             <View style={{ gap: 10 }}>
               <Text style={[styles.cardTitle, { color: palette.text }]}>
@@ -879,10 +896,10 @@ export function HrGuidedPayrollWizardCard(props: HrGuidedPayrollWizardCardProps)
                             </Body>
                           </Banner>
                         ) : null}
-                        {state.finalize.requiresFlagAck && state.finalize.flaggedCount > 0 ? (
+                        {state.finalize.requiresFlagAck ? (
                           <CheckboxRow
                             label={t('hr.payrollClose.guided.step3.flagAckLabel', {
-                              count: String(state.finalize.flaggedCount),
+                              count: String(Math.max(1, state.finalize.flaggedCount)),
                             })}
                             checked={acceptFlags}
                             disabled={isReadOnly || approveBusy}
@@ -1071,7 +1088,7 @@ export function HrGuidedPayrollWizardCard(props: HrGuidedPayrollWizardCardProps)
                     {state.finalize.payout.showVietQr && !isGlobal && onOpenVietQr ? (
                       <SecondaryButton
                         label={t('hr.payrollClose.guided.step3.openVietQrBtn')}
-                        disabled={isReadOnly || !isRunApprovedOrLater}
+                        disabled={isReadOnly || !isRunApproved}
                         onPress={onOpenVietQr}
                       />
                     ) : isGlobal ? (
