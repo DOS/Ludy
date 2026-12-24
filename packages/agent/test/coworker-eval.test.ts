@@ -1977,6 +1977,14 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    hrJobPayChangeBrief: async () => ({
+      output: {
+        summary: 'The raise for E1 takes effect on 2026-10-01: gross pay goes from 4000.00 USD to 5000.00 USD.',
+        highlights: ['E1 moves from D1 to D2 and gross pay rises by 25.00%.'],
+        nextActions: ['Review the change for E1 before approval.'],
+      },
+      usage: zeroUsage,
+    }),
   });
 
   return createCoworkerEvalRuntime(STUB_CONFIG, {

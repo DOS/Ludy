@@ -53,6 +53,7 @@ import { loadStaffExpenseWatchesForScope } from './staff-expenses.ts';
 import { loadCommissionWatchesForScope } from './sales-commission.ts';
 import { loadBudgetWatchesForScope } from './payroll-budget.ts';
 import { loadGuidedPayrollTodayWatchSignals } from './payroll-guided.ts';
+import { loadJobPayChangeTodayWatchSignals } from './job-pay-changes.ts';
 import { loadUpcomingCelebrations } from './team-directory.ts';
 import { loadManagedLocationSet } from './work-locations.ts';
 
@@ -1177,6 +1178,34 @@ export async function hrTodayItemsForManager(
       count: guidedWatches.payslipsUnpublished.count,
       severity: 'warn',
       href: `/hr/payroll?mode=guided&step=3&runId=${guidedWatches.payslipsUnpublished.runId}`,
+    });
+  }
+
+  // Stage 43 S43-2 (#12519): 2 content-free Vy watches on job and pay changes (counts and one date, no name, title or amount).
+  const changeWatches = await loadJobPayChangeTodayWatchSignals(ctx, todayVn);
+  if (changeWatches.pendingApprovalCount > 0) {
+    items.push({
+      app: 'hr',
+      kind: 'flag',
+      id: 'hr-job-pay-change-pending-approval',
+      title: hrTitle('jobPayChangePendingApproval', { count: changeWatches.pendingApprovalCount }),
+      count: changeWatches.pendingApprovalCount,
+      severity: 'warn',
+      href: '/hr/employees?tab=approvals&section=job_pay_changes',
+    });
+  }
+  if (changeWatches.scheduledDueCount > 0) {
+    items.push({
+      app: 'hr',
+      kind: 'flag',
+      id: 'hr-job-pay-change-scheduled-due',
+      title: hrTitle('jobPayChangeScheduledDue', { count: changeWatches.scheduledDueCount }),
+      count: changeWatches.scheduledDueCount,
+      severity: 'warn',
+      ...(changeWatches.scheduledDueSince !== null
+        ? { dueAt: `${changeWatches.scheduledDueSince}${HR_DUE_TIME}` }
+        : {}),
+      href: '/hr/employees?tab=directory&filter=scheduled_changes',
     });
   }
 
