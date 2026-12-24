@@ -388,11 +388,13 @@ describe('VoucherPrintSheet Global & VN parity (#12382)', () => {
       for (let i = 0; i < 6; i += 1) await Promise.resolve();
     });
     expect(body.querySelector('[data-testid="voucher-print-sheet"]')).not.toBeNull();
-    // Switch slug before the 50ms print timer fires -> must cancel timer and unmount portal.
+    // Switch slug before the 50ms print timer fires -> commit re-render + effect cleanup, then advance clock.
     testState.slug = 'another-org';
     await act(async () => {
       root.render(renderTree('v-2', 'Print voucher', 'en', 'USD'));
       for (let i = 0; i < 6; i += 1) await Promise.resolve();
+    });
+    await act(async () => {
       vi.advanceTimersByTime(100);
       for (let i = 0; i < 6; i += 1) await Promise.resolve();
     });

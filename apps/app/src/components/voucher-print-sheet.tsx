@@ -42,6 +42,8 @@ export function VoucherPrintSheet({ id, label }: { id: string; label: string }) 
   const cleanupRef = useRef<(() => void) | null>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const requestSeqRef = useRef(0);
+  const orgBlockedRef = useRef(orgBlocked);
+  orgBlockedRef.current = orgBlocked;
 
   const clearPendingPrint = () => {
     if (timerRef.current !== null) {
@@ -74,11 +76,11 @@ export function VoucherPrintSheet({ id, label }: { id: string; label: string }) 
     setError(null);
     try {
       const payload = await client.vouchers.printPayload({ id });
-      if (seq !== requestSeqRef.current) return;
+      if (seq !== requestSeqRef.current || orgBlockedRef.current) return;
       setData(payload);
       timerRef.current = setTimeout(() => {
         timerRef.current = null;
-        if (seq !== requestSeqRef.current) return;
+        if (seq !== requestSeqRef.current || orgBlockedRef.current) return;
         const cleanup = () => {
           cleanupRef.current = null;
           setData(null);
