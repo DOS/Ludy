@@ -54142,6 +54142,13 @@ export const en = {
           ai_status: 'Check AI kill-switch and budget availability for the monthly payroll close hub',
           read: 'Aggregate 6 monthly payroll close gates and pre-disbursement readiness counts (without unsealing personal data)',
         },
+        guided: {
+          ai_status: 'Check AI kill-switch and budget availability for the guided payroll workflow',
+          brief: 'Generate a guided payroll review brief and deterministic anomaly checks (alias-only, zero PII)',
+          publish_payslips: 'Publish payslip receipts, emails, and chat notifications for an approved payroll run (idempotent)',
+          state: 'Aggregate 3-step guided payroll readiness, onboarding blockers, variance, and publish state (without unsealing personal data)',
+          sync_all: 'Batch-sync leave, overtime, adjustments, allowances, attendance pay, and commissions into a draft payroll run',
+        },
         declaration: {
           export: 'Record a download of a declaration list (counts only, no name or amount)',
           get: 'Open a list to declare from (D02-LT, 05/KK-TNCN, 05/QTT-TNCN, data of the 03/TNCN certificate, labor register, 01/PLI report), with identity numbers, tax codes and insurance numbers',
