@@ -593,19 +593,21 @@ suite('Prepaid Service Packages & Session Credit Packs Security Invariants (#125
       expect(r.rows[0]?.counts.deleted['ludy_crm.session_credit_ledger']).toBe(1);
       expect(r.rows[0]?.counts.deleted['ludy_crm.customer_service_pack']).toBe(1);
       expect(r.rows[0]?.counts.deleted['ludy_crm.service_pack_template']).toBe(1);
-      await wc.query('COMMIT');
+      const remVictim = await wc.query<{ tpl: string; pack: string; ledger: string }>(
+        `SELECT (SELECT count(*)::text FROM ludy_crm.service_pack_template WHERE org_id = $1::uuid) AS tpl,
+                (SELECT count(*)::text FROM ludy_crm.customer_service_pack WHERE org_id = $1::uuid) AS pack,
+                (SELECT count(*)::text FROM ludy_crm.session_credit_ledger WHERE org_id = $1::uuid) AS ledger`,
+        [orgVictim.orgId],
+      );
+      expect(Number(remVictim.rows[0]?.tpl ?? 1)).toBe(0);
+      expect(Number(remVictim.rows[0]?.pack ?? 1)).toBe(0);
+      expect(Number(remVictim.rows[0]?.ledger ?? 1)).toBe(0);
+      await wc.query('ROLLBACK');
     } finally {
       await wc.end();
     }
 
     await admin(async (c) => {
-      const vTpl = await c.query(`SELECT 1 FROM ludy_crm.service_pack_template WHERE org_id = $1::uuid`, [orgVictim.orgId]);
-      const vPack = await c.query(`SELECT 1 FROM ludy_crm.customer_service_pack WHERE org_id = $1::uuid`, [orgVictim.orgId]);
-      const vLedger = await c.query(`SELECT 1 FROM ludy_crm.session_credit_ledger WHERE org_id = $1::uuid`, [orgVictim.orgId]);
-      expect(vTpl.rows).toHaveLength(0);
-      expect(vPack.rows).toHaveLength(0);
-      expect(vLedger.rows).toHaveLength(0);
-
       const sPack = await c.query(`SELECT 1 FROM ludy_crm.customer_service_pack WHERE org_id = $1::uuid`, [orgSurvivor.orgId]);
       expect(sPack.rows).toHaveLength(1);
     });
