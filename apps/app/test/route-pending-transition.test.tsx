@@ -97,6 +97,14 @@ describe('RoutePendingSkeleton and router pending defaults (#12395)', () => {
     vi.stubGlobal('scrollTo', () => undefined);
     vi.stubGlobal('scrollX', 0);
     vi.stubGlobal('scrollY', 0);
+    vi.stubGlobal('location', {
+      origin: 'http://localhost',
+      href: 'http://localhost/a',
+      pathname: '/a',
+      search: '',
+      hash: '',
+      reload: () => undefined,
+    });
 
     let resolveRouteB!: (mod: { default: () => ReactNode }) => void;
     const routeBPromise = new Promise<{ default: () => ReactNode }>((resolve) => {
@@ -106,11 +114,7 @@ describe('RoutePendingSkeleton and router pending defaults (#12395)', () => {
     const LazyRouteB = lazyRouteComponent(() => routeBPromise);
 
     const rootRoute = createRootRoute({
-      component: () => (
-        <IntlProvider locale="vi" timeZone="Asia/Ho_Chi_Minh" messages={viMessages}>
-          <Outlet />
-        </IntlProvider>
-      ),
+      component: () => <Outlet />,
     });
     const routeA = createRoute({
       getParentRoute: () => rootRoute,
@@ -138,7 +142,11 @@ describe('RoutePendingSkeleton and router pending defaults (#12395)', () => {
     domHarness.setMountedRoot(root);
 
     await act(async () => {
-      root.render(<RouterProvider router={testRouter} />);
+      root.render(
+        <IntlProvider locale="vi" timeZone="Asia/Ho_Chi_Minh" messages={viMessages}>
+          <RouterProvider router={testRouter} />
+        </IntlProvider>,
+      );
     });
 
     expect(body.querySelector('[data-testid="route-a"]')).not.toBeNull();
@@ -232,7 +240,11 @@ describe('RoutePendingSkeleton and router pending defaults (#12395)', () => {
     domHarness.setMountedRoot(root);
 
     await act(async () => {
-      root.render(<RouterProvider router={testRouter} />);
+      root.render(
+        <IntlProvider locale="vi" timeZone="Asia/Ho_Chi_Minh" messages={viMessages}>
+          <RouterProvider router={testRouter} />
+        </IntlProvider>,
+      );
     });
 
     const pinnedAnchor =

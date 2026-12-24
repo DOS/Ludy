@@ -180,6 +180,17 @@ export class FakeDomNode {
   get firstChild(): FakeDomNode | null {
     return this.childNodes[0] ?? null;
   }
+  get lastChild(): FakeDomNode | null {
+    return this.childNodes[this.childNodes.length - 1] ?? null;
+  }
+  get children(): FakeDomNode[] {
+    return this.childNodes.filter((c) => c.nodeType === 1);
+  }
+  get previousSibling(): FakeDomNode | null {
+    if (!this.parentNode) return null;
+    const i = this.parentNode.childNodes.indexOf(this);
+    return i > 0 ? (this.parentNode.childNodes[i - 1] ?? null) : null;
+  }
   get nextSibling(): FakeDomNode | null {
     if (!this.parentNode) return null;
     const i = this.parentNode.childNodes.indexOf(this);
@@ -619,6 +630,8 @@ export function createScopedDomHarness(onTeardown?: () => void) {
         getBoundingClientRect: () => ({ top: 0, bottom: 0, left: 0, right: 0, width: 0, height: 0 }),
       }),
       getElementById: (id: string) => body.querySelector(`[id="${id}"]`),
+      querySelector: (selector: string) => body.querySelector(selector),
+      querySelectorAll: (selector: string) => body.querySelectorAll(selector),
       addEventListener: (type: string, fn: (e: unknown) => void, options?: boolean | { capture?: boolean }) => {
         const capture = typeof options === 'boolean' ? options : Boolean(options?.capture);
         let set = docListeners.get(type);
