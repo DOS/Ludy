@@ -425,10 +425,11 @@ suite('Projects Wave 39B Slice 3: Metered @Vy Weekly Field Progress Report & Blo
     expect(promptJson).not.toContain(member.email);
     expect(promptJson).not.toContain('Pham MemberSecret');
 
-    // 3. STRICT Client-Safe Draft Isolation (deterministic builder NEVER leaks blockers, safetyNotes, or draft logs)
+    // 3. STRICT Client-Safe Draft Isolation (deterministic builder NEVER leaks blockers, safetyNotes, draft logs, or [redacted-*] tokens)
     expect(source7.deterministicClientUpdateDraft).not.toContain('INTERNAL_BLOCKER_SECRET_GACH_LAT');
     expect(source7.deterministicClientUpdateDraft).not.toContain('INTERNAL_SAFETY_SECRET_GIAN_GIAO');
     expect(source7.deterministicClientUpdateDraft).not.toContain('phong khach');
+    expect(source7.deterministicClientUpdateDraft).not.toContain('[redacted-');
     expect(source7.deterministicClientUpdateDraft.toLowerCase()).not.toContain('an toàn');
     expect(source7.deterministicClientUpdateDraft.toLowerCase()).not.toContain('giàn giáo');
 
@@ -785,5 +786,57 @@ suite('Projects Wave 39B Slice 3: Metered @Vy Weekly Field Progress Report & Blo
         },
       ),
     ).rejects.toMatchObject({ status: 409, code: 'PROJECT_ARCHIVED' });
+
+    // 9. 30-log overflow coverage: every safety & blocker log ID is covered across <= 8 proposals
+    const overflowProj = await exec<{ projectId: string }>(
+      orgId,
+      owner.userId,
+      'projects.project.create',
+      {
+        name: 'Du an 30 nhat ky overflow',
+        visibility: 'org',
+      },
+    );
+    const overflowLogIds: string[] = [];
+    for (let i = 0; i < 30; i += 1) {
+      const created = await exec<ProjectSiteLogMutateResult>(
+        orgId,
+        owner.userId,
+        'projects.site_log.create',
+        {
+          projectId: overflowProj.projectId,
+          logDate: shiftIsoDate(today, -i),
+          title: `Nhat ky ngay ${i + 1}`,
+          weather: 'sunny',
+          crewCount: 10,
+          workCompleted: `Hoan thanh hang muc ngay ${i + 1}`,
+          blockers: `Vuong mac vat tu dot ${i + 1}`,
+          safetyNotes: `Luu y an toan khu vuc ${i + 1}`,
+          status: 'published',
+          portalVisible: true,
+        },
+      );
+      overflowLogIds.push(created.siteLog.id);
+    }
+    const overflowSource = await query<ProjectSiteLogAdvisorSource>(
+      orgId,
+      owner.userId,
+      'projects.site_log.advisor_source',
+      { projectId: overflowProj.projectId, windowDays: 30, locale: 'vi' },
+    );
+    expect(overflowSource.logs).toHaveLength(30);
+    expect(overflowSource.deterministicTaskProposals.length).toBeLessThanOrEqual(8);
+    const coveredSafetyIds = new Set(
+      overflowSource.deterministicTaskProposals
+        .filter((p) => p.kind === 'safety')
+        .flatMap((p) => p.siteLogIds),
+    );
+    const coveredBlockerIds = new Set(
+      overflowSource.deterministicTaskProposals
+        .filter((p) => p.kind === 'blocker')
+        .flatMap((p) => p.siteLogIds),
+    );
+    expect([...coveredSafetyIds].sort()).toEqual([...overflowLogIds].sort());
+    expect([...coveredBlockerIds].sort()).toEqual([...overflowLogIds].sort());
   }, 60_000);
 });

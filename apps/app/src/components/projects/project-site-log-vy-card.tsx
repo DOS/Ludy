@@ -81,6 +81,10 @@ function newIdempotencyKey(): string {
   return `01900000-0000-7000-8000-${Date.now().toString(16).padStart(12, '0').slice(0, 12)}`;
 }
 
+function proposalSignature(proposal: ProjectSiteLogAdvisorTaskProposal): string {
+  return `${proposal.kind}:${[...proposal.siteLogIds].sort().join(',')}`;
+}
+
 export function ProjectSiteLogVyCard({
   projectId,
   canUse = true,
@@ -102,7 +106,7 @@ export function ProjectSiteLogVyCard({
     () => initialResult?.clientUpdateDraft ?? '',
   );
   const [copiedDraft, setCopiedDraft] = useState(false);
-  const [appliedProposalIds, setAppliedProposalIds] = useState<string[]>([]);
+  const [appliedProposalKeys, setAppliedProposalKeys] = useState<string[]>([]);
   const [applyingProposalId, setApplyingProposalId] = useState<string | null>(null);
   const [advisorError, setAdvisorError] = useState<string | null>(null);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
@@ -110,8 +114,8 @@ export function ProjectSiteLogVyCard({
 
   const isApplyDisabled = isArchived || !canApply;
   const proposalIdempotencyKeysRef = useRef<Map<string, string>>(new Map());
-  const getProposalIdempotencyKey = (proposalId: string): string => {
-    const key = `${projectId}:${windowDays}:${proposalId}`;
+  const getProposalIdempotencyKey = (proposal: ProjectSiteLogAdvisorTaskProposal): string => {
+    const key = `${projectId}:${proposalSignature(proposal)}`;
     const existing = proposalIdempotencyKeysRef.current.get(key);
     if (existing) return existing;
     const created = newIdempotencyKey();
@@ -170,9 +174,7 @@ export function ProjectSiteLogVyCard({
         }
         setResult(data);
         setAdvisorError(null);
-        proposalIdempotencyKeysRef.current.clear();
         setClientDraftText(data.clientUpdateDraft);
-        setAppliedProposalIds([]);
         setApplyingProposalId(null);
         setCopiedDraft(false);
       },
@@ -201,9 +203,13 @@ export function ProjectSiteLogVyCard({
         kind: proposal.kind,
         priority: proposal.priority,
         siteLogIds: proposal.siteLogIds,
-        idempotencyKey: getProposalIdempotencyKey(proposal.id),
+        idempotencyKey: getProposalIdempotencyKey(proposal),
       });
-      return { proposalId: proposal.id, taskId: res.taskId };
+      return {
+        proposalId: proposal.id,
+        proposalKey: proposalSignature(proposal),
+        taskId: res.taskId,
+      };
     },
     onMutate: (proposal) => {
       setApplyingProposalId(proposal.id);
@@ -229,8 +235,8 @@ export function ProjectSiteLogVyCard({
         return;
       }
       setApplyingProposalId(null);
-      setAppliedProposalIds((prev) =>
-        prev.includes(data.proposalId) ? prev : [...prev, data.proposalId],
+      setAppliedProposalKeys((prev) =>
+        prev.includes(data.proposalKey) ? prev : [...prev, data.proposalKey],
       );
       setActionError(null);
       setActionNotice(t('proposalAppliedToast'));
@@ -272,7 +278,7 @@ export function ProjectSiteLogVyCard({
     setWindowDays(nextWindow);
     setResult(initialResult ?? null);
     setClientDraftText(initialResult?.clientUpdateDraft ?? '');
-    setAppliedProposalIds([]);
+    setAppliedProposalKeys([]);
     setApplyingProposalId(null);
     setCopiedDraft(false);
     setAdvisorError(null);
@@ -284,10 +290,10 @@ export function ProjectSiteLogVyCard({
     return null;
   }
 
-  const appliedSet = new Set(appliedProposalIds);
+  const appliedKeySet = new Set(appliedProposalKeys);
 
   const handleWindowChange = (nextDays: ProjectSiteLogAdvisorWindowDays) => {
-    if (nextDays === windowDays) return;
+    if (nextDays === windowDays || applyProposalMutation.isPending) return;
     requestContextRef.current = {
       orgId: captureCurrentOrg(),
       projectId,
@@ -296,11 +302,9 @@ export function ProjectSiteLogVyCard({
       seq: requestContextRef.current.seq + 1,
     };
     resetMutationsRef.current();
-    proposalIdempotencyKeysRef.current.clear();
     setWindowDays(nextDays);
     setResult(null);
     setClientDraftText('');
-    setAppliedProposalIds([]);
     setApplyingProposalId(null);
     setCopiedDraft(false);
     setAdvisorError(null);
@@ -309,12 +313,16 @@ export function ProjectSiteLogVyCard({
   };
 
   const handleAdviseClick = () => {
-    if (advisorMutation.isPending) return;
+    if (advisorMutation.isPending || applyProposalMutation.isPending) return;
     advisorMutation.mutate({ projectId, windowDays, locale });
   };
 
   const handleApplyProposal = (proposal: ProjectSiteLogAdvisorTaskProposal) => {
-    if (isApplyDisabled || appliedSet.has(proposal.id) || applyProposalMutation.isPending) {
+    if (
+      isApplyDisabled ||
+      appliedKeySet.has(proposalSignature(proposal)) ||
+      applyProposalMutation.isPending
+    ) {
       return;
     }
     applyProposalMutation.mutate(proposal);
@@ -413,7 +421,7 @@ export function ProjectSiteLogVyCard({
             <NativeSelect
               id={windowSelectId}
               value={String(windowDays)}
-              disabled={advisorMutation.isPending}
+              disabled={advisorMutation.isPending || applyProposalMutation.isPending}
               onChange={(e) => {
                 const parsed = Number(e.target.value);
                 if (parsed === 7 || parsed === 14 || parsed === 30) {
@@ -436,7 +444,7 @@ export function ProjectSiteLogVyCard({
             size="sm"
             variant={result ? 'outline' : 'default'}
             className="min-h-11 shrink-0 gap-1.5"
-            disabled={advisorMutation.isPending}
+            disabled={advisorMutation.isPending || applyProposalMutation.isPending}
             onClick={handleAdviseClick}
             data-testid="site-log-vy-advise-btn"
           >
@@ -669,7 +677,7 @@ export function ProjectSiteLogVyCard({
               ) : (
                 <div className="space-y-2">
                   {result.taskProposals.map((proposal) => {
-                    const isApplied = appliedSet.has(proposal.id);
+                    const isApplied = appliedKeySet.has(proposalSignature(proposal));
                     const isThisBusy = applyingProposalId === proposal.id;
                     return (
                       <div

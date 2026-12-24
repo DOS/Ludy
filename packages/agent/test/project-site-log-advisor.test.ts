@@ -275,6 +275,42 @@ describe('projectSiteLogAdvisor (@Vy Wave 39B S3 #12367)', () => {
     expect(verifyProjectSiteLogAdvisorOutput(leakyDraftLog, input)).toBeNull();
   });
 
+  it('does not falsely refuse legitimate VI/EN client progress phrasing sharing generic status words', () => {
+    // VI: draft log 2 uses "Hoàn tất", while legitimate client draft says "đã hoàn tất lắp 80m2 khung xương trần tầng 2"
+    const viInput = makeInput();
+    const viDraft =
+      'Cập nhật tiến độ từ 2026-12-18 đến 2026-12-24: đội ngũ đã hoàn tất lắp 80m2 khung xương trần tầng 2 với 2 ảnh tiến độ trên cổng khách hàng.';
+    expect(clientUpdateDraftLeaksInternalNotes(viDraft, viInput)).toBe(false);
+    const viModel = makeValidModelOutput();
+    viModel.clientUpdateDraft = viDraft;
+    expect(verifyProjectSiteLogAdvisorOutput(viModel, viInput)).not.toBeNull();
+
+    // EN: draft log uses "completed painting lobby", while legitimate client draft says "completed ceiling framing on floor 2"
+    const enInput = makeInput({
+      locale: 'en',
+      projectName: 'Office Renovation Q1',
+      logs: [
+        {
+          ...viInput.logs[0]!,
+          title: 'Ceiling framing on floor 2',
+          summary: 'Installed 80m2 ceiling framing.',
+          workCompleted: 'Finished 80m2 ceiling grid and conduit routing.',
+          blockers: 'Waiting for moisture-resistant gypsum board delivery.',
+          safetyNotes: 'Remind crew to clip harnesses on elevated scaffolding.',
+        },
+        {
+          ...viInput.logs[1]!,
+          title: 'Lobby primer coat',
+          summary: 'Completed primer coat for reception lobby.',
+          workCompleted: 'Completed lobby wall priming and surface inspection.',
+        },
+      ],
+    });
+    const enDraft =
+      'Field progress update for Office Renovation Q1 (2026-12-18 to 2026-12-24): completed 80m2 ceiling framing on floor 2 with 2 portal photos.';
+    expect(clientUpdateDraftLeaksInternalNotes(enDraft, enInput)).toBe(false);
+  });
+
   it('refuses AI output with invented siteLogIds, flag mismatch, partial escalation coverage, or clean-log misattribution', () => {
     const input = makeInput();
 

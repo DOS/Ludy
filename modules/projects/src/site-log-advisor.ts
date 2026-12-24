@@ -399,6 +399,15 @@ function buildDeterministicClientUpdateDraft(args: {
     );
   }
 
+  const stripRedactedMarkers = (raw: string): string =>
+    raw
+      .replace(/\[redacted-[a-z]+\]/gi, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+  const cleanClientProjectName =
+    stripRedactedMarkers(projectName) || (locale === 'en' ? 'Project' : 'Dự án');
+
   const selectedLogs = portalLogs
     .slice()
     .sort((a, b) => a.logDate.localeCompare(b.logDate))
@@ -408,7 +417,10 @@ function buildDeterministicClientUpdateDraft(args: {
   const sharedPortalPhotos = portalLogs.reduce((acc, l) => acc + l.portalVisiblePhotoCount, 0);
 
   const progressLines = selectedLogs.map((l) => {
-    const publicDetail = sliceUtf16Safe(l.workCompleted || l.summary || l.title, 150);
+    const rawDetail = l.workCompleted || l.summary || l.title;
+    const publicDetail =
+      sliceUtf16Safe(stripRedactedMarkers(rawDetail), 150) ||
+      (locale === 'en' ? `Field progress on ${l.logDate}` : `Tiến độ thi công ngày ${l.logDate}`);
     return `${l.logDate} (${weatherLabel(l.weather, locale)}, ${l.crewCount}): ${publicDetail}`;
   });
 
@@ -418,7 +430,7 @@ function buildDeterministicClientUpdateDraft(args: {
         ? ` ${sharedPortalPhotos} progress photo(s) are available on the client portal.`
         : '';
     return sliceUtf16Safe(
-      `Field progress update for ${projectName} (${fromDate} to ${toDate}): Shared ${portalLogs.length} published site log day(s) with ${sharedCrewManDays} crew man-days (average ${sharedAvgCrew}/day). Highlights: ${progressLines.join('; ')}.${photoLine} Thank you for following project progress with our team.`,
+      `Field progress update for ${cleanClientProjectName} (${fromDate} to ${toDate}): Shared ${portalLogs.length} published site log day(s) with ${sharedCrewManDays} crew man-days (average ${sharedAvgCrew}/day). Highlights: ${progressLines.join('; ')}.${photoLine} Thank you for following project progress with our team.`,
       1600,
     );
   }
@@ -428,7 +440,7 @@ function buildDeterministicClientUpdateDraft(args: {
       ? ` Hiện có ${sharedPortalPhotos} ảnh tiến độ hiển thị trên cổng khách hàng.`
       : '';
   return sliceUtf16Safe(
-    `Cập nhật tiến độ hiện trường dự án ${projectName} (${fromDate} đến ${toDate}): Ghi nhận ${portalLogs.length} ngày thi công đã phát hành với ${sharedCrewManDays} lượt nhân công (trung bình ${sharedAvgCrew} người/ngày). Hạng mục nổi bật: ${progressLines.join('; ')}.${photoLine} Cảm ơn Quý khách đã đồng hành theo dõi tiến độ dự án.`,
+    `Cập nhật tiến độ hiện trường dự án ${cleanClientProjectName} (${fromDate} đến ${toDate}): Ghi nhận ${portalLogs.length} ngày thi công đã phát hành với ${sharedCrewManDays} lượt nhân công (trung bình ${sharedAvgCrew} người/ngày). Hạng mục nổi bật: ${progressLines.join('; ')}.${photoLine} Cảm ơn Quý khách đã đồng hành theo dõi tiến độ dự án.`,
     1600,
   );
 }
@@ -521,24 +533,86 @@ function buildDeterministicTaskProposals(args: {
     });
   };
 
-  // 1. Safety notes (highest priority; budget at most 3 individual + 1 grouped overflow when
-  //    blockers are also present so blocker proposals are never starved out of the 8-proposal cap)
+  // 1 & 2. Safety notes and blockers: allocate slots fairly and chunk overflow into groups
+  //        of up to PROJECT_SITE_LOG_ADVISOR_LOGS_PER_PROPOSAL_MAX (10) so ALL scanned logs
+  //        (up to 30 safety + 30 blocker logs) are covered without silently dropping any log.
   const safetyLogs = logs.filter((l) => l.safetyNotes.trim().length > 0);
   const blockerLogs = logs.filter((l) => l.blockers.trim().length > 0);
   const safetySlots =
-    blockerLogs.length > 0 ? Math.min(4, PROJECT_SITE_LOG_ADVISOR_PROPOSALS_MAX) : PROJECT_SITE_LOG_ADVISOR_PROPOSALS_MAX;
+    blockerLogs.length > 0
+      ? Math.min(4, PROJECT_SITE_LOG_ADVISOR_PROPOSALS_MAX)
+      : PROJECT_SITE_LOG_ADVISOR_PROPOSALS_MAX;
+
+  const emitSingleEscalation = (kind: 'safety' | 'blocker', log: ProjectSiteLogAdvisorLogSource) => {
+    const rawDetail = kind === 'safety' ? log.safetyNotes : log.blockers;
+    const snippet = sliceUtf16Safe(rawDetail, 120);
+    if (kind === 'safety') {
+      pushProposal({
+        title: sliceUtf16Safe(
+          locale === 'en'
+            ? `[Safety ${log.logDate}] Follow up: ${snippet}`
+            : `[An toàn ${log.logDate}] Xử lý: ${snippet}`,
+          200,
+        ),
+        description: sliceUtf16Safe(
+          locale === 'en'
+            ? `Safety follow-up from site log ${log.logDate} (${log.title}): ${log.safetyNotes}`
+            : `Công việc xử lý ghi chú an toàn từ nhật ký ngày ${log.logDate} (${log.title}): ${log.safetyNotes}`,
+          600,
+        ),
+        kind: 'safety',
+        priority: 'high',
+        siteLogIds: [log.id],
+        logDates: [log.logDate],
+        rationale: sliceUtf16Safe(
+          locale === 'en'
+            ? `Safety note recorded on ${log.logDate} requires verification and closure.`
+            : `Ghi chú an toàn ngày ${log.logDate} cần kiểm tra và khắc phục kịp thời.`,
+          260,
+        ),
+      });
+    } else {
+      pushProposal({
+        title: sliceUtf16Safe(
+          locale === 'en'
+            ? `[Blocker ${log.logDate}] Resolve: ${snippet}`
+            : `[Vướng mắc ${log.logDate}] Tháo gỡ: ${snippet}`,
+          200,
+        ),
+        description: sliceUtf16Safe(
+          locale === 'en'
+            ? `Blocker escalation from site log ${log.logDate} (${log.title}): ${log.blockers}`
+            : `Công việc tháo gỡ vướng mắc từ nhật ký ngày ${log.logDate} (${log.title}): ${log.blockers}`,
+          600,
+        ),
+        kind: 'blocker',
+        priority: 'high',
+        siteLogIds: [log.id],
+        logDates: [log.logDate],
+        rationale: sliceUtf16Safe(
+          locale === 'en'
+            ? `Internal blocker logged on ${log.logDate} may impact schedule if unresolved.`
+            : `Vướng mắc ghi nhận ngày ${log.logDate} cần đầu mối xử lý để giữ tiến độ.`,
+          260,
+        ),
+      });
+    }
+  };
 
   const emitGroupedEscalation = (
     kind: 'safety' | 'blocker',
     group: readonly ProjectSiteLogAdvisorLogSource[],
   ) => {
-    const ordered = [...group]
-      .sort((a, b) => a.logDate.localeCompare(b.logDate) || a.id.localeCompare(b.id))
-      .slice(0, PROJECT_SITE_LOG_ADVISOR_LOGS_PER_PROPOSAL_MAX);
+    const ordered = [...group].sort(
+      (a, b) => a.logDate.localeCompare(b.logDate) || a.id.localeCompare(b.id),
+    );
     const dates = [...new Set(ordered.map((l) => l.logDate))];
     const snippets = ordered
       .slice(0, 3)
-      .map((l) => `${l.logDate}: ${sliceUtf16Safe(kind === 'safety' ? l.safetyNotes : l.blockers, 110)}`)
+      .map(
+        (l) =>
+          `${l.logDate}: ${sliceUtf16Safe(kind === 'safety' ? l.safetyNotes : l.blockers, 110)}`,
+      )
       .join('; ');
     if (kind === 'safety') {
       pushProposal({
@@ -560,8 +634,8 @@ function buildDeterministicTaskProposals(args: {
         logDates: dates,
         rationale: sliceUtf16Safe(
           locale === 'en'
-            ? `${ordered.length} safety notes recorded in this window require verification and closure.`
-            : `Có ${ordered.length} ghi chú an toàn trong kỳ cần kiểm tra và khắc phục kịp thời.`,
+            ? `${ordered.length} safety note(s) grouped in this escalation require verification and closure.`
+            : `Nhóm ${ordered.length} ghi chú an toàn trong đề xuất này cần kiểm tra và khắc phục kịp thời.`,
           260,
         ),
       });
@@ -585,137 +659,47 @@ function buildDeterministicTaskProposals(args: {
         logDates: dates,
         rationale: sliceUtf16Safe(
           locale === 'en'
-            ? `${ordered.length} internal blockers logged in this window may impact schedule if unresolved.`
-            : `Có ${ordered.length} vướng mắc nội bộ trong kỳ cần đầu mối xử lý để giữ tiến độ.`,
+            ? `${ordered.length} internal blocker(s) grouped in this escalation may impact schedule if unresolved.`
+            : `Nhóm ${ordered.length} vướng mắc nội bộ trong đề xuất này cần đầu mối xử lý để giữ tiến độ.`,
           260,
         ),
       });
     }
   };
 
-  if (safetyLogs.length <= safetySlots) {
-    for (const log of safetyLogs) {
-      if (proposals.length >= PROJECT_SITE_LOG_ADVISOR_PROPOSALS_MAX) break;
-      const snippet = sliceUtf16Safe(log.safetyNotes, 120);
-      pushProposal({
-        title: sliceUtf16Safe(
-          locale === 'en'
-            ? `[Safety ${log.logDate}] Follow up: ${snippet}`
-            : `[An toàn ${log.logDate}] Xử lý: ${snippet}`,
-          200,
-        ),
-        description: sliceUtf16Safe(
-          locale === 'en'
-            ? `Safety follow-up from site log ${log.logDate} (${log.title}): ${log.safetyNotes}`
-            : `Công việc xử lý ghi chú an toàn từ nhật ký ngày ${log.logDate} (${log.title}): ${log.safetyNotes}`,
-          600,
-        ),
-        kind: 'safety',
-        priority: 'high',
-        siteLogIds: [log.id],
-        logDates: [log.logDate],
-        rationale: sliceUtf16Safe(
-          locale === 'en'
-            ? `Safety note recorded on ${log.logDate} requires verification and closure.`
-            : `Ghi chú an toàn ngày ${log.logDate} cần kiểm tra và khắc phục kịp thời.`,
-          260,
-        ),
-      });
+  const emitEscalationsWithBudget = (
+    kind: 'safety' | 'blocker',
+    items: readonly ProjectSiteLogAdvisorLogSource[],
+    slots: number,
+  ) => {
+    if (items.length === 0 || slots <= 0) return;
+    if (items.length <= slots) {
+      for (const log of items) emitSingleEscalation(kind, log);
+      return;
     }
-  } else {
-    const individualCount = Math.max(0, safetySlots - 1);
-    for (const log of safetyLogs.slice(0, individualCount)) {
-      const snippet = sliceUtf16Safe(log.safetyNotes, 120);
-      pushProposal({
-        title: sliceUtf16Safe(
-          locale === 'en'
-            ? `[Safety ${log.logDate}] Follow up: ${snippet}`
-            : `[An toàn ${log.logDate}] Xử lý: ${snippet}`,
-          200,
-        ),
-        description: sliceUtf16Safe(
-          locale === 'en'
-            ? `Safety follow-up from site log ${log.logDate} (${log.title}): ${log.safetyNotes}`
-            : `Công việc xử lý ghi chú an toàn từ nhật ký ngày ${log.logDate} (${log.title}): ${log.safetyNotes}`,
-          600,
-        ),
-        kind: 'safety',
-        priority: 'high',
-        siteLogIds: [log.id],
-        logDates: [log.logDate],
-        rationale: sliceUtf16Safe(
-          locale === 'en'
-            ? `Safety note recorded on ${log.logDate} requires verification and closure.`
-            : `Ghi chú an toàn ngày ${log.logDate} cần kiểm tra và khắc phục kịp thời.`,
-          260,
-        ),
-      });
+    const cap = PROJECT_SITE_LOG_ADVISOR_LOGS_PER_PROPOSAL_MAX;
+    // Largest individual count `i` such that remaining `n - i <= cap * (slots - i)`
+    const individualCount = Math.max(0, Math.min(slots - 1, Math.floor((cap * slots - items.length) / (cap - 1))));
+    for (const log of items.slice(0, individualCount)) {
+      emitSingleEscalation(kind, log);
     }
-    emitGroupedEscalation('safety', safetyLogs.slice(individualCount));
-  }
+    const remaining = items.slice(individualCount);
+    const groupSlots = Math.max(1, slots - individualCount);
+    for (let g = 0; g < groupSlots; g += 1) {
+      const start = g * cap;
+      if (start >= remaining.length) break;
+      const chunk = remaining.slice(start, start + cap);
+      if (chunk.length === 1) {
+        emitSingleEscalation(kind, chunk[0]!);
+      } else {
+        emitGroupedEscalation(kind, chunk);
+      }
+    }
+  };
 
-  // 2. Blockers (guaranteed fair slots; overflow grouped up to 10 logs per proposal)
+  emitEscalationsWithBudget('safety', safetyLogs, safetySlots);
   const blockerSlots = Math.max(0, PROJECT_SITE_LOG_ADVISOR_PROPOSALS_MAX - proposals.length);
-  if (blockerLogs.length <= blockerSlots) {
-    for (const log of blockerLogs) {
-      if (proposals.length >= PROJECT_SITE_LOG_ADVISOR_PROPOSALS_MAX) break;
-      const snippet = sliceUtf16Safe(log.blockers, 120);
-      pushProposal({
-        title: sliceUtf16Safe(
-          locale === 'en'
-            ? `[Blocker ${log.logDate}] Resolve: ${snippet}`
-            : `[Vướng mắc ${log.logDate}] Tháo gỡ: ${snippet}`,
-          200,
-        ),
-        description: sliceUtf16Safe(
-          locale === 'en'
-            ? `Blocker escalation from site log ${log.logDate} (${log.title}): ${log.blockers}`
-            : `Công việc tháo gỡ vướng mắc từ nhật ký ngày ${log.logDate} (${log.title}): ${log.blockers}`,
-          600,
-        ),
-        kind: 'blocker',
-        priority: 'high',
-        siteLogIds: [log.id],
-        logDates: [log.logDate],
-        rationale: sliceUtf16Safe(
-          locale === 'en'
-            ? `Internal blocker logged on ${log.logDate} may impact schedule if unresolved.`
-            : `Vướng mắc ghi nhận ngày ${log.logDate} cần đầu mối xử lý để giữ tiến độ.`,
-          260,
-        ),
-      });
-    }
-  } else if (blockerSlots > 0) {
-    const individualCount = Math.max(0, blockerSlots - 1);
-    for (const log of blockerLogs.slice(0, individualCount)) {
-      const snippet = sliceUtf16Safe(log.blockers, 120);
-      pushProposal({
-        title: sliceUtf16Safe(
-          locale === 'en'
-            ? `[Blocker ${log.logDate}] Resolve: ${snippet}`
-            : `[Vướng mắc ${log.logDate}] Tháo gỡ: ${snippet}`,
-          200,
-        ),
-        description: sliceUtf16Safe(
-          locale === 'en'
-            ? `Blocker escalation from site log ${log.logDate} (${log.title}): ${log.blockers}`
-            : `Công việc tháo gỡ vướng mắc từ nhật ký ngày ${log.logDate} (${log.title}): ${log.blockers}`,
-          600,
-        ),
-        kind: 'blocker',
-        priority: 'high',
-        siteLogIds: [log.id],
-        logDates: [log.logDate],
-        rationale: sliceUtf16Safe(
-          locale === 'en'
-            ? `Internal blocker logged on ${log.logDate} may impact schedule if unresolved.`
-            : `Vướng mắc ghi nhận ngày ${log.logDate} cần đầu mối xử lý để giữ tiến độ.`,
-          260,
-        ),
-      });
-    }
-    emitGroupedEscalation('blocker', blockerLogs.slice(individualCount));
-  }
+  emitEscalationsWithBudget('blocker', blockerLogs, blockerSlots);
 
   // 3. Severe weather delay mitigation
   const severeLogs = logs
@@ -1012,7 +996,7 @@ export const projectSiteLogAdvisorSource = defineQuery({
     });
     const deterministicClientUpdateDraft = buildDeterministicClientUpdateDraft({
       locale,
-      projectName: cleanProjectName,
+      projectName: displayProjectName,
       fromDate,
       toDate,
       stats,

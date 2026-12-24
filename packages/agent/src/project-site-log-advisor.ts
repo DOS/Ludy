@@ -244,10 +244,17 @@ const LEAK_STOP_WORDS = new Set([
   'level', 'need', 'needs', 'not', 'are', 'was', 'were', 'has', 'have', 'had', 'but', 'all',
   'any', 'our', 'your', 'its', 'can', 'may', 'will', 'should', 'check', 'review', 'note',
   'notes', 'today', 'week', 'next', 'still', 'also', 'near', 'due', 'after', 'before',
+  'progress', 'completed', 'complete', 'finished', 'finish', 'update', 'updated', 'updates',
+  'status', 'summary', 'report', 'milestone', 'milestones', 'ongoing', 'started', 'continue',
+  'continued', 'installed', 'install', 'installation', 'done', 'field', 'shared', 'published',
+  'portal', 'photo', 'photos', 'client', 'period', 'schedule', 'phase', 'stage', 'quality',
   'cua', 'cho', 'voi', 'tai', 'cac', 'mot', 'nay', 'khong', 'chua', 'duoc', 'dang', 'can',
   'phai', 'tren', 'duoi', 'trong', 'theo', 'cung', 'hoac', 'neu', 'nhung', 'nguoi', 'ngay',
   'tuan', 'cong', 'truong', 'du', 'an', 'thi', 'va', 'bi', 'co', 'la', 'tu', 've', 'da',
   'se', 'de', 'vi', 'khu', 'vuc', 'tang', 'hang', 'muc', 'doi', 'nhom', 'them', 'lai',
+  'hoan', 'tat', 'thanh', 'thien', 'tien', 'cap', 'nhat', 'kiem', 'tra', 'bao', 'cao',
+  'ket', 'qua', 'hien', 'ky', 'phat', 'hanh', 'chia', 'khach', 'lap', 'dat', 'xong', 'ghi',
+  'nhan', 'anh', 'minh', 'chung', 'ngu', 'toan', 'bo', 'phan', 'dau', 'tiep', 'tuc',
 ]);
 
 function foldForMatch(raw: string): string {
