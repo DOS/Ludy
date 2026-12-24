@@ -16,7 +16,6 @@ import type {
   MeetingDetail,
   MeetingListItem,
   MeetingSearchHit,
-  OpenActionItemRow,
 } from '../src/screens/meetings/model.ts';
 
 type Cleanup = (() => void) | void;
@@ -593,8 +592,6 @@ describe('QuickKnowledgeSearchModal (#12576)', () => {
       text: 'Khách xác nhận chuyển khoản thanh toán 30/12',
       stage: 'published',
     };
-    const emptyActions: OpenActionItemRow[] = [];
-    void emptyActions;
 
     actionsMock.loadDecisionRegister.mockResolvedValueOnce({
       ok: true,
@@ -749,6 +746,50 @@ describe('QuickKnowledgeSearchModal (#12576)', () => {
     await flushMicrotasks(6);
     expect(onRev).toHaveBeenCalledWith('auth');
     expect(onCloseRev).toHaveBeenCalledTimes(1);
+    // 5. Editing query to a new non-empty string invalidates in-flight request & clears stale partial error banner
+    unmountModal();
+    resetHarness();
+    const propsEdit = defaultProps();
+    tree = await renderAndSettle(propsEdit);
+    const editInput = findByType(tree, stubs.TextInput)[0]!;
+    (editInput.props as { onChangeText: (v: string) => void }).onChangeText('thanh toan');
+    tree = await renderAndSettle(propsEdit);
+
+    const slowD1 = createDeferred<{ ok: false; reason: 'network' }>();
+    const slowD2 = createDeferred<{ ok: false; reason: 'network' }>();
+    const slowD3 = createDeferred<{ ok: false; reason: 'network' }>();
+    actionsMock.loadDecisionRegister.mockReturnValueOnce(slowD1.promise);
+    actionsMock.loadOpenActionItems.mockReturnValueOnce(slowD2.promise);
+    actionsMock.searchMeetingTranscripts.mockReturnValueOnce(slowD3.promise);
+
+    const editSubmit = findByType(tree, stubs.PrimaryButton)[0]!;
+    (editSubmit.props as { onPress: () => void }).onPress();
+    tree = await renderAndSettle(propsEdit);
+
+    // Edit to another non-empty query before slow request resolves
+    const editInput2 = findByType(tree, stubs.TextInput)[0]!;
+    (editInput2.props as { onChangeText: (v: string) => void }).onChangeText('dat coc');
+    tree = await renderAndSettle(propsEdit);
+
+    slowD1.resolve({ ok: false, reason: 'network' });
+    slowD2.resolve({ ok: false, reason: 'network' });
+    slowD3.resolve({ ok: false, reason: 'network' });
+    await flushMicrotasks(6);
+    tree = await renderAndSettle(propsEdit);
+    expect(findTexts(tree)).not.toContain(
+      copy.partialErrorBanner(
+        [copy.sourceNames.decisions, copy.sourceNames.actions, copy.sourceNames.quotes].join(', '),
+      ),
+    );
+
+    // 6. Fail-closed render when session boundUserId is null/mismatched at open
+    unmountModal();
+    resetHarness();
+    runtimeHarness.boundUserId = null;
+    const onCloseUnbound = vi.fn();
+    const unboundTree = await renderAndSettle(defaultProps({ onClose: onCloseUnbound }));
+    expect(unboundTree).toBeNull();
+    expect(onCloseUnbound).toHaveBeenCalledTimes(1);
   });
 
   it('wires MeetingsListScreen to smart chips, grouping rows, and QuickKnowledgeSearchModal with viewer/blocked guard', () => {
@@ -758,9 +799,9 @@ describe('QuickKnowledgeSearchModal (#12576)', () => {
     );
     expect(src).toContain("from './hub-smart-views-model.ts'");
     expect(src).toContain("from './QuickKnowledgeSearchModal.tsx'");
-    expect(src).toContain('computeMobileSmartChipCounts(displayedItems)');
-    expect(src).toContain('filterMeetingsByMobileSmartChip(displayedItems, smartChip)');
-    expect(src).toContain('buildMobileMeetingListRows(filteredDisplayedItems, groupBy, locale)');
+    expect(src).toContain('computeMobileSmartChipCounts(displayedItems, hubNowMs)');
+    expect(src).toContain('filterMeetingsByMobileSmartChip(displayedItems, smartChip, hubNowMs)');
+    expect(src).toContain('buildMobileMeetingListRows(filteredDisplayedItems, groupBy, locale, hubNowMs)');
     expect(src).toContain("!isBlocked && role !== 'viewer'");
     expect(src).toContain('<QuickKnowledgeSearchModal');
   });

@@ -515,14 +515,21 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     if (typeof session.subscribe !== 'function') return;
     return session.subscribe(() => {
       if (mountedRef.current) {
-        if (session.state().status !== 'active') {
+        const st = session.state();
+        if (st.status !== 'active') {
           setBriefSheetEvent(null);
+          setKnowledgeSearchOpen(false);
+        } else if (
+          st.serverUrl !== serverUrl ||
+          st.orgSlug !== orgSlug ||
+          !isStrictlyBoundUser(session.boundUserId(), userId)
+        ) {
           setKnowledgeSearchOpen(false);
         }
         setSessionBindingTick((n) => n + 1);
       }
     });
-  }, []);
+  }, [serverUrl, orgSlug, userId]);
 
   useEffect(() => {
     let cancelled = false;
@@ -1171,9 +1178,10 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     targetSearchQuery?: string | null,
   ) {
     if (!isValidUuid(targetMeetingId)) return;
+    const targetLower = targetMeetingId.toLowerCase();
     const matched =
-      displayedItems.find((item) => item.id === targetMeetingId) ??
-      cachedSnapshot?.meetings.find((item) => item.id === targetMeetingId) ??
+      displayedItems.find((item) => item.id.toLowerCase() === targetLower) ??
+      cachedSnapshot?.meetings.find((item) => item.id.toLowerCase() === targetLower) ??
       null;
     setSelectedMeetingSummary(matched);
     setSelectedSegmentId(
@@ -1182,7 +1190,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     setSelectedSearchQuery(
       targetSearchQuery && targetSearchQuery.trim() !== '' ? targetSearchQuery.trim() : null,
     );
-    setSelectedMeetingId(targetMeetingId);
+    setSelectedMeetingId(matched?.id ?? targetMeetingId);
   }
 
   async function handleCopySearchQuote(hit: MeetingSearchHit) {
@@ -1619,12 +1627,13 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     ? (latestUpcomingEvents.find((item) => item.id === briefSheetEvent.id) ?? briefSheetEvent)
     : null;
 
+  const hubNowMs = Date.now();
   const hubViewsCopy = getMobileHubSmartViewsCopy(locale);
-  const smartChipCounts = computeMobileSmartChipCounts(displayedItems);
-  const filteredDisplayedItems = filterMeetingsByMobileSmartChip(displayedItems, smartChip);
+  const smartChipCounts = computeMobileSmartChipCounts(displayedItems, hubNowMs);
+  const filteredDisplayedItems = filterMeetingsByMobileSmartChip(displayedItems, smartChip, hubNowMs);
   const listRows: MobileMeetingListRow[] = isBlocked
     ? []
-    : buildMobileMeetingListRows(filteredDisplayedItems, groupBy, locale);
+    : buildMobileMeetingListRows(filteredDisplayedItems, groupBy, locale, hubNowMs);
 
   return (
     <View style={{ flex: 1, backgroundColor: palette.background }}>
@@ -2132,7 +2141,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
                 <Text style={[styles.meta, { color: palette.muted, fontWeight: '600' }]}>
                   {hubViewsCopy.chipsHeading}
                 </Text>
-                <View style={styles.actionsRow}>
+                <View accessibilityLabel={hubViewsCopy.chipsHeading} style={styles.actionsRow}>
                   {MOBILE_MEETING_SMART_CHIPS.map((chip) => (
                     <ChoiceChip
                       key={chip}
@@ -2145,7 +2154,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
                 <Text style={[styles.meta, { color: palette.muted, fontWeight: '600' }]}>
                   {hubViewsCopy.groupByLabel}
                 </Text>
-                <View style={styles.actionsRow}>
+                <View accessibilityLabel={hubViewsCopy.groupByLabel} style={styles.actionsRow}>
                   {MOBILE_MEETING_GROUP_MODES.map((mode) => (
                     <ChoiceChip
                       key={mode}

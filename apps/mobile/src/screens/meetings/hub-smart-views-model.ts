@@ -305,7 +305,7 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const PAYMENT_PROMISE_KEYWORD_RE =
   /\b(?:thanh toan|chuyen khoan|ck|dat coc|coc|tat toan|cong no|hoa don|payment|deposit|invoice|wire|transfer)\b/;
 const PAYMENT_PROMISE_NEGATION_RE =
-  /\b(?:khong|chua|huy|ngung|dung|hoan|tu choi|no|not|cancel|cancelled|canceled)\s+(?:thanh toan|chuyen khoan|ck|dat coc|coc|tat toan|payment|deposit|wire|transfer)\b/;
+  /\b(?:khong|chua|huy|ngung|dung|hoan|tu choi|no|not|cancel|cancelled|canceled)(?:\s+[a-z0-9]+){0,2}\s+(?:thanh toan|chuyen khoan|ck|dat coc|coc|tat toan|cong no|hoa don|payment|deposit|invoice|wire|transfer)\b/;
 const NUMERIC_DMY_DATE_RE = /\b(\d{1,2})[/-](\d{1,2})(?:[/-](\d{2,4}))?\b/g;
 const ISO_YMD_DATE_RE = /\b(20\d{2})-(\d{2})-(\d{2})\b/g;
 
@@ -664,24 +664,28 @@ function extractPlainNumericDates(text: string): string[] {
   const dates: string[] = [];
   const seen = new Set<string>();
 
+  // Mask matched ISO YYYY-MM-DD spans before DMY extraction so MM-DD tails never double-match.
   ISO_YMD_DATE_RE.lastIndex = 0;
-  let isoMatch: RegExpExecArray | null = ISO_YMD_DATE_RE.exec(text);
-  while (isoMatch !== null) {
-    const year = Number(isoMatch[1]);
-    const month = Number(isoMatch[2]);
-    const day = Number(isoMatch[3]);
-    if (isRealCalendarDate(year, month, day)) {
-      const formatted = `${pad2(day)}/${pad2(month)}/${year}`;
-      if (!seen.has(formatted)) {
-        seen.add(formatted);
-        dates.push(formatted);
+  const remainingText = text.replace(
+    ISO_YMD_DATE_RE,
+    (full: string, yStr: string, mStr: string, dStr: string) => {
+      const year = Number(yStr);
+      const month = Number(mStr);
+      const day = Number(dStr);
+      if (isRealCalendarDate(year, month, day)) {
+        const formatted = `${pad2(day)}/${pad2(month)}/${year}`;
+        if (!seen.has(formatted)) {
+          seen.add(formatted);
+          dates.push(formatted);
+        }
+        return ' '.repeat(full.length);
       }
-    }
-    isoMatch = ISO_YMD_DATE_RE.exec(text);
-  }
+      return full;
+    },
+  );
 
   NUMERIC_DMY_DATE_RE.lastIndex = 0;
-  let match: RegExpExecArray | null = NUMERIC_DMY_DATE_RE.exec(text);
+  let match: RegExpExecArray | null = NUMERIC_DMY_DATE_RE.exec(remainingText);
   while (match !== null) {
     const day = Number(match[1]);
     const month = Number(match[2]);
@@ -703,7 +707,7 @@ function extractPlainNumericDates(text: string): string[] {
         dates.push(formatted);
       }
     }
-    match = NUMERIC_DMY_DATE_RE.exec(text);
+    match = NUMERIC_DMY_DATE_RE.exec(remainingText);
   }
 
   return dates;
@@ -852,7 +856,10 @@ export function searchOfflineMeetingKnowledge(
   const scopeValidSnapshot =
     input.cachedSnapshot &&
     (!input.expectedScope ||
-      (input.expectedScope.userId !== null &&
+      (input.expectedScope.serverUrl.trim() !== '' &&
+        input.expectedScope.orgSlug.trim() !== '' &&
+        typeof input.expectedScope.userId === 'string' &&
+        input.expectedScope.userId.trim() !== '' &&
         input.cachedSnapshot.serverUrl === input.expectedScope.serverUrl &&
         input.cachedSnapshot.orgSlug === input.expectedScope.orgSlug &&
         input.cachedSnapshot.userId === input.expectedScope.userId))
@@ -908,7 +915,7 @@ export function searchOfflineMeetingKnowledge(
             dueLabel: null,
             overdue: false,
             score: scoreMobileHit(
-              snippet,
+              summaryText,
               meetingTitle,
               'meeting',
               false,

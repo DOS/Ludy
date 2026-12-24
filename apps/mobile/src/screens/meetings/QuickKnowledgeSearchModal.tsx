@@ -135,9 +135,18 @@ export function QuickKnowledgeSearchModal(props: QuickKnowledgeSearchModalProps)
   scopeRef.current = scopeKey;
   const prevScopeRef = useRef(scopeKey);
   const requestSeqRef = useRef(0);
+  const onlineLoadingRef = useRef(false);
+
+  const sessionMatchesTenant = isSessionMatchingTenant({
+    serverUrl,
+    orgSlug,
+    userId,
+    requireWritable: false,
+  });
 
   const resetModalState = () => {
     requestSeqRef.current += 1;
+    onlineLoadingRef.current = false;
     setQuery('');
     setActiveFilter('all');
     setOnlineSubmittedQuery('');
@@ -152,25 +161,27 @@ export function QuickKnowledgeSearchModal(props: QuickKnowledgeSearchModalProps)
     return () => {
       mountedRef.current = false;
       requestSeqRef.current += 1;
+      onlineLoadingRef.current = false;
     };
   }, []);
 
-  // Fence on tenant/user/role/blocked changes: clear results and close immediately.
+  // Fence on tenant/user/role/blocked/session-binding changes: clear results and close immediately.
   useEffect(() => {
     const scopeChanged = prevScopeRef.current !== scopeKey;
     prevScopeRef.current = scopeKey;
-    if (scopeChanged || role === 'viewer' || isBlocked) {
+    if (scopeChanged || role === 'viewer' || isBlocked || !sessionMatchesTenant) {
       resetModalState();
       if (visibleRef.current) {
         onCloseRef.current();
       }
     }
-  }, [scopeKey, role, isBlocked]);
+  }, [scopeKey, role, isBlocked, sessionMatchesTenant]);
 
   // Cancel any in-flight online request when modal closes.
   useEffect(() => {
     if (!visible) {
       requestSeqRef.current += 1;
+      onlineLoadingRef.current = false;
       setOnlineLoading(false);
     }
   }, [visible]);
@@ -196,6 +207,7 @@ export function QuickKnowledgeSearchModal(props: QuickKnowledgeSearchModalProps)
       const st = session.state();
       if (st.status === 'active' && st.readOnly) {
         requestSeqRef.current += 1;
+        onlineLoadingRef.current = false;
         setOnlineLoading(false);
       }
     });
@@ -205,7 +217,9 @@ export function QuickKnowledgeSearchModal(props: QuickKnowledgeSearchModalProps)
 
   // Instant 100% offline search on every keystroke (zero network calls).
   const offlineHits = useMemo(() => {
-    if (!visible || role === 'viewer' || isBlocked || cleanedQuery === '') return [];
+    if (!visible || role === 'viewer' || isBlocked || !sessionMatchesTenant || cleanedQuery === '') {
+      return [];
+    }
     return searchOfflineMeetingKnowledge({
       query: cleanedQuery,
       meetings,
@@ -213,7 +227,19 @@ export function QuickKnowledgeSearchModal(props: QuickKnowledgeSearchModalProps)
       expectedScope: { serverUrl, orgSlug, userId },
       locale,
     });
-  }, [visible, role, isBlocked, cleanedQuery, meetings, cachedSnapshot, serverUrl, orgSlug, userId, locale]);
+  }, [
+    visible,
+    role,
+    isBlocked,
+    sessionMatchesTenant,
+    cleanedQuery,
+    meetings,
+    cachedSnapshot,
+    serverUrl,
+    orgSlug,
+    userId,
+    locale,
+  ]);
 
   const activeOnlineHits = useMemo(() => {
     if (onlineSubmittedQuery === '' || onlineSubmittedQuery !== cleanedQuery) return [];
@@ -231,7 +257,7 @@ export function QuickKnowledgeSearchModal(props: QuickKnowledgeSearchModalProps)
     [unifiedHits, activeFilter],
   );
 
-  if (!visible || role === 'viewer' || isBlocked) {
+  if (!visible || role === 'viewer' || isBlocked || !sessionMatchesTenant) {
     return null;
   }
 
@@ -256,14 +282,18 @@ export function QuickKnowledgeSearchModal(props: QuickKnowledgeSearchModalProps)
   }
 
   function handleQueryChange(next: string) {
+    const nextCleaned = cleanMobileKnowledgeQuery(next);
     setQuery(next);
     setTooShortHint(false);
-    if (cleanMobileKnowledgeQuery(next) === '') {
+    if (nextCleaned !== cleanedQuery) {
       requestSeqRef.current += 1;
+      onlineLoadingRef.current = false;
       setOnlineLoading(false);
+      setPartialErrorSources([]);
+    }
+    if (nextCleaned === '') {
       setOnlineSubmittedQuery('');
       setOnlineHits([]);
-      setPartialErrorSources([]);
       setActiveFilter('all');
     }
   }
@@ -274,7 +304,7 @@ export function QuickKnowledgeSearchModal(props: QuickKnowledgeSearchModalProps)
 
   // Explicit Submit-Only bounded online search (NEVER fires on keystroke).
   async function handleSubmitOnlineSearch() {
-    if (role === 'viewer' || isBlocked || isReadOnly) return;
+    if (onlineLoadingRef.current || role === 'viewer' || isBlocked || isReadOnly) return;
     if (
       !isSessionMatchingTenant({
         serverUrl,
@@ -293,6 +323,7 @@ export function QuickKnowledgeSearchModal(props: QuickKnowledgeSearchModalProps)
     }
 
     setTooShortHint(false);
+    onlineLoadingRef.current = true;
     const seq = ++requestSeqRef.current;
     const activeScope = scopeRef.current;
     const startEpoch = readCacheEpoch();
@@ -308,50 +339,58 @@ export function QuickKnowledgeSearchModal(props: QuickKnowledgeSearchModalProps)
       },
     };
 
-    const [decisionsOutcome, actionsOutcome, quotesOutcome] = await Promise.all([
-      loadDecisionRegister(deps, { role, q, limit: ONLINE_DECISIONS_LIMIT }),
-      loadOpenActionItems(deps, {
-        role,
-        q,
-        limit: ONLINE_ACTIONS_LIMIT,
-        includeChart: false,
-      }),
-      searchMeetingTranscripts(deps, { role, q, limit: ONLINE_QUOTES_LIMIT }),
-    ]);
+    try {
+      const [decisionsOutcome, actionsOutcome, quotesOutcome] = await Promise.all([
+        loadDecisionRegister(deps, { role, q, limit: ONLINE_DECISIONS_LIMIT }),
+        loadOpenActionItems(deps, {
+          role,
+          q,
+          limit: ONLINE_ACTIONS_LIMIT,
+          includeChart: false,
+        }),
+        searchMeetingTranscripts(deps, { role, q, limit: ONLINE_QUOTES_LIMIT }),
+      ]);
 
-    if (!isResponseStillValid(activeScope, startEpoch, seq)) {
-      return;
-    }
-
-    const outcomes = [decisionsOutcome, actionsOutcome, quotesOutcome] as const;
-    for (const outcome of outcomes) {
-      if (!outcome.ok && (outcome.reason === 'module-disabled' || outcome.reason === 'auth')) {
-        resetModalState();
-        onScopeRevoked?.(outcome.reason);
-        onCloseRef.current();
+      if (!isResponseStillValid(activeScope, startEpoch, seq)) {
         return;
       }
+
+      const outcomes = [decisionsOutcome, actionsOutcome, quotesOutcome] as const;
+      for (const outcome of outcomes) {
+        if (!outcome.ok && (outcome.reason === 'module-disabled' || outcome.reason === 'auth')) {
+          resetModalState();
+          onScopeRevoked?.(outcome.reason);
+          onCloseRef.current();
+          return;
+        }
+      }
+
+      const failedSources: string[] = [];
+      if (!decisionsOutcome.ok) failedSources.push(copy.sourceNames.decisions);
+      if (!actionsOutcome.ok) failedSources.push(copy.sourceNames.actions);
+      if (!quotesOutcome.ok) failedSources.push(copy.sourceNames.quotes);
+
+      const nextOnlineHits = buildOnlineMobileKnowledgeHits(
+        {
+          decisions: decisionsOutcome.ok ? decisionsOutcome.value.rows : [],
+          actions: actionsOutcome.ok ? actionsOutcome.value.result.rows : [],
+          quotes: quotesOutcome.ok ? quotesOutcome.value.hits : [],
+        },
+        q,
+        locale,
+      );
+
+      setOnlineHits(nextOnlineHits);
+      setOnlineSubmittedQuery(q);
+      setPartialErrorSources(failedSources);
+    } finally {
+      if (requestSeqRef.current === seq) {
+        onlineLoadingRef.current = false;
+        if (mountedRef.current) {
+          setOnlineLoading(false);
+        }
+      }
     }
-
-    const failedSources: string[] = [];
-    if (!decisionsOutcome.ok) failedSources.push(copy.sourceNames.decisions);
-    if (!actionsOutcome.ok) failedSources.push(copy.sourceNames.actions);
-    if (!quotesOutcome.ok) failedSources.push(copy.sourceNames.quotes);
-
-    const nextOnlineHits = buildOnlineMobileKnowledgeHits(
-      {
-        decisions: decisionsOutcome.ok ? decisionsOutcome.value.rows : [],
-        actions: actionsOutcome.ok ? actionsOutcome.value.result.rows : [],
-        quotes: quotesOutcome.ok ? quotesOutcome.value.hits : [],
-      },
-      q,
-      locale,
-    );
-
-    setOnlineHits(nextOnlineHits);
-    setOnlineSubmittedQuery(q);
-    setPartialErrorSources(failedSources);
-    setOnlineLoading(false);
   }
 
   function handleSelectHit(hit: MobileKnowledgeHit) {
@@ -442,7 +481,7 @@ export function QuickKnowledgeSearchModal(props: QuickKnowledgeSearchModalProps)
 
         {cleanedQuery !== '' ? (
           <View style={{ gap: 10 }}>
-            <View style={styles.actionsRow}>
+            <View accessibilityLabel={copy.modalTitle} style={styles.actionsRow}>
               {MOBILE_KNOWLEDGE_FILTER_TABS.map((tab) => (
                 <ChoiceChip
                   key={tab}

@@ -338,6 +338,11 @@ describe('Hermes-safe Vietnamese folding and Payment Promise detection (#12576)'
       isPaymentPromise: true,
       promiseDates: ['30/12/2026'],
     });
+    // ISO dates with day <= 12 must NOT double-match their MM-DD tail as a swapped DD/MM date
+    expect(detectMobilePaymentPromise('Invoice settlement', undefined, '2026-01-05')).toEqual({
+      isPaymentPromise: true,
+      promiseDates: ['05/01/2026'],
+    });
     expect(detectMobilePaymentPromise('Wire deposit due 12/02/27')).toEqual({
       isPaymentPromise: true,
       promiseDates: ['12/02/2027'],
@@ -353,6 +358,18 @@ describe('Hermes-safe Vietnamese folding and Payment Promise detection (#12576)'
       promiseDates: [],
     });
     expect(detectMobilePaymentPromise('Không thanh toán ngày 28/12 do hủy đơn')).toEqual({
+      isPaymentPromise: false,
+      promiseDates: [],
+    });
+    expect(detectMobilePaymentPromise('Không thể thanh toán 28/12')).toEqual({
+      isPaymentPromise: false,
+      promiseDates: [],
+    });
+    expect(detectMobilePaymentPromise('Hủy hóa đơn ngày 28/12')).toEqual({
+      isPaymentPromise: false,
+      promiseDates: [],
+    });
+    expect(detectMobilePaymentPromise('Cancel invoice 28/12')).toEqual({
       isPaymentPromise: false,
       promiseDates: [],
     });
@@ -489,7 +506,7 @@ describe('Offline instant search (ADR-0047 draft/taint & tenant fencing) and onl
     });
     expect(taintedAndDismissedHits.map((h) => h.key)).toEqual([`action:${ACTION_1}`]);
 
-    // Cross-tenant snapshot mismatch must never expose cached details
+    // Cross-tenant or blank-scope snapshot mismatch must never expose cached details
     const wrongTenantHits = searchOfflineMeetingKnowledge({
       query: 'dat coc',
       meetings: [],
@@ -498,6 +515,15 @@ describe('Offline instant search (ADR-0047 draft/taint & tenant fencing) and onl
       locale: 'vi',
     });
     expect(wrongTenantHits).toEqual([]);
+
+    const blankUserHits = searchOfflineMeetingKnowledge({
+      query: 'dat coc',
+      meetings: [],
+      cachedSnapshot: snapshot,
+      expectedScope: { serverUrl: SERVER_A, orgSlug: ORG_A, userId: '   ' },
+      locale: 'vi',
+    });
+    expect(blankUserHits).toEqual([]);
   });
 
   it('merges online hits over offline duplicates, filters by all 6 pills, and summarizes counts', () => {
