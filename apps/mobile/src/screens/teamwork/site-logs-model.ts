@@ -1387,6 +1387,8 @@ export function siteLogQueueErrorLabelKey(code: string | null | undefined): Mess
     case 'LOCAL_FILE_MISSING':
     case 'LOCAL_FILE_UNREADABLE':
       return 'teamwork.siteLogs.queue.errorInvalidSource';
+    case 'LOCAL_FILE_INTEGRITY_MISMATCH':
+      return 'teamwork.siteLogs.queue.errorIntegrityMismatch';
     case 'PROJECT_SITE_LOG_PHOTO_LIMIT':
       return 'teamwork.siteLogs.queue.errorPhotoLimit';
     case 'FORBIDDEN':
