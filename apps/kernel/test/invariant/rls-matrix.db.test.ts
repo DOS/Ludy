@@ -303,6 +303,9 @@ const PENDING_TABLES = new Set<string>([
   // #11829 Step 0 (#11799) -> Slice 1 (Wave 37C): ludy_projects.project_snag and ludy_projects.project_warranty graduated to active RLS checks under #2604 project_visibility + user/system read + briefing_sealed_closed (plus project_owner_write_allowed on project_warranty).
   // #12078 Step 0 (#12051) -> Slice 1 (Wave 38A): ludy_projects.project_deliverable_proof, project_deliverable_proof_revision, and project_deliverable_proof_pin graduated to active RLS checks under #2604 project_visibility + user/system read + briefing_sealed_closed.
   // #12328 Step 0 (#12301) -> Slice 1 (Wave 39B): ludy_projects.project_site_log and project_site_log_photo graduated to active RLS checks under #2604 project_visibility + user/system read + briefing_sealed_closed.
+  // #12380 (Projects Wave 40B Step 0): subcontractor work packages and progress acceptance certificates. Land before their tables.
+  'ludy_projects.project_subcontract',
+  'ludy_projects.project_subcontract_cert',
   // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
   'ludy_sign.bulk_send',
   'ludy_sign.bulk_send_recipient',
@@ -600,6 +603,8 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_projects.project_site_log', () => 'false'], // Projects Wave 39B Step 0 (#12301); per-project daily site logs, read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_site_log_photo', () => 'false'], // Projects Wave 39B Step 0 (#12301); per-site-log before/after progress photos, read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_snag', () => 'false'], // Projects Wave 37C Step 0 (#11799); per-project defect snags, read in user and system contexts only, agent contexts read none.
+  ['ludy_projects.project_subcontract', () => 'false'], // Projects Wave 40B Step 0 (#12380); per-project subcontractor work packages, read in user and system contexts only, agent contexts read none.
+  ['ludy_projects.project_subcontract_cert', () => 'false'], // Projects Wave 40B Step 0 (#12380); per-subcontract progress acceptance certificates, read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_task_field_value', () => 'false'], // Projects Pro Wave 13 (#6617 / #6618 / #6620, ADR-0066); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_task_label', () => 'false'], // Projects Software Core (#6290 / #6338 / #6339, ADR-0064); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_warranty', () => 'false'], // Projects Wave 37C Step 0 (#11799); per-project handover warranties, read in user and system contexts only, agent contexts read none.
@@ -1062,6 +1067,8 @@ const USER_OR_SYSTEM_ONLY_READ_TABLES = new Set<string>([
   'ludy_projects.project_site_log',
   'ludy_projects.project_site_log_photo',
   'ludy_projects.project_snag',
+  'ludy_projects.project_subcontract',
+  'ludy_projects.project_subcontract_cert',
   'ludy_projects.project_task_field_value',
   'ludy_projects.project_task_label',
   'ludy_projects.project_warranty',
@@ -1090,6 +1097,8 @@ const PROJECT_OWNER_WRITE_TABLES = new Set<string>([
   'ludy_projects.project_material_return',
   'ludy_projects.project_meta_field_value',
   'ludy_projects.project_milestone',
+  'ludy_projects.project_subcontract',
+  'ludy_projects.project_subcontract_cert',
   'ludy_projects.project_warranty',
   'ludy_projects.project_work_order',
   'ludy_projects.project_work_order_attachment',
@@ -1158,6 +1167,8 @@ const USER_OR_SYSTEM_ONLY_REQUIRED_APP_OPS = new Map<string, readonly Op[]>([
   ['ludy_projects.project_site_log', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_site_log_photo', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_snag', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
+  ['ludy_projects.project_subcontract', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
+  ['ludy_projects.project_subcontract_cert', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_task_field_value', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_task_label', ['SELECT', 'INSERT', 'DELETE']],
   ['ludy_projects.project_warranty', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
@@ -1919,6 +1930,21 @@ const projectsSiteLogRow = (o: { id: string; owner: string }, projectId: string)
   weather: 'sunny',
   status: 'draft',
   portal_visible: 'false',
+  created_by: o.owner,
+});
+const projectsSubcontractRow = (o: { id: string; owner: string }, projectId: string) => ({
+  org_id: o.id,
+  id: randomUUID(),
+  project_id: projectId,
+  code: 'SUB-001',
+  vendor_name: 'RLS matrix subcontractor',
+  vendor_contact: '',
+  title: 'RLS matrix subcontract package',
+  scope_summary: '',
+  contract_amount: '50000000.00',
+  currency: 'VND',
+  retention_percent: '5.00',
+  status: 'draft',
   created_by: o.owner,
 });
 const projectsTaskSetup = (o: { id: string; owner: string }) => {
@@ -10739,6 +10765,47 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // Projects Wave 40B Step 0 (#12380): per-project subcontractor work package under #2604 project_visibility + user/system read + project_owner_write_allowed + briefing_sealed_closed; lands in PENDING_TABLES before its migration.
+  'ludy_projects.project_subcontract': {
+    update: { set: 'title = title', blindSet: "title = 'RLS matrix subcontract package updated'" },
+    make: (o) => {
+      const project = projectsProjectRow(o);
+      return {
+        setup: [{ table: 'ludy_projects.project', values: project }],
+        row: projectsSubcontractRow(o, project.id),
+      };
+    },
+  },
+  // Projects Wave 40B Step 0 (#12380): per-subcontract progress acceptance certificate under #2604 project_visibility + user/system read + project_owner_write_allowed + briefing_sealed_closed; lands in PENDING_TABLES before its migration.
+  'ludy_projects.project_subcontract_cert': {
+    update: { set: 'work_summary = work_summary', blindSet: "work_summary = 'RLS matrix progress acceptance certificate updated'" },
+    make: (o) => {
+      const project = projectsProjectRow(o);
+      const subcontract = projectsSubcontractRow(o, project.id);
+      return {
+        setup: [
+          { table: 'ludy_projects.project', values: project },
+          { table: 'ludy_projects.project_subcontract', values: subcontract },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          project_id: project.id,
+          subcontract_id: subcontract.id,
+          cert_no: 1,
+          claimed_amount: '10000000.00',
+          certified_amount: '10000000.00',
+          retention_held: '500000.00',
+          net_payable: '9500000.00',
+          currency: 'VND',
+          work_summary: 'RLS matrix progress acceptance certificate',
+          inspection_notes: '',
+          status: 'draft',
+          created_by: o.owner,
+        },
+      };
+    },
+  },
   'ludy_projects.project_task': {
     make: (o) => {
       const project = projectsProjectRow(o);
@@ -14549,6 +14616,8 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
               ...(table === 'ludy_projects.project_site_log' && 'log_date' in baseRow
                 ? { log_date: new Date(Date.UTC(2026, 0, 1 + ++freshSeqNo)).toISOString().slice(0, 10) }
                 : {}),
+              ...(table === 'ludy_projects.project_subcontract' && 'code' in baseRow ? { code: `SUB-${String(++freshSeqNo).padStart(3, '0')}` } : {}),
+              ...(table === 'ludy_projects.project_subcontract_cert' && 'cert_no' in baseRow ? { cert_no: ++freshSeqNo } : {}),
               ...(extra?.labelId ? { label_id: extra.labelId } : {}),
               ...(extra?.fieldId ? { field_id: extra.fieldId } : {}),
               ...(extra?.goalId ? { goal_id: extra.goalId } : {}),
