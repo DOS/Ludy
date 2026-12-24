@@ -6167,9 +6167,10 @@ export function createRpcHandler(
         alertGet: os.meetings.tracker.alertGet.handler(meetingsQuery('meetings.tracker.alert_get')),
         alertSet: os.meetings.tracker.alertSet.handler(meetingsCommand('meetings.tracker.alert_set')),
       },
-      // Highlights on a transcript line or range (#4819): the marks of a meeting, and the caller's own add and remove, under the caller's own row security; see modules/meetings/src/highlights.ts.
+      // Highlights on a transcript line or range (#4819, #12393): per-meeting marks, multi-meeting Highlight Reels, and the caller's own add and remove, under the caller's own row security; see modules/meetings/src/highlights.ts.
       highlight: {
         list: os.meetings.highlight.list.handler(meetingsQuery('meetings.highlight.list')),
+        listReel: os.meetings.highlight.listReel.handler(meetingsQuery('meetings.highlight.list_reel')),
         add: os.meetings.highlight.add.handler(meetingsCommand('meetings.highlight.add')),
         remove: os.meetings.highlight.remove.handler(meetingsCommand('meetings.highlight.remove')),
       },
