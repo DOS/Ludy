@@ -20,7 +20,7 @@
 //   across canonical merge clusters; offboarding export includes all 3 tables; `ludy_kernel.org_purge` deletes all 3 tables cleanly.
 // Product-flow assertions live in `apps/kernel/test/crm-referral-rewards.db.test.ts`.
 // Part of the invariant suite: imports only packages under test and ./fixtures/*.
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -41,11 +41,12 @@ import type {
   ReferralPartySummary,
   SalesOrder,
 } from '@ludy/kernel-contract';
-import { DomainError, Runtime, type UserActor } from '@ludy/kernel-runtime';
+import { CredentialVault, DomainError, Runtime, parseVaultKey, type UserActor } from '@ludy/kernel-runtime';
 import { crmCommands, crmQueries } from '@ludy/mod-crm';
 import { emailCommands, emailQueries } from '@ludy/mod-email';
 import { DraftBudget } from '../../src/ai-draft-limit.ts';
 import { engageWakeFeed } from '../../src/mcp-wake-engage.ts';
+import { makeWakeSecret } from '../../src/mcp-wake-setup.ts';
 import { referralAi, suggestReferralCampaignForOrg, suggestReferralMessageForParty } from '../../src/referral-ai.ts';
 import { createDbClient, createDbPool, resolveDbIdentifiers, setActiveRolePasswords, type DbIdentifiers } from './fixtures/db-identifiers.ts';
 import { TEST_MANIFESTS } from './fixtures/manifests.ts';
@@ -187,7 +188,7 @@ suite('Customer Referral Codes, Reward Vouchers, Anti-Fraud, MCP & PDPL Invarian
     workerUrl.username = dbIds ? dbIds.roleName('ludy_worker') : 'ludy_worker';
     workerUrl.password = 'test-worker-pw';
     workerPool = createDbPool({ connectionString: workerUrl.toString(), max: 4 }, dbIds);
-    workerRt = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS }).register({
+    workerRt = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS, mcpEntry: 'worker' }).register({
       commands: [...kernelCommands, ...crmCommands, ...emailCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...crmQueries, ...emailQueries],
     });
@@ -916,6 +917,13 @@ suite('Customer Referral Codes, Reward Vouchers, Anti-Fraud, MCP & PDPL Invarian
     expect(JSON.stringify(wakeRead)).not.toContain(advocateB);
 
     // 2b. Fail-closed suppression post-filtering in engageWakeFeed: suppressing advocateA's email suppresses engage.referral_reward_earned.
+    const wakeVault = new CredentialVault([parseVaultKey(randomBytes(32).toString('base64'))]);
+    const wakeSecret = makeWakeSecret(wakeVault, orgA.orgId, ownerGrantA);
+    await rt.execute(
+      'kernel.mcp.wake.set',
+      { grantId: ownerGrantA, url: 'https://hooks.example.com/ludy', credential: wakeSecret.credential, schedule: 'off', enabled: true },
+      { actor: asUser(orgA.owner), orgId: orgA.orgId },
+    );
     const wakeFeed = engageWakeFeed(workerRt);
     const wakeGrant = { orgId: orgA.orgId, grantId: ownerGrantA, userId: orgA.owner };
     const wakePlan = {
