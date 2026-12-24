@@ -11,6 +11,7 @@ import {
   ENGAGE_WAKE_ROWS_MAX,
   ENGAGE_WAKE_SHIPMENT_STATUSES,
   ORDER_UNPAID_WAKE_HOURS,
+  normalizeSelfServiceOrderVipTier,
   vietnamToday,
   zEngageWakeCrm,
   zEngageWakeCrmDueBack,
@@ -21,6 +22,7 @@ import {
   zEngageWakeCrmSignals,
   zEngageWakeCrmZnsUnknown,
   zEngageWakeOffsetInput,
+  zEngageWakeSelfServiceOrders,
   type EngageWakeCrm,
   type EngageWakeCrmDueBack,
   type EngageWakeCrmReferrals,
@@ -28,7 +30,9 @@ import {
   type EngageWakeCrmShipments,
   type EngageWakeCrmSignals,
   type EngageWakeCrmZnsUnknown,
+  type EngageWakeSelfServiceOrders,
 } from '@ludy/kernel-contract';
+import { money } from '@ludy/l10n-vn';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineQuery, requireMcpGrant } from '@ludy/kernel-runtime';
 import { queryDueBackCustomers } from './due-back.ts';
@@ -514,4 +518,60 @@ const crmWakeZnsUnknown = defineQuery({
   },
 });
 
-export const crmWakeQueries = [crmWakeFacts, crmWakeSignals, crmWakeShipments, crmWakeReviewAsks, crmWakeDueBack, crmWakeReferrals, crmWakeZnsUnknown];
+// Self-service landing-page order wake facts (#12504, Wave G1; ADR-0051 decision 13):
+// ids, closed status/payment/tier enums, Vietnam placed date, decimal amount, and currency only (ZERO customer PII).
+// Company grants of owner/admin alone.
+const crmWakeSelfServiceOrders = defineQuery({
+  name: 'crm.wake.self_service_orders',
+  input: zEngageWakeOffsetInput,
+  access: MANAGERS,
+  mcp: { scope: 'ludy.read' },
+  handler: async (ctx, input): Promise<EngageWakeSelfServiceOrders> => {
+    requireMcpGrant(ctx, { companyOnly: true });
+    const now = new Date();
+    const since = new Date(now.getTime() - ENGAGE_WAKE_LOOKBACK_DAYS * DAY_MS);
+    const { rows } = await sql<{
+      order_id: string;
+      page_id: string;
+      status: string;
+      payment_status: string;
+      placed_on: string;
+      amount: string;
+      currency: string;
+      tier_code: string | null;
+    }>`
+      SELECT o.id AS order_id,
+             o.landing_page_id AS page_id,
+             o.status,
+             o.payment_status,
+             (o.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date::text AS placed_on,
+             o.total::text AS amount,
+             o.currency,
+             pl.effective_tier_code AS tier_code
+      FROM ludy_crm.sales_order o
+      LEFT JOIN ludy_crm.party_loyalty pl
+        ON pl.org_id = o.org_id AND pl.party_id = o.party_id
+      WHERE o.org_id = ${ctx.orgId}::uuid
+        AND o.source_channel = 'landing_page'
+        AND o.landing_page_id IS NOT NULL
+        AND o.status IN ('pending_confirmation', 'confirmed')
+        AND (o.status = 'pending_confirmation' OR o.payment_status <> 'paid')
+        AND o.created_at >= ${since}::timestamptz
+      ORDER BY o.created_at DESC, o.id
+      LIMIT ${ENGAGE_WAKE_ROWS_MAX} OFFSET ${input.offset}`.execute(ctx.trx);
+    return zEngageWakeSelfServiceOrders.parse({
+      orders: rows.map((r) => ({
+        orderId: r.order_id,
+        pageId: r.page_id,
+        status: r.status as 'pending_confirmation' | 'confirmed',
+        paymentStatus: r.payment_status as 'unpaid' | 'proposed' | 'paid',
+        placedOn: r.placed_on,
+        amount: money(r.amount).toFixed(),
+        currency: r.currency,
+        vipTier: normalizeSelfServiceOrderVipTier(r.tier_code),
+      })),
+    });
+  },
+});
+
+export const crmWakeQueries = [crmWakeFacts, crmWakeSignals, crmWakeShipments, crmWakeReviewAsks, crmWakeDueBack, crmWakeReferrals, crmWakeZnsUnknown, crmWakeSelfServiceOrders];

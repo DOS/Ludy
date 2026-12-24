@@ -9,7 +9,8 @@
 // same transaction as the order, so a rolled-back accept gives the number back.
 import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
-import { recomputePartyLoyaltyInTrx } from './loyalty.ts';
+import { recordPartyAttributionTouch } from './attribution.ts';
+import { loadCompactLoyaltyByPartyIds, loadEffectiveLoyaltyConfig, recomputePartyLoyaltyInTrx } from './loyalty.ts';
 import { evaluateAndIssueReferralRewardInTrx, revokeReferralRewardOnOrderCancelInTrx } from './referrals.ts';
 import {
   CRM_QUOTE_PUBLIC_DECLINED_EVENT,
@@ -20,6 +21,9 @@ import {
   QUOTE_VAT_RATE_MAX,
   SALES_ORDER_PAGE_SIZE,
   SALES_ORDER_SOURCE_CHANNELS,
+  normalizeSelfServiceOrderVipTier,
+  sanitizePublicUtmPayload,
+  vietnamDayOf,
   vietnamToday,
   zId,
   zQuoteAccept,
@@ -28,6 +32,7 @@ import {
   zQuoteSelfAcceptedEventPayload,
   zSalesOrderCancel,
   zSalesOrderCommissionFactsQuery,
+  zSalesOrderConfirm,
   zSalesOrderCreateDirect,
   zSalesOrderDeliver,
   zSalesOrderListQuery,
@@ -35,6 +40,7 @@ import {
   zSalesOrderUndeliver,
   type DirectOrderLineInput,
   type OrderLineInvoiceStates,
+  type PartyLoyaltyCompact,
   type QuoteAcceptedVia,
   type QuoteCustomerResponseAction,
   type QuoteDecided,
@@ -53,6 +59,7 @@ import {
   type SalesOrderSourceChannel,
   type SalesOrderStatus,
   type SalesOrderSummary,
+  type SelfServiceOrderVipTier,
   type SignEnvelopeBySourceItem,
 } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
@@ -1391,6 +1398,7 @@ interface OrderRow {
   accepted_via: string | null;
   accepted_envelope_id: string | null;
   conversation_id: string | null;
+  landing_page_id: string | null;
   source_channel: string | null;
   payment_code: string | null;
   payment_status: string;
@@ -1427,6 +1435,7 @@ function base(ctx: Reader) {
       'o.promo_discount_amount',
       'o.accepted_via',
       'o.conversation_id',
+      'o.landing_page_id',
       'o.source_channel',
       'o.payment_code',
       'o.payment_status',
@@ -1448,7 +1457,7 @@ function base(ctx: Reader) {
     .where('o.org_id', '=', ctx.orgId);
 }
 
-function summary(r: OrderRow): SalesOrderSummary {
+function summary(r: OrderRow, partyLoyalty: PartyLoyaltyCompact | null = null): SalesOrderSummary {
   return {
     id: r.id,
     number: r.number,
@@ -1474,7 +1483,9 @@ function summary(r: OrderRow): SalesOrderSummary {
     acceptedVia: r.accepted_via as QuoteAcceptedVia | null,
     acceptedEnvelopeId: r.accepted_envelope_id,
     conversationId: r.conversation_id,
+    landingPageId: r.landing_page_id,
     sourceChannel: r.source_channel as SalesOrderSourceChannel | null,
+    partyLoyalty,
     paymentCode: r.payment_code,
     paymentStatus: r.payment_status as SalesOrderPaymentStatus,
     paymentProposedAt: r.payment_proposed_at === null ? null : iso(r.payment_proposed_at),
@@ -1485,6 +1496,12 @@ function summary(r: OrderRow): SalesOrderSummary {
     paymentPaidSource: r.payment_paid_source as SalesOrderPaymentPaidSource | null,
     paymentPaidAmount: r.payment_paid_amount === null ? null : money(r.payment_paid_amount).toFixed(),
   };
+}
+
+async function loadOrderLoyaltyMap(ctx: Reader, partyIds: readonly string[]): Promise<Map<string, PartyLoyaltyCompact>> {
+  if (partyIds.length === 0) return new Map();
+  const config = await loadEffectiveLoyaltyConfig(ctx);
+  return loadCompactLoyaltyByPartyIds(ctx, config, partyIds);
 }
 
 // A buyer with a tax code is a business; one without is a consumer (the invoice's own rule for the buyer fields).
@@ -1544,19 +1561,23 @@ export async function loadDeliveries(ctx: Reader, orderId: string): Promise<Sale
 export async function loadOrder(ctx: Reader, orderId: string): Promise<SalesOrder> {
   const row = await base(ctx).where('o.id', '=', orderId).executeTakeFirst();
   if (!row) throw orderNotFound();
-  const extra = await ctx.trx
-    .selectFrom('ludy_crm.sales_order')
-    .select(['issuer_entity_id', 'buyer_tax_code', 'buyer_address', 'buyer_email', 'cancel_reason'])
-    .where('org_id', '=', ctx.orgId)
-    .where('id', '=', orderId)
-    .executeTakeFirstOrThrow();
+  const [extra, loyaltyMap] = await Promise.all([
+    ctx.trx
+      .selectFrom('ludy_crm.sales_order')
+      .select(['issuer_entity_id', 'buyer_tax_code', 'buyer_address', 'buyer_email', 'cancel_reason'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', orderId)
+      .executeTakeFirstOrThrow(),
+    loadOrderLoyaltyMap(ctx, [row.party_id]),
+  ]);
   return {
-    ...summary(row),
+    ...summary(row, loyaltyMap.get(row.party_id) ?? null),
     issuerEntityId: extra.issuer_entity_id,
     currency: row.currency,
     buyer: buyerOf({ buyer_name: row.buyer_name, buyer_tax_code: extra.buyer_tax_code, buyer_address: extra.buyer_address, buyer_email: extra.buyer_email }),
     acceptedVia: (row.accepted_via as QuoteAcceptedVia | null) ?? null,
     conversationId: row.conversation_id ?? null,
+    landingPageId: row.landing_page_id ?? null,
     sourceChannel: (row.source_channel as SalesOrderSourceChannel | null) ?? null,
     cancelReason: extra.cancel_reason,
     lines: await loadLines(ctx, orderId),
@@ -1584,8 +1605,10 @@ export const salesOrderList = defineQuery({
     if (input.status) q = q.where('o.status', '=', input.status);
     if (input.cursor) q = q.where(sql<boolean>`(o.created_at, o.id) < (${new Date(input.cursor.createdAt)}::timestamptz, ${input.cursor.id}::uuid)`);
     const rows = await q.select('o.created_at').orderBy('o.created_at', 'desc').orderBy('o.id', 'desc').limit(limit + 1).execute();
-    const items = rows.slice(0, limit).map(summary);
-    const last = rows.slice(0, limit).at(-1);
+    const pageRows = rows.slice(0, limit);
+    const loyaltyMap = await loadOrderLoyaltyMap(ctx, pageRows.map((r) => r.party_id));
+    const items = pageRows.map((r) => summary(r, loyaltyMap.get(r.party_id) ?? null));
+    const last = pageRows.at(-1);
     return { items, next: rows.length > limit && last ? { createdAt: iso(last.created_at), id: last.id } : null };
   },
 });
@@ -1597,7 +1620,8 @@ export const dealSalesOrders = defineQuery({
   access: ALL,
   handler: async (ctx, input): Promise<SalesOrderSummary[]> => {
     const rows = await base(ctx).where('o.deal_id', '=', input.dealId).orderBy('o.created_at', 'desc').orderBy('o.id', 'desc').limit(100).execute();
-    return rows.map(summary);
+    const loyaltyMap = await loadOrderLoyaltyMap(ctx, rows.map((r) => r.party_id));
+    return rows.map((r) => summary(r, loyaltyMap.get(r.party_id) ?? null));
   },
 });
 
@@ -1609,6 +1633,9 @@ export const salesOrderHandoff = defineQuery({
   access: ALL,
   handler: async (ctx, input): Promise<SalesOrderHandoff> => {
     const order = await loadOrder(ctx, input.orderId);
+    if (order.status === 'pending_confirmation') {
+      throw new DomainError('ORDER_NOT_CONFIRMED', 409, 'Đơn hàng đang chờ xác nhận; hãy xác nhận đơn hàng trước khi lập hóa đơn');
+    }
     if (order.status !== 'confirmed') throw new DomainError('ORDER_CANCELLED', 409, 'Đơn hàng đã hủy nên không lập hóa đơn được');
     const minorUnits = CURRENCY_MINOR_UNITS[order.currency] ?? 0;
     return {
@@ -1694,6 +1721,176 @@ async function assertOrderNotInvoiced(ctx: CommandContext, orderId: string): Pro
 // (and by the database guard). When Kế toán is installed and enabled, an order with an issued or drafted e-invoice line
 // is also refused here via Finance's read-only query `finance.einvoice_draft.order_lines` under a shared per-order
 // advisory lock with `finance.einvoice.draft_from_order` (#8198, closing ADR-0050 open point A7).
+// A person confirms a self-service pending_confirmation sales order (#12504, Wave G1).
+// Never auto-posts to Finance ledger, e-invoice, or stock; stamps confirmed_at, recomputes loyalty,
+// and emits ORDER_ZNS_AUTO_TRIGGER_EVENT so optional order-confirmation ZNS can queue when configured.
+export const salesOrderConfirm = defineCommand({
+  name: 'crm.sales_order.confirm',
+  input: zSalesOrderConfirm,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: EDITORS,
+  target: (input) => ({ type: 'crm.sales_order', id: input.orderId }),
+  handler: async (ctx, input): Promise<SalesOrderSummary> => {
+    const userId = userOf(ctx.actor);
+    const order = await ctx.trx
+      .selectFrom('ludy_crm.sales_order')
+      .select(['id', 'deal_id', 'party_id', 'landing_page_id', 'status', 'version'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.orderId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!order) throw orderNotFound();
+    if (order.status === 'confirmed') {
+      throw new DomainError('ORDER_ALREADY_CONFIRMED', 409, 'Đơn hàng này đã được xác nhận');
+    }
+    if (order.status === 'cancelled') {
+      throw new DomainError('ORDER_ALREADY_CANCELLED', 409, 'Đơn hàng này đã hủy nên không thể xác nhận');
+    }
+    if (order.version !== input.version) {
+      throw new DomainError('STALE_VERSION', 409, 'Đơn hàng này vừa được người khác sửa; hãy mở lại để xem bản mới');
+    }
+
+    await ctx.trx
+      .updateTable('ludy_crm.sales_order')
+      .set({
+        status: 'confirmed',
+        confirmed_at: ctx.now,
+        version: order.version + 1,
+        updated_by: userId,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', order.id)
+      .execute();
+
+    ctx.audit({ orderId: order.id, dealId: order.deal_id, partyId: order.party_id, landingPageId: order.landing_page_id });
+    await ctx.activity('kernel.party', order.party_id, 'order.confirmed', 'Xác nhận đơn hàng tự đặt từ trang đích');
+    await recomputePartyLoyaltyInTrx(ctx, order.party_id, { userId, newOrderId: order.id });
+    await ctx.emit(ORDER_ZNS_AUTO_TRIGGER_EVENT, { orderId: order.id, noticeType: 'order_confirmed' });
+
+    const [row, loyaltyMap] = await Promise.all([
+      base(ctx).where('o.id', '=', order.id).executeTakeFirstOrThrow(),
+      loadOrderLoyaltyMap(ctx, [order.party_id]),
+    ]);
+    return summary(row, loyaltyMap.get(order.party_id) ?? null);
+  },
+});
+
+export interface CrmSelfServiceOrderFinalizeResult {
+  finalized: boolean;
+  partyId: string | null;
+  grants: string[];
+  wake: {
+    orderId: string;
+    pageId: string;
+    placedOn: string;
+    amount: string;
+    currency: string;
+    vipTier: SelfServiceOrderVipTier;
+  } | null;
+}
+
+const zSalesOrderFinalizeSelfService = z.strictObject({
+  orderId: zId,
+  pageId: zId,
+  pageSlug: z.string().max(64).nullable().optional(),
+  utmSource: z.string().max(120).nullable().optional(),
+  utmMedium: z.string().max(120).nullable().optional(),
+  utmCampaign: z.string().max(120).nullable().optional(),
+  utmContent: z.string().max(120).nullable().optional(),
+  utmTerm: z.string().max(120).nullable().optional(),
+  referrerHost: z.string().max(253).nullable().optional(),
+});
+
+// System worker command triggered after public landing-page checkout (#12504, Wave G1):
+// records Wave F4 party attribution, writes a PII-free party timeline activity, and returns
+// the zero-PII wake payload (including Wave F5 VIP tier) for immediate `engage.self_service_order_placed`.
+export const salesOrderFinalizeSelfService = defineCommand({
+  name: 'crm.sales_order.finalize_self_service',
+  input: zSalesOrderFinalizeSelfService,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  target: (input) => ({ type: 'crm.sales_order', id: input.orderId }),
+  handler: async (ctx, input): Promise<CrmSelfServiceOrderFinalizeResult> => {
+    if (ctx.actor.type !== 'system') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ tiến trình hệ thống mới chạy được việc này');
+    }
+    const order = await ctx.trx
+      .selectFrom('ludy_crm.sales_order')
+      .select(['id', 'number', 'party_id', 'landing_page_id', 'total', 'currency', 'created_at', 'status'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.orderId)
+      .executeTakeFirst();
+    if (!order) {
+      return { finalized: false, partyId: null, grants: [], wake: null };
+    }
+
+    const pageId = order.landing_page_id ?? input.pageId;
+    const utm = sanitizePublicUtmPayload({
+      utmSource: input.utmSource ?? null,
+      utmMedium: input.utmMedium ?? null,
+      utmCampaign: input.utmCampaign ?? null,
+      utmContent: input.utmContent ?? null,
+      referrerHost: input.referrerHost ?? null,
+    });
+    await recordPartyAttributionTouch(ctx, {
+      partyId: order.party_id,
+      sourceKind: 'landing_page',
+      sourceRefId: input.pageSlug ?? pageId,
+      utmSource: utm.utmSource,
+      utmMedium: utm.utmMedium,
+      utmCampaign: utm.utmCampaign,
+      utmContent: utm.utmContent,
+      referrerHost: utm.referrerHost,
+      touchedAt: new Date(order.created_at),
+    });
+
+    const activitySummary = `Khách tự đặt đơn hàng ${order.number} từ trang đích`;
+    const existingActivity = await ctx.trx
+      .selectFrom('ludy_kernel.activity')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('record_type', '=', 'kernel.party')
+      .where('record_id', '=', order.party_id)
+      .where('kind', '=', 'order.self_service_placed')
+      .where('summary', '=', activitySummary)
+      .executeTakeFirst();
+    if (!existingActivity) {
+      await ctx.activity('kernel.party', order.party_id, 'order.self_service_placed', activitySummary);
+    }
+    const loyaltyMap = await loadOrderLoyaltyMap(ctx, [order.party_id]);
+    const vipTier = normalizeSelfServiceOrderVipTier(loyaltyMap.get(order.party_id)?.tierCode);
+    const grants =
+      order.status === 'cancelled'
+        ? []
+        : (
+            await sql<{ grant_id: string }>`
+              SELECT grant_id FROM ludy_kernel.mcp_wake_company_targets(${ctx.orgId}::uuid, ${QUOTE_SELF_ACCEPT_WAKE_GRANTS_MAX}::int)
+            `.execute(ctx.trx)
+          ).rows.map((r) => r.grant_id);
+
+    ctx.audit({ orderId: order.id, pageId, partyId: order.party_id, vipTier, grants: grants.length });
+    return {
+      finalized: true,
+      partyId: order.party_id,
+      grants,
+      wake:
+        order.status === 'cancelled'
+          ? null
+          : {
+              orderId: order.id,
+              pageId,
+              placedOn: vietnamDayOf(order.created_at),
+              amount: money(order.total).toFixed(),
+              currency: order.currency,
+              vipTier,
+            },
+    };
+  },
+});
+
 export const salesOrderCancel = defineCommand({
   name: 'crm.sales_order.cancel',
   input: zSalesOrderCancel,
@@ -1712,7 +1909,7 @@ export const salesOrderCancel = defineCommand({
       .forUpdate()
       .executeTakeFirst();
     if (!order) throw orderNotFound();
-    if (order.status !== 'confirmed') throw new DomainError('ORDER_ALREADY_CANCELLED', 409, 'Đơn hàng này đã hủy');
+    if (order.status !== 'confirmed' && order.status !== 'pending_confirmation') throw new DomainError('ORDER_ALREADY_CANCELLED', 409, 'Đơn hàng này đã hủy');
     if (order.version !== input.version) throw new DomainError('STALE_VERSION', 409, 'Đơn hàng này vừa được người khác sửa; hãy mở lại để xem bản mới');
     if (order.payment_status === 'paid') {
       throw new DomainError('ORDER_ALREADY_PAID', 409, 'Đơn hàng đã được xác nhận thanh toán nên không thể hủy');
@@ -1768,6 +1965,9 @@ async function lockedGoodsLine(ctx: Pick<CommandContext, 'trx' | 'orgId'>, order
     .forUpdate()
     .executeTakeFirst();
   if (!order) throw orderNotFound();
+  if (order.status === 'pending_confirmation') {
+    throw new DomainError('ORDER_NOT_CONFIRMED', 409, 'Đơn hàng đang chờ xác nhận; hãy xác nhận đơn hàng trước khi ghi giao hàng');
+  }
   if (order.status !== 'confirmed') throw new DomainError('ORDER_CANCELLED', 409, 'Đơn hàng đã hủy nên không ghi giao hàng được');
   const line = await ctx.trx
     .selectFrom('ludy_crm.sales_order_line')
@@ -2044,6 +2244,7 @@ export const salesOrderCommissionFacts = defineQuery({
         'o.created_by',
         'o.order_date',
         'o.status',
+        'o.source_channel',
         'o.currency',
         'o.subtotal',
         'o.promo_discount_amount',
@@ -2078,7 +2279,9 @@ export const salesOrderCommissionFacts = defineQuery({
     }
     if (input.ownerUserIds && input.ownerUserIds.length > 0) {
       const uniqueOwners = [...new Set(input.ownerUserIds)];
-      q = q.where(sql<boolean>`coalesce(d.owner_user_id, o.created_by) = ANY(${sql.val(uniqueOwners)}::uuid[])`);
+      q = q.where(
+        sql<boolean>`coalesce(d.owner_user_id, CASE WHEN o.source_channel = 'landing_page' THEN NULL ELSE o.created_by END) = ANY(${sql.val(uniqueOwners)}::uuid[])`,
+      );
     }
     if (input.cursor) {
       const { orderDate: cursorDate, orderId: cursorId } = input.cursor;
@@ -2089,9 +2292,9 @@ export const salesOrderCommissionFacts = defineQuery({
         ]),
       );
     }
-    if (!input.includeCancelled) {
-      q = q.where('o.status', '=', 'confirmed');
-    }
+    q = input.includeCancelled
+      ? q.where('o.status', 'in', ['confirmed', 'cancelled'])
+      : q.where('o.status', '=', 'confirmed');
 
     const rows = await q
       .orderBy('o.order_date', 'asc')
@@ -2112,6 +2315,7 @@ export const salesOrderCommissionFacts = defineQuery({
         createdBy: r.created_by ?? null,
         orderDate: day(r.order_date),
         status: r.status as SalesOrderStatus,
+        sourceChannel: (r.source_channel as SalesOrderSourceChannel | null) ?? null,
         currency: r.currency,
         subtotal: (netSubtotal.lessThan(0) ? money('0') : netSubtotal).toFixed(),
         vatAmount: r.vat_amount,
@@ -2125,5 +2329,5 @@ export const salesOrderCommissionFacts = defineQuery({
   },
 });
 
-export const salesOrderCommands = [quoteAccept, quoteDecline, quotePublicAcceptFinalize, quotePublicAcceptRecover, quotePublicDeclineFinalize, salesOrderCreateDirect, salesOrderCancel, salesOrderDeliver, salesOrderUndeliver];
+export const salesOrderCommands = [quoteAccept, quoteDecline, quotePublicAcceptFinalize, quotePublicAcceptRecover, quotePublicDeclineFinalize, salesOrderCreateDirect, salesOrderConfirm, salesOrderFinalizeSelfService, salesOrderCancel, salesOrderDeliver, salesOrderUndeliver];
 export const salesOrderQueries = [salesOrderGet, salesOrderList, dealSalesOrders, salesOrderHandoff, salesOrderCommissionFacts];

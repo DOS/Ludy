@@ -445,6 +445,7 @@ import {
   zQuoteDecline,
   zSalesOrder,
   zSalesOrderCancel,
+  zSalesOrderConfirm,
   zSalesOrderCommissionFactsQuery,
   zSalesOrderCommissionFactsResult,
   zSalesOrderCreateDirectRpc,
@@ -1830,6 +1831,7 @@ export const crmContract = {
     commissionFacts: oc
       .input(zSalesOrderCommissionFactsQuery)
       .output(zSalesOrderCommissionFactsResult),
+    confirm: oc.input(zSalesOrderConfirm).output(zSalesOrderSummary),
     cancel: oc.input(zSalesOrderCancel).output(zSalesOrderSummary),
     // A person marks a goods line delivered, or takes the mark back (#2697, #11937, ADR-0050 point 4); the stock move is Kế toán's own command, run by the screen.
     deliver: oc.input(zSalesOrderDeliver.extend({ idempotencyKey: z.uuid().optional() })).output(zSalesOrderDeliveryChanged),

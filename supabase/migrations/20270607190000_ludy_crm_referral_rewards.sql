@@ -1337,11 +1337,11 @@ END $$;
 GRANT EXECUTE ON FUNCTION ludy_social.bio_page_inquiry_submit(text, text, text, text, text) TO ludy_app;
 
 -- ============================================================================
--- 9. Restate ludy_kernel.org_purge(integer) verbatim from 20270607180000_ludy_crm_price_lists_bundles.sql
+-- 9. Restate ludy_kernel.org_purge(integer) verbatim from 20270607190000_ludy_social_landing_catalog_checkout.sql
 --    adding ludy_crm.referral_conversion, ludy_crm.customer_referral_code, and ludy_crm.referral_program
 --    ahead of ludy_crm.promo_redemption.
 -- ============================================================================
--- migration-lint: cross-module #12507 org_purge restates the full cross-module table list from 20270607180000_ludy_crm_price_lists_bundles.sql to delete ludy_crm.referral_conversion, ludy_crm.customer_referral_code, and ludy_crm.referral_program ahead of promo_redemption
+-- migration-lint: cross-module #12507 org_purge restates the full cross-module table list from 20270607190000_ludy_social_landing_catalog_checkout.sql to delete ludy_crm.referral_conversion, ludy_crm.customer_referral_code, and ludy_crm.referral_program ahead of promo_redemption
 CREATE OR REPLACE FUNCTION ludy_kernel.org_purge(p_min_days integer)
  RETURNS TABLE(outcome text, counts jsonb, blob_keys text[])
  LANGUAGE plpgsql
@@ -1434,7 +1434,7 @@ DECLARE
     'ludy_kernel.calendar_event_link', 'ludy_kernel.calendar_event', 'ludy_kernel.calendar_connection', 'ludy_kernel.meeting_platform_recording', 'ludy_kernel.meeting_platform_credential', 'ludy_kernel.meeting_platform_connection', 'ludy_crm.enrichment_external_proposal', 'ludy_crm.enrichment_connector_secret', 'ludy_crm.enrichment_connector', 'ludy_crm.retainer_cycle', 'ludy_crm.retainer', 'ludy_crm.referral_conversion', 'ludy_crm.customer_referral_code', 'ludy_crm.referral_program', 'ludy_crm.promo_redemption', 'ludy_crm.sales_order_shipment', 'ludy_crm.shipping_carrier_config', 'ludy_crm.sales_order_delivery', 'ludy_crm.sales_order_line', 'ludy_crm.customer_portal_link', 'ludy_crm.sales_order_link', 'ludy_crm.sales_order', 'ludy_crm.quote_link', 'ludy_crm.quote_line', 'ludy_crm.quote', 'ludy_crm.promo_code', 'ludy_crm.quote_preset', 'ludy_crm.quote_setting', 'ludy_crm.deal_next_step', 'ludy_crm.deal_setting', 'ludy_crm.activity_log', 'ludy_crm.company_dossier', 'ludy_crm.deal_stage_history', 'ludy_crm.custom_field_value', 'ludy_crm.custom_field_definition', 'ludy_crm.deal', 'ludy_crm.pipeline_stage', 'ludy_crm.pipeline', 'ludy_crm.enrichment_schedule', 'ludy_crm.enrichment_run', 'ludy_crm.import_row', 'ludy_crm.import_batch', 'ludy_crm.event_type'];
   v_social text[] := ARRAY[
     'ludy_social.account_snapshot', 'ludy_social.bio_click', 'ludy_social.bio_inquiry', 'ludy_social.bio_page',
-    'ludy_social.landing_page_submission', 'ludy_social.landing_page',
+    'ludy_social.landing_page_catalog_item', 'ludy_social.landing_page_submission', 'ludy_social.landing_page',
     'ludy_social.brand_voice',
     'ludy_social.calendar_feed', 'ludy_social.calendar_note', 'ludy_social.channel_policy',
     'ludy_social.channel_set', 'ludy_social.chat_alert_target', 'ludy_social.chat_alert',

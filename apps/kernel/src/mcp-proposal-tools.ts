@@ -221,6 +221,15 @@ const SPECS: readonly ToolSpec[] = [
     module: 'crm',
   },
   {
+    command: 'crm.sales_order.confirm_approved',
+    tool: 'ludy_sales_order_confirm',
+    title: 'Propose confirming a pending self-service sales order',
+    description:
+      'Proposes confirming a self-service landing-page sales order currently in status "pending_confirmation" (orderId from `engage.self_service_order_placed` wake events or `ludy_sales_orders_list`; optional short note up to 500 characters). When an owner or admin approves, Ludy transitions the order to "confirmed", recomputes customer loyalty tier, and emits the order-confirmed event (never auto-posts ledger, invoice, or stock). Refused at approval if the order is already confirmed or cancelled.' +
+      HOW,
+    module: 'crm',
+  },
+  {
     command: 'crm.sales_order.send_payment_link_approved',
     tool: 'ludy_order_send_payment_link',
     title: 'Propose sending a sales order payment and tracking link',

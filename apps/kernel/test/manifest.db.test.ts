@@ -264,7 +264,9 @@ suite('module manifests against the catalog (#1588, #1599)', () => {
       'ludy_finance.cash_voucher finance.cash_voucher.<voucher_type> finance.cash_voucher',
       'ludy_finance.journal_voucher finance.journal_voucher finance.journal_voucher',
     ]);
-    expect(allocators).toEqual(['ludy_kernel.allocate_number']);
+    // ludy_kernel.allocate_number serves authenticated commands (ctx.numbering.allocate); ludy_social.landing_page_checkout
+    // is the anonymous public-edge SECURITY DEFINER that atomically allocates crm.sales_order numbers (#12504).
+    expect(allocators).toEqual(['ludy_kernel.allocate_number', 'ludy_social.landing_page_checkout']);
     expect(appendOnly.has('ludy_finance.journal_entry')).toBe(true);
     const cols = new Map<string, Set<string>>();
     for (const r of columnRows) cols.set(`${r.schema}.${r.table}`, (cols.get(`${r.schema}.${r.table}`) ?? new Set()).add(r.column));

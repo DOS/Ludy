@@ -1155,4 +1155,26 @@ describe('the occasion pack apply card (#8435)', () => {
     expect(render('en', 'pending', missingAboutView, 'crm.sales_order_create_direct')).toContain('Warning: linked stock item not found or invalid');
     expect(render('en', 'pending', missingAboutView, 'crm.sales_order_create_direct')).toContain('data-testid="engage-stock-link-warning"');
   });
+
+  it('renders crm.sales_order_confirm in both locales without auto-invoicing claims (#12504)', () => {
+    const confirmView: EngageProposalView = {
+      command: 'crm.sales_order.confirm_approved',
+      about: [
+        { label: 'order', value: 'DH-2027-0012' },
+        { label: 'orderTotal', value: '500000 VND' },
+        { label: 'party', value: 'Chị Hương' },
+      ],
+      fields: [
+        { key: 'orderId', value: '6f1c0000-0000-4000-8000-000000000101', long: false },
+        { key: 'version', value: '1', long: false },
+      ],
+    };
+    const viHtml = render('vi', 'pending', confirmView, 'crm.sales_order_confirm');
+    expect(viHtml).toContain('Xác nhận đơn hàng tự đặt đang chờ xác nhận');
+    expect(viHtml).toContain('DH-2027-0012');
+    const enHtml = render('en', 'pending', confirmView, 'crm.sales_order_confirm');
+    expect(enHtml).toContain('Confirm a pending self-service sales order');
+    expect(enHtml).toContain('DH-2027-0012');
+    expect(engageApproveKey('crm.sales_order_confirm')).toBe('engageApprove.crm_sales_order_confirm');
+  });
 });

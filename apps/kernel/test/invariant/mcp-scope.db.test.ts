@@ -158,6 +158,8 @@ const REACHABLE = [
   // Customer referral status read (`ludy_crm_referral_status`) and zero-PII referral reward-earned wake read (`crm.wake.referral_rewards`) for Dy (#12507; graduated from CRM_READS in Step 1, step 0 was #12529): owner/admin company grants holding `ludy.read` only; zero customer PII, `tainted: true`. Pinned in test/invariant/crm-referral-rewards.db.test.ts.
   'crm.mcp.referral_status:ludy.read',
   'crm.wake.referral_rewards:ludy.read',
+  // Zero-PII wake read for pending or unpaid self-service landing-page Sales Orders with Wave F5 VIP tier badge (`crm.wake.self_service_orders`, #12504; graduated from CRM_READS in Step 1, step 0 was #12533): owner/admin company grants holding `ludy.read` only; returns ids, status, dates, decimal amounts, currency, and VIP tier slug only (never buyer name, phone, email, or address). Pinned in test/invariant/landing-page-catalog.db.test.ts.
+  'crm.wake.self_service_orders:ludy.read',
   // The Hộp thư conversations, read inside the sealed grant contexts of #3858 slice b (a company grant the whole org, a member-bound grant what its member may read), as paged allowlist projections. They are
   // named `kernel.mcp.*` on purpose: the check below keeps every `kernel.conversation.*` and `kernel.inbox*` name, the screens' own queries, out of a grant's reach. Pinned in
   // test/invariant/mcp-conversation-reads.db.test.ts.
@@ -313,12 +315,11 @@ const PROPOSAL_READS: readonly string[] = [];
 // `crm.mcp.items_list:ludy.read` (#6821, step 0 #11835): graduated into REACHABLE in Step 1; pinned in test/invariant/mcp-crm-items.db.test.ts.
 // `crm.mcp.custom_fields:ludy.read` (#12122, step 0 #12140): graduated into REACHABLE in Step 1; pinned in test/invariant/crm-custom-fields.db.test.ts.
 // `crm.mcp.loyalty_status:ludy.read` and `crm.wake.loyalty:ludy.read` (#12391, step 0 #12405): graduated into REACHABLE in Step 1; pinned in test/invariant/crm-loyalty-tiers.db.test.ts.
+// `crm.wake.self_service_orders:ludy.read` (#12504, step 0 #12533): graduated into REACHABLE in Step 1; pinned in test/invariant/landing-page-catalog.db.test.ts.
 const CRM_READS: readonly string[] = [
   'crm.mcp.order_shipments:ludy.read',
   // #9552 (Step 0): partner pitch deck company dossier summary read (identifiers, deck claim topics, unverified gaps, tainted: true; zero personal PII) gated to company grants holding `ludy.engage.write`.
   'crm.mcp.dossier_get:ludy.read',
-  // #12504 (Wave G1, Step 0): zero-PII wake read for pending or unpaid self-service landing-page Sales Orders with Wave F5 VIP tier badge (ids, status, dates, decimal amounts, currency, tier slug only; owner/admin company grants alone).
-  'crm.wake.self_service_orders:ludy.read',
   // #12507 (Wave G3, graduated from Step 0 #12529): crm.mcp.referral_status and crm.wake.referral_rewards moved to REACHABLE.
   // #12508 (Wave G4, Step 0): zero-PII CSAT feedback/testimonials MCP read (`crm.mcp.feedback_list`) and zero-PII 1-3 star low-CSAT wake read (`crm.wake.csat_low`) gated strictly to owner/admin company grants holding `ludy.read`.
   'crm.mcp.feedback_list:ludy.read',
@@ -490,7 +491,7 @@ describe('which definitions an MCP grant can reach (#2975)', () => {
     'crm.sales_order.send_payment_link_approved': 'ludy.engage.write',
     // #12388 (Wave F2, Step 0): proposal-only twin for Dy to propose sending one deposit payment reminder email for a booking awaiting deposit hold; runs only from an approved proposal, as the approver.
     'crm.booking.send_deposit_reminder_approved': 'ludy.engage.write',
-    // #12504 (Wave G1, Step 0): proposal-only twin for Dy to propose confirming a pending self-service landing-page Sales Order; runs only from an approved proposal, as the approver, and never auto-posts ledger, invoice, or stock.
+    // #12504 (Wave G1, graduated from Step 0 #12533): proposal-only twin for Dy to propose confirming a pending self-service landing-page Sales Order; runs only from an approved proposal, as the approver, and never auto-posts ledger, invoice, or stock.
     'crm.sales_order.confirm_approved': 'ludy.engage.write',
     // #12506 (Wave G2, Step 0): proposal-only twin for Dy to propose sending a grounded prepaid service package renewal reminder/offer for a low-session or expiring pack; runs only from an approved proposal, as the approver.
     'crm.service_pack.send_renewal_approved': 'ludy.engage.write',

@@ -139,6 +139,8 @@ import {
   type DraftResult,
   type EmailWriter,
   type EmailWriterBlock,
+  type LandingCatalogCopyAiDraftCheckResult,
+  type LandingCatalogCopyAiDraftInput,
   type LandingPageAiDraftCheckResult,
   type LandingPageAiDraftInput,
   type PromoCopyAiDraftCheckResult,
@@ -924,6 +926,8 @@ export type SocialDrafter = Pick<SocialWriter, 'draft' | 'rewrite'> &
     mineFaqSuggestions?: (input: InboxFaqMiningInput) => Promise<InboxFaqMiningCheckResult>;
     // Uy's campaign landing page copy draft (#12123), through the same endpoint and budget meter.
     draftLandingPage?: (input: LandingPageAiDraftInput) => Promise<LandingPageAiDraftCheckResult>;
+    // Uy's grounded offer & FAQ copy draft for landing page mini-catalog (#12504, Wave G1).
+    draftLandingCatalogCopy?: (input: LandingCatalogCopyAiDraftInput) => Promise<LandingCatalogCopyAiDraftCheckResult>;
     // Uy's margin-safe promo & voucher campaign copy draft (#12387, Wave F1), through the same endpoint and budget meter.
     draftPromoCopy?: (input: PromoCopyAiDraftInput) => Promise<PromoCopyAiDraftCheckResult>;
   };
@@ -6807,6 +6811,7 @@ export function createRpcHandler(
             runtime.query('crm.sales_order.commission_facts', input, { actor, orgId }),
           ),
         ),
+        confirm: os.crm.salesOrders.confirm.handler(crmCommand('crm.sales_order.confirm')),
         cancel: os.crm.salesOrders.cancel.handler(crmCommand('crm.sales_order.cancel')),
         deliver: os.crm.salesOrders.deliver.handler(crmOptionalKeyCommand('crm.sales_order.deliver')),
         undeliver: os.crm.salesOrders.undeliver.handler(crmCommand('crm.sales_order.undeliver')),
@@ -8116,6 +8121,75 @@ export function createRpcHandler(
         ),
         remove: os.social.landingPages.remove.handler(socialCommand('social.landing_page.delete')),
         submissions: os.social.landingPages.submissions.handler(socialQuery('social.landing_page.submissions')),
+        catalogSave: os.social.landingPages.catalogSave.handler(({ context, input }) =>
+          inSocial(context, async (orgId, actor) => {
+            const page = await runtime.execute<LandingPageDetail>('social.landing_page.catalog_save', input, { actor, orgId });
+            return { page };
+          }),
+        ),
+        catalogSources: os.social.landingPages.catalogSources.handler(socialQuery('social.landing_page.catalog_sources')),
+        catalogCopyDraft: os.social.landingPages.catalogCopyDraft.handler(({ context, input }) =>
+          inSocial(context, async (orgId, actor) => {
+            const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
+            if (role !== 'owner' && role !== 'admin') {
+              throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới dùng được tính năng soạn nội dung ưu đãi bằng AI');
+            }
+            if (!socialWriter?.draftLandingCatalogCopy) {
+              return { state: 'off' as const, draft: null };
+            }
+            const status = await runtime.query<{
+              aiStopped: boolean;
+              aiBudgetSpent: boolean;
+              brandVoice: { description: string; useWords: string[]; avoidWords: string[] } | null;
+            }>('social.landing_page.ai_status', {}, { actor, orgId });
+            if (status.aiStopped) return { state: 'paused' as const, draft: null };
+            if (status.aiBudgetSpent) return { state: 'budget' as const, draft: null };
+            const loaded = await runtime.query<{ page: LandingPageDetail }>(
+              'social.landing_page.get',
+              { id: input.pageId },
+              { actor, orgId },
+            );
+            const activeItems = loaded.page.catalogItems.filter((item) => item.active);
+            if (activeItems.length === 0) {
+              throw new DomainError('VALIDATION', 422, 'Vui lòng gắn ít nhất 1 sản phẩm đang bán vào danh mục trước khi nhờ AI soạn ưu đãi');
+            }
+            const ticket = drafts.take(orgId, actor.userId);
+            if (!ticket.allowed) {
+              return { state: 'busy' as const, draft: null };
+            }
+            try {
+              const res = await socialWriter.draftLandingCatalogCopy({
+                language: input.language,
+                pageTitle: loaded.page.title,
+                headline: loaded.page.headline,
+                catalogItems: activeItems.map((item) => ({
+                  displayTitle: item.displayTitle,
+                  description: item.description,
+                  unit: item.unit,
+                  unitPrice: item.unitPrice,
+                  currency: item.currency,
+                  vatRate: item.vatRate,
+                })),
+                brandVoice: status.brandVoice,
+              });
+              if (res.kind !== 'ok') {
+                return { state: 'refused' as const, draft: null };
+              }
+              return { state: 'ok' as const, draft: res.draft };
+            } catch (error: unknown) {
+              if (error instanceof AiBudgetExhaustedError) {
+                return { state: 'budget' as const, draft: null };
+              }
+              if (error instanceof Error && error.name === 'AiMeterMissingError') {
+                throw error;
+              }
+              console.error('[social-ai] landing page catalog copy draft failed', error instanceof Error ? error.name : typeof error);
+              return { state: 'failed' as const, draft: null };
+            } finally {
+              ticket.release();
+            }
+          }),
+        ),
         draft: os.social.landingPages.draft.handler(({ context, input }) =>
           inSocial(context, async (orgId, actor) => {
             const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
