@@ -3583,6 +3583,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('projects.warranty_advisor');
     cover('projects.proof_advisor');
     cover('projects.site_log_advisor');
+    cover('projects.subcontract_advisor');
     cover('projects.import_assist');
     cover('projects.voice_capture');
     cover('projects.crm_kickoff_plan');

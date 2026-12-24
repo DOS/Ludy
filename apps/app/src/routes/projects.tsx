@@ -240,6 +240,11 @@ const LazyProjectSubcontractsPanel = lazy(() =>
     default: m.ProjectSubcontractsPanel,
   })),
 );
+const LazyProjectSubcontractsAdvisor = lazy(() =>
+  import('../components/projects/project-subcontracts-advisor.tsx').then((m) => ({
+    default: m.ProjectSubcontractsAdvisor,
+  })),
+);
 const LazyProjectPortalDocReminderVyCard = lazy(() =>
   import('../components/projects/project-portal-doc-reminder-vy-card.tsx').then((m) => ({
     default: m.ProjectPortalDocReminderVyCard,
@@ -5160,6 +5165,19 @@ export function ProjectDetailView({
             canManage={project.canManage}
             onOpenTimeTab={() => handleViewChange('time')}
             onOpenSiteLogsTab={() => handleViewChange('site_logs')}
+            advisorSlot={({ projectId: activeProjectId, selectedSubcontract, onReload }) =>
+              project.canManage ? (
+                <Suspense fallback={<ListSkeleton rows={2} />}>
+                  <LazyProjectSubcontractsAdvisor
+                    projectId={activeProjectId}
+                    selectedSubcontract={selectedSubcontract}
+                    canManage={project.canManage}
+                    isArchived={project.status === 'archived'}
+                    onReload={onReload}
+                  />
+                </Suspense>
+              ) : null
+            }
           />
         </Suspense>
       ) : view === 'automations' ? (
