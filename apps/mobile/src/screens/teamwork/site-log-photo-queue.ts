@@ -749,6 +749,33 @@ export function createTeamworkSiteLogPhotoQueue(store: KeyValue): TeamworkSiteLo
                 !(item.status === 'failed' && !item.retryable),
             );
             if (existing) {
+              const nextCaption = sanitizeCaption(input.caption);
+              const nextPortalVisible = input.portalVisible === true;
+              const canUpdateMetadata =
+                existing.status === 'queued' || (existing.status === 'failed' && existing.retryable);
+              if (
+                canUpdateMetadata &&
+                (existing.photoKind !== input.photoKind ||
+                  existing.caption !== nextCaption ||
+                  existing.portalVisible !== nextPortalVisible)
+              ) {
+                const nowMs = (deps.now ?? (() => Date.now()))();
+                const updatedExisting: QueuedSiteLogPhotoItem = {
+                  ...existing,
+                  photoKind: input.photoKind,
+                  caption: nextCaption,
+                  portalVisible: nextPortalVisible,
+                  updatedAt: nowMs,
+                };
+                const nextItems = current.map((it) =>
+                  it.id === existing.id ? updatedExisting : it,
+                );
+                const saved = await writeUnlocked(scope, nextItems, guard);
+                if (!saved) {
+                  return { ok: false, reason: 'stale_epoch' };
+                }
+                return { ok: true, item: updatedExisting, items: nextItems, deduplicated: true };
+              }
               return { ok: true, item: existing, items: current, deduplicated: true };
             }
           }
@@ -972,6 +999,11 @@ export interface SiteLogPhotoControllerDeps extends SiteLogPhotoUploadDeps {
 export interface SiteLogPhotoUploadController {
   subscribe(listener: () => void): () => void;
   subscribeUploaded(listener: (event: SiteLogPhotoUploadedEvent) => void): () => void;
+  getPausedReason(scope: {
+    serverUrl: string;
+    orgId: string;
+    userId: string;
+  }): 'auth' | 'mfa' | null;
   load(scope: TeamworkQueueScope): Promise<QueuedSiteLogPhotoItem[]>;
   peekPendingCount(scope: {
     serverUrl: string;
@@ -1494,6 +1526,7 @@ export function createSiteLogPhotoUploadController(
   const listeners = new Set<() => void>();
   const uploadedListeners = new Set<(event: SiteLogPhotoUploadedEvent) => void>();
   const activeDrains = new Map<string, Promise<SiteLogPhotoDrainResult>>();
+  const pausedReasonByScope = new Map<string, 'auth' | 'mfa'>();
   const pendingRedrain = new Map<
     string,
     { force: boolean; includeRetryableFailed: boolean; retryItemIds: Set<string> }
@@ -1604,6 +1637,22 @@ export function createSiteLogPhotoUploadController(
       };
     }
 
+    if (initialOptions?.force) {
+      pausedReasonByScope.delete(key);
+    } else {
+      const paused = pausedReasonByScope.get(key);
+      if (paused) {
+        return {
+          items: initialItems,
+          uploadedCount: 0,
+          reconciledCount: 0,
+          failedCount: 0,
+          remainingQueued: initialItems.filter((i) => i.status === 'queued').length,
+          stoppedReason: paused,
+        };
+      }
+    }
+
     let uploadedCount = 0;
     let reconciledCount = 0;
     let failedCount = 0;
@@ -1613,7 +1662,20 @@ export function createSiteLogPhotoUploadController(
     let includeRetryableFailedPass = initialOptions?.includeRetryableFailed === true;
 
     for (let pass = 0; pass < MAX_DRAIN_PASSES; pass += 1) {
+      const pendingBeforePass = pendingRedrain.get(key);
       pendingRedrain.delete(key);
+      if (pendingBeforePass) {
+        if (pendingBeforePass.force) {
+          forcePass = true;
+          pausedReasonByScope.delete(key);
+        }
+        if (pendingBeforePass.includeRetryableFailed) {
+          includeRetryableFailedPass = true;
+        }
+        for (const retryId of pendingBeforePass.retryItemIds) {
+          attemptedIds.delete(retryId);
+        }
+      }
       const snapshot = await deps.store.load(scope);
       if (!isActive(scope, startEpoch)) {
         stoppedReason = 'stale-session';
@@ -1798,9 +1860,13 @@ export function createSiteLogPhotoUploadController(
           });
         } else if (applyRes.result === 'auth') {
           stoppedReason = 'auth';
+          pausedReasonByScope.set(key, 'auth');
+          emit();
           break;
         } else if (applyRes.result === 'mfa') {
           stoppedReason = 'mfa';
+          pausedReasonByScope.set(key, 'mfa');
+          emit();
           break;
         } else if (applyRes.result === 'permanent') {
           deps.store.deleteMemoryBytes(scope, itemId);
@@ -1886,6 +1952,10 @@ export function createSiteLogPhotoUploadController(
       return () => {
         uploadedListeners.delete(listener);
       };
+    },
+
+    getPausedReason(scope) {
+      return pausedReasonByScope.get(scopeKey(scope)) ?? null;
     },
 
     async load(scope) {
@@ -2032,13 +2102,16 @@ export function createSiteLogPhotoUploadController(
     },
 
     async clearScope(scope) {
-      pendingRedrain.delete(scopeKey(scope));
+      const key = scopeKey(scope);
+      pendingRedrain.delete(key);
+      pausedReasonByScope.delete(key);
       await deps.store.clearScope(scope);
       emit();
     },
 
     async clearAll() {
       pendingRedrain.clear();
+      pausedReasonByScope.clear();
       await deps.store.clear();
       emit();
     },

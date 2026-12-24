@@ -1397,9 +1397,12 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     },
   });
 
-  // Sync combined pending offline count (quick capture + time tracking + field photo queue) to parent tab badge.
+  // Sync combined pending offline count (quick capture + time tracking + task & site log photo queues) to parent tab badge.
   const totalPendingSyncCount =
-    queuedItems.length + queuedTimeOps.length + queuedTaskPhotos.length;
+    queuedItems.length +
+    queuedTimeOps.length +
+    queuedTaskPhotos.length +
+    queuedSiteLogPhotos.length;
   useEffect(() => {
     onPendingCountChangeRef.current?.(totalPendingSyncCount);
   }, [totalPendingSyncCount]);
@@ -1881,7 +1884,8 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       isReadOnly ||
       !queueScope ||
       hydratingLocal ||
-      syncingSiteLogPhotos
+      syncingSiteLogPhotos ||
+      teamworkSiteLogPhotoController.getPausedReason(queueScope) !== null
     ) {
       return;
     }

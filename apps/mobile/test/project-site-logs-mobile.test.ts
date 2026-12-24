@@ -2491,4 +2491,137 @@ describe('static hygiene, VI/EN parity, click-only advisor, and app wiring invar
     expect(fgDrain.uploadedCount).toBe(1);
     expect(fgDrain.items).toHaveLength(0);
   });
+
+  it('pauses non-forced drains after MFA_REQUIRED even with a past-due sibling item, resumes on forced drain, and updates metadata on duplicate re-enqueue', async () => {
+    const kv = memoryStore();
+    const store = createTeamworkSiteLogPhotoQueue(kv);
+    const scope = { serverUrl: SERVER, orgId: ORG_A_ID, orgSlug: 'cong-ty-a', userId: USER_1_ID };
+    const nowMs = 1_760_000_000_000;
+    const bytesA = new Uint8Array([...PNG_BYTES, 0x31]);
+    const bytesB = new Uint8Array([...PNG_BYTES, 0x32]);
+    let mfaSatisfied = false;
+    let fetchCalls = 0;
+
+    const controller = createSiteLogPhotoUploadController({
+      store,
+      crypto: counterCrypto(),
+      createClient: () => makePhotoUploadClient([]),
+      blobPort: makeBlobPort({
+        'file:///var/mobile/mfa-a.png': bytesA,
+        'file:///var/mobile/mfa-b.png': bytesB,
+      }),
+      fetchFn: async () => {
+        fetchCalls += 1;
+        if (!mfaSatisfied) {
+          return new Response(JSON.stringify({ code: 'MFA_REQUIRED' }), {
+            status: 403,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        return new Response(
+          JSON.stringify({ photo: makePhoto({ id: fetchCalls === 2 ? PHOTO_1_ID : PHOTO_2_ID }) }),
+          { status: 201, headers: { 'content-type': 'application/json' } },
+        );
+      },
+      getAccessToken: async () => 'tok-live',
+      now: () => nowMs,
+    });
+
+    const firstA = await controller.enqueue(
+      scope,
+      {
+        projectId: PROJECT_1_ID,
+        siteLogId: LOG_1_ID,
+        photoKind: 'before',
+        caption: 'Old caption',
+        portalVisible: false,
+        existingServerPhotoCount: 0,
+        asset: {
+          uri: 'file:///var/mobile/mfa-a.png',
+          filename: 'mfa-a.png',
+          mimeType: 'image/png',
+          sizeBytes: bytesA.byteLength,
+          bytes: bytesA,
+        },
+      },
+      { isOffline: true, autoDrain: false },
+    );
+    expect(firstA.ok).toBe(true);
+
+    // Re-enqueueing same photo with updated kind/caption/portalVisible while queued updates metadata
+    const reAddedA = await controller.enqueue(
+      scope,
+      {
+        projectId: PROJECT_1_ID,
+        siteLogId: LOG_1_ID,
+        photoKind: 'after',
+        caption: 'Updated caption',
+        portalVisible: true,
+        existingServerPhotoCount: 0,
+        asset: {
+          uri: 'file:///var/mobile/mfa-a.png',
+          filename: 'mfa-a.png',
+          mimeType: 'image/png',
+          sizeBytes: bytesA.byteLength,
+          bytes: bytesA,
+        },
+      },
+      { isOffline: true, autoDrain: false },
+    );
+    expect(reAddedA.ok).toBe(true);
+    if (reAddedA.ok) {
+      expect(reAddedA.deduplicated).toBe(true);
+      expect(reAddedA.item.photoKind).toBe('after');
+      expect(reAddedA.item.caption).toBe('Updated caption');
+      expect(reAddedA.item.portalVisible).toBe(true);
+    }
+
+    await controller.enqueue(
+      scope,
+      {
+        projectId: PROJECT_1_ID,
+        siteLogId: LOG_1_ID,
+        photoKind: 'progress',
+        caption: 'Past-due sibling B',
+        portalVisible: false,
+        existingServerPhotoCount: 0,
+        asset: {
+          uri: 'file:///var/mobile/mfa-b.png',
+          filename: 'mfa-b.png',
+          mimeType: 'image/png',
+          sizeBytes: bytesB.byteLength,
+          bytes: bytesB,
+        },
+      },
+      { isOffline: true, autoDrain: false },
+    );
+    // Give sibling B a past-due nextRetryAt
+    await store.update(scope, (items) => ({
+      items: items.map((it) =>
+        it.filename === 'mfa-b.png' ? { ...it, nextRetryAt: nowMs - 5_000 } : it,
+      ),
+      write: true,
+      result: true,
+    }));
+
+    // 1. First drain hits MFA_REQUIRED on item A and records pausedReason = 'mfa'
+    const d1 = await controller.drain(scope, { force: false });
+    expect(d1.stoppedReason).toBe('mfa');
+    expect(controller.getPausedReason(scope)).toBe('mfa');
+    expect(fetchCalls).toBe(1);
+
+    // 2. Subsequent non-forced drain MUST skip immediately with zero network requests (no retry loop!)
+    const d2 = await controller.drain(scope, { force: false });
+    expect(d2.stoppedReason).toBe('mfa');
+    expect(fetchCalls).toBe(1);
+
+    // 3. After user completes MFA step-up, forced drain clears pause and uploads both A and B
+    mfaSatisfied = true;
+    const d3 = await controller.drain(scope, { force: true });
+    expect(d3.stoppedReason).toBe('completed');
+    expect(controller.getPausedReason(scope)).toBeNull();
+    expect(d3.uploadedCount).toBe(2);
+    expect(d3.items).toHaveLength(0);
+    expect(fetchCalls).toBe(3);
+  });
 });

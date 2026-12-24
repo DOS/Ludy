@@ -348,8 +348,11 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
     Record<string, { loading: boolean; error: boolean; data: SiteLogPhotoPreviewData | null }>
   >({});
   photoPreviewStateRef.current = photoPreviews;
+const MAX_SITE_LOG_PREVIEW_CACHE_BYTES = 16 * 1024 * 1024; // 16 MiB decoded byte budget
+
   const wasOfflineRef = useRef(isOfflineOrReadOnly);
   const [previewRetryNonce, setPreviewRetryNonce] = useState(0);
+  const [requestedPreviewIds, setRequestedPreviewIds] = useState<string[]>([]);
   const [fullscreenPhoto, setFullscreenPhoto] = useState<CachedSiteLogPhotoItem | null>(null);
 
   // Click-only @{gm} Weekly Field Progress Advisor state
@@ -386,6 +389,7 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
     setFullscreenPhoto(null);
     setPhotoPreviews({});
     photoPreviewStateRef.current = {};
+    setRequestedPreviewIds([]);
     setAdvisorResult(null);
     setAdvisorLoading(false);
     setAdvisorError(null);
@@ -442,6 +446,7 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
     [projectQueuedPhotos, selectedLogId],
   );
 
+  const loadListRef = useRef<((options?: { silent?: boolean }) => Promise<void>) | null>(null);
   const loadDetailRef = useRef<
     ((siteLogId: string, options?: { silent?: boolean }) => Promise<void>) | null
   >(null);
@@ -473,6 +478,10 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
       }
       if (resolution.action === 'refresh-permissions') {
         setFeedback({ tone: 'danger', text: t('teamwork.siteLogs.error.forbidden') });
+        void loadListRef.current?.({ silent: true });
+        if (selectedLogIdRef.current) {
+          void loadDetailRef.current?.(selectedLogIdRef.current, { silent: true });
+        }
         return true;
       }
       if (resolution.action === 'drop-log') {
@@ -677,7 +686,8 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
     ],
   );
 
-  // Keep ref in sync so applyFatalError can trigger silent detail reconciliation without circular deps
+  // Keep refs in sync so applyFatalError can reconcile list/detail without circular deps
+  loadListRef.current = loadList;
   loadDetailRef.current = loadDetail;
 
   // Initial load & parent refreshToken sync
@@ -699,6 +709,7 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
     setUploadPhotoKind('progress');
     setPhotoPreviews({});
     photoPreviewStateRef.current = {};
+    setRequestedPreviewIds([]);
     if (!selectedLogId) {
       setDetail(null);
       setDetailIsLive(false);
@@ -781,7 +792,15 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
 
   // Schedule automatic backoff retry while online for transiently failed site log photos
   useEffect(() => {
-    if (isOfflineOrReadOnly || isArchived || !queueScope || drainingQueue) return;
+    if (
+      isOfflineOrReadOnly ||
+      isArchived ||
+      !queueScope ||
+      drainingQueue ||
+      photoController.getPausedReason(queueScope) !== null
+    ) {
+      return;
+    }
     let earliestRetryAt: number | null = null;
     for (const item of projectQueuedPhotos) {
       if (!item.retryable || item.nextRetryAt === null) continue;
@@ -808,11 +827,37 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
   }, [flushPhotoQueue, isArchived, isOfflineOrReadOnly, queueScope]);
 
   // Authenticated photo preview loader (Bearer + org header only, zero query tokens, abortable,
-  // skips already-loaded photos, caps concurrency to 3, and clears aborted loading flags cleanly)
+  // skips already-loaded photos, caps concurrency to 3, enforces a 16 MiB decoded byte cache budget
+  // with LRU eviction so 20 x 10 MiB photos never OOM low-end devices, and clears aborted loading flags)
   const activePhotos = useMemo(() => detail?.siteLog.photos ?? [], [detail?.siteLog.photos]);
+  const photoBytesById = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const p of activePhotos) {
+      map.set(p.id, Math.max(0, p.sizeBytes));
+    }
+    return map;
+  }, [activePhotos]);
+  const autoPreviewPhotoIds = useMemo(() => {
+    const ids: string[] = [];
+    let budget = 0;
+    for (const p of activePhotos) {
+      const sz = Math.max(0, p.sizeBytes);
+      if (ids.length >= 6 || (ids.length > 0 && budget + sz > MAX_SITE_LOG_PREVIEW_CACHE_BYTES)) {
+        break;
+      }
+      ids.push(p.id);
+      budget += sz;
+    }
+    for (const reqId of requestedPreviewIds) {
+      if (!ids.includes(reqId) && photoBytesById.has(reqId)) {
+        ids.push(reqId);
+      }
+    }
+    return ids;
+  }, [activePhotos, photoBytesById, requestedPreviewIds]);
   const activePhotoIdsKey = useMemo(
-    () => activePhotos.map((p) => p.id).join(','),
-    [activePhotos],
+    () => autoPreviewPhotoIds.join(','),
+    [autoPreviewPhotoIds],
   );
 
   useEffect(() => {
@@ -882,14 +927,34 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
           continue;
         }
         const loadedEntry = { loading: false, error: false, data: res.value };
-        photoPreviewStateRef.current = {
-          ...photoPreviewStateRef.current,
-          [photoId]: loadedEntry,
+        const evictOverBudget = (
+          currentMap: Record<
+            string,
+            { loading: boolean; error: boolean; data: SiteLogPhotoPreviewData | null }
+          >,
+        ) => {
+          const next = { ...currentMap, [photoId]: loadedEntry };
+          let totalBytes = 0;
+          const loadedKeys: string[] = [];
+          for (const [k, v] of Object.entries(next)) {
+            if (v.data) {
+              loadedKeys.push(k);
+              totalBytes += v.data.sizeBytes;
+            }
+          }
+          for (const k of loadedKeys) {
+            if (totalBytes <= MAX_SITE_LOG_PREVIEW_CACHE_BYTES) break;
+            if (k === photoId) continue;
+            const entry = next[k];
+            if (entry?.data) {
+              totalBytes -= entry.data.sizeBytes;
+              delete next[k];
+            }
+          }
+          return next;
         };
-        setPhotoPreviews((prev) => ({
-          ...prev,
-          [photoId]: loadedEntry,
-        }));
+        photoPreviewStateRef.current = evictOverBudget(photoPreviewStateRef.current);
+        setPhotoPreviews((prev) => evictOverBudget(prev));
       }
     };
 
@@ -2007,6 +2072,32 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
               onPress={() => setPreviewRetryNonce((n) => n + 1)}
             />
           ) : null}
+        </View>
+      );
+    }
+    if (!preview) {
+      return (
+        <View
+          style={{
+            height,
+            borderRadius: 8,
+            borderWidth: 1,
+            borderColor: palette.border,
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: 6,
+            padding: 8,
+          }}
+        >
+          <SecondaryButton
+            label={t('teamwork.siteLogs.photos.loadPreview')}
+            onPress={() => {
+              setRequestedPreviewIds((prev) =>
+                prev.includes(photo.id) ? prev : [...prev, photo.id],
+              );
+              setPreviewRetryNonce((n) => n + 1);
+            }}
+          />
         </View>
       );
     }
