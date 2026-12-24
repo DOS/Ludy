@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Contract schemas for the Circular 45/2013/TT-BTC Capitalization Guard (issue #10815).
-// Read-only detector for direct-expensed >= 30M fixed asset candidates and 10M-30M
-// prepaid/CCDC candidates, plus pre-built human-approved journal voucher proposal drafts.
+// Contract schemas for the Capitalization Guard (issues #10815, #12440).
+// Read-only detector for direct-expensed fixed asset candidates and prepaid/tool candidates
+// across Vietnam TT133/TT99 (Circular 45 30M/10M VND) and Global pack regimes (US GAAP, UK GAAP,
+// IFRS for SMEs) with currency-aware SME thresholds, plus human-approved journal voucher drafts.
 import { z } from 'zod';
+import { ACCOUNTING_REGIMES, zAccountingRegime } from './accounting-standards.ts';
 import {
   JOURNAL_VOUCHER_COMMAND,
   JOURNAL_VOUCHER_KIND,
@@ -14,7 +16,69 @@ import { zAccountCode, zId, zJournalAmount, zLocalDate, zMoney } from './schemas
 export const CAPITALIZATION_GUARD_LIMIT_DEFAULT = 100;
 export const CAPITALIZATION_GUARD_LIMIT_MAX = 200;
 
-export const CAPITALIZATION_EXPENSE_PREFIXES = ['641', '642', '627', '154'] as const;
+export const CAPITALIZATION_GUARD_REGIMES = ACCOUNTING_REGIMES;
+export const zCapitalizationGuardRegime = zAccountingRegime;
+export type CapitalizationGuardRegime = z.infer<typeof zCapitalizationGuardRegime>;
+
+export interface CapitalizationThresholds {
+  readonly tscdMin: string;
+  readonly prepaidMin: string;
+  readonly prepaidMax: string;
+}
+
+// Default Vietnam Circular 45/2013 & Circular 96/2015 thresholds in VND (kept unchanged for 100% VN zero-regression).
+export const CAPITALIZATION_TSCD_MIN_VND = '30000000';
+export const CAPITALIZATION_PREPAID_MIN_AMOUNT_VND = '10000000';
+export const CAPITALIZATION_PREPAID_MAX_AMOUNT_VND = '29999999';
+
+// Global SME fallback thresholds (matching USD IRS de minimis safe harbor $2,500 and $1,000 prepaid materiality).
+export const CAPITALIZATION_THRESHOLDS_DEFAULT_GLOBAL: CapitalizationThresholds = {
+  tscdMin: '2500',
+  prepaidMin: '1000',
+  prepaidMax: '2499.99',
+};
+
+// Deterministic currency-aware capitalization & prepaid thresholds covering every code in CURRENCY_MINOR_UNITS.
+export const CAPITALIZATION_THRESHOLDS_BY_CURRENCY: Readonly<Record<string, CapitalizationThresholds>> = {
+  VND: {
+    tscdMin: CAPITALIZATION_TSCD_MIN_VND,
+    prepaidMin: CAPITALIZATION_PREPAID_MIN_AMOUNT_VND,
+    prepaidMax: CAPITALIZATION_PREPAID_MAX_AMOUNT_VND,
+  },
+  JPY: { tscdMin: '300000', prepaidMin: '100000', prepaidMax: '299999' },
+  KRW: { tscdMin: '3000000', prepaidMin: '1000000', prepaidMax: '2999999' },
+  USD: { tscdMin: '2500', prepaidMin: '1000', prepaidMax: '2499.99' },
+  EUR: { tscdMin: '2500', prepaidMin: '1000', prepaidMax: '2499.99' },
+  GBP: { tscdMin: '2000', prepaidMin: '750', prepaidMax: '1999.99' },
+  CNY: { tscdMin: '18000', prepaidMin: '7000', prepaidMax: '17999.99' },
+  SGD: { tscdMin: '3000', prepaidMin: '1000', prepaidMax: '2999.99' },
+  THB: { tscdMin: '85000', prepaidMin: '35000', prepaidMax: '84999.99' },
+  AUD: { tscdMin: '3500', prepaidMin: '1500', prepaidMax: '3499.99' },
+  CAD: { tscdMin: '3500', prepaidMin: '1500', prepaidMax: '3499.99' },
+  HKD: { tscdMin: '20000', prepaidMin: '8000', prepaidMax: '19999.99' },
+  AED: { tscdMin: '9000', prepaidMin: '3500', prepaidMax: '8999.99' },
+  NZD: { tscdMin: '4000', prepaidMin: '1500', prepaidMax: '3999.99' },
+  INR: { tscdMin: '200000', prepaidMin: '80000', prepaidMax: '199999.99' },
+  KWD: { tscdMin: '750', prepaidMin: '300', prepaidMax: '749.999' },
+  BHD: { tscdMin: '950', prepaidMin: '375', prepaidMax: '949.999' },
+  CLF: { tscdMin: '60', prepaidMin: '25', prepaidMax: '59.9999' },
+};
+
+/** Deterministic currency-aware capitalization & prepaid thresholds as canonical decimal strings. */
+export function capitalizationGuardThresholds(bookCurrency?: string): CapitalizationThresholds {
+  const code = (bookCurrency ?? 'VND').trim().toUpperCase();
+  if (code === '' || code === 'VND') return CAPITALIZATION_THRESHOLDS_BY_CURRENCY.VND!;
+  return Object.hasOwn(CAPITALIZATION_THRESHOLDS_BY_CURRENCY, code)
+    ? CAPITALIZATION_THRESHOLDS_BY_CURRENCY[code]!
+    : CAPITALIZATION_THRESHOLDS_DEFAULT_GLOBAL;
+}
+
+export const CAPITALIZATION_VN_EXPENSE_PREFIXES = ['641', '642', '627', '154'] as const;
+export const CAPITALIZATION_GLOBAL_EXPENSE_PREFIXES = ['6100', '6200', '6300', '1220'] as const;
+export const CAPITALIZATION_EXPENSE_PREFIXES = [
+  ...CAPITALIZATION_VN_EXPENSE_PREFIXES,
+  ...CAPITALIZATION_GLOBAL_EXPENSE_PREFIXES,
+] as const;
 export type CapitalizationExpensePrefix = (typeof CAPITALIZATION_EXPENSE_PREFIXES)[number];
 export const zCapitalizationExpensePrefix = z.enum(CAPITALIZATION_EXPENSE_PREFIXES);
 
@@ -133,7 +197,7 @@ export type CapitalizationGuardSummary = z.infer<typeof zCapitalizationGuardSumm
 
 export const zCapitalizationGuardReport = z.object({
   legalEntityId: zId,
-  regime: z.enum(['tt133', 'tt99']),
+  regime: zCapitalizationGuardRegime,
   chartVersion: z.string(),
   fromDate: zLocalDate,
   toDate: zLocalDate,

@@ -29105,6 +29105,34 @@ export const en = {
       roundedToWholeVndNote: 'Rounded from {exact} to whole VND {rounded} to match journal voucher precision.',
       humanApprovalNotice: 'Human approval required: submitting creates a pending general journal voucher proposal in the approval queue and never auto-posts.',
       unbalancedError: 'Draft entry is not balanced and cannot be submitted.',
+      global: {
+        title: 'Capitalization guard',
+        subtitle: 'Operating expense lines (6100/6200/6300/1220) from {from} to {to} to review.',
+        badges: {
+          highCount: '{count} high (>= {threshold} fixed asset)',
+          mediumCount: '{count} medium ({min} to {max} prepaid 1300)',
+        },
+        ruleSource: 'Deterministic {standard} capitalization policy check (>= {threshold}; works identically with AI off).',
+        filters: {
+          high: 'High >= {threshold} ({count})',
+          medium: 'Medium {min}-{max} ({count})',
+        },
+        severity: {
+          high: 'High (>= {threshold})',
+          medium: 'Medium ({min}-{max})',
+        },
+        verdicts: {
+          tscd_211_213: 'Fixed asset 1500/1600',
+          prepaid_242: 'Prepaid 1300',
+          valid_period_service: 'Valid period service',
+        },
+        suggestedMonths: 'Suggested {months} mos',
+        policyRef: {
+          fixedAsset: '{standard} capitalization policy (>= {threshold})',
+          prepaid: '{standard} prepaid recognition (>= {min})',
+        },
+        roundedToBookCurrencyNote: 'Rounded from {exact} to {rounded} to match {currency} journal voucher precision.',
+      },
     },
     intl: {
       subtitleInfo: 'Register of fixed assets and prepaid expenses: cost, useful life, posted depreciation or amortization, and remaining value. Straight-line by month.',

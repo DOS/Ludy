@@ -1,19 +1,26 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Pure domain detector for the Circular 45/2013/TT-BTC Capitalization Guard (issue #10815).
-// Evaluates non-voided debit lines posted to expense prefixes 641, 642, 627, 154 (TT133 and TT99),
-// flags >= 30,000,000 VND lines as tscd_candidate (high severity, zero false negatives) and
-// 10,000,000..29,999,999 VND lines matching tangible-tool or multi-period heuristics as
-// prepaid_candidate (medium severity), excludes reversed/fixed-asset-linked/already-reclassified
-// lines, and builds balanced human-approved journal_voucher proposal drafts using decimal.js.
-// Pure domain module: imports only @ludy/kernel-contract and @ludy/l10n-vn (passes depcruise domain-pure).
+// Pure domain detector for the Capitalization Guard (issues #10815, #12440).
+// Evaluates non-voided debit lines posted to expense prefixes under Vietnam TT133/TT99 (641, 642, 627, 154)
+// and Global pack regimes US GAAP, UK GAAP, IFRS for SMEs (6100, 6200, 6300, 1220), flags lines at or above
+// the currency-aware fixed-asset threshold (30,000,000 VND for VN; e.g. 2,500 USD for Global) as
+// tscd_candidate (high severity, zero false negatives) and lines in the prepaid band matching tangible-tool
+// or multi-period heuristics as prepaid_candidate (medium severity), excludes reversed/fixed-asset-linked/
+// already-reclassified lines, and builds balanced human-approved journal_voucher drafts using decimal.js.
+// Pure domain module: imports only @ludy/kernel-contract, @ludy/l10n-vn, and local pure domain modules.
 import {
-  CAPITALIZATION_EXPENSE_PREFIXES,
   CAPITALIZATION_GUARD_LIMIT_DEFAULT,
   CAPITALIZATION_GUARD_LIMIT_MAX,
+  CAPITALIZATION_PREPAID_MAX_AMOUNT_VND,
+  CAPITALIZATION_PREPAID_MIN_AMOUNT_VND,
+  CAPITALIZATION_TSCD_MIN_VND,
+  CAPITALIZATION_VN_EXPENSE_PREFIXES,
   JOURNAL_VOUCHER_COMMAND,
   JOURNAL_VOUCHER_KIND,
   LEGAL_REF_TT45_ART3,
   LEGAL_REF_TT96_ART4,
+  capitalizationGuardThresholds,
+  isAccountingRegime,
+  type AccountingRegime,
   type CapitalizationAmountBand,
   type CapitalizationCandidateKind,
   type CapitalizationConfidence,
@@ -26,14 +33,76 @@ import {
   type CapitalizationSeverity,
 } from '@ludy/kernel-contract';
 import { Decimal, money, sum, toMoney, type DecimalValue } from '@ludy/l10n-vn';
+import { accountFor, isInternationalRegime } from './account-map.ts';
+import { CURRENCY_MINOR_UNITS, canonical } from './money.ts';
 
-export const CAPITALIZATION_TSCD_THRESHOLD_VND = '30000000';
-export const CAPITALIZATION_PREPAID_MIN_VND = '10000000';
-export const CAPITALIZATION_PREPAID_MAX_VND = '29999999';
+export const CAPITALIZATION_TSCD_THRESHOLD_VND = CAPITALIZATION_TSCD_MIN_VND;
+export const CAPITALIZATION_PREPAID_MIN_VND = CAPITALIZATION_PREPAID_MIN_AMOUNT_VND;
+export const CAPITALIZATION_PREPAID_MAX_VND = CAPITALIZATION_PREPAID_MAX_AMOUNT_VND;
 export const CAPITALIZATION_BAND_15M_VND = '15000000';
 export const CAPITALIZATION_BAND_100M_VND = '100000000';
 export const CAPITALIZATION_BAND_500M_VND = '500000000';
 export const CAPITALIZATION_RECLASS_TAG_PREFIX = '[cap-reclass:';
+
+function normalizeBookCurrency(bookCurrency?: string): string {
+  const code = (bookCurrency ?? 'VND').trim().toUpperCase();
+  return code === '' ? 'VND' : code;
+}
+
+export function capitalizationCurrencyMinorUnits(bookCurrency?: string): number {
+  const code = normalizeBookCurrency(bookCurrency);
+  if (code === 'VND') return 0;
+  return Object.hasOwn(CURRENCY_MINOR_UNITS, code) ? CURRENCY_MINOR_UNITS[code]! : 2;
+}
+
+/** Expense account prefixes scanned by Capitalization Guard under the active accounting regime. */
+export function capitalizationExpensePrefixes(
+  regime: AccountingRegime = 'tt133',
+): readonly CapitalizationExpensePrefix[] {
+  if (isInternationalRegime(regime)) {
+    return [
+      accountFor(regime, 'selling_expense'),
+      accountFor(regime, 'admin_expense'),
+      accountFor(regime, 'operating_expense'),
+      accountFor(regime, 'inventory_wip'),
+    ] as readonly CapitalizationExpensePrefix[];
+  }
+  return CAPITALIZATION_VN_EXPENSE_PREFIXES;
+}
+
+/** Asset and prepaid account prefixes representing capitalization targets under the active regime. */
+export function capitalizationAssetPrefixes(regime: AccountingRegime = 'tt133'): readonly string[] {
+  if (isInternationalRegime(regime)) {
+    return [
+      accountFor(regime, 'fixed_assets'),
+      accountFor(regime, 'intangible_assets'),
+      accountFor(regime, 'prepaid_expenses'),
+    ];
+  }
+  return ['211', '213', '242'];
+}
+
+/** Year-end P&L summary account excluded from capitalization scans (911 VN, 8900 Global). */
+export function capitalizationClosingAccount(regime: AccountingRegime = 'tt133'): string {
+  return accountFor(regime, 'pnl_summary');
+}
+
+/** Credit account prefixes for pure depreciation/amortization/prepaid allocation entries excluded from scans. */
+export function capitalizationDepreciationCreditPrefixes(
+  regime: AccountingRegime = 'tt133',
+): readonly string[] {
+  if (isInternationalRegime(regime)) {
+    return [
+      accountFor(regime, 'accumulated_depreciation'),
+      accountFor(regime, 'accumulated_amortization'),
+      accountFor(regime, 'prepaid_expenses'),
+    ];
+  }
+  return [
+    accountFor(regime, 'accumulated_depreciation'),
+    accountFor(regime, 'prepaid_expenses'),
+  ];
+}
 
 const MAX_VOUCHER_DESC_LEN = 300;
 const MAX_VOUCHER_MEMO_LEN = 300;
@@ -90,8 +159,10 @@ export interface PendingReclassificationProposal {
 
 export interface DetectCapitalizationGuardInput {
   legalEntityId: string;
-  regime: 'tt133' | 'tt99';
+  regime: AccountingRegime;
   chartVersion: string;
+  /** Book currency ISO 4217 code (defaults to 'VND' for 100% Vietnam zero-regression). */
+  bookCurrency?: string | undefined;
   fromDate: string;
   toDate: string;
   lockedThrough: string | null;
@@ -163,6 +234,8 @@ const FALLBACK_EMAIL_RE =
   /(?<![\p{L}\p{N}_.%+-])[\p{L}\p{N}_%+-]+(?:\.[\p{L}\p{N}_%+-]+)*@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+(?![\p{L}\p{N}-])/giu;
 const FALLBACK_FORMATTED_MONEY_RE =
   /(?<![\p{L}\p{N}])\d{1,3}(?:[.,\s]\d{3})+(?:[.,]\d{1,4})?(?:\s*(?:đ|₫|vnđ|vnd|đồng|dong))?(?![\p{L}\p{N}])/giu;
+const FALLBACK_FOREIGN_MONEY_RE =
+  /(?<![\p{L}\p{N}])(?:(?:[$€£¥]|(?:usd|eur|gbp|jpy|krw|cny|sgd|thb|aud|cad|hkd|aed|nzd|inr|kwd|bhd|clf))\s*\d+(?:[.,]\d+)?|\d+(?:[.,]\d+)?\s*(?:[$€£¥]|(?:usd|eur|gbp|jpy|krw|cny|sgd|thb|aud|cad|hkd|aed|nzd|inr|kwd|bhd|clf)))(?![\p{L}\p{N}])/giu;
 const FALLBACK_LONG_DIGITS_RE = /(?<![\p{L}\p{N}])\d{7,20}(?:-\d{3})?(?![\p{L}\p{N}])/gu;
 const FALLBACK_LABEL_RE =
   /(?<![\p{L}\p{N}])(?:mst|mã\s+số\s+thuế|ma\s+so\s+thue|stk|tknh|số\s+tài\s+khoản|so\s+tai\s+khoan|lh|liên\s+hệ)\s*[:#.-]?\s*/giu;
@@ -179,22 +252,36 @@ export function normalizeCapitalizationText(text: string): string {
 
 export function resolveCapitalizationExpensePrefix(
   accountCode: string,
+  regime: AccountingRegime = 'tt133',
 ): CapitalizationExpensePrefix | null {
   const trimmed = accountCode.trim();
-  for (const prefix of CAPITALIZATION_EXPENSE_PREFIXES) {
+  for (const prefix of capitalizationExpensePrefixes(regime)) {
     if (trimmed.startsWith(prefix)) return prefix;
   }
   return null;
 }
 
 export function classifyCapitalizationAmountBand(
-  amountVnd: string | DecimalValue,
+  amount: string | DecimalValue,
+  bookCurrency = 'VND',
 ): CapitalizationAmountBand {
-  const amt = typeof amountVnd === 'string' ? money(amountVnd) : amountVnd;
-  if (amt.lessThan(CAPITALIZATION_BAND_15M_VND)) return '10m_to_15m';
-  if (amt.lessThan(CAPITALIZATION_TSCD_THRESHOLD_VND)) return '15m_to_30m';
-  if (amt.lessThan(CAPITALIZATION_BAND_100M_VND)) return '30m_to_100m';
-  if (amt.lessThan(CAPITALIZATION_BAND_500M_VND)) return '100m_to_500m';
+  const amt = typeof amount === 'string' ? money(amount) : amount;
+  const code = normalizeBookCurrency(bookCurrency);
+  if (code === 'VND') {
+    if (amt.lessThan(CAPITALIZATION_BAND_15M_VND)) return '10m_to_15m';
+    if (amt.lessThan(CAPITALIZATION_TSCD_THRESHOLD_VND)) return '15m_to_30m';
+    if (amt.lessThan(CAPITALIZATION_BAND_100M_VND)) return '30m_to_100m';
+    if (amt.lessThan(CAPITALIZATION_BAND_500M_VND)) return '100m_to_500m';
+    return 'over_500m';
+  }
+  const thresholds = capitalizationGuardThresholds(code);
+  const prepaidMin = money(thresholds.prepaidMin);
+  const tscdMin = money(thresholds.tscdMin);
+  const prepaidMid = Decimal.min(prepaidMin.times('1.5'), prepaidMin.plus(tscdMin).dividedBy(2));
+  if (amt.lessThan(prepaidMid)) return '10m_to_15m';
+  if (amt.lessThan(tscdMin)) return '15m_to_30m';
+  if (amt.lessThan(tscdMin.times(4))) return '30m_to_100m';
+  if (amt.lessThan(tscdMin.times(16))) return '100m_to_500m';
   return 'over_500m';
 }
 
@@ -217,16 +304,25 @@ export function isIntangibleAssetDescription(description: string): boolean {
 
 export function suggestCapitalizationAssetAccount(
   kind: CapitalizationCandidateKind,
-  regime: 'tt133' | 'tt99',
+  regime: AccountingRegime,
   description: string,
 ): string {
-  if (kind === 'prepaid_candidate') return '242';
+  if (kind === 'prepaid_candidate') {
+    return accountFor(regime, 'prepaid_expenses');
+  }
   const intangible = isIntangibleAssetDescription(description);
+  if (isInternationalRegime(regime)) {
+    return intangible
+      ? accountFor(regime, 'intangible_assets')
+      : accountFor(regime, 'fixed_assets');
+  }
   if (regime === 'tt99') {
-    return intangible ? '213' : '211';
+    return intangible
+      ? accountFor(regime, 'intangible_assets')
+      : accountFor(regime, 'fixed_assets');
   }
   // Under Circular 133/2016, account 213 does not exist; intangible fixed assets use 2113 and tangible use 2111.
-  return intangible ? '2113' : '2111';
+  return intangible ? accountFor(regime, 'intangible_assets') : '2111';
 }
 
 export function buildReclassificationTag(entryId: string, lineNo: number): string {
@@ -234,18 +330,21 @@ export function buildReclassificationTag(entryId: string, lineNo: number): strin
 }
 
 /**
- * Maps an expense account across TT133 <-> TT99 chart switches when a reclassification voucher
- * posts into a different regime than the original expense entry (e.g. locked TT133 year -> open TT99 year).
- * Under TT133, 6421 is selling expense and 6422 is admin expense; under TT99, 6421/6422 mean
- * management staff/materials, while 641 is selling expense and 642 is admin expense.
+ * Maps an expense account across regime switches when a reclassification voucher posts into a different
+ * regime than the original expense entry (e.g. locked TT133 year -> open TT99 or Global year).
+ * Under TT133, 6421 is selling expense and 6422 is admin expense; under TT99, 641 is selling and 642 is admin;
+ * under Global pack regimes (US GAAP, UK GAAP, IFRS for SMEs), 6100/6200/6300/1220 share one canonical 4-digit map.
  */
 export function resolveCrossRegimeCreditAccount(
   originalAccount: string,
-  entryRegime: 'tt133' | 'tt99',
-  proposalRegime: 'tt133' | 'tt99',
+  entryRegime: AccountingRegime,
+  proposalRegime: AccountingRegime,
 ): string {
   const trimmed = originalAccount.trim();
   if (entryRegime === proposalRegime) return trimmed;
+  if (isInternationalRegime(entryRegime) && isInternationalRegime(proposalRegime)) {
+    return trimmed;
+  }
   if (entryRegime === 'tt133' && proposalRegime === 'tt99') {
     if (trimmed.startsWith('6421')) return '641';
     if (trimmed.startsWith('6422')) return '642';
@@ -257,14 +356,29 @@ export function resolveCrossRegimeCreditAccount(
     if (trimmed.startsWith('627')) return '154';
     return trimmed;
   }
+  if (!isInternationalRegime(entryRegime) && isInternationalRegime(proposalRegime)) {
+    if (trimmed.startsWith('6421') || trimmed.startsWith('641')) {
+      return accountFor(proposalRegime, 'selling_expense');
+    }
+    if (trimmed.startsWith('6422') || trimmed.startsWith('642')) {
+      return accountFor(proposalRegime, 'admin_expense');
+    }
+    if (trimmed.startsWith('627')) {
+      return accountFor(proposalRegime, 'operating_expense');
+    }
+    if (trimmed.startsWith('154')) {
+      return accountFor(proposalRegime, 'inventory_wip');
+    }
+    return trimmed;
+  }
   return trimmed;
 }
 
 function resolveBooksRegimeOnDate(
   booksRows: readonly CapitalizationBooksRow[] | undefined,
   date: string,
-  fallbackRegime: 'tt133' | 'tt99',
-): 'tt133' | 'tt99' {
+  fallbackRegime: AccountingRegime,
+): AccountingRegime {
   if (!booksRows || booksRows.length === 0) return fallbackRegime;
   let best: CapitalizationBooksRow | null = null;
   for (const row of booksRows) {
@@ -272,8 +386,8 @@ function resolveBooksRegimeOnDate(
       best = row;
     }
   }
-  if (!best) return 'tt133';
-  return best.regime === 'tt99' ? 'tt99' : 'tt133';
+  if (!best) return isInternationalRegime(fallbackRegime) ? fallbackRegime : 'tt133';
+  return isAccountingRegime(best.regime) ? best.regime : 'tt133';
 }
 
 function fallbackSanitizeDescription(
@@ -295,6 +409,7 @@ function fallbackSanitizeDescription(
     .replace(FALLBACK_INVOICE_RE, ' ')
     .replace(FALLBACK_LABEL_RE, ' ')
     .replace(FALLBACK_FORMATTED_MONEY_RE, ' ')
+    .replace(FALLBACK_FOREIGN_MONEY_RE, ' ')
     .replace(FALLBACK_LONG_DIGITS_RE, ' ')
     .replace(/[\s,;|/-]+/g, ' ')
     .trim();
@@ -348,11 +463,12 @@ export function isExcludedByPriorReclassification(
   > & {
     invoiceSeries?: string | null | undefined;
     netAmount: DecimalValue;
+    bookCurrency?: string | undefined;
     ambiguousInvoiceNumber?: boolean | undefined;
     mappedCreditAccount?: string | undefined;
-    entryRegime?: 'tt133' | 'tt99' | undefined;
+    entryRegime?: AccountingRegime | undefined;
     booksRows?: readonly CapitalizationBooksRow[] | undefined;
-    fallbackRegime?: 'tt133' | 'tt99' | undefined;
+    fallbackRegime?: AccountingRegime | undefined;
   },
   priorReclassifications: readonly PriorReclassificationCredit[],
 ): boolean {
@@ -361,7 +477,8 @@ export function isExcludedByPriorReclassification(
   const entryIdLower = line.entryId.toLowerCase();
   const sourceIdLower = line.sourceId ? line.sourceId.toLowerCase() : null;
   const invoiceRef = normalizeInvoiceRef(line.invoiceNumber);
-  const lineWholeNet = line.netAmount.toDecimalPlaces(0, Decimal.ROUND_HALF_UP);
+  const scale = capitalizationCurrencyMinorUnits(line.bookCurrency);
+  const lineRoundedNet = line.netAmount.toDecimalPlaces(scale, Decimal.ROUND_HALF_UP);
 
   for (const prior of priorReclassifications) {
     if (prior.entryId.toLowerCase() === entryIdLower) continue;
@@ -386,7 +503,7 @@ export function isExcludedByPriorReclassification(
           prior.creditAccountCode.startsWith(line.mappedCreditAccount)));
     if (!creditMatches) continue;
     const priorCredit = money(prior.creditAmount);
-    if (!priorCredit.equals(line.netAmount) && !priorCredit.equals(lineWholeNet)) continue;
+    if (!priorCredit.equals(line.netAmount) && !priorCredit.equals(lineRoundedNet)) continue;
 
     const combined = `${prior.description} ${prior.memo ?? ''}`;
     const combinedLower = combined.toLowerCase();
@@ -438,15 +555,27 @@ export function deterministicCapitalizationClassification(
   kind: CapitalizationCandidateKind,
   sanitizedDescription: string,
   language: 'vi' | 'en',
+  regime: AccountingRegime = 'tt133',
 ): CapitalizationGuardClassification {
   const normalized = normalizeCapitalizationText(sanitizedDescription);
+  const isGlobal = isInternationalRegime(regime);
   if (kind === 'tscd_candidate') {
     const months = IT_OR_SOFTWARE_RE.test(normalized) ? 36 : VEHICLE_RE.test(normalized) ? 72 : 60;
     const looksLikeService =
       PERIOD_SERVICE_HINT_RE.test(normalized) && !IT_OR_SOFTWARE_RE.test(normalized);
     const confidence: CapitalizationConfidence = looksLikeService ? 'low' : 'medium';
-    const reason =
-      language === 'en'
+    const fixedAcctPair = isGlobal
+      ? `${accountFor(regime, 'fixed_assets')}/${accountFor(regime, 'intangible_assets')}`
+      : '211/213';
+    const reason = isGlobal
+      ? language === 'en'
+        ? looksLikeService
+          ? `Suggested capitalization review: verify whether this is a fixed asset (${fixedAcctPair}) or a valid period service.`
+          : `Suggested fixed asset capitalization (${fixedAcctPair}, indicative ${months} months) per accounting policy; please review invoice scope.`
+        : looksLikeService
+          ? `Gợi ý rà soát vốn hóa: cần xác nhận đây là tài sản cố định (${fixedAcctPair}) hay dịch vụ trong kỳ hợp lệ.`
+          : `Gợi ý vốn hóa tài sản cố định (${fixedAcctPair}, dự kiến ${months} tháng) theo chính sách kế toán; cần kiểm tra chứng từ gốc.`
+      : language === 'en'
         ? looksLikeService
           ? 'Suggested review under Circular 45 (value >= 30M VND): verify whether this is a fixed asset (211/213) or a valid period service.'
           : `Suggested fixed asset capitalization (211/213, indicative ${months} months) under Circular 45/2013/TT-BTC; please review invoice scope.`
@@ -463,8 +592,12 @@ export function deterministicCapitalizationClassification(
   }
 
   const months = ANNUAL_SERVICE_PREPAID_RE.test(normalized) ? 12 : 24;
-  const reason =
-    language === 'en'
+  const prepaidAcct = isGlobal ? accountFor(regime, 'prepaid_expenses') : '242';
+  const reason = isGlobal
+    ? language === 'en'
+      ? `Suggested prepaid expense allocation via ${prepaidAcct} (indicative ${months} months); please review benefit period.`
+      : `Gợi ý phân bổ chi phí trả trước qua TK ${prepaidAcct} (dự kiến ${months} tháng); cần kiểm tra thời gian sử dụng.`
+    : language === 'en'
       ? `Suggested prepaid/CCDC allocation via 242 (indicative ${months} months) under Circular 96/2015/TT-BTC; please review benefit period.`
       : `Gợi ý phân bổ CCDC/chi phí trả trước qua 242 (dự kiến ${months} tháng) theo TT 96/2015/TT-BTC; cần kiểm tra thời gian sử dụng.`;
   return {
@@ -481,9 +614,11 @@ export interface BuildReclassificationProposalInput {
   lineNo: number;
   entryDate: string;
   legalEntityId: string;
-  regime: 'tt133' | 'tt99';
+  regime: AccountingRegime;
   /** Regime of the original expense entry when different from the proposal date's regime. */
-  entryRegime?: 'tt133' | 'tt99' | undefined;
+  entryRegime?: AccountingRegime | undefined;
+  /** Book currency ISO 4217 code (defaults to 'VND'). */
+  bookCurrency?: string | undefined;
   kind: CapitalizationCandidateKind;
   originalExpenseAccount: string;
   netAmount: string;
@@ -497,22 +632,24 @@ export interface BuildReclassificationProposalInput {
 
 /**
  * Builds a balanced, strictly human-approved journal_voucher proposal payload
- * (Dr 211/2111/2113/213/242, Cr original or cross-regime mapped 641/642/627/154 account) using decimal.js.
+ * (Dr 211/2111/2113/213/242 for VN or 1500/1600/1300 for Global, Cr original or cross-regime mapped expense account)
+ * using decimal.js at the book currency's ISO 4217 minor-unit precision.
  * Never posts directly to the ledger: submitted via kernel.proposal.request (finance.journal_voucher.record).
  */
 export function buildReclassificationProposal(
   params: BuildReclassificationProposalInput,
 ): CapitalizationReclassificationProposal {
+  const bookCurrency = normalizeBookCurrency(params.bookCurrency);
+  const scale = capitalizationCurrencyMinorUnits(bookCurrency);
   const exact = money(params.netAmount);
   if (!exact.greaterThan(0)) {
     throw new Error('Reclassification amount must be positive');
   }
-  const roundedToWholeVnd = !exact.isInteger();
-  const wholeAmount = roundedToWholeVnd
-    ? exact.toDecimalPlaces(0, Decimal.ROUND_HALF_UP).toFixed(0)
-    : exact.toFixed(0);
-  if (!money(wholeAmount).greaterThan(0)) {
-    throw new Error('Whole VND reclassification amount must be positive');
+  const roundedDecimal = exact.toDecimalPlaces(scale, Decimal.ROUND_HALF_UP);
+  const roundedToBookScale = !exact.equals(roundedDecimal);
+  const proposalAmount = canonical(roundedDecimal);
+  if (!money(proposalAmount).greaterThan(0)) {
+    throw new Error('Reclassification amount must be positive');
   }
 
   const accountBasisDesc =
@@ -536,21 +673,36 @@ export function buildReclassificationProposal(
     params.openFallbackDate,
   );
 
-  const label =
-    params.kind === 'tscd_candidate'
+  const isGlobal = isInternationalRegime(params.regime);
+  const safeDescSnippet = params.description.replace(/\[[^\]]*\]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
+  const label = isGlobal
+    ? params.kind === 'tscd_candidate'
+      ? `Reclassify fixed asset to account ${suggestedAssetAccount}`
+      : `Reclassify prepaid expense to account ${suggestedAssetAccount}`
+    : params.kind === 'tscd_candidate'
       ? `Kết chuyển TSCĐ sang TK ${suggestedAssetAccount} (TT 45/2013)`
       : `Kết chuyển CCDC/chi phí trả trước sang TK ${suggestedAssetAccount} (TT 96/2015)`;
-  const safeDescSnippet = params.description.replace(/\[[^\]]*\]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
-  const refPart = params.invoiceNumber ? `HĐ ${params.invoiceNumber}` : safeDescSnippet || 'chứng từ gốc';
+  const refPart = isGlobal
+    ? params.invoiceNumber
+      ? `Invoice ${params.invoiceNumber}`
+      : safeDescSnippet || 'source entry'
+    : params.invoiceNumber
+      ? `HĐ ${params.invoiceNumber}`
+      : safeDescSnippet || 'chứng từ gốc';
   const voucherDescription = clampWithSuffix(`${label} - ${refPart}`, reclassificationTag, MAX_VOUCHER_DESC_LEN);
 
-  const debitMemoText =
-    creditExpenseAccount !== params.originalExpenseAccount
+  const debitMemoText = isGlobal
+    ? creditExpenseAccount !== params.originalExpenseAccount
+      ? `Capitalize to account ${suggestedAssetAccount} from account ${creditExpenseAccount} (original ${params.originalExpenseAccount})`
+      : `Capitalize to account ${suggestedAssetAccount} from account ${creditExpenseAccount}`
+    : creditExpenseAccount !== params.originalExpenseAccount
       ? `Ghi tăng TK ${suggestedAssetAccount} từ TK ${creditExpenseAccount} (gốc TK ${params.originalExpenseAccount})`
       : `Ghi tăng TK ${suggestedAssetAccount} từ TK ${creditExpenseAccount}`;
   const debitMemo = clampWithSuffix(debitMemoText, reclassificationTag, MAX_VOUCHER_MEMO_LEN);
   const creditMemo = clampWithSuffix(
-    `Giảm chi phí hạch toán thẳng TK ${creditExpenseAccount}`,
+    isGlobal
+      ? `Reclassify direct-expensed line from account ${creditExpenseAccount}`
+      : `Giảm chi phí hạch toán thẳng TK ${creditExpenseAccount}`,
     reclassificationTag,
     MAX_VOUCHER_MEMO_LEN,
   );
@@ -559,7 +711,7 @@ export function buildReclassificationProposal(
     {
       account: suggestedAssetAccount,
       partyId: null,
-      debit: wholeAmount,
+      debit: proposalAmount,
       credit: '0',
       memo: debitMemo,
     },
@@ -567,7 +719,7 @@ export function buildReclassificationProposal(
       account: creditExpenseAccount,
       partyId: null,
       debit: '0',
-      credit: wholeAmount,
+      credit: proposalAmount,
       memo: creditMemo,
     },
   ];
@@ -575,7 +727,7 @@ export function buildReclassificationProposal(
   // Deterministic double-check via decimal.js that total debits equal total credits.
   const totalDebit = sum(lines.map((l) => l.debit));
   const totalCredit = sum(lines.map((l) => l.credit));
-  if (!totalDebit.equals(totalCredit) || !totalDebit.equals(money(wholeAmount))) {
+  if (!totalDebit.equals(totalCredit) || !totalDebit.equals(money(proposalAmount))) {
     throw new Error('Reclassification voucher draft is unbalanced');
   }
 
@@ -586,8 +738,8 @@ export function buildReclassificationProposal(
     reclassificationTag,
     suggestedAssetAccount,
     originalExpenseAccount: creditExpenseAccount,
-    amount: wholeAmount,
-    roundedToWholeVnd,
+    amount: proposalAmount,
+    roundedToWholeVnd: roundedToBookScale,
     input: {
       date,
       description: voucherDescription,
@@ -601,6 +753,9 @@ export function detectCapitalizationCandidates(
   input: DetectCapitalizationGuardInput,
 ): CapitalizationGuardReport {
   const language = input.language ?? 'vi';
+  const bookCurrency = normalizeBookCurrency(input.bookCurrency);
+  const scale = capitalizationCurrencyMinorUnits(bookCurrency);
+  const thresholds = capitalizationGuardThresholds(bookCurrency);
   const limit = Math.min(
     Math.max(1, Math.trunc(input.limit ?? CAPITALIZATION_GUARD_LIMIT_DEFAULT)),
     CAPITALIZATION_GUARD_LIMIT_MAX,
@@ -610,20 +765,26 @@ export function detectCapitalizationCandidates(
   // (or cross-regime mapped account group) & amount so an untagged manual reclassification naming
   // only the bare invoice number cannot exclude two suppliers' bills.
   const invoiceCollisionCounts = new Map<string, number>();
-  const lineCollisionKeys = (line: RawExpenseDebitLine, netWhole: string, ref: string): string[] => {
-    const keys = new Set<string>([`${line.accountCode}|${netWhole}|${ref}`]);
+  const lineCollisionKeys = (line: RawExpenseDebitLine, netRounded: string, ref: string): string[] => {
+    const keys = new Set<string>([`${line.accountCode}|${netRounded}|${ref}`]);
     const tt99Mapped = resolveCrossRegimeCreditAccount(line.accountCode, 'tt133', 'tt99');
     const tt133Mapped = resolveCrossRegimeCreditAccount(line.accountCode, 'tt99', 'tt133');
-    if (tt99Mapped !== line.accountCode) keys.add(`${tt99Mapped}|${netWhole}|${ref}`);
-    if (tt133Mapped !== line.accountCode) keys.add(`${tt133Mapped}|${netWhole}|${ref}`);
+    if (tt99Mapped !== line.accountCode) keys.add(`${tt99Mapped}|${netRounded}|${ref}`);
+    if (tt133Mapped !== line.accountCode) keys.add(`${tt133Mapped}|${netRounded}|${ref}`);
+    if (isInternationalRegime(input.regime)) {
+      const intlFromTt133 = resolveCrossRegimeCreditAccount(line.accountCode, 'tt133', input.regime);
+      const intlFromTt99 = resolveCrossRegimeCreditAccount(line.accountCode, 'tt99', input.regime);
+      if (intlFromTt133 !== line.accountCode) keys.add(`${intlFromTt133}|${netRounded}|${ref}`);
+      if (intlFromTt99 !== line.accountCode) keys.add(`${intlFromTt99}|${netRounded}|${ref}`);
+    }
     return [...keys];
   };
   for (const line of input.lines) {
     const ref = normalizeInvoiceRef(line.invoiceNumber);
     if (!ref) continue;
     const net = money(line.debitAmount).minus(line.creditAmount ? money(line.creditAmount) : money(0));
-    const netWhole = net.toDecimalPlaces(0, Decimal.ROUND_HALF_UP).toFixed(0);
-    for (const key of lineCollisionKeys(line, netWhole, ref)) {
+    const netRounded = canonical(net.toDecimalPlaces(scale, Decimal.ROUND_HALF_UP));
+    for (const key of lineCollisionKeys(line, netRounded, ref)) {
       invoiceCollisionCounts.set(key, (invoiceCollisionCounts.get(key) ?? 0) + 1);
     }
   }
@@ -656,20 +817,20 @@ export function detectCapitalizationCandidates(
       continue;
     }
 
-    const accountPrefix = resolveCapitalizationExpensePrefix(line.accountCode);
+    const entryRegime = resolveBooksRegimeOnDate(input.booksRows, line.entryDate, input.regime);
+    const accountPrefix = resolveCapitalizationExpensePrefix(line.accountCode, entryRegime);
     if (accountPrefix === null) continue;
 
     const debit = money(line.debitAmount);
     const credit = line.creditAmount ? money(line.creditAmount) : money(0);
     const netDecimal = debit.minus(credit);
-    if (!netDecimal.greaterThanOrEqualTo(CAPITALIZATION_PREPAID_MIN_VND)) continue;
+    if (!netDecimal.greaterThanOrEqualTo(thresholds.prepaidMin)) continue;
 
     const proposalDate = resolveReclassificationDate(
       line.entryDate,
       input.lockedThrough,
       input.openFallbackDate,
     );
-    const entryRegime = resolveBooksRegimeOnDate(input.booksRows, line.entryDate, input.regime);
     const proposalRegime = resolveBooksRegimeOnDate(input.booksRows, proposalDate, input.regime);
     const mappedCreditAccount = resolveCrossRegimeCreditAccount(
       line.accountCode,
@@ -678,10 +839,10 @@ export function detectCapitalizationCandidates(
     );
 
     const ref = normalizeInvoiceRef(line.invoiceNumber);
-    const netWhole = netDecimal.toDecimalPlaces(0, Decimal.ROUND_HALF_UP).toFixed(0);
+    const netRounded = canonical(netDecimal.toDecimalPlaces(scale, Decimal.ROUND_HALF_UP));
     const ambiguousInvoiceNumber =
       ref !== null &&
-      lineCollisionKeys(line, netWhole, ref).some((key) => (invoiceCollisionCounts.get(key) ?? 0) > 1);
+      lineCollisionKeys(line, netRounded, ref).some((key) => (invoiceCollisionCounts.get(key) ?? 0) > 1);
 
     if (
       isExcludedByPriorReclassification(
@@ -694,6 +855,7 @@ export function detectCapitalizationCandidates(
           invoiceNumber: line.invoiceNumber,
           invoiceSeries: line.invoiceSeries,
           netAmount: netDecimal,
+          bookCurrency,
           ambiguousInvoiceNumber,
           mappedCreditAccount: mappedCreditAccount !== line.accountCode ? mappedCreditAccount : undefined,
           entryRegime,
@@ -708,7 +870,7 @@ export function detectCapitalizationCandidates(
 
     const itemText =
       line.aiDescription && line.aiDescription.trim() !== '' ? line.aiDescription : line.description;
-    const isTscd = netDecimal.greaterThanOrEqualTo(CAPITALIZATION_TSCD_THRESHOLD_VND);
+    const isTscd = netDecimal.greaterThanOrEqualTo(thresholds.tscdMin);
     const matchedKeywords = matchPrepaidHeuristics(itemText);
     if (!isTscd && matchedKeywords.length === 0) {
       continue;
@@ -718,7 +880,7 @@ export function detectCapitalizationCandidates(
     const severity: CapitalizationSeverity = isTscd ? 'high' : 'medium';
     const legalRefId: CapitalizationLegalRefId = isTscd ? LEGAL_REF_TT45_ART3 : LEGAL_REF_TT96_ART4;
     const netAmount = toMoney(netDecimal);
-    const amountBand = classifyCapitalizationAmountBand(netDecimal);
+    const amountBand = classifyCapitalizationAmountBand(netDecimal, bookCurrency);
 
     const sanitizedDescription =
       line.sanitizedDescription && line.sanitizedDescription.trim() !== ''
@@ -737,6 +899,7 @@ export function detectCapitalizationCandidates(
       legalEntityId: input.legalEntityId,
       regime: proposalRegime,
       entryRegime,
+      bookCurrency,
       kind,
       originalExpenseAccount: line.accountCode,
       netAmount,
@@ -751,6 +914,7 @@ export function detectCapitalizationCandidates(
       kind,
       sanitizedDescription,
       language,
+      proposalRegime,
     );
     const pendingProposalId =
       pendingByTag.get(reclassificationProposal.reclassificationTag.toLowerCase()) ?? null;
@@ -816,9 +980,9 @@ export function detectCapitalizationCandidates(
     fromDate: input.fromDate,
     toDate: input.toDate,
     thresholds: {
-      tscdMinVnd: CAPITALIZATION_TSCD_THRESHOLD_VND,
-      prepaidMinVnd: CAPITALIZATION_PREPAID_MIN_VND,
-      prepaidMaxVnd: CAPITALIZATION_PREPAID_MAX_VND,
+      tscdMinVnd: thresholds.tscdMin,
+      prepaidMinVnd: thresholds.prepaidMin,
+      prepaidMaxVnd: thresholds.prepaidMax,
     },
     summary: {
       totalCandidates: matched.length,

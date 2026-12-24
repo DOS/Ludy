@@ -29132,6 +29132,34 @@ export const vi = {
       roundedToWholeVndNote: 'Đã làm tròn từ {exact} sang số nguyên đồng {rounded} theo quy định phiếu kế toán.',
       humanApprovalNotice: 'Cần người duyệt: thao tác này chỉ tạo phiếu kế toán chờ duyệt trong Chứng từ chờ duyệt, không tự động ghi vào sổ cái.',
       unbalancedError: 'Bút toán dự thảo chưa cân bằng Nợ/Có nên không thể gửi.',
+      global: {
+        title: 'Cảnh báo vốn hóa tài sản',
+        subtitle: 'Chi phí vận hành (6100/6200/6300/1220) từ {from} đến {to} cần rà soát vốn hóa.',
+        badges: {
+          highCount: '{count} mức cao (>= {threshold} tài sản cố định)',
+          mediumCount: '{count} mức vừa ({min} đến {max} trả trước 1300)',
+        },
+        ruleSource: 'Kiểm tra tự động theo chính sách vốn hóa {standard} (>= {threshold}; hoạt động đầy đủ khi tắt AI).',
+        filters: {
+          high: 'Cao >= {threshold} ({count})',
+          medium: 'Vừa {min}-{max} ({count})',
+        },
+        severity: {
+          high: 'Mức cao (>= {threshold})',
+          medium: 'Mức vừa ({min}-{max})',
+        },
+        verdicts: {
+          tscd_211_213: 'Tài sản cố định 1500/1600',
+          prepaid_242: 'Trả trước 1300',
+          valid_period_service: 'Chi phí dịch vụ hợp lệ',
+        },
+        suggestedMonths: 'Gợi ý {months} tháng',
+        policyRef: {
+          fixedAsset: 'Chính sách vốn hóa {standard} (>= {threshold})',
+          prepaid: 'Ghi nhận chi phí trả trước {standard} (>= {min})',
+        },
+        roundedToBookCurrencyNote: 'Đã làm tròn từ {exact} sang {rounded} theo độ chính xác của đồng tiền {currency}.',
+      },
     },
     intl: {
       subtitleInfo: 'Sổ tài sản cố định và chi phí trả trước: nguyên giá, số tháng sử dụng, giá trị đã khấu hao hoặc phân bổ và giá trị còn lại theo đường thẳng.',
