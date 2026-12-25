@@ -65,6 +65,8 @@ export interface MeetingPostCockpitInput {
   orgRole: string | null | undefined;
   modules: MeetingPostCockpitModules;
   links: readonly MeetingLink[];
+  /** True once `meetings.links.list` has loaded cleanly (defaults to true for pure unit callers). */
+  linksLoaded?: boolean | undefined;
   results: MeetingResults | null | undefined;
   latestQuote: QuoteSummary | null | undefined;
   minutesEnvelope: SignEnvelopeBySourceItem | null | undefined;
@@ -182,8 +184,9 @@ export function buildMeetingPostCockpitModel(input: MeetingPostCockpitInput): Me
   const steps: MeetingPostCockpitStep[] = [];
 
   // Step 1: Link Ludy record (Contact / Deal / Project)
-  // Gated by recorder + explicit writable role + (CRM or Projects installed).
-  if (input.isRecorder && canWrite && (input.modules.crm || input.modules.projects)) {
+  // Gated by recorder + explicit writable role + (CRM or Projects installed) + links loaded cleanly.
+  const linksLoaded = input.linksLoaded !== false;
+  if (linksLoaded && input.isRecorder && canWrite && (input.modules.crm || input.modules.projects)) {
     steps.push({
       id: 'link_record',
       status: hasCoreLink ? 'done' : 'needs_review',
@@ -233,7 +236,10 @@ export function buildMeetingPostCockpitModel(input: MeetingPostCockpitInput): Me
       input.latestQuote && input.latestQuote.status !== 'superseded' ? input.latestQuote : null;
     const quoteAccepted = activeQuote?.status === 'accepted';
     const quoteNeedsReview = Boolean(
-      activeQuote && (activeQuote.expired === true || activeQuote.status === 'sent'),
+      activeQuote &&
+        (activeQuote.expired === true ||
+          activeQuote.status === 'sent' ||
+          activeQuote.status === 'declined'),
     );
 
     let status: MeetingPostCockpitStepStatus = 'ready';
@@ -276,7 +282,7 @@ export function buildMeetingPostCockpitModel(input: MeetingPostCockpitInput): Me
     steps.push({
       id: 'send_esign',
       status,
-      readOnly: false,
+      readOnly: !input.canCreateMinutesEnvelope,
       primaryAction: { kind: 'jump_anchor', anchorId: 'handoff-esign' },
       ...(envelope
         ? {
@@ -440,8 +446,11 @@ function prefersReducedMotion(): boolean {
   );
 }
 
-function scrollAndFocusContainer(container: CockpitElementLike, preferredChildSelector?: string): boolean {
-  if (isHiddenOrInert(container)) return false;
+function scrollAndFocusContainer(
+  container: CockpitElementLike,
+  preferredChildSelector?: string,
+): 'preferred' | 'fallback' | null {
+  if (isHiddenOrInert(container)) return null;
 
   container.scrollIntoView?.({
     behavior: prefersReducedMotion() ? 'auto' : 'smooth',
@@ -464,13 +473,13 @@ function scrollAndFocusContainer(container: CockpitElementLike, preferredChildSe
     preferredScope && !isHiddenOrInert(preferredScope) ? findFirstCockpitFocusable(preferredScope) : null;
   if (preferredFocusable) {
     preferredFocusable.focus?.({ preventScroll: true });
-    return true;
+    return 'preferred';
   }
 
   const focusable = findFirstCockpitFocusable(container);
   if (focusable) {
     focusable.focus?.({ preventScroll: true });
-    return true;
+    return 'fallback';
   }
 
   const heading = container.querySelector?.('h1, h2, h3, h4, [role="heading"]') ?? container;
@@ -479,29 +488,34 @@ function scrollAndFocusContainer(container: CockpitElementLike, preferredChildSe
     heading.setAttribute?.('tabindex', '-1');
   }
   heading.focus?.({ preventScroll: true });
-  return true;
+  return 'fallback';
 }
 
 /**
  * Checks whether the Smart Entity Auto-Suggest strip is currently visible in the DOM.
- * When present, scrolls/focuses it; returns true if handled.
+ * Prefers focusing the first "Link now" action inside `[data-testid="meeting-smart-suggest-list"]`
+ * rather than the Dismiss button. Returns true if handled.
  */
 export function focusMeetingSmartSuggestStrip(): boolean {
   if (typeof document === 'undefined' || typeof document.querySelector !== 'function') return false;
   const strip = document.querySelector('[data-testid="meeting-smart-suggest-strip"]') as unknown as CockpitElementLike | null;
   if (!strip) return false;
-  return scrollAndFocusContainer(strip);
+  return scrollAndFocusContainer(strip, '[data-testid="meeting-smart-suggest-list"]') !== null;
 }
 
 /**
  * Scrolls to `#meeting-links-section` and moves focus to its interactive controls (preferring the
- * expanded disclosure panel once open). Returns true if the section exists and is visible.
+ * expanded disclosure panel once open). Returns `'panel'` when a control inside the open disclosure
+ * panel took focus, `'section'` when only the outer section/toggle could be focused, or `null` if absent.
  */
-export function focusMeetingLinksSection(): boolean {
-  if (typeof document === 'undefined' || typeof document.getElementById !== 'function') return false;
+export function focusMeetingLinksSection(): 'panel' | 'section' | null {
+  if (typeof document === 'undefined' || typeof document.getElementById !== 'function') return null;
   const section = document.getElementById('meeting-links-section') as unknown as CockpitElementLike | null;
-  if (!section) return false;
-  return scrollAndFocusContainer(section, '[data-testid="meeting-links-disclosure-panel"]');
+  if (!section) return null;
+  const outcome = scrollAndFocusContainer(section, '[data-testid="meeting-links-disclosure-panel"]');
+  if (outcome === 'preferred') return 'panel';
+  if (outcome === 'fallback') return 'section';
+  return null;
 }
 
 export const MEETING_POST_COCKPIT_COPY: Record<MeetingPostCockpitLocale, MeetingPostCockpitCopy> = {
@@ -553,6 +567,7 @@ export const MEETING_POST_COCKPIT_COPY: Record<MeetingPostCockpitLocale, Meeting
         if (step.quoteStatus === 'accepted') return 'Báo giá mới nhất đã được khách hàng chấp thuận.';
         if (step.dealUpdateAvailable) return 'Có đề xuất cập nhật bước tiếp theo cho Cơ hội CRM.';
         if (step.quoteExpired) return 'Báo giá mới nhất đã hết hạn, cần xem lại.';
+        if (step.quoteStatus === 'declined') return 'Báo giá mới nhất đã bị từ chối, cần xem lại.';
         if (step.quoteStatus === 'sent') return 'Báo giá đã gửi, cần theo dõi phản hồi của khách.';
         return 'Cơ hội CRM đã gắn sẵn sàng cập nhật hoặc theo dõi báo giá.';
       }
@@ -591,12 +606,12 @@ export const MEETING_POST_COCKPIT_COPY: Record<MeetingPostCockpitLocale, Meeting
         return step.primaryAction.kind === 'jump_anchor' ? 'Cập nhật Cơ hội' : 'Mở Theo dõi';
       }
       if (step.id === 'send_esign') {
-        return step.status === 'done' ? 'Xem trạng thái ký' : 'Gửi ký biên bản';
+        return step.status === 'done' || step.readOnly ? 'Xem trạng thái ký' : 'Gửi ký biên bản';
       }
       if (step.primaryAction.kind === 'open_quick_share') {
         if (step.primaryAction.tab === 'zalo') return 'Gửi qua Zalo';
         if (step.primaryAction.tab === 'link') return 'Chia sẻ liên kết';
-        return step.status === 'done' ? 'Gửi lại Email' : 'Gửi Email';
+        return step.followupSent ? 'Gửi lại Email' : 'Gửi Email';
       }
       return 'Mở mục gửi';
     },
@@ -671,6 +686,7 @@ export const MEETING_POST_COCKPIT_COPY: Record<MeetingPostCockpitLocale, Meeting
         if (step.quoteStatus === 'accepted') return 'Latest quote has been accepted by the customer.';
         if (step.dealUpdateAvailable) return 'Deal next-step update is ready for your review.';
         if (step.quoteExpired) return 'Latest quote has expired and needs review.';
+        if (step.quoteStatus === 'declined') return 'Latest quote was declined and needs review.';
         if (step.quoteStatus === 'sent') return 'Quote has been sent and is awaiting customer reply.';
         return 'Linked CRM Deal is ready for follow-up or quote tracking.';
       }
@@ -709,12 +725,12 @@ export const MEETING_POST_COCKPIT_COPY: Record<MeetingPostCockpitLocale, Meeting
         return step.primaryAction.kind === 'jump_anchor' ? 'Update deal' : 'Open Follow-up';
       }
       if (step.id === 'send_esign') {
-        return step.status === 'done' ? 'View eSign' : 'Send eSign';
+        return step.status === 'done' || step.readOnly ? 'View eSign' : 'Send eSign';
       }
       if (step.primaryAction.kind === 'open_quick_share') {
         if (step.primaryAction.tab === 'zalo') return 'Send Zalo';
         if (step.primaryAction.tab === 'link') return 'Share link';
-        return step.status === 'done' ? 'Send Email again' : 'Send Email';
+        return step.followupSent ? 'Send Email again' : 'Send Email';
       }
       return 'Open follow-up';
     },

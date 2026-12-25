@@ -163,7 +163,12 @@ describe('meeting-post-cockpit pure engine (#12685)', () => {
     );
     expect(withProjectOnly.steps.find((s) => s.id === 'link_record')?.status).toBe('done');
 
-    // Hidden when both CRM and Projects are disabled, or for non-recorder, or for viewer.
+    // Hidden when linksLoaded is false (pending/failed query), or when both CRM and Projects are disabled, or for non-recorder, or for viewer.
+    expect(
+      buildMeetingPostCockpitModel(baseInput({ linksLoaded: false, links: [] })).steps.some(
+        (s) => s.id === 'link_record',
+      ),
+    ).toBe(false);
     expect(
       buildMeetingPostCockpitModel(baseInput({ modules: { crm: false, projects: false, sign: true } })).steps.some(
         (s) => s.id === 'link_record',
@@ -315,6 +320,15 @@ describe('meeting-post-cockpit pure engine (#12685)', () => {
       buildMeetingPostCockpitModel(
         baseInput({
           links: [makeLink('deal', DEAL_ID, 'Deal A')],
+          latestQuote: makeQuote({ status: 'declined', expired: false }),
+        }),
+      ).steps.find((s) => s.id === 'update_deal')?.status,
+    ).toBe('needs_review');
+
+    expect(
+      buildMeetingPostCockpitModel(
+        baseInput({
+          links: [makeLink('deal', DEAL_ID, 'Deal A')],
           latestQuote: makeQuote({ status: 'accepted' }),
         }),
       ).steps.find((s) => s.id === 'update_deal')?.status,
@@ -405,6 +419,20 @@ describe('meeting-post-cockpit pure engine (#12685)', () => {
       ).steps.find((s) => s.id === 'send_esign')?.status,
     ).toBe('done');
 
+    // Non-recorder member with stale envelope gets readOnly view label ("Xem trạng thái ký" / "View eSign").
+    const nonRecStaleEsign = buildMeetingPostCockpitModel(
+      baseInput({
+        isRecorder: false,
+        orgRole: 'member',
+        canCreateMinutesEnvelope: false,
+        minutesEnvelope: makeEnvelope({ status: 'completed', stale: true }),
+      }),
+    ).steps.find((s) => s.id === 'send_esign');
+    expect(nonRecStaleEsign?.status).toBe('needs_review');
+    expect(nonRecStaleEsign?.readOnly).toBe(true);
+    expect(getMeetingPostCockpitCopy('vi').primaryActionLabel(nonRecStaleEsign!)).toBe('Xem trạng thái ký');
+    expect(getMeetingPostCockpitCopy('en').primaryActionLabel(nonRecStaleEsign!)).toBe('View eSign');
+
     // Unpublished minutes or minutesEsignOn=false or sign module off -> hidden.
     expect(
       buildMeetingPostCockpitModel(baseInput({ minutesEsignOn: false })).steps.some((s) => s.id === 'send_esign'),
@@ -487,6 +515,17 @@ describe('meeting-post-cockpit pure engine (#12685)', () => {
         ).steps.find((s) => s.id === 'send_followup')?.status,
       ).toBe('done');
     }
+
+    // Sharing only by Zalo marks step done, but Email primary button still says "Gửi Email" / "Send Email" (not "Gửi lại Email").
+    const zaloDoneEmailNotSent = buildMeetingPostCockpitModel(
+      baseInput({
+        canQuickShare: true,
+        postHubInput: makeHub({ canEmailFollowup: true, followupSent: false, zaloSent: true }),
+      }),
+    ).steps.find((s) => s.id === 'send_followup');
+    expect(zaloDoneEmailNotSent?.status).toBe('done');
+    expect(getMeetingPostCockpitCopy('vi').primaryActionLabel(zaloDoneEmailNotSent!)).toBe('Gửi Email');
+    expect(getMeetingPostCockpitCopy('en').primaryActionLabel(zaloDoneEmailNotSent!)).toBe('Send Email');
   });
 
   it('computes accurate progress totals and allDone across all 5 steps', () => {
@@ -520,22 +559,31 @@ describe('meeting-post-cockpit pure engine (#12685)', () => {
     try {
       const strip = new FakeDomNode(1, 'section');
       strip.setAttribute('data-testid', 'meeting-smart-suggest-strip');
-      const stripBtn = new FakeDomNode(1, 'button');
+      const dismissBtn = new FakeDomNode(1, 'button');
+      dismissBtn.setAttribute('data-testid', 'meeting-smart-suggest-dismiss');
+      const suggestList = new FakeDomNode(1, 'ul');
+      suggestList.setAttribute('data-testid', 'meeting-smart-suggest-list');
+      const linkNowBtn = new FakeDomNode(1, 'button');
       const stripScroll = vi.fn();
-      const stripFocus = vi.fn();
+      const dismissFocus = vi.fn();
+      const linkNowFocus = vi.fn();
       (strip as unknown as { scrollIntoView: typeof stripScroll }).scrollIntoView = stripScroll;
-      (stripBtn as unknown as { focus: typeof stripFocus }).focus = stripFocus;
-      strip.appendChild(stripBtn);
+      (dismissBtn as unknown as { focus: typeof dismissFocus }).focus = dismissFocus;
+      (linkNowBtn as unknown as { focus: typeof linkNowFocus }).focus = linkNowFocus;
+      suggestList.appendChild(linkNowBtn);
+      strip.appendChild(dismissBtn);
+      strip.appendChild(suggestList);
       (globalThis.document as unknown as { body: FakeDomNode }).body.appendChild(strip);
 
       (globalThis.window as unknown as { matchMedia?: unknown }).matchMedia = () => ({ matches: true });
       expect(focusMeetingSmartSuggestStrip()).toBe(true);
       expect(stripScroll).toHaveBeenCalledWith({ behavior: 'auto', block: 'center' });
-      expect(stripFocus).toHaveBeenCalledWith({ preventScroll: true });
+      expect(linkNowFocus).toHaveBeenCalledWith({ preventScroll: true });
+      expect(dismissFocus).not.toHaveBeenCalled();
       expect(strip.getAttribute('data-hub-highlight')).toBe('true');
 
       // Hidden strip is ignored.
-      strip.hidden = true;
+      strip.setAttribute('hidden', '');
       expect(focusMeetingSmartSuggestStrip()).toBe(false);
 
       // Links section prefers focusable control inside non-inert disclosure panel.
@@ -555,7 +603,7 @@ describe('meeting-post-cockpit pure engine (#12685)', () => {
       (globalThis.document as unknown as { body: FakeDomNode }).body.appendChild(linksSection);
 
       (globalThis.window as unknown as { matchMedia?: unknown }).matchMedia = () => ({ matches: false });
-      expect(focusMeetingLinksSection()).toBe(true);
+      expect(focusMeetingLinksSection()).toBe('panel');
       expect(linksScroll).toHaveBeenCalledWith({ behavior: 'smooth', block: 'center' });
       expect(inputFocus).toHaveBeenCalledWith({ preventScroll: true });
     } finally {
@@ -590,5 +638,7 @@ describe('meeting-post-cockpit pure engine (#12685)', () => {
     expect(cockpitIdx).toBeGreaterThan(bridgeIdx);
     expect(detailSrc).toContain('id="meeting-links-section"');
     expect(detailSrc).toContain('open={linksSectionOpen}');
+    expect(detailSrc).toContain('data-testid="meeting-detail-cockpit-live"');
+    expect(detailSrc).toContain('onAnnounce={setCockpitLiveAnnouncement}');
   });
 });

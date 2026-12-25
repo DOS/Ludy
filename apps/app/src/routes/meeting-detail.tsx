@@ -1058,6 +1058,10 @@ export function MeetingDetailPage() {
       deleteInFlightRef.current = false;
       addReaderInFlightRef.current = false;
       removeReaderInFlightRef.current = false;
+      if (cockpitTabFocusTimerRef.current !== null) {
+        clearTimeout(cockpitTabFocusTimerRef.current);
+        cockpitTabFocusTimerRef.current = null;
+      }
     };
   }, []);
 
@@ -1126,6 +1130,8 @@ export function MeetingDetailPage() {
   const [roadmapSignalOpen, setRoadmapSignalOpen] = useState(false);
   const [contextSuggestDismissed, setContextSuggestDismissed] = useState(false);
   const [linksSectionOpen, setLinksSectionOpen] = useState(true);
+  const [cockpitLiveAnnouncement, setCockpitLiveAnnouncement] = useState('');
+  const cockpitTabFocusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [followupGroup, setFollowupGroup] = useState<'all' | 'analysis' | 'history'>('all');
   const hubJumpTokenRef = useRef(0);
   const [hubJumpRequest, setHubJumpRequest] = useState<MeetingResultsJumpRequest | undefined>(undefined);
@@ -1138,6 +1144,19 @@ export function MeetingDetailPage() {
   const handleOpenLinksSection = useCallback(() => {
     setLinksSectionOpen(true);
   }, []);
+  const handleCockpitSelectTab = (tab: MeetingDetailTab) => {
+    selectTab(tab);
+    if (cockpitTabFocusTimerRef.current !== null) {
+      clearTimeout(cockpitTabFocusTimerRef.current);
+      cockpitTabFocusTimerRef.current = null;
+    }
+    cockpitTabFocusTimerRef.current = setTimeout(() => {
+      cockpitTabFocusTimerRef.current = null;
+      if (!mountedRef.current || typeof document === 'undefined' || typeof document.querySelector !== 'function') return;
+      const trigger = document.querySelector(`[data-testid="meeting-detail-tab-${tab}"]`) as HTMLElement | null;
+      trigger?.focus?.({ preventScroll: false });
+    }, 0);
+  };
   const [hasActiveItemEdit, setHasActiveItemEdit] = useState(false);
   const [hasUnsavedDraftForNote, setHasUnsavedDraftForNote] = useState(false);
   const [selectedNotebookId, setSelectedNotebookId] = useState('');
@@ -1159,6 +1178,11 @@ export function MeetingDetailPage() {
     setRoadmapSignalOpen(false);
     setContextSuggestDismissed(false);
     setLinksSectionOpen(true);
+    setCockpitLiveAnnouncement('');
+    if (cockpitTabFocusTimerRef.current !== null) {
+      clearTimeout(cockpitTabFocusTimerRef.current);
+      cockpitTabFocusTimerRef.current = null;
+    }
     setFollowupGroup('all');
     setHubJumpRequest(undefined);
     setQuickShareOpenTab(null);
@@ -1887,6 +1911,10 @@ export function MeetingDetailPage() {
             )}
           </div>
 
+          <div role="status" aria-live="polite" className="sr-only" data-testid="meeting-detail-cockpit-live">
+            {cockpitLiveAnnouncement}
+          </div>
+
           {activeTab === 'summary' && (
             <>
               <MeetingContextBridge
@@ -1914,8 +1942,9 @@ export function MeetingDetailPage() {
                 canCreateMinutesEnvelope={canCreateMeetingMinutesEnvelope(orgQuery.data?.role, meeting.isRecorder)}
                 canQuickShare={canQuickShare}
                 onJumpToAnchor={handleHubJumpToAnchor}
-                onSelectTab={selectTab}
+                onSelectTab={handleCockpitSelectTab}
                 onOpenLinksSection={handleOpenLinksSection}
+                onAnnounce={setCockpitLiveAnnouncement}
                 {...(canQuickShare ? { onOpenQuickShare: handleOpenQuickShare } : {})}
               />
             </>

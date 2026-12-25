@@ -2,7 +2,7 @@
 // Mounted DOM tests for <MeetingPostCockpit /> (#12685, 4G-1):
 // zero extra RPCs on mount, all 5 step statuses & 1-click triggers, RBAC/module fail-closed gating,
 // tainted/stale states, collapsible toggle, slug+orgId+meetingId scope resets, and accessibility invariants.
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
 import { act, type ReactNode } from 'react';
 import type { Root } from 'react-dom/client';
 import { IntlProvider } from 'use-intl';
@@ -15,7 +15,7 @@ import type {
 } from '@ludy/kernel-contract';
 import { catalog } from '../src/i18n/runtime.ts';
 import type { MeetingPostCockpitHubSlice } from '../src/lib/meeting-post-cockpit.ts';
-import { createScopedDomHarness, type FakeDomNode } from './fake-dom.ts';
+import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
 const MEETING_ID_A = '00000000-0000-4000-8000-000000000101';
 const MEETING_ID_B = '00000000-0000-4000-8000-000000000102';
@@ -29,6 +29,8 @@ const state = vi.hoisted(() => ({
   client: null as unknown as QueryClient,
   modules: ['kernel', 'meetings', 'crm', 'projects', 'sign'] as string[],
   queriesCalled: [] as Array<{ route: string; input: Record<string, unknown> }>,
+  liveQuotes: [] as QuoteSummary[],
+  liveSignItems: [] as SignEnvelopeBySourceItem[],
 }));
 
 vi.mock('../src/lib/org-modules.ts', () => ({
@@ -55,6 +57,8 @@ vi.mock('../src/lib/api.ts', async () => {
                 opts?.input !== undefined && Object.keys(opts.input).length > 0 ? [...path, opts.input] : path,
               queryFn: async () => {
                 state.queriesCalled.push({ route, input });
+                if (route === 'crm.quotes.byDeal') return state.liveQuotes;
+                if (route === 'sign.envelope.by_source') return { items: state.liveSignItems };
                 return null;
               },
             };
@@ -154,6 +158,8 @@ describe('<MeetingPostCockpit /> (#12685)', () => {
     state.client.clear();
     state.modules = ['kernel', 'meetings', 'crm', 'projects', 'sign'];
     state.queriesCalled = [];
+    state.liveQuotes = [];
+    state.liveSignItems = [];
   });
 
   afterEach(async () => {
@@ -308,15 +314,23 @@ describe('<MeetingPostCockpit /> (#12685)', () => {
     const onOpenLinksSection = vi.fn();
     const onOpenQuickShare = vi.fn();
 
-    // Add both smart-suggest strip and #meeting-links-section to document body to test Step 1 preference.
+    // Add both smart-suggest strip (with Dismiss + Link now list) and #meeting-links-section to document body to test Step 1 preference.
     const suggestStrip = new FakeDomNode(1, 'section');
     suggestStrip.setAttribute('data-testid', 'meeting-smart-suggest-strip');
+    const suggestDismissBtn = new FakeDomNode(1, 'button');
+    suggestDismissBtn.setAttribute('data-testid', 'meeting-smart-suggest-dismiss');
+    const suggestList = new FakeDomNode(1, 'ul');
+    suggestList.setAttribute('data-testid', 'meeting-smart-suggest-list');
     const suggestBtn = new FakeDomNode(1, 'button');
+    const suggestDismissFocus = vi.fn();
     const suggestFocus = vi.fn();
     const suggestScroll = vi.fn();
     (suggestStrip as unknown as { scrollIntoView: typeof suggestScroll }).scrollIntoView = suggestScroll;
+    (suggestDismissBtn as unknown as { focus: typeof suggestDismissFocus }).focus = suggestDismissFocus;
     (suggestBtn as unknown as { focus: typeof suggestFocus }).focus = suggestFocus;
-    suggestStrip.appendChild(suggestBtn);
+    suggestList.appendChild(suggestBtn);
+    suggestStrip.appendChild(suggestDismissBtn);
+    suggestStrip.appendChild(suggestList);
     (globalThis.document as unknown as { body: FakeDomNode }).body.appendChild(suggestStrip);
 
     const linksSection = new FakeDomNode(1, 'div');
@@ -354,16 +368,17 @@ describe('<MeetingPostCockpit /> (#12685)', () => {
 
     const liveRegion = () => container.querySelector('[data-testid="meeting-post-cockpit-live"]')?.textContent ?? '';
 
-    // Step 1 with visible smart-suggest strip -> focuses strip, does not call onOpenLinksSection.
+    // Step 1 with visible smart-suggest strip -> focuses Link now (not Dismiss), does not call onOpenLinksSection.
     await act(async () => {
       clickNode(container.querySelector('[data-testid="meeting-post-cockpit-action-link_record"]')!);
     });
     expect(suggestFocus).toHaveBeenCalledTimes(1);
+    expect(suggestDismissFocus).not.toHaveBeenCalled();
     expect(onOpenLinksSection).not.toHaveBeenCalled();
     expect(liveRegion()).toContain('gợi ý gắn hồ sơ');
 
     // Hide smart-suggest strip -> Step 1 expands and focuses #meeting-links-section.
-    suggestStrip.hidden = true;
+    suggestStrip.setAttribute('hidden', '');
     await act(async () => {
       clickNode(container.querySelector('[data-testid="meeting-post-cockpit-action-link_record"]')!);
     });
@@ -609,7 +624,7 @@ describe('<MeetingPostCockpit /> (#12685)', () => {
     });
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
     expect(container.querySelector('[data-testid="meeting-post-cockpit"]')?.getAttribute('data-open')).toBe('false');
-    expect(container.querySelector('[data-testid="meeting-post-cockpit-body"]')?.hidden).toBe(true);
+    expect(container.querySelector('[data-testid="meeting-post-cockpit-body"]')?.hasAttribute('hidden')).toBe(true);
 
     // Switch meetingId -> resets open state and clears announcement.
     await renderCockpit(
@@ -684,5 +699,101 @@ describe('<MeetingPostCockpit /> (#12685)', () => {
       'vi',
     );
     expect(container.querySelector('[data-testid="meeting-post-cockpit"]')?.getAttribute('data-open')).toBe('true');
+  });
+
+  it('preserves real sibling queryFns when shared quote/eSign queries are invalidated and omits Step 1 until links load', async () => {
+    // 1. Before links.list cache is populated, Step 1 (link_record) is omitted so it does not falsely flash "unlinked".
+    await renderCockpit(
+      <MeetingPostCockpit
+        slug="acme"
+        orgId="org-1"
+        meetingId={MEETING_ID_A}
+        isRecorder={true}
+        orgRole="owner"
+        results={makeResults({ items: [] })}
+        postHubInput={makeHub({ canEmailFollowup: true })}
+        minutesEsignOn={false}
+        canCreateMinutesEnvelope={false}
+        canQuickShare={false}
+        onJumpToAnchor={vi.fn()}
+        onSelectTab={vi.fn()}
+        onOpenLinksSection={vi.fn()}
+      />,
+      'vi',
+    );
+    expect(container.querySelector('[data-testid="meeting-post-cockpit-step-link_record"]')).toBeNull();
+
+    // 2. Mount an enabled sibling observer alongside <MeetingPostCockpit />, then invalidate shared keys.
+    // The real oRPC queryFn must run (not a placeholder returning empty) so accepted quotes and sent envelopes survive refetch.
+    state.liveQuotes = [
+      { id: 'q-live', number: 'BG-99', status: 'accepted', expired: false, createdAt: '2026-12-25T03:00:00Z' } as unknown as QuoteSummary,
+    ];
+    state.liveSignItems = [
+      {
+        envelopeId: ENVELOPE_ID,
+        sourceId: MEETING_ID_A,
+        status: 'sent',
+        stale: false,
+        signedCount: 1,
+        signerCount: 2,
+        updatedAt: '2026-12-25T03:00:00Z',
+      } as unknown as SignEnvelopeBySourceItem,
+    ];
+    seedCache({
+      links: [makeLink('deal', DEAL_ID, 'Deal Live')],
+      quotes: state.liveQuotes,
+      signItems: state.liveSignItems,
+    });
+
+    function SiblingEnabledObservers() {
+      useQuery(orpc.crm.quotes.byDeal.queryOptions({ input: { dealId: DEAL_ID } }));
+      useQuery(
+        orpc.sign.envelope.by_source.queryOptions({
+          input: { sourceKind: 'meeting_minutes', sourceIds: [MEETING_ID_A] },
+        }),
+      );
+      return null;
+    }
+
+    await renderCockpit(
+      <>
+        <SiblingEnabledObservers />
+        <MeetingPostCockpit
+          slug="acme"
+          orgId="org-1"
+          meetingId={MEETING_ID_A}
+          isRecorder={true}
+          orgRole="owner"
+          results={makeResults({ items: [] })}
+          postHubInput={makeHub({ dealUpdateAvailable: false, canEmailFollowup: true })}
+          minutesEsignOn={true}
+          canCreateMinutesEnvelope={true}
+          canQuickShare={true}
+          onJumpToAnchor={vi.fn()}
+          onSelectTab={vi.fn()}
+          onOpenLinksSection={vi.fn()}
+          onOpenQuickShare={vi.fn()}
+        />
+      </>,
+      'vi',
+    );
+
+    state.queriesCalled = [];
+    await act(async () => {
+      await state.client.invalidateQueries({
+        queryKey: orpc.crm.quotes.byDeal.queryOptions({ input: { dealId: DEAL_ID } }).queryKey,
+      });
+      await state.client.invalidateQueries({
+        queryKey: orpc.sign.envelope.by_source.queryOptions({
+          input: { sourceKind: 'meeting_minutes', sourceIds: [MEETING_ID_A] },
+        }).queryKey,
+      });
+    });
+
+    const calledRoutes = state.queriesCalled.map((q) => q.route);
+    expect(calledRoutes).toContain('crm.quotes.byDeal');
+    expect(calledRoutes).toContain('sign.envelope.by_source');
+    expect(container.querySelector('[data-testid="meeting-post-cockpit-step-update_deal"]')?.getAttribute('data-status')).toBe('done');
+    expect(container.querySelector('[data-testid="meeting-post-cockpit-step-send_esign"]')?.getAttribute('data-status')).toBe('done');
   });
 });

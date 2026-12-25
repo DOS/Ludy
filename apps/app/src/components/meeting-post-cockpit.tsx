@@ -51,6 +51,8 @@ export interface MeetingPostCockpitProps {
   onSelectTab: (tab: MeetingDetailTab) => void;
   onOpenLinksSection: () => void;
   onOpenQuickShare?: ((tab: PostMeetingQuickShareTab) => void) | undefined;
+  /** Optional route-owned live announcement sink so tab switches that unmount the cockpit still announce reliably. */
+  onAnnounce?: ((message: string) => void) | undefined;
 }
 
 const EMPTY_LINKS: readonly MeetingLink[] = [];
@@ -109,6 +111,7 @@ export function MeetingPostCockpit({
   onSelectTab,
   onOpenLinksSection,
   onOpenQuickShare,
+  onAnnounce,
 }: MeetingPostCockpitProps) {
   const locale = resolveCockpitLocale(useLocale());
   const copy = getMeetingPostCockpitCopy(locale);
@@ -145,12 +148,15 @@ export function MeetingPostCockpit({
   const visibleAnnouncement = announcementState?.scopeKey === scopeKey ? announcementState.message : '';
 
   // Passive cache observers only (enabled: false -> 0 extra RPCs on mount).
+  // Always spread the real oRPC queryOptions on live keys so an enabled sibling's invalidation/refetch
+  // runs the real queryFn rather than a placeholder.
   const orgAppsQuery = useQuery({
     ...orpc.org.apps.queryOptions(),
     enabled: false,
   });
   const modules = useMemo<MeetingPostCockpitModules>(() => {
-    const apps = Array.isArray(orgAppsQuery.data?.apps) ? orgAppsQuery.data.apps : null;
+    const apps =
+      !orgAppsQuery.isError && Array.isArray(orgAppsQuery.data?.apps) ? orgAppsQuery.data.apps : null;
     const isEffective = (appId: string, fallback: boolean): boolean => {
       if (!fallback) return false;
       if (!apps) return true;
@@ -162,40 +168,54 @@ export function MeetingPostCockpit({
       projects: isEffective('projects', installed.projects),
       sign: isEffective('sign', installed.sign),
     };
-  }, [installed.crm, installed.projects, installed.sign, orgAppsQuery.data]);
+  }, [installed.crm, installed.projects, installed.sign, orgAppsQuery.isError, orgAppsQuery.data]);
 
   const linksQuery = useQuery({
     ...orpc.meetings.links.list.queryOptions({ input: { meetingId } }),
     enabled: false,
   });
-  const links = !linksQuery.isError && Array.isArray(linksQuery.data) ? linksQuery.data : EMPTY_LINKS;
+  const linksLoaded = linksQuery.isSuccess && !linksQuery.isError && Array.isArray(linksQuery.data);
+  const links = linksLoaded ? linksQuery.data : EMPTY_LINKS;
   const linked = useMemo(() => analyzeLinkedEntities(links), [links]);
   const linkedDealId = linked.deal?.targetId ?? '';
 
   const canObserveQuotes = modules.crm && linkedDealId !== '' && canWrite;
-  const quotesQuery = useQuery<readonly QuoteSummary[]>({
-    queryKey: canObserveQuotes
-      ? orpc.crm.quotes.byDeal.queryOptions({ input: { dealId: linkedDealId } }).queryKey
-      : (['meetings', 'postCockpit', 'quotesDisabled', meetingId] as const),
-    queryFn: async () => [],
-    enabled: false,
-  });
+  const quotesQuery = useQuery(
+    canObserveQuotes
+      ? {
+          ...orpc.crm.quotes.byDeal.queryOptions({ input: { dealId: linkedDealId } }),
+          enabled: false,
+        }
+      : {
+          queryKey: ['meetings', 'postCockpit', 'quotesDisabled', meetingId] as const,
+          queryFn: async (): Promise<readonly QuoteSummary[] | null> => null,
+          enabled: false,
+        },
+  );
   const latestQuote = useMemo<QuoteSummary | null>(
-    () => (canObserveQuotes && !quotesQuery.isError && Array.isArray(quotesQuery.data) ? pickLatestQuoteSummary(quotesQuery.data) : null),
+    () =>
+      canObserveQuotes && !quotesQuery.isError && Array.isArray(quotesQuery.data)
+        ? pickLatestQuoteSummary(quotesQuery.data)
+        : null,
     [canObserveQuotes, quotesQuery.isError, quotesQuery.data],
   );
 
   const publishedMinutes = hasPublishedMeetingMinutes(results);
   const canObserveSign = modules.sign && minutesEsignOn && publishedMinutes && canWrite;
-  const signQuery = useQuery<{ items?: readonly SignEnvelopeBySourceItem[] }>({
-    queryKey: canObserveSign
-      ? orpc.sign.envelope.by_source.queryOptions({
-          input: { sourceKind: 'meeting_minutes', sourceIds: [meetingId] },
-        }).queryKey
-      : (['meetings', 'postCockpit', 'signDisabled', meetingId] as const),
-    queryFn: async () => ({ items: [] }),
-    enabled: false,
-  });
+  const signQuery = useQuery(
+    canObserveSign
+      ? {
+          ...orpc.sign.envelope.by_source.queryOptions({
+            input: { sourceKind: 'meeting_minutes', sourceIds: [meetingId] },
+          }),
+          enabled: false,
+        }
+      : {
+          queryKey: ['meetings', 'postCockpit', 'signDisabled', meetingId] as const,
+          queryFn: async (): Promise<{ items?: readonly SignEnvelopeBySourceItem[] } | null> => null,
+          enabled: false,
+        },
+  );
   const minutesEnvelope = useMemo<SignEnvelopeBySourceItem | null>(() => {
     if (!canObserveSign || signQuery.isError || !signQuery.data || Array.isArray(signQuery.data)) return null;
     const items = signQuery.data.items;
@@ -209,6 +229,7 @@ export function MeetingPostCockpit({
         orgRole,
         modules,
         links,
+        linksLoaded,
         results,
         latestQuote,
         minutesEnvelope,
@@ -222,6 +243,7 @@ export function MeetingPostCockpit({
       orgRole,
       modules,
       links,
+      linksLoaded,
       results,
       latestQuote,
       minutesEnvelope,
@@ -239,6 +261,7 @@ export function MeetingPostCockpit({
 
   const announce = (message: string) => {
     setAnnouncementState({ scopeKey, message });
+    onAnnounce?.(message);
   };
 
   const runAction = (action: MeetingPostCockpitAction) => {
@@ -252,13 +275,15 @@ export function MeetingPostCockpit({
         clearTimeout(pendingFocusTimerRef.current);
         pendingFocusTimerRef.current = null;
       }
-      // Attempt immediate focus if already expanded, then re-focus on next tick once React clears inert.
-      focusMeetingLinksSection();
-      pendingFocusTimerRef.current = setTimeout(() => {
-        pendingFocusTimerRef.current = null;
-        if (!mountedRef.current) return;
-        focusMeetingLinksSection();
-      }, 0);
+      // If the disclosure panel is already expanded and focusable, focus immediately without scheduling a duplicate scroll/focus.
+      const focusOutcome = focusMeetingLinksSection();
+      if (focusOutcome !== 'panel') {
+        pendingFocusTimerRef.current = setTimeout(() => {
+          pendingFocusTimerRef.current = null;
+          if (!mountedRef.current) return;
+          focusMeetingLinksSection();
+        }, 0);
+      }
       announce(copy.jumpAnnouncement('links'));
       return;
     }
@@ -270,8 +295,8 @@ export function MeetingPostCockpit({
     }
 
     if (action.kind === 'select_tab') {
-      onSelectTab(action.tab);
       announce(copy.jumpAnnouncement(action.tab));
+      onSelectTab(action.tab);
       return;
     }
 
