@@ -484,6 +484,7 @@ export function sanitizePublicGroupSessionDeposit(
   registrationStatus: string,
   sessionStatus: string,
   financeEntitled: boolean,
+  nowMs = Date.now(),
 ): PublicGroupSessionDeposit | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const obj = raw as Record<string, unknown>;
@@ -495,10 +496,13 @@ export function sanitizePublicGroupSessionDeposit(
     typeof obj.paymentCode === 'string' && GROUP_SESSION_DEPOSIT_PAYMENT_CODE_PATTERN.test(obj.paymentCode.trim().toUpperCase())
       ? obj.paymentCode.trim().toUpperCase()
       : null;
+  const expiresAt = typeof obj.expiresAt === 'string' && obj.expiresAt.length > 0 && obj.expiresAt.length <= 64 ? obj.expiresAt : null;
   const paidAt = typeof obj.paidAt === 'string' && obj.paidAt.length > 0 && obj.paidAt.length <= 64 ? obj.paidAt : null;
+  const isExpired = expiresAt !== null && (Number.isNaN(Date.parse(expiresAt)) || Date.parse(expiresAt) <= nowMs);
 
   const canShowPay =
     status === 'pending' &&
+    !isExpired &&
     sessionStatus === 'scheduled' &&
     (registrationStatus === 'confirmed' || registrationStatus === 'checked_in');
   const bankNote = canShowPay && typeof obj.bankNote === 'string' && obj.bankNote.trim().length > 0 ? obj.bankNote : null;
@@ -568,6 +572,7 @@ export function sanitizePublicGroupSessionDeposit(
     amount,
     currency,
     paymentCode,
+    expiresAt,
     paidAt,
     bankNote,
     vietQr,

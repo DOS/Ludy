@@ -1638,6 +1638,7 @@ export interface CrmGroupSessionRegistrationTable {
   deposit_amount: string | null;
   deposit_currency: string | null;
   deposit_payment_code: string | null;
+  deposit_expires_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   deposit_paid_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   request_token_sha256: Buffer | null;
   checked_in_at: ColumnType<Date | null, Date | string | null, Date | string | null>;

@@ -128,11 +128,16 @@ suite('Group Classes, Workshops & Waitlist Security Invariants (#12628)', () => 
       {
         slug,
         title: `Workshop ${slug}`,
+        description: null,
         durationMin: 60,
+        bufferBeforeMin: 0,
+        bufferAfterMin: 0,
         minNoticeMin: 30,
         horizonDays: 60,
+        dailyLimit: null,
         locationKind: 'in_person',
         locationValue: '12 Nguyen Hue, Q1',
+        hostUserId: actorId,
         maxAttendees,
         waitlistEnabled,
       },
@@ -227,7 +232,8 @@ suite('Group Classes, Workshops & Waitlist Security Invariants (#12628)', () => 
       });
     }
 
-    // Member cannot mutate another host's session or pull draft source for another host's session.
+    // Member cannot mutate another host's session or pull draft sources for another host's session
+    // (host-scope check runs before status/email checks).
     await expect(
       rt.execute('crm.group_session.update', { sessionId: session.id, title: 'Hijack' }, { actor: asUser(orgA.member), orgId: orgA.orgId }),
     ).rejects.toMatchObject({ code: 'GROUP_SESSION_HOST_FORBIDDEN', status: 403 });
@@ -242,6 +248,13 @@ suite('Group Classes, Workshops & Waitlist Security Invariants (#12628)', () => 
       rt.query(
         'crm.group_session.waitlist_offer_draft_source',
         { registrationId: reg.id },
+        { actor: asUser(orgA.member), orgId: orgA.orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'GROUP_SESSION_HOST_FORBIDDEN', status: 403 });
+    await expect(
+      rt.query(
+        'crm.group_session.promo_draft_source',
+        { sessionId: session.id, channel: 'social' },
         { actor: asUser(orgA.member), orgId: orgA.orgId },
       ),
     ).rejects.toMatchObject({ code: 'GROUP_SESSION_HOST_FORBIDDEN', status: 403 });
@@ -330,13 +343,20 @@ suite('Group Classes, Workshops & Waitlist Security Invariants (#12628)', () => 
     expect(detail.session.remainingSeats).toBe(0);
   });
 
-  it('keeps public booking view, status, and cancel strictly free of other attendees PII', async () => {
+  it('keeps public booking view, status, and cancel strictly free of other attendees PII and private join links', async () => {
     const org = await seedOrg('public-pii');
-    const et = await createGroupEventType(org.orgId, org.owner, 'workshop-public-pii', 3, true);
+    const et = await createGroupEventType(org.orgId, org.owner, 'workshop-public-pii', 2, true);
     const startsAt = new Date(Date.now() + 96 * 3_600_000).toISOString();
+    const secretJoinLink = 'https://meet.example.test/private-room-12628';
     const session = await rt.execute<GroupSessionView>(
       'crm.group_session.create',
-      { eventTypeId: et.id, startsAt, title: 'Workshop Tra Dao' },
+      {
+        eventTypeId: et.id,
+        startsAt,
+        title: 'Workshop Tra Dao',
+        locationKind: 'video',
+        locationText: secretJoinLink,
+      },
       { actor: asUser(org.owner), orgId: org.orgId },
     );
 
@@ -350,19 +370,20 @@ suite('Group Classes, Workshops & Waitlist Security Invariants (#12628)', () => 
     });
     expect(regA).not.toBeNull();
     expect(regA!.status).toBe('confirmed');
-    expect(regA!.remainingSeats).toBe(2);
+    expect(regA!.locationText).toBe(secretJoinLink);
+    expect(regA!.remainingSeats).toBe(1);
 
-    // Public bookingView exposes ONLY remainingSeats/maxAttendees, ZERO attendee names/emails/phones/notes/regIds.
+    // Public bookingView exposes ONLY remainingSeats/maxAttendees, ZERO attendee PII and ZERO private locationText.
     const from = new Date(Date.now()).toISOString();
     const to = new Date(Date.now() + 14 * 86_400_000).toISOString();
-    const view = await bookingView(rt, org.slug, et.slug, from, to);
+    const view = await bookingView(rt, org.slug, et.slug, { from, to });
     expect(view).not.toBeNull();
     expect(view!.sessions).toHaveLength(1);
     expect(view!.sessions![0]).toMatchObject({
       id: session.id,
-      maxAttendees: 3,
+      maxAttendees: 2,
       confirmedCount: 1,
-      remainingSeats: 2,
+      remainingSeats: 1,
       waitlistEnabled: true,
       isFull: false,
     });
@@ -372,8 +393,9 @@ suite('Group Classes, Workshops & Waitlist Security Invariants (#12628)', () => 
     expect(viewJson).not.toContain(GUEST_PHONE_CANARY);
     expect(viewJson).not.toContain(GUEST_NOTE_CANARY);
     expect(viewJson).not.toContain(regA!.registrationId);
+    expect(viewJson).not.toContain(secretJoinLink);
 
-    // Guest B registers and checks status: zero Guest A PII or registrationId exposed.
+    // Guest B registers (fills 2/2) and checks status: zero Guest A PII or registrationId exposed.
     const regB = await groupSessionPublicRegister(rt, org.slug, et.slug, {
       sessionId: session.id,
       name: 'Guest B',
@@ -383,13 +405,25 @@ suite('Group Classes, Workshops & Waitlist Security Invariants (#12628)', () => 
     const statusB = await groupSessionPublicStatus(rt, org.slug, et.slug, { sessionToken: regB!.token });
     expect(statusB).not.toBeNull();
     expect(statusB!.status).toBe('confirmed');
-    expect(statusB!.remainingSeats).toBe(1);
+    expect(statusB!.locationText).toBe(secretJoinLink);
+    expect(statusB!.remainingSeats).toBe(0);
     const statusJson = JSON.stringify(statusB);
     expect(statusJson).not.toContain(GUEST_NAME_CANARY);
     expect(statusJson).not.toContain(org.guestEmail);
     expect(statusJson).not.toContain(GUEST_PHONE_CANARY);
     expect(statusJson).not.toContain(GUEST_NOTE_CANARY);
     expect(statusJson).not.toContain(regA!.registrationId);
+
+    // Guest C lands on waitlist -> private locationText is withheld on both register and status.
+    const regC = await groupSessionPublicRegister(rt, org.slug, et.slug, {
+      sessionId: session.id,
+      name: 'Guest C',
+      email: 'guest-c@example.test',
+    });
+    expect(regC!.status).toBe('waitlisted');
+    expect(regC!.locationText).toBeNull();
+    const statusC = await groupSessionPublicStatus(rt, org.slug, et.slug, { sessionToken: regC!.token });
+    expect(statusC!.locationText).toBeNull();
 
     // Invalid token returns null (opaque).
     const bogusToken = 'A'.repeat(43);
@@ -402,7 +436,7 @@ suite('Group Classes, Workshops & Waitlist Security Invariants (#12628)', () => 
     });
     expect(cancelledB).not.toBeNull();
     expect(cancelledB!.status).toBe('cancelled');
-    expect(cancelledB!.remainingSeats).toBe(2);
+    expect(cancelledB!.remainingSeats).toBe(1);
   });
 
   it('scrubs registration PII and revokes capability token on PDPL erasure, erases pending proposals, and cleans up on org_purge', async () => {
@@ -442,7 +476,7 @@ suite('Group Classes, Workshops & Waitlist Security Invariants (#12628)', () => 
     // PDPL find locates the registration email/name/phone/note.
     const found = await rt.query<PersonalDataResult>(
       'kernel.personal_data.find',
-      { query: orgErase.guestEmail },
+      { value: orgErase.guestEmail },
       { actor: asUser(orgErase.owner), orgId: orgErase.orgId },
     );
     expect(found.matches.some((m) => m.column === 'ludy_crm.group_session_registration.email')).toBe(true);
@@ -450,7 +484,7 @@ suite('Group Classes, Workshops & Waitlist Security Invariants (#12628)', () => 
     // PDPL erase scrubs visitor_name, email, phone, note and revokes request_token_sha256.
     const erased = await rt.execute<PersonalDataErasure>(
       'kernel.personal_data.erase',
-      { partyId: orgErase.partyId, reason: 'PDPL Art. 16 test' },
+      { value: orgErase.guestEmail, idempotencyKey: randomUUID() },
       { actor: asUser(orgErase.owner, true), orgId: orgErase.orgId },
     );
     expect(erased.erased.some((e) => e.column === 'ludy_crm.group_session_registration.visitor_name')).toBe(true);
@@ -479,22 +513,39 @@ suite('Group Classes, Workshops & Waitlist Security Invariants (#12628)', () => 
     expect(await groupSessionPublicStatus(rt, orgErase.slug, et.slug, { sessionToken: reg!.token })).toBeNull();
 
     // org_purge deletes group_session_registration and group_session for purged org only.
+    const dayMs = 86_400_000;
     await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query('SET LOCAL session_replication_role = replica');
+      await c.query(`UPDATE ludy_kernel.tenant SET status = 'offboarding' WHERE org_id = $1::uuid`, [orgErase.orgId]);
       await c.query(
-        `UPDATE ludy_kernel.tenant SET status = 'closing', purge_after = now() - interval '1 minute' WHERE org_id = $1::uuid`,
-        [orgErase.orgId],
+        `INSERT INTO ludy_kernel.audit_event (org_id, occurred_at, actor_type, actor_id, command, command_id, outcome, input_sha256, detail)
+         VALUES ($1::uuid, $2, 'user', $3::uuid, 'kernel.org.offboard', $4::uuid, 'ok', $5, '{}'::jsonb),
+                ($1::uuid, $6, 'system', NULL, 'kernel.org.export.record', $7::uuid, 'ok', $5, '{"format":"crove.org-export.v2"}'::jsonb)`,
+        [
+          orgErase.orgId,
+          new Date(Date.now() - 36 * dayMs),
+          orgErase.owner,
+          randomUUID(),
+          '0'.repeat(64),
+          new Date(Date.now() - 31 * dayMs),
+          randomUUID(),
+        ],
       );
+      await c.query('COMMIT');
     });
     const wClient = createDbClient({ connectionString: workerUrl }, dbIds);
     await wClient.connect();
     try {
-      const r = await wClient.query<{ org_id: string; counts: { deleted: Record<string, number> } }>(
-        `SELECT org_id, counts FROM ludy_kernel.org_purge(10)`,
+      await wClient.query('BEGIN');
+      await wClient.query(`SELECT ludy_kernel.enter_system_context($1::uuid)`, [orgErase.orgId]);
+      const r = await wClient.query<{ outcome: string; counts: { deleted: Record<string, number> } }>(
+        `SELECT outcome, counts FROM ludy_kernel.org_purge(30)`,
       );
-      const purged = r.rows.find((row) => row.org_id === orgErase.orgId);
-      expect(purged).toBeDefined();
-      expect(purged!.counts.deleted['ludy_crm.group_session_registration']).toBe(1);
-      expect(purged!.counts.deleted['ludy_crm.group_session']).toBe(1);
+      expect(r.rows[0]?.outcome).toBe('ok');
+      expect(r.rows[0]?.counts.deleted['ludy_crm.group_session_registration']).toBe(1);
+      expect(r.rows[0]?.counts.deleted['ludy_crm.group_session']).toBe(1);
+      await wClient.query('COMMIT');
     } finally {
       await wClient.end();
     }
@@ -652,6 +703,7 @@ suite('Group Classes, Workshops & Waitlist Security Invariants (#12628)', () => 
               body: 'Workshop Gom con 1/2 cho trong, dang ky ngay de giu cho.',
               ctaLabel: 'Dang ky ngay',
             },
+            tainted: true,
           };
         },
       },

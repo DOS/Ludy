@@ -657,23 +657,33 @@ describe('Engage wake feed helpers', () => {
   });
 
   it('turns group session cancellation waitlist openings into zero-PII engage.session_waitlist_opening events and fail-closed filters suppressed parties (#12628)', async () => {
-    const [sessionA, regA, partyA, sessionB, regB, partyB] = [randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+    const [sessionA, etA, regA, partyA, sessionB, etB, regB, partyB] = [
+      randomUUID(),
+      randomUUID(),
+      randomUUID(),
+      randomUUID(),
+      randomUUID(),
+      randomUUID(),
+      randomUUID(),
+      randomUUID(),
+    ];
     const items = crmGroupSessionItems({
       openings: [
-        { sessionId: sessionA, registrationId: regA, partyId: partyA, asOf: '2026-12-25' },
-        { sessionId: sessionB, registrationId: regB, partyId: null, asOf: '2026-12-25' },
+        { sessionId: sessionA, eventTypeId: etA, registrationId: regA, partyId: partyA, openedOn: '2026-12-25' },
+        { sessionId: sessionB, eventTypeId: etB, registrationId: regB, partyId: null, openedOn: '2026-12-25' },
       ],
+      underbooked48h: [],
     });
     expect(items).toEqual([
       {
         type: 'engage.session_waitlist_opening',
-        key: `engage_session_waitlist_opening:${sessionA}:${regA}:2026-12-25`,
-        data: { session_id: sessionA, registration_id: regA, as_of: '2026-12-25' },
+        key: `engage_session_waitlist_opening:${regA}:2026-12-25`,
+        data: { session_id: sessionA, event_type_id: etA, registration_id: regA, opened_on: '2026-12-25' },
       },
       {
         type: 'engage.session_waitlist_opening',
-        key: `engage_session_waitlist_opening:${sessionB}:${regB}:2026-12-25`,
-        data: { session_id: sessionB, registration_id: regB, as_of: '2026-12-25' },
+        key: `engage_session_waitlist_opening:${regB}:2026-12-25`,
+        data: { session_id: sessionB, event_type_id: etB, registration_id: regB, opened_on: '2026-12-25' },
       },
     ]);
     for (const i of items) {
@@ -681,7 +691,7 @@ describe('Engage wake feed helpers', () => {
       expect(Object.hasOwn(LINE_WAKE_EVENTS, i.type)).toBe(true);
       expect(() => wakeBody({ ...head(i.type), data: i.data })).not.toThrow();
     }
-    expect(crmGroupSessionItems({ openings: [] })).toEqual([]);
+    expect(crmGroupSessionItems({ openings: [], underbooked48h: [] })).toEqual([]);
 
     const fakeRuntime = (suppressed: readonly string[] | 'throw') =>
       ({
@@ -689,9 +699,10 @@ describe('Engage wake feed helpers', () => {
           if (name === 'crm.wake.group_sessions') {
             return {
               openings: [
-                { sessionId: sessionA, registrationId: regA, partyId: partyA, asOf: '2026-12-25' },
-                { sessionId: sessionB, registrationId: regB, partyId: partyB, asOf: '2026-12-25' },
+                { sessionId: sessionA, eventTypeId: etA, registrationId: regA, partyId: partyA, openedOn: '2026-12-25' },
+                { sessionId: sessionB, eventTypeId: etB, registrationId: regB, partyId: partyB, openedOn: '2026-12-25' },
               ],
+              underbooked48h: [],
             };
           }
           if (name === 'kernel.mail.suppressed_parties') {

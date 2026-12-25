@@ -1382,7 +1382,6 @@ function GroupSessionBook({
                   <p className="text-xs text-muted-foreground">
                     {whenOf({ start: s.startsAt, end: s.endsAt }, zone, locale)}
                   </p>
-                  {s.locationText && <p className="text-xs text-muted-foreground">{s.locationText}</p>}
                   <div className="flex flex-wrap items-center gap-1.5">
                     <Badge variant={s.isFull ? 'warning' : 'success'}>
                       {s.isFull

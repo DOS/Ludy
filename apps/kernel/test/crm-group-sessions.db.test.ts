@@ -123,18 +123,33 @@ suite('CRM Group Classes, Workshops & Waitlist (#12628, Wave H2)', () => {
     await root.end();
   });
 
+  function eventTypeInput(hostUserId: string, overrides: Record<string, unknown>) {
+    return {
+      description: null,
+      durationMin: 60,
+      bufferBeforeMin: 0,
+      bufferAfterMin: 0,
+      minNoticeMin: 30,
+      horizonDays: 60,
+      dailyLimit: null,
+      locationKind: 'in_person',
+      locationValue: null,
+      hostUserId,
+      ...overrides,
+    };
+  }
+
   it('keeps existing 1-on-1 event types completely unchanged by default and blocks waitlist on capacity 1', async () => {
     const { orgId, slug, owner } = await makeOrg('one-on-one');
     const actor = asUser(owner);
 
     const oneOnOne = await rt.execute<EventType>(
       'crm.event_type.create',
-      {
+      eventTypeInput(owner, {
         slug: 'tu-van-1-1',
         title: 'Tu van 1-1',
         durationMin: 30,
-        locationKind: 'in_person',
-      },
+      }),
       { actor, orgId },
     );
     expect(oneOnOne.maxAttendees).toBe(1);
@@ -144,7 +159,16 @@ suite('CRM Group Classes, Workshops & Waitlist (#12628, Wave H2)', () => {
     await expect(
       rt.execute(
         'crm.event_type.update',
-        { id: oneOnOne.id, maxAttendees: 1, waitlistEnabled: true },
+        {
+          ...eventTypeInput(owner, {
+            slug: oneOnOne.slug,
+            title: oneOnOne.title,
+            durationMin: 30,
+          }),
+          eventTypeId: oneOnOne.id,
+          maxAttendees: 1,
+          waitlistEnabled: true,
+        },
         { actor, orgId },
       ),
     ).rejects.toMatchObject({ status: 422 });
@@ -156,41 +180,37 @@ suite('CRM Group Classes, Workshops & Waitlist (#12628, Wave H2)', () => {
         { eventTypeId: oneOnOne.id, startsAt: new Date(Date.now() + 72 * 3_600_000).toISOString() },
         { actor, orgId },
       ),
-    ).rejects.toMatchObject({ code: 'GROUP_SESSION_EVENT_TYPE_NOT_GROUP', status: 422 });
+    ).rejects.toMatchObject({ code: 'GROUP_SESSION_CAPACITY_INVALID', status: 422 });
 
     // Public bookingView omits group sessions for 1-on-1 types.
-    const view = await bookingView(
-      rt,
-      slug,
-      oneOnOne.slug,
-      new Date().toISOString(),
-      new Date(Date.now() + 7 * 86_400_000).toISOString(),
-    );
+    const view = await bookingView(rt, slug, oneOnOne.slug, {
+      from: new Date().toISOString(),
+      to: new Date(Date.now() + 7 * 86_400_000).toISOString(),
+    });
     expect(view).not.toBeNull();
     expect(view!.sessions).toBeUndefined();
   });
 
-  it('runs full group session lifecycle: create with calendar block, public register + deposit, waitlist, self-cancel, promote, and update/cancel guards', async () => {
+  it('runs full group session lifecycle: create with calendar block, public register + deposit, waitlist fairness, self-cancel, promote with deposit, and update/cancel guards', async () => {
     const { orgId, slug, owner } = await makeOrg('lifecycle');
     const actor = asUser(owner);
 
     const groupType = await rt.execute<EventType>(
       'crm.event_type.create',
-      {
+      eventTypeInput(owner, {
         slug: 'workshop-gom',
         title: 'Workshop Gom Thu Cong',
         durationMin: 90,
-        locationKind: 'in_person',
         locationValue: '45 Le Loi, Q1',
-        maxAttendees: 2,
+        maxAttendees: 3,
         waitlistEnabled: true,
         depositRequired: true,
         depositAmount: '200000',
         depositHoldMinutes: 30,
-      },
+      }),
       { actor, orgId },
     );
-    expect(groupType.maxAttendees).toBe(2);
+    expect(groupType.maxAttendees).toBe(3);
     expect(groupType.waitlistEnabled).toBe(true);
 
     // Session starting in 24 hours (< 48h) flags underbooked48h while remainingSeats > 0.
@@ -204,12 +224,12 @@ suite('CRM Group Classes, Workshops & Waitlist (#12628, Wave H2)', () => {
       },
       { actor, orgId },
     );
-    expect(session.maxAttendees).toBe(2);
-    expect(session.remainingSeats).toBe(2);
+    expect(session.maxAttendees).toBe(3);
+    expect(session.remainingSeats).toBe(3);
     expect(session.underbooked48h).toBe(true);
     expect(session.calendarEventId).not.toBeNull();
 
-    // Public register #1 -> confirmed with pending deposit.
+    // Public register #1 -> confirmed with pending deposit and expiry timestamp.
     const r1 = await groupSessionPublicRegister(rt, slug, groupType.slug, {
       sessionId: session.id,
       name: 'Nguyen Minh',
@@ -218,9 +238,10 @@ suite('CRM Group Classes, Workshops & Waitlist (#12628, Wave H2)', () => {
     });
     expect(r1).not.toBeNull();
     expect(r1!.status).toBe('confirmed');
-    expect(r1!.remainingSeats).toBe(1);
+    expect(r1!.remainingSeats).toBe(2);
     expect(r1!.deposit?.status).toBe('pending');
     expect(r1!.deposit?.amount).toBe('200000');
+    expect(r1!.deposit?.expiresAt).toBeTruthy();
 
     // Duplicate email on same session refused with 409 GROUP_SESSION_ALREADY_REGISTERED.
     await expect(
@@ -231,16 +252,22 @@ suite('CRM Group Classes, Workshops & Waitlist (#12628, Wave H2)', () => {
       }),
     ).rejects.toMatchObject({ code: 'GROUP_SESSION_ALREADY_REGISTERED', status: 409 });
 
-    // Public register #2 -> confirmed, session now full.
+    // Public register #2 and #3 -> confirmed, session now full (3/3).
     const r2 = await groupSessionPublicRegister(rt, slug, groupType.slug, {
       sessionId: session.id,
       name: 'Tran Hoa',
       email: 'hoa@sessions.test',
     });
+    const r2b = await groupSessionPublicRegister(rt, slug, groupType.slug, {
+      sessionId: session.id,
+      name: 'Pham Linh',
+      email: 'linh@sessions.test',
+    });
     expect(r2!.status).toBe('confirmed');
-    expect(r2!.remainingSeats).toBe(0);
+    expect(r2b!.status).toBe('confirmed');
+    expect(r2b!.remainingSeats).toBe(0);
 
-    // Public register #3 -> waitlisted at position 1 with deposit = null (no pending deposit while waitlisted).
+    // Public register #4 -> waitlisted at position 1 with deposit = null and locationText = null.
     const r3 = await groupSessionPublicRegister(rt, slug, groupType.slug, {
       sessionId: session.id,
       name: 'Le Nam',
@@ -249,13 +276,14 @@ suite('CRM Group Classes, Workshops & Waitlist (#12628, Wave H2)', () => {
     expect(r3!.status).toBe('waitlisted');
     expect(r3!.waitlistPosition).toBe(1);
     expect(r3!.deposit).toBeNull();
+    expect(r3!.locationText).toBeNull();
 
-    // Shrinking maxAttendees below confirmed count (2) is refused.
+    // Shrinking maxAttendees below confirmed count (3 -> 2) is refused with 409 GROUP_SESSION_CAPACITY_BELOW_CONFIRMED.
     await expect(
-      rt.execute('crm.group_session.update', { sessionId: session.id, maxAttendees: 1 }, { actor, orgId }),
-    ).rejects.toMatchObject({ code: 'GROUP_SESSION_CAPACITY_TOO_SMALL', status: 422 });
+      rt.execute('crm.group_session.update', { sessionId: session.id, maxAttendees: 2 }, { actor, orgId }),
+    ).rejects.toMatchObject({ code: 'GROUP_SESSION_CAPACITY_BELOW_CONFIRMED', status: 409 });
 
-    // Mark r1 deposit paid.
+    // Mark r1 deposit paid, then verify waiving an already paid deposit is refused.
     const paid = await rt.execute<GroupSessionRegistrationView>(
       'crm.group_session.mark_deposit_paid',
       { registrationId: r1!.registrationId },
@@ -263,6 +291,13 @@ suite('CRM Group Classes, Workshops & Waitlist (#12628, Wave H2)', () => {
     );
     expect(paid.depositStatus).toBe('paid');
     expect(paid.depositPaidAt).not.toBeNull();
+    await expect(
+      rt.execute(
+        'crm.group_session.mark_deposit_paid',
+        { registrationId: r1!.registrationId, waive: true },
+        { actor, orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'GROUP_SESSION_DEPOSIT_ALREADY_SETTLED', status: 409 });
 
     // r2 self-cancels -> opens 1 seat.
     const cancelled = await groupSessionPublicCancel(rt, slug, groupType.slug, {
@@ -272,7 +307,16 @@ suite('CRM Group Classes, Workshops & Waitlist (#12628, Wave H2)', () => {
     expect(cancelled!.status).toBe('cancelled');
     expect(cancelled!.remainingSeats).toBe(1);
 
-    // Staff promotes r3 from waitlist -> confirmed, and status endpoint reflects confirmed.
+    // Waitlist fairness: while r3 is waiting, a new public guest queues behind r3 instead of jumping ahead.
+    const r4 = await groupSessionPublicRegister(rt, slug, groupType.slug, {
+      sessionId: session.id,
+      name: 'Vo Khoa',
+      email: 'khoa@sessions.test',
+    });
+    expect(r4!.status).toBe('waitlisted');
+    expect(r4!.waitlistPosition).toBe(2);
+
+    // Staff promotes r3 from waitlist -> confirmed with pending deposit initialized from event type.
     const promoted = await rt.execute<GroupSessionRegistrationView>(
       'crm.group_session.promote_waitlist',
       { registrationId: r3!.registrationId },
@@ -280,12 +324,15 @@ suite('CRM Group Classes, Workshops & Waitlist (#12628, Wave H2)', () => {
     );
     expect(promoted.status).toBe('confirmed');
     expect(promoted.promotedAt).not.toBeNull();
+    expect(promoted.depositStatus).toBe('pending');
+    expect(promoted.depositPaymentCode).toMatch(/^LUDYGS/);
 
     const r3Status = await groupSessionPublicStatus(rt, slug, groupType.slug, { sessionToken: r3!.token });
     expect(r3Status!.status).toBe('confirmed');
+    expect(r3Status!.locationText).toBe('45 Le Loi, Q1');
     expect(r3Status!.remainingSeats).toBe(0);
 
-    // Cancel session marks status = cancelled and removes it from upcoming scheduled list.
+    // Cancel calendar-blocked session updates calendar_event cleanly and removes session from scheduled list.
     const cancelledSession = await rt.execute<GroupSessionView>(
       'crm.group_session.cancel',
       { sessionId: session.id },
@@ -293,6 +340,16 @@ suite('CRM Group Classes, Workshops & Waitlist (#12628, Wave H2)', () => {
     );
     expect(cancelledSession.status).toBe('cancelled');
     expect(cancelledSession.cancelledAt).not.toBeNull();
+
+    await admin(async (c) => {
+      const ev = await c.query<{ status: string; cancelled_at: Date | null; cancelled_by: string | null }>(
+        `SELECT status, cancelled_at, cancelled_by FROM ludy_kernel.calendar_event WHERE org_id = $1::uuid AND id = $2::uuid`,
+        [orgId, session.calendarEventId],
+      );
+      expect(ev.rows[0]?.status).toBe('cancelled');
+      expect(ev.rows[0]?.cancelled_at).not.toBeNull();
+      expect(ev.rows[0]?.cancelled_by).toBe(owner);
+    });
 
     const listed = await rt.query<GroupSessionListResult>(
       'crm.group_session.list',
@@ -308,14 +365,12 @@ suite('CRM Group Classes, Workshops & Waitlist (#12628, Wave H2)', () => {
 
     const et = await rt.execute<EventType>(
       'crm.event_type.create',
-      {
+      eventTypeInput(owner, {
         slug: 'pilates-nhom',
         title: 'Pilates Nhom 5 Nguoi',
-        durationMin: 60,
-        locationKind: 'in_person',
         maxAttendees: 5,
         waitlistEnabled: true,
-      },
+      }),
       { actor, orgId },
     );
     const session = await rt.execute<GroupSessionView>(
@@ -357,6 +412,11 @@ suite('CRM Group Classes, Workshops & Waitlist (#12628, Wave H2)', () => {
       { actor, orgId },
     );
 
+    // Mark deposit paid on a no-deposit registration is refused with 409 GROUP_SESSION_DEPOSIT_NOT_REQUIRED.
+    await expect(
+      rt.execute('crm.group_session.mark_deposit_paid', { registrationId: reg.id }, { actor, orgId }),
+    ).rejects.toMatchObject({ code: 'GROUP_SESSION_DEPOSIT_NOT_REQUIRED', status: 409 });
+
     // Roster detail surfaces the party's eligible pack only.
     const detail = await rt.query<GroupSessionDetailView>(
       'crm.group_session.get',
@@ -372,7 +432,7 @@ suite('CRM Group Classes, Workshops & Waitlist (#12628, Wave H2)', () => {
         { registrationId: reg.id, status: 'checked_in', redeemServicePackId: otherPack.id },
         { actor, orgId },
       ),
-    ).rejects.toMatchObject({ code: 'GROUP_SESSION_PACK_NOT_ELIGIBLE', status: 422 });
+    ).rejects.toMatchObject({ code: 'SERVICE_PACK_PARTY_MISMATCH', status: 422 });
 
     // Check-in + redeem 1 credit from partyPack.
     const checkedIn = await rt.execute<GroupSessionRegistrationView>(
@@ -384,6 +444,11 @@ suite('CRM Group Classes, Workshops & Waitlist (#12628, Wave H2)', () => {
     expect(checkedIn.checkedInAt).not.toBeNull();
     expect(checkedIn.servicePackId).toBe(partyPack.id);
     expect(checkedIn.creditLedgerId).not.toBeNull();
+
+    // Refuses cancelling a checked-in registration until attendance/credit is undone.
+    await expect(
+      rt.execute('crm.group_session.cancel_registration', { registrationId: reg.id }, { actor, orgId }),
+    ).rejects.toMatchObject({ code: 'GROUP_SESSION_CANCEL_NOT_ALLOWED', status: 409 });
 
     const packAfterRedeem = await rt.query<CustomerServicePackDetail>(
       'crm.service_pack.get',
@@ -409,13 +474,20 @@ suite('CRM Group Classes, Workshops & Waitlist (#12628, Wave H2)', () => {
     );
     expect(packAfterUndo.pack.remainingSessions).toBe(5);
 
-    // 1-tap no_show marking.
+    // 1-tap no_show marking retains seat count consistently and blocks cancel_registration until undone.
     const noShow = await rt.execute<GroupSessionRegistrationView>(
       'crm.group_session.check_in',
       { registrationId: reg.id, status: 'no_show' },
       { actor, orgId },
     );
     expect(noShow.status).toBe('no_show');
+    const detailAfterNoShow = await rt.query<GroupSessionDetailView>(
+      'crm.group_session.get',
+      { sessionId: session.id },
+      { actor, orgId },
+    );
+    expect(detailAfterNoShow.session.confirmedCount).toBe(1);
+    expect(detailAfterNoShow.session.noShowCount).toBe(1);
   });
 
   it('drafts and sends grounded Dy waitlist offer emails and Uy workshop promo copy with AI off', async () => {
@@ -424,15 +496,14 @@ suite('CRM Group Classes, Workshops & Waitlist (#12628, Wave H2)', () => {
 
     const et = await rt.execute<EventType>(
       'crm.event_type.create',
-      {
+      eventTypeInput(owner, {
         slug: 'workshop-pha-che',
         title: 'Workshop Pha Che Ca Phe',
         durationMin: 90,
-        locationKind: 'in_person',
         locationValue: '88 Hai Ba Trung',
         maxAttendees: 2,
         waitlistEnabled: true,
-      },
+      }),
       { actor, orgId },
     );
     const session = await rt.execute<GroupSessionView>(

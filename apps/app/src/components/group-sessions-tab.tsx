@@ -7,7 +7,7 @@
 //   - Dy waitlist seat-opening offer draft + human-approved send modal, and Uy workshop promo copy draft modal
 //     (strictly draft-only operational coworkers; Vy remains the sole conversational Q&A interface).
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import type {
   EventType,
@@ -259,6 +259,13 @@ function PromoDraftDialog({
     onSuccess: (res) => setDraft(res),
   });
 
+  useEffect(() => {
+    setDraft(null);
+    setAudienceNote('');
+    generate.reset();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session?.id]);
+
   const handleCopy = async () => {
     if (!draft) return;
     const origin = typeof window !== 'undefined' ? window.location.origin : '';
@@ -388,6 +395,15 @@ function WaitlistOfferDialog({
       onClose();
     },
   });
+
+  useEffect(() => {
+    setSubject('');
+    setBody('');
+    setDraftMeta(null);
+    loadDraft.reset();
+    sendOffer.reset();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [registration?.id]);
 
   const handleOpenDraft = () => {
     if (!registration || loadDraft.isPending) return;

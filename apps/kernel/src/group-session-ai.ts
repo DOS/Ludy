@@ -11,7 +11,7 @@ import {
   buildFallbackWorkshopPromoDraft,
   composeGroupSessionWaitlistOffer,
   type GroupSessionWaitlistOfferFacts,
-  type GroupSessionWaitlistOfferLocale,
+  type GroupSessionWaitlistLocale,
   type InboxReader,
   type WorkshopPromoAiDraftCheckResult,
   type WorkshopPromoAiDraftInput,
@@ -43,7 +43,7 @@ export function groupSessionAi(
   return { ...ports, budget };
 }
 
-function formatSessionStartsAtLabel(isoAt: string, locale: GroupSessionWaitlistOfferLocale): string {
+function formatSessionStartsAtLabel(isoAt: string, locale: GroupSessionWaitlistLocale): string {
   const date = new Date(isoAt);
   if (Number.isNaN(date.getTime())) return isoAt;
   return new Intl.DateTimeFormat(locale === 'en' ? 'en-US' : 'vi-VN', {
@@ -69,7 +69,7 @@ export async function draftGroupSessionWaitlistOffer(
     { registrationId: input.registrationId, ...(input.locale ? { locale: input.locale } : {}) },
     { actor, orgId },
   );
-  const locale: GroupSessionWaitlistOfferLocale = source.locale;
+  const locale: GroupSessionWaitlistLocale = source.locale;
   const facts: GroupSessionWaitlistOfferFacts = {
     locale,
     sessionTitle: source.sessionTitle,
@@ -98,7 +98,7 @@ export async function draftGroupSessionWaitlistOffer(
   const ticket = ai.budget.take(orgId, actor.userId);
   if (!ticket.allowed) return fallback('busy');
   try {
-    const res = await ask({ locale }, [source.orgName, source.sessionTitle, source.locationLabel ?? '']);
+    const res = await ask({ locale }, [source.orgName, source.sessionTitle, source.locationLabel ?? '', source.visitorName ?? '']);
     if (res.kind === 'none') {
       console.error(`[group-session-ai] waitlist offer wording refused: ${res.code}`);
       return fallback('refused');

@@ -113,6 +113,7 @@ CREATE TABLE IF NOT EXISTS ludy_crm.group_session_registration (
   deposit_amount numeric(20,4) CHECK (deposit_amount IS NULL OR deposit_amount > 0),
   deposit_currency text REFERENCES ludy_kernel.currency (code),
   deposit_payment_code text CHECK (deposit_payment_code IS NULL OR deposit_payment_code ~ '^LUDYGS[A-Z0-9]{6,10}$'),
+  deposit_expires_at timestamptz,
   deposit_paid_at timestamptz,
   request_token_sha256 bytea CHECK (request_token_sha256 IS NULL OR pg_catalog.octet_length(request_token_sha256) = 32),
   checked_in_at timestamptz,
@@ -138,7 +139,7 @@ CREATE TABLE IF NOT EXISTS ludy_crm.group_session_registration (
     FOREIGN KEY (org_id, credit_ledger_id) REFERENCES ludy_crm.session_credit_ledger (org_id, id) ON DELETE SET NULL (credit_ledger_id),
   CONSTRAINT group_session_reg_deposit_coherence
     CHECK (
-      (deposit_status = 'none' AND deposit_amount IS NULL AND deposit_currency IS NULL AND deposit_payment_code IS NULL AND deposit_paid_at IS NULL)
+      (deposit_status = 'none' AND deposit_amount IS NULL AND deposit_currency IS NULL AND deposit_payment_code IS NULL AND deposit_expires_at IS NULL AND deposit_paid_at IS NULL)
       OR (deposit_status <> 'none' AND deposit_amount IS NOT NULL AND deposit_currency = 'VND' AND deposit_payment_code IS NOT NULL)
     ),
   CONSTRAINT group_session_reg_waitlist_pos_coherence
@@ -162,7 +163,7 @@ CREATE INDEX IF NOT EXISTS idx_crm_group_session_reg_org_ledger
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_crm_group_session_reg_active_email_uq
   ON ludy_crm.group_session_registration (org_id, session_id, pg_catalog.lower(email))
-  WHERE status IN ('confirmed', 'waitlisted', 'checked_in') AND email IS NOT NULL;
+  WHERE status IN ('confirmed', 'waitlisted', 'checked_in', 'no_show') AND email IS NOT NULL;
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_crm_group_session_reg_token_uq
   ON ludy_crm.group_session_registration (org_id, request_token_sha256)
@@ -228,7 +229,6 @@ BEGIN
           'startsAt', s.starts_at,
           'endsAt', s.ends_at,
           'locationKind', s.location_kind,
-          'locationText', s.location_text,
           'maxAttendees', s.max_attendees,
           'confirmedCount', s.confirmed_count,
           'remainingSeats', GREATEST(0, s.max_attendees - s.confirmed_count),
@@ -249,7 +249,6 @@ BEGIN
         gs.starts_at,
         gs.ends_at,
         gs.location_kind,
-        gs.location_text,
         gs.max_attendees,
         gs.waitlist_enabled,
         (
@@ -257,7 +256,8 @@ BEGIN
           FROM ludy_crm.group_session_registration r
           WHERE r.org_id = v_org
             AND r.session_id = gs.id
-            AND r.status IN ('confirmed', 'checked_in')
+            AND r.status IN ('confirmed', 'checked_in', 'no_show')
+            AND NOT (r.status = 'confirmed' AND r.deposit_status = 'pending' AND r.deposit_expires_at IS NOT NULL AND r.deposit_expires_at <= pg_catalog.now())
         ) AS confirmed_count,
         (
           SELECT pg_catalog.count(*)::integer
@@ -366,13 +366,16 @@ DECLARE
   v_note text := NULLIF(pg_catalog.btrim(COALESCE(p_note, '')), '');
   v_hourly_count integer;
   v_confirmed integer;
+  v_waitlist_count integer;
   v_status text;
   v_waitlist_pos integer := NULL;
   v_reg_id uuid;
+  v_now timestamptz := pg_catalog.now();
   v_dep_status text := 'none';
   v_dep_amount numeric(20,4) := NULL;
   v_dep_currency text := NULL;
   v_dep_code text := NULL;
+  v_dep_expires_at timestamptz := NULL;
   v_attempt integer := 0;
   v_finance_on boolean := false;
   v_default_entity_id uuid;
@@ -415,9 +418,21 @@ BEGIN
   IF v_session.id IS NULL THEN
     RETURN NULL;
   END IF;
-  IF v_session.status <> 'scheduled' OR v_session.starts_at <= pg_catalog.now() THEN
+  IF v_session.status <> 'scheduled' OR v_session.starts_at <= v_now THEN
     RAISE EXCEPTION 'GROUP_SESSION_CLOSED' USING ERRCODE = '55000';
   END IF;
+
+  -- Expire any overdue unpaid deposit holds on this locked session before counting seats.
+  UPDATE ludy_crm.group_session_registration
+  SET status = 'cancelled',
+      cancelled_at = v_now,
+      updated_at = v_now
+  WHERE org_id = v_org
+    AND session_id = v_session.id
+    AND status = 'confirmed'
+    AND deposit_status = 'pending'
+    AND deposit_expires_at IS NOT NULL
+    AND deposit_expires_at <= v_now;
 
   -- Per-event-type hourly abuse cap across public registrations.
   SELECT pg_catalog.count(*)::integer INTO v_hourly_count
@@ -426,7 +441,7 @@ BEGIN
   WHERE r.org_id = v_org
     AND s.event_type_id = v_type.id
     AND r.source = 'public'
-    AND r.created_at >= pg_catalog.now() - interval '1 hour';
+    AND r.created_at >= v_now - interval '1 hour';
   IF v_hourly_count >= 120 THEN
     RAISE EXCEPTION 'GROUP_SESSION_RATE_LIMITED' USING ERRCODE = '54000';
   END IF;
@@ -436,26 +451,29 @@ BEGIN
     FROM ludy_crm.group_session_registration r
     WHERE r.org_id = v_org
       AND r.session_id = v_session.id
-      AND r.status IN ('confirmed', 'waitlisted', 'checked_in')
+      AND r.status IN ('confirmed', 'waitlisted', 'checked_in', 'no_show')
       AND r.email IS NOT NULL
       AND pg_catalog.lower(r.email) = v_email
   ) THEN
     RAISE EXCEPTION 'GROUP_SESSION_ALREADY_REGISTERED' USING ERRCODE = '23505';
   END IF;
 
-  SELECT pg_catalog.count(*)::integer INTO v_confirmed
+  SELECT
+    pg_catalog.count(*) FILTER (WHERE r.status IN ('confirmed', 'checked_in', 'no_show'))::integer,
+    pg_catalog.count(*) FILTER (WHERE r.status = 'waitlisted')::integer
+  INTO v_confirmed, v_waitlist_count
   FROM ludy_crm.group_session_registration r
   WHERE r.org_id = v_org
-    AND r.session_id = v_session.id
-    AND r.status IN ('confirmed', 'checked_in');
+    AND r.session_id = v_session.id;
 
-  IF v_confirmed < v_session.max_attendees THEN
+  IF v_confirmed < v_session.max_attendees AND (NOT v_session.waitlist_enabled OR v_waitlist_count = 0) THEN
     v_status := 'confirmed';
     v_confirmed := v_confirmed + 1;
     IF v_type.deposit_required AND v_type.deposit_amount IS NOT NULL AND v_type.deposit_amount > 0 THEN
       v_dep_status := 'pending';
       v_dep_amount := v_type.deposit_amount;
       v_dep_currency := COALESCE(v_type.deposit_currency, 'VND');
+      v_dep_expires_at := v_now + pg_catalog.make_interval(mins => GREATEST(1, COALESCE(v_type.deposit_hold_minutes, 30)));
       LOOP
         v_attempt := v_attempt + 1;
         v_dep_code := 'LUDYGS' || pg_catalog.upper(pg_catalog.substr(pg_catalog.replace(ludy_kernel.uuid_v7()::text, '-', ''), 25, 8));
@@ -491,6 +509,7 @@ BEGIN
     deposit_amount,
     deposit_currency,
     deposit_payment_code,
+    deposit_expires_at,
     request_token_sha256
   )
   VALUES (
@@ -507,6 +526,7 @@ BEGIN
     v_dep_amount,
     v_dep_currency,
     v_dep_code,
+    v_dep_expires_at,
     p_token_hash
   )
   RETURNING id INTO v_reg_id;
@@ -551,6 +571,9 @@ BEGIN
       'amount', pg_catalog.trim_scale(v_dep_amount)::text,
       'currency', v_dep_currency,
       'paymentCode', v_dep_code,
+      'expiresAt', CASE WHEN v_dep_expires_at IS NOT NULL
+        THEN pg_catalog.to_char(v_dep_expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+        ELSE NULL END,
       'paidAt', NULL,
       'bankNote', v_bank_note,
       'vietQr', v_vietqr
@@ -564,7 +587,7 @@ BEGIN
     'startsAt', v_session.starts_at,
     'endsAt', v_session.ends_at,
     'locationKind', v_session.location_kind,
-    'locationText', v_session.location_text,
+    'locationText', CASE WHEN v_status IN ('confirmed', 'checked_in') THEN v_session.location_text ELSE NULL END,
     'status', v_status,
     'waitlistPosition', v_waitlist_pos,
     'maxAttendees', v_session.max_attendees,
@@ -637,7 +660,8 @@ BEGIN
   FROM ludy_crm.group_session_registration r
   WHERE r.org_id = v_org
     AND r.session_id = v_session.id
-    AND r.status IN ('confirmed', 'checked_in');
+    AND r.status IN ('confirmed', 'checked_in', 'no_show')
+    AND NOT (r.status = 'confirmed' AND r.deposit_status = 'pending' AND r.deposit_expires_at IS NOT NULL AND r.deposit_expires_at <= pg_catalog.now());
 
   IF v_reg.deposit_status <> 'none' AND v_reg.deposit_amount IS NOT NULL AND v_reg.deposit_payment_code IS NOT NULL THEN
     IF v_reg.deposit_status = 'paid' THEN
@@ -652,7 +676,10 @@ BEGIN
           THEN pg_catalog.to_char(v_reg.deposit_paid_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
           ELSE NULL END
       );
-    ELSIF v_reg.deposit_status = 'pending' AND v_reg.status IN ('confirmed', 'checked_in') AND v_session.status = 'scheduled' THEN
+    ELSIF v_reg.deposit_status = 'pending'
+      AND v_reg.status IN ('confirmed', 'checked_in')
+      AND v_session.status = 'scheduled'
+      AND (v_reg.deposit_expires_at IS NULL OR v_reg.deposit_expires_at > pg_catalog.now()) THEN
       v_finance_on := ludy_kernel.org_app_on(v_org, 'finance');
       IF v_finance_on THEN
         SELECT le.id INTO v_default_entity_id
@@ -693,6 +720,9 @@ BEGIN
       'amount', pg_catalog.trim_scale(v_reg.deposit_amount)::text,
       'currency', COALESCE(v_reg.deposit_currency, 'VND'),
       'paymentCode', v_reg.deposit_payment_code,
+      'expiresAt', CASE WHEN v_reg.deposit_expires_at IS NOT NULL
+        THEN pg_catalog.to_char(v_reg.deposit_expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+        ELSE NULL END,
       'paidAt', CASE WHEN v_reg.deposit_paid_at IS NOT NULL
         THEN pg_catalog.to_char(v_reg.deposit_paid_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
         ELSE NULL END,
@@ -707,7 +737,7 @@ BEGIN
     'startsAt', v_session.starts_at,
     'endsAt', v_session.ends_at,
     'locationKind', v_session.location_kind,
-    'locationText', v_session.location_text,
+    'locationText', CASE WHEN v_reg.status IN ('confirmed', 'checked_in') THEN v_session.location_text ELSE NULL END,
     'sessionStatus', v_session.status,
     'status', v_reg.status,
     'waitlistPosition', v_reg.waitlist_position,
@@ -774,12 +804,20 @@ BEGIN
   WHERE gs.org_id = v_org AND gs.id = v_reg.session_id
   FOR UPDATE;
 
-  IF v_reg.status IN ('confirmed', 'waitlisted') THEN
+  SELECT r.* INTO v_reg
+  FROM ludy_crm.group_session_registration r
+  WHERE r.org_id = v_org AND r.id = v_reg.id
+  FOR UPDATE;
+
+  IF v_session.status = 'scheduled' AND v_reg.status IN ('confirmed', 'waitlisted') THEN
     UPDATE ludy_crm.group_session_registration
     SET status = 'cancelled',
+        waitlist_position = NULL,
         cancelled_at = v_now,
         updated_at = v_now
-    WHERE org_id = v_org AND id = v_reg.id
+    WHERE org_id = v_org
+      AND id = v_reg.id
+      AND status IN ('confirmed', 'waitlisted')
     RETURNING * INTO v_reg;
   END IF;
 
@@ -787,7 +825,8 @@ BEGIN
   FROM ludy_crm.group_session_registration r
   WHERE r.org_id = v_org
     AND r.session_id = v_session.id
-    AND r.status IN ('confirmed', 'checked_in');
+    AND r.status IN ('confirmed', 'checked_in', 'no_show')
+    AND NOT (r.status = 'confirmed' AND r.deposit_status = 'pending' AND r.deposit_expires_at IS NOT NULL AND r.deposit_expires_at <= v_now);
 
   RETURN pg_catalog.jsonb_build_object(
     'sessionId', v_session.id,

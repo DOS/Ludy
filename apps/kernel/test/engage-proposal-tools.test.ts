@@ -502,7 +502,7 @@ describe('the Group Session waitlist seat-offer proposal tool (#12628)', () => {
   it('requires registrationId, enforces strict schema, and hands crm.group_session.send_waitlist_offer_approved the payload', async () => {
     expect(tool()).toBeDefined();
     expect(tool()?.module).toBe('crm');
-    expect(tool()?.argsSchema.safeParse({ registrationId }).success).toBe(true);
+    expect(tool()?.argsSchema.safeParse({ registrationId }).success).toBe(false);
     expect(tool()?.argsSchema.safeParse(validArgs).success).toBe(true);
     for (const bad of [
       {},
