@@ -199,10 +199,10 @@ suite('recurring customer invoice templates & draft generator (Wave 25-5)', () =
     expect(vndRow?.invoiceDate).toBe('2026-02-28');
     expect(vndRow?.dueInPeriod).toBe(true);
 
-    // Structural-only audit event: PII label must NEVER appear in audit_event payload.
+    // Structural-only audit event: PII label must NEVER appear in audit_event detail.
     const audits = await admin((c) =>
-      c.query<{ payload: unknown }>(
-        `SELECT payload FROM ludy_kernel.audit_event WHERE org_id = $1 AND action = 'finance.recurring_invoice_template.set'`,
+      c.query<{ detail: unknown }>(
+        `SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'finance.recurring_invoice_template.set'`,
         [org.orgId],
       ),
     );

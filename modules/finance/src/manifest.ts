@@ -218,7 +218,7 @@ export const financeManifest = defineModule({
     { type: 'finance.period_carry_forward', table: 'period_carry_forward', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.purchase_document', table: 'purchase_document', legalEntityScoped: true, audit: 'append_only' },
     { type: 'finance.recurring_invoice_template', table: 'recurring_invoice_template', legalEntityScoped: true, audit: 'command' },
-    { type: 'finance.recurring_invoice_generation', table: 'recurring_invoice_generation', legalEntityScoped: true, audit: 'append_only' },
+    { type: 'finance.recurring_invoice_generation', table: 'recurring_invoice_generation', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.recurring_sales_invoice', table: 'recurring_sales_invoice', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.recurring_sales_invoice_run', table: 'recurring_sales_invoice_run', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.stock_item', table: 'stock_item', legalEntityScoped: true, audit: 'command' },
