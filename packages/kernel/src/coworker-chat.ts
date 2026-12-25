@@ -292,7 +292,10 @@ export const coworkerEntitlementSet = defineCommand({
           status: input.status,
           external_agent_id: externalAgentId,
           external_grant_id: externalGrantId,
-          ...(input.externalGrantMode !== undefined ? { external_grant_mode: input.externalGrantMode } : {}),
+          external_grant_mode:
+            input.externalGrantMode !== undefined
+              ? input.externalGrantMode
+              : sql<CoworkerExternalGrantMode>`CASE WHEN ludy_kernel.org_coworker_entitlement.external_grant_id IS NOT DISTINCT FROM ${externalGrantId} THEN ludy_kernel.org_coworker_entitlement.external_grant_mode ELSE 'member' END`,
           updated_at: sql<Date>`pg_catalog.now()`,
           updated_by: userId,
         }),
@@ -362,7 +365,7 @@ export const coworkerProvisionRecord = defineCommand({
                 grantId !== null
                   ? sql<string | null>`COALESCE(ludy_kernel.org_coworker_entitlement.external_grant_id, ${grantId})`
                   : sql<string | null>`ludy_kernel.org_coworker_entitlement.external_grant_id`,
-              external_grant_mode: 'company',
+              external_grant_mode: sql<CoworkerExternalGrantMode>`CASE WHEN ludy_kernel.org_coworker_entitlement.external_grant_id IS NULL THEN 'company' ELSE ludy_kernel.org_coworker_entitlement.external_grant_mode END`,
               updated_at: sql<Date>`pg_catalog.now()`,
             })
             .where((eb) =>
@@ -390,7 +393,12 @@ export const coworkerProvisionRecord = defineCommand({
     }
     const cleared = await ctx.trx
       .updateTable('ludy_kernel.org_coworker_entitlement')
-      .set({ external_agent_id: null, external_grant_id: null, updated_at: sql<Date>`pg_catalog.now()` })
+      .set({
+        external_agent_id: null,
+        external_grant_id: null,
+        external_grant_mode: 'member',
+        updated_at: sql<Date>`pg_catalog.now()`,
+      })
       .where('org_id', '=', ctx.orgId)
       .where('coworker_key', '=', 'gm')
       .where('external_agent_id', '=', input.externalAgentId ?? '')

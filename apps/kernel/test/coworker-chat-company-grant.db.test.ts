@@ -467,8 +467,8 @@ suite('coworker chat company-mode vs member-mode grants (#12695)', () => {
     expect(createRes.status).toBe(201);
     expect(tokenRequests).toEqual([{ grantId: memberGrantId, member: accounts.memberA.subject }]);
 
-    // Manual PUT update on `gm` omitting externalGrantMode preserves its existing 'company' mode.
-    const updateGm = await app.request(`/api/orgs/${orgId}/coworkers/gm`, {
+    // Manual PUT update on `gm` keeping the same externalGrantId and omitting externalGrantMode preserves 'company'.
+    const updateGmSameGrant = await app.request(`/api/orgs/${orgId}/coworkers/gm`, {
       method: 'PUT',
       headers: { authorization: `Bearer ${ownerToken}`, 'content-type': 'application/json' },
       body: JSON.stringify({
@@ -477,8 +477,69 @@ suite('coworker chat company-mode vs member-mode grants (#12695)', () => {
         externalGrantId: companyGrantId,
       }),
     });
-    expect(updateGm.status).toBe(200);
-    const updateGmJson = (await updateGm.json()) as { entitlement: CoworkerEntitlementView };
-    expect(updateGmJson.entitlement.externalGrantMode).toBe('company');
+    expect(updateGmSameGrant.status).toBe(200);
+    const updateGmSameJson = (await updateGmSameGrant.json()) as { entitlement: CoworkerEntitlementView };
+    expect(updateGmSameJson.entitlement.externalGrantMode).toBe('company');
+
+    // Replacing externalGrantId without externalGrantMode resets mode to 'member' so a new manual grant is not mislabeled.
+    const replaceGmGrant = await app.request(`/api/orgs/${orgId}/coworkers/gm`, {
+      method: 'PUT',
+      headers: { authorization: `Bearer ${ownerToken}`, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        status: 'active',
+        externalAgentId: memberAgentId,
+        externalGrantId: memberGrantId,
+      }),
+    });
+    expect(replaceGmGrant.status).toBe(200);
+    const replaceGmJson = (await replaceGmGrant.json()) as { entitlement: CoworkerEntitlementView };
+    expect(replaceGmJson.entitlement.externalGrantMode).toBe('member');
+
+    // Explicit externalGrantMode: 'company' on PUT switches mode back to 'company'.
+    const setGmCompany = await app.request(`/api/orgs/${orgId}/coworkers/gm`, {
+      method: 'PUT',
+      headers: { authorization: `Bearer ${ownerToken}`, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        status: 'active',
+        externalAgentId: companyAgentId,
+        externalGrantId: companyGrantId,
+        externalGrantMode: 'company',
+      }),
+    });
+    expect(setGmCompany.status).toBe(200);
+    const setGmCompanyJson = (await setGmCompany.json()) as { entitlement: CoworkerEntitlementView };
+    expect(setGmCompanyJson.entitlement.externalGrantMode).toBe('company');
+
+    // Disabling and running provision.record(removed) clears ids and resets external_grant_mode to 'member'.
+    const disableGm = await app.request(`/api/orgs/${orgId}/coworkers/gm`, {
+      method: 'PUT',
+      headers: { authorization: `Bearer ${ownerToken}`, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        status: 'disabled',
+        externalAgentId: companyAgentId,
+        externalGrantId: companyGrantId,
+      }),
+    });
+    expect(disableGm.status).toBe(200);
+
+    const removed = await workerRuntime.execute<{ recorded: boolean }>(
+      'kernel.coworker.provision.record',
+      { outcome: 'removed', externalAgentId: companyAgentId },
+      { actor: { type: 'system', component: 'kernel.coworker_provision' }, orgId },
+    );
+    expect(removed).toEqual({ recorded: true });
+
+    const { entitlements: afterRemove } = await appRuntime.query<{ entitlements: CoworkerEntitlementView[] }>(
+      'kernel.coworker.entitlement.list',
+      { coworkerKey: 'gm' },
+      { actor: asUser(accounts.owner.userId), orgId },
+    );
+    expect(afterRemove[0]).toMatchObject({
+      coworkerKey: 'gm',
+      status: 'disabled',
+      externalAgentId: null,
+      externalGrantId: null,
+      externalGrantMode: 'member',
+    });
   });
 });
