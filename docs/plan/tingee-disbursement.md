@@ -17,7 +17,7 @@ This specification defines an optional, **hard-off-by-default** outbound supplie
 | Package | Role | Credential Provider | Invariant Guard | Status |
 | --- | --- | --- | --- | --- |
 | `packages/bank-feed` | Strictly read-only bank statement & transaction feeds | `bank_tingee` | ADR-0039 read-only contract | **100% untouched** |
-| `packages/payment-collection` | Strictly inbound VietQR, payment links, and Virtual Accounts | `payment_collection_tingee` | `packages/payment-collection/test/invariant/collection-only.test.ts` | **100% untouched and unweakened** |
+| `packages/payment-collection` | Strictly inbound VietQR, payment links, and Virtual Accounts | `tingee` / `sandbox` (hook secret in `payment-collection-hook.ts`) | `packages/payment-collection/test/invariant/collection-only.test.ts` | **100% untouched and unweakened** |
 | `packages/payment-disbursement` | Optional outbound supplier batch payout ("Chi ho") | `disbursement_tingee` | `packages/payment-disbursement/test/invariant/disbursement-guards.test.ts` | **New isolated package** |
 
 ### Core Platform Invariants Preserved
@@ -40,7 +40,7 @@ This specification defines an optional, **hard-off-by-default** outbound supplie
 
 ### 2.2 Separate Sealed Credential (`provider = 'disbursement_tingee'`)
 
-- Disbursement uses its own `ludy_kernel.channel_connection` row with `provider = 'disbursement_tingee'` (never reusing `bank_tingee` or `payment_collection_tingee`).
+- Disbursement uses its own `ludy_kernel.channel_connection` row with `provider = 'disbursement_tingee'` (never reusing `bank_tingee` from `packages/bank-feed` or any `packages/payment-collection` Tingee webhook secret).
 - The merchant's disbursement Client ID and Secret Token are sealed per org in `ludy_kernel.credential` under `CREDENTIAL_KEY` (ADR-0025).
 - **Owner-only R3 lifecycle:** Connecting, rotating, or disconnecting `disbursement_tingee` requires an `owner` with fresh `aal2` MFA (R3). Admins, members, viewers, and agents cannot connect or rotate disbursement credentials.
 - **Worker-only `broker.open` (ADR-0025):** Only the dedicated disbursement worker jobs (`finance-disbursement-dispatch`, `finance-disbursement-reconcile`, and webhook verification) may call `broker.open` on `provider = 'disbursement_tingee'`. HTTP API handlers, `modules/finance` commands, and queries never open disbursement credentials.
@@ -64,7 +64,7 @@ Layer 2 builds directly on the database-enforced invariants of `ludy_finance.sup
 ### 3.1 Reused Supplier Payment and Bank Account Invariants
 
 1. **R3 fresh `aal2` MFA and four-eyes approval:**
-   - Every item in a disbursement batch must reference an existing `ludy_finance.supplier_payment` row with `status = 'approved'` and `currency = 'VND'`, originally created through an approved `finance.supplier_payment.record` R3 proposal (fresh `aal2` MFA, four-eyes policy).
+   - Every item in a disbursement batch must reference an existing `ludy_finance.supplier_payment` row with `status = 'approved'`, `currency = 'VND'`, `export_count = 0` (mutual exclusion with manual bank-file export), and the same `legal_entity_id` as the batch header (`disbursement_batch.legal_entity_id`, enforced in commands and by database trigger/composite FK). Each payment must originally have been created through an approved `finance.supplier_payment.record` R3 proposal (fresh `aal2` MFA, four-eyes policy).
    - Approving a disbursement batch for external dispatch (`finance.disbursement_batch.approve_dispatch`) is a separate R3 proposal command requiring a human actor (`ctx.actor.type === 'user'`) with fresh `aal2` MFA within the 5-minute P11 step-up window (`hasFreshMfa(ctx.actor)`), plus four-eyes approval whenever the org has multiple eligible approvers.
 2. **Mandatory 24-hour new-bank-account hold (`payable_after` / `hold_until`):**
    - `ludy_finance.supplier_payment` already enforces a database-clock 24-hour hold (`payable_after`, `hold_reason = 'new_account'`) whenever a supplier bank account was created within the last 30 days and the payment was approved by a single manager or self-approved.
@@ -87,7 +87,7 @@ Layer 2 builds directly on the database-enforced invariants of `ludy_finance.sup
 
 ### 3.2 Owner-Only R3 Per-Batch and Daily VND Caps
 
-- Every org has a disbursement limit policy in `ludy_finance.disbursement_limit_policy` (one row per org, `PRIMARY KEY (org_id)`):
+- Every org has a disbursement limit policy in `ludy_finance.disbursement_limit_policy` (one row per org, `PRIMARY KEY (org_id, id)` with `UNIQUE (org_id)`, matching the tenant table PK rule in `AGENTS.md`):
   - `max_batch_amount_vnd NUMERIC(19, 4) NOT NULL CHECK (max_batch_amount_vnd > 0)`
   - `max_daily_amount_vnd NUMERIC(19, 4) NOT NULL CHECK (max_daily_amount_vnd > 0)`
 - **Hard default ceilings (fail-closed when no custom policy row exists):**
@@ -97,7 +97,7 @@ Layer 2 builds directly on the database-enforced invariants of `ludy_finance.sup
 - **Owner-only R3 updates:** Only `finance.disbursement_limit.update` (`risk: 'R3'`, `access: ['owner']`, `ctx.actor.type === 'user'`, fresh `aal2` MFA) may create or modify `disbursement_limit_policy`. Admins, members, viewers, and agents are refused (`403 FORBIDDEN`) both in the command and by a `RESTRICTIVE` RLS write policy on `ludy_finance.disbursement_limit_policy`.
 - **Atomic cap enforcement:**
   - All totals are computed using `decimal.js` (`money()` from `@ludy/l10n-vn`) in TypeScript and re-verified in PostgreSQL (`NUMERIC(19, 4)`) inside a transaction holding a per-org advisory lock (`pg_advisory_xact_lock(hashtextextended('finance.disbursement_cap:' || org_id, 0))`).
-  - Daily spend sums `amount` across all `ludy_finance.disbursement_batch_item` rows for that `org_id` created on the current Vietnam date (`Asia/Ho_Chi_Minh`) whose status is in `('queued', 'submitting', 'submitted', 'succeeded', 'ambiguous')`.
+  - Daily spend sums `amount` across all `ludy_finance.disbursement_batch_item` rows for that `org_id` created on the current Vietnam date (`Asia/Ho_Chi_Minh`) whose status is in `('queued', 'submitting', 'submitted', 'succeeded', 'ambiguous')`, backed by partial index `disbursement_batch_item_daily_cap_idx ON ludy_finance.disbursement_batch_item (org_id, created_at) WHERE status IN ('queued', 'submitting', 'submitted', 'succeeded', 'ambiguous')`.
   - If `batchTotal > max_batch_amount_vnd` or `dailySpent + batchTotal > max_daily_amount_vnd`, the command refuses with HTTP `422` (`DISBURSEMENT_CAP_EXCEEDED`).
 
 ### 3.3 Per-Item Idempotency Key and Ambiguous-Outcome Safety
@@ -105,6 +105,9 @@ Layer 2 builds directly on the database-enforced invariants of `ludy_finance.sup
 - **Composite idempotency key:** `(org_id, batch_id, supplier_payment_id)`:
   - Enforced by `UNIQUE (org_id, batch_id, supplier_payment_id)` on `ludy_finance.disbursement_batch_item`.
   - Cross-batch double-pay prevention: enforced by a partial unique index `UNIQUE (org_id, supplier_payment_id) WHERE status IN ('queued', 'submitting', 'submitted', 'succeeded', 'ambiguous')` so the same approved `supplier_payment` can never be dispatched in two overlapping or repeated batches.
+- **Mutual exclusion with manual bank-file export (prevents dual payout):**
+  - `finance.supplier_payment.bank_file.get` and `finance.supplier_payment.bank_file.export` (`modules/finance/src/supplier-payment-bank-file.ts`) must refuse (`409 SUPPLIER_PAYMENT_IN_DISBURSEMENT`) any `supplier_payment` that has a `disbursement_batch_item` in `('queued', 'submitting', 'submitted', 'succeeded', 'ambiguous')`.
+  - `finance.disbursement_batch.prepare` and `finance.disbursement_batch.approve_dispatch` must refuse (`409 SUPPLIER_PAYMENT_ALREADY_EXPORTED`) any `supplier_payment` with `export_count > 0` (fail-closed, so an invoice already handed over in a manual bank transfer file cannot also be dispatched through Tingee).
 - **Deterministic provider reference:** Before calling Tingee, the worker computes `idempotencyKey = "LUDY-" + sha256(org_id + ":" + batch_id + ":" + supplier_payment_id).slice(0, 24)` (persisted on `disbursement_batch_item.idempotency_key` before any outbound HTTP call) and transmits it as Tingee's required client transaction / idempotency reference.
 - **Timeout / network failure -> `ambiguous` (never blind retry):**
   - Before issuing the HTTP POST, the worker transitions the item from `queued` to `submitting` in PostgreSQL.
@@ -115,13 +118,13 @@ Layer 2 builds directly on the database-enforced invariants of `ludy_finance.sup
 
 ### 4.1 Dedicated Worker Queues and Egress Isolation
 
-- **Dispatch queue:** `finance-disbursement-dispatch` (`QUEUES.financeDisbursementDispatch` in `apps/kernel/src/jobs-schema.ts`).
+- **Dispatch queue:** `finance-disbursement-dispatch` (`QUEUES.financeDisbursementDispatch` in `apps/kernel/src/jobs-schema.ts`), fed by the outbox relay from event `finance.disbursement_batch.queued` (emitted by `finance.disbursement_batch.approve_dispatch`).
   - `QUEUE_EGRESS[QUEUES.financeDisbursementDispatch] = ['provider:payment_disbursement']`.
   - Dead-letter queue: `kernel-job.dlq` (`'{"policy":"standard","deadLetter":"kernel-job.dlq"}'`).
   - Job payload contains **opaque IDs only**: `{ orgId, batchId }`. Never store bank account numbers, holder names, amounts, or credentials in `ludy_jobs`.
-- **Reconciliation / status-poll queue:** `finance-disbursement-reconcile` (`QUEUES.financeDisbursementReconcile`).
+- **Reconciliation, webhook-claim, and status-poll queue:** `finance-disbursement-reconcile` (`QUEUES.financeDisbursementReconcile`).
   - `QUEUE_EGRESS[QUEUES.financeDisbursementReconcile] = ['provider:payment_disbursement']`.
-  - Polls `submitted` and `ambiguous` items via read-only `getDisbursementStatus` on a bounded backoff schedule so a missed webhook never leaves a payout stuck.
+  - Runs on a scheduled worker cadence to (a) claim, verify, and delete parked `ludy_finance.disbursement_webhook_notice` rows (plus sweep notices older than 10 minutes), and (b) poll `submitted` and `ambiguous` items via read-only `getDisbursementStatus` on a bounded backoff schedule so a missed webhook never leaves a payout stuck.
 - **Worker dependency classification (`apps/kernel/test/invariant/job-egress.ts`):**
   - `channels.paymentDisbursement`: `['provider:payment_disbursement']` (hosted Tingee adapter, reachable only by `finance-disbursement-dispatch` and `finance-disbursement-reconcile`).
   - `channels.paymentDisbursementSandbox`: `[]` (offline local sandbox adapter, reaches no external host, following the `channels.bankFeeds` / `channels.bankFeedHosted` split).
@@ -139,18 +142,19 @@ Layer 2 builds directly on the database-enforced invariants of `ludy_finance.sup
     3. HMAC-SHA512 over `timestamp + ":" + rawBody` (with minified-JSON fallback preserving numeric literals verbatim) and `clientId` matching the connection's own Client ID.
   - Ten refused notices in an hour automatically pause the hook until an owner rotates `:hookKey`.
   - Verified events are deduplicated in `ludy_finance.disbursement_webhook_event` via `UNIQUE (org_id, provider, external_tx_id)` storing only `signature_sha512` (never the raw signature).
-- **Reconciliation creates ONLY pending proposals (never auto-posting):**
+- **Reconciliation creates ONLY pending proposals (never auto-posting) and respects `cash_voucher` / `supplier_payment` DB triggers:**
   - When a verified webhook or signed status poll confirms an item reached terminal `succeeded`:
     - The worker runs `finance.disbursement.reconcile_status` (`R1`, `system`, through `Runtime.execute()`).
-    - The command marks `disbursement_batch_item.status = 'succeeded'` (storing `provider_tx_id` and `settled_at`), rolls up `disbursement_batch.status`, and inserts **only** a `pending` `finance.voucher.record` proposal into `ludy_kernel.proposal` (Dr `331` supplier payable / Cr `112` bank account, referencing `supplier_payment_id` and `provider_tx_id`).
-    - **Zero automatic ledger posting:** Reconciliation never writes to `ludy_finance.journal_entry` or `ludy_finance.journal_line`. A human owner or admin reviews and approves the voucher proposal in the Inbox, keeping the existing accounting ledger invariant intact.
+    - The command marks `disbursement_batch_item.status = 'succeeded'` (storing `provider_tx_id` and `settled_at`), rolls up `disbursement_batch.status`, and inserts **only** a `pending` `finance.voucher.record` proposal into `ludy_kernel.proposal` (storing its id in `disbursement_batch_item.voucher_proposal_id`, Dr `331` supplier payable / Cr `112` bank account, carrying `provider_tx_id` and `supplier_payment_id` in the voucher description/reference while keeping `cash_voucher.supplier_payment_id IS NULL` so existing `cash_voucher_supplier_payment`, `b_cash_voucher_tag_command`, and `ledger_effect_recorded` invariants for `finance.supplier_payment.settle.record` remain 100% intact).
+    - **Human-approved settlement to `paid`:** In Wave 26-1 Slice 2, an explicit forward migration updates `ludy_finance.supplier_payment_guard()` so that when a human owner or admin approves and executes the linked `finance.voucher.record` proposal (`disbursement_batch_item.voucher_proposal_id`), the payment transitions from `'approved'` to `'paid'` atomically inside that approval transaction (verifying both the `succeeded` `disbursement_batch_item` and the executed `cash_voucher` row, without requiring manual `export_count > 0` or `bank_line_id` for API-disbursed items, while preserving `export_count > 0` and `bank_line_id IS NOT NULL` unchanged for manual bank-file settlements).
+    - **Zero automatic ledger posting:** Reconciliation never writes to `ludy_finance.journal_entry` or `ludy_finance.journal_line` and never marks `supplier_payment.status = 'paid'` before human approval of the voucher proposal in the Inbox.
   - When an item reaches terminal `failed`, `disbursement_batch_item.status` becomes `'failed'` (with sanitized `provider_code`) and the underlying `supplier_payment` remains `'approved'` so an owner/admin can investigate, cancel, or include it in a later batch.
 
 ### 4.3 CI Source-Guard Invariant Suite
 
 `packages/payment-disbursement/test/invariant/disbursement-guards.test.ts` scans every `.ts` file under `packages/payment-disbursement/src/**` on every PR and fails CI if any of the following invariants break:
 
-1. **Credential isolation:** Zero references to `bank_tingee`, `payment_collection`, `CREDENTIAL_KEY`, or `process.env` secret reads inside `packages/payment-disbursement/src/**`. Secrets must be passed explicitly per call by the worker after `broker.open`.
+1. **Credential isolation:** Zero references to `bank_tingee`, `payment_collection`, `CREDENTIAL_KEY`, or any `process.env` reads inside `packages/payment-disbursement/src/**`. Secrets and feature flags (`TINGEE_DISBURSEMENT_ENABLED`) stay in `apps/kernel` / `modules/finance`; secrets are passed explicitly per call by the worker after `broker.open`.
 2. **Host allowlist and zero raw network:** Zero calls to global `fetch(`, `globalThis.fetch`, or imports of `node:http`, `node:https`, `node:http2`, `node:net`, `node:tls`, `node:dns`, or `undici`. The Tingee adapter must export `TINGEE_DISBURSEMENT_HOSTS` containing only `open-api.tingee.vn` and `uat-open-api.tingee.vn` and route every request through the injected `allowlistedFetch`.
 3. **Mandatory idempotency key:** The disbursement submission contract requires a non-empty `idempotencyKey` on every item and unit/invariant tests verify that missing, blank, or whitespace-only keys throw `PaymentDisbursementError` with `kind: 'config'` before any fetch call.
 4. **Zero database or ledger coupling:** Zero imports of `@ludy/db`, `kysely`, `pg`, `@ludy/kernel-runtime`, `journal_entry`, or `journal_line` anywhere under `packages/payment-disbursement/src/**`.
@@ -162,9 +166,9 @@ All new tables live in `ludy_finance`, carry `org_id uuid NOT NULL REFERENCES lu
 
 | Table | Primary Key | RLS / Access Model | Purpose |
 | --- | --- | --- | --- |
-| `ludy_finance.disbursement_limit_policy` | `(org_id)` | `apply_tenant_rls` + RESTRICTIVE owner-only write policy | Per-org R3 per-batch and daily VND caps (`NUMERIC(19, 4)`) |
-| `ludy_finance.disbursement_batch` | `(org_id, id)` | `apply_tenant_rls` + RESTRICTIVE `le_scope` + owner/admin/system write | Approved payout batch header (`legal_entity_id`, `provider`, `proposal_id`, `approved_by`, `approver_step_up_at`, `total_amount`, `currency`, `hold_until`, `status`) |
-| `ludy_finance.disbursement_batch_item` | `(org_id, id)` | `apply_tenant_rls` + RESTRICTIVE `le_scope` + owner/admin/system write | Per-invoice payout item (`batch_id`, `supplier_payment_id`, `idempotency_key`, `amount`, `status`, `provider_tx_id`, `provider_code`, `voucher_proposal_id`) |
+| `ludy_finance.disbursement_limit_policy` | `(org_id, id)` + `UNIQUE (org_id)` | `apply_tenant_rls` + RESTRICTIVE owner-only write policy | Per-org R3 per-batch and daily VND caps (`NUMERIC(19, 4)`) |
+| `ludy_finance.disbursement_batch` | `(org_id, id)` | `apply_tenant_rls` + RESTRICTIVE `le_scope` + owner/admin/system write | Approved payout batch header (`legal_entity_id`, `provider`, `proposal_id`, `approved_by`, `approver_step_up_at`, `total_amount`, `currency`, `hold_until`, `status`, `created_at`) |
+| `ludy_finance.disbursement_batch_item` | `(org_id, id)` | `apply_tenant_rls` + RESTRICTIVE `le_scope` + owner/admin/system write | Per-invoice payout item (`legal_entity_id`, `batch_id`, `supplier_payment_id`, `idempotency_key`, `amount`, `status`, `provider_tx_id`, `provider_code`, `settled_at`, `voucher_proposal_id`, `created_at`) |
 | `ludy_finance.disbursement_webhook_event` | `(org_id, id)` | `apply_tenant_rls` + system write | Idempotent verified webhook log (`UNIQUE (org_id, provider, external_tx_id)`, `signature_sha512`, `processing_status`, `proposal_id`) |
 | `ludy_finance.disbursement_webhook_hook` | `(org_id, id)` | `MACHINERY` (RLS enabled, zero login role grants, definer-only) | Per-connection hashed webhook key (`hook_key_sha256`, refusal counter, pause state) |
 | `ludy_finance.disbursement_webhook_notice` | `(org_id, id)` | `MACHINERY` (RLS enabled, zero login role grants, definer-only) | Transient raw webhook body buffer (deleted on claim and 10-minute sweep) |
@@ -186,7 +190,7 @@ Because CI's `Invariant suite (from base)` runs the base branch's copies of `job
    - `'channels.paymentDisbursementSandbox': []`
    - `'channels.paymentDisbursement': ['provider:payment_disbursement']`
 2. If any new top-level `WorkerDeps` field is introduced (avoid if nested under `channels`), register it in `PENDING_DEPS` with the Wave 26-1 issue number (`'#<issue>'`).
-3. If the reconciliation sweep enqueues `finance-disbursement-reconcile` outside the outbox relay, pre-register the `(within, queue)` key in `OTHER_SENDS` and `OTHER_SENDS_PENDING` with its Wave 26-1 issue number.
+3. Pre-register any non-relay sends to `finance-disbursement-reconcile` (e.g., scheduled reconciliation/webhook-claim trigger in `worker.ts` -> `finance-disbursement-reconcile`) in `OTHER_SENDS` and `OTHER_SENDS_PENDING` with its Wave 26-1 issue number.
 
 ### 6.2 `apps/kernel/test/invariant/rls-matrix.db.test.ts`
 
@@ -194,7 +198,7 @@ Because CI's `Invariant suite (from base)` runs the base branch's copies of `job
    - `'ludy_finance.disbursement_webhook_hook'`
    - `'ludy_finance.disbursement_webhook_notice'`
 2. Add the four tenant-RLS tables to `PENDING_TABLES` with their row factories and expected policies:
-   - `'ludy_finance.disbursement_limit_policy'` (owner-only write control)
+   - `'ludy_finance.disbursement_limit_policy'` (owner-only write control, `noInsertControl` for singleton `UNIQUE (org_id)` matching `ludy_ads.ad_style_profile`)
    - `'ludy_finance.disbursement_batch'` (RESTRICTIVE `le_scope` on `legal_entity_id`)
    - `'ludy_finance.disbursement_batch_item'` (RESTRICTIVE `le_scope` on `legal_entity_id`)
    - `'ludy_finance.disbursement_webhook_event'` (system write control)
@@ -216,8 +220,9 @@ Wave 26-1 splits cleanly into three incremental PRs targeting `dev`, each indepe
 ### Slice 2: Database Migrations, Cap Policy, and Finance Commands
 
 - Add idempotent SQL migrations in `supabase/migrations/` creating:
-  - All 6 tables in Section 5 with `apply_tenant_rls`, `le_scope`, owner-only cap policy, `CHECK` constraints, `UNIQUE (org_id, batch_id, supplier_payment_id)`, and partial live-payment unique index.
-  - Database triggers enforcing `payable_after` / `hold_until` on `pg_catalog.now()`, pinned bank account freshness, non-voided invoice check, and `org_purge` registration.
+  - All 6 tables in Section 5 with `apply_tenant_rls`, `le_scope`, owner-only cap policy, `CHECK` constraints, `UNIQUE (org_id, batch_id, supplier_payment_id)`, partial live-payment unique index, and partial daily-cap index `disbursement_batch_item_daily_cap_idx`.
+  - Database triggers enforcing `payable_after` / `hold_until` on `pg_catalog.now()`, single-entity batch consistency (`legal_entity_id`), pinned bank account freshness, non-voided invoice check, human-approved disbursement voucher settlement in `supplier_payment_guard()`, and `org_purge` registration.
+  - Mutual-exclusion guards in `modules/finance/src/supplier-payment-bank-file.ts` (`bank_file.get` / `bank_file.export` refuse payments in active/settled disbursement) and `modules/finance/src/disbursement.ts` (`prepare` / `approve_dispatch` refuse `export_count > 0`).
   - `ludy_jobs` queue creation for `finance-disbursement-dispatch` and `finance-disbursement-reconcile` (with `deadLetter: 'kernel-job.dlq'`).
 - Add Finance commands and queries in `modules/finance/src/disbursement.ts`:
   - `finance.disbursement_limit.update` (R3, `owner` only, fresh `aal2` MFA)
