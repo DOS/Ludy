@@ -26636,6 +26636,9 @@ export const vi = {
         promoteBtn: 'Chuyển lên chính thức',
         offerSeatBtn: 'Soạn lời mời chỗ trống',
         offeredBadge: 'Đã gửi lời mời',
+        cancelledDepositsHeading: 'Đã hủy có đặt cọc',
+        refundNeededBadge: 'Đã cọc · Cần hoàn tiền',
+        depositHoldExpiredBadge: 'Hết hạn giữ cọc',
       },
     },
     filters: {

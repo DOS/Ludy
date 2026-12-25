@@ -685,7 +685,11 @@ export const crmMcpGroupSessions = defineQuery({
                      AND NOT (r.status = 'confirmed' AND r.deposit_status = 'pending' AND r.deposit_expires_at IS NOT NULL AND r.deposit_expires_at <= ${nowIso}::timestamptz)
                  ) AS confirmed_count,
                  count(*) FILTER (WHERE r.status = 'waitlisted') AS waitlist_count,
-                 count(*) FILTER (WHERE r.status = 'waitlisted' AND r.waitlist_offered_at IS NOT NULL) AS offered_count
+                 count(*) FILTER (
+                   WHERE r.status = 'waitlisted'
+                     AND r.waitlist_offered_at IS NOT NULL
+                     AND r.waitlist_offered_at > ${nowIso}::timestamptz - interval '24 hours'
+                 ) AS offered_count
             FROM ludy_crm.group_session_registration r
            WHERE r.org_id = gs.org_id
              AND r.session_id = gs.id
@@ -787,7 +791,11 @@ export const crmWakeGroupSessions = defineQuery({
                    WHERE r.status IN ('confirmed', 'checked_in', 'no_show')
                      AND NOT (r.status = 'confirmed' AND r.deposit_status = 'pending' AND r.deposit_expires_at IS NOT NULL AND r.deposit_expires_at <= ${nowIso}::timestamptz)
                  ) AS confirmed_count,
-                 count(*) FILTER (WHERE r.status = 'waitlisted' AND r.waitlist_offered_at IS NOT NULL) AS offered_count
+                 count(*) FILTER (
+                   WHERE r.status = 'waitlisted'
+                     AND r.waitlist_offered_at IS NOT NULL
+                     AND r.waitlist_offered_at > ${nowIso}::timestamptz - interval '24 hours'
+                 ) AS offered_count
             FROM ludy_crm.group_session_registration r
            WHERE r.org_id = gs.org_id
              AND r.session_id = gs.id
@@ -1496,7 +1504,11 @@ export const groupSessionCheckIn = defineCommand({
     let nextServicePackId = lockedReg.service_pack_id;
     let nextCreditLedgerId = lockedReg.credit_ledger_id;
 
-    if (input.undoServicePackCredit === true && lockedReg.service_pack_id && lockedReg.credit_ledger_id) {
+    if (
+      (input.undoServicePackCredit === true || input.status === 'confirmed') &&
+      lockedReg.service_pack_id &&
+      lockedReg.credit_ledger_id
+    ) {
       try {
         await undoPackInTrx(ctx, {
           packId: lockedReg.service_pack_id,

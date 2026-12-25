@@ -429,6 +429,56 @@ suite('Group Classes, Workshops & Waitlist Security Invariants (#12628)', () => 
     const bogusToken = 'A'.repeat(43);
     expect(await groupSessionPublicStatus(rt, org.slug, et.slug, { sessionToken: bogusToken })).toBeNull();
 
+    // Paid-deposit workshop: private locationText is withheld on register AND status while deposit is pending,
+    // and revealed only after deposit is settled.
+    const paidEt = await rt.execute<EventType>(
+      'crm.event_type.create',
+      {
+        slug: 'workshop-paid-link',
+        title: 'Paid Online Workshop',
+        description: null,
+        durationMin: 60,
+        bufferBeforeMin: 0,
+        bufferAfterMin: 0,
+        minNoticeMin: 60,
+        horizonDays: 30,
+        dailyLimit: null,
+        locationKind: 'video',
+        locationValue: secretJoinLink,
+        hostUserId: org.owner,
+        active: true,
+        maxAttendees: 3,
+        waitlistEnabled: true,
+        depositRequired: true,
+        depositAmount: '200000',
+        depositHoldMinutes: 30,
+      },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    const paidSession = await rt.execute<GroupSessionView>(
+      'crm.group_session.create',
+      { eventTypeId: paidEt.id, startsAt, locationKind: 'video', locationText: secretJoinLink },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    const paidReg = await groupSessionPublicRegister(rt, org.slug, paidEt.slug, {
+      sessionId: paidSession.id,
+      name: 'Unpaid Guest',
+      email: 'unpaid@example.test',
+    });
+    expect(paidReg!.status).toBe('confirmed');
+    expect(paidReg!.deposit?.status).toBe('pending');
+    expect(paidReg!.locationText).toBeNull();
+    const paidStatusBefore = await groupSessionPublicStatus(rt, org.slug, paidEt.slug, { sessionToken: paidReg!.token });
+    expect(paidStatusBefore!.locationText).toBeNull();
+
+    await rt.execute(
+      'crm.group_session.mark_deposit_paid',
+      { registrationId: paidReg!.registrationId },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    const paidStatusAfter = await groupSessionPublicStatus(rt, org.slug, paidEt.slug, { sessionToken: paidReg!.token });
+    expect(paidStatusAfter!.locationText).toBe(secretJoinLink);
+
     // Guest B cancels via capability token -> releases 1 seat.
     const cancelledB = await groupSessionPublicCancel(rt, org.slug, et.slug, {
       sessionToken: regB!.token,

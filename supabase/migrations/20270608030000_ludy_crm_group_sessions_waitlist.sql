@@ -586,7 +586,7 @@ BEGIN
     'startsAt', v_session.starts_at,
     'endsAt', v_session.ends_at,
     'locationKind', v_session.location_kind,
-    'locationText', CASE WHEN v_status IN ('confirmed', 'checked_in') THEN v_session.location_text ELSE NULL END,
+    'locationText', CASE WHEN v_status = 'confirmed' AND v_dep_status IN ('none', 'paid', 'waived') THEN v_session.location_text ELSE NULL END,
     'status', v_status,
     'waitlistPosition', v_waitlist_pos,
     'maxAttendees', v_session.max_attendees,
@@ -622,6 +622,10 @@ DECLARE
   v_type_id uuid;
   v_reg ludy_crm.group_session_registration;
   v_session ludy_crm.group_session;
+  v_now timestamptz := pg_catalog.now();
+  v_hold_expired boolean := false;
+  v_effective_status text;
+  v_effective_cancelled_at timestamptz;
   v_confirmed integer;
   v_finance_on boolean := false;
   v_default_entity_id uuid;
@@ -655,12 +659,21 @@ BEGIN
   FROM ludy_crm.group_session gs
   WHERE gs.org_id = v_org AND gs.id = v_reg.session_id;
 
+  v_hold_expired := (
+    v_reg.status = 'confirmed'
+    AND v_reg.deposit_status = 'pending'
+    AND v_reg.deposit_expires_at IS NOT NULL
+    AND v_reg.deposit_expires_at <= v_now
+  );
+  v_effective_status := CASE WHEN v_hold_expired THEN 'cancelled' ELSE v_reg.status END;
+  v_effective_cancelled_at := CASE WHEN v_hold_expired THEN v_reg.deposit_expires_at ELSE v_reg.cancelled_at END;
+
   SELECT pg_catalog.count(*)::integer INTO v_confirmed
   FROM ludy_crm.group_session_registration r
   WHERE r.org_id = v_org
     AND r.session_id = v_session.id
     AND r.status IN ('confirmed', 'checked_in', 'no_show')
-    AND NOT (r.status = 'confirmed' AND r.deposit_status = 'pending' AND r.deposit_expires_at IS NOT NULL AND r.deposit_expires_at <= pg_catalog.now());
+    AND NOT (r.status = 'confirmed' AND r.deposit_status = 'pending' AND r.deposit_expires_at IS NOT NULL AND r.deposit_expires_at <= v_now);
 
   IF v_reg.deposit_status <> 'none' AND v_reg.deposit_amount IS NOT NULL AND v_reg.deposit_payment_code IS NOT NULL THEN
     IF v_reg.deposit_status = 'paid' THEN
@@ -676,9 +689,9 @@ BEGIN
           ELSE NULL END
       );
     ELSIF v_reg.deposit_status = 'pending'
-      AND v_reg.status IN ('confirmed', 'checked_in')
+      AND v_effective_status IN ('confirmed', 'checked_in')
       AND v_session.status = 'scheduled'
-      AND (v_reg.deposit_expires_at IS NULL OR v_reg.deposit_expires_at > pg_catalog.now()) THEN
+      AND (v_reg.deposit_expires_at IS NULL OR v_reg.deposit_expires_at > v_now) THEN
       v_finance_on := ludy_kernel.org_app_on(v_org, 'finance');
       IF v_finance_on THEN
         SELECT le.id INTO v_default_entity_id
@@ -736,12 +749,16 @@ BEGIN
     'startsAt', v_session.starts_at,
     'endsAt', v_session.ends_at,
     'locationKind', v_session.location_kind,
-    'locationText', CASE WHEN v_reg.status IN ('confirmed', 'checked_in') THEN v_session.location_text ELSE NULL END,
+    'locationText', CASE
+      WHEN v_effective_status IN ('confirmed', 'checked_in') AND v_reg.deposit_status IN ('none', 'paid', 'waived')
+      THEN v_session.location_text
+      ELSE NULL
+    END,
     'sessionStatus', v_session.status,
-    'status', v_reg.status,
+    'status', v_effective_status,
     'waitlistPosition', v_reg.waitlist_position,
     'checkedInAt', v_reg.checked_in_at,
-    'cancelledAt', v_reg.cancelled_at,
+    'cancelledAt', v_effective_cancelled_at,
     'maxAttendees', v_session.max_attendees,
     'confirmedCount', v_confirmed,
     'remainingSeats', GREATEST(0, v_session.max_attendees - v_confirmed),
@@ -774,6 +791,10 @@ DECLARE
   v_type_id uuid;
   v_reg ludy_crm.group_session_registration;
   v_session ludy_crm.group_session;
+  v_now timestamptz := pg_catalog.now();
+  v_hold_expired boolean := false;
+  v_effective_status text;
+  v_effective_cancelled_at timestamptz;
   v_confirmed integer;
   v_now timestamptz := pg_catalog.now();
 BEGIN

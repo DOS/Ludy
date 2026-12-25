@@ -353,6 +353,17 @@ suite('CRM Group Classes, Workshops & Waitlist (#12628, Wave H2)', () => {
     );
     expect(Date.parse(shifted.endsAt) - Date.parse(shifted.startsAt)).toBe(90 * 60_000);
 
+    const r3StatusPending = await groupSessionPublicStatus(rt, slug, groupType.slug, { sessionToken: r3!.token });
+    expect(r3StatusPending!.status).toBe('confirmed');
+    expect(r3StatusPending!.locationText).toBeNull();
+    expect(r3StatusPending!.remainingSeats).toBe(0);
+
+    // Once r3's deposit is settled, private locationText becomes visible.
+    await rt.execute(
+      'crm.group_session.mark_deposit_paid',
+      { registrationId: r3!.registrationId },
+      { actor, orgId },
+    );
     const r3Status = await groupSessionPublicStatus(rt, slug, groupType.slug, { sessionToken: r3!.token });
     expect(r3Status!.status).toBe('confirmed');
     expect(r3Status!.locationText).toBe('45 Le Loi, Q1');
@@ -483,10 +494,10 @@ suite('CRM Group Classes, Workshops & Waitlist (#12628, Wave H2)', () => {
     );
     expect(packAfterRedeem.pack.remainingSessions).toBe(4);
 
-    // Undo check-in back to confirmed + undo service pack credit restores remainingSessions = 5.
+    // Undo check-in back to confirmed automatically restores the linked service pack credit (even without explicit flag).
     const undone = await rt.execute<GroupSessionRegistrationView>(
       'crm.group_session.check_in',
-      { registrationId: reg.id, status: 'confirmed', undoServicePackCredit: true },
+      { registrationId: reg.id, status: 'confirmed' },
       { actor, orgId },
     );
     expect(undone.status).toBe('confirmed');
@@ -668,7 +679,8 @@ suite('CRM Group Classes, Workshops & Waitlist (#12628, Wave H2)', () => {
     expect(reg1!.status).toBe('confirmed');
     expect(reg2!.status).toBe('confirmed');
 
-    // Backdate reg1's deposit hold expiry into the past, then let reg3 take the freed seat.
+    // Backdate reg1's deposit hold expiry into the past and poll public status BEFORE any other registration runs:
+    // effective status must already report cancelled with no locationText or active VietQR.
     await admin(async (c) => {
       await c.query(
         `UPDATE ludy_crm.group_session_registration
@@ -677,6 +689,13 @@ suite('CRM Group Classes, Workshops & Waitlist (#12628, Wave H2)', () => {
         [orgId, reg1!.registrationId],
       );
     });
+    const lapsedStatus = await groupSessionPublicStatus(rt, slug, groupType.slug, { sessionToken: reg1!.token });
+    expect(lapsedStatus!.status).toBe('cancelled');
+    expect(lapsedStatus!.locationText).toBeNull();
+    expect(lapsedStatus!.cancelledAt).not.toBeNull();
+    expect(lapsedStatus!.deposit?.vietQr ?? null).toBeNull();
+
+    // Now let reg3 take the freed seat.
     const reg3 = await groupSessionPublicRegister(rt, slug, groupType.slug, {
       sessionId: session.id,
       name: 'Guest Three',

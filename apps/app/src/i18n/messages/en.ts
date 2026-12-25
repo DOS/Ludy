@@ -26607,6 +26607,9 @@ export const en = {
         promoteBtn: 'Promote to confirmed',
         offerSeatBtn: 'Draft seat offer',
         offeredBadge: 'Offer sent',
+        cancelledDepositsHeading: 'Cancelled with deposits',
+        refundNeededBadge: 'Paid · Refund needed',
+        depositHoldExpiredBadge: 'Deposit hold expired',
       },
     },
     filters: {

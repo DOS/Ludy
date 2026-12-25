@@ -580,6 +580,9 @@ function RosterSheet({
   const waitlistedList = registrations
     .filter((r) => r.status === 'waitlisted')
     .sort((a, b) => (a.waitlistPosition ?? 9999) - (b.waitlistPosition ?? 9999));
+  const cancelledDepositList = registrations.filter(
+    (r) => r.status === 'cancelled' && (r.depositStatus === 'pending' || r.depositStatus === 'paid'),
+  );
 
   return (
     <>
@@ -934,6 +937,53 @@ function RosterSheet({
                     </ul>
                   )}
                 </section>
+
+                {cancelledDepositList.length > 0 && (
+                  <section className="space-y-2" data-testid="group-session-cancelled-deposits">
+                    <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                      {t('roster.cancelledDepositsHeading')} ({cancelledDepositList.length})
+                    </h3>
+                    {markDeposit.error && <ErrorText>{errorMessage(markDeposit.error)}</ErrorText>}
+                    <ul className="space-y-2">
+                      {cancelledDepositList.map((reg) => (
+                        <li
+                          key={reg.id}
+                          className="space-y-2 rounded-lg border border-border bg-muted/10 p-3"
+                        >
+                          <div className="flex flex-wrap items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <p className="text-sm font-medium text-foreground">
+                                {reg.visitorName ?? t('roster.erasedGuest')}
+                              </p>
+                              <p className="text-xs text-muted-foreground">
+                                {[reg.email, reg.phone].filter(Boolean).join(' · ') || '-'}
+                              </p>
+                            </div>
+                            <Badge variant={reg.depositStatus === 'paid' ? 'warning' : 'outline'}>
+                              {reg.depositStatus === 'paid'
+                                ? t('roster.refundNeededBadge')
+                                : t('roster.depositHoldExpiredBadge')}
+                            </Badge>
+                          </div>
+                          {editor && session.status === 'scheduled' && reg.depositStatus === 'pending' && (
+                            <div className="flex flex-wrap items-center gap-2">
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                className={PHONE_TARGET}
+                                disabled={markDeposit.isPending}
+                                onClick={() => markDeposit.mutate({ registrationId: reg.id })}
+                              >
+                                {t('roster.markDepositPaid')}
+                              </Button>
+                            </div>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  </section>
+                )}
               </>
             ) : null}
           </SheetBody>

@@ -1210,6 +1210,7 @@ function GroupSessionBook({
     const activeStatus = statusView?.status ?? registered.status;
     const activeWaitlistPos = statusView ? statusView.waitlistPosition : registered.waitlistPosition;
     const activeDeposit = statusView ? statusView.deposit : registered.deposit;
+    const activeLocationText = statusView ? statusView.locationText : registered.locationText;
     const when = whenOf({ start: registered.startsAt, end: registered.endsAt }, zone, locale);
     return (
       <div className="space-y-4" data-testid="public-group-session-confirmed">
@@ -1223,7 +1224,7 @@ function GroupSessionBook({
           </Badge>
           <h2 className="text-base font-semibold text-foreground">{registered.title}</h2>
           <p className="text-sm text-muted-foreground">{when}</p>
-          {registered.locationText && <p className="text-xs text-muted-foreground">{registered.locationText}</p>}
+          {activeLocationText && <p className="text-xs text-muted-foreground">{activeLocationText}</p>}
         </div>
         {activeDeposit && <PublicGroupSessionDepositPanel deposit={activeDeposit} />}
         {(pollStatus.error || selfCancel.error) && <ErrorText>{errorMessage(pollStatus.error ?? selfCancel.error)}</ErrorText>}
