@@ -168,13 +168,15 @@ suite('Customer Referral Codes & Automated Reward Vouchers Product Flows (#12507
     // 2. Publish a landing page so shareable link auto-resolves to `/p/<slug>?ref=<code>`.
     const lpId = randomUUID();
     const lpSlug = `offer-vn-${randomUUID().slice(0, 8)}`;
-    await admin((c) =>
-      c.query(
+    const lpUpdatedAt = await admin(async (c) => {
+      const { rows } = await c.query<{ updated_at: string }>(
         `INSERT INTO ludy_social.landing_page (org_id, id, slug, title, headline, status, created_by)
-         VALUES ($1, $2, $3, 'Trang ưu đãi VN', 'Ưu đãi khách hàng mới', 'published', $4)`,
+         VALUES ($1, $2, $3, 'Trang ưu đãi VN', 'Ưu đãi khách hàng mới', 'published', $4)
+         RETURNING pg_catalog.to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS updated_at`,
         [orgVn.orgId, lpId, lpSlug, orgVn.owner],
-      ),
-    );
+      );
+      return rows[0]!.updated_at;
+    });
 
     const enabledProg = await rt.execute<ReferralProgramView>(
       'crm.referral.program_save',
@@ -207,6 +209,7 @@ suite('Customer Referral Codes & Automated Reward Vouchers Product Flows (#12507
           lpSlug,
           JSON.stringify({
             pageId: lpId,
+            pageUpdatedAt: lpUpdatedAt,
             name: 'Le Thi Friend',
             email: 'friend-flow@referrals-flows.test',
             phone: '0912345678',

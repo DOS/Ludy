@@ -338,6 +338,10 @@ const PUBLIC: Record<string, string> = {
 // here first, in a PR of its own; the PR that adds the route moves it into PUBLIC. A route here may be public and may
 // not exist yet; the stale-list check below skips it, and nothing else does.
 const PENDING: Record<string, string> = {
+  '/api/payment-collection/:provider/webhook/:hookKey':
+    'Wave 25-1 (#12908, Step 0 #12907): Tingee live payment collection signed webhook at per-connection :hookKey address (mirrors /api/bank-feed/:provider/webhook/:hookKey: per-IP rate limit, 16 KB cap, SHA-256 hookKey lookup via API-only definer checking org_app_on(finance) + billing entitlement -> opaque 404, zero broker.open in API edge; worker verifies HMAC-SHA512 + +/-5 min replay window)',
+  '/api/payment-collection/:provider/webhook/:orgId':
+    'Wave 25-1 (#12908, Step 0 #12907): sandbox-only payment collection webhook route (dev/tests only, raw-body HMAC-SHA512 + +/-5 min replay window, per-IP rate limit, 16 KB cap, never opens live org credentials)',
   '/p/:slug/restock-waitlist':
     'public landing page "tell me when it is back" waitlist form for a sold-out mini-catalog item (#12849, Wave I5, Step 0): POST only, validates slug before per-IP/per-slug rate limits and body cap, checks honeypot, optional Turnstile when configured, required PDPL consent, and dual-module publicPageAllowed + landingPageCheckoutAllowed (org_app_on(social) + org_app_on(crm) + billing entitlement for both) -> uniform opaque 404, stores one waitlist row via ludy_social.landing_page_restock_waitlist_join, and answers the same body for a new and an already waiting contact (no PII, UUID or membership disclosure) with Cache-Control: no-store and Referrer-Policy: no-referrer',
 };

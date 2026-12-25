@@ -11,6 +11,7 @@ import { vietnamToday } from '@ludy/kernel-contract';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { catalog } from '../src/i18n/runtime.ts';
+import { localCalendarIsoDate } from '../src/lib/accounts.ts';
 
 const client = vi.hoisted(() => ({ current: null as unknown as import('@tanstack/react-query').QueryClient }));
 const queryCalls = vi.hoisted(() => [] as Array<{ path: string[]; input: unknown }>);
@@ -169,7 +170,7 @@ describe('Settings cards hold a button, not an open form (#3608)', () => {
       { code: '4000', name: 'Operating Revenue', parentCode: null, rootCode: '4000', active: true, custom: false },
       { code: '5000', name: 'Cost of Goods Sold', parentCode: null, rootCode: '5000', active: true, custom: false },
     ];
-    client.current.setQueryData(['accounts', 'list', { date: vietnamToday() }], globalChart);
+    client.current.setQueryData(['accounts', 'list', { date: localCalendarIsoDate() }], globalChart);
     const globalHtml = render(<ChartOfAccountsCard canManage isGlobal orgSlug="acme-global" defaultBrowserOpen />);
     expect(globalHtml).toContain(en.accounts.globalIntro);
     expect(globalHtml).toMatch(/Cash on Hand<\/td><td[^>]*>Assets<\/td>/);
@@ -184,7 +185,7 @@ describe('Settings cards hold a button, not an open form (#3608)', () => {
       { code: '411', name: 'Vốn đầu tư của chủ sở hữu', parentCode: null, rootCode: '411', active: true, custom: false },
       { code: '511', name: 'Doanh thu bán hàng', parentCode: null, rootCode: '511', active: true, custom: false },
     ];
-    client.current.setQueryData(['accounts', 'list', { date: vietnamToday() }], tt133Fallback);
+    client.current.setQueryData(['accounts', 'list', { date: localCalendarIsoDate() }], tt133Fallback);
     const fallbackHtml = render(<ChartOfAccountsCard canManage isGlobal orgSlug="acme-legacy" defaultBrowserOpen />);
     expect(fallbackHtml).toMatch(/Tài sản cố định hữu hình<\/td><td[^>]*>Assets<\/td>/);
     expect(fallbackHtml).toMatch(/Phải trả cho người bán<\/td><td[^>]*>Liabilities<\/td>/);

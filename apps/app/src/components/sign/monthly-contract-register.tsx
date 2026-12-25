@@ -61,7 +61,7 @@ import {
 import { useFormat } from '../../i18n/provider.tsx';
 import { useAiAvailability } from '../../lib/ai-availability.ts';
 import { errorMessage } from '../../lib/api.ts';
-import { signApi, type SignEnvelopeSummary } from '../../lib/sign-api.ts';
+import { signApi, type SignEnvelopeSummary, type SignObligationRenewalListItem } from '../../lib/sign-api.ts';
 import {
   BULK_ROSTER_PRINT_REVOKE_MS,
   downloadBulkRosterCsv,
@@ -71,6 +71,11 @@ import { toast } from '../../lib/toast.ts';
 import { AiActionButton } from '../ai-action-button.tsx';
 import { CoworkerAttribution, ProposalSurface } from '../proposal-surface.tsx';
 import { ErrorText } from '../ui.tsx';
+import { QuarterlyPackPreviewCard } from './quarterly-pack-preview.tsx';
+import {
+  fetchQuarterEnvelopeMsts,
+  type QuarterlyPackSignerLike,
+} from '../../features/sign/quarterly-pack-index.ts';
 
 export {
   buildMonthlyRegisterCsv,
@@ -110,10 +115,18 @@ export interface MonthlyContractRegisterDrawerProps {
   readonly envelopes?: readonly SignEnvelopeSummary[] | undefined;
   readonly slug?: string | undefined;
   readonly orgName?: string | null | undefined;
+  readonly orgTaxCode?: string | null | undefined;
+  readonly orgTaxCodeLoading?: boolean | undefined;
+  readonly orgTaxCodeUnknown?: boolean | undefined;
   readonly hasMore?: boolean | undefined;
   readonly canAskVy?: boolean | undefined;
   readonly initialHashes?: Readonly<Record<string, MonthlyRegisterHashInfo>> | undefined;
+  readonly initialMsts?: Readonly<Record<string, string | null | undefined>> | undefined;
+  readonly renewals?: readonly SignObligationRenewalListItem[] | undefined;
   readonly initialVyResult?: SignAuditReadinessAiResult | null | undefined;
+  readonly onGetEnvelopeOverride?:
+    | ((envelopeId: string) => Promise<{ signers?: readonly QuarterlyPackSignerLike[] | undefined }>)
+    | undefined;
   readonly onVerifyEnvelopeOverride?: ((envelopeId: string, sourceKind: string) => Promise<MonthlyRegisterHashInfo>) | undefined;
   readonly onVySummaryOverride?: ((input: SignAuditReadinessAiInput) => Promise<SignAuditReadinessAiResult>) | undefined;
 }
@@ -163,10 +176,16 @@ export function MonthlyContractRegisterDrawer({
   envelopes: envelopesOverride,
   slug,
   orgName,
+  orgTaxCode,
+  orgTaxCodeLoading = false,
+  orgTaxCodeUnknown = false,
   hasMore: hasMoreOverride,
   canAskVy = true,
   initialHashes,
+  initialMsts,
+  renewals: renewalsOverride,
   initialVyResult = null,
+  onGetEnvelopeOverride,
   onVerifyEnvelopeOverride,
   onVySummaryOverride,
 }: MonthlyContractRegisterDrawerProps) {
@@ -197,6 +216,28 @@ export function MonthlyContractRegisterDrawer({
     staleTime: 30_000,
     retry: false,
   });
+
+  const renewalsSupported = typeof signApi.listRenewalEnvelopes === 'function';
+  const renewalsQuery = useQuery({
+    queryKey: ['sign', 'monthly-register', 'renewals', normalizedSlug],
+    queryFn: () => signApi.listRenewalEnvelopes({ limit: 100 }),
+    enabled: open && envelopesOverride === undefined && renewalsOverride === undefined && renewalsSupported,
+    staleTime: 60_000,
+    retry: false,
+  });
+
+  const renewals: readonly SignObligationRenewalListItem[] =
+    renewalsOverride !== undefined ? renewalsOverride : (renewalsQuery.data?.items ?? []);
+  const valuesStatus =
+    renewalsOverride !== undefined || envelopesOverride !== undefined || !renewalsSupported
+      ? 'ready'
+      : renewalsQuery.isLoading
+        ? 'loading'
+        : renewalsQuery.isError
+          ? 'error'
+          : renewals.length >= 100
+            ? 'partial'
+            : 'ready';
 
   const envelopes: readonly SignEnvelopeSummary[] =
     envelopesOverride !== undefined ? envelopesOverride : (completedQuery.data?.items ?? []);
@@ -242,6 +283,82 @@ export function MonthlyContractRegisterDrawer({
         : periodRows,
     [envelopes, period, locale, hashMap, searchText, periodRows],
   );
+
+  // Full quarter rows drive SHA-256 verification and signer roleLabel MST lookup for the Quarterly Pack.
+  const quarterRows = useMemo(
+    () =>
+      period.mode === 'quarter'
+        ? periodRows
+        : buildMonthlyRegisterRows(
+            envelopes,
+            { ...period, mode: 'quarter' },
+            locale,
+            hashMap,
+            '',
+          ),
+    [envelopes, period, locale, hashMap, periodRows],
+  );
+
+  const quarterCommercialIds = useMemo(
+    () =>
+      quarterRows
+        .filter((r) => r.envelope.sourceKind !== 'hr_contract')
+        .map((r) => r.envelopeId),
+    [quarterRows],
+  );
+  const quarterMstLookupKey = quarterCommercialIds.join(',');
+  const canLoadEnvelopeMsts =
+    typeof onGetEnvelopeOverride === 'function' || typeof signApi.getEnvelope === 'function';
+
+  const quarterMstsQuery = useQuery({
+    queryKey: [
+      'sign',
+      'monthly-register',
+      'quarter-msts',
+      normalizedSlug,
+      period.year,
+      period.quarter,
+      quarterMstLookupKey,
+      orgTaxCode ?? '',
+    ],
+    queryFn: ({ signal }) =>
+      fetchQuarterEnvelopeMsts(
+        quarterCommercialIds,
+        (id) =>
+          onGetEnvelopeOverride
+            ? onGetEnvelopeOverride(id)
+            : signApi.getEnvelope(id, normalizedSlug || undefined),
+        { orgTaxCode, signal },
+      ),
+    enabled:
+      open &&
+      !orgTaxCodeLoading &&
+      !orgTaxCodeUnknown &&
+      initialMsts === undefined &&
+      (envelopesOverride === undefined || onGetEnvelopeOverride !== undefined) &&
+      canLoadEnvelopeMsts &&
+      quarterCommercialIds.length > 0,
+    staleTime: 5 * 60_000,
+    refetchOnWindowFocus: false,
+    retry: false,
+  });
+
+  const resolvedMstByEnvelopeId =
+    initialMsts !== undefined ? initialMsts : quarterMstsQuery.data?.mstByEnvelopeId;
+  const uncheckedMstIds =
+    initialMsts !== undefined
+      ? undefined
+      : quarterMstsQuery.isError
+        ? quarterCommercialIds
+        : quarterMstsQuery.data?.failedEnvelopeIds;
+  const mstLoading =
+    orgTaxCodeLoading ||
+    (!orgTaxCodeUnknown &&
+      initialMsts === undefined &&
+      (envelopesOverride === undefined || onGetEnvelopeOverride !== undefined) &&
+      canLoadEnvelopeMsts &&
+      quarterCommercialIds.length > 0 &&
+      quarterMstsQuery.isLoading);
 
   const verifiedCount = useMemo(
     () => periodRows.filter((r) => r.hashStatus === 'verified' && Boolean(r.sha256)).length,
@@ -697,6 +814,26 @@ export function MonthlyContractRegisterDrawer({
               </CardContent>
             </Card>
           </div>
+
+          {!isLoadingEnvelopes && !loadError ? (
+            <QuarterlyPackPreviewCard
+              envelopes={envelopes}
+              period={period}
+              locale={locale}
+              orgName={orgName}
+              orgTaxCode={orgTaxCode}
+              orgTaxCodeUnknown={orgTaxCodeUnknown}
+              hashMap={hashMap}
+              renewals={renewals}
+              mstByEnvelopeId={resolvedMstByEnvelopeId}
+              uncheckedMstIds={uncheckedMstIds}
+              truncated={truncated}
+              valuesStatus={valuesStatus}
+              mstLoading={mstLoading}
+              disabled={verifyingHashes}
+              onEnsureHashesVerified={() => ensureHashesVerified(quarterRows)}
+            />
+          ) : null}
 
           <div
             className="space-y-2.5 rounded-lg border border-border bg-muted/30 p-3"
