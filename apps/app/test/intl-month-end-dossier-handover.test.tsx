@@ -899,10 +899,12 @@ describe('TbSupportingDossierPanel handover strip, CSV export & explicit delta c
 
 describe('Global Month-End Hub tab unlock, fail-closed guards & VN zero-regression (#12692)', () => {
   it('resolves Global Month-End tabs from URL query/hash and falls back VN-only tabs to checklist', () => {
-    expect(INTL_MONTH_END_TABS).toEqual(['checklist', 'carry_forward', 'dossier']);
+    expect(INTL_MONTH_END_TABS).toEqual(['checklist', 'carry_forward', 'dossier', 'period_review']);
     expect(resolveIntlMonthEndTab('', '')).toBe('checklist');
     expect(resolveIntlMonthEndTab('?tab=carry_forward', '')).toBe('carry_forward');
     expect(resolveIntlMonthEndTab('?tab=dossier', '')).toBe('dossier');
+    expect(resolveIntlMonthEndTab('?tab=period_review', '')).toBe('period_review');
+    expect(resolveIntlMonthEndTab('?tab=checklist', '#period_review')).toBe('period_review');
     expect(resolveIntlMonthEndTab('?tab=checklist', '#dossier')).toBe('dossier');
     expect(resolveIntlMonthEndTab('?tab=cross_audit', '')).toBe('checklist');
     expect(resolveIntlMonthEndTab('?tab=receipts', '#receipts')).toBe('checklist');

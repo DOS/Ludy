@@ -272,12 +272,11 @@ const PENDING_TABLES = new Set<string>([
   // #10102 (Wave 5C-B1, Step 0 #10109 -> Slice 1; Refs #10099): ludy_finance.employee_advance, ludy_finance.expense_claim, and ludy_finance.expense_claim_line graduated to active RLS checks.
   // #10100 (Wave 5C-A1, Step 1; Refs #10099): ludy_finance.recurring_sales_invoice and ludy_finance.recurring_sales_invoice_run graduated to active RLS checks in Step 1.
   // #11699 (Accounting Partner Connect Slice 1, graduated from Step 0 #11706, ADR-0070): ludy_finance.partner_access_audit graduated to active APPEND_ONLY RLS checks.
-  // #12907 (Wave 25-0 Step 0): pre-registered Wave 25-1 (#12908 Tingee live payment collection hooks & notices) and Wave 25-6 (#12905 external accountant period review hub). Land before their tables.
+  // #12907 (Wave 25-0 Step 0): pre-registered Wave 25-1 (#12908 Tingee live payment collection hooks & notices).
   // #12904 (Wave 25-5): ludy_finance.recurring_invoice_template and ludy_finance.recurring_invoice_generation graduated to active RLS checks.
+  // #12905 (Wave 25-6): ludy_finance.period_review_query and ludy_finance.period_review_signoff graduated to active RLS checks.
   'ludy_finance.payment_collection_hook',
   'ludy_finance.payment_collection_webhook_notice',
-  'ludy_finance.period_review_query',
-  'ludy_finance.period_review_signoff',
   // #7039 (Stock costing methods, Build 14a, step 0; Refs #2525): per-entity fiscal-year costing policy and append-only FIFO closing layers. Lands before their tables.
   'ludy_finance.stock_costing_policy',
   // #7042 (Optional lot and expiry tracking, Build 14d; Refs #2525): ludy_finance.stock_lot graduated to active RLS checks in Step 1.
