@@ -18,6 +18,7 @@ import {
   zLandingPageUpdateInput,
   type LandingPageAccent,
   type LandingPageCatalogItem,
+  type LandingPageCatalogItemInput,
   type LandingPageCatalogSourceItem,
   type LandingPageCatalogSourceKind,
   type LandingPageCatalogSourcesOutput,
@@ -440,6 +441,10 @@ export const landingPageUpdate = defineCommand({
     if (input.testimonialIds !== undefined) patch.testimonial_ids = input.testimonialIds;
     if (input.tainted !== undefined) patch.tainted = input.tainted;
 
+    if (input.catalogItems !== undefined) {
+      await replaceCatalogItemsInTrx(ctx, { pageId: input.id, items: input.catalogItems, userId });
+    }
+
     await ctx.trx
       .updateTable('ludy_social.landing_page')
       .set(patch)
@@ -453,7 +458,13 @@ export const landingPageUpdate = defineCommand({
         throw error;
       });
 
-    ctx.audit({ page_id: input.id, slug: input.slug ?? existing.slug, status: existing.status });
+    ctx.audit({
+      page_id: input.id,
+      slug: input.slug ?? existing.slug,
+      status: existing.status,
+      ...(input.catalogItems !== undefined ? { item_count: input.catalogItems.length } : {}),
+      ...(input.catalogEnabled !== undefined ? { catalog_enabled: input.catalogEnabled } : {}),
+    });
     return loadPageDetail(ctx, input.id);
   },
 });
@@ -626,7 +637,7 @@ export const landingPageSubmissionLink = defineCommand({
     }
     const existing = await ctx.trx
       .selectFrom('ludy_social.landing_page_submission')
-      .select(['id', 'email_enrollment_id'])
+      .select(['id', 'email_enrollment_id', 'status', 'sales_order_id'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.submissionId)
       .forUpdate()
@@ -634,7 +645,9 @@ export const landingPageSubmissionLink = defineCommand({
     const existingEnrollmentId = existing?.email_enrollment_id ?? null;
 
     const patch: Record<string, unknown> = {};
-    if (input.status !== undefined) patch.status = input.status;
+    // A checkout already linked to its order stays processed when a later follow-up step runs out of retries.
+    const keepsProcessed = input.status === 'failed' && existing?.status === 'processed' && existing.sales_order_id !== null;
+    if (input.status !== undefined && !keepsProcessed) patch.status = input.status;
     if (input.conversationId !== undefined) patch.conversation_id = input.conversationId;
     if (input.partyId !== undefined) patch.party_id = input.partyId;
     if (input.dealId !== undefined) patch.deal_id = input.dealId;
@@ -658,7 +671,7 @@ export const landingPageSubmissionLink = defineCommand({
 
     ctx.audit({
       submission_id: input.submissionId,
-      status: input.status ?? null,
+      status: keepsProcessed ? 'processed' : (input.status ?? null),
       conversation_id: input.conversationId ?? null,
       deal_id: input.dealId ?? null,
       email_contact_point_id: input.emailContactPointId ?? null,
@@ -679,6 +692,130 @@ function normalizeCatalogVat(raw: string | null | undefined): LandingPageCatalog
   if (trimmed === 'exempt' || trimmed === 'kct' || trimmed === 'kkknt') return 'exempt';
   const withPct = trimmed.endsWith('%') ? trimmed : `${trimmed}%`;
   return CATALOG_VAT_SET.has(withPct) ? (withPct as LandingPageCatalogVatRate) : '0%';
+}
+
+// Checks every media image, quote preset, stock item and currency of a catalog, then replaces the page's items.
+// The caller holds the page row lock; any refusal rolls back the whole command.
+async function replaceCatalogItemsInTrx(
+  ctx: CommandContext,
+  input: { pageId: string; items: readonly LandingPageCatalogItemInput[]; userId: string },
+): Promise<void> {
+  const { userId } = input;
+  const mediaIds = [...new Set(input.items.map((item) => item.mediaFileId).filter((id): id is string => Boolean(id)))];
+  for (const fileId of mediaIds) {
+    await assertHeroImage(ctx, fileId);
+  }
+
+  const presetIds = [...new Set(input.items.filter((i) => i.sourceKind === 'quote_preset' && i.sourceId).map((i) => (i.sourceId as string).toLowerCase()))];
+  if (presetIds.length > 0) {
+    let lookup: Awaited<ReturnType<CommandContext['query']>>;
+    try {
+      lookup = await ctx.query<QuotePreset[]>('crm.quote_preset.list', {
+        includeArchived: true,
+        ids: presetIds,
+        limit: presetIds.length,
+      });
+    } catch (error) {
+      if (isModuleOffError(error)) {
+        throw new DomainError('CATALOG_SOURCE_UNAVAILABLE', 422, 'Mô-đun CRM đang tắt nên chưa thể gắn mẫu báo giá vào danh mục bán hàng');
+      }
+      throw error;
+    }
+    if (lookup.status !== 'ok') {
+      throw new DomainError('CATALOG_SOURCE_UNAVAILABLE', 422, 'Mô-đun CRM chưa sẵn sàng nên chưa thể gắn mẫu báo giá');
+    }
+    const validSet = new Set((lookup.value as QuotePreset[]).map((p) => p.id.toLowerCase()));
+    for (const id of presetIds) {
+      if (!validSet.has(id)) {
+        throw new DomainError('CATALOG_SOURCE_NOT_FOUND', 404, 'Không tìm thấy mẫu báo giá được chọn trong doanh nghiệp');
+      }
+    }
+  }
+
+  const stockIds = [...new Set(input.items.filter((i) => i.sourceKind === 'stock_item' && i.sourceId).map((i) => (i.sourceId as string).toLowerCase()))];
+  if (stockIds.length > 0) {
+    let lookup: Awaited<ReturnType<CommandContext['query']>>;
+    try {
+      lookup = await ctx.query<StockItem[]>('finance.stock_item.list', { includeInactive: false, ids: stockIds });
+    } catch (error) {
+      if (isModuleOffError(error)) {
+        throw new DomainError('CATALOG_SOURCE_UNAVAILABLE', 422, 'Mô-đun Kế toán đang tắt nên chưa thể gắn mặt hàng kho vào danh mục bán hàng');
+      }
+      throw error;
+    }
+    if (lookup.status !== 'ok') {
+      throw new DomainError('CATALOG_SOURCE_UNAVAILABLE', 422, 'Mô-đun Kế toán chưa sẵn sàng nên chưa thể gắn mặt hàng kho');
+    }
+    const validSet = new Set((lookup.value as StockItem[]).filter((s) => s.active).map((s) => s.id.toLowerCase()));
+    for (const id of stockIds) {
+      if (!validSet.has(id)) {
+        throw new DomainError('CATALOG_SOURCE_NOT_FOUND', 404, 'Mặt hàng kho được chọn không tồn tại hoặc đã ngừng hoạt động');
+      }
+    }
+  }
+
+  const currencies = [...new Set(input.items.map((item) => item.currency))];
+  if (currencies.length > 0) {
+    const validCurrencies = await ctx.trx
+      .selectFrom('ludy_kernel.currency')
+      .select('code')
+      .where('code', 'in', currencies)
+      .execute();
+    const validSet = new Set(validCurrencies.map((c) => c.code));
+    for (const code of currencies) {
+      if (!validSet.has(code)) {
+        throw new DomainError('INVALID_CURRENCY', 422, 'Đơn vị tiền tệ không được hỗ trợ');
+      }
+    }
+  }
+
+  const ownedRows = await ctx.trx
+    .selectFrom('ludy_social.landing_page_catalog_item')
+    .select('id')
+    .where('org_id', '=', ctx.orgId)
+    .where('page_id', '=', input.pageId)
+    .execute();
+  const ownedIds = new Set(ownedRows.map((r) => r.id));
+  const reusedIds = new Set<string>();
+
+  await ctx.trx
+    .deleteFrom('ludy_social.landing_page_catalog_item')
+    .where('org_id', '=', ctx.orgId)
+    .where('page_id', '=', input.pageId)
+    .execute();
+
+  if (input.items.length > 0) {
+    await ctx.trx
+      .insertInto('ludy_social.landing_page_catalog_item')
+      .values(
+        input.items.map((item, idx) => {
+          const keepId = item.id && ownedIds.has(item.id) && !reusedIds.has(item.id) ? item.id : undefined;
+          if (keepId) reusedIds.add(keepId);
+          return {
+            org_id: ctx.orgId,
+            ...(keepId ? { id: keepId } : {}),
+            page_id: input.pageId,
+            sort_order: idx,
+            source_kind: item.sourceKind,
+            source_id: item.sourceKind === 'custom' ? null : (item.sourceId ?? null),
+            display_title: item.displayTitle,
+            description: item.description || null,
+            unit: item.unit || null,
+            media_file_id: item.mediaFileId ?? null,
+            unit_price: normalizeDecimal(item.unitPrice),
+            currency: item.currency,
+            vat_rate: item.vatRate,
+            max_qty: item.maxQty,
+            active: item.active,
+            created_by: userId,
+            updated_by: userId,
+            created_at: ctx.now,
+            updated_at: ctx.now,
+          };
+        }),
+      )
+      .execute();
+  }
 }
 
 // Replaces the ordered mini-catalog items (0..12) attached to a Landing Page (#12504, Wave G1).
@@ -702,121 +839,7 @@ export const landingPageCatalogSave = defineCommand({
       .executeTakeFirst();
     if (!existing) throw new DomainError('LANDING_PAGE_NOT_FOUND', 404, 'Không tìm thấy trang đích này');
 
-    const mediaIds = [...new Set(input.items.map((item) => item.mediaFileId).filter((id): id is string => Boolean(id)))];
-    for (const fileId of mediaIds) {
-      await assertHeroImage(ctx, fileId);
-    }
-
-    const presetIds = [...new Set(input.items.filter((i) => i.sourceKind === 'quote_preset' && i.sourceId).map((i) => (i.sourceId as string).toLowerCase()))];
-    if (presetIds.length > 0) {
-      let lookup: Awaited<ReturnType<CommandContext['query']>>;
-      try {
-        lookup = await ctx.query<QuotePreset[]>('crm.quote_preset.list', {
-          includeArchived: true,
-          ids: presetIds,
-          limit: presetIds.length,
-        });
-      } catch (error) {
-        if (isModuleOffError(error)) {
-          throw new DomainError('CATALOG_SOURCE_UNAVAILABLE', 422, 'Mô-đun CRM đang tắt nên chưa thể gắn mẫu báo giá vào danh mục bán hàng');
-        }
-        throw error;
-      }
-      if (lookup.status !== 'ok') {
-        throw new DomainError('CATALOG_SOURCE_UNAVAILABLE', 422, 'Mô-đun CRM chưa sẵn sàng nên chưa thể gắn mẫu báo giá');
-      }
-      const validSet = new Set((lookup.value as QuotePreset[]).map((p) => p.id.toLowerCase()));
-      for (const id of presetIds) {
-        if (!validSet.has(id)) {
-          throw new DomainError('CATALOG_SOURCE_NOT_FOUND', 404, 'Không tìm thấy mẫu báo giá được chọn trong doanh nghiệp');
-        }
-      }
-    }
-
-    const stockIds = [...new Set(input.items.filter((i) => i.sourceKind === 'stock_item' && i.sourceId).map((i) => (i.sourceId as string).toLowerCase()))];
-    if (stockIds.length > 0) {
-      let lookup: Awaited<ReturnType<CommandContext['query']>>;
-      try {
-        lookup = await ctx.query<StockItem[]>('finance.stock_item.list', { includeInactive: false, ids: stockIds });
-      } catch (error) {
-        if (isModuleOffError(error)) {
-          throw new DomainError('CATALOG_SOURCE_UNAVAILABLE', 422, 'Mô-đun Kế toán đang tắt nên chưa thể gắn mặt hàng kho vào danh mục bán hàng');
-        }
-        throw error;
-      }
-      if (lookup.status !== 'ok') {
-        throw new DomainError('CATALOG_SOURCE_UNAVAILABLE', 422, 'Mô-đun Kế toán chưa sẵn sàng nên chưa thể gắn mặt hàng kho');
-      }
-      const validSet = new Set((lookup.value as StockItem[]).filter((s) => s.active).map((s) => s.id.toLowerCase()));
-      for (const id of stockIds) {
-        if (!validSet.has(id)) {
-          throw new DomainError('CATALOG_SOURCE_NOT_FOUND', 404, 'Mặt hàng kho được chọn không tồn tại hoặc đã ngừng hoạt động');
-        }
-      }
-    }
-
-    const currencies = [...new Set(input.items.map((item) => item.currency))];
-    if (currencies.length > 0) {
-      const validCurrencies = await ctx.trx
-        .selectFrom('ludy_kernel.currency')
-        .select('code')
-        .where('code', 'in', currencies)
-        .execute();
-      const validSet = new Set(validCurrencies.map((c) => c.code));
-      for (const code of currencies) {
-        if (!validSet.has(code)) {
-          throw new DomainError('INVALID_CURRENCY', 422, 'Đơn vị tiền tệ không được hỗ trợ');
-        }
-      }
-    }
-
-    const ownedRows = await ctx.trx
-      .selectFrom('ludy_social.landing_page_catalog_item')
-      .select('id')
-      .where('org_id', '=', ctx.orgId)
-      .where('page_id', '=', input.pageId)
-      .execute();
-    const ownedIds = new Set(ownedRows.map((r) => r.id));
-    const reusedIds = new Set<string>();
-
-    await ctx.trx
-      .deleteFrom('ludy_social.landing_page_catalog_item')
-      .where('org_id', '=', ctx.orgId)
-      .where('page_id', '=', input.pageId)
-      .execute();
-
-    if (input.items.length > 0) {
-      await ctx.trx
-        .insertInto('ludy_social.landing_page_catalog_item')
-        .values(
-          input.items.map((item, idx) => {
-            const keepId = item.id && ownedIds.has(item.id) && !reusedIds.has(item.id) ? item.id : undefined;
-            if (keepId) reusedIds.add(keepId);
-            return {
-              org_id: ctx.orgId,
-              ...(keepId ? { id: keepId } : {}),
-              page_id: input.pageId,
-              sort_order: idx,
-              source_kind: item.sourceKind,
-              source_id: item.sourceKind === 'custom' ? null : (item.sourceId ?? null),
-              display_title: item.displayTitle,
-              description: item.description || null,
-              unit: item.unit || null,
-              media_file_id: item.mediaFileId ?? null,
-              unit_price: normalizeDecimal(item.unitPrice),
-              currency: item.currency,
-              vat_rate: item.vatRate,
-              max_qty: item.maxQty,
-              active: item.active,
-              created_by: userId,
-              updated_by: userId,
-              created_at: ctx.now,
-              updated_at: ctx.now,
-            };
-          }),
-        )
-        .execute();
-    }
+    await replaceCatalogItemsInTrx(ctx, { pageId: input.pageId, items: input.items, userId });
 
     const pagePatch: Record<string, unknown> = {
       updated_by: userId,
