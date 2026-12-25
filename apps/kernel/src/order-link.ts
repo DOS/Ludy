@@ -16,11 +16,12 @@ import {
   type OrderPublicDocument,
   type OrderReturnClaimPublicSubmitResult,
   type PublicOrderVietQr,
+  type PublicSalesOrderMilestone,
 } from '@ludy/kernel-contract';
 import { money, vietQrForBank } from '@ludy/l10n-vn';
 import { DomainError, type BlobStore, type Runtime } from '@ludy/kernel-runtime';
 import { publicPageAllowed, publicPageAllowedOrg } from './public-page-gate.ts';
-import { readLogoFile } from './quote-link.ts';
+import { readLogoFile, sanitizePublicMilestoneVietQr } from './quote-link.ts';
 
 export const ORDER_VIEWS_PER_MINUTE = 60;
 // Logo reads (a file read whole, at most QUOTE_LOGO_MAX_BYTES) in flight at once in a process.
@@ -114,14 +115,20 @@ export async function orderView(runtime: Runtime, body: unknown): Promise<OrderP
   if (!(await publicPageAllowed(runtime, { module: 'crm', kind: 'order_link' }, input.data.token))) return null;
   const raw = await runtime.orgless(async (db) => {
     const { rows } = await sql<{
-      page: (Omit<OrderPublicDocument, 'paymentCollection' | 'vietQr'> & { paymentCollection?: unknown; vietQr?: unknown }) | null;
+      page:
+        | (Omit<OrderPublicDocument, 'paymentCollection' | 'vietQr' | 'milestones'> & {
+            paymentCollection?: unknown;
+            vietQr?: unknown;
+            milestones?: Array<Omit<PublicSalesOrderMilestone, 'vietQr'> & { vietQr?: unknown }>;
+          })
+        | null;
     }>`
       SELECT ludy_crm.sales_order_link_view(${input.data.token}) AS page
     `.execute(db);
     return rows[0]?.page ?? null;
   });
   if (!raw) return null;
-  const { paymentCollection: rawPc, vietQr: rawVietQr, ...rest } = raw;
+  const { paymentCollection: rawPc, vietQr: rawVietQr, milestones: rawMilestones, ...rest } = raw;
   const orgId = await publicPageAllowedOrg(runtime, { module: 'crm', kind: 'order_link' }, input.data.token);
   const financeEntitled =
     orgId !== null && runtime.installed('finance') && (await runtime.appEntitled(orgId, 'finance').catch(() => false));
@@ -130,6 +137,9 @@ export async function orderView(runtime: Runtime, body: unknown): Promise<OrderP
       ...rest,
       paymentCollection: null,
       vietQr: null,
+      ...(Array.isArray(rawMilestones)
+        ? { milestones: rawMilestones.map(({ vietQr: _v, ...m }) => ({ ...m, vietQr: null })) }
+        : {}),
     };
   }
   const rawSanitizedPc = sanitizePublicPaymentCollection(rawPc);
@@ -146,10 +156,25 @@ export async function orderView(runtime: Runtime, body: unknown): Promise<OrderP
           status: rest.status,
           paymentStatus: rest.paymentStatus,
         });
+  const milestones: PublicSalesOrderMilestone[] | undefined = Array.isArray(rawMilestones)
+    ? rawMilestones.map(({ vietQr: mVietQr, ...m }) => ({
+        ...m,
+        vietQr:
+          rest.hasPartialCollection === true && m.status !== 'paid'
+            ? null
+            : sanitizePublicMilestoneVietQr(mVietQr, {
+                currency: rest.currency,
+                amount: m.amount,
+                orderStatus: rest.status,
+                status: m.status,
+              }),
+      }))
+    : undefined;
   return {
     ...rest,
     paymentCollection,
     vietQr,
+    ...(milestones ? { milestones } : {}),
   };
 }
 

@@ -34,6 +34,7 @@ import {
   type HrAssetView,
   type HrAssetWriteResult,
   type HrAddendumPdfResult,
+  type HrJobPayChangeStatus,
   type HrSelfAssetAcknowledgeResult,
   type HrSelfAssetView,
   type HrTimelineEvent,
@@ -61,6 +62,7 @@ import {
   requireActive,
   userOf,
 } from './employees.ts';
+import { rowHasPayChange } from './job-pay-changes.ts';
 import { STAFF_ROLES, resolveSelfEmployee, selfNotLinked } from './leave-requests.ts';
 import { hrManifest } from './manifest.ts';
 import { isoDate as iso } from './payroll-dates.ts';
@@ -104,31 +106,34 @@ export interface HrAddendumCheckSource {
   forbiddenTerms: string[];
 }
 
-export function mapAddendumView(row: {
-  id: string;
-  employee_id: string;
-  employment_id: string | null;
-  legal_entity_id: string;
-  addendum_number: string;
-  effective_on: Date | string;
-  change_summary: string;
-  previous_pay_rate: string | null;
-  new_pay_rate: string | null;
-  previous_title: string | null;
-  new_title: string | null;
-  status: HrAddendumStatus;
-  issued_at: Date | string | null;
-  voided_at: Date | string | null;
-  void_reason: string | null;
-  sign_envelope_id: string | null;
-  signed_pdf_file_id: string | null;
-  esign_status: HrAddendumEsignStatus | null;
-  synced_employment_id: string | null;
-  synced_at: Date | string | null;
-  created_by: string | null;
-  created_at: Date | string;
-  updated_at: Date | string;
-}): HrAddendumView {
+export function mapAddendumView(
+  row: {
+    id: string;
+    employee_id: string;
+    employment_id: string | null;
+    legal_entity_id: string;
+    addendum_number: string;
+    effective_on: Date | string;
+    change_summary: string;
+    previous_pay_rate: string | null;
+    new_pay_rate: string | null;
+    previous_title: string | null;
+    new_title: string | null;
+    status: HrAddendumStatus;
+    issued_at: Date | string | null;
+    voided_at: Date | string | null;
+    void_reason: string | null;
+    sign_envelope_id: string | null;
+    signed_pdf_file_id: string | null;
+    esign_status: HrAddendumEsignStatus | null;
+    synced_employment_id: string | null;
+    synced_at: Date | string | null;
+    created_by: string | null;
+    created_at: Date | string;
+    updated_at: Date | string;
+  },
+  linked?: { status: HrJobPayChangeStatus; hasPay: boolean } | null,
+): HrAddendumView {
   return {
     id: row.id,
     employeeId: row.employee_id,
@@ -150,6 +155,8 @@ export function mapAddendumView(row: {
     esignStatus: row.esign_status,
     syncedEmploymentId: row.synced_employment_id,
     syncedAt: isoTimestamp(row.synced_at),
+    linkedChangeStatus: linked?.status ?? null,
+    linkedChangeHasPay: linked?.hasPay ?? null,
     createdBy: row.created_by,
     createdAt: isoTimestamp(row.created_at) ?? '',
     updatedAt: isoTimestamp(row.updated_at) ?? '',
@@ -265,15 +272,24 @@ async function preReadAndLockAddendum(ctx: CommandContext, addendumId: string) {
   if (!preRead) throw addendumNotFound();
   await lockEmployeeErasure(ctx.trx, ctx.orgId, preRead.employee_id);
   await loadEmployee(ctx, preRead.employee_id);
+  // Canonical lock order matching job-pay-changes.ts and addendum-esign.ts:
+  // lockEmployeeErasure -> employee_lifecycle_change FOR UPDATE -> contract_addendum FOR UPDATE.
+  const linkedChange = await ctx.trx
+    .selectFrom('ludy_hr.employee_lifecycle_change')
+    .select(['id', 'status'])
+    .where('org_id', '=', ctx.orgId)
+    .where('contract_addendum_id', '=', addendumId)
+    .forUpdate()
+    .executeTakeFirst();
   const existing = await ctx.trx
     .selectFrom('ludy_hr.contract_addendum')
-    .select(['id', 'employee_id', 'addendum_number', 'status', 'synced_employment_id'])
+    .select(['id', 'employee_id', 'addendum_number', 'status', 'esign_status', 'synced_employment_id'])
     .where('org_id', '=', ctx.orgId)
     .where('id', '=', addendumId)
     .forUpdate()
     .executeTakeFirst();
   if (!existing) throw addendumNotFound();
-  return existing;
+  return { ...existing, linkedChangeStatus: linkedChange?.status ?? null };
 }
 
 async function preReadAndLockAsset(ctx: CommandContext, assetId: string) {
@@ -314,7 +330,35 @@ export const addendumList = defineQuery({
       .orderBy('created_at', 'desc')
       .limit(200)
       .execute();
-    return rows.map(mapAddendumView);
+    const linkedByAddendumId = new Map<string, { status: HrJobPayChangeStatus; hasPay: boolean }>();
+    if (rows.length > 0) {
+      const linkedRows = await ctx.trx
+        .selectFrom('ludy_hr.employee_lifecycle_change')
+        .select([
+          'contract_addendum_id',
+          'status',
+          'previous_pay_basis',
+          'new_pay_basis',
+          'previous_base_wage',
+          'new_base_wage',
+          'previous_hourly_rate',
+          'new_hourly_rate',
+          'previous_piece_rate',
+          'new_piece_rate',
+        ])
+        .where('org_id', '=', ctx.orgId)
+        .where('contract_addendum_id', 'in', rows.map((r) => r.id))
+        .execute();
+      for (const lc of linkedRows) {
+        if (lc.contract_addendum_id !== null) {
+          linkedByAddendumId.set(lc.contract_addendum_id, {
+            status: lc.status as HrJobPayChangeStatus,
+            hasPay: rowHasPayChange(lc),
+          });
+        }
+      }
+    }
+    return rows.map((row) => mapAddendumView(row, linkedByAddendumId.get(row.id) ?? null));
   },
 });
 
@@ -564,11 +608,15 @@ export const addendumVoid = defineCommand({
     if (existing.status === 'voided') {
       throw new DomainError('HR_ADDENDUM_ALREADY_VOIDED', 409, 'Phụ lục này đã bị hủy trước đó');
     }
-    if (existing.synced_employment_id !== null) {
+    if (
+      existing.synced_employment_id !== null ||
+      (existing.esign_status === 'completed' &&
+        (existing.linkedChangeStatus === 'scheduled' || existing.linkedChangeStatus === 'applied'))
+    ) {
       throw new DomainError(
         'HR_ADDENDUM_SYNCED_IMMUTABLE',
         409,
-        'Phụ lục này đã đồng bộ vào hợp đồng lương, không thể hủy',
+        'Phụ lục này đã ký hoàn tất hoặc đã đồng bộ vào hợp đồng lương, không thể hủy',
       );
     }
 

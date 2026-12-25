@@ -12,6 +12,12 @@ import {
   PROJECT_PROOF_REVISION_MAX_BYTES,
   PROJECT_PROOF_REVISION_NOTES_MAX,
   PROJECT_PROOF_REVISION_PAGE_COUNT_MAX,
+  PROJECT_PUNCH_ITEM_PHOTO_ALLOWED_MIMES,
+  PROJECT_PUNCH_ITEM_PHOTO_CAPTION_MAX,
+  PROJECT_PUNCH_ITEM_PHOTO_FILENAME_MAX,
+  PROJECT_PUNCH_ITEM_PHOTO_KINDS_CONTRACT,
+  PROJECT_PUNCH_ITEM_PHOTO_MAX_BYTES,
+  PROJECT_PUNCH_ITEM_PHOTOS_MAX_PER_ITEM,
   PROJECT_SITE_LOG_PHOTO_ALLOWED_MIMES,
   PROJECT_SITE_LOG_PHOTO_CAPTION_MAX,
   PROJECT_SITE_LOG_PHOTO_FILENAME_MAX,
@@ -23,6 +29,9 @@ import {
   type ProjectCommsAttachmentItem,
   type ProjectProofAllowedMime,
   type ProjectProofRevisionUploadResult,
+  type ProjectPunchItemPhotoAllowedMime,
+  type ProjectPunchItemPhotoKindContract,
+  type ProjectPunchItemPhotoMutateResult,
   type ProjectSiteLogPhotoAllowedMime,
   type ProjectSiteLogPhotoKind,
   type ProjectSiteLogPhotoUploadResult,
@@ -31,6 +40,7 @@ import {
 import type {
   ProjectCommsAttachmentDownloadMeta,
   ProjectProofRevisionDownloadMeta,
+  ProjectPunchItemPhotoDownloadMeta,
   ProjectSiteLogPhotoDownloadMeta,
   ProjectTaskAttachmentDownloadMeta,
 } from '@ludy/mod-projects';
@@ -820,6 +830,207 @@ export async function handleProjectSiteLogPhotoDownload(deps: {
   } catch (error) {
     if (error instanceof BlobNotFoundError) {
       throw new DomainError('PROJECT_SITE_LOG_PHOTO_NOT_FOUND', 404, 'Không tìm thấy ảnh nhật ký công trường này');
+    }
+    throw error;
+  }
+
+  return new Response(new Uint8Array(bytes), {
+    status: 200,
+    headers: {
+      'content-type': meta.contentType,
+      'content-length': String(bytes.byteLength),
+      'content-disposition': formatAttachmentContentDisposition(meta.filename, 'attachment'),
+      'content-security-policy': PROJECT_ATTACHMENT_CSP,
+      'x-content-type-options': 'nosniff',
+      'cache-control': 'private, no-store',
+      'referrer-policy': 'no-referrer',
+      'x-robots-tag': 'noindex',
+    },
+  });
+}
+
+const PUNCH_PHOTO_ALLOWED_MIME_SET = new Set<string>(PROJECT_PUNCH_ITEM_PHOTO_ALLOWED_MIMES);
+const PUNCH_PHOTO_KIND_SET = new Set<string>(PROJECT_PUNCH_ITEM_PHOTO_KINDS_CONTRACT);
+
+function safePunchPhotoFilename(
+  rawName: string,
+  contentType: ProjectPunchItemPhotoAllowedMime,
+): string {
+  const canonicalExt = SITE_LOG_PHOTO_MIME_EXTENSIONS[contentType] ?? 'jpg';
+  const sanitized = sanitizeAttachmentFilename(rawName, contentType, PROJECT_PUNCH_ITEM_PHOTO_FILENAME_MAX);
+  const dot = sanitized.lastIndexOf('.');
+  const rawBase = dot > 0 ? sanitized.slice(0, dot) : sanitized;
+  const maxBaseLen = Math.max(1, PROJECT_PUNCH_ITEM_PHOTO_FILENAME_MAX - canonicalExt.length - 1);
+  const base = (rawBase.replace(/\.+$/g, '') || 'anh-nghiem-thu').slice(0, maxBaseLen);
+  return `${base}.${canonicalExt}`;
+}
+
+export async function handleProjectPunchItemPhotoUpload(deps: {
+  runtime: Runtime;
+  store: BlobStore;
+  user: AuthUser;
+  orgId: string;
+  projectId: string;
+  punchItemId: string;
+  req: Request;
+}): Promise<ProjectPunchItemPhotoMutateResult> {
+  if (deps.user.extension) {
+    throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được dùng cho việc này', {
+      rule: 'extension_scope',
+    });
+  }
+  if (!UUID_RE.test(deps.projectId) || !UUID_RE.test(deps.punchItemId)) {
+    throw new DomainError('PROJECT_PUNCH_ITEM_NOT_FOUND', 404, 'Không tìm thấy hạng mục lỗi này trong dự án');
+  }
+  const projectId = deps.projectId.toLowerCase();
+  const punchItemId = deps.punchItemId.toLowerCase();
+
+  // Verify project/punch-item visibility, lock status, photo cap, and write permission BEFORE reading upload bytes.
+  const precheck = await deps.runtime.query<{
+    canEdit: boolean;
+    item: { status: string };
+    photos: ReadonlyArray<unknown>;
+  }>(
+    'projects.punch_item.get',
+    { projectId, punchItemId },
+    { actor: actorOf(deps.user), orgId: deps.orgId },
+  );
+  if (precheck.item.status === 'verified' || precheck.item.status === 'waived') {
+    throw new DomainError(
+      'PROJECT_PUNCH_ITEM_LOCKED',
+      409,
+      'Không thể thêm ảnh vào hạng mục đã nghiệm thu hoặc đã miễn trừ',
+    );
+  }
+  if (!precheck.canEdit) {
+    throw new DomainError(
+      'FORBIDDEN',
+      403,
+      'Bạn không có quyền tải ảnh lên hạng mục lỗi này',
+    );
+  }
+  if (precheck.photos.length >= PROJECT_PUNCH_ITEM_PHOTOS_MAX_PER_ITEM) {
+    throw new DomainError(
+      'PROJECT_PUNCH_ITEM_PHOTO_LIMIT',
+      409,
+      `Mỗi hạng mục lỗi chỉ đính kèm tối đa ${PROJECT_PUNCH_ITEM_PHOTOS_MAX_PER_ITEM} ảnh`,
+    );
+  }
+
+  const { bytes, rawName, declaredType, formFields } = await readAttachmentUploadRequest(
+    deps.req,
+    PROJECT_PUNCH_ITEM_PHOTO_MAX_BYTES,
+  );
+  const classified = classifyAttachmentBytes(bytes, rawName, declaredType);
+  if (!PUNCH_PHOTO_ALLOWED_MIME_SET.has(classified.contentType)) {
+    throw new DomainError(
+      'UNSUPPORTED_FILE_TYPE',
+      415,
+      'Chỉ chấp nhận ảnh PNG, JPEG hoặc WebP cho ảnh nghiệm thu',
+    );
+  }
+  const contentType = classified.contentType as ProjectPunchItemPhotoAllowedMime;
+  const filename = safePunchPhotoFilename(rawName, contentType);
+
+  const rawKind = (formFields?.kind ?? deps.req.headers.get('x-punch-photo-kind') ?? 'before')
+    .trim()
+    .toLowerCase();
+  if (!PUNCH_PHOTO_KIND_SET.has(rawKind)) {
+    throw new DomainError('VALIDATION', 422, 'Loại ảnh nghiệm thu không hợp lệ');
+  }
+  const kind = rawKind as ProjectPunchItemPhotoKindContract;
+
+  const rawCaption = formFields?.caption ?? deps.req.headers.get('x-punch-photo-caption') ?? '';
+  let caption = rawCaption.trim();
+  if (formFields?.caption === undefined && caption.length > 0) {
+    try {
+      caption = decodeURIComponent(caption).trim();
+    } catch {
+      // Keep raw trimmed header if not percent-encoded.
+    }
+  }
+  if (caption.includes('\u0000') || caption.length > PROJECT_PUNCH_ITEM_PHOTO_CAPTION_MAX) {
+    throw new DomainError('VALIDATION', 422, 'Chú thích ảnh nghiệm thu không hợp lệ');
+  }
+
+  const cleanedBytes = stripSiteLogPhotoMetadata(bytes, contentType);
+  if (cleanedBytes.byteLength > PROJECT_PUNCH_ITEM_PHOTO_MAX_BYTES) {
+    throw new DomainError('TOO_LARGE', 413, 'Ảnh nghiệm thu vượt quá dung lượng tối đa 10 MB');
+  }
+  const sha256 = sha256Hex(cleanedBytes);
+  const photoId = randomUUID();
+  const storageKey = projectTaskAttachmentKey(deps.orgId, photoId);
+
+  // Per-org daily upload cap (#7263): admit before writing the isolated punch photo blob.
+  await deps.runtime.execute(
+    'kernel.file.upload.admit',
+    { sizeBytes: cleanedBytes.byteLength },
+    { actor: actorOf(deps.user), orgId: deps.orgId },
+  );
+
+  await deps.store.put(storageKey, cleanedBytes, contentType);
+  let created: ProjectPunchItemPhotoMutateResult;
+  try {
+    created = await deps.runtime.execute<ProjectPunchItemPhotoMutateResult>(
+      'projects.punch_item.photo_attach',
+      {
+        photoId,
+        projectId,
+        punchItemId,
+        kind,
+        storageKey,
+        caption,
+        filename,
+        contentType,
+        sizeBytes: cleanedBytes.byteLength,
+        sha256,
+      },
+      { actor: actorOf(deps.user), orgId: deps.orgId },
+    );
+  } catch (error) {
+    await deps.store.delete(storageKey).catch((cleanupErr: unknown) => {
+      console.error(
+        '[project-attachments] failed to roll back uploaded punch item photo blob',
+        cleanupErr instanceof Error ? cleanupErr.name : 'error',
+      );
+    });
+    throw error;
+  }
+
+  return created;
+}
+
+export async function handleProjectPunchItemPhotoDownload(deps: {
+  runtime: Runtime;
+  store: BlobStore;
+  user: AuthUser;
+  orgId: string;
+  photoId: string;
+}): Promise<Response> {
+  if (deps.user.extension) {
+    throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được dùng cho việc này', {
+      rule: 'extension_scope',
+    });
+  }
+  if (!UUID_RE.test(deps.photoId)) {
+    throw new DomainError('PROJECT_PUNCH_ITEM_PHOTO_NOT_FOUND', 404, 'Không tìm thấy ảnh nghiệm thu này');
+  }
+  const meta = await deps.runtime.query<ProjectPunchItemPhotoDownloadMeta>(
+    'projects.punch_item.photo_download_meta',
+    { photoId: deps.photoId.toLowerCase() },
+    { actor: actorOf(deps.user), orgId: deps.orgId },
+  );
+
+  let bytes: Uint8Array;
+  try {
+    bytes = await readVerified(
+      deps.store,
+      { key: meta.storageKey, generation: null, sha256: meta.sha256 },
+      PROJECT_PUNCH_ITEM_PHOTO_MAX_BYTES,
+    );
+  } catch (error) {
+    if (error instanceof BlobNotFoundError) {
+      throw new DomainError('PROJECT_PUNCH_ITEM_PHOTO_NOT_FOUND', 404, 'Không tìm thấy ảnh nghiệm thu này');
     }
     throw error;
   }

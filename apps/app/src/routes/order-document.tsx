@@ -243,7 +243,10 @@ function OrderDocumentView({ token }: { token: string | null }) {
   const vietQr = doc.vietQr;
   const vietQrSvg = vietQr && vietQr.status === 'pending' && vietQr.qrData ? safeQrSvgPath(vietQr.qrData, 2) : null;
   const showVietQr = Boolean(isPayable && !isPaid && !isAwaitingConfirm && !showPc && vietQr && vietQr.status === 'pending' && vietQrSvg?.ok);
-  const showBankNoteFallback = Boolean(isPayable && !isPaid && !isAwaitingConfirm && !hasPartialCollection && !showPc && !showVietQr && (doc.seller.bankNote || doc.paymentCode));
+  const milestones = doc.milestones ?? [];
+  const milestoneSummary = doc.milestoneSummary ?? null;
+  const hasMilestones = milestones.length > 0 && milestoneSummary !== null;
+  const showBankNoteFallback = Boolean(isPayable && !isPaid && !isAwaitingConfirm && !hasPartialCollection && !showPc && !showVietQr && !hasMilestones && (doc.seller.bankNote || doc.paymentCode));
   const phoneDial = doc.seller.phone ? dialOf(doc.seller.phone) : null;
   const phoneZalo = doc.seller.phone ? zaloOf(doc.seller.phone) : null;
   const sellerMail = doc.seller.email ? mailOf(doc.seller.email) : null;
@@ -367,6 +370,147 @@ function OrderDocumentView({ token }: { token: string | null }) {
               {doc.paymentCode && (
                 <p className="text-xs font-mono text-muted-foreground">
                   {t('payment.transferCodeLabel')}: {doc.paymentCode}
+                </p>
+              )}
+            </div>
+          ) : hasMilestones && milestoneSummary ? (
+            <div className="space-y-3 rounded-lg border border-border bg-muted/20 p-4" data-testid="order-document-milestones">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="font-semibold text-foreground">
+                  {t('payment.milestonesProgress', {
+                    paid: money(milestoneSummary.paidAmount),
+                    total: money(doc.total),
+                    paidCount: String(milestoneSummary.paidCount),
+                    count: String(milestoneSummary.count),
+                  })}
+                </span>
+                <span className="tabular-nums text-muted-foreground">
+                  {t('payment.milestonesRemaining', { remaining: money(milestoneSummary.remainingAmount) })}
+                </span>
+              </div>
+              {milestoneSummary.nextUnpaidPosition === null && (
+                <p className="text-xs text-muted-foreground">{t('payment.milestonesSettledNote')}</p>
+              )}
+              <ol className="space-y-2.5">
+                {milestones.map((m) => {
+                  const mQr = m.vietQr;
+                  const mQrSvg = mQr && mQr.status === 'pending' && mQr.qrData ? safeQrSvgPath(mQr.qrData, 2) : null;
+                  const showMilestoneQr = Boolean(isPayable && !isAwaitingConfirm && mQr && mQr.status === 'pending' && mQrSvg?.ok);
+                  return (
+                    <li
+                      key={m.position}
+                      className="space-y-2.5 rounded-md border border-border bg-background p-3 text-xs"
+                      data-testid={`order-document-milestone-${m.position}`}
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="space-y-0.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-medium text-foreground">
+                              #{m.position} · {m.label}
+                            </span>
+                            {m.percent && <span className="text-muted-foreground">({m.percent}%)</span>}
+                            <Badge variant={m.status === 'paid' ? 'success' : m.status === 'waived' ? 'secondary' : 'outline'}>
+                              {t(`payment.milestoneStatus.${m.status}`)}
+                            </Badge>
+                          </div>
+                          {m.dueDate && (
+                            <p className="text-muted-foreground">
+                              {t('payment.milestoneDueOn', { date: f.date(m.dueDate) })}
+                            </p>
+                          )}
+                        </div>
+                        <span className="font-semibold tabular-nums text-foreground">{money(m.amount)}</span>
+                      </div>
+                      {showMilestoneQr && mQr && mQrSvg && mQrSvg.ok && (
+                        <div
+                          className="grid gap-4 border-t border-border/70 pt-3 sm:grid-cols-[auto_1fr]"
+                          data-testid={`order-document-milestone-vietqr-${m.position}`}
+                        >
+                          <div className="flex flex-col items-center gap-1.5">
+                            <div className="w-fit rounded-lg border border-border bg-image-surface p-2 text-foreground dark:text-background">
+                              <svg
+                                viewBox={mQrSvg.viewBox}
+                                className="h-40 w-40"
+                                role="img"
+                                aria-label={t('payment.qrAria')}
+                                shapeRendering="crispEdges"
+                              >
+                                <path d={mQrSvg.d} fill="currentColor" />
+                              </svg>
+                            </div>
+                            <span className="text-xs text-muted-foreground">{t('payment.scanHint')}</span>
+                          </div>
+                          <div className="space-y-2">
+                            <p className="font-medium text-foreground">
+                              {t('payment.milestoneNextQrTitle', { n: String(m.position), label: m.label })}
+                            </p>
+                            <dl className="space-y-1.5">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <dt className="text-muted-foreground">{t('payment.amountLabel')}</dt>
+                                <dd className="flex items-center gap-2">
+                                  <span className="font-semibold tabular-nums text-foreground">{money(mQr.amount)}</span>
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    className={PHONE_TARGET}
+                                    onClick={() => void handleCopy(mQr.amount, 'copiedAmount')}
+                                  >
+                                    {t('copy.button')}
+                                  </Button>
+                                </dd>
+                              </div>
+                              {mQr.bankCode && (
+                                <div className="flex flex-wrap justify-between gap-2">
+                                  <dt className="text-muted-foreground">{t('payment.bankLabel')}</dt>
+                                  <dd className="font-medium text-foreground">{mQr.bankCode}</dd>
+                                </div>
+                              )}
+                              {mQr.accountNumber && (
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <dt className="text-muted-foreground">{t('payment.accountLabel')}</dt>
+                                  <dd className="flex items-center gap-2">
+                                    <span className="font-mono font-medium text-foreground">{mQr.accountNumber}</span>
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="outline"
+                                      className={PHONE_TARGET}
+                                      onClick={() => void handleCopy(mQr.accountNumber as string, 'copiedAccount')}
+                                    >
+                                      {t('copy.button')}
+                                    </Button>
+                                  </dd>
+                                </div>
+                              )}
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <dt className="text-muted-foreground">{t('payment.transferCodeLabel')}</dt>
+                                <dd className="flex items-center gap-2">
+                                  <span className="font-mono font-semibold text-foreground" data-testid={`order-document-milestone-code-${m.position}`}>
+                                    {mQr.transferCode}
+                                  </span>
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    className={PHONE_TARGET}
+                                    onClick={() => void handleCopy(mQr.transferCode, 'copiedCode')}
+                                  >
+                                    {t('copy.button')}
+                                  </Button>
+                                </dd>
+                              </div>
+                            </dl>
+                          </div>
+                        </div>
+                      )}
+                    </li>
+                  );
+                })}
+              </ol>
+              {doc.seller.bankNote && (
+                <p className="whitespace-pre-line border-t border-border/70 pt-2 text-xs text-muted-foreground">
+                  {doc.seller.bankNote}
                 </p>
               )}
             </div>

@@ -699,10 +699,12 @@ export const EMPTY_LIVE_MARKER_SESSION_SNAPSHOT: LiveMarkerSessionSnapshot = Obj
 interface LiveMarkerBeforeAppendGuard {
   readonly previousUpdatedAt?: string | null | undefined;
   readonly expectedBaseBody?: string | undefined;
+  readonly skipRebase?: boolean | undefined;
   readonly flushDeferred?: (
     () => Promise<{
       readonly previousUpdatedAt?: string | null | undefined;
       readonly expectedBaseBody?: string | undefined;
+      readonly skipRebase?: boolean | undefined;
     }>
   ) | undefined;
   readonly release: () => void;
@@ -876,6 +878,7 @@ export function createLiveMarkerSessionManager(
             !hasLiveMarkerErrorCode(item.priorError, 'NOTES_TOO_LONG');
           let previousUpdatedAt: string | null | undefined;
           let expectedBaseBody: string | undefined;
+          let guardSkipRebase = false;
           if (options.beforeAppend) {
             guard = await options.beforeAppend(job, { skipFlush: shouldProbeFirst });
             if (sessions.get(entry.scopeKey) !== entry || !options.isScopeValid(entry)) {
@@ -886,6 +889,7 @@ export function createLiveMarkerSessionManager(
               previousUpdatedAt = guard.previousUpdatedAt;
             }
             expectedBaseBody = guard.expectedBaseBody;
+            guardSkipRebase = guard.skipRebase === true;
           }
           let resolvedUpdatedAt: string | null = null;
           if (shouldProbeFirst && options.checkAlreadyPersisted) {
@@ -910,6 +914,7 @@ export function createLiveMarkerSessionManager(
               }
               previousUpdatedAt = Object.hasOwn(flushed, 'previousUpdatedAt') ? flushed.previousUpdatedAt : undefined;
               expectedBaseBody = flushed.expectedBaseBody;
+              guardSkipRebase = flushed.skipRebase === true;
             }
             try {
               const res = await options.runAppend(job);
@@ -939,6 +944,7 @@ export function createLiveMarkerSessionManager(
             }
           }
           let verifiedPreviousUpdatedAt: string | null | undefined = previousUpdatedAt;
+          let skipRebase = guardSkipRebase;
           if (
             verifiedPreviousUpdatedAt !== undefined &&
             typeof expectedBaseBody === 'string' &&
@@ -957,6 +963,7 @@ export function createLiveMarkerSessionManager(
             if (!matched) {
               // Another tab or process modified the note between load and append (or verification stayed unreachable): never rebase blindly.
               verifiedPreviousUpdatedAt = undefined;
+              skipRebase = true;
             }
           }
           entry.inFlight = false;
@@ -976,6 +983,7 @@ export function createLiveMarkerSessionManager(
             line,
             updatedAt: resolvedUpdatedAt,
             ...(verifiedPreviousUpdatedAt !== undefined ? { previousUpdatedAt: verifiedPreviousUpdatedAt } : {}),
+            ...(skipRebase ? { skipRebase: true } : {}),
           };
           options.onAppended?.(detail);
         } catch (error) {
@@ -1137,6 +1145,7 @@ export interface MeetingLiveMarkerAppendedDetail {
   readonly line: string;
   readonly updatedAt: string;
   readonly previousUpdatedAt?: string | null | undefined;
+  readonly skipRebase?: boolean | undefined;
 }
 
 interface LiveScratchpadCoordinator {

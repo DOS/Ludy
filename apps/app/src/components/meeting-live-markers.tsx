@@ -90,6 +90,7 @@ const liveMarkerSessionManager = createLiveMarkerSessionManager({
     const runFlush = async (): Promise<{
       readonly previousUpdatedAt?: string | null | undefined;
       readonly expectedBaseBody?: string | undefined;
+      readonly skipRebase?: boolean | undefined;
     }> => {
       const flushed = await coordinator.flushBeforeMarkerAppend();
       if (flushed.dirtyFailed) {
@@ -104,7 +105,7 @@ const liveMarkerSessionManager = createLiveMarkerSessionManager({
             previousUpdatedAt: flushed.serverUpdatedAt ?? null,
             ...(typeof flushed.expectedBaseBody === 'string' ? { expectedBaseBody: flushed.expectedBaseBody } : {}),
           }
-        : {};
+        : { skipRebase: true };
     };
     if (opts?.skipFlush) {
       const baseline = coordinator.readBaselineForMarkerAppend();
@@ -114,7 +115,7 @@ const liveMarkerSessionManager = createLiveMarkerSessionManager({
               previousUpdatedAt: baseline.serverUpdatedAt ?? null,
               expectedBaseBody: baseline.expectedBaseBody,
             }
-          : {}),
+          : { skipRebase: true }),
         flushDeferred: runFlush,
         release,
       };

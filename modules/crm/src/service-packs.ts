@@ -63,6 +63,7 @@ import { money } from '@ludy/l10n-vn';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { ensureStages } from './deals.ts';
 import { loadOrgBaseCurrency } from './org-currency.ts';
+import { resolveCanonicalPartyClusterIds } from './party-cluster.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const STAFF: readonly MemberRole[] = ['owner', 'admin', 'member'];
@@ -875,14 +876,13 @@ export async function findEligiblePackForBookingInTrx(
 ): Promise<string | null> {
   const canonicalId = await resolveCanonicalPartyForRead(ctx, partyId);
   if (!canonicalId) return null;
+  const clusterIds = await resolveCanonicalPartyClusterIds(ctx, canonicalId);
+  if (clusterIds.length === 0) return null;
   const res = await sql<{ id: string }>`
     SELECT sp.id
     FROM ludy_crm.customer_service_pack sp
-    JOIN ludy_kernel.party p
-      ON p.org_id = sp.org_id
-     AND p.id = sp.party_id
     WHERE sp.org_id = ${ctx.orgId}::uuid
-      AND COALESCE(p.duplicate_of, p.id) = ${canonicalId}::uuid
+      AND sp.party_id = ANY(${clusterIds}::uuid[])
       AND sp.status = 'active'
       AND sp.remaining_sessions > 0
       AND (sp.expires_at IS NULL OR sp.expires_at > ${ctx.now}::timestamptz)
@@ -1294,10 +1294,14 @@ export const servicePackList = defineQuery({
   access: ALL,
   handler: async (ctx, input): Promise<ServicePackListResult> => {
     const limit = input.limit ?? SERVICE_PACK_LIST_MAX;
-    let canonicalPartyId: string | null = null;
+    let partyClusterIds: string[] | null = null;
     if (input.partyId) {
-      canonicalPartyId = await resolveCanonicalPartyForRead(ctx, input.partyId);
+      const canonicalPartyId = await resolveCanonicalPartyForRead(ctx, input.partyId);
       if (!canonicalPartyId) {
+        return zServicePackListResult.parse({ packs: [], attentionCount: 0 });
+      }
+      partyClusterIds = await resolveCanonicalPartyClusterIds(ctx, canonicalPartyId);
+      if (partyClusterIds.length === 0) {
         return zServicePackListResult.parse({ packs: [], attentionCount: 0 });
       }
     }
@@ -1306,7 +1310,7 @@ export const servicePackList = defineQuery({
     const nowMs = now.getTime();
     const expiringCutoff = new Date(nowMs + SERVICE_PACK_EXPIRING_SOON_DAYS * DAY_MS);
     const partyClause =
-      canonicalPartyId !== null ? sql`AND COALESCE(p.duplicate_of, sp.party_id) = ${canonicalPartyId}::uuid` : sql``;
+      partyClusterIds !== null ? sql`AND sp.party_id = ANY(${partyClusterIds}::uuid[])` : sql``;
     const activeClause = sql`AND sp.status = 'active' AND sp.remaining_sessions > 0 AND (sp.expires_at IS NULL OR sp.expires_at > ${now}::timestamptz)`;
     const attentionClause = sql`AND sp.status = 'active' AND sp.remaining_sessions > 0 AND (sp.expires_at IS NULL OR sp.expires_at > ${now}::timestamptz) AND (sp.remaining_sessions <= GREATEST(2, pg_catalog.ceil(sp.total_sessions * 0.2))::int OR (sp.expires_at IS NOT NULL AND sp.expires_at <= ${expiringCutoff}::timestamptz))`;
     const filterClause =
@@ -1374,9 +1378,6 @@ export const servicePackList = defineQuery({
       sql<{ count: string }>`
         SELECT pg_catalog.count(*)::text AS count
         FROM ludy_crm.customer_service_pack sp
-        LEFT JOIN ludy_kernel.party p
-          ON p.org_id = sp.org_id
-         AND p.id = sp.party_id
         WHERE sp.org_id = ${ctx.orgId}::uuid
           ${partyClause}
           ${attentionClause}
@@ -1608,21 +1609,22 @@ export const servicePackSendRenewal = defineCommand({
     let createdQuoteId: string | null = null;
     if (input.createQuote === true && money(pack.price).gt(0)) {
       let targetDealId: string | null = null;
-      const openDeal = await sql<{ id: string }>`
-        SELECT d.id
-        FROM ludy_crm.deal d
-        JOIN ludy_crm.pipeline_stage s
-          ON s.org_id = d.org_id
-         AND s.id = d.stage_id
-        JOIN ludy_kernel.party p
-          ON p.org_id = d.org_id
-         AND p.id = d.party_id
-        WHERE d.org_id = ${ctx.orgId}::uuid
-          AND COALESCE(p.duplicate_of, d.party_id) = ${party.canonicalId}::uuid
-          AND s.kind = 'open'
-        ORDER BY d.updated_at DESC
-        LIMIT 1
-      `.execute(ctx.trx);
+      const dealClusterIds = await resolveCanonicalPartyClusterIds(ctx, party.canonicalId);
+      const openDeal =
+        dealClusterIds.length === 0
+          ? { rows: [] as Array<{ id: string }> }
+          : await sql<{ id: string }>`
+              SELECT d.id
+              FROM ludy_crm.deal d
+              JOIN ludy_crm.pipeline_stage s
+                ON s.org_id = d.org_id
+               AND s.id = d.stage_id
+              WHERE d.org_id = ${ctx.orgId}::uuid
+                AND d.party_id = ANY(${dealClusterIds}::uuid[])
+                AND s.kind = 'open'
+              ORDER BY d.updated_at DESC
+              LIMIT 1
+            `.execute(ctx.trx);
       targetDealId = openDeal.rows[0]?.id ?? null;
 
       if (!targetDealId) {
@@ -1717,10 +1719,14 @@ export const crmMcpServicePacks = defineQuery({
   handler: async (ctx, input): Promise<McpServicePacksResult> => {
     requireCompanyMcp(ctx.actor);
     const limit = input.limit ?? 50;
-    let canonicalPartyId: string | null = null;
+    let partyClusterIds: string[] | null = null;
     if (input.partyId) {
-      canonicalPartyId = await resolveCanonicalPartyForRead(ctx, input.partyId);
+      const canonicalPartyId = await resolveCanonicalPartyForRead(ctx, input.partyId);
       if (!canonicalPartyId) {
+        return zMcpServicePacksResult.parse({ packs: [], attentionCount: 0, tainted: true });
+      }
+      partyClusterIds = await resolveCanonicalPartyClusterIds(ctx, canonicalPartyId);
+      if (partyClusterIds.length === 0) {
         return zMcpServicePacksResult.parse({ packs: [], attentionCount: 0, tainted: true });
       }
     }
@@ -1729,7 +1735,7 @@ export const crmMcpServicePacks = defineQuery({
     const nowMs = now.getTime();
     const expiringCutoff = new Date(nowMs + SERVICE_PACK_EXPIRING_SOON_DAYS * DAY_MS);
     const partyClause =
-      canonicalPartyId !== null ? sql`AND pk.id = ${canonicalPartyId}::uuid` : sql``;
+      partyClusterIds !== null ? sql`AND sp.party_id = ANY(${partyClusterIds}::uuid[])` : sql``;
     const activeClause = sql`AND sp.status = 'active' AND sp.remaining_sessions > 0 AND (sp.expires_at IS NULL OR sp.expires_at > ${now}::timestamptz)`;
     const attentionClause = sql`AND sp.status = 'active' AND sp.remaining_sessions > 0 AND (sp.expires_at IS NULL OR sp.expires_at > ${now}::timestamptz) AND (sp.remaining_sessions <= GREATEST(2, pg_catalog.ceil(sp.total_sessions * 0.2))::int OR (sp.expires_at IS NOT NULL AND sp.expires_at <= ${expiringCutoff}::timestamptz))`;
     const filterClause =

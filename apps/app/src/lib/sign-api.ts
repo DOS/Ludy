@@ -815,6 +815,7 @@ export type PublicSignViewState =
       completedAt?: string | null;
       hasSealedPdf?: boolean;
       hasCertificate?: boolean;
+      sealedSha256?: string | null;
       hasCountersigner?: boolean;
       countersignerRoleLabel?: string | null;
       signers?: readonly SignPublicSignerProgress[];
@@ -1496,8 +1497,10 @@ export const signApi = {
     envelopeId: string,
     signerId: string,
     options?: { onlyIfNoFields?: boolean },
+    orgSlug?: string | null,
+    expectedSessionId?: string | null,
   ) =>
-    client.sign.signer.remove({
+    resolveScopedSignClient(orgSlug, expectedSessionId).sign.signer.remove({
       envelopeId,
       signerId,
       ...(options?.onlyIfNoFields !== undefined ? { onlyIfNoFields: options.onlyIfNoFields } : {}),
@@ -1624,11 +1627,18 @@ export const signApi = {
     expiresAt?: string | null | undefined;
   }): Promise<SignEnvelopeCreateRevisionResult> =>
     client.sign.envelope.create_revision({ ...input, idempotencyKey: crypto.randomUUID() }),
-  duplicateEnvelope: (input: {
-    envelopeId: string;
-    title?: string | undefined;
-  }): Promise<SignEnvelopeDuplicateResult> =>
-    client.sign.envelope.duplicate({ ...input, idempotencyKey: crypto.randomUUID() }),
+  duplicateEnvelope: (
+    input: {
+      envelopeId: string;
+      title?: string | undefined;
+    },
+    orgSlug?: string | null,
+    expectedSessionId?: string | null,
+  ): Promise<SignEnvelopeDuplicateResult> =>
+    resolveScopedSignClient(orgSlug, expectedSessionId).sign.envelope.duplicate({
+      ...input,
+      idempotencyKey: crypto.randomUUID(),
+    }),
   listEnvelopeComments: (envelopeId: string): Promise<{ comments: readonly SignEnvelopeCommentRecord[] }> =>
     client.sign.comment.list({ envelopeId }),
   replyEnvelopeComment: (input: {
@@ -3161,6 +3171,9 @@ export const publicSignApi = {
         completedAt: typeof raw.completedAt === 'string' ? raw.completedAt : null,
         hasSealedPdf: raw.hasSealedPdf === true,
         hasCertificate: raw.hasCertificate === true,
+        ...(typeof raw.sealedSha256 === 'string' && raw.sealedSha256.trim()
+          ? { sealedSha256: raw.sealedSha256.trim() }
+          : {}),
         ...(rawSigners && rawSigners.length > 0 ? { signers: rawSigners } : {}),
         deposit: normalizePublicDepositSummary(raw.deposit),
         ...(Array.isArray(raw.installments)
@@ -3472,6 +3485,7 @@ export type PublicDirectSignViewState =
       completedAt?: string | null;
       hasSealedPdf?: boolean;
       hasCertificate?: boolean;
+      sealedSha256?: string | null;
       hasCountersigner?: boolean;
       countersignerRoleLabel?: string | null;
       signers?: readonly SignPublicSignerProgress[];
@@ -3608,6 +3622,9 @@ function normalizePublicDirectView(raw: Record<string, unknown>): PublicDirectSi
       completedAt: typeof raw.completedAt === 'string' ? raw.completedAt : null,
       hasSealedPdf: raw.hasSealedPdf === true,
       hasCertificate: raw.hasCertificate === true,
+      ...(typeof raw.sealedSha256 === 'string' && raw.sealedSha256.trim()
+        ? { sealedSha256: raw.sealedSha256.trim() }
+        : {}),
       ...(typeof raw.hasCountersigner === 'boolean' ? { hasCountersigner: raw.hasCountersigner } : {}),
       ...(raw.countersignerRoleLabel !== undefined
         ? { countersignerRoleLabel: typeof raw.countersignerRoleLabel === 'string' ? raw.countersignerRoleLabel : null }

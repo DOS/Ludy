@@ -1500,6 +1500,13 @@ export type SocialLandingPageSubmissionStatus = (typeof SOCIAL_LANDING_PAGE_SUBM
 export type SocialLandingPageSubmissionKind = (typeof SOCIAL_LANDING_PAGE_SUBMISSION_KINDS)[number];
 export type SocialLandingPageCatalogSourceKind = (typeof SOCIAL_LANDING_PAGE_CATALOG_SOURCE_KINDS)[number];
 export type SocialLandingPageCatalogVatRate = (typeof SOCIAL_LANDING_PAGE_CATALOG_VAT_RATES)[number];
+// Offline-to-online campaign QR studio (#12630).
+export const SOCIAL_CAMPAIGN_QR_PLACEMENTS = ['counter_standee', 'packaging_card', 'flyer', 'menu', 'event_booth', 'other'] as const;
+export const SOCIAL_CAMPAIGN_QR_TARGET_KINDS = ['landing_page', 'bio_page', 'booking_page', 'feedback'] as const;
+export const SOCIAL_CAMPAIGN_QR_STATUSES = ['active', 'archived'] as const;
+export type SocialCampaignQrPlacement = (typeof SOCIAL_CAMPAIGN_QR_PLACEMENTS)[number];
+export type SocialCampaignQrTargetKind = (typeof SOCIAL_CAMPAIGN_QR_TARGET_KINDS)[number];
+export type SocialCampaignQrStatus = (typeof SOCIAL_CAMPAIGN_QR_STATUSES)[number];
 // BYO social listening & review connector enums (#9894).
 export const SOCIAL_LISTENING_SOURCE_KINDS = ['webhook', 'mcp', 'rss', 'owned_mentions'] as const;
 export const SOCIAL_LISTENING_INGEST_CHANNELS = ['webhook', 'mcp_external', 'rss', 'owned_scan', 'manual'] as const;
@@ -1584,6 +1591,14 @@ export type SocialReportRunKind = (typeof SOCIAL_REPORT_RUN_KINDS)[number];
 export type SocialReportSection = (typeof SOCIAL_REPORT_SECTIONS)[number];
 export type SocialBannedWordLevel = (typeof SOCIAL_BANNED_WORD_LEVELS)[number];
 
+export type SocialCampaignQrTable = Refine<
+  G.SocialCampaignQrTable,
+  {
+    placement: SocialCampaignQrPlacement;
+    target_kind: SocialCampaignQrTargetKind;
+    status: Generated<SocialCampaignQrStatus>;
+  }
+>;
 export type SocialLandingPageTable = Refine<
   G.SocialLandingPageTable,
   {
@@ -1755,6 +1770,23 @@ export type CrmQuoteTable = Refine<
   }
 >;
 export type CrmQuoteLineTable = Refine<G.CrmQuoteLineTable, { kind: (typeof QUOTE_LINE_KINDS)[number]; actor_origin: Generated<ActorOrigin> }>;
+// Split-milestone payment schedule tranches on Quotes and Sales Orders (#12627, Wave H1).
+export const QUOTE_PAYMENT_MILESTONE_DUE_KINDS = ['on_acceptance', 'days_after_order', 'fixed_date'] as const;
+export type CrmQuotePaymentMilestoneTable = Refine<
+  G.CrmQuotePaymentMilestoneTable,
+  {
+    due_kind: Generated<(typeof QUOTE_PAYMENT_MILESTONE_DUE_KINDS)[number]>;
+  }
+>;
+export const SALES_ORDER_PAYMENT_MILESTONE_STATUSES = ['pending', 'paid', 'waived'] as const;
+export type CrmSalesOrderPaymentMilestoneTable = Refine<
+  G.CrmSalesOrderPaymentMilestoneTable,
+  {
+    status: Generated<(typeof SALES_ORDER_PAYMENT_MILESTONE_STATUSES)[number]>;
+    proposed_source: (typeof QUOTE_PAYMENT_PROPOSED_SOURCES)[number] | null;
+    dismissed_source: (typeof QUOTE_PAYMENT_PROPOSED_SOURCES)[number] | null;
+  }
+>;
 // The sales order of an accepted quote, direct chat-commerce order, or self-service landing-page order (#2696, #12121, #12504, ADR-0050).
 export const SALES_ORDER_STATUSES = ['pending_confirmation', 'confirmed', 'cancelled'] as const;
 export const QUOTE_ACCEPTED_VIA = ['chat', 'email', 'phone', 'in_person', 'other', 'esign', 'public_link'] as const;
@@ -4629,6 +4661,55 @@ export type ProjectsProjectMaterialReceiptTable = Refine<
   }
 >;
 
+export const PROJECT_PUNCH_ITEM_SEVERITIES = ['critical', 'major', 'minor'] as const;
+export type ProjectPunchItemSeverity = (typeof PROJECT_PUNCH_ITEM_SEVERITIES)[number];
+
+export const PROJECT_PUNCH_ITEM_STATUSES = [
+  'open',
+  'in_progress',
+  'ready_for_verify',
+  'verified',
+  'waived',
+] as const;
+export type ProjectPunchItemStatus = (typeof PROJECT_PUNCH_ITEM_STATUSES)[number];
+
+export type ProjectsProjectPunchItemsTable = Refine<
+  G.ProjectsProjectPunchItemsTable,
+  {
+    severity: Generated<ProjectPunchItemSeverity>;
+    status: Generated<ProjectPunchItemStatus>;
+  }
+>;
+
+export const PROJECT_PUNCH_ITEM_PHOTO_KINDS = ['before', 'after', 'verification'] as const;
+export type ProjectPunchItemPhotoKind = (typeof PROJECT_PUNCH_ITEM_PHOTO_KINDS)[number];
+
+export const PROJECT_PUNCH_ITEM_PHOTO_CONTENT_TYPES = [
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+] as const;
+export type ProjectPunchItemPhotoContentType =
+  (typeof PROJECT_PUNCH_ITEM_PHOTO_CONTENT_TYPES)[number];
+
+export type ProjectsProjectPunchItemPhotosTable = Refine<
+  G.ProjectsProjectPunchItemPhotosTable,
+  {
+    kind: Generated<ProjectPunchItemPhotoKind>;
+    content_type: ProjectPunchItemPhotoContentType | null;
+  }
+>;
+
+export const PROJECT_HANDOVER_STATUSES = ['draft', 'ready', 'signed', 'voided'] as const;
+export type ProjectHandoverStatus = (typeof PROJECT_HANDOVER_STATUSES)[number];
+
+export type ProjectsProjectHandoversTable = Refine<
+  G.ProjectsProjectHandoversTable,
+  {
+    status: Generated<ProjectHandoverStatus>;
+  }
+>;
+
 export const PORTAL_UPDATE_STATUSES = ['draft', 'published'] as const;
 export type PortalUpdateStatus = (typeof PORTAL_UPDATE_STATUSES)[number];
 
@@ -5463,6 +5544,7 @@ type Refined = Tables<{
   'ludy_crm.promo_redemption': CrmPromoRedemptionTable;
   'ludy_crm.quote': CrmQuoteTable;
   'ludy_crm.quote_line': CrmQuoteLineTable;
+  'ludy_crm.quote_payment_milestone': CrmQuotePaymentMilestoneTable;
   'ludy_crm.referral_conversion': CrmReferralConversionTable;
   'ludy_crm.referral_program': CrmReferralProgramTable;
   'ludy_crm.rep_style_profile': CrmRepStyleProfileTable;
@@ -5471,6 +5553,7 @@ type Refined = Tables<{
   'ludy_crm.sales_order': CrmSalesOrderTable;
   'ludy_crm.sales_order_delivery': CrmSalesOrderDeliveryTable;
   'ludy_crm.sales_order_line': CrmSalesOrderLineTable;
+  'ludy_crm.sales_order_payment_milestone': CrmSalesOrderPaymentMilestoneTable;
   'ludy_crm.sales_order_shipment': CrmSalesOrderShipmentTable;
   'ludy_crm.sales_target': CrmSalesTargetTable;
   'ludy_crm.service_pack_template': CrmServicePackTemplateTable;
@@ -5621,6 +5704,7 @@ type Refined = Tables<{
   'ludy_projects.project_expense': ProjectsProjectExpenseTable;
   'ludy_projects.project_goal': ProjectsProjectGoalTable;
   'ludy_projects.project_handover_pack': ProjectsProjectHandoverPackTable;
+  'ludy_projects.project_handovers': ProjectsProjectHandoversTable;
   'ludy_projects.project_issue_template': ProjectsProjectIssueTemplateTable;
   'ludy_projects.project_label': ProjectsProjectLabelTable;
   'ludy_projects.project_material_issue': ProjectsProjectMaterialIssueTable;
@@ -5629,6 +5713,8 @@ type Refined = Tables<{
   'ludy_projects.project_meta_field': ProjectsProjectMetaFieldTable;
   'ludy_projects.project_meta_field_value': G.ProjectsProjectMetaFieldValueTable;
   'ludy_projects.project_milestone': ProjectsProjectMilestoneTable;
+  'ludy_projects.project_punch_item_photos': ProjectsProjectPunchItemPhotosTable;
+  'ludy_projects.project_punch_items': ProjectsProjectPunchItemsTable;
   'ludy_projects.project_saved_view': ProjectsProjectSavedViewTable;
   'ludy_projects.project_site_log': ProjectsProjectSiteLogTable;
   'ludy_projects.project_site_log_photo': ProjectsProjectSiteLogPhotoTable;
@@ -5867,6 +5953,7 @@ type Refined = Tables<{
   'ludy_social.review_link': SocialReviewLinkTable;
   'ludy_social.account_snapshot': SocialAccountSnapshotTable;
   'ludy_social.external_import': SocialExternalImportTable;
+  'ludy_social.campaign_qr': SocialCampaignQrTable;
   'ludy_social.landing_page': SocialLandingPageTable;
   'ludy_social.landing_page_catalog_item': SocialLandingPageCatalogItemTable;
   'ludy_social.landing_page_submission': SocialLandingPageSubmissionTable;

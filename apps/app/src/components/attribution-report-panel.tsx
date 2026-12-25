@@ -424,6 +424,81 @@ export function AttributionReportPanel({ slug }: { slug: string }) {
           </Card>
         )}
 
+      {/* Offline QR Campaigns breakdown (#12630, Wave H4) */}
+      {report?.offlineQr &&
+        (report.offlineQr.activeCodes > 0 ||
+          report.offlineQr.totalScans > 0 ||
+          report.offlineQr.leads > 0 ||
+          report.offlineQr.wonDeals > 0) && (
+          <Card className="block space-y-3 p-4" data-testid="attribution-offline-qr-card">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="space-y-0.5">
+                <h3 className="text-sm font-semibold text-foreground">{t('offlineQr.title')}</h3>
+                <p className="text-xs text-subtle-foreground">{t('offlineQr.subtitle')}</p>
+              </div>
+              <Link
+                to="/$slug/social/qr-studio"
+                params={{ slug }}
+                className="inline-flex min-h-11 items-center text-sm text-link hover:underline md:min-h-9"
+              >
+                {t('offlineQr.openStudio')}
+              </Link>
+            </div>
+            <StatStrip columns={4}>
+              <StatCard label={t('offlineQr.activeCodes')} value={f.number(report.offlineQr.activeCodes)} />
+              <StatCard
+                label={t('offlineQr.totalScans')}
+                value={f.number(report.offlineQr.totalScans)}
+                hint={t('offlineQr.scanToLeadHint', { pct: `${report.offlineQr.scanToLeadPct}%` })}
+              />
+              <StatCard
+                label={t('offlineQr.leads')}
+                value={f.number(report.offlineQr.leads)}
+                hint={t('offlineQr.wonDealsHint', { count: f.number(report.offlineQr.wonDeals) })}
+              />
+              <StatCard
+                label={t('offlineQr.revenue')}
+                value={
+                  report.offlineQr.revenueByCurrency.length === 0 ? (
+                    t('dash')
+                  ) : (
+                    <div className="space-y-0.5">
+                      {report.offlineQr.revenueByCurrency.map((item) => (
+                        <div key={item.currency}>
+                          <MoneyText>{f.money(item.revenue, item.currency)}</MoneyText>
+                        </div>
+                      ))}
+                    </div>
+                  )
+                }
+              />
+            </StatStrip>
+            {report.offlineQr.topCampaigns.length > 0 && (
+              <div className="space-y-1.5">
+                <p className="text-xs font-medium text-muted-foreground">{t('offlineQr.topCampaignsHeading')}</p>
+                <ul className="divide-y divide-border rounded-lg border border-border text-xs">
+                  {report.offlineQr.topCampaigns.map((camp) => (
+                    <li
+                      key={camp.utmCampaign}
+                      className="flex flex-wrap items-center justify-between gap-2 px-3 py-2"
+                    >
+                      <div className="min-w-0">
+                        <span className="font-medium text-foreground">{camp.name}</span>{' '}
+                        <span className="font-mono text-subtle-foreground">({camp.utmCampaign})</span>
+                      </div>
+                      <div className="flex items-center gap-3 tabular-nums text-muted-foreground">
+                        <span>{t('offlineQr.rowScans', { count: f.number(camp.scans) })}</span>
+                        <span>{t('offlineQr.rowLeads', { count: f.number(camp.leads) })}</span>
+                        <span>{t('offlineQr.rowWon', { count: f.number(camp.wonDeals) })}</span>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </Card>
+        )}
+
       {/* Marketing coworker Monthly Channel-Mix Brief (read-only analysis card; zero coworker chat buttons) */}
       <Card className="block space-y-3 p-4" data-testid="attribution-uy-brief-card">
         <div className="flex flex-wrap items-start justify-between gap-3">

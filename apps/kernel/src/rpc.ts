@@ -139,6 +139,8 @@ import {
   type DraftResult,
   type EmailWriter,
   type EmailWriterBlock,
+  type CampaignQrCopyAiDraftCheckResult,
+  type CampaignQrCopyAiDraftInput,
   type LandingCatalogCopyAiDraftCheckResult,
   type LandingCatalogCopyAiDraftInput,
   type LandingPageAiDraftCheckResult,
@@ -164,6 +166,7 @@ import {
 import { CAPABILITIES, isProvider as isSocialProvider, strictestAltTextLimit } from '@ludy/mod-social/contract';
 import {
   SOCIAL_LISTENING_BINDING_PROVIDER,
+  buildDeterministicCampaignQrCopy,
   type LandingPageDetail,
   type SocialListeningSource,
 } from '@ludy/kernel-contract';
@@ -977,6 +980,8 @@ export type SocialDrafter = Pick<SocialWriter, 'draft' | 'rewrite'> &
     draftLandingPage?: (input: LandingPageAiDraftInput) => Promise<LandingPageAiDraftCheckResult>;
     // Uy's grounded offer & FAQ copy draft for landing page mini-catalog (#12504, Wave G1).
     draftLandingCatalogCopy?: (input: LandingCatalogCopyAiDraftInput) => Promise<LandingCatalogCopyAiDraftCheckResult>;
+    // Uy's placement-matched print-card headline & CTA copy draft for Offline-to-Online Campaign QR Studio (#12630, Wave H4).
+    draftCampaignQrCopy?: (input: CampaignQrCopyAiDraftInput) => Promise<CampaignQrCopyAiDraftCheckResult>;
     // Uy's margin-safe promo & voucher campaign copy draft (#12387, Wave F1), through the same endpoint and budget meter.
     draftPromoCopy?: (input: PromoCopyAiDraftInput) => Promise<PromoCopyAiDraftCheckResult>;
     // Uy's Social quote post draft from an owner-approved 4-5 star verified testimonial (#12508, Wave G4).
@@ -6798,6 +6803,7 @@ export function createRpcHandler(
           }),
         ),
         save: os.crm.quotes.save.handler(crmCommand('crm.quote.save')),
+        setMilestones: os.crm.quotes.setMilestones.handler(crmCommand('crm.quote.set_milestones')),
         applyPromo: os.crm.quotes.applyPromo.handler(crmCommand('crm.quote.apply_promo')),
         removePromo: os.crm.quotes.removePromo.handler(crmCommand('crm.quote.remove_promo')),
         deleteDraft: os.crm.quotes.deleteDraft.handler(crmCommand('crm.quote.delete_draft')),
@@ -7016,6 +7022,10 @@ export function createRpcHandler(
         confirmPayment: os.crm.salesOrders.confirmPayment.handler(crmCommand('crm.sales_order.confirm_payment')),
         dismissPaymentProposal: os.crm.salesOrders.dismissPaymentProposal.handler(crmCommand('crm.sales_order.dismiss_payment_proposal')),
         syncPaymentMatches: os.crm.salesOrders.syncPaymentMatches.handler(crmCommand('crm.sales_order.sync_payment_matches')),
+        setMilestones: os.crm.salesOrders.setMilestones.handler(crmCommand('crm.sales_order.set_milestones')),
+        markMilestonePaid: os.crm.salesOrders.markMilestonePaid.handler(crmCommand('crm.sales_order.mark_milestone_paid')),
+        waiveMilestone: os.crm.salesOrders.waiveMilestone.handler(crmCommand('crm.sales_order.waive_milestone')),
+        dismissMilestoneProposal: os.crm.salesOrders.dismissMilestoneProposal.handler(crmCommand('crm.sales_order.dismiss_milestone_proposal')),
         draftPaymentReminder: os.crm.salesOrders.draftPaymentReminder.handler(({ context, input }) =>
           inCrm(context, (orgId, actor) => draftOrderPaymentReminderForOrder(runtime, orderPaymentCoworker, orgId, actor, input)),
         ),
@@ -8437,6 +8447,67 @@ export function createRpcHandler(
               throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới dùng được gợi ý đánh giá nổi bật');
             }
             return suggestTestimonialsForLandingPage(runtime, crmFeedbackCoworker, orgId, actor, input);
+          }),
+        ),
+      },
+      campaignQr: {
+        list: os.social.campaignQr.list.handler(socialQuery('social.campaign_qr.list')),
+        get: os.social.campaignQr.get.handler(socialQuery('social.campaign_qr.get')),
+        targets: os.social.campaignQr.targets.handler(socialQuery('social.campaign_qr.targets')),
+        create: os.social.campaignQr.create.handler(socialCommand('social.campaign_qr.create')),
+        update: os.social.campaignQr.update.handler(socialCommand('social.campaign_qr.update')),
+        archive: os.social.campaignQr.archive.handler(socialCommand('social.campaign_qr.archive')),
+        draftCopy: os.social.campaignQr.draftCopy.handler(({ context, input }) =>
+          inSocial(context, async (orgId, actor) => {
+            const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
+            if (role !== 'owner' && role !== 'admin' && role !== 'member') {
+              throw new DomainError('FORBIDDEN', 403, 'Chỉ thành viên có quyền chỉnh sửa mới dùng được gợi ý nội dung thẻ QR bằng AI');
+            }
+            const fallback = buildDeterministicCampaignQrCopy({
+              placement: input.placement,
+              targetKind: input.targetKind,
+              name: input.name,
+              language: input.language,
+            });
+            if (!socialWriter?.draftCampaignQrCopy) {
+              return { state: 'off' as const, draft: null, fallback };
+            }
+            const status = await runtime.query<{
+              aiStopped: boolean;
+              aiBudgetSpent: boolean;
+              brandVoice: { description: string; useWords: string[]; avoidWords: string[] } | null;
+            }>('social.campaign_qr.ai_status', {}, { actor, orgId });
+            if (status.aiStopped) return { state: 'paused' as const, draft: null, fallback };
+            if (status.aiBudgetSpent) return { state: 'budget' as const, draft: null, fallback };
+            const ticket = drafts.take(orgId, actor.userId);
+            if (!ticket.allowed) {
+              return { state: 'busy' as const, draft: null, fallback };
+            }
+            try {
+              const res = await socialWriter.draftCampaignQrCopy({
+                placement: input.placement,
+                targetKind: input.targetKind,
+                name: input.name,
+                offerHint: input.offerHint ?? null,
+                language: input.language,
+                brandVoice: status.brandVoice,
+              });
+              if (res.kind !== 'ok') {
+                return { state: 'refused' as const, draft: null, fallback };
+              }
+              return { state: 'ok' as const, draft: res.draft, fallback };
+            } catch (error: unknown) {
+              if (error instanceof AiBudgetExhaustedError) {
+                return { state: 'budget' as const, draft: null, fallback };
+              }
+              if (error instanceof Error && error.name === 'AiMeterMissingError') {
+                throw error;
+              }
+              console.error('[social-ai] campaign QR copy draft failed', error instanceof Error ? error.name : typeof error);
+              return { state: 'failed' as const, draft: null, fallback };
+            } finally {
+              ticket.release();
+            }
           }),
         ),
       },
@@ -17513,6 +17584,40 @@ export function createRpcHandler(
         applyProposal: os.projects.materialReceipts.applyProposal.handler(
           projectsCommand('projects.material_receipt.apply_proposal'),
         ),
+      },
+      punchItems: {
+        list: os.projects.punchItems.list.handler(projectsQuery('projects.punch_item.list')),
+        get: os.projects.punchItems.get.handler(projectsQuery('projects.punch_item.get')),
+        summary: os.projects.punchItems.summary.handler(
+          projectsQuery('projects.punch_item.summary'),
+        ),
+        create: os.projects.punchItems.create.handler(
+          projectsCommand('projects.punch_item.create'),
+        ),
+        update: os.projects.punchItems.update.handler(
+          projectsCommand('projects.punch_item.update'),
+        ),
+        transition: os.projects.punchItems.transition.handler(
+          projectsCommand('projects.punch_item.transition'),
+        ),
+        delete: os.projects.punchItems.delete.handler(
+          projectsCommand('projects.punch_item.delete'),
+        ),
+        deletePhoto: os.projects.punchItems.deletePhoto.handler(
+          projectsCommand('projects.punch_item.photo_delete'),
+        ),
+      },
+      handovers: {
+        list: os.projects.handovers.list.handler(projectsQuery('projects.handover.list')),
+        get: os.projects.handovers.get.handler(projectsQuery('projects.handover.get')),
+        create: os.projects.handovers.create.handler(projectsCommand('projects.handover.create')),
+        update: os.projects.handovers.update.handler(projectsCommand('projects.handover.update')),
+        markReady: os.projects.handovers.markReady.handler(
+          projectsCommand('projects.handover.mark_ready'),
+        ),
+        sign: os.projects.handovers.sign.handler(projectsCommand('projects.handover.sign')),
+        void: os.projects.handovers.void.handler(projectsCommand('projects.handover.void')),
+        delete: os.projects.handovers.delete.handler(projectsCommand('projects.handover.delete')),
       },
       costControl: {
         summary: os.projects.costControl.summary.handler(({ context, input }) =>

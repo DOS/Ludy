@@ -359,9 +359,11 @@ The DOS organization ids are the same in every DOS repository.
   fix deltas via fresh-context subagent + GitHub PR bots; on OpenAI Pro weekly
   quota exhaustion or CLI unavailability, disclose once and fall back
   immediately without loop-retrying). Normal non-protected (`standard`) PRs
-  skip local `codex review` and run `claude-review --base origin/dev` (Sonnet,
-  when installed) concurrently in parallel with the fresh-context subagent review +
-  GitHub PR bots; docs-only PRs skip both and need `pnpm docs:check`. A
+  skip local `codex review` and run ONE focused fresh-context subagent review
+  (plus the Visual UX `1440px` + `375px` screenshot gate when touching
+  customer-facing UI in `apps/app` or `apps/web`, Gate 3/Gate 4, owner
+  decision 2026-12-25) + CI and GitHub PR bots; docs-only PRs skip both and
+  need `pnpm docs:check`. A
   protected-path PR also gets an independent security review before merge, run
   by its line's PO with a fresh-context flagship-model reviewer that did not
   write the change, and a PR that changes the shared core also gets the

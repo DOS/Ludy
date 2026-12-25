@@ -16,6 +16,8 @@ export const socialManifest = defineModule({
       brand_voice: columns(['org_id', 'id', 'channel_connection_id', 'description', 'use_words', 'avoid_words', 'emoji', 'updated_by', 'created_at', 'updated_at']),
       calendar_feed: columns(['org_id', 'id', 'token_sha256', 'created_by', 'created_at', 'revoked_at', 'revoked_by']),
       calendar_note: columns(['org_id', 'id', 'starts_on', 'ends_on', 'title', 'color', 'created_by', 'updated_by', 'created_at', 'updated_at']),
+      campaign_qr: columns(['org_id', 'id', 'code', 'name', 'placement', 'target_kind', 'target_slug', 'utm_campaign', 'headline', 'cta_text', 'status', 'archived_at', 'created_by', 'updated_by', 'created_at', 'updated_at']),
+      campaign_qr_scan_daily: columns(['org_id', 'id', 'campaign_qr_id', 'scan_date', 'scan_count', 'created_at', 'updated_at']),
       channel_option: columns(['org_id', 'id', 'channel_connection_id', 'kind', 'status', 'items', 'error', 'requested_at', 'fetched_at', 'created_at']),
       channel_policy: columns(['org_id', 'id', 'channel_connection_id', 'approvals_required', 'updated_by', 'updated_at', 'review_reminders', 'short_links', 'four_eyes', 'client_approval', 'signature', 'avatar_data_url', 'avatar_synced_at']),
       channel_set: columns(['org_id', 'id', 'name', 'connection_ids', 'updated_by', 'created_at', 'updated_at', 'queue_time_zone', 'queue_slots']),
@@ -79,6 +81,7 @@ export const socialManifest = defineModule({
   // Its entities (#1656), each with its table: every type its commands name as their audit target, the records the
   // kernel numbers, and the records other code names by type; apps/kernel/test/manifest.db.test.ts checks them.
   entities: [
+    { type: 'social.campaign_qr', table: 'campaign_qr', legalEntityScoped: false, audit: 'command' },
     { type: 'social.channel_option', table: 'channel_option', legalEntityScoped: false, audit: 'command' },
     { type: 'social.chat_alert', table: 'chat_alert', legalEntityScoped: false, audit: 'command' },
     { type: 'social.feed', table: 'feed', legalEntityScoped: false, audit: 'command' },

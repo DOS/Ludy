@@ -785,14 +785,18 @@ import { STATUS_PAGE_CSP, readStatusFile, renderStatusPage, statusView, type Pro
 import { AUTH_MAIL_TEMPLATE_CSP, AUTH_MAIL_TEMPLATE_ROUTE, renderAuthMailTemplate } from './auth-mail-templates.ts';
 import { WEB_MANIFEST_PATH, brandedManifest } from './web-manifest.ts';
 import { opsAlert } from './ops-alert.ts';
+import { campaignQrTarget, CAMPAIGN_QR_HITS_PER_MINUTE } from './campaign-qr-link.ts';
 import { shortLinkTarget, SHORT_LINK_HITS_PER_MINUTE } from './short-link.ts';
 import { ORG_SLUG, attachmentDisposition } from './attachment.ts';
 import {
+  createAgentProvisioningHttpClient,
   createExternalAgentConnectorsHttpClient,
   createExternalAgentHttpClient,
+  NOOP_AGENT_PROVISIONING_PORT,
   NOOP_EXTERNAL_AGENT_CHAT_PORT,
   NOOP_EXTERNAL_AGENT_CONNECTORS_PORT,
   withAiScope,
+  type AgentProvisioningPort,
   type AiMeter,
   type ExternalAgentChatPort,
   type ExternalAgentConnectorsPort,
@@ -830,6 +834,8 @@ import {
   handleProjectCommsAttachmentUpload,
   handleProjectProofRevisionDownload,
   handleProjectProofRevisionUpload,
+  handleProjectPunchItemPhotoDownload,
+  handleProjectPunchItemPhotoUpload,
   handleProjectSiteLogPhotoDownload,
   handleProjectSiteLogPhotoUpload,
   handleProjectTaskAttachmentDownload,
@@ -1269,6 +1275,7 @@ export interface HttpDeps {
   turnstile?: TurnstileVerifier | null;
   // The per-client budget of short link redirects (#706), replaceable in tests.
   shortLinkLimit?: RateLimiter;
+  campaignQrLimit?: RateLimiter;
   // Exchanges of a one-time code for an extension token per minute per client address (#2582), replaceable in tests.
   extensionTokenLimit?: RateLimiter;
   // Requests per minute per client address that carry an extension token, counted before the token is looked up.
@@ -1334,6 +1341,8 @@ export interface HttpDeps {
   socialListeningNow?: () => number;
   // External AI coworker chat gateway port (#5682); defaults to NOOP_EXTERNAL_AGENT_CHAT_PORT when AGENT_GATEWAY_URL is unset.
   externalAgentChat?: ExternalAgentChatPort | null;
+  // External AI coworker provisioning gateway port (#7289); defaults to NOOP_AGENT_PROVISIONING_PORT when AGENT_GATEWAY_URL is unset.
+  agentProvisioning?: AgentProvisioningPort | null;
   // External AI agent connectors bridge port (#11756); defaults to NOOP_EXTERNAL_AGENT_CONNECTORS_PORT when AGENT_GATEWAY_URL is unset.
   externalAgentConnectors?: ExternalAgentConnectorsPort | null;
   coworkerChatConcurrency?: ConcurrencyLimiter;
@@ -2140,6 +2149,12 @@ export function createHttpApp(deps: HttpDeps) {
       mcpEnabled: deps.oauth !== undefined,
       // External Agent Gateway (DOS Claw) is configured (AGENT_GATEWAY_URL, #5682, #11756); false in standalone self-host mode.
       externalAgentEnabled: Boolean(config.externalAgentGateway),
+      // Automatic coworker provisioning via the External Agent Gateway (#7289); false in standalone self-host mode.
+      externalAgentProvisioning:
+        Boolean(config.externalAgentGateway) ||
+        (deps.agentProvisioning !== undefined &&
+          deps.agentProvisioning !== null &&
+          deps.agentProvisioning !== NOOP_AGENT_PROVISIONING_PORT),
       // presigned: the app uploads to a staging key and downloads from the bucket (plan §7.6); direct: through the kernel.
       uploads: store.direct ? 'presigned' : 'direct',
       // Active Social video upload ceiling in bytes (#414; up to 500 MiB, configurable via SOCIAL_VIDEO_MAX_BYTES).
@@ -8478,6 +8493,27 @@ export function createHttpApp(deps: HttpDeps) {
         return problem(c, error);
       }
     });
+    // Offline-to-online campaign QR redirect (#12630, Wave H4): resolves strictly to verified internal org routes
+    // (/p/<slug>, /b/<slug>, /-/b/<org>/<slug>) with sanitized offline QR UTM parameters; zero open redirects.
+    const campaignQrLimit = deps.campaignQrLimit ?? new RateLimiter({ perMinute: CAMPAIGN_QR_HITS_PER_MINUTE });
+    app.get('/q/:code', async (c) => {
+      const limited = reviewBudget(c, campaignQrLimit);
+      if (limited) return limited;
+      c.header('cache-control', 'no-store');
+      c.header('referrer-policy', 'no-referrer');
+      c.header('x-content-type-options', 'nosniff');
+      try {
+        const target = await campaignQrTarget(
+          runtime,
+          c.req.param('code'),
+          c.req.header('user-agent'),
+          config.APP_URL ? appUrl(config) : undefined,
+        );
+        return target ? c.redirect(target, 302) : c.text('Mã QR không tồn tại hoặc đã bị lưu trữ', 404);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
     // An org's link-in-bio page (#707, #8199): the page, its counted links and its images, under one per-client budget.
     // Inquiry submissions (#6828, #8199) use the shared public-edge kit: per-IP burst limit with zero-third-party
     // challenge, fair per-(IP, slug) hourly share so one IP cannot exhaust the DB 30/hr cap, HTML error re-rendering
@@ -10550,10 +10586,14 @@ export function createHttpApp(deps: HttpDeps) {
   const externalAgentChat =
     deps.externalAgentChat ??
     (config.externalAgentGateway ? createExternalAgentHttpClient(config.externalAgentGateway) : NOOP_EXTERNAL_AGENT_CHAT_PORT);
+  const agentProvisioning =
+    deps.agentProvisioning ??
+    (config.externalAgentGateway ? createAgentProvisioningHttpClient(config.externalAgentGateway) : NOOP_AGENT_PROVISIONING_PORT);
   mountCoworkerChatRoutes(app, {
     config,
     runtime,
     externalAgentChat,
+    agentProvisioning,
     aiMeter: deps.aiMeter,
     turnSlots: deps.coworkerChatConcurrency,
     problem,
@@ -11409,6 +11449,60 @@ export function createHttpApp(deps: HttpDeps) {
         throw new DomainError('PROJECT_SITE_LOG_PHOTO_NOT_FOUND', 404, 'Không tìm thấy ảnh nhật ký công trường này');
       }
       return await handleProjectSiteLogPhotoDownload({
+        runtime,
+        store,
+        user,
+        orgId,
+        photoId: c.req.param('id'),
+      });
+    } catch (error) {
+      return problem(c, error);
+    }
+  });
+
+  // Project punch-list site verification photo uploads & downloads (#12670, Wave 42B Slice 1):
+  // strictly enforces 3-MIME magic-byte allowlist (PNG/JPEG/WebP), <= 10 MiB cap, EXIF stripping,
+  // server-generated photoId/storageKey (no client-chosen keys), Origin check on POST, and attachment CSP on GET.
+  app.post('/api/projects/:projectId/punch-items/:itemId/photos', uploadSlot, async (c) => {
+    try {
+      const who = uploaders.get(c);
+      if (!who) throw new DomainError('INTERNAL', 500, 'Lỗi hệ thống');
+      const { user, orgId } = who;
+      if (user.extension) {
+        throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được dùng cho việc này', { rule: 'extension_scope' });
+      }
+      assertNoteUploadOrigin(c);
+      if (!runtime.installed('projects') || !(await requireAppOn(orgId, 'projects'))) {
+        throw new DomainError('NOT_FOUND', 404, 'Mô-đun Dự án chưa được bật');
+      }
+      const created = await handleProjectPunchItemPhotoUpload({
+        runtime,
+        store,
+        user,
+        orgId,
+        projectId: c.req.param('projectId'),
+        punchItemId: c.req.param('itemId'),
+        req: c.req.raw,
+      });
+      c.header('cache-control', 'private, no-store');
+      return c.json(created, 201);
+    } catch (error) {
+      return problem(c, error);
+    }
+  });
+
+  app.get('/api/projects/punch-items/photos/:id', async (c) => {
+    c.header('cache-control', 'private, no-store');
+    try {
+      const user = c.get('user');
+      if (user.extension) {
+        throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được dùng cho việc này', { rule: 'extension_scope' });
+      }
+      const orgId = await resolveOrg(runtime, user, readOrgHeader(c));
+      if (!runtime.installed('projects') || !(await requireAppOn(orgId, 'projects'))) {
+        throw new DomainError('PROJECT_PUNCH_ITEM_PHOTO_NOT_FOUND', 404, 'Không tìm thấy ảnh nghiệm thu này');
+      }
+      return await handleProjectPunchItemPhotoDownload({
         runtime,
         store,
         user,

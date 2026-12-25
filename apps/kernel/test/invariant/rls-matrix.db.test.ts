@@ -223,9 +223,7 @@ const PENDING_TABLES = new Set<string>([
   'ludy_crm.group_session',
   'ludy_crm.group_session_registration',
   // #12631 (Wave H5, graduated from Step 0 #12635): ludy_crm.order_return_claim graduated to active RLS checks.
-  // #12627 (Wave H1, Step 0): split-milestone and deposit VietQR payment schedules on quotes and sales orders (org_id, PRIMARY KEY (org_id, id), NUMERIC(20,4) amounts, apply_tenant_rls). Lands before their tables.
-  'ludy_crm.quote_payment_milestone',
-  'ludy_crm.sales_order_payment_milestone',
+  // #12627 (Wave H1, graduated from Step 0 #12639): ludy_crm.quote_payment_milestone and ludy_crm.sales_order_payment_milestone graduated to active RLS checks.
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',
   'ludy_email.opt_in_token',
@@ -325,10 +323,7 @@ const PENDING_TABLES = new Set<string>([
   // #12328 Step 0 (#12301) -> Slice 1 (Wave 39B): ludy_projects.project_site_log and project_site_log_photo graduated to active RLS checks under #2604 project_visibility + user/system read + briefing_sealed_closed.
   // #12415 Step 0 (#12380) -> Slice 1 (Wave 40B): ludy_projects.project_subcontract and project_subcontract_cert graduated to active RLS checks under #2604 project_visibility + user/system read + project_owner_write_allowed + briefing_sealed_closed.
   // #12551 Step 0 (#12510) -> Slice 1 (Wave 41B): ludy_projects.project_material_receipt graduated to active RLS checks under #2604 project_visibility + user/system read + project_owner_write_allowed + briefing_sealed_closed.
-  // #12626 (Projects Wave 42B Step 0): project punch list items, before/after/verification site photos, and client handover acceptance certificates. Land before their tables.
-  'ludy_projects.project_handovers',
-  'ludy_projects.project_punch_item_photos',
-  'ludy_projects.project_punch_items',
+  // #12670 Step 0 (#12626) -> Slice 1 (Wave 42B): ludy_projects.project_punch_items, project_punch_item_photos, and project_handovers graduated to active RLS checks under #2604 project_visibility + user/system read + briefing_sealed_closed (plus project_owner_write_allowed on project_handovers).
   // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
   'ludy_sign.bulk_send',
   'ludy_sign.bulk_send_recipient',
@@ -347,9 +342,7 @@ const PENDING_TABLES = new Set<string>([
   // #9894 Step 0 (#10002) -> Slice 1: ludy_social.listening_item, ludy_social.listening_source, and ludy_social.listening_source_secret graduated to active RLS checks.
   // #12123 (Wave D3, Step 0): one-page campaign landing pages (/p/<slug>) and PII-free submission consent/attribution linkage. Land before their tables.
   // #12504 (Wave G1, graduated from Step 0 #12533): ludy_social.landing_page_catalog_item graduated to active RLS checks.
-  // #12630 (Wave H4, Step 0): offline-to-online campaign QR studio codes and zero-PII daily scan counters. Land before their tables.
-  'ludy_social.campaign_qr',
-  'ludy_social.campaign_qr_scan_daily',
+  // #12630 (Wave H4, graduated from Step 0 #12636): ludy_social.campaign_qr and ludy_social.campaign_qr_scan_daily graduated to active RLS checks.
 ]);
 // Tables whose rows belong to one member (ADR-0037, notes plan §3.6 and step N1): unlike saved_view and notification,
 // the system context reads only what the value's predicate selects (over alias t, operators schema-qualified so a
@@ -1581,7 +1574,7 @@ const socialCampaignQrRow = (o: { id: string; owner: string }) => ({
   placement: 'counter_standee',
   target_kind: 'landing_page',
   target_slug: `rls-lp-${tag()}`,
-  utm_campaign: `qr-${tag()}`,
+  utm_campaign: 'rls-qr-campaign',
   created_by: o.owner,
 });
 const socialIdeaRow = (o: { id: string; owner: string }) => ({ org_id: o.id, id: randomUUID(), title: 'RLS matrix idea', stage: 'new', created_by: o.owner });
@@ -3728,7 +3721,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // #12627 (Wave H1, Step 0): split-milestone payment schedule tranche on a quote (2 to 4 tranches summing strictly to quote.total via deferred constraint trigger, NUMERIC(20,4) amount, deterministic LDYM payment code, apply_tenant_rls). Lands in PENDING_TABLES before its migration.
+  // #12627 (Wave H1, graduated from Step 0 #12639): split-milestone payment schedule tranche on a quote (2 to 4 tranches summing strictly to quote.total via deferred constraint trigger, NUMERIC(20,4) amount, deterministic LDYM payment code, apply_tenant_rls).
   'ludy_crm.quote_payment_milestone': {
     make: (o) => {
       const stage = randomUUID();
@@ -4096,7 +4089,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // #12627 (Wave H1, Step 0): split-milestone payment schedule tranche on a confirmed sales order (2 to 4 tranches summing strictly to sales_order.total via deferred constraint trigger, NUMERIC(20,4) amount, human-only paid/waived transitions, apply_tenant_rls). Lands in PENDING_TABLES before its migration.
+  // #12627 (Wave H1, graduated from Step 0 #12639): split-milestone payment schedule tranche on a confirmed sales order (2 to 4 tranches summing strictly to sales_order.total via deferred constraint trigger, NUMERIC(20,4) amount, human-only paid/waived transitions, apply_tenant_rls).
   'ludy_crm.sales_order_payment_milestone': {
     noInsertControl: 'a milestone is attached to a confirmed sales order, which needs a sent quote (or direct order command), so the own-org insert control cannot build its setup as a login role; crm-payment-milestones.db.test.ts tests the milestone insert as the runtime login',
     make: (o) => {

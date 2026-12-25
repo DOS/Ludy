@@ -1057,6 +1057,7 @@ function Statements({
         <InternationalStatementsPanel
           international={intlData}
           period={data.period}
+          slug={slug}
           orgName={chosenEntityName}
           legalEntityId={entity.legalEntityId}
           orgMatchesSlug={orgMatchesSlug}

@@ -1224,5 +1224,27 @@ suite('invariant (#12626): Wave 42B punch list, photos, and client handovers ten
 
       await c.query('ROLLBACK');
     });
+
+    // Spoofing custom GUC ludy.org_purge outside ludy_kernel.org_purge CANNOT bypass signed-handover immutability
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query('SAVEPOINT sp_guc_bypass');
+      let errCode: string | undefined;
+      let errMessage = '';
+      try {
+        await c.query(`SELECT set_config('ludy.org_purge', $1, true)`, [orgId]);
+        await c.query(`DELETE FROM ludy_projects.project_handovers WHERE org_id = $1 AND id = $2`, [
+          orgId,
+          signedHandoverId,
+        ]);
+      } catch (err) {
+        errCode = (err as { code?: string }).code;
+        errMessage = (err as { message?: string }).message ?? '';
+      }
+      await c.query('ROLLBACK TO SAVEPOINT sp_guc_bypass');
+      await c.query('ROLLBACK');
+      expect(['42501', '23514']).toContain(errCode);
+      expect(errMessage).toMatch(/PROJECT_HANDOVER_SIGNED_IMMUTABLE/);
+    });
   });
 });

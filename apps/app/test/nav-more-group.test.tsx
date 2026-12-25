@@ -385,6 +385,7 @@ describe('the Engage menu: Hộp thư, CRM, Marketing, and Báo cáo groups', ()
       'Ý tưởng',
       'Trang bio',
       'Trang đích',
+      'QR chiến dịch',
       'Nguồn tin',
       'Quảng cáo',
       'Số liệu QC',
