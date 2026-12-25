@@ -297,3 +297,131 @@ export const zHrAttendanceExceptionWorkbenchBatchApproveCleanResult = z.object({
 export type HrAttendanceExceptionWorkbenchBatchApproveCleanResult = z.infer<
   typeof zHrAttendanceExceptionWorkbenchBatchApproveCleanResult
 >;
+
+// ============================================================================
+// Stage 45 S45-2 (#12890): AI Ly 4 Deterministic Checks, Metered Brief & AI Status
+// ============================================================================
+
+export const HR_ATTENDANCE_WORKBENCH_CHECK_CODES = [
+  'attendance_missing_checkout_unclosed',
+  'attendance_kiosk_geofence_anomaly_pending',
+  'attendance_ot_pending_or_cap_risk',
+  'attendance_timesheet_dispute_blocking_payroll',
+] as const;
+export type HrAttendanceWorkbenchCheckCode = (typeof HR_ATTENDANCE_WORKBENCH_CHECK_CODES)[number];
+
+export const HR_ATTENDANCE_WORKBENCH_CHECK_SEVERITIES = ['info', 'warn', 'block'] as const;
+export type HrAttendanceWorkbenchCheckSeverity =
+  (typeof HR_ATTENDANCE_WORKBENCH_CHECK_SEVERITIES)[number];
+
+export const HR_ATTENDANCE_WORKBENCH_AI_MODES = [
+  'used',
+  'off',
+  'over_budget',
+  'rate_limited',
+  'refused',
+  'unavailable',
+  'not_requested',
+] as const;
+export type HrAttendanceWorkbenchAiMode = (typeof HR_ATTENDANCE_WORKBENCH_AI_MODES)[number];
+
+export const HR_ATTENDANCE_WORKBENCH_BRIEF_AI_REASONS = [
+  'ok',
+  'off',
+  'budget',
+  'rate_limited',
+  'refused',
+  'unavailable',
+  'not_requested',
+] as const;
+export type HrAttendanceWorkbenchBriefAiReason =
+  (typeof HR_ATTENDANCE_WORKBENCH_BRIEF_AI_REASONS)[number];
+
+export const zHrAttendanceExceptionWorkbenchAiStatusInput = z.strictObject({
+  month: zHrWorkbenchMonth.optional(),
+  legalEntityId: zId.optional(),
+  departmentId: zId.optional(),
+  expectedCapability: zHrAttendanceWorkbenchViewerCapability.optional(),
+  requiredDepartmentIds: z.array(zId).max(1000).optional(),
+  requiredLegalEntityIds: z.array(zId).max(200).optional(),
+  requiredWorkLocationIds: z.array(zId).max(200).optional(),
+});
+export type HrAttendanceExceptionWorkbenchAiStatusInput = z.input<
+  typeof zHrAttendanceExceptionWorkbenchAiStatusInput
+>;
+
+export const zHrAttendanceExceptionWorkbenchAiStatusResult = z.strictObject({
+  aiStopped: z.boolean(),
+  aiBudgetSpent: z.boolean(),
+});
+export type HrAttendanceExceptionWorkbenchAiStatusResult = z.infer<
+  typeof zHrAttendanceExceptionWorkbenchAiStatusResult
+>;
+
+export const zHrAttendanceExceptionWorkbenchBriefInput = z.strictObject({
+  month: zHrWorkbenchMonth.optional(),
+  legalEntityId: zId.optional(),
+  departmentId: zId.optional(),
+  lang: z.enum(['vi', 'en']).default('vi'),
+  checksOnly: z.boolean().optional(),
+  withAi: z.boolean().optional(),
+});
+export type HrAttendanceExceptionWorkbenchBriefInput = z.input<
+  typeof zHrAttendanceExceptionWorkbenchBriefInput
+>;
+
+export const zHrAttendanceWorkbenchCheck = z.strictObject({
+  code: z.enum(HR_ATTENDANCE_WORKBENCH_CHECK_CODES),
+  severity: z.enum(HR_ATTENDANCE_WORKBENCH_CHECK_SEVERITIES),
+  count: z.number().int().nonnegative(),
+  llmCost: z.literal(0),
+  aliases: z.array(z.string()),
+  summaryVi: z.string(),
+  summaryEn: z.string(),
+});
+export type HrAttendanceWorkbenchCheck = z.infer<typeof zHrAttendanceWorkbenchCheck>;
+
+export const zHrAttendanceExceptionWorkbenchBriefResult = z.strictObject({
+  legalEntityId: zId,
+  month: zHrWorkbenchMonth,
+  orgTimezone: z.string().min(1),
+  viewerCapability: zHrAttendanceWorkbenchViewerCapability,
+  localizationPack: zLocalizationPack,
+  isGlobalPack: z.boolean(),
+  checks: z.array(zHrAttendanceWorkbenchCheck),
+  summary: z.string(),
+  highlights: z.array(z.string()),
+  nextActions: z.array(z.string()),
+  deterministicSummary: z.string(),
+  llmCost: z.number().int().nonnegative(),
+  aiMode: z.enum(HR_ATTENDANCE_WORKBENCH_AI_MODES),
+  ai: z.strictObject({
+    ok: z.boolean(),
+    reason: z.enum(HR_ATTENDANCE_WORKBENCH_BRIEF_AI_REASONS),
+  }),
+  generatedAt: z.string(),
+  tainted: z.literal(true),
+  humanApprovalRequired: z.literal(true),
+});
+export type HrAttendanceExceptionWorkbenchBriefResult = z.infer<
+  typeof zHrAttendanceExceptionWorkbenchBriefResult
+>;
+
+export const zHrAttendanceExceptionWorkbenchBriefAuditInput = z.strictObject({
+  legalEntityId: zId,
+  month: zHrWorkbenchMonth,
+  lang: z.enum(['vi', 'en']),
+  aiOk: z.boolean(),
+  aiMode: z.enum(HR_ATTENDANCE_WORKBENCH_AI_MODES),
+  checkCount: z.number().int().nonnegative(),
+  flaggedCheckCount: z.number().int().nonnegative(),
+  blockingCheckCount: z.number().int().nonnegative(),
+  departmentId: zId.optional(),
+  expectedCapability: zHrAttendanceWorkbenchViewerCapability.optional(),
+  requiredDepartmentIds: z.array(zId).max(1000).optional(),
+  requiredLegalEntityIds: z.array(zId).max(200).optional(),
+  requiredWorkLocationIds: z.array(zId).max(200).optional(),
+});
+export type HrAttendanceExceptionWorkbenchBriefAuditInput = z.infer<
+  typeof zHrAttendanceExceptionWorkbenchBriefAuditInput
+>;

@@ -10,17 +10,25 @@ import {
   localMonthInTimeZone,
   resolveOrgTimezone,
   vietnamToday,
+  zHrAttendanceExceptionWorkbenchAiStatusInput,
   zHrAttendanceExceptionWorkbenchBatchApproveCleanInput,
   zHrAttendanceExceptionWorkbenchBatchApproveCleanResult,
+  zHrAttendanceExceptionWorkbenchBriefAuditInput,
+  zHrAttendanceExceptionWorkbenchBriefInput,
   zHrAttendanceExceptionWorkbenchReadInput,
   zHrAttendanceExceptionWorkbenchReadResult,
+  type HrAttendanceExceptionWorkbenchAiStatusInput,
+  type HrAttendanceExceptionWorkbenchAiStatusResult,
   type HrAttendanceExceptionWorkbenchBatchApproveCleanInput,
   type HrAttendanceExceptionWorkbenchBatchApproveCleanResult,
+  type HrAttendanceExceptionWorkbenchBriefAuditInput,
+  type HrAttendanceExceptionWorkbenchBriefInput,
   type HrAttendanceExceptionWorkbenchCapRiskDetail,
   type HrAttendanceExceptionWorkbenchItem,
   type HrAttendanceExceptionWorkbenchReadInput,
   type HrAttendanceExceptionWorkbenchReadResult,
   type HrAttendanceExceptionWorkbenchSkippedItem,
+  type HrAttendanceWorkbenchAnomalyKind,
   type HrAttendanceWorkbenchPayrollStatus,
   type HrAttendanceWorkbenchTimesheetStatus,
   type HrAttendanceWorkbenchViewerCapability,
@@ -35,7 +43,13 @@ import {
   type QueryContext,
   type QueryDef,
 } from '@ludy/kernel-runtime';
-import { assertLegalEntityAllowed, lockEmployeeErasure, resolveEntity, userOf } from './employees.ts';
+import {
+  assertLegalEntityAllowed,
+  legalEntityScopeSql,
+  lockEmployeeErasure,
+  resolveEntity,
+  userOf,
+} from './employees.ts';
 import { lockOvertimeEmployeeMonth, readOvertimeSettings } from './overtime.ts';
 import {
   evaluateLaborCodeArt107Caps,
@@ -43,6 +57,7 @@ import {
 } from './overtime-caps.ts';
 import { isoDate as iso, monthEnd, monthStart } from './payroll-dates.ts';
 import { lockOvertimeRun } from './payroll-run.ts';
+import { readHrSelfAiMeta } from './self-coworker.ts';
 import { resolveSelfEmployee, STAFF_ROLES } from './self-helpers.ts';
 import { loadVisibleEmployees } from './shifts.ts';
 import { loadDepartmentNameMap } from './stage6b-shared.ts';
@@ -148,6 +163,7 @@ function isEntityInScope(scope: string[] | null, legalEntityId: string): boolean
 interface WorkbenchCallerScope {
   callerUserId: string;
   isAdmin: boolean;
+  leScope: string[] | null;
   viewerCapability: HrAttendanceWorkbenchViewerCapability;
   callerEmployeeId: string | null;
   callerEmployeeLegalEntityId: string | null;
@@ -321,6 +337,7 @@ async function resolveWorkbenchScope(
   return {
     callerUserId,
     isAdmin,
+    leScope,
     viewerCapability,
     callerEmployeeId: selfEmp?.id ?? null,
     callerEmployeeLegalEntityId: selfEmp?.legal_entity_id ?? null,
@@ -441,17 +458,19 @@ function normalizeTimesheetStatus(raw: string | undefined): HrAttendanceWorkbenc
   return 'not_published';
 }
 
-export const attendanceExceptionWorkbenchRead = defineQuery({
-  name: 'hr.attendance.exception_workbench.read',
-  input: zHrAttendanceExceptionWorkbenchReadInput,
-  access: STAFF_ROLES,
-  sensitive: true,
-  handler: async (
-    ctx,
-    input: HrAttendanceExceptionWorkbenchReadInput,
-  ): Promise<HrAttendanceExceptionWorkbenchReadResult> => {
-    const parsed = zHrAttendanceExceptionWorkbenchReadInput.parse(input);
-    const now = new Date();
+interface ComputedWorkbenchData {
+  result: HrAttendanceExceptionWorkbenchReadResult;
+  allItems: HrAttendanceExceptionWorkbenchItem[];
+  scope: WorkbenchCallerScope;
+  locale: TenantLocaleInfo;
+  todayInOrgTz: string;
+}
+
+async function computeAttendanceExceptionWorkbenchData(
+  ctx: QueryContext,
+  parsed: HrAttendanceExceptionWorkbenchReadInput,
+  now: Date,
+): Promise<ComputedWorkbenchData> {
     const locale = await loadTenantLocaleInfo(ctx.trx, ctx.orgId);
     const todayInOrgTz = localDateInTimeZone(now, locale.orgTimezone);
     const month = parsed.month ?? localMonthInTimeZone(now, locale.orgTimezone);
@@ -1433,7 +1452,7 @@ export const attendanceExceptionWorkbenchRead = defineQuery({
       !payrollLocked &&
       entityBlockerCount === 0;
 
-    return zHrAttendanceExceptionWorkbenchReadResult.parse({
+    const result = zHrAttendanceExceptionWorkbenchReadResult.parse({
       legalEntityId: scope.legalEntityId,
       month,
       orgTimezone: locale.orgTimezone,
@@ -1458,6 +1477,22 @@ export const attendanceExceptionWorkbenchRead = defineQuery({
         canLockTimesheet,
       },
     });
+
+    return { result, allItems, scope, locale, todayInOrgTz };
+}
+
+export const attendanceExceptionWorkbenchRead = defineQuery({
+  name: 'hr.attendance.exception_workbench.read',
+  input: zHrAttendanceExceptionWorkbenchReadInput,
+  access: STAFF_ROLES,
+  sensitive: true,
+  handler: async (
+    ctx,
+    input: HrAttendanceExceptionWorkbenchReadInput,
+  ): Promise<HrAttendanceExceptionWorkbenchReadResult> => {
+    const parsed = zHrAttendanceExceptionWorkbenchReadInput.parse(input);
+    const computed = await computeAttendanceExceptionWorkbenchData(ctx, parsed, new Date());
+    return computed.result;
   },
 });
 
@@ -1816,12 +1851,738 @@ export const attendanceExceptionWorkbenchBatchApproveClean = defineCommand({
   },
 });
 
+// ============================================================================
+// Stage 45 S45-2 (#12890): AI Ly Brief Read, AI Status, Zero-PII Audit & Vy Watches
+// ============================================================================
+
+const WORKBENCH_BRIEF_MAX_ROWS = 60;
+
+export interface HrAttendanceWorkbenchBriefSourceData {
+  legalEntityId: string;
+  month: string;
+  orgTimezone: string;
+  viewerCapability: HrAttendanceWorkbenchViewerCapability;
+  scopeDepartmentIds: string[];
+  scopeLegalEntityIds: string[];
+  scopeWorkLocationIds: string[];
+  lang: 'vi' | 'en';
+  aiStopped: boolean;
+  aiBudgetSpent: boolean;
+  source: {
+    localizationPack: LocalizationPack;
+    isGlobalPack: boolean;
+    month: string;
+    asOfDate: string;
+    timesheetStatus: HrAttendanceWorkbenchTimesheetStatus;
+    payrollRunStatus: HrAttendanceWorkbenchPayrollStatus;
+    canLockTimesheet: boolean;
+    cleanApprovableCount: number;
+    missingCheckouts: Array<{
+      employeeAlias: string;
+      departmentAlias: string | null;
+      workDate: string;
+      missingCount: number;
+    }>;
+    anomalies: Array<{
+      employeeAlias: string;
+      departmentAlias: string | null;
+      workDate: string;
+      anomalyKind: HrAttendanceWorkbenchAnomalyKind;
+    }>;
+    pendingOvertimes: Array<{
+      employeeAlias: string;
+      departmentAlias: string | null;
+      workDate: string;
+      status: 'pending_l1' | 'pending_final';
+      hours: string;
+      capRisk: boolean;
+      capNearRisk: boolean;
+      exceedsMonthly40h: boolean;
+      exceedsAnnualCap: boolean;
+      annualCapHours: number | null;
+    }>;
+    disputes: Array<{
+      employeeAlias: string;
+      departmentAlias: string | null;
+      missingCheckoutCount: number;
+    }>;
+    totalCounts: {
+      missingCheckout: number;
+      geofenceKioskAnomaly: number;
+      attendanceCorrection: number;
+      pendingOvertime: number;
+      overtimeCapBreach: number;
+      overtimeCapNear: number;
+      timesheetDispute: number;
+      unconfirmedTimesheet: number;
+      blockerCount: number;
+    };
+  };
+  forbiddenTerms: string[];
+}
+
+function addForbiddenTerm(set: Set<string>, raw: string | null | undefined): void {
+  if (!raw) return;
+  const trimmed = raw.trim();
+  if (trimmed.length >= 2) set.add(trimmed);
+}
+
+async function assertWorkbenchScopeRetained(
+  ctx: QueryContext,
+  scope: WorkbenchCallerScope,
+  req: {
+    expectedCapability?: HrAttendanceWorkbenchViewerCapability | undefined;
+    requiredLegalEntityIds?: readonly string[] | undefined;
+    requiredDepartmentIds?: readonly string[] | undefined;
+    requiredWorkLocationIds?: readonly string[] | undefined;
+  },
+): Promise<void> {
+  if (req.expectedCapability !== undefined && scope.viewerCapability !== req.expectedCapability) {
+    throw new DomainError(
+      'FORBIDDEN',
+      403,
+      'Quyền truy cập bảng xử lý công đã thay đổi trong quá trình xử lý',
+    );
+  }
+  if (req.requiredLegalEntityIds !== undefined) {
+    for (const leId of req.requiredLegalEntityIds) {
+      if (!isEntityInScope(scope.leScope, leId)) {
+        throw new DomainError(
+          'FORBIDDEN',
+          403,
+          'Phạm vi pháp nhân của bạn đã thay đổi trong quá trình xử lý',
+        );
+      }
+    }
+  }
+  if (req.requiredDepartmentIds !== undefined && req.requiredDepartmentIds.length > 0) {
+    if (scope.isAdmin) {
+      const deptRows = await ctx.trx
+        .selectFrom('ludy_hr.department')
+        .select(['id', 'legal_entity_id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', 'in', [...req.requiredDepartmentIds])
+        .execute();
+      const validIds = new Set(
+        deptRows.filter((d) => isEntityInScope(scope.leScope, d.legal_entity_id)).map((d) => d.id),
+      );
+      for (const deptId of req.requiredDepartmentIds) {
+        if (!validIds.has(deptId)) {
+          throw new DomainError(
+            'FORBIDDEN',
+            403,
+            'Phạm vi phòng ban của bạn đã thay đổi trong quá trình xử lý',
+          );
+        }
+      }
+    } else {
+      for (const deptId of req.requiredDepartmentIds) {
+        if (!scope.actionableDeptIds.has(deptId)) {
+          throw new DomainError(
+            'FORBIDDEN',
+            403,
+            'Quyền quản lý hoặc ủy quyền phòng ban của bạn đã bị thu hồi trong quá trình xử lý',
+          );
+        }
+      }
+    }
+  }
+  if (
+    !scope.isAdmin &&
+    req.requiredWorkLocationIds !== undefined &&
+    req.requiredWorkLocationIds.length > 0
+  ) {
+    for (const locId of req.requiredWorkLocationIds) {
+      if (!scope.managedLocationIds.has(locId)) {
+        throw new DomainError(
+          'FORBIDDEN',
+          403,
+          'Phạm vi chi nhánh của bạn đã thay đổi trong quá trình xử lý',
+        );
+      }
+    }
+  }
+}
+
+export const attendanceExceptionWorkbenchAiStatus = defineQuery({
+  name: 'hr.attendance.exception_workbench.ai_status',
+  input: zHrAttendanceExceptionWorkbenchAiStatusInput,
+  access: STAFF_ROLES,
+  handler: async (
+    ctx,
+    input: HrAttendanceExceptionWorkbenchAiStatusInput,
+  ): Promise<HrAttendanceExceptionWorkbenchAiStatusResult> => {
+    const parsed = zHrAttendanceExceptionWorkbenchAiStatusInput.parse(input);
+    const scope = await resolveWorkbenchScope(
+      { ...ctx, now: new Date() },
+      {
+        requestedEntityId: parsed.legalEntityId,
+        requestedDepartmentId: parsed.departmentId,
+        allowBranchManagerOnly: true,
+      },
+    );
+    await assertWorkbenchScopeRetained(ctx, scope, {
+      expectedCapability: parsed.expectedCapability,
+      requiredLegalEntityIds: parsed.requiredLegalEntityIds,
+      requiredDepartmentIds: parsed.requiredDepartmentIds,
+      requiredWorkLocationIds: parsed.requiredWorkLocationIds,
+    });
+    const meta = await readHrSelfAiMeta(ctx, false);
+    return {
+      aiStopped: meta.aiStopped,
+      aiBudgetSpent: meta.aiBudgetSpent,
+    };
+  },
+});
+
+export const attendanceExceptionWorkbenchBriefRead = defineQuery({
+  name: 'hr.attendance.exception_workbench.brief_read',
+  input: zHrAttendanceExceptionWorkbenchBriefInput,
+  access: STAFF_ROLES,
+  sensitive: true,
+  handler: async (
+    ctx,
+    input: HrAttendanceExceptionWorkbenchBriefInput,
+  ): Promise<HrAttendanceWorkbenchBriefSourceData> => {
+    const parsed = zHrAttendanceExceptionWorkbenchBriefInput.parse(input);
+    const now = new Date();
+    const computed = await computeAttendanceExceptionWorkbenchData(
+      ctx,
+      {
+        ...(parsed.month !== undefined ? { month: parsed.month } : {}),
+        ...(parsed.legalEntityId !== undefined ? { legalEntityId: parsed.legalEntityId } : {}),
+        ...(parsed.departmentId !== undefined ? { departmentId: parsed.departmentId } : {}),
+      },
+      now,
+    );
+    const aiMeta = await readHrSelfAiMeta(ctx, false);
+
+    const { result, allItems, scope, locale, todayInOrgTz } = computed;
+    const end = monthEnd(result.month);
+
+    const forbidden = new Set<string>();
+    forbidden.add(ctx.orgId);
+    forbidden.add(result.legalEntityId);
+    if (parsed.departmentId !== undefined) forbidden.add(parsed.departmentId);
+
+    const empIds = new Set<string>();
+    const deptIds = new Set<string>();
+    for (const item of allItems) {
+      empIds.add(item.employeeId);
+      if (item.departmentId) deptIds.add(item.departmentId);
+      forbidden.add(item.sourceId);
+      forbidden.add(item.employeeId);
+      if (item.departmentId) forbidden.add(item.departmentId);
+      if (item.workLocationId) forbidden.add(item.workLocationId);
+      addForbiddenTerm(forbidden, item.employeeName);
+      addForbiddenTerm(forbidden, item.departmentName);
+      addForbiddenTerm(forbidden, item.workLocationName);
+    }
+
+    const sortedEmpIds = [...empIds].sort((a, b) => a.localeCompare(b));
+    const sortedDeptIds = [...deptIds].sort((a, b) => a.localeCompare(b));
+    const empAliasById = new Map<string, string>();
+    const deptAliasById = new Map<string, string>();
+    sortedEmpIds.forEach((id, idx) => empAliasById.set(id, `E${idx + 1}`));
+    sortedDeptIds.forEach((id, idx) => deptAliasById.set(id, `D${idx + 1}`));
+
+    const missingCheckoutItems = allItems.filter((i) => i.bucket === 'missing_checkout');
+    const anomalyItems = allItems.filter((i) => i.bucket === 'geofence_kiosk_anomaly');
+    const overtimeItems = allItems.filter((i) => i.bucket === 'pending_overtime');
+    const disputeItems = allItems.filter((i) => i.bucket === 'timesheet_dispute');
+
+    const sortedOvertimeItems = [...overtimeItems].sort((a, b) => {
+      const aPri = !locale.isGlobal && a.capRisk ? 0 : !locale.isGlobal && a.capNearRisk ? 1 : 2;
+      const bPri = !locale.isGlobal && b.capRisk ? 0 : !locale.isGlobal && b.capNearRisk ? 1 : 2;
+      return aPri - bPri || (b.workDate ?? '').localeCompare(a.workDate ?? '') || a.id.localeCompare(b.id);
+    });
+
+    const missingCheckouts = missingCheckoutItems.slice(0, WORKBENCH_BRIEF_MAX_ROWS).map((item) => ({
+      employeeAlias: empAliasById.get(item.employeeId)!,
+      departmentAlias: item.departmentId ? (deptAliasById.get(item.departmentId) ?? null) : null,
+      workDate: item.workDate ?? end,
+      missingCount: Math.max(1, Math.min(100, item.missingCheckoutCount ?? 1)),
+    }));
+
+    const anomalies = anomalyItems.slice(0, WORKBENCH_BRIEF_MAX_ROWS).map((item) => ({
+      employeeAlias: empAliasById.get(item.employeeId)!,
+      departmentAlias: item.departmentId ? (deptAliasById.get(item.departmentId) ?? null) : null,
+      workDate: item.workDate ?? end,
+      anomalyKind: item.anomalyKind ?? 'attendance_exception_pending',
+    }));
+
+    const pendingOvertimes = sortedOvertimeItems.slice(0, WORKBENCH_BRIEF_MAX_ROWS).map((item) => ({
+      employeeAlias: empAliasById.get(item.employeeId)!,
+      departmentAlias: item.departmentId ? (deptAliasById.get(item.departmentId) ?? null) : null,
+      workDate: item.workDate ?? end,
+      status: (item.status === 'pending_l1' ? 'pending_l1' : 'pending_final') as
+        | 'pending_l1'
+        | 'pending_final',
+      hours: item.hours ?? '0',
+      capRisk: locale.isGlobal ? false : item.capRisk,
+      capNearRisk: locale.isGlobal ? false : item.capNearRisk,
+      exceedsMonthly40h: locale.isGlobal ? false : (item.capRiskDetail?.exceedsMonthly40h ?? false),
+      exceedsAnnualCap: locale.isGlobal ? false : (item.capRiskDetail?.exceedsAnnualCap ?? false),
+      annualCapHours: locale.isGlobal ? null : (item.capRiskDetail?.annualCapHours ?? null),
+    }));
+
+    const disputes = disputeItems.slice(0, WORKBENCH_BRIEF_MAX_ROWS).map((item) => ({
+      employeeAlias: empAliasById.get(item.employeeId)!,
+      departmentAlias: item.departmentId ? (deptAliasById.get(item.departmentId) ?? null) : null,
+      missingCheckoutCount: Math.max(0, Math.min(100, item.missingCheckoutCount ?? 0)),
+    }));
+
+    const overtimeCapBreach = locale.isGlobal
+      ? 0
+      : overtimeItems.filter((item) => item.capRisk).length;
+    const overtimeCapNear = locale.isGlobal
+      ? 0
+      : overtimeItems.filter((item) => !item.capRisk && item.capNearRisk).length;
+
+    const readiness = result.prePayrollReadiness;
+
+    return {
+      legalEntityId: result.legalEntityId,
+      month: result.month,
+      orgTimezone: result.orgTimezone,
+      viewerCapability: result.viewerCapability,
+      scopeDepartmentIds: scope.isAdmin
+        ? parsed.departmentId !== undefined
+          ? [parsed.departmentId]
+          : []
+        : [...scope.actionableDeptIds].sort(),
+      scopeLegalEntityIds: [result.legalEntityId],
+      scopeWorkLocationIds: scope.isAdmin ? [] : [...scope.managedLocationIds].sort(),
+      lang: parsed.lang,
+      aiStopped: aiMeta.aiStopped,
+      aiBudgetSpent: aiMeta.aiBudgetSpent,
+      source: {
+        localizationPack: result.localizationPack,
+        isGlobalPack: result.isGlobalPack,
+        month: result.month,
+        asOfDate: todayInOrgTz,
+        timesheetStatus: readiness.timesheetStatus,
+        payrollRunStatus: readiness.payrollRunStatus,
+        canLockTimesheet: readiness.canLockTimesheet,
+        cleanApprovableCount: result.counts.cleanApprovableCount,
+        missingCheckouts,
+        anomalies,
+        pendingOvertimes,
+        disputes,
+        totalCounts: {
+          missingCheckout: readiness.missingCheckoutCount,
+          geofenceKioskAnomaly: readiness.geofenceKioskAnomalyCount,
+          attendanceCorrection: readiness.pendingCorrectionCount,
+          pendingOvertime: readiness.pendingOvertimeCount,
+          overtimeCapBreach,
+          overtimeCapNear,
+          timesheetDispute: readiness.disputedTimesheetCount,
+          unconfirmedTimesheet: readiness.unconfirmedTimesheetCount,
+          blockerCount: readiness.blockerCount,
+        },
+      },
+      forbiddenTerms: [...forbidden],
+    };
+  },
+});
+
+export const attendanceExceptionWorkbenchBriefAudit = defineCommand({
+  name: 'hr.attendance.exception_workbench.brief_audit',
+  input: zHrAttendanceExceptionWorkbenchBriefAuditInput,
+  risk: 'R0',
+  sideEffect: 'none',
+  access: STAFF_ROLES,
+  writes: [],
+  handler: async (
+    ctx,
+    input: HrAttendanceExceptionWorkbenchBriefAuditInput,
+  ): Promise<{ ok: true }> => {
+    const parsed = zHrAttendanceExceptionWorkbenchBriefAuditInput.parse(input);
+    const scope = await resolveWorkbenchScope(
+      { ...ctx, now: new Date() },
+      {
+        requestedEntityId: parsed.legalEntityId,
+        requestedDepartmentId: parsed.departmentId,
+        allowBranchManagerOnly: true,
+      },
+    );
+    await assertWorkbenchScopeRetained(ctx, scope, {
+      expectedCapability: parsed.expectedCapability,
+      requiredLegalEntityIds: parsed.requiredLegalEntityIds,
+      requiredDepartmentIds: parsed.requiredDepartmentIds,
+      requiredWorkLocationIds: parsed.requiredWorkLocationIds,
+    });
+    // Zero-PII audit event: entity ID, month, language, AI mode, and aggregate check counts only.
+    ctx.audit({
+      legalEntityId: parsed.legalEntityId,
+      month: parsed.month,
+      lang: parsed.lang,
+      aiOk: parsed.aiOk,
+      aiMode: parsed.aiMode,
+      checkCount: parsed.checkCount,
+      flaggedCheckCount: parsed.flaggedCheckCount,
+      blockingCheckCount: parsed.blockingCheckCount,
+    });
+    return { ok: true };
+  },
+});
+
+export interface AttendanceWorkbenchTodayWatchSignals {
+  month: string;
+  exceptionsPendingCount: number;
+  prePayrollUnfrozenCount: number;
+  prePayrollHasBlockers: boolean;
+}
+
+/**
+ * Stage 45 S45-2 (#12890) content-free Vy Today watch signals for pending attendance/OT exceptions
+ * and unfrozen pre-payroll timesheets. Returns integer counts and month string ONLY (zero names,
+ * zero reasons, zero vault unseals, zero N+1 loops). Respects `le_scope` for HR admins and managed
+ * plus active `hr_operational` delegated departments for L1 managers.
+ */
+export async function loadAttendanceWorkbenchTodayWatchSignals(
+  ctx: QueryContext,
+  todayVn: string,
+  now: Date,
+  mode: 'hr_admin' | 'l1_manager',
+): Promise<AttendanceWorkbenchTodayWatchSignals> {
+  const locale = await loadTenantLocaleInfo(ctx.trx, ctx.orgId);
+  const todayInOrgTz = localDateInTimeZone(now, locale.orgTimezone);
+  const month = localMonthInTimeZone(now, locale.orgTimezone);
+  const start = monthStart(month);
+  const end = monthEnd(month);
+  const empty: AttendanceWorkbenchTodayWatchSignals = {
+    month,
+    exceptionsPendingCount: 0,
+    prePayrollUnfrozenCount: 0,
+    prePayrollHasBlockers: false,
+  };
+
+  if (mode === 'hr_admin') {
+    const kioskStartUtc = shiftDateDays(start, -1);
+    const kioskEndUtc = shiftDateDays(end, 2);
+
+    const [
+      attLogRows,
+      kioskRows,
+      corrRows,
+      otRows,
+      periodRows,
+      confirmationRows,
+      openPayrollRows,
+    ] = await Promise.all([
+      ctx.trx
+        .selectFrom('ludy_hr.attendance_log as al')
+        .innerJoin('ludy_hr.payroll_employee as e', (join) =>
+          join.onRef('e.org_id', '=', 'al.org_id').onRef('e.id', '=', 'al.employee_id'),
+        )
+        .select([
+          'al.legal_entity_id',
+          sql<number>`pg_catalog.count(*) FILTER (WHERE al.work_date < ${todayInOrgTz}::date AND (al.status = 'missing_checkout' OR (al.checked_in_at IS NOT NULL AND al.checked_out_at IS NULL)))::int`.as(
+            'missing_checkout',
+          ),
+          sql<number>`pg_catalog.count(*) FILTER (WHERE al.exception_status = 'pending' OR ((al.geofence_status IN ('out_of_zone', 'unverified') OR al.checkout_geofence_status IN ('out_of_zone', 'unverified')) AND (al.exception_status IS NULL OR al.exception_status = 'pending')))::int`.as(
+            'geofence_anomaly',
+          ),
+        ])
+        .where('al.org_id', '=', ctx.orgId)
+        .where('al.work_date', '>=', start)
+        .where('al.work_date', '<=', end)
+        .where('e.erased_at', 'is', null)
+        .where(legalEntityScopeSql('al.legal_entity_id'))
+        .groupBy('al.legal_entity_id')
+        .execute(),
+      ctx.trx
+        .selectFrom('ludy_hr.kiosk_offline_punch as kop')
+        .innerJoin('ludy_hr.payroll_employee as e', (join) =>
+          join.onRef('e.org_id', '=', 'kop.org_id').onRef('e.id', '=', 'kop.employee_id'),
+        )
+        .select([
+          'kop.legal_entity_id',
+          sql<number>`pg_catalog.count(*)::int`.as('pending_kiosk'),
+        ])
+        .where('kop.org_id', '=', ctx.orgId)
+        .where('kop.review_status', '=', 'pending')
+        .where('kop.device_recorded_at', '>=', kioskStartUtc)
+        .where('kop.device_recorded_at', '<=', kioskEndUtc)
+        .where(
+          sql<boolean>`pg_catalog.to_char(kop.device_recorded_at AT TIME ZONE ${locale.orgTimezone}, 'YYYY-MM') = ${month}`,
+        )
+        .where('e.erased_at', 'is', null)
+        .where(legalEntityScopeSql('kop.legal_entity_id'))
+        .groupBy('kop.legal_entity_id')
+        .execute(),
+      ctx.trx
+        .selectFrom('ludy_hr.attendance_correction_request as c')
+        .innerJoin('ludy_hr.payroll_employee as e', (join) =>
+          join.onRef('e.org_id', '=', 'c.org_id').onRef('e.id', '=', 'c.employee_id'),
+        )
+        .select([
+          'c.legal_entity_id',
+          sql<number>`pg_catalog.count(*)::int`.as('pending_corrections'),
+        ])
+        .where('c.org_id', '=', ctx.orgId)
+        .where('c.attendance_date', '>=', start)
+        .where('c.attendance_date', '<=', end)
+        .where('c.status', 'in', [...PENDING_CORRECTION_STATUSES])
+        .where('e.erased_at', 'is', null)
+        .where(legalEntityScopeSql('c.legal_entity_id'))
+        .groupBy('c.legal_entity_id')
+        .execute(),
+      ctx.trx
+        .selectFrom('ludy_hr.overtime_request as ot')
+        .innerJoin('ludy_hr.payroll_employee as e', (join) =>
+          join.onRef('e.org_id', '=', 'ot.org_id').onRef('e.id', '=', 'ot.employee_id'),
+        )
+        .select([
+          'ot.legal_entity_id',
+          sql<number>`pg_catalog.count(*)::int`.as('pending_ot'),
+        ])
+        .where('ot.org_id', '=', ctx.orgId)
+        .where('ot.month', '=', month)
+        .where('ot.status', 'in', [...PENDING_OT_STATUSES])
+        .where('e.erased_at', 'is', null)
+        .where(legalEntityScopeSql('ot.legal_entity_id'))
+        .groupBy('ot.legal_entity_id')
+        .execute(),
+      ctx.trx
+        .selectFrom('ludy_hr.timesheet_period')
+        .select(['legal_entity_id', 'status'])
+        .where('org_id', '=', ctx.orgId)
+        .where('month', '=', month)
+        .where(legalEntityScopeSql('legal_entity_id'))
+        .execute(),
+      ctx.trx
+        .selectFrom('ludy_hr.timesheet_confirmation as tc')
+        .innerJoin('ludy_hr.timesheet_period as tp', (join) =>
+          join.onRef('tp.org_id', '=', 'tc.org_id').onRef('tp.id', '=', 'tc.period_id'),
+        )
+        .innerJoin('ludy_hr.payroll_employee as e', (join) =>
+          join.onRef('e.org_id', '=', 'tc.org_id').onRef('e.id', '=', 'tc.employee_id'),
+        )
+        .select([
+          'tp.legal_entity_id',
+          sql<number>`pg_catalog.count(*) FILTER (WHERE tc.status = 'disputed')::int`.as('disputed'),
+          sql<number>`pg_catalog.count(*) FILTER (WHERE tc.status = 'pending')::int`.as('unconfirmed'),
+          sql<number>`pg_catalog.count(*) FILTER (WHERE e.erased_at IS NULL AND e.status = 'active' AND tc.missing_checkout_count > 0)::int`.as(
+            'active_missing_checkout',
+          ),
+        ])
+        .where('tc.org_id', '=', ctx.orgId)
+        .where('tp.month', '=', month)
+        .where(legalEntityScopeSql('tp.legal_entity_id'))
+        .groupBy('tp.legal_entity_id')
+        .execute(),
+      ctx.trx
+        .selectFrom('ludy_hr.payroll_run')
+        .select(['legal_entity_id'])
+        .distinct()
+        .where('org_id', '=', ctx.orgId)
+        .where('month', '=', month)
+        .where('status', 'in', ['draft', 'calculated'])
+        .where(legalEntityScopeSql('legal_entity_id'))
+        .execute(),
+    ]);
+
+    const missingByLe = new Map<string, number>();
+    const geofenceByLe = new Map<string, number>();
+    for (const r of attLogRows) {
+      missingByLe.set(r.legal_entity_id, Number(r.missing_checkout ?? 0));
+      geofenceByLe.set(r.legal_entity_id, Number(r.geofence_anomaly ?? 0));
+    }
+    const kioskByLe = new Map<string, number>();
+    for (const r of kioskRows) kioskByLe.set(r.legal_entity_id, Number(r.pending_kiosk ?? 0));
+    const corrByLe = new Map<string, number>();
+    for (const r of corrRows) corrByLe.set(r.legal_entity_id, Number(r.pending_corrections ?? 0));
+    const otByLe = new Map<string, number>();
+    for (const r of otRows) otByLe.set(r.legal_entity_id, Number(r.pending_ot ?? 0));
+    const periodStatusByLe = new Map<string, string>();
+    for (const r of periodRows) periodStatusByLe.set(r.legal_entity_id, r.status);
+    const disputedByLe = new Map<string, number>();
+    const unconfirmedByLe = new Map<string, number>();
+    const snapshotMissingByLe = new Map<string, number>();
+    for (const r of confirmationRows) {
+      disputedByLe.set(r.legal_entity_id, Number(r.disputed ?? 0));
+      unconfirmedByLe.set(r.legal_entity_id, Number(r.unconfirmed ?? 0));
+      snapshotMissingByLe.set(r.legal_entity_id, Number(r.active_missing_checkout ?? 0));
+    }
+    const openPayrollLes = new Set(openPayrollRows.map((r) => r.legal_entity_id));
+
+    const allEntityIds = new Set<string>([
+      ...missingByLe.keys(),
+      ...geofenceByLe.keys(),
+      ...kioskByLe.keys(),
+      ...corrByLe.keys(),
+      ...otByLe.keys(),
+      ...periodStatusByLe.keys(),
+      ...disputedByLe.keys(),
+      ...unconfirmedByLe.keys(),
+      ...snapshotMissingByLe.keys(),
+      ...openPayrollLes,
+    ]);
+
+    let exceptionsPendingCount = 0;
+    let prePayrollUnfrozenCount = 0;
+    let prePayrollHasBlockers = false;
+
+    for (const leId of allEntityIds) {
+      const missing = missingByLe.get(leId) ?? 0;
+      const geofence = geofenceByLe.get(leId) ?? 0;
+      const kiosk = kioskByLe.get(leId) ?? 0;
+      const corr = corrByLe.get(leId) ?? 0;
+      const ot = otByLe.get(leId) ?? 0;
+      const disputed = disputedByLe.get(leId) ?? 0;
+      const unconfirmed = unconfirmedByLe.get(leId) ?? 0;
+      const snapshotMissing = snapshotMissingByLe.get(leId) ?? 0;
+
+      exceptionsPendingCount += missing + geofence + kiosk + corr + ot + disputed;
+
+      const periodStatus = periodStatusByLe.get(leId) ?? 'not_published';
+      if (periodStatus === 'locked') continue;
+
+      const hasUnfrozenPeriod = periodStatus === 'draft' || periodStatus === 'published';
+      const hasOpenPayroll = openPayrollLes.has(leId);
+      if (!hasUnfrozenPeriod && !hasOpenPayroll && disputed === 0) continue;
+
+      const entityBlockers =
+        Math.max(missing, snapshotMissing) + geofence + kiosk + corr + ot + disputed + unconfirmed;
+      if (entityBlockers > 0) {
+        prePayrollUnfrozenCount += entityBlockers;
+        prePayrollHasBlockers = true;
+      } else {
+        prePayrollUnfrozenCount += 1;
+      }
+    }
+
+    return {
+      month,
+      exceptionsPendingCount,
+      prePayrollUnfrozenCount,
+      prePayrollHasBlockers,
+    };
+  }
+
+  // L1 manager and active hr_operational delegate mode: scoped exceptions count ONLY
+  // (pre-payroll freeze watch is strictly HR admin / payroll ops).
+  const callerUserId = ctx.actor.type === 'user' ? ctx.actor.userId : null;
+  if (callerUserId === null) return empty;
+
+  const [leScope, directDepts, activeDelegations] = await Promise.all([
+    readCtxLeScope(ctx.trx),
+    ctx.trx
+      .selectFrom('ludy_hr.department')
+      .select(['id', 'legal_entity_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('manager_user_id', '=', callerUserId)
+      .where('archived_at', 'is', null)
+      .execute(),
+    ctx.trx
+      .selectFrom('ludy_hr.approval_delegation')
+      .select(['legal_entity_id', 'delegator_user_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('delegate_user_id', '=', callerUserId)
+      .where('status', '=', 'active')
+      .where('scope', '=', 'hr_operational')
+      .where('starts_on', '<=', todayVn)
+      .where('ends_on', '>=', todayVn)
+      .execute(),
+  ]);
+
+  const actionableDeptIds = new Set<string>();
+  for (const d of directDepts) {
+    if (isEntityInScope(leScope, d.legal_entity_id)) actionableDeptIds.add(d.id);
+  }
+
+  if (activeDelegations.length > 0) {
+    const delegatorIds = [...new Set(activeDelegations.map((d) => d.delegator_user_id))];
+    const delegationKeys = new Set(
+      activeDelegations.map((d) => `${d.delegator_user_id}:${d.legal_entity_id}`),
+    );
+    const delegatedDepts = await ctx.trx
+      .selectFrom('ludy_hr.department as d')
+      .innerJoin('ludy_kernel.tenant_member as mgr', (join) =>
+        join.onRef('mgr.org_id', '=', 'd.org_id').onRef('mgr.user_id', '=', 'd.manager_user_id'),
+      )
+      .select(['d.id', 'd.legal_entity_id', 'd.manager_user_id'])
+      .where('d.org_id', '=', ctx.orgId)
+      .where('d.archived_at', 'is', null)
+      .where('d.manager_user_id', 'in', delegatorIds)
+      .where('mgr.role', 'in', ['owner', 'admin', 'member'])
+      .execute();
+    for (const d of delegatedDepts) {
+      if (
+        d.manager_user_id !== null &&
+        delegationKeys.has(`${d.manager_user_id}:${d.legal_entity_id}`) &&
+        isEntityInScope(leScope, d.legal_entity_id)
+      ) {
+        actionableDeptIds.add(d.id);
+      }
+    }
+  }
+
+  const deptIdList = [...actionableDeptIds];
+  if (deptIdList.length === 0) return empty;
+
+  const [corrAgg, otAgg, disputeAgg] = await Promise.all([
+    ctx.trx
+      .selectFrom('ludy_hr.attendance_correction_request as c')
+      .select(sql<number>`pg_catalog.count(*)::int`.as('total'))
+      .where('c.org_id', '=', ctx.orgId)
+      .where('c.department_id', 'in', deptIdList)
+      .where('c.attendance_date', '>=', start)
+      .where('c.attendance_date', '<=', end)
+      .where('c.status', 'in', ['pending', 'pending_l1'])
+      .where(sql<boolean>`NOT ludy_hr.is_self_employee(c.org_id, c.employee_id)`)
+      .where(sql<boolean>`ludy_hr.attendance_correction_employee_name(c.org_id, c.id) IS NOT NULL`)
+      .where(legalEntityScopeSql('c.legal_entity_id'))
+      .executeTakeFirst(),
+    ctx.trx
+      .selectFrom('ludy_hr.overtime_request as ot')
+      .select(sql<number>`pg_catalog.count(*)::int`.as('total'))
+      .where('ot.org_id', '=', ctx.orgId)
+      .where('ot.department_id', 'in', deptIdList)
+      .where('ot.month', '=', month)
+      .where('ot.status', '=', 'pending_l1')
+      .where(sql<boolean>`NOT ludy_hr.is_self_employee(ot.org_id, ot.employee_id)`)
+      .where(sql<boolean>`ludy_hr.overtime_request_employee_name(ot.org_id, ot.id) IS NOT NULL`)
+      .where(legalEntityScopeSql('ot.legal_entity_id'))
+      .executeTakeFirst(),
+    ctx.trx
+      .selectFrom('ludy_hr.timesheet_confirmation as tc')
+      .innerJoin('ludy_hr.timesheet_period as tp', (join) =>
+        join.onRef('tp.org_id', '=', 'tc.org_id').onRef('tp.id', '=', 'tc.period_id'),
+      )
+      .select(sql<number>`pg_catalog.count(*)::int`.as('total'))
+      .where('tc.org_id', '=', ctx.orgId)
+      .where('tp.month', '=', month)
+      .where('tp.status', '=', 'published')
+      .where('tc.department_id', 'in', deptIdList)
+      .where('tc.status', '=', 'disputed')
+      .where(sql<boolean>`NOT ludy_hr.is_self_employee(tc.org_id, tc.employee_id)`)
+      .where(legalEntityScopeSql('tp.legal_entity_id'))
+      .executeTakeFirst(),
+  ]);
+
+  const exceptionsPendingCount =
+    Number(corrAgg?.total ?? 0) + Number(otAgg?.total ?? 0) + Number(disputeAgg?.total ?? 0);
+
+  return {
+    month,
+    exceptionsPendingCount,
+    prePayrollUnfrozenCount: 0,
+    prePayrollHasBlockers: false,
+  };
+}
+
 // oxlint-disable-next-line typescript/no-explicit-any -- matches hrCommands/hrQueries array typing.
 export const hrAttendanceWorkbenchCommands: CommandDef<any, any>[] = [
   attendanceExceptionWorkbenchBatchApproveClean,
+  attendanceExceptionWorkbenchBriefAudit,
 ];
 
 // oxlint-disable-next-line typescript/no-explicit-any -- matches hrCommands/hrQueries array typing.
 export const hrAttendanceWorkbenchQueries: QueryDef<any, any>[] = [
   attendanceExceptionWorkbenchRead,
+  attendanceExceptionWorkbenchAiStatus,
+  attendanceExceptionWorkbenchBriefRead,
 ];
