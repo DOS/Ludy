@@ -154,7 +154,7 @@ describe('ExpiryCountdownBanner SSR & i18n parity', () => {
       <ExpiryCountdownBanner {...makeDefaultProps({ expiresAt: isoAfter(6 * HOUR_MS + 15 * MINUTE_MS) })} />,
     );
     expect(htmlVi).toContain('data-testid="expiry-countdown-banner"');
-    expect(htmlVi).toContain('Hết hạn hôm nay');
+    expect(htmlVi).toContain('Hết hạn trong 24 giờ');
     expect(htmlVi).toContain('Còn 6 giờ 15 phút');
     expect(htmlVi).toContain('+7 ngày');
     expect(htmlVi).toContain('+14 ngày');
@@ -164,13 +164,13 @@ describe('ExpiryCountdownBanner SSR & i18n parity', () => {
       'en',
       <ExpiryCountdownBanner {...makeDefaultProps({ expiresAt: isoAfter(6 * HOUR_MS + 15 * MINUTE_MS) })} />,
     );
-    expect(htmlEn).toContain('Expiring today');
+    expect(htmlEn).toContain('Expires within 24h');
     expect(htmlEn).toContain('6h 15m remaining');
     expect(htmlEn).toContain('+7 days');
     expect(htmlEn).toContain('+14 days');
   });
 
-  it('hides extension buttons for read-only viewers and renders expired guidance when expired', () => {
+  it('hides extension buttons for read-only viewers and gates expired guidance and suppression cleanly', () => {
     const htmlReadOnly = renderWithIntl(
       'vi',
       <ExpiryCountdownBanner {...makeDefaultProps({ canExtendExpiry: false })} />,
@@ -179,7 +179,7 @@ describe('ExpiryCountdownBanner SSR & i18n parity', () => {
     expect(htmlReadOnly).not.toContain('data-testid="expiry-countdown-extend-7-btn"');
     expect(htmlReadOnly).not.toContain('data-testid="expiry-countdown-extend-14-btn"');
 
-    const htmlExpired = renderWithIntl(
+    const htmlExpiredWithRecover = renderWithIntl(
       'vi',
       <ExpiryCountdownBanner
         {...makeDefaultProps({
@@ -190,10 +190,37 @@ describe('ExpiryCountdownBanner SSR & i18n parity', () => {
         })}
       />,
     );
-    expect(htmlExpired).toContain('Đã hết hạn');
-    expect(htmlExpired).toContain('data-testid="expiry-countdown-expired-guidance"');
-    expect(htmlExpired).toContain('data-testid="expiry-countdown-recover-btn"');
-    expect(htmlExpired).not.toContain('data-testid="expiry-countdown-extend-7-btn"');
+    expect(htmlExpiredWithRecover).toContain('Đã hết hạn');
+    expect(htmlExpiredWithRecover).toContain('data-testid="expiry-countdown-expired-guidance"');
+    expect(htmlExpiredWithRecover).toContain('data-testid="expiry-countdown-recover-btn"');
+    expect(htmlExpiredWithRecover).not.toContain('data-testid="expiry-countdown-extend-7-btn"');
+
+    const htmlExpiredNoRecover = renderWithIntl(
+      'vi',
+      <ExpiryCountdownBanner
+        {...makeDefaultProps({
+          status: 'expired',
+          expiresAt: isoAfter(-2 * HOUR_MS),
+          canExtendExpiry: false,
+        })}
+      />,
+    );
+    expect(htmlExpiredNoRecover).toContain('Đã hết hạn');
+    expect(htmlExpiredNoRecover).not.toContain('data-testid="expiry-countdown-expired-guidance"');
+    expect(htmlExpiredNoRecover).not.toContain('data-testid="expiry-countdown-recover-btn"');
+
+    const htmlSuppressed = renderWithIntl(
+      'vi',
+      <ExpiryCountdownBanner
+        {...makeDefaultProps({
+          status: 'expired',
+          expiresAt: isoAfter(-2 * HOUR_MS),
+          canExtendExpiry: false,
+          suppressExpired: true,
+        })}
+      />,
+    );
+    expect(htmlSuppressed).toBe('');
   });
 
   it('renders nothing when envelope expires more than 72 hours from now', () => {
@@ -209,6 +236,7 @@ describe('ExpiryCountdownBanner mounted DOM interactions', () => {
   const cleanups: Array<() => void> = [];
 
   afterEach(() => {
+    vi.useRealTimers();
     while (cleanups.length > 0) {
       cleanups.pop()?.();
     }
@@ -242,7 +270,30 @@ describe('ExpiryCountdownBanner mounted DOM interactions', () => {
     return { container, render };
   }
 
-  it('extends deadline in 1 click (+7 and +14), prevents double-submit, and keeps confirmation after moving past 72h', async () => {
+  it('ticks live clock across the 72-hour threshold when nowMs is omitted', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(BASE_NOW);
+
+    const expiresJustOutsideWindow = isoAfter(SIGN_EXPIRY_COUNTDOWN_WINDOW_HOURS * HOUR_MS + 30_000);
+    const { container } = mountBanner(
+      makeDefaultProps({
+        expiresAt: expiresJustOutsideWindow,
+        nowMs: undefined,
+      }),
+      'vi',
+    );
+
+    expect(findByTestId(container, 'expiry-countdown-banner')).toBeNull();
+
+    act(() => {
+      vi.advanceTimersByTime(60_000);
+    });
+
+    expect(findByTestId(container, 'expiry-countdown-banner')).not.toBeNull();
+    expect(textOf(findByTestId(container, 'expiry-countdown-badge'))).toContain('Sắp hết hạn');
+  });
+
+  it('keeps banner and live region mounted when expiresAt updates past 72h before mutateAsync resolves, then clears stale confirmation on external change', async () => {
     let resolveExtend: ((value: ExpiryCountdownExtendResult) => void) | null = null;
     const onExtendDays = vi.fn(
       () =>
@@ -267,23 +318,45 @@ describe('ExpiryCountdownBanner mounted DOM interactions', () => {
     expect(onExtendDays).toHaveBeenCalledTimes(1);
     expect(onExtendDays).toHaveBeenCalledWith(7);
 
+    // Simulate real React Query order: parent refetches expiresAt beyond 72h BEFORE mutateAsync resolves.
     const extendedIso = isoAfter((30 + 7 * 24) * HOUR_MS);
+    render({ ...initialProps, expiresAt: extendedIso });
+
+    expect(findByTestId(container, 'expiry-countdown-banner')).not.toBeNull();
+    expect(findByTestId(container, 'expiry-countdown-busy')).not.toBeNull();
+    expect(findByTestId(container, 'expiry-countdown-live')).not.toBeNull();
+
     await act(async () => {
       resolveExtend?.({ expiresAt: extendedIso });
       await Promise.resolve();
     });
 
-    // Simulate parent query invalidation updating expiresAt beyond 72h.
-    render({ ...initialProps, expiresAt: extendedIso });
-
     const successNode = findByTestId(container, 'expiry-countdown-success');
     expect(successNode).not.toBeNull();
     expect(textOf(successNode)).toContain('+7 ngày');
 
-    // Dismissing confirmation hides the banner cleanly.
-    const dismissBtn = findByTestId(container, 'expiry-countdown-dismiss-btn');
+    // If a custom deadline later moves expiresAt back inside 72h, stale confirmation clears automatically.
+    render({ ...initialProps, expiresAt: isoAfter(10 * HOUR_MS) });
+    expect(findByTestId(container, 'expiry-countdown-success')).toBeNull();
+    expect(findByTestId(container, 'expiry-countdown-remaining')).not.toBeNull();
+  });
+
+  it('dismisses confirmation banner cleanly', async () => {
+    const extendedIso = isoAfter((30 + 7 * 24) * HOUR_MS);
+    const onExtendDays = vi.fn(async () => ({ expiresAt: extendedIso }));
+    const initialProps = makeDefaultProps({ onExtendDays });
+    const { container, render } = mountBanner(initialProps, 'vi');
+
+    await act(async () => {
+      clickNode(findByTestId(container, 'expiry-countdown-extend-7-btn'));
+      await Promise.resolve();
+    });
+
+    render({ ...initialProps, expiresAt: extendedIso });
+    expect(findByTestId(container, 'expiry-countdown-success')).not.toBeNull();
+
     act(() => {
-      clickNode(dismissBtn);
+      clickNode(findByTestId(container, 'expiry-countdown-dismiss-btn'));
     });
     expect(findByTestId(container, 'expiry-countdown-banner')).toBeNull();
   });

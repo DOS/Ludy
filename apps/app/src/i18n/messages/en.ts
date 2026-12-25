@@ -64849,7 +64849,7 @@ export const en = {
     expiryCountdown: {
       sectionAria: 'Envelope signing deadline countdown',
       badgeExpiringSoon: 'Expiring soon',
-      badgeUrgent: 'Expiring today',
+      badgeUrgent: 'Expires within 24h',
       badgeExpired: 'Expired',
       badgeExtended: 'Deadline extended',
       titleExpiring: 'Signing deadline approaching',

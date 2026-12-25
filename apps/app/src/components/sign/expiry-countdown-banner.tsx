@@ -143,6 +143,7 @@ export interface ExpiryCountdownBannerProps {
   readonly status: SignEnvelopeStatus;
   readonly expiresAt: string | null | undefined;
   readonly canExtendExpiry: boolean;
+  readonly suppressExpired?: boolean | undefined;
   readonly onExtendDays?: ((days: SignExpiryQuickExtendDays) => Promise<ExpiryCountdownExtendResult | void>) | undefined;
   readonly onOpenCustomExtend?: (() => void) | undefined;
   readonly onRecoverExpired?: (() => void) | undefined;
@@ -151,6 +152,7 @@ export interface ExpiryCountdownBannerProps {
 
 interface ExtendedConfirmationState {
   readonly days: SignExpiryQuickExtendDays;
+  readonly previousExpiresAt: string | null;
   readonly newExpiresAt: string | null;
 }
 
@@ -161,6 +163,7 @@ export function ExpiryCountdownBanner({
   status,
   expiresAt,
   canExtendExpiry,
+  suppressExpired = false,
   onExtendDays,
   onOpenCustomExtend,
   onRecoverExpired,
@@ -202,8 +205,25 @@ export function ExpiryCountdownBanner({
     [status, expiresAt, effectiveNowMs],
   );
 
-  // Refresh the live countdown every minute when no deterministic nowMs is injected.
-  const shouldTick = nowMs === undefined && countdown !== null && countdown.kind !== 'expired';
+  // Clear stale confirmation if expiresAt changes externally to a value other than the expected extension target.
+  useEffect(() => {
+    if (!confirmation) return;
+    const normalizedCurrent = expiresAt?.trim() || null;
+    if (
+      normalizedCurrent !== confirmation.previousExpiresAt &&
+      confirmation.newExpiresAt !== null &&
+      normalizedCurrent !== confirmation.newExpiresAt
+    ) {
+      setConfirmation(null);
+    }
+  }, [confirmation, expiresAt]);
+
+  // Refresh the live clock every minute for active pending envelopes with a valid deadline
+  // so pages opened > 72h before expiry automatically enter the countdown window.
+  const hasActivePendingDeadline =
+    (status === 'sent' || status === 'in_progress') &&
+    Boolean(expiresAt && Number.isFinite(Date.parse(expiresAt.trim())));
+  const shouldTick = nowMs === undefined && hasActivePendingDeadline && countdown?.kind !== 'expired';
   useEffect(() => {
     if (!shouldTick) {
       return;
@@ -228,6 +248,7 @@ export function ExpiryCountdownBanner({
   const handleExtendDays = async (days: SignExpiryQuickExtendDays) => {
     if (!onExtendDays || !canExtendExpiry || busyDaysRef.current !== null) return;
     const actionScope = scopeKeyRef.current;
+    const previousExpiresAt = expiresAt?.trim() || null;
     busyDaysRef.current = days;
     setBusyDays(days);
     setErrorText(null);
@@ -238,9 +259,9 @@ export function ExpiryCountdownBanner({
       if (scopeKeyRef.current !== actionScope) return;
       const nextExpiresAt =
         result && typeof result === 'object' && typeof result.expiresAt === 'string' && result.expiresAt.length > 0
-          ? result.expiresAt
+          ? result.expiresAt.trim()
           : null;
-      setConfirmation({ days, newExpiresAt: nextExpiresAt });
+      setConfirmation({ days, previousExpiresAt, newExpiresAt: nextExpiresAt });
       setAnnouncement(t('announceExtended', { days: String(days) }));
     } catch (err) {
       if (scopeKeyRef.current !== actionScope) return;
@@ -305,7 +326,28 @@ export function ExpiryCountdownBanner({
     );
   }
 
-  if (!countdown) {
+  // Keep the card and live region mounted while an extension request is still settling
+  // even if a parent query invalidation already moved expiresAt beyond the 72h window.
+  if (!countdown && busyDays !== null) {
+    return (
+      <Card
+        aria-label={t('sectionAria')}
+        className="border-border bg-card shadow-sm"
+        data-testid="expiry-countdown-banner"
+      >
+        <CardContent className="p-4">
+          <div role="status" aria-live="polite" className="sr-only" data-testid="expiry-countdown-live">
+            {announcement}
+          </div>
+          <p className="text-sm font-medium text-foreground [overflow-wrap:anywhere]" data-testid="expiry-countdown-busy">
+            {t('extendingDays', { days: String(busyDays) })}
+          </p>
+        </CardContent>
+      </Card>
+    );
+  }
+
+  if (!countdown || (suppressExpired && countdown.kind === 'expired')) {
     return null;
   }
 
@@ -385,14 +427,14 @@ export function ExpiryCountdownBanner({
               </p>
             ) : null}
 
-            {isExpired ? (
+            {isExpired && onRecoverExpired ? (
               <p
                 className="text-xs font-medium text-foreground [overflow-wrap:anywhere]"
                 data-testid="expiry-countdown-expired-guidance"
               >
                 {t('expiredGuidance')}
               </p>
-            ) : !canExtendExpiry ? (
+            ) : !isExpired && !canExtendExpiry ? (
               <p
                 className="text-xs text-muted-foreground [overflow-wrap:anywhere]"
                 data-testid="expiry-countdown-readonly-hint"

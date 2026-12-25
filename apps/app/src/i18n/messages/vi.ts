@@ -64882,7 +64882,7 @@ export const vi = {
     expiryCountdown: {
       sectionAria: 'Đếm ngược hạn ký hồ sơ',
       badgeExpiringSoon: 'Sắp hết hạn',
-      badgeUrgent: 'Hết hạn hôm nay',
+      badgeUrgent: 'Hết hạn trong 24 giờ',
       badgeExpired: 'Đã hết hạn',
       badgeExtended: 'Đã gia hạn',
       titleExpiring: 'Hồ sơ sắp đến hạn ký',

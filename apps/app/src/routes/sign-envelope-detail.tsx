@@ -77,6 +77,7 @@ import { SignEnvelopeCadenceCard } from '../components/sign/sign-envelope-cadenc
 import { SignSentProgressHero } from '../components/sign/sign-sent-progress-hero.tsx';
 import { ExpiryCountdownBanner } from '../components/sign/expiry-countdown-banner.tsx';
 import { SignEnvelopeRecoveryBanner } from '../components/sign/SignEnvelopeRecoveryBanner.tsx';
+import { isEnvelopeRecoverable } from '../features/sign/envelope-recovery.ts';
 import { SignQuickFollowUpCard } from '../components/sign/SignQuickFollowUpCard.tsx';
 import { SignAuditTimelinePanel } from '../components/sign/SignAuditTimelinePanel.tsx';
 import { SenderSharedSummaryEditor } from '../components/sign/shared-summary-card.tsx';
@@ -4140,6 +4141,19 @@ export function SignEnvelopeDetailPage() {
           status={envelope.status}
           expiresAt={envelope.expiresAt}
           canExtendExpiry={canExtendExpiry}
+          suppressExpired={isEnvelopeRecoverable({
+            status: envelope.status,
+            sourceKind: envelope.sourceKind,
+            role: roleHere,
+            userId: currentUserId,
+            createdBy: envelope.createdBy,
+            canDuplicate: canDuplicateEnvelope,
+            hasSourceDocument: Boolean(documents.length > 0 || envelope.sourceFileId),
+            sourceFileId: envelope.sourceFileId,
+            documentCount: documents.length > 0 ? documents.length : envelope.sourceFileId ? 1 : 0,
+            isEnvelopeExpired,
+            expiresAt: envelope.expiresAt,
+          })}
           onExtendDays={async (addDays) =>
             extendExpiryMutation.mutateAsync({
               addDays,
