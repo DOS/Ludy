@@ -242,6 +242,9 @@ const REACHABLE = [
   // Post-order/post-booking CSAT recovery alerts and testimonial moderation reads (#12508, Wave G4, graduated from Step 0 #12532): zero-PII CSAT status read (`crm.mcp.feedback_list`) and zero-PII 1-3 star low-CSAT wake read (`crm.wake.csat_low`), strictly gated to owner/admin company grants holding `ludy.read`. Pinned in test/invariant/crm-csat-testimonials.db.test.ts.
   'crm.mcp.feedback_list:ludy.read',
   'crm.wake.csat_low:ludy.read',
+  // Sales order returns, exchanges, and warranty claims reads (#12631, Wave H5, graduated from Step 0 #12635): zero-PII claims + SKU defect spike read (`crm.mcp.order_return_claims`) and zero-PII claim-received wake read (`crm.wake.order_return_claims`), strictly gated to owner/admin company grants holding `ludy.read`. Pinned in test/invariant/crm-order-returns-warranty.db.test.ts.
+  'crm.mcp.order_return_claims:ludy.read',
+  'crm.wake.order_return_claims:ludy.read',
 ];
 // The cross-app signals (Vy V4 and V5, #2967 and #2969) may join the set, each one when its line has reviewed what it returns: the kernel rules and the line reads they
 // call (a query run inside a query keeps the caller's identity, so a rule over MCP needs every read it calls to declare the scope as well). They are optional here so each can land
@@ -332,12 +335,13 @@ const CRM_READS: readonly string[] = [
   // #12628 (Wave H2, Step 0): zero-PII group session capacity/waitlist MCP read (`crm.mcp.group_sessions`) and zero-PII cancellation waitlist-opening / 48h underbooked wake read (`crm.wake.group_sessions`) gated strictly to owner/admin company grants holding `ludy.read`.
   'crm.mcp.group_sessions:ludy.read',
   'crm.wake.group_sessions:ludy.read',
-  // #12631 (Wave H5, Step 0): zero-PII order returns/warranty claims + SKU return spike MCP read (`crm.mcp.order_return_claims`) and zero-PII claim-received wake read (`crm.wake.order_return_claims`) gated strictly to owner/admin company grants holding `ludy.read`.
-  'crm.mcp.order_return_claims:ludy.read',
-  'crm.wake.order_return_claims:ludy.read',
+  // #12631 (Wave H5, graduated from Step 0 #12635): crm.mcp.order_return_claims and crm.wake.order_return_claims moved to REACHABLE.
   // #12627 (Wave H1, Step 0): zero-PII order payment milestone schedule read (`crm.mcp.order_milestones`) and due/overdue milestone wake read (`crm.wake.order_milestones`), owner/admin company grants only.
   'crm.mcp.order_milestones:ludy.read',
   'crm.wake.order_milestones:ludy.read',
+  // #12629 (Wave H3, Step 0): zero-PII digital gift card and prepaid store credit wallet status read (`crm.mcp.gift_cards`) and zero-PII expiry reminder wake read (`crm.wake.gift_cards`) gated to owner/admin company grants holding `ludy.read`.
+  'crm.mcp.gift_cards:ludy.read',
+  'crm.wake.gift_cards:ludy.read',
 ];
 
 // `kernel.wake.leads:ludy.read` (#8175 PR 2) and `kernel.wake.contact_shares:ludy.read` (#8183) both graduated into REACHABLE in Step 1; the list stays, empty, as the other graduated lists do.
@@ -508,6 +512,8 @@ describe('which definitions an MCP grant can reach (#2975)', () => {
     'crm.service_pack.send_renewal_approved': 'ludy.engage.write',
     // #12628 (Wave H2, Step 0): proposal-only twin for Dy to propose sending a grounded waitlist seat-offer message to the next waitlisted attendee after a cancellation opening; runs only from an approved proposal, as the approver.
     'crm.group_session.send_waitlist_offer_approved': 'ludy.engage.write',
+    // #12629 (Wave H3, Step 0): proposal-only twin for Dy to propose sending a grounded gift card or store credit expiry reminder before expiration; runs only from an approved proposal, as the approver.
+    'crm.gift_card.send_expiry_reminder_approved': 'ludy.engage.write',
   };
   it('has only the proposal-only twins of the Engage commands (E4) as commands a grant reaches as a proposal, each R2, access proposal, under its scope', () => {
     const proposing = commands.filter((c) => (c as { mcp?: { mode?: string } }).mcp?.mode === 'proposal');
@@ -540,7 +546,7 @@ describe('which definitions an MCP grant can reach (#2975)', () => {
       const disallowedNotes = q.name.startsWith('notes.') && q.name !== 'notes.mcp.my_notes';
       expect(disallowedNotes || q.name.startsWith('kernel.member_vy.') || q.name.startsWith('kernel.inbox') || q.name.startsWith('kernel.conversation.'), q.name).toBe(false);
       if (q.name === 'notes.mcp.my_notes') expect((q as { mcp: { scope: string } }).mcp.scope, q.name).toBe('ludy.member.read');
-      if (q.name === 'ads.wake.autoboost_refusals' || q.name === 'crm.mcp.custom_fields' || q.name === 'crm.mcp.deal_context' || q.name === 'crm.mcp.dossier_get' || q.name === 'crm.mcp.feedback_list' || q.name === 'crm.mcp.group_sessions' || q.name === 'crm.mcp.items_list' || q.name === 'crm.mcp.loyalty_status' || q.name === 'crm.mcp.order_milestones' || q.name === 'crm.mcp.order_return_claims' || q.name === 'crm.mcp.referral_status' || q.name === 'crm.mcp.rep_style_get' || q.name === 'crm.mcp.service_packs' || q.name === 'crm.mcp.whatsapp_template_status' || q.name === 'crm.mcp.zns_status' || q.name === 'crm.wake.csat_low' || q.name === 'crm.wake.group_sessions' || q.name === 'crm.wake.loyalty' || q.name === 'crm.wake.order_milestones' || q.name === 'crm.wake.order_return_claims' || q.name === 'crm.wake.referral_rewards' || q.name === 'crm.wake.self_service_orders' || q.name === 'crm.wake.review_asks' || q.name === 'crm.wake.due_back' || q.name === 'crm.wake.referrals' || q.name === 'crm.wake.service_packs' || q.name === 'crm.wake.zns_unknown' || q.name === 'kernel.mcp.conversation_context' || q.name === 'kernel.mcp.review_links' || q.name === 'kernel.mcp.signals_unanswered' || q.name === 'kernel.mcp.zalo_audience' || q.name === 'finance.mcp.marketplace_order' || q.name === 'finance.mcp.stock_items' || q.name === 'social.wake.occasions' || q.name === 'kernel.wake.contact_shares' || q.name === 'email.wake.facts' || q.name === 'email.mcp.sequences' || q.name === 'email.mcp.api_messages') expect(q.access, q.name).toEqual(['owner', 'admin']);
+      if (q.name === 'ads.wake.autoboost_refusals' || q.name === 'crm.mcp.custom_fields' || q.name === 'crm.mcp.deal_context' || q.name === 'crm.mcp.dossier_get' || q.name === 'crm.mcp.feedback_list' || q.name === 'crm.mcp.gift_cards' || q.name === 'crm.mcp.group_sessions' || q.name === 'crm.mcp.items_list' || q.name === 'crm.mcp.loyalty_status' || q.name === 'crm.mcp.order_milestones' || q.name === 'crm.mcp.order_return_claims' || q.name === 'crm.mcp.referral_status' || q.name === 'crm.mcp.rep_style_get' || q.name === 'crm.mcp.service_packs' || q.name === 'crm.mcp.whatsapp_template_status' || q.name === 'crm.mcp.zns_status' || q.name === 'crm.wake.csat_low' || q.name === 'crm.wake.gift_cards' || q.name === 'crm.wake.group_sessions' || q.name === 'crm.wake.loyalty' || q.name === 'crm.wake.order_milestones' || q.name === 'crm.wake.order_return_claims' || q.name === 'crm.wake.referral_rewards' || q.name === 'crm.wake.self_service_orders' || q.name === 'crm.wake.review_asks' || q.name === 'crm.wake.due_back' || q.name === 'crm.wake.referrals' || q.name === 'crm.wake.service_packs' || q.name === 'crm.wake.zns_unknown' || q.name === 'kernel.mcp.conversation_context' || q.name === 'kernel.mcp.review_links' || q.name === 'kernel.mcp.signals_unanswered' || q.name === 'kernel.mcp.zalo_audience' || q.name === 'finance.mcp.marketplace_order' || q.name === 'finance.mcp.stock_items' || q.name === 'social.wake.occasions' || q.name === 'kernel.wake.contact_shares' || q.name === 'email.wake.facts' || q.name === 'email.mcp.sequences' || q.name === 'email.mcp.api_messages') expect(q.access, q.name).toEqual(['owner', 'admin']);
     }
   });
 

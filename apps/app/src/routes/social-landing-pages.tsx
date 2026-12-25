@@ -58,7 +58,7 @@ import { MediaField, Thumb, type MediaItem } from '../components/social-media.ts
 import { ErrorText, PageHeader, Spinner } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
-import { buildUtmUrl, landingPageUrl, slugFromTitle } from '../lib/social-landing-pages.ts';
+import { buildUtmUrl, landingPageUrl, saveLandingPage, slugFromTitle } from '../lib/social-landing-pages.ts';
 
 type EditorTab = 'content' | 'catalog' | 'form' | 'share';
 
@@ -481,26 +481,18 @@ function LandingPageEditor({
     });
   }, [page?.catalogItems, draft.catalogItems]);
 
+  const savePage = (payload: ReturnType<typeof buildPayload>, catalogChanged: boolean) =>
+    saveLandingPage(client.social.landingPages, {
+      pageId: page?.id ?? createdDraftIdRef.current,
+      payload,
+      catalogItems: catalogChanged ? buildCatalogItemsPayload() : null,
+      onDraftCreated: (id) => {
+        createdDraftIdRef.current = id;
+      },
+    });
+
   const saveMutation = useMutation({
-    mutationFn: async () => {
-      const payload = buildPayload();
-      let targetId = page?.id ?? createdDraftIdRef.current;
-      let res;
-      if (targetId) {
-        res = await client.social.landingPages.update({ id: targetId, ...payload });
-      } else {
-        res = await client.social.landingPages.create(payload);
-        targetId = res.page.id;
-        createdDraftIdRef.current = targetId;
-      }
-      if (targetId && catalogDirty) {
-        await client.social.landingPages.catalogSave({
-          pageId: targetId,
-          items: buildCatalogItemsPayload(),
-        });
-      }
-      return res;
-    },
+    mutationFn: () => savePage(buildPayload(), catalogDirty),
     onSuccess: (res) => {
       createdDraftIdRef.current = null;
       invalidateAll();
@@ -510,23 +502,8 @@ function LandingPageEditor({
 
   const publishMutation = useMutation({
     mutationFn: async () => {
-      const payload = { ...buildPayload(), tainted: false };
-      let targetId = page?.id ?? createdDraftIdRef.current;
-      if (targetId) {
-        await client.social.landingPages.update({ id: targetId, ...payload });
-      } else {
-        const created = await client.social.landingPages.create(payload);
-        targetId = created.page.id;
-        createdDraftIdRef.current = targetId;
-        invalidateAll();
-      }
-      if (targetId && catalogDirty) {
-        await client.social.landingPages.catalogSave({
-          pageId: targetId,
-          items: buildCatalogItemsPayload(),
-        });
-      }
-      return client.social.landingPages.publish({ id: targetId, publish: true });
+      const saved = await savePage({ ...buildPayload(), tainted: false }, catalogDirty);
+      return client.social.landingPages.publish({ id: saved.page.id, publish: true });
     },
     onSuccess: (res) => {
       createdDraftIdRef.current = null;
@@ -534,31 +511,17 @@ function LandingPageEditor({
       invalidateAll();
       if (!page) onCreated(res.page.id);
     },
+    onError: () => {
+      if (createdDraftIdRef.current) invalidateAll();
+    },
   });
 
   const catalogSaveMutation = useMutation({
-    mutationFn: async () => {
-      const targetId = page?.id ?? createdDraftIdRef.current;
-      if (!targetId) {
-        const created = await client.social.landingPages.create(buildPayload());
-        createdDraftIdRef.current = created.page.id;
-        await client.social.landingPages.catalogSave({
-          pageId: created.page.id,
-          items: buildCatalogItemsPayload(),
-        });
-        return { pageId: created.page.id, created: true };
-      }
-      await client.social.landingPages.update({ id: targetId, ...buildPayload() });
-      await client.social.landingPages.catalogSave({
-        pageId: targetId,
-        items: buildCatalogItemsPayload(),
-      });
-      return { pageId: targetId, created: false };
-    },
+    mutationFn: () => savePage(buildPayload(), true),
     onSuccess: (res) => {
       createdDraftIdRef.current = null;
       invalidateAll();
-      if (res.created && !page) onCreated(res.pageId);
+      if (!page) onCreated(res.page.id);
     },
   });
 

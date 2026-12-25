@@ -11,17 +11,22 @@ import {
   FEEDBACK_COMMENT_MAX,
   FEEDBACK_DISPLAY_NAME_MAX,
   isSafeFeedbackDisplayName,
+  ORDER_RETURN_CLAIM_EVIDENCE_MAX,
+  ORDER_RETURN_CLAIM_REASON_MAX,
   type CustomerPortalPublicFeedbackStatus,
   type CustomerPortalPublicHub,
   type CustomerPortalPublicOrder,
   type FeedbackPublicSubmitResult,
   type FeedbackSourceKind,
+  type OrderReturnClaimPublicSubmitResult,
+  type OrderReturnClaimType,
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
+import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { ErrorText, isEmailAddress, Logo, PageSkeleton, ScreenTitle } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
@@ -141,6 +146,249 @@ async function submitCustomerPortalFeedback(payload: {
   });
   if (!res.ok) throw await apiErrorFromResponse(res);
   return (await res.json()) as FeedbackPublicSubmitResult;
+}
+
+async function submitCustomerPortalReturnClaim(payload: {
+  token: string;
+  targetRef: string;
+  lineNo: number;
+  claimType: OrderReturnClaimType;
+  quantity: string;
+  reason: string;
+  evidenceNote: string | null;
+}): Promise<OrderReturnClaimPublicSubmitResult> {
+  const res = await fetch(apiUrl('/api/customer-portal/return-claim'), {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(payload),
+    credentials: 'omit',
+    referrerPolicy: 'no-referrer',
+  });
+  if (!res.ok) throw await apiErrorFromResponse(res);
+  return (await res.json()) as OrderReturnClaimPublicSubmitResult;
+}
+
+function InlinePortalReturns({
+  token,
+  order,
+  onSubmitted,
+}: {
+  token: string;
+  order: CustomerPortalPublicOrder;
+  onSubmitted: () => void;
+}) {
+  const t = useTranslations('customerPortal.returns');
+  const f = useFormat();
+  const warrantyLines = order.warrantyLines ?? [];
+  const existingClaims = order.returnClaims ?? [];
+  const eligibleLines = warrantyLines.filter(
+    (l) => !l.hasOpenClaim && !/^0+(?:\.0+)?$/.test(l.deliveredQuantity),
+  );
+  const [open, setOpen] = useState(false);
+  const [lineNo, setLineNo] = useState<number>(eligibleLines[0]?.lineNo ?? 1);
+  const [claimType, setClaimType] = useState<OrderReturnClaimType>('return');
+  const [quantity, setQuantity] = useState<string>(eligibleLines[0]?.deliveredQuantity ?? '1');
+  const [reason, setReason] = useState('');
+  const [evidenceNote, setEvidenceNote] = useState('');
+  const [validationError, setValidationError] = useState<string | null>(null);
+  const [doneMsg, setDoneMsg] = useState<string | null>(null);
+
+  const submitMutation = useMutation({
+    mutationFn: submitCustomerPortalReturnClaim,
+    onSuccess: (res) => {
+      setOpen(false);
+      setReason('');
+      setEvidenceNote('');
+      setValidationError(null);
+      setDoneMsg(res.status === 'already_open' ? t('alreadyOpenNote') : t('submittedSuccess'));
+      onSubmitted();
+    },
+  });
+
+  if (warrantyLines.length === 0 && existingClaims.length === 0) return null;
+
+  const activeLine = eligibleLines.find((l) => l.lineNo === lineNo) ?? eligibleLines[0] ?? null;
+  const targetRef = order.returnClaimTargetRef ?? null;
+
+  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!targetRef || !activeLine) return;
+    const trimmedReason = reason.trim();
+    if (!trimmedReason) {
+      setValidationError(t('reasonRequired'));
+      return;
+    }
+    const trimmedQty = quantity.trim().replace(',', '.');
+    if (!/^\d{1,12}(?:\.\d{1,4})?$/.test(trimmedQty) || /^0+(?:\.0+)?$/.test(trimmedQty)) {
+      setValidationError(t('quantityInvalid'));
+      return;
+    }
+    if (claimType === 'warranty' && !activeLine.warrantyMonths) {
+      setValidationError(t('warrantyNotAvailable'));
+      return;
+    }
+    setValidationError(null);
+    submitMutation.mutate({
+      token,
+      targetRef,
+      lineNo: activeLine.lineNo,
+      claimType,
+      quantity: trimmedQty,
+      reason: trimmedReason,
+      evidenceNote: evidenceNote.trim() || null,
+    });
+  };
+
+  return (
+    <div className="space-y-2 border-t border-border/60 pt-2.5" data-testid="customer-portal-returns">
+      {warrantyLines.some((l) => l.warrantyMonths !== null) && (
+        <div className="flex flex-wrap gap-1.5">
+          {warrantyLines
+            .filter((l) => l.warrantyMonths !== null)
+            .map((l) => (
+              <Badge
+                key={l.lineNo}
+                variant={l.warrantyStatus === 'active' ? 'success' : 'outline'}
+                data-testid={`portal-warranty-badge-${l.lineNo}`}
+              >
+                {l.description}:{' '}
+                {l.warrantyStatus === 'active' && l.warrantyExpiresOn
+                  ? t('warrantyActiveUntil', { date: f.date(l.warrantyExpiresOn) })
+                  : l.warrantyStatus === 'expired' && l.warrantyExpiresOn
+                    ? t('warrantyExpiredOn', { date: f.date(l.warrantyExpiresOn) })
+                    : t('warrantyMonthsPending', { months: String(l.warrantyMonths) })}
+              </Badge>
+            ))}
+        </div>
+      )}
+
+      {existingClaims.length > 0 && (
+        <ul className="space-y-1 text-xs">
+          {existingClaims.map((c, idx) => (
+            <li key={`${c.lineNo}-${c.submittedAt}-${idx}`} className="flex flex-wrap items-center gap-1.5">
+              <Badge variant="secondary">{t(`claimType.${c.claimType}`)}</Badge>
+              <Badge variant={c.status === 'rejected' ? 'destructive' : c.status === 'closed' ? 'outline' : 'warning'}>
+                {t(`claimStatus.${c.status}`)}
+              </Badge>
+              <span className="text-muted-foreground tabular-nums">{f.date(c.submittedAt.slice(0, 10))}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {doneMsg && (
+        <p role="status" aria-live="polite" className="text-xs font-medium text-foreground">
+          {doneMsg}
+        </p>
+      )}
+
+      {targetRef && eligibleLines.length > 0 && !open && (
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className={PHONE_TARGET}
+          data-testid="customer-portal-return-trigger"
+          onClick={() => {
+            const first = eligibleLines[0];
+            if (first) {
+              setLineNo(first.lineNo);
+              setQuantity(
+                (first.deliveredQuantity.includes('.')
+                  ? first.deliveredQuantity.replace(/0+$/, '').replace(/\.$/, '')
+                  : first.deliveredQuantity) || '1',
+              );
+              setClaimType(first.warrantyMonths ? 'warranty' : 'return');
+            }
+            setDoneMsg(null);
+            setOpen(true);
+          }}
+        >
+          {t('requestButton')}
+        </Button>
+      )}
+
+      {open && targetRef && activeLine && (
+        <form
+          className="space-y-2.5 rounded-lg border border-border bg-muted/20 p-3"
+          noValidate
+          onSubmit={handleSubmit}
+          data-testid="customer-portal-return-form"
+        >
+          <p className="text-xs font-medium text-foreground">{t('formTitle')}</p>
+          <div className="grid gap-2 sm:grid-cols-2">
+            <NativeSelect
+              aria-label={t('lineLabel')}
+              value={String(activeLine.lineNo)}
+              onChange={(e) => {
+                const nextNo = Number(e.target.value);
+                setLineNo(nextNo);
+                const chosen = eligibleLines.find((l) => l.lineNo === nextNo);
+                if (chosen) {
+                  setQuantity(
+                    (chosen.deliveredQuantity.includes('.')
+                      ? chosen.deliveredQuantity.replace(/0+$/, '').replace(/\.$/, '')
+                      : chosen.deliveredQuantity) || '1',
+                  );
+                  if (claimType === 'warranty' && !chosen.warrantyMonths) setClaimType('return');
+                }
+              }}
+            >
+              {eligibleLines.map((l) => (
+                <NativeSelectOption key={l.lineNo} value={String(l.lineNo)}>
+                  {l.description}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+            <div className="grid grid-cols-2 gap-2">
+              <NativeSelect
+                aria-label={t('typeLabel')}
+                value={claimType}
+                onChange={(e) => setClaimType(e.target.value as OrderReturnClaimType)}
+              >
+                <NativeSelectOption value="return">{t('claimType.return')}</NativeSelectOption>
+                <NativeSelectOption value="exchange">{t('claimType.exchange')}</NativeSelectOption>
+                {activeLine.warrantyMonths ? (
+                  <NativeSelectOption value="warranty">{t('claimType.warranty')}</NativeSelectOption>
+                ) : null}
+              </NativeSelect>
+              <Input
+                aria-label={t('qtyLabel')}
+                inputMode="decimal"
+                value={quantity}
+                onChange={(e) => setQuantity(e.target.value)}
+              />
+            </div>
+          </div>
+          <Textarea
+            rows={2}
+            aria-label={t('reasonPlaceholder')}
+            maxLength={ORDER_RETURN_CLAIM_REASON_MAX}
+            placeholder={t('reasonPlaceholder')}
+            value={reason}
+            onChange={(e) => setReason(e.target.value)}
+          />
+          <Input
+            aria-label={t('evidencePlaceholder')}
+            maxLength={ORDER_RETURN_CLAIM_EVIDENCE_MAX}
+            placeholder={t('evidencePlaceholder')}
+            value={evidenceNote}
+            onChange={(e) => setEvidenceNote(e.target.value)}
+          />
+          {validationError && <ErrorText>{validationError}</ErrorText>}
+          {submitMutation.error && <ErrorText>{errorMessage(submitMutation.error)}</ErrorText>}
+          <div className="flex flex-wrap gap-2">
+            <Button type="submit" size="sm" className={PHONE_TARGET} loading={submitMutation.isPending}>
+              {t('submitButton')}
+            </Button>
+            <Button type="button" size="sm" variant="ghost" className={PHONE_TARGET} onClick={() => setOpen(false)}>
+              {t('cancelButton')}
+            </Button>
+          </div>
+        </form>
+      )}
+    </div>
+  );
 }
 
 function InlinePortalCsat({
@@ -501,6 +749,12 @@ function OrderHubCard({
           ))}
         </div>
       )}
+
+      <InlinePortalReturns
+        token={token}
+        order={order}
+        onSubmitted={onFeedbackSubmitted}
+      />
 
       <InlinePortalCsat
         token={token}

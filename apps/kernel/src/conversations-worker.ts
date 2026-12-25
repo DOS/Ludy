@@ -564,6 +564,8 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
             } catch (error) {
               const code = error instanceof DomainError ? error.code : 'REFERRAL_ERROR';
               log(`landing page checkout referral attribution failed (${code})`);
+              // A passing fault must not lose the referral: keep the notice for the next pass (#12659).
+              if (!isPermanent(error)) transientFailed = true;
             }
           }
         }

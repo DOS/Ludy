@@ -394,13 +394,22 @@ import {
   runKioskStatus,
 } from './hr-kiosk-http.ts';
 import { QuoteAcceptError, quoteAcceptPublic, quoteDeclinePublic, quoteLogo, quoteView, readLogoFile, QUOTE_ACCEPTS_PER_MINUTE, QUOTE_DECLINES_PER_MINUTE, QUOTE_LOGO_READS_MAX, QUOTE_VIEWS_PER_MINUTE } from './quote-link.ts';
-import { orderLogo, orderView, ORDER_LOGO_READS_MAX, ORDER_VIEWS_PER_MINUTE } from './order-link.ts';
+import {
+  orderLogo,
+  orderReturnClaimSubmit,
+  orderView,
+  ORDER_LOGO_READS_MAX,
+  ORDER_RETURN_CLAIM_SUBMITS_PER_MINUTE,
+  ORDER_VIEWS_PER_MINUTE,
+} from './order-link.ts';
 import {
   customerPortalFeedbackSubmit,
   customerPortalLogo,
+  customerPortalReturnClaimSubmit,
   customerPortalView,
   CUSTOMER_PORTAL_FEEDBACK_SUBMITS_PER_MINUTE,
   CUSTOMER_PORTAL_LOGO_READS_MAX,
+  CUSTOMER_PORTAL_RETURN_CLAIM_SUBMITS_PER_MINUTE,
   CUSTOMER_PORTAL_VIEWS_PER_MINUTE,
 } from './customer-portal-link.ts';
 import {
@@ -1024,16 +1033,20 @@ export interface HttpDeps {
   quoteLogoLimit?: RateLimiter;
   // How many logo reads (a stored file read whole into memory) run at once in this process, across every client (#2814). Unset: QUOTE_LOGO_READS_MAX.
   quoteLogoReads?: ConcurrencyLimiter;
-  // The public sales order tracking/payment page's budgets per client (#12303). Unset: ORDER_VIEWS_PER_MINUTE / ORDER_LOGO_READS_MAX.
+  // The public sales order tracking/payment page's budgets per client (#12303) and return/warranty claims (#12631). Unset: ORDER_VIEWS_PER_MINUTE / ORDER_LOGO_READS_MAX.
   orderLimit?: RateLimiter;
   orderLogoLimit?: RateLimiter;
   orderLogoReads?: ConcurrencyLimiter;
-  // The public Unified Customer Self-Service Hub page's budgets per client (#12389) and inline CSAT submit (#12508).
+  orderReturnClaimLimit?: RateLimiter;
+  orderReturnClaimTokenLimit?: RateLimiter;
+  // The public Unified Customer Self-Service Hub page's budgets per client (#12389), inline CSAT submit (#12508), and inline return/warranty claim submit (#12631).
   customerPortalLimit?: RateLimiter;
   customerPortalLogoLimit?: RateLimiter;
   customerPortalLogoReads?: ConcurrencyLimiter;
   customerPortalFeedbackLimit?: RateLimiter;
   customerPortalFeedbackTokenLimit?: RateLimiter;
+  customerPortalReturnClaimLimit?: RateLimiter;
+  customerPortalReturnClaimTokenLimit?: RateLimiter;
   // The public CSAT feedback collector page's budgets per client and per token hash (#12508, Wave G4).
   feedbackViewLimit?: RateLimiter;
   feedbackSubmitLimit?: RateLimiter;
@@ -3782,6 +3795,54 @@ export function createHttpApp(deps: HttpDeps) {
         release();
       }
     });
+    // Public return/exchange/warranty claim submit on the Order Tracking Page (/-/order#<token>, #12631, Wave H5):
+    // fragment token in POST JSON body only, 4 KB cap, per-IP and per-token-hash rate limits, uniform opaque 404.
+    const orderReturnClaimLimit =
+      deps.orderReturnClaimLimit ?? new RateLimiter({ perMinute: ORDER_RETURN_CLAIM_SUBMITS_PER_MINUTE });
+    const orderReturnClaimTokenLimit =
+      deps.orderReturnClaimTokenLimit ?? new RateLimiter({ perMinute: ORDER_RETURN_CLAIM_SUBMITS_PER_MINUTE });
+    app.post(
+      '/api/order/return-claim',
+      async (c, next) => {
+        c.header('cache-control', 'no-store');
+        c.header('referrer-policy', 'no-referrer');
+        c.header('x-content-type-options', 'nosniff');
+        c.header('x-robots-tag', 'noindex, nofollow');
+        const decision = orderReturnClaimLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+        if (!decision.allowed) {
+          warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+          c.header('retry-after', String(decision.retryAfterSeconds));
+          return c.json({ code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds: decision.retryAfterSeconds }, 429);
+        }
+        return next();
+      },
+      bodyLimit({
+        maxSize: 8 * 1024,
+        onError: (c) => c.json({ code: 'PAYLOAD_TOO_LARGE', message: 'Nội dung yêu cầu vượt quá giới hạn cho phép' }, 413),
+      }),
+      async (c) => {
+        const rawBody = await c.req.json().catch(() => null);
+        const rawToken =
+          rawBody && typeof rawBody === 'object' && !Array.isArray(rawBody) && typeof (rawBody as { token?: unknown }).token === 'string'
+            ? (rawBody as { token: string }).token
+            : null;
+        if (rawToken) {
+          const tokenDecision = orderReturnClaimTokenLimit.take(createHash('sha256').update(rawToken, 'utf8').digest('hex'));
+          if (!tokenDecision.allowed) {
+            c.header('retry-after', String(tokenDecision.retryAfterSeconds));
+            return c.json({ code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds: tokenDecision.retryAfterSeconds }, 429);
+          }
+        }
+        try {
+          const submitted = await orderReturnClaimSubmit(runtime, rawBody);
+          return submitted
+            ? c.json(submitted)
+            : c.json({ code: 'ORDER_LINK_INVALID', message: 'Liên kết đơn hàng không hợp lệ, đã bị thu hồi hoặc đã hết hạn' }, 404);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
     // Public Unified Customer Self-Service Hub (/-/customer#<token>, #12389, Wave F3):
     // fragment token in POST JSON body (never URL), 1 KB cap, strict per-IP budget, uniform opaque 404, no-store/no-referrer/noindex.
     const customerPortalLimit = deps.customerPortalLimit ?? new RateLimiter({ perMinute: CUSTOMER_PORTAL_VIEWS_PER_MINUTE });
@@ -3883,6 +3944,54 @@ export function createHttpApp(deps: HttpDeps) {
         }
         try {
           const submitted = await customerPortalFeedbackSubmit(runtime, rawBody);
+          return submitted
+            ? c.json(submitted)
+            : c.json({ code: 'CUSTOMER_PORTAL_LINK_INVALID', message: 'Liên kết cổng khách hàng không hợp lệ, đã bị thu hồi hoặc đã hết hạn' }, 404);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
+    // Inline return/exchange/warranty claim submit directly from the Unified Customer Self-Service Hub (/-/customer#<token>, #12631, Wave H5):
+    // fragment token in POST JSON body only, 4 KB cap, per-IP and per-token-hash rate limits, uniform opaque 404.
+    const customerPortalReturnClaimLimit =
+      deps.customerPortalReturnClaimLimit ?? new RateLimiter({ perMinute: CUSTOMER_PORTAL_RETURN_CLAIM_SUBMITS_PER_MINUTE });
+    const customerPortalReturnClaimTokenLimit =
+      deps.customerPortalReturnClaimTokenLimit ?? new RateLimiter({ perMinute: CUSTOMER_PORTAL_RETURN_CLAIM_SUBMITS_PER_MINUTE });
+    app.post(
+      '/api/customer-portal/return-claim',
+      async (c, next) => {
+        c.header('cache-control', 'no-store');
+        c.header('referrer-policy', 'no-referrer');
+        c.header('x-content-type-options', 'nosniff');
+        c.header('x-robots-tag', 'noindex, nofollow');
+        const decision = customerPortalReturnClaimLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+        if (!decision.allowed) {
+          warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+          c.header('retry-after', String(decision.retryAfterSeconds));
+          return c.json({ code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds: decision.retryAfterSeconds }, 429);
+        }
+        return next();
+      },
+      bodyLimit({
+        maxSize: 8 * 1024,
+        onError: (c) => c.json({ code: 'PAYLOAD_TOO_LARGE', message: 'Nội dung yêu cầu vượt quá giới hạn cho phép' }, 413),
+      }),
+      async (c) => {
+        const rawBody = await c.req.json().catch(() => null);
+        const rawToken =
+          rawBody && typeof rawBody === 'object' && !Array.isArray(rawBody) && typeof (rawBody as { token?: unknown }).token === 'string'
+            ? (rawBody as { token: string }).token
+            : null;
+        if (rawToken) {
+          const tokenDecision = customerPortalReturnClaimTokenLimit.take(createHash('sha256').update(rawToken, 'utf8').digest('hex'));
+          if (!tokenDecision.allowed) {
+            c.header('retry-after', String(tokenDecision.retryAfterSeconds));
+            return c.json({ code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds: tokenDecision.retryAfterSeconds }, 429);
+          }
+        }
+        try {
+          const submitted = await customerPortalReturnClaimSubmit(runtime, rawBody);
           return submitted
             ? c.json(submitted)
             : c.json({ code: 'CUSTOMER_PORTAL_LINK_INVALID', message: 'Liên kết cổng khách hàng không hợp lệ, đã bị thu hồi hoặc đã hết hạn' }, 404);

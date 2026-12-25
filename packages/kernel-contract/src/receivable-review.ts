@@ -37,6 +37,8 @@ const zReceivableReviewInvoice = z.strictObject({
   band: z.enum(RECEIVABLE_REVIEW_BANDS),
   // An invoice entered behind the opening balance (#6898, #6920): no e-invoice series, worded as the opening balance in the card and Excel export.
   opening: z.boolean().optional(),
+  // Optional customer collection-pause date (YYYY-MM-DD, inclusive; #12688) so Follow-Up Priority Queue never escalates paused payment plans.
+  pausedUntil: zLocalDate.nullable().optional(),
 });
 
 const zReceivableReviewBand = z.strictObject({

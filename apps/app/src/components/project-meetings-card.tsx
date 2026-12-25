@@ -23,6 +23,7 @@ import {
   filterLinkableProjectMeetings,
 } from '../lib/project-meetings-workbench.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
+import { CrossMeetingRollup } from './cross-meeting-rollup.tsx';
 import { meetingsInstalled } from './linked-meetings.tsx';
 import { MeetingProjectStatus } from './meeting-project-status.tsx';
 import { ErrorText } from './ui.tsx';
@@ -386,6 +387,18 @@ export function ProjectMeetingsCard({
           </p>
         ) : (
           <>
+            <CrossMeetingRollup
+              key={`${statusScopeKey}-rollup`}
+              slug={slug}
+              orgId={orgId || undefined}
+              orgRole={org.data?.role}
+              orgMembers={org.data?.members}
+              kind="project"
+              targetId={normalizedProjectId}
+              projectName={projectName}
+              canRecordNew={showEmptyActions}
+              meetings={rows}
+            />
             <ul className="space-y-1 text-sm">
               {rows.map((m) => {
                 const dateLabel = formatSafeDate(m.startedAt, f.date);

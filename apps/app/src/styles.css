@@ -181,6 +181,15 @@ html.ludy-theme-switching *::after {
   size: A4 portrait;
   margin: 12mm;
 }
+/* Printable desk standee QR posters opened in a blob: tab (#12697): CSP style-src 'self' drops inline styles, so A4/A5 @page rules live here. */
+@page sign-standee-a4 {
+  size: A4 portrait;
+  margin: 12mm;
+}
+@page sign-standee-a5 {
+  size: A5 portrait;
+  margin: 8mm;
+}
 @media print {
   .app-shell-header,
   .app-shell-sidebar {
@@ -312,5 +321,30 @@ html.ludy-theme-switching *::after {
   }
   .declaration-sheet [data-slot='table-row'] {
     break-inside: avoid;
+  }
+  .sign-standee-print-tip {
+    display: none !important;
+  }
+  .sign-standee-poster-a4 {
+    page: sign-standee-a4;
+    color-scheme: light;
+    background: Canvas;
+    color: CanvasText;
+    height: 270mm;
+    max-height: 270mm;
+    overflow: hidden;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+  .sign-standee-poster-a5 {
+    page: sign-standee-a5;
+    color-scheme: light;
+    background: Canvas;
+    color: CanvasText;
+    height: 192mm;
+    max-height: 192mm;
+    overflow: hidden;
+    break-inside: avoid;
+    page-break-inside: avoid;
   }
 }
