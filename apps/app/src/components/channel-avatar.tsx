@@ -12,6 +12,8 @@ export interface ChannelAvatarProps {
   avatarDataUrl?: string | null | undefined;
   size?: 'sm' | 'md' | 'lg';
   className?: string;
+  // For a long list: the browser decodes the picture when the row comes near the screen.
+  loading?: 'lazy' | 'eager' | undefined;
 }
 
 const AVATAR_SIZE: Record<NonNullable<ChannelAvatarProps['size']>, string> = {
@@ -32,6 +34,7 @@ export function ChannelAvatar({
   avatarDataUrl,
   size = 'md',
   className,
+  loading,
 }: ChannelAvatarProps) {
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
   const showImage = Boolean(avatarDataUrl) && failedUrl !== avatarDataUrl;
@@ -54,6 +57,7 @@ export function ChannelAvatar({
             src={avatarDataUrl ?? undefined}
             alt=""
             className="size-full rounded-full object-cover"
+            loading={loading}
             onError={() => setFailedUrl(avatarDataUrl ?? null)}
           />
         ) : (

@@ -4,15 +4,26 @@
 // - already-connected pages carry the Connected badge, rows enforce 44 px touch targets (min-h-11)
 // - search filtering, Select all visible, Clear all, and Connect X selected submit only chosen IDs to oauthSelect
 // - single-account grants returning status: 'connected' keep the instant-connect summary with no picker step
+// - the callback page only shows it is working; the result opens in a dialog over the Channels or Ads screen (#12694)
+// - rows show the account's picture from the same-origin selection avatar route, initials otherwise (#12694)
 import { QueryClientProvider } from '@tanstack/react-query';
-import { act, type ReactNode } from 'react';
+import { act, useSyncExternalStore, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { en as enMessages } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { catalog } from '../src/i18n/runtime.ts';
-import { rememberOAuthAttempt, takeOAuthAttemptDetails, type OAuthAttemptOrigin } from '../src/lib/oauth.ts';
+import {
+  OAUTH_HANDOFF_MAX_AGE_MS,
+  clearOAuthHandoff,
+  peekOAuthHandoff,
+  putOAuthHandoff,
+  rememberOAuthAttempt,
+  takeOAuthAttemptDetails,
+  type OAuthAttemptOrigin,
+  type OAuthHandoff,
+} from '../src/lib/oauth.ts';
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
 const testState = vi.hoisted(() => ({
@@ -31,6 +42,11 @@ const testState = vi.hoisted(() => ({
   appConfig: null as { modules: string[]; channels: { sandbox: boolean; oauth: string[] } } | null,
   meRole: 'owner' as string,
   adsAppEnabled: true,
+  navigations: [] as Array<{ to: string; params?: Record<string, string>; replace?: boolean }>,
+  onNavigate: null as (() => void) | null,
+  avatarCalls: [] as Array<[string, string, string]>,
+  selectGate: null as Promise<void> | null,
+  dialog: null as { disablePointerDismissal?: boolean; onOpenChange?: (open: boolean, details: { cancel: () => void }) => void } | null,
 }));
 
 vi.mock('../src/lib/auth.ts', () => ({
@@ -57,6 +73,7 @@ vi.mock('../src/lib/api.ts', async () => {
         },
         oauthSelect: async (input: Record<string, unknown>) => {
           testState.selectCalls.push(input);
+          if (testState.selectGate) await testState.selectGate;
           if (testState.selectError) throw testState.selectError;
           return testState.selectResponse;
         },
@@ -80,6 +97,11 @@ vi.mock('../src/lib/api.ts', async () => {
     queryClient: testState.qc,
     errorMessage: (e: unknown) => (e instanceof Error ? e.message : String(e)),
     setCurrentOrg: (slug: string | null) => testState.currentOrgs.push(slug),
+    fetchOAuthSelectionAvatar: async (slug: string, selectionId: string, externalAccountId: string) => {
+      testState.avatarCalls.push([slug, selectionId, externalAccountId]);
+      if (externalAccountId === '333') throw new Error('NOT_FOUND');
+      return new Blob([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], { type: 'image/png' });
+    },
   };
 });
 
@@ -89,12 +111,36 @@ vi.mock('../src/lib/kernel-errors.ts', () => ({
 
 vi.mock('@tanstack/react-router', async () => {
   const { createElement: h } = await import('react');
+  const navigate = async (to: { to: string; params?: Record<string, string>; replace?: boolean }) => {
+    testState.navigations.push(to);
+    testState.onNavigate?.();
+  };
   return {
     useParams: () => ({ provider: testState.provider }),
+    useNavigate: () => navigate,
     Link: ({ children, to, params, className, ...rest }: { children?: ReactNode; to: string; params?: Record<string, string>; className?: string; [k: string]: unknown }) => {
       const href = params?.slug ? to.replace('$slug', params.slug) : to;
       return h('a', { href, className, ...rest }, children);
     },
+  };
+});
+
+// The dialog is drawn in place (no portal), so its content is found in the mounted tree; Base UI's own behavior is not under test here.
+vi.mock('@ludy/ui/components/dialog', async () => {
+  const { createElement: h } = await import('react');
+  const wrap =
+    (tag: string) =>
+    ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) =>
+      h(tag, typeof rest['data-testid'] === 'string' ? { 'data-testid': rest['data-testid'] } : null, children);
+  return {
+    Dialog: ({ open, children, ...rest }: { open?: boolean; children?: ReactNode } & Record<string, unknown>) => {
+      testState.dialog = rest as typeof testState.dialog;
+      return open ? h('div', null, children) : null;
+    },
+    DialogContent: wrap('div'),
+    DialogFooter: wrap('div'),
+    DialogHeader: wrap('div'),
+    DialogTitle: wrap('h2'),
   };
 });
 
@@ -108,6 +154,23 @@ await bootstrapDom.teardownScopedDom();
 
 const { OAuthCallbackPage } = await import('../src/routes/social-oauth.tsx');
 const { SocialOAuthPicker } = await import('../src/components/social-oauth-picker.tsx');
+const { SocialOAuthResultDialog } = await import('../src/components/social-oauth-result.tsx');
+
+// The callback page until it navigates, then the dialog of the screen it went to, as the router would show them.
+function Flow() {
+  const count = useSyncExternalStore(
+    (listener) => {
+      testState.onNavigate = listener;
+      return () => {
+        testState.onNavigate = null;
+      };
+    },
+    () => testState.navigations.length,
+  );
+  const last = count > 0 ? testState.navigations[count - 1] : undefined;
+  if (!last) return <OAuthCallbackPage />;
+  return <SocialOAuthResultDialog slug={last.params?.slug ?? ''} surface={last.to === '/$slug/ads' ? 'ads' : 'channels'} />;
+}
 
 const valueSetter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')!.set!;
 
@@ -192,6 +255,9 @@ describe('OAuth Page/account picker (#9012)', () => {
     testState.appConfig = null;
     testState.meRole = 'owner';
     testState.adsAppEnabled = true;
+    testState.avatarCalls = [];
+    testState.selectGate = null;
+    testState.dialog = null;
   });
 
   afterEach(async () => {
@@ -206,6 +272,7 @@ describe('OAuth Page/account picker (#9012)', () => {
   ) {
     const body = domHarness.installScopedDom();
     const browser = installBrowserStub(href);
+    testState.navigations = [];
     rememberOAuthAttempt(stateValue, 'hoa-mai', options);
     const container = new FakeDomNode(1, 'div');
     body.appendChild(container);
@@ -215,10 +282,11 @@ describe('OAuth Page/account picker (#9012)', () => {
       root.render(
         <QueryClientProvider client={testState.qc}>
           <IntlProvider locale={locale} messages={catalog(locale)} timeZone="Asia/Ho_Chi_Minh">
-            <OAuthCallbackPage />
+            <Flow />
           </IntlProvider>
         </QueryClientProvider>,
       );
+      await flushAsync();
       await flushAsync();
       await flushAsync();
     });
@@ -250,6 +318,10 @@ describe('OAuth Page/account picker (#9012)', () => {
     const { container } = await mountCallback(`https://app.ludy.test/channels/oauth/facebook_page/callback?code=oauth-code-1&state=${st}`, st, 'vi');
 
     expect(testState.finishCalls).toEqual([{ provider: 'facebook_page', state: st, code: 'oauth-code-1' }]);
+    // The callback address is replaced by the Channels screen, with nothing of the result in the address.
+    expect(testState.navigations).toEqual([{ to: '/$slug/social/channels', params: { slug: 'hoa-mai' }, replace: true }]);
+    expect(container.querySelector('[data-testid="oauth-result-dialog"]')).not.toBeNull();
+    expect(testState.dialog?.disablePointerDismissal).toBe(true);
     expect(testState.selectCalls).toEqual([]);
     const picker = container.querySelector('[data-testid="oauth-account-picker"]');
     expect(picker).not.toBeNull();
@@ -314,7 +386,10 @@ describe('OAuth Page/account picker (#9012)', () => {
     ]);
     expect(container.querySelector('[data-testid="oauth-account-picker"]')).toBeNull();
     expect(container.textContent).toContain('Đã kết nối: Tiệm Bánh Mì Hoa Mai');
-    expect(container.textContent).toContain(viMessages.social.backToChannels);
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="oauth-result-close"]')!);
+    });
+    expect(container.querySelector('[data-testid="oauth-result-dialog"]')).toBeNull();
   });
 
   it('connects immediately without showing the picker for single-account grants (status: connected)', async () => {
@@ -406,17 +481,16 @@ describe('OAuth Page/account picker (#9012)', () => {
 
     const step = container.querySelector('[data-testid="guided-meta-ads-step"]');
     expect(step).not.toBeNull();
-    expect(container.querySelector('[data-testid="guided-meta-ads-step-badge"]')?.textContent).toBe(viMessages.social.guidedMetaAdsStepOne);
+    expect(container.querySelector('[data-testid="guided-meta-ads-step-badge"]')?.textContent).toBe(viMessages.social.guidedMetaAdsStep);
     expect(step!.textContent).toContain(viMessages.social.guidedMetaAdsTitle);
     const connectBtn = container.querySelector('[data-testid="guided-meta-ads-connect"]')!;
-    const skipLink = container.querySelector('[data-testid="guided-meta-ads-skip"]')!;
+    const skipButton = container.querySelector('[data-testid="guided-meta-ads-skip"]')!;
     expect(connectBtn.className).toContain('min-h-11');
     expect(connectBtn.textContent).toBe(viMessages.social.guidedMetaAdsAction);
-    expect(skipLink.className).toContain('min-h-11');
-    expect(skipLink.getAttribute('href')).toBe('/hoa-mai/social/channels');
-    // Duplicate bottom "Back to channels" link is omitted while the guided step offers Skip.
-    const channelLinks = container.querySelectorAll('a').filter((a) => a.getAttribute('href') === '/hoa-mai/social/channels');
-    expect(channelLinks).toHaveLength(1);
+    expect(skipButton.className).toContain('min-h-11');
+    expect(skipButton.textContent).toBe(viMessages.social.guidedMetaAdsSkip);
+    // The Close button is omitted while the guided step offers Skip.
+    expect(container.querySelector('[data-testid="oauth-result-close"]')).toBeNull();
 
     await act(async () => {
       clickNode(connectBtn);
@@ -533,9 +607,10 @@ describe('OAuth Page/account picker (#9012)', () => {
     });
     expect(container.querySelector('[data-testid="oauth-picker-row-act_444555666"]')?.querySelector('[role="checkbox"]')?.getAttribute('aria-checked')).toBe('false');
 
-    // Standalone Ads picker has no guided step pill and cancel link points back to Ads.
+    // Standalone Ads picker opens over the Ads screen, has no guided step pill, and Cancel closes the dialog.
+    expect(testState.navigations.map((n) => n.to)).toEqual(['/$slug/ads']);
     expect(container.querySelector('[data-testid="oauth-picker-step-badge"]')).toBeNull();
-    expect(container.querySelector('[data-testid="oauth-picker-cancel"]')?.getAttribute('href')).toBe('/hoa-mai/ads');
+    expect(container.querySelector('[data-testid="oauth-picker-cancel"]')?.textContent).toBe(viMessages.common.cancel);
 
     // Submit connects only act_111222333.
     await act(async () => {
@@ -568,7 +643,7 @@ describe('OAuth Page/account picker (#9012)', () => {
     expect(html).not.toContain('oauth-picker-allow-missing-payment');
   });
 
-  it('suppresses fallback Back to channels link while guided Meta Ads eligibility is loading (#10142)', async () => {
+  it('suppresses the Close button while guided Meta Ads eligibility is loading (#10142)', async () => {
     testState.appConfig = { modules: ['social', 'ads'], channels: { sandbox: false, oauth: ['facebook_page', 'meta_ads'] } };
     testState.meRole = 'owner';
     testState.adsAppEnabled = true;
@@ -590,9 +665,9 @@ describe('OAuth Page/account picker (#9012)', () => {
       stEligible,
       'vi',
     );
-    // While eligibility is pending, neither the guided card nor the fallback Back to channels link flashes.
+    // While eligibility is pending, neither the guided card nor the Close button flashes.
     expect(container.querySelector('[data-testid="guided-meta-ads-step"]')).toBeNull();
-    expect(container.querySelectorAll('a').filter((a) => a.getAttribute('href') === '/hoa-mai/social/channels')).toHaveLength(0);
+    expect(container.querySelector('[data-testid="oauth-result-close"]')).toBeNull();
 
     await act(async () => {
       releaseEligible();
@@ -600,10 +675,10 @@ describe('OAuth Page/account picker (#9012)', () => {
       await flushAsync();
     });
     expect(container.querySelector('[data-testid="guided-meta-ads-step"]')).not.toBeNull();
-    expect(container.querySelector('[data-testid="guided-meta-ads-step-badge"]')?.textContent).toBe(viMessages.social.guidedMetaAdsStepOne);
+    expect(container.querySelector('[data-testid="guided-meta-ads-step-badge"]')?.textContent).toBe(viMessages.social.guidedMetaAdsStep);
     await domHarness.teardownScopedDom();
 
-    // When eligibility resolves to false, fallback Back to channels link renders cleanly after loading.
+    // When eligibility resolves to false, the Close button renders cleanly after loading.
     testState.qc.clear();
     testState.meRole = 'member';
     let releaseIneligible!: () => void;
@@ -616,7 +691,7 @@ describe('OAuth Page/account picker (#9012)', () => {
       stMember,
       'vi',
     );
-    expect(memberMount.container.querySelectorAll('a').filter((a) => a.getAttribute('href') === '/hoa-mai/social/channels')).toHaveLength(0);
+    expect(memberMount.container.querySelector('[data-testid="oauth-result-close"]')).toBeNull();
 
     await act(async () => {
       releaseIneligible();
@@ -624,7 +699,7 @@ describe('OAuth Page/account picker (#9012)', () => {
       await flushAsync();
     });
     expect(memberMount.container.querySelector('[data-testid="guided-meta-ads-step"]')).toBeNull();
-    expect(memberMount.container.querySelectorAll('a').filter((a) => a.getAttribute('href') === '/hoa-mai/social/channels')).toHaveLength(1);
+    expect(memberMount.container.querySelector('[data-testid="oauth-result-close"]')).not.toBeNull();
   });
 
   it('shows Step 2/2 pill and Skip for now routing to Channels in guided Meta Ads picker (#10142)', async () => {
@@ -652,7 +727,7 @@ describe('OAuth Page/account picker (#9012)', () => {
     );
 
     const pickerStepBadge = container.querySelector('[data-testid="oauth-picker-step-badge"]');
-    expect(pickerStepBadge?.textContent).toBe(viMessages.social.guidedMetaAdsStepTwo);
+    expect(pickerStepBadge?.textContent).toBe(viMessages.social.guidedMetaAdsStep);
     // Card header does not render a duplicate Step 2/2 badge while the picker is open.
     expect(container.querySelector('[data-testid="guided-meta-ads-step-badge"]')).toBeNull();
 
@@ -670,14 +745,14 @@ describe('OAuth Page/account picker (#9012)', () => {
           slug="hoa-mai"
           pending={false}
           error={null}
-          stepLabel={enMessages.social.guidedMetaAdsStepTwo}
+          stepLabel={enMessages.social.guidedMetaAdsStep}
           skipLabel={enMessages.social.guidedMetaAdsSkip}
           cancelTo="/$slug/social/channels"
           onSubmit={() => undefined}
         />
       </IntlProvider>,
     );
-    expect(enHtml).toContain(enMessages.social.guidedMetaAdsStepTwo);
+    expect(enHtml).toContain(enMessages.social.guidedMetaAdsStep);
     expect(enHtml).toContain(enMessages.social.guidedMetaAdsSkip);
     expect(enHtml).toContain('href="/hoa-mai/social/channels"');
   });
@@ -694,7 +769,7 @@ describe('OAuth Page/account picker (#9012)', () => {
       'vi',
       { origin: 'facebook_page' },
     );
-    expect(noAccVi.container.querySelector('[data-testid="guided-meta-ads-step-badge"]')?.textContent).toBe(viMessages.social.guidedMetaAdsStepTwo);
+    expect(noAccVi.container.querySelector('[data-testid="guided-meta-ads-step-badge"]')?.textContent).toBe(viMessages.social.guidedMetaAdsStep);
     const softNoAcc = noAccVi.container.querySelector('[data-testid="guided-meta-ads-soft-state"]')!;
     expect(softNoAcc).not.toBeNull();
     expect(softNoAcc.getAttribute('role')).toBe('status');
@@ -702,12 +777,16 @@ describe('OAuth Page/account picker (#9012)', () => {
     expect(softNoAcc.textContent).toContain(viMessages.social.guidedMetaAdsNoAccountsBody);
     expect(noAccVi.container.querySelector('[role="alert"]')).toBeNull();
     const backChannelsBtn = noAccVi.container.querySelector('[data-testid="guided-meta-ads-back-channels"]')!;
-    const goAdsLink = noAccVi.container.querySelector('[data-testid="guided-meta-ads-go-ads"]')!;
+    const goAdsButton = noAccVi.container.querySelector('[data-testid="guided-meta-ads-go-ads"]')!;
     expect(backChannelsBtn.getAttribute('href')).toBe('/hoa-mai/social/channels');
     expect(backChannelsBtn.className).toContain('min-h-11');
-    expect(goAdsLink.getAttribute('href')).toBe('/hoa-mai/ads');
-    expect(goAdsLink.className).toContain('min-h-11');
-    expect(noAccVi.container.querySelectorAll('a').filter((a) => a.getAttribute('href') === '/hoa-mai/ads')).toHaveLength(1);
+    // The Ads screen is already behind the dialog, so going there closes it.
+    expect(testState.navigations.map((n) => n.to)).toEqual(['/$slug/ads']);
+    expect(goAdsButton.className).toContain('min-h-11');
+    await act(async () => {
+      clickNode(goAdsButton);
+    });
+    expect(noAccVi.container.querySelector('[data-testid="oauth-result-dialog"]')).toBeNull();
     await domHarness.teardownScopedDom();
 
     // Guided Step 2 + CHANNEL_NO_ACCOUNTS (EN)
@@ -719,7 +798,7 @@ describe('OAuth Page/account picker (#9012)', () => {
       'en',
       { origin: 'facebook_page' },
     );
-    expect(noAccEn.container.querySelector('[data-testid="guided-meta-ads-step-badge"]')?.textContent).toBe(enMessages.social.guidedMetaAdsStepTwo);
+    expect(noAccEn.container.querySelector('[data-testid="guided-meta-ads-step-badge"]')?.textContent).toBe(enMessages.social.guidedMetaAdsStep);
     expect(noAccEn.container.querySelector('[data-testid="guided-meta-ads-soft-state"]')?.textContent).toContain(enMessages.social.guidedMetaAdsNoAccountsBody);
     expect(noAccEn.container.querySelector('[role="alert"]')).toBeNull();
     await domHarness.teardownScopedDom();
@@ -736,7 +815,7 @@ describe('OAuth Page/account picker (#9012)', () => {
       { origin: 'facebook_page' },
     );
     expect(testState.finishCalls).toEqual([]);
-    expect(cancelGuided.container.querySelector('[data-testid="guided-meta-ads-step-badge"]')?.textContent).toBe(viMessages.social.guidedMetaAdsStepTwo);
+    expect(cancelGuided.container.querySelector('[data-testid="guided-meta-ads-step-badge"]')?.textContent).toBe(viMessages.social.guidedMetaAdsStep);
     const softCancel = cancelGuided.container.querySelector('[data-testid="guided-meta-ads-soft-state"]')!;
     expect(softCancel).not.toBeNull();
     expect(softCancel.getAttribute('role')).toBe('status');
@@ -745,10 +824,10 @@ describe('OAuth Page/account picker (#9012)', () => {
     expect(cancelGuided.container.textContent).not.toContain(viMessages.social.oauthCancelled);
     expect(cancelGuided.container.querySelector('[role="alert"]')).toBeNull();
     expect(cancelGuided.container.querySelector('[data-testid="guided-meta-ads-back-channels"]')?.getAttribute('href')).toBe('/hoa-mai/social/channels');
-    expect(cancelGuided.container.querySelector('[data-testid="guided-meta-ads-go-ads"]')?.getAttribute('href')).toBe('/hoa-mai/ads');
+    expect(cancelGuided.container.querySelector('[data-testid="guided-meta-ads-go-ads"]')).not.toBeNull();
     await domHarness.teardownScopedDom();
 
-    // Standalone Ads OAuth + CHANNEL_NO_ACCOUNTS remains an ErrorText alert pointing to /hoa-mai/ads
+    // Standalone Ads OAuth + CHANNEL_NO_ACCOUNTS remains an ErrorText alert over /hoa-mai/ads
     testState.qc.clear();
     testState.finishError = Object.assign(new Error('No ad accounts'), { code: 'CHANNEL_NO_ACCOUNTS' });
     const stStandaloneErr = 'O'.repeat(43);
@@ -760,10 +839,11 @@ describe('OAuth Page/account picker (#9012)', () => {
     expect(standaloneErr.container.querySelector('[data-testid="guided-meta-ads-soft-state"]')).toBeNull();
     expect(standaloneErr.container.querySelector('[data-testid="guided-meta-ads-step-badge"]')).toBeNull();
     expect(standaloneErr.container.querySelector('[role="alert"]')?.textContent).toContain('No ad accounts');
-    expect(standaloneErr.container.querySelectorAll('a').map((a) => a.getAttribute('href'))).toEqual(['/hoa-mai/ads']);
+    expect(testState.navigations.map((n) => n.to)).toEqual(['/$slug/ads']);
+    expect(standaloneErr.container.querySelector('[data-testid="oauth-result-close"]')).not.toBeNull();
     await domHarness.teardownScopedDom();
 
-    // Standalone Ads OAuth + access_denied remains standard oauthCancelled notice pointing to /hoa-mai/ads
+    // Standalone Ads OAuth + access_denied remains standard oauthCancelled notice over /hoa-mai/ads
     testState.qc.clear();
     testState.finishError = null;
     const stStandaloneCancel = 'P'.repeat(43);
@@ -775,6 +855,140 @@ describe('OAuth Page/account picker (#9012)', () => {
     expect(standaloneCancel.container.querySelector('[data-testid="guided-meta-ads-soft-state"]')).toBeNull();
     expect(standaloneCancel.container.querySelector('[data-testid="guided-meta-ads-step-badge"]')).toBeNull();
     expect(standaloneCancel.container.textContent).toContain(viMessages.social.oauthCancelled);
-    expect(standaloneCancel.container.querySelectorAll('a').map((a) => a.getAttribute('href'))).toEqual(['/hoa-mai/ads']);
+    expect(testState.navigations.map((n) => n.to)).toEqual(['/$slug/ads']);
+    expect(standaloneCancel.container.querySelector('[data-testid="oauth-result-close"]')).not.toBeNull();
+  });
+
+  it('reads the step after a connected Facebook Page as step 2 of 2 in both languages (#12694)', () => {
+    expect(viMessages.social.guidedMetaAdsStep).toBe('Bước 2/2');
+    expect(enMessages.social.guidedMetaAdsStep).toBe('Step 2 of 2');
+  });
+
+  it('shows the branded loading card while the code is exchanged, and stays on it with a way back when the org is unknown (#12694)', async () => {
+    const loading = renderToStaticMarkup(
+      <QueryClientProvider client={testState.qc}>
+        <IntlProvider locale="vi" messages={catalog('vi')} timeZone="Asia/Ho_Chi_Minh">
+          <OAuthCallbackPage />
+        </IntlProvider>
+      </QueryClientProvider>,
+    );
+    expect(loading).toContain('data-testid="oauth-callback-loading"');
+    expect(loading).toContain('fill-brand');
+    expect(loading).toContain('min-h-dvh');
+
+    // The state in the address is not the one this browser remembers.
+    const { container } = await mountCallback(`https://app.ludy.test/channels/oauth/facebook_page/callback?code=x&state=${'Q'.repeat(43)}`, 'R'.repeat(43), 'vi');
+    expect(testState.finishCalls).toEqual([]);
+    expect(testState.navigations).toEqual([]);
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(viMessages.social.oauthLost);
+    expect(container.querySelectorAll('a').map((a) => a.getAttribute('href'))).toEqual(['/']);
+  });
+
+  it('shows initials at once, loads pictures from the selection avatar route only for accounts that have one, and falls back on a failure (#12694)', async () => {
+    const selectionId = '99999999-9999-4999-8999-999999999991';
+    testState.finishResponse = {
+      status: 'select',
+      selectionId,
+      expiresAt: '2026-12-25T10:10:00.000Z',
+      candidates: [
+        { externalAccountId: '111', displayName: 'Hoa Mai', alreadyConnected: false, hasAvatar: true },
+        { externalAccountId: '222', displayName: 'Trà Sữa', alreadyConnected: false },
+        { externalAccountId: '333', displayName: 'Bánh Mì', alreadyConnected: false, hasAvatar: true },
+      ],
+      connections: [],
+      failed: [],
+      skipped: 0,
+    };
+    const st = 'S'.repeat(43);
+    const { container } = await mountCallback(`https://app.ludy.test/channels/oauth/facebook_page/callback?code=pics&state=${st}`, st, 'vi');
+    await act(async () => {
+      await flushAsync();
+      await flushAsync();
+    });
+    expect(testState.avatarCalls).toEqual([
+      ['hoa-mai', selectionId, '111'],
+      ['hoa-mai', selectionId, '333'],
+    ]);
+    const row = (id: string) => container.querySelector(`[data-testid="oauth-picker-row-${id}"]`)!;
+    for (const id of ['111', '222', '333']) {
+      expect(row(id).querySelector('[data-slot="channel-avatar"]')?.getAttribute('aria-hidden')).toBe('true');
+    }
+    const picture = row('111').querySelector('img');
+    expect(picture?.getAttribute('src')).toMatch(/^blob:/);
+    expect(row('222').querySelector('img')).toBeNull();
+    expect(row('333').querySelector('img')).toBeNull();
+  });
+
+  it('does not close while the chosen accounts are being connected (#12694)', async () => {
+    testState.finishResponse = {
+      status: 'select',
+      selectionId: '99999999-9999-4999-8999-999999999992',
+      expiresAt: '2026-12-25T10:10:00.000Z',
+      candidates: [
+        { externalAccountId: '111', displayName: 'Hoa Mai', alreadyConnected: false },
+        { externalAccountId: '222', displayName: 'Trà Sữa', alreadyConnected: false },
+      ],
+      connections: [],
+      failed: [],
+      skipped: 0,
+    };
+    testState.selectResponse = { connections: [{ connectionId: '1', displayName: 'Hoa Mai', reconnected: false }], failed: [], skipped: 0 };
+    let release!: () => void;
+    testState.selectGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const st = 'T'.repeat(43);
+    const { container } = await mountCallback(`https://app.ludy.test/channels/oauth/facebook_page/callback?code=busy&state=${st}`, st, 'vi');
+    await act(async () => {
+      toggleRowCheckbox(container.querySelector('[data-testid="oauth-picker-row-111"]')!, true);
+    });
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="oauth-picker-submit"]')!);
+      await flushAsync();
+    });
+    const cancel = vi.fn();
+    await act(async () => {
+      testState.dialog?.onOpenChange?.(false, { cancel });
+    });
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('[data-testid="oauth-result-dialog"]')).not.toBeNull();
+
+    await act(async () => {
+      release();
+      await flushAsync();
+      await flushAsync();
+    });
+    expect(container.textContent).toContain('Đã kết nối: Hoa Mai');
+    await act(async () => {
+      testState.dialog?.onOpenChange?.(false, { cancel });
+    });
+    expect(container.querySelector('[data-testid="oauth-result-dialog"]')).toBeNull();
+  });
+});
+
+describe('the OAuth result handed to the next screen (#12694)', () => {
+  const value: OAuthHandoff = { slug: 'hoa-mai', surface: 'channels', provider: 'facebook_page', outcome: { kind: 'cancelled' } };
+
+  afterEach(() => {
+    clearOAuthHandoff(value);
+    vi.useRealTimers();
+  });
+
+  it('is read only by the org and screen it is for, until that screen clears it', () => {
+    putOAuthHandoff(value);
+    expect(peekOAuthHandoff('other-org', 'channels')).toBeNull();
+    expect(peekOAuthHandoff('hoa-mai', 'ads')).toBeNull();
+    expect(peekOAuthHandoff('hoa-mai', 'channels')).toBe(value);
+    clearOAuthHandoff({ ...value });
+    expect(peekOAuthHandoff('hoa-mai', 'channels')).toBe(value);
+    clearOAuthHandoff(value);
+    expect(peekOAuthHandoff('hoa-mai', 'channels')).toBeNull();
+  });
+
+  it('is dropped when no screen picked it up in time', () => {
+    vi.useFakeTimers();
+    putOAuthHandoff(value);
+    vi.advanceTimersByTime(OAUTH_HANDOFF_MAX_AGE_MS + 1);
+    expect(peekOAuthHandoff('hoa-mai', 'channels')).toBeNull();
   });
 });

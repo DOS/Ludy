@@ -94,6 +94,17 @@ export function encodeVerifiedAvatarBytes(bytes: Uint8Array): string | null {
   return dataUrl;
 }
 
+/** The bytes and type of a data URL made by encodeVerifiedAvatarBytes, checked again: null for anything else. */
+export function decodeAvatarDataUrl(dataUrl: string): { bytes: Uint8Array; contentType: AvatarMimeType } | null {
+  const match = /^data:image\/(?:png|jpeg|webp);base64,([A-Za-z0-9+/]+={0,2})$/.exec(dataUrl);
+  if (!match?.[1]) return null;
+  const bytes = Buffer.from(match[1], 'base64');
+  if (bytes.byteLength > AVATAR_FETCH_MAX_BYTES) return null;
+  // The type answered is the one the bytes have, never the one the label says.
+  const contentType = sniffAvatarMime(bytes);
+  return contentType ? { bytes, contentType } : null;
+}
+
 export async function fetchChannelAvatarResult(rawUrl: string, deps: FetchAvatarDeps = {}): Promise<FetchChannelAvatarResult> {
   const checkOpts = {
     allowHttp: deps.egress?.httpsOnly === false,

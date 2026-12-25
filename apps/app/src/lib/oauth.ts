@@ -3,6 +3,7 @@
 // (for GitHub App: <APP_URL|PUBLIC_URL>/channels/oauth/github_app/callback).
 // The provider returns the browser to that single org-agnostic address, so the screen starting the attempt remembers
 // which org (and optional project setup options) it belongs to under the random state.
+import type { OAuthSelectionCandidate } from '@ludy/kernel-contract';
 import { takeMigratedItem, writeMigratedItem } from './storage-migrate.ts';
 
 const PREFIX = 'ludy.oauth.';
@@ -113,4 +114,48 @@ export function takeGithubOAuthAttempt(state: string): GithubOAuthAttempt | null
   } catch {
     return null;
   }
+}
+
+// What a finished attempt hands from the callback address to the org's own screen (#12694), which shows it in a dialog.
+export interface OAuthAccountResult {
+  displayName: string;
+}
+export interface OAuthFailedAccountResult {
+  displayName: string;
+  code: string;
+}
+export type OAuthOutcome =
+  | { kind: 'select'; selectionId: string; candidates: OAuthSelectionCandidate[]; failed: OAuthFailedAccountResult[]; skipped: number }
+  | { kind: 'connected'; connections: OAuthAccountResult[]; failed: OAuthFailedAccountResult[]; skipped: number }
+  | { kind: 'cancelled' }
+  | { kind: 'error'; error: unknown };
+
+export type OAuthSurface = 'channels' | 'ads';
+
+export interface OAuthHandoff {
+  slug: string;
+  surface: OAuthSurface;
+  provider: string;
+  origin?: OAuthAttemptOrigin | undefined;
+  outcome: OAuthOutcome;
+}
+
+// Long enough for the next screen to load on a slow phone, short enough that a result nobody picked up does not open later.
+export const OAUTH_HANDOFF_MAX_AGE_MS = 2 * 60 * 1000;
+
+// Kept in memory only: account names and the selection id never enter the address bar, the history or storage, and a reload drops them.
+let handoff: { value: OAuthHandoff; at: number } | null = null;
+
+export function putOAuthHandoff(value: OAuthHandoff): void {
+  handoff = { value, at: Date.now() };
+}
+
+// Reading leaves the result in place, so a render React throws away does not lose it; the screen that shows it clears it.
+export function peekOAuthHandoff(slug: string, surface: OAuthSurface): OAuthHandoff | null {
+  if (!handoff || handoff.value.slug !== slug || handoff.value.surface !== surface) return null;
+  return Date.now() - handoff.at <= OAUTH_HANDOFF_MAX_AGE_MS ? handoff.value : null;
+}
+
+export function clearOAuthHandoff(value: OAuthHandoff): void {
+  if (handoff?.value === value) handoff = null;
 }

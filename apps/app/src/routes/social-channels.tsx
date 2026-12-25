@@ -28,6 +28,7 @@ import {
   type EnabledPlatforms,
   type OAuthProvider,
 } from '../components/social-connect-dialog.tsx';
+import { SocialOAuthResultDialog } from '../components/social-oauth-result.tsx';
 import { DateInput } from '../components/date-input.tsx';
 import { TimeInput } from '../components/time-input.tsx';
 import { VoiceEditor } from '../components/social-brand-voice.tsx';
@@ -1048,6 +1049,8 @@ export function SocialChannelsPage() {
           )}
         </SheetContent>
       </Sheet>
+
+      <SocialOAuthResultDialog key={slug} slug={slug} surface="channels" />
 
       <SocialConnectDialog
         open={connectOpen}

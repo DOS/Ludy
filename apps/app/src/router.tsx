@@ -105,7 +105,7 @@ function lazyPage<T extends Record<string, any>, TKey extends keyof T = 'default
 }
 
 const PublishHoldBanner = lazyPage(['core', 'social'], () => import('./components/social-publish-hold.tsx'), 'PublishHoldBanner');
-const AdsPage = lazyPage(['core', 'email-ads', 'finance'], () => import('./routes/ads.tsx'), 'AdsPage');
+const AdsPage = lazyPage(['core', 'email-ads', 'finance', 'social'], () => import('./routes/ads.tsx'), 'AdsPage');
 const EmailPage = lazyPage(['core', 'email-ads', 'social'], () => import('./routes/email.tsx'), 'EmailPage');
 const MessengerPage = lazyPage(['core', 'crm'], () => import('./routes/messenger.tsx'), 'MessengerPage');
 const AnalyticsPage = lazyPage(['core'], () => import('./routes/analytics.tsx'), 'AnalyticsPage');
@@ -168,7 +168,7 @@ const BalanceConfirmPage = lazyPage(['public-core', 'public-misc'], () => import
 const SocialReportPage = lazyPage(['public-core', 'social'], () => import('./routes/social-report.tsx'), 'SocialReportPage');
 const BookingPage = lazyPage(['public-core', 'public-misc'], () => import('./routes/booking-page.tsx'), 'BookingPage');
 const SocialPlanPrintPage = lazyPage(['core', 'social'], () => import('./routes/social-plan-print.tsx'), 'SocialPlanPrintPage');
-const SocialChannelsPage = lazyPage(['core', 'crm', 'social'], () => import('./routes/social-channels.tsx'), 'SocialChannelsPage');
+const SocialChannelsPage = lazyPage(['core', 'crm', 'email-ads', 'social'], () => import('./routes/social-channels.tsx'), 'SocialChannelsPage');
 const OAuthCallbackPage = lazyPage(['core', 'email-ads', 'projects', 'social'], () => import('./routes/social-oauth.tsx'), 'OAuthCallbackPage');
 const CalendarOAuthCallbackPage = lazyPage(['core'], () => import('./routes/calendar-oauth.tsx'), 'CalendarOAuthCallbackPage');
 const MarketplaceOAuthCallbackPage = lazyPage(['core', 'finance'], () => import('./routes/marketplace-oauth.tsx'), 'MarketplaceOAuthCallbackPage');
