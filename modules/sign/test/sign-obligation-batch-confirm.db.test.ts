@@ -113,10 +113,12 @@ suite('eSign Wave 52A (#12960) counterparty_tax_code, batch_confirm & pending_pr
     );
     const status = opts?.status ?? 'completed';
     const sourceKind = opts?.sourceKind ?? 'external_archived';
+    const sourceId = sourceKind === 'meeting_minutes' ? randomUUID() : null;
     await adminReplica(
       `UPDATE ludy_sign.envelope
        SET status = $3,
            source_kind = $4,
+           source_id = $7::uuid,
            source_revision = CASE WHEN $4 = 'meeting_minutes' THEN 'legacy' ELSE NULL END,
            inspect_status = 'passed',
            page_count = 2,
@@ -132,6 +134,7 @@ suite('eSign Wave 52A (#12960) counterparty_tax_code, batch_confirm & pending_pr
         sourceKind,
         opts?.retainedOrgVisible ?? null,
         opts?.retainedReaderIds ?? null,
+        sourceId,
       ],
     );
     return envelopeId;
