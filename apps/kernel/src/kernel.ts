@@ -895,13 +895,41 @@ export function metaConversationSecrets(
 // The e-invoice providers this deployment offers, by adapter id (ADR-0044 point 7): the offline sandbox when EINVOICE_SANDBOX is on, and each real adapter EINVOICE_PROVIDERS names.
 // `misa` (#2503) is built but off: naming it is refused until the issues in MISA_GATES are done and written in the issue (misaBlockers), here and in loadConfig. An id this build
 // does not know is left out, so a typo offers nothing.
-// The real bank feed adapters this deployment offers (ADR-0039, #2045, S2 of #5492): Tingee when BANK_FEED_TINGEE is on and SePay when BANK_FEED_SEPAY is on, each at its test host for the UAT run. The sandbox is not here (bankFeedProviders).
-export function bankFeedHostedOf(config: Pick<Config, 'BANK_FEED_TINGEE' | 'BANK_FEED_TINGEE_UAT' | 'BANK_FEED_SEPAY' | 'BANK_FEED_SEPAY_SANDBOX'>): Readonly<Record<string, BankFeedProvider>> {
+// The real bank feed adapters this deployment offers (ADR-0039, #2045, S2 of #5492, Wave 26-2 #12947): Tingee, SePay, Wise, Stripe, Plaid, and GoCardless. The sandbox is not here (bankFeedProviders).
+export function bankFeedHostedOf(
+  config: Pick<
+    Config,
+    | 'BANK_FEED_TINGEE'
+    | 'BANK_FEED_TINGEE_UAT'
+    | 'BANK_FEED_SEPAY'
+    | 'BANK_FEED_SEPAY_SANDBOX'
+    | 'BANK_FEED_WISE'
+    | 'BANK_FEED_WISE_SANDBOX'
+    | 'BANK_FEED_STRIPE'
+    | 'BANK_FEED_PLAID'
+    | 'BANK_FEED_PLAID_SANDBOX'
+    | 'BANK_FEED_PLAID_CLIENT_ID'
+    | 'BANK_FEED_PLAID_SECRET'
+    | 'BANK_FEED_GOCARDLESS'
+    | 'BANK_FEED_GOCARDLESS_SECRET_ID'
+    | 'BANK_FEED_GOCARDLESS_SECRET_KEY'
+  >,
+): Readonly<Record<string, BankFeedProvider>> {
   return bankFeedHostedProviders({
     tingee: config.BANK_FEED_TINGEE === 'true',
     uat: config.BANK_FEED_TINGEE_UAT === 'true',
     sepay: config.BANK_FEED_SEPAY === 'true',
     sepaySandbox: config.BANK_FEED_SEPAY_SANDBOX === 'true',
+    wise: config.BANK_FEED_WISE === 'true',
+    wiseSandbox: config.BANK_FEED_WISE_SANDBOX === 'true',
+    stripe: config.BANK_FEED_STRIPE === 'true',
+    plaid: config.BANK_FEED_PLAID === 'true',
+    plaidSandbox: config.BANK_FEED_PLAID_SANDBOX === 'true',
+    plaidClientId: config.BANK_FEED_PLAID_CLIENT_ID,
+    plaidSecret: config.BANK_FEED_PLAID_SECRET,
+    gocardless: config.BANK_FEED_GOCARDLESS === 'true',
+    gocardlessSecretId: config.BANK_FEED_GOCARDLESS_SECRET_ID,
+    gocardlessSecretKey: config.BANK_FEED_GOCARDLESS_SECRET_KEY,
   });
 }
 

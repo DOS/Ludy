@@ -33,7 +33,12 @@ export function IntegrationsSection({
   const sandboxOffered = Boolean(bankConfig?.sandbox);
   const tingeeOffered = Boolean(bankConfig?.tingee);
   const sepayOffered = Boolean(bankConfig?.sepay);
-  const bank = showsBankFeeds(getConfig()) && (sandboxOffered || (!isGlobalPack && (tingeeOffered || sepayOffered)));
+  const wiseOffered = Boolean(bankConfig?.wise);
+  const stripeOffered = Boolean(bankConfig?.stripe);
+  const plaidOffered = Boolean(bankConfig?.plaid);
+  const gocardlessOffered = Boolean(bankConfig?.gocardless);
+  const globalBankOffered = wiseOffered || stripeOffered || plaidOffered || gocardlessOffered;
+  const bank = showsBankFeeds(getConfig()) && (sandboxOffered || globalBankOffered || (!isGlobalPack && (tingeeOffered || sepayOffered)));
   // The same queries as the card's, so the answers are shared and nothing is asked twice.
   const providers = useQuery({ ...orpc.einvoice.providers.queryOptions(), enabled: !isGlobalPack });
   const connections = useQuery({ ...orpc.einvoice.connections.list.queryOptions(), enabled: !isGlobalPack });
@@ -66,9 +71,13 @@ export function IntegrationsSection({
             isGlobal={isGlobalPack}
             orgSlug={orgSlug}
             offers={{
-              sandbox: Boolean(getConfig().bankFeeds?.sandbox),
-              tingee: !isGlobalPack && Boolean(getConfig().bankFeeds?.tingee),
-              sepay: !isGlobalPack && Boolean(getConfig().bankFeeds?.sepay),
+              sandbox: sandboxOffered,
+              tingee: !isGlobalPack && tingeeOffered,
+              sepay: !isGlobalPack && sepayOffered,
+              wise: wiseOffered,
+              stripe: stripeOffered,
+              plaid: plaidOffered,
+              gocardless: gocardlessOffered,
             }}
           />
         )}

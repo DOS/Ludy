@@ -673,6 +673,16 @@ import {
   zBankFeedAccountView,
   zBankFeedConnectTingee,
   zBankFeedConnectSepay,
+  zBankFeedConnectWise,
+  zBankFeedConnectStripe,
+  zBankFeedPlaidLinkStart,
+  zBankFeedPlaidLinkStartResult,
+  zBankFeedPlaidLinkComplete,
+  zBankFeedGocardlessInstitutions,
+  zBankFeedGocardlessInstitution,
+  zBankFeedGocardlessStart,
+  zBankFeedGocardlessStartResult,
+  zBankFeedGocardlessComplete,
   zBankFeedTestTingee,
   zBankFeedTestSepay,
   zBankFeedConnectionView,
@@ -1851,6 +1861,20 @@ export const financeContractParts = {
     connectSepay: oc.input(zBankFeedConnectSepay).output(z.object({ connectionId: zId })),
     // Stateless pre-save probe for an unsaved SePay draft (#8835): owner/admin only, fixed origin via guardedRequest, rate-limited, zero DB writes, never echoes secrets.
     testSepay: oc.input(zBankFeedTestSepay).output(zConnectorProbeResult),
+    // Connects a Wise Business read-only API token (Wave 26-2, #12947).
+    connectWise: oc.input(zBankFeedConnectWise).output(z.object({ connectionId: zId })),
+    // Connects a Stripe restricted read-only key (rk_live_ or rk_test_; Wave 26-2, #12947).
+    connectStripe: oc.input(zBankFeedConnectStripe).output(z.object({ connectionId: zId })),
+    // Starts a read-only Plaid Link session with one-time CSRF state bound to org + user (Wave 26-2, #12947).
+    plaidLinkStart: oc.input(zBankFeedPlaidLinkStart).output(zBankFeedPlaidLinkStartResult),
+    // Completes a read-only Plaid Link session: consumes CSRF state, exchanges public_token, and seals access_token.
+    plaidLinkComplete: oc.input(zBankFeedPlaidLinkComplete).output(z.object({ connectionId: zId })),
+    // Lists UK/EU Open Banking institutions available through GoCardless Bank Account Data for a country.
+    gocardlessInstitutions: oc.input(zBankFeedGocardlessInstitutions).output(z.array(zBankFeedGocardlessInstitution)),
+    // Starts a read-only GoCardless Bank Account Data OAuth requisition bound to a one-time CSRF state nonce.
+    gocardlessStart: oc.input(zBankFeedGocardlessStart).output(zBankFeedGocardlessStartResult),
+    // Completes a GoCardless Bank Account Data OAuth callback: consumes CSRF state, verifies linked status, and seals requisition.
+    gocardlessComplete: oc.input(zBankFeedGocardlessComplete).output(z.object({ connectionId: zId })),
     // The accounts a connection reaches, as the worker last listed them.
     listed: oc
       .input(z.object({ connectionId: zId }))
