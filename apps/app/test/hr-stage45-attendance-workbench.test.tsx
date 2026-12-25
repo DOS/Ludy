@@ -860,6 +860,22 @@ describe('HR Stage 45 S45-3 Attendance Exception Workbench & Global Parity (#128
       })?.checkedOutAt,
     ).toBe('2026-04-16T10:00:00.000Z');
 
+    // DST fall-back repeated hour in America/New_York:
+    // 2026-11-01T05:50:00Z = 01:50 EDT -> checkout at 01:10 EST is 20 minutes later (06:10Z), NOT +24h20m on Nov 2!
+    const dstFallbackItem: HrAttendanceExceptionWorkbenchItem = {
+      ...missingItem,
+      workDate: '2026-11-01',
+      checkedInAt: '2026-11-01T05:50:00.000Z',
+    };
+    expect(
+      buildFillCheckoutAdjustInput({
+        item: dstFallbackItem,
+        checkoutTime: '01:10',
+        note: '',
+        timeZone: 'America/New_York',
+      })?.checkedOutAt,
+    ).toBe('2026-11-01T06:10:00.000Z');
+
     // Global org west of Vietnam: 13:00 EDT on Apr 15 = 2026-04-15T17:00Z = 2026-04-16 00:00 +07:00 (workDate='2026-04-16').
     // Filling 17:30 EDT must stay on Apr 15 (4.5h shift), never 24h late on Apr 16!
     const usAfternoonItem: HrAttendanceExceptionWorkbenchItem = {

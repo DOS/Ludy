@@ -178,19 +178,48 @@ export function buildFillCheckoutAdjustInput(args: {
   // Anchor check-out to the org-local calendar date of check-in whenever a check-in timestamp exists.
   const baseDate = checkInLocal.length >= 10 ? checkInLocal.slice(0, 10) : workDate;
   const checkInHhmm = checkInLocal.length >= 16 ? checkInLocal.slice(11, 16) : '';
-  const isOvernight = /^\d{2}:\d{2}$/.test(checkInHhmm) && cleanOut < checkInHhmm;
   const nextDayDate = new Date(Date.parse(`${baseDate}T12:00:00Z`) + DAY_MS)
     .toISOString()
     .slice(0, 10);
-  const targetDate = isOvernight ? nextDayDate : baseDate;
-  let checkedOutAt = localDateTimeInTimeZoneToIso(`${targetDate}T${cleanOut}`, args.timeZone);
+  const inMs = effectiveCheckedInAt ? Date.parse(effectiveCheckedInAt) : Number.NaN;
+
+  // Before treating an earlier wall-clock time as overnight, check if baseDate has a repeated
+  // DST fall-back instant (e.g. 01:50 EDT -> 01:10 EST = +20 min on the same calendar day).
+  const sameDayWall = `${baseDate}T${cleanOut}`;
+  const sameDayIso = localDateTimeInTimeZoneToIso(sameDayWall, args.timeZone);
+  let checkedOutAt: string | null = null;
+  if (sameDayIso && Number.isFinite(inMs)) {
+    const sameDayMs = Date.parse(sameDayIso);
+    if (Number.isFinite(sameDayMs) && sameDayMs >= inMs) {
+      checkedOutAt = sameDayIso;
+    } else if (Number.isFinite(sameDayMs)) {
+      for (const offsetMinutes of [30, 60]) {
+        const candidateIso = new Date(sameDayMs + offsetMinutes * 60_000).toISOString();
+        if (
+          Date.parse(candidateIso) >= inMs &&
+          isoToLocalDateTimeInTimeZone(candidateIso, args.timeZone) === sameDayWall
+        ) {
+          checkedOutAt = candidateIso;
+          break;
+        }
+      }
+    }
+  }
+
+  if (!checkedOutAt) {
+    const isOvernight = /^\d{2}:\d{2}$/.test(checkInHhmm) && cleanOut < checkInHhmm;
+    const targetDate = isOvernight ? nextDayDate : baseDate;
+    checkedOutAt =
+      targetDate === baseDate
+        ? sameDayIso
+        : localDateTimeInTimeZoneToIso(`${targetDate}T${cleanOut}`, args.timeZone);
+  }
   if (!checkedOutAt) return null;
 
-  // Guard against sub-minute check-in seconds or DST fall-back producing checkedOutAt < checkedInAt.
-  if (effectiveCheckedInAt) {
-    const inMs = Date.parse(effectiveCheckedInAt);
+  // Guard against sub-minute check-in seconds producing checkedOutAt < checkedInAt.
+  if (effectiveCheckedInAt && Number.isFinite(inMs)) {
     const outMs = Date.parse(checkedOutAt);
-    if (Number.isFinite(inMs) && Number.isFinite(outMs) && outMs < inMs) {
+    if (Number.isFinite(outMs) && outMs < inMs) {
       if (cleanOut === checkInHhmm) {
         checkedOutAt = effectiveCheckedInAt;
       } else {
@@ -538,13 +567,22 @@ export function HrAttendanceExceptionWorkbenchPanel({
     if (!fillTargetId || fillTargetMeta !== null || !data) return;
     const targetItem = data.items.find((i) => i.id === fillTargetId);
     if (!targetItem) return;
-    const pool = attendanceLogs ?? fillMetaListQ.data?.logs;
-    if (!pool) return;
-    const matched = pool.find(
-      (row) =>
-        row.id === targetItem.sourceId ||
-        (row.employeeId === targetItem.employeeId && row.workDate === targetItem.workDate),
-    );
+    const findMatch = (
+      rows:
+        | ReadonlyArray<
+            Pick<
+              HrAdminAttendanceRow,
+              'id' | 'employeeId' | 'workDate' | 'checkedInAt' | 'checkInMethod' | 'updatedAt'
+            >
+          >
+        | undefined,
+    ) =>
+      rows?.find(
+        (row) =>
+          row.id === targetItem.sourceId ||
+          (row.employeeId === targetItem.employeeId && row.workDate === targetItem.workDate),
+      );
+    const matched = findMatch(attendanceLogs) ?? findMatch(fillMetaListQ.data?.logs);
     if (matched) {
       setFillTargetMeta({
         checkedInAt: matched.checkedInAt,

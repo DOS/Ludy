@@ -13938,7 +13938,7 @@ export const vi = {
         filteredTitle: 'Không có ngoại lệ nào khớp bộ lọc hiện tại',
       },
       ly: {
-        title: '4 kiểm tra xác định từ Ly trước khi chốt công',
+        title: '4 kiểm tra xác định từ {finance} trước khi chốt công',
         checksOnlyBadge: '0 chi phí AI',
         privacyBadge: 'Ẩn danh E1..En',
         humanNotice: 'Hoạt động đầy đủ khi tắt AI; mọi phê duyệt và khóa kỳ công luôn do người dùng xác nhận.',
@@ -13962,7 +13962,7 @@ export const vi = {
         highlightsTitle: 'Điểm cần lưu ý',
         nextActionsTitle: 'Bước tiếp theo gợi ý',
         aiModes: {
-          used: 'Ly đã tóm tắt',
+          used: '{finance} đã tóm tắt',
           off: 'AI đang tắt (bản chuẩn xác)',
           over_budget: 'Hết hạn mức AI (bản chuẩn xác)',
           rate_limited: 'AI đang bận (bản chuẩn xác)',

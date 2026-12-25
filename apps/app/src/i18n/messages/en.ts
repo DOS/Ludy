@@ -13909,7 +13909,7 @@ export const en = {
         filteredTitle: 'No exceptions match the current filter',
       },
       ly: {
-        title: 'Ly 4 deterministic pre-freeze checks',
+        title: '{finance} 4 deterministic pre-freeze checks',
         checksOnlyBadge: '0 AI cost',
         privacyBadge: 'Aliases E1..En',
         humanNotice: 'Works fully with AI off; a person always approves items and locks the timesheet.',
@@ -13933,7 +13933,7 @@ export const en = {
         highlightsTitle: 'Highlights',
         nextActionsTitle: 'Suggested next actions',
         aiModes: {
-          used: 'Summarized by Ly',
+          used: 'Summarized by {finance}',
           off: 'AI off (deterministic)',
           over_budget: 'AI budget reached (deterministic)',
           rate_limited: 'AI rate limited (deterministic)',

@@ -1108,7 +1108,7 @@ export function HrAttendancePage() {
     }
     setEditingRow(null);
     setAdjEmpId(scopedEmployees[0]?.id ?? '');
-    setAdjDate(data?.today ?? localDateInTimeZone(new Date(), resolvedOrgTimezone));
+    setAdjDate(localDateInTimeZone(new Date(), resolvedOrgTimezone));
     setAdjIn('08:30');
     setAdjOut('17:30');
     setAdjMethod('manual');
