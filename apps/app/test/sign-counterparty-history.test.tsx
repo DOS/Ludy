@@ -7,6 +7,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { describe, expect, it, vi as vitest } from 'vitest';
 import type { SignCounterpartyGroup } from '@ludy/kernel-contract';
+import type { SignEnvelopeSummary } from '../src/lib/sign-api.ts';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viCatalog } from '../src/i18n/messages/vi.ts';
 import { catalog } from '../src/i18n/runtime.ts';
@@ -356,7 +357,101 @@ describe('counterparty-history pure matcher (#12917)', () => {
     });
   });
 
-  it('merges authorized envelope list and counterparty lineage groups cleanly', () => {
+  it('excludes internal org member added via add-myself (userId: null) when passed in orgMemberEmails', () => {
+    const envelopeWithAddMyself: CounterpartyHistoryCurrentEnvelope = {
+      id: 'env-add-myself',
+      title: 'Hợp đồng cung cấp dịch vụ',
+      signers: [
+        {
+          name: 'Nhân viên nội bộ',
+          email: 'staff@example.com',
+          roleLabel: 'Đại diện công ty (MST 0101111111)',
+          signerRole: 'signer',
+          userId: null,
+        },
+        {
+          name: 'Đối tác Minh Khang',
+          email: 'billing@example.com',
+          roleLabel: 'Khách hàng (MST 0312345678)',
+          signerRole: 'signer',
+          userId: null,
+        },
+      ],
+    };
+
+    const identity = extractCounterpartyIdentities(envelopeWithAddMyself, {
+      orgMemberEmails: ['staff@example.com'],
+    });
+    expect(identity.emails).toEqual(['billing@example.com']);
+    expect(identity.mstDigits).toEqual(['0312345678']);
+    expect(identity.primaryName).toBe('Đối tác Minh Khang');
+  });
+
+  it('merges real contract-shaped listEnvelopes and counterpartyLineage and builds accurate history', () => {
+    const listItems: SignEnvelopeSummary[] = [
+      {
+        id: 'env-1',
+        title: 'Hợp đồng khung 2026',
+        status: 'completed',
+        routingMode: 'parallel',
+        sourceKind: 'standalone',
+        sourceId: null,
+        sourceFileId: 'file-1',
+        inspectStatus: 'passed',
+        sealStatus: 'sealed',
+        certificateCode: 'CERT-001',
+        pageCount: 4,
+        expiresAt: null,
+        sentAt: '2026-10-01T02:00:00.000Z',
+        completedAt: '2026-10-02T03:00:00.000Z',
+        voidedAt: null,
+        expiredAt: null,
+        version: 1,
+        createdBy: 'u-1',
+        createdAt: '2026-10-01T01:00:00.000Z',
+        updatedAt: '2026-10-02T03:00:00.000Z',
+        signerSummary: { total: 2, signed: 2, waitingForMe: false },
+        recipients: [
+          {
+            displayName: 'Công ty Minh Khang',
+            initials: 'MK',
+            status: 'signed',
+            signerRole: 'signer',
+          },
+        ],
+      },
+      {
+        id: 'env-mst-list-only',
+        title: 'Phụ lục MST 0312345678-001',
+        status: 'sent',
+        routingMode: 'parallel',
+        sourceKind: 'standalone',
+        sourceId: null,
+        sourceFileId: 'file-2',
+        inspectStatus: 'passed',
+        sealStatus: null,
+        certificateCode: null,
+        pageCount: 2,
+        expiresAt: null,
+        sentAt: '2026-11-01T02:00:00.000Z',
+        completedAt: null,
+        voidedAt: null,
+        expiredAt: null,
+        version: 1,
+        createdBy: 'u-1',
+        createdAt: '2026-11-01T01:00:00.000Z',
+        updatedAt: '2026-11-01T02:00:00.000Z',
+        signerSummary: { total: 1, signed: 0, waitingForMe: false },
+        recipients: [
+          {
+            displayName: 'Chi nhánh Minh Khang',
+            initials: 'CM',
+            status: 'pending',
+            signerRole: 'signer',
+          },
+        ],
+      },
+    ];
     const groups: SignCounterpartyGroup[] = [
       {
         counterpartyKey: 'email:billing@example.com',
@@ -405,10 +500,24 @@ describe('counterparty-history pure matcher (#12917)', () => {
       },
     ];
 
-    const merged = mergeAuthorizedCounterpartyCandidates([], groups);
+    const merged = mergeAuthorizedCounterpartyCandidates(listItems, groups);
     expect(merged.authorizedIds.has('env-1')).toBe(true);
-    expect(merged.candidates).toHaveLength(1);
-    expect(merged.candidates[0]?.contractValue).toBe('50000000');
+    expect(merged.authorizedIds.has('env-mst-list-only')).toBe(true);
+
+    const history = buildCounterpartyHistory(CURRENT_ENVELOPE, merged.candidates, {
+      authorizedEnvelopeIds: merged.authorizedIds,
+    });
+    expect(history.items.map((item) => item.envelopeId)).toEqual(['env-mst-list-only', 'env-1']);
+    expect(history.counts).toEqual({
+      total: 2,
+      completed: 1,
+      pending: 1,
+      declined: 0,
+      other: 0,
+    });
+    expect(history.completedTotalsByCurrency).toEqual([
+      { currency: 'VND', total: '50000000', count: 1 },
+    ]);
   });
 });
 

@@ -262,9 +262,15 @@ export function extractCounterpartyIdentities(
     if (norm) ignoredEmails.add(norm);
   }
 
+  const isIgnoredInternal = (person: CounterpartySignerLike): boolean => {
+    if (person.userId) return true;
+    const norm = normalizeCounterpartyEmail(person.email);
+    return norm !== null && ignoredEmails.has(norm);
+  };
+
   const allPeople = collectSignerPeople(currentEnvelope);
-  const externalActive = allPeople.filter((p) => p.signerRole !== 'cc' && !p.userId);
-  const nonCc = allPeople.filter((p) => p.signerRole !== 'cc');
+  const externalActive = allPeople.filter((p) => p.signerRole !== 'cc' && !isIgnoredInternal(p));
+  const nonCc = allPeople.filter((p) => p.signerRole !== 'cc' && !isIgnoredInternal(p));
 
   const emailPool =
     externalActive.length > 0

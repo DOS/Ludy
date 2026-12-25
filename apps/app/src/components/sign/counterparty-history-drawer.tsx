@@ -42,6 +42,8 @@ export interface CounterpartyHistoryDrawerProps {
   readonly triggerRef?: RefObject<HTMLButtonElement | null> | undefined;
   readonly slug: string;
   readonly currentEnvelope: CounterpartyHistoryCurrentEnvelope;
+  /** Internal org member emails (at minimum the signed-in user) excluded from counterparty identity. */
+  readonly orgMemberEmails?: readonly string[] | null | undefined;
   /** Optional test hook to supply already-authorized candidates without network queries. */
   readonly candidatesOverride?: readonly CounterpartyHistoryEnvelopeCandidate[] | null | undefined;
   /** Optional test hook to supply explicit authorized envelope IDs for confidential-doc checks. */
@@ -73,6 +75,7 @@ export function CounterpartyHistoryDrawer({
   triggerRef,
   slug,
   currentEnvelope,
+  orgMemberEmails,
   candidatesOverride,
   authorizedEnvelopeIdsOverride,
   loadingOverride,
@@ -130,8 +133,9 @@ export function CounterpartyHistoryDrawer({
       buildCounterpartyHistory(currentEnvelope, candidates, {
         includeCurrentEnvelope: true,
         authorizedEnvelopeIds,
+        orgMemberEmails,
       }),
-    [currentEnvelope, candidates, authorizedEnvelopeIds],
+    [currentEnvelope, candidates, authorizedEnvelopeIds, orgMemberEmails],
   );
 
   const visibleItems = useMemo(
@@ -151,8 +155,9 @@ export function CounterpartyHistoryDrawer({
         : null;
 
   const lineageFailed = useLiveQueries && !resolvedError && lineageQuery.isError;
+  const emailMatchingUnavailable = lineageFailed && history.identity.emails.length > 0;
   const partialWarning =
-    useLiveQueries && !resolvedError && (envelopesQuery.isError || lineageQuery.isError);
+    useLiveQueries && !resolvedError && !emailMatchingUnavailable && (envelopesQuery.isError || lineageQuery.isError);
 
   const isTruncated =
     useLiveQueries &&
@@ -241,6 +246,30 @@ export function CounterpartyHistoryDrawer({
                 {t('loadError', { message: resolvedError })}
               </AlertDescription>
             </Alert>
+          ) : emailMatchingUnavailable ? (
+            <Card data-testid="sign-counterparty-history-lineage-unavailable">
+              <CardContent className="py-6 text-center space-y-3">
+                <p className="text-sm font-medium text-foreground [overflow-wrap:anywhere]">
+                  {t('lineageUnavailableTitle')}
+                </p>
+                <p className="text-xs text-muted-foreground [overflow-wrap:anywhere]">
+                  {t('partialLoadWarning')}
+                </p>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="min-h-11"
+                  data-testid="sign-counterparty-history-retry-btn"
+                  onClick={() => {
+                    void lineageQuery.refetch();
+                    void envelopesQuery.refetch();
+                  }}
+                >
+                  {t('retryButton')}
+                </Button>
+              </CardContent>
+            </Card>
           ) : isLoading ? (
             <p
               className="py-6 text-center text-sm text-muted-foreground [overflow-wrap:anywhere]"

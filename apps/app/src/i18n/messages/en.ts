@@ -67969,6 +67969,8 @@ export const en = {
       dateLabel: 'Updated {date}',
       loadingText: 'Loading counterparty history...',
       loadError: 'Could not load counterparty history: {message}',
+      lineageUnavailableTitle: 'Email matching and totals are temporarily unavailable',
+      retryButton: 'Try again',
       partialLoadWarning: 'Some contract metadata could not be loaded. Showing available records.',
       truncatedNote: 'Showing matches from the latest 100 envelopes and 50 counterparty groups.',
       confidentialExcludedNote: '{count} confidential HR or meeting documents are hidden because you do not have list access.',

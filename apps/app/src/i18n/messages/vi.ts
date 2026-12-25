@@ -68002,6 +68002,8 @@ export const vi = {
       dateLabel: 'Cập nhật {date}',
       loadingText: 'Đang tải lịch sử với đối tác...',
       loadError: 'Không tải được lịch sử đối tác: {message}',
+      lineageUnavailableTitle: 'Tạm thời không tải được đối chiếu email và tổng giá trị',
+      retryButton: 'Thử lại',
       partialLoadWarning: 'Một phần dữ liệu hợp đồng chưa tải được. Đang hiển thị hồ sơ hiện có.',
       truncatedNote: 'Đang đối chiếu trong 100 hồ sơ và 50 nhóm đối tác gần nhất.',
       confidentialExcludedNote: 'Đã ẩn {count} hồ sơ nhân sự hoặc biên bản họp bảo mật vì bạn chưa có quyền xem.',

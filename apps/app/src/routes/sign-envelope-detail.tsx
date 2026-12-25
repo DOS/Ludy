@@ -1520,6 +1520,10 @@ export function SignEnvelopeDetailPage() {
         : null,
     [envelope, signers],
   );
+  const currentOrgMemberEmails = useMemo(
+    () => (meQuery.data?.email ? [meQuery.data.email] : []),
+    [meQuery.data?.email],
+  );
 
   const aiQuery = useQuery({
     queryKey: ['sign', 'ai', id],
@@ -6386,6 +6390,7 @@ export function SignEnvelopeDetailPage() {
             triggerRef={counterpartyHistoryTriggerRef}
             slug={slug}
             currentEnvelope={counterpartyHistoryEnvelope}
+            orgMemberEmails={currentOrgMemberEmails}
           />
         </Suspense>
       ) : null}
