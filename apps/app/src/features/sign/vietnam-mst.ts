@@ -5,10 +5,9 @@
 // 100% AI-off, zero runtime side effects.
 import { parseTaxCode, type TaxCodeKind } from '@ludy/l10n-vn';
 
-export const VIETNAM_MST_BASE_DIGITS = 10;
-export const VIETNAM_MST_INDIVIDUAL_DIGITS = 12;
-export const VIETNAM_MST_BRANCH_DIGITS = 3;
-export const VIETNAM_MST_MAX_DIGITS = 13;
+const VIETNAM_MST_BASE_DIGITS = 10;
+const VIETNAM_MST_INDIVIDUAL_DIGITS = 12;
+const VIETNAM_MST_MAX_DIGITS = 13;
 export const MAX_FREQUENT_SIGNERS = 5;
 export const SIGNER_ROLE_LABEL_MAX_CHARS = 100;
 
