@@ -41,6 +41,8 @@ DECLARE
   v_handover_draft uuid := '00000000-0000-7000-8000-00000042b012'::uuid;
   v_handover_signed uuid := '00000000-0000-7000-8000-00000042b013'::uuid;
   v_cnt bigint;
+  v_cnt_punch bigint;
+  v_cnt_photo bigint;
   v_rows bigint;
   v_ok boolean;
   v_punch_checks_ok boolean := true;
@@ -50,6 +52,7 @@ DECLARE
   v_template_guard_ok boolean := true;
   v_verify_checks_ok boolean := true;
   v_signed_immut_ok boolean := true;
+  v_signed_probe_done boolean := false;
   v_no_ctx_ok boolean := false;
   v_cross_tenant_ok boolean := false;
   v_owner_control_ok boolean := false;
@@ -375,17 +378,63 @@ BEGIN
   BEGIN
     SET LOCAL ROLE ludy_app;
     PERFORM ludy_kernel.enter_user_context(v_org_a, v_token_a);
+    EXECUTE 'SELECT pg_catalog.count(*)::bigint FROM ludy_projects.project_punch_items WHERE org_id = $1 AND project_id = $2'
+      INTO v_cnt_punch USING v_org_a, v_proj_a;
+    EXECUTE 'SELECT pg_catalog.count(*)::bigint FROM ludy_projects.project_punch_item_photos WHERE org_id = $1 AND project_id = $2'
+      INTO v_cnt_photo USING v_org_a, v_proj_a;
     EXECUTE 'SELECT pg_catalog.count(*)::bigint FROM ludy_projects.project_handovers WHERE org_id = $1'
       INTO v_cnt USING v_org_a;
     EXECUTE $sql$UPDATE ludy_projects.project_handovers SET scope_summary = 'owner-ok' WHERE org_id = $1 AND id = $2$sql$
       USING v_org_a, v_handover_draft;
     GET DIAGNOSTICS v_rows = ROW_COUNT;
-    v_owner_control_ok := (v_cnt = 2 AND v_rows = 1);
+    v_owner_control_ok := (v_cnt_punch = 1 AND v_cnt_photo = 1 AND v_cnt = 2 AND v_rows = 1);
 
-    -- Signed handover UPDATE tamper must fail (42501 or 23514)
+    -- Signed handover UPDATE tamper probes must fail with 42501 or 23514 across all critical fields
     BEGIN
       EXECUTE $sql$UPDATE ludy_projects.project_handovers SET title = 'Tampered' WHERE org_id = $1 AND id = $2$sql$
         USING v_org_a, v_handover_signed;
+      v_signed_immut_ok := false;
+    EXCEPTION WHEN insufficient_privilege OR check_violation THEN NULL;
+    END;
+
+    BEGIN
+      EXECUTE $sql$UPDATE ludy_projects.project_handovers SET signed_by_client_name = 'Forged' WHERE org_id = $1 AND id = $2$sql$
+        USING v_org_a, v_handover_signed;
+      v_signed_immut_ok := false;
+    EXCEPTION WHEN insufficient_privilege OR check_violation THEN NULL;
+    END;
+
+    BEGIN
+      EXECUTE $sql$UPDATE ludy_projects.project_handovers SET signed_at = pg_catalog.now() - interval '7 days' WHERE org_id = $1 AND id = $2$sql$
+        USING v_org_a, v_handover_signed;
+      v_signed_immut_ok := false;
+    EXCEPTION WHEN insufficient_privilege OR check_violation THEN NULL;
+    END;
+
+    BEGIN
+      EXECUTE $sql$UPDATE ludy_projects.project_handovers SET handover_date = DATE '2026-12-01' WHERE org_id = $1 AND id = $2$sql$
+        USING v_org_a, v_handover_signed;
+      v_signed_immut_ok := false;
+    EXCEPTION WHEN insufficient_privilege OR check_violation THEN NULL;
+    END;
+
+    BEGIN
+      EXECUTE $sql$UPDATE ludy_projects.project_handovers SET client_name = 'Forged Client' WHERE org_id = $1 AND id = $2$sql$
+        USING v_org_a, v_handover_signed;
+      v_signed_immut_ok := false;
+    EXCEPTION WHEN insufficient_privilege OR check_violation THEN NULL;
+    END;
+
+    BEGIN
+      EXECUTE $sql$UPDATE ludy_projects.project_handovers SET handover_number = 'HO-FORGED-1' WHERE org_id = $1 AND id = $2$sql$
+        USING v_org_a, v_handover_signed;
+      v_signed_immut_ok := false;
+    EXCEPTION WHEN insufficient_privilege OR check_violation THEN NULL;
+    END;
+
+    BEGIN
+      EXECUTE $sql$UPDATE ludy_projects.project_handovers SET project_id = $3 WHERE org_id = $1 AND id = $2$sql$
+        USING v_org_a, v_handover_signed, v_proj_a2;
       v_signed_immut_ok := false;
     EXCEPTION WHEN insufficient_privilege OR check_violation THEN NULL;
     END;
@@ -406,9 +455,12 @@ BEGIN
     EXCEPTION WHEN insufficient_privilege OR check_violation THEN NULL;
     END;
 
+    v_signed_probe_done := true;
     RAISE EXCEPTION USING ERRCODE = 'P0001', MESSAGE = 'probe_rollback';
-  EXCEPTION WHEN SQLSTATE 'P0001' THEN NULL;
+  EXCEPTION WHEN SQLSTATE 'P0001' THEN
+    IF SQLERRM <> 'probe_rollback' THEN RAISE; END IF;
   END;
+  v_signed_immut_ok := v_signed_immut_ok AND v_signed_probe_done;
 
   -- Probe P3.1: unsealed ludy_app sees 0 rows across all 3 tables and fails INSERT with RLS 42501
   BEGIN
@@ -434,6 +486,20 @@ BEGIN
 
     BEGIN
       EXECUTE $sql$
+        INSERT INTO ludy_projects.project_punch_item_photos (
+          org_id, id, project_id, punch_item_id, kind, storage_key, caption, created_by
+        ) VALUES (
+          $1, '00000000-0000-7000-8000-00000042b034'::uuid, $2, $3, 'before',
+          'projects/' || $1::text || '/00000000-0000-7000-8000-00000042b034', 'NoCtx', $4
+        )
+      $sql$ USING v_org_a, v_proj_a, v_punch_a, v_user_a;
+      v_ok := false;
+    EXCEPTION WHEN insufficient_privilege THEN
+      IF SQLERRM NOT LIKE '%row-level security policy%' THEN v_ok := false; END IF;
+    END;
+
+    BEGIN
+      EXECUTE $sql$
         INSERT INTO ludy_projects.project_handovers (
           org_id, project_id, handover_number, title, handover_date, status, scope_summary, client_name, client_contact, portal_visible, created_by
         ) VALUES ($1, $2, 'HO-NOCTX', 'NoCtx', DATE '2026-12-25', 'draft', '', 'Client', '', false, $3)
@@ -445,7 +511,8 @@ BEGIN
 
     v_no_ctx_ok := v_ok;
     RAISE EXCEPTION USING ERRCODE = 'P0001', MESSAGE = 'probe_rollback';
-  EXCEPTION WHEN SQLSTATE 'P0001' THEN NULL;
+  EXCEPTION WHEN SQLSTATE 'P0001' THEN
+    IF SQLERRM <> 'probe_rollback' THEN RAISE; END IF;
   END;
 
   -- Probe P3.2: Org B owner cannot SELECT, INSERT, UPDATE, or DELETE Org A rows across all 3 tables
@@ -519,7 +586,8 @@ BEGIN
 
     v_cross_tenant_ok := v_ok;
     RAISE EXCEPTION USING ERRCODE = 'P0001', MESSAGE = 'probe_rollback';
-  EXCEPTION WHEN SQLSTATE 'P0001' THEN NULL;
+  EXCEPTION WHEN SQLSTATE 'P0001' THEN
+    IF SQLERRM <> 'probe_rollback' THEN RAISE; END IF;
   END;
 
   -- Probe P3.3: Org A non-manager member CAN SELECT private project handovers, but receives RLS refusal on INSERT/UPDATE/DELETE
@@ -553,7 +621,8 @@ BEGIN
 
     v_non_manager_rls_ok := (v_owner_control_ok AND v_ok);
     RAISE EXCEPTION USING ERRCODE = 'P0001', MESSAGE = 'probe_rollback';
-  EXCEPTION WHEN SQLSTATE 'P0001' THEN NULL;
+  EXCEPTION WHEN SQLSTATE 'P0001' THEN
+    IF SQLERRM <> 'probe_rollback' THEN RAISE; END IF;
   END;
 
   -- Probe P3.4: Org A non-member outsider sees 0 rows of private project across all 3 tables
@@ -573,7 +642,8 @@ BEGIN
 
     v_private_outsider_ok := v_ok;
     RAISE EXCEPTION USING ERRCODE = 'P0001', MESSAGE = 'probe_rollback';
-  EXCEPTION WHEN SQLSTATE 'P0001' THEN NULL;
+  EXCEPTION WHEN SQLSTATE 'P0001' THEN
+    IF SQLERRM <> 'probe_rollback' THEN RAISE; END IF;
   END;
 
   PERFORM pg_catalog.set_config('test.w42b_punch_checks_ok', v_punch_checks_ok::text, true);
@@ -738,11 +808,10 @@ SELECT ok(
               AND 'ludy_tenant' = ANY(p.roles)
               AND p.qual LIKE '%ctx_actor_type%'
          )
-         AND pg_catalog.has_table_privilege(
-           'ludy_tenant',
-           pg_catalog.to_regclass('ludy_projects.' || t.name),
-           'SELECT, INSERT, UPDATE, DELETE'
-         )
+         AND pg_catalog.has_table_privilege('ludy_tenant', pg_catalog.to_regclass('ludy_projects.' || t.name), 'SELECT')
+         AND pg_catalog.has_table_privilege('ludy_tenant', pg_catalog.to_regclass('ludy_projects.' || t.name), 'INSERT')
+         AND pg_catalog.has_table_privilege('ludy_tenant', pg_catalog.to_regclass('ludy_projects.' || t.name), 'UPDATE')
+         AND pg_catalog.has_table_privilege('ludy_tenant', pg_catalog.to_regclass('ludy_projects.' || t.name), 'DELETE')
          AND NOT pg_catalog.has_table_privilege(
            'public',
            pg_catalog.to_regclass('ludy_projects.' || t.name),
@@ -882,7 +951,17 @@ SELECT ok(
               AND i.indnkeyatts >= pg_catalog.cardinality(co.conkey)
               AND (
                 i.indpred IS NULL
-                OR pg_catalog.pg_get_expr(i.indpred, i.indrelid) ~ '^\(?[a-z_]+ IS NOT NULL\)?$'
+                OR EXISTS (
+                  SELECT 1
+                    FROM pg_catalog.unnest(co.conkey) AS fk_attnum
+                    JOIN pg_catalog.pg_attribute fk_a
+                      ON fk_a.attrelid = co.conrelid AND fk_a.attnum = fk_attnum
+                   WHERE NOT fk_a.attnotnull
+                     AND pg_catalog.pg_get_expr(i.indpred, i.indrelid) IN (
+                       pg_catalog.quote_ident(fk_a.attname) || ' IS NOT NULL',
+                       '(' || pg_catalog.quote_ident(fk_a.attname) || ' IS NOT NULL)'
+                     )
+                )
               )
               AND (SELECT pg_catalog.array_agg(k ORDER BY k) FROM pg_catalog.unnest(co.conkey) AS k)
                 = (

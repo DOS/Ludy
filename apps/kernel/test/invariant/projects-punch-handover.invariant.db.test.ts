@@ -455,20 +455,21 @@ suite('invariant (#12626): Wave 42B punch list, photos, and client handovers ten
           ).toBe(true);
         }
 
-        // Every trigger function attached to this table must pin search_path = pg_catalog, pg_temp
+        // Every trigger function attached to this table must pin search_path = pg_catalog, pg_temp and revoke PUBLIC execute
         const { rows: unpinnedTriggers } = await c.query<{ tgname: string; proname: string; proconfig: string[] | null }>(
           `SELECT tg.tgname, p.proname, p.proconfig
              FROM pg_catalog.pg_trigger tg
              JOIN pg_catalog.pg_proc p ON p.oid = tg.tgfoid
             WHERE tg.tgrelid = $1::pg_catalog.regclass
               AND NOT tg.tgisinternal
-              AND NOT (
-                p.proconfig IS NOT NULL
-                AND 'search_path=pg_catalog, pg_temp' = ANY(p.proconfig)
+              AND (
+                p.proconfig IS NULL
+                OR NOT ('search_path=pg_catalog, pg_temp' = ANY(p.proconfig))
+                OR pg_catalog.has_function_privilege('public', p.oid, 'EXECUTE')
               )`,
           [fqTable],
         );
-        expect(unpinnedTriggers, `${fqTable} trigger functions must set search_path = pg_catalog, pg_temp`).toEqual([]);
+        expect(unpinnedTriggers, `${fqTable} trigger functions must set search_path = pg_catalog, pg_temp and revoke PUBLIC execute`).toEqual([]);
 
         // Every composite tenant FK must have a G3 covering btree index
         const { rows: uncoveredFks } = await c.query<{ conname: string }>(
@@ -489,7 +490,17 @@ suite('invariant (#12626): Wave 42B punch list, photos, and client handovers ten
                    AND i.indnkeyatts >= pg_catalog.cardinality(co.conkey)
                    AND (
                      i.indpred IS NULL
-                     OR pg_catalog.pg_get_expr(i.indpred, i.indrelid) ~ '^\\(?[a-z_]+ IS NOT NULL\\)?$'
+                     OR EXISTS (
+                       SELECT 1
+                         FROM pg_catalog.unnest(co.conkey) AS fk_attnum
+                         JOIN pg_catalog.pg_attribute fk_a
+                           ON fk_a.attrelid = co.conrelid AND fk_a.attnum = fk_attnum
+                        WHERE NOT fk_a.attnotnull
+                          AND pg_catalog.pg_get_expr(i.indpred, i.indrelid) IN (
+                            pg_catalog.quote_ident(fk_a.attname) || ' IS NOT NULL',
+                            '(' || pg_catalog.quote_ident(fk_a.attname) || ' IS NOT NULL)'
+                          )
+                     )
                    )
                    AND (SELECT pg_catalog.array_agg(k ORDER BY k) FROM pg_catalog.unnest(co.conkey) AS k)
                      = (
@@ -540,7 +551,23 @@ suite('invariant (#12626): Wave 42B punch list, photos, and client handovers ten
         'ludy_projects.project_punch_items',
       ]);
 
-      // Handovers must reference project and must NOT carry any cross-module FK to ludy_sign.* (G3 rule)
+      // Handovers must reference project via composite (org_id, project_id) FK and must NOT carry any cross-module FK to ludy_sign.* (G3 rule)
+      const { rows: handoverProjectFk } = await c.query<{ cols: string[] }>(`
+        SELECT ARRAY(
+                 SELECT a.attname::text
+                   FROM pg_catalog.unnest(co.conkey) WITH ORDINALITY k(attnum, ord)
+                   JOIN pg_catalog.pg_attribute a ON a.attrelid = co.conrelid AND a.attnum = k.attnum
+                  ORDER BY k.ord
+               ) AS cols
+          FROM pg_catalog.pg_constraint co
+         WHERE co.conrelid = 'ludy_projects.project_handovers'::pg_catalog.regclass
+           AND co.contype = 'f'
+           AND co.confrelid = 'ludy_projects.project'::pg_catalog.regclass
+      `);
+      expect(handoverProjectFk, 'project_handovers must carry composite (org_id, project_id) FK to project').toEqual([
+        { cols: ['org_id', 'project_id'] },
+      ]);
+
       const { rows: handoverCrossModFks } = await c.query<{ conname: string }>(`
         SELECT co.conname
           FROM pg_catalog.pg_constraint co
@@ -1045,7 +1072,7 @@ suite('invariant (#12626): Wave 42B punch list, photos, and client handovers ten
               `INSERT INTO ludy_projects.project_punch_items
                  (org_id, project_id, code, title, description, location, severity, status, verified_by, verified_at, resolution_note, tainted, created_by)
                VALUES ($1, $2, $3, 'Missing verifier', '', '', 'minor', $4, $5, $6, '', false, $7)`,
-              [orgId, orgProjectId, `PL-MV-${randomUUID().slice(0, 6)}`, closedStatus, vBy, vAt, owner.id],
+              [orgId, orgProjectId, `PL-MV-${randomUUID().slice(0, 6).toUpperCase()}`, closedStatus, vBy, vAt, owner.id],
             ),
           ).rejects.toMatchObject({ code: '23514' });
         }
@@ -1057,7 +1084,7 @@ suite('invariant (#12626): Wave 42B punch list, photos, and client handovers ten
             `INSERT INTO ludy_projects.project_punch_items
                (org_id, project_id, code, title, description, location, severity, status, verified_by, verified_at, resolution_note, tainted, created_by)
              VALUES ($1, $2, $3, 'Premature verifier', '', '', 'minor', $4, $5, now(), '', false, $5)`,
-            [orgId, orgProjectId, `PL-PV-${randomUUID().slice(0, 6)}`, openStatus, owner.id],
+            [orgId, orgProjectId, `PL-PV-${randomUUID().slice(0, 6).toUpperCase()}`, openStatus, owner.id],
           ),
         ).rejects.toMatchObject({ code: '23514' });
       }
@@ -1074,7 +1101,7 @@ suite('invariant (#12626): Wave 42B punch list, photos, and client handovers ten
             `INSERT INTO ludy_projects.project_handovers
                (org_id, project_id, handover_number, title, handover_date, status, scope_summary, client_name, client_contact, signed_by_client_name, signed_at, portal_visible, created_by)
              VALUES ($1, $2, $3, 'Bad signed handover', DATE '2026-12-25', 'signed', '', 'Client', '', $4, $5, false, $6)`,
-            [orgId, orgProjectId, `HO-BS-${randomUUID().slice(0, 6)}`, signer, signedAt, owner.id],
+            [orgId, orgProjectId, `HO-BS-${randomUUID().slice(0, 6).toUpperCase()}`, signer, signedAt, owner.id],
           ),
         ).rejects.toMatchObject({ code: '23514' });
       }
@@ -1086,7 +1113,7 @@ suite('invariant (#12626): Wave 42B punch list, photos, and client handovers ten
             `INSERT INTO ludy_projects.project_handovers
                (org_id, project_id, handover_number, title, handover_date, status, scope_summary, client_name, client_contact, signed_at, portal_visible, created_by)
              VALUES ($1, $2, $3, 'Premature signed_at', DATE '2026-12-25', $4, '', 'Client', '', now(), false, $5)`,
-            [orgId, orgProjectId, `HO-PS-${randomUUID().slice(0, 6)}`, preSignStatus, owner.id],
+            [orgId, orgProjectId, `HO-PS-${randomUUID().slice(0, 6).toUpperCase()}`, preSignStatus, owner.id],
           ),
         ).rejects.toMatchObject({ code: '23514' });
       }
@@ -1147,6 +1174,31 @@ suite('invariant (#12626): Wave 42B punch list, photos, and client handovers ten
           'tampering signed_by_client_name on signed handover',
           `UPDATE ludy_projects.project_handovers SET signed_by_client_name = 'Forged' WHERE org_id = $1 AND id = $2`,
           [orgId, signedHandoverId],
+        ],
+        [
+          'backdating signed_at on signed handover',
+          `UPDATE ludy_projects.project_handovers SET signed_at = now() - interval '7 days' WHERE org_id = $1 AND id = $2`,
+          [orgId, signedHandoverId],
+        ],
+        [
+          'tampering handover_date on signed handover',
+          `UPDATE ludy_projects.project_handovers SET handover_date = DATE '2026-12-01' WHERE org_id = $1 AND id = $2`,
+          [orgId, signedHandoverId],
+        ],
+        [
+          'tampering client_name on signed handover',
+          `UPDATE ludy_projects.project_handovers SET client_name = 'Forged Client' WHERE org_id = $1 AND id = $2`,
+          [orgId, signedHandoverId],
+        ],
+        [
+          'tampering handover_number on signed handover',
+          `UPDATE ludy_projects.project_handovers SET handover_number = 'HO-FORGED-1' WHERE org_id = $1 AND id = $2`,
+          [orgId, signedHandoverId],
+        ],
+        [
+          'reparenting project_id on signed handover to another valid non-template project',
+          `UPDATE ludy_projects.project_handovers SET project_id = $3 WHERE org_id = $1 AND id = $2`,
+          [orgId, signedHandoverId, privateProjectId],
         ],
         [
           'reverting status from signed to draft',
