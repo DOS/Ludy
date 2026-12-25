@@ -305,9 +305,7 @@ export function HrLeaveRequestDrawer({
   }, [open, resetSubmitMut]);
 
   const autoDaysSynced =
-    daysManuallyEdited ||
-    Boolean(previewQ.error) ||
-    (previewMatchesCurrent && preview?.requestedDays === days);
+    daysManuallyEdited || (previewMatchesCurrent && preview?.requestedDays === days);
   const canSubmit =
     rangeValid && isValidDrawerLeaveDays(kind, days) && autoDaysSynced && !submitMut.isPending;
 

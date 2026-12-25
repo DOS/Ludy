@@ -163,7 +163,6 @@ export function selectCleanBatchEntries(
   return pendingLeaveEntries
     .filter((candidate) => {
       if (!isCleanBatchEligibleEntry(candidate)) return false;
-      if (!candidate.departmentId) return true;
       const overlapsSiblingPending = pendingLeaveEntries.some(
         (other) =>
           other.id !== candidate.id &&
@@ -426,13 +425,17 @@ export function HrTeamLeaveCalendarPanel({
   ].join('|');
   const briefScopeRef = useRef(briefScopeKey);
   briefScopeRef.current = briefScopeKey;
+  const briefVersionRef = useRef(0);
 
   // Reset user-triggered metered brief when scope or date range changes.
   useEffect(() => {
+    briefVersionRef.current += 1;
     setLyBriefResult(null);
   }, [briefScopeKey]);
 
   const refreshCalendar = async () => {
+    briefVersionRef.current += 1;
+    setLyBriefResult(null);
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: orpc.hr.team.leaveCalendar.key() }),
       queryClient.invalidateQueries({ queryKey: orpc.hr.team.absences.key() }),
@@ -522,15 +525,29 @@ export function HrTeamLeaveCalendarPanel({
         lang,
         withAi: true,
       }),
-    onMutate: () => ({ startedOrg: getCurrentOrg(), scopeKey: briefScopeRef.current }),
+    onMutate: () => ({
+      startedOrg: getCurrentOrg(),
+      scopeKey: briefScopeRef.current,
+      version: briefVersionRef.current,
+    }),
     onSuccess: (res, _vars, ctx) => {
-      if (ctx && (ctx.startedOrg !== getCurrentOrg() || ctx.scopeKey !== briefScopeRef.current)) {
+      if (
+        ctx &&
+        (ctx.startedOrg !== getCurrentOrg() ||
+          ctx.scopeKey !== briefScopeRef.current ||
+          ctx.version !== briefVersionRef.current)
+      ) {
         return;
       }
       setLyBriefResult(res);
     },
     onError: (err, _vars, ctx) => {
-      if (ctx && (ctx.startedOrg !== getCurrentOrg() || ctx.scopeKey !== briefScopeRef.current)) {
+      if (
+        ctx &&
+        (ctx.startedOrg !== getCurrentOrg() ||
+          ctx.scopeKey !== briefScopeRef.current ||
+          ctx.version !== briefVersionRef.current)
+      ) {
         return;
       }
       toast(errorMessage(err), 'error');
@@ -539,7 +556,11 @@ export function HrTeamLeaveCalendarPanel({
 
   const visibleEntries = useMemo(() => {
     const raw = data?.entries ?? [];
-    return filterLeaveCalendarEntries(raw, isManagerOrAdmin ? statusFilter : 'all', activeToday);
+    if (!isManagerOrAdmin) {
+      // Defensive peer privacy guard: peers only ever see approved OOO blocks plus their own pending requests.
+      return raw.filter((e) => !isPendingEntry(e) || e.isSelf);
+    }
+    return filterLeaveCalendarEntries(raw, statusFilter, activeToday);
   }, [data?.entries, isManagerOrAdmin, statusFilter, activeToday]);
 
   const cleanBatchEntries = useMemo(
