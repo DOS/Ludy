@@ -1116,16 +1116,27 @@ export function MeetingDetailPage() {
     }
   });
   const [activeClip, setActiveClip] = useState<ActiveMeetingClip | null>(() => readDeepLinkClip(routeClip, routeHl));
-  const [deepLinkTime, setDeepLinkTime] = useState<number | null>(() =>
-    readDeepLinkClip(routeClip, routeHl) ? null : readDeepLinkTime(routeTime),
-  );
+  const [deepLinkTime, setDeepLinkTime] = useState<{ scopeKey: string; second: number } | null>(() => {
+    if (readDeepLinkClip(routeClip, routeHl)) return null;
+    const second = readDeepLinkTime(routeTime);
+    return second !== null ? { scopeKey, second } : null;
+  });
   const primedClipKeyRef = useRef<string | null>(null);
   const primedDeepLinkSecondKeyRef = useRef<{
     audio: string | null;
     video: string | null;
     announced: string | null;
+    audioTookOver: boolean;
+    videoTookOver: boolean;
     userTookOver: boolean;
-  }>({ audio: null, video: null, announced: null, userTookOver: false });
+  }>({
+    audio: null,
+    video: null,
+    announced: null,
+    audioTookOver: false,
+    videoTookOver: false,
+    userTookOver: false,
+  });
   const selectTab = (next: string) => {
     if (!isMeetingDetailTab(next)) return;
     syncMeetingDetailTabUrl(next);
@@ -1142,9 +1153,16 @@ export function MeetingDetailPage() {
       const deepClip = readDeepLinkClip();
       const deepTime = deepClip ? null : readDeepLinkTime();
       primedClipKeyRef.current = null;
-      primedDeepLinkSecondKeyRef.current = { audio: null, video: null, announced: null, userTookOver: false };
+      primedDeepLinkSecondKeyRef.current = {
+        audio: null,
+        video: null,
+        announced: null,
+        audioTookOver: false,
+        videoTookOver: false,
+        userTookOver: false,
+      };
       setActiveClip(deepClip);
-      setDeepLinkTime(deepTime);
+      setDeepLinkTime(deepTime !== null ? { scopeKey: activeScopeRef.current, second: deepTime } : null);
       if (deepClip) {
         setJump((j) => ({ second: deepClip.startSeconds, token: (j?.token ?? 0) + 1 }));
         setExternalSeek((s) => ({ second: deepClip.startSeconds, token: (s?.token ?? 0) + 1 }));
@@ -1172,8 +1190,10 @@ export function MeetingDetailPage() {
   // The meeting the owner confirmed deleting: a step-up retry deletes that one and no other.
   const [pendingOwnerDeleteId, setPendingOwnerDeleteId] = useState<string | null>(null);
 
-  const [audioUrl, setAudioUrl] = useState<string | null>(null);
-  const [videoUrl, setVideoUrl] = useState<string | null>(null);
+  const [audioSource, setAudioSource] = useState<{ scopeKey: string; url: string } | null>(null);
+  const [videoSource, setVideoSource] = useState<{ scopeKey: string; url: string } | null>(null);
+  const audioUrl = audioSource?.scopeKey === scopeKey ? audioSource.url : null;
+  const videoUrl = videoSource?.scopeKey === scopeKey ? videoSource.url : null;
   const [audioLoading, setAudioLoading] = useState(false);
   const [videoLoading, setVideoLoading] = useState(false);
   const [audioError, setAudioError] = useState<string | null>(null);
@@ -1237,7 +1257,14 @@ export function MeetingDetailPage() {
   useEffect(() => {
     lastMediaKindRef.current = null;
     clipClearedRef.current = false;
-    primedDeepLinkSecondKeyRef.current = { audio: null, video: null, announced: null, userTookOver: false };
+    primedDeepLinkSecondKeyRef.current = {
+      audio: null,
+      video: null,
+      announced: null,
+      audioTookOver: false,
+      videoTookOver: false,
+      userTookOver: false,
+    };
     setJump(undefined);
     setExternalSeek(undefined);
     setRoadmapSignalOpen(false);
@@ -1279,9 +1306,16 @@ export function MeetingDetailPage() {
     }
     clipClearedRef.current = false;
     primedClipKeyRef.current = null;
-    primedDeepLinkSecondKeyRef.current = { audio: null, video: null, announced: null, userTookOver: false };
+    primedDeepLinkSecondKeyRef.current = {
+      audio: null,
+      video: null,
+      announced: null,
+      audioTookOver: false,
+      videoTookOver: false,
+      userTookOver: false,
+    };
     setActiveClip(deepClip);
-    setDeepLinkTime(deepTime);
+    setDeepLinkTime(deepTime !== null ? { scopeKey, second: deepTime } : null);
     if (deepClip) {
       setJump((j) => ({ second: deepClip.startSeconds, token: (j?.token ?? 0) + 1 }));
       setExternalSeek((s) => ({ second: deepClip.startSeconds, token: (s?.token ?? 0) + 1 }));
@@ -1446,10 +1480,10 @@ export function MeetingDetailPage() {
   // One-shot audio/video seek target for ?t=<sec> or ?seg=<uuid> arrival (#12968): never auto-plays or locks clip-loop mode.
   const deepLinkSeekTarget = useMemo<{ second: number; key: string } | null>(() => {
     if (activeClip) return null;
-    if (deepLinkTime !== null) {
+    if (deepLinkTime !== null && deepLinkTime.scopeKey === scopeKey) {
       return {
-        second: deepLinkTime,
-        key: `${slug}:${id}:t=${deepLinkTime}:seg=${seg ?? ''}`,
+        second: deepLinkTime.second,
+        key: `${scopeKey}:t=${deepLinkTime.second}:seg=${seg ?? ''}`,
       };
     }
     if (seg) {
@@ -1466,18 +1500,20 @@ export function MeetingDetailPage() {
         const targetSec = Math.floor(matched.startSeconds);
         return {
           second: targetSec,
-          key: `${slug}:${id}:seg=${normalizedSeg}:t=${targetSec}`,
+          key: `${scopeKey}:seg=${normalizedSeg}:t=${targetSec}`,
         };
       }
     }
     return null;
-  }, [slug, id, seg, deepLinkTime, activeClip, visibleTranscriptSegments]);
+  }, [scopeKey, seg, deepLinkTime, activeClip, visibleTranscriptSegments]);
   const primeDeepLinkSeek = useCallback(
     (targetKind: 'audio' | 'video' | 'both', fromLoadedMetadata: boolean) => {
       if (!deepLinkSeekTarget) return;
       const state = primedDeepLinkSecondKeyRef.current;
       if (state.userTookOver) return;
       const trySeekOne = (kind: 'audio' | 'video') => {
+        const kindTookOver = kind === 'audio' ? state.audioTookOver : state.videoTookOver;
+        if (kindTookOver) return;
         const el = kind === 'audio' ? audioRef.current : videoRef.current;
         const url = kind === 'audio' ? audioUrl : videoUrl;
         if (!el || !url) return;
@@ -1515,9 +1551,10 @@ export function MeetingDetailPage() {
   const handleDeepLinkMediaPlay = useCallback(
     (kind: 'audio' | 'video') => {
       const state = primedDeepLinkSecondKeyRef.current;
-      if (state.userTookOver) return;
+      const tookOverKey = kind === 'audio' ? 'audioTookOver' : 'videoTookOver';
+      if (state.userTookOver || state[tookOverKey]) return;
       if (!deepLinkSeekTarget) {
-        state.userTookOver = true;
+        state[tookOverKey] = true;
         return;
       }
       const el = kind === 'audio' ? audioRef.current : videoRef.current;
@@ -1526,11 +1563,11 @@ export function MeetingDetailPage() {
       if (sourceKey && state[kind] !== sourceKey) {
         if (el && el.readyState >= 1) {
           primeDeepLinkSeek(kind, false);
-          state.userTookOver = true;
+          state[tookOverKey] = true;
         }
         return;
       }
-      state.userTookOver = true;
+      state[tookOverKey] = true;
     },
     [deepLinkSeekTarget, audioUrl, videoUrl, primeDeepLinkSeek],
   );
@@ -1637,8 +1674,8 @@ export function MeetingDetailPage() {
   useEffect(() => {
     let active = true;
     // A new org, meeting, or access revocation starts clean: no player on a revoked URL, no error of the last one.
-    setAudioUrl(null);
-    setVideoUrl(null);
+    setAudioSource(null);
+    setVideoSource(null);
     setAudioError(null);
     setVideoError(null);
     setAudioLoading(false);
@@ -1674,7 +1711,7 @@ export function MeetingDetailPage() {
       player
         .start()
         .then((url) => {
-          if (active && url) setVideoUrl(url);
+          if (active && url) setVideoSource({ scopeKey, url });
         })
         .catch((err: unknown) => {
           if (active) setVideoError(errorMessage(err));
@@ -1692,7 +1729,7 @@ export function MeetingDetailPage() {
         .then((blob) => {
           if (active && blob) {
             createdAudioUrl = URL.createObjectURL(blob);
-            setAudioUrl(createdAudioUrl);
+            setAudioSource({ scopeKey, url: createdAudioUrl });
           }
         })
         .catch((err: unknown) => {
@@ -1716,7 +1753,7 @@ export function MeetingDetailPage() {
       }
       if (createdAudioUrl) URL.revokeObjectURL(createdAudioUrl);
     };
-  }, [slug, id, mediaMeetingId, mediaHasAudio, mediaHasVideo, hasMeetingError]);
+  }, [scopeKey, mediaMeetingId, mediaHasAudio, mediaHasVideo, hasMeetingError]);
 
   type DetailMutationScope = {
     targetMeetingId: string;

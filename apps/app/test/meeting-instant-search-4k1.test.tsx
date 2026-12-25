@@ -1218,6 +1218,60 @@ describe('Mounted UI flows for 4K-1 instant search, opt-in moments, and deep-lin
         audio6.dispatchEvent({ type: 'loadedmetadata', bubbles: false });
       });
       expect(audio6.currentTime).toBe(95);
+
+      await domHarness.teardownScopedDom();
+
+      // Case 7: Same-instance in-page navigation from M1 (?t=90) to cached M2 (without ?t=) must NEVER leak ?t=90 into M2.
+      seedMeetingDetailQueries(makeMeetingDetail({ id: M1, hasAudio: true, hasVideo: false }), [
+        makeSegment(SEG1, 90, 110, 'Lan', 'Đoạn cuộc họp A'),
+      ]);
+      seedMeetingDetailQueries(makeMeetingDetail({ id: M2, title: 'Cuộc họp B đã cache', hasAudio: true, hasVideo: false }), [
+        makeSegment(SEG2, 10, 30, 'Nam', 'Đoạn cuộc họp B'),
+      ]);
+      state.params = { slug: 'acme', id: M1 };
+      state.search = { t: 90 };
+      (globalThis as unknown as { location: { origin: string; pathname: string; search: string; hash: string } }).location = {
+        origin: 'https://app.ludy.vn',
+        pathname: `/acme/meetings/${M1}`,
+        search: '?t=90',
+        hash: '',
+      };
+
+      const view7 = mount(<MeetingDetailPage />);
+      await view7.render();
+      await act(async () => {
+        await flushMicrotasks();
+      });
+      const audioEl7a = view7.container.querySelector('audio')!;
+      const { audio: audio7a } = attachFakeAudio(audioEl7a, 240);
+      await act(async () => {
+        audio7a.dispatchEvent({ type: 'loadedmetadata', bubbles: false });
+      });
+      expect(audio7a.currentTime).toBe(90);
+
+      // Navigate in-page (WITHOUT tearing down DOM) to cached M2 with no ?t=.
+      state.params = { slug: 'acme', id: M2 };
+      state.search = {};
+      (globalThis as unknown as { location: { origin: string; pathname: string; search: string; hash: string } }).location = {
+        origin: 'https://app.ludy.vn',
+        pathname: `/acme/meetings/${M2}`,
+        search: '',
+        hash: '',
+      };
+      await view7.render();
+      await act(async () => {
+        await flushMicrotasks();
+      });
+
+      // M2 must NOT receive a stale "Đã tua đến 1:30" announcement and its audio must start at 0.
+      expect(view7.container.querySelector('[data-testid="meeting-detail-cockpit-live"]')?.textContent ?? '').toBe('');
+      const audioEl7b = view7.container.querySelector('audio')!;
+      const { audio: audio7b } = attachFakeAudio(audioEl7b, 240);
+      await act(async () => {
+        audio7b.dispatchEvent({ type: 'loadedmetadata', bubbles: false });
+      });
+      expect(audio7b.currentTime).toBe(0);
+      expect(view7.container.querySelector('[data-testid="meeting-detail-cockpit-live"]')?.textContent ?? '').toBe('');
     } finally {
       URL.createObjectURL = savedCreateObjectURL;
       URL.revokeObjectURL = savedRevokeObjectURL;

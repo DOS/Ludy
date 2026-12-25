@@ -108,7 +108,11 @@ function KnowledgeHitCard({
 }) {
   const heldDate = formatSafeDate(hit.heldAt, formatDate);
   const timeText = hit.timestampSeconds !== null ? formatClipTimestamp(hit.timestampSeconds) : null;
-  const marked = highlightInstantSearchText(hit.text, query);
+  const marked = highlightInstantSearchText(
+    hit.text,
+    query,
+    hit.type === 'quote' || hit.type === 'moment' ? undefined : { maxLength: 0 },
+  );
 
   return (
     <li
