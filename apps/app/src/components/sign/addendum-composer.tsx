@@ -26,8 +26,14 @@ import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Textarea } from '@ludy/ui/components/textarea';
-import { errorMessage, queryClient } from '../../lib/api.ts';
-import { signApi, uploadSignPdf } from '../../lib/sign-api.ts';
+import { errorMessage, getCurrentOrg, queryClient } from '../../lib/api.ts';
+import {
+  readVerifiedSession,
+  signApi,
+  SignSessionMismatchError,
+  SignSessionUnverifiedError,
+  uploadSignPdf,
+} from '../../lib/sign-api.ts';
 import { copyTextToClipboard } from '../../lib/sign-hash.ts';
 import { isIsoDateString } from '../../lib/sign-renewal-helpers.ts';
 import {
@@ -74,6 +80,7 @@ export interface AddendumComposerProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   triggerRef?: RefObject<HTMLButtonElement | null> | undefined;
+  orgSlug?: string | null | undefined;
   parentEnvelopeId: string;
   parentTitle: string;
   completedAt?: string | null | undefined;
@@ -389,10 +396,199 @@ function isClientOrDomainRenderError(err: unknown): boolean {
   );
 }
 
+export type ExecuteAddendumCreationResult =
+  | { readonly cancelled: true }
+  | { readonly cancelled: false; readonly envelopeId: string };
+
+export interface ExecuteAddendumCreationInput {
+  readonly parentEnvelopeId: string;
+  readonly parentTitle: string;
+  readonly title: string;
+  readonly addendumNumber: string;
+  readonly effectiveDate: string;
+  readonly newExpiryDate: string | null;
+  readonly contractValue: string | null;
+  readonly currency: SignContractCurrency;
+  readonly pdfClauses: readonly { heading: string; body: string; proposedByAi: boolean }[];
+  readonly coverMessage: string;
+  readonly copySigners: boolean;
+  readonly pinnedOrgSlug: string | null;
+  readonly requestGen: number;
+  readonly getActiveOrg: () => string | null;
+  readonly getOpenGen: () => number;
+  readonly isMounted: () => boolean;
+  readonly readSessionId: () => Promise<string | null>;
+  readonly renderFollowupPdf: (
+    input: {
+      parentEnvelopeId: string;
+      relationshipKind: 'addendum';
+      title: string;
+      effectiveDate: string;
+      newExpiryDate: string | null;
+      contractValue: string | null;
+      currency: SignContractCurrency;
+      clauses: Array<{ heading: string; body: string; proposedByAi: boolean }>;
+    },
+    orgSlug?: string | null,
+    expectedSessionId?: string | null,
+  ) => Promise<{ filename: string; pdfBase64: string }>;
+  readonly uploadPdf: (
+    file: File,
+    orgSlug?: string | null,
+    expectedSessionId?: string | null,
+  ) => Promise<{ fileId: string }>;
+  readonly createFollowupEnvelope: (
+    input: {
+      parentEnvelopeId: string;
+      relationshipKind: 'addendum';
+      title: string;
+      message?: string | undefined;
+      sourceFileId: string;
+      copySigners: boolean;
+    },
+    orgSlug?: string | null,
+    expectedSessionId?: string | null,
+  ) => Promise<{ envelopeId: string }>;
+}
+
+export async function executeAddendumCreation(
+  input: ExecuteAddendumCreationInput,
+): Promise<ExecuteAddendumCreationResult> {
+  const { pinnedOrgSlug, requestGen } = input;
+  const isSyncScopeCurrent = (): boolean => {
+    if (!input.isMounted()) return false;
+    if (input.getOpenGen() !== requestGen) return false;
+    const liveOrg = input.getActiveOrg();
+    return liveOrg === pinnedOrgSlug;
+  };
+
+  if (!isSyncScopeCurrent()) {
+    return { cancelled: true };
+  }
+
+  const pinnedSessionId = await input.readSessionId();
+
+  const isScopeCurrent = async (): Promise<boolean> => {
+    if (!isSyncScopeCurrent()) return false;
+    try {
+      const liveSessionId = await input.readSessionId();
+      if (liveSessionId !== pinnedSessionId) return false;
+    } catch {
+      return false;
+    }
+    return isSyncScopeCurrent();
+  };
+
+  if (!(await isScopeCurrent())) {
+    return { cancelled: true };
+  }
+
+  const clausesCopy = input.pdfClauses.map((clause) => ({ ...clause }));
+  let pdfBytes: Uint8Array;
+  let filename = `addendum-${neutralizeClientContractText(input.addendumNumber).replace(/[^a-zA-Z0-9_-]/g, '') || '01'}-${input.effectiveDate}.pdf`;
+
+  try {
+    const rendered = await input.renderFollowupPdf(
+      {
+        parentEnvelopeId: input.parentEnvelopeId,
+        relationshipKind: 'addendum',
+        title: input.title,
+        effectiveDate: input.effectiveDate,
+        newExpiryDate: input.newExpiryDate,
+        contractValue: input.contractValue,
+        currency: input.currency,
+        clauses: clausesCopy,
+      },
+      pinnedOrgSlug,
+      pinnedSessionId,
+    );
+    pdfBytes = base64ToPdfBytes(rendered.pdfBase64);
+    filename = rendered.filename;
+  } catch (err) {
+    if (err instanceof SignSessionMismatchError || err instanceof SignSessionUnverifiedError) {
+      return { cancelled: true };
+    }
+    if (!isSyncScopeCurrent()) {
+      return { cancelled: true };
+    }
+    if (isClientOrDomainRenderError(err)) {
+      throw err;
+    }
+    pdfBytes = buildOfflineFollowupContractPdfBytes({
+      relationshipKind: 'addendum',
+      parentTitle: input.parentTitle,
+      effectiveDate: input.effectiveDate,
+      newExpiryDate: input.newExpiryDate,
+      contractValue: input.contractValue,
+      currency: input.currency,
+      clauses: clausesCopy,
+    });
+  }
+
+  // Fence before uploadSignPdf so a mid-flight org/session switch or dialog close never uploads cross-org.
+  if (!(await isScopeCurrent())) {
+    return { cancelled: true };
+  }
+
+  const copy = new Uint8Array(pdfBytes.byteLength);
+  copy.set(pdfBytes);
+  const pdfFile = new File([copy], filename, { type: 'application/pdf' });
+
+  let uploaded: { fileId: string };
+  try {
+    uploaded = await input.uploadPdf(pdfFile, pinnedOrgSlug, pinnedSessionId);
+  } catch (err) {
+    if (err instanceof SignSessionMismatchError) {
+      return { cancelled: true };
+    }
+    if (!isSyncScopeCurrent()) {
+      return { cancelled: true };
+    }
+    throw err;
+  }
+
+  // Fence before envelope creation so a mid-upload org/session switch never writes an envelope in another org.
+  if (!(await isScopeCurrent())) {
+    return { cancelled: true };
+  }
+
+  const cleanMessage = neutralizeClientContractText(input.coverMessage).slice(0, 1000);
+  let created: { envelopeId: string };
+  try {
+    created = await input.createFollowupEnvelope(
+      {
+        parentEnvelopeId: input.parentEnvelopeId,
+        relationshipKind: 'addendum',
+        title: input.title,
+        ...(cleanMessage ? { message: cleanMessage } : {}),
+        sourceFileId: uploaded.fileId,
+        copySigners: input.copySigners,
+      },
+      pinnedOrgSlug,
+      pinnedSessionId,
+    );
+  } catch (err) {
+    if (err instanceof SignSessionMismatchError) {
+      return { cancelled: true };
+    }
+    if (!isSyncScopeCurrent()) {
+      return { cancelled: true };
+    }
+    throw err;
+  }
+
+  if (!(await isScopeCurrent())) {
+    return { cancelled: true };
+  }
+
+  return { cancelled: false, envelopeId: created.envelopeId };
+}
+
 export function AddendumComposer({
   open,
   onOpenChange,
   triggerRef,
+  orgSlug,
   parentEnvelopeId,
   parentTitle,
   completedAt = null,
@@ -456,6 +652,19 @@ export function AddendumComposer({
   const [formError, setFormError] = useState<string | null>(null);
   const wasOpenRef = useRef(false);
   const openGenRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      openGenRef.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
+    openGenRef.current += 1;
+  }, [orgSlug]);
 
   useEffect(() => {
     if (open && !wasOpenRef.current) {
@@ -654,7 +863,10 @@ export function AddendumComposer({
   });
 
   const createMutation = useMutation({
-    mutationFn: async (_requestGen: number): Promise<string> => {
+    mutationFn: async (vars: {
+      requestGen: number;
+      pinnedOrgSlug: string | null;
+    }): Promise<ExecuteAddendumCreationResult> => {
       setFormError(null);
       const cleanTitle = neutralizeClientContractText(title).slice(0, 280);
       if (!cleanTitle) {
@@ -684,64 +896,63 @@ export function AddendumComposer({
         throw new Error(t('validationClauseRequired'));
       }
 
-      let pdfBytes: Uint8Array;
-      let filename = `addendum-${neutralizeClientContractText(addendumNumber).replace(/[^a-zA-Z0-9_-]/g, '') || '01'}-${cleanEffective}.pdf`;
-      try {
-        const rendered = await signApi.renderFollowupPdf({
-          parentEnvelopeId,
-          relationshipKind: 'addendum',
-          title: cleanTitle,
-          effectiveDate: cleanEffective,
-          newExpiryDate: cleanNewExpiry,
-          contractValue: normalizedVal,
-          currency,
-          clauses: pdfClauses,
-        });
-        pdfBytes = base64ToPdfBytes(rendered.pdfBase64);
-        filename = rendered.filename;
-      } catch (err) {
-        if (isClientOrDomainRenderError(err)) {
-          throw err;
-        }
-        pdfBytes = buildOfflineFollowupContractPdfBytes({
-          relationshipKind: 'addendum',
-          parentTitle,
-          effectiveDate: cleanEffective,
-          newExpiryDate: cleanNewExpiry,
-          contractValue: normalizedVal,
-          currency,
-          clauses: pdfClauses,
-        });
-      }
-
-      const copy = new Uint8Array(pdfBytes.byteLength);
-      copy.set(pdfBytes);
-      const pdfFile = new File([copy], filename, { type: 'application/pdf' });
-      const uploaded = await uploadSignPdf(pdfFile);
-
-      const cleanMessage = neutralizeClientContractText(coverMessage).slice(0, 1000);
-      const created = await signApi.createFollowupEnvelope({
+      return executeAddendumCreation({
         parentEnvelopeId,
-        relationshipKind: 'addendum',
+        parentTitle,
         title: cleanTitle,
-        ...(cleanMessage ? { message: cleanMessage } : {}),
-        sourceFileId: uploaded.fileId,
+        addendumNumber,
+        effectiveDate: cleanEffective,
+        newExpiryDate: cleanNewExpiry,
+        contractValue: normalizedVal,
+        currency,
+        pdfClauses,
+        coverMessage,
         copySigners,
+        pinnedOrgSlug: vars.pinnedOrgSlug,
+        requestGen: vars.requestGen,
+        getActiveOrg: () => getCurrentOrg() ?? null,
+        getOpenGen: () => openGenRef.current,
+        isMounted: () => mountedRef.current,
+        readSessionId: async () => (await readVerifiedSession()).sessionId,
+        renderFollowupPdf: (payload, targetSlug, expectedSessionId) =>
+          signApi.renderFollowupPdf(payload, targetSlug, expectedSessionId),
+        uploadPdf: (file, targetSlug, expectedSessionId) =>
+          uploadSignPdf(file, targetSlug, expectedSessionId),
+        createFollowupEnvelope: (payload, targetSlug, expectedSessionId) =>
+          signApi.createFollowupEnvelope(payload, targetSlug, expectedSessionId),
       });
-      return created.envelopeId;
     },
-    onSuccess: async (envelopeId, requestGen) => {
+    onSuccess: async (result, vars) => {
+      if (result.cancelled) return;
+      if (
+        !mountedRef.current ||
+        vars.requestGen !== openGenRef.current ||
+        (getCurrentOrg() ?? null) !== vars.pinnedOrgSlug
+      ) {
+        return;
+      }
       await queryClient.invalidateQueries({ queryKey: ['sign'] });
       toast(t('createdToast'), 'success');
-      if (requestGen !== openGenRef.current) return;
-      onOpenChange(false);
-      onCreated(envelopeId);
-    },
-    onError: (err, requestGen) => {
-      const msg = errorMessage(err);
-      if (requestGen === openGenRef.current) {
-        setFormError(msg);
+      if (
+        !mountedRef.current ||
+        vars.requestGen !== openGenRef.current ||
+        (getCurrentOrg() ?? null) !== vars.pinnedOrgSlug
+      ) {
+        return;
       }
+      onOpenChange(false);
+      onCreated(result.envelopeId);
+    },
+    onError: (err, vars) => {
+      if (
+        !mountedRef.current ||
+        vars.requestGen !== openGenRef.current ||
+        (getCurrentOrg() ?? null) !== vars.pinnedOrgSlug
+      ) {
+        return;
+      }
+      const msg = errorMessage(err);
+      setFormError(msg);
       toast(msg, 'error');
     },
   });
@@ -749,7 +960,10 @@ export function AddendumComposer({
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (createMutation.isPending) return;
-    createMutation.mutate(openGenRef.current);
+    createMutation.mutate({
+      requestGen: openGenRef.current,
+      pinnedOrgSlug: orgSlug ?? getCurrentOrg() ?? null,
+    });
   };
 
   const handleCopyHash = async () => {

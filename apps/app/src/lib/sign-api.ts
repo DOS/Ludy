@@ -1017,6 +1017,22 @@ export async function fetchUserScopeForSession(
   };
 }
 
+function resolveScopedSignClient(
+  orgSlug?: string | null,
+  expectedSessionId?: string | null,
+): ContractRouterClient<typeof contract> {
+  const resolvedOrg = orgSlug === undefined ? getCurrentOrg() : orgSlug;
+  if (expectedSessionId !== undefined) {
+    return createORPCClient<ContractRouterClient<typeof contract>>(
+      new RPCLink({
+        url: `${serverOrigin(true)}/api/rpc`,
+        headers: () => resolvePinnedRequestHeaders(resolvedOrg, expectedSessionId),
+      }),
+    );
+  }
+  return orgSlug && typeof clientForOrg === 'function' ? clientForOrg(orgSlug) : client;
+}
+
 export async function uploadSignPdf(
   file: File,
   orgSlug?: string | null,
@@ -1343,8 +1359,13 @@ export const signApi = {
     pages: Array<{ sourcePage: number; rotateDeg: 0 | 90 | 180 | 270 }>;
     confirmDropAffectedFields?: boolean;
   }) => client.sign.envelope.prep_pages({ ...input, idempotencyKey: crypto.randomUUID() }),
-  sendEnvelope: (envelopeId: string, options?: Omit<SignEnvelopeSendInput, 'envelopeId'>) =>
-    client.sign.envelope.send({
+  sendEnvelope: (
+    envelopeId: string,
+    options?: Omit<SignEnvelopeSendInput, 'envelopeId'>,
+    orgSlug?: string | null,
+    expectedSessionId?: string | null,
+  ) =>
+    resolveScopedSignClient(orgSlug, expectedSessionId).sign.envelope.send({
       envelopeId,
       ...(options?.expectedVersion !== undefined ? { expectedVersion: options.expectedVersion } : {}),
       ...(options?.expectedScheduledSendAt !== undefined
@@ -1429,8 +1450,8 @@ export const signApi = {
       signerRole: SignSignerRole;
       roleLabel?: string;
       name: string;
-      email?: string;
-      phone?: string;
+      email?: string | null | undefined;
+      phone?: string | null | undefined;
       deliveryMode: SignDeliveryMode;
       requireEmailOtp: boolean;
       passcode?: string | null;
@@ -1507,7 +1528,14 @@ export const signApi = {
       validation?: SignFieldValidation | null;
       prefillValue?: string | null;
     }>,
-  ) => client.sign.field.set({ envelopeId, fields, idempotencyKey: crypto.randomUUID() }),
+    orgSlug?: string | null,
+    expectedSessionId?: string | null,
+  ) =>
+    resolveScopedSignClient(orgSlug, expectedSessionId).sign.field.set({
+      envelopeId,
+      fields,
+      idempotencyKey: crypto.randomUUID(),
+    }),
   suggestAiLogic: (envelopeId: string): Promise<SignAiSuggestLogicResult> =>
     client.sign.ai.suggest_logic({ envelopeId }),
   analyzeAi: async (
@@ -1531,26 +1559,42 @@ export const signApi = {
     client.sign.drafter.proposeClauses(input),
   prefillFromBrief: (input: SignDrafterPrefillFromBriefInput): Promise<SignDrafterPrefillFromBriefResult> =>
     client.sign.drafter.prefillFromBrief(input),
-  renderStarterContractPdf: (input: SignContractDraftVariables): Promise<SignDrafterRenderPdfResult> =>
-    client.sign.drafter.renderPdf(input),
-  renderFollowupPdf: (input: SignFollowupRenderPdfInput): Promise<SignDrafterRenderPdfResult> =>
-    client.sign.drafter.renderFollowupPdf(input),
+  renderStarterContractPdf: (
+    input: SignContractDraftVariables,
+    orgSlug?: string | null,
+    expectedSessionId?: string | null,
+  ): Promise<SignDrafterRenderPdfResult> =>
+    resolveScopedSignClient(orgSlug, expectedSessionId).sign.drafter.renderPdf(input),
+  renderFollowupPdf: (
+    input: SignFollowupRenderPdfInput,
+    orgSlug?: string | null,
+    expectedSessionId?: string | null,
+  ): Promise<SignDrafterRenderPdfResult> =>
+    resolveScopedSignClient(orgSlug, expectedSessionId).sign.drafter.renderFollowupPdf(input),
   proposeFollowupDraft: (input: SignFollowupDraftAiInput): Promise<SignFollowupDraftAiResult> =>
     client.sign.drafter.proposeFollowup(input),
-  createFollowupEnvelope: (input: {
-    parentEnvelopeId: string;
-    relationshipKind: SignFollowupRelationshipKind;
-    title: string;
-    subject?: string | null | undefined;
-    message?: string | null | undefined;
-    sourceFileId: string;
-    sourceDocxSha256?: string | undefined;
-    copySigners?: boolean | undefined;
-    routingMode?: SignRoutingMode | undefined;
-    allowDelegation?: boolean | undefined;
-    autoRemindBeforeExpiry?: boolean | undefined;
-    expiresAt?: string | null | undefined;
-  }) => client.sign.envelope.create_followup({ ...input, idempotencyKey: crypto.randomUUID() }),
+  createFollowupEnvelope: (
+    input: {
+      parentEnvelopeId: string;
+      relationshipKind: SignFollowupRelationshipKind;
+      title: string;
+      subject?: string | null | undefined;
+      message?: string | null | undefined;
+      sourceFileId: string;
+      sourceDocxSha256?: string | undefined;
+      copySigners?: boolean | undefined;
+      routingMode?: SignRoutingMode | undefined;
+      allowDelegation?: boolean | undefined;
+      autoRemindBeforeExpiry?: boolean | undefined;
+      expiresAt?: string | null | undefined;
+    },
+    orgSlug?: string | null,
+    expectedSessionId?: string | null,
+  ) =>
+    resolveScopedSignClient(orgSlug, expectedSessionId).sign.envelope.create_followup({
+      ...input,
+      idempotencyKey: crypto.randomUUID(),
+    }),
   createRevisionEnvelope: (input: {
     parentEnvelopeId: string;
     title?: string | undefined;

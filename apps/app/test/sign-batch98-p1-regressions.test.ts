@@ -1,0 +1,494 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Batch 98 P1 regression tests (#12657):
+// 1. Cross-org and cross-session addendum PDF upload scope fencing (Refs #12563).
+// 2. Per-employee starter onboarding PDF rendering and content verification before sending (Refs #12560).
+import type { ReactNode } from 'react';
+import { describe, expect, it, vi } from 'vitest';
+import type { SignContractDraftVariables } from '@ludy/kernel-contract';
+import { buildOfflineStarterContractPdfBytes } from '../src/lib/sign-starter-pdf.ts';
+
+vi.mock('@tanstack/react-router', async () => {
+  const { createElement } = await import('react');
+  return {
+    Link: ({ children, to }: { children?: ReactNode; to?: string }) =>
+      createElement('a', { href: typeof to === 'string' ? to : '#' }, children),
+  };
+});
+
+vi.mock('../src/lib/api.ts', async () => {
+  const { QueryClient: QC } = await import('@tanstack/react-query');
+  const proxyNode = (segments: string[]): unknown =>
+    new Proxy(() => undefined, {
+      get: (_target, prop: string) => {
+        if (prop === 'queryOptions') {
+          return (options?: { input?: unknown }) => ({
+            queryKey: options?.input === undefined ? segments : [...segments, options.input],
+            queryFn: () => Promise.reject(new Error('not fetched in unit test')),
+          });
+        }
+        if (prop === 'mutationOptions') {
+          return () => ({ mutationFn: () => Promise.resolve({}) });
+        }
+        if (prop === 'key') return () => segments;
+        return proxyNode([...segments, prop]);
+      },
+    });
+  return {
+    orpc: proxyNode([]),
+    queryClient: new QC({ defaultOptions: { queries: { retry: false } } }),
+    client: {},
+    clientForOrg: () => ({}),
+    orglessClient: {},
+    getCurrentOrg: () => 'org-a',
+    errorMessage: (e: unknown) => (e instanceof Error ? e.message : String(e)),
+    isStepUpRequired: () => false,
+    apiFetch: vi.fn(),
+    fetchFile: vi.fn(),
+    uploadFiles: vi.fn(),
+  };
+});
+
+const { executeAddendumCreation } = await import('../src/components/sign/addendum-composer.tsx');
+const {
+  WAVE43E_ONBOARDING_STARTERS,
+  buildOnboardingStarterDraftVariables,
+  sendOnboardingStarterDocument,
+  verifyOnboardingStarterDraftVariables,
+  verifyOnboardingStarterPdfBytes,
+} = await import('../src/components/sign/onboarding-packet-drawer.tsx');
+
+function toBase64(bytes: Uint8Array): string {
+  return Buffer.from(bytes).toString('base64');
+}
+
+function makeMinimalPdfBase64(bodyText: string): string {
+  const raw = `%PDF-1.4\n1 0 obj\n(${bodyText})\nendobj\n%%EOF\n`;
+  return toBase64(new TextEncoder().encode(raw));
+}
+
+describe('Batch 98 P1 #1: Cross-org addendum PDF upload scope fencing (#12657, Refs #12563)', () => {
+  const baseClauses = [
+    { heading: 'Reference', body: 'Ref to parent contract', proposedByAi: false },
+    { heading: 'Article 1', body: 'Adjust unit price to 15.000.000 VND', proposedByAi: false },
+  ];
+
+  it('aborts before uploadSignPdf when active org switches mid-renderFollowupPdf', async () => {
+    let activeOrg: string | null = 'org-a';
+    const uploadPdf = vi.fn().mockResolvedValue({ fileId: 'file-should-not-upload' });
+    const createFollowupEnvelope = vi.fn().mockResolvedValue({ envelopeId: 'env-should-not-create' });
+    const renderFollowupPdf = vi.fn().mockImplementation(async () => {
+      // Simulate user switching workspace from org-a to org-b while server renders the PDF.
+      activeOrg = 'org-b';
+      return {
+        filename: 'addendum-01.pdf',
+        pdfBase64: makeMinimalPdfBase64('Org A Confidential Addendum'),
+      };
+    });
+
+    const result = await executeAddendumCreation({
+      parentEnvelopeId: 'env-parent-a',
+      parentTitle: 'Org A Master Contract',
+      title: 'Phụ lục hợp đồng số 01 - Org A Master Contract',
+      addendumNumber: '01',
+      effectiveDate: '2026-12-25',
+      newExpiryDate: null,
+      contractValue: '15000000',
+      currency: 'VND',
+      pdfClauses: baseClauses,
+      coverMessage: '',
+      copySigners: true,
+      pinnedOrgSlug: 'org-a',
+      requestGen: 1,
+      getActiveOrg: () => activeOrg,
+      getOpenGen: () => 1,
+      isMounted: () => true,
+      readSessionId: async () => 'sess-1',
+      renderFollowupPdf,
+      uploadPdf,
+      createFollowupEnvelope,
+    });
+
+    expect(result).toEqual({ cancelled: true });
+    expect(renderFollowupPdf).toHaveBeenCalledTimes(1);
+    expect(renderFollowupPdf).toHaveBeenCalledWith(expect.anything(), 'org-a', 'sess-1');
+    expect(uploadPdf).not.toHaveBeenCalled();
+    expect(createFollowupEnvelope).not.toHaveBeenCalled();
+  });
+
+  it('aborts without offline fallback upload when org switches during a failed renderFollowupPdf', async () => {
+    let activeOrg: string | null = 'org-a';
+    const uploadPdf = vi.fn();
+    const createFollowupEnvelope = vi.fn();
+    const renderFollowupPdf = vi.fn().mockImplementation(async () => {
+      activeOrg = 'org-b';
+      throw new Error('Network timeout');
+    });
+
+    const result = await executeAddendumCreation({
+      parentEnvelopeId: 'env-parent-a',
+      parentTitle: 'Org A Master Contract',
+      title: 'Addendum 01',
+      addendumNumber: '01',
+      effectiveDate: '2026-12-25',
+      newExpiryDate: null,
+      contractValue: null,
+      currency: 'VND',
+      pdfClauses: baseClauses,
+      coverMessage: '',
+      copySigners: true,
+      pinnedOrgSlug: 'org-a',
+      requestGen: 1,
+      getActiveOrg: () => activeOrg,
+      getOpenGen: () => 1,
+      isMounted: () => true,
+      readSessionId: async () => 'sess-1',
+      renderFollowupPdf,
+      uploadPdf,
+      createFollowupEnvelope,
+    });
+
+    expect(result).toEqual({ cancelled: true });
+    expect(uploadPdf).not.toHaveBeenCalled();
+    expect(createFollowupEnvelope).not.toHaveBeenCalled();
+  });
+
+  it('aborts before uploadSignPdf when auth session or openGen changes mid-renderFollowupPdf', async () => {
+    let sessionId: string | null = 'sess-1';
+    const uploadPdf = vi.fn();
+    const createFollowupEnvelope = vi.fn();
+
+    const sessionResult = await executeAddendumCreation({
+      parentEnvelopeId: 'env-parent-a',
+      parentTitle: 'Org A Master Contract',
+      title: 'Addendum 01',
+      addendumNumber: '01',
+      effectiveDate: '2026-12-25',
+      newExpiryDate: null,
+      contractValue: null,
+      currency: 'VND',
+      pdfClauses: baseClauses,
+      coverMessage: '',
+      copySigners: true,
+      pinnedOrgSlug: 'org-a',
+      requestGen: 2,
+      getActiveOrg: () => 'org-a',
+      getOpenGen: () => 2,
+      isMounted: () => true,
+      readSessionId: async () => sessionId,
+      renderFollowupPdf: vi.fn().mockImplementation(async () => {
+        sessionId = 'sess-2';
+        return { filename: 'addendum-01.pdf', pdfBase64: makeMinimalPdfBase64('Addendum') };
+      }),
+      uploadPdf,
+      createFollowupEnvelope,
+    });
+
+    expect(sessionResult).toEqual({ cancelled: true });
+    expect(uploadPdf).not.toHaveBeenCalled();
+    expect(createFollowupEnvelope).not.toHaveBeenCalled();
+
+    let openGen = 3;
+    const genResult = await executeAddendumCreation({
+      parentEnvelopeId: 'env-parent-a',
+      parentTitle: 'Org A Master Contract',
+      title: 'Addendum 01',
+      addendumNumber: '01',
+      effectiveDate: '2026-12-25',
+      newExpiryDate: null,
+      contractValue: null,
+      currency: 'VND',
+      pdfClauses: baseClauses,
+      coverMessage: '',
+      copySigners: true,
+      pinnedOrgSlug: 'org-a',
+      requestGen: 3,
+      getActiveOrg: () => 'org-a',
+      getOpenGen: () => openGen,
+      isMounted: () => true,
+      readSessionId: async () => 'sess-1',
+      renderFollowupPdf: vi.fn().mockImplementation(async () => {
+        openGen = 4;
+        return { filename: 'addendum-01.pdf', pdfBase64: makeMinimalPdfBase64('Addendum') };
+      }),
+      uploadPdf,
+      createFollowupEnvelope,
+    });
+
+    expect(genResult).toEqual({ cancelled: true });
+    expect(uploadPdf).not.toHaveBeenCalled();
+    expect(createFollowupEnvelope).not.toHaveBeenCalled();
+  });
+
+  it('aborts before createFollowupEnvelope when org switches mid-uploadSignPdf and passes pinned scope across all 3 steps on happy path', async () => {
+    let activeOrg: string | null = 'org-a';
+    const createSkipped = vi.fn();
+    const abortedMidUpload = await executeAddendumCreation({
+      parentEnvelopeId: 'env-parent-a',
+      parentTitle: 'Org A Master Contract',
+      title: 'Addendum 01',
+      addendumNumber: '01',
+      effectiveDate: '2026-12-25',
+      newExpiryDate: null,
+      contractValue: null,
+      currency: 'VND',
+      pdfClauses: baseClauses,
+      coverMessage: '',
+      copySigners: true,
+      pinnedOrgSlug: 'org-a',
+      requestGen: 5,
+      getActiveOrg: () => activeOrg,
+      getOpenGen: () => 5,
+      isMounted: () => true,
+      readSessionId: async () => 'sess-1',
+      renderFollowupPdf: vi.fn().mockResolvedValue({
+        filename: 'addendum-01.pdf',
+        pdfBase64: makeMinimalPdfBase64('Addendum'),
+      }),
+      uploadPdf: vi.fn().mockImplementation(async () => {
+        activeOrg = 'org-b';
+        return { fileId: 'file-a-1' };
+      }),
+      createFollowupEnvelope: createSkipped,
+    });
+
+    expect(abortedMidUpload).toEqual({ cancelled: true });
+    expect(createSkipped).not.toHaveBeenCalled();
+
+    const renderFollowupPdf = vi.fn().mockResolvedValue({
+      filename: 'addendum-01.pdf',
+      pdfBase64: makeMinimalPdfBase64('Addendum'),
+    });
+    const uploadPdf = vi.fn().mockResolvedValue({ fileId: 'file-a-2' });
+    const createFollowupEnvelope = vi.fn().mockResolvedValue({ envelopeId: 'env-addendum-2' });
+
+    const okResult = await executeAddendumCreation({
+      parentEnvelopeId: 'env-parent-a',
+      parentTitle: 'Org A Master Contract',
+      title: 'Addendum 01',
+      addendumNumber: '01',
+      effectiveDate: '2026-12-25',
+      newExpiryDate: null,
+      contractValue: '15000000',
+      currency: 'VND',
+      pdfClauses: baseClauses,
+      coverMessage: 'Please review',
+      copySigners: true,
+      pinnedOrgSlug: 'org-a',
+      requestGen: 6,
+      getActiveOrg: () => 'org-a',
+      getOpenGen: () => 6,
+      isMounted: () => true,
+      readSessionId: async () => 'sess-1',
+      renderFollowupPdf,
+      uploadPdf,
+      createFollowupEnvelope,
+    });
+
+    expect(okResult).toEqual({ cancelled: false, envelopeId: 'env-addendum-2' });
+    expect(renderFollowupPdf).toHaveBeenCalledWith(expect.anything(), 'org-a', 'sess-1');
+    expect(uploadPdf).toHaveBeenCalledWith(expect.any(File), 'org-a', 'sess-1');
+    expect(createFollowupEnvelope).toHaveBeenCalledWith(
+      expect.objectContaining({
+        parentEnvelopeId: 'env-parent-a',
+        sourceFileId: 'file-a-2',
+        copySigners: true,
+      }),
+      'org-a',
+      'sess-1',
+    );
+  });
+});
+
+describe('Batch 98 P1 #2: Starter onboarding PDFs populate selected employee name before sending (#12657, Refs #12560)', () => {
+  it('populates partyB.name with the selected employee name across all 5 Wave 43E starter kinds and rejects placeholders', () => {
+    const hireName = 'Nguyễn Minh Khôi';
+    for (const starter of WAVE43E_ONBOARDING_STARTERS) {
+      const vars = buildOnboardingStarterDraftVariables({
+        starterKind: starter.kind,
+        hireName,
+        companyName: 'Công ty TNHH Bình An',
+        companyRepName: 'Lê Thu Hà',
+        packetCode: 'ONB-261225-ABCD',
+        locale: 'vi',
+        effectiveDate: '2026-12-25',
+      });
+      expect(vars.partyB.name).toBe(hireName);
+      expect(vars.partyB.name).not.toContain('Nhân viên (Bên B)');
+      expect(vars.partyA.name).toBe('Công ty TNHH Bình An');
+      expect(vars.partyA.representative).toBe('Lê Thu Hà');
+      expect(() => verifyOnboardingStarterDraftVariables(vars, hireName)).not.toThrow();
+    }
+
+    const placeholderVars: SignContractDraftVariables = {
+      ...buildOnboardingStarterDraftVariables({
+        starterKind: 'internal_employee_nda',
+        hireName,
+        locale: 'vi',
+        effectiveDate: '2026-12-25',
+      }),
+      partyB: { name: 'Nhân viên (Bên B)', taxCode: null, address: null, representative: null },
+    };
+    expect(() => verifyOnboardingStarterDraftVariables(placeholderVars, hireName)).toThrow();
+    expect(() => verifyOnboardingStarterDraftVariables(placeholderVars, 'Nhân viên (Bên B)')).toThrow();
+  });
+
+  it('generates and verifies per-employee PDF bytes containing the selected employee name on offline fallback and blocks placeholder PDFs', async () => {
+    const hireName = 'Nguyễn Minh Khôi';
+    const capturedFiles: File[] = [];
+    const renderStarterContractPdf = vi.fn().mockRejectedValue(new Error('offline-fallback'));
+    const uploadPdf = vi.fn().mockImplementation(async (file: File) => {
+      capturedFiles.push(file);
+      return { fileId: 'file-onb-offline-1' };
+    });
+    const createEnvelope = vi.fn().mockResolvedValue({ envelopeId: 'env-onb-1', version: 1 });
+    const addSigner = vi
+      .fn()
+      .mockResolvedValueOnce({ signerId: 'signer-a', version: 2 })
+      .mockResolvedValueOnce({ signerId: 'signer-b', version: 3 });
+    const setFields = vi.fn().mockResolvedValue({ version: 4 });
+
+    const res = await sendOnboardingStarterDocument({
+      starterKind: 'internal_employee_nda',
+      envelopeTitle: '[ONB-261225-ABCD 1/3] Nguyễn Minh Khôi - Cam kết bảo mật thông tin nhân sự',
+      packetCode: 'ONB-261225-ABCD',
+      hire: { name: hireName, email: 'khoi.nguyen@example.com', phone: null },
+      companyRep: { name: 'Lê Thu Hà', email: 'ha.le@example.com', phone: null },
+      companyName: 'Công ty TNHH Bình An',
+      deliveryMode: 'email',
+      locale: 'vi',
+      targetSlug: 'acme',
+      expectedSessionId: 'sess-1',
+      isScopeCurrent: () => true,
+      renderStarterContractPdf,
+      uploadPdf,
+      createEnvelope,
+      addSigner,
+      setFields,
+    });
+
+    expect(res).toEqual({ cancelled: false, envelopeId: 'env-onb-1', version: 4 });
+    expect(renderStarterContractPdf).toHaveBeenCalledWith(
+      expect.objectContaining({
+        templateKind: 'internal_employee_nda',
+        partyB: expect.objectContaining({ name: hireName }),
+      }),
+      'acme',
+      'sess-1',
+    );
+    expect(capturedFiles).toHaveLength(1);
+    const uploadedPdfBytes = new Uint8Array(await capturedFiles[0]!.arrayBuffer());
+    const pdfText = new TextDecoder('latin1').decode(uploadedPdfBytes);
+    expect(pdfText).toContain('Nguyen Minh Khoi');
+    expect(pdfText).not.toContain('Nhan vien (Ben B)');
+    expect(pdfText).not.toContain('Nhân viên (Bên B)');
+    expect(() =>
+      verifyOnboardingStarterPdfBytes(uploadedPdfBytes, hireName, { requireAsciiNameMatch: true }),
+    ).not.toThrow();
+
+    expect(uploadPdf).toHaveBeenCalledWith(expect.any(File), 'acme', 'sess-1');
+    expect(createEnvelope).toHaveBeenCalledWith(
+      expect.objectContaining({ sourceFileId: 'file-onb-offline-1' }),
+      'acme',
+      'sess-1',
+    );
+    expect(addSigner).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ name: hireName, email: 'khoi.nguyen@example.com' }),
+      'acme',
+      'sess-1',
+    );
+    expect(setFields).toHaveBeenCalledWith('env-onb-1', expect.any(Array), 'acme', 'sess-1');
+  });
+
+  it('refuses to upload or send if a rendered PDF still contains placeholder Party B text', async () => {
+    const placeholderVars: SignContractDraftVariables = {
+      ...buildOnboardingStarterDraftVariables({
+        starterKind: 'employee_asset_handover',
+        hireName: 'Trần Thị Bình',
+        locale: 'vi',
+        effectiveDate: '2026-12-25',
+      }),
+      partyB: { name: 'Nhân viên (Bên B)', taxCode: null, address: null, representative: null },
+    };
+    const badPdfBytes = buildOfflineStarterContractPdfBytes(placeholderVars);
+    const uploadPdf = vi.fn();
+    const createEnvelope = vi.fn();
+
+    await expect(
+      sendOnboardingStarterDocument({
+        starterKind: 'employee_asset_handover',
+        envelopeTitle: '[ONB-261225-ABCD 2/3] Trần Thị Bình - Biên bản bàn giao tài sản',
+        packetCode: 'ONB-261225-ABCD',
+        hire: { name: 'Trần Thị Bình', email: 'binh.tran@example.com', phone: null },
+        companyRep: { name: 'Lê Thu Hà', email: 'ha.le@example.com', phone: null },
+        deliveryMode: 'email',
+        locale: 'vi',
+        targetSlug: 'acme',
+        expectedSessionId: 'sess-1',
+        isScopeCurrent: () => true,
+        renderStarterContractPdf: vi.fn().mockResolvedValue({
+          filename: 'bad.pdf',
+          pdfBase64: toBase64(badPdfBytes),
+          pageCount: 1,
+        }),
+        uploadPdf,
+        createEnvelope,
+        addSigner: vi.fn(),
+        setFields: vi.fn(),
+      }),
+    ).rejects.toThrow(/placeholder Party B/i);
+
+    expect(uploadPdf).not.toHaveBeenCalled();
+    expect(createEnvelope).not.toHaveBeenCalled();
+  });
+
+  it('aborts onboarding starter upload if active org switches mid-renderStarterContractPdf', async () => {
+    let scopeCurrent = true;
+    const uploadPdf = vi.fn();
+    const createEnvelope = vi.fn();
+
+    const res = await sendOnboardingStarterDocument({
+      starterKind: 'company_handbook_ack',
+      envelopeTitle: '[ONB-261225-ABCD 3/3] Phạm Gia Huy - Nội quy công ty',
+      packetCode: 'ONB-261225-ABCD',
+      hire: { name: 'Phạm Gia Huy', email: 'huy.pham@example.com', phone: null },
+      companyRep: { name: 'Lê Thu Hà', email: 'ha.le@example.com', phone: null },
+      deliveryMode: 'email',
+      locale: 'vi',
+      targetSlug: 'org-a',
+      expectedSessionId: 'sess-1',
+      isScopeCurrent: () => scopeCurrent,
+      renderStarterContractPdf: vi.fn().mockImplementation(async () => {
+        scopeCurrent = false;
+        return {
+          filename: 'handbook.pdf',
+          pdfBase64: makeMinimalPdfBase64('Pham Gia Huy'),
+          pageCount: 1,
+        };
+      }),
+      uploadPdf,
+      createEnvelope,
+      addSigner: vi.fn(),
+      setFields: vi.fn(),
+    });
+
+    expect(res).toEqual({ cancelled: true });
+    expect(uploadPdf).not.toHaveBeenCalled();
+    expect(createEnvelope).not.toHaveBeenCalled();
+  });
+
+  it('accepts employee names with parentheses in PDF-literal escaped offline fallback PDFs', () => {
+    const hireWithParens = 'Nguyễn Văn A (Kinh doanh)';
+    const vars = buildOnboardingStarterDraftVariables({
+      starterKind: 'internal_employee_nda',
+      hireName: hireWithParens,
+      companyName: 'Công ty TNHH Bình An',
+      locale: 'vi',
+      effectiveDate: '2026-12-25',
+    });
+    const pdfBytes = buildOfflineStarterContractPdfBytes(vars);
+    expect(() =>
+      verifyOnboardingStarterPdfBytes(pdfBytes, hireWithParens, { requireAsciiNameMatch: true }),
+    ).not.toThrow();
+  });
+});
