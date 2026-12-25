@@ -646,12 +646,17 @@ export function createHttpBillingAdapter(config: BillingHttpConfig, deps: Billin
         }
         if (currentGeneration(orgId) === gen) {
           const prior = cache.get(orgId);
-          if (prior && failNowMs - prior.fetchedAt <= ENTITLEMENT_STALE_MAX_MS) {
-            prior.staleSinceMs ??= failNowMs;
-            prior.retryAfterMs = failNowMs + ENTITLEMENT_RETRY_MS;
-            prior.lastErrorReason = reason;
+          if (prior) {
+            const staleSinceMs = prior.staleSinceMs ?? failNowMs;
+            if (failNowMs - staleSinceMs <= ENTITLEMENT_STALE_MAX_MS) {
+              prior.staleSinceMs = staleSinceMs;
+              prior.retryAfterMs = failNowMs + ENTITLEMENT_RETRY_MS;
+              prior.lastErrorReason = reason;
+            } else {
+              cache.delete(orgId);
+              setBounded(coldFailures, orgId, { retryAfterMs: failNowMs + ENTITLEMENT_RETRY_MS, reason }, ENTITLEMENT_CACHE_MAX);
+            }
           } else {
-            if (prior) cache.delete(orgId);
             setBounded(coldFailures, orgId, { retryAfterMs: failNowMs + ENTITLEMENT_RETRY_MS, reason }, ENTITLEMENT_CACHE_MAX);
           }
         }
@@ -719,8 +724,9 @@ export function createHttpBillingAdapter(config: BillingHttpConfig, deps: Billin
         return { kind: 'fresh', snapshot: cached.snapshot, fetchedAt: cached.fetchedAt };
       }
       if (cached && cached.retryAfterMs > nowMs) {
-        if (nowMs - cached.fetchedAt <= ENTITLEMENT_STALE_MAX_MS) {
-          const staleSinceMs = cached.staleSinceMs ?? cached.fetchedAt;
+        const staleSinceMs = cached.staleSinceMs ?? nowMs;
+        if (nowMs - staleSinceMs <= ENTITLEMENT_STALE_MAX_MS) {
+          cached.staleSinceMs ??= staleSinceMs;
           return {
             kind: 'stale',
             snapshot: normalizeSnapshotForMonth(cached.snapshot, nowMs),
@@ -743,14 +749,18 @@ export function createHttpBillingAdapter(config: BillingHttpConfig, deps: Billin
         const failNowMs = now();
         const reason = error instanceof BillingHttpError ? error.reason : 'unknown_error';
         const fallback = cache.get(orgId);
-        if (fallback && failNowMs - fallback.fetchedAt <= ENTITLEMENT_STALE_MAX_MS) {
+        if (fallback) {
           const staleSinceMs = fallback.staleSinceMs ?? failNowMs;
-          return {
-            kind: 'stale',
-            snapshot: normalizeSnapshotForMonth(fallback.snapshot, failNowMs),
-            fetchedAt: fallback.fetchedAt,
-            staleSince: new Date(staleSinceMs).toISOString(),
-          };
+          if (failNowMs - staleSinceMs <= ENTITLEMENT_STALE_MAX_MS) {
+            fallback.staleSinceMs ??= staleSinceMs;
+            return {
+              kind: 'stale',
+              snapshot: normalizeSnapshotForMonth(fallback.snapshot, failNowMs),
+              fetchedAt: fallback.fetchedAt,
+              staleSince: new Date(staleSinceMs).toISOString(),
+            };
+          }
+          cache.delete(orgId);
         }
         return { kind: 'unavailable', reason };
       }

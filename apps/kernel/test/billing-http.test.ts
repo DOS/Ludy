@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Unit tests for Slice 1A (#12738): open-core signed HTTP Billing adapter, config.ts env validation,
 // and discriminated Billing.snapshot() / selfHostBilling contract.
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import type pg from 'pg';
 import { describe, expect, it, vi } from 'vitest';
 import type { BlobStore, Runtime } from '@ludy/kernel-runtime';
@@ -427,13 +429,14 @@ describe('createHttpBillingAdapter', () => {
     expect((await adapter.snapshot(ORG_A)).kind).toBe('fresh');
     expect(fetchMock).toHaveBeenCalledTimes(1);
 
-    // Trigger outage well past expiresAt (2 hours later, still within 24h stale window).
+    // Trigger outage well past expiresAt and even after 48h of idle time: stale window starts at outage start.
     shouldFail = true;
-    nowMs += 2 * 3_600_000;
+    nowMs += 48 * 3_600_000;
+    const outageStartMs = nowMs;
     const stale1 = await adapter.snapshot(ORG_A);
     expect(stale1.kind).toBe('stale');
     if (stale1.kind !== 'stale') throw new Error('expected stale');
-    expect(stale1.staleSince).toBe(new Date(nowMs).toISOString());
+    expect(stale1.staleSince).toBe(new Date(outageStartMs).toISOString());
     expect(fetchMock).toHaveBeenCalledTimes(2);
 
     // Within 10s failure backoff: no new upstream call, snapshot stays stale, entitlements throws.
@@ -442,8 +445,8 @@ describe('createHttpBillingAdapter', () => {
     await expect(adapter.entitlements(ORG_A)).rejects.toThrow();
     expect(fetchMock).toHaveBeenCalledTimes(2);
 
-    // Past 24h outage window: snapshot transitions to unavailable.
-    nowMs += ENTITLEMENT_STALE_MAX_MS;
+    // Past 24h from outage start: snapshot transitions to unavailable.
+    nowMs = outageStartMs + ENTITLEMENT_STALE_MAX_MS + 1_000;
     const unavail = await adapter.snapshot(ORG_A);
     expect(unavail).toEqual({ kind: 'unavailable', reason: 'http_503' });
   });
@@ -861,5 +864,22 @@ describe('BILLING_* boot config validation', () => {
     expect(text).not.toContain(ACTIVE_SECRET);
     expect(text).not.toContain(PREV_SECRET);
     expect(text).not.toContain('billing.example.test');
+  });
+
+  it('forwards all seven BILLING_* env vars in docker-compose.yml and documents them in .env.example', () => {
+    const compose = readFileSync(fileURLToPath(new URL('../../../docker-compose.yml', import.meta.url)), 'utf8');
+    const envExample = readFileSync(fileURLToPath(new URL('../../../.env.example', import.meta.url)), 'utf8');
+    for (const key of [
+      'BILLING_ENTITLEMENTS_URL',
+      'BILLING_ENTITLEMENTS_KEY_ID',
+      'BILLING_ENTITLEMENTS_SECRET',
+      'BILLING_ENTITLEMENTS_PREVIOUS_KEY_ID',
+      'BILLING_ENTITLEMENTS_PREVIOUS_SECRET',
+      'BILLING_AI_CURRENCY',
+      'BILLING_USAGE_REPORT_URL',
+    ]) {
+      expect(compose).toContain(`${key}: \${${key}:-}`);
+      expect(envExample).toContain(key);
+    }
   });
 });
