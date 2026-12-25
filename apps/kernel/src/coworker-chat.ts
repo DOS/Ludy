@@ -510,6 +510,7 @@ export function mountCoworkerChatRoutes(
                 removalPending: existingRemovalPending,
                 onlyIfStatus: 'active',
                 expectedAgentId: pendingRow.externalAgentId,
+                expectedUpdatedAt: pendingRow.updatedAt,
               },
               { actor, orgId },
             )
@@ -536,6 +537,8 @@ export function mountCoworkerChatRoutes(
               allowPendingGrant: nextGrantId === null,
               removalPending: false,
               onlyIfStatus: 'active',
+              expectedAgentId: pendingRow.externalAgentId,
+              expectedUpdatedAt: pendingRow.updatedAt,
             },
             { actor, orgId },
           );
