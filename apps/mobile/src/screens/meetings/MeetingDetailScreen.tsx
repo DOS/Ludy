@@ -104,8 +104,8 @@ import { MeetingDetailContextBridgeStrip } from './MeetingDetailContextBridgeStr
 import {
   buildContextBridgeEntityWebPath,
   getDetailBridgeTriageCopy,
-  matchesActionTriageFilter,
   selectVisibleActionItemsForTriage,
+  shouldSurfaceActionSectionNotice,
   type ActionTriageFilter,
   type CachedMeetingLink,
   type ContextBridgeEntityKind,
@@ -283,6 +283,7 @@ function ActionItemCard(props: {
   onReloadLatest: () => Promise<MeetingResults | null>;
   onDeletePress: (item: MeetingActionItem) => void;
   onEditingStateChange: (itemId: string, active: boolean) => void;
+  onEditorOpenChange?: (itemId: string, open: boolean) => void;
   onSeekTo?: (seconds: number) => void;
 }) {
   const {
@@ -306,6 +307,7 @@ function ActionItemCard(props: {
     onReloadLatest,
     onDeletePress,
     onEditingStateChange,
+    onEditorOpenChange,
     onSeekTo,
   } = props;
   const palette = usePalette();
@@ -381,11 +383,18 @@ function ActionItemCard(props: {
   const effectiveLockedOut = editLockedOut || (editing && !editable);
 
   const isInlineEditActive = (editing && !effectiveLockedOut) || savingEdit || reloadingEdit;
+  const isEditorMounted = editing || savingEdit || reloadingEdit;
   useEffect(() => {
     onEditingStateChange(item.id, isInlineEditActive);
   }, [item.id, isInlineEditActive, onEditingStateChange]);
 
   useEffect(() => () => onEditingStateChange(item.id, false), [item.id, onEditingStateChange]);
+
+  useEffect(() => {
+    onEditorOpenChange?.(item.id, isEditorMounted);
+  }, [item.id, isEditorMounted, onEditorOpenChange]);
+
+  useEffect(() => () => onEditorOpenChange?.(item.id, false), [item.id, onEditorOpenChange]);
 
   const editAttendeeOptions = useMemo(
     () =>
@@ -852,8 +861,15 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
   const [createWhenDate, setCreateWhenDate] = useState('');
   const [createErrorText, setCreateErrorText] = useState<string | null>(null);
   const [activeEditItemIds, setActiveEditItemIds] = useState<ReadonlySet<string>>(() => new Set());
-  const activeEditItemIdsRef = useRef<ReadonlySet<string>>(activeEditItemIds);
-  activeEditItemIdsRef.current = activeEditItemIds;
+  const [mountedEditItemIds, setMountedEditItemIds] = useState<ReadonlySet<string>>(() => new Set());
+  const triagePinnedItemIds = useMemo(() => {
+    if (mountedEditItemIds.size === 0) return activeEditItemIds;
+    const merged = new Set(activeEditItemIds);
+    for (const id of mountedEditItemIds) merged.add(id);
+    return merged;
+  }, [activeEditItemIds, mountedEditItemIds]);
+  const triagePinnedItemIdsRef = useRef<ReadonlySet<string>>(triagePinnedItemIds);
+  triagePinnedItemIdsRef.current = triagePinnedItemIds;
   const [deletingItemId, setDeletingItemId] = useState<string | null>(null);
   const [actionSectionNotice, setActionSectionNotice] = useState<{ tone: 'info' | 'danger'; text: string } | null>(null);
   const [editorForceCloseSeq, setEditorForceCloseSeq] = useState(0);
@@ -1006,6 +1022,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     setCreateErrorText(null);
     setDeletingItemId(null);
     setActiveEditItemIds(new Set());
+    setMountedEditItemIds(new Set());
     setEditorForceCloseSeq((n) => n + 1);
   }, []);
 
@@ -1377,7 +1394,12 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
           ...prev,
           [item.id]: { tone: 'danger', text: message },
         }));
-        if (actionTriageFilterRef.current !== 'all') {
+        if (
+          shouldSurfaceActionSectionNotice({
+            filter: actionTriageFilterRef.current,
+            outcomeKind: 'error',
+          })
+        ) {
           setActionSectionNotice({ tone: 'danger', text: message });
         }
         if (
@@ -1395,8 +1417,12 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
         [item.id]: { tone: 'info', text: t('meetings.detail.acceptedSuccess') },
       }));
       if (
-        !matchesActionTriageFilter({ ...item, status: 'accepted' }, actionTriageFilterRef.current) &&
-        !activeEditItemIdsRef.current.has(item.id)
+        shouldSurfaceActionSectionNotice({
+          filter: actionTriageFilterRef.current,
+          outcomeKind: 'success',
+          itemAfterMutation: { ...item, status: 'accepted' },
+          pinnedItemIds: triagePinnedItemIdsRef.current,
+        })
       ) {
         setActionSectionNotice({ tone: 'info', text: t('meetings.detail.acceptedSuccess') });
       }
@@ -3696,8 +3722,8 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     [minutesView.publishedItems, minutesView.draftItems],
   );
   const visibleActionItems = useMemo(
-    () => selectVisibleActionItemsForTriage(allActionItems, actionTriageFilter, activeEditItemIds),
-    [allActionItems, actionTriageFilter, activeEditItemIds],
+    () => selectVisibleActionItemsForTriage(allActionItems, actionTriageFilter, triagePinnedItemIds),
+    [allActionItems, actionTriageFilter, triagePinnedItemIds],
   );
   const triageCopy = getDetailBridgeTriageCopy(locale);
   const cleanItems = useMemo(() => selectCleanActionItems(allActionItems), [allActionItems]);
@@ -3723,6 +3749,17 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       if (active === has) return prev;
       const next = new Set(prev);
       if (active) next.add(itemId);
+      else next.delete(itemId);
+      return next;
+    });
+  }, []);
+
+  const handleItemEditorOpenChange = useCallback((itemId: string, open: boolean) => {
+    setMountedEditItemIds((prev) => {
+      const has = prev.has(itemId);
+      if (open === has) return prev;
+      const next = new Set(prev);
+      if (open) next.add(itemId);
       else next.delete(itemId);
       return next;
     });
@@ -4230,6 +4267,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
   ): Promise<ActionItemEditSubmitOutcome> {
     const startEpoch = meetingsCache.epoch();
     const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+    setActionSectionNotice(null);
     const outcome = await editMeetingActionItem(
       {
         client,
@@ -4274,16 +4312,25 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
         outcome.reason === 'already-dismissed' ||
         outcome.reason === 'item-locked'
       ) {
+        const lockedMessage =
+          outcome.code === 'ACTION_ITEM_NOT_FOUND'
+            ? t('meetings.detail.actionItem.error.deletedOnServer')
+            : formatMeetingOutcomeMessage(outcome);
+        if (
+          shouldSurfaceActionSectionNotice({
+            filter: actionTriageFilterRef.current,
+            outcomeKind: 'error',
+          })
+        ) {
+          setActionSectionNotice({ tone: 'danger', text: lockedMessage });
+        }
         void qc.invalidateQueries({ queryKey: detailQueryKey, exact: true });
         void qc.invalidateQueries({ queryKey: ['meetings', 'open-actions', serverUrl, orgSlug] });
         return {
           ok: false,
           conflict: false,
           lockedOut: true,
-          message:
-            outcome.code === 'ACTION_ITEM_NOT_FOUND'
-              ? t('meetings.detail.actionItem.error.deletedOnServer')
-              : formatMeetingOutcomeMessage(outcome),
+          message: lockedMessage,
         };
       }
       return {
@@ -4295,9 +4342,10 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     }
 
     if (!outcome.value.unchanged) {
+      const savedText = t('meetings.detail.actionItem.savedSuccess');
       setItemFeedback((prev) => ({
         ...prev,
-        [item.id]: { tone: 'info', text: t('meetings.detail.actionItem.savedSuccess') },
+        [item.id]: { tone: 'info', text: savedText },
       }));
       await Promise.all([
         qc.invalidateQueries({ queryKey: detailQueryKey, exact: true }),
@@ -4309,6 +4357,19 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
           exact: true,
         }),
       ]);
+      if (isSameTenantEpoch(activeScope, startEpoch)) {
+        const refreshedDetail = qc.getQueryData<LoadedMeetingDetail>(detailQueryKey);
+        const updatedItem = refreshedDetail?.results?.items.find((row) => row.id === item.id) ?? null;
+        if (
+          shouldSurfaceActionSectionNotice({
+            filter: actionTriageFilterRef.current,
+            outcomeKind: 'success',
+            itemAfterMutation: updatedItem,
+          })
+        ) {
+          setActionSectionNotice({ tone: 'info', text: savedText });
+        }
+      }
     }
 
     return { ok: true };
@@ -4379,6 +4440,14 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
           [item.id]: { tone: 'danger', text: message },
         }));
         if (
+          shouldSurfaceActionSectionNotice({
+            filter: actionTriageFilterRef.current,
+            outcomeKind: 'error',
+          })
+        ) {
+          setActionSectionNotice({ tone: 'danger', text: message });
+        }
+        if (
           outcome.code === 'ACTION_ITEM_NOT_FOUND' ||
           outcome.reason === 'already-accepted' ||
           outcome.reason === 'already-dismissed' ||
@@ -4393,6 +4462,12 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       }
 
       setActiveEditItemIds((prev) => {
+        if (!prev.has(item.id)) return prev;
+        const next = new Set(prev);
+        next.delete(item.id);
+        return next;
+      });
+      setMountedEditItemIds((prev) => {
         if (!prev.has(item.id)) return prev;
         const next = new Set(prev);
         next.delete(item.id);
@@ -5834,6 +5909,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
                       onReloadLatest={handleReloadLatestActionItems}
                       onDeletePress={handleConfirmDeleteActionItem}
                       onEditingStateChange={handleItemEditingStateChange}
+                      onEditorOpenChange={handleItemEditorOpenChange}
                       onSeekTo={
                         canPlayAudio
                           ? (seconds) => void handleSeekAndPlay(seconds, true)

@@ -48,7 +48,7 @@ const EMAIL_RE =
   /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+(?:(?::\d+)?(?:[/#?][^\s<>]*)?)?/g;
 const MEDIA_PATH_RE = /\/api\/[^\s<>]*/gi;
 const VN_84_PHONE_RE =
-  /(?:\(\+?84\)|\+84|\b84)(?:[ \t.-]?\(0\))?(?:[ \t.-]?[35789](?:[ \t.-]?\d){8}|[ \t.-]?2(?:[ \t.-]?\d){8,9})\b/g;
+  /(?:\(\+?84\)|\+84|\b0084|\b84)(?:[ \t.-]?\(0\))?(?:[ \t.-]?[35789](?:[ \t.-]?\d){8}|[ \t.-]?2(?:[ \t.-]?\d){8,9})\b/g;
 const INTL_PHONE_RE =
   /(?:\(\+\d{1,3}\)|\+\d{1,3})(?:[ \t.-]?\(0?\d{0,3}\))?(?:[ \t.-]?\d{1,4}(?:[ \t.-]\d{1,4}){1,4}|[ \t.-]?\d{6,12})\b/g;
 const LOCAL_PHONE_RE =
@@ -692,18 +692,37 @@ export function filterActionItemsByTriage(
 
 /**
  * Selects action items to keep mounted under the active triage filter:
- * preserves any item currently being edited (`activeEditItemIds`) so tapping a filter chip
- * or a conflict refetch never discards unsaved edit drafts or releases the mutation lock early.
+ * preserves any item with an open inline editor (`pinnedItemIds`, including both active edits and
+ * locked-out editors awaiting dismissal) so tapping a filter chip or a conflict/lockout refetch
+ * never discards unsaved edit drafts or lock-out messages.
  */
 export function selectVisibleActionItemsForTriage(
   items: readonly MeetingActionItem[],
   filter: ActionTriageFilter,
-  activeEditItemIds: ReadonlySet<string>,
+  pinnedItemIds: ReadonlySet<string>,
 ): MeetingActionItem[] {
   if (filter === 'all') return [...items];
   return items.filter(
-    (item) => matchesActionTriageFilter(item, filter) || activeEditItemIds.has(item.id),
+    (item) => matchesActionTriageFilter(item, filter) || pinnedItemIds.has(item.id),
   );
+}
+
+/**
+ * Decides whether a section-level action notice must be surfaced so feedback is not silently lost
+ * when a non-`all` triage filter hides or removes the mutated item after refetch.
+ */
+export function shouldSurfaceActionSectionNotice(options: {
+  readonly filter: ActionTriageFilter;
+  readonly outcomeKind: 'success' | 'error';
+  readonly itemAfterMutation?: MeetingActionItem | null | undefined;
+  readonly pinnedItemIds?: ReadonlySet<string> | undefined;
+}): boolean {
+  if (options.filter === 'all') return false;
+  if (options.outcomeKind === 'error') return true;
+  const item = options.itemAfterMutation ?? null;
+  if (!item) return true;
+  if (options.pinnedItemIds?.has(item.id)) return false;
+  return !matchesActionTriageFilter(item, options.filter);
 }
 
 // --- Published-Only Quick Share Redaction & Formatter (2 Phone-First Presets) ---
@@ -778,6 +797,7 @@ function scrubPhonesHermes(text: string): string {
     .replace(VN_84_PHONE_RE, (match, offset: number, full: string) => {
       const after = full.slice(offset + match.length);
       if (
+        CURRENCY_AFTER_RE.test(after) ||
         isSignedGroupedAmount(match, after) ||
         isUnsignedGroupedAmount(match, after) ||
         DATE_PREFIX_RE.test(match) ||
@@ -790,6 +810,7 @@ function scrubPhonesHermes(text: string): string {
     .replace(INTL_PHONE_RE, (match, offset: number, full: string) => {
       const after = full.slice(offset + match.length);
       if (
+        CURRENCY_AFTER_RE.test(after) ||
         isSignedGroupedAmount(match, after) ||
         DATE_PREFIX_RE.test(match) ||
         ISO_DATE_PREFIX_RE.test(match)
@@ -800,8 +821,10 @@ function scrubPhonesHermes(text: string): string {
       if (digits.length < 8 || digits.length > 15) return match;
       return '';
     })
-    .replace(LOCAL_PHONE_RE, (match) => {
+    .replace(LOCAL_PHONE_RE, (match, offset: number, full: string) => {
+      const after = full.slice(offset + match.length);
       if (
+        CURRENCY_AFTER_RE.test(after) ||
         UNSIGNED_THOUSANDS_RE.test(match) ||
         DATE_PREFIX_RE.test(match) ||
         ISO_DATE_PREFIX_RE.test(match)

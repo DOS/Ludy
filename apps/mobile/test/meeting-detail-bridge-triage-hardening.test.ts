@@ -934,8 +934,10 @@ describe('Static Hermes regex, hygiene, Vy-only & MeetingDetailScreen wiring gua
     expect(detailSrc).toContain('<MeetingDetailContextBridgeStrip');
     expect(detailSrc).toContain('<MeetingDetailActionTriageStrip');
     expect(detailSrc).toContain(
-      'selectVisibleActionItemsForTriage(allActionItems, actionTriageFilter, activeEditItemIds)',
+      'selectVisibleActionItemsForTriage(allActionItems, actionTriageFilter, triagePinnedItemIds)',
     );
+    expect(detailSrc).toContain('onEditorOpenChange={handleItemEditorOpenChange}');
+    expect(detailSrc).toContain('shouldSurfaceActionSectionNotice');
     expect(detailSrc).toContain("setActionTriageFilter('all')");
     expect(detailSrc).toContain('handleOpenWebEntity');
     expect(detailSrc).toContain('handleOpenLinksTab');

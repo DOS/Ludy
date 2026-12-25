@@ -18,6 +18,7 @@ import {
   redactQuickShareLine,
   redactQuickShareText,
   selectVisibleActionItemsForTriage,
+  shouldSurfaceActionSectionNotice,
   summarizeActionTriage,
   type CachedMeetingLink,
 } from '../src/screens/meetings/detail-bridge-triage-model.ts';
@@ -552,13 +553,81 @@ describe('Action triage summary & filter engine (#12687)', () => {
       ),
     ).toEqual([ITEM_1, ITEM_2]);
 
-    // Conflict refetch reclassifies edited ITEM_1 to 'accepted' while filter is 'clean': ITEM_1 still stays mounted.
+    // Conflict/lockout refetch reclassifies edited ITEM_1 to 'accepted' while filter is 'clean':
+    // keeping a locked-out editor pinned preserves the card until the user dismisses it.
     const reclassified = makeActionItem({ id: ITEM_1, status: 'accepted', clean: false });
     expect(
       selectVisibleActionItemsForTriage([reclassified, attentionItem], 'clean', activeEdits).map(
         (i) => i.id,
       ),
     ).toEqual([ITEM_1]);
+    expect(
+      selectVisibleActionItemsForTriage([reclassified, attentionItem], 'clean', new Set()).map(
+        (i) => i.id,
+      ),
+    ).toEqual([]);
+  });
+
+  it('surfaces section notices when accept, edit, or delete outcomes would be hidden under a non-all filter', () => {
+    const cleanItem = makeActionItem({ id: ITEM_1, status: 'suggested', clean: true });
+    const attentionItem = makeActionItem({
+      id: ITEM_1,
+      status: 'suggested',
+      clean: false,
+      flags: ['contact_in_title'],
+    });
+    const acceptedItem = makeActionItem({ id: ITEM_1, status: 'accepted', clean: false });
+
+    // Rejected delete or locked-out edit under open/clean/attention/done surfaces section danger notice.
+    for (const filter of ['open', 'clean', 'attention', 'done'] as const) {
+      expect(shouldSurfaceActionSectionNotice({ filter, outcomeKind: 'error' })).toBe(true);
+    }
+    expect(shouldSurfaceActionSectionNotice({ filter: 'all', outcomeKind: 'error' })).toBe(false);
+
+    // Saved edit moving item from attention -> clean under 'attention' filter surfaces saved notice.
+    expect(
+      shouldSurfaceActionSectionNotice({
+        filter: 'attention',
+        outcomeKind: 'success',
+        itemAfterMutation: cleanItem,
+      }),
+    ).toBe(true);
+
+    // Saved edit keeping item in 'attention' does not need a section fallback notice.
+    expect(
+      shouldSurfaceActionSectionNotice({
+        filter: 'attention',
+        outcomeKind: 'success',
+        itemAfterMutation: attentionItem,
+      }),
+    ).toBe(false);
+
+    // Accepted item under 'open' surfaces notice unless still pinned by an open editor.
+    expect(
+      shouldSurfaceActionSectionNotice({
+        filter: 'open',
+        outcomeKind: 'success',
+        itemAfterMutation: acceptedItem,
+        pinnedItemIds: new Set(),
+      }),
+    ).toBe(true);
+    expect(
+      shouldSurfaceActionSectionNotice({
+        filter: 'open',
+        outcomeKind: 'success',
+        itemAfterMutation: acceptedItem,
+        pinnedItemIds: new Set([ITEM_1]),
+      }),
+    ).toBe(false);
+
+    // Deleted/missing item after refetch under a non-all filter surfaces notice.
+    expect(
+      shouldSurfaceActionSectionNotice({
+        filter: 'open',
+        outcomeKind: 'success',
+        itemAfterMutation: null,
+      }),
+    ).toBe(true);
   });
 });
 
@@ -736,11 +805,19 @@ describe('Published-only Quick Share formatter & Hermes redactor (#12687)', () =
     expect(cleaned).not.toContain('\u2014');
     expect(cleaned).not.toContain('\u200b');
 
-    // Unsigned dotted VN phone numbers (without +) must still be redacted unless followed by currency or .000.
-    const dottedPhone = redactQuickShareText('Gọi 84.912.345.678 để xác nhận đơn hàng.');
+    // Unsigned dotted VN phone numbers (without +) and 0084 international prefixes must be redacted.
+    const dottedPhone = redactQuickShareText('Gọi 84.912.345.678 hoặc 0084912345678 để xác nhận.');
     expect(dottedPhone).not.toContain('84.912.345.678');
-    const currencyAmount = redactQuickShareText('Tổng ngân sách 84.912.345.678 đ đã duyệt.');
-    expect(currencyAmount).toContain('84.912.345.678 đ');
+    expect(dottedPhone).not.toContain('0084912345678');
+
+    // Currency-followed amounts must be preserved regardless of grouping or leading + / 84 digits.
+    const currencyText = redactQuickShareText(
+      'Ngân sách 84.912.345.678 đ, chênh lệch +15000000 VND, thưởng +15 000 000 đ, tổng 84500000000 đồng.',
+    );
+    expect(currencyText).toContain('84.912.345.678 đ');
+    expect(currencyText).toContain('+15000000 VND');
+    expect(currencyText).toContain('+15 000 000 đ');
+    expect(currencyText).toContain('84500000000 đồng');
 
     expect(redactQuickShareLine('A\u2014B\u0007C', 20)).toBe('A-BC');
   });
