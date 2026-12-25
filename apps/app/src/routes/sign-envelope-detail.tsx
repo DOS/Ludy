@@ -1520,10 +1520,15 @@ export function SignEnvelopeDetailPage() {
         : null,
     [envelope, signers],
   );
-  const currentOrgMemberEmails = useMemo(
-    () => (meQuery.data?.email ? [meQuery.data.email] : []),
-    [meQuery.data?.email],
-  );
+  const currentOrgMemberEmails = useMemo(() => {
+    const emails: string[] = [];
+    for (const member of orgQuery.data?.members ?? []) {
+      if (member.email) emails.push(member.email);
+    }
+    if (orgQuery.data?.contactEmail) emails.push(orgQuery.data.contactEmail);
+    if (meQuery.data?.email) emails.push(meQuery.data.email);
+    return emails;
+  }, [orgQuery.data?.members, orgQuery.data?.contactEmail, meQuery.data?.email]);
 
   const aiQuery = useQuery({
     queryKey: ['sign', 'ai', id],
@@ -6391,6 +6396,8 @@ export function SignEnvelopeDetailPage() {
             slug={slug}
             currentEnvelope={counterpartyHistoryEnvelope}
             orgMemberEmails={currentOrgMemberEmails}
+            orgTaxCode={orgQuery.data?.taxCode ?? null}
+            orgScopePending={hasOrgQuery && orgQuery.isPending}
           />
         </Suspense>
       ) : null}

@@ -380,11 +380,69 @@ describe('counterparty-history pure matcher (#12917)', () => {
     };
 
     const identity = extractCounterpartyIdentities(envelopeWithAddMyself, {
-      orgMemberEmails: ['staff@example.com'],
+      orgMemberEmails: ['staff@example.com', 'colleague-b@example.com'],
+      orgTaxCode: '0101111111',
     });
     expect(identity.emails).toEqual(['billing@example.com']);
     expect(identity.mstDigits).toEqual(['0312345678']);
     expect(identity.primaryName).toBe('Đối tác Minh Khang');
+  });
+
+  it('returns no identity for internal-only, external-CC-only, or own-org-MST-only envelopes', () => {
+    const internalOnly: CounterpartyHistoryCurrentEnvelope = {
+      id: 'env-internal-only',
+      title: 'Biên bản nội bộ MST 0101111111',
+      signers: [
+        {
+          name: 'Nhân viên A',
+          email: 'staff-a@example.com',
+          roleLabel: 'Giám đốc (MST 0101111111)',
+          signerRole: 'signer',
+          userId: null,
+        },
+        {
+          name: 'Nhân viên B',
+          email: 'staff-b@example.com',
+          roleLabel: 'Kế toán trưởng',
+          signerRole: 'signer',
+          userId: 'user-b',
+        },
+      ],
+    };
+    const internalId = extractCounterpartyIdentities(internalOnly, {
+      orgMemberEmails: ['staff-a@example.com', 'staff-b@example.com'],
+      orgTaxCode: '0101111111',
+    });
+    expect(internalId.hasIdentity).toBe(false);
+    expect(internalId.emails).toEqual([]);
+    expect(internalId.mstDigits).toEqual([]);
+    expect(internalId.primaryName).toBeNull();
+
+    const ccOnly: CounterpartyHistoryCurrentEnvelope = {
+      id: 'env-cc-only',
+      title: 'Thông báo nội bộ',
+      signers: [
+        {
+          name: 'Nhân viên A',
+          email: 'staff-a@example.com',
+          signerRole: 'signer',
+          userId: 'user-a',
+        },
+        {
+          name: 'Bên nhận CC',
+          email: 'observer@example.com',
+          roleLabel: 'CC (MST 0312345678)',
+          signerRole: 'cc',
+          userId: null,
+        },
+      ],
+    };
+    const ccId = extractCounterpartyIdentities(ccOnly, {
+      orgMemberEmails: ['staff-a@example.com'],
+    });
+    expect(ccId.hasIdentity).toBe(false);
+    expect(ccId.emails).toEqual([]);
+    expect(ccId.mstDigits).toEqual([]);
   });
 
   it('merges real contract-shaped listEnvelopes and counterpartyLineage and builds accurate history', () => {

@@ -134,6 +134,8 @@ export interface BuildCounterpartyHistoryOptions {
   readonly authorizedEnvelopeIds?: ReadonlySet<string> | readonly string[] | null | undefined;
   /** Optional internal org member emails to ignore when extracting counterparty identity. */
   readonly orgMemberEmails?: readonly string[] | null | undefined;
+  /** Optional org's own tax code (MST) to exclude from counterparty MST matching. */
+  readonly orgTaxCode?: string | null | undefined;
 }
 
 const CONTROL_CHARS_RE = /[\p{Cc}\p{Cf}]/gu;
@@ -219,22 +221,6 @@ function collectSignerPeople(
   return people;
 }
 
-function collectEmailsFromPeople(
-  people: readonly CounterpartySignerLike[],
-  ignoredEmails: ReadonlySet<string>,
-): string[] {
-  const seen = new Set<string>();
-  const result: string[] = [];
-  for (const person of people) {
-    const email = normalizeCounterpartyEmail(person.email);
-    if (email && !ignoredEmails.has(email) && !seen.has(email)) {
-      seen.add(email);
-      result.push(email);
-    }
-  }
-  return result;
-}
-
 function collectMstStringsFromPeople(people: readonly CounterpartySignerLike[]): string[] {
   const raw: string[] = [];
   for (const person of people) {
@@ -254,13 +240,23 @@ function collectMstStringsFromPeople(people: readonly CounterpartySignerLike[]):
  */
 export function extractCounterpartyIdentities(
   currentEnvelope: CounterpartyHistoryCurrentEnvelope,
-  options?: Pick<BuildCounterpartyHistoryOptions, 'orgMemberEmails'>,
+  options?: Pick<BuildCounterpartyHistoryOptions, 'orgMemberEmails' | 'orgTaxCode'>,
 ): CounterpartyIdentitySummary {
   const ignoredEmails = new Set<string>();
   for (const email of options?.orgMemberEmails ?? []) {
     const norm = normalizeCounterpartyEmail(email);
     if (norm) ignoredEmails.add(norm);
   }
+
+  const ignoredMstDigits = new Set<string>(extractCounterpartyMstDigits([options?.orgTaxCode]));
+  const isOwnOrgMst = (digits: string): boolean => {
+    for (const own of ignoredMstDigits) {
+      if (digits === own) return true;
+      if (own.length === VIETNAM_MST_ENTERPRISE_DIGITS && digits.startsWith(own)) return true;
+      if (digits.length === VIETNAM_MST_ENTERPRISE_DIGITS && own.startsWith(digits)) return true;
+    }
+    return false;
+  };
 
   const isIgnoredInternal = (person: CounterpartySignerLike): boolean => {
     if (person.userId) return true;
@@ -270,14 +266,6 @@ export function extractCounterpartyIdentities(
 
   const allPeople = collectSignerPeople(currentEnvelope);
   const externalActive = allPeople.filter((p) => p.signerRole !== 'cc' && !isIgnoredInternal(p));
-  const nonCc = allPeople.filter((p) => p.signerRole !== 'cc' && !isIgnoredInternal(p));
-
-  const emailPool =
-    externalActive.length > 0
-      ? externalActive
-      : collectEmailsFromPeople(nonCc, ignoredEmails).length > 0
-        ? nonCc
-        : allPeople;
 
   const emailSet = new Set<string>();
   const emails: string[] = [];
@@ -290,25 +278,19 @@ export function extractCounterpartyIdentities(
   };
 
   pushEmail(currentEnvelope.counterpartyEmail);
-  for (const person of emailPool) {
+  for (const person of externalActive) {
     pushEmail(person.email);
   }
 
-  const peopleForMst =
-    externalActive.length > 0
-      ? externalActive
-      : nonCc.length > 0
-        ? nonCc
-        : allPeople;
-
-  const mstDigits = extractCounterpartyMstDigits([
+  const rawMstDigits = extractCounterpartyMstDigits([
     currentEnvelope.counterpartyTaxCode,
     currentEnvelope.counterpartyMst,
     currentEnvelope.taxCode,
     currentEnvelope.mst,
-    ...collectMstStringsFromPeople(peopleForMst),
+    ...collectMstStringsFromPeople(externalActive),
     currentEnvelope.title,
   ]);
+  const mstDigits = rawMstDigits.filter((digits) => !isOwnOrgMst(digits));
 
   const formattedMsts = mstDigits
     .map((digits) => formatNormalizedMstDigits(digits))
@@ -318,10 +300,6 @@ export function extractCounterpartyIdentities(
     sanitizeText(currentEnvelope.counterpartyName) ||
     sanitizeText(externalActive[0]?.displayName) ||
     sanitizeText(externalActive[0]?.name) ||
-    sanitizeText(nonCc[0]?.displayName) ||
-    sanitizeText(nonCc[0]?.name) ||
-    sanitizeText(allPeople[0]?.displayName) ||
-    sanitizeText(allPeople[0]?.name) ||
     null;
 
   return {

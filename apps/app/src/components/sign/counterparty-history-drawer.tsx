@@ -42,8 +42,12 @@ export interface CounterpartyHistoryDrawerProps {
   readonly triggerRef?: RefObject<HTMLButtonElement | null> | undefined;
   readonly slug: string;
   readonly currentEnvelope: CounterpartyHistoryCurrentEnvelope;
-  /** Internal org member emails (at minimum the signed-in user) excluded from counterparty identity. */
+  /** Internal org member emails (all org members + signed-in user) excluded from counterparty identity. */
   readonly orgMemberEmails?: readonly string[] | null | undefined;
+  /** Org's own tax code (MST) excluded from counterparty MST matching. */
+  readonly orgTaxCode?: string | null | undefined;
+  /** Hold matching while org member/taxCode metadata is still loading. */
+  readonly orgScopePending?: boolean | undefined;
   /** Optional test hook to supply already-authorized candidates without network queries. */
   readonly candidatesOverride?: readonly CounterpartyHistoryEnvelopeCandidate[] | null | undefined;
   /** Optional test hook to supply explicit authorized envelope IDs for confidential-doc checks. */
@@ -76,6 +80,8 @@ export function CounterpartyHistoryDrawer({
   slug,
   currentEnvelope,
   orgMemberEmails,
+  orgTaxCode,
+  orgScopePending = false,
   candidatesOverride,
   authorizedEnvelopeIdsOverride,
   loadingOverride,
@@ -130,12 +136,20 @@ export function CounterpartyHistoryDrawer({
 
   const history = useMemo(
     () =>
-      buildCounterpartyHistory(currentEnvelope, candidates, {
-        includeCurrentEnvelope: true,
-        authorizedEnvelopeIds,
-        orgMemberEmails,
-      }),
-    [currentEnvelope, candidates, authorizedEnvelopeIds, orgMemberEmails],
+      orgScopePending
+        ? buildCounterpartyHistory(currentEnvelope, [], {
+            includeCurrentEnvelope: true,
+            authorizedEnvelopeIds,
+            orgMemberEmails,
+            orgTaxCode,
+          })
+        : buildCounterpartyHistory(currentEnvelope, candidates, {
+            includeCurrentEnvelope: true,
+            authorizedEnvelopeIds,
+            orgMemberEmails,
+            orgTaxCode,
+          }),
+    [currentEnvelope, candidates, authorizedEnvelopeIds, orgMemberEmails, orgTaxCode, orgScopePending],
   );
 
   const visibleItems = useMemo(
@@ -145,7 +159,7 @@ export function CounterpartyHistoryDrawer({
 
   const isLoading =
     loadingOverride ??
-    (useLiveQueries && (envelopesQuery.isPending || lineageQuery.isPending));
+    (orgScopePending || (useLiveQueries && (envelopesQuery.isPending || lineageQuery.isPending)));
 
   const resolvedError =
     errorOverride !== undefined
