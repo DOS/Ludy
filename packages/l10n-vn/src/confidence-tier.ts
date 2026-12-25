@@ -36,14 +36,47 @@ export const CONFIDENCE_REASON_CODES = [
 ] as const;
 export type ConfidenceReasonCode = (typeof CONFIDENCE_REASON_CODES)[number];
 
-// Proposals at or above 20,000,000 VND are capped strictly below 'high' for mandatory careful review.
+// Proposals at or above 20,000,000 VND (or the currency's SME threshold) are capped strictly below 'high' for mandatory careful review.
 export const HIGH_VALUE_THRESHOLD_VND = '20000000';
+
+// Default Global SME high-value threshold for ISO 4217 currencies not explicitly mapped below.
+export const HIGH_VALUE_THRESHOLD_DEFAULT_GLOBAL = '1000';
+
+// Deterministic currency-aware high-value thresholds covering every ISO 4217 code in CURRENCY_MINOR_UNITS.
+export const HIGH_VALUE_THRESHOLDS_BY_CURRENCY: Readonly<Record<string, string>> = {
+  VND: HIGH_VALUE_THRESHOLD_VND,
+  USD: '1000',
+  EUR: '1000',
+  GBP: '1000',
+  SGD: '1000',
+  AUD: '1000',
+  CAD: '1000',
+  JPY: '150000',
+  KRW: '1300000',
+  CNY: '7000',
+  THB: '35000',
+  HKD: '8000',
+  AED: '3500',
+  NZD: '1500',
+  INR: '80000',
+  KWD: '300',
+  BHD: '375',
+  CLF: '25',
+};
+
+/** Returns the deterministic high-value confidence cap threshold as a canonical decimal string for bookCurrency (defaults to VND). */
+export function highValueThresholdForCurrency(bookCurrency?: string | null): string {
+  const code = (bookCurrency ?? 'VND').trim().toUpperCase();
+  if (code === '' || code === 'VND') return HIGH_VALUE_THRESHOLD_VND;
+  return Object.hasOwn(HIGH_VALUE_THRESHOLDS_BY_CURRENCY, code)
+    ? HIGH_VALUE_THRESHOLDS_BY_CURRENCY[code]!
+    : HIGH_VALUE_THRESHOLD_DEFAULT_GLOBAL;
+}
 
 const D0 = new Decimal('0.00');
 const D_MAX = new Decimal('0.99');
 const HIGH_THRESHOLD = new Decimal('0.85');
 const MEDIUM_THRESHOLD = new Decimal('0.55');
-const HIGH_VALUE_THRESHOLD = new Decimal(HIGH_VALUE_THRESHOLD_VND);
 const OVERRIDE_MEDIUM_CAP_RATIO = new Decimal('0.20');
 const OVERRIDE_LOW_CAP_RATIO = new Decimal('0.50');
 const OVERRIDE_PENALTY_WEIGHT = new Decimal('0.40');
@@ -77,6 +110,7 @@ export interface ProposalConfidenceInput {
   extractionMethod?: 'einvoice_xml' | 'pdf_text_ai' | 'image_ai' | string | null | undefined;
   signatureStatus?: string | null | undefined;
   total?: string | null | undefined;
+  bookCurrency?: string | null | undefined;
   failedChecks?: number | undefined;
   warnChecks?: number | undefined;
   anomalyChecks?: number | undefined;
@@ -106,6 +140,7 @@ export interface BankMatchConfidenceInput {
   reason: BankMatchReasonLike | null;
   candidateCount: number;
   amount?: string | null | undefined;
+  bookCurrency?: string | null | undefined;
   isAmbiguous?: boolean | undefined;
   ruleOverrideStats?: RuleOverrideStats | null | undefined;
 }
@@ -115,6 +150,7 @@ export type BankAccountSuggestionSource = 'learned' | 'keyword' | 'ai';
 export interface BankAccountSuggestionConfidenceInput {
   source: BankAccountSuggestionSource;
   amount?: string | null | undefined;
+  bookCurrency?: string | null | undefined;
   isAmbiguous?: boolean | undefined;
   ruleOverrideStats?: RuleOverrideStats | null | undefined;
 }
@@ -136,9 +172,11 @@ function parseDecimalAmount(value: string | null | undefined): InstanceType<type
   return new Decimal(cleaned);
 }
 
-function isHighValue(amount: string | null | undefined): boolean {
+function isHighValue(amount: string | null | undefined, bookCurrency?: string | null): boolean {
   const parsed = parseDecimalAmount(amount);
-  return parsed !== null && parsed.abs().greaterThanOrEqualTo(HIGH_VALUE_THRESHOLD);
+  if (parsed === null) return false;
+  const threshold = new Decimal(highValueThresholdForCurrency(bookCurrency));
+  return parsed.abs().greaterThanOrEqualTo(threshold);
 }
 
 function formatScore(value: InstanceType<typeof Decimal>): string {
@@ -338,7 +376,7 @@ export function evaluateProposalConfidence(input: ProposalConfidenceInput): Conf
   }
 
   // Hard risk caps (STRICT INVARIANT: none of these can ever remain in 'high').
-  if (isHighValue(input.total)) {
+  if (isHighValue(input.total, input.bookCurrency)) {
     maxTier = minTier(maxTier, 'medium');
     scoreCap = Decimal.min(scoreCap, MEDIUM_CAP_SCORE);
     addReason(reasons, 'high_value_amount');
@@ -419,7 +457,7 @@ export function evaluateBankMatchConfidence(input: BankMatchConfidenceInput): Co
     addReason(reasons, 'bank_match_ambiguous');
   }
 
-  if (isHighValue(input.amount)) {
+  if (isHighValue(input.amount, input.bookCurrency)) {
     maxTier = minTier(maxTier, 'medium');
     scoreCap = Decimal.min(scoreCap, MEDIUM_CAP_SCORE);
     addReason(reasons, 'high_value_amount');
@@ -463,7 +501,7 @@ export function evaluateBankAccountSuggestionConfidence(input: BankAccountSugges
     addReason(reasons, 'bank_match_ambiguous');
   }
 
-  if (isHighValue(input.amount)) {
+  if (isHighValue(input.amount, input.bookCurrency)) {
     maxTier = minTier(maxTier, 'medium');
     scoreCap = Decimal.min(scoreCap, MEDIUM_CAP_SCORE);
     addReason(reasons, 'high_value_amount');
