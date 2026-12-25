@@ -216,6 +216,8 @@ const PENDING_TABLES = new Set<string>([
   // #12508 (Wave G4, graduated from Step 0 #12532): ludy_crm.customer_feedback graduated to active RLS checks.
   // #12507 (Wave G3, graduated from Step 0 #12529): ludy_crm.customer_referral_code, ludy_crm.referral_conversion, and ludy_crm.referral_program graduated to active RLS checks.
   // #12509 (Wave G5, graduated from Step 0 #12527): ludy_crm.item_bundle, ludy_crm.item_bundle_line, ludy_crm.price_list, and ludy_crm.price_list_item graduated to active RLS checks.
+  // #12631 (Wave H5, Step 0): order-bound returns, exchanges, and warranty claims table (org_id, PRIMARY KEY (org_id, id), apply_tenant_rls, REVOKE DELETE, column-level GRANT UPDATE, RESTRICTIVE human/system policies).
+  'ludy_crm.order_return_claim',
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',
   'ludy_email.opt_in_token',
@@ -671,6 +673,7 @@ const MEMBER_VY_UNREACHED = new Map<string, ReadonlyArray<'update' | 'delete'>>(
   ['ludy_crm.deal_setting', ['update', 'delete']],
   ['ludy_crm.enrichment_run', ['update']],
   ['ludy_crm.enrichment_schedule', ['update']],
+  ['ludy_crm.order_return_claim', ['update']],
   ['ludy_crm.party_profile', ['update']],
   ['ludy_crm.quote', ['update', 'delete']],
   ['ludy_crm.quote_line', ['update', 'delete']],
@@ -3160,6 +3163,50 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
     update: { set: 'name = name' },
+  },
+  // #12631 (Wave H5, Step 0): order-bound returns, exchanges, and warranty claims tied to delivered sales order lines
+  // (org_id, PRIMARY KEY (org_id, id), composite FKs, apply_tenant_rls, REVOKE DELETE, column-level GRANT UPDATE,
+  // and RESTRICTIVE human/system insert and update policies). Lands in PENDING_TABLES before its migration.
+  'ludy_crm.order_return_claim': {
+    noInsertControl: 'a return or warranty claim belongs to a delivered sales order (which needs a sent quote or direct order command), so the own-org insert control cannot build its setup as a login role; crm-order-returns-warranty.db.test.ts tests claim inserts and updates as the runtime login',
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const stage = randomUUID();
+      const deal = randomUUID();
+      const quote = randomUUID();
+      const entity = randomUUID();
+      const order = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_crm.pipeline_stage', values: { org_id: o.id, id: stage, name: `RLS ${tag()}`, kind: 'open', position: stagePosition++ } },
+          { table: 'ludy_crm.deal', values: { org_id: o.id, id: deal, party_id: o.party, title: 'RLS matrix deal', stage_id: stage, sort_key: 'V', created_by: o.owner } },
+          { table: 'ludy_kernel.legal_entity', values: { org_id: o.id, id: entity, name: 'RLS matrix order entity', kind: 'branch', created_by: o.owner } },
+          {
+            table: 'ludy_crm.quote',
+            values: { org_id: o.id, id: quote, deal_id: deal, party_id: o.party, valid_until: '2031-01-31', created_by: o.owner, status: 'sent', number: `BG-RLS-${tag()}`, sent_at: new Date().toISOString(), sent_via: 'link', issuer_entity_id: entity },
+          },
+          {
+            table: 'ludy_crm.sales_order',
+            values: { org_id: o.id, id: order, quote_id: quote, deal_id: deal, party_id: o.party, issuer_entity_id: entity, number: `DH-RLS-${tag()}`, order_date: '2031-02-01', buyer_name: 'RLS matrix buyer', created_by: o.owner },
+          },
+          {
+            table: 'ludy_crm.sales_order_line',
+            values: { org_id: o.id, id: randomUUID(), order_id: order, line_no: 1, kind: 'item', description: 'RLS matrix line', quantity: '1', unit_price: '100', vat_rate: '10%', amount: '100', vat_amount: '10' },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          sales_order_id: order,
+          line_no: 1,
+          party_id: o.party,
+          claim_type: 'warranty',
+          reason: 'RLS matrix warranty claim',
+          source_channel: 'internal',
+          created_by: o.owner,
+        },
+      };
+    },
   },
   // #8178 (Zalo ZNS order notices, step 0): per-notice-type owner-approved fixed template and switch (UNIQUE (org_id, notice_type), default off). Lands in PENDING_TABLES before its migration.
   'ludy_crm.order_zns_template': {
