@@ -75,7 +75,9 @@ import { SignDepositConfigCard } from '../components/sign/sign-deposit-config-ca
 import { InstallmentScheduleCard } from '../components/sign/installment-schedule-card.tsx';
 import { SignEnvelopeCadenceCard } from '../components/sign/sign-envelope-cadence-card.tsx';
 import { SignSentProgressHero } from '../components/sign/sign-sent-progress-hero.tsx';
+import { ExpiryCountdownBanner } from '../components/sign/expiry-countdown-banner.tsx';
 import { SignEnvelopeRecoveryBanner } from '../components/sign/SignEnvelopeRecoveryBanner.tsx';
+import { isEnvelopeRecoverable } from '../features/sign/envelope-recovery.ts';
 import { SignQuickFollowUpCard } from '../components/sign/SignQuickFollowUpCard.tsx';
 import { SignAuditTimelinePanel } from '../components/sign/SignAuditTimelinePanel.tsx';
 import { SenderSharedSummaryEditor } from '../components/sign/shared-summary-card.tsx';
@@ -4129,6 +4131,41 @@ export function SignEnvelopeDetailPage() {
             </CardContent>
           ) : null}
         </Card>
+      ) : null}
+
+      {!isDraft ? (
+        <ExpiryCountdownBanner
+          orgSlug={slug}
+          envelopeId={envelope.id}
+          sessionScopeKey={currentUserId}
+          status={envelope.status}
+          expiresAt={envelope.expiresAt}
+          canExtendExpiry={canExtendExpiry}
+          suppressExpired={isEnvelopeRecoverable({
+            status: envelope.status,
+            sourceKind: envelope.sourceKind,
+            role: roleHere,
+            userId: currentUserId,
+            createdBy: envelope.createdBy,
+            canDuplicate: canDuplicateEnvelope,
+            hasSourceDocument: Boolean(documents.length > 0 || envelope.sourceFileId),
+            sourceFileId: envelope.sourceFileId,
+            documentCount: documents.length > 0 ? documents.length : envelope.sourceFileId ? 1 : 0,
+            isEnvelopeExpired,
+            expiresAt: envelope.expiresAt,
+          })}
+          onExtendDays={async (addDays) =>
+            extendExpiryMutation.mutateAsync({
+              addDays,
+              autoRemindBeforeExpiry: envelope.autoRemindBeforeExpiry ?? true,
+              expectedVersion: envelope.version,
+            })
+          }
+          onOpenCustomExtend={() => {
+            extendExpiryMutation.reset();
+            setExtendExpiryOpen(true);
+          }}
+        />
       ) : null}
 
       {!isDraft ? (
