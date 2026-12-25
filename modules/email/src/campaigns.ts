@@ -4788,8 +4788,9 @@ export const emailCampaignWorkspaceSummary = defineQuery({
           const ts = effectiveDate.getTime();
           if (ts < windowStartMs || ts > windowEndMs) continue;
         }
-        // For unfinished sends, count queued_count (actually dispatched so far) rather than full planned total_recipients.
-        recipients += isSent ? r.total_recipients : r.queued_count;
+        // Always count queued_count (actually dispatched recipients, excluding skipped/unsubscribed/suppressed
+        // rows) so completed and mid-send campaigns report consistent delivered counts.
+        recipients += r.queued_count;
         opens += r.open_count;
       }
       return { recipients, opens };

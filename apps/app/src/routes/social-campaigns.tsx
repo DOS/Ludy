@@ -154,7 +154,7 @@ function assetHref(slug: string, item: MarketingCampaignLinkedItem): string {
     case 'campaign_qr':
       return `/${slug}/social/qr-studio`;
     case 'promo_code':
-      return `/${slug}/settings/sales`;
+      return `/${slug}/deals?tab=promos`;
   }
 }
 

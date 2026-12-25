@@ -331,9 +331,9 @@ suite('unified multi-channel campaign workspace end-to-end (#12848)', () => {
         [orgId, randomUUID(), partyId],
       );
       await c.query(
-        `INSERT INTO ludy_crm.sales_order (org_id, id, number, party_id, issuer_entity_id, buyer_name, deal_id, landing_page_id, promo_code_id, status, currency, subtotal, vat_amount, total, order_date, created_by)
-         VALUES ($1, $2, 'SO-1010-VND', $3, $4, 'Khách Hàng 10.10', $5, $6, $7, 'confirmed', 'VND', '4000000', '0', '4000000', '2026-03-06', $8),
-                ($1, $9, 'SO-1010-USD', $3, $4, 'Khách Hàng 10.10', $5, $6, NULL, 'confirmed', 'USD', '200.00', '0', '200.00', '2026-03-07', $8)`,
+        `INSERT INTO ludy_crm.sales_order (org_id, id, number, party_id, issuer_entity_id, buyer_name, deal_id, landing_page_id, promo_code_id, promo_code, promo_discount_amount, status, currency, subtotal, vat_amount, total, order_date, created_by)
+         VALUES ($1, $2, 'SO-1010-VND', $3, $4, 'Khách Hàng 10.10', $5, $6, $7, 'SALE1010', '400000', 'confirmed', 'VND', '4400000', '0', '4000000', '2026-03-06', $8),
+                ($1, $9, 'SO-1010-USD', $3, $4, 'Khách Hàng 10.10', $5, $6, NULL, NULL, '0', 'confirmed', 'USD', '200.00', '0', '200.00', '2026-03-07', $8)`,
         [orgId, orderVndId, partyId, issuerEntityId, dealId, lp.id, promoId, owner, orderUsdId],
       );
       await c.query(

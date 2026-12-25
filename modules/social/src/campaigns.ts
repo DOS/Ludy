@@ -331,6 +331,23 @@ function toSummary(
   };
 }
 
+function isPromoMissingCampaignCoverage(
+  promoStartsAt: string | null,
+  promoExpiresAt: string | null,
+  campaignStartsAt: Date | null,
+  campaignEndsAt: Date | null,
+): boolean {
+  const pStart = promoStartsAt ? Date.parse(promoStartsAt) : Number.NaN;
+  const pEnd = promoExpiresAt ? Date.parse(promoExpiresAt) : Number.NaN;
+  const cStart = campaignStartsAt ? campaignStartsAt.getTime() : null;
+  const cEnd = campaignEndsAt ? campaignEndsAt.getTime() : null;
+  if (cStart !== null && !Number.isNaN(pStart) && pStart > cStart) return true;
+  if (cEnd !== null && !Number.isNaN(pEnd) && pEnd < cEnd) return true;
+  if (cStart !== null && !Number.isNaN(pEnd) && pEnd <= cStart) return true;
+  if (cEnd !== null && !Number.isNaN(pStart) && pStart >= cEnd) return true;
+  return false;
+}
+
 function isOutsideCampaignWindow(
   itemIso: string | null,
   startsAt: Date | null,
@@ -1136,9 +1153,12 @@ async function loadCampaignDetail(
       campaign.status !== 'archived';
     const needsApproval = promo.status !== 'active' || isExhausted || isExpiredNow;
     if (needsApproval) inactivePromoCodes += 1;
-    const scheduleMismatch =
-      isOutsideCampaignWindow(promo.startsAt, campaign.starts_at, campaign.ends_at) ||
-      isOutsideCampaignWindow(promo.expiresAt, campaign.starts_at, campaign.ends_at);
+    const scheduleMismatch = isPromoMissingCampaignCoverage(
+      promo.startsAt,
+      promo.expiresAt,
+      campaign.starts_at,
+      campaign.ends_at,
+    );
     if (scheduleMismatch) scheduleMismatchCount += 1;
 
     return {
@@ -2022,8 +2042,10 @@ export const marketingCampaignLinkItem = defineCommand({
     const scheduleMismatch =
       inserted.asset_kind === 'ads_campaign'
         ? isDateSpanOutsideCampaignWindow(startsAt, endsAt, campaign.starts_at, campaign.ends_at)
-        : isOutsideCampaignWindow(scheduledAt ?? startsAt, campaign.starts_at, campaign.ends_at) ||
-          isOutsideCampaignWindow(endsAt, campaign.starts_at, campaign.ends_at);
+        : inserted.asset_kind === 'promo_code'
+          ? isPromoMissingCampaignCoverage(startsAt, endsAt, campaign.starts_at, campaign.ends_at)
+          : isOutsideCampaignWindow(scheduledAt ?? startsAt, campaign.starts_at, campaign.ends_at) ||
+            isOutsideCampaignWindow(endsAt, campaign.starts_at, campaign.ends_at);
 
     return {
       item: {
