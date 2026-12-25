@@ -60,6 +60,8 @@ export interface CustomerFollowUpPriorityRow {
   oldestDaysOverdue: number;
   earliestDueDate: string;
   chronicLatePayer: boolean;
+  collectionPaused: boolean;
+  pausedUntil: string | null;
   priorityTier: CollectionPriorityTier;
   cadenceStep: CollectionCadenceStep;
   channelMode: CollectionChannelMode;
@@ -82,6 +84,7 @@ export interface ArCollectionPriorityCsvLabels {
     customer: string;
     priorityTier: string;
     chronicLatePayer: string;
+    collectionStatus: string;
     overdueInvoices: string;
     oldestDaysOverdue: string;
     weightedAvgDaysOverdue: string;
@@ -95,6 +98,8 @@ export interface ArCollectionPriorityCsvLabels {
   cadenceLabel: (step: CollectionCadenceStep) => string;
   channelLabel: (mode: CollectionChannelMode) => string;
   booleanLabel: (flag: boolean) => string;
+  statusActiveLabel: string;
+  pausedUntilLabel: (date: string) => string;
 }
 
 function parsePositiveDecimal(raw: string | null | undefined): DecimalValue | null {
@@ -193,9 +198,10 @@ function comparePriorityRows(a: CustomerFollowUpPriorityRow, b: CustomerFollowUp
  */
 export function buildCustomerFollowUpQueue(
   invoices: readonly ReceivableReviewInvoiceRow[],
-  options: { isGlobal?: boolean | undefined } = {},
+  options: { isGlobal?: boolean | undefined; asOf?: string | undefined } = {},
 ): CustomerFollowUpPriorityRow[] {
   const channelMode: CollectionChannelMode = options.isGlobal ? 'email_wire' : 'email_zalo';
+  const asOf = options.asOf && SAFE_DATE_RE.test(options.asOf) ? options.asOf : undefined;
 
   interface CustomerAccumulator {
     partyId: string;
@@ -206,6 +212,7 @@ export function buildCustomerFollowUpQueue(
     invoicesOver30DaysCount: number;
     oldestDaysOverdue: number;
     earliestDueDate: string;
+    pausedUntil: string | null;
     totalOverdueExposure: DecimalValue;
     weightedDaysNumerator: DecimalValue;
   }
@@ -228,10 +235,15 @@ export function buildCustomerFollowUpQueue(
         invoicesOver30DaysCount: 0,
         oldestDaysOverdue: 0,
         earliestDueDate: invoice.dueDate,
+        pausedUntil: null,
         totalOverdueExposure: new Decimal(0),
         weightedDaysNumerator: new Decimal(0),
       };
       byParty.set(key, acc);
+    }
+
+    if (invoice.pausedUntil && (acc.pausedUntil === null || invoice.pausedUntil > acc.pausedUntil)) {
+      acc.pausedUntil = invoice.pausedUntil;
     }
 
     acc.invoiceCount += 1;
@@ -259,19 +271,25 @@ export function buildCustomerFollowUpQueue(
     const displayWeightedAvg = rawWeightedAvg.toDecimalPlaces(1, Decimal.ROUND_HALF_UP);
     const chronicLatePayer =
       acc.invoicesOver30DaysCount >= CHRONIC_LATE_MIN_INVOICES || acc.oldestDaysOverdue >= CHRONIC_LATE_OLDEST_DAYS;
-    const priorityTier = classifyTier({
-      overdueInvoiceCount: acc.overdueInvoiceCount,
-      oldestDaysOverdue: acc.oldestDaysOverdue,
-      chronicLatePayer,
-      weightedAvgDaysOverdue: rawWeightedAvg,
-    });
-    const cadenceStep = recommendCadence({
-      priorityTier,
-      overdueInvoiceCount: acc.overdueInvoiceCount,
-      dueTodayInvoiceCount: acc.dueTodayInvoiceCount,
-      oldestDaysOverdue: acc.oldestDaysOverdue,
-      chronicLatePayer,
-    });
+    // Inclusive pause check matching domain isCollectionPaused(pausedUntil, today): pausedUntil >= asOf.
+    const collectionPaused = Boolean(asOf && acc.pausedUntil !== null && acc.pausedUntil >= asOf);
+    const priorityTier = collectionPaused
+      ? 'watch'
+      : classifyTier({
+          overdueInvoiceCount: acc.overdueInvoiceCount,
+          oldestDaysOverdue: acc.oldestDaysOverdue,
+          chronicLatePayer,
+          weightedAvgDaysOverdue: rawWeightedAvg,
+        });
+    const cadenceStep = collectionPaused
+      ? 'pre_due_3d'
+      : recommendCadence({
+          priorityTier,
+          overdueInvoiceCount: acc.overdueInvoiceCount,
+          dueTodayInvoiceCount: acc.dueTodayInvoiceCount,
+          oldestDaysOverdue: acc.oldestDaysOverdue,
+          chronicLatePayer,
+        });
 
     rows.push({
       partyId: acc.partyId,
@@ -285,6 +303,8 @@ export function buildCustomerFollowUpQueue(
       oldestDaysOverdue: acc.oldestDaysOverdue,
       earliestDueDate: acc.earliestDueDate,
       chronicLatePayer,
+      collectionPaused,
+      pausedUntil: acc.pausedUntil,
       priorityTier,
       cadenceStep,
       channelMode,
@@ -364,6 +384,7 @@ export function buildArCollectionPriorityCsv(
     labels.headers.customer,
     labels.headers.priorityTier,
     labels.headers.chronicLatePayer,
+    labels.headers.collectionStatus,
     labels.headers.overdueInvoices,
     labels.headers.oldestDaysOverdue,
     labels.headers.weightedAvgDaysOverdue,
@@ -384,19 +405,23 @@ export function buildArCollectionPriorityCsv(
       Number.isInteger(row.oldestDaysOverdue) && row.oldestDaysOverdue >= 0
         ? String(row.oldestDaysOverdue)
         : '0';
+    const isPaused = row.collectionPaused && row.pausedUntil !== null;
+    const statusText = isPaused ? labels.pausedUntilLabel(row.pausedUntil!) : labels.statusActiveLabel;
+    const cadenceText = isPaused ? labels.pausedUntilLabel(row.pausedUntil!) : labels.cadenceLabel(row.cadenceStep);
 
     const cells = [
       escapeReceivableReviewCsvCell(asOf),
       escapeReceivableReviewCsvCell(row.partyName),
       escapeReceivableReviewCsvCell(labels.tierLabel(row.priorityTier)),
       escapeReceivableReviewCsvCell(labels.booleanLabel(row.chronicLatePayer)),
+      escapeReceivableReviewCsvCell(statusText),
       overdueCountCell,
       oldestDaysCell,
       formatReceivableReviewDecimalCell(row.weightedAvgDaysOverdue),
       escapeReceivableReviewCsvCell(row.earliestDueDate),
       escapeReceivableReviewCsvCell(currency),
       formatReceivableReviewDecimalCell(row.totalOverdueExposure),
-      escapeReceivableReviewCsvCell(labels.cadenceLabel(row.cadenceStep)),
+      escapeReceivableReviewCsvCell(cadenceText),
       escapeReceivableReviewCsvCell(labels.channelLabel(row.channelMode)),
     ];
     lines.push(cells.join(','));

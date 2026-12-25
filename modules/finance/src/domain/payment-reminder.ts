@@ -270,6 +270,7 @@ export interface BehaviorToneInput {
   totalOverdueExposure?: string | undefined;
   weightedAvgDaysOverdue?: string | undefined;
   chronicLatePayer?: boolean | undefined;
+  collectionPaused?: boolean | undefined;
   stage?: ReminderStage | undefined;
 }
 
@@ -291,6 +292,9 @@ function parsePositiveBehaviorDecimal(raw?: string): InstanceType<typeof Decimal
 
 // Deterministic behavior-aware tone helper: escalates chronic late payers and severely overdue accounts without altering VN notice levels.
 export function behaviorAwareReminderTone(input: BehaviorToneInput): BehaviorToneGuidance {
+  if (input.collectionPaused === true) {
+    return { tone: 'heads_up', noticeLevel: null, escalateToHuman: false };
+  }
   const rawDays = input.oldestDaysOverdue ?? input.daysOverdue ?? 0;
   const oldestDays = Number.isFinite(rawDays) ? Math.trunc(rawDays) : 0;
   const over30Count =

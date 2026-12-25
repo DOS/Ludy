@@ -117,8 +117,8 @@ export function ReceivableReviewTable({
   );
   // Score customers once over ALL loaded invoices so active search/aging-band filters never downgrade a customer's risk profile.
   const allPriorityRows = useMemo(
-    () => buildCustomerFollowUpQueue(data.invoices, { isGlobal }),
-    [data.invoices, isGlobal],
+    () => buildCustomerFollowUpQueue(data.invoices, { isGlobal, asOf: data.asOf }),
+    [data.invoices, isGlobal, data.asOf],
   );
   const priorityRows = useMemo(
     () => filterCustomerFollowUpQueue(allPriorityRows, filteredInvoices),
@@ -414,6 +414,11 @@ export function ReceivableReviewTable({
                           >
                             {t(`collectionIntelligence.tier.${row.priorityTier}`)}
                           </Badge>
+                          {row.collectionPaused && row.pausedUntil && (
+                            <Badge variant="outline" data-testid="ar-collection-paused-badge">
+                              {t('collectionIntelligence.pausedUntil', { date: f.date(row.pausedUntil) })}
+                            </Badge>
+                          )}
                           {row.chronicLatePayer && (
                             <Badge variant="destructive" data-testid="ar-collection-chronic-badge">
                               {t('collectionIntelligence.chronicLatePayer')}
@@ -436,7 +441,9 @@ export function ReceivableReviewTable({
                       </TableCell>
                       <TableCell data-label={t('collectionIntelligence.colCadence')}>
                         <div className="text-xs font-medium text-foreground">
-                          {t(`collectionIntelligence.cadence.${row.cadenceStep}`)}
+                          {row.collectionPaused && row.pausedUntil
+                            ? t('collectionIntelligence.pausedUntil', { date: f.date(row.pausedUntil) })
+                            : t(`collectionIntelligence.cadence.${row.cadenceStep}`)}
                         </div>
                         <div className="text-xs text-subtle-foreground">
                           {t(isGlobal ? 'collectionIntelligence.channelGlobal' : 'collectionIntelligence.channelVn')}
@@ -563,7 +570,10 @@ export function ReceivableReviewCard({
     [scopedData, searchQuery, bandFilter, formatInvoiceLabel],
   );
   const allPriorityCustomers = useMemo(
-    () => (scopedData ? buildCustomerFollowUpQueue(scopedData.invoices, { isGlobal: isGlobalOrg }) : []),
+    () =>
+      scopedData
+        ? buildCustomerFollowUpQueue(scopedData.invoices, { isGlobal: isGlobalOrg, asOf: scopedData.asOf })
+        : [],
     [scopedData, isGlobalOrg],
   );
   const filteredPriorityCustomers = useMemo(
@@ -670,6 +680,7 @@ export function ReceivableReviewCard({
           customer: t('collectionIntelligence.csvHeaders.customer'),
           priorityTier: t('collectionIntelligence.csvHeaders.priorityTier'),
           chronicLatePayer: t('collectionIntelligence.csvHeaders.chronicLatePayer'),
+          collectionStatus: t('collectionIntelligence.csvHeaders.collectionStatus'),
           overdueInvoices: t('collectionIntelligence.csvHeaders.overdueInvoices'),
           oldestDaysOverdue: t('collectionIntelligence.csvHeaders.oldestDaysOverdue'),
           weightedAvgDaysOverdue: t('collectionIntelligence.csvHeaders.weightedAvgDaysOverdue'),
@@ -685,6 +696,8 @@ export function ReceivableReviewCard({
           t(mode === 'email_wire' ? 'collectionIntelligence.channelGlobal' : 'collectionIntelligence.channelVn'),
         booleanLabel: (flag) =>
           t(flag ? 'collectionIntelligence.booleanYes' : 'collectionIntelligence.booleanNo'),
+        statusActiveLabel: t('collectionIntelligence.statusActive'),
+        pausedUntilLabel: (date) => t('collectionIntelligence.pausedUntil', { date }),
       },
     });
     const filename = arCollectionPriorityCsvFilename({

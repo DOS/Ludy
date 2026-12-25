@@ -24,6 +24,7 @@ import {
   supportsVietQrReminder,
   templateWords,
 } from '../src/domain/payment-reminder.ts';
+import { buildReceivableReview } from '../src/domain/receivable-review.ts';
 
 describe('ar-collection-intelligence domain engine (#12688)', () => {
   it('computes exact decimal.js overdue exposure and weighted average days overdue with zero float drift', () => {
@@ -276,6 +277,46 @@ describe('ar-collection-intelligence domain engine (#12688)', () => {
       ['p-active', 'standard', 'firm_2', false],
       ['p-paused', 'watch', 'pre_due_3d', true],
     ]);
+    // behaviorAwareReminderTone agrees with scoreCustomerCollection on paused 120d overdue customer.
+    const pausedScore = pausedQueue.find((r) => r.partyId === 'p-paused')!;
+    expect(behaviorAwareReminderTone(pausedScore)).toEqual({
+      tone: 'heads_up',
+      noticeLevel: null,
+      escalateToHuman: false,
+    });
+    // buildReceivableReview carries pausedUntil when set and omits it when absent.
+    const builtReview = buildReceivableReview(
+      [
+        {
+          documentId: '00000000-0000-0000-0000-000000000001',
+          partyId: 'p-paused',
+          partyName: 'Paused Plan Co',
+          series: 'INV',
+          number: '1',
+          date: '2026-08-01',
+          dueDate: '2026-09-01',
+          amountDue: '5000.00',
+          daysOverdue: 121,
+          pausedUntil: '2027-01-15',
+        },
+        {
+          documentId: '00000000-0000-0000-0000-000000000002',
+          partyId: 'p-active',
+          partyName: 'Active Overdue Co',
+          series: 'INV',
+          number: '2',
+          date: '2026-11-01',
+          dueDate: '2026-12-01',
+          amountDue: '400.00',
+          daysOverdue: 30,
+          pausedUntil: null,
+        },
+      ],
+      '2026-12-31',
+    );
+    expect(builtReview.invoices.find((i) => i.partyId === 'p-paused')?.pausedUntil).toBe('2027-01-15');
+    const activeRow = builtReview.invoices.find((i) => i.partyId === 'p-active');
+    expect(activeRow && 'pausedUntil' in activeRow).toBe(false);
     const pausedExcluded = scoreCollectionPriorityQueue(
       [
         { partyId: 'p-paused', partyName: 'Paused Plan Co', amountDue: '5000.00', daysOverdue: 120, pausedUntil: '2027-01-15' },

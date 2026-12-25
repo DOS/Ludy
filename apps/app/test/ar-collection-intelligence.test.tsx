@@ -269,6 +269,9 @@ const EN_PRIORITY_CSV_LABELS: ArCollectionPriorityCsvLabels = {
     flag
       ? en.financeOverview.receivableReview.collectionIntelligence.booleanYes
       : en.financeOverview.receivableReview.collectionIntelligence.booleanNo,
+  statusActiveLabel: en.financeOverview.receivableReview.collectionIntelligence.statusActive,
+  pausedUntilLabel: (date) =>
+    en.financeOverview.receivableReview.collectionIntelligence.pausedUntil.replace('{date}', date),
 };
 
 function renderStatic(node: ReactNode, locale: 'en' | 'vi' = 'en', currency = 'USD'): string {
@@ -380,6 +383,47 @@ describe('ar-collection-intelligence client helpers & formula-safe CSV (#12688)'
       { ...GLOBAL_USD_REVIEW.invoices[0]!, documentId: 'r-4', partyId: 'p-b', partyName: 'Beta', amountDue: '20', daysOverdue: 11 },
     ]);
     expect(summarizeCustomerFollowUpQueue(roundingQueue).portfolioWeightedAvgDaysOverdue).toBe('10.2');
+
+    // Collection pauses: pausedUntil === asOf (inclusive) demotes 120d overdue customer out of Critical/Escalate; expired pause stays Critical.
+    const pausedInvoices = [
+      {
+        ...GLOBAL_USD_REVIEW.invoices[0]!,
+        documentId: 'p-eq',
+        partyId: 'party-paused-today',
+        partyName: 'Paused Today Co',
+        amountDue: '5000.00',
+        daysOverdue: 120,
+        pausedUntil: '2026-12-31',
+      },
+      {
+        ...GLOBAL_USD_REVIEW.invoices[0]!,
+        documentId: 'p-exp',
+        partyId: 'party-expired-pause',
+        partyName: 'Expired Pause Co',
+        amountDue: '1000.00',
+        daysOverdue: 120,
+        pausedUntil: '2026-12-30',
+      },
+    ];
+    const pausedQueue = buildCustomerFollowUpQueue(pausedInvoices, { isGlobal: true, asOf: '2026-12-31' });
+    expect(pausedQueue.map((r) => [r.partyId, r.priorityTier, r.collectionPaused])).toEqual([
+      ['party-expired-pause', 'critical', false],
+      ['party-paused-today', 'watch', true],
+    ]);
+    const pausedSummary = summarizeCustomerFollowUpQueue(pausedQueue);
+    expect(pausedSummary.criticalCount).toBe(1);
+    expect(pausedSummary.watchCount).toBe(1);
+
+    const pausedCsv = buildArCollectionPriorityCsv(pausedQueue, {
+      asOf: '2026-12-31',
+      currency: 'USD',
+      labels: EN_PRIORITY_CSV_LABELS,
+    });
+    const pausedLines = pausedCsv.slice(1).split('\r\n').filter(Boolean);
+    expect(pausedLines[1]).toContain('"Expired Pause Co","Critical","Yes","Active"');
+    expect(pausedLines[1]).toContain('"Escalate: Direct call"');
+    expect(pausedLines[2]).toContain('"Paused Today Co","Watch","Yes","Paused until 2026-12-31"');
+    expect(pausedLines[2]).not.toContain('Escalate: Direct call');
   });
 
   it('builds formula-safe UTF-8 BOM RFC 4180 CRLF CSV neutralizing =, +, -, @, whitespace, and invisible Unicode', () => {
@@ -513,6 +557,36 @@ describe('ReceivableReviewCard Customer Follow-Up Priority Queue UI, Global pari
       'USD',
     );
     expect(truncatedHtml).toContain('data-testid="ar-collection-priority-truncated"');
+
+    // Paused 120d overdue customer (pausedUntil === asOf) renders Paused badge, Watch tier, and zero Critical/Escalate escalation.
+    const pausedReviewHtml = renderStatic(
+      <ReceivableReviewTable
+        data={{
+          ...GLOBAL_USD_REVIEW,
+          invoices: [
+            {
+              ...GLOBAL_USD_REVIEW.invoices[0]!,
+              partyId: 'party-paused',
+              partyName: 'Agreed Plan LLC',
+              daysOverdue: 120,
+              pausedUntil: GLOBAL_USD_REVIEW.asOf,
+            },
+          ],
+        }}
+        slug="global-co"
+        isGlobalOrg
+        bookCurrency="USD"
+        viewMode="priority_queue"
+        onViewModeChange={() => undefined}
+      />,
+      'en',
+      'USD',
+    );
+    expect(pausedReviewHtml).toContain('data-testid="ar-collection-paused-badge"');
+    expect(pausedReviewHtml).toContain('data-testid="ar-collection-tier-watch"');
+    expect(pausedReviewHtml).not.toContain('data-testid="ar-collection-tier-critical"');
+    expect(pausedReviewHtml).not.toContain('Escalate: Direct call');
+    expect(pausedReviewHtml).toContain('data-testid="ar-priority-summary-urgent">0</dd>');
 
     // VN org keeps Circular 48 + VND + Email / Zalo OA cadence parity.
     const vnHtml = renderStatic(
@@ -675,7 +749,7 @@ describe('ReceivableReviewCard Customer Follow-Up Priority Queue UI, Global pari
       const csvLines = csvText.slice(1).split('\r\n').filter(Boolean);
       expect(csvLines).toHaveLength(2);
       expect(csvLines[1]).toContain('"\'=HYPERLINK(""https://evil.example"",""Acme Corp"")"');
-      expect(csvLines[1]).toContain('"Critical","Yes",2,303,276.4');
+      expect(csvLines[1]).toContain('"Critical","Yes","Active",2,303,276.4');
       expect(csvLines[1]).toContain('"USD",1100.2,"Escalate: Direct call"');
       expect(csvLines[1]).not.toContain('Northwind Trading');
       expect(downloadedNames[0]).toBe('global-co-ar-collection-priority-2026-12-31-filtered.csv');
