@@ -278,7 +278,10 @@ export function MeetingSmeTemplateBar({
       scopeKey: string;
       epoch: number;
       cacheEpoch: number;
-    }): Promise<{ mode: 'org' | 'install_and_apply' | 'base'; name: string; baseTemplate: BuiltInSummaryTemplate }> => {
+    }): Promise<
+      | { mode: 'org' | 'install_and_apply' | 'base'; name: string; baseTemplate: BuiltInSummaryTemplate }
+      | { mode: 'cancelled' }
+    > => {
       if (vars.mode === 'org' && vars.existingTemplateId) {
         await orpc.meetings.setTemplate.call({
           meetingId: vars.targetMeetingId,
@@ -290,6 +293,17 @@ export function MeetingSmeTemplateBar({
       if (vars.mode === 'install_and_apply') {
         const payload = buildOrgTemplateCreatePayload(vars.template);
         const created = await orpc.meetings.template.create.call(payload);
+        if (getCacheEpoch(queryClient) === vars.cacheEpoch) {
+          void queryClient.invalidateQueries({ queryKey: orpc.meetings.template.key() });
+        }
+        if (
+          !mountedRef.current ||
+          activeScopeRef.current !== vars.scopeKey ||
+          epochRef.current !== vars.epoch ||
+          getCacheEpoch(queryClient) !== vars.cacheEpoch
+        ) {
+          return { mode: 'cancelled' };
+        }
         await orpc.meetings.setTemplate.call({
           meetingId: vars.targetMeetingId,
           summaryTemplate: 'custom',
@@ -304,6 +318,7 @@ export function MeetingSmeTemplateBar({
       return { mode: 'base', name: vars.template.name, baseTemplate: vars.template.baseTemplate };
     },
     onSuccess: (res, vars) => {
+      if (res.mode === 'cancelled') return;
       const sameCache = getCacheEpoch(queryClient) === vars.cacheEpoch;
       if (sameCache) {
         if (res.mode === 'install_and_apply') {
@@ -355,11 +370,20 @@ export function MeetingSmeTemplateBar({
       | { kind: 'already' }
       | { kind: 'full'; max: number }
       | { kind: 'dirty' }
+      | { kind: 'cancelled' }
     > => {
       if (hasDirtyDetailNotesEditor()) {
         return { kind: 'dirty' };
       }
       const latest = await orpc.meetings.results.notesGet.call({ meetingId: vars.targetMeetingId });
+      if (
+        !mountedRef.current ||
+        activeScopeRef.current !== vars.scopeKey ||
+        epochRef.current !== vars.epoch ||
+        getCacheEpoch(queryClient) !== vars.cacheEpoch
+      ) {
+        return { kind: 'cancelled' };
+      }
       const currentBody = typeof latest?.body === 'string' ? latest.body : '';
       if (hasDirtyDetailNotesEditor(currentBody)) {
         return { kind: 'dirty' };
@@ -375,6 +399,7 @@ export function MeetingSmeTemplateBar({
       return { kind: 'saved', mode: merged.mode };
     },
     onSuccess: (res, vars) => {
+      if (res.kind === 'cancelled') return;
       const sameCache = getCacheEpoch(queryClient) === vars.cacheEpoch;
       if (res.kind === 'saved' && sameCache) {
         void queryClient.invalidateQueries({
@@ -452,6 +477,7 @@ export function MeetingSmeTemplateBar({
 
   const handleApply = (mode: 'org' | 'install_and_apply' | 'base') => {
     if (!previewTemplate || !isRecorder || applyPending || applyInFlightRef.current) return;
+    if (orgTemplatesQuery.isLoading && !orgTemplatesQuery.isError) return;
     if (mode === 'org' && !matchedOrgForPreview) return;
     if (mode === 'install_and_apply' && (!canManageOrgTemplates || !canInstallMoreOrgTemplates(activeOrgCount))) {
       return;
@@ -795,7 +821,7 @@ export function MeetingSmeTemplateBar({
                           size="sm"
                           className={PHONE_TARGET}
                           loading={applyPending}
-                          disabled={applyPending}
+                          disabled={applyPending || (orgTemplatesQuery.isLoading && !orgTemplatesQuery.isError)}
                           onClick={() => handleApply('base')}
                           data-testid="sme-preview-apply-base"
                         >
@@ -888,11 +914,12 @@ export function MinutesTemplatesSmeInstaller({
       const currentOrg = (getCurrentOrg() ?? '').trim();
       const sameOrg =
         getCacheEpoch(queryClient) === vars.cacheEpoch &&
-        (vars.orgSlug === '' || currentOrg === '' || currentOrg === vars.orgSlug);
+        currentOrg === vars.orgSlug &&
+        generationRef.current === vars.orgGen;
       if (sameOrg) {
         void queryClient.invalidateQueries({ queryKey: orpc.meetings.template.key() });
       }
-      if (!mountedRef.current || !sameOrg || generationRef.current !== vars.orgGen) return;
+      if (!mountedRef.current || !sameOrg) return;
       setInstallError(null);
       toast(copy.installedOrgToast(vars.template.name), 'success');
     },
@@ -900,8 +927,9 @@ export function MinutesTemplatesSmeInstaller({
       const currentOrg = (getCurrentOrg() ?? '').trim();
       const sameOrg =
         getCacheEpoch(queryClient) === vars.cacheEpoch &&
-        (vars.orgSlug === '' || currentOrg === '' || currentOrg === vars.orgSlug);
-      if (!mountedRef.current || !sameOrg || generationRef.current !== vars.orgGen) return;
+        currentOrg === vars.orgSlug &&
+        generationRef.current === vars.orgGen;
+      if (!mountedRef.current || !sameOrg) return;
       if (isTemplateNameTakenError(err)) {
         void queryClient.invalidateQueries({ queryKey: orpc.meetings.template.key() });
         setInstallError(copy.templateNameTakenError);
@@ -917,8 +945,11 @@ export function MinutesTemplatesSmeInstaller({
     },
   });
 
+  const installPending =
+    installMutation.isPending && installMutation.variables?.orgGen === orgGeneration;
+
   const handleInstall = (tpl: SmeMinutesTemplate) => {
-    if (!hasCapacity || installInFlightRef.current || installMutation.isPending) return;
+    if (!hasCapacity || installInFlightRef.current || installPending) return;
     if (findMatchingActiveOrgTemplate(tpl, existingTemplates) !== null) return;
     installInFlightRef.current = true;
     setInstallingId(tpl.id);
@@ -1013,7 +1044,7 @@ export function MinutesTemplatesSmeInstaller({
                 {visibleTemplates.map((tpl) => {
                   const installed = findMatchingActiveOrgTemplate(tpl, existingTemplates) !== null;
                   const isExpanded = expandedPreviewId === tpl.id;
-                  const isInstalling = installingId === tpl.id && installMutation.isPending;
+                  const isInstalling = installingId === tpl.id && installPending;
                   return (
                     <li
                       key={tpl.id}
@@ -1075,7 +1106,7 @@ export function MinutesTemplatesSmeInstaller({
                               size="sm"
                               className={PHONE_TARGET}
                               loading={isInstalling}
-                              disabled={installMutation.isPending}
+                              disabled={installPending}
                               onClick={() => handleInstall(tpl)}
                               data-testid={`sme-org-install-${tpl.id}`}
                             >
