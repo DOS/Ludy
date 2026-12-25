@@ -26,9 +26,9 @@ export function listedAccountNumber(reported: string | undefined): string | null
   return reported === undefined ? null : /^[0-9]{1,32}$/.test(reported) ? reported : '';
 }
 
-// The providers whose external account id is opaque (SePay's UUID, Wise's profile and balance ids, Stripe's currency balance), never a number. `ludy_finance.account_number_is_own` keeps the same list in SQL. A row of one of them that holds no stored number (NULL: written before the column existed) is read as ''
+// The providers whose external account id is opaque (SePay's UUID, Wise's profile and balance ids, Stripe's currency balance, Plaid's account_id, GoCardless's UUID), never a number. `ludy_finance.account_number_is_own` keeps the same list in SQL. A row of one of them that holds no stored number (NULL: written before the column existed) is read as ''
 // (no usable number), not as the digits of the id: those digits mean nothing and could even match a real number.
-const OPAQUE_ID_PROVIDERS = ['bank_sepay', 'bank_wise', 'bank_stripe'] as const;
+const OPAQUE_ID_PROVIDERS = ['bank_sepay', 'bank_wise', 'bank_stripe', 'bank_plaid', 'bank_gocardless'] as const;
 export const opaqueIdProvider = (provider: string): boolean => (OPAQUE_ID_PROVIDERS as readonly string[]).includes(provider);
 
 // The number a feed account takes to the books, from what its listing stored (see listedAccountNumber): the stored digits, the digits of its external id
