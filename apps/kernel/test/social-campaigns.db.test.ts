@@ -230,15 +230,32 @@ suite('unified multi-channel campaign workspace end-to-end (#12848)', () => {
       );
       await c.query(
         `INSERT INTO ludy_email.audience (org_id, id, name, kind, created_by)
-         VALUES ($1, $2, 'Khách đăng ký nhận tin', 'static', $3)`,
+         VALUES ($1, $2, 'Khách đăng ký nhận tin', 'list', $3)`,
         [orgId, emailAudienceId, owner],
       );
       await c.query(
         `INSERT INTO ludy_email.campaign (org_id, id, name, topic_id, audience_id, subject, preheader, blocks, content_hash, status, started_at, sent_at, utm_enabled, utm_campaign, total_recipients, queued_count, open_count, created_by)
-         VALUES ($1, $2, 'Email mở bán 10.10', $3, $4, 'Ưu đãi 10.10', 'Giảm 10%', '[{"type":"text","text":"Xin chào"}]'::jsonb, 'h1', 'sent', '2026-03-05T08:30:00+07:00', '2026-03-05T09:00:00+07:00', true, 'sale_10_10_2026', 200, 200, 75, $5),
-                ($1, $6, 'Email warm-up tạm dừng 10.10', $3, $4, 'Ưu đãi 10.10 đợt 2', 'Giảm 10%', '[{"type":"text","text":"Xin chào"}]'::jsonb, 'h2', 'paused', '2026-03-06T09:00:00+07:00', NULL, true, 'sale_10_10_2026', 500, 80, 20, $5),
-                ($1, $7, 'Email tạm dừng chưa chạy 10.10', $3, $4, 'Chưa gửi', 'Giảm 10%', '[{"type":"text","text":"Xin chào"}]'::jsonb, 'h3', 'paused', NULL, NULL, true, 'sale_10_10_2026', 300, 0, 0, $5)`,
-        [orgId, emailCampaignId, emailTopicId, emailAudienceId, owner, randomUUID(), randomUUID()],
+         VALUES ($1, $2, 'Email mở bán 10.10', $3, $4, 'Ưu đãi 10.10', 'Giảm 10%', '[{"type":"text","text":"Xin chào"}]'::jsonb, $10, 'sent', '2026-03-05T08:30:00+07:00', '2026-03-05T09:00:00+07:00', true, 'sale_10_10_2026', 200, 200, 75, $5),
+                ($1, $6, 'Email warm-up tạm dừng 10.10', $3, $4, 'Ưu đãi 10.10 đợt 2', 'Giảm 10%', '[{"type":"text","text":"Xin chào"}]'::jsonb, $11, 'paused', '2026-03-06T09:00:00+07:00', NULL, true, 'sale_10_10_2026', 500, 80, 20, $5),
+                ($1, $7, 'Email tạm dừng chưa chạy 10.10', $3, $4, 'Chưa gửi', 'Giảm 10%', '[{"type":"text","text":"Xin chào"}]'::jsonb, $12, 'paused', NULL, NULL, true, 'sale_10_10_2026', 300, 0, 0, $5),
+                ($1, $8, 'Email hủy giữa chừng 10.10', $3, $4, 'Ưu đãi đợt 3', 'Giảm 10%', '[{"type":"text","text":"Xin chào"}]'::jsonb, $13, 'cancelled', '2026-03-07T09:00:00+07:00', NULL, true, 'sale_10_10_2026', 150, 30, 10, $5),
+                ($1, $9, 'Email hủy trước khi gửi 10.10', $3, $4, 'Chưa chạy', 'Giảm 10%', '[{"type":"text","text":"Xin chào"}]'::jsonb, $14, 'cancelled', NULL, NULL, true, 'sale_10_10_2026', 100, 0, 0, $5)`,
+        [
+          orgId,
+          emailCampaignId,
+          emailTopicId,
+          emailAudienceId,
+          owner,
+          randomUUID(),
+          randomUUID(),
+          randomUUID(),
+          randomUUID(),
+          '1'.repeat(64),
+          '2'.repeat(64),
+          '3'.repeat(64),
+          '4'.repeat(64),
+          '5'.repeat(64),
+        ],
       );
       await c.query(
         `INSERT INTO ludy_ads.ad_account (org_id, id, legal_entity_id, channel_connection_id, provider, external_account_id, name, currency, backfill_from, created_by)
@@ -310,7 +327,7 @@ suite('unified multi-channel campaign workspace end-to-end (#12848)', () => {
       );
       await c.query(
         `INSERT INTO ludy_crm.attribution_touch (org_id, id, party_id, touch_role, source_kind, utm_source, utm_medium, utm_campaign, touched_at)
-         VALUES ($1, $2, $3, 'first', 'qr', 'qr', 'offline', 'sale_10_10_2026', '2026-03-05T08:00:00+07:00')`,
+         VALUES ($1, $2, $3, 'first', 'landing_page', 'qr', 'offline', 'sale_10_10_2026', '2026-03-05T08:00:00+07:00')`,
         [orgId, randomUUID(), partyId],
       );
       await c.query(
@@ -395,8 +412,8 @@ suite('unified multi-channel campaign workspace end-to-end (#12848)', () => {
     expect(detail.roi.qrScans).toBe(33);
     expect(detail.roi.leads).toBe(1);
     expect(detail.roi.confirmedOrders).toBe(2); // 1 VND + 1 USD (VND order NOT double-counted across landing_page + promo_code + deal!)
-    expect(detail.roi.emailRecipients).toBe(280); // 200 sent + 80 queued on paused mid-send (excludes unstarted pause & planned 500)
-    expect(detail.roi.emailOpens).toBe(95); // 75 sent + 20 paused mid-send
+    expect(detail.roi.emailRecipients).toBe(310); // 200 sent + 80 paused mid-send + 30 cancelled mid-send (excludes unstarted)
+    expect(detail.roi.emailOpens).toBe(105); // 75 sent + 20 paused mid-send + 10 cancelled mid-send
     expect(detail.roi.promoRedemptions).toBe(1);
 
     // Strictly grouped per currency (never summed across VND and USD!)
@@ -565,7 +582,7 @@ suite('unified multi-channel campaign workspace end-to-end (#12848)', () => {
       );
       await c.query(
         `INSERT INTO ludy_crm.attribution_touch (org_id, id, party_id, touch_role, source_kind, utm_source, utm_medium, utm_campaign, touched_at)
-         VALUES ($1, $2, $3, 'first', 'qr', 'qr', 'offline', 'evergreen_2y', $4)`,
+         VALUES ($1, $2, $3, 'first', 'landing_page', 'qr', 'offline', 'evergreen_2y', $4)`,
         [orgId, randomUUID(), partyId, `${today}T08:00:00+07:00`],
       );
       await c.query(
@@ -736,7 +753,7 @@ suite('unified multi-channel campaign workspace end-to-end (#12848)', () => {
       );
       await c.query(
         `INSERT INTO ludy_email.audience (org_id, id, name, kind, created_by)
-         VALUES ($1, $2, 'Khách hàng chiến dịch', 'static', $3)`,
+         VALUES ($1, $2, 'Khách hàng chiến dịch', 'list', $3)`,
         [orgId, emailAudienceId, ownerAcct.userId],
       );
     });

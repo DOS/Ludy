@@ -52,6 +52,7 @@ import {
   type QueryContext,
 } from '@ludy/kernel-runtime';
 import { channelScope, connectionInScope, postInScope, refusePostOutside } from './channel-access.ts';
+import { PROVIDERS } from './domain/channels.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const EDITORS: readonly MemberRole[] = ['owner', 'admin', 'member'];
@@ -1127,7 +1128,13 @@ async function loadCampaignDetail(
       };
     }
     const isExhausted = promo.maxTotalUses !== null && promo.redemptionCount >= promo.maxTotalUses;
-    const needsApproval = promo.status !== 'active' || isExhausted;
+    const expiresAtMs = promo.expiresAt ? Date.parse(promo.expiresAt) : Number.NaN;
+    const isExpiredNow =
+      !Number.isNaN(expiresAtMs) &&
+      expiresAtMs <= now.getTime() &&
+      campaign.status !== 'completed' &&
+      campaign.status !== 'archived';
+    const needsApproval = promo.status !== 'active' || isExhausted || isExpiredNow;
     if (needsApproval) inactivePromoCodes += 1;
     const scheduleMismatch =
       isOutsideCampaignWindow(promo.startsAt, campaign.starts_at, campaign.ends_at) ||
@@ -1497,6 +1504,7 @@ export const marketingCampaignAssetOptions = defineQuery({
         .select(['id', 'provider', 'display_name'])
         .where('org_id', '=', ctx.orgId)
         .where('status', '=', 'active')
+        .where('provider', 'in', [...PROVIDERS])
         .where(() => connectionInScope(scope, 'id'))
         .orderBy('display_name', 'asc')
         .limit(50)

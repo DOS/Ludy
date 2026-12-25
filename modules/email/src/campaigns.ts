@@ -4774,12 +4774,14 @@ export const emailCampaignWorkspaceSummary = defineQuery({
       for (const r of rows) {
         if (seen.has(r.id)) continue;
         seen.add(r.id);
-        // Include completed sends, in-flight sends, and sends paused partway through (daily/monthly
-        // cap, guard, or failing domain). Exclude unsent drafts, scheduled, cancelled, or unstarted pauses.
+        // Include completed sends, in-flight sends, and sends paused or cancelled partway through
+        // (daily/monthly cap, guard, domain failure, or manual stop after dispatch started).
+        // Exclude unsent drafts, scheduled, or campaigns paused/cancelled before sending started.
         const isSent = r.status === 'sent';
-        const isInFlightOrPausedMidSend =
-          r.status === 'sending' || (r.status === 'paused' && r.started_at !== null);
-        if (!isSent && !isInFlightOrPausedMidSend) continue;
+        const isPartiallyDispatched =
+          r.status === 'sending' ||
+          ((r.status === 'paused' || r.status === 'cancelled') && r.started_at !== null);
+        if (!isSent && !isPartiallyDispatched) continue;
         if (windowStartMs !== null && windowEndMs !== null) {
           const effectiveDate = r.sent_at ?? r.started_at;
           if (!effectiveDate) continue;

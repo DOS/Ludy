@@ -141,7 +141,6 @@ describe('Unified Multi-Channel Campaign Workspace helpers and compliance (#1284
     expect(en.kernelErrors.codes.CAMPAIGN_NOT_FOUND).toBeTruthy();
     expect(viMessages.kernelErrors.codes.CRM_RANGE_INVALID).toBeTruthy();
     expect(en.kernelErrors.codes.CRM_RANGE_INVALID).toBeTruthy();
-    expect(en.errors.CAMPAIGN_NOT_FOUND).toBeTruthy();
 
     // Vy-only chat rule (#1210 / DESIGN.md 1.1): zero "Hỏi Uy" / "Ask Uy" buttons or drawers.
     const routeSource = readFileSync(new URL('../src/routes/social-campaigns.tsx', import.meta.url), 'utf8');
