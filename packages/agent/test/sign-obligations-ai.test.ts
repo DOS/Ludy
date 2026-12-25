@@ -1975,6 +1975,8 @@ describe('SignAiReader.extractObligations meter & zero-tools enforcement (#3821)
             'Mã số thuế: 0101234567-001',
             'MST chi nhánh: 0101234567 002',
             'ĐT: 0912.345.678',
+            'Thông tin liên hệ: 0912345678',
+            'Thông tin tài khoản: 0123456789',
             'Số tài khoản: 01012345678901 tại Vietcombank',
           ].join('\n'),
         },
@@ -2020,22 +2022,28 @@ describe('SignAiReader.extractObligations meter & zero-tools enforcement (#3821)
     expect(bankCollision.code).toBe('REFUSED');
     expect(bankCollision.droppedCount).toBeGreaterThan(0);
 
-    // Must NOT accept a 10-digit phone number without an MST label
-    const phoneCollision = checkSignObligationExtract(mstReq, {
-      counterpartyName: null,
-      counterpartyTaxCode: '0912345678',
-      effectiveDate: null,
-      expiryDate: null,
-      renewalNoticeDays: null,
-      autoRenew: false,
-      contractValue: null,
-      currency: 'VND',
-      citations: [{ field: 'counterpartyTaxCode', pageNumber: 1, quoteExcerpt: 'ĐT: 0912.345.678' }],
-      obligations: [],
-      depositProposal: null,
-    });
-    expect(phoneCollision.kind).toBe('none');
-    expect(phoneCollision.code).toBe('REFUSED');
+    // Must NOT accept a 10-digit phone number or Vietnamese "Thông tin ..." phrase as MST
+    for (const [candidate, quote] of [
+      ['0912345678', 'ĐT: 0912.345.678'],
+      ['0912345678', 'Thông tin liên hệ: 0912345678'],
+      ['0123456789', 'Thông tin tài khoản: 0123456789'],
+    ] as const) {
+      const collision = checkSignObligationExtract(mstReq, {
+        counterpartyName: null,
+        counterpartyTaxCode: candidate,
+        effectiveDate: null,
+        expiryDate: null,
+        renewalNoticeDays: null,
+        autoRenew: false,
+        contractValue: null,
+        currency: 'VND',
+        citations: [{ field: 'counterpartyTaxCode', pageNumber: 1, quoteExcerpt: quote }],
+        obligations: [],
+        depositProposal: null,
+      });
+      expect(collision.kind).toBe('none');
+      expect(collision.code).toBe('REFUSED');
+    }
 
     // Must NOT truncate a 13-digit space-separated branch MST into a 10-digit parent MST
     const truncatedBranch = checkSignObligationExtract(mstReq, {

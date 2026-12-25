@@ -328,8 +328,15 @@ export function EnvelopeObligationsCard({
   });
 
   const handleLoadProposalIntoForm = (prop: SignObligationProposalContract) => {
+    const counterpartyChanged =
+      prop.counterpartyName !== null &&
+      prop.counterpartyName.trim().toLowerCase() !== counterpartyName.trim().toLowerCase();
     if (prop.counterpartyName !== null) setCounterpartyName(prop.counterpartyName);
-    if (prop.counterpartyTaxCode) setCounterpartyTaxCode(prop.counterpartyTaxCode);
+    if (prop.counterpartyTaxCode) {
+      setCounterpartyTaxCode(prop.counterpartyTaxCode);
+    } else if (counterpartyChanged) {
+      setCounterpartyTaxCode('');
+    }
     if (prop.effectiveDate !== null) setEffectiveDate(prop.effectiveDate);
     if (prop.expiryDate !== null) setExpiryDate(prop.expiryDate);
     if (prop.renewalNoticeDays !== null) setRenewalNoticeDays(String(prop.renewalNoticeDays));
@@ -901,6 +908,11 @@ export function EnvelopeObligationsCard({
                 {record.counterpartyName ? (
                   <p className="font-medium text-foreground">
                     {t('counterpartyChip', { name: record.counterpartyName })}
+                  </p>
+                ) : null}
+                {record.counterpartyTaxCode ? (
+                  <p className="text-xs font-mono text-muted-foreground">
+                    {t('counterpartyTaxCodeLabel')}: {record.counterpartyTaxCode}
                   </p>
                 ) : null}
                 <div className="flex flex-wrap gap-2 text-muted-foreground">

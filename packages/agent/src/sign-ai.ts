@@ -4414,9 +4414,10 @@ function normalizeObligationMst(raw: string | null | undefined): string | null {
 }
 
 const OBLIGATION_MST_LABEL_RE =
-  /(?:^|[^a-z0-9])(?:mst|ma\s*so\s*thue|ma\s*so\s*doanh\s*nghiep|msdn|tax\s*code|tax\s*id|tin)(?:$|[^a-z0-9])/gi;
+  /(?:^|[^a-z0-9])(?:mst|ma\s*so\s*thue|ma\s*so\s*doanh\s*nghiep|msdn|tax\s*code|tax\s*id)(?:$|[^a-z0-9])/gi;
+const OBLIGATION_MST_TIN_ACRONYM_RE = /(?:^|[^A-Za-z0-9])TIN(?:$|[^A-Za-z0-9])/g;
 const OBLIGATION_NON_MST_LABEL_RE =
-  /(?:^|[^a-z0-9])(?:dt|dien\s*thoai|tel|phone|fax|stk|so\s*tai\s*khoan|cccd|cmnd)(?:$|[^a-z0-9])/gi;
+  /(?:^|[^a-z0-9])(?:dt|sdt|dien\s*thoai|di\s*dong|hotline|lien\s*he|tel|phone|fax|stk|so\s*tai\s*khoan|tai\s*khoan|cccd|cmnd)(?:$|[^a-z0-9])/gi;
 
 function foldObligationLabelPrefix(raw: string): string {
   return stripFormatControl(raw.normalize('NFKC'))
@@ -4427,13 +4428,19 @@ function foldObligationLabelPrefix(raw: string): string {
 }
 
 function hasObligationMstLabelBefore(quote: string, matchIndex: number): boolean {
-  const window = foldObligationLabelPrefix(quote.slice(Math.max(0, matchIndex - 48), matchIndex));
+  const rawWindow = stripFormatControl(quote.slice(Math.max(0, matchIndex - 48), matchIndex));
+  const window = foldObligationLabelPrefix(rawWindow);
   let lastMstEnd = -1;
   for (const m of window.matchAll(OBLIGATION_MST_LABEL_RE)) {
     lastMstEnd = (m.index ?? 0) + m[0].length;
   }
-  if (lastMstEnd < 0) return false;
-  const tail = window.slice(lastMstEnd);
+  let rawTinEnd = -1;
+  for (const m of rawWindow.matchAll(OBLIGATION_MST_TIN_ACRONYM_RE)) {
+    rawTinEnd = (m.index ?? 0) + m[0].length;
+  }
+  if (lastMstEnd < 0 && rawTinEnd < 0) return false;
+  const tail =
+    rawTinEnd > lastMstEnd ? foldObligationLabelPrefix(rawWindow.slice(rawTinEnd)) : window.slice(lastMstEnd);
   if (/\d/.test(tail)) return false;
   OBLIGATION_NON_MST_LABEL_RE.lastIndex = 0;
   return !OBLIGATION_NON_MST_LABEL_RE.test(tail);

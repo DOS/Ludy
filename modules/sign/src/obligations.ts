@@ -227,8 +227,11 @@ export function parseObligationTaxCode(raw: string | null | undefined): string |
   return normalized;
 }
 
-const MST_LABEL_RE = /(?:^|[^a-z0-9])(?:mst|ma\s*so\s*thue|ma\s*so\s*doanh\s*nghiep|msdn|tax\s*code|tax\s*id|tin)(?:$|[^a-z0-9])/gi;
-const NON_MST_LABEL_RE = /(?:^|[^a-z0-9])(?:dt|dien\s*thoai|tel|phone|fax|stk|so\s*tai\s*khoan|cccd|cmnd)(?:$|[^a-z0-9])/gi;
+const MST_LABEL_RE =
+  /(?:^|[^a-z0-9])(?:mst|ma\s*so\s*thue|ma\s*so\s*doanh\s*nghiep|msdn|tax\s*code|tax\s*id)(?:$|[^a-z0-9])/gi;
+const MST_TIN_ACRONYM_RE = /(?:^|[^A-Za-z0-9])TIN(?:$|[^A-Za-z0-9])/g;
+const NON_MST_LABEL_RE =
+  /(?:^|[^a-z0-9])(?:dt|sdt|dien\s*thoai|di\s*dong|hotline|lien\s*he|tel|phone|fax|stk|so\s*tai\s*khoan|tai\s*khoan|cccd|cmnd)(?:$|[^a-z0-9])/gi;
 
 function foldLabelPrefix(raw: string): string {
   return stripFormatControl(raw.normalize('NFKC'))
@@ -239,13 +242,19 @@ function foldLabelPrefix(raw: string): string {
 }
 
 function hasTaxCodeLabelBefore(quote: string, matchIndex: number): boolean {
-  const window = foldLabelPrefix(quote.slice(Math.max(0, matchIndex - 48), matchIndex));
+  const rawWindow = stripFormatControl(quote.slice(Math.max(0, matchIndex - 48), matchIndex));
+  const window = foldLabelPrefix(rawWindow);
   let lastMstEnd = -1;
   for (const m of window.matchAll(MST_LABEL_RE)) {
     lastMstEnd = (m.index ?? 0) + m[0].length;
   }
-  if (lastMstEnd < 0) return false;
-  const tail = window.slice(lastMstEnd);
+  let rawTinEnd = -1;
+  for (const m of rawWindow.matchAll(MST_TIN_ACRONYM_RE)) {
+    rawTinEnd = (m.index ?? 0) + m[0].length;
+  }
+  if (lastMstEnd < 0 && rawTinEnd < 0) return false;
+  const tail =
+    rawTinEnd > lastMstEnd ? foldLabelPrefix(rawWindow.slice(rawTinEnd)) : window.slice(lastMstEnd);
   if (/\d/.test(tail)) return false;
   NON_MST_LABEL_RE.lastIndex = 0;
   return !NON_MST_LABEL_RE.test(tail);
