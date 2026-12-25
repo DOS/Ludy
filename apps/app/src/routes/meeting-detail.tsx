@@ -18,6 +18,7 @@ import { EntityHeaderBar } from '../components/entity-header-bar.tsx';
 import { AgendaAttach } from '../components/meeting-agenda.tsx';
 import { ImportAutoClaim } from '../components/meeting-import-claim.tsx';
 import { MeetingLinks } from '../components/meeting-links.tsx';
+import { MeetingContextBridge } from '../components/meeting-context-bridge.tsx';
 import { MeetingEcosystemHub } from '../components/meeting-ecosystem-hub.tsx';
 import { MeetingSmartShareCard } from '../components/meeting-smart-share-card.tsx';
 import { SendToTriageDialog } from '../components/send-to-triage-dialog.tsx';
@@ -1877,6 +1878,19 @@ export function MeetingDetailPage() {
               </p>
             )}
           </div>
+
+          {activeTab === 'summary' && (
+            <MeetingContextBridge
+              key={`context-bridge-${slug}-${id}`}
+              slug={slug}
+              meetingId={meeting.id}
+              meetingTitle={meeting.title}
+              isRecorder={meeting.isRecorder}
+              orgRole={orgQuery.data?.role}
+              orgId={orgQuery.data?.orgId ?? ''}
+              results={resultsData}
+            />
+          )}
 
           {/* Next to the header, so the owner sees it right after the confirm dialog closes; its code field takes the focus. */}
           {activeOwnerDeleteError && isStepUpRequired(activeOwnerDeleteError) && pendingOwnerDeleteId?.toLowerCase() === normalizedRouteId && (

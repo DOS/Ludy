@@ -395,6 +395,40 @@ describe('<DealMeetingStalledBanner /> and <MeetingEcosystemHub /> Finance bridg
     expect(viewerContainer.querySelector('[data-testid="deal-stalled-create-task-toggle"]')).toBeNull();
     expect(viewerContainer.querySelector('[data-testid="deal-stalled-vy-followup"]')).toBeNull();
     expect(viewerContainer.querySelector('[data-testid="deal-stalled-viewer-note"]')).not.toBeNull();
+
+    // Explicit writable role allowlist (#12494): unknown/empty/null roles fail closed; owner/admin/member may write.
+    for (const deniedRole of [null, undefined, '', '   ', 'guest', 'external', 'auditor']) {
+      const deniedContainer = mountNode(
+        <DealMeetingStalledBanner
+          slug="acme"
+          dealId={DEAL_ID}
+          orgRole={deniedRole}
+          meetings={[makeMeetingOfTarget()]}
+          now={new Date('2026-12-24T03:00:00.000Z')}
+        />,
+        'vi',
+      );
+      await flushAsync();
+      expect(deniedContainer.querySelector('[data-testid="deal-stalled-create-task-toggle"]')).toBeNull();
+      expect(deniedContainer.querySelector('[data-testid="deal-stalled-vy-followup"]')).toBeNull();
+      expect(deniedContainer.querySelector('[data-testid="deal-stalled-viewer-note"]')).not.toBeNull();
+    }
+
+    for (const allowedRole of ['owner', 'admin', 'member']) {
+      const allowedContainer = mountNode(
+        <DealMeetingStalledBanner
+          slug="acme"
+          dealId={DEAL_ID}
+          orgRole={allowedRole}
+          meetings={[makeMeetingOfTarget()]}
+          now={new Date('2026-12-24T03:00:00.000Z')}
+        />,
+        'vi',
+      );
+      await flushAsync();
+      expect(allowedContainer.querySelector('[data-testid="deal-stalled-create-task-toggle"]')).not.toBeNull();
+      expect(allowedContainer.querySelector('[data-testid="deal-stalled-viewer-note"]')).toBeNull();
+    }
   });
 
   it('renders 5th Finance Payment Promise card with VND prefill, non-VND currency guard, and Deal-Stalled alert strip inside MeetingEcosystemHub', async () => {

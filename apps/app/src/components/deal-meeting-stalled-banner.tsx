@@ -36,6 +36,8 @@ import { useCopyFeedback } from '../lib/use-copy-feedback.ts';
 import { DateInput } from './date-input.tsx';
 import { ErrorText } from './ui.tsx';
 
+const WRITABLE_ORG_ROLES: ReadonlySet<string> = new Set(['owner', 'admin', 'member']);
+
 export interface DealMeetingStalledBannerProps {
   slug: string;
   dealId: string;
@@ -78,7 +80,7 @@ export function DealMeetingStalledBanner({
   const titleId = `${baseId}-task-title`;
   const dueId = `${baseId}-task-due`;
 
-  const canWrite = typeof orgRole === 'string' && orgRole.trim() !== '' && orgRole !== 'viewer';
+  const canWrite = typeof orgRole === 'string' && WRITABLE_ORG_ROLES.has(orgRole.trim());
   const scopeKey = `${slug}\u0000${orgId}\u0000${dealId}`;
 
   // Reuse cached crm.deals.get already populated by DealSheet: zero extra RPC on mount.
@@ -126,8 +128,9 @@ export function DealMeetingStalledBanner({
           decisions: m.decisions,
         })),
         now,
+        locale,
       }),
-    [deal, meetings, now],
+    [deal, meetings, now, locale],
   );
 
   const defaultTaskTitle = useMemo(

@@ -533,7 +533,11 @@ export function MeetingMinutesPdfExport({
         window.addEventListener('afterprint', done, { once: true });
       }
       if (onPrint) {
-        onPrint();
+        try {
+          onPrint();
+        } finally {
+          done();
+        }
         return;
       }
       if (typeof window !== 'undefined' && typeof window.print === 'function') {
