@@ -210,7 +210,7 @@ export function rescaleMilestoneAmounts(
   for (const m of existing) {
     oldSum = oldSum.plus(money(m.amount));
   }
-  if (oldSum.equals(target)) {
+  if (oldSum.equals(target) && existing.every((m) => money(m.amount).decimalPlaces() <= scale)) {
     return existing.map((m) => money(m.amount).toFixed());
   }
   if (oldSum.lessThanOrEqualTo(0)) return null;

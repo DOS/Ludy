@@ -802,9 +802,7 @@ BEGIN
       SELECT 1 FROM ludy_crm.sales_order_payment_milestone m
       WHERE m.org_id = v_quote.org_id AND m.order_id = v_order_id
     ) INTO v_has_order_milestones;
-  END IF;
-
-  IF NOT v_has_order_milestones THEN
+  ELSE
     SELECT EXISTS (
       SELECT 1 FROM ludy_crm.quote_payment_milestone m
       WHERE m.org_id = v_quote.org_id AND m.quote_id = v_quote.id

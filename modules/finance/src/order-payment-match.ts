@@ -32,6 +32,7 @@ import { foldVietnamese } from './domain/portal-status.ts';
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const REQUESTERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 const ORDER_CODE_TOKEN_RE = /(?<![A-Z0-9])LDYDH[A-Z0-9]{8}(?![A-Z0-9])/g;
+const QUOTE_CODE_TOKEN_RE = /(?<![A-Z0-9])LDYQ[A-Z0-9]{8}(?![A-Z0-9])/g;
 const MILESTONE_CODE_TOKEN_RE = /(?<![A-Z0-9])LDYM[A-Z0-9]{8}(?![A-Z0-9])/g;
 const BANK_LINE_MATCH_LIMIT = 1000;
 const PAID_INTENT_MATCH_LIMIT = 500;
@@ -63,6 +64,16 @@ function extractOrderTransferCodes(description: string, reference: string | null
   const out = new Set<string>();
   ORDER_CODE_TOKEN_RE.lastIndex = 0;
   for (const hit of combined.matchAll(ORDER_CODE_TOKEN_RE)) {
+    out.add(hit[0]);
+  }
+  return out;
+}
+
+function extractQuoteTransferCodes(description: string, reference: string | null): Set<string> {
+  const combined = `${foldVietnamese(description)} ${foldVietnamese(reference ?? '')}`.toUpperCase();
+  const out = new Set<string>();
+  QUOTE_CODE_TOKEN_RE.lastIndex = 0;
+  for (const hit of combined.matchAll(QUOTE_CODE_TOKEN_RE)) {
     out.add(hit[0]);
   }
   return out;
@@ -117,8 +128,9 @@ export function matchMilestoneBankCredits(
     if (lineAmount.lessThanOrEqualTo(0)) continue;
     const milestoneCodes = extractMilestoneTransferCodes(line.description, line.reference);
     if (milestoneCodes.size !== 1) continue;
-    // Never match a bank line that also carries an order-level LDYDH code.
+    // Never match a bank line that also carries an order-level LDYDH or quote-level LDYQ code.
     if (extractOrderTransferCodes(line.description, line.reference).size > 0) continue;
+    if (extractQuoteTransferCodes(line.description, line.reference).size > 0) continue;
     const [code] = milestoneCodes;
     if (!code) continue;
     const milestone = byCode.get(code);

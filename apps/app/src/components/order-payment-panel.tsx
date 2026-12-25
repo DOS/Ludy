@@ -569,17 +569,19 @@ export function OrderPaymentPanel({
                           >
                             {tMs('waiveButton')}
                           </Button>
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="ghost"
-                            className={PHONE_TARGET}
-                            loading={reminderMutation.isPending && reminderMutation.variables === m.id}
-                            onClick={() => reminderMutation.mutate(m.id)}
-                            data-testid={`order-milestone-draft-reminder-${m.position}`}
-                          >
-                            {tMs('draftReminderButton')}
-                          </Button>
+                          {m.position === milestoneSummary?.nextUnpaidPosition && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              className={PHONE_TARGET}
+                              loading={reminderMutation.isPending && reminderMutation.variables === m.id}
+                              onClick={() => reminderMutation.mutate(m.id)}
+                              data-testid={`order-milestone-draft-reminder-${m.position}`}
+                            >
+                              {tMs('draftReminderButton')}
+                            </Button>
+                          )}
                         </div>
                       ) : (
                         <div className="space-y-1.5 rounded border border-border bg-background p-2">

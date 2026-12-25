@@ -203,6 +203,11 @@ suite('Split-Milestone & Deposit VietQR Payment Schedules invariants (#12627)', 
         [orgId, companyGrantId, owner, `client-${companyGrantId}`, `oauth-${companyGrantId}`],
       );
       await c.query(
+        `INSERT INTO ludy_kernel.agent_grant_wake (org_id, grant_id, url, enabled, secret_sealed, secret_hint, schedule)
+         VALUES ($1, $2, 'https://hooks.example.com/ludy', true, '{"keyId":"test","envelope":"test"}'::jsonb, 'whk_00000001', 'off')`,
+        [orgId, companyGrantId],
+      );
+      await c.query(
         `INSERT INTO ludy_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind, member_id)
          VALUES ($1, $2, $3, $4, 'MemberClient', 'client.example.com', ARRAY['ludy.read']::text[], $5, now(), now() + interval '30 days', $3, 'member', $3)`,
         [orgId, memberGrantId, owner, `client-${memberGrantId}`, `oauth-${memberGrantId}`],

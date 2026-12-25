@@ -870,7 +870,7 @@ export const salesOrderSyncPaymentMatches = defineCommand({
           ) {
             continue;
           }
-          const [claimedByOtherMs, claimedByOrder] = await Promise.all([
+          const [claimedByOtherMs, claimedByOrder, claimedByQuote] = await Promise.all([
             ctx.trx
               .selectFrom('ludy_crm.sales_order_payment_milestone')
               .select('id')
@@ -900,8 +900,28 @@ export const salesOrderSyncPaymentMatches = defineCommand({
               )
               .limit(1)
               .executeTakeFirst(),
+            ctx.trx
+              .selectFrom('ludy_crm.quote')
+              .select('id')
+              .where('org_id', '=', ctx.orgId)
+              .where((eb) =>
+                eb.or([
+                  eb.and([
+                    eb('payment_status', '=', 'proposed'),
+                    eb('payment_proposed_source', '=', match.source),
+                    eb('payment_proposed_ref_id', '=', match.refId),
+                  ]),
+                  eb.and([
+                    eb('payment_status', '=', 'paid'),
+                    eb('payment_paid_source', '=', match.source),
+                    eb('payment_paid_ref_id', '=', match.refId),
+                  ]),
+                ]),
+              )
+              .limit(1)
+              .executeTakeFirst(),
           ]);
-          if (claimedByOtherMs || claimedByOrder) continue;
+          if (claimedByOtherMs || claimedByOrder || claimedByQuote) continue;
 
           await ctx.trx
             .updateTable('ludy_crm.sales_order_payment_milestone')
@@ -1173,6 +1193,7 @@ export const salesOrderPaymentReminderSource = defineQuery({
     const milestones = await loadOrderMilestones(ctx, order.id);
     let targetMilestone: SalesOrderPaymentMilestone | null = null;
     if (milestones.length > 0) {
+      const nextPending = milestones.find((m) => m.status === 'pending') ?? null;
       if (input.milestoneId) {
         targetMilestone = milestones.find((m) => m.id === input.milestoneId) ?? null;
         if (!targetMilestone) {
@@ -1181,8 +1202,15 @@ export const salesOrderPaymentReminderSource = defineQuery({
         if (targetMilestone.status !== 'pending') {
           throw new DomainError('MILESTONE_ALREADY_SETTLED', 409, 'Đợt thanh toán này đã được xử lý trước đó');
         }
+        if (nextPending && targetMilestone.id !== nextPending.id) {
+          throw new DomainError(
+            'ORDER_MILESTONE_INVALID',
+            409,
+            'Chỉ có thể soạn lời nhắc cho đợt thanh toán tiếp theo đang chờ thu tiền',
+          );
+        }
       } else {
-        targetMilestone = milestones.find((m) => m.status === 'pending') ?? null;
+        targetMilestone = nextPending;
         if (!targetMilestone) {
           throw new DomainError('ORDER_ALREADY_PAID', 409, 'Tất cả các đợt thanh toán của đơn hàng này đã được xử lý');
         }

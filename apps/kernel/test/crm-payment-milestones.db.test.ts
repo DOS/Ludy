@@ -185,6 +185,8 @@ suite('Split-Milestone & Deposit VietQR Payment Schedules end-to-end (#12627)', 
       milestones: [],
     });
     expect(cleared.milestones ?? []).toEqual([]);
+    // Delete draft revision so the earlier sent quote can be accepted.
+    await exec('crm.quote.delete_draft', { quoteId: revised.id });
 
     // Accepting the sent quote copies milestones into the Sales Order reusing quote LDYM codes and resolving due dates.
     const today = vietnamToday();
@@ -275,6 +277,7 @@ suite('Split-Milestone & Deposit VietQR Payment Schedules end-to-end (#12627)', 
     ).rows[0]!;
     const finalized = await h.system<{ orderId: string }>('test.quote_self_accept', 'crm.quote.public_accept_finalize', {
       eventId: outboxRow.id,
+      now: new Date().toISOString(),
     });
     const order = await query<SalesOrder>('crm.sales_order.get', { orderId: finalized.orderId });
     expect(order.total).toBe('4000000');
@@ -405,15 +408,22 @@ suite('Split-Milestone & Deposit VietQR Payment Schedules end-to-end (#12627)', 
       [h.orgId, conversationId, connectionId, `thread-${conversationId.slice(0, 8)}`, partyId],
     );
     const { actor } = await h.grant();
-    const proposed = await h.propose(actor, 'crm.sales_order.send_payment_link_approved', {
-      orderId: order.id,
-      milestoneId: m1.id,
-      conversationId,
-      message: `Da em gui lien ket thanh toan dot 1 (${m1.paymentCode}) cho don ${order.number} a.`,
-    });
-    await h.approve(proposed.proposalId);
-    const approvedProposal = await h.proposal(proposed.proposalId);
-    expect(approvedProposal.status).toBe('executed');
+    const prevAppUrl = process.env.APP_URL;
+    process.env.APP_URL = 'https://app.ludy.test';
+    try {
+      const proposed = await h.propose(actor, 'crm.sales_order.send_payment_link_approved', {
+        orderId: order.id,
+        milestoneId: m1.id,
+        conversationId,
+        message: `Da em gui lien ket thanh toan dot 1 (${m1.paymentCode}) cho don ${order.number} a.`,
+      });
+      await h.approve(proposed.proposalId);
+      const approvedProposal = await h.proposal(proposed.proposalId);
+      expect(approvedProposal.status).toBe('executed');
+    } finally {
+      if (prevAppUrl === undefined) delete process.env.APP_URL;
+      else process.env.APP_URL = prevAppUrl;
+    }
 
     // Marking m1 paid leaves order unpaid; marking m2 paid auto-marks order payment_status='paid' with paymentPaidAmount === total.
     const paid1 = await exec<SalesOrder>('crm.sales_order.mark_milestone_paid', {
