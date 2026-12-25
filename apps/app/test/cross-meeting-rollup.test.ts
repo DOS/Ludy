@@ -9,9 +9,11 @@ import type {
   OpenActionItemsResponse,
 } from '@ludy/kernel-contract';
 import {
+  CROSS_MEETING_PROJECT_CAP,
   CROSS_MEETING_RECORD_TITLE_MAX,
   CROSS_MEETING_ROLLUP_COPY,
   CROSS_MEETING_STALLED_DAYS,
+  CROSS_MEETING_TARGET_CAP,
   CROSS_MEETING_VISIBLE_LIMIT,
   buildFollowUpRecordSearch,
   canReadCrossMeetingRollup,
@@ -277,7 +279,7 @@ describe('cross-meeting-rollup pure helpers (#12686)', () => {
           meetingId: MEETING_OLD,
           title: 'Họp tháng 11',
           startedAt: '2026-11-15T02:00:00.000Z',
-          matchedScopes: [{ kind: 'party', targetId: PARTY_1, label: 'Công ty Minh Anh' }],
+          matchedScopes: [{ kind: 'party', targetId: PARTY_1.toUpperCase(), label: 'Công ty Minh Anh' }],
           decisions: ['Thống nhất thanh toán 2 đợt'],
           openItems: [],
         },
@@ -307,6 +309,8 @@ describe('cross-meeting-rollup pure helpers (#12686)', () => {
       { meetingId: MEETING_NEW, text: 'Chốt chiết khấu 10% cho đơn Q4' },
       { meetingId: MEETING_OLD, text: 'Thống nhất thanh toán 2 đợt' },
     ]);
+    // Duplicate decisions within MEETING_NEW do not inflate publishedDecisionsCount when complete.
+    expect(res.metrics.publishedDecisionsCount).toBe(2);
     expect(res.decisions.some((d) => d.text.includes('BÍ MẬT NHÁP'))).toBe(false);
     expect(res.decisions.some((d) => d.text.includes('dự án khác'))).toBe(false);
     expect(res.decisions.some((d) => d.text.includes('party 2'))).toBe(false);
@@ -364,6 +368,72 @@ describe('cross-meeting-rollup pure helpers (#12686)', () => {
     expect(allTab.hasMore).toBe(true);
   });
 
+  it('preserves server newest-first order for null-dated leading meetings and marks page-capped meeting counts', () => {
+    // Leading row has null startedAt (server ordered by coalesce(started_at, created_at)):
+    // keep it as newest and treat age as unknown so >14d stale warning never fires falsely.
+    const meetings: CrossMeetingLinkedSummary[] = [
+      { meetingId: MEETING_NEW, title: 'Họp mới chưa đặt giờ', startedAt: null, decisions: 1, openItems: 1 },
+      { meetingId: MEETING_OLD, title: 'Họp cũ tháng 11', startedAt: '2026-11-01T02:00:00.000Z', decisions: 0, openItems: 0 },
+    ];
+    expect(pickNewestLinkedMeeting(meetings)?.meetingId).toBe(MEETING_NEW);
+    const nullLead = synthesizeCrossMeetingRollup({
+      kind: 'deal',
+      targetId: DEAL_1,
+      meetings,
+      openActions: makeOpenActions([makeActionRow({ overdue: false })]),
+      now: new Date('2026-12-25T02:00:00.000Z'),
+    });
+    expect(nullLead.metrics.newestMeetingDay).toBeNull();
+    expect(nullLead.metrics.daysSinceNewestMeeting).toBeNull();
+    expect(nullLead.metrics.isStalled).toBe(false);
+
+    // Duplicate decisions on deal/project register do not inflate count when hasMore=false.
+    const dupReg = makeRegister([
+      {
+        meetingId: MEETING_NEW,
+        meetingTitle: 'Họp chốt',
+        heldAt: '2026-12-20T03:00:00.000Z',
+        heldOn: '2026-12-20',
+        seriesId: null,
+        position: 1,
+        text: 'Duyệt báo giá',
+      },
+      {
+        meetingId: MEETING_NEW,
+        meetingTitle: 'Họp chốt',
+        heldAt: '2026-12-20T03:00:00.000Z',
+        heldOn: '2026-12-20',
+        seriesId: null,
+        position: 2,
+        text: 'Duyệt báo giá',
+      },
+    ]);
+    const dupRes = synthesizeCrossMeetingRollup({
+      kind: 'deal',
+      targetId: DEAL_1,
+      meetings: [{ meetingId: MEETING_NEW, title: 'Họp chốt', startedAt: '2026-12-20T03:00:00.000Z', decisions: 2, openItems: 0 }],
+      decisionsRegister: dupReg,
+    });
+    expect(dupRes.decisions).toHaveLength(1);
+    expect(dupRes.metrics.publishedDecisionsCount).toBe(1);
+
+    // Page-cap detection: 20 for project, 50 for party/deal.
+    const twentyProjectMeetings = Array.from({ length: CROSS_MEETING_PROJECT_CAP }, (_, i) => ({
+      meetingId: `m-proj-${i}`,
+      title: `Họp ${i}`,
+      startedAt: '2026-12-20T03:00:00.000Z',
+    }));
+    const projCapped = synthesizeCrossMeetingRollup({
+      kind: 'project',
+      targetId: PROJECT_1,
+      meetings: twentyProjectMeetings,
+    });
+    expect(projCapped.metrics.linkedMeetingsCount).toBe(CROSS_MEETING_PROJECT_CAP);
+    expect(projCapped.metrics.linkedMeetingsCapped).toBe(true);
+    expect(CROSS_MEETING_ROLLUP_COPY.vi.kpiMeetings(CROSS_MEETING_PROJECT_CAP, true)).toBe('20+ cuộc họp');
+    expect(CROSS_MEETING_ROLLUP_COPY.en.kpiMeetings(CROSS_MEETING_TARGET_CAP, true)).toBe('50+ meetings');
+  });
+
   it('keeps full VI/EN copy dictionary clean with zero em dashes and zero coworker chat labels', () => {
     expect(resolveCrossMeetingRollupLocale('vi-VN')).toBe('vi');
     expect(resolveCrossMeetingRollupLocale('en-US')).toBe('en');
@@ -406,6 +476,7 @@ describe('cross-meeting-rollup pure helpers (#12686)', () => {
         copy.emptyTab.actions,
         copy.emptyTab.decisions,
         copy.emptyTab.all,
+        copy.decisionsOutsideWindowNotice(5),
         copy.partialNotice,
       ];
       for (const text of samples) {

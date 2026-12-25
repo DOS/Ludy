@@ -26,6 +26,8 @@ export const CROSS_MEETING_STALLED_DAYS = 14;
 export const CROSS_MEETING_DECISIONS_FETCH_LIMIT = 15;
 export const CROSS_MEETING_OPEN_ACTIONS_FETCH_LIMIT = 30;
 export const CROSS_MEETING_RECORD_TITLE_MAX = 200;
+export const CROSS_MEETING_PROJECT_CAP = 20;
+export const CROSS_MEETING_TARGET_CAP = 50;
 
 export const CROSS_MEETING_TABS: readonly CrossMeetingRollupTab[] = ['actions', 'decisions', 'all'] as const;
 
@@ -78,6 +80,7 @@ export type CrossMeetingTimelineEntry = RollupActionEntry | RollupDecisionEntry;
 
 export interface CrossMeetingRollupMetrics {
   readonly linkedMeetingsCount: number;
+  readonly linkedMeetingsCapped: boolean;
   readonly publishedDecisionsCount: number;
   readonly totalOpen: number;
   readonly overdueCount: number;
@@ -116,7 +119,7 @@ export interface CrossMeetingTabSelection {
 export interface CrossMeetingRollupCopy {
   readonly heading: string;
   readonly recordFollowUp: string;
-  readonly kpiMeetings: (count: number) => string;
+  readonly kpiMeetings: (count: number, capped?: boolean) => string;
   readonly kpiDecisions: (count: number) => string;
   readonly kpiOpenActions: (count: number) => string;
   readonly kpiOverdue: (count: number) => string;
@@ -140,6 +143,7 @@ export interface CrossMeetingRollupCopy {
   readonly showingCount: (shown: number, total: number) => string;
   readonly loading: string;
   readonly emptyTab: Readonly<Record<CrossMeetingRollupTab, string>>;
+  readonly decisionsOutsideWindowNotice: (count: number) => string;
   readonly partialNotice: string;
 }
 
@@ -157,7 +161,7 @@ export const CROSS_MEETING_ROLLUP_COPY: Readonly<Record<CrossMeetingRollupLocale
   vi: {
     heading: 'Tổng hợp xuyên suốt các cuộc họp',
     recordFollowUp: 'Ghi cuộc họp tiếp theo',
-    kpiMeetings: (count) => `${count} cuộc họp`,
+    kpiMeetings: (count, capped = false) => `${count}${capped ? '+' : ''} cuộc họp`,
     kpiDecisions: (count) => `${count} quyết định`,
     kpiOpenActions: (count) => `${count} cam kết mở`,
     kpiOverdue: (count) => `${count} quá hạn`,
@@ -194,12 +198,15 @@ export const CROSS_MEETING_ROLLUP_COPY: Readonly<Record<CrossMeetingRollupLocale
       decisions: 'Chưa có quyết định nào đã công bố.',
       all: 'Chưa có quyết định hoặc cam kết mở nào đã công bố.',
     },
+    decisionsOutsideWindowNotice: (count) =>
+      `Có ${count} quyết định đã công bố ở các cuộc họp cũ hơn chưa hiển thị trong khung tóm tắt này. Mở từng cuộc họp bên dưới để xem chi tiết.`,
     partialNotice: 'Một phần dữ liệu tổng hợp tạm thời chưa tải được.',
   },
   en: {
     heading: 'Cross-meeting synthesis',
     recordFollowUp: 'Record follow-up meeting',
-    kpiMeetings: (count) => (count === 1 ? '1 meeting' : `${count} meetings`),
+    kpiMeetings: (count, capped = false) =>
+      capped ? `${count}+ meetings` : count === 1 ? '1 meeting' : `${count} meetings`,
     kpiDecisions: (count) => (count === 1 ? '1 decision' : `${count} decisions`),
     kpiOpenActions: (count) => (count === 1 ? '1 open commitment' : `${count} open commitments`),
     kpiOverdue: (count) => `${count} overdue`,
@@ -236,6 +243,8 @@ export const CROSS_MEETING_ROLLUP_COPY: Readonly<Record<CrossMeetingRollupLocale
       decisions: 'No published decisions yet.',
       all: 'No published decisions or open commitments yet.',
     },
+    decisionsOutsideWindowNotice: (count) =>
+      `${count} published decision(s) exist in earlier meetings outside this recent summary window. Open individual meetings below to inspect them.`,
     partialNotice: 'Some synthesis data could not be loaded right now.',
   },
 };
@@ -376,7 +385,13 @@ export function vietnamDaysBetween(earlierDay: string, laterDay: string): number
   return Math.round((lMs - eMs) / DAY_MS);
 }
 
-/** Picks the newest linked meeting by valid `startedAt` timestamp, falling back to the first valid row. */
+/**
+ * Picks the newest linked meeting.
+ * Server queries (`byTarget` and `projectCard`) order newest-first by `coalesce(started_at, created_at)`
+ * while returning nullable `startedAt`. Therefore, if the leading valid row has a null `startedAt`,
+ * keep it as the newest meeting (never replace a newer null-dated meeting with an older dated one);
+ * only advance to a later row when BOTH rows carry valid timestamps and the later row is strictly newer.
+ */
 export function pickNewestLinkedMeeting(
   meetings: readonly CrossMeetingLinkedSummary[],
 ): CrossMeetingLinkedSummary | null {
@@ -388,7 +403,9 @@ export function pickNewestLinkedMeeting(
     if (newest === null) {
       newest = m;
       newestMs = ms;
-    } else if (ms !== null && (newestMs === null || ms > newestMs)) {
+      // Preserve server newest-first order when the leading row has no explicit startedAt.
+      if (newestMs === null) return newest;
+    } else if (ms !== null && newestMs !== null && ms > newestMs) {
       newest = m;
       newestMs = ms;
     }
@@ -491,9 +508,13 @@ function normalizeActionItems(
 
 function normalizeRegisterDecisions(
   register: DecisionRegister | null | undefined,
-): { readonly entries: readonly RollupDecisionEntry[]; readonly hasMore: boolean } {
+): {
+  readonly entries: readonly RollupDecisionEntry[];
+  readonly hasMore: boolean;
+  readonly loadedComplete: boolean;
+} {
   if (!isPlainRecord(register) || !Array.isArray(register.rows)) {
-    return { entries: [], hasMore: false };
+    return { entries: [], hasMore: false, loadedComplete: false };
   }
 
   const rawEntries: RollupDecisionEntry[] = [];
@@ -523,63 +544,78 @@ function normalizeRegisterDecisions(
     });
   }
 
+  const hasMore = Boolean(register.hasMore);
   return {
     entries: sortAndDeduplicateDecisions(rawEntries),
-    hasMore: Boolean(register.hasMore),
+    hasMore,
+    loadedComplete: !hasMore,
   };
 }
 
 function normalizePartyDecisions(input: {
   readonly targetId: string;
+  readonly linkedMeetingsCount: number;
   readonly newestMeeting: CrossMeetingLinkedSummary | null;
   readonly partyContextHistory: MeetingContextHistory | null | undefined;
   readonly newestMeetingResults: MeetingResults | null | undefined;
-}): { readonly entries: readonly RollupDecisionEntry[]; readonly hasMore: boolean } {
-  const normalizedTargetId = input.targetId.trim();
+}): {
+  readonly entries: readonly RollupDecisionEntry[];
+  readonly hasMore: boolean;
+  readonly loadedComplete: boolean;
+} {
+  const normalizedTargetId = input.targetId.trim().toLowerCase();
   const candidates: RollupDecisionEntry[] = [];
   let hasMore = false;
+  const coveredMeetingIds = new Set<string>();
 
   // 1. Newest meeting's PUBLISHED decisions only (ADR-0047: strictly ignore `draft`).
   const results = input.newestMeetingResults;
+  const resultsLoaded = input.newestMeeting !== null && isPlainRecord(results);
   if (
     input.newestMeeting !== null &&
-    isPlainRecord(results) &&
-    isPlainRecord(results.published) &&
-    results.published.stage === 'published' &&
-    Array.isArray(results.published.decisions)
+    isPlainRecord(results)
   ) {
+    const newestId = input.newestMeeting.meetingId.trim();
     const resultsMeetingId =
       typeof results.meetingId === 'string' && results.meetingId.trim() !== ''
         ? results.meetingId.trim()
-        : input.newestMeeting.meetingId.trim();
-    if (resultsMeetingId === input.newestMeeting.meetingId.trim()) {
-      const heldAt =
-        typeof input.newestMeeting.startedAt === 'string' && input.newestMeeting.startedAt.trim() !== ''
-          ? input.newestMeeting.startedAt.trim()
-          : null;
-      const heldDay = toVietnamCalendarDay(heldAt);
-      const meetingTitle = sanitizeRollupText(input.newestMeeting.title, 200);
-      results.published.decisions.forEach((rawText, idx) => {
-        const text = sanitizeRollupText(typeof rawText === 'string' ? rawText : '', 500);
-        if (text === '') return;
-        const position = idx + 1;
-        candidates.push({
-          kind: 'decision',
-          id: `${resultsMeetingId}:d:${position}`,
-          meetingId: resultsMeetingId,
-          meetingTitle,
-          heldAt,
-          heldDay,
-          text,
-          position,
+        : newestId;
+    if (resultsMeetingId.toLowerCase() === newestId.toLowerCase()) {
+      coveredMeetingIds.add(newestId.toLowerCase());
+      if (
+        isPlainRecord(results.published) &&
+        results.published.stage === 'published' &&
+        Array.isArray(results.published.decisions)
+      ) {
+        const heldAt =
+          typeof input.newestMeeting.startedAt === 'string' && input.newestMeeting.startedAt.trim() !== ''
+            ? input.newestMeeting.startedAt.trim()
+            : null;
+        const heldDay = toVietnamCalendarDay(heldAt);
+        const meetingTitle = sanitizeRollupText(input.newestMeeting.title, 200);
+        results.published.decisions.forEach((rawText, idx) => {
+          const text = sanitizeRollupText(typeof rawText === 'string' ? rawText : '', 500);
+          if (text === '') return;
+          const position = idx + 1;
+          candidates.push({
+            kind: 'decision',
+            id: `${resultsMeetingId}:d:${position}`,
+            meetingId: resultsMeetingId,
+            meetingTitle,
+            heldAt,
+            heldDay,
+            text,
+            position,
+          });
         });
-      });
+      }
     }
   }
 
   // 2. Earlier meetings from series.contextHistory strictly matching this party scope.
   const history = input.partyContextHistory;
-  if (isPlainRecord(history) && Array.isArray(history.meetings)) {
+  const historyLoaded = isPlainRecord(history) && Array.isArray(history.meetings);
+  if (historyLoaded) {
     if (history.hasMore === true) hasMore = true;
     for (const rawMeeting of history.meetings as readonly unknown[]) {
       if (!isPlainRecord(rawMeeting)) continue;
@@ -589,12 +625,13 @@ function normalizePartyDecisions(input: {
           isPlainRecord(scope) &&
           scope.kind === 'party' &&
           typeof scope.targetId === 'string' &&
-          scope.targetId.trim() === normalizedTargetId,
+          scope.targetId.trim().toLowerCase() === normalizedTargetId,
       );
       if (!matchesParty) continue;
 
       const meetingId = typeof rawMeeting.meetingId === 'string' ? rawMeeting.meetingId.trim() : '';
       if (meetingId === '') continue;
+      coveredMeetingIds.add(meetingId.toLowerCase());
       if (rawMeeting.decisionsCut === true) hasMore = true;
 
       const meetingTitle = sanitizeRollupText(typeof rawMeeting.title === 'string' ? rawMeeting.title : '', 200);
@@ -623,9 +660,17 @@ function normalizePartyDecisions(input: {
     }
   }
 
+  // Only treat party decisions as complete when both newest results and history loaded cleanly
+  // without truncation and every linked meeting is covered (avoids duplicate inflation while still
+  // surfacing older-meeting counts when contextHistory's 5-meeting cap hid earlier party meetings).
+  const loadedComplete =
+    resultsLoaded &&
+    (input.linkedMeetingsCount <= 1 || (historyLoaded && !hasMore && coveredMeetingIds.size >= input.linkedMeetingsCount));
+
   return {
     entries: sortAndDeduplicateDecisions(candidates),
     hasMore,
+    loadedComplete,
   };
 }
 
@@ -675,12 +720,19 @@ export function synthesizeCrossMeetingRollup(
     }
   }
 
+  const linkedMeetingsCount = uniqueMeetingIds.size;
+  const linkedMeetingsCapped =
+    input.kind === 'project'
+      ? linkedMeetingsCount >= CROSS_MEETING_PROJECT_CAP
+      : linkedMeetingsCount >= CROSS_MEETING_TARGET_CAP;
+
   const newestMeeting = pickNewestLinkedMeeting(input.meetings);
   const actionsNormalized = normalizeActionItems(input.openActions);
   const decisionsNormalized =
     input.kind === 'party'
       ? normalizePartyDecisions({
           targetId: input.targetId,
+          linkedMeetingsCount,
           newestMeeting,
           partyContextHistory: input.partyContextHistory,
           newestMeetingResults: input.newestMeetingResults,
@@ -690,7 +742,9 @@ export function synthesizeCrossMeetingRollup(
   const totalOpen =
     actionsNormalized.totalOpen !== null ? actionsNormalized.totalOpen : sumMeetingOpenItems;
   const overdueCount = actionsNormalized.overdueCount ?? 0;
-  const publishedDecisionsCount = Math.max(decisionsNormalized.entries.length, sumMeetingDecisions);
+  const publishedDecisionsCount = decisionsNormalized.loadedComplete
+    ? decisionsNormalized.entries.length
+    : Math.max(decisionsNormalized.entries.length, sumMeetingDecisions);
 
   const now = input.now ?? new Date();
   const todayVn = vietnamToday(now);
@@ -713,7 +767,8 @@ export function synthesizeCrossMeetingRollup(
 
   return {
     metrics: {
-      linkedMeetingsCount: uniqueMeetingIds.size,
+      linkedMeetingsCount,
+      linkedMeetingsCapped,
       publishedDecisionsCount,
       totalOpen,
       overdueCount,

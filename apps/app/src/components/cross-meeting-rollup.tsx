@@ -5,7 +5,7 @@
 // fail-closed error handling, 44px mobile touch targets, and accessible WAI-ARIA tab semantics.
 import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react';
 import { useLocale } from 'use-intl';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
@@ -31,10 +31,12 @@ import {
   type CrossMeetingTimelineEntry,
 } from '../lib/cross-meeting-rollup.ts';
 import { formatSafeDate, resolveLinkedMeetingsSlug } from '../lib/linked-meetings-utils.ts';
-import { installedModules } from '../lib/org-modules.ts';
+import { installedModules, subscribeOrgModules } from '../lib/org-modules.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 
-const READ_ONCE = { staleTime: 60_000, refetchOnWindowFocus: false } as const;
+// Match meeting-context-history.tsx / meeting-project-status.tsx for sensitive audited reads.
+const READ_ONCE = { staleTime: 5 * 60_000, refetchOnWindowFocus: false } as const;
+const isMeetingsModuleInstalled = (): boolean => installedModules().includes('meetings');
 
 export interface CrossMeetingRollupProps {
   readonly slug: string;
@@ -70,7 +72,11 @@ export function CrossMeetingRollup({
   const cleanSlug = resolveLinkedMeetingsSlug(slug);
   const cleanTargetId = typeof targetId === 'string' ? targetId.trim() : '';
   const cleanOrgId = typeof orgId === 'string' ? orgId.trim() : '';
-  const hasMeetingsModule = installedModules().includes('meetings');
+  const hasMeetingsModule = useSyncExternalStore(
+    subscribeOrgModules,
+    isMeetingsModuleInstalled,
+    isMeetingsModuleInstalled,
+  );
   const roleAllowed = canReadCrossMeetingRollup(orgRole);
   const enabled =
     hasMeetingsModule &&
@@ -108,7 +114,9 @@ export function CrossMeetingRollup({
   const decisionsInput =
     kind === 'deal'
       ? { dealId: cleanTargetId, limit: CROSS_MEETING_DECISIONS_FETCH_LIMIT }
-      : { projectId: cleanTargetId, limit: CROSS_MEETING_DECISIONS_FETCH_LIMIT };
+      : kind === 'project'
+        ? { projectId: cleanTargetId, limit: CROSS_MEETING_DECISIONS_FETCH_LIMIT }
+        : { limit: CROSS_MEETING_DECISIONS_FETCH_LIMIT };
 
   const decisionsQuery = useQuery({
     ...orpc.meetings.decisions.list.queryOptions({ input: decisionsInput }),
@@ -128,6 +136,50 @@ export function CrossMeetingRollup({
     ...READ_ONCE,
     enabled: partyDecisionsEnabled,
   });
+
+  // When meetings are linked or unlinked in the parent card while this rollup stays mounted,
+  // immediately refresh active synthesis queries so open commitments and decisions never stay stale.
+  const meetingsSignature = useMemo(
+    () =>
+      meetings
+        .map((m) => `${m.meetingId.trim()}:${m.decisions ?? ''}:${m.openItems ?? ''}`)
+        .join('|'),
+    [meetings],
+  );
+  const prevRefreshRef = useRef<{ scopeKey: string; signature: string; newestMeetingId: string }>({
+    scopeKey,
+    signature: meetingsSignature,
+    newestMeetingId,
+  });
+  const refetchRefs = useRef({
+    openActions: openActionsQuery.refetch,
+    decisions: decisionsQuery.refetch,
+    contextHistory: contextHistoryQuery.refetch,
+    newestResults: newestResultsQuery.refetch,
+  });
+  refetchRefs.current = {
+    openActions: openActionsQuery.refetch,
+    decisions: decisionsQuery.refetch,
+    contextHistory: contextHistoryQuery.refetch,
+    newestResults: newestResultsQuery.refetch,
+  };
+
+  useEffect(() => {
+    const prev = prevRefreshRef.current;
+    prevRefreshRef.current = { scopeKey, signature: meetingsSignature, newestMeetingId };
+    if (!enabled) return;
+    if (prev.scopeKey !== scopeKey || prev.signature === meetingsSignature) return;
+    void refetchRefs.current.openActions();
+    if (registerEnabled) {
+      void refetchRefs.current.decisions();
+    }
+    // If newestMeetingId changed, TanStack Query fetches the new queryKey automatically;
+    // when newestMeetingId is unchanged (e.g. an older meeting was linked), refetch explicitly.
+    if (partyDecisionsEnabled && prev.newestMeetingId === newestMeetingId) {
+      void refetchRefs.current.contextHistory();
+      void refetchRefs.current.newestResults();
+    }
+  }, [enabled, scopeKey, meetingsSignature, newestMeetingId, registerEnabled, partyDecisionsEnabled]);
 
   const rollup = useMemo(
     () =>
@@ -161,14 +213,14 @@ export function CrossMeetingRollup({
 
   if (!enabled || cleanSlug === null) return null;
 
-  const allQueriesErrored =
-    kind === 'party'
-      ? openActionsQuery.isError &&
-        (!partyDecisionsEnabled || (contextHistoryQuery.isError && newestResultsQuery.isError))
-      : openActionsQuery.isError && decisionsQuery.isError;
+  // Fail closed until at least one synthesis query has resolved with data (also handles all-error states
+  // and synchronous SSR/deployments without flashing empty or duplicate summary chips).
+  const hasAnySuccess =
+    openActionsQuery.isSuccess ||
+    (registerEnabled && decisionsQuery.isSuccess) ||
+    (partyDecisionsEnabled && (contextHistoryQuery.isSuccess || newestResultsQuery.isSuccess));
 
-  // Fail closed without crashing or cluttering the parent card when all synthesis queries fail.
-  if (allQueriesErrored) return null;
+  if (!hasAnySuccess) return null;
 
   const partialError =
     openActionsQuery.isError ||
@@ -236,7 +288,7 @@ export function CrossMeetingRollup({
         <div className="flex flex-wrap items-center gap-1.5" data-testid="cross-meeting-rollup-kpis">
           <span className="text-xs font-semibold text-foreground">{copy.heading}</span>
           <Badge variant="secondary" className="tabular-nums" data-testid="cross-meeting-kpi-meetings">
-            {copy.kpiMeetings(metrics.linkedMeetingsCount)}
+            {copy.kpiMeetings(metrics.linkedMeetingsCount, metrics.linkedMeetingsCapped)}
           </Badge>
           <Badge variant="outline" className="tabular-nums" data-testid="cross-meeting-kpi-decisions">
             {copy.kpiDecisions(metrics.publishedDecisionsCount)}
@@ -337,7 +389,9 @@ export function CrossMeetingRollup({
           </p>
         ) : tabSelection.visible.length === 0 ? (
           <p className="text-xs text-muted-foreground" data-testid="cross-meeting-rollup-empty">
-            {copy.emptyTab[activeTab]}
+            {activeTab === 'decisions' && metrics.publishedDecisionsCount > 0
+              ? copy.decisionsOutsideWindowNotice(metrics.publishedDecisionsCount)
+              : copy.emptyTab[activeTab]}
           </p>
         ) : (
           <ul className="space-y-1.5" data-testid="cross-meeting-rollup-list">

@@ -399,7 +399,9 @@ describe('<CrossMeetingRollup /> mounted DOM & integration (#12686)', () => {
     expect(tabAll?.getAttribute('aria-selected')).toBe('true');
     expect(tabAll?.className).toContain('max-md:min-h-11');
     expect(panel?.getAttribute('aria-labelledby')).toBe(tabAll?.getAttribute('id'));
-    expect(container.querySelectorAll('[data-testid^="cross-meeting-item-"]')).toHaveLength(3);
+    expect(
+      container.querySelectorAll('[data-testid="cross-meeting-item-action"], [data-testid="cross-meeting-item-decision"]'),
+    ).toHaveLength(3);
 
     // Click 'Cam kết mở' tab -> only 2 action items with owner/overdue/task badges and source links.
     await click(tabActions);
@@ -764,5 +766,134 @@ describe('<CrossMeetingRollup /> mounted DOM & integration (#12686)', () => {
     expect(mArchivedProject.container.querySelector('[data-testid="project-meetings"]')).not.toBeNull();
     expect(mArchivedProject.container.querySelector('[data-testid="cross-meeting-rollup"]')).not.toBeNull();
     expect(mArchivedProject.container.querySelector('[data-testid="cross-meeting-record-followup"]')).toBeNull();
+  });
+
+  it('refetches rollup queries immediately when another meeting is linked while mounted and explains older capped party decisions', async () => {
+    let phase = 1;
+    state.openListImpl = async () => ({
+      rows:
+        phase === 1
+          ? [makeActionRow({ id: 'live-1', title: 'Cam kết buổi 1', overdue: false })]
+          : [
+              makeActionRow({ id: 'live-1', title: 'Cam kết buổi 1', overdue: false }),
+              makeActionRow({ id: 'live-2', title: 'Cam kết buổi 2 vừa liên kết', overdue: true }),
+            ],
+      hasMore: false,
+      totalOpen: phase === 1 ? 1 : 2,
+      overdueCount: phase === 1 ? 0 : 1,
+      partyOptions: [],
+      dealOptions: [],
+      projectOptions: [],
+    });
+    state.decisionsListImpl = async () => ({
+      rows:
+        phase === 1
+          ? []
+          : [
+              {
+                meetingId: MEETING_OLD,
+                meetingTitle: 'Họp buổi 2',
+                heldAt: '2026-12-21T03:00:00.000Z',
+                heldOn: '2026-12-21',
+                seriesId: null,
+                position: 1,
+                text: 'Quyết định buổi 2 vừa liên kết',
+              },
+            ],
+      hasMore: false,
+      series: [],
+      deals: [DEAL_1],
+      projects: [],
+      dealOptions: [],
+      projectOptions: [],
+    });
+
+    const { container, root } = await mount(
+      <CrossMeetingRollup
+        slug="acme"
+        orgId="org-acme"
+        orgRole="member"
+        kind="deal"
+        targetId={DEAL_1}
+        meetings={[{ meetingId: MEETING_NEW, title: 'Họp buổi 1', startedAt: '2026-12-20T03:00:00.000Z', decisions: 0, openItems: 1 }]}
+        now={new Date('2026-12-22T03:00:00.000Z')}
+      />,
+    );
+
+    expect(container.textContent).toContain('Cam kết buổi 1');
+    expect(container.textContent).not.toContain('Cam kết buổi 2 vừa liên kết');
+
+    // Simulate linking a second meeting while the rollup stays mounted.
+    phase = 2;
+    await act(async () => {
+      root.render(
+        wrap(
+          <CrossMeetingRollup
+            slug="acme"
+            orgId="org-acme"
+            orgRole="member"
+            kind="deal"
+            targetId={DEAL_1}
+            meetings={[
+              { meetingId: MEETING_NEW, title: 'Họp buổi 1', startedAt: '2026-12-20T03:00:00.000Z', decisions: 0, openItems: 1 },
+              { meetingId: MEETING_OLD, title: 'Họp buổi 2', startedAt: '2026-12-21T03:00:00.000Z', decisions: 1, openItems: 1 },
+            ]}
+            now={new Date('2026-12-22T03:00:00.000Z')}
+          />,
+        ),
+      );
+      await flush(6);
+    });
+
+    expect(container.textContent).toContain('Cam kết buổi 2 vừa liên kết');
+    expect(container.textContent).toContain('Quyết định buổi 2 vừa liên kết');
+    expect(container.querySelector('[data-testid="cross-meeting-kpi-overdue"]')?.textContent).toBe('1 quá hạn');
+    await domHarness.teardownScopedDom();
+
+    // Party with summary decisions outside the 5-meeting contextHistory window gets a clear notice on the Decisions tab.
+    state.queryClient.clear();
+    state.openListImpl = async () => ({
+      rows: [],
+      hasMore: false,
+      totalOpen: 0,
+      overdueCount: 0,
+      partyOptions: [],
+      dealOptions: [],
+      projectOptions: [],
+    });
+    state.contextHistoryImpl = async () => ({
+      meetingId: MEETING_NEW,
+      scopes: [{ kind: 'party', targetId: PARTY_1, label: 'Minh Anh' }],
+      meetings: [],
+      hasMore: true,
+      totalDecisions: 0,
+      totalOpenItems: 0,
+    });
+    state.resultsGetImpl = async () => ({
+      meetingId: MEETING_NEW,
+      isRecorder: true,
+      draft: null,
+      published: null,
+      items: [],
+      transcriptDraft: 0,
+      transcriptUnread: 0,
+      transcriptUnreadKey: '',
+    });
+
+    const mCapped = await mount(
+      <CrossMeetingRollup
+        slug="acme"
+        orgId="org-acme"
+        orgRole="member"
+        kind="party"
+        targetId={PARTY_1}
+        meetings={[
+          { meetingId: MEETING_NEW, title: 'Họp mới', startedAt: '2026-12-20T03:00:00.000Z', decisions: 0, openItems: 0 },
+          { meetingId: MEETING_OLD, title: 'Họp cũ', startedAt: '2026-11-01T03:00:00.000Z', decisions: 4, openItems: 0 },
+        ]}
+      />,
+    );
+    await click(mCapped.container.querySelector('[data-testid="cross-meeting-tab-decisions"]'));
+    expect(mCapped.container.querySelector('[data-testid="cross-meeting-rollup-empty"]')?.textContent).toContain('4 quyết định');
   });
 });
