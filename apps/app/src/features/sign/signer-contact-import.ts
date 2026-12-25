@@ -497,14 +497,15 @@ function inferHeaderlessMapping(
     usedCols.add(bestEmailCol);
   }
 
-  // 2. Score remaining columns for clear phone vs Vietnam MST (handling HCMC 03xxxxxxxx MSTs cleanly).
+  // 2. Score remaining columns for clear phone vs Vietnam MST (handling HCMC 03xxxxxxxx MSTs and 05/07/08/09 mobile prefixes).
   const colStats: Array<{
     col: number;
     nonEmpty: number;
     clearPhoneHits: number;
     anyPhoneHits: number;
     clearMstHits: number;
-    checksumMstHits: number;
+    mst03ChecksumHits: number;
+    phone03InvalidChecksumHits: number;
   }> = [];
 
   for (let c = 0; c < maxCols; c += 1) {
@@ -513,7 +514,8 @@ function inferHeaderlessMapping(
     let clearPhoneHits = 0;
     let anyPhoneHits = 0;
     let clearMstHits = 0;
-    let checksumMstHits = 0;
+    let mst03ChecksumHits = 0;
+    let phone03InvalidChecksumHits = 0;
 
     for (const row of sample) {
       const raw = (row[c] ?? '').trim();
@@ -533,19 +535,27 @@ function inferHeaderlessMapping(
         continue;
       }
 
+      // Vietnam 10-digit mobile prefixes 05/07/08/09 are always phone numbers, never enterprise MSTs.
+      if (/^0[5789]\d{8}$/.test(compactDigits)) {
+        clearPhoneHits += 1;
+        continue;
+      }
+
       if (mstCheck.valid && mstCheck.kind === 'branch') {
         clearMstHits += 1;
         continue;
       }
 
       if (mstCheck.valid && mstCheck.kind === 'enterprise') {
-        const isMobilePrefix = /^0[35789]\d{8}$/.test(compactDigits);
-        if (!isMobilePrefix) {
+        if (/^03\d{8}$/.test(compactDigits)) {
+          // 03xxxxxxxx is both HCMC tax code and Viettel mobile: classify by column majority checksum validity.
+          if (mstCheck.checksumValid === true) {
+            mst03ChecksumHits += 1;
+          } else {
+            phone03InvalidChecksumHits += 1;
+          }
+        } else {
           clearMstHits += 1;
-        } else if (mstCheck.checksumValid === true) {
-          checksumMstHits += 1;
-        } else if (validPhone) {
-          clearPhoneHits += 1;
         }
         continue;
       }
@@ -561,41 +571,45 @@ function inferHeaderlessMapping(
       clearPhoneHits,
       anyPhoneHits,
       clearMstHits,
-      checksumMstHits,
+      mst03ChecksumHits,
+      phone03InvalidChecksumHits,
     });
   }
 
-  // Assign clear phone column first (if one exists) so an adjacent HCMC 03xxxxxxxx column maps to MST.
+  // Assign clear phone column first (preferring leftmost column on ties).
   const bestClearPhone = [...colStats]
     .filter((s) => s.clearPhoneHits > 0)
-    .sort((a, b) => b.clearPhoneHits - a.clearPhoneHits || b.anyPhoneHits - a.anyPhoneHits)[0];
+    .sort((a, b) => b.clearPhoneHits - a.clearPhoneHits || b.anyPhoneHits - a.anyPhoneHits || a.col - b.col)[0];
   if (bestClearPhone) {
     mapping.phone = bestClearPhone.col;
     usedCols.add(bestClearPhone.col);
   }
 
-  // Assign MST column: prefer clear MSTs, or columns where every non-empty cell is a checksum-valid 03... MST.
+  // Assign MST column: prefer clear MSTs, or 03xxxxxxxx columns where strict majority pass mod-11 checksum
+  // (preferring rightmost column on ties so [name, email, phone, mst] stays ordered).
   const bestMst = [...colStats]
     .filter(
       (s) =>
         !usedCols.has(s.col) &&
-        (s.clearMstHits > 0 || (s.checksumMstHits > 0 && s.checksumMstHits === s.nonEmpty)),
+        (s.clearMstHits > 0 ||
+          (s.mst03ChecksumHits > 0 && s.mst03ChecksumHits > s.phone03InvalidChecksumHits)),
     )
     .sort(
       (a, b) =>
         b.clearMstHits - a.clearMstHits ||
-        b.checksumMstHits - a.checksumMstHits,
+        b.mst03ChecksumHits - a.mst03ChecksumHits ||
+        b.col - a.col,
     )[0];
   if (bestMst) {
     mapping.mst = bestMst.col;
     usedCols.add(bestMst.col);
   }
 
-  // Fallback phone column if no clear phone column was found earlier
+  // Fallback phone column if no clear phone column was found earlier (preferring leftmost column).
   if (mapping.phone === null) {
     const bestFallbackPhone = [...colStats]
       .filter((s) => !usedCols.has(s.col) && s.anyPhoneHits > 0)
-      .sort((a, b) => b.anyPhoneHits - a.anyPhoneHits)[0];
+      .sort((a, b) => b.anyPhoneHits - a.anyPhoneHits || a.col - b.col)[0];
     if (bestFallbackPhone) {
       mapping.phone = bestFallbackPhone.col;
       usedCols.add(bestFallbackPhone.col);
@@ -933,6 +947,17 @@ export function parseAndValidateSignerContacts(
   };
 }
 
+export function normalizePhoneForIdentity(phone: string | null | undefined): string {
+  const digits = (phone ?? '').replace(/\D/g, '');
+  if (digits.startsWith('0084') && digits.length >= 12) {
+    return `0${digits.slice(4)}`;
+  }
+  if (digits.startsWith('84') && digits.length >= 10) {
+    return `0${digits.slice(2)}`;
+  }
+  return digits;
+}
+
 export function buildImportedContactId(input: {
   readonly email: string | null;
   readonly phone: string | null;
@@ -941,7 +966,7 @@ export function buildImportedContactId(input: {
   if (input.email) {
     return `imported:email:${input.email.toLowerCase()}`;
   }
-  const phoneDigits = (input.phone ?? '').replace(/\D/g, '');
+  const phoneDigits = normalizePhoneForIdentity(input.phone);
   return `imported:phone:${phoneDigits}|${input.name.toLowerCase()}`;
 }
 

@@ -197,6 +197,27 @@ describe('signer-contact-import pure parser & Vietnam MST bulk validator', () =>
     expect(parsedHcmcWithPhone.rows[0]?.phone).toBe('0901234567');
     expect(parsedHcmcWithPhone.rows[0]?.mst).toBe('0312345673');
 
+    // Checksum-passing 09x mobile (0901234564) is always classified as phone, not MST
+    const mobilePassesChecksumWithMst = 'Cong Ty A\ta@example.com\t0901234564\t0312345673';
+    const parsedSwapped = parseAndValidateSignerContacts(mobilePassesChecksumWithMst);
+    expect(parsedSwapped.rows[0]?.phone).toBe('0901234564');
+    expect(parsedSwapped.rows[0]?.mst).toBe('0312345673');
+
+    const mobilePassesChecksumOnly = 'Cong Ty A\ta@example.com\t0901234564';
+    const parsedMobileOnly = parseAndValidateSignerContacts(mobilePassesChecksumOnly);
+    expect(parsedMobileOnly.rows[0]?.phone).toBe('0901234564');
+    expect(parsedMobileOnly.rows[0]?.mst).toBe('');
+
+    // Majority-valid 03 MST column with 1 checksum typo still maps to MST with warning
+    const hcmcWithOneTypo = [
+      'Cong Ty 1\tc1@example.com\t0312345673',
+      'Cong Ty 2\tc2@example.com\t0312345673',
+      'Cong Ty 3\tc3@example.com\t0312345679',
+    ].join('\n');
+    const parsedHcmcTypo = parseAndValidateSignerContacts(hcmcWithOneTypo);
+    expect(parsedHcmcTypo.columnMapping.mst).toBe(2);
+    expect(parsedHcmcTypo.rows[2]?.warnings.map((w) => w.code)).toContain('mst_checksum_warning');
+
     // "Số ĐT" Vietnamese header alias maps to phone
     const soDtCsv = 'Họ tên,Email,Số ĐT\nNguyen A,a@example.com,0901234567';
     const parsedSoDt = parseAndValidateSignerContacts(soDtCsv);
@@ -270,9 +291,9 @@ describe('signer-contact-import pure parser & Vietnam MST bulk validator', () =>
     expect(result.rows[3]?.status).toBe('duplicate');
     expect(result.rows[3]?.duplicateSource).toBe('existing');
 
-    // Phone-only duplicates are also flagged in preview
+    // Phone-only duplicates are also flagged in preview (normalizing +84 and 0 prefixes)
     const phoneOnlyDup = parseAndValidateSignerContacts(
-      'Name,Phone\nNguyen A,0901234567\nNguyen A,0901234567',
+      'Name,Phone\nNguyen A,0901234567\nNguyen A,+84 901 234 567',
     );
     expect(phoneOnlyDup.validCount).toBe(1);
     expect(phoneOnlyDup.duplicateCount).toBe(1);

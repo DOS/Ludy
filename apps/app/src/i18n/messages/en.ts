@@ -64323,7 +64323,7 @@ export const en = {
         importingButton: 'Importing contacts...',
         importSuccessNotice: 'Imported {added} contacts into this organization signer directory.',
         importPartialCapacityNotice: 'Imported {added} contacts; {skipped} skipped because the 500-contact limit was reached.',
-        contactBookFullError: 'Contact book reached the {max}-contact limit. Remove old entries before importing more.',
+        contactBookFullError: 'Contact book reached the {max}-contact limit for this organization.',
         importFailedError: 'Could not save imported contacts. Please try again.',
         abortedSessionNotice: 'Import stopped because the active organization or session changed.',
         fields: {

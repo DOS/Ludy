@@ -93,6 +93,7 @@ export function SignerContactImportModal({
   const userIdRef = useRef(normalizedUserId);
   userIdRef.current = normalizedUserId;
   const importSeqRef = useRef(0);
+  const fileReadSeqRef = useRef(0);
   const importingRef = useRef(false);
   const pinnedSessionIdRef = useRef<string | null | undefined>(undefined);
   const abortedSessionNoticeRef = useRef('');
@@ -119,6 +120,7 @@ export function SignerContactImportModal({
   // Reset modal draft and invalidate any in-flight import whenever org/user scope or open state changes (#12657).
   useEffect(() => {
     importSeqRef.current += 1;
+    fileReadSeqRef.current += 1;
     importingRef.current = false;
     pinnedSessionIdRef.current = undefined;
     setImporting(false);
@@ -219,23 +221,33 @@ export function SignerContactImportModal({
     }
 
     const seqAtStart = importSeqRef.current;
+    const fileSeqAtStart = (fileReadSeqRef.current += 1);
     const slugAtStart = orgSlugRef.current;
+    const userIdAtStart = userIdRef.current;
+
+    const isFileReadCurrent = (): boolean =>
+      mountedRef.current &&
+      openRef.current &&
+      importSeqRef.current === seqAtStart &&
+      fileReadSeqRef.current === fileSeqAtStart &&
+      orgSlugRef.current === slugAtStart &&
+      userIdRef.current === userIdAtStart;
 
     try {
       const buffer = await file.arrayBuffer();
       const content = new TextDecoder('utf-8', { fatal: true }).decode(buffer);
-      if (!mountedRef.current || !openRef.current) return;
-      if (importSeqRef.current !== seqAtStart || orgSlugRef.current !== slugAtStart) return;
+      if (!isFileReadCurrent()) return;
       setFileName(file.name);
       setRawText(content);
       setFilter('all');
     } catch {
-      if (!mountedRef.current || !openRef.current) return;
+      if (!isFileReadCurrent()) return;
       setFileError(t('fileReadError'));
     }
   };
 
   const handleClear = () => {
+    fileReadSeqRef.current += 1;
     setRawText('');
     setFileName(null);
     setFileError(null);
@@ -442,6 +454,7 @@ export function SignerContactImportModal({
               placeholder={t('pastePlaceholder')}
               className="min-h-28 font-mono text-xs [overflow-wrap:anywhere]"
               onChange={(event) => {
+                fileReadSeqRef.current += 1;
                 const nextValue = event.target.value;
                 if (nextValue.length > SIGNER_CONTACT_IMPORT_MAX_BYTES) {
                   setFileError(t('fileTooLargeError'));

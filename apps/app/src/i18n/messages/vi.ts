@@ -64356,7 +64356,7 @@ export const vi = {
         importingButton: 'Đang nhập danh bạ...',
         importSuccessNotice: 'Đã nhập {added} liên hệ vào danh bạ người ký của tổ chức này.',
         importPartialCapacityNotice: 'Đã nhập {added} liên hệ; bỏ qua {skipped} dòng do danh bạ đã đầy giới hạn 500 liên hệ.',
-        contactBookFullError: 'Danh bạ đã đạt giới hạn {max} liên hệ. Vui lòng dọn bớt trước khi nhập thêm.',
+        contactBookFullError: 'Danh bạ đã đạt giới hạn {max} liên hệ cho tổ chức này.',
         importFailedError: 'Không thể lưu danh bạ đã nhập. Vui lòng thử lại.',
         abortedSessionNotice: 'Đã dừng nhập vì tổ chức đang làm việc hoặc phiên đăng nhập đã thay đổi.',
         fields: {
