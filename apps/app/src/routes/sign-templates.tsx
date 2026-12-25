@@ -76,6 +76,7 @@ import type {
 import { SignTemplatePacketManager } from '../components/sign/sign-template-packet-manager.tsx';
 import { SignRecentTemplatesStrip } from '../components/sign/sign-recent-templates-strip.tsx';
 import { SignTemplateFilterBar } from '../components/sign/sign-template-filter-bar.tsx';
+import { TemplateLibraryInsightsStrip } from '../components/sign/template-library-insights-strip.tsx';
 import {
   SignTemplateHealthBadge,
   SignTemplateHealthCallout,
@@ -174,6 +175,11 @@ import {
   shouldPollTemplateList,
   summarizeLibraryHealth,
 } from '../features/sign/template-health.ts';
+import {
+  analyzeTemplateLibraryInsights,
+  filterTemplatesByInsight,
+  type TemplateInsightsFilter,
+} from '../features/sign/template-library-insights.ts';
 import { toast } from '../lib/toast.ts';
 
 type TemplateFilterTab = 'all' | 'active' | 'draft' | 'archived';
@@ -1720,6 +1726,7 @@ export function SignTemplatesPage() {
   const [searchQuery, setSearchQuery] = useState('');
   const [quickFilter, setQuickFilter] = useState<TemplateQuickFilter>('all');
   const [needsReviewOnly, setNeedsReviewOnly] = useState(false);
+  const [insightsFilter, setInsightsFilter] = useState<TemplateInsightsFilter>('all');
   const [healthNowMs, setHealthNowMs] = useState<number | null>(null);
   const [pendingStudioTemplateId, setPendingStudioTemplateId] = useState<string | null>(null);
   const [sortMode, setSortMode] = useState<TemplateSortMode>('newest');
@@ -1899,6 +1906,7 @@ export function SignTemplatesPage() {
     setSearchQuery('');
     setQuickFilter('all');
     setNeedsReviewOnly(false);
+    setInsightsFilter('all');
     setPendingStudioTemplateId(null);
     setSortMode('newest');
     setSelectedId(null);
@@ -2042,6 +2050,10 @@ export function SignTemplatesPage() {
     () => summarizeLibraryHealth(items, { nowMs: healthNowMs }),
     [items, healthNowMs],
   );
+  const libraryInsights = useMemo(
+    () => analyzeTemplateLibraryInsights(items, { nowMs: healthNowMs }),
+    [items, healthNowMs],
+  );
   // Detail pane evaluates exact per-role and required-signature health from full roles and fields.
   const selectedDetailHealth = useMemo(() => {
     if (!detail) return null;
@@ -2078,17 +2090,16 @@ export function SignTemplatesPage() {
         query: searchQuery,
         filter: quickFilter,
         sort: sortMode,
-        pinnedTemplateId: needsReviewOnly ? null : deepLinkTemplateId,
+        pinnedTemplateId: needsReviewOnly || insightsFilter !== 'all' ? null : deepLinkTemplateId,
       }),
-    [filterableItems, searchQuery, quickFilter, sortMode, deepLinkTemplateId, needsReviewOnly],
+    [filterableItems, searchQuery, quickFilter, sortMode, deepLinkTemplateId, needsReviewOnly, insightsFilter],
   );
-  const visibleItems = useMemo(
-    () =>
-      needsReviewOnly
-        ? filterTemplatesNeedingReview(baseVisibleItems, libraryHealth.healthById)
-        : baseVisibleItems,
-    [baseVisibleItems, needsReviewOnly, libraryHealth.healthById],
-  );
+  const visibleItems = useMemo(() => {
+    const afterReview = needsReviewOnly
+      ? filterTemplatesNeedingReview(baseVisibleItems, libraryHealth.healthById)
+      : baseVisibleItems;
+    return filterTemplatesByInsight(afterReview, insightsFilter, libraryInsights);
+  }, [baseVisibleItems, needsReviewOnly, libraryHealth.healthById, insightsFilter, libraryInsights]);
   const quickMatch = useMemo(
     () => suggestTemplateQuickMatch(filterableItems, searchQuery),
     [filterableItems, searchQuery],
@@ -2389,6 +2400,7 @@ export function SignTemplatesPage() {
       setSearchQuery(nextFilters.searchQuery);
       setQuickFilter('all');
       setNeedsReviewOnly(false);
+      setInsightsFilter('all');
       setSelectedId(res.templateId);
       await invalidateTemplates(res.templateId);
       if (!isSameActiveOrgContext(vars.capturedSlug)) return;
@@ -3582,6 +3594,7 @@ export function SignTemplatesPage() {
                 setSearchQuery(nextFilters.searchQuery);
                 setQuickFilter('all');
                 setNeedsReviewOnly(false);
+                setInsightsFilter('all');
                 setSelectedId(res.templateId);
                 await invalidateTemplates(res.templateId);
               }}
@@ -3618,7 +3631,10 @@ export function SignTemplatesPage() {
             pendingCreatedIdRef.current = null;
             setTab(next as TemplateFilterTab);
             setQuickFilter('all');
-            if (next === 'archived') setNeedsReviewOnly(false);
+            if (next === 'archived') {
+              setNeedsReviewOnly(false);
+              setInsightsFilter('all');
+            }
           }}
           className="w-full sm:w-auto"
         >
@@ -3644,6 +3660,7 @@ export function SignTemplatesPage() {
               setSearchQuery(nextFilters.searchQuery);
               setQuickFilter('all');
               setNeedsReviewOnly(false);
+              setInsightsFilter('all');
               setSelectedId(res.templateId);
               await invalidateTemplates(res.templateId);
             }}
@@ -3662,6 +3679,7 @@ export function SignTemplatesPage() {
               setSearchQuery(nextFilters.searchQuery);
               setQuickFilter('all');
               setNeedsReviewOnly(false);
+              setInsightsFilter('all');
               setSelectedId(templateId);
               await invalidateTemplates(templateId);
             }}
@@ -3696,6 +3714,7 @@ export function SignTemplatesPage() {
               setSearchQuery(nextFilters.searchQuery);
               setQuickFilter('all');
               setNeedsReviewOnly(false);
+              setInsightsFilter('all');
               setSelectedId(res.templateId);
               await invalidateTemplates(res.templateId);
             }}
@@ -3717,6 +3736,7 @@ export function SignTemplatesPage() {
               setSearchQuery(nextFilters.searchQuery);
               setQuickFilter('all');
               setNeedsReviewOnly(false);
+              setInsightsFilter('all');
               setSelectedId(templateId);
               await invalidateTemplates(templateId);
             }}
@@ -3726,6 +3746,29 @@ export function SignTemplatesPage() {
               }
             }}
           />
+          {tab !== 'archived' ? (
+            <TemplateLibraryInsightsStrip
+              insights={libraryInsights}
+              activeFilter={insightsFilter}
+              onFilterChange={(next) => {
+                setInsightsFilter(next);
+                if (next !== 'all') {
+                  if (quickFilter === 'archived') setQuickFilter('all');
+                }
+              }}
+              onSelectTemplate={(templateId) => {
+                pendingCreatedIdRef.current = null;
+                setPendingStudioTemplateId(null);
+                setSelectedId(templateId);
+                if (!visibleItems.some((item) => item.id === templateId)) {
+                  setQuickFilter('all');
+                  setNeedsReviewOnly(false);
+                  setInsightsFilter('all');
+                  setSearchQuery('');
+                }
+              }}
+            />
+          ) : null}
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-[300px_minmax(0,1fr)]">
           <div className="min-w-0 space-y-2">
             <SignRecentTemplatesStrip
@@ -3738,6 +3781,7 @@ export function SignTemplatesPage() {
                 if (!visibleItems.some((item) => item.id === templateId)) {
                   setQuickFilter('all');
                   setNeedsReviewOnly(false);
+                  setInsightsFilter('all');
                   setSearchQuery('');
                 }
               }}
@@ -3750,7 +3794,10 @@ export function SignTemplatesPage() {
               filter={quickFilter}
               onFilterChange={(next) => {
                 setQuickFilter(next);
-                if (next === 'archived') setNeedsReviewOnly(false);
+                if (next === 'archived') {
+                  setNeedsReviewOnly(false);
+                  setInsightsFilter('all');
+                }
               }}
               sort={sortMode}
               onSortChange={(next) => {
@@ -3767,6 +3814,7 @@ export function SignTemplatesPage() {
                 if (!visibleItems.some((item) => item.id === templateId)) {
                   setQuickFilter('all');
                   setNeedsReviewOnly(false);
+                  setInsightsFilter('all');
                   setSearchQuery('');
                 }
               }}
@@ -3774,6 +3822,7 @@ export function SignTemplatesPage() {
                 setSearchQuery('');
                 setQuickFilter('all');
                 setNeedsReviewOnly(false);
+                setInsightsFilter('all');
               }}
               resetKey={slug}
             />
@@ -3794,6 +3843,7 @@ export function SignTemplatesPage() {
               resetKey={slug}
             />
             {needsReviewOnly &&
+            insightsFilter === 'all' &&
             visibleItems.length === 0 &&
             searchQuery.trim().length === 0 &&
             quickFilter === 'all' ? (
@@ -3803,6 +3853,29 @@ export function SignTemplatesPage() {
                   needsReviewChipRef.current?.focus();
                 }}
               />
+            ) : null}
+            {insightsFilter !== 'all' &&
+            visibleItems.length === 0 &&
+            searchQuery.trim().length === 0 &&
+            quickFilter === 'all' ? (
+              <div
+                data-testid="sign-tpl-insights-empty-state"
+                className="flex flex-col items-start gap-2 rounded-lg border border-border bg-muted/20 p-3 text-xs text-muted-foreground"
+              >
+                <p className="[overflow-wrap:anywhere]">{tSign('templateFilters.emptyTitle')}</p>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="min-h-11"
+                  onClick={() => {
+                    setInsightsFilter('all');
+                    setNeedsReviewOnly(false);
+                  }}
+                >
+                  {tSign('templateFilters.resetButton')}
+                </Button>
+              </div>
             ) : null}
             <div className="space-y-1.5">
             {visibleItems.map((item) => {
@@ -5221,6 +5294,7 @@ export function SignTemplatesPage() {
           setSearchQuery(nextFilters.searchQuery);
           setQuickFilter('all');
           setNeedsReviewOnly(false);
+          setInsightsFilter('all');
           setSelectedId(newTemplateId);
           if (shownDetailId === newTemplateId) {
             pendingDetailFocusIdRef.current = null;
@@ -5475,6 +5549,7 @@ export function SignTemplatesPage() {
             setSearchQuery(nextFilters.searchQuery);
             setQuickFilter('all');
             setNeedsReviewOnly(false);
+            setInsightsFilter('all');
             setSelectedId(res.templateId);
             await invalidateTemplates(res.templateId);
           }}
@@ -5505,6 +5580,7 @@ export function SignTemplatesPage() {
             setSearchQuery(nextFilters.searchQuery);
             setQuickFilter('all');
             setNeedsReviewOnly(false);
+            setInsightsFilter('all');
             setSelectedId(templateId);
             await invalidateTemplates(templateId);
           }}

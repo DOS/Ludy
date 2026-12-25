@@ -338,6 +338,10 @@ const PUBLIC: Record<string, string> = {
 // here first, in a PR of its own; the PR that adds the route moves it into PUBLIC. A route here may be public and may
 // not exist yet; the stale-list check below skips it, and nothing else does.
 const PENDING: Record<string, string> = {
+  '/api/payment-collection/:provider/webhook/:hookKey':
+    'Wave 25-1 (#12908, Step 0 #12907): Tingee live payment collection signed webhook at per-connection :hookKey address (mirrors /api/bank-feed/:provider/webhook/:hookKey: per-IP rate limit, 16 KB cap, SHA-256 hookKey lookup via API-only definer checking org_app_on(finance) + billing entitlement -> opaque 404, zero broker.open in API edge; worker verifies HMAC-SHA512 + +/-5 min replay window)',
+  '/api/payment-collection/:provider/webhook/:orgId':
+    'Wave 25-1 (#12908, Step 0 #12907): sandbox-only payment collection webhook route (dev/tests only, raw-body HMAC-SHA512 + +/-5 min replay window, per-IP rate limit, 16 KB cap, never opens live org credentials)',
 };
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 

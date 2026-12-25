@@ -501,7 +501,7 @@ const BANK_FEED_PROVIDER_ID = /^bank_[a-z0-9_]{1,27}$/;
 // How many days back a provider's first pull reaches (the adapters' own windows: packages/bank-feed tingee.ts FIRST_PULL_DAYS, the
 // sandbox's SANDBOX_FIRST_DAYS). A cut-over day (#4218) earlier than that would skip file lines the feed never fetches, so the
 // earliest day an owner may name is today (Vietnam) minus these days.
-export const BANK_FEED_FIRST_PULL_DAYS: Readonly<Record<string, number>> = { bank_sandbox: 7, bank_tingee: 31, bank_sepay: 31 };
+export const BANK_FEED_FIRST_PULL_DAYS: Readonly<Record<string, number>> = { bank_sandbox: 7, bank_tingee: 31, bank_sepay: 31, bank_wise: 31, bank_stripe: 31 };
 
 export const isBankFeedProviderId = (provider: string): boolean => BANK_FEED_PROVIDER_ID.test(provider);
 

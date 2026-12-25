@@ -1,14 +1,20 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
-# Ludy eSign Benchmark vs Top 4 Vietnam & Top 7 Global Platforms (2026-12-25, v33)
+# Ludy eSign Benchmark vs Top 4 Vietnam & Top 7 Global Platforms (2026-12-25, v34)
 
-Status: updated competitive capability benchmark and **honest gap analysis** as of `2026-12-25` (Epic [#3318](https://github.com/DOS/Ludy/issues/3318), Plan [#3319](https://github.com/DOS/Ludy/issues/3319); Vietnamese edition: [esign-competitors-and-ai-2026.vi.md](esign-competitors-and-ai-2026.vi.md); Vietnam legal reference: [esign-vietnam-legal-2026.md](esign-vietnam-legal-2026.md)). Supersedes `v32` (`#12858`), restructuring the benchmark into two clean executive matrices separating **Top 4 Vietnam** and **Top 7 Global** competitors.
+Status: updated competitive capability benchmark and **honest gap analysis** as of `2026-12-25` (Epic [#3318](https://github.com/DOS/Ludy/issues/3318), Plan [#3319](https://github.com/DOS/Ludy/issues/3319), Issue [#12913](https://github.com/DOS/Ludy/issues/12913); Vietnamese edition: [esign-competitors-and-ai-2026.vi.md](esign-competitors-and-ai-2026.vi.md); Vietnam legal reference: [esign-vietnam-legal-2026.md](esign-vietnam-legal-2026.md)). Supersedes `v33` (PR [#12885](https://github.com/DOS/Ludy/pull/12885), `e87429a3a7`), preserving the clean two-matrix format separating **Top 4 Vietnam** and **Top 7 Global** competitors while recording all 6/6 Wave 50 shipped slices (`#12858`-`#12863`).
 
 ---
 
 ## 1. Current Shipped Position of Ludy eSign (`2026-12-25`)
 
 - **100% LIVE on Production (`v0.3.98` / Batch 98, `api.ludy.vn/version` `48e022105d`, `/readyz` `ready: true`, `migrationsMissing: []`, `ludy.vn/esign` HTTP 200):** all of **Waves 1 through 47 (Slices `1-158`)**, backed by `48` `ludy_sign.*` tables and `28` metered `Vy` AI capabilities with 100% AI-off deterministic parity.
-- **Merged to `dev` (`ready-for-prod`, awaiting Batch 99):** full **Wave 48 (Slices `159-163`, `#12779`-`#12783`)**, **Wave 49 (Slices `164-168`, `#12809`-`#12814`)**, and 4/6 of **Wave 50** (`#12858` `v32` Docs, `#12861` Per-Signer Delivery Health Card, `#12862` Prepare Studio Field Duplication & Copy-to-Next-Page, `#12863` Wave 49 QA Suite).
+- **Merged to `dev` (`ready-for-prod`, awaiting Batch 99):** full **Wave 48 (Slices `159-163`, `#12779`-`#12783`)**, **Wave 49 (Slices `164-168`, `#12809`-`#12814`)**, and all **6/6 of Wave 50 (Slices `169-173`)**:
+  - [#12858](https://github.com/DOS/Ludy/issues/12858) (PR [#12868](https://github.com/DOS/Ludy/pull/12868), `65ab4fc4f0`): Wave 49 `v32` Docs Sync (followed by `v33` matrix refresh PR [#12885](https://github.com/DOS/Ludy/pull/12885), `e87429a3a7`)
+  - [#12859](https://github.com/DOS/Ludy/issues/12859) (PR [#12875](https://github.com/DOS/Ludy/pull/12875), `5c87061a83`): Wave 50A Signer Contact Book CSV/TSV Import & Vietnam MST Bulk Validator
+  - [#12860](https://github.com/DOS/Ludy/issues/12860) (PR [#12869](https://github.com/DOS/Ludy/pull/12869), `5a92ceb16a`): Wave 50B Completed Envelope Post-Sign Handover Checklist & Email/Zalo Composer
+  - [#12861](https://github.com/DOS/Ludy/issues/12861) (PR [#12867](https://github.com/DOS/Ludy/pull/12867), `9cbbe782bc`): Wave 50C Per-Signer Delivery Channel & Signing Link Health Card
+  - [#12862](https://github.com/DOS/Ludy/issues/12862) (PR [#12866](https://github.com/DOS/Ludy/pull/12866), `d41c17238f`): Wave 50D Prepare Studio Field Duplication & Copy-to-Next-Page Helper
+  - [#12863](https://github.com/DOS/Ludy/issues/12863) (PR [#12871](https://github.com/DOS/Ludy/pull/12871), `39f81cff1c`): Wave 50E Wave 49 Cross-Feature Regression & `375px` Mobile QA Suite
 - **Two-Layer Signing Architecture for Vietnam SMEs:**
   1. **Default Free Personal Layer (`0 VND`/seat):** every Ludy member has a built-in Ludy eSign personal signature profile (drawn/uploaded signature, 1-click initial all pages, saved title and department), sealed with tamper-evident `SHA-256`, timestamps, and a full audit certificate (equivalent to DocuSign/Documenso).
   2. **Optional Public CA Layer (Remote Signing):** supports both organization-level CA (`Slice 2c`) and per-member personal Remote Signing CA (`Wave 43-CA`, `#12483`, `ludy_sign.member_ca_connection`), currently LIVE in Sandbox mode and ready to flip live once official CA partner contracts and legal review ([#62](https://github.com/DOS/Ludy/issues/62)) are signed off.

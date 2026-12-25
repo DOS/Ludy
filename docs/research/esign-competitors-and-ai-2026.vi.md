@@ -1,14 +1,20 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
-# Đối sánh Ludy eSign với Top 4 Việt Nam & Top 7 Global (2026-12-25, v33)
+# Đối sánh Ludy eSign với Top 4 Việt Nam & Top 7 Global (2026-12-25, v34)
 
-Trạng thái: tài liệu đối sánh năng lực và **phân tích trung thực những điểm còn thiếu** cập nhật `2026-12-25` (Epic [#3318](https://github.com/DOS/Ludy/issues/3318), Kế hoạch [#3319](https://github.com/DOS/Ludy/issues/3319); bản tiếng Anh: [esign-competitors-and-ai-2026.md](esign-competitors-and-ai-2026.md); pháp lý VN: [esign-vietnam-legal-2026.md](esign-vietnam-legal-2026.md)). Thay thế bản `v32` (`#12858`), tách riêng 2 bảng đối sánh gọn rõ giữa **Top 4 Việt Nam** và **Top 7 Global**.
+Trạng thái: tài liệu đối sánh năng lực và **phân tích trung thực những điểm còn thiếu** cập nhật `2026-12-25` (Epic [#3318](https://github.com/DOS/Ludy/issues/3318), Kế hoạch [#3319](https://github.com/DOS/Ludy/issues/3319), Issue [#12913](https://github.com/DOS/Ludy/issues/12913); bản tiếng Anh: [esign-competitors-and-ai-2026.md](esign-competitors-and-ai-2026.md); pháp lý VN: [esign-vietnam-legal-2026.md](esign-vietnam-legal-2026.md)). Thay thế bản `v33` (PR [#12885](https://github.com/DOS/Ludy/pull/12885), `e87429a3a7`), giữ nguyên định dạng 2 bảng đối sánh gọn rõ giữa **Top 4 Việt Nam** và **Top 7 Global** đồng thời cập nhật đủ 6/6 hạng mục Wave 50 đã merge (`#12858`-`#12863`).
 
 ---
 
 ## 1. Vị thế thực tế của Ludy eSign (`2026-12-25`)
 
 - **Đang chạy thật 100% LIVE trên Production (`v0.3.98` / Batch 98, `api.ludy.vn/version` `48e022105d`, `/readyz` `ready: true`, `migrationsMissing: []`, `ludy.vn/esign` HTTP 200):** trọn bộ **Wave 1 đến Wave 47 (Slices `1-158`)** cùng `48` bảng `ludy_sign.*` và `28` tính năng AI `Vy` có đồng hồ chi phí (tắt AI vẫn chạy 100%).
-- **Đã merge vào `dev` (`ready-for-prod`, chờ Batch 99):** trọn bộ **Wave 48 (Slices `159-163`, `#12779`-`#12783`)**, **Wave 49 (Slices `164-168`, `#12809`-`#12814`)**, và 4/6 hạng mục **Wave 50** (`#12858` `v32` Docs, `#12861` Thẻ theo dõi kênh gửi & sức khỏe link ký, `#12862` Nhân bản ô ký & chép sang trang sau, `#12863` Bộ QA Wave 49).
+- **Đã merge vào `dev` (`ready-for-prod`, chờ Batch 99):** trọn bộ **Wave 48 (Slices `159-163`, `#12779`-`#12783`)**, **Wave 49 (Slices `164-168`, `#12809`-`#12814`)**, và đủ **6/6 hạng mục Wave 50 (Slices `169-173`)**:
+  - [#12858](https://github.com/DOS/Ludy/issues/12858) (PR [#12868](https://github.com/DOS/Ludy/pull/12868), `65ab4fc4f0`): Đồng bộ tài liệu Wave 49 `v32` (kèm bản làm mới bảng `v33` PR [#12885](https://github.com/DOS/Ludy/pull/12885), `e87429a3a7`)
+  - [#12859](https://github.com/DOS/Ludy/issues/12859) (PR [#12875](https://github.com/DOS/Ludy/pull/12875), `5c87061a83`): Wave 50A Nhập sổ danh bạ người ký CSV/TSV & Kiểm tra MST Việt Nam hàng loạt
+  - [#12860](https://github.com/DOS/Ludy/issues/12860) (PR [#12869](https://github.com/DOS/Ludy/pull/12869), `5a92ceb16a`): Wave 50B Bảng kiểm bàn giao sau ký & Trình soạn tin Email/Zalo cho hồ sơ hoàn tất
+  - [#12861](https://github.com/DOS/Ludy/issues/12861) (PR [#12867](https://github.com/DOS/Ludy/pull/12867), `9cbbe782bc`): Wave 50C Thẻ theo dõi kênh gửi & sức khỏe đường dẫn ký theo từng người ký
+  - [#12862](https://github.com/DOS/Ludy/issues/12862) (PR [#12866](https://github.com/DOS/Ludy/pull/12866), `d41c17238f`): Wave 50D Nhân bản ô ký & Chép sang trang sau trong Prepare Studio
+  - [#12863](https://github.com/DOS/Ludy/issues/12863) (PR [#12871](https://github.com/DOS/Ludy/pull/12871), `39f81cff1c`): Wave 50E Bộ kiểm thử hồi quy liên tính năng Wave 49 & Hoàn thiện di động `375px`
 - **Mô hình ký 2 lớp cho nhân viên và doanh nghiệp SME:**
   1. **Lớp mặc định miễn phí (`0 đ`/ghế):** mỗi thành viên Ludy có sẵn chữ ký cá nhân Ludy eSign (chữ ký tay/ảnh, ký nháy 1 chạm, chức danh, phòng ban), niêm phong PDF bằng `SHA-256` + dấu thời gian + chứng thư kiểm toán đầy đủ (giá trị tương đương DocuSign/Documenso).
   2. **Lớp tùy chọn gắn chữ ký số công cộng VN (CA):** hỗ trợ cả CA tổ chức (`Slice 2c`) và CA cá nhân riêng từng thành viên (`Wave 43-CA`, `#12483`, `ludy_sign.member_ca_connection`), hiện đang chạy chế độ Sandbox LIVE và sẵn sàng bật thật khi hoàn tất hợp đồng đối tác CA và rà soát pháp lý ([#62](https://github.com/DOS/Ludy/issues/62)).

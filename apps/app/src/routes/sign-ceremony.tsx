@@ -20,6 +20,7 @@ import { CeremonyPricingTableField } from '../components/sign/ceremony-pricing-t
 import { CeremonyMissingFieldsGuard } from '../components/sign/ceremony-missing-fields-guard.tsx';
 import { CeremonyDraftPreviewDialog } from '../components/sign/ceremony-draft-preview-dialog.tsx';
 import { CeremonyDraftRestoreBanner } from '../components/sign/ceremony-draft-restore-banner.tsx';
+import { CeremonyDraftResumeBanner } from '../components/sign/ceremony-draft-resume-banner.tsx';
 import { CeremonyPreSignSummaryCard } from '../components/sign/ceremony-pre-sign-summary-card.tsx';
 import { SignerPreSignChecklistBar } from '../components/sign/signer-presign-checklist-bar.tsx';
 import { SignCeremonyStepper } from '../components/sign/SignCeremonyStepper.tsx';
@@ -81,6 +82,15 @@ import {
   clearDirectHandoffReceiptMeta,
   consumeDirectHandoffReceiptMeta,
 } from '../features/sign/post-sign-receipt.ts';
+import {
+  CEREMONY_SESSION_DRAFT_DEBOUNCE_MS,
+  clearCeremonySessionDraft,
+  isCeremonySessionDraftAllowed,
+  loadCeremonySessionDraft,
+  resolveCeremonyDraftResumePlan,
+  saveCeremonySessionDraft,
+  type CeremonySessionDraftRecord,
+} from '../features/sign/ceremony-draft-autosave.ts';
 import {
   SIGN_ATTACHMENT_MAX_BYTES,
   parsePricingTableConfigOption,
@@ -747,6 +757,7 @@ interface CeremonyViewError {
 export function SignCeremonyPage() {
   const t = useTranslations('sign.ceremony');
   const tDraft = useTranslations('sign.ceremonyDraft');
+  const tSessionDraft = useTranslations('sign.ceremony.draftResume');
   const tQr = useTranslations('sign.qrHandoff');
   const tComments = useTranslations('sign.comments');
 
@@ -864,9 +875,12 @@ export function SignCeremonyPage() {
     record: CeremonyDraftRecord;
     restorableCount: number;
   } | null>(null);
+  const [pendingSessionDraft, setPendingSessionDraft] = useState<CeremonySessionDraftRecord | null>(null);
+  const [deviceDraftChecked, setDeviceDraftChecked] = useState(false);
   const [draftAutosaveArmed, setDraftAutosaveArmed] = useState(false);
 
   const draftAutosaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const sessionDraftAutosaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const fieldCardRefs = useRef<Record<string, HTMLElement | null>>({});
   const overlayFieldRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const qrButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -882,7 +896,13 @@ export function SignCeremonyPage() {
       clearTimeout(draftAutosaveTimerRef.current);
       draftAutosaveTimerRef.current = null;
     }
+    if (sessionDraftAutosaveTimerRef.current !== null) {
+      clearTimeout(sessionDraftAutosaveTimerRef.current);
+      sessionDraftAutosaveTimerRef.current = null;
+    }
     setPendingDraft(null);
+    setPendingSessionDraft(null);
+    setDeviceDraftChecked(false);
     setDraftAutosaveArmed(false);
     setQrOpen(false);
     setQrPollTimedOut(false);
@@ -974,13 +994,17 @@ export function SignCeremonyPage() {
         inPersonModeRef.current = true;
         setInPersonMode(true);
         void clearCeremonyDraft(activeToken);
+        clearCeremonySessionDraft(activeToken);
         setPendingDraft(null);
+        setPendingSessionDraft(null);
         setDraftAutosaveArmed(false);
       }
       setViewState(view);
       if (isTerminalCeremonyViewState(view)) {
         void clearCeremonyDraft(activeToken);
+        clearCeremonySessionDraft(activeToken);
         setPendingDraft(null);
+        setPendingSessionDraft(null);
         setDraftAutosaveArmed(false);
       }
       const keepPortalToken =
@@ -1046,26 +1070,50 @@ export function SignCeremonyPage() {
           isApproverCeremony: isApproverCeremonyMode(view),
           inPersonIsolated: isInPersonCeremonyIsolated(),
         });
+        const sessionDraftAllowedForView = isCeremonySessionDraftAllowed({
+          isInPerson: Boolean(inPersonModeRef.current || view.inPerson),
+          inPersonMode: inPersonModeRef.current,
+          isApproverCeremony: isApproverCeremonyMode(view),
+          inPersonIsolated: isInPersonCeremonyIsolated(),
+        });
+        if (sessionDraftAllowedForView) {
+          const sessionRecord = loadCeremonySessionDraft(activeToken, {
+            isInPerson: Boolean(view.inPerson),
+            inPersonMode: inPersonModeRef.current,
+            isApproverCeremony: isApproverCeremonyMode(view),
+          });
+          setPendingSessionDraft(sessionRecord);
+        } else {
+          setPendingSessionDraft(null);
+        }
         if (draftAllowedForView) {
+          setDeviceDraftChecked(false);
           void loadCeremonyDraft(activeToken, {
             isInPerson: Boolean(view.inPerson),
             inPersonMode: inPersonModeRef.current,
             isApproverCeremony: isApproverCeremonyMode(view),
-          }).then((record) => {
-            if (requestGenRef.current !== requestId) return;
-            if (!record) {
-              setPendingDraft(null);
-              return;
-            }
-            const preview = filterRestorableDraftAnswers(record, view.fields);
-            if (preview.restoredFieldCount > 0) {
-              setPendingDraft({ record, restorableCount: preview.restoredFieldCount });
-            } else {
-              setPendingDraft(null);
-            }
-          });
+          })
+            .then((record) => {
+              if (requestGenRef.current !== requestId) return;
+              if (!record) {
+                setPendingDraft(null);
+                return;
+              }
+              const preview = filterRestorableDraftAnswers(record, view.fields);
+              if (preview.restoredFieldCount > 0) {
+                setPendingDraft({ record, restorableCount: preview.restoredFieldCount });
+              } else {
+                setPendingDraft(null);
+              }
+            })
+            .finally(() => {
+              if (requestGenRef.current === requestId) {
+                setDeviceDraftChecked(true);
+              }
+            });
         } else {
           setPendingDraft(null);
+          setDeviceDraftChecked(true);
           setDraftAutosaveArmed(false);
         }
         setLoadingPdf(true);
@@ -1331,18 +1379,40 @@ export function SignCeremonyPage() {
         clearTimeout(draftAutosaveTimerRef.current);
         draftAutosaveTimerRef.current = null;
       }
+      if (sessionDraftAutosaveTimerRef.current !== null) {
+        clearTimeout(sessionDraftAutosaveTimerRef.current);
+        sessionDraftAutosaveTimerRef.current = null;
+      }
       setPendingDraft(null);
+      setPendingSessionDraft(null);
       setDraftAutosaveArmed(false);
       void clearCeremonyDraft(token);
+      clearCeremonySessionDraft(token);
     }
   }, [token, isInPersonForDraft, viewState]);
+
+  const activeDraftResumePlan = useMemo(() => {
+    if (!draftAllowed || !deviceDraftChecked || viewState?.state !== 'ready') return null;
+    return resolveCeremonyDraftResumePlan({
+      sessionDraft: pendingSessionDraft,
+      deviceDraft: pendingDraft?.record ?? null,
+      viewFields: viewState.fields,
+    });
+  }, [draftAllowed, deviceDraftChecked, pendingSessionDraft, pendingDraft, viewState]);
 
   useEffect(() => {
     if (draftAutosaveTimerRef.current !== null) {
       clearTimeout(draftAutosaveTimerRef.current);
       draftAutosaveTimerRef.current = null;
     }
-    if (!draftAllowed || !draftAutosaveArmed || pendingDraft !== null || !token || viewState?.state !== 'ready') {
+    if (
+      !draftAllowed ||
+      !deviceDraftChecked ||
+      !draftAutosaveArmed ||
+      activeDraftResumePlan !== null ||
+      !token ||
+      viewState?.state !== 'ready'
+    ) {
       return;
     }
     const activeToken = token;
@@ -1364,8 +1434,9 @@ export function SignCeremonyPage() {
     };
   }, [
     draftAllowed,
+    deviceDraftChecked,
     draftAutosaveArmed,
-    pendingDraft,
+    activeDraftResumePlan,
     token,
     viewState,
     answers,
@@ -1374,20 +1445,99 @@ export function SignCeremonyPage() {
     isApproverCeremony,
   ]);
 
-  const handleRestoreDraft = useCallback(() => {
-    if (!pendingDraft || viewState?.state !== 'ready') return;
-    setAnswers((prev) => filterRestorableDraftAnswers(pendingDraft.record, viewState.fields, prev).answers);
+  useEffect(() => {
+    if (sessionDraftAutosaveTimerRef.current !== null) {
+      clearTimeout(sessionDraftAutosaveTimerRef.current);
+      sessionDraftAutosaveTimerRef.current = null;
+    }
+    if (
+      !draftAllowed ||
+      !deviceDraftChecked ||
+      !draftAutosaveArmed ||
+      activeDraftResumePlan !== null ||
+      !token ||
+      viewState?.state !== 'ready'
+    ) {
+      return;
+    }
+    const activeToken = token;
+    const fieldsSnapshot = viewState.fields;
+    const persistNow = () => {
+      saveCeremonySessionDraft(activeToken, answers, {
+        fields: fieldsSnapshot,
+        isInPerson: isInPersonForDraft,
+        inPersonMode,
+        isApproverCeremony,
+      });
+    };
+    sessionDraftAutosaveTimerRef.current = setTimeout(() => {
+      sessionDraftAutosaveTimerRef.current = null;
+      persistNow();
+    }, CEREMONY_SESSION_DRAFT_DEBOUNCE_MS);
+    const handlePageHide = () => {
+      persistNow();
+    };
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('pagehide', handlePageHide);
+    }
+    return () => {
+      if (sessionDraftAutosaveTimerRef.current !== null) {
+        clearTimeout(sessionDraftAutosaveTimerRef.current);
+        sessionDraftAutosaveTimerRef.current = null;
+      }
+      if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+        window.removeEventListener('pagehide', handlePageHide);
+      }
+    };
+  }, [
+    draftAllowed,
+    deviceDraftChecked,
+    draftAutosaveArmed,
+    activeDraftResumePlan,
+    token,
+    viewState,
+    answers,
+    isInPersonForDraft,
+    inPersonMode,
+    isApproverCeremony,
+  ]);
+
+  const handleRestoreSessionDraft = useCallback(() => {
+    if (!activeDraftResumePlan || activeDraftResumePlan.source !== 'session' || viewState?.state !== 'ready') return;
+    setAnswers((prev) => activeDraftResumePlan.apply(prev).answers);
+    setPendingSessionDraft(null);
     setPendingDraft(null);
     setDraftAutosaveArmed(true);
     setSubmitError(null);
-    toast(tDraft('restoredToast', { count: String(pendingDraft.restorableCount) }));
-  }, [pendingDraft, viewState, tDraft]);
+    toast(tSessionDraft('restoredToast', { count: String(activeDraftResumePlan.restorableCount) }));
+  }, [activeDraftResumePlan, viewState, tSessionDraft]);
+
+  const handleDiscardSessionDraft = useCallback(() => {
+    if (token) {
+      clearCeremonySessionDraft(token);
+    }
+    setPendingSessionDraft(null);
+    setDraftAutosaveArmed(false);
+    toast(tSessionDraft('discardedToast'));
+  }, [token, tSessionDraft]);
+
+  const handleRestoreDraft = useCallback(() => {
+    if (!activeDraftResumePlan || activeDraftResumePlan.source !== 'device' || viewState?.state !== 'ready') return;
+    setAnswers((prev) => activeDraftResumePlan.apply(prev).answers);
+    setPendingDraft(null);
+    setPendingSessionDraft(null);
+    setDraftAutosaveArmed(true);
+    setSubmitError(null);
+    toast(tDraft('restoredToast', { count: String(activeDraftResumePlan.restorableCount) }));
+  }, [activeDraftResumePlan, viewState, tDraft]);
 
   const handleDiscardDraft = useCallback(() => {
     if (token) {
       void clearCeremonyDraft(token);
+      clearCeremonySessionDraft(token);
     }
     setPendingDraft(null);
+    setPendingSessionDraft(null);
     setDraftAutosaveArmed(false);
     toast(tDraft('discardedToast'));
   }, [token, tDraft]);
@@ -1680,7 +1830,9 @@ export function SignCeremonyPage() {
             forgetSignToken();
           }
           void clearCeremonyDraft(token);
+          clearCeremonySessionDraft(token);
           setPendingDraft(null);
+          setPendingSessionDraft(null);
           setDraftAutosaveArmed(false);
           toast(t(isApproverCeremony ? 'approverSubmitSuccessToast' : 'submitSuccessToast'));
           const nextEnvelopeStatus =
@@ -1765,7 +1917,9 @@ export function SignCeremonyPage() {
       const wasInPerson = Boolean(inPersonMode || viewState.inPerson);
       forgetSignToken();
       void clearCeremonyDraft(token);
+      clearCeremonySessionDraft(token);
       setPendingDraft(null);
+      setPendingSessionDraft(null);
       setDraftAutosaveArmed(false);
       setDeclineOpen(false);
       toast(t(isApproverCeremony ? 'approverDeclineSuccessToast' : 'declineSuccessToast'));
@@ -1828,7 +1982,9 @@ export function SignCeremonyPage() {
       });
       forgetSignToken();
       void clearCeremonyDraft(token);
+      clearCeremonySessionDraft(token);
       setPendingDraft(null);
+      setPendingSessionDraft(null);
       setDraftAutosaveArmed(false);
       setDelegateOpen(false);
       toast(t('delegateSuccessToast'));
@@ -1945,7 +2101,9 @@ export function SignCeremonyPage() {
         if (isTerminalCeremonyViewState(nextView)) {
           forgetSignToken();
           void clearCeremonyDraft(token);
+          clearCeremonySessionDraft(token);
           setPendingDraft(null);
+          setPendingSessionDraft(null);
           setDraftAutosaveArmed(false);
           setPdfBytes(null);
         } else if (nextView.state === 'otp_required') {
@@ -1960,7 +2118,9 @@ export function SignCeremonyPage() {
         setQrPollTimedOut(false);
         forgetSignToken();
         void clearCeremonyDraft(token);
+        clearCeremonySessionDraft(token);
         setPendingDraft(null);
+        setPendingSessionDraft(null);
         setDraftAutosaveArmed(false);
         setPdfBytes(null);
         setQrHandoffEnded({ title: readyTitle });
@@ -2208,11 +2368,20 @@ export function SignCeremonyPage() {
           </Card>
         ) : viewState?.state === 'ready' ? (
           <>
-            {draftAllowed && pendingDraft ? (
+            {activeDraftResumePlan?.source === 'session' ? (
+              <div className="mb-4">
+                <CeremonyDraftResumeBanner
+                  fieldCount={activeDraftResumePlan.restorableCount}
+                  savedAt={activeDraftResumePlan.savedAt}
+                  onRestore={handleRestoreSessionDraft}
+                  onDiscard={handleDiscardSessionDraft}
+                />
+              </div>
+            ) : activeDraftResumePlan?.source === 'device' ? (
               <div className="mb-4">
                 <CeremonyDraftRestoreBanner
-                  fieldCount={pendingDraft.restorableCount}
-                  savedAt={pendingDraft.record.savedAt}
+                  fieldCount={activeDraftResumePlan.restorableCount}
+                  savedAt={activeDraftResumePlan.savedAt}
                   onRestore={handleRestoreDraft}
                   onDiscard={handleDiscardDraft}
                 />
