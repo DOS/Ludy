@@ -1215,6 +1215,32 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    projectEquipmentAdvisor: async () => ({
+      output: {
+        summary:
+          'Rủi ro thiết bị ở mức cao: có 1 phiếu mượn quá hạn và 1 thiết bị thuê đang tích lũy 7500000.00 VND cần quản lý rà soát.',
+        highlights: [
+          'EQC-001 (EQ-001) đã quá hạn 5 ngày và đang chạy chi phí thuê nhàn rỗi 7500000.00 VND sau 25 ngày.',
+        ],
+        auditChecklistDraft:
+          'Danh mục kiểm kê thiết bị (2026-12-25): xác minh phiếu quá hạn EQC-001 (EQ-001) và đối chiếu chi phí thuê 7500000.00 VND để quản lý quyết định.',
+        proposals: [
+          {
+            kind: 'create_followup_task',
+            priority: 'high',
+            checkoutId: '01900000-0000-7000-8000-000000000991',
+            assetId: '01900000-0000-7000-8000-000000000992',
+            title: 'Đôn đốc thu hồi thiết bị EQ-001 cho phiếu EQC-001 quá hạn',
+            description:
+              'Kiểm tra tình trạng thực tế và xác nhận lịch trả thiết bị EQ-001 cho phiếu EQC-001 để quản lý xem xét.',
+            rationale: 'EQC-001 đã quá hạn 5 ngày và đang ở trạng thái thiết bị thuê chờ sử dụng.',
+            categories: ['overdue_checkout', 'idle_rental_burn'],
+          },
+        ],
+        verifiedCategories: ['overdue_checkout', 'idle_rental_burn'],
+      },
+      usage: zeroUsage,
+    }),
     projectImportAssist: async () => ({
       output: {
         summary:

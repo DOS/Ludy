@@ -250,6 +250,11 @@ const LazyProjectEquipmentPanel = lazy(() =>
     default: m.ProjectEquipmentPanel,
   })),
 );
+const LazyProjectEquipmentAdvisorCard = lazy(() =>
+  import('../components/projects/project-equipment-advisor.tsx').then((m) => ({
+    default: m.ProjectEquipmentAdvisorCard,
+  })),
+);
 const LazyProjectSubcontractsPanel = lazy(() =>
   import('../components/projects/project-subcontracts-panel.tsx').then((m) => ({
     default: m.ProjectSubcontractsPanel,
@@ -5298,6 +5303,30 @@ export function ProjectDetailView({
             canManage={project.canManage}
             members={members}
             onOpenExpensesTab={() => handleViewChange('time')}
+            advisorSlot={({
+              projectId: activeProjectId,
+              selectedCheckoutId,
+              selectedAssetId,
+              onReload,
+            }) =>
+              project.canWrite || project.canManage ? (
+                <Suspense fallback={<ListSkeleton rows={2} />}>
+                  <LazyProjectEquipmentAdvisorCard
+                    slug={slug}
+                    projectId={activeProjectId}
+                    selectedCheckoutId={selectedCheckoutId}
+                    selectedAssetId={selectedAssetId}
+                    canUse={project.canWrite || project.canManage}
+                    canManage={project.canManage}
+                    isArchived={project.status === 'archived'}
+                    onOpenTask={(taskId) => {
+                      handleOpenProjectTaskById(taskId, { fallbackNavigate: false });
+                    }}
+                    onReload={onReload}
+                  />
+                </Suspense>
+              ) : null
+            }
           />
         </Suspense>
       ) : effectiveView === 'subcontracts' && project.canManage ? (

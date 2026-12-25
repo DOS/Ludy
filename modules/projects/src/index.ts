@@ -459,6 +459,28 @@ export {
   type ProjectPunchHandoverAdvisorPunchItemSource,
   type ProjectPunchHandoverAdvisorSource,
 };
+import {
+  PROJECT_EQUIPMENT_AUDIT_NOTE_TAG,
+  projectEquipmentAdvisorCommands,
+  projectEquipmentAdvisorQueries,
+  projectEquipmentAdvisorSource,
+  projectEquipmentApplyProposal,
+  stripEquipmentAdvisorPii,
+  type ProjectEquipmentAdvisorAssetSource,
+  type ProjectEquipmentAdvisorCheckoutSource,
+  type ProjectEquipmentAdvisorSource,
+} from './equipment-advisor.ts';
+export {
+  PROJECT_EQUIPMENT_AUDIT_NOTE_TAG,
+  projectEquipmentAdvisorCommands,
+  projectEquipmentAdvisorQueries,
+  projectEquipmentAdvisorSource,
+  projectEquipmentApplyProposal,
+  stripEquipmentAdvisorPii,
+  type ProjectEquipmentAdvisorAssetSource,
+  type ProjectEquipmentAdvisorCheckoutSource,
+  type ProjectEquipmentAdvisorSource,
+};
 export {
   projectProofAdvisorCommands,
   projectProofAdvisorQueries,
@@ -1747,6 +1769,7 @@ export const projectsCommands: CommandDef<unknown, unknown>[] = [
   ...projectPunchHandoverCommands,
   ...projectPunchHandoverAdvisorCommands,
   ...projectEquipmentCommands,
+  ...projectEquipmentAdvisorCommands,
 ] as unknown as CommandDef<unknown, unknown>[];
 
 export const projectsQueries: QueryDef<unknown, unknown>[] = [
@@ -1849,6 +1872,7 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   ...projectPunchHandoverQueries,
   ...projectPunchHandoverAdvisorQueries,
   ...projectEquipmentQueries,
+  ...projectEquipmentAdvisorQueries,
   ...projectWarrantyAdvisorQueries,
   ...projectBudgetLineAdvisorQueries,
   ...projectCostControlAuditQueries,

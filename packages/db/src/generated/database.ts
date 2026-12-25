@@ -11585,6 +11585,7 @@ export interface SignEnvelopeObligationTable {
   next_pending_due_date: string | null;
   superseded_by_envelope_id: string | null;
   superseded_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  counterparty_tax_code: string | null;
 }
 
 /** ludy_sign.envelope_page_text */

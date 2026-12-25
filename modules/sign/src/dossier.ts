@@ -345,6 +345,7 @@ interface ComputeDossierReadinessInput {
   readonly obligation: {
     readonly status: string;
     readonly counterpartyName: string | null;
+    readonly counterpartyTaxCode?: string | null | undefined;
     readonly contractValue: string | null;
     readonly currency: string | null;
     readonly effectiveDate: string | null;
@@ -468,6 +469,9 @@ export function computeDossierReadiness(input: ComputeDossierReadinessInput): Si
         break;
       }
     }
+  }
+  if (!taxCode && confirmedObligation?.counterpartyTaxCode) {
+    taxCode = confirmedObligation.counterpartyTaxCode;
   }
 
   const hasCorporateMatch = parsedKyc.some((k) => k.status === 'matched' && k.isCorporateEvidence);
@@ -642,6 +646,7 @@ async function hydrateDossierEnvelopes(
         'envelope_id',
         'status',
         'counterparty_name',
+        'counterparty_tax_code',
         'contract_value',
         'currency',
         'effective_date',
@@ -859,6 +864,7 @@ async function hydrateDossierEnvelopes(
         ? {
             status: ob.status,
             counterpartyName: ob.counterparty_name,
+            counterpartyTaxCode: ob.counterparty_tax_code,
             contractValue: ob.contract_value ? String(ob.contract_value) : null,
             currency: ob.currency,
             effectiveDate: dateOrNull(ob.effective_date),
@@ -1059,8 +1065,11 @@ async function queryFilteredEnvelopes(
     );
   }
   if (input.search !== undefined && input.search.trim() !== '') {
-    const escaped = input.search.trim().replace(/[\\%_]/g, (m) => `\\${m}`);
+    const trimmed = input.search.trim();
+    const escaped = trimmed.replace(/[\\%_]/g, (m) => `\\${m}`);
     const pattern = `%${escaped}%`;
+    const compactMst = trimmed.replace(/[\s.\-\u2013\u2014]+/g, '');
+    const normalizedMstPattern = /^\d{4,13}$/.test(compactMst) ? `%${compactMst}%` : null;
     q = q.where((eb) =>
       eb.or([
         sql<boolean>`e.title ILIKE ${pattern} ESCAPE '\\'`,
@@ -1071,7 +1080,20 @@ async function queryFilteredEnvelopes(
             .select('o.id')
             .whereRef('o.org_id', '=', 'e.org_id')
             .whereRef('o.envelope_id', '=', 'e.id')
-            .where(sql<boolean>`o.counterparty_name ILIKE ${pattern} ESCAPE '\\'`),
+            .where((oeb) =>
+              oeb.or([
+                sql<boolean>`o.counterparty_name ILIKE ${pattern} ESCAPE '\\'`,
+                oeb.and([
+                  oeb('o.status', '=', 'confirmed'),
+                  normalizedMstPattern !== null
+                    ? oeb.or([
+                        sql<boolean>`o.counterparty_tax_code ILIKE ${pattern} ESCAPE '\\'`,
+                        sql<boolean>`o.counterparty_tax_code ILIKE ${normalizedMstPattern} ESCAPE '\\'`,
+                      ])
+                    : sql<boolean>`o.counterparty_tax_code ILIKE ${pattern} ESCAPE '\\'`,
+                ]),
+              ]),
+            ),
         ),
       ]),
     );
