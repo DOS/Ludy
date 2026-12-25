@@ -133,8 +133,8 @@ function cleanOptionalNote(raw: string | null | undefined): string | undefined {
 }
 
 /**
- * Resolves the current YYYY-MM in the organization's IANA timezone without hardcoding +07:00
- * for Global (`ludy.so`) organizations.
+ * Resolves the current YYYY-MM in the organization's IANA timezone without hardcoding
+ * a fixed UTC offset for Global (`ludy.so`) organizations.
  */
 export function currentMonthForPack(
   localizationPack: HrLocalizationPack,
@@ -175,8 +175,19 @@ export function stepWorkbenchMonth(month: string, delta: -1 | 1): string {
 }
 
 /**
+ * Resolves the target workbench month when focusing from an Ops Pulse watch:
+ * returns a validated YYYY-MM when the watch carries a rollover month, or null
+ * to reset back to the organization's current timezone month.
+ */
+export function resolveFocusedWorkbenchMonth(
+  focusedMonth: string | null | undefined,
+): string | null {
+  return isValidWorkbenchMonth(focusedMonth) ? focusedMonth.trim() : null;
+}
+
+/**
  * Formats an ISO timestamp as HH:mm in the organization's canonical IANA timezone
- * (never hardcoding +07:00).
+ * (never hardcoding a fixed UTC offset).
  */
 export function formatWorkbenchClockTime(
   iso: string | null | undefined,
@@ -554,12 +565,14 @@ export function classifyAttendanceWorkbenchError(error: unknown): {
   if (code === 'RATE_LIMITED' || status === 429) {
     return { reason: 'rate-limited', code, status, message };
   }
-  if (code === 'HR_SELF_APPROVAL_BLOCKED') {
+  if (code === 'HR_SELF_APPROVAL_BLOCKED' || code === 'HR_LEAVE_REQUEST_SELF_APPROVAL') {
     return { reason: 'self-blocked', code, status, message };
   }
   if (
     code === 'HR_PAYROLL_LOCKED' ||
+    code === 'HR_PAYROLL_PERIOD_LOCKED' ||
     code === 'HR_TIMESHEET_LOCKED' ||
+    code === 'HR_TIMESHEET_PERIOD_LOCKED' ||
     code === 'HR_PERIOD_LOCKED'
   ) {
     return { reason: 'period-locked', code, status, message };

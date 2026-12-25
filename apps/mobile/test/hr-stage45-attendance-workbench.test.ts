@@ -43,6 +43,7 @@ import {
   isCleanBatchWorkbenchItem,
   isValidWorkbenchMonth,
   projectWorkbenchItemForPack,
+  resolveFocusedWorkbenchMonth,
   selectCleanBatchWorkbenchItems,
   shouldBumpWorkbenchEpochForPurgeTrigger,
   shouldShowVnArt107CapInfo,
@@ -328,6 +329,9 @@ describe('Stage 45 S45-4: Global Pack Suppression, Timezone & Bucket Helpers', (
 
     expect(isValidWorkbenchMonth('2026-06')).toBe(true);
     expect(isValidWorkbenchMonth('2026-00')).toBe(false);
+    expect(resolveFocusedWorkbenchMonth('2026-05')).toBe('2026-05');
+    expect(resolveFocusedWorkbenchMonth(null)).toBeNull();
+    expect(resolveFocusedWorkbenchMonth('2026-99')).toBeNull();
     expect(stepWorkbenchMonth('2026-01', -1)).toBe('2025-12');
     expect(stepWorkbenchMonth('2026-12', 1)).toBe('2027-01');
 
@@ -442,7 +446,16 @@ describe('Stage 45 S45-4: Global Pack Suppression, Timezone & Bucket Helpers', (
     expect(classifyAttendanceWorkbenchError({ code: 'HR_SELF_APPROVAL_BLOCKED' }).reason).toBe(
       'self-blocked',
     );
+    expect(classifyAttendanceWorkbenchError({ code: 'HR_LEAVE_REQUEST_SELF_APPROVAL' }).reason).toBe(
+      'self-blocked',
+    );
     expect(classifyAttendanceWorkbenchError({ code: 'HR_TIMESHEET_LOCKED' }).reason).toBe(
+      'period-locked',
+    );
+    expect(classifyAttendanceWorkbenchError({ code: 'HR_TIMESHEET_PERIOD_LOCKED' }).reason).toBe(
+      'period-locked',
+    );
+    expect(classifyAttendanceWorkbenchError({ code: 'HR_PAYROLL_PERIOD_LOCKED' }).reason).toBe(
       'period-locked',
     );
     expect(classifyAttendanceWorkbenchError({ code: 'HR_OVERTIME_INVALID_STATE' }).reason).toBe(
@@ -915,6 +928,28 @@ describe('Stage 45 S45-4: 5-Trigger Cache Purge of HR_ATTENDANCE_WORKBENCH_QUERY
     expect(qc.getQueryData(wbKey)).toBeUndefined();
     expect(HR_JOB_PAY_CHANGE_QUERY_PREFIX).toEqual(['hr', 'job-pay-change']);
     expect(HR_LEAVE_CALENDAR_QUERY_PREFIX).toEqual(['hr', 'leave-calendar']);
+
+    // Query keys differentiate by department, bucket, locale, and checksOnly
+    expect(
+      hrAttendanceWorkbenchReadQueryKey('https://ludy.example', 'acme', 'u1', '2026-06', UUID_D, 'all'),
+    ).not.toEqual(
+      hrAttendanceWorkbenchReadQueryKey('https://ludy.example', 'acme', 'u1', '2026-06', UUID_E, 'all'),
+    );
+    expect(
+      hrAttendanceWorkbenchAiStatusQueryKey('https://ludy.example', 'acme', 'u1', '2026-06', UUID_D),
+    ).not.toEqual(
+      hrAttendanceWorkbenchAiStatusQueryKey('https://ludy.example', 'acme', 'u1', '2026-06', UUID_E),
+    );
+    expect(
+      hrAttendanceWorkbenchBriefQueryKey('https://ludy.example', 'acme', 'u1', '2026-06', UUID_D, 'vi', true),
+    ).not.toEqual(
+      hrAttendanceWorkbenchBriefQueryKey('https://ludy.example', 'acme', 'u1', '2026-06', UUID_D, 'en', true),
+    );
+    expect(
+      hrAttendanceWorkbenchBriefQueryKey('https://ludy.example', 'acme', 'u1', '2026-06', UUID_D, 'vi', true),
+    ).not.toEqual(
+      hrAttendanceWorkbenchBriefQueryKey('https://ludy.example', 'acme', 'u1', '2026-06', UUID_D, 'vi', false),
+    );
   });
 
   it('verifies static wiring of gcTime: HR_ATTENDANCE_WORKBENCH_GC_TIME_MS and all 5 purge triggers', () => {

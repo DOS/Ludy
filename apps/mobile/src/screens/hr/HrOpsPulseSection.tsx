@@ -1176,6 +1176,7 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
         month: options.month,
         signal: (prev?.signal ?? 0) + 1,
       }));
+      listRef.current?.scrollToEnd({ animated: true });
     },
     [],
   );

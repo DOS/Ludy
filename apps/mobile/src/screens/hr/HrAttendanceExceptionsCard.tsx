@@ -43,8 +43,8 @@ import {
   HR_ATTENDANCE_WORKBENCH_CORRECTION_NOTE_MAX,
   HR_ATTENDANCE_WORKBENCH_OT_NOTE_MAX,
   isCleanBatchWorkbenchItem,
-  isValidWorkbenchMonth,
   projectWorkbenchItemForPack,
+  resolveFocusedWorkbenchMonth,
   selectCleanBatchWorkbenchItems,
   shouldBumpWorkbenchEpochForPurgeTrigger,
   shouldShowVnArt107CapInfo,
@@ -117,13 +117,12 @@ export function HrAttendanceExceptionsCard(props: HrAttendanceExceptionsCardProp
   const qc = useQueryClient();
   const client = useMemo(() => clientFor(serverUrl), [serverUrl]);
 
-  const [month, setMonth] = useState<string>(() =>
-    isValidWorkbenchMonth(focusedMonth)
-      ? focusedMonth.trim()
-      : currentMonthForPack(localizationPack),
+  const [selectedMonth, setSelectedMonth] = useState<string | null>(() =>
+    resolveFocusedWorkbenchMonth(focusedMonth),
   );
   const [bucketFilter, setBucketFilter] = useState<HrAttendanceExceptionBucketFilter>('all');
   const [freezeHighlighted, setFreezeHighlighted] = useState(focusFreeze);
+  const [isAppActive, setIsAppActive] = useState(() => AppState.currentState === 'active');
 
   const [reviewItemId, setReviewItemId] = useState<string | null>(null);
   const [decisionNote, setDecisionNote] = useState('');
@@ -149,10 +148,10 @@ export function HrAttendanceExceptionsCard(props: HrAttendanceExceptionsCardProp
   const prevScopeRef = useRef(currentScope);
   const lastRefreshSignalRef = useRef(refreshSignal);
   const lastFocusSignalRef = useRef(focusSignal);
-  const localizationPackRef = useRef(localizationPack);
-  localizationPackRef.current = localizationPack;
+  const prevDepartmentIdRef = useRef(defaultDepartmentId);
 
-  const briefScopeKey = `${currentScope}:${month}:${defaultDepartmentId}:${locale}`;
+  const queryMonthKey = selectedMonth ?? 'current';
+  const briefScopeKey = `${currentScope}:${queryMonthKey}:${defaultDepartmentId}:${locale}`;
   const briefScopeRef = useRef(briefScopeKey);
   briefScopeRef.current = briefScopeKey;
 
@@ -197,7 +196,7 @@ export function HrAttendanceExceptionsCard(props: HrAttendanceExceptionsCardProp
     if (prevScopeRef.current === currentScope) return;
     prevScopeRef.current = currentScope;
     inFlightRef.current = false;
-    setMonth(currentMonthForPack(localizationPackRef.current));
+    setSelectedMonth(null);
     setBucketFilter('all');
     setFreezeHighlighted(false);
     setSubmittingTarget(null);
@@ -207,6 +206,17 @@ export function HrAttendanceExceptionsCard(props: HrAttendanceExceptionsCardProp
   }, [currentScope, purgeWithTrigger]);
 
   useEffect(() => {
+    if (prevDepartmentIdRef.current === defaultDepartmentId) return;
+    prevDepartmentIdRef.current = defaultDepartmentId;
+    setReviewItemId(null);
+    setDecisionNote('');
+    setBatchConfirmOpen(false);
+    setBatchNote('');
+    setActionSuccess(null);
+    setActionError(null);
+  }, [defaultDepartmentId]);
+
+  useEffect(() => {
     if (!isActive) {
       purgeWithTrigger('tab-leave');
     }
@@ -214,7 +224,9 @@ export function HrAttendanceExceptionsCard(props: HrAttendanceExceptionsCardProp
 
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (nextState) => {
-      if (nextState === 'background' || nextState === 'inactive') {
+      const active = nextState === 'active';
+      setIsAppActive(active);
+      if (!active) {
         purgeWithTrigger('app-background');
       }
     });
@@ -237,14 +249,13 @@ export function HrAttendanceExceptionsCard(props: HrAttendanceExceptionsCardProp
   useEffect(() => {
     if (focusSignal <= 0 || focusSignal === lastFocusSignalRef.current) return;
     lastFocusSignalRef.current = focusSignal;
-    if (isValidWorkbenchMonth(focusedMonth)) {
-      setMonth(focusedMonth.trim());
-    }
+    setSelectedMonth(resolveFocusedWorkbenchMonth(focusedMonth));
     setFreezeHighlighted(Boolean(focusFreeze));
     setBucketFilter('all');
     setReviewItemId(null);
     setDecisionNote('');
     setBatchConfirmOpen(false);
+    setBatchNote('');
   }, [focusSignal, focusedMonth, focusFreeze]);
 
   useEffect(() => {
@@ -267,12 +278,11 @@ export function HrAttendanceExceptionsCard(props: HrAttendanceExceptionsCardProp
         serverUrl,
         orgSlug,
         userId,
-        month,
-        '',
+        queryMonthKey,
         defaultDepartmentId,
         'all',
       ),
-    [serverUrl, orgSlug, userId, month, defaultDepartmentId],
+    [serverUrl, orgSlug, userId, queryMonthKey, defaultDepartmentId],
   );
 
   const workbenchQuery = useQuery<
@@ -282,7 +292,7 @@ export function HrAttendanceExceptionsCard(props: HrAttendanceExceptionsCardProp
     queryKey: workbenchQueryKey,
     queryFn: async ({ signal }) => {
       const outcome = await loadHrAttendanceExceptionWorkbench(actionDeps, {
-        month,
+        month: selectedMonth ?? undefined,
         departmentId: defaultDepartmentId || undefined,
       });
       if (signal.aborted || !isTenantScopeCurrent()) {
@@ -298,13 +308,16 @@ export function HrAttendanceExceptionsCard(props: HrAttendanceExceptionsCardProp
       }
       return outcome.value;
     },
-    enabled: !isReadOnly && isActive && isTenantScopeCurrent(),
+    enabled: !isReadOnly && isActive && isAppActive && isTenantScopeCurrent(),
     retry: false,
     staleTime: 0,
     gcTime: HR_ATTENDANCE_WORKBENCH_GC_TIME_MS,
   });
 
   const data = workbenchQuery.data ?? null;
+  const displayMonth =
+    selectedMonth ?? data?.month ?? currentMonthForPack(localizationPack, data?.orgTimezone);
+  const resolvedMonthKey = data?.month ?? queryMonthKey;
 
   const aiStatusQuery = useQuery<
     HrAttendanceExceptionWorkbenchAiStatusResult,
@@ -314,26 +327,28 @@ export function HrAttendanceExceptionsCard(props: HrAttendanceExceptionsCardProp
       serverUrl,
       orgSlug,
       userId,
-      month,
-      '',
+      resolvedMonthKey,
       defaultDepartmentId,
     ),
     queryFn: async ({ signal }) => {
       const outcome = await loadHrAttendanceWorkbenchAiStatus(actionDeps, {
-        month,
+        month: data?.month ?? selectedMonth ?? undefined,
         departmentId: defaultDepartmentId || undefined,
       });
       if (signal.aborted || !isTenantScopeCurrent()) {
         throw new Error('stale-session');
       }
       if (!outcome.ok) {
+        if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          onScopeRevoked?.(outcome.reason);
+        }
         throw Object.assign(new Error(outcome.message ?? outcome.reason), {
           reason: outcome.reason,
         });
       }
       return outcome.value;
     },
-    enabled: !isReadOnly && isActive && data !== null && isTenantScopeCurrent(),
+    enabled: !isReadOnly && isActive && isAppActive && data !== null && isTenantScopeCurrent(),
     retry: false,
     staleTime: 0,
     gcTime: HR_ATTENDANCE_WORKBENCH_GC_TIME_MS,
@@ -347,15 +362,14 @@ export function HrAttendanceExceptionsCard(props: HrAttendanceExceptionsCardProp
       serverUrl,
       orgSlug,
       userId,
-      month,
-      '',
+      resolvedMonthKey,
       defaultDepartmentId,
       locale,
       true,
     ),
     queryFn: async ({ signal }) => {
       const outcome = await requestHrAttendanceWorkbenchBrief(actionDeps, {
-        month,
+        month: data?.month ?? selectedMonth ?? undefined,
         departmentId: defaultDepartmentId || undefined,
         lang: locale,
         checksOnly: true,
@@ -365,13 +379,16 @@ export function HrAttendanceExceptionsCard(props: HrAttendanceExceptionsCardProp
         throw new Error('stale-session');
       }
       if (!outcome.ok) {
+        if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          onScopeRevoked?.(outcome.reason);
+        }
         throw Object.assign(new Error(outcome.message ?? outcome.reason), {
           reason: outcome.reason,
         });
       }
       return outcome.value;
     },
-    enabled: !isReadOnly && isActive && data !== null && isTenantScopeCurrent(),
+    enabled: !isReadOnly && isActive && isAppActive && data !== null && isTenantScopeCurrent(),
     retry: false,
     staleTime: 0,
     gcTime: HR_ATTENDANCE_WORKBENCH_GC_TIME_MS,
@@ -677,12 +694,13 @@ export function HrAttendanceExceptionsCard(props: HrAttendanceExceptionsCardProp
             setReviewItemId(null);
             setDecisionNote('');
             setBatchConfirmOpen(false);
+            setBatchNote('');
             setFreezeHighlighted(false);
-            setMonth((prev) => stepWorkbenchMonth(prev, -1));
+            setSelectedMonth((prev) => stepWorkbenchMonth(prev ?? displayMonth, -1));
           }}
         />
         <Text style={[styles.meta, { color: palette.text, fontWeight: '600' }]}>
-          {t('hr.attendanceWorkbench.card.monthLabel', { month })}
+          {t('hr.attendanceWorkbench.card.monthLabel', { month: displayMonth })}
         </Text>
         <SecondaryButton
           label=">"
@@ -692,8 +710,9 @@ export function HrAttendanceExceptionsCard(props: HrAttendanceExceptionsCardProp
             setReviewItemId(null);
             setDecisionNote('');
             setBatchConfirmOpen(false);
+            setBatchNote('');
             setFreezeHighlighted(false);
-            setMonth((prev) => stepWorkbenchMonth(prev, 1));
+            setSelectedMonth((prev) => stepWorkbenchMonth(prev ?? displayMonth, 1));
           }}
         />
       </View>
@@ -1032,7 +1051,9 @@ export function HrAttendanceExceptionsCard(props: HrAttendanceExceptionsCardProp
                       {item.isSelf ? (
                         <Badge tone="info" label={t('hr.attendanceWorkbench.card.selfBadge')} />
                       ) : null}
-                      {isCleanBatchWorkbenchItem(item) ? (
+                      {canRunWorkbenchBatchApprove(data.viewerCapability) &&
+                      !isPeriodLocked &&
+                      isCleanBatchWorkbenchItem(item) ? (
                         <Badge
                           tone="success"
                           label={t('hr.attendanceWorkbench.card.cleanBadge')}
