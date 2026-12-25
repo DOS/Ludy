@@ -595,15 +595,15 @@ suite('HR Stage 45 S45-2 Ly attendance workbench checks, metered brief & 2 Vy wa
     }
 
     // Zero PII in audit_event for hr.attendance.exception_workbench.brief_audit
-    const auditRows = await adminPool.query<{ payload: Record<string, unknown> }>(
-      `SELECT payload FROM ludy_kernel.audit_event
+    const auditRows = await adminPool.query<{ detail: Record<string, unknown> }>(
+      `SELECT detail FROM ludy_kernel.audit_event
         WHERE org_id = $1 AND command = 'hr.attendance.exception_workbench.brief_audit'
-        ORDER BY seq DESC LIMIT 1`,
+        ORDER BY occurred_at DESC, id DESC LIMIT 1`,
       [o.orgId],
     );
     expect(auditRows.rows).toHaveLength(1);
-    const auditJson = JSON.stringify(auditRows.rows[0]!.payload);
-    expect(auditRows.rows[0]!.payload).toMatchObject({
+    const auditJson = JSON.stringify(auditRows.rows[0]!.detail);
+    expect(auditRows.rows[0]!.detail).toMatchObject({
       legalEntityId: o.legalEntityId,
       month: '2026-04',
       lang: 'vi',
@@ -839,7 +839,7 @@ suite('HR Stage 45 S45-2 Ly attendance workbench checks, metered brief & 2 Vy wa
     });
 
     // Enable L1 requirement on OT so pending_l1 is created cleanly
-    await o.exec(o.owner, 'hr.overtime.settings.update', { requireL1: true });
+    await o.exec(o.owner, 'hr.overtime.settings.set', { requireL1: true });
 
     // Seed: 1 self OT by mgrA (must be excluded from mgrA's watch count), 1 pending_l1 OT by staffA1 (Dept A), 1 pending_l1 OT by staffB1 (Dept B / LE2)
     await o.exec<HrSelfOvertimeSubmitResult>(
