@@ -166,6 +166,9 @@ vi.mock('@ludy/ui/components/sheet', async () => {
 
 const bootstrapDom = createScopedDomHarness();
 bootstrapDom.installScopedDom();
+// Expose oninput/onchange before importing react-dom/client so React 19 registers native input/change events.
+(globalThis.document as unknown as Record<string, unknown>).oninput = null;
+(globalThis.document as unknown as Record<string, unknown>).onchange = null;
 const { createRoot } = await import('react-dom/client');
 await bootstrapDom.teardownScopedDom();
 
@@ -538,7 +541,8 @@ describe('statement-drilldown-csv pure helpers (#12832)', () => {
 
     expect(normalizeDrilldownCurrency(' usd ', 'VND')).toBe('USD');
     expect(normalizeDrilldownCurrency('', 'GBP')).toBe('GBP');
-    expect(normalizeDrilldownCurrency('bad', 'SGD')).toBe('SGD');
+    expect(normalizeDrilldownCurrency('invalid', 'SGD')).toBe('SGD');
+    expect(normalizeDrilldownCurrency('US1', 'SGD')).toBe('SGD');
 
     expect(formatDrilldownCsvAmountCell('25000.5', 'USD')).toBe('25000.50');
     expect(formatDrilldownCsvAmountCell('25000.1234', 'USD')).toBe('25000.1234');

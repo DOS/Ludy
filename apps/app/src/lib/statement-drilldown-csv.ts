@@ -184,7 +184,9 @@ export function countDrilldownVoucherSourceKinds(
     other: 0,
   };
   for (const voucher of vouchers) {
-    counts[voucher.sourceKind] += 1;
+    if (voucher.sourceKind && Object.hasOwn(counts, voucher.sourceKind)) {
+      counts[voucher.sourceKind] += 1;
+    }
   }
   return {
     all: vouchers.length,
@@ -217,7 +219,7 @@ export function filterAndSortDrilldownVouchers<
         voucher.voucherLabel,
         voucher.partyName,
         voucher.description,
-        voucher.accountCodes.join(' '),
+        (voucher.accountCodes ?? []).join(' '),
       ]
         .filter((part): part is string => typeof part === 'string' && part.length > 0)
         .join(' '),
@@ -236,45 +238,52 @@ export function filterAndSortDrilldownVouchers<
   });
 
   keyed.sort((a, b) => {
+    const aDate = a.voucher.entryDate ?? '';
+    const bDate = b.voucher.entryDate ?? '';
+    const aLabel = a.voucher.voucherLabel ?? '';
+    const bLabel = b.voucher.voucherLabel ?? '';
+    const aId = a.voucher.entryId ?? '';
+    const bId = b.voucher.entryId ?? '';
+
     if (sort === 'amount_desc') {
       const absCmp = b.abs.comparedTo(a.abs);
       if (absCmp !== 0) return absCmp;
       const signedCmp = b.signed.comparedTo(a.signed);
       if (signedCmp !== 0) return signedCmp;
-      const dateCmp = b.voucher.entryDate.localeCompare(a.voucher.entryDate);
+      const dateCmp = bDate.localeCompare(aDate);
       if (dateCmp !== 0) return dateCmp;
-      const labelCmp = a.voucher.voucherLabel.localeCompare(b.voucher.voucherLabel);
+      const labelCmp = aLabel.localeCompare(bLabel);
       if (labelCmp !== 0) return labelCmp;
-      return b.voucher.entryId.localeCompare(a.voucher.entryId);
+      return bId.localeCompare(aId);
     }
     if (sort === 'amount_asc') {
       const absCmp = a.abs.comparedTo(b.abs);
       if (absCmp !== 0) return absCmp;
       const signedCmp = a.signed.comparedTo(b.signed);
       if (signedCmp !== 0) return signedCmp;
-      const dateCmp = a.voucher.entryDate.localeCompare(b.voucher.entryDate);
+      const dateCmp = aDate.localeCompare(bDate);
       if (dateCmp !== 0) return dateCmp;
-      const labelCmp = a.voucher.voucherLabel.localeCompare(b.voucher.voucherLabel);
+      const labelCmp = aLabel.localeCompare(bLabel);
       if (labelCmp !== 0) return labelCmp;
-      return a.voucher.entryId.localeCompare(b.voucher.entryId);
+      return aId.localeCompare(bId);
     }
     if (sort === 'date_desc') {
-      const dateCmp = b.voucher.entryDate.localeCompare(a.voucher.entryDate);
+      const dateCmp = bDate.localeCompare(aDate);
       if (dateCmp !== 0) return dateCmp;
       const absCmp = b.abs.comparedTo(a.abs);
       if (absCmp !== 0) return absCmp;
-      const labelCmp = a.voucher.voucherLabel.localeCompare(b.voucher.voucherLabel);
+      const labelCmp = aLabel.localeCompare(bLabel);
       if (labelCmp !== 0) return labelCmp;
-      return b.voucher.entryId.localeCompare(a.voucher.entryId);
+      return bId.localeCompare(aId);
     }
     // date_asc
-    const dateCmp = a.voucher.entryDate.localeCompare(b.voucher.entryDate);
+    const dateCmp = aDate.localeCompare(bDate);
     if (dateCmp !== 0) return dateCmp;
     const absCmp = b.abs.comparedTo(a.abs);
     if (absCmp !== 0) return absCmp;
-    const labelCmp = a.voucher.voucherLabel.localeCompare(b.voucher.voucherLabel);
+    const labelCmp = aLabel.localeCompare(bLabel);
     if (labelCmp !== 0) return labelCmp;
-    return a.voucher.entryId.localeCompare(b.voucher.entryId);
+    return aId.localeCompare(bId);
   });
 
   return keyed.map((entry) => entry.voucher);
@@ -403,7 +412,10 @@ export function buildStatementDrilldownWorkpaperCsv(
   const { data, vouchers, subtotal, labels } = input;
   const currency = normalizeDrilldownCurrency(input.currency);
   const effectiveRegime = input.regime ?? data.regime;
-  const standardLabel = ACCOUNTING_STANDARD_META[effectiveRegime].shortLabel;
+  const standardLabel =
+    effectiveRegime && Object.hasOwn(ACCOUNTING_STANDARD_META, effectiveRegime)
+      ? ACCOUNTING_STANDARD_META[effectiveRegime].shortLabel
+      : '';
   const statementLabel = labels.statementBadge;
   const hasComparison = data.lineTotal.prior !== null;
 
@@ -501,9 +513,13 @@ export function buildStatementDrilldownWorkpaperCsv(
 
   // 3. Matching posted voucher trail (never emits raw entryId / legalEntityId UUIDs)
   for (const voucher of vouchers) {
+    const sourceKindLabel =
+      voucher.sourceKind && Object.hasOwn(labels.sourceKinds, voucher.sourceKind)
+        ? labels.sourceKinds[voucher.sourceKind]
+        : (voucher.sourceKind ?? '');
     const sourceText = voucher.reversal
-      ? `${labels.sourceKinds[voucher.sourceKind]} (${labels.reversalTag})`
-      : labels.sourceKinds[voucher.sourceKind];
+      ? `${sourceKindLabel} (${labels.reversalTag})`
+      : sourceKindLabel;
     lines.push(
       [
         escapeDrilldownCsvCell(sections.voucher),
@@ -514,7 +530,7 @@ export function buildStatementDrilldownWorkpaperCsv(
         escapeDrilldownCsvCell(voucher.entryDate),
         escapeDrilldownCsvCell(sourceText),
         escapeDrilldownCsvCell(voucher.partyName ?? ''),
-        escapeDrilldownCsvCell(voucher.accountCodes.join('; ')),
+        escapeDrilldownCsvCell((voucher.accountCodes ?? []).join('; ')),
         formatDrilldownCsvAmountCell(voucher.amountVnd, currency),
         '',
         '',
