@@ -295,8 +295,8 @@ export function ExternalAccountantReviewHub({
       <Card className="p-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0 flex-1">
-            <h2 className="text-base font-semibold text-foreground">{t('title')}</h2>
-            <p className="mt-1 text-sm text-muted-foreground">{t('subtitle', { period: month })}</p>
+            <h2 className="break-words text-base font-semibold text-foreground">{t('title')}</h2>
+            <p className="mt-1 break-words text-sm text-muted-foreground">{t('subtitle', { period: month })}</p>
           </div>
           {summary.signoff ? (
             <Badge
@@ -411,7 +411,7 @@ export function ExternalAccountantReviewHub({
               </span>
             </div>
             {summary.signoff.notes && (
-              <p className="mt-2 whitespace-pre-wrap text-sm text-foreground">{summary.signoff.notes}</p>
+              <p className="mt-2 whitespace-pre-wrap break-words text-sm text-foreground">{summary.signoff.notes}</p>
             )}
           </div>
         )}
@@ -469,9 +469,9 @@ export function ExternalAccountantReviewHub({
       {/* Structured voucher / bank-line review queries */}
       <Card className="p-4" data-testid="period-review-queries-card">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h3 className="text-sm font-semibold text-foreground">{t('queries.title')}</h3>
-            <p className="mt-0.5 text-xs text-muted-foreground">{t('queries.subtitle')}</p>
+          <div className="min-w-0">
+            <h3 className="break-words text-sm font-semibold text-foreground">{t('queries.title')}</h3>
+            <p className="mt-0.5 break-words text-xs text-muted-foreground">{t('queries.subtitle')}</p>
           </div>
           <div className="flex flex-wrap gap-1.5" role="group" aria-label={t('queries.filterLabel')}>
             {(['all', 'open', 'answered', 'resolved'] as const).map((key) => {
@@ -527,13 +527,13 @@ export function ExternalAccountantReviewHub({
             </div>
 
             <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-              <div className="space-y-1.5">
+              <div className="min-w-0 space-y-1.5">
                 <Label htmlFor={voucherSelectId}>{t('queries.voucherLabel')}</Label>
                 <NativeSelect
                   id={voucherSelectId}
                   value={voucherId}
                   onChange={(e) => setVoucherId(e.target.value)}
-                  className="min-h-11 w-full"
+                  className="min-h-11 w-full min-w-0"
                   data-testid="period-review-voucher-select"
                 >
                   <NativeSelectOption value="">{t('queries.noneLinked')}</NativeSelectOption>
@@ -544,13 +544,13 @@ export function ExternalAccountantReviewHub({
                   ))}
                 </NativeSelect>
               </div>
-              <div className="space-y-1.5">
+              <div className="min-w-0 space-y-1.5">
                 <Label htmlFor={bankLineSelectId}>{t('queries.bankLineLabel')}</Label>
                 <NativeSelect
                   id={bankLineSelectId}
                   value={bankLineId}
                   onChange={(e) => setBankLineId(e.target.value)}
-                  className="min-h-11 w-full"
+                  className="min-h-11 w-full min-w-0"
                   data-testid="period-review-bank-line-select"
                 >
                   <NativeSelectOption value="">{t('queries.noneLinked')}</NativeSelectOption>

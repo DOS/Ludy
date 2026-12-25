@@ -72643,7 +72643,7 @@ export const vi = {
     periodReview: {
       title: 'Không gian soát xét kỳ và trao đổi với kế toán dịch vụ',
       subtitle: 'Theo dõi tập trung Sức khỏe sổ sách, điểm nghẽn rủi ro thuế, chứng từ còn thiếu, câu hỏi gắn chứng từ và xác nhận soát xét kỳ {period}.',
-      aiOffNote: 'Toàn bộ câu hỏi soát xét, chỉ số sẵn sàng và xác nhận kỳ chạy tất định kể cả khi tắt AI.',
+      aiOffNote: 'Toàn bộ câu hỏi soát xét, chỉ số sẵn sàng và xác nhận kỳ đều chạy trực tiếp từ dữ liệu sổ sách, hoạt động đầy đủ ngay cả khi tắt AI.',
       kpi: {
         booksHealth: 'Sức khỏe sổ sách',
         taxRisk: 'Điểm nghẽn rủi ro thuế',

@@ -167,10 +167,10 @@ export function TingeeCollectionCard({ role, tingeeOffered }: TingeeCollectionCa
     >
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0 flex-1">
-          <h3 id={headingId} className="text-sm font-medium text-foreground">
+          <h3 id={headingId} className="break-words text-sm font-medium text-foreground">
             {t('title')}
           </h3>
-          <p className="mt-1 text-xs text-muted-foreground">{t('intro')}</p>
+          <p className="mt-1 break-words text-xs text-muted-foreground">{t('intro')}</p>
         </div>
         <Badge variant={tingeeConnection ? 'brand' : 'secondary'} data-testid="tingee-collection-status">
           {tingeeConnection ? t('connectedBadge') : t('disconnectedBadge')}
@@ -178,20 +178,20 @@ export function TingeeCollectionCard({ role, tingeeOffered }: TingeeCollectionCa
       </div>
 
       <div className="mt-3 grid grid-cols-1 gap-2 @sm/tingee-settings:grid-cols-3">
-        <div className="rounded-lg border border-border bg-muted/30 px-3 py-2">
-          <p className="text-xs text-subtle-foreground">{t('statsIntents')}</p>
+        <div className="min-w-0 rounded-lg border border-border bg-muted/30 px-3 py-2">
+          <p className="break-words text-xs text-subtle-foreground">{t('statsIntents')}</p>
           <p className="mt-0.5 text-base font-semibold text-foreground tabular-nums" data-testid="tingee-stat-pending">
             {pendingIntentCount}
           </p>
         </div>
-        <div className="rounded-lg border border-border bg-muted/30 px-3 py-2">
-          <p className="text-xs text-subtle-foreground">{t('statsPaid')}</p>
+        <div className="min-w-0 rounded-lg border border-border bg-muted/30 px-3 py-2">
+          <p className="break-words text-xs text-subtle-foreground">{t('statsPaid')}</p>
           <p className="mt-0.5 text-base font-semibold text-foreground tabular-nums" data-testid="tingee-stat-paid">
             {paidIntentCount}
           </p>
         </div>
-        <div className="rounded-lg border border-border bg-muted/30 px-3 py-2">
-          <p className="text-xs text-subtle-foreground">{t('statsVas')}</p>
+        <div className="min-w-0 rounded-lg border border-border bg-muted/30 px-3 py-2">
+          <p className="break-words text-xs text-subtle-foreground">{t('statsVas')}</p>
           <p className="mt-0.5 text-base font-semibold text-foreground tabular-nums" data-testid="tingee-stat-vas">
             {activeVaCount}
           </p>
@@ -208,7 +208,7 @@ export function TingeeCollectionCard({ role, tingeeOffered }: TingeeCollectionCa
         </div>
       )}
 
-      <div className="mt-4 space-y-2">
+      <div className="mt-4 min-w-0 space-y-2">
         <p className="text-xs font-medium text-muted-foreground">{t('modeLabel')}</p>
         <SegmentedControl
           value={mode}
@@ -217,11 +217,16 @@ export function TingeeCollectionCard({ role, tingeeOffered }: TingeeCollectionCa
             setSandboxProbeMessage(null);
           }}
           size="sm"
+          className="max-w-full flex-wrap"
           aria-label={t('modeLabel')}
           data-testid="tingee-mode-toggle"
         >
-          <SegmentedControlItem value="sandbox">{t('modeSandbox')}</SegmentedControlItem>
-          <SegmentedControlItem value="tingee">{t('modeTingee')}</SegmentedControlItem>
+          <SegmentedControlItem value="sandbox" className="min-h-11 focus-visible:ring-2 focus-visible:ring-ring">
+            {t('modeSandbox')}
+          </SegmentedControlItem>
+          <SegmentedControlItem value="tingee" className="min-h-11 focus-visible:ring-2 focus-visible:ring-ring">
+            {t('modeTingee')}
+          </SegmentedControlItem>
         </SegmentedControl>
       </div>
 
@@ -400,7 +405,7 @@ export function TingeeCollectionCard({ role, tingeeOffered }: TingeeCollectionCa
                     type="button"
                     variant="ghost"
                     size="sm"
-                    className="min-h-11 min-w-11"
+                    className="min-h-11 min-w-11 focus-visible:ring-2 focus-visible:ring-ring"
                     disabled={rotateHook.isPending}
                     onClick={() => setConfirmRotate(false)}
                     aria-label={tc('invoice.closePanel')}
