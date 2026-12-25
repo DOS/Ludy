@@ -190,9 +190,9 @@ suite('eSign Wave 52A (#12960) counterparty_tax_code, batch_confirm & pending_pr
     orgB = (await createOrg(runtime, asUser(ownerB), 'Org B W52A')).orgId;
 
     await adminReplica(
-      `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role, status)
-       VALUES ($1::uuid, $2::uuid, 'member', 'active'),
-              ($1::uuid, $3::uuid, 'viewer', 'active')`,
+      `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
+       VALUES ($1::uuid, $2::uuid, 'member'),
+              ($1::uuid, $3::uuid, 'viewer')`,
       [orgA, memberA, viewerA],
     );
   });
