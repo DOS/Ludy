@@ -4,7 +4,7 @@
 // meter (never conversational, never writes directly to DB or ledger). Human accountants confirm drafts and R3 postings.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import { money } from '@ludy/l10n-vn';
 import {
@@ -63,6 +63,18 @@ import {
   previewFctCalculation,
   type FctTab,
 } from '../lib/fct.ts';
+import {
+  FCT_STATUS_FILTERS,
+  buildFctWorkpaperCsv,
+  computeFctFilteredSubtotals,
+  countFctAssessmentsByStatus,
+  downloadFctWorkpaperCsv,
+  fctWorkpaperCsvFilename,
+  selectFctAssessments,
+  type FctFilteredSubtotals,
+  type FctSortOrder,
+  type FctStatusFilter,
+} from '../lib/fct-workpaper-csv.ts';
 import { useUrlTab } from '../lib/finance-nav-prefs.ts';
 import { exportQuery } from '../lib/legal-entity-choice.ts';
 import {
@@ -110,6 +122,13 @@ export function FctPage() {
   const { slug } = useParams({ strict: false }) as { slug: string };
   const entity = useChosenEntity();
   const orgQuery = useQuery(orpc.org.get.queryOptions());
+  // Fail-closed tenant isolation: never query, render, mutate, or export another org's FCT data across slug switches (#12880).
+  const orgMatchesSlug = Boolean(slug) && orgQuery.data?.slug === slug;
+  const orgLoadError = !orgMatchesSlug && Boolean(slug) && orgQuery.isError ? orgQuery.error : null;
+
+  const searchInputId = useId();
+  const sortSelectId = useId();
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   const today = useMemo(() => vietnamToday(), []);
   const initial = useMemo(() => defaultFctPeriod(today), [today]);
@@ -123,6 +142,9 @@ export function FctPage() {
     () => formatFctPeriodKey(periodKind, year, month, quarter),
     [periodKind, year, month, quarter],
   );
+  const activeScopeKey = `${slug ?? ''}|${period}|${entity.legalEntityId ?? ''}`;
+  const activeScopeRef = useRef(activeScopeKey);
+  activeScopeRef.current = activeScopeKey;
 
   const yearOptions = useMemo(() => {
     const out: number[] = [];
@@ -137,10 +159,10 @@ export function FctPage() {
         ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}),
       },
     }),
-    enabled: entity.ready,
+    enabled: entity.ready && orgMatchesSlug,
   });
 
-  const report = periodQuery.data;
+  const report = orgMatchesSlug ? periodQuery.data : undefined;
   const candidateCount = report?.candidates.length ?? 0;
 
   // Ly coworker in-screen classification suggestions (advisory only; works 100% with AI off).
@@ -152,17 +174,18 @@ export function FctPage() {
         ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}),
       },
     }),
-    enabled: entity.ready && candidateCount > 0,
+    enabled: entity.ready && orgMatchesSlug && candidateCount > 0,
     retry: false,
   });
 
+  const suggestData = orgMatchesSlug ? suggestQuery.data : undefined;
   const suggestionByDocId = useMemo(() => {
     const map = new Map<string, FctSuggestionItem>();
-    for (const item of suggestQuery.data?.suggestions ?? []) {
+    for (const item of suggestData?.suggestions ?? []) {
       map.set(item.documentId, item);
     }
     return map;
-  }, [suggestQuery.data]);
+  }, [suggestData]);
 
   // Draft creation / edit state
   const [formOpen, setFormOpen] = useState(false);
@@ -173,11 +196,15 @@ export function FctPage() {
   const [postingDate, setPostingDate] = useState<string>(today);
   const [createdProposal, setCreatedProposal] = useState<{ proposalId: string; assessmentId: string } | null>(null);
 
-  useEffect(() => {
-    setFormOpen(false);
-    setForm(EMPTY_DRAFT_FORM);
-    setFormError(null);
-  }, [period, entity.legalEntityId]);
+  // Assessment search, status filter, exposure/date sort, and CSV export status
+  const [searchQuery, setSearchQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState<FctStatusFilter>('all');
+  const [sortOrder, setSortOrder] = useState<FctSortOrder>('highestTotalFct');
+  const [csvStatus, setCsvStatus] = useState<{
+    readonly kind: 'exported' | 'failed';
+    readonly count: number;
+    readonly seq: number;
+  } | null>(null);
 
   // ConfirmDialog controlled states for Void and R3 Posting
   const [voidTarget, setVoidTarget] = useState<FctAssessmentViewContract | null>(null);
@@ -206,6 +233,37 @@ export function FctPage() {
   const [receiptDownloadErr, setReceiptDownloadErr] = useState<string | null>(null);
   const gntParsedRef = useRef<TaxFilingReceiptParseOut | null>(null);
 
+  // Synchronously clear all scope-bound UI state on [slug, period, entity.legalEntityId] switches so no stale
+  // dialogs, notices, GNT uploads, or filters ever flash across tenant/entity/period transitions (#12880).
+  const [seenScopeKey, setSeenScopeKey] = useState(activeScopeKey);
+  if (seenScopeKey !== activeScopeKey) {
+    setSeenScopeKey(activeScopeKey);
+    setFormOpen(false);
+    setForm(EMPTY_DRAFT_FORM);
+    setFormError(null);
+    setAddingDocId(null);
+    setActionNotice(null);
+    setPostingDate(today);
+    setCreatedProposal(null);
+    setVoidTarget(null);
+    setPostTarget(null);
+    setSelectedFile(null);
+    setComputedSha256(null);
+    setUploadedPrefill(null);
+    setGntParsed(null);
+    setHashing(false);
+    setFileError(null);
+    setReceiptNumber('');
+    setSubmittedOn(today);
+    setReceiptNotice(null);
+    setDownloadingReceipt(false);
+    setReceiptDownloadErr(null);
+    setSearchQuery('');
+    setStatusFilter('all');
+    setSortOrder('highestTotalFct');
+    setCsvStatus(null);
+  }
+
   const resetUnmodifiedPrefillFields = (prevParsed: TaxFilingReceiptParseOut | null) => {
     if (!prevParsed) return;
     const prevPatch = buildGntPrefillPatch(prevParsed);
@@ -214,22 +272,7 @@ export function FctPage() {
     setSubmittedOn((curr) => resetUnmodifiedGntField(curr, prevPatch.submittedOn, today));
   };
 
-  useEffect(() => {
-    receiptFileSeqRef.current += 1;
-    setSelectedFile(null);
-    setComputedSha256(null);
-    setUploadedPrefill(null);
-    gntParsedRef.current = null;
-    setGntParsed(null);
-    setReceiptNumber('');
-    setSubmittedOn(today);
-    setHashing(false);
-    setFileError(null);
-    setReceiptNotice(null);
-    if (fileInputRef.current) fileInputRef.current.value = '';
-  }, [period, entity.legalEntityId, today]);
-
-  const canFile = canMarkFiled(orgQuery.data?.role);
+  const canFile = orgMatchesSlug && canMarkFiled(orgQuery.data?.role);
 
   const refreshPeriod = () => {
     void queryClient.invalidateQueries({ queryKey: orpc.financeTax.fctPeriod.key() });
@@ -247,8 +290,12 @@ export function FctPage() {
       foreignAmount: string;
       exchangeRate: string;
       deductibleVat: boolean;
-    }) =>
-      client.financeTax.fctUpsert({
+      scopeKey: string;
+    }) => {
+      if (!orgMatchesSlug || payload.scopeKey !== activeScopeRef.current) {
+        return Promise.reject(new Error('org_mismatch'));
+      }
+      return client.financeTax.fctUpsert({
         ...(payload.id ? { id: payload.id } : {}),
         ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}),
         period,
@@ -261,8 +308,10 @@ export function FctPage() {
         exchangeRate: payload.exchangeRate.trim(),
         deductibleVat: payload.deductibleVat,
         idempotencyKey: crypto.randomUUID(),
-      }),
-    onSuccess: () => {
+      });
+    },
+    onSuccess: (_data, variables) => {
+      if (variables.scopeKey !== activeScopeRef.current) return;
       setFormOpen(false);
       setForm(EMPTY_DRAFT_FORM);
       setFormError(null);
@@ -270,28 +319,36 @@ export function FctPage() {
       setActionNotice(t('messages.saved'));
       refreshPeriod();
     },
-    onError: () => {
+    onError: (_err, variables) => {
+      if (variables.scopeKey !== activeScopeRef.current) return;
       setAddingDocId(null);
     },
   });
 
   const voidMutation = useMutation({
-    mutationFn: (assessmentId: string) =>
-      client.financeTax.fctVoid({
-        id: assessmentId,
+    mutationFn: (payload: { assessmentId: string; scopeKey: string }) => {
+      if (!orgMatchesSlug || payload.scopeKey !== activeScopeRef.current) {
+        return Promise.reject(new Error('org_mismatch'));
+      }
+      return client.financeTax.fctVoid({
+        id: payload.assessmentId,
         ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}),
         idempotencyKey: crypto.randomUUID(),
-      }),
-    onSuccess: () => {
+      });
+    },
+    onSuccess: (_data, variables) => {
+      if (variables.scopeKey !== activeScopeRef.current) return;
       setVoidTarget(null);
       setActionNotice(t('messages.voided'));
       refreshPeriod();
     },
   });
 
+  const postScopeRef = useRef(activeScopeKey);
   const postProposalMutation = useMutation({
     ...orpc.inbox.request.mutationOptions({
       onSuccess: (data, variables) => {
+        if (postScopeRef.current !== activeScopeRef.current) return;
         const input = variables.input as { fct?: { assessmentId?: string } };
         setCreatedProposal({
           proposalId: data.proposalId,
@@ -304,6 +361,7 @@ export function FctPage() {
   });
 
   const downloadExport = async (path: string, filename: string) => {
+    if (!orgMatchesSlug) throw new Error('org_mismatch');
     const response = await apiFetch(`${path}?${exportQuery({ period }, entity.legalEntityId)}`);
     const url = URL.createObjectURL(await response.blob());
     const a = document.createElement('a');
@@ -319,7 +377,7 @@ export function FctPage() {
     mutationFn: () =>
       downloadExport(
         '/api/export/fct-01ntnn.xlsx',
-        t('exports.xlsxFilename', { period, org: getCurrentOrg() ?? 'org' }),
+        t('exports.xlsxFilename', { period, org: slug || getCurrentOrg() || 'org' }),
       ),
   });
 
@@ -327,12 +385,15 @@ export function FctPage() {
     mutationFn: () =>
       downloadExport(
         '/api/export/fct-01ntnn.xml',
-        t('exports.xmlFilename', { period, org: getCurrentOrg() ?? 'org' }),
+        t('exports.xmlFilename', { period, org: slug || getCurrentOrg() || 'org' }),
       ),
   });
 
   const recordReceiptMutation = useMutation({
-    mutationFn: async () => {
+    mutationFn: async (scopeKey: string) => {
+      if (!orgMatchesSlug || !canFile || scopeKey !== activeScopeRef.current) {
+        throw new Error('org_mismatch');
+      }
       if (uploadedPrefill) {
         return client.financeMonthEnd.taxFilingReceipts.record({
           ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}),
@@ -350,6 +411,7 @@ export function FctPage() {
       const contentType = resolveReceiptContentType(selectedFile);
       if (!contentType) throw new Error(t('filing.invalidFileType'));
       const uploaded = await uploadFiles([selectedFile], 'document', slug);
+      if (scopeKey !== activeScopeRef.current) throw new Error('scope_changed');
       const stored = uploaded.files[0];
       if (!stored) throw new Error('upload_failed');
       return client.financeMonthEnd.taxFilingReceipts.record({
@@ -364,7 +426,8 @@ export function FctPage() {
         submittedOn,
       });
     },
-    onSuccess: () => {
+    onSuccess: (_data, scopeKey) => {
+      if (scopeKey !== activeScopeRef.current) return;
       receiptFileSeqRef.current += 1;
       setSelectedFile(null);
       setComputedSha256(null);
@@ -379,7 +442,38 @@ export function FctPage() {
     },
   });
 
+  const resetUpsert = upsertMutation.reset;
+  const resetVoid = voidMutation.reset;
+  const resetPostProposal = postProposalMutation.reset;
+  const resetExportXlsx = exportXlsx.reset;
+  const resetExportXml = exportXml.reset;
+  const resetRecordReceipt = recordReceiptMutation.reset;
+
+  useEffect(() => {
+    receiptFileSeqRef.current += 1;
+    gntParsedRef.current = null;
+    if (fileInputRef.current) fileInputRef.current.value = '';
+    if (searchInputRef.current) searchInputRef.current.value = '';
+    resetUpsert();
+    resetVoid();
+    resetPostProposal();
+    resetExportXlsx();
+    resetExportXml();
+    resetRecordReceipt();
+  }, [
+    slug,
+    period,
+    entity.legalEntityId,
+    resetUpsert,
+    resetVoid,
+    resetPostProposal,
+    resetExportXlsx,
+    resetExportXml,
+    resetRecordReceipt,
+  ]);
+
   const handleReceiptFileChange = async (file: File | null) => {
+    if (!orgMatchesSlug || !canFile) return;
     const seq = ++receiptFileSeqRef.current;
     setManualPickCount((n) => n + 1);
     setFileError(null);
@@ -419,6 +513,7 @@ export function FctPage() {
   };
 
   const handleFctGntPrefilled = (result: TaxFilingReceiptParseOut, file: File) => {
+    if (!orgMatchesSlug || !canFile) return;
     receiptFileSeqRef.current += 1;
     setHashing(false);
     setFileError(null);
@@ -453,10 +548,13 @@ export function FctPage() {
   };
 
   const handleDownloadReceipt = async (receiptId: string) => {
+    if (!orgMatchesSlug) return;
+    const scopeKey = activeScopeRef.current;
     setReceiptDownloadErr(null);
     setDownloadingReceipt(true);
     try {
       const res = await client.financeMonthEnd.taxFilingReceipts.download({ receiptId });
+      if (scopeKey !== activeScopeRef.current) return;
       const blob = decodeBase64ToBlob(res.contentBase64, res.contentType);
       const url = URL.createObjectURL(blob);
       const anchor = document.createElement('a');
@@ -467,13 +565,18 @@ export function FctPage() {
       anchor.remove();
       URL.revokeObjectURL(url);
     } catch {
-      setReceiptDownloadErr(t('filing.downloadError'));
+      if (scopeKey === activeScopeRef.current) {
+        setReceiptDownloadErr(t('filing.downloadError'));
+      }
     } finally {
-      setDownloadingReceipt(false);
+      if (scopeKey === activeScopeRef.current) {
+        setDownloadingReceipt(false);
+      }
     }
   };
 
   const handleQuickAddCandidate = (candidate: FctCandidateDocumentContract) => {
+    if (!orgMatchesSlug) return;
     const suggestion = suggestionByDocId.get(candidate.documentId);
     const hasPairedFx = Boolean(
       candidate.foreignTotal &&
@@ -494,10 +597,12 @@ export function FctPage() {
       foreignAmount,
       exchangeRate,
       deductibleVat: true,
+      scopeKey: activeScopeRef.current,
     });
   };
 
   const handleOpenEdit = (row: FctAssessmentViewContract) => {
+    if (!orgMatchesSlug) return;
     setFormError(null);
     setForm({
       id: row.id,
@@ -527,6 +632,7 @@ export function FctPage() {
 
   const handleSaveForm = (e: FormEvent) => {
     e.preventDefault();
+    if (!orgMatchesSlug) return;
     setFormError(null);
     if (!/^[A-Z]{3}$/.test(form.currency.trim().toUpperCase())) {
       setFormError(t('form.invalidCurrency'));
@@ -546,11 +652,123 @@ export function FctPage() {
       foreignAmount: form.foreignAmount.trim(),
       exchangeRate: form.exchangeRate.trim(),
       deductibleVat: form.deductibleVat,
+      scopeKey: activeScopeRef.current,
     });
   };
 
-  const aiUsed = suggestQuery.data?.ai === 'used' && !suggestQuery.data.fallback;
-  const exportError = exportXlsx.error ?? exportXml.error;
+  const aiUsed = suggestData?.ai === 'used' && !suggestData.fallback;
+  const exportError = orgMatchesSlug ? (exportXlsx.error ?? exportXml.error) : null;
+
+  const categoryLabel = useCallback(
+    (category: FctServiceCategoryContract) => t(`categories.${category}`),
+    [t],
+  );
+  const unnamedContractorLabel = t('table.unnamedContractor');
+
+  const allAssessments = useMemo(() => report?.assessments ?? [], [report?.assessments]);
+  const statusCounts = useMemo(
+    () => countFctAssessmentsByStatus(allAssessments),
+    [allAssessments],
+  );
+  const visibleAssessments = useMemo(
+    () =>
+      selectFctAssessments(allAssessments, {
+        status: statusFilter,
+        query: searchQuery,
+        sortOrder,
+        categoryLabel,
+        unnamedContractorLabel,
+      }),
+    [allAssessments, statusFilter, searchQuery, sortOrder, categoryLabel, unnamedContractorLabel],
+  );
+  const filteredSubtotals = useMemo(
+    () =>
+      computeFctFilteredSubtotals({
+        visibleAssessments,
+        totalCount: allAssessments.length,
+        statusFilter,
+      }),
+    [visibleAssessments, allAssessments.length, statusFilter],
+  );
+  const hasActiveFilters =
+    searchQuery.trim() !== '' || statusFilter !== 'all' || sortOrder !== 'highestTotalFct';
+
+  const handleResetFilters = () => {
+    setSearchQuery('');
+    if (searchInputRef.current) searchInputRef.current.value = '';
+    setStatusFilter('all');
+    setSortOrder('highestTotalFct');
+    setCsvStatus(null);
+  };
+
+  const buildSummaryRowLabel = (subtotals: FctFilteredSubtotals): string => {
+    if (subtotals.voidedOnly) {
+      return t('workpaperCsv.summaryRowVoidedOnly', { count: String(subtotals.includedCount) });
+    }
+    if (subtotals.excludedVoidedCount > 0) {
+      return t('workpaperCsv.summaryRowVoidedExcluded', {
+        count: String(subtotals.includedCount),
+        voided: String(subtotals.excludedVoidedCount),
+      });
+    }
+    return t('workpaperCsv.summaryRow', { count: String(subtotals.includedCount) });
+  };
+
+  const handleExportWorkpaperCsv = () => {
+    if (!orgMatchesSlug || !report) return;
+    // Read live search input synchronously on click so exported rows always match what the user typed (#12880).
+    const liveQuery = searchInputRef.current ? searchInputRef.current.value : searchQuery;
+    const liveAssessments = selectFctAssessments(report.assessments, {
+      status: statusFilter,
+      query: liveQuery,
+      sortOrder,
+      categoryLabel,
+      unnamedContractorLabel,
+    });
+    if (liveAssessments.length === 0) return;
+
+    const liveSubtotals = computeFctFilteredSubtotals({
+      visibleAssessments: liveAssessments,
+      totalCount: report.assessments.length,
+      statusFilter,
+    });
+
+    const csv = buildFctWorkpaperCsv({
+      assessments: liveAssessments,
+      subtotals: liveSubtotals,
+      labels: {
+        headers: {
+          contractor: t('workpaperCsv.headers.contractor'),
+          invoice: t('workpaperCsv.headers.invoice'),
+          invoiceDate: t('workpaperCsv.headers.invoiceDate'),
+          contractMode: t('workpaperCsv.headers.contractMode'),
+          category: t('workpaperCsv.headers.category'),
+          rates: t('workpaperCsv.headers.rates'),
+          baseVnd: t('workpaperCsv.headers.baseVnd'),
+          vatAmountVnd: t('workpaperCsv.headers.vatAmountVnd'),
+          citAmountVnd: t('workpaperCsv.headers.citAmountVnd'),
+          totalTaxVnd: t('workpaperCsv.headers.totalTaxVnd'),
+          status: t('workpaperCsv.headers.status'),
+        },
+        unnamedContractor: unnamedContractorLabel,
+        categoryLabel,
+        statusLabel: (status) => t(`statuses.${status}`),
+        summaryRowLabel: buildSummaryRowLabel,
+      },
+    });
+    const filename = fctWorkpaperCsvFilename({
+      orgSlug: slug,
+      period,
+      status: statusFilter,
+      filtered: liveQuery.trim() !== '',
+    });
+    const ok = downloadFctWorkpaperCsv(filename, csv);
+    setCsvStatus((prev) => ({
+      kind: ok ? 'exported' : 'failed',
+      count: ok ? liveAssessments.length : 0,
+      seq: (prev?.seq ?? 0) + 1,
+    }));
+  };
 
   const assessmentHead = useMemo(
     () => [
@@ -589,7 +807,7 @@ export function FctPage() {
               size="sm"
               className="min-h-11"
               loading={exportXlsx.isPending}
-              disabled={!report}
+              disabled={!orgMatchesSlug || !report}
               onClick={() => exportXlsx.mutate()}
               data-testid="fct-export-xlsx"
             >
@@ -601,7 +819,7 @@ export function FctPage() {
               size="sm"
               className="min-h-11"
               loading={exportXml.isPending}
-              disabled={!report}
+              disabled={!orgMatchesSlug || !report}
               onClick={() => exportXml.mutate()}
               data-testid="fct-export-xml"
             >
@@ -617,13 +835,13 @@ export function FctPage() {
         </div>
       )}
 
-      {actionNotice && (
+      {orgMatchesSlug && actionNotice && (
         <div className="accounting-panel-reveal mb-4">
           <Notice>{actionNotice}</Notice>
         </div>
       )}
 
-      {createdProposal && (
+      {orgMatchesSlug && createdProposal && (
         <Alert role="status" aria-live="polite" className="accounting-panel-reveal mb-4" data-testid="fct-proposal-created">
           <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
             <span>{t('messages.proposalCreated')}</span>
@@ -742,7 +960,15 @@ export function FctPage() {
         </div>
       </Card>
 
-      {periodQuery.isError ? (
+      {orgLoadError ? (
+        <div className="accounting-panel-reveal">
+          <LoadError
+            error={orgLoadError}
+            refetch={() => void orgQuery.refetch()}
+            isFetching={orgQuery.isFetching}
+          />
+        </div>
+      ) : orgMatchesSlug && periodQuery.isError ? (
         <div className="accounting-panel-reveal">
           <LoadError
             error={periodQuery.error}
@@ -750,7 +976,7 @@ export function FctPage() {
             isFetching={periodQuery.isFetching}
           />
         </div>
-      ) : periodQuery.isPending || !report ? (
+      ) : !orgMatchesSlug || periodQuery.isPending || !report ? (
         <div className="space-y-4">
           <StatStrip columns={4} className="mb-6" data-testid="fct-stat-strip-skeleton">
             {[0, 1, 2, 3].map((i) => (
@@ -1106,103 +1332,310 @@ export function FctPage() {
                 {report.assessments.length === 0 ? (
                   <Empty title={t('empty.title')} hint={t('empty.hint')} />
                 ) : (
-                  <div className="accounting-table-region accounting-stacked-cv">
-                    <DataTable head={assessmentHead} numeric={[4, 5, 6, 7]} stacked>
-                      {report.assessments.map((row) => (
-                        <TableRow key={row.id} data-testid={`fct-row-${row.id}`}>
-                          <TableCell>
-                            <div className="font-medium text-foreground">
-                              {row.partyName ?? t('table.unnamedContractor')}
-                            </div>
-                            {row.invoiceNumber && (
-                              <div className="text-xs text-muted-foreground tabular-nums">
-                                {row.invoiceSeries ? `${row.invoiceSeries}-` : ''}
-                                {row.invoiceNumber}
-                                {row.invoiceDate ? ` · ${f.date(row.invoiceDate)}` : ''}
-                              </div>
-                            )}
-                          </TableCell>
-                          <TableCell data-label={t('table.mode')}>
-                            <Badge variant="outline" className="font-mono text-xs uppercase">
-                              {row.contractMode}
-                            </Badge>
-                          </TableCell>
-                          <TableCell data-label={t('table.category')} className="text-xs text-foreground">
-                            {t(`categories.${row.serviceCategory}`)}
-                          </TableCell>
-                          <TableCell data-label={t('table.rates')} className="whitespace-nowrap font-mono text-xs tabular-nums">
-                            {formatPercentRate(row.vatRate)} / {formatPercentRate(row.citRate)}
-                          </TableCell>
-                          <TableCell data-label={t('table.baseVnd')} className="whitespace-nowrap text-right font-mono tabular-nums">
-                            {f.money(row.baseVnd, 'VND')}
-                          </TableCell>
-                          <TableCell data-label={t('table.vatAmount')} className="whitespace-nowrap text-right font-mono tabular-nums">
-                            {f.money(row.vatAmountVnd, 'VND')}
-                          </TableCell>
-                          <TableCell data-label={t('table.citAmount')} className="whitespace-nowrap text-right font-mono tabular-nums">
-                            {f.money(row.citAmountVnd, 'VND')}
-                          </TableCell>
-                          <TableCell data-label={t('table.totalTax')} className="whitespace-nowrap text-right font-mono font-semibold tabular-nums">
-                            {f.money(row.totalTaxVnd, 'VND')}
-                          </TableCell>
-                          <TableCell data-label={t('table.status')}>
-                            <Badge variant={statusBadgeVariant(row.status)} className="accounting-status-badge" data-testid={`fct-status-${row.id}`}>
-                              {t(`statuses.${row.status}`)}
-                            </Badge>
-                          </TableCell>
-                          <TableCell data-label={t('table.actions')}>
-                            {row.status === 'draft' ? (
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                <Button
-                                  type="button"
-                                  size="sm"
-                                  variant="ghost"
-                                  className="min-h-11"
-                                  onClick={() => handleOpenEdit(row)}
-                                  data-testid={`fct-edit-${row.id}`}
-                                >
-                                  {t('table.editAction')}
-                                </Button>
-                                <Button
-                                  type="button"
-                                  size="sm"
-                                  variant="default"
-                                  className="min-h-11"
-                                  loading={postProposalMutation.isPending && postTarget?.id === row.id}
-                                  onClick={() => setPostTarget(row)}
-                                  data-testid={`fct-post-${row.id}`}
-                                >
-                                  {t('table.postR3Action')}
-                                </Button>
-                                <Button
-                                  type="button"
-                                  size="sm"
-                                  variant="outline"
-                                  className="min-h-11 text-destructive"
-                                  loading={voidMutation.isPending && voidTarget?.id === row.id}
-                                  onClick={() => setVoidTarget(row)}
-                                  data-testid={`fct-void-${row.id}`}
-                                >
-                                  {t('table.voidAction')}
-                                </Button>
-                              </div>
-                            ) : row.status === 'posted' ? (
-                              <Link
-                                to="/$slug/journal"
-                                params={{ slug }}
-                                className="inline-flex min-h-11 items-center rounded-sm text-xs font-medium text-link hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                                data-testid={`fct-journal-link-${row.id}`}
-                              >
-                                {t('table.viewJournal')}
-                              </Link>
-                            ) : (
-                              <span className="text-xs text-muted-foreground">-</span>
-                            )}
-                          </TableCell>
-                        </TableRow>
-                      ))}
-                    </DataTable>
-                  </div>
+                  <>
+                    {/* Live Search, Status Filter Chips, Exposure/Date Sort, Filtered Subtotals & 01/NTNN CSV Export */}
+                    <div
+                      className="accounting-panel-reveal space-y-3 rounded-lg border border-border bg-muted/20 p-3"
+                      data-testid="fct-assessments-toolbar"
+                    >
+                      <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-end">
+                        <div className="min-w-0 flex-1 sm:min-w-56">
+                          <label htmlFor={searchInputId} className="block text-xs font-medium text-muted-foreground">
+                            {t('filters.searchLabel')}
+                          </label>
+                          <Input
+                            id={searchInputId}
+                            ref={searchInputRef}
+                            type="search"
+                            value={searchQuery}
+                            onChange={(e) => {
+                              setSearchQuery(e.target.value);
+                              setCsvStatus(null);
+                            }}
+                            placeholder={t('filters.searchPlaceholder')}
+                            className="mt-1 min-h-11 w-full"
+                            data-testid="fct-search-input"
+                          />
+                        </div>
+
+                        <div className="w-full sm:w-auto sm:min-w-52">
+                          <label htmlFor={sortSelectId} className="block text-xs font-medium text-muted-foreground">
+                            {t('filters.sortLabel')}
+                          </label>
+                          <NativeSelect
+                            id={sortSelectId}
+                            value={sortOrder}
+                            onChange={(e) => {
+                              setSortOrder(e.target.value as FctSortOrder);
+                              setCsvStatus(null);
+                            }}
+                            className="mt-1 min-h-11 w-full [&_select]:min-h-11"
+                            data-testid="fct-sort-select"
+                          >
+                            <NativeSelectOption value="highestTotalFct">
+                              {t('filters.sort.highestTotalFct')}
+                            </NativeSelectOption>
+                            <NativeSelectOption value="highestBaseVnd">
+                              {t('filters.sort.highestBaseVnd')}
+                            </NativeSelectOption>
+                            <NativeSelectOption value="invoiceDate">
+                              {t('filters.sort.invoiceDate')}
+                            </NativeSelectOption>
+                          </NativeSelect>
+                        </div>
+
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="h-auto min-h-11 w-full shrink-0 whitespace-normal py-2 sm:w-auto focus-visible:ring-2 focus-visible:ring-ring"
+                          disabled={!orgMatchesSlug || visibleAssessments.length === 0}
+                          aria-label={t('workpaperCsv.exportAria', {
+                            label: t('workpaperCsv.exportAction'),
+                            count: String(visibleAssessments.length),
+                          })}
+                          onClick={handleExportWorkpaperCsv}
+                          data-testid="fct-export-workpaper-csv"
+                        >
+                          {t('workpaperCsv.exportAction')}
+                        </Button>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div
+                          role="group"
+                          aria-label={t('filters.statusGroupLabel')}
+                          className="flex flex-wrap items-center gap-2"
+                          data-testid="fct-status-filters"
+                        >
+                          {FCT_STATUS_FILTERS.map((status) => (
+                            <Button
+                              key={status}
+                              type="button"
+                              size="sm"
+                              variant={statusFilter === status ? 'default' : 'outline'}
+                              aria-pressed={statusFilter === status}
+                              className="h-auto min-h-11 whitespace-normal py-1.5 tabular-nums focus-visible:ring-2 focus-visible:ring-ring"
+                              onClick={() => {
+                                setStatusFilter(status);
+                                setCsvStatus(null);
+                              }}
+                              data-testid={`fct-status-filter-${status}`}
+                            >
+                              {t(`filters.status.${status}`, { count: String(statusCounts[status]) })}
+                            </Button>
+                          ))}
+                        </div>
+
+                        {hasActiveFilters && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            className="min-h-11 focus-visible:ring-2 focus-visible:ring-ring"
+                            onClick={handleResetFilters}
+                            data-testid="fct-reset-filters"
+                          >
+                            {t('filters.resetAction')}
+                          </Button>
+                        )}
+                      </div>
+
+                      {/* Exact decimal.js Filtered Tax Subtotal Strip */}
+                      <div
+                        className="space-y-2 border-t border-border pt-3"
+                        data-testid="fct-filtered-subtotals"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+                          <span className="font-medium text-foreground">{t('filters.subtotalsTitle')}</span>
+                          <p
+                            className="min-w-0 break-words tabular-nums"
+                            role="status"
+                            aria-live="polite"
+                            data-testid="fct-filter-live-status"
+                          >
+                            {t('filters.showingCount', {
+                              shown: String(visibleAssessments.length),
+                              total: String(report.assessments.length),
+                            })}
+                            {filteredSubtotals.voidedOnly
+                              ? ` ${t('filters.voidedOnlyHint')}`
+                              : filteredSubtotals.excludedVoidedCount > 0
+                                ? ` ${t('filters.voidedExcludedHint', {
+                                    count: String(filteredSubtotals.excludedVoidedCount),
+                                  })}`
+                                : ''}
+                            {csvStatus
+                              ? ` ${
+                                  csvStatus.kind === 'exported'
+                                    ? t('workpaperCsv.exportedStatus', { count: String(csvStatus.count) })
+                                    : t('workpaperCsv.exportFailed')
+                                }`
+                              : ''}
+                          </p>
+                        </div>
+
+                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+                          <div className="min-w-0 rounded-md border border-border bg-card px-3 py-2">
+                            <p className="text-xs text-muted-foreground">{t('table.baseVnd')}</p>
+                            <p
+                              className="mt-0.5 break-words font-mono text-sm font-semibold text-foreground tabular-nums"
+                              data-testid="fct-subtotal-base"
+                            >
+                              {f.money(filteredSubtotals.baseVnd, 'VND')}
+                            </p>
+                          </div>
+                          <div className="min-w-0 rounded-md border border-border bg-card px-3 py-2">
+                            <p className="text-xs text-muted-foreground">{t('table.vatAmount')}</p>
+                            <p
+                              className="mt-0.5 break-words font-mono text-sm font-semibold text-foreground tabular-nums"
+                              data-testid="fct-subtotal-vat"
+                            >
+                              {f.money(filteredSubtotals.vatAmountVnd, 'VND')}
+                            </p>
+                          </div>
+                          <div className="min-w-0 rounded-md border border-border bg-card px-3 py-2">
+                            <p className="text-xs text-muted-foreground">{t('table.citAmount')}</p>
+                            <p
+                              className="mt-0.5 break-words font-mono text-sm font-semibold text-foreground tabular-nums"
+                              data-testid="fct-subtotal-cit"
+                            >
+                              {f.money(filteredSubtotals.citAmountVnd, 'VND')}
+                            </p>
+                          </div>
+                          <div className="min-w-0 rounded-md border border-border bg-card px-3 py-2">
+                            <p className="text-xs text-muted-foreground">{t('table.totalTax')}</p>
+                            <p
+                              className="mt-0.5 break-words font-mono text-sm font-semibold text-foreground tabular-nums"
+                              data-testid="fct-subtotal-total"
+                            >
+                              {f.money(filteredSubtotals.totalTaxVnd, 'VND')}
+                            </p>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    {visibleAssessments.length === 0 ? (
+                      <Card className="p-6 text-center" data-testid="fct-filtered-empty">
+                        <p className="text-sm font-medium text-foreground">{t('filters.emptyTitle')}</p>
+                        <p className="mt-1 text-xs text-muted-foreground">{t('filters.emptyHint')}</p>
+                        <div className="mt-3 flex justify-center">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="min-h-11 focus-visible:ring-2 focus-visible:ring-ring"
+                            onClick={handleResetFilters}
+                            data-testid="fct-filtered-empty-reset"
+                          >
+                            {t('filters.resetAction')}
+                          </Button>
+                        </div>
+                      </Card>
+                    ) : (
+                      <div className="accounting-table-region accounting-stacked-cv">
+                        <DataTable head={assessmentHead} numeric={[4, 5, 6, 7]} stacked>
+                          {visibleAssessments.map((row) => (
+                            <TableRow key={row.id} data-testid={`fct-row-${row.id}`}>
+                              <TableCell className="min-w-0">
+                                <div className="min-w-0 break-words font-medium text-foreground">
+                                  {row.partyName ?? t('table.unnamedContractor')}
+                                </div>
+                                {row.invoiceNumber && (
+                                  <div className="break-words text-xs text-muted-foreground tabular-nums">
+                                    {row.invoiceSeries ? `${row.invoiceSeries}-` : ''}
+                                    {row.invoiceNumber}
+                                    {row.invoiceDate ? ` · ${f.date(row.invoiceDate)}` : ''}
+                                  </div>
+                                )}
+                              </TableCell>
+                              <TableCell data-label={t('table.mode')}>
+                                <Badge variant="outline" className="font-mono text-xs uppercase">
+                                  {row.contractMode}
+                                </Badge>
+                              </TableCell>
+                              <TableCell data-label={t('table.category')} className="min-w-0 break-words text-xs text-foreground">
+                                {t(`categories.${row.serviceCategory}`)}
+                              </TableCell>
+                              <TableCell data-label={t('table.rates')} className="whitespace-nowrap font-mono text-xs tabular-nums">
+                                {formatPercentRate(row.vatRate)} / {formatPercentRate(row.citRate)}
+                              </TableCell>
+                              <TableCell data-label={t('table.baseVnd')} className="whitespace-nowrap text-right font-mono tabular-nums">
+                                {f.money(row.baseVnd, 'VND')}
+                              </TableCell>
+                              <TableCell data-label={t('table.vatAmount')} className="whitespace-nowrap text-right font-mono tabular-nums">
+                                {f.money(row.vatAmountVnd, 'VND')}
+                              </TableCell>
+                              <TableCell data-label={t('table.citAmount')} className="whitespace-nowrap text-right font-mono tabular-nums">
+                                {f.money(row.citAmountVnd, 'VND')}
+                              </TableCell>
+                              <TableCell data-label={t('table.totalTax')} className="whitespace-nowrap text-right font-mono font-semibold tabular-nums">
+                                {f.money(row.totalTaxVnd, 'VND')}
+                              </TableCell>
+                              <TableCell data-label={t('table.status')}>
+                                <Badge variant={statusBadgeVariant(row.status)} className="accounting-status-badge" data-testid={`fct-status-${row.id}`}>
+                                  {t(`statuses.${row.status}`)}
+                                </Badge>
+                              </TableCell>
+                              <TableCell data-label={t('table.actions')}>
+                                {row.status === 'draft' ? (
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="ghost"
+                                      className="min-h-11"
+                                      disabled={!orgMatchesSlug}
+                                      onClick={() => handleOpenEdit(row)}
+                                      data-testid={`fct-edit-${row.id}`}
+                                    >
+                                      {t('table.editAction')}
+                                    </Button>
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="default"
+                                      className="min-h-11"
+                                      disabled={!orgMatchesSlug}
+                                      loading={postProposalMutation.isPending && postTarget?.id === row.id}
+                                      onClick={() => setPostTarget(row)}
+                                      data-testid={`fct-post-${row.id}`}
+                                    >
+                                      {t('table.postR3Action')}
+                                    </Button>
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="outline"
+                                      className="min-h-11 text-destructive"
+                                      disabled={!orgMatchesSlug}
+                                      loading={voidMutation.isPending && voidTarget?.id === row.id}
+                                      onClick={() => setVoidTarget(row)}
+                                      data-testid={`fct-void-${row.id}`}
+                                    >
+                                      {t('table.voidAction')}
+                                    </Button>
+                                  </div>
+                                ) : row.status === 'posted' ? (
+                                  <Link
+                                    to="/$slug/journal"
+                                    params={{ slug }}
+                                    className="inline-flex min-h-11 items-center rounded-sm text-xs font-medium text-link hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                    data-testid={`fct-journal-link-${row.id}`}
+                                  >
+                                    {t('table.viewJournal')}
+                                  </Link>
+                                ) : (
+                                  <span className="text-xs text-muted-foreground">-</span>
+                                )}
+                              </TableCell>
+                            </TableRow>
+                          ))}
+                        </DataTable>
+                      </div>
+                    )}
+                  </>
                 )}
               </section>
             </TabsContent>
@@ -1220,6 +1653,7 @@ export function FctPage() {
                       type="button"
                       variant="outline"
                       className="min-h-11"
+                      disabled={!orgMatchesSlug}
                       loading={exportXlsx.isPending}
                       onClick={() => exportXlsx.mutate()}
                       data-testid="fct-filing-export-xlsx"
@@ -1230,6 +1664,7 @@ export function FctPage() {
                       type="button"
                       variant="default"
                       className="min-h-11"
+                      disabled={!orgMatchesSlug}
                       loading={exportXml.isPending}
                       onClick={() => exportXml.mutate()}
                       data-testid="fct-filing-export-xml"
@@ -1292,8 +1727,16 @@ export function FctPage() {
                   <form
                     onSubmit={(e) => {
                       e.preventDefault();
-                      if ((!uploadedPrefill && (!selectedFile || !computedSha256)) || hashing || recordReceiptMutation.isPending) return;
-                      recordReceiptMutation.mutate();
+                      if (
+                        !orgMatchesSlug ||
+                        !canFile ||
+                        (!uploadedPrefill && (!selectedFile || !computedSha256)) ||
+                        hashing ||
+                        recordReceiptMutation.isPending
+                      ) {
+                        return;
+                      }
+                      recordReceiptMutation.mutate(activeScopeRef.current);
                     }}
                     className="mt-4 space-y-3 border-t border-border pt-4"
                     data-testid="fct-receipt-upload-form"
@@ -1372,7 +1815,7 @@ export function FctPage() {
 
       {/* ConfirmDialog: Void Draft */}
       <ConfirmDialog
-        open={voidTarget !== null}
+        open={orgMatchesSlug && voidTarget !== null}
         onOpenChange={(open) => {
           if (!open) setVoidTarget(null);
         }}
@@ -1384,13 +1827,14 @@ export function FctPage() {
         })}
         confirm={t('dialogs.voidConfirm')}
         onConfirm={() => {
-          if (voidTarget) voidMutation.mutate(voidTarget.id);
+          if (!orgMatchesSlug || !voidTarget) return;
+          voidMutation.mutate({ assessmentId: voidTarget.id, scopeKey: activeScopeRef.current });
         }}
       />
 
       {/* ConfirmDialog: Submit R3 Journal Voucher Posting Proposal */}
       <ConfirmDialog
-        open={postTarget !== null}
+        open={orgMatchesSlug && postTarget !== null}
         onOpenChange={(open) => {
           if (!open) setPostTarget(null);
         }}
@@ -1402,7 +1846,8 @@ export function FctPage() {
         })}
         confirm={t('dialogs.postConfirm')}
         onConfirm={() => {
-          if (!postTarget) return;
+          if (!orgMatchesSlug || !postTarget) return;
+          postScopeRef.current = activeScopeRef.current;
           postProposalMutation.mutate({
             command: 'finance.journal_voucher.record',
             idempotencyKey: crypto.randomUUID(),
