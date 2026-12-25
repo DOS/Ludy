@@ -220,6 +220,8 @@ const PENDING_TABLES = new Set<string>([
   // #12629 (Wave H3, graduated from Step 0 #12638): ludy_crm.gift_card and append-only ludy_crm.gift_card_ledger graduated to active RLS checks.
   // #12631 (Wave H5, graduated from Step 0 #12635): ludy_crm.order_return_claim graduated to active RLS checks.
   // #12627 (Wave H1, graduated from Step 0 #12639): ludy_crm.quote_payment_milestone and ludy_crm.sales_order_payment_milestone graduated to active RLS checks.
+  // #12846 (Wave I2, Step 0): CRM birthday perks & consumable reorder cadence reminder log/dedupe table.
+  'ludy_crm.lifecycle_reminder',
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',
   'ludy_email.opt_in_token',
@@ -3306,6 +3308,26 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
     update: { set: 'description = description' },
+  },
+  // #12846 (Wave I2, Step 0): CRM birthday perks & consumable reorder cadence reminder log/dedupe table (org_id, PRIMARY KEY (org_id, id), UNIQUE (org_id, party_id, kind, cycle_key), apply_tenant_rls, REVOKE DELETE). Lands in PENDING_TABLES before its migration.
+  'ludy_crm.lifecycle_reminder': {
+    make: (o) => {
+      const partyId = randomUUID();
+      return {
+        setup: [{ table: 'ludy_kernel.party', values: { org_id: o.id, id: partyId, kind: 'person', name: `RLS lifecycle party ${tag()}` } }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          party_id: partyId,
+          kind: 'birthday',
+          cycle_key: `2027-${tag()}`,
+          due_on: '2027-06-15',
+          action_kind: 'voucher_issued',
+          acted_by: o.owner,
+        },
+      };
+    },
+    update: { set: 'updated_at = updated_at' },
   },
   // #12391 (Wave F5, Step 0): configurable org loyalty tier thresholds (org_id, PRIMARY KEY (org_id, id), UNIQUE (org_id, code), NUMERIC(20,4) min_spend, apply_tenant_rls). Lands in PENDING_TABLES before its migration.
   'ludy_crm.loyalty_tier': {
