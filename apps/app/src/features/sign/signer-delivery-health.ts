@@ -46,6 +46,7 @@ export interface SignerDeliveryHealthInputSigner {
   readonly declinedAt?: string | null | undefined;
   readonly otpVerifiedAt?: string | null | undefined;
   readonly tokenLastRemindedAt?: string | null | undefined;
+  readonly preExpiryRemindedAt?: string | null | undefined;
   readonly lastAutoRemindedAt?: string | null | undefined;
   readonly preExpiryRemindStatus?: string | null | undefined;
 }
@@ -142,7 +143,13 @@ function parseValidTimestamp(iso: string | null | undefined): number | null {
 export function resolveSignerLastActivity(
   signer: Pick<
     SignerDeliveryHealthInputSigner,
-    'signedAt' | 'declinedAt' | 'viewedAt' | 'otpVerifiedAt' | 'tokenLastRemindedAt' | 'lastAutoRemindedAt'
+    | 'signedAt'
+    | 'declinedAt'
+    | 'viewedAt'
+    | 'otpVerifiedAt'
+    | 'tokenLastRemindedAt'
+    | 'preExpiryRemindedAt'
+    | 'lastAutoRemindedAt'
   >,
   locale: DeliveryHealthLocale,
 ): {
@@ -164,6 +171,7 @@ export function resolveSignerLastActivity(
   pushIfValid('viewed', signer.viewedAt);
   pushIfValid('otp_verified', signer.otpVerifiedAt);
   pushIfValid('reminded', signer.tokenLastRemindedAt);
+  pushIfValid('reminded', signer.preExpiryRemindedAt);
   pushIfValid('reminded', signer.lastAutoRemindedAt);
 
   if (candidates.length === 0) {
@@ -274,20 +282,13 @@ export function computeSignerDeliveryHealth(input: SignerDeliveryHealthInput): S
     });
   }
 
-  let firstSequentialActiveId: string | null = null;
-  if (input.routingMode === 'sequential') {
-    const explicitActive = actionableIndexed.find(
-      ({ signer }) => signer.status === 'pending' || signer.status === 'viewed',
-    );
-    if (explicitActive) {
-      firstSequentialActiveId = explicitActive.signer.id;
-    } else {
-      const firstWaiting = actionableIndexed.find(({ signer }) => signer.status === 'waiting');
-      if (firstWaiting) {
-        firstSequentialActiveId = firstWaiting.signer.id;
-      }
-    }
-  }
+  const hasExplicitSequentialActive =
+    input.routingMode === 'sequential' &&
+    actionableIndexed.some(({ signer }) => signer.status === 'pending' || signer.status === 'viewed');
+  const fallbackWaitingOrder =
+    input.routingMode === 'sequential' && !hasExplicitSequentialActive
+      ? (actionableIndexed.find(({ signer }) => signer.status === 'waiting')?.signer.routingOrder ?? null)
+      : null;
 
   let signedCount = 0;
   let viewedCount = 0;
@@ -296,7 +297,12 @@ export function computeSignerDeliveryHealth(input: SignerDeliveryHealthInput): S
 
   const rows: SignerDeliveryHealthRow[] = actionableIndexed.map(({ signer }) => {
     const isCurrentTurn =
-      input.routingMode === 'sequential' && firstSequentialActiveId === signer.id;
+      input.routingMode === 'sequential' &&
+      (hasExplicitSequentialActive
+        ? signer.status === 'pending' || signer.status === 'viewed'
+        : fallbackWaitingOrder !== null &&
+          signer.status === 'waiting' &&
+          signer.routingOrder === fallbackWaitingOrder);
 
     let statusPill: SignerHealthStatus;
     if (signer.status === 'signed') {

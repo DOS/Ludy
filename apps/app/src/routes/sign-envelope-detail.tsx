@@ -4372,10 +4372,10 @@ export function SignEnvelopeDetailPage() {
               const copied = await copyTextToClipboard(url);
               if (copied) {
                 toast(t('actions.linkCopiedToast'));
-              } else {
-                toast(t('deliveryHealth.copyFailed'), 'error');
+                return true;
               }
-              return copied;
+              toast(t('deliveryHealth.copyFailedMintedLink'), 'error');
+              return 'minted_copy_failed';
             } catch (err) {
               toast(errorMessage(err), 'error');
               return false;

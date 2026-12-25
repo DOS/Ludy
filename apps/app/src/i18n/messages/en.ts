@@ -67681,7 +67681,7 @@ export const en = {
       validityHours: '{count}h left',
       validityDays: '{count}d left',
       validityNone: 'No expiry set',
-      linkSafetyHint: 'Personal signing links are for one signer only. Share status summaries without links in group chats.',
+      linkSafetyHint: 'Personal links are 1-to-1. Copying creates a new link and replaces the previous unused link.',
       copySummaryButton: 'Copy status summary',
       summaryCopiedButton: 'Summary copied',
       copyLinkButton: 'Copy signing link',
@@ -67701,6 +67701,7 @@ export const en = {
       announceLinkCopied: 'Copied signing link for {name}. Share privately 1-to-1 only.',
       announceConfidentialLinkCopied: 'Copied confidential signing link for {name}. Share privately 1-to-1 only.',
       copyFailed: 'Could not copy to clipboard. Please try again.',
+      copyFailedMintedLink: 'A new link was created, but copying failed. Copy it from the newly created signing links card.',
       status: {
         signed: 'Signed',
         viewed: 'Viewed',

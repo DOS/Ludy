@@ -164,6 +164,60 @@ describe('signer-delivery-health helper (#12861)', () => {
     const enActivity = resolveSignerLastActivity(signer, 'en');
     expect(enActivity.kind).toBe('otp_verified');
     expect(enActivity.ictText).toBe('2026-12-25 10:45 ICT');
+
+    const preExpiryOnly = resolveSignerLastActivity(
+      makeSigner({ preExpiryRemindedAt: '2026-12-25T04:20:00.000Z' }),
+      'vi',
+    );
+    expect(preExpiryOnly.kind).toBe('reminded');
+    expect(preExpiryOnly.ictText).toBe('11:20 ICT, 25/12/2026');
+  });
+
+  it('marks all tied-order active sequential signers as next_in_order (pending+pending and viewed+pending)', () => {
+    const pendingTie = computeSignerDeliveryHealth({
+      envelopeTitle: 'Hop dong dong ky',
+      status: 'sent',
+      routingMode: 'sequential',
+      sourceKind: 'manual',
+      signers: [
+        makeSigner({ id: 's1', routingOrder: 1, status: 'pending' }),
+        makeSigner({ id: 's2', routingOrder: 1, status: 'pending' }),
+        makeSigner({ id: 's3', routingOrder: 2, status: 'waiting' }),
+      ],
+      canManageLinks: true,
+      locale: 'en',
+      nowMs: NOW_MS,
+    });
+    expect(pendingTie.nextInOrderCount).toBe(2);
+    expect(pendingTie.waitingCount).toBe(1);
+    expect(pendingTie.rows.map((r) => [r.id, r.statusPill, r.isCurrentTurn])).toEqual([
+      ['s1', 'next_in_order', true],
+      ['s2', 'next_in_order', true],
+      ['s3', 'waiting', false],
+    ]);
+
+    const viewedAndPendingTie = computeSignerDeliveryHealth({
+      envelopeTitle: 'Hop dong dong ky',
+      status: 'in_progress',
+      routingMode: 'sequential',
+      sourceKind: 'manual',
+      signers: [
+        makeSigner({ id: 's1', routingOrder: 1, status: 'viewed', viewedAt: '2026-12-25T03:00:00.000Z' }),
+        makeSigner({ id: 's2', routingOrder: 1, status: 'pending' }),
+        makeSigner({ id: 's3', routingOrder: 2, status: 'waiting' }),
+      ],
+      canManageLinks: true,
+      locale: 'en',
+      nowMs: NOW_MS,
+    });
+    expect(viewedAndPendingTie.viewedCount).toBe(1);
+    expect(viewedAndPendingTie.nextInOrderCount).toBe(1);
+    expect(viewedAndPendingTie.waitingCount).toBe(1);
+    expect(viewedAndPendingTie.rows.map((r) => [r.id, r.statusPill, r.isCurrentTurn])).toEqual([
+      ['s1', 'viewed', true],
+      ['s2', 'next_in_order', true],
+      ['s3', 'waiting', false],
+    ]);
   });
 
   it('computes validity window states cleanly (hours, days, expired, none)', () => {

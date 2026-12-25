@@ -20,6 +20,8 @@ import type { SignRoutingMode } from '../../lib/sign-fields.ts';
 import { copyTextToClipboard } from '../../lib/sign-hash.ts';
 import { toast } from '../../lib/toast.ts';
 
+export type CopySignerLinkOutcome = boolean | 'minted_copy_failed' | void;
+
 export interface SignerDeliveryHealthCardProps {
   readonly orgSlug: string;
   readonly envelopeId: string;
@@ -32,7 +34,7 @@ export interface SignerDeliveryHealthCardProps {
   readonly canManageLinks: boolean;
   readonly currentUserId?: string | null | undefined;
   readonly activeInPersonSignerId?: string | null | undefined;
-  readonly onCopySignerLink?: ((signerId: string) => boolean | void | Promise<boolean | void>) | undefined;
+  readonly onCopySignerLink?: ((signerId: string) => CopySignerLinkOutcome | Promise<CopySignerLinkOutcome>) | undefined;
   readonly nowMs?: number | undefined;
 }
 
@@ -187,6 +189,10 @@ export function SignerDeliveryHealthCard({
     try {
       const result = await onCopySignerLink(signerId);
       if (scopeKeyRef.current !== actionScope) return;
+      if (result === 'minted_copy_failed') {
+        setAnnouncement(t('copyFailedMintedLink'));
+        return;
+      }
       if (result === false) {
         setAnnouncement(t('copyFailed'));
         return;

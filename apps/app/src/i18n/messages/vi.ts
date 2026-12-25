@@ -67714,7 +67714,7 @@ export const vi = {
       validityHours: 'Còn {count} giờ',
       validityDays: 'Còn {count} ngày',
       validityNone: 'Không giới hạn hạn ký',
-      linkSafetyHint: 'Liên kết ký chỉ dành riêng cho từng người. Dùng tóm tắt trạng thái khi báo tiến độ vào nhóm chat.',
+      linkSafetyHint: 'Liên kết ký chỉ gửi riêng 1-1. Sao chép sẽ tạo liên kết mới và thay thế liên kết cũ chưa dùng.',
       copySummaryButton: 'Sao chép tóm tắt trạng thái',
       summaryCopiedButton: 'Đã sao chép tóm tắt',
       copyLinkButton: 'Sao chép liên kết ký',
@@ -67734,6 +67734,7 @@ export const vi = {
       announceLinkCopied: 'Đã sao chép liên kết ký cho {name}. Chỉ gửi riêng 1-1.',
       announceConfidentialLinkCopied: 'Đã sao chép liên kết ký tài liệu bảo mật cho {name}. Chỉ gửi riêng 1-1.',
       copyFailed: 'Không thể sao chép vào khay nhớ tạm. Vui lòng thử lại.',
+      copyFailedMintedLink: 'Đã tạo liên kết mới nhưng chưa sao chép được. Hãy lấy liên kết ở mục Liên kết ký vừa tạo.',
       status: {
         signed: 'Đã ký',
         viewed: 'Đã xem',
