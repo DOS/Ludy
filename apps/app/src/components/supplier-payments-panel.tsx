@@ -25,6 +25,7 @@ import {
   downloadSupplierPlannerCsv,
   normalizeCurrencyCode,
   summarizeApprovedPaymentBatch,
+  validatePaymentBatchCurrencyMix,
 } from '../lib/supplier-payment-planner.ts';
 import { useFormat } from '../i18n/provider.tsx';
 
@@ -144,7 +145,7 @@ export function SupplierPaymentsPanel({
     ...orpc.supplierPayment.list.queryOptions({ input: {} }),
     enabled: orgMatchesSlug,
   });
-  const [picked, setPicked] = useState<ReadonlySet<string>>(new Set());
+  const [picked, setPicked] = useState<ReadonlySet<string>>(() => new Set());
   const [reexport, setReexport] = useState(false);
   const [vietQrPaymentId, setVietQrPaymentId] = useState<string | null>(null);
   const [exportedCount, setExportedCount] = useState<number | null>(null);
@@ -167,6 +168,17 @@ export function SupplierPaymentsPanel({
     () => scopedList.filter((p) => p.status === 'approved'),
     [scopedList],
   );
+  const stale = useMemo(() => {
+    // Stopped because the supplier's account changed after the approval: only a new request brings it back, so it is named here instead of vanishing.
+    // A stale row stays in the list for good, so one whose invoice was asked for again and approved or paid is not shown.
+    const live = new Set(
+      scopedList
+        .filter((p) => p.status === 'approved' || p.status === 'paid')
+        .map((p) => p.purchaseDocumentId),
+    );
+    return scopedList.filter((p) => p.status === 'stale' && !live.has(p.purchaseDocumentId));
+  }, [scopedList]);
+
   const activePicked = useMemo(() => {
     if (picked.size === 0) return picked;
     const valid = new Set(approved.map((p) => p.id));
@@ -176,6 +188,34 @@ export function SupplierPaymentsPanel({
     }
     return next;
   }, [approved, picked]);
+
+  // Snapshot render clock per approved list snapshot so derived memos stay stable across unrelated UI state changes.
+  const now = useMemo(() => Date.now(), [approved]);
+  const approvedSummary = useMemo(
+    () => summarizeApprovedPaymentBatch(approved, undefined, now, preferredCurrency),
+    [approved, now, preferredCurrency],
+  );
+  const downloadable = useMemo(
+    () =>
+      approved.filter(
+        (p) =>
+          p.exportedAt === null &&
+          (p.payableAfter === null || !(Date.parse(p.payableAfter) > now)),
+      ),
+    [approved, now],
+  );
+  const downloadableSummary = useMemo(
+    () => summarizeApprovedPaymentBatch(downloadable, undefined, now, preferredCurrency),
+    [downloadable, now, preferredCurrency],
+  );
+  const selectedSummary = useMemo(
+    () => summarizeApprovedPaymentBatch(approved, activePicked, now, preferredCurrency),
+    [approved, activePicked, now, preferredCurrency],
+  );
+  const csvTargetRows = useMemo(
+    () => (activePicked.size > 0 ? approved.filter((p) => activePicked.has(p.id)) : approved),
+    [approved, activePicked],
+  );
 
   const activeVietQrPayment = useMemo(
     () =>
@@ -195,21 +235,24 @@ export function SupplierPaymentsPanel({
     [],
   );
   const download = useMutation({
-    mutationFn: async (again: boolean) => {
-      if (!orgMatchesSlug || activePicked.size === 0) return;
+    mutationFn: async (again: boolean): Promise<boolean> => {
+      if (!orgMatchesSlug || activePicked.size === 0) return false;
       const selectedRows = approved.filter((p) => activePicked.has(p.id));
-      const currencies = new Set(selectedRows.map((p) => normalizeCurrencyCode(p.currency)));
-      if (currencies.size > 1) return;
+      if (!validatePaymentBatchCurrencyMix(selectedRows).valid) return false;
       const ids = [...activePicked].join(',');
-      const response = await apiFetch(`/api/supplier-payment-bank-file/payments.xlsx?ids=${encodeURIComponent(ids)}${again ? '&reexport=1' : ''}`);
+      const response = await apiFetch(
+        `/api/supplier-payment-bank-file/payments.xlsx?ids=${encodeURIComponent(ids)}${again ? '&reexport=1' : ''}`,
+      );
       const url = URL.createObjectURL(await response.blob());
       const a = document.createElement('a');
       a.href = url;
       a.download = t('fileName');
       a.click();
       URL.revokeObjectURL(url);
+      return true;
     },
-    onSuccess: async () => {
+    onSuccess: async (downloaded) => {
+      if (!downloaded) return;
       setPicked(new Set());
       setReexport(false);
       await queryClient.invalidateQueries({ queryKey: orpc.supplierPayment.key() });
@@ -219,13 +262,6 @@ export function SupplierPaymentsPanel({
   useEffect(() => {
     resetDownload();
   }, [routeSlug, legalEntityId, resetDownload]);
-
-  // Stopped because the supplier's account changed after the approval: only a new request brings it back, so it is named here instead of vanishing.
-  // A stale row stays in the list for good, so one whose invoice was asked for again and approved or paid is not shown.
-  const live = new Set(
-    scopedList.filter((p) => p.status === 'approved' || p.status === 'paid').map((p) => p.purchaseDocumentId),
-  );
-  const stale = scopedList.filter((p) => p.status === 'stale' && !live.has(p.purchaseDocumentId));
 
   if (!orgMatchesSlug) return null;
 
@@ -243,17 +279,25 @@ export function SupplierPaymentsPanel({
   const refusal = download.error instanceof ApiError ? download.error : null;
   const refused = refusal?.paymentId ?? null;
   const toggle = (id: string, on: boolean) => {
-    const next = new Set(activePicked);
-    if (on) next.add(id);
-    else next.delete(id);
-    setPicked(next);
+    setPicked((prev) => {
+      const next = new Set(prev);
+      if (on) next.add(id);
+      else next.delete(id);
+      return next;
+    });
     download.reset();
     setReexport(false);
     setExportedCount(null);
   };
-  const selectByCurrency = (currencyCode: string | null) => {
+  // Quick-select only immediately downloadable payments (not in 24h hold and not already exported),
+  // leaving re-export of previously exported payments to explicit manual row selection so new and old
+  // payments are never accidentally combined into a reexport=1 batch.
+  const selectDownloadableByCurrency = (currencyCode: string | null) => {
+    const clickNow = Date.now();
     const next = new Set<string>();
     for (const p of approved) {
+      const isHeld = p.payableAfter !== null && Date.parse(p.payableAfter) > clickNow;
+      if (isHeld || p.exportedAt !== null) continue;
       if (currencyCode === null || normalizeCurrencyCode(p.currency) === currencyCode) {
         next.add(p.id);
       }
@@ -270,12 +314,7 @@ export function SupplierPaymentsPanel({
     setExportedCount(null);
   };
 
-  const now = Date.now();
   const hold = (p: SupplierPayment) => p.payableAfter !== null && new Date(p.payableAfter).getTime() > now;
-  const approvedSummary = summarizeApprovedPaymentBatch(approved, undefined, now, preferredCurrency);
-  const selectedSummary = summarizeApprovedPaymentBatch(approved, activePicked, now, preferredCurrency);
-  const csvTargetRows =
-    activePicked.size > 0 ? approved.filter((p) => activePicked.has(p.id)) : approved;
   const csvButtonLabel = activePicked.size > 0 ? tb('exportCsvSelected') : tb('exportCsv');
   const csvButtonAria =
     activePicked.size > 0
@@ -288,7 +327,7 @@ export function SupplierPaymentsPanel({
       payments: csvTargetRows,
       names,
       selectedIds: activePicked,
-      nowMs: now,
+      nowMs: Date.now(),
       formatHoldUntil: (iso) => f.dateTime(iso),
       labels: {
         headers: {
@@ -387,20 +426,20 @@ export function SupplierPaymentsPanel({
               )}
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
-              {approvedSummary.currencies.length === 1 ? (
+              {downloadableSummary.currencies.length === 1 && downloadableSummary.selectedCount > 0 ? (
                 <Button
                   type="button"
                   size="sm"
                   variant="outline"
                   className="min-h-11 md:min-h-9 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring"
-                  aria-label={tb('selectAllAria', { count: String(approved.length) })}
-                  onClick={() => selectByCurrency(null)}
+                  aria-label={tb('selectAllAria', { count: String(downloadableSummary.selectedCount) })}
+                  onClick={() => selectDownloadableByCurrency(null)}
                   data-testid="supplier-payments-select-all"
                 >
                   {tb('selectAll')}
                 </Button>
               ) : (
-                approvedSummary.byCurrency.map((group) => (
+                downloadableSummary.byCurrency.map((group) => (
                   <Button
                     key={group.currency}
                     type="button"
@@ -411,7 +450,7 @@ export function SupplierPaymentsPanel({
                       currency: group.currency,
                       count: String(group.count),
                     })}
-                    onClick={() => selectByCurrency(group.currency)}
+                    onClick={() => selectDownloadableByCurrency(group.currency)}
                     data-testid={`supplier-payments-pick-currency-${group.currency}`}
                   >
                     {tb('selectCurrency', { currency: group.currency })} ({group.count})

@@ -179,6 +179,7 @@ export function SupplierPayablePanel({
   const tpPayments = useTranslations('vendors.payments');
   const searchInputId = useId();
   const discountInputId = useId();
+  const discountErrorId = useId();
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   const org = useQuery(orpc.org.get.queryOptions());
@@ -245,14 +246,18 @@ export function SupplierPayablePanel({
     () => summarizeSupplierPayables(rows, preferredCurrency),
     [rows, preferredCurrency],
   );
+  const effectiveCurrencyFilter =
+    currencyFilter !== 'ALL' && summary.currencies.includes(currencyFilter)
+      ? currencyFilter
+      : 'ALL';
   const filteredRows = useMemo(
     () =>
       filterSupplierPayables(rows, {
         query: searchQuery,
         readiness: readinessFilter,
-        currency: currencyFilter,
+        currency: effectiveCurrencyFilter,
       }),
-    [rows, searchQuery, readinessFilter, currencyFilter],
+    [rows, searchQuery, readinessFilter, effectiveCurrencyFilter],
   );
   const cashOutPlan = useMemo(
     () => computeSelectedCashOutPlan(rows, activeSelectedIds, discountPctInput, preferredCurrency),
@@ -307,7 +312,7 @@ export function SupplierPayablePanel({
   if (!visible) return null;
 
   const hasActiveFilters =
-    searchQuery.trim() !== '' || readinessFilter !== 'all' || currencyFilter !== 'ALL';
+    searchQuery.trim() !== '' || readinessFilter !== 'all' || effectiveCurrencyFilter !== 'ALL';
   const readyVisibleIds = filteredRows
     .filter((item) => item.account === 'ready')
     .map((item) => item.purchaseDocumentId);
@@ -350,7 +355,7 @@ export function SupplierPayablePanel({
     const liveRows = filterSupplierPayables(rows, {
       query: liveQuery,
       readiness: readinessFilter,
-      currency: currencyFilter,
+      currency: effectiveCurrencyFilter,
     });
     if (liveRows.length === 0) return;
 
@@ -390,7 +395,7 @@ export function SupplierPayablePanel({
     const filename = supplierPayablesPlanCsvFilename({
       orgSlug: slug,
       readiness: readinessFilter,
-      currency: currencyFilter,
+      currency: effectiveCurrencyFilter,
       partial: Boolean(list.data?.more),
     });
     if (downloadSupplierPlannerCsv(filename, csv)) {
@@ -650,8 +655,8 @@ export function SupplierPayablePanel({
               <Button
                 type="button"
                 size="sm"
-                variant={currencyFilter === 'ALL' ? 'default' : 'outline'}
-                aria-pressed={currencyFilter === 'ALL'}
+                variant={effectiveCurrencyFilter === 'ALL' ? 'default' : 'outline'}
+                aria-pressed={effectiveCurrencyFilter === 'ALL'}
                 className="min-h-11 md:min-h-9 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring"
                 onClick={() => {
                   setCurrencyFilter('ALL');
@@ -662,7 +667,7 @@ export function SupplierPayablePanel({
                 {tp('currencyAll')} ({summary.totalCount})
               </Button>
               {summary.byCurrency.map((group) => {
-                const active = currencyFilter === group.currency;
+                const active = effectiveCurrencyFilter === group.currency;
                 return (
                   <Button
                     key={group.currency}
@@ -743,6 +748,7 @@ export function SupplierPayablePanel({
                     value={discountPctInput}
                     maxLength={8}
                     aria-invalid={!cashOutPlan.discountValid}
+                    aria-describedby={!cashOutPlan.discountValid ? discountErrorId : undefined}
                     onChange={(e) => {
                       setDiscountPctInput(e.target.value);
                       setExportedCount(null);
@@ -754,6 +760,7 @@ export function SupplierPayablePanel({
             </div>
             {!cashOutPlan.discountValid && (
               <p
+                id={discountErrorId}
                 className="mt-2 text-xs text-destructive"
                 role="alert"
                 data-testid="supplier-payable-discount-error"
@@ -812,9 +819,27 @@ export function SupplierPayablePanel({
         </div>
       )}
 
-      {rows.length > 0 && filteredRows.length === 0 && requests.length === 0 ? (
+      {requests.length > 0 && (
+        <ul className="divide-y border-b border-border/60" key={`${scopeKey}:asked`}>
+          {requests.map(({ item, proposalId }) => (
+            <li key={item.purchaseDocumentId} className="py-3 text-sm" data-testid="supplier-payable-asked">
+              <span className="font-medium text-foreground">{item.partyName}</span>{' '}
+              <span className="text-muted-foreground">
+                {t('invoice', { number: item.invoiceNumber, date: f.date(item.invoiceDate) })}
+              </span>
+              <p className="mt-1 text-foreground">
+                {t('asked')}{' '}
+                <Link to="/$slug/inbox/$id" params={{ slug, id: proposalId }} className="text-link underline">
+                  {t('openProposal')}
+                </Link>
+              </p>
+            </li>
+          ))}
+        </ul>
+      )}
+      {rows.length > 0 && filteredRows.length === 0 ? (
         <div
-          className="rounded-md border border-dashed border-border p-4 text-sm text-muted-foreground"
+          className="mt-2 rounded-md border border-dashed border-border p-4 text-sm text-muted-foreground"
           data-testid="supplier-payable-filtered-empty"
         >
           <p>{tp('filteredEmpty')}</p>
@@ -832,20 +857,6 @@ export function SupplierPayablePanel({
         </div>
       ) : (
         <ul className="divide-y" key={scopeKey}>
-          {requests.map(({ item, proposalId }) => (
-            <li key={item.purchaseDocumentId} className="py-3 text-sm" data-testid="supplier-payable-asked">
-              <span className="font-medium text-foreground">{item.partyName}</span>{' '}
-              <span className="text-muted-foreground">
-                {t('invoice', { number: item.invoiceNumber, date: f.date(item.invoiceDate) })}
-              </span>
-              <p className="mt-1 text-foreground">
-                {t('asked')}{' '}
-                <Link to="/$slug/inbox/$id" params={{ slug, id: proposalId }} className="text-link underline">
-                  {t('openProposal')}
-                </Link>
-              </p>
-            </li>
-          ))}
           {filteredRows.map((item) => (
             <Row
               key={`${scopeKey}:${item.purchaseDocumentId}`}

@@ -378,7 +378,11 @@ export function summarizeSupplierPayables(
     countsByReadiness[readiness] += 1;
 
     const currency = normalizeCurrencyCode(item.currency);
-    const amount = parseFiniteDecimal(item.amount) ?? ZERO;
+    const minorUnits = getCurrencyMinorUnits(currency);
+    const amount = (parseFiniteDecimal(item.amount) ?? ZERO).toDecimalPlaces(
+      minorUnits,
+      Decimal.ROUND_HALF_UP,
+    );
     let acc = byCurrencyMap.get(currency);
     if (!acc) {
       acc = {

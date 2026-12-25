@@ -554,6 +554,7 @@ describe('SupplierPayablePanel & SupplierPaymentsPanel UI, safety controls, and 
 
   afterEach(() => {
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   });
 
   it('renders Global AP Cash-Out Planner with readiness KPIs, 24h changed-account badge, >=44px targets, and zero coworker chat UI', () => {
@@ -572,7 +573,7 @@ describe('SupplierPayablePanel & SupplierPaymentsPanel UI, safety controls, and 
     expect(html).toContain('data-testid="supplier-payable-currency-total-KWD"');
     expect(html).toContain('data-testid="supplier-payable-changed-badge"');
     expect(html).toContain('data-testid="supplier-payable-changed-hold-rule"');
-    expect(html).toContain('24-hour security hold applies after approval');
+    expect(html).toContain('24-hour hold applies if self-approved or with a single approver');
     expect(html).toContain('min-h-11');
     expect(html).toContain('focus-visible:ring-2');
     // Global hint omits VN-only 331 ledger jargon.
@@ -644,10 +645,10 @@ describe('SupplierPayablePanel & SupplierPaymentsPanel UI, safety controls, and 
     (globalThis.document as unknown as Record<string, unknown>).onchange = null;
 
     const downloaded: Array<{ filename: string; content: string }> = [];
-    const blobContents = new Map<string, string>();
+    const blobPromises = new Map<string, Promise<string>>();
     const createObjectURL = vi.fn((blob: Blob) => {
-      const id = `blob:test-${blobContents.size + 1}`;
-      void blob.text().then((txt) => blobContents.set(id, txt));
+      const id = `blob:test-${blobPromises.size + 1}`;
+      blobPromises.set(id, blob.text());
       return id;
     });
     const revokeObjectURL = vi.fn();
@@ -732,7 +733,7 @@ describe('SupplierPayablePanel & SupplierPaymentsPanel UI, safety controls, and 
 
       expect(downloaded).toHaveLength(1);
       expect(downloaded[0]!.filename).toBe('global-co-ap-cash-out-plan.csv');
-      const csvText = blobContents.get(downloaded[0]!.content) ?? '';
+      const csvText = await blobPromises.get(downloaded[0]!.content)!;
       expect(csvText.startsWith(SUPPLIER_PLANNER_CSV_UTF8_BOM)).toBe(true);
       expect(csvText).toContain('INV-1001');
       expect(csvText).not.toContain('INV-1002');
@@ -769,12 +770,12 @@ describe('SupplierPayablePanel & SupplierPaymentsPanel UI, safety controls, and 
     (globalThis.document as unknown as Record<string, unknown>).oninput = null;
     (globalThis.document as unknown as Record<string, unknown>).onchange = null;
 
-    const blobContents = new Map<string, string>();
+    const blobPromises = new Map<string, Promise<string>>();
     const downloaded: Array<{ filename: string; content: string }> = [];
     vi.stubGlobal('URL', {
       createObjectURL: vi.fn((blob: Blob) => {
-        const id = `blob:batch-${blobContents.size + 1}`;
-        void blob.text().then((txt) => blobContents.set(id, txt));
+        const id = `blob:batch-${blobPromises.size + 1}`;
+        blobPromises.set(id, blob.text());
         return id;
       }),
       revokeObjectURL: vi.fn(),
@@ -836,27 +837,27 @@ describe('SupplierPayablePanel & SupplierPaymentsPanel UI, safety controls, and 
       const downloadBtn = findByTestId(container, 'supplier-payments-download')!;
       expect(downloadBtn.getAttribute('disabled')).not.toBeNull();
 
-      // Click "Select USD (2)" quick-select -> warning clears, USD total is $300.30, download button enabled!
+      // Click "Select USD (1)" quick-select -> picks ONLY downloadable f1 ($100.10), skipping held+exported f2 so re-export stays strictly manual!
       const pickUsdBtn = findByTestId(container, 'supplier-payments-pick-currency-USD')!;
+      expect(pickUsdBtn.textContent).toContain('(1)');
       await act(async () => clickNode(pickUsdBtn));
       await flushDom();
 
       expect(findByTestId(container, 'supplier-payments-mixed-currency-warning')).toBeNull();
-      expect(findByTestId(container, 'supplier-payments-currency-total-USD')!.textContent).toContain('300.30');
+      expect(findByTestId(container, 'supplier-payments-currency-total-USD')!.textContent).toContain('100.10');
       expect(findByTestId(container, 'supplier-payments-download')!.getAttribute('disabled')).toBeNull();
 
-      // Export selected batch CSV -> strictly last4 only, formula neutralized, UTF-8 BOM.
+      // Export selected batch CSV -> strictly last4 only (only f1 selected, f2 excluded), UTF-8 BOM.
       const exportBatchBtn = findByTestId(container, 'supplier-payments-export-csv')!;
       await act(async () => clickNode(exportBatchBtn));
       await flushDom();
 
       expect(downloaded).toHaveLength(1);
       expect(downloaded[0]!.filename).toBe('global-co-approved-payment-batch-usd-selected.csv');
-      const csvText = blobContents.get(downloaded[0]!.content) ?? '';
+      const csvText = await blobPromises.get(downloaded[0]!.content)!;
       expect(csvText.startsWith(SUPPLIER_PLANNER_CSV_UTF8_BOM)).toBe(true);
       expect(csvText).toContain('"4321"');
-      expect(csvText).toContain('"8901"');
-      expect(csvText).toContain('"\'=CMD(""calc"")"');
+      expect(csvText).not.toContain('"8901"');
       expect(csvText).not.toContain('Vietcombank');
 
       // Switch legalEntityId -> clears picked selection.
