@@ -508,7 +508,7 @@ suite('Flash Sales, Limited-Quantity Drops & Restock Waitlist Security Invariant
     expect(await j2.json()).toEqual({ accepted: true });
 
     // Dual-module opaque 404: CRM off -> 404; CRM on + Social off -> 404.
-    await rt.execute('kernel.org_app.set', { app: 'crm', enabled: false }, { actor: asUser(org.owner, 'aal2'), orgId: org.orgId });
+    await rt.execute('kernel.org.set_app', { module: 'crm', enabled: false }, { actor: asUser(org.owner, 'aal2'), orgId: org.orgId });
     const crmOff = await app.request(`/p/${slug}/restock-waitlist`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', accept: 'application/json' },
@@ -516,15 +516,15 @@ suite('Flash Sales, Limited-Quantity Drops & Restock Waitlist Security Invariant
     });
     expect(crmOff.status).toBe(404);
 
-    await rt.execute('kernel.org_app.set', { app: 'crm', enabled: true }, { actor: asUser(org.owner, 'aal2'), orgId: org.orgId });
-    await rt.execute('kernel.org_app.set', { app: 'social', enabled: false }, { actor: asUser(org.owner, 'aal2'), orgId: org.orgId });
+    await rt.execute('kernel.org.set_app', { module: 'crm', enabled: true }, { actor: asUser(org.owner, 'aal2'), orgId: org.orgId });
+    await rt.execute('kernel.org.set_app', { module: 'social', enabled: false }, { actor: asUser(org.owner, 'aal2'), orgId: org.orgId });
     const socialOff = await app.request(`/p/${slug}/restock-waitlist`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', accept: 'application/json' },
       body: JSON.stringify(joinPayload),
     });
     expect(socialOff.status).toBe(404);
-    await rt.execute('kernel.org_app.set', { app: 'social', enabled: true }, { actor: asUser(org.owner, 'aal2'), orgId: org.orgId });
+    await rt.execute('kernel.org.set_app', { module: 'social', enabled: true }, { actor: asUser(org.owner, 'aal2'), orgId: org.orgId });
   });
 
   it('enforces zero-PII MCP/wake reads, PDPL erasure + proposal fail-closed, and full org_purge cleanup', async () => {
@@ -581,7 +581,7 @@ suite('Flash Sales, Limited-Quantity Drops & Restock Waitlist Security Invariant
     await withAdmin((c) =>
       c.query(
         `INSERT INTO ludy_kernel.party (org_id, id, kind, name, phone, phone_trust, email, source_trust)
-         VALUES ($1::uuid, $2::uuid, 'person', 'Phone Only VIP', '0900000004', NULL, NULL, 'internal')`,
+         VALUES ($1::uuid, $2::uuid, 'person', 'Phone Only VIP', '0900000004', NULL, NULL, 'user')`,
         [org.orgId, existingPhoneOnlyPartyId],
       ),
     );
@@ -702,7 +702,7 @@ suite('Flash Sales, Limited-Quantity Drops & Restock Waitlist Security Invariant
       { partyId: entry.partyId, reason: 'PDPL erasure request' },
       { actor: asUser(org.owner, 'aal2'), orgId: org.orgId },
     );
-    expect(erased.partyId).toBe(entry.partyId);
+    expect(erased.erased.length).toBeGreaterThan(0);
 
     const afterErase = await rt.query<RestockWaitlistListResult>(
       'crm.restock_waitlist.list',

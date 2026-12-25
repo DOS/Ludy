@@ -32,6 +32,7 @@ import {
   type LandingPageStatus,
   type LandingPageSubmissionItem,
   type LandingPageSubmissionKind,
+  type RestockWaitlistListResult,
   type LandingPageSubmissionStatus,
   type LandingPageSummary,
   type QuotePreset,
@@ -523,7 +524,7 @@ export const landingPageUpdate = defineCommand({
     if (input.tainted !== undefined) patch.tainted = input.tainted;
 
     if (input.catalogItems !== undefined) {
-      await replaceCatalogItemsInTrx(ctx, { pageId: input.id, pageStatus: existing.status, items: input.catalogItems, userId });
+      await replaceCatalogItemsInTrx(ctx, { pageId: input.id, items: input.catalogItems, userId });
     }
 
     await ctx.trx
@@ -791,7 +792,7 @@ function normalizeCatalogVat(raw: string | null | undefined): LandingPageCatalog
 // The caller holds the page row lock; any refusal rolls back the whole command.
 async function replaceCatalogItemsInTrx(
   ctx: CommandContext,
-  input: { pageId: string; pageStatus: LandingPageStatus; items: readonly LandingPageCatalogItemInput[]; userId: string },
+  input: { pageId: string; items: readonly LandingPageCatalogItemInput[]; userId: string },
 ): Promise<void> {
   const { userId } = input;
   const mediaIds = [...new Set(input.items.map((item) => item.mediaFileId).filter((id): id is string => Boolean(id)))];
@@ -923,11 +924,28 @@ async function replaceCatalogItemsInTrx(
   };
 
   const removedRows = ownedRows.filter((r) => !reusedIds.has(r.id));
+  const waitlistItemIds = new Set<string>();
+  const maybeWaitlisted = removedRows.some((r) => r.quantity_sold === 0 && !r.out_of_stock);
+  if (maybeWaitlisted && ctx.installed('crm')) {
+    try {
+      const wl = await ctx.query<RestockWaitlistListResult>('crm.restock_waitlist.list', {
+        pageId: input.pageId,
+        limit: 200,
+      });
+      if (wl.status === 'ok') {
+        for (const entry of wl.value.items) {
+          waitlistItemIds.add(entry.catalogItemId);
+        }
+      }
+    } catch (error) {
+      if (!isModuleOffError(error)) throw error;
+    }
+  }
   for (const removed of removedRows) {
-    // Archive removed items that already have sales, were marked out-of-stock, or live on a non-draft page
-    // so historical order and restock waitlist references stay intact without cross-module SQL FKs and
-    // without permanently consuming the 12-item live catalog limit (#12849).
-    if (removed.quantity_sold > 0 || removed.out_of_stock || input.pageStatus !== 'draft') {
+    // Archive removed items that already have sales, are marked out-of-stock, or have restock waitlist history
+    // so historical order and waitlist references stay intact without cross-module SQL FKs and without
+    // permanently consuming the 12-item live catalog limit (#12849).
+    if (removed.quantity_sold > 0 || removed.out_of_stock || waitlistItemIds.has(removed.id)) {
       await archiveRemovedRow(removed.id);
       continue;
     }
@@ -1040,14 +1058,14 @@ export const landingPageCatalogSave = defineCommand({
     const userId = requireHumanUser(ctx);
     const existing = await ctx.trx
       .selectFrom('ludy_social.landing_page')
-      .select(['id', 'slug', 'status'])
+      .select(['id', 'slug'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.pageId)
       .forUpdate()
       .executeTakeFirst();
     if (!existing) throw new DomainError('LANDING_PAGE_NOT_FOUND', 404, 'Không tìm thấy trang đích này');
 
-    await replaceCatalogItemsInTrx(ctx, { pageId: input.pageId, pageStatus: existing.status, items: input.items, userId });
+    await replaceCatalogItemsInTrx(ctx, { pageId: input.pageId, items: input.items, userId });
 
     const pagePatch: Record<string, unknown> = {
       updated_by: userId,

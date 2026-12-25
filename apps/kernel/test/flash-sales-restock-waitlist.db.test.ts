@@ -292,7 +292,7 @@ suite('Time-boxed flash sales, limited-quantity drops & restock waitlist end-to-
     expect(htmlSoldOut).toContain('Báo tôi khi có hàng');
 
     // Two contacts join the restock waitlist.
-    const latestPub = await rt.query<LandingPageDetail>('social.landing_page.get', { id: pub.id }, { actor: asUser(org.owner), orgId: org.orgId });
+    const { page: latestPub } = await rt.query<{ page: LandingPageDetail }>('social.landing_page.get', { id: pub.id }, { actor: asUser(org.owner), orgId: org.orgId });
     for (const [name, email, phone] of [
       ['Chị Lan', 'lan@flash-e2e.test', '0900000003'],
       ['Anh Minh', 'minh@flash-e2e.test', '0900000004'],
