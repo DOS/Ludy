@@ -15827,7 +15827,6 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
               ...(table === 'ludy_projects.project_handovers' && 'handover_number' in baseRow
                 ? { handover_number: `HO-${String(++freshSeqNo).padStart(3, '0')}` }
                 : {}),
-              ...(table === 'ludy_projects.project_equipment_assets' && 'code' in baseRow ? { code: `EQ-${String(++freshSeqNo).padStart(3, '0')}` } : {}),
               ...(table === 'ludy_projects.project_equipment_checkouts' && 'checkout_number' in baseRow
                 ? { checkout_number: `EQC-${String(++freshSeqNo).padStart(3, '0')}` }
                 : {}),

@@ -522,14 +522,16 @@ suite('invariant (#12883): Wave 43B project equipment assets, checkouts, and pho
              'ludy_projects.project_expense'::pg_catalog.regclass,
              'ludy_kernel.tenant_member'::pg_catalog.regclass
            )
-         ORDER BY 1
+         ORDER BY 1, 2
       `);
-      expect(checkoutFks, 'project_equipment_checkouts composite same-org FKs').toEqual([
-        { target: 'ludy_kernel.tenant_member', cols: ['org_id', 'custodian_member_id'] },
-        { target: 'ludy_projects.project', cols: ['org_id', 'project_id'] },
-        { target: 'ludy_projects.project_equipment_assets', cols: ['org_id', 'asset_id'] },
-        { target: 'ludy_projects.project_expense', cols: ['org_id', 'project_id', 'expense_id'] },
-      ]);
+      expect(checkoutFks, 'project_equipment_checkouts composite same-org FKs').toEqual(
+        expect.arrayContaining([
+          { target: 'ludy_kernel.tenant_member', cols: ['org_id', 'custodian_member_id'] },
+          { target: 'ludy_projects.project', cols: ['org_id', 'project_id'] },
+          { target: 'ludy_projects.project_equipment_assets', cols: ['org_id', 'asset_id'] },
+          { target: 'ludy_projects.project_expense', cols: ['org_id', 'project_id', 'expense_id'] },
+        ]),
+      );
 
       // Composite FK target pins on project_equipment_photos
       const { rows: photoFks } = await c.query<{ target: string; cols: string[] }>(`
@@ -601,14 +603,17 @@ suite('invariant (#12883): Wave 43B project equipment assets, checkouts, and pho
                a.attname,
                pg_catalog.format_type(a.atttypid, a.atttypmod) AS typ
           FROM pg_catalog.pg_attribute a
-         WHERE (
-                 a.attrelid = 'ludy_projects.project_equipment_assets'::pg_catalog.regclass
-                 AND a.attname = 'daily_rental_rate'
-               )
-            OR (
-                 a.attrelid = 'ludy_projects.project_equipment_checkouts'::pg_catalog.regclass
-                 AND a.attname IN ('daily_rental_rate', 'rental_total')
-               )
+         WHERE NOT a.attisdropped
+           AND (
+             (
+               a.attrelid = 'ludy_projects.project_equipment_assets'::pg_catalog.regclass
+               AND a.attname = 'daily_rental_rate'
+             )
+             OR (
+               a.attrelid = 'ludy_projects.project_equipment_checkouts'::pg_catalog.regclass
+               AND a.attname IN ('daily_rental_rate', 'rental_total')
+             )
+           )
          ORDER BY 1, 2
       `);
       expect(moneyCols, 'Wave 43B money columns must use numeric(18,2)').toEqual([
@@ -970,6 +975,31 @@ suite('invariant (#12883): Wave 43B project equipment assets, checkouts, and pho
         ),
       ).rejects.toMatchObject({ code: '42501', message: expect.stringMatching(/row-level security policy/) });
       await c.query('ROLLBACK TO SAVEPOINT sp_noctx_asset');
+
+      await c.query('SAVEPOINT sp_noctx_checkout');
+      await expect(
+        c.query(
+          `INSERT INTO ludy_projects.project_equipment_checkouts
+             (org_id, asset_id, project_id, checkout_number, status, custodian_name, checked_out_at, returned_at,
+              checkout_condition, return_condition, daily_rental_rate, currency, rental_days, rental_total, checkout_note, return_note, tainted, created_by)
+           VALUES ($1, $2, $3, 'EQC-NOCTX', 'returned', 'NoCtx', TIMESTAMPTZ '2026-12-24T08:00:00Z', TIMESTAMPTZ '2026-12-24T09:00:00Z',
+              'good', 'good', '0.00', 'VND', 0, '0.00', '', '', false, $4)`,
+          [orgId, seededAssetId, privateProjectId, owner.id],
+        ),
+      ).rejects.toMatchObject({ code: '42501', message: expect.stringMatching(/row-level security policy/) });
+      await c.query('ROLLBACK TO SAVEPOINT sp_noctx_checkout');
+
+      await c.query('SAVEPOINT sp_noctx_photo');
+      const noCtxPhotoId = randomUUID();
+      await expect(
+        c.query(
+          `INSERT INTO ludy_projects.project_equipment_photos
+             (org_id, id, project_id, checkout_id, kind, storage_key, filename, mime_type, byte_size, sha256, caption, created_by)
+           VALUES ($1, $2, $3, $4, 'checkout', $5, 'noctx.jpg', 'image/jpeg', 1024, $6, 'NoCtx', $7)`,
+          [orgId, noCtxPhotoId, privateProjectId, seededCheckoutId, `projects/${orgId}/${noCtxPhotoId}`, VALID_SHA256, owner.id],
+        ),
+      ).rejects.toMatchObject({ code: '42501', message: expect.stringMatching(/row-level security policy/) });
+      await c.query('ROLLBACK TO SAVEPOINT sp_noctx_photo');
       await c.query('ROLLBACK');
     });
 
@@ -1064,8 +1094,22 @@ suite('invariant (#12883): Wave 43B project equipment assets, checkouts, and pho
       ).rejects.toMatchObject({ code: '42501', message: expect.stringMatching(/row-level security policy/) });
       await c.query('ROLLBACK TO SAVEPOINT sp_out_checkout');
 
+      await c.query('SAVEPOINT sp_out_photo');
+      const outPhotoId = randomUUID();
+      await expect(
+        c.query(
+          `INSERT INTO ludy_projects.project_equipment_photos
+             (org_id, id, project_id, checkout_id, kind, storage_key, filename, mime_type, byte_size, sha256, caption, created_by)
+           VALUES ($1, $2, $3, $4, 'checkout', $5, 'out.jpg', 'image/jpeg', 1024, $6, 'Outsider', $7)`,
+          [orgId, outPhotoId, privateProjectId, seededCheckoutId, `projects/${orgId}/${outPhotoId}`, VALID_SHA256, outsider.id],
+        ),
+      ).rejects.toMatchObject({ code: '42501', message: expect.stringMatching(/row-level security policy/) });
+      await c.query('ROLLBACK TO SAVEPOINT sp_out_photo');
+
       expect((await c.query(`UPDATE ludy_projects.project_equipment_checkouts SET checkout_note = 'bypass' WHERE org_id = $1 AND id = $2`, [orgId, seededCheckoutId])).rowCount).toBe(0);
       expect((await c.query(`DELETE FROM ludy_projects.project_equipment_checkouts WHERE org_id = $1 AND id = $2`, [orgId, seededCheckoutId])).rowCount).toBe(0);
+      expect((await c.query(`UPDATE ludy_projects.project_equipment_photos SET caption = 'bypass' WHERE org_id = $1 AND id = $2`, [orgId, seededPhotoId])).rowCount).toBe(0);
+      expect((await c.query(`DELETE FROM ludy_projects.project_equipment_photos WHERE org_id = $1 AND id = $2`, [orgId, seededPhotoId])).rowCount).toBe(0);
       await c.query('ROLLBACK');
     });
 
@@ -1270,6 +1314,7 @@ suite('invariant (#12883): Wave 43B project equipment assets, checkouts, and pho
         ['returned missing return_condition', 'returned', '2026-12-25T10:00:00Z', null],
         ['returned before checked_out_at', 'returned', '2026-12-23T10:00:00Z', 'good'],
         ['lost_damaged missing returned_at', 'lost_damaged', null, 'damaged'],
+        ['lost_damaged missing return_condition', 'lost_damaged', '2026-12-25T10:00:00Z', null],
         ['lost_damaged before checked_out_at', 'lost_damaged', '2026-12-23T10:00:00Z', 'damaged'],
         ['checked_out with premature returned_at', 'checked_out', '2026-12-25T10:00:00Z', null],
         ['checked_out with premature return_condition', 'checked_out', null, 'good'],

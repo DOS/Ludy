@@ -341,6 +341,19 @@ BEGIN
   EXCEPTION WHEN check_violation THEN NULL;
   END;
 
+  BEGIN
+    EXECUTE $sql$
+      INSERT INTO ludy_projects.project_equipment_photos (
+        org_id, id, project_id, checkout_id, kind, storage_key, filename, mime_type, byte_size, sha256, caption, created_by
+      ) VALUES (
+        $1, '00000000-0000-7000-8000-00000043b036'::uuid, $2, $3, 'damage',
+        'projects/' || $1::text || '/00000000-0000-7000-8000-00000043b036', 'badsha.jpg', 'image/jpeg', 1024, 'not-a-sha256', 'Bad sha256', $4
+      )
+    $sql$ USING v_org_a, v_proj_a, v_checkout_a, v_user_a;
+    v_photo_checks_ok := false;
+  EXCEPTION WHEN check_violation THEN NULL;
+  END;
+
   -- Probe P2.5: cross-org and cross-project composite FKs (23503)
   BEGIN
     EXECUTE $sql$
@@ -472,6 +485,18 @@ BEGIN
         checkout_condition, return_condition, daily_rental_rate, currency, rental_days, rental_total, checkout_note, return_note, tainted, created_by
       ) VALUES ($1, $2, $3, 'EQC-TS-3', 'lost_damaged', 'Lead', TIMESTAMPTZ '2026-12-24T08:00:00Z', NULL,
         'good', 'damaged', '0.00', 'VND', 1, '0.00', '', '', false, $4)
+    $sql$ USING v_org_a, v_asset_a2, v_proj_a, v_user_a;
+    v_timestamp_checks_ok := false;
+  EXCEPTION WHEN check_violation THEN NULL;
+  END;
+
+  BEGIN
+    EXECUTE $sql$
+      INSERT INTO ludy_projects.project_equipment_checkouts (
+        org_id, asset_id, project_id, checkout_number, status, custodian_name, checked_out_at, returned_at,
+        checkout_condition, return_condition, daily_rental_rate, currency, rental_days, rental_total, checkout_note, return_note, tainted, created_by
+      ) VALUES ($1, $2, $3, 'EQC-TS-3B', 'lost_damaged', 'Lead', TIMESTAMPTZ '2026-12-24T08:00:00Z', TIMESTAMPTZ '2026-12-25T08:00:00Z',
+        'good', NULL, '0.00', 'VND', 1, '0.00', '', '', false, $4)
     $sql$ USING v_org_a, v_asset_a2, v_proj_a, v_user_a;
     v_timestamp_checks_ok := false;
   EXCEPTION WHEN check_violation THEN NULL;
@@ -1041,26 +1066,31 @@ SELECT ok(
   CASE WHEN pg_catalog.to_regclass('ludy_projects.project_equipment_assets') IS NULL
         AND pg_catalog.to_regclass('ludy_projects.project_equipment_checkouts') IS NULL
         AND pg_catalog.to_regclass('ludy_projects.project_equipment_photos') IS NULL THEN true
-  ELSE EXISTS (
-    SELECT 1
-      FROM pg_catalog.pg_index i
-     WHERE i.indrelid = pg_catalog.to_regclass('ludy_projects.project_equipment_checkouts')
-       AND i.indisunique
-       AND i.indisvalid
-       AND i.indisready
-       AND i.indnkeyatts = 2
-       AND i.indpred IS NOT NULL
-       AND pg_catalog.pg_get_expr(i.indpred, i.indrelid) IN (
-         '(status = ''checked_out''::text)',
-         'status = ''checked_out''::text'
-       )
-       AND ARRAY(
-             SELECT a.attname::text
-               FROM pg_catalog.unnest(i.indkey::smallint[]) WITH ORDINALITY AS u(attnum, ord)
-               JOIN pg_catalog.pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = u.attnum
-              WHERE u.ord <= i.indnkeyatts
-              ORDER BY u.ord
-           ) = ARRAY['org_id', 'asset_id']::text[]
+  ELSE (
+    pg_catalog.to_regclass('ludy_projects.project_equipment_assets') IS NOT NULL
+    AND pg_catalog.to_regclass('ludy_projects.project_equipment_checkouts') IS NOT NULL
+    AND pg_catalog.to_regclass('ludy_projects.project_equipment_photos') IS NOT NULL
+    AND EXISTS (
+      SELECT 1
+        FROM pg_catalog.pg_index i
+       WHERE i.indrelid = pg_catalog.to_regclass('ludy_projects.project_equipment_checkouts')
+         AND i.indisunique
+         AND i.indisvalid
+         AND i.indisready
+         AND i.indnkeyatts = 2
+         AND i.indpred IS NOT NULL
+         AND pg_catalog.pg_get_expr(i.indpred, i.indrelid) IN (
+           '(status = ''checked_out''::text)',
+           'status = ''checked_out''::text'
+         )
+         AND ARRAY(
+               SELECT a.attname::text
+                 FROM pg_catalog.unnest(i.indkey::smallint[]) WITH ORDINALITY AS u(attnum, ord)
+                 JOIN pg_catalog.pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = u.attnum
+                WHERE u.ord <= i.indnkeyatts
+                ORDER BY u.ord
+             ) = ARRAY['org_id', 'asset_id']::text[]
+    )
   ) END,
   'P1.8: project_equipment_checkouts carries partial unique index on (org_id, asset_id) WHERE status = checked_out'
 );
@@ -1156,7 +1186,7 @@ SELECT ok(
         AND pg_catalog.to_regclass('ludy_projects.project_equipment_checkouts') IS NULL
         AND pg_catalog.to_regclass('ludy_projects.project_equipment_photos') IS NULL THEN true
   ELSE pg_catalog.current_setting('test.w43b_photo_checks_ok', true) = 'true' END,
-  'P2.4: project_equipment_photos enforces kind, tenant-scoped storage_key, positive byte_size, and image mime_type'
+  'P2.4: project_equipment_photos enforces kind, tenant-scoped storage_key, positive byte_size, image mime_type, and sha256 format'
 );
 
 SELECT ok(
