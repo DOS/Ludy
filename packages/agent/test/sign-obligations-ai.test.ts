@@ -1885,6 +1885,7 @@ describe('SignAiReader.extractObligations meter & zero-tools enforcement (#3821)
           JSON.stringify(
             completion({
               counterpartyName: 'Công ty TNHH Thương mại Minh Anh',
+              counterpartyTaxCode: null,
               effectiveDate: '2026-12-01',
               expiryDate: '2027-11-30',
               renewalNoticeDays: 30,
@@ -1960,5 +1961,61 @@ describe('SignAiReader.extractObligations meter & zero-tools enforcement (#3821)
       ),
     ).rejects.toBeInstanceOf(AiBudgetExhaustedError);
     expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('extracts and quote-grounds 10- and 13-digit counterpartyTaxCode while dropping ungrounded or invalid MST (#12960)', () => {
+    const mstReq: SignObligationExtractRequest = {
+      envelopeTitle: 'Hop dong dich vu MST',
+      pageCount: 1,
+      pages: [
+        {
+          page: 1,
+          text: [
+            'Bên B: Công ty TNHH Thương mại Minh Anh',
+            'Mã số thuế: 0101234567-001',
+            'Số tài khoản: 01012345678901 tại Vietcombank',
+          ].join('\n'),
+        },
+      ],
+    };
+
+    const grounded = checkSignObligationExtract(mstReq, {
+      counterpartyName: 'Công ty TNHH Thương mại Minh Anh',
+      counterpartyTaxCode: '0101234567-001',
+      effectiveDate: null,
+      expiryDate: null,
+      renewalNoticeDays: null,
+      autoRenew: false,
+      contractValue: null,
+      currency: 'VND',
+      citations: [
+        { field: 'counterpartyName', pageNumber: 1, quoteExcerpt: 'Bên B: Công ty TNHH Thương mại Minh Anh' },
+        { field: 'counterpartyTaxCode', pageNumber: 1, quoteExcerpt: 'Mã số thuế: 0101234567-001' },
+      ],
+      obligations: [],
+      depositProposal: null,
+    });
+    expect(grounded.kind).toBe('proposal');
+    expect(grounded.proposal?.counterpartyTaxCode).toBe('0101234567001');
+    expect(grounded.proposal?.citations.some((c) => c.field === 'counterpartyTaxCode')).toBe(true);
+
+    const bankCollision = checkSignObligationExtract(mstReq, {
+      counterpartyName: null,
+      counterpartyTaxCode: '0101234567',
+      effectiveDate: null,
+      expiryDate: null,
+      renewalNoticeDays: null,
+      autoRenew: false,
+      contractValue: null,
+      currency: 'VND',
+      citations: [
+        { field: 'counterpartyTaxCode', pageNumber: 1, quoteExcerpt: 'Số tài khoản: 01012345678901 tại Vietcombank' },
+      ],
+      obligations: [],
+      depositProposal: null,
+    });
+    expect(bankCollision.kind).toBe('none');
+    expect(bankCollision.code).toBe('REFUSED');
+    expect(bankCollision.droppedCount).toBeGreaterThan(0);
   });
 });

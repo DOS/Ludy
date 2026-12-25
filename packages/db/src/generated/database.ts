@@ -11477,6 +11477,7 @@ export interface SignEnvelopeObligationTable {
   id: Generated<string>;
   envelope_id: string;
   counterparty_name: string | null;
+  counterparty_tax_code: string | null;
   effective_date: string | null;
   expiry_date: string | null;
   renewal_notice_days: number | null;
