@@ -1487,7 +1487,7 @@ export const groupSessionCheckIn = defineCommand({
 
     const session = await ctx.trx
       .selectFrom('ludy_crm.group_session')
-      .select(['id', 'event_type_id', 'host_user_id', 'status'])
+      .select(['id', 'event_type_id', 'host_user_id', 'max_attendees', 'status'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', regRef.session_id)
       .forUpdate()
@@ -1511,6 +1511,22 @@ export const groupSessionCheckIn = defineCommand({
         409,
         'Chỉ có thể điểm danh cho người tham dự đã được xác nhận chỗ',
       );
+    }
+
+    const holdExpired =
+      lockedReg.status === 'confirmed' &&
+      lockedReg.deposit_status === 'pending' &&
+      lockedReg.deposit_expires_at !== null &&
+      new Date(lockedReg.deposit_expires_at).getTime() <= ctx.now.getTime();
+    if (holdExpired && (input.status === 'checked_in' || input.status === 'no_show')) {
+      const confirmedCount = await countConfirmedSeats(ctx, session.id, ctx.now);
+      if (confirmedCount >= session.max_attendees) {
+        throw new DomainError(
+          'GROUP_SESSION_DEPOSIT_HOLD_EXPIRED',
+          409,
+          'Giữ chỗ đặt cọc đã hết hạn và buổi học hiện đã đủ người',
+        );
+      }
     }
 
     let nextServicePackId = lockedReg.service_pack_id;
@@ -1587,6 +1603,7 @@ export const groupSessionCheckIn = defineCommand({
         status: input.status,
         checked_in_at: input.status === 'checked_in' ? (lockedReg.checked_in_at ?? ctx.now) : null,
         checked_in_by: input.status === 'checked_in' ? userId : null,
+        ...(holdExpired && (input.status === 'checked_in' || input.status === 'no_show') ? { deposit_expires_at: null } : {}),
         service_pack_id: nextServicePackId,
         credit_ledger_id: nextCreditLedgerId,
         updated_by: userId,
@@ -1922,7 +1939,7 @@ export const groupSessionSendWaitlistOffer = defineCommand({
 
     const reg = await ctx.trx
       .selectFrom('ludy_crm.group_session_registration')
-      .select(['id', 'session_id', 'party_id', 'email', 'status'])
+      .select(['id', 'session_id', 'party_id', 'email', 'status', 'waitlist_offered_at'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.registrationId)
       .forUpdate()
@@ -1930,11 +1947,29 @@ export const groupSessionSendWaitlistOffer = defineCommand({
     if (reg.status !== 'waitlisted') {
       throw new DomainError('GROUP_SESSION_NOT_WAITLISTED', 409, 'Lượt đăng ký này không nằm trong danh sách chờ');
     }
+    const offerWindowStart = new Date(ctx.now.getTime() - 24 * 3_600_000);
+    if (reg.waitlist_offered_at !== null && new Date(reg.waitlist_offered_at).getTime() > offerWindowStart.getTime()) {
+      throw new DomainError(
+        'GROUP_SESSION_WAITLIST_ALREADY_OFFERED',
+        409,
+        'Người tham dự này đã nhận lời mời giữ chỗ trong 24 giờ gần đây',
+      );
+    }
 
     const confirmedCount = await countConfirmedSeats(ctx, session.id, ctx.now);
+    const { rows: offerRows } = await sql<{ cnt: number }>`
+      SELECT count(*)::int AS cnt
+        FROM ludy_crm.group_session_registration
+       WHERE org_id = ${ctx.orgId}::uuid
+         AND session_id = ${session.id}::uuid
+         AND status = 'waitlisted'
+         AND waitlist_offered_at IS NOT NULL
+         AND waitlist_offered_at > ${offerWindowStart}
+    `.execute(ctx.trx);
+    const activeOffers = Number(offerRows[0]?.cnt ?? 0);
     const remainingSeats = Math.max(0, session.max_attendees - confirmedCount);
-    if (remainingSeats <= 0) {
-      throw new DomainError('GROUP_SESSION_FULL', 409, 'Buổi học hiện chưa có chỗ trống để gửi lời mời giữ suất');
+    if (remainingSeats - activeOffers <= 0) {
+      throw new DomainError('GROUP_SESSION_FULL', 409, 'Buổi học hiện chưa có chỗ trống chưa gửi lời mời');
     }
 
     if (reg.party_id) {

@@ -762,6 +762,14 @@ suite('CRM Group Classes, Workshops & Waitlist (#12628, Wave H2)', () => {
       { registrationId: w1.id, subject: 'Co cho trong', body: 'Moi ban giu cho.' },
       { actor, orgId },
     );
+    // Duplicate offer to w1 within 24h is refused with 409 GROUP_SESSION_WAITLIST_ALREADY_OFFERED.
+    await expect(
+      rt.execute(
+        'crm.group_session.send_waitlist_offer',
+        { registrationId: w1.id, subject: 'Co cho trong', body: 'Moi ban giu cho.' },
+        { actor, orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'GROUP_SESSION_WAITLIST_ALREADY_OFFERED', status: 409 });
     const mcpAfter = await rt.query<McpGroupSessionsResult>('crm.mcp.group_sessions', {}, { actor: mcpActor, orgId });
     const mcpRowAfter = mcpAfter.sessions.find((s) => s.sessionId === session.id);
     expect(mcpRowAfter?.hasWaitlistOpening).toBe(false);

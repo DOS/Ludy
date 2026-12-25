@@ -1006,20 +1006,53 @@ function Book({ path, zone }: { path: string; zone: string }) {
 }
 
 // Public VietQR deposit card for a confirmed group session registration (#12628, Wave H2).
-function PublicGroupSessionDepositPanel({ deposit }: { deposit: PublicGroupSessionDeposit }) {
+function PublicGroupSessionDepositPanel({
+  deposit,
+  sessionStatus,
+  registrationStatus,
+}: {
+  deposit: PublicGroupSessionDeposit;
+  sessionStatus: PublicGroupSessionStatusResult['sessionStatus'];
+  registrationStatus: PublicGroupSessionStatusResult['status'];
+}) {
   const t = useTranslations('booking');
   const { locale } = useLocaleSetting();
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const [copyNote, setCopyNote] = useState('');
   const currency = deposit.currency || 'VND';
   const amountLabel = deposit.amount ? formatMoney(deposit.amount, locale, currency) : '';
   const plainAmount = deposit.amount ? deposit.amount.replace(/\.0+$/, '') : null;
-  const vietQr = deposit.vietQr;
+
+  const expiresMs = deposit.expiresAt ? Date.parse(deposit.expiresAt) : NaN;
+  const remainingMs = Number.isFinite(expiresMs) ? Math.max(0, expiresMs - nowMs) : 0;
+  const isPaid = deposit.status === 'paid';
+  const isExpired =
+    !isPaid &&
+    deposit.status === 'pending' &&
+    Number.isFinite(expiresMs) &&
+    remainingMs <= 0;
+  const canPay =
+    sessionStatus === 'scheduled' &&
+    (registrationStatus === 'confirmed' || registrationStatus === 'checked_in') &&
+    deposit.status === 'pending' &&
+    !isExpired;
+  const timerActive = canPay && Number.isFinite(expiresMs) && remainingMs > 0;
+
+  useEffect(() => {
+    if (!timerActive) return;
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [timerActive]);
+
+  const vietQr = canPay ? deposit.vietQr : null;
   const vietQrSvg = vietQr && vietQr.status === 'pending' && vietQr.qrData ? safeQrSvgPath(vietQr.qrData, 2) : null;
 
   const handleCopy = async (value: string, key: 'copiedAccount' | 'copiedAmount' | 'copiedCode') => {
     const ok = await copyTextToClipboard(value);
     setCopyNote(ok ? t(`deposit.${key}`) : t('deposit.copyFailed'));
   };
+
+  if (!isPaid && !canPay && !isExpired) return null;
 
   return (
     <section
@@ -1030,13 +1063,27 @@ function PublicGroupSessionDepositPanel({ deposit }: { deposit: PublicGroupSessi
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
           <h2 className="text-sm font-semibold text-foreground">{t('deposit.title')}</h2>
-          <Badge variant={deposit.status === 'paid' ? 'success' : 'warning'}>
-            {deposit.status === 'paid' ? t('deposit.statusPaid') : t('deposit.statusPending')}
+          <Badge variant={isPaid ? 'success' : isExpired ? 'outline' : 'warning'}>
+            {isPaid
+              ? t('deposit.statusPaid')
+              : isExpired
+                ? t('deposit.statusExpired')
+                : t('deposit.statusPending')}
           </Badge>
         </div>
         {amountLabel && <span className="text-base font-semibold tabular-nums text-foreground">{amountLabel}</span>}
       </div>
-      {deposit.status === 'pending' && (
+      {timerActive && (
+        <p className="text-xs font-medium text-muted-foreground tabular-nums" data-testid="public-group-session-deposit-countdown">
+          {t('deposit.holdCountdown', { time: formatCountdown(remainingMs) })}
+        </p>
+      )}
+      {isPaid && (
+        <p className="text-sm text-foreground" role="status">
+          {t('deposit.paidMessage')}
+        </p>
+      )}
+      {canPay && (
         <div className="space-y-3">
           {vietQr && vietQrSvg && vietQrSvg.ok && (
             <div className="flex flex-col items-center gap-3 rounded-lg border border-border bg-background p-4 sm:flex-row sm:items-start">
@@ -1168,6 +1215,25 @@ function GroupSessionBook({
     onError: () => setRound((n) => n + 1),
   });
 
+  const statusQuery = useQuery({
+    queryKey: ['public-group-session-status', path, registered?.token ?? null],
+    enabled: registered !== null,
+    refetchOnMount: 'always',
+    queryFn: () => post<PublicGroupSessionStatusResult>(path, { sessionToken: registered!.token }),
+    refetchInterval: (q) => {
+      const data = q.state.data;
+      if (!data) return false;
+      if (data.sessionStatus !== 'scheduled') return false;
+      if (data.status !== 'confirmed') return false;
+      if (data.deposit?.status !== 'pending') return false;
+      const exp = data.deposit.expiresAt ? Date.parse(data.deposit.expiresAt) : NaN;
+      if (Number.isFinite(exp) && exp <= Date.now()) return false;
+      return 10_000;
+    },
+  });
+
+  const liveStatus = statusView ?? statusQuery.data ?? null;
+
   const pollStatus = useMutation({
     mutationFn: (sessionToken: string) => post<PublicGroupSessionStatusResult>(path, { sessionToken }),
     onSuccess: (res) => {
@@ -1220,26 +1286,52 @@ function GroupSessionBook({
   };
 
   if (registered) {
-    const activeStatus = statusView?.status ?? registered.status;
-    const activeWaitlistPos = statusView ? statusView.waitlistPosition : registered.waitlistPosition;
-    const activeDeposit = statusView ? statusView.deposit : registered.deposit;
-    const activeLocationText = statusView ? statusView.locationText : registered.locationText;
+    const activeSessionStatus = liveStatus?.sessionStatus ?? 'scheduled';
+    const activeStatus = liveStatus?.status ?? registered.status;
+    const activeWaitlistPos = liveStatus ? liveStatus.waitlistPosition : registered.waitlistPosition;
+    const activeDeposit = liveStatus ? liveStatus.deposit : registered.deposit;
+    const activeLocationText =
+      activeSessionStatus === 'cancelled'
+        ? null
+        : liveStatus
+          ? liveStatus.locationText
+          : registered.locationText;
     const when = whenOf({ start: registered.startsAt, end: registered.endsAt }, zone, locale);
+    const isSessionCancelled = activeSessionStatus === 'cancelled';
+    const showDepositPanel =
+      activeDeposit !== null &&
+      (activeDeposit.status === 'paid' || (!isSessionCancelled && activeStatus !== 'cancelled'));
     return (
       <div className="space-y-4" data-testid="public-group-session-confirmed">
         <div className="space-y-1">
-          <Badge variant={activeStatus === 'cancelled' ? 'outline' : activeStatus === 'waitlisted' ? 'warning' : 'success'}>
-            {activeStatus === 'cancelled'
-              ? t('groupSessions.statusCancelled')
-              : activeStatus === 'waitlisted'
-                ? t('groupSessions.statusWaitlisted', { pos: String(activeWaitlistPos ?? 1) })
-                : t('groupSessions.statusConfirmed')}
+          <Badge
+            variant={
+              isSessionCancelled || activeStatus === 'cancelled'
+                ? 'outline'
+                : activeStatus === 'waitlisted'
+                  ? 'warning'
+                  : 'success'
+            }
+          >
+            {isSessionCancelled
+              ? t('groupSessions.sessionCancelled')
+              : activeStatus === 'cancelled'
+                ? t('groupSessions.statusCancelled')
+                : activeStatus === 'waitlisted'
+                  ? t('groupSessions.statusWaitlisted', { pos: String(activeWaitlistPos ?? 1) })
+                  : t('groupSessions.statusConfirmed')}
           </Badge>
           <h2 className="text-base font-semibold text-foreground">{registered.title}</h2>
           <p className="text-sm text-muted-foreground">{when}</p>
           {activeLocationText && <p className="text-xs text-muted-foreground">{activeLocationText}</p>}
         </div>
-        {activeDeposit && <PublicGroupSessionDepositPanel deposit={activeDeposit} />}
+        {showDepositPanel && (
+          <PublicGroupSessionDepositPanel
+            deposit={activeDeposit}
+            sessionStatus={activeSessionStatus}
+            registrationStatus={activeStatus}
+          />
+        )}
         {(pollStatus.error || selfCancel.error) && <ErrorText>{errorMessage(pollStatus.error ?? selfCancel.error)}</ErrorText>}
         <div className="flex flex-wrap gap-2">
           <Button
@@ -1247,14 +1339,14 @@ function GroupSessionBook({
             size="sm"
             variant="outline"
             className={PHONE_TARGET}
-            loading={pollStatus.isPending}
+            loading={pollStatus.isPending || statusQuery.isFetching}
             onClick={() => pollStatus.mutate(registered.token)}
             data-testid="public-group-session-refresh-status"
           >
             {t('groupSessions.refreshStatus')}
           </Button>
-          {(activeStatus === 'confirmed' || activeStatus === 'waitlisted') &&
-            (statusView?.sessionStatus ?? 'scheduled') === 'scheduled' &&
+          {!isSessionCancelled &&
+            (activeStatus === 'confirmed' || activeStatus === 'waitlisted') &&
             Date.parse(registered.startsAt) > Date.now() && (
             <Button
               type="button"

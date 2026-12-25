@@ -750,7 +750,9 @@ BEGIN
     'endsAt', v_session.ends_at,
     'locationKind', v_session.location_kind,
     'locationText', CASE
-      WHEN v_effective_status IN ('confirmed', 'checked_in') AND v_reg.deposit_status IN ('none', 'paid', 'waived')
+      WHEN v_session.status <> 'cancelled'
+        AND v_effective_status IN ('confirmed', 'checked_in')
+        AND v_reg.deposit_status IN ('none', 'paid', 'waived')
       THEN v_session.location_text
       ELSE NULL
     END,
