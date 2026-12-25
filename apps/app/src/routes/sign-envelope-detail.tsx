@@ -6398,6 +6398,8 @@ export function SignEnvelopeDetailPage() {
             orgMemberEmails={currentOrgMemberEmails}
             orgTaxCode={orgQuery.data?.taxCode ?? null}
             orgScopePending={hasOrgQuery && orgQuery.isPending}
+            orgScopeError={hasOrgQuery && orgQuery.isError}
+            onRetryOrgScope={() => void orgQuery.refetch()}
           />
         </Suspense>
       ) : null}

@@ -443,6 +443,15 @@ describe('counterparty-history pure matcher (#12917)', () => {
     expect(ccId.hasIdentity).toBe(false);
     expect(ccId.emails).toEqual([]);
     expect(ccId.mstDigits).toEqual([]);
+
+    const phoneInTitle: CounterpartyHistoryCurrentEnvelope = {
+      id: 'env-phone-title',
+      title: 'Hợp đồng số 15.10.2026-01 liên hệ 0901234567',
+      signers: [{ name: 'Khách hàng 0901234567', signerRole: 'signer', userId: null }],
+    };
+    const phoneId = extractCounterpartyIdentities(phoneInTitle);
+    expect(phoneId.mstDigits).toEqual([]);
+    expect(phoneId.hasIdentity).toBe(false);
   });
 
   it('merges real contract-shaped listEnvelopes and counterpartyLineage and builds accurate history', () => {

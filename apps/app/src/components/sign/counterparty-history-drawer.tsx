@@ -22,6 +22,7 @@ import {
 import { cn } from '@ludy/ui/lib/utils';
 import {
   buildCounterpartyHistory,
+  extractCounterpartyIdentities,
   filterCounterpartyHistoryItems,
   formatCounterpartyCurrencyTotals,
   formatCounterpartyDateDisplay,
@@ -48,6 +49,9 @@ export interface CounterpartyHistoryDrawerProps {
   readonly orgTaxCode?: string | null | undefined;
   /** Hold matching while org member/taxCode metadata is still loading. */
   readonly orgScopePending?: boolean | undefined;
+  /** True when org.get failed so we refuse to match without org member/taxCode exclusion. */
+  readonly orgScopeError?: boolean | undefined;
+  readonly onRetryOrgScope?: (() => void) | undefined;
   /** Optional test hook to supply already-authorized candidates without network queries. */
   readonly candidatesOverride?: readonly CounterpartyHistoryEnvelopeCandidate[] | null | undefined;
   /** Optional test hook to supply explicit authorized envelope IDs for confidential-doc checks. */
@@ -82,6 +86,8 @@ export function CounterpartyHistoryDrawer({
   orgMemberEmails,
   orgTaxCode,
   orgScopePending = false,
+  orgScopeError = false,
+  onRetryOrgScope,
   candidatesOverride,
   authorizedEnvelopeIdsOverride,
   loadingOverride,
@@ -106,18 +112,33 @@ export function CounterpartyHistoryDrawer({
   }, [open, triggerRef]);
 
   const useLiveQueries = candidatesOverride === undefined;
+  const targetIdentity = useMemo(
+    () =>
+      orgScopePending || orgScopeError
+        ? null
+        : extractCounterpartyIdentities(currentEnvelope, { orgMemberEmails, orgTaxCode }),
+    [currentEnvelope, orgMemberEmails, orgTaxCode, orgScopePending, orgScopeError],
+  );
+  const lineageSearch =
+    targetIdentity && targetIdentity.emails.length === 1 && targetIdentity.mstDigits.length === 0
+      ? targetIdentity.emails[0]
+      : undefined;
 
   const envelopesQuery = useQuery({
     queryKey: ['sign', 'counterparty-history-envelopes', slug],
     queryFn: () => signApi.listEnvelopes({ limit: 100 }),
-    enabled: open && useLiveQueries,
+    enabled: open && useLiveQueries && !orgScopePending && !orgScopeError,
     staleTime: 30_000,
   });
 
   const lineageQuery = useQuery({
-    queryKey: ['sign', 'counterparty-history-lineage', slug],
-    queryFn: () => signApi.getCounterpartyLineage({ limit: 50 }),
-    enabled: open && useLiveQueries,
+    queryKey: ['sign', 'counterparty-history-lineage', slug, lineageSearch ?? ''],
+    queryFn: () =>
+      signApi.getCounterpartyLineage({
+        limit: 50,
+        ...(lineageSearch ? { search: lineageSearch } : {}),
+      }),
+    enabled: open && useLiveQueries && !orgScopePending && !orgScopeError,
     staleTime: 30_000,
   });
 
@@ -136,7 +157,7 @@ export function CounterpartyHistoryDrawer({
 
   const history = useMemo(
     () =>
-      orgScopePending
+      orgScopePending || orgScopeError
         ? buildCounterpartyHistory(currentEnvelope, [], {
             includeCurrentEnvelope: true,
             authorizedEnvelopeIds,
@@ -149,7 +170,7 @@ export function CounterpartyHistoryDrawer({
             orgMemberEmails,
             orgTaxCode,
           }),
-    [currentEnvelope, candidates, authorizedEnvelopeIds, orgMemberEmails, orgTaxCode, orgScopePending],
+    [currentEnvelope, candidates, authorizedEnvelopeIds, orgMemberEmails, orgTaxCode, orgScopePending, orgScopeError],
   );
 
   const visibleItems = useMemo(
@@ -260,6 +281,26 @@ export function CounterpartyHistoryDrawer({
                 {t('loadError', { message: resolvedError })}
               </AlertDescription>
             </Alert>
+          ) : orgScopeError ? (
+            <Card data-testid="sign-counterparty-history-org-error">
+              <CardContent className="py-6 text-center space-y-3">
+                <p className="text-sm font-medium text-foreground [overflow-wrap:anywhere]">
+                  {t('lineageUnavailableTitle')}
+                </p>
+                {onRetryOrgScope ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="min-h-11"
+                    data-testid="sign-counterparty-history-org-retry-btn"
+                    onClick={onRetryOrgScope}
+                  >
+                    {t('retryButton')}
+                  </Button>
+                ) : null}
+              </CardContent>
+            </Card>
           ) : emailMatchingUnavailable ? (
             <Card data-testid="sign-counterparty-history-lineage-unavailable">
               <CardContent className="py-6 text-center space-y-3">

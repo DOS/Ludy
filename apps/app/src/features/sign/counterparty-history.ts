@@ -140,6 +140,8 @@ export interface BuildCounterpartyHistoryOptions {
 
 const CONTROL_CHARS_RE = /[\p{Cc}\p{Cf}]/gu;
 const BASIC_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const PREFIXED_MST_RE =
+  /(?:^|[^\p{L}\d])(?:mst|m[aã]\s+s[oố]\s+thu[eế]|tax\s*(?:code|id))\s*[:#-]?\s*(\d(?:[\s.\-\u2013\u2014]{0,3}\d){9,12})(?!\d)/giu;
 const ICT_TIME_ZONE = 'Asia/Ho_Chi_Minh';
 const DEFAULT_CURRENCY = 'VND';
 
@@ -179,7 +181,7 @@ function isValidMstDigits(digits: string): boolean {
 
 /**
  * Extracts deduplicated 10-digit enterprise or 13-digit branch Vietnam MST digit strings
- * from arbitrary metadata strings (taxCode, mst, roleLabel, title, displayName).
+ * from dedicated tax-code/MST fields (accepting raw formatted digits).
  */
 export function extractCounterpartyMstDigits(
   values: ReadonlyArray<string | null | undefined>,
@@ -208,6 +210,75 @@ export function extractCounterpartyMstDigits(
   return result;
 }
 
+/**
+ * Extracts Vietnam MST digit strings from free text (title, roleLabel, displayName)
+ * ONLY when preceded by an explicit `MST`, `Mã số thuế`, or `Tax code` prefix, so phone numbers
+ * (e.g. `0901234567`) and dates/contract codes are never misidentified as tax codes.
+ */
+function extractPrefixedMstDigits(
+  values: ReadonlyArray<string | null | undefined>,
+): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+
+  for (const raw of values) {
+    if (typeof raw !== 'string' || !raw.trim()) continue;
+    const cleaned = raw.replace(CONTROL_CHARS_RE, '');
+    PREFIXED_MST_RE.lastIndex = 0;
+    let match = PREFIXED_MST_RE.exec(cleaned);
+    while (match !== null) {
+      const digits = (match[1] ?? '').replace(/\D/g, '');
+      if (isValidMstDigits(digits) && !seen.has(digits)) {
+        seen.add(digits);
+        result.push(digits);
+      }
+      match = PREFIXED_MST_RE.exec(cleaned);
+    }
+  }
+
+  return result;
+}
+
+function collectDedicatedMstStringsFromPeople(people: readonly CounterpartySignerLike[]): string[] {
+  const raw: string[] = [];
+  for (const person of people) {
+    if (person.taxCode) raw.push(person.taxCode);
+    if (person.mst) raw.push(person.mst);
+  }
+  return raw;
+}
+
+function collectFreeTextStringsFromPeople(people: readonly CounterpartySignerLike[]): string[] {
+  const raw: string[] = [];
+  for (const person of people) {
+    if (person.roleLabel) raw.push(person.roleLabel);
+    if (person.name) raw.push(person.name);
+    if (person.displayName) raw.push(person.displayName);
+  }
+  return raw;
+}
+
+function mergeUniqueDigits(
+  dedicatedValues: ReadonlyArray<string | null | undefined>,
+  freeTextValues: ReadonlyArray<string | null | undefined>,
+): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const digits of extractCounterpartyMstDigits(dedicatedValues)) {
+    if (!seen.has(digits)) {
+      seen.add(digits);
+      result.push(digits);
+    }
+  }
+  for (const digits of extractPrefixedMstDigits(freeTextValues)) {
+    if (!seen.has(digits)) {
+      seen.add(digits);
+      result.push(digits);
+    }
+  }
+  return result;
+}
+
 function collectSignerPeople(
   source: Pick<CounterpartyHistoryCurrentEnvelope, 'signers' | 'recipients'>,
 ): readonly CounterpartySignerLike[] {
@@ -219,18 +290,6 @@ function collectSignerPeople(
     for (const recipient of source.recipients) people.push(recipient);
   }
   return people;
-}
-
-function collectMstStringsFromPeople(people: readonly CounterpartySignerLike[]): string[] {
-  const raw: string[] = [];
-  for (const person of people) {
-    if (person.taxCode) raw.push(person.taxCode);
-    if (person.mst) raw.push(person.mst);
-    if (person.roleLabel) raw.push(person.roleLabel);
-    if (person.name) raw.push(person.name);
-    if (person.displayName) raw.push(person.displayName);
-  }
-  return raw;
 }
 
 /**
@@ -282,14 +341,16 @@ export function extractCounterpartyIdentities(
     pushEmail(person.email);
   }
 
-  const rawMstDigits = extractCounterpartyMstDigits([
-    currentEnvelope.counterpartyTaxCode,
-    currentEnvelope.counterpartyMst,
-    currentEnvelope.taxCode,
-    currentEnvelope.mst,
-    ...collectMstStringsFromPeople(externalActive),
-    currentEnvelope.title,
-  ]);
+  const rawMstDigits = mergeUniqueDigits(
+    [
+      currentEnvelope.counterpartyTaxCode,
+      currentEnvelope.counterpartyMst,
+      currentEnvelope.taxCode,
+      currentEnvelope.mst,
+      ...collectDedicatedMstStringsFromPeople(externalActive),
+    ],
+    [...collectFreeTextStringsFromPeople(externalActive), currentEnvelope.title],
+  );
   const mstDigits = rawMstDigits.filter((digits) => !isOwnOrgMst(digits));
 
   const formattedMsts = mstDigits
@@ -551,15 +612,16 @@ export function buildCounterpartyHistory(
       }
     }
 
-    const candidateMstDigits = extractCounterpartyMstDigits([
-      candidate.counterpartyName,
-      candidate.counterpartyTaxCode,
-      candidate.counterpartyMst,
-      candidate.taxCode,
-      candidate.mst,
-      ...collectMstStringsFromPeople(candidatePeople),
-      candidate.title,
-    ]);
+    const candidateMstDigits = mergeUniqueDigits(
+      [
+        candidate.counterpartyTaxCode,
+        candidate.counterpartyMst,
+        candidate.taxCode,
+        candidate.mst,
+        ...collectDedicatedMstStringsFromPeople(candidatePeople),
+      ],
+      [candidate.counterpartyName, ...collectFreeTextStringsFromPeople(candidatePeople), candidate.title],
+    );
     const matchedMsts = matchMsts(identity.mstDigits, candidateMstDigits);
 
     if (matchedEmails.length === 0 && matchedMsts.length === 0) {

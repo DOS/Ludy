@@ -67972,7 +67972,7 @@ export const en = {
       lineageUnavailableTitle: 'Email matching and totals are temporarily unavailable',
       retryButton: 'Try again',
       partialLoadWarning: 'Some contract metadata could not be loaded. Showing available records.',
-      truncatedNote: 'Showing matches from the latest 100 envelopes and 50 counterparty groups.',
+      truncatedNote: 'Showing matches from up to 100 envelopes and 50 counterparty groups.',
       confidentialExcludedNote: '{count} confidential HR or meeting documents are hidden because you do not have list access.',
       noIdentityTitle: 'No counterparty email or MST found',
       noIdentityHint: 'Add a signer email or 10/13-digit Vietnam MST to view related contracts.',

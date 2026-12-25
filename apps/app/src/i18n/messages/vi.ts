@@ -68005,7 +68005,7 @@ export const vi = {
       lineageUnavailableTitle: 'Tạm thời không tải được đối chiếu email và tổng giá trị',
       retryButton: 'Thử lại',
       partialLoadWarning: 'Một phần dữ liệu hợp đồng chưa tải được. Đang hiển thị hồ sơ hiện có.',
-      truncatedNote: 'Đang đối chiếu trong 100 hồ sơ và 50 nhóm đối tác gần nhất.',
+      truncatedNote: 'Đang đối chiếu trong tối đa 100 hồ sơ và 50 nhóm đối tác được tải.',
       confidentialExcludedNote: 'Đã ẩn {count} hồ sơ nhân sự hoặc biên bản họp bảo mật vì bạn chưa có quyền xem.',
       noIdentityTitle: 'Chưa có email hoặc MST của đối tác',
       noIdentityHint: 'Thêm email người ký hoặc MST Việt Nam 10/13 số để xem hợp đồng liên quan.',
