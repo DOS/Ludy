@@ -363,7 +363,12 @@ suite('unified multi-channel campaign workspace security invariants (#12848)', (
       { actor: asUser(orgA.owner), orgId: orgA.orgId },
     );
 
-    await rt.execute(
+    const linkedAllowedPost = await rt.execute<{ item: { id: string } }>(
+      'social.campaign.link_item',
+      { campaignId: campaignA.id, assetKind: 'social_post', assetId: postAllowed.postId },
+      { actor: asUser(orgA.owner), orgId: orgA.orgId },
+    );
+    const linkedForbiddenPost = await rt.execute<{ item: { id: string } }>(
       'social.campaign.link_item',
       { campaignId: campaignA.id, assetKind: 'social_post', assetId: postForbidden.postId, assetLabel: 'Nhãn Bài Bí Mật' },
       { actor: asUser(orgA.owner), orgId: orgA.orgId },
@@ -380,7 +385,7 @@ suite('unified multi-channel campaign workspace security invariants (#12848)', (
     );
 
     // Per-member channel scope (#1081): limitedMember only sees chAllowed + postAllowed in asset_options,
-    // cannot link postForbidden, and sees postForbidden redacted in social.campaign.get.
+    // cannot link or unlink postForbidden, sees postAllowed normally, and sees postForbidden redacted.
     const limitedOpts = await rt.query<MarketingCampaignAssetOptionsOutput>(
       'social.campaign.asset_options',
       {},
@@ -397,11 +402,24 @@ suite('unified multi-channel campaign workspace security invariants (#12848)', (
       ),
     ).rejects.toMatchObject({ code: 'CHANNEL_NOT_ALLOWED', status: 403 });
 
+    await expect(
+      rt.execute(
+        'social.campaign.unlink_item',
+        { campaignId: campaignA.id, itemId: linkedForbiddenPost.item.id },
+        { actor: asUser(orgA.limitedMember), orgId: orgA.orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'CHANNEL_NOT_ALLOWED', status: 403 });
+
     const limitedDetail = await rt.query<{ item: MarketingCampaignDetail }>(
       'social.campaign.get',
       { id: campaignA.id },
       { actor: asUser(orgA.limitedMember), orgId: orgA.orgId },
     );
+    const allowedPostItem = limitedDetail.item.items.find((it) => it.id === linkedAllowedPost.item.id);
+    expect(allowedPostItem).toBeDefined();
+    expect(allowedPostItem?.status).not.toBe('restricted');
+    expect(allowedPostItem?.title).toContain('Bài Kênh Được Phép');
+
     const forbiddenPostItem = limitedDetail.item.items.find((it) => it.assetId === postForbidden.postId);
     expect(forbiddenPostItem).toBeDefined();
     expect(forbiddenPostItem?.status).toBe('restricted');

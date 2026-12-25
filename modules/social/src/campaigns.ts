@@ -519,7 +519,7 @@ function collectCampaignRoiFigures(roi: MarketingCampaignRoi, warningCount: numb
 }
 
 async function loadCampaignDetail(
-  ctx: Pick<QueryContext, 'trx' | 'orgId' | 'installed' | 'query'>,
+  ctx: Pick<QueryContext, 'trx' | 'orgId' | 'installed' | 'query' | 'actor' | 'role'>,
   campaignId: string,
   now: Date = new Date(),
 ): Promise<MarketingCampaignDetail> {
@@ -600,11 +600,11 @@ async function loadCampaignDetail(
     socialPostIds.length === 0
       ? Promise.resolve([])
       : ctx.trx
-          .selectFrom('ludy_social.post')
-          .select(['id', 'title', 'body', 'link_url', 'status', 'scheduled_at', 'archived_at'])
-          .where('org_id', '=', ctx.orgId)
-          .where('id', 'in', socialPostIds)
-          .where(() => postInScope(scope, 'id', 'org_id'))
+          .selectFrom('ludy_social.post as p')
+          .select(['p.id', 'p.title', 'p.body', 'p.link_url', 'p.status', 'p.scheduled_at', 'p.archived_at'])
+          .where('p.org_id', '=', ctx.orgId)
+          .where('p.id', 'in', socialPostIds)
+          .where(() => postInScope(scope))
           .execute(),
     socialPostIds.length === 0
       ? Promise.resolve([])
@@ -1376,12 +1376,12 @@ export const marketingCampaignAssetOptions = defineQuery({
     const scope = await channelScope(ctx);
     const [posts, landingPages, qrs, channels, emailRes, adsRes, crmRes] = await Promise.all([
       ctx.trx
-        .selectFrom('ludy_social.post')
-        .select(['id', 'title', 'body', 'status', 'scheduled_at'])
-        .where('org_id', '=', ctx.orgId)
-        .where('archived_at', 'is', null)
-        .where(() => postInScope(scope, 'id', 'org_id'))
-        .orderBy('updated_at', 'desc')
+        .selectFrom('ludy_social.post as p')
+        .select(['p.id', 'p.title', 'p.body', 'p.status', 'p.scheduled_at'])
+        .where('p.org_id', '=', ctx.orgId)
+        .where('p.archived_at', 'is', null)
+        .where(() => postInScope(scope))
+        .orderBy('p.updated_at', 'desc')
         .limit(100)
         .execute(),
       ctx.trx
@@ -1404,7 +1404,7 @@ export const marketingCampaignAssetOptions = defineQuery({
         .selectFrom('ludy_kernel.channel_connection')
         .select(['id', 'provider', 'display_name'])
         .where('org_id', '=', ctx.orgId)
-        .where('status', 'in', ['connected', 'active'])
+        .where('status', '=', 'active')
         .where(() => connectionInScope(scope, 'id'))
         .orderBy('display_name', 'asc')
         .limit(50)
@@ -1680,6 +1680,11 @@ export const marketingCampaignArchive = defineCommand({
       throw new DomainError('CAMPAIGN_NOT_FOUND', 404, 'Không tìm thấy chiến dịch này');
     }
 
+    if (input.archived === (existing.status === 'archived')) {
+      const countsMap = await loadAssetCountsMap(ctx, [existing.id]);
+      return { item: toSummary(existing, countsMap.get(existing.id) ?? emptyAssetCounts()) };
+    }
+
     if (!input.archived && existing.status === 'archived') {
       await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`ludy_social.marketing_campaign:${ctx.orgId}`}, 0))`.execute(ctx.trx);
       const activeRes = await ctx.trx
@@ -1953,25 +1958,37 @@ export const marketingCampaignUnlinkItem = defineCommand({
   target: (input) => ({ type: 'social.marketing_campaign', id: input.campaignId }),
   handler: async (ctx, input): Promise<{ removed: boolean; itemId: string }> => {
     userOf(ctx.actor);
-    const deleted = await ctx.trx
-      .deleteFrom('ludy_social.marketing_campaign_item')
+    const existing = await ctx.trx
+      .selectFrom('ludy_social.marketing_campaign_item')
+      .select(['id', 'asset_kind', 'asset_id'])
       .where('org_id', '=', ctx.orgId)
       .where('campaign_id', '=', input.campaignId)
       .where('id', '=', input.itemId)
-      .returning(['id', 'asset_kind', 'asset_id'])
+      .forUpdate()
       .executeTakeFirst();
 
-    if (!deleted) {
+    if (!existing) {
       throw new DomainError('CAMPAIGN_ITEM_NOT_FOUND', 404, 'Không tìm thấy liên kết tài sản này trong chiến dịch');
     }
 
+    if (existing.asset_kind === 'social_post') {
+      await refusePostOutside(ctx, existing.asset_id);
+    }
+
+    await ctx.trx
+      .deleteFrom('ludy_social.marketing_campaign_item')
+      .where('org_id', '=', ctx.orgId)
+      .where('campaign_id', '=', input.campaignId)
+      .where('id', '=', existing.id)
+      .execute();
+
     ctx.audit({
       campaignId: input.campaignId,
-      itemId: deleted.id,
-      assetKind: deleted.asset_kind,
-      assetId: deleted.asset_id,
+      itemId: existing.id,
+      assetKind: existing.asset_kind,
+      assetId: existing.asset_id,
     });
-    return { removed: true, itemId: deleted.id };
+    return { removed: true, itemId: existing.id };
   },
 });
 

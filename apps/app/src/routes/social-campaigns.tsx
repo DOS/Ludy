@@ -1058,7 +1058,7 @@ export function SocialCampaignsPage() {
                             {item.metricSummary && <span>{item.metricSummary}</span>}
                           </div>
                         </div>
-                        {canEdit && detail.status !== 'archived' && (
+                        {canEdit && detail.status !== 'archived' && item.status !== 'restricted' && (
                           <Button
                             type="button"
                             size="sm"
