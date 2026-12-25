@@ -19,6 +19,7 @@ export interface StudioAlignmentToolbarProps {
   readonly onDelete: () => void;
   readonly shortcutsOpen?: boolean | undefined;
   readonly onShortcutsOpenChange?: ((open: boolean) => void) | undefined;
+  readonly nestedDialogOpen?: boolean | undefined;
 }
 
 export function StudioAlignmentToolbar({
@@ -34,6 +35,7 @@ export function StudioAlignmentToolbar({
   onDelete,
   shortcutsOpen: controlledShortcutsOpen,
   onShortcutsOpenChange,
+  nestedDialogOpen = false,
 }: StudioAlignmentToolbarProps) {
   const t = useTranslations('sign.prepareStudio.selectionBar');
   const popoverId = useId();
@@ -55,7 +57,12 @@ export function StudioAlignmentToolbar({
   );
 
   useEffect(() => {
-    if (!shortcutsOpen || typeof document === 'undefined' || typeof document.addEventListener !== 'function') {
+    if (
+      !shortcutsOpen ||
+      nestedDialogOpen ||
+      typeof document === 'undefined' ||
+      typeof document.addEventListener !== 'function'
+    ) {
       return;
     }
     const handleOutsidePointerDown = (event: Event) => {
@@ -77,7 +84,7 @@ export function StudioAlignmentToolbar({
       document.removeEventListener('mousedown', handleOutsidePointerDown);
       document.removeEventListener('keydown', handleEscape, true);
     };
-  }, [setShortcutsOpen, shortcutsOpen]);
+  }, [nestedDialogOpen, setShortcutsOpen, shortcutsOpen]);
 
   return (
     <div
@@ -241,7 +248,7 @@ export function StudioAlignmentToolbar({
             role="dialog"
             aria-label={t('shortcutsPopoverTitle')}
             data-testid="studio-shortcuts-popover"
-            className="absolute right-0 top-full z-50 mt-1.5 w-72 max-w-[calc(100vw-2rem)] rounded-lg border border-border bg-popover p-3 text-popover-foreground shadow-md [overflow-wrap:anywhere]"
+            className="absolute right-0 top-full z-50 mt-1.5 w-72 max-w-[calc(100vw-2rem)] rounded-lg border border-border bg-popover p-3 text-popover-foreground shadow-sm [overflow-wrap:anywhere]"
           >
             <div className="mb-2 flex items-center justify-between gap-2">
               <h3 className="text-xs font-semibold text-foreground [overflow-wrap:anywhere]">

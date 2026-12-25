@@ -957,12 +957,12 @@ export function SignPrepareStudio({
     }
   }, [open, externalAnnouncement]);
 
-  // Reset shortcuts popover whenever Studio closes or the selection bar hides.
+  // Reset shortcuts popover whenever Studio closes, a nested dialog opens, or the selection bar hides.
   useEffect(() => {
-    if (!open || !showSelectionBar) {
+    if (!open || !showSelectionBar || nestedDialogOpen) {
       setShortcutsPopoverOpen(false);
     }
-  }, [open, showSelectionBar]);
+  }, [open, showSelectionBar, nestedDialogOpen]);
 
   // Auto-switch right rail to Properties when a field is selected, and back to Pages if deselected.
   // Also reset multi-selection whenever the primary selection changes externally (e.g. adding a new field)
@@ -1058,17 +1058,31 @@ export function SignPrepareStudio({
   const handleNudgeSelected = useCallback(
     (direction: StudioNudgeDirection, coarse: boolean) => {
       if (activeSelectedFields.length === 0) return;
+      let canvasSize: { readonly width: number; readonly height: number } | undefined;
+      if (dialogRef.current) {
+        const surface = (dialogRef.current.querySelector(
+          `[data-testid="pdf-page-surface-${pageNumber}"]`,
+        ) ?? dialogRef.current.querySelector('[data-testid="pdf-page-surface"]')) as HTMLElement | null;
+        const rect = surface?.getBoundingClientRect?.();
+        if (rect && Number.isFinite(rect.width) && Number.isFinite(rect.height) && rect.width > 0 && rect.height > 0) {
+          canvasSize = { width: rect.width, height: rect.height };
+        }
+      }
+      const nudgeOptions = {
+        shiftKey: coarse,
+        ...(canvasSize ? { canvasSize } : {}),
+      };
       const nudged =
         activeSelectedFields.length > 1
-          ? nudgeFieldGroupByPixels(activeSelectedFields, direction, { shiftKey: coarse })
+          ? nudgeFieldGroupByPixels(activeSelectedFields, direction, nudgeOptions)
           : activeSelectedFields.map((field) => ({
               ...field,
-              ...nudgeFieldByPixels(clampFieldBox(field), direction, { shiftKey: coarse }),
+              ...nudgeFieldByPixels(clampFieldBox(field), direction, nudgeOptions),
             }));
       const updates = computeStudioFieldBoxUpdates(activeSelectedFields, nudged);
       applyFieldBoxUpdates(updates);
     },
-    [activeSelectedFields, applyFieldBoxUpdates],
+    [activeSelectedFields, applyFieldBoxUpdates, pageNumber],
   );
 
   const handleAlignSelected = useCallback(
@@ -1931,6 +1945,7 @@ export function SignPrepareStudio({
               onDelete={handleDeleteSelected}
               shortcutsOpen={shortcutsPopoverOpen}
               onShortcutsOpenChange={setShortcutsPopoverOpen}
+              nestedDialogOpen={nestedDialogOpen}
             />
           ) : null}
           <PdfCanvasViewer
