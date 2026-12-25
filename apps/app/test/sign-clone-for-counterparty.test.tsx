@@ -243,6 +243,34 @@ describe('Wave 47B (#12731) CloneForCounterpartyModal helpers', () => {
     expect(longPhone.valid).toBe(false);
     expect(longPhone.phoneError).toBe('phone_invalid');
 
+    const invalidEmail = validateCloneCounterpartyForm(
+      {
+        title: 'HĐ mới',
+        name: 'Lê Minh Mới',
+        email: 'a..b@congty.vn',
+        phone: '',
+        mst: '',
+        deliveryMode: 'email',
+      },
+      { requireCounterparty: true },
+    );
+    expect(invalidEmail.valid).toBe(false);
+    expect(invalidEmail.emailError).toBe('email_invalid');
+
+    const unicodeLocalEmail = validateCloneCounterpartyForm(
+      {
+        title: 'HĐ mới',
+        name: 'Lê Minh Mới',
+        email: 'tên@congty.vn',
+        phone: '',
+        mst: '',
+        deliveryMode: 'email',
+      },
+      { requireCounterparty: true },
+    );
+    expect(unicodeLocalEmail.valid).toBe(false);
+    expect(unicodeLocalEmail.emailError).toBe('email_invalid');
+
     const boundaryPhone = validateCloneCounterpartyForm(
       {
         title: 'HĐ mới',
@@ -394,6 +422,100 @@ describe('Wave 47B (#12731) executeCloneForCounterparty org/session scope safety
       swapped: true,
       partialWarning: false,
     });
+  });
+
+  it('returns partialWarning (no blind duplicate addSigner retry) if session changes after addSigner', async () => {
+    let sessionId: string | null = 'sess-1';
+    const duplicateEnvelope = vi.fn().mockResolvedValue({ envelopeId: 'env-new' });
+    const getEnvelope = vi.fn().mockResolvedValue({ signers: clonedSigners, fields: clonedFields });
+    const addSigner = vi.fn().mockImplementation(async () => {
+      sessionId = 'sess-2';
+      return { signerId: 'new-sig-b' };
+    });
+    const setFields = vi.fn();
+    const removeSigner = vi.fn();
+
+    const result = await executeCloneForCounterparty({
+      sourceEnvelopeId: 'env-old',
+      newTitle: 'Hợp đồng mới',
+      sourceSigners: SAMPLE_SIGNERS,
+      targetSignerId: 'sig-b',
+      canSwap: true,
+      counterparty: {
+        name: 'Lê Minh Mới',
+        email: 'moi@new-vendor.vn',
+        phone: '',
+        mst: '',
+        deliveryMode: 'email',
+      },
+      pinnedOrgSlug: 'org-a',
+      requestGen: 5,
+      getActiveOrg: () => 'org-a',
+      getOpenGen: () => 5,
+      isMounted: () => true,
+      readSessionId: async () => sessionId,
+      duplicateEnvelope,
+      getEnvelope,
+      addSigner,
+      setFields,
+      removeSigner,
+    });
+
+    expect(result).toEqual({
+      cancelled: false,
+      envelopeId: 'env-new',
+      swapped: false,
+      partialWarning: true,
+    });
+    expect(setFields).not.toHaveBeenCalled();
+    expect(removeSigner).not.toHaveBeenCalled();
+  });
+
+  it('returns partialWarning if session changes after setFields before removeSigner', async () => {
+    let sessionId: string | null = 'sess-1';
+    const duplicateEnvelope = vi.fn().mockResolvedValue({ envelopeId: 'env-new' });
+    const getEnvelope = vi.fn().mockResolvedValue({ signers: clonedSigners, fields: clonedFields });
+    const addSigner = vi.fn().mockResolvedValue({ signerId: 'new-sig-b' });
+    const setFields = vi.fn().mockImplementation(async () => {
+      sessionId = 'sess-2';
+      return {};
+    });
+    const removeSigner = vi.fn();
+
+    const result = await executeCloneForCounterparty({
+      sourceEnvelopeId: 'env-old',
+      newTitle: 'Hợp đồng mới',
+      sourceSigners: SAMPLE_SIGNERS,
+      targetSignerId: 'sig-b',
+      canSwap: true,
+      counterparty: {
+        name: 'Lê Minh Mới',
+        email: 'moi@new-vendor.vn',
+        phone: '',
+        mst: '',
+        deliveryMode: 'email',
+      },
+      pinnedOrgSlug: 'org-a',
+      requestGen: 6,
+      getActiveOrg: () => 'org-a',
+      getOpenGen: () => 6,
+      isMounted: () => true,
+      readSessionId: async () => sessionId,
+      duplicateEnvelope,
+      getEnvelope,
+      addSigner,
+      setFields,
+      removeSigner,
+    });
+
+    expect(result).toEqual({
+      cancelled: false,
+      envelopeId: 'env-new',
+      swapped: false,
+      partialWarning: true,
+    });
+    expect(setFields).toHaveBeenCalledTimes(1);
+    expect(removeSigner).not.toHaveBeenCalled();
   });
 
   it('aborts before getEnvelope/addSigner/setFields/removeSigner when active org switches mid-duplicate', async () => {

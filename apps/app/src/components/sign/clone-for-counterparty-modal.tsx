@@ -5,7 +5,7 @@
 // across every async write step (#12657 pattern). 100% deterministic / AI-off.
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type RefObject } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
-import { SIGN_MAX_SIGNERS } from '@ludy/kernel-contract';
+import { SIGN_MAX_SIGNERS, zSignSignerAddInput } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -99,13 +99,16 @@ export interface CloneCounterpartyValidationResult {
   readonly valid: boolean;
 }
 
-const SIMPLE_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const PHONE_MIN_CHARS = 6;
 const PHONE_MAX_CHARS = 32;
 const INLINE_MST_PAREN_RE = /\s*\(\s*MST\s*[:\-.]?\s*\d{10}(?:-\d{3})?\s*\)/gi;
 const INLINE_MST_SEGMENT_RE = /\s*(?:[-/,|]\s*)?\bMST\s*[:\-.]?\s*\d{10}(?:-\d{3})?\b/gi;
 const COUNTERPARTY_ROLE_HINT_RE =
   /(?<![\p{L}\p{N}_])(bên\s*b|ben\s*b|khách\s*hàng|khach\s*hang|đối\s*tác|doi\s*tac|nhà\s*cung\s*cấp|nha\s*cung\s*cap|party\s*b|customer|client|vendor|supplier|counterparty)(?![\p{L}\p{N}_])/iu;
+
+function isValidSignerEmail(emailTrimmed: string): boolean {
+  return zSignSignerAddInput.shape.email.safeParse(emailTrimmed).success;
+}
 
 export function isCloneForCounterpartyEligible(input: {
   status: string;
@@ -211,7 +214,7 @@ export function validateCloneCounterpartyForm(
   let emailError: 'email_required' | 'email_invalid' | null = null;
   if (needsEmail && !emailTrimmed) {
     emailError = 'email_required';
-  } else if (emailTrimmed && (emailTrimmed.length > 254 || !SIMPLE_EMAIL_RE.test(emailTrimmed))) {
+  } else if (emailTrimmed && !isValidSignerEmail(emailTrimmed)) {
     emailError = 'email_invalid';
   }
 
@@ -459,6 +462,7 @@ export async function executeCloneForCounterparty(
   }
 
   // Case C: swap the selected counterparty signer while preserving document & field layout.
+  let signerAdded = false;
   try {
     const cloned = await input.getEnvelope(duplicatedEnvelopeId, pinnedOrgSlug, pinnedSessionId);
     if (!(await verifyScopeBeforeWrite())) {
@@ -505,7 +509,7 @@ export async function executeCloneForCounterparty(
       currentFields: cloned.fields,
       addNewSigner: async () => {
         await assertScopeOrAbort();
-        return input.addSigner(
+        const added = await input.addSigner(
           {
             envelopeId: duplicatedEnvelopeId,
             routingOrder: targetSigner.routingOrder,
@@ -520,6 +524,8 @@ export async function executeCloneForCounterparty(
           pinnedOrgSlug,
           pinnedSessionId,
         );
+        signerAdded = true;
+        return added;
       },
     });
 
@@ -538,6 +544,16 @@ export async function executeCloneForCounterparty(
       return { cancelled: true };
     }
     if (err instanceof SignSessionMismatchError || err instanceof SignSessionUnverifiedError) {
+      // Once addSigner has succeeded, never allow a blind retry that would add a duplicate
+      // counterparty signer; surface the created draft with partialWarning instead.
+      if (signerAdded) {
+        return {
+          cancelled: false,
+          envelopeId: duplicatedEnvelopeId,
+          swapped: false,
+          partialWarning: true,
+        };
+      }
       throw err;
     }
     return {
@@ -590,6 +606,7 @@ export function CloneForCounterpartyModal({
   const [mstTouched, setMstTouched] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [resumingDraftId, setResumingDraftId] = useState<string | null>(null);
 
   const wasOpenRef = useRef(false);
   const openGenRef = useRef(0);
@@ -608,12 +625,14 @@ export function CloneForCounterpartyModal({
   useEffect(() => {
     openGenRef.current += 1;
     createdDraftIdRef.current = null;
+    setResumingDraftId(null);
   }, [orgSlug]);
 
   useEffect(() => {
     if (open && !wasOpenRef.current) {
       openGenRef.current += 1;
       createdDraftIdRef.current = null;
+      setResumingDraftId(null);
       const nextTargetId = selectDefaultCounterpartySignerId(signers);
       const target = signers.find((signer) => signer.id === nextTargetId) ?? null;
       setTargetSignerId(nextTargetId);
@@ -751,6 +770,7 @@ export function CloneForCounterpartyModal({
         onDraftCreated: (draftId) => {
           if (mountedRef.current && openGenRef.current === requestGen && getCurrentOrg() === pinnedOrgSlug) {
             createdDraftIdRef.current = draftId;
+            setResumingDraftId(draftId);
           }
         },
         newTitle: title,
@@ -789,6 +809,7 @@ export function CloneForCounterpartyModal({
       }
 
       createdDraftIdRef.current = null;
+      setResumingDraftId(null);
       onCompleted({
         envelopeId: result.envelopeId,
         swapped: result.swapped,
@@ -865,7 +886,7 @@ export function CloneForCounterpartyModal({
               placeholder={t('titlePlaceholder')}
               maxLength={280}
               required
-              disabled={submitting}
+              disabled={submitting || resumingDraftId !== null}
               className="min-h-11"
               aria-invalid={showTitleError || undefined}
               aria-describedby={showTitleError ? `${idPrefix}-title-err` : undefined}
@@ -892,11 +913,14 @@ export function CloneForCounterpartyModal({
               >
                 {signers.map((signer, index) => {
                   const cleanRole = stripMstFromRoleLabel(signer.roleLabel) || tRole(signer.signerRole);
+                  const step = signer.routingOrder > 0 ? signer.routingOrder : index + 1;
+                  const sameStepCount = signers.filter((item) => item.routingOrder === signer.routingOrder).length;
+                  const roleDisplay = sameStepCount > 1 ? `${cleanRole} (#${index + 1})` : cleanRole;
                   return (
                     <NativeSelectOption key={signer.id} value={signer.id}>
                       {t('slotOptionLabel', {
-                        index: String(index + 1),
-                        role: cleanRole,
+                        index: String(step),
+                        role: roleDisplay,
                       })}
                     </NativeSelectOption>
                   );
