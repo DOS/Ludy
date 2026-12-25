@@ -491,8 +491,7 @@ export function sanitizeDebtOffsetCsvFilename(
   rawFilename: string,
   fallbackBase = 'debt-offset-candidates',
 ): string {
-  const cleaned = sanitizeDownloadFilename(rawFilename);
-  const withoutExt = cleaned.replace(/\.csv$/i, '');
+  const withoutExt = rawFilename.replace(/\.csv$/i, '');
   const base = sanitizeDebtOffsetFilenameSegment(withoutExt, fallbackBase, 120);
   return sanitizeDownloadFilename(`${base}.csv`);
 }

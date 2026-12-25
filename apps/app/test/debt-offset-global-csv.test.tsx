@@ -441,6 +441,7 @@ describe('debt-offset-csv pure helpers (#12785)', () => {
   it('sanitizes download filenames and defers URL.revokeObjectURL cleanup', async () => {
     expect(sanitizeDebtOffsetCsvFilename('../evil/\u200Bfile.csv')).toBe('evil-file.csv');
     expect(sanitizeDebtOffsetCsvFilename('con.csv')).toBe('_con.csv');
+    expect(sanitizeDebtOffsetCsvFilename('../../.csv')).toBe('debt-offset-candidates.csv');
     expect(
       debtOffsetCsvFilename({ orgSlug: 'Acme Global', asOf: '2026-12-25', currency: 'USD' }),
     ).toBe('acme-global-debt-offset-candidates-usd-2026-12-25.csv');
