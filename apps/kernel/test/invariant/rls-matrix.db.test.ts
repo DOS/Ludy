@@ -216,6 +216,9 @@ const PENDING_TABLES = new Set<string>([
   // #12508 (Wave G4, graduated from Step 0 #12532): ludy_crm.customer_feedback graduated to active RLS checks.
   // #12507 (Wave G3, graduated from Step 0 #12529): ludy_crm.customer_referral_code, ludy_crm.referral_conversion, and ludy_crm.referral_program graduated to active RLS checks.
   // #12509 (Wave G5, graduated from Step 0 #12527): ludy_crm.item_bundle, ludy_crm.item_bundle_line, ludy_crm.price_list, and ludy_crm.price_list_item graduated to active RLS checks.
+  // #12847 (Wave I3, Step 0): external collaborator (CTV/KOC) affiliate partners and append-only VND commission ledger. Land before their tables.
+  'ludy_crm.affiliate_commission_ledger',
+  'ludy_crm.affiliate_partner',
   // #12629 (Wave H3, Step 0): digital gift cards and prepaid store credit wallets (gift_card) and append-only balance movement ledger (gift_card_ledger). Land before their tables.
   'ludy_crm.gift_card',
   'ludy_crm.gift_card_ledger',
@@ -990,6 +993,8 @@ const leScopeOrOrgPredicate = (c: string) =>
 // listed here that exists, that no runtime role holds UPDATE or DELETE on it (a table or a column grant), that an update or delete of its own rows is refused by privilege, and that
 // listing it is not stale. Add a table here when its migration makes it append-only; sorted, one table per line.
 const APPEND_ONLY = new Set<string>([
+  // #12847 (Wave I3, Step 0): append-only external collaborator (CTV/KOC) commission ledger (accrual, clawback, settlement; SELECT and INSERT only; UPDATE and DELETE revoked from ludy_tenant).
+  'ludy_crm.affiliate_commission_ledger',
   // #9188: append-only CRM deal stage transition history (SELECT and INSERT only; UPDATE and DELETE revoked from ludy_tenant).
   'ludy_crm.deal_stage_history',
   // #12629 (Wave H3, Step 0): append-only gift card and prepaid store credit wallet ledger (issue, redeem, refund_restore, expire, void; SELECT and INSERT only; UPDATE and DELETE revoked from ludy_tenant).
@@ -2646,6 +2651,71 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       },
     }),
     update: { set: 'title = title' },
+  },
+  // #12847 (Wave I3, Step 0): append-only external collaborator (CTV/KOC) commission ledger (accrual, clawback, settlement; NUMERIC(20,4), apply_tenant_rls, APPEND_ONLY: UPDATE and DELETE revoked from ludy_tenant). Lands in PENDING_TABLES and APPEND_ONLY before its migration.
+  'ludy_crm.affiliate_commission_ledger': {
+    make: (o) => {
+      const partyId = randomUUID();
+      const partnerId = randomUUID();
+      const code = `CTV${tag().toUpperCase()}`;
+      return {
+        setup: [
+          { table: 'ludy_kernel.party', values: { org_id: o.id, id: partyId, name: 'RLS affiliate ledger party' } },
+          {
+            table: 'ludy_crm.affiliate_partner',
+            values: {
+              org_id: o.id,
+              id: partnerId,
+              party_id: partyId,
+              code,
+              code_norm: code,
+              rate_kind: 'percent',
+              rate_value: '10.0000',
+              currency: 'VND',
+              status: 'active',
+              created_by: o.owner,
+              updated_by: o.owner,
+            },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          affiliate_partner_id: partnerId,
+          statement_month: '2026-12',
+          entry_kind: 'settlement',
+          amount: '-100000.0000',
+          currency: 'VND',
+          actor_user_id: o.owner,
+        },
+      };
+    },
+  },
+  // #12847 (Wave I3, Step 0): external collaborator (CTV/KOC) affiliate partner registration (single-level only, UNIQUE (org_id, party_id), UNIQUE (org_id, code_norm), NUMERIC(20,4) rate, apply_tenant_rls, REVOKE DELETE). Lands in PENDING_TABLES before its migration.
+  'ludy_crm.affiliate_partner': {
+    make: (o) => {
+      const partyId = randomUUID();
+      const code = `CTV${tag().toUpperCase()}`;
+      return {
+        setup: [
+          { table: 'ludy_kernel.party', values: { org_id: o.id, id: partyId, name: 'RLS affiliate partner party' } },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          party_id: partyId,
+          code,
+          code_norm: code,
+          rate_kind: 'percent',
+          rate_value: '10.0000',
+          currency: 'VND',
+          status: 'active',
+          created_by: o.owner,
+          updated_by: o.owner,
+        },
+      };
+    },
+    update: { set: 'updated_at = updated_at' },
   },
   // #12390 (Wave F4, graduated from Step 0 #12398): cross-channel UTM and source attribution touches per party and deal-creation snapshot (org_id, PRIMARY KEY (org_id, id), apply_tenant_rls).
   'ludy_crm.attribution_touch': {
