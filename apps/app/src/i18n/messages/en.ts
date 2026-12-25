@@ -56687,6 +56687,8 @@ export const en = {
       BANK_FEED_ACCOUNT_MAPPED: 'This account is already mapped to another legal entity; unmap it first.',
       BANK_FEED_ACCOUNT_NOT_FOUND: 'This bank feed account was not found.',
       BANK_FEED_ACCOUNT_UNKNOWN: 'This account is not one the bank feed lists; pick one from its list.',
+      BANK_FEED_CURRENCY_UNKNOWN: 'The currency of this bank feed account is not known yet; sync the account list again before mapping it.',
+      BANK_FEED_CURRENCY_MISMATCH: 'This bank feed account uses a different currency from your book currency and cannot be mapped to this bank account.',
       BANK_FEED_DISABLED: 'The test bank feed is not turned on for this server.',
       BANK_FEED_TINGEE_DISABLED: 'The Tingee bank feed is not turned on for this server; ask the server administrator to turn it on.',
       PAYMENT_COLLECTION_INACTIVE: 'This payment collection intent or virtual account is no longer active.',

@@ -56720,6 +56720,8 @@ export const vi = {
       BANK_FEED_ACCOUNT_MAPPED: 'Tài khoản này đã gắn với một pháp nhân khác; hãy gỡ liên kết trước',
       BANK_FEED_ACCOUNT_NOT_FOUND: 'Không tìm thấy tài khoản của nguồn giao dịch ngân hàng',
       BANK_FEED_ACCOUNT_UNKNOWN: 'Kết nối này không có tài khoản đó; hãy chọn một tài khoản trong danh sách',
+      BANK_FEED_CURRENCY_UNKNOWN: 'Không xác định được đồng tiền của tài khoản nguồn giao dịch; hãy đồng bộ lại danh sách tài khoản trước khi gắn',
+      BANK_FEED_CURRENCY_MISMATCH: 'Tài khoản nguồn giao dịch dùng đồng tiền khác với đồng tiền ghi sổ nên không thể gắn vào tài khoản ngân hàng này',
       BANK_FEED_DISABLED: 'Nguồn giao dịch ngân hàng thử nghiệm chưa được bật trên máy chủ này',
       BANK_FEED_TINGEE_DISABLED: 'Nguồn giao dịch Tingee chưa được bật trên máy chủ này; hãy nhờ quản trị viên máy chủ bật lên',
       PAYMENT_COLLECTION_INACTIVE: 'Yêu cầu thu tiền hoặc tài khoản ảo này không còn hoạt động.',

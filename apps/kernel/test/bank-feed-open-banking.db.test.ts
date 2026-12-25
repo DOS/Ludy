@@ -290,13 +290,13 @@ suite('Global Open Banking connect flows (#12947)', () => {
     wiseConnectionId = String(wiseRes.body.connectionId);
 
     const stripeTestKey = ['rk', 'test', '0000000000'].join('_');
-    const stripeRes = await rpc('bankFeeds/connectStripe', owner, { apiToken: stripeTestKey, displayName: 'Stripe Global' });
+    const stripeRes = await rpc('bankFeeds/connectStripe', otherOwner, { apiToken: stripeTestKey, displayName: 'Stripe Global' }, otherSlug);
     expect(stripeRes.status).toBe(200);
     expect(typeof stripeRes.body.connectionId).toBe('string');
 
     // Rotating the key for the same Stripe account reuses the same connection keyed by acct_ id (#12927).
     const stripeRotatedKey = ['rk', 'test', '1111111111'].join('_');
-    const stripeRes2 = await rpc('bankFeeds/connectStripe', owner, { apiToken: stripeRotatedKey, displayName: 'Stripe Global' });
+    const stripeRes2 = await rpc('bankFeeds/connectStripe', otherOwner, { apiToken: stripeRotatedKey, displayName: 'Stripe Global' }, otherSlug);
     expect(stripeRes2.status).toBe(200);
     expect(stripeRes2.body.connectionId).toBe(stripeRes.body.connectionId);
   });
