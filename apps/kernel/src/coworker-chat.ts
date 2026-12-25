@@ -350,16 +350,30 @@ export function mountCoworkerChatRoutes(
     deps.provisionOrgLimiter ?? new RateLimiter({ perMinute: DEFAULT_PROVISION_PER_ORG_PER_MINUTE, maxKeys: 10_000 });
   const provisionAppLimiter =
     deps.provisionAppLimiter ?? new RateLimiter({ perMinute: DEFAULT_PROVISION_APP_PER_MINUTE, maxKeys: 1 });
-  const enforceProvisionRateLimit = (c: Context, orgId: string): void => {
+  const tryProvisionRateLimit = (orgId: string): { allowed: true } | { allowed: false; retryAfterSeconds: number; message: string } => {
     const orgDecision = provisionOrgLimiter.take(orgId);
     if (!orgDecision.allowed) {
-      c.header('retry-after', String(orgDecision.retryAfterSeconds));
-      throw new DomainError('RATE_LIMITED', 429, 'Quá nhiều yêu cầu bật/tắt đồng nghiệp AI, hãy thử lại sau');
+      return {
+        allowed: false,
+        retryAfterSeconds: orgDecision.retryAfterSeconds,
+        message: 'Quá nhiều yêu cầu bật/tắt đồng nghiệp AI, hãy thử lại sau',
+      };
     }
     const appDecision = provisionAppLimiter.take('app');
     if (!appDecision.allowed) {
-      c.header('retry-after', String(appDecision.retryAfterSeconds));
-      throw new DomainError('RATE_LIMITED', 429, 'Hệ thống đang xử lý nhiều yêu cầu bật/tắt đồng nghiệp AI, hãy thử lại sau');
+      return {
+        allowed: false,
+        retryAfterSeconds: appDecision.retryAfterSeconds,
+        message: 'Hệ thống đang xử lý nhiều yêu cầu bật/tắt đồng nghiệp AI, hãy thử lại sau',
+      };
+    }
+    return { allowed: true };
+  };
+  const enforceProvisionRateLimit = (c: Context, orgId: string): void => {
+    const decision = tryProvisionRateLimit(orgId);
+    if (!decision.allowed) {
+      c.header('retry-after', String(decision.retryAfterSeconds));
+      throw new DomainError('RATE_LIMITED', 429, decision.message);
     }
   };
   const encoder = new TextEncoder();
@@ -515,8 +529,7 @@ export function mountCoworkerChatRoutes(
           { coworkerKey },
           { actor, orgId },
         );
-        enforceProvisionRateLimit(c, orgId);
-        // Commit disabled + removalPending first so chat stops immediately even if the gateway refuses, times out, or the client disconnects.
+        // Commit disabled + removalPending first so chat ALWAYS stops immediately, even under rate limiting or gateway failure.
         const disabledRow = await runtime.execute<CoworkerEntitlementView>(
           'kernel.coworker.entitlement.set',
           {
@@ -528,6 +541,10 @@ export function mountCoworkerChatRoutes(
           },
           { actor, orgId },
         );
+        // If interactive rate limit is exhausted, skip the gateway DELETE now and let the background sweep complete removal.
+        if (!tryProvisionRateLimit(orgId).allowed) {
+          return c.json({ entitlement: disabledRow });
+        }
         let removedAgentId: string | null = existing?.externalAgentId ?? null;
         try {
           // Do not pass the client abort signal: complete the gateway DELETE and clear ids cleanly.

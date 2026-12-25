@@ -1158,12 +1158,29 @@ suite('org provisioning sweep (#7278)', () => {
       body: JSON.stringify({ status: 'active' }),
     });
     expect(orgAFirst.status).toBe(200);
-    const orgASecond = await limitedApp.request(`/api/orgs/${org}/coworkers/marketing`, {
+    // Second enable in the same org hits 429 RATE_LIMITED without starving another org.
+    const orgASecondEnable = await limitedApp.request(`/api/orgs/${org}/coworkers/sales`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', 'x-test-user': ownerUserId },
+      body: JSON.stringify({ status: 'active' }),
+    });
+    expect(orgASecondEnable.status).toBe(429);
+    // Disable while rate-limited STILL commits disabled + removal_pending=true immediately and skips the gateway call for the sweep.
+    const callsBeforeRateLimitedDisable = gatewayCalls.length;
+    const orgADisableUnderLimit = await limitedApp.request(`/api/orgs/${org}/coworkers/marketing`, {
       method: 'PUT',
       headers: { 'content-type': 'application/json', 'x-test-user': ownerUserId },
       body: JSON.stringify({ status: 'disabled' }),
     });
-    expect(orgASecond.status).toBe(429);
+    expect(orgADisableUnderLimit.status).toBe(200);
+    expect(gatewayCalls.length).toBe(callsBeforeRateLimitedDisable);
+    const afterRateLimitedDisable = (
+      await sqlAdmin<{ status: string; removal_pending: boolean }>(
+        `SELECT status, removal_pending FROM ludy_kernel.org_coworker_entitlement WHERE org_id = $1 AND coworker_key = 'marketing'`,
+        [org],
+      )
+    ).rows[0];
+    expect(afterRateLimitedDisable).toEqual({ status: 'disabled', removal_pending: true });
     const orgBFirst = await limitedApp.request(`/api/orgs/${otherOrg}/coworkers/marketing`, {
       method: 'PUT',
       headers: { 'content-type': 'application/json', 'x-test-user': outsiderUserId },
