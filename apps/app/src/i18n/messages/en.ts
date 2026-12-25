@@ -64022,7 +64022,7 @@ export const en = {
       namePlaceholder: 'Full name or representative',
       nameRequired: 'Please enter the new counterparty name.',
       emailLabel: 'Email',
-      emailPlaceholder: 'name@company.vn',
+      emailPlaceholder: 'name@example.com',
       emailRequired: 'Email is required for email delivery or OTP.',
       emailInvalid: 'Please enter a valid email address.',
       mstLabel: 'Vietnam tax code / MST (optional)',

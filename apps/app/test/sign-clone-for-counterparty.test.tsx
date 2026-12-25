@@ -66,7 +66,7 @@ const SAMPLE_SIGNERS: readonly SignSignerRecord[] = [
     signerRole: 'signer',
     roleLabel: 'Bên A (MST 0100109106)',
     name: 'Nguyễn Văn An',
-    email: 'an@company-a.vn',
+    email: 'an@example.com',
     phone: '0901111111',
     deliveryMode: 'email',
     requireEmailOtp: false,
@@ -78,7 +78,7 @@ const SAMPLE_SIGNERS: readonly SignSignerRecord[] = [
     signerRole: 'signer',
     roleLabel: 'Bên B (MST 0312345678)',
     name: 'Trần Thị Cũ',
-    email: 'cu@old-vendor.vn',
+    email: 'cu@example.com',
     phone: '0909999999',
     deliveryMode: 'email',
     requireEmailOtp: false,
@@ -151,6 +151,9 @@ describe('Wave 47B (#12731) CloneForCounterpartyModal helpers', () => {
     expect(buildFreshCounterpartyRoleLabel('Bên B (MST 0312345678)', '')).toBe('Bên B');
     expect(buildFreshCounterpartyRoleLabel('Bên B - MST: 0312345678', '')).toBe('Bên B');
     expect(buildFreshCounterpartyRoleLabel('Bên B (Mã số thuế 0312345678)', '')).toBe('Bên B');
+    expect(buildFreshCounterpartyRoleLabel('Bên B (MST 079090001234)', '0123456787')).toBe(
+      'Bên B (MST 0123456787)',
+    );
     expect(buildFreshCounterpartyRoleLabel('Bên B - MST: 0312 345 678', '0123456787')).toBe(
       'Bên B (MST 0123456787)',
     );
@@ -194,7 +197,7 @@ describe('Wave 47B (#12731) CloneForCounterpartyModal helpers', () => {
       {
         title: 'HĐ mới',
         name: 'Lê Minh Mới',
-        email: 'moi@new-vendor.vn',
+        email: 'moi@example.com',
         phone: '',
         mst: '079090001234',
         deliveryMode: 'email',
@@ -208,7 +211,7 @@ describe('Wave 47B (#12731) CloneForCounterpartyModal helpers', () => {
       {
         title: 'HĐ mới',
         name: 'Lê Minh Mới',
-        email: 'moi@new-vendor.vn',
+        email: 'moi@example.com',
         phone: '0902222222',
         mst: '0123456787001',
         deliveryMode: 'email',
@@ -223,7 +226,7 @@ describe('Wave 47B (#12731) CloneForCounterpartyModal helpers', () => {
       {
         title: 'HĐ mới',
         name: 'Lê Minh Mới',
-        email: 'moi@new-vendor.vn',
+        email: 'moi@example.com',
         phone: '12345',
         mst: '',
         deliveryMode: 'email',
@@ -237,7 +240,7 @@ describe('Wave 47B (#12731) CloneForCounterpartyModal helpers', () => {
       {
         title: 'HĐ mới',
         name: 'Lê Minh Mới',
-        email: 'moi@new-vendor.vn',
+        email: 'moi@example.com',
         phone: '0'.repeat(33),
         mst: '',
         deliveryMode: 'email',
@@ -251,7 +254,7 @@ describe('Wave 47B (#12731) CloneForCounterpartyModal helpers', () => {
       {
         title: 'HĐ mới',
         name: 'Lê Minh Mới',
-        email: 'a..b@congty.vn',
+        email: 'a..b@example.com',
         phone: '',
         mst: '',
         deliveryMode: 'email',
@@ -265,7 +268,7 @@ describe('Wave 47B (#12731) CloneForCounterpartyModal helpers', () => {
       {
         title: 'HĐ mới',
         name: 'Lê Minh Mới',
-        email: 'tên@congty.vn',
+        email: 'tên@example.com',
         phone: '',
         mst: '',
         deliveryMode: 'email',
@@ -279,7 +282,7 @@ describe('Wave 47B (#12731) CloneForCounterpartyModal helpers', () => {
       {
         title: 'HĐ mới',
         name: 'Lê Minh Mới',
-        email: 'moi@new-vendor.vn',
+        email: 'moi@example.com',
         phone: '0'.repeat(32),
         mst: '',
         deliveryMode: 'email',
@@ -324,7 +327,7 @@ describe('Wave 47B (#12731) executeCloneForCounterparty org/session scope safety
       canSwap: true,
       counterparty: {
         name: 'Lê Minh Mới',
-        email: 'moi@new-vendor.vn',
+        email: 'moi@example.com',
         phone: '0902222222',
         mst: '0123456787-001',
         deliveryMode: 'email',
@@ -361,7 +364,7 @@ describe('Wave 47B (#12731) executeCloneForCounterparty org/session scope safety
         signerRole: 'signer',
         roleLabel: 'Bên B (MST 0123456787-001)',
         name: 'Lê Minh Mới',
-        email: 'moi@new-vendor.vn',
+        email: 'moi@example.com',
         phone: '0902222222',
         deliveryMode: 'email',
       }),
@@ -370,7 +373,7 @@ describe('Wave 47B (#12731) executeCloneForCounterparty org/session scope safety
     );
     const addedPayload = JSON.stringify(addSigner.mock.calls[0]?.[0] ?? {});
     expect(addedPayload).not.toContain('Trần Thị Cũ');
-    expect(addedPayload).not.toContain('old-vendor.vn');
+    expect(addedPayload).not.toContain('cu@example.com');
     expect(addedPayload).not.toContain('0312345678');
 
     expect(setFields).toHaveBeenCalledWith(
@@ -401,7 +404,7 @@ describe('Wave 47B (#12731) executeCloneForCounterparty org/session scope safety
       canSwap: true,
       counterparty: {
         name: 'Lê Minh Mới',
-        email: 'moi@new-vendor.vn',
+        email: 'moi@example.com',
         phone: '0902222222',
         mst: '',
         deliveryMode: 'email',
@@ -447,7 +450,7 @@ describe('Wave 47B (#12731) executeCloneForCounterparty org/session scope safety
       canSwap: true,
       counterparty: {
         name: 'Lê Minh Mới',
-        email: 'moi@new-vendor.vn',
+        email: 'moi@example.com',
         phone: '',
         mst: '',
         deliveryMode: 'email',
@@ -494,7 +497,7 @@ describe('Wave 47B (#12731) executeCloneForCounterparty org/session scope safety
       canSwap: true,
       counterparty: {
         name: 'Lê Minh Mới',
-        email: 'moi@new-vendor.vn',
+        email: 'moi@example.com',
         phone: '',
         mst: '',
         deliveryMode: 'email',
@@ -541,7 +544,7 @@ describe('Wave 47B (#12731) executeCloneForCounterparty org/session scope safety
       canSwap: true,
       counterparty: {
         name: 'Lê Minh Mới',
-        email: 'moi@new-vendor.vn',
+        email: 'moi@example.com',
         phone: '',
         mst: '',
         deliveryMode: 'email',
@@ -585,7 +588,7 @@ describe('Wave 47B (#12731) executeCloneForCounterparty org/session scope safety
       canSwap: true,
       counterparty: {
         name: 'Lê Minh Mới',
-        email: 'moi@new-vendor.vn',
+        email: 'moi@example.com',
         phone: '',
         mst: '',
         deliveryMode: 'email',
@@ -628,7 +631,7 @@ describe('Wave 47B (#12731) executeCloneForCounterparty org/session scope safety
         canSwap: true,
         counterparty: {
           name: 'Lê Minh Mới',
-          email: 'moi@new-vendor.vn',
+          email: 'moi@example.com',
           phone: '',
           mst: '',
           deliveryMode: 'email',
@@ -681,7 +684,7 @@ describe('Wave 47B (#12731) CloneForCounterpartyModal SSR, 44px targets & i18n p
       expect(html).toContain('min-h-11');
       // Old counterparty PII must never appear in the fresh clone modal.
       expect(html).not.toContain('Trần Thị Cũ');
-      expect(html).not.toContain('cu@old-vendor.vn');
+      expect(html).not.toContain('cu@example.com');
       expect(html).not.toContain('0312345678');
     }
   });

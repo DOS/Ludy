@@ -22,7 +22,6 @@ import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import {
   appendMstToRoleLabel,
-  formatVietnamMst,
   stripMstFromRoleLabel,
   validateVietnamMst,
   type VietnamMstErrorCode,
@@ -91,7 +90,7 @@ export interface CloneCounterpartyValidationResult {
 const PHONE_MIN_CHARS = 6;
 const PHONE_MAX_CHARS = 32;
 const MST_PREFIX_SRC = '(?:mst|mã\\s*số\\s*thuế|ma\\s*so\\s*thue|tax\\s*(?:code|id))';
-const MST_DIGITS_SRC = '(?:\\d[\\s.-]?){9}\\d(?:[\\s.-]?(?:\\d[\\s.-]?){2}\\d)?';
+const MST_DIGITS_SRC = '(?:\\d[\\s.-]?){9}\\d(?:[\\s.-]?(?:\\d[\\s.-]?){1,2}\\d)?';
 const INLINE_MST_PAREN_RE = new RegExp(
   `\\s*\\(\\s*${MST_PREFIX_SRC}\\s*[:\\-.]?\\s*${MST_DIGITS_SRC}\\s*\\)`,
   'giu',
@@ -273,6 +272,7 @@ export interface ExecuteCloneForCounterpartyInput {
   readonly sourceEnvelopeId: string;
   readonly resumeDraftEnvelopeId?: string | null | undefined;
   readonly onDraftCreated?: ((envelopeId: string) => void) | undefined;
+  readonly onSignerAdded?: (() => void) | undefined;
   readonly newTitle: string;
   readonly sourceSigners: readonly SignSignerRecord[];
   readonly targetSignerId: string | null;
@@ -522,6 +522,7 @@ export async function executeCloneForCounterparty(
           pinnedSessionId,
         );
         signerAdded = true;
+        input.onSignerAdded?.();
         return added;
       },
     });
@@ -711,7 +712,10 @@ export function CloneForCounterpartyModal({
   const handleMstBlur = () => {
     setMstTouched(true);
     if (mst.trim()) {
-      setMst(formatVietnamMst(mst));
+      const checked = validateVietnamMst(mst);
+      if (checked.valid) {
+        setMst(checked.normalized);
+      }
     }
   };
 
@@ -745,13 +749,8 @@ export function CloneForCounterpartyModal({
     setMstTouched(true);
     setSubmitError(null);
 
-    const formattedMst = mst.trim() ? formatVietnamMst(mst) : '';
-    if (formattedMst !== mst) {
-      setMst(formattedMst);
-    }
-
     const check = validateCloneCounterpartyForm(
-      { title, name, email, phone, mst: formattedMst, deliveryMode },
+      { title, name, email, phone, mst, deliveryMode },
       {
         requireCounterparty,
         requireEmailOtp: targetSigner?.requireEmailOtp ?? false,
@@ -759,6 +758,9 @@ export function CloneForCounterpartyModal({
     );
     if (!check.valid) {
       return;
+    }
+    if (check.normalizedMst && check.normalizedMst !== mst) {
+      setMst(check.normalizedMst);
     }
 
     const pinnedOrgSlug = orgSlug ?? getCurrentOrg();
@@ -774,6 +776,10 @@ export function CloneForCounterpartyModal({
             createdDraftIdRef.current = draftId;
             setResumingDraftId(draftId);
           }
+        },
+        onSignerAdded: () => {
+          createdDraftIdRef.current = null;
+          setResumingDraftId(null);
         },
         newTitle: title,
         sourceSigners: signers,

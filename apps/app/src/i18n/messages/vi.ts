@@ -64055,7 +64055,7 @@ export const vi = {
       namePlaceholder: 'Họ tên hoặc người đại diện',
       nameRequired: 'Vui lòng nhập tên đối tác mới.',
       emailLabel: 'Email',
-      emailPlaceholder: 'ten@congty.vn',
+      emailPlaceholder: 'ten@example.com',
       emailRequired: 'Cần nhập email khi gửi qua email hoặc bật OTP.',
       emailInvalid: 'Địa chỉ email không hợp lệ.',
       mstLabel: 'Mã số thuế / MST (tùy chọn)',
