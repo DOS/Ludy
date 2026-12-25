@@ -257,6 +257,33 @@ describe('ar-collection-intelligence domain engine (#12688)', () => {
     expect(justBelow45.weightedAvgDaysOverdue).toBe('45');
     expect(justBelow45.priorityTier).toBe('high');
     expect(justBelow45.cadenceStep).toBe('final_3');
+    // behaviorAwareReminderTone agrees with scoreCustomerCollection on the unrounded 44.95d boundary.
+    expect(behaviorAwareReminderTone(justBelow45)).toEqual({
+      tone: 'final',
+      noticeLevel: 3,
+      escalateToHuman: true,
+    });
+
+    // Collection pause (agreed payment plan) demotes a 90+ day overdue customer out of urgent escalation and can exclude it from the queue.
+    const pausedQueue = scoreCollectionPriorityQueue(
+      [
+        { partyId: 'p-paused', partyName: 'Paused Plan Co', amountDue: '5000.00', daysOverdue: 120, pausedUntil: '2027-01-15' },
+        { partyId: 'p-active', partyName: 'Active Overdue Co', amountDue: '400.00', daysOverdue: 20 },
+      ],
+      { asOf: '2026-12-31', localizationPack: 'us_gaap', bookCurrency: 'USD' },
+    );
+    expect(pausedQueue.map((r) => [r.partyId, r.priorityTier, r.cadenceStep, r.collectionPaused])).toEqual([
+      ['p-active', 'standard', 'firm_2', false],
+      ['p-paused', 'watch', 'pre_due_3d', true],
+    ]);
+    const pausedExcluded = scoreCollectionPriorityQueue(
+      [
+        { partyId: 'p-paused', partyName: 'Paused Plan Co', amountDue: '5000.00', daysOverdue: 120, pausedUntil: '2027-01-15' },
+        { partyId: 'p-active', partyName: 'Active Overdue Co', amountDue: '400.00', daysOverdue: 20 },
+      ],
+      { asOf: '2026-12-31', excludePaused: true, localizationPack: 'us_gaap', bookCurrency: 'USD' },
+    );
+    expect(pausedExcluded.map((r) => r.partyId)).toEqual(['p-active']);
 
     // Portfolio zero double-rounding: equal exposure 100 each at 10.25d and 10.20d -> exact avg 10.225 -> '10.2' (not '10.3' from rounding 10.25->10.3 first).
     const custA = scoreCustomerCollection({

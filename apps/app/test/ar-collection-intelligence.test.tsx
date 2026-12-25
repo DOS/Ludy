@@ -359,6 +359,27 @@ describe('ar-collection-intelligence client helpers & formula-safe CSV (#12688)'
     expect(summary.standardCount).toBe(1);
     // 1100.2 + 1000.2 + 250.1 = 2350.5 exact.
     expect(summary.totalOverdueExposure).toBe('2350.5');
+
+    // Boundary parity with domain engine: 44.95d chronic stays 'high' (unrounded < 45) and portfolio avoids double-rounding (10.225 -> 10.2).
+    const boundaryQueue = buildCustomerFollowUpQueue([
+      { ...GLOBAL_USD_REVIEW.invoices[0]!, documentId: 'b-1', partyId: 'p-4495', partyName: 'Boundary 4495', amountDue: '99', daysOverdue: 45 },
+      { ...GLOBAL_USD_REVIEW.invoices[0]!, documentId: 'b-2', partyId: 'p-4495', partyName: 'Boundary 4495', amountDue: '1', daysOverdue: 40 },
+    ]);
+    expect(boundaryQueue[0]).toMatchObject({
+      chronicLatePayer: true,
+      weightedDaysNumerator: '4495',
+      weightedAvgDaysOverdue: '45',
+      priorityTier: 'high',
+      cadenceStep: 'final_3',
+    });
+
+    const roundingQueue = buildCustomerFollowUpQueue([
+      { ...GLOBAL_USD_REVIEW.invoices[0]!, documentId: 'r-1', partyId: 'p-a', partyName: 'Alpha', amountDue: '75', daysOverdue: 10 },
+      { ...GLOBAL_USD_REVIEW.invoices[0]!, documentId: 'r-2', partyId: 'p-a', partyName: 'Alpha', amountDue: '25', daysOverdue: 11 },
+      { ...GLOBAL_USD_REVIEW.invoices[0]!, documentId: 'r-3', partyId: 'p-b', partyName: 'Beta', amountDue: '80', daysOverdue: 10 },
+      { ...GLOBAL_USD_REVIEW.invoices[0]!, documentId: 'r-4', partyId: 'p-b', partyName: 'Beta', amountDue: '20', daysOverdue: 11 },
+    ]);
+    expect(summarizeCustomerFollowUpQueue(roundingQueue).portfolioWeightedAvgDaysOverdue).toBe('10.2');
   });
 
   it('builds formula-safe UTF-8 BOM RFC 4180 CRLF CSV neutralizing =, +, -, @, whitespace, and invisible Unicode', () => {
@@ -453,6 +474,7 @@ describe('ReceivableReviewCard Customer Follow-Up Priority Queue UI, Global pari
       expect(html).toContain('data-testid="ar-collection-chronic-badge"');
       expect(html).toContain('href="/global-co/payment-reminders"');
       expect(html).toContain('$1,100.20');
+      expect(html).toContain(locale === 'vi' ? '276,4' : '276.4');
       expect(html).not.toContain('data-testid="ar-collection-priority-truncated"');
       // Zero VN-only leaks on Global pack.
       expect(html).not.toContain('Zalo');

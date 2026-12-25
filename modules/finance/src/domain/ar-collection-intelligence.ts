@@ -9,6 +9,7 @@ import {
   DEFAULT_PRE_DUE_DAYS,
   NOTICE_LEVEL_FROM_DAYS,
   availableReminderChannels,
+  isCollectionPaused,
   supportsVietQrReminder,
   type ReminderChannel,
   type ReminderPackInput,
@@ -50,12 +51,17 @@ export interface CollectionReceivableInvoice {
   daysOverdue: number;
   dueDate?: string | undefined;
   currency?: string | undefined;
+  pausedUntil?: string | null | undefined;
 }
 
 export interface CollectionScoringOptions {
   localizationPack?: ReminderPackInput;
   bookCurrency?: string | undefined;
   preDueDays?: number | undefined;
+  // ISO YYYY-MM-DD reference date used to evaluate pausedUntil via isCollectionPaused.
+  asOf?: string | undefined;
+  // When true, customers with an active collection pause are omitted from the priority queue.
+  excludePaused?: boolean | undefined;
 }
 
 export interface CustomerCollectionScore {
@@ -73,6 +79,8 @@ export interface CustomerCollectionScore {
   oldestDaysOverdue: number;
   earliestDueDate: string | null;
   chronicLatePayer: boolean;
+  collectionPaused: boolean;
+  pausedUntil: string | null;
   priorityTier: CollectionPriorityTier;
   cadenceStep: CollectionCadenceStep;
   availableChannels: readonly ReminderChannel[];
@@ -155,7 +163,8 @@ export function scoreCustomerCollection(
   input: {
     partyId: string;
     partyName: string;
-    invoices: readonly Pick<CollectionReceivableInvoice, 'amountDue' | 'daysOverdue' | 'dueDate'>[];
+    pausedUntil?: string | null | undefined;
+    invoices: readonly Pick<CollectionReceivableInvoice, 'amountDue' | 'daysOverdue' | 'dueDate' | 'pausedUntil'>[];
   },
   options: CollectionScoringOptions = {},
 ): CustomerCollectionScore {
@@ -170,11 +179,15 @@ export function scoreCustomerCollection(
   let invoicesOver30DaysCount = 0;
   let oldestDaysOverdue = 0;
   let earliestDueDate: string | null = null;
+  let pausedUntil: string | null = input.pausedUntil ?? null;
   let totalOpenExposure = new Decimal(0);
   let totalOverdueExposure = new Decimal(0);
   let weightedDaysNumerator = new Decimal(0);
 
   for (const invoice of input.invoices) {
+    if (invoice.pausedUntil && (pausedUntil === null || invoice.pausedUntil > pausedUntil)) {
+      pausedUntil = invoice.pausedUntil;
+    }
     const amount = parsePositiveDecimal(invoice.amountDue);
     if (!amount) continue;
     const days = normalizeDays(invoice.daysOverdue);
@@ -205,19 +218,25 @@ export function scoreCustomerCollection(
   const displayWeightedAvg = rawWeightedAvg.toDecimalPlaces(1, Decimal.ROUND_HALF_UP);
   const chronicLatePayer =
     invoicesOver30DaysCount >= CHRONIC_LATE_MIN_INVOICES || oldestDaysOverdue >= CHRONIC_LATE_OLDEST_DAYS;
-  const priorityTier = classifyCollectionPriorityTier({
-    overdueInvoiceCount,
-    oldestDaysOverdue,
-    chronicLatePayer,
-    weightedAvgDaysOverdue: rawWeightedAvg,
-  });
-  const cadenceStep = recommendCollectionCadenceStep({
-    priorityTier,
-    overdueInvoiceCount,
-    dueTodayInvoiceCount,
-    oldestDaysOverdue,
-    chronicLatePayer,
-  });
+  const collectionPaused = Boolean(options.asOf && isCollectionPaused(pausedUntil, options.asOf));
+  // Active collection pauses (agreed payment plan) stay on watch/pre_due_3d instead of escalating as urgent collection calls.
+  const priorityTier = collectionPaused
+    ? 'watch'
+    : classifyCollectionPriorityTier({
+        overdueInvoiceCount,
+        oldestDaysOverdue,
+        chronicLatePayer,
+        weightedAvgDaysOverdue: rawWeightedAvg,
+      });
+  const cadenceStep = collectionPaused
+    ? 'pre_due_3d'
+    : recommendCollectionCadenceStep({
+        priorityTier,
+        overdueInvoiceCount,
+        dueTodayInvoiceCount,
+        oldestDaysOverdue,
+        chronicLatePayer,
+      });
 
   return {
     partyId: input.partyId,
@@ -234,6 +253,8 @@ export function scoreCustomerCollection(
     oldestDaysOverdue,
     earliestDueDate,
     chronicLatePayer,
+    collectionPaused,
+    pausedUntil,
     priorityTier,
     cadenceStep,
     availableChannels: channels,
@@ -296,9 +317,9 @@ export function scoreCollectionPriorityQueue(
   const scored: CustomerCollectionScore[] = [];
   for (const group of byParty.values()) {
     const score = scoreCustomerCollection(group, options);
-    if (score.invoiceCount > 0) {
-      scored.push(score);
-    }
+    if (score.invoiceCount === 0) continue;
+    if (options.excludePaused && score.collectionPaused) continue;
+    scored.push(score);
   }
   return scored.sort(compareCollectionPriority);
 }

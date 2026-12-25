@@ -266,6 +266,8 @@ export interface BehaviorToneInput {
   daysOverdue?: number | undefined;
   oldestDaysOverdue?: number | undefined;
   invoicesOver30DaysCount?: number | undefined;
+  weightedDaysNumerator?: string | undefined;
+  totalOverdueExposure?: string | undefined;
   weightedAvgDaysOverdue?: string | undefined;
   chronicLatePayer?: boolean | undefined;
   stage?: ReminderStage | undefined;
@@ -277,6 +279,16 @@ export interface BehaviorToneGuidance {
   escalateToHuman: boolean;
 }
 
+const BEHAVIOR_DECIMAL_RE = /^-?\d+(?:\.\d+)?$/;
+
+function parsePositiveBehaviorDecimal(raw?: string): InstanceType<typeof Decimal> | null {
+  if (raw === undefined) return null;
+  const trimmed = raw.trim();
+  if (!BEHAVIOR_DECIMAL_RE.test(trimmed)) return null;
+  const parsed = new Decimal(trimmed);
+  return parsed.isFinite() && parsed.greaterThan(0) ? parsed : null;
+}
+
 // Deterministic behavior-aware tone helper: escalates chronic late payers and severely overdue accounts without altering VN notice levels.
 export function behaviorAwareReminderTone(input: BehaviorToneInput): BehaviorToneGuidance {
   const rawDays = input.oldestDaysOverdue ?? input.daysOverdue ?? 0;
@@ -285,13 +297,13 @@ export function behaviorAwareReminderTone(input: BehaviorToneInput): BehaviorTon
     input.invoicesOver30DaysCount !== undefined && Number.isFinite(input.invoicesOver30DaysCount)
       ? Math.max(0, Math.trunc(input.invoicesOver30DaysCount))
       : 0;
-  let weightedDays = new Decimal(0);
-  if (input.weightedAvgDaysOverdue !== undefined && /^-?\d+(?:\.\d+)?$/.test(input.weightedAvgDaysOverdue.trim())) {
-    const parsed = new Decimal(input.weightedAvgDaysOverdue.trim());
-    if (parsed.isFinite() && parsed.greaterThan(0)) {
-      weightedDays = parsed;
-    }
-  }
+  // Prefer exact unrounded numerator / exposure when available so values like 44.95d stay consistent with priority tiering.
+  const exactNumerator = parsePositiveBehaviorDecimal(input.weightedDaysNumerator);
+  const exactExposure = parsePositiveBehaviorDecimal(input.totalOverdueExposure);
+  const weightedDays =
+    exactNumerator && exactExposure
+      ? exactNumerator.dividedBy(exactExposure)
+      : (parsePositiveBehaviorDecimal(input.weightedAvgDaysOverdue) ?? new Decimal(0));
   const isChronic = input.chronicLatePayer === true || over30Count >= 2 || oldestDays >= 60;
 
   if (oldestDays <= 0) {
