@@ -35,6 +35,12 @@ import {
   type TodayChecklistCache,
 } from './screens/meetings/today-checklist-cache.ts';
 import {
+  bindMomentsSearchCacheSessionWipe,
+  createMomentsSearchCache,
+  registerMomentsSearchCache,
+  type MomentsSearchCache,
+} from './screens/meetings/moments-search-cache.ts';
+import {
   createMeetingRecordingQueueStore,
   type MeetingRecordingQueueStore,
 } from './screens/meetings/recording-queue.ts';
@@ -129,18 +135,33 @@ export const conversationsCache: ConversationsCache = createConversationsCache(s
 const rawMeetingsCache: MeetingsCache = createMeetingsCache(secureKeyValue);
 export const todayChecklistCache: TodayChecklistCache = createTodayChecklistCache(secureKeyValue);
 registerTodayChecklistCache(todayChecklistCache);
+export const momentsSearchCache: MomentsSearchCache = createMomentsSearchCache(secureKeyValue);
+registerMomentsSearchCache(momentsSearchCache);
 export const meetingsCache: MeetingsCache = {
   ...rawMeetingsCache,
+  evictMeeting: async (params) => {
+    await Promise.all([
+      rawMeetingsCache.evictMeeting(params),
+      momentsSearchCache.evictMeeting({
+        serverUrl: params.serverUrl,
+        orgSlug: params.orgSlug,
+        userId: params.userId,
+        meetingId: params.meetingId,
+      }),
+    ]);
+  },
   clearScope: async (params) => {
     await Promise.all([
       rawMeetingsCache.clearScope(params),
       todayChecklistCache.clearScope(params),
+      momentsSearchCache.clearScope(params),
     ]);
   },
   clear: async () => {
     await Promise.all([
       rawMeetingsCache.clear(),
       todayChecklistCache.clear(),
+      momentsSearchCache.clear(),
     ]);
   },
 };
@@ -243,6 +264,7 @@ bindProofsCacheSessionWipe(session, teamworkProofsCache, () => {
 });
 
 bindTodayChecklistCacheSessionWipe(session, todayChecklistCache);
+bindMomentsSearchCacheSessionWipe(session, momentsSearchCache);
 
 export const stepUp = createStepUpGate({
   localAuth: deviceLocalAuth,
