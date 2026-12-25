@@ -1379,11 +1379,13 @@ BEGIN
       AND NOT EXISTS (SELECT 1 FROM ludy_kernel.file k WHERE k.org_id = v_org AND k.id = ANY (v_keep_file) AND k.storage_key = c.cv_storage_key)
     ORDER BY 1);
 
-  INSERT INTO ludy_kernel.coworker_agent_end (org_id, external_agent_id)
-  SELECT e.org_id, e.external_agent_id
+  INSERT INTO ludy_kernel.coworker_agent_end (org_id, coworker_key, external_agent_id)
+  SELECT e.org_id, e.coworker_key, e.external_agent_id
   FROM ludy_kernel.org_coworker_entitlement e
-  WHERE e.org_id = v_org AND e.coworker_key = 'gm' AND e.external_agent_id IS NOT NULL
-  ON CONFLICT (org_id, external_agent_id) DO NOTHING;
+  WHERE e.org_id = v_org
+    AND e.coworker_key IN ('gm', 'finance', 'sales', 'marketing')
+    AND (e.external_agent_id IS NOT NULL OR e.status = 'active' OR e.removal_pending)
+  ON CONFLICT DO NOTHING;
 
   UPDATE ludy_hr.payroll_employee pe SET manager_employee_id = NULL
   WHERE pe.org_id = v_org AND pe.manager_employee_id IS NOT NULL;

@@ -471,6 +471,13 @@ export {
   type ReferralRewardEvaluationResult,
 } from './referrals.ts';
 export {
+  buildCanonicalPartyClustersQuery,
+  resolveCanonicalPartyClusterIds,
+  resolveCanonicalPartyClusters,
+  type PartyClusterMember,
+} from './party-cluster.ts';
+export {
+  buildCompactLoyaltyQuery,
   buildPartyLoyaltyCompact,
   crmMcpLoyaltyStatus,
   crmSegmentLoyaltyParties,

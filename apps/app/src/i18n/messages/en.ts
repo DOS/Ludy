@@ -3449,7 +3449,7 @@ export const en = {
         kernel_channel_expired: 'Ad connection expired',
         kernel_telegram_chat_displaced: 'Telegram bot moved to another organization',
         kernel_mcp_engage_reads: 'AI app read access',
-        kernel_coworker_provision_stuck: 'Vy could not be set up or ended',
+        kernel_coworker_provision_stuck: '{name} could not be set up or ended',
         email_guard_paused: 'Marketing sending paused',
         email_api_guard_paused: 'External API email sending paused',
         crm_zns_cap_reached: 'Monthly Zalo ZNS spend cap reached',
@@ -3747,8 +3747,8 @@ export const en = {
       ai_budget_stop: "This month's AI budget is used up. Work that needs the AI waits; raise the budget or wait for next month. The books keep working as usual.",
       channel_expired: 'An ad account was paused because its connection expired or was refused. Connect it again to read on, with no day lost.',
       telegram_chat_displaced: 'A Telegram bot was switched on for customer messages in another organization, so receiving messages was turned off here. Open Channels to turn it back on if intended.',
-      coworker_provision_stuck_provision: 'Could not set up Vy at the AI gateway after several tries; Vy chat may be unavailable. Ludy keeps trying and the books keep working.',
-      coworker_provision_stuck_remove: 'Could not end Vy at the AI gateway after several tries, so it may still be billed. Ludy keeps trying; check the AI gateway if this stays.',
+      coworker_provision_stuck_provision: 'Could not set up {name} at the AI gateway after several tries; {name} chat may be unavailable. Ludy keeps trying and the books keep working.',
+      coworker_provision_stuck_remove: 'Could not end {name} at the AI gateway after several tries, so it may still be billed. Ludy keeps trying; check the AI gateway if this stays.',
       mcp_engage_reads: 'AI apps you connected earlier hold "Read only", and that now also reads the Engage Inbox (comments, private messages and email from customers), deals and quotes, bookings, Social post results and ads. Open AI connections to see each app and disconnect it if you do not want this. Ludy changes nothing about your connection on its own.',
       mcp_engage_reads_member: 'AI apps you connected for yourself earlier hold "Read only", and that now also reads what you can read in the Engage Inbox (private messages and email only when you may read them), and the whole organization\'s deals and quotes. Open AI connections to see it and disconnect it if you do not want this. Ludy changes nothing about your connection on its own.',
       mcp_engage_reads_both: 'AI apps you connected earlier hold "Read only", and that now also reads the Engage Inbox (comments, private messages and email; for your own connection only what you may read), deals and quotes. A company connection also reads bookings, Social post results and ads. Open AI connections to see each app and disconnect it if you do not want this. Ludy changes nothing about your connection on its own.',
@@ -37692,9 +37692,13 @@ export const en = {
     entitlements: {
       title: 'Turn on AI coworkers',
       hint: 'Only owners and admins see this. Enter the agent id and the grant id from the coworker gateway so members can chat with that coworker.',
+      hintSelfServe: 'Only owners and admins see this. Turn each AI coworker on or off with one click so members can use them right away.',
       gatewayOff: 'This system is not connected to the coworker gateway, so chat does not work yet even with the ids saved.',
-      status: { off: 'Off', preparing: 'Created, not ready', active: 'On', suspended: 'Paused' },
+      status: { off: 'Off', preparing: 'Preparing', active: 'Active', suspended: 'Paused' },
       preparingHint: 'This coworker was created but has no grant id yet. Enter the grant id and save to turn it on.',
+      preparingSelfServeHint: 'This AI coworker is being set up automatically and will be ready in a few minutes.',
+      enable: 'Enable AI coworker',
+      manualAdvanced: 'Manual configuration (advanced)',
       formOf: 'Turn on {name}',
       agentId: 'Agent id',
       grantId: 'Grant id',
@@ -59171,6 +59175,7 @@ export const en = {
         },
         entitlement: {
           list: "List the organization's AI coworker entitlements",
+          manage_check: "Check admin permission and current state of an organization's AI coworker entitlement before provisioning",
           set: "Update an organization's AI coworker entitlement",
         },
         kill_switch: {
@@ -59179,6 +59184,7 @@ export const en = {
         provision: {
           record: "Record that the gateway created or removed an organization's Gm agent (provisioning sweep)",
           notify: "Tell an organization's owners and admins that its Gm agent keeps failing to be made or ended, and take the notice back once it works (provisioning sweep)",
+          reconcile_due: "Check whether a booting AI coworker is still due for grant reconciliation before calling the gateway (provisioning sweep)",
           removal_due: "Check whether an organization's Gm agent is still due for removal before deleting it at the gateway (provisioning sweep)",
         },
         thread: {
