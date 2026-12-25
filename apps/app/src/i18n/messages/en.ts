@@ -69658,7 +69658,7 @@ export const en = {
     batchApproveButton: 'Approve all high-confidence matches ({count})',
     batchApproving: 'Approving matches ({done}/{total})...',
     batchConfirmTitle: 'Approve {count} high-confidence matches?',
-    batchConfirmDesc: 'This will sequentially approve and match {count} unambiguous high-confidence document pairs for {recipient}. Medium, low, and ambiguous matches are skipped for manual review.',
+    batchConfirmDesc: 'Approve and match {count} high-confidence pairs for {recipient}. Medium, low, and ambiguous matches are skipped.',
     batchConfirmAction: 'Confirm batch approval',
     batchResultSummary: 'Batch approval finished: {succeeded} succeeded, {failed} failed.',
     batchItemMatched: 'Matched',

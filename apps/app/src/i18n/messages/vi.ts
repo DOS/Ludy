@@ -69664,7 +69664,7 @@ export const vi = {
     batchApproveButton: 'Duyệt tất cả khớp cao ({count})',
     batchApproving: 'Đang duyệt khớp ({done}/{total})...',
     batchConfirmTitle: 'Duyệt {count} chứng từ khớp cao?',
-    batchConfirmDesc: 'Hệ thống sẽ lần lượt duyệt và khớp {count} cặp chứng từ khớp cao không mơ hồ cho {recipient}. Các gợi ý trung bình, thấp hoặc mơ hồ sẽ được bỏ qua để kế toán kiểm tra thủ công.',
+    batchConfirmDesc: 'Duyệt khớp lần lượt {count} chứng từ khớp cao cho {recipient}. Gợi ý trung bình, thấp hoặc mơ hồ sẽ được bỏ qua.',
     batchConfirmAction: 'Xác nhận duyệt hàng loạt',
     batchResultSummary: 'Đã hoàn tất duyệt hàng loạt: {succeeded} thành công, {failed} thất bại.',
     batchItemMatched: 'Đã khớp',
