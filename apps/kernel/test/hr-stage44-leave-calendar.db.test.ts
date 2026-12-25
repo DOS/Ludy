@@ -558,6 +558,8 @@ suite('HR Stage 44 S44-1 Leave Preview & Team OOO Calendar Aggregators (#12703)'
       fingerprint: marSheet.fingerprint,
       acceptFlags: true,
     });
+    openSpy.mockClear();
+    unwrapSpy.mockClear();
 
     // Unpaid leave preview AFTER approved payslip: 1.5 days * 1,000,000 = 1,500,000 VND.
     const unpaidWithPayslip = await o.query<HrSelfLeavePreviewResult>(
@@ -593,6 +595,137 @@ suite('HR Stage 44 S44-1 Leave Preview & Team OOO Calendar Aggregators (#12703)'
     );
     expect(unpaidHalfDay.payrollImpact.estimatedDeductionAmount).toBe('500000');
     expect(unpaidHalfDay.payrollImpact.attendanceBonusAtRisk).toBe(false);
+
+    // 5b. Reconstruct full monthly daily rate accurately when latest payslip had prior unpaid days
+    //     + a prorated allowance (base 26M + 2.6M prorated allowance = 28.6M / 26 = 1,100,000 VND/day;
+    //     non-prorated 1M allowance excluded; 13 unpaid days last month must NOT halve the daily rate!).
+    const aprRun = await o.exec<HrRunWritten>(o.owner, 'hr.payroll.run.open', {
+      month: '2026-04',
+      legalEntityId: o.legalEntityId,
+      workingDays: '26',
+    });
+    const aprSheetBefore = await o.query<HrRunSheet>(
+      o.owner,
+      'hr.payroll.run.sheet',
+      { runId: aprRun.runId },
+      asMfa(o.owner),
+    );
+    const empA1AprLine = aprSheetBefore.lines.find((l) => l.employeeId === empA1)!;
+    await o.exec(o.owner, 'hr.payroll.line.inputs.set', {
+      lineId: empA1AprLine.id,
+      inputs: {
+        unpaidLeaveDays: '13',
+        allowances: [
+          {
+            label: 'Phu cap chuc vu',
+            amount: '2600000',
+            type: 'other',
+            namedInContract: true,
+            prorateWithBase: true,
+          },
+          {
+            label: 'Phu cap dien thoai co dinh',
+            amount: '1000000',
+            type: 'other',
+            namedInContract: false,
+            prorateWithBase: false,
+          },
+        ],
+      },
+    });
+    const aprSheetAfter = await o.query<HrRunSheet>(
+      o.owner,
+      'hr.payroll.run.sheet',
+      { runId: aprRun.runId },
+      asMfa(o.owner),
+    );
+    await o.exec<HrRunWritten>(o.owner, 'hr.payroll.run.approve', {
+      runId: aprRun.runId,
+      fingerprint: aprSheetAfter.fingerprint,
+      acceptFlags: true,
+    });
+    openSpy.mockClear();
+    unwrapSpy.mockClear();
+
+    const unpaidReconstructed = await o.query<HrSelfLeavePreviewResult>(
+      o.staffA1,
+      'hr.self.leave.preview',
+      {
+        startOn: '2026-05-04',
+        endOn: '2026-05-05',
+        kind: 'unpaid_leave',
+        days: '2',
+      },
+    );
+    expect(unpaidReconstructed.payrollImpact).toEqual({
+      localizationPack: 'vn',
+      currency: 'VND',
+      impactKind: 'unpaid_prorata',
+      estimatedDeductionAmount: '2200000',
+      dailyRateBasis: '1100000',
+      attendanceBonusAtRisk: true,
+      noteCode: 'unpaid_prorata_estimated',
+    });
+
+    // 5c. Hourly employee: unpaid leave preview returns null daily rate & deduction (no daily proration).
+    const empHourlyRes = await o.exec<HrWritten>(o.owner, 'hr.payroll.employee.add', {
+      legalEntityId: o.legalEntityId,
+      displayName: 'Staff Hourly Preview',
+      departmentId: deptA.departmentId,
+      userId: o.staffB1,
+      employment: {
+        effectiveFrom: '2026-01-01',
+        contractType: 'indefinite',
+        region: 'I',
+        payBasis: 'hourly',
+        baseWage: '0',
+        hourlyRate: '100000',
+      },
+    });
+    const mayHourlyRun = await o.exec<HrRunWritten>(o.owner, 'hr.payroll.run.open', {
+      month: '2026-05',
+      legalEntityId: o.legalEntityId,
+      workingDays: '26',
+    });
+    const maySheet0 = await o.query<HrRunSheet>(
+      o.owner,
+      'hr.payroll.run.sheet',
+      { runId: mayHourlyRun.runId },
+      asMfa(o.owner),
+    );
+    const hourlyLine = maySheet0.lines.find((l) => l.employeeId === empHourlyRes.employeeId)!;
+    await o.exec(o.owner, 'hr.payroll.line.inputs.set', {
+      lineId: hourlyLine.id,
+      inputs: { workedHours: '160' },
+    });
+    const maySheet1 = await o.query<HrRunSheet>(
+      o.owner,
+      'hr.payroll.run.sheet',
+      { runId: mayHourlyRun.runId },
+      asMfa(o.owner),
+    );
+    await o.exec<HrRunWritten>(o.owner, 'hr.payroll.run.approve', {
+      runId: mayHourlyRun.runId,
+      fingerprint: maySheet1.fingerprint,
+      acceptFlags: true,
+    });
+    openSpy.mockClear();
+    unwrapSpy.mockClear();
+
+    const hourlyUnpaid = await o.query<HrSelfLeavePreviewResult>(
+      o.staffB1,
+      'hr.self.leave.preview',
+      {
+        startOn: '2026-06-08',
+        endOn: '2026-06-08',
+        kind: 'unpaid_leave',
+        days: '1',
+      },
+    );
+    expect(hourlyUnpaid.payrollImpact.impactKind).toBe('unpaid_prorata');
+    expect(hourlyUnpaid.payrollImpact.dailyRateBasis).toBeNull();
+    expect(hourlyUnpaid.payrollImpact.estimatedDeductionAmount).toBeNull();
+    expect(hourlyUnpaid.payrollImpact.noteCode).toBe('unpaid_no_prior_payslip');
 
     // 6. VN BHXH sickness leave impact.
     const vnSick = await o.query<HrSelfLeavePreviewResult>(
@@ -1147,6 +1280,26 @@ suite('HR Stage 44 S44-1 Leave Preview & Team OOO Calendar Aggregators (#12703)'
     expect(adminApprovedOnly.entries.every((e) => e.status === 'approved')).toBe(true);
     expect(adminApprovedOnly.entries.find((e) => e.id === a1Pending.requestId)).toBeUndefined();
 
+    // Distant-month view (> 107 days from todayVn) splits calendar and 14-day strip queries without truncation.
+    const distantStart = addDaysIso(todayVn, 400);
+    const distantEnd = addDaysIso(distantStart, 27);
+    const adminDistant = await o.query<HrTeamLeaveCalendarReadResult>(
+      o.admin,
+      'hr.team.leave_calendar.read',
+      {
+        startOn: distantStart,
+        endOn: distantEnd,
+        viewMode: 'month',
+      },
+      asMfa(o.admin),
+    );
+    expect(adminDistant.entries).toEqual([]);
+    expect(adminDistant.whoIsOutToday.map((i) => i.requestId)).toEqual(
+      expect.arrayContaining([a2Approved.requestId, b1Approved.requestId, mgrBTrip.requestId]),
+    );
+    expect(adminDistant.next14DaysStrip).toHaveLength(14);
+    expect(adminDistant.next14DaysStrip[0]!.approvedCount).toBe(3);
+
     // D. Legal-entity `le_scope` isolation: admin restricted to branch LE gets 403 on main LE
     //    and 0 entries when reading without legalEntityId.
     const branchLe = await o.exec<{ id: string }>(o.owner, 'kernel.legal_entity.create', {
@@ -1184,13 +1337,24 @@ suite('HR Stage 44 S44-1 Leave Preview & Team OOO Calendar Aggregators (#12703)'
       await expect(
         teamLeaveCalendarRead.handler(
           scopedCtx as unknown as Parameters<typeof teamLeaveCalendarRead.handler>[0],
-          { startOn: rangeStart, endOn: rangeEnd, legalEntityId: o.legalEntityId },
+          {
+            startOn: rangeStart,
+            endOn: rangeEnd,
+            viewMode: 'two_week',
+            includePending: true,
+            legalEntityId: o.legalEntityId,
+          },
         ),
       ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
 
       const scopedRes = await teamLeaveCalendarRead.handler(
         scopedCtx as unknown as Parameters<typeof teamLeaveCalendarRead.handler>[0],
-        { startOn: rangeStart, endOn: rangeEnd },
+        {
+          startOn: rangeStart,
+          endOn: rangeEnd,
+          viewMode: 'two_week',
+          includePending: true,
+        },
       );
       expect(scopedRes.entries).toEqual([]);
       expect(scopedRes.whoIsOutToday).toEqual([]);

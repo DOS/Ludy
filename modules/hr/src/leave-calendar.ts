@@ -61,7 +61,7 @@ import {
 import { loadCompOffTotals, resolveScheduledHoursPerDay } from './comp-off.ts';
 import { userOf } from './employees.ts';
 import { loadHolidayOverrides } from './holidays.ts';
-import { evaluateLeaveBalanceSummary } from './leave.ts';
+import { evaluateLeaveBalanceSummary, validateMonthlyLeaveBounds } from './leave.ts';
 import { isoDate as iso } from './payroll-dates.ts';
 import { resolveSelfEmployee, selfNotLinked, STAFF_ROLES } from './self-helpers.ts';
 import { isSoleOwnerOrg } from './stage6b-shared.ts';
@@ -70,6 +70,91 @@ import { computeCoverageRiskLevel } from './team-manager-console.ts';
 
 const DECIMAL_STR_RE = /^-?\d+(?:\.\d+)?$/;
 const LEAVE_REQUEST_CALENDAR_LIMIT = 1000;
+const CALENDAR_COMBINED_WINDOW_MAX_DAYS =
+  HR_TEAM_ABSENCE_MAX_SPAN_DAYS + HR_TEAM_MANAGER_COVERAGE_DAYS;
+
+function parsePositiveDecimal(raw: unknown): ReturnType<typeof money> | null {
+  if (typeof raw !== 'string' || !DECIMAL_STR_RE.test(raw)) return null;
+  const val = money(raw);
+  return val.gt(0) ? val : null;
+}
+
+function parseNonNegativeDecimal(raw: unknown): ReturnType<typeof money> {
+  if (typeof raw !== 'string' || !DECIMAL_STR_RE.test(raw)) return money('0');
+  const val = money(raw);
+  return val.gte(0) ? val : money('0');
+}
+
+function parseJsonObject(raw: unknown): Record<string, unknown> | null {
+  let obj: unknown = raw;
+  if (typeof raw === 'string') {
+    try {
+      obj = JSON.parse(raw);
+    } catch {
+      return null;
+    }
+  }
+  return obj && typeof obj === 'object' && !Array.isArray(obj)
+    ? (obj as Record<string, unknown>)
+    : null;
+}
+
+/**
+ * Reconstructs the full monthly proratable regular pay basis from a caller's own latest published
+ * `payroll_line` (`breakdown` + `inputs` + `run.working_days`) without ever reading
+ * `payroll_employment` or unsealing encrypted fields.
+ *
+ * Returns `null` when pay basis is not monthly (hourly / piece-rate), when `paidDays <= 0`,
+ * or when `breakdown.pay.baseWage` is unavailable.
+ */
+function reconstructMonthlyProratablePayFromPayslip(
+  breakdownRaw: unknown,
+  inputsRaw: unknown,
+  workingDays: ReturnType<typeof money>,
+): ReturnType<typeof money> | null {
+  const inputsObj = parseJsonObject(inputsRaw);
+  // Hourly and piece-rate employees are not subject to monthly unpaid-day proration.
+  if (inputsObj) {
+    if (inputsObj.workedHours !== null && inputsObj.workedHours !== undefined) return null;
+    if (inputsObj.pieceCount !== null && inputsObj.pieceCount !== undefined) return null;
+  }
+
+  const breakdownObj = parseJsonObject(breakdownRaw);
+  const payObj = breakdownObj ? parseJsonObject(breakdownObj.pay) : null;
+  if (!payObj) return null;
+
+  const basePaid = parsePositiveDecimal(payObj.baseWage);
+  if (basePaid === null) return null;
+
+  const unpaidDays = inputsObj ? parseNonNegativeDecimal(inputsObj.unpaidLeaveDays) : money('0');
+  const notEmployedDays = inputsObj ? parseNonNegativeDecimal(inputsObj.daysNotEmployed) : money('0');
+  const sicknessDays = inputsObj ? parseNonNegativeDecimal(inputsObj.sicknessBhxhDays) : money('0');
+  const maternityDays = inputsObj ? parseNonNegativeDecimal(inputsObj.maternityBhxhDays) : money('0');
+  const absentDays = unpaidDays.plus(notEmployedDays).plus(sicknessDays).plus(maternityDays);
+  const paidDays = workingDays.minus(absentDays);
+  if (!paidDays.gt(0)) return null;
+
+  const fullBaseWage = paidDays.equals(workingDays)
+    ? basePaid
+    : basePaid.times(workingDays).div(paidDays);
+
+  let proratableAllowancesFull = money('0');
+  if (inputsObj && Array.isArray(inputsObj.allowances)) {
+    for (const item of inputsObj.allowances) {
+      const a = parseJsonObject(item);
+      if (!a) continue;
+      if (a.prorateWithBase === false || a.calcBasis === 'per_worked_day') continue;
+      proratableAllowancesFull = proratableAllowancesFull.plus(parseNonNegativeDecimal(a.amount));
+    }
+  }
+
+  const fullOtherRegular = inputsObj
+    ? parseNonNegativeDecimal(inputsObj.otherRegularPay)
+    : money('0');
+
+  const total = fullBaseWage.plus(proratableAllowancesFull).plus(fullOtherRegular);
+  return total.gt(0) ? total : null;
+}
 
 function formatDecimalTrim(val: ReturnType<typeof money>): string {
   const fixed = val.toDecimalPlaces(2).toFixed(2);
@@ -179,40 +264,6 @@ function isLeInScope(leScope: readonly string[], legalEntityId: string): boolean
   return leScope.includes(legalEntityId);
 }
 
-function extractMonthlyBaseWageFromPayslip(
-  breakdownRaw: unknown,
-  grossRaw: string | null,
-): ReturnType<typeof money> | null {
-  let parsedObj: unknown = breakdownRaw;
-  if (typeof breakdownRaw === 'string') {
-    try {
-      parsedObj = JSON.parse(breakdownRaw);
-    } catch {
-      parsedObj = null;
-    }
-  }
-  if (parsedObj && typeof parsedObj === 'object' && 'pay' in parsedObj) {
-    const pay = (parsedObj as { pay?: Record<string, unknown> }).pay;
-    if (pay && typeof pay === 'object') {
-      const baseStr = typeof pay.baseWage === 'string' ? pay.baseWage : null;
-      if (baseStr && DECIMAL_STR_RE.test(baseStr)) {
-        const baseVal = money(baseStr);
-        if (baseVal.gt(0)) return baseVal;
-      }
-      const unpaidRedStr = typeof pay.unpaidReduction === 'string' ? pay.unpaidReduction : null;
-      if (unpaidRedStr && DECIMAL_STR_RE.test(unpaidRedStr)) {
-        const unpaidRedVal = money(unpaidRedStr);
-        if (unpaidRedVal.gt(0)) return unpaidRedVal;
-      }
-    }
-  }
-  if (grossRaw && DECIMAL_STR_RE.test(grossRaw)) {
-    const grossVal = money(grossRaw);
-    if (grossVal.gt(0)) return grossVal;
-  }
-  return null;
-}
-
 function collectEffectiveHolidaysInRange(
   startOn: string,
   endOn: string,
@@ -247,6 +298,13 @@ export const selfLeavePreview = defineQuery({
     const callerUserId = userOf(ctx.actor);
     const emp = await resolveSelfEmployee(ctx.trx, ctx.orgId, callerUserId);
     if (!emp) throw selfNotLinked();
+    if (emp.status !== 'active') {
+      throw new DomainError(
+        'HR_EMPLOYEE_ENDED',
+        409,
+        'Nhân viên này đã nghỉ việc, không thể xem trước đơn xin nghỉ mới',
+      );
+    }
 
     const month = parsed.startOn.slice(0, 7);
     const yearStr = parsed.startOn.slice(0, 4);
@@ -338,7 +396,7 @@ export const selfLeavePreview = defineQuery({
             .innerJoin('ludy_hr.payroll_run as r', (j) =>
               j.onRef('r.org_id', '=', 'l.org_id').onRef('r.id', '=', 'l.run_id'),
             )
-            .select(['l.gross', 'l.breakdown', 'r.working_days', 'r.currency', 'r.month'])
+            .select(['l.gross', 'l.breakdown', 'l.inputs', 'r.working_days', 'r.currency', 'r.month'])
             .where('l.org_id', '=', ctx.orgId)
             .where('l.employee_id', '=', emp.id)
             .where('l.kind', '=', 'pay')
@@ -398,6 +456,16 @@ export const selfLeavePreview = defineQuery({
       parsed.days !== undefined ? money(parsed.days) : money(String(workdaySummary.workdays));
     const requestedDaysStr = formatDecimalTrim(requestedDaysDec);
 
+    if (requestedDaysDec.gt(0)) {
+      validateMonthlyLeaveBounds({
+        month,
+        kind: parsed.kind,
+        days: requestedDaysDec,
+        hireDate,
+        endedOn: emp.ended_on,
+      });
+    }
+
     // 1. Balance, Q1 carryover, and comp-off preview (strict decimal.js math).
     const entries: HrLeaveEntryView[] = leaveRows.map((r) => ({
       id: r.id,
@@ -449,7 +517,7 @@ export const selfLeavePreview = defineQuery({
             carriedDays: carryoverRow.carried_days,
             takenAnnualDaysBeforeExpiry: formatDecimalTrim(takenBeforeExpiry),
           });
-          const remainingCarried = money(q1.remainingCarriedDays);
+          const remainingCarried = money(q1.expiredDays);
           const used = requestedDaysDec.lte(remainingCarried) ? requestedDaysDec : remainingCarried;
           carryoverUsedDays = formatDecimalTrim(used);
         }
@@ -477,7 +545,7 @@ export const selfLeavePreview = defineQuery({
             carriedDays: formatDecimalTrim(openingTotal),
             takenAnnualDaysBeforeExpiry: formatDecimalTrim(takenQ1),
           });
-          const remainingCarried = money(q1.remainingCarriedDays);
+          const remainingCarried = money(q1.expiredDays);
           const used = requestedDaysDec.lte(remainingCarried) ? requestedDaysDec : remainingCarried;
           carryoverUsedDays = formatDecimalTrim(used);
         }
@@ -495,7 +563,7 @@ export const selfLeavePreview = defineQuery({
         : money('0');
     const compOffAfterHours =
       parsed.kind === 'comp_off'
-        ? formatDecimalTrim(availableCompOff.minus(requestedCompOffHours).toDecimalPlaces(2))
+        ? formatDecimalTrim(compOffBeforeClamped.minus(requestedCompOffHours).toDecimalPlaces(2))
         : compOffBeforeHours;
 
     let exceedsBalance = false;
@@ -559,18 +627,22 @@ export const selfLeavePreview = defineQuery({
       noteCode = 'paid_leave_no_deduction';
     } else if (parsed.kind === 'unpaid_leave') {
       impactKind = 'unpaid_prorata';
-      const basePay = latestPayslip
-        ? extractMonthlyBaseWageFromPayslip(latestPayslip.breakdown, latestPayslip.gross)
+      const workingDays =
+        latestPayslip?.working_days &&
+        DECIMAL_STR_RE.test(latestPayslip.working_days) &&
+        money(latestPayslip.working_days).gt(0)
+          ? money(latestPayslip.working_days)
+          : money(HR_DEFAULT_WORKING_DAYS);
+      const proratableMonthlyPay = latestPayslip
+        ? reconstructMonthlyProratablePayFromPayslip(
+            latestPayslip.breakdown,
+            latestPayslip.inputs,
+            workingDays,
+          )
         : null;
-      if (latestPayslip && basePay !== null && basePay.gt(0)) {
-        const workingDays =
-          latestPayslip.working_days &&
-          DECIMAL_STR_RE.test(latestPayslip.working_days) &&
-          money(latestPayslip.working_days).gt(0)
-            ? money(latestPayslip.working_days)
-            : money(HR_DEFAULT_WORKING_DAYS);
-        const dailyRate = basePay.div(workingDays);
-        const estimatedDeduction = basePay.times(requestedDaysDec).div(workingDays);
+      if (latestPayslip && proratableMonthlyPay !== null && proratableMonthlyPay.gt(0)) {
+        const dailyRate = proratableMonthlyPay.div(workingDays);
+        const estimatedDeduction = proratableMonthlyPay.times(requestedDaysDec).div(workingDays);
         dailyRateBasis = formatPayrollAmount(dailyRate, minorUnits);
         estimatedDeductionAmount = formatPayrollAmount(estimatedDeduction, minorUnits);
         noteCode = 'unpaid_prorata_estimated';
@@ -730,8 +802,17 @@ export const teamLeaveCalendarRead = defineQuery({
 
     const todayVn = vietnamToday(new Date());
     const stripEnd = addDaysLocalDate(todayVn, HR_TEAM_MANAGER_COVERAGE_DAYS - 1);
-    const queryStart = parsed.startOn < todayVn ? parsed.startOn : todayVn;
-    const queryEnd = parsed.endOn > stripEnd ? parsed.endOn : stripEnd;
+    const minWindowStart = parsed.startOn < todayVn ? parsed.startOn : todayVn;
+    const maxWindowEnd = parsed.endOn > stripEnd ? parsed.endOn : stripEnd;
+    // Merge calendar and 14-day strip windows into a single DB scan only when close enough to stay bounded;
+    // for distant past/future months, issue two bounded parallel queries so LIMIT/scans never truncate either window.
+    const queryRanges: ReadonlyArray<{ start: string; end: string }> =
+      isoSpanDaysInclusive(minWindowStart, maxWindowEnd) <= CALENDAR_COMBINED_WINDOW_MAX_DAYS
+        ? [{ start: minWindowStart, end: maxWindowEnd }]
+        : [
+            { start: parsed.startOn, end: parsed.endOn },
+            { start: todayVn, end: stripEnd },
+          ];
 
     const [
       tenant,
@@ -1023,24 +1104,26 @@ export const teamLeaveCalendarRead = defineQuery({
       }
     }
 
-    // Determine holiday legal entity for org_holiday_override lookup.
+    // Determine holiday legal entity for org_holiday_override lookup (strictly within le_scope).
+    const scopedCallerLeId =
+      callerEmp?.legal_entity_id && isLeInScope(leScope, callerEmp.legal_entity_id)
+        ? callerEmp.legal_entity_id
+        : null;
     let holidayLeId: string | null =
       parsed.legalEntityId ??
-      callerEmp?.legal_entity_id ??
+      scopedCallerLeId ??
       scopedOrgChartDepts[0]?.legal_entity_id ??
       workLocations[0]?.legalEntityId ??
       null;
     if (holidayLeId === null) {
-      const defaultLe = await ctx.trx
+      const candidateLes = await ctx.trx
         .selectFrom('ludy_kernel.legal_entity')
         .select('id')
         .where('org_id', '=', ctx.orgId)
         .orderBy('is_default', 'desc')
         .orderBy('id', 'asc')
-        .limit(1)
-        .executeTakeFirst();
-      holidayLeId =
-        defaultLe && isLeInScope(leScope, defaultLe.id) ? defaultLe.id : null;
+        .execute();
+      holidayLeId = candidateLes.find((le) => isLeInScope(leScope, le.id))?.id ?? null;
     }
 
     const callerEmpId = callerEmp?.id ?? null;
@@ -1049,7 +1132,10 @@ export const teamLeaveCalendarRead = defineQuery({
     const shouldQueryLeaveRequests =
       isAdmin || managedDeptIds.size > 0 || callerEmpId !== null;
 
-    const loadAuthorizedLeaveRequests = async (): Promise<RawCalendarLeaveRow[]> => {
+    const loadAuthorizedLeaveRequestsForRange = async (
+      rangeStart: string,
+      rangeEnd: string,
+    ): Promise<RawCalendarLeaveRow[]> => {
       if (!shouldQueryLeaveRequests) return [];
       let q = ctx.trx
         .selectFrom('ludy_hr.leave_request as r')
@@ -1074,8 +1160,8 @@ export const teamLeaveCalendarRead = defineQuery({
         ])
         .where('r.org_id', '=', ctx.orgId)
         .where('r.status', 'in', ['approved', 'pending_l1', 'pending_final'])
-        .where('r.start_on', '<=', queryEnd)
-        .where('r.end_on', '>=', queryStart);
+        .where('r.start_on', '<=', rangeEnd)
+        .where('r.end_on', '>=', rangeStart);
 
       if (parsed.legalEntityId !== undefined) {
         q = q.where('r.legal_entity_id', '=', parsed.legalEntityId);
@@ -1110,25 +1196,33 @@ export const teamLeaveCalendarRead = defineQuery({
     };
 
     const [
-      rawApprovedAbsences,
-      rawLeaveRequests,
-      holidayOverrides,
+      approvedChunks,
+      leaveChunks,
+      holidayChunks,
       directoryHeadcount,
     ] = await Promise.all([
       isAdmin || hasTeamVisRow
-        ? loadApprovedAbsencesInRange(
-            ctx.trx,
-            ctx.orgId,
-            queryStart,
-            queryEnd,
-            parsed.legalEntityId ?? null,
-            parsed.departmentId ?? null,
+        ? Promise.all(
+            queryRanges.map((r) =>
+              loadApprovedAbsencesInRange(
+                ctx.trx,
+                ctx.orgId,
+                r.start,
+                r.end,
+                parsed.legalEntityId ?? null,
+                parsed.departmentId ?? null,
+              ),
+            ),
           )
-        : Promise.resolve([] as HrTeamAbsenceItem[]),
-      loadAuthorizedLeaveRequests(),
+        : Promise.resolve([] as HrTeamAbsenceItem[][]),
+      Promise.all(queryRanges.map((r) => loadAuthorizedLeaveRequestsForRange(r.start, r.end))),
       holidayLeId !== null
-        ? loadHolidayOverrides(ctx.trx, ctx.orgId, holidayLeId, queryStart, queryEnd)
-        : Promise.resolve([] as OrgHolidayOverrideEntry[]),
+        ? Promise.all(
+            queryRanges.map((r) =>
+              loadHolidayOverrides(ctx.trx, ctx.orgId, holidayLeId, r.start, r.end),
+            ),
+          )
+        : Promise.resolve([] as OrgHolidayOverrideEntry[][]),
       parsed.workLocationId === undefined &&
       parsed.departmentId === undefined &&
       (isAdmin || hasTeamVisRow)
@@ -1140,6 +1234,30 @@ export const teamLeaveCalendarRead = defineQuery({
             .then((r) => Number(r.rows[0]?.cnt ?? 0))
         : Promise.resolve(null),
     ]);
+
+    const approvedByKey = new Map<string, HrTeamAbsenceItem>();
+    for (const chunk of approvedChunks) {
+      for (const a of chunk) {
+        approvedByKey.set(`${a.source}:${a.requestId}`, a);
+      }
+    }
+    const rawApprovedAbsences = [...approvedByKey.values()];
+
+    const leaveById = new Map<string, RawCalendarLeaveRow>();
+    for (const chunk of leaveChunks) {
+      for (const r of chunk) {
+        leaveById.set(r.id, r);
+      }
+    }
+    const rawLeaveRequests = [...leaveById.values()];
+
+    const holidayOverrideByDate = new Map<string, OrgHolidayOverrideEntry>();
+    for (const chunk of holidayChunks) {
+      for (const ov of chunk) {
+        holidayOverrideByDate.set(ov.overrideDate, ov);
+      }
+    }
+    const holidayOverrides = [...holidayOverrideByDate.values()];
 
     // Filter approved absences by le_scope and optional branch filter.
     const scopedApprovedAbsences = rawApprovedAbsences.filter((a) => {
@@ -1228,18 +1346,21 @@ export const teamLeaveCalendarRead = defineQuery({
             ? directoryHeadcount
             : visibleDeptMetas.reduce((acc, d) => acc + Number(d.active_employees), 0);
 
-    // Holidays for calendar window and 14-day strip.
-    const holidaysAll = collectEffectiveHolidaysInRange(
-      queryStart,
-      queryEnd,
+    // Holidays for calendar window and 14-day strip (computed strictly over bounded ranges).
+    const holidays = collectEffectiveHolidaysInRange(
+      parsed.startOn,
+      parsed.endOn,
       holidayOverrides,
       includeVietnamDefaults,
     );
-    const holidays = holidaysAll.filter(
-      (h) => h.date >= parsed.startOn && h.date <= parsed.endOn,
+    const stripHolidays = collectEffectiveHolidaysInRange(
+      todayVn,
+      stripEnd,
+      holidayOverrides,
+      includeVietnamDefaults,
     );
     const holidayKindByDate = new Map<string, HrHolidayOverrideKind>();
-    for (const h of holidaysAll) {
+    for (const h of stripHolidays) {
       holidayKindByDate.set(h.date, h.kind);
     }
 
@@ -1388,8 +1509,8 @@ export const teamLeaveCalendarRead = defineQuery({
               ? (branchHeadcountByDept.get(r.department_id) ?? 0)
               : (deptHeadcountById.get(r.department_id) ?? 0)
             : totalActiveHeadcount;
-        const clampStart = rStart > queryStart ? rStart : queryStart;
-        const clampEnd = rEnd < queryEnd ? rEnd : queryEnd;
+        const clampStart = rStart > parsed.startOn ? rStart : parsed.startOn;
+        const clampEnd = rEnd < parsed.endOn ? rEnd : parsed.endOn;
         const peakOthers = peakConcurrentEmployeesInRange(
           overlappingApproved,
           clampStart,
