@@ -63289,6 +63289,7 @@ export const vi = {
       dialogTitle: 'Tạo phụ lục hợp đồng',
       dialogDescription: 'Từ hợp đồng gốc "{parentTitle}". Tự động trích dẫn mã băm SHA-256, ngày hoàn tất và danh sách các bên ký gốc.',
       parentReferenceHeading: 'Thông tin hợp đồng gốc',
+      retryReferenceButton: 'Thử tải lại',
       parentTitleLabel: 'Hợp đồng gốc',
       parentCompletedDateLabel: 'Ngày hoàn tất ký',
       parentSha256Label: 'Mã xác thực SHA-256',
@@ -63940,6 +63941,13 @@ export const vi = {
       moreActionsLabel: 'Thao tác khác cho {title}',
       emptyFilteredTitle: 'Không có mục nào khớp bộ lọc',
       emptyFilteredHint: 'Chọn bộ lọc khác để xem lịch gia hạn, nghĩa vụ hoặc khoản cọc VietQR.',
+    },
+    renewalQuickActions: {
+      renewButton: 'Gia hạn',
+      addendumButton: 'Tạo phụ lục',
+      renewAriaLabel: 'Gia hạn hợp đồng {title}',
+      addendumAriaLabel: 'Tạo phụ lục cho hợp đồng {title}',
+      groupAriaLabel: 'Thao tác gia hạn và phụ lục cho {title}',
     },
     renewalCalendar: {
       heading: 'Lịch gia hạn và phí định kỳ',

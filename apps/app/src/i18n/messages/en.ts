@@ -63256,6 +63256,7 @@ export const en = {
       dialogTitle: 'Create contract addendum',
       dialogDescription: 'From parent contract "{parentTitle}". Pre-fills the SHA-256 verification hash, completion date, and original signatories.',
       parentReferenceHeading: 'Original contract reference',
+      retryReferenceButton: 'Retry',
       parentTitleLabel: 'Original contract',
       parentCompletedDateLabel: 'Completed date',
       parentSha256Label: 'SHA-256 verification hash',
@@ -63907,6 +63908,13 @@ export const en = {
       moreActionsLabel: 'More actions for {title}',
       emptyFilteredTitle: 'No items match this filter',
       emptyFilteredHint: 'Switch filters to view other renewals, obligations, or VietQR deposits.',
+    },
+    renewalQuickActions: {
+      renewButton: 'Renew',
+      addendumButton: 'Create Addendum',
+      renewAriaLabel: 'Renew contract {title}',
+      addendumAriaLabel: 'Create addendum for contract {title}',
+      groupAriaLabel: 'Renewal and addendum actions for {title}',
     },
     renewalCalendar: {
       heading: 'Renewal and recurring fee calendar',
