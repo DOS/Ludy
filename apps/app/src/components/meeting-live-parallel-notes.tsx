@@ -288,43 +288,51 @@ export function useLiveTemplatePlaybookSync({
           meetingId: requestMeetingId,
           summaryTemplate: nextTemplate,
         });
-        if (getCacheEpoch(queryClient) === requestCacheEpoch) {
-          confirmLiveRecordingTemplateState(requestOrgSlug, requestUserId, requestMeetingId, optimisticToken);
-        }
+        const meetingQueryKey = orpc.meetings.get.queryKey({ input: { meetingId: requestMeetingId } });
         if (activeOrgRef.current === requestOrgSlug && getCacheEpoch(queryClient) === requestCacheEpoch) {
-          void queryClient.invalidateQueries({
-            queryKey: orpc.meetings.get.key({ input: { meetingId: requestMeetingId } }),
-          });
+          // Cancel any older in-flight meetings.get read and patch cached summaryTemplate before clearing pending
+          // so remounting or refetching never reverts a confirmed switch or wipes the selected playbook.
+          await queryClient.cancelQueries({ queryKey: meetingQueryKey });
+          if (activeOrgRef.current === requestOrgSlug && getCacheEpoch(queryClient) === requestCacheEpoch) {
+            queryClient.setQueryData(meetingQueryKey, (prev: Record<string, unknown> | undefined) =>
+              prev && typeof prev === 'object' ? { ...prev, summaryTemplate: nextTemplate } : prev,
+            );
+            confirmLiveRecordingTemplateState(requestOrgSlug, requestUserId, requestMeetingId, optimisticToken);
+            void queryClient.invalidateQueries({
+              queryKey: orpc.meetings.get.key({ input: { meetingId: requestMeetingId } }),
+            });
+          }
         }
         if (!mountedRef.current || activeScopeRef.current !== requestScope || scopeEpochRef.current !== requestEpoch) {
           return;
         }
         setSwitchStatus(copy.switcherSwitched(nextLabel));
       } catch (err) {
-        // Always roll back module-level persistence if this request's optimistic write is still active and
-        // the session cache epoch has not changed, even if the user navigated away before the request failed.
+        // Always roll back both module-level template and playbook persistence atomically BEFORE notifying
+        // subscribers if this request's optimistic write is still active and the session cache epoch matches,
+        // even if the user navigated away and remounted before the request failed.
         if (getCacheEpoch(queryClient) === requestCacheEpoch) {
-          const rolledBack = rollbackLiveRecordingTemplateState(
+          rollbackLiveRecordingTemplateState(
             requestOrgSlug,
             requestUserId,
             requestMeetingId,
             optimisticToken,
             previous.summaryTemplate,
+            () => {
+              const currentStoredPlaybookId =
+                getLiveRecordingPlaybookState(requestOrgSlug, requestUserId, requestMeetingId)?.playbookId ?? '';
+              if (currentStoredPlaybookId === nextPlaybookId) {
+                setLiveRecordingPlaybookState(
+                  requestOrgSlug,
+                  requestUserId,
+                  requestMeetingId,
+                  previous.selectedPlaybookId === ''
+                    ? null
+                    : { playbookId: previous.selectedPlaybookId, tickedCues: previousCues },
+                );
+              }
+            },
           );
-          if (rolledBack) {
-            const currentStoredPlaybookId =
-              getLiveRecordingPlaybookState(requestOrgSlug, requestUserId, requestMeetingId)?.playbookId ?? '';
-            if (currentStoredPlaybookId === nextPlaybookId) {
-              setLiveRecordingPlaybookState(
-                requestOrgSlug,
-                requestUserId,
-                requestMeetingId,
-                previous.selectedPlaybookId === ''
-                  ? null
-                  : { playbookId: previous.selectedPlaybookId, tickedCues: previousCues },
-              );
-            }
-          }
         }
         if (!mountedRef.current || activeScopeRef.current !== requestScope || scopeEpochRef.current !== requestEpoch) {
           return;

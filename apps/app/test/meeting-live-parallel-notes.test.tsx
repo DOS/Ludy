@@ -30,6 +30,7 @@ const testState = vi.hoisted(() => ({
   meetingId: '00000000-0000-4000-8000-000000012746' as string | null,
   elapsedMs: 75_000,
   serverSummaryTemplate: null as BuiltInSummaryTemplate | null,
+  meetingsGetHandler: null as (() => Promise<Record<string, unknown>>) | null,
   notesBody: '',
   notesUpdatedAt: null as string | null,
   saveCalls: [] as Array<{ meetingId: string; body: string; basedOn?: string | null }>,
@@ -144,6 +145,7 @@ vi.mock('../src/lib/api.ts', async () => {
                   return { id: 'o1', name: 'Acme', slug: testState.slug, role: 'owner', permissions: [], members: [] };
                 }
                 if (route === 'meetings.get') {
+                  if (testState.meetingsGetHandler) return testState.meetingsGetHandler();
                   return testState.serverSummaryTemplate
                     ? { id: testState.meetingId ?? MEETING_ID_A, summaryTemplate: testState.serverSummaryTemplate }
                     : {};
@@ -290,6 +292,7 @@ describe('MeetingRecordPage live parallel notes & template/playbook switcher (#1
     testState.meetingId = MEETING_ID_A;
     testState.elapsedMs = 75_000;
     testState.serverSummaryTemplate = null;
+    testState.meetingsGetHandler = null;
     testState.notesBody = '';
     testState.notesUpdatedAt = null;
     testState.saveCalls = [];
@@ -944,7 +947,8 @@ describe('MeetingRecordPage live parallel notes & template/playbook switcher (#1
       'template:general',
     );
 
-    // 5. Remount-then-reject: switch while mounted, unmount, remount while still in flight, then reject -> newly mounted page rolls back immediately.
+    // 5. Remount-then-reject with a playbook: switch to playbook:bant_discovery, unmount, remount while pending,
+    // then reject -> newly mounted page rolls back BOTH template AND playbook atomically.
     let rejectAfterRemount: ((err: Error) => void) | null = null;
     testState.setTemplateHandler = async () =>
       new Promise((_resolve, reject) => {
@@ -953,7 +957,7 @@ describe('MeetingRecordPage live parallel notes & template/playbook switcher (#1
     await act(async () => {
       selectValue(
         remounted.container.querySelector('[data-testid="scratchpad-template-switcher"]'),
-        'template:briefing',
+        'playbook:bant_discovery',
       );
     });
     expect(rejectAfterRemount).not.toBeNull();
@@ -963,8 +967,11 @@ describe('MeetingRecordPage live parallel notes & template/playbook switcher (#1
     await waitUntil(
       () =>
         remountedWhilePending.container.querySelector('[data-testid="scratchpad-template-switcher"]')?.value ===
-        'template:briefing',
-      'optimistic briefing visible after remount while still pending',
+        'playbook:bant_discovery',
+      'optimistic bant_discovery visible after remount while still pending',
+    );
+    expect(remountedWhilePending.container.querySelector('[data-testid="record-live-playbook-select"]')?.value).toBe(
+      'bant_discovery',
     );
     await act(async () => {
       rejectAfterRemount?.(new Error('Failed after remount'));
@@ -974,11 +981,75 @@ describe('MeetingRecordPage live parallel notes & template/playbook switcher (#1
       () =>
         remountedWhilePending.container.querySelector('[data-testid="scratchpad-template-switcher"]')?.value ===
         'template:general',
-      'newly mounted page rolled back after in-flight rejection',
+      'newly mounted page rolled back template after in-flight rejection',
+    );
+    expect(remountedWhilePending.container.querySelector('[data-testid="record-live-playbook-select"]')?.value).toBe('');
+    expect(remountedWhilePending.container.querySelector('[data-testid="scratchpad-handoff-footer"]')?.textContent).toContain(
+      'Tóm tắt chung',
+    );
+
+    // 6. Switch to playbook while meetings.get is cached as 'general', unmount, resolve with delayed refetch,
+    // and remount -> cached meetings.get patched to 'customer', so playbook is preserved instead of wiped.
+    let resolveDelayedRefetch: (() => void) | null = null;
+    let getCalls = 0;
+    testState.meetingsGetHandler = async () => {
+      getCalls += 1;
+      if (getCalls === 1) {
+        return { id: MEETING_ID_B, summaryTemplate: 'general' };
+      }
+      return new Promise((resolve) => {
+        resolveDelayedRefetch = () => resolve({ id: MEETING_ID_B, summaryTemplate: 'customer' });
+      });
+    };
+    testState.setTemplateHandler = null;
+    await domHarness.teardownScopedDom();
+    const seededMount = await mount(<MeetingRecordPage />, 'vi');
+    await waitUntil(() => getCalls === 1, 'initial meetings.get cached as general');
+
+    let resolveSwitchUnmounted: (() => void) | null = null;
+    testState.setTemplateHandler = async (input) =>
+      new Promise((resolve) => {
+        resolveSwitchUnmounted = () => resolve(input);
+      });
+    await act(async () => {
+      selectValue(
+        seededMount.container.querySelector('[data-testid="scratchpad-template-switcher"]'),
+        'playbook:bant_discovery',
+      );
+    });
+    expect(resolveSwitchUnmounted).not.toBeNull();
+    await domHarness.teardownScopedDom();
+
+    // Resolve setTemplate while unmounted, then remount while refetch is still delayed.
+    await act(async () => {
+      resolveSwitchUnmounted?.();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const afterConfirmedRemount = await mount(<MeetingRecordPage />, 'vi');
+    await waitUntil(
+      () =>
+        afterConfirmedRemount.container.querySelector('[data-testid="scratchpad-template-switcher"]')?.value ===
+        'playbook:bant_discovery',
+      'confirmed playbook preserved after remount with delayed refetch',
+    );
+    expect(afterConfirmedRemount.container.querySelector('[data-testid="record-live-playbook-select"]')?.value).toBe(
+      'bant_discovery',
+    );
+    expect(afterConfirmedRemount.container.querySelector('[data-testid="scratchpad-handoff-footer"]')?.textContent).toContain(
+      'Khám nhu cầu bán hàng (BANT)',
+    );
+    await act(async () => {
+      resolveDelayedRefetch?.();
+      await Promise.resolve();
+    });
+    expect(afterConfirmedRemount.container.querySelector('[data-testid="scratchpad-template-switcher"]')?.value).toBe(
+      'playbook:bant_discovery',
     );
   });
 
-  it('hydrates server summaryTemplate, keeps in-flight save from clobbering concurrent 4H-1 marker, and inserts localized EN built-in headings', async () => {
+  it('hydrates server summaryTemplate, queues overlapping 4H-1 marker with previousUpdatedAt until save settles, and inserts localized EN built-in headings', async () => {
     // 1. Server hydration via meetings.get (e.g. left during starting or changed template on meeting page) + EN built-in headings.
     testState.serverSummaryTemplate = 'briefing';
     const { container } = await mount(<MeetingRecordPage />, 'en');
@@ -993,7 +1064,8 @@ describe('MeetingRecordPage live parallel notes & template/playbook switcher (#1
     expect(area.value).toContain('## Results since the last meeting\n- ');
     expect(area.value).toContain('## Problems and blockers\n- ');
 
-    // 2. Concurrent 4H-1 marker event while a notesSave is in flight is not clobbered when the older save lands.
+    // 2. Concurrent 4H-1 marker event carrying previousUpdatedAt === T1 arrives while T0 -> T1 save is in flight
+    // AND user continues typing -> queued until save settles, then merged cleanly against T1 -> T2 (zero NOTES_STALE).
     let resolveSlowSave: (() => void) | null = null;
     testState.saveHandler = async (input) =>
       new Promise((resolve) => {
@@ -1012,24 +1084,28 @@ describe('MeetingRecordPage live parallel notes & template/playbook switcher (#1
     });
     await waitUntil(() => resolveSlowSave !== null, 'slow save in flight');
 
-    // Marker lands at T2 while T1 save is still in flight.
+    // User keeps typing locally while T0 -> T1 save is in flight, and marker arrives with previousUpdatedAt = T1, updatedAt = T2.
     await act(async () => {
+      typeTextarea(area, 'Live note draft\nUnsaved local line');
       dispatchWindowCustomEvent(MEETING_LIVE_MARKER_APPENDED_EVENT, {
         meetingId: MEETING_ID_A,
         line: '[02:30] [Decision] Approve annual plan',
+        previousUpdatedAt: '2026-12-25T05:30:00.000Z',
         updatedAt: '2026-12-25T05:31:00.000Z',
       });
     });
-    expect(area.value).toBe('Live note draft\n[02:30] [Decision] Approve annual plan');
 
-    // Older T1 save settles -> must NOT wipe marker or revert basedOn back to T1.
+    // T0 -> T1 save settles -> queued marker merges cleanly against T1 and rebases draft to T2!
     await act(async () => {
       resolveSlowSave?.();
       await Promise.resolve();
     });
-    expect(area.value).toBe('Live note draft\n[02:30] [Decision] Approve annual plan');
+    await waitUntil(
+      () => area.value === 'Live note draft\nUnsaved local line\n[02:30] [Decision] Approve annual plan',
+      'queued marker merged after save settled',
+    );
 
-    // Next Stop flush carries the marker AND rebased T2 timestamp.
+    // Next Stop flush carries local line + marker AND rebased T2 timestamp (zero NOTES_STALE).
     testState.saveHandler = null;
     const stopBtn = container.querySelectorAll('button').find((b) => b.textContent.includes('Stop and upload'))!;
     await act(async () => {
@@ -1038,7 +1114,7 @@ describe('MeetingRecordPage live parallel notes & template/playbook switcher (#1
     await waitUntil(() => testState.saveCalls.length === 2, 'follow-up flush sent with rebased T2');
     expect(testState.saveCalls[1]).toEqual({
       meetingId: MEETING_ID_A,
-      body: 'Live note draft\n[02:30] [Decision] Approve annual plan',
+      body: 'Live note draft\nUnsaved local line\n[02:30] [Decision] Approve annual plan',
       basedOn: '2026-12-25T05:31:00.000Z',
     });
   });

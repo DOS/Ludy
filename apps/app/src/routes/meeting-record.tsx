@@ -79,6 +79,7 @@ import {
   resolveAutoSaveStatus,
   resolveLiveParallelNotesLocale,
   setLiveRecordingTemplateState,
+  type MeetingLiveMarkerAppendedDetail,
   type QuickFormatAction,
 } from '../lib/meeting-live-parallel-notes.ts';
 import {
@@ -279,6 +280,7 @@ function LiveScratchpad({
   const mountedRef = useRef(true);
   const queuedSaveRef = useRef(false);
   const markerSeqRef = useRef(0);
+  const pendingMarkersRef = useRef<MeetingLiveMarkerAppendedDetail[]>([]);
   const draftRef = useRef<NotesDraft | null>(null);
   draftRef.current = draft;
   const notesDataRef = useRef(notes.data);
@@ -294,6 +296,7 @@ function LiveScratchpad({
     setFlushError(null);
     setLastLocalSavedAt(null);
     setInsertAnnouncement(null);
+    pendingMarkersRef.current = [];
   }, [meetingId]);
 
   const prevStructureKeyRef = useRef(`${summaryTemplate}:${selectedPlaybookId}`);
@@ -324,8 +327,121 @@ function LiveScratchpad({
   const dirty = draft !== null && draft.text.trim() !== saved.trim();
   const basedOn = draft ? draft.basedOn : (notes.data?.updatedAt ?? null);
 
+  const applyQueuedMarkers = (
+    markers: readonly MeetingLiveMarkerAppendedDetail[],
+    settled?: { readonly rawText: string; readonly bodyToSave: string; readonly saved: boolean; readonly updatedAt: string | null },
+  ) => {
+    const notesQueryKey = orpc.meetings.results.notesGet.queryKey({ input: { meetingId } });
+    const computePostSaveDraft = (current: NotesDraft | null): NotesDraft | null => {
+      if (!settled) return current;
+      if (current === null) return null;
+      if (current.text !== settled.rawText || current.text !== settled.bodyToSave) {
+        return { text: current.text, basedOn: settled.updatedAt };
+      }
+      return null;
+    };
+
+    if (markers.length === 0) {
+      if (settled) {
+        queryClient.setQueryData(notesQueryKey, {
+          meetingId,
+          body: settled.saved ? settled.bodyToSave : '',
+          updatedAt: settled.updatedAt,
+        });
+        setDraft(computePostSaveDraft);
+        setLastLocalSavedAt(settled.updatedAt);
+      }
+      return;
+    }
+
+    markerSeqRef.current += markers.length;
+    const cached = queryClient.getQueryData<{ meetingId: string; body: string; updatedAt: string | null }>(notesQueryKey);
+    const hasServerBase = settled !== undefined || cached !== undefined || notesDataRef.current !== undefined;
+    let serverBody = settled ? (settled.saved ? settled.bodyToSave : '') : (cached?.body ?? notesDataRef.current?.body ?? '');
+    let serverUpdatedAt = settled ? settled.updatedAt : (cached?.updatedAt ?? notesDataRef.current?.updatedAt ?? null);
+    let needsInvalidate = !hasServerBase;
+    let latestServerStamp = serverUpdatedAt;
+
+    for (const detail of markers) {
+      if (!hasServerBase) {
+        if (detail.updatedAt !== null) latestServerStamp = detail.updatedAt;
+        needsInvalidate = true;
+        continue;
+      }
+      const serverMerged = applyLiveMarkerAppendedEvent({
+        currentText: serverBody,
+        currentBasedOn: serverUpdatedAt,
+        detail,
+        maxCodePoints: NOTES_BODY_MAX,
+      });
+      if (serverMerged.staleConflict) {
+        needsInvalidate = true;
+      } else if (!serverMerged.exceeded) {
+        serverBody = serverMerged.text;
+        serverUpdatedAt = serverMerged.basedOn;
+        if (serverMerged.basedOn !== null) latestServerStamp = serverMerged.basedOn;
+      }
+    }
+
+    if (hasServerBase) {
+      queryClient.setQueryData(notesQueryKey, {
+        meetingId,
+        body: serverBody,
+        updatedAt: serverUpdatedAt,
+      });
+    }
+    if (latestServerStamp !== null) {
+      setLastLocalSavedAt(latestServerStamp);
+    }
+
+    const previewDraft = computePostSaveDraft(draftRef.current);
+    if (previewDraft !== null) {
+      let curText = previewDraft.text;
+      let curBasedOn = previewDraft.basedOn;
+      for (const detail of markers) {
+        const preview = applyLiveMarkerAppendedEvent({
+          currentText: curText,
+          currentBasedOn: curBasedOn,
+          detail,
+          maxCodePoints: NOTES_BODY_MAX,
+        });
+        if (preview.staleConflict) {
+          needsInvalidate = true;
+        } else if (preview.exceeded) {
+          setLimitError(t('record.scratchpad.limitReached', { max: String(NOTES_BODY_MAX) }));
+        } else {
+          curText = preview.text;
+          curBasedOn = preview.basedOn;
+        }
+      }
+    }
+
+    setDraft((currentDraft) => {
+      let nextDraft = computePostSaveDraft(currentDraft);
+      if (nextDraft === null) return null;
+      for (const detail of markers) {
+        const merged = applyLiveMarkerAppendedEvent({
+          currentText: nextDraft.text,
+          currentBasedOn: nextDraft.basedOn,
+          detail,
+          maxCodePoints: NOTES_BODY_MAX,
+        });
+        if (!merged.exceeded && !merged.staleConflict) {
+          nextDraft = { text: merged.text, basedOn: merged.basedOn };
+        }
+      }
+      return nextDraft;
+    });
+
+    if (needsInvalidate) {
+      void queryClient.invalidateQueries({ queryKey: notesQueryKey });
+    }
+  };
+  const applyQueuedMarkersRef = useRef(applyQueuedMarkers);
+  applyQueuedMarkersRef.current = applyQueuedMarkers;
+
   const save = useMutation({
-    mutationFn: async (payload: { rawText: string; body: string; basedOn: string | null; markerSeq: number }) => {
+    mutationFn: async (payload: { rawText: string; body: string; basedOn: string | null }) => {
       const req = orpc.meetings.results.notesSave.call({ meetingId, body: payload.body, basedOn: payload.basedOn });
       let entry: { body: string; promise: Promise<{ updatedAt: string | null } | null> } | null = null;
       const clearEntry = () => {
@@ -350,30 +466,23 @@ function LiveScratchpad({
       }
     },
     onSuccess: (done, payload) => {
-      // If a 4H-1 live marker arrived while this save was in flight, keep the newer marker text and its rebased
-      // basedOn instead of rolling cache/draft back to this older save's timestamp.
-      if (markerSeqRef.current !== payload.markerSeq) {
-        setFlushError(null);
-        void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.notesGet.key() });
-        void queryClient.invalidateQueries({ queryKey: orpc.meetings.notesMinutes.status.key() });
-        return;
-      }
-      queryClient.setQueryData(
-        orpc.meetings.results.notesGet.queryKey({ input: { meetingId } }),
-        { meetingId, body: done.saved ? payload.body : '', updatedAt: done.updatedAt },
-      );
-      setDraft((d) => {
-        if (d === null) return null;
-        if (d.text !== payload.rawText || d.text !== payload.body) {
-          return { text: d.text, basedOn: done.updatedAt };
-        }
-        return null;
+      const queued = pendingMarkersRef.current.splice(0);
+      applyQueuedMarkersRef.current(queued, {
+        rawText: payload.rawText,
+        bodyToSave: payload.body,
+        saved: done.saved,
+        updatedAt: done.updatedAt,
       });
-      setLastLocalSavedAt(done.updatedAt);
       setFlushError(null);
       setSavedNotice(true);
       void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.notesGet.key() });
       void queryClient.invalidateQueries({ queryKey: orpc.meetings.notesMinutes.status.key() });
+    },
+    onError: () => {
+      const queued = pendingMarkersRef.current.splice(0);
+      if (queued.length > 0) {
+        applyQueuedMarkersRef.current(queued);
+      }
     },
   });
 
@@ -402,7 +511,7 @@ function LiveScratchpad({
     queuedSaveRef.current = false;
     setFlushError(null);
     save.mutate(
-      { rawText: cur.text, body: cur.text.trim(), basedOn: cur.basedOn, markerSeq: markerSeqRef.current },
+      { rawText: cur.text, body: cur.text.trim(), basedOn: cur.basedOn },
       {
         onSettled: () => {
           if (queuedSaveRef.current) {
@@ -440,18 +549,30 @@ function LiveScratchpad({
       clearDebounce();
       if (latestRef.current.stale) return false;
       let latestStamp: string | null | undefined;
+      const seqBeforeWait = markerSeqRef.current;
       while (inFlightPromiseRef.current !== null) {
         const pending = inFlightPromiseRef.current;
         const settled = await pending.promise;
         if (settled !== null) {
           latestStamp = settled.updatedAt;
-          if (latestRef.current.text.trim() === pending.body) {
+          if (pendingMarkersRef.current.length > 0) {
+            // Allow the settling save's onSuccess handler to drain queued 4H-1 markers against settled.updatedAt first.
+            await Promise.resolve();
+          }
+          if (
+            markerSeqRef.current === seqBeforeWait &&
+            pendingMarkersRef.current.length === 0 &&
+            latestRef.current.text.trim() === pending.body
+          ) {
             queuedSaveRef.current = false;
             return true;
           }
         } else if (latestRef.current.stale) {
           return false;
         }
+      }
+      if (pendingMarkersRef.current.length > 0 && mountedRef.current) {
+        applyQueuedMarkersRef.current(pendingMarkersRef.current.splice(0));
       }
       clearDebounce();
       const cur = latestRef.current;
@@ -462,8 +583,10 @@ function LiveScratchpad({
       queuedSaveRef.current = false;
       const rawText = cur.text;
       const bodyToSave = rawText.trim();
-      const stamp = latestStamp !== undefined ? latestStamp : cur.basedOn;
-      const startMarkerSeq = markerSeqRef.current;
+      const stamp =
+        latestStamp !== undefined && markerSeqRef.current === seqBeforeWait
+          ? latestStamp
+          : cur.basedOn;
       const req = orpc.meetings.results.notesSave.call(notesSaveInput(meetingId, rawText, stamp));
       let entry: { body: string; promise: Promise<{ updatedAt: string | null } | null> } | null = null;
       const clearEntry = () => {
@@ -487,37 +610,36 @@ function LiveScratchpad({
       }
       try {
         const done = await req;
-        if (markerSeqRef.current !== startMarkerSeq) {
-          if (mountedRef.current) {
-            setFlushError(null);
-            saveResetRef.current();
-          }
-          void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.notesGet.key() });
-          void queryClient.invalidateQueries({ queryKey: orpc.meetings.notesMinutes.status.key() });
-          return true;
-        }
-        queryClient.setQueryData(
-          orpc.meetings.results.notesGet.queryKey({ input: { meetingId } }),
-          { meetingId, body: done.saved ? bodyToSave : '', updatedAt: done.updatedAt },
-        );
-        // Still on screen (Stop or Live Ask flushed while the scratchpad stays up): the draft now builds on the stamp just saved,
-        // or is cleared when unchanged, so the next save does not hit a false NOTES_STALE.
+        clearEntry();
+        const queued = pendingMarkersRef.current.splice(0);
+        // Still on screen (Stop or Live Ask flushed while the scratchpad stays up): apply settled state and any
+        // 4H-1 markers queued while this flush was in flight so the next save never hits a false NOTES_STALE.
         if (mountedRef.current) {
+          applyQueuedMarkersRef.current(queued, {
+            rawText,
+            bodyToSave,
+            saved: done.saved,
+            updatedAt: done.updatedAt,
+          });
           setFlushError(null);
           saveResetRef.current();
-          setLastLocalSavedAt(done.updatedAt);
           setSavedNotice(true);
-          setDraft((d) => {
-            if (d === null) return null;
-            if (d.text !== rawText || d.text !== bodyToSave) return { text: d.text, basedOn: done.updatedAt };
-            return null;
-          });
+        } else {
+          queryClient.setQueryData(
+            orpc.meetings.results.notesGet.queryKey({ input: { meetingId } }),
+            { meetingId, body: done.saved ? bodyToSave : '', updatedAt: done.updatedAt },
+          );
         }
         void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.notesGet.key() });
         void queryClient.invalidateQueries({ queryKey: orpc.meetings.notesMinutes.status.key() });
         return true;
       } catch (err) {
+        clearEntry();
         if (mountedRef.current) {
+          const queued = pendingMarkersRef.current.splice(0);
+          if (queued.length > 0) {
+            applyQueuedMarkersRef.current(queued);
+          }
           setFlushError(err);
         }
         return false;
@@ -544,75 +666,24 @@ function LiveScratchpad({
     areaRef.current?.setSelectionRange?.(pos, pos);
   }, [text]);
 
-  // 4H-1 interop: when a live transcript marker is appended for this meetingId, cleanly merge it
-  // and rebase draft.basedOn = detail.updatedAt so parallel markers never trigger NOTES_STALE.
+  // 4H-1 interop: when a live transcript marker is appended for this meetingId, queue it while a save
+  // is in flight so it merges cleanly against the settled timestamp, or apply immediately when idle.
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
     const onMarkerAppended = (event: Event) => {
       const detail = parseLiveMarkerAppendedDetail((event as CustomEvent<unknown>).detail);
       if (detail === null || detail.meetingId !== meetingId) return;
-      markerSeqRef.current += 1;
-      const notesQueryKey = orpc.meetings.results.notesGet.queryKey({ input: { meetingId } });
-      const cached = queryClient.getQueryData<{ meetingId: string; body: string; updatedAt: string | null }>(notesQueryKey);
-      if (cached === undefined && notesDataRef.current === undefined) {
-        if (detail.updatedAt !== null) {
-          setLastLocalSavedAt(detail.updatedAt);
-        }
-        void queryClient.invalidateQueries({ queryKey: notesQueryKey });
-      } else {
-        const serverBody = cached?.body ?? notesDataRef.current?.body ?? '';
-        const serverUpdatedAt = cached?.updatedAt ?? notesDataRef.current?.updatedAt ?? null;
-        const serverMerged = applyLiveMarkerAppendedEvent({
-          currentText: serverBody,
-          currentBasedOn: serverUpdatedAt,
-          detail,
-          maxCodePoints: NOTES_BODY_MAX,
-        });
-        if (serverMerged.staleConflict) {
-          void queryClient.invalidateQueries({ queryKey: notesQueryKey });
-        } else if (!serverMerged.exceeded) {
-          queryClient.setQueryData(notesQueryKey, {
-            meetingId,
-            body: serverMerged.text,
-            updatedAt: serverMerged.basedOn,
-          });
-          if (serverMerged.basedOn !== null) {
-            setLastLocalSavedAt(serverMerged.basedOn);
-          }
-        }
+      if (inFlightPromiseRef.current !== null) {
+        pendingMarkersRef.current.push(detail);
+        return;
       }
-      if (draftRef.current !== null) {
-        const preview = applyLiveMarkerAppendedEvent({
-          currentText: draftRef.current.text,
-          currentBasedOn: draftRef.current.basedOn,
-          detail,
-          maxCodePoints: NOTES_BODY_MAX,
-        });
-        if (preview.staleConflict) {
-          void queryClient.invalidateQueries({ queryKey: notesQueryKey });
-        } else if (preview.exceeded) {
-          setLimitError(t('record.scratchpad.limitReached', { max: String(NOTES_BODY_MAX) }));
-        }
-      }
-      setDraft((currentDraft) => {
-        if (currentDraft === null) return null;
-        const merged = applyLiveMarkerAppendedEvent({
-          currentText: currentDraft.text,
-          currentBasedOn: currentDraft.basedOn,
-          detail,
-          maxCodePoints: NOTES_BODY_MAX,
-        });
-        if (merged.exceeded || merged.staleConflict) {
-          return currentDraft;
-        }
-        return { text: merged.text, basedOn: merged.basedOn };
-      });
+      applyQueuedMarkersRef.current([detail]);
     };
     window.addEventListener(MEETING_LIVE_MARKER_APPENDED_EVENT, onMarkerAppended);
     return () => {
       window.removeEventListener(MEETING_LIVE_MARKER_APPENDED_EVENT, onMarkerAppended);
     };
-  }, [meetingId, t]);
+  }, [meetingId]);
 
   const handleInsertHeadings = (headings: readonly string[]) => {
     const res = mergeTemplateHeadings(text, headings, NOTES_BODY_MAX);

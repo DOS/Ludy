@@ -768,6 +768,8 @@ export function confirmLiveRecordingTemplateState(
 /**
  * Rolls back an optimistic live template write only if the module-level entry for `(orgSlug, userId, meetingId)`
  * still holds `expectedToken` (preventing ABA overwrites or post-sign-out resurrection).
+ * Optional `beforeNotify` runs atomically after restoring the template entry and before notifying subscribers
+ * so companion stores (such as live playbook state) stay consistent in one notification.
  */
 export function rollbackLiveRecordingTemplateState(
   orgSlug: unknown,
@@ -775,6 +777,7 @@ export function rollbackLiveRecordingTemplateState(
   meetingId: unknown,
   expectedToken: number,
   previousTemplate: BuiltInSummaryTemplate | null,
+  beforeNotify?: () => void,
 ): boolean {
   const key = buildLiveRecordingTemplateScopeKey(orgSlug, userId, meetingId);
   if (
@@ -785,7 +788,22 @@ export function rollbackLiveRecordingTemplateState(
   ) {
     return false;
   }
-  setLiveRecordingTemplateState(orgSlug, userId, meetingId, previousTemplate);
+  const nextToken = ++liveRecordingTemplateSeq;
+  if (
+    previousTemplate === null ||
+    !(MEETING_SUMMARY_TEMPLATES as readonly string[]).includes(previousTemplate)
+  ) {
+    liveRecordingTemplateEntry = null;
+  } else {
+    liveRecordingTemplateEntry = {
+      scopeKey: key,
+      template: previousTemplate,
+      token: nextToken,
+      pending: false,
+    };
+  }
+  beforeNotify?.();
+  notifyLiveRecordingTemplateListeners();
   return true;
 }
 
