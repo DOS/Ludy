@@ -1738,5 +1738,56 @@ suite('CRM Digital Gift Cards and Prepaid Store Credit Wallets VND (#12629, Wave
       to_address: null,
       status: 'sent',
     });
+
+    // 3. Recipient-address fallback: if party.email changed after sending a reminder, erasing the old
+    //    email still scrubs payload/subject/to_address and suppresses queued mail.
+    const movedPartyId = await admin(async (c) => {
+      const res = await c.query<{ id: string }>(
+        `INSERT INTO ludy_kernel.party (org_id, name, kind, email, phone)
+         VALUES ($1::uuid, 'Khach Doi Email', 'person', 'old-address@giftcards.test', '0909998887')
+         RETURNING id`,
+        [orgId],
+      );
+      return res.rows[0]!.id;
+    });
+    const movedCard = await rt.execute<GiftCardIssueResult>(
+      'crm.gift_card.issue',
+      { kind: 'gift_card', amount: '200000', currency: 'VND', partyId: movedPartyId },
+      { actor, orgId },
+    );
+    const movedMail = await rt.execute<GiftCardSendExpiryReminderResult>(
+      'crm.gift_card.send_expiry_reminder',
+      { giftCardId: movedCard.card.id, subject: 'Nhac han dia chi cu', body: 'Con 200k' },
+      { actor, orgId },
+    );
+    await admin((c) =>
+      c.query(`UPDATE ludy_kernel.party SET email = 'new-address@giftcards.test' WHERE org_id = $1::uuid AND id = $2::uuid`, [
+        orgId,
+        movedPartyId,
+      ]),
+    );
+    const erasedOldEmail = await rt.execute<{ erased: Array<{ column: string; rows: number }> }>(
+      'kernel.personal_data.erase',
+      { value: 'old-address@giftcards.test' },
+      { actor: mfaActor, orgId, idempotencyKey: randomUUID() },
+    );
+    const oldEmailCounts = new Map(erasedOldEmail.erased.map((e) => [e.column, e.rows]));
+    expect(oldEmailCounts.get('ludy_kernel.mail_message.payload')).toBe(1);
+    expect(oldEmailCounts.get('ludy_kernel.mail_message.subject')).toBe(1);
+    expect(oldEmailCounts.get('ludy_kernel.mail_message.to_address')).toBe(1);
+    const movedMailAfter = await admin((c) =>
+      c.query<{ payload: unknown; subject: string | null; to_address: string | null; status: string }>(
+        `SELECT payload, subject, to_address, status
+           FROM ludy_kernel.mail_message
+          WHERE org_id = $1::uuid AND id = $2::uuid`,
+        [orgId, movedMail.mailId],
+      ),
+    );
+    expect(movedMailAfter.rows[0]).toMatchObject({
+      payload: null,
+      subject: null,
+      to_address: null,
+      status: 'suppressed',
+    });
   });
 });
