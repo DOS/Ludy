@@ -862,14 +862,6 @@ export const projectPunchItemCreate = defineCommand({
     const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, true);
     assertNotArchived(project);
 
-    if (
-      existing.severity === 'critical' &&
-      input.severity !== undefined &&
-      input.severity !== 'critical'
-    ) {
-      assertCanManage(ctx, project, userId);
-    }
-
     await validatePunchItemLinks(ctx.trx, ctx.orgId, project.id, {
       assigneeMemberId: input.assigneeMemberId,
       subcontractId: input.subcontractId,
@@ -963,6 +955,7 @@ export const projectPunchItemUpdate = defineCommand({
   ],
   target: projectTarget,
   handler: async (ctx, input): Promise<ProjectPunchItemMutateResult> => {
+    const userId = userOf(ctx.actor);
     const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, 'share');
     assertNotArchived(project);
 
@@ -1194,7 +1187,7 @@ export const projectPunchItemDelete = defineCommand({
 
     const existing = (await ctx.trx
       .selectFrom('ludy_projects.project_punch_items')
-      .select(['id', 'code', 'title', 'status', 'created_by'])
+      .select(['id', 'code', 'title', 'severity', 'status', 'created_by'])
       .where('org_id', '=', ctx.orgId)
       .where('project_id', '=', project.id)
       .where('id', '=', input.punchItemId)
@@ -1204,6 +1197,7 @@ export const projectPunchItemDelete = defineCommand({
           id: string;
           code: string;
           title: string;
+          severity: ProjectPunchItemSeverityContract;
           status: ProjectPunchItemStatusContract;
           created_by: string;
         }
@@ -1217,7 +1211,11 @@ export const projectPunchItemDelete = defineCommand({
         'Không thể xóa hạng mục lỗi đã được nghiệm thu',
       );
     }
-    if (existing.status === 'waived' || existing.created_by !== userId) {
+    if (
+      existing.status === 'waived' ||
+      existing.severity === 'critical' ||
+      existing.created_by !== userId
+    ) {
       assertCanManage(ctx, project, userId);
     }
 
@@ -1969,8 +1967,7 @@ export const projectHandoverSign = defineCommand({
         status: 'signed',
         signed_by_client_name: input.signedByClientName,
         signed_at: ctx.now,
-        open_critical_acknowledged:
-          existing.open_critical_acknowledged || input.acknowledgeOpenCritical,
+        open_critical_acknowledged: punchSummary.openCriticalCount > 0,
         ...(input.signEnvelopeId !== undefined ? { sign_envelope_id: input.signEnvelopeId } : {}),
         ...(input.portalVisible !== undefined ? { portal_visible: input.portalVisible } : {}),
         updated_at: nextMonotonicTimestamp(ctx.now, existing.updated_at),

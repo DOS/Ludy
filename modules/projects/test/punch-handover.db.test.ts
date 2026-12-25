@@ -378,7 +378,7 @@ suite('Wave 42B Slice 1 (#12670): punch list, site verification photos & client 
       'PROJECT_PUNCH_ITEM_STALE',
     );
 
-    // Non-manager member cannot downgrade a critical punch item's severity to bypass handover readiness.
+    // Non-manager member cannot downgrade or delete their own critical punch item to bypass handover readiness.
     await expectErrorCode(
       exec(orgId, member.userId, 'projects.punch_item.update', {
         projectId: project.projectId,
@@ -387,12 +387,37 @@ suite('Wave 42B Slice 1 (#12670): punch list, site verification photos & client 
       }),
       'FORBIDDEN',
     );
+    await expectErrorCode(
+      exec(orgId, member.userId, 'projects.punch_item.delete', {
+        projectId: project.projectId,
+        punchItemId: criticalCreated.item.id,
+      }),
+      'FORBIDDEN',
+    );
+
+    // Manager CAN downgrade a critical item's severity and restore it cleanly.
+    const downgradedCrit = zProjectPunchItemMutateResult.parse(
+      await exec<ProjectPunchItemMutateResult>(orgId, owner.userId, 'projects.punch_item.update', {
+        projectId: project.projectId,
+        punchItemId: criticalCreated.item.id,
+        severity: 'major',
+      }),
+    );
+    expect(downgradedCrit.item.severity).toBe('major');
+    const restoredCrit = zProjectPunchItemMutateResult.parse(
+      await exec<ProjectPunchItemMutateResult>(orgId, owner.userId, 'projects.punch_item.update', {
+        projectId: project.projectId,
+        punchItemId: criticalCreated.item.id,
+        severity: 'critical',
+      }),
+    );
+    expect(restoredCrit.item.severity).toBe('critical');
 
     const updatedCrit = zProjectPunchItemMutateResult.parse(
       await exec<ProjectPunchItemMutateResult>(orgId, member.userId, 'projects.punch_item.update', {
         projectId: project.projectId,
         punchItemId: criticalCreated.item.id,
-        expectedUpdatedAt: criticalCreated.item.updatedAt,
+        expectedUpdatedAt: restoredCrit.item.updatedAt,
         location: 'Floor 1 - Main Kitchen',
       }),
     );
