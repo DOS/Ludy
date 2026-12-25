@@ -355,6 +355,7 @@ suite('HR Stage 45 S45-2 Ly attendance workbench checks, metered brief & 2 Vy wa
           orgId: o.orgId,
           actor: asUser(o.admin),
           role: 'admin' as const,
+          now: new Date(),
           installed: () => true,
         };
         await work(ctx as never);
@@ -902,8 +903,8 @@ suite('HR Stage 45 S45-2 Ly attendance workbench checks, metered brief & 2 Vy wa
       const actorWatches = await o.watches(actorId);
       expect(actorWatches.map((w) => w.id)).toEqual(['hr-attendance-exceptions-pending']);
       expect(actorWatches[0]!.href).toBe('/hr/attendance?view=exceptions');
-      // mgrA excludes own self OT (sees 1); delegateA is not mgrA so sees both Dept A pending_l1 OTs (2).
-      expect(actorWatches[0]!.count).toBe(actorId === o.mgrA ? 1 : 2);
+      // Both mgrA and delegateA see only staffA1's pending_l1 OT (1); mgrA's own self OT routes directly to pending_final.
+      expect(actorWatches[0]!.count).toBe(1);
     }
 
     // 3. le_scope isolation: admin scoped strictly to LE2 cannot read LE1 and sees only LE2 watch count
