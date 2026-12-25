@@ -833,6 +833,21 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
     void consoleQuery.refetch();
   }, [consoleQuery.refetch]);
 
+  const handleLeaveCalendarDecided = useCallback(() => {
+    if (isReadOnly) return;
+    void consoleQuery.refetch();
+    void teamBranchSummaryQuery.refetch();
+    void teamBranchGapsQuery.refetch();
+    if (managesTeam) void aiStatusQuery.refetch();
+  }, [
+    isReadOnly,
+    consoleQuery,
+    teamBranchSummaryQuery,
+    teamBranchGapsQuery,
+    managesTeam,
+    aiStatusQuery,
+  ]);
+
   const handleVerifyMfa = useCallback(async () => {
     if (isReadOnly || verifyingMfa) return;
     const callScope = scopeRef.current;
@@ -1516,7 +1531,7 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
           isActive={isActiveTab}
           isReadOnly={isReadOnly}
           refreshSignal={leaveCalendarRefreshSignal}
-          onDecided={handleRefresh}
+          onDecided={handleLeaveCalendarDecided}
           onScopeRevoked={onScopeRevoked}
         />
       ) : null}

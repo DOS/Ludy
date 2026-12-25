@@ -498,7 +498,15 @@ export function HrLeaveOtView(props: HrLeaveOtViewProps) {
       : null,
   ].filter((err): err is Error & { reason?: LeaveOtFailureReason } => err !== null && err.message !== 'stale-session');
 
-  const queryMfaRequired = queryErrors.some((err) => err.reason === 'kernel-step-up');
+  const leavePreviewMfaRequired =
+    section === 'leave' &&
+    debouncedPreviewBuilt.ok &&
+    leaveSmartPreviewQuery.isError &&
+    leaveSmartPreviewQuery.error.message !== 'stale-session' &&
+    leaveSmartPreviewQuery.error.reason === 'kernel-step-up';
+
+  const queryMfaRequired =
+    queryErrors.some((err) => err.reason === 'kernel-step-up') || leavePreviewMfaRequired;
   const firstNonMfaQueryError = queryErrors.find((err) => err.reason !== 'kernel-step-up') ?? null;
 
   const today = vietnamTodayDate();
@@ -1263,11 +1271,22 @@ export function HrLeaveOtView(props: HrLeaveOtViewProps) {
                     {t('hr.leaveCalendar.preview.loading')}
                   </Text>
                 </View>
+              ) : leaveSmartPreviewQuery.isError &&
+                leaveSmartPreviewQuery.error.message !== 'stale-session' ? (
+                <Banner tone="warn">
+                  <Body tone="warning">
+                    {t(
+                      leaveCalendarFailureMessageKey(
+                        leaveSmartPreviewQuery.error.reason ?? 'refused',
+                      ),
+                    )}
+                  </Body>
+                </Banner>
               ) : leaveSmartPreviewQuery.data ? (
                 (() => {
                   const preview = leaveSmartPreviewQuery.data;
                   const impact = preview.payrollImpact;
-                  const impactCurrency = resolveHrCurrency(impact.currency || orgCurrency);
+                  const impactCurrency = resolveHrCurrency(impact.currency, orgCurrency);
                   const payrollLine =
                     impact.noteCode === 'unpaid_prorata_estimated' &&
                     impact.estimatedDeductionAmount
@@ -1350,7 +1369,7 @@ export function HrLeaveOtView(props: HrLeaveOtViewProps) {
                         </View>
                       ) : null}
 
-                      {leaveKind === 'comp_off' ? (
+                      {preview.kind === 'comp_off' ? (
                         <Text style={[styles.meta, { color: palette.text }]}>
                           {`${t('hr.leaveCalendar.preview.compOffLabel')}: ${t(
                             'hr.leaveCalendar.preview.compOffTransition',

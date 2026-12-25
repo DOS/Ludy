@@ -65,6 +65,7 @@ import {
 } from './leave-calendar-model.ts';
 import { formatLeaveDaysLabel, requestStatusBadgeTone, requestStatusMessageKey } from './leave-ot-model.ts';
 import { vietnamTodayDate } from './model.ts';
+import { hrOpsTodayLeaveWatchesScopeKey } from './ops-pulse-model.ts';
 
 export interface HrTeamLeaveCalendarCardProps {
   serverUrl: string;
@@ -124,6 +125,10 @@ export function HrTeamLeaveCalendarCard(props: HrTeamLeaveCalendarCardProps) {
   const currentScope = `${serverUrl}:${orgSlug}:${userId ?? ''}`;
   const scopeRef = useRef(currentScope);
   scopeRef.current = currentScope;
+  const prevScopeRef = useRef(currentScope);
+  const defaultDepartmentIdRef = useRef(defaultDepartmentId);
+  defaultDepartmentIdRef.current = defaultDepartmentId;
+  const lastRefreshSignalRef = useRef(refreshSignal);
 
   const calendarWindow = useMemo(
     () => buildCalendarWindow(anchorDate, viewMode),
@@ -175,17 +180,19 @@ export function HrTeamLeaveCalendarCard(props: HrTeamLeaveCalendarCardProps) {
   }, [defaultDepartmentId]);
 
   useEffect(() => {
+    if (prevScopeRef.current === currentScope) return;
+    prevScopeRef.current = currentScope;
     inFlightRef.current = false;
     setViewMode('two_week');
     setAnchorDate(vietnamTodayDate());
-    setSelectedDepartmentId(defaultDepartmentId);
+    setSelectedDepartmentId(defaultDepartmentIdRef.current);
     setSelectedWorkLocationId('');
     setIncludePending(true);
     setSubmittingTarget(null);
     setActionSuccess(null);
     setActionError(null);
     purgeWithTrigger('org-switch');
-  }, [serverUrl, orgSlug, userId, defaultDepartmentId, purgeWithTrigger]);
+  }, [currentScope, purgeWithTrigger]);
 
   useEffect(() => {
     if (!isActive) {
@@ -366,7 +373,9 @@ export function HrTeamLeaveCalendarCard(props: HrTeamLeaveCalendarCardProps) {
   });
 
   useEffect(() => {
-    if (refreshSignal <= 0 || isReadOnly || !isActive) return;
+    if (refreshSignal <= 0 || refreshSignal === lastRefreshSignalRef.current) return;
+    if (isReadOnly || !isActive) return;
+    lastRefreshSignalRef.current = refreshSignal;
     void calendarQuery.refetch();
     if (isManagerView) {
       void aiStatusQuery.refetch();
@@ -458,6 +467,7 @@ export function HrTeamLeaveCalendarCard(props: HrTeamLeaveCalendarCardProps) {
         );
         void calendarQuery.refetch();
         if (isManagerView) void deterministicChecksQuery.refetch();
+        void qc.invalidateQueries({ queryKey: hrOpsTodayLeaveWatchesScopeKey(serverUrl, orgSlug) });
         onDecided?.();
       } finally {
         if (scopeRef.current === callScope) inFlightRef.current = false;
@@ -473,6 +483,9 @@ export function HrTeamLeaveCalendarCard(props: HrTeamLeaveCalendarCardProps) {
       calendarQuery.refetch,
       isManagerView,
       deterministicChecksQuery.refetch,
+      qc,
+      serverUrl,
+      orgSlug,
       onDecided,
     ],
   );
@@ -502,14 +515,17 @@ export function HrTeamLeaveCalendarCard(props: HrTeamLeaveCalendarCardProps) {
         return;
       }
       setBatchConfirmOpen(false);
+      const approvedCount = outcome.value.processedCount;
+      const skippedCount = Math.max(0, cleanBatch.cleanItems.length - approvedCount);
       setActionSuccess(
         t('hr.leaveCalendar.card.batchCleanSuccess', {
-          approved: String(outcome.value.succeeded),
-          skipped: String(outcome.value.failed),
+          approved: String(approvedCount),
+          skipped: String(skippedCount),
         }),
       );
       void calendarQuery.refetch();
       if (isManagerView) void deterministicChecksQuery.refetch();
+      void qc.invalidateQueries({ queryKey: hrOpsTodayLeaveWatchesScopeKey(serverUrl, orgSlug) });
       onDecided?.();
     } finally {
       if (scopeRef.current === callScope) inFlightRef.current = false;
@@ -524,6 +540,9 @@ export function HrTeamLeaveCalendarCard(props: HrTeamLeaveCalendarCardProps) {
     calendarQuery.refetch,
     isManagerView,
     deterministicChecksQuery.refetch,
+    qc,
+    serverUrl,
+    orgSlug,
     onDecided,
   ]);
 
@@ -550,13 +569,14 @@ export function HrTeamLeaveCalendarCard(props: HrTeamLeaveCalendarCardProps) {
         }
         setActionSuccess(t('hr.leaveCalendar.card.cancelledSuccess'));
         void calendarQuery.refetch();
+        void qc.invalidateQueries({ queryKey: hrOpsTodayLeaveWatchesScopeKey(serverUrl, orgSlug) });
         onDecided?.();
       } finally {
         if (scopeRef.current === callScope) inFlightRef.current = false;
         if (mountedRef.current && scopeRef.current === callScope) setSubmittingTarget(null);
       }
     },
-    [busy, isReadOnly, actionDeps, onScopeRevoked, calendarQuery.refetch, onDecided],
+    [busy, isReadOnly, actionDeps, onScopeRevoked, calendarQuery.refetch, qc, serverUrl, orgSlug, onDecided],
   );
 
   const handleGenerateLyBrief = useCallback(async () => {

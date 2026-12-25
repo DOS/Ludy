@@ -92,8 +92,9 @@ export const HR_LEAVE_CALENDAR_CHECK_CODES: readonly HrLeaveCalendarCheckCode[] 
 export const HR_LEAVE_CALENDAR_MAX_SPAN_DAYS = 93;
 export const HR_LEAVE_CALENDAR_BATCH_MAX = 50;
 export const HR_LEAVE_CALENDAR_NOTE_MAX = 2000;
+export const HR_LEAVE_CALENDAR_BATCH_NOTE_MAX = 500;
 
-const HALF_DAY_STEP_RE = /^\d{1,3}(?:\.(?:0|00|5|50))?$/;
+const HALF_DAY_STEP_RE = /^(?:0|[1-9]\d{0,2})(?:\.(?:0|00|5|50))?$/;
 const DAY_MS = 86_400_000;
 
 export type LeaveCalendarFailureReason =
@@ -246,8 +247,11 @@ export function buildSelfLeavePreviewInput(draft: {
       return { ok: false, reason: 'invalid-days' };
     }
     const numeric = Number(rawDays);
+    if (!Number.isFinite(numeric) || numeric <= 0) {
+      return { ok: false, reason: 'invalid-days' };
+    }
     const span = calendarSpanDays(startOn, endOn);
-    if (!Number.isFinite(numeric) || numeric <= 0 || (span !== null && numeric > span)) {
+    if (span !== null && numeric > span) {
       return { ok: false, reason: 'days-exceed-span' };
     }
     return {
@@ -468,7 +472,7 @@ export function buildCalendarSingleDecisionInput(params: {
   if (decision === 'reject' && !entry.canReject) return { ok: false, reason: 'not-actionable' };
 
   const note = cleanOptionalNote(params.note);
-  if (note && (note.length > HR_LEAVE_CALENDAR_NOTE_MAX || note.includes('\u0000'))) {
+  if (note && (note.length > HR_LEAVE_CALENDAR_BATCH_NOTE_MAX || note.includes('\u0000'))) {
     return { ok: false, reason: 'note-invalid' };
   }
 
@@ -504,7 +508,7 @@ export function buildCalendarBatchApproveInput(params: {
     return { ok: false, reason: 'empty-batch' };
   }
   const note = cleanOptionalNote(params.note);
-  if (note && (note.length > HR_LEAVE_CALENDAR_NOTE_MAX || note.includes('\u0000'))) {
+  if (note && (note.length > HR_LEAVE_CALENDAR_BATCH_NOTE_MAX || note.includes('\u0000'))) {
     return { ok: false, reason: 'note-invalid' };
   }
   return {

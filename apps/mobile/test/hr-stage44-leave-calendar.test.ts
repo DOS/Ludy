@@ -215,6 +215,13 @@ describe('Stage 44 S44-4: Live Smart Preview & Contract Schema Sync', () => {
       zHrTeamLeaveCalendarBriefInput: { safeParse: (v: unknown) => { success: boolean } };
       HR_LEAVE_CALENDAR_CHECK_CODES: readonly string[];
     };
+    const stage12bUrl = pathToFileURL(
+      join(REPO_ROOT, 'packages/kernel-contract/src/hr-stage12b.ts'),
+    ).href;
+    const stage12bContract = (await import(stage12bUrl)) as {
+      zHrApprovalsBatchDecide: { safeParse: (v: unknown) => { success: boolean } };
+      zHrApprovalsBatchDecideResult: { safeParse: (v: unknown) => { success: boolean } };
+    };
 
     expect([...HR_LEAVE_CALENDAR_CHECK_CODES]).toEqual([...contract.HR_LEAVE_CALENDAR_CHECK_CODES]);
 
@@ -270,6 +277,22 @@ describe('Stage 44 S44-4: Live Smart Preview & Contract Schema Sync', () => {
         startOn: '2026-06-15',
         endOn: '2026-06-15',
         kind: 'annual_leave',
+        days: '0',
+      }),
+    ).toEqual({ ok: false, reason: 'invalid-days' });
+    expect(
+      buildSelfLeavePreviewInput({
+        startOn: '2026-06-15',
+        endOn: '2026-06-15',
+        kind: 'annual_leave',
+        days: '01',
+      }),
+    ).toEqual({ ok: false, reason: 'invalid-days' });
+    expect(
+      buildSelfLeavePreviewInput({
+        startOn: '2026-06-15',
+        endOn: '2026-06-15',
+        kind: 'annual_leave',
         days: '2',
       }),
     ).toEqual({ ok: false, reason: 'days-exceed-span' });
@@ -307,6 +330,31 @@ describe('Stage 44 S44-4: Live Smart Preview & Contract Schema Sync', () => {
         true,
       );
     }
+
+    // Batch approve note cap aligns with zHrApprovalNote (.max(500))
+    const batchOk = buildCalendarBatchApproveInput({
+      entries: [makeCalendarEntry()],
+      note: 'a'.repeat(500),
+    });
+    expect(batchOk.ok).toBe(true);
+    if (batchOk.ok) {
+      expect(stage12bContract.zHrApprovalsBatchDecide.safeParse(batchOk.payload).success).toBe(
+        true,
+      );
+    }
+    expect(
+      buildCalendarBatchApproveInput({
+        entries: [makeCalendarEntry()],
+        note: 'a'.repeat(501),
+      }),
+    ).toEqual({ ok: false, reason: 'note-invalid' });
+    expect(
+      stage12bContract.zHrApprovalsBatchDecideResult.safeParse({
+        decision: 'approve',
+        processedCount: 1,
+        results: [],
+      }).success,
+    ).toBe(true);
   });
 
   it('maps coverage risk tones and all payroll impact note codes cleanly', () => {
@@ -546,9 +594,7 @@ describe('Stage 44 S44-4: Strict Offline 0-RPC Guard & Online RPC Wiring', () =>
     }));
     const batchDecide = vi.fn(async () => ({
       decision: 'approve' as const,
-      total: 1,
-      succeeded: 1,
-      failed: 0,
+      processedCount: 1,
       results: [],
     }));
 
@@ -983,6 +1029,22 @@ describe('Stage 44 S44-4: Hygiene, Zero Workspace Imports, minHeight: 48, #1210 
         /Hỏi Ly|Ask Ly|Hoi Ly|trợ lý Ly|tro ly Ly|Ly assistant|chatbot/i,
       );
     }
+
+    const leaveOtSrc = readFileSync(
+      join(MOBILE_ROOT, 'src/screens/hr/HrLeaveOtView.tsx'),
+      'utf8',
+    );
+    expect(leaveOtSrc).toContain("preview.kind === 'comp_off'");
+    expect(leaveOtSrc).toContain('resolveHrCurrency(impact.currency, orgCurrency)');
+    expect(leaveOtSrc).toContain('leaveSmartPreviewQuery.isError');
+
+    const calendarCardSrc = readFileSync(
+      join(MOBILE_ROOT, 'src/screens/hr/HrTeamLeaveCalendarCard.tsx'),
+      'utf8',
+    );
+    expect(calendarCardSrc).toContain('outcome.value.processedCount');
+    expect(calendarCardSrc).toContain('prevScopeRef');
+    expect(calendarCardSrc).toContain('lastRefreshSignalRef');
 
     for (const rel of [
       'src/screens/hr/HrLeaveOtView.tsx',

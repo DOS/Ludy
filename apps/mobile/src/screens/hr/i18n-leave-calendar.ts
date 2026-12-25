@@ -91,8 +91,6 @@ const vi = {
   'hr.leaveCalendar.card.sourceLeave': 'Vắng mặt (OOO)',
   'hr.leaveCalendar.card.sourceTrip': 'Đi công tác',
   'hr.leaveCalendar.card.selfBadge': 'Của tôi',
-  'hr.leaveCalendar.card.pendingBadge': 'Chờ duyệt',
-  'hr.leaveCalendar.card.approvedBadge': 'Đã duyệt',
   'hr.leaveCalendar.card.coverageDelta': 'Độ phủ bộ phận: {before}% -> {after}%',
   'hr.leaveCalendar.card.overlapCount': 'Trùng lịch với {count} đồng nghiệp',
   'hr.leaveCalendar.card.selfBlocked':
@@ -250,8 +248,6 @@ const en: Record<HrLeaveCalendarMessageKey, string> = {
   'hr.leaveCalendar.card.sourceLeave': 'Out of office',
   'hr.leaveCalendar.card.sourceTrip': 'Business trip',
   'hr.leaveCalendar.card.selfBadge': 'Mine',
-  'hr.leaveCalendar.card.pendingBadge': 'Pending',
-  'hr.leaveCalendar.card.approvedBadge': 'Approved',
   'hr.leaveCalendar.card.coverageDelta': 'Dept coverage: {before}% -> {after}%',
   'hr.leaveCalendar.card.overlapCount': 'Overlaps {count} teammate(s)',
   'hr.leaveCalendar.card.selfBlocked':
