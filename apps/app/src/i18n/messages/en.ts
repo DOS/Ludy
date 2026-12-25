@@ -52767,6 +52767,7 @@ export const en = {
       ITEM_BUNDLE_CODE_TAKEN: 'This combo bundle code already exists in your organization.',
       ITEM_BUNDLE_CURRENCY_MISMATCH: 'Bundle currency does not match the current quote or order currency.',
       ITEM_BUNDLE_NOT_FOUND: 'Combo bundle not found.',
+      ITEM_BUNDLE_PRICE_NOT_EXACT: 'The fixed bundle price could not be split exactly across these quantities. Change the bundle price or the quantity.',
       PUBLIC_URL_UNCONFIGURED: 'The public URL for sales order links is not configured.',
       TRANSCRIBE_OFF: 'Transcription is not turned on on this system.',
       TRANSCRIBE_NO_BROKER: 'Transcription needs the system credential key to be set. Ask the person who runs this system.',
