@@ -96,6 +96,7 @@ import type {
 import { SignQrModal } from '../components/sign/sign-qr-modal.tsx';
 import { BusinessHoursSendPanel } from '../components/sign/business-hours-send-panel.tsx';
 import { PreSendReadinessCard } from '../components/sign/pre-send-readiness-card.tsx';
+import { SigningOrderPreview } from '../components/sign/signing-order-preview.tsx';
 import { SignSendPreflightChecklist } from '../components/sign/SignSendPreflightChecklist.tsx';
 import {
   buildSendPreflightChecks,
@@ -3944,6 +3945,18 @@ export function SignEnvelopeDetailPage() {
         />
       ) : null}
 
+      {isDraft && signers.length > 0 ? (
+        <SigningOrderPreview
+          signers={signers}
+          routingMode={envelope.routingMode}
+          canEdit={canEditDraft && hasWriterRole}
+          busy={updateMetaMutation.isPending}
+          testIdPrefix="sign-draft-signing-order-preview"
+          onChangeRoutingMode={(mode) => updateMetaMutation.mutate({ routingMode: mode })}
+          onMoveSigner={handleMoveSigner}
+        />
+      ) : null}
+
       <div role="status" aria-live="polite" className="sr-only" data-testid="sign-scheduled-send-live">
         {scheduleAnnouncement}
       </div>
@@ -5624,6 +5637,16 @@ export function SignEnvelopeDetailPage() {
               })}
             </DialogDescription>
           </DialogHeader>
+          <SigningOrderPreview
+            signers={signers}
+            routingMode={envelope.routingMode}
+            canEdit={canEditDraft && hasWriterRole}
+            busy={updateMetaMutation.isPending || sendMutation.isPending}
+            compact
+            testIdPrefix="sign-send-confirm-order-preview"
+            onChangeRoutingMode={(mode) => updateMetaMutation.mutate({ routingMode: mode })}
+            onMoveSigner={handleMoveSigner}
+          />
           <SignSendPreflightChecklist
             report={sendPreflightReport}
             onJumpToFix={handleJumpToSendPreflightFix}
