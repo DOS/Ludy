@@ -16,9 +16,24 @@ import {
   sanitizeClipText,
   type ClipCaptionLine,
 } from './meeting-clips.ts';
+import {
+  PARSED_LIVE_MARKER_CATEGORIES,
+  boundTextToMaxUtf16AstralSafe,
+} from './meeting-live-markers.ts';
+import type { MeetingDateRangeFilter } from './meetings-list.ts';
 
 export type ReelLocale = 'vi' | 'en';
 export type ReelMediaKind = 'video' | 'audio' | 'text';
+export const MEETING_REEL_VIEWS = ['library', 'player'] as const;
+export type MeetingReelView = (typeof MEETING_REEL_VIEWS)[number];
+export const MEETING_REEL_CLIP_KIND_FILTERS = [
+  'all',
+  ...PARSED_LIVE_MARKER_CATEGORIES,
+  'highlight',
+] as const;
+export type MeetingReelClipKindFilter = (typeof MEETING_REEL_CLIP_KIND_FILTERS)[number];
+export const MEETING_REEL_DATE_RANGES = ['all', '7d', '30d', 'this_month'] as const;
+export type MeetingReelDateRange = MeetingDateRangeFilter;
 
 export const REEL_FORBIDDEN_PARAMS = ['ticket', 'token', 'sig', 'auth'] as const;
 
@@ -26,6 +41,7 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const SAFE_ORG_SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
 const EN_LOCALE_RE = /^en(?:-|$)/i;
 const UNSAFE_URL_CHARS_RE = /[\p{Cc}\p{Cf}\p{Cs}\u2028\u2029]/gu;
+const REEL_SEARCH_QUERY_MAX_CHARS = 200;
 
 export interface MeetingReelSearch {
   targetKind?: HighlightReelTargetKind | undefined;
@@ -33,6 +49,10 @@ export interface MeetingReelSearch {
   meetingIds?: string | undefined;
   mine?: boolean | undefined;
   clip?: string | undefined;
+  view?: MeetingReelView | undefined;
+  kind?: MeetingReelClipKindFilter | undefined;
+  range?: MeetingReelDateRange | undefined;
+  q?: string | undefined;
 }
 
 export interface MeetingReelCopy {
@@ -211,6 +231,42 @@ function isReelTargetKind(raw: unknown): raw is HighlightReelTargetKind {
   return typeof raw === 'string' && (HIGHLIGHT_REEL_TARGET_KINDS as readonly string[]).includes(raw);
 }
 
+function isReelView(raw: unknown): raw is MeetingReelView {
+  return typeof raw === 'string' && (MEETING_REEL_VIEWS as readonly string[]).includes(raw);
+}
+
+function isReelClipKind(raw: unknown): raw is Exclude<MeetingReelClipKindFilter, 'all'> {
+  return (
+    typeof raw === 'string' &&
+    raw !== 'all' &&
+    (MEETING_REEL_CLIP_KIND_FILTERS as readonly string[]).includes(raw)
+  );
+}
+
+function isReelDateRange(raw: unknown): raw is Exclude<MeetingReelDateRange, 'all'> {
+  return (
+    typeof raw === 'string' &&
+    raw !== 'all' &&
+    (MEETING_REEL_DATE_RANGES as readonly string[]).includes(raw)
+  );
+}
+
+function sanitizeReelQueryParam(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const cleaned = boundTextToMaxUtf16AstralSafe(
+    sanitizeClipText(raw),
+    REEL_SEARCH_QUERY_MAX_CHARS,
+  ).trim();
+  return cleaned !== '' ? cleaned : null;
+}
+
+/** Resolves the active Highlight Reel view mode: defaults to `'library'` unless `?clip=` is present (`'player'`). */
+export function resolveMeetingReelView(search: MeetingReelSearch | null | undefined): MeetingReelView {
+  if (search?.view === 'library') return 'library';
+  if (search?.view === 'player') return 'player';
+  return typeof search?.clip === 'string' && search.clip.trim() !== '' ? 'player' : 'library';
+}
+
 /** Parses and deduplicates up to 50 UUIDs from a comma-separated string or array. */
 export function parseReelMeetingIds(raw: unknown): string[] {
   const parts: string[] = [];
@@ -265,6 +321,23 @@ export function parseMeetingReelSearch(raw: Record<string, unknown> | null | und
   const clip = normalizeUuid(raw.clip);
   if (clip !== null) {
     result.clip = clip;
+  }
+
+  if (isReelView(raw.view)) {
+    result.view = raw.view;
+  }
+
+  if (isReelClipKind(raw.kind)) {
+    result.kind = raw.kind;
+  }
+
+  if (isReelDateRange(raw.range)) {
+    result.range = raw.range;
+  }
+
+  const q = sanitizeReelQueryParam(raw.q);
+  if (q !== null) {
+    result.q = q;
   }
 
   return result;
@@ -355,6 +428,18 @@ export function buildInternalReelUrl(options: {
   }
   if (normalized.clip) {
     params.set('clip', normalized.clip);
+  }
+  if (normalized.view) {
+    params.set('view', normalized.view);
+  }
+  if (normalized.kind && normalized.kind !== 'all') {
+    params.set('kind', normalized.kind);
+  }
+  if (normalized.range && normalized.range !== 'all') {
+    params.set('range', normalized.range);
+  }
+  if (normalized.q) {
+    params.set('q', normalized.q);
   }
   for (const forbidden of REEL_FORBIDDEN_PARAMS) {
     params.delete(forbidden);
