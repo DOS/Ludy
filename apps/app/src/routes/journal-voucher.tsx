@@ -1,4 +1,4 @@
-import { keepPreviousData, useMutation, useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { Fragment, useEffect, useId, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
@@ -31,6 +31,7 @@ import {
   journalLineProblem,
   journalVoucherProblem,
   planJournalAutoBalance,
+  type JournalBalanceSide,
   type JournalCopy,
 } from '../lib/journal-voucher.ts';
 import { journalAdvancePartyIds } from '../lib/staff-advances.ts';
@@ -81,7 +82,9 @@ export function JournalVoucherFormPanel({ slug, onClose, copyFrom }: { slug: str
   const entity = useChosenEntity();
   const scopeKey = `${slug}\u0000${entity.legalEntityId ?? ''}`;
   const defaultDate = defaultJournalVoucherDate({ isGlobalOrg });
-  const [seenScopeKey, setSeenScopeKey] = useState(scopeKey);
+  const [seenSlug, setSeenSlug] = useState(slug);
+  const [seenEntityReady, setSeenEntityReady] = useState(entity.ready);
+  const [seenEntityId, setSeenEntityId] = useState(entity.legalEntityId);
   const [seenIsGlobalOrg, setSeenIsGlobalOrg] = useState(isGlobalOrg);
   const [date, setDate] = useState(() => copyFrom?.date ?? defaultDate);
   const [dateDirty, setDateDirty] = useState(() => Boolean(copyFrom?.date));
@@ -102,16 +105,25 @@ export function JournalVoucherFormPanel({ slug, onClose, copyFrom }: { slug: str
   const [details, setDetails] = useState(() => Boolean(copyFrom?.lines.some((l) => Boolean(l.memo))));
   // Lines whose amounts the user left with something typed: their problem shows under them before the submit (#1515).
   const [checked, setChecked] = useState<ReadonlySet<string>>(() => new Set());
-  const [autoBalanceNotice, setAutoBalanceNotice] = useState('');
+  const [autoBalanceNotice, setAutoBalanceNotice] = useState<{
+    canonicalAmount: string;
+    side: JournalBalanceSide;
+    line: string;
+  } | null>(null);
   const [submittedScopeKey, setSubmittedScopeKey] = useState<string | null>(null);
   const ids = useId();
   // One key per form: a retry of the same request returns the same proposal.
   const [idempotencyKey, setIdempotencyKey] = useState(() => crypto.randomUUID());
 
-  // Synchronously clear draft state whenever org slug or legal entity switches so stale lines can never be
-  // submitted to another tenant or branch. Also align untouched default dates once org pack settles as Global.
-  if (seenScopeKey !== scopeKey) {
-    setSeenScopeKey(scopeKey);
+  // Synchronously clear draft state whenever org slug switches or legalEntityId changes after initial entity
+  // settlement, so stale lines can never be submitted to another tenant or branch while initial ready:false->true
+  // settlement for the same slug preserves copyFrom pre-fill.
+  const slugChanged = seenSlug !== slug;
+  const entitySwitched = seenEntityReady && seenEntityId !== entity.legalEntityId;
+  if (slugChanged || entitySwitched) {
+    setSeenSlug(slug);
+    setSeenEntityReady(entity.ready);
+    setSeenEntityId(entity.legalEntityId);
     setSeenIsGlobalOrg(isGlobalOrg);
     setDate(defaultDate);
     setDateDirty(false);
@@ -120,13 +132,19 @@ export function JournalVoucherFormPanel({ slug, onClose, copyFrom }: { slug: str
     setDetails(false);
     setTouched(false);
     setChecked(new Set());
-    setAutoBalanceNotice('');
+    setAutoBalanceNotice(null);
     setSubmittedScopeKey(null);
     setIdempotencyKey(crypto.randomUUID());
-  } else if (seenIsGlobalOrg !== isGlobalOrg) {
-    setSeenIsGlobalOrg(isGlobalOrg);
-    if (!dateDirty) {
-      setDate(defaultDate);
+  } else {
+    if (!seenEntityReady && entity.ready) {
+      setSeenEntityReady(true);
+      setSeenEntityId(entity.legalEntityId);
+    }
+    if (seenIsGlobalOrg !== isGlobalOrg) {
+      setSeenIsGlobalOrg(isGlobalOrg);
+      if (!dateDirty) {
+        setDate(defaultDate);
+      }
     }
   }
 
@@ -137,14 +155,12 @@ export function JournalVoucherFormPanel({ slug, onClose, copyFrom }: { slug: str
       input: { legalEntityId: entity.legalEntityId, date: effectiveDate },
     }),
     enabled: canQueryTenant,
-    placeholderData: keepPreviousData,
   });
   const accounts = useQuery({
     ...orpc.accounts.list.queryOptions({
       input: { legalEntityId: entity.legalEntityId, date: effectiveDate },
     }),
     enabled: canQueryTenant,
-    placeholderData: keepPreviousData,
   });
   const parties = useQuery({
     ...orpc.parties.list.queryOptions({ input: { all: true } }),
@@ -152,8 +168,9 @@ export function JournalVoucherFormPanel({ slug, onClose, copyFrom }: { slug: str
   });
   // Reformat line amounts when UI locale switches mid-edit so decimal vs thousands separators never flip (#11702, #12342).
   useEffect(() => {
-    setLines((current) =>
-      current.map((l) => {
+    setLines((current) => {
+      if (current.every((l) => l.amountLocale === locale)) return current;
+      return current.map((l) => {
         if (l.amountLocale === locale) return l;
         const nextDebit = reformatVoucherLineAmount(l.debit, l.amountLocale, locale, bookCurrency);
         const nextCredit = reformatVoucherLineAmount(l.credit, l.amountLocale, locale, bookCurrency);
@@ -163,8 +180,8 @@ export function JournalVoucherFormPanel({ slug, onClose, copyFrom }: { slug: str
           credit: nextCredit.amount,
           amountLocale: nextDebit.amountLocale === locale && nextCredit.amountLocale === locale ? locale : l.amountLocale,
         };
-      }),
-    );
+      });
+    });
   }, [locale, bookCurrency]);
   const request = useMutation(orpc.inbox.request.mutationOptions({ onSettled: () => void queryClient.invalidateQueries() }));
   const { reset: resetRequest } = request;
@@ -190,7 +207,9 @@ export function JournalVoucherFormPanel({ slug, onClose, copyFrom }: { slug: str
   const problem = journalFormProblem(form, bookCurrency, locale, chartRegime);
   const imbalance = journalImbalance(form.lines, bookCurrency, locale);
   const autoBalancePlan = orgMatchesSlug ? planJournalAutoBalance(form.lines, bookCurrency, locale) : null;
-  const advancePartyIds = orgMatchesSlug ? journalAdvancePartyIds(form.lines, activeParties) : [];
+  const advancePartyIds = orgMatchesSlug
+    ? journalAdvancePartyIds(form.lines, activeParties, { regime: chartRegime, currency: bookCurrency })
+    : [];
   const activeRequestError = orgMatchesSlug && submittedScopeKey === scopeKey ? request.error : null;
   const activeRequestData = orgMatchesSlug && submittedScopeKey === scopeKey ? request.data : null;
   const isSubmittingCurrentScope = request.isPending && submittedScopeKey === scopeKey;
@@ -213,13 +232,11 @@ export function JournalVoucherFormPanel({ slug, onClose, copyFrom }: { slug: str
     if (targetLine) {
       check(targetLine.key, false);
     }
-    setAutoBalanceNotice(
-      t('autoBalance.filled', {
-        amount: f.money(applied.plan.canonicalAmount, bookCurrency),
-        side: applied.plan.side === 'debit' ? t('debit') : t('credit'),
-        line: String(applied.plan.targetIndex + 1),
-      }),
-    );
+    setAutoBalanceNotice({
+      canonicalAmount: applied.plan.canonicalAmount,
+      side: applied.plan.side,
+      line: String(applied.plan.targetIndex + 1),
+    });
   };
   // Each problem sits under the field or the line it is about; only the count of lines and the totals stay below them.
   const descriptionId = `${ids}-description`;
@@ -248,7 +265,7 @@ export function JournalVoucherFormPanel({ slug, onClose, copyFrom }: { slug: str
                 setDetails(false);
                 setTouched(false);
                 setChecked(new Set());
-                setAutoBalanceNotice('');
+                setAutoBalanceNotice(null);
               }}
             >
               {t('another')}
@@ -364,12 +381,25 @@ export function JournalVoucherFormPanel({ slug, onClose, copyFrom }: { slug: str
                       </NativeSelectOption>
                     ))}
                   </NativeSelect>
-                  <PartyCombobox
-                    value={l.partyId}
-                    noneLabel={needsParty(account(l), chartRegime) ? t('chooseParty') : t('noParty')}
-                    inputProps={{ ...linked(lineProblem === 'party'), 'aria-label': t('lineParty', { line }), className: 'min-h-11 md:min-h-8 pointer-coarse:min-h-11' }}
-                    onChange={(partyId) => setLine(l.key, { partyId })}
-                  />
+                  {orgMatchesSlug ? (
+                    <PartyCombobox
+                      key={scopeKey}
+                      value={l.partyId}
+                      noneLabel={needsParty(account(l), chartRegime) ? t('chooseParty') : t('noParty')}
+                      inputProps={{ ...linked(lineProblem === 'party'), 'aria-label': t('lineParty', { line }), className: 'min-h-11 md:min-h-8 pointer-coarse:min-h-11' }}
+                      onChange={(partyId) => setLine(l.key, { partyId })}
+                    />
+                  ) : (
+                    <Input
+                      readOnly
+                      disabled
+                      data-testid="journal-voucher-party-locked"
+                      aria-label={t('lineParty', { line })}
+                      placeholder={t('noParty')}
+                      value=""
+                      className="mt-1 w-full min-h-11 md:min-h-8 pointer-coarse:min-h-11"
+                    />
+                  )}
                   <AmountInput
                     {...linked(amountInvalid)}
                     currency={bookCurrency}
@@ -379,7 +409,7 @@ export function JournalVoucherFormPanel({ slug, onClose, copyFrom }: { slug: str
                     onChange={(debit) => {
                       setLine(l.key, { debit, amountLocale: locale });
                       check(l.key, false);
-                      setAutoBalanceNotice('');
+                      setAutoBalanceNotice(null);
                     }}
                     onBlur={(e) => e.target.value.trim() && check(l.key, true)}
                     className="w-full min-h-11 text-right tabular-nums md:min-h-8 pointer-coarse:min-h-11"
@@ -393,7 +423,7 @@ export function JournalVoucherFormPanel({ slug, onClose, copyFrom }: { slug: str
                     onChange={(credit) => {
                       setLine(l.key, { credit, amountLocale: locale });
                       check(l.key, false);
-                      setAutoBalanceNotice('');
+                      setAutoBalanceNotice(null);
                     }}
                     onBlur={(e) => e.target.value.trim() && check(l.key, true)}
                     className="w-full min-h-11 text-right tabular-nums md:min-h-8 pointer-coarse:min-h-11"
@@ -419,7 +449,7 @@ export function JournalVoucherFormPanel({ slug, onClose, copyFrom }: { slug: str
                       aria-label={t('removeLine', { line })}
                       onClick={() => {
                         setLines((current) => current.filter((x) => x.key !== l.key));
-                        setAutoBalanceNotice('');
+                        setAutoBalanceNotice(null);
                       }}
                     >
                       ✕
@@ -439,7 +469,7 @@ export function JournalVoucherFormPanel({ slug, onClose, copyFrom }: { slug: str
             disabled={lines.length >= JOURNAL_VOUCHER_MAX_LINES}
             onClick={() => {
               setLines((current) => [...current, newLine(locale)]);
-              setAutoBalanceNotice('');
+              setAutoBalanceNotice(null);
             }}
           >
             {t('addLine')}
@@ -467,7 +497,7 @@ export function JournalVoucherFormPanel({ slug, onClose, copyFrom }: { slug: str
                 variant="outline"
                 size="sm"
                 data-testid="journal-voucher-auto-balance"
-                className="min-h-11 max-w-full whitespace-normal text-left md:min-h-8 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring"
+                className="h-auto min-h-11 max-w-full whitespace-normal py-1.5 text-left md:min-h-8 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring"
                 disabled={!orgMatchesSlug || autoBalancePlan === null}
                 aria-label={
                   autoBalancePlan
@@ -488,7 +518,11 @@ export function JournalVoucherFormPanel({ slug, onClose, copyFrom }: { slug: str
         <div role="status" aria-live="polite" className="empty:hidden">
           {autoBalanceNotice ? (
             <p data-testid="journal-voucher-auto-balance-notice" className="mt-1.5 text-xs text-subtle-foreground tabular-nums">
-              {autoBalanceNotice}
+              {t('autoBalance.filled', {
+                amount: f.money(autoBalanceNotice.canonicalAmount, bookCurrency),
+                side: autoBalanceNotice.side === 'debit' ? t('debit') : t('credit'),
+                line: autoBalanceNotice.line,
+              })}
             </p>
           ) : null}
         </div>

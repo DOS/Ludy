@@ -426,6 +426,8 @@ describe('Pure journal voucher decimal.js imbalance, auto-balance, and Global da
     expect(planJournalAutoBalance(overflow, 'VND', 'vi')).toBeNull();
     expect(formatJournalInputAmount('12.50', 'USD', 'vi')).toBe('12,5');
     expect(formatJournalInputAmount('12.50', 'USD', 'en')).toBe('12.5');
+    expect(formatJournalInputAmount('not-a-number', 'USD', 'en')).toBe('');
+    expect(formatJournalInputAmount('Infinity', 'USD', 'en')).toBe('');
   });
 
   it('uses local calendar ISO date for Global orgs and preserves vietnamToday() for VN orgs', () => {
@@ -472,6 +474,7 @@ describe('Mounted JournalVoucherFormPanel hardening, Global date parity, and 1-c
       locale?: 'en' | 'vi';
       currency?: string;
       copyFrom?: JournalCopy;
+      mountKey?: string;
     },
   ): Promise<void> {
     const locale = options.locale ?? 'en';
@@ -484,6 +487,7 @@ describe('Mounted JournalVoucherFormPanel hardening, Global date parity, and 1-c
             <OrgCurrencyProvider currency={currency}>
               <IntlProvider locale={locale} messages={catalog(locale)} timeZone="Asia/Ho_Chi_Minh">
                 <JournalVoucherFormPanel
+                  key={options.mountKey ?? 'shared-panel'}
                   slug={options.slug}
                   onClose={() => undefined}
                   {...(options.copyFrom ? { copyFrom: options.copyFrom } : {})}
@@ -519,7 +523,12 @@ describe('Mounted JournalVoucherFormPanel hardening, Global date parity, and 1-c
     expect(state.calledEndpoints).not.toContain('booksRegime.effective');
     expect(state.calledEndpoints).not.toContain('accounts.list');
     expect(state.calledEndpoints).not.toContain('parties.list');
+    expect(state.calledEndpoints).not.toContain('parties.pick');
     expect(state.calledEndpoints).not.toContain('financeStaffAdvances.get');
+
+    // PartyCombobox is NOT mounted when orgMatchesSlug is false (renders locked fallback input instead).
+    expect(container.querySelectorAll('[data-testid="journal-voucher-party-input"]')).toHaveLength(0);
+    expect(container.querySelectorAll('[data-testid="journal-voucher-party-locked"]')).toHaveLength(2);
 
     const submitBtn = container.querySelector('button[type="submit"]');
     expect(submitBtn?.disabled).toBe(true);
@@ -649,7 +658,7 @@ describe('Mounted JournalVoucherFormPanel hardening, Global date parity, and 1-c
     state.org = { slug: 'acme-us', role: 'owner', localizationPack: 'global', baseCurrency: 'USD' };
     state.accounts = GLOBAL_ACCOUNTS;
     state.regime = 'us_gaap';
-    await mountPanel(container, root, { slug: 'acme-us', locale: 'en', currency: 'USD' });
+    await mountPanel(container, root, { slug: 'acme-us', locale: 'en', currency: 'USD', mountKey: 'date-global' });
     expect(container.querySelector('[data-testid="journal-voucher-date-input"]')!.value).toBe(localCalendarIsoDate(fixedNow));
 
     // 2. VN org keeps vietnamToday() (2026-12-26 at 17:30Z).
@@ -657,28 +666,41 @@ describe('Mounted JournalVoucherFormPanel hardening, Global date parity, and 1-c
     state.org = { slug: 'acme-vn', role: 'owner', localizationPack: 'vn', baseCurrency: 'VND' };
     state.accounts = VN_ACCOUNTS;
     state.regime = 'tt133';
-    await mountPanel(container, root, { slug: 'acme-vn', locale: 'vi', currency: 'VND' });
+    await mountPanel(container, root, { slug: 'acme-vn', locale: 'vi', currency: 'VND', mountKey: 'date-vn' });
     expect(container.querySelector('[data-testid="journal-voucher-date-input"]')!.value).toBe('2026-12-26');
 
-    // 3. Explicit copyFrom.date is preserved even when org is Global.
+    // 3. Explicit copyFrom.date is preserved even when org is Global and initial entity settles ready:false -> true.
     state.qc.clear();
+    state.entity = { ready: false, legalEntityId: undefined, entities: [] };
     state.org = { slug: 'acme-gb', role: 'owner', localizationPack: 'global', baseCurrency: 'GBP' };
     state.accounts = GLOBAL_ACCOUNTS;
     state.regime = 'uk_gaap';
+    const gbCopy: JournalCopy = {
+      description: 'Prior period accrual',
+      date: '2026-10-31',
+      lines: [
+        { account: '6200', debit: '50.00', credit: '' },
+        { account: '1000', debit: '', credit: '50.00' },
+      ],
+    };
     await mountPanel(container, root, {
       slug: 'acme-gb',
       locale: 'en',
       currency: 'GBP',
-      copyFrom: {
-        description: 'Prior period accrual',
-        date: '2026-10-31',
-        lines: [
-          { account: '6200', debit: '50.00', credit: '' },
-          { account: '1000', debit: '', credit: '50.00' },
-        ],
-      },
+      copyFrom: gbCopy,
+      mountKey: 'date-gb-copy',
+    });
+    // Settle initial entity for the same slug: copyFrom date & description must NOT be wiped.
+    state.entity = { ready: true, legalEntityId: ENTITY_A, entities: [] };
+    await mountPanel(container, root, {
+      slug: 'acme-gb',
+      locale: 'en',
+      currency: 'GBP',
+      copyFrom: gbCopy,
+      mountKey: 'date-gb-copy',
     });
     expect(container.querySelector('[data-testid="journal-voucher-date-input"]')!.value).toBe('2026-10-31');
+    expect(container.querySelector('input[required]')!.value).toBe('Prior period accrual');
   });
 
   it('shows exact decimal.js imbalance badge and 1-click auto-balance across VND (0dp), USD (2dp), and KWD (3dp) without auto-submitting, honoring WCAG 2.5.3', async () => {
@@ -691,7 +713,7 @@ describe('Mounted JournalVoucherFormPanel hardening, Global date parity, and 1-c
     state.org = { slug: 'acme-vn', role: 'owner', localizationPack: 'vn', baseCurrency: 'VND' };
     state.accounts = VN_ACCOUNTS;
     state.regime = 'tt133';
-    await mountPanel(container, root, { slug: 'acme-vn', locale: 'vi', currency: 'VND' });
+    await mountPanel(container, root, { slug: 'acme-vn', locale: 'vi', currency: 'VND', mountKey: 'ab-vnd' });
 
     await act(async () => {
       setInputValue(container.querySelectorAll('input[placeholder="Nợ"]')[0]!, '1.500.000');
@@ -722,7 +744,7 @@ describe('Mounted JournalVoucherFormPanel hardening, Global date parity, and 1-c
     state.org = { slug: 'acme-us', role: 'owner', localizationPack: 'global', baseCurrency: 'USD' };
     state.accounts = GLOBAL_ACCOUNTS;
     state.regime = 'us_gaap';
-    await mountPanel(container, root, { slug: 'acme-us', locale: 'en', currency: 'USD' });
+    await mountPanel(container, root, { slug: 'acme-us', locale: 'en', currency: 'USD', mountKey: 'ab-usd' });
 
     await act(async () => {
       setInputValue(container.querySelector('input[required]')!, 'Split office expense');
@@ -765,7 +787,7 @@ describe('Mounted JournalVoucherFormPanel hardening, Global date parity, and 1-c
     state.org = { slug: 'acme-kw', role: 'owner', localizationPack: 'global', baseCurrency: 'KWD' };
     state.accounts = GLOBAL_ACCOUNTS;
     state.regime = 'ifrs_sme';
-    await mountPanel(container, root, { slug: 'acme-kw', locale: 'vi', currency: 'KWD' });
+    await mountPanel(container, root, { slug: 'acme-kw', locale: 'vi', currency: 'KWD', mountKey: 'ab-kwd' });
 
     await act(async () => {
       setInputValue(container.querySelector('input[required]')!, 'Chi phí ngân hàng KWD');

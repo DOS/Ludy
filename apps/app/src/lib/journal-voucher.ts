@@ -126,14 +126,20 @@ export function defaultJournalVoucherDate(options?: { isGlobalOrg?: boolean | un
   return vietnamToday(now);
 }
 
-// Formats a canonical decimal string for AmountInput in the active locale and book currency.
+// Formats a canonical decimal string for AmountInput in the active locale and book currency; returns "" on malformed input.
 export function formatJournalInputAmount(canonicalAmount: string, currency = 'VND', locale: Locale = 'vi'): string {
   const trimmed = canonicalAmount.trim();
   if (!trimmed) return '';
-  const minor = journalCurrencyMinorUnits(currency);
-  const quantized = new Decimal(trimmed).toDecimalPlaces(minor, Decimal.ROUND_HALF_UP);
-  const canonical = plainDecimal(quantized);
-  return minor > 0 ? showDecimal(canonical, locale) : canonical;
+  try {
+    const parsed = new Decimal(trimmed);
+    if (!parsed.isFinite()) return '';
+    const minor = journalCurrencyMinorUnits(currency);
+    const quantized = parsed.toDecimalPlaces(minor, Decimal.ROUND_HALF_UP);
+    const canonical = plainDecimal(quantized);
+    return minor > 0 ? showDecimal(canonical, locale) : canonical;
+  } catch {
+    return '';
+  }
 }
 
 // Exact decimal.js imbalance (Debit - Credit), quantized via CURRENCY_MINOR_UNITS with -0 normalized to "0".
