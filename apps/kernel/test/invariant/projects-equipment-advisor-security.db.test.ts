@@ -763,13 +763,21 @@ suite(
         query(orgId, member.userId, 'notes.note.get', { noteId: noteRes.noteId }),
       ).rejects.toMatchObject({ status: 404 });
 
-      const memberNotes = await query<Array<{ id: string }>>(
+      const memberMineNotes = await query<Array<{ id: string }>>(
         orgId,
         member.userId,
         'notes.note.list',
-        { view: 'all' },
+        { view: 'mine' },
       );
-      expect(memberNotes.some((n) => n.id === noteRes.noteId)).toBe(false);
+      const memberSharedNotes = await query<Array<{ id: string }>>(
+        orgId,
+        member.userId,
+        'notes.note.list',
+        { view: 'shared' },
+      );
+      expect(
+        [...memberMineNotes, ...memberSharedNotes].some((n) => n.id === noteRes.noteId),
+      ).toBe(false);
 
       await withAdmin(async (c) => {
         const noteRow = await c.query(

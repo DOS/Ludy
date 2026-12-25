@@ -392,7 +392,7 @@ suite(
                   'EQC-DMG (EQ-DMG-02) trả hỏng chưa có ảnh minh chứng và chưa ghi chi phí thuê.',
                 ],
                 auditChecklistDraft:
-                  'Danh mục kiểm kê thiết bị: 1. Thu hồi EQC-OVERDUE. 2. Kiểm tra hư hỏng EQC-DMG. 3. Rà soát bảo trì EQ-MNT-03.',
+                  'Danh mục kiểm kê thiết bị: thu hồi EQC-OVERDUE, kiểm tra hư hỏng EQC-DMG và rà soát bảo trì EQ-MNT-03 trước khi quản lý quyết định.',
                 proposals: aiInput.deterministicProposals.map((p) => ({
                   kind: p.kind,
                   priority: p.priority,
