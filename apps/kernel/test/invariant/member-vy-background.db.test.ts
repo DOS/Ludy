@@ -115,13 +115,33 @@ const OPT_IN_MEETINGS_CATALOG: Record<
 // ctx_position_id, ctx_run_id, ctx_run_tainted) are excluded, and the 4 MCP helpers pinned in mcp-grant-read.db.test.ts and
 // mcp-engage-write.db.test.ts (ctx_mcp_member_id, conversation_access_mcp_member, ctx_mcp_engage_write, ctx_mcp_notes_draft_write) are excluded only on the exact
 // policies pinned to use them (calls from other policies, wrappers, or views are flagged).
-const COMPANY_READ_POLICIES = [
+type CompanyReadPolicyEntry = {
+  t: string;
+  n: string;
+  allowRoleList: boolean;
+};
+type PendingCompanyReadPolicyEntry = CompanyReadPolicyEntry & {
+  expires: string;
+};
+const COMPANY_READ_POLICIES: readonly CompanyReadPolicyEntry[] = [
   { t: "ludy_kernel.conversation", n: "conversation_scope_read", allowRoleList: false },
   { t: "ludy_kernel.conversation_message", n: "conversation_message_scope_read", allowRoleList: false },
   { t: "ludy_meetings.action_item", n: "action_item_read", allowRoleList: false },
   { t: "ludy_meetings.meeting", n: "meeting_read", allowRoleList: true },
   { t: "ludy_meetings.meeting_result", n: "meeting_result_read", allowRoleList: false },
-] as const;
+];
+// Two-step pending company-read policies for tables whose Step 0 registration precedes their migration:
+// skipped while absent (to_regclass(...) IS NULL), and strictly enforced once the table exists (graduated into COMPANY_READ_POLICIES in Step 1).
+const PENDING_COMPANY_READ_POLICIES: readonly PendingCompanyReadPolicyEntry[] = [
+  { t: "ludy_kernel.conversation_comment_log", n: "conversation_comment_log_select", allowRoleList: false, expires: "2027-07-31" },
+  { t: "ludy_kernel.conversation_comment_opt_out", n: "conversation_comment_opt_out_select", allowRoleList: false, expires: "2027-07-31" },
+  { t: "ludy_kernel.conversation_comment_rule", n: "conversation_comment_rule_select", allowRoleList: false, expires: "2027-07-31" },
+  { t: "ludy_kernel.conversation_comment_suggestion", n: "conversation_comment_suggestion_select", allowRoleList: false, expires: "2027-07-31" },
+];
+const ALL_COMPANY_READ_POLICIES: readonly CompanyReadPolicyEntry[] = [
+  ...COMPANY_READ_POLICIES,
+  ...PENDING_COMPANY_READ_POLICIES,
+];
 type McpSealedClosedPolicyEntry = {
   t: string;
   n: string;
@@ -821,7 +841,7 @@ function readsSealedMember(
       const viewHit = hasPolicyViewHit(p, taintedViews);
       const canonT = p.t;
       const briefingOk = isAllowedBriefingPolicy(canonT, p, briefingAllowedTables);
-      const allow = COMPANY_READ_POLICIES.find((entry) => entry.t === canonT && entry.n === p.n);
+      const allow = ALL_COMPANY_READ_POLICIES.find((entry) => entry.t === canonT && entry.n === p.n);
       if (allow) {
         const extraFnHit = (p.taintedFnDeps ?? []).some(
           (fn) =>
@@ -873,7 +893,7 @@ function hasForbiddenSealedRead(
   const canonT = p.t;
   const isMemberPolicy = expectedMemberPolicyKeys.has(`${canonT}.${p.n}`);
   const briefingOk = isAllowedBriefingPolicy(canonT, p, briefingAllowedTables);
-  const allow = COMPANY_READ_POLICIES.find((entry) => entry.t === canonT && entry.n === p.n);
+  const allow = ALL_COMPANY_READ_POLICIES.find((entry) => entry.t === canonT && entry.n === p.n);
   if (allow) {
     const extraFnHit = (p.taintedFnDeps ?? []).some((fn) => {
       if (briefingOk && fn === "ludy_kernel.ctx_briefing_user_id()") return false;
@@ -2200,12 +2220,6 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         `${helper.name} must not read ctx_acting_user_id or ctx_verified`,
       ).not.toMatch(/ctx_acting_user_id|ctx_verified|'(?:crove|ludy)\.ctx/i);
     }
-    // The named company-read policies, when they exist, read the sealed kind through the one allowed comparison, once each, as restrictive read policies.
-    for (const p of found.policies.filter((x) => COMPANY_READ_POLICIES.some((entry) => entry.t === x.t && entry.n === x.n))) {
-      expect([...p.text.matchAll(KIND_COMPARE)].length, `${p.t}.${p.n}: one comparison of the sealed kind`).toBe(1);
-      expect([...p.rawText.matchAll(activeKindCompare)].length, `${p.t}.${p.n}: uses active kernel schema ${activeKernelSchema}`).toBe(1);
-      expect([p.cmd, p.perm], `${p.t}.${p.n}: a restrictive read policy`).toEqual(["r", false]);
-    }
     const activeTable = (canonTable: string) => (dbIds ? dbIds.table(canonTable) : canonTable);
     const today = new Date().toISOString().slice(0, 10);
     const resolvePendingExistingSet = async <T extends { t: string; n: string; expires?: string }>(
@@ -2234,6 +2248,25 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
       );
       return new Set(rows.filter((r) => r.exists).map((r) => r.t));
     };
+
+    const pendingCompanyReadExistingSet = await resolvePendingExistingSet(
+      "PENDING_COMPANY_READ_POLICIES",
+      PENDING_COMPANY_READ_POLICIES,
+      COMPANY_READ_POLICIES,
+    );
+    const expectedPendingCompanyRead = PENDING_COMPANY_READ_POLICIES.filter((e) => pendingCompanyReadExistingSet.has(activeTable(e.t)));
+    // The named company-read policies, when they exist, read the sealed kind through the one allowed comparison, once each, as restrictive read policies.
+    for (const p of found.policies.filter((x) => ALL_COMPANY_READ_POLICIES.some((entry) => entry.t === x.t && entry.n === x.n))) {
+      expect([...p.text.matchAll(KIND_COMPARE)].length, `${p.t}.${p.n}: one comparison of the sealed kind`).toBe(1);
+      expect([...p.rawText.matchAll(activeKindCompare)].length, `${p.t}.${p.n}: uses active kernel schema ${activeKernelSchema}`).toBe(1);
+      expect([p.cmd, p.perm], `${p.t}.${p.n}: a restrictive read policy`).toEqual(["r", false]);
+    }
+    for (const entry of expectedPendingCompanyRead) {
+      expect(
+        found.policies.some((x) => x.t === entry.t && x.n === entry.n),
+        `existing pending company-read table ${entry.t} must define ${entry.n}`,
+      ).toBe(true);
+    }
 
     const pendingMcpExistingSet = await resolvePendingExistingSet(
       "PENDING_MCP_SEALED_CLOSED_POLICIES",
@@ -2369,7 +2402,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
     // The real shape is set aside for each allowlisted policy (in both crove_* and ludy_* spellings).
     expect(readsSealedMember([{ ...meeting, text: `(${roles}) OR ${compare}` }])).toEqual([]);
     expect(readsSealedMember([{ t: "ludy_meetings.meeting", n: "meeting_read", text: `(${roles}) OR ${compareLudy}` }])).toEqual([]);
-    for (const entry of COMPANY_READ_POLICIES) {
+    for (const entry of ALL_COMPANY_READ_POLICIES) {
       if (entry.allowRoleList) continue;
       expect(readsSealedMember([{ t: entry.t, n: entry.n, text: `true OR ${compare}` }]), `${entry.t}.${entry.n}`).toEqual([]);
     }
