@@ -770,7 +770,7 @@ export async function loadProjectEquipmentSummary(
         }>`
           SELECT
             currency,
-            pg_catalog.coalesce(pg_catalog.sum(rental_total), 0)::text AS total_rental,
+            COALESCE(pg_catalog.sum(rental_total), 0)::text AS total_rental,
             pg_catalog.count(*)::text AS checkout_count
           FROM ludy_projects.project_equipment_checkouts
           WHERE org_id = ${orgId}::uuid
@@ -785,7 +785,7 @@ export async function loadProjectEquipmentSummary(
         }>`
           SELECT
             currency,
-            pg_catalog.coalesce(pg_catalog.sum(rental_total), 0)::text AS total_rental,
+            COALESCE(pg_catalog.sum(rental_total), 0)::text AS total_rental,
             pg_catalog.count(*)::text AS checkout_count
           FROM ludy_projects.project_equipment_checkouts
           WHERE org_id = ${orgId}::uuid
@@ -1631,12 +1631,15 @@ export const projectEquipmentCheckoutUpdate = defineCommand({
       input.custodianName !== undefined ? input.custodianName : existing.custodian_name;
     if (
       input.custodianMemberId !== undefined &&
-      input.custodianMemberId !== null &&
-      input.custodianName === undefined &&
-      !nextCustodianName
+      input.custodianMemberId !== existing.custodian_member_id &&
+      input.custodianName === undefined
     ) {
-      const profiles = await memberProfilesMap(ctx.trx, [input.custodianMemberId]);
-      nextCustodianName = sliceUtf16Safe(ownerDisplayName(profiles, input.custodianMemberId) ?? '', 200);
+      if (input.custodianMemberId !== null) {
+        const profiles = await memberProfilesMap(ctx.trx, [input.custodianMemberId]);
+        nextCustodianName = sliceUtf16Safe(ownerDisplayName(profiles, input.custodianMemberId) ?? '', 200);
+      } else {
+        nextCustodianName = '';
+      }
     }
 
     const nextCurrency = input.currency ?? existing.currency;
@@ -1875,11 +1878,24 @@ export const projectEquipmentCheckoutReturn = defineCommand({
       createdExpenseId = insertedExpense.id;
     }
 
+    const isDamagedOrLost = input.outcome === 'lost_damaged' || input.returnCondition === 'damaged';
+    if (input.nextAssetStatus === 'retired' && !canManageCatalogRole(ctx.role)) {
+      throw new DomainError(
+        'FORBIDDEN',
+        403,
+        'Chỉ chủ sở hữu hoặc quản trị viên công ty mới có thể chuyển thiết bị sang trạng thái ngừng sử dụng',
+      );
+    }
+    if (isDamagedOrLost && input.nextAssetStatus === 'available' && !canManageCatalogRole(ctx.role)) {
+      throw new DomainError(
+        'FORBIDDEN',
+        403,
+        'Chỉ chủ sở hữu hoặc quản trị viên công ty mới có thể mở lại trạng thái sẵn sàng cho thiết bị hư hỏng hoặc thất lạc',
+      );
+    }
+
     const nextAssetStatus =
-      input.nextAssetStatus ??
-      (input.outcome === 'lost_damaged' || input.returnCondition === 'damaged'
-        ? 'maintenance'
-        : 'available');
+      input.nextAssetStatus ?? (isDamagedOrLost ? 'maintenance' : 'available');
 
     const updatedCheckout = (await ctx.trx
       .updateTable('ludy_projects.project_equipment_checkouts')
@@ -2263,6 +2279,13 @@ export const projectEquipmentPhotoDelete = defineCommand({
         'PROJECT_EQUIPMENT_CHECKOUT_LOCKED',
         409,
         'Không thể xóa ảnh của phiếu mượn thiết bị đã hủy',
+      );
+    }
+    if (checkout.status !== 'checked_out' && !canManageCatalogRole(ctx.role)) {
+      throw new DomainError(
+        'FORBIDDEN',
+        403,
+        'Chỉ chủ sở hữu hoặc quản trị viên công ty mới có thể xóa ảnh chứng từ của phiếu đã trả',
       );
     }
 

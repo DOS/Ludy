@@ -670,6 +670,29 @@ suite('Wave 43B Slice 1 (#12912): equipment catalog, check-out/return log, renta
       'PROJECT_EQUIPMENT_EXPENSE_ZERO_TOTAL',
     );
 
+    // Non-admin project owner cannot retire an org-wide catalog asset or override damaged quarantine during return.
+    await expectErrorCode(
+      exec(orgId, pmMember.userId, 'projects.equipment_checkout.return', {
+        projectId: projectA.projectId,
+        checkoutId: checkout1.checkout.id,
+        returnedAt: '2026-12-05T08:00:00.000Z',
+        returnCondition: 'good',
+        nextAssetStatus: 'retired',
+      }),
+      'FORBIDDEN',
+    );
+    await expectErrorCode(
+      exec(orgId, pmMember.userId, 'projects.equipment_checkout.return', {
+        projectId: projectA.projectId,
+        checkoutId: checkout1.checkout.id,
+        returnedAt: '2026-12-05T08:00:00.000Z',
+        outcome: 'lost_damaged',
+        returnCondition: 'damaged',
+        nextAssetStatus: 'available',
+      }),
+      'FORBIDDEN',
+    );
+
     // Valid return after 4 days (2026-12-01 -> 2026-12-05) with recordExpense: true.
     const returned1 = zProjectEquipmentCheckoutMutateResult.parse(
       await exec<ProjectEquipmentCheckoutMutateResult>(
