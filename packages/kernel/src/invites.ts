@@ -2,7 +2,6 @@
 // person behind that email joins only by accepting, signed in with that email. Membership rows are written only by
 // definers (the org's first owner by create_or_replay_org, everyone else by invite_accept): the runtime roles hold
 // no INSERT on tenant_member.
-import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomBytes } from 'node:crypto';
 import { sql, type RawBuilder } from 'kysely';
 import { z } from 'zod';
@@ -66,8 +65,10 @@ export async function resolveSeatHardLimit(
   return hard;
 }
 
-// Per-invocation server-side handoff for seat ceiling limits resolved before opening the invite.accept DB transaction.
-const prefetchedSeatLimits = new AsyncLocalStorage<ReadonlyMap<string, number | null>>();
+// Per-invocation server-side handoff for seat ceiling limits resolved before opening the invite.accept DB transaction,
+// keyed by `${userId}:${tokenSha256}` and always cleared in `finally`. Avoids AsyncLocalStorage.run so static
+// nested-command analyzers (job-egress.test.ts) never confuse it with ctx.run().
+const prefetchedSeatLimits = new Map<string, { readonly orgId: string; readonly limit: number | null }>();
 
 function seatCeilingRefusal(limit: number, current: number, action: 'create' | 'accept'): DomainError {
   const message =
@@ -562,10 +563,10 @@ export function inviteAcceptCommand(options: InviteAcceptOptions = {}) {
         // Use the pre-fetched server-side seat limit (resolved outside any DB transaction by
         // acceptInviteWithSeatCeiling) so no outbound HTTP I/O runs while holding invite_accept's DB locks.
         // Direct executeOrgless callers fall back to resolveSeatHardLimit for defense in depth.
-        const prefetched = prefetchedSeatLimits.getStore();
+        const prefetched = prefetchedSeatLimits.get(`${userId}:${inviteTokenHash(input.token)}`);
         const seatHardLimit =
-          prefetched !== undefined && prefetched.has(ctx.orgId)
-            ? (prefetched.get(ctx.orgId) ?? null)
+          prefetched !== undefined && prefetched.orgId === ctx.orgId
+            ? prefetched.limit
             : await resolveSeatHardLimit(options.billingSnapshot, ctx.orgId);
         if (seatHardLimit !== null) {
           // Serialize concurrent accepts per org so an org downgraded below its pending invites cannot exceed
@@ -672,18 +673,23 @@ export async function acceptInviteWithSeatCeiling(
   token: string,
   billingSnapshot?: SeatCeilingSnapshotReader | undefined,
 ): Promise<AcceptedInvite> {
-  let prefetched: Map<string, number | null> | undefined;
+  const tokenKey = `${actor.userId}:${inviteTokenHash(token)}`;
+  let hasPrefetch = false;
   if (billingSnapshot) {
     const orgId = await runtime.forUser(actor, (db) =>
       lookupInviteOrgId(db, actor.userId, token, { upstream: upstreamAuth(runtime.sessionMode) }),
     );
     if (orgId) {
       const limit = await resolveSeatHardLimit(billingSnapshot, orgId);
-      prefetched = new Map([[orgId, limit]]);
+      prefetchedSeatLimits.set(tokenKey, { orgId, limit });
+      hasPrefetch = true;
     }
   }
-  const run = () => runtime.executeOrgless<AcceptedInvite>('kernel.member.invite.accept', { token }, { actor });
-  return prefetched ? prefetchedSeatLimits.run(prefetched, run) : run();
+  try {
+    return await runtime.executeOrgless<AcceptedInvite>('kernel.member.invite.accept', { token }, { actor });
+  } finally {
+    if (hasPrefetch) prefetchedSeatLimits.delete(tokenKey);
+  }
 }
 
 export interface InvitePreview {

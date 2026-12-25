@@ -40,8 +40,10 @@ suite('billing seat ceiling enforcement on PostgreSQL (#12738 Slice 1C)', () => 
   const dbName = `ludy_test_seat_ceiling_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let pool: pg.Pool;
+  let workerPool: pg.Pool;
   let db: Db;
   let runtime: Runtime;
+  let workerRuntime: Runtime;
   const snapshotsByOrg = new Map<string, SeatCeilingSnapshotResult>();
   let snapshotObserver: ((orgId: string) => Promise<void> | void) | null = null;
   const billingSnapshot: SeatCeilingSnapshotReader = async (orgId) => {
@@ -57,7 +59,7 @@ suite('billing seat ceiling enforcement on PostgreSQL (#12738 Slice 1C)', () => 
     sessionId: '3c1f0b7e-5a2d-4e9f-8b61-0d4c2a7e9f15',
     mfaAt: Math.floor(Date.now() / 1000),
   });
-  const asSystem = { type: 'system' as const, job: 'seat-ceiling-test' };
+  const asSystem = { type: 'system' as const, component: 'seat-ceiling-test' };
 
   async function admin<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
     const client = new pg.Client({ connectionString: adminUrl });
@@ -129,6 +131,10 @@ suite('billing seat ceiling enforcement on PostgreSQL (#12738 Slice 1C)', () => 
     appUrl.username = 'ludy_app';
     appUrl.password = 'test-app-pw';
     pool = createPool({ connectionString: appUrl.toString(), max: 16 });
+    const workerUrl = new URL(adminUrl);
+    workerUrl.username = 'ludy_worker';
+    workerUrl.password = 'test-worker-pw';
+    workerPool = createPool({ connectionString: workerUrl.toString(), max: 4 });
     db = createDb(pool);
     const queries = kernelQueries({ inboundDomain: null });
     runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
@@ -137,9 +143,16 @@ suite('billing seat ceiling enforcement on PostgreSQL (#12738 Slice 1C)', () => 
       }),
       queries,
     });
+    workerRuntime = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS }).register({
+      commands: buildKernelCommands({
+        billingSnapshot,
+      }),
+      queries,
+    });
   });
 
   afterAll(async () => {
+    await workerPool?.end();
     await pool?.end();
     if (!ADMIN) return;
     const root = new pg.Client({ connectionString: ADMIN });
@@ -259,7 +272,7 @@ suite('billing seat ceiling enforcement on PostgreSQL (#12738 Slice 1C)', () => 
     );
 
     // User deactivation audit stays unrestricted while over ceiling.
-    await runtime.execute(
+    await workerRuntime.execute(
       'kernel.user.status_note',
       { userId: member1.id, disabled: true, changed: true, code: 'request' },
       { actor: asSystem, orgId },

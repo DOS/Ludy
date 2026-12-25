@@ -199,7 +199,6 @@ import {
   sessionOrgs,
   syncUserExternalOrgs,
   upstreamAuth,
-  type AcceptedInvite,
   type SeatCeilingSnapshotReader,
   type BulkApproveResult,
   type ChannelConnectInput,
