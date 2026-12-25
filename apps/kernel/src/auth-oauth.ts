@@ -46,10 +46,14 @@ interface OauthSettings {
   AUTH_OAUTH_PROVIDERS: readonly string[];
 }
 
+function hasControlChar(value: string): boolean {
+  return [...value].some((c) => c.charCodeAt(0) < 0x20 || c.charCodeAt(0) === 0x7f);
+}
+
 // Public URL the browser navigates to after a local sign-out in AUTH_SIGN_IN=oauth mode (#12672).
 // Must be https (http allowed only for localhost/127.0.0.1/[::1] in local dev), with no credentials or fragment.
 export function checkPostLogoutUrl(raw: string): string | null {
-  if (raw.length > 2048 || /[\u0000-\u001f\u007f]/.test(raw)) {
+  if (raw.length > 2048 || hasControlChar(raw)) {
     return 'AUTH_SIGN_IN=oauth: AUTH_POST_LOGOUT_URL must be a valid URL without control characters';
   }
   let url: URL;

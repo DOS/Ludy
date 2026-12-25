@@ -289,7 +289,7 @@ export function resolvePostLogoutUrl(
   const raw = config.oauthSignIn?.postLogoutUrl;
   if (typeof raw !== 'string') return null;
   const trimmed = raw.trim();
-  if (trimmed === '' || trimmed.length > 2048 || /[\u0000-\u001f\u007f]/.test(trimmed)) return null;
+  if (trimmed === '' || trimmed.length > 2048 || [...trimmed].some((c) => c.charCodeAt(0) < 0x20 || c.charCodeAt(0) === 0x7f)) return null;
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && POST_LOGOUT_LOCAL_HOSTS.has(parsed.hostname))) {

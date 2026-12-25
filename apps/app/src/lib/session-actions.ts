@@ -85,7 +85,9 @@ export async function signOut(
   // and the upload still has the session it needs. If the upload fails the copy stays on the device and is offered again.
   await stopAndSave({ quiet: true });
   if (!options.keepInvite) forgetInvite();
-  const postLogoutUrl = resolvePostLogoutUrl(currentConfig(), options);
+  const isolated = (options.isIsolated ?? isInPersonCeremonyIsolated)();
+  // Isolated in-person ceremony tabs (/-/sign?in_person=1, #4278/#4394) stay isolated and never redirect externally.
+  const postLogoutUrl = isolated ? null : resolvePostLogoutUrl(currentConfig(), options);
   if (postLogoutUrl) {
     // Prevent the SIGNED_OUT auth listener from navigating to /login before the post-logout redirect runs (#12672).
     setPostLogoutRedirectPending(true);
@@ -129,7 +131,7 @@ export async function signOut(
     }
     throw error;
   }
-  const storageCleared = ensureLocalAuthStorageCleared(options.storage, options.isIsolated);
+  const storageCleared = ensureLocalAuthStorageCleared(options.storage, () => isolated);
   if (postLogoutUrl) {
     if (!storageCleared) {
       setPostLogoutRedirectPending(false);
@@ -137,27 +139,23 @@ export async function signOut(
       return;
     }
     queryClient.clear();
-    const docEl = typeof document !== 'undefined' ? document.documentElement : null;
-    const prevVisibility = docEl ? docEl.style.visibility : '';
     const navigate = options.assign ?? ((url: string) => window.location.replace(url));
-    const restoreAfterCancelledNavigation = () => {
-      if (docEl) docEl.style.visibility = prevVisibility;
+    const releasePendingGuard = () => {
       setPostLogoutRedirectPending(false);
       markOauthSignedOut();
     };
-    if (docEl) docEl.style.visibility = 'hidden';
     try {
       navigate(postLogoutUrl);
     } catch {
-      restoreAfterCancelledNavigation();
+      releasePendingGuard();
       return;
     }
     // If navigation did not unload within OAUTH_REDIRECT_SETTLE_MS (for example the user chose "Stay" on a
-    // beforeunload prompt), restore visibility and release the guard without issuing a competing navigation.
+    // beforeunload prompt), release the guard without leaving the page hidden or issuing a competing redirect.
     const fallbackMs = options.fallbackMs ?? POST_LOGOUT_NAV_FALLBACK_MS;
     if (fallbackMs > 0) {
       setTimeout(() => {
-        if (isPostLogoutRedirectPending()) restoreAfterCancelledNavigation();
+        if (isPostLogoutRedirectPending()) releasePendingGuard();
       }, fallbackMs);
     }
   }
