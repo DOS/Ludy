@@ -75,7 +75,9 @@ export function CashForecastScenarioPanel({
   inputs,
   projection,
   active,
+  open: controlledOpen,
   defaultOpen = false,
+  onOpenChange,
   onChangeInputs,
   onReset,
 }: {
@@ -85,13 +87,20 @@ export function CashForecastScenarioPanel({
   inputs: ScenarioInputs;
   projection: ScenarioProjection;
   active: boolean;
+  open?: boolean | undefined;
   defaultOpen?: boolean | undefined;
+  onOpenChange?: ((open: boolean) => void) | undefined;
   onChangeInputs: (next: ScenarioInputs) => void;
   onReset: () => void;
 }) {
   const t = useTranslations('financeCashForecast.scenario');
   const f = useFormat();
-  const [open, setOpen] = useState(defaultOpen);
+  const [uncontrolledOpen, setUncontrolledOpen] = useState(defaultOpen);
+  const isOpen = controlledOpen !== undefined ? controlledOpen : uncontrolledOpen;
+  const handleOpenChange = (next: boolean): void => {
+    if (controlledOpen === undefined) setUncontrolledOpen(next);
+    onOpenChange?.(next);
+  };
   const [intDrafts, setIntDrafts] = useState<Partial<Record<IntFieldKey, string>>>({});
   const baseId = useId();
 
@@ -244,8 +253,8 @@ export function CashForecastScenarioPanel({
           {active ? t('activeBadge') : t('idleBadge')}
         </Badge>
       }
-      open={open}
-      onOpenChange={setOpen}
+      open={isOpen}
+      onOpenChange={handleOpenChange}
       className="mt-4"
       data-testid="cash-forecast-scenario-panel"
     >

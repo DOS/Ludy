@@ -481,17 +481,25 @@ export function projectCashForecastScenario(
   const active = isScenarioActive(inputs, code);
   const deltaFlows: DecimalValue[] = Array.from({ length: n }, () => ZERO);
 
-  // 1 & 2. AR collection timing shift + expected inflows stress %
+  // 1 & 2. Expected inflows timing shift + expected inflows stress %
+  // Uses cumulative decimal.js rounding for inflowsStressPct so 30/60/90-day totals stay exact to the minor unit.
   if (n > 0 && (arShiftDays !== 0 || inflowsStressPct !== 0)) {
     const dailyInflows = extractDailyInflows(data, minorUnits);
     const stressFactor = HUNDRED.plus(inflowsStressPct).div(HUNDRED);
+    let cumulativeBase = ZERO;
+    let prevCumulativeStressed = ZERO;
     for (let d = 0; d < n; d += 1) {
       const baseInflow = dailyInflows[d]!;
       if (baseInflow.isZero()) continue;
-      const stressedInflow =
-        inflowsStressPct === 0
-          ? baseInflow
-          : quantizeScenarioDecimal(baseInflow.times(stressFactor), minorUnits);
+      cumulativeBase = cumulativeBase.plus(baseInflow);
+      let stressedInflow: DecimalValue;
+      if (inflowsStressPct === 0) {
+        stressedInflow = baseInflow;
+      } else {
+        const nextCumulativeStressed = quantizeScenarioDecimal(cumulativeBase.times(stressFactor), minorUnits);
+        stressedInflow = quantizeScenarioDecimal(nextCumulativeStressed.minus(prevCumulativeStressed), minorUnits);
+        prevCumulativeStressed = nextCumulativeStressed;
+      }
       deltaFlows[d] = deltaFlows[d]!.minus(baseInflow);
       const targetDay = d + arShiftDays;
       if (targetDay <= maxDay) {

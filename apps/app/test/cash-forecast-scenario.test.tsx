@@ -324,6 +324,28 @@ describe('cash-forecast-scenario pure decimal.js engine (#12642)', () => {
     expect(usd.checkpoints[2]!.delta).toBe('-40.25');
     expect(usd.checkpoints[2]!.scenarioBalance).toBe('959.75');
 
+    // Non-divisible USD total (100.00 over 30 days) with -5% stress must stay exact (-5.00, not -5.10 from per-day rounding drift).
+    const nonDivisibleUsd = makeForecast({
+      openingCash: '100.00',
+      series: Array.from({ length: 91 }, (_, i) => ({ date: day(i), balance: '100.00' })),
+      checkpoints: [
+        { days: 30, date: day(30), balance: '100.00', receipts: '100.00', payments: '100.00' },
+        { days: 60, date: day(60), balance: '100.00', receipts: '200.00', payments: '200.00' },
+        { days: 90, date: day(90), balance: '100.00', receipts: '300.00', payments: '300.00' },
+      ],
+      low: { date: day(0), balance: '100.00' },
+      overdueReceiptsNotCounted: '0.00',
+    });
+    const stressedUsd = projectCashForecastScenario(
+      nonDivisibleUsd,
+      { ...DEFAULT_SCENARIO_INPUTS, inflowsStressPct: -5 },
+      'USD',
+    );
+    expect(stressedUsd.checkpoints[0]!.delta).toBe('-5.00');
+    expect(stressedUsd.checkpoints[0]!.scenarioBalance).toBe('95.00');
+    expect(stressedUsd.checkpoints[1]!.delta).toBe('-10.00');
+    expect(stressedUsd.checkpoints[2]!.delta).toBe('-15.00');
+
     // 3. KWD (3dp): exact 3-decimal arithmetic
     const kwdForecast = makeForecast({
       openingCash: '500.000',
@@ -644,8 +666,31 @@ describe('dual-curve CashForecastLine & CashForecastScenarioPanel UI/a11y (#1264
     expect(engineSrc).not.toContain('useMutation');
     expect(panelSrc).not.toContain('useMutation');
     expect(panelSrc).not.toContain('orpc.');
+    expect(cardSrc).toContain('const cardScenarioScopeKey = `${slug ?? \'\'}:${legalEntityId ?? \'\'}`;');
     expect(cardSrc).toContain('const scenarioScopeKey = `${slug ?? \'\'}:${data.legalEntityId}`;');
     expect(cardSrc).toContain('orgSlug={orgMatchesSlug ? slug : undefined}');
+
+    // Verify controlled scenario state survives CashForecastView remounting (e.g., when CashForecastCard toggles tax/project inflows).
+    setActiveLocale('en');
+    const qcControlled = new QueryClient();
+    const preservedInputs: ScenarioInputs = { ...DEFAULT_SCENARIO_INPUTS, arShiftDays: 15 };
+    const controlledHtml = renderToStaticMarkup(
+      <QueryClientProvider client={qcControlled}>
+        <I18nProvider>
+          <OrgCurrencyProvider currency="VND">
+            <CashForecastView
+              data={makeForecast()}
+              slug="acme"
+              scenarioInputs={preservedInputs}
+              scenarioOpen={true}
+            />
+          </OrgCurrencyProvider>
+        </I18nProvider>
+      </QueryClientProvider>,
+    );
+    expect(controlledHtml).toContain('data-testid="cash-forecast-scenario-line"');
+    expect(controlledHtml).toContain('data-testid="cash-forecast-scenario-kpis"');
+    expect(controlledHtml).toContain('value="15"');
 
     // Render CashForecastView with AI off and mismatched slug to verify fail-closed behavior
     setActiveLocale('en');
