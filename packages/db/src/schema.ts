@@ -4755,6 +4755,78 @@ export type ProjectsProjectHandoversTable = Refine<
   }
 >;
 
+export const PROJECT_EQUIPMENT_ASSET_CATEGORIES = [
+  'machinery',
+  'power_tool',
+  'measuring',
+  'vehicle',
+  'scaffolding',
+  'av_event',
+  'other',
+] as const;
+export type ProjectEquipmentAssetCategory = (typeof PROJECT_EQUIPMENT_ASSET_CATEGORIES)[number];
+
+export const PROJECT_EQUIPMENT_ASSET_OWNERSHIP_KINDS = ['owned', 'rented'] as const;
+export type ProjectEquipmentAssetOwnershipKind =
+  (typeof PROJECT_EQUIPMENT_ASSET_OWNERSHIP_KINDS)[number];
+
+export const PROJECT_EQUIPMENT_ASSET_STATUSES = [
+  'available',
+  'checked_out',
+  'maintenance',
+  'retired',
+] as const;
+export type ProjectEquipmentAssetStatus = (typeof PROJECT_EQUIPMENT_ASSET_STATUSES)[number];
+
+export type ProjectsProjectEquipmentAssetsTable = Refine<
+  G.ProjectsProjectEquipmentAssetsTable,
+  {
+    category: Generated<ProjectEquipmentAssetCategory>;
+    ownership_kind: Generated<ProjectEquipmentAssetOwnershipKind>;
+    status: Generated<ProjectEquipmentAssetStatus>;
+  }
+>;
+
+export const PROJECT_EQUIPMENT_CHECKOUT_STATUSES = [
+  'checked_out',
+  'returned',
+  'lost_damaged',
+  'cancelled',
+] as const;
+export type ProjectEquipmentCheckoutStatus =
+  (typeof PROJECT_EQUIPMENT_CHECKOUT_STATUSES)[number];
+
+export const PROJECT_EQUIPMENT_CONDITIONS = ['good', 'fair', 'damaged'] as const;
+export type ProjectEquipmentCondition = (typeof PROJECT_EQUIPMENT_CONDITIONS)[number];
+
+export type ProjectsProjectEquipmentCheckoutsTable = Refine<
+  G.ProjectsProjectEquipmentCheckoutsTable,
+  {
+    status: Generated<ProjectEquipmentCheckoutStatus>;
+    checkout_condition: Generated<ProjectEquipmentCondition>;
+    return_condition: ProjectEquipmentCondition | null;
+  }
+>;
+
+export const PROJECT_EQUIPMENT_PHOTO_KINDS = ['checkout', 'return', 'damage'] as const;
+export type ProjectEquipmentPhotoKind = (typeof PROJECT_EQUIPMENT_PHOTO_KINDS)[number];
+
+export const PROJECT_EQUIPMENT_PHOTO_MIME_TYPES = [
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+] as const;
+export type ProjectEquipmentPhotoMimeType =
+  (typeof PROJECT_EQUIPMENT_PHOTO_MIME_TYPES)[number];
+
+export type ProjectsProjectEquipmentPhotosTable = Refine<
+  G.ProjectsProjectEquipmentPhotosTable,
+  {
+    kind: Generated<ProjectEquipmentPhotoKind>;
+    mime_type: ProjectEquipmentPhotoMimeType;
+  }
+>;
+
 export const PORTAL_UPDATE_STATUSES = ['draft', 'published'] as const;
 export type PortalUpdateStatus = (typeof PORTAL_UPDATE_STATUSES)[number];
 
@@ -5750,6 +5822,9 @@ type Refined = Tables<{
   'ludy_projects.project_deliverable_proof': ProjectsProjectDeliverableProofTable;
   'ludy_projects.project_deliverable_proof_pin': ProjectsProjectDeliverableProofPinTable;
   'ludy_projects.project_deliverable_proof_revision': ProjectsProjectDeliverableProofRevisionTable;
+  'ludy_projects.project_equipment_assets': ProjectsProjectEquipmentAssetsTable;
+  'ludy_projects.project_equipment_checkouts': ProjectsProjectEquipmentCheckoutsTable;
+  'ludy_projects.project_equipment_photos': ProjectsProjectEquipmentPhotosTable;
   'ludy_projects.project_expense': ProjectsProjectExpenseTable;
   'ludy_projects.project_goal': ProjectsProjectGoalTable;
   'ludy_projects.project_handover_pack': ProjectsProjectHandoverPackTable;
