@@ -1000,7 +1000,6 @@ export const financeContractParts = {
       .output(
         z.object({
           proposalId: zId,
-          title: z.string(),
         }),
       ),
     batchCancel: oc

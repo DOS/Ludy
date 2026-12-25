@@ -72,8 +72,8 @@ export function SupplierDisbursementPanel({
 
   const prepareBatch = useMutation(
     orpc.disbursement.batchPrepare.mutationOptions({
-      onSuccess: async (proposal) => {
-        setPreparedNotice(proposal.title);
+      onSuccess: async (result) => {
+        setPreparedNotice(result.proposalId.slice(0, 8));
         await queryClient.invalidateQueries({ queryKey: orpc.disbursement.key() });
       },
     }),
