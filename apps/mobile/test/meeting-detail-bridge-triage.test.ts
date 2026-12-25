@@ -805,10 +805,28 @@ describe('Published-only Quick Share formatter & Hermes redactor (#12687)', () =
     expect(cleaned).not.toContain('\u2014');
     expect(cleaned).not.toContain('\u200b');
 
-    // Unsigned dotted VN phone numbers (without +) and 0084 international prefixes must be redacted.
+    // Unsigned dotted VN phone numbers (without +), 0084 prefixes, doubled-space phones,
+    // and phones followed by non-currency Vietnamese compounds ("đồng ý", "đồng thời", "đồng nghiệp")
+    // must all be redacted.
     const dottedPhone = redactQuickShareText('Gọi 84.912.345.678 hoặc 0084912345678 để xác nhận.');
     expect(dottedPhone).not.toContain('84.912.345.678');
     expect(dottedPhone).not.toContain('0084912345678');
+
+    const dongCompound = redactQuickShareText(
+      'Chị Lan 0912345678 đồng ý ký và +84 912 345 678 đồng thời gửi đồng nghiệp 0912  345  678.',
+    );
+    expect(dongCompound).not.toContain('0912345678');
+    expect(dongCompound).not.toContain('912 345 678');
+    expect(dongCompound).toContain('Chị Lan đồng ý ký');
+
+    // Labeled IDs (STK, CCCD, MST), 12-digit IDs, and scheme URLs must be redacted.
+    const labeledIds = redactQuickShareText(
+      'Chuyển vào STK 19031234567890, CCCD 079123456789, MST 0312345678 xem https://example.com/secret',
+    );
+    expect(labeledIds).not.toContain('19031234567890');
+    expect(labeledIds).not.toContain('079123456789');
+    expect(labeledIds).not.toContain('0312345678');
+    expect(labeledIds).not.toContain('https://example.com');
 
     // Currency-followed amounts must be preserved regardless of grouping or leading + / 84 digits.
     const currencyText = redactQuickShareText(

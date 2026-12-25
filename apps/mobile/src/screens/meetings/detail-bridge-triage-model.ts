@@ -46,6 +46,7 @@ const MAX_SHARE_ITEMS = 25;
 const UUID_RE = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
 const EMAIL_RE =
   /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+(?:(?::\d+)?(?:[/#?][^\s<>]*)?)?/g;
+const SCHEME_URL_RE = /\b(?:[a-z][a-z0-9+.-]*:\/\/|www\.)[^\s<>]+/gi;
 const MEDIA_PATH_RE = /\/api\/[^\s<>]*/gi;
 const VN_84_PHONE_RE =
   /(?:\(\+?84\)|\+84|\b0084|\b84)(?:[ \t.-]?\(0\))?(?:[ \t.-]?[35789](?:[ \t.-]?\d){8}|[ \t.-]?2(?:[ \t.-]?\d){8,9})\b/g;
@@ -57,9 +58,16 @@ const UNSIGNED_THOUSANDS_RE = /^\d{1,3}(?:\.\d{3}){2,}$/;
 const SIGNED_THOUSANDS_RE = /^\+\d{1,3}(?:\.\d{3}){2,}$/;
 const CURRENCY_AFTER_RE =
   /^[ \t]*(?:(?:đ|đồng|triệu|tỷ)(?![a-z0-9\u00c0-\u024f\u1e00-\u1eff])|₫|vnd\b|usd\b|eur\b|%)/i;
+const NON_CURRENCY_DONG_RE =
+  /^[ \t]*đồng[ \t]+(?:ý|thời|nghiệp|hành|bộ|tình|thuận|loạt|hương|đội|môn|nhất|đều|cấp|quyền|chủ|sáng|phục|hồ|hóa|hội|minh|tâm|bào|cảm|dạng|giá|dư|bằng|tính|âm|nghĩa|vị)(?![a-z0-9\u00c0-\u024f\u1e00-\u1eff])/i;
 const DATE_PREFIX_RE = /^(?:0[1-9]|[12]\d|3[01])([.-])(?:0[1-9]|1[0-2])\1(?:19|20)\d{2}(?:$|[\s.-])/;
 const ISO_DATE_PREFIX_RE =
   /^(?:19|20)\d{2}([.-])(?:0[1-9]|1[0-2])\1(?:0[1-9]|[12]\d|3[01])(?:$|[\s.-])/;
+const LABELED_ID_RE =
+  /\b(?:CCCD|CMND|MST|STK|TK)[^\d\r\n.;!?()[\]|]{0,30}(\d[\d \t.-]{6,18}\d)\b/gi;
+const SPELLED_LABELED_ID_RE =
+  /(^|[\s(,;:])(?:số[ \t]+tài[ \t]+khoản|mã[ \t]+số[ \t]+thuế|căn[ \t]+cước[ \t]+công[ \t]+dân)[^\d\r\n.;!?()[\]|]{0,30}(\d[\d \t.-]{6,18}\d)\b/gi;
+const TWELVE_DIGIT_ID_RE = /\b\d{12}\b/g;
 
 const ENTITY_KIND_RANK: Readonly<Record<ContextBridgeEntityKind, number>> = {
   party: 0,
@@ -780,16 +788,51 @@ function stripUnsafeCharsPreserveNewlines(raw: string): string {
   return out.normalize('NFC');
 }
 
+function isCurrencyAfter(after: string): boolean {
+  if (!CURRENCY_AFTER_RE.test(after)) return false;
+  if (NON_CURRENCY_DONG_RE.test(after)) return false;
+  return true;
+}
+
 function isSignedGroupedAmount(match: string, after: string): boolean {
   if (!SIGNED_THOUSANDS_RE.test(match)) return false;
-  if (CURRENCY_AFTER_RE.test(after)) return true;
+  if (isCurrencyAfter(after)) return true;
   if (match.startsWith('+84.')) return false;
   return match.endsWith('.000');
 }
 
 function isUnsignedGroupedAmount(match: string, after: string): boolean {
   if (!UNSIGNED_THOUSANDS_RE.test(match)) return false;
-  return CURRENCY_AFTER_RE.test(after) || match.endsWith('.000');
+  return isCurrencyAfter(after) || match.endsWith('.000');
+}
+
+function scrubLabeledIdsHermes(text: string): string {
+  const isSensitiveNumber = (num: string, after: string): boolean => {
+    if (DATE_PREFIX_RE.test(num) || ISO_DATE_PREFIX_RE.test(num)) {
+      return false;
+    }
+    if (UNSIGNED_THOUSANDS_RE.test(num) && isCurrencyAfter(after)) {
+      return false;
+    }
+    const digits = num.replace(/\D/g, '');
+    return digits.length >= 8 && digits.length <= 18;
+  };
+  return text
+    .replace(LABELED_ID_RE, (match, num: string, offset: number, full: string) => {
+      const after = full.slice(offset + match.length);
+      return isSensitiveNumber(num, after) ? '' : match;
+    })
+    .replace(
+      SPELLED_LABELED_ID_RE,
+      (match, prefix: string, num: string, offset: number, full: string) => {
+        const after = full.slice(offset + match.length);
+        return isSensitiveNumber(num, after) ? prefix : match;
+      },
+    )
+    .replace(TWELVE_DIGIT_ID_RE, (match, offset: number, full: string) => {
+      const after = full.slice(offset + match.length);
+      return isCurrencyAfter(after) ? match : '';
+    });
 }
 
 function scrubPhonesHermes(text: string): string {
@@ -797,7 +840,7 @@ function scrubPhonesHermes(text: string): string {
     .replace(VN_84_PHONE_RE, (match, offset: number, full: string) => {
       const after = full.slice(offset + match.length);
       if (
-        CURRENCY_AFTER_RE.test(after) ||
+        isCurrencyAfter(after) ||
         isSignedGroupedAmount(match, after) ||
         isUnsignedGroupedAmount(match, after) ||
         DATE_PREFIX_RE.test(match) ||
@@ -810,7 +853,7 @@ function scrubPhonesHermes(text: string): string {
     .replace(INTL_PHONE_RE, (match, offset: number, full: string) => {
       const after = full.slice(offset + match.length);
       if (
-        CURRENCY_AFTER_RE.test(after) ||
+        isCurrencyAfter(after) ||
         isSignedGroupedAmount(match, after) ||
         DATE_PREFIX_RE.test(match) ||
         ISO_DATE_PREFIX_RE.test(match)
@@ -821,10 +864,8 @@ function scrubPhonesHermes(text: string): string {
       if (digits.length < 8 || digits.length > 15) return match;
       return '';
     })
-    .replace(LOCAL_PHONE_RE, (match, offset: number, full: string) => {
-      const after = full.slice(offset + match.length);
+    .replace(LOCAL_PHONE_RE, (match) => {
       if (
-        CURRENCY_AFTER_RE.test(after) ||
         UNSIGNED_THOUSANDS_RE.test(match) ||
         DATE_PREFIX_RE.test(match) ||
         ISO_DATE_PREFIX_RE.test(match)
@@ -837,17 +878,29 @@ function scrubPhonesHermes(text: string): string {
     });
 }
 
+function collapseHorizontalSpacesPreserveNewlines(text: string): string {
+  return text
+    .split('\n')
+    .map((line) => line.replace(/[ \t]{2,}/g, ' '))
+    .join('\n');
+}
+
 /**
- * Hermes-safe Quick Share redactor: strips emails, phone numbers, UUIDs, `/api/...` paths,
- * control/invisible/surrogate characters, and folds em/en dashes to ASCII `-`.
+ * Hermes-safe Quick Share redactor: strips emails, scheme URLs, phone numbers, UUIDs,
+ * labeled ID/tax/bank numbers, 12-digit IDs, `/api/...` paths, control/invisible/surrogate
+ * characters, and folds em/en dashes to ASCII `-`.
  */
 export function redactQuickShareText(raw: unknown): string {
   if (typeof raw !== 'string' || raw.length === 0) return '';
-  const stripped = stripUnsafeCharsPreserveNewlines(raw)
+  const normalized = collapseHorizontalSpacesPreserveNewlines(
+    stripUnsafeCharsPreserveNewlines(raw),
+  );
+  const stripped = normalized
+    .replace(SCHEME_URL_RE, '')
     .replace(EMAIL_RE, '')
     .replace(MEDIA_PATH_RE, '')
     .replace(UUID_RE, '');
-  const scrubbed = scrubPhonesHermes(stripped);
+  const scrubbed = scrubPhonesHermes(scrubLabeledIdsHermes(stripped));
   return scrubbed
     .split('\n')
     .map((line) => line.replace(/[ \t]{2,}/g, ' ').trim())
@@ -858,10 +911,14 @@ export function redactQuickShareText(raw: unknown): string {
 
 export function redactQuickShareLine(raw: unknown, maxLen: number): string {
   const single = foldUnicodeDashes(sanitizeHermesDisplayLine(raw))
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(SCHEME_URL_RE, '')
     .replace(EMAIL_RE, '')
     .replace(MEDIA_PATH_RE, '')
     .replace(UUID_RE, '');
-  const scrubbed = scrubPhonesHermes(single).replace(/[ \t]{2,}/g, ' ').trim();
+  const scrubbed = scrubPhonesHermes(scrubLabeledIdsHermes(single))
+    .replace(/[ \t]{2,}/g, ' ')
+    .trim();
   return truncateSafe(scrubbed, maxLen);
 }
 
