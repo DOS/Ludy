@@ -695,11 +695,21 @@ export function createLiveNoteQueue(deps: LiveNoteQueueDeps): LiveNoteQueueContr
         return { ok: false, code: 'QUEUE_FULL', pendingCount: added.count };
       }
 
+      if (expectedGen !== generation) {
+        return { ok: false, code: 'FAILED', pendingCount: 0 };
+      }
+
       if (added.wasEmpty && !drainPromise) {
         const resultPromise = new Promise<LiveNoteQueueEnqueueResult>((resolve) => {
           itemWaiters.set(added.item.id, { resolve });
         });
-        void startDrain(expectedGen);
+        void startDrain(expectedGen).finally(() => {
+          resolveWaiter(added.item.id, {
+            ok: false,
+            code: 'FAILED',
+            pendingCount: cachedQueue?.items.length ?? 0,
+          });
+        });
         return resultPromise;
       }
 
@@ -787,6 +797,11 @@ export function createLiveNoteQueue(deps: LiveNoteQueueDeps): LiveNoteQueueContr
         if (!cachedQueue || cachedQueue.meetingId.toLowerCase() !== normalizedId.toLowerCase()) return 0;
         return cachedQueue.items.length;
       });
+      // If items remain and the session was not wiped (e.g. capture-stop failed and recording stays active),
+      // restore background retry scheduling so queued notes keep draining once connectivity returns.
+      if (remaining > 0 && expectedGen === generation && retryTimer === null && !drainPromise) {
+        scheduleRetry(computeRetryDelay(1), expectedGen);
+      }
       return { flushed: flushedRef.count, remaining, timedOut: timedOut && remaining > 0 };
     },
 

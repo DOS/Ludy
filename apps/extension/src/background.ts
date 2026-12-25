@@ -1634,11 +1634,11 @@ chrome.runtime.onMessage.addListener((raw, sender, respond) => {
       ]);
       const rec = readStoredRecording(readStorageProp(recBag, RECORDING_KEY));
       if (rec?.tabId !== undefined) activeRecordingTabId = rec.tabId;
-      const expectedTabId = rec?.tabId ?? activeRecordingTabId;
+      // Require an explicit persisted tabId on the active recording; never fall back to a stale in-memory tabId.
+      const expectedTabId = rec?.tabId;
       if (
         !rec ||
         !state ||
-        expectedTabId === null ||
         expectedTabId === undefined ||
         senderTabId !== expectedTabId ||
         stoppedRecordingIds.has(rec.meetingId) ||

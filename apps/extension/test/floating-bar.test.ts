@@ -324,9 +324,25 @@ describe('floating-bar Closed Shadow DOM, CSP resilience, controls, and shortcut
     await Promise.resolve();
     expect(dom.sentMessages[0]).toMatchObject({ type: 'floating-bar:marker', tagId: 'risk' });
 
-    // IME-safe Alt+2 dispatches pricing marker (works on macOS via event.code = 'Digit2').
+    // Untrusted synthetic keydown dispatched by a page script is rejected.
+    dom.dispatchWindow('keydown', {
+      isTrusted: false,
+      altKey: true,
+      ctrlKey: false,
+      metaKey: false,
+      shiftKey: false,
+      isComposing: false,
+      keyCode: 50,
+      code: 'Digit2',
+      key: '2',
+      preventDefault: () => undefined,
+    });
+    expect(dom.sentMessages).toHaveLength(1);
+
+    // Trusted IME-safe Alt+2 dispatches pricing marker (works on macOS via event.code = 'Digit2').
     let prevented = false;
     dom.dispatchWindow('keydown', {
+      isTrusted: true,
       altKey: true,
       ctrlKey: false,
       metaKey: false,
@@ -344,6 +360,7 @@ describe('floating-bar Closed Shadow DOM, CSP resilience, controls, and shortcut
 
     // IME composition (isComposing / keyCode 229) and Ctrl+Alt+1 are ignored.
     dom.dispatchWindow('keydown', {
+      isTrusted: true,
       altKey: true,
       isComposing: true,
       code: 'Digit1',
@@ -351,6 +368,7 @@ describe('floating-bar Closed Shadow DOM, CSP resilience, controls, and shortcut
       preventDefault: () => undefined,
     });
     dom.dispatchWindow('keydown', {
+      isTrusted: true,
       altKey: true,
       ctrlKey: true,
       code: 'Digit1',

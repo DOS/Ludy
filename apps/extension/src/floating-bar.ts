@@ -717,9 +717,10 @@ export function mountFloatingBarInTab(config: FloatingBarConfig): boolean {
     window.addEventListener('pointercancel', onPointerUp);
   }
 
-  // IME-safe Alt+1..5 shortcuts inside the active meeting tab.
+  // IME-safe Alt+1..5 shortcuts inside the active meeting tab (trusted user events only).
   const onWindowKeyDown = (ev: KeyboardEvent): void => {
     if (unmounted) return;
+    if (ev.isTrusted !== true) return;
     if (ev.isComposing || ev.keyCode === 229) return;
     if (!ev.altKey || ev.ctrlKey || ev.metaKey || ev.shiftKey) return;
     let digit: number | null = null;
