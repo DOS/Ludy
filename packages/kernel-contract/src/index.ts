@@ -97,6 +97,7 @@ export * from './timeline.ts';
 export * from './audit.ts';
 export * from './sort-key.ts';
 export * from './crm-activity-log.ts';
+export * from './crm-affiliates.ts';
 export * from './crm-attention.ts';
 export * from './crm-attribution.ts';
 export * from './crm-coworker-telemetry.ts';

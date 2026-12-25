@@ -410,6 +410,32 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'keep_record',
     reason: 'Optional internal note on an append-only gift card balance ledger entry; immutable accounting/balance audit trail removed with the org (#12629)',
   },
+  // External collaborator (CTV / KOC) affiliate partners and append-only VND commission ledger (#12847, Wave I3).
+  'ludy_crm.affiliate_partner.note': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Optional internal staff note on an affiliate partner record; cleared and partner paused on PDPL erasure of the person contact or redacted on free-text match (#12847)',
+  },
+  'ludy_crm.affiliate_partner.finance_handoff_note': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Optional finance handoff note on an affiliate partner record; cleared on PDPL erasure of the person contact or redacted on free-text match (#12847)',
+  },
+  'ludy_crm.affiliate_commission_ledger.note': {
+    kind: 'free_text',
+    handling: 'keep_record',
+    reason: 'Optional internal note on an append-only affiliate commission ledger entry; immutable settlement audit trail removed with the org (#12847)',
+  },
+  'ludy_crm.affiliate_commission_ledger.finance_handoff_note': {
+    kind: 'free_text',
+    handling: 'keep_record',
+    reason: 'Optional finance handoff note on an append-only affiliate commission ledger entry; immutable settlement audit trail removed with the org (#12847)',
+  },
+  'ludy_crm.affiliate_commission_ledger.payout_ref': {
+    kind: 'free_text',
+    handling: 'keep_record',
+    reason: 'Payout reference recorded on an append-only affiliate commission settlement ledger entry; immutable settlement audit trail removed with the org (#12847)',
+  },
   // Post-order and post-booking CSAT collector and verified testimonials (#12508, Wave G4): customer comment, optional public display name, and internal recovery note are scrubbed, unpublished, and token-revoked on PDPL erasure and redacted on free-text match.
   'ludy_crm.customer_feedback.comment': {
     kind: 'free_text',
@@ -5793,6 +5819,62 @@ async function findPersonalData(
       });
     }
   }
+  // External collaborator (CTV / KOC) affiliate partners (#12847, Wave I3): add person-linked note and finance_handoff_note not already matched by the generic free-text scan above.
+  const seenAffiliateNoteIds = new Set(
+    matches.filter((m) => m.column === 'ludy_crm.affiliate_partner.note' && m.rowId !== null).map((m) => m.rowId!),
+  );
+  const seenAffiliateHandoffIds = new Set(
+    matches.filter((m) => m.column === 'ludy_crm.affiliate_partner.finance_handoff_note' && m.rowId !== null).map((m) => m.rowId!),
+  );
+  const affiliateNoteEntry = PERSONAL_DATA_COLUMNS['ludy_crm.affiliate_partner.note'];
+  const affiliateHandoffEntry = PERSONAL_DATA_COLUMNS['ludy_crm.affiliate_partner.finance_handoff_note'];
+  const affiliatePartnerRows = await sql<{ id: string; has_note: boolean; has_handoff: boolean; row: Record<string, unknown> }>`
+    SELECT ap.id,
+           (ap.note IS NOT NULL) AS has_note,
+           (ap.finance_handoff_note IS NOT NULL) AS has_handoff,
+           pg_catalog.jsonb_build_object(
+             'id', ap.id,
+             'party_id', ap.party_id,
+             'code_norm', ap.code_norm,
+             'note', ap.note,
+             'finance_handoff_note', ap.finance_handoff_note
+           ) AS row
+      FROM ludy_crm.affiliate_partner ap
+      JOIN ludy_kernel.party lp ON lp.org_id = ap.org_id AND lp.id = ap.party_id
+     WHERE ap.org_id = ${orgId}::uuid
+       AND (ap.note IS NOT NULL OR ap.finance_handoff_note IS NOT NULL)
+       AND lp.kind = 'person'
+       AND EXISTS (
+         SELECT 1
+           FROM ludy_kernel.party p
+          WHERE p.org_id = ap.org_id
+            AND COALESCE(p.duplicate_of, p.id) = COALESCE(lp.duplicate_of, lp.id)
+            AND p.kind = 'person'
+            AND ${partySignalFilter}
+       )
+     ORDER BY ap.updated_at DESC, ap.id
+     LIMIT ${PERSONAL_DATA_ROW_LIMIT + 1}`.execute(trx);
+  if (affiliatePartnerRows.rows.length > PERSONAL_DATA_ROW_LIMIT) truncated = true;
+  for (const r of affiliatePartnerRows.rows.slice(0, PERSONAL_DATA_ROW_LIMIT)) {
+    if (r.has_note && !seenAffiliateNoteIds.has(r.id)) {
+      matches.push({
+        column: 'ludy_crm.affiliate_partner.note',
+        handling: affiliateNoteEntry.handling,
+        reason: affiliateNoteEntry.reason,
+        rowId: r.id,
+        row: r.row,
+      });
+    }
+    if (r.has_handoff && !seenAffiliateHandoffIds.has(r.id)) {
+      matches.push({
+        column: 'ludy_crm.affiliate_partner.finance_handoff_note',
+        handling: affiliateHandoffEntry.handling,
+        reason: affiliateHandoffEntry.reason,
+        rowId: r.id,
+        row: r.row,
+      });
+    }
+  }
   // Customer CSAT feedback (#12508, Wave G4): add person-linked comment, display_name, and recovery_note not already matched by the generic free-text scan above.
   const seenFeedbackCommentIds = new Set(
     matches.filter((m) => m.column === 'ludy_crm.customer_feedback.comment' && m.rowId !== null).map((m) => m.rowId!),
@@ -6434,6 +6516,8 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_crm.gift_card.recipient_label',
   'ludy_crm.gift_card.note',
   'ludy_crm.gift_card.void_reason',
+  'ludy_crm.affiliate_partner.note',
+  'ludy_crm.affiliate_partner.finance_handoff_note',
   'ludy_crm.customer_feedback.comment',
   'ludy_crm.customer_feedback.display_name',
   'ludy_crm.customer_feedback.recovery_note',
@@ -7270,6 +7354,38 @@ export const personalDataErase = defineCommand({
       add('ludy_crm.gift_card.recipient_label', clearedGiftCards.filter((r) => r.had_recipient).length);
       add('ludy_crm.gift_card.note', clearedGiftCards.filter((r) => r.had_note).length);
       add('ludy_crm.gift_card.void_reason', clearedGiftCards.filter((r) => r.had_void_reason).length);
+      // External collaborator (CTV / KOC) affiliate partners (#12847, Wave I3): clear note and finance_handoff_note, pause partner, and mark erased_at across the erased person party's canonical merge cluster.
+      const { rows: clearedAffiliatePartners } = await sql<{ had_note: boolean; had_handoff: boolean }>`
+        UPDATE ludy_crm.affiliate_partner ap
+           SET note = NULL,
+               finance_handoff_note = NULL,
+               status = 'paused',
+               erased_at = COALESCE(ap.erased_at, ${ctx.now}),
+               updated_at = ${ctx.now}
+          FROM (
+            SELECT id, note, finance_handoff_note, status, erased_at
+              FROM ludy_crm.affiliate_partner
+             WHERE org_id = ${ctx.orgId}::uuid
+          ) o
+         WHERE ap.org_id = ${ctx.orgId}::uuid
+           AND ap.id = o.id
+           AND (o.note IS NOT NULL OR o.finance_handoff_note IS NOT NULL OR o.status <> 'paused' OR o.erased_at IS NULL)
+           AND ap.party_id IN (
+             SELECT lp.id
+               FROM ludy_kernel.party lp
+              WHERE lp.org_id = ap.org_id
+                AND lp.kind = 'person'
+                AND COALESCE(lp.duplicate_of, lp.id) IN (
+                  SELECT COALESCE(m.duplicate_of, m.id)
+                    FROM ludy_kernel.party m
+                   WHERE m.org_id = ap.org_id
+                     AND m.id = ANY(${linkedPartyIds}::uuid[])
+                     AND m.kind = 'person'
+                )
+           )
+         RETURNING (o.note IS NOT NULL) AS had_note, (o.finance_handoff_note IS NOT NULL) AS had_handoff`.execute(ctx.trx);
+      add('ludy_crm.affiliate_partner.note', clearedAffiliatePartners.filter((r) => r.had_note).length);
+      add('ludy_crm.affiliate_partner.finance_handoff_note', clearedAffiliatePartners.filter((r) => r.had_handoff).length);
       // CRM Custom Fields marked data_class = 'pii' (#12122): delete values belonging to erased person contacts or their deals.
       const { rows: deletedPiiCustomFieldValues } = await sql<{ id: string }>`
         DELETE FROM ludy_crm.custom_field_value cfv
@@ -12286,6 +12402,39 @@ export const personalDataErase = defineCommand({
       add('ludy_crm.gift_card.recipient_label', redactedGiftCards.filter((r) => r.recipient).length);
       add('ludy_crm.gift_card.note', redactedGiftCards.filter((r) => r.note).length);
       add('ludy_crm.gift_card.void_reason', redactedGiftCards.filter((r) => r.void_reason).length);
+
+      // External collaborator (CTV / KOC) affiliate partners (#12847, Wave I3): redact third-party free-text mentions in note and finance_handoff_note.
+      const affNotePred = freeTextMatch(probe, sql.ref('ap.note'));
+      const affHandoffPred = freeTextMatch(probe, sql.ref('ap.finance_handoff_note'));
+      const { rows: redactedAffiliatePartners } = await sql<{ note: boolean; handoff: boolean }>`
+        WITH matched AS (
+          SELECT ap.org_id,
+                 ap.id,
+                 (ap.note IS NOT NULL AND ${affNotePred}) AS note_matched,
+                 (ap.finance_handoff_note IS NOT NULL AND ${affHandoffPred}) AS handoff_matched
+            FROM ludy_crm.affiliate_partner ap
+           WHERE ap.org_id = ${ctx.orgId}::uuid
+             AND (
+               (ap.note IS NOT NULL AND ${affNotePred})
+               OR (ap.finance_handoff_note IS NOT NULL AND ${affHandoffPred})
+             )
+        )
+        UPDATE ludy_crm.affiliate_partner ap
+           SET note = CASE
+                 WHEN m.note_matched THEN NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('ap.note'), REDACTED_MARK)}, 500)), '')
+                 ELSE ap.note
+               END,
+               finance_handoff_note = CASE
+                 WHEN m.handoff_matched THEN NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('ap.finance_handoff_note'), REDACTED_MARK)}, 500)), '')
+                 ELSE ap.finance_handoff_note
+               END,
+               updated_at = ${ctx.now}
+          FROM matched m
+         WHERE ap.org_id = m.org_id
+           AND ap.id = m.id
+         RETURNING m.note_matched AS note, m.handoff_matched AS handoff`.execute(ctx.trx);
+      add('ludy_crm.affiliate_partner.note', redactedAffiliatePartners.filter((r) => r.note).length);
+      add('ludy_crm.affiliate_partner.finance_handoff_note', redactedAffiliatePartners.filter((r) => r.handoff).length);
 
       // Customer CSAT feedback (#12508, Wave G4): redact third-party free-text mentions in comment, display_name,
       // and recovery_note inside the ludy.pdpl_erase guard window when not a short number.

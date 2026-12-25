@@ -1,0 +1,1877 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// External Collaborator (CTV / KOC) Affiliate Tracking Links and Monthly Commission Statements (#12847, Wave I3):
+//   - Single-level CTV/KOC model only (zero MLM tiers, zero sub-affiliate trees).
+//   - Append-only VND commission ledger (`ludy_crm.affiliate_commission_ledger`, REVOKE UPDATE/DELETE).
+//   - Exact `NUMERIC(20,4)` arithmetic via `decimal.js` (`@ludy/l10n-vn`), never JS floating-point numbers.
+//   - Automatic paid-order accrual (net of VAT & promo discounts) across all 5 paid-order transition paths.
+//   - Automatic negative clawback on Wave H5 approved returns/refunds and order cancellations (rolling into the
+//     next unsettled month when the current month is already settled).
+//   - `SELECT ... FOR UPDATE` settlement locking + partial unique index preventing double payout.
+//   - Strictly CRM-side settlement tracking (never auto-posts to Finance accounting ledger).
+//   - Formula-safe UTF-8 BOM CSV export, zero-PII MCP/wake reads, and R2 human-approved settlement email outreach.
+import { z } from 'zod';
+import { sql } from 'kysely';
+import {
+  AFFILIATE_LEDGER_LIST_MAX,
+  AFFILIATE_PARTNER_LIST_MAX,
+  currentVietnamMonth,
+  escapeAffiliateCsvCell,
+  nextStatementMonth,
+  normalizeAffiliateCode,
+  statementMonthStartDate,
+  zAffiliateAttributeOrderInput,
+  zAffiliateAttributeOrderResult,
+  zAffiliateLedgerEntryView,
+  zAffiliateMonthlyStatementInput,
+  zAffiliateMonthlyStatementResult,
+  zAffiliatePartnerDetail,
+  zAffiliatePartnerGetInput,
+  zAffiliatePartnerListInput,
+  zAffiliatePartnerListResult,
+  zAffiliatePartnerRegisterInput,
+  zAffiliatePartnerSetStatusInput,
+  zAffiliatePartnerUpdateInput,
+  zAffiliatePartnerView,
+  zAffiliateSendSettlementNoticeInput,
+  zAffiliateSendSettlementNoticeResult,
+  zAffiliateSettleMonthInput,
+  zAffiliateSettleMonthResult,
+  zAffiliateStatementCsvInput,
+  zAffiliateStatementCsvResult,
+  zEngageWakeAffiliateSettlements,
+  zId,
+  type AffiliateAttributeOrderResult,
+  type AffiliateLedgerEntryKind,
+  type AffiliateLedgerEntryView,
+  type AffiliateMonthlyPartnerRow,
+  type AffiliateMonthlyStatementResult,
+  type AffiliatePartnerDetail,
+  type AffiliatePartnerListResult,
+  type AffiliatePartnerStatus,
+  type AffiliatePartnerView,
+  type AffiliateRateKind,
+  type AffiliateSendSettlementNoticeResult,
+  type AffiliateSettleMonthResult,
+  type AffiliateStatementCsvResult,
+  type EngageWakeAffiliateSettlements,
+  type LocalizationPack,
+} from '@ludy/kernel-contract';
+import type { MemberRole } from '@ludy/db';
+import { createMailMessage, isEmailUnsubscribed, isSuppressed, mailAddressHash } from '@ludy/kernel';
+import { money } from '@ludy/l10n-vn';
+import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
+
+const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
+const STAFF: readonly MemberRole[] = ['owner', 'admin', 'member'];
+const MANAGERS: readonly MemberRole[] = ['owner', 'admin'];
+const WAKE_AFFILIATES_MAX = 100;
+
+export const AFFILIATE_SETTLEMENT_MAIL_TEMPLATE = 'crm.affiliate_settlement_notice';
+export const AFFILIATE_SETTLEMENT_MAIL_SOURCE = 'crm.affiliate.send_settlement_notice';
+
+type DbReader = Pick<QueryContext, 'trx' | 'orgId'>;
+
+function requireUserActor(actor: QueryContext['actor']): string {
+  if (actor.type !== 'user') {
+    throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới thực hiện được thao tác này');
+  }
+  return actor.userId;
+}
+
+function requireCompanyMcp(actor: QueryContext['actor']): void {
+  if (actor.type !== 'user' || actor.mcp === undefined || actor.mcp.kind === 'member') {
+    throw new DomainError('FORBIDDEN', 403, 'Chỉ khách MCP của công ty mới dùng được truy vấn này');
+  }
+}
+
+function trimDecimal(value: string | number): string {
+  const s = money(String(value)).toFixed(4);
+  if (!s.includes('.')) return s;
+  return s.replace(/\.?0+$/, '') || '0';
+}
+
+function formatVndDisplay(value: string): string {
+  const rounded = money(value).toDecimalPlaces(0).toFixed(0);
+  const neg = rounded.startsWith('-');
+  const digits = neg ? rounded.slice(1) : rounded;
+  const formatted = digits.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+  return `${neg ? '-' : ''}${formatted} VND`;
+}
+
+function iso(value: Date | string): string {
+  return new Date(value).toISOString();
+}
+
+function normalizePhoneDigits(phone: string | null): string | null {
+  if (!phone) return null;
+  const digits = phone.replace(/\D+/g, '');
+  if (digits.length < 6) return null;
+  return digits.startsWith('84') && digits.length >= 10 ? `0${digits.slice(2)}` : digits;
+}
+
+async function resolveCanonicalParty(
+  ctx: DbReader,
+  partyId: string,
+): Promise<{ id: string; name: string; email: string | null; phone: string | null; erasedAt: Date | string | null } | null> {
+  const { rows } = await sql<{
+    id: string;
+    name: string;
+    email: string | null;
+    phone: string | null;
+    erased_at: Date | string | null;
+  }>`
+    SELECT pk.id, pk.name, pk.email, pk.phone, pk.erased_at
+    FROM ludy_kernel.party p0
+    JOIN ludy_kernel.party pk
+      ON pk.org_id = p0.org_id
+     AND pk.id = COALESCE(p0.duplicate_of, p0.id)
+    WHERE p0.org_id = ${ctx.orgId}::uuid
+      AND p0.id = ${partyId}::uuid
+    LIMIT 1
+  `.execute(ctx.trx);
+  const row = rows[0];
+  if (!row) return null;
+  return { id: row.id, name: row.name, email: row.email, phone: row.phone, erasedAt: row.erased_at };
+}
+
+async function isSelfPurchase(ctx: DbReader, partnerPartyId: string, buyerPartyId: string): Promise<boolean> {
+  const [partnerParty, buyerParty] = await Promise.all([
+    resolveCanonicalParty(ctx, partnerPartyId),
+    resolveCanonicalParty(ctx, buyerPartyId),
+  ]);
+  if (!partnerParty || !buyerParty) return false;
+  if (partnerParty.id === buyerParty.id) return true;
+  if (
+    partnerParty.email &&
+    buyerParty.email &&
+    partnerParty.email.trim().toLowerCase() === buyerParty.email.trim().toLowerCase()
+  ) {
+    return true;
+  }
+  const pPhone = normalizePhoneDigits(partnerParty.phone);
+  const bPhone = normalizePhoneDigits(buyerParty.phone);
+  if (pPhone && bPhone && pPhone === bPhone) return true;
+  return false;
+}
+
+async function resolveDefaultPublishedLandingSlug(ctx: DbReader): Promise<string | null> {
+  const { rows } = await sql<{ slug: string }>`
+    SELECT lp.slug
+    FROM ludy_social.landing_page lp
+    WHERE lp.org_id = ${ctx.orgId}::uuid
+      AND lp.status = 'published'
+      AND lp.catalog_enabled
+    ORDER BY lp.updated_at DESC, lp.id DESC
+    LIMIT 1
+  `.execute(ctx.trx);
+  return rows[0]?.slug ?? null;
+}
+
+async function findNextUnsettledMonth(ctx: DbReader, partnerId: string, startMonth: string): Promise<string> {
+  let month = startMonth;
+  for (let i = 0; i < 24; i += 1) {
+    const settled = await ctx.trx
+      .selectFrom('ludy_crm.affiliate_commission_ledger')
+      .select(['id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('affiliate_partner_id', '=', partnerId)
+      .where('statement_month', '=', month)
+      .where('entry_kind', '=', 'settlement')
+      .executeTakeFirst();
+    if (!settled) return month;
+    month = nextStatementMonth(month);
+  }
+  return month;
+}
+
+interface PartnerRowRaw {
+  id: string;
+  party_id: string;
+  party_name: string;
+  party_email: string | null;
+  party_phone: string | null;
+  code_norm: string;
+  rate_kind: string;
+  rate_value: string;
+  currency: string;
+  status: string;
+  default_landing_slug: string | null;
+  campaign_qr_code: string | null;
+  note: string | null;
+  finance_handoff_note: string | null;
+  lifetime_orders: number;
+  lifetime_accrued: string;
+  lifetime_clawback: string;
+  lifetime_settled: string;
+  created_at: Date | string;
+  updated_at: Date | string;
+}
+
+function mapPartnerView(row: PartnerRowRaw, fallbackLandingSlug: string | null): AffiliatePartnerView {
+  const accrued = money(row.lifetime_accrued ?? '0');
+  const clawback = money(row.lifetime_clawback ?? '0');
+  const netEarned = accrued.plus(clawback);
+  const settled = money(row.lifetime_settled ?? '0');
+  const outstanding = netEarned.minus(settled);
+  const slug = row.default_landing_slug ?? fallbackLandingSlug;
+  return {
+    id: row.id,
+    partyId: row.party_id,
+    partyName: row.party_name,
+    partyEmail: row.party_email,
+    partyPhone: row.party_phone,
+    code: row.code_norm,
+    rateKind: row.rate_kind as AffiliateRateKind,
+    rateValue: trimDecimal(row.rate_value),
+    currency: 'VND',
+    status: row.status as AffiliatePartnerStatus,
+    defaultLandingSlug: row.default_landing_slug,
+    campaignQrCode: row.campaign_qr_code,
+    sharePath: slug ? `/p/${slug}?ctv=${row.code_norm}` : null,
+    qrPath: row.campaign_qr_code ? `/q/${row.campaign_qr_code}` : null,
+    note: row.note,
+    financeHandoffNote: row.finance_handoff_note,
+    lifetimeOrders: Number(row.lifetime_orders ?? 0),
+    lifetimeAccruedVnd: trimDecimal(accrued.toFixed(4)),
+    lifetimeClawbackVnd: trimDecimal(clawback.toFixed(4)),
+    lifetimeNetEarnedVnd: trimDecimal(netEarned.toFixed(4)),
+    lifetimeSettledVnd: trimDecimal(settled.toFixed(4)),
+    outstandingVnd: trimDecimal(outstanding.toFixed(4)),
+    createdAt: iso(row.created_at),
+    updatedAt: iso(row.updated_at),
+  };
+}
+
+async function loadPartnerView(ctx: DbReader, partnerId: string): Promise<AffiliatePartnerView | null> {
+  const [res, fallbackSlug] = await Promise.all([
+    sql<PartnerRowRaw>`
+      SELECT
+        ap.id,
+        ap.party_id,
+        COALESCE(pk.name, p.name, 'CTV') AS party_name,
+        COALESCE(pk.email, p.email) AS party_email,
+        COALESCE(pk.phone, p.phone) AS party_phone,
+        ap.code_norm,
+        ap.rate_kind,
+        ap.rate_value::text AS rate_value,
+        ap.currency,
+        ap.status,
+        ap.default_landing_slug,
+        ap.campaign_qr_code,
+        ap.note,
+        ap.finance_handoff_note,
+        COALESCE(agg.order_count, 0)::int AS lifetime_orders,
+        COALESCE(agg.accrued, 0)::text AS lifetime_accrued,
+        COALESCE(agg.clawback, 0)::text AS lifetime_clawback,
+        COALESCE(agg.settled, 0)::text AS lifetime_settled,
+        ap.created_at,
+        ap.updated_at
+      FROM ludy_crm.affiliate_partner ap
+      JOIN ludy_kernel.party p
+        ON p.org_id = ap.org_id AND p.id = ap.party_id
+      LEFT JOIN ludy_kernel.party pk
+        ON pk.org_id = p.org_id AND pk.id = COALESCE(p.duplicate_of, p.id)
+      LEFT JOIN LATERAL (
+        SELECT
+          pg_catalog.count(*) FILTER (WHERE l.entry_kind = 'accrual')::int AS order_count,
+          COALESCE(pg_catalog.sum(l.amount) FILTER (WHERE l.entry_kind = 'accrual'), 0)::numeric(20,4) AS accrued,
+          COALESCE(pg_catalog.sum(l.amount) FILTER (WHERE l.entry_kind = 'clawback'), 0)::numeric(20,4) AS clawback,
+          COALESCE(pg_catalog.sum(-l.amount) FILTER (WHERE l.entry_kind = 'settlement'), 0)::numeric(20,4) AS settled
+        FROM ludy_crm.affiliate_commission_ledger l
+        WHERE l.org_id = ap.org_id AND l.affiliate_partner_id = ap.id
+      ) agg ON true
+      WHERE ap.org_id = ${ctx.orgId}::uuid
+        AND ap.id = ${partnerId}::uuid
+        AND ap.erased_at IS NULL
+      LIMIT 1
+    `.execute(ctx.trx),
+    resolveDefaultPublishedLandingSlug(ctx),
+  ]);
+  const row = res.rows[0];
+  if (!row) return null;
+  return mapPartnerView(row, fallbackSlug);
+}
+
+interface LedgerRowRaw {
+  id: string;
+  affiliate_partner_id: string;
+  partner_code: string;
+  partner_name: string;
+  statement_month: string;
+  entry_kind: string;
+  amount: string;
+  currency: string;
+  order_net_base: string | null;
+  rate_kind: string | null;
+  rate_value: string | null;
+  sales_order_id: string | null;
+  sales_order_number: string | null;
+  order_return_claim_id: string | null;
+  source_ledger_id: string | null;
+  payout_ref: string | null;
+  finance_handoff_note: string | null;
+  note: string | null;
+  actor_user_id: string | null;
+  created_at: Date | string;
+}
+
+function mapLedgerEntry(row: LedgerRowRaw): AffiliateLedgerEntryView {
+  return {
+    id: row.id,
+    affiliatePartnerId: row.affiliate_partner_id,
+    partnerCode: row.partner_code,
+    partnerName: row.partner_name,
+    statementMonth: row.statement_month,
+    entryKind: row.entry_kind as AffiliateLedgerEntryKind,
+    amount: trimDecimal(row.amount),
+    currency: 'VND',
+    orderNetBase: row.order_net_base !== null ? trimDecimal(row.order_net_base) : null,
+    rateKind: (row.rate_kind as AffiliateRateKind | null) ?? null,
+    rateValue: row.rate_value !== null ? trimDecimal(row.rate_value) : null,
+    salesOrderId: row.sales_order_id,
+    salesOrderNumber: row.sales_order_number,
+    orderReturnClaimId: row.order_return_claim_id,
+    sourceLedgerId: row.source_ledger_id,
+    payoutRef: row.payout_ref,
+    financeHandoffNote: row.finance_handoff_note,
+    note: row.note,
+    actorUserId: row.actor_user_id,
+    createdAt: iso(row.created_at),
+  };
+}
+
+async function loadLedgerEntryById(ctx: DbReader, entryId: string): Promise<AffiliateLedgerEntryView | null> {
+  const { rows } = await sql<LedgerRowRaw>`
+    SELECT
+      l.id,
+      l.affiliate_partner_id,
+      ap.code_norm AS partner_code,
+      COALESCE(pk.name, p.name, 'CTV') AS partner_name,
+      l.statement_month,
+      l.entry_kind,
+      l.amount::text AS amount,
+      l.currency,
+      l.order_net_base::text AS order_net_base,
+      l.rate_kind,
+      l.rate_value::text AS rate_value,
+      l.sales_order_id,
+      so.number AS sales_order_number,
+      l.order_return_claim_id,
+      l.source_ledger_id,
+      l.payout_ref,
+      l.finance_handoff_note,
+      l.note,
+      l.actor_user_id,
+      l.created_at
+    FROM ludy_crm.affiliate_commission_ledger l
+    JOIN ludy_crm.affiliate_partner ap
+      ON ap.org_id = l.org_id AND ap.id = l.affiliate_partner_id
+    JOIN ludy_kernel.party p
+      ON p.org_id = ap.org_id AND p.id = ap.party_id
+    LEFT JOIN ludy_kernel.party pk
+      ON pk.org_id = p.org_id AND pk.id = COALESCE(p.duplicate_of, p.id)
+    LEFT JOIN ludy_crm.sales_order so
+      ON so.org_id = l.org_id AND so.id = l.sales_order_id
+    WHERE l.org_id = ${ctx.orgId}::uuid
+      AND l.id = ${entryId}::uuid
+    LIMIT 1
+  `.execute(ctx.trx);
+  return rows[0] ? mapLedgerEntry(rows[0]) : null;
+}
+
+// ---------------------------------------------------------------------------
+// Transactional Accrual & Clawback Hooks (called inside Runtime.execute() trx)
+// ---------------------------------------------------------------------------
+export async function accrueAffiliateCommissionInTrx(
+  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'now'>,
+  params: { salesOrderId: string; userId: string | null },
+): Promise<AffiliateLedgerEntryView | null> {
+  const order = await ctx.trx
+    .selectFrom('ludy_crm.sales_order')
+    .select([
+      'id',
+      'party_id',
+      'status',
+      'currency',
+      'subtotal',
+      'promo_discount_amount',
+      'affiliate_partner_id',
+      'affiliate_code',
+    ])
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', params.salesOrderId)
+    .executeTakeFirst();
+  if (!order || !order.affiliate_partner_id) return null;
+  if (order.status !== 'confirmed' || order.currency !== 'VND') return null;
+
+  // Lock affiliate_partner AFTER sales_order to maintain consistent lock ordering across all commands.
+  const partner = await ctx.trx
+    .selectFrom('ludy_crm.affiliate_partner')
+    .select(['id', 'party_id', 'code_norm', 'rate_kind', 'rate_value', 'status', 'erased_at'])
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', order.affiliate_partner_id)
+    .forUpdate()
+    .executeTakeFirst();
+  if (!partner || partner.erased_at !== null || partner.status !== 'active') return null;
+
+  // Enforce anti-self-purchase against canonical buyer cluster.
+  if (await isSelfPurchase(ctx, partner.party_id, order.party_id)) return null;
+
+  // Idempotency check: at most one accrual per sales_order.
+  const existing = await ctx.trx
+    .selectFrom('ludy_crm.affiliate_commission_ledger')
+    .select(['id'])
+    .where('org_id', '=', ctx.orgId)
+    .where('sales_order_id', '=', order.id)
+    .where('entry_kind', '=', 'accrual')
+    .executeTakeFirst();
+  if (existing) {
+    return loadLedgerEntryById(ctx, existing.id);
+  }
+
+  // Net order base = subtotal - promo_discount_amount (strictly net of VAT & discounts, floored at 0).
+  const subtotal = money(order.subtotal);
+  const promoDiscount = money(order.promo_discount_amount ?? '0');
+  const netBaseRaw = subtotal.minus(promoDiscount);
+  const netBase = netBaseRaw.greaterThan(0) ? netBaseRaw.toDecimalPlaces(0) : money('0');
+  if (netBase.lessThanOrEqualTo(0)) return null;
+
+  const rateVal = money(partner.rate_value);
+  const commissionRaw =
+    partner.rate_kind === 'percent'
+      ? netBase.times(rateVal).div(100).toDecimalPlaces(0)
+      : rateVal.toDecimalPlaces(0);
+  if (commissionRaw.lessThanOrEqualTo(0)) return null;
+
+  const baseMonth = currentVietnamMonth(ctx.now.getTime());
+  const statementMonth = await findNextUnsettledMonth(ctx, partner.id, baseMonth);
+
+  const inserted = await ctx.trx
+    .insertInto('ludy_crm.affiliate_commission_ledger')
+    .values({
+      org_id: ctx.orgId,
+      affiliate_partner_id: partner.id,
+      statement_month: statementMonth,
+      entry_kind: 'accrual',
+      amount: commissionRaw.toFixed(4),
+      currency: 'VND',
+      order_net_base: netBase.toFixed(4),
+      rate_kind: partner.rate_kind,
+      rate_value: rateVal.toFixed(4),
+      sales_order_id: order.id,
+      order_return_claim_id: null,
+      source_ledger_id: null,
+      payout_ref: null,
+      finance_handoff_note: null,
+      note: `Auto-accrued from paid order (${partner.code_norm})`,
+      actor_user_id: params.userId,
+    })
+    .onConflict((oc) => oc.doNothing())
+    .returning(['id'])
+    .executeTakeFirst();
+
+  if (!inserted) {
+    const again = await ctx.trx
+      .selectFrom('ludy_crm.affiliate_commission_ledger')
+      .select(['id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('sales_order_id', '=', order.id)
+      .where('entry_kind', '=', 'accrual')
+      .executeTakeFirst();
+    return again ? loadLedgerEntryById(ctx, again.id) : null;
+  }
+  return loadLedgerEntryById(ctx, inserted.id);
+}
+
+export async function clawbackAffiliateCommissionForReturnInTrx(
+  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'now'>,
+  params: {
+    claimId: string;
+    salesOrderId: string;
+    lineNo: number;
+    returnedQuantity: string;
+    userId: string | null;
+  },
+): Promise<AffiliateLedgerEntryView | null> {
+  const accrual = await ctx.trx
+    .selectFrom('ludy_crm.affiliate_commission_ledger')
+    .select(['id', 'affiliate_partner_id', 'amount', 'order_net_base', 'rate_kind', 'rate_value'])
+    .where('org_id', '=', ctx.orgId)
+    .where('sales_order_id', '=', params.salesOrderId)
+    .where('entry_kind', '=', 'accrual')
+    .executeTakeFirst();
+  if (!accrual) return null;
+
+  // Lock affiliate_partner AFTER sales_order and order_return_claim locks held by caller.
+  await ctx.trx
+    .selectFrom('ludy_crm.affiliate_partner')
+    .select(['id'])
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', accrual.affiliate_partner_id)
+    .forUpdate()
+    .executeTakeFirst();
+
+  // Idempotency check for this return claim.
+  const existingForClaim = await ctx.trx
+    .selectFrom('ludy_crm.affiliate_commission_ledger')
+    .select(['id'])
+    .where('org_id', '=', ctx.orgId)
+    .where('order_return_claim_id', '=', params.claimId)
+    .where('entry_kind', '=', 'clawback')
+    .executeTakeFirst();
+  if (existingForClaim) {
+    return loadLedgerEntryById(ctx, existingForClaim.id);
+  }
+
+  // Compute remaining un-clawed-back commission on this order.
+  const { rows: clawRows } = await sql<{ total_clawback: string }>`
+    SELECT COALESCE(pg_catalog.sum(amount), 0)::text AS total_clawback
+    FROM ludy_crm.affiliate_commission_ledger
+    WHERE org_id = ${ctx.orgId}::uuid
+      AND sales_order_id = ${params.salesOrderId}::uuid
+      AND entry_kind = 'clawback'
+  `.execute(ctx.trx);
+  const accruedAmt = money(accrual.amount);
+  const priorClawback = money(clawRows[0]?.total_clawback ?? '0'); // negative or 0
+  const remaining = accruedAmt.plus(priorClawback);
+  if (remaining.lessThanOrEqualTo(0)) return null;
+
+  const [order, line] = await Promise.all([
+    ctx.trx
+      .selectFrom('ludy_crm.sales_order')
+      .select(['subtotal'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', params.salesOrderId)
+      .executeTakeFirst(),
+    ctx.trx
+      .selectFrom('ludy_crm.sales_order_line')
+      .select(['quantity', 'amount'])
+      .where('org_id', '=', ctx.orgId)
+      .where('order_id', '=', params.salesOrderId)
+      .where('line_no', '=', params.lineNo)
+      .executeTakeFirst(),
+  ]);
+  if (!order || !line || line.quantity === null) return null;
+  const orderSubtotal = money(order.subtotal);
+  const lineQty = money(line.quantity);
+  const lineAmount = money(line.amount);
+  const returnedQty = money(params.returnedQuantity);
+  if (orderSubtotal.lessThanOrEqualTo(0) || lineQty.lessThanOrEqualTo(0) || returnedQty.lessThanOrEqualTo(0)) {
+    return null;
+  }
+
+  const lineFraction = returnedQty.div(lineQty);
+  const clampedLineFraction = lineFraction.greaterThan(1) ? money('1') : lineFraction;
+  const returnedValue = lineAmount.times(clampedLineFraction);
+  const orderRatioRaw = returnedValue.div(orderSubtotal);
+  const orderRatio = orderRatioRaw.greaterThan(1) ? money('1') : orderRatioRaw;
+  const proportional = accruedAmt.times(orderRatio).toDecimalPlaces(0);
+  const clawbackPos = proportional.greaterThan(remaining) ? remaining : proportional;
+  if (clawbackPos.lessThanOrEqualTo(0)) return null;
+
+  const baseMonth = currentVietnamMonth(ctx.now.getTime());
+  const statementMonth = await findNextUnsettledMonth(ctx, accrual.affiliate_partner_id, baseMonth);
+
+  const inserted = await ctx.trx
+    .insertInto('ludy_crm.affiliate_commission_ledger')
+    .values({
+      org_id: ctx.orgId,
+      affiliate_partner_id: accrual.affiliate_partner_id,
+      statement_month: statementMonth,
+      entry_kind: 'clawback',
+      amount: clawbackPos.neg().toFixed(4),
+      currency: 'VND',
+      order_net_base: returnedValue.toDecimalPlaces(0).toFixed(4),
+      rate_kind: accrual.rate_kind,
+      rate_value: accrual.rate_value,
+      sales_order_id: params.salesOrderId,
+      order_return_claim_id: params.claimId,
+      source_ledger_id: accrual.id,
+      payout_ref: null,
+      finance_handoff_note: null,
+      note: 'Automatic commission clawback on approved return/refund claim',
+      actor_user_id: params.userId,
+    })
+    .onConflict((oc) => oc.doNothing())
+    .returning(['id'])
+    .executeTakeFirst();
+
+  return inserted ? loadLedgerEntryById(ctx, inserted.id) : null;
+}
+
+export async function clawbackAffiliateCommissionForOrderCancelInTrx(
+  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'now'>,
+  params: { salesOrderId: string; userId: string | null },
+): Promise<AffiliateLedgerEntryView | null> {
+  const accrual = await ctx.trx
+    .selectFrom('ludy_crm.affiliate_commission_ledger')
+    .select(['id', 'affiliate_partner_id', 'amount', 'order_net_base', 'rate_kind', 'rate_value'])
+    .where('org_id', '=', ctx.orgId)
+    .where('sales_order_id', '=', params.salesOrderId)
+    .where('entry_kind', '=', 'accrual')
+    .executeTakeFirst();
+  if (!accrual) return null;
+
+  await ctx.trx
+    .selectFrom('ludy_crm.affiliate_partner')
+    .select(['id'])
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', accrual.affiliate_partner_id)
+    .forUpdate()
+    .executeTakeFirst();
+
+  const { rows: clawRows } = await sql<{ total_clawback: string }>`
+    SELECT COALESCE(pg_catalog.sum(amount), 0)::text AS total_clawback
+    FROM ludy_crm.affiliate_commission_ledger
+    WHERE org_id = ${ctx.orgId}::uuid
+      AND sales_order_id = ${params.salesOrderId}::uuid
+      AND entry_kind = 'clawback'
+  `.execute(ctx.trx);
+  const remaining = money(accrual.amount).plus(money(clawRows[0]?.total_clawback ?? '0'));
+  if (remaining.lessThanOrEqualTo(0)) return null;
+
+  const baseMonth = currentVietnamMonth(ctx.now.getTime());
+  const statementMonth = await findNextUnsettledMonth(ctx, accrual.affiliate_partner_id, baseMonth);
+
+  const inserted = await ctx.trx
+    .insertInto('ludy_crm.affiliate_commission_ledger')
+    .values({
+      org_id: ctx.orgId,
+      affiliate_partner_id: accrual.affiliate_partner_id,
+      statement_month: statementMonth,
+      entry_kind: 'clawback',
+      amount: remaining.neg().toFixed(4),
+      currency: 'VND',
+      order_net_base: accrual.order_net_base,
+      rate_kind: accrual.rate_kind,
+      rate_value: accrual.rate_value,
+      sales_order_id: params.salesOrderId,
+      order_return_claim_id: null,
+      source_ledger_id: accrual.id,
+      payout_ref: null,
+      finance_handoff_note: null,
+      note: 'Automatic commission clawback on sales order cancellation',
+      actor_user_id: params.userId,
+    })
+    .onConflict((oc) => oc.doNothing())
+    .returning(['id'])
+    .executeTakeFirst();
+
+  return inserted ? loadLedgerEntryById(ctx, inserted.id) : null;
+}
+
+// ---------------------------------------------------------------------------
+// Commands (Runtime.execute() — Owner/Admin RBAC on partner, rate & settlement)
+// ---------------------------------------------------------------------------
+export const affiliatePartnerRegister = defineCommand({
+  name: 'crm.affiliate.partner_register',
+  input: zAffiliatePartnerRegisterInput,
+  risk: 'R2',
+  sideEffect: 'internal',
+  access: MANAGERS,
+  target: (input) => ({ type: 'kernel.party', id: input.partyId }),
+  handler: async (ctx, input): Promise<AffiliatePartnerView> => {
+    const userId = requireUserActor(ctx.actor);
+    const party = await resolveCanonicalParty(ctx, input.partyId);
+    if (!party || party.erasedAt !== null) {
+      throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy liên hệ khách hàng / cộng tác viên hợp lệ');
+    }
+
+    const codeNorm = normalizeAffiliateCode(input.code);
+
+    if (input.defaultLandingSlug) {
+      const lp = await ctx.trx
+        .selectFrom('ludy_social.landing_page')
+        .select(['id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('slug', '=', input.defaultLandingSlug)
+        .executeTakeFirst();
+      if (!lp) {
+        throw new DomainError('LANDING_PAGE_NOT_FOUND', 404, 'Không tìm thấy trang đích đã chọn');
+      }
+    }
+
+    if (input.campaignQrCode) {
+      const qr = await ctx.trx
+        .selectFrom('ludy_social.campaign_qr')
+        .select(['id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('code', '=', input.campaignQrCode)
+        .executeTakeFirst();
+      if (!qr) {
+        throw new DomainError('CAMPAIGN_QR_NOT_FOUND', 404, 'Không tìm thấy mã QR chiến dịch đã chọn');
+      }
+    }
+
+    let insertedId: string;
+    try {
+      const inserted = await ctx.trx
+        .insertInto('ludy_crm.affiliate_partner')
+        .values({
+          org_id: ctx.orgId,
+          party_id: party.id,
+          code: codeNorm,
+          code_norm: codeNorm,
+          rate_kind: input.rateKind,
+          rate_value: money(input.rateValue).toFixed(4),
+          currency: 'VND',
+          status: 'active',
+          default_landing_slug: input.defaultLandingSlug ?? null,
+          campaign_qr_code: input.campaignQrCode ?? null,
+          note: input.note ?? null,
+          finance_handoff_note: input.financeHandoffNote ?? null,
+          created_by: userId,
+          updated_by: userId,
+        })
+        .returning(['id'])
+        .executeTakeFirstOrThrow();
+      insertedId = inserted.id;
+    } catch (err: unknown) {
+      const pgErr = err as { code?: string; constraint?: string };
+      if (pgErr.code === '23505') {
+        if (pgErr.constraint === 'affiliate_partner_org_party_uq') {
+          throw new DomainError('AFFILIATE_PARTY_ALREADY_REGISTERED', 409, 'Liên hệ này đã được đăng ký làm CTV / KOC');
+        }
+        throw new DomainError('AFFILIATE_CODE_TAKEN', 409, 'Mã CTV này đã được sử dụng trong tổ chức');
+      }
+      throw err;
+    }
+
+    ctx.audit({
+      affiliatePartnerId: insertedId,
+      partyId: party.id,
+      code: codeNorm,
+      rateKind: input.rateKind,
+      rateValue: trimDecimal(input.rateValue),
+    });
+    await ctx.activity('kernel.party', party.id, 'affiliate.partner_registered', `Đăng ký cộng tác viên (CTV) mã ${codeNorm}`);
+    const view = await loadPartnerView(ctx, insertedId);
+    if (!view) throw new DomainError('AFFILIATE_PARTNER_NOT_FOUND', 404, 'Không tìm thấy cộng tác viên');
+    return view;
+  },
+});
+
+export const affiliatePartnerUpdate = defineCommand({
+  name: 'crm.affiliate.partner_update',
+  input: zAffiliatePartnerUpdateInput,
+  risk: 'R2',
+  sideEffect: 'internal',
+  access: MANAGERS,
+  target: (input) => ({ type: 'crm.affiliate_partner', id: input.affiliatePartnerId }),
+  handler: async (ctx, input): Promise<AffiliatePartnerView> => {
+    const userId = requireUserActor(ctx.actor);
+    const existing = await ctx.trx
+      .selectFrom('ludy_crm.affiliate_partner')
+      .select(['id', 'party_id', 'code_norm', 'erased_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.affiliatePartnerId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!existing || existing.erased_at !== null) {
+      throw new DomainError('AFFILIATE_PARTNER_NOT_FOUND', 404, 'Không tìm thấy cộng tác viên');
+    }
+
+    if (input.defaultLandingSlug) {
+      const lp = await ctx.trx
+        .selectFrom('ludy_social.landing_page')
+        .select(['id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('slug', '=', input.defaultLandingSlug)
+        .executeTakeFirst();
+      if (!lp) {
+        throw new DomainError('LANDING_PAGE_NOT_FOUND', 404, 'Không tìm thấy trang đích đã chọn');
+      }
+    }
+
+    if (input.campaignQrCode) {
+      const qr = await ctx.trx
+        .selectFrom('ludy_social.campaign_qr')
+        .select(['id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('code', '=', input.campaignQrCode)
+        .executeTakeFirst();
+      if (!qr) {
+        throw new DomainError('CAMPAIGN_QR_NOT_FOUND', 404, 'Không tìm thấy mã QR chiến dịch đã chọn');
+      }
+    }
+
+    await ctx.trx
+      .updateTable('ludy_crm.affiliate_partner')
+      .set({
+        ...(input.rateKind !== undefined ? { rate_kind: input.rateKind } : {}),
+        ...(input.rateValue !== undefined ? { rate_value: money(input.rateValue).toFixed(4) } : {}),
+        ...(input.defaultLandingSlug !== undefined ? { default_landing_slug: input.defaultLandingSlug } : {}),
+        ...(input.campaignQrCode !== undefined ? { campaign_qr_code: input.campaignQrCode } : {}),
+        ...(input.note !== undefined ? { note: input.note } : {}),
+        ...(input.financeHandoffNote !== undefined ? { finance_handoff_note: input.financeHandoffNote } : {}),
+        updated_by: userId,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', existing.id)
+      .execute();
+
+    ctx.audit({
+      affiliatePartnerId: existing.id,
+      code: existing.code_norm,
+      ...(input.rateKind ? { rateKind: input.rateKind, rateValue: trimDecimal(input.rateValue!) } : {}),
+    });
+    const view = await loadPartnerView(ctx, existing.id);
+    if (!view) throw new DomainError('AFFILIATE_PARTNER_NOT_FOUND', 404, 'Không tìm thấy cộng tác viên');
+    return view;
+  },
+});
+
+export const affiliatePartnerSetStatus = defineCommand({
+  name: 'crm.affiliate.partner_set_status',
+  input: zAffiliatePartnerSetStatusInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: MANAGERS,
+  target: (input) => ({ type: 'crm.affiliate_partner', id: input.affiliatePartnerId }),
+  handler: async (ctx, input): Promise<AffiliatePartnerView> => {
+    const userId = requireUserActor(ctx.actor);
+    const existing = await ctx.trx
+      .selectFrom('ludy_crm.affiliate_partner')
+      .select(['id', 'party_id', 'code_norm', 'status', 'erased_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.affiliatePartnerId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!existing || existing.erased_at !== null) {
+      throw new DomainError('AFFILIATE_PARTNER_NOT_FOUND', 404, 'Không tìm thấy cộng tác viên');
+    }
+
+    await ctx.trx
+      .updateTable('ludy_crm.affiliate_partner')
+      .set({ status: input.status, updated_by: userId, updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', existing.id)
+      .execute();
+
+    ctx.audit({
+      affiliatePartnerId: existing.id,
+      code: existing.code_norm,
+      fromStatus: existing.status,
+      toStatus: input.status,
+    });
+    await ctx.activity(
+      'kernel.party',
+      existing.party_id,
+      'affiliate.partner_status_changed',
+      input.status === 'active' ? `Kích hoạt lại CTV ${existing.code_norm}` : `Tạm dừng CTV ${existing.code_norm}`,
+    );
+    const view = await loadPartnerView(ctx, existing.id);
+    if (!view) throw new DomainError('AFFILIATE_PARTNER_NOT_FOUND', 404, 'Không tìm thấy cộng tác viên');
+    return view;
+  },
+});
+
+export const affiliateAttributeOrder = defineCommand({
+  name: 'crm.affiliate.attribute_order',
+  input: zAffiliateAttributeOrderInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: MANAGERS,
+  target: (input) => ({ type: 'crm.sales_order', id: input.salesOrderId }),
+  handler: async (ctx, input): Promise<AffiliateAttributeOrderResult> => {
+    const userId = requireUserActor(ctx.actor);
+    const order = await ctx.trx
+      .selectFrom('ludy_crm.sales_order')
+      .select(['id', 'party_id', 'status', 'payment_status', 'affiliate_partner_id', 'version'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.salesOrderId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!order) {
+      throw new DomainError('SALES_ORDER_NOT_FOUND', 404, 'Không tìm thấy đơn hàng');
+    }
+    if (order.status === 'cancelled') {
+      throw new DomainError('ORDER_CANCELLED', 409, 'Không thể gắn CTV cho đơn hàng đã hủy');
+    }
+    if (order.affiliate_partner_id !== null) {
+      throw new DomainError('ORDER_ALREADY_ATTRIBUTED', 409, 'Đơn hàng này đã được gắn mã CTV');
+    }
+
+    const partner = await ctx.trx
+      .selectFrom('ludy_crm.affiliate_partner')
+      .select(['id', 'party_id', 'code_norm', 'status', 'erased_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.affiliatePartnerId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!partner || partner.erased_at !== null) {
+      throw new DomainError('AFFILIATE_PARTNER_NOT_FOUND', 404, 'Không tìm thấy cộng tác viên');
+    }
+    if (partner.status !== 'active') {
+      throw new DomainError('AFFILIATE_PARTNER_PAUSED', 409, 'Cộng tác viên đang tạm dừng nên không thể gắn cho đơn mới');
+    }
+    if (await isSelfPurchase(ctx, partner.party_id, order.party_id)) {
+      throw new DomainError('AFFILIATE_SELF_PURCHASE_FORBIDDEN', 422, 'Không được tính hoa hồng cho đơn hàng CTV tự mua cho chính mình');
+    }
+
+    await ctx.trx
+      .updateTable('ludy_crm.sales_order')
+      .set({
+        affiliate_partner_id: partner.id,
+        affiliate_code: partner.code_norm,
+        version: order.version + 1,
+        updated_by: userId,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', order.id)
+      .execute();
+
+    let accruedEntry: AffiliateLedgerEntryView | null = null;
+    if (order.status === 'confirmed' && order.payment_status === 'paid') {
+      accruedEntry = await accrueAffiliateCommissionInTrx(ctx, { salesOrderId: order.id, userId });
+    }
+
+    ctx.audit({
+      salesOrderId: order.id,
+      affiliatePartnerId: partner.id,
+      affiliateCode: partner.code_norm,
+      accruedEntryId: accruedEntry?.id ?? null,
+    });
+
+    return zAffiliateAttributeOrderResult.parse({
+      salesOrderId: order.id,
+      affiliatePartnerId: partner.id,
+      affiliateCode: partner.code_norm,
+      accruedEntry,
+    });
+  },
+});
+
+export const affiliateSettleMonth = defineCommand({
+  name: 'crm.affiliate.settle_month',
+  input: zAffiliateSettleMonthInput,
+  risk: 'R2',
+  sideEffect: 'internal',
+  access: MANAGERS,
+  target: (input) => ({ type: 'crm.affiliate_partner', id: input.affiliatePartnerId }),
+  handler: async (ctx, input): Promise<AffiliateSettleMonthResult> => {
+    const userId = requireUserActor(ctx.actor);
+
+    // Acquire FOR UPDATE lock on the partner row so concurrent double-settlement clicks serialize cleanly.
+    const partner = await ctx.trx
+      .selectFrom('ludy_crm.affiliate_partner')
+      .select(['id', 'party_id', 'code_norm', 'erased_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.affiliatePartnerId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!partner || partner.erased_at !== null) {
+      throw new DomainError('AFFILIATE_PARTNER_NOT_FOUND', 404, 'Không tìm thấy cộng tác viên');
+    }
+
+    const existingSettlement = await ctx.trx
+      .selectFrom('ludy_crm.affiliate_commission_ledger')
+      .select(['id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('affiliate_partner_id', '=', partner.id)
+      .where('statement_month', '=', input.statementMonth)
+      .where('entry_kind', '=', 'settlement')
+      .executeTakeFirst();
+    if (existingSettlement) {
+      throw new DomainError(
+        'AFFILIATE_MONTH_ALREADY_SETTLED',
+        409,
+        `Kỳ ${input.statementMonth} của CTV ${partner.code_norm} đã được chốt thanh toán trước đó`,
+      );
+    }
+
+    const { rows: sumRows } = await sql<{ net_payable: string }>`
+      SELECT COALESCE(pg_catalog.sum(amount) FILTER (WHERE entry_kind IN ('accrual', 'clawback')), 0)::text AS net_payable
+      FROM ludy_crm.affiliate_commission_ledger
+      WHERE org_id = ${ctx.orgId}::uuid
+        AND affiliate_partner_id = ${partner.id}::uuid
+        AND statement_month = ${input.statementMonth}
+    `.execute(ctx.trx);
+    const netPayable = money(sumRows[0]?.net_payable ?? '0').toDecimalPlaces(0);
+    if (netPayable.lessThanOrEqualTo(0)) {
+      throw new DomainError(
+        'AFFILIATE_NOTHING_TO_SETTLE',
+        422,
+        `Không có số dư hoa hồng dương để chốt thanh toán cho kỳ ${input.statementMonth}`,
+      );
+    }
+
+    let insertedId: string;
+    try {
+      const inserted = await ctx.trx
+        .insertInto('ludy_crm.affiliate_commission_ledger')
+        .values({
+          org_id: ctx.orgId,
+          affiliate_partner_id: partner.id,
+          statement_month: input.statementMonth,
+          entry_kind: 'settlement',
+          amount: netPayable.neg().toFixed(4),
+          currency: 'VND',
+          order_net_base: null,
+          rate_kind: null,
+          rate_value: null,
+          sales_order_id: null,
+          order_return_claim_id: null,
+          source_ledger_id: null,
+          payout_ref: input.payoutRef.trim(),
+          finance_handoff_note: input.financeHandoffNote?.trim() || null,
+          note: input.note?.trim() || `Chốt chi trả hoa hồng CTV kỳ ${input.statementMonth}`,
+          actor_user_id: userId,
+        })
+        .returning(['id'])
+        .executeTakeFirstOrThrow();
+      insertedId = inserted.id;
+    } catch (err: unknown) {
+      if ((err as { code?: string }).code === '23505') {
+        throw new DomainError(
+          'AFFILIATE_MONTH_ALREADY_SETTLED',
+          409,
+          `Kỳ ${input.statementMonth} của CTV ${partner.code_norm} đã được chốt thanh toán trước đó`,
+        );
+      }
+      throw err;
+    }
+
+    ctx.audit({
+      affiliatePartnerId: partner.id,
+      code: partner.code_norm,
+      statementMonth: input.statementMonth,
+      settledAmountVnd: trimDecimal(netPayable.toFixed(4)),
+      payoutRef: input.payoutRef.trim(),
+      crmOnlySettlement: true,
+    });
+    await ctx.activity(
+      'kernel.party',
+      partner.party_id,
+      'affiliate.month_settled',
+      `Đã chốt bảng kê hoa hồng CTV ${partner.code_norm} kỳ ${input.statementMonth}: ${formatVndDisplay(netPayable.toFixed(0))}`,
+    );
+
+    const entry = await loadLedgerEntryById(ctx, insertedId);
+    if (!entry) throw new DomainError('AFFILIATE_LEDGER_ENTRY_NOT_FOUND', 404, 'Không tìm thấy dòng đối soát');
+
+    return zAffiliateSettleMonthResult.parse({
+      entry,
+      settledAmountVnd: trimDecimal(netPayable.toFixed(4)),
+      statementMonth: input.statementMonth,
+      financeNotice:
+        'Đã chốt theo dõi thanh toán trên CRM (không tự động hạch toán sổ kế toán). Vui lòng lập phiếu chi / ủy nhiệm chi thủ công tại Tài chính khi chuyển khoản thực tế.',
+    });
+  },
+});
+
+export const affiliateSendSettlementNotice = defineCommand({
+  name: 'crm.affiliate.send_settlement_notice',
+  input: zAffiliateSendSettlementNoticeInput,
+  risk: 'R2',
+  sideEffect: 'external',
+  access: MANAGERS,
+  target: (input) => ({ type: 'crm.affiliate_partner', id: input.affiliatePartnerId }),
+  handler: async (ctx, input): Promise<AffiliateSendSettlementNoticeResult> => {
+    const userId = requireUserActor(ctx.actor);
+
+    const partner = await loadPartnerView(ctx, input.affiliatePartnerId);
+    if (!partner) {
+      throw new DomainError('AFFILIATE_PARTNER_NOT_FOUND', 404, 'Không tìm thấy cộng tác viên');
+    }
+    const toEmail = partner.partyEmail?.trim().toLowerCase() ?? '';
+    if (!toEmail || !toEmail.includes('@')) {
+      throw new DomainError('AFFILIATE_PARTNER_NO_EMAIL', 422, 'Cộng tác viên chưa có địa chỉ email hợp lệ để gửi đối soát');
+    }
+
+    const emailHash = mailAddressHash(ctx.orgId, toEmail);
+    const [suppressed, unsubscribed] = await Promise.all([
+      isSuppressed(ctx.trx, ctx.orgId, emailHash),
+      isEmailUnsubscribed(ctx.trx, ctx.orgId, emailHash),
+    ]);
+    if (suppressed || unsubscribed) {
+      throw new DomainError(
+        'AFFILIATE_RECIPIENT_SUPPRESSED',
+        409,
+        'Địa chỉ email của cộng tác viên đang nằm trong danh sách chặn hoặc hủy nhận email',
+      );
+    }
+
+    const statement = await buildMonthlyStatement(ctx, {
+      statementMonth: input.statementMonth,
+      affiliatePartnerId: partner.id,
+    });
+    const row = statement.rows[0];
+    if (!row) {
+      throw new DomainError('AFFILIATE_STATEMENT_EMPTY', 422, `Không có phát sinh hoa hồng nào trong kỳ ${input.statementMonth}`);
+    }
+    if (
+      input.expectedNetPayableVnd !== undefined &&
+      !money(row.netPayableVnd).equals(money(input.expectedNetPayableVnd))
+    ) {
+      throw new DomainError(
+        'AFFILIATE_STATEMENT_STALE',
+        409,
+        `Số tiền thực nhận kỳ ${input.statementMonth} đã thay đổi; vui lòng tải lại bảng kê trước khi gửi email`,
+      );
+    }
+
+    const tenant = await ctx.trx
+      .selectFrom('ludy_kernel.tenant')
+      .select(['name'])
+      .where('org_id', '=', ctx.orgId)
+      .executeTakeFirstOrThrow();
+    const orgName = tenant.name.trim() || 'Ludy';
+
+    const defaultSubject =
+      input.locale === 'en'
+        ? `[${orgName}] Affiliate Commission Statement ${input.statementMonth} (${partner.code})`
+        : `[${orgName}] Bảng đối soát hoa hồng CTV tháng ${input.statementMonth} (${partner.code})`;
+
+    const defaultBody =
+      input.locale === 'en'
+        ? [
+            `Hello ${partner.partyName},`,
+            `Here is your affiliate commission summary for ${input.statementMonth} (code ${partner.code}):`,
+            `- Paid orders: ${row.orderCount}`,
+            `- Gross accrued: ${formatVndDisplay(row.accruedVnd)}`,
+            `- Return/cancel clawbacks: ${formatVndDisplay(row.clawbackVnd)}`,
+            `- Net payable: ${formatVndDisplay(row.netPayableVnd)}`,
+            `- Status: ${row.settled ? `Settled (ref: ${row.payoutRef ?? '-'})` : 'Pending payout confirmation'}`,
+            'Thank you for partnering with us!',
+          ].join('\n')
+        : [
+            `Chào ${partner.partyName},`,
+            `Gửi bạn bảng tổng hợp hoa hồng CTV kỳ ${input.statementMonth} (mã ${partner.code}):`,
+            `- Đơn hàng đã thanh toán: ${row.orderCount} đơn`,
+            `- Hoa hồng ghi nhận: ${formatVndDisplay(row.accruedVnd)}`,
+            `- Điều chỉnh hoàn trả / hủy đơn: ${formatVndDisplay(row.clawbackVnd)}`,
+            `- Thực nhận kỳ này: ${formatVndDisplay(row.netPayableVnd)}`,
+            `- Trạng thái: ${row.settled ? `Đã chốt chi trả (mã tham chiếu: ${row.payoutRef ?? '-'})` : 'Đang chờ xác nhận chuyển khoản'}`,
+            'Cảm ơn bạn đã đồng hành cùng chúng tôi!',
+          ].join('\n');
+
+    const mailId = await createMailMessage(ctx.trx, {
+      orgId: ctx.orgId,
+      to: toEmail,
+      template: AFFILIATE_SETTLEMENT_MAIL_TEMPLATE,
+      source: AFFILIATE_SETTLEMENT_MAIL_SOURCE,
+      actorUserId: userId,
+      params: {
+        orgName,
+        partnerName: partner.partyName,
+        partnerCode: partner.code,
+        statementMonth: input.statementMonth,
+        orderCount: row.orderCount,
+        accruedVnd: row.accruedVnd,
+        clawbackVnd: row.clawbackVnd,
+        netPayableVnd: row.netPayableVnd,
+        settled: row.settled,
+        payoutRef: row.payoutRef,
+        locale: input.locale,
+        subject: input.subject?.trim() || defaultSubject,
+        body: input.body?.trim() || defaultBody,
+      },
+    });
+
+    ctx.audit({
+      affiliatePartnerId: partner.id,
+      statementMonth: input.statementMonth,
+      mailId,
+      netPayableVnd: row.netPayableVnd,
+      settled: row.settled,
+    });
+    await ctx.activity(
+      'kernel.party',
+      partner.partyId,
+      'affiliate.settlement_notice_queued',
+      `Đã xếp hàng gửi email đối soát hoa hồng CTV kỳ ${input.statementMonth}`,
+    );
+
+    return zAffiliateSendSettlementNoticeResult.parse({
+      affiliatePartnerId: partner.id,
+      statementMonth: input.statementMonth,
+      mailId,
+      queuedTo: toEmail,
+      netPayableVnd: row.netPayableVnd,
+      settled: row.settled,
+    });
+  },
+});
+
+// ---------------------------------------------------------------------------
+// Queries (List, Detail, Monthly Statement, CSV Export, AI Sources, MCP, Wake)
+// ---------------------------------------------------------------------------
+async function buildMonthlyStatement(
+  ctx: DbReader,
+  input: { statementMonth?: string; affiliatePartnerId?: string },
+): Promise<AffiliateMonthlyStatementResult> {
+  const statementMonth = input.statementMonth ?? currentVietnamMonth();
+  const partnerClause = input.affiliatePartnerId ? sql`AND ap.id = ${input.affiliatePartnerId}::uuid` : sql``;
+  const ledgerPartnerClause = input.affiliatePartnerId
+    ? sql`AND l.affiliate_partner_id = ${input.affiliatePartnerId}::uuid`
+    : sql``;
+
+  const [partnerAggRes, entriesRes] = await Promise.all([
+    sql<{
+      affiliate_partner_id: string;
+      party_id: string;
+      partner_name: string;
+      partner_email: string | null;
+      code_norm: string;
+      status: string;
+      rate_kind: string;
+      rate_value: string;
+      order_count: number;
+      clawback_count: number;
+      order_net_base: string;
+      accrued: string;
+      clawback: string;
+      settled_amount: string;
+      settled: boolean;
+      settled_at: Date | string | null;
+      payout_ref: string | null;
+      finance_handoff_note: string | null;
+    }>`
+      SELECT
+        ap.id AS affiliate_partner_id,
+        ap.party_id,
+        COALESCE(pk.name, p.name, 'CTV') AS partner_name,
+        COALESCE(pk.email, p.email) AS partner_email,
+        ap.code_norm,
+        ap.status,
+        ap.rate_kind,
+        ap.rate_value::text AS rate_value,
+        pg_catalog.count(*) FILTER (WHERE l.entry_kind = 'accrual')::int AS order_count,
+        pg_catalog.count(*) FILTER (WHERE l.entry_kind = 'clawback')::int AS clawback_count,
+        COALESCE(pg_catalog.sum(l.order_net_base) FILTER (WHERE l.entry_kind = 'accrual'), 0)::text AS order_net_base,
+        COALESCE(pg_catalog.sum(l.amount) FILTER (WHERE l.entry_kind = 'accrual'), 0)::text AS accrued,
+        COALESCE(pg_catalog.sum(l.amount) FILTER (WHERE l.entry_kind = 'clawback'), 0)::text AS clawback,
+        COALESCE(pg_catalog.sum(-l.amount) FILTER (WHERE l.entry_kind = 'settlement'), 0)::text AS settled_amount,
+        COALESCE(pg_catalog.bool_or(l.entry_kind = 'settlement'), false) AS settled,
+        pg_catalog.max(l.created_at) FILTER (WHERE l.entry_kind = 'settlement') AS settled_at,
+        pg_catalog.max(l.payout_ref) FILTER (WHERE l.entry_kind = 'settlement') AS payout_ref,
+        COALESCE(
+          pg_catalog.max(l.finance_handoff_note) FILTER (WHERE l.entry_kind = 'settlement'),
+          ap.finance_handoff_note
+        ) AS finance_handoff_note
+      FROM ludy_crm.affiliate_commission_ledger l
+      JOIN ludy_crm.affiliate_partner ap
+        ON ap.org_id = l.org_id AND ap.id = l.affiliate_partner_id
+      JOIN ludy_kernel.party p
+        ON p.org_id = ap.org_id AND p.id = ap.party_id
+      LEFT JOIN ludy_kernel.party pk
+        ON pk.org_id = p.org_id AND pk.id = COALESCE(p.duplicate_of, p.id)
+      WHERE l.org_id = ${ctx.orgId}::uuid
+        AND l.statement_month = ${statementMonth}
+        AND ap.erased_at IS NULL
+        ${partnerClause}
+      GROUP BY ap.id, ap.party_id, pk.name, p.name, pk.email, p.email, ap.code_norm, ap.status, ap.rate_kind, ap.rate_value, ap.finance_handoff_note
+      ORDER BY
+        COALESCE(pg_catalog.sum(l.amount) FILTER (WHERE l.entry_kind IN ('accrual', 'clawback')), 0) DESC,
+        ap.code_norm ASC
+    `.execute(ctx.trx),
+    sql<LedgerRowRaw>`
+      SELECT
+        l.id,
+        l.affiliate_partner_id,
+        ap.code_norm AS partner_code,
+        COALESCE(pk.name, p.name, 'CTV') AS partner_name,
+        l.statement_month,
+        l.entry_kind,
+        l.amount::text AS amount,
+        l.currency,
+        l.order_net_base::text AS order_net_base,
+        l.rate_kind,
+        l.rate_value::text AS rate_value,
+        l.sales_order_id,
+        so.number AS sales_order_number,
+        l.order_return_claim_id,
+        l.source_ledger_id,
+        l.payout_ref,
+        l.finance_handoff_note,
+        l.note,
+        l.actor_user_id,
+        l.created_at
+      FROM ludy_crm.affiliate_commission_ledger l
+      JOIN ludy_crm.affiliate_partner ap
+        ON ap.org_id = l.org_id AND ap.id = l.affiliate_partner_id
+      JOIN ludy_kernel.party p
+        ON p.org_id = ap.org_id AND p.id = ap.party_id
+      LEFT JOIN ludy_kernel.party pk
+        ON pk.org_id = p.org_id AND pk.id = COALESCE(p.duplicate_of, p.id)
+      LEFT JOIN ludy_crm.sales_order so
+        ON so.org_id = l.org_id AND so.id = l.sales_order_id
+      WHERE l.org_id = ${ctx.orgId}::uuid
+        AND l.statement_month = ${statementMonth}
+        AND ap.erased_at IS NULL
+        ${ledgerPartnerClause}
+      ORDER BY l.created_at DESC, l.id DESC
+      LIMIT ${AFFILIATE_LEDGER_LIST_MAX}
+    `.execute(ctx.trx),
+  ]);
+
+  let totalOrders = 0;
+  let totalAccrued = money('0');
+  let totalClawback = money('0');
+  let totalNet = money('0');
+  let totalSettled = money('0');
+  let totalUnsettledPayable = money('0');
+  let settledCount = 0;
+
+  const rows: AffiliateMonthlyPartnerRow[] = partnerAggRes.rows.map((r) => {
+    const accrued = money(r.accrued);
+    const clawback = money(r.clawback);
+    const netPayable = accrued.plus(clawback);
+    const settledAmt = money(r.settled_amount);
+    const hasClawback = clawback.lessThan(0);
+    // Flag anomaly when clawback absorbs >= 30% of gross accrual or net payable is negative.
+    const highClawbackRatio =
+      hasClawback && accrued.greaterThan(0) && clawback.abs().div(accrued).greaterThanOrEqualTo(money('0.3'));
+    const hasAnomalyFlag = netPayable.lessThan(0) || highClawbackRatio;
+
+    totalOrders += Number(r.order_count ?? 0);
+    totalAccrued = totalAccrued.plus(accrued);
+    totalClawback = totalClawback.plus(clawback);
+    totalNet = totalNet.plus(netPayable);
+    totalSettled = totalSettled.plus(settledAmt);
+    if (r.settled) {
+      settledCount += 1;
+    } else if (netPayable.greaterThan(0)) {
+      totalUnsettledPayable = totalUnsettledPayable.plus(netPayable);
+    }
+
+    return {
+      affiliatePartnerId: r.affiliate_partner_id,
+      partyId: r.party_id,
+      partnerName: r.partner_name,
+      partnerEmail: r.partner_email,
+      code: r.code_norm,
+      status: r.status as AffiliatePartnerStatus,
+      rateKind: r.rate_kind as AffiliateRateKind,
+      rateValue: trimDecimal(r.rate_value),
+      statementMonth,
+      orderCount: Number(r.order_count ?? 0),
+      clawbackCount: Number(r.clawback_count ?? 0),
+      orderNetBaseVnd: trimDecimal(r.order_net_base),
+      accruedVnd: trimDecimal(accrued.toFixed(4)),
+      clawbackVnd: trimDecimal(clawback.toFixed(4)),
+      netPayableVnd: trimDecimal(netPayable.toFixed(4)),
+      settledVnd: trimDecimal(settledAmt.toFixed(4)),
+      settled: r.settled,
+      settledAt: r.settled_at ? iso(r.settled_at) : null,
+      payoutRef: r.payout_ref,
+      financeHandoffNote: r.finance_handoff_note,
+      hasAnomalyFlag,
+    };
+  });
+
+  return zAffiliateMonthlyStatementResult.parse({
+    statementMonth,
+    currency: 'VND',
+    rows,
+    entries: entriesRes.rows.map(mapLedgerEntry),
+    totals: {
+      partnerCount: rows.length,
+      settledPartnerCount: settledCount,
+      unsettledPartnerCount: rows.length - settledCount,
+      orderCount: totalOrders,
+      accruedVnd: trimDecimal(totalAccrued.toFixed(4)),
+      clawbackVnd: trimDecimal(totalClawback.toFixed(4)),
+      netPayableVnd: trimDecimal(totalNet.toFixed(4)),
+      settledVnd: trimDecimal(totalSettled.toFixed(4)),
+      unsettledPayableVnd: trimDecimal(totalUnsettledPayable.toFixed(4)),
+    },
+  });
+}
+
+export const affiliatePartnerList = defineQuery({
+  name: 'crm.affiliate.partner_list',
+  input: zAffiliatePartnerListInput,
+  access: ALL,
+  handler: async (ctx, input): Promise<AffiliatePartnerListResult> => {
+    const limit = input.limit ?? AFFILIATE_PARTNER_LIST_MAX;
+    const statusClause = input.status ? sql`AND ap.status = ${input.status}` : sql``;
+    const searchTerm = input.search?.trim();
+    const searchClause = searchTerm
+      ? sql`AND (ap.code_norm ILIKE ${`%${searchTerm.toUpperCase()}%`} OR COALESCE(pk.name, p.name) ILIKE ${`%${searchTerm}%`})`
+      : sql``;
+
+    const [res, fallbackSlug] = await Promise.all([
+      sql<PartnerRowRaw>`
+        SELECT
+          ap.id,
+          ap.party_id,
+          COALESCE(pk.name, p.name, 'CTV') AS party_name,
+          COALESCE(pk.email, p.email) AS party_email,
+          COALESCE(pk.phone, p.phone) AS party_phone,
+          ap.code_norm,
+          ap.rate_kind,
+          ap.rate_value::text AS rate_value,
+          ap.currency,
+          ap.status,
+          ap.default_landing_slug,
+          ap.campaign_qr_code,
+          ap.note,
+          ap.finance_handoff_note,
+          COALESCE(agg.order_count, 0)::int AS lifetime_orders,
+          COALESCE(agg.accrued, 0)::text AS lifetime_accrued,
+          COALESCE(agg.clawback, 0)::text AS lifetime_clawback,
+          COALESCE(agg.settled, 0)::text AS lifetime_settled,
+          ap.created_at,
+          ap.updated_at
+        FROM ludy_crm.affiliate_partner ap
+        JOIN ludy_kernel.party p
+          ON p.org_id = ap.org_id AND p.id = ap.party_id
+        LEFT JOIN ludy_kernel.party pk
+          ON pk.org_id = p.org_id AND pk.id = COALESCE(p.duplicate_of, p.id)
+        LEFT JOIN LATERAL (
+          SELECT
+            pg_catalog.count(*) FILTER (WHERE l.entry_kind = 'accrual')::int AS order_count,
+            COALESCE(pg_catalog.sum(l.amount) FILTER (WHERE l.entry_kind = 'accrual'), 0)::numeric(20,4) AS accrued,
+            COALESCE(pg_catalog.sum(l.amount) FILTER (WHERE l.entry_kind = 'clawback'), 0)::numeric(20,4) AS clawback,
+            COALESCE(pg_catalog.sum(-l.amount) FILTER (WHERE l.entry_kind = 'settlement'), 0)::numeric(20,4) AS settled
+          FROM ludy_crm.affiliate_commission_ledger l
+          WHERE l.org_id = ap.org_id AND l.affiliate_partner_id = ap.id
+        ) agg ON true
+        WHERE ap.org_id = ${ctx.orgId}::uuid
+          AND ap.erased_at IS NULL
+          ${statusClause}
+          ${searchClause}
+        ORDER BY (ap.status = 'active') DESC, ap.created_at DESC, ap.id DESC
+        LIMIT ${limit}
+      `.execute(ctx.trx),
+      resolveDefaultPublishedLandingSlug(ctx),
+    ]);
+
+    const partners = res.rows.map((r) => mapPartnerView(r, fallbackSlug));
+    let activeCount = 0;
+    let pausedCount = 0;
+    let totalOutstanding = money('0');
+    for (const p of partners) {
+      if (p.status === 'active') activeCount += 1;
+      else pausedCount += 1;
+      const out = money(p.outstandingVnd);
+      if (out.greaterThan(0)) totalOutstanding = totalOutstanding.plus(out);
+    }
+
+    return zAffiliatePartnerListResult.parse({
+      partners,
+      activeCount,
+      pausedCount,
+      totalOutstandingVnd: trimDecimal(totalOutstanding.toFixed(4)),
+    });
+  },
+});
+
+export const affiliatePartnerGet = defineQuery({
+  name: 'crm.affiliate.partner_get',
+  input: zAffiliatePartnerGetInput,
+  access: ALL,
+  handler: async (ctx, input): Promise<AffiliatePartnerDetail> => {
+    const partner = await loadPartnerView(ctx, input.affiliatePartnerId);
+    if (!partner) {
+      throw new DomainError('AFFILIATE_PARTNER_NOT_FOUND', 404, 'Không tìm thấy cộng tác viên');
+    }
+    const limit = input.limit ?? AFFILIATE_LEDGER_LIST_MAX;
+    const { rows } = await sql<LedgerRowRaw>`
+      SELECT
+        l.id,
+        l.affiliate_partner_id,
+        ap.code_norm AS partner_code,
+        COALESCE(pk.name, p.name, 'CTV') AS partner_name,
+        l.statement_month,
+        l.entry_kind,
+        l.amount::text AS amount,
+        l.currency,
+        l.order_net_base::text AS order_net_base,
+        l.rate_kind,
+        l.rate_value::text AS rate_value,
+        l.sales_order_id,
+        so.number AS sales_order_number,
+        l.order_return_claim_id,
+        l.source_ledger_id,
+        l.payout_ref,
+        l.finance_handoff_note,
+        l.note,
+        l.actor_user_id,
+        l.created_at
+      FROM ludy_crm.affiliate_commission_ledger l
+      JOIN ludy_crm.affiliate_partner ap
+        ON ap.org_id = l.org_id AND ap.id = l.affiliate_partner_id
+      JOIN ludy_kernel.party p
+        ON p.org_id = ap.org_id AND p.id = ap.party_id
+      LEFT JOIN ludy_kernel.party pk
+        ON pk.org_id = p.org_id AND pk.id = COALESCE(p.duplicate_of, p.id)
+      LEFT JOIN ludy_crm.sales_order so
+        ON so.org_id = l.org_id AND so.id = l.sales_order_id
+      WHERE l.org_id = ${ctx.orgId}::uuid
+        AND l.affiliate_partner_id = ${partner.id}::uuid
+      ORDER BY l.created_at DESC, l.id DESC
+      LIMIT ${limit}
+    `.execute(ctx.trx);
+
+    return zAffiliatePartnerDetail.parse({
+      partner,
+      entries: rows.map(mapLedgerEntry),
+    });
+  },
+});
+
+export const affiliateMonthlyStatement = defineQuery({
+  name: 'crm.affiliate.monthly_statement',
+  input: zAffiliateMonthlyStatementInput,
+  access: ALL,
+  handler: async (ctx, input): Promise<AffiliateMonthlyStatementResult> => buildMonthlyStatement(ctx, input),
+});
+
+export const affiliateStatementCsv = defineQuery({
+  name: 'crm.affiliate.statement_csv',
+  input: zAffiliateStatementCsvInput,
+  access: MANAGERS,
+  handler: async (ctx, input): Promise<AffiliateStatementCsvResult> => {
+    const statement = await buildMonthlyStatement(ctx, input);
+    const headers = [
+      'statement_month',
+      'partner_code',
+      'partner_name',
+      'partner_email',
+      'rate_kind',
+      'rate_value',
+      'order_count',
+      'clawback_count',
+      'order_net_base_vnd',
+      'accrued_vnd',
+      'clawback_vnd',
+      'net_payable_vnd',
+      'settled',
+      'settled_vnd',
+      'settled_at',
+      'payout_ref',
+      'finance_handoff_note',
+    ];
+    const lines = [headers.join(',')];
+    for (const row of statement.rows) {
+      lines.push(
+        [
+          escapeAffiliateCsvCell(row.statementMonth),
+          escapeAffiliateCsvCell(row.code),
+          escapeAffiliateCsvCell(row.partnerName),
+          escapeAffiliateCsvCell(row.partnerEmail ?? ''),
+          escapeAffiliateCsvCell(row.rateKind),
+          escapeAffiliateCsvCell(row.rateValue),
+          escapeAffiliateCsvCell(row.orderCount),
+          escapeAffiliateCsvCell(row.clawbackCount),
+          escapeAffiliateCsvCell(row.orderNetBaseVnd),
+          escapeAffiliateCsvCell(row.accruedVnd),
+          escapeAffiliateCsvCell(row.clawbackVnd),
+          escapeAffiliateCsvCell(row.netPayableVnd),
+          escapeAffiliateCsvCell(row.settled ? 'settled' : 'unsettled'),
+          escapeAffiliateCsvCell(row.settledVnd),
+          escapeAffiliateCsvCell(row.settledAt ?? ''),
+          escapeAffiliateCsvCell(row.payoutRef ?? ''),
+          escapeAffiliateCsvCell(row.financeHandoffNote ?? ''),
+        ].join(','),
+      );
+    }
+    return zAffiliateStatementCsvResult.parse({
+      filename: `ludy-ctv-statement-${statement.statementMonth}.csv`,
+      statementMonth: statement.statementMonth,
+      rowCount: statement.rows.length,
+      csv: `\uFEFF${lines.join('\n')}`,
+    });
+  },
+});
+
+// ---------------------------------------------------------------------------
+// AI Draft Source Queries (Uy Promo-Kit & Dy Monthly Settlement Notice)
+// ---------------------------------------------------------------------------
+export interface AffiliatePromoKitDraftSource {
+  orgName: string;
+  localizationPack: LocalizationPack;
+  aiBlocked: boolean;
+  statementMonth: string;
+  sharePath: string | null;
+  topPartners: Array<{
+    affiliatePartnerId: string;
+    code: string;
+    partnerName: string;
+    orderCount: number;
+    netPayableVnd: string;
+  }>;
+}
+
+export const affiliatePromoKitDraftSource = defineQuery({
+  name: 'crm.affiliate.promo_draft_source',
+  input: z.strictObject({
+    statementMonth: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/).optional(),
+    affiliatePartnerId: zId.optional(),
+  }),
+  access: STAFF,
+  handler: async (ctx, input): Promise<AffiliatePromoKitDraftSource> => {
+    const statementMonth = input.statementMonth ?? currentVietnamMonth();
+    const [tenant, gateResult, statement, fallbackSlug, selectedPartner] = await Promise.all([
+      ctx.trx
+        .selectFrom('ludy_kernel.tenant')
+        .select(['name', 'localization_pack'])
+        .where('org_id', '=', ctx.orgId)
+        .executeTakeFirstOrThrow(),
+      sql<{ blocked: boolean }>`
+        SELECT (
+          ludy_kernel.global_kill_switch_on('ai')
+          OR EXISTS (
+            SELECT 1 FROM ludy_kernel.kill_switch k
+            WHERE k.org_id = ${ctx.orgId}::uuid
+              AND k.released_at IS NULL
+              AND (k.scope = 'org' OR (k.scope = 'module' AND k.target = 'crm'))
+          )
+          OR NOT COALESCE((SELECT cs.auto_draft FROM ludy_kernel.conversation_setting cs WHERE cs.org_id = ${ctx.orgId}::uuid), true)
+        ) AS blocked
+      `.execute(ctx.trx),
+      buildMonthlyStatement(ctx, { statementMonth }),
+      resolveDefaultPublishedLandingSlug(ctx),
+      input.affiliatePartnerId ? loadPartnerView(ctx, input.affiliatePartnerId) : Promise.resolve(null),
+    ]);
+
+    const topPartners = statement.rows.slice(0, 5).map((r) => ({
+      affiliatePartnerId: r.affiliatePartnerId,
+      code: r.code,
+      partnerName: r.partnerName,
+      orderCount: r.orderCount,
+      netPayableVnd: r.netPayableVnd,
+    }));
+
+    const sharePath =
+      selectedPartner?.sharePath ??
+      (fallbackSlug && topPartners[0] ? `/p/${fallbackSlug}?ctv=${topPartners[0].code}` : fallbackSlug ? `/p/${fallbackSlug}` : null);
+
+    return {
+      orgName: tenant.name.trim() || 'Shop',
+      localizationPack: (tenant.localization_pack === 'global' ? 'global' : 'vn') as LocalizationPack,
+      aiBlocked: gateResult.rows[0]?.blocked ?? false,
+      statementMonth,
+      sharePath,
+      topPartners,
+    };
+  },
+});
+
+export interface AffiliateSettlementDraftSource {
+  orgName: string;
+  localizationPack: LocalizationPack;
+  aiBlocked: boolean;
+  affiliatePartnerId: string;
+  partnerName: string;
+  partnerCode: string;
+  partnerEmail: string | null;
+  statementMonth: string;
+  orderCount: number;
+  clawbackCount: number;
+  accruedVnd: string;
+  clawbackVnd: string;
+  netPayableVnd: string;
+  settled: boolean;
+  payoutRef: string | null;
+  hasAnomalyFlag: boolean;
+}
+
+export const affiliateSettlementDraftSource = defineQuery({
+  name: 'crm.affiliate.settlement_draft_source',
+  input: z.strictObject({
+    affiliatePartnerId: zId,
+    statementMonth: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/),
+  }),
+  access: MANAGERS,
+  handler: async (ctx, input): Promise<AffiliateSettlementDraftSource> => {
+    const [tenant, gateResult, partner, statement] = await Promise.all([
+      ctx.trx
+        .selectFrom('ludy_kernel.tenant')
+        .select(['name', 'localization_pack'])
+        .where('org_id', '=', ctx.orgId)
+        .executeTakeFirstOrThrow(),
+      sql<{ blocked: boolean }>`
+        SELECT (
+          ludy_kernel.global_kill_switch_on('ai')
+          OR EXISTS (
+            SELECT 1 FROM ludy_kernel.kill_switch k
+            WHERE k.org_id = ${ctx.orgId}::uuid
+              AND k.released_at IS NULL
+              AND (k.scope = 'org' OR (k.scope = 'module' AND k.target = 'crm'))
+          )
+          OR NOT COALESCE((SELECT cs.auto_draft FROM ludy_kernel.conversation_setting cs WHERE cs.org_id = ${ctx.orgId}::uuid), true)
+        ) AS blocked
+      `.execute(ctx.trx),
+      loadPartnerView(ctx, input.affiliatePartnerId),
+      buildMonthlyStatement(ctx, {
+        statementMonth: input.statementMonth,
+        affiliatePartnerId: input.affiliatePartnerId,
+      }),
+    ]);
+    if (!partner) {
+      throw new DomainError('AFFILIATE_PARTNER_NOT_FOUND', 404, 'Không tìm thấy cộng tác viên');
+    }
+    const row = statement.rows[0];
+    return {
+      orgName: tenant.name.trim() || 'Shop',
+      localizationPack: (tenant.localization_pack === 'global' ? 'global' : 'vn') as LocalizationPack,
+      aiBlocked: gateResult.rows[0]?.blocked ?? false,
+      affiliatePartnerId: partner.id,
+      partnerName: partner.partyName,
+      partnerCode: partner.code,
+      partnerEmail: partner.partyEmail,
+      statementMonth: input.statementMonth,
+      orderCount: row?.orderCount ?? 0,
+      clawbackCount: row?.clawbackCount ?? 0,
+      accruedVnd: row?.accruedVnd ?? '0',
+      clawbackVnd: row?.clawbackVnd ?? '0',
+      netPayableVnd: row?.netPayableVnd ?? '0',
+      settled: row?.settled ?? false,
+      payoutRef: row?.payoutRef ?? null,
+      hasAnomalyFlag: row?.hasAnomalyFlag ?? false,
+    };
+  },
+});
+
+// ---------------------------------------------------------------------------
+// Zero-PII MCP Read & Wake Read for Dy / Uy
+// ---------------------------------------------------------------------------
+export const zMcpAffiliatesInput = z.strictObject({
+  statementMonth: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/).optional(),
+  status: z.enum(['active', 'paused']).optional(),
+  limit: z.number().int().min(1).max(50).optional(),
+});
+
+export const zMcpAffiliatesResult = z.strictObject({
+  statementMonth: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/),
+  partners: z.array(
+    z.strictObject({
+      affiliatePartnerId: zId,
+      partyId: zId,
+      code: z.string(),
+      status: z.enum(['active', 'paused']),
+      rateKind: z.enum(['percent', 'fixed_vnd']),
+      rateValue: z.string(),
+      orderCount: z.number().int().min(0),
+      clawbackCount: z.number().int().min(0),
+      accruedVnd: z.string(),
+      clawbackVnd: z.string(),
+      netPayableVnd: z.string(),
+      settled: z.boolean(),
+      hasAnomalyFlag: z.boolean(),
+    }),
+  ),
+  unsettledCount: z.number().int().min(0),
+  tainted: z.literal(true),
+});
+export type McpAffiliatesResult = z.infer<typeof zMcpAffiliatesResult>;
+
+export const crmMcpAffiliates = defineQuery({
+  name: 'crm.mcp.affiliates',
+  input: zMcpAffiliatesInput,
+  access: MANAGERS,
+  mcp: { scope: 'ludy.read' },
+  handler: async (ctx, input): Promise<McpAffiliatesResult> => {
+    requireCompanyMcp(ctx.actor);
+    const statementMonth = input.statementMonth ?? currentVietnamMonth();
+    const limit = input.limit ?? 50;
+    const statement = await buildMonthlyStatement(ctx, { statementMonth });
+    const filtered = statement.rows
+      .filter((r) => !input.status || r.status === input.status)
+      .slice(0, limit);
+    return zMcpAffiliatesResult.parse({
+      statementMonth,
+      partners: filtered.map((r) => ({
+        affiliatePartnerId: r.affiliatePartnerId,
+        partyId: r.partyId,
+        code: r.code,
+        status: r.status,
+        rateKind: r.rateKind,
+        rateValue: r.rateValue,
+        orderCount: r.orderCount,
+        clawbackCount: r.clawbackCount,
+        accruedVnd: r.accruedVnd,
+        clawbackVnd: r.clawbackVnd,
+        netPayableVnd: r.netPayableVnd,
+        settled: r.settled,
+        hasAnomalyFlag: r.hasAnomalyFlag,
+      })),
+      unsettledCount: filtered.filter((r) => !r.settled && money(r.netPayableVnd).greaterThan(0)).length,
+      tainted: true,
+    });
+  },
+});
+
+export const crmWakeAffiliates = defineQuery({
+  name: 'crm.wake.affiliates',
+  input: z.strictObject({}),
+  access: MANAGERS,
+  mcp: { scope: 'ludy.read' },
+  handler: async (ctx): Promise<EngageWakeAffiliateSettlements> => {
+    requireCompanyMcp(ctx.actor);
+    const curMonth = currentVietnamMonth();
+    const year = Number.parseInt(curMonth.slice(0, 4), 10);
+    const monthNum = Number.parseInt(curMonth.slice(5, 7), 10);
+    const prevMonth =
+      monthNum === 1
+        ? `${String(year - 1).padStart(4, '0')}-12`
+        : `${String(year).padStart(4, '0')}-${String(monthNum - 1).padStart(2, '0')}`;
+
+    const { rows } = await sql<{
+      affiliate_partner_id: string;
+      party_id: string;
+      statement_month: string;
+      net_payable: string;
+      has_clawback: boolean;
+    }>`
+      SELECT
+        ap.id AS affiliate_partner_id,
+        COALESCE(pk.id, p.id) AS party_id,
+        l.statement_month,
+        COALESCE(pg_catalog.sum(l.amount) FILTER (WHERE l.entry_kind IN ('accrual', 'clawback')), 0)::text AS net_payable,
+        COALESCE(pg_catalog.bool_or(l.entry_kind = 'clawback'), false) AS has_clawback
+      FROM ludy_crm.affiliate_commission_ledger l
+      JOIN ludy_crm.affiliate_partner ap
+        ON ap.org_id = l.org_id AND ap.id = l.affiliate_partner_id
+      JOIN ludy_kernel.party p
+        ON p.org_id = ap.org_id AND p.id = ap.party_id AND p.erased_at IS NULL
+      LEFT JOIN ludy_kernel.party pk
+        ON pk.org_id = p.org_id AND pk.id = COALESCE(p.duplicate_of, p.id) AND pk.erased_at IS NULL
+      WHERE l.org_id = ${ctx.orgId}::uuid
+        AND ap.erased_at IS NULL
+        AND l.statement_month IN (${prevMonth}, ${curMonth})
+      GROUP BY ap.id, COALESCE(pk.id, p.id), l.statement_month
+      HAVING NOT COALESCE(pg_catalog.bool_or(l.entry_kind = 'settlement'), false)
+         AND COALESCE(pg_catalog.sum(l.amount) FILTER (WHERE l.entry_kind IN ('accrual', 'clawback')), 0) > 0
+      ORDER BY l.statement_month ASC, ap.id ASC
+      LIMIT ${WAKE_AFFILIATES_MAX}
+    `.execute(ctx.trx);
+
+    return zEngageWakeAffiliateSettlements.parse({
+      due: rows.map((r) => ({
+        affiliatePartnerId: r.affiliate_partner_id,
+        partyId: r.party_id,
+        periodStart: statementMonthStartDate(r.statement_month),
+        netPayable: trimDecimal(r.net_payable),
+        currency: 'VND',
+        clawbackFlag: r.has_clawback ? 'present' : 'none',
+      })),
+    });
+  },
+});
+
+export const affiliateCommands = [
+  affiliatePartnerRegister,
+  affiliatePartnerUpdate,
+  affiliatePartnerSetStatus,
+  affiliateAttributeOrder,
+  affiliateSettleMonth,
+  affiliateSendSettlementNotice,
+];
+
+export const affiliateQueries = [
+  affiliatePartnerList,
+  affiliatePartnerGet,
+  affiliateMonthlyStatement,
+  affiliateStatementCsv,
+  affiliatePromoKitDraftSource,
+  affiliateSettlementDraftSource,
+  crmMcpAffiliates,
+  crmWakeAffiliates,
+];

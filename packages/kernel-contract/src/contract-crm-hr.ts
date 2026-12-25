@@ -1,6 +1,30 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { oc } from '@orpc/contract';
 import {
+  zAffiliateAttributeOrderInput,
+  zAffiliateAttributeOrderResult,
+  zAffiliateMonthlyStatementInput,
+  zAffiliateMonthlyStatementResult,
+  zAffiliatePartnerDetail,
+  zAffiliatePartnerGetInput,
+  zAffiliatePartnerListInput,
+  zAffiliatePartnerListResult,
+  zAffiliatePartnerRegisterInput,
+  zAffiliatePartnerSetStatusInput,
+  zAffiliatePartnerUpdateInput,
+  zAffiliatePartnerView,
+  zAffiliatePromoKitDraftInput,
+  zAffiliatePromoKitDraftResult,
+  zAffiliateSendSettlementNoticeInput,
+  zAffiliateSendSettlementNoticeResult,
+  zAffiliateSettleMonthInput,
+  zAffiliateSettleMonthResult,
+  zAffiliateSettlementDraftInput,
+  zAffiliateSettlementDraftResult,
+  zAffiliateStatementCsvInput,
+  zAffiliateStatementCsvResult,
+} from './crm-affiliates.ts';
+import {
   zAttributionBriefQuery,
   zAttributionBriefResult,
   zAttributionReport,
@@ -2089,6 +2113,21 @@ export const crmContract = {
     draftExpiryReminder: oc.input(zGiftCardExpiryDraftInput).output(zGiftCardExpiryDraftResult),
     sendExpiryReminder: oc.input(zGiftCardSendExpiryReminderInput).output(zGiftCardSendExpiryReminderResult),
     draftPromoCopy: oc.input(zGiftCardPromoDraftInput).output(zGiftCardPromoDraftResult),
+  },
+  // External Collaborator (CTV / KOC) Affiliate Tracking Links & Monthly Commission Statements (#12847, Wave I3).
+  affiliates: {
+    partnerList: oc.input(zAffiliatePartnerListInput).output(zAffiliatePartnerListResult),
+    partnerGet: oc.input(zAffiliatePartnerGetInput).output(zAffiliatePartnerDetail),
+    partnerRegister: oc.input(zAffiliatePartnerRegisterInput).output(zAffiliatePartnerView),
+    partnerUpdate: oc.input(zAffiliatePartnerUpdateInput).output(zAffiliatePartnerView),
+    partnerSetStatus: oc.input(zAffiliatePartnerSetStatusInput).output(zAffiliatePartnerView),
+    attributeOrder: oc.input(zAffiliateAttributeOrderInput).output(zAffiliateAttributeOrderResult),
+    monthlyStatement: oc.input(zAffiliateMonthlyStatementInput).output(zAffiliateMonthlyStatementResult),
+    settleMonth: oc.input(zAffiliateSettleMonthInput).output(zAffiliateSettleMonthResult),
+    statementCsv: oc.input(zAffiliateStatementCsvInput).output(zAffiliateStatementCsvResult),
+    draftPromoKit: oc.input(zAffiliatePromoKitDraftInput).output(zAffiliatePromoKitDraftResult),
+    draftSettlementNotice: oc.input(zAffiliateSettlementDraftInput).output(zAffiliateSettlementDraftResult),
+    sendSettlementNotice: oc.input(zAffiliateSendSettlementNoticeInput).output(zAffiliateSendSettlementNoticeResult),
   },
   // Unified Customer Self-Service Hub links (/-/customer#<token>) and Dy inbox suggestion (#12389, Wave F3).
   customerPortal: {

@@ -240,6 +240,7 @@ interface RawCampaignQrRow {
   target_kind: SocialCampaignQrTargetKind;
   target_slug: string;
   utm_campaign: string;
+  affiliate_code: string | null;
   headline: string;
   cta_text: string;
   status: SocialCampaignQrStatus;
@@ -268,6 +269,7 @@ function toSummary(
     targetPath: targetPathOf(row.target_kind, row.target_slug, orgSlug, isBioFeedback),
     publicPath: `/q/${row.code}`,
     utmCampaign: row.utm_campaign,
+    affiliateCode: row.affiliate_code ?? null,
     headline: row.headline,
     ctaText: row.cta_text,
     status: row.status,
@@ -434,6 +436,7 @@ export const campaignQrList = defineQuery({
         'target_kind',
         'target_slug',
         'utm_campaign',
+        'affiliate_code',
         'headline',
         'cta_text',
         'status',
@@ -543,6 +546,7 @@ export const campaignQrGet = defineQuery({
         'target_kind',
         'target_slug',
         'utm_campaign',
+        'affiliate_code',
         'headline',
         'cta_text',
         'status',
@@ -642,6 +646,7 @@ export const campaignQrCreate = defineCommand({
           target_kind: input.targetKind,
           target_slug: input.targetSlug,
           utm_campaign: utmCampaign,
+          affiliate_code: input.affiliateCode ?? null,
           headline,
           cta_text: ctaText,
           status: 'active',
@@ -709,6 +714,7 @@ export const campaignQrUpdate = defineCommand({
         'target_kind',
         'target_slug',
         'utm_campaign',
+        'affiliate_code',
         'headline',
         'cta_text',
         'status',
@@ -739,6 +745,7 @@ export const campaignQrUpdate = defineCommand({
         target_kind: nextTargetKind,
         target_slug: nextTargetSlug,
         utm_campaign: input.utmCampaign ?? existing.utm_campaign,
+        affiliate_code: input.affiliateCode !== undefined ? input.affiliateCode : existing.affiliate_code,
         headline: input.headline !== undefined ? input.headline.trim() : existing.headline,
         cta_text: input.ctaText !== undefined ? input.ctaText.trim() : existing.cta_text,
         updated_by: userId,
@@ -754,6 +761,7 @@ export const campaignQrUpdate = defineCommand({
         'target_kind',
         'target_slug',
         'utm_campaign',
+        'affiliate_code',
         'headline',
         'cta_text',
         'status',
@@ -803,6 +811,7 @@ export const campaignQrArchive = defineCommand({
         'target_kind',
         'target_slug',
         'utm_campaign',
+        'affiliate_code',
         'headline',
         'cta_text',
         'status',
@@ -855,6 +864,7 @@ export const campaignQrArchive = defineCommand({
         'target_kind',
         'target_slug',
         'utm_campaign',
+        'affiliate_code',
         'headline',
         'cta_text',
         'status',

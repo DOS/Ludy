@@ -9,6 +9,7 @@
 // same transaction as the order, so a rolled-back accept gives the number back.
 import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
+import { accrueAffiliateCommissionInTrx, clawbackAffiliateCommissionForOrderCancelInTrx } from './affiliates.ts';
 import { recordPartyAttributionTouch } from './attribution.ts';
 import { restoreGiftCardForTarget } from './gift-cards.ts';
 import { loadCompactLoyaltyByPartyIds, loadEffectiveLoyaltyConfig, recomputePartyLoyaltyInTrx } from './loyalty.ts';
@@ -399,6 +400,7 @@ export const quoteAccept = defineCommand({
         currency: quote.currency,
         userId,
       });
+      await accrueAffiliateCommissionInTrx(ctx, { salesOrderId: orderId, userId });
     }
     await recomputePartyLoyaltyInTrx(ctx, quote.party_id, { userId, newOrderId: orderId });
     // Internal zero-egress trigger for optional automatic Zalo ZNS order confirmation (#8178); feeds crm-order-zns-auto (egress: 'none').
@@ -708,6 +710,7 @@ async function ensurePublicAcceptedSalesOrder(
       currency: quote.currency,
       userId: ownerUserId,
     });
+    await accrueAffiliateCommissionInTrx(ctx, { salesOrderId: orderId, userId: ownerUserId });
   }
   await recomputePartyLoyaltyInTrx(ctx, quote.party_id, { userId: ownerUserId, newOrderId: orderId });
   await ctx.emit(ORDER_ZNS_AUTO_TRIGGER_EVENT, { orderId, noticeType: 'order_confirmed' });
@@ -1517,6 +1520,8 @@ interface OrderRow {
   gift_card_id: string | null;
   gift_card_code: string | null;
   gift_card_applied_amount: string;
+  affiliate_partner_id: string | null;
+  affiliate_code: string | null;
   version: number;
   confirmed_at: Date | string;
   cancelled_at: Date | string | null;
@@ -1563,6 +1568,8 @@ function base(ctx: Reader) {
       'o.gift_card_id',
       'o.gift_card_code',
       'o.gift_card_applied_amount',
+      'o.affiliate_partner_id',
+      'o.affiliate_code',
       'o.accepted_via',
       'o.conversation_id',
       'o.landing_page_id',
@@ -1614,6 +1621,8 @@ function summary(
     giftCardId: r.gift_card_id ?? null,
     giftCardCode: r.gift_card_code ? (maskGiftCard ? maskGiftCardCode(r.gift_card_code) : r.gift_card_code) : null,
     giftCardAppliedAmount: money(r.gift_card_applied_amount ?? '0').toFixed(),
+    affiliatePartnerId: r.affiliate_partner_id ?? null,
+    affiliateCode: r.affiliate_code ?? null,
     lineCount: r.line_count,
     version: r.version,
     confirmedAt: iso(r.confirmed_at),
@@ -2123,6 +2132,7 @@ export const salesOrderCancel = defineCommand({
     if (money(order.total).greaterThan(0)) {
       await revokeReferralRewardOnOrderCancelInTrx(ctx, { salesOrderId: order.id, dealId: order.deal_id, userId });
     }
+    await clawbackAffiliateCommissionForOrderCancelInTrx(ctx, { salesOrderId: order.id, userId });
     await recomputePartyLoyaltyInTrx(ctx, order.party_id, { userId });
     const row = await base(ctx).where('o.id', '=', order.id).executeTakeFirstOrThrow();
     return summary(row);

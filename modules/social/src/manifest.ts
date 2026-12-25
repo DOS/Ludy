@@ -16,7 +16,7 @@ export const socialManifest = defineModule({
       brand_voice: columns(['org_id', 'id', 'channel_connection_id', 'description', 'use_words', 'avoid_words', 'emoji', 'updated_by', 'created_at', 'updated_at']),
       calendar_feed: columns(['org_id', 'id', 'token_sha256', 'created_by', 'created_at', 'revoked_at', 'revoked_by']),
       calendar_note: columns(['org_id', 'id', 'starts_on', 'ends_on', 'title', 'color', 'created_by', 'updated_by', 'created_at', 'updated_at']),
-      campaign_qr: columns(['org_id', 'id', 'code', 'name', 'placement', 'target_kind', 'target_slug', 'utm_campaign', 'headline', 'cta_text', 'status', 'archived_at', 'created_by', 'updated_by', 'created_at', 'updated_at']),
+      campaign_qr: columns(['org_id', 'id', 'code', 'name', 'placement', 'target_kind', 'target_slug', 'utm_campaign', 'affiliate_code', 'headline', 'cta_text', 'status', 'archived_at', 'created_by', 'updated_by', 'created_at', 'updated_at']),
       campaign_qr_scan_daily: columns(['org_id', 'id', 'campaign_qr_id', 'scan_date', 'scan_count', 'created_at', 'updated_at']),
       channel_option: columns(['org_id', 'id', 'channel_connection_id', 'kind', 'status', 'items', 'error', 'requested_at', 'fetched_at', 'created_at']),
       channel_policy: columns(['org_id', 'id', 'channel_connection_id', 'approvals_required', 'updated_by', 'updated_at', 'review_reminders', 'short_links', 'four_eyes', 'client_approval', 'signature', 'avatar_data_url', 'avatar_synced_at']),

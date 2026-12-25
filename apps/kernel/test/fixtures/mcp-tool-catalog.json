@@ -202,6 +202,25 @@
       "outputSchemaSha256": "f08ff8308646a15f3aa6a9257730db5713b44f201d6638ca55961934ce0ed518"
     },
     {
+      "name": "ludy_crm_affiliates",
+      "module": "crm",
+      "writeScope": null,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "limit",
+        "statementMonth",
+        "status"
+      ],
+      "required": [],
+      "inputSchemaSha256": "8d4f11f1423896c1a30495d7899e48b022bb10825ce544b8796f50d8124598f7",
+      "outputSchemaSha256": "4ac532368236fa56d96770bbf2e7794f94d607e445750c04bf05eb4958d847b9"
+    },
+    {
       "name": "ludy_crm_custom_fields",
       "module": "crm",
       "writeScope": null,
@@ -2098,6 +2117,50 @@
       "required": [],
       "inputSchemaSha256": "73caea111736802d1ef8a16cdf2682c95a1d5ca53699c8dd468cbe4451bfa7ce",
       "outputSchemaSha256": "f08ff8308646a15f3aa6a9257730db5713b44f201d6638ca55961934ce0ed518"
+    },
+    {
+      "name": "ludy_crm_affiliate_send_settlement_notice",
+      "module": "crm",
+      "writeScope": "ludy.engage.write",
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "affiliatePartnerId",
+        "body",
+        "expectedNetPayableVnd",
+        "locale",
+        "statementMonth",
+        "subject"
+      ],
+      "required": [
+        "affiliatePartnerId",
+        "statementMonth"
+      ],
+      "inputSchemaSha256": "e3193f51d57929cbc04e59a2622af5a8bda9501fe767ca891afb44bb1bc05f85",
+      "outputSchemaSha256": "6a2710beeaa48f59a51090fd0cef183c79a1cdfb81024d63db444a755920ade3"
+    },
+    {
+      "name": "ludy_crm_affiliates",
+      "module": "crm",
+      "writeScope": null,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "limit",
+        "statementMonth",
+        "status"
+      ],
+      "required": [],
+      "inputSchemaSha256": "8d4f11f1423896c1a30495d7899e48b022bb10825ce544b8796f50d8124598f7",
+      "outputSchemaSha256": "4ac532368236fa56d96770bbf2e7794f94d607e445750c04bf05eb4958d847b9"
     },
     {
       "name": "ludy_crm_custom_field_fill_propose",
@@ -4654,6 +4717,25 @@
       "outputSchemaSha256": "f08ff8308646a15f3aa6a9257730db5713b44f201d6638ca55961934ce0ed518"
     },
     {
+      "name": "ludy_crm_affiliates",
+      "module": "crm",
+      "writeScope": null,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "limit",
+        "statementMonth",
+        "status"
+      ],
+      "required": [],
+      "inputSchemaSha256": "8d4f11f1423896c1a30495d7899e48b022bb10825ce544b8796f50d8124598f7",
+      "outputSchemaSha256": "4ac532368236fa56d96770bbf2e7794f94d607e445750c04bf05eb4958d847b9"
+    },
+    {
       "name": "ludy_crm_feedback_list",
       "module": "crm",
       "writeScope": null,
@@ -5108,6 +5190,25 @@
       "required": [],
       "inputSchemaSha256": "73caea111736802d1ef8a16cdf2682c95a1d5ca53699c8dd468cbe4451bfa7ce",
       "outputSchemaSha256": "f08ff8308646a15f3aa6a9257730db5713b44f201d6638ca55961934ce0ed518"
+    },
+    {
+      "name": "ludy_crm_affiliates",
+      "module": "crm",
+      "writeScope": null,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "limit",
+        "statementMonth",
+        "status"
+      ],
+      "required": [],
+      "inputSchemaSha256": "8d4f11f1423896c1a30495d7899e48b022bb10825ce544b8796f50d8124598f7",
+      "outputSchemaSha256": "4ac532368236fa56d96770bbf2e7794f94d607e445750c04bf05eb4958d847b9"
     },
     {
       "name": "ludy_crm_feedback_list",

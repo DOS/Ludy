@@ -35,6 +35,7 @@ import {
 import { money } from '@ludy/l10n-vn';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
+import { clawbackAffiliateCommissionForReturnInTrx } from './affiliates.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const EDITORS: readonly MemberRole[] = ['owner', 'admin', 'member'];
@@ -725,6 +726,16 @@ export const orderReturnClaimDecide = defineCommand({
         throw new DomainError('ORDER_RETURN_CLAIM_ALREADY_OPEN', 409, 'Dòng hàng này đang có một yêu cầu đổi trả / bảo hành chưa xử lý xong');
       }
       throw error;
+    }
+
+    if (input.status === 'approved_refund_pending' || input.status === 'approved_credit') {
+      await clawbackAffiliateCommissionForReturnInTrx(ctx, {
+        claimId: claim.id,
+        salesOrderId: claim.sales_order_id,
+        lineNo: claim.line_no,
+        returnedQuantity: String(claim.quantity),
+        userId,
+      });
     }
 
     ctx.audit({

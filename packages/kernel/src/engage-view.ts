@@ -128,6 +128,8 @@ export async function engageAboutOf(
       return crmGroupSessionWaitlistOfferAbout(trx, orgId, p);
     case 'crm.gift_card.send_expiry_reminder_approved':
       return crmGiftCardExpiryReminderAbout(trx, orgId, p);
+    case 'crm.affiliate.send_settlement_notice_approved':
+      return crmAffiliateSettlementNoticeAbout(trx, orgId, p);
     case 'social.post.submit_approved':
     case 'social.variant.schedule_approved':
       return postAbout(trx, orgId, p);
@@ -1701,6 +1703,49 @@ async function crmGiftCardExpiryReminderAbout(trx: Transaction<Database>, orgId:
   push(out, 'giftCard', `${row.code_norm} (${row.kind === 'store_credit' ? 'store_credit' : 'gift_card'})${row.status !== 'active' ? ` [${row.status}]` : ''}`, 160);
   push(out, 'giftCardBalance', `${row.balance_amount} ${row.currency}`, 60);
   if (row.expires_at) push(out, 'giftCardExpiresAt', row.expires_at.slice(0, 10), 40);
+  if (row.party_name) push(out, 'party', row.party_erased_at ? `${row.party_name} [WARNING: erased]` : row.party_name);
+  push(out, 'partyEmail', row.party_email);
+  if (row.party_email_trust === 'unverified') push(out, 'contactEmailTrust', 'unverified');
+  return out;
+}
+
+async function crmAffiliateSettlementNoticeAbout(trx: Transaction<Database>, orgId: string, p: Record<string, unknown>): Promise<About> {
+  const affiliatePartnerId = idOf(p.affiliatePartnerId);
+  const statementMonth = typeof p.statementMonth === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(p.statementMonth)
+    ? p.statementMonth
+    : null;
+  if (!affiliatePartnerId) return [];
+  const { rows } = await sql<{
+    code_norm: string;
+    status: string;
+    rate_kind: string;
+    rate_value: string;
+    party_name: string | null;
+    party_email: string | null;
+    party_email_trust: string | null;
+    party_erased_at: Date | string | null;
+  }>`
+    SELECT ap.code_norm,
+           ap.status,
+           ap.rate_kind,
+           pg_catalog.trim_scale(ap.rate_value)::text AS rate_value,
+           pt.name AS party_name,
+           pt.email AS party_email,
+           pt.email_trust AS party_email_trust,
+           pt.erased_at AS party_erased_at
+      FROM ludy_crm.affiliate_partner ap
+      LEFT JOIN ludy_kernel.party pt0 ON pt0.org_id = ap.org_id AND pt0.id = ap.party_id
+      LEFT JOIN ludy_kernel.party pt ON pt.org_id = pt0.org_id AND pt.id = COALESCE(pt0.duplicate_of, pt0.id)
+     WHERE ap.org_id = ${orgId}::uuid
+       AND ap.id = ${affiliatePartnerId}::uuid
+       AND ap.erased_at IS NULL
+     LIMIT 1`.execute(trx);
+  const row = rows[0];
+  if (!row) return [];
+  const out: About = [];
+  const rateLabel = row.rate_kind === 'percent' ? `${row.rate_value}%` : `${row.rate_value} VND`;
+  push(out, 'affiliatePartner', `${row.code_norm} (${rateLabel})${row.status !== 'active' ? ` [${row.status}]` : ''}`, 160);
+  if (statementMonth) push(out, 'statementMonth', statementMonth, 20);
   if (row.party_name) push(out, 'party', row.party_erased_at ? `${row.party_name} [WARNING: erased]` : row.party_name);
   push(out, 'partyEmail', row.party_email);
   if (row.party_email_trust === 'unverified') push(out, 'contactEmailTrust', 'unverified');

@@ -5,6 +5,7 @@
 // non-automated daily scans with zero visitor IP/PII stored. Never redirects to an external origin.
 import { sql } from 'kysely';
 import {
+  AFFILIATE_CODE_PATTERN,
   CAMPAIGN_QR_CODE_RE,
   CAMPAIGN_QR_LONG_DIGIT_RUN_RE,
   CAMPAIGN_QR_PLACEMENTS,
@@ -34,6 +35,7 @@ interface CampaignQrResolveRow {
   utmCampaign?: unknown;
   placement?: unknown;
   fragment?: unknown;
+  affiliateCode?: unknown;
 }
 
 /**
@@ -53,6 +55,14 @@ export function buildSafeCampaignQrRedirect(
   const utmCampaign = typeof raw.utmCampaign === 'string' ? raw.utmCampaign : '';
   const placement = typeof raw.placement === 'string' ? raw.placement : '';
   const fragment = raw.fragment === null || raw.fragment === undefined ? null : typeof raw.fragment === 'string' ? raw.fragment : false;
+  const rawAffiliateCode =
+    raw.affiliateCode === null || raw.affiliateCode === undefined
+      ? null
+      : typeof raw.affiliateCode === 'string'
+        ? raw.affiliateCode.trim().toUpperCase()
+        : false;
+  if (rawAffiliateCode === false) return null;
+  if (rawAffiliateCode !== null && rawAffiliateCode !== '' && !AFFILIATE_CODE_PATTERN.test(rawAffiliateCode)) return null;
 
   if (!ALLOWED_TARGET_KINDS.has(targetKind)) return null;
   if (!ALLOWED_PLACEMENTS.has(placement)) return null;
@@ -82,6 +92,7 @@ export function buildSafeCampaignQrRedirect(
     utm_medium: 'offline',
     utm_campaign: utmCampaign,
     utm_content: utmContent,
+    ...(rawAffiliateCode ? { ctv: rawAffiliateCode } : {}),
   });
   const suffix = fragment !== null ? `#${fragment}` : '';
   const relativeUrl = `${targetPath}?${params.toString()}${suffix}`;

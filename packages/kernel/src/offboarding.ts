@@ -277,6 +277,9 @@ export const EXPORT_TABLES = {
   // Digital gift cards, store credit wallets, and append-only ledger (#12629, Wave H3); token_sha256 is a public credential hash and stays out.
   'crm.gift_card': { from: 'ludy_crm.gift_card', omit: ['token_sha256'] },
   'crm.gift_card_ledger': { from: 'ludy_crm.gift_card_ledger', omit: [] },
+  // External collaborator (CTV / KOC) affiliate partners and append-only VND commission ledger (#12847, Wave I3).
+  'crm.affiliate_partner': { from: 'ludy_crm.affiliate_partner', omit: [] },
+  'crm.affiliate_commission_ledger': { from: 'ludy_crm.affiliate_commission_ledger', omit: [] },
   'crm.party_profile': { from: 'ludy_crm.party_profile', omit: [] },
   'crm.price_list': { from: 'ludy_crm.price_list', omit: [] },
   'crm.price_list_item': { from: 'ludy_crm.price_list_item', omit: [] },
