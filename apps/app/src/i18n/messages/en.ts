@@ -57310,6 +57310,7 @@ export const en = {
         },
         leave: {
           balance: 'View your own annual leave balance and leave ledger entries',
+          preview: 'Preview effective workdays, leave balance, team overlap, and estimated payroll impact before submitting a leave request',
           request_cancel: 'Cancel your own pending leave request',
           request_submit: 'Submit a new leave request for yourself',
           requests: 'View your own leave requests or your department L1 approval queue',
@@ -57615,6 +57616,9 @@ export const en = {
         absences: 'View approved team absence calendar',
         celebrations: 'View upcoming team birthdays (day/month) and work anniversaries',
         directory: 'View RBAC-safe internal directory of active colleagues',
+        leave_calendar: {
+          read: 'View role-differentiated team out-of-office calendar (who is out today, 14-day coverage strip, and scoped pending requests)',
+        },
         org_chart: 'View department org chart and L1 managers',
       },
       timeline: {

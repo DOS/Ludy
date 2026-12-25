@@ -4099,6 +4099,7 @@ export function createRpcHandler(
         profile: { get: os.hr.self.profile.get.handler(hrQuery('hr.self.profile.get')) },
         leave: {
           balance: os.hr.self.leave.balance.handler(hrQuery('hr.self.leave.balance')),
+          preview: os.hr.self.leave.preview.handler(hrQuery('hr.self.leave.preview')),
           requests: os.hr.self.leave.requests.handler(hrQuery('hr.self.leave.requests')),
           submit: os.hr.self.leave.submit.handler(hrCommand('hr.self.leave.request_submit')),
           cancel: os.hr.self.leave.cancel.handler(hrCommand('hr.self.leave.request_cancel')),
@@ -4463,6 +4464,9 @@ export function createRpcHandler(
             generateAbsenceCoverageBrief(absenceCoverageAi, absenceCoveragePorts(orgId, actor), orgId, actor.userId, input),
           ),
         ),
+        leaveCalendar: {
+          read: os.hr.team.leaveCalendar.read.handler(hrQuery('hr.team.leave_calendar.read')),
+        },
         managerConsole: {
           read: os.hr.team.managerConsole.read.handler(hrQuery('hr.team.manager_console.read')),
           aiStatus: os.hr.team.managerConsole.aiStatus.handler(
