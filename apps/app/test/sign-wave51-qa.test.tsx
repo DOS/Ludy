@@ -253,6 +253,13 @@ function makeEnvelopeSummary(overrides: Partial<SignEnvelopeSummary> = {}): Sign
     title: 'Hợp đồng cung cấp dịch vụ quý 4/2026',
     status: 'completed',
     sourceKind: 'standalone',
+    sourceId: null,
+    sourceFileId: 'file-source-1',
+    inspectStatus: 'ready',
+    sealStatus: 'sealed',
+    pageCount: 4,
+    version: 1,
+    createdBy: 'user-1',
     routingMode: 'parallel',
     folderId: null,
     folderName: null,
@@ -264,10 +271,13 @@ function makeEnvelopeSummary(overrides: Partial<SignEnvelopeSummary> = {}): Sign
     voidedAt: null,
     expiredAt: null,
     expiresAt: null,
-    signerCount: 2,
-    signedCount: 2,
+    signerSummary: {
+      total: 2,
+      signed: 2,
+      waitingForMe: false,
+    },
     recipients: [
-      { displayName: 'Công ty Cổ phần Đối Tác A', signerRole: 'signer', status: 'signed' },
+      { displayName: 'Công ty Cổ phần Đối Tác A', initials: 'DT', signerRole: 'signer', status: 'signed' },
     ],
     ...overrides,
   };
@@ -285,7 +295,6 @@ function makePublicField(overrides: Partial<PublicSignField> & Pick<PublicSignFi
     required: true,
     fieldKey: null,
     fontSizePt: null,
-    prefillValue: null,
     options: null,
     condition: null,
     formula: null,
@@ -629,7 +638,10 @@ describe('Wave 52F QA (2): External Signer Ceremony Session-Safe Autosave & Resu
       savedAt: NOW_MS,
       answers: {
         'f-text': { valueText: 'Giá trị cũ' },
-        'f-sig': { valueText: 'data:image/png;base64,DEVICE_SIG' },
+        'f-sig': {
+          signaturePngDataUrl: 'data:image/png;base64,DEVICE_SIG',
+          signatureKind: 'drawn',
+        },
       },
     };
     const plan = resolveCeremonyDraftResumePlan({
@@ -640,7 +652,7 @@ describe('Wave 52F QA (2): External Signer Ceremony Session-Safe Autosave & Resu
     expect(plan?.source).toBe('device');
     const merged = plan!.apply();
     expect(merged.answers['f-text']?.valueText).toBe('Giá trị mới nhất');
-    expect(merged.answers['f-sig']?.valueText).toBe('data:image/png;base64,DEVICE_SIG');
+    expect(merged.answers['f-sig']?.signaturePngDataUrl).toBe('data:image/png;base64,DEVICE_SIG');
 
     // Graceful handling when storage throws QuotaExceededError.
     const throwingStorage: Storage = {
@@ -1199,13 +1211,27 @@ describe('Wave 52F QA (6): 375px mobile >=44px touch targets, min-w-0, wrapping 
     }
   });
 
-  it('keeps CounterpartyHistoryDrawer email/MST chips wrappable on 375px (h-auto + whitespace-normal)', () => {
-    const html = renderLocaleStrict(surfaces[3]!.element(), 'vi');
+  it('keeps CounterpartyHistoryDrawer email/MST chips and wrapped buttons wrappable on 375px (h-auto + whitespace-normal)', () => {
+    const drawerHtml = renderLocaleStrict(surfaces[3]!.element(), 'vi');
     for (const testId of ['sign-counterparty-history-email-chip', 'sign-counterparty-history-mst-chip']) {
-      const tag = openingTag(html, testId);
+      const tag = openingTag(drawerHtml, testId);
       expect(tag).toContain('h-auto');
       expect(tag).toContain('whitespace-normal');
       expect(tag).toContain('[overflow-wrap:anywhere]');
+    }
+
+    const packHtml = renderLocaleStrict(surfaces[0]!.element(), 'vi');
+    for (const testId of ['sign-quarterly-pack-print-btn', 'sign-quarterly-pack-download-btn']) {
+      const tag = openingTag(packHtml, testId);
+      expect(tag).toContain('h-auto');
+      expect(tag).toContain('whitespace-normal');
+    }
+
+    const bannerHtml = renderLocaleStrict(surfaces[1]!.element(), 'vi');
+    for (const testId of ['ceremony-draft-resume-restore-btn', 'ceremony-draft-resume-discard-btn']) {
+      const tag = openingTag(bannerHtml, testId);
+      expect(tag).toContain('h-auto');
+      expect(tag).toContain('whitespace-normal');
     }
   });
 });
@@ -1240,8 +1266,9 @@ describe('Wave 52F QA (7): 100% AI-off deterministic parity across Wave 51A-51D 
     const pureHelperFiles = allWave51Files.filter((relPath) => relPath.startsWith('features/sign/'));
     for (const relPath of pureHelperFiles) {
       const source = fs.readFileSync(path.join(APP_SRC_DIR, relPath), 'utf8');
-      expect(/\borpc\b/.test(source), `Unexpected orpc dependency in ${relPath}`).toBe(false);
-      expect(/\bsignApi\b/.test(source), `Unexpected signApi dependency in ${relPath}`).toBe(false);
+      const codeOnly = source.replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, '');
+      expect(/\borpc\b/.test(codeOnly), `Unexpected orpc dependency in ${relPath}`).toBe(false);
+      expect(/\bsignApi\b/.test(codeOnly), `Unexpected signApi dependency in ${relPath}`).toBe(false);
     }
   });
 

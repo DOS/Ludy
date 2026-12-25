@@ -308,7 +308,7 @@ export function QuarterlyPackPreviewCard({
             <Button
               type="button"
               size="sm"
-              className="min-h-11 [overflow-wrap:anywhere]"
+              className="h-auto min-h-11 max-w-full whitespace-normal [overflow-wrap:anywhere]"
               disabled={actionsDisabled}
               loading={busyAction === 'print'}
               onClick={() => {
@@ -322,7 +322,7 @@ export function QuarterlyPackPreviewCard({
               type="button"
               size="sm"
               variant="outline"
-              className="min-h-11 [overflow-wrap:anywhere]"
+              className="h-auto min-h-11 max-w-full whitespace-normal [overflow-wrap:anywhere]"
               disabled={actionsDisabled}
               loading={busyAction === 'download'}
               onClick={() => {
