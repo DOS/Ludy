@@ -67838,6 +67838,7 @@ export const en = {
         categoryOverCap: '{category}: +{delta} over cap',
         categoryDriftUp: '{category}: +{percent}% vs 3m avg',
         overCapBadge: 'Over cap (+{percent}%)',
+        overCapNoPctBadge: 'Over cap',
         driftUpBadge: 'Cost drift (+{percent}%)',
         driftDownBadge: 'Cost down (-{percent}%)',
         newBadge: 'New recurring',

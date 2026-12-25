@@ -14,7 +14,6 @@ import {
   type ExpenseBudgetCategoryRow,
   type ExpenseVarianceContributor,
   type ExpenseVarianceLine,
-  type FinanceExpenseVariance,
   type FinanceUnusualEntries,
   type RecurringExpenseTemplateView,
   type ReviewedHit,
@@ -644,29 +643,32 @@ export function classifyRecurringCostDrift(
   if (!categoryRow) return null;
 
   // 2. Manual budget cap evaluation for this individual template (never fires for default_3m_avg).
-  if (manualCap && manualCap.gt(0)) {
+  // Supports manualCap === 0 (valid per zBudgetAmount): positive spend against a 0 cap is over_budget with percent: null.
+  if (manualCap && manualCap.gte(0)) {
     if (amount.gt(manualCap)) {
       const delta = amount.minus(manualCap);
-      const pct = delta.div(manualCap).mul(100);
+      const pct = manualCap.gt(0) ? delta.div(manualCap).mul(100).toDecimalPlaces(1).toFixed(1) : null;
       return {
         kind: 'over_budget',
         baselineSource: 'budget_cap',
         baseline: canonicalDecimalString(manualCap),
         delta: canonicalDecimalString(delta),
         absDelta: canonicalDecimalString(delta.abs()),
-        percent: pct.toDecimalPlaces(1).toFixed(1),
+        percent: pct,
         shareOfCapPercent,
       };
     }
-    return {
-      kind: 'steady',
-      baselineSource: 'budget_cap',
-      baseline: canonicalDecimalString(manualCap),
-      delta: '0',
-      absDelta: '0',
-      percent: '0.0',
-      shareOfCapPercent,
-    };
+    if (manualCap.gt(0)) {
+      return {
+        kind: 'steady',
+        baselineSource: 'budget_cap',
+        baseline: canonicalDecimalString(manualCap),
+        delta: '0',
+        absDelta: '0',
+        percent: '0.0',
+        shareOfCapPercent,
+      };
+    }
   }
 
   // 3. Against 3-month category average, only flag upward drift when this single template alone
@@ -697,7 +699,8 @@ export interface RecurringCategoryDriftAlert {
   commitment: string;
   baseline: string;
   delta: string;
-  percent: string;
+  /** Unsigned percentage rounded to 1 decimal place, or null when manual cap is 0. */
+  percent: string | null;
   templateCount: number;
 }
 
@@ -743,16 +746,16 @@ export function summarizeRecurringCategoryDrifts(
 
     if (row.source === 'manual') {
       const cap = parseFiniteDecimal(row.budget);
-      if (cap && cap.gt(0) && total.gt(cap)) {
+      if (cap && cap.gte(0) && total.gt(cap)) {
         const delta = total.minus(cap);
-        const pct = delta.div(cap).mul(100);
+        const pct = cap.gt(0) ? delta.div(cap).mul(100).toDecimalPlaces(1).toFixed(1) : null;
         alerts.push({
           category,
           kind: 'over_budget',
           commitment: canonicalDecimalString(total),
           baseline: canonicalDecimalString(cap),
           delta: canonicalDecimalString(delta),
-          percent: pct.toDecimalPlaces(1).toFixed(1),
+          percent: pct,
           templateCount: count,
         });
         continue;
@@ -1181,5 +1184,3 @@ export function downloadSpendAnomalyCsv(filename: string, csvContent: string): b
     }
   }
 }
-
-export type { FinanceExpenseVariance, FinanceUnusualEntries };

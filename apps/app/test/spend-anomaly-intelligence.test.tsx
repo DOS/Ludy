@@ -28,6 +28,7 @@ import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { OrgCurrencyProvider } from '../src/i18n/provider.tsx';
 import { activeLocale, catalog, setActiveLocale } from '../src/i18n/runtime.ts';
+import { formatMoney } from '../src/lib/format.ts';
 import {
   SPEND_ANOMALY_CSV_REVOKE_DELAY_MS,
   SPEND_ANOMALY_CSV_UTF8_BOM,
@@ -786,6 +787,44 @@ describe('Pure decimal.js spend anomaly & cost-drift engine (#12690)', () => {
     });
     expect(classifyRecurringCostDrift(templates[0]!, { priorAmount: '0' })?.kind).toBe('new_recurring');
 
+    // Manual cap = '0' with positive recurring spend must still flag over_budget without dividing by zero
+    const zeroManualCap: ExpenseBudgetCategoryRow = {
+      category: 'utilities',
+      budget: '0',
+      actual: '150.00',
+      remaining: '-150.00',
+      percentUsed: null,
+      status: 'over',
+      source: 'manual',
+      defaultBudget: '0',
+      accountPrefixes: ['6200'],
+    };
+    const zeroCapTemplate: RecurringExpenseTemplateView = {
+      ...templates[0]!,
+      id: 't-zero-cap',
+      category: 'utilities',
+      amount: '150.00',
+    };
+    expect(classifyRecurringCostDrift(zeroCapTemplate, { categoryRow: zeroManualCap })).toMatchObject({
+      kind: 'over_budget',
+      baselineSource: 'budget_cap',
+      baseline: '0',
+      delta: '150',
+      percent: null,
+      shareOfCapPercent: null,
+    });
+    expect(summarizeRecurringCategoryDrifts([zeroCapTemplate], [zeroManualCap])).toEqual([
+      {
+        category: 'utilities',
+        kind: 'over_budget',
+        commitment: '150',
+        baseline: '0',
+        delta: '150',
+        percent: null,
+        templateCount: 1,
+      },
+    ]);
+
     const map = new Map([
       ['t-1', driftSaas!],
       ['t-2', driftRent!],
@@ -1399,9 +1438,9 @@ describe('UI rendering, WCAG 2.5.3, Global/VN parity, fail-closed guard, live CS
     expect(html).toContain('data-testid="recurring-drift-summary"');
     expect(html).toContain('data-testid="recurring-drift-t-usd-1"');
     expect(html).toContain('data-testid="recurring-category-drift-saas_software"');
-    expect(html).toContain('$1,250.50');
+    expect(html).toContain(formatMoney('1250.50', 'en', 'USD'));
     expect(html).toContain('Cost drift (+25.1%)');
-    expect(html).toContain('+$250.50 vs 3m avg');
+    expect(html).toContain(`+${formatMoney('250.5', 'en', 'USD')} vs 3m avg`);
 
     // Fail-closed: mismatched cached org slug ignores stale cached budget & currency
     state.qc.setQueryData(['org', 'get'], { slug: 'other-tenant', baseCurrency: 'EUR', role: 'owner' });

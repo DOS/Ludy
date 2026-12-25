@@ -642,7 +642,9 @@ function RecurringDriftIndicator({
   const f = useFormat();
   const badgeText =
     drift.kind === 'over_budget'
-      ? t('recurring.drift.overCapBadge', { percent: f.decimal(drift.percent ?? '0', 1) })
+      ? drift.percent !== null
+        ? t('recurring.drift.overCapBadge', { percent: f.decimal(drift.percent, 1) })
+        : t('recurring.drift.overCapNoPctBadge')
       : drift.kind === 'drift_up'
         ? t('recurring.drift.driftUpBadge', { percent: f.decimal(drift.percent ?? '0', 1) })
         : drift.kind === 'drift_down'
@@ -885,7 +887,7 @@ export function RecurringExpensesPanel({
                       })
                     : t('recurring.drift.categoryDriftUp', {
                         category: t(`categories.${alert.category}`),
-                        percent: f.decimal(alert.percent, 1),
+                        percent: f.decimal(alert.percent ?? '0', 1),
                       })}
                 </Badge>
               ))}

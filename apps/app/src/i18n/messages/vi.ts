@@ -67871,6 +67871,7 @@ export const vi = {
         categoryOverCap: '{category}: vượt hạn mức +{delta}',
         categoryDriftUp: '{category}: +{percent}% so với TB 3 tháng',
         overCapBadge: 'Vượt hạn mức (+{percent}%)',
+        overCapNoPctBadge: 'Vượt hạn mức',
         driftUpBadge: 'Tăng chi phí (+{percent}%)',
         driftDownBadge: 'Giảm chi phí (-{percent}%)',
         newBadge: 'Định kỳ mới',
