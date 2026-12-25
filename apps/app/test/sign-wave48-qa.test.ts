@@ -552,7 +552,7 @@ describe('Wave 49E QA (1): A4 Physical Filing Cover Sheet (48A, #12779) XSS esca
       archive: {
         binderCode: 'ACC-2026-Q4 <b>bold</b>',
         shelfLocation: 'Tủ A2 - Kệ 3',
-        keeperNote: 'Kế toán trưởng lưu bản gốc\nLink ký https://app.ludy.vn/sign/s/secret-tok',
+        keeperNote: 'Kế toán trưởng lưu bản gốc\nLink ký https://app.ludy.vn/-/sign#token=secret-tok',
       },
       generatedAtIso: '2026-12-25T05:00:00.000Z',
     });
