@@ -266,6 +266,11 @@ const PostSignHandoverModal = lazy(() =>
     default: m.PostSignHandoverModal,
   })),
 );
+const CounterpartyHistoryDrawer = lazy(() =>
+  import('../components/sign/counterparty-history-drawer.tsx').then((m) => ({
+    default: m.CounterpartyHistoryDrawer,
+  })),
+);
 const VersionDiffDialog = lazy(() =>
   import('../components/sign/version-diff-dialog.tsx').then((m) => ({ default: m.VersionDiffDialog })),
 );
@@ -770,6 +775,9 @@ export function SignEnvelopeDetailPage() {
   const [postSignHandoverOpen, setPostSignHandoverOpen] = useState(false);
   const mountPostSignHandoverModal = useEverOpened(postSignHandoverOpen);
   const postSignHandoverTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const [counterpartyHistoryOpen, setCounterpartyHistoryOpen] = useState(false);
+  const mountCounterpartyHistoryDrawer = useEverOpened(counterpartyHistoryOpen);
+  const counterpartyHistoryTriggerRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
     setDetailTab('documents');
@@ -777,6 +785,7 @@ export function SignEnvelopeDetailPage() {
     setCoverSheetOpen(false);
     setFilingCoverOpen(false);
     setPostSignHandoverOpen(false);
+    setCounterpartyHistoryOpen(false);
     setAddendumOpen(false);
     setCloneCounterpartyOpen(false);
     setStudioOpen(typeof window !== 'undefined' ? hasStudioQueryParam(window.location.search) : false);
@@ -1499,6 +1508,27 @@ export function SignEnvelopeDetailPage() {
         : null,
     [envelope, primarySource?.sourceSha256],
   );
+  const counterpartyHistoryEnvelope = useMemo(
+    () =>
+      envelope
+        ? {
+            id: envelope.id,
+            title: envelope.title,
+            sourceKind: envelope.sourceKind,
+            signers,
+          }
+        : null,
+    [envelope, signers],
+  );
+  const currentOrgMemberEmails = useMemo(() => {
+    const emails: string[] = [];
+    for (const member of orgQuery.data?.members ?? []) {
+      if (member.email) emails.push(member.email);
+    }
+    if (orgQuery.data?.contactEmail) emails.push(orgQuery.data.contactEmail);
+    if (meQuery.data?.email) emails.push(meQuery.data.email);
+    return emails;
+  }, [orgQuery.data?.members, orgQuery.data?.contactEmail, meQuery.data?.email]);
 
   const aiQuery = useQuery({
     queryKey: ['sign', 'ai', id],
@@ -3517,6 +3547,16 @@ export function SignEnvelopeDetailPage() {
               data-testid="sign-envelope-cover-sheet-open-btn"
             >
               {t('coverSheet.openButton')}
+            </Button>
+            <Button
+              ref={counterpartyHistoryTriggerRef}
+              type="button"
+              variant="outline"
+              className="min-h-11"
+              onClick={() => setCounterpartyHistoryOpen(true)}
+              data-testid="sign-counterparty-history-open-btn"
+            >
+              {t('counterpartyHistory.openButton')}
             </Button>
             {envelope.status === 'completed' ? (
               <>
@@ -6344,6 +6384,22 @@ export function SignEnvelopeDetailPage() {
             envelope={coverSheetEnvelope}
             signers={signers}
             orgName={orgQuery.data?.name ?? null}
+          />
+        </Suspense>
+      ) : null}
+      {mountCounterpartyHistoryDrawer && counterpartyHistoryEnvelope ? (
+        <Suspense fallback={null}>
+          <CounterpartyHistoryDrawer
+            open={counterpartyHistoryOpen}
+            onOpenChange={setCounterpartyHistoryOpen}
+            triggerRef={counterpartyHistoryTriggerRef}
+            slug={slug}
+            currentEnvelope={counterpartyHistoryEnvelope}
+            orgMemberEmails={currentOrgMemberEmails}
+            orgTaxCode={orgQuery.data?.taxCode ?? null}
+            orgScopePending={hasOrgQuery && orgQuery.isPending && orgQuery.data === undefined}
+            orgScopeError={hasOrgQuery && orgQuery.isError && orgQuery.data === undefined}
+            onRetryOrgScope={() => void orgQuery.refetch()}
           />
         </Suspense>
       ) : null}
