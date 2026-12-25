@@ -274,6 +274,105 @@ describe('meeting-compilation-export (#12819)', () => {
     }
   });
 
+  it('redacts inline prefixed emails, mailto/angle-bracket emails, Markdown links with sensitive targets, and inline UUIDs/paths while preserving normal prose', () => {
+    const inlineUuid = '99999999-9999-4999-8999-999999999999';
+
+    // Direct stripSensitiveTokens unit coverage
+    expect(stripSensitiveTokens('Liên hệ Email:mai@example.com ngay')).toBe('Liên hệ Email: ngay');
+    expect(stripSensitiveTokens('Gửi <mai@example.com> và mailto:mai@example.com hôm nay')).toBe('Gửi và hôm nay');
+    expect(stripSensitiveTokens('Email:<mai@example.com>')).toBe('Email:');
+    expect(stripSensitiveTokens('Xem [recording](/api/media/file?ticket=abc) nhé')).toBe('Xem recording nhé');
+    expect(stripSensitiveTokens('Ảnh ![clip](/api/media/clip.mp4) và [mail](mailto:mai@example.com)')).toBe(
+      'Ảnh clip và mail',
+    );
+    expect(stripSensitiveTokens('[mai@example.com](mailto:mai@example.com)')).toBe('');
+    expect(stripSensitiveTokens(`Hồ sơ ID:${inlineUuid} và ref:(${inlineUuid})`)).toBe('Hồ sơ ID: và ref:');
+    expect(
+      stripSensitiveTokens(
+        'Nghe file:/api/media/file?ticket=abc, link=https://app.ludy.vn/doc?token=xyz. và https://app.ludy.vn/meetings/01900000-0000-7000-8000-000000012801',
+      ),
+    ).toBe('Nghe file:, link=. và');
+
+    // Emails glued to suffixes, URLs with commas/balanced parens, Markdown titles, hex-prefixed UUIDs, and slash prose
+    expect(stripSensitiveTokens('mai@example.com-0901234567 và mai@example.com-Sales và mai@example.com...word')).toBe(
+      '-0901234567 và -Sales và ...word',
+    );
+    expect(stripSensitiveTokens('link:https://app.ludy.vn/doc?ids=1,2&token=xyz')).toBe('link:');
+    expect(stripSensitiveTokens('file:/api/media/a(1).mp4?ticket=abc')).toBe('file:');
+    expect(stripSensitiveTokens('Xem [rec](/api/media/a(1).mp4?ticket=abc "t") nhé')).toBe('Xem rec nhé');
+    expect(stripSensitiveTokens('[broken](no close và [recording](/api/media/file?ticket=abc)')).toBe(
+      '[broken](no close và recording',
+    );
+    expect(stripSensitiveTokens('24/12/2026:mai@example.com và Anh/chị:mai@example.com')).toBe(
+      '24/12/2026: và Anh/chị:',
+    );
+    expect(stripSensitiveTokens('Link app.ludy.vn/doc?token=xyz nhé')).toBe('Link nhé');
+    expect(stripSensitiveTokens(`ref${inlineUuid}`)).toBe('ref');
+    expect(safeDisplayName('mai@example.com,nam@example.com')).toBeNull();
+    expect(safeDisplayName('Email:mai@example.com')).toBeNull();
+
+    // Normal non-PII text and safe Markdown links are preserved
+    expect(
+      stripSensitiveTokens(
+        'Ngày 24/12/2026: chốt gói 45 triệu/năm (giảm 10%), xem [Tài liệu](https://example.com/public).',
+      ),
+    ).toBe('Ngày 24/12/2026: chốt gói 45 triệu/năm (giảm 10%), xem [Tài liệu](https://example.com/public).');
+
+    // End-to-end check across PDF HTML, Markdown, and Clean Share Pack
+    const pack = buildMeetingCompilationPack({
+      locale: 'vi',
+      orgName: 'Công ty Minh Khang',
+      scopeKind: 'party',
+      scopeTitle: 'Khách hàng Đại Phát',
+      now: NOW,
+      meetings: [
+        {
+          id: MEETING_1,
+          title: 'Họp rà soát hợp đồng',
+          startedAt: '2026-12-23T02:30:00.000Z',
+          results: makeResults(MEETING_1, {
+            published: {
+              id: 'pub-inline-pii',
+              feature: 'manual',
+              stage: 'published',
+              summary: [
+                'Liên hệ Email:mai@example.com hoặc <mai@example.com> (mailto:mai@example.com).',
+                `Xem [recording](/api/media/file?ticket=abc) và hồ sơ ID:${inlineUuid}.`,
+                'Tài liệu công khai: [Hướng dẫn](https://example.com/public) ngày 24/12/2026.',
+              ].join('\n'),
+              decisions: ['Chốt gói 45 triệu/năm; bản ghi [recording](/api/media/file?ticket=abc)'],
+              tainted: false,
+            },
+            items: [
+              makeAction({
+                id: 'act-inline',
+                title: `Gửi Email:mai@example.com mã:${inlineUuid}`,
+                who: '<mai@example.com>',
+                whoUserId: null,
+              }),
+            ],
+          }),
+        },
+      ],
+    });
+
+    const html = buildCompilationPrintHtml(pack);
+    const md = buildCompilationMarkdown(pack);
+    const share = buildCompilationCleanShareText(pack);
+
+    for (const out of [html, md, share]) {
+      expect(out).not.toContain('mai@example.com');
+      expect(out).not.toContain('mailto:');
+      expect(out).not.toContain('/api/media/file');
+      expect(out).not.toContain('ticket=abc');
+      expect(out).not.toContain(inlineUuid);
+      expect(out).toContain('Chốt gói 45 triệu/năm');
+    }
+    expect(html).toContain('24/12/2026');
+    expect(md).toContain('24/12/2026');
+    expect(pack.openActions[0]?.owner).toBe('Chưa phân công');
+  });
+
   it('recognizes all 6 canonical moment marker tags plus [Báo giá] and [Theo dõi], enforces recorder-only gating, and omits from Clean Share Pack by default', () => {
     const notesBody = [
       '[01:15] [Quyết định] Chốt triển khai giai đoạn 1',
