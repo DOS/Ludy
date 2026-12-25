@@ -144,6 +144,7 @@ import {
   getRegisteredTodayChecklistCache,
   type CachedTodayChecklistSnapshot,
 } from './today-checklist-cache.ts';
+import { getRegisteredMomentsSearchCache } from './moments-search-cache.ts';
 import {
   buildTodayChecklistMeetings,
   getTodayChecklistCopy,
@@ -385,6 +386,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
   const qc = useQueryClient();
   const client = useMemo(() => clientFor(serverUrl), [serverUrl]);
   const todayChecklistCache = getRegisteredTodayChecklistCache();
+  const momentsSearchCache = getRegisteredMomentsSearchCache();
   const todayChecklistCopy = useMemo(() => getTodayChecklistCopy(locale), [locale]);
   const sharePort = useMemo<SharePort>(
     () =>
@@ -411,6 +413,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
   const [selectedMeetingSummary, setSelectedMeetingSummary] = useState<MeetingListItem | null>(null);
   const [selectedSegmentId, setSelectedSegmentId] = useState<string | null>(null);
   const [selectedSearchQuery, setSelectedSearchQuery] = useState<string | null>(null);
+  const [selectedSeekSeconds, setSelectedSeekSeconds] = useState<number | null>(null);
   const [cachedSnapshot, setCachedSnapshot] = useState<CachedMeetingsSnapshot | null>(null);
   const [cacheLoaded, setCacheLoaded] = useState(false);
   const [cachedTodayChecklist, setCachedTodayChecklist] =
@@ -506,6 +509,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     }
     setSelectedSegmentId(null);
     setSelectedSearchQuery(null);
+    setSelectedSeekSeconds(null);
     setRecordingOpen(activeRecordingStore.matchesScope({ serverUrl, orgSlug, userId }));
     setRecordPrefill(null);
     setPendingAgendaIds(new Set());
@@ -612,6 +616,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     setSelectedMeetingSummary(null);
     setSelectedSegmentId(null);
     setSelectedSearchQuery(null);
+    setSelectedSeekSeconds(null);
     onInitialMeetingConsumed?.();
   }, [initialMeetingId, onInitialMeetingConsumed]);
 
@@ -1584,6 +1589,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     setSelectedMeetingSummary(matched);
     setSelectedSegmentId(null);
     setSelectedSearchQuery(null);
+    setSelectedSeekSeconds(null);
     setSelectedMeetingId(targetMeetingId);
   }
 
@@ -1592,6 +1598,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     setSelectedMeetingSummary(matched);
     setSelectedSegmentId(hit.segmentId);
     setSelectedSearchQuery(debouncedQuery || null);
+    setSelectedSeekSeconds(null);
     setSelectedMeetingId(hit.meetingId);
   }
 
@@ -1599,6 +1606,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     targetMeetingId: string,
     targetSegmentId?: string | null,
     targetSearchQuery?: string | null,
+    targetSeekSeconds?: number | null,
   ) {
     if (!isValidUuid(targetMeetingId)) return;
     const targetLower = targetMeetingId.toLowerCase();
@@ -1612,6 +1620,13 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     );
     setSelectedSearchQuery(
       targetSearchQuery && targetSearchQuery.trim() !== '' ? targetSearchQuery.trim() : null,
+    );
+    setSelectedSeekSeconds(
+      typeof targetSeekSeconds === 'number' &&
+        Number.isFinite(targetSeekSeconds) &&
+        targetSeekSeconds >= 0
+        ? targetSeekSeconds
+        : null,
     );
     setSelectedMeetingId(matched?.id ?? targetMeetingId);
   }
@@ -1676,6 +1691,9 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
       if (todayChecklistCache) {
         void todayChecklistCache.clearScope({ serverUrl, orgSlug, userId }).catch(() => undefined);
       }
+      if (momentsSearchCache) {
+        void momentsSearchCache.clearScope({ serverUrl, orgSlug, userId }).catch(() => undefined);
+      }
       setCachedTodayChecklist(null);
       checklistActionSeqRef.current += 1;
       checklistActionBusyRef.current = false;
@@ -1699,8 +1717,9 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
       setSelectedMeetingSummary(null);
       setSelectedSegmentId(null);
       setSelectedSearchQuery(null);
+      setSelectedSeekSeconds(null);
     }
-  }, [isBlocked, todayChecklistCache, serverUrl, orgSlug, userId]);
+  }, [isBlocked, todayChecklistCache, momentsSearchCache, serverUrl, orgSlug, userId]);
 
   useEffect(() => {
     if (role === 'viewer') {
@@ -1709,8 +1728,11 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
       if (todayChecklistCache) {
         void todayChecklistCache.clearScope({ serverUrl, orgSlug, userId }).catch(() => undefined);
       }
+      if (momentsSearchCache) {
+        void momentsSearchCache.clearScope({ serverUrl, orgSlug, userId }).catch(() => undefined);
+      }
     }
-  }, [role, todayChecklistCache, serverUrl, orgSlug, userId]);
+  }, [role, todayChecklistCache, momentsSearchCache, serverUrl, orgSlug, userId]);
 
   // Re-hydrate the persisted Today checklist when returning from sub-tabs (e.g. OpenActionsView
   // where items may have been completed or dismissed) or when entering offline mode.
@@ -2210,6 +2232,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
           setSelectedMeetingSummary(null);
           setSelectedSegmentId(null);
           setSelectedSearchQuery(null);
+          setSelectedSeekSeconds(null);
           setSelectedMeetingId(meetingId.toLowerCase());
         }}
       />
@@ -2224,6 +2247,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
         initialMeeting={selectedMeetingSummary}
         initialSegmentId={selectedSegmentId}
         initialSearchQuery={selectedSearchQuery}
+        initialSeekSeconds={selectedSeekSeconds}
         serverUrl={serverUrl}
         orgSlug={orgSlug}
         userId={userId}
@@ -2236,6 +2260,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
           setSelectedMeetingSummary(null);
           setSelectedSegmentId(null);
           setSelectedSearchQuery(null);
+          setSelectedSeekSeconds(null);
           if (userId) {
             const expectedScope = `${serverUrl}:${orgSlug}:${userId}`;
             const startEpoch = meetingsCache.epoch();
@@ -3365,6 +3390,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
                 setSelectedMeetingSummary(meeting);
                 setSelectedSegmentId(null);
                 setSelectedSearchQuery(null);
+                setSelectedSeekSeconds(null);
                 setSelectedMeetingId(meeting.id);
               }}
               style={[
@@ -3402,6 +3428,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
           key={`knowledge-search:${serverUrl}:${orgSlug}:${userId ?? ''}`}
           visible={knowledgeSearchOpen}
           serverUrl={serverUrl}
+          orgId={resolvedOrgId}
           orgSlug={orgSlug}
           userId={userId}
           role={role}
