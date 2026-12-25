@@ -29,19 +29,21 @@ import {
   type CrossMeetingRollupTab,
   type CrossMeetingTargetKind,
   type CrossMeetingTimelineEntry,
+  type RollupOrgMember,
 } from '../lib/cross-meeting-rollup.ts';
 import { formatSafeDate, resolveLinkedMeetingsSlug } from '../lib/linked-meetings-utils.ts';
 import { installedModules, subscribeOrgModules } from '../lib/org-modules.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 
-// Match meeting-context-history.tsx / meeting-project-status.tsx for sensitive audited reads.
-const READ_ONCE = { staleTime: 5 * 60_000, refetchOnWindowFocus: false } as const;
+// Keep refetchOnWindowFocus off for sensitive audited reads while refreshing within 60s across navigations.
+const READ_ONCE = { staleTime: 60_000, refetchOnWindowFocus: false } as const;
 const isMeetingsModuleInstalled = (): boolean => installedModules().includes('meetings');
 
 export interface CrossMeetingRollupProps {
   readonly slug: string;
   readonly orgId?: string | undefined;
   readonly orgRole: string | null | undefined;
+  readonly orgMembers?: readonly RollupOrgMember[] | undefined;
   readonly kind: CrossMeetingTargetKind;
   readonly targetId: string;
   readonly partyId?: string | undefined;
@@ -55,6 +57,7 @@ export function CrossMeetingRollup({
   slug,
   orgId = '',
   orgRole,
+  orgMembers,
   kind,
   targetId,
   partyId,
@@ -187,6 +190,7 @@ export function CrossMeetingRollup({
         kind,
         targetId: cleanTargetId,
         meetings,
+        members: orgMembers,
         openActions: openActionsQuery.isSuccess ? openActionsQuery.data : null,
         decisionsRegister: registerEnabled && decisionsQuery.isSuccess ? decisionsQuery.data : null,
         partyContextHistory: partyDecisionsEnabled && contextHistoryQuery.isSuccess ? contextHistoryQuery.data : null,
@@ -197,6 +201,7 @@ export function CrossMeetingRollup({
       kind,
       cleanTargetId,
       meetings,
+      orgMembers,
       openActionsQuery.isSuccess,
       openActionsQuery.data,
       registerEnabled,
@@ -222,10 +227,20 @@ export function CrossMeetingRollup({
 
   if (!hasAnySuccess) return null;
 
+  const actionsFailed = openActionsQuery.isError;
+  const decisionsFailed =
+    (registerEnabled && decisionsQuery.isError) ||
+    (partyDecisionsEnabled && contextHistoryQuery.isError && newestResultsQuery.isError);
   const partialError =
-    openActionsQuery.isError ||
+    actionsFailed ||
     (registerEnabled && decisionsQuery.isError) ||
     (partyDecisionsEnabled && (contextHistoryQuery.isError || newestResultsQuery.isError));
+  const activeTabQueryFailed =
+    activeTab === 'actions'
+      ? actionsFailed
+      : activeTab === 'decisions'
+        ? decisionsFailed
+        : actionsFailed || decisionsFailed;
 
   const isLoading =
     openActionsQuery.isLoading ||
@@ -388,11 +403,22 @@ export function CrossMeetingRollup({
             {copy.loading}
           </p>
         ) : tabSelection.visible.length === 0 ? (
-          <p className="text-xs text-muted-foreground" data-testid="cross-meeting-rollup-empty">
-            {activeTab === 'decisions' && metrics.publishedDecisionsCount > 0
-              ? copy.decisionsOutsideWindowNotice(metrics.publishedDecisionsCount)
-              : copy.emptyTab[activeTab]}
-          </p>
+          activeTabQueryFailed ? (
+            <p
+              role="status"
+              aria-live="polite"
+              className="text-xs text-muted-foreground"
+              data-testid="cross-meeting-rollup-partial"
+            >
+              {copy.partialNotice}
+            </p>
+          ) : (
+            <p className="text-xs text-muted-foreground" data-testid="cross-meeting-rollup-empty">
+              {(activeTab === 'decisions' || activeTab === 'all') && metrics.publishedDecisionsCount > 0
+                ? copy.decisionsOutsideWindowNotice(metrics.publishedDecisionsCount)
+                : copy.emptyTab[activeTab]}
+            </p>
+          )
         ) : (
           <ul className="space-y-1.5" data-testid="cross-meeting-rollup-list">
             {tabSelection.visible.map((entry) => (
@@ -407,7 +433,7 @@ export function CrossMeetingRollup({
           </ul>
         )}
 
-        {partialError && (
+        {partialError && !(tabSelection.visible.length === 0 && activeTabQueryFailed) && (
           <p role="status" aria-live="polite" className="text-xs text-muted-foreground" data-testid="cross-meeting-rollup-partial">
             {copy.partialNotice}
           </p>

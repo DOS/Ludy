@@ -676,7 +676,7 @@ describe('<CrossMeetingRollup /> mounted DOM & integration (#12686)', () => {
     expect(m2.container.querySelector('[data-testid="cross-meeting-rollup"]')).toBeNull();
     await domHarness.teardownScopedDom();
 
-    // 3. Partial query error -> still renders valid data + subtle status notice
+    // 3. Partial query error -> still renders valid data + subtle status notice; switching to failed tab shows only partialNotice (not false empty/older-window claims)
     state.queryClient.clear();
     state.openListImpl = async () => ({
       rows: [makeActionRow({ id: 'partial-1', title: 'Đầu việc tải thành công', overdue: false })],
@@ -694,12 +694,19 @@ describe('<CrossMeetingRollup /> mounted DOM & integration (#12686)', () => {
         orgRole="member"
         kind="deal"
         targetId={DEAL_2}
-        meetings={[{ meetingId: MEETING_NEW, title: 'Họp', startedAt: '2026-12-20T03:00:00.000Z', openItems: 1 }]}
+        meetings={[{ meetingId: MEETING_NEW, title: 'Họp', startedAt: '2026-12-20T03:00:00.000Z', decisions: 3, openItems: 1 }]}
       />,
     );
     expect(m3.container.querySelector('[data-testid="cross-meeting-rollup"]')).not.toBeNull();
     expect(m3.container.textContent).toContain('Đầu việc tải thành công');
     expect(m3.container.querySelector('[data-testid="cross-meeting-rollup-partial"]')).not.toBeNull();
+
+    // Switch to Decisions tab where decisions.list failed: show ONLY partialNotice, never false empty or older-window copy.
+    await click(m3.container.querySelector('[data-testid="cross-meeting-tab-decisions"]'));
+    expect(m3.container.querySelector('[data-testid="cross-meeting-rollup-empty"]')).toBeNull();
+    expect(m3.container.querySelectorAll('[data-testid="cross-meeting-rollup-partial"]')).toHaveLength(1);
+    expect(m3.container.textContent).not.toContain('Chưa có quyết định');
+    expect(m3.container.textContent).not.toContain('các cuộc họp cũ hơn');
   });
 
   it('mounts cleanly inside LinkedMeetings (party) and ProjectMeetingsCard (archived project hides record CTA)', async () => {
@@ -893,7 +900,48 @@ describe('<CrossMeetingRollup /> mounted DOM & integration (#12686)', () => {
         ]}
       />,
     );
+    // Default 'all' tab must NOT contradict its own count of 4 before switching to Decisions.
+    expect(mCapped.container.querySelector('[data-testid="cross-meeting-rollup-empty"]')?.textContent).toContain('4 quyết định');
+    expect(mCapped.container.textContent).not.toContain('Chưa có quyết định hoặc cam kết mở');
     await click(mCapped.container.querySelector('[data-testid="cross-meeting-tab-decisions"]'));
     expect(mCapped.container.querySelector('[data-testid="cross-meeting-rollup-empty"]')?.textContent).toContain('4 quyết định');
+    await domHarness.teardownScopedDom();
+
+    // Reassigned task displays live org member instead of stale spoken `who`.
+    state.queryClient.clear();
+    const userB = '01900000-0000-7000-8000-000000012692';
+    state.openListImpl = async () => ({
+      rows: [
+        makeActionRow({
+          id: 'reassigned-dom',
+          title: 'Gửi biên bản nghiệm thu',
+          who: 'Anh An',
+          whoUserId: userB,
+          assigneeSeat: 'Kinh doanh',
+          overdue: false,
+        }),
+      ],
+      hasMore: false,
+      totalOpen: 1,
+      overdueCount: 0,
+      partyOptions: [],
+      dealOptions: [],
+      projectOptions: [],
+    });
+    const mReassigned = await mount(
+      <CrossMeetingRollup
+        slug="acme"
+        orgId="org-acme"
+        orgRole="member"
+        orgMembers={[{ userId: userB, displayName: 'Chị Bích', email: 'bich@example.com' }]}
+        kind="deal"
+        targetId={DEAL_1}
+        meetings={[{ meetingId: MEETING_NEW, title: 'Họp', startedAt: '2026-12-20T03:00:00.000Z', openItems: 1 }]}
+      />,
+    );
+    expect(mReassigned.container.querySelector('[data-testid="cross-meeting-item-owner"]')?.textContent).toBe(
+      'Phụ trách: Chị Bích',
+    );
+    expect(mReassigned.container.textContent).not.toContain('Anh An');
   });
 });

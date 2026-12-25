@@ -386,6 +386,7 @@ export function LinkedMeetings({
           slug={slug}
           orgId={orgId || undefined}
           orgRole={org.data?.role}
+          orgMembers={org.data?.members}
           kind={kind}
           targetId={normalizedTargetId}
           partyId={normalizedPartyId || undefined}

@@ -392,6 +392,7 @@ export function ProjectMeetingsCard({
               slug={slug}
               orgId={orgId || undefined}
               orgRole={org.data?.role}
+              orgMembers={org.data?.members}
               kind="project"
               targetId={normalizedProjectId}
               projectName={projectName}

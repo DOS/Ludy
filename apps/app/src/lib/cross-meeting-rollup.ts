@@ -48,6 +48,12 @@ export interface FollowUpRecordSearch {
   readonly title?: string;
 }
 
+export interface RollupOrgMember {
+  readonly userId: string;
+  readonly displayName: string | null;
+  readonly email: string;
+}
+
 export interface RollupActionEntry {
   readonly kind: 'action';
   readonly id: string;
@@ -56,6 +62,9 @@ export interface RollupActionEntry {
   readonly heldAt: string | null;
   readonly heldDay: string | null;
   readonly text: string;
+  readonly who: string;
+  readonly whoUserId: string | null;
+  readonly assigneeSeat: string | null;
   readonly owner: string | null;
   readonly dueLabel: string | null;
   readonly dueDate: string | null;
@@ -103,6 +112,7 @@ export interface SynthesizeCrossMeetingRollupInput {
   readonly kind: CrossMeetingTargetKind;
   readonly targetId: string;
   readonly meetings: readonly CrossMeetingLinkedSummary[];
+  readonly members?: readonly RollupOrgMember[] | undefined;
   readonly openActions?: OpenActionItemsResponse | null | undefined;
   readonly decisionsRegister?: DecisionRegister | null | undefined;
   readonly partyContextHistory?: MeetingContextHistory | null | undefined;
@@ -161,7 +171,8 @@ export const CROSS_MEETING_ROLLUP_COPY: Readonly<Record<CrossMeetingRollupLocale
   vi: {
     heading: 'Tổng hợp xuyên suốt các cuộc họp',
     recordFollowUp: 'Ghi cuộc họp tiếp theo',
-    kpiMeetings: (count, capped = false) => `${count}${capped ? '+' : ''} cuộc họp`,
+    kpiMeetings: (count, capped = false) =>
+      capped ? `${count} cuộc họp gần nhất` : `${count} cuộc họp`,
     kpiDecisions: (count) => `${count} quyết định`,
     kpiOpenActions: (count) => `${count} cam kết mở`,
     kpiOverdue: (count) => `${count} quá hạn`,
@@ -206,7 +217,7 @@ export const CROSS_MEETING_ROLLUP_COPY: Readonly<Record<CrossMeetingRollupLocale
     heading: 'Cross-meeting synthesis',
     recordFollowUp: 'Record follow-up meeting',
     kpiMeetings: (count, capped = false) =>
-      capped ? `${count}+ meetings` : count === 1 ? '1 meeting' : `${count} meetings`,
+      capped ? `Latest ${count} meetings` : count === 1 ? '1 meeting' : `${count} meetings`,
     kpiDecisions: (count) => (count === 1 ? '1 decision' : `${count} decisions`),
     kpiOpenActions: (count) => (count === 1 ? '1 open commitment' : `${count} open commitments`),
     kpiOverdue: (count) => `${count} overdue`,
@@ -423,8 +434,44 @@ function normalizeDedupKey(text: string): string {
 
 const VALID_TASK_STATUSES: ReadonlySet<string> = new Set(['todo', 'in_progress', 'waiting', 'in_review']);
 
+/**
+ * Resolves the live owner label for an open action item, matching meeting-context-history and
+ * meeting-open-actions: when `whoUserId` is present (current seat holder or parsed attendee),
+ * prefer the live org member display name/email over the spoken `who` draft, then `assigneeSeat`,
+ * then `who`. Prevents showing a stale spoken name after a task is reassigned.
+ */
+export function resolveRollupActionOwner(
+  item: {
+    readonly who: string | null | undefined;
+    readonly whoUserId: string | null | undefined;
+    readonly assigneeSeat: string | null | undefined;
+  },
+  members?: readonly RollupOrgMember[] | undefined,
+): string | null {
+  const whoUserId = typeof item.whoUserId === 'string' ? item.whoUserId.trim() : '';
+  const assigneeSeat = sanitizeRollupText(item.assigneeSeat, 80);
+  const who = sanitizeRollupText(item.who, 80);
+  if (whoUserId !== '') {
+    const wanted = whoUserId.toLowerCase();
+    const matched = Array.isArray(members)
+      ? members.find((m) => typeof m?.userId === 'string' && m.userId.trim().toLowerCase() === wanted)
+      : undefined;
+    if (matched) {
+      const display = sanitizeRollupText(matched.displayName, 80);
+      if (display !== '') return display;
+      const email = sanitizeRollupText(matched.email, 80);
+      if (email !== '') return email;
+    }
+    if (assigneeSeat !== '') return assigneeSeat;
+    return who !== '' ? who : null;
+  }
+  if (assigneeSeat !== '') return assigneeSeat;
+  return who !== '' ? who : null;
+}
+
 function normalizeActionItems(
   openActions: OpenActionItemsResponse | null | undefined,
+  members?: readonly RollupOrgMember[] | undefined,
 ): {
   readonly entries: readonly RollupActionEntry[];
   readonly totalOpen: number | null;
@@ -453,7 +500,11 @@ function normalizeActionItems(
     const meetingTitle = sanitizeRollupText(row.meetingTitle, 200);
     const heldAt = typeof row.heldAt === 'string' && row.heldAt.trim() !== '' ? row.heldAt.trim() : null;
     const heldDay = toVietnamCalendarDay(heldAt);
-    const owner = sanitizeRollupText(row.who, 80) || sanitizeRollupText(row.assigneeSeat, 80) || null;
+    const who = sanitizeRollupText(row.who, 80);
+    const whoUserId =
+      typeof row.whoUserId === 'string' && row.whoUserId.trim() !== '' ? row.whoUserId.trim() : null;
+    const assigneeSeat = sanitizeRollupText(row.assigneeSeat, 80) || null;
+    const owner = resolveRollupActionOwner({ who, whoUserId, assigneeSeat }, members);
     const dueDate = validateIsoCalendarDay(row.whenDate);
     const dueLabel = dueDate ?? (sanitizeRollupText(row.when, 60) || null);
     const rawStatus = typeof row.taskStatus === 'string' && VALID_TASK_STATUSES.has(row.taskStatus)
@@ -468,6 +519,9 @@ function normalizeActionItems(
       heldAt,
       heldDay,
       text,
+      who,
+      whoUserId,
+      assigneeSeat,
       owner,
       dueLabel,
       dueDate,
@@ -727,7 +781,7 @@ export function synthesizeCrossMeetingRollup(
       : linkedMeetingsCount >= CROSS_MEETING_TARGET_CAP;
 
   const newestMeeting = pickNewestLinkedMeeting(input.meetings);
-  const actionsNormalized = normalizeActionItems(input.openActions);
+  const actionsNormalized = normalizeActionItems(input.openActions, input.members);
   const decisionsNormalized =
     input.kind === 'party'
       ? normalizePartyDecisions({

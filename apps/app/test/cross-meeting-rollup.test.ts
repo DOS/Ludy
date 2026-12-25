@@ -21,6 +21,7 @@ import {
   getCrossMeetingRollupCopy,
   pickNewestLinkedMeeting,
   resolveCrossMeetingRollupLocale,
+  resolveRollupActionOwner,
   sanitizeRollupText,
   selectRollupTabEntries,
   synthesizeCrossMeetingRollup,
@@ -430,8 +431,60 @@ describe('cross-meeting-rollup pure helpers (#12686)', () => {
     });
     expect(projCapped.metrics.linkedMeetingsCount).toBe(CROSS_MEETING_PROJECT_CAP);
     expect(projCapped.metrics.linkedMeetingsCapped).toBe(true);
-    expect(CROSS_MEETING_ROLLUP_COPY.vi.kpiMeetings(CROSS_MEETING_PROJECT_CAP, true)).toBe('20+ cuộc họp');
-    expect(CROSS_MEETING_ROLLUP_COPY.en.kpiMeetings(CROSS_MEETING_TARGET_CAP, true)).toBe('50+ meetings');
+    expect(CROSS_MEETING_ROLLUP_COPY.vi.kpiMeetings(CROSS_MEETING_PROJECT_CAP, true)).toBe('20 cuộc họp gần nhất');
+    expect(CROSS_MEETING_ROLLUP_COPY.en.kpiMeetings(CROSS_MEETING_TARGET_CAP, true)).toBe('Latest 50 meetings');
+  });
+
+  it('resolves live owner after task reassignment via org members instead of stale spoken who', () => {
+    const userB = '01900000-0000-7000-8000-000000012692';
+    const userC = '01900000-0000-7000-8000-000000012693';
+    const members = [
+      { userId: userB, displayName: 'Chị Bích', email: 'bich@example.com' },
+      { userId: userC, displayName: null, email: 'cuong@example.com' },
+    ];
+
+    expect(
+      resolveRollupActionOwner(
+        { who: 'Anh An', whoUserId: userB.toUpperCase(), assigneeSeat: 'Kinh doanh' },
+        members,
+      ),
+    ).toBe('Chị Bích');
+    expect(
+      resolveRollupActionOwner(
+        { who: 'Anh An', whoUserId: userC, assigneeSeat: 'Kinh doanh' },
+        members,
+      ),
+    ).toBe('cuong@example.com');
+    expect(
+      resolveRollupActionOwner(
+        { who: 'Anh An', whoUserId: null, assigneeSeat: 'Trưởng phòng KD' },
+        members,
+      ),
+    ).toBe('Trưởng phòng KD');
+    expect(
+      resolveRollupActionOwner(
+        { who: 'Anh An', whoUserId: null, assigneeSeat: null },
+        members,
+      ),
+    ).toBe('Anh An');
+
+    const rollup = synthesizeCrossMeetingRollup({
+      kind: 'deal',
+      targetId: DEAL_1,
+      meetings: [{ meetingId: MEETING_NEW, title: 'Họp chốt', startedAt: '2026-12-20T03:00:00.000Z', openItems: 1 }],
+      members,
+      openActions: makeOpenActions([
+        makeActionRow({
+          id: 'reassigned-1',
+          who: 'Anh An',
+          whoUserId: userB,
+          assigneeSeat: 'Kinh doanh',
+        }),
+      ]),
+    });
+    expect(rollup.actions[0]?.whoUserId).toBe(userB);
+    expect(rollup.actions[0]?.assigneeSeat).toBe('Kinh doanh');
+    expect(rollup.actions[0]?.owner).toBe('Chị Bích');
   });
 
   it('keeps full VI/EN copy dictionary clean with zero em dashes and zero coworker chat labels', () => {
