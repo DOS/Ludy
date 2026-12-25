@@ -4,7 +4,7 @@
 //   1. Strictly enforces authenticated workspace writer role, org_app_on(org_id, 'sign'), and org RLS.
 //   2. PDPL 91/2025/QH15 Guard: deterministically blocks 12-digit personal CCCD / personal tax IDs
 //      before any DB lookup or external registry egress.
-//   3. Resolves first-party crm.party (kind = 'company', when CRM app is enabled) and confirmed
+//   3. Resolves first-party crm.party (kind = 'organization', when CRM app is enabled) and confirmed
 //      ludy_sign counterparty obligations (with HR/meeting visibility filters) at 0 ms offline.
 //   4. Reads org-scoped non-expired, non-household ludy_kernel.tax_lookup_cache (#4988) to enrich
 //      tax status / inactive warnings or resolve cached corporate records.
@@ -179,14 +179,14 @@ export const signCounterpartyMstLookup = defineQuery({
       : null;
     const cachedStatus = classifyVietnamTaxStatus(cachedStatusText);
 
-    // 1. First-party crm.party lookup (company records only, indexed tax_code match, 0 ms offline).
+    // 1. First-party crm.party lookup (organization records only, indexed tax_code match, 0 ms offline).
     if (crmEnabled) {
       const partyCandidates = digits === normalizedTaxCode ? [normalizedTaxCode] : [normalizedTaxCode, digits];
       const partyRows = await ctx.trx
         .selectFrom('ludy_kernel.party')
         .select(['name', 'address', 'updated_at'])
         .where('org_id', '=', ctx.orgId)
-        .where('kind', '=', 'company')
+        .where('kind', '=', 'organization')
         .where('erased_at', 'is', null)
         .where('duplicate_of', 'is', null)
         .where('tax_code', 'in', partyCandidates)

@@ -2,7 +2,7 @@
 // Unit + PostgreSQL 17 integration tests for Wave 53D (Slice 187, #12996):
 //   - sign.counterparty.lookup_mst enforces org_app_on(org_id, 'sign'), writer roles, and org RLS
 //   - PDPL 91/2025/QH15 Guard deterministically blocks 12-digit personal CCCD before any lookup
-//   - Lookup precedence: crm.party (company only, when CRM on) -> confirmed ludy_sign obligations (HR-scoped) -> tax_lookup_cache
+//   - Lookup precedence: crm.party (organization only, when CRM on) -> confirmed ludy_sign obligations (HR-scoped) -> tax_lookup_cache
 //   - Tax-status shield classifies active/inactive/unknown (including negated phrases) and ignores household cache rows
 //   - Graceful offline parity when deployment or org external tax lookup is disabled
 import { randomUUID } from 'node:crypto';
@@ -204,11 +204,11 @@ suite('eSign Wave 53D sign.counterparty.lookup_mst on PostgreSQL 17 (#12996)', (
       [orgA, memberA, viewerA],
     );
 
-    // Seed first-party CRM company party in orgA (MST 0101234567) and a person party (must be skipped).
+    // Seed first-party CRM organization party in orgA (MST 0101234567) and a person party (must be skipped).
     await adminReplica(
       `INSERT INTO ludy_kernel.party (org_id, kind, name, tax_code, address)
        VALUES
-         ($1::uuid, 'company', 'Công ty TNHH Sao Mai', '0101234567', '12 Lê Lợi, Quận 1, TP.HCM'),
+         ($1::uuid, 'organization', 'Công ty TNHH Sao Mai', '0101234567', '12 Lê Lợi, Quận 1, TP.HCM'),
          ($1::uuid, 'person', 'Nguyễn Văn Cá Nhân', '0109990001', '1 Đường Cá Nhân')`,
       [orgA],
     );
