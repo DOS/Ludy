@@ -23,6 +23,7 @@ import {
   formatMarkerClock,
   hasLiveMarkerErrorCode,
   matchLiveMarkerShortcut,
+  maxLiveMarkerNoteLength,
   mergeNotesBodyWithSessionAppends,
   resolveLiveMarkerLocale,
   sanitizeLiveMarkerText,
@@ -138,6 +139,18 @@ describe('sanitization, clock formatting, and astral-safe NOTES_APPEND_TEXT_MAX 
     const bounded = boundTextToMaxUtf16AstralSafe('😀😀😀', 5);
     expect(bounded).toBe('😀😀');
     expect(bounded.length).toBe(4);
+
+    // maxLiveMarkerNoteLength leaves exact room for the longest localized prefix so typed notes are never cut silently.
+    const maxVi = maxLiveMarkerNoteLength('vi');
+    const maxEn = maxLiveMarkerNoteLength('en');
+    expect(maxVi).toBe(NOTES_APPEND_TEXT_MAX - '[Việc cần làm] '.length);
+    expect(maxEn).toBe(NOTES_APPEND_TEXT_MAX - '[Pricing/Deal] '.length);
+    const fullNoteVi = 'a'.repeat(maxVi);
+    for (const marker of LIVE_MARKER_CATALOG) {
+      const result = formatLiveMarkerAppendText(marker.id, 'vi', fullNoteVi);
+      expect(result.length).toBeLessThanOrEqual(NOTES_APPEND_TEXT_MAX);
+      expect(result.endsWith(fullNoteVi)).toBe(true);
+    }
   });
 
   it('clamps elapsed milliseconds and formats timestamps matching server meetings.notes.append', () => {
@@ -365,5 +378,45 @@ describe('createLiveMarkerSessionManager & error code helper (#12745)', () => {
     ]);
     expect(hasLiveMarkerErrorCode({ cause: { data: { code: 'NOTES_TOO_LONG' } } }, 'NOTES_TOO_LONG')).toBe(true);
     expect(hasLiveMarkerErrorCode({ code: 'OTHER' }, 'NOTES_TOO_LONG')).toBe(false);
+  });
+
+  it('deduplicates ambiguous retry when server already committed the line and emits onBackgroundFailure when no UI listener is mounted', async () => {
+    let runCount = 0;
+    const backgroundFailures: Array<{ scopeKey: string; failedCount: number }> = [];
+    const scopeKey = buildLiveMarkerScopeKey('org-a', 'm-1', 1);
+    const manager = createLiveMarkerSessionManager({
+      isScopeValid: () => true,
+      runAppend: async () => {
+        runCount += 1;
+        throw new Error('network dropped after commit');
+      },
+      checkAlreadyPersisted: async (_job, expectedLine) => ({
+        persisted: expectedLine === '[01:05] [Quyết định] Chốt',
+        updatedAt: '2026-12-25T10:05:00.000Z',
+      }),
+      onBackgroundFailure: ({ scopeKey: sk, failedCount }) => {
+        backgroundFailures.push({ scopeKey: sk, failedCount });
+      },
+    });
+
+    manager.enqueue(makeJob({ elapsedSeconds: 65, timeLabel: '[01:05]', appendText: '[Quyết định] Chốt' }));
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(runCount).toBe(1);
+    expect(backgroundFailures).toEqual([{ scopeKey, failedCount: 1 }]);
+    expect(manager.getSnapshot(scopeKey).failedJobs).toHaveLength(1);
+
+    // Retry detects server already persisted the line -> succeeds without duplicating runAppend.
+    manager.retryFailed(scopeKey);
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(runCount).toBe(1);
+    expect(manager.getSnapshot(scopeKey).failedJobs).toHaveLength(0);
+    expect(manager.getSnapshot(scopeKey).sessionAppends).toEqual([
+      { line: '[01:05] [Quyết định] Chốt', updatedAt: '2026-12-25T10:05:00.000Z' },
+    ]);
   });
 });

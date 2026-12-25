@@ -321,6 +321,19 @@ export function boundTextToMaxUtf16AstralSafe(text: string, maxLength: number): 
 }
 
 /**
+ * Maximum user-typed note length that always fits alongside any localized `[Tag] ` prefix
+ * within `NOTES_APPEND_TEXT_MAX` without silent truncation.
+ */
+export function maxLiveMarkerNoteLength(locale: LiveMarkerLocale): number {
+  let maxPrefixLen = 0;
+  for (const item of LIVE_MARKER_CATALOG) {
+    const prefixLen = `[${item.label[locale]}] `.length;
+    if (prefixLen > maxPrefixLen) maxPrefixLen = prefixLen;
+  }
+  return Math.max(0, NOTES_APPEND_TEXT_MAX - maxPrefixLen);
+}
+
+/**
  * Formats the `text` payload sent to `orpc.meetings.notesAppend`: `[Tag]` or `[Tag] <cleanNote>`,
  * sanitized and astral-safely bounded to `NOTES_APPEND_TEXT_MAX`.
  */
@@ -607,11 +620,19 @@ export interface LiveMarkerAppendJob {
   readonly markerLabel: string;
   readonly timeLabel: string;
   readonly appendText: string;
+  readonly locale?: LiveMarkerLocale | undefined;
+  readonly baselineUpdatedAt?: string | null | undefined;
 }
 
 interface FailedLiveMarkerJob {
   readonly job: LiveMarkerAppendJob;
   readonly error: unknown;
+}
+
+interface QueuedLiveMarkerItem {
+  readonly job: LiveMarkerAppendJob;
+  readonly isRetry: boolean;
+  readonly priorError?: unknown;
 }
 
 interface LiveMarkerSessionSnapshot {
@@ -631,14 +652,28 @@ export const EMPTY_LIVE_MARKER_SESSION_SNAPSHOT: LiveMarkerSessionSnapshot = Obj
 interface LiveMarkerSessionManagerOptions {
   readonly isScopeValid: (scope: { readonly slug: string; readonly meetingId: string; readonly cacheEpoch: number }) => boolean;
   readonly runAppend: (job: LiveMarkerAppendJob) => Promise<NotesAppended>;
+  readonly checkAlreadyPersisted?: (
+    job: LiveMarkerAppendJob,
+    expectedLine: string,
+  ) => Promise<{ persisted: boolean; updatedAt?: string | null | undefined }>;
   readonly onAppended?: ((detail: MeetingLiveMarkerAppendedDetail) => void) | undefined;
   readonly onDrainComplete?: ((scope: { readonly slug: string; readonly meetingId: string; readonly cacheEpoch: number }) => void) | undefined;
+  readonly onBackgroundFailure?: (
+    info: {
+      readonly scopeKey: string;
+      readonly failedCount: number;
+      readonly error: unknown;
+      readonly locale: LiveMarkerLocale;
+    },
+  ) => void;
+  readonly onScopeRecovered?: ((scopeKey: string) => void) | undefined;
 }
 
 interface LiveMarkerSessionManager {
   readonly enqueue: (job: LiveMarkerAppendJob) => void;
   readonly retryFailed: (scopeKey: string) => void;
   readonly dismissFailed: (scopeKey: string) => void;
+  readonly notifyBackgroundIfFailed: (scopeKey: string) => void;
   readonly subscribe: (scopeKey: string, listener: () => void) => () => void;
   readonly getSnapshot: (scopeKey: string) => LiveMarkerSessionSnapshot;
   readonly pruneInvalidScopes: () => void;
@@ -650,7 +685,7 @@ interface InternalSessionEntry {
   readonly slug: string;
   readonly meetingId: string;
   readonly cacheEpoch: number;
-  readonly queue: LiveMarkerAppendJob[];
+  readonly queue: QueuedLiveMarkerItem[];
   inFlight: boolean;
   draining: boolean;
   hadSuccessSinceDrainStart: boolean;
@@ -711,6 +746,7 @@ export function createLiveMarkerSessionManager(
     entry.lastSaved = null;
     entry.snapshot = EMPTY_LIVE_MARKER_SESSION_SNAPSHOT;
     sessions.delete(entry.scopeKey);
+    options.onScopeRecovered?.(entry.scopeKey);
     notifyScope(entry.scopeKey, entry);
   };
 
@@ -757,25 +793,50 @@ export function createLiveMarkerSessionManager(
           dropEntry(entry);
           return;
         }
-        const job = entry.queue.shift()!;
+        const item = entry.queue.shift()!;
+        const { job } = item;
         entry.inFlight = true;
         updateSnapshot(entry);
+        const line = formatLiveMarkerNoteLine(job.elapsedSeconds, job.appendText);
         try {
-          const res = await options.runAppend(job);
+          let resolvedUpdatedAt: string | null = null;
+          if (
+            item.isRetry &&
+            options.checkAlreadyPersisted &&
+            !hasLiveMarkerErrorCode(item.priorError, 'NOTES_TOO_LONG')
+          ) {
+            try {
+              const probe = await options.checkAlreadyPersisted(job, line);
+              if (probe.persisted) {
+                resolvedUpdatedAt =
+                  typeof probe.updatedAt === 'string' && probe.updatedAt !== ''
+                    ? probe.updatedAt
+                    : new Date().toISOString();
+              }
+            } catch {
+              // If the deduplication pre-check fails (e.g. still offline), fall through to runAppend.
+            }
+          }
+          if (resolvedUpdatedAt === null) {
+            const res = await options.runAppend(job);
+            resolvedUpdatedAt = res.updatedAt;
+          }
           entry.inFlight = false;
           if (sessions.get(entry.scopeKey) !== entry || !options.isScopeValid(entry)) {
             if (sessions.get(entry.scopeKey) === entry) dropEntry(entry);
             return;
           }
-          const line = formatLiveMarkerNoteLine(job.elapsedSeconds, job.appendText);
-          entry.sessionAppends = [...entry.sessionAppends, { line, updatedAt: res.updatedAt }];
+          entry.sessionAppends = [...entry.sessionAppends, { line, updatedAt: resolvedUpdatedAt }];
           entry.lastSaved = { markerLabel: job.markerLabel, timeLabel: job.timeLabel };
           entry.hadSuccessSinceDrainStart = true;
           updateSnapshot(entry);
+          if (entry.failedJobs.length === 0) {
+            options.onScopeRecovered?.(entry.scopeKey);
+          }
           options.onAppended?.({
             meetingId: job.meetingId,
             line,
-            updatedAt: res.updatedAt,
+            updatedAt: resolvedUpdatedAt,
           });
         } catch (error) {
           entry.inFlight = false;
@@ -786,9 +847,17 @@ export function createLiveMarkerSessionManager(
           entry.failedJobs = [...entry.failedJobs, { job, error }];
           if (hasLiveMarkerErrorCode(error, 'NOTES_TOO_LONG') && entry.queue.length > 0) {
             const overflowed = entry.queue.splice(0, entry.queue.length);
-            entry.failedJobs = [...entry.failedJobs, ...overflowed.map((pendingJob) => ({ job: pendingJob, error }))];
+            entry.failedJobs = [...entry.failedJobs, ...overflowed.map((pending) => ({ job: pending.job, error }))];
           }
           updateSnapshot(entry);
+          if (entry.listeners.size === 0) {
+            options.onBackgroundFailure?.({
+              scopeKey: entry.scopeKey,
+              failedCount: entry.failedJobs.length,
+              error,
+              locale: job.locale ?? 'vi',
+            });
+          }
         }
       }
     } finally {
@@ -817,7 +886,7 @@ export function createLiveMarkerSessionManager(
       pruneInvalidScopes();
       if (!options.isScopeValid(job)) return;
       const entry = ensureEntry(job);
-      entry.queue.push(job);
+      entry.queue.push({ job, isRetry: false });
       updateSnapshot(entry);
       if (!entry.draining) {
         void drain(entry);
@@ -827,9 +896,14 @@ export function createLiveMarkerSessionManager(
       pruneInvalidScopes();
       const entry = sessions.get(scopeKey);
       if (!entry || entry.failedJobs.length === 0) return;
-      const jobsToRetry = entry.failedJobs.map((item) => item.job);
+      const itemsToRetry: QueuedLiveMarkerItem[] = entry.failedJobs.map((item) => ({
+        job: item.job,
+        isRetry: true,
+        priorError: item.error,
+      }));
       entry.failedJobs = [];
-      entry.queue.push(...jobsToRetry);
+      entry.queue.push(...itemsToRetry);
+      options.onScopeRecovered?.(scopeKey);
       updateSnapshot(entry);
       if (!entry.draining) {
         void drain(entry);
@@ -839,7 +913,25 @@ export function createLiveMarkerSessionManager(
       const entry = sessions.get(scopeKey);
       if (!entry || entry.failedJobs.length === 0) return;
       entry.failedJobs = [];
+      options.onScopeRecovered?.(scopeKey);
       updateSnapshot(entry);
+    },
+    notifyBackgroundIfFailed(scopeKey: string): void {
+      const entry = sessions.get(scopeKey);
+      if (!entry || entry.failedJobs.length === 0) return;
+      if (!options.isScopeValid(entry)) {
+        dropEntry(entry);
+        return;
+      }
+      if (entry.listeners.size === 0) {
+        const latest = entry.failedJobs[entry.failedJobs.length - 1]!;
+        options.onBackgroundFailure?.({
+          scopeKey: entry.scopeKey,
+          failedCount: entry.failedJobs.length,
+          error: latest.error,
+          locale: latest.job.locale ?? 'vi',
+        });
+      }
     },
     subscribe(scopeKey: string, listener: () => void): () => void {
       const entry = sessions.get(scopeKey);

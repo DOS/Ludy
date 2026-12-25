@@ -5,7 +5,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useLocale } from 'use-intl';
-import { NOTES_APPEND_TEXT_MAX } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
@@ -32,6 +31,7 @@ import {
   hasLiveMarkerErrorCode,
   liveMarkerToneClass,
   matchLiveMarkerShortcut,
+  maxLiveMarkerNoteLength,
   mergeNotesBodyWithSessionAppends,
   resolveLiveMarkerLocale,
   sanitizeLiveMarkerText,
@@ -39,10 +39,25 @@ import {
   type LiveMarkerId,
 } from '../lib/meeting-live-markers.ts';
 import { getRecorderSnapshot, recorderElapsedMs, subscribeRecorder } from '../lib/recording-controller.ts';
+import { dismissToast, toast } from '../lib/toast.ts';
 
 const READ_ONCE = { staleTime: 5 * 60_000, refetchOnWindowFocus: false } as const;
+const backgroundFailureToasts = new Map<string, number>();
 
-function isActiveMarkerScopeValid(scope: {
+function dismissBackgroundFailureToast(scopeKey: string): void {
+  const existingId = backgroundFailureToasts.get(scopeKey);
+  if (existingId !== undefined) {
+    backgroundFailureToasts.delete(scopeKey);
+    dismissToast(existingId);
+  }
+}
+
+/**
+ * Validates background draining strictly by tenant (`slug`) and `cacheEpoch` (which bumps on org switch and sign-out).
+ * Intentionally does NOT reject when another meeting starts recording in the same org so meeting A's queued markers
+ * finish draining cleanly; active-meeting fencing is enforced when enqueuing in `triggerMarker`.
+ */
+function isBackgroundMarkerScopeValid(scope: {
   readonly slug: string;
   readonly meetingId: string;
   readonly cacheEpoch: number;
@@ -51,19 +66,36 @@ function isActiveMarkerScopeValid(scope: {
   const snap = getRecorderSnapshot();
   const snapSlug = typeof snap.slug === 'string' ? snap.slug.trim() : '';
   if (snapSlug !== '' && scope.slug !== '' && snapSlug !== scope.slug) return false;
-  const snapMeetingId = typeof snap.meetingId === 'string' ? snap.meetingId.trim() : '';
-  if (snapMeetingId !== '' && snapMeetingId !== scope.meetingId) return false;
   return true;
 }
 
 const liveMarkerSessionManager = createLiveMarkerSessionManager({
-  isScopeValid: isActiveMarkerScopeValid,
+  isScopeValid: isBackgroundMarkerScopeValid,
   runAppend: (job) =>
     orpc.meetings.notesAppend.call({
       meetingId: job.meetingId,
       elapsedSeconds: job.elapsedSeconds,
       text: job.appendText,
     }),
+  checkAlreadyPersisted: async (job, expectedLine) => {
+    const notesGetCall = orpc.meetings.results.notesGet.call;
+    if (typeof notesGetCall !== 'function') return { persisted: false };
+    const latest = await notesGetCall({ meetingId: job.meetingId });
+    const latestBody = typeof latest?.body === 'string' ? latest.body : '';
+    const latestUpdatedAt = typeof latest?.updatedAt === 'string' ? latest.updatedAt : null;
+    if (latestUpdatedAt === null) return { persisted: false };
+    if (job.baselineUpdatedAt) {
+      const latestMs = Date.parse(latestUpdatedAt);
+      const baseMs = Date.parse(job.baselineUpdatedAt);
+      const isNewer =
+        Number.isFinite(latestMs) && Number.isFinite(baseMs)
+          ? latestMs > baseMs
+          : latestUpdatedAt > job.baselineUpdatedAt;
+      if (!isNewer) return { persisted: false };
+    }
+    const lines = latestBody.split('\n');
+    return lines.includes(expectedLine) ? { persisted: true, updatedAt: latestUpdatedAt } : { persisted: false };
+  },
   onAppended: (detail) => {
     dispatchMeetingLiveMarkerAppended(detail);
   },
@@ -74,10 +106,31 @@ const liveMarkerSessionManager = createLiveMarkerSessionManager({
       queryKey: orpc.meetings.results.notesGet.queryKey({ input: { meetingId: scope.meetingId } }),
     });
   },
+  onBackgroundFailure: ({ scopeKey, failedCount, error, locale }) => {
+    dismissBackgroundFailureToast(scopeKey);
+    const copy = LIVE_MARKER_COPY[locale];
+    const reason = hasLiveMarkerErrorCode(error, 'NOTES_TOO_LONG') ? copy.notesTooLongError : errorMessage(error);
+    const message = copy.failedSummary(failedCount, reason);
+    const toastId = toast(message, 'error', {
+      action: {
+        label: copy.retryFailed,
+        run: () => {
+          liveMarkerSessionManager.retryFailed(scopeKey);
+        },
+      },
+    });
+    backgroundFailureToasts.set(scopeKey, toastId);
+  },
+  onScopeRecovered: (scopeKey) => {
+    dismissBackgroundFailureToast(scopeKey);
+  },
 });
 
-/** Test-only reset for the module-level live marker FIFO session store. */
+/** Test-only reset for the module-level live marker FIFO session store and any open failure toasts. */
 export function resetLiveMarkerSessionsForTests(): void {
+  for (const scopeKey of Array.from(backgroundFailureToasts.keys())) {
+    dismissBackgroundFailureToast(scopeKey);
+  }
   liveMarkerSessionManager.clearAll();
 }
 
@@ -170,9 +223,18 @@ function ActiveMeetingLiveMarkersBar({
 
   const noteInputRef = useRef(noteInput);
   noteInputRef.current = noteInput;
+  const notesUpdatedAtRef = useRef<string | null>(null);
+  notesUpdatedAtRef.current = typeof notes.data?.updatedAt === 'string' ? notes.data.updatedAt : null;
 
   useEffect(() => {
     liveMarkerSessionManager.pruneInvalidScopes();
+    dismissBackgroundFailureToast(scopeKey);
+    return () => {
+      // If failed markers remain when Stop/unmount unmounts this bar, surface a persistent toast with Retry.
+      queueMicrotask(() => {
+        liveMarkerSessionManager.notifyBackgroundIfFailed(scopeKey);
+      });
+    };
   }, [scopeKey]);
 
   const triggerMarker = useCallback(
@@ -206,6 +268,8 @@ function ActiveMeetingLiveMarkersBar({
         markerLabel: def.label[locale],
         timeLabel: formatMarkerClock(elapsedSeconds),
         appendText,
+        locale,
+        baselineUpdatedAt: notesUpdatedAtRef.current,
       });
     },
     [cacheEpoch, locale, meetingId, slug],
@@ -346,7 +410,7 @@ function ActiveMeetingLiveMarkersBar({
           type="text"
           className="min-h-11 text-sm"
           value={noteInput}
-          maxLength={NOTES_APPEND_TEXT_MAX}
+          maxLength={maxLiveMarkerNoteLength(locale)}
           aria-label={copy.noteInputLabel}
           placeholder={copy.noteInputPlaceholder(activeMarkerLabel)}
           onChange={(event) => {

@@ -17,8 +17,10 @@ import {
   MEETING_LIVE_MARKER_APPENDED_EVENT,
   appendLineToNotesBody,
   formatLiveMarkerNoteLine,
+  maxLiveMarkerNoteLength,
   type MeetingLiveMarkerAppendedDetail,
 } from '../src/lib/meeting-live-markers.ts';
+import { currentToasts, runToastAction } from '../src/lib/toast.ts';
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
 const MEETING_A = '00000000-0000-4000-8000-000000012741';
@@ -127,6 +129,11 @@ vi.mock('../src/lib/api.ts', async () => {
         if (prop === 'call') {
           return async (input?: unknown) => {
             const route = path.join('.');
+            if (route === 'meetings.results.notesGet') {
+              const meetingId = String((input as { meetingId?: string } | undefined)?.meetingId ?? '');
+              const entry = state.notesBodyByMeeting[meetingId] ?? { body: '', updatedAt: null };
+              return { meetingId, body: entry.body, updatedAt: entry.updatedAt };
+            }
             if (route === 'meetings.notesAppend') {
               const payload = input as { meetingId: string; elapsedSeconds: number; text?: string | undefined };
               state.appendCalls.push(payload);
@@ -391,7 +398,7 @@ describe('MeetingLiveMarkersBar & MeetingNotesMarkerStrip (#12745)', () => {
 
     // Rapid burst: 1-click Decision -> macOS Option+2 Pricing -> note input + Enter submit.
     const noteInput = container.querySelector('[data-testid="live-markers-note-input"]')!;
-    expect(noteInput.getAttribute('maxlength')).toBe('500');
+    expect(noteInput.getAttribute('maxlength')).toBe(String(maxLiveMarkerNoteLength('vi')));
 
     await act(async () => {
       clickNode(container.querySelector('[data-testid="live-marker-btn-decision"]'));
@@ -508,6 +515,65 @@ describe('MeetingLiveMarkersBar & MeetingNotesMarkerStrip (#12745)', () => {
     d2.resolve({ meetingId: MEETING_A, saved: true, updatedAt: '2026-12-25T10:05:02.000Z' });
     await flushAsync();
     expect(dispatchedMarkerEvents).toHaveLength(2);
+  });
+
+  it('surfaces an app-level error toast with working Retry when a queued marker fails after Stop/unmount, and finishes draining meeting A when meeting B starts in the same org', async () => {
+    state.meetingId = MEETING_A;
+    state.notesBodyByMeeting[MEETING_A] = { body: '', updatedAt: null };
+    state.notesBodyByMeeting[MEETING_B] = { body: '', updatedAt: null };
+
+    const afterStopDeferred = createDeferred<NotesAppended>();
+    let rejectFirst = true;
+    state.appendHandler = async (input) => {
+      if (input.meetingId === MEETING_A && rejectFirst) {
+        rejectFirst = false;
+        return afterStopDeferred.promise;
+      }
+      return { meetingId: input.meetingId, saved: true, updatedAt: '2026-12-25T10:06:00.000Z' };
+    };
+
+    const { container, render, unmount } = await mountWithProviders(
+      <MeetingLiveAudioWatchdog phase="recording" stream={null} />,
+      'vi',
+    );
+    const noteInput = container.querySelector('[data-testid="live-markers-note-input"]')!;
+    await act(async () => {
+      typeInput(noteInput, 'Ghi chú quan trọng trước khi dừng');
+    });
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="live-marker-btn-risk"]'));
+    });
+    expect(state.appendCalls).toHaveLength(1);
+
+    // User stops recording (uploading) and navigates away -> component unmounts.
+    state.phase = 'uploading';
+    await render(<MeetingLiveAudioWatchdog phase="uploading" stream={null} />);
+    await unmount();
+
+    // Even if user starts recording MEETING_B in the same org, MEETING_A's in-flight failure is NOT silently dropped.
+    state.phase = 'recording';
+    state.meetingId = MEETING_B;
+    afterStopDeferred.reject(new Error('503 temporary'));
+    await flushAsync();
+
+    const errorToasts = currentToasts().filter((item) => item.tone === 'error');
+    expect(errorToasts).toHaveLength(1);
+    expect(errorToasts[0]!.message).toContain('1 mốc');
+    expect(errorToasts[0]!.action?.label).toBe('Thử lại');
+
+    // Triggering the toast Retry action persists the original (elapsedSeconds, appendText) cleanly and clears the toast.
+    await act(async () => {
+      runToastAction(errorToasts[0]!.id);
+    });
+    await flushAsync();
+
+    expect(currentToasts().filter((item) => item.tone === 'error')).toHaveLength(0);
+    expect(state.appendCalls).toHaveLength(2);
+    expect(state.appendCalls[1]).toEqual({
+      meetingId: MEETING_A,
+      elapsedSeconds: 65,
+      text: '[Rủi ro] Ghi chú quan trọng trước khi dừng',
+    });
   });
 
   it('keeps transient failed marker across subsequent success with Retry/Dismiss, discards stale org completions, and alerts NOTES_TOO_LONG', async () => {
