@@ -77,6 +77,17 @@ function makeMemoryBlobStore(): BlobStore {
   };
 }
 
+/** Runs `work` with `Date` pinned to `isoTimestamp` (default 10:00 Vietnam time on `YYYY-MM-DD`). */
+async function withVietnamClock<T>(dateOrTimestamp: string, work: () => Promise<T>): Promise<T> {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date(dateOrTimestamp.includes('T') ? dateOrTimestamp : `${dateOrTimestamp}T03:00:00Z`));
+  try {
+    return await work();
+  } finally {
+    vi.useRealTimers();
+  }
+}
+
 suite('HR Stage 43 S43-1 Job & Pay Change Engine, Timeline & eSign Anti-Double-Sync (#12518)', () => {
   const dbName = `ludy_test_hr43s1_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
@@ -545,16 +556,20 @@ suite('HR Stage 43 S43-1 Job & Pay Change Engine, Timeline & eSign Anti-Double-S
     );
     expect(scheduled3.status).toBe('scheduled');
 
-    const beforeDue = await o.exec<HrJobPayChangeApplyDueResult>(o.admin, 'hr.job_pay_change.apply_due', {
-      asOfDate: '2030-07-31',
-      employeeId: empId,
-    });
+    const beforeDue = await withVietnamClock('2030-07-31', () =>
+      o.exec<HrJobPayChangeApplyDueResult>(o.admin, 'hr.job_pay_change.apply_due', {
+        asOfDate: '2030-07-31',
+        employeeId: empId,
+      }),
+    );
     expect(beforeDue.appliedCount).toBe(0);
 
-    const onDue = await o.exec<HrJobPayChangeApplyDueResult>(o.admin, 'hr.job_pay_change.apply_due', {
-      asOfDate: '2030-08-01',
-      employeeId: empId,
-    });
+    const onDue = await withVietnamClock('2030-08-01', () =>
+      o.exec<HrJobPayChangeApplyDueResult>(o.admin, 'hr.job_pay_change.apply_due', {
+        asOfDate: '2030-08-01',
+        employeeId: empId,
+      }),
+    );
     expect(onDue.appliedCount).toBe(1);
     expect(onDue.skippedConflictCount).toBe(0);
     expect(onDue.items[0]?.outcome).toBe('applied');
@@ -665,10 +680,12 @@ suite('HR Stage 43 S43-1 Job & Pay Change Engine, Timeline & eSign Anti-Double-S
         newManagerEmployeeId: managerId,
       });
       await o.exec(o.admin, 'hr.job_pay_change.approve', { changeId: created.id }, asMfa(o.admin));
-      await o.exec(o.admin, 'hr.job_pay_change.apply_due', {
-        asOfDate: '2030-05-01',
-        changeId: created.id,
-      });
+      await withVietnamClock('2030-05-01', () =>
+        o.exec(o.admin, 'hr.job_pay_change.apply_due', {
+          asOfDate: '2030-05-01',
+          changeId: created.id,
+        }),
+      );
     };
 
     await assignManager(empB, empA);
@@ -703,9 +720,11 @@ suite('HR Stage 43 S43-1 Job & Pay Change Engine, Timeline & eSign Anti-Double-S
     await o.exec(o.admin, 'hr.job_pay_change.approve', { changeId: chgXY.id }, asMfa(o.admin));
     await o.exec(o.admin, 'hr.job_pay_change.approve', { changeId: chgYX.id }, asMfa(o.admin));
 
-    const batchCycle = await o.exec<HrJobPayChangeApplyDueResult>(o.admin, 'hr.job_pay_change.apply_due', {
-      asOfDate: '2030-06-01',
-    });
+    const batchCycle = await withVietnamClock('2030-06-01', () =>
+      o.exec<HrJobPayChangeApplyDueResult>(o.admin, 'hr.job_pay_change.apply_due', {
+        asOfDate: '2030-06-01',
+      }),
+    );
     expect(batchCycle.appliedCount).toBe(1);
     expect(batchCycle.skippedConflictCount).toBe(1);
     expect(batchCycle.items.some((i) => i.outcome === 'skipped_conflict' && i.errorCode === 'HR_MANAGER_CYCLE_DETECTED')).toBe(
@@ -755,10 +774,12 @@ suite('HR Stage 43 S43-1 Job & Pay Change Engine, Timeline & eSign Anti-Double-S
     ).rejects.toMatchObject({ code: 'HR_ADDENDUM_LINKED_TERMS_LOCKED', status: 409 });
 
     await o.exec(o.admin, 'hr.job_pay_change.approve', { changeId: changeA.id }, asMfa(o.admin));
-    const applyA = await o.exec<HrJobPayChangeApplyDueResult>(o.admin, 'hr.job_pay_change.apply_due', {
-      asOfDate: '2030-06-01',
-      changeId: changeA.id,
-    });
+    const applyA = await withVietnamClock('2030-06-01', () =>
+      o.exec<HrJobPayChangeApplyDueResult>(o.admin, 'hr.job_pay_change.apply_due', {
+        asOfDate: '2030-06-01',
+        changeId: changeA.id,
+      }),
+    );
     expect(applyA.appliedCount).toBe(1);
     const appliedEmpAId = applyA.items[0]!.appliedEmploymentId!;
 
@@ -822,10 +843,12 @@ suite('HR Stage 43 S43-1 Job & Pay Change Engine, Timeline & eSign Anti-Double-S
       o.exec(o.admin, 'hr.job_pay_change.cancel', { changeId: changeB.id }),
     ).rejects.toMatchObject({ code: 'HR_LIFECYCLE_CHANGE_ADDENDUM_SYNCED', status: 409 });
 
-    const applyB = await o.exec<HrJobPayChangeApplyDueResult>(o.admin, 'hr.job_pay_change.apply_due', {
-      asOfDate: '2030-07-01',
-      changeId: changeB.id,
-    });
+    const applyB = await withVietnamClock('2030-07-01', () =>
+      o.exec<HrJobPayChangeApplyDueResult>(o.admin, 'hr.job_pay_change.apply_due', {
+        asOfDate: '2030-07-01',
+        changeId: changeB.id,
+      }),
+    );
     expect(applyB.appliedCount).toBe(1);
     expect(applyB.items[0]?.appliedEmploymentId).toBe(syncedEmpBId);
 
@@ -931,7 +954,9 @@ suite('HR Stage 43 S43-1 Job & Pay Change Engine, Timeline & eSign Anti-Double-S
       { changeId: appliedChange.id, decisionNote: 'Sensitive approval note' },
       asMfa(o.admin),
     );
-    await o.exec(o.admin, 'hr.job_pay_change.apply_due', { asOfDate: '2030-04-01', changeId: appliedChange.id });
+    await withVietnamClock('2030-04-01', () =>
+      o.exec(o.admin, 'hr.job_pay_change.apply_due', { asOfDate: '2030-04-01', changeId: appliedChange.id }),
+    );
 
     const pendingChange = await o.exec<HrJobPayChangeView>(o.owner, 'hr.job_pay_change.create', {
       employeeId: mgrId,
@@ -1054,7 +1079,9 @@ suite('HR Stage 43 S43-1 Job & Pay Change Engine, Timeline & eSign Anti-Double-S
       newManagerEmployeeId: mgr2.employeeId as string,
     });
     await o.exec(o.admin, 'hr.job_pay_change.approve', { changeId: mgr2Assign.id }, asMfa(o.admin));
-    await o.exec(o.admin, 'hr.job_pay_change.apply_due', { asOfDate: '2030-06-01', changeId: mgr2Assign.id });
+    await withVietnamClock('2030-06-01', () =>
+      o.exec(o.admin, 'hr.job_pay_change.apply_due', { asOfDate: '2030-06-01', changeId: mgr2Assign.id }),
+    );
 
     const dayMs = 24 * 60 * 60 * 1000;
     const pClient = await adminPool.connect();
@@ -1093,5 +1120,273 @@ suite('HR Stage 43 S43-1 Job & Pay Change Engine, Timeline & eSign Anti-Double-S
       [o.orgId],
     );
     expect(Number(remainingEmps[0]?.cnt)).toBe(0);
+  });
+
+  it('rejects pre-hire effectiveOn in preview/create/brief_read/apply and rejects future asOfDate in apply_due (#12658)', async () => {
+    const o = await setupOrg('date-guards');
+
+    const emp = await o.exec<HrWritten>(
+      o.owner,
+      'hr.payroll.employee.add',
+      {
+        displayName: 'Nguyễn Văn Bảo',
+        jobTitle: 'Nhân viên Kỹ thuật',
+        employment: {
+          effectiveFrom: '2026-06-01',
+          contractType: 'indefinite',
+          region: 'I',
+          baseWage: '15000000',
+        },
+      },
+      asMfa(o.owner),
+    );
+    const empId = emp.employeeId as string;
+
+    // Add a later employment row so the employee has multiple contracts (2026-06-01 and 2026-09-01).
+    // Pre-hire effectiveOn must NOT fall back to the newest future contract.
+    await o.exec(
+      o.owner,
+      'hr.payroll.employment.add',
+      {
+        employeeId: empId,
+        effectiveFrom: '2026-09-01',
+        contractType: 'indefinite',
+        region: 'I',
+        baseWage: '17000000',
+      },
+      asMfa(o.owner),
+    );
+
+    // 1. Pre-hire effectiveOn (2026-05-31 < 2026-06-01) is rejected in preview, create, and brief_read
+    const beforeHireErr = { code: 'HR_LIFECYCLE_CHANGE_BEFORE_HIRE', status: 422 };
+    await expect(
+      o.query(o.owner, 'hr.job_pay_change.preview', {
+        employeeId: empId,
+        changeKind: 'raise',
+        effectiveOn: '2026-05-31',
+        newBaseWage: '18000000',
+      }),
+    ).rejects.toMatchObject(beforeHireErr);
+
+    await expect(
+      o.query(o.owner, 'hr.job_pay_change.preview', {
+        employeeId: empId,
+        changeKind: 'title_change',
+        effectiveOn: '2026-05-31',
+        newJobTitle: 'Trưởng nhóm Kỹ thuật',
+      }),
+    ).rejects.toMatchObject(beforeHireErr);
+
+    await expect(
+      o.exec(o.owner, 'hr.job_pay_change.create', {
+        employeeId: empId,
+        changeKind: 'raise',
+        effectiveOn: '2026-05-31',
+        newBaseWage: '18000000',
+      }),
+    ).rejects.toMatchObject(beforeHireErr);
+
+    await expect(
+      o.exec(o.owner, 'hr.job_pay_change.create', {
+        employeeId: empId,
+        changeKind: 'title_change',
+        effectiveOn: '2026-05-31',
+        newJobTitle: 'Trưởng nhóm Kỹ thuật',
+      }),
+    ).rejects.toMatchObject(beforeHireErr);
+
+    await expect(
+      o.query(o.owner, 'hr.job_pay_change.brief_read', {
+        draft: {
+          employeeId: empId,
+          changeKind: 'raise',
+          effectiveOn: '2026-05-31',
+          newBaseWage: '18000000',
+        },
+      }),
+    ).rejects.toMatchObject(beforeHireErr);
+
+    // Same-day hire date (2026-06-01) remains valid for preview (uses the 2026-06-01 baseline, not 2026-09-01)
+    const onHirePreview = await o.query<HrJobPayChangePreviewResult>(o.owner, 'hr.job_pay_change.preview', {
+      employeeId: empId,
+      changeKind: 'raise',
+      effectiveOn: '2026-06-01',
+      newBaseWage: '16000000',
+    });
+    expect(onHirePreview.before.baseWage).toBe('15000000');
+    expect(onHirePreview.after.baseWage).toBe('16000000');
+
+    // Defensive apply_due guard: a legacy scheduled pre-hire pay change row cannot create a pre-hire employment row
+    const legacyPreHireId = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.employee_lifecycle_change (
+         org_id, id, legal_entity_id, employee_id, change_kind, effective_on, status, currency,
+         previous_pay_basis, new_pay_basis, previous_base_wage, new_base_wage,
+         approved_by, approved_at, created_by
+       ) VALUES (
+         $1, $2, $3, $4, 'raise', '2026-05-01', 'scheduled', 'VND',
+         'monthly', 'monthly', 15000000, 18000000,
+         $5, now(), $6
+       )`,
+      [o.orgId, legacyPreHireId, o.legalEntityId, empId, o.admin, o.owner],
+    );
+
+    await expect(
+      o.exec(o.admin, 'hr.job_pay_change.apply_due', { changeId: legacyPreHireId }),
+    ).rejects.toMatchObject(beforeHireErr);
+
+    const legacyBatch = await o.exec<HrJobPayChangeApplyDueResult>(o.admin, 'hr.job_pay_change.apply_due', {
+      employeeId: empId,
+    });
+    expect(legacyBatch.appliedCount).toBe(0);
+    expect(legacyBatch.skippedConflictCount).toBe(1);
+    expect(legacyBatch.items[0]).toMatchObject({
+      changeId: legacyPreHireId,
+      outcome: 'skipped_conflict',
+      errorCode: 'HR_LIFECYCLE_CHANGE_BEFORE_HIRE',
+    });
+
+    const { rows: preHireTerms } = await adminPool.query<{ effective_from: string }>(
+      `SELECT to_char(effective_from, 'YYYY-MM-DD') AS effective_from
+         FROM ludy_hr.payroll_employment
+        WHERE org_id = $1 AND employee_id = $2
+        ORDER BY effective_from ASC`,
+      [o.orgId, empId],
+    );
+    expect(preHireTerms.map((r) => r.effective_from)).toEqual(['2026-06-01', '2026-09-01']);
+
+    // Cancel the synthetic legacy row so the remaining test checks only the future-dated change
+    await o.exec(o.admin, 'hr.job_pay_change.cancel', { changeId: legacyPreHireId });
+
+    // Legacy pre-hire non-pay (title_change) rows are also blocked defensively on approve and apply_due
+    const legacyTitlePendingId = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.employee_lifecycle_change (
+         org_id, id, legal_entity_id, employee_id, change_kind, effective_on, status, currency,
+         previous_job_title, new_job_title, created_by
+       ) VALUES (
+         $1, $2, $3, $4, 'title_change', '2026-05-15', 'pending_approval', 'VND',
+         'Nhân viên Kỹ thuật', 'Trưởng nhóm Kỹ thuật', $5
+       )`,
+      [o.orgId, legacyTitlePendingId, o.legalEntityId, empId, o.owner],
+    );
+    await expect(
+      o.exec(o.admin, 'hr.job_pay_change.approve', { changeId: legacyTitlePendingId }, asMfa(o.admin)),
+    ).rejects.toMatchObject(beforeHireErr);
+    await o.exec(o.admin, 'hr.job_pay_change.cancel', { changeId: legacyTitlePendingId });
+
+    const legacyTitleScheduledId = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.employee_lifecycle_change (
+         org_id, id, legal_entity_id, employee_id, change_kind, effective_on, status, currency,
+         previous_job_title, new_job_title, approved_by, approved_at, created_by
+       ) VALUES (
+         $1, $2, $3, $4, 'title_change', '2026-05-15', 'scheduled', 'VND',
+         'Nhân viên Kỹ thuật', 'Trưởng nhóm Kỹ thuật', $5, now(), $6
+       )`,
+      [o.orgId, legacyTitleScheduledId, o.legalEntityId, empId, o.admin, o.owner],
+    );
+    await expect(
+      o.exec(o.admin, 'hr.job_pay_change.apply_due', { changeId: legacyTitleScheduledId }),
+    ).rejects.toMatchObject(beforeHireErr);
+    await o.exec(o.admin, 'hr.job_pay_change.cancel', { changeId: legacyTitleScheduledId });
+
+    // Verify employee job_title was never mutated by the rejected legacy title changes
+    const { rows: titleAfterLegacy } = await adminPool.query<{ job_title: string | null }>(
+      `SELECT job_title FROM ludy_hr.payroll_employee WHERE org_id = $1 AND id = $2`,
+      [o.orgId, empId],
+    );
+    expect(titleAfterLegacy[0]?.job_title).toBe('Nhân viên Kỹ thuật');
+
+    // 2. Future asOfDate in hr.job_pay_change.apply_due is rejected and cannot prematurely apply a scheduled change
+    const futureChange = await o.exec<HrJobPayChangeView>(o.owner, 'hr.job_pay_change.create', {
+      employeeId: empId,
+      changeKind: 'promotion',
+      effectiveOn: '2030-08-01',
+      newJobTitle: 'Giám đốc Kỹ thuật',
+      newBaseWage: '26000000',
+    });
+    const scheduled = await o.exec<HrJobPayChangeView>(
+      o.admin,
+      'hr.job_pay_change.approve',
+      { changeId: futureChange.id },
+      asMfa(o.admin),
+    );
+    expect(scheduled.status).toBe('scheduled');
+
+    const futureAsOfErr = { code: 'HR_LIFECYCLE_CHANGE_FUTURE_AS_OF_DATE', status: 400 };
+    await expect(
+      o.exec(o.admin, 'hr.job_pay_change.apply_due', {
+        asOfDate: '2030-08-01',
+        changeId: futureChange.id,
+      }),
+    ).rejects.toMatchObject(futureAsOfErr);
+
+    await expect(
+      o.exec(o.admin, 'hr.job_pay_change.apply_due', {
+        asOfDate: '2030-08-01',
+        employeeId: empId,
+      }),
+    ).rejects.toMatchObject(futureAsOfErr);
+
+    // Employee title, employment rows, and scheduled status remain untouched
+    const { rows: beforeClockEmp } = await adminPool.query<{ job_title: string | null }>(
+      `SELECT job_title FROM ludy_hr.payroll_employee WHERE org_id = $1 AND id = $2`,
+      [o.orgId, empId],
+    );
+    expect(beforeClockEmp[0]?.job_title).toBe('Nhân viên Kỹ thuật');
+    const { rows: beforeClockChange } = await adminPool.query<{ status: string }>(
+      `SELECT status FROM ludy_hr.employee_lifecycle_change WHERE org_id = $1 AND id = $2`,
+      [o.orgId, futureChange.id],
+    );
+    expect(beforeClockChange[0]?.status).toBe('scheduled');
+
+    // Exact Asia/Ho_Chi_Minh (UTC+7) midnight boundary:
+    // 2030-07-31T16:59:59Z is 2030-07-31 23:59:59+07:00 -> asOfDate 2030-08-01 is still in the future (400),
+    // while asOfDate 2030-07-31 succeeds with appliedCount 0.
+    await withVietnamClock('2030-07-31T16:59:59Z', async () => {
+      await expect(
+        o.exec(o.admin, 'hr.job_pay_change.apply_due', {
+          asOfDate: '2030-08-01',
+          changeId: futureChange.id,
+        }),
+      ).rejects.toMatchObject(futureAsOfErr);
+
+      const justBefore = await o.exec<HrJobPayChangeApplyDueResult>(o.admin, 'hr.job_pay_change.apply_due', {
+        asOfDate: '2030-07-31',
+        changeId: futureChange.id,
+      });
+      expect(justBefore.appliedCount).toBe(0);
+    });
+
+    // 1 second later: 2030-07-31T17:00:00Z is 2030-08-01 00:00:00+07:00 -> apply_due succeeds and applies!
+    const atMidnightVn = await withVietnamClock('2030-07-31T17:00:00Z', () =>
+      o.exec<HrJobPayChangeApplyDueResult>(o.admin, 'hr.job_pay_change.apply_due', {
+        asOfDate: '2030-08-01',
+        changeId: futureChange.id,
+      }),
+    );
+    expect(atMidnightVn.appliedCount).toBe(1);
+    expect(atMidnightVn.items[0]?.outcome).toBe('applied');
+    expect(atMidnightVn.items[0]?.appliedEmploymentId).toBeTruthy();
+
+    const { rows: afterClockEmp } = await adminPool.query<{ job_title: string | null }>(
+      `SELECT job_title FROM ludy_hr.payroll_employee WHERE org_id = $1 AND id = $2`,
+      [o.orgId, empId],
+    );
+    expect(afterClockEmp[0]?.job_title).toBe('Giám đốc Kỹ thuật');
+
+    const { rows: afterClockTerms } = await adminPool.query<{ effective_from: string; base_wage: string }>(
+      `SELECT to_char(effective_from, 'YYYY-MM-DD') AS effective_from, base_wage::text
+         FROM ludy_hr.payroll_employment
+        WHERE org_id = $1 AND employee_id = $2
+        ORDER BY effective_from ASC`,
+      [o.orgId, empId],
+    );
+    expect(afterClockTerms.map((r) => [r.effective_from, Number(r.base_wage)])).toEqual([
+      ['2026-06-01', 15000000],
+      ['2026-09-01', 17000000],
+      ['2030-08-01', 26000000],
+    ]);
   });
 });
