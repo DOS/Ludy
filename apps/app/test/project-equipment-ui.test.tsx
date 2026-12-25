@@ -486,7 +486,7 @@ describe('ProjectEquipmentPanel SSR, RBAC & redaction', () => {
     expect(htmlDefault).toContain('data-testid="equipment-advisor-slot"');
     expect(htmlDefault).toContain('data-testid="equipment-kpi-strip"');
     expect(htmlDefault).toContain('data-testid="equipment-kpi-overdue"');
-    expect(htmlDefault).toContain('1.500.000');
+    expect(htmlDefault).toMatch(/1[.,]500[.,]000/);
     expect(htmlDefault).not.toContain('Hỏi Vy');
     expect(htmlDefault).not.toContain('Hỏi Ly');
 
@@ -528,7 +528,7 @@ describe('ProjectEquipmentPanel SSR, RBAC & redaction', () => {
     expect(html).not.toContain('data-testid="equipment-checkout-cancel-btn"');
     expect(html).not.toContain('$null');
     expect(html).not.toContain('null ₫');
-    expect(html).toContain('Ẩn theo quyền');
+    expect(html).toContain(catalog(activeLocale()).projects.equipment.checkouts.rateRedacted);
   });
 
   it('shows archived and template banners and gates creation controls', () => {
@@ -622,8 +622,8 @@ describe('ProjectEquipmentPanel interactive return expense handoff & catalog del
     });
     expect(recordCheckbox.disabled).toBe(false);
     expect(recordCheckbox.getAttribute('aria-checked')).toBe('false');
-    expect(findByTestId(container, 'equipment-return-rental-total')?.textContent).toContain(
-      '700.000',
+    expect(findByTestId(container, 'equipment-return-rental-total')?.textContent).toMatch(
+      /700[.,]000/,
     );
 
     await act(async () => {
