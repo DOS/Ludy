@@ -15,6 +15,7 @@ import { queryClient } from './lib/api.ts';
 import { bootApp } from './lib/app-boot.ts';
 import { captureHostedCallback, discardHostedLogin, loadConfig } from './lib/auth.ts';
 import { bootWorkspaceAuthSession } from './lib/ceremony-boot.ts';
+import { isPostLogoutRedirectPending } from './lib/oauth-login.ts';
 import './styles.css';
 
 // The hosted login's one-time code leaves the address bar before anything can fail or read it (lib/auth.ts).
@@ -50,6 +51,7 @@ async function start() {
     bootWorkspaceAuthSession,
     importRouter: () => import('./router.tsx'),
     navigateToLogin: (router) => {
+      if (isPostLogoutRedirectPending()) return;
       void router.navigate({ to: '/login' });
     },
     renderRouter: (router) => {

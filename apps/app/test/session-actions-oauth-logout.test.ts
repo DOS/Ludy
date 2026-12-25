@@ -1,0 +1,159 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Local OAuth logout and AUTH_POST_LOGOUT_URL redirect behavior (#12672):
+// - Always signs out locally ({ scope: 'local' }), never calling an IdP global logout/SLO endpoint.
+// - When AUTH_SIGN_IN=oauth and postLogoutUrl is configured (and !keepInvite), clears signed-out hold & login
+//   attempt, holds the post-logout redirect guard across auth().signOut so main.tsx does not bounce to /login,
+//   and navigates cleanly to postLogoutUrl.
+// - When postLogoutUrl is unset (self-hosted default) or keepInvite is true, preserves markOauthSignedOut() on /login.
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const state = vi.hoisted(() => ({
+  config: {
+    signIn: 'oauth' as 'form' | 'oauth',
+    oauthSignIn: {
+      clientId: '3f2b8a9e-6c1d-4e7a-9b5f-0d1c2e3f4a5b',
+      authorizeUrl: 'https://id.example.test/auth/v1/oauth/authorize',
+      tokenUrl: 'https://id.example.test/auth/v1/oauth/token',
+      name: 'Example ID',
+      postLogoutUrl: 'https://landing.example.test' as string | null,
+    },
+  },
+  events: [] as string[],
+  signOutScopes: [] as Array<{ scope?: string } | undefined>,
+  pendingDuringSignOut: null as boolean | null,
+}));
+
+const sessionStore = new Map<string, string>();
+const mockSessionStorage = {
+  getItem: (k: string) => sessionStore.get(k) ?? null,
+  setItem: (k: string, v: string) => void sessionStore.set(k, v),
+  removeItem: (k: string) => void sessionStore.delete(k),
+};
+
+vi.stubGlobal('window', { sessionStorage: mockSessionStorage });
+
+vi.mock('../src/lib/api.ts', () => ({
+  client: { notifications: { push: { unsubscribe: vi.fn(async () => undefined) } } },
+  orglessClient: {
+    sessions: {
+      revoke: vi.fn(async () => {
+        state.events.push('revoke');
+      }),
+    },
+  },
+  orpc: { me: { get: { queryOptions: () => ({ queryKey: ['me'] }) } } },
+  queryClient: { fetchQuery: vi.fn(async () => ({ userId: 'u-1' })) },
+}));
+
+vi.mock('../src/lib/invite.ts', () => ({
+  forgetInvite: () => {
+    state.events.push('forgetInvite');
+  },
+}));
+vi.mock('../src/lib/push.ts', () => ({ forgetPushDevice: async () => undefined }));
+vi.mock('../src/lib/social-share.ts', () => ({ forgetShare: () => undefined }));
+vi.mock('../src/lib/palette-recents.ts', () => ({ clearRecentItems: () => undefined }));
+vi.mock('../src/lib/app-rail-pins.ts', () => ({ clearAppRailPins: () => undefined }));
+vi.mock('../src/lib/meeting-hub-views.ts', () => ({ clearAllMeetingHubSavedViews: () => undefined }));
+vi.mock('../src/lib/meeting-playbooks.ts', () => ({ clearAllMeetingPlaybooks: () => undefined }));
+vi.mock('../src/lib/shell-cache.ts', () => ({ clearShellChromeCache: () => undefined }));
+vi.mock('../src/lib/sign-docx-notices.ts', () => ({ clearAllCreatedDocxWarnings: () => undefined }));
+vi.mock('../src/lib/recording-controller.ts', () => ({ stopAndSave: async () => undefined }));
+vi.mock('../src/lib/sessions.ts', () => ({ sessionIdFromToken: () => 'sess-1' }));
+
+const oauthLogin = await import('../src/lib/oauth-login.ts');
+
+vi.mock('../src/lib/auth.ts', () => ({
+  getConfig: () => state.config,
+  auth: () => ({
+    getSession: async () => ({ data: { session: { access_token: 'tok' } } }),
+    signOut: async (opts?: { scope?: string }) => {
+      state.signOutScopes.push(opts);
+      state.pendingDuringSignOut = oauthLogin.isPostLogoutRedirectPending();
+      state.events.push('localSignOut');
+    },
+  }),
+}));
+
+const { signOut } = await import('../src/lib/session-actions.ts');
+
+beforeEach(() => {
+  sessionStore.clear();
+  state.events.length = 0;
+  state.signOutScopes.length = 0;
+  state.pendingDuringSignOut = null;
+  oauthLogin.setPostLogoutRedirectPending(false);
+  state.config = {
+    signIn: 'oauth',
+    oauthSignIn: {
+      clientId: '3f2b8a9e-6c1d-4e7a-9b5f-0d1c2e3f4a5b',
+      authorizeUrl: 'https://id.example.test/auth/v1/oauth/authorize',
+      tokenUrl: 'https://id.example.test/auth/v1/oauth/token',
+      name: 'Example ID',
+      postLogoutUrl: 'https://landing.example.test',
+    },
+  };
+});
+
+afterEach(() => {
+  oauthLogin.setPostLogoutRedirectPending(false);
+});
+
+describe('signOut OAuth post-logout redirect (#12672)', () => {
+  it('revokes locally, clears signed-out hold and login attempt, guards SIGNED_OUT, and redirects to postLogoutUrl', async () => {
+    oauthLogin.markOauthSignedOut(mockSessionStorage);
+    oauthLogin.markOauthLoginAttempt({ storage: mockSessionStorage });
+    const assigned: string[] = [];
+
+    await signOut({
+      assign: (url) => {
+        state.events.push(`assign:${url}`);
+        assigned.push(url);
+      },
+    });
+
+    expect(state.signOutScopes).toEqual([{ scope: 'local' }]);
+    expect(state.pendingDuringSignOut).toBe(true);
+    expect(oauthLogin.isPostLogoutRedirectPending()).toBe(true);
+    expect(oauthLogin.hasOauthSignedOutHold(mockSessionStorage)).toBe(false);
+    expect(oauthLogin.hasRecentOauthLoginAttempt({ storage: mockSessionStorage })).toBe(false);
+    expect(assigned).toEqual(['https://landing.example.test']);
+    expect(state.events).toEqual(['forgetInvite', 'revoke', 'localSignOut', 'assign:https://landing.example.test']);
+  });
+
+  it('keeps markOauthSignedOut() and skips external redirect when postLogoutUrl is unset (self-hosted default)', async () => {
+    state.config.oauthSignIn.postLogoutUrl = null;
+    const assign = vi.fn();
+
+    await signOut({ assign });
+
+    expect(state.signOutScopes).toEqual([{ scope: 'local' }]);
+    expect(state.pendingDuringSignOut).toBe(false);
+    expect(oauthLogin.isPostLogoutRedirectPending()).toBe(false);
+    expect(oauthLogin.hasOauthSignedOutHold(mockSessionStorage)).toBe(true);
+    expect(assign).not.toHaveBeenCalled();
+  });
+
+  it('preserves pending invite and /login hold when keepInvite is true even if postLogoutUrl is configured', async () => {
+    const assign = vi.fn();
+
+    await signOut({ keepInvite: true, assign });
+
+    expect(state.events).not.toContain('forgetInvite');
+    expect(state.signOutScopes).toEqual([{ scope: 'local' }]);
+    expect(oauthLogin.isPostLogoutRedirectPending()).toBe(false);
+    expect(oauthLogin.hasOauthSignedOutHold(mockSessionStorage)).toBe(true);
+    expect(assign).not.toHaveBeenCalled();
+  });
+
+  it('resets post-logout pending flag and sets signed-out hold if navigation throws', async () => {
+    await signOut({
+      assign: () => {
+        throw new Error('navigation blocked');
+      },
+    });
+
+    expect(oauthLogin.isPostLogoutRedirectPending()).toBe(false);
+    expect(oauthLogin.hasOauthSignedOutHold(mockSessionStorage)).toBe(true);
+  });
+});

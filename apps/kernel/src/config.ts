@@ -375,6 +375,9 @@ const schema = z.object({
   AUTH_SIGN_IN: z.preprocess((v) => (typeof v === 'string' && v.trim() === '' ? undefined : v), z.enum(['form', 'oauth']).default('form')),
   // The words on the OAuth button ("Continue with ..."): a plain label, at most 40 characters.
   AUTH_OAUTH_NAME: optional,
+  // Public landing URL the browser navigates to after local sign-out in AUTH_SIGN_IN=oauth mode (#12672).
+  // Unset: stay on /login with the manual sign-in button (self-hosted default).
+  AUTH_POST_LOGOUT_URL: optional,
   // Policy P11: R3 needs MFA in the last 5 minutes. off is accepted on local URLs only.
   AUTH_STEP_UP: z.enum(['required', 'off']).default('required'),
   // Mirrors GOTRUE_MAILER_AUTOCONFIRM so the kernel can refuse unsafe public deployments.
@@ -1924,6 +1927,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     // The same for the OAuth sign-in: its authorize and token endpoints are under PUBLIC_AUTH_URL (issue #4704).
     if (config.AUTH_SIGN_IN === 'oauth' && config.PUBLIC_AUTH_URL !== undefined && isLocalUrl(config.PUBLIC_AUTH_URL)) {
       throw new Error('AUTH_SIGN_IN=oauth: PUBLIC_AUTH_URL is a localhost address on a public PUBLIC_URL; use the identity provider\'s https address');
+    }
+    if (config.AUTH_SIGN_IN === 'oauth' && config.AUTH_POST_LOGOUT_URL !== undefined && isLocalUrl(config.AUTH_POST_LOGOUT_URL)) {
+      throw new Error('AUTH_SIGN_IN=oauth: AUTH_POST_LOGOUT_URL is a localhost address on a public PUBLIC_URL; use an https address');
     }
     if (config.externalAgentGateway && isLocalUrl(config.externalAgentGateway.gatewayUrl)) {
       throw new Error('AGENT_GATEWAY_URL is a localhost address on a public PUBLIC_URL; use the gateway\'s https address');

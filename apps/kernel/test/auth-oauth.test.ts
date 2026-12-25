@@ -38,8 +38,24 @@ describe('AUTH_SIGN_IN and AUTH_OAUTH_*', () => {
 
   it('in oauth mode gives the app the endpoints under the identity provider\'s Auth URL', () => {
     const view = oauthSignInView(loadConfig({ ...BASE, ...ON }));
-    expect(view).toEqual({ clientId: CLIENT, authorizeUrl: 'https://id.example.test/auth/v1/oauth/authorize', tokenUrl: 'https://id.example.test/auth/v1/oauth/token', name: 'Example ID' });
-    expect(oauthSignInView(loadConfig({ ...BASE, ...ON, PUBLIC_AUTH_URL: 'https://id.example.test/auth/v1/', AUTH_OAUTH_NAME: '' }))).toMatchObject({ tokenUrl: 'https://id.example.test/auth/v1/oauth/token', name: null });
+    expect(view).toEqual({
+      clientId: CLIENT,
+      authorizeUrl: 'https://id.example.test/auth/v1/oauth/authorize',
+      tokenUrl: 'https://id.example.test/auth/v1/oauth/token',
+      name: 'Example ID',
+      postLogoutUrl: null,
+    });
+    expect(oauthSignInView(loadConfig({ ...BASE, ...ON, PUBLIC_AUTH_URL: 'https://id.example.test/auth/v1/', AUTH_OAUTH_NAME: '' }))).toMatchObject({
+      tokenUrl: 'https://id.example.test/auth/v1/oauth/token',
+      name: null,
+      postLogoutUrl: null,
+    });
+    expect(oauthSignInView(loadConfig({ ...BASE, ...ON, AUTH_POST_LOGOUT_URL: 'https://landing.example.test' }))).toMatchObject({
+      postLogoutUrl: 'https://landing.example.test',
+    });
+    expect(oauthSignInView(loadConfig({ ...BASE, ...ON, AUTH_POST_LOGOUT_URL: 'http://localhost:3000/signed-out?from=app' }))).toMatchObject({
+      postLogoutUrl: 'http://localhost:3000/signed-out?from=app',
+    });
   });
 
   it('fails closed at boot when oauth mode is incomplete or mixed with another way in', () => {
@@ -54,13 +70,22 @@ describe('AUTH_SIGN_IN and AUTH_OAUTH_*', () => {
     expect(() => loadConfig({ ...BASE, ...ON, AUTH_OAUTH_PROVIDERS: 'google' })).toThrow(/cannot be combined with AUTH_OAUTH_PROVIDERS/);
     expect(() => loadConfig({ ...BASE, ...ON, AUTH_OAUTH_NAME: '<b>x</b>' })).toThrow(/AUTH_OAUTH_NAME/);
     expect(() => loadConfig({ ...BASE, ...ON, AUTH_SIGN_IN: 'both' })).toThrow(/AUTH_SIGN_IN/);
+    expect(() => loadConfig({ ...BASE, ...ON, AUTH_POST_LOGOUT_URL: 'not-a-url' })).toThrow(/AUTH_POST_LOGOUT_URL is not a URL/);
+    expect(() => loadConfig({ ...BASE, ...ON, AUTH_POST_LOGOUT_URL: 'http://landing.example.test' })).toThrow(/AUTH_POST_LOGOUT_URL must be https/);
+    expect(() => loadConfig({ ...BASE, ...ON, AUTH_POST_LOGOUT_URL: 'javascript:alert(1)' })).toThrow(/AUTH_POST_LOGOUT_URL must be https/);
+    expect(() => loadConfig({ ...BASE, ...ON, AUTH_POST_LOGOUT_URL: 'https://user:pass@landing.example.test/' })).toThrow(/AUTH_POST_LOGOUT_URL must carry no credentials or fragment/);
+    expect(() => loadConfig({ ...BASE, ...ON, AUTH_POST_LOGOUT_URL: 'https://landing.example.test/#hash' })).toThrow(/AUTH_POST_LOGOUT_URL must carry no credentials or fragment/);
+    expect(() => loadConfig({ ...BASE, ...ON, AUTH_POST_LOGOUT_URL: 'https://landing.example.test/\u0007' })).toThrow(/AUTH_POST_LOGOUT_URL/);
   });
 
-  it('refuses a client id that is not a UUID, and a localhost Auth URL on a public deployment', () => {
+  it('refuses a client id that is not a UUID, and a localhost Auth URL or post-logout URL on a public deployment', () => {
     for (const bad of ['not-a-uuid', `${CLIENT}0`, 'ludy']) expect(() => loadConfig({ ...BASE, AUTH_OAUTH_CLIENT_ID: bad }), bad).toThrow(/AUTH_OAUTH_CLIENT_ID/);
     const publicDeployment = { PUBLIC_URL: 'https://books.example.com', LUDY_CONTEXT_TOKEN_KEY: Buffer.alloc(48, 5).toString('base64'), EXPORT_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString('base64'), AUTH_AUTOCONFIRM: 'false' };
     expect(() => loadConfig({ ...BASE, ...publicDeployment, ...ON })).not.toThrow();
+    expect(() => loadConfig({ ...BASE, ...publicDeployment, ...ON, AUTH_POST_LOGOUT_URL: 'https://landing.example.com' })).not.toThrow();
     expect(() => loadConfig({ ...BASE, ...publicDeployment, ...ON, PUBLIC_AUTH_URL: 'http://localhost:9999/auth/v1' })).toThrow(/localhost address on a public PUBLIC_URL/);
+    expect(() => loadConfig({ ...BASE, ...publicDeployment, ...ON, AUTH_POST_LOGOUT_URL: 'http://localhost:3000' })).toThrow(/AUTH_POST_LOGOUT_URL is a localhost address on a public PUBLIC_URL/);
+    expect(() => loadConfig({ ...BASE, ...publicDeployment, ...ON, AUTH_POST_LOGOUT_URL: 'https://127.0.0.1:3000' })).toThrow(/AUTH_POST_LOGOUT_URL is a localhost address on a public PUBLIC_URL/);
   });
 
   it('takes a plain label for the button', () => {
@@ -87,7 +112,11 @@ describe('AUTH_SIGN_IN and AUTH_OAUTH_*', () => {
     const read = async (env: Record<string, string>) => (await (await appFor(env).request('/api/config')).json()) as { signIn: string; oauthSignIn: unknown };
     expect(await read({})).toMatchObject({ signIn: 'form', oauthSignIn: null });
     expect(await read({ AUTH_OAUTH_CLIENT_ID: CLIENT })).toMatchObject({ signIn: 'form', oauthSignIn: null });
-    expect(await read(ON)).toMatchObject({ signIn: 'oauth', oauthSignIn: { clientId: CLIENT, name: 'Example ID' } });
+    expect(await read(ON)).toMatchObject({ signIn: 'oauth', oauthSignIn: { clientId: CLIENT, name: 'Example ID', postLogoutUrl: null } });
+    expect(await read({ ...ON, AUTH_POST_LOGOUT_URL: 'https://landing.example.test' })).toMatchObject({
+      signIn: 'oauth',
+      oauthSignIn: { clientId: CLIENT, name: 'Example ID', postLogoutUrl: 'https://landing.example.test' },
+    });
   });
 
   it('serves the app at the callback path like any other deep link, and adds the Auth origin to its policy only once', async () => {

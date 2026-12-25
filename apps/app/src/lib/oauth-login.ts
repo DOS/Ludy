@@ -25,6 +25,8 @@ export interface OauthSignInConfig {
   tokenUrl: string;
   // The words on the button (AUTH_OAUTH_NAME); null: a generic label.
   name: string | null;
+  // Public page to navigate to after a local sign-out (AUTH_POST_LOGOUT_URL); null or absent: stay on /login.
+  postLogoutUrl?: string | null;
 }
 
 export const OAUTH_STORAGE_KEY = 'ludy-oauth-login';
@@ -252,6 +254,41 @@ export function clearOauthSignedOut(storage?: HostedStorage | null): void {
   }
 }
 
+const POST_LOGOUT_LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+let postLogoutRedirectPending = false;
+
+export function isPostLogoutRedirectPending(): boolean {
+  return postLogoutRedirectPending;
+}
+
+export function setPostLogoutRedirectPending(pending: boolean): void {
+  postLogoutRedirectPending = pending;
+}
+
+// Returns the validated post-logout redirect URL when AUTH_SIGN_IN=oauth has AUTH_POST_LOGOUT_URL configured and
+// the sign-out is not keeping a pending invite (#12672). Returns null otherwise (self-hosted fallback to /login).
+export function resolvePostLogoutUrl(
+  config: { signIn?: 'form' | 'oauth' | undefined; oauthSignIn?: OauthSignInConfig | null | undefined },
+  options: { keepInvite?: boolean | undefined } = {},
+): string | null {
+  if (options.keepInvite) return null;
+  if (config.signIn !== 'oauth') return null;
+  const raw = config.oauthSignIn?.postLogoutUrl;
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (trimmed === '' || trimmed.length > 2048 || /[\u0000-\u001f\u007f]/.test(trimmed)) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && POST_LOGOUT_LOCAL_HOSTS.has(parsed.hostname))) {
+      return null;
+    }
+    if (parsed.username !== '' || parsed.password !== '' || parsed.hash !== '') return null;
+    return trimmed;
+  } catch {
+    return null;
+  }
+}
+
 export function shouldAutoRedirectOauthLogin(opts: {
   hasOauth: boolean;
   hasCallback: boolean;
@@ -284,6 +321,7 @@ export async function maybeRedirectOauthLoginBeforeLoad(deps: {
   onFailure?: () => void;
 }): Promise<'redirected' | 'skipped' | 'failed'> {
   if (!deps.oauth) return 'skipped';
+  if (isPostLogoutRedirectPending()) return 'skipped';
   if (await deps.hasSession()) return 'skipped';
   if (
     !shouldAutoRedirectOauthLogin({
@@ -340,7 +378,7 @@ export function oauthRedirectUri(origin: string): string {
 // Starts a sign-in: keeps what the callback needs, and returns the address of the provider's authorize endpoint.
 export async function startOauthLogin(
   config: OauthSignInConfig,
-  deps: { origin: string; returnPath: string; storage: HostedStorage; now?: () => number; token?: () => string; prompt?: 'login' },
+  deps: { origin: string; returnPath: string; storage: HostedStorage; now?: () => number; token?: () => string; prompt?: 'login' | 'select_account' },
 ): Promise<string> {
   const token = deps.token ?? randomToken;
   const state = token();

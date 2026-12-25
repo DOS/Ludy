@@ -16,6 +16,7 @@ import {
   markOauthMfaAttempt,
   markOauthSignedOut,
   maybeRedirectOauthLoginBeforeLoad,
+  setPostLogoutRedirectPending,
   shouldAutoRedirectOauthLogin,
   type OauthSignInConfig,
 } from '../src/lib/oauth-login.ts';
@@ -279,6 +280,27 @@ describe('maybeRedirectOauthLoginBeforeLoad (#7064)', () => {
     expect(assign).not.toHaveBeenCalled();
     expect(waitForNavigation).not.toHaveBeenCalled();
     expect(onFailure).not.toHaveBeenCalled();
+
+    // post-logout redirect in flight (#12672)
+    setPostLogoutRedirectPending(true);
+    try {
+      expect(
+        await maybeRedirectOauthLoginBeforeLoad({
+          oauth: OAUTH_CONFIG,
+          hasCallback: false,
+          hasSession: async () => false,
+          origin: 'https://app.example.test',
+          storage: createMemoryStorage(),
+          now: () => start,
+          assign,
+          waitForNavigation,
+          onFailure,
+        }),
+      ).toBe('skipped');
+    } finally {
+      setPostLogoutRedirectPending(false);
+    }
+    expect(assign).not.toHaveBeenCalled();
   });
 
   it('returns failed and notifies onFailure without waiting when storage is null or assign throws', async () => {
