@@ -199,42 +199,6 @@ function severityRank(severity: CapitalizationSeverity): number {
 }
 
 /**
- * Deterministic comparator using exact decimal.js monetary comparison (zero JS float math).
- */
-export function compareCapitalizationCandidates(
-  a: CapitalizationGuardCandidate,
-  b: CapitalizationGuardCandidate,
-  sortOrder: CapitalizationGuardSortOrder,
-): number {
-  const amountA = parseCapitalizationDecimal(a.netAmount) ?? new Decimal(0);
-  const amountB = parseCapitalizationDecimal(b.netAmount) ?? new Decimal(0);
-
-  if (sortOrder === 'exposure_desc') {
-    const amountDiff = amountB.comparedTo(amountA);
-    if (amountDiff !== 0) return amountDiff;
-    const sevDiff = severityRank(a.severity) - severityRank(b.severity);
-    if (sevDiff !== 0) return sevDiff;
-    const dateDiff = b.entryDate.localeCompare(a.entryDate);
-    if (dateDiff !== 0) return dateDiff;
-    return a.candidateKey.localeCompare(b.candidateKey);
-  }
-
-  if (sortOrder === 'entry_date_desc') {
-    const dateDiff = b.entryDate.localeCompare(a.entryDate);
-    if (dateDiff !== 0) return dateDiff;
-    const amountDiff = amountB.comparedTo(amountA);
-    if (amountDiff !== 0) return amountDiff;
-    return a.candidateKey.localeCompare(b.candidateKey);
-  }
-
-  const dateDiff = a.entryDate.localeCompare(b.entryDate);
-  if (dateDiff !== 0) return dateDiff;
-  const amountDiff = amountB.comparedTo(amountA);
-  if (amountDiff !== 0) return amountDiff;
-  return a.candidateKey.localeCompare(b.candidateKey);
-}
-
-/**
  * Returns a deterministically sorted copy of the capitalization candidates.
  * Pre-parses monetary strings once via decimal.js (O(N) Schwartzian transform).
  */
