@@ -12,6 +12,7 @@ import {
   COWORKER_ROSTER,
   vietnamToday,
   type SignContractDraftVariables,
+  type SignFieldType,
 } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
@@ -760,7 +761,7 @@ function isClientOrDomainStarterRenderError(err: unknown): boolean {
 
 export interface OnboardingDetectedTag {
   readonly pageNumber: number;
-  readonly fieldType: 'signature' | 'initials' | 'date' | 'text' | 'checkbox' | 'radio' | 'dropdown' | 'pricing_table';
+  readonly fieldType: SignFieldType;
   readonly roleKey: string;
   readonly required: boolean;
   readonly label?: string | null | undefined;
@@ -1203,6 +1204,17 @@ export async function sendOnboardingStarterDocument(
 
   if (!input.isScopeCurrent()) {
     return { cancelled: true };
+  }
+
+  if (input.getEnvelope && detectedTags.length === 0) {
+    // Inspection did not finish within the poll window: leave the envelope as a clean draft without
+    // placing fixed-blueprint boxes that might not match the rendered PDF's signature block.
+    return {
+      cancelled: false,
+      envelopeId: created.envelopeId,
+      version: partyBSigner.version,
+      fieldsAligned: false,
+    };
   }
 
   const fields = buildOnboardingStarterFieldsFromDetectedTags(
@@ -2121,12 +2133,12 @@ export function OnboardingPacketDrawer({
                           checked={isChecked}
                           disabled={isCapReached}
                           onCheckedChange={() => handleToggleOption(option.optionId)}
-                          data-testid={`sign-onboarding-template-checkbox-${option.starterKind ?? option.templateId ?? option.optionId}`}
+                          data-testid={`sign-onboarding-template-checkbox-${option.optionId}`}
                         />
                         <span className="min-w-0 truncate font-medium text-foreground">{option.title}</span>
                       </span>
-                      <Badge variant={option.isWave43eStarter ? 'secondary' : 'outline'} className="shrink-0 text-xs">
-                        {option.isWave43eStarter ? t('starterBadge') : t('installedBadge')}
+                      <Badge variant={option.source === 'starter' ? 'secondary' : 'outline'} className="shrink-0 text-xs">
+                        {option.source === 'starter' ? t('starterBadge') : t('installedBadge')}
                       </Badge>
                     </label>
                   );

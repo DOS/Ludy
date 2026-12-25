@@ -638,7 +638,8 @@ describe('Batch 98 P1 #2: Starter onboarding PDFs populate selected employee nam
     );
   });
 
-  it('marks fieldsAligned false when inspection stays pending through the poll window so fallback fields are never auto-sent', async () => {
+  it('skips setFields and marks fieldsAligned false when inspection stays pending through the poll window', async () => {
+    const setFields = vi.fn().mockResolvedValue({ version: 4 });
     const res = await sendOnboardingStarterDocument({
       starterKind: 'internal_employee_nda',
       envelopeTitle: '[ONB-261225-ABCD 1/3] Nguyễn Minh Khôi - NDA',
@@ -671,10 +672,11 @@ describe('Batch 98 P1 #2: Starter onboarding PDFs populate selected employee nam
       }),
       inspectPollAttempts: 2,
       inspectPollDelayMs: 0,
-      setFields: vi.fn().mockResolvedValue({ version: 4 }),
+      setFields,
     });
 
-    expect(res).toEqual({ cancelled: false, envelopeId: 'env-pending-1', version: 4, fieldsAligned: false });
+    expect(res).toEqual({ cancelled: false, envelopeId: 'env-pending-1', version: 3, fieldsAligned: false });
+    expect(setFields).not.toHaveBeenCalled();
   });
 
   it('defaults to per-employee starter options even when an org has activated a matching template', () => {
