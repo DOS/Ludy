@@ -163,6 +163,7 @@ import { withLazadaIncome, withShopeeIncome } from './marketplace-income-leg.ts'
 import { withLazadaAuthorize } from './marketplace-lazada-authorize.ts';
 import { isMarketplacePushAdapter } from './marketplace-push.ts';
 import { createAuthenticator, type Authenticate } from './auth.ts';
+import { createHttpBillingAdapter, type BillingSnapshot, type BillingSnapshotResult } from './billing-http.ts';
 import { AVAILABLE_MODULES, appUrl, assertExportKey, assertSplitRoles, extractConcurrency, isLocalUrl, usageLimits, zaloMediaHostsOf, type Config, type ModuleId } from './config.ts';
 import { resolveContextTokenKey } from './context-token-key.ts';
 import { registerRuntimeExtractClient } from './hr-id-ocr.ts';
@@ -251,8 +252,12 @@ export interface Connector {
 // which holds no app but kernel. Throw (or time out, 3 seconds) only when the service itself is unavailable: the runtime then fails open to the
 // last answer it had for the org, `full` when it has none, so a failing port must never be how an org is told it holds nothing. The runtime
 // caches an answer for a minute per org and asks once at a time per org; the function should be cheap and safe to call often.
+export type { BillingSnapshot, BillingSnapshotResult };
+
 export interface Billing {
   entitlements(orgId: string): Promise<readonly string[]>;
+  snapshot?(orgId: string): Promise<BillingSnapshotResult>;
+  invalidate?(orgId: string): void;
 }
 
 export interface KernelAdapters {
@@ -348,7 +353,11 @@ export interface Kernel {
 }
 
 // No-op defaults for the optional ports: nothing can be bound, no connector is installed, every module is on.
-export const selfHostBilling: Billing = { entitlements: async () => ['full'] };
+export const selfHostBilling: Billing = {
+  entitlements: async () => ['full'],
+  snapshot: async () => ({ kind: 'self_host' }),
+  invalidate: () => {},
+};
 
 const REQUIRED = ['identity', 'ai', 'storage'] as const;
 
@@ -2091,6 +2100,24 @@ export function defaultAdapters(config: Config): KernelAdapters {
     mail: createMailer(config),
     // crove-local: the vault keyed by CREDENTIAL_KEY or CREDENTIAL_KEY_FILE; none without a key (ADR-0025).
     broker: createCredentialBroker(config),
+    billing:
+      config.BILLING_ENTITLEMENTS_URL &&
+      config.BILLING_ENTITLEMENTS_KEY_ID &&
+      config.BILLING_ENTITLEMENTS_SECRET &&
+      config.BILLING_AI_CURRENCY
+        ? createHttpBillingAdapter({
+            baseUrl: config.BILLING_ENTITLEMENTS_URL,
+            keyId: config.BILLING_ENTITLEMENTS_KEY_ID,
+            secret: config.BILLING_ENTITLEMENTS_SECRET,
+            ...(config.BILLING_ENTITLEMENTS_PREVIOUS_KEY_ID && config.BILLING_ENTITLEMENTS_PREVIOUS_SECRET
+              ? {
+                  previousKeyId: config.BILLING_ENTITLEMENTS_PREVIOUS_KEY_ID,
+                  previousSecret: config.BILLING_ENTITLEMENTS_PREVIOUS_SECRET,
+                }
+              : {}),
+            aiCurrency: config.BILLING_AI_CURRENCY,
+          })
+        : selfHostBilling,
     externalAgentChat: config.externalAgentGateway ? createExternalAgentHttpClient(config.externalAgentGateway) : NOOP_EXTERNAL_AGENT_CHAT_PORT,
     externalAgentConnectors: config.externalAgentGateway
       ? createExternalAgentConnectorsHttpClient(config.externalAgentGateway)
