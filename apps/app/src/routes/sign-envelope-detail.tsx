@@ -5981,8 +5981,10 @@ export function SignEnvelopeDetailPage() {
               void queryClient.invalidateQueries({ queryKey: ['sign', 'signer-directory'] });
               if (result.partialWarning) {
                 toast(t('cloneCounterparty.partialWarningToast'), 'error');
-              } else {
+              } else if (result.swapped) {
                 toast(t('cloneCounterparty.successToast'));
+              } else {
+                toast(t('cloneCounterparty.draftCreatedUnchangedToast'));
               }
               setCloneCounterpartyOpen(false);
               if (slug) {

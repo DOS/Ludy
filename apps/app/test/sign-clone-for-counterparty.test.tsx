@@ -147,8 +147,13 @@ describe('Wave 47B (#12731) CloneForCounterpartyModal helpers', () => {
     expect(selectDefaultCounterpartySignerId([])).toBeNull();
   });
 
-  it('strips old counterparty MST from role label so previous MST never leaks', () => {
+  it('strips old counterparty MST (including hand-typed variants) from role label so previous MST never leaks', () => {
     expect(buildFreshCounterpartyRoleLabel('Bên B (MST 0312345678)', '')).toBe('Bên B');
+    expect(buildFreshCounterpartyRoleLabel('Bên B - MST: 0312345678', '')).toBe('Bên B');
+    expect(buildFreshCounterpartyRoleLabel('Bên B (MST: 0312345678-001)', '0123456787')).toBe(
+      'Bên B (MST 0123456787)',
+    );
+    expect(buildFreshCounterpartyRoleLabel('MST: 0312345678', '')).toBeUndefined();
     expect(buildFreshCounterpartyRoleLabel('MST 0312345678', '')).toBeUndefined();
     expect(buildFreshCounterpartyRoleLabel('Bên B (MST 0312345678)', '0123456787-001')).toBe(
       'Bên B (MST 0123456787-001)',
@@ -208,6 +213,49 @@ describe('Wave 47B (#12731) CloneForCounterpartyModal helpers', () => {
     );
     expect(validBranch.valid).toBe(true);
     expect(validBranch.normalizedMst).toBe('0123456787-001');
+    expect(validBranch.phoneError).toBeNull();
+
+    const shortPhone = validateCloneCounterpartyForm(
+      {
+        title: 'HĐ mới',
+        name: 'Lê Minh Mới',
+        email: 'moi@new-vendor.vn',
+        phone: '12345',
+        mst: '',
+        deliveryMode: 'email',
+      },
+      { requireCounterparty: true },
+    );
+    expect(shortPhone.valid).toBe(false);
+    expect(shortPhone.phoneError).toBe('phone_invalid');
+
+    const longPhone = validateCloneCounterpartyForm(
+      {
+        title: 'HĐ mới',
+        name: 'Lê Minh Mới',
+        email: 'moi@new-vendor.vn',
+        phone: '0'.repeat(33),
+        mst: '',
+        deliveryMode: 'email',
+      },
+      { requireCounterparty: true },
+    );
+    expect(longPhone.valid).toBe(false);
+    expect(longPhone.phoneError).toBe('phone_invalid');
+
+    const boundaryPhone = validateCloneCounterpartyForm(
+      {
+        title: 'HĐ mới',
+        name: 'Lê Minh Mới',
+        email: 'moi@new-vendor.vn',
+        phone: '0'.repeat(32),
+        mst: '',
+        deliveryMode: 'email',
+      },
+      { requireCounterparty: true },
+    );
+    expect(boundaryPhone.valid).toBe(true);
+    expect(boundaryPhone.phoneError).toBeNull();
   });
 });
 
@@ -217,8 +265,16 @@ describe('Wave 47B (#12731) executeCloneForCounterparty org/session scope safety
     { ...SAMPLE_SIGNERS[1]!, id: 'cloned-sig-b' },
   ];
   const clonedFields = [
-    { ...SAMPLE_FIELDS[0]!, signerId: 'cloned-sig-a' },
-    { ...SAMPLE_FIELDS[1]!, signerId: 'cloned-sig-b' },
+    {
+      ...SAMPLE_FIELDS[0]!,
+      signerId: 'cloned-sig-a',
+      validation: { kind: 'vn_tax_id' as const },
+    },
+    {
+      ...SAMPLE_FIELDS[1]!,
+      signerId: 'cloned-sig-b',
+      validation: { kind: 'email' as const },
+    },
   ];
 
   it('clones and swaps counterparty without leaking old counterparty name, email, phone, or MST', async () => {
@@ -288,13 +344,56 @@ describe('Wave 47B (#12731) executeCloneForCounterparty org/session scope safety
     expect(setFields).toHaveBeenCalledWith(
       'env-new',
       expect.arrayContaining([
-        expect.objectContaining({ signerId: 'cloned-sig-a' }),
-        expect.objectContaining({ signerId: 'new-sig-b' }),
+        expect.objectContaining({ signerId: 'cloned-sig-a', validation: { kind: 'vn_tax_id' } }),
+        expect.objectContaining({ signerId: 'new-sig-b', validation: { kind: 'email' } }),
       ]),
       'org-a',
       'sess-1',
     );
     expect(removeSigner).toHaveBeenCalledWith('env-new', 'cloned-sig-b', undefined, 'org-a', 'sess-1');
+  });
+
+  it('resumes from an already-created draft without duplicating again on retry', async () => {
+    const duplicateEnvelope = vi.fn();
+    const getEnvelope = vi.fn().mockResolvedValue({ signers: clonedSigners, fields: clonedFields });
+    const addSigner = vi.fn().mockResolvedValue({ signerId: 'new-sig-b' });
+    const setFields = vi.fn().mockResolvedValue({});
+    const removeSigner = vi.fn().mockResolvedValue({});
+
+    const result = await executeCloneForCounterparty({
+      sourceEnvelopeId: 'env-old',
+      resumeDraftEnvelopeId: 'env-already-duplicated',
+      newTitle: 'Hợp đồng mới',
+      sourceSigners: SAMPLE_SIGNERS,
+      targetSignerId: 'sig-b',
+      canSwap: true,
+      counterparty: {
+        name: 'Lê Minh Mới',
+        email: 'moi@new-vendor.vn',
+        phone: '0902222222',
+        mst: '',
+        deliveryMode: 'email',
+      },
+      pinnedOrgSlug: 'org-a',
+      requestGen: 4,
+      getActiveOrg: () => 'org-a',
+      getOpenGen: () => 4,
+      isMounted: () => true,
+      readSessionId: async () => 'sess-2',
+      duplicateEnvelope,
+      getEnvelope,
+      addSigner,
+      setFields,
+      removeSigner,
+    });
+
+    expect(duplicateEnvelope).not.toHaveBeenCalled();
+    expect(result).toEqual({
+      cancelled: false,
+      envelopeId: 'env-already-duplicated',
+      swapped: true,
+      partialWarning: false,
+    });
   });
 
   it('aborts before getEnvelope/addSigner/setFields/removeSigner when active org switches mid-duplicate', async () => {

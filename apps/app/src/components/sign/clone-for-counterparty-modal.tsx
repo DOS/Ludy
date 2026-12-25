@@ -92,6 +92,7 @@ export interface CloneCounterpartyValidationResult {
   readonly titleError: 'title_required' | null;
   readonly nameError: 'name_required' | null;
   readonly emailError: 'email_required' | 'email_invalid' | null;
+  readonly phoneError: 'phone_invalid' | null;
   readonly mstError: VietnamMstErrorCode | null;
   readonly mstChecksumWarning: boolean;
   readonly normalizedMst: string;
@@ -99,6 +100,10 @@ export interface CloneCounterpartyValidationResult {
 }
 
 const SIMPLE_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const PHONE_MIN_CHARS = 6;
+const PHONE_MAX_CHARS = 32;
+const INLINE_MST_PAREN_RE = /\s*\(\s*MST\s*[:\-.]?\s*\d{10}(?:-\d{3})?\s*\)/gi;
+const INLINE_MST_SEGMENT_RE = /\s*(?:[-/,|]\s*)?\bMST\s*[:\-.]?\s*\d{10}(?:-\d{3})?\b/gi;
 const COUNTERPARTY_ROLE_HINT_RE =
   /(?<![\p{L}\p{N}_])(bên\s*b|ben\s*b|khách\s*hàng|khach\s*hang|đối\s*tác|doi\s*tac|nhà\s*cung\s*cấp|nha\s*cung\s*cap|party\s*b|customer|client|vendor|supplier|counterparty)(?![\p{L}\p{N}_])/iu;
 
@@ -156,14 +161,20 @@ export function buildFreshCounterpartyDefaultTitle(
 }
 
 /**
- * Strips any previous counterparty's MST from a role label and appends the new
- * validated MST if provided, guaranteeing old counterparty MST never leaks.
+ * Strips any previous counterparty's MST (including hand-typed variants like
+ * `Bên B - MST: 0312345678`) from a role label and appends the new validated MST
+ * if provided, guaranteeing old counterparty MST never leaks.
  */
 export function buildFreshCounterpartyRoleLabel(
   previousRoleLabel: string | null | undefined,
   newMstRaw: string | null | undefined,
 ): string | undefined {
-  const cleanBase = stripMstFromRoleLabel(previousRoleLabel);
+  const cleanBase = stripMstFromRoleLabel(previousRoleLabel)
+    .replace(INLINE_MST_PAREN_RE, '')
+    .replace(INLINE_MST_SEGMENT_RE, '')
+    .replace(/^[\s\-/,|]+|[\s\-/,|]+$/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
   const trimmedMst = (newMstRaw ?? '').trim();
   if (!trimmedMst) {
     return cleanBase || undefined;
@@ -186,6 +197,7 @@ export function validateCloneCounterpartyForm(
       titleError,
       nameError: null,
       emailError: null,
+      phoneError: null,
       mstError: null,
       mstChecksumWarning: false,
       normalizedMst: '',
@@ -202,6 +214,13 @@ export function validateCloneCounterpartyForm(
   } else if (emailTrimmed && (emailTrimmed.length > 254 || !SIMPLE_EMAIL_RE.test(emailTrimmed))) {
     emailError = 'email_invalid';
   }
+
+  const phoneTrimmed = values.phone.trim();
+  const phoneError: 'phone_invalid' | null =
+    phoneTrimmed.length > 0 &&
+    (phoneTrimmed.length < PHONE_MIN_CHARS || phoneTrimmed.length > PHONE_MAX_CHARS)
+      ? 'phone_invalid'
+      : null;
 
   const mstTrimmed = values.mst.trim();
   let mstError: VietnamMstErrorCode | null = null;
@@ -221,10 +240,16 @@ export function validateCloneCounterpartyForm(
     titleError,
     nameError,
     emailError,
+    phoneError,
     mstError,
     mstChecksumWarning,
     normalizedMst,
-    valid: titleError === null && nameError === null && emailError === null && mstError === null,
+    valid:
+      titleError === null &&
+      nameError === null &&
+      emailError === null &&
+      phoneError === null &&
+      mstError === null,
   };
 }
 
@@ -246,6 +271,8 @@ export type ExecuteCloneForCounterpartyResult =
 
 export interface ExecuteCloneForCounterpartyInput {
   readonly sourceEnvelopeId: string;
+  readonly resumeDraftEnvelopeId?: string | null | undefined;
+  readonly onDraftCreated?: ((envelopeId: string) => void) | undefined;
   readonly newTitle: string;
   readonly sourceSigners: readonly SignSignerRecord[];
   readonly targetSignerId: string | null;
@@ -355,22 +382,25 @@ export async function executeCloneForCounterparty(
     return true;
   };
 
-  let duplicatedEnvelopeId: string | null = null;
-  try {
-    const dup = await input.duplicateEnvelope(
-      {
-        envelopeId: input.sourceEnvelopeId,
-        title: input.newTitle.trim(),
-      },
-      pinnedOrgSlug,
-      pinnedSessionId,
-    );
-    duplicatedEnvelopeId = dup.envelopeId;
-  } catch (err) {
-    if (!isSyncScopeCurrent()) {
-      return { cancelled: true };
+  let duplicatedEnvelopeId: string | null = input.resumeDraftEnvelopeId?.trim() || null;
+  if (!duplicatedEnvelopeId) {
+    try {
+      const dup = await input.duplicateEnvelope(
+        {
+          envelopeId: input.sourceEnvelopeId,
+          title: input.newTitle.trim(),
+        },
+        pinnedOrgSlug,
+        pinnedSessionId,
+      );
+      duplicatedEnvelopeId = dup.envelopeId;
+      input.onDraftCreated?.(dup.envelopeId);
+    } catch (err) {
+      if (!isSyncScopeCurrent()) {
+        return { cancelled: true };
+      }
+      throw err;
     }
-    throw err;
   }
 
   if (!(await verifyScopeBeforeWrite())) {
@@ -564,22 +594,26 @@ export function CloneForCounterpartyModal({
   const wasOpenRef = useRef(false);
   const openGenRef = useRef(0);
   const mountedRef = useRef(true);
+  const createdDraftIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
       openGenRef.current += 1;
+      createdDraftIdRef.current = null;
     };
   }, []);
 
   useEffect(() => {
     openGenRef.current += 1;
+    createdDraftIdRef.current = null;
   }, [orgSlug]);
 
   useEffect(() => {
     if (open && !wasOpenRef.current) {
       openGenRef.current += 1;
+      createdDraftIdRef.current = null;
       const nextTargetId = selectDefaultCounterpartySignerId(signers);
       const target = signers.find((signer) => signer.id === nextTargetId) ?? null;
       setTargetSignerId(nextTargetId);
@@ -680,6 +714,7 @@ export function CloneForCounterpartyModal({
   const showTitleError = touchedSubmit && validation.titleError !== null;
   const showNameError = touchedSubmit && validation.nameError !== null;
   const showEmailError = touchedSubmit && validation.emailError !== null;
+  const showPhoneError = touchedSubmit && validation.phoneError !== null;
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -712,6 +747,12 @@ export function CloneForCounterpartyModal({
     try {
       const result = await executeCloneForCounterparty({
         sourceEnvelopeId: envelopeId,
+        resumeDraftEnvelopeId: createdDraftIdRef.current,
+        onDraftCreated: (draftId) => {
+          if (mountedRef.current && openGenRef.current === requestGen && getCurrentOrg() === pinnedOrgSlug) {
+            createdDraftIdRef.current = draftId;
+          }
+        },
         newTitle: title,
         sourceSigners: signers,
         targetSignerId,
@@ -747,6 +788,7 @@ export function CloneForCounterpartyModal({
         return;
       }
 
+      createdDraftIdRef.current = null;
       onCompleted({
         envelopeId: result.envelopeId,
         swapped: result.swapped,
@@ -795,9 +837,11 @@ export function CloneForCounterpartyModal({
             </Badge>
           </div>
 
-          <Alert data-testid="sign-clone-cp-cleared-notice">
-            <AlertDescription>{t('clearedOldCounterpartyNotice')}</AlertDescription>
-          </Alert>
+          {canSwap || signers.length === 0 ? (
+            <Alert data-testid="sign-clone-cp-cleared-notice">
+              <AlertDescription>{t('clearedOldCounterpartyNotice')}</AlertDescription>
+            </Alert>
+          ) : null}
 
           {!canSwap && signers.length > 0 ? (
             <Alert data-testid="sign-clone-cp-limit-notice">
@@ -1001,11 +1045,18 @@ export function CloneForCounterpartyModal({
                       setSubmitError(null);
                     }}
                     placeholder={t('phonePlaceholder')}
-                    maxLength={40}
+                    maxLength={32}
                     disabled={submitting}
                     className="min-h-11"
+                    aria-invalid={showPhoneError || undefined}
+                    aria-describedby={showPhoneError ? `${idPrefix}-phone-err` : undefined}
                     data-testid="sign-clone-cp-phone-input"
                   />
+                  {showPhoneError ? (
+                    <div id={`${idPrefix}-phone-err`}>
+                      <ErrorText>{t('phoneInvalid')}</ErrorText>
+                    </div>
+                  ) : null}
                 </div>
               </div>
             </div>
