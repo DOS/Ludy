@@ -973,6 +973,7 @@ describe('VoucherRecoveryPage tenant hardening, state reset, exposure strip, syn
       // Desktop 1440px / Mobile 375px layout hygiene
       expect(html).toContain('data-testid="recovery-exposure-strip"');
       expect(html).toContain('grid-cols-1 sm:grid-cols-2');
+      expect(html).toContain('basis-full sm:w-auto sm:flex-1 sm:basis-0');
       expect(html).toContain('data-testid="recovery-sort-select"');
       expect(html).toContain('min-h-11');
       expect(html).toContain('tabular-nums');

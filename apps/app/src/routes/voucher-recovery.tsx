@@ -245,7 +245,8 @@ export function VoucherRecoveryPage() {
   const isWaitingForOrg = !orgMatchesSlug && !orgLoadError;
   const isErrorState = orgLoadError || (orgMatchesSlug && recoveryQuery.isError);
   const isLoadingState =
-    !isErrorState && (isWaitingForOrg || scopeChanged || !entity.ready || recoveryQuery.isLoading);
+    !isErrorState &&
+    (isWaitingForOrg || scopeChanged || !entity.ready || (queryEnabled && recoveryQuery.isPending));
 
   const data = queryEnabled ? recoveryQuery.data : undefined;
   const counts = data?.counts;
@@ -368,6 +369,12 @@ export function VoucherRecoveryPage() {
     void recoveryQuery.refetch();
   };
 
+  const handleSelectKind = (nextKind: VoucherRecoveryFilterKind) => {
+    if (!orgMatchesSlug) return;
+    setActiveKind(nextKind);
+    setCsvStatus(null);
+  };
+
   const kindLabel = (item: VoucherRecoveryItem): string => {
     if (item.kind === 'document') {
       return item.direction === 'sale' ? t('itemKind.saleDocument') : t('itemKind.purchaseDocument');
@@ -439,7 +446,7 @@ export function VoucherRecoveryPage() {
           label={t('stats.total')}
           value={renderStatValue(counts?.total, isLoadingState, isErrorState)}
           hint={t('stats.windowHint', { days: String(effectiveDays) })}
-          onClick={() => setActiveKind('all')}
+          onClick={() => handleSelectKind('all')}
           active={effectiveActiveKind === 'all'}
         />
         <StatCard
@@ -447,7 +454,7 @@ export function VoucherRecoveryPage() {
           label={t('stats.document')}
           value={renderStatValue(counts?.document, isLoadingState, isErrorState)}
           hint={t('stats.documentHint')}
-          onClick={() => setActiveKind('document')}
+          onClick={() => handleSelectKind('document')}
           active={effectiveActiveKind === 'document'}
         />
         <StatCard
@@ -455,7 +462,7 @@ export function VoucherRecoveryPage() {
           label={t('stats.cashVoucher')}
           value={renderStatValue(counts?.cashVoucher, isLoadingState, isErrorState)}
           hint={t('stats.cashVoucherHint')}
-          onClick={() => setActiveKind('cash_voucher')}
+          onClick={() => handleSelectKind('cash_voucher')}
           active={effectiveActiveKind === 'cash_voucher'}
         />
         <StatCard
@@ -463,7 +470,7 @@ export function VoucherRecoveryPage() {
           label={t('stats.journalVoucher')}
           value={renderStatValue(counts?.journalVoucher, isLoadingState, isErrorState)}
           hint={t('stats.journalVoucherHint')}
-          onClick={() => setActiveKind('journal_voucher')}
+          onClick={() => handleSelectKind('journal_voucher')}
           active={effectiveActiveKind === 'journal_voucher'}
         />
       </StatStrip>
@@ -535,7 +542,7 @@ export function VoucherRecoveryPage() {
               setCsvStatus(null);
             }}
             placeholder={t('searchPlaceholder')}
-            className="min-h-11 w-full min-w-0 flex-1 sm:min-w-56 max-md:min-h-11"
+            className="min-h-11 w-full min-w-0 basis-full sm:w-auto sm:flex-1 sm:basis-0 sm:min-w-56 max-md:min-h-11"
             data-testid="recovery-search-input"
           />
           {effectiveSearchQuery !== '' && (
@@ -554,7 +561,7 @@ export function VoucherRecoveryPage() {
               {t('clearSearch')}
             </Button>
           )}
-          <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <div className="flex w-full min-w-0 flex-wrap items-center gap-2 sm:w-auto">
             <label
               htmlFor={sortSelectId}
               className="whitespace-nowrap text-xs font-medium text-muted-foreground"
@@ -563,7 +570,7 @@ export function VoucherRecoveryPage() {
             </label>
             <NativeSelect
               id={sortSelectId}
-              className="w-full sm:w-52 [&_select]:min-h-11"
+              className="min-w-0 flex-1 sm:w-52 sm:flex-none [&_select]:min-h-11"
               value={effectiveSortBy}
               disabled={!orgMatchesSlug}
               onChange={(event) => {
@@ -623,10 +630,7 @@ export function VoucherRecoveryPage() {
       <Tabs
         className="gap-4"
         value={effectiveActiveKind}
-        onValueChange={(value) => {
-          setActiveKind(value as VoucherRecoveryFilterKind);
-          setCsvStatus(null);
-        }}
+        onValueChange={(value) => handleSelectKind(value as VoucherRecoveryFilterKind)}
       >
         <div className="-mb-1 overflow-x-auto pb-1">
           <TabsList
@@ -774,7 +778,11 @@ export function VoucherRecoveryPage() {
 
                         <div className="flex shrink-0 flex-col items-start gap-2 sm:items-end">
                           <span className="font-mono text-sm font-semibold text-foreground tabular-nums">
-                            {formatMoney(item.amount, locale, item.currency)}
+                            {formatMoney(
+                              item.amount,
+                              locale,
+                              normalizeVoucherRecoveryCurrency(item.currency, primaryCurrency),
+                            )}
                           </span>
 
                           <div className="flex flex-wrap items-center gap-2">
