@@ -7,15 +7,35 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { TINGEE_PRODUCTION_HOST, TINGEE_UAT_HOST, tingeeBankFeed } from './tingee.ts';
 import { SEPAY_PRODUCTION_HOST, SEPAY_SANDBOX_HOST, sepayBankFeed } from './sepay.ts';
+import { WISE_PRODUCTION_HOST, WISE_SANDBOX_HOST, wiseBankFeed } from './wise.ts';
+import { STRIPE_HOST, stripeBankFeed } from './stripe.ts';
+import { firstDayAfterDay, firstDayOfDayToken, firstDayOfIsoInstant, firstDayOfVietnamStamp } from './cursor.ts';
 
 export { TINGEE_HOSTS, TINGEE_PRODUCTION_HOST, TINGEE_UAT_HOST, TingeeError, parseTingeeSecret, signTingeeRequest, tingeeBankFeed, vietnamStamp, minifyJson, type TingeeErrorKind, type TingeeOptions } from './tingee.ts';
 export { SEPAY_HOSTS, SEPAY_PRODUCTION_HOST, SEPAY_SANDBOX_HOST, SepayError, parseSepaySecret, sepayBankFeed, signSepayWebhook, type SepayErrorKind, type SepayOptions } from './sepay.ts';
+export { WISE_HOSTS, WISE_PRODUCTION_HOST, WISE_SANDBOX_HOST, WiseError, parseWiseSecret, wiseBankFeed, type WiseOptions } from './wise.ts';
+export { STRIPE_HOST, STRIPE_HOSTS, StripeError, fromStripeMinorUnits, parseStripeSecret, stripeBankFeed, type StripeOptions } from './stripe.ts';
+export { BankFeedError, type BankFeedErrorKind } from './error.ts';
 
-export const BANK_FEED_PROVIDERS = ['bank_sandbox', 'bank_tingee', 'bank_sepay'] as const;
+export const BANK_FEED_PROVIDERS = ['bank_sandbox', 'bank_tingee', 'bank_sepay', 'bank_wise', 'bank_stripe'] as const;
 export type BankFeedProviderId = (typeof BANK_FEED_PROVIDERS)[number];
 
 export function isBankFeedProvider(value: string): value is BankFeedProviderId {
   return (BANK_FEED_PROVIDERS as readonly string[]).includes(value);
+}
+
+// How each provider's cursor is read for the first day a next pull fetches whole (cursor.ts). The type asks every provider for its reader, so a new one cannot be left out.
+const CURSOR_FLOORS: Readonly<Record<BankFeedProviderId, (cursor: string) => string | null>> = {
+  bank_sandbox: firstDayAfterDay,
+  bank_tingee: firstDayOfVietnamStamp,
+  bank_sepay: firstDayOfVietnamStamp,
+  bank_wise: firstDayOfIsoInstant,
+  bank_stripe: firstDayOfDayToken,
+};
+
+// The first day (YYYY-MM-DD) whose transactions a feed will all still fetch after this cursor (#4218), or null for a cursor its provider does not write or a provider that is not here. Pure.
+export function firstDayStillFetched(provider: string, cursor: string): string | null {
+  return isBankFeedProvider(provider) ? CURSOR_FLOORS[provider](cursor) : null;
 }
 
 // An account a credential reaches, as the provider names it.
@@ -157,6 +177,9 @@ export function bankFeedHostedProviders(options: {
   uat?: boolean;
   sepay?: boolean;
   sepaySandbox?: boolean;
+  wise?: boolean;
+  wiseSandbox?: boolean;
+  stripe?: boolean;
   fetchImpl?: Fetch;
   now?: () => Date;
 }): Readonly<Record<string, BankFeedProvider>> {
@@ -174,6 +197,21 @@ export function bankFeedHostedProviders(options: {
     providers.bank_sepay = sepayBankFeed({
       fetch: allowlistedFetch([host], options.fetchImpl ?? fetch),
       host,
+      ...(options.now ? { now: options.now } : {}),
+    });
+  }
+  // Wise and Stripe (#12909): the adapters are here for a deployment to turn on; nothing connects one yet (Wave 26-2).
+  if (options.wise === true) {
+    const host = options.wiseSandbox === true ? WISE_SANDBOX_HOST : WISE_PRODUCTION_HOST;
+    providers.bank_wise = wiseBankFeed({
+      fetch: allowlistedFetch([host], options.fetchImpl ?? fetch),
+      host,
+      ...(options.now ? { now: options.now } : {}),
+    });
+  }
+  if (options.stripe === true) {
+    providers.bank_stripe = stripeBankFeed({
+      fetch: allowlistedFetch([STRIPE_HOST], options.fetchImpl ?? fetch),
       ...(options.now ? { now: options.now } : {}),
     });
   }

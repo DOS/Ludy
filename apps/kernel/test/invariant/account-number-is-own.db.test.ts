@@ -6,8 +6,8 @@
 //   - returns false for NULL, empty string, non-digits, <6 digits, and >20 digits;
 //   - enforces strict org isolation across recorded `bank_account_number` and `bank_feed_account` rows;
 //   - bypasses `le_scope` within the caller's own org so a scoped member still gets true for another entity's own
-//     recorded and feed-mapped account numbers, while a `bank_sepay` opaque-id mapping with `account_number IS NULL`
-//     returns false.
+//     recorded and feed-mapped account numbers, while an opaque-id mapping (`bank_sepay`, `bank_wise`, `bank_stripe`)
+//     with `account_number IS NULL` or '' returns false.
 // Part of the invariant suite: imports only package code under test and test/invariant/fixtures.
 // Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; each run creates and drops its own database.
 import { randomUUID } from 'node:crypto';
@@ -136,6 +136,8 @@ suite('ludy_finance.account_number_is_own definer invariant (#6393)', () => {
     // Org A / Entity B own numbers: recorded, sandbox feed (explicit + external_account_id), and SePay feed (opaque NULL + explicit).
     const connASandbox = randomUUID();
     const connASepay = randomUUID();
+    const connAWise = randomUUID();
+    const connAStripe = randomUUID();
     await sqlAdmin(
       `INSERT INTO ludy_finance.bank_account_number (org_id, legal_entity_id, bank_account, account_number)
        VALUES ($1, $2, '1121', '333344445566')`,
@@ -144,16 +146,22 @@ suite('ludy_finance.account_number_is_own definer invariant (#6393)', () => {
     await sqlAdmin(
       `INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by)
        VALUES ($1, $2, 'bank_sandbox', 'sandbox-a', 'Sandbox A', $4),
-              ($1, $3, 'bank_sepay', 'sepay-a', 'SePay A', $4)`,
-      [orgA, connASandbox, connASepay, ownerA],
+              ($1, $3, 'bank_sepay', 'sepay-a', 'SePay A', $4),
+              ($1, $5, 'bank_wise', 'wise-a', 'Wise A', $4),
+              ($1, $6, 'bank_stripe', 'stripe-a', 'Stripe A', $4)`,
+      [orgA, connASandbox, connASepay, ownerA, connAWise, connAStripe],
     );
     await sqlAdmin(
       `INSERT INTO ludy_finance.bank_feed_account (org_id, legal_entity_id, channel_connection_id, external_account_id, account_number, bank_account)
        VALUES ($1, $2, $3, 'ext-explicit-a', '3333555566', '1121'),
               ($1, $2, $3, 'SBX-3333666677', NULL, '1121'),
               ($1, $2, $4, '11223344-5566-7788-9900-aabbccddeeff', NULL, '1121'),
-              ($1, $2, $4, '99887766-5544-3322-1100-aabbccddeeff', '3333777788', '1121')`,
-      [orgA, entityB, connASandbox, connASepay],
+              ($1, $2, $4, '99887766-5544-3322-1100-aabbccddeeff', '3333777788', '1121'),
+              ($1, $2, $5, '44445555:66667777:USD', NULL, '1121'),
+              ($1, $2, $5, '44445555:88889999:EUR', '', '1121'),
+              ($1, $2, $5, '44445555:12121212:GBP', '3333888899', '1121'),
+              ($1, $2, $6, 'balance_5555666677', NULL, '1121')`,
+      [orgA, entityB, connASandbox, connASepay, connAWise, connAStripe],
     );
 
     // Org B own numbers: recorded and feed-mapped (explicit + non-opaque external_account_id).
@@ -274,7 +282,7 @@ suite('ludy_finance.account_number_is_own definer invariant (#6393)', () => {
     }
   });
 
-  it('bypasses le_scope within the same org while respecting the bank_sepay opaque-id NULL guard', async () => {
+  it('bypasses le_scope within the same org while respecting the opaque-id NULL guard', async () => {
     // Prove RLS hides Entity B's rows from scopedMemberA directly.
     const visibleToScoped = await inUserContext(scopedMemberA, orgA, async (client) => {
       const recorded = (await client.query<{ n: number }>('SELECT count(*)::int AS n FROM ludy_finance.bank_account_number')).rows[0]?.n;
@@ -293,5 +301,13 @@ suite('ludy_finance.account_number_is_own definer invariant (#6393)', () => {
     expect(await isOwnAs(scopedMemberA, orgA, '11223344556677889900')).toBe(false);
     expect(await isOwnAs(scopedMemberA, orgA, '99887766554433221100')).toBe(false);
     expect(await isOwnAs(scopedMemberA, orgA, '9999888877')).toBe(false);
+
+    // The same for Wise and Stripe (#12909), to the owner as well; a number stored on such a mapping still counts.
+    for (const userId of [ownerA, scopedMemberA]) {
+      for (const idDigits of ['4444555566667777', '4444555588889999', '4444555512121212', '44445555', '5555666677']) {
+        expect(await isOwnAs(userId, orgA, idDigits), idDigits).toBe(false);
+      }
+      expect(await isOwnAs(userId, orgA, '3333888899')).toBe(true);
+    }
   });
 });
