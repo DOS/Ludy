@@ -767,6 +767,7 @@ describe('meeting-post-cockpit pure engine (#12685)', () => {
     expect(detailSrc).toContain('id="meeting-links-section"');
     expect(detailSrc).toContain('open={linksSectionOpen}');
     expect(detailSrc).toContain('data-testid="meeting-detail-cockpit-live"');
-    expect(detailSrc).toContain('onAnnounce={setCockpitLiveAnnouncement}');
+    expect(detailSrc).toContain('onAnnounce={handleCockpitAnnounce}');
+    expect(detailSrc).toContain('collapsed={cockpitCollapsed}');
   });
 });

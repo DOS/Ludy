@@ -888,7 +888,12 @@ describe('<MeetingPostCockpit /> (#12685)', () => {
           },
           items: [],
         })}
-        postHubInput={makeHub({ canEmailFollowup: false })}
+        postHubInput={makeHub({
+          dealUpdateAvailable: false,
+          canEmailFollowup: false,
+          canZaloSend: false,
+          minutesLinkEnabled: false,
+        })}
         minutesEsignOn={true}
         canCreateMinutesEnvelope={true}
         canQuickShare={false}
@@ -912,11 +917,21 @@ describe('<MeetingPostCockpit /> (#12685)', () => {
     const allAcceptedResults = makeResults({
       items: [{ id: 'a1', stage: 'published', status: 'accepted', clean: false }] as unknown as MeetingResults['items'],
     });
-    const allDoneHub = makeHub({ canEmailFollowup: true, followupSent: true });
+    const allDoneHub = makeHub({
+      dealUpdateAvailable: false,
+      canEmailFollowup: true,
+      followupSent: true,
+      canZaloSend: false,
+      minutesLinkEnabled: false,
+    });
+    const linksQueryKey = orpc.meetings.links.list.queryOptions({ input: { meetingId: MEETING_ID_A } }).queryKey;
+    const signQueryKey = orpc.sign.envelope.by_source.queryOptions({
+      input: { sourceKind: 'meeting_minutes', sourceIds: [MEETING_ID_A] },
+    }).queryKey;
 
-    // 0. Pending links query with all other steps done -> omits link_record and shows neutral pendingData summary (NOT green allDone).
-    seedCache({
-      signItems: [
+    // 0. Pending links query (unseeded) with all other steps done -> omits link_record and shows neutral pendingData summary (NOT green allDone).
+    state.client.setQueryData(signQueryKey, {
+      items: [
         {
           envelopeId: ENVELOPE_ID,
           sourceId: MEETING_ID_A,
@@ -950,8 +965,9 @@ describe('<MeetingPostCockpit /> (#12685)', () => {
     expect(container.querySelector('[data-testid="meeting-post-cockpit-summary"]')?.textContent).toContain('Đang kiểm tra');
 
     // Reset cache for pending / errored sign query checks with every other step done.
+    // Seed ONLY links.list so sign.envelope.by_source remains genuinely pending (unseeded).
     state.client.clear();
-    seedCache({ links: [makeLink('party', PARTY_ID, 'KH A')] });
+    state.client.setQueryData(linksQueryKey, [makeLink('party', PARTY_ID, 'KH A')]);
 
     // 1. Pending sign query (no cached data) with all other steps done -> omits send_esign and shows neutral pendingData summary (NOT green allDone or draft copy).
     await renderCockpit(
@@ -976,9 +992,6 @@ describe('<MeetingPostCockpit /> (#12685)', () => {
     expect(container.querySelector('[data-testid="meeting-post-cockpit-summary"]')?.textContent).toContain('Đang kiểm tra');
 
     // 2. Initial sign query error (no cached data) with all other steps done -> still omits send_esign and avoids false allDone.
-    const signQueryKey = orpc.sign.envelope.by_source.queryOptions({
-      input: { sourceKind: 'meeting_minutes', sourceIds: [MEETING_ID_A] },
-    }).queryKey;
     state.client.getQueryCache().build(state.client, { queryKey: signQueryKey }).setState({
       status: 'error',
       error: new Error('sign unavailable'),
