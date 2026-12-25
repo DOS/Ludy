@@ -17,6 +17,7 @@ import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { DateInput, hasInvalidDate } from '../components/date-input.tsx';
 import { ConnectorProbeStatus } from '../components/connector-probe-status.tsx';
+import { ConnectGocardlessForm, ConnectPlaidForm, ConnectStripeForm, ConnectWiseForm } from '../components/finance/global-bank-feed-forms.tsx';
 import { ErrorText, FieldError, fieldControl, focusFirstInvalid, LoadError, RowsSkeleton, useFieldErrors } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { serverOrigin } from '../lib/api-base.ts';
@@ -38,12 +39,15 @@ interface Connection {
   status: ConnectionStatus;
 }
 
-// What this deployment offers to connect (`/api/config` bankFeeds): the test feed, Tingee (each business registers its own
-// Tingee account, #2045), SePay (its own token, #5492), or any of them.
+// What this deployment offers to connect (`/api/config` bankFeeds): sandbox, Tingee, SePay, Wise, Stripe, Plaid, and GoCardless.
 export interface FeedOffers {
   sandbox: boolean;
   tingee: boolean;
   sepay?: boolean;
+  wise?: boolean;
+  stripe?: boolean;
+  plaid?: boolean;
+  gocardless?: boolean;
 }
 
 // Tingee: the business's own read credential. The guidance comes first because the permission groups are chosen in
@@ -1013,6 +1017,10 @@ export function BankFeedsCard({
       {/* It needs only the connect call, so it stays when a read above failed. */}
       {!loading && offers.tingee && <ConnectTingeeForm />}
       {!loading && offers.sepay && <ConnectSepayForm />}
+      {!loading && offers.wise && <ConnectWiseForm />}
+      {!loading && offers.stripe && <ConnectStripeForm />}
+      {!loading && offers.plaid && <ConnectPlaidForm />}
+      {!loading && offers.gocardless && <ConnectGocardlessForm orgSlug={orgSlug} />}
       {!loading && offers.sandbox && <ConnectForm />}
     </Card>
   );
