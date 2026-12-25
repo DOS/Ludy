@@ -652,7 +652,9 @@ describe('MeetingActionInboxDispatch fail-closed, complete/undo, quick-edit, Pro
     });
     await flushMicrotasks();
 
-    const form = container.querySelector('[data-testid="inbox-push-project-popover"] form');
+    const popover = container.querySelector('[data-testid="inbox-push-project-popover"]');
+    const form = popover?.querySelector('form');
+    expect(form).not.toBeNull();
     await act(async () => {
       if (form) submitForm(form);
     });
