@@ -255,12 +255,12 @@ export function buildAttendanceAdjustInput(args: {
 export function hasInvalidAdjustmentTime(args: {
   checkedInTime: string;
   checkedOutTime: string;
-  checkedInAt: string | null;
-  checkedOutAt: string | null;
+  checkedInAt: string | null | undefined;
+  checkedOutAt: string | null | undefined;
 }): boolean {
   return (
-    (args.checkedInTime.trim() !== '' && args.checkedInAt === null) ||
-    (args.checkedOutTime.trim() !== '' && args.checkedOutAt === null)
+    (args.checkedInTime.trim() !== '' && args.checkedInAt == null) ||
+    (args.checkedOutTime.trim() !== '' && args.checkedOutAt == null)
   );
 }
 

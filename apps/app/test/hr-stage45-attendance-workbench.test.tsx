@@ -162,6 +162,7 @@ const {
 } = await import('../src/components/hr/hr-attendance-exception-workbench.tsx');
 const {
   HrTimesheetFreezePanel,
+  hasInvalidPublishDeadline,
   isoToLocalDateTimeInTimeZone,
   localDateTimeInTimeZoneToIso,
   resolvePublishDeadlinePayload,
@@ -802,6 +803,38 @@ describe('HR Stage 45 S45-3 Attendance Exception Workbench & Global Parity (#128
     ).toEqual({
       deadlineAt: '2026-04-28T21:00:00.000Z',
     });
+
+    const gapDeadlinePayload = resolvePublishDeadlinePayload({
+      isExistingPeriod: true,
+      deadlineDirty: true,
+      deadlineLocal: '2026-03-08T02:30',
+      timeZone: 'America/New_York',
+    });
+    expect(gapDeadlinePayload).toEqual({ deadlineAt: null });
+    expect(
+      hasInvalidPublishDeadline({
+        isExistingPeriod: true,
+        deadlineDirty: true,
+        deadlineLocal: '2026-03-08T02:30',
+        deadlinePayload: gapDeadlinePayload,
+      }),
+    ).toBe(true);
+    expect(
+      hasInvalidPublishDeadline({
+        isExistingPeriod: true,
+        deadlineDirty: true,
+        deadlineLocal: '',
+        deadlinePayload: { deadlineAt: null },
+      }),
+    ).toBe(false);
+    expect(
+      hasInvalidPublishDeadline({
+        isExistingPeriod: true,
+        deadlineDirty: false,
+        deadlineLocal: '2026-03-08T02:30',
+        deadlinePayload: {},
+      }),
+    ).toBe(false);
 
     const missingItem = makeWorkbenchData().items[0]!;
     const filledWithNote = buildFillCheckoutAdjustInput({

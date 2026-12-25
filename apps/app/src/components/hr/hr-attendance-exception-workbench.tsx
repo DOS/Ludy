@@ -473,6 +473,7 @@ export function HrAttendanceExceptionWorkbenchPanel({
       queryClient.invalidateQueries({ queryKey: orpc.hr.overtimeRequests.key() }),
       queryClient.invalidateQueries({ queryKey: orpc.hr.kiosk.offlinePunch.key() }),
       queryClient.invalidateQueries({ queryKey: orpc.hr.timesheetPeriod.key() }),
+      queryClient.invalidateQueries({ queryKey: orpc.hr.payroll.key() }),
       queryClient.invalidateQueries({ queryKey: orpc.hr.approvals.key() }),
       queryClient.invalidateQueries({ queryKey: orpc.hr.self.key() }),
       queryClient.invalidateQueries({ queryKey: orpc.today.key() }),

@@ -183,6 +183,18 @@ export function resolvePublishDeadlinePayload(args: {
   return { deadlineAt: localDateTimeInTimeZoneToIso(trimmed, args.timeZone ?? DEFAULT_VN_TIMEZONE) };
 }
 
+export function hasInvalidPublishDeadline(args: {
+  isExistingPeriod: boolean;
+  deadlineDirty: boolean;
+  deadlineLocal: string;
+  deadlinePayload: { deadlineAt?: string | null };
+}): boolean {
+  if (args.isExistingPeriod && !args.deadlineDirty) {
+    return false;
+  }
+  return args.deadlineLocal.trim() !== '' && args.deadlinePayload.deadlineAt == null;
+}
+
 export function resolveForceLockPromptPeriodId(args: {
   error: unknown;
   requestedPeriodId: string;
@@ -370,6 +382,7 @@ export function HrTimesheetFreezePanel({
       queryClient.invalidateQueries({ queryKey: orpc.hr.timesheetPeriod.key() }),
       queryClient.invalidateQueries({ queryKey: orpc.hr.self.timesheet.key() }),
       queryClient.invalidateQueries({ queryKey: orpc.hr.attendance.exceptionWorkbench.key() }),
+      queryClient.invalidateQueries({ queryKey: orpc.hr.payroll.key() }),
     ]);
 
   const publishMut = useMutation({
@@ -635,19 +648,31 @@ export function HrTimesheetFreezePanel({
                   type="button"
                   className={PHONE_TARGET}
                   loading={publishMut.isPending}
-                  onClick={() =>
-                    publishMut.mutate({
-                      ...(legalEntityId ? { legalEntityId } : {}),
-                      month,
-                      ...resolvePublishDeadlinePayload({
+                  onClick={() => {
+                    const deadlinePayload = resolvePublishDeadlinePayload({
+                      isExistingPeriod: period !== null,
+                      deadlineDirty,
+                      deadlineLocal,
+                      timeZone: activeTimeZone,
+                    });
+                    if (
+                      hasInvalidPublishDeadline({
                         isExistingPeriod: period !== null,
                         deadlineDirty,
                         deadlineLocal,
-                        timeZone: activeTimeZone,
-                      }),
+                        deadlinePayload,
+                      })
+                    ) {
+                      toast(ta('toastInvalidTime'), 'error');
+                      return;
+                    }
+                    publishMut.mutate({
+                      ...(legalEntityId ? { legalEntityId } : {}),
+                      month,
+                      ...deadlinePayload,
                       notifyEmployees,
-                    })
-                  }
+                    });
+                  }}
                   data-testid="hr-timesheet-publish-btn"
                 >
                   {period ? t('republishBtn') : t('publishBtn')}
