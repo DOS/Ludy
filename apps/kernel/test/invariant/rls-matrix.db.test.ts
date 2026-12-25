@@ -339,6 +339,9 @@ const PENDING_TABLES = new Set<string>([
   // #12123 (Wave D3, Step 0): one-page campaign landing pages (/p/<slug>) and PII-free submission consent/attribution linkage. Land before their tables.
   // #12504 (Wave G1, graduated from Step 0 #12533): ludy_social.landing_page_catalog_item graduated to active RLS checks.
   // #12630 (Wave H4, graduated from Step 0 #12636): ludy_social.campaign_qr and ludy_social.campaign_qr_scan_daily graduated to active RLS checks.
+  // #12848 (Wave I4, Step 0): unified multi-channel marketing campaign workspace and org-scoped asset links. Land before their tables.
+  'ludy_social.marketing_campaign',
+  'ludy_social.marketing_campaign_item',
 ]);
 // Tables whose rows belong to one member (ADR-0037, notes plan §3.6 and step N1): unlike saved_view and notification,
 // the system context reads only what the value's predicate selects (over alias t, operators schema-qualified so a
@@ -1573,6 +1576,17 @@ const socialCampaignQrRow = (o: { id: string; owner: string }) => ({
   utm_campaign: 'rls-qr-campaign',
   created_by: o.owner,
 });
+const socialMarketingCampaignRow = (o: { id: string; owner: string }) => {
+  const t = tag();
+  return {
+    org_id: o.id,
+    id: randomUUID(),
+    name: 'RLS matrix marketing campaign',
+    utm_campaign: `rls-camp-${t.slice(0, 4)}-${t.slice(4, 8)}`,
+    created_by: o.owner,
+    updated_by: o.owner,
+  };
+};
 const socialIdeaRow = (o: { id: string; owner: string }) => ({ org_id: o.id, id: randomUUID(), title: 'RLS matrix idea', stage: 'new', created_by: o.owner });
 const socialReviewLinkRow = (o: { id: string; owner: string }) => {
   const post = socialPostRow(o);
@@ -13242,6 +13256,26 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       return {
         setup: [{ table: 'ludy_social.listening_source', values: source }],
         row: { org_id: o.id, id: randomUUID(), source_id: source.id, key_id: 'rls-matrix', envelope: '\\x00' },
+      };
+    },
+  },
+  // #12848 (Wave I4, Step 0): unified multi-channel marketing campaign workspace and org-scoped cross-channel asset links. Land in PENDING_TABLES before their migration.
+  'ludy_social.marketing_campaign': {
+    make: (o) => ({ row: socialMarketingCampaignRow(o) }),
+  },
+  'ludy_social.marketing_campaign_item': {
+    make: (o) => {
+      const campaign = socialMarketingCampaignRow(o);
+      return {
+        setup: [{ table: 'ludy_social.marketing_campaign', values: campaign }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          campaign_id: campaign.id,
+          asset_kind: 'social_post',
+          asset_id: randomUUID(),
+          linked_by: o.owner,
+        },
       };
     },
   },
