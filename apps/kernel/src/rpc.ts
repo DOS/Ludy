@@ -17502,9 +17502,6 @@ export function createRpcHandler(
         delete: os.projects.punchItems.delete.handler(
           projectsCommand('projects.punch_item.delete'),
         ),
-        attachPhoto: os.projects.punchItems.attachPhoto.handler(
-          projectsCommand('projects.punch_item.photo_attach'),
-        ),
         deletePhoto: os.projects.punchItems.deletePhoto.handler(
           projectsCommand('projects.punch_item.photo_delete'),
         ),

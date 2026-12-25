@@ -354,6 +354,7 @@ export type ProjectPunchItemGetInput = z.input<typeof zProjectPunchItemGetInput>
 export interface ProjectPunchItemDetail {
   item: ProjectPunchItemView;
   photos: ProjectPunchItemPhotoItem[];
+  canEdit: boolean;
   canManage: boolean;
 }
 
@@ -363,8 +364,16 @@ export const zProjectPunchItemDetail: z.ZodType<
 > = z.strictObject({
   item: zProjectPunchItemView,
   photos: z.array(zProjectPunchItemPhotoItem).max(PROJECT_PUNCH_ITEM_PHOTOS_MAX_PER_ITEM),
+  canEdit: z.boolean(),
   canManage: z.boolean(),
 });
+
+export const zProjectPunchItemPhotoDownloadMetaInput = z.strictObject({
+  photoId: zId,
+});
+export type ProjectPunchItemPhotoDownloadMetaInput = z.input<
+  typeof zProjectPunchItemPhotoDownloadMetaInput
+>;
 
 export const zProjectPunchListSummaryInput = z.strictObject({
   projectId: zId,

@@ -28,6 +28,7 @@ import {
   upsertIdentity,
 } from '@ludy/kernel';
 import {
+  contract,
   zProjectHandoverDeleteResult,
   zProjectHandoverDetail,
   zProjectHandoverListResult,
@@ -90,10 +91,14 @@ describe('Wave 42B Slice 1 boundary guard (#12670)', () => {
     expect(codeOnly).not.toMatch(/@ludy\/mod-finance|@ludy\/mod-crm|@ludy\/mod-sign/);
   });
 
-  it('registers all 3 Wave 42B tables in offboarding EXPORT_TABLES', () => {
-    expect(EXPORT_TABLES).toContain('projects.project_punch_items');
-    expect(EXPORT_TABLES).toContain('projects.project_punch_item_photos');
-    expect(EXPORT_TABLES).toContain('projects.project_handovers');
+  it('registers all 3 Wave 42B tables in offboarding EXPORT_TABLES and keeps photo attach off public oRPC', () => {
+    const keys = Object.keys(EXPORT_TABLES);
+    expect(keys).toContain('projects.project_punch_items');
+    expect(keys).toContain('projects.project_punch_item_photos');
+    expect(keys).toContain('projects.project_handovers');
+    // Security regression: clients must upload photos via the server HTTP handler
+    // (/api/projects/:projectId/punch-items/:itemId/photos), never pass arbitrary storage keys over oRPC.
+    expect('attachPhoto' in contract.projects.punchItems).toBe(false);
   });
 });
 
@@ -101,6 +106,7 @@ suite('Wave 42B Slice 1 (#12670): punch list, site verification photos & client 
   const dbName = `ludy_test_w42b_s1_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminPool: Pool | undefined;
   let appPool: Pool | undefined;
+  let workerPool: Pool | undefined;
   let db: Db;
   let rt: Runtime;
 
@@ -182,8 +188,13 @@ suite('Wave 42B Slice 1 (#12670): punch list, site verification photos & client 
     appUrl.username = 'ludy_app';
     appUrl.password = 'w42b-s1-app-pw';
 
+    const workerUrl = new URL(adminUrl);
+    workerUrl.username = 'ludy_worker';
+    workerUrl.password = 'w42b-s1-worker-pw';
+
     adminPool = createPool({ connectionString: adminUrl, max: 2 });
     appPool = createPool({ connectionString: appUrl.toString(), max: 6 });
+    workerPool = createPool({ connectionString: workerUrl.toString(), max: 2 });
     db = createDb(appPool);
 
     rt = new Runtime(db, {
@@ -196,7 +207,7 @@ suite('Wave 42B Slice 1 (#12670): punch list, site verification photos & client 
   }, 120_000);
 
   afterAll(async () => {
-    await Promise.allSettled([appPool?.end(), adminPool?.end()]);
+    await Promise.allSettled([appPool?.end(), workerPool?.end(), adminPool?.end()]);
     if (!ADMIN) return;
     const root = createPool({ connectionString: ADMIN, max: 1 });
     try {
@@ -218,24 +229,24 @@ suite('Wave 42B Slice 1 (#12670): punch list, site verification photos & client 
     await inviteAndAccept(owner.userId, orgId, member.email, member.userId, 'member');
     await inviteAndAccept(owner.userId, orgId, viewer.email, viewer.userId, 'viewer');
 
-    const project = await exec<{ id: string }>(orgId, owner.userId, 'projects.project.create', {
+    const project = await exec<{ projectId: string }>(orgId, owner.userId, 'projects.project.create', {
       name: 'Villa District 2 Fit-Out',
       visibility: 'org',
       budgetCurrency: 'VND',
     });
-    const otherProject = await exec<{ id: string }>(otherOrgId, outsider.userId, 'projects.project.create', {
+    const otherProject = await exec<{ projectId: string }>(otherOrgId, outsider.userId, 'projects.project.create', {
       name: 'Other Org Project',
       visibility: 'org',
       budgetCurrency: 'VND',
     });
-    const templateProject = await exec<{ id: string }>(orgId, owner.userId, 'projects.template.create', {
+    const templateProject = await exec<{ templateId: string }>(orgId, owner.userId, 'projects.template.create', {
       name: 'Fit-Out Template',
       tasks: [{ title: 'Site inspection' }],
     });
 
     // Create a linked task and linked subcontract in the project.
     const taskRes = await exec<{ taskId: string }>(orgId, owner.userId, 'projects.task.create', {
-      projectId: project.id,
+      projectId: project.projectId,
       title: 'Inspect electrical panel',
     });
     const subRes = await exec<ProjectSubcontractMutateResult>(
@@ -243,7 +254,7 @@ suite('Wave 42B Slice 1 (#12670): punch list, site verification photos & client 
       owner.userId,
       'projects.subcontract.create',
       {
-        projectId: project.id,
+        projectId: project.projectId,
         vendorName: 'MEP Subcontractor Co.',
         title: 'Electrical rough-in package',
         contractAmount: '150000000',
@@ -258,7 +269,7 @@ suite('Wave 42B Slice 1 (#12670): punch list, site verification photos & client 
     // Reject cross-org assignee, cross-project subcontract, and unknown task.
     await expectErrorCode(
       exec(orgId, member.userId, 'projects.punch_item.create', {
-        projectId: project.id,
+        projectId: project.projectId,
         title: 'Bad assignee',
         assigneeMemberId: outsider.userId,
       }),
@@ -266,7 +277,7 @@ suite('Wave 42B Slice 1 (#12670): punch list, site verification photos & client 
     );
     await expectErrorCode(
       exec(orgId, member.userId, 'projects.punch_item.create', {
-        projectId: project.id,
+        projectId: project.projectId,
         title: 'Bad subcontract',
         subcontractId: randomUUID(),
       }),
@@ -274,7 +285,7 @@ suite('Wave 42B Slice 1 (#12670): punch list, site verification photos & client 
     );
     await expectErrorCode(
       exec(orgId, member.userId, 'projects.punch_item.create', {
-        projectId: project.id,
+        projectId: project.projectId,
         title: 'Bad task',
         taskId: randomUUID(),
       }),
@@ -284,7 +295,7 @@ suite('Wave 42B Slice 1 (#12670): punch list, site verification photos & client 
     // Template project rejected cleanly with PROJECT_NOT_FOUND.
     await expectErrorCode(
       exec(orgId, owner.userId, 'projects.punch_item.create', {
-        projectId: templateProject.id,
+        projectId: templateProject.templateId,
         title: 'Should not create on template',
       }),
       'PROJECT_NOT_FOUND',
@@ -293,7 +304,7 @@ suite('Wave 42B Slice 1 (#12670): punch list, site verification photos & client 
     // Viewer cannot create punch items.
     await expectErrorCode(
       exec(orgId, viewer.userId, 'projects.punch_item.create', {
-        projectId: project.id,
+        projectId: project.projectId,
         title: 'Viewer blocked',
       }),
       'FORBIDDEN',
@@ -302,9 +313,9 @@ suite('Wave 42B Slice 1 (#12670): punch list, site verification photos & client 
     // Member creates a critical punch item linked to assignee, subcontract, and task.
     const criticalCreated = zProjectPunchItemMutateResult.parse(
       await exec<ProjectPunchItemMutateResult>(orgId, member.userId, 'projects.punch_item.create', {
-        projectId: project.id,
+        projectId: project.projectId,
         title: 'Exposed live wiring in kitchen ceiling',
-        description: 'Contact technician Minh Nguyen 0912345678 to re-terminate junction box.',
+        description: 'Contact technician minh.nguyen@example.com to re-terminate junction box.',
         location: 'Floor 1 - Kitchen',
         severity: 'critical',
         assigneeMemberId: member.userId,
@@ -323,18 +334,33 @@ suite('Wave 42B Slice 1 (#12670): punch list, site verification photos & client 
     // Duplicate explicit code rejected.
     await expectErrorCode(
       exec(orgId, member.userId, 'projects.punch_item.create', {
-        projectId: project.id,
+        projectId: project.projectId,
         code: 'PL-001',
         title: 'Duplicate code item',
       }),
       'PROJECT_PUNCH_ITEM_CODE_EXISTS',
     );
 
-    // Create a minor punch item to test deletion & PDPL redaction later.
+    // Long (>9-digit) custom code must NOT break subsequent auto-numbering (int4 overflow regression).
+    const longCodeItem = zProjectPunchItemMutateResult.parse(
+      await exec<ProjectPunchItemMutateResult>(orgId, member.userId, 'projects.punch_item.create', {
+        projectId: project.projectId,
+        code: 'PL-20261225001',
+        title: 'Long custom code item',
+        severity: 'minor',
+      }),
+    );
+    expect(longCodeItem.item.code).toBe('PL-20261225001');
+    await exec(orgId, owner.userId, 'projects.punch_item.delete', {
+      projectId: project.projectId,
+      punchItemId: longCodeItem.item.id,
+    });
+
+    // Create a minor punch item to test auto-numbering after long code, deletion & PDPL redaction later.
     const minorCreated = zProjectPunchItemMutateResult.parse(
       await exec<ProjectPunchItemMutateResult>(orgId, member.userId, 'projects.punch_item.create', {
-        projectId: project.id,
-        title: 'Paint touch-up near stair railing for Minh Nguyen',
+        projectId: project.projectId,
+        title: 'Paint touch-up near stair railing for minh.nguyen@example.com',
         location: 'Staircase B',
         severity: 'minor',
       }),
@@ -344,7 +370,7 @@ suite('Wave 42B Slice 1 (#12670): punch list, site verification photos & client 
     // Optimistic concurrency stale check on update.
     await expectErrorCode(
       exec(orgId, member.userId, 'projects.punch_item.update', {
-        projectId: project.id,
+        projectId: project.projectId,
         punchItemId: criticalCreated.item.id,
         expectedUpdatedAt: '2020-01-01T00:00:00.000Z',
         location: 'Floor 1 - Pantry',
@@ -354,7 +380,7 @@ suite('Wave 42B Slice 1 (#12670): punch list, site verification photos & client 
 
     const updatedCrit = zProjectPunchItemMutateResult.parse(
       await exec<ProjectPunchItemMutateResult>(orgId, member.userId, 'projects.punch_item.update', {
-        projectId: project.id,
+        projectId: project.projectId,
         punchItemId: criticalCreated.item.id,
         expectedUpdatedAt: criticalCreated.item.updatedAt,
         location: 'Floor 1 - Main Kitchen',
@@ -365,7 +391,7 @@ suite('Wave 42B Slice 1 (#12670): punch list, site verification photos & client 
     // Member transitions open -> in_progress -> ready_for_verify.
     await expectErrorCode(
       exec(orgId, member.userId, 'projects.punch_item.transition', {
-        projectId: project.id,
+        projectId: project.projectId,
         punchItemId: updatedCrit.item.id,
         status: 'verified',
       }),
@@ -373,7 +399,7 @@ suite('Wave 42B Slice 1 (#12670): punch list, site verification photos & client 
     );
     const inProg = zProjectPunchItemMutateResult.parse(
       await exec<ProjectPunchItemMutateResult>(orgId, member.userId, 'projects.punch_item.transition', {
-        projectId: project.id,
+        projectId: project.projectId,
         punchItemId: updatedCrit.item.id,
         status: 'in_progress',
       }),
@@ -382,7 +408,7 @@ suite('Wave 42B Slice 1 (#12670): punch list, site verification photos & client 
 
     const readyVerify = zProjectPunchItemMutateResult.parse(
       await exec<ProjectPunchItemMutateResult>(orgId, member.userId, 'projects.punch_item.transition', {
-        projectId: project.id,
+        projectId: project.projectId,
         punchItemId: updatedCrit.item.id,
         status: 'ready_for_verify',
         resolutionNote: 'Junction box insulated and grounded.',
@@ -393,7 +419,7 @@ suite('Wave 42B Slice 1 (#12670): punch list, site verification photos & client 
     // Member is DENIED verifying or waiving a punch item (manager/owner/admin only).
     await expectErrorCode(
       exec(orgId, member.userId, 'projects.punch_item.transition', {
-        projectId: project.id,
+        projectId: project.projectId,
         punchItemId: updatedCrit.item.id,
         status: 'verified',
       }),
@@ -401,7 +427,7 @@ suite('Wave 42B Slice 1 (#12670): punch list, site verification photos & client 
     );
     await expectErrorCode(
       exec(orgId, member.userId, 'projects.punch_item.transition', {
-        projectId: project.id,
+        projectId: project.projectId,
         punchItemId: minorCreated.item.id,
         status: 'waived',
       }),
@@ -415,7 +441,7 @@ suite('Wave 42B Slice 1 (#12670): punch list, site verification photos & client 
     await expectErrorCode(
       exec(orgId, member.userId, 'projects.punch_item.photo_attach', {
         photoId: badPhotoId,
-        projectId: project.id,
+        projectId: project.projectId,
         punchItemId: updatedCrit.item.id,
         kind: 'before',
         storageKey: `projects/${otherOrgId}/${badPhotoId}`,
@@ -432,11 +458,11 @@ suite('Wave 42B Slice 1 (#12670): punch list, site verification photos & client 
         'projects.punch_item.photo_attach',
         {
           photoId: beforePhotoId,
-          projectId: project.id,
+          projectId: project.projectId,
           punchItemId: updatedCrit.item.id,
           kind: 'before',
           storageKey: beforeStorageKey,
-          caption: 'Before fix by Minh Nguyen',
+          caption: 'Before fix by minh.nguyen@example.com',
           filename: 'wiring-before.jpg',
           contentType: 'image/jpeg',
           sizeBytes: 42_000,
@@ -447,6 +473,18 @@ suite('Wave 42B Slice 1 (#12670): punch list, site verification photos & client 
     expect(beforePhoto.photo.kind).toBe('before');
     expect(beforePhoto.photo.storageKey).toBe(beforeStorageKey);
 
+    // Duplicate photoId returns 409 CONFLICT rather than raw 23505.
+    await expectErrorCode(
+      exec(orgId, member.userId, 'projects.punch_item.photo_attach', {
+        photoId: beforePhotoId,
+        projectId: project.projectId,
+        punchItemId: updatedCrit.item.id,
+        kind: 'before',
+        storageKey: beforeStorageKey,
+      }),
+      'CONFLICT',
+    );
+
     const verifyPhotoId = randomUUID();
     const verifyStorageKey = `projects/${orgId}/${verifyPhotoId}`;
     await exec<ProjectPunchItemPhotoMutateResult>(
@@ -455,7 +493,7 @@ suite('Wave 42B Slice 1 (#12670): punch list, site verification photos & client 
       'projects.punch_item.photo_attach',
       {
         photoId: verifyPhotoId,
-        projectId: project.id,
+        projectId: project.projectId,
         punchItemId: updatedCrit.item.id,
         kind: 'verification',
         storageKey: verifyStorageKey,
@@ -463,13 +501,14 @@ suite('Wave 42B Slice 1 (#12670): punch list, site verification photos & client 
         filename: 'wiring-verified.png',
         contentType: 'image/png',
         sizeBytes: 38_500,
+        sha256: 'b'.repeat(64),
       },
     );
 
     // Non-creator member cannot delete owner's verification photo.
     await expectErrorCode(
       exec(orgId, member.userId, 'projects.punch_item.photo_delete', {
-        projectId: project.id,
+        projectId: project.projectId,
         punchItemId: updatedCrit.item.id,
         photoId: verifyPhotoId,
       }),
@@ -483,7 +522,7 @@ suite('Wave 42B Slice 1 (#12670): punch list, site verification photos & client 
         member.userId,
         'projects.punch_item.photo_delete',
         {
-          projectId: project.id,
+          projectId: project.projectId,
           punchItemId: updatedCrit.item.id,
           photoId: beforePhotoId,
         },
@@ -500,21 +539,33 @@ suite('Wave 42B Slice 1 (#12670): punch list, site verification photos & client 
     );
     expect(cleanupCheck.rows.map((r) => r.storage_key)).toEqual([beforeStorageKey]);
 
-    // Detail query returns remaining photo + accurate photoCount.
+    // Detail query returns remaining photo + accurate photoCount + canEdit=false for viewer.
     const detailRes = zProjectPunchItemDetail.parse(
       await query<ProjectPunchItemDetail>(orgId, viewer.userId, 'projects.punch_item.get', {
-        projectId: project.id,
+        projectId: project.projectId,
         punchItemId: updatedCrit.item.id,
       }),
     );
     expect(detailRes.item.photoCount).toBe(1);
     expect(detailRes.photos).toHaveLength(1);
     expect(detailRes.photos[0]!.id).toBe(verifyPhotoId);
+    expect(detailRes.canEdit).toBe(false);
+
+    // Download metadata query returns verified metadata for readers.
+    const downloadMeta = await query<{ photoId: string; storageKey: string; sha256: string }>(
+      orgId,
+      viewer.userId,
+      'projects.punch_item.photo_download_meta',
+      { photoId: verifyPhotoId },
+    );
+    expect(downloadMeta.photoId).toBe(verifyPhotoId);
+    expect(downloadMeta.storageKey).toBe(verifyStorageKey);
+    expect(downloadMeta.sha256).toBe('b'.repeat(64));
 
     // List + summary queries with search filter.
     const listRes = zProjectPunchItemListResult.parse(
       await query<ProjectPunchItemListResult>(orgId, viewer.userId, 'projects.punch_item.list', {
-        projectId: project.id,
+        projectId: project.projectId,
         severity: 'critical',
         search: 'kitchen',
       }),
@@ -524,7 +575,7 @@ suite('Wave 42B Slice 1 (#12670): punch list, site verification photos & client 
 
     const summaryRes = zProjectPunchListSummaryResult.parse(
       await query<ProjectPunchListSummaryResult>(orgId, viewer.userId, 'projects.punch_item.summary', {
-        projectId: project.id,
+        projectId: project.projectId,
       }),
     );
     expect(summaryRes.summary.total).toBe(2);
@@ -538,22 +589,22 @@ suite('Wave 42B Slice 1 (#12670): punch list, site verification photos & client 
     // Non-manager member cannot create handovers.
     await expectErrorCode(
       exec(orgId, member.userId, 'projects.handover.create', {
-        projectId: project.id,
+        projectId: project.projectId,
         title: 'Unauthorized Handover',
         handoverDate: '2026-12-25',
       }),
       'FORBIDDEN',
     );
 
-    // Owner creates HO-001 (draft, portalVisible=false initially).
+    // Owner creates HO-001 (draft, portalVisible=true initially).
     const ho1 = zProjectHandoverMutateResult.parse(
       await exec<ProjectHandoverMutateResult>(orgId, owner.userId, 'projects.handover.create', {
-        projectId: project.id,
+        projectId: project.projectId,
         title: 'Phase 1 Structural & MEP Handover',
         handoverDate: '2026-12-25',
         scopeSummary: 'Completed all structural and electrical works for Floor 1.',
         clientName: 'Tran Van An',
-        clientContact: '0909888777 - private-client@example.com',
+        clientContact: 'private-client@example.com',
         portalVisible: true,
       }),
     );
@@ -563,7 +614,7 @@ suite('Wave 42B Slice 1 (#12670): punch list, site verification photos & client 
     // Duplicate handover number rejected.
     await expectErrorCode(
       exec(orgId, owner.userId, 'projects.handover.create', {
-        projectId: project.id,
+        projectId: project.projectId,
         handoverNumber: 'HO-001',
         title: 'Duplicate HO',
         handoverDate: '2026-12-26',
@@ -571,10 +622,25 @@ suite('Wave 42B Slice 1 (#12670): punch list, site verification photos & client 
       'PROJECT_HANDOVER_NUMBER_EXISTS',
     );
 
+    // Long (>9-digit) custom handover number must not break subsequent auto-numbering.
+    const hoLong = zProjectHandoverMutateResult.parse(
+      await exec<ProjectHandoverMutateResult>(orgId, owner.userId, 'projects.handover.create', {
+        projectId: project.projectId,
+        handoverNumber: 'HO-20261225001',
+        title: 'Long custom handover number',
+        handoverDate: '2026-12-26',
+      }),
+    );
+    expect(hoLong.handover.handoverNumber).toBe('HO-20261225001');
+    await exec(orgId, owner.userId, 'projects.handover.delete', {
+      projectId: project.projectId,
+      handoverId: hoLong.handover.id,
+    });
+
     // Cannot sign directly from draft.
     await expectErrorCode(
       exec(orgId, owner.userId, 'projects.handover.sign', {
-        projectId: project.id,
+        projectId: project.projectId,
         handoverId: ho1.handover.id,
         signedByClientName: 'Tran Van An',
       }),
@@ -584,7 +650,7 @@ suite('Wave 42B Slice 1 (#12670): punch list, site verification photos & client 
     // mark_ready BLOCKED while critical punch item PL-001 is still open (ready_for_verify).
     await expectErrorCode(
       exec(orgId, owner.userId, 'projects.handover.mark_ready', {
-        projectId: project.id,
+        projectId: project.projectId,
         handoverId: ho1.handover.id,
         acknowledgeOpenCritical: false,
       }),
@@ -594,7 +660,7 @@ suite('Wave 42B Slice 1 (#12670): punch list, site verification photos & client 
     // Explicit acknowledgement overrides open-critical block and records audit flag.
     const ho1Ready = zProjectHandoverMutateResult.parse(
       await exec<ProjectHandoverMutateResult>(orgId, owner.userId, 'projects.handover.mark_ready', {
-        projectId: project.id,
+        projectId: project.projectId,
         handoverId: ho1.handover.id,
         acknowledgeOpenCritical: true,
       }),
@@ -605,7 +671,7 @@ suite('Wave 42B Slice 1 (#12670): punch list, site verification photos & client 
     // Void HO-001 -> clears portalVisible to false; cannot edit or delete once voided.
     const ho1Voided = zProjectHandoverMutateResult.parse(
       await exec<ProjectHandoverMutateResult>(orgId, owner.userId, 'projects.handover.void', {
-        projectId: project.id,
+        projectId: project.projectId,
         handoverId: ho1.handover.id,
       }),
     );
@@ -613,7 +679,7 @@ suite('Wave 42B Slice 1 (#12670): punch list, site verification photos & client 
     expect(ho1Voided.handover.portalVisible).toBe(false);
     await expectErrorCode(
       exec(orgId, owner.userId, 'projects.handover.update', {
-        projectId: project.id,
+        projectId: project.projectId,
         handoverId: ho1.handover.id,
         title: 'Edit voided',
       }),
@@ -621,7 +687,7 @@ suite('Wave 42B Slice 1 (#12670): punch list, site verification photos & client 
     );
     await expectErrorCode(
       exec(orgId, owner.userId, 'projects.handover.delete', {
-        projectId: project.id,
+        projectId: project.projectId,
         handoverId: ho1.handover.id,
       }),
       'PROJECT_HANDOVER_LOCKED',
@@ -630,7 +696,7 @@ suite('Wave 42B Slice 1 (#12670): punch list, site verification photos & client 
     // Now owner verifies critical punch item PL-001 -> locked against edits/deletes/photo attach!
     const verifiedCrit = zProjectPunchItemMutateResult.parse(
       await exec<ProjectPunchItemMutateResult>(orgId, owner.userId, 'projects.punch_item.transition', {
-        projectId: project.id,
+        projectId: project.projectId,
         punchItemId: updatedCrit.item.id,
         status: 'verified',
       }),
@@ -643,7 +709,7 @@ suite('Wave 42B Slice 1 (#12670): punch list, site verification photos & client 
 
     await expectErrorCode(
       exec(orgId, owner.userId, 'projects.punch_item.update', {
-        projectId: project.id,
+        projectId: project.projectId,
         punchItemId: verifiedCrit.item.id,
         title: 'Cannot edit verified',
       }),
@@ -651,7 +717,7 @@ suite('Wave 42B Slice 1 (#12670): punch list, site verification photos & client 
     );
     await expectErrorCode(
       exec(orgId, owner.userId, 'projects.punch_item.delete', {
-        projectId: project.id,
+        projectId: project.projectId,
         punchItemId: verifiedCrit.item.id,
       }),
       'PROJECT_PUNCH_ITEM_LOCKED',
@@ -660,22 +726,22 @@ suite('Wave 42B Slice 1 (#12670): punch list, site verification photos & client 
     // Member cannot reopen verified item.
     await expectErrorCode(
       exec(orgId, member.userId, 'projects.punch_item.transition', {
-        projectId: project.id,
+        projectId: project.projectId,
         punchItemId: verifiedCrit.item.id,
         status: 'open',
       }),
       'FORBIDDEN',
     );
 
-    // Owner creates HO-002 (portalVisible=true), marks ready without needing open-critical ack, and signs it.
+    // Owner creates HO-002 (portalVisible=true) and marks ready while 0 critical snags are open.
     const ho2 = zProjectHandoverMutateResult.parse(
       await exec<ProjectHandoverMutateResult>(orgId, owner.userId, 'projects.handover.create', {
-        projectId: project.id,
-        title: 'Final Villa Handover Minh Nguyen',
+        projectId: project.projectId,
+        title: 'Final Villa Handover minh.nguyen@example.com',
         handoverDate: '2026-12-26',
         scopeSummary: 'All critical snags verified and closed.',
         clientName: 'Le Thi Bich',
-        clientContact: 'secret-handover-phone-0988111222',
+        clientContact: 'secret-handover-contact@example.com',
         portalVisible: true,
       }),
     );
@@ -683,16 +749,38 @@ suite('Wave 42B Slice 1 (#12670): punch list, site verification photos & client 
 
     const ho2Ready = zProjectHandoverMutateResult.parse(
       await exec<ProjectHandoverMutateResult>(orgId, owner.userId, 'projects.handover.mark_ready', {
-        projectId: project.id,
+        projectId: project.projectId,
         handoverId: ho2.handover.id,
       }),
     );
     expect(ho2Ready.handover.status).toBe('ready');
     expect(ho2Ready.handover.openCriticalAcknowledged).toBe(false);
 
+    // Regression: if a new critical punch item is opened AFTER mark_ready while openCriticalAcknowledged=false,
+    // sign MUST reject with PROJECT_HANDOVER_OPEN_CRITICAL_PUNCH_ITEMS until resolved.
+    const lateCrit = zProjectPunchItemMutateResult.parse(
+      await exec<ProjectPunchItemMutateResult>(orgId, member.userId, 'projects.punch_item.create', {
+        projectId: project.projectId,
+        title: 'Late critical defect found before sign-off',
+        severity: 'critical',
+      }),
+    );
+    await expectErrorCode(
+      exec(orgId, owner.userId, 'projects.handover.sign', {
+        projectId: project.projectId,
+        handoverId: ho2.handover.id,
+        signedByClientName: 'Le Thi Bich (Client Director)',
+      }),
+      'PROJECT_HANDOVER_OPEN_CRITICAL_PUNCH_ITEMS',
+    );
+    await exec(orgId, owner.userId, 'projects.punch_item.delete', {
+      projectId: project.projectId,
+      punchItemId: lateCrit.item.id,
+    });
+
     const ho2Signed = zProjectHandoverMutateResult.parse(
       await exec<ProjectHandoverMutateResult>(orgId, owner.userId, 'projects.handover.sign', {
-        projectId: project.id,
+        projectId: project.projectId,
         handoverId: ho2.handover.id,
         signedByClientName: 'Le Thi Bich (Client Director)',
       }),
@@ -703,38 +791,56 @@ suite('Wave 42B Slice 1 (#12670): punch list, site verification photos & client 
 
     // Signed handover is STRICTLY IMMUTABLE across update, void, delete, mark_ready, sign.
     for (const [cmd, payload] of [
-      ['projects.handover.update', { projectId: project.id, handoverId: ho2.handover.id, title: 'Tamper' }],
-      ['projects.handover.void', { projectId: project.id, handoverId: ho2.handover.id }],
-      ['projects.handover.delete', { projectId: project.id, handoverId: ho2.handover.id }],
-      ['projects.handover.mark_ready', { projectId: project.id, handoverId: ho2.handover.id }],
+      ['projects.handover.update', { projectId: project.projectId, handoverId: ho2.handover.id, title: 'Tamper' }],
+      ['projects.handover.void', { projectId: project.projectId, handoverId: ho2.handover.id }],
+      ['projects.handover.delete', { projectId: project.projectId, handoverId: ho2.handover.id }],
+      ['projects.handover.mark_ready', { projectId: project.projectId, handoverId: ho2.handover.id }],
       [
         'projects.handover.sign',
-        { projectId: project.id, handoverId: ho2.handover.id, signedByClientName: 'Other' },
+        { projectId: project.projectId, handoverId: ho2.handover.id, signedByClientName: 'Other' },
       ],
     ] as const) {
       await expectErrorCode(exec(orgId, owner.userId, cmd, payload), 'PROJECT_HANDOVER_SIGNED_IMMUTABLE');
     }
 
+    // Security regression: setting custom GUC ludy.org_purge CANNOT bypass project_handovers_signed_immutable!
+    await expect(
+      withAdmin(async (c) => {
+        await c.query('BEGIN');
+        try {
+          await c.query(`SELECT set_config('ludy.org_purge', $1, true)`, [orgId]);
+          await c.query(`DELETE FROM ludy_projects.project_handovers WHERE org_id = $1 AND id = $2`, [
+            orgId,
+            ho2.handover.id,
+          ]);
+          await c.query('COMMIT');
+        } catch (err) {
+          await c.query('ROLLBACK');
+          throw err;
+        }
+      }),
+    ).rejects.toThrow(/PROJECT_HANDOVER_SIGNED_IMMUTABLE/);
+
     // Create a hidden ready handover (portalVisible=false) and a draft handover (portalVisible=true)
     // plus a disposable draft handover to verify draft delete.
     const ho3Hidden = zProjectHandoverMutateResult.parse(
       await exec<ProjectHandoverMutateResult>(orgId, owner.userId, 'projects.handover.create', {
-        projectId: project.id,
-        title: 'Internal Draft For Minh Nguyen',
+        projectId: project.projectId,
+        title: 'Internal Draft For minh.nguyen@example.com',
         handoverDate: '2026-12-27',
-        clientName: 'Minh Nguyen',
+        clientName: 'minh.nguyen@example.com',
         clientContact: 'hidden-contact@example.com',
         portalVisible: false,
       }),
     );
     await exec<ProjectHandoverMutateResult>(orgId, owner.userId, 'projects.handover.mark_ready', {
-      projectId: project.id,
+      projectId: project.projectId,
       handoverId: ho3Hidden.handover.id,
     });
 
     const ho4Draft = zProjectHandoverMutateResult.parse(
       await exec<ProjectHandoverMutateResult>(orgId, owner.userId, 'projects.handover.create', {
-        projectId: project.id,
+        projectId: project.projectId,
         title: 'Draft Portal Handover Not Ready',
         handoverDate: '2026-12-28',
         portalVisible: true,
@@ -743,14 +849,14 @@ suite('Wave 42B Slice 1 (#12670): punch list, site verification photos & client 
 
     const ho5ToDelete = zProjectHandoverMutateResult.parse(
       await exec<ProjectHandoverMutateResult>(orgId, owner.userId, 'projects.handover.create', {
-        projectId: project.id,
+        projectId: project.projectId,
         title: 'Disposable Draft',
         handoverDate: '2026-12-29',
       }),
     );
     const ho5Deleted = zProjectHandoverDeleteResult.parse(
       await exec<ProjectHandoverDeleteResult>(orgId, owner.userId, 'projects.handover.delete', {
-        projectId: project.id,
+        projectId: project.projectId,
         handoverId: ho5ToDelete.handover.id,
       }),
     );
@@ -759,14 +865,14 @@ suite('Wave 42B Slice 1 (#12670): punch list, site verification photos & client 
     // Handover list & get queries.
     const hoList = zProjectHandoverListResult.parse(
       await query<ProjectHandoverListResult>(orgId, viewer.userId, 'projects.handover.list', {
-        projectId: project.id,
+        projectId: project.projectId,
       }),
     );
     expect(hoList.items.map((h) => h.handoverNumber)).toEqual(['HO-004', 'HO-003', 'HO-002', 'HO-001']);
 
     const hoDetail = zProjectHandoverDetail.parse(
       await query<ProjectHandoverDetail>(orgId, viewer.userId, 'projects.handover.get', {
-        projectId: project.id,
+        projectId: project.projectId,
         handoverId: ho2.handover.id,
       }),
     );
@@ -774,25 +880,25 @@ suite('Wave 42B Slice 1 (#12670): punch list, site verification photos & client 
 
     // Cross-org isolation: outsider cannot list/read/mutate orgId's punch items or handovers.
     await expectErrorCode(
-      query(otherOrgId, outsider.userId, 'projects.punch_item.list', { projectId: project.id }),
+      query(otherOrgId, outsider.userId, 'projects.punch_item.list', { projectId: project.projectId }),
       'PROJECT_NOT_FOUND',
     );
     await expectErrorCode(
       query(otherOrgId, outsider.userId, 'projects.handover.get', {
-        projectId: project.id,
+        projectId: project.projectId,
         handoverId: ho2.handover.id,
       }),
       'PROJECT_NOT_FOUND',
     );
     await expectErrorCode(
       exec(otherOrgId, outsider.userId, 'projects.handover.create', {
-        projectId: project.id,
+        projectId: project.projectId,
         title: 'Cross org inject',
         handoverDate: '2026-12-25',
       }),
       'PROJECT_NOT_FOUND',
     );
-    expect(otherProject.id).not.toBe(project.id);
+    expect(otherProject.projectId).not.toBe(project.projectId);
 
     // -----------------------------------------------------------------------
     // 4. Client Portal Read-Only Handover Visibility (portal_link_open_v2)
@@ -802,7 +908,7 @@ suite('Wave 42B Slice 1 (#12670): punch list, site verification photos & client 
       owner.userId,
       'projects.portal.link.create',
       {
-        projectId: project.id,
+        projectId: project.projectId,
         label: 'Client Handover Portal',
         expiryDays: 30,
       },
@@ -837,7 +943,7 @@ suite('Wave 42B Slice 1 (#12670): punch list, site verification photos & client 
       });
 
       const serialized = JSON.stringify(parsedPortal);
-      expect(serialized).not.toContain('secret-handover-phone-0988111222');
+      expect(serialized).not.toContain('secret-handover-contact@example.com');
       expect(serialized).not.toContain('hidden-contact@example.com');
       expect(serialized).not.toContain('clientContact');
       expect(serialized).not.toContain('signEnvelopeId');
@@ -850,7 +956,7 @@ suite('Wave 42B Slice 1 (#12670): punch list, site verification photos & client 
     // -----------------------------------------------------------------------
     await rt.execute(
       'kernel.personal_data.erase',
-      { query: 'Minh Nguyen' },
+      { value: 'minh.nguyen@example.com' },
       { actor: asMfa(owner.userId), orgId, idempotencyKey: randomUUID() },
     );
 
@@ -858,33 +964,33 @@ suite('Wave 42B Slice 1 (#12670): punch list, site verification photos & client 
       orgId,
       owner.userId,
       'projects.punch_item.get',
-      { projectId: project.id, punchItemId: minorCreated.item.id },
+      { projectId: project.projectId, punchItemId: minorCreated.item.id },
     );
-    expect(afterEraseMinor.item.title).not.toContain('Minh Nguyen');
+    expect(afterEraseMinor.item.title).not.toContain('minh.nguyen@example.com');
 
     const afterEraseHiddenHo = await query<ProjectHandoverDetail>(
       orgId,
       owner.userId,
       'projects.handover.get',
-      { projectId: project.id, handoverId: ho3Hidden.handover.id },
+      { projectId: project.projectId, handoverId: ho3Hidden.handover.id },
     );
-    expect(afterEraseHiddenHo.handover.title).not.toContain('Minh Nguyen');
-    expect(afterEraseHiddenHo.handover.clientName).not.toContain('Minh Nguyen');
+    expect(afterEraseHiddenHo.handover.title).not.toContain('minh.nguyen@example.com');
+    expect(afterEraseHiddenHo.handover.clientName).not.toContain('minh.nguyen@example.com');
 
-    // Signed handover HO-002 stays strictly immutable even though its title contained "Minh Nguyen".
+    // Signed handover HO-002 stays strictly immutable even though its title contained the email.
     const afterEraseSignedHo = await query<ProjectHandoverDetail>(
       orgId,
       owner.userId,
       'projects.handover.get',
-      { projectId: project.id, handoverId: ho2.handover.id },
+      { projectId: project.projectId, handoverId: ho2.handover.id },
     );
-    expect(afterEraseSignedHo.handover.title).toContain('Minh Nguyen');
+    expect(afterEraseSignedHo.handover.title).toContain('minh.nguyen@example.com');
     expect(afterEraseSignedHo.handover.status).toBe('signed');
 
     // Deleting a non-verified punch item succeeds and returns summary.
     const minorDeleted = zProjectPunchItemDeleteResult.parse(
       await exec<ProjectPunchItemDeleteResult>(orgId, owner.userId, 'projects.punch_item.delete', {
-        projectId: project.id,
+        projectId: project.projectId,
         punchItemId: minorCreated.item.id,
       }),
     );
@@ -894,17 +1000,17 @@ suite('Wave 42B Slice 1 (#12670): punch list, site verification photos & client 
     // -----------------------------------------------------------------------
     // 6. Archived Project Guard
     // -----------------------------------------------------------------------
-    await exec(orgId, owner.userId, 'projects.project.archive', { projectId: project.id });
+    await exec(orgId, owner.userId, 'projects.project.archive', { projectId: project.projectId });
     await expectErrorCode(
       exec(orgId, owner.userId, 'projects.punch_item.create', {
-        projectId: project.id,
+        projectId: project.projectId,
         title: 'Blocked on archived project',
       }),
       'PROJECT_ARCHIVED',
     );
     await expectErrorCode(
       exec(orgId, owner.userId, 'projects.handover.create', {
-        projectId: project.id,
+        projectId: project.projectId,
         title: 'Blocked handover on archived project',
         handoverDate: '2026-12-30',
       }),
@@ -917,23 +1023,56 @@ suite('Wave 42B Slice 1 (#12670): punch list, site verification photos & client 
     // -----------------------------------------------------------------------
     // 7. org_purge deletes ALL 3 tables (including signed handovers) and collects photo blob_keys
     // -----------------------------------------------------------------------
-    const purgeResult = await withAdmin(async (c) => {
+    const dayMs = 24 * 60 * 60 * 1000;
+    await withAdmin(async (c) => {
       await c.query('BEGIN');
-      try {
-        await c.query(`SELECT set_config('app.org_id', $1, true)`, [orgId]);
-        await c.query(`SELECT set_config('app.actor_type', 'system', true)`);
-        const res = await c.query<{ outcome: string; counts: Record<string, number>; blob_keys: string[] }>(
-          `SELECT outcome, counts, blob_keys FROM ludy_kernel.org_purge(0)`,
+      await c.query('SET LOCAL session_replication_role = replica');
+      await c.query(`UPDATE ludy_kernel.tenant SET status = 'offboarding' WHERE org_id = $1`, [orgId]);
+      await c.query('COMMIT');
+
+      for (const [command, actorType, actorId, daysAgo, detail] of [
+        ['kernel.org.offboard', 'user', owner.userId, 40, {}],
+        ['kernel.org.export.record', 'system', null, 35, { format: 'crove.org-export.v2' }],
+      ] as const) {
+        await c.query(
+          `INSERT INTO ludy_kernel.audit_event (org_id, occurred_at, actor_type, actor_id, command, command_id, outcome, input_sha256, detail)
+           VALUES ($1, $2, $3, $4, $5, $6, 'ok', $7, $8)`,
+          [
+            orgId,
+            new Date(Date.now() - daysAgo * dayMs),
+            actorType,
+            actorId,
+            command,
+            randomUUID(),
+            '0'.repeat(64),
+            JSON.stringify(detail),
+          ],
         );
-        await c.query('COMMIT');
-        return res.rows[0]!;
-      } catch (err) {
-        await c.query('ROLLBACK');
-        throw err;
       }
     });
 
-    expect(purgeResult.outcome).toBe('purged');
+    const workerClient = await workerPool!.connect();
+    let purgeResult: { outcome: string; deleted: Record<string, number>; blob_keys: string[] };
+    try {
+      await workerClient.query('BEGIN');
+      try {
+        await workerClient.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [orgId]);
+        const res = await workerClient.query<{
+          outcome: string;
+          deleted: Record<string, number>;
+          blob_keys: string[];
+        }>(`SELECT outcome, deleted, blob_keys FROM ludy_kernel.org_purge(30)`);
+        await workerClient.query('COMMIT');
+        purgeResult = res.rows[0]!;
+      } catch (err) {
+        await workerClient.query('ROLLBACK');
+        throw err;
+      }
+    } finally {
+      workerClient.release();
+    }
+
+    expect(purgeResult.outcome).toBe('ok');
     expect(purgeResult.blob_keys).toContain(verifyStorageKey);
 
     const remaining = await withAdmin((c) =>

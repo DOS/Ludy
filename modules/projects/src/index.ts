@@ -289,9 +289,11 @@ import {
   projectPunchItemList,
   projectPunchItemPhotoAttach,
   projectPunchItemPhotoDelete,
+  projectPunchItemPhotoDownloadMeta,
   projectPunchItemTransition,
   projectPunchItemUpdate,
   projectPunchListSummary,
+  type ProjectPunchItemPhotoDownloadMeta,
 } from './punch-handover.ts';
 export {
   loadProjectPunchListSummary,
@@ -311,9 +313,11 @@ export {
   projectPunchItemList,
   projectPunchItemPhotoAttach,
   projectPunchItemPhotoDelete,
+  projectPunchItemPhotoDownloadMeta,
   projectPunchItemTransition,
   projectPunchItemUpdate,
   projectPunchListSummary,
+  type ProjectPunchItemPhotoDownloadMeta,
 };
 import {
   projectProofAdvisorCommands,

@@ -556,12 +556,14 @@ AS $$
 BEGIN
   IF OLD.status = 'signed' THEN
     IF TG_OP = 'DELETE'
-       AND (
-         NULLIF(pg_catalog.current_setting('ludy.org_purge', true), '') = OLD.org_id::text
-         OR (
-           ludy_kernel.ctx_actor_type() = 'system'
-           AND pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER')
-         )
+       AND pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER')
+       AND ludy_kernel.ctx_actor_type() = 'system'
+       AND ludy_kernel.ctx_org_id() = OLD.org_id
+       AND EXISTS (
+         SELECT 1
+         FROM ludy_kernel.tenant t
+         WHERE t.org_id = OLD.org_id
+           AND t.status = 'offboarding'
        )
     THEN
       RETURN OLD;

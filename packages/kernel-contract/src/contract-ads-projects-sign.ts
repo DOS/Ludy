@@ -93,10 +93,8 @@ import {
   zProjectPunchItemListInput,
   zProjectPunchItemListResult,
   zProjectPunchItemMutateResult,
-  zProjectPunchItemPhotoAttachInput,
   zProjectPunchItemPhotoDeleteInput,
   zProjectPunchItemPhotoDeleteResult,
-  zProjectPunchItemPhotoMutateResult,
   zProjectPunchItemTransitionInput,
   zProjectPunchItemUpdateInput,
   zProjectPunchListSummaryInput,
@@ -2729,9 +2727,6 @@ export const projectsContract = {
     delete: oc
       .input(zProjectPunchItemDeleteInput.extend({ idempotencyKey: zId }))
       .output(zProjectPunchItemDeleteResult),
-    attachPhoto: oc
-      .input(zProjectPunchItemPhotoAttachInput.extend({ idempotencyKey: zId }))
-      .output(zProjectPunchItemPhotoMutateResult),
     deletePhoto: oc
       .input(zProjectPunchItemPhotoDeleteInput.extend({ idempotencyKey: zId }))
       .output(zProjectPunchItemPhotoDeleteResult),

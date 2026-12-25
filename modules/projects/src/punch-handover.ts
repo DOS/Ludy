@@ -23,6 +23,7 @@ import {
   zProjectPunchItemListInput,
   zProjectPunchItemPhotoAttachInput,
   zProjectPunchItemPhotoDeleteInput,
+  zProjectPunchItemPhotoDownloadMetaInput,
   zProjectPunchItemTransitionInput,
   zProjectPunchItemUpdateInput,
   zProjectPunchListSummaryInput,
@@ -276,17 +277,17 @@ async function nextAutoCode(
   const { rows } =
     table === 'project_punch_items'
       ? await sql<{ max_no: string | null }>`
-          SELECT MAX(substring(code FROM '^PL-([0-9]+)$')::integer)::text AS max_no
+          SELECT MAX(substring(code FROM '^PL-([0-9]{1,9})$')::integer)::text AS max_no
           FROM ludy_projects.project_punch_items
           WHERE org_id = ${orgId}::uuid
             AND project_id = ${projectId}::uuid
-            AND code ~ '^PL-[0-9]+$'`.execute(trx)
+            AND code ~ '^PL-[0-9]{1,9}$'`.execute(trx)
       : await sql<{ max_no: string | null }>`
-          SELECT MAX(substring(handover_number FROM '^HO-([0-9]+)$')::integer)::text AS max_no
+          SELECT MAX(substring(handover_number FROM '^HO-([0-9]{1,9})$')::integer)::text AS max_no
           FROM ludy_projects.project_handovers
           WHERE org_id = ${orgId}::uuid
             AND project_id = ${projectId}::uuid
-            AND handover_number ~ '^HO-[0-9]+$'`.execute(trx);
+            AND handover_number ~ '^HO-[0-9]{1,9}$'`.execute(trx);
   const next = Number(rows[0]?.max_no ?? 0) + 1;
   return `${prefix}-${String(next).padStart(3, '0')}`;
 }
@@ -716,10 +717,82 @@ export const projectPunchItemGet = defineQuery({
         : Promise.resolve(new Map<string, SubcontractBrief>()),
     ]);
 
+    const canManage =
+      canManageProject(ctx.role, userId, project.owner_user_id) && project.status !== 'archived';
+    const canEdit =
+      project.status !== 'archived' &&
+      ctx.role !== 'viewer' &&
+      row.status !== 'verified' &&
+      row.status !== 'waived';
+
     return {
       item: hydratePunchItem(row, photoRows.length, profiles, subcontracts),
       photos: photoRows.map((p) => hydratePunchPhoto(p, profiles)),
-      canManage: canManageProject(ctx.role, userId, project.owner_user_id) && project.status !== 'archived',
+      canEdit,
+      canManage,
+    };
+  },
+});
+
+export interface ProjectPunchItemPhotoDownloadMeta {
+  photoId: string;
+  projectId: string;
+  punchItemId: string;
+  filename: string;
+  contentType: ProjectPunchItemPhotoAllowedMime;
+  sizeBytes: number;
+  sha256: string;
+  storageKey: string;
+}
+
+export const projectPunchItemPhotoDownloadMeta = defineQuery({
+  name: 'projects.punch_item.photo_download_meta',
+  input: zProjectPunchItemPhotoDownloadMetaInput,
+  access: READERS,
+  handler: async (ctx, input): Promise<ProjectPunchItemPhotoDownloadMeta> => {
+    userOf(ctx.actor);
+    const row = (await ctx.trx
+      .selectFrom('ludy_projects.project_punch_item_photos')
+      .select([
+        'id',
+        'project_id',
+        'punch_item_id',
+        'filename',
+        'content_type',
+        'size_bytes',
+        'sha256',
+        'storage_key',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.photoId)
+      .executeTakeFirst()) as
+      | {
+          id: string;
+          project_id: string;
+          punch_item_id: string;
+          filename: string;
+          content_type: ProjectPunchItemPhotoAllowedMime | null;
+          size_bytes: string | number | null;
+          sha256: string | null;
+          storage_key: string;
+        }
+      | undefined;
+    if (!row || !row.content_type || row.size_bytes === null || !row.sha256) {
+      throw punchPhotoNotFound();
+    }
+
+    // Ensure caller can view the parent project (enforces non-template and visibility).
+    await loadProject(ctx.trx, ctx.orgId, row.project_id, false);
+
+    return {
+      photoId: row.id,
+      projectId: row.project_id,
+      punchItemId: row.punch_item_id,
+      filename: row.filename || 'anh-nghiem-thu.jpg',
+      contentType: row.content_type,
+      sizeBytes: Number(row.size_bytes),
+      sha256: row.sha256,
+      storageKey: row.storage_key,
     };
   },
 });
@@ -1236,25 +1309,33 @@ export const projectPunchItemPhotoAttach = defineCommand({
       );
     }
 
-    const row = (await ctx.trx
-      .insertInto('ludy_projects.project_punch_item_photos')
-      .values({
-        org_id: ctx.orgId,
-        id: input.photoId,
-        project_id: project.id,
-        punch_item_id: punchItem.id,
-        kind: input.kind,
-        storage_key: expectedKey,
-        caption: input.caption,
-        filename: input.filename,
-        content_type: input.contentType ?? null,
-        size_bytes: input.sizeBytes ?? null,
-        sha256: input.sha256 ?? null,
-        created_by: userId,
-        created_at: ctx.now,
-      })
-      .returning(PHOTO_SELECT_COLS)
-      .executeTakeFirstOrThrow()) as RawPunchPhotoRow;
+    let row: RawPunchPhotoRow;
+    try {
+      row = (await ctx.trx
+        .insertInto('ludy_projects.project_punch_item_photos')
+        .values({
+          org_id: ctx.orgId,
+          id: input.photoId,
+          project_id: project.id,
+          punch_item_id: punchItem.id,
+          kind: input.kind,
+          storage_key: expectedKey,
+          caption: input.caption,
+          filename: input.filename,
+          content_type: input.contentType ?? null,
+          size_bytes: input.sizeBytes ?? null,
+          sha256: input.sha256 ?? null,
+          created_by: userId,
+          created_at: ctx.now,
+        })
+        .returning(PHOTO_SELECT_COLS)
+        .executeTakeFirstOrThrow()) as RawPunchPhotoRow;
+    } catch (error) {
+      if (isPgErrorCode(error, '23505')) {
+        throw new DomainError('CONFLICT', 409, 'Ảnh nghiệm thu đã tồn tại');
+      }
+      throw error;
+    }
 
     await ctx.trx
       .updateTable('ludy_projects.project_punch_items')
@@ -1810,7 +1891,7 @@ export const projectHandoverSign = defineCommand({
   target: projectTarget,
   handler: async (ctx, input): Promise<ProjectHandoverMutateResult> => {
     const userId = userOf(ctx.actor);
-    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, 'share');
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, true);
     assertCanManage(ctx, project, userId);
     assertNotArchived(project);
 
@@ -1841,9 +1922,18 @@ export const projectHandoverSign = defineCommand({
       );
     }
 
-    if (input.signEnvelopeId !== undefined) {
-      await validateOptionalSignEnvelope(ctx, project, input.signEnvelopeId);
+    const punchSummary = await loadProjectPunchListSummary(ctx.trx, ctx.orgId, project.id, ctx.now);
+    if (punchSummary.openCriticalCount > 0 && !existing.open_critical_acknowledged) {
+      throw new DomainError(
+        'PROJECT_HANDOVER_OPEN_CRITICAL_PUNCH_ITEMS',
+        409,
+        `Dự án vẫn còn ${punchSummary.openCriticalCount} lỗi nghiêm trọng chưa được nghiệm thu hoặc xác nhận bỏ qua trước khi ký bàn giao`,
+      );
     }
+
+    const effectiveSignEnvelopeId =
+      input.signEnvelopeId !== undefined ? input.signEnvelopeId : existing.sign_envelope_id;
+    await validateOptionalSignEnvelope(ctx, project, effectiveSignEnvelopeId);
 
     const updated = (await ctx.trx
       .updateTable('ludy_projects.project_handovers')
@@ -1861,10 +1951,7 @@ export const projectHandoverSign = defineCommand({
       .returning(HANDOVER_SELECT_COLS)
       .executeTakeFirstOrThrow()) as RawHandoverRow;
 
-    const [profiles, punchSummary] = await Promise.all([
-      memberProfilesMap(ctx.trx, [updated.created_by]),
-      loadProjectPunchListSummary(ctx.trx, ctx.orgId, project.id, ctx.now),
-    ]);
+    const profiles = await memberProfilesMap(ctx.trx, [updated.created_by]);
 
     ctx.audit({
       projectId: project.id,
@@ -2059,6 +2146,7 @@ export const projectPunchHandoverCommands = [
 export const projectPunchHandoverQueries = [
   projectPunchItemList,
   projectPunchItemGet,
+  projectPunchItemPhotoDownloadMeta,
   projectPunchListSummary,
   projectHandoverList,
   projectHandoverGet,

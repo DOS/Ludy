@@ -763,7 +763,9 @@ describe('route enumeration with an extension token (#2582)', () => {
       ['POST', '/api/rpc/projects/materialReceipts/update'],
       ['POST', '/api/rpc/projects/materialReceipts/delete'],
       ['POST', '/api/rpc/projects/materialReceipts/decide'],
-      // Projects Punch List, Site Verification Photos & Client Handover Sign-Off (Wave 42B Slice 1, #12670): authenticated RPCs stay closed to extension tokens.
+      // Projects Punch List, Site Verification Photos & Client Handover Sign-Off (Wave 42B Slice 1, #12670): authenticated photo upload/download and RPCs stay closed to extension tokens.
+      ['POST', `/api/projects/${UUID}/punch-items/${UUID}/photos`],
+      ['GET', `/api/projects/punch-items/photos/${UUID}`],
       ['POST', '/api/rpc/projects/punchItems/list'],
       ['POST', '/api/rpc/projects/punchItems/get'],
       ['POST', '/api/rpc/projects/punchItems/summary'],
@@ -771,7 +773,6 @@ describe('route enumeration with an extension token (#2582)', () => {
       ['POST', '/api/rpc/projects/punchItems/update'],
       ['POST', '/api/rpc/projects/punchItems/transition'],
       ['POST', '/api/rpc/projects/punchItems/delete'],
-      ['POST', '/api/rpc/projects/punchItems/attachPhoto'],
       ['POST', '/api/rpc/projects/punchItems/deletePhoto'],
       ['POST', '/api/rpc/projects/handovers/list'],
       ['POST', '/api/rpc/projects/handovers/get'],

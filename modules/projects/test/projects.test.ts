@@ -817,6 +817,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.proof.revision_download_meta',
       'projects.punch_item.get',
       'projects.punch_item.list',
+      'projects.punch_item.photo_download_meta',
       'projects.punch_item.summary',
       'projects.retainer.advisor_inputs',
       'projects.retainer.month_end_brief_inputs',
