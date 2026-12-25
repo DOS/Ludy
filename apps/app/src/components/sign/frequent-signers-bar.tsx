@@ -10,7 +10,6 @@ import { Label } from '@ludy/ui/components/label';
 import {
   MAX_FREQUENT_SIGNERS,
   SIGNER_ROLE_PRESETS,
-  formatVietnamMst,
   getSignerRolePresetLabel,
   rankFrequentSigners,
   validateVietnamMst,
@@ -183,14 +182,9 @@ export function VietnamMstField({
         aria-describedby={feedbackId}
         className="min-h-11 font-mono text-xs sm:min-h-9"
         onChange={(e) => {
-          const raw = e.target.value;
-          // Preserve invalid non-digit characters so inline validation guidance is shown clearly;
-          // auto-format cleanly once input uses only MST characters (digits, spaces, dots, hyphens).
-          if (/^[\d\s.\u2013\u2014-]*$/.test(raw)) {
-            onChange(formatVietnamMst(raw));
-          } else {
-            onChange(raw);
-          }
+          // Keep raw text during editing so mid-value edits preserve caret position
+          // and overlong pastes are validated instead of silently truncated; format on blur.
+          onChange(e.target.value);
         }}
         onBlur={() => {
           if (validation.valid && value !== validation.normalized) {

@@ -71,7 +71,8 @@ describe('eSign Wave 45C: Vietnam MST formatting and validation (#12611)', () =>
     expect(formatVietnamMst('0123456789001')).toBe('0123456789-001');
     expect(formatVietnamMst('0123456789-001')).toBe('0123456789-001');
     expect(formatVietnamMst('0123456789\u2014002')).toBe('0123456789-002');
-    expect(formatVietnamMst('0123456789001999')).toBe('0123456789-001');
+    // Overlong input is not silently truncated so validation rejects it as invalid_length.
+    expect(formatVietnamMst('0123456789001999')).toBe('0123456789-001999');
   });
 
   it('validates 10-digit and 13-digit Vietnam MSTs and reports structured errors', () => {
@@ -117,6 +118,11 @@ describe('eSign Wave 45C: Vietnam MST formatting and validation (#12611)', () =>
       errorCode: 'invalid_length',
     });
 
+    expect(validateVietnamMst('01234567890019')).toMatchObject({
+      valid: false,
+      errorCode: 'invalid_length',
+    });
+
     expect(validateVietnamMst('0123456789-000')).toMatchObject({
       valid: false,
       errorCode: 'invalid_branch_suffix',
@@ -129,6 +135,10 @@ describe('eSign Wave 45C: Vietnam MST formatting and validation (#12611)', () =>
     expect(appendMstToRoleLabel('', '0123456789001')).toBe('MST 0123456789-001');
     expect(appendMstToRoleLabel('Giám đốc (MST 0123456789)', '0123456789')).toBe(
       'Giám đốc (MST 0123456789)',
+    );
+    // Whole-token match: 10-digit enterprise MST is not treated as duplicate of 13-digit branch MST.
+    expect(appendMstToRoleLabel('Giám đốc (MST 0123456789-001)', '0123456789')).toBe(
+      'Giám đốc (MST 0123456789-001) (MST 0123456789)',
     );
     expect(appendMstToRoleLabel('Kế toán trưởng', '12345')).toBe('Kế toán trưởng');
 
@@ -204,7 +214,7 @@ describe('eSign Wave 45C: Frequent signers ranking and UI (#12611)', () => {
         useCount: 1,
         lastUsedAt: '2026-12-23T10:00:00.000Z',
       },
-      // Duplicate email of Tran Thi Bich adds +2 useCount -> total 5 with newer timestamp than Nguyen Van An
+      // Duplicate email of Tran Thi Bich does NOT inflate count across variant rows (keeps max=3 & newer timestamp).
       {
         key: '8',
         name: 'Tran Thi Bich',
@@ -219,18 +229,26 @@ describe('eSign Wave 45C: Frequent signers ranking and UI (#12611)', () => {
     const top = rankFrequentSigners(candidates);
     expect(top).toHaveLength(MAX_FREQUENT_SIGNERS);
     expect(top.map((item) => item.name)).toEqual([
-      'Tran Thi Bich',
       'Nguyen Van An',
+      'Tran Thi Bich',
       'Le Minh Tuan',
       'Hoang Gia Huy',
       'Pham Quoc Bao',
     ]);
 
+    // Never-signed CRM/team contacts (useCount 0, no lastUsedAt) are excluded.
+    expect(
+      rankFrequentSigners([
+        { key: 'crm-1', name: 'CRM Only', email: 'crm@example.com', source: 'crm' as const },
+        { key: 'team-1', name: 'Team Only', email: 'team@example.com', source: 'team' as const },
+      ]),
+    ).toEqual([]);
+
     expect(rankFrequentSigners([], 5)).toEqual([]);
     expect(rankFrequentSigners(candidates, 0)).toEqual([]);
   });
 
-  it('preserves lastUsedAt and accumulates useCount in mergeSignerDirectoryOptions', () => {
+  it('preserves newest lastUsedAt without inflating useCount across duplicate past rows', () => {
     const merged = mergeSignerDirectoryOptions([
       {
         name: 'Nguyen Van An',
@@ -251,7 +269,7 @@ describe('eSign Wave 45C: Frequent signers ranking and UI (#12611)', () => {
       name: 'Nguyen Van An',
       email: 'an@example.com',
       phone: '0900000001',
-      useCount: 2,
+      useCount: 1,
       lastUsedAt: '2026-12-24T12:00:00.000Z',
     });
   });
@@ -272,7 +290,7 @@ describe('eSign Wave 45C: Frequent signers ranking and UI (#12611)', () => {
       'vi',
     );
     expect(viHtml).toContain('data-testid="frequent-signers-bar"');
-    expect(viHtml).toContain('Người ký thường xuyên');
+    expect(viHtml).toContain('Người ký gần đây');
     expect(viHtml).toContain('min-h-11');
     expect(viHtml).toContain('data-testid="frequent-signer-chip-0"');
     expect(viHtml).toContain('data-testid="frequent-signer-chip-4"');
@@ -344,6 +362,13 @@ describe('eSign Wave 45C: Frequent signers ranking and UI (#12611)', () => {
     );
     expect(invalidBranchHtml).toContain('data-testid="signer-vietnam-mst-error"');
     expect(invalidBranchHtml).toContain('001 and 999');
+
+    const overlongHtml = renderWithIntl(
+      createElement(VietnamMstField, { value: '01234567890019', onChange: () => {} }),
+      'en',
+    );
+    expect(overlongHtml).toContain('data-testid="signer-vietnam-mst-error"');
+    expect(overlongHtml).toContain('aria-invalid="true"');
   });
 
   it('integrates FrequentSignersBar, role presets, and MST field into SignerPanel draft form', () => {

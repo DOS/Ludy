@@ -151,7 +151,7 @@ export function mergeSignerDirectoryOptions(
       if (existing) {
         const mergedPhone = existing.phone ?? phone;
         const mergedLastUsedAt = pickNewerTimestamp(existing.lastUsedAt, lastUsedAt);
-        const mergedUseCount = (existing.useCount ?? 0) + countIncrement;
+        const mergedUseCount = Math.max(existing.useCount ?? 0, countIncrement);
         const upgradeToTeam = source === 'team' && existing.source !== 'team';
         if (
           mergedPhone !== existing.phone ||

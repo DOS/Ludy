@@ -63,14 +63,14 @@ function sanitizeMstRaw(raw: string | null | undefined): string {
 }
 
 /**
- * Formats a Vietnam tax code (MST) as the user types or pastes:
+ * Formats a Vietnam tax code (MST) cleanly without silently truncating overlong input:
  * - up to 10 digits -> `0123456789`
- * - 11..13 digits -> `0123456789-001` (capped at 13 digits)
+ * - 11+ digits -> `0123456789-<rest>` (overlong inputs stay >13 digits so validation rejects them)
  */
 export function formatVietnamMst(raw: string | null | undefined): string {
   const cleaned = sanitizeMstRaw(raw);
   if (!cleaned) return '';
-  const digits = cleaned.replace(/\D/g, '').slice(0, VIETNAM_MST_MAX_DIGITS);
+  const digits = cleaned.replace(/\D/g, '');
   if (digits.length <= VIETNAM_MST_BASE_DIGITS) {
     return digits;
   }
@@ -146,6 +146,12 @@ export function validateVietnamMst(raw: string | null | undefined): VietnamMstVa
   };
 }
 
+function containsExactMstToken(text: string, normalizedMst: string): boolean {
+  const escaped = normalizedMst.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const pattern = new RegExp(`(?<![\\d-])${escaped}(?![\\d-])`);
+  return pattern.test(text);
+}
+
 /**
  * Appends a validated MST cleanly to a signer role label without duplicating it
  * and while staying within the 100-character API limit.
@@ -163,7 +169,7 @@ export function appendMstToRoleLabel(
   if (!baseLabel) {
     return mstTag;
   }
-  if (baseLabel.includes(validation.normalized)) {
+  if (containsExactMstToken(baseLabel, validation.normalized)) {
     return baseLabel.slice(0, SIGNER_ROLE_LABEL_MAX_CHARS);
   }
   const suffix = ` (${mstTag})`;
@@ -209,7 +215,9 @@ function normalizeCandidateIdentity(candidate: FrequentSignerCandidate): string 
 }
 
 /**
- * Ranks and returns up to `limit` (capped at 5) most frequent recent signers.
+ * Ranks and returns up to `limit` (capped at 5) recent/frequent signers.
+ * Excludes contacts that have never signed (useCount === 0 and no valid lastUsedAt).
+ * Deduplicates by identity without inflating counts across variant rows.
  * Ordering is 100% deterministic:
  * 1. Higher useCount (past signers default to 1, others to 0 when omitted)
  * 2. More recent valid `lastUsedAt` timestamp
@@ -248,6 +256,10 @@ export function rankFrequentSigners<T extends FrequentSignerCandidate>(
     const baseCount = explicitCount ?? (candidate.source === 'past' ? 1 : 0);
     const lastUsedMs = parseTimestampMs(candidate.lastUsedAt);
 
+    if (baseCount === 0 && lastUsedMs === 0) {
+      continue;
+    }
+
     const existing = merged.get(identity);
     if (!existing) {
       merged.set(identity, {
@@ -260,11 +272,13 @@ export function rankFrequentSigners<T extends FrequentSignerCandidate>(
       continue;
     }
 
-    const nextCount = existing.useCount + baseCount;
+    const nextCount = Math.max(existing.useCount, baseCount);
     const nextLastUsedMs = Math.max(existing.lastUsedMs, lastUsedMs);
     const nextSourceRank = Math.max(existing.sourceRank, sourceRank);
     const preferredItem =
-      lastUsedMs > existing.lastUsedMs || (lastUsedMs === existing.lastUsedMs && sourceRank > existing.sourceRank)
+      baseCount > existing.useCount ||
+      (baseCount === existing.useCount && lastUsedMs > existing.lastUsedMs) ||
+      (baseCount === existing.useCount && lastUsedMs === existing.lastUsedMs && sourceRank > existing.sourceRank)
         ? candidate
         : existing.item;
 
