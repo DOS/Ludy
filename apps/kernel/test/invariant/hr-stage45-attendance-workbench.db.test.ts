@@ -952,19 +952,21 @@ suite('Stage 45 S45-5 Time, OT & Pre-Payroll Freeze Workbench Security Invariant
     expect(otherRead.counts.total).toBe(0);
     expectWithout(otherRead, [...ALL_CONTENT, ...otherIds]);
 
-    await expectRefused(other.workbench(other.owner, { month: t.month, legalEntityId: t.mainEntity }));
-    await expectRefused(other.workbench(other.owner, { month: t.month, departmentId: t.deptA }));
+    await expectRefused(other.workbench(other.owner, { month: t.month, legalEntityId: t.mainEntity }), [422]);
+    await expectRefused(other.workbench(other.owner, { month: t.month, departmentId: t.deptA }), [404]);
     await expectRefused(
       other.query(other.owner, 'hr.attendance.exception_workbench.ai_status', {
         month: t.month,
         legalEntityId: t.mainEntity,
       }),
+      [422],
     );
     await expectRefused(
       other.query(other.owner, 'hr.attendance.exception_workbench.ai_status', {
         month: t.month,
         requiredDepartmentIds: [t.deptA],
       }),
+      [403],
     );
     await expectRefused(
       other.query(other.owner, 'hr.attendance.exception_workbench.brief_read', {
@@ -972,11 +974,13 @@ suite('Stage 45 S45-5 Time, OT & Pre-Payroll Freeze Workbench Security Invariant
         legalEntityId: t.mainEntity,
         lang: 'vi',
       }),
+      [422],
     );
     await expectRefused(
       other.brief(other.owner, { month: t.month, legalEntityId: t.mainEntity, lang: 'vi' }),
+      [422],
     );
-    await expectRefused(other.workbench(t.owner, { month: t.month }));
+    await expectRefused(other.workbench(t.owner, { month: t.month }), [403]);
 
     const otherBatch = await other.exec<HrAttendanceExceptionWorkbenchBatchApproveCleanResult>(
       other.owner,
@@ -1021,8 +1025,14 @@ suite('Stage 45 S45-5 Time, OT & Pre-Payroll Freeze Workbench Security Invariant
       t.ot.a2,
     ];
     const fullWatches = await t.watches(t.admin, `${t.month}-20T09:00:00Z`);
-    const fullExcCount = fullWatches.find((w) => w.id === 'hr-attendance-exceptions-pending')!.count;
-    const fullFreezeCount = fullWatches.find((w) => w.id === 'hr-attendance-pre-payroll-unfrozen')!.count;
+    const fullExcCount = fullWatches.find((w) => w.id === 'hr-attendance-exceptions-pending')?.count;
+    const fullFreezeCount = fullWatches.find((w) => w.id === 'hr-attendance-pre-payroll-unfrozen')?.count;
+    expect(typeof fullExcCount).toBe('number');
+    expect(typeof fullFreezeCount).toBe('number');
+    const expectedFullExc = fullExcCount as number;
+    const expectedFullFreeze = fullFreezeCount as number;
+    expect(expectedFullExc).toBeGreaterThan(5);
+    expect(expectedFullFreeze).toBeGreaterThan(6);
 
     await inContext(t, { userId: t.admin, role: 'admin', scope: t.branchEntity }, async (call) => {
       // Explicit LE1 requests rejected 403 across all 5 Stage 45 endpoints.
@@ -1102,8 +1112,8 @@ suite('Stage 45 S45-5 Time, OT & Pre-Payroll Freeze Workbench Security Invariant
       const le2Exc = le2Watches.find((w) => w.id === 'hr-attendance-exceptions-pending')!;
       const le2Freeze = le2Watches.find((w) => w.id === 'hr-attendance-pre-payroll-unfrozen')!;
       expect(le2Exc.count).toBe(5);
-      expect(le2Exc.count).toBeLessThan(fullExcCount);
-      expect(le2Freeze.count).toBeLessThan(fullFreezeCount);
+      expect(le2Exc.count).toBeLessThan(expectedFullExc);
+      expect(le2Freeze.count).toBeLessThan(expectedFullFreeze);
       expectWithout(le2Watches, [...ALL_CONTENT, ...otherIds]);
     });
   }, 180_000);
@@ -1140,6 +1150,12 @@ suite('Stage 45 S45-5 Time, OT & Pre-Payroll Freeze Workbench Security Invariant
 
     const full = await t.workbench(t.admin, { month: t.month, legalEntityId: t.mainEntity });
     expect(full.counts.total).toBeGreaterThanOrEqual(7);
+    const mgrRead = await t.workbench(t.mgrA, { month: t.month, legalEntityId: t.mainEntity });
+    const delegateRead = await t.workbench(t.delegate, { month: t.month, legalEntityId: t.mainEntity });
+    const branchRead = await t.workbench(t.branchMgr, { month: t.month, legalEntityId: t.mainEntity });
+    expect(mgrRead.counts.total).toBeGreaterThan(0);
+    expect(delegateRead.counts.total).toBeGreaterThan(0);
+    expect(branchRead.counts.total).toBeGreaterThan(0);
     const status = await t.query<HrAttendanceExceptionWorkbenchAiStatusResult>(
       t.admin,
       'hr.attendance.exception_workbench.ai_status',
@@ -1151,6 +1167,21 @@ suite('Stage 45 S45-5 Time, OT & Pre-Payroll Freeze Workbench Security Invariant
       'hr.attendance.exception_workbench.brief_read',
       { month: t.month, legalEntityId: t.mainEntity, lang: 'vi' },
     );
+    const mgrBriefRead = await t.query<HrAttendanceWorkbenchBriefSourceData>(
+      t.mgrA,
+      'hr.attendance.exception_workbench.brief_read',
+      { month: t.month, legalEntityId: t.mainEntity, lang: 'vi' },
+    );
+    const delegateBriefRead = await t.query<HrAttendanceWorkbenchBriefSourceData>(
+      t.delegate,
+      'hr.attendance.exception_workbench.brief_read',
+      { month: t.month, legalEntityId: t.mainEntity, lang: 'vi' },
+    );
+    const branchBriefRead = await t.query<HrAttendanceWorkbenchBriefSourceData>(
+      t.branchMgr,
+      'hr.attendance.exception_workbench.brief_read',
+      { month: t.month, legalEntityId: t.mainEntity, lang: 'vi' },
+    );
     const briefRes = await t.brief(t.admin, {
       month: t.month,
       legalEntityId: t.mainEntity,
@@ -1158,7 +1189,8 @@ suite('Stage 45 S45-5 Time, OT & Pre-Payroll Freeze Workbench Security Invariant
       withAi: false,
     });
 
-    // Workbench SQL must capture real queries and never touch salary/wage/bank/vault tables.
+    // Workbench SQL across admin, L1 manager, delegate, and branch manager must capture real queries
+    // and never touch salary/wage/bank/vault tables.
     const workbenchSql = statements.join('\n');
     expect(workbenchSql).toContain('attendance_log');
     expect(workbenchSql).not.toContain('payroll_employment');
@@ -1173,8 +1205,20 @@ suite('Stage 45 S45-5 Time, OT & Pre-Payroll Freeze Workbench Security Invariant
     expect(openSpy).not.toHaveBeenCalled();
     expect(unwrapSpy).not.toHaveBeenCalled();
 
-    expectWithout(full, NEVER_SHOWN);
-    expectWithout([briefRead.source, briefRes, adminWatches, mgrWatches, delWatches], ALL_CONTENT);
+    expectWithout([full, mgrRead, delegateRead, branchRead], NEVER_SHOWN);
+    expectWithout(
+      [
+        briefRead.source,
+        mgrBriefRead.source,
+        delegateBriefRead.source,
+        branchBriefRead.source,
+        briefRes,
+        adminWatches,
+        mgrWatches,
+        delWatches,
+      ],
+      ALL_CONTENT,
+    );
   }, 180_000);
 
   it('enforces VN Labor Code Art. 107 (12h/40h/200h/300h) on VN orgs and strictly suppresses Art. 107 & +07:00 on Global orgs', async () => {
@@ -1530,6 +1574,7 @@ suite('Stage 45 S45-5 Time, OT & Pre-Payroll Freeze Workbench Security Invariant
     expect(seen).toEqual([]);
     expect(checksOnly.aiMode).toBe('not_requested');
     expect(overBudget.aiMode).toBe('over_budget');
+    const nonEntityIds = ids.filter((id) => id !== t.mainEntity);
     for (const b of [off, offEn, checksOnly, declined, stopped, overBudget]) {
       expect(b).toMatchObject({ llmCost: 0, tainted: true, humanApprovalRequired: true });
       expect(b.checks.map((c) => [c.code, c.llmCost]).sort()).toEqual([
@@ -1539,7 +1584,7 @@ suite('Stage 45 S45-5 Time, OT & Pre-Payroll Freeze Workbench Security Invariant
         ['attendance_timesheet_dispute_blocking_payroll', 0],
       ]);
       expect(b.checks).toEqual(off.checks);
-      expectWithout(b, [...ALL_CONTENT, ...ids]);
+      expectWithout(b, [...ALL_CONTENT, ...nonEntityIds]);
       expect(JSON.stringify(b)).not.toMatch(FORBIDDEN_CHATBOT_FRAMING_RE);
     }
     expect(off.checks.every((c) => c.severity !== 'info')).toBe(true);
