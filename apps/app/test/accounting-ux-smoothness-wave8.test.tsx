@@ -422,7 +422,7 @@ describe('Wave 8 loading shimmer skeletons and mounted polite live regions (#125
     {
       name: 'Risk Control',
       node: <RiskControlView slug="acme" />,
-      skeleton: 'risk-control-cross-audit-skeleton',
+      skeleton: 'risk-control-scope-loading',
       live: 'risk-control-live-status',
     },
     {
@@ -666,7 +666,7 @@ describe('Wave 8 routes: reveal motion, outer containment, 44px mobile targets, 
     { file: 'recurring-sales-invoices.tsx', containers: 1, stacked: 1, badge: true },
     { file: 'accounts.tsx', containers: 1, stacked: 0, badge: true },
     { file: 'bank-account-numbers.tsx', containers: 1, stacked: 0, badge: false },
-    { file: 'risk-control.tsx', containers: 3, stacked: 0, badge: true },
+    { file: 'risk-control.tsx', containers: 4, stacked: 0, badge: true },
     { file: 'tax-calendar.tsx', containers: 1, stacked: 1, badge: true },
   ] as const;
 

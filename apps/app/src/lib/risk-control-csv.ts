@@ -65,11 +65,13 @@ export interface RiskControlCsvLabels {
   truncationInvoicesDetail: (scanned: number, total: number) => string;
   truncationProposalsDetail: (scanned: number, total: number) => string;
   truncationUnusualDetail: (shown: number, total: number) => string;
+  unusualMonthInProgressDetail?: ((month: string) => string) | undefined;
 }
 
 export interface BuildRiskControlCsvInput {
   summary: FinanceRiskControlSummary;
   unusualEntries?: FinanceUnusualEntries | null | undefined;
+  unusualEntriesMonthInProgress?: boolean | undefined;
   bookCurrency: string;
   isGlobalPack: boolean;
   labels: RiskControlCsvLabels;
@@ -206,10 +208,11 @@ export function buildRiskControlExceptionsCsv(input: BuildRiskControlCsvInput): 
       const docCurrency = item.currency.trim().toUpperCase() || bookCurrency;
       const isForeign = docCurrency !== bookCurrency;
       const amountRaw = isForeign ? (item.foreignTotal ?? item.total) : item.total;
-      const bookEquivalent =
+      const parsedBookEquiv =
         isForeign && !item.missingExchangeRate && item.totalVnd !== null
-          ? formatRiskControlDecimalCell(item.totalVnd)
+          ? parseFiniteDecimal(item.totalVnd)
           : null;
+      const bookEquivalent = parsedBookEquiv !== null ? canonicalDecimalString(parsedBookEquiv) : null;
       lines.push(
         [
           escapeRiskControlCsvCell(period),
@@ -334,6 +337,22 @@ export function buildRiskControlExceptionsCsv(input: BuildRiskControlCsvInput): 
             unusualEntries.hits.length + unusualEntries.moreHits,
           ),
         ),
+      ].join(','),
+    );
+  }
+
+  if (isGlobalPack && input.unusualEntriesMonthInProgress && labels.unusualMonthInProgressDetail) {
+    lines.push(
+      [
+        escapeRiskControlCsvCell(period),
+        escapeRiskControlCsvCell(labels.categories.truncationNotice),
+        escapeRiskControlCsvCell(labels.severities.low),
+        escapeRiskControlCsvCell('unusual_entries_month_in_progress'),
+        '',
+        '',
+        '',
+        escapeRiskControlCsvCell(bookCurrency),
+        escapeRiskControlCsvCell(labels.unusualMonthInProgressDetail(period)),
       ].join(','),
     );
   }

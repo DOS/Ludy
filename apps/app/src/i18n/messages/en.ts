@@ -68595,6 +68595,7 @@ export const en = {
       truncationInvoicesDetail: 'Partial scan: checked newest {scanned}/{total} purchase invoices',
       truncationProposalsDetail: 'Partial scan: showing oldest {scanned}/{total} stale proposals',
       truncationUnusualDetail: 'Partial scan: showing {shown}/{total} open unusual posted entries',
+      unusualMonthInProgressDetail: 'Unusual posted entry audit for {month} runs after the accounting month ends',
     },
     global: {
       title: 'Internal controls & exception audit',
@@ -68604,11 +68605,15 @@ export const en = {
       kpi: {
         duplicateInvoices: 'Duplicate supplier invoices',
         unusualEntries: 'Unusual posted entries',
+        pendingMonthEnd: 'After month end',
       },
       sections: {
         unusualEntries: {
           title: 'Unusual posted journal entries',
           description: 'Deterministic monthly exception scan across posted ledger entries in {currency} (duplicate invoices, manual control-account entries, amount outliers, new accounts, and off-day postings).',
+          monthInProgressBadge: 'Month in progress',
+          monthInProgressTitle: 'Reviewed after month end',
+          monthInProgressBody: 'Continuous unusual posted entry rules run once {month} has ended. Duplicate invoice and stale approval checks above remain active.',
           emptyBooksTitle: 'No posted entries in this period',
           emptyBooksBody: 'Once journal entries are posted for this period, continuous exception checks will appear here.',
           emptyTitle: 'No unusual posted entries',

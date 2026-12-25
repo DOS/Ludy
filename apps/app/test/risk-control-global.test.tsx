@@ -21,6 +21,7 @@ import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { OrgCurrencyProvider } from '../src/i18n/provider.tsx';
 import { catalog } from '../src/i18n/runtime.ts';
 import {
+  RISK_CONTROL_CSV_REVOKE_DELAY_MS,
   RISK_CONTROL_CSV_UTF8_BOM,
   buildRiskControlExceptionsCsv,
   countRiskControlCsvExceptions,
@@ -50,6 +51,7 @@ const state = vi.hoisted(() => ({
   summary: null as FinanceRiskControlSummary | null,
   audit: null as TaxRiskAuditOut | null,
   unusual: null as FinanceUnusualEntries | null,
+  unusualError: null as Error | null,
   calledEndpoints: [] as string[],
 }));
 
@@ -115,7 +117,10 @@ vi.mock('../src/lib/api.ts', async () => {
               if (joined === 'org.get') return state.org;
               if (joined === 'financeRiskControl.summary') return state.summary;
               if (joined === 'financeMonthEnd.crossAudit') return state.audit;
-              if (joined === 'financeUnusualEntries.get') return state.unusual;
+              if (joined === 'financeUnusualEntries.get') {
+                if (state.unusualError) throw state.unusualError;
+                return state.unusual;
+              }
               return null;
             },
             retryOnMount: false,
@@ -239,7 +244,7 @@ function makeUnusualEntries(
         rule: 'amount_outlier',
         entryId: '0195c000-0000-7000-8000-000000000402',
         entryDate: '2026-11-22',
-        sourceKind: 'purchase',
+        sourceKind: 'invoice',
         description: 'Annual hosting renewal',
         amount: '9600.00',
         partyId: '0195c000-0000-7000-8000-000000000102',
@@ -402,6 +407,7 @@ beforeEach(() => {
   state.summary = null;
   state.audit = null;
   state.unusual = null;
+  state.unusualError = null;
   state.calledEndpoints.length = 0;
 });
 
@@ -658,6 +664,7 @@ describe('RiskControlView Global parity, VN zero-regression, fail-closed slug gu
         await act(async () => {
           root.unmount();
         });
+        harness.setMountedRoot(null);
         container.parentNode?.removeChild(container as unknown as Node);
       }
     }
@@ -835,11 +842,13 @@ describe('RiskControlView Global parity, VN zero-regression, fail-closed slug gu
     state.summary = makeGlobalSummary();
     state.unusual = makeUnusualEntries('us_gaap');
 
+    vi.useFakeTimers();
     const origCreateObjectURL = URL.createObjectURL;
     const origRevokeObjectURL = URL.revokeObjectURL;
     const origCreateElement = document.createElement.bind(document);
     const capturedBlobs: Blob[] = [];
     const createdUrls: string[] = [];
+    const revokedUrls: string[] = [];
     const downloadedNames: string[] = [];
     const createElementSpy = vi.spyOn(document, 'createElement').mockImplementation(((tag: string) => {
       const node = origCreateElement(tag) as unknown as FakeDomNode & {
@@ -859,7 +868,9 @@ describe('RiskControlView Global parity, VN zero-regression, fail-closed slug gu
       createdUrls.push(url);
       return url;
     });
-    URL.revokeObjectURL = vi.fn();
+    URL.revokeObjectURL = vi.fn((u: string) => {
+      revokedUrls.push(u);
+    });
 
     try {
       const container = document.createElement('div') as unknown as FakeDomNode;
@@ -894,6 +905,10 @@ describe('RiskControlView Global parity, VN zero-regression, fail-closed slug gu
 
       expect(downloadedNames).toEqual(['acme-us-risk-control-exceptions-global-2026-11.csv']);
       expect(capturedBlobs).toHaveLength(1);
+      expect(revokedUrls).toEqual([]);
+      vi.advanceTimersByTime(RISK_CONTROL_CSV_REVOKE_DELAY_MS);
+      expect(revokedUrls).toEqual(['blob:test-0']);
+
       const csvText = await capturedBlobs[0]!.text();
       expect(csvText.startsWith(RISK_CONTROL_CSV_UTF8_BOM)).toBe(true);
       expect(csvText).toContain('Northwind Cloud Inc');
@@ -907,6 +922,145 @@ describe('RiskControlView Global parity, VN zero-regression, fail-closed slug gu
       createElementSpy.mockRestore();
       URL.createObjectURL = origCreateObjectURL;
       URL.revokeObjectURL = origRevokeObjectURL;
+      vi.useRealTimers();
     }
+  });
+
+  it('never reports clean or enables incomplete CSV when unusualEntries fails on an ended month (#12644)', async () => {
+    state.org = {
+      slug: 'acme-us',
+      localizationPack: 'global',
+      baseCurrency: 'USD',
+      role: 'owner',
+    };
+    state.summary = makeGlobalSummary({
+      status: 'clean',
+      severityCounts: { high: 0, medium: 0, low: 0 },
+      totalFindings: 0,
+      duplicateInvoices: [],
+      stalePendingProposals: [],
+    });
+    state.unusualError = new Error('unusual scan unavailable');
+
+    const container = document.createElement('div') as unknown as FakeDomNode;
+    document.body.appendChild(container as unknown as Node);
+    const root = createRoot(container as unknown as Element);
+    harness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={state.qc}>
+          <OrgCurrencyProvider currency="USD">
+            <IntlProvider locale="en" messages={catalog('en')} timeZone="UTC">
+              <RiskControlView slug="acme-us" />
+            </IntlProvider>
+          </OrgCurrencyProvider>
+        </QueryClientProvider>,
+      );
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const statStrip = container.querySelector('[data-testid="risk-control-stat-strip"]');
+    expect(statStrip?.textContent).not.toContain('Clean');
+    expect(statStrip?.textContent).toContain('Load error');
+    const liveStatus = container.querySelector('[data-testid="risk-control-live-status"]');
+    expect(liveStatus?.textContent).not.toContain('Clean');
+    const exportBtnClean = container.querySelector('[data-testid="risk-control-export-csv"]');
+    expect(exportBtnClean?.getAttribute('disabled')).not.toBeNull();
+
+    // Even when summary has findings, CSV export stays disabled while unusualEntries errored
+    state.qc.clear();
+    state.summary = makeGlobalSummary();
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={state.qc}>
+          <OrgCurrencyProvider currency="USD">
+            <IntlProvider locale="en" messages={catalog('en')} timeZone="UTC">
+              <RiskControlView slug="acme-us" />
+            </IntlProvider>
+          </OrgCurrencyProvider>
+        </QueryClientProvider>,
+      );
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const exportBtnFindings = container.querySelector('[data-testid="risk-control-export-csv"]');
+    expect(exportBtnFindings?.getAttribute('disabled')).not.toBeNull();
+  });
+
+  it('skips unusualEntries RPC on the current in-progress month and renders localized after-month-end state (#12644)', async () => {
+    state.org = {
+      slug: 'acme-us',
+      localizationPack: 'global',
+      baseCurrency: 'USD',
+      role: 'owner',
+    };
+    state.summary = makeGlobalSummary();
+    state.unusual = makeUnusualEntries('us_gaap');
+
+    const container = document.createElement('div') as unknown as FakeDomNode;
+    document.body.appendChild(container as unknown as Node);
+    const root = createRoot(container as unknown as Element);
+    harness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={state.qc}>
+          <OrgCurrencyProvider currency="USD">
+            <IntlProvider locale="en" messages={catalog('en')} timeZone="UTC">
+              <RiskControlView slug="acme-us" />
+            </IntlProvider>
+          </OrgCurrencyProvider>
+        </QueryClientProvider>,
+      );
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const periodSelect = container.querySelector('[data-testid="risk-control-period-select"]')!;
+    const currentMonthOption = container.querySelectorAll('option')[0]?.getAttribute('value') ?? '';
+    expect(currentMonthOption).toMatch(/^\d{4}-\d{2}$/);
+
+    state.calledEndpoints.length = 0;
+    await act(async () => {
+      changeSelect(periodSelect, currentMonthOption);
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Must NOT fire financeUnusualEntries.get for the current in-progress month
+    expect(state.calledEndpoints).not.toContain('financeUnusualEntries.get');
+    expect(
+      container.querySelector('[data-testid="risk-control-unusual-in-progress-badge"]')?.textContent,
+    ).toContain('Month in progress');
+    const unusualCard = container.querySelector('[data-testid="risk-control-unusual-entries-card"]');
+    expect(unusualCard?.textContent).toContain('Reviewed after month end');
+    expect(unusualCard?.textContent).not.toContain('Load error');
+
+    // CSV builder appends an explicit month-in-progress disclosure row when requested
+    const inProgressCsv = buildRiskControlExceptionsCsv({
+      summary: makeGlobalSummary({ month: currentMonthOption }),
+      unusualEntries: null,
+      unusualEntriesMonthInProgress: true,
+      bookCurrency: 'USD',
+      isGlobalPack: true,
+      labels: {
+        ...sampleCsvLabels(),
+        unusualMonthInProgressDetail: (m) => `Unusual entries audit for ${m} runs after month end`,
+      },
+    });
+    expect(inProgressCsv).toContain('unusual_entries_month_in_progress');
+    expect(inProgressCsv).toContain(`Unusual entries audit for ${currentMonthOption} runs after month end`);
   });
 });

@@ -20,6 +20,7 @@ import {
   TAX_RISK_PAIR_KEY_VALUES,
   isGlobalPack,
   isInternationalRegime,
+  vietnamMonth,
   type Decree441FindingCodeContract,
   type FinanceRiskControlSummary,
   type FinanceUnusualEntries,
@@ -65,7 +66,7 @@ import { useAiAvailability } from '../lib/ai-availability.ts';
 import { normalizeOrgCurrency, useOrgCurrency } from '../i18n/provider.tsx';
 import { orpc } from '../lib/api.ts';
 import { useCoworkerNames } from '../lib/coworker-names.ts';
-import { formatMoney } from '../lib/format.ts';
+import { formatDecimal, formatMoney } from '../lib/format.ts';
 import { dispatchOpenVyDrawer } from '../lib/home-vy.ts';
 import { closeMonths, defaultCloseMonth } from '../lib/month-close.ts';
 import {
@@ -224,6 +225,14 @@ function unusualRuleBadgeVariant(rule: UnusualEntryRule): 'destructive' | 'warni
   return rule === 'duplicate_invoice' || rule === 'control_manual' ? 'destructive' : 'warning';
 }
 
+function isMonthNotEndedError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const record = error as { code?: unknown; data?: { code?: unknown }; message?: unknown };
+  if (record.code === 'MONTH_NOT_ENDED' || record.data?.code === 'MONTH_NOT_ENDED') return true;
+  if (typeof record.message === 'string' && record.message.includes('MONTH_NOT_ENDED')) return true;
+  return false;
+}
+
 function formatUnusualEntryDetail(
   hit: UnusualEntryHit,
   t: ReturnType<typeof useTranslations<'riskControl'>>,
@@ -245,7 +254,7 @@ function formatUnusualEntryDetail(
       return t('global.unusualDetail.amount', {
         groupAmount: formatMoney(hit.groupAmount ?? '0', locale, bookCurrency),
         usual: formatMoney(hit.usual ?? '0', locale, bookCurrency),
-        ratio: hit.ratio ?? '0',
+        ratio: formatDecimal(hit.ratio ?? '0', locale, 1),
         count: String(hit.historyCount ?? 0),
       });
     case 'newParty':
@@ -263,6 +272,7 @@ export function RiskControlView({ slug }: { slug: string }) {
   const t = useTranslations('riskControl');
   const locale: 'vi' | 'en' = useLocale() === 'en' ? 'en' : 'vi';
   const today = useMemo(() => new Date(), []);
+  const currentCalendarMonth = useMemo(() => vietnamMonth(today), [today]);
   const [month, setMonth] = useState<string>(() => defaultCloseMonth(today));
   const months = useMemo(() => closeMonths(today), [today]);
   const entity = useChosenEntity();
@@ -342,12 +352,15 @@ export function RiskControlView({ slug }: { slug: string }) {
 
   const live = useStreamLive();
   const orgQuery = useQuery(orpc.org.get.queryOptions());
-  // Fail-closed org slug guard: never trust cached org/query state or fire VN-only queries across an org switch.
+  // Fail-closed org slug guard: in live browser runtime require exact org.data.slug === slug;
+  // permit legacy SSR test fixtures lacking org.get or org.slug only when typeof window === 'undefined'.
+  const isServerRender = typeof window === 'undefined';
   const orgMismatchedSlug =
     !slug ||
     (orgQuery.data !== undefined &&
-      orgQuery.data.slug !== undefined &&
-      orgQuery.data.slug !== slug);
+      (isServerRender
+        ? orgQuery.data.slug !== undefined && orgQuery.data.slug !== slug
+        : orgQuery.data.slug !== slug));
   const orgVerified = orgQuery.data !== undefined && !orgMismatchedSlug;
   const isGlobalOrg = orgVerified && isGlobalPack(orgQuery.data);
   const isVnOrgStrict = orgVerified && isVnOrgForDecree441(orgQuery.data);
@@ -355,6 +368,9 @@ export function RiskControlView({ slug }: { slug: string }) {
     orgVerified && orgQuery.data?.baseCurrency
       ? normalizeOrgCurrency(orgQuery.data.baseCurrency)
       : contextCurrency;
+
+  // finance.unusual_entries.list reviews ended calendar months only (Vietnam clock, matching closeMonths).
+  const isMonthInProgress = month >= currentCalendarMonth;
 
   const summaryQuery = useQuery<FinanceRiskControlSummary>({
     ...orpc.financeRiskControl.summary.queryOptions({ input: queryInput }),
@@ -371,13 +387,15 @@ export function RiskControlView({ slug }: { slug: string }) {
 
   const unusualEntriesQuery = useQuery<FinanceUnusualEntries>({
     ...orpc.financeUnusualEntries.get.queryOptions({ input: queryInput }),
-    enabled: entity.ready && orgVerified && isGlobalOrg,
+    enabled: entity.ready && orgVerified && isGlobalOrg && !isMonthInProgress,
     refetchInterval: pollEvery(live, 60_000, SAFETY_POLL_MS),
   });
 
   // Preserve SSR unit-test compatibility where summary/audit cache is pre-seeded without org.get while
-  // failing closed in live runtime whenever org.get is pending or belongs to a different slug.
+  // failing closed in live browser runtime whenever org.get is pending or belongs to a different slug.
   const hasLegacySsrSeed =
+    isServerRender &&
+    Boolean(slug) &&
     orgQuery.data === undefined &&
     (summaryQuery.data !== undefined || crossAuditQuery.data !== undefined);
   const scopeReady = orgVerified || hasLegacySsrSeed;
@@ -385,10 +403,14 @@ export function RiskControlView({ slug }: { slug: string }) {
 
   const summary = scopeReady ? summaryQuery.data : undefined;
   const audit = scopeReady && isVnOrg ? crossAuditQuery.data : undefined;
-  const unusualEntries = scopeReady && isGlobalOrg ? unusualEntriesQuery.data : undefined;
+  const unusualClockInProgress =
+    isMonthInProgress || (unusualEntriesQuery.isError && isMonthNotEndedError(unusualEntriesQuery.error));
+  const unusualActive = scopeReady && isGlobalOrg && !unusualClockInProgress;
+  const unusualEntries = unusualActive ? unusualEntriesQuery.data : undefined;
   const hasSummaryError = scopeReady && summaryQuery.isError;
   const hasAuditError = scopeReady && isVnOrg && crossAuditQuery.isError;
-  const hasUnusualError = scopeReady && isGlobalOrg && unusualEntriesQuery.isError;
+  const hasUnusualError = unusualActive && unusualEntriesQuery.isError;
+  const isUnusualPending = unusualActive && unusualEntriesQuery.isPending && !unusualEntries;
 
   const decree441Findings = useMemo(() => {
     if (!isVnOrg || !audit || hasAuditError) return [];
@@ -455,28 +477,35 @@ export function RiskControlView({ slug }: { slug: string }) {
   const unusualOpenShown = unusualEntries ? unusualEntries.hits.length : 0;
   const unusualOpenTotal = unusualEntries ? unusualEntries.hits.length + unusualEntries.moreHits : 0;
   const unusualTruncated = Boolean(unusualEntries && unusualEntries.moreHits > 0);
-  const effectiveOverallStatus: RiskControlStatus | null = summary
-    ? isGlobalOrg
-      ? summary.status === 'critical'
-        ? 'critical'
-        : summary.status === 'attention' || unusualOpenTotal > 0
-          ? 'attention'
-          : 'clean'
-      : summary.status
-    : null;
+  const hasHighUnusualHit = Boolean(
+    unusualEntries?.hits.some((h) => h.rule === 'duplicate_invoice' || h.rule === 'control_manual'),
+  );
+  const overallStatusPending = summaryQuery.isPending || isUnusualPending;
+  const overallStatusError =
+    hasSummaryError || (hasUnusualError && summary?.status !== 'critical');
+  const effectiveOverallStatus: RiskControlStatus | null =
+    !summary || overallStatusPending || overallStatusError
+      ? null
+      : isGlobalOrg
+        ? summary.status === 'critical' || (unusualActive && hasHighUnusualHit)
+          ? 'critical'
+          : summary.status === 'attention' || (unusualActive && unusualOpenTotal > 0)
+            ? 'attention'
+            : 'clean'
+        : summary.status;
 
-  const isTruncatedForCsv = Boolean(summary?.truncated || (isGlobalOrg && unusualTruncated));
+  const isTruncatedForCsv = Boolean(summary?.truncated || (unusualActive && unusualTruncated));
   const csvExceptionCount = countRiskControlCsvExceptions({
     summary,
-    unusualEntries: isGlobalOrg ? unusualEntries : null,
+    unusualEntries: unusualActive ? unusualEntries : null,
     isGlobalPack: isGlobalOrg,
   });
   const csvDisabled =
     !scopeReady ||
     !summary ||
     hasSummaryError ||
-    (isGlobalOrg && unusualEntriesQuery.isPending && !unusualEntries) ||
-    (csvExceptionCount === 0 && !isTruncatedForCsv);
+    (unusualActive && (isUnusualPending || hasUnusualError || !unusualEntries)) ||
+    (csvExceptionCount === 0 && !isTruncatedForCsv && !(isGlobalOrg && unusualClockInProgress));
 
   const handleExportExceptionsCsv = () => {
     if (csvDisabled || !summary) return;
@@ -529,11 +558,14 @@ export function RiskControlView({ slug }: { slug: string }) {
         t('csv.truncationProposalsDetail', { scanned: String(scanned), total: String(total) }),
       truncationUnusualDetail: (shown, total) =>
         t('csv.truncationUnusualDetail', { shown: String(shown), total: String(total) }),
+      unusualMonthInProgressDetail: (periodMonth) =>
+        t('csv.unusualMonthInProgressDetail', { month: periodMonth }),
     };
 
     const csv = buildRiskControlExceptionsCsv({
       summary,
-      unusualEntries: isGlobalOrg ? unusualEntries : null,
+      unusualEntries: unusualActive ? unusualEntries : null,
+      unusualEntriesMonthInProgress: isGlobalOrg && unusualClockInProgress,
       bookCurrency,
       isGlobalPack: isGlobalOrg,
       labels,
@@ -640,13 +672,17 @@ export function RiskControlView({ slug }: { slug: string }) {
 
       <p className="sr-only" role="status" aria-live="polite" data-testid="risk-control-live-status">
         {exportAnnouncement ??
-          (scopeReady && !summaryQuery.isPending && effectiveOverallStatus
+          (scopeReady && !overallStatusPending && effectiveOverallStatus
             ? t(`status.${effectiveOverallStatus}`)
             : '')}
       </p>
 
       {!scopeReady ? (
-        <div className="space-y-4" data-testid="risk-control-scope-loading">
+        <div
+          aria-busy="true"
+          className="accounting-shimmer space-y-4"
+          data-testid="risk-control-scope-loading"
+        >
           <StatStrip columns={4} className="accounting-entry-reveal mb-4" data-testid="risk-control-stat-strip">
             <StatCard label={t('kpi.overallStatus')} value="..." />
             <StatCard label={t('global.kpi.duplicateInvoices')} value="..." />
@@ -662,9 +698,9 @@ export function RiskControlView({ slug }: { slug: string }) {
             <StatCard
               label={t('kpi.overallStatus')}
               value={
-                hasSummaryError ? (
+                overallStatusError ? (
                   <Badge variant="destructive" className="accounting-status-badge">{t('kpi.errorValue')}</Badge>
-                ) : summaryQuery.isPending ? (
+                ) : overallStatusPending ? (
                   '...'
                 ) : effectiveOverallStatus ? (
                   <Badge variant={statusBadgeVariant(effectiveOverallStatus)} className="accounting-status-badge">
@@ -692,15 +728,17 @@ export function RiskControlView({ slug }: { slug: string }) {
                 <StatCard
                   label={t('global.kpi.unusualEntries')}
                   value={
-                    hasUnusualError
-                      ? t('kpi.errorValue')
-                      : unusualEntriesQuery.isPending
-                        ? '...'
-                        : unusualEntries
-                          ? unusualTruncated
-                            ? `${unusualOpenShown}/${unusualOpenTotal}`
-                            : String(unusualOpenShown)
-                          : t('kpi.errorValue')
+                    unusualClockInProgress
+                      ? t('global.kpi.pendingMonthEnd')
+                      : hasUnusualError
+                        ? t('kpi.errorValue')
+                        : isUnusualPending
+                          ? '...'
+                          : unusualEntries
+                            ? unusualTruncated
+                              ? `${unusualOpenShown}/${unusualOpenTotal}`
+                              : String(unusualOpenShown)
+                            : t('kpi.errorValue')
                   }
                 />
               </>
@@ -1171,7 +1209,11 @@ export function RiskControlView({ slug }: { slug: string }) {
                       {unusualRegimeLabel}
                     </Badge>
                   ) : null}
-                  {!hasUnusualError && unusualEntries ? (
+                  {unusualClockInProgress ? (
+                    <Badge variant="secondary" data-testid="risk-control-unusual-in-progress-badge">
+                      {t('global.sections.unusualEntries.monthInProgressBadge')}
+                    </Badge>
+                  ) : !hasUnusualError && unusualEntries ? (
                     <Badge
                       variant={
                         unusualOpenTotal > 0 ? 'warning' : 'success'
@@ -1186,7 +1228,7 @@ export function RiskControlView({ slug }: { slug: string }) {
                 <p className="mt-0.5 text-sm text-muted-foreground">
                   {t('global.sections.unusualEntries.description', { currency: bookCurrency })}
                 </p>
-                {!hasUnusualError && unusualEntries && unusualTruncated ? (
+                {!unusualClockInProgress && !hasUnusualError && unusualEntries && unusualTruncated ? (
                   <p
                     className="mt-1 text-xs text-warning"
                     role="status"
@@ -1210,13 +1252,18 @@ export function RiskControlView({ slug }: { slug: string }) {
                 {t('global.actions.openJournal')}
               </Link>
             </div>
-            {hasUnusualError ? (
+            {unusualClockInProgress ? (
+              <Empty
+                title={t('global.sections.unusualEntries.monthInProgressTitle')}
+                hint={t('global.sections.unusualEntries.monthInProgressBody', { month })}
+              />
+            ) : hasUnusualError ? (
               <LoadError
                 error={unusualEntriesQuery.error}
                 refetch={() => void unusualEntriesQuery.refetch()}
                 isFetching={unusualEntriesQuery.isFetching}
               />
-            ) : unusualEntriesQuery.isPending ? (
+            ) : isUnusualPending ? (
               <div className="accounting-shimmer">
                 <TableSkeleton columns={6} rows={2} />
               </div>

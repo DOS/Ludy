@@ -68628,6 +68628,7 @@ export const vi = {
       truncationInvoicesDetail: 'Quét chưa đủ: mới kiểm tra {scanned}/{total} hóa đơn mua mới nhất',
       truncationProposalsDetail: 'Quét chưa đủ: mới hiển thị {scanned}/{total} đề xuất treo cũ nhất',
       truncationUnusualDetail: 'Quét chưa đủ: đang hiển thị {shown}/{total} bút toán bất thường chưa rà soát',
+      unusualMonthInProgressDetail: 'Rà soát bút toán ghi sổ bất thường kỳ {month} sẽ chạy sau khi kết thúc tháng kế toán',
     },
     global: {
       title: 'Kiểm soát nội bộ & rà soát ngoại lệ',
@@ -68637,11 +68638,15 @@ export const vi = {
       kpi: {
         duplicateInvoices: 'Hóa đơn nhà cung cấp trùng',
         unusualEntries: 'Bút toán ghi sổ bất thường',
+        pendingMonthEnd: 'Sau cuối tháng',
       },
       sections: {
         unusualEntries: {
           title: 'Bút toán đã ghi sổ bất thường',
           description: 'Quét ngoại lệ định kỳ trên các bút toán đã ghi sổ bằng {currency} (hóa đơn trùng, bút toán tay chạm tài khoản kiểm soát, giá trị bất thường, tài khoản dùng lần đầu và ghi sổ ngày nghỉ).',
+          monthInProgressBadge: 'Kỳ chưa kết thúc',
+          monthInProgressTitle: 'Rà soát sau khi kết thúc tháng',
+          monthInProgressBody: 'Quy tắc rà soát bút toán ghi sổ bất thường chạy sau khi kỳ {month} kết thúc. Các mục kiểm tra hóa đơn trùng và đề xuất treo ở trên vẫn hoạt động bình thường.',
           emptyBooksTitle: 'Chưa có bút toán ghi sổ trong kỳ',
           emptyBooksBody: 'Khi có bút toán ghi sổ trong kỳ này, hệ thống sẽ tự động rà soát ngoại lệ tại đây.',
           emptyTitle: 'Không có bút toán bất thường',
@@ -68674,7 +68679,7 @@ export const vi = {
       unusualDetail: {
         duplicate: 'Số hóa đơn {number} cũng đã ghi sổ ngày {date}',
         control: 'Bút toán thủ công tác động trực tiếp vào {account}',
-        amount: '{groupAmount} so với mức thường {usual} (gấp {ratio} lần trên {count} kỳ trước)',
+        amount: '{groupAmount} so với mức thường {usual} (gấp {ratio} lần trên {count} bút toán trước)',
         newParty: 'Lần đầu dùng {account} cho đối tác này trong 24 tháng',
         newKind: 'Lần đầu dùng {account} cho loại chứng từ này trong 24 tháng',
         weekend: 'Bút toán thủ công ghi ngày cuối tuần ({date})',
