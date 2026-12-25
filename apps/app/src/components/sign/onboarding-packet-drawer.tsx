@@ -755,12 +755,143 @@ function isClientOrDomainStarterRenderError(err: unknown): boolean {
   );
 }
 
+export function isUnmodifiedSystemStarterTemplate(
+  detail: {
+    readonly template: {
+      readonly routingMode: string;
+      readonly subject: string | null;
+      readonly message: string | null;
+      readonly sourceDocxFileId?: string | null | undefined;
+      readonly mergeVariables?: readonly string[] | undefined;
+    };
+    readonly documents?: readonly unknown[] | undefined;
+    readonly roles: readonly Pick<SignTemplateRoleRecord, 'roleKey' | 'roleLabel'>[];
+    readonly fields: readonly unknown[];
+  },
+  starterKind: SignStarterTemplateKind,
+): boolean {
+  const scopeMeta = ONBOARDING_STARTER_SCOPE_BY_KIND[starterKind];
+  if (detail.template.routingMode !== 'parallel') return false;
+  if (detail.template.subject || detail.template.message) return false;
+  if (detail.template.sourceDocxFileId) return false;
+  if ((detail.template.mergeVariables?.length ?? 0) > 0) return false;
+  if ((detail.documents?.length ?? 0) > 1) return false;
+  if (detail.roles.length !== 2 || detail.fields.length !== 6) return false;
+  const r1 = detail.roles.find((role) => role.roleKey === 'r1');
+  const r2 = detail.roles.find((role) => role.roleKey === 'r2');
+  return Boolean(
+    r1 &&
+      r2 &&
+      r1.roleLabel === scopeMeta.partyARoleVi &&
+      r2.roleLabel === scopeMeta.partyBRoleVi,
+  );
+}
+
+function readSignErrorCode(err: unknown): string | null {
+  if (!err || typeof err !== 'object') return null;
+  const rec = err as { code?: unknown; data?: { code?: unknown } };
+  if (typeof rec.code === 'string' && rec.code.length > 0) return rec.code;
+  if (typeof rec.data?.code === 'string' && rec.data.code.length > 0) return rec.data.code;
+  return null;
+}
+
+export async function sendOnboardingEnvelopeWithInspectRetry(input: {
+  readonly envelopeId: string;
+  readonly expectedTitle: string;
+  readonly initialVersion: number;
+  readonly targetSlug: string | null;
+  readonly expectedSessionId?: string | null | undefined;
+  readonly isScopeCurrent: () => boolean;
+  readonly sendEnvelope: (
+    envelopeId: string,
+    options: { expectedVersion: number },
+    orgSlug?: string | null,
+    expectedSessionId?: string | null,
+  ) => Promise<unknown>;
+  readonly getEnvelope: (
+    envelopeId: string,
+    orgSlug?: string | null,
+    expectedSessionId?: string | null,
+  ) => Promise<{
+    readonly envelope: {
+      readonly title: string;
+      readonly status: string;
+      readonly inspectStatus: string;
+      readonly version: number;
+    };
+  }>;
+  readonly maxAttempts?: number | undefined;
+  readonly delayMs?: number | undefined;
+}): Promise<'sent' | 'draft'> {
+  const maxAttempts = input.maxAttempts ?? 4;
+  const delayMs = input.delayMs ?? 1200;
+  let currentVersion = input.initialVersion;
+
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    if (!input.isScopeCurrent()) return 'draft';
+    try {
+      await input.sendEnvelope(
+        input.envelopeId,
+        { expectedVersion: currentVersion },
+        input.targetSlug,
+        input.expectedSessionId,
+      );
+      return 'sent';
+    } catch (sendErr) {
+      if (
+        sendErr instanceof SignSessionMismatchError ||
+        sendErr instanceof SignSessionUnverifiedError
+      ) {
+        throw sendErr;
+      }
+      const code = readSignErrorCode(sendErr);
+      const isRetryable =
+        code === 'SIGN_DOCUMENT_NOT_INSPECTED' || code === 'SIGN_VERSION_CONFLICT';
+      if (!isRetryable || attempt === maxAttempts - 1) {
+        return 'draft';
+      }
+
+      // Wait for async PDF inspection to finish, then re-read the envelope to pick up any version bump.
+      for (let poll = attempt; poll < maxAttempts - 1; poll += 1) {
+        if (delayMs > 0) {
+          await new Promise((resolve) => setTimeout(resolve, delayMs));
+        }
+        if (!input.isScopeCurrent()) return 'draft';
+        const latest = await input.getEnvelope(
+          input.envelopeId,
+          input.targetSlug,
+          input.expectedSessionId,
+        );
+        if (latest.envelope.status === 'sent') {
+          return 'sent';
+        }
+        if (
+          latest.envelope.status !== 'draft' ||
+          latest.envelope.title !== input.expectedTitle ||
+          latest.envelope.inspectStatus === 'failed'
+        ) {
+          return 'draft';
+        }
+        if (latest.envelope.inspectStatus === 'passed') {
+          currentVersion = latest.envelope.version;
+          break;
+        }
+        if (poll === maxAttempts - 2) {
+          return 'draft';
+        }
+      }
+    }
+  }
+  return 'draft';
+}
+
 export interface SendOnboardingStarterDocumentInput {
   readonly starterKind: SignStarterTemplateKind;
   readonly envelopeTitle: string;
   readonly packetCode: string;
   readonly hire: OnboardingRecipientIdentity;
   readonly companyRep: OnboardingRecipientIdentity | null;
+  readonly companyRepName?: string | null | undefined;
   readonly companyName?: string | null | undefined;
   readonly companyTaxCode?: string | null | undefined;
   readonly companyAddress?: string | null | undefined;
@@ -816,7 +947,8 @@ export async function sendOnboardingStarterDocument(
     companyName: input.companyName,
     companyTaxCode: input.companyTaxCode,
     companyAddress: input.companyAddress,
-    companyRepName: input.companyRep?.name,
+    companyRepName:
+      input.companyRepName !== undefined ? input.companyRepName : input.companyRep?.name,
     packetCode: input.packetCode,
     locale: input.locale,
   });
@@ -1264,39 +1396,94 @@ export function OnboardingPacketDrawer({
       pinnedSessionId = undefined;
     }
 
-    const sendWithInspectRetry = async (
+    const sendWithInspectRetry = (
       envelopeId: string,
+      expectedTitle: string,
       expectedVersion: number,
-    ): Promise<'sent' | 'draft'> => {
-      for (let attempt = 0; attempt < 4; attempt += 1) {
-        if (!isStillActiveOrg()) return 'draft';
-        try {
-          if (pinnedSessionId !== undefined) {
-            await signApi.sendEnvelope(envelopeId, { expectedVersion }, targetSlug, pinnedSessionId);
-          } else if (pinnedClient) {
-            await pinnedClient.sign.envelope.send({ envelopeId, expectedVersion });
-          } else {
-            await signApi.sendEnvelope(envelopeId, { expectedVersion });
+    ): Promise<'sent' | 'draft'> =>
+      sendOnboardingEnvelopeWithInspectRetry({
+        envelopeId,
+        expectedTitle,
+        initialVersion: expectedVersion,
+        targetSlug,
+        expectedSessionId: pinnedSessionId,
+        isScopeCurrent: isStillActiveOrg,
+        sendEnvelope: (envId, opts, orgSlugArg, sessionArg) => {
+          if (sessionArg !== undefined) {
+            return signApi.sendEnvelope(envId, opts, orgSlugArg, sessionArg);
           }
-          return 'sent';
-        } catch (sendErr) {
-          const msg = errorMessage(sendErr);
-          const isInspectPending =
-            /SIGN_DOCUMENT_NOT_INSPECTED|not inspected|inspect/i.test(msg);
-          if (!isInspectPending || attempt === 3) {
-            return 'draft';
+          if (pinnedClient) {
+            return pinnedClient.sign.envelope.send({
+              envelopeId: envId,
+              expectedVersion: opts.expectedVersion,
+            });
           }
-          await new Promise((resolve) => setTimeout(resolve, 1200));
-        }
-      }
-      return 'draft';
-    };
+          return signApi.sendEnvelope(envId, opts);
+        },
+        getEnvelope: (envId, orgSlugArg, sessionArg) => {
+          if (sessionArg !== undefined) {
+            return signApi.getEnvelope(envId, orgSlugArg, sessionArg);
+          }
+          if (pinnedClient) {
+            return pinnedClient.sign.envelope.get({ envelopeId: envId });
+          }
+          return signApi.getEnvelope(envId);
+        },
+      });
 
     const scopedOrgMeta =
       orgMembersQuery.data?.slug === slug
         ? (orgMembersQuery.data as { name?: string | null; taxCode?: string | null; address?: string | null })
         : null;
 
+    const sendPerEmployeeStarter = async (
+      starterKind: SignStarterTemplateKind,
+      envelopeTitle: string,
+      onEnvelopeCreated: (envelopeId: string) => void,
+    ): Promise<{ cancelled: true } | { cancelled: false; envelopeId: string; status: 'sent' | 'draft' }> => {
+      const createdStarter = await sendOnboardingStarterDocument({
+        starterKind,
+        envelopeTitle,
+        packetCode: activeCode,
+        hire: hireIdentity,
+        companyRep: repIdentity,
+        companyRepName: companyRepName.trim() || null,
+        companyName: scopedOrgMeta?.name ?? null,
+        companyTaxCode: scopedOrgMeta?.taxCode ?? null,
+        companyAddress: scopedOrgMeta?.address ?? null,
+        deliveryMode,
+        locale,
+        targetSlug,
+        expectedSessionId: pinnedSessionId,
+        isScopeCurrent: isStillActiveOrg,
+        renderStarterContractPdf: (variables, orgSlugArg, sessionArg) =>
+          signApi.renderStarterContractPdf(variables, orgSlugArg, sessionArg),
+        uploadPdf: (file, orgSlugArg, sessionArg) =>
+          uploadSignPdf(file, orgSlugArg, sessionArg),
+        createEnvelope: (payload, orgSlugArg, sessionArg) =>
+          signApi.createEnvelope(payload, orgSlugArg, sessionArg),
+        addSigner: (payload, orgSlugArg, sessionArg) =>
+          signApi.addSigner(payload, orgSlugArg, sessionArg),
+        setFields: (envelopeId, fields, orgSlugArg, sessionArg) =>
+          signApi.setFields(envelopeId, fields, orgSlugArg, sessionArg),
+      });
+      if (createdStarter.cancelled) {
+        return { cancelled: true };
+      }
+      onEnvelopeCreated(createdStarter.envelopeId);
+      const finalStatus = await sendWithInspectRetry(
+        createdStarter.envelopeId,
+        envelopeTitle,
+        createdStarter.version,
+      );
+      return {
+        cancelled: false,
+        envelopeId: createdStarter.envelopeId,
+        status: finalStatus,
+      };
+    };
+
+    let abortedBySessionError = false;
     try {
       for (let idx = 0; idx < selectedOptions.length; idx += 1) {
         if (!isStillActiveOrg()) break;
@@ -1306,6 +1493,7 @@ export function OnboardingPacketDrawer({
           total: selectedOptions.length,
           title: option.title,
         });
+        let createdEnvelopeIdForDoc: string | null = null;
         try {
           const envelopeTitle = buildOnboardingEnvelopeTitle(
             activeCode,
@@ -1318,42 +1506,22 @@ export function OnboardingPacketDrawer({
           if (!option.templateId && option.starterKind) {
             // Generate a per-employee starter PDF with the selected employee's name in Party B
             // (never a static placeholder template containing "Nhân viên (Bên B)").
-            const createdStarter = await sendOnboardingStarterDocument({
-              starterKind: option.starterKind,
+            const starterOutcome = await sendPerEmployeeStarter(
+              option.starterKind,
               envelopeTitle,
-              packetCode: activeCode,
-              hire: hireIdentity,
-              companyRep: repIdentity,
-              companyName: scopedOrgMeta?.name ?? null,
-              companyTaxCode: scopedOrgMeta?.taxCode ?? null,
-              companyAddress: scopedOrgMeta?.address ?? null,
-              deliveryMode,
-              locale,
-              targetSlug,
-              expectedSessionId: pinnedSessionId,
-              isScopeCurrent: isStillActiveOrg,
-              renderStarterContractPdf: (variables, orgSlugArg, sessionArg) =>
-                signApi.renderStarterContractPdf(variables, orgSlugArg, sessionArg),
-              uploadPdf: (file, orgSlugArg, sessionArg) =>
-                uploadSignPdf(file, orgSlugArg, sessionArg),
-              createEnvelope: (payload, orgSlugArg, sessionArg) =>
-                signApi.createEnvelope(payload, orgSlugArg, sessionArg),
-              addSigner: (payload, orgSlugArg, sessionArg) =>
-                signApi.addSigner(payload, orgSlugArg, sessionArg),
-              setFields: (envelopeId, fields, orgSlugArg, sessionArg) =>
-                signApi.setFields(envelopeId, fields, orgSlugArg, sessionArg),
-            });
-            if (createdStarter.cancelled) break;
-
-            const finalStatus = await sendWithInspectRetry(
-              createdStarter.envelopeId,
-              createdStarter.version,
+              (id) => {
+                createdEnvelopeIdForDoc = id;
+              },
             );
+            if (starterOutcome.cancelled) {
+              if (!isStillActiveOrg()) break;
+              throw new SignSessionMismatchError();
+            }
             outcomes.push({
               optionId: option.optionId,
               title: option.title,
-              status: finalStatus,
-              envelopeId: createdStarter.envelopeId,
+              status: starterOutcome.status,
+              envelopeId: starterOutcome.envelopeId,
               error: null,
             });
             continue;
@@ -1364,9 +1532,40 @@ export function OnboardingPacketDrawer({
           }
           if (!isStillActiveOrg()) break;
 
-          const templateDetail = pinnedClient
-            ? await pinnedClient.sign.template.get({ templateId: option.templateId })
-            : await signApi.getTemplate(option.templateId);
+          const templateDetail =
+            pinnedSessionId !== undefined
+              ? await signApi.getTemplate(option.templateId, targetSlug, pinnedSessionId)
+              : pinnedClient
+                ? await pinnedClient.sign.template.get({ templateId: option.templateId })
+                : await signApi.getTemplate(option.templateId);
+
+          if (
+            option.starterKind &&
+            isUnmodifiedSystemStarterTemplate(templateDetail, option.starterKind)
+          ) {
+            // Unmodified system-installed starter templates contain static placeholder Party B text.
+            // Render a per-employee PDF populated with the selected employee's name instead.
+            const starterOutcome = await sendPerEmployeeStarter(
+              option.starterKind,
+              envelopeTitle,
+              (id) => {
+                createdEnvelopeIdForDoc = id;
+              },
+            );
+            if (starterOutcome.cancelled) {
+              if (!isStillActiveOrg()) break;
+              throw new SignSessionMismatchError();
+            }
+            outcomes.push({
+              optionId: option.optionId,
+              title: option.title,
+              status: starterOutcome.status,
+              envelopeId: starterOutcome.envelopeId,
+              error: null,
+            });
+            continue;
+          }
+
           const recipients = buildOnboardingTemplateRecipients(
             templateDetail.roles,
             hireIdentity,
@@ -1383,11 +1582,12 @@ export function OnboardingPacketDrawer({
           const inst = pinnedClient
             ? await pinnedClient.sign.template.instantiate(instantiateInput)
             : await signApi.instantiateTemplate(instantiateInput);
+          createdEnvelopeIdForDoc = inst.envelopeId;
 
           const finalStatus =
             inst.status === 'sent'
               ? 'sent'
-              : await sendWithInspectRetry(inst.envelopeId, inst.version);
+              : await sendWithInspectRetry(inst.envelopeId, envelopeTitle, inst.version);
 
           outcomes.push({
             optionId: option.optionId,
@@ -1401,13 +1601,34 @@ export function OnboardingPacketDrawer({
             docErr instanceof SignSessionMismatchError ||
             docErr instanceof SignSessionUnverifiedError
           ) {
+            if (!isStillActiveOrg()) break;
+            const errMsg = errorMessage(docErr);
+            setSubmitError(errMsg);
+            abortedBySessionError = true;
+            outcomes.push({
+              optionId: option.optionId,
+              title: option.title,
+              status: 'failed',
+              envelopeId: createdEnvelopeIdForDoc,
+              error: errMsg,
+            });
+            for (let rem = idx + 1; rem < selectedOptions.length; rem += 1) {
+              const remaining = selectedOptions[rem]!;
+              outcomes.push({
+                optionId: remaining.optionId,
+                title: remaining.title,
+                status: 'failed',
+                envelopeId: null,
+                error: errMsg,
+              });
+            }
             break;
           }
           outcomes.push({
             optionId: option.optionId,
             title: option.title,
             status: 'failed',
-            envelopeId: null,
+            envelopeId: createdEnvelopeIdForDoc,
             error: errorMessage(docErr),
           });
         }
@@ -1421,12 +1642,14 @@ export function OnboardingPacketDrawer({
         outcomes,
       });
 
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ['sign', 'envelopes'] }),
-        queryClient.invalidateQueries({ queryKey: ['sign', 'templates'] }),
-      ]);
-      if (onPacketSent) {
-        await onPacketSent();
+      if (!abortedBySessionError) {
+        await Promise.all([
+          queryClient.invalidateQueries({ queryKey: ['sign', 'envelopes'] }),
+          queryClient.invalidateQueries({ queryKey: ['sign', 'templates'] }),
+        ]);
+        if (onPacketSent) {
+          await onPacketSent();
+        }
       }
     } catch (err) {
       if (isStillActiveOrg()) {

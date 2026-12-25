@@ -1289,7 +1289,11 @@ export const signApi = {
   getFieldResponses: (
     input: SignEnvelopeFieldResponsesInput = {},
   ): Promise<SignEnvelopeFieldResponsesResult> => client.sign.envelope.field_responses(input),
-  getEnvelope: (envelopeId: string) => client.sign.envelope.get({ envelopeId }),
+  getEnvelope: (
+    envelopeId: string,
+    orgSlug?: string | null,
+    expectedSessionId?: string | null,
+  ) => resolveScopedSignClient(orgSlug, expectedSessionId).sign.envelope.get({ envelopeId }),
   getEnvelopeEvents: (envelopeId: string) => client.sign.envelope.events({ envelopeId }),
   verifyEnvelope: (envelopeId: string) => client.sign.envelope.verify({ envelopeId }),
   createEnvelope: (
@@ -1663,7 +1667,11 @@ export const signApi = {
     }),
   listTemplates: (input: { status?: SignTemplateStatus; query?: string; limit?: number } = {}) =>
     client.sign.template.list(input),
-  getTemplate: (templateId: string) => client.sign.template.get({ templateId }),
+  getTemplate: (
+    templateId: string,
+    orgSlug?: string | null,
+    expectedSessionId?: string | null,
+  ) => resolveScopedSignClient(orgSlug, expectedSessionId).sign.template.get({ templateId }),
   createTemplate: (input: {
     title: string;
     description?: string | null;

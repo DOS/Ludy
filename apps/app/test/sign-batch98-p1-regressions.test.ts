@@ -52,6 +52,8 @@ const { executeAddendumCreation } = await import('../src/components/sign/addendu
 const {
   WAVE43E_ONBOARDING_STARTERS,
   buildOnboardingStarterDraftVariables,
+  isUnmodifiedSystemStarterTemplate,
+  sendOnboardingEnvelopeWithInspectRetry,
   sendOnboardingStarterDocument,
   verifyOnboardingStarterDraftVariables,
   verifyOnboardingStarterPdfBytes,
@@ -490,5 +492,144 @@ describe('Batch 98 P1 #2: Starter onboarding PDFs populate selected employee nam
     expect(() =>
       verifyOnboardingStarterPdfBytes(pdfBytes, hireWithParens, { requireAsciiNameMatch: true }),
     ).not.toThrow();
+  });
+
+  it('refreshes envelope version after async inspection completes and succeeds on retry', async () => {
+    const sendEnvelope = vi
+      .fn()
+      .mockRejectedValueOnce(Object.assign(new Error('not inspected'), { code: 'SIGN_DOCUMENT_NOT_INSPECTED' }))
+      .mockResolvedValueOnce({ status: 'sent' });
+    const getEnvelope = vi
+      .fn()
+      .mockResolvedValueOnce({
+        envelope: {
+          title: '[ONB-261225-ABCD 1/3] Nguyễn Minh Khôi - NDA',
+          status: 'draft',
+          inspectStatus: 'pending',
+          version: 4,
+        },
+      })
+      .mockResolvedValueOnce({
+        envelope: {
+          title: '[ONB-261225-ABCD 1/3] Nguyễn Minh Khôi - NDA',
+          status: 'draft',
+          inspectStatus: 'passed',
+          version: 5,
+        },
+      });
+
+    const status = await sendOnboardingEnvelopeWithInspectRetry({
+      envelopeId: 'env-onb-retry-1',
+      expectedTitle: '[ONB-261225-ABCD 1/3] Nguyễn Minh Khôi - NDA',
+      initialVersion: 4,
+      targetSlug: 'acme',
+      expectedSessionId: 'sess-1',
+      isScopeCurrent: () => true,
+      sendEnvelope,
+      getEnvelope,
+      maxAttempts: 4,
+      delayMs: 0,
+    });
+
+    expect(status).toBe('sent');
+    expect(getEnvelope).toHaveBeenCalledWith('env-onb-retry-1', 'acme', 'sess-1');
+    expect(sendEnvelope).toHaveBeenNthCalledWith(
+      1,
+      'env-onb-retry-1',
+      { expectedVersion: 4 },
+      'acme',
+      'sess-1',
+    );
+    expect(sendEnvelope).toHaveBeenNthCalledWith(
+      2,
+      'env-onb-retry-1',
+      { expectedVersion: 5 },
+      'acme',
+      'sess-1',
+    );
+  });
+
+  it('distinguishes unmodified system-installed starter templates from customized templates', () => {
+    const systemStarterDetail = {
+      template: {
+        routingMode: 'parallel',
+        subject: null,
+        message: null,
+        sourceDocxFileId: null,
+        mergeVariables: [],
+      },
+      documents: [{ id: 'doc-1' }],
+      roles: [
+        { roleKey: 'r1', roleLabel: 'BÊN A (Công ty / Employer)' },
+        { roleKey: 'r2', roleLabel: 'BÊN B (Nhân sự cam kết / Employee)' },
+      ],
+      fields: [{}, {}, {}, {}, {}, {}],
+    };
+    expect(isUnmodifiedSystemStarterTemplate(systemStarterDetail, 'internal_employee_nda')).toBe(true);
+
+    // Customized subject/message, DOCX merge template, or custom role must NOT be treated as unmodified starter.
+    expect(
+      isUnmodifiedSystemStarterTemplate(
+        { ...systemStarterDetail, template: { ...systemStarterDetail.template, subject: 'Custom subject' } },
+        'internal_employee_nda',
+      ),
+    ).toBe(false);
+    expect(
+      isUnmodifiedSystemStarterTemplate(
+        {
+          ...systemStarterDetail,
+          roles: [
+            { roleKey: 'r1', roleLabel: 'Giám đốc Nhân sự' },
+            { roleKey: 'r2', roleLabel: 'BÊN B (Nhân sự cam kết / Employee)' },
+          ],
+        },
+        'internal_employee_nda',
+      ),
+    ).toBe(false);
+  });
+
+  it('never prints the employee name as company representative when companyRepName is blank', async () => {
+    const renderStarterContractPdf = vi.fn().mockResolvedValue({
+      filename: 'nda.pdf',
+      pdfBase64: makeMinimalPdfBase64('Nguyen Minh Khoi'),
+      pageCount: 1,
+    });
+    const res = await sendOnboardingStarterDocument({
+      starterKind: 'internal_employee_nda',
+      envelopeTitle: '[ONB-261225-ABCD 1/3] Nguyễn Minh Khôi - NDA',
+      packetCode: 'ONB-261225-ABCD',
+      hire: { name: 'Nguyễn Minh Khôi', email: 'khoi@example.com', phone: null },
+      companyRep: { name: 'Nguyễn Minh Khôi', email: 'hr@example.com', phone: null },
+      companyRepName: null,
+      companyName: 'Công ty TNHH Bình An',
+      deliveryMode: 'email',
+      locale: 'vi',
+      targetSlug: 'acme',
+      expectedSessionId: 'sess-1',
+      isScopeCurrent: () => true,
+      renderStarterContractPdf,
+      uploadPdf: vi.fn().mockResolvedValue({ fileId: 'file-1' }),
+      createEnvelope: vi.fn().mockResolvedValue({ envelopeId: 'env-1', version: 1 }),
+      addSigner: vi
+        .fn()
+        .mockResolvedValueOnce({ signerId: 's-1', version: 2 })
+        .mockResolvedValueOnce({ signerId: 's-2', version: 3 }),
+      setFields: vi.fn().mockResolvedValue({ version: 4 }),
+    });
+
+    expect(res).toEqual({ cancelled: false, envelopeId: 'env-1', version: 4 });
+    expect(renderStarterContractPdf).toHaveBeenCalledWith(
+      expect.objectContaining({
+        partyA: expect.objectContaining({
+          name: 'Công ty TNHH Bình An',
+          representative: null,
+        }),
+        partyB: expect.objectContaining({
+          name: 'Nguyễn Minh Khôi',
+        }),
+      }),
+      'acme',
+      'sess-1',
+    );
   });
 });
