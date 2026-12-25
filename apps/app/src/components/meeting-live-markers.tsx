@@ -34,6 +34,7 @@ import {
   matchLiveMarkerShortcut,
   maxLiveMarkerNoteLength,
   mergeNotesBodyWithSessionAppends,
+  registerLiveMarkerClearListener,
   resolveLiveMarkerLocale,
   sanitizeLiveMarkerText,
   type LiveMarkerFilter,
@@ -174,6 +175,10 @@ const liveMarkerSessionManager = createLiveMarkerSessionManager({
   },
 });
 
+registerLiveMarkerClearListener((clearedMeetingId) => {
+  liveMarkerSessionManager.clearSessionAppendsForMeeting(clearedMeetingId);
+});
+
 /** Test-only reset for the module-level live marker FIFO session store and any open failure toasts. */
 export function resetLiveMarkerSessionsForTests(): void {
   for (const scopeKey of Array.from(backgroundFailureToasts.keys())) {
@@ -273,6 +278,12 @@ function ActiveMeetingLiveMarkersBar({
   noteInputRef.current = noteInput;
   const notesUpdatedAtRef = useRef<string | null>(null);
   notesUpdatedAtRef.current = typeof notes.data?.updatedAt === 'string' ? notes.data.updatedAt : null;
+
+  useEffect(() => {
+    if (typeof notes.data?.updatedAt === 'string' && notes.data.updatedAt !== '') {
+      liveMarkerSessionManager.acknowledgeServerUpdatedAt(scopeKey, notes.data.updatedAt);
+    }
+  }, [notes.data?.updatedAt, scopeKey]);
 
   useEffect(() => {
     liveMarkerSessionManager.pruneInvalidScopes();

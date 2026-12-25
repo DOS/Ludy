@@ -130,7 +130,7 @@ interface LiveMarkerCopy {
 }
 
 export const LIVE_MARKER_COPY: Readonly<Record<LiveMarkerLocale, LiveMarkerCopy>> = Object.freeze({
-  vi: Object.freeze({
+  vi: Object.freeze<LiveMarkerCopy>({
     barTitle: 'Đánh dấu khoảnh khắc',
     chipsGroupLabel: 'Nút đánh dấu khoảnh khắc cuộc họp',
     legendToggleShow: 'Phím tắt Alt+1..5',
@@ -138,27 +138,27 @@ export const LIVE_MARKER_COPY: Readonly<Record<LiveMarkerLocale, LiveMarkerCopy>
     legendHeading: 'Phím tắt gắn mốc nhanh khi đang ghi:',
     legendHint: 'Nhập ghi chú ngắn rồi nhấn nút mốc hoặc Enter để gắn ngay theo thời điểm hiện tại.',
     noteInputLabel: 'Ghi chú ngắn kèm mốc tiếp theo',
-    noteInputPlaceholder: (activeMarkerLabel) =>
+    noteInputPlaceholder: (activeMarkerLabel: string) =>
       `Ghi nhanh kèm mốc (tuỳ chọn, Enter để gắn ${activeMarkerLabel})...`,
-    savingCount: (count) => `Đang lưu ${count} mốc...`,
-    savedAnnouncement: (label, timeLabel) => `Đã gắn mốc ${label} tại ${timeLabel}.`,
+    savingCount: (count: number) => `Đang lưu ${count} mốc...`,
+    savedAnnouncement: (label: string, timeLabel: string) => `Đã gắn mốc ${label} tại ${timeLabel}.`,
     notesTooLongError: 'Ghi chú đã đạt giới hạn tối đa nên chưa thể gắn thêm mốc.',
-    failedSummary: (count, reason) => `Chưa lưu được ${count} mốc: ${reason}`,
+    failedSummary: (count: number, reason: string) => `Chưa lưu được ${count} mốc: ${reason}`,
     retryFailed: 'Thử lại',
     dismissFailed: 'Bỏ qua',
     timelineHeading: 'Mốc đã gắn trong cuộc họp',
     filterGroupLabel: 'Lọc mốc khoảnh khắc theo loại',
-    filterAll: (count) => `Tất cả (${count})`,
-    filterCategory: (label, count) => `${label} (${count})`,
-    hiddenMarkersNotice: (hidden, shown) => `Đang hiện ${shown} mốc mới nhất (ẩn ${hidden} mốc cũ hơn).`,
-    postMeetingHiddenNotice: (hidden, shown) => `Đang hiện ${shown} mốc đầu tiên (còn ${hidden} mốc nữa).`,
+    filterAll: (count: number) => `Tất cả (${count})`,
+    filterCategory: (label: string, count: number) => `${label} (${count})`,
+    hiddenMarkersNotice: (hidden: number, shown: number) => `Đang hiện ${shown} mốc mới nhất (ẩn ${hidden} mốc cũ hơn).`,
+    postMeetingHiddenNotice: (hidden: number, shown: number) => `Đang hiện ${shown} mốc đầu tiên (còn ${hidden} mốc nữa).`,
     postMeetingTitle: 'Mốc khoảnh khắc đã gắn',
-    seekMarkerLabel: (timeLabel, categoryLabel, note) =>
+    seekMarkerLabel: (timeLabel: string, categoryLabel: string, note: string) =>
       note !== ''
         ? `Nhảy tới ${timeLabel} (${categoryLabel}): ${note}`
         : `Nhảy tới ${timeLabel} (${categoryLabel})`,
   }),
-  en: Object.freeze({
+  en: Object.freeze<LiveMarkerCopy>({
     barTitle: 'Moment markers',
     chipsGroupLabel: 'Live meeting moment markers',
     legendToggleShow: 'Shortcuts Alt+1..5',
@@ -166,23 +166,23 @@ export const LIVE_MARKER_COPY: Readonly<Record<LiveMarkerLocale, LiveMarkerCopy>
     legendHeading: 'Quick live marker shortcuts while recording:',
     legendHint: 'Type an optional short note, then click a marker or press Enter to tag the current timestamp.',
     noteInputLabel: 'Optional short note for next marker',
-    noteInputPlaceholder: (activeMarkerLabel) =>
+    noteInputPlaceholder: (activeMarkerLabel: string) =>
       `Optional short note (press Enter to tag ${activeMarkerLabel})...`,
-    savingCount: (count) => `Saving ${count} ${count === 1 ? 'marker' : 'markers'}...`,
-    savedAnnouncement: (label, timeLabel) => `Tagged ${label} at ${timeLabel}.`,
+    savingCount: (count: number) => `Saving ${count} ${count === 1 ? 'marker' : 'markers'}...`,
+    savedAnnouncement: (label: string, timeLabel: string) => `Tagged ${label} at ${timeLabel}.`,
     notesTooLongError: 'Notes reached the maximum length, so no additional markers can be appended.',
-    failedSummary: (count, reason) =>
+    failedSummary: (count: number, reason: string) =>
       `Could not save ${count} ${count === 1 ? 'marker' : 'markers'}: ${reason}`,
     retryFailed: 'Retry',
     dismissFailed: 'Dismiss',
     timelineHeading: 'Tagged moments in this recording',
     filterGroupLabel: 'Filter moment markers by category',
-    filterAll: (count) => `All (${count})`,
-    filterCategory: (label, count) => `${label} (${count})`,
-    hiddenMarkersNotice: (hidden, shown) => `Showing latest ${shown} markers (${hidden} earlier hidden).`,
-    postMeetingHiddenNotice: (hidden, shown) => `Showing first ${shown} markers (${hidden} more not shown).`,
+    filterAll: (count: number) => `All (${count})`,
+    filterCategory: (label: string, count: number) => `${label} (${count})`,
+    hiddenMarkersNotice: (hidden: number, shown: number) => `Showing latest ${shown} markers (${hidden} earlier hidden).`,
+    postMeetingHiddenNotice: (hidden: number, shown: number) => `Showing first ${shown} markers (${hidden} more not shown).`,
     postMeetingTitle: 'Tagged moments',
-    seekMarkerLabel: (timeLabel, categoryLabel, note) =>
+    seekMarkerLabel: (timeLabel: string, categoryLabel: string, note: string) =>
       note !== ''
         ? `Jump to ${timeLabel} (${categoryLabel}): ${note}`
         : `Jump to ${timeLabel} (${categoryLabel})`,
@@ -732,6 +732,8 @@ interface LiveMarkerSessionManager {
   readonly enqueue: (job: LiveMarkerAppendJob) => void;
   readonly retryFailed: (scopeKey: string) => void;
   readonly dismissFailed: (scopeKey: string) => void;
+  readonly acknowledgeServerUpdatedAt: (scopeKey: string, serverUpdatedAt: string) => void;
+  readonly clearSessionAppendsForMeeting: (meetingId: string) => void;
   readonly notifyBackgroundIfFailed: (scopeKey: string) => void;
   readonly subscribe: (scopeKey: string, listener: () => void) => () => void;
   readonly getSnapshot: (scopeKey: string) => LiveMarkerSessionSnapshot;
@@ -922,13 +924,16 @@ export function createLiveMarkerSessionManager(
           ) {
             const expectedBody = appendLineToNotesBody(guard.expectedBaseBody, line);
             let matched = false;
-            try {
-              matched = await options.verifyAppendedBody(job, expectedBody, resolvedUpdatedAt);
-            } catch {
-              matched = false;
+            for (let attempt = 0; attempt < 2; attempt += 1) {
+              try {
+                matched = await options.verifyAppendedBody(job, expectedBody, resolvedUpdatedAt);
+                break;
+              } catch {
+                matched = false;
+              }
             }
             if (!matched) {
-              // Another tab or process modified the note between load and append: never rebase blindly.
+              // Another tab or process modified the note between load and append (or verification stayed unreachable): never rebase blindly.
               verifiedPreviousUpdatedAt = undefined;
             }
           }
@@ -1030,6 +1035,23 @@ export function createLiveMarkerSessionManager(
       entry.failedJobs = [];
       options.onScopeRecovered?.(scopeKey);
       updateSnapshot(entry);
+    },
+    acknowledgeServerUpdatedAt(scopeKey: string, serverUpdatedAt: string): void {
+      if (serverUpdatedAt === '') return;
+      const entry = sessions.get(scopeKey);
+      if (!entry || entry.sessionAppends.length === 0) return;
+      const remaining = entry.sessionAppends.filter((item) => isNewerTimestamp(item.updatedAt, serverUpdatedAt));
+      if (remaining.length === entry.sessionAppends.length) return;
+      entry.sessionAppends = remaining;
+      updateSnapshot(entry);
+    },
+    clearSessionAppendsForMeeting(meetingId: string): void {
+      if (meetingId === '') return;
+      for (const entry of sessions.values()) {
+        if (entry.meetingId !== meetingId || entry.sessionAppends.length === 0) continue;
+        entry.sessionAppends = [];
+        updateSnapshot(entry);
+      }
     },
     notifyBackgroundIfFailed(scopeKey: string): void {
       const entry = sessions.get(scopeKey);
@@ -1156,6 +1178,23 @@ export function applyAppendedMarkerToDraft(
         ? `${draft.text}${detail.line}`
         : `${draft.text}\n${detail.line}`;
   return { text: nextText, basedOn: detail.updatedAt };
+}
+
+const liveMarkerClearListeners = new Set<(meetingId: string) => void>();
+
+/** Registers a listener invoked when a meeting's notes row is explicitly cleared/deleted on the server. */
+export function registerLiveMarkerClearListener(listener: (meetingId: string) => void): () => void {
+  liveMarkerClearListeners.add(listener);
+  return () => {
+    liveMarkerClearListeners.delete(listener);
+  };
+}
+
+/** Notifies live marker sessions that a meeting's notes row was deleted so acknowledged appends do not reappear as ghosts. */
+export function notifyLiveMarkerNotesCleared(meetingId: string): void {
+  for (const listener of Array.from(liveMarkerClearListeners)) {
+    listener(meetingId);
+  }
 }
 
 /**

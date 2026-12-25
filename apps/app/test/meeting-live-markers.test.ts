@@ -275,28 +275,31 @@ describe('createLiveMarkerSessionManager & error code helper (#12745)', () => {
       onDrainComplete,
     });
 
+    const flushMicrotasks = async (ticks = 8) => {
+      for (let i = 0; i < ticks; i += 1) {
+        await Promise.resolve();
+      }
+    };
+
     manager.enqueue(makeJob({ elapsedSeconds: 10, timeLabel: '[00:10]', appendText: '[Quyết định] 1' }));
     manager.enqueue(makeJob({ elapsedSeconds: 20, timeLabel: '[00:20]', markerId: 'pricing', appendText: '[Giá/Chốt] 2' }));
     manager.enqueue(makeJob({ elapsedSeconds: 30, timeLabel: '[00:30]', markerId: 'action', appendText: '[Việc cần làm] 3' }));
 
-    await Promise.resolve();
+    await flushMicrotasks();
     expect(started).toEqual(['[Quyết định] 1']);
     expect(manager.getSnapshot(scopeKey).pendingCount).toBe(3);
 
     d1.resolve({ meetingId: 'm-1', saved: true, updatedAt: '2026-12-25T10:00:10.000Z' });
-    await Promise.resolve();
-    await Promise.resolve();
+    await flushMicrotasks();
     expect(started).toEqual(['[Quyết định] 1', '[Giá/Chốt] 2']);
     expect(onDrainComplete).not.toHaveBeenCalled();
 
     d2.resolve({ meetingId: 'm-1', saved: true, updatedAt: '2026-12-25T10:00:20.000Z' });
-    await Promise.resolve();
-    await Promise.resolve();
+    await flushMicrotasks();
     expect(started).toEqual(['[Quyết định] 1', '[Giá/Chốt] 2', '[Việc cần làm] 3']);
 
     d3.resolve({ meetingId: 'm-1', saved: true, updatedAt: '2026-12-25T10:00:30.000Z' });
-    await Promise.resolve();
-    await Promise.resolve();
+    await flushMicrotasks();
     expect(appended).toEqual([
       '[00:10] [Quyết định] 1',
       '[00:20] [Giá/Chốt] 2',
@@ -464,6 +467,63 @@ describe('createLiveMarkerSessionManager & error code helper (#12745)', () => {
     expect(backgroundFailures).toEqual([]);
     expect(manager.getSnapshot(scopeKey).failedJobs).toHaveLength(0);
     expect(appended).toEqual([{ line: '[01:05] [Quyết định] Đã lưu', updatedAt: '2026-12-25T10:06:00.000Z' }]);
+  });
+
+  it('retries verifyAppendedBody once on transient read error and clears acknowledged appends when notes are deleted', async () => {
+    let verifyAttempts = 0;
+    const details: Array<{ line: string; updatedAt: string; previousUpdatedAt?: string | null | undefined }> = [];
+    const scopeKey = buildLiveMarkerScopeKey('org-a', 'm-1', 1);
+    const manager = createLiveMarkerSessionManager({
+      isScopeValid: () => true,
+      beforeAppend: async () => ({
+        previousUpdatedAt: '2026-12-25T10:00:00.000Z',
+        expectedBaseBody: 'Ghi chú ban đầu',
+        release: () => undefined,
+      }),
+      runAppend: async () => ({ meetingId: 'm-1', saved: true, updatedAt: '2026-12-25T10:01:05.000Z' }),
+      verifyAppendedBody: async (_job, expectedBody) => {
+        verifyAttempts += 1;
+        if (verifyAttempts === 1) {
+          throw new Error('503 transient read error');
+        }
+        return expectedBody === 'Ghi chú ban đầu\n[01:05] [Quyết định] Chốt';
+      },
+      onAppended: (detail) => {
+        details.push(detail);
+      },
+    });
+
+    manager.enqueue(makeJob({ elapsedSeconds: 65, timeLabel: '[01:05]', appendText: '[Quyết định] Chốt' }));
+    for (let i = 0; i < 10; i += 1) {
+      await Promise.resolve();
+    }
+
+    expect(verifyAttempts).toBe(2);
+    expect(details).toEqual([
+      {
+        meetingId: 'm-1',
+        line: '[01:05] [Quyết định] Chốt',
+        updatedAt: '2026-12-25T10:01:05.000Z',
+        previousUpdatedAt: '2026-12-25T10:00:00.000Z',
+      },
+    ]);
+    expect(manager.getSnapshot(scopeKey).sessionAppends).toHaveLength(1);
+
+    // Server confirms T1 -> sessionAppends pruned so a later note deletion (updatedAt: null) leaves zero ghost markers.
+    manager.acknowledgeServerUpdatedAt(scopeKey, '2026-12-25T10:01:05.000Z');
+    expect(manager.getSnapshot(scopeKey).sessionAppends).toEqual([]);
+    expect(
+      mergeNotesBodyWithSessionAppends({ body: '', updatedAt: null }, manager.getSnapshot(scopeKey).sessionAppends),
+    ).toBe('');
+
+    // Explicit clear also drops unacknowledged session appends for that meeting.
+    manager.enqueue(makeJob({ elapsedSeconds: 70, timeLabel: '[01:10]', appendText: '[Rủi ro] Chậm' }));
+    for (let i = 0; i < 10; i += 1) {
+      await Promise.resolve();
+    }
+    expect(manager.getSnapshot(scopeKey).sessionAppends).toHaveLength(1);
+    manager.clearSessionAppendsForMeeting('m-1');
+    expect(manager.getSnapshot(scopeKey).sessionAppends).toEqual([]);
   });
 
   it('rebases LiveScratchpad draft on marker append ONLY when previousUpdatedAt matches draft.basedOn (never overwrites another tab)', () => {

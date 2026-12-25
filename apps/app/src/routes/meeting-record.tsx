@@ -34,6 +34,7 @@ import {
 import { ImportAutoClaim } from '../components/meeting-import-claim.tsx';
 import { MeetingLive } from '../components/meeting-live.tsx';
 import { MeetingLiveAsk } from '../components/meeting-live-ask.tsx';
+import { MeetingLiveMarkersBar } from '../components/meeting-live-markers.tsx';
 import {
   MeetingLiveAudioWatchdog,
   MeetingPreRecordAudioCheck,
@@ -55,6 +56,7 @@ import {
   appendLineToNotesBody,
   applyAppendedMarkerToDraft,
   mergeDeferredMarkerLines,
+  notifyLiveMarkerNotesCleared,
   registerLiveScratchpadCoordinator,
   sanitizeLiveNoteBody,
   type MeetingLiveMarkerAppendedDetail,
@@ -292,10 +294,24 @@ function LiveScratchpad({
     body: saved,
     updatedAt: notes.data?.updatedAt ?? null,
   });
-  savedRef.current = { body: saved, updatedAt: notes.data?.updatedAt ?? null };
+  const supersededSavedStampRef = useRef<string | null | undefined>(undefined);
+  const prevNotesSyncRef = useRef<{ meetingId: string; data: typeof notes.data }>({
+    meetingId,
+    data: notes.data,
+  });
   const draftRef = useRef<NotesDraft | null>(draft);
-  if (!imeComposingRef.current) {
+  if (prevNotesSyncRef.current.meetingId !== meetingId) {
+    prevNotesSyncRef.current = { meetingId, data: notes.data };
+    supersededSavedStampRef.current = undefined;
+    savedRef.current = { body: saved, updatedAt: notes.data?.updatedAt ?? null };
     draftRef.current = draft;
+  } else if (notes.data !== prevNotesSyncRef.current.data) {
+    prevNotesSyncRef.current = { meetingId, data: notes.data };
+    const incomingUpdatedAt = notes.data?.updatedAt ?? null;
+    if (supersededSavedStampRef.current === undefined || incomingUpdatedAt !== supersededSavedStampRef.current) {
+      savedRef.current = { body: saved, updatedAt: incomingUpdatedAt };
+      supersededSavedStampRef.current = undefined;
+    }
   }
 
   const save = useMutation({
@@ -326,6 +342,10 @@ function LiveScratchpad({
     onSuccess: (done, payload) => {
       const savedBody = done.saved ? sanitizeLiveNoteBody(payload.body) : '';
       savedRef.current = { body: savedBody, updatedAt: done.updatedAt };
+      supersededSavedStampRef.current = undefined;
+      if (!done.saved && done.updatedAt === null) {
+        notifyLiveMarkerNotesCleared(meetingId);
+      }
       if (!imeComposingRef.current) {
         deferredMarkerLinesRef.current = [];
         deferredBasedOnRef.current = null;
@@ -367,19 +387,20 @@ function LiveScratchpad({
   const activeSaveError = save.error ?? flushError;
   const stale = (activeSaveError as { code?: string } | null)?.code === 'NOTES_STALE';
   const notesReady = !notes.isPending && !notes.error && notes.data !== undefined;
-  const effectiveDraft = imeComposingRef.current ? draftRef.current : draft;
+  const effectiveDraft = draftRef.current;
   const effectiveText = imeComposingRef.current
     ? mergeDeferredMarkerLines(effectiveDraft?.text ?? savedRef.current.body, deferredMarkerLinesRef.current)
-    : text;
+    : (effectiveDraft?.text ?? savedRef.current.body);
   const effectiveBasedOn = imeComposingRef.current
     ? (deferredBasedOnRef.current ?? (effectiveDraft ? effectiveDraft.basedOn : savedRef.current.updatedAt))
-    : basedOn;
+    : (effectiveDraft ? effectiveDraft.basedOn : savedRef.current.updatedAt);
   const effectiveDirty = effectiveDraft !== null && effectiveText.trim() !== savedRef.current.body.trim();
   const latestRef = useRef({
     text: effectiveText,
     basedOn: effectiveBasedOn,
     dirty: effectiveDirty,
     stale,
+    saveError: activeSaveError,
     isPending: save.isPending,
     notesReady,
     savedBody: savedRef.current.body,
@@ -389,6 +410,7 @@ function LiveScratchpad({
     basedOn: effectiveBasedOn,
     dirty: effectiveDirty,
     stale,
+    saveError: activeSaveError,
     isPending: save.isPending,
     notesReady,
     savedBody: savedRef.current.body,
@@ -458,7 +480,9 @@ function LiveScratchpad({
       if (!skipMarkerWait && markerAppendIdleRef.current !== null) {
         await markerAppendIdleRef.current.promise;
       }
-      if (latestRef.current.stale) return { ok: false, dirtyFailed: latestRef.current.dirty };
+      if (latestRef.current.stale) {
+        return { ok: false, dirtyFailed: latestRef.current.dirty, error: latestRef.current.saveError ?? undefined };
+      }
       let latestStamp: string | null | undefined;
       while (inFlightPromiseRef.current !== null) {
         const pending = inFlightPromiseRef.current;
@@ -474,12 +498,12 @@ function LiveScratchpad({
             };
           }
         } else if (latestRef.current.stale) {
-          return { ok: false, dirtyFailed: latestRef.current.dirty };
+          return { ok: false, dirtyFailed: latestRef.current.dirty, error: latestRef.current.saveError ?? undefined };
         }
       }
       clearDebounce();
       const cur = latestRef.current;
-      if (cur.stale) return { ok: false, dirtyFailed: cur.dirty };
+      if (cur.stale) return { ok: false, dirtyFailed: cur.dirty, error: cur.saveError ?? undefined };
       if (!cur.dirty) {
         return cur.notesReady
           ? {
@@ -517,6 +541,10 @@ function LiveScratchpad({
         const done = await req;
         const savedBody = done.saved ? sanitizeLiveNoteBody(bodyToSave) : '';
         savedRef.current = { body: savedBody, updatedAt: done.updatedAt };
+        supersededSavedStampRef.current = undefined;
+        if (!done.saved && done.updatedAt === null) {
+          notifyLiveMarkerNotesCleared(meetingId);
+        }
         if (!imeComposingRef.current) {
           deferredMarkerLinesRef.current = [];
           deferredBasedOnRef.current = null;
@@ -610,6 +638,7 @@ function LiveScratchpad({
             savedRef.current.body === detail.line || savedRef.current.body.endsWith(`\n${detail.line}`)
               ? savedRef.current.body
               : appendLineToNotesBody(savedRef.current.body, detail.line);
+          supersededSavedStampRef.current = detail.previousUpdatedAt;
           savedRef.current = { body: nextSavedBody, updatedAt: detail.updatedAt };
         }
         const key = orpc.meetings.results.notesGet.queryKey({ input: { meetingId } });
@@ -622,6 +651,32 @@ function LiveScratchpad({
             updatedAt: detail.updatedAt,
           };
         });
+      }
+      if (imeComposingRef.current) {
+        // While composing, keep draftRef.current.text equal to the controlled textarea value and let
+        // deferredMarkerLinesRef be the single source of truth for deferred marker lines so multiple markers
+        // arriving mid-composition never duplicate on unmount or compositionend.
+        if (Object.hasOwn(detail, 'previousUpdatedAt') && detail.previousUpdatedAt !== undefined) {
+          deferredMarkerLinesRef.current.push(detail.line);
+          deferredBasedOnRef.current = detail.updatedAt;
+          if (draftRef.current !== null && draftRef.current.basedOn === detail.previousUpdatedAt) {
+            draftRef.current = { text: draftRef.current.text, basedOn: detail.updatedAt };
+          }
+        }
+        const mergedText = mergeDeferredMarkerLines(
+          draftRef.current?.text ?? savedRef.current.body,
+          deferredMarkerLinesRef.current,
+        );
+        const nextBasedOn =
+          deferredBasedOnRef.current ?? (draftRef.current ? draftRef.current.basedOn : savedRef.current.updatedAt);
+        latestRef.current = {
+          ...latestRef.current,
+          text: mergedText,
+          basedOn: nextBasedOn,
+          dirty: draftRef.current !== null && mergedText.trim() !== savedRef.current.body.trim(),
+          savedBody: savedRef.current.body,
+        };
+        return;
       }
       // Compute rebased draft and update refs synchronously BEFORE setDraft so a queued second marker append
       // or an imminent Stop/unmount flush sees the exact rebased text & basedOn without waiting for React render.
@@ -638,14 +693,6 @@ function LiveScratchpad({
         savedBody: savedRef.current.body,
       };
       if (!mountedRef.current) return;
-      if (imeComposingRef.current) {
-        // Defer controlled textarea value replacement until compositionend so Vietnamese IME composition is never broken.
-        if (Object.hasOwn(detail, 'previousUpdatedAt') && detail.previousUpdatedAt !== undefined) {
-          deferredMarkerLinesRef.current.push(detail.line);
-          deferredBasedOnRef.current = detail.updatedAt;
-        }
-        return;
-      }
       const el = areaRef.current;
       if (
         nextText !== prevRenderedText &&
@@ -728,7 +775,9 @@ function LiveScratchpad({
     setLimitError(null);
     setSavedNotice(false);
     pendingCursorRef.current = res.cursor;
-    setDraft((d) => editNotes(d, res.text, notes.data?.updatedAt ?? null));
+    const nextDraft = editNotes(draftRef.current, res.text, savedRef.current.updatedAt);
+    draftRef.current = nextDraft;
+    setDraft(nextDraft);
     el?.focus?.();
   };
 
@@ -750,7 +799,9 @@ function LiveScratchpad({
     setLimitError(null);
     setSavedNotice(false);
     pendingCursorRef.current = res.cursor;
-    setDraft((d) => editNotes(d, res.value, notes.data?.updatedAt ?? null));
+    const nextDraft = editNotes(draftRef.current, res.value, savedRef.current.updatedAt);
+    draftRef.current = nextDraft;
+    setDraft(nextDraft);
     el?.focus?.();
   };
 
@@ -905,7 +956,7 @@ function LiveScratchpad({
           </span>
         </div>
         {limitError && <ErrorText>{limitError}</ErrorText>}
-        {activeSaveError && <ErrorText>{errorMessage(activeSaveError)}</ErrorText>}
+        {activeSaveError != null && <ErrorText>{errorMessage(activeSaveError)}</ErrorText>}
         {stale && (
           <Button
             type="button"
@@ -913,6 +964,7 @@ function LiveScratchpad({
             variant="outline"
             className="min-h-11"
             onClick={() => {
+              draftRef.current = null;
               setDraft(null);
               setFlushError(null);
               save.reset();
@@ -1681,6 +1733,7 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
               <MeetingLiveAudioWatchdog
                 phase={phase}
                 stream={activeAudioStream}
+                showLiveMarkers={false}
                 headerContent={
                   <>
                     {/* The state is announced when it changes (starting, recording, paused, uploading); the clock is not part of the live region, or it would be read every half second. */}
@@ -1700,21 +1753,26 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
               <p className="text-xs text-muted-foreground">{t('record.keepScreenOn')}</p>
               <p className="text-xs text-muted-foreground">{t('record.keepsGoing')}</p>
               {recording && (
-                <div className="flex gap-2">
-                  <Button variant="outline" className={TOUCH_BUTTON} onClick={pauseOrResume}>
-                    {phase === 'paused' ? t('record.resume') : t('record.pause')}
-                  </Button>
-                  <Button
-                    variant="destructive"
-                    className={TOUCH_BUTTON}
-                    onClick={() => {
-                      void flushScratchpadRef.current?.();
-                      stop();
-                    }}
-                  >
-                    {t('record.stop')}
-                  </Button>
-                </div>
+                <>
+                  <div className="flex gap-2">
+                    <Button variant="outline" className={TOUCH_BUTTON} onClick={pauseOrResume}>
+                      {phase === 'paused' ? t('record.resume') : t('record.pause')}
+                    </Button>
+                    <Button
+                      variant="destructive"
+                      className={TOUCH_BUTTON}
+                      onClick={() => {
+                        void flushScratchpadRef.current?.();
+                        stop();
+                      }}
+                    >
+                      {t('record.stop')}
+                    </Button>
+                  </div>
+                  {typeof recorder.meetingId === 'string' && recorder.meetingId.trim() !== '' && (
+                    <MeetingLiveMarkersBar />
+                  )}
+                </>
               )}
             </CardContent>
           </Card>

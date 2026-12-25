@@ -540,6 +540,7 @@ export interface MeetingLiveAudioWatchdogProps {
   headerContent?: ReactNode;
   pollIntervalMs?: number | undefined;
   silenceThresholdMs?: number | undefined;
+  showLiveMarkers?: boolean | undefined;
 }
 
 const DEFAULT_WATCHDOG_POLL_MS = 250;
@@ -550,6 +551,7 @@ export function MeetingLiveAudioWatchdog({
   headerContent,
   pollIntervalMs = DEFAULT_WATCHDOG_POLL_MS,
   silenceThresholdMs = SILENCE_WARNING_THRESHOLD_MS,
+  showLiveMarkers = true,
 }: MeetingLiveAudioWatchdogProps) {
   const locale = resolveRecordingHealthLocale(useLocale());
   const copy = RECORDING_HEALTH_COPY[locale];
@@ -657,8 +659,8 @@ export function MeetingLiveAudioWatchdog({
 
   const showMeter = phase === 'recording' || phase === 'paused';
   const recorder = useSyncExternalStore(subscribeRecorder, getRecorderSnapshot, getRecorderSnapshot);
-  const showLiveMarkers =
-    showMeter && typeof recorder.meetingId === 'string' && recorder.meetingId.trim() !== '';
+  const shouldShowLiveMarkers =
+    showLiveMarkers && showMeter && typeof recorder.meetingId === 'string' && recorder.meetingId.trim() !== '';
   const meterDisplayValue = phase === 'recording' ? meterLevel : 0;
   const meterValueText =
     phase === 'paused'
@@ -728,7 +730,7 @@ export function MeetingLiveAudioWatchdog({
         </div>
       )}
 
-      {showLiveMarkers && <MeetingLiveMarkersBar />}
+      {shouldShowLiveMarkers && <MeetingLiveMarkersBar />}
     </div>
   );
 }

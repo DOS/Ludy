@@ -516,7 +516,9 @@ describe('MeetingLiveMarkersBar & MeetingNotesMarkerStrip (#12745)', () => {
 
     // Rapid burst: 1-click Decision -> macOS Option+2 Pricing -> note input + Enter submit.
     const noteInput = container.querySelector('[data-testid="live-markers-note-input"]')!;
-    expect(noteInput.getAttribute('maxlength')).toBe(String(maxLiveMarkerNoteLength('vi')));
+    expect(noteInput.getAttribute('maxlength') ?? noteInput.getAttribute('maxLength')).toBe(
+      String(maxLiveMarkerNoteLength('vi')),
+    );
 
     await act(async () => {
       clickNode(container.querySelector('[data-testid="live-marker-btn-decision"]'));
@@ -859,7 +861,14 @@ describe('MeetingLiveMarkersBar & MeetingNotesMarkerStrip (#12745)', () => {
 
     const textarea = container.querySelector('[data-testid="scratchpad-textarea"]');
     expect(textarea).not.toBeNull();
-    expect(container.querySelector('[data-testid="live-markers-bar"]')).not.toBeNull();
+    const liveMarkersBar = container.querySelector('[data-testid="live-markers-bar"]');
+    expect(liveMarkersBar).not.toBeNull();
+    // WCAG keyboard order (#3805 / meetings-a11y.spec.ts): Pause button must precede live-markers-bar so Tab from recording status reaches Pause first.
+    const allButtons = container.querySelectorAll('button');
+    const pauseIdx = allButtons.findIndex((btn) => btn.textContent.trim() === 'Tạm dừng');
+    const firstMarkerIdx = allButtons.findIndex((btn) => btn.getAttribute('data-testid') === 'live-marker-btn-decision');
+    expect(pauseIdx).toBeGreaterThanOrEqual(0);
+    expect(firstMarkerIdx).toBeGreaterThan(pauseIdx);
 
     // 1. User types in LiveScratchpad (dirty draft inside 1.5s debounce) and immediately presses Alt+1.
     await act(async () => {
@@ -896,7 +905,7 @@ describe('MeetingLiveMarkersBar & MeetingNotesMarkerStrip (#12745)', () => {
       typeInput(textarea!, `${textarea!.value}\nGửi hợp đồng trước thứ 6`);
     });
     await act(async () => {
-      textarea!.dispatchEvent({ type: 'blur', bubbles: true, cancelable: true });
+      textarea!.dispatchEvent({ type: 'focusout', bubbles: true, cancelable: true });
     });
     await flushAsync();
 
@@ -950,7 +959,7 @@ describe('MeetingLiveMarkersBar & MeetingNotesMarkerStrip (#12745)', () => {
 
     // Trigger save on blur -> must be rejected with NOTES_STALE (NOT silently overwrite tab 2's edit!).
     await act(async () => {
-      textarea.dispatchEvent({ type: 'blur', bubbles: true, cancelable: true });
+      textarea.dispatchEvent({ type: 'focusout', bubbles: true, cancelable: true });
     });
     await flushAsync(12);
 
@@ -1133,7 +1142,7 @@ describe('MeetingLiveMarkersBar & MeetingNotesMarkerStrip (#12745)', () => {
         textarea.dispatchEvent({ type: 'compositionstart', bubbles: true, cancelable: true });
         typeInput(textarea, `${nfdSeed}\ntie`);
         // Blur queued while append is in flight AND still composing!
-        textarea.dispatchEvent({ type: 'blur', bubbles: true, cancelable: true });
+        textarea.dispatchEvent({ type: 'focusout', bubbles: true, cancelable: true });
       });
 
       // Resolve append mid-composition -> textarea must NOT be overwritten while IME is active!
@@ -1288,7 +1297,7 @@ describe('MeetingLiveMarkersBar & MeetingNotesMarkerStrip (#12745)', () => {
       // Type one more line and save -> stamp must have carried forward with ZERO NOTES_STALE!
       await act(async () => {
         typeInput(textarea, `${textarea.value}\nDòng sau compositionend`);
-        textarea.dispatchEvent({ type: 'blur', bubbles: true, cancelable: true });
+        textarea.dispatchEvent({ type: 'focusout', bubbles: true, cancelable: true });
       });
       await flushAsync(16);
 
@@ -1298,5 +1307,93 @@ describe('MeetingLiveMarkersBar & MeetingNotesMarkerStrip (#12745)', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('unmounting mid-IME after two queued markers + typing saves each marker once and clearing notes removes ghost markers', async () => {
+    state.phase = 'recording';
+    state.meetingId = MEETING_A;
+    state.enforceBasedOn = true;
+    state.notesBodyByMeeting[MEETING_A] = {
+      body: 'Khởi đầu',
+      updatedAt: '2026-12-25T11:00:00.000Z',
+    };
+
+    const { container, unmount } = await mountWithProviders(<MeetingRecordPage />, 'vi');
+    const textarea = container.querySelector('[data-testid="scratchpad-textarea"]')!;
+
+    // Start IME composition, append L1, type mid-composition, append L2, then unmount BEFORE compositionend!
+    await act(async () => {
+      textarea.dispatchEvent({ type: 'compositionstart', bubbles: true, cancelable: true });
+      typeInput(textarea, 'Khởi đầu\nĐang gõ');
+    });
+    const d1 = createDeferred<NotesAppended>();
+    const d2 = createDeferred<NotesAppended>();
+    let n = 0;
+    state.appendHandler = async (input) => {
+      n += 1;
+      const line = formatLiveMarkerNoteLine(input.elapsedSeconds, input.text ?? '');
+      const res = n === 1 ? await d1.promise : await d2.promise;
+      const prev = state.notesBodyByMeeting[input.meetingId]?.body ?? '';
+      state.notesBodyByMeeting[input.meetingId] = { body: appendLineToNotesBody(prev, line), updatedAt: res.updatedAt };
+      return res;
+    };
+
+    state.elapsedMs = 65_000;
+    await act(async () => {
+      expect(fireWindowKeydown({ altKey: true, key: '1', code: 'Digit1' }).prevented).toBe(true);
+    });
+    await flushAsync(12);
+    d1.resolve({ meetingId: MEETING_A, saved: true, updatedAt: '2026-12-25T11:01:05.000Z' });
+    await flushAsync(16);
+
+    // Type more mid-composition after L1 landed, then trigger L2 and resolve it before unmount.
+    await act(async () => {
+      typeInput(textarea, 'Khởi đầu\nĐang gõ tiếp');
+    });
+    state.elapsedMs = 90_000;
+    await act(async () => {
+      expect(fireWindowKeydown({ altKey: true, key: '2', code: 'Digit2' }).prevented).toBe(true);
+    });
+    await flushAsync(12);
+    d2.resolve({ meetingId: MEETING_A, saved: true, updatedAt: '2026-12-25T11:01:30.000Z' });
+    await flushAsync(16);
+
+    // Type one more mid-composition character after L2, then unmount while STILL composing (no compositionend fired) -> unmount flush must save once without duplicating L2!
+    await act(async () => {
+      typeInput(textarea, 'Khởi đầu\nĐang gõ tiếp!');
+    });
+    await unmount();
+    await flushAsync(20);
+
+    expect(state.staleRejections).toBe(0);
+    const savedBody = state.notesBodyByMeeting[MEETING_A]?.body ?? '';
+    expect(savedBody).toContain('Đang gõ tiếp!');
+    expect(savedBody.match(/\[01:05\] \[Quyết định\]/g)).toHaveLength(1);
+    expect(savedBody.match(/\[01:30\] \[Giá\/Chốt\]/g)).toHaveLength(1);
+
+    // Remount, clear the entire scratchpad (server deletes row -> saved: false, updatedAt: null) -> zero ghost markers!
+    state.appendHandler = null;
+    state.saveHandler = async (payload) => {
+      const cleaned = sanitizeLiveNoteBody(payload.body);
+      if (cleaned === '') {
+        state.notesBodyByMeeting[payload.meetingId] = { body: '', updatedAt: null };
+        return { meetingId: payload.meetingId, saved: false, updatedAt: null };
+      }
+      state.notesBodyByMeeting[payload.meetingId] = { body: cleaned, updatedAt: '2026-12-25T11:05:00.000Z' };
+      return { meetingId: payload.meetingId, saved: true, updatedAt: '2026-12-25T11:05:00.000Z' };
+    };
+    const remounted = await mountWithProviders(<MeetingRecordPage />, 'vi');
+    const remountedTextarea = remounted.container.querySelector('[data-testid="scratchpad-textarea"]')!;
+    expect(remounted.container.querySelector('[data-testid="live-markers-timeline"]')).not.toBeNull();
+
+    await act(async () => {
+      typeInput(remountedTextarea, '');
+    });
+    await act(async () => {
+      remountedTextarea.dispatchEvent({ type: 'focusout', bubbles: true, cancelable: true });
+    });
+    await flushAsync(20);
+
+    expect(remounted.container.querySelector('[data-testid="live-markers-timeline"]')).toBeNull();
   });
 });
