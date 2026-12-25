@@ -771,6 +771,9 @@ import {
   bookingRequest,
   bookingStatus,
   bookingView,
+  groupSessionPublicCancel,
+  groupSessionPublicRegister,
+  groupSessionPublicStatus,
 } from './booking-page.ts';
 import { STATUS_PAGE_CSP, readStatusFile, renderStatusPage, statusView, type ProbeStatus } from './status-page.ts';
 import { AUTH_MAIL_TEMPLATE_CSP, AUTH_MAIL_TEMPLATE_ROUTE, renderAuthMailTemplate } from './auth-mail-templates.ts';
@@ -3582,6 +3585,41 @@ export function createHttpApp(deps: HttpDeps) {
           if (limited) return limited;
           const ask = await bookingManageAsk(runtime, org, type, body);
           return ask ? c.json(ask, 202) : c.json({ code: 'BOOKING_LINK_NOT_FOUND', message: 'Liên kết này không còn dùng được' }, 404);
+        }
+        // Group session registration status & self-cancel (#12628, Wave H2).
+        if (body && typeof body === 'object' && 'sessionToken' in body) {
+          if ('action' in body) {
+            const limited = budget(c, limits.requests);
+            if (limited) return limited;
+            const cancelled = await groupSessionPublicCancel(runtime, org, type, body);
+            return cancelled
+              ? c.json(cancelled)
+              : c.json({ code: 'GROUP_SESSION_REGISTRATION_NOT_FOUND', message: 'Không tìm thấy lượt đăng ký buổi học này' }, 404);
+          }
+          const limited = budget(c, limits.polls);
+          if (limited) return limited;
+          const status = await groupSessionPublicStatus(runtime, org, type, body);
+          return status
+            ? c.json(status)
+            : c.json({ code: 'GROUP_SESSION_REGISTRATION_NOT_FOUND', message: 'Không tìm thấy lượt đăng ký buổi học này' }, 404);
+        }
+        // Group session public registration (#12628, Wave H2): shares the same per-IP/per-type abuse caps and Turnstile check.
+        if (body && typeof body === 'object' && 'sessionId' in body) {
+          const limited = budget(c, limits.requests) ?? budget(c, limits.perType, `${org}/${type}`);
+          if (limited) return limited;
+          let regBody = body;
+          if ('turnstile' in body) {
+            const { turnstile: _token, ...rest } = body as Record<string, unknown>;
+            regBody = rest;
+          }
+          if (turnstile) {
+            const token = (body as { turnstile?: unknown }).turnstile;
+            if (typeof token !== 'string' || !(await turnstile(token, clientIp(c, config.TRUSTED_PROXY_HOPS)))) {
+              return c.json({ code: 'BOOKING_CHECK_FAILED', message: 'Chưa xác minh được bạn không phải máy, hãy thử lại' }, 403);
+            }
+          }
+          const registered = await groupSessionPublicRegister(runtime, org, type, regBody);
+          return registered ? c.json(registered, 201) : notFound(c);
         }
         // Following a request: the token alone.
         if (body && typeof body === 'object' && Object.keys(body).length === 1 && 'token' in body) {

@@ -34,6 +34,7 @@ import { BookingDetailSheet, type BookingDetailTab } from '../components/booking
 import { BookingFeedCard } from '../components/booking-feed.tsx';
 import { BookingLinkBlock, BookingSettingsLink, useBookingLink } from '../components/booking-link.tsx';
 import { BookingSuggestCard } from '../components/booking-suggest.tsx';
+import { GroupSessionsTab } from '../components/group-sessions-tab.tsx';
 import { useMe } from '../components/conversation-inbox.tsx';
 import { meetingsInstalled } from '../components/linked-meetings.tsx';
 import { notesInstalled } from '../components/notes-panel.tsx';
@@ -610,7 +611,13 @@ export function BookingsPage() {
   const tCommon = useTranslations('common');
   const { locale } = useLocaleSetting();
   const [zone] = useState(visitorTimeZone);
-  const [activeTab, setActiveTab] = useState<BookingsWorkspaceTab>(search.tab === 'event-types' ? 'event-types' : 'bookings');
+  const [activeTab, setActiveTab] = useState<BookingsWorkspaceTab>(
+    search.tab === 'event-types'
+      ? 'event-types'
+      : search.tab === 'group-sessions'
+        ? 'group-sessions'
+        : 'bookings',
+  );
   const [period, setPeriod] = useState<Period>(search.period === 'past' ? 'past' : 'upcoming');
   const [selectedBookingId, setSelectedBookingId] = useState<string | null>(() =>
     typeof search.booking === 'string' && BOOKING_UUID_RE.test(search.booking) ? search.booking.toLowerCase() : null,
@@ -624,7 +631,13 @@ export function BookingsPage() {
       setPeriod(search.period === 'past' ? 'past' : 'upcoming');
     }
     if (search.tab !== prev.tab) {
-      setActiveTab(search.tab === 'event-types' ? 'event-types' : 'bookings');
+      setActiveTab(
+        search.tab === 'event-types'
+          ? 'event-types'
+          : search.tab === 'group-sessions'
+            ? 'group-sessions'
+            : 'bookings',
+      );
     }
     if (search.booking !== prev.booking) {
       setSelectedBookingId(
@@ -718,7 +731,8 @@ export function BookingsPage() {
   );
 
   const handleTabChange = (next: string) => {
-    const tabValue: BookingsWorkspaceTab = next === 'event-types' ? 'event-types' : 'bookings';
+    const tabValue: BookingsWorkspaceTab =
+      next === 'event-types' ? 'event-types' : next === 'group-sessions' ? 'group-sessions' : 'bookings';
     setActiveTab(tabValue);
     syncBookingsUrl({ tab: tabValue });
   };
@@ -749,6 +763,9 @@ export function BookingsPage() {
             <TabsList aria-label={t('workspace.tabsLabel')} className="scroll-fade-x max-w-full justify-start overflow-x-auto">
               <TabsTrigger value="bookings" className={PHONE_TARGET} data-testid="bookings-tab-bookings">
                 {t('workspace.tabBookings')}
+              </TabsTrigger>
+              <TabsTrigger value="group-sessions" className={PHONE_TARGET} data-testid="bookings-tab-group-sessions">
+                {t('workspace.tabGroupSessions')}
               </TabsTrigger>
               <TabsTrigger value="event-types" className={PHONE_TARGET} data-testid="bookings-tab-event-types">
                 {t('workspace.tabEventTypes')}
@@ -1101,6 +1118,17 @@ export function BookingsPage() {
               ))}
             </DataTable>
           )}
+        </TabsContent>
+
+        <TabsContent value="group-sessions">
+          {activeTab === 'group-sessions' ? (
+            <GroupSessionsTab
+              eventTypes={link.types}
+              zone={zone}
+              editor={editor}
+              onOpenEventTypes={() => handleTabChange('event-types')}
+            />
+          ) : null}
         </TabsContent>
 
         <TabsContent value="event-types">

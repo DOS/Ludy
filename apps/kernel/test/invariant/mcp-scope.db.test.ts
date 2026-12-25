@@ -242,6 +242,9 @@ const REACHABLE = [
   // Post-order/post-booking CSAT recovery alerts and testimonial moderation reads (#12508, Wave G4, graduated from Step 0 #12532): zero-PII CSAT status read (`crm.mcp.feedback_list`) and zero-PII 1-3 star low-CSAT wake read (`crm.wake.csat_low`), strictly gated to owner/admin company grants holding `ludy.read`. Pinned in test/invariant/crm-csat-testimonials.db.test.ts.
   'crm.mcp.feedback_list:ludy.read',
   'crm.wake.csat_low:ludy.read',
+  // Group classes, workshops, and waitlist reads (#12628, Wave H2, graduated from Step 0 #12646): zero-PII group session capacity/waitlist MCP read (`crm.mcp.group_sessions`) and zero-PII cancellation waitlist-opening wake read (`crm.wake.group_sessions`), strictly gated to owner/admin company grants holding `ludy.read`. Pinned in test/invariant/crm-group-sessions.db.test.ts.
+  'crm.mcp.group_sessions:ludy.read',
+  'crm.wake.group_sessions:ludy.read',
 ];
 // The cross-app signals (Vy V4 and V5, #2967 and #2969) may join the set, each one when its line has reviewed what it returns: the kernel rules and the line reads they
 // call (a query run inside a query keeps the caller's identity, so a rule over MCP needs every read it calls to declare the scope as well). They are optional here so each can land
@@ -324,14 +327,12 @@ const PROPOSAL_READS: readonly string[] = [];
 // `crm.wake.self_service_orders:ludy.read` (#12504, step 0 #12533): graduated into REACHABLE in Step 1; pinned in test/invariant/landing-page-catalog.db.test.ts.
 // `crm.mcp.service_packs:ludy.read` and `crm.wake.service_packs:ludy.read` (#12506, step 0 #12528): graduated into REACHABLE in Step 1; pinned in test/invariant/crm-service-packs.db.test.ts.
 // `crm.mcp.feedback_list:ludy.read` and `crm.wake.csat_low:ludy.read` (#12508, step 0 #12532): graduated into REACHABLE in Step 1; pinned in test/invariant/crm-csat-testimonials.db.test.ts.
+// `crm.mcp.group_sessions:ludy.read` and `crm.wake.group_sessions:ludy.read` (#12628, step 0 #12646): graduated into REACHABLE in Step 1; pinned in test/invariant/crm-group-sessions.db.test.ts.
 const CRM_READS: readonly string[] = [
   'crm.mcp.order_shipments:ludy.read',
   // #9552 (Step 0): partner pitch deck company dossier summary read (identifiers, deck claim topics, unverified gaps, tainted: true; zero personal PII) gated to company grants holding `ludy.engage.write`.
   'crm.mcp.dossier_get:ludy.read',
   // #12507 (Wave G3, graduated from Step 0 #12529): crm.mcp.referral_status and crm.wake.referral_rewards moved to REACHABLE.
-  // #12628 (Wave H2, Step 0): zero-PII group session capacity/waitlist MCP read (`crm.mcp.group_sessions`) and zero-PII cancellation waitlist-opening / 48h underbooked wake read (`crm.wake.group_sessions`) gated strictly to owner/admin company grants holding `ludy.read`.
-  'crm.mcp.group_sessions:ludy.read',
-  'crm.wake.group_sessions:ludy.read',
   // #12631 (Wave H5, Step 0): zero-PII order returns/warranty claims + SKU return spike MCP read (`crm.mcp.order_return_claims`) and zero-PII claim-received wake read (`crm.wake.order_return_claims`) gated strictly to owner/admin company grants holding `ludy.read`.
   'crm.mcp.order_return_claims:ludy.read',
   'crm.wake.order_return_claims:ludy.read',
@@ -506,7 +507,7 @@ describe('which definitions an MCP grant can reach (#2975)', () => {
     'crm.sales_order.confirm_approved': 'ludy.engage.write',
     // #12506 (Wave G2, Step 0): proposal-only twin for Dy to propose sending a grounded prepaid service package renewal reminder/offer for a low-session or expiring pack; runs only from an approved proposal, as the approver.
     'crm.service_pack.send_renewal_approved': 'ludy.engage.write',
-    // #12628 (Wave H2, Step 0): proposal-only twin for Dy to propose sending a grounded waitlist seat-offer message to the next waitlisted attendee after a cancellation opening; runs only from an approved proposal, as the approver.
+    // #12628 (Wave H2, graduated from Step 0 #12646): proposal-only twin for Dy to propose sending a grounded waitlist seat-offer message to the next waitlisted attendee after a cancellation opening; runs only from an approved proposal, as the approver.
     'crm.group_session.send_waitlist_offer_approved': 'ludy.engage.write',
   };
   it('has only the proposal-only twins of the Engage commands (E4) as commands a grant reaches as a proposal, each R2, access proposal, under its scope', () => {

@@ -292,6 +292,11 @@ export const PERSONAL_DATA_COLUMNS = {
   // Dy's words before a booking (#6512): written from the contact's deals and quote, so they may name the contact or a deal of theirs.
   'ludy_crm.booking.prep_summary': { kind: 'other', handling: 'erase', reason: "Dy's summary before a booking, written from the contact's deals and quote, which may name them" },
   'ludy_crm.booking.prep_points': { kind: 'other', handling: 'erase', reason: "Dy's points to raise before a booking, written from the contact's deals and quote, which may name them" },
+  // A visitor's registration on a group class or workshop session (#12628, Wave H2).
+  'ludy_crm.group_session_registration.visitor_name': { kind: 'name', handling: 'erase', reason: 'The name a visitor gave when registering for a group session' },
+  'ludy_crm.group_session_registration.email': { kind: 'email', handling: 'erase', reason: 'The email address a visitor gave when registering for a group session' },
+  'ludy_crm.group_session_registration.phone': { kind: 'phone', handling: 'erase', reason: 'The phone number a visitor gave when registering for a group session' },
+  'ludy_crm.group_session_registration.note': { kind: 'other', handling: 'erase', reason: 'Free text a visitor wrote when registering for a group session, which may name or describe them' },
   // Manual CRM activity logs (#9550): free text and attendee lists on meetings, calls, and deal notes, scrubbed for an erased person and redacted on free-text match.
   'ludy_crm.activity_log.title': { kind: 'free_text', handling: 'erase', reason: 'Title of a CRM activity log entry, which may name or describe a person; cleared for an erased person contact and redacted in place on free-text match' },
   'ludy_crm.activity_log.attendees': { kind: 'free_text', handling: 'erase', reason: 'Attendee names and roles on a CRM activity log entry, which may name a person; cleared for an erased person contact and redacted in place on free-text match' },
@@ -5179,6 +5184,32 @@ async function findPersonalData(
       row: r.row,
     });
   }
+  // Group session registrations linked to a person the value matches (#12628, Wave H2): mirror bookings above.
+  const seenGroupRegIds = new Set(matches.filter((m) => m.column.startsWith('ludy_crm.group_session_registration.') && m.rowId !== null).map((m) => m.rowId!));
+  const groupRegEntry = PERSONAL_DATA_COLUMNS['ludy_crm.group_session_registration.visitor_name'];
+  const linkedGroupRegs = await sql<{ id: string; row: Record<string, unknown> }>`
+    SELECT r.id,
+           pg_catalog.jsonb_build_object('id', r.id, 'session_id', r.session_id, 'party_id', r.party_id, 'status', r.status,
+             'visitor_name', r.visitor_name, 'email', r.email, 'phone', r.phone, 'note', r.note) AS row
+      FROM ludy_crm.group_session_registration r
+      JOIN ludy_kernel.party p ON p.org_id = r.org_id AND p.id = r.party_id
+     WHERE r.org_id = ${orgId}::uuid
+       AND p.kind = 'person'
+       AND ${partySignalFilter}
+       AND (r.visitor_name IS NOT NULL OR r.email IS NOT NULL OR r.phone IS NOT NULL OR r.note IS NOT NULL)
+     ORDER BY r.created_at DESC, r.id
+     LIMIT ${PERSONAL_DATA_ROW_LIMIT + 1}`.execute(trx);
+  if (linkedGroupRegs.rows.length > PERSONAL_DATA_ROW_LIMIT) truncated = true;
+  for (const r of linkedGroupRegs.rows.slice(0, PERSONAL_DATA_ROW_LIMIT)) {
+    if (seenGroupRegIds.has(r.id)) continue;
+    matches.push({
+      column: 'ludy_crm.group_session_registration.visitor_name',
+      handling: groupRegEntry.handling,
+      reason: 'A group session registration linked to a contact the value matches: its attendee name, email, phone and note are cleared with the contact, by the link',
+      rowId: r.id,
+      row: r.row,
+    });
+  }
   // External enrichment proposals linked to a person the value matches (#9548; exclude rows already redacted to '[đã xóa]').
   const seenExternalProposalIds = new Set(
     matches.filter((m) => m.column === 'ludy_crm.enrichment_external_proposal.proposed_value' && m.rowId !== null).map((m) => m.rowId!),
@@ -6802,6 +6833,33 @@ export const personalDataErase = defineCommand({
       add('ludy_crm.booking.note', Number(b.note));
       add('ludy_crm.booking.prep_summary', Number(b.prep_summary));
       add('ludy_crm.booking.prep_points', Number(b.prep_points));
+    }
+    // Group session registrations (#12628, Wave H2): clear visitor fields and revoke public self-status token hash.
+    const groupRegMatch = sql<boolean>`(${match('email', 'r.email') ?? never} OR ${match('phone', 'r.phone') ?? never}${linkedPartyIds.length > 0 ? sql` OR r.party_id IN (SELECT lp.id FROM ludy_kernel.party lp WHERE lp.org_id = r.org_id AND lp.id = ANY(${linkedPartyIds}::uuid[]) AND lp.kind = 'person')` : sql``})`;
+    const { rows: groupRegs } = await sql<{ id: string; visitor_name: boolean; email: boolean; phone: boolean; note: boolean }>`
+      UPDATE ludy_crm.group_session_registration r
+         SET visitor_name = NULL,
+             email = NULL,
+             phone = NULL,
+             note = NULL,
+             request_token_sha256 = NULL,
+             updated_at = ${ctx.now}
+        FROM ludy_crm.group_session_registration o
+       WHERE o.org_id = r.org_id
+         AND o.id = r.id
+         AND r.org_id = ${ctx.orgId}::uuid
+         AND ${groupRegMatch}
+         AND (r.visitor_name IS NOT NULL OR r.email IS NOT NULL OR r.phone IS NOT NULL OR r.note IS NOT NULL OR r.request_token_sha256 IS NOT NULL)
+       RETURNING r.id,
+                 o.visitor_name IS NOT NULL AS visitor_name,
+                 o.email IS NOT NULL AS email,
+                 o.phone IS NOT NULL AS phone,
+                 o.note IS NOT NULL AS note`.execute(ctx.trx);
+    for (const gr of groupRegs) {
+      add('ludy_crm.group_session_registration.visitor_name', Number(gr.visitor_name));
+      add('ludy_crm.group_session_registration.email', Number(gr.email));
+      add('ludy_crm.group_session_registration.phone', Number(gr.phone));
+      add('ludy_crm.group_session_registration.note', Number(gr.note));
     }
     // CRM Target Account, Contact Lifecycle Stage notes & tags (#9551 Slice 2, #11198): clear notes and tags on erased person parties (free-text mention redaction runs inside !shortNumber below).
     if (linkedPartyIds.length > 0) {

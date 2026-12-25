@@ -216,9 +216,7 @@ const PENDING_TABLES = new Set<string>([
   // #12508 (Wave G4, graduated from Step 0 #12532): ludy_crm.customer_feedback graduated to active RLS checks.
   // #12507 (Wave G3, graduated from Step 0 #12529): ludy_crm.customer_referral_code, ludy_crm.referral_conversion, and ludy_crm.referral_program graduated to active RLS checks.
   // #12509 (Wave G5, graduated from Step 0 #12527): ludy_crm.item_bundle, ludy_crm.item_bundle_line, ludy_crm.price_list, and ludy_crm.price_list_item graduated to active RLS checks.
-  // #12628 (Wave H2, Step 0): group classes, workshops, and capacity-capped event registrations with waitlist. Land before their tables.
-  'ludy_crm.group_session',
-  'ludy_crm.group_session_registration',
+  // #12628 (Wave H2, graduated from Step 0 #12646): ludy_crm.group_session and ludy_crm.group_session_registration graduated to active RLS checks.
   // #12631 (Wave H5, Step 0): order-bound returns, exchanges, and warranty claims table (org_id, PRIMARY KEY (org_id, id), apply_tenant_rls, REVOKE DELETE, column-level GRANT UPDATE, RESTRICTIVE human/system policies).
   'ludy_crm.order_return_claim',
   // #12627 (Wave H1, Step 0): split-milestone and deposit VietQR payment schedules on quotes and sales orders (org_id, PRIMARY KEY (org_id, id), NUMERIC(20,4) amounts, apply_tenant_rls). Lands before their tables.
@@ -3121,7 +3119,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   'ludy_crm.event_type': {
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), slug: `rls-${tag()}`, title: 'RLS matrix event type', duration_min: 30, host_user_id: o.owner, created_by: o.owner } }),
   },
-  // #12628 (Wave H2, Step 0): scheduled multi-seat group class or workshop session tied to a booking event type (org_id, PRIMARY KEY (org_id, id), composite FKs, apply_tenant_rls). Lands in PENDING_TABLES before its migration.
+  // #12628 (Wave H2, graduated from Step 0 #12646): scheduled multi-seat group class or workshop session tied to a booking event type (org_id, PRIMARY KEY (org_id, id), composite FKs, apply_tenant_rls).
   'ludy_crm.group_session': {
     make: (o) => {
       const eventType = randomUUID();
@@ -3150,7 +3148,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     },
     update: { set: 'title = title' },
   },
-  // #12628 (Wave H2, Step 0): attendee seat or waitlist registration for a scheduled group session (org_id, PRIMARY KEY (org_id, id), composite FKs, NUMERIC deposit_amount, apply_tenant_rls). Lands in PENDING_TABLES before its migration.
+  // #12628 (Wave H2, graduated from Step 0 #12646): attendee seat or waitlist registration for a scheduled group session (org_id, PRIMARY KEY (org_id, id), composite FKs, NUMERIC deposit_amount, apply_tenant_rls).
   'ludy_crm.group_session_registration': {
     make: (o) => {
       const eventType = randomUUID();

@@ -18,6 +18,11 @@ import {
   type BookingPage as Page,
   type BookingStatus,
   type PublicBookingDeposit,
+  type PublicGroupSession,
+  type PublicGroupSessionCancelResult,
+  type PublicGroupSessionDeposit,
+  type PublicGroupSessionRegisterResult,
+  type PublicGroupSessionStatusResult,
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -850,6 +855,7 @@ function Book({ path, zone }: { path: string; zone: string }) {
     );
   }
   const { eventType, orgName } = page.data;
+  const isGroupType = (eventType.maxAttendees ?? 1) > 1;
   const showZnsConsent = isPublicBookingZnsConsentVisible(page.data, form.phone);
   return (
     <main className="mx-auto max-w-2xl space-y-4 p-4 sm:p-6">
@@ -858,6 +864,7 @@ function Book({ path, zone }: { path: string; zone: string }) {
         <h1 className="text-xl font-semibold text-foreground">{eventType.title}</h1>
         <p className="text-sm text-muted-foreground">
           {t('minutes', { count: String(eventType.durationMin) })} · {t(`locations.${eventType.locationKind}`)}
+          {isGroupType ? ` · ${t('groupSessions.maxSeatsSummary', { count: String(eventType.maxAttendees) })}` : ''}
         </p>
         {eventType.depositRequired && eventType.depositAmount && (
           <p className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-muted-foreground" data-testid="booking-page-deposit-notice">
@@ -866,7 +873,7 @@ function Book({ path, zone }: { path: string; zone: string }) {
                 amount: formatMoney(eventType.depositAmount, locale, eventType.depositCurrency || 'VND'),
               })}
             </Badge>
-            {eventType.depositHoldMinutes ? (
+            {!isGroupType && eventType.depositHoldMinutes ? (
               <span>{t('deposit.holdMinutesNotice', { minutes: String(eventType.depositHoldMinutes) })}</span>
             ) : null}
           </p>
@@ -874,7 +881,15 @@ function Book({ path, zone }: { path: string; zone: string }) {
         {eventType.description && <p className="mt-2 whitespace-pre-line text-sm text-foreground">{eventType.description}</p>}
       </header>
       <Card className="block p-4">
-        {token && slot ? (
+        {isGroupType ? (
+          <GroupSessionBook
+            path={path}
+            zone={zone}
+            sessions={page.data.sessions ?? []}
+            siteKey={siteKey}
+            onRefresh={() => void page.refetch()}
+          />
+        ) : token && slot ? (
           <Followed path={path} token={token} when={whenOf(slot, zone, locale)} onAgain={again} />
         ) : slot ? (
           <form className="space-y-3" noValidate onSubmit={submit} aria-label={t('formTitle')}>
@@ -987,5 +1002,415 @@ function Book({ path, zone }: { path: string; zone: string }) {
         </section>
       )}
     </main>
+  );
+}
+
+// Public VietQR deposit card for a confirmed group session registration (#12628, Wave H2).
+function PublicGroupSessionDepositPanel({ deposit }: { deposit: PublicGroupSessionDeposit }) {
+  const t = useTranslations('booking');
+  const { locale } = useLocaleSetting();
+  const [copyNote, setCopyNote] = useState('');
+  const currency = deposit.currency || 'VND';
+  const amountLabel = deposit.amount ? formatMoney(deposit.amount, locale, currency) : '';
+  const plainAmount = deposit.amount ? deposit.amount.replace(/\.0+$/, '') : null;
+  const vietQr = deposit.vietQr;
+  const vietQrSvg = vietQr && vietQr.status === 'pending' && vietQr.qrData ? safeQrSvgPath(vietQr.qrData, 2) : null;
+
+  const handleCopy = async (value: string, key: 'copiedAccount' | 'copiedAmount' | 'copiedCode') => {
+    const ok = await copyTextToClipboard(value);
+    setCopyNote(ok ? t(`deposit.${key}`) : t('deposit.copyFailed'));
+  };
+
+  return (
+    <section
+      className="space-y-3 rounded-lg border border-border bg-muted/20 p-4"
+      aria-label={t('deposit.title')}
+      data-testid="public-group-session-deposit"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <h2 className="text-sm font-semibold text-foreground">{t('deposit.title')}</h2>
+          <Badge variant={deposit.status === 'paid' ? 'success' : 'warning'}>
+            {deposit.status === 'paid' ? t('deposit.statusPaid') : t('deposit.statusPending')}
+          </Badge>
+        </div>
+        {amountLabel && <span className="text-base font-semibold tabular-nums text-foreground">{amountLabel}</span>}
+      </div>
+      {deposit.status === 'pending' && (
+        <div className="space-y-3">
+          {vietQr && vietQrSvg && vietQrSvg.ok && (
+            <div className="flex flex-col items-center gap-3 rounded-lg border border-border bg-background p-4 sm:flex-row sm:items-start">
+              <div className="w-fit rounded-md border border-border bg-image-surface p-2 text-foreground dark:text-background">
+                <svg viewBox={vietQrSvg.viewBox} className="h-44 w-44" role="img" aria-label={t('deposit.qrAria')} shapeRendering="crispEdges">
+                  <path d={vietQrSvg.d} fill="currentColor" />
+                </svg>
+              </div>
+              <div className="w-full space-y-2 text-xs">
+                {vietQr.bankCode && (
+                  <p className="text-muted-foreground">
+                    {t('deposit.bankLabel')}: <span className="font-medium text-foreground">{vietQr.bankCode}</span>
+                  </p>
+                )}
+                {vietQr.accountNumber && (
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-mono text-sm font-medium text-foreground">{vietQr.accountNumber}</span>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className={PHONE_TARGET}
+                      onClick={() => void handleCopy(vietQr.accountNumber as string, 'copiedAccount')}
+                    >
+                      {t('deposit.copyAccount')}
+                    </Button>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+          {deposit.bankNote && !vietQrSvg?.ok && (
+            <div className="whitespace-pre-line rounded-lg border border-border bg-background p-3 text-xs text-foreground">
+              {deposit.bankNote}
+            </div>
+          )}
+          <div className="grid gap-2 sm:grid-cols-2">
+            {plainAmount && (
+              <div className="flex items-center justify-between gap-2 rounded-md border border-border bg-background px-3 py-2 text-xs">
+                <div className="min-w-0">
+                  <p className="text-muted-foreground">{t('deposit.amountLabel')}</p>
+                  <p className="font-semibold tabular-nums text-foreground">{amountLabel}</p>
+                </div>
+                <Button type="button" size="sm" variant="outline" className={PHONE_TARGET} onClick={() => void handleCopy(plainAmount, 'copiedAmount')}>
+                  {t('deposit.copyAmount')}
+                </Button>
+              </div>
+            )}
+            {deposit.paymentCode && (
+              <div className="flex items-center justify-between gap-2 rounded-md border border-border bg-background px-3 py-2 text-xs">
+                <div className="min-w-0">
+                  <p className="text-muted-foreground">{t('deposit.memoLabel')}</p>
+                  <p className="font-mono font-semibold text-foreground">{deposit.paymentCode}</p>
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className={PHONE_TARGET}
+                  onClick={() => void handleCopy(deposit.paymentCode as string, 'copiedCode')}
+                >
+                  {t('deposit.copyCode')}
+                </Button>
+              </div>
+            )}
+          </div>
+          {copyNote && (
+            <p role="status" aria-live="polite" className="text-xs text-muted-foreground">
+              {copyNote}
+            </p>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
+
+// Public group session picker, registration form, and self-service status/cancel view (#12628, Wave H2).
+// Displays strictly remaining seat counts (remainingSeats/maxAttendees), never other attendees' PII.
+function GroupSessionBook({
+  path,
+  zone,
+  sessions,
+  siteKey,
+  onRefresh,
+}: {
+  path: string;
+  zone: string;
+  sessions: readonly PublicGroupSession[];
+  siteKey: string | null;
+  onRefresh: () => void;
+}) {
+  const t = useTranslations('booking');
+  const { locale } = useLocaleSetting();
+  const [selected, setSelected] = useState<PublicGroupSession | null>(null);
+  const [form, setForm] = useState({ name: '', email: '', phone: '', note: '' });
+  const [check, setCheck] = useState<string | null>(null);
+  const [round, setRound] = useState(0);
+  const [registered, setRegistered] = useState<PublicGroupSessionRegisterResult | null>(null);
+  const [statusView, setStatusView] = useState<PublicGroupSessionStatusResult | null>(null);
+
+  const fields = useFieldErrors<'name' | 'email'>((field) => {
+    if (field === 'name') return form.name.trim() ? null : t('nameRequired');
+    return !form.email.trim() ? t('emailRequired') : isEmailAddress(form.email) ? null : t('emailInvalid');
+  });
+
+  const register = useMutation({
+    mutationFn: (body: unknown) => post<PublicGroupSessionRegisterResult>(path, body),
+    onSuccess: (res) => {
+      if (res) {
+        setRegistered(res);
+        setStatusView(null);
+        onRefresh();
+      }
+    },
+    onError: () => setRound((n) => n + 1),
+  });
+
+  const pollStatus = useMutation({
+    mutationFn: (sessionToken: string) => post<PublicGroupSessionStatusResult>(path, { sessionToken }),
+    onSuccess: (res) => {
+      if (res) setStatusView(res);
+    },
+  });
+
+  const selfCancel = useMutation({
+    mutationFn: (sessionToken: string) =>
+      post<PublicGroupSessionCancelResult>(path, { sessionToken, action: 'cancel' }),
+    onSuccess: (res) => {
+      if (res && registered) {
+        setStatusView({
+          sessionId: res.sessionId,
+          title: registered.title,
+          startsAt: registered.startsAt,
+          endsAt: registered.endsAt,
+          locationKind: registered.locationKind,
+          locationText: registered.locationText,
+          sessionStatus: 'scheduled',
+          status: res.status,
+          waitlistPosition: null,
+          checkedInAt: null,
+          cancelledAt: res.cancelledAt,
+          maxAttendees: res.maxAttendees,
+          confirmedCount: res.confirmedCount,
+          remainingSeats: res.remainingSeats,
+          deposit: null,
+        });
+        onRefresh();
+      }
+    },
+  });
+
+  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!fields.checkAll(['name', 'email'])) {
+      focusFirstInvalid(event.currentTarget);
+      return;
+    }
+    if (!selected || register.isPending || (siteKey && !check)) return;
+    register.mutate({
+      sessionId: selected.id,
+      name: form.name.trim(),
+      email: form.email.trim(),
+      phone: form.phone.trim() || null,
+      note: form.note.trim() || null,
+      ...(siteKey && check ? { turnstile: check } : {}),
+    });
+  };
+
+  if (registered) {
+    const activeStatus = statusView?.status ?? registered.status;
+    const activeWaitlistPos = statusView ? statusView.waitlistPosition : registered.waitlistPosition;
+    const activeDeposit = statusView ? statusView.deposit : registered.deposit;
+    const when = whenOf({ start: registered.startsAt, end: registered.endsAt }, zone, locale);
+    return (
+      <div className="space-y-4" data-testid="public-group-session-confirmed">
+        <div className="space-y-1">
+          <Badge variant={activeStatus === 'cancelled' ? 'outline' : activeStatus === 'waitlisted' ? 'warning' : 'success'}>
+            {activeStatus === 'cancelled'
+              ? t('groupSessions.statusCancelled')
+              : activeStatus === 'waitlisted'
+                ? t('groupSessions.statusWaitlisted', { pos: String(activeWaitlistPos ?? 1) })
+                : t('groupSessions.statusConfirmed')}
+          </Badge>
+          <h2 className="text-base font-semibold text-foreground">{registered.title}</h2>
+          <p className="text-sm text-muted-foreground">{when}</p>
+          {registered.locationText && <p className="text-xs text-muted-foreground">{registered.locationText}</p>}
+        </div>
+        {activeDeposit && <PublicGroupSessionDepositPanel deposit={activeDeposit} />}
+        {(pollStatus.error || selfCancel.error) && <ErrorText>{errorMessage(pollStatus.error ?? selfCancel.error)}</ErrorText>}
+        <div className="flex flex-wrap gap-2">
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className={PHONE_TARGET}
+            loading={pollStatus.isPending}
+            onClick={() => pollStatus.mutate(registered.token)}
+            data-testid="public-group-session-refresh-status"
+          >
+            {t('groupSessions.refreshStatus')}
+          </Button>
+          {(activeStatus === 'confirmed' || activeStatus === 'waitlisted') && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className={PHONE_TARGET}
+              loading={selfCancel.isPending}
+              onClick={() => selfCancel.mutate(registered.token)}
+              data-testid="public-group-session-self-cancel"
+            >
+              {t('groupSessions.cancelRegistration')}
+            </Button>
+          )}
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className={PHONE_TARGET}
+            onClick={() => {
+              setRegistered(null);
+              setStatusView(null);
+              setSelected(null);
+              register.reset();
+              onRefresh();
+            }}
+          >
+            {t('groupSessions.registerAnother')}
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
+  if (selected) {
+    const when = whenOf({ start: selected.startsAt, end: selected.endsAt }, zone, locale);
+    return (
+      <form className="space-y-3" noValidate onSubmit={handleSubmit} aria-label={t('formTitle')} data-testid="public-group-session-form">
+        <div className="space-y-1">
+          <p className="text-sm font-medium text-foreground">{selected.title}</p>
+          <p className="text-xs text-muted-foreground">
+            {when} ·{' '}
+            {selected.isFull
+              ? t('groupSessions.waitlistNotice')
+              : t('groupSessions.remainingSeats', {
+                  remaining: String(selected.remainingSeats),
+                  max: String(selected.maxAttendees),
+                })}
+          </p>
+        </div>
+        <div className="space-y-1">
+          <Label htmlFor="gs-pub-name">{t('name')}</Label>
+          <Input
+            {...fieldControl('gs-pub-name', { error: Boolean(fields.of('name')) })}
+            required
+            maxLength={160}
+            autoComplete="name"
+            value={form.name}
+            onChange={(e) => {
+              setForm({ ...form, name: e.target.value });
+              fields.edit('name');
+            }}
+            onBlur={(e) => fields.blur('name', e.target.value)}
+          />
+          <FieldError id="gs-pub-name">{fields.of('name')}</FieldError>
+        </div>
+        <div className="space-y-1">
+          <Label htmlFor="gs-pub-email">{t('email')}</Label>
+          <Input
+            {...fieldControl('gs-pub-email', { error: Boolean(fields.of('email')) })}
+            required
+            type="email"
+            maxLength={320}
+            autoComplete="email"
+            value={form.email}
+            onChange={(e) => {
+              setForm({ ...form, email: e.target.value });
+              fields.edit('email');
+            }}
+            onBlur={(e) => fields.blur('email', e.target.value)}
+          />
+          <FieldError id="gs-pub-email">{fields.of('email')}</FieldError>
+        </div>
+        <div className="space-y-1">
+          <Label htmlFor="gs-pub-phone">{t('phone')}</Label>
+          <Input
+            id="gs-pub-phone"
+            type="tel"
+            maxLength={40}
+            autoComplete="tel"
+            value={form.phone}
+            onChange={(e) => setForm({ ...form, phone: e.target.value })}
+          />
+        </div>
+        <div className="space-y-1">
+          <Label htmlFor="gs-pub-note">{t('note')}</Label>
+          <Textarea
+            id="gs-pub-note"
+            rows={3}
+            maxLength={1000}
+            value={form.note}
+            onChange={(e) => setForm({ ...form, note: e.target.value })}
+          />
+        </div>
+        {siteKey && <TurnstileWidget siteKey={siteKey} round={round} onToken={setCheck} />}
+        <div className="flex flex-wrap gap-2">
+          <Button
+            loading={register.isPending}
+            type="submit"
+            className={PHONE_TARGET}
+            disabled={register.isPending || Boolean(siteKey && !check)}
+            data-testid="public-group-session-submit"
+          >
+            {selected.isFull ? t('groupSessions.joinWaitlist') : t('groupSessions.registerSeat')}
+          </Button>
+          <Button type="button" variant="ghost" className={PHONE_TARGET} onClick={() => setSelected(null)}>
+            {t('back')}
+          </Button>
+        </div>
+        {register.error && <ErrorText>{errorMessage(register.error)}</ErrorText>}
+      </form>
+    );
+  }
+
+  return (
+    <div className="space-y-3" data-testid="public-group-session-list">
+      <p className="text-sm font-medium text-foreground">{t('groupSessions.pickSession')}</p>
+      {sessions.length === 0 ? (
+        <p className="text-sm text-muted-foreground">{t('groupSessions.noUpcomingSessions')}</p>
+      ) : (
+        <ul className="space-y-2">
+          {sessions.map((s) => {
+            const canRegister = !s.isFull || s.waitlistEnabled;
+            return (
+              <li
+                key={s.id}
+                className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-background p-3"
+                data-testid="public-group-session-card"
+              >
+                <div className="min-w-0 space-y-1">
+                  <p className="text-sm font-semibold text-foreground">{s.title}</p>
+                  <p className="text-xs text-muted-foreground">
+                    {whenOf({ start: s.startsAt, end: s.endsAt }, zone, locale)}
+                  </p>
+                  {s.locationText && <p className="text-xs text-muted-foreground">{s.locationText}</p>}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Badge variant={s.isFull ? 'warning' : 'success'}>
+                      {s.isFull
+                        ? s.waitlistEnabled
+                          ? t('groupSessions.fullWaitlistBadge')
+                          : t('groupSessions.fullClosedBadge')
+                        : t('groupSessions.remainingSeats', {
+                            remaining: String(s.remainingSeats),
+                            max: String(s.maxAttendees),
+                          })}
+                    </Badge>
+                  </div>
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  className={PHONE_TARGET}
+                  disabled={!canRegister}
+                  onClick={() => setSelected(s)}
+                  data-testid="public-group-session-choose"
+                >
+                  {s.isFull ? t('groupSessions.joinWaitlist') : t('groupSessions.registerSeat')}
+                </Button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </div>
   );
 }

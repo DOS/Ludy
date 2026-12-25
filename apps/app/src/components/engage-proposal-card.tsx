@@ -49,7 +49,11 @@ function screenOf(
   if (kind.startsWith("email."))
     return { to: "email", label: "engageOpenEmail" };
   if (kind.startsWith("ads.")) return { to: "ads", label: "engageOpenAds" };
-  if (kind.startsWith("crm.booking_") || kind === "crm.event_type_create")
+  if (
+    kind.startsWith("crm.booking_") ||
+    kind === "crm.event_type_create" ||
+    kind === "crm.group_session_waitlist_offer_send"
+  )
     return { to: "bookings", label: "engageOpenBookings" };
   return null;
 }
@@ -83,6 +87,7 @@ const KIND_KEYS = [
   "crm_custom_field_fill",
   "crm_retainer_renewal",
   "crm_service_pack_renewal_send",
+  "crm_group_session_waitlist_offer_send",
   "social_post_submit",
   "social_variant_schedule",
   "social_occasion_pack_apply",
@@ -206,6 +211,7 @@ const FIELD_KEYS = [
   "checkinDraft",
   "aiOrigin",
   "packId",
+  "registrationId",
   "subject",
   "createQuote",
 ] as const;
@@ -305,6 +311,9 @@ const ABOUT_KEYS = [
   "servicePack",
   "servicePackRemaining",
   "servicePackExpiresAt",
+  "groupSession",
+  "groupSessionStartsAt",
+  "groupSessionCapacity",
 ] as const satisfies readonly EngageProposalView["about"][number]["label"][];
 // A label the contract adds and this list lacks fails the typecheck here, not on a card.
 const ABOUT_KEYS_ARE_ALL: EngageProposalView["about"][number]["label"] extends (typeof ABOUT_KEYS)[number]

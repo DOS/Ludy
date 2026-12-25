@@ -416,6 +416,10 @@ function createStubRuntime() {
       output: { lead: 'Da em gui anh/chi thong tin goi dich vu hien tai a.', closing: 'Cam on anh/chi nhieu a.' },
       usage: zeroUsage,
     }),
+    groupSessionWaitlistOffer: async () => ({
+      output: { lead: 'Da em xin bao tin vui la lop hoc dang co cho trong a.', closing: 'Anh/chi phan hoi som de ben em giu suat nhe.' },
+      usage: zeroUsage,
+    }),
     customerPortalSuggest: async () => ({
       output: { lead: 'Da em gui anh/chi cong thong tin khach hang de theo doi tien loi a.', closing: 'Cam on anh/chi nhieu a.' },
       usage: zeroUsage,

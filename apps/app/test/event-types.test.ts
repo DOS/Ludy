@@ -49,6 +49,8 @@ describe('event type form', () => {
         depositAmount: null,
         depositCurrency: 'VND',
         depositHoldMinutes: 30,
+        maxAttendees: 1,
+        waitlistEnabled: false,
       },
     });
     expect(inputOf({ ...draft, durationMin: '30.5' })).toEqual({ invalid: 'durationMin' });
@@ -56,6 +58,14 @@ describe('event type form', () => {
     expect(inputOf({ ...draft, dueBackDays: '0' })).toEqual({ invalid: 'dueBackDays' });
     expect(inputOf({ ...draft, dueBackDays: '366' })).toEqual({ invalid: 'dueBackDays' });
     expect(inputOf({ ...draft, minNoticeHours: '' })).toEqual({ invalid: 'minNoticeHours' });
+    expect(inputOf({ ...draft, maxAttendees: '0' })).toEqual({ invalid: 'maxAttendees' });
+    expect(inputOf({ ...draft, maxAttendees: '501' })).toEqual({ invalid: 'maxAttendees' });
+    expect(inputOf({ ...draft, maxAttendees: '1', waitlistEnabled: true })).toMatchObject({
+      input: { maxAttendees: 1, waitlistEnabled: false },
+    });
+    expect(inputOf({ ...draft, maxAttendees: '12', waitlistEnabled: true })).toMatchObject({
+      input: { maxAttendees: 12, waitlistEnabled: true },
+    });
     expect(inputOf({ ...draft, depositRequired: true, depositAmount: '0' })).toEqual({ invalid: 'depositAmount' });
     expect(inputOf({ ...draft, depositRequired: true, depositAmount: '200000', depositHoldMinutes: '5' })).toEqual({ invalid: 'depositHoldMinutes' });
     expect(inputOf({ ...draft, depositRequired: true, depositAmount: '200000', depositHoldMinutes: '1441' })).toEqual({ invalid: 'depositHoldMinutes' });
@@ -94,6 +104,8 @@ describe('event type form', () => {
       depositAmount: '150000',
       depositCurrency: 'VND',
       depositHoldMinutes: 45,
+      maxAttendees: 12,
+      waitlistEnabled: true,
       active: true,
       createdAt: '2026-10-24T00:00:00.000Z',
       updatedAt: '2026-10-24T00:00:00.000Z',

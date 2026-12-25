@@ -50,6 +50,8 @@ const COLUMNS = [
   'deposit_amount',
   'deposit_currency',
   'deposit_hold_minutes',
+  'max_attendees',
+  'waitlist_enabled',
   'active',
   'created_at',
   'updated_at',
@@ -76,6 +78,8 @@ interface Row {
   deposit_amount: string | null;
   deposit_currency: string;
   deposit_hold_minutes: number;
+  max_attendees: number;
+  waitlist_enabled: boolean;
   active: boolean;
   created_at: Date | string;
   updated_at: Date | string;
@@ -103,6 +107,8 @@ function view(r: Row): EventType {
     depositAmount: r.deposit_required && r.deposit_amount !== null ? money(r.deposit_amount).toFixed(0) : null,
     depositCurrency: 'VND',
     depositHoldMinutes: r.deposit_hold_minutes,
+    maxAttendees: r.max_attendees,
+    waitlistEnabled: r.waitlist_enabled,
     active: r.active,
     createdAt: new Date(r.created_at).toISOString(),
     updatedAt: new Date(r.updated_at).toISOString(),
@@ -120,6 +126,13 @@ const columnsOf = (input: EventTypeInput, before?: Row) => {
   const depositHoldMinutes = keepDeposit
     ? (input.depositHoldMinutes ?? before.deposit_hold_minutes)
     : (input.depositHoldMinutes ?? BOOKING_DEPOSIT_HOLD_DEFAULT);
+  const maxAttendees = input.maxAttendees ?? (before ? before.max_attendees : 1);
+  const waitlistEnabled =
+    maxAttendees <= 1
+      ? false
+      : input.waitlistEnabled !== undefined
+        ? input.waitlistEnabled
+        : (before ? before.waitlist_enabled : false);
   return {
     slug: input.slug,
     title: input.title,
@@ -140,6 +153,8 @@ const columnsOf = (input: EventTypeInput, before?: Row) => {
     deposit_amount: depositAmount,
     deposit_currency: 'VND',
     deposit_hold_minutes: depositHoldMinutes,
+    max_attendees: maxAttendees,
+    waitlist_enabled: waitlistEnabled,
   };
 };
 

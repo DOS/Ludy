@@ -1691,6 +1691,27 @@ export type CrmEventTypeTable = Refine<
   G.CrmEventTypeTable,
   { location_kind: Generated<(typeof EVENT_TYPE_LOCATION_KINDS)[number]>; assignment: Generated<(typeof EVENT_TYPE_ASSIGNMENTS)[number]> }
 >;
+// Group classes, workshops, and capacity-capped event registrations with waitlist (#12628, Wave H2).
+export const CRM_GROUP_SESSION_STATUSES = ['scheduled', 'cancelled', 'completed'] as const;
+export type CrmGroupSessionStatus = (typeof CRM_GROUP_SESSION_STATUSES)[number];
+export const CRM_GROUP_SESSION_REGISTRATION_STATUSES = ['confirmed', 'waitlisted', 'cancelled', 'checked_in', 'no_show'] as const;
+export type CrmGroupSessionRegistrationStatus = (typeof CRM_GROUP_SESSION_REGISTRATION_STATUSES)[number];
+export const CRM_GROUP_SESSION_REGISTRATION_SOURCES = ['public', 'staff'] as const;
+export type CrmGroupSessionRegistrationSource = (typeof CRM_GROUP_SESSION_REGISTRATION_SOURCES)[number];
+export const CRM_GROUP_SESSION_DEPOSIT_STATUSES = ['none', 'pending', 'paid', 'waived'] as const;
+export type CrmGroupSessionDepositStatus = (typeof CRM_GROUP_SESSION_DEPOSIT_STATUSES)[number];
+export type CrmGroupSessionTable = Refine<
+  G.CrmGroupSessionTable,
+  { location_kind: Generated<(typeof EVENT_TYPE_LOCATION_KINDS)[number]>; status: Generated<CrmGroupSessionStatus> }
+>;
+export type CrmGroupSessionRegistrationTable = Refine<
+  G.CrmGroupSessionRegistrationTable,
+  {
+    status: Generated<CrmGroupSessionRegistrationStatus>;
+    source: Generated<CrmGroupSessionRegistrationSource>;
+    deposit_status: Generated<CrmGroupSessionDepositStatus>;
+  }
+>;
 // The CRM pipeline (#2225, #11193, #11938): up to 5 active pipelines per org, each with ordered stages (open, won, lost); currency references ludy_kernel.currency.
 export const PIPELINE_STAGE_KINDS = ['open', 'won', 'lost'] as const;
 export type CrmPipelineTable = G.CrmPipelineTable;
@@ -5413,6 +5434,8 @@ type Refined = Tables<{
   'ludy_crm.enrichment_run': CrmEnrichmentRunTable;
   'ludy_crm.enrichment_schedule': CrmEnrichmentScheduleTable;
   'ludy_crm.event_type': CrmEventTypeTable;
+  'ludy_crm.group_session': CrmGroupSessionTable;
+  'ludy_crm.group_session_registration': CrmGroupSessionRegistrationTable;
   'ludy_crm.import_batch': CrmImportBatchTable;
   'ludy_crm.import_row': CrmImportRowTable;
   'ludy_crm.item_bundle': CrmItemBundleTable;
