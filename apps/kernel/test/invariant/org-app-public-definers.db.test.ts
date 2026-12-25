@@ -77,6 +77,43 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
   // #12389 (Wave F3, graduated from Step 0 #12399): ludy_crm.customer_portal_link_view(text) and customer_portal_link_logo(text) graduated to CHECKED below.
   // #12504 (Wave G1, graduated from Step 0 #12533): ludy_social.landing_page_checkout(text,jsonb,text) and landing_page_promo_preview(text,jsonb) graduated to CHECKED below.
   // #12508 (Wave G4, graduated from Step 0 #12532): ludy_crm.feedback_link_view, feedback_link_submit, and customer_portal_feedback_submit graduated to CHECKED below.
+  // #12628 (Wave H2, Step 0): concurrency-safe public group session registration, status lookup, and visitor cancel definers delegating org_app_on('crm') to ludy_crm.booking_event_type(text,text).
+  {
+    fn: 'ludy_crm.group_session_public_register(text,text,uuid,text,text,text,text,bytea)',
+    app: 'crm',
+    mode: 'delegate',
+    delegate: 'ludy_crm.booking_event_type(text,text)',
+    entitlement: 'public_page_gate',
+    callerFile: 'booking-page.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#12628 (Wave H2 Step 0: public atomic seat-booking and waitlist registration definer gated via booking_event_type + publicPageAllowed)',
+    expires: '2027-07-31',
+  },
+  {
+    fn: 'ludy_crm.group_session_public_status(text,text,bytea)',
+    app: 'crm',
+    mode: 'delegate',
+    delegate: 'ludy_crm.booking_event_type(text,text)',
+    entitlement: 'public_page_gate',
+    callerFile: 'booking-page.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#12628 (Wave H2 Step 0: public group session registration status read by SHA-256 token gated via booking_event_type + publicPageAllowed)',
+    expires: '2027-07-31',
+  },
+  {
+    fn: 'ludy_crm.group_session_public_cancel(text,text,bytea)',
+    app: 'crm',
+    mode: 'delegate',
+    delegate: 'ludy_crm.booking_event_type(text,text)',
+    entitlement: 'public_page_gate',
+    callerFile: 'booking-page.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#12628 (Wave H2 Step 0: public group session registration self-cancel by SHA-256 token gated via booking_event_type + publicPageAllowed)',
+    expires: '2027-07-31',
+  },
   {
     fn: 'ludy_crm.order_return_claim_submit(text,smallint,text,numeric,text,text)',
     app: 'crm',
