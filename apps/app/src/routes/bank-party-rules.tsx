@@ -203,7 +203,7 @@ export function BankPartyRulesCard({ canManage, embedded = false }: { canManage:
       {scopedRules && (
         <p className="sr-only" role="status" aria-live="polite" data-testid="bank-party-rules-live-status">
           {effectiveExportedCount !== null
-            ? `${t('title')}: ${filteredRules.length}/${scopedRules.length}. ${tf('csv.exportedStatus', { count: effectiveExportedCount })}`
+            ? `${t('title')}: ${filteredRules.length}/${scopedRules.length}. ${tf('csv.exportedStatus', { count: String(effectiveExportedCount) })}`
             : hasSearch
               ? `${t('title')}: ${filteredRules.length}/${scopedRules.length}`
               : `${t('title')}: ${t('count', { count: scopedRules.length })}`}
@@ -254,7 +254,7 @@ export function BankPartyRulesCard({ canManage, embedded = false }: { canManage:
               )}
               {hasSearch && filteredRules.length > 0 && (
                 <span className="text-xs tabular-nums text-subtle-foreground" data-testid="bank-party-rules-shown">
-                  {tf('search.shown', { shown: filteredRules.length, total: scopedRules.length })}
+                  {tf('search.shown', { shown: String(filteredRules.length), total: String(scopedRules.length) })}
                 </span>
               )}
             </div>
@@ -264,7 +264,7 @@ export function BankPartyRulesCard({ canManage, embedded = false }: { canManage:
               size="sm"
               className="min-h-11 w-full shrink-0 sm:w-auto focus-visible:ring-2 focus-visible:ring-ring"
               disabled={!orgMatchesSlug || filteredRules.length === 0}
-              aria-label={tf('csv.exportBankPartyRulesAria', { count: filteredRules.length })}
+              aria-label={tf('csv.exportBankPartyRulesAria', { count: String(filteredRules.length) })}
               onClick={handleExportCsv}
               data-testid="bank-party-rules-export-csv"
             >

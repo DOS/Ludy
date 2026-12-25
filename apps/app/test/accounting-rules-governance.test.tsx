@@ -772,13 +772,16 @@ describe('Mounted UI tenant hardening, entity COA scoping, live search, and CSV 
       expect(filenames[0]).toContain('account-rules-audit.csv');
       expect(filenames[1]).toContain('bank-party-rules-audit.csv');
 
-      const accountCsvText = await blobs[0]!.text();
+      const readBlobUtf8WithBom = async (blob: Blob): Promise<string> =>
+        new TextDecoder('utf-8', { ignoreBOM: true }).decode(await blob.arrayBuffer());
+
+      const accountCsvText = await readBlobUtf8WithBom(blobs[0]!);
       expect(accountCsvText.startsWith(ACCOUNTING_RULES_CSV_UTF8_BOM)).toBe(true);
       expect(accountCsvText).toContain('"5113"');
       expect(accountCsvText).toContain('"\'=CMD|""/C calc""!A0"');
       expect(accountCsvText).not.toContain('"6422"');
 
-      const partyCsvText = await blobs[1]!.text();
+      const partyCsvText = await readBlobUtf8WithBom(blobs[1]!);
       expect(partyCsvText.startsWith(ACCOUNTING_RULES_CSV_UTF8_BOM)).toBe(true);
       expect(partyCsvText).toContain('"********4455"');
       expect(partyCsvText).toContain('"BN00101"');
@@ -823,7 +826,7 @@ describe('Mounted UI tenant hardening, entity COA scoping, live search, and CSV 
       });
       expect(baBlobs).toHaveLength(1);
       expect(baFilenames[0]).toContain('bank-account-rules-audit.csv');
-      const baCsvText = await baBlobs[0]!.text();
+      const baCsvText = new TextDecoder('utf-8', { ignoreBOM: true }).decode(await baBlobs[0]!.arrayBuffer());
       expect(baCsvText.startsWith(ACCOUNTING_RULES_CSV_UTF8_BOM)).toBe(true);
       expect(baCsvText).toContain('"6425"');
       expect(baCsvText).toContain('"\'+Phí chuyển khoản"');

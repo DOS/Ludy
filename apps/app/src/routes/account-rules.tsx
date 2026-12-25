@@ -712,7 +712,7 @@ export function AccountRulesCard({ canManage }: { canManage: boolean }) {
             size="sm"
             className="min-h-11 w-full shrink-0 sm:w-auto focus-visible:ring-2 focus-visible:ring-ring"
             disabled={!orgMatchesSlug || filteredRules.length === 0}
-            aria-label={tf('csv.exportAccountRulesAria', { count: filteredRules.length })}
+            aria-label={tf('csv.exportAccountRulesAria', { count: String(filteredRules.length) })}
             onClick={handleExportCsv}
             data-testid="account-rules-export-csv"
           >
@@ -738,7 +738,7 @@ export function AccountRulesCard({ canManage }: { canManage: boolean }) {
         <>
           <p className="sr-only" role="status" aria-live="polite" data-testid="account-rules-live-status">
             {effectiveExportedCount !== null
-              ? `${t('title')}: ${filteredRules.length}/${allRules.length}. ${tf('csv.exportedStatus', { count: effectiveExportedCount })}`
+              ? `${t('title')}: ${filteredRules.length}/${allRules.length}. ${tf('csv.exportedStatus', { count: String(effectiveExportedCount) })}`
               : `${t('title')}: ${filteredRules.length}/${allRules.length}`}
           </p>
           <div className="mt-3 flex flex-wrap items-center gap-2">
@@ -811,7 +811,7 @@ export function AccountRulesCard({ canManage }: { canManage: boolean }) {
             )}
             {hasActiveFilter && filteredRules.length > 0 && (
               <span className="text-xs tabular-nums text-subtle-foreground" data-testid="account-rules-shown">
-                {tf('search.shown', { shown: filteredRules.length, total: allRules.length })}
+                {tf('search.shown', { shown: String(filteredRules.length), total: String(allRules.length) })}
               </span>
             )}
           </div>
