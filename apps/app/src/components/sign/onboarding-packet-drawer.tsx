@@ -54,7 +54,6 @@ import {
 import { buildBundleDraftEnvelopeFields } from '../../lib/sign-starter-bundles.ts';
 import {
   base64ToPdfBytes,
-  buildOfflineStarterContractPdfBytes,
   neutralizeClientContractText,
 } from '../../lib/sign-starter-pdf.ts';
 import { copyTextToClipboard } from '../../lib/sign-hash.ts';
@@ -651,7 +650,6 @@ export function buildOnboardingStarterDraftVariables(input: {
     : '';
   const partyAName =
     cleanCompanyName ||
-    cleanCompanyRep ||
     (input.locale === 'en' ? 'Company (Party A)' : 'Doanh nghiệp của bạn (Bên A)');
   const scopeMeta = ONBOARDING_STARTER_SCOPE_BY_KIND[input.starterKind];
   const effectiveDate =
@@ -735,28 +733,6 @@ export function verifyOnboardingStarterPdfBytes(
       throw new Error('Generated onboarding PDF does not contain the selected employee name.');
     }
   }
-}
-
-function isClientOrDomainStarterRenderError(err: unknown): boolean {
-  if (!err || typeof err !== 'object') return false;
-  const rec = err as { status?: unknown; code?: unknown; data?: { status?: unknown } };
-  const status =
-    typeof rec.status === 'number'
-      ? rec.status
-      : typeof rec.data?.status === 'number'
-        ? rec.data.status
-        : null;
-  if (status !== null) {
-    return status >= 400 && status < 500;
-  }
-  const code = typeof rec.code === 'string' ? rec.code : '';
-  if (!code) return false;
-  return (
-    code !== 'INTERNAL' &&
-    code !== 'INTERNAL_SERVER_ERROR' &&
-    code !== 'SERVICE_UNAVAILABLE' &&
-    !code.startsWith('HTTP_5')
-  );
 }
 
 export interface OnboardingDetectedTag {
@@ -1035,7 +1011,6 @@ export async function sendOnboardingStarterDocument(
   let pdfBytes: Uint8Array;
   let filename = `${input.starterKind.replace(/_/g, '-')}-${draftVars.effectiveDate}.pdf`;
   let pageCount = 1;
-  let usedOfflineFallback = false;
 
   try {
     const rendered = await input.renderStarterContractPdf(
@@ -1048,22 +1023,17 @@ export async function sendOnboardingStarterDocument(
     pageCount = Math.max(1, rendered.pageCount);
   } catch (err) {
     if (err instanceof SignSessionMismatchError || err instanceof SignSessionUnverifiedError) {
-      return { cancelled: true };
+      throw err;
     }
     if (!input.isScopeCurrent()) {
       return { cancelled: true };
     }
-    if (isClientOrDomainStarterRenderError(err)) {
-      throw err;
-    }
-    pdfBytes = buildOfflineStarterContractPdfBytes(draftVars);
-    usedOfflineFallback = true;
+    // Never fall back to a clause-less offline ASCII PDF for binding onboarding contracts.
+    throw err;
   }
 
   // Verify the generated per-employee PDF content before uploading or sending.
-  verifyOnboardingStarterPdfBytes(pdfBytes, input.hire.name, {
-    requireAsciiNameMatch: usedOfflineFallback,
-  });
+  verifyOnboardingStarterPdfBytes(pdfBytes, input.hire.name);
 
   if (!input.isScopeCurrent()) {
     return { cancelled: true };
@@ -1693,7 +1663,9 @@ export function OnboardingPacketDrawer({
           const finalStatus =
             inst.status === 'sent'
               ? 'sent'
-              : await sendWithInspectRetry(inst.envelopeId, envelopeTitle, inst.version);
+              : option.starterKind !== null
+                ? 'draft'
+                : await sendWithInspectRetry(inst.envelopeId, envelopeTitle, inst.version);
 
           outcomes.push({
             optionId: option.optionId,

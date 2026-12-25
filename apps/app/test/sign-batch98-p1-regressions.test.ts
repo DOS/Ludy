@@ -337,41 +337,37 @@ describe('Batch 98 P1 #2: Starter onboarding PDFs populate selected employee nam
     expect(() => verifyOnboardingStarterDraftVariables(placeholderVars, 'Nhân viên (Bên B)')).toThrow();
   });
 
-  it('generates and verifies per-employee PDF bytes containing the selected employee name on offline fallback and blocks placeholder PDFs', async () => {
+  it('fails cleanly without uploading or sending when server renderStarterContractPdf returns a 5xx error', async () => {
     const hireName = 'Nguyễn Minh Khôi';
-    const capturedFiles: File[] = [];
-    const renderStarterContractPdf = vi.fn().mockRejectedValue(new Error('offline-fallback'));
-    const uploadPdf = vi.fn().mockImplementation(async (file: File) => {
-      capturedFiles.push(file);
-      return { fileId: 'file-onb-offline-1' };
-    });
-    const createEnvelope = vi.fn().mockResolvedValue({ envelopeId: 'env-onb-1', version: 1 });
-    const addSigner = vi
+    const renderStarterContractPdf = vi
       .fn()
-      .mockResolvedValueOnce({ signerId: 'signer-a', version: 2 })
-      .mockResolvedValueOnce({ signerId: 'signer-b', version: 3 });
-    const setFields = vi.fn().mockResolvedValue({ version: 4 });
+      .mockRejectedValue(Object.assign(new Error('Internal Server Error'), { status: 503 }));
+    const uploadPdf = vi.fn();
+    const createEnvelope = vi.fn();
+    const addSigner = vi.fn();
+    const setFields = vi.fn();
 
-    const res = await sendOnboardingStarterDocument({
-      starterKind: 'internal_employee_nda',
-      envelopeTitle: '[ONB-261225-ABCD 1/3] Nguyễn Minh Khôi - Cam kết bảo mật thông tin nhân sự',
-      packetCode: 'ONB-261225-ABCD',
-      hire: { name: hireName, email: 'khoi.nguyen@example.com', phone: null },
-      companyRep: { name: 'Lê Thu Hà', email: 'ha.le@example.com', phone: null },
-      companyName: 'Công ty TNHH Bình An',
-      deliveryMode: 'email',
-      locale: 'vi',
-      targetSlug: 'acme',
-      expectedSessionId: 'sess-1',
-      isScopeCurrent: () => true,
-      renderStarterContractPdf,
-      uploadPdf,
-      createEnvelope,
-      addSigner,
-      setFields,
-    });
+    await expect(
+      sendOnboardingStarterDocument({
+        starterKind: 'internal_employee_nda',
+        envelopeTitle: '[ONB-261225-ABCD 1/3] Nguyễn Minh Khôi - Cam kết bảo mật thông tin nhân sự',
+        packetCode: 'ONB-261225-ABCD',
+        hire: { name: hireName, email: 'khoi.nguyen@example.com', phone: null },
+        companyRep: { name: 'Lê Thu Hà', email: 'ha.le@example.com', phone: null },
+        companyName: 'Công ty TNHH Bình An',
+        deliveryMode: 'email',
+        locale: 'vi',
+        targetSlug: 'acme',
+        expectedSessionId: 'sess-1',
+        isScopeCurrent: () => true,
+        renderStarterContractPdf,
+        uploadPdf,
+        createEnvelope,
+        addSigner,
+        setFields,
+      }),
+    ).rejects.toThrow('Internal Server Error');
 
-    expect(res).toEqual({ cancelled: false, envelopeId: 'env-onb-1', version: 4, fieldsAligned: false });
     expect(renderStarterContractPdf).toHaveBeenCalledWith(
       expect.objectContaining({
         templateKind: 'internal_employee_nda',
@@ -380,29 +376,10 @@ describe('Batch 98 P1 #2: Starter onboarding PDFs populate selected employee nam
       'acme',
       'sess-1',
     );
-    expect(capturedFiles).toHaveLength(1);
-    const uploadedPdfBytes = new Uint8Array(await capturedFiles[0]!.arrayBuffer());
-    const pdfText = new TextDecoder('latin1').decode(uploadedPdfBytes);
-    expect(pdfText).toContain('Nguyen Minh Khoi');
-    expect(pdfText).not.toContain('Nhan vien (Ben B)');
-    expect(pdfText).not.toContain('Nhân viên (Bên B)');
-    expect(() =>
-      verifyOnboardingStarterPdfBytes(uploadedPdfBytes, hireName, { requireAsciiNameMatch: true }),
-    ).not.toThrow();
-
-    expect(uploadPdf).toHaveBeenCalledWith(expect.any(File), 'acme', 'sess-1');
-    expect(createEnvelope).toHaveBeenCalledWith(
-      expect.objectContaining({ sourceFileId: 'file-onb-offline-1' }),
-      'acme',
-      'sess-1',
-    );
-    expect(addSigner).toHaveBeenNthCalledWith(
-      2,
-      expect.objectContaining({ name: hireName, email: 'khoi.nguyen@example.com' }),
-      'acme',
-      'sess-1',
-    );
-    expect(setFields).toHaveBeenCalledWith('env-onb-1', expect.any(Array), 'acme', 'sess-1');
+    expect(uploadPdf).not.toHaveBeenCalled();
+    expect(createEnvelope).not.toHaveBeenCalled();
+    expect(addSigner).not.toHaveBeenCalled();
+    expect(setFields).not.toHaveBeenCalled();
   });
 
   it('refuses to upload or send if a rendered PDF still contains placeholder Party B text', async () => {
