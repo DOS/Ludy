@@ -1097,5 +1097,35 @@ suite('org provisioning sweep (#7278)', () => {
       )
     ).rows[0];
     expect(markedRow).toEqual({ removal_pending: true });
+
+    // Overlapping disable that started with expectedAgentId=null but deleted agent-overlap-1 clears the disabled row holding agent-overlap-1 (both HTTP entitlement.set and worker provision.record).
+    await sqlAdmin(
+      `UPDATE ludy_kernel.org_coworker_entitlement SET status = 'disabled', external_agent_id = 'agent-overlap-1', external_grant_id = NULL, removal_pending = true WHERE org_id = $1 AND coworker_key = 'finance'`,
+      [org],
+    );
+    const clearedOverlap = await appRuntime.execute<{ externalAgentId: string | null }>(
+      'kernel.coworker.entitlement.set',
+      { coworkerKey: 'finance', status: 'disabled', externalAgentId: null, externalGrantId: null, removalPending: false, onlyIfStatus: 'disabled', expectedAgentId: null, deletedAgentId: 'agent-overlap-1' },
+      { actor: { type: 'user', userId: ownerUserId, aal: 'aal1' }, orgId: org },
+    );
+    expect(clearedOverlap.externalAgentId).toBeNull();
+
+    await sqlAdmin(
+      `UPDATE ludy_kernel.org_coworker_entitlement SET status = 'disabled', external_agent_id = 'agent-overlap-2', external_grant_id = NULL, removal_pending = true WHERE org_id = $1 AND coworker_key = 'finance'`,
+      [org],
+    );
+    const workerClearedOverlap = await workerRuntime.execute<{ recorded: boolean }>(
+      'kernel.coworker.provision.record',
+      { coworkerKey: 'finance', outcome: 'removed', externalAgentId: null, removedAgentId: 'agent-overlap-2', resetActiveIfDeleted: true },
+      { actor: { type: 'system', component: 'kernel.coworker_provision' }, orgId: org },
+    );
+    expect(workerClearedOverlap.recorded).toBe(true);
+    const afterWorkerOverlap = (
+      await sqlAdmin<{ external_agent_id: string | null; removal_pending: boolean }>(
+        `SELECT external_agent_id, removal_pending FROM ludy_kernel.org_coworker_entitlement WHERE org_id = $1 AND coworker_key = 'finance'`,
+        [org],
+      )
+    ).rows[0];
+    expect(afterWorkerOverlap).toEqual({ external_agent_id: null, removal_pending: false });
   });
 });

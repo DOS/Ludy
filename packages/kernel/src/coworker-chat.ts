@@ -327,8 +327,16 @@ export const coworkerEntitlementSet = defineCommand({
         .executeTakeFirst();
 
       if (current && current.status === input.onlyIfStatus && input.expectedAgentId !== undefined) {
-        // Compare-and-set on external_agent_id: never overwrite a newer agent id recorded by a concurrent enable or sweep.
-        if ((current.external_agent_id ?? null) !== input.expectedAgentId) {
+        // Compare-and-set on external_agent_id: never overwrite a newer agent id recorded by a concurrent enable or sweep,
+        // unless this disable just deleted that exact agent id (deletedAgentId).
+        const currentId = current.external_agent_id ?? null;
+        const matchesExpected = currentId === input.expectedAgentId;
+        const matchesDeleted =
+          input.onlyIfStatus === 'disabled' &&
+          input.deletedAgentId !== undefined &&
+          input.deletedAgentId !== null &&
+          currentId === input.deletedAgentId;
+        if (!matchesExpected && !matchesDeleted) {
           return toEntitlementView(current);
         }
       }
@@ -553,12 +561,17 @@ export const coworkerProvisionRecord = defineCommand({
       return { recorded: false };
     }
     // Null-id removal (a pending agent disabled before getting an agent_id, or an offboarding org with removal_pending): clear removal_pending without altering status.
+    // Also clear a disabled/offboarding row if a concurrent enable recorded the exact removedAgentId we just deleted.
     const clearedNull = await ctx.trx
       .updateTable('ludy_kernel.org_coworker_entitlement')
       .set({ external_agent_id: null, external_grant_id: null, removal_pending: false, updated_at: sql<Date>`pg_catalog.now()` })
       .where('org_id', '=', ctx.orgId)
       .where('coworker_key', '=', input.coworkerKey)
-      .where('external_agent_id', 'is', null)
+      .where((eb) =>
+        input.removedAgentId
+          ? eb.or([eb('external_agent_id', 'is', null), eb('external_agent_id', '=', input.removedAgentId)])
+          : eb('external_agent_id', 'is', null),
+      )
       .where('removal_pending', '=', true)
       .where((eb) =>
         eb.or([
