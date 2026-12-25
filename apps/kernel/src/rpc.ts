@@ -20010,6 +20010,9 @@ export function createRpcHandler(
       obligation: {
         get: os.sign.obligation.get.handler(signQuery('sign.obligation.get')),
         renewals_list: os.sign.obligation.renewals_list.handler(signQuery('sign.obligation.renewals_list')),
+        pending_proposals: {
+          list: os.sign.obligation.pending_proposals.list.handler(signQuery('sign.obligation.pending_proposals.list')),
+        },
         renewal_brief: os.sign.obligation.renewal_brief.handler(({ context, input }) =>
           inSign(context, (orgId, actor) =>
             getSignRenewalBrief({
@@ -20039,6 +20042,7 @@ export function createRpcHandler(
           ),
         ),
         upsert: os.sign.obligation.upsert.handler(signCommand('sign.obligation.upsert')),
+        batch_confirm: os.sign.obligation.batch_confirm.handler(signCommand('sign.obligation.batch_confirm')),
         dismiss_proposal: os.sign.obligation.dismiss_proposal.handler(signCommand('sign.obligation.dismiss_proposal')),
         complete_item: os.sign.obligation.complete_item.handler(signCommand('sign.obligation.complete_item')),
       },

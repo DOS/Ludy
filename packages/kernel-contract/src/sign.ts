@@ -4466,6 +4466,7 @@ export const zSignObligationItemStatus = z.enum(SIGN_OBLIGATION_ITEM_STATUSES);
 
 export const SIGN_OBLIGATION_CITATION_FIELDS = [
   'counterpartyName',
+  'counterpartyTaxCode',
   'effectiveDate',
   'expiryDate',
   'renewalNoticeDays',
@@ -4473,6 +4474,11 @@ export const SIGN_OBLIGATION_CITATION_FIELDS = [
   'contractValue',
 ] as const;
 export const zSignObligationCitationField = z.enum(SIGN_OBLIGATION_CITATION_FIELDS);
+
+export const SIGN_OBLIGATION_BATCH_CONFIRM_MAX = 20;
+export const zSignObligationTaxCode = z
+  .string()
+  .regex(/^\d{10}(\d{3})?$/, 'Counterparty tax code (MST) must be 10 or 13 digits');
 
 export const SIGN_OBLIGATION_AI_OUTCOMES = [
   'used',
@@ -4568,6 +4574,7 @@ export const zSignProposedObligationItem: z.ZodType<ZSignProposedObligationItemS
 
 export type SignObligationProposalContract = {
   counterpartyName: string | null;
+  counterpartyTaxCode?: string | null | undefined;
   effectiveDate: string | null;
   expiryDate: string | null;
   renewalNoticeDays: number | null;
@@ -4592,6 +4599,7 @@ export const zSignObligationProposal: z.ZodType<
   SignObligationProposalContract
 > = z.strictObject({
   counterpartyName: z.string().nullable(),
+  counterpartyTaxCode: zSignObligationTaxCode.nullable().optional(),
   effectiveDate: zSignObligationDate.nullable(),
   expiryDate: zSignObligationDate.nullable(),
   renewalNoticeDays: z.number().int().min(0).max(365).nullable(),
@@ -4610,6 +4618,7 @@ export type SignEnvelopeObligationRecordContract = {
   envelopeId: string;
   status: (typeof SIGN_OBLIGATION_STATUSES)[number];
   counterpartyName: string | null;
+  counterpartyTaxCode?: string | null | undefined;
   effectiveDate: string | null;
   expiryDate: string | null;
   renewalNoticeDays: number | null;
@@ -4637,6 +4646,7 @@ export const zSignEnvelopeObligationRecord: z.ZodType<
   envelopeId: zId,
   status: zSignObligationStatus,
   counterpartyName: z.string().nullable(),
+  counterpartyTaxCode: zSignObligationTaxCode.nullable().optional(),
   effectiveDate: zSignObligationDate.nullable(),
   expiryDate: zSignObligationDate.nullable(),
   renewalNoticeDays: z.number().int().min(0).max(365).nullable(),
@@ -4891,6 +4901,7 @@ export const zSignObligationItemInput = z.strictObject({
 export const zSignObligationUpsertInput = z.strictObject({
   envelopeId: zId,
   counterpartyName: z.string().trim().min(1).max(300).nullable().optional(),
+  counterpartyTaxCode: z.string().trim().max(32).nullable().optional(),
   effectiveDate: zSignObligationDate.nullable().optional(),
   expiryDate: zSignObligationDate.nullable().optional(),
   renewalNoticeDays: z.number().int().min(0).max(365).nullable().optional(),
@@ -4899,6 +4910,72 @@ export const zSignObligationUpsertInput = z.strictObject({
   currency: zSignCurrencyCode.default('VND'),
   obligations: z.array(zSignObligationItemInput).max(50).default([]),
   idempotencyKey: zId.optional(),
+});
+
+export const zSignObligationBatchConfirmItem = z.strictObject({
+  envelopeId: zId,
+  counterpartyName: z.string().trim().min(1).max(300).nullable().optional(),
+  counterpartyTaxCode: z.string().trim().max(32).nullable().optional(),
+  effectiveDate: zSignObligationDate.nullable().optional(),
+  expiryDate: zSignObligationDate.nullable().optional(),
+  renewalNoticeDays: z.number().int().min(0).max(365).nullable().optional(),
+  autoRenew: z.boolean().default(false),
+  contractValue: z.string().trim().max(64).nullable().optional(),
+  currency: zSignCurrencyCode.default('VND'),
+  obligations: z.array(zSignObligationItemInput).max(50).default([]),
+});
+
+export const zSignObligationBatchConfirmInput = z.strictObject({
+  items: z.array(zSignObligationBatchConfirmItem).min(1).max(SIGN_OBLIGATION_BATCH_CONFIRM_MAX),
+  idempotencyKey: zId.optional(),
+});
+
+export type SignObligationBatchConfirmResult = {
+  confirmedCount: number;
+  obligations: SignEnvelopeObligationRecordContract[];
+};
+export const zSignObligationBatchConfirmResult: z.ZodType<
+  SignObligationBatchConfirmResult,
+  SignObligationBatchConfirmResult
+> = z.strictObject({
+  confirmedCount: z.number().int().min(0).max(SIGN_OBLIGATION_BATCH_CONFIRM_MAX),
+  obligations: z.array(zSignEnvelopeObligationRecord),
+});
+
+export type SignObligationPendingProposalsListInput = {
+  limit?: number | undefined;
+  sourceKind?: (typeof SIGN_SOURCE_KINDS)[number] | undefined;
+};
+export const zSignObligationPendingProposalsListInput: z.ZodType<
+  SignObligationPendingProposalsListInput,
+  SignObligationPendingProposalsListInput
+> = z.strictObject({
+  limit: z.number().int().min(1).max(100).optional(),
+  sourceKind: zSignSourceKind.optional(),
+});
+
+export type SignObligationPendingProposalItem = {
+  envelope: ZSignEnvelopeSummaryShape;
+  obligation: SignEnvelopeObligationRecordContract;
+};
+export const zSignObligationPendingProposalItem: z.ZodType<
+  SignObligationPendingProposalItem,
+  SignObligationPendingProposalItem
+> = z.strictObject({
+  envelope: zSignEnvelopeSummary,
+  obligation: zSignEnvelopeObligationRecord,
+});
+
+export type SignObligationPendingProposalsListResult = {
+  items: SignObligationPendingProposalItem[];
+  totalCount: number;
+};
+export const zSignObligationPendingProposalsListResult: z.ZodType<
+  SignObligationPendingProposalsListResult,
+  SignObligationPendingProposalsListResult
+> = z.strictObject({
+  items: z.array(zSignObligationPendingProposalItem),
+  totalCount: z.number().int().min(0),
 });
 
 export const zSignObligationDismissInput = z.strictObject({
@@ -5174,6 +5251,7 @@ export type SignVaultMatchItem = {
   completedAt: string | null;
   updatedAt: string;
   counterpartyName: string | null;
+  counterpartyTaxCode?: string | null | undefined;
   effectiveDate: string | null;
   expiryDate: string | null;
   renewalNoticeDays: number | null;
@@ -5192,6 +5270,7 @@ export const zSignVaultMatchItem: z.ZodType<SignVaultMatchItem, SignVaultMatchIt
   completedAt: z.string().nullable(),
   updatedAt: z.string(),
   counterpartyName: z.string().nullable(),
+  counterpartyTaxCode: zSignObligationTaxCode.nullable().optional(),
   effectiveDate: zSignObligationDate.nullable(),
   expiryDate: zSignObligationDate.nullable(),
   renewalNoticeDays: z.number().int().nullable(),
