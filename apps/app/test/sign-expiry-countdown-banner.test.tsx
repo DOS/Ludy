@@ -1,0 +1,340 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Unit and mounted DOM tests for Wave 46B (Slice 150, #12698):
+// Envelope Expiry Countdown Banner & 1-Click +7 / +14 Day Deadline Extension.
+import { act, type ReactElement } from 'react';
+import { createRoot } from 'react-dom/client';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { IntlProvider } from 'use-intl';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  ExpiryCountdownBanner,
+  SIGN_EXPIRY_COUNTDOWN_WINDOW_HOURS,
+  computeExpiryCountdownState,
+  type ExpiryCountdownBannerProps,
+  type ExpiryCountdownExtendResult,
+} from '../src/components/sign/expiry-countdown-banner.tsx';
+import { catalog } from '../src/i18n/runtime.ts';
+import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
+
+const BASE_NOW = Date.parse('2026-12-25T04:00:00.000Z');
+const MINUTE_MS = 60_000;
+const HOUR_MS = 60 * MINUTE_MS;
+
+function isoAfter(ms: number): string {
+  return new Date(BASE_NOW + ms).toISOString();
+}
+
+function renderWithIntl(locale: 'vi' | 'en', node: ReactElement): string {
+  return renderToStaticMarkup(
+    <IntlProvider locale={locale} messages={catalog(locale)} timeZone="Asia/Ho_Chi_Minh">
+      {node}
+    </IntlProvider>,
+  );
+}
+
+function walkNodes(root: FakeDomNode, predicate: (node: FakeDomNode) => boolean): FakeDomNode[] {
+  const matches: FakeDomNode[] = [];
+  const visit = (node: FakeDomNode) => {
+    if (predicate(node)) matches.push(node);
+    for (const child of node.childNodes) visit(child);
+  };
+  visit(root);
+  return matches;
+}
+
+function findByTestId(root: FakeDomNode, testId: string): FakeDomNode | null {
+  return walkNodes(root, (node) => node.getAttribute('data-testid') === testId)[0] ?? null;
+}
+
+function textOf(node: FakeDomNode | null): string {
+  if (!node) return '';
+  if (node.nodeType === 3) return node.nodeValue ?? '';
+  return node.childNodes.map((child) => textOf(child)).join('');
+}
+
+function clickNode(node: FakeDomNode | null): void {
+  node?.focus();
+  node?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+}
+
+function makeDefaultProps(overrides: Partial<ExpiryCountdownBannerProps> = {}): ExpiryCountdownBannerProps {
+  return {
+    orgSlug: 'acme',
+    envelopeId: '01900000-0000-7000-8000-000000000010',
+    sessionScopeKey: 'user-1',
+    status: 'sent',
+    expiresAt: isoAfter(30 * HOUR_MS),
+    canExtendExpiry: true,
+    onExtendDays: vi.fn(async (days) => ({ expiresAt: isoAfter((30 + days * 24) * HOUR_MS) })),
+    nowMs: BASE_NOW,
+    ...overrides,
+  };
+}
+
+describe('computeExpiryCountdownState (Wave 46B, Slice 150, #12698)', () => {
+  it('returns null for non-pending statuses, missing/invalid dates, and deadlines beyond 72h', () => {
+    expect(computeExpiryCountdownState({ status: 'draft', expiresAt: isoAfter(12 * HOUR_MS), nowMs: BASE_NOW })).toBeNull();
+    expect(computeExpiryCountdownState({ status: 'completed', expiresAt: isoAfter(12 * HOUR_MS), nowMs: BASE_NOW })).toBeNull();
+    expect(computeExpiryCountdownState({ status: 'voided', expiresAt: isoAfter(12 * HOUR_MS), nowMs: BASE_NOW })).toBeNull();
+    expect(computeExpiryCountdownState({ status: 'declined', expiresAt: isoAfter(12 * HOUR_MS), nowMs: BASE_NOW })).toBeNull();
+    expect(computeExpiryCountdownState({ status: 'sent', expiresAt: null, nowMs: BASE_NOW })).toBeNull();
+    expect(computeExpiryCountdownState({ status: 'sent', expiresAt: 'not-a-date', nowMs: BASE_NOW })).toBeNull();
+    expect(
+      computeExpiryCountdownState({
+        status: 'sent',
+        expiresAt: isoAfter(SIGN_EXPIRY_COUNTDOWN_WINDOW_HOURS * HOUR_MS + 1),
+        nowMs: BASE_NOW,
+      }),
+    ).toBeNull();
+  });
+
+  it('classifies warning (24h..72h), critical (<=24h), minutes (<1h), and expired accurately', () => {
+    const at72h = computeExpiryCountdownState({
+      status: 'sent',
+      expiresAt: isoAfter(72 * HOUR_MS),
+      nowMs: BASE_NOW,
+    });
+    expect(at72h).toMatchObject({ kind: 'days_hours', urgency: 'warning', days: 3, hours: 0, minutes: 0 });
+
+    const at50h = computeExpiryCountdownState({
+      status: 'in_progress',
+      expiresAt: isoAfter(50 * HOUR_MS),
+      nowMs: BASE_NOW,
+    });
+    expect(at50h).toMatchObject({ kind: 'days_hours', urgency: 'warning', days: 2, hours: 2, minutes: 0 });
+
+    const at24h = computeExpiryCountdownState({
+      status: 'sent',
+      expiresAt: isoAfter(24 * HOUR_MS),
+      nowMs: BASE_NOW,
+    });
+    expect(at24h).toMatchObject({ kind: 'days_hours', urgency: 'critical', days: 1, hours: 0, minutes: 0 });
+
+    const at5h30m = computeExpiryCountdownState({
+      status: 'sent',
+      expiresAt: isoAfter(5 * HOUR_MS + 30 * MINUTE_MS),
+      nowMs: BASE_NOW,
+    });
+    expect(at5h30m).toMatchObject({ kind: 'hours', urgency: 'critical', days: 0, hours: 5, minutes: 30 });
+
+    const at59m30s = computeExpiryCountdownState({
+      status: 'sent',
+      expiresAt: isoAfter(59 * MINUTE_MS + 30_000),
+      nowMs: BASE_NOW,
+    });
+    expect(at59m30s).toMatchObject({ kind: 'hours', urgency: 'critical', days: 0, hours: 1, minutes: 0 });
+
+    const at30s = computeExpiryCountdownState({
+      status: 'sent',
+      expiresAt: isoAfter(30_000),
+      nowMs: BASE_NOW,
+    });
+    expect(at30s).toMatchObject({ kind: 'minutes', urgency: 'critical', days: 0, hours: 0, minutes: 1 });
+
+    const pastDeadline = computeExpiryCountdownState({
+      status: 'sent',
+      expiresAt: isoAfter(-1000),
+      nowMs: BASE_NOW,
+    });
+    expect(pastDeadline).toMatchObject({ kind: 'expired', urgency: 'expired', remainingMs: 0 });
+
+    const explicitExpired = computeExpiryCountdownState({
+      status: 'expired',
+      expiresAt: null,
+      nowMs: BASE_NOW,
+    });
+    expect(explicitExpired).toMatchObject({ kind: 'expired', urgency: 'expired', expiresAt: null });
+  });
+});
+
+describe('ExpiryCountdownBanner SSR & i18n parity', () => {
+  it('renders localized VI and EN countdown banners with 44px touch targets (+7 / +14 days)', () => {
+    const htmlVi = renderWithIntl(
+      'vi',
+      <ExpiryCountdownBanner {...makeDefaultProps({ expiresAt: isoAfter(6 * HOUR_MS + 15 * MINUTE_MS) })} />,
+    );
+    expect(htmlVi).toContain('data-testid="expiry-countdown-banner"');
+    expect(htmlVi).toContain('Hết hạn hôm nay');
+    expect(htmlVi).toContain('Còn 6 giờ 15 phút');
+    expect(htmlVi).toContain('+7 ngày');
+    expect(htmlVi).toContain('+14 ngày');
+    expect(htmlVi).toContain('min-h-11');
+
+    const htmlEn = renderWithIntl(
+      'en',
+      <ExpiryCountdownBanner {...makeDefaultProps({ expiresAt: isoAfter(6 * HOUR_MS + 15 * MINUTE_MS) })} />,
+    );
+    expect(htmlEn).toContain('Expiring today');
+    expect(htmlEn).toContain('6h 15m remaining');
+    expect(htmlEn).toContain('+7 days');
+    expect(htmlEn).toContain('+14 days');
+  });
+
+  it('hides extension buttons for read-only viewers and renders expired guidance when expired', () => {
+    const htmlReadOnly = renderWithIntl(
+      'vi',
+      <ExpiryCountdownBanner {...makeDefaultProps({ canExtendExpiry: false })} />,
+    );
+    expect(htmlReadOnly).toContain('data-testid="expiry-countdown-readonly-hint"');
+    expect(htmlReadOnly).not.toContain('data-testid="expiry-countdown-extend-7-btn"');
+    expect(htmlReadOnly).not.toContain('data-testid="expiry-countdown-extend-14-btn"');
+
+    const htmlExpired = renderWithIntl(
+      'vi',
+      <ExpiryCountdownBanner
+        {...makeDefaultProps({
+          status: 'expired',
+          expiresAt: isoAfter(-2 * HOUR_MS),
+          canExtendExpiry: false,
+          onRecoverExpired: () => undefined,
+        })}
+      />,
+    );
+    expect(htmlExpired).toContain('Đã hết hạn');
+    expect(htmlExpired).toContain('data-testid="expiry-countdown-expired-guidance"');
+    expect(htmlExpired).toContain('data-testid="expiry-countdown-recover-btn"');
+    expect(htmlExpired).not.toContain('data-testid="expiry-countdown-extend-7-btn"');
+  });
+
+  it('renders nothing when envelope expires more than 72 hours from now', () => {
+    const html = renderWithIntl(
+      'vi',
+      <ExpiryCountdownBanner {...makeDefaultProps({ expiresAt: isoAfter(96 * HOUR_MS) })} />,
+    );
+    expect(html).toBe('');
+  });
+});
+
+describe('ExpiryCountdownBanner mounted DOM interactions', () => {
+  const cleanups: Array<() => void> = [];
+
+  afterEach(() => {
+    while (cleanups.length > 0) {
+      cleanups.pop()?.();
+    }
+  });
+
+  function mountBanner(props: ExpiryCountdownBannerProps, locale: 'vi' | 'en' = 'vi') {
+    const harness = createScopedDomHarness();
+    const container = harness.document.createElement('div');
+    harness.document.body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+
+    const render = (nextProps: ExpiryCountdownBannerProps) => {
+      act(() => {
+        root.render(
+          <IntlProvider locale={locale} messages={catalog(locale)} timeZone="Asia/Ho_Chi_Minh">
+            <ExpiryCountdownBanner {...nextProps} />
+          </IntlProvider>,
+        );
+      });
+    };
+
+    render(props);
+
+    cleanups.push(() => {
+      act(() => {
+        root.unmount();
+      });
+      harness.cleanup();
+    });
+
+    return { container, render };
+  }
+
+  it('extends deadline in 1 click (+7 and +14), prevents double-submit, and keeps confirmation after moving past 72h', async () => {
+    let resolveExtend: ((value: ExpiryCountdownExtendResult) => void) | null = null;
+    const onExtendDays = vi.fn(
+      () =>
+        new Promise<ExpiryCountdownExtendResult>((resolve) => {
+          resolveExtend = resolve;
+        }),
+    );
+
+    const initialProps = makeDefaultProps({ onExtendDays });
+    const { container, render } = mountBanner(initialProps, 'vi');
+
+    const btn7 = findByTestId(container, 'expiry-countdown-extend-7-btn');
+    const btn14 = findByTestId(container, 'expiry-countdown-extend-14-btn');
+    expect(btn7).not.toBeNull();
+    expect(btn14).not.toBeNull();
+
+    // First click starts request; second click while pending is ignored.
+    act(() => {
+      clickNode(btn7);
+      clickNode(btn14);
+    });
+    expect(onExtendDays).toHaveBeenCalledTimes(1);
+    expect(onExtendDays).toHaveBeenCalledWith(7);
+
+    const extendedIso = isoAfter((30 + 7 * 24) * HOUR_MS);
+    await act(async () => {
+      resolveExtend?.({ expiresAt: extendedIso });
+      await Promise.resolve();
+    });
+
+    // Simulate parent query invalidation updating expiresAt beyond 72h.
+    render({ ...initialProps, expiresAt: extendedIso });
+
+    const successNode = findByTestId(container, 'expiry-countdown-success');
+    expect(successNode).not.toBeNull();
+    expect(textOf(successNode)).toContain('+7 ngày');
+
+    // Dismissing confirmation hides the banner cleanly.
+    const dismissBtn = findByTestId(container, 'expiry-countdown-dismiss-btn');
+    act(() => {
+      clickNode(dismissBtn);
+    });
+    expect(findByTestId(container, 'expiry-countdown-banner')).toBeNull();
+  });
+
+  it('maps SIGN_VERSION_CONFLICT and generic errors to localized destructive alert', async () => {
+    const onExtendDays = vi.fn(async () => {
+      const err = new Error('conflict') as Error & { code?: string };
+      err.code = 'SIGN_VERSION_CONFLICT';
+      throw err;
+    });
+
+    const { container } = mountBanner(makeDefaultProps({ onExtendDays }), 'en');
+    const btn14 = findByTestId(container, 'expiry-countdown-extend-14-btn');
+
+    await act(async () => {
+      clickNode(btn14);
+      await Promise.resolve();
+    });
+
+    expect(onExtendDays).toHaveBeenCalledWith(14);
+    const errorNode = findByTestId(container, 'expiry-countdown-error');
+    expect(errorNode).not.toBeNull();
+    expect(textOf(errorNode)).toContain('updated elsewhere');
+  });
+
+  it('pins async completion to org/envelope/session scope so late responses after switching scope are discarded', async () => {
+    let rejectExtend: ((err: Error) => void) | null = null;
+    const onExtendDays = vi.fn(
+      () =>
+        new Promise<ExpiryCountdownExtendResult>((_resolve, reject) => {
+          rejectExtend = reject;
+        }),
+    );
+
+    const propsA = makeDefaultProps({ orgSlug: 'org-a', envelopeId: 'env-a', sessionScopeKey: 'user-a', onExtendDays });
+    const { container, render } = mountBanner(propsA, 'vi');
+
+    act(() => {
+      clickNode(findByTestId(container, 'expiry-countdown-extend-7-btn'));
+    });
+    expect(onExtendDays).toHaveBeenCalledTimes(1);
+
+    // Switch org/envelope before the in-flight request settles.
+    render({ ...propsA, orgSlug: 'org-b', envelopeId: 'env-b', sessionScopeKey: 'user-b' });
+
+    await act(async () => {
+      rejectExtend?.(new Error('stale org failure'));
+      await Promise.resolve();
+    });
+
+    expect(findByTestId(container, 'expiry-countdown-error')).toBeNull();
+    expect(findByTestId(container, 'expiry-countdown-success')).toBeNull();
+  });
+});

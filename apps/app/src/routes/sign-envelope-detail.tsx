@@ -75,6 +75,7 @@ import { SignDepositConfigCard } from '../components/sign/sign-deposit-config-ca
 import { InstallmentScheduleCard } from '../components/sign/installment-schedule-card.tsx';
 import { SignEnvelopeCadenceCard } from '../components/sign/sign-envelope-cadence-card.tsx';
 import { SignSentProgressHero } from '../components/sign/sign-sent-progress-hero.tsx';
+import { ExpiryCountdownBanner } from '../components/sign/expiry-countdown-banner.tsx';
 import { SignEnvelopeRecoveryBanner } from '../components/sign/SignEnvelopeRecoveryBanner.tsx';
 import { SignQuickFollowUpCard } from '../components/sign/SignQuickFollowUpCard.tsx';
 import { SignAuditTimelinePanel } from '../components/sign/SignAuditTimelinePanel.tsx';
@@ -4129,6 +4130,29 @@ export function SignEnvelopeDetailPage() {
             </CardContent>
           ) : null}
         </Card>
+      ) : null}
+
+      {!isDraft ? (
+        <ExpiryCountdownBanner
+          orgSlug={slug}
+          envelopeId={envelope.id}
+          sessionScopeKey={currentUserId}
+          status={envelope.status}
+          expiresAt={envelope.expiresAt}
+          canExtendExpiry={canExtendExpiry}
+          onExtendDays={async (addDays) =>
+            extendExpiryMutation.mutateAsync({
+              addDays,
+              autoRemindBeforeExpiry: envelope.autoRemindBeforeExpiry ?? true,
+              expectedVersion: envelope.version,
+            })
+          }
+          onOpenCustomExtend={() => {
+            extendExpiryMutation.reset();
+            setExtendExpiryOpen(true);
+          }}
+          {...(canDuplicateEnvelope ? { onRecoverExpired: () => setCloneDialogOpen(true) } : {})}
+        />
       ) : null}
 
       {!isDraft ? (
