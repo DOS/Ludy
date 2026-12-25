@@ -7,7 +7,7 @@
 // Ly's autonomous PII-free executive summary with deterministic AI-off fallback (ZERO "Hoi Ly" chat buttons).
 import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   CIT_EVIDENCE_CATEGORY_VALUES,
@@ -21,11 +21,14 @@ import {
   type CitEvidenceItemStateContract,
   type CitEvidenceSummaryOut,
 } from '@ludy/kernel-contract';
-import { money, type ResolvedLegalCitation } from '@ludy/l10n-vn';
+import { money, resolveLegalCitation, type ResolvedLegalCitation } from '@ludy/l10n-vn';
 import { Alert, AlertDescription, AlertTitle } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
+import { Input } from '@ludy/ui/components/input';
+import { Label } from '@ludy/ui/components/label';
+import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { Skeleton } from '@ludy/ui/components/skeleton';
@@ -33,6 +36,17 @@ import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
 import { cn } from '@ludy/ui/lib/utils';
 import { useAiAvailability } from '../../lib/ai-availability.ts';
 import { errorMessage, orpc } from '../../lib/api.ts';
+import { downloadCapitalizationGuardCsv } from '../../lib/capitalization-guard-csv.ts';
+import {
+  buildCitEvidenceCsv,
+  CIT_EVIDENCE_SORT_ORDERS,
+  citEvidenceCsvFilename,
+  searchCitEvidenceInvoices,
+  sortCitEvidenceInvoices,
+  sumCitExposure,
+  type CitEvidenceRowText,
+  type CitEvidenceSortOrder,
+} from '../../lib/cit-evidence-csv.ts';
 import { copyText } from '../../lib/document-request-link.ts';
 import { formatMoney } from '../../lib/format.ts';
 import { scrollBehavior } from '../../lib/media.ts';
@@ -185,6 +199,15 @@ export function findReminderDraftForInvoice(
   return group?.draftVi ?? null;
 }
 
+/** Short legal code in force for the invoice date; an unknown reference stays as its (non-UUID) registry id. */
+function legalBasisLabel(legalRefId: string, invoiceDate: string): string {
+  try {
+    return resolveLegalCitation(legalRefId, invoiceDate)?.citation.shortCode ?? legalRefId;
+  } catch {
+    return legalRefId;
+  }
+}
+
 function invoiceStatusBadgeVariant(
   status: CitEvidenceInvoiceStatusContract,
 ): 'success' | 'warning' | 'destructive' {
@@ -249,9 +272,21 @@ export function CitExpenseEvidencePanel({
   const docRequestTriggerRef = useRef<HTMLButtonElement | null>(null);
   const feedbackRef = useRef<HTMLParagraphElement | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  // Bumped on every scope change so a clipboard write that settles late never reports the previous org's supplier.
+  const scopeEpochRef = useRef(0);
+  const searchInputId = `cit-evidence-search-${panelBaseId}`;
+  const sortSelectId = `cit-evidence-sort-${panelBaseId}`;
 
   const [selectedCategory, setSelectedCategory] = useState<CitEvidenceCategoryFilter>('all');
   const [selectedStatus, setSelectedStatus] = useState<CitEvidenceStatusFilter>('all');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [sortOrder, setSortOrder] = useState<CitEvidenceSortOrder>('highestCitExposure');
+  const [csvStatus, setCsvStatus] = useState<{
+    readonly kind: 'exported' | 'failed';
+    readonly count: number;
+    readonly seq: number;
+  } | null>(null);
   const [expandedIds, setExpandedIds] = useState<ReadonlySet<string>>(() => new Set());
   const [drawerTarget, setDrawerTarget] = useState<CitEvidenceInvoiceRowContract | null>(null);
   const [copiedTargetId, setCopiedTargetId] = useState<string | null>(null);
@@ -259,19 +294,23 @@ export function CitExpenseEvidencePanel({
   const [localCitation, setLocalCitation] = useState<LegalCitationSelection | null>(null);
 
   useEffect(() => {
+    scopeEpochRef.current += 1;
     if (copyTimerRef.current !== null) {
       clearTimeout(copyTimerRef.current);
       copyTimerRef.current = null;
     }
     setSelectedCategory('all');
     setSelectedStatus('all');
+    setSearchQuery('');
+    setSortOrder('highestCitExposure');
+    setCsvStatus(null);
     setExpandedIds(new Set());
     setDrawerTarget(null);
     docRequestTriggerRef.current = null;
     setCopiedTargetId(null);
     setCopyFeedbackMessage(null);
     setLocalCitation(null);
-  }, [month, legalEntityId]);
+  }, [slug, month, legalEntityId]);
 
   useEffect(() => {
     if (copyTimerRef.current !== null) {
@@ -280,6 +319,7 @@ export function CitExpenseEvidencePanel({
     }
     setCopiedTargetId(null);
     setCopyFeedbackMessage(null);
+    setCsvStatus(null);
   }, [locale]);
 
   useEffect(() => {
@@ -300,24 +340,27 @@ export function CitExpenseEvidencePanel({
 
   const live = useStreamLive();
   const orgQuery = useQuery(orpc.org.get.queryOptions());
-  const orgLoaded = orgQuery.isSuccess && Boolean(orgQuery.data);
+  // Fail closed: while the session's org is unknown or is not the org in the URL, nothing is read, shown or sent.
+  const orgMatchesSlug = Boolean(slug) && orgQuery.data?.slug === slug;
+  const orgLoaded = orgQuery.isSuccess && orgMatchesSlug;
+  const scopeReady = ready && orgMatchesSlug;
   const canRequestDocs = canCreateCitDocumentRequest(orgQuery.data?.role, orgLoaded);
 
   const checklistQuery = useQuery<CitEvidenceChecklistOut>({
     ...orpc.financeMonthEnd.citEvidenceChecklist.queryOptions({ input: queryInput }),
-    enabled: ready,
+    enabled: scopeReady,
     refetchInterval: pollEvery(live, 60_000, SAFETY_POLL_MS),
   });
 
-  const checklist = checklistQuery.data;
+  const checklist = orgMatchesSlug ? checklistQuery.data : undefined;
   const effectiveLegalEntityId = checklist?.legalEntityId ?? legalEntityId ?? null;
   const checklistDigest = useMemo(
     () => (checklist ? computeCitEvidenceChecklistDigest(checklist) : null),
     [checklist],
   );
 
-  const ai = useAiAvailability('finance', { enabled: ready });
-  const aiAllowed = ai.status === 'ready';
+  const ai = useAiAvailability('finance', { enabled: scopeReady });
+  const aiAllowed = orgMatchesSlug && ai.status === 'ready';
   const summaryBase = orpc.financeMonthEnd.citEvidenceSummary.queryOptions({
     input: {
       ...queryInput,
@@ -328,7 +371,7 @@ export function CitExpenseEvidencePanel({
   const summaryQuery = useQuery<CitEvidenceSummaryOut>({
     ...summaryBase,
     queryKey: [...summaryBase.queryKey, checklistDigest] as const,
-    enabled: ready && checklistDigest !== null && aiAllowed,
+    enabled: scopeReady && checklistDigest !== null && aiAllowed,
     staleTime: 5 * 60_000,
     refetchOnWindowFocus: false,
     retry: false,
@@ -370,14 +413,80 @@ export function CitExpenseEvidencePanel({
     return out;
   }, [t]);
 
-  const filteredInvoices = useMemo(() => {
-    if (!checklist) return [];
-    return checklist.invoices.filter((inv) => {
-      if (selectedStatus !== 'all' && inv.status !== selectedStatus) return false;
-      if (selectedCategory !== 'all' && !inv.categories.includes(selectedCategory)) return false;
-      return true;
+  const rowText = useMemo<CitEvidenceRowText>(
+    () => ({
+      invoiceRef: formatCitInvoiceRef,
+      seller: (inv) => sanitizeSellerLabel(inv.sellerName, t('sellerUnknown')),
+      itemLabel: (item) => itemLabels[item.kind],
+    }),
+    [itemLabels, t],
+  );
+
+  const selectInvoices = useCallback(
+    (query: string): readonly CitEvidenceInvoiceRowContract[] => {
+      if (!checklist) return [];
+      const byPills = checklist.invoices.filter(
+        (inv) =>
+          (selectedStatus === 'all' || inv.status === selectedStatus) &&
+          (selectedCategory === 'all' || inv.categories.includes(selectedCategory)),
+      );
+      return sortCitEvidenceInvoices(searchCitEvidenceInvoices(byPills, query, rowText), sortOrder);
+    },
+    [checklist, selectedCategory, selectedStatus, sortOrder, rowText],
+  );
+  const filteredInvoices = useMemo(() => selectInvoices(searchQuery), [selectInvoices, searchQuery]);
+  const filteredExposure = useMemo(() => sumCitExposure(filteredInvoices), [filteredInvoices]);
+  const hasActiveFilters =
+    selectedStatus !== 'all' || selectedCategory !== 'all' || searchQuery.trim() !== '';
+
+  const handleResetFilters = () => {
+    setSelectedCategory('all');
+    setSelectedStatus('all');
+    setSearchQuery('');
+    setCsvStatus(null);
+    // The button that was pressed goes away with the filters, so keep the keyboard in the toolbar.
+    searchInputRef.current?.focus?.();
+  };
+
+  const handleExportCsv = () => {
+    if (!checklist) return;
+    // Read the box itself: a click right after typing can run before React has stored the last keystroke.
+    const rows = selectInvoices(searchInputRef.current?.value ?? searchQuery);
+    if (rows.length === 0) return;
+    const csv = buildCitEvidenceCsv(rows, {
+      ...rowText,
+      headers: {
+        invoiceDate: t('csv.headers.invoiceDate'),
+        invoiceRef: t('csv.headers.invoiceRef'),
+        seller: t('csv.headers.seller'),
+        sellerTaxCode: t('csv.headers.sellerTaxCode'),
+        category: t('csv.headers.category'),
+        status: t('csv.headers.status'),
+        missingItems: t('csv.headers.missingItems'),
+        uploadedCount: t('csv.headers.uploadedCount'),
+        requiredCount: t('csv.headers.requiredCount'),
+        citExposure: t('csv.headers.citExposure'),
+        legalBasis: t('csv.headers.legalBasis'),
+      },
+      category: (cat) => t(`categories.${cat}`),
+      status: (status) => t(`status.${status}`),
+      itemState: (state) => t(`itemState.${state}`),
+      legalBasis: legalBasisLabel,
+      filteredTotal: t('csv.filteredTotal', { count: String(rows.length) }),
+      truncatedWarning: checklist.sourceTruncated
+        ? t('csv.truncatedWarning', { scanned: String(checklist.summary.scannedDocumentCount) })
+        : undefined,
     });
-  }, [checklist, selectedCategory, selectedStatus]);
+    const ok = downloadCapitalizationGuardCsv(
+      citEvidenceCsvFilename({ slug, month, partial: checklist.sourceTruncated }),
+      csv,
+    );
+    setCsvStatus((prev) => ({
+      kind: ok ? 'exported' : 'failed',
+      count: rows.length,
+      seq: (prev?.seq ?? 0) + 1,
+    }));
+  };
 
   const drawerId = externalDrawerId ?? ownDrawerId;
   const controlledDrawer = onOpenCitation !== undefined;
@@ -425,9 +534,11 @@ export function CitExpenseEvidencePanel({
       toast(t('actions.copyFailed'), 'error');
       return;
     }
+    const epoch = scopeEpochRef.current;
     const ok = await copyText(draft, {
       clipboard: typeof navigator !== 'undefined' ? navigator.clipboard : undefined,
     });
+    if (epoch !== scopeEpochRef.current) return;
     if (ok) {
       const seller = sanitizeSellerLabel(invoice.sellerName, t('sellerUnknown'));
       setCopiedTargetId(invoice.documentId);
@@ -445,9 +556,11 @@ export function CitExpenseEvidencePanel({
       toast(t('actions.copyFailed'), 'error');
       return;
     }
+    const epoch = scopeEpochRef.current;
     const ok = await copyText(draft, {
       clipboard: typeof navigator !== 'undefined' ? navigator.clipboard : undefined,
     });
+    if (epoch !== scopeEpochRef.current) return;
     if (ok) {
       setCopiedTargetId('all');
       setCopyFeedbackMessage(t('actions.copyAllSuccessStatus'));
@@ -526,7 +639,9 @@ export function CitExpenseEvidencePanel({
     }
   };
 
-  const isPending = !checklistQuery.isError && (!ready || checklistQuery.isPending);
+  // A failed org read offers its own retry; the checklist's retry is never offered for another org's page.
+  const blockingQuery = orgMatchesSlug ? checklistQuery : orgQuery;
+  const isPending = !blockingQuery.isError && (!scopeReady || checklistQuery.isPending);
 
   return (
     <>
@@ -600,11 +715,11 @@ export function CitExpenseEvidencePanel({
             <Skeleton className="h-20 w-full" />
             <Skeleton className="h-24 w-full" />
           </div>
-        ) : checklistQuery.isError ? (
+        ) : blockingQuery.isError ? (
           <LoadError
-            error={checklistQuery.error}
-            refetch={() => void checklistQuery.refetch()}
-            isFetching={checklistQuery.isFetching}
+            error={blockingQuery.error}
+            refetch={() => void blockingQuery.refetch()}
+            isFetching={blockingQuery.isFetching}
           />
         ) : checklist ? (
           <div className="space-y-4">
@@ -716,7 +831,10 @@ export function CitExpenseEvidencePanel({
                   <button
                     type="button"
                     aria-pressed={selectedStatus === 'all'}
-                    onClick={() => setSelectedStatus('all')}
+                    onClick={() => {
+                      setSelectedStatus('all');
+                      setCsvStatus(null);
+                    }}
                     data-testid="cit-evidence-filter-status-all"
                     className={cn(
                       FILTER_PILL_BASE,
@@ -732,7 +850,10 @@ export function CitExpenseEvidencePanel({
                       key={status}
                       type="button"
                       aria-pressed={selectedStatus === status}
-                      onClick={() => setSelectedStatus(status)}
+                      onClick={() => {
+                        setSelectedStatus(status);
+                        setCsvStatus(null);
+                      }}
                       data-testid={`cit-evidence-filter-status-${status}`}
                       className={cn(
                         FILTER_PILL_BASE,
@@ -758,7 +879,10 @@ export function CitExpenseEvidencePanel({
                   <button
                     type="button"
                     aria-pressed={selectedCategory === 'all'}
-                    onClick={() => setSelectedCategory('all')}
+                    onClick={() => {
+                      setSelectedCategory('all');
+                      setCsvStatus(null);
+                    }}
                     data-testid="cit-evidence-filter-category-all"
                     className={cn(
                       FILTER_PILL_BASE,
@@ -774,7 +898,10 @@ export function CitExpenseEvidencePanel({
                       key={cat}
                       type="button"
                       aria-pressed={selectedCategory === cat}
-                      onClick={() => setSelectedCategory(cat)}
+                      onClick={() => {
+                        setSelectedCategory(cat);
+                        setCsvStatus(null);
+                      }}
                       data-testid={`cit-evidence-filter-category-${cat}`}
                       className={cn(
                         FILTER_PILL_BASE,
@@ -790,6 +917,117 @@ export function CitExpenseEvidencePanel({
                     </button>
                   ))}
                 </div>
+
+                <div
+                  className="flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-end"
+                  data-testid="cit-evidence-toolbar"
+                >
+                  <div className="min-w-0 flex-1 sm:min-w-56 sm:max-w-sm">
+                    <Label htmlFor={searchInputId} className="text-xs text-muted-foreground">
+                      {t('search.label')}
+                    </Label>
+                    <Input
+                      ref={searchInputRef}
+                      id={searchInputId}
+                      type="search"
+                      value={searchQuery}
+                      maxLength={120}
+                      placeholder={t('search.placeholder')}
+                      className="mt-1 min-h-11 w-full bg-background"
+                      onChange={(e) => {
+                        setSearchQuery(e.target.value);
+                        setCsvStatus(null);
+                      }}
+                      data-testid="cit-evidence-search-input"
+                    />
+                  </div>
+                  <div className="w-full sm:w-56">
+                    <Label htmlFor={sortSelectId} className="text-xs text-muted-foreground">
+                      {t('sort.label')}
+                    </Label>
+                    <NativeSelect
+                      id={sortSelectId}
+                      value={sortOrder}
+                      onChange={(e) => {
+                        setSortOrder(e.target.value as CitEvidenceSortOrder);
+                        setCsvStatus(null);
+                      }}
+                      className="mt-1 w-full rounded-lg bg-background [&_select]:min-h-11"
+                      data-testid="cit-evidence-sort-select"
+                    >
+                      {CIT_EVIDENCE_SORT_ORDERS.map((order) => (
+                        <NativeSelectOption key={order} value={order}>
+                          {t(`sort.${order}`)}
+                        </NativeSelectOption>
+                      ))}
+                    </NativeSelect>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 sm:ml-auto">
+                    {hasActiveFilters && filteredInvoices.length > 0 ? (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className="h-auto min-h-11 max-w-full whitespace-normal py-2"
+                        onClick={handleResetFilters}
+                        data-testid="cit-evidence-toolbar-reset"
+                      >
+                        {t('resetFilters')}
+                      </Button>
+                    ) : null}
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={filteredInvoices.length === 0}
+                      aria-label={t('csv.exportButtonAria', { count: String(filteredInvoices.length) })}
+                      className="h-auto min-h-11 max-w-full whitespace-normal py-2"
+                      onClick={handleExportCsv}
+                      data-testid="cit-evidence-export-csv"
+                    >
+                      {t('csv.exportButton')}
+                    </Button>
+                  </div>
+                </div>
+
+                <div
+                  className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 rounded-lg border border-border bg-muted/20 px-3 py-2 text-xs"
+                  data-testid="cit-evidence-subtotal-bar"
+                >
+                  <p className="text-muted-foreground tabular-nums" data-testid="cit-evidence-showing-count">
+                    {t('search.showingCount', {
+                      shown: String(filteredInvoices.length),
+                      total: String(checklist.invoices.length),
+                    })}
+                  </p>
+                  <p className="text-muted-foreground">
+                    {t('filteredExposureLabel')}{' '}
+                    <MoneyText
+                      className="text-sm font-semibold text-foreground"
+                      data-testid="cit-evidence-filtered-exposure"
+                    >
+                      {formatMoney(filteredExposure, locale, 'VND')}
+                    </MoneyText>
+                  </p>
+                </div>
+
+                <p
+                  role="status"
+                  aria-live="polite"
+                  className={cn(
+                    'text-xs tabular-nums',
+                    csvStatus?.kind === 'failed' ? 'text-destructive' : 'text-success',
+                  )}
+                  data-testid="cit-evidence-csv-status"
+                >
+                  {csvStatus ? (
+                    <span key={csvStatus.seq}>
+                      {csvStatus.kind === 'exported'
+                        ? t('csv.exportedStatus', { count: String(csvStatus.count) })
+                        : t('csv.exportFailedStatus')}
+                    </span>
+                  ) : null}
+                </p>
               </div>
             ) : null}
 
@@ -818,10 +1056,7 @@ export function CitExpenseEvidencePanel({
                     type="button"
                     variant="outline"
                     className="h-auto min-h-11 max-w-full whitespace-normal py-2"
-                    onClick={() => {
-                      setSelectedCategory('all');
-                      setSelectedStatus('all');
-                    }}
+                    onClick={handleResetFilters}
                     data-testid="cit-evidence-reset-filters"
                   >
                     {t('resetFilters')}
