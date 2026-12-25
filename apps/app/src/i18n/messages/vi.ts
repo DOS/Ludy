@@ -25125,6 +25125,7 @@ export const vi = {
     },
     orders: {
       empty: 'Chưa có đơn hàng nào.',
+      giftCardApplied: 'Đã trừ thẻ quà tặng -{amount}',
       transferCode: 'Mã chuyển khoản',
       paidAt: 'Đã ghi nhận thanh toán lúc {date}',
       awaitingConfirm: 'Khoản thanh toán đang được người bán đối soát.',

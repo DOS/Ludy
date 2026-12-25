@@ -25096,6 +25096,7 @@ export const en = {
     },
     orders: {
       empty: 'No orders yet.',
+      giftCardApplied: 'Gift card applied -{amount}',
       transferCode: 'Transfer code',
       paidAt: 'Payment confirmed on {date}',
       awaitingConfirm: 'Your payment is being verified by the seller.',
