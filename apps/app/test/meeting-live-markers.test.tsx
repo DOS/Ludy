@@ -18,6 +18,7 @@ import {
   appendLineToNotesBody,
   formatLiveMarkerNoteLine,
   maxLiveMarkerNoteLength,
+  sanitizeLiveNoteBody,
   type MeetingLiveMarkerAppendedDetail,
 } from '../src/lib/meeting-live-markers.ts';
 import { currentToasts, runToastAction } from '../src/lib/toast.ts';
@@ -227,16 +228,17 @@ vi.mock('../src/lib/api.ts', async () => {
                 state.staleRejections += 1;
                 throw Object.assign(new Error('NOTES_STALE'), { code: 'NOTES_STALE' });
               }
+              const cleanedBody = sanitizeLiveNoteBody(payload.body);
               state.stampSeq += 1;
               const updatedAt =
-                payload.body.trim() !== ''
+                cleanedBody !== ''
                   ? `2026-12-25T10:20:${String(state.stampSeq).padStart(2, '0')}.000Z`
                   : null;
               state.notesBodyByMeeting[payload.meetingId] = {
-                body: payload.body.trim(),
+                body: cleanedBody,
                 updatedAt,
               };
-              return { meetingId: payload.meetingId, saved: payload.body.trim() !== '', updatedAt };
+              return { meetingId: payload.meetingId, saved: cleanedBody !== '', updatedAt };
             }
             if (route === 'meetings.notesAppend') {
               const payload = input as { meetingId: string; elapsedSeconds: number; text?: string | undefined };
@@ -1097,5 +1099,78 @@ describe('MeetingLiveMarkersBar & MeetingNotesMarkerStrip (#12745)', () => {
     expect(state.staleRejections).toBe(0);
     expect(state.notesBodyByMeeting[MEETING_A]?.body).toContain('Dòng gõ sát nút Dừng');
     expect(state.notesBodyByMeeting[MEETING_A]?.body).toContain('[Rủi ro]');
+  });
+
+  it('defers marker textarea merge and autosave during Vietnamese IME composition (>1.5s debounce + blur) without erasing markers or triggering NOTES_STALE, and handles NFD pasted text', async () => {
+    vi.useFakeTimers();
+    try {
+      state.phase = 'recording';
+      state.meetingId = MEETING_A;
+      state.enforceBasedOn = true;
+      // Start with NFD Vietnamese + zero-width char to also exercise sanitizeLiveNoteBody verification parity.
+      const nfdSeed = `${'Chốt tiến độ'.normalize('NFD')}\u200B`;
+      state.notesBodyByMeeting[MEETING_A] = {
+        body: sanitizeLiveNoteBody(nfdSeed),
+        updatedAt: '2026-12-25T10:00:00.000Z',
+      };
+
+      const { container } = await mountWithProviders(<MeetingRecordPage />, 'vi');
+      const textarea = container.querySelector('[data-testid="scratchpad-textarea"]')!;
+      const selectionSpy = vi.fn();
+      Object.assign(textarea, { selectionStart: 20, selectionEnd: 20, setSelectionRange: selectionSpy });
+      (globalThis.document as unknown as { activeElement: unknown }).activeElement = textarea;
+
+      const dAppend = createDeferred<NotesAppended>();
+      state.appendHandler = async () => dAppend.promise;
+
+      // 1. Trigger Alt+1, then immediately start IME composition and type intermediate preedit text.
+      await act(async () => {
+        expect(fireWindowKeydown({ altKey: true, key: '1', code: 'Digit1' }).prevented).toBe(true);
+      });
+      await flushAsync();
+
+      await act(async () => {
+        textarea.dispatchEvent({ type: 'compositionstart', bubbles: true, cancelable: true });
+        typeInput(textarea, `${nfdSeed}\ntie`);
+        // Blur queued while append is in flight AND still composing!
+        textarea.dispatchEvent({ type: 'blur', bubbles: true, cancelable: true });
+      });
+
+      // Resolve append mid-composition -> textarea must NOT be overwritten while IME is active!
+      const savesBeforeResolve = state.saveCalls.length;
+      dAppend.resolve({ meetingId: MEETING_A, saved: true, updatedAt: '2026-12-25T10:40:00.000Z' });
+      await flushAsync(16);
+
+      expect(textarea.value).not.toContain('[Quyết định]');
+
+      // Continue typing mid-composition and pause > 1.5s (debounce window): autosave MUST stay deferred
+      // so it never overwrites the persisted marker on the server!
+      await act(async () => {
+        typeInput(textarea, `${nfdSeed}\ntiến`);
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(2_000);
+      });
+      await flushAsync(12);
+
+      expect(state.saveCalls).toHaveLength(savesBeforeResolve);
+      expect(state.notesBodyByMeeting[MEETING_A]?.body).toContain('[01:05] [Quyết định]');
+
+      // 2. Finish IME composition -> deferred marker merges cleanly, caret restored, queued save runs with zero NOTES_STALE!
+      await act(async () => {
+        textarea.dispatchEvent({ type: 'compositionend', bubbles: true, cancelable: true });
+      });
+      await flushAsync(20);
+
+      expect(state.staleRejections).toBe(0);
+      expect(textarea.value).toContain('tiến');
+      expect(textarea.value).toContain('[01:05] [Quyết định]');
+      expect(selectionSpy).toHaveBeenCalledWith(20, 20);
+      expect(state.saveCalls.length).toBeGreaterThan(savesBeforeResolve);
+      expect(state.notesBodyByMeeting[MEETING_A]?.body).toContain('tiến');
+      expect(state.notesBodyByMeeting[MEETING_A]?.body).toContain('[01:05] [Quyết định]');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

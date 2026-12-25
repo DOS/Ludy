@@ -191,8 +191,10 @@ export const LIVE_MARKER_COPY: Readonly<Record<LiveMarkerLocale, LiveMarkerCopy>
 
 const ENGLISH_BCP47_RE = /^en(?:[-_][a-z0-9]{1,8})*$/i;
 const INLINE_BREAK_RE = /[\r\n\t\v\f\u0085\u2028\u2029]+/g;
+const NOTE_LINE_BREAK_RE = /\r\n|\r|[\u0085\u2028\u2029]/g;
 const UNSAFE_INLINE_RE =
   /(?:[\p{Cc}\p{Cf}\u{E0000}-\u{E007F}]|\u034F|\u115F|\u1160|\u180E|\u2800|\u3164|\uFFA0|[\uFFF9-\uFFFB])+/gu;
+const UNSAFE_NOTE_BODY_RE = /(?:(?![\t\n])\p{Cc}|[\p{Cf}\u{E0000}-\u{E007F}]|\u034F)+/gu;
 const ERROR_CHAIN_MAX = 5;
 
 const DIGIT_TO_MARKER: Readonly<Record<string, LiveMarkerId>> = Object.freeze({
@@ -283,6 +285,32 @@ export function sanitizeLiveMarkerText(raw: string): string {
     .normalize('NFC')
     .replace(/\s+/gu, ' ')
     .trim();
+}
+
+/**
+ * Mirrors server `sanitizeNoteBody` (NFC, line-break normalization, strip unsafe control/format/tag chars, trim)
+ * so client-side post-append verification matches persisted note bodies even for pasted NFD Vietnamese or zero-width chars.
+ */
+export function sanitizeLiveNoteBody(raw: string): string {
+  if (typeof raw !== 'string' || raw === '') return '';
+  return stripLoneSurrogates(raw)
+    .replace(NOTE_LINE_BREAK_RE, '\n')
+    .replace(UNSAFE_NOTE_BODY_RE, '')
+    .normalize('NFC')
+    .trim();
+}
+
+/** Appends any deferred marker lines (held during IME composition) onto `body` without trimming user typing. */
+export function mergeDeferredMarkerLines(body: string, deferredLines: readonly string[]): string {
+  let out = typeof body === 'string' ? body : '';
+  for (const line of deferredLines) {
+    const alreadyPresent =
+      out === line || out.endsWith(`\n${line}`) || out.trimEnd() === line || out.trimEnd().endsWith(`\n${line}`);
+    if (!alreadyPresent) {
+      out = out === '' ? line : out.endsWith('\n') ? `${out}${line}` : `${out}\n${line}`;
+    }
+  }
+  return out;
 }
 
 /** Clamps elapsed milliseconds into valid `zNotesAppend.elapsedSeconds` integers in `[0, 86400]`. */

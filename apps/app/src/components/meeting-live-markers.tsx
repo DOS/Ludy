@@ -77,16 +77,30 @@ const liveMarkerSessionManager = createLiveMarkerSessionManager({
     if (!coordinator) {
       return { release: () => undefined };
     }
-    const flushed = await coordinator.flushBeforeMarkerAppend();
+    // Mark marker operation in flight BEFORE pre-append flush starts so Stop/unmount during the flush
+    // takes the deferred cleanup path and never detaches early or races notesSave against notesAppend.
+    coordinator.setMarkerAppendInFlight(true);
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      coordinator.setMarkerAppendInFlight(false);
+    };
+    let flushed;
+    try {
+      flushed = await coordinator.flushBeforeMarkerAppend();
+    } catch (error) {
+      release();
+      throw error;
+    }
     if (flushed.dirtyFailed) {
+      release();
       // Do NOT advance the server notes stamp while the scratchpad has an unsaved dirty draft that failed to flush;
       // surface the marker in failedJobs with Retry so user text is never orphaned into NOTES_STALE.
       throw flushed.error instanceof Error
         ? flushed.error
         : flushed.error ?? new Error('Scratchpad save failed before appending marker');
     }
-    coordinator.setMarkerAppendInFlight(true);
-    let released = false;
     return {
       ...(flushed.ok
         ? {
@@ -94,11 +108,7 @@ const liveMarkerSessionManager = createLiveMarkerSessionManager({
             ...(typeof flushed.expectedBaseBody === 'string' ? { expectedBaseBody: flushed.expectedBaseBody } : {}),
           }
         : {}),
-      release: () => {
-        if (released) return;
-        released = true;
-        coordinator.setMarkerAppendInFlight(false);
-      },
+      release,
     };
   },
   runAppend: (job) =>
