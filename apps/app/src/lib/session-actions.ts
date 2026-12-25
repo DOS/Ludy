@@ -22,6 +22,7 @@ import { clearRecentItems } from './palette-recents.ts';
 import { clearShellChromeCache } from './shell-cache.ts';
 import { forgetPushDevice } from './push.ts';
 import { clearAllCreatedDocxWarnings } from './sign-docx-notices.ts';
+import { clearAllSignerContactBooks } from '../features/sign/signer-contact-import.ts';
 import { forgetShare } from './social-share.ts';
 import { stopAndSave } from './recording-controller.ts';
 import { sessionIdFromToken } from './sessions.ts';
@@ -107,6 +108,7 @@ export async function signOut(
   clearAllMeetingPlaybooks();
   clearShellChromeCache();
   clearAllCreatedDocxWarnings();
+  clearAllSignerContactBooks();
   await forgetPushDevice((endpoint) => client.notifications.push.unsubscribe({ endpoint }));
   try {
     await signOutWithRevoke({
