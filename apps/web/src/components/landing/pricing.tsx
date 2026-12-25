@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Check } from 'lucide-react';
+import { pricingSignUpHref } from '../../content/pricing';
 import type { Dictionary } from '../../content/vi';
 import { DOCS_URL } from '../../content/site';
 import { appUrlsForEdition, type Edition } from '../../lib/edition';
@@ -79,7 +80,7 @@ export function Pricing({ dict, edition = 'vn' }: { dict: Dictionary; edition?: 
             </div>
             <p className="mt-2.5 text-sm text-muted">{coworkers.combo.summary}</p>
             <div className="mt-auto pt-4">
-              <ButtonLink href={signUpUrl} className="min-h-11 w-full">
+              <ButtonLink href={pricingSignUpHref(signUpUrl, { addon: 'ai-team-combo' })} className="min-h-11 w-full">
                 {coworkers.combo.cta}
               </ButtonLink>
             </div>
@@ -117,7 +118,7 @@ export function Pricing({ dict, edition = 'vn' }: { dict: Dictionary; edition?: 
             ))}
           </ul>
           <div className="mt-auto pt-5">
-            <ButtonLink href={signUpUrl} className="min-h-11 w-full sm:w-auto">
+            <ButtonLink href={pricingSignUpHref(signUpUrl, { offer: 'founding-sme' })} className="min-h-11 w-full sm:w-auto">
               {founding.cta}
             </ButtonLink>
           </div>

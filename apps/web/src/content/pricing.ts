@@ -5,6 +5,14 @@ import { N } from './roster';
 
 export type BillingCycle = 'monthly' | 'annual';
 
+export function pricingSignUpHref(baseUrl: string, params: Record<string, string>): string {
+  const url = new URL(baseUrl);
+  for (const [key, value] of Object.entries(params)) {
+    url.searchParams.set(key, value);
+  }
+  return url.toString();
+}
+
 export interface PricingTier {
   key: 'free' | 'starter' | 'growth' | 'scale';
   name: string;
@@ -109,9 +117,8 @@ export const pricingVi: PricingCopy = {
       'Ludy Marketing',
       'Ludy HRM',
       'Ludy eSign',
-      'Ludy AI',
     ],
-    note: `${N.gm} đi kèm sẵn trong mọi gói để điều phối và giải đáp trên dữ liệu của bạn.`,
+    note: `${N.gm} đi kèm sẵn trong mọi gói để điều phối và giải đáp trên dữ liệu của bạn, cùng nền tảng Ludy AI.`,
   },
   billing: {
     groupLabel: 'Chọn chu kỳ thanh toán',
@@ -230,7 +237,7 @@ export const pricingVi: PricingCopy = {
         domains: 'Ludy Marketing & Ads',
         price: '290.000 VNĐ',
         period: '/tháng',
-        summary: 'Lên lịch bài đăng đa kênh, chuẩn bị chiến dịch Email và theo dõi ROAS quảng cáo.',
+        summary: 'Lên lịch bài đăng đa kênh, chuẩn bị chiến dịch Email và theo dõi ROAS quảng cáo. Phí quản lý ngân sách Ads vượt 5 triệu/tháng áp dụng riêng theo trang Ludy Marketing.',
       },
     ],
     combo: {
@@ -299,9 +306,8 @@ export const pricingEn: PricingCopy = {
       'Ludy Marketing',
       'Ludy HRM',
       'Ludy eSign',
-      'Ludy AI',
     ],
-    note: `${N.gm} is included on every plan to coordinate work and answer questions across your live workspace.`,
+    note: `${N.gm} is included on every plan to coordinate work and answer questions across your live workspace, powered by Ludy AI.`,
   },
   billing: {
     groupLabel: 'Select billing cycle',
@@ -309,7 +315,7 @@ export const pricingEn: PricingCopy = {
     annual: 'Annual',
     saveBadge: '-20%',
     monthlyHint: 'Flexible monthly billing. Upgrade or cancel anytime.',
-    annualHint: 'Save 20% with annual billing (shown as effective monthly rate).',
+    annualHint: 'Save 20%+ with annual billing (shown as effective monthly rate).',
   },
   tiers: [
     {
@@ -339,7 +345,7 @@ export const pricingEn: PricingCopy = {
       monthlyPrice: '39 USD',
       annualPrice: '29 USD',
       period: '/month',
-      annualNote: 'Billed annually, save 20%',
+      annualNote: 'Billed annually, save 20%+',
       popular: false,
       popularBadge: '',
       summary: 'For small teams uniting accounting, CRM, HR, and e-signing on one ledger.',
@@ -420,7 +426,7 @@ export const pricingEn: PricingCopy = {
         domains: 'Ludy Marketing & Ads',
         price: '25 USD',
         period: '/month',
-        summary: 'Prepares social schedules, drafts Email campaigns, and monitors ad spend and ROAS.',
+        summary: 'Prepares social schedules, drafts Email campaigns, and monitors ad spend and ROAS. Managed ad spend above the free threshold follows the separate Ads fee on the Ludy Marketing page.',
       },
     ],
     combo: {

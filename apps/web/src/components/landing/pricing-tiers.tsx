@@ -3,7 +3,7 @@
 
 import { Check } from 'lucide-react';
 import { useState } from 'react';
-import type { BillingCycle, PricingCopy, PricingTier } from '../../content/pricing';
+import { pricingSignUpHref, type BillingCycle, type PricingCopy, type PricingTier } from '../../content/pricing';
 import { ButtonLink } from './ui';
 
 export function tierPriceForCycle(tier: PricingTier, cycle: BillingCycle): string {
@@ -103,7 +103,7 @@ export function PricingTiers({
               </ul>
               <div className="mt-auto pt-6">
                 <ButtonLink
-                  href={signUpUrl}
+                  href={pricingSignUpHref(signUpUrl, { plan: tier.key, cycle })}
                   variant={tier.popular ? 'primary' : 'secondary'}
                   className="min-h-11 w-full"
                 >
