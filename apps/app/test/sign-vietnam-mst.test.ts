@@ -1,0 +1,419 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Unit and SSR tests for eSign Wave 45C (#12611): Signer Contact Book Frequent Picks,
+// 1-click Vietnamese/English role presets, and Vietnam 10/13-digit MST validation/formatting.
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { createElement, type ReactNode } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { IntlProvider } from 'use-intl';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  MAX_FREQUENT_SIGNERS,
+  SIGNER_ROLE_LABEL_MAX_CHARS,
+  SIGNER_ROLE_PRESETS,
+  appendMstToRoleLabel,
+  formatVietnamMst,
+  getSignerRolePresetLabel,
+  rankFrequentSigners,
+  validateVietnamMst,
+} from '../src/features/sign/vietnam-mst.ts';
+import enSignChunk from '../src/i18n/chunks/en/sign.ts';
+import viSignChunk from '../src/i18n/chunks/vi/sign.ts';
+import { en } from '../src/i18n/messages/en.ts';
+import { vi as viCatalog } from '../src/i18n/messages/vi.ts';
+import { catalog } from '../src/i18n/runtime.ts';
+
+vi.mock('../src/lib/api.ts', async () => {
+  const { QueryClient: QC } = await import('@tanstack/react-query');
+  return {
+    orpc: {},
+    queryClient: new QC(),
+    client: {},
+    clientForOrg: () => ({}),
+    orglessClient: {},
+    getCurrentOrg: () => 'acme',
+    errorMessage: (e: unknown) => (e instanceof Error ? e.message : String(e)),
+    isStepUpRequired: () => false,
+    apiFetch: vi.fn(),
+    fetchFile: vi.fn(),
+    uploadFiles: vi.fn(),
+  };
+});
+
+const {
+  FrequentSignersBar,
+  SignerRolePresetsBar,
+  VietnamMstField,
+} = await import('../src/components/sign/frequent-signers-bar.tsx');
+const { SignerPanel, mergeSignerDirectoryOptions } = await import('../src/components/sign/signer-panel.tsx');
+
+function renderWithIntl(node: ReactNode, locale: 'vi' | 'en' = 'vi'): string {
+  const qc = new QueryClient();
+  return renderToStaticMarkup(
+    createElement(
+      QueryClientProvider,
+      { client: qc },
+      createElement(IntlProvider, {
+        locale,
+        messages: catalog(locale),
+        timeZone: 'Asia/Ho_Chi_Minh',
+        children: node,
+      }),
+    ),
+  );
+}
+
+describe('eSign Wave 45C: Vietnam MST formatting and validation (#12611)', () => {
+  it('auto-formats 10-digit enterprise and 13-digit branch MST inputs cleanly', () => {
+    expect(formatVietnamMst('')).toBe('');
+    expect(formatVietnamMst(null)).toBe('');
+    expect(formatVietnamMst('0123456789')).toBe('0123456789');
+    expect(formatVietnamMst('0123 456 789')).toBe('0123456789');
+    expect(formatVietnamMst('0123456789001')).toBe('0123456789-001');
+    expect(formatVietnamMst('0123456789-001')).toBe('0123456789-001');
+    expect(formatVietnamMst('0123456789\u2014002')).toBe('0123456789-002');
+    expect(formatVietnamMst('0123456789001999')).toBe('0123456789-001');
+  });
+
+  it('validates 10-digit and 13-digit Vietnam MSTs and reports structured errors', () => {
+    expect(validateVietnamMst('0123456789')).toEqual({
+      valid: true,
+      normalized: '0123456789',
+      digits: '0123456789',
+      kind: 'enterprise',
+      errorCode: null,
+    });
+
+    expect(validateVietnamMst('0123456789001')).toEqual({
+      valid: true,
+      normalized: '0123456789-001',
+      digits: '0123456789001',
+      kind: 'branch',
+      errorCode: null,
+    });
+
+    expect(validateVietnamMst('0123456789-001')).toMatchObject({
+      valid: true,
+      normalized: '0123456789-001',
+      kind: 'branch',
+    });
+
+    expect(validateVietnamMst('   ')).toMatchObject({
+      valid: false,
+      errorCode: 'empty',
+    });
+
+    expect(validateVietnamMst('012345678A')).toMatchObject({
+      valid: false,
+      errorCode: 'invalid_characters',
+    });
+
+    expect(validateVietnamMst('012345678')).toMatchObject({
+      valid: false,
+      errorCode: 'invalid_length',
+    });
+
+    expect(validateVietnamMst('012345678901')).toMatchObject({
+      valid: false,
+      errorCode: 'invalid_length',
+    });
+
+    expect(validateVietnamMst('0123456789-000')).toMatchObject({
+      valid: false,
+      errorCode: 'invalid_branch_suffix',
+      normalized: '0123456789-000',
+    });
+  });
+
+  it('appends validated MST to role labels without duplication and within the 100-char API limit', () => {
+    expect(appendMstToRoleLabel('Giám đốc', '0123456789')).toBe('Giám đốc (MST 0123456789)');
+    expect(appendMstToRoleLabel('', '0123456789001')).toBe('MST 0123456789-001');
+    expect(appendMstToRoleLabel('Giám đốc (MST 0123456789)', '0123456789')).toBe(
+      'Giám đốc (MST 0123456789)',
+    );
+    expect(appendMstToRoleLabel('Kế toán trưởng', '12345')).toBe('Kế toán trưởng');
+
+    const longTitle = 'A'.repeat(95);
+    const appended = appendMstToRoleLabel(longTitle, '0123456789-001');
+    expect(appended.length).toBeLessThanOrEqual(SIGNER_ROLE_LABEL_MAX_CHARS);
+    expect(appended.endsWith('(MST 0123456789-001)')).toBe(true);
+  });
+
+  it('provides all 4 Vietnamese and English role presets', () => {
+    expect(SIGNER_ROLE_PRESETS.map((p) => getSignerRolePresetLabel(p, 'vi'))).toEqual([
+      'Giám đốc',
+      'Kế toán trưởng',
+      'Nhân sự',
+      'Đại diện khách hàng',
+    ]);
+    expect(SIGNER_ROLE_PRESETS.map((p) => getSignerRolePresetLabel(p, 'en'))).toEqual([
+      'Director',
+      'Chief Accountant',
+      'HR',
+      'Customer Representative',
+    ]);
+  });
+});
+
+describe('eSign Wave 45C: Frequent signers ranking and UI (#12611)', () => {
+  it('ranks top 5 frequent recent signers deterministically and deduplicates by email', () => {
+    const candidates = [
+      { key: '1', name: 'CRM Contact', email: 'crm@example.com', source: 'crm' as const },
+      {
+        key: '2',
+        name: 'Tran Thi Bich',
+        email: 'bich@example.com',
+        source: 'past' as const,
+        useCount: 3,
+        lastUsedAt: '2026-12-20T10:00:00.000Z',
+      },
+      {
+        key: '3',
+        name: 'Nguyen Van An',
+        email: 'an@example.com',
+        source: 'past' as const,
+        useCount: 5,
+        lastUsedAt: '2026-12-19T10:00:00.000Z',
+      },
+      {
+        key: '4',
+        name: 'Le Minh Tuan',
+        email: 'tuan@example.com',
+        source: 'past' as const,
+        useCount: 3,
+        lastUsedAt: '2026-12-24T10:00:00.000Z',
+      },
+      {
+        key: '5',
+        name: 'Vo Thi Lan',
+        email: 'lan@example.com',
+        source: 'team' as const,
+      },
+      {
+        key: '6',
+        name: 'Pham Quoc Bao',
+        email: 'bao@example.com',
+        source: 'past' as const,
+        useCount: 1,
+        lastUsedAt: '2026-12-22T10:00:00.000Z',
+      },
+      {
+        key: '7',
+        name: 'Hoang Gia Huy',
+        email: 'huy@example.com',
+        source: 'past' as const,
+        useCount: 1,
+        lastUsedAt: '2026-12-23T10:00:00.000Z',
+      },
+      // Duplicate email of Tran Thi Bich adds +2 useCount -> total 5 with newer timestamp than Nguyen Van An
+      {
+        key: '8',
+        name: 'Tran Thi Bich',
+        email: 'BICH@EXAMPLE.COM',
+        source: 'past' as const,
+        useCount: 2,
+        lastUsedAt: '2026-12-25T00:00:00.000Z',
+      },
+      { key: '9', name: '   ', email: 'blank@example.com', source: 'past' as const },
+    ];
+
+    const top = rankFrequentSigners(candidates);
+    expect(top).toHaveLength(MAX_FREQUENT_SIGNERS);
+    expect(top.map((item) => item.name)).toEqual([
+      'Tran Thi Bich',
+      'Nguyen Van An',
+      'Le Minh Tuan',
+      'Hoang Gia Huy',
+      'Pham Quoc Bao',
+    ]);
+
+    expect(rankFrequentSigners([], 5)).toEqual([]);
+    expect(rankFrequentSigners(candidates, 0)).toEqual([]);
+  });
+
+  it('preserves lastUsedAt and accumulates useCount in mergeSignerDirectoryOptions', () => {
+    const merged = mergeSignerDirectoryOptions([
+      {
+        name: 'Nguyen Van An',
+        email: 'an@example.com',
+        phone: '0900000001',
+        lastUsedAt: '2026-12-20T00:00:00.000Z',
+      },
+      {
+        name: 'Nguyen Van An',
+        email: 'AN@EXAMPLE.COM',
+        phone: null,
+        lastUsedAt: '2026-12-24T12:00:00.000Z',
+      },
+    ]);
+
+    expect(merged).toHaveLength(1);
+    expect(merged[0]).toMatchObject({
+      name: 'Nguyen Van An',
+      email: 'an@example.com',
+      phone: '0900000001',
+      useCount: 2,
+      lastUsedAt: '2026-12-24T12:00:00.000Z',
+    });
+  });
+
+  it('renders FrequentSignersBar with 44px mobile touch targets and caps at 5 chips', () => {
+    const options = Array.from({ length: 7 }, (_, i) => ({
+      key: `past:${i}`,
+      name: `Signer ${i + 1}`,
+      email: `signer${i + 1}@example.com`,
+      phone: null,
+      source: 'past' as const,
+      useCount: 10 - i,
+      lastUsedAt: '2026-12-24T00:00:00.000Z',
+    }));
+
+    const viHtml = renderWithIntl(
+      createElement(FrequentSignersBar, { options, onPick: () => {} }),
+      'vi',
+    );
+    expect(viHtml).toContain('data-testid="frequent-signers-bar"');
+    expect(viHtml).toContain('Người ký thường xuyên');
+    expect(viHtml).toContain('min-h-11');
+    expect(viHtml).toContain('data-testid="frequent-signer-chip-0"');
+    expect(viHtml).toContain('data-testid="frequent-signer-chip-4"');
+    expect(viHtml).not.toContain('data-testid="frequent-signer-chip-5"');
+
+    const emptyHtml = renderWithIntl(
+      createElement(FrequentSignersBar, { options: [], onPick: () => {} }),
+      'en',
+    );
+    expect(emptyHtml).toBe('');
+  });
+
+  it('renders SignerRolePresetsBar in VI and EN with 44px touch targets', () => {
+    const viHtml = renderWithIntl(
+      createElement(SignerRolePresetsBar, { value: 'Giám đốc', onSelect: () => {} }),
+      'vi',
+    );
+    expect(viHtml).toContain('Giám đốc');
+    expect(viHtml).toContain('Kế toán trưởng');
+    expect(viHtml).toContain('Nhân sự');
+    expect(viHtml).toContain('Đại diện khách hàng');
+    expect(viHtml).toContain('aria-pressed="true"');
+    expect(viHtml).toContain('min-h-11');
+
+    const enHtml = renderWithIntl(
+      createElement(SignerRolePresetsBar, { value: 'Chief Accountant', onSelect: () => {} }),
+      'en',
+    );
+    expect(enHtml).toContain('Director');
+    expect(enHtml).toContain('Chief Accountant');
+    expect(enHtml).toContain('HR');
+    expect(enHtml).toContain('Customer Representative');
+    expect(enHtml).toContain('aria-pressed="true"');
+  });
+
+  it('renders VietnamMstField inline guidance for empty, valid, and invalid MST values', () => {
+    const emptyHtml = renderWithIntl(
+      createElement(VietnamMstField, { value: '', onChange: () => {} }),
+      'vi',
+    );
+    expect(emptyHtml).toContain('data-testid="signer-vietnam-mst-hint"');
+    expect(emptyHtml).not.toContain('aria-invalid="true"');
+
+    const valid10Html = renderWithIntl(
+      createElement(VietnamMstField, { value: '0123456789', onChange: () => {} }),
+      'vi',
+    );
+    expect(valid10Html).toContain('data-testid="signer-vietnam-mst-valid"');
+    expect(valid10Html).toContain('MST doanh nghiệp hợp lệ: 0123456789');
+
+    const valid13Html = renderWithIntl(
+      createElement(VietnamMstField, { value: '0123456789-001', onChange: () => {} }),
+      'en',
+    );
+    expect(valid13Html).toContain('data-testid="signer-vietnam-mst-valid"');
+    expect(valid13Html).toContain('Valid 13-digit branch MST: 0123456789-001');
+
+    const invalidCharsHtml = renderWithIntl(
+      createElement(VietnamMstField, { value: '01234ABC', onChange: () => {} }),
+      'vi',
+    );
+    expect(invalidCharsHtml).toContain('data-testid="signer-vietnam-mst-error"');
+    expect(invalidCharsHtml).toContain('aria-invalid="true"');
+    expect(invalidCharsHtml).toContain('role="alert"');
+
+    const invalidBranchHtml = renderWithIntl(
+      createElement(VietnamMstField, { value: '0123456789-000', onChange: () => {} }),
+      'en',
+    );
+    expect(invalidBranchHtml).toContain('data-testid="signer-vietnam-mst-error"');
+    expect(invalidBranchHtml).toContain('001 and 999');
+  });
+
+  it('integrates FrequentSignersBar, role presets, and MST field into SignerPanel draft form', () => {
+    const options = mergeSignerDirectoryOptions([
+      {
+        name: 'Nguyen Van An',
+        email: 'an@example.com',
+        phone: '0900000001',
+        lastUsedAt: '2026-12-24T00:00:00.000Z',
+      },
+    ]);
+
+    const html = renderWithIntl(
+      createElement(SignerPanel, {
+        envelopeStatus: 'draft',
+        routingMode: 'sequential',
+        signers: [],
+        activeSignerId: null,
+        directoryOptions: options,
+        orgSlug: 'acme',
+        onSelectSigner: () => {},
+        onChangeRoutingMode: () => {},
+        onAddSigner: async () => {},
+        onRemoveSigner: async () => {},
+        onMoveSigner: async () => {},
+      }),
+      'vi',
+    );
+
+    expect(html).toContain('data-testid="frequent-signers-bar"');
+    expect(html).toContain('data-testid="signer-role-presets-bar"');
+    expect(html).toContain('data-testid="signer-vietnam-mst-field"');
+  });
+
+  it('ships bilingual VI/EN keys within 140 chars and without em or en dashes', () => {
+    const keys = [
+      'frequentSignersLabel',
+      'frequentSignersAriaLabel',
+      'rolePresetsLabel',
+      'rolePresetsAriaLabel',
+      'mstLabel',
+      'mstPlaceholder',
+      'mstHint',
+      'mstValidEnterprise',
+      'mstValidBranch',
+      'mstInvalidCharacters',
+      'mstInvalidLength',
+      'mstInvalidBranchSuffix',
+    ] as const;
+
+    const viSigner = viCatalog.sign.signer;
+    const enSigner = en.sign.signer;
+    const viChunkSigner = (viSignChunk as { sign: typeof viCatalog.sign }).sign.signer;
+    const enChunkSigner = (enSignChunk as { sign: typeof en.sign }).sign.signer;
+
+    for (const key of keys) {
+      const viVal = viSigner[key];
+      const enVal = enSigner[key];
+      expect(typeof viVal).toBe('string');
+      expect(typeof enVal).toBe('string');
+      expect(viVal.length).toBeGreaterThan(0);
+      expect(enVal.length).toBeGreaterThan(0);
+      expect(viVal.length).toBeLessThanOrEqual(140);
+      expect(enVal.length).toBeLessThanOrEqual(140);
+      expect(viVal).not.toContain('\u2014');
+      expect(viVal).not.toContain('\u2013');
+      expect(enVal).not.toContain('\u2014');
+      expect(enVal).not.toContain('\u2013');
+      expect(viChunkSigner[key]).toBe(viVal);
+      expect(enChunkSigner[key]).toBe(enVal);
+    }
+  });
+});
