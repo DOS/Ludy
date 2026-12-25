@@ -293,6 +293,21 @@ describe('meeting-compilation-export (#12819)', () => {
       ),
     ).toBe('Nghe file:, link=. và');
 
+    // Emails glued to suffixes, URLs with commas/balanced parens, Markdown titles, hex-prefixed UUIDs, and slash prose
+    expect(stripSensitiveTokens('mai@example.com-0901234567 và mai@example.com-Sales và mai@example.com...word')).toBe(
+      '-0901234567 và -Sales và ...word',
+    );
+    expect(stripSensitiveTokens('link:https://app.ludy.vn/doc?ids=1,2&token=xyz')).toBe('link:');
+    expect(stripSensitiveTokens('file:/api/media/a(1).mp4?ticket=abc')).toBe('file:');
+    expect(stripSensitiveTokens('Xem [rec](/api/media/a(1).mp4?ticket=abc "t") nhé')).toBe('Xem rec nhé');
+    expect(stripSensitiveTokens('24/12/2026:mai@example.com và Anh/chị:mai@example.com')).toBe(
+      '24/12/2026: và Anh/chị:',
+    );
+    expect(stripSensitiveTokens('Link app.ludy.vn/doc?token=xyz nhé')).toBe('Link nhé');
+    expect(stripSensitiveTokens(`ref${inlineUuid}`)).toBe('ref');
+    expect(safeDisplayName('mai@example.com,nam@example.com')).toBeNull();
+    expect(safeDisplayName('Email:mai@example.com')).toBeNull();
+
     // Normal non-PII text and safe Markdown links are preserved
     expect(
       stripSensitiveTokens(

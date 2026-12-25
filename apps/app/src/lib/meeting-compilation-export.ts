@@ -668,16 +668,59 @@ function isMailtoEmail(token: string): boolean {
 function containsUuid(text: string): boolean {
   if (text.length < 36 || !text.includes('-')) return false;
   UUID_INLINE_RE.lastIndex = 0;
-  let match = UUID_INLINE_RE.exec(text);
-  while (match !== null) {
-    const start = match.index;
-    const end = start + 36;
-    const prevHex = start > 0 && isAsciiHex(text.charCodeAt(start - 1));
-    const nextHex = end < text.length && isAsciiHex(text.charCodeAt(end));
-    if (!prevHex && !nextHex) return true;
-    match = UUID_INLINE_RE.exec(text);
+  return UUID_INLINE_RE.test(text);
+}
+
+/**
+ * Finds the longest valid email span anchored at `at` (starting no earlier than `minLeft`).
+ * Handles suffixes glued directly to the TLD (e.g. `mai@example.com-0901234567`, `mai@example.com...word`)
+ * in a single linear pass with zero backtracking.
+ */
+function findEmailSpanAt(
+  text: string,
+  at: number,
+  minLeft: number,
+): { readonly left: number; readonly right: number } | null {
+  let left = at;
+  while (left > minLeft && isEmailLocalChar(text.charCodeAt(left - 1))) left -= 1;
+  if (left === at) return null;
+
+  let p = at + 1;
+  let labelIndex = 0;
+  let bestRight = -1;
+  while (p < text.length) {
+    const labelStart = p;
+    let alphaPrefixEnd = p;
+    while (alphaPrefixEnd < text.length && isAsciiLetter(text.charCodeAt(alphaPrefixEnd))) {
+      alphaPrefixEnd += 1;
+    }
+    while (p < text.length) {
+      const ch = text.charCodeAt(p);
+      if (isAsciiLetter(ch) || (ch >= 48 && ch <= 57) || ch === 45) {
+        p += 1;
+      } else {
+        break;
+      }
+    }
+    if (p === labelStart) break;
+    if (labelIndex >= 1) {
+      if (alphaPrefixEnd === p && p - labelStart >= 2) {
+        bestRight = p;
+      } else if (alphaPrefixEnd - labelStart >= 2 && text.charCodeAt(alphaPrefixEnd) === 45) {
+        bestRight = alphaPrefixEnd;
+      }
+    }
+    if (p < text.length && text.charCodeAt(p) === 46) {
+      p += 1;
+      labelIndex += 1;
+      continue;
+    }
+    break;
   }
-  return false;
+
+  if (bestRight === -1) return null;
+  const candidate = text.slice(left, bestRight);
+  return isEmailExact(candidate) ? { left, right: bestRight } : null;
 }
 
 function containsEmail(text: string): boolean {
@@ -686,16 +729,7 @@ function containsEmail(text: string): boolean {
   while (pos < text.length) {
     const at = text.indexOf('@', pos);
     if (at === -1) return false;
-    let left = at;
-    while (left > pos && isEmailLocalChar(text.charCodeAt(left - 1))) left -= 1;
-    let right = at + 1;
-    while (right < text.length && isEmailDomainChar(text.charCodeAt(right))) right += 1;
-    while (right > at + 1 && (text.charCodeAt(right - 1) === 46 || text.charCodeAt(right - 1) === 45)) {
-      right -= 1;
-    }
-    if (left < at && right > at + 1 && isEmailExact(text.slice(left, right))) {
-      return true;
-    }
+    if (findEmailSpanAt(text, at, pos) !== null) return true;
     pos = at + 1;
   }
   return false;
@@ -751,17 +785,27 @@ function stripOuterPunctuation(token: string): string {
   return token.slice(start, end);
 }
 
-function isUrlStopDelimiter(ch: string): boolean {
+function isPathStartBoundary(ch: string): boolean {
   return (
-    ch === ')' ||
-    ch === ']' ||
-    ch === '}' ||
-    ch === '>' ||
+    ch === ':' ||
+    ch === '=' ||
+    ch === '(' ||
+    ch === '<' ||
+    ch === '[' ||
+    ch === '{' ||
     ch === '"' ||
     ch === "'" ||
     ch === ',' ||
     ch === ';'
   );
+}
+
+function isSchemelessHostPrefix(text: string): boolean {
+  if (text.length < 3 || !text.includes('.') || text.startsWith('.') || text.endsWith('.')) return false;
+  for (let i = 0; i < text.length; i += 1) {
+    if (!isEmailDomainChar(text.charCodeAt(i))) return false;
+  }
+  return true;
 }
 
 function trimTrailingSentencePunct(token: string, start: number, end: number): number {
@@ -777,6 +821,35 @@ function trimTrailingSentencePunct(token: string, start: number, end: number): n
   return e;
 }
 
+function findUrlCandidateEnd(token: string, start: number): number {
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let braceDepth = 0;
+  let j = start;
+  while (j < token.length) {
+    const ch = token[j]!;
+    if (ch === '>' || ch === '"' || ch === "'") break;
+    if (ch === '(') {
+      parenDepth += 1;
+    } else if (ch === ')') {
+      if (parenDepth === 0) break;
+      parenDepth -= 1;
+    } else if (ch === '[') {
+      bracketDepth += 1;
+    } else if (ch === ']') {
+      if (bracketDepth === 0) break;
+      bracketDepth -= 1;
+    } else if (ch === '{') {
+      braceDepth += 1;
+    } else if (ch === '}') {
+      if (braceDepth === 0) break;
+      braceDepth -= 1;
+    }
+    j += 1;
+  }
+  return trimTrailingSentencePunct(token, start, j);
+}
+
 function isWrappedPair(left: string, right: string): boolean {
   return (left === '<' && right === '>') || (left === '(' && right === ')') || (left === '[' && right === ']');
 }
@@ -788,37 +861,15 @@ function scrubInlineUrlsAndPaths(token: string): string {
   }
   let out = '';
   let i = 0;
-  let segEnd = 0;
-  let segHasSensitiveSlash = false;
+  let safeSlashUntil = 0;
+  let segStart = 0;
 
   while (i < token.length) {
-    if (i >= segEnd) {
-      let nextEnd = i;
-      while (nextEnd < token.length && !isUrlStopDelimiter(token[nextEnd]!)) {
-        nextEnd += 1;
-      }
-      segEnd = nextEnd;
-      const segText = token.slice(i, segEnd);
-      const segLower = lower.slice(i, segEnd);
-      segHasSensitiveSlash =
-        segLower.includes('/api/media/') ||
-        segLower.includes('/api/stream/') ||
-        hasSensitiveQueryParam(segText) ||
-        containsUuid(segText) ||
-        containsEmail(segText);
-    }
-
-    if (i === segEnd) {
-      out += token[i]!;
-      i += 1;
-      continue;
-    }
-
     const isHttp = lower.startsWith('http://', i) || lower.startsWith('https://', i);
-    const isSlash = !isHttp && token[i] === '/' && segHasSensitiveSlash;
+    const ch = token[i]!;
 
-    if (isHttp || isSlash) {
-      const candEnd = trimTrailingSentencePunct(token, i, segEnd);
+    if (isHttp) {
+      const candEnd = findUrlCandidateEnd(token, i);
       const candidate = token.slice(i, candEnd);
       if (isSensitiveUrlOrPath(candidate)) {
         if (out.length > 0 && candEnd < token.length && isWrappedPair(out[out.length - 1]!, token[candEnd]!)) {
@@ -827,19 +878,47 @@ function scrubInlineUrlsAndPaths(token: string): string {
         } else {
           i = candEnd;
         }
+        segStart = i;
         continue;
       }
-      if (isHttp) {
-        out += candidate;
-        i = candEnd;
-        continue;
-      }
-      // Monotonicity: if token.slice(i, candEnd) is not sensitive, no shorter suffix in this segment can be.
-      segHasSensitiveSlash = false;
+      out += candidate;
+      i = candEnd;
+      segStart = i;
+      continue;
     }
 
-    out += token[i]!;
+    if (ch === '/' && i >= safeSlashUntil) {
+      const atBoundary = i === 0 || isPathStartBoundary(token[i - 1]!);
+      const isApiPath = lower.startsWith('/api/media/', i) || lower.startsWith('/api/stream/', i);
+      const hostPrefix = !atBoundary && !isApiPath ? token.slice(segStart, i) : '';
+      const hasHostPrefix = hostPrefix !== '' && isSchemelessHostPrefix(hostPrefix);
+
+      if (atBoundary || isApiPath || hasHostPrefix) {
+        const candEnd = findUrlCandidateEnd(token, i);
+        const candidate = token.slice(i, candEnd);
+        if (isSensitiveUrlOrPath(candidate)) {
+          if (hasHostPrefix && out.endsWith(hostPrefix)) {
+            out = out.slice(0, out.length - hostPrefix.length);
+          }
+          if (out.length > 0 && candEnd < token.length && isWrappedPair(out[out.length - 1]!, token[candEnd]!)) {
+            out = out.slice(0, -1);
+            i = candEnd + 1;
+          } else {
+            i = candEnd;
+          }
+          segStart = i;
+          continue;
+        }
+        // Monotonicity: if token.slice(i, candEnd) is not sensitive, no shorter suffix before candEnd can be.
+        safeSlashUntil = candEnd;
+      }
+    }
+
+    out += ch;
     i += 1;
+    if (isPathStartBoundary(ch) || ch === '>' || ch === ')' || ch === ']' || ch === '}') {
+      segStart = i;
+    }
   }
   return out;
 }
@@ -854,14 +933,9 @@ function scrubInlineEmails(token: string): string {
       out += token.slice(pos);
       break;
     }
-    let left = at;
-    while (left > pos && isEmailLocalChar(token.charCodeAt(left - 1))) left -= 1;
-    let right = at + 1;
-    while (right < token.length && isEmailDomainChar(token.charCodeAt(right))) right += 1;
-    while (right > at + 1 && (token.charCodeAt(right - 1) === 46 || token.charCodeAt(right - 1) === 45)) {
-      right -= 1;
-    }
-    if (left < at && right > at + 1 && isEmailExact(token.slice(left, right))) {
+    const span = findEmailSpanAt(token, at, pos);
+    if (span !== null) {
+      let { left, right } = span;
       if (left - pos >= 7 && token.slice(left - 7, left).toLowerCase() === 'mailto:') {
         left -= 7;
       }
@@ -888,16 +962,12 @@ function scrubInlineUuids(token: string): string {
   while (match !== null) {
     let left = match.index;
     let right = left + 36;
-    const prevHex = left > 0 && isAsciiHex(token.charCodeAt(left - 1));
-    const nextHex = right < token.length && isAsciiHex(token.charCodeAt(right));
-    if (!prevHex && !nextHex) {
-      if (left > pos && right < token.length && isWrappedPair(token[left - 1]!, token[right]!)) {
-        left -= 1;
-        right += 1;
-      }
-      out += token.slice(pos, left);
-      pos = right;
+    if (left > pos && right < token.length && isWrappedPair(token[left - 1]!, token[right]!)) {
+      left -= 1;
+      right += 1;
     }
+    out += token.slice(pos, left);
+    pos = right;
     match = UUID_INLINE_RE.exec(token);
   }
   if (pos === 0) return token;
@@ -930,31 +1000,64 @@ function isSensitiveMarkdownTarget(rawTarget: string): boolean {
   );
 }
 
-function findMarkdownLinkCloseParen(line: string, start: number): number {
-  const firstClose = line.indexOf(')', start);
-  if (firstClose === -1) return -1;
-  let extraOpens = 0;
-  for (let i = start; i < firstClose; i += 1) {
-    const ch = line.charCodeAt(i);
-    if (ch === 32 || ch === 9) return firstClose;
-    if (ch === 40) extraOpens += 1;
-  }
-  if (extraOpens === 0) return firstClose;
-  let close = firstClose;
-  let steps = 0;
-  while (extraOpens > 0 && steps < 8) {
-    steps += 1;
-    const nextClose = line.indexOf(')', close + 1);
-    if (nextClose === -1) return firstClose;
-    for (let i = close + 1; i < nextClose; i += 1) {
-      const ch = line.charCodeAt(i);
-      if (ch === 32 || ch === 9) return firstClose;
-      if (ch === 40) extraOpens += 1;
+function skipOptionalMarkdownTitleToCloseParen(line: string, start: number): number {
+  let i = start;
+  while (i < line.length && (line[i] === ' ' || line[i] === '\t')) i += 1;
+  if (i < line.length && (line[i] === '"' || line[i] === "'")) {
+    const quote = line[i]!;
+    i += 1;
+    while (i < line.length) {
+      if (line[i] === '\\' && i + 1 < line.length) {
+        i += 2;
+        continue;
+      }
+      if (line[i] === quote) {
+        i += 1;
+        break;
+      }
+      i += 1;
     }
-    extraOpens -= 1;
-    close = nextClose;
+    while (i < line.length && (line[i] === ' ' || line[i] === '\t')) i += 1;
   }
-  return extraOpens === 0 ? close : firstClose;
+  return i < line.length && line[i] === ')' ? i : -1;
+}
+
+function findMarkdownLinkCloseParen(line: string, start: number): number {
+  let i = start;
+  while (i < line.length && (line[i] === ' ' || line[i] === '\t')) i += 1;
+  if (i < line.length && line[i] === '<') {
+    const closeAngle = line.indexOf('>', i + 1);
+    if (closeAngle !== -1) {
+      const closeAfterAngle = skipOptionalMarkdownTitleToCloseParen(line, closeAngle + 1);
+      if (closeAfterAngle !== -1) return closeAfterAngle;
+    }
+  }
+
+  let depth = 1;
+  let opensSeen = 0;
+  let firstClose = -1;
+  while (i < line.length) {
+    const ch = line[i]!;
+    if (ch === '(') {
+      opensSeen += 1;
+      if (opensSeen > 8) {
+        return firstClose !== -1 ? firstClose : line.indexOf(')', i);
+      }
+      depth += 1;
+    } else if (ch === ')') {
+      if (firstClose === -1) firstClose = i;
+      depth -= 1;
+      if (depth === 0) return i;
+    } else if (ch === ' ' || ch === '\t') {
+      if (depth === 1) {
+        const afterTitle = skipOptionalMarkdownTitleToCloseParen(line, i);
+        if (afterTitle !== -1) return afterTitle;
+      }
+      return firstClose;
+    }
+    i += 1;
+  }
+  return firstClose;
 }
 
 function scrubPlainLineTokens(line: string): string {
@@ -1059,7 +1162,12 @@ export function safeDisplayName(raw: string | null | undefined): string | null {
   if (clean === '') return null;
   if (isEmailExact(clean) || isUuidExact(clean)) return null;
   const scrubbed = stripSensitiveTokens(clean, false);
-  return scrubbed === '' ? null : scrubbed;
+  if (scrubbed === '') return null;
+  if (scrubbed !== clean) {
+    if (!/[\p{L}\p{N}]/u.test(scrubbed)) return null;
+    if (scrubbed.endsWith(':') && !scrubbed.includes(' ')) return null;
+  }
+  return scrubbed;
 }
 
 function resolveOwnerDisplayName(
