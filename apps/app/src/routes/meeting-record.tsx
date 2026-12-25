@@ -35,6 +35,12 @@ import { ImportAutoClaim } from '../components/meeting-import-claim.tsx';
 import { MeetingLive } from '../components/meeting-live.tsx';
 import { MeetingLiveAsk } from '../components/meeting-live-ask.tsx';
 import {
+  MeetingLiveAutoSaveStatus,
+  MeetingLiveHandoffFooter,
+  MeetingLiveNotesToolbar,
+  MeetingLiveParallelNotesHeader,
+} from '../components/meeting-live-parallel-notes.tsx';
+import {
   MeetingLiveAudioWatchdog,
   MeetingPreRecordAudioCheck,
   RecoverableRecordingSummary,
@@ -59,6 +65,17 @@ import {
   type QuickPickAgendaEvent,
   type QuickTitleLocale,
 } from '../lib/meeting-quick-title.ts';
+import {
+  MEETING_LIVE_MARKER_APPENDED_EVENT,
+  applyLiveMarkerAppendedEvent,
+  applyQuickNoteFormat,
+  getLiveParallelNotesCopy,
+  mergeTemplateHeadings,
+  parseLiveMarkerAppendedDetail,
+  resolveAutoSaveStatus,
+  resolveLiveParallelNotesLocale,
+  type QuickFormatAction,
+} from '../lib/meeting-live-parallel-notes.ts';
 import {
   SCRATCHPAD_QUICK_TAGS,
   countCodePoints,
@@ -103,7 +120,7 @@ import {
 
 // A recording whose meta was touched this recently is still being written, by another tab.
 const LIVE_WITHIN_MS = 15_000;
-const SCRATCHPAD_DEBOUNCE_MS = 1_500;
+const SCRATCHPAD_DEBOUNCE_MS = 1_200;
 const COPY_RESET_MS = 2_000;
 const COUNTDOWN_TICK_MS = 30_000;
 const READ_ONCE = { staleTime: 5 * 60_000, refetchOnWindowFocus: false } as const;
@@ -213,16 +230,32 @@ function RecordPrepContext({
 }
 
 function LiveScratchpad({
+  orgSlug,
+  userId,
   meetingId,
   elapsedMs,
+  summaryTemplate,
+  selectedPlaybookId,
+  onSyncTemplatePlaybook,
   flushRef,
 }: {
+  orgSlug: string;
+  userId: string | null;
   meetingId: string;
   elapsedMs: number;
+  summaryTemplate: BuiltInSummaryTemplate;
+  selectedPlaybookId: string;
+  onSyncTemplatePlaybook: (next: {
+    readonly summaryTemplate: BuiltInSummaryTemplate;
+    readonly selectedPlaybookId: string;
+    readonly tickedCues?: ReadonlySet<number> | undefined;
+  }) => void;
   flushRef: MutableRefObject<(() => Promise<boolean>) | null>;
 }) {
   const t = useTranslations('meetings');
-  const locale = resolveQuickTitleLocale(useLocale());
+  const rawLocale = useLocale();
+  const locale = resolveQuickTitleLocale(rawLocale);
+  const parallelCopy = getLiveParallelNotesCopy(resolveLiveParallelNotesLocale(rawLocale));
   const capacityId = useId();
   const notes = useQuery({
     ...orpc.meetings.results.notesGet.queryOptions({ input: { meetingId } }),
@@ -230,10 +263,14 @@ function LiveScratchpad({
   });
   const [draft, setDraft] = useState<NotesDraft | null>(null);
   const [limitError, setLimitError] = useState<string | null>(null);
+  const [insertAnnouncement, setInsertAnnouncement] = useState<{ readonly kind: 'status' | 'error'; readonly text: string } | null>(null);
   const [savedNotice, setSavedNotice] = useState(false);
+  const [lastLocalSavedAt, setLastLocalSavedAt] = useState<string | null>(null);
+  const [flushing, setFlushing] = useState(false);
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
   const [flushTick, setFlushTick] = useState(0);
   const areaRef = useRef<HTMLTextAreaElement | null>(null);
+  const composingRef = useRef(false);
   const pendingCursorRef = useRef<number | null>(null);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const copyMountedRef = useRef(true);
@@ -243,6 +280,10 @@ function LiveScratchpad({
   const inFlightPromiseRef = useRef<{ body: string; promise: Promise<{ updatedAt: string | null } | null> } | null>(null);
   const mountedRef = useRef(true);
   const queuedSaveRef = useRef(false);
+  const draftRef = useRef<NotesDraft | null>(null);
+  draftRef.current = draft;
+  const notesDataRef = useRef(notes.data);
+  notesDataRef.current = notes.data;
 
   useEffect(() => {
     copySeqRef.current += 1;
@@ -309,6 +350,7 @@ function LiveScratchpad({
         }
         return null;
       });
+      setLastLocalSavedAt(done.updatedAt);
       setSavedNotice(true);
       void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.notesGet.key() });
       void queryClient.invalidateQueries({ queryKey: orpc.meetings.notesMinutes.status.key() });
@@ -414,6 +456,7 @@ function LiveScratchpad({
       );
       entry = { body: bodyToSave, promise: tracked };
       inFlightPromiseRef.current = entry;
+      if (mountedRef.current) setFlushing(true);
       try {
         const done = await req;
         queryClient.setQueryData(
@@ -423,6 +466,8 @@ function LiveScratchpad({
         // Still on screen (Stop or Live Ask flushed while the scratchpad stays up): the draft now builds on the stamp just saved,
         // or is cleared when unchanged, so the next save does not hit a false NOTES_STALE.
         if (mountedRef.current) {
+          setLastLocalSavedAt(done.updatedAt);
+          setSavedNotice(true);
           setDraft((d) => {
             if (d === null) return null;
             if (d.text !== rawText || d.text !== bodyToSave) return { text: d.text, basedOn: done.updatedAt };
@@ -436,6 +481,7 @@ function LiveScratchpad({
         return false;
       } finally {
         clearEntry();
+        if (mountedRef.current) setFlushing(false);
         if (mountedRef.current && queuedSaveRef.current) {
           queuedSaveRef.current = false;
           setFlushTick((n) => n + 1);
@@ -456,6 +502,115 @@ function LiveScratchpad({
     areaRef.current?.setSelectionRange?.(pos, pos);
   }, [text]);
 
+  // 4H-1 interop: when a live transcript marker is appended for this meetingId, cleanly merge it
+  // and rebase draft.basedOn = detail.updatedAt so parallel markers never trigger NOTES_STALE.
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+    const onMarkerAppended = (event: Event) => {
+      const detail = parseLiveMarkerAppendedDetail((event as CustomEvent<unknown>).detail);
+      if (detail === null || detail.meetingId !== meetingId) return;
+      const notesQueryKey = orpc.meetings.results.notesGet.queryKey({ input: { meetingId } });
+      const cached = queryClient.getQueryData<{ meetingId: string; body: string; updatedAt: string | null }>(notesQueryKey);
+      if (cached === undefined && notesDataRef.current === undefined) {
+        if (detail.updatedAt !== null) {
+          setLastLocalSavedAt(detail.updatedAt);
+        }
+        void queryClient.invalidateQueries({ queryKey: notesQueryKey });
+      } else {
+        const serverBody = cached?.body ?? notesDataRef.current?.body ?? '';
+        const serverUpdatedAt = cached?.updatedAt ?? notesDataRef.current?.updatedAt ?? null;
+        const serverMerged = applyLiveMarkerAppendedEvent({
+          currentText: serverBody,
+          currentBasedOn: serverUpdatedAt,
+          detail,
+          maxCodePoints: NOTES_BODY_MAX,
+        });
+        if (!serverMerged.exceeded) {
+          queryClient.setQueryData(notesQueryKey, {
+            meetingId,
+            body: serverMerged.text,
+            updatedAt: serverMerged.basedOn,
+          });
+          if (serverMerged.basedOn !== null) {
+            setLastLocalSavedAt(serverMerged.basedOn);
+          }
+        }
+      }
+      if (draftRef.current !== null) {
+        const preview = applyLiveMarkerAppendedEvent({
+          currentText: draftRef.current.text,
+          currentBasedOn: draftRef.current.basedOn,
+          detail,
+          maxCodePoints: NOTES_BODY_MAX,
+        });
+        if (preview.exceeded) {
+          setLimitError(t('record.scratchpad.limitReached', { max: String(NOTES_BODY_MAX) }));
+        }
+      }
+      setDraft((currentDraft) => {
+        if (currentDraft === null) return null;
+        const merged = applyLiveMarkerAppendedEvent({
+          currentText: currentDraft.text,
+          currentBasedOn: currentDraft.basedOn,
+          detail,
+          maxCodePoints: NOTES_BODY_MAX,
+        });
+        if (merged.exceeded) {
+          return currentDraft;
+        }
+        return { text: merged.text, basedOn: merged.basedOn };
+      });
+    };
+    window.addEventListener(MEETING_LIVE_MARKER_APPENDED_EVENT, onMarkerAppended);
+    return () => {
+      window.removeEventListener(MEETING_LIVE_MARKER_APPENDED_EVENT, onMarkerAppended);
+    };
+  }, [meetingId, t]);
+
+  const handleInsertHeadings = (headings: readonly string[]) => {
+    const res = mergeTemplateHeadings(text, headings, NOTES_BODY_MAX);
+    if (!res.ok) {
+      if (res.reason === 'too_long') {
+        const msg = parallelCopy.headingsLimitReached(NOTES_BODY_MAX);
+        setLimitError(null);
+        setInsertAnnouncement({ kind: 'error', text: msg });
+      } else {
+        setInsertAnnouncement({ kind: 'status', text: parallelCopy.headingsNoneAvailable });
+      }
+      areaRef.current?.focus?.();
+      return;
+    }
+    if (res.addedCount === 0) {
+      setLimitError(null);
+      setInsertAnnouncement({ kind: 'status', text: parallelCopy.headingsAllPresent });
+      areaRef.current?.focus?.();
+      return;
+    }
+    setLimitError(null);
+    setSavedNotice(false);
+    setInsertAnnouncement({ kind: 'status', text: parallelCopy.headingsAdded(res.addedCount) });
+    pendingCursorRef.current = res.cursor;
+    setDraft((d) => editNotes(d, res.text, notes.data?.updatedAt ?? null));
+    areaRef.current?.focus?.();
+  };
+
+  const handleQuickFormat = (action: QuickFormatAction) => {
+    if (composingRef.current) return;
+    const el = areaRef.current;
+    const res = applyQuickNoteFormat(text, action, el?.selectionStart, el?.selectionEnd, NOTES_BODY_MAX);
+    if (!res.ok) {
+      setLimitError(t('record.scratchpad.limitReached', { max: String(NOTES_BODY_MAX) }));
+      el?.focus?.();
+      return;
+    }
+    setLimitError(null);
+    setInsertAnnouncement(null);
+    setSavedNotice(false);
+    pendingCursorRef.current = res.cursor;
+    setDraft((d) => editNotes(d, res.text, notes.data?.updatedAt ?? null));
+    el?.focus?.();
+  };
+
   const handleInsertTimestamp = () => {
     const stamp = formatElapsedTimestamp(recorderElapsedMs());
     const el = areaRef.current;
@@ -466,6 +621,7 @@ function LiveScratchpad({
       return;
     }
     setLimitError(null);
+    setInsertAnnouncement(null);
     setSavedNotice(false);
     pendingCursorRef.current = res.cursor;
     setDraft((d) => editNotes(d, res.text, notes.data?.updatedAt ?? null));
@@ -488,6 +644,7 @@ function LiveScratchpad({
       return;
     }
     setLimitError(null);
+    setInsertAnnouncement(null);
     setSavedNotice(false);
     pendingCursorRef.current = res.cursor;
     setDraft((d) => editNotes(d, res.value, notes.data?.updatedAt ?? null));
@@ -530,25 +687,56 @@ function LiveScratchpad({
         ? t('record.scratchpad.copyFailed')
         : '';
 
+  const effectiveLastSavedAt = lastLocalSavedAt ?? notes.data?.updatedAt ?? null;
+  const autoSaveStatus = resolveAutoSaveStatus({
+    isSaving: save.isPending || flushing,
+    isStale: stale,
+    hasError: Boolean(save.error && !stale),
+    isDirty: dirty,
+    lastSavedAt: effectiveLastSavedAt,
+    hasSavedNotice: savedNotice,
+  });
+
   return (
     <Card data-testid="record-scratchpad">
       <CardHeader>
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <CardTitle role="heading" aria-level={2} className="text-base font-medium">
-            {t('record.scratchpad.title')}
-          </CardTitle>
-          {bookmarks.length > 0 && (
-            <Badge variant="secondary" className="tabular-nums" data-testid="scratchpad-bookmark-count">
-              {t('record.scratchpad.bookmarkCount', { count: String(bookmarks.length) })}
-            </Badge>
-          )}
+          <div className="flex flex-wrap items-center gap-2">
+            <CardTitle role="heading" aria-level={2} className="text-base font-medium">
+              {t('record.scratchpad.title')}
+            </CardTitle>
+            {bookmarks.length > 0 && (
+              <Badge variant="secondary" className="tabular-nums" data-testid="scratchpad-bookmark-count">
+                {t('record.scratchpad.bookmarkCount', { count: String(bookmarks.length) })}
+              </Badge>
+            )}
+          </div>
+          <MeetingLiveAutoSaveStatus
+            status={autoSaveStatus}
+            lastSavedAt={effectiveLastSavedAt}
+            onRetry={() => triggerSave()}
+          />
         </div>
         <CardDescription className="text-xs text-muted-foreground">
           {t('record.scratchpad.private')}
         </CardDescription>
+        <MeetingLiveParallelNotesHeader
+          orgSlug={orgSlug}
+          userId={userId}
+          meetingId={meetingId}
+          summaryTemplate={summaryTemplate}
+          selectedPlaybookId={selectedPlaybookId}
+          onSyncSelection={(next) => {
+            setInsertAnnouncement(null);
+            onSyncTemplatePlaybook(next);
+          }}
+          onInsertHeadings={(headings) => handleInsertHeadings(headings)}
+          insertAnnouncement={insertAnnouncement}
+        />
       </CardHeader>
       <CardContent className="space-y-3">
         {notes.error && <ErrorText>{errorMessage(notes.error)}</ErrorText>}
+        <MeetingLiveNotesToolbar onFormat={handleQuickFormat} />
         <Textarea
           ref={areaRef}
           aria-label={t('record.scratchpad.title')}
@@ -558,6 +746,12 @@ function LiveScratchpad({
           value={text}
           maxLength={NOTES_BODY_MAX * 2}
           rows={5}
+          onCompositionStart={() => {
+            composingRef.current = true;
+          }}
+          onCompositionEnd={() => {
+            composingRef.current = false;
+          }}
           onChange={(e) => {
             // The autosave below sends the text as typed, so the typed length has to fit too, not only the cleaned one.
             if (!withinNotesLimit(e.target.value) || countCodePoints(e.target.value) > NOTES_BODY_MAX) {
@@ -565,6 +759,7 @@ function LiveScratchpad({
               return;
             }
             setLimitError(null);
+            setInsertAnnouncement(null);
             setSavedNotice(false);
             setDraft((d) => editNotes(d, e.target.value, notes.data?.updatedAt ?? null));
           }}
@@ -598,6 +793,7 @@ function LiveScratchpad({
             className="min-h-11"
             onClick={() => {
               setDraft(null);
+              setLastLocalSavedAt(null);
               save.reset();
               void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.notesGet.key() });
               areaRef.current?.focus?.();
@@ -681,6 +877,12 @@ function LiveScratchpad({
             </span>
           )}
         </div>
+        <MeetingLiveHandoffFooter
+          orgSlug={orgSlug}
+          userId={userId}
+          summaryTemplate={summaryTemplate}
+          selectedPlaybookId={selectedPlaybookId}
+        />
       </CardContent>
     </Card>
   );
@@ -1729,7 +1931,30 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
       )}
       {recording && activeMeetingId !== null && (
         <div className="space-y-4">
-          <LiveScratchpad key={activeMeetingId} meetingId={activeMeetingId} elapsedMs={elapsed} flushRef={flushScratchpadRef} />
+          <LiveScratchpad
+            key={activeMeetingId}
+            orgSlug={slug}
+            userId={userId}
+            meetingId={activeMeetingId}
+            elapsedMs={elapsed}
+            summaryTemplate={summaryTemplate}
+            selectedPlaybookId={selectedPlaybookId}
+            onSyncTemplatePlaybook={({ summaryTemplate: nextTemplate, selectedPlaybookId: nextPlaybookId, tickedCues: nextTickedCues }) => {
+              setSummaryTemplate(nextTemplate);
+              const nextCues = nextTickedCues ? new Set(nextTickedCues) : new Set<number>();
+              if (nextPlaybookId !== selectedPlaybookId || nextTickedCues !== undefined) {
+                setSelectedPlaybookId(nextPlaybookId);
+                setTickedPlaybookCues(nextCues);
+                setLiveRecordingPlaybookState(
+                  slug,
+                  userId,
+                  activeMeetingId,
+                  nextPlaybookId === '' ? null : { playbookId: nextPlaybookId, tickedCues: nextCues },
+                );
+              }
+            }}
+            flushRef={flushScratchpadRef}
+          />
           <MeetingRecordPlaybookChecklist
             key={`playbook-checklist-${activeMeetingId}`}
             orgSlug={slug}

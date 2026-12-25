@@ -1,0 +1,659 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Mounted DOM & accessibility tests for Granola-style Live Parallel Notes & Instant Template/Playbook Switcher (#12746):
+// live setTemplate switching + single-flight lock + rollback + stale-scope guard + sign-out eviction,
+// 1-click non-destructive heading insertion, quick formatting toolbar + IME safety, rich auto-save status pill
+// + 1-click retry, 4H-1 live marker event interop, and AI-off stop-to-summary handoff.
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, type ReactNode } from 'react';
+import { IntlProvider } from 'use-intl';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { NOTES_BODY_MAX, type BuiltInSummaryTemplate } from '@ludy/kernel-contract';
+import { catalog, setActiveLocale } from '../src/i18n/runtime.ts';
+import { MEETING_LIVE_MARKER_APPENDED_EVENT } from '../src/lib/meeting-live-parallel-notes.ts';
+import {
+  clearAllMeetingPlaybooks,
+  saveCustomMeetingPlaybook,
+} from '../src/lib/meeting-playbooks.ts';
+import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
+
+const MEETING_ID_A = '00000000-0000-4000-8000-000000012746';
+const MEETING_ID_B = '00000000-0000-4000-8000-000000012747';
+
+const testState = vi.hoisted(() => ({
+  queryClient: null as unknown as QueryClient,
+  slug: 'acme',
+  userId: 'user-1',
+  phase: 'recording' as 'idle' | 'starting' | 'recording' | 'paused' | 'uploading',
+  meetingId: '00000000-0000-4000-8000-000000012746' as string | null,
+  elapsedMs: 75_000,
+  notesBody: '',
+  notesUpdatedAt: null as string | null,
+  saveCalls: [] as Array<{ meetingId: string; body: string; basedOn?: string | null }>,
+  saveError: null as unknown,
+  saveHandler: null as
+    | ((input: { meetingId: string; body: string; basedOn?: string | null }) => Promise<{
+        meetingId: string;
+        saved: boolean;
+        updatedAt: string | null;
+      }>)
+    | null,
+  setTemplateCalls: [] as Array<{ meetingId: string; summaryTemplate: BuiltInSummaryTemplate }>,
+  setTemplateHandler: null as
+    | ((input: { meetingId: string; summaryTemplate: BuiltInSummaryTemplate }) => Promise<{
+        meetingId: string;
+        summaryTemplate: BuiltInSummaryTemplate;
+      }>)
+    | null,
+  stopCalls: 0,
+  signOutSubscribers: new Set<() => void>(),
+}));
+
+vi.mock('@tanstack/react-router', async () => {
+  const { createElement: h } = await import('react');
+  return {
+    useParams: () => ({ slug: testState.slug }),
+    useSearch: () => ({}),
+    useNavigate: () => vi.fn(),
+    Link: ({ children, to, params: _params, ...rest }: { children?: unknown; to?: string; params?: Record<string, string> }) =>
+      h('a', { href: to, ...(rest as object) }, children as never),
+  };
+});
+
+vi.mock('../src/lib/auth.ts', () => ({
+  getConfig: () => ({ modules: ['kernel', 'meetings'], aiEnabled: false }),
+}));
+
+vi.mock('../src/lib/ceremony-boot.ts', () => ({
+  subscribeCeremonySignedOut: (cb: () => void) => {
+    testState.signOutSubscribers.add(cb);
+    return () => {
+      testState.signOutSubscribers.delete(cb);
+    };
+  },
+}));
+
+vi.mock('../src/lib/recording-controller.ts', () => {
+  let cachedSnapshot = {
+    phase: testState.phase,
+    error: null as string | null,
+    busyId: null as string | null,
+    withVideo: false,
+    liveNotes: false,
+    slug: testState.slug as string | null,
+    meetingId: testState.meetingId,
+    stream: null as MediaStream | null,
+  };
+  return {
+    getRecorderSnapshot: () => {
+      if (
+        cachedSnapshot.phase !== testState.phase ||
+        cachedSnapshot.meetingId !== testState.meetingId ||
+        cachedSnapshot.slug !== testState.slug
+      ) {
+        cachedSnapshot = {
+          phase: testState.phase,
+          error: null,
+          busyId: null,
+          withVideo: false,
+          liveNotes: false,
+          slug: testState.slug,
+          meetingId: testState.meetingId,
+          stream: null,
+        };
+      }
+      return cachedSnapshot;
+    },
+    subscribeRecorder: () => () => undefined,
+    recorderElapsedMs: () => testState.elapsedMs,
+    isOwnRecording: () => false,
+    clearRecorderError: vi.fn(),
+    startRecording: vi.fn(),
+    pauseOrResume: vi.fn(),
+    stop: () => {
+      testState.stopCalls += 1;
+    },
+    uploadRecording: vi.fn(),
+  };
+});
+
+vi.mock('../src/lib/api.ts', async () => {
+  const { QueryClient: QC } = await import('@tanstack/react-query');
+  const { describeError } = await import('../src/lib/errors.ts');
+  const { activeLocale, translator } = await import('../src/i18n/runtime.ts');
+  testState.queryClient = new QC({
+    defaultOptions: { queries: { retryOnMount: false, retry: false }, mutations: { retry: false } },
+  });
+
+  const makeApi = (path: string[]): unknown =>
+    new Proxy(() => undefined, {
+      get: (_t, prop: string) => {
+        if (prop === 'queryOptions') {
+          return (opts?: { input?: unknown }) => {
+            const route = path.join('.');
+            return {
+              queryKey: opts?.input !== undefined ? [...path, opts.input] : path,
+              queryFn: async () => {
+                if (route === 'meetingPlatform.recordings') return [];
+                if (route === 'meetings.consentPolicy.get') return { policy: 'standard' };
+                if (route === 'me.get') return { userId: testState.userId };
+                if (route === 'org.get') {
+                  return { id: 'o1', name: 'Acme', slug: testState.slug, role: 'owner', permissions: [], members: [] };
+                }
+                if (route === 'meetings.results.notesGet') {
+                  return {
+                    meetingId: testState.meetingId ?? MEETING_ID_A,
+                    body: testState.notesBody,
+                    updatedAt: testState.notesUpdatedAt,
+                  };
+                }
+                if (route === 'meetings.series.openItems') return { inSeries: false, previous: null, items: [] };
+                if (route === 'meetings.ask.status') return { enabled: false, reason: 'off', estimate: null };
+                if (route === 'ai.meter') return { aiOn: false, state: 'off', resetAt: null, percent: null };
+                return {};
+              },
+            };
+          };
+        }
+        if (prop === 'queryKey' || prop === 'key') {
+          return (opts?: { input?: unknown }) => (opts?.input !== undefined ? [...path, opts.input] : path);
+        }
+        if (prop === 'call') {
+          return async (input: Record<string, unknown>) => {
+            const route = path.join('.');
+            if (route === 'meetings.setTemplate') {
+              const typed = input as { meetingId: string; summaryTemplate: BuiltInSummaryTemplate };
+              testState.setTemplateCalls.push(typed);
+              if (testState.setTemplateHandler) return testState.setTemplateHandler(typed);
+              return typed;
+            }
+            if (route === 'meetings.results.notesSave') {
+              const typed = input as { meetingId: string; body: string; basedOn?: string | null };
+              testState.saveCalls.push(typed);
+              if (testState.saveHandler) return testState.saveHandler(typed);
+              if (testState.saveError) throw testState.saveError;
+              testState.notesBody = typed.body;
+              testState.notesUpdatedAt = `2026-12-25T05:10:0${testState.saveCalls.length}.000Z`;
+              return { meetingId: typed.meetingId, saved: typed.body !== '', updatedAt: testState.notesUpdatedAt };
+            }
+            return {};
+          };
+        }
+        return makeApi([...path, prop]);
+      },
+    });
+
+  return {
+    orpc: makeApi([]),
+    queryClient: testState.queryClient,
+    errorMessage: (error: unknown) => describeError(error, translator(), activeLocale()),
+    uploadMeetingMedia: vi.fn(),
+    sendLiveChunk: vi.fn(),
+    assembleLivePieces: vi.fn(),
+  };
+});
+
+const bootstrapDom = createScopedDomHarness();
+bootstrapDom.installScopedDom();
+(globalThis.document as unknown as Record<string, unknown>).oninput = null;
+(globalThis.document as unknown as Record<string, unknown>).onchange = null;
+const { createRoot } = await import('react-dom/client');
+await bootstrapDom.teardownScopedDom();
+
+const { MeetingRecordPage } = await import('../src/routes/meeting-record.tsx');
+const valueSetter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')!.set!;
+
+function createMemoryStorage() {
+  const map = new Map<string, string>();
+  return {
+    get length() {
+      return map.size;
+    },
+    key: (i: number) => Array.from(map.keys())[i] ?? null,
+    getItem: (k: string) => map.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      map.set(k, String(v));
+    },
+    removeItem: (k: string) => {
+      map.delete(k);
+    },
+    clear: () => {
+      map.clear();
+    },
+  };
+}
+
+function clickNode(node: FakeDomNode | null | undefined): void {
+  if (!node) throw new Error('Expected DOM node to click');
+  node.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+}
+
+function typeTextarea(node: FakeDomNode, nextValue: string): void {
+  valueSetter.call(node, nextValue);
+  node.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
+}
+
+function selectValue(node: FakeDomNode | null | undefined, nextValue: string): void {
+  if (!node) throw new Error('Expected select node');
+  valueSetter.call(node, nextValue);
+  for (const opt of node.querySelectorAll('option')) {
+    opt.selected = opt.value === nextValue;
+  }
+  node.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+}
+
+async function waitUntil(predicate: () => boolean, label: string, maxAttempts = 60): Promise<void> {
+  for (let i = 0; i < maxAttempts; i += 1) {
+    if (predicate()) return;
+    await act(async () => {
+      await new Promise<void>((resolve) => setTimeout(resolve, 2));
+    });
+  }
+  throw new Error(`Timed out waiting for: ${label}`);
+}
+
+describe('MeetingRecordPage live parallel notes & template/playbook switcher (#12746)', () => {
+  const domHarness = createScopedDomHarness();
+  const originalLocalStorageDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  let windowListeners = new Map<string, Set<(e: unknown) => void>>();
+
+  const dispatchWindowCustomEvent = (type: string, detail: unknown) => {
+    const handlers = windowListeners.get(type);
+    if (!handlers) return;
+    const evt = { type, detail };
+    for (const fn of Array.from(handlers)) fn(evt);
+  };
+
+  beforeEach(() => {
+    windowListeners = new Map();
+    const memStorage = createMemoryStorage();
+    Object.defineProperty(globalThis, 'localStorage', {
+      value: memStorage,
+      configurable: true,
+      writable: true,
+    });
+    clearAllMeetingPlaybooks(memStorage);
+
+    testState.queryClient.clear();
+    testState.slug = 'acme';
+    testState.userId = 'user-1';
+    testState.phase = 'recording';
+    testState.meetingId = MEETING_ID_A;
+    testState.elapsedMs = 75_000;
+    testState.notesBody = '';
+    testState.notesUpdatedAt = null;
+    testState.saveCalls = [];
+    testState.saveError = null;
+    testState.saveHandler = null;
+    testState.setTemplateCalls = [];
+    testState.setTemplateHandler = null;
+    testState.stopCalls = 0;
+    testState.signOutSubscribers.clear();
+  });
+
+  afterEach(async () => {
+    clearAllMeetingPlaybooks();
+    setActiveLocale('vi');
+    await domHarness.teardownScopedDom();
+    if (originalLocalStorageDescriptor) {
+      Object.defineProperty(globalThis, 'localStorage', originalLocalStorageDescriptor);
+    } else {
+      Reflect.deleteProperty(globalThis, 'localStorage');
+    }
+  });
+
+  async function mount(node: ReactNode, locale: 'vi' | 'en' = 'vi') {
+    const body = domHarness.installScopedDom();
+    const origAdd = globalThis.addEventListener;
+    const origRemove = globalThis.removeEventListener;
+    globalThis.addEventListener = ((type: string, fn: (e: unknown) => void, opts?: unknown) => {
+      let set = windowListeners.get(type);
+      if (!set) {
+        set = new Set();
+        windowListeners.set(type, set);
+      }
+      set.add(fn);
+      origAdd(type, fn, opts as boolean);
+    }) as typeof globalThis.addEventListener;
+    globalThis.removeEventListener = ((type: string, fn: (e: unknown) => void, opts?: unknown) => {
+      windowListeners.get(type)?.delete(fn);
+      origRemove(type, fn, opts as boolean);
+    }) as typeof globalThis.removeEventListener;
+
+    setActiveLocale(locale);
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+    const wrap = (el: ReactNode, loc: 'vi' | 'en') => (
+      <QueryClientProvider client={testState.queryClient}>
+        <IntlProvider locale={loc} timeZone="Asia/Ho_Chi_Minh" messages={catalog(loc)}>
+          {el}
+        </IntlProvider>
+      </QueryClientProvider>
+    );
+    await act(async () => {
+      root.render(wrap(node, locale));
+    });
+    return {
+      container,
+      rerender: async (next: ReactNode, nextLocale: 'vi' | 'en' = locale) => {
+        setActiveLocale(nextLocale);
+        await act(async () => {
+          root.render(wrap(next, nextLocale));
+        });
+      },
+    };
+  }
+
+  it('switches built-in templates and custom 4E-2 playbooks live with setTemplate, single-flight lock, rollback, stale-scope guard, and sign-out eviction', async () => {
+    const savedCustom = saveCustomMeetingPlaybook({
+      orgSlug: 'acme',
+      userId: 'user-1',
+      title: 'Họp gia hạn bảo trì',
+      baseTemplate: 'supplier',
+      cues: ['Kiểm tra SLA', 'Chốt chi phí năm'],
+      headings: ['Hiện trạng vận hành', 'Phí gia hạn năm tới'],
+    });
+    expect(savedCustom.ok).toBe(true);
+    const customId = savedCustom.ok ? savedCustom.playbook.id : '';
+
+    // Pre-seed meetings.get query so we can verify invalidation.
+    const invalidateSpy = vi.spyOn(testState.queryClient, 'invalidateQueries');
+
+    const pendingResolvers: Array<{ resolve: () => void; reject: (err: Error) => void }> = [];
+    testState.setTemplateHandler = async (input) =>
+      new Promise((resolve, reject) => {
+        pendingResolvers.push({
+          resolve: () => resolve(input),
+          reject,
+        });
+      });
+
+    const { container, rerender } = await mount(<MeetingRecordPage />, 'vi');
+    await waitUntil(
+      () =>
+        container
+          .querySelector('[data-testid="scratchpad-template-switcher"]')
+          ?.textContent.includes('Playbook riêng: Họp gia hạn bảo trì') === true,
+      'switcher mounted with custom playbook',
+    );
+
+    const switcher = container.querySelector('[data-testid="scratchpad-template-switcher"]')!;
+    expect(switcher.className).toContain('max-md:min-h-11');
+    expect(switcher.textContent).toContain('Playbook riêng: Họp gia hạn bảo trì');
+    expect(container.querySelector('[data-testid="scratchpad-handoff-footer"]')?.textContent).toContain('Tóm tắt chung');
+    expect(container.querySelector('[data-testid="scratchpad-handoff-footer"]')?.textContent).toContain('tắt AI');
+
+    // 1. Switch to custom playbook -> single-flight lock engages, Checklist + Footer sync immediately.
+    await act(async () => {
+      selectValue(switcher, `playbook:${customId}`);
+    });
+    expect(testState.setTemplateCalls).toEqual([{ meetingId: MEETING_ID_A, summaryTemplate: 'supplier' }]);
+    expect(switcher.disabled).toBe(true);
+    expect(container.querySelector('[data-testid="record-live-playbook-select"]')?.value).toBe(customId);
+    expect(container.querySelector('[data-testid="scratchpad-handoff-footer"]')?.textContent).toContain('Họp gia hạn bảo trì');
+
+    // Overlapping switch while in flight is ignored.
+    await act(async () => {
+      selectValue(switcher, 'template:briefing');
+    });
+    expect(testState.setTemplateCalls).toHaveLength(1);
+
+    // Resolve first switch -> cache invalidated and switcher re-enabled.
+    await act(async () => {
+      pendingResolvers.shift()?.resolve();
+      await Promise.resolve();
+    });
+    await waitUntil(() => !switcher.disabled, 'switcher unlocked after success');
+    expect(invalidateSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ queryKey: ['meetings', 'get', { meetingId: MEETING_ID_A }] }),
+    );
+    expect(container.querySelector('[data-testid="scratchpad-headings-status"]')?.textContent).toContain('Họp gia hạn bảo trì');
+
+    // Tick cue 0 on custom playbook, then switch to briefing and reject -> rolls back both selection AND ticked cues.
+    const cue0 = container.querySelector('[data-testid="record-playbook-cue-0"]');
+    expect(cue0).not.toBeNull();
+    const cue0Input =
+      cue0!.tagName === 'INPUT'
+        ? cue0!
+        : cue0!.parentNode?.querySelectorAll('input').find((el) => el.type === 'checkbox') ?? cue0!;
+    await act(async () => {
+      clickNode(cue0Input);
+    });
+    expect(container.querySelector('[data-testid="playbook-checklist-progress"]')?.textContent).toBe('1/2');
+
+    // 2. Switch to briefing and reject -> rolls back cleanly to custom playbook + restores ticked cues + displays error banner.
+    await act(async () => {
+      selectValue(switcher, 'template:briefing');
+    });
+    expect(testState.setTemplateCalls).toHaveLength(2);
+    await act(async () => {
+      pendingResolvers.shift()?.reject(new Error('Network down'));
+      await Promise.resolve();
+    });
+    await waitUntil(() => container.querySelector('[data-testid="scratchpad-template-error"]') !== null, 'template error shown');
+    expect(switcher.value).toBe(`playbook:${customId}`);
+    expect(container.querySelector('[data-testid="record-live-playbook-select"]')?.value).toBe(customId);
+    expect(container.querySelector('[data-testid="playbook-checklist-progress"]')?.textContent).toBe('1/2');
+
+    // 3. Sign-out while setTemplate is in-flight prevents late rejection from restoring the signed-out custom playbook.
+    await waitUntil(() => testState.signOutSubscribers.size > 0, 'sign-out subscribed');
+    await act(async () => {
+      selectValue(switcher, 'template:customer');
+    });
+    expect(testState.setTemplateCalls).toHaveLength(3);
+    await act(async () => {
+      for (const cb of Array.from(testState.signOutSubscribers)) cb();
+    });
+    await act(async () => {
+      pendingResolvers.shift()?.reject(new Error('401 after sign-out'));
+      await Promise.resolve();
+    });
+    expect(switcher.textContent).not.toContain('Họp gia hạn bảo trì');
+    expect(switcher.value).not.toBe(`playbook:${customId}`);
+    expect(container.querySelector('[data-testid="scratchpad-template-error"]')).toBeNull();
+
+    // 4. Stale-scope guard: start switch on MEETING_ID_A, change to MEETING_ID_B before settle -> late rejection ignored.
+    await act(async () => {
+      selectValue(switcher, 'template:briefing');
+    });
+    expect(testState.setTemplateCalls).toHaveLength(4);
+    testState.meetingId = MEETING_ID_B;
+    await rerender(<MeetingRecordPage />, 'vi');
+    await act(async () => {
+      pendingResolvers.shift()?.reject(new Error('Late stale error'));
+      await Promise.resolve();
+    });
+    expect(container.querySelector('[data-testid="scratchpad-template-error"]')).toBeNull();
+  });
+
+  it('inserts template/playbook headings non-destructively, announces polite counts, and enforces NOTES_BODY_MAX', async () => {
+    const { container } = await mount(<MeetingRecordPage />, 'vi');
+    const switcher = container.querySelector('[data-testid="scratchpad-template-switcher"]')!;
+    const insertBtn = container.querySelector('[data-testid="scratchpad-insert-headings"]')!;
+    const area = container.querySelector('[data-testid="scratchpad-textarea"]')!;
+    const status = container.querySelector('[data-testid="scratchpad-headings-status"]')!;
+
+    expect(insertBtn.className).toContain('min-h-11');
+    expect(status.getAttribute('role')).toBe('status');
+    expect(status.getAttribute('aria-live')).toBe('polite');
+
+    // Switch to BANT playbook and type initial notes containing one heading already (unaccented).
+    await act(async () => {
+      selectValue(switcher, 'playbook:bant_discovery');
+      await Promise.resolve();
+    });
+    await waitUntil(() => !switcher.disabled, 'bant selected');
+
+    const initialNotes = 'Khách hàng ABC\nBoi canh & nhu cau khach hang\n- Cần 20 user';
+    await act(async () => {
+      typeTextarea(area, initialNotes);
+    });
+
+    // Click "Chèn khung mục": preserves existing notes and adds only the 3 missing headings.
+    await act(async () => {
+      clickNode(insertBtn);
+    });
+    expect(area.value.startsWith(initialNotes)).toBe(true);
+    expect(area.value).toContain('## Ngân sách & người quyết định\n- ');
+    expect(status.textContent).toBe('Đã thêm 3 mục');
+
+    // Second click is idempotent.
+    await act(async () => {
+      clickNode(insertBtn);
+    });
+    expect(status.textContent).toBe('Tất cả các mục đã có trong ghi chú');
+
+    // Near NOTES_BODY_MAX -> refuses cleanly with limit feedback without truncating.
+    const almostFull = 'a'.repeat(NOTES_BODY_MAX - 5);
+    await act(async () => {
+      typeTextarea(area, almostFull);
+    });
+    await act(async () => {
+      clickNode(insertBtn);
+    });
+    expect(area.value).toBe(almostFull);
+    expect(container.querySelector('[data-testid="scratchpad-headings-error"]')).not.toBeNull();
+  });
+
+  it('provides 44px quick formatting toolbar buttons (- [ ] , - , ## ) and respects Vietnamese IME composition', async () => {
+    const { container } = await mount(<MeetingRecordPage />, 'vi');
+    const area = container.querySelector('[data-testid="scratchpad-textarea"]')!;
+    const todoBtn = container.querySelector('[data-testid="scratchpad-format-todo"]')!;
+    const bulletBtn = container.querySelector('[data-testid="scratchpad-format-bullet"]')!;
+    const headingBtn = container.querySelector('[data-testid="scratchpad-format-heading"]')!;
+
+    expect(todoBtn.className).toContain('min-h-11');
+    expect(bulletBtn.className).toContain('min-h-11');
+    expect(headingBtn.className).toContain('min-h-11');
+
+    await act(async () => {
+      typeTextarea(area, 'Gửi hợp đồng');
+    });
+    Object.assign(area, { selectionStart: 12, selectionEnd: 12, setSelectionRange: vi.fn() });
+
+    await act(async () => {
+      clickNode(todoBtn);
+    });
+    expect(area.value).toBe('- [ ] Gửi hợp đồng');
+
+    await act(async () => {
+      clickNode(bulletBtn);
+    });
+    expect(area.value).toBe('- Gửi hợp đồng');
+
+    Object.assign(area, { selectionStart: area.value.length, selectionEnd: area.value.length });
+    await act(async () => {
+      clickNode(headingBtn);
+    });
+    expect(area.value).toBe('- Gửi hợp đồng\n## ');
+
+    // Active Vietnamese IME composition prevents toolbar interference.
+    await act(async () => {
+      area.dispatchEvent({ type: 'compositionstart', bubbles: true, cancelable: true });
+      clickNode(todoBtn);
+    });
+    expect(area.value).toBe('- Gửi hợp đồng\n## ');
+    await act(async () => {
+      area.dispatchEvent({ type: 'compositionend', bubbles: true, cancelable: true });
+    });
+  });
+
+  it('shows deterministic auto-save status pill states with 1-click Retry and handles 4H-1 live marker events without NOTES_STALE', async () => {
+    let failFirst = true;
+    testState.saveHandler = async (input) => {
+      if (failFirst) {
+        failFirst = false;
+        throw new Error('Transient network error');
+      }
+      testState.notesBody = input.body;
+      testState.notesUpdatedAt = '2026-12-25T05:20:00.000Z';
+      return { meetingId: input.meetingId, saved: input.body !== '', updatedAt: testState.notesUpdatedAt };
+    };
+
+    const { container } = await mount(<MeetingRecordPage />, 'vi');
+    const area = container.querySelector('[data-testid="scratchpad-textarea"]')!;
+    const statusPill = container.querySelector('[data-testid="scratchpad-autosave-status"]')!;
+    expect(statusPill.getAttribute('role')).toBe('status');
+    expect(statusPill.getAttribute('aria-live')).toBe('polite');
+    expect(statusPill.getAttribute('data-status')).toBe('idle');
+
+    // Unsaved state after typing.
+    await act(async () => {
+      typeTextarea(area, 'Ghi chú trực tiếp');
+    });
+    expect(container.querySelector('[data-testid="scratchpad-autosave-status"]')?.getAttribute('data-status')).toBe('unsaved');
+    expect(container.querySelector('[data-testid="scratchpad-autosave-status"]')?.textContent).toBe('Chưa lưu');
+
+    // First save fails -> error pill + 44px Retry button.
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="scratchpad-save"]'));
+    });
+    await waitUntil(
+      () => container.querySelector('[data-testid="scratchpad-autosave-retry"]') !== null,
+      'retry button visible after error',
+    );
+    const retryBtn = container.querySelector('[data-testid="scratchpad-autosave-retry"]')!;
+    expect(retryBtn.className).toContain('min-h-11');
+    expect(container.querySelector('[data-testid="scratchpad-autosave-status"]')?.textContent).toBe('Lưu lỗi');
+
+    // Clicking Retry succeeds -> saved pill with HH:mm clock + scratchpad-saved preserved.
+    await act(async () => {
+      clickNode(retryBtn);
+    });
+    await waitUntil(
+      () => container.querySelector('[data-testid="scratchpad-autosave-status"]')?.getAttribute('data-status') === 'saved',
+      'saved pill shown after retry',
+    );
+    expect(container.querySelector('[data-testid="scratchpad-autosave-status"]')?.textContent).toMatch(/^Đã lưu · \d{2}:\d{2}$/);
+    expect(container.querySelector('[data-testid="scratchpad-saved"]')).not.toBeNull();
+
+    // 4H-1 interop: type unsaved edit, then dispatch live marker event for another meeting (ignored) and active meeting (appended + rebased).
+    await act(async () => {
+      typeTextarea(area, 'Ghi chú trực tiếp\nThêm dòng mới');
+    });
+    await act(async () => {
+      dispatchWindowCustomEvent(MEETING_LIVE_MARKER_APPENDED_EVENT, {
+        meetingId: MEETING_ID_B,
+        line: '[01:00] [Quan trọng] Cuộc họp khác',
+        updatedAt: '2026-12-25T05:21:00.000Z',
+      });
+    });
+    expect(area.value).not.toContain('Cuộc họp khác');
+
+    await act(async () => {
+      dispatchWindowCustomEvent(MEETING_LIVE_MARKER_APPENDED_EVENT, {
+        meetingId: MEETING_ID_A,
+        line: '[01:15] [Giá/Chốt] Khách chốt gói năm',
+        updatedAt: '2026-12-25T05:22:00.000Z',
+      });
+    });
+    expect(area.value).toBe('Ghi chú trực tiếp\nThêm dòng mới\n[01:15] [Giá/Chốt] Khách chốt gói năm');
+
+    // Duplicate event does not append a second copy.
+    await act(async () => {
+      dispatchWindowCustomEvent(MEETING_LIVE_MARKER_APPENDED_EVENT, {
+        meetingId: MEETING_ID_A,
+        line: '[01:15] [Giá/Chốt] Khách chốt gói năm',
+        updatedAt: '2026-12-25T05:22:00.000Z',
+      });
+    });
+    expect(area.value).toBe('Ghi chú trực tiếp\nThêm dòng mới\n[01:15] [Giá/Chốt] Khách chốt gói năm');
+
+    // Stop flushes with rebased basedOn === '2026-12-25T05:22:00.000Z' (zero NOTES_STALE).
+    const stopBtn = container.querySelectorAll('button').find((b) => b.textContent.includes('Dừng và tải lên'))!;
+    await act(async () => {
+      clickNode(stopBtn);
+    });
+    await waitUntil(() => testState.saveCalls.length === 3, 'stop flush completed');
+    expect(testState.stopCalls).toBe(1);
+    expect(testState.saveCalls[2]).toEqual({
+      meetingId: MEETING_ID_A,
+      body: 'Ghi chú trực tiếp\nThêm dòng mới\n[01:15] [Giá/Chốt] Khách chốt gói năm',
+      basedOn: '2026-12-25T05:22:00.000Z',
+    });
+
+    // Vy-only policy: no coworker chat buttons anywhere.
+    expect(container.textContent).not.toMatch(/Hỏi\s+(Ly|Uy|Dy|My|Ty)\b/i);
+  });
+});
