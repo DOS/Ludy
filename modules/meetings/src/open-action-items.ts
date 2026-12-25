@@ -429,10 +429,57 @@ async function scanFilterTargetOptions<T>(
   return options;
 }
 
+async function openActionMeetingOptions(ctx: QueryContext, today: string): Promise<OpenActionFilterOption[]> {
+  const { rows } = await sql<{ id: string; name: string }>`
+    SELECT m.id, m.title AS name
+    FROM ludy_meetings.meeting m
+    WHERE m.org_id = ${ctx.orgId}::uuid
+      AND ${openActionMeetingPredicate(today)}
+    ORDER BY ${HELD_AT} DESC, m.id DESC
+    LIMIT ${OPEN_ACTIONS_OPTIONS_MAX}`.execute(ctx.trx);
+  return rows.map((r) => ({ id: r.id.toLowerCase(), name: r.name }));
+}
+
+async function openActionAssigneeOptions(ctx: QueryContext, today: string): Promise<OpenActionFilterOption[]> {
+  const { rows } = await sql<{ id: string; fallback_name: string | null }>`
+    SELECT
+      coalesce(p.holder_user_id, a.who_parsed) AS id,
+      pg_catalog.max(NULLIF(pg_catalog.btrim(a.who_drafted), '')) AS fallback_name
+    FROM ludy_meetings.action_item a
+    JOIN ludy_meetings.meeting m ON m.org_id = a.org_id AND m.id = a.meeting_id
+    LEFT JOIN ludy_kernel.task t ON t.org_id = a.org_id AND t.id = a.task_id
+    LEFT JOIN ludy_kernel.position p ON p.org_id = t.org_id AND p.id = t.assignee_position_id AND p.status = 'active'
+    WHERE a.org_id = ${ctx.orgId}::uuid
+      AND a.stage = 'published'
+      AND a.status <> 'dismissed'
+      AND (m.text_retention_date IS NULL OR m.text_retention_date > ${today}::date)
+      AND (t.status IS NULL OR t.status = ANY(${sql.val([...SERIES_TASK_STATUSES])}::text[]))
+      AND coalesce(p.holder_user_id, a.who_parsed) IS NOT NULL
+    GROUP BY coalesce(p.holder_user_id, a.who_parsed)
+    ORDER BY pg_catalog.count(*) DESC, coalesce(p.holder_user_id, a.who_parsed) ASC
+    LIMIT ${OPEN_ACTIONS_OPTIONS_MAX}`.execute(ctx.trx);
+  if (rows.length === 0) return [];
+  const ids = rows.map((r) => r.id.toLowerCase());
+  const { rows: profiles } = await sql<{ user_id: string; email: string; display_name: string | null }>`
+    SELECT user_id, email, display_name FROM ludy_kernel.member_profiles(${sql.val(ids)}::uuid[])`.execute(ctx.trx);
+  const byId = new Map<string, string>();
+  for (const profile of profiles) {
+    const label = (profile.display_name ?? '').trim() || (profile.email ?? '').trim();
+    if (label !== '') byId.set(profile.user_id.toLowerCase(), label);
+  }
+  return rows.map((r) => {
+    const id = r.id.toLowerCase();
+    const name = byId.get(id) || (r.fallback_name ?? '').trim() || id.slice(0, 8);
+    return { id, name };
+  });
+}
+
 async function resolveFilterOptions(ctx: QueryContext, today: string): Promise<{
   partyOptions: OpenActionFilterOption[];
   dealOptions: OpenActionFilterOption[];
   projectOptions: OpenActionFilterOption[];
+  assigneeOptions: OpenActionFilterOption[];
+  meetingOptions: OpenActionFilterOption[];
 }> {
   const partyOptions = await linkedOpenActionPartyOptions(ctx, today);
   const dealOptions = await scanFilterTargetOptions(
@@ -449,7 +496,9 @@ async function resolveFilterOptions(ctx: QueryContext, today: string): Promise<{
     (ids) => resolveProjectTitlesBatchWithStatus(ctx, ids),
     (name) => name,
   );
-  return { partyOptions, dealOptions, projectOptions };
+  const assigneeOptions = await openActionAssigneeOptions(ctx, today);
+  const meetingOptions = await openActionMeetingOptions(ctx, today);
+  return { partyOptions, dealOptions, projectOptions, assigneeOptions, meetingOptions };
 }
 
 // The text a search word is matched against: the action's title, the meeting's title and who the action was drafted for.
@@ -485,7 +534,10 @@ export const openActionItemsList = defineQuery({
     const offset = input.offset ?? 0;
     const ownerScope = input.ownerScope ?? 'all';
 
-    const { partyOptions, dealOptions, projectOptions } = await resolveFilterOptions(ctx, today);
+    const { partyOptions, dealOptions, projectOptions, assigneeOptions, meetingOptions } = await resolveFilterOptions(
+      ctx,
+      today,
+    );
 
     // Authorize caller-supplied entity filter targets under caller RLS before querying meeting_link.
     const targetsReadable = await canReadFilterTargets(ctx, input);
@@ -495,9 +547,13 @@ export const openActionItemsList = defineQuery({
         hasMore: false,
         totalOpen: 0,
         overdueCount: 0,
+        todayCount: 0,
+        thisWeekCount: 0,
         partyOptions,
         dealOptions,
         projectOptions,
+        assigneeOptions,
+        meetingOptions,
       });
     }
 
@@ -521,6 +577,14 @@ export const openActionItemsList = defineQuery({
         sql`EXISTS (SELECT 1 FROM ludy_meetings.meeting_link l WHERE l.org_id = m.org_id AND l.meeting_id = m.id AND l.project_id = ${projectId}::uuid)`,
       );
     }
+    if (input.meetingId !== undefined) {
+      const meetingId = input.meetingId.trim().toLowerCase();
+      baseConditions.push(sql`m.id = ${meetingId}::uuid`);
+    }
+    if (input.assigneeUserId !== undefined) {
+      const assigneeUserId = input.assigneeUserId.trim().toLowerCase();
+      baseConditions.push(sql`coalesce(p.holder_user_id, a.who_parsed) = ${assigneeUserId}::uuid`);
+    }
     if (ownerScope === 'mine') {
       baseConditions.push(sql`coalesce(p.holder_user_id, a.who_parsed) = ${userId}::uuid`);
     } else if (ownerScope === 'unassigned') {
@@ -532,14 +596,31 @@ export const openActionItemsList = defineQuery({
     }
 
     const overdueExpr = sql`(${EFFECTIVE_DUE} IS NOT NULL AND ${EFFECTIVE_DUE} < ${today}::date)`;
+    const todayExpr = sql`(${EFFECTIVE_DUE} IS NOT NULL AND ${EFFECTIVE_DUE} = ${today}::date)`;
+    const thisWeekExpr = sql`(${EFFECTIVE_DUE} IS NOT NULL AND ${EFFECTIVE_DUE} >= ${today}::date AND ${EFFECTIVE_DUE} <= (${today}::date + 6))`;
+    const effectiveUrgency = input.overdueOnly === true ? 'overdue' : (input.urgency ?? 'all');
     const baseFilterSql = baseConditions.length === 0 ? sql`` : sql`AND ${sql.join(baseConditions, sql` AND `)}`;
-    const rowFilterSql = input.overdueOnly === true ? sql`${baseFilterSql} AND ${overdueExpr}` : baseFilterSql;
+    const rowFilterSql =
+      effectiveUrgency === 'overdue'
+        ? sql`${baseFilterSql} AND ${overdueExpr}`
+        : effectiveUrgency === 'today'
+          ? sql`${baseFilterSql} AND ${todayExpr}`
+          : effectiveUrgency === 'this_week'
+            ? sql`${baseFilterSql} AND ${thisWeekExpr}`
+            : baseFilterSql;
 
-    // Summary counts for the current scope (entity + owner + search), so overdueCount and totalOpen stay accurate even when overdueOnly is toggled.
-    const countsRes = await sql<{ total_open: number | string; overdue_count: number | string }>`
+    // Summary counts for the current scope (entity + owner + assignee + meeting + search), so urgency bucket counts stay accurate across all pages when urgency/overdueOnly is toggled.
+    const countsRes = await sql<{
+      total_open: number | string;
+      overdue_count: number | string;
+      today_count?: number | string;
+      this_week_count?: number | string;
+    }>`
       SELECT
         pg_catalog.count(*)::integer AS total_open,
-        pg_catalog.count(*) FILTER (WHERE ${overdueExpr})::integer AS overdue_count
+        pg_catalog.count(*) FILTER (WHERE ${overdueExpr})::integer AS overdue_count,
+        pg_catalog.count(*) FILTER (WHERE ${todayExpr})::integer AS today_count,
+        pg_catalog.count(*) FILTER (WHERE ${thisWeekExpr})::integer AS this_week_count
       FROM ludy_meetings.action_item a
       JOIN ludy_meetings.meeting m ON m.org_id = a.org_id AND m.id = a.meeting_id
       LEFT JOIN ludy_kernel.task t ON t.org_id = a.org_id AND t.id = a.task_id
@@ -553,6 +634,8 @@ export const openActionItemsList = defineQuery({
 
     const totalOpen = Number(countsRes.rows[0]?.total_open ?? 0);
     const overdueCount = Number(countsRes.rows[0]?.overdue_count ?? 0);
+    const todayCount = Number(countsRes.rows[0]?.today_count ?? 0);
+    const thisWeekCount = Number(countsRes.rows[0]?.this_week_count ?? 0);
 
     const found = await sql<RawOpenActionRow>`
       SELECT
@@ -613,6 +696,7 @@ export const openActionItemsList = defineQuery({
     const rows: OpenActionItemRow[] = pageRaw.map((r) => {
       const taskHidden = r.task_id !== null && r.task_status === null;
       const assigned = r.status === 'accepted';
+      const taskId = assigned && !taskHidden && r.task_id !== null ? r.task_id.trim().toLowerCase() : null;
       const flags = ITEM_FLAGS.filter((flag) => Array.isArray(r.flags) && r.flags.includes(flag));
       const seats = r.who_parsed !== null ? (seatsByUserLower.get(r.who_parsed.toLowerCase()) ?? []) : [];
       const rowId = r.id.toLowerCase();
@@ -630,6 +714,7 @@ export const openActionItemsList = defineQuery({
         whenDate: r.effective_due,
         overdue: r.overdue === true,
         assigned,
+        taskId,
         taskStatus: (r.task_status ?? null) as OpenActionItemRow['taskStatus'],
         ...(taskHidden ? { taskHidden: true } : {}),
         flags,
@@ -646,9 +731,13 @@ export const openActionItemsList = defineQuery({
       hasMore,
       totalOpen,
       overdueCount,
+      todayCount,
+      thisWeekCount,
       partyOptions,
       dealOptions,
       projectOptions,
+      assigneeOptions,
+      meetingOptions,
     });
   },
 });

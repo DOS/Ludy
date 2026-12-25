@@ -13,6 +13,7 @@ import {
   type OpenActionOwnerScope,
   type SeriesOpenItem,
 } from '@ludy/kernel-contract';
+import type { ActionUrgencyBucket } from './meeting-action-inbox.ts';
 
 export interface OpenActionsFilters {
   ownerScope: OpenActionOwnerScope;
@@ -21,6 +22,9 @@ export interface OpenActionsFilters {
   dealId: string;
   projectId: string;
   q: string;
+  urgency?: ActionUrgencyBucket | undefined;
+  assigneeUserId?: string | undefined;
+  meetingId?: string | undefined;
 }
 
 export const EMPTY_OPEN_ACTIONS_FILTERS: OpenActionsFilters = {
@@ -51,6 +55,7 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const ISO_DAY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const ISO_DATETIME_DATE_PREFIX_RE = /^(\d{4}-\d{2}-\d{2})(?:[TtZz ]|$)/;
 const NON_DEFAULT_OWNER_SCOPES: readonly Exclude<OpenActionOwnerScope, 'all'>[] = ['mine', 'unassigned'];
+const NON_DEFAULT_URGENCY_BUCKETS: readonly Exclude<ActionUrgencyBucket, 'all'>[] = ['overdue', 'today', 'this_week'];
 const NON_DEFAULT_GROUP_MODES: readonly Exclude<OpenActionsGroupMode, 'none'>[] = ['meeting', 'owner'];
 
 function scrubLoneSurrogates(value: string): string {
@@ -139,11 +144,15 @@ function pickAllowlisted<T extends string, F extends string>(
   return (allowed as readonly string[]).includes(trimmed) ? (trimmed as T) : fallback;
 }
 
-/** True when any Open Actions filter is active (owner scope, overdue flag, linked entity, or search query). */
+/** True when any Open Actions filter is active (owner scope, urgency, overdue flag, assignee, meeting, linked entity, or search query). */
 export function hasActiveOpenActionsFilter(filters: OpenActionsFilters): boolean {
+  const urgency = filters.urgency !== undefined ? pickAllowlisted(filters.urgency, NON_DEFAULT_URGENCY_BUCKETS, 'all') : 'all';
   return (
     filters.ownerScope !== 'all' ||
     filters.overdueOnly ||
+    urgency !== 'all' ||
+    sanitizeUuidParam(filters.assigneeUserId) !== '' ||
+    sanitizeUuidParam(filters.meetingId) !== '' ||
     filters.partyId !== '' ||
     filters.dealId !== '' ||
     filters.projectId !== '' ||
@@ -151,10 +160,17 @@ export function hasActiveOpenActionsFilter(filters: OpenActionsFilters): boolean
   );
 }
 
-/** Synchronously resets org-scoped entity filters (party, deal, project) when switching orgs. */
+/** Synchronously resets org-scoped entity/member/meeting filters when switching orgs. */
 export function clearOrgScopedOpenActionsFilters(filters: OpenActionsFilters): OpenActionsFilters {
-  if (filters.partyId === '' && filters.dealId === '' && filters.projectId === '') return filters;
-  return { ...filters, partyId: '', dealId: '', projectId: '' };
+  const hasAssignee = typeof filters.assigneeUserId === 'string' && filters.assigneeUserId !== '';
+  const hasMeeting = typeof filters.meetingId === 'string' && filters.meetingId !== '';
+  if (filters.partyId === '' && filters.dealId === '' && filters.projectId === '' && !hasAssignee && !hasMeeting) {
+    return filters;
+  }
+  const next: OpenActionsFilters = { ...filters, partyId: '', dealId: '', projectId: '' };
+  if (hasAssignee) delete next.assigneeUserId;
+  if (hasMeeting) delete next.meetingId;
+  return next;
 }
 
 /** Parses and strictly allowlist-validates Open Actions filters and grouping from a URL query string. */
@@ -163,13 +179,20 @@ export function parseOpenActionsFilterUrl(search: string | null | undefined): Op
     return { filters: { ...EMPTY_OPEN_ACTIONS_FILTERS }, groupBy: 'none' };
   }
   const params = new URLSearchParams(search);
+  const overdueOnly = params.get('oaOverdue') === '1';
+  const urgency = overdueOnly ? 'all' : pickAllowlisted(params.get('oaUrgency'), NON_DEFAULT_URGENCY_BUCKETS, 'all');
+  const assigneeUserId = sanitizeUuidParam(params.get('oaAssignee'));
+  const meetingId = sanitizeUuidParam(params.get('oaMeeting'));
   const filters: OpenActionsFilters = {
     ownerScope: pickAllowlisted(params.get('oaOwner'), NON_DEFAULT_OWNER_SCOPES, 'all'),
-    overdueOnly: params.get('oaOverdue') === '1',
+    overdueOnly,
     partyId: sanitizeUuidParam(params.get('oaParty')),
     dealId: sanitizeUuidParam(params.get('oaDeal')),
     projectId: sanitizeUuidParam(params.get('oaProject')),
     q: sanitizeSearchParam(params.get('oaQ')),
+    ...(urgency !== 'all' ? { urgency } : {}),
+    ...(assigneeUserId !== '' ? { assigneeUserId } : {}),
+    ...(meetingId !== '' ? { meetingId } : {}),
   };
   const groupBy = pickAllowlisted(params.get('oaGroup'), NON_DEFAULT_GROUP_MODES, 'none');
   return { filters, groupBy };
@@ -190,14 +213,20 @@ export function buildOpenActionsFilterUrl(
   };
   const { filters, groupBy } = state;
   const cleanOwner = pickAllowlisted(filters.ownerScope, NON_DEFAULT_OWNER_SCOPES, 'all');
+  const cleanUrgency = pickAllowlisted(filters.urgency ?? null, NON_DEFAULT_URGENCY_BUCKETS, 'all');
   const cleanGroup = pickAllowlisted(groupBy, NON_DEFAULT_GROUP_MODES, 'none');
   const cleanSearch = sanitizeSearchParam(filters.q);
   const cleanParty = sanitizeUuidParam(filters.partyId);
   const cleanDeal = sanitizeUuidParam(filters.dealId);
   const cleanProject = sanitizeUuidParam(filters.projectId);
+  const cleanAssignee = sanitizeUuidParam(filters.assigneeUserId);
+  const cleanMeeting = sanitizeUuidParam(filters.meetingId);
 
   setOrDelete('oaOwner', cleanOwner !== 'all' ? cleanOwner : null);
   setOrDelete('oaOverdue', filters.overdueOnly ? '1' : null);
+  setOrDelete('oaUrgency', !filters.overdueOnly && cleanUrgency !== 'all' ? cleanUrgency : null);
+  setOrDelete('oaAssignee', cleanAssignee !== '' ? cleanAssignee : null);
+  setOrDelete('oaMeeting', cleanMeeting !== '' ? cleanMeeting : null);
   setOrDelete('oaGroup', cleanGroup !== 'none' ? cleanGroup : null);
   setOrDelete('oaQ', cleanSearch !== '' ? cleanSearch : null);
   setOrDelete('oaParty', cleanParty !== '' ? cleanParty : null);
