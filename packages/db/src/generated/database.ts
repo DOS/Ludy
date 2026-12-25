@@ -7894,9 +7894,9 @@ export interface KernelOrgCoworkerEntitlementTable {
   status: string;
   external_agent_id: string | null;
   external_grant_id: string | null;
-  removal_pending: ColumnType<boolean, boolean | undefined, boolean>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_by: string | null;
+  removal_pending: Generated<boolean>;
 }
 
 /** ludy_kernel.org_external_link */
