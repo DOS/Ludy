@@ -551,6 +551,7 @@ export function moduleDefinitions(
     kernel: () => {
       // Share one 60s ADR-0053 entitlement reader cache between homeLayoutGetQuery and homeLayoutSaveCommand.
       const homeLayoutEntitlementsReader = createEntitlementsReader((orgId) => billing.entitlements(orgId));
+      const billingSnapshot = billing.snapshot ? (orgId: string) => billing.snapshot!(orgId) : undefined;
       return {
         commands: buildKernelCommands({
           orgCreateLimits: { perDay: config.ORG_CREATE_LIMIT_PER_DAY, total: config.ORG_CREATE_LIMIT_TOTAL },
@@ -566,6 +567,7 @@ export function moduleDefinitions(
             entitlements: homeLayoutEntitlementsReader,
             entitlementsReader: homeLayoutEntitlementsReader,
           },
+          billingSnapshot,
           youtubeOrgDailyBudget: config.CHANNEL_YOUTUBE_ORG_DAILY_BUDGET,
         }),
         queries: kernelQueries({

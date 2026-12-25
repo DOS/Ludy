@@ -828,6 +828,7 @@ import { mountMeetingTranscriptExtractRoutes } from './meeting-transcript-extrac
 import { handleSignDocxConvertPoll, handleSignDocxConvertUpload } from './sign-docx-http.ts';
 import type { ModelPort } from './member-vy-ports.ts';
 import type { SignAi } from './sign-ai.ts';
+import type { SeatCeilingSnapshotReader } from '@ludy/kernel';
 import { createRpcHandler, resolveMembership, resolveOrg, type BookingReader, type RpcChannels, type SocialDrafter } from './rpc.ts';
 import {
   EXTERNAL_ORG_WEBHOOK_MAX_BYTES,
@@ -1090,7 +1091,7 @@ export interface HttpDeps {
   giftCardLimit?: RateLimiter;
   giftCardTokenLimit?: RateLimiter;
   // Plan entitlements lookup used to fail closed on disabled or un-entitled modules on public edge routes (#3324).
-  billing?: SignBilling;
+  billing?: SignBilling & { snapshot?: SeatCeilingSnapshotReader | undefined };
   // Per-client, per-token-hash, and bounded PDF read concurrency limiters for public eSign routes (#3324).
   signLimits?: Partial<{
     views: RateLimiter;
@@ -1998,6 +1999,7 @@ export function createHttpApp(deps: HttpDeps) {
     drafts.replicas,
     config.EXTERNAL_ORG_SYNC_MODE === 'jwt' && deps.db ? { mode: 'jwt', db: deps.db } : undefined,
     dealBookingBroker,
+    deps.billing?.snapshot ? (orgId) => deps.billing!.snapshot!(orgId) : undefined,
   );
   const perMinute = config.API_RATE_LIMIT_PER_MINUTE;
   const limiter = deps.rateLimiter !== undefined ? deps.rateLimiter : perMinute > 0 ? new RateLimiter({ perMinute }) : null;
