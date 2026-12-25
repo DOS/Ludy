@@ -32402,7 +32402,7 @@ export const vi = {
       evidenceScoreValue: '{tier} · {percent}% ({score})',
       evidenceOverride: 'Lịch sử chỉnh sửa quy tắc',
       evidenceOverrideFlagged: 'Quy tắc từng bị người duyệt chỉnh sửa trước đây (đã giới hạn độ tin cậy)',
-      evidenceOverrideNone: 'Chưa ghi nhận lần chỉnh sửa quy tắc nào trước đây',
+      evidenceOverrideNone: 'Không có cờ chỉnh sửa (lịch sử theo quy tắc chưa theo dõi cho khớp sao kê)',
       evidenceHighValue: 'Kiểm tra giá trị cao',
       evidenceHighValueDetail: 'Từ {threshold} trở lên; giới hạn dưới Tin cậy cao để kiểm tra kỹ',
       evidenceCandidates: 'Số đối tượng có thể khớp',

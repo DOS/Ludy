@@ -32374,7 +32374,7 @@ export const en = {
       evidenceScoreValue: '{tier} · {percent}% ({score})',
       evidenceOverride: 'Override history',
       evidenceOverrideFlagged: 'Previously overridden by reviewers (confidence capped)',
-      evidenceOverrideNone: 'No prior rule overrides recorded',
+      evidenceOverrideNone: 'No override flag (per-rule history not tracked for bank matches)',
       evidenceHighValue: 'High-value check',
       evidenceHighValueDetail: 'At or above {threshold}; capped below High confidence for careful review',
       evidenceCandidates: 'Candidates considered',

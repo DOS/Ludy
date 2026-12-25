@@ -144,10 +144,12 @@ export function BankMatchGroups({ slug, bankAccount, month, canApprove }: { slug
         setRun((r) => (r ? { ...r, progress: step } : r));
       },
     );
-    if (scopeRef.current !== startedScope) return;
     const finished = !progress.error;
+    if (finished || progress.results.length > 0) {
+      await queryClient.invalidateQueries();
+    }
+    if (scopeRef.current !== startedScope) return;
     setRun((r) => (r ? { ...r, progress, sending: false, phase: finished ? 'done' : 'approving' } : r));
-    if (finished) await queryClient.invalidateQueries();
   }
 
   async function start(list: readonly BankMatchLine[]) {
@@ -156,22 +158,22 @@ export function BankMatchGroups({ slug, bankAccount, month, canApprove }: { slug
     const state: Run = { phase: 'requesting', asked: 0, proposals: [], askFailed: [], batches: [], progress: empty(), sending: true, stopped: false };
     setRun({ ...state });
     for (const item of list) {
-      if (scopeRef.current !== startedScope) return;
+      if (scopeRef.current !== startedScope) break;
       const input = voucherRequestOf(item, entity.legalEntityId);
       if (!input) continue;
       try {
         const asked = await client.inbox.request({ command: 'finance.voucher.record', idempotencyKey: crypto.randomUUID(), input });
-        if (scopeRef.current !== startedScope) return;
         state.asked += 1;
         state.proposals.push({ id: asked.proposalId, date: item.line.date, amount: item.line.amount });
       } catch (error) {
-        if (scopeRef.current !== startedScope) return;
         state.askFailed.push({ date: item.line.date, message: errorMessage(error) });
       }
+      if (scopeRef.current !== startedScope) break;
       setRun({ ...state, proposals: [...state.proposals], askFailed: [...state.askFailed] });
     }
-    if (scopeRef.current !== startedScope) return;
-    await queryClient.invalidateQueries();
+    if (state.proposals.length > 0) {
+      await queryClient.invalidateQueries();
+    }
     if (scopeRef.current !== startedScope) return;
     if (!canApprove || state.proposals.length === 0) {
       setRun({ ...state, phase: 'done', sending: false });
@@ -240,8 +242,8 @@ export function BankMatchGroups({ slug, bankAccount, month, canApprove }: { slug
           <div className="mb-4 space-y-2">
             <ErrorText>{errorMessage(error)}</ErrorText>
             <div className="flex gap-2">
-              <Button className="min-h-11" onClick={() => void approve(run, scopeRef.current)}>{t('retry')}</Button>
-              <Button className="min-h-11" variant="ghost" onClick={stop}>
+              <Button type="button" className="min-h-11" onClick={() => void approve(run, scopeRef.current)}>{t('retry')}</Button>
+              <Button type="button" className="min-h-11" variant="ghost" onClick={stop}>
                 {t('dismiss')}
               </Button>
             </div>
@@ -268,7 +270,7 @@ export function BankMatchGroups({ slug, bankAccount, month, canApprove }: { slug
       : item.why
         ? say.look(item.why)
         : say.reason({});
-    const refs = [evidence.invoiceRef, evidence.voucherRef].filter((v): v is string => Boolean(v));
+    const refs = [...new Set([evidence.invoiceRef, evidence.voucherRef].filter((v): v is string => Boolean(v)))];
     const scoreDisplay =
       item.confidenceTier && evidence.confidenceScorePercent && item.confidenceScore
         ? t('evidenceScoreValue', {
@@ -364,9 +366,10 @@ export function BankMatchGroups({ slug, bankAccount, month, canApprove }: { slug
               }
               onConfirm={() => {
                 if (!orgMatchesSlug || selection.selected.length === 0 || batchTap.current) return;
+                const startedScope = scopeRef.current;
                 batchTap.current = true;
                 void start(selection.selected).finally(() => {
-                  batchTap.current = false;
+                  if (scopeRef.current === startedScope) batchTap.current = false;
                 });
               }}
             >
@@ -456,7 +459,7 @@ export function BankMatchGroups({ slug, bankAccount, month, canApprove }: { slug
                       size="sm"
                       className="h-auto min-h-11 px-2 text-xs text-link underline-offset-2 hover:underline"
                       aria-expanded={isExpanded}
-                      aria-controls={panelId}
+                      aria-controls={isExpanded ? panelId : undefined}
                       aria-label={t('whyProposedFor', {
                         label: whyProposedLabel,
                         date: formattedDate,
@@ -515,7 +518,7 @@ export function BankMatchGroups({ slug, bankAccount, month, canApprove }: { slug
               {t('lookFilterEmpty')}
             </p>
           ) : (
-            <ul className="space-y-1.5 text-xs text-muted-foreground">
+            <ul className="space-y-1.5 text-xs text-muted-foreground" aria-label={t('lookTitle', { count: look.length })}>
               {filteredLook.map((item, index) => {
                 const absAmount = item.line.amount.replace(/^-/, '');
                 const formattedAmount = f.money(absAmount, bookCurrency);
@@ -541,7 +544,7 @@ export function BankMatchGroups({ slug, bankAccount, month, canApprove }: { slug
                         size="sm"
                         className="h-auto min-h-11 px-2 text-xs text-link underline-offset-2 hover:underline"
                         aria-expanded={isExpanded}
-                        aria-controls={panelId}
+                        aria-controls={isExpanded ? panelId : undefined}
                         aria-label={t('whyProposedFor', {
                           label: whyProposedLabel,
                           date: formattedDate,
