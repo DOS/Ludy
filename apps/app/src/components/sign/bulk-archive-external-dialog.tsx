@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Bulk legacy paper-signed PDF archive dialog with sequential upload, per-file retry, and Vy batch obligation extraction (Wave 5 Package P, #7854).
-import { useRef, useState, type ChangeEvent, type DragEvent, type FormEvent } from 'react';
-import { useLocale } from 'use-intl';
+// Bulk legacy paper-signed PDF & Google Drive archive dialog with sequential upload/import, per-file retry, Vy folder suggestion, and Vy batch obligation extraction (Wave 5 Package P #7854, Wave 52D #12963).
+import { useMemo, useRef, useState, type ChangeEvent, type DragEvent, type FormEvent } from 'react';
+import { useLocale, useTranslations } from 'use-intl';
 import type { SignFolderSummary } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
@@ -13,7 +13,14 @@ import { cn } from '@ludy/ui/lib/utils';
 import { AiActionButton } from '../ai-action-button.tsx';
 import { FormDialog, useLive } from '../form-dialog.tsx';
 import { errorMessage, queryClient } from '../../lib/api.ts';
-import { signApi, uploadSignPdf } from '../../lib/sign-api.ts';
+import type { GooglePickedDriveFile } from '../../lib/google-picker.ts';
+import {
+  downloadSignPdfBytes,
+  importSignFromGoogleDrive,
+  signApi,
+  uploadSignPdf,
+  type SignFolderSuggestResult,
+} from '../../lib/sign-api.ts';
 import { extractPdfPagesText } from '../../lib/sign-pdf.ts';
 import { toast } from '../../lib/toast.ts';
 import {
@@ -25,12 +32,18 @@ import {
   runBulkArchiveQueue,
   runBulkObligationExtraction,
   validateAndEnqueueBulkArchiveFiles,
+  validateAndEnqueueDriveArchiveFiles,
   type BulkArchiveBatchDefaults,
   type BulkArchiveFileStatus,
   type BulkArchiveQueueItem,
   type BulkArchiveRejectedFile,
   type BulkExtractStatus,
 } from '../../lib/sign-bulk-archive.ts';
+import {
+  GoogleDriveMultiPickButton,
+  isGoogleNotConnectedError,
+} from './google-drive-import-button.tsx';
+import { buildClientDeterministicFolderSuggestion } from './move-to-folder-dialog.tsx';
 
 type CopyLocale = 'vi' | 'en';
 
@@ -61,6 +74,19 @@ interface BulkArchiveCopy {
   rejectionNotPdf: (name: string) => string;
   rejectionTooLarge: (name: string) => string;
   rejectionBatchLimit: (name: string, max: number) => string;
+  rejectionDuplicateDrive: (name: string) => string;
+  progressStatus: (done: number, total: number, currentName: string | null) => string;
+  deterministicFolderPrompt: (folderName: string) => string;
+  deterministicFolderApplyButton: string;
+  vyFolderButton: string;
+  vyFolderSuggestingButton: string;
+  vyFolderBadge: string;
+  vyFolderFallbackBadge: string;
+  vyFolderApplyButton: string;
+  vyFolderApplyingButton: string;
+  vyFolderScopeNote: (count: number, sourceTitle: string) => string;
+  vyFolderAppliedToast: (folderName: string) => string;
+  vyFolderBlockedToast: string;
   summaryTitle: (archived: number, total: number) => string;
   summaryHint: string;
   vyExtractButton: string;
@@ -101,6 +127,7 @@ const COPY: Record<CopyLocale, BulkArchiveCopy> = {
     submitDoneLabel: 'Đã lưu xong',
     statusLabels: {
       queued: 'Chờ lưu',
+      importing_drive: 'Đang nhập từ Drive',
       uploading: 'Đang tải',
       archived: 'Đã lưu',
       error: 'Lỗi',
@@ -117,6 +144,23 @@ const COPY: Record<CopyLocale, BulkArchiveCopy> = {
     rejectionNotPdf: (name) => `${name}: chỉ hỗ trợ tệp PDF (.pdf).`,
     rejectionTooLarge: (name) => `${name}: vượt quá giới hạn 10 MB mỗi tệp.`,
     rejectionBatchLimit: (name, max) => `${name}: vượt quá giới hạn ${max} tệp mỗi đợt.`,
+    rejectionDuplicateDrive: (name) => `${name}: tệp Google Drive này đã có trong danh sách.`,
+    progressStatus: (done, total, currentName) =>
+      currentName
+        ? `Đang xử lý ${done}/${total} tệp (${currentName})...`
+        : `Đang xử lý ${done}/${total} tệp...`,
+    deterministicFolderPrompt: (folderName) => `Gợi ý thư mục phù hợp: "${folderName}"`,
+    deterministicFolderApplyButton: 'Chọn thư mục này',
+    vyFolderButton: 'Nhờ Vy gợi ý thư mục',
+    vyFolderSuggestingButton: 'Vy đang gợi ý...',
+    vyFolderBadge: 'Vy đề xuất',
+    vyFolderFallbackBadge: 'Gợi ý nhanh',
+    vyFolderApplyButton: 'Áp dụng thư mục',
+    vyFolderApplyingButton: 'Đang chuyển...',
+    vyFolderScopeNote: (count, sourceTitle) =>
+      `Áp dụng cho toàn bộ ${count} hợp đồng đã lưu (dựa trên "${sourceTitle}").`,
+    vyFolderAppliedToast: (folderName) => `Đã chuyển các hợp đồng đã lưu vào thư mục "${folderName}".`,
+    vyFolderBlockedToast: 'AI đang tắt hoặc hết hạn mức. Bạn vẫn có thể chọn thư mục trực tiếp ở trên.',
     summaryTitle: (archived, total) => `Đã lưu ${archived}/${total} hợp đồng vào Kho hợp đồng`,
     summaryHint: 'Hợp đồng đã sẵn sàng để tìm kiếm và theo dõi gia hạn.',
     vyExtractButton: 'Nhờ Vy trích xuất ngày hết hạn & nghĩa vụ',
@@ -161,6 +205,7 @@ const COPY: Record<CopyLocale, BulkArchiveCopy> = {
     submitDoneLabel: 'All archived',
     statusLabels: {
       queued: 'Queued',
+      importing_drive: 'Importing from Drive',
       uploading: 'Uploading',
       archived: 'Archived',
       error: 'Error',
@@ -177,6 +222,23 @@ const COPY: Record<CopyLocale, BulkArchiveCopy> = {
     rejectionNotPdf: (name) => `${name}: only PDF files (.pdf) are supported.`,
     rejectionTooLarge: (name) => `${name}: exceeds the 10 MB per-file limit.`,
     rejectionBatchLimit: (name, max) => `${name}: exceeds the ${max}-file batch limit.`,
+    rejectionDuplicateDrive: (name) => `${name}: this Google Drive file is already in the queue.`,
+    progressStatus: (done, total, currentName) =>
+      currentName
+        ? `Processing ${done}/${total} files (${currentName})...`
+        : `Processing ${done}/${total} files...`,
+    deterministicFolderPrompt: (folderName) => `Suggested folder match: "${folderName}"`,
+    deterministicFolderApplyButton: 'Select folder',
+    vyFolderButton: 'Suggest folder with Vy',
+    vyFolderSuggestingButton: 'Vy suggesting...',
+    vyFolderBadge: 'Vy suggestion',
+    vyFolderFallbackBadge: 'Quick match',
+    vyFolderApplyButton: 'Apply folder',
+    vyFolderApplyingButton: 'Moving...',
+    vyFolderScopeNote: (count, sourceTitle) =>
+      `Applies to all ${count} archived contracts (based on "${sourceTitle}").`,
+    vyFolderAppliedToast: (folderName) => `Moved archived contracts into "${folderName}".`,
+    vyFolderBlockedToast: 'AI is off or budget is spent. You can still pick a folder directly above.',
     summaryTitle: (archived, total) => `Archived ${archived}/${total} contracts into Contract Vault`,
     summaryHint: 'Your contracts are searchable and ready for renewal tracking.',
     vyExtractButton: 'Extract expiry & obligations with Vy',
@@ -203,6 +265,7 @@ function statusBadgeVariant(status: BulkArchiveFileStatus): 'default' | 'seconda
   switch (status) {
     case 'archived':
       return 'default';
+    case 'importing_drive':
     case 'uploading':
       return 'secondary';
     case 'error':
@@ -220,6 +283,8 @@ function formatRejectionMessage(item: BulkArchiveRejectedFile, copy: BulkArchive
       return copy.rejectionTooLarge(item.fileName);
     case 'batch_limit':
       return copy.rejectionBatchLimit(item.fileName, BULK_ARCHIVE_MAX_FILES);
+    case 'duplicate_drive':
+      return copy.rejectionDuplicateDrive(item.fileName);
   }
 }
 
@@ -241,6 +306,7 @@ export function BulkArchiveExternalDialog({
   onOpenEnvelope,
 }: BulkArchiveExternalDialogProps) {
   const locale = useLocale();
+  const tSign = useTranslations('sign');
   const lang: CopyLocale = locale.startsWith('en') ? 'en' : 'vi';
   const copy = COPY[lang];
   const live = useLive();
@@ -253,15 +319,46 @@ export function BulkArchiveExternalDialog({
     notes: '',
   }));
   const [rejectedFiles, setRejectedFiles] = useState<BulkArchiveRejectedFile[]>([]);
+  const [driveError, setDriveError] = useState<string | null>(null);
   const [isDragOver, setIsDragOver] = useState(false);
+  const [isPickingDrive, setIsPickingDrive] = useState(false);
   const [isArchiving, setIsArchiving] = useState(false);
   const [retryingId, setRetryingId] = useState<string | null>(null);
   const [isExtracting, setIsExtracting] = useState(false);
   const [hasRunExtraction, setHasRunExtraction] = useState(false);
+  const [isSuggestingFolder, setIsSuggestingFolder] = useState(false);
+  const [isApplyingFolder, setIsApplyingFolder] = useState(false);
+  const [vyFolderSuggestion, setVyFolderSuggestion] = useState<
+    (SignFolderSuggestResult & { sourceTitle: string }) | null
+  >(null);
+
+  const itemsRef = useRef<BulkArchiveQueueItem[]>(items);
+  itemsRef.current = items;
+  const defaultsRef = useRef<BulkArchiveBatchDefaults>(defaults);
+  defaultsRef.current = defaults;
 
   const pendingCount = items.filter((item) => item.status === 'queued' || item.status === 'error').length;
-  const archivedCount = items.filter((item) => item.status === 'archived').length;
-  const isBusy = isArchiving || retryingId !== null || isExtracting;
+  const archivedItems = items.filter((item) => item.status === 'archived' && item.envelopeId);
+  const archivedCount = archivedItems.length;
+  const processedCount = items.filter((item) => item.status === 'archived' || item.status === 'error').length;
+  const activeItem = items.find((item) => item.status === 'importing_drive' || item.status === 'uploading') ?? null;
+  const isBusy =
+    isPickingDrive || isArchiving || retryingId !== null || isExtracting || isSuggestingFolder || isApplyingFolder;
+
+  const deterministicFolderSuggestion = useMemo(() => {
+    if (items.length === 0 || folders.length === 0 || defaults.folderId) return null;
+    const first = items[0];
+    if (!first) return null;
+    const suggestion = buildClientDeterministicFolderSuggestion(
+      { title: first.title || first.fileName, sourceKind: 'external_archived' },
+      folders,
+      lang,
+    );
+    return suggestion.folderId ? suggestion : null;
+  }, [items, folders, defaults.folderId, lang]);
+
+  const formatBulkError = (err: unknown): string =>
+    isGoogleNotConnectedError(err) ? tSign('driveImportNotConnected') : errorMessage(err);
 
   const patchItem = (id: string, patch: Partial<BulkArchiveQueueItem>) => {
     setItems((prev) => prev.map((entry) => (entry.id === id ? { ...entry, ...patch } : entry)));
@@ -270,9 +367,28 @@ export function BulkArchiveExternalDialog({
   const enqueueFiles = (fileList: FileList | readonly File[] | null) => {
     if (!fileList || fileList.length === 0) return;
     const incoming = Array.from(fileList);
-    const { nextItems, rejected } = validateAndEnqueueBulkArchiveFiles(items, incoming, defaults.signedDate);
+    const { nextItems, rejected } = validateAndEnqueueBulkArchiveFiles(
+      itemsRef.current,
+      incoming,
+      defaultsRef.current.signedDate,
+    );
+    itemsRef.current = nextItems;
     setItems(nextItems);
     setRejectedFiles(rejected);
+    setDriveError(null);
+  };
+
+  const handleDrivePicked = (pickedFiles: GooglePickedDriveFile[]) => {
+    if (pickedFiles.length === 0) return;
+    const { nextItems, rejected } = validateAndEnqueueDriveArchiveFiles(
+      itemsRef.current,
+      pickedFiles,
+      defaultsRef.current.signedDate,
+    );
+    itemsRef.current = nextItems;
+    setItems(nextItems);
+    setRejectedFiles(rejected);
+    setDriveError(null);
   };
 
   const handleFileInputChange = (event: ChangeEvent<HTMLInputElement>) => {
@@ -316,6 +432,7 @@ export function BulkArchiveExternalDialog({
 
     setIsArchiving(true);
     setRejectedFiles([]);
+    setDriveError(null);
     const snapshot = [...items];
 
     try {
@@ -323,8 +440,9 @@ export function BulkArchiveExternalDialog({
         items: snapshot,
         defaults,
         uploadPdf: (file) => uploadSignPdf(file, orgSlug),
+        importFromDrive: (driveFileId) => importSignFromGoogleDrive(driveFileId),
         archiveExternal: (payload) => signApi.archiveExternalEnvelope(payload),
-        formatError: errorMessage,
+        formatError: formatBulkError,
         onUpdate: (id, patch) => {
           if (live.current) patchItem(id, patch);
         },
@@ -348,13 +466,15 @@ export function BulkArchiveExternalDialog({
   const handleRetryItem = async (item: BulkArchiveQueueItem) => {
     if (isBusy || item.status !== 'error') return;
     setRetryingId(item.id);
+    setDriveError(null);
     try {
       const outcome = await archiveSingleBulkItem({
         item,
         defaults,
         uploadPdf: (file) => uploadSignPdf(file, orgSlug),
+        importFromDrive: (driveFileId) => importSignFromGoogleDrive(driveFileId),
         archiveExternal: (payload) => signApi.archiveExternalEnvelope(payload),
-        formatError: errorMessage,
+        formatError: formatBulkError,
         onUpdate: (id, patch) => {
           if (live.current) patchItem(id, patch);
         },
@@ -366,6 +486,72 @@ export function BulkArchiveExternalDialog({
       }
     } finally {
       if (live.current) setRetryingId(null);
+    }
+  };
+
+  const handleVyFolderSuggest = async () => {
+    const firstArchived = archivedItems[0];
+    if (isBusy || !firstArchived?.envelopeId) return;
+    const sourceTitle = firstArchived.title.trim() || firstArchived.fileName;
+    setIsSuggestingFolder(true);
+    try {
+      const result = await signApi.suggestFolder({
+        envelopeId: firstArchived.envelopeId,
+        language: lang,
+      });
+      if (!live.current) return;
+      setVyFolderSuggestion({ ...result, sourceTitle });
+      if (result.ai === 'off' || result.ai === 'budget') {
+        toast(copy.vyFolderBlockedToast, 'error');
+      }
+    } catch (err) {
+      if (live.current) toast(errorMessage(err), 'error');
+    } finally {
+      if (live.current) setIsSuggestingFolder(false);
+    }
+  };
+
+  const handleApplyVyFolderSuggestion = async () => {
+    if (isBusy || !vyFolderSuggestion) return;
+    setIsApplyingFolder(true);
+    let anyChanged = false;
+    try {
+      let targetFolderId = vyFolderSuggestion.folderId;
+      let targetFolderName = vyFolderSuggestion.suggestedName.trim();
+      if (!targetFolderId) {
+        if (!targetFolderName) return;
+        const created = await signApi.createFolder({ name: targetFolderName });
+        anyChanged = true;
+        targetFolderId = created.id;
+        targetFolderName = created.name;
+        if (live.current) {
+          setVyFolderSuggestion((prev) =>
+            prev ? { ...prev, folderId: created.id, suggestedName: created.name } : prev,
+          );
+          setDefaults((prev) => ({ ...prev, folderId: created.id }));
+        }
+      } else {
+        const matched = folders.find((f) => f.id === targetFolderId);
+        if (matched) targetFolderName = matched.name;
+        if (live.current) {
+          setDefaults((prev) => ({ ...prev, folderId: targetFolderId ?? '' }));
+        }
+      }
+      for (const item of archivedItems) {
+        if (!live.current || !item.envelopeId) break;
+        await signApi.setEnvelopeFolder({ envelopeId: item.envelopeId, folderId: targetFolderId });
+        anyChanged = true;
+      }
+      if (!live.current) return;
+      setVyFolderSuggestion(null);
+      toast(copy.vyFolderAppliedToast(targetFolderName), 'success');
+    } catch (err) {
+      if (live.current) toast(errorMessage(err), 'error');
+    } finally {
+      if (anyChanged) {
+        await invalidateVaultQueries();
+      }
+      if (live.current) setIsApplyingFolder(false);
     }
   };
 
@@ -382,6 +568,10 @@ export function BulkArchiveExternalDialog({
         },
         extractPdfText: async (file) => {
           const bytes = new Uint8Array(await file.arrayBuffer());
+          return extractPdfPagesText(bytes);
+        },
+        extractDrivePdfText: async (importedFileId) => {
+          const bytes = await downloadSignPdfBytes(importedFileId);
           return extractPdfPagesText(bytes);
         },
         extractObligations: (envelopeId, pages) => signApi.extractObligations(envelopeId, pages),
@@ -447,28 +637,52 @@ export function BulkArchiveExternalDialog({
             onChange={handleFileInputChange}
             data-testid="sign-bulk-archive-file-input"
           />
-          <Button
-            type="button"
-            variant="outline"
-            className="min-h-11 sm:min-h-9"
-            disabled={isBusy || items.length >= BULK_ARCHIVE_MAX_FILES}
-            onClick={() => fileInputRef.current?.click()}
-            data-testid="sign-bulk-archive-choose-files-btn"
-          >
-            {copy.chooseFilesButton}
-          </Button>
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              className="min-h-11 sm:min-h-9"
+              disabled={isBusy || items.length >= BULK_ARCHIVE_MAX_FILES}
+              onClick={() => fileInputRef.current?.click()}
+              data-testid="sign-bulk-archive-choose-files-btn"
+            >
+              {copy.chooseFilesButton}
+            </Button>
+            <GoogleDriveMultiPickButton
+              disabled={isBusy || items.length >= BULK_ARCHIVE_MAX_FILES}
+              onPicked={handleDrivePicked}
+              onError={(message) => setDriveError(message)}
+              onBusyChange={setIsPickingDrive}
+            />
+          </div>
         </div>
+
+        {driveError ? (
+          <Alert variant="destructive" data-testid="sign-bulk-archive-drive-alert">
+            <AlertDescription className="text-xs [overflow-wrap:anywhere]">{driveError}</AlertDescription>
+          </Alert>
+        ) : null}
 
         {rejectedFiles.length > 0 ? (
           <Alert variant="destructive" data-testid="sign-bulk-archive-validation-alert">
             <AlertDescription>
-              <ul className="list-disc space-y-1 pl-4 text-xs">
+              <ul className="list-disc space-y-1 pl-4 text-xs [overflow-wrap:anywhere]">
                 {rejectedFiles.map((rej, idx) => (
                   <li key={`${rej.fileName}-${idx}`}>{formatRejectionMessage(rej, copy)}</li>
                 ))}
               </ul>
             </AlertDescription>
           </Alert>
+        ) : null}
+
+        {isArchiving && items.length > 0 ? (
+          <div
+            role="status"
+            data-testid="sign-bulk-archive-progress"
+            className="rounded-lg border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground [overflow-wrap:anywhere]"
+          >
+            {copy.progressStatus(processedCount, items.length, activeItem?.fileName ?? null)}
+          </div>
         ) : null}
 
         <div className="space-y-2 rounded-lg border border-border bg-card p-3">
@@ -523,6 +737,32 @@ export function BulkArchiveExternalDialog({
                     </NativeSelectOption>
                   ))}
                 </NativeSelect>
+                {deterministicFolderSuggestion?.folderId ? (
+                  <div
+                    data-testid="sign-bulk-archive-deterministic-folder-chip"
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted/30 px-2.5 py-1.5 text-xs"
+                  >
+                    <span className="min-w-0 flex-1 text-muted-foreground [overflow-wrap:anywhere]">
+                      {copy.deterministicFolderPrompt(deterministicFolderSuggestion.suggestedName)}
+                    </span>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="min-h-11 shrink-0 sm:min-h-8"
+                      disabled={isBusy}
+                      onClick={() =>
+                        setDefaults((prev) => ({
+                          ...prev,
+                          folderId: deterministicFolderSuggestion.folderId ?? '',
+                        }))
+                      }
+                      data-testid="sign-bulk-archive-apply-deterministic-folder-btn"
+                    >
+                      {copy.deterministicFolderApplyButton}
+                    </Button>
+                  </div>
+                ) : null}
               </div>
             ) : null}
           </div>
@@ -563,6 +803,18 @@ export function BulkArchiveExternalDialog({
               >
                 {isExtracting ? copy.vyExtractingButton : copy.vyExtractButton}
               </AiActionButton>
+              <AiActionButton
+                aiModule="sign"
+                type="button"
+                variant="outline"
+                className="min-h-11 sm:min-h-9"
+                loading={isSuggestingFolder}
+                disabled={isBusy}
+                onClick={() => void handleVyFolderSuggest()}
+                data-testid="sign-bulk-archive-vy-folder-btn"
+              >
+                {isSuggestingFolder ? copy.vyFolderSuggestingButton : copy.vyFolderButton}
+              </AiActionButton>
               {onOpenRenewalRadar ? (
                 <Button
                   type="button"
@@ -576,6 +828,41 @@ export function BulkArchiveExternalDialog({
                 </Button>
               ) : null}
             </div>
+            {vyFolderSuggestion ? (
+              <div
+                data-testid="sign-bulk-archive-vy-folder-card"
+                className="space-y-2 rounded-md border border-border bg-card p-2.5 text-xs"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                    <Badge variant={vyFolderSuggestion.proposedByAi ? 'outline' : 'secondary'}>
+                      {vyFolderSuggestion.proposedByAi ? copy.vyFolderBadge : copy.vyFolderFallbackBadge}
+                    </Badge>
+                    <span className="font-medium text-foreground [overflow-wrap:anywhere]">
+                      {vyFolderSuggestion.suggestedName}
+                    </span>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    loading={isApplyingFolder}
+                    disabled={isBusy}
+                    className="min-h-11 shrink-0 sm:min-h-8"
+                    onClick={() => void handleApplyVyFolderSuggestion()}
+                    data-testid="sign-bulk-archive-apply-vy-folder-btn"
+                  >
+                    {isApplyingFolder ? copy.vyFolderApplyingButton : copy.vyFolderApplyButton}
+                  </Button>
+                </div>
+                {vyFolderSuggestion.reason ? (
+                  <p className="text-muted-foreground [overflow-wrap:anywhere]">{vyFolderSuggestion.reason}</p>
+                ) : null}
+                <p className="text-muted-foreground [overflow-wrap:anywhere]">
+                  {copy.vyFolderScopeNote(archivedCount, vyFolderSuggestion.sourceTitle)}
+                </p>
+              </div>
+            ) : null}
             <p className="text-xs text-muted-foreground">{copy.vyApprovalNote}</p>
             {hasRunExtraction ? (
               <p className="sr-only" role="status">
@@ -594,7 +881,9 @@ export function BulkArchiveExternalDialog({
             </div>
             <div className="max-h-[40vh] space-y-2 overflow-y-auto pr-0.5" data-testid="sign-bulk-archive-queue">
               {items.map((item) => {
-                const rowLocked = isBusy || item.status === 'archived' || item.status === 'uploading';
+                const rowLocked =
+                  isBusy || item.status === 'archived' || item.status === 'uploading' || item.status === 'importing_drive';
+                const isDriveItem = item.source === 'drive' || (item.file === null && Boolean(item.driveFileId));
                 const extractLabel = copy.extractLabels[item.extractStatus];
                 const extractedDetail =
                   item.extractStatus === 'extracted'
@@ -609,10 +898,19 @@ export function BulkArchiveExternalDialog({
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="min-w-0 flex-1">
-                        <p className="truncate text-xs font-medium text-foreground">
-                          {item.fileName}
-                        </p>
-                        <p className="text-xs text-muted-foreground">{formatFileSizeKbMb(item.sizeBytes)}</p>
+                        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                          <p className="min-w-0 text-xs font-medium text-foreground [overflow-wrap:anywhere]">
+                            {item.fileName}
+                          </p>
+                          {isDriveItem ? (
+                            <Badge variant="outline" data-testid="sign-bulk-archive-drive-badge">
+                              {tSign('driveImportBadge')}
+                            </Badge>
+                          ) : null}
+                        </div>
+                        {item.sizeBytes > 0 ? (
+                          <p className="text-xs text-muted-foreground">{formatFileSizeKbMb(item.sizeBytes)}</p>
+                        ) : null}
                       </div>
                       <div className="flex shrink-0 flex-wrap items-center gap-1.5">
                         <Badge variant={statusBadgeVariant(item.status)} data-testid="sign-bulk-archive-status-badge">
@@ -667,7 +965,7 @@ export function BulkArchiveExternalDialog({
 
                     {item.status === 'error' ? (
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <p className="min-w-0 flex-1 text-xs text-destructive" role="alert">
+                        <p className="min-w-0 flex-1 text-xs text-destructive [overflow-wrap:anywhere]" role="alert">
                           {item.errorMessage}
                         </p>
                         <Button

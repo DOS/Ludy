@@ -2230,11 +2230,15 @@ export function createHttpApp(deps: HttpDeps) {
       signupPolicy: config.AUTH_SIGNUP_POLICY,
       // Channels the app may offer to connect without a platform account (ADR-0025).
       // OAuth providers only with a credential key: their tokens could not be sealed otherwise.
-      // Bank feeds (ADR-0039): which providers this deployment offers; none hides the feature.
+      // Bank feeds (ADR-0039, Wave 26-2 #12947): which providers this deployment offers; none hides the feature.
       bankFeeds: {
         sandbox: Boolean(deps.channels?.bankFeedSandbox),
         tingee: Boolean(deps.channels?.bankFeedHosted && Object.hasOwn(deps.channels.bankFeedHosted, 'bank_tingee')),
         sepay: Boolean(deps.channels?.bankFeedHosted && Object.hasOwn(deps.channels.bankFeedHosted, 'bank_sepay')),
+        wise: Boolean(deps.channels?.bankFeedHosted && Object.hasOwn(deps.channels.bankFeedHosted, 'bank_wise')),
+        stripe: Boolean(deps.channels?.bankFeedHosted && Object.hasOwn(deps.channels.bankFeedHosted, 'bank_stripe')),
+        plaid: Boolean(deps.channels?.bankFeedHosted && Object.hasOwn(deps.channels.bankFeedHosted, 'bank_plaid')),
+        gocardless: Boolean(deps.channels?.bankFeedHosted && Object.hasOwn(deps.channels.bankFeedHosted, 'bank_gocardless')),
       },
       // Ad platforms (ADR-0040): which this deployment offers; none leaves the Ads screen with nothing to connect.
       ads: { sandbox: Object.hasOwn(deps.channels?.adsPlatforms ?? {}, 'sandbox_ads') },

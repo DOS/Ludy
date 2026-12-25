@@ -120,6 +120,7 @@ describe('module screens against the router (#1652)', () => {
       '/-/wiki',
       '/-/wiki/$token',
       '/-/work-order',
+      '/bank-feed/oauth/$provider/callback',
       '/calendar/oauth/$provider/callback',
       '/careers/$orgSlug',
       '/channels/oauth/$provider/callback',

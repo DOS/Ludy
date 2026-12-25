@@ -17,14 +17,14 @@ import {
   type TbSupportingRollForwardOut,
   type WebChatWidgetView,
 } from '@ludy/kernel-contract';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { implement, ORPCError } from '@orpc/server';
 import { RPCHandler } from '@orpc/server/fetch';
 import { ResponseHeadersPlugin } from '@orpc/server/plugins';
 import type { Db } from '@ludy/db';
 import { EXTRACT_LIMITS, encodePdfTransformInput, type ExtractClient } from '@ludy/extract-contract';
 import { CALENDAR_OAUTH_PROVIDERS, DEFAULT_TIME_ZONE, MARKETPLACE_PLATFORM_KEYS, MARKETPLACE_PUSH_ADAPTERS, PARTY_SEARCH_LIMIT, PROJECT_PORTAL_PAGE_PREFIX, addTodoLocalDays, lintEmailCampaignContent, marketplaceHookAddress, marketplaceHookBaseUsable, MEETING_PLATFORM_CONNECT_PROVIDERS, canReadEventsWith, meetingPlatformBinding, COWORKER_ROSTER as COWORKERS, OAUTH_MAX_ACCOUNTS_PER_GRANT, calendarBinding, contract, isAdProviderId, isAdWriteProviderId, isOAuthMultiAccountProvider, shippingCarrierLabel, shippingCarrierProvider, vietnamToday, zEmailSegmentFilter, zonedDate, type OrderShipmentView, type ShippingCarrierConfigView } from '@ludy/kernel-contract';
-import { SepayError, TingeeError, sandboxBankFeed, type BankFeedProvider } from '@ludy/bank-feed';
+import { BankFeedError, SepayError, TingeeError, gocardlessBankFeed, plaidBankFeed, sandboxBankFeed, type BankFeedProvider } from '@ludy/bank-feed';
 import { sepayConnectionKey } from './bank-feed-sepay-key.ts';
 import { GithubError, type BitbucketClient, type GithubClient, type GitlabClient } from '@ludy/github';
 import { githubHookKeyHash, githubOAuthStateDigest } from './projects-github-webhook.ts';
@@ -893,6 +893,33 @@ function sepayConnectError(error: unknown): DomainError {
   }
 }
 
+function globalBankFeedConnectError(providerLabel: string, error: unknown): DomainError {
+  if (!(error instanceof BankFeedError)) {
+    return new DomainError('BANK_FEED_UPSTREAM', 503, `Không gọi được ${providerLabel} lúc này; hãy thử lại sau`);
+  }
+  switch (error.kind) {
+    case 'credentials':
+      return new DomainError('BANK_FEED_CREDENTIALS', 422, `${providerLabel} không chấp nhận thông tin kết nối này; hãy kiểm tra lại quyền chỉ đọc và thử lại`);
+    case 'config':
+      return new DomainError('BANK_FEED_CONFIG', 422, `Thông tin kết nối ${providerLabel} chưa hợp lệ hoặc chưa được cấu hình`);
+    case 'rate_limited':
+      return new DomainError('BANK_FEED_RATE_LIMITED', 429, `${providerLabel} báo gọi quá nhanh; hãy thử lại sau ít phút`);
+    default:
+      return new DomainError('BANK_FEED_UPSTREAM', 503, `Không gọi được ${providerLabel} lúc này; hãy thử lại sau`);
+  }
+}
+
+// Prefix GoCardless requisition ids stored in oauth_state.code_verifier so every value fits the 43..128 char verifier constraint.
+const GOCARDLESS_VERIFIER_PREFIX = 'gocardless-requisition-id-0000000000-';
+const encodeGocardlessVerifier = (requisitionId: string): string => {
+  if (requisitionId.length < 6 || requisitionId.length > 91) {
+    throw new DomainError('BANK_FEED_UPSTREAM', 503, 'GoCardless trả về mã kết nối không hợp lệ; hãy thử lại sau');
+  }
+  return `${GOCARDLESS_VERIFIER_PREFIX}${requisitionId}`;
+};
+const decodeGocardlessVerifier = (verifier: string | null): string | null =>
+  verifier !== null && verifier.startsWith(GOCARDLESS_VERIFIER_PREFIX) ? verifier.slice(GOCARDLESS_VERIFIER_PREFIX.length) : null;
+
 export interface RpcContext {
   user: AuthUser;
   orgSlug: string | null;
@@ -1613,6 +1640,9 @@ export function createRpcHandler(
   // The same for SePay, which allows 3 calls a second per address: connecting makes one read call, so an org may try a few times a minute and the whole deployment a few more.
   const sepayConnectsPerOrg = new RateLimiter({ perMinute: 5, ...connectClock });
   const sepayConnectsAll = new RateLimiter({ perMinute: 30, maxKeys: 1, ...connectClock });
+  // Global Open Banking (Wise, Stripe, Plaid, GoCardless) connect & OAuth start/complete rate limits (#12947).
+  const globalBankConnectsPerOrg = new RateLimiter({ perMinute: 10, ...connectClock });
+  const globalBankConnectsAll = new RateLimiter({ perMinute: 60, maxKeys: 1, ...connectClock });
   // Per-org and deployment-wide rate limits on live outbound BYO email provider health checks (#11940).
   const emailProviderTestsPerOrg = new RateLimiter({ perMinute: 10, ...connectClock });
   const emailProviderTestsAll = new RateLimiter({ perMinute: 60, maxKeys: 1, ...connectClock });
@@ -10266,6 +10296,23 @@ export function createRpcHandler(
         inFinance(context, (orgId, actor) => runtime.query('finance.ad_invoice.posting_status', input, { actor, orgId })),
       ),
     },
+    financePeriodReview: {
+      summary: os.financePeriodReview.summary.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.period_review.summary', input, { actor, orgId })),
+      ),
+      queryCreate: os.financePeriodReview.queryCreate.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.period_review.query_create', input, { actor, orgId })),
+      ),
+      queryReply: os.financePeriodReview.queryReply.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.period_review.query_reply', input, { actor, orgId })),
+      ),
+      queryResolve: os.financePeriodReview.queryResolve.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.period_review.query_resolve', input, { actor, orgId })),
+      ),
+      signoffSet: os.financePeriodReview.signoffSet.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.period_review.signoff_set', input, { actor, orgId })),
+      ),
+    },
     financeDocumentRequests: {
       create: os.financeDocumentRequests.create.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.execute('finance.document_request.create', input, { actor, orgId })),
@@ -13489,6 +13536,271 @@ export function createRpcHandler(
             orgId,
             input,
           );
+        }),
+      ),
+      // Connects a Wise Business read-only API token (Wave 26-2, #12947).
+      connectWise: os.bankFeeds.connectWise.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
+          if (role !== 'owner' && role !== 'admin') throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới kết nối được nguồn giao dịch ngân hàng');
+          if (!hasFreshMfa(actor)) {
+            throw new DomainError('STEP_UP_REQUIRED', 403, 'Cần xác thực hai lớp (MFA) trong 5 phút gần nhất để kết nối Wise Business');
+          }
+          const hosted = channels?.bankFeedHosted;
+          if (!channels || !hosted || !Object.hasOwn(hosted, 'bank_wise')) throw new DomainError('BANK_FEED_WISE_DISABLED', 404, 'Nguồn giao dịch Wise Business chưa được bật trên máy chủ này');
+          if (channels.broker.id === 'none') throw new DomainError('BROKER_NOT_CONFIGURED', 503, 'Chưa cấu hình khóa mã hóa thông tin kết nối (CREDENTIAL_KEY)');
+          const own = globalBankConnectsPerOrg.take(orgId);
+          const ticket = own.allowed ? [globalBankConnectsAll.take('all')].find((t) => !t.allowed) : own;
+          if (ticket) throw new DomainError('RATE_LIMITED', 429, 'Đã thử kết nối ngân hàng nhiều lần trong phút này, hãy đợi một lát rồi thử lại', { retryAfterSeconds: ticket.retryAfterSeconds });
+          const provider = hosted.bank_wise as BankFeedProvider;
+          const secret = JSON.stringify({ apiToken: input.apiToken });
+          const listed = await provider.accounts(secret).catch((error: unknown) => {
+            throw globalBankFeedConnectError('Wise Business', error);
+          });
+          const wiseProfileId = listed[0]?.externalAccountId.split(':')[0] ?? '';
+          if (!wiseProfileId) throw new DomainError('BANK_FEED_WISE_NO_ACCOUNT', 422, 'Mã API Wise này chưa có số dư tiền tệ nào đang hoạt động');
+          const externalAccountId = `wise-${wiseProfileId}`;
+          const sealed = channels.broker.seal(secret, { orgId, provider: provider.id, externalAccountId });
+          const command: ChannelConnectInput = {
+            provider: provider.id,
+            externalAccountId,
+            displayName: input.displayName ?? 'Wise Business',
+            scopes: [],
+            expiresAt: null,
+            credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') },
+          };
+          const { connectionId } = await runtime.execute<{ connectionId: string }>('kernel.channel.connect', command, { actor, orgId });
+          return { connectionId };
+        }),
+      ),
+      // Connects a Stripe restricted read-only key (rk_live_ or rk_test_; Wave 26-2, #12947).
+      connectStripe: os.bankFeeds.connectStripe.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
+          if (role !== 'owner' && role !== 'admin') throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới kết nối được nguồn giao dịch ngân hàng');
+          if (!hasFreshMfa(actor)) {
+            throw new DomainError('STEP_UP_REQUIRED', 403, 'Cần xác thực hai lớp (MFA) trong 5 phút gần nhất để kết nối Stripe');
+          }
+          const hosted = channels?.bankFeedHosted;
+          if (!channels || !hosted || !Object.hasOwn(hosted, 'bank_stripe')) throw new DomainError('BANK_FEED_STRIPE_DISABLED', 404, 'Nguồn giao dịch Stripe chưa được bật trên máy chủ này');
+          if (channels.broker.id === 'none') throw new DomainError('BROKER_NOT_CONFIGURED', 503, 'Chưa cấu hình khóa mã hóa thông tin kết nối (CREDENTIAL_KEY)');
+          const own = globalBankConnectsPerOrg.take(orgId);
+          const ticket = own.allowed ? [globalBankConnectsAll.take('all')].find((t) => !t.allowed) : own;
+          if (ticket) throw new DomainError('RATE_LIMITED', 429, 'Đã thử kết nối ngân hàng nhiều lần trong phút này, hãy đợi một lát rồi thử lại', { retryAfterSeconds: ticket.retryAfterSeconds });
+          const provider = hosted.bank_stripe as BankFeedProvider;
+          const secret = JSON.stringify({ apiToken: input.apiToken });
+          try {
+            await (provider.check ? provider.check(secret) : provider.accounts(secret));
+          } catch (error) {
+            throw globalBankFeedConnectError('Stripe', error);
+          }
+          const stripeMode = input.apiToken.startsWith('rk_live_') ? 'live' : 'test';
+          const externalAccountId = `stripe-${stripeMode}-${createHash('sha256').update(input.apiToken).digest('hex').slice(0, 16)}`;
+          const sealed = channels.broker.seal(secret, { orgId, provider: provider.id, externalAccountId });
+          const command: ChannelConnectInput = {
+            provider: provider.id,
+            externalAccountId,
+            displayName: input.displayName ?? 'Stripe',
+            scopes: [],
+            expiresAt: null,
+            credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') },
+          };
+          const { connectionId } = await runtime.execute<{ connectionId: string }>('kernel.channel.connect', command, { actor, orgId });
+          return { connectionId };
+        }),
+      ),
+      // Starts a strictly read-only Plaid Link session with one-time CSRF state bound to org + user (Wave 26-2, #12947).
+      plaidLinkStart: os.bankFeeds.plaidLinkStart.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
+          if (role !== 'owner' && role !== 'admin') throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới kết nối được nguồn giao dịch ngân hàng');
+          if (!hasFreshMfa(actor)) {
+            throw new DomainError('STEP_UP_REQUIRED', 403, 'Cần xác thực hai lớp (MFA) trong 5 phút gần nhất để kết nối Plaid');
+          }
+          const hosted = channels?.bankFeedHosted;
+          if (!channels || !hosted || !Object.hasOwn(hosted, 'bank_plaid')) throw new DomainError('BANK_FEED_PLAID_DISABLED', 404, 'Nguồn giao dịch Plaid chưa được bật trên máy chủ này');
+          if (channels.broker.id === 'none') throw new DomainError('BROKER_NOT_CONFIGURED', 503, 'Chưa cấu hình khóa mã hóa thông tin kết nối (CREDENTIAL_KEY)');
+          const own = globalBankConnectsPerOrg.take(orgId);
+          const ticket = own.allowed ? [globalBankConnectsAll.take('all')].find((t) => !t.allowed) : own;
+          if (ticket) throw new DomainError('RATE_LIMITED', 429, 'Đã thử kết nối ngân hàng nhiều lần trong phút này, hãy đợi một lát rồi thử lại', { retryAfterSeconds: ticket.retryAfterSeconds });
+          const provider = hosted.bank_plaid as ReturnType<typeof plaidBankFeed>;
+          const attempt = newOAuthAttempt(false);
+          const begun = await runtime.execute<{ attemptId: string; expiresAt: string }>(
+            'kernel.channel.oauth_begin',
+            { provider: 'bank_plaid', stateHash: attempt.stateHash, codeVerifier: null },
+            { actor, orgId },
+          );
+          const created = await provider
+            .createLinkToken({
+              clientUserId: orgId,
+              clientName: 'Ludy',
+              countryCodes: input.countryCodes,
+              ...(input.clientId && input.secret ? { clientId: input.clientId, secret: input.secret } : {}),
+            })
+            .catch((error: unknown) => {
+              throw globalBankFeedConnectError('Plaid', error);
+            });
+          return { linkToken: created.linkToken, state: attempt.state, expiresAt: begun.expiresAt };
+        }),
+      ),
+      // Completes a read-only Plaid Link session: consumes one-time CSRF state, exchanges public_token, and seals access_token.
+      plaidLinkComplete: os.bankFeeds.plaidLinkComplete.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
+          if (role !== 'owner' && role !== 'admin') throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới kết nối được nguồn giao dịch ngân hàng');
+          if (!hasFreshMfa(actor)) {
+            throw new DomainError('STEP_UP_REQUIRED', 403, 'Cần xác thực hai lớp (MFA) trong 5 phút gần nhất để kết nối Plaid');
+          }
+          const hosted = channels?.bankFeedHosted;
+          if (!channels || !hosted || !Object.hasOwn(hosted, 'bank_plaid')) throw new DomainError('BANK_FEED_PLAID_DISABLED', 404, 'Nguồn giao dịch Plaid chưa được bật trên máy chủ này');
+          if (channels.broker.id === 'none') throw new DomainError('BROKER_NOT_CONFIGURED', 503, 'Chưa cấu hình khóa mã hóa thông tin kết nối (CREDENTIAL_KEY)');
+          const own = globalBankConnectsPerOrg.take(orgId);
+          const ticket = own.allowed ? [globalBankConnectsAll.take('all')].find((t) => !t.allowed) : own;
+          if (ticket) throw new DomainError('RATE_LIMITED', 429, 'Đã thử kết nối ngân hàng nhiều lần trong phút này, hãy đợi một lát rồi thử lại', { retryAfterSeconds: ticket.retryAfterSeconds });
+          // Consume CSRF state BEFORE exchanging public_token so every state works at most once.
+          await runtime.execute<{ codeVerifier: string | null }>(
+            'kernel.channel.oauth_consume',
+            { provider: 'bank_plaid', stateHash: oauthStateHash(input.state) },
+            { actor, orgId },
+          );
+          const provider = hosted.bank_plaid as ReturnType<typeof plaidBankFeed>;
+          const exchanged = await provider
+            .exchangePublicToken({
+              publicToken: input.publicToken,
+              ...(input.clientId && input.secret ? { clientId: input.clientId, secret: input.secret } : {}),
+            })
+            .catch((error: unknown) => {
+              throw globalBankFeedConnectError('Plaid', error);
+            });
+          const secret = JSON.stringify({
+            accessToken: exchanged.accessToken,
+            ...(input.clientId && input.secret ? { clientId: input.clientId, secret: input.secret } : {}),
+          });
+          const sealed = channels.broker.seal(secret, { orgId, provider: provider.id, externalAccountId: exchanged.itemId });
+          const command: ChannelConnectInput = {
+            provider: provider.id,
+            externalAccountId: exchanged.itemId,
+            displayName: input.displayName ?? 'Plaid',
+            scopes: ['transactions'],
+            expiresAt: null,
+            credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') },
+          };
+          const { connectionId } = await runtime.execute<{ connectionId: string }>('kernel.channel.connect', command, { actor, orgId });
+          return { connectionId };
+        }),
+      ),
+      // Lists UK/EU Open Banking institutions available via GoCardless Bank Account Data.
+      gocardlessInstitutions: os.bankFeeds.gocardlessInstitutions.handler(({ context, input }) =>
+        inFinance(context, async (orgId) => {
+          const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
+          if (role !== 'owner' && role !== 'admin') throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới kết nối được nguồn giao dịch ngân hàng');
+          const hosted = channels?.bankFeedHosted;
+          if (!channels || !hosted || !Object.hasOwn(hosted, 'bank_gocardless')) throw new DomainError('BANK_FEED_GOCARDLESS_DISABLED', 404, 'Nguồn giao dịch GoCardless chưa được bật trên máy chủ này');
+          const own = globalBankConnectsPerOrg.take(orgId);
+          const ticket = own.allowed ? [globalBankConnectsAll.take('all')].find((t) => !t.allowed) : own;
+          if (ticket) throw new DomainError('RATE_LIMITED', 429, 'Đã thử kết nối ngân hàng nhiều lần trong phút này, hãy đợi một lát rồi thử lại', { retryAfterSeconds: ticket.retryAfterSeconds });
+          const provider = hosted.bank_gocardless as ReturnType<typeof gocardlessBankFeed>;
+          return provider
+            .listInstitutions(
+              input.country,
+              input.secretId && input.secretKey ? { secretId: input.secretId, secretKey: input.secretKey } : undefined,
+            )
+            .catch((error: unknown) => {
+              throw globalBankFeedConnectError('GoCardless', error);
+            });
+        }),
+      ),
+      // Starts a read-only GoCardless Bank Account Data OAuth requisition bound to a one-time CSRF state nonce.
+      gocardlessStart: os.bankFeeds.gocardlessStart.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
+          if (role !== 'owner' && role !== 'admin') throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới kết nối được nguồn giao dịch ngân hàng');
+          if (!hasFreshMfa(actor)) {
+            throw new DomainError('STEP_UP_REQUIRED', 403, 'Cần xác thực hai lớp (MFA) trong 5 phút gần nhất để kết nối GoCardless');
+          }
+          const hosted = channels?.bankFeedHosted;
+          if (!channels || !hosted || !Object.hasOwn(hosted, 'bank_gocardless')) throw new DomainError('BANK_FEED_GOCARDLESS_DISABLED', 404, 'Nguồn giao dịch GoCardless chưa được bật trên máy chủ này');
+          if (channels.broker.id === 'none') throw new DomainError('BROKER_NOT_CONFIGURED', 503, 'Chưa cấu hình khóa mã hóa thông tin kết nối (CREDENTIAL_KEY)');
+          const own = globalBankConnectsPerOrg.take(orgId);
+          const ticket = own.allowed ? [globalBankConnectsAll.take('all')].find((t) => !t.allowed) : own;
+          if (ticket) throw new DomainError('RATE_LIMITED', 429, 'Đã thử kết nối ngân hàng nhiều lần trong phút này, hãy đợi một lát rồi thử lại', { retryAfterSeconds: ticket.retryAfterSeconds });
+          const provider = hosted.bank_gocardless as ReturnType<typeof gocardlessBankFeed>;
+          const attempt = newOAuthAttempt(false);
+          const publicOrigin = (channels.publicUrl ?? '').replace(/\/+$/, '');
+          if (!publicOrigin) throw new DomainError('BANK_FEED_CONFIG', 503, 'Chưa cấu hình địa chỉ công khai (APP_URL) để hoàn tất OAuth GoCardless');
+          const redirectUri = `${publicOrigin}/bank-feed/oauth/bank_gocardless/callback?state=${encodeURIComponent(attempt.state)}`;
+          const created = await provider
+            .createRequisition({
+              redirectUri,
+              institutionId: input.institutionId,
+              reference: attempt.state,
+              ...(input.secretId && input.secretKey ? { secretId: input.secretId, secretKey: input.secretKey } : {}),
+            })
+            .catch((error: unknown) => {
+              throw globalBankFeedConnectError('GoCardless', error);
+            });
+          // Store server-bound requisitionId alongside CSRF stateHash so completion never trusts a client-supplied id.
+          const begun = await runtime.execute<{ attemptId: string; expiresAt: string }>(
+            'kernel.channel.oauth_begin',
+            { provider: 'bank_gocardless', stateHash: attempt.stateHash, codeVerifier: encodeGocardlessVerifier(created.requisitionId) },
+            { actor, orgId },
+          );
+          return { authorizeUrl: created.link, state: attempt.state, requisitionId: created.requisitionId, expiresAt: begun.expiresAt };
+        }),
+      ),
+      // Completes a GoCardless Bank Account Data OAuth callback: consumes CSRF state, verifies linked status, and seals requisition.
+      gocardlessComplete: os.bankFeeds.gocardlessComplete.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
+          if (role !== 'owner' && role !== 'admin') throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới kết nối được nguồn giao dịch ngân hàng');
+          if (!hasFreshMfa(actor)) {
+            throw new DomainError('STEP_UP_REQUIRED', 403, 'Cần xác thực hai lớp (MFA) trong 5 phút gần nhất để kết nối GoCardless');
+          }
+          const hosted = channels?.bankFeedHosted;
+          if (!channels || !hosted || !Object.hasOwn(hosted, 'bank_gocardless')) throw new DomainError('BANK_FEED_GOCARDLESS_DISABLED', 404, 'Nguồn giao dịch GoCardless chưa được bật trên máy chủ này');
+          if (channels.broker.id === 'none') throw new DomainError('BROKER_NOT_CONFIGURED', 503, 'Chưa cấu hình khóa mã hóa thông tin kết nối (CREDENTIAL_KEY)');
+          const own = globalBankConnectsPerOrg.take(orgId);
+          const ticket = own.allowed ? [globalBankConnectsAll.take('all')].find((t) => !t.allowed) : own;
+          if (ticket) throw new DomainError('RATE_LIMITED', 429, 'Đã thử kết nối ngân hàng nhiều lần trong phút này, hãy đợi một lát rồi thử lại', { retryAfterSeconds: ticket.retryAfterSeconds });
+          const consumed = await runtime.execute<{ codeVerifier: string | null }>(
+            'kernel.channel.oauth_consume',
+            { provider: 'bank_gocardless', stateHash: oauthStateHash(input.state) },
+            { actor, orgId },
+          );
+          const requisitionId = decodeGocardlessVerifier(consumed.codeVerifier);
+          if (!requisitionId) {
+            throw new DomainError('OAUTH_STATE_INVALID', 400, 'Lượt kết nối GoCardless không hợp lệ hoặc đã hết hạn, hãy bắt đầu lại');
+          }
+          const provider = hosted.bank_gocardless as ReturnType<typeof gocardlessBankFeed>;
+          const reqStatus = await provider
+            .getRequisition(
+              requisitionId,
+              input.secretId && input.secretKey ? { secretId: input.secretId, secretKey: input.secretKey } : undefined,
+            )
+            .catch((error: unknown) => {
+              throw globalBankFeedConnectError('GoCardless', error);
+            });
+          if (reqStatus.reference !== input.state) {
+            throw new DomainError('OAUTH_STATE_INVALID', 400, 'Mã xác thực kết nối GoCardless không khớp, hãy bắt đầu lại');
+          }
+          if (reqStatus.status !== 'LN' || reqStatus.accounts.length === 0) {
+            throw new DomainError('BANK_FEED_GOCARDLESS_NOT_LINKED', 422, 'Ngân hàng chưa hoàn tất cấp quyền đọc giao dịch trên GoCardless; hãy thử lại');
+          }
+          const secret = JSON.stringify({
+            requisitionId,
+            ...(input.secretId && input.secretKey ? { secretId: input.secretId, secretKey: input.secretKey } : {}),
+          });
+          const sealed = channels.broker.seal(secret, { orgId, provider: provider.id, externalAccountId: requisitionId });
+          const command: ChannelConnectInput = {
+            provider: provider.id,
+            externalAccountId: requisitionId,
+            displayName: input.displayName ?? 'GoCardless',
+            scopes: ['ais'],
+            expiresAt: null,
+            credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') },
+          };
+          const { connectionId } = await runtime.execute<{ connectionId: string }>('kernel.channel.connect', command, { actor, orgId });
+          return { connectionId };
         }),
       ),
       // The webhook hook key (#4203): no idempotency key, so a replay never hands the secret out again; the answer is the key, shown once.

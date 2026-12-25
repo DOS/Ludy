@@ -245,6 +245,11 @@ const LazyProjectPunchHandoverAdvisor = lazy(() =>
     default: m.ProjectPunchHandoverAdvisor,
   })),
 );
+const LazyProjectEquipmentPanel = lazy(() =>
+  import('../components/projects/project-equipment-panel.tsx').then((m) => ({
+    default: m.ProjectEquipmentPanel,
+  })),
+);
 const LazyProjectSubcontractsPanel = lazy(() =>
   import('../components/projects/project-subcontracts-panel.tsx').then((m) => ({
     default: m.ProjectSubcontractsPanel,
@@ -3387,7 +3392,9 @@ export function ProjectDetailView({
                     ? t('detail.viewSnagsWarranty')
                     : effectiveView === 'punch_handover'
                       ? t('detail.viewPunchHandover')
-                      : effectiveView === 'subcontracts'
+                      : effectiveView === 'equipment'
+                        ? t('detail.viewEquipment')
+                        : effectiveView === 'subcontracts'
                       ? t('detail.viewSubcontracts')
                       : effectiveView === 'material-receipts'
                         ? t('detail.viewMaterialReceipts')
@@ -3658,6 +3665,7 @@ export function ProjectDetailView({
     effectiveView === 'site_logs' ||
     effectiveView === 'snags_warranty' ||
     effectiveView === 'punch_handover' ||
+    effectiveView === 'equipment' ||
     (effectiveView === 'subcontracts' && project.canManage) ||
     (effectiveView === 'material-receipts' && project.canManage) ||
     effectiveView === 'automations';
@@ -4007,6 +4015,18 @@ export function ProjectDetailView({
                   >
                     <span>{t('detail.viewPunchHandover')}</span>
                     {view === 'punch_handover' && <ProjectIcon name="check" className="size-3.5" />}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    onClick={() => handleViewChange('equipment')}
+                    data-testid="view-toggle-equipment"
+                    aria-current={view === 'equipment' ? 'page' : undefined}
+                    className={cn(
+                      'justify-between max-md:min-h-11',
+                      view === 'equipment' && 'bg-primary/10 font-medium text-primary',
+                    )}
+                  >
+                    <span>{t('detail.viewEquipment')}</span>
+                    {view === 'equipment' && <ProjectIcon name="check" className="size-3.5" />}
                   </DropdownMenuItem>
                   {project.canManage && (
                     <DropdownMenuItem
@@ -5264,6 +5284,20 @@ export function ProjectDetailView({
                 </Suspense>
               ) : null
             }
+          />
+        </Suspense>
+      ) : view === 'equipment' ? (
+        <Suspense fallback={<ListSkeleton rows={4} />}>
+          <LazyProjectEquipmentPanel
+            key={project.id}
+            slug={slug}
+            projectId={project.id}
+            projectName={project.name}
+            projectStatus={project.status}
+            projectCurrency={project.budgetCurrency ?? 'VND'}
+            canManage={project.canManage}
+            members={members}
+            onOpenExpensesTab={() => handleViewChange('time')}
           />
         </Suspense>
       ) : effectiveView === 'subcontracts' && project.canManage ? (
