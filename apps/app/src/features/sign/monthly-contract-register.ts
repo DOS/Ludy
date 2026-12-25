@@ -71,8 +71,10 @@ export interface CompletedRegisterFetchResult {
 
 const CSV_UTF8_BOM = '\uFEFF';
 const REGISTER_PAGE_SIZE = 100;
-export const REGISTER_MAX_PAGES = 20;
+/** Matches the server's max list offset (10,000) so up to 10,100 completed envelopes are paged. */
+export const REGISTER_MAX_PAGES = 101;
 export const REGISTER_VERIFY_CONCURRENCY = 4;
+const RATE_LIMIT_MAX_RETRIES = 2;
 
 const ICT_DATE_PARTS_FORMATTER = new Intl.DateTimeFormat('en-CA', {
   timeZone: 'Asia/Ho_Chi_Minh',
@@ -208,9 +210,26 @@ export function classifyVerifyEnvelopeResult(
   };
 }
 
+function extractRateLimitDelayMs(err: unknown): number | null {
+  if (!err || typeof err !== 'object') return null;
+  const obj = err as { status?: unknown; code?: unknown; retryAfterSeconds?: unknown; data?: unknown };
+  const data = obj.data && typeof obj.data === 'object' ? (obj.data as { code?: unknown; retryAfterSeconds?: unknown }) : null;
+  const isRateLimited =
+    obj.status === 429 || obj.code === 'RATE_LIMITED' || data?.code === 'RATE_LIMITED';
+  if (!isRateLimited) return null;
+  const rawSec =
+    typeof obj.retryAfterSeconds === 'number'
+      ? obj.retryAfterSeconds
+      : typeof data?.retryAfterSeconds === 'number'
+        ? data.retryAfterSeconds
+        : 2;
+  const boundedSec = Math.min(60, Math.max(1, Number.isFinite(rawSec) ? rawSec : 2));
+  return boundedSec * 1000;
+}
+
 /**
  * Verifies every row in `targetRows` whose cached entry is not already `'verified'`
- * using bounded concurrency (`concurrency = 4`) without truncating at 50 rows.
+ * using bounded concurrency (`concurrency = 4`), retrying on HTTP 429 / RATE_LIMITED.
  */
 export async function verifyRegisterBatch(
   targetRows: readonly Pick<MonthlyRegisterRow, 'envelopeId' | 'envelope'>[],
@@ -219,6 +238,7 @@ export async function verifyRegisterBatch(
   options?: {
     readonly concurrency?: number | undefined;
     readonly shouldContinue?: (() => boolean) | undefined;
+    readonly sleep?: ((ms: number) => Promise<void>) | undefined;
   },
 ): Promise<Record<string, MonthlyRegisterHashInfo> | null> {
   const toCheck = targetRows.filter((r) => existingMap[r.envelopeId]?.status !== 'verified');
@@ -227,7 +247,31 @@ export async function verifyRegisterBatch(
   }
 
   const concurrency = Math.max(1, options?.concurrency ?? REGISTER_VERIFY_CONCURRENCY);
+  const sleepFn =
+    options?.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const merged: Record<string, MonthlyRegisterHashInfo> = { ...existingMap };
+
+  const verifyWithRetry = async (
+    envelopeId: string,
+    sourceKind: string,
+  ): Promise<MonthlyRegisterHashInfo> => {
+    for (let attempt = 0; attempt <= RATE_LIMIT_MAX_RETRIES; attempt += 1) {
+      if (options?.shouldContinue && !options.shouldContinue()) {
+        return { sha256: null, hashKind: 'none', verified: false, status: 'pending' };
+      }
+      try {
+        return await verifyOne(envelopeId, sourceKind);
+      } catch (err) {
+        const delayMs = extractRateLimitDelayMs(err);
+        if (delayMs !== null && attempt < RATE_LIMIT_MAX_RETRIES) {
+          await sleepFn(delayMs);
+          continue;
+        }
+        return { sha256: null, hashKind: 'none', verified: false, status: 'error' };
+      }
+    }
+    return { sha256: null, hashKind: 'none', verified: false, status: 'error' };
+  };
 
   for (let i = 0; i < toCheck.length; i += concurrency) {
     if (options?.shouldContinue && !options.shouldContinue()) {
@@ -236,18 +280,8 @@ export async function verifyRegisterBatch(
     const chunk = toCheck.slice(i, i + concurrency);
     const results = await Promise.all(
       chunk.map(async (row) => {
-        try {
-          const info = await verifyOne(row.envelopeId, row.envelope.sourceKind);
-          return [row.envelopeId, info] as const;
-        } catch {
-          const fallback: MonthlyRegisterHashInfo = {
-            sha256: null,
-            hashKind: 'none',
-            verified: false,
-            status: 'error',
-          };
-          return [row.envelopeId, fallback] as const;
-        }
+        const info = await verifyWithRetry(row.envelopeId, row.envelope.sourceKind);
+        return [row.envelopeId, info] as const;
       }),
     );
     for (const [id, info] of results) {
@@ -486,6 +520,20 @@ function formatCompletedDisplay(iso: string | null, locale: MonthlyRegisterLocal
   return formatIctDateTime(ms, locale);
 }
 
+export function formatVySeverityLabel(
+  severity: 'info' | 'warn' | 'critical',
+  locale: MonthlyRegisterLocale,
+): string {
+  if (locale === 'en') {
+    if (severity === 'critical') return 'Critical';
+    if (severity === 'warn') return 'Warning';
+    return 'Info';
+  }
+  if (severity === 'critical') return 'Nghiêm trọng';
+  if (severity === 'warn') return 'Cảnh báo';
+  return 'Thông tin';
+}
+
 export function formatVyRegisterNote(
   result: SignAuditReadinessAiResult | null | undefined,
   locale: MonthlyRegisterLocale,
@@ -509,7 +557,7 @@ export function formatVyRegisterNote(
   if (result.findings.length > 0) {
     const header = locale === 'en' ? 'Audit findings:' : 'Lưu ý kiểm toán:';
     const lines = result.findings.map(
-      (item) => `[${item.severity.toUpperCase()}] ${item.title}: ${item.recommendation}`,
+      (item) => `[${formatVySeverityLabel(item.severity, locale)}] ${item.title}: ${item.recommendation}`,
     );
     parts.push(`${header}\n${lines.join('\n')}`);
   }
@@ -631,7 +679,7 @@ export function buildMonthlyRegisterPrintHtml(input: {
         colHash: 'SHA-256 verification hash',
         colStatus: 'Verification',
         empty: 'No completed contracts found in this period.',
-        truncatedNotice: 'Partial register: this org exceeds the 2,000-envelope page cap. Export narrower date ranges for complete records.',
+        truncatedNotice: 'Partial register: loaded the newest 10,100 completed envelopes (API offset limit). Older completed contracts may be omitted.',
         vyHeading: 'Vy monthly register summary note (AI-generated, human review required)',
         sigAccountant: 'Prepared by (Accountant)',
         sigDirector: 'Approved by (Director / Owner)',
@@ -653,7 +701,7 @@ export function buildMonthlyRegisterPrintHtml(input: {
         colHash: 'Mã băm xác thực SHA-256',
         colStatus: 'Xác thực',
         empty: 'Không có hợp đồng hoàn tất nào trong kỳ đã chọn.',
-        truncatedNotice: 'Lưu ý bản trích lục một phần: vượt giới hạn 2.000 hồ sơ tải. Hãy chia nhỏ khoảng thời gian để xuất đầy đủ.',
+        truncatedNotice: 'Lưu ý bản trích lục một phần: chỉ tải tối đa 10.100 hợp đồng hoàn tất gần nhất theo giới hạn API; hợp đồng cũ hơn có thể chưa xuất hiện.',
         vyHeading: 'Ghi chú tóm tắt kỳ từ Vy (AI hỗ trợ, cần người kiểm tra trước khi lưu)',
         sigAccountant: 'Người lập sổ (Kế toán)',
         sigDirector: 'Giám đốc duyệt',

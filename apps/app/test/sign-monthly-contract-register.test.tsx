@@ -522,7 +522,8 @@ describe('Wave 46C MonthlyContractRegister (#12699)', () => {
     expect(findingsHtml).toContain('Add counterparty tax code before tax filing.');
 
     const printNote = formatVyRegisterNote(findingsResult, 'en', 1);
-    expect(printNote).toContain('[WARN] Missing tax code');
+    expect(printNote).toContain('[Warning] Missing tax code');
+    expect(formatVyRegisterNote(findingsResult, 'vi', 1)).toContain('[Cảnh báo] Missing tax code');
     expect(formatVyRegisterNote({ ai: 'failed', readiness: baseReadiness, summaryText: 'ignored', findings: [] }, 'en', 1)).toBeNull();
 
     // HR-only period where Vy reviewed 0 contracts -> dedicated none-reviewed notice (never false all-clear)

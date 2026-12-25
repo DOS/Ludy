@@ -44,6 +44,7 @@ import {
   formatMonthlyRegisterHashKind,
   formatMonthlyRegisterHashStatus,
   formatVyRegisterNote,
+  formatVySeverityLabel,
   getCurrentVietnamPeriod,
   monthlyRegisterCsvFilename,
   monthlyRegisterPrintFilename,
@@ -83,6 +84,7 @@ export {
   formatMonthlyRegisterHashKind,
   formatMonthlyRegisterHashStatus,
   formatVyRegisterNote,
+  formatVySeverityLabel,
   getCurrentVietnamPeriod,
   monthlyRegisterCsvFilename,
   monthlyRegisterPrintFilename,
@@ -400,14 +402,21 @@ export function MonthlyContractRegisterDrawer({
         html,
         monthlyRegisterPrintFilename(periodRange.key, undefined, truncated),
       );
-      toast(
-        unverified > 0
-          ? t('printUnverifiedToast', { unverified: String(unverified) })
-          : opened
-            ? t('printOpenedToast')
+      if (opened) {
+        toast(
+          unverified > 0
+            ? t('printUnverifiedToast', { unverified: String(unverified) })
+            : t('printOpenedToast'),
+          unverified > 0 ? 'info' : 'success',
+        );
+      } else {
+        toast(
+          unverified > 0
+            ? t('printFallbackUnverifiedToast', { unverified: String(unverified) })
             : t('printFallbackToast'),
-        unverified > 0 ? 'info' : 'success',
-      );
+          unverified > 0 ? 'info' : 'success',
+        );
+      }
     } catch (err) {
       preOpenedWin?.close();
       toast(errorMessage(err), 'error');
@@ -782,7 +791,7 @@ export function MonthlyContractRegisterDrawer({
                           >
                             <div className="flex flex-wrap items-center gap-1.5">
                               <Badge variant={VY_FINDING_SEVERITY_VARIANT[finding.severity]}>
-                                {finding.severity}
+                                {formatVySeverityLabel(finding.severity, locale)}
                               </Badge>
                               <span className="font-medium text-foreground">{finding.title}</span>
                             </div>
@@ -823,7 +832,9 @@ export function MonthlyContractRegisterDrawer({
               <AlertDescription>
                 {periodRows.length > 0
                   ? t('emptySearch')
-                  : t('emptyPeriod', { period: periodRange.label })}
+                  : truncated
+                    ? t('emptyPeriodTruncated', { period: periodRange.label })
+                    : t('emptyPeriod', { period: periodRange.label })}
               </AlertDescription>
             </Alert>
           ) : null}
