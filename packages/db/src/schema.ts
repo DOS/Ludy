@@ -4682,6 +4682,55 @@ export type ProjectsProjectMaterialReceiptTable = Refine<
   }
 >;
 
+export const PROJECT_PUNCH_ITEM_SEVERITIES = ['critical', 'major', 'minor'] as const;
+export type ProjectPunchItemSeverity = (typeof PROJECT_PUNCH_ITEM_SEVERITIES)[number];
+
+export const PROJECT_PUNCH_ITEM_STATUSES = [
+  'open',
+  'in_progress',
+  'ready_for_verify',
+  'verified',
+  'waived',
+] as const;
+export type ProjectPunchItemStatus = (typeof PROJECT_PUNCH_ITEM_STATUSES)[number];
+
+export type ProjectsProjectPunchItemsTable = Refine<
+  G.ProjectsProjectPunchItemsTable,
+  {
+    severity: Generated<ProjectPunchItemSeverity>;
+    status: Generated<ProjectPunchItemStatus>;
+  }
+>;
+
+export const PROJECT_PUNCH_ITEM_PHOTO_KINDS = ['before', 'after', 'verification'] as const;
+export type ProjectPunchItemPhotoKind = (typeof PROJECT_PUNCH_ITEM_PHOTO_KINDS)[number];
+
+export const PROJECT_PUNCH_ITEM_PHOTO_CONTENT_TYPES = [
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+] as const;
+export type ProjectPunchItemPhotoContentType =
+  (typeof PROJECT_PUNCH_ITEM_PHOTO_CONTENT_TYPES)[number];
+
+export type ProjectsProjectPunchItemPhotosTable = Refine<
+  G.ProjectsProjectPunchItemPhotosTable,
+  {
+    kind: Generated<ProjectPunchItemPhotoKind>;
+    content_type: ProjectPunchItemPhotoContentType | null;
+  }
+>;
+
+export const PROJECT_HANDOVER_STATUSES = ['draft', 'ready', 'signed', 'voided'] as const;
+export type ProjectHandoverStatus = (typeof PROJECT_HANDOVER_STATUSES)[number];
+
+export type ProjectsProjectHandoversTable = Refine<
+  G.ProjectsProjectHandoversTable,
+  {
+    status: Generated<ProjectHandoverStatus>;
+  }
+>;
+
 export const PORTAL_UPDATE_STATUSES = ['draft', 'published'] as const;
 export type PortalUpdateStatus = (typeof PORTAL_UPDATE_STATUSES)[number];
 
@@ -5678,6 +5727,7 @@ type Refined = Tables<{
   'ludy_projects.project_expense': ProjectsProjectExpenseTable;
   'ludy_projects.project_goal': ProjectsProjectGoalTable;
   'ludy_projects.project_handover_pack': ProjectsProjectHandoverPackTable;
+  'ludy_projects.project_handovers': ProjectsProjectHandoversTable;
   'ludy_projects.project_issue_template': ProjectsProjectIssueTemplateTable;
   'ludy_projects.project_label': ProjectsProjectLabelTable;
   'ludy_projects.project_material_issue': ProjectsProjectMaterialIssueTable;
@@ -5686,6 +5736,8 @@ type Refined = Tables<{
   'ludy_projects.project_meta_field': ProjectsProjectMetaFieldTable;
   'ludy_projects.project_meta_field_value': G.ProjectsProjectMetaFieldValueTable;
   'ludy_projects.project_milestone': ProjectsProjectMilestoneTable;
+  'ludy_projects.project_punch_item_photos': ProjectsProjectPunchItemPhotosTable;
+  'ludy_projects.project_punch_items': ProjectsProjectPunchItemsTable;
   'ludy_projects.project_saved_view': ProjectsProjectSavedViewTable;
   'ludy_projects.project_site_log': ProjectsProjectSiteLogTable;
   'ludy_projects.project_site_log_photo': ProjectsProjectSiteLogPhotoTable;
