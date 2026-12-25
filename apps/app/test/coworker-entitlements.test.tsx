@@ -141,6 +141,9 @@ describe('turning a coworker on from the AI team screen (#7319)', () => {
     expect(entitlementState(undefined)).toBe('off');
     expect(entitlementState(ent())).toBe('active');
     expect(entitlementState(ent({ status: 'disabled', externalGrantId: null }))).toBe('preparing');
+    // Under self-serve provisioning, a disabled row awaiting background DELETE shows as off (never preparing), and an active row without agentId yet shows as preparing.
+    expect(entitlementState(ent({ status: 'disabled', externalGrantId: null }), true)).toBe('off');
+    expect(entitlementState(ent({ status: 'active', externalAgentId: null, externalGrantId: null }), true)).toBe('preparing');
     // Switched off with both ids kept is plainly off, not "not ready".
     expect(entitlementState(ent({ status: 'disabled' }))).toBe('off');
     expect(entitlementState(ent({ status: 'suspended' }))).toBe('suspended');

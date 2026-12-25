@@ -8,6 +8,10 @@
 -- Orgs waiting out a retry backoff in ludy_kernel.coworker_provision_retry are excluded until next_attempt_at <= now().
 SET LOCAL lock_timeout = '2s';
 
+ALTER TABLE ludy_kernel.org_coworker_entitlement
+  ADD COLUMN IF NOT EXISTS removal_pending boolean NOT NULL DEFAULT false;
+GRANT UPDATE (removal_pending) ON ludy_kernel.org_coworker_entitlement TO ludy_tenant;
+
 CREATE OR REPLACE FUNCTION ludy_kernel.coworker_provision_due_roles(p_recent_days integer, p_limit integer)
 RETURNS TABLE (org_id uuid, coworker_key text, action text, external_agent_id text)
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
@@ -46,8 +50,10 @@ BEGIN
       FROM ludy_kernel.org_coworker_entitlement e
       JOIN ludy_kernel.tenant t ON t.org_id = e.org_id AND t.status IN ('active', 'offboarding')
       WHERE e.coworker_key IN ('gm', 'finance', 'sales', 'marketing')
-        AND e.external_agent_id IS NOT NULL
-        AND (e.status = 'disabled' OR t.status = 'offboarding')
+        AND (
+          (e.external_agent_id IS NOT NULL AND (e.status = 'disabled' OR t.status = 'offboarding'))
+          OR (e.status = 'disabled' AND e.removal_pending)
+        )
     ) d
     LEFT JOIN ludy_kernel.coworker_provision_retry r ON r.org_id = d.org_id
     WHERE r.next_attempt_at IS NULL OR r.next_attempt_at <= pg_catalog.now()

@@ -184,7 +184,7 @@ export async function sweepCoworkerProvisioning(deps: {
           await recordRetry(deps.workerDb, row.org_id, false);
           continue;
         }
-        await deps.runtime.execute(
+        const recorded = await deps.runtime.execute<{ recorded: boolean }>(
           'kernel.coworker.provision.record',
           {
             coworkerKey: row.coworker_key,
@@ -194,8 +194,13 @@ export async function sweepCoworkerProvisioning(deps: {
           },
           { actor: ACTOR, orgId: row.org_id },
         );
+        if (row.action === 'reconcile_grant' && !recorded.recorded) {
+          // Stored agent_id did not match the gateway's answer: defer without clearing retry so we do not spin every tick.
+          await recordRetry(deps.workerDb, row.org_id, false);
+          continue;
+        }
         pass.provisioned += 1;
-      } else if (row.action === 'remove' && row.external_agent_id) {
+      } else if (row.action === 'remove') {
         // Wait for the pacing slot before re-reading the row (L1 + L6, #7295) so the re-read happens right before DELETE,
         // and only reserve the next slot if the removal is still due.
         await waitForGatewayTurn();
@@ -209,12 +214,26 @@ export async function sweepCoworkerProvisioning(deps: {
           backoff.stuckLogged.delete(row.org_id);
           continue;
         }
-        // The port ends the agent the gateway lists for the org and role, never the stored id; the record clears the row only while it is still disabled with that same id.
+        // The port ends the agent the gateway lists for the org and role, never the stored id; the record clears the row (or resets an active row pointing at the deleted agent).
         reserveGatewaySlot(2);
         callingGateway = true;
-        await deps.port.setEntitlement({ orgId: row.org_id, coworkerKey: row.coworker_key, status: 'disabled', externalAgentId: row.external_agent_id });
+        await deps.port.setEntitlement({
+          orgId: row.org_id,
+          coworkerKey: row.coworker_key,
+          status: 'disabled',
+          ...(row.external_agent_id ? { externalAgentId: row.external_agent_id } : {}),
+        });
         callingGateway = false;
-        await deps.runtime.execute('kernel.coworker.provision.record', { coworkerKey: row.coworker_key, outcome: 'removed', externalAgentId: row.external_agent_id }, { actor: ACTOR, orgId: row.org_id });
+        await deps.runtime.execute(
+          'kernel.coworker.provision.record',
+          {
+            coworkerKey: row.coworker_key,
+            outcome: 'removed',
+            externalAgentId: row.external_agent_id,
+            resetActiveIfDeleted: true,
+          },
+          { actor: ACTOR, orgId: row.org_id },
+        );
         pass.removed += 1;
       }
       // An org that had failed and now succeeded: its stuck notice, if it was told, goes.

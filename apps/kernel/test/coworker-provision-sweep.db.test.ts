@@ -963,8 +963,8 @@ suite('org provisioning sweep (#7278)', () => {
       entitlement: { coworkerKey: 'marketing', status: 'active', externalAgentId: 'agent-marketing-1', externalGrantId: null },
     });
 
-    // Owner 1-click disables sales (Dy) when gateway returns retryable 409 agent_pending -> disabled immediately while keeping agent_id for background sweep retry.
-    nextFailure = new ExternalAgentHttpError(409, 'still pending', { errorCode: 'agent_pending', retryable: true });
+    // Owner 1-click disables sales (Dy) when gateway returns 401/409 -> disabled immediately with removal_pending=true so chat stops and background sweep retries DELETE.
+    nextFailure = new ExternalAgentHttpError(401, 'auth failed', { errorCode: 'authentication_error', retryable: false });
     const disableDy = await app.request(`/api/orgs/${org}/coworkers/sales`, {
       method: 'PUT',
       headers: { 'content-type': 'application/json' },
@@ -974,5 +974,25 @@ suite('org provisioning sweep (#7278)', () => {
     expect(await disableDy.json()).toMatchObject({
       entitlement: { coworkerKey: 'sales', status: 'disabled', externalAgentId: 'agent-sales-1', externalGrantId: null },
     });
+
+    // Disabling a pending coworker with external_agent_id=null sets removal_pending=true so coworker_provision_due_roles still lists it for removal.
+    await sqlAdmin(
+      `INSERT INTO ludy_kernel.org_coworker_entitlement (org_id, coworker_key, status, external_agent_id, external_grant_id)
+       VALUES ($1, 'gm', 'active', NULL, NULL)
+       ON CONFLICT (org_id, coworker_key) DO UPDATE SET status = 'active', external_agent_id = NULL, external_grant_id = NULL`,
+      [org],
+    );
+    nextFailure = new ExternalAgentHttpError(409, 'still pending', { errorCode: 'agent_pending', retryable: true });
+    const disablePendingGm = await app.request(`/api/orgs/${org}/coworkers/gm`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ status: 'disabled' }),
+    });
+    expect(disablePendingGm.status).toBe(200);
+    const pendingDue = (
+      await sql<{ coworker_key: string; action: string; external_agent_id: string | null }>`
+        SELECT coworker_key, action, external_agent_id FROM ludy_kernel.coworker_provision_due_roles(7, 20) WHERE org_id = ${org}::uuid AND coworker_key = 'gm'`.execute(workerDb)
+    ).rows;
+    expect(pendingDue).toEqual([{ coworker_key: 'gm', action: 'remove', external_agent_id: null }]);
   });
 });

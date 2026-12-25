@@ -11,7 +11,7 @@ import { COWORKER_PROVISION_STUCK, notifyMembers, ownersAndAdmins } from './noti
 
 const COWORKER_TABLES = {
   ludy_kernel: {
-    org_coworker_entitlement: columns(['org_id', 'id', 'coworker_key', 'status', 'external_agent_id', 'external_grant_id', 'updated_at', 'updated_by']),
+    org_coworker_entitlement: columns(['org_id', 'id', 'coworker_key', 'status', 'external_agent_id', 'external_grant_id', 'removal_pending', 'updated_at', 'updated_by']),
     member_coworker_thread: columns(['org_id', 'id', 'member_user_id', 'coworker_key', 'external_agent_id', 'external_session_id', 'archived_at', 'created_at', 'updated_at'], { title: 'pii' }),
   },
 } as const;
@@ -247,9 +247,13 @@ export const coworkerEntitlementSet = defineCommand({
       externalAgentId: zBoundedExternalId.nullable().optional(),
       externalGrantId: zBoundedExternalId.nullable().optional(),
       allowPendingGrant: z.boolean().optional(),
+      allowPendingProvision: z.boolean().optional(),
+      removalPending: z.boolean().optional(),
+      onlyIfStatus: zCoworkerEntitlementStatus.optional(),
+      deletedAgentId: zBoundedExternalId.nullable().optional(),
     })
     .superRefine((val, issueCtx) => {
-      if (val.status === 'active') {
+      if (val.status === 'active' && val.allowPendingProvision !== true) {
         if (!val.externalAgentId) {
           issueCtx.addIssue({
             code: 'custom',
@@ -276,6 +280,7 @@ export const coworkerEntitlementSet = defineCommand({
       'status',
       'external_agent_id',
       'external_grant_id',
+      'removal_pending',
       'updated_at',
       'updated_by',
     ]),
@@ -284,6 +289,64 @@ export const coworkerEntitlementSet = defineCommand({
     const userId = requireUser(ctx);
     const externalAgentId = input.externalAgentId ?? null;
     const externalGrantId = input.externalGrantId ?? null;
+    const removalPending = input.removalPending ?? false;
+
+    // Guarded post-gateway reconciliation: never overwrite a concurrent opposite admin toggle (#7289).
+    if (input.onlyIfStatus !== undefined) {
+      const current = await ctx.trx
+        .selectFrom('ludy_kernel.org_coworker_entitlement')
+        .select(['id', 'coworker_key', 'status', 'external_agent_id', 'external_grant_id', 'updated_at', 'updated_by'])
+        .where('org_id', '=', ctx.orgId)
+        .where('coworker_key', '=', input.coworkerKey)
+        .forUpdate()
+        .executeTakeFirst();
+
+      if (current && current.status !== input.onlyIfStatus) {
+        // Concurrent disable won while enable POST was in flight: record the newly created agent_id on the disabled row so the sweep deletes it.
+        if (input.onlyIfStatus === 'active' && current.status === 'disabled' && externalAgentId !== null) {
+          const updated = await ctx.trx
+            .updateTable('ludy_kernel.org_coworker_entitlement')
+            .set({
+              external_agent_id: externalAgentId,
+              external_grant_id: externalGrantId,
+              removal_pending: true,
+              updated_at: sql<Date>`pg_catalog.now()`,
+              updated_by: userId,
+            })
+            .where('org_id', '=', ctx.orgId)
+            .where('coworker_key', '=', input.coworkerKey)
+            .returning(['id', 'coworker_key', 'status', 'external_agent_id', 'external_grant_id', 'updated_at', 'updated_by'])
+            .executeTakeFirstOrThrow();
+          ctx.audit({ entitlement_id: updated.id, coworker_key: updated.coworker_key, status: updated.status, concurrent_disable_kept: true });
+          return toEntitlementView(updated);
+        }
+        // Concurrent enable won while disable DELETE was in flight: if the active row points at the deleted agent, clear its ids so the sweep re-provisions a fresh live agent.
+        if (
+          input.onlyIfStatus === 'disabled' &&
+          current.status === 'active' &&
+          input.deletedAgentId &&
+          current.external_agent_id === input.deletedAgentId
+        ) {
+          const reset = await ctx.trx
+            .updateTable('ludy_kernel.org_coworker_entitlement')
+            .set({
+              external_agent_id: null,
+              external_grant_id: null,
+              removal_pending: false,
+              updated_at: sql<Date>`pg_catalog.now()`,
+              updated_by: userId,
+            })
+            .where('org_id', '=', ctx.orgId)
+            .where('coworker_key', '=', input.coworkerKey)
+            .returning(['id', 'coworker_key', 'status', 'external_agent_id', 'external_grant_id', 'updated_at', 'updated_by'])
+            .executeTakeFirstOrThrow();
+          ctx.audit({ entitlement_id: reset.id, coworker_key: reset.coworker_key, status: reset.status, deleted_agent_reset: true });
+          return toEntitlementView(reset);
+        }
+        return toEntitlementView(current);
+      }
+    }
+
     const row = await ctx.trx
       .insertInto('ludy_kernel.org_coworker_entitlement')
       .values({
@@ -292,6 +355,7 @@ export const coworkerEntitlementSet = defineCommand({
         status: input.status,
         external_agent_id: externalAgentId,
         external_grant_id: externalGrantId,
+        removal_pending: removalPending,
         updated_at: sql<Date>`pg_catalog.now()`,
         updated_by: userId,
       })
@@ -300,6 +364,7 @@ export const coworkerEntitlementSet = defineCommand({
           status: input.status,
           external_agent_id: externalAgentId,
           external_grant_id: externalGrantId,
+          removal_pending: removalPending,
           updated_at: sql<Date>`pg_catalog.now()`,
           updated_by: userId,
         }),
@@ -318,17 +383,18 @@ export const coworkerEntitlementSet = defineCommand({
 });
 
 // What the worker's provisioning sweep records after the agent gateway answered (#7278, #7289, #5673), in the org's system context: no person runs it, and it never overrides a person's decision.
-//  - 'provisioned': the org's `gm` row is created active with the agent id (and grant id when returned), or, when it is active or disabled and holds no agent id yet, gets the agent id and fills any missing grant id (a disabled row stays disabled, so the next pass ends that agent; an existing grant id is kept); when an active row already holds the same agent id and has no grant id yet, a returned grant id fills it; a row that holds another agent id or already has a grant id is left as it is;
-//  - 'removed': the agent of a row that holds that same agent id is gone, so its ids are cleared when the row is still disabled or its org is offboarding (a row of a live org that an owner has enabled again or given another id is left as it is, and a cleared row keeps its status).
+//  - 'provisioned': the org's row is created active with the agent id (and grant id when returned), or, when it is active or disabled and holds no agent id yet, gets the agent id and fills any missing grant id (a disabled row stays disabled, so the next pass ends that agent; an existing grant id is kept); when an active row already holds the same agent id and has no grant id yet, a returned grant id fills it; a row that holds another agent id or already has a grant id is left as it is;
+//  - 'removed': the agent of a row that holds that same agent id (or had removal_pending with no agent id) is gone, so its ids and removal_pending are cleared when the row is still disabled or its org is offboarding; if a concurrent re-enable left an active row pointing at that exact deleted agent id, its ids are reset to null so the next sweep re-provisions a fresh live agent.
 export const coworkerProvisionRecord = defineCommand({
   name: 'kernel.coworker.provision.record',
   input: z.strictObject({
     coworkerKey: zCoworkerKey.default('gm'),
     outcome: z.enum(['provisioned', 'removed']),
-    externalAgentId: zBoundedExternalId.optional(),
+    externalAgentId: zBoundedExternalId.nullable().optional(),
     externalGrantId: zBoundedExternalId.nullable().optional(),
+    resetActiveIfDeleted: z.boolean().optional(),
   }).superRefine((val, issueCtx) => {
-    if (!val.externalAgentId) {
+    if (val.outcome === 'provisioned' && !val.externalAgentId) {
       issueCtx.addIssue({ code: 'custom', path: ['externalAgentId'], message: 'externalAgentId is required' });
     }
   }),
@@ -342,6 +408,7 @@ export const coworkerProvisionRecord = defineCommand({
       'status',
       'external_agent_id',
       'external_grant_id',
+      'removal_pending',
       'updated_at',
     ]),
   ],
@@ -356,6 +423,7 @@ export const coworkerProvisionRecord = defineCommand({
           status: 'active',
           external_agent_id: input.externalAgentId ?? null,
           external_grant_id: grantId,
+          removal_pending: false,
           updated_at: sql<Date>`pg_catalog.now()`,
         })
         .onConflict((oc) =>
@@ -392,12 +460,18 @@ export const coworkerProvisionRecord = defineCommand({
       ctx.audit({ coworker_key: input.coworkerKey, outcome: input.outcome, recorded: row !== undefined });
       return { recorded: row !== undefined };
     }
-    const cleared = await ctx.trx
+    const targetAgentId = input.externalAgentId ?? null;
+    let clearQuery = ctx.trx
       .updateTable('ludy_kernel.org_coworker_entitlement')
-      .set({ external_agent_id: null, external_grant_id: null, updated_at: sql<Date>`pg_catalog.now()` })
+      .set({ external_agent_id: null, external_grant_id: null, removal_pending: false, updated_at: sql<Date>`pg_catalog.now()` })
       .where('org_id', '=', ctx.orgId)
-      .where('coworker_key', '=', input.coworkerKey)
-      .where('external_agent_id', '=', input.externalAgentId ?? '')
+      .where('coworker_key', '=', input.coworkerKey);
+    if (targetAgentId !== null) {
+      clearQuery = clearQuery.where('external_agent_id', '=', targetAgentId);
+    } else {
+      clearQuery = clearQuery.where('external_agent_id', 'is', null).where('removal_pending', '=', true);
+    }
+    const cleared = await clearQuery
       // A disabled row, or any row of an org that is offboarding (it is leaving, so its agent is ended whatever the row says; the row's status is not touched).
       .where((eb) =>
         eb.or([
@@ -407,8 +481,28 @@ export const coworkerProvisionRecord = defineCommand({
       )
       .returning('id')
       .executeTakeFirst();
-    ctx.audit({ coworker_key: input.coworkerKey, outcome: input.outcome, recorded: cleared !== undefined });
-    return { recorded: cleared !== undefined };
+    if (cleared !== undefined) {
+      ctx.audit({ coworker_key: input.coworkerKey, outcome: input.outcome, recorded: true });
+      return { recorded: true };
+    }
+    // If an admin concurrently re-enabled this row pointing at the exact agent we just deleted, reset its ids (keeping status = 'active') so the next sweep re-provisions a fresh live agent.
+    if (input.resetActiveIfDeleted === true && targetAgentId !== null) {
+      const reset = await ctx.trx
+        .updateTable('ludy_kernel.org_coworker_entitlement')
+        .set({ external_agent_id: null, external_grant_id: null, removal_pending: false, updated_at: sql<Date>`pg_catalog.now()` })
+        .where('org_id', '=', ctx.orgId)
+        .where('coworker_key', '=', input.coworkerKey)
+        .where('status', '=', 'active')
+        .where('external_agent_id', '=', targetAgentId)
+        .returning('id')
+        .executeTakeFirst();
+      if (reset !== undefined) {
+        ctx.audit({ coworker_key: input.coworkerKey, outcome: input.outcome, recorded: true, active_deleted_agent_reset: true });
+        return { recorded: true };
+      }
+    }
+    ctx.audit({ coworker_key: input.coworkerKey, outcome: input.outcome, recorded: false });
+    return { recorded: false };
   },
 });
 
@@ -752,23 +846,32 @@ export const coworkerProvisionRemovalDue = defineQuery({
   name: 'kernel.coworker.provision.removal_due',
   input: z.strictObject({
     coworkerKey: zCoworkerKey.default('gm'),
-    externalAgentId: zBoundedExternalId,
+    externalAgentId: zBoundedExternalId.nullable().optional(),
   }),
   access: 'system',
   handler: async (ctx, input): Promise<{ due: boolean }> => {
     if (ctx.actor.type !== 'system') {
       throw new DomainError('FORBIDDEN', 403, 'Chỉ tiến trình hệ thống mới thực hiện được việc này');
     }
-    const row = await ctx.trx
+    const targetAgentId = input.externalAgentId ?? null;
+    let query = ctx.trx
       .selectFrom('ludy_kernel.org_coworker_entitlement as e')
       .innerJoin('ludy_kernel.tenant as t', 't.org_id', 'e.org_id')
       .select('e.id')
       .where('e.org_id', '=', ctx.orgId)
       .where('e.coworker_key', '=', input.coworkerKey)
-      .where('e.external_agent_id', '=', input.externalAgentId)
-      .where('t.status', 'in', ['active', 'offboarding'])
-      .where((eb) => eb.or([eb('e.status', '=', 'disabled'), eb('t.status', '=', 'offboarding')]))
-      .executeTakeFirst();
+      .where('t.status', 'in', ['active', 'offboarding']);
+    if (targetAgentId !== null) {
+      query = query
+        .where('e.external_agent_id', '=', targetAgentId)
+        .where((eb) => eb.or([eb('e.status', '=', 'disabled'), eb('t.status', '=', 'offboarding')]));
+    } else {
+      query = query
+        .where('e.external_agent_id', 'is', null)
+        .where('e.status', '=', 'disabled')
+        .where('e.removal_pending', '=', true);
+    }
+    const row = await query.executeTakeFirst();
     return { due: row !== undefined };
   },
 });

@@ -20,12 +20,13 @@ import type { ChatCoworkerKey, CoworkerEntitlementView, CoworkerListResponse } f
 
 export type EntitlementState = 'off' | 'preparing' | 'active' | 'suspended';
 
-/** Where a coworker stands: on (both ids and active), paused, created but not ready (an agent id, no grant id yet), or off (ids kept or none). */
-export function entitlementState(entitlement: CoworkerEntitlementView | undefined): EntitlementState {
+/** Where a coworker stands: on (both ids and active), paused, preparing (active without both ids yet, or legacy manual row with agent id and no grant id), or off. */
+export function entitlementState(entitlement: CoworkerEntitlementView | undefined, provisioningEnabled = false): EntitlementState {
   if (!entitlement) return 'off';
   if (entitlement.status === 'active' && entitlement.externalAgentId && entitlement.externalGrantId) return 'active';
   if (entitlement.status === 'suspended') return 'suspended';
-  if (entitlement.externalAgentId && !entitlement.externalGrantId) return 'preparing';
+  if (entitlement.status === 'active' && (!entitlement.externalAgentId || !entitlement.externalGrantId)) return 'preparing';
+  if (!provisioningEnabled && entitlement.externalAgentId && !entitlement.externalGrantId) return 'preparing';
   return 'off';
 }
 
@@ -48,6 +49,12 @@ export function CoworkerEntitlements() {
     queryFn: ({ signal }) => listCoworkers({ orgId, orgSlug: slug, signal }),
     enabled: orgId !== '',
     retry: false,
+    refetchInterval: (query) => {
+      const current = query.state.data;
+      if (!current) return false;
+      const isProvisioning = current.provisioningEnabled ?? readConfigProvisioning();
+      return current.coworkers.some((c) => entitlementState(c, isProvisioning) === 'preparing') ? 10_000 : false;
+    },
   });
   if (orgId === '') return null;
   const data = list.data;
@@ -103,7 +110,7 @@ function EntitlementRow({
   const [problem, setProblem] = useState(false);
   const agentInput = useRef<HTMLInputElement>(null);
   const grantInput = useRef<HTMLInputElement>(null);
-  const state = entitlementState(entitlement);
+  const state = entitlementState(entitlement, provisioningEnabled);
   const masked = maskGrantId(entitlement?.externalGrantId ?? null);
   const problemId = `${grantFieldId}-problem`;
   const save = useMutation({

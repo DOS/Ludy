@@ -388,33 +388,61 @@ export function mountCoworkerChatRoutes(
           { coworkerKey },
           { actor, orgId },
         );
-        const provisioned = await agentProvisioning.setEntitlement({
-          orgId,
-          coworkerKey,
-          status: 'active',
-          displayName: COWORKER_ROSTER[coworkerKey],
-          signal: c.req.raw.signal,
-        });
-        if (!provisioned.externalAgentId) {
-          throw new ExternalAgentHttpError(502, 'Provisioning endpoint did not return an external agent id', { retryable: false });
-        }
-        // Only preserve an existing grant_id when the gateway returned the exact same agent_id;
-        // a newly provisioned agent_id without a grant_id must start with null so the sweep reconciles its real grant_id.
-        const nextGrantId =
-          provisioned.externalGrantId ??
-          (existing?.externalAgentId === provisioned.externalAgentId ? existing.externalGrantId : null);
-        const entitlement = await runtime.execute<CoworkerEntitlementView>(
+        // Commit intent first so an interrupted/timed-out/pending POST never orphans an add-on agent:
+        // the background sweep reconciles any active row with missing agent_id or grant_id.
+        const pendingRow = await runtime.execute<CoworkerEntitlementView>(
           'kernel.coworker.entitlement.set',
           {
             coworkerKey,
             status: 'active',
-            externalAgentId: provisioned.externalAgentId,
-            externalGrantId: nextGrantId,
-            allowPendingGrant: nextGrantId === null,
+            externalAgentId: existing?.externalAgentId ?? null,
+            externalGrantId: existing?.externalGrantId ?? null,
+            allowPendingProvision: true,
+            removalPending: false,
           },
           { actor, orgId },
         );
-        return c.json({ entitlement });
+        try {
+          // Do not pass the client abort signal: once provisioning starts, we must record the created agent id even if the browser closes.
+          const provisioned = await agentProvisioning.setEntitlement({
+            orgId,
+            coworkerKey,
+            status: 'active',
+            displayName: COWORKER_ROSTER[coworkerKey],
+          });
+          if (!provisioned.externalAgentId) {
+            return c.json({ entitlement: pendingRow });
+          }
+          // Only preserve an existing grant_id when the gateway returned the exact same agent_id;
+          // a newly provisioned agent_id without a grant_id must start with null so the sweep reconciles its real grant_id.
+          const nextGrantId =
+            provisioned.externalGrantId ??
+            (existing?.externalAgentId === provisioned.externalAgentId ? existing.externalGrantId : null);
+          const entitlement = await runtime.execute<CoworkerEntitlementView>(
+            'kernel.coworker.entitlement.set',
+            {
+              coworkerKey,
+              status: 'active',
+              externalAgentId: provisioned.externalAgentId,
+              externalGrantId: nextGrantId,
+              allowPendingGrant: nextGrantId === null,
+              removalPending: false,
+              onlyIfStatus: 'active',
+            },
+            { actor, orgId },
+          );
+          return c.json({ entitlement });
+        } catch (error) {
+          // On transient/pending/timeout/502 errors, keep the active preparing row so the sweep finishes provisioning.
+          if (
+            (error instanceof ExternalAgentHttpError && (error.retryable || error.status === 409 || error.status === 502)) ||
+            error instanceof TypeError ||
+            (error instanceof Error && error.name === 'TimeoutError')
+          ) {
+            return c.json({ entitlement: pendingRow });
+          }
+          throw error;
+        }
       }
 
       // Self-serve 1-click disable via the configured provisioning gateway (#7289).
@@ -424,39 +452,40 @@ export function mountCoworkerChatRoutes(
           { coworkerKey },
           { actor, orgId },
         );
-        let nextAgentId: string | null = null;
-        let nextGrantId: string | null = null;
+        // Commit disabled + removalPending first so chat stops immediately even if the gateway refuses, times out, or the client disconnects.
+        const disabledRow = await runtime.execute<CoworkerEntitlementView>(
+          'kernel.coworker.entitlement.set',
+          {
+            coworkerKey,
+            status: 'disabled',
+            externalAgentId: existing?.externalAgentId ?? null,
+            externalGrantId: existing?.externalGrantId ?? null,
+            removalPending: true,
+          },
+          { actor, orgId },
+        );
         try {
-          const removed = await agentProvisioning.setEntitlement({
+          // Do not pass the client abort signal: complete the gateway DELETE and clear ids cleanly.
+          await agentProvisioning.setEntitlement({
             orgId,
             coworkerKey,
             status: 'disabled',
             ...(existing?.externalAgentId ? { externalAgentId: existing.externalAgentId } : {}),
-            signal: c.req.raw.signal,
           });
-          nextAgentId = removed.externalAgentId;
-          nextGrantId = removed.externalGrantId;
-        } catch (error) {
-          // If the agent is still pending/unconfirmed-gone or gateway times out / is temporarily unreachable,
-          // keep stored IDs on the disabled row so chat stops immediately and the background sweep retries DELETE.
-          if (
-            (error instanceof ExternalAgentHttpError && (error.retryable || error.status === 409)) ||
-            error instanceof TypeError ||
-            (error instanceof Error && error.name === 'TimeoutError')
-          ) {
-            nextAgentId = existing?.externalAgentId ?? null;
-            nextGrantId = existing?.externalGrantId ?? null;
-          } else {
-            throw error;
-          }
+        } catch {
+          // Leave every gateway failure to the background sweep; chat is already stopped and removalPending=true guarantees retry.
+          return c.json({ entitlement: disabledRow });
         }
         const entitlement = await runtime.execute<CoworkerEntitlementView>(
           'kernel.coworker.entitlement.set',
           {
             coworkerKey,
             status: 'disabled',
-            externalAgentId: nextAgentId,
-            externalGrantId: nextGrantId,
+            externalAgentId: null,
+            externalGrantId: null,
+            removalPending: false,
+            onlyIfStatus: 'disabled',
+            deletedAgentId: existing?.externalAgentId ?? null,
           },
           { actor, orgId },
         );
