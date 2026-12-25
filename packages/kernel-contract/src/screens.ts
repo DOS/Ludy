@@ -202,6 +202,7 @@ const CRM_SCREENS = {
     { path: 'quotes', app: 'crm', find: 'quotes' },
     { path: 'orders', app: 'crm', find: 'salesOrders' },
     { path: 'orders/returns', app: 'crm', find: 'orderReturns' },
+    { path: 'gift-cards', app: 'crm', find: 'giftCards' },
     { path: 'feedback', app: 'crm', find: 'feedback' },
     { path: 'contacts' },
     { path: 'contacts/$contactId', app: 'crm' },
@@ -216,8 +217,8 @@ const CRM_SCREENS = {
     { path: 'crm/contacts', app: 'crm' },
     { path: 'crm/contacts/import', app: 'crm' },
   ],
-  // The public booking page (#1318), sent quote page (#2694), public sales order tracking/payment page (#12303), customer self-service hub (#12389), and post-order/post-booking CSAT collector (#12508), no account.
-  outside: [{ path: '/-/b/$org/$type', public: true }, { path: '/-/quote', public: true }, { path: '/-/order', public: true }, { path: '/-/customer', public: true }, { path: '/-/feedback', public: true }],
+  // The public booking page (#1318), sent quote page (#2694), public sales order tracking/payment page (#12303), customer self-service hub (#12389), digital gift card balance page (#12629), and post-order/post-booking CSAT collector (#12508), no account.
+  outside: [{ path: '/-/b/$org/$type', public: true }, { path: '/-/quote', public: true }, { path: '/-/order', public: true }, { path: '/-/customer', public: true }, { path: '/-/gift', public: true }, { path: '/-/feedback', public: true }],
   nav: [
     // The contacts: the org's parties with search, filters and saved views (K4, #2228).
     { app: 'crm', group: 'crm', path: 'contacts', label: 'contacts' },

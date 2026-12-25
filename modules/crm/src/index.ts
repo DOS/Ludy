@@ -84,6 +84,7 @@ import { enrichmentConnectorCommands, enrichmentConnectorQueries } from './enric
 import { enrichmentBatchCommands, enrichmentBatchQueries } from './enrichment-batch.ts';
 import { boardQueries, stageCommands } from './stages.ts';
 import { crmEngageProposalCommands } from './engage-proposals.ts';
+import { giftCardCommands, giftCardQueries } from './gift-cards.ts';
 export {
   assertDirectOrderProposalLinesValid,
   crmEngageProposalCommands,
@@ -95,6 +96,7 @@ export {
   bookingZnsRemindApproved,
   customFieldFillApproved,
   eventTypeCreateApproved,
+  giftCardSendExpiryReminderApproved,
   orderZnsNotifyApproved,
   whatsappTemplateSendApproved,
   orderShipmentCreateApproved,
@@ -570,6 +572,31 @@ export {
   type UndoPackInTrxParams,
 } from './service-packs.ts';
 export {
+  crmMcpGiftCards,
+  crmWakeGiftCards,
+  formatDefaultGiftCardExpiryEmail,
+  GIFT_CARD_EXPIRY_MAIL_SOURCE,
+  GIFT_CARD_EXPIRY_MAIL_TEMPLATE,
+  giftCardCommands,
+  giftCardExpiryDraftSource,
+  giftCardGet,
+  giftCardIssue,
+  giftCardLedgerList,
+  giftCardLinkCreate,
+  giftCardLinkRevoke,
+  giftCardList,
+  giftCardPartySummary,
+  giftCardPromoDraftSource,
+  giftCardQueries,
+  giftCardRedeem,
+  giftCardRestore,
+  giftCardSendExpiryReminder,
+  giftCardVoid,
+  restoreGiftCardForTarget,
+  type GiftCardExpiryDraftSource,
+  type GiftCardPromoDraftSource,
+} from './gift-cards.ts';
+export {
   expandItemBundleLines,
   itemBundleCreate,
   itemBundleExpand,
@@ -629,6 +656,6 @@ export {
   warrantyStateOf,
   type OrderReturnClaimTriageAiSource,
 } from './order-returns.ts';
-export const crmCommands = [...crmEngageProposalCommands, ...activityCommands, ...attributionCommands, ...crmCustomFieldCommands, ...eventTypeCommands, ...bookingCommands, ...bookingDepositCommands, ...bookingZnsCommands, ...orderZnsCommands, ...whatsappTemplateCommands, ...shippingCommands, ...bookingFeedCommands, ...companyDossierCommands, ...contactBulkCommands, ...pipelineCommands, ...dealCommands, ...dealBulkCommands, ...dealImportCommands, ...dealMeetingUpdateCommands, ...dyBundleCommands, ...preMeetingBriefCommands, ...quietCustomerCommands, ...repStyleCommands, ...stageCommands, ...importCommands, ...nextStepCommands, ...attentionCommands, ...quoteCommands, ...promoCodeCommands, ...quotePaymentCommands, ...orderPaymentCommands, ...orderReturnCommands, ...quotePresetCommands, ...quotePdfCommands, ...salesOrderCommands, ...mcpCrmWriteCommands, ...meetingFactsCommands, ...profileSuggestCommands, ...bookingPrepCommands, ...dueBackCommands, ...enrichmentCommands, ...enrichmentSignatureCommands, ...enrichmentConnectorCommands, ...enrichmentBatchCommands, ...targetCommands, ...retainerCommands, ...customerPortalCommands, ...loyaltyCommands, ...priceListCommands, ...servicePackCommands, ...feedbackCommands, ...referralCommands];
-export const crmQueries = [...activityQueries, ...attributionQueries, ...crmCustomFieldQueries, ...eventTypeQueries, ...bookingQueries, ...bookingDepositQueries, ...bookingZnsQueries, ...orderZnsQueries, ...whatsappTemplateQueries, ...shippingQueries, ...crmAgentQueries, ...bookingFeedQueries, ...companyDossierQueries, ...coworkerTelemetryQueries, ...pipelineQueries, ...dealQueries, ...dealAnalyticsQueries, ...dealForecastQueries, ...dyBundleGateQueries, ...dyBundleQueries, ...preMeetingBriefQueries, ...repStyleQueries, ...boardQueries, ...contactQueries, ...companySuggestQueries, ...profileSuggestQueries, ...importQueries, crmItemsLastSoldPrices, ...nextStepQueries, ...attentionQueries, ...quoteQueries, ...promoCodeQueries, ...orderPaymentQueries, ...orderReturnQueries, ...quotePresetQueries, ...quoteStockCatalogQueries, quoteSuggestSource, chatOrderSuggestSource, ...followupQueries, ...meetingBriefQueries, ...meetingFactsQueries, quoteReport, ...quotePdfQueries, ...salesOrderQueries, ...segmentBehaviourQueries, crmToday, crmWonDealsSignals, crmOpenDealsSignals, ...mcpCrmQueries, ...crmWakeQueries, ...quietCustomerQueries, ...dueBackQueries, ...reviewAskQueries, ...bookingPrepQueries, ...salesWeekQueries, ...enrichmentQueries, ...enrichmentSignatureQueries, ...enrichmentConnectorQueries, ...enrichmentBatchQueries, ...hygieneQueries, ...targetQueries, ...retainerQueries, ...customerPortalQueries, ...loyaltyQueries, ...priceListQueries, ...servicePackQueries, ...feedbackQueries, ...referralQueries];
+export const crmCommands = [...crmEngageProposalCommands, ...activityCommands, ...attributionCommands, ...crmCustomFieldCommands, ...eventTypeCommands, ...bookingCommands, ...bookingDepositCommands, ...bookingZnsCommands, ...orderZnsCommands, ...whatsappTemplateCommands, ...shippingCommands, ...bookingFeedCommands, ...companyDossierCommands, ...contactBulkCommands, ...pipelineCommands, ...dealCommands, ...dealBulkCommands, ...dealImportCommands, ...dealMeetingUpdateCommands, ...dyBundleCommands, ...preMeetingBriefCommands, ...quietCustomerCommands, ...repStyleCommands, ...stageCommands, ...importCommands, ...nextStepCommands, ...attentionCommands, ...quoteCommands, ...promoCodeCommands, ...quotePaymentCommands, ...orderPaymentCommands, ...orderReturnCommands, ...quotePresetCommands, ...quotePdfCommands, ...salesOrderCommands, ...mcpCrmWriteCommands, ...meetingFactsCommands, ...profileSuggestCommands, ...bookingPrepCommands, ...dueBackCommands, ...enrichmentCommands, ...enrichmentSignatureCommands, ...enrichmentConnectorCommands, ...enrichmentBatchCommands, ...targetCommands, ...retainerCommands, ...customerPortalCommands, ...loyaltyCommands, ...priceListCommands, ...servicePackCommands, ...giftCardCommands, ...feedbackCommands, ...referralCommands];
+export const crmQueries = [...activityQueries, ...attributionQueries, ...crmCustomFieldQueries, ...eventTypeQueries, ...bookingQueries, ...bookingDepositQueries, ...bookingZnsQueries, ...orderZnsQueries, ...whatsappTemplateQueries, ...shippingQueries, ...crmAgentQueries, ...bookingFeedQueries, ...companyDossierQueries, ...coworkerTelemetryQueries, ...pipelineQueries, ...dealQueries, ...dealAnalyticsQueries, ...dealForecastQueries, ...dyBundleGateQueries, ...dyBundleQueries, ...preMeetingBriefQueries, ...repStyleQueries, ...boardQueries, ...contactQueries, ...companySuggestQueries, ...profileSuggestQueries, ...importQueries, crmItemsLastSoldPrices, ...nextStepQueries, ...attentionQueries, ...quoteQueries, ...promoCodeQueries, ...orderPaymentQueries, ...orderReturnQueries, ...quotePresetQueries, ...quoteStockCatalogQueries, quoteSuggestSource, chatOrderSuggestSource, ...followupQueries, ...meetingBriefQueries, ...meetingFactsQueries, quoteReport, ...quotePdfQueries, ...salesOrderQueries, ...segmentBehaviourQueries, crmToday, crmWonDealsSignals, crmOpenDealsSignals, ...mcpCrmQueries, ...crmWakeQueries, ...quietCustomerQueries, ...dueBackQueries, ...reviewAskQueries, ...bookingPrepQueries, ...salesWeekQueries, ...enrichmentQueries, ...enrichmentSignatureQueries, ...enrichmentConnectorQueries, ...enrichmentBatchQueries, ...hygieneQueries, ...targetQueries, ...retainerQueries, ...customerPortalQueries, ...loyaltyQueries, ...priceListQueries, ...servicePackQueries, ...giftCardQueries, ...feedbackQueries, ...referralQueries];
 export { crmManifest } from './manifest.ts';

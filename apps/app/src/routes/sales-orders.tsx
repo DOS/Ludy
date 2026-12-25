@@ -50,6 +50,7 @@ import { formatDate, formatMoney } from '../lib/format.ts';
 import type { Locale } from '../i18n/locale.ts';
 import { useModulesVersion } from '../lib/org-modules.ts';
 import { foldWord } from '../lib/search-fold.ts';
+import { toast } from '../lib/toast.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 
 function OrderWorkspaceInvoiceAction({
@@ -299,6 +300,12 @@ export function SalesOrdersPage() {
   const [copyingOrderId, setCopyingOrderId] = useState<string | null>(null);
   const [copyError, setCopyError] = useState<{ orderId: string; message: string } | null>(null);
   const [grantPackOrder, setGrantPackOrder] = useState<SalesOrderSummary | null>(null);
+  const [storeCreditOrder, setStoreCreditOrder] = useState<SalesOrderSummary | null>(null);
+  const [storeCreditAmount, setStoreCreditAmount] = useState('');
+  const [storeCreditNote, setStoreCreditNote] = useState('');
+  const [storeCreditError, setStoreCreditError] = useState<string | null>(null);
+  const [orderGiftCardCode, setOrderGiftCardCode] = useState('');
+  const [orderGiftCardError, setOrderGiftCardError] = useState<string | null>(null);
   const [confirmError, setConfirmError] = useState<{ orderId: string; message: string } | null>(null);
   const [detailOrderId, setDetailOrderId] = useState<string | null>(null);
   const [cancellingInDialog, setCancellingInDialog] = useState(false);
@@ -331,6 +338,42 @@ export function SalesOrdersPage() {
       },
     }),
   );
+  const applyOrderGiftCardMutation = useMutation({
+    mutationFn: (vars: { orderId: string; code: string }) =>
+      client.crm.giftCards.redeem({ code: vars.code, salesOrderId: vars.orderId }),
+    onSuccess: () => {
+      setOrderGiftCardCode('');
+      setOrderGiftCardError(null);
+      void queryClient.invalidateQueries({ queryKey: orpc.crm.salesOrders.key() });
+      void queryClient.invalidateQueries({ queryKey: orpc.crm.giftCards.key() });
+      toast(t('ordersWorkspace.giftCardAppliedToast'), 'success');
+    },
+    onError: (err) => setOrderGiftCardError(errorMessage(err)),
+  });
+  const issueStoreCreditMutation = useMutation({
+    mutationFn: () => {
+      if (!storeCreditOrder) throw new Error('missing order');
+      const cleaned = storeCreditAmount.trim();
+      if (!cleaned) throw new Error(t('ordersWorkspace.storeCreditAmountInvalid'));
+      return client.crm.giftCards.issue({
+        kind: 'store_credit',
+        amount: cleaned,
+        currency: storeCreditOrder.currency ?? orgBaseCurrency,
+        partyId: storeCreditOrder.partyId,
+        sourceOrderId: storeCreditOrder.id,
+        ...(storeCreditNote.trim() !== '' ? { note: storeCreditNote.trim() } : {}),
+      });
+    },
+    onSuccess: () => {
+      setStoreCreditOrder(null);
+      setStoreCreditAmount('');
+      setStoreCreditNote('');
+      setStoreCreditError(null);
+      void queryClient.invalidateQueries({ queryKey: orpc.crm.giftCards.key() });
+      toast(t('ordersWorkspace.storeCreditIssuedToast'), 'success');
+    },
+    onError: (err) => setStoreCreditError(errorMessage(err)),
+  });
   const [cachedLinkPaths, setCachedLinkPaths] = useState<Record<string, { linkId: string; path: string }>>({});
   const [unfilteredSnapshot, setUnfilteredSnapshot] = useState<{
     slug: string;
@@ -358,6 +401,7 @@ export function SalesOrdersPage() {
   const org = useQuery(orpc.org.get.queryOptions());
   const role = org.data?.role;
   const canEdit = role === 'owner' || role === 'admin' || role === 'member';
+  const canManage = role === 'owner' || role === 'admin';
   const orgBaseCurrency = org.data?.baseCurrency ?? 'VND';
 
   const listOptions = orpc.crm.salesOrders.list.infiniteOptions({
@@ -921,6 +965,27 @@ export function SalesOrdersPage() {
                           {t('ordersWorkspace.grantServicePack')}
                         </Button>
                       )}
+                      {order.status === 'cancelled' && canManage && new Decimal(order.total).minus(new Decimal(order.giftCardAppliedAmount ?? '0')).gt(0) && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          className={PHONE_TARGET}
+                          onClick={() => {
+                            const netRefundable = Decimal.max(
+                              new Decimal(order.total).minus(new Decimal(order.giftCardAppliedAmount ?? '0')),
+                              new Decimal(0),
+                            );
+                            setStoreCreditOrder(order);
+                            setStoreCreditAmount(netRefundable.toFixed());
+                            setStoreCreditNote('');
+                            setStoreCreditError(null);
+                          }}
+                          data-testid="order-workspace-issue-store-credit"
+                        >
+                          {t('ordersWorkspace.issueStoreCredit')}
+                        </Button>
+                      )}
                     </div>
                     {confirmError?.orderId === order.id && (
                       <p className="mt-1 text-xs text-destructive" role="alert">
@@ -999,6 +1064,69 @@ export function SalesOrdersPage() {
           quoteId={grantPackOrder.quoteId}
           baseCurrency={grantPackOrder.currency ?? orgBaseCurrency}
         />
+      )}
+
+      {storeCreditOrder && (
+        <Dialog
+          open={true}
+          onOpenChange={(open) => {
+            if (!open) {
+              setStoreCreditOrder(null);
+              setStoreCreditError(null);
+            }
+          }}
+        >
+          <DialogContent className="sm:max-w-md" closeLabel={t('ordersWorkspace.closeDetails')} data-testid="order-store-credit-dialog">
+            <DialogHeader>
+              <DialogTitle>{t('ordersWorkspace.storeCreditTitle')}</DialogTitle>
+              <DialogDescription>
+                {t('ordersWorkspace.storeCreditDescription', {
+                  number: storeCreditOrder.number,
+                  customer: storeCreditOrder.buyerName,
+                })}
+              </DialogDescription>
+            </DialogHeader>
+            <form
+              className="space-y-3"
+              onSubmit={(e: FormEvent) => {
+                e.preventDefault();
+                setStoreCreditError(null);
+                issueStoreCreditMutation.mutate();
+              }}
+            >
+              <Field label={t('ordersWorkspace.storeCreditAmount')}>
+                {(c) => (
+                  <Input
+                    {...c}
+                    inputMode="decimal"
+                    required
+                    value={storeCreditAmount}
+                    onChange={(e) => setStoreCreditAmount(e.target.value)}
+                  />
+                )}
+              </Field>
+              <Field label={t('ordersWorkspace.storeCreditNote')}>
+                {(c) => (
+                  <Input
+                    {...c}
+                    maxLength={500}
+                    value={storeCreditNote}
+                    onChange={(e) => setStoreCreditNote(e.target.value)}
+                  />
+                )}
+              </Field>
+              {storeCreditError && <ErrorText>{storeCreditError}</ErrorText>}
+              <DialogFooter>
+                <Button type="button" size="sm" variant="outline" className={PHONE_TARGET} onClick={() => setStoreCreditOrder(null)}>
+                  {t('ordersWorkspace.closeDetails')}
+                </Button>
+                <Button type="submit" size="sm" className={PHONE_TARGET} loading={issueStoreCreditMutation.isPending}>
+                  {t('ordersWorkspace.issueStoreCredit')}
+                </Button>
+              </DialogFooter>
+            </form>
+          </DialogContent>
+        </Dialog>
       )}
 
       <Dialog
@@ -1095,7 +1223,60 @@ export function SalesOrdersPage() {
                         <span>{t('ordersWorkspace.columns.total')}</span>
                         <MoneyText>{formatMoney(detail.total, locale, detailCurrency)}</MoneyText>
                       </div>
+                      {detail.giftCardCode && detail.giftCardAppliedAmount && (
+                        <>
+                          <div className="flex items-center justify-between px-3 py-2 text-xs text-muted-foreground" data-testid="order-detail-gift-card">
+                            <span>{t('ordersWorkspace.giftCardApplied', { code: detail.giftCardCode })}</span>
+                            <MoneyText>-{formatMoney(detail.giftCardAppliedAmount, locale, detailCurrency)}</MoneyText>
+                          </div>
+                          <div className="flex items-center justify-between px-3 py-2 text-sm font-semibold text-foreground">
+                            <span>{t('ordersWorkspace.amountDue')}</span>
+                            <MoneyText>
+                              {formatMoney(
+                                Decimal.max(0, new Decimal(detail.total).minus(detail.giftCardAppliedAmount)).toFixed(),
+                                locale,
+                                detailCurrency,
+                              )}
+                            </MoneyText>
+                          </div>
+                        </>
+                      )}
                     </div>
+
+                    {(detail.status === 'pending_confirmation' || detail.status === 'confirmed') &&
+                      detail.paymentStatus === 'unpaid' &&
+                      !detail.giftCardCode &&
+                      canEdit && (
+                        <div className="space-y-1.5 rounded-lg border border-border p-3" data-testid="order-detail-gift-card-form">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <Input
+                              aria-label={t('ordersWorkspace.giftCardInputLabel')}
+                              placeholder={t('ordersWorkspace.giftCardPlaceholder')}
+                              maxLength={32}
+                              className="flex-1"
+                              value={orderGiftCardCode}
+                              onChange={(e) => setOrderGiftCardCode(e.target.value.toUpperCase())}
+                            />
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              className={PHONE_TARGET}
+                              loading={applyOrderGiftCardMutation.isPending}
+                              disabled={orderGiftCardCode.trim().length < 4 || applyOrderGiftCardMutation.isPending}
+                              onClick={() =>
+                                applyOrderGiftCardMutation.mutate({
+                                  orderId: detail.id,
+                                  code: orderGiftCardCode.trim().toUpperCase(),
+                                })
+                              }
+                            >
+                              {t('ordersWorkspace.giftCardApply')}
+                            </Button>
+                          </div>
+                          {orderGiftCardError && <ErrorText>{orderGiftCardError}</ErrorText>}
+                        </div>
+                      )}
 
                     {detail.status === 'pending_confirmation' && canEdit && (
                       <div className="space-y-1.5">

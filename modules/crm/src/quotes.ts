@@ -10,6 +10,7 @@
 // value, a price or a line text.
 import { createHash, randomBytes } from 'node:crypto';
 import { sql, type Nullable, type SelectQueryBuilder } from 'kysely';
+import { restoreGiftCardForTarget } from './gift-cards.ts';
 import { z } from 'zod';
 import {
   CURRENCY_MINOR_UNITS,
@@ -302,6 +303,9 @@ export interface SummaryRow {
   promo_code_id: string | null;
   promo_code: string | null;
   promo_discount_amount: string;
+  gift_card_id: string | null;
+  gift_card_code: string | null;
+  gift_card_applied_amount: string;
   version: number;
   created_by: string;
   created_at: Date | string;
@@ -370,6 +374,9 @@ function base(ctx: Reader): SelectQueryBuilder<QuoteBaseDb, 'q' | 'd' | 'p' | 'r
       'q.promo_code_id',
       'q.promo_code',
       'q.promo_discount_amount',
+      'q.gift_card_id',
+      'q.gift_card_code',
+      'q.gift_card_applied_amount',
       'q.version',
       'q.created_by',
       'q.created_at',
@@ -432,6 +439,9 @@ function summary(r: SummaryRow, now: Date): QuoteSummary {
     promoCodeId: r.promo_code_id ?? null,
     promoCode: r.promo_code ?? null,
     promoDiscountAmount: money(r.promo_discount_amount ?? '0').toFixed(),
+    giftCardId: r.gift_card_id ?? null,
+    giftCardCode: r.gift_card_code ?? null,
+    giftCardAppliedAmount: money(r.gift_card_applied_amount ?? '0').toFixed(),
     lineCount: r.line_count,
     sentAt: r.sent_at === null ? null : iso(r.sent_at),
     sentVia: r.sent_via as QuoteSummary['sentVia'],
@@ -708,24 +718,41 @@ export const quoteSave = defineCommand({
     }
     const before = await ctx.trx
       .selectFrom('ludy_crm.quote')
-      .select(['id', 'deal_id', 'party_id', 'status', 'version', 'valid_until', 'currency', 'remarks', 'terms', 'revises_id', 'promo_code_id', 'promo_code'])
+      .select(['id', 'deal_id', 'party_id', 'status', 'version', 'valid_until', 'currency', 'remarks', 'terms', 'revises_id', 'promo_code_id', 'promo_code', 'gift_card_id', 'gift_card_applied_amount'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.quoteId)
       .executeTakeFirst();
     if (!before) throw notFound();
     if (input.dealId !== undefined && input.dealId !== before.deal_id) throw new DomainError('QUOTE_DEAL_MISMATCH', 422, 'Báo giá này thuộc về một cơ hội khác');
     if (before.status !== 'draft') throw notDraft();
-    if (ctx.actor.type === 'user' && ctx.actor.mcp && before.promo_code_id) {
-      throw new DomainError('FORBIDDEN', 403, 'Không thể sửa báo giá đang áp dụng mã ưu đãi qua MCP');
+    if (ctx.actor.type === 'user' && ctx.actor.mcp && (before.promo_code_id || before.gift_card_id)) {
+      throw new DomainError('FORBIDDEN', 403, 'Không thể sửa báo giá đang áp dụng mã ưu đãi hoặc thẻ quà tặng qua MCP');
     }
     const locked = await lockDraft(ctx, before.id);
     if (!locked) throw notFound();
     if (locked.version !== input.version) throw stale();
-    const currency = input.currency ?? before.currency;
+    // Re-read post-lock quote state so concurrent promo or gift card application cannot race with quoteSave.
+    const current = await ctx.trx
+      .selectFrom('ludy_crm.quote')
+      .select(['deal_id', 'party_id', 'valid_until', 'currency', 'remarks', 'terms', 'revises_id', 'promo_code_id', 'gift_card_id', 'gift_card_applied_amount'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', before.id)
+      .executeTakeFirstOrThrow();
+    if (ctx.actor.type === 'user' && ctx.actor.mcp && (current.promo_code_id || current.gift_card_id)) {
+      throw new DomainError('FORBIDDEN', 403, 'Không thể sửa báo giá đang áp dụng mã ưu đãi hoặc thẻ quà tặng qua MCP');
+    }
+    const currency = input.currency ?? current.currency;
+    if (current.gift_card_id && currency !== current.currency) {
+      throw new DomainError(
+        'GIFT_CARD_CURRENCY_MISMATCH',
+        422,
+        'Không thể đổi đơn vị tiền tệ của báo giá đang áp dụng thẻ quà tặng',
+      );
+    }
     const computed = computeRows(input.lines, currency);
     let promoDiscountAmount = '0';
     let finalTotal = computed.total;
-    const clearingPromo = Boolean(input.removePromo && before.promo_code_id);
+    const clearingPromo = Boolean(input.removePromo && current.promo_code_id);
     if (clearingPromo) {
       await releasePromoRedemption(ctx, {
         targetKind: 'quote',
@@ -733,18 +760,25 @@ export const quoteSave = defineCommand({
         releasedBy: userId,
         reason: 'quote_saved_remove_promo',
       });
-    } else if (before.promo_code_id) {
+    } else if (current.promo_code_id) {
       const recomputed = await recomputeQuotePromoAfterSave(ctx, {
         quoteId: before.id,
-        partyId: before.party_id,
+        partyId: current.party_id,
         currency,
         subtotal: computed.subtotal,
         vatAmount: computed.vatAmount,
-        promoCodeId: before.promo_code_id,
-        excludeQuoteId: before.revises_id,
+        promoCodeId: current.promo_code_id,
+        excludeQuoteId: current.revises_id,
       });
       promoDiscountAmount = recomputed.discountAmount;
       finalTotal = recomputed.total;
+    }
+    if (current.gift_card_id && money(current.gift_card_applied_amount).gt(money(finalTotal))) {
+      throw new DomainError(
+        'GIFT_CARD_EXCEEDS_TARGET',
+        422,
+        'Tổng báo giá mới nhỏ hơn số tiền thẻ quà tặng đã áp dụng; hãy giữ tổng >= phần thẻ đã trừ hoặc xóa báo giá để hoàn thẻ',
+      );
     }
     await ctx.trx.deleteFrom('ludy_crm.quote_line').where('org_id', '=', ctx.orgId).where('quote_id', '=', before.id).execute();
     await insertLines(ctx, before.id, computed.rows);
@@ -783,7 +817,7 @@ export const quoteApplyPromo = defineCommand({
     const userId = userOf(ctx.actor);
     const before = await ctx.trx
       .selectFrom('ludy_crm.quote')
-      .select(['id', 'deal_id', 'party_id', 'status', 'currency', 'subtotal', 'vat_amount', 'promo_code_id', 'revises_id'])
+      .select(['id', 'deal_id', 'party_id', 'status', 'currency', 'subtotal', 'vat_amount', 'promo_code_id', 'revises_id', 'gift_card_id', 'gift_card_applied_amount'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.quoteId)
       .executeTakeFirst();
@@ -792,9 +826,15 @@ export const quoteApplyPromo = defineCommand({
     const locked = await lockDraft(ctx, before.id);
     if (!locked) throw notFound();
     if (locked.version !== input.version) throw stale();
+    const currentQuote = await ctx.trx
+      .selectFrom('ludy_crm.quote')
+      .select(['currency', 'subtotal', 'vat_amount', 'promo_code_id', 'revises_id', 'gift_card_id', 'gift_card_applied_amount'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', before.id)
+      .executeTakeFirstOrThrow();
 
     // Deterministic lock ordering when replacing one promo code with another prevents AB-BA deadlocks.
-    if (before.promo_code_id) {
+    if (currentQuote.promo_code_id) {
       const normalizedTarget = input.code.trim().toUpperCase();
       const targetRow = await ctx.trx
         .selectFrom('ludy_crm.promo_code')
@@ -802,7 +842,7 @@ export const quoteApplyPromo = defineCommand({
         .where('org_id', '=', ctx.orgId)
         .where('code', '=', normalizedTarget)
         .executeTakeFirst();
-      const lockIds = [...new Set([before.promo_code_id, ...(targetRow ? [targetRow.id] : [])])].sort();
+      const lockIds = [...new Set([currentQuote.promo_code_id, ...(targetRow ? [targetRow.id] : [])])].sort();
       if (lockIds.length > 0) {
         await ctx.trx
           .selectFrom('ludy_crm.promo_code')
@@ -827,12 +867,19 @@ export const quoteApplyPromo = defineCommand({
       quoteId: before.id,
       salesOrderId: null,
       partyId: before.party_id,
-      currency: before.currency,
-      subtotal: money(before.subtotal).toFixed(),
-      vatAmount: money(before.vat_amount).toFixed(),
+      currency: currentQuote.currency,
+      subtotal: money(currentQuote.subtotal).toFixed(),
+      vatAmount: money(currentQuote.vat_amount).toFixed(),
       appliedBy: userId,
-      excludeQuoteId: before.revises_id,
+      excludeQuoteId: currentQuote.revises_id,
     });
+    if (currentQuote.gift_card_id && money(currentQuote.gift_card_applied_amount).gt(money(claimed.total))) {
+      throw new DomainError(
+        'GIFT_CARD_EXCEEDS_TARGET',
+        422,
+        'Tổng báo giá sau mã ưu đãi nhỏ hơn số tiền thẻ quà tặng đã áp dụng',
+      );
+    }
 
     await ctx.trx
       .updateTable('ludy_crm.quote')
@@ -915,7 +962,7 @@ export const quoteDeleteDraft = defineCommand({
     const userId = userOf(ctx.actor);
     const quote = await ctx.trx
       .selectFrom('ludy_crm.quote')
-      .select(['id', 'deal_id', 'party_id', 'status'])
+      .select(['id', 'deal_id', 'party_id', 'status', 'gift_card_id', 'gift_card_applied_amount'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.quoteId)
       .executeTakeFirst();
@@ -923,6 +970,23 @@ export const quoteDeleteDraft = defineCommand({
     if (quote.status !== 'draft') throw new DomainError('QUOTE_NOT_DRAFT', 409, 'Chỉ xóa được báo giá nháp');
     // A draft that was sent or removed between the read and the lock is refused, and nothing is audited for it.
     if (!(await lockDraft(ctx, quote.id))) throw new DomainError('QUOTE_NOT_DRAFT', 409, 'Chỉ xóa được báo giá nháp');
+    // Re-read gift card columns AFTER locking the draft so a concurrent gift card redemption is never lost.
+    const lockedQuote = await ctx.trx
+      .selectFrom('ludy_crm.quote')
+      .select(['gift_card_id', 'gift_card_applied_amount'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', quote.id)
+      .executeTakeFirstOrThrow();
+    if (lockedQuote.gift_card_id && money(lockedQuote.gift_card_applied_amount).gt(0)) {
+      await restoreGiftCardForTarget(ctx, {
+        giftCardId: lockedQuote.gift_card_id,
+        amount: lockedQuote.gift_card_applied_amount,
+        quoteId: quote.id,
+        partyId: quote.party_id,
+        actorUserId: userId,
+        note: 'Restored after deleting draft quote',
+      });
+    }
     await releasePromoRedemption(ctx, {
       targetKind: 'quote',
       targetId: quote.id,
@@ -1113,17 +1177,25 @@ export const quoteSend = defineCommand({
       (await ctx.trx.selectFrom('ludy_kernel.legal_entity').select(['id', 'name', 'tax_code']).where('org_id', '=', ctx.orgId).orderBy('created_at').orderBy('id').executeTakeFirst());
     if (!issuer) throw new DomainError('QUOTE_ISSUER_MISSING', 422, 'Tổ chức chưa có pháp nhân để phát hành báo giá');
     let number: string;
+    let supersededGiftCard: { giftCardId: string; amount: string; partyId: string } | null = null;
     if (quote.revises_id) {
-      // Lock the superseded quote BEFORE locking promo_code so our lock order (quote -> promo_code -> number_series)
+      // Lock the superseded quote BEFORE locking promo_code/gift_card so our lock order (quote -> promo_code/gift_card -> number_series)
       // matches quoteDecline and quotePublicDeclineFinalize without AB-BA deadlocks.
       const source = await ctx.trx
         .selectFrom('ludy_crm.quote')
-        .select(['number', 'status', 'payment_status', 'issuer_entity_id', 'promo_code_id'])
+        .select(['number', 'status', 'payment_status', 'issuer_entity_id', 'promo_code_id', 'party_id', 'gift_card_id', 'gift_card_applied_amount'])
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', quote.revises_id)
         .forUpdate()
         .executeTakeFirst();
       if (!source?.number || (source.status !== 'sent' && source.status !== 'declined')) throw new DomainError('QUOTE_NOT_REVISABLE', 409, 'Báo giá gốc của bản sửa đổi này không còn gửi lại được');
+      if (source.status === 'sent' && source.gift_card_id && money(source.gift_card_applied_amount).gt(0)) {
+        supersededGiftCard = {
+          giftCardId: source.gift_card_id,
+          amount: source.gift_card_applied_amount,
+          partyId: source.party_id,
+        };
+      }
       if (source.payment_status === 'paid') {
         throw new DomainError('QUOTE_ALREADY_PAID', 409, 'Báo giá gốc đã được xác nhận thanh toán nên không thể thay thế bằng bản sửa đổi');
       }
@@ -1281,6 +1353,16 @@ export const quoteSend = defineCommand({
         releasedBy: userId,
         reason: 'quote_superseded',
       });
+      if (supersededGiftCard) {
+        await restoreGiftCardForTarget(ctx, {
+          giftCardId: supersededGiftCard.giftCardId,
+          amount: supersededGiftCard.amount,
+          quoteId: quote.revises_id,
+          partyId: supersededGiftCard.partyId,
+          actorUserId: userId,
+          note: 'Restored after superseding sent quote with revision',
+        });
+      }
       await ctx.trx.updateTable('ludy_crm.quote').set({ status: 'superseded', updated_by: userId, updated_at: sentAt }).where('org_id', '=', ctx.orgId).where('id', '=', quote.revises_id).execute();
       const links = await ctx.trx
         .updateTable('ludy_crm.quote_link')

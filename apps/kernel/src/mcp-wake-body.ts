@@ -12,6 +12,7 @@ import {
   ENGAGE_WAKE_RETURN_CLAIM_TYPES,
   ENGAGE_WAKE_RETURN_WARRANTY_STATES,
   ENGAGE_WAKE_SHIPMENT_STATUSES,
+  GIFT_CARD_KINDS,
   MINUTES_WAKE_TYPE,
   SOCIAL_PACK_OCCASIONS,
   PROJECTS_AUTOMATION_WAKE_TYPE,
@@ -117,6 +118,8 @@ export const LINE_WAKE_EVENTS: LineWakeRegistry = Object.freeze({
   'engage.customer_near_tier': { scope: ENGAGE, fields: { party_id: 'id', next_tier_id: 'id', remaining: 'amount', currency: WAKE_CURRENCIES, as_of: 'date' } },
   // Prepaid service pack low sessions or expiring soon (#12506, Wave G2): pack id, canonical party id, closed reason enum, and Vietnam week Monday date only (zero PII).
   'engage.pack_low_or_expiring': { scope: ENGAGE, fields: { pack_id: 'id', party_id: 'id', reason: SERVICE_PACK_WAKE_REASONS, as_of: 'date' } },
+  // Digital gift card / prepaid store credit expiring soon (#12629, Wave H3): gift card id, canonical party id, kind enum, remaining balance, currency word, and Vietnam expiry date only (zero PII, zero code).
+  'engage.gift_card_expiring': { scope: ENGAGE, fields: { gift_card_id: 'id', party_id: 'id', kind: GIFT_CARD_KINDS, balance: 'amount', currency: WAKE_CURRENCIES, expires_on: 'date' } },
   // Low post-order / post-booking CSAT (1-3 stars, #12508, Wave G4): ids, closed source enum, closed rating enum, and Vietnam day only (zero PII, zero comment text).
   'engage.csat_low_received': { scope: ENGAGE, fields: { feedback_id: 'id', party_id: 'id', source: ['order', 'booking'], source_id: 'id', rating: ENGAGE_WAKE_CSAT_LOW_RATINGS, submitted_on: 'date' } },
   // Sales Order return, exchange, and warranty claim received (#12631, Wave H5): ids, closed claim_type and warranty_state enums, and Vietnam day only (zero PII, zero reason/evidence text).

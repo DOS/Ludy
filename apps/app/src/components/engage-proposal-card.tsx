@@ -83,6 +83,7 @@ const KIND_KEYS = [
   "crm_custom_field_fill",
   "crm_retainer_renewal",
   "crm_service_pack_renewal_send",
+  "crm_gift_card_expiry_reminder_send",
   "social_post_submit",
   "social_variant_schedule",
   "social_occasion_pack_apply",
@@ -206,6 +207,7 @@ const FIELD_KEYS = [
   "checkinDraft",
   "aiOrigin",
   "packId",
+  "giftCardId",
   "subject",
   "createQuote",
 ] as const;
@@ -305,6 +307,9 @@ const ABOUT_KEYS = [
   "servicePack",
   "servicePackRemaining",
   "servicePackExpiresAt",
+  "giftCard",
+  "giftCardBalance",
+  "giftCardExpiresAt",
 ] as const satisfies readonly EngageProposalView["about"][number]["label"][];
 // A label the contract adds and this list lacks fails the typecheck here, not on a card.
 const ABOUT_KEYS_ARE_ALL: EngageProposalView["about"][number]["label"] extends (typeof ABOUT_KEYS)[number]
@@ -449,6 +454,7 @@ const ABOUT_MONEY_LABELS = [
   "zaloBroadcastCost",
   "zaloBroadcastCap",
   "whatsappCost",
+  "giftCardBalance",
 ] as const;
 // Payload fields that hold an amount: the Vietnamese-dong ones by name, and the ads budget in the currency of the launch the about block names.
 const DONG_FIELDS = ["quotedFeeVnd", "codAmountVnd"] as const;
@@ -484,6 +490,7 @@ const ID_FIELD_ABOUT: Readonly<Record<string, readonly string[]>> = {
   cycleId: ["retainerTitle", "renewalDate"],
   renewalDealId: ["renewalDeal"],
   packId: ["servicePack"],
+  giftCardId: ["giftCard"],
 };
 // Opaque references no person reads (a draft, a saved reply): never shown as a UUID.
 const OPAQUE_ID_FIELDS = ["draftId", "savedReplyId"] as const;

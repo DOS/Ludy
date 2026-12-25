@@ -517,6 +517,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_crm_referral_rewards.sql',
       // #12631 (Wave H5 sales order returns, exchanges, and warranty claims): org_purge restates the full table list adding ludy_crm.order_return_claim ahead of ludy_crm.sales_order_delivery, preserving the meetings translation policy intact.
       'ludy_crm_order_returns_warranty.sql',
+      // #12629 (Wave H3 digital gift cards & prepaid store credit wallets VND): org_purge restates the full table list adding ludy_crm.gift_card_ledger and ludy_crm.gift_card ahead of ludy_crm.sales_order/quote, preserving the meetings translation policy intact.
+      'ludy_crm_gift_cards_store_credit.sql',
     ]);
   });
 });

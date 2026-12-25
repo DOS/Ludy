@@ -21,6 +21,7 @@ import {
   type OrderReturnClaimPublicSubmitResult,
   type OrderReturnClaimType,
 } from '@ludy/kernel-contract';
+import { Decimal } from '@ludy/l10n-vn';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Checkbox } from '@ludy/ui/components/checkbox';
@@ -121,7 +122,7 @@ type ShipmentStatusKey = (typeof SHIPMENT_STATUS_KEYS)[number];
 const SHIPMENT_STATUS_SET = new Set<string>(SHIPMENT_STATUS_KEYS);
 const isShipmentStatusKey = (status: string): status is ShipmentStatusKey => SHIPMENT_STATUS_SET.has(status);
 
-type HubSection = 'all' | 'orders' | 'quotes' | 'retainers' | 'packages' | 'bookings' | 'referrals';
+type HubSection = 'all' | 'orders' | 'quotes' | 'retainers' | 'packages' | 'giftCards' | 'bookings' | 'referrals';
 
 export function CustomerPortalPage() {
   const token = useSyncExternalStore(subscribeToHash, customerPortalTokenOfHash, customerPortalTokenOfHash);
@@ -793,7 +794,8 @@ function CustomerPortalView({ token }: { token: string | null }) {
       | 'copiedTracking'
       | 'copiedReferralCode'
       | 'copiedReferralLink'
-      | 'copiedVoucherCode',
+      | 'copiedVoucherCode'
+      | 'copiedGiftCardCode',
   ) => {
     const ok = await copyTextToClipboard(value);
     setCopyStatus(ok ? t(`copy.${labelKey}`) : t('copy.failed'));
@@ -841,11 +843,13 @@ function CustomerPortalView({ token }: { token: string | null }) {
   const sellerMail = hub.seller.email ? mailOf(hub.seller.email) : null;
   const hasReferral = Boolean(hub.referral);
   const servicePacks = hub.servicePacks ?? [];
+  const giftCards = hub.giftCards ?? [];
   const totalCount =
     hub.orders.length +
     hub.quotes.length +
     hub.retainers.length +
     servicePacks.length +
+    giftCards.length +
     hub.bookings.length +
     (hub.referral ? hub.referral.earnedVouchers.length : 0);
 
@@ -855,6 +859,7 @@ function CustomerPortalView({ token }: { token: string | null }) {
     { id: 'quotes', label: t('tabs.quotes'), count: hub.quotes.length },
     { id: 'retainers', label: t('tabs.retainers'), count: hub.retainers.length },
     { id: 'packages', label: t('tabs.packages'), count: servicePacks.length },
+    { id: 'giftCards', label: t('tabs.giftCards'), count: giftCards.length },
     { id: 'bookings', label: t('tabs.bookings'), count: hub.bookings.length },
     ...(hub.referral
       ? [{ id: 'referrals' as const, label: t('tabs.referrals'), count: hub.referral.earnedVouchers.length }]
@@ -1265,6 +1270,123 @@ function CustomerPortalView({ token }: { token: string | null }) {
                               </span>
                             </li>
                           ))}
+                        </ul>
+                      </div>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </section>
+      )}
+
+      {showSection('giftCards') && (giftCards.length > 0 || section === 'giftCards') && (
+        <section aria-labelledby="portal-gift-cards-heading" className="space-y-3" data-testid="customer-portal-gift-cards-section">
+          <h2 id="portal-gift-cards-heading" className="text-sm font-semibold text-foreground">
+            {t('sections.giftCards')}
+          </h2>
+          {giftCards.length === 0 ? (
+            <p className="rounded-xl border border-border bg-card p-4 text-sm text-muted-foreground">{t('giftCards.empty')}</p>
+          ) : (
+            <ul className="space-y-3">
+              {giftCards.map((card, idx) => {
+                let pct = 0;
+                try {
+                  const bal = new Decimal(card.balanceAmount);
+                  const init = new Decimal(card.initialAmount);
+                  if (init.greaterThan(0) && bal.greaterThan(0)) {
+                    pct = Math.max(0, Math.min(100, bal.div(init).mul(100).toDecimalPlaces(0).toNumber()));
+                  }
+                } catch {
+                  pct = 0;
+                }
+                return (
+                  <li
+                    key={`${card.code}-${card.issuedAt}-${idx}`}
+                    className="space-y-3 rounded-xl border border-border bg-card p-4"
+                    data-testid="customer-portal-gift-card"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-mono text-sm font-semibold text-foreground">{card.code}</span>
+                          <Badge variant="outline">{t(`giftCardKind.${card.kind}`)}</Badge>
+                        </div>
+                        <p className="text-xs text-muted-foreground tabular-nums">
+                          {t('giftCards.remainingOfInitial', {
+                            remaining: f.money(card.balanceAmount, card.currency),
+                            initial: f.money(card.initialAmount, card.currency),
+                          })}
+                          {' · '}
+                          {card.expiresAt
+                            ? t('giftCards.expiresOn', { date: f.date(card.expiresAt) })
+                            : t('giftCards.noExpiry')}
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Badge
+                          variant={
+                            card.status === 'active'
+                              ? 'success'
+                              : card.status === 'depleted'
+                                ? 'warning'
+                                : 'outline'
+                          }
+                        >
+                          {t(`giftCardStatus.${card.status}`)}
+                        </Badge>
+                        {card.status === 'active' && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            className={PHONE_TARGET}
+                            aria-label={t('giftCards.copyCodeAria', { code: card.code })}
+                            onClick={() => void handleCopy(card.code, 'copiedGiftCardCode')}
+                          >
+                            {t('copy.action')}
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div
+                      className="h-1.5 w-full overflow-hidden rounded-full bg-muted"
+                      role="progressbar"
+                      aria-valuenow={pct}
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                      aria-label={t('giftCards.progressAria', {
+                        code: card.code,
+                        remaining: f.money(card.balanceAmount, card.currency),
+                        initial: f.money(card.initialAmount, card.currency),
+                      })}
+                    >
+                      <div className="h-full rounded-full bg-primary transition-all" style={{ width: `${pct}%` }} />
+                    </div>
+
+                    {card.recentHistory.length > 0 && (
+                      <div className="space-y-1.5 border-t border-border/60 pt-2.5" data-testid="customer-portal-gift-card-history">
+                        <p className="text-xs font-medium text-muted-foreground">{t('giftCards.recentHistory')}</p>
+                        <ul className="space-y-1">
+                          {card.recentHistory.map((entry, hIdx) => {
+                            const isPos = !entry.deltaAmount.startsWith('-');
+                            return (
+                              <li
+                                key={`${entry.occurredAt}-${entry.entryKind}-${hIdx}`}
+                                className="flex flex-wrap items-center justify-between gap-2 text-xs"
+                              >
+                                <span className="text-muted-foreground tabular-nums">
+                                  {f.dateTime(entry.occurredAt)} · {t(`giftCardEntryKind.${entry.entryKind}`)}
+                                </span>
+                                <span className="font-medium tabular-nums text-foreground">
+                                  {isPos ? `+${f.money(entry.deltaAmount, card.currency)}` : f.money(entry.deltaAmount, card.currency)}{' '}
+                                  ({t('giftCards.balanceShort', { balance: f.money(entry.balanceAfter, card.currency) })})
+                                </span>
+                              </li>
+                            );
+                          })}
                         </ul>
                       </div>
                     )}

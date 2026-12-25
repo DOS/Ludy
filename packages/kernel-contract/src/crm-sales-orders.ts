@@ -192,6 +192,9 @@ export const zSalesOrderSummary = z.strictObject({
   promoCodeId: zId.nullable().optional(),
   promoCode: z.string().nullable().optional(),
   promoDiscountAmount: z.string().optional(),
+  giftCardId: zId.nullable().optional(),
+  giftCardCode: z.string().nullable().optional(),
+  giftCardAppliedAmount: z.string().optional(),
   lineCount: z.number().int(),
   version: z.number().int(),
   confirmedAt: z.string(),
@@ -548,6 +551,8 @@ export interface OrderPublicDocument {
   vatAmount: string;
   promoCode?: string | null;
   promoDiscountAmount?: string;
+  giftCardCode?: string | null;
+  giftCardAppliedAmount?: string;
   total: string;
   paymentCode: string | null;
   paymentStatus: SalesOrderPaymentStatus;
@@ -637,6 +642,9 @@ export const zOrderPaymentInfo = z.strictObject({
   version: z.number().int().min(1),
   currency: zBaseCurrency,
   total: z.string(),
+  giftCardCode: z.string().nullable().optional(),
+  giftCardAppliedAmount: z.string().optional(),
+  amountDue: z.string().optional(),
   paymentCode: z.string().nullable(),
   paymentStatus: z.enum(QUOTE_PAYMENT_STATUSES),
   linkedQuotePaymentStatus: z.enum(QUOTE_PAYMENT_STATUSES).nullable().optional(),

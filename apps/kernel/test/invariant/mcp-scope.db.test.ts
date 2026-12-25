@@ -245,6 +245,9 @@ const REACHABLE = [
   // Sales order returns, exchanges, and warranty claims reads (#12631, Wave H5, graduated from Step 0 #12635): zero-PII claims + SKU defect spike read (`crm.mcp.order_return_claims`) and zero-PII claim-received wake read (`crm.wake.order_return_claims`), strictly gated to owner/admin company grants holding `ludy.read`. Pinned in test/invariant/crm-order-returns-warranty.db.test.ts.
   'crm.mcp.order_return_claims:ludy.read',
   'crm.wake.order_return_claims:ludy.read',
+  // Digital gift cards and prepaid store credit wallets (#12629, Wave H3, graduated from Step 0 #12638): zero-PII gift card status read (`crm.mcp.gift_cards`) and zero-PII expiry wake read (`crm.wake.gift_cards`), strictly gated to owner/admin company grants holding `ludy.read`. Pinned in test/invariant/crm-gift-cards.db.test.ts.
+  'crm.mcp.gift_cards:ludy.read',
+  'crm.wake.gift_cards:ludy.read',
 ];
 // The cross-app signals (Vy V4 and V5, #2967 and #2969) may join the set, each one when its line has reviewed what it returns: the kernel rules and the line reads they
 // call (a query run inside a query keeps the caller's identity, so a rule over MCP needs every read it calls to declare the scope as well). They are optional here so each can land
@@ -339,9 +342,7 @@ const CRM_READS: readonly string[] = [
   // #12627 (Wave H1, Step 0): zero-PII order payment milestone schedule read (`crm.mcp.order_milestones`) and due/overdue milestone wake read (`crm.wake.order_milestones`), owner/admin company grants only.
   'crm.mcp.order_milestones:ludy.read',
   'crm.wake.order_milestones:ludy.read',
-  // #12629 (Wave H3, Step 0): zero-PII digital gift card and prepaid store credit wallet status read (`crm.mcp.gift_cards`) and zero-PII expiry reminder wake read (`crm.wake.gift_cards`) gated to owner/admin company grants holding `ludy.read`.
-  'crm.mcp.gift_cards:ludy.read',
-  'crm.wake.gift_cards:ludy.read',
+  // #12629 (Wave H3, graduated from Step 0 #12638): crm.mcp.gift_cards and crm.wake.gift_cards moved to REACHABLE.
 ];
 
 // `kernel.wake.leads:ludy.read` (#8175 PR 2) and `kernel.wake.contact_shares:ludy.read` (#8183) both graduated into REACHABLE in Step 1; the list stays, empty, as the other graduated lists do.

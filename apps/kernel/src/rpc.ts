@@ -665,6 +665,7 @@ import { chatOrderAi, suggestChatOrderForConversation } from './chat-order-ai.ts
 import { draftOrderPaymentReminderForOrder, orderPaymentAi } from './order-payment-ai.ts';
 import { bookingDepositAi, draftBookingDepositReminderForBooking } from './booking-deposit-ai.ts';
 import { draftServicePackRenewalForPack, servicePackAi } from './service-pack-ai.ts';
+import { draftGiftCardExpiryReminder, draftGiftCardPromoCopy, giftCardAi } from './gift-card-ai.ts';
 import { customerPortalAi, suggestCustomerPortalForConversation } from './customer-portal-ai.ts';
 import {
   crmFeedbackAi,
@@ -2290,6 +2291,19 @@ export function createRpcHandler(
   const servicePackCoworker = servicePackAi(
     conversationReader?.servicePackRenewalWords
       ? { servicePackRenewalWords: conversationReader.servicePackRenewalWords.bind(conversationReader) }
+      : null,
+    suggestionBudget(),
+  );
+  const giftCardCoworker = giftCardAi(
+    conversationReader?.giftCardExpiryWords || conversationReader?.giftCardPromoWords
+      ? {
+          ...(conversationReader.giftCardExpiryWords
+            ? { giftCardExpiryWords: conversationReader.giftCardExpiryWords.bind(conversationReader) }
+            : {}),
+          ...(conversationReader.giftCardPromoWords
+            ? { giftCardPromoWords: conversationReader.giftCardPromoWords.bind(conversationReader) }
+            : {}),
+        }
       : null,
     suggestionBudget(),
   );
@@ -6695,6 +6709,33 @@ export function createRpcHandler(
           inCrm(context, (orgId, actor) => draftServicePackRenewalForPack(runtime, servicePackCoworker, orgId, actor, input)),
         ),
         sendRenewal: os.crm.servicePacks.sendRenewal.handler(crmCommand('crm.service_pack.send_renewal')),
+      },
+      giftCards: {
+        list: os.crm.giftCards.list.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.gift_card.list', input, { actor, orgId })),
+        ),
+        get: os.crm.giftCards.get.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.gift_card.get', input, { actor, orgId })),
+        ),
+        ledgerList: os.crm.giftCards.ledgerList.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.gift_card.ledger_list', input, { actor, orgId })),
+        ),
+        partySummary: os.crm.giftCards.partySummary.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.gift_card.party_summary', input, { actor, orgId })),
+        ),
+        issue: os.crm.giftCards.issue.handler(crmCommand('crm.gift_card.issue')),
+        redeem: os.crm.giftCards.redeem.handler(crmCommand('crm.gift_card.redeem')),
+        restore: os.crm.giftCards.restore.handler(crmCommand('crm.gift_card.restore')),
+        void: os.crm.giftCards.void.handler(crmCommand('crm.gift_card.void')),
+        linkCreate: os.crm.giftCards.linkCreate.handler(crmCommand('crm.gift_card.link_create')),
+        linkRevoke: os.crm.giftCards.linkRevoke.handler(crmCommand('crm.gift_card.revoke_link')),
+        draftExpiryReminder: os.crm.giftCards.draftExpiryReminder.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => draftGiftCardExpiryReminder(runtime, giftCardCoworker, orgId, actor, input)),
+        ),
+        sendExpiryReminder: os.crm.giftCards.sendExpiryReminder.handler(crmCommand('crm.gift_card.send_expiry_reminder')),
+        draftPromoCopy: os.crm.giftCards.draftPromoCopy.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => draftGiftCardPromoCopy(runtime, giftCardCoworker, orgId, actor, input)),
+        ),
       },
       customerPortal: {
         listLinks: os.crm.customerPortal.listLinks.handler(({ context, input }) =>

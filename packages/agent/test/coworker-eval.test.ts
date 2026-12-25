@@ -416,6 +416,14 @@ function createStubRuntime() {
       output: { lead: 'Da em gui anh/chi thong tin goi dich vu hien tai a.', closing: 'Cam on anh/chi nhieu a.' },
       usage: zeroUsage,
     }),
+    giftCardExpiry: async () => ({
+      output: { lead: 'Da em gui anh/chi thong tin the qua tang sap het han a.', closing: 'Cam on anh/chi nhieu a.' },
+      usage: zeroUsage,
+    }),
+    giftCardPromo: async () => ({
+      output: { headline: 'Tang the qua tang VND tinh te', bodyLead: 'Lua chon qua tang thiet thuc, de su dung trong dip dac biet.', cta: 'Nhan tin dat the ngay' },
+      usage: zeroUsage,
+    }),
     customerPortalSuggest: async () => ({
       output: { lead: 'Da em gui anh/chi cong thong tin khach hang de theo doi tien loi a.', closing: 'Cam on anh/chi nhieu a.' },
       usage: zeroUsage,

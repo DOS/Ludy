@@ -24,7 +24,7 @@ import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
 import { DomainError, toDomainError, type Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { defaultCoworkers, zMcpPartiesInput, zMcpConversationsInput, zMcpConversationInput, zMcpPartyTimelineInput, zMcpSeatsInput, zMcpMyProposalsInput, zMcpSavedRepliesInput, myOrgs } from '@ludy/kernel';
-import { CRM_DOSSIER_GAP_CODES, CRM_DOSSIER_STATUSES, FEEDBACK_MODERATION_STATUSES, FEEDBACK_RECOVERY_STATUSES, FEEDBACK_SOURCE_KINDS, MCP_WRITE_SCOPE_IDS, MONTH_CLOSE_ITEMS, ORDER_RETURN_CLAIM_STATUSES, ORDER_RETURN_CLAIM_TYPES, ORDER_WARRANTY_WAKE_STATES, REP_STYLE_HINTS, REP_STYLE_LENGTH_PREFS, REP_STYLE_SALUTATIONS, SALES_WEEK_CONTACT_SOURCES, SALES_WEEK_STALE_REASONS, SIGNAL_PARTIAL_VIEW_CODE, type McpWriteScopeId, type TodayCoworkers, zCrmMcpCustomFieldsInput, zCrmMcpDossierGetInput, zGrantCoworkerKey, zMcpConversationContextInput, zMcpDealContextInput, zMcpDecisionsInput, zMcpFeedbackListInput, zMcpLoyaltyStatusInput, zMcpMeetingsInput, zMcpMyMeetingsInput, zMcpMyNotesInput, zMcpMyTasksInput, zMcpOpenActionsInput, zMcpOrderReturnClaimsInput, zMcpRepStyleGetInput, zMcpSearchInput, zMcpSeriesOpenItemsInput, zMcpServicePacksInput, zMcpMinutesInput, zMcpSignEnvelopeGetInput, zMcpSignEnvelopesInput, zMcpSignRenewalsInput, zMcpSignTemplatesInput, zMcpZaloBroadcastDraftSave, zSalesWeekSummaryInput, zZaloAudienceInput } from '@ludy/kernel-contract';
+import { CRM_DOSSIER_GAP_CODES, CRM_DOSSIER_STATUSES, FEEDBACK_MODERATION_STATUSES, FEEDBACK_RECOVERY_STATUSES, FEEDBACK_SOURCE_KINDS, MCP_WRITE_SCOPE_IDS, MONTH_CLOSE_ITEMS, ORDER_RETURN_CLAIM_STATUSES, ORDER_RETURN_CLAIM_TYPES, ORDER_WARRANTY_WAKE_STATES, REP_STYLE_HINTS, REP_STYLE_LENGTH_PREFS, REP_STYLE_SALUTATIONS, SALES_WEEK_CONTACT_SOURCES, SALES_WEEK_STALE_REASONS, SIGNAL_PARTIAL_VIEW_CODE, type McpWriteScopeId, type TodayCoworkers, zCrmMcpCustomFieldsInput, zCrmMcpDossierGetInput, zGrantCoworkerKey, zMcpConversationContextInput, zMcpDealContextInput, zMcpDecisionsInput, zMcpFeedbackListInput, zMcpGiftCardsInput, zMcpLoyaltyStatusInput, zMcpMeetingsInput, zMcpMyMeetingsInput, zMcpMyNotesInput, zMcpMyTasksInput, zMcpOpenActionsInput, zMcpOrderReturnClaimsInput, zMcpRepStyleGetInput, zMcpSearchInput, zMcpSeriesOpenItemsInput, zMcpServicePacksInput, zMcpMinutesInput, zMcpSignEnvelopeGetInput, zMcpSignEnvelopesInput, zMcpSignRenewalsInput, zMcpSignTemplatesInput, zMcpZaloBroadcastDraftSave, zSalesWeekSummaryInput, zZaloAudienceInput } from '@ludy/kernel-contract';
 import { zMcpEmailApiMessagesInput, zMcpEmailAudiencesInput, zMcpEmailCampaignResultsInput, zMcpEmailCampaignsInput, zMcpEmailChangeRequestsInput, zMcpEmailSegmentPresetsInput, zMcpEmailSendersInput, zMcpEmailSequencesInput, zMcpEmailTemplatesInput, zMcpEmailTopicsInput } from '@ludy/mod-email';
 import { zMcpAdsAttributionInput, zMcpAdsDraftsInput, zMcpAdsFlagsInput, zMcpAdsLaunchesInput, zMcpAdsPagesInput, zMcpAdsSpendInput, zMcpAdsTodayInput } from '@ludy/mod-ads';
 import { zMcpBookingSlotsInput, zMcpBookingsInput, zMcpDealInput, zMcpDealsInput, zMcpItemsListInput, zMcpQuoteInput, zMcpQuotePresetsInput, zMcpQuotesInput, zMcpSalesOrderInput, zMcpSalesOrdersInput } from '@ludy/mod-crm';
@@ -2748,6 +2748,67 @@ function engageReadTools(runtime: Runtime, actor: UserActor, orgId: string): Too
       annotations: READ_ONLY,
       read: run('crm.mcp.service_packs'),
       rows: (value) => rowCount(value.packs),
+    },
+    {
+      name: 'ludy_crm_gift_cards',
+      title: 'Digital gift cards and store credit wallets',
+      description:
+        'Lists digital gift cards and prepaid store credit wallets (optional kind: gift_card | store_credit, partyId, filter: all | active | expiring_soon | depleted | expired | voided, limit up to 50) with exact initialAmount, balanceAmount, currency, status, expiringSoon flag, and expiresAt. Zero customer PII and zero card codes or public tokens (no names, emails, phones, codes, or internal notes). Use after engage.gift_card_expiring wake events to inspect exact remaining balance and expiry before proposing a grounded reminder via ludy_crm_gift_card_send_expiry_reminder. Read only.',
+      module: 'crm',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          kind: { enum: ['gift_card', 'store_credit'] },
+          partyId: { type: 'string', format: 'uuid' },
+          filter: { enum: ['all', 'active', 'expiring_soon', 'depleted', 'expired', 'voided'] },
+          limit: { type: 'integer', minimum: 1, maximum: 50 },
+        },
+        additionalProperties: false,
+      },
+      argsSchema: zMcpGiftCardsInput,
+      outputSchema: {
+        type: 'object',
+        properties: {
+          cards: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                giftCardId: { type: 'string' },
+                kind: { enum: ['gift_card', 'store_credit'] },
+                partyId: NS,
+                currency: { type: 'string' },
+                initialAmount: { type: 'string' },
+                balanceAmount: { type: 'string' },
+                status: { enum: ['active', 'depleted', 'expired', 'voided'] },
+                expiringSoon: { type: 'boolean' },
+                issuedAt: { type: 'string' },
+                expiresAt: NS,
+                expiryRemindedAt: NS,
+              },
+              required: [
+                'giftCardId',
+                'kind',
+                'partyId',
+                'currency',
+                'initialAmount',
+                'balanceAmount',
+                'status',
+                'expiringSoon',
+                'issuedAt',
+                'expiresAt',
+                'expiryRemindedAt',
+              ],
+            },
+          },
+          expiringSoonCount: { type: 'integer' },
+          tainted: { enum: [true] },
+        },
+        required: ['cards', 'expiringSoonCount', 'tainted'],
+      },
+      annotations: READ_ONLY,
+      read: run('crm.mcp.gift_cards'),
+      rows: (value) => rowCount(value.cards),
     },
     {
       name: 'ludy_crm_feedback_list',

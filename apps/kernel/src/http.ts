@@ -657,6 +657,12 @@ import {
   type SignBilling,
 } from './sign-link.ts';
 import { bookingFeed, renderBookingFeedIcs } from './booking-feed.ts';
+import {
+  GIFT_CARD_TOKEN_VIEWS_PER_MINUTE,
+  GIFT_CARD_VIEWS_PER_MINUTE,
+  extractGiftCardToken,
+  giftCardView,
+} from './gift-card-link.ts';
 import { CALENDAR_FEED_HITS_PER_MINUTE, calendarFeed, renderIcs } from './calendar-feed.ts';
 import { notesTodoFeed, renderTodoFeedIcs } from './notes-todo-feed.ts';
 import { projectCalendarFeed, renderProjectCalendarFeedIcs } from './projects-calendar-feed.ts';
@@ -1049,6 +1055,9 @@ export interface HttpDeps {
   feedbackViewLimit?: RateLimiter;
   feedbackSubmitLimit?: RateLimiter;
   feedbackSubmitTokenLimit?: RateLimiter;
+  // The public Digital Gift Card / Store Credit balance viewer's budgets per client and per token hash (#12629, Wave H3).
+  giftCardLimit?: RateLimiter;
+  giftCardTokenLimit?: RateLimiter;
   // Plan entitlements lookup used to fail closed on disabled or un-entitled modules on public edge routes (#3324).
   billing?: SignBilling;
   // Per-client, per-token-hash, and bounded PDF read concurrency limiters for public eSign routes (#3324).
@@ -3844,6 +3853,40 @@ export function createHttpApp(deps: HttpDeps) {
     // Public Unified Customer Self-Service Hub (/-/customer#<token>, #12389, Wave F3):
     // fragment token in POST JSON body (never URL), 1 KB cap, strict per-IP budget, uniform opaque 404, no-store/no-referrer/noindex.
     const customerPortalLimit = deps.customerPortalLimit ?? new RateLimiter({ perMinute: CUSTOMER_PORTAL_VIEWS_PER_MINUTE });
+    // Public Digital Gift Card & Prepaid Store Credit Balance Viewer (/-/gift#<token>, #12629, Wave H3):
+    // fragment token in POST JSON body (never URL), 1 KB cap, per-IP and per-token-hash budgets, uniform opaque 404, no-store/no-referrer/noindex.
+    const giftCardLimit = deps.giftCardLimit ?? new RateLimiter({ perMinute: GIFT_CARD_VIEWS_PER_MINUTE });
+    const giftCardTokenLimit = deps.giftCardTokenLimit ?? new RateLimiter({ perMinute: GIFT_CARD_TOKEN_VIEWS_PER_MINUTE });
+    app.post('/api/gift-card/view', bodyLimit({ maxSize: 1024 }), async (c) => {
+      c.header('cache-control', 'no-store');
+      c.header('referrer-policy', 'no-referrer');
+      c.header('x-content-type-options', 'nosniff');
+      c.header('x-robots-tag', 'noindex, nofollow');
+      const decision = giftCardLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+      if (!decision.allowed) {
+        warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+        c.header('retry-after', String(decision.retryAfterSeconds));
+        return c.json({ code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds: decision.retryAfterSeconds }, 429);
+      }
+      const rawBody = await c.req.json().catch(() => null);
+      const token = extractGiftCardToken(rawBody);
+      if (token) {
+        const tokenHash = createHash('sha256').update(token, 'utf8').digest('hex').slice(0, 24);
+        const tokenDecision = giftCardTokenLimit.take(tokenHash);
+        if (!tokenDecision.allowed) {
+          c.header('retry-after', String(tokenDecision.retryAfterSeconds));
+          return c.json({ code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds: tokenDecision.retryAfterSeconds }, 429);
+        }
+      }
+      try {
+        const view = await giftCardView(runtime, rawBody);
+        return view
+          ? c.json(view)
+          : c.json({ code: 'GIFT_CARD_LINK_INVALID', message: 'Liên kết thẻ quà tặng không hợp lệ, đã bị thu hồi hoặc đã hết hạn' }, 404);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
     app.post('/api/customer-portal/view', bodyLimit({ maxSize: 1024 }), async (c) => {
       c.header('cache-control', 'no-store');
       c.header('referrer-policy', 'no-referrer');
@@ -8933,6 +8976,7 @@ export function createHttpApp(deps: HttpDeps) {
           ...(typeof rawPayload?.company === 'string' ? { company: rawPayload.company } : {}),
           ...(typeof rawPayload?.note === 'string' ? { note: rawPayload.note } : {}),
           ...(typeof rawPayload?.promoCode === 'string' ? { promoCode: rawPayload.promoCode } : {}),
+          ...(typeof rawPayload?.giftCardCode === 'string' ? { giftCardCode: rawPayload.giftCardCode } : {}),
           ...(rawPayload?.consent === true || rawPayload?.consent === 'on' || rawPayload?.consent === 'true' || rawPayload?.consent === '1'
             ? { consent: true }
             : {}),
@@ -8992,6 +9036,7 @@ export function createHttpApp(deps: HttpDeps) {
           if (
             error instanceof DomainError &&
             error.code !== 'PROMO_CODE_INVALID' &&
+            error.code !== 'GIFT_CARD_INVALID' &&
             (error.status === 409 || error.status === 422 || error.status === 429)
           ) {
             refundNotStored();
@@ -9094,6 +9139,7 @@ export function createHttpApp(deps: HttpDeps) {
           ...(typeof rawPayload?.shippingAddress === 'string' ? { shippingAddress: rawPayload.shippingAddress } : {}),
           ...(typeof rawPayload?.note === 'string' ? { note: rawPayload.note } : {}),
           ...(typeof rawPayload?.promoCode === 'string' ? { promoCode: rawPayload.promoCode } : {}),
+          ...(typeof rawPayload?.giftCardCode === 'string' ? { giftCardCode: rawPayload.giftCardCode } : {}),
           ...(rawPayload?.consent === true || rawPayload?.consent === 'on' || rawPayload?.consent === 'true' || rawPayload?.consent === '1'
             ? { consent: true }
             : {}),
@@ -9120,6 +9166,7 @@ export function createHttpApp(deps: HttpDeps) {
           const preview = await landingPagePromoPreview(runtime, slug, {
             items: normalized.items,
             ...(typeof normalized.promoCode === 'string' ? { promoCode: normalized.promoCode } : {}),
+            ...(typeof normalized.giftCardCode === 'string' ? { giftCardCode: normalized.giftCardCode } : {}),
           });
           if (!preview) {
             refundNotStored();
@@ -9147,6 +9194,7 @@ export function createHttpApp(deps: HttpDeps) {
           if (
             error instanceof DomainError &&
             error.code !== 'PROMO_CODE_INVALID' &&
+            error.code !== 'GIFT_CARD_INVALID' &&
             (error.status === 409 || error.status === 422 || error.status === 429)
           ) {
             refundNotStored();
@@ -9259,6 +9307,7 @@ export function createHttpApp(deps: HttpDeps) {
           ...(typeof rawPayload?.shippingAddress === 'string' ? { shippingAddress: rawPayload.shippingAddress } : {}),
           ...(typeof rawPayload?.note === 'string' ? { note: rawPayload.note } : {}),
           ...(typeof rawPayload?.promoCode === 'string' ? { promoCode: rawPayload.promoCode } : {}),
+          ...(typeof rawPayload?.giftCardCode === 'string' ? { giftCardCode: rawPayload.giftCardCode } : {}),
           ...(rawPayload?.consent === true || rawPayload?.consent === 'on' || rawPayload?.consent === 'true' || rawPayload?.consent === '1'
             ? { consent: true }
             : {}),
@@ -9331,7 +9380,10 @@ export function createHttpApp(deps: HttpDeps) {
                   vatAmount: result.vatAmount,
                   promoCode: result.promoCode,
                   promoDiscountAmount: result.promoDiscountAmount,
+                  giftCardCode: result.giftCardCode,
+                  giftCardAppliedAmount: result.giftCardAppliedAmount,
                   total: result.total,
+                  amountDue: result.amountDue,
                   paymentCode: result.paymentCode,
                 },
                 201,
@@ -9341,6 +9393,7 @@ export function createHttpApp(deps: HttpDeps) {
           if (
             error instanceof DomainError &&
             error.code !== 'PROMO_CODE_INVALID' &&
+            error.code !== 'GIFT_CARD_INVALID' &&
             (error.status === 409 || error.status === 422 || error.status === 429)
           ) {
             refundNotStored();

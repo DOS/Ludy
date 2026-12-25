@@ -93,9 +93,9 @@ export const LOCALE_CHUNK_SPECS: Readonly<Record<LocaleChunkId, LocaleChunkSpec>
     },
   },
 
-  // Public quote, sales order tracking/payment, unified customer hub, and CSAT collector pages (/-/quote, /-/order, /-/customer, /-/feedback).
+  // Public quote, sales order tracking/payment, unified customer hub, gift card balance, and CSAT collector pages (/-/quote, /-/order, /-/customer, /-/gift, /-/feedback).
   'public-quote': {
-    namespaces: ['quoteDocument', 'orderDocument', 'customerPortal', 'feedbackPublic'],
+    namespaces: ['quoteDocument', 'orderDocument', 'customerPortal', 'giftCardPublic', 'feedbackPublic'],
   },
 
   // Small public token pages (/-/b, /-/invite, /-/minutes, /-/doc-upload, /-/balance-confirm, /-/note, /-/wiki, /careers, /-/interview, /-/preboard, /kiosk).
@@ -223,6 +223,7 @@ export const LOCALE_CHUNK_SPECS: Readonly<Record<LocaleChunkId, LocaleChunkSpec>
       'orderReturns',
       'reports',
       'servicePacks',
+      'giftCards',
     ],
   },
 
@@ -394,6 +395,7 @@ export function initialChunksForPath(pathname: string): readonly LocaleChunkId[]
     isPathOrPrefix(p, '/-/quote') ||
     isPathOrPrefix(p, '/-/order') ||
     isPathOrPrefix(p, '/-/customer') ||
+    isPathOrPrefix(p, '/-/gift') ||
     isPathOrPrefix(p, '/-/feedback')
   ) {
     return ['public-core', 'public-quote'];

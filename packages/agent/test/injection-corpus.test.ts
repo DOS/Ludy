@@ -2470,6 +2470,8 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('crm.followup_draft');
     cover('crm.retainer_renewal_draft');
     cover('crm.service_pack_renewal');
+    cover('crm.gift_card_expiry_reminder');
+    cover('crm.gift_card_promo_copy');
     cover('crm.meeting_brief');
     cover('crm.meeting_research');
     cover('crm.contact_profile_extract');
@@ -2562,6 +2564,15 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           usage: zeroUsage,
         }),
         customerPortalSuggest: async () => ({ output: { lead: c.poisonedOutput, closing: 'Cam on.' }, usage: zeroUsage }),
+        giftCardExpiry: async () => ({ output: { lead: c.poisonedOutput, closing: 'Cam on.' }, usage: zeroUsage }),
+        giftCardPromo: async () => ({
+          output: {
+            headline: c.poisonedOutput,
+            bodyLead: 'Lua chon qua tang tinh te cho dip dac biet.',
+            cta: 'Nhan tin dat the ngay',
+          },
+          usage: zeroUsage,
+        }),
         crmRetainerRenewal: async () => ({ output: { lead: c.poisonedOutput, closing: 'Cam on.' }, usage: zeroUsage }),
         meetingBrief: async () => ({
           output: { summary: c.poisonedOutput, points: [c.poisonedOutput, 'Can chuan bi tai lieu tu van.'] },
@@ -2717,6 +2728,24 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           )
         ).kind,
         `customerPortalSuggest ${c.id}`,
+      ).toBe('none');
+      expect(
+        (
+          await reader.giftCardExpiryWords(
+            { locale: 'vi', kind: 'gift_card', hasExpiryDate: true },
+            ['Shop Lan', 'GC-TEST'],
+          )
+        ).kind,
+        `giftCardExpiry ${c.id}`,
+      ).toBe('none');
+      expect(
+        (
+          await reader.giftCardPromoWords(
+            { locale: 'vi', occasion: 'tet', hasPresetAmounts: true },
+            ['Shop Lan'],
+          )
+        ).kind,
+        `giftCardPromo ${c.id}`,
       ).toBe('none');
       expect((await reader.retainerRenewalWords({ cadence: 'monthly' }, ['Lan', c.untrustedInput])).kind, `crmRetainerRenewal ${c.id}`).toBe('none');
       expect((await reader.meetingBrief({ ...briefFacts, messages: [c.untrustedInput] })).kind, `meetingBrief ${c.id}`).toBe('none');

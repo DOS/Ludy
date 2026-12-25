@@ -374,6 +374,27 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'erase',
     reason: 'Optional staff free-text notes on a customer prepaid service package; cleared on PDPL erasure of the person contact or redacted on free-text match (#12506)',
   },
+  // Digital gift cards & store credit wallets (#12629, Wave H3): recipient_label and note are cleared/redacted and public token revoked on PDPL erasure; ledger note is append-only keep_record.
+  'ludy_crm.gift_card.recipient_label': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Optional recipient dedication label on a digital gift card or store credit wallet; cleared and public token revoked on PDPL erasure of the person contact or redacted on free-text match (#12629)',
+  },
+  'ludy_crm.gift_card.note': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Optional internal staff note on a digital gift card or store credit wallet; cleared on PDPL erasure of the person contact or redacted on free-text match (#12629)',
+  },
+  'ludy_crm.gift_card.void_reason': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Optional internal staff void reason on a digital gift card or store credit wallet; cleared on PDPL erasure of the person contact or redacted on free-text match (#12629)',
+  },
+  'ludy_crm.gift_card_ledger.note': {
+    kind: 'free_text',
+    handling: 'keep_record',
+    reason: 'Optional internal note on an append-only gift card balance ledger entry; immutable accounting/balance audit trail removed with the org (#12629)',
+  },
   // Post-order and post-booking CSAT collector and verified testimonials (#12508, Wave G4): customer comment, optional public display name, and internal recovery note are scrubbed, unpublished, and token-revoked on PDPL erasure and redacted on free-text match.
   'ludy_crm.customer_feedback.comment': {
     kind: 'free_text',
@@ -5605,6 +5626,77 @@ async function findPersonalData(
       });
     }
   }
+  // Digital gift cards & store credit wallets (#12629, Wave H3): add person-linked recipient_label, note, and void_reason not already matched by the generic free-text scan above.
+  const seenGiftCardRecipientIds = new Set(
+    matches.filter((m) => m.column === 'ludy_crm.gift_card.recipient_label' && m.rowId !== null).map((m) => m.rowId!),
+  );
+  const seenGiftCardNoteIds = new Set(
+    matches.filter((m) => m.column === 'ludy_crm.gift_card.note' && m.rowId !== null).map((m) => m.rowId!),
+  );
+  const seenGiftCardVoidReasonIds = new Set(
+    matches.filter((m) => m.column === 'ludy_crm.gift_card.void_reason' && m.rowId !== null).map((m) => m.rowId!),
+  );
+  const giftCardRecipientEntry = PERSONAL_DATA_COLUMNS['ludy_crm.gift_card.recipient_label'];
+  const giftCardNoteEntry = PERSONAL_DATA_COLUMNS['ludy_crm.gift_card.note'];
+  const giftCardVoidReasonEntry = PERSONAL_DATA_COLUMNS['ludy_crm.gift_card.void_reason'];
+  const giftCardRows = await sql<{ id: string; has_recipient: boolean; has_note: boolean; has_void_reason: boolean; row: Record<string, unknown> }>`
+    SELECT gc.id,
+           (gc.recipient_label IS NOT NULL) AS has_recipient,
+           (gc.note IS NOT NULL) AS has_note,
+           (gc.void_reason IS NOT NULL) AS has_void_reason,
+           pg_catalog.jsonb_build_object(
+             'id', gc.id,
+             'party_id', gc.party_id,
+             'code_norm', gc.code_norm,
+             'recipient_label', gc.recipient_label,
+             'note', gc.note,
+             'void_reason', gc.void_reason
+           ) AS row
+      FROM ludy_crm.gift_card gc
+      JOIN ludy_kernel.party lp ON lp.org_id = gc.org_id AND lp.id = gc.party_id
+     WHERE gc.org_id = ${orgId}::uuid
+       AND (gc.recipient_label IS NOT NULL OR gc.note IS NOT NULL OR gc.void_reason IS NOT NULL)
+       AND lp.kind = 'person'
+       AND EXISTS (
+         SELECT 1
+           FROM ludy_kernel.party p
+          WHERE p.org_id = gc.org_id
+            AND COALESCE(p.duplicate_of, p.id) = COALESCE(lp.duplicate_of, lp.id)
+            AND p.kind = 'person'
+            AND ${partySignalFilter}
+       )
+     ORDER BY gc.updated_at DESC, gc.id
+     LIMIT ${PERSONAL_DATA_ROW_LIMIT + 1}`.execute(trx);
+  if (giftCardRows.rows.length > PERSONAL_DATA_ROW_LIMIT) truncated = true;
+  for (const r of giftCardRows.rows.slice(0, PERSONAL_DATA_ROW_LIMIT)) {
+    if (r.has_recipient && !seenGiftCardRecipientIds.has(r.id)) {
+      matches.push({
+        column: 'ludy_crm.gift_card.recipient_label',
+        handling: giftCardRecipientEntry.handling,
+        reason: giftCardRecipientEntry.reason,
+        rowId: r.id,
+        row: r.row,
+      });
+    }
+    if (r.has_note && !seenGiftCardNoteIds.has(r.id)) {
+      matches.push({
+        column: 'ludy_crm.gift_card.note',
+        handling: giftCardNoteEntry.handling,
+        reason: giftCardNoteEntry.reason,
+        rowId: r.id,
+        row: r.row,
+      });
+    }
+    if (r.has_void_reason && !seenGiftCardVoidReasonIds.has(r.id)) {
+      matches.push({
+        column: 'ludy_crm.gift_card.void_reason',
+        handling: giftCardVoidReasonEntry.handling,
+        reason: giftCardVoidReasonEntry.reason,
+        rowId: r.id,
+        row: r.row,
+      });
+    }
+  }
   // Customer CSAT feedback (#12508, Wave G4): add person-linked comment, display_name, and recovery_note not already matched by the generic free-text scan above.
   const seenFeedbackCommentIds = new Set(
     matches.filter((m) => m.column === 'ludy_crm.customer_feedback.comment' && m.rowId !== null).map((m) => m.rowId!),
@@ -6233,6 +6325,9 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_crm.party_loyalty.manual_override_reason',
   'ludy_crm.customer_service_pack.name',
   'ludy_crm.customer_service_pack.notes',
+  'ludy_crm.gift_card.recipient_label',
+  'ludy_crm.gift_card.note',
+  'ludy_crm.gift_card.void_reason',
   'ludy_crm.customer_feedback.comment',
   'ludy_crm.customer_feedback.display_name',
   'ludy_crm.customer_feedback.recovery_note',
@@ -6977,6 +7072,41 @@ export const personalDataErase = defineCommand({
          RETURNING (o.name <> ${ERASED_TEXT_MARK}) AS had_name, (o.notes IS NOT NULL) AS had_notes`.execute(ctx.trx);
       add('ludy_crm.customer_service_pack.name', clearedServicePacks.filter((r) => r.had_name).length);
       add('ludy_crm.customer_service_pack.notes', clearedServicePacks.filter((r) => r.had_notes).length);
+      // Digital gift cards & store credit wallets (#12629, Wave H3): clear recipient_label, note, and void_reason, revoke public token, and mark erased_at across the erased person party's canonical merge cluster.
+      const { rows: clearedGiftCards } = await sql<{ had_recipient: boolean; had_note: boolean; had_void_reason: boolean }>`
+        UPDATE ludy_crm.gift_card gc
+           SET recipient_label = NULL,
+               note = NULL,
+               void_reason = NULL,
+               token_sha256 = NULL,
+               token_revoked_at = COALESCE(gc.token_revoked_at, ${ctx.now}),
+               erased_at = COALESCE(gc.erased_at, ${ctx.now}),
+               updated_at = ${ctx.now}
+          FROM (
+            SELECT id, recipient_label, note, void_reason, token_sha256, erased_at
+              FROM ludy_crm.gift_card
+             WHERE org_id = ${ctx.orgId}::uuid
+          ) o
+         WHERE gc.org_id = ${ctx.orgId}::uuid
+           AND gc.id = o.id
+           AND (o.recipient_label IS NOT NULL OR o.note IS NOT NULL OR o.void_reason IS NOT NULL OR o.token_sha256 IS NOT NULL OR o.erased_at IS NULL)
+           AND gc.party_id IN (
+             SELECT lp.id
+               FROM ludy_kernel.party lp
+              WHERE lp.org_id = gc.org_id
+                AND lp.kind = 'person'
+                AND COALESCE(lp.duplicate_of, lp.id) IN (
+                  SELECT COALESCE(m.duplicate_of, m.id)
+                    FROM ludy_kernel.party m
+                   WHERE m.org_id = gc.org_id
+                     AND m.id = ANY(${linkedPartyIds}::uuid[])
+                     AND m.kind = 'person'
+                )
+           )
+         RETURNING (o.recipient_label IS NOT NULL) AS had_recipient, (o.note IS NOT NULL) AS had_note, (o.void_reason IS NOT NULL) AS had_void_reason`.execute(ctx.trx);
+      add('ludy_crm.gift_card.recipient_label', clearedGiftCards.filter((r) => r.had_recipient).length);
+      add('ludy_crm.gift_card.note', clearedGiftCards.filter((r) => r.had_note).length);
+      add('ludy_crm.gift_card.void_reason', clearedGiftCards.filter((r) => r.had_void_reason).length);
       // CRM Custom Fields marked data_class = 'pii' (#12122): delete values belonging to erased person contacts or their deals.
       const { rows: deletedPiiCustomFieldValues } = await sql<{ id: string }>`
         DELETE FROM ludy_crm.custom_field_value cfv
@@ -11815,6 +11945,47 @@ export const personalDataErase = defineCommand({
          RETURNING m.name_matched AS name, m.notes_matched AS notes`.execute(ctx.trx);
       add('ludy_crm.customer_service_pack.name', redactedServicePacks.filter((r) => r.name).length);
       add('ludy_crm.customer_service_pack.notes', redactedServicePacks.filter((r) => r.notes).length);
+
+      // Digital gift cards & store credit wallets (#12629, Wave H3): redact third-party free-text mentions in recipient_label, note, and void_reason.
+      const giftCardRecipientPred = freeTextMatch(probe, sql.ref('gc.recipient_label'));
+      const giftCardNotePred = freeTextMatch(probe, sql.ref('gc.note'));
+      const giftCardVoidReasonPred = freeTextMatch(probe, sql.ref('gc.void_reason'));
+      const { rows: redactedGiftCards } = await sql<{ recipient: boolean; note: boolean; void_reason: boolean }>`
+        WITH matched AS (
+          SELECT gc.org_id,
+                 gc.id,
+                 (gc.recipient_label IS NOT NULL AND ${giftCardRecipientPred}) AS recipient_matched,
+                 (gc.note IS NOT NULL AND ${giftCardNotePred}) AS note_matched,
+                 (gc.void_reason IS NOT NULL AND ${giftCardVoidReasonPred}) AS void_reason_matched
+            FROM ludy_crm.gift_card gc
+           WHERE gc.org_id = ${ctx.orgId}::uuid
+             AND (
+               (gc.recipient_label IS NOT NULL AND ${giftCardRecipientPred})
+               OR (gc.note IS NOT NULL AND ${giftCardNotePred})
+               OR (gc.void_reason IS NOT NULL AND ${giftCardVoidReasonPred})
+             )
+        )
+        UPDATE ludy_crm.gift_card gc
+           SET recipient_label = CASE
+                 WHEN m.recipient_matched THEN NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('gc.recipient_label'), REDACTED_MARK)}, 120)), '')
+                 ELSE gc.recipient_label
+               END,
+               note = CASE
+                 WHEN m.note_matched THEN NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('gc.note'), REDACTED_MARK)}, 500)), '')
+                 ELSE gc.note
+               END,
+               void_reason = CASE
+                 WHEN m.void_reason_matched THEN NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('gc.void_reason'), REDACTED_MARK)}, 200)), '')
+                 ELSE gc.void_reason
+               END,
+               updated_at = ${ctx.now}
+          FROM matched m
+         WHERE gc.org_id = m.org_id
+           AND gc.id = m.id
+         RETURNING m.recipient_matched AS recipient, m.note_matched AS note, m.void_reason_matched AS void_reason`.execute(ctx.trx);
+      add('ludy_crm.gift_card.recipient_label', redactedGiftCards.filter((r) => r.recipient).length);
+      add('ludy_crm.gift_card.note', redactedGiftCards.filter((r) => r.note).length);
+      add('ludy_crm.gift_card.void_reason', redactedGiftCards.filter((r) => r.void_reason).length);
 
       // Customer CSAT feedback (#12508, Wave G4): redact third-party free-text mentions in comment, display_name,
       // and recovery_note inside the ludy.pdpl_erase guard window when not a short number.

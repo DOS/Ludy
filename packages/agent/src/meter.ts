@@ -205,6 +205,10 @@ export const AI_FEATURES = {
   'crm.booking_deposit_reminder': 'crm',
   // Dy's prepaid service pack renewal reminder lead-in and closing (Wave G2, #12506): told no pack names, session counts, prices, expiry dates, links, or customer PII; exact balance facts are composed by code with deterministic AI-off fallback.
   'crm.service_pack_renewal': 'crm',
+  // Dy's digital gift card / prepaid store credit expiry reminder lead-in and closing (Wave H3, #12629): told zero card codes, balances, expiry dates, links, or customer PII; exact balance facts are composed by code with deterministic AI-off fallback.
+  'crm.gift_card_expiry_reminder': 'crm',
+  // Uy's seasonal Vietnamese digital gift-card promotional copy draft (Wave H3, #12629): told only closed occasion/locale enums (zero digits, prices, links, or PII); preset VND denominations are composed by code with deterministic AI-off fallback.
+  'crm.gift_card_promo_copy': 'crm',
   // Dy's inbox reply wording suggesting a customer's active self-service portal hub link (Wave F3, #12389): told only locale and inquiry topic categories (zero PII, messages, numbers, or URLs), with deterministic AI-off fallback.
   'crm.customer_portal_suggest': 'crm',
   // Dy's grounded R2 apology & recovery reply draft for low 1-3 star CSAT feedback (#12508, Wave G4): fenced untrusted comment, forbids inventing refunds/discounts/links, deterministic VI/EN AI-off fallback, human approves before sending.
