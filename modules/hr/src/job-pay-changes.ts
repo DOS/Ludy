@@ -881,7 +881,16 @@ async function applyLifecycleChangeLocked(
   approveStamp: { approvedBy: string; approvedAt: Date; decisionNote: string | null } | null,
 ): Promise<RawLifecycleChangeRow> {
   const employee = await loadEmployee(ctx, change.employee_id);
-  requireActive(employee);
+  const effectiveOn = iso(change.effective_on);
+  // Allow applying an already-approved scheduled change (apply_due: approveStamp === null)
+  // for a mid-month/future leaver when effective_on <= ended_on so payroll for that month can
+  // apply the due wage; erased employees are already rejected by loadEmployee above.
+  if (employee.status !== 'active') {
+    const endedOn = employee.ended_on !== null ? iso(employee.ended_on) : null;
+    if (approveStamp !== null || endedOn === null || effectiveOn > endedOn) {
+      requireActive(employee);
+    }
+  }
 
   if (change.new_manager_employee_id !== null) {
     await assertValidManagerAssignment(
@@ -893,7 +902,6 @@ async function applyLifecycleChangeLocked(
     );
   }
 
-  const effectiveOn = iso(change.effective_on);
   const hasPay = rowHasPayChange(change);
 
   let lockedAddendum: {
