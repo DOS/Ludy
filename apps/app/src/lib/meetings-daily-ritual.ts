@@ -2,7 +2,7 @@
 // Deterministic pure view-model and self-contained VI/EN copy for the Web Meetings Hub
 // Daily Ritual Bar ("Hom nay & Viec sau hop", issue #12634, Initiative 4F-3).
 // Operates strictly on already-loaded member data; zero extra RPCs, 100% functional with AI off,
-// and Vy remains the sole conversational assistant.
+// and Vy remains the sole conversational coworker.
 import type {
   AgendaEvent,
   BriefFacts,

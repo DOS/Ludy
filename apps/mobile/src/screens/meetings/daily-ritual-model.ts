@@ -364,13 +364,12 @@ export function buildMobileDailyRitual(
         sanitizeHermesDisplayLine(candidate.event.title),
         MAX_DISPLAY_TITLE_LEN,
       );
+      // Outer guard already ensures !input.isOffline && input.role !== 'viewer'.
       const canRecordNow =
-        input.role !== 'viewer' &&
-        !input.isOffline &&
         !input.isRecordingActive &&
         recordedMeetingId === null &&
         !isPendingUpload;
-      const canOpenBrief = !input.isOffline && !input.isBlocked;
+      const canOpenBrief = !input.isBlocked;
 
       actionable.push({
         model: {
