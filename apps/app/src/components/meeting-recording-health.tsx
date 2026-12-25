@@ -103,7 +103,10 @@ function getAudioContextConstructor(): AudioContextConstructor | null {
   const fromGlobal = typeof scope.AudioContext === 'function' ? scope.AudioContext : scope.webkitAudioContext;
   if (typeof fromGlobal === 'function') return fromGlobal;
   if (typeof window === 'undefined') return null;
-  const win = window as Window & { webkitAudioContext?: AudioContextConstructor };
+  const win = window as Window & {
+    AudioContext?: AudioContextConstructor;
+    webkitAudioContext?: AudioContextConstructor;
+  };
   const fromWindow = typeof win.AudioContext === 'function' ? win.AudioContext : win.webkitAudioContext;
   return typeof fromWindow === 'function' ? fromWindow : null;
 }
@@ -153,6 +156,13 @@ function attachStreamAnalyser(stream: MediaStream): AnalyserHandle | null {
   return {
     readRms: () => {
       if (!analyser) return null;
+      // Ignore zero-filled samples while AudioContext is suspended/closed so autoplay restrictions never trigger false silence warnings.
+      if (context && typeof context.state === 'string' && context.state !== 'running') {
+        if (context.state === 'suspended' && typeof context.resume === 'function') {
+          void Promise.resolve(context.resume()).catch(() => undefined);
+        }
+        return null;
+      }
       try {
         if (floatBuffer && typeof analyser.getFloatTimeDomainData === 'function') {
           analyser.getFloatTimeDomainData(floatBuffer);

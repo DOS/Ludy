@@ -284,13 +284,16 @@ function makeFakeStream(track = makeFakeTrack()) {
   return { stream, track };
 }
 
-function createFakeAudioContextClass(getSampleValue: () => number) {
+function createFakeAudioContextClass(getSampleValue: () => number, initialState: AudioContextState = 'running') {
   const instances: Array<{ closed: boolean; disconnected: boolean }> = [];
   class FakeAudioContext {
-    state = 'running';
+    state: AudioContextState = initialState;
     record = { closed: false, disconnected: false };
     constructor() {
       instances.push(this.record);
+    }
+    resume() {
+      return Promise.resolve();
     }
     createMediaStreamSource() {
       return {
@@ -583,6 +586,16 @@ describe('MeetingRecordPage audio health, tab helper & recovery (#12632)', () =>
       vi.advanceTimersByTime(1_000);
     });
     expect(Number(container.querySelector('[data-testid="live-audio-meter"]')!.getAttribute('aria-valuenow'))).toBeGreaterThan(20);
+
+    // Suspended AudioContext returns null RMS and never triggers a false 15s silence warning.
+    const { FakeAudioContext: SuspendedAudioContext } = createFakeAudioContextClass(() => 0, 'suspended');
+    vi.stubGlobal('AudioContext', SuspendedAudioContext);
+    const liveWhileSuspended = makeFakeStream();
+    await renderWatchdog('recording', liveWhileSuspended.stream);
+    await act(async () => {
+      vi.advanceTimersByTime(20_000);
+    });
+    expect(container.querySelector('[data-testid="live-audio-warning"]')).toBeNull();
 
     // Graceful degradation when AudioContext is unavailable: muted track still triggers muted warning.
     vi.stubGlobal('AudioContext', undefined);
