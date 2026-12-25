@@ -1300,6 +1300,58 @@ suite('HR Stage 44 S44-1 Leave Preview & Team OOO Calendar Aggregators (#12703)'
     expect(adminDistant.next14DaysStrip).toHaveLength(14);
     expect(adminDistant.next14DaysStrip[0]!.approvedCount).toBe(3);
 
+    // Window-edge crossing test: pending request spans [2027-07-10..2027-07-20], calendar shows
+    // [2027-07-01..2027-07-14] (outside todayVn 14-day strip too), and teammate has approved leave
+    // on [2027-07-16..2027-07-20] (beyond window end!). Coverage & overlaps MUST reflect full span.
+    const edgeA2Approved = await o.exec<HrSelfLeaveSubmitResult>(
+      o.staffA2,
+      'hr.self.leave.request_submit',
+      {
+        startOn: '2027-07-16',
+        endOn: '2027-07-20',
+        kind: 'annual_leave',
+        days: '3',
+        reason: 'Edge window approved overlap',
+      },
+      asUser(o.staffA2),
+    );
+    await o.exec(o.mgrA, 'hr.leave_request.approve_l1', { requestId: edgeA2Approved.requestId }, asUser(o.mgrA));
+    await o.exec(o.owner, 'hr.leave_request.approve_final', { requestId: edgeA2Approved.requestId });
+
+    const edgeA1Pending = await o.exec<HrSelfLeaveSubmitResult>(
+      o.staffA1,
+      'hr.self.leave.request_submit',
+      {
+        startOn: '2027-07-10',
+        endOn: '2027-07-20',
+        kind: 'annual_leave',
+        days: '7',
+        reason: 'Crosses two-week window end',
+      },
+      asUser(o.staffA1),
+    );
+
+    const edgeCal = await o.query<HrTeamLeaveCalendarReadResult>(
+      o.mgrA,
+      'hr.team.leave_calendar.read',
+      {
+        startOn: '2027-07-01',
+        endOn: '2027-07-14',
+        viewMode: 'two_week',
+      },
+    );
+    const edgeEntry = edgeCal.entries.find((e) => e.id === edgeA1Pending.requestId);
+    expect(edgeEntry).toMatchObject({
+      canApprove: true,
+      coverageBeforePct: 75,
+      coverageAfterPct: 50,
+    });
+    expect(edgeEntry!.teammateOverlaps.map((ov) => ov.requestId)).toContain(
+      edgeA2Approved.requestId,
+    );
+    // Out-of-window approved overhang MUST NOT pollute visible calendar entries.
+    expect(edgeCal.entries.find((e) => e.id === edgeA2Approved.requestId)).toBeUndefined();
+
     // D. Legal-entity `le_scope` isolation: admin restricted to branch LE gets 403 on main LE
     //    and 0 entries when reading without legalEntityId.
     const branchLe = await o.exec<{ id: string }>(o.owner, 'kernel.legal_entity.create', {

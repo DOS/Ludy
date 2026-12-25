@@ -1241,7 +1241,6 @@ export const teamLeaveCalendarRead = defineQuery({
         approvedByKey.set(`${a.source}:${a.requestId}`, a);
       }
     }
-    const rawApprovedAbsences = [...approvedByKey.values()];
 
     const leaveById = new Map<string, RawCalendarLeaveRow>();
     for (const chunk of leaveChunks) {
@@ -1250,6 +1249,63 @@ export const teamLeaveCalendarRead = defineQuery({
       }
     }
     const rawLeaveRequests = [...leaveById.values()];
+
+    // When a visible pending managed request crosses the calendar window edge, load approved
+    // absences in the bounded overhang(s) so `teammateOverlaps` and `coverageBeforePct`/`AfterPct`
+    // reflect the full request span rather than truncating at [startOn, endOn].
+    const overhangRanges: Array<{ start: string; end: string }> = [];
+    if (parsed.includePending && viewerCapability !== 'staff_peer') {
+      let minBeforeStart: string | null = null;
+      let maxAfterEnd: string | null = null;
+      for (const r of rawLeaveRequests) {
+        if (r.status !== 'pending_l1' && r.status !== 'pending_final') continue;
+        const isManagedPending =
+          isAdmin || (r.department_id !== null && managedDeptIds.has(r.department_id));
+        if (!isManagedPending) continue;
+        const rStart = iso(r.start_on);
+        const rEnd = iso(r.end_on);
+        if (rStart > parsed.endOn || rEnd < parsed.startOn) continue;
+        if (rStart < parsed.startOn && (minBeforeStart === null || rStart < minBeforeStart)) {
+          minBeforeStart = rStart;
+        }
+        if (rEnd > parsed.endOn && (maxAfterEnd === null || rEnd > maxAfterEnd)) {
+          maxAfterEnd = rEnd;
+        }
+      }
+      if (minBeforeStart !== null) {
+        overhangRanges.push({
+          start: minBeforeStart,
+          end: addDaysLocalDate(parsed.startOn, -1),
+        });
+      }
+      if (maxAfterEnd !== null) {
+        overhangRanges.push({
+          start: addDaysLocalDate(parsed.endOn, 1),
+          end: maxAfterEnd,
+        });
+      }
+    }
+
+    if (overhangRanges.length > 0 && (isAdmin || hasTeamVisRow)) {
+      const overhangApprovedChunks = await Promise.all(
+        overhangRanges.map((r) =>
+          loadApprovedAbsencesInRange(
+            ctx.trx,
+            ctx.orgId,
+            r.start,
+            r.end,
+            parsed.legalEntityId ?? null,
+            parsed.departmentId ?? null,
+          ),
+        ),
+      );
+      for (const chunk of overhangApprovedChunks) {
+        for (const a of chunk) {
+          approvedByKey.set(`${a.source}:${a.requestId}`, a);
+        }
+      }
+    }
+    const rawApprovedAbsences = [...approvedByKey.values()];
 
     const holidayOverrideByDate = new Map<string, OrgHolidayOverrideEntry>();
     for (const chunk of holidayChunks) {
@@ -1273,15 +1329,84 @@ export const teamLeaveCalendarRead = defineQuery({
         : rawLeaveRequests;
 
     // For unlinked L1 manager/delegate without team_approved_absences visibility, derive approved
-    // absences from their managed leave_request rows so coverage/out-today stay accurate.
-    const effectiveApprovedAbsences: HrTeamAbsenceItem[] =
-      scopedApprovedAbsences.length > 0 || isAdmin || hasTeamVisRow
-        ? scopedApprovedAbsences
-        : scopedLeaveRequests
-            .filter((r) => r.status === 'approved')
-            .map((r) => ({
+    // absences from their managed leave_request + business_trip_request rows (including any
+    // pending-request overhangs) so coverage, overlaps, and out-today stay accurate.
+    let effectiveApprovedAbsences: HrTeamAbsenceItem[];
+    if (scopedApprovedAbsences.length > 0 || isAdmin || hasTeamVisRow) {
+      effectiveApprovedAbsences = scopedApprovedAbsences;
+    } else {
+      const fallbackRanges = [...queryRanges, ...overhangRanges];
+      const managedIds = [...managedDeptIds];
+      const fallbackByKey = new Map<string, HrTeamAbsenceItem>();
+
+      for (const r of scopedLeaveRequests) {
+        if (r.status !== 'approved') continue;
+        fallbackByKey.set(`leave:${r.id}`, {
+          requestId: r.id,
+          source: 'leave',
+          legalEntityId: r.legal_entity_id,
+          employeeId: r.employee_id,
+          employeeName: r.employee_name ?? '',
+          departmentId: r.department_id,
+          departmentName: r.department_name,
+          startOn: iso(r.start_on),
+          endOn: iso(r.end_on),
+          days: formatDecimalTrim(money(r.days)),
+        });
+      }
+
+      if (managedIds.length > 0) {
+        const [overhangLeaves, tripChunks] = await Promise.all([
+          overhangRanges.length > 0
+            ? Promise.all(
+                overhangRanges.map((r) => loadAuthorizedLeaveRequestsForRange(r.start, r.end)),
+              )
+            : Promise.resolve([] as RawCalendarLeaveRow[][]),
+          Promise.all(
+            fallbackRanges.map((r) => {
+              let tq = ctx.trx
+                .selectFrom('ludy_hr.business_trip_request as t')
+                .innerJoin('ludy_hr.payroll_employee as e', (join) =>
+                  join.onRef('e.org_id', '=', 't.org_id').onRef('e.id', '=', 't.employee_id'),
+                )
+                .leftJoin('ludy_hr.department as d', (join) =>
+                  join.onRef('d.org_id', '=', 't.org_id').onRef('d.id', '=', 't.department_id'),
+                )
+                .select([
+                  't.id',
+                  't.legal_entity_id',
+                  't.employee_id',
+                  't.department_id',
+                  't.start_on',
+                  't.end_on',
+                  'e.display_name as employee_name',
+                  'd.name as department_name',
+                ])
+                .where('t.org_id', '=', ctx.orgId)
+                .where('t.status', '=', 'approved')
+                .where('e.erased_at', 'is', null)
+                .where('e.status', '=', 'active')
+                .where('t.department_id', 'in', managedIds)
+                .where('t.start_on', '<=', r.end)
+                .where('t.end_on', '>=', r.start);
+              if (parsed.legalEntityId !== undefined) {
+                tq = tq.where('t.legal_entity_id', '=', parsed.legalEntityId);
+              }
+              if (parsed.departmentId !== undefined) {
+                tq = tq.where('t.department_id', '=', parsed.departmentId);
+              }
+              return tq.limit(LEAVE_REQUEST_CALENDAR_LIMIT).execute();
+            }),
+          ),
+        ]);
+
+        for (const chunk of overhangLeaves) {
+          for (const r of chunk) {
+            if (r.status !== 'approved') continue;
+            if (branchEmployeeIds !== null && !branchEmployeeIds.has(r.employee_id)) continue;
+            fallbackByKey.set(`leave:${r.id}`, {
               requestId: r.id,
-              source: 'leave' as const,
+              source: 'leave',
               legalEntityId: r.legal_entity_id,
               employeeId: r.employee_id,
               employeeName: r.employee_name ?? '',
@@ -1290,7 +1415,33 @@ export const teamLeaveCalendarRead = defineQuery({
               startOn: iso(r.start_on),
               endOn: iso(r.end_on),
               days: formatDecimalTrim(money(r.days)),
-            }));
+            });
+          }
+        }
+        for (const chunk of tripChunks) {
+          for (const t of chunk) {
+            if (!isLeInScope(leScope, t.legal_entity_id)) continue;
+            if (branchEmployeeIds !== null && !branchEmployeeIds.has(t.employee_id)) continue;
+            const s = iso(t.start_on);
+            const e = iso(t.end_on);
+            fallbackByKey.set(`trip:${t.id}`, {
+              requestId: t.id,
+              source: 'trip',
+              legalEntityId: t.legal_entity_id,
+              employeeId: t.employee_id,
+              employeeName: t.employee_name,
+              departmentId: t.department_id,
+              departmentName: t.department_name,
+              startOn: s,
+              endOn: e,
+              days: String(isoSpanDaysInclusive(s, e)),
+            });
+          }
+        }
+      }
+
+      effectiveApprovedAbsences = [...fallbackByKey.values()];
+    }
 
     // For hr_admin, batch-load home_location_id for all employees appearing in entries.
     const employeeWorkLocationById = new Map<string, string | null>();
@@ -1459,7 +1610,7 @@ export const teamLeaveCalendarRead = defineQuery({
 
       seenLeaveIds.add(r.id);
 
-      const approvalStage: HrTeamLeaveCalendarApprovalStage | null =
+      let approvalStage: HrTeamLeaveCalendarApprovalStage | null =
         r.status === 'pending_l1'
           ? 'l1'
           : r.status === 'pending_final'
@@ -1472,9 +1623,13 @@ export const teamLeaveCalendarRead = defineQuery({
 
       if (isPending && isManagedRow) {
         if (r.status === 'pending_l1') {
-          isSelfBlocked = isSelf;
+          const soleOwnerFinalShortcut = isSelf && role === 'owner' && soleOwner;
+          isSelfBlocked = isSelf && !soleOwnerFinalShortcut;
           canApprove = !isSelfBlocked;
           canReject = !isSelfBlocked;
+          if (soleOwnerFinalShortcut) {
+            approvalStage = 'final';
+          }
         } else if (r.status === 'pending_final' && isAdmin) {
           isSelfBlocked = isSelf && !(role === 'owner' && soleOwner);
           canApprove = !isSelfBlocked;
@@ -1509,12 +1664,10 @@ export const teamLeaveCalendarRead = defineQuery({
               ? (branchHeadcountByDept.get(r.department_id) ?? 0)
               : (deptHeadcountById.get(r.department_id) ?? 0)
             : totalActiveHeadcount;
-        const clampStart = rStart > parsed.startOn ? rStart : parsed.startOn;
-        const clampEnd = rEnd < parsed.endOn ? rEnd : parsed.endOn;
         const peakOthers = peakConcurrentEmployeesInRange(
           overlappingApproved,
-          clampStart,
-          clampEnd,
+          rStart,
+          rEnd,
         );
         coverageBeforePct = coveragePctFor(entryHeadcount, peakOthers);
         coverageAfterPct =
