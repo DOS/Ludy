@@ -30,7 +30,12 @@ import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { Textarea } from '@ludy/ui/components/textarea';
-import { HrAddendumEsignStatusBadge, HrAddendumEsignSyncBar } from './hr-addendum-esign-panel.tsx';
+import {
+  HrAddendumEsignStatusBadge,
+  HrAddendumEsignSyncBar,
+  isSettledNonPayLinkedAddendum,
+  vietnamTodayIso,
+} from './hr-addendum-esign-panel.tsx';
 import { HrContractSignHandoff } from './hr-contract-sign-handoff.tsx';
 import { signEnvelopePollMs } from './quote-sign-handoff.tsx';
 import { ErrorText, TableSkeleton } from './ui.tsx';
@@ -261,8 +266,14 @@ export function HrAddendumPanel({
       signEnvelopeByAddendum.set(env.sourceId, env);
     }
   }
+  const todayVn = vietnamTodayIso();
   const pendingEsignSyncCount = addendums.filter((item) => {
-    if (item.status !== 'issued' || item.signEnvelopeId === null || item.syncedEmploymentId !== null) {
+    if (
+      item.status !== 'issued' ||
+      item.signEnvelopeId === null ||
+      item.syncedEmploymentId !== null ||
+      isSettledNonPayLinkedAddendum(item, todayVn)
+    ) {
       return false;
     }
     const liveEnv = signEnvelopeByAddendum.get(item.id);
@@ -618,7 +629,10 @@ export function HrAddendumPanel({
                       )}
                       {item.status !== 'voided' &&
                         item.syncedEmploymentId === null &&
-                        !(item.esignStatus === 'completed' && item.newPayRate === null) && (
+                        !(
+                          item.esignStatus === 'completed' &&
+                          (item.linkedChangeStatus === 'scheduled' || item.linkedChangeStatus === 'applied')
+                        ) && (
                         <Button
                           type="button"
                           size="sm"

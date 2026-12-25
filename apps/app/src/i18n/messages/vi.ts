@@ -9545,6 +9545,8 @@ export const vi = {
       },
       esignPending: 'Chờ ký eSign',
       esignCompletedPendingSync: 'Đã ký xong - Chờ đồng bộ lương',
+      esignCompletedNoPaySync: 'Đã ký xong - Không thay đổi lương',
+      esignCompletedScheduledNoPay: 'Đã ký xong - Chờ ngày hiệu lực',
       esignSynced: 'Đã đồng bộ hợp đồng lương',
       esignStates: {
         declined: 'Đã từ chối ký eSign',

@@ -11,6 +11,7 @@ import {
   type HrAddendumSyncItem,
   type HrAddendumView,
   type HrJobPayChangePayBasis,
+  type HrJobPayChangeStatus,
 } from '@ludy/kernel-contract';
 import { analyzeContractRenewalHistory, money } from '@ludy/l10n-vn';
 import {
@@ -216,7 +217,32 @@ export const addendumEsignLink = defineCommand({
       hasSignedPdf: nextPdfFileId !== null,
     });
 
-    return mapAddendumView(updated);
+    const linkedChangeRow = await ctx.trx
+      .selectFrom('ludy_hr.employee_lifecycle_change')
+      .select([
+        'status',
+        'previous_pay_basis',
+        'new_pay_basis',
+        'previous_base_wage',
+        'new_base_wage',
+        'previous_hourly_rate',
+        'new_hourly_rate',
+        'previous_piece_rate',
+        'new_piece_rate',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('contract_addendum_id', '=', updated.id)
+      .executeTakeFirst();
+
+    return mapAddendumView(
+      updated,
+      linkedChangeRow
+        ? {
+            status: linkedChangeRow.status as HrJobPayChangeStatus,
+            hasPay: rowHasPayChange(linkedChangeRow),
+          }
+        : null,
+    );
   },
 });
 
@@ -567,11 +593,12 @@ export const addendumEsignSync = defineCommand({
           eb('a.esign_status', '=', 'pending_sign'),
           eb.and([
             eb('a.esign_status', '=', 'completed'),
-            // Exclude linked non-pay addenda whose lifecycle change is already applied or still future-dated
-            // so batch sync never re-scans or starves the limit(50) queue.
+            // Exclude linked non-pay addenda whose sealed PDF is recorded and whose lifecycle change
+            // is already applied or still future-dated so batch sync never re-scans or starves limit(50).
             eb.not(
               eb.and([
                 eb('a.new_pay_rate', 'is', null),
+                eb('a.signed_pdf_file_id', 'is not', null),
                 eb.exists(
                   eb
                     .selectFrom('ludy_hr.employee_lifecycle_change as lc')

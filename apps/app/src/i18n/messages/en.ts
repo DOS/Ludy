@@ -9516,6 +9516,8 @@ export const en = {
       },
       esignPending: 'Awaiting eSign',
       esignCompletedPendingSync: 'Signed - Pending salary sync',
+      esignCompletedNoPaySync: 'Signed - No pay change',
+      esignCompletedScheduledNoPay: 'Signed - Effective on schedule',
       esignSynced: 'Synced to payroll contract',
       esignStates: {
         declined: 'eSign declined',
