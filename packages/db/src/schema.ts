@@ -1032,9 +1032,8 @@ export type PaymentCollectionIntentTable = Refine<
     currency: Generated<PaymentCollectionCurrencyDb>;
     status: Generated<PaymentCollectionIntentStatus>;
     dispatch_status: Generated<PaymentCollectionDispatchStatus>;
-    dispatch_error: string | null;
   },
-  'legal_entity_id' | 'dispatch_status' | 'dispatch_error'
+  'legal_entity_id'
 >;
 
 export type VirtualAccountAssignmentTable = Refine<
@@ -1046,9 +1045,8 @@ export type VirtualAccountAssignmentTable = Refine<
     currency: Generated<PaymentCollectionCurrencyDb>;
     status: Generated<VirtualAccountStatus>;
     dispatch_status: Generated<PaymentCollectionDispatchStatus>;
-    dispatch_error: string | null;
   },
-  'legal_entity_id' | 'dispatch_status' | 'dispatch_error'
+  'legal_entity_id'
 >;
 
 export type PaymentCollectionWebhookEventTable = Refine<

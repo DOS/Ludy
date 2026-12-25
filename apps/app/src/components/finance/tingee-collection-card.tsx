@@ -400,9 +400,10 @@ export function TingeeCollectionCard({ role, tingeeOffered }: TingeeCollectionCa
                     type="button"
                     variant="ghost"
                     size="sm"
-                    className="min-h-11"
+                    className="min-h-11 min-w-11"
                     disabled={rotateHook.isPending}
                     onClick={() => setConfirmRotate(false)}
+                    aria-label={tc('invoice.closePanel')}
                   >
                     ×
                   </Button>
