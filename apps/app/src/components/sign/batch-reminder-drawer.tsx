@@ -397,7 +397,7 @@ export function BatchReminderDrawer({
       <SheetContent
         side="right"
         closeLabel={common('close')}
-        className="w-full sm:max-w-2xl"
+        className="min-w-0 w-full sm:max-w-2xl"
         data-testid="sign-batch-reminder-drawer"
       >
         <SheetHeader>

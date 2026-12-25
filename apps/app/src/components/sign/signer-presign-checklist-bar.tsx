@@ -86,7 +86,7 @@ export function SignerPreSignChecklistBar({
   return (
     <section
       aria-label={t('barAriaLabel')}
-      className="rounded-xl border border-border/80 bg-card/95 px-3 py-2.5 shadow-sm sm:px-4"
+      className="min-w-0 rounded-xl border border-border/80 bg-card/95 px-3 py-2.5 shadow-sm sm:px-4"
       data-testid="signer-presign-checklist-bar"
       data-readability-scale={String(state.readabilityScale)}
     >
