@@ -59,8 +59,8 @@ const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_UR
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
 const suite = ADMIN ? describe : describe.skip;
 
-const RAW_CCCD = '079095004401';
-const RAW_TAX = '8012344401';
+const RAW_CCCD = '079095000001';
+const RAW_TAX = '8012344201';
 const RAW_BHXH = '7920124401';
 const RAW_BANK = '19038888440101';
 

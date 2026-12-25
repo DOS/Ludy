@@ -682,9 +682,17 @@ export const selfLeavePreview = defineQuery({
           }
         }
         const totalUnpaidMonth = existingUnpaidMonth.plus(requestedDaysDec);
-        attendanceBonusAtRisk = totalUnpaidMonth.gt(
+        const exceedsMaxUnpaid = totalUnpaidMonth.gt(
           money(resolvedBonus.policy.max_unpaid_leave_days),
         );
+        const minWorkedDays =
+          resolvedBonus.policy.min_worked_days !== null &&
+          DECIMAL_STR_RE.test(resolvedBonus.policy.min_worked_days)
+            ? money(resolvedBonus.policy.min_worked_days)
+            : null;
+        const belowMinWorkedDays =
+          minWorkedDays !== null && workingDays.minus(totalUnpaidMonth).lt(minWorkedDays);
+        attendanceBonusAtRisk = exceedsMaxUnpaid || belowMinWorkedDays;
       }
     } else if (localizationPack === 'vn') {
       impactKind = 'vn_bhxh_fund';
@@ -1126,12 +1134,17 @@ export const teamLeaveCalendarRead = defineQuery({
     }
 
     // Determine holiday legal entity for org_holiday_override lookup (strictly within le_scope).
+    const selectedWorkLocationLeId =
+      parsed.workLocationId !== undefined
+        ? (workLocations.find((w) => w.id === parsed.workLocationId)?.legalEntityId ?? null)
+        : null;
     const scopedCallerLeId =
       callerEmp?.legal_entity_id && isLeInScope(leScope, callerEmp.legal_entity_id)
         ? callerEmp.legal_entity_id
         : null;
     let holidayLeId: string | null =
       parsed.legalEntityId ??
+      selectedWorkLocationLeId ??
       scopedCallerLeId ??
       scopedOrgChartDepts[0]?.legal_entity_id ??
       workLocations[0]?.legalEntityId ??

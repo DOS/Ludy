@@ -56826,6 +56826,7 @@ export const vi = {
         },
         leave: {
           balance: 'Xem số dư phép năm và dòng nghỉ phép của chính bạn',
+          preview: 'Xem trước số ngày công, số dư phép, trùng lịch nhóm và ước tính khấu trừ lương trước khi gửi đơn nghỉ phép',
           request_cancel: 'Hủy đơn xin nghỉ phép đang chờ duyệt của chính bạn',
           request_submit: 'Gửi đơn xin nghỉ phép mới của bạn',
           requests: 'Xem đơn xin nghỉ của bạn hoặc hàng chờ duyệt cấp 1 phòng ban',
@@ -57131,6 +57132,9 @@ export const vi = {
         absences: 'Xem lịch vắng mặt đã duyệt của đội ngũ',
         celebrations: 'Xem sinh nhật (ngày/tháng) và kỷ niệm làm việc sắp tới',
         directory: 'Xem danh bạ nội bộ an toàn của các đồng nghiệp đang làm việc',
+        leave_calendar: {
+          read: 'Xem lịch nghỉ phép của đội ngũ theo phân quyền (ai đang nghỉ hôm nay, độ phủ 14 ngày và đơn chờ duyệt trong phạm vi)',
+        },
         org_chart: 'Xem sơ đồ phòng ban và quản lý trực tiếp',
       },
       timeline: {
