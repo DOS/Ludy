@@ -285,16 +285,18 @@ export function composeCommentPrivateReplyText(
 // ---------------------------------------------------------------------------------------------------------------------
 
 const COMMENT_STOP_WORDS: ReadonlySet<string> = new Set([
-  'a', 'ad', 'admin', 'ah', 'ak', 'al', 'alo', 'anh', 'ban', 'ben', 'cac', 'cai', 'can', 'chao', 'chi',
-  'cho', 'co', 'con', 'cua', 'da', 'dang', 'day', 'de', 'di', 'do', 'duoc', 'e', 'em', 'gi', 'gui',
-  'hello', 'hey', 'hi', 'hoi', 'is', 'khong', 'ko', 'k', 'la', 'lam', 'len', 'luon', 'ma', 'minh',
-  'muon', 'nay', 'ne', 'ngay', 'nguoi', 'nha', 'nhe', 'nho', 'noi', 'oi', 'ok', 'page', 'please',
-  'qua', 'ra', 'roi', 'sao', 'shop', 'sp', 'the', 'thi', 'to', 'toi', 'tu', 'va', 'vay', 've', 'voi',
-  'vui', 'long', 'xin', 'xuong', 'you', 'your', 'for', 'and', 'with',
+  'a', 'ad', 'admin', 'ah', 'ak', 'al', 'alo', 'an', 'and', 'anh', 'as', 'at', 'ban', 'be', 'ben', 'bi',
+  'by', 'cac', 'cai', 'can', 'chao', 'chi', 'cho', 'co', 'con', 'cua', 'da', 'dang', 'day', 'dc', 'de',
+  'di', 'dk', 'do', 'duoc', 'e', 'em', 'for', 'gi', 'go', 'gui', 'ha', 'he', 'hello', 'hey', 'hi', 'ho',
+  'hoi', 'hu', 'if', 'in', 'is', 'it', 'k', 'khong', 'ko', 'la', 'lam', 'len', 'long', 'luon', 'ma',
+  'me', 'minh', 'muon', 'my', 'nay', 'ne', 'ngay', 'nguoi', 'nha', 'nhe', 'nho', 'ni', 'no', 'noi', 'of',
+  'oi', 'ok', 'on', 'or', 'page', 'please', 'qua', 'ra', 'roi', 'sao', 'shop', 'so', 'sp', 'ta', 'the',
+  'thi', 'to', 'toi', 'tu', 'uh', 'um', 'up', 'va', 'vay', 've', 'vi', 'voi', 'vs', 'vui', 'we', 'with',
+  'xin', 'xuong', 'you', 'your',
 ]);
 
 const HIGH_INTENT_UNIGRAMS: ReadonlySet<string> = new Set([
-  'ib', 'inbox', 'gia', 'bao', 'mua', 'dat', 'size', 'mau', 'ship', 'tu', 'van', 'link', 'menu', 'voucher', 'sale', 'combo',
+  'ib', 'inbox', 'gia', 'mua', 'dat', 'size', 'mau', 'ship', 'link', 'menu', 'voucher', 'sale', 'combo',
 ]);
 
 const SCRUB_MARKER_RE = /\[(?:LINK|EMAIL|MA|SDT|DIA_CHI|KHACH)\]/g;
@@ -359,8 +361,10 @@ export function clusterUncapturedComments(
       const segNorm = normalizeCommentText(seg);
       if (segNorm.length < 2) continue;
       const rawWords = segNorm.split(' ');
-      if (rawWords.length === 1 && HIGH_INTENT_UNIGRAMS.has(rawWords[0]!)) {
-        phrases.add(rawWords[0]!);
+      for (const word of rawWords) {
+        if (HIGH_INTENT_UNIGRAMS.has(word)) {
+          phrases.add(word);
+        }
       }
       for (let i = 0; i < rawWords.length - 1; i += 1) {
         const w1 = rawWords[i]!;
@@ -482,7 +486,7 @@ interface CommentRuleRow {
   id: string;
   name: string;
   priority: number;
-  match_mode: string;
+  match_mode: ConversationCommentMatchMode;
   keywords: string[];
   reply_text: string;
   channels: string[];
@@ -637,15 +641,17 @@ async function listCommentRuleRows(ctx: Pick<QueryContext, 'trx' | 'orgId'>): Pr
 async function readCommentAiMiningGate(
   ctx: Pick<QueryContext, 'trx' | 'orgId'>,
 ): Promise<{ stopped: boolean; autoDraft: boolean; miningLastWeek: string | null; currentWeek: string }> {
-  const [ks, setting] = await Promise.all([
-    ctx.trx
-      .selectFrom('ludy_kernel.kill_switch')
-      .select('id')
-      .where('org_id', '=', ctx.orgId)
-      .where('scope', '=', 'global')
-      .where('released_at', 'is', null)
-      .limit(1)
-      .executeTakeFirst(),
+  const [res, setting] = await Promise.all([
+    sql<{ stopped: boolean }>`
+      SELECT (
+        ludy_kernel.global_kill_switch_on('ai')
+        OR EXISTS (
+          SELECT 1 FROM ludy_kernel.kill_switch k
+           WHERE k.org_id = ${ctx.orgId}::uuid
+             AND k.released_at IS NULL
+             AND (k.scope = 'org' OR (k.scope = 'module' AND k.target IN ('conversation', 'conversations', 'social')))
+        )
+      ) AS stopped`.execute(ctx.trx),
     ctx.trx
       .selectFrom('ludy_kernel.conversation_setting')
       .select(['auto_draft', 'comment_mining_last_week'])
@@ -653,11 +659,104 @@ async function readCommentAiMiningGate(
       .executeTakeFirst(),
   ]);
   return {
-    stopped: ks !== undefined,
-    autoDraft: setting?.auto_draft !== false,
+    stopped: Boolean(res.rows[0]?.stopped),
+    autoDraft: setting ? setting.auto_draft : true,
     miningLastWeek: setting?.comment_mining_last_week ?? null,
     currentWeek: vietnamIsoWeekKey(new Date()),
   };
+}
+
+/**
+ * Checks fail-closed whether a Meta comment/DM contact is opted out of comment-to-DM automation on this channel.
+ * Covers both the direct external_user_id and any linked DM/commenter identities (via prior comment-to-DM logs or
+ * shared non-null CRM party_id on the same channel_connection) so a STOP sent from a different Meta ID scope still blocks.
+ */
+export async function isCommentContactOptedOut(
+  ctx: Pick<CommandContext, 'trx' | 'orgId'>,
+  params: {
+    channelConnectionId: string;
+    externalUserId: string;
+    identityId?: string | null;
+    partyId?: string | null;
+  },
+): Promise<boolean> {
+  const candidateIds = new Set<string>([params.externalUserId]);
+  const identityIds = new Set<string>();
+  if (params.identityId) identityIds.add(params.identityId);
+
+  let partyId = params.partyId ?? null;
+  if (!partyId && params.identityId) {
+    const idRow = await ctx.trx
+      .selectFrom('ludy_kernel.conversation_identity')
+      .select('party_id')
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', params.identityId)
+      .executeTakeFirst();
+    partyId = idRow?.party_id ?? null;
+  }
+
+  if (params.identityId) {
+    // Any DM conversation identity linked to this commenter (or commenter linked to this DM identity) in comment logs.
+    const linkedFromLogs = await sql<{ id: string; external_user_id: string | null }>`
+      SELECT DISTINCT ci.id, ci.external_user_id
+      FROM ludy_kernel.conversation_comment_log l
+      JOIN ludy_kernel.conversation c
+        ON c.org_id = l.org_id AND c.id = l.dm_conversation_id
+      JOIN ludy_kernel.conversation_identity ci
+        ON ci.org_id = c.org_id AND ci.id = c.identity_id
+      WHERE l.org_id = ${ctx.orgId}::uuid
+        AND l.channel_connection_id = ${params.channelConnectionId}::uuid
+        AND l.identity_id = ${params.identityId}::uuid
+        AND l.dm_conversation_id IS NOT NULL
+      UNION
+      SELECT DISTINCT ci.id, ci.external_user_id
+      FROM ludy_kernel.conversation_comment_log l
+      JOIN ludy_kernel.conversation c
+        ON c.org_id = l.org_id AND c.id = l.dm_conversation_id
+      JOIN ludy_kernel.conversation_identity ci
+        ON ci.org_id = l.org_id AND ci.id = l.identity_id
+      WHERE l.org_id = ${ctx.orgId}::uuid
+        AND l.channel_connection_id = ${params.channelConnectionId}::uuid
+        AND c.identity_id = ${params.identityId}::uuid
+        AND l.identity_id IS NOT NULL`.execute(ctx.trx);
+    for (const row of linkedFromLogs.rows) {
+      identityIds.add(row.id);
+      if (row.external_user_id && !row.external_user_id.startsWith('commenter:')) {
+        candidateIds.add(row.external_user_id);
+      }
+    }
+  }
+
+  if (partyId) {
+    const partyIdentities = await ctx.trx
+      .selectFrom('ludy_kernel.conversation_identity')
+      .select(['id', 'external_user_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('party_id', '=', partyId)
+      .execute();
+    for (const row of partyIdentities) {
+      identityIds.add(row.id);
+      if (row.external_user_id && !row.external_user_id.startsWith('commenter:')) {
+        candidateIds.add(row.external_user_id);
+      }
+    }
+  }
+
+  const hashInputs = [...candidateIds].map((uid) => commentOptOutHashInput(ctx.orgId, params.channelConnectionId, uid));
+  const idList = [...identityIds];
+  const optOutRow = await sql<{ id: string }>`
+    SELECT o.id
+    FROM ludy_kernel.conversation_comment_opt_out o
+    WHERE o.org_id = ${ctx.orgId}::uuid
+      AND o.channel_connection_id = ${params.channelConnectionId}::uuid
+      AND (
+        o.external_user_id_hash IN (
+          SELECT ludy_kernel.mail_address_hash(h) FROM pg_catalog.unnest(${hashInputs}::text[]) AS h
+        )
+        ${idList.length > 0 ? sql`OR o.identity_id = ANY(${idList}::uuid[])` : sql``}
+      )
+    LIMIT 1`.execute(ctx.trx);
+  return optOutRow.rows.length > 0;
 }
 
 /**
@@ -1549,12 +1648,15 @@ export const conversationCommentRuleUpdate = defineCommand({
       throw new DomainError('COMMENT_RULE_APPROVAL_REQUIRED', 409, 'Hãy duyệt nội dung tin nhắn tự động trước khi bật quy tắc');
     }
 
+    const nextMatchMode: ConversationCommentMatchMode =
+      input.matchMode ?? (existing.match_mode === 'exact' ? 'exact' : 'contains');
+
     const updated = await ctx.trx
       .updateTable('ludy_kernel.conversation_comment_rule')
       .set({
         name: input.name ?? existing.name,
         priority: input.priority ?? existing.priority,
-        match_mode: input.matchMode ?? existing.match_mode,
+        match_mode: nextMatchMode,
         keywords: nextKeywords,
         reply_text: nextReplyText,
         channels: input.channels ?? existing.channels,
@@ -1792,7 +1894,7 @@ export const conversationCommentAutoHideEnqueue = defineCommand({
       log_id: logRow.id,
       conversation_id: message.conversation_id,
       message_id: message.id,
-      reason: 'vn_phone',
+      hide_reason: 'vn_phone',
       phone_count: phone.count,
     });
     return { queued: true, reason: 'vn_phone', logId: logRow.id };
@@ -1952,16 +2054,14 @@ export function buildCommentAutoDmEnqueueCommand(options: CommentAutomationComma
         return recordSkip('no_recipient');
       }
 
-      // Fail-closed opt-out check via deployment-keyed hash ledger.
-      const hashInput = commentOptOutHashInput(ctx.orgId, connection.id, identity.external_user_id);
-      const optOutRow = await sql<{ id: string }>`
-        SELECT o.id
-        FROM ludy_kernel.conversation_comment_opt_out o
-        WHERE o.org_id = ${ctx.orgId}::uuid
-          AND o.channel_connection_id = ${connection.id}::uuid
-          AND o.external_user_id_hash = ludy_kernel.mail_address_hash(${hashInput})
-        LIMIT 1`.execute(ctx.trx);
-      if (optOutRow.rows.length > 0) {
+      // Fail-closed opt-out check via deployment-keyed hash ledger (including linked DM/party identities on the channel).
+      const optedOut = await isCommentContactOptedOut(ctx, {
+        channelConnectionId: connection.id,
+        externalUserId: identity.external_user_id,
+        identityId: identity.id,
+        partyId: identity.party_id,
+      });
+      if (optedOut) {
         return recordSkip('opted_out');
       }
 
@@ -2093,7 +2193,8 @@ export function buildCommentAutoDmEnqueueCommand(options: CommentAutomationComma
           sender_verified: true,
           is_auto_reply: true,
           auto_reply_kind: 'comment_keyword',
-          auto_reply_rule_id: matched.rule.id,
+          // conversation_message.auto_reply_rule_id references conversation_faq_rule; comment rules are linked via conversation_comment_log.rule_id.
+          auto_reply_rule_id: null,
         })
         .returning('id')
         .executeTakeFirstOrThrow();
@@ -2157,6 +2258,19 @@ async function recordCommentOptOutInTx(
     throw new DomainError('CHANNEL_NOT_SUPPORTED', 409, 'Kênh này không hỗ trợ danh sách chặn bình luận sang DM');
   }
   const hashInput = commentOptOutHashInput(ctx.orgId, input.channelConnectionId, input.externalUserId);
+  let resolvedIdentityId = input.identityId ?? null;
+  if (!resolvedIdentityId) {
+    const matchedIdentity = await ctx.trx
+      .selectFrom('ludy_kernel.conversation_identity')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('provider', '=', conn.provider)
+      .where('external_user_id', '=', input.externalUserId)
+      .where('erased_at', 'is', null)
+      .limit(1)
+      .executeTakeFirst();
+    resolvedIdentityId = matchedIdentity?.id ?? null;
+  }
   const res = await sql<{ id: string }>`
     INSERT INTO ludy_kernel.conversation_comment_opt_out (
       org_id, channel_connection_id, external_user_id_hash, identity_id, reason, recorded_by, recorded_at
@@ -2165,7 +2279,7 @@ async function recordCommentOptOutInTx(
       ${ctx.orgId}::uuid,
       ${input.channelConnectionId}::uuid,
       ludy_kernel.mail_address_hash(${hashInput}),
-      ${input.identityId ?? null}::uuid,
+      ${resolvedIdentityId}::uuid,
       ${input.reason},
       ${recordedBy}::uuid,
       ${ctx.now}
@@ -2176,7 +2290,7 @@ async function recordCommentOptOutInTx(
   const recorded = res.rows.length > 0;
   ctx.audit({
     channel_connection_id: input.channelConnectionId,
-    reason: input.reason,
+    opt_out_reason: input.reason,
     recorded,
   });
   return { recorded };

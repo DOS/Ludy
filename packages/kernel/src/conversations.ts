@@ -234,6 +234,7 @@ import {
   commentOptOutHashInput,
   conversationCommentCommands,
   conversationCommentQueries,
+  isCommentContactOptedOut,
 } from './conversation-comment-automation.ts';
 import { webChatCommands, webChatConnectionId, webChatQueries } from './web-chat.ts';
 import { acquireDyBundleConvLocks, deleteOrphanIdentities, deleteThreads, EMAIL_REPLY_SOURCE, eraseConnectionConversations, eraseGoneProposals, lockSourceConversationParties, scrubCommentSuggestionsForConversations, scrubFaqSuggestionsForConversations, scrubRemovedInboundBundles, scrubSupersededInboundBundles } from './conversation-erase.ts';
@@ -5642,7 +5643,15 @@ export function conversationReplyBeginCommand(options: ConversationQuotaOptions 
     const conversation = await ctx.trx
       .selectFrom('ludy_kernel.conversation')
       .innerJoin('ludy_kernel.conversation_identity as i', (join) => join.onRef('i.org_id', '=', 'ludy_kernel.conversation.org_id').onRef('i.id', '=', 'ludy_kernel.conversation.identity_id'))
-      .select(['ludy_kernel.conversation.external_thread_id as thread', 'ludy_kernel.conversation.external_post_id as post', 'ludy_kernel.conversation.last_inbound_at as lastInboundAt', 'i.external_user_id as contact', 'i.erased_at as contactErasedAt'])
+      .select([
+        'ludy_kernel.conversation.external_thread_id as thread',
+        'ludy_kernel.conversation.external_post_id as post',
+        'ludy_kernel.conversation.last_inbound_at as lastInboundAt',
+        'ludy_kernel.conversation.identity_id as identityId',
+        'i.external_user_id as contact',
+        'i.party_id as partyId',
+        'i.erased_at as contactErasedAt',
+      ])
       .where('ludy_kernel.conversation.org_id', '=', ctx.orgId)
       .where('ludy_kernel.conversation.id', '=', message.conversation_id)
       .executeTakeFirst();
@@ -5704,15 +5713,13 @@ export function conversationReplyBeginCommand(options: ConversationQuotaOptions 
           await updateCommentKeywordLog('skipped', skipReason);
           return { action: 'none', reason: 'settled' };
         }
-        const optOutInput = commentOptOutHashInput(ctx.orgId, message.channel_connection_id, conversation.contact);
-        const optedOutNow = await sql<{ id: string }>`
-          SELECT o.id
-          FROM ludy_kernel.conversation_comment_opt_out o
-          WHERE o.org_id = ${ctx.orgId}::uuid
-            AND o.channel_connection_id = ${message.channel_connection_id}::uuid
-            AND o.external_user_id_hash = ludy_kernel.mail_address_hash(${optOutInput})
-          LIMIT 1`.execute(ctx.trx);
-        if (optedOutNow.rows.length > 0) {
+        const optedOutNow = await isCommentContactOptedOut(ctx, {
+          channelConnectionId: message.channel_connection_id,
+          externalUserId: conversation.contact,
+          identityId: conversation.identityId,
+          partyId: conversation.partyId,
+        });
+        if (optedOutNow) {
           await ctx.trx
             .updateTable('ludy_kernel.conversation_message')
             .set({ send_state: 'failed', send_error_code: 'COMMENT_DM_OPTED_OUT' })
@@ -6319,6 +6326,7 @@ async function refuseHideBegin(
       .where('org_id', '=', ctx.orgId)
       .where('action_kind', '=', 'auto_hide')
       .where('comment_message_id', '=', message.id)
+      .where('status', '=', 'queued')
       .execute();
   }
   const ambiguousIds = [
@@ -6678,10 +6686,11 @@ export const conversationHideRecord = defineCommand({
       if (hide && finalHidden) {
         await ctx.trx
           .updateTable('ludy_kernel.conversation_comment_log')
-          .set({ status: 'done', updated_at: ctx.now })
+          .set({ status: 'done', reason_code: null, updated_at: ctx.now })
           .where('org_id', '=', ctx.orgId)
           .where('action_kind', '=', 'auto_hide')
           .where('comment_message_id', '=', message.id)
+          .where('status', '=', 'queued')
           .execute();
       }
       // Hiding or showing a YouTube comment cost 50 units of the project's day, counted with the replies' (a no-op for any other channel).
@@ -6717,6 +6726,7 @@ export const conversationHideRecord = defineCommand({
         .where('org_id', '=', ctx.orgId)
         .where('action_kind', '=', 'auto_hide')
         .where('comment_message_id', '=', message.id)
+        .where('status', '=', 'queued')
         .execute();
     }
     // A hide refused for YouTube's project quota holds subsequent replies, hides, and polls until reset (#3149).
@@ -6811,6 +6821,7 @@ export const conversationHideStale = defineCommand({
         .where('org_id', '=', ctx.orgId)
         .where('action_kind', '=', 'auto_hide')
         .where('comment_message_id', '=', message.id)
+        .where('status', '=', 'queued')
         .execute();
     }
     for (const attemptCall of openCalls) {
@@ -7943,10 +7954,12 @@ async function deleteAuthoredMessages(ctx: CommandContext, authorIdentityIds: re
     )
     SELECT id, conversation_id FROM gone`.execute(ctx.trx);
   if (rows.length > 0) {
+    const affectedConversationIds = rows.map((r) => r.conversation_id);
     await scrubRemovedInboundBundles(ctx, {
       messageIds: rows.map((r) => r.id),
-      conversationIds: rows.map((r) => r.conversation_id),
+      conversationIds: affectedConversationIds,
     });
+    await scrubCommentSuggestionsForConversations(ctx, affectedConversationIds);
   }
   return rows.length;
 }

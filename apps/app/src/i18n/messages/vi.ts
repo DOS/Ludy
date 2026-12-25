@@ -56547,6 +56547,7 @@ export const vi = {
       COMMENT_LEAD_NOT_FOUND: 'Không tìm thấy bản ghi khách để lại SĐT cần xử lý',
       COMMENT_SUGGESTION_NOT_FOUND: 'Không tìm thấy đề xuất quy tắc bình luận này',
       COMMENT_SUGGESTION_DECIDED: 'Đề xuất quy tắc bình luận này đã được xử lý trước đó',
+      CHANNEL_NOT_SUPPORTED: 'Kênh này chưa hỗ trợ tính năng tự động hóa bình luận',
       SAVED_REPLY_NOT_FOUND: 'Không tìm thấy câu trả lời mẫu này',
       SAVED_REPLY_LIMIT: 'Mỗi tổ chức lưu tối đa 200 câu trả lời mẫu',
       CONVERSATION_MOVED: 'Hội thoại vừa có tin mới, hãy đọc lại trước khi trả lời',

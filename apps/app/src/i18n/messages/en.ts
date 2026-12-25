@@ -56514,6 +56514,7 @@ export const en = {
       COMMENT_LEAD_NOT_FOUND: 'This hidden phone comment lead was not found',
       COMMENT_SUGGESTION_NOT_FOUND: 'This comment rule suggestion was not found',
       COMMENT_SUGGESTION_DECIDED: 'This comment rule suggestion has already been decided',
+      CHANNEL_NOT_SUPPORTED: 'This channel does not support comment automation',
       SAVED_REPLY_NOT_FOUND: 'This saved reply was not found',
       SAVED_REPLY_LIMIT: 'Each organization keeps at most 200 saved replies',
       CONVERSATION_MOVED: 'The conversation has a new message, read it before you reply',

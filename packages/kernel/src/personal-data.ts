@@ -510,6 +510,11 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'hashed',
     reason: 'Org-scoped keyed hash of the Meta commenter external_user_id (ludy_kernel.mail_address_hash) so STOP requests and recipient-unavailable opt-outs stay excluded without holding raw user identifiers',
   },
+  'ludy_kernel.conversation_setting.comment_auto_hide_phone_enabled': {
+    kind: 'other',
+    handling: 'not_personal',
+    reason: 'Org-level boolean toggle enabling deterministic anti-sniping auto-hide on Facebook/Instagram comments containing Vietnamese phone numbers (#12845); holds no personal data',
+  },
   // The title of the calendar event a booking holds is "<event type>: <visitor name>" (modules/crm/src/bookings.ts); the erasure puts the event type's title back when it clears the booking.
   'ludy_kernel.calendar_event.title': { kind: 'other', handling: 'erase', reason: "A booking's calendar event is titled with the event type and the visitor's name; the title goes back to the event type's alone when the booking's guest fields are cleared" },
   // Rows and filename of a contact import waiting for the member's go-ahead (#2229, #2256): the contact as read from the file.

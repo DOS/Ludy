@@ -150,4 +150,15 @@ describe('clusterUncapturedComments (#12845)', () => {
     const serialized = JSON.stringify(clusters);
     expect(serialized).not.toContain(PHONE_09);
   });
+
+  it('extracts high-intent unigrams from multi-word comments regardless of position', () => {
+    const clusters = clusterUncapturedComments(
+      [
+        { messageId: 'm1', conversationId: 'c1', provider: 'facebook_page', body: 'Cho mình xin link với shop ơi' },
+        { messageId: 'm2', conversationId: 'c2', provider: 'instagram', body: 'Shop gửi link đặt hàng nhé' },
+      ],
+      new Set(),
+    );
+    expect(clusters.some((c) => c.clusterKey === 'link' && c.sampleCount === 2)).toBe(true);
+  });
 });

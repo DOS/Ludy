@@ -149,7 +149,8 @@ CREATE POLICY conversation_comment_rule_select ON ludy_kernel.conversation_comme
     (SELECT ludy_kernel.ctx_actor_type()) IN ('user', 'system')
     OR (
       (SELECT ludy_kernel.ctx_actor_type()) = 'agent'
-      AND (SELECT ludy_kernel.ctx_verified() ->> 'kind') = 'mcp_company'
+      AND (SELECT ludy_kernel.ctx_run_id()) IS NULL
+      AND (SELECT ludy_kernel.ctx_position_id()) IS NULL
       AND '*' = ANY ((SELECT ludy_kernel.ctx_le_scope())::text[])
     )
   );
@@ -346,8 +347,14 @@ CREATE POLICY conversation_comment_log_select ON ludy_kernel.conversation_commen
     (SELECT ludy_kernel.ctx_actor_type()) IN ('user', 'system')
     OR (
       (SELECT ludy_kernel.ctx_actor_type()) = 'agent'
-      AND (SELECT ludy_kernel.ctx_verified() ->> 'kind') = 'mcp_company'
+      AND (SELECT ludy_kernel.ctx_run_id()) IS NULL
+      AND (SELECT ludy_kernel.ctx_position_id()) IS NULL
       AND '*' = ANY ((SELECT ludy_kernel.ctx_le_scope())::text[])
+      AND EXISTS (
+        SELECT 1 FROM ludy_kernel.conversation c
+        WHERE c.org_id = conversation_comment_log.org_id
+          AND c.id = conversation_comment_log.conversation_id
+      )
     )
   );
 
@@ -483,7 +490,8 @@ CREATE POLICY conversation_comment_opt_out_select ON ludy_kernel.conversation_co
     (SELECT ludy_kernel.ctx_actor_type()) IN ('user', 'system')
     OR (
       (SELECT ludy_kernel.ctx_actor_type()) = 'agent'
-      AND (SELECT ludy_kernel.ctx_verified() ->> 'kind') = 'mcp_company'
+      AND (SELECT ludy_kernel.ctx_run_id()) IS NULL
+      AND (SELECT ludy_kernel.ctx_position_id()) IS NULL
       AND '*' = ANY ((SELECT ludy_kernel.ctx_le_scope())::text[])
     )
   );
@@ -642,7 +650,8 @@ CREATE POLICY conversation_comment_suggestion_select ON ludy_kernel.conversation
     (SELECT ludy_kernel.ctx_actor_type()) IN ('user', 'system')
     OR (
       (SELECT ludy_kernel.ctx_actor_type()) = 'agent'
-      AND (SELECT ludy_kernel.ctx_verified() ->> 'kind') = 'mcp_company'
+      AND (SELECT ludy_kernel.ctx_run_id()) IS NULL
+      AND (SELECT ludy_kernel.ctx_position_id()) IS NULL
       AND '*' = ANY ((SELECT ludy_kernel.ctx_le_scope())::text[])
     )
   );

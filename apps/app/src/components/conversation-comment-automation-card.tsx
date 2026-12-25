@@ -99,7 +99,7 @@ interface SuggestionDraftState {
   linkValue: string;
 }
 
-export function ConversationCommentAutomationCard() {
+export function ConversationCommentAutomationCard({ orgSlug }: { orgSlug: string }) {
   const t = useTranslations('conversations');
 
   const settingsKey = orpc.conversations.commentSettings.queryKey({ input: {} });
@@ -866,8 +866,9 @@ export function ConversationCommentAutomationCard() {
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5">
                   <Link
-                    to="/social/inbox"
-                    search={{ conversation: lead.conversationId }}
+                    to="/$slug/social/inbox"
+                    params={{ slug: orgSlug }}
+                    search={{ c: lead.conversationId }}
                     className={buttonVariants({ size: 'sm', variant: 'outline', className: 'min-h-11 md:min-h-8' })}
                   >
                     {t('commentAutomation.openLeadInbox')}

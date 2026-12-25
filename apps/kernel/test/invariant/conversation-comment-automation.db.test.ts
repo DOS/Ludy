@@ -318,9 +318,20 @@ suite('Facebook/Instagram comment anti-sniping & keyword comment-to-DM security 
     }
 
     // (a) Context SELECT matrix: user, system, and whole-org mcp_company SELECT allowed vs
-    // member_vy, mcp_member, and org-chart agent SELECT = 0 rows on all 4 tables.
+    // member_vy, entity-scoped mcp_member, and org-chart agent SELECT = 0 rows on all 4 tables.
     const companyGrant = await org1.createGrant(ENGAGE_SCOPES, 'company', org1.owner);
-    const memberGrant = await org1.createGrant(['ludy.read'], 'member', org1.owner);
+    await withAdmin(async (c) => {
+      await c.query('UPDATE ludy_kernel.tenant SET mcp_member_grants = true WHERE org_id = $1', [org1.orgId]);
+      const le = (
+        await c.query<{ id: string }>('SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 ORDER BY created_at LIMIT 1', [org1.orgId])
+      ).rows[0]!;
+      await c.query(
+        `INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by)
+         VALUES ($1, $2, 'external_accountant', $3, $4)`,
+        [org1.orgId, org1.member, le.id, org1.owner],
+      );
+    });
+    const memberGrant = await org1.createGrant(['ludy.read'], 'member', org1.member);
 
     // Prepare org-chart agent + run and member_vy agent + run for org1.
     const positionId = randomUUID();
@@ -459,7 +470,7 @@ suite('Facebook/Instagram comment anti-sniping & keyword comment-to-DM security 
            VALUES ($1, $2, 'Agent Denied', ARRAY['giá'], 'Body', $3, $3)`,
           [org1.orgId, randomUUID(), org1.owner],
         ),
-      ).rejects.toThrow(/row-level security|permission denied/i);
+      ).rejects.toThrow(/AGENT_FORBIDDEN|row-level security|permission denied/i);
       await agentWriteClient.query('ROLLBACK');
     } finally {
       agentWriteClient.release();
@@ -702,7 +713,8 @@ suite('Facebook/Instagram comment anti-sniping & keyword comment-to-DM security 
     expect(expiredRun.dmResults[0]?.queued).toBe(false);
     expect(expiredRun.dmResults[0]?.reason).toBe('window_closed');
 
-    // 6. Opted-out contact -> DM refused (fail-closed keyed-hash opt-out).
+    // 6. Opted-out contact -> DM refused (fail-closed keyed-hash opt-out), including when
+    // the STOP reply arrives on a separate DM identity linked to the same party_id on the channel.
     await workerRt.execute(
       'kernel.conversation.comment_opt_out_record_system',
       { channelConnectionId: o.fbConn, externalUserId: 'fb-u-optout', reason: 'stop_request' },
@@ -721,6 +733,59 @@ suite('Facebook/Instagram comment anti-sniping & keyword comment-to-DM security 
     ]);
     expect(optOutRun.dmResults[0]?.queued).toBe(false);
     expect(optOutRun.dmResults[0]?.reason).toBe('opted_out');
+
+    // Separate Messenger PSID linked to the same CRM party_id opts out -> commenter ID is also blocked.
+    await ingestAndRun(o.fbConn, [
+      {
+        kind: 'direct',
+        threadId: 'dm-optout-linked',
+        messageId: 'dm-msg-optout-linked-1',
+        direction: 'in',
+        contact: { id: 'fb-psid-dm-linked', name: 'Linked DM' },
+        text: 'STOP',
+        at: nowIso,
+      },
+      {
+        kind: 'comment_thread',
+        threadId: 'post-optout-linked-seed',
+        messageId: 'cmt-optout-linked-seed',
+        direction: 'in',
+        contact: { id: 'fb-asid-cmt-linked', name: 'Linked Commenter' },
+        text: 'Đẹp quá shop ơi',
+        at: nowIso,
+      },
+    ]);
+    const sharedPartyId = randomUUID();
+    await withAdmin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.party (org_id, id, kind, name) VALUES ($1, $2, 'person', 'Linked Contact')`,
+        [o.orgId, sharedPartyId],
+      );
+      await c.query(
+        `UPDATE ludy_kernel.conversation_identity
+         SET party_id = $2
+         WHERE org_id = $1 AND external_user_id IN ('fb-psid-dm-linked', 'fb-asid-cmt-linked')`,
+        [o.orgId, sharedPartyId],
+      );
+    });
+    await workerRt.execute(
+      'kernel.conversation.comment_opt_out_record_system',
+      { channelConnectionId: o.fbConn, externalUserId: 'fb-psid-dm-linked', reason: 'stop_request' },
+      { actor: asSystem, orgId: o.orgId },
+    );
+    const linkedOptOutRun = await ingestAndRun(o.fbConn, [
+      {
+        kind: 'comment_thread',
+        threadId: 'post-optout-linked',
+        messageId: 'cmt-optout-linked-1',
+        direction: 'in',
+        contact: { id: 'fb-asid-cmt-linked', name: 'Linked Commenter' },
+        text: 'Báo giá giúp mình',
+        at: nowIso,
+      },
+    ]);
+    expect(linkedOptOutRun.dmResults[0]?.queued).toBe(false);
+    expect(linkedOptOutRun.dmResults[0]?.reason).toBe('opted_out');
 
     // 7. (c) Zero PII in kernel.mcp.comment_automation, kernel.wake.comment_leads, engage.comment_phone_lead wake bodies, audit_event, and outbox.
     const companyGrant = await o.createGrant(ENGAGE_SCOPES, 'company', o.owner);
@@ -745,6 +810,9 @@ suite('Facebook/Instagram comment anti-sniping & keyword comment-to-DM security 
     // Member-bound grant and browser session are refused on kernel.mcp.comment_automation and kernel.wake.comment_leads.
     await expect(
       rt.query('kernel.mcp.comment_automation', {}, { actor: o.mcpActor(memberGrant, ['ludy.read'], 'member'), orgId: o.orgId }),
+    ).rejects.toMatchObject({ status: 403 });
+    await expect(
+      workerRt.query('kernel.wake.comment_leads', {}, { actor: o.mcpActor(memberGrant, ENGAGE_SCOPES, 'member'), orgId: o.orgId }),
     ).rejects.toMatchObject({ status: 403 });
     await expect(
       rt.query('kernel.mcp.comment_automation', {}, { actor: asUser(o.owner), orgId: o.orgId }),

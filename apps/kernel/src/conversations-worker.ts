@@ -1123,9 +1123,19 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
             }
           }
           // Facebook Page / Instagram explicit STOP / opt-out reply (#12845): record keyed-hash comment-DM opt-out fail-closed.
+          let commentOptOutFailed = false;
           if (notice.provider === 'facebook_page' || notice.provider === 'instagram') {
             for (const ev of parsed.events) {
-              if (ev.direction === 'in' && ev.contact?.id && typeof ev.text === 'string' && isCommentDmOptOutText(ev.text)) {
+              if (
+                ev.direction === 'in' &&
+                !ev.fromBot &&
+                !ev.removed &&
+                !ev.moderation &&
+                ev.contact?.id &&
+                !ev.contact.id.startsWith('commenter:') &&
+                typeof ev.text === 'string' &&
+                isCommentDmOptOutText(ev.text)
+              ) {
                 try {
                   await deps.runtime.execute(
                     'kernel.conversation.comment_opt_out_record_system',
@@ -1134,7 +1144,10 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
                   );
                 } catch (optOutError) {
                   if (isPermanent(optOutError)) log(`comment dm stop opt-out refused (${(optOutError as DomainError).code})`);
-                  else failed = true;
+                  else {
+                    failed = true;
+                    commentOptOutFailed = true;
+                  }
                 }
               }
             }
@@ -1156,6 +1169,7 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
                 log(`comment auto-hide enqueue failed transiently (${notice.provider}, ${code}); will retry notice`);
               }
             }
+            if (commentOptOutFailed) continue;
             try {
               await deps.runtime.execute(
                 'kernel.conversation.comment_auto_dm_enqueue',
