@@ -821,18 +821,18 @@ function financeNoteOrg(runtime: Runtime, ctx: { actor: UserActor; orgId: string
     .catch((): FinanceNoteOrg => ({ baseCurrency: 'VND', localizationPack: 'vn' }));
 }
 
-// The regime a Ly note reads the books in on `date`. Only a Global org needs the books read: Vietnam orgs keep what their report says.
+// The regime a Ly note is worded in on `date`, and the one the books themselves answer (`chart`: tt133 when no row is set). Only a Global org needs the books read: Vietnam orgs keep what their report says.
 async function financeNoteRegime(
   runtime: Runtime,
   ctx: { actor: UserActor; orgId: string },
   org: FinanceNoteOrg,
   ask: { legalEntityId: string; date: string },
-): Promise<FinanceBriefRegime | undefined> {
-  if (org.localizationPack !== 'global') return undefined;
+): Promise<{ regime?: FinanceBriefRegime | undefined; chart?: FinanceBriefRegime | undefined }> {
+  if (org.localizationPack !== 'global') return {};
   const books = await runtime
     .query<{ regime?: FinanceBriefRegime }>('finance.books.effective', ask, ctx)
     .catch((): { regime?: FinanceBriefRegime } => ({}));
-  return resolveFinanceBriefRegime(books.regime, org.localizationPack);
+  return { regime: resolveFinanceBriefRegime(books.regime, org.localizationPack), chart: books.regime ?? 'tt133' };
 }
 
 function monthEndDateOf(month: string): string {
@@ -11054,7 +11054,7 @@ export function createRpcHandler(
             runtime.query<FinanceExpenseBudgets>('finance.expense_budgets.get', ask, { actor, orgId }),
             financeNoteOrg(runtime, { actor, orgId }),
           ]);
-          const regime = await financeNoteRegime(runtime, { actor, orgId }, org, {
+          const { regime } = await financeNoteRegime(runtime, { actor, orgId }, org, {
             legalEntityId: budgets.legalEntityId,
             date: monthEndDateOf(budgets.month),
           });
@@ -11145,9 +11145,9 @@ export function createRpcHandler(
             ),
             financeNoteOrg(runtime, { actor, orgId }),
           ]);
-          const regime = await financeNoteRegime(runtime, { actor, orgId }, org, { legalEntityId: source.legalEntityId, date: source.asOf });
+          const { regime, chart } = await financeNoteRegime(runtime, { actor, orgId }, org, { legalEntityId: source.legalEntityId, date: source.asOf });
           const advanceSettle = await withKillSwitchOff(runtime, { actor, orgId }, financeAdvanceSettleAi);
-          return proposeAdvanceSettle(advanceSettle, orgId, actor.userId, source, input.language, org.baseCurrency ?? 'VND', regime);
+          return proposeAdvanceSettle(advanceSettle, orgId, actor.userId, source, input.language, org.baseCurrency ?? 'VND', regime, chart);
         }),
       ),
     },

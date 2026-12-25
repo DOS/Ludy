@@ -6,6 +6,7 @@
 // Never writes to any ledger or document table: human approval happens via the journal voucher flow.
 import { validateAdvanceSettleProposal, type InboxReader } from '@ludy/agent';
 import {
+  isInternationalRegime,
   zAdvanceSettleProposal,
   type AccountingRegime,
   type AdvanceSettleCandidates,
@@ -31,11 +32,15 @@ export async function proposeAdvanceSettle(
   language: 'vi' | 'en',
   currency: string = 'VND',
   regime?: AccountingRegime,
+  // The regime the candidates were read in. A Global org with no books row still reads the Vietnam chart, so no code is named then.
+  chartRegime: AccountingRegime | undefined = regime,
 ): Promise<AdvanceSettleProposal> {
   // The codes the note may cite, from the one account map (141 and 331 on Vietnam books, 1130 and 2000 on an international chart).
-  const books = regime
-    ? { regime, advanceAccountCode: accountFor(regime, 'employee_advances'), payableAccountCode: accountFor(regime, 'accounts_payable') }
-    : {};
+  const codes =
+    regime && chartRegime && isInternationalRegime(regime) === isInternationalRegime(chartRegime)
+      ? { advanceAccountCode: accountFor(chartRegime, 'employee_advances'), payableAccountCode: accountFor(chartRegime, 'accounts_payable') }
+      : {};
+  const books = regime ? { regime, ...codes } : {};
   if (source.candidates.length === 0) {
     return zAdvanceSettleProposal.parse({
       ...source,

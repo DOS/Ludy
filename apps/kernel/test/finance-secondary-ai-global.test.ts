@@ -148,8 +148,9 @@ function harness(org: { baseCurrency: string; localizationPack: Pack }, regime?:
       body: JSON.stringify({ json: input }),
     });
     const { response } = await handler.handle(req, { prefix: '/api/rpc', context: CONTEXT });
-    expect(response?.status).toBe(200);
-    return ((await response?.json()) as { json: Record<string, unknown> }).json;
+    if (!response) throw new Error(`no RPC handler for ${path}`);
+    expect(response.status).toBe(200);
+    return ((await response.json()) as { json: Record<string, unknown> }).json;
   };
   const booksReads = () => query.mock.calls.filter(([name]) => name === 'finance.books.effective').map(([, input]) => input);
   return { asked, call, booksReads, query };
@@ -217,6 +218,14 @@ describe('the advance settlement', () => {
     expect(h.asked.advance).toMatchObject({ currency: 'USD', regime: 'us_gaap', advanceAccountCode: '1130', payableAccountCode: '2000' });
     expect(h.booksReads()).toEqual([{ legalEntityId: ENTITY_ID, date: '2026-10-15' }]);
     expect(res).toMatchObject({ selectedIds: [DOC_ID], proposedTotal: '400.25', note: null, warnings: [{ code: 'note_dropped' }] });
+  });
+
+  it('names no code when a Global org has no books of its own, because the balance was read on the Vietnam chart', async () => {
+    const h = harness(GLOBAL_ORG, 'tt133');
+    await h.call('financeStaffAdvances/proposeSettle', { partyId: PARTY_ID, language: 'en' });
+    expect(h.asked.advance?.regime).toBe('ifrs_sme');
+    expect(h.asked.advance).not.toHaveProperty('advanceAccountCode');
+    expect(h.asked.advance).not.toHaveProperty('payableAccountCode');
   });
 
   it('is asked as before on a Vietnam org, and its note on account 141 is kept', async () => {

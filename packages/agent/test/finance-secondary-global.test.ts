@@ -134,6 +134,25 @@ describe('advance settlement on Global books', () => {
     expect(noteOn('The invoice in dong fits the open advance.', { ...INTL, language: 'en' })).toBeNull();
   });
 
+  it.each([
+    'Settles accounts 1130 and 331.',
+    'This clears employee advances (141).',
+    'Settles the 141 balance.',
+    'Posts to account 1411.',
+    'Dr 331/Cr 141 fits the advance.',
+    'Khớp số dư TK: 3311.',
+    'Fits under TT133 rules.',
+  ])('drops "%s"', (note) => {
+    expect(noteOn(note, { ...INTL, language: 'en' })).toBeNull();
+  });
+
+  it("keeps a candidate's own invoice number that looks like a Vietnam account", () => {
+    const own = { ...CANDIDATE, invoiceNumber: '141' };
+    const note = 'Invoice 141 fits the open advance.';
+    expect(validateAdvanceSettleProposal([own], [own.documentId], note, '1000.00', 'USD', { ...INTL, language: 'en' }).note).toBe(note);
+    expect(noteOn(note, { ...INTL, language: 'en' })).toBeNull();
+  });
+
   it('does not read "hợp đồng" (a contract) as the currency', () => {
     const kept = 'Hóa đơn INV-77 khớp hợp đồng và nằm trong số dư tạm ứng.';
     expect(noteOn(kept, { ...INTL, language: 'vi' })).toBe(kept);

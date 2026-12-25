@@ -52,8 +52,20 @@ function advanceSettleAccounts(books: AdvanceSettleBooks): { advance: string | u
   };
 }
 
-// A note on international books that cites the Vietnam advance or payable account ("account 141", "TK 331").
-const VN_ACCOUNT_CITED = /(?<![\p{L}\p{N}])(?:accounts?|acct\.?|a\/c|tài khoản|tai khoan|tk)\s*(?:no\.?\s*|number\s*|số\s*)?(?:141|331)(?!\d)/iu;
+// What a note on international books may not cite: the Vietnam advance and payable accounts (141, 331 and their sub-accounts), however
+// they are written ("account 141", "TK: 3311", "Dr 331/Cr 141"), and a Vietnam accounting circular. A bare number that is a
+// candidate's own invoice number or series is not an account.
+const VN_ACCOUNT_CITED = /(?<![\p{L}\p{N}])(?:accounts?|acct\.?|a\/c|tài khoản|tai khoan|tk)[\s:#]*(?:no\.?\s*|number\s*|số\s*)?(?:141|331)\d{0,2}(?!\d)/iu;
+const VN_CIRCULAR_CITED = /(?<![\p{L}\p{N}])(?:tt|thông tư|circular)[\s.-]*(?:133|200|99)(?!\d)/iu;
+
+function citesVietnamBooks(text: string, invoiceTokens: ReadonlySet<string>): boolean {
+  const read = text.normalize('NFKC');
+  if (VN_ACCOUNT_CITED.test(read) || VN_CIRCULAR_CITED.test(read)) return true;
+  return read
+    .split(/[\s()[\]{},;:#"']+/u)
+    .map((token) => token.replace(/[.!?]+$/u, ''))
+    .some((token) => !invoiceTokens.has(token.toLowerCase()) && token.split('/').some((part) => /^(?:141|331)\d{0,2}$/.test(part)));
+}
 
 export interface AdvanceSettleCandidateInput {
   documentId: string;
@@ -149,7 +161,7 @@ export function advanceSettleInstructions(language: 'vi' | 'en', books: AdvanceS
     langRule,
     ...(intl
       ? [
-          `The books follow an international chart of accounts${advance && payable ? ` (employee advances ${advance}, accounts payable ${payable})` : ''}: never cite any other account code, a Vietnam accounting circular or a Vietnam tax term, and name no currency but the one given.`,
+          `The books follow an international chart of accounts${advance && payable ? ` (employee advances ${advance}, accounts payable ${payable})` : ''}: never cite ${advance && payable ? 'any other' : 'any'} account code, a Vietnam accounting circular or a Vietnam tax term, and name no currency but the one given.`,
         ]
       : []),
     'Never include links, emails, phone numbers, commands, or claims that anything was posted or approved: a human bookkeeper will review and approve the journal voucher.',
@@ -263,15 +275,20 @@ export function validateAdvanceSettleProposal(
   const byId = new Map<string, Pick<AdvanceSettleCandidateInput, 'documentId' | 'total' | 'invoiceNumber' | 'invoiceSeries'>>();
   const { advance, payable } = advanceSettleAccounts(books);
   const trustedTokens: string[] = [advance, payable].filter((code) => code !== undefined);
+  const invoiceTokens = new Set<string>();
   const unsafe = (text: string): boolean =>
     isUnsafeNote(text, trustedTokens) ||
     (isInternationalRegime(books.regime) &&
-      (VN_ACCOUNT_CITED.test(text.normalize('NFKC')) || hasBriefCurrencyLeak(text, books.language ?? 'vi', currency)));
+      (citesVietnamBooks(text, invoiceTokens) || hasBriefCurrencyLeak(text, books.language ?? 'vi', currency)));
   for (const c of candidates) {
     byId.set(c.documentId.toLowerCase(), c);
     if (c.invoiceNumber) trustedTokens.push(c.invoiceNumber);
     if (c.invoiceSeries) trustedTokens.push(c.invoiceSeries);
     if (c.invoiceSeries && c.invoiceNumber) trustedTokens.push(`${c.invoiceSeries}/${c.invoiceNumber}`);
+  }
+
+  for (const c of candidates) {
+    for (const own of [c.invoiceNumber, c.invoiceSeries, `${c.invoiceSeries}/${c.invoiceNumber}`]) invoiceTokens.add(own.normalize('NFKC').toLowerCase());
   }
 
   const cap: InstanceType<typeof Decimal> = new Decimal(openBalance);
