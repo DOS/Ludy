@@ -20,6 +20,7 @@ import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { ConfirmDialog } from './confirm-dialog.tsx';
+import { MinutesTemplatesSmeInstaller } from './meeting-sme-template-gallery.tsx';
 import { ErrorText, RowsSkeleton } from './ui.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { getCacheEpoch } from '../lib/cache-epoch.ts';
@@ -1010,7 +1011,12 @@ export function MinutesTemplatesCard() {
           {t('title')}
         </h2>
         {!list.isLoading && !showListError && (
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <MinutesTemplatesSmeInstaller
+              existingTemplates={templates}
+              activeCount={counts.active}
+              orgGeneration={effectiveOrgGeneration}
+            />
             <Badge variant={capacity.tone === 'full' ? 'destructive' : 'outline'} data-testid="minutes-templates-capacity-badge">
               {t('capacityBadge', { active: String(counts.active), max: String(TEMPLATES_ACTIVE_MAX) })}
             </Badge>
