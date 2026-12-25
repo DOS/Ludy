@@ -6,7 +6,6 @@
 // only fills in the item a person then confirms by assigning the line (which also teaches the name). Nothing here
 // assigns a line, orders anything or sends a mail: the message and PO CSV are drafts a person reviews and approves.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useRouter } from '@tanstack/react-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
@@ -32,6 +31,7 @@ import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { DataTable, ErrorText, LoadError } from './ui.tsx';
 import { useFormat, useOrgCurrency } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc } from '../lib/api.ts';
+import { getCurrentOrg } from '../lib/http-fetch.ts';
 import { parseOrgPathname } from '../lib/org-path.ts';
 import {
   STOCK_REORDER_URGENCY_FILTERS,
@@ -57,16 +57,6 @@ function safeDecodeSlug(raw: string): string {
   } catch {
     return raw;
   }
-}
-
-function resolveRouterSlug(router: ReturnType<typeof useRouter> | undefined): string | undefined {
-  const matches = router?.state?.matches;
-  if (!Array.isArray(matches)) return undefined;
-  for (let i = matches.length - 1; i >= 0; i -= 1) {
-    const candidate = (matches[i]?.params as { slug?: unknown } | undefined)?.slug;
-    if (typeof candidate === 'string' && candidate.length > 0) return candidate;
-  }
-  return undefined;
 }
 
 export const lineKey = (line: { documentId: string; lineNo: number }) => `${line.documentId}:${line.lineNo}`;
@@ -471,8 +461,6 @@ export function LowStock({
   const t = useTranslations('stock.low');
   const f = useFormat();
   const contextCurrency = useOrgCurrency();
-  const router = useRouter({ warn: false });
-  const routerSlug = resolveRouterSlug(router);
   const pathSlug =
     typeof window !== 'undefined' && window.location?.pathname
       ? parseOrgPathname(window.location.pathname)?.slug
@@ -480,7 +468,9 @@ export function LowStock({
   const activeSlug =
     slug !== undefined
       ? slug
-      : (routerSlug ?? (pathSlug !== undefined ? safeDecodeSlug(pathSlug) : undefined));
+      : pathSlug !== undefined
+        ? safeDecodeSlug(pathSlug)
+        : (getCurrentOrg() ?? undefined);
   const org = useQuery(orpc.org.get.queryOptions());
   // Fail-closed org slug guard: never display stale low-stock items, book currency, or PO CSV exports across a tenant switch.
   const orgMatchesSlug =

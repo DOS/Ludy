@@ -5,7 +5,6 @@
 // Household entities selecting moving_average or fifo see a Circular 152 notice.
 // Every role can request a plain-language explanation from the finance coworker, degrading cleanly to deterministic text when AI is off.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useRouter } from '@tanstack/react-router';
 import { useEffect, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import { STOCK_COSTING_METHODS, vietnamToday, type StockCostingMethod } from '@ludy/kernel-contract';
@@ -17,6 +16,7 @@ import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { ErrorText, LoadError } from './ui.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { getCurrentOrg } from '../lib/http-fetch.ts';
 import { parseOrgPathname } from '../lib/org-path.ts';
 
 function safeDecodeSlug(raw: string): string {
@@ -25,16 +25,6 @@ function safeDecodeSlug(raw: string): string {
   } catch {
     return raw;
   }
-}
-
-function resolveRouterSlug(router: ReturnType<typeof useRouter> | undefined): string | undefined {
-  const matches = router?.state?.matches;
-  if (!Array.isArray(matches)) return undefined;
-  for (let i = matches.length - 1; i >= 0; i -= 1) {
-    const candidate = (matches[i]?.params as { slug?: unknown } | undefined)?.slug;
-    if (typeof candidate === 'string' && candidate.length > 0) return candidate;
-  }
-  return undefined;
 }
 
 export function StockCostingCard({
@@ -51,8 +41,6 @@ export function StockCostingCard({
   const t = useTranslations('stock');
   const locale = useLocale();
   const lang: 'vi' | 'en' = locale.startsWith('en') ? 'en' : 'vi';
-  const router = useRouter({ warn: false });
-  const routerSlug = resolveRouterSlug(router);
   const pathSlug =
     typeof window !== 'undefined' && window.location?.pathname
       ? parseOrgPathname(window.location.pathname)?.slug
@@ -60,7 +48,9 @@ export function StockCostingCard({
   const activeSlug =
     slug !== undefined
       ? slug
-      : (routerSlug ?? (pathSlug !== undefined ? safeDecodeSlug(pathSlug) : undefined));
+      : pathSlug !== undefined
+        ? safeDecodeSlug(pathSlug)
+        : (getCurrentOrg() ?? undefined);
   const org = useQuery(orpc.org.get.queryOptions());
   // Fail-closed org slug guard: never display, explain, or save stock costing settings from a previous tenant across an org switch.
   const orgMatchesSlug =
