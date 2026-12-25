@@ -813,6 +813,20 @@ describe('CustomersPage & VendorsPage mounted DOM hardening (#12831)', () => {
     expect(rootNode.querySelector('[data-testid="vendors-filter-all"]')?.getAttribute('aria-pressed')).toBe('true');
     expect(rootNode.querySelector('[data-testid="vendors-sort-select"]')?.value).toBe('name_asc');
     expect(rootNode.querySelector('[data-testid="vendors-sort-select"]')?.textContent).toContain('Thiếu MST trước');
+
+    // Opening balance confirmation on the VN org passes isGlobalPack=false and AP direction '331'.
+    const vnConfirmBtn = queryAll(
+      rootNode,
+      (n) => n.tagName === 'BUTTON' && (n.getAttribute('aria-label') ?? '').includes('Alpha Vendor') && n.textContent.includes(viMessages.balanceConfirmation.action),
+    )[0]!;
+    await act(async () => {
+      clickNode(vnConfirmBtn);
+      await flushDom();
+    });
+    const vnDialogStub = rootNode.querySelector('[data-testid="mock-balance-confirm-dialog"]');
+    expect(vnDialogStub).not.toBeNull();
+    expect(vnDialogStub?.getAttribute('data-global')).toBe('false');
+    expect(vnDialogStub?.getAttribute('data-account')).toBe('331');
   });
 
   it('enforces EN/VI sort parity, WCAG 2.5.3 verbatim prefixes, zero em dashes, zero coworker chat controls, and zero DOS/An Nhan branding', () => {

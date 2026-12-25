@@ -131,9 +131,7 @@ const MAX_PARTY_SEARCH_LENGTH = 100;
 export function partiesCurrencyMinorUnits(currency: string | null | undefined): number {
   const code = (currency ?? '').trim().toUpperCase();
   if (code.length === 0) return 0;
-  return Object.hasOwn(CURRENCY_MINOR_UNITS, code)
-    ? CURRENCY_MINOR_UNITS[code as keyof typeof CURRENCY_MINOR_UNITS]
-    : 2;
+  return Object.hasOwn(CURRENCY_MINOR_UNITS, code) ? (CURRENCY_MINOR_UNITS[code] ?? 2) : 2;
 }
 
 /**

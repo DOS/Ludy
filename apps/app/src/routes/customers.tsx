@@ -50,6 +50,7 @@ function CustomerRow({
   canEdit,
   legalEntityId,
   taxCodeLabel,
+  bookCurrency,
   isGlobalOrg,
 }: {
   customer: Customer;
@@ -59,6 +60,7 @@ function CustomerRow({
   canEdit: boolean;
   legalEntityId?: string | undefined;
   taxCodeLabel: string;
+  bookCurrency: string;
   isGlobalOrg: boolean;
 }) {
   const t = useTranslations('customers');
@@ -94,7 +96,7 @@ function CustomerRow({
         <TableCell data-label={taxCodeLabel} className="font-mono text-xs text-muted-foreground">{customer.taxCode ?? ''}</TableCell>
         <TableCell data-label={t('columns.invoices')} className={`${NUM} text-muted-foreground`}>{f.number(customer.invoiceCount)}</TableCell>
         <TableCell data-label={t('columns.lastInvoice')} className="text-muted-foreground tabular-nums">{customer.lastInvoiceDate ? f.date(customer.lastInvoiceDate) : t('noInvoice')}</TableCell>
-        <TableCell data-label={t('columns.receivable')} className={`${NUM} font-medium text-foreground`}>{f.money(customer.receivable)}</TableCell>
+        <TableCell data-label={t('columns.receivable')} className={`${NUM} font-medium text-foreground`}>{f.money(customer.receivable, bookCurrency)}</TableCell>
         {canEdit && (
           <TableCell className="text-right">
             <div className="flex flex-wrap justify-end gap-1">
@@ -265,7 +267,8 @@ function CustomersPageBody({
   const taxCodeLabel = isGlobalOrg ? t('global.taxCode') : t('columns.taxCode');
   const searchLabel = isGlobalOrg ? t('global.search') : t('search');
   const head = [t('columns.name'), taxCodeLabel, t('columns.invoices'), t('columns.lastInvoice'), t('columns.receivable'), ...(canEdit ? [''] : [])];
-  const showSkeleton = customers.isPending || (!orgMatchesSlug && !customers.error);
+  const orgFailed = !orgMatchesSlug && Boolean(org.error);
+  const showSkeleton = !orgFailed && (customers.isPending || (!orgMatchesSlug && !customers.error));
   const exportReady = canExportPartiesCsv({
     orgMatchesSlug,
     isPending: showSkeleton,
@@ -450,6 +453,10 @@ function CustomersPageBody({
         <div aria-busy="true" className="accounting-shimmer" data-testid="customers-skeleton">
           <TableSkeleton columns={head.length} />
         </div>
+      ) : orgFailed ? (
+        <div className="accounting-panel-reveal">
+          <LoadError error={org.error} refetch={org.refetch} isFetching={org.isFetching} />
+        </div>
       ) : customers.error && rows.length === 0 ? (
         <div className="accounting-panel-reveal">
           <LoadError error={customers.error} refetch={customers.refetch} isFetching={customers.isFetching} />
@@ -493,6 +500,7 @@ function CustomersPageBody({
                     canEdit={canEdit}
                     legalEntityId={legalEntityId}
                     taxCodeLabel={taxCodeLabel}
+                    bookCurrency={bookCurrency}
                     isGlobalOrg={isGlobalOrg}
                   />
                 ))}

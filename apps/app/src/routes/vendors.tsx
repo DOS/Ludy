@@ -369,7 +369,8 @@ function VendorsPageBody({
   const taxCodeLabel = isGlobalOrg ? t('global.taxCode') : t('columns.taxCode');
   const defaultAccountLabel = isGlobalOrg ? t('global.defaultAccount') : t('columns.defaultAccount');
   const head = [t('columns.name'), taxCodeLabel, t('columns.address'), t('columns.documents'), defaultAccountLabel, ...(canEdit ? [''] : [])];
-  const showSkeleton = vendors.isPending || (!orgMatchesSlug && !vendors.error);
+  const orgFailed = !orgMatchesSlug && Boolean(org.error);
+  const showSkeleton = !orgFailed && (vendors.isPending || (!orgMatchesSlug && !vendors.error));
   const exportReady = canExportPartiesCsv({
     orgMatchesSlug,
     isPending: showSkeleton,
@@ -582,6 +583,10 @@ function VendorsPageBody({
       {showSkeleton ? (
         <div aria-busy="true" className="accounting-shimmer" data-testid="vendors-skeleton">
           <TableSkeleton columns={head.length} />
+        </div>
+      ) : orgFailed ? (
+        <div className="accounting-panel-reveal">
+          <LoadError error={org.error} refetch={org.refetch} isFetching={org.isFetching} />
         </div>
       ) : vendors.error && rows.length === 0 ? (
         <div className="accounting-panel-reveal">
