@@ -624,18 +624,30 @@ describe('Wave 50E QA (4): Studio alignment & keyboard nudge (49D, #12813) bound
 
   it('keeps unavailable align and duplicate actions focusable but inert', async () => {
     const props = makeToolbarProps({ canAlign: false, canDuplicate: false });
-    const { find, click } = mount(h(StudioAlignmentToolbar, props));
-    for (const testId of [
+    const { find, click, render } = mount(h(StudioAlignmentToolbar, props));
+    const testIds = [
       'studio-align-left-btn',
       'studio-align-top-btn',
       'studio-match-width-btn',
       'studio-duplicate-field-btn',
-    ]) {
+    ];
+    for (const testId of testIds) {
       expect(find(testId)?.getAttribute('aria-disabled'), testId).toBe('true');
+      expect(find(testId)?.hasAttribute('disabled'), `${testId} must stay focusable`).toBe(false);
       await click(testId);
     }
-    for (const handler of [props.onAlignLeft, props.onAlignTop, props.onMatchWidth, props.onDuplicate]) {
+    const handlers = [props.onAlignLeft, props.onAlignTop, props.onMatchWidth, props.onDuplicate];
+    for (const handler of handlers) {
       expect(handler).not.toHaveBeenCalled();
+    }
+
+    // The same clicks reach the handlers once the actions are available.
+    render(h(StudioAlignmentToolbar, { ...props, canAlign: true, canDuplicate: true }));
+    for (const testId of testIds) {
+      await click(testId);
+    }
+    for (const handler of handlers) {
+      expect(handler).toHaveBeenCalledTimes(1);
     }
   });
 });
@@ -689,6 +701,8 @@ describe('Wave 50E QA (6): 375px mobile >=44px touch targets, wrapping, labels &
     /** Elements that show user text and must break a long unbroken word at 375px. */
     wrapping: readonly string[];
     markers: readonly string[];
+    /** The surface receives LONG_TITLE, which must show up escaped. */
+    hostile?: boolean;
   }[] = [
     {
       name: 'EnvelopeMstSearchBar (branch MST query)',
@@ -708,7 +722,8 @@ describe('Wave 50E QA (6): 375px mobile >=44px touch targets, wrapping, labels &
       element: () => h(EnvelopeMstSearchEmptyCard, { query: LONG_TITLE, onReset: vi.fn() }),
       minControls: 1,
       wrapping: [],
-      markers: ['sign-mst-search-empty', 'role="status"', '[overflow-wrap:anywhere]'],
+      markers: ['sign-mst-search-empty', 'role="status"'],
+      hostile: true,
     },
     {
       name: 'ExpiryAlertDigestDrawer (public + confidential + follow-up actions)',
@@ -741,6 +756,7 @@ describe('Wave 50E QA (6): 375px mobile >=44px touch targets, wrapping, labels &
         'sign-expiry-digest-addendum-env-xss',
         'href="/acme/sign/envelopes/env-xss"',
       ],
+      hostile: true,
     },
     {
       name: 'DeclinedRecoveryCard (writer)',
@@ -762,6 +778,7 @@ describe('Wave 50E QA (6): 375px mobile >=44px touch targets, wrapping, labels &
         'declined-recovery-reissue-btn',
       ],
       markers: ['declined-recovery-card', 'role="region"'],
+      hostile: true,
     },
     {
       name: 'StudioAlignmentToolbar (shortcuts open)',
@@ -777,11 +794,12 @@ describe('Wave 50E QA (6): 375px mobile >=44px touch targets, wrapping, labels &
     },
   ];
 
-  it.each(surfaces)('$name', ({ name, element, minControls, wrapping, markers }) => {
+  it.each(surfaces)('$name', ({ name, element, minControls, wrapping, markers, hostile }) => {
     for (const locale of ['vi', 'en'] as const) {
       const html = renderLocaleStrict(element(), locale);
       const label = `${name} (${locale})`;
       expect(html, `${label} leaked unescaped markup`).not.toContain('<script');
+      if (hostile) expect(html, `${label} dropped the user text`).toContain('&lt;script&gt;');
       for (const marker of markers) {
         expect(html, `${label} missing marker ${marker}`).toContain(marker);
       }
@@ -796,6 +814,12 @@ describe('Wave 50E QA (6): 375px mobile >=44px touch targets, wrapping, labels &
         expect(/[\s"]min-h-11(?=[\s"])/.test(tag), `${label} control lacks a 44px touch target: ${tag}`).toBe(true);
       }
     }
+  });
+
+  it('wraps the searched text itself in the empty-search card', () => {
+    expect(renderLocaleStrict(surfaces[1]!.element())).toMatch(
+      /<p[^>]*\[overflow-wrap:anywhere\][^>]*>[^<]*SuperLongUnbroken/,
+    );
   });
 
   it('lets the text columns shrink below their content at 375px', () => {
@@ -816,6 +840,8 @@ describe('Wave 50E QA (7): 100% AI-off deterministic parity across Wave 49A-49D 
       /\bapiFetch\b/,
       /packages\/agent/,
       /openai/i,
+      /\borpc\b/,
+      /\bsignApi\b/,
     ];
     for (const relPath of [
       'features/sign/envelope-mst-search.ts',
