@@ -431,10 +431,11 @@ suite('Customer Referral Codes, Reward Vouchers, Anti-Fraud, MCP & PDPL Invarian
     const lpId = randomUUID();
     const lpSlug = `lp-ref-inv-${randomUUID().slice(0, 8)}`;
     const lpCatItemId = randomUUID();
-    await admin(async (c) => {
-      await c.query(
+    const lpUpdatedAt = await admin(async (c) => {
+      const { rows } = await c.query<{ updated_at: string }>(
         `INSERT INTO ludy_social.landing_page (org_id, id, slug, title, headline, status, allow_promo_code, catalog_enabled, created_by)
-         VALUES ($1, $2, $3, 'Promo LP', 'Special offer', 'published', true, true, $4)`,
+         VALUES ($1, $2, $3, 'Promo LP', 'Special offer', 'published', true, true, $4)
+         RETURNING pg_catalog.to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS updated_at`,
         [orgA.orgId, lpId, lpSlug, orgA.owner],
       );
       await c.query(
@@ -443,6 +444,7 @@ suite('Customer Referral Codes, Reward Vouchers, Anti-Fraud, MCP & PDPL Invarian
          VALUES ($1, $2, $3, 0, 'custom', 'Gói dùng thử', 'gói', '300000', 'VND', '0%', 5, true, $4)`,
         [orgA.orgId, lpCatItemId, lpId, orgA.owner],
       );
+      return rows[0]!.updated_at;
     });
     await expect(
       admin((c) =>
@@ -450,6 +452,7 @@ suite('Customer Referral Codes, Reward Vouchers, Anti-Fraud, MCP & PDPL Invarian
           lpSlug,
           JSON.stringify({
             pageId: lpId,
+            pageUpdatedAt: lpUpdatedAt,
             name: 'Stranger Lead',
             email: 'stranger-lp@referral-inv.test',
             phone: '0912345678',
