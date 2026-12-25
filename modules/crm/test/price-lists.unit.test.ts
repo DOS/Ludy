@@ -155,6 +155,79 @@ describe('expandItemBundleLines', () => {
     expect(res.lines.every((l) => l.appliedPriceSource === 'bundle_fixed')).toBe(true);
   });
 
+  const fixedBundle = (
+    currency: string,
+    bundlePrice: string,
+    lines: readonly { quantity: string; unitPrice: string; vatRate?: string }[],
+    multiplier = '1',
+  ) =>
+    expandItemBundleLines({
+      pricingMode: 'fixed_bundle_price',
+      bundlePrice,
+      discountPercent: null,
+      currency,
+      multiplier,
+      priceList: null,
+      priceListItems: [],
+      lines: lines.map((l, i) => ({
+        lineNo: i + 1,
+        stockItemId: null,
+        quotePresetId: null,
+        description: `Line ${i + 1}`,
+        unit: null,
+        quantity: l.quantity,
+        unitPrice: l.unitPrice,
+        vatRate: l.vatRate ?? '0%',
+      })),
+    });
+
+  it('never charges more than a fixed bundle price smaller than one minor unit per line', () => {
+    const res = fixedBundle('USD', '0.02', Array.from({ length: 4 }, () => ({ quantity: '1', unitPrice: '10' })));
+    expect(res.subtotal).toBe('0.02');
+    expect(res.lines.map((l) => l.amount)).toEqual(['0.01', '0.01', '0', '0']);
+    expect(res.lines.every((l) => Number(l.unitPrice) > 0)).toBe(true);
+  });
+
+  it('keeps the exact fixed bundle price over fractional quantities and an uneven multiplier', () => {
+    const lines = [
+      { quantity: '0.333333', unitPrice: '19.99', vatRate: '10%' },
+      { quantity: '7.77', unitPrice: '3.1', vatRate: '8%' },
+      { quantity: '1.000001', unitPrice: '0.07' },
+    ];
+    expect(fixedBundle('USD', '99.99', lines).subtotal).toBe('99.99');
+    expect(fixedBundle('USD', '99.99', lines, '2.5').subtotal).toBe('249.98');
+    expect(fixedBundle('VND', '1000001', lines, '3').subtotal).toBe('3000003');
+  });
+
+  it('moves the 8-decimal unit price rounding drift of a very large quantity to a line that can carry it', () => {
+    // 3,000,000 units step by 0.03 USD, so the large line alone stops at 98.91 of its 98.92 share.
+    const res = fixedBundle('USD', '100.02', [
+      { quantity: '1', unitPrice: '1' },
+      { quantity: '3000000', unitPrice: '0.00003' },
+    ]);
+    expect(res.subtotal).toBe('100.02');
+    expect(res.lines.map((l) => l.amount)).toEqual(['1.11', '98.91']);
+  });
+
+  it('takes back what the smallest unit price forces onto a very large quantity', () => {
+    // 700,000 units at 0.00000001 USD already charge 0.01.
+    const res = fixedBundle('USD', '0.02', [
+      { quantity: '1', unitPrice: '10' },
+      { quantity: '1', unitPrice: '10' },
+      { quantity: '700000', unitPrice: '0.00001' },
+    ]);
+    expect(res.subtotal).toBe('0.02');
+  });
+
+  it('refuses a fixed bundle price no unit price can reach instead of charging another amount', () => {
+    expect(() => fixedBundle('USD', '100', [{ quantity: '3000000', unitPrice: '0.00003' }])).toThrow(
+      expect.objectContaining({ code: 'ITEM_BUNDLE_PRICE_NOT_EXACT', status: 422 }),
+    );
+    expect(() => fixedBundle('USD', '10', [{ quantity: '0.000001', unitPrice: '1' }], '0.1')).toThrow(
+      expect.objectContaining({ code: 'ITEM_BUNDLE_PRICE_NOT_EXACT' }),
+    );
+  });
+
   it('scales quantities by multiplier and computes percent_discount accurately in USD', () => {
     const res = expandItemBundleLines({
       pricingMode: 'percent_discount',

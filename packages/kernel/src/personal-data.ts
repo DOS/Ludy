@@ -91,6 +91,16 @@ import {
   PROJECT_MATERIAL_RECEIPT_NOTES_MAX,
   PROJECT_MATERIAL_RECEIPT_SUPPLIER_CONTACT_MAX,
   PROJECT_MATERIAL_RECEIPT_SUPPLIER_NAME_MAX,
+  PROJECT_PUNCH_ITEM_DESCRIPTION_MAX,
+  PROJECT_PUNCH_ITEM_LOCATION_MAX,
+  PROJECT_PUNCH_ITEM_PHOTO_CAPTION_MAX,
+  PROJECT_PUNCH_ITEM_PHOTO_FILENAME_MAX,
+  PROJECT_PUNCH_ITEM_RESOLUTION_NOTE_MAX,
+  PROJECT_PUNCH_ITEM_TITLE_MAX,
+  PROJECT_HANDOVER_CLIENT_CONTACT_MAX,
+  PROJECT_HANDOVER_CLIENT_NAME_MAX,
+  PROJECT_HANDOVER_SCOPE_SUMMARY_MAX,
+  PROJECT_HANDOVER_TITLE_MAX,
   PROJECT_SNAG_DESCRIPTION_MAX,
   PROJECT_SNAG_LOCATION_MAX,
   PROJECT_SNAG_PHOTO_FILENAME_MAX,
@@ -2236,6 +2246,61 @@ export const PERSONAL_DATA_COLUMNS = {
     kind: 'free_text',
     handling: 'erase',
     reason: 'Delivery notes on a project site material delivery receipt (#12551) which may mention a person; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_punch_items.title': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Title on a project punch-list item (#12670) which may mention a person; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_punch_items.description': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Description on a project punch-list item (#12670) which may mention a person; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_punch_items.location': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Site location label on a project punch-list item (#12670) which may mention a person or unit; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_punch_items.resolution_note': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Resolution note on a project punch-list item (#12670) which may mention a person; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_punch_item_photos.caption': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Caption on a project punch-list verification photo (#12670) which may mention a person; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_punch_item_photos.filename': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Filename on a project punch-list verification photo (#12670) which may mention a person; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_handovers.title': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Title on a project client handover (#12670) which may mention a person; draft, ready, and voided handovers are redacted in place while signed handovers remain immutable until org purge',
+  },
+  'ludy_projects.project_handovers.scope_summary': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Scope summary on a project client handover (#12670) which may mention a person; draft, ready, and voided handovers are redacted in place while signed handovers remain immutable until org purge',
+  },
+  'ludy_projects.project_handovers.client_name': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Client display name on a project client handover (#12670) which may name an individual; draft, ready, and voided handovers are redacted in place while signed handovers remain immutable until org purge',
+  },
+  'ludy_projects.project_handovers.client_contact': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Client contact detail on a project client handover (#12670) which may carry a phone or email; draft, ready, and voided handovers are redacted in place while signed handovers remain immutable until org purge',
+  },
+  'ludy_projects.project_handovers.signed_by_client_name': {
+    kind: 'free_text',
+    handling: 'keep_record',
+    reason: 'Client signatory name on an immutable signed project handover record (#12670); signed handovers cannot be altered in place and are removed on org purge',
   },
   'ludy_projects.portal_feedback.author_name': {
     kind: 'free_text',
@@ -6190,6 +6255,16 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_projects.project_material_receipt.supplier_name',
   'ludy_projects.project_material_receipt.supplier_contact',
   'ludy_projects.project_material_receipt.notes',
+  'ludy_projects.project_punch_items.title',
+  'ludy_projects.project_punch_items.description',
+  'ludy_projects.project_punch_items.location',
+  'ludy_projects.project_punch_items.resolution_note',
+  'ludy_projects.project_punch_item_photos.caption',
+  'ludy_projects.project_punch_item_photos.filename',
+  'ludy_projects.project_handovers.title',
+  'ludy_projects.project_handovers.scope_summary',
+  'ludy_projects.project_handovers.client_name',
+  'ludy_projects.project_handovers.client_contact',
   'ludy_projects.portal_feedback.author_name',
   'ludy_projects.portal_feedback.body',
   'ludy_projects.portal_feedback.reply_body',
@@ -10143,6 +10218,143 @@ export const personalDataErase = defineCommand({
       add('ludy_projects.project_material_receipt.supplier_name', matReceiptRows.filter((r) => r.supplier_name).length);
       add('ludy_projects.project_material_receipt.supplier_contact', matReceiptRows.filter((r) => r.supplier_contact).length);
       add('ludy_projects.project_material_receipt.notes', matReceiptRows.filter((r) => r.notes).length);
+
+      const punchTitleMatch = freeTextMatch(probe, sql.ref('ppi.title'));
+      const punchDescMatch = freeTextMatch(probe, sql.ref('ppi.description'));
+      const punchLocMatch = freeTextMatch(probe, sql.ref('ppi.location'));
+      const punchResMatch = freeTextMatch(probe, sql.ref('ppi.resolution_note'));
+      const { rows: punchRows } = await sql<{
+        title: boolean;
+        description: boolean;
+        location: boolean;
+        resolution_note: boolean;
+      }>`
+        UPDATE ludy_projects.project_punch_items ppi
+           SET title = CASE
+                         WHEN ${punchTitleMatch}
+                           THEN COALESCE(
+                             NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('ppi.title'), REDACTED_MARK)}, ${PROJECT_PUNCH_ITEM_TITLE_MAX}::int)), ''),
+                             ${REDACTED_MARK}
+                           )
+                         ELSE ppi.title
+                       END,
+               description = CASE
+                               WHEN ${punchDescMatch}
+                                 THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('ppi.description'), REDACTED_MARK)}, ${PROJECT_PUNCH_ITEM_DESCRIPTION_MAX}::int)
+                               ELSE ppi.description
+                             END,
+               location = CASE
+                            WHEN ${punchLocMatch}
+                              THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('ppi.location'), REDACTED_MARK)}, ${PROJECT_PUNCH_ITEM_LOCATION_MAX}::int)
+                            ELSE ppi.location
+                          END,
+               resolution_note = CASE
+                                   WHEN ${punchResMatch}
+                                     THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('ppi.resolution_note'), REDACTED_MARK)}, ${PROJECT_PUNCH_ITEM_RESOLUTION_NOTE_MAX}::int)
+                                   ELSE ppi.resolution_note
+                                 END,
+               updated_at = ${ctx.now}
+          FROM ludy_projects.project_punch_items o
+         WHERE o.org_id = ppi.org_id AND o.id = ppi.id AND ppi.org_id = ${ctx.orgId}::uuid
+           AND (
+             ${punchTitleMatch}
+             OR ${punchDescMatch}
+             OR ${punchLocMatch}
+             OR ${punchResMatch}
+           )
+         RETURNING ${freeTextMatch(probe, sql.ref('o.title'))} AS title,
+                   ${freeTextMatch(probe, sql.ref('o.description'))} AS description,
+                   ${freeTextMatch(probe, sql.ref('o.location'))} AS location,
+                   ${freeTextMatch(probe, sql.ref('o.resolution_note'))} AS resolution_note`.execute(ctx.trx);
+      add('ludy_projects.project_punch_items.title', punchRows.filter((r) => r.title).length);
+      add('ludy_projects.project_punch_items.description', punchRows.filter((r) => r.description).length);
+      add('ludy_projects.project_punch_items.location', punchRows.filter((r) => r.location).length);
+      add('ludy_projects.project_punch_items.resolution_note', punchRows.filter((r) => r.resolution_note).length);
+
+      const punchPhotoCaptionMatch = freeTextMatch(probe, sql.ref('ppip.caption'));
+      const punchPhotoFilenameMatch = freeTextMatch(probe, sql.ref('ppip.filename'));
+      const { rows: punchPhotoRows } = await sql<{
+        caption: boolean;
+        filename: boolean;
+      }>`
+        UPDATE ludy_projects.project_punch_item_photos ppip
+           SET caption = CASE
+                           WHEN ${punchPhotoCaptionMatch}
+                             THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('ppip.caption'), REDACTED_MARK)}, ${PROJECT_PUNCH_ITEM_PHOTO_CAPTION_MAX}::int)
+                           ELSE ppip.caption
+                         END,
+               filename = CASE
+                            WHEN ${punchPhotoFilenameMatch}
+                              THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('ppip.filename'), REDACTED_MARK)}, ${PROJECT_PUNCH_ITEM_PHOTO_FILENAME_MAX}::int)
+                            ELSE ppip.filename
+                          END
+          FROM ludy_projects.project_punch_item_photos o
+         WHERE o.org_id = ppip.org_id AND o.id = ppip.id AND ppip.org_id = ${ctx.orgId}::uuid
+           AND (
+             ${punchPhotoCaptionMatch}
+             OR ${punchPhotoFilenameMatch}
+           )
+         RETURNING ${freeTextMatch(probe, sql.ref('o.caption'))} AS caption,
+                   ${freeTextMatch(probe, sql.ref('o.filename'))} AS filename`.execute(ctx.trx);
+      add('ludy_projects.project_punch_item_photos.caption', punchPhotoRows.filter((r) => r.caption).length);
+      add('ludy_projects.project_punch_item_photos.filename', punchPhotoRows.filter((r) => r.filename).length);
+
+      // Signed handovers are strictly immutable per DB trigger project_handovers_signed_immutable (#12670),
+      // so in-place redaction skips status = 'signed' rows (removed on org purge).
+      const handoverTitleMatch = freeTextMatch(probe, sql.ref('ph.title'));
+      const handoverScopeMatch = freeTextMatch(probe, sql.ref('ph.scope_summary'));
+      const handoverClientNameMatch = freeTextMatch(probe, sql.ref('ph.client_name'));
+      const handoverClientContactMatch = freeTextMatch(probe, sql.ref('ph.client_contact'));
+      const { rows: handoverRows } = await sql<{
+        title: boolean;
+        scope_summary: boolean;
+        client_name: boolean;
+        client_contact: boolean;
+      }>`
+        UPDATE ludy_projects.project_handovers ph
+           SET title = CASE
+                         WHEN ${handoverTitleMatch}
+                           THEN COALESCE(
+                             NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('ph.title'), REDACTED_MARK)}, ${PROJECT_HANDOVER_TITLE_MAX}::int)), ''),
+                             ${REDACTED_MARK}
+                           )
+                         ELSE ph.title
+                       END,
+               scope_summary = CASE
+                                 WHEN ${handoverScopeMatch}
+                                   THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('ph.scope_summary'), REDACTED_MARK)}, ${PROJECT_HANDOVER_SCOPE_SUMMARY_MAX}::int)
+                                 ELSE ph.scope_summary
+                               END,
+               client_name = CASE
+                               WHEN ${handoverClientNameMatch}
+                                 THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('ph.client_name'), REDACTED_MARK)}, ${PROJECT_HANDOVER_CLIENT_NAME_MAX}::int)
+                               ELSE ph.client_name
+                             END,
+               client_contact = CASE
+                                  WHEN ${handoverClientContactMatch}
+                                    THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('ph.client_contact'), REDACTED_MARK)}, ${PROJECT_HANDOVER_CLIENT_CONTACT_MAX}::int)
+                                  ELSE ph.client_contact
+                                END,
+               updated_at = ${ctx.now}
+          FROM ludy_projects.project_handovers o
+         WHERE o.org_id = ph.org_id
+           AND o.id = ph.id
+           AND ph.org_id = ${ctx.orgId}::uuid
+           AND ph.status <> 'signed'
+           AND (
+             ${handoverTitleMatch}
+             OR ${handoverScopeMatch}
+             OR ${handoverClientNameMatch}
+             OR ${handoverClientContactMatch}
+           )
+         RETURNING ${freeTextMatch(probe, sql.ref('o.title'))} AS title,
+                   ${freeTextMatch(probe, sql.ref('o.scope_summary'))} AS scope_summary,
+                   ${freeTextMatch(probe, sql.ref('o.client_name'))} AS client_name,
+                   ${freeTextMatch(probe, sql.ref('o.client_contact'))} AS client_contact`.execute(ctx.trx);
+      add('ludy_projects.project_handovers.title', handoverRows.filter((r) => r.title).length);
+      add('ludy_projects.project_handovers.scope_summary', handoverRows.filter((r) => r.scope_summary).length);
+      add('ludy_projects.project_handovers.client_name', handoverRows.filter((r) => r.client_name).length);
+      add('ludy_projects.project_handovers.client_contact', handoverRows.filter((r) => r.client_contact).length);
 
       const portalFbAuthorMatch = freeTextMatch(probe, sql.ref('pf.author_name'));
       const portalFbBodyMatch = freeTextMatch(probe, sql.ref('pf.body'));

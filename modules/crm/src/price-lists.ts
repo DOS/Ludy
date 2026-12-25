@@ -315,13 +315,21 @@ export interface BundleLineSpec {
   vatRate: string;
 }
 
+function bundlePriceNotExact(): DomainError {
+  return new DomainError(
+    'ITEM_BUNDLE_PRICE_NOT_EXACT',
+    422,
+    'Không thể chia đúng giá trọn gói cho các dòng hàng với số lượng này. Hãy đổi giá gói hoặc số lượng',
+  );
+}
+
 /**
  * Pure deterministic expansion of a multi-line Combo Bundle into quote/order lines using Decimal (@ludy/l10n-vn).
  * - sum_lines: applies customer's active price list (if same currency) per component line, else keeps bundle line price.
  * - percent_discount: applies bundle discount_percent to each component line's unit price.
  * - fixed_bundle_price: proportionally allocates exact bundle_price across component lines with exact Decimal remainder
  *   on the final line so sum(line.amount) equals bundle_price * multiplier to the exact minor unit while keeping every
- *   line's unit_price > 0.
+ *   line's unit_price > 0. Throws ITEM_BUNDLE_PRICE_NOT_EXACT when the allocation cannot reach that sum.
  */
 export function expandItemBundleLines(args: {
   pricingMode: CrmItemBundlePricingMode;
@@ -356,43 +364,71 @@ export function expandItemBundleLines(args: {
   if (pricingMode === 'fixed_bundle_price' && bundlePrice !== null) {
     const targetSubtotal = money(bundlePrice).times(mult).toDecimalPlaces(minorUnits, Decimal.ROUND_HALF_UP);
     const baseSum = scaled.reduce((acc, s) => acc.plus(s.baseAmount), new Decimal(0));
-    let allocated = new Decimal(0);
     const canEnforceMinMinor = targetSubtotal.gte(minMinorUnit.times(scaled.length));
+    const minLineAmount = canEnforceMinMinor ? minMinorUnit : new Decimal(0);
 
-    for (let i = 0; i < scaled.length; i += 1) {
-      const s = scaled[i]!;
+    // The unit price keeps 8 decimals, so on a large quantity a line amount can miss its allocation. Every step below
+    // works with the amount computeLineTotals really charges, never with the allocation it was asked to reach.
+    const priceLine = (s: (typeof scaled)[number], target: DecimalValue) => {
+      const at = (rounding: typeof Decimal.ROUND_HALF_UP | typeof Decimal.ROUND_DOWN) => {
+        let price = target.div(money(s.scaledQtyStr)).toDecimalPlaces(8, rounding);
+        if (price.lte(0)) price = minPositivePrice;
+        const unitPrice = trimPriceDecimal(price, 8);
+        const totals = computeLineTotals({
+          quantity: s.scaledQtyStr,
+          unitPrice,
+          discountPercent: '0',
+          vatRate: s.vatRate,
+          minorUnits,
+        });
+        return { unitPrice, totals, amount: money(totals.amount) };
+      };
+      const nearest = at(Decimal.ROUND_HALF_UP);
+      return nearest.amount.gt(target) ? at(Decimal.ROUND_DOWN) : nearest;
+    };
+
+    // A scaled quantity that rounds to 0 at 6 decimals cannot carry any part of the price.
+    if (scaled.some((s) => money(s.scaledQtyStr).lte(0))) throw bundlePriceNotExact();
+
+    let allocated = new Decimal(0);
+    const priced = scaled.map((s, i) => {
+      const remaining = targetSubtotal.minus(allocated);
       const remainingLines = scaled.length - 1 - i;
-      let lineAlloc: DecimalValue;
-      if (i === scaled.length - 1) {
-        lineAlloc = targetSubtotal.minus(allocated);
-      } else if (baseSum.gt(0)) {
-        lineAlloc = targetSubtotal.times(s.baseAmount).div(baseSum).toDecimalPlaces(minorUnits, Decimal.ROUND_HALF_UP);
-      } else {
-        lineAlloc = targetSubtotal.div(scaled.length).toDecimalPlaces(minorUnits, Decimal.ROUND_HALF_UP);
+      let lineAlloc: DecimalValue = remaining;
+      if (remainingLines > 0) {
+        const share = baseSum.gt(0) ? targetSubtotal.times(s.baseAmount).div(baseSum) : targetSubtotal.div(scaled.length);
+        const maxForThis = remaining.minus(minLineAmount.times(remainingLines));
+        lineAlloc = Decimal.min(
+          Decimal.max(share.toDecimalPlaces(minorUnits, Decimal.ROUND_HALF_UP), minLineAmount),
+          maxForThis,
+        );
       }
+      const line = priceLine(s, Decimal.max(lineAlloc, minLineAmount));
+      allocated = allocated.plus(line.amount);
+      return line;
+    });
 
-      if (i < scaled.length - 1 && canEnforceMinMinor) {
-        const maxForThis = targetSubtotal.minus(allocated).minus(minMinorUnit.times(remainingLines));
-        if (lineAlloc.lt(minMinorUnit)) lineAlloc = minMinorUnit;
-        if (lineAlloc.gt(maxForThis)) lineAlloc = maxForThis;
+    // Settle what the last line could not absorb, from the largest quantity (coarsest amount steps) to the smallest
+    // (finest), each line taking what brings the sum closer. Still off: refuse, never charge another price than the bundle's.
+    // One greedy pass: when every quantity is too large to step by one minor unit (over 1,000,000 in USD) it may refuse a price
+    // that an exhaustive search could split.
+    let drift = targetSubtotal.minus(allocated);
+    if (!drift.isZero()) {
+      const coarsestFirst = scaled.map((s, i) => ({ s, i })).sort((x, y) => y.s.scaledQty.cmp(x.s.scaledQty));
+      for (const { s, i } of coarsestFirst) {
+        const current = priced[i]!.amount;
+        const line = priceLine(s, Decimal.max(current.plus(drift), 0));
+        const left = drift.minus(line.amount.minus(current));
+        if (left.abs().gte(drift.abs())) continue;
+        priced[i] = line;
+        drift = left;
+        if (drift.isZero()) break;
       }
-      if (canEnforceMinMinor) {
-        if (lineAlloc.lte(0)) lineAlloc = minMinorUnit;
-      } else if (lineAlloc.lt(0)) {
-        lineAlloc = new Decimal(0);
-      }
-      allocated = allocated.plus(lineAlloc);
+      if (!drift.isZero()) throw bundlePriceNotExact();
+    }
 
-      let derivedUnitPrice = lineAlloc.div(s.scaledQty).toDecimalPlaces(8, Decimal.ROUND_HALF_UP);
-      if (derivedUnitPrice.lte(0)) derivedUnitPrice = minPositivePrice;
-      const unitPriceStr = trimPriceDecimal(derivedUnitPrice, 8);
-      const totals = computeLineTotals({
-        quantity: s.scaledQtyStr,
-        unitPrice: unitPriceStr,
-        discountPercent: '0',
-        vatRate: s.vatRate,
-        minorUnits,
-      });
+    scaled.forEach((s, i) => {
+      const { unitPrice, totals } = priced[i]!;
       expanded.push({
         lineNo: s.lineNo,
         stockItemId: s.stockItemId,
@@ -400,14 +436,14 @@ export function expandItemBundleLines(args: {
         description: s.description,
         unit: s.unit,
         quantity: s.scaledQtyStr,
-        unitPrice: unitPriceStr,
-        floorUnitPrice: unitPriceStr,
+        unitPrice,
+        floorUnitPrice: unitPrice,
         vatRate: s.vatRate,
         amount: totals.amount,
         vatAmount: totals.vatAmount,
         appliedPriceSource: 'bundle_fixed',
       });
-    }
+    });
   } else {
     for (const s of scaled) {
       let unitPriceStr = trimPriceDecimal(s.baseUnit, 8);

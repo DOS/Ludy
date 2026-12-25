@@ -798,7 +798,7 @@ export function MonthlyContractRegisterDrawer({
                               <Badge variant={VY_FINDING_SEVERITY_VARIANT[finding.severity]}>
                                 {formatVySeverityLabel(finding.severity, locale)}
                               </Badge>
-                              <span className="font-medium text-foreground">{finding.title}</span>
+                              <span className="font-medium text-foreground [overflow-wrap:anywhere]">{finding.title}</span>
                             </div>
                             <p className="mt-1 text-muted-foreground [overflow-wrap:anywhere]">
                               {finding.recommendation}
