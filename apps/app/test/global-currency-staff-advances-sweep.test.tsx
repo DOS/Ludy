@@ -149,6 +149,7 @@ const bootstrapDom = createScopedDomHarness();
 bootstrapDom.installScopedDom();
 
 const { createRoot } = await import('react-dom/client');
+await bootstrapDom.teardownScopedDom();
 const { AmountInput } = await import('../src/components/amount-input.tsx');
 const { BankPayrollLine } = await import('../src/components/bank-payroll-line.tsx');
 const { AdvanceSettlePanelView } = await import('../src/components/advance-settle-panel.tsx');
@@ -531,6 +532,7 @@ describe('Wave 20-6 (#12693): Decimal-safe Staff Advances 1130/2000 & CSV export
     expect(neutralizeStaffAdvancesCsvFormula('Alice')).toBe('Alice');
     expect(escapeStaffAdvancesCsvCell('=1+1')).toBe('"\'=1+1"');
     expect(formatStaffAdvancesDecimalCell('125.5', 'USD')).toBe('125.50');
+    expect(formatStaffAdvancesDecimalCell('-0.001', 'USD')).toBe('0.00');
     expect(formatStaffAdvancesDecimalCell('600000', 'VND')).toBe('600000');
     expect(formatStaffAdvancesDecimalCell('=HYPERLINK("x")', 'USD')).toBe('"\'=HYPERLINK(""x"")"');
 
@@ -581,7 +583,7 @@ describe('Wave 20-6 (#12693): AdvanceSettlePanelView & StaffAdvancesCard UI, fai
       });
       root = null;
     }
-    harness?.cleanup();
+    await harness?.teardownScopedDom();
     harness = null;
     setActiveLocale(prevLocale);
   });
@@ -619,8 +621,9 @@ describe('Wave 20-6 (#12693): AdvanceSettlePanelView & StaffAdvancesCard UI, fai
     expect(html).not.toContain('141');
     expect(html).not.toContain('VND');
     expect(html).toContain('data-testid="advance-settle-ai-off-notice"');
+    expect(html).toContain('data-testid="advance-settle-ask-ly-btn"');
     expect(html).not.toMatch(/Hỏi\s+(Ly|Uy|Dy|My|Ty)\b/i);
-    expect(html).not.toMatch(/\bAsk\s+(Ly|Uy|Dy|My|Ty)\b/i);
+    expect(html).not.toContain('coworker-chat');
 
     const emptyHtml = renderWithCurrency(
       <AdvanceSettlePanelView
@@ -745,13 +748,25 @@ describe('Wave 20-6 (#12693): AdvanceSettlePanelView & StaffAdvancesCard UI, fai
     );
 
     const createdBlobs: Blob[] = [];
+    const downloadedNames: string[] = [];
     const origCreateObjectUrl = URL.createObjectURL;
     const origRevokeObjectUrl = URL.revokeObjectURL;
+    const origCreateElement = document.createElement.bind(document);
     URL.createObjectURL = vi.fn((blob: Blob | MediaSource) => {
       createdBlobs.push(blob as Blob);
       return 'blob:staff-advances-test';
     });
     URL.revokeObjectURL = vi.fn();
+    document.createElement = ((tagName: string) => {
+      const el = origCreateElement(tagName);
+      if (tagName.toLowerCase() === 'a') {
+        const anchor = el as unknown as HTMLAnchorElement & { download: string; click: () => void };
+        anchor.click = () => {
+          downloadedNames.push(anchor.download);
+        };
+      }
+      return el;
+    }) as typeof document.createElement;
 
     try {
       await act(async () => {
@@ -805,6 +820,7 @@ describe('Wave 20-6 (#12693): AdvanceSettlePanelView & StaffAdvancesCard UI, fai
         await flushDom();
       });
       expect(createdBlobs).toHaveLength(1);
+      expect(downloadedNames).toEqual(['global-co-staff-advances-2026-12-20.csv']);
       const bytes = new Uint8Array(await createdBlobs[0]!.arrayBuffer());
       expect(Array.from(bytes.slice(0, 3))).toEqual([0xef, 0xbb, 0xbf]);
       const csvText = new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes);
@@ -829,6 +845,7 @@ describe('Wave 20-6 (#12693): AdvanceSettlePanelView & StaffAdvancesCard UI, fai
       });
       expect(rootNode.querySelector('[data-testid="mock-cash-voucher-panel"]')).toBeNull();
     } finally {
+      document.createElement = origCreateElement;
       URL.createObjectURL = origCreateObjectUrl;
       URL.revokeObjectURL = origRevokeObjectUrl;
     }

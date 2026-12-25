@@ -315,7 +315,9 @@ export function formatStaffAdvancesDecimalCell(raw: string | null | undefined, c
   }
   if (currency !== undefined) {
     const minor = staffAdvanceMinorUnits(currency);
-    const formatted = parsed.toDecimalPlaces(minor, Decimal.ROUND_HALF_UP).toFixed(minor);
+    const rounded = parsed.toDecimalPlaces(minor, Decimal.ROUND_HALF_UP);
+    const normalized = rounded.isZero() ? new Decimal(0) : rounded;
+    const formatted = normalized.toFixed(minor);
     return SAFE_SIGNED_DECIMAL_RE.test(formatted) ? formatted : escapeStaffAdvancesCsvCell(raw);
   }
   const canonical = parsed.isZero() ? '0' : parsed.toFixed();

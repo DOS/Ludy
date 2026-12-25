@@ -2194,7 +2194,7 @@ export const en = {
         subtitle: 'Track open account {account} employee advances by person.',
         openWorkspace: 'Open advances workspace ({account})',
         unnamed: 'The balance of {amount} on account {account} names no person, so there is nobody to settle it against.',
-        proposePanelSubtitle: 'Open account {account}: {amount}. Pick docs or ask {finance} to draft a batch.',
+        proposePanelSubtitle: 'Open account {account}: {amount}. Pick docs or let {finance} draft a batch.',
         noCandidates: 'No eligible {currency} purchase documents found for this person since their oldest unsettled advance.',
         settleBatchNote: 'Pre-filled from selected purchase documents (Dr {payable} / Cr {advance}). Review accounts, amounts, and date before submitting.',
         exportCsv: 'Export CSV',

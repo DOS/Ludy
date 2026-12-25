@@ -165,19 +165,22 @@ export function StaffAdvancesCard({ slug, legalEntityId, ready }: { slug: string
     enabled: ready && orgMatchesSlug,
   });
 
-  const scopedData = orgMatchesSlug ? read.data : undefined;
-  const effectiveRegime: AccountingRegime | undefined = orgMatchesSlug
-    ? (books.data?.regime ?? (isGlobalPack(org.data) ? 'us_gaap' : undefined))
-    : undefined;
-  const isGlobalOrg = orgMatchesSlug && (books.data ? isInternationalRegime(books.data.regime) : isGlobalPack(org.data));
+  const needsBooksRegime = orgMatchesSlug && isGlobalPack(org.data);
+  const booksReady = !needsBooksRegime || Boolean(books.data);
+  const scopedData = ready && orgMatchesSlug && booksReady ? read.data : undefined;
+  const effectiveRegime: AccountingRegime | undefined =
+    ready && orgMatchesSlug ? books.data?.regime : undefined;
+  const isGlobalOrg =
+    ready && orgMatchesSlug && books.data !== undefined && isInternationalRegime(books.data.regime);
   const bookCurrency = orgMatchesSlug ? normalizeOrgCurrency(org.data?.baseCurrency ?? orgCurrency) : 'VND';
   const advanceAccount = advanceAccountFor(effectiveRegime);
   const payableAccount = payableAccountFor(effectiveRegime);
   const accountOptions = { regime: effectiveRegime, currency: bookCurrency };
-  const canSettle = orgMatchesSlug && canEnterVoucher(org.data?.role);
+  const canSettle = ready && orgMatchesSlug && booksReady && canEnterVoucher(org.data?.role);
+  const loadError = ready && orgMatchesSlug ? (read.isError ? read : needsBooksRegime && books.isError ? books : null) : null;
 
   function handleExportCsv() {
-    if (!orgMatchesSlug || !scopedData || scopedData.persons.length === 0) return;
+    if (!ready || !orgMatchesSlug || !booksReady || !scopedData || scopedData.persons.length === 0) return;
     const csv = buildStaffAdvancesCsv(scopedData, {
       currency: bookCurrency,
       accountCode: advanceAccount,
@@ -206,16 +209,16 @@ export function StaffAdvancesCard({ slug, legalEntityId, ready }: { slug: string
     }
   }
 
-  const csvDisabled = !orgMatchesSlug || !scopedData || scopedData.persons.length === 0;
+  const csvDisabled = !ready || !orgMatchesSlug || !booksReady || !scopedData || scopedData.persons.length === 0;
   const isTruncated = Boolean(scopedData?.truncated);
   const csvButtonLabel = isTruncated ? t('global.exportCsvPartial') : t('global.exportCsv');
   const csvButtonAria = isTruncated
     ? t('global.exportCsvPartialAria', { count: String(scopedData?.persons.length ?? 0) })
     : t('global.exportCsvAria', { count: String(scopedData?.persons.length ?? 0) });
 
-  const liveStatusText = !orgMatchesSlug
+  const liveStatusText = !ready || !orgMatchesSlug
     ? t('loading')
-    : read.isError
+    : loadError
       ? ''
       : exportedCount !== null
         ? t('global.exportedCsvStatus', { count: String(exportedCount) })
@@ -247,8 +250,8 @@ export function StaffAdvancesCard({ slug, legalEntityId, ready }: { slug: string
         <p className="sr-only" role="status" aria-live="polite" data-testid="staff-advances-live-status">
           {liveStatusText}
         </p>
-        {orgMatchesSlug && read.isError ? (
-          <LoadError error={read.error} refetch={read.refetch} isFetching={read.isFetching} />
+        {loadError ? (
+          <LoadError error={loadError.error} refetch={loadError.refetch} isFetching={loadError.isFetching} />
         ) : !scopedData ? (
           <div aria-busy="true" className="accounting-shimmer" data-testid="staff-advances-skeleton">
             <TableSkeleton columns={canSettle ? 4 : 3} rows={3} rowClassName="min-h-11 py-2" />
@@ -282,8 +285,8 @@ export function StaffAdvancesCard({ slug, legalEntityId, ready }: { slug: string
           </div>
         )}
       </Card>
-      {orgMatchesSlug && settling?.kind === 'propose' && (
-        <div key={`propose-${activeSlug}-${legalEntityId ?? 'default'}-${settling.person.partyId}`} className="accounting-panel-reveal">
+      {ready && orgMatchesSlug && booksReady && settling?.kind === 'propose' && (
+        <div key={`propose-${activeSlug}-${legalEntityId ?? 'default'}-${effectiveRegime ?? 'vn'}-${settling.person.partyId}`} className="accounting-panel-reveal">
           <AdvanceSettlePanel
             person={settling.person}
             legalEntityId={legalEntityId}
@@ -295,9 +298,9 @@ export function StaffAdvancesCard({ slug, legalEntityId, ready }: { slug: string
           />
         </div>
       )}
-      {orgMatchesSlug && settling?.kind === 'journal' && (
+      {ready && orgMatchesSlug && booksReady && settling?.kind === 'journal' && (
         <JournalVoucherFormPanel
-          key={`journal-${activeSlug}-${legalEntityId ?? 'default'}-${settling.person.partyId}-${settling.documents?.map((d) => d.documentId).join(',') ?? 'blank'}`}
+          key={`journal-${activeSlug}-${legalEntityId ?? 'default'}-${effectiveRegime ?? 'vn'}-${settling.person.partyId}-${settling.documents?.map((d) => d.documentId).join(',') ?? 'blank'}`}
           slug={slug}
           onClose={() => setSettling(null)}
           copyFrom={
@@ -320,9 +323,9 @@ export function StaffAdvancesCard({ slug, legalEntityId, ready }: { slug: string
           }
         />
       )}
-      {orgMatchesSlug && settling?.kind === 'cash' && (
+      {ready && orgMatchesSlug && booksReady && settling?.kind === 'cash' && (
         <VoucherFormPanel
-          key={`cash-${activeSlug}-${legalEntityId ?? 'default'}-${settling.person.partyId}`}
+          key={`cash-${activeSlug}-${legalEntityId ?? 'default'}-${effectiveRegime ?? 'vn'}-${settling.person.partyId}`}
           slug={slug}
           onClose={() => setSettling(null)}
           copy={settleByCash(

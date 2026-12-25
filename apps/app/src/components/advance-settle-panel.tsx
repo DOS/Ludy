@@ -28,7 +28,7 @@ import { Checkbox } from '@ludy/ui/components/checkbox';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { AiActionButton, useAiBlock } from './ai-action-button.tsx';
 import { DataTable, ErrorText, LoadError, Notice } from './ui.tsx';
-import { useFormat, useOrgCurrency } from '../i18n/provider.tsx';
+import { normalizeOrgCurrency, useFormat, useOrgCurrency } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
 import { advanceAccountFor, parseStaffAdvanceDecimal, staffAdvanceMinorUnits } from '../lib/staff-advances.ts';
 
@@ -75,32 +75,37 @@ export function AdvanceSettlePanelView({
   const t = useTranslations('financeOverview.staffAdvances');
   const f = useFormat();
   const orgCurrency = useOrgCurrency();
-  const resolvedCurrency = bookCurrency ?? orgCurrency;
+  const resolvedCurrency = normalizeOrgCurrency(bookCurrency ?? orgCurrency);
   const isGlobal = isGlobalOrg ?? (regime !== undefined && isInternationalRegime(regime));
   const advanceAccount = advanceAccountFor(regime ?? (isGlobal ? 'us_gaap' : undefined));
   const minor = staffAdvanceMinorUnits(resolvedCurrency, regime);
   const formatMoney = (value: string) => f.money(value, resolvedCurrency);
 
+  const matchingProposal =
+    proposal !== null && proposal.partyId === data.partyId && proposal.legalEntityId === data.legalEntityId
+      ? proposal
+      : null;
+
   const scopeKey = `${data.legalEntityId}:${data.partyId}`;
   const [seenScopeKey, setSeenScopeKey] = useState(scopeKey);
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(() =>
-    proposal?.aiStatus === 'ok' ? new Set(proposal.selectedIds) : new Set(),
+    matchingProposal?.aiStatus === 'ok' ? new Set(matchingProposal.selectedIds) : new Set(),
   );
   if (seenScopeKey !== scopeKey) {
     setSeenScopeKey(scopeKey);
-    setSelectedIds(proposal?.aiStatus === 'ok' ? new Set(proposal.selectedIds) : new Set());
+    setSelectedIds(matchingProposal?.aiStatus === 'ok' ? new Set(matchingProposal.selectedIds) : new Set());
   }
-  const lastProposalRef = useRef<AdvanceSettleProposal | null>(proposal);
+  const lastProposalRef = useRef<AdvanceSettleProposal | null>(matchingProposal);
 
-  // Sync newly returned proposed selection into checkboxes via effect (never setState during render).
+  // Sync newly returned proposed selection into checkboxes when a matching proposal arrives.
   useEffect(() => {
-    if (proposal !== null && proposal !== lastProposalRef.current) {
-      lastProposalRef.current = proposal;
-      if (proposal.aiStatus === 'ok') {
-        setSelectedIds(new Set(proposal.selectedIds));
+    if (matchingProposal !== null && matchingProposal !== lastProposalRef.current) {
+      lastProposalRef.current = matchingProposal;
+      if (matchingProposal.aiStatus === 'ok') {
+        setSelectedIds(new Set(matchingProposal.selectedIds));
       }
     }
-  }, [proposal]);
+  }, [matchingProposal]);
 
   const toggle = (documentId: string) => {
     setSelectedIds((prev) => {
@@ -220,17 +225,17 @@ export function AdvanceSettlePanelView({
 
           {proposeError !== null && proposeError !== undefined && <ErrorText>{errorMessage(proposeError)}</ErrorText>}
 
-          {proposal?.aiStatus === 'ok' && proposal.note !== null && (
+          {matchingProposal?.aiStatus === 'ok' && matchingProposal.note !== null && (
             <div data-testid="advance-settle-ly-note">
-              <Notice>{proposal.note}</Notice>
+              <Notice>{matchingProposal.note}</Notice>
             </div>
           )}
 
-          {proposal && proposal.warnings.length > 0 && (
+          {matchingProposal && matchingProposal.warnings.length > 0 && (
             <Alert data-testid="advance-settle-warnings">
               <AlertDescription>
                 <ul className="list-disc space-y-0.5 pl-4 text-xs text-muted-foreground">
-                  {proposal.warnings.map((w, idx) => (
+                  {matchingProposal.warnings.map((w, idx) => (
                     <li key={`${w.code}-${idx}`}>{formatWarning(w)}</li>
                   ))}
                 </ul>
@@ -255,7 +260,7 @@ export function AdvanceSettlePanelView({
               return (
                 <TableRow key={doc.documentId} data-testid="advance-settle-candidate-row">
                   <TableCell data-label={t('colPick')}>
-                    <div className="inline-flex min-h-11 min-w-11 items-center justify-center md:min-h-0 md:min-w-0">
+                    <div className="inline-flex min-h-11 min-w-11 items-center justify-center md:min-h-0 md:min-w-0 pointer-coarse:min-h-11 pointer-coarse:min-w-11">
                       <Checkbox
                         checked={checked}
                         onCheckedChange={() => toggle(doc.documentId)}
