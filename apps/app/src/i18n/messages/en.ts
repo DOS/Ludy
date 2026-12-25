@@ -1525,7 +1525,7 @@ export const en = {
       leversLegend: 'Scenario levers',
       fields: {
         arShiftLabel: 'Expected inflows timing shift (days)',
-        arShiftHint: 'Shifts all expected inflows (AR, entered, project): positive delays up to +60 days; negative speeds up to -30 days.',
+        arShiftHint: 'Applies to all expected inflows: positive delays up to +60 days; negative speeds up to -30 days.',
         overdueRecoveryLabel: 'Overdue AR recovery (%)',
         overdueRecoveryHint: 'Share of {pool} overdue receivables assumed collected on day {day}.',
         inflowsStressLabel: 'Expected inflows stress (%)',
@@ -1574,7 +1574,7 @@ export const en = {
       chartLowLabel: 'Scenario low: {amount}',
       chartCaption: 'Scenario lowest expected balance: {amount} on {date}',
       zeroMutationNote: 'Simulation only: calculated locally in your browser with zero changes to ledger entries, invoices, or saved items.',
-      inflowTimingNote: 'Approximated timing: timing shift and inflows stress apply across all 30/60/90-day expected inflows allocated onto the daily balance series (same-day receipt/payment offsets are distributed evenly within each 30-day window).',
+      inflowTimingNote: 'Approximated timing: shift and inflow stress allocate 30/60/90-day expected inflows across the daily series.',
       aiBaselineNote: 'Works 100% with AI off. Any {finance} commentary on this card reads actual baseline book figures only.',
       csv: {
         headers: {

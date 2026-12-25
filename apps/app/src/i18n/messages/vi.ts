@@ -1555,7 +1555,7 @@ export const vi = {
       leversLegend: 'Thông số kịch bản',
       fields: {
         arShiftLabel: 'Dịch chuyển kỳ dòng thu dự kiến (ngày)',
-        arShiftHint: 'Áp dụng cho toàn bộ dòng thu dự kiến (công nợ, khoản tự nhập, dự án): số dương là chậm hơn (tối đa +60 ngày); số âm là sớm hơn (tối đa -30 ngày).',
+        arShiftHint: 'Áp dụng cho mọi dòng thu dự kiến: số dương là chậm hơn (đến +60 ngày), số âm là sớm hơn (đến -30 ngày).',
         overdueRecoveryLabel: 'Tỷ lệ thu hồi nợ quá hạn (%)',
         overdueRecoveryHint: 'Phần trăm trên {pool} công nợ quá hạn giả định thu về vào ngày thứ {day}.',
         inflowsStressLabel: 'Biến động dòng thu dự kiến (%)',
@@ -1604,7 +1604,7 @@ export const vi = {
       chartLowLabel: 'Đáy kịch bản: {amount}',
       chartCaption: 'Số dư thấp nhất theo kịch bản: {amount} vào ngày {date}',
       zeroMutationNote: 'Chỉ mô phỏng cục bộ trên trình duyệt: không thay đổi bút toán sổ cái, hóa đơn hay khoản dự kiến đã lưu.',
-      inflowTimingNote: 'Ước lượng thời điểm: dịch chuyển kỳ thu và biến động dòng thu áp dụng cho toàn bộ dòng thu dự kiến 30/60/90 ngày trên chuỗi số dư hằng ngày (các khoản thu trùng ngày với khoản chi lớn hơn được phân bổ đều trong kỳ 30 ngày).',
+      inflowTimingNote: 'Ước lượng thời điểm: dịch chuyển và biến động dòng thu phân bổ theo kỳ 30/60/90 ngày trên chuỗi hằng ngày.',
       aiBaselineNote: 'Hoạt động 100% khi tắt AI. Nhận xét của {finance} trên thẻ này (nếu có) chỉ đọc dữ liệu gốc trong sổ.',
       csv: {
         headers: {
