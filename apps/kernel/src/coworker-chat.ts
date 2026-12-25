@@ -15,13 +15,16 @@ import {
   ExternalAgentNotConfiguredError,
   ExternalAgentStreamError,
   ExternalAgentValidationError,
+  gatewayRoleForCoworkerKey,
+  NOOP_AGENT_PROVISIONING_PORT,
   NOOP_EXTERNAL_AGENT_CHAT_PORT,
+  type AgentProvisioningPort,
   type AiMeter,
   type ExternalAgentChatPort,
   type ExternalAgentStreamEvent,
   withAiScope,
 } from '@ludy/agent';
-import { plainLine, zId } from '@ludy/kernel-contract';
+import { COWORKER_ROSTER, plainLine, zId } from '@ludy/kernel-contract';
 import {
   COWORKER_EXTERNAL_ID_MAX_LEN,
   sanitizeCoworkerThreadTitle,
@@ -91,6 +94,7 @@ export interface CoworkerChatRouteDeps {
   config: Config;
   runtime: Runtime;
   externalAgentChat: ExternalAgentChatPort;
+  agentProvisioning?: AgentProvisioningPort | undefined;
   aiMeter?: ((actor: UserActor) => AiMeter) | undefined;
   turnSlots?: ConcurrencyLimiter | undefined;
   problem: (c: Context, error: unknown) => Response;
@@ -325,7 +329,9 @@ export function mountCoworkerChatRoutes(
   deps: CoworkerChatRouteDeps,
 ): void {
   const { config, runtime, externalAgentChat, aiMeter, problem } = deps;
+  const agentProvisioning = deps.agentProvisioning ?? NOOP_AGENT_PROVISIONING_PORT;
   const externalAgentEnabled = externalAgentChat !== NOOP_EXTERNAL_AGENT_CHAT_PORT;
+  const agentProvisioningEnabled = agentProvisioning !== NOOP_AGENT_PROVISIONING_PORT;
   const turnSlots =
     deps.turnSlots ??
     new ConcurrencyLimiter({
@@ -347,7 +353,7 @@ export function mountCoworkerChatRoutes(
         {},
         { actor: actorOf(user), orgId },
       );
-      return c.json({ enabled: externalAgentEnabled, coworkers: entitlements });
+      return c.json({ enabled: externalAgentEnabled, provisioningEnabled: agentProvisioningEnabled, coworkers: entitlements });
     } catch (error) {
       return respondError(c, problem, error);
     }
@@ -368,6 +374,90 @@ export function mountCoworkerChatRoutes(
       if (!parsed.success) {
         throw new DomainError('INVALID', 422, 'Thông tin quyền đồng nghiệp AI không hợp lệ');
       }
+      const actor = actorOf(user);
+      const canAutoProvision =
+        agentProvisioningEnabled && gatewayRoleForCoworkerKey(coworkerKey) !== null;
+      const hasManualIds =
+        typeof parsed.data.externalAgentId === 'string' ||
+        typeof parsed.data.externalGrantId === 'string';
+
+      // Self-serve 1-click enable via the configured provisioning gateway (#7289).
+      if (canAutoProvision && parsed.data.status === 'active' && !hasManualIds) {
+        const { entitlement: existing } = await runtime.query<{ entitlement: CoworkerEntitlementView | null }>(
+          'kernel.coworker.entitlement.manage_check',
+          { coworkerKey },
+          { actor, orgId },
+        );
+        const provisioned = await agentProvisioning.setEntitlement({
+          orgId,
+          coworkerKey,
+          status: 'active',
+          displayName: COWORKER_ROSTER[coworkerKey],
+          ...(existing?.externalGrantId ? { externalGrantId: existing.externalGrantId } : {}),
+          signal: c.req.raw.signal,
+        });
+        if (!provisioned.externalAgentId) {
+          throw new ExternalAgentHttpError(502, 'Provisioning endpoint did not return an external agent id', { retryable: false });
+        }
+        const entitlement = await runtime.execute<CoworkerEntitlementView>(
+          'kernel.coworker.entitlement.set',
+          {
+            coworkerKey,
+            status: 'active',
+            externalAgentId: provisioned.externalAgentId,
+            externalGrantId: provisioned.externalGrantId,
+            allowPendingGrant: provisioned.externalGrantId === null,
+          },
+          { actor, orgId },
+        );
+        return c.json({ entitlement });
+      }
+
+      // Self-serve 1-click disable via the configured provisioning gateway (#7289).
+      if (canAutoProvision && parsed.data.status === 'disabled' && !hasManualIds) {
+        const { entitlement: existing } = await runtime.query<{ entitlement: CoworkerEntitlementView | null }>(
+          'kernel.coworker.entitlement.manage_check',
+          { coworkerKey },
+          { actor, orgId },
+        );
+        let nextAgentId: string | null = null;
+        let nextGrantId: string | null = null;
+        try {
+          const removed = await agentProvisioning.setEntitlement({
+            orgId,
+            coworkerKey,
+            status: 'disabled',
+            ...(existing?.externalAgentId ? { externalAgentId: existing.externalAgentId } : {}),
+            signal: c.req.raw.signal,
+          });
+          nextAgentId = removed.externalAgentId;
+          nextGrantId = removed.externalGrantId;
+        } catch (error) {
+          // If the agent is still pending/unconfirmed-gone or gateway is temporarily unreachable,
+          // keep stored IDs on the disabled row so chat stops immediately and the background sweep retries DELETE.
+          if (
+            (error instanceof ExternalAgentHttpError && (error.retryable || error.status === 409)) ||
+            error instanceof TypeError
+          ) {
+            nextAgentId = existing?.externalAgentId ?? null;
+            nextGrantId = existing?.externalGrantId ?? null;
+          } else {
+            throw error;
+          }
+        }
+        const entitlement = await runtime.execute<CoworkerEntitlementView>(
+          'kernel.coworker.entitlement.set',
+          {
+            coworkerKey,
+            status: 'disabled',
+            externalAgentId: nextAgentId,
+            externalGrantId: nextGrantId,
+          },
+          { actor, orgId },
+        );
+        return c.json({ entitlement });
+      }
+
       const entitlement = await runtime.execute<CoworkerEntitlementView>(
         'kernel.coworker.entitlement.set',
         {
@@ -376,7 +466,7 @@ export function mountCoworkerChatRoutes(
           ...(parsed.data.externalAgentId !== undefined ? { externalAgentId: parsed.data.externalAgentId } : {}),
           ...(parsed.data.externalGrantId !== undefined ? { externalGrantId: parsed.data.externalGrantId } : {}),
         },
-        { actor: actorOf(user), orgId },
+        { actor, orgId },
       );
       return c.json({ entitlement });
     } catch (error) {

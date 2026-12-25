@@ -222,6 +222,22 @@ export const coworkerEntitlementList = defineQuery({
   },
 });
 
+export const coworkerEntitlementManageCheck = defineQuery({
+  name: 'kernel.coworker.entitlement.manage_check',
+  input: z.object({ coworkerKey: zCoworkerKey }),
+  access: ADMIN_ROLES,
+  handler: async (ctx, input): Promise<{ entitlement: CoworkerEntitlementView | null }> => {
+    requireUser(ctx);
+    const row = await ctx.trx
+      .selectFrom('ludy_kernel.org_coworker_entitlement')
+      .select(['id', 'coworker_key', 'status', 'external_agent_id', 'external_grant_id', 'updated_at', 'updated_by'])
+      .where('org_id', '=', ctx.orgId)
+      .where('coworker_key', '=', input.coworkerKey)
+      .executeTakeFirst();
+    return { entitlement: row ? toEntitlementView(row) : null };
+  },
+});
+
 export const coworkerEntitlementSet = defineCommand({
   name: 'kernel.coworker.entitlement.set',
   input: z
@@ -230,6 +246,7 @@ export const coworkerEntitlementSet = defineCommand({
       status: zCoworkerEntitlementStatus,
       externalAgentId: zBoundedExternalId.nullable().optional(),
       externalGrantId: zBoundedExternalId.nullable().optional(),
+      allowPendingGrant: z.boolean().optional(),
     })
     .superRefine((val, issueCtx) => {
       if (val.status === 'active') {
@@ -240,7 +257,7 @@ export const coworkerEntitlementSet = defineCommand({
             message: 'externalAgentId is required when status is active',
           });
         }
-        if (!val.externalGrantId) {
+        if (!val.externalGrantId && val.allowPendingGrant !== true) {
           issueCtx.addIssue({
             code: 'custom',
             path: ['externalGrantId'],
@@ -306,6 +323,7 @@ export const coworkerEntitlementSet = defineCommand({
 export const coworkerProvisionRecord = defineCommand({
   name: 'kernel.coworker.provision.record',
   input: z.strictObject({
+    coworkerKey: zCoworkerKey.default('gm'),
     outcome: z.enum(['provisioned', 'removed']),
     externalAgentId: zBoundedExternalId.optional(),
     externalGrantId: zBoundedExternalId.nullable().optional(),
@@ -334,7 +352,7 @@ export const coworkerProvisionRecord = defineCommand({
         .insertInto('ludy_kernel.org_coworker_entitlement')
         .values({
           org_id: ctx.orgId,
-          coworker_key: 'gm',
+          coworker_key: input.coworkerKey,
           status: 'active',
           external_agent_id: input.externalAgentId ?? null,
           external_grant_id: grantId,
@@ -371,14 +389,14 @@ export const coworkerProvisionRecord = defineCommand({
         )
         .returning('id')
         .executeTakeFirst();
-      ctx.audit({ coworker_key: 'gm', outcome: input.outcome, recorded: row !== undefined });
+      ctx.audit({ coworker_key: input.coworkerKey, outcome: input.outcome, recorded: row !== undefined });
       return { recorded: row !== undefined };
     }
     const cleared = await ctx.trx
       .updateTable('ludy_kernel.org_coworker_entitlement')
       .set({ external_agent_id: null, external_grant_id: null, updated_at: sql<Date>`pg_catalog.now()` })
       .where('org_id', '=', ctx.orgId)
-      .where('coworker_key', '=', 'gm')
+      .where('coworker_key', '=', input.coworkerKey)
       .where('external_agent_id', '=', input.externalAgentId ?? '')
       // A disabled row, or any row of an org that is offboarding (it is leaving, so its agent is ended whatever the row says; the row's status is not touched).
       .where((eb) =>
@@ -389,7 +407,7 @@ export const coworkerProvisionRecord = defineCommand({
       )
       .returning('id')
       .executeTakeFirst();
-    ctx.audit({ coworker_key: 'gm', outcome: input.outcome, recorded: cleared !== undefined });
+    ctx.audit({ coworker_key: input.coworkerKey, outcome: input.outcome, recorded: cleared !== undefined });
     return { recorded: cleared !== undefined };
   },
 });
@@ -728,11 +746,12 @@ export const coworkerChatPreflight = defineQuery({
   },
 });
 
-// Re-reads the org's `gm` row right before the worker issues a gateway DELETE (L1, #7295), so an org whose admin re-enabled the row
+// Re-reads the org's coworker row right before the worker issues a gateway DELETE (L1, #7295, #7289), so an org whose admin re-enabled the row
 // (or changed its agent id) after the due list was taken does not lose its live agent while the row stays active. Offboarding orgs remain due.
 export const coworkerProvisionRemovalDue = defineQuery({
   name: 'kernel.coworker.provision.removal_due',
   input: z.strictObject({
+    coworkerKey: zCoworkerKey.default('gm'),
     externalAgentId: zBoundedExternalId,
   }),
   access: 'system',
@@ -745,7 +764,7 @@ export const coworkerProvisionRemovalDue = defineQuery({
       .innerJoin('ludy_kernel.tenant as t', 't.org_id', 'e.org_id')
       .select('e.id')
       .where('e.org_id', '=', ctx.orgId)
-      .where('e.coworker_key', '=', 'gm')
+      .where('e.coworker_key', '=', input.coworkerKey)
       .where('e.external_agent_id', '=', input.externalAgentId)
       .where('t.status', 'in', ['active', 'offboarding'])
       .where((eb) => eb.or([eb('e.status', '=', 'disabled'), eb('t.status', '=', 'offboarding')]))
@@ -765,6 +784,7 @@ export const coworkerChatCommands = [
 
 export const coworkerChatQueries = [
   coworkerEntitlementList,
+  coworkerEntitlementManageCheck,
   coworkerProvisionRemovalDue,
   coworkerThreadList,
   coworkerThreadGet,

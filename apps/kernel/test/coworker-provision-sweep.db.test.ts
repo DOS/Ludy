@@ -13,14 +13,18 @@
 //     keeps the entry (with a later next try) while the gateway cannot confirm, logs a stuck entry once, and a second pass makes no call (#7291).
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { Hono } from 'hono';
 import { sql } from 'kysely';
 import pg from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { createAgentProvisioningHttpClient, ExternalAgentHttpError, type AgentProvisioningPort } from '@ludy/agent';
+import { createAgentProvisioningHttpClient, ExternalAgentHttpError, NOOP_EXTERNAL_AGENT_CHAT_PORT, type AgentProvisioningPort } from '@ludy/agent';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import { Runtime, type BlobStore } from '@ludy/kernel-runtime';
+import { DomainError, Runtime, type BlobStore } from '@ludy/kernel-runtime';
+import type { AuthUser } from '../src/auth.ts';
+import type { Config } from '../src/config.ts';
+import { mountCoworkerChatRoutes } from '../src/coworker-chat.ts';
 import {
   COWORKER_PROVISION_CALL_GAP_MS,
   COWORKER_STUCK_AFTER,
@@ -777,5 +781,167 @@ suite('org provisioning sweep (#7278)', () => {
     // At COWORKER_PROVISION_CALL_GAP_MS = 2200ms per call weight, any 60-second window holds at most 28 calls (< 30/min limit).
     expect(Math.floor(60_000 / (2 * COWORKER_PROVISION_CALL_GAP_MS)) * 2 + 2).toBeLessThanOrEqual(30);
     expect(callTimes).toHaveLength(6);
+  });
+
+  it('sweeps add-on coworker roles (finance, sales, marketing), reconciles pending grant_id, and enforces worker-only access on coworker_provision_due_roles (#7289)', async () => {
+    const [org] = orgs as [string];
+    await expect(sql`SELECT * FROM ludy_kernel.coworker_provision_due_roles(7, 10)`.execute(appDb)).rejects.toThrow();
+
+    // Seed active finance (missing agent_id), active sales (booting with agent_id, missing grant_id, updated 2m ago), and disabled marketing (needs removal).
+    await sqlAdmin(
+      `INSERT INTO ludy_kernel.org_coworker_entitlement (org_id, coworker_key, status, external_agent_id, external_grant_id, updated_at)
+       VALUES
+         ($1, 'finance', 'active', NULL, NULL, now()),
+         ($1, 'sales', 'active', 'agent-dy-1', NULL, now() - interval '2 minutes'),
+         ($1, 'marketing', 'disabled', 'agent-uy-1', 'grant-uy-1', now())`,
+      [org],
+    );
+
+    const roleCalls: Array<{ op: 'provision' | 'disable'; coworkerKey: string; displayName?: string | undefined }> = [];
+    const multiRolePort: AgentProvisioningPort = {
+      async provisionOrgDefault(input) {
+        roleCalls.push({ op: 'provision', coworkerKey: input.coworkerKey, displayName: input.displayName });
+        if (input.coworkerKey === 'finance') {
+          return { externalAgentId: 'agent-ly-1', externalGrantId: 'grant-ly-1', status: 'active' };
+        }
+        return { externalAgentId: 'agent-dy-1', externalGrantId: 'grant-dy-1', status: 'active' };
+      },
+      async setEntitlement(input) {
+        roleCalls.push({ op: 'disable', coworkerKey: input.coworkerKey });
+        return { orgId: input.orgId, coworkerKey: input.coworkerKey, status: input.status, externalAgentId: null, externalGrantId: null };
+      },
+    };
+
+    const result = await sweepCoworkerProvisioning({ runtime: workerRuntime, workerDb, port: multiRolePort, sleep: noSleep });
+    expect(result).toMatchObject({ provisioned: 2, removed: 1, failed: 0, stopped: false });
+    expect(roleCalls).toEqual([
+      { op: 'provision', coworkerKey: 'finance', displayName: 'Ly' },
+      { op: 'disable', coworkerKey: 'marketing' },
+      { op: 'provision', coworkerKey: 'sales', displayName: 'Dy' },
+    ]);
+
+    const rows = (
+      await sqlAdmin<{ coworker_key: string; status: string; external_agent_id: string | null; external_grant_id: string | null }>(
+        `SELECT coworker_key, status, external_agent_id, external_grant_id FROM ludy_kernel.org_coworker_entitlement WHERE org_id = $1 ORDER BY coworker_key`,
+        [org],
+      )
+    ).rows;
+    expect(rows).toEqual([
+      { coworker_key: 'finance', status: 'active', external_agent_id: 'agent-ly-1', external_grant_id: 'grant-ly-1' },
+      { coworker_key: 'marketing', status: 'disabled', external_agent_id: null, external_grant_id: null },
+      { coworker_key: 'sales', status: 'active', external_agent_id: 'agent-dy-1', external_grant_id: 'grant-dy-1' },
+    ]);
+  });
+
+  it('supports 1-click self-serve enable/disable via PUT /api/orgs/:orgId/coworkers/:key for all 4 roles and refuses non-admins before calling the gateway (#7289)', async () => {
+    const [org, otherOrg] = orgs as [string, string];
+    const ownerUserId = ownerOf[org] as string;
+    const outsiderUserId = ownerOf[otherOrg] as string;
+    const gatewayCalls: Array<{ coworkerKey: string; status: string; displayName?: string | undefined; externalAgentId?: string | undefined }> = [];
+    let nextFailure: Error | null = null;
+    let nextGrantId: string | null = 'grant-auto-1';
+
+    const fakeProvisioning: AgentProvisioningPort = {
+      async provisionOrgDefault(input) {
+        return { externalAgentId: `agent-${input.coworkerKey}`, externalGrantId: nextGrantId, status: 'active' };
+      },
+      async setEntitlement(input) {
+        gatewayCalls.push({
+          coworkerKey: input.coworkerKey,
+          status: input.status,
+          displayName: input.displayName,
+          externalAgentId: input.externalAgentId,
+        });
+        if (nextFailure) throw nextFailure;
+        if (input.status === 'active') {
+          return {
+            orgId: input.orgId,
+            coworkerKey: input.coworkerKey,
+            status: 'active',
+            externalAgentId: `agent-${input.coworkerKey}-1`,
+            externalGrantId: nextGrantId,
+          };
+        }
+        return { orgId: input.orgId, coworkerKey: input.coworkerKey, status: 'disabled', externalAgentId: null, externalGrantId: null };
+      },
+    };
+
+    const app = new Hono<{ Variables: { user: AuthUser } }>();
+    app.use('*', async (c, next) => {
+      const uid = c.req.header('x-test-user') ?? ownerUserId;
+      c.set('user', { userId: uid, issuer: 'cw-provision', subject: uid, aal: 'aal1' } as AuthUser);
+      await next();
+    });
+    mountCoworkerChatRoutes(app, {
+      config: { AUTH_ISSUER: 'cw-provision', PUBLIC_URL: 'http://localhost', APP_URL: 'http://localhost' } as unknown as Config,
+      runtime: appRuntime,
+      externalAgentChat: NOOP_EXTERNAL_AGENT_CHAT_PORT,
+      agentProvisioning: fakeProvisioning,
+      problem: (c, error) => {
+        if (error instanceof DomainError) return c.json({ code: error.code, message: error.message }, error.status as 400);
+        return c.json({ code: 'INTERNAL' }, 500);
+      },
+    });
+
+    // Non-member / non-admin is rejected with zero gateway calls.
+    const denied = await app.request(`/api/orgs/${org}/coworkers/finance`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', 'x-test-user': outsiderUserId },
+      body: JSON.stringify({ status: 'active' }),
+    });
+    expect(denied.status).toBe(403);
+    expect(gatewayCalls).toEqual([]);
+
+    // Owner 1-click enables finance (Ly) -> active with auto-minted grant_id.
+    const enableLy = await app.request(`/api/orgs/${org}/coworkers/finance`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ status: 'active' }),
+    });
+    expect(enableLy.status).toBe(200);
+    expect(await enableLy.json()).toMatchObject({
+      entitlement: { coworkerKey: 'finance', status: 'active', externalAgentId: 'agent-finance-1', externalGrantId: 'grant-auto-1' },
+    });
+    expect(gatewayCalls).toEqual([{ coworkerKey: 'finance', status: 'active', displayName: 'Ly', externalAgentId: undefined }]);
+
+    // Owner 1-click enables sales (Dy) while gateway is still booting (grant_id null) -> stored active without grant_id (UI shows preparing).
+    nextGrantId = null;
+    const enableDy = await app.request(`/api/orgs/${org}/coworkers/sales`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ status: 'active' }),
+    });
+    expect(enableDy.status).toBe(200);
+    expect(await enableDy.json()).toMatchObject({
+      entitlement: { coworkerKey: 'sales', status: 'active', externalAgentId: 'agent-sales-1', externalGrantId: null },
+    });
+
+    // GET /api/orgs/:orgId/coworkers reports provisioningEnabled: true.
+    const listRes = await app.request(`/api/orgs/${org}/coworkers`, { method: 'GET' });
+    expect(listRes.status).toBe(200);
+    expect(await listRes.json()).toMatchObject({ provisioningEnabled: true });
+
+    // Owner 1-click disables finance (Ly) -> gateway removes agent and IDs are cleared.
+    const disableLy = await app.request(`/api/orgs/${org}/coworkers/finance`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ status: 'disabled' }),
+    });
+    expect(disableLy.status).toBe(200);
+    expect(await disableLy.json()).toMatchObject({
+      entitlement: { coworkerKey: 'finance', status: 'disabled', externalAgentId: null, externalGrantId: null },
+    });
+
+    // Owner 1-click disables sales (Dy) when gateway returns retryable 409 agent_pending -> disabled immediately while keeping agent_id for background sweep retry.
+    nextFailure = new ExternalAgentHttpError(409, 'still pending', { errorCode: 'agent_pending', retryable: true });
+    const disableDy = await app.request(`/api/orgs/${org}/coworkers/sales`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ status: 'disabled' }),
+    });
+    expect(disableDy.status).toBe(200);
+    expect(await disableDy.json()).toMatchObject({
+      entitlement: { coworkerKey: 'sales', status: 'disabled', externalAgentId: 'agent-sales-1', externalGrantId: null },
+    });
   });
 });

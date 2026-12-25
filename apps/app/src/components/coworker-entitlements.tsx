@@ -14,6 +14,7 @@ import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
 import { ErrorText, LoadError } from './ui.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { getConfig } from '../lib/auth.ts';
 import { CHAT_COWORKER_KEYS, isValidExternalId, listCoworkers, maskGrantId, setCoworkerEntitlement } from '../lib/coworker-chat.ts';
 import type { ChatCoworkerKey, CoworkerEntitlementView, CoworkerListResponse } from '../lib/coworker-chat.ts';
 
@@ -26,6 +27,14 @@ export function entitlementState(entitlement: CoworkerEntitlementView | undefine
   if (entitlement.status === 'suspended') return 'suspended';
   if (entitlement.externalAgentId && !entitlement.externalGrantId) return 'preparing';
   return 'off';
+}
+
+function readConfigProvisioning(): boolean {
+  try {
+    return getConfig().externalAgentProvisioning === true;
+  } catch {
+    return false;
+  }
 }
 
 export function CoworkerEntitlements() {
@@ -42,10 +51,11 @@ export function CoworkerEntitlements() {
   });
   if (orgId === '') return null;
   const data = list.data;
+  const provisioningEnabled = data?.provisioningEnabled ?? readConfigProvisioning();
   return (
     <section className="mb-8" aria-label={t('title')} data-testid="coworker-entitlements">
       <h2 className="text-sm font-semibold text-foreground">{t('title')}</h2>
-      <p className="mt-1 mb-3 text-xs text-muted-foreground">{t('hint')}</p>
+      <p className="mt-1 mb-3 text-xs text-muted-foreground">{provisioningEnabled ? t('hintSelfServe') : t('hint')}</p>
       {data?.enabled === false && <p className="mb-3 text-xs text-muted-foreground">{t('gatewayOff')}</p>}
       {list.error && !data && <LoadError error={list.error} refetch={list.refetch} isFetching={list.isFetching} />}
       {data && (
@@ -54,7 +64,13 @@ export function CoworkerEntitlements() {
             const entitlement = data.coworkers.find((c) => c.coworkerKey === key);
             return (
               <li key={key}>
-                <EntitlementRow coworkerKey={key} entitlement={entitlement} orgId={orgId} slug={slug} />
+                <EntitlementRow
+                  coworkerKey={key}
+                  entitlement={entitlement}
+                  orgId={orgId}
+                  slug={slug}
+                  provisioningEnabled={provisioningEnabled}
+                />
               </li>
             );
           })}
@@ -64,7 +80,19 @@ export function CoworkerEntitlements() {
   );
 }
 
-function EntitlementRow({ coworkerKey, entitlement, orgId, slug }: { coworkerKey: ChatCoworkerKey; entitlement: CoworkerEntitlementView | undefined; orgId: string; slug: string }) {
+function EntitlementRow({
+  coworkerKey,
+  entitlement,
+  orgId,
+  slug,
+  provisioningEnabled,
+}: {
+  coworkerKey: ChatCoworkerKey;
+  entitlement: CoworkerEntitlementView | undefined;
+  orgId: string;
+  slug: string;
+  provisioningEnabled: boolean;
+}) {
   const t = useTranslations('agents.entitlements');
   const agentFieldId = useId();
   const grantFieldId = useId();
@@ -95,9 +123,13 @@ function EntitlementRow({ coworkerKey, entitlement, orgId, slug }: { coworkerKey
   });
   const savingOn = save.isPending && save.variables?.status === 'active';
   const savingOff = save.isPending && save.variables?.status === 'disabled';
-  const submit = (event: FormEvent) => {
+  const enableSelfServe = () => {
+    setProblem(false);
+    save.mutate({ orgId, orgSlug: slug, coworkerKey, status: 'active' });
+  };
+  const submitManual = (event: FormEvent) => {
     event.preventDefault();
-    // An empty grant field keeps the saved id; the server needs both ids to turn a coworker on.
+    // An empty grant field keeps the saved id; the server needs both ids to turn a coworker on manually.
     const nextGrant = grantId.trim() !== '' ? grantId.trim() : (entitlement?.externalGrantId ?? '');
     if (!isValidExternalId(agentId)) {
       setProblem(true);
@@ -114,8 +146,81 @@ function EntitlementRow({ coworkerKey, entitlement, orgId, slug }: { coworkerKey
   };
   const turnOff = () => {
     setProblem(false);
+    if (provisioningEnabled) {
+      save.mutate({ orgId, orgSlug: slug, coworkerKey, status: 'disabled' });
+      return;
+    }
     save.mutate({ orgId, orgSlug: slug, coworkerKey, status: 'disabled', externalAgentId: entitlement?.externalAgentId ?? null, externalGrantId: entitlement?.externalGrantId ?? null });
   };
+  const manualForm = (
+    <form className="space-y-2" onSubmit={submitManual} noValidate aria-label={t('formOf', { name: COWORKER_ROSTER[coworkerKey] })}>
+      <div className="space-y-1">
+        <label htmlFor={agentFieldId} className="text-xs font-medium text-foreground">
+          {t('agentId')}
+        </label>
+        <Input
+          id={agentFieldId}
+          ref={agentInput}
+          value={agentId}
+          onChange={(e) => {
+            setAgentDraft(e.target.value);
+            setProblem(false);
+          }}
+          autoComplete="off"
+          maxLength={128}
+          aria-invalid={problem && !isValidExternalId(agentId) ? true : undefined}
+          aria-describedby={problem ? problemId : undefined}
+          data-testid="coworker-entitlement-agent"
+        />
+      </div>
+      <div className="space-y-1">
+        <label htmlFor={grantFieldId} className="text-xs font-medium text-foreground">
+          {t('grantId')}
+        </label>
+        <Input
+          id={grantFieldId}
+          ref={grantInput}
+          type="password"
+          value={grantId}
+          onChange={(e) => {
+            setGrantId(e.target.value);
+            setProblem(false);
+          }}
+          autoComplete="new-password"
+          maxLength={128}
+          aria-describedby={problem ? `${grantFieldId}-saved ${problemId}` : `${grantFieldId}-saved`}
+          aria-invalid={problem && !isValidExternalId(grantId.trim() !== '' ? grantId : (entitlement?.externalGrantId ?? '')) ? true : undefined}
+          data-testid="coworker-entitlement-grant"
+        />
+        <p className="text-xs text-subtle-foreground" id={`${grantFieldId}-saved`}>
+          {masked ? t('grantSaved', { masked }) : t('grantNone')}
+        </p>
+      </div>
+      {problem && (
+        <p className="text-xs text-destructive" role="alert" id={problemId} data-testid="coworker-entitlement-problem">
+          {t('idsRequired')}
+        </p>
+      )}
+      <div className="flex flex-wrap gap-2">
+        <Button type="submit" size="sm" loading={savingOn} disabled={savingOff} data-testid="coworker-entitlement-save">
+          {t('save')}
+        </Button>
+        {!provisioningEnabled && state === 'active' && (
+          <Button type="button" size="sm" variant="outline" loading={savingOff} disabled={savingOn} onClick={turnOff} data-testid="coworker-entitlement-off">
+            {t('turnOff')}
+          </Button>
+        )}
+      </div>
+      {!provisioningEnabled && (
+        <>
+          <p className="text-xs text-muted-foreground" role="status">
+            {save.isSuccess && !save.isPending ? t('saved') : ''}
+          </p>
+          {save.error && <ErrorText>{errorMessage(save.error)}</ErrorText>}
+        </>
+      )}
+    </form>
+  );
   return (
     <Card className="h-full gap-2 p-3" data-testid="coworker-entitlement-row">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -124,70 +229,53 @@ function EntitlementRow({ coworkerKey, entitlement, orgId, slug }: { coworkerKey
           {t(`status.${state}`)}
         </Badge>
       </div>
-      {state === 'preparing' && <p className="text-xs text-muted-foreground">{t('preparingHint')}</p>}
-      <form className="space-y-2" onSubmit={submit} noValidate aria-label={t('formOf', { name: COWORKER_ROSTER[coworkerKey] })}>
-        <div className="space-y-1">
-          <label htmlFor={agentFieldId} className="text-xs font-medium text-foreground">
-            {t('agentId')}
-          </label>
-          <Input
-            id={agentFieldId}
-            ref={agentInput}
-            value={agentId}
-            onChange={(e) => {
-              setAgentDraft(e.target.value);
-              setProblem(false);
-            }}
-            autoComplete="off"
-            maxLength={128}
-            aria-invalid={problem && !isValidExternalId(agentId) ? true : undefined}
-            aria-describedby={problem ? problemId : undefined}
-            data-testid="coworker-entitlement-agent"
-          />
-        </div>
-        <div className="space-y-1">
-          <label htmlFor={grantFieldId} className="text-xs font-medium text-foreground">
-            {t('grantId')}
-          </label>
-          <Input
-            id={grantFieldId}
-            ref={grantInput}
-            type="password"
-            value={grantId}
-            onChange={(e) => {
-              setGrantId(e.target.value);
-              setProblem(false);
-            }}
-            autoComplete="new-password"
-            maxLength={128}
-            aria-describedby={problem ? `${grantFieldId}-saved ${problemId}` : `${grantFieldId}-saved`}
-            aria-invalid={problem && !isValidExternalId(grantId.trim() !== '' ? grantId : (entitlement?.externalGrantId ?? '')) ? true : undefined}
-            data-testid="coworker-entitlement-grant"
-          />
-          <p className="text-xs text-subtle-foreground" id={`${grantFieldId}-saved`}>
-            {masked ? t('grantSaved', { masked }) : t('grantNone')}
+      {state === 'preparing' && (
+        <p className="text-xs text-muted-foreground">{provisioningEnabled ? t('preparingSelfServeHint') : t('preparingHint')}</p>
+      )}
+      {provisioningEnabled ? (
+        <div className="space-y-2">
+          <div className="flex flex-wrap gap-2">
+            {state === 'active' || state === 'preparing' ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="min-h-11 sm:min-h-8"
+                loading={savingOff}
+                disabled={savingOn}
+                onClick={turnOff}
+                data-testid="coworker-entitlement-off"
+              >
+                {t('turnOff')}
+              </Button>
+            ) : (
+              <Button
+                type="button"
+                size="sm"
+                className="min-h-11 sm:min-h-8"
+                loading={savingOn}
+                disabled={savingOff}
+                onClick={enableSelfServe}
+                data-testid="coworker-entitlement-enable"
+              >
+                {t('enable')}
+              </Button>
+            )}
+          </div>
+          <p className="text-xs text-muted-foreground" role="status">
+            {save.isSuccess && !save.isPending ? t('saved') : ''}
           </p>
+          {save.error && <ErrorText>{errorMessage(save.error)}</ErrorText>}
+          <details className="rounded-md border border-border/60 px-2.5 py-1.5" data-testid="coworker-entitlement-manual">
+            <summary className="cursor-pointer select-none py-1 text-xs font-medium text-muted-foreground hover:text-foreground">
+              {t('manualAdvanced')}
+            </summary>
+            <div className="pt-2">{manualForm}</div>
+          </details>
         </div>
-        {problem && (
-          <p className="text-xs text-destructive" role="alert" id={problemId} data-testid="coworker-entitlement-problem">
-            {t('idsRequired')}
-          </p>
-        )}
-        <div className="flex flex-wrap gap-2">
-          <Button type="submit" size="sm" loading={savingOn} disabled={savingOff} data-testid="coworker-entitlement-save">
-            {t('save')}
-          </Button>
-          {state === 'active' && (
-            <Button type="button" size="sm" variant="outline" loading={savingOff} disabled={savingOn} onClick={turnOff} data-testid="coworker-entitlement-off">
-              {t('turnOff')}
-            </Button>
-          )}
-        </div>
-        <p className="text-xs text-muted-foreground" role="status">
-          {save.isSuccess && !save.isPending ? t('saved') : ''}
-        </p>
-        {save.error && <ErrorText>{errorMessage(save.error)}</ErrorText>}
-      </form>
+      ) : (
+        manualForm
+      )}
     </Card>
   );
 }

@@ -196,9 +196,82 @@ describe('createAgentProvisioningHttpClient (#7278)', () => {
   it('refuses a coworker the gateway does not provision, with no call at all', async () => {
     const gateway = fakeGateway(() => json({}));
     const client = createAgentProvisioningHttpClient(config, { fetch: gateway.fetchImpl });
-    await expect(client.provisionOrgDefault({ orgId: ORG, coworkerKey: 'finance' })).rejects.toBeInstanceOf(ExternalAgentValidationError);
-    await expect(client.setEntitlement({ orgId: ORG, coworkerKey: 'sales', status: 'active' })).rejects.toBeInstanceOf(ExternalAgentValidationError);
+    await expect(client.provisionOrgDefault({ orgId: ORG, coworkerKey: 'system' })).rejects.toBeInstanceOf(ExternalAgentValidationError);
+    await expect(client.setEntitlement({ orgId: ORG, coworkerKey: 'hr', status: 'active' })).rejects.toBeInstanceOf(ExternalAgentValidationError);
     expect(gateway.calls).toHaveLength(0);
+  });
+
+  it('provisions and removes all 4 Ludy coworker roles (vy, ly, dy, uy) with role-isolated GET/DELETE and grant_id extraction (#7289)', async () => {
+    const cases = [
+      { coworkerKey: 'gm', role: 'vy', displayName: 'Vy', agentId: 'agent-vy', grantId: 'grant-vy' },
+      { coworkerKey: 'finance', role: 'ly', displayName: 'Ly', agentId: 'agent-ly', grantId: 'grant-ly' },
+      { coworkerKey: 'sales', role: 'dy', displayName: 'Dy', agentId: 'agent-dy', grantId: 'grant-dy' },
+      { coworkerKey: 'marketing', role: 'uy', displayName: 'Uy', agentId: 'agent-uy', grantId: 'grant-uy' },
+    ] as const;
+
+    const gateway = fakeGateway((call) => {
+      if (call.url.endsWith('/oauth/token')) return json({ access_token: 'tok-all', expires_in: 300 });
+      if (call.method === 'POST') {
+        const body = JSON.parse(call.body ?? '{}') as { role?: string; name?: string };
+        const match = cases.find((c) => c.role === body.role);
+        if (!match) return json({ error: { code: 'unknown_role' } }, 400);
+        return json({ agent_id: match.agentId, grant_id: match.grantId, role: match.role, name: body.name ?? match.displayName, status: 'running' }, 201);
+      }
+      if (call.method === 'GET') {
+        return json({
+          data: cases.map((c) => ({ agent_id: c.agentId, grant_id: c.grantId, role: c.role, status: 'running' })),
+        });
+      }
+      if (call.method === 'DELETE') {
+        return json({ removed: true });
+      }
+      return json({ error: { code: 'unexpected' } }, 500);
+    });
+
+    const client = createAgentProvisioningHttpClient(config, { fetch: gateway.fetchImpl });
+    for (const item of cases) {
+      const activated = await client.setEntitlement({
+        orgId: ORG,
+        coworkerKey: item.coworkerKey,
+        status: 'active',
+        displayName: item.displayName,
+      });
+      expect(activated).toEqual({
+        orgId: ORG,
+        coworkerKey: item.coworkerKey,
+        status: 'active',
+        externalAgentId: item.agentId,
+        externalGrantId: item.grantId,
+      });
+    }
+
+    const postBodies = gateway.calls.filter((c) => c.method === 'POST' && !c.url.endsWith('/oauth/token')).map((c) => JSON.parse(c.body ?? '{}'));
+    expect(postBodies).toEqual([
+      { role: 'vy', name: 'Vy' },
+      { role: 'ly', name: 'Ly' },
+      { role: 'dy', name: 'Dy' },
+      { role: 'uy', name: 'Uy' },
+    ]);
+
+    // Removing each coworker deletes only that role's agent id.
+    for (const item of cases) {
+      const disabled = await client.setEntitlement({
+        orgId: ORG,
+        coworkerKey: item.coworkerKey,
+        status: 'disabled',
+        externalAgentId: item.agentId,
+      });
+      expect(disabled).toEqual({
+        orgId: ORG,
+        coworkerKey: item.coworkerKey,
+        status: 'disabled',
+        externalAgentId: null,
+        externalGrantId: null,
+      });
+    }
+
+    const deletedUrls = gateway.calls.filter((c) => c.method === 'DELETE').map((c) => c.url);
+    expect(deletedUrls).toEqual(cases.map((c) => `https://gateway.example.test/v1/apps/orgs/${ORG}/agents/${c.agentId}`));
   });
 
   it('refuses an org reference that could change the path, and a name that is empty, too long or has control characters', async () => {

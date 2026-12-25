@@ -8,6 +8,23 @@ export const EXTERNAL_AGENT_IDEMPOTENCY_KEY_RE = /^[A-Za-z0-9._:-]{1,128}$/;
 export const COWORKER_ENTITLEMENT_STATUSES = ['active', 'disabled', 'suspended'] as const;
 export type CoworkerEntitlementStatus = (typeof COWORKER_ENTITLEMENT_STATUSES)[number];
 
+export const PROVISIONABLE_COWORKER_ROLE_MAP = {
+  gm: 'vy',
+  finance: 'ly',
+  sales: 'dy',
+  marketing: 'uy',
+} as const;
+
+export type ProvisionableCoworkerKey = keyof typeof PROVISIONABLE_COWORKER_ROLE_MAP;
+export type GatewayProvisionRole = (typeof PROVISIONABLE_COWORKER_ROLE_MAP)[ProvisionableCoworkerKey];
+
+export function gatewayRoleForCoworkerKey(coworkerKey: string): GatewayProvisionRole | null {
+  if (Object.hasOwn(PROVISIONABLE_COWORKER_ROLE_MAP, coworkerKey)) {
+    return PROVISIONABLE_COWORKER_ROLE_MAP[coworkerKey as ProvisionableCoworkerKey];
+  }
+  return null;
+}
+
 export interface ExternalAgentScope {
   grantId: string;
   memberId?: string | undefined;
@@ -160,6 +177,7 @@ export interface SetEntitlementInput {
   orgId: string;
   coworkerKey: string;
   status: CoworkerEntitlementStatus;
+  displayName?: string | undefined;
   externalAgentId?: string | undefined;
   externalGrantId?: string | undefined;
   signal?: AbortSignal | undefined;
@@ -176,6 +194,7 @@ export interface SetEntitlementResult {
 export interface AgentProvisioningPort {
   provisionOrgDefault(input: ProvisionOrgDefaultInput): Promise<ProvisionOrgDefaultResult>;
   setEntitlement(input: SetEntitlementInput): Promise<SetEntitlementResult>;
+  close?(): Promise<void> | void;
 }
 
 export class ExternalAgentNotConfiguredError extends Error {
@@ -258,6 +277,7 @@ export const NOOP_AGENT_PROVISIONING_PORT: AgentProvisioningPort = {
   async setEntitlement(): Promise<SetEntitlementResult> {
     throw new ExternalAgentNotConfiguredError();
   },
+  close(): void {},
 };
 
 export const EXTERNAL_CONNECTOR_STATUSES = ['connected', 'disconnected', 'expired', 'error'] as const;

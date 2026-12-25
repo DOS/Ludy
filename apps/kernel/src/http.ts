@@ -779,11 +779,14 @@ import { opsAlert } from './ops-alert.ts';
 import { shortLinkTarget, SHORT_LINK_HITS_PER_MINUTE } from './short-link.ts';
 import { ORG_SLUG, attachmentDisposition } from './attachment.ts';
 import {
+  createAgentProvisioningHttpClient,
   createExternalAgentConnectorsHttpClient,
   createExternalAgentHttpClient,
+  NOOP_AGENT_PROVISIONING_PORT,
   NOOP_EXTERNAL_AGENT_CHAT_PORT,
   NOOP_EXTERNAL_AGENT_CONNECTORS_PORT,
   withAiScope,
+  type AgentProvisioningPort,
   type AiMeter,
   type ExternalAgentChatPort,
   type ExternalAgentConnectorsPort,
@@ -1321,6 +1324,8 @@ export interface HttpDeps {
   socialListeningNow?: () => number;
   // External AI coworker chat gateway port (#5682); defaults to NOOP_EXTERNAL_AGENT_CHAT_PORT when AGENT_GATEWAY_URL is unset.
   externalAgentChat?: ExternalAgentChatPort | null;
+  // External AI coworker provisioning gateway port (#7289); defaults to NOOP_AGENT_PROVISIONING_PORT when AGENT_GATEWAY_URL is unset.
+  agentProvisioning?: AgentProvisioningPort | null;
   // External AI agent connectors bridge port (#11756); defaults to NOOP_EXTERNAL_AGENT_CONNECTORS_PORT when AGENT_GATEWAY_URL is unset.
   externalAgentConnectors?: ExternalAgentConnectorsPort | null;
   coworkerChatConcurrency?: ConcurrencyLimiter;
@@ -2127,6 +2132,12 @@ export function createHttpApp(deps: HttpDeps) {
       mcpEnabled: deps.oauth !== undefined,
       // External Agent Gateway (DOS Claw) is configured (AGENT_GATEWAY_URL, #5682, #11756); false in standalone self-host mode.
       externalAgentEnabled: Boolean(config.externalAgentGateway),
+      // Automatic coworker provisioning via the External Agent Gateway (#7289); false in standalone self-host mode.
+      externalAgentProvisioning:
+        Boolean(config.externalAgentGateway) ||
+        (deps.agentProvisioning !== undefined &&
+          deps.agentProvisioning !== null &&
+          deps.agentProvisioning !== NOOP_AGENT_PROVISIONING_PORT),
       // presigned: the app uploads to a staging key and downloads from the bucket (plan §7.6); direct: through the kernel.
       uploads: store.direct ? 'presigned' : 'direct',
       // Active Social video upload ceiling in bytes (#414; up to 500 MiB, configurable via SOCIAL_VIDEO_MAX_BYTES).
@@ -10441,10 +10452,14 @@ export function createHttpApp(deps: HttpDeps) {
   const externalAgentChat =
     deps.externalAgentChat ??
     (config.externalAgentGateway ? createExternalAgentHttpClient(config.externalAgentGateway) : NOOP_EXTERNAL_AGENT_CHAT_PORT);
+  const agentProvisioning =
+    deps.agentProvisioning ??
+    (config.externalAgentGateway ? createAgentProvisioningHttpClient(config.externalAgentGateway) : NOOP_AGENT_PROVISIONING_PORT);
   mountCoworkerChatRoutes(app, {
     config,
     runtime,
     externalAgentChat,
+    agentProvisioning,
     aiMeter: deps.aiMeter,
     turnSlots: deps.coworkerChatConcurrency,
     problem,
