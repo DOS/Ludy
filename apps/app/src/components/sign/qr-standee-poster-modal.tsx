@@ -707,14 +707,14 @@ export function QrStandeePosterModal({
 
               <div className="space-y-2.5 p-3.5">
                 <p
-                  className="text-xs font-bold tracking-wide text-foreground"
+                  className="text-xs font-bold tracking-wide text-foreground [overflow-wrap:anywhere]"
                   data-testid="qr-standee-preview-company"
                 >
                   {displayCompany}
                 </p>
 
                 <p
-                  className="line-clamp-2 text-sm font-bold text-foreground"
+                  className="line-clamp-2 text-sm font-bold text-foreground [overflow-wrap:anywhere]"
                   data-testid="qr-standee-preview-title"
                 >
                   {documentTitle}
@@ -770,7 +770,10 @@ export function QrStandeePosterModal({
                   </p>
                 )}
                 {deskNote.trim() ? (
-                  <p className="text-xs text-muted-foreground" data-testid="qr-standee-preview-note">
+                  <p
+                    className="text-xs text-muted-foreground [overflow-wrap:anywhere]"
+                    data-testid="qr-standee-preview-note"
+                  >
                     {deskNote.trim()}
                   </p>
                 ) : null}

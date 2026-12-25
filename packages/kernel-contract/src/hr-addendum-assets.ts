@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Contract addendum, career timeline, and asset handover schemas (#4528 Stage 6C).
 import { z } from 'zod';
+import { HR_JOB_PAY_CHANGE_STATUSES } from './hr-stage43.ts';
 import { zId, zLocalDate } from './schemas.ts';
 
 export const HR_ADDENDUM_STATUSES = ['draft', 'issued', 'voided'] as const;
@@ -76,6 +77,8 @@ export const zHrAddendumView = z.object({
   esignStatus: z.enum(HR_ADDENDUM_ESIGN_STATUSES).nullable(),
   syncedEmploymentId: zId.nullable(),
   syncedAt: z.string().nullable(),
+  linkedChangeStatus: z.enum(HR_JOB_PAY_CHANGE_STATUSES).nullable().optional(),
+  linkedChangeHasPay: z.boolean().nullable().optional(),
   createdBy: zId.nullable(),
   createdAt: z.string(),
   updatedAt: z.string(),
