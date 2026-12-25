@@ -1915,8 +1915,16 @@ function renderDetectedMeeting(
     section.classList.toggle('hidden', true);
     if (elements.detectedDetail) elements.detectedDetail.textContent = '';
     if (hadFocusInside) {
-      const fallback = elements.primaryBox.querySelector?.('button:not(:disabled)') as HTMLElement | null | undefined;
-      if (fallback && typeof fallback.focus === 'function') fallback.focus();
+      const fallback = safeRead(
+        () => elements.primaryBox.querySelector?.('button:not(:disabled)') as HTMLElement | null | undefined,
+        null,
+      );
+      if (fallback && typeof fallback.focus === 'function') {
+        safeRead(() => {
+          fallback.focus();
+          return true;
+        }, false);
+      }
     }
     return nextKey;
   }
@@ -2030,6 +2038,7 @@ export function createHomeApplier(
         (elements.statusSection as HTMLElement).classList.toggle('hidden', statusLines.length === 0);
       }
     }
+    prevPrimaryKey = renderButtons(elements.primaryBox, state.primaryActions, callbacks.onAction, prevPrimaryKey, doc);
     prevDetectedKey = renderDetectedMeeting(
       elements,
       state.detectedMeeting ?? null,
@@ -2037,7 +2046,6 @@ export function createHomeApplier(
       prevDetectedKey,
       doc,
     );
-    prevPrimaryKey = renderButtons(elements.primaryBox, state.primaryActions, callbacks.onAction, prevPrimaryKey, doc);
     prevUpcoming = renderUpcoming(
       elements,
       state,

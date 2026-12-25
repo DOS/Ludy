@@ -251,8 +251,8 @@ describe('capture controller live quick notes, pill height, and stop flush (#882
           noteCalls += 1;
           const body = JSON.parse(String(init?.body ?? '{}')) as { json: { elapsedSeconds: number; text?: string } };
           requestOrder.push(`notesAppend:${body.json.elapsedSeconds}:${body.json.text ?? 'bookmark'}`);
-          // Fail the quick note's initial attempts transiently so it stays deferred until stopCapture's pre-upload flush.
-          if (body.json.text === 'SECRET_PRICE_NOTE' && noteCalls <= 5) {
+          // Fail the quick note's initial attempts (1 bookmark + 1 pricing marker + 4 attempts = 6 calls) so it stays deferred until stopCapture's pre-upload flush.
+          if (body.json.text === 'SECRET_PRICE_NOTE' && noteCalls <= 6) {
             return json(503, { code: 'UNAVAILABLE', message: 'Temporary outage' });
           }
           return json(200, { json: { meetingId: MEETING_ID, saved: true, updatedAt: '2026-12-14T16:32:00.000Z' } });
