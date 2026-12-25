@@ -349,7 +349,10 @@ export function ProjectsPulseView(props: ProjectsPulseViewProps) {
           </View>
         </Pressable>
 
-        {onOpenTimeLog || onOpenProofs || onOpenSiteLogs || onOpenMaterialReceipts ? (
+        {onOpenTimeLog ||
+        onOpenProofs ||
+        onOpenSiteLogs ||
+        (onOpenMaterialReceipts && project.canManage) ? (
           <View style={styles.actionsRow}>
             {onOpenTimeLog ? (
               <SecondaryButton
@@ -363,7 +366,7 @@ export function ProjectsPulseView(props: ProjectsPulseViewProps) {
                 }
               />
             ) : null}
-            {onOpenMaterialReceipts ? (
+            {onOpenMaterialReceipts && project.canManage ? (
               <SecondaryButton
                 label={t('teamwork.materials.trigger')}
                 accessibilityLabel={t('teamwork.materials.triggerA11y', { name: project.name })}
@@ -799,7 +802,7 @@ export function ProjectsPulseView(props: ProjectsPulseViewProps) {
           (onOpenSnagsWarranty && headerName) ||
           (onOpenBoq && headerName && headerCanManage) ||
           (onOpenSubcontracts && headerName && headerCanManage) ||
-          (onOpenMaterialReceipts && headerName) ||
+          (onOpenMaterialReceipts && headerName && headerCanManage) ||
           (onOpenProofs && headerName) ||
           (onOpenSiteLogs && headerName) ||
           renderHeaderActionSlot ? (
@@ -878,7 +881,7 @@ export function ProjectsPulseView(props: ProjectsPulseViewProps) {
                   }
                 />
               ) : null}
-              {onOpenMaterialReceipts && headerName ? (
+              {onOpenMaterialReceipts && headerName && headerCanManage ? (
                 <SecondaryButton
                   label={t('teamwork.materials.trigger')}
                   accessibilityLabel={t('teamwork.materials.triggerA11y', {

@@ -57,12 +57,7 @@ export type MaterialReceiptApplyProposalApiResult = Awaited<
 
 export type MaterialReceiptItem = MaterialReceiptListApiResult['items'][number];
 export type MaterialReceiptSummary = MaterialReceiptListApiResult['summary'];
-export type MaterialReceiptBoqVarianceItem = MaterialReceiptSummary['boqBreakdown'][number];
 export type MaterialReceiptListCursor = NonNullable<MaterialReceiptListApiResult['nextCursor']>;
-export type MaterialReceiptBudgetLineBrief = NonNullable<
-  MaterialReceiptDetailApiResult['budgetLine']
->;
-export type MaterialReceiptSiteLogBrief = NonNullable<MaterialReceiptDetailApiResult['siteLog']>;
 export type MaterialReceiptStatus = MaterialReceiptItem['status'];
 export type MaterialReceiptEditableStatus = 'draft' | 'submitted';
 export type MaterialReceiptCurrency = MaterialReceiptItem['currency'];
@@ -2224,8 +2219,10 @@ export async function flushMaterialReceiptsQueue(
 
       // Re-read the freshest item from storage right before sending so concurrently discarded or
       // edited items are respected and never overwritten.
-      let claimedItem: QueuedMaterialReceiptItem | null = null;
-      let syncingUpdatedAt = 0;
+      const claimBox: { item: QueuedMaterialReceiptItem | null; syncingUpdatedAt: number } = {
+        item: null,
+        syncingUpdatedAt: 0,
+      };
       const claimRes = await queue.update(
         scope,
         (curr) => {
@@ -2269,14 +2266,14 @@ export async function flushMaterialReceiptsQueue(
               return { items: curr, write: false };
             }
           }
-          syncingUpdatedAt = claimNow;
+          claimBox.syncingUpdatedAt = claimNow;
           const updatedEntry: QueuedMaterialReceiptItem = {
             ...target,
             syncStatus: 'syncing',
-            firstSentAt: target.firstSentAt ?? syncingUpdatedAt,
-            updatedAt: syncingUpdatedAt,
+            firstSentAt: target.firstSentAt ?? claimNow,
+            updatedAt: claimNow,
           };
-          claimedItem = updatedEntry;
+          claimBox.item = updatedEntry;
           return {
             items: curr.map((entry) => (entry.id === itemId ? updatedEntry : entry)),
             write: true,
@@ -2285,7 +2282,8 @@ export async function flushMaterialReceiptsQueue(
         guard,
       );
       items = claimRes.items;
-      const item: QueuedMaterialReceiptItem | null = claimedItem;
+      const item = claimBox.item;
+      const syncingUpdatedAt = claimBox.syncingUpdatedAt;
       if (!claimRes.saved || !item) {
         continue;
       }

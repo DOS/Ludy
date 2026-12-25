@@ -2232,7 +2232,7 @@ describe('click-only @Vy compliance, no post-delete get, runtime/account wipe, a
     expect(sheetSrc).toContain('listFenceRef.current.invalidate()');
   });
 
-  it('exposes material receipts entry points to both members and managers (clean read-only view)', () => {
+  it('gates material receipts entry points and API calls on manager permissions to match server assertCanManage', () => {
     const pulseSrc = readFileSync(
       join(SRC_ROOT, 'screens/teamwork/ProjectsPulseView.tsx'),
       'utf8',
@@ -2241,9 +2241,15 @@ describe('click-only @Vy compliance, no post-delete get, runtime/account wipe, a
       join(SRC_ROOT, 'screens/teamwork/TeamworkWorkspaceScreen.tsx'),
       'utf8',
     );
-    expect(pulseSrc).toContain('onOpenMaterialReceipts');
+    const sheetSrc = readFileSync(
+      join(SRC_ROOT, 'screens/teamwork/ProjectMaterialReceiptsSheet.tsx'),
+      'utf8',
+    );
+    expect(pulseSrc).toContain('onOpenMaterialReceipts && project.canManage');
+    expect(pulseSrc).toContain('onOpenMaterialReceipts && headerName && headerCanManage');
     expect(screenSrc).toContain('<ProjectMaterialReceiptsSheet');
-    expect(screenSrc).not.toContain('materialReceiptsTarget && materialReceiptsTarget.canManage');
+    expect(sheetSrc).toContain('if (!canManage)');
+    expect(sheetSrc).toContain('if (isOfflineOrReadOnly || !canMutate) return;');
   });
 
   it('enforces mobile hygiene (SPDX, zero console.*, zero hardcoded UUIDs, zero em dashes, zero float money parsing)', () => {

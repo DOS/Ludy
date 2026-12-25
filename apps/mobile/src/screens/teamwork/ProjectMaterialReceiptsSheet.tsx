@@ -229,11 +229,11 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
   const [nextCursor, setNextCursor] = useState<MaterialReceiptListCursor | null>(null);
   const [summary, setSummary] = useState<MaterialReceiptSummary | null>(null);
   const [serverCanManage, setServerCanManage] = useState<boolean>(canManage);
-  const [accessRestricted, setAccessRestricted] = useState<boolean>(false);
+  const [accessRestricted, setAccessRestricted] = useState<boolean>(!canManage);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [selectedDetail, setSelectedDetail] = useState<MaterialReceiptDetailApiResult | null>(null);
 
-  const [loadingList, setLoadingList] = useState<boolean>(!isOfflineOrReadOnly);
+  const [loadingList, setLoadingList] = useState<boolean>(!isOfflineOrReadOnly && canManage);
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [loadingMore, setLoadingMore] = useState<boolean>(false);
   const [loadingDetail, setLoadingDetail] = useState<boolean>(false);
@@ -348,6 +348,7 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
 
   useEffect(() => {
     setServerCanManage(canManage);
+    setAccessRestricted(!canManage);
   }, [canManage]);
 
   // Reset all project-scoped state when projectId or scopeKey changes (request fencing)
@@ -362,7 +363,7 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
     setItems([]);
     setNextCursor(null);
     setSummary(null);
-    setAccessRestricted(false);
+    setAccessRestricted(!canManage);
     setSelectedId(null);
     setSelectedDetail(null);
     setLoadingList(false);
@@ -419,6 +420,15 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
   // Load list + summary
   const loadList = useCallback(
     async (opts?: { isRefresh?: boolean }) => {
+      if (!canManage) {
+        if (canStillApply()) {
+          setAccessRestricted(true);
+          setServerCanManage(false);
+          setLoadingList(false);
+          setRefreshing(false);
+        }
+        return;
+      }
       if (isOfflineOrReadOnly) {
         if (canStillApply()) {
           setLoadingList(false);
@@ -478,6 +488,7 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
       }
     },
     [
+      canManage,
       isOfflineOrReadOnly,
       scopeKey,
       statusFilter,
@@ -494,9 +505,9 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
     void loadList();
   }, [loadList, refreshToken]);
 
-  // Load picker options (BOQ budget lines + Daily Site Logs) when online
+  // Load picker options (BOQ budget lines + Daily Site Logs) only when mutations are allowed
   const loadPickers = useCallback(async () => {
-    if (isOfflineOrReadOnly) return;
+    if (isOfflineOrReadOnly || !canMutate) return;
     const token = pickerFenceRef.current.next(`${scopeKey}|pickers`, projectId);
     const [boqRes, logsRes] = await Promise.all([
       loadMaterialBoqLinesOnServer({ client, projectId }),
@@ -508,7 +519,7 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
       setLoadedProjectCurrency(boqRes.projectCurrency);
     }
     setSiteLogs(logsRes);
-  }, [isOfflineOrReadOnly, scopeKey, projectId, client, canStillApply]);
+  }, [isOfflineOrReadOnly, canMutate, scopeKey, projectId, client, canStillApply]);
 
   useEffect(() => {
     void loadPickers();
@@ -516,7 +527,7 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
 
   // Load Daily Site Logs matching deliveryDate while form is open
   useEffect(() => {
-    if (!formOpen || isOfflineOrReadOnly || !isValidLocalDateString(formDeliveryDate)) {
+    if (!formOpen || !canMutate || isOfflineOrReadOnly || !isValidLocalDateString(formDeliveryDate)) {
       setDatedSiteLogs([]);
       return;
     }
@@ -534,7 +545,7 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
     return () => {
       cancelled = true;
     };
-  }, [formOpen, isOfflineOrReadOnly, formDeliveryDate, client, projectId, canStillApply]);
+  }, [formOpen, canMutate, isOfflineOrReadOnly, formDeliveryDate, client, projectId, canStillApply]);
 
   const mergedSiteLogs = useMemo(() => {
     const out: MaterialReceiptSiteLogPickerItem[] = [];
