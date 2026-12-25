@@ -1772,7 +1772,12 @@ export const salesOrderConfirm = defineCommand({
       .execute();
 
     ctx.audit({ orderId: order.id, dealId: order.deal_id, partyId: order.party_id, landingPageId: order.landing_page_id });
-    await ctx.activity('kernel.party', order.party_id, 'order.confirmed', 'Xác nhận đơn hàng tự đặt từ trang đích');
+    await ctx.activity(
+      'kernel.party',
+      order.party_id,
+      'order.confirmed',
+      order.landing_page_id ? 'Xác nhận đơn hàng tự đặt từ trang đích' : 'Xác nhận đơn hàng',
+    );
     await recomputePartyLoyaltyInTrx(ctx, order.party_id, { userId, newOrderId: order.id });
     await ctx.emit(ORDER_ZNS_AUTO_TRIGGER_EVENT, { orderId: order.id, noticeType: 'order_confirmed' });
 

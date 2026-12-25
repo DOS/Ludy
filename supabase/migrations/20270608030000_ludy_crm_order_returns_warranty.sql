@@ -500,6 +500,13 @@ BEGIN
       AND (
         c.status IN ('approved_exchange', 'approved_credit', 'approved_refund_pending')
         OR (c.status = 'closed' AND c.final_decision IN ('approved_exchange', 'approved_credit', 'approved_refund_pending'))
+        OR (
+          c.replacement_order_id IS NOT NULL
+          AND EXISTS (
+            SELECT 1 FROM ludy_crm.sales_order ro
+            WHERE ro.org_id = c.org_id AND ro.id = c.replacement_order_id AND ro.status <> 'cancelled'
+          )
+        )
       );
   END IF;
   IF p_quantity > v_delivered_qty THEN
@@ -816,6 +823,13 @@ BEGIN
       AND (
         c.status IN ('approved_exchange', 'approved_credit', 'approved_refund_pending')
         OR (c.status = 'closed' AND c.final_decision IN ('approved_exchange', 'approved_credit', 'approved_refund_pending'))
+        OR (
+          c.replacement_order_id IS NOT NULL
+          AND EXISTS (
+            SELECT 1 FROM ludy_crm.sales_order ro
+            WHERE ro.org_id = c.org_id AND ro.id = c.replacement_order_id AND ro.status <> 'cancelled'
+          )
+        )
       );
   END IF;
   IF p_quantity > v_delivered_qty THEN

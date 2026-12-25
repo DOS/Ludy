@@ -3815,7 +3815,7 @@ export function createHttpApp(deps: HttpDeps) {
         return next();
       },
       bodyLimit({
-        maxSize: 4 * 1024,
+        maxSize: 8 * 1024,
         onError: (c) => c.json({ code: 'PAYLOAD_TOO_LARGE', message: 'Nội dung yêu cầu vượt quá giới hạn cho phép' }, 413),
       }),
       async (c) => {
@@ -3972,7 +3972,7 @@ export function createHttpApp(deps: HttpDeps) {
         return next();
       },
       bodyLimit({
-        maxSize: 4 * 1024,
+        maxSize: 8 * 1024,
         onError: (c) => c.json({ code: 'PAYLOAD_TOO_LARGE', message: 'Nội dung yêu cầu vượt quá giới hạn cho phép' }, 413),
       }),
       async (c) => {

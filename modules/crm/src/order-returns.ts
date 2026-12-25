@@ -486,6 +486,13 @@ export const orderReturnClaimCreate = defineCommand({
           AND (
             c.status IN ('approved_exchange', 'approved_credit', 'approved_refund_pending')
             OR (c.status = 'closed' AND c.final_decision IN ('approved_exchange', 'approved_credit', 'approved_refund_pending'))
+            OR (
+              c.replacement_order_id IS NOT NULL
+              AND EXISTS (
+                SELECT 1 FROM ludy_crm.sales_order ro
+                WHERE ro.org_id = c.org_id AND ro.id = c.replacement_order_id AND ro.status <> 'cancelled'
+              )
+            )
           )`.execute(ctx.trx);
       availableQty = deliveredQty.minus(money(priorRows[0]?.prior_qty ?? '0'));
     }
@@ -644,6 +651,13 @@ export const orderReturnClaimDecide = defineCommand({
               AND (
                 c.status IN ('approved_exchange', 'approved_credit', 'approved_refund_pending')
                 OR (c.status = 'closed' AND c.final_decision IN ('approved_exchange', 'approved_credit', 'approved_refund_pending'))
+                OR (
+                  c.replacement_order_id IS NOT NULL
+                  AND EXISTS (
+                    SELECT 1 FROM ludy_crm.sales_order ro
+                    WHERE ro.org_id = c.org_id AND ro.id = c.replacement_order_id AND ro.status <> 'cancelled'
+                  )
+                )
               )
           ) AS other_approved_qty`.execute(ctx.trx);
       const deliveredQty = money(qtyRows[0]?.delivered_qty ?? '0');
@@ -788,6 +802,41 @@ export const orderReturnClaimCreateReplacementDraft = defineCommand({
   handler: async (ctx, input): Promise<OrderReturnClaimReplacementCreated> => {
     const userId = requireHumanUser(ctx);
 
+    // Lock original sales_order before order_return_claim (matching create/decide lock order) to prevent
+    // deadlocks while checking cumulative compensated quantity across exchanges, refunds, and active replacements.
+    const claimRef = await ctx.trx
+      .selectFrom('ludy_crm.order_return_claim')
+      .select(['sales_order_id', 'line_no'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.claimId)
+      .executeTakeFirst();
+    if (!claimRef) {
+      throw new DomainError('ORDER_RETURN_CLAIM_NOT_FOUND', 404, 'Không tìm thấy yêu cầu đổi trả / bảo hành này');
+    }
+
+    const origOrder = await ctx.trx
+      .selectFrom('ludy_crm.sales_order')
+      .select([
+        'id',
+        'number',
+        'deal_id',
+        'party_id',
+        'issuer_entity_id',
+        'currency',
+        'buyer_name',
+        'buyer_tax_code',
+        'buyer_address',
+        'buyer_email',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', claimRef.sales_order_id)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!origOrder) {
+      throw new DomainError('SALES_ORDER_NOT_FOUND', 404, 'Không tìm thấy đơn hàng gốc');
+    }
+    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`crm.order_return_claim:${ctx.orgId}:${claimRef.sales_order_id}:${claimRef.line_no}`}, 0))`.execute(ctx.trx);
+
     const claim = await ctx.trx
       .selectFrom('ludy_crm.order_return_claim')
       .select([
@@ -824,6 +873,53 @@ export const orderReturnClaimCreateReplacementDraft = defineCommand({
       if (existingReplacement && existingReplacement.status !== 'cancelled') {
         throw new DomainError('REPLACEMENT_ORDER_ALREADY_CREATED', 409, 'Yêu cầu này đã có đơn đổi / bảo hành nháp');
       }
+    }
+
+    const { rows: qtyRows } = await sql<{ delivered_qty: string; other_compensated_qty: string }>`
+      SELECT
+        (
+          SELECT COALESCE(pg_catalog.sum(d.quantity), 0)::text
+          FROM ludy_crm.sales_order_delivery d
+          WHERE d.org_id = ${ctx.orgId}::uuid
+            AND d.order_id = ${claim.sales_order_id}::uuid
+            AND d.line_no = ${claim.line_no}
+            AND d.kind = 'delivery'
+            AND NOT EXISTS (
+              SELECT 1 FROM ludy_crm.sales_order_delivery r
+              WHERE r.org_id = d.org_id AND r.reverses_id = d.id AND r.kind = 'reversal'
+            )
+        ) AS delivered_qty,
+        (
+          SELECT COALESCE(pg_catalog.sum(c.quantity), 0)::text
+          FROM ludy_crm.order_return_claim c
+          WHERE c.org_id = ${ctx.orgId}::uuid
+            AND c.sales_order_id = ${claim.sales_order_id}::uuid
+            AND c.line_no = ${claim.line_no}
+            AND c.id <> ${claim.id}::uuid
+            AND c.erased_at IS NULL
+            AND (
+              c.status IN ('approved_exchange', 'approved_credit', 'approved_refund_pending')
+              OR (c.status = 'closed' AND c.final_decision IN ('approved_exchange', 'approved_credit', 'approved_refund_pending'))
+              OR (
+                c.replacement_order_id IS NOT NULL
+                AND EXISTS (
+                  SELECT 1 FROM ludy_crm.sales_order ro
+                  WHERE ro.org_id = c.org_id AND ro.id = c.replacement_order_id AND ro.status <> 'cancelled'
+                )
+              )
+            )
+        ) AS other_compensated_qty`.execute(ctx.trx);
+    const deliveredQty = money(qtyRows[0]?.delivered_qty ?? '0');
+    const otherCompensatedQty = money(qtyRows[0]?.other_compensated_qty ?? '0');
+    if (otherCompensatedQty.plus(money(claim.quantity)).greaterThan(deliveredQty)) {
+      throw new DomainError(
+        'CLAIM_QUANTITY_EXCEEDS_DELIVERED',
+        422,
+        'Tổng số lượng đổi trả / thay thế vượt quá số lượng đã giao của dòng hàng này',
+      );
+    }
+
+    if (claim.replacement_order_id !== null) {
       // Clear the cancelled replacement link before inserting the new order so sales_order_insert
       // RLS sees replacement_order_id IS NULL without querying sales_order recursively.
       await ctx.trx
@@ -832,27 +928,6 @@ export const orderReturnClaimCreateReplacementDraft = defineCommand({
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', claim.id)
         .execute();
-    }
-
-    const origOrder = await ctx.trx
-      .selectFrom('ludy_crm.sales_order')
-      .select([
-        'id',
-        'number',
-        'deal_id',
-        'party_id',
-        'issuer_entity_id',
-        'currency',
-        'buyer_name',
-        'buyer_tax_code',
-        'buyer_address',
-        'buyer_email',
-      ])
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', claim.sales_order_id)
-      .executeTakeFirst();
-    if (!origOrder) {
-      throw new DomainError('SALES_ORDER_NOT_FOUND', 404, 'Không tìm thấy đơn hàng gốc');
     }
 
     const origLine = await ctx.trx

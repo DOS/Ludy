@@ -391,11 +391,67 @@ suite('Sales Order Returns, Exchanges & Warranty Claims product flows (#12631)',
       rt.execute('crm.order_return_claim.decide', { claimId: claimCapA.id, status: 'approved_credit' }, { actor: asUser(member), orgId }),
     ).rejects.toMatchObject({ code: 'CLAIM_QUANTITY_EXCEEDS_DELIVERED' });
 
-    // Sequence B: after warranty claim B is approved for refund, creating a new return claim for the same 1 unit is refused.
+    // Sequence B: after warranty claim B is approved for refund, creating a new return claim for the same 1 unit is refused,
+    // and creating a warranty replacement draft on a new warranty claim for the already-refunded unit is also refused.
     await expect(
       rt.execute(
         'crm.order_return_claim.create',
         { salesOrderId: orderCap.id, lineNo: 1, claimType: 'return', quantity: '1', reason: 'Second refund attempt' },
+        { actor: asUser(member), orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'CLAIM_QUANTITY_EXCEEDS_DELIVERED' });
+
+    const claimCapWarranty = await rt.execute<OrderReturnClaimItem>(
+      'crm.order_return_claim.create',
+      { salesOrderId: orderCap.id, lineNo: 1, claimType: 'warranty', quantity: '1', reason: 'Warranty after refund' },
+      { actor: asUser(member), orgId },
+    );
+    await rt.execute(
+      'crm.order_return_claim.decide',
+      { claimId: claimCapWarranty.id, status: 'warranty_repair' },
+      { actor: asUser(member), orgId },
+    );
+    await expect(
+      rt.execute(
+        'crm.order_return_claim.create_replacement_draft',
+        { claimId: claimCapWarranty.id },
+        { actor: asUser(member), orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'CLAIM_QUANTITY_EXCEEDS_DELIVERED' });
+
+    // Sequence C: exchange with an active replacement order switched to warranty_repair still counts against delivered quantity.
+    const orderCapSwap = await rt.execute<SalesOrder>(
+      'crm.sales_order.create_direct',
+      {
+        partyId,
+        currency: 'VND',
+        lines: [
+          {
+            kind: 'item',
+            description: 'Binh giu nhiet 2L',
+            unit: 'cai',
+            quantity: '1',
+            unitPrice: '350000',
+            vatRate: '10%',
+            warrantyMonths: 6,
+          },
+        ],
+      },
+      { actor: asUser(member), orgId },
+    );
+    await rt.execute('crm.sales_order.deliver', { orderId: orderCapSwap.id, lineNo: 1, quantity: '1' }, { actor: asUser(member), orgId });
+    const claimSwap1 = await rt.execute<OrderReturnClaimItem>(
+      'crm.order_return_claim.create',
+      { salesOrderId: orderCapSwap.id, lineNo: 1, claimType: 'exchange', quantity: '1', reason: 'Exchange first' },
+      { actor: asUser(member), orgId },
+    );
+    await rt.execute('crm.order_return_claim.decide', { claimId: claimSwap1.id, status: 'approved_exchange' }, { actor: asUser(member), orgId });
+    await rt.execute('crm.order_return_claim.create_replacement_draft', { claimId: claimSwap1.id }, { actor: asUser(member), orgId });
+    await rt.execute('crm.order_return_claim.decide', { claimId: claimSwap1.id, status: 'warranty_repair' }, { actor: asUser(member), orgId });
+    await expect(
+      rt.execute(
+        'crm.order_return_claim.create',
+        { salesOrderId: orderCapSwap.id, lineNo: 1, claimType: 'return', quantity: '1', reason: 'Double compensation via switch' },
         { actor: asUser(member), orgId },
       ),
     ).rejects.toMatchObject({ code: 'CLAIM_QUANTITY_EXCEEDS_DELIVERED' });
