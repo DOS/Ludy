@@ -67596,6 +67596,7 @@ export const vi = {
       missingMstWarning: 'Có {count} hợp đồng chưa ghi nhận mã số thuế (MST) đối tác:',
       missingMstMore: 'Và {count} hợp đồng khác thiếu MST trong bản kê A4.',
       uncheckedMstNotice: 'Có {count} hợp đồng chưa kiểm tra được MST người ký do lỗi tải dữ liệu.',
+      orgMstUnknownNotice: 'Hãy cập nhật MST doanh nghiệp trong Cài đặt hoặc tải lại để xác nhận MST đối tác.',
       printOpenedToast: 'Đã mở bản kê chứng từ kế toán quý A4 để in.',
       printFallbackToast: 'Đã tải tệp HTML bản kê quý A4 để mở và in.',
       printMissingMstToast: 'Đã mở bản kê A4, nhưng còn {count} hợp đồng thiếu MST.',
@@ -67610,6 +67611,7 @@ export const vi = {
       valuesLoadingHint: 'Đang tải giá trị hợp đồng để tổng hợp theo loại tiền...',
       valuesErrorNotice: 'Không tải được giá trị hợp đồng; tổng theo loại tiền hiện chưa có.',
       valuesPartialNotice: 'Tổng giá trị một phần: chỉ tải tối đa 100 hồ sơ nghĩa vụ; tổng tiền có thể thiếu.',
+      valuesPartialEmptyHint: 'Không thấy giá trị hợp đồng trong 100 hồ sơ đã tải; tổng tiền có thể chưa đầy đủ.',
       excludedHrNotice: 'Đã loại trừ {count} hợp đồng nhân sự bảo mật khỏi tổng giá trị và cảnh báo MST.',
     },
     batchReminder: {

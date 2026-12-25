@@ -85,6 +85,7 @@ export interface QuarterlyPackSummary {
   readonly missingMstCount: number;
   readonly uncheckedMstCount: number;
   readonly excludedHrCount: number;
+  readonly orgTaxCodeUnknown: boolean;
   readonly missingMstRows: readonly QuarterlyPackRow[];
   readonly uncheckedMstRows: readonly QuarterlyPackRow[];
   readonly currencyTotals: readonly QuarterlyPackCurrencyTotal[];
@@ -108,6 +109,7 @@ export interface BuildQuarterlyPackInput {
   readonly mstByEnvelopeId?: Readonly<Record<string, string | null | undefined>> | undefined;
   readonly uncheckedMstIds?: readonly string[] | undefined;
   readonly orgTaxCode?: string | null | undefined;
+  readonly orgTaxCodeUnknown?: boolean | undefined;
   readonly includeHrContracts?: boolean | undefined;
 }
 
@@ -122,7 +124,7 @@ export interface BuildQuarterlyPackHtmlInput {
 
 const STRICT_DECIMAL_RE = /^[+-]?\d+(?:\.\d+)?$/;
 const ISO_CURRENCY_RE = /^[A-Z]{3}$/;
-const LABELED_MST_RE = /(?:mst|ma\s+so\s+thue|tax\s*code)\s*[:#-]?\s*(\d(?:[\s.-]{0,3}\d){9,12})(?!\d)/gi;
+const LABELED_MST_RE = /(?:mst|ma\s+so\s+thue|tax\s*code)\s*[:#-]?\s*(\d(?:[\s.-]?\d){9}(?:\s?[-.]\s?\d{3})?)(?!\d)/gi;
 export const QUARTERLY_PACK_MST_CONCURRENCY = 4;
 const MST_RATE_LIMIT_MAX_RETRIES = 2;
 
@@ -406,6 +408,7 @@ export async function fetchQuarterEnvelopeMsts(
     readonly orgTaxCode?: string | null | undefined;
     readonly concurrency?: number | undefined;
     readonly sleep?: ((ms: number) => Promise<void>) | undefined;
+    readonly signal?: AbortSignal | undefined;
   },
 ): Promise<{
   readonly mstByEnvelopeId: Record<string, string | null>;
@@ -414,6 +417,7 @@ export async function fetchQuarterEnvelopeMsts(
   const concurrency = Math.max(1, options?.concurrency ?? QUARTERLY_PACK_MST_CONCURRENCY);
   const sleepFn =
     options?.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const signal = options?.signal;
   const mstByEnvelopeId: Record<string, string | null> = {};
   const failedEnvelopeIds: string[] = [];
 
@@ -421,6 +425,7 @@ export async function fetchQuarterEnvelopeMsts(
     id: string,
   ): Promise<{ readonly id: string; readonly ok: true; readonly mst: string | null } | { readonly id: string; readonly ok: false }> => {
     for (let attempt = 0; attempt <= MST_RATE_LIMIT_MAX_RETRIES; attempt += 1) {
+      if (signal?.aborted) return { id, ok: false };
       try {
         const detail = await loadEnvelope(id);
         return {
@@ -429,6 +434,7 @@ export async function fetchQuarterEnvelopeMsts(
           mst: extractCounterpartyMstFromSigners(detail.signers, options?.orgTaxCode),
         };
       } catch (err) {
+        if (signal?.aborted) return { id, ok: false };
         const delayMs = extractMstRateLimitDelayMs(err);
         if (delayMs !== null && attempt < MST_RATE_LIMIT_MAX_RETRIES) {
           await sleepFn(delayMs);
@@ -441,6 +447,13 @@ export async function fetchQuarterEnvelopeMsts(
   };
 
   for (let i = 0; i < envelopeIds.length; i += concurrency) {
+    if (signal?.aborted) {
+      for (let j = i; j < envelopeIds.length; j += 1) {
+        const skippedId = envelopeIds[j];
+        if (skippedId) failedEnvelopeIds.push(skippedId);
+      }
+      break;
+    }
     const chunk = envelopeIds.slice(i, i + concurrency);
     const results = await Promise.all(chunk.map((id) => loadWithRetry(id)));
     for (const entry of results) {
@@ -505,6 +518,7 @@ export function buildQuarterlyPackSummary(input: BuildQuarterlyPackInput): Quart
 
   const includeHr = input.includeHrContracts === true;
   const ownOrgMst = normalizeOwnOrgMst(input.orgTaxCode);
+  const orgTaxCodeUnknown = input.orgTaxCodeUnknown === true && ownOrgMst === null;
 
   let valuedDocuments = 0;
   let verifiedHashCount = 0;
@@ -532,18 +546,29 @@ export function buildQuarterlyPackSummary(input: BuildQuarterlyPackInput): Quart
     const parties = partyList.join('; ');
     const counterpartyName = activeMeta?.counterpartyName?.trim() || partyList[0] || null;
 
-    const mst = extractFirstValidMst(
-      [mstMap[env.id], activeMeta?.counterpartyTaxCode],
-      [
-        activeMeta?.counterpartyName,
-        env.title,
-        env.folderName,
-        ...(env.recipients ?? []).map((r) => r.displayName),
-      ],
-      ownOrgMst,
-    );
-    const mstStatus: QuarterlyPackMstStatus =
-      mst !== null ? 'found' : uncheckedMstSet.has(env.id) ? 'not_checked' : 'missing';
+    // When the organization's own MST is unknown (unset or failed to load), do not mark
+    // signer or free-text MST matches as confirmed counterparty MSTs to avoid printing the
+    // org's own tax code as the counterparty's.
+    const rawMst = orgTaxCodeUnknown
+      ? null
+      : extractFirstValidMst(
+          [mstMap[env.id], activeMeta?.counterpartyTaxCode],
+          [
+            activeMeta?.counterpartyName,
+            env.title,
+            env.folderName,
+            ...(env.recipients ?? []).map((r) => r.displayName),
+          ],
+          ownOrgMst,
+        );
+    const mst = rawMst;
+    const mstStatus: QuarterlyPackMstStatus = orgTaxCodeUnknown
+      ? 'not_checked'
+      : mst !== null
+        ? 'found'
+        : uncheckedMstSet.has(env.id)
+          ? 'not_checked'
+          : 'missing';
     const missingMst = mstStatus === 'missing';
 
     const parsedAmount = parsePositiveDecimal(activeMeta?.contractValue);
@@ -633,6 +658,7 @@ export function buildQuarterlyPackSummary(input: BuildQuarterlyPackInput): Quart
     missingMstCount: missingMstRows.length,
     uncheckedMstCount: uncheckedMstRows.length,
     excludedHrCount,
+    orgTaxCodeUnknown,
     missingMstRows,
     uncheckedMstRows,
     currencyTotals,
@@ -696,11 +722,15 @@ export function buildQuarterlyPackIndexHtml(input: BuildQuarterlyPackHtmlInput):
         currencyHeading: 'Contract value totals by currency',
         currencyNone: 'No contract values recorded for this quarter.',
         currencyUnavailable: 'Contract value totals are unavailable because obligation data failed to load.',
+        currencyPartialEmpty:
+          'No contract values found in the 100 loaded obligation records; quarterly totals may be incomplete.',
         currencyCol: 'Currency',
         docsCol: 'Documents',
         totalCol: 'Total value',
         missingMstBanner: `${summary.missingMstCount} document(s) are missing a counterparty Vietnam tax code (MST). Review before quarterly tax filing.`,
-        uncheckedMstBanner: `${summary.uncheckedMstCount} document(s) could not be checked for signer tax code (MST) due to a loading error.`,
+        uncheckedMstBanner: summary.orgTaxCodeUnknown
+          ? 'Organization tax code (MST) is unset or failed to load. Set your org MST in Settings or reload to verify counterparty MSTs.'
+          : `${summary.uncheckedMstCount} document(s) could not be checked for signer tax code (MST) due to a loading error.`,
         truncatedBanner:
           'Partial pack: loaded the newest 10,100 completed contracts (API limit). Older contracts may be omitted.',
         valuesPartialBanner:
@@ -734,11 +764,15 @@ export function buildQuarterlyPackIndexHtml(input: BuildQuarterlyPackHtmlInput):
         currencyHeading: 'Tổng giá trị hợp đồng theo loại tiền tệ',
         currencyNone: 'Chưa có hợp đồng ghi nhận giá trị trong quý này.',
         currencyUnavailable: 'Chưa có tổng giá trị theo loại tiền do không tải được dữ liệu nghĩa vụ hợp đồng.',
+        currencyPartialEmpty:
+          'Không tìm thấy giá trị hợp đồng trong 100 hồ sơ nghĩa vụ đã tải; tổng tiền quý có thể chưa đầy đủ.',
         currencyCol: 'Loại tiền',
         docsCol: 'Số chứng từ',
         totalCol: 'Tổng giá trị',
         missingMstBanner: `Có ${summary.missingMstCount} chứng từ chưa ghi nhận mã số thuế (MST) đối tác. Kế toán cần bổ sung trước khi khóa sổ quý.`,
-        uncheckedMstBanner: `Có ${summary.uncheckedMstCount} chứng từ chưa kiểm tra được mã số thuế (MST) do lỗi tải dữ liệu.`,
+        uncheckedMstBanner: summary.orgTaxCodeUnknown
+          ? 'Chưa có hoặc chưa tải được mã số thuế (MST) doanh nghiệp của bạn. Hãy cập nhật MST trong Cài đặt hoặc tải lại để xác nhận MST đối tác.'
+          : `Có ${summary.uncheckedMstCount} chứng từ chưa kiểm tra được mã số thuế (MST) do lỗi tải dữ liệu.`,
         truncatedBanner:
           'Lưu ý bản kê một phần: chỉ tải tối đa 10.100 hợp đồng hoàn tất gần nhất theo giới hạn API; hợp đồng cũ hơn có thể thiếu.',
         valuesPartialBanner:
@@ -765,9 +799,11 @@ export function buildQuarterlyPackIndexHtml(input: BuildQuarterlyPackHtmlInput):
   const currencyRowsHtml =
     input.valuesStatus === 'error' && summary.currencyTotals.length === 0
       ? `<p class="muted">${escapeQuarterlyPackHtml(labels.currencyUnavailable)}</p>`
-      : summary.currencyTotals.length === 0
-        ? `<p class="muted">${escapeQuarterlyPackHtml(labels.currencyNone)}</p>`
-        : `<table class="currency-table">
+      : input.valuesStatus === 'partial' && summary.currencyTotals.length === 0
+        ? `<p class="muted">${escapeQuarterlyPackHtml(labels.currencyPartialEmpty)}</p>`
+        : summary.currencyTotals.length === 0
+          ? `<p class="muted">${escapeQuarterlyPackHtml(labels.currencyNone)}</p>`
+          : `<table class="currency-table">
 <thead>
 <tr>
   <th>${escapeQuarterlyPackHtml(labels.currencyCol)}</th>

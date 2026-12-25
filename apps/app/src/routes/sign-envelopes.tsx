@@ -6260,6 +6260,11 @@ export function SignEnvelopesPage() {
             orgName={currentOrgInfo?.name ?? null}
             orgTaxCode={orgQuery.data?.taxCode ?? null}
             orgTaxCodeLoading={hasOrgQuery && orgQuery.isLoading}
+            orgTaxCodeUnknown={
+              hasOrgQuery &&
+              !orgQuery.isLoading &&
+              (orgQuery.isError || !orgQuery.data?.taxCode?.trim())
+            }
             canAskVy={canAskVy}
           />
         </Suspense>

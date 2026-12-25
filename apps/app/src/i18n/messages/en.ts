@@ -67563,6 +67563,7 @@ export const en = {
       missingMstWarning: '{count} contract(s) are missing a counterparty Vietnam tax code (MST):',
       missingMstMore: '+{count} more contract(s) missing MST in the A4 index sheet.',
       uncheckedMstNotice: '{count} contract(s) could not be checked for signer MST due to a loading error.',
+      orgMstUnknownNotice: 'Set your organization MST in Settings or reload to confirm counterparty MSTs.',
       printOpenedToast: 'Opened A4 quarterly accountant index sheet for printing.',
       printFallbackToast: 'Downloaded A4 quarterly index HTML file for printing.',
       printMissingMstToast: 'Opened A4 index sheet, but {count} contract(s) are missing MST.',
@@ -67577,6 +67578,7 @@ export const en = {
       valuesLoadingHint: 'Loading contract values for currency totals...',
       valuesErrorNotice: 'Could not load contract values. Currency totals are unavailable.',
       valuesPartialNotice: 'Partial values: loaded 100 obligation records; currency totals may be understated.',
+      valuesPartialEmptyHint: 'No contract values found in the 100 loaded records; totals may be incomplete.',
       excludedHrNotice: 'Excluded {count} confidential HR contract(s) from commercial totals and MST checks.',
     },
     batchReminder: {

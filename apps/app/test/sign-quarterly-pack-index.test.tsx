@@ -385,6 +385,65 @@ describe('quarterly-pack-index pure helper', () => {
     expect(uncheckedHtml).toContain('MST not checked');
     expect(uncheckedHtml).not.toContain('Missing MST');
 
+    // Greedy regex regression: trailing date or space-separated digits must NOT corrupt MST
+    const trailingDateEnv = makeEnvelope({
+      id: 'mst-trailing-date',
+      title: 'HD MST 0123456787 10/2026',
+      recipients: [],
+    });
+    const trailingDigitsEnv = makeEnvelope({
+      id: 'mst-trailing-digits',
+      title: 'MST 0123456787 123',
+      recipients: [],
+    });
+    const regexSummary = buildQuarterlyPackSummary({
+      envelopes: [trailingDateEnv, trailingDigitsEnv],
+      year: 2026,
+      quarter: 4,
+      locale: 'vi',
+    });
+    const regexMap = new Map(regexSummary.rows.map((r) => [r.envelopeId, r]));
+    expect(regexMap.get('mst-trailing-date')).toMatchObject({ mst: '0123456787', mstStatus: 'found' });
+    expect(regexMap.get('mst-trailing-digits')).toMatchObject({ mst: '0123456787', mstStatus: 'found' });
+
+    // Unknown org tax code (unset or org.get error) marks rows not_checked instead of printing own MST
+    const orgUnknownSummary = buildQuarterlyPackSummary({
+      envelopes: [withEnterpriseMst],
+      year: 2026,
+      quarter: 4,
+      locale: 'en',
+      orgTaxCode: null,
+      orgTaxCodeUnknown: true,
+    });
+    expect(orgUnknownSummary.orgTaxCodeUnknown).toBe(true);
+    expect(orgUnknownSummary.missingMstCount).toBe(0);
+    expect(orgUnknownSummary.uncheckedMstCount).toBe(1);
+    expect(orgUnknownSummary.rows[0]).toMatchObject({ mst: null, mstStatus: 'not_checked', missingMst: false });
+    const orgUnknownHtml = buildQuarterlyPackIndexHtml({
+      summary: orgUnknownSummary,
+      locale: 'en',
+      generatedAtLabel: '25/12/2026 10:00',
+      valuesStatus: 'partial',
+    });
+    expect(orgUnknownHtml).toContain('Organization tax code (MST) is unset or failed to load');
+    expect(orgUnknownHtml).toContain('No contract values found in the 100 loaded obligation records');
+    expect(orgUnknownHtml).not.toContain('No contract values recorded for this quarter.');
+
+    // AbortSignal stops fetchQuarterEnvelopeMsts cleanly between chunks
+    const controller = new AbortController();
+    let calls = 0;
+    const aborted = await fetchQuarterEnvelopeMsts(
+      ['a1', 'a2', 'a3', 'a4'],
+      async () => {
+        calls += 1;
+        controller.abort();
+        return { signers: [] };
+      },
+      { concurrency: 1, signal: controller.signal },
+    );
+    expect(calls).toBe(1);
+    expect(aborted.failedEnvelopeIds).toEqual(['a2', 'a3', 'a4']);
+
     const summary = buildQuarterlyPackSummary({
       envelopes: [withEnterpriseMst, withBranchMst, phoneOnlyEnv, roleLabelOnlyEnv, ownOrgOnlyEnv, hrEnv],
       year: 2026,
@@ -555,6 +614,21 @@ describe('QuarterlyPackPreviewCard SSR/DOM & MonthlyContractRegisterDrawer wirin
     );
     expect(loadingOrgHtml).toMatch(/data-testid="sign-quarterly-pack-print-btn"[^>]*disabled/);
     expect(loadingOrgHtml).toMatch(/data-testid="sign-quarterly-pack-download-btn"[^>]*disabled/);
+
+    const unknownOrgHtml = renderWithIntl(
+      <MonthlyContractRegisterDrawer
+        open
+        onOpenChange={() => {}}
+        envelopes={[makeEnvelope({ id: 'org-unknown-1' })]}
+        slug="demo"
+        orgName="Demo Co"
+        orgTaxCode={null}
+        orgTaxCodeUnknown
+      />,
+      'en',
+    );
+    expect(unknownOrgHtml).toContain('data-testid="sign-quarterly-pack-unchecked-mst-alert"');
+    expect(unknownOrgHtml).toContain('Set your organization MST in Settings or reload');
   });
 
   it('maintains exact EN/VI i18n key parity, <= 140 chars per key, and zero em/en dashes', () => {

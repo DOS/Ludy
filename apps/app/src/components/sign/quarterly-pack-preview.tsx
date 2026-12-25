@@ -33,6 +33,7 @@ export interface QuarterlyPackPreviewCardProps {
   readonly locale: QuarterlyPackLocale;
   readonly orgName?: string | null | undefined;
   readonly orgTaxCode?: string | null | undefined;
+  readonly orgTaxCodeUnknown?: boolean | undefined;
   readonly hashMap?: Readonly<Record<string, MonthlyRegisterHashInfo>> | undefined;
   readonly renewals?: readonly SignObligationRenewalListItem[] | undefined;
   readonly valueByEnvelopeId?: Readonly<Record<string, QuarterlyPackValueMeta>> | undefined;
@@ -70,6 +71,7 @@ export function QuarterlyPackPreviewCard({
   locale,
   orgName,
   orgTaxCode,
+  orgTaxCodeUnknown = false,
   hashMap,
   renewals,
   valueByEnvelopeId,
@@ -100,6 +102,7 @@ export function QuarterlyPackPreviewCard({
         mstByEnvelopeId,
         uncheckedMstIds,
         orgTaxCode,
+        orgTaxCodeUnknown,
       }),
     [
       envelopes,
@@ -112,6 +115,7 @@ export function QuarterlyPackPreviewCard({
       mstByEnvelopeId,
       uncheckedMstIds,
       orgTaxCode,
+      orgTaxCodeUnknown,
     ],
   );
 
@@ -151,6 +155,7 @@ export function QuarterlyPackPreviewCard({
             mstByEnvelopeId,
             uncheckedMstIds,
             orgTaxCode,
+            orgTaxCodeUnknown,
           });
     const html = buildQuarterlyPackIndexHtml({
       summary: resolvedSummary,
@@ -395,7 +400,11 @@ export function QuarterlyPackPreviewCard({
             </Alert>
           ) : summary.currencyTotals.length === 0 ? (
             <p className="text-xs text-muted-foreground [overflow-wrap:anywhere]">
-              {summary.totalDocuments === 0 ? t('emptyQuarterHint') : t('noCurrencyTotalsHint')}
+              {summary.totalDocuments === 0
+                ? t('emptyQuarterHint')
+                : valuesStatus === 'partial'
+                  ? t('valuesPartialEmptyHint')
+                  : t('noCurrencyTotalsHint')}
             </p>
           ) : (
             <ul className="flex flex-wrap gap-2">
@@ -415,7 +424,7 @@ export function QuarterlyPackPreviewCard({
               ))}
             </ul>
           )}
-          {valuesStatus === 'partial' ? (
+          {valuesStatus === 'partial' && summary.currencyTotals.length > 0 ? (
             <p
               className="text-xs text-muted-foreground [overflow-wrap:anywhere]"
               data-testid="sign-quarterly-pack-values-partial"
@@ -457,7 +466,9 @@ export function QuarterlyPackPreviewCard({
         {summary.uncheckedMstCount > 0 ? (
           <Alert data-testid="sign-quarterly-pack-unchecked-mst-alert">
             <AlertDescription className="text-xs [overflow-wrap:anywhere]">
-              {t('uncheckedMstNotice', { count: String(summary.uncheckedMstCount) })}
+              {summary.orgTaxCodeUnknown
+                ? t('orgMstUnknownNotice')
+                : t('uncheckedMstNotice', { count: String(summary.uncheckedMstCount) })}
             </AlertDescription>
           </Alert>
         ) : null}

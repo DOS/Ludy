@@ -117,6 +117,7 @@ export interface MonthlyContractRegisterDrawerProps {
   readonly orgName?: string | null | undefined;
   readonly orgTaxCode?: string | null | undefined;
   readonly orgTaxCodeLoading?: boolean | undefined;
+  readonly orgTaxCodeUnknown?: boolean | undefined;
   readonly hasMore?: boolean | undefined;
   readonly canAskVy?: boolean | undefined;
   readonly initialHashes?: Readonly<Record<string, MonthlyRegisterHashInfo>> | undefined;
@@ -177,6 +178,7 @@ export function MonthlyContractRegisterDrawer({
   orgName,
   orgTaxCode,
   orgTaxCodeLoading = false,
+  orgTaxCodeUnknown = false,
   hasMore: hasMoreOverride,
   canAskVy = true,
   initialHashes,
@@ -319,23 +321,25 @@ export function MonthlyContractRegisterDrawer({
       quarterMstLookupKey,
       orgTaxCode ?? '',
     ],
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       fetchQuarterEnvelopeMsts(
         quarterCommercialIds,
         (id) =>
           onGetEnvelopeOverride
             ? onGetEnvelopeOverride(id)
             : signApi.getEnvelope(id, normalizedSlug || undefined),
-        { orgTaxCode },
+        { orgTaxCode, signal },
       ),
     enabled:
       open &&
       !orgTaxCodeLoading &&
+      !orgTaxCodeUnknown &&
       initialMsts === undefined &&
       (envelopesOverride === undefined || onGetEnvelopeOverride !== undefined) &&
       canLoadEnvelopeMsts &&
       quarterCommercialIds.length > 0,
-    staleTime: 60_000,
+    staleTime: 5 * 60_000,
+    refetchOnWindowFocus: false,
     retry: false,
   });
 
@@ -349,7 +353,8 @@ export function MonthlyContractRegisterDrawer({
         : quarterMstsQuery.data?.failedEnvelopeIds;
   const mstLoading =
     orgTaxCodeLoading ||
-    (initialMsts === undefined &&
+    (!orgTaxCodeUnknown &&
+      initialMsts === undefined &&
       (envelopesOverride === undefined || onGetEnvelopeOverride !== undefined) &&
       canLoadEnvelopeMsts &&
       quarterCommercialIds.length > 0 &&
@@ -817,6 +822,7 @@ export function MonthlyContractRegisterDrawer({
               locale={locale}
               orgName={orgName}
               orgTaxCode={orgTaxCode}
+              orgTaxCodeUnknown={orgTaxCodeUnknown}
               hashMap={hashMap}
               renewals={renewals}
               mstByEnvelopeId={resolvedMstByEnvelopeId}
