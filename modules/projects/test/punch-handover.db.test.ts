@@ -266,6 +266,7 @@ suite('Wave 42B Slice 1 (#12670): punch list, site verification photos & client 
     const taskRes = await exec<{ taskId: string }>(orgId, owner.userId, 'projects.task.create', {
       projectId: project.projectId,
       title: 'Inspect electrical panel',
+      assigneePositionId: null,
     });
     const subRes = await exec<ProjectSubcontractMutateResult>(
       orgId,
