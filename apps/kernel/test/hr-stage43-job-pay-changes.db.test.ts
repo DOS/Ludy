@@ -1389,4 +1389,169 @@ suite('HR Stage 43 S43-1 Job & Pay Change Engine, Timeline & eSign Anti-Double-S
       ['2030-08-01', 26000000],
     ]);
   });
+
+  it('preserves active probation terms on non-conversion pay changes and clears them on probation_conversion or post-probation dates', async () => {
+    const o = await setupOrg('probation-preserve');
+
+    // Employee 1: active probation 2026-06-01..2026-07-30 (60 calendar days, 90% probation wage)
+    const emp1 = await o.exec<HrWritten>(
+      o.owner,
+      'hr.payroll.employee.add',
+      {
+        displayName: 'Trần Gia Huy',
+        jobTitle: 'Kỹ sư Dữ liệu',
+        employment: {
+          effectiveFrom: '2026-06-01',
+          contractType: 'indefinite',
+          region: 'I',
+          baseWage: '20000000',
+          probationRoleTier: 'college_or_above',
+          probationEndOn: '2026-07-30',
+          probationWage: '18000000',
+        },
+      },
+      asMfa(o.owner),
+    );
+    const emp1Id = emp1.employeeId as string;
+
+    // 1. Non-conversion pay_adjustment during active probation preserves all probation fields
+    const midProbAdj = await o.exec<HrJobPayChangeView>(o.owner, 'hr.job_pay_change.create', {
+      employeeId: emp1Id,
+      changeKind: 'pay_adjustment',
+      effectiveOn: '2026-06-15',
+      newBaseWage: '21000000',
+    });
+    const appliedAdj = await o.exec<HrJobPayChangeView>(
+      o.admin,
+      'hr.job_pay_change.approve',
+      { changeId: midProbAdj.id },
+      asMfa(o.admin),
+    );
+    expect(appliedAdj.status).toBe('applied');
+    expect(appliedAdj.appliedEmploymentId).toBeTruthy();
+
+    const { rows: adjRow } = await adminPool.query<{
+      base_wage: string;
+      probation_role_tier: string | null;
+      probation_end_on: string | null;
+      probation_wage: string | null;
+    }>(
+      `SELECT base_wage::text,
+              probation_role_tier,
+              to_char(probation_end_on, 'YYYY-MM-DD') AS probation_end_on,
+              probation_wage::text
+         FROM ludy_hr.payroll_employment
+        WHERE org_id = $1 AND id = $2`,
+      [o.orgId, appliedAdj.appliedEmploymentId],
+    );
+    expect(adjRow[0]).toBeDefined();
+    expect(Number(adjRow[0]!.base_wage)).toBe(21000000);
+    expect(adjRow[0]!.probation_role_tier).toBe('college_or_above');
+    expect(adjRow[0]!.probation_end_on).toBe('2026-07-30');
+    expect(Number(adjRow[0]!.probation_wage)).toBe(18000000);
+
+    // 2. Non-conversion raise during active probation that pushes preserved probation_wage below 85% floor is rejected
+    const belowFloorRaise = await o.exec<HrJobPayChangeView>(o.owner, 'hr.job_pay_change.create', {
+      employeeId: emp1Id,
+      changeKind: 'raise',
+      effectiveOn: '2026-06-20',
+      newBaseWage: '25000000',
+    });
+    await expect(
+      o.exec(o.admin, 'hr.job_pay_change.approve', { changeId: belowFloorRaise.id }, asMfa(o.admin)),
+    ).rejects.toMatchObject({ code: 'HR_CONTRACT_INVALID', status: 422 });
+    await o.exec(o.admin, 'hr.job_pay_change.cancel', { changeId: belowFloorRaise.id });
+
+    // 3. Explicit probation_conversion during active probation clears probation fields
+    const conversion = await o.exec<HrJobPayChangeView>(o.owner, 'hr.job_pay_change.create', {
+      employeeId: emp1Id,
+      changeKind: 'probation_conversion',
+      effectiveOn: '2026-07-15',
+      newBaseWage: '25000000',
+    });
+    const appliedConv = await o.exec<HrJobPayChangeView>(
+      o.admin,
+      'hr.job_pay_change.approve',
+      { changeId: conversion.id },
+      asMfa(o.admin),
+    );
+    expect(appliedConv.status).toBe('applied');
+    expect(appliedConv.appliedEmploymentId).toBeTruthy();
+
+    const { rows: convRow } = await adminPool.query<{
+      base_wage: string;
+      probation_role_tier: string | null;
+      probation_end_on: string | null;
+      probation_wage: string | null;
+    }>(
+      `SELECT base_wage::text,
+              probation_role_tier,
+              to_char(probation_end_on, 'YYYY-MM-DD') AS probation_end_on,
+              probation_wage::text
+         FROM ludy_hr.payroll_employment
+        WHERE org_id = $1 AND id = $2`,
+      [o.orgId, appliedConv.appliedEmploymentId],
+    );
+    expect(convRow[0]).toBeDefined();
+    expect(Number(convRow[0]!.base_wage)).toBe(25000000);
+    expect(convRow[0]!.probation_role_tier).toBeNull();
+    expect(convRow[0]!.probation_end_on).toBeNull();
+    expect(convRow[0]!.probation_wage).toBeNull();
+
+    // 4. Non-conversion change effective AFTER probationEndOn clears probation fields
+    const emp2 = await o.exec<HrWritten>(
+      o.owner,
+      'hr.payroll.employee.add',
+      {
+        displayName: 'Lê Thảo Vy',
+        jobTitle: 'Chuyên viên Tài chính',
+        employment: {
+          effectiveFrom: '2026-06-01',
+          contractType: 'indefinite',
+          region: 'I',
+          baseWage: '20000000',
+          probationRoleTier: 'college_or_above',
+          probationEndOn: '2026-07-30',
+          probationWage: '17500000',
+        },
+      },
+      asMfa(o.owner),
+    );
+    const emp2Id = emp2.employeeId as string;
+
+    const postProbRaise = await o.exec<HrJobPayChangeView>(o.owner, 'hr.job_pay_change.create', {
+      employeeId: emp2Id,
+      changeKind: 'raise',
+      effectiveOn: '2026-08-01',
+      newBaseWage: '24000000',
+    });
+    const appliedPostProb = await o.exec<HrJobPayChangeView>(
+      o.admin,
+      'hr.job_pay_change.approve',
+      { changeId: postProbRaise.id },
+      asMfa(o.admin),
+    );
+    expect(appliedPostProb.status).toBe('applied');
+    expect(appliedPostProb.appliedEmploymentId).toBeTruthy();
+
+    const { rows: postProbRow } = await adminPool.query<{
+      base_wage: string;
+      probation_role_tier: string | null;
+      probation_end_on: string | null;
+      probation_wage: string | null;
+    }>(
+      `SELECT base_wage::text,
+              probation_role_tier,
+              to_char(probation_end_on, 'YYYY-MM-DD') AS probation_end_on,
+              probation_wage::text
+         FROM ludy_hr.payroll_employment
+        WHERE org_id = $1 AND id = $2`,
+      [o.orgId, appliedPostProb.appliedEmploymentId],
+    );
+    expect(postProbRow[0]).toBeDefined();
+    expect(Number(postProbRow[0]!.base_wage)).toBe(24000000);
+    expect(postProbRow[0]!.probation_role_tier).toBeNull();
+    expect(postProbRow[0]!.probation_end_on).toBeNull();
+    expect(postProbRow[0]!.probation_wage).toBeNull();
+  });
 });

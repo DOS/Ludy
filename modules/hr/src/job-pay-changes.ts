@@ -29,6 +29,7 @@ import {
   type HrJobPayChangeSnapshotFigure,
   type HrJobPayChangeStatus,
   type HrJobPayChangeView,
+  type HrProbationRoleTier,
   type LocalizationPack,
 } from '@ludy/kernel-contract';
 import {
@@ -279,7 +280,9 @@ interface CurrentEmploymentRow {
   term_months: number | null;
   contract_end_on: Date | string | null;
   fixed_term_sequence: number | null;
+  probation_role_tier: HrProbationRoleTier | null;
   probation_end_on: Date | string | null;
+  probation_wage: string | null;
   region: 'I' | 'II' | 'III' | 'IV';
   base_wage: string;
   pay_function: 'production' | 'construction' | 'sales' | 'admin' | 'overhead';
@@ -308,7 +311,9 @@ async function loadBaselineEmployment(
       'term_months',
       'contract_end_on',
       'fixed_term_sequence',
+      'probation_role_tier',
       'probation_end_on',
+      'probation_wage',
       'region',
       'base_wage',
       'pay_function',
@@ -995,6 +1000,13 @@ async function applyLifecycleChangeLocked(
       contractAnchorStart = art20?.activeContractStartDate ?? iso(baseline.effective_from);
     }
 
+    const baselineProbationEndOn =
+      baseline.probation_end_on !== null ? iso(baseline.probation_end_on) : null;
+    const preserveProbation =
+      change.change_kind !== 'probation_conversion' &&
+      baselineProbationEndOn !== null &&
+      baselineProbationEndOn >= effectiveOn;
+
     const prepared = prepareEmploymentTerms(
       {
         effectiveFrom: effectiveOn,
@@ -1013,9 +1025,9 @@ async function applyLifecycleChangeLocked(
         ...(baseline.term_months !== null ? { termMonths: baseline.term_months } : {}),
         ...(contractEndOn !== null ? { contractEndOn } : {}),
         ...(baseline.fixed_term_sequence !== null ? { fixedTermSequence: baseline.fixed_term_sequence } : {}),
-        probationRoleTier: null,
-        probationEndOn: null,
-        probationWage: null,
+        probationRoleTier: preserveProbation ? baseline.probation_role_tier : null,
+        probationEndOn: preserveProbation ? baselineProbationEndOn : null,
+        probationWage: preserveProbation ? baseline.probation_wage : null,
       },
       baseline.pay_function,
       contractAnchorStart !== undefined ? { contractAnchorStart } : undefined,
