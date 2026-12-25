@@ -377,13 +377,17 @@ export function buildOnboardingTemplateOptions(
 
   for (const tpl of usableTemplates) {
     if (usedTemplateIds.has(tpl.id)) continue;
+    const normTitle = normalizeMatchText(tpl.title);
+    const matchedStarter = WAVE43E_ONBOARDING_STARTERS.find((starter) =>
+      starter.matchKeywords.some((kw) => normTitle.includes(normalizeMatchText(kw))),
+    );
     options.push({
       optionId: `template:${tpl.id}`,
       source: 'template',
       templateId: tpl.id,
-      starterKind: null,
+      starterKind: matchedStarter?.kind ?? null,
       title: tpl.title,
-      isWave43eStarter: false,
+      isWave43eStarter: Boolean(matchedStarter),
       defaultSelected: false,
     });
   }
@@ -1636,9 +1640,12 @@ export function OnboardingPacketDrawer({
               throw new SignSessionMismatchError();
             }
             // Only auto-send when signature/date fields were aligned to the rendered PDF's detected anchor tags
-            // and the starter kind does not require a user-entered monetary amount (internal_advance_request).
+            // and the starter kind does not require user-entered monetary limits (advance request / signing auth).
+            const requiresDraftReview =
+              option.starterKind === 'internal_advance_request' ||
+              option.starterKind === 'internal_signing_auth';
             const finalStatus =
-              createdStarter.fieldsAligned && option.starterKind !== 'internal_advance_request'
+              createdStarter.fieldsAligned && !requiresDraftReview
                 ? await sendWithInspectRetry(
                     createdStarter.envelopeId,
                     envelopeTitle,
@@ -1750,6 +1757,7 @@ export function OnboardingPacketDrawer({
         outcomes,
       });
 
+      const hasCreatedEnvelopes = outcomes.some((o) => Boolean(o.envelopeId));
       if (!abortedBySessionError) {
         await Promise.all([
           queryClient.invalidateQueries({ queryKey: ['sign', 'envelopes'] }),
@@ -1758,6 +1766,8 @@ export function OnboardingPacketDrawer({
         if (onPacketSent) {
           await onPacketSent();
         }
+      } else if (hasCreatedEnvelopes) {
+        await queryClient.invalidateQueries({ queryKey: ['sign', 'envelopes'] });
       }
     } catch (err) {
       if (isStillActiveOrg()) {

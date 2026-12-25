@@ -660,30 +660,30 @@ describe('Batch 98 P1 #2: Starter onboarding PDFs populate selected employee nam
     expect(setFields).not.toHaveBeenCalled();
   });
 
-  it('defaults to per-employee starter options even when an org has activated a matching template', () => {
+  it('defaults to per-employee starter options and tags duplicate active starter templates as opt-in draft-review', () => {
+    const baseTemplate = {
+      description: null,
+      routingMode: 'parallel' as const,
+      subject: null,
+      message: null,
+      expiresInHours: null,
+      status: 'active' as const,
+      inspectStatus: 'passed' as const,
+      inspectError: null,
+      pageCount: 1,
+      roleCount: 2,
+      nonCcRoleCount: 2,
+      fieldCount: 6,
+      directLink: null,
+      version: 4,
+      archivedAt: null,
+      createdAt: '2026-12-24T00:00:00.000Z',
+      updatedAt: '2026-12-24T00:00:00.000Z',
+    };
     const options = buildOnboardingTemplateOptions(
       [
-        {
-          id: 'tpl-activated-nda',
-          title: 'Cam kết bảo mật thông tin nhân sự',
-          description: null,
-          routingMode: 'parallel',
-          subject: null,
-          message: null,
-          expiresInHours: null,
-          status: 'active',
-          inspectStatus: 'passed',
-          inspectError: null,
-          pageCount: 1,
-          roleCount: 2,
-          nonCcRoleCount: 2,
-          fieldCount: 6,
-          directLink: null,
-          version: 4,
-          archivedAt: null,
-          createdAt: '2026-12-24T00:00:00.000Z',
-          updatedAt: '2026-12-24T00:00:00.000Z',
-        },
+        { ...baseTemplate, id: 'tpl-activated-nda-1', title: 'Cam kết bảo mật thông tin nhân sự' },
+        { ...baseTemplate, id: 'tpl-activated-nda-2', title: 'Cam kết bảo mật thông tin nhân sự (bản 2)' },
       ],
       'vi',
     );
@@ -694,9 +694,13 @@ describe('Batch 98 P1 #2: Starter onboarding PDFs populate selected employee nam
       'starter:employee_asset_handover',
       'starter:company_handbook_ack',
     ]);
-    // Saved org template remains available as opt-in without being replaced or auto-selected.
-    const savedOpt = options.find((opt) => opt.templateId === 'tpl-activated-nda');
-    expect(savedOpt?.defaultSelected).toBe(false);
+    // Both saved NDA templates remain opt-in and tagged with starterKind so neither can bypass draft review.
+    const saved1 = options.find((opt) => opt.templateId === 'tpl-activated-nda-1');
+    const saved2 = options.find((opt) => opt.templateId === 'tpl-activated-nda-2');
+    expect(saved1?.defaultSelected).toBe(false);
+    expect(saved1?.starterKind).toBe('internal_employee_nda');
+    expect(saved2?.defaultSelected).toBe(false);
+    expect(saved2?.starterKind).toBe('internal_employee_nda');
   });
 
   it('never prints the employee name as company representative or Party A signer when companyRepName is blank', async () => {
