@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   SigningOrderPreview,
   buildSigningOrderFlow,
+  computeActiveSignerSwapOrders,
   type SigningOrderPreviewSigner,
 } from '../src/components/sign/signing-order-preview.tsx';
 import { catalog } from '../src/i18n/runtime.ts';
@@ -104,6 +105,28 @@ describe('Wave 47A (#12730): buildSigningOrderFlow deterministic model', () => {
     expect(ccOnlyFlow.activeSignerCount).toBe(0);
     expect(ccOnlyFlow.ccRecipients).toHaveLength(1);
   });
+
+  it('swaps active signers across an intervening CC recipient via computeActiveSignerSwapOrders', () => {
+    const signersWithMidCc: SigningOrderPreviewSigner[] = [
+      makeSigner({ id: 'a', name: 'Signer A', routingOrder: 1, signerRole: 'signer' }),
+      makeSigner({ id: 'cc', name: 'Middle CC', routingOrder: 2, signerRole: 'cc' }),
+      makeSigner({ id: 'b', name: 'Signer B', routingOrder: 3, signerRole: 'approver' }),
+    ];
+
+    expect(computeActiveSignerSwapOrders(signersWithMidCc, 'a', 1)).toEqual([
+      { signerId: 'b', routingOrder: 1 },
+      { signerId: 'cc', routingOrder: 2 },
+      { signerId: 'a', routingOrder: 3 },
+    ]);
+    expect(computeActiveSignerSwapOrders(signersWithMidCc, 'b', -1)).toEqual([
+      { signerId: 'b', routingOrder: 1 },
+      { signerId: 'cc', routingOrder: 2 },
+      { signerId: 'a', routingOrder: 3 },
+    ]);
+    expect(computeActiveSignerSwapOrders(signersWithMidCc, 'a', -1)).toBeNull();
+    expect(computeActiveSignerSwapOrders(signersWithMidCc, 'b', 1)).toBeNull();
+    expect(computeActiveSignerSwapOrders(signersWithMidCc, 'cc', 1)).toBeNull();
+  });
 });
 
 describe('Wave 47A (#12730): SigningOrderPreview rendering (VI and EN)', () => {
@@ -185,6 +208,43 @@ describe('Wave 47A (#12730): SigningOrderPreview rendering (VI and EN)', () => {
     );
     expect(enHtml).toContain('1 step for 2 signers in order.');
     expect(enHtml).toContain('data-testid="signing-order-preview-duplicate-order-note"');
+  });
+
+  it('keeps reorder buttons enabled across an intervening CC recipient and disables all controls while busy', () => {
+    const midCcSigners: SigningOrderPreviewSigner[] = [
+      makeSigner({ id: 'a', name: 'Signer A', routingOrder: 1, signerRole: 'signer' }),
+      makeSigner({ id: 'cc', name: 'Middle CC', routingOrder: 2, signerRole: 'cc' }),
+      makeSigner({ id: 'b', name: 'Signer B', routingOrder: 3, signerRole: 'approver' }),
+    ];
+
+    const editableHtml = renderWithIntl(
+      'en',
+      <SigningOrderPreview
+        signers={midCcSigners}
+        routingMode="sequential"
+        canEdit
+        onChangeRoutingMode={vi.fn()}
+        onMoveSigner={vi.fn()}
+      />,
+    );
+    expect(editableHtml).not.toMatch(/disabled=""[^>]*data-testid="signing-order-preview-move-down-a"/);
+    expect(editableHtml).not.toMatch(/disabled=""[^>]*data-testid="signing-order-preview-move-up-b"/);
+    expect(editableHtml).toMatch(/disabled=""[^>]*data-testid="signing-order-preview-move-up-a"/);
+    expect(editableHtml).toMatch(/disabled=""[^>]*data-testid="signing-order-preview-move-down-b"/);
+
+    const busyHtml = renderWithIntl(
+      'en',
+      <SigningOrderPreview
+        signers={midCcSigners}
+        routingMode="sequential"
+        canEdit
+        busy
+        onChangeRoutingMode={vi.fn()}
+        onMoveSigner={vi.fn()}
+      />,
+    );
+    expect(busyHtml).toMatch(/disabled=""[^>]*data-testid="signing-order-preview-move-down-a"/);
+    expect(busyHtml).toMatch(/disabled=""[^>]*data-testid="signing-order-preview-mode-parallel-btn"/);
   });
 
   it('renders parallel all-at-once view without reorder buttons in VI and EN', () => {

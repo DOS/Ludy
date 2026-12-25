@@ -96,7 +96,10 @@ import type {
 import { SignQrModal } from '../components/sign/sign-qr-modal.tsx';
 import { BusinessHoursSendPanel } from '../components/sign/business-hours-send-panel.tsx';
 import { PreSendReadinessCard } from '../components/sign/pre-send-readiness-card.tsx';
-import { SigningOrderPreview } from '../components/sign/signing-order-preview.tsx';
+import {
+  SigningOrderPreview,
+  computeActiveSignerSwapOrders,
+} from '../components/sign/signing-order-preview.tsx';
 import { SignSendPreflightChecklist } from '../components/sign/SignSendPreflightChecklist.tsx';
 import {
   buildSendPreflightChecks,
@@ -702,6 +705,7 @@ export function SignEnvelopeDetailPage() {
   const [expiresAtInput, setExpiresAtInput] = useState('');
   const [autoRemindInput, setAutoRemindInput] = useState(true);
   const [sendDialogOpen, setSendDialogOpen] = useState(false);
+  const [reorderPending, setReorderPending] = useState(false);
   const [sendLaterOpen, setSendLaterOpen] = useState(false);
   const [smartRemindOpen, setSmartRemindOpen] = useState(false);
   const [smartRemindSignerId, setSmartRemindSignerId] = useState<string | null>(null);
@@ -2907,6 +2911,7 @@ export function SignEnvelopeDetailPage() {
   };
 
   const handleMoveSigner = async (signerId: string, direction: -1 | 1) => {
+    if (reorderPending) return;
     const idx = signers.findIndex((s) => s.id === signerId);
     const swapIdx = idx + direction;
     if (idx === -1 || swapIdx < 0 || swapIdx >= signers.length) return;
@@ -2914,6 +2919,7 @@ export function SignEnvelopeDetailPage() {
     const current = reordered[idx]!;
     reordered[idx] = reordered[swapIdx]!;
     reordered[swapIdx] = current;
+    setReorderPending(true);
     try {
       const reorderedRes = await signApi.reorderSigners(
         id,
@@ -2923,6 +2929,24 @@ export function SignEnvelopeDetailPage() {
       await invalidateAll();
     } catch (err) {
       toast(errorMessage(err), 'error');
+    } finally {
+      setReorderPending(false);
+    }
+  };
+
+  const handleMoveActiveSigner = async (signerId: string, direction: -1 | 1) => {
+    if (reorderPending) return;
+    const nextOrders = computeActiveSignerSwapOrders(signers, signerId, direction);
+    if (!nextOrders) return;
+    setReorderPending(true);
+    try {
+      const reorderedRes = await signApi.reorderSigners(id, nextOrders);
+      syncMetaBaseVersion(reorderedRes.version);
+      await invalidateAll();
+    } catch (err) {
+      toast(errorMessage(err), 'error');
+    } finally {
+      setReorderPending(false);
     }
   };
 
@@ -3950,10 +3974,10 @@ export function SignEnvelopeDetailPage() {
           signers={signers}
           routingMode={envelope.routingMode}
           canEdit={canEditDraft && hasWriterRole}
-          busy={updateMetaMutation.isPending}
+          busy={updateMetaMutation.isPending || reorderPending}
           testIdPrefix="sign-draft-signing-order-preview"
           onChangeRoutingMode={(mode) => updateMetaMutation.mutate({ routingMode: mode })}
-          onMoveSigner={handleMoveSigner}
+          onMoveSigner={handleMoveActiveSigner}
         />
       ) : null}
 
@@ -4321,7 +4345,7 @@ export function SignEnvelopeDetailPage() {
             reminderMaxCount={envelope.reminderMaxCount}
             signers={signers}
             activeSignerId={activeSignerId}
-            busy={updateMetaMutation.isPending}
+            busy={updateMetaMutation.isPending || reorderPending}
             onSelectSigner={(signerId) => {
               pendingActiveSignerIdRef.current = null;
               setActiveSignerId(signerId);
@@ -5641,11 +5665,11 @@ export function SignEnvelopeDetailPage() {
             signers={signers}
             routingMode={envelope.routingMode}
             canEdit={canEditDraft && hasWriterRole}
-            busy={updateMetaMutation.isPending || sendMutation.isPending}
+            busy={updateMetaMutation.isPending || reorderPending || sendMutation.isPending}
             compact
             testIdPrefix="sign-send-confirm-order-preview"
             onChangeRoutingMode={(mode) => updateMetaMutation.mutate({ routingMode: mode })}
-            onMoveSigner={handleMoveSigner}
+            onMoveSigner={handleMoveActiveSigner}
           />
           <SignSendPreflightChecklist
             report={sendPreflightReport}
@@ -5685,8 +5709,16 @@ export function SignEnvelopeDetailPage() {
               type="button"
               className="min-h-11"
               loading={sendMutation.isPending}
-              disabled={sendMutation.isPending || sendPreflightReport.hasBlockers}
+              disabled={
+                sendMutation.isPending ||
+                updateMetaMutation.isPending ||
+                reorderPending ||
+                sendPreflightReport.hasBlockers
+              }
               onClick={() => {
+                if (updateMetaMutation.isPending || reorderPending) {
+                  return;
+                }
                 const freshNowMs = Date.now();
                 const latestReport = buildSendPreflightChecks({
                   ...sendPreflightInput,

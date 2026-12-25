@@ -125,6 +125,35 @@ export function buildSigningOrderFlow(
   };
 }
 
+/**
+ * Computes the next routingOrder list when moving an active (non-CC) signer
+ * earlier (-1) or later (+1), skipping over any intervening CC recipients so
+ * the visual signing order always changes deterministically.
+ */
+export function computeActiveSignerSwapOrders(
+  signers: readonly SigningOrderPreviewSigner[],
+  signerId: string,
+  direction: -1 | 1,
+): Array<{ signerId: string; routingOrder: number }> | null {
+  const idx = signers.findIndex((signer) => signer.id === signerId);
+  if (idx === -1 || signers[idx]?.signerRole === 'cc') return null;
+
+  let swapIdx = idx + direction;
+  while (swapIdx >= 0 && swapIdx < signers.length && signers[swapIdx]?.signerRole === 'cc') {
+    swapIdx += direction;
+  }
+  if (swapIdx < 0 || swapIdx >= signers.length) return null;
+
+  const reordered = [...signers];
+  const current = reordered[idx]!;
+  reordered[idx] = reordered[swapIdx]!;
+  reordered[swapIdx] = current;
+  return reordered.map((signer, orderIdx) => ({
+    signerId: signer.id,
+    routingOrder: orderIdx + 1,
+  }));
+}
+
 export interface SigningOrderPreviewProps {
   signers: readonly SigningOrderPreviewSigner[];
   routingMode: SignRoutingMode;
@@ -395,14 +424,8 @@ export function SigningOrderPreview({
                         const originalIndex = signerIndexById.get(signer.id) ?? 0;
                         const activeIndex = activeSignerIndexById.get(signer.id) ?? 0;
                         const palette = signerChipStyle(originalIndex);
-                        const canMoveEarlier =
-                          activeIndex > 0 &&
-                          originalIndex > 0 &&
-                          signers[originalIndex - 1]?.signerRole !== 'cc';
-                        const canMoveLater =
-                          activeIndex < flow.activeSignerCount - 1 &&
-                          originalIndex < signers.length - 1 &&
-                          signers[originalIndex + 1]?.signerRole !== 'cc';
+                        const canMoveEarlier = activeIndex > 0;
+                        const canMoveLater = activeIndex < flow.activeSignerCount - 1;
                         return (
                           <div
                             key={signer.id}
