@@ -781,13 +781,14 @@ describe('HR Stage 45 S45-3 Attendance Exception Workbench & Global Parity (#128
     expect(formatTimeInTimeZone('2026-01-15T14:30:00.000Z', 'America/New_York')).toBe('09:30');
     expect(formatTimeInTimeZone(null, 'UTC')).toBe('');
 
-    // EDT (UTC-4 in April) vs EST (UTC-5 in January)
+    // EDT (UTC-4 in April) vs EST (UTC-5 in January) + reject non-existent spring-forward DST gap
     expect(localDateTimeInTimeZoneToIso('2026-04-15T09:30', 'America/New_York')).toBe(
       '2026-04-15T13:30:00.000Z',
     );
     expect(localDateTimeInTimeZoneToIso('2026-01-15T09:30', 'America/New_York')).toBe(
       '2026-01-15T14:30:00.000Z',
     );
+    expect(localDateTimeInTimeZoneToIso('2026-03-08T02:30', 'America/New_York')).toBeNull();
     expect(isoToLocalDateTimeInTimeZone('2026-04-15T13:30:00.000Z', 'America/New_York')).toBe(
       '2026-04-15T09:30',
     );
@@ -1410,7 +1411,11 @@ describe('HR Stage 45 S45-3 Attendance Exception Workbench & Global Parity (#128
       state.toasts.some(
         (toastItem) =>
           toastItem.variant === 'success' &&
-          toastItem.message === viMessages.hrAttendance.exceptionWorkbench.toasts.approvedL1,
+          toastItem.message ===
+            viMessages.hrAttendance.exceptionWorkbench.toasts.approvedL1.replace(
+              '{name}',
+              'Lê Hoàng Cường',
+            ),
       ),
     ).toBe(true);
 

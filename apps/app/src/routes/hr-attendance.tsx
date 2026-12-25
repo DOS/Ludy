@@ -204,7 +204,7 @@ export function resolveAdjustmentTimestamps(args: {
   const checkInLocal = sameTarget?.checkedInAt
     ? isoToLocalDateTimeInTimeZone(sameTarget.checkedInAt, tz)
     : '';
-  // Server derives work_date in Vietnam time (+07:00), which can be 1 day ahead for Global orgs west of VN.
+  // Server derives work_date in Vietnam time (Asia/Ho_Chi_Minh), which can be 1 day ahead for Global orgs west of VN.
   // Anchor edits of an existing row to the org-local date of its original check-in timestamp.
   const baseDate = checkInLocal.length >= 10 ? checkInLocal.slice(0, 10) : args.workDate;
   const isInUnchanged =

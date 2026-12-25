@@ -1011,14 +1011,14 @@ export function HrAttendanceExceptionWorkbenchPanel({
                       month: data.month,
                       count: String(prePayroll.blockerCount),
                     })}
-                    description={t('empty.noRowsBlockersBody')}
+                    hint={t('empty.noRowsBlockersBody')}
                   />
                 </div>
               ) : (
                 <div data-testid="hr-workbench-empty-clear">
                   <Empty
                     title={t('empty.allClearTitle', { month: data.month })}
-                    description={t('empty.allClearBody')}
+                    hint={t('empty.allClearBody')}
                   />
                 </div>
               )
@@ -1120,6 +1120,7 @@ export function HrAttendanceExceptionWorkbenchPanel({
                               data-testid={`hr-workbench-fill-checkout-form-${item.id}`}
                               onSubmit={(ev) => {
                                 ev.preventDefault();
+                                if (fillTargetMeta === null && fillMetaListQ.isError) return;
                                 const payload = buildFillCheckoutAdjustInput({
                                   item,
                                   checkoutTime: fillTime,
@@ -1127,7 +1128,10 @@ export function HrAttendanceExceptionWorkbenchPanel({
                                   timeZone: orgTimezone,
                                   existingLog: fillTargetMeta,
                                 });
-                                if (!payload) return;
+                                if (!payload) {
+                                  toast(t('toasts.invalidCheckoutTime'), 'error');
+                                  return;
+                                }
                                 fillCheckoutMut.mutate({ item, payload });
                               }}
                             >
@@ -1167,6 +1171,24 @@ export function HrAttendanceExceptionWorkbenchPanel({
                                   />
                                 </div>
                               </div>
+                              {fillTargetMeta === null && fillMetaListQ.isError && (
+                                <div
+                                  className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/40 bg-destructive/5 px-2.5 py-2 text-xs text-destructive"
+                                  data-testid={`hr-workbench-fill-meta-error-${item.id}`}
+                                >
+                                  <span>{t('item.fillMetaError')}</span>
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    className={WORKBENCH_PHONE_BTN}
+                                    onClick={() => void fillMetaListQ.refetch()}
+                                    data-testid={`hr-workbench-fill-meta-retry-${item.id}`}
+                                  >
+                                    {t('item.fillMetaRetryBtn')}
+                                  </Button>
+                                </div>
+                              )}
                               <div className="flex flex-wrap gap-2">
                                 <Button
                                   type="submit"
@@ -1179,7 +1201,8 @@ export function HrAttendanceExceptionWorkbenchPanel({
                                   disabled={
                                     !fillTime ||
                                     fillCheckoutMut.isPending ||
-                                    (fillTargetMeta === null && fillMetaListQ.isLoading)
+                                    (fillTargetMeta === null &&
+                                      (fillMetaListQ.isLoading || fillMetaListQ.isError))
                                   }
                                   data-testid={`hr-workbench-fill-checkout-save-${item.id}`}
                                 >

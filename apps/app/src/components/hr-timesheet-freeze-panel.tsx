@@ -140,7 +140,10 @@ export function localDateTimeInTimeZoneToIso(
     if (diff === 0) break;
     guessMs += diff;
   }
-  return Number.isFinite(guessMs) ? new Date(guessMs).toISOString() : null;
+  if (!Number.isFinite(guessMs) || wallMsAt(guessMs) !== desiredUtcWallMs) {
+    return null;
+  }
+  return new Date(guessMs).toISOString();
 }
 
 export function defaultDeadlineVnLocal(
