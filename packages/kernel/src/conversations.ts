@@ -1017,6 +1017,17 @@ async function ingestEvents(
   const newMsgSet = new Set<number>();
   const missingIgnoredSet = new Set<number>();
   if (eligibleEvents.length > 0) {
+    let commentAutoHideOn = false;
+    let commentAutoDmOn = false;
+    if (observedTs === null && (connection.provider === 'facebook_page' || connection.provider === 'instagram')) {
+      const commentSetting = await ctx.trx
+        .selectFrom('ludy_kernel.conversation_setting')
+        .select(['comment_auto_hide_phone_enabled', 'comment_auto_dm_enabled'])
+        .where('org_id', '=', ctx.orgId)
+        .executeTakeFirst();
+      commentAutoHideOn = Boolean(commentSetting?.comment_auto_hide_phone_enabled);
+      commentAutoDmOn = Boolean(commentSetting?.comment_auto_dm_enabled);
+    }
     const observedIso = observedTs ? normalizeIsoUtc(observedTs.iso) : null;
     const receivedIso = receivedTs ? normalizeIsoUtc(receivedTs.iso) : null;
     const incomingIso = observedIso ?? receivedIso;
@@ -1030,6 +1041,7 @@ async function ingestEvents(
     const qHasMailImages: boolean[] = [];
     const qHiddenOnly: boolean[] = [];
     const qTombKey: boolean[] = [];
+    const qCanReemitComment: boolean[] = [];
     for (const { event, eventIdx } of eligibleEvents) {
       qIdx.push(eventIdx);
       qIds.push(event.messageId);
@@ -1041,6 +1053,15 @@ async function ingestEvents(
       qHasMailImages.push(Boolean(event.kind === 'email' && event.mailImages));
       qHiddenOnly.push(Boolean(event.hiddenOnly));
       qTombKey.push(TOMBSTONE_KEY_RE.test(event.contact.id));
+      qCanReemitComment.push(
+        (commentAutoHideOn || commentAutoDmOn) &&
+          event.kind === 'comment_thread' &&
+          event.messageId !== '' &&
+          !event.removed &&
+          !event.fromBot &&
+          !event.hiddenOnly &&
+          !event.moderation,
+      );
     }
     const needRows = await sql<{ idx: number; msg_id: string; msg_row_id: string | null; author_ext_id: string | null; needs_lock: boolean; missing_ignored: boolean }>`
       WITH classified AS (
@@ -1080,6 +1101,28 @@ async function ingestEvents(
                 )
                 OR (NOT r.is_hidden_only AND NOT r.is_tomb_key AND r.has_attach AND m.direction = 'in')
                 OR (NOT r.is_hidden_only AND NOT r.is_tomb_key AND r.has_mail_images AND m.direction = 'in')
+                OR (
+                  r.can_reemit_comment
+                  AND NOT r.is_tomb_key
+                  AND m.kind = 'comment_thread'
+                  AND m.direction = 'in'
+                  AND (
+                    (${commentAutoHideOn}::boolean AND NOT EXISTS (
+                      SELECT 1
+                      FROM ludy_kernel.conversation_comment_log l
+                      WHERE l.org_id = m.org_id
+                        AND l.action_kind = 'auto_hide'
+                        AND l.comment_external_id = r.msg_id
+                    ))
+                    OR (${commentAutoDmOn}::boolean AND NOT r.is_edited AND NOT EXISTS (
+                      SELECT 1
+                      FROM ludy_kernel.conversation_comment_log l
+                      WHERE l.org_id = m.org_id
+                        AND l.action_kind = 'private_reply'
+                        AND l.comment_external_id = r.msg_id
+                    ))
+                  )
+                )
               )
             )
           ) AS needs_lock,
@@ -1094,8 +1137,9 @@ async function ingestEvents(
           pg_catalog.unnest(${qHasAttach}::boolean[]),
           pg_catalog.unnest(${qHasMailImages}::boolean[]),
           pg_catalog.unnest(${qHiddenOnly}::boolean[]),
-          pg_catalog.unnest(${qTombKey}::boolean[])
-        ) AS r(idx, msg_id, is_removed, is_edited, txt, hidden_mode, has_attach, has_mail_images, is_hidden_only, is_tomb_key)
+          pg_catalog.unnest(${qTombKey}::boolean[]),
+          pg_catalog.unnest(${qCanReemitComment}::boolean[])
+        ) AS r(idx, msg_id, is_removed, is_edited, txt, hidden_mode, has_attach, has_mail_images, is_hidden_only, is_tomb_key, can_reemit_comment)
         LEFT JOIN ludy_kernel.conversation_message m
           ON m.org_id = ${ctx.orgId}::uuid
          AND m.channel_connection_id = ${connectionId}::uuid
@@ -3168,6 +3212,7 @@ async function ingestEvent(
           event.messageId === '' ||
           event.fromBot === true ||
           event.hiddenOnly === true ||
+          event.moderation === true ||
           observedTs !== null ||
           isTombstoneContactKey ||
           existing.author_erased_blocked ||
@@ -3188,8 +3233,11 @@ async function ingestEvent(
           .where('comment_external_id', '=', event.messageId)
           .execute();
         const loggedKinds = new Set(logged.map((r) => r.action_kind));
+        // Preserve edited semantics on redelivery (and if a late `add` arrives after an edit changed the stored body)
+        // so edited comments remain strictly hide-only and never trigger keyword DMs.
+        const isEdited = event.edited === true || event.text !== existing.body;
         const needsHide = commentSetting.comment_auto_hide_phone_enabled && !loggedKinds.has('auto_hide');
-        const needsDm = commentSetting.comment_auto_dm_enabled && !loggedKinds.has('private_reply');
+        const needsDm = commentSetting.comment_auto_dm_enabled && !isEdited && !loggedKinds.has('private_reply');
         if (!needsHide && !needsDm) return;
         commentAutoCandidates.push({
           conversationId: existing.conversation_id,
@@ -3203,7 +3251,7 @@ async function ingestEvent(
           fromBot: false,
           isHistorySync: false,
           removed: false,
-          edited: false,
+          edited: isEdited,
           hiddenOnly: false,
         });
       };
@@ -3801,7 +3849,8 @@ async function ingestEvent(
     inbound &&
     event.kind === 'comment_thread' &&
     (provider === 'facebook_page' || provider === 'instagram') &&
-    event.messageId !== ''
+    event.messageId !== '' &&
+    !event.moderation
   ) {
     commentAutoCandidates.push({
       conversationId: conversation.id,

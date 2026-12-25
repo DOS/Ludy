@@ -25,7 +25,8 @@ import type {
   ConversationIngested,
   EngageWakeCommentLeads,
 } from '@ludy/kernel-contract';
-import { CredentialVault, Runtime, parseVaultKey, type UserActor } from '@ludy/kernel-runtime';
+import { CredentialVault, DomainError, Runtime, parseVaultKey, type UserActor } from '@ludy/kernel-runtime';
+import { runConversationIntake } from '../../src/conversations-worker.ts';
 import { wakeBody } from '../../src/mcp-wake-body.ts';
 import { engageWakeFeed } from '../../src/mcp-wake-engage.ts';
 import { makeWakeSecret } from '../../src/mcp-wake-setup.ts';
@@ -63,6 +64,7 @@ suite('Facebook/Instagram comment anti-sniping & keyword comment-to-DM security 
   let appPool: pg.Pool;
   let workerPool: pg.Pool;
   let db: Db;
+  let workerDb: Db;
   let rt: Runtime;
   let workerRt: Runtime;
   const vault = new CredentialVault({ current: parseVaultKey(randomBytes(32).toString('base64')) });
@@ -123,7 +125,7 @@ suite('Facebook/Instagram comment anti-sniping & keyword comment-to-DM security 
     appPool = createDbPool({ connectionString: urlFor('ludy_app', 'test-app-pw'), max: 6 }, dbIds);
     workerPool = createDbPool({ connectionString: urlFor('ludy_worker', 'test-worker-pw'), max: 6 }, dbIds);
     db = createDb(appPool);
-    const workerDb = createDb(workerPool);
+    workerDb = createDb(workerPool);
     const regs = {
       commands: [...kernelCommands],
       queries: [...kernelQueries({ inboundDomain: null })],
@@ -158,6 +160,7 @@ suite('Facebook/Instagram comment anti-sniping & keyword comment-to-DM security 
     ]);
     const { orgId } = await createOrg(rt, asUser(owner), `Comment Inv Org ${tag}`);
     const fbConn = randomUUID();
+    const fbAccountId = `fb-${randomUUID().slice(0, 8)}`;
     const igConn = randomUUID();
     const zaloConn = randomUUID();
     await withAdmin(async (c) => {
@@ -174,7 +177,7 @@ suite('Facebook/Instagram comment anti-sniping & keyword comment-to-DM security 
         [
           orgId,
           fbConn,
-          `fb-${randomUUID().slice(0, 8)}`,
+          fbAccountId,
           owner,
           igConn,
           `ig-${randomUUID().slice(0, 8)}`,
@@ -217,7 +220,7 @@ suite('Facebook/Instagram comment anti-sniping & keyword comment-to-DM security 
       mcp: { grantId, clientId: `client-${grantId}`, clientName: 'Dy', scopes, kind },
     });
 
-    return { orgId, owner, admin, member, viewer, fbConn, igConn, zaloConn, createGrant, mcpActor };
+    return { orgId, owner, admin, member, viewer, fbConn, fbAccountId, igConn, zaloConn, createGrant, mcpActor };
   }
 
   it('enforces RLS SELECT/WRITE context matrix across all 4 tables, DB CHECK constraints, and worker-only definer guards', async () => {
@@ -883,6 +886,181 @@ suite('Facebook/Instagram comment anti-sniping & keyword comment-to-DM security 
     expect(editWithPhone.hideResults).toHaveLength(1);
     expect(editWithPhone.hideResults[0]?.queued).toBe(true);
     expect(editWithPhone.dmResults[0]?.queued).toBe(false);
+
+    // Redelivering the exact same edited event MUST stay hide-only and NEVER queue a keyword DM.
+    const editRedelivery = await ingestAndRun(o.fbConn, [
+      {
+        kind: 'comment_thread',
+        threadId: 'post-edit-1',
+        messageId: 'cmt-edit-1',
+        direction: 'in',
+        contact: { id: 'fb-u-edit', name: 'Khách sửa bình luận' },
+        text: `Báo giá gửi qua ${CANARY_PHONE_ALT}`,
+        at: nowIso,
+        edited: true,
+      },
+    ]);
+    expect(editRedelivery.dmResults.every((r) => !r.queued)).toBe(true);
+    const editDmLog = await withAdmin(async (c) =>
+      (await c.query(
+        `SELECT id FROM ludy_kernel.conversation_comment_log
+         WHERE org_id = $1 AND action_kind = 'private_reply' AND comment_external_id = 'cmt-edit-1'`,
+        [o.orgId],
+      )).rows,
+    );
+    expect(editDmLog).toHaveLength(0);
+
+    // 7c-2. Moderation notices (`hide` / `unhide` with text) on an unlogged comment MUST queue neither auto-hide nor DM.
+    await rt.execute(
+      'kernel.conversation.comment_settings_set',
+      { autoHidePhoneEnabled: false, autoDmEnabled: false, cooldownHours: 24 },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    await ingestAndRun(o.fbConn, [
+      {
+        kind: 'comment_thread',
+        threadId: 'post-mod-1',
+        messageId: 'cmt-mod-1',
+        direction: 'in',
+        contact: { id: 'fb-u-mod', name: 'Khách moderation' },
+        text: `Báo giá cho mình ${CANARY_PHONE}`,
+        at: nowIso,
+      },
+    ]);
+    await rt.execute(
+      'kernel.conversation.comment_settings_set',
+      { autoHidePhoneEnabled: true, autoDmEnabled: true, cooldownHours: 24 },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    const modHide = await ingestAndRun(o.fbConn, [
+      {
+        kind: 'comment_thread',
+        threadId: 'post-mod-1',
+        messageId: 'cmt-mod-1',
+        direction: 'in',
+        contact: { id: 'fb-u-mod', name: 'Khách moderation' },
+        text: `Báo giá cho mình ${CANARY_PHONE}`,
+        at: nowIso,
+        hidden: true,
+        moderation: true,
+      },
+    ]);
+    const modUnhide = await ingestAndRun(o.fbConn, [
+      {
+        kind: 'comment_thread',
+        threadId: 'post-mod-1',
+        messageId: 'cmt-mod-1',
+        direction: 'in',
+        contact: { id: 'fb-u-mod', name: 'Khách moderation' },
+        text: `Báo giá cho mình ${CANARY_PHONE}`,
+        at: nowIso,
+        hidden: false,
+        moderation: true,
+      },
+    ]);
+    expect(modHide.res.commentAutoCandidates ?? []).toHaveLength(0);
+    expect(modUnhide.res.commentAutoCandidates ?? []).toHaveLength(0);
+    const modLogs = await withAdmin(async (c) =>
+      (await c.query(
+        `SELECT id FROM ludy_kernel.conversation_comment_log
+         WHERE org_id = $1 AND comment_external_id = 'cmt-mod-1'`,
+        [o.orgId],
+      )).rows,
+    );
+    expect(modLogs).toHaveLength(0);
+
+    // 7c-3. Worker transient retry: if comment_auto_hide_enqueue or comment_auto_dm_enqueue fails transiently
+    // (`RETRY` 409) in runConversationIntake, the notice stays unfinished and the next pass recovers and queues
+    // exactly 1 auto_hide and 1 private_reply idempotently.
+    const retryCommentId = `cmt-retry-${randomUUID().slice(0, 8)}`;
+    const fbNoticePayload = Buffer.from(
+      JSON.stringify({
+        object: 'page',
+        entry: [
+          {
+            id: o.fbAccountId,
+            time: Math.floor(Date.now() / 1000),
+            changes: [
+              {
+                field: 'feed',
+                value: {
+                  item: 'comment',
+                  verb: 'add',
+                  comment_id: retryCommentId,
+                  post_id: `${o.fbAccountId}_postretry`,
+                  parent_id: `${o.fbAccountId}_postretry`,
+                  from: { id: 'fb-u-retry-1', name: 'Khách retry' },
+                  message: `Báo giá gửi cho mình ${CANARY_PHONE}`,
+                  created_time: Math.floor(Date.now() / 1000),
+                },
+              },
+            ],
+          },
+        ],
+      }),
+      'utf8',
+    );
+    await withAdmin(async (c) => {
+      await c.query('DELETE FROM ludy_kernel.conversation_inbound_pending');
+      await c.query(
+        `INSERT INTO ludy_kernel.conversation_inbound_pending (provider, body) VALUES ('facebook_page', $1)`,
+        [fbNoticePayload],
+      );
+    });
+    let failHideOnce = true;
+    let failDmOnce = true;
+    const flakyRuntime = new Proxy(workerRt, {
+      get(target, prop) {
+        if (prop === 'execute') {
+          return async (name: string, input: unknown, options: unknown) => {
+            if (name === 'kernel.conversation.comment_auto_hide_enqueue' && failHideOnce) {
+              failHideOnce = false;
+              throw new DomainError('RETRY', 409, 'transient hide lock conflict');
+            }
+            if (name === 'kernel.conversation.comment_auto_dm_enqueue' && failDmOnce) {
+              failDmOnce = false;
+              throw new DomainError('RETRY', 409, 'transient dm lock conflict');
+            }
+            return target.execute(name, input, options as never);
+          };
+        }
+        const value = Reflect.get(target, prop, target);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+    await runConversationIntake({ workerDb, runtime: flakyRuntime, log: () => {} });
+    const afterTransient = await withAdmin(async (c) => {
+      const pending = await c.query(`SELECT seq FROM ludy_kernel.conversation_inbound_pending`);
+      const logs = await c.query(
+        `SELECT action_kind FROM ludy_kernel.conversation_comment_log
+         WHERE org_id = $1 AND comment_external_id = $2`,
+        [o.orgId, retryCommentId],
+      );
+      return { pendingCount: pending.rows.length, logCount: logs.rows.length };
+    });
+    expect(afterTransient.pendingCount).toBe(1);
+    expect(afterTransient.logCount).toBe(0);
+
+    // Expire the lease and re-run intake: notice finishes cleanly and queues exactly 1 auto_hide + 1 private_reply.
+    await withAdmin(async (c) => {
+      await c.query(`UPDATE ludy_kernel.conversation_inbound_pending SET claimed_until = now() - interval '1 second'`);
+    });
+    await runConversationIntake({ workerDb, runtime: workerRt, log: () => {} });
+    const afterRetry = await withAdmin(async (c) => {
+      const pending = await c.query(`SELECT seq FROM ludy_kernel.conversation_inbound_pending`);
+      const logs = await c.query<{ action_kind: string; status: string }>(
+        `SELECT action_kind, status FROM ludy_kernel.conversation_comment_log
+         WHERE org_id = $1 AND comment_external_id = $2
+         ORDER BY action_kind`,
+        [o.orgId, retryCommentId],
+      );
+      return { pendingCount: pending.rows.length, logs: logs.rows };
+    });
+    expect(afterRetry.pendingCount).toBe(0);
+    expect(afterRetry.logs).toEqual([
+      { action_kind: 'auto_hide', status: 'queued' },
+      { action_kind: 'private_reply', status: 'queued' },
+    ]);
 
     // 7d. Send-time guard in reply_begin: if a commenter opts out while a comment_keyword DM is queued,
     // reply_begin blocks the send and transitions both conversation_message and conversation_comment_log out of `queued`.

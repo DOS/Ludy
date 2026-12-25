@@ -273,6 +273,7 @@ export const zConversationEvent = z.strictObject({
   edited: z.boolean().optional(),
   hidden: z.boolean().optional(),
   hiddenOnly: z.boolean().optional(),
+  moderation: z.boolean().optional(),
   existingOnly: z.boolean().optional(),
   // The images the customer's message carries (CV5c, #2357); each is fetched later by the worker and shown beside the message's text.
   attachments: z.array(zConversationEventImage).max(CONVERSATION_ATTACHMENTS_MAX).optional(),
