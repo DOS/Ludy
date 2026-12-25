@@ -736,6 +736,12 @@ describe('Published-only Quick Share formatter & Hermes redactor (#12687)', () =
     expect(cleaned).not.toContain('\u2014');
     expect(cleaned).not.toContain('\u200b');
 
+    // Unsigned dotted VN phone numbers (without +) must still be redacted unless followed by currency or .000.
+    const dottedPhone = redactQuickShareText('Gọi 84.912.345.678 để xác nhận đơn hàng.');
+    expect(dottedPhone).not.toContain('84.912.345.678');
+    const currencyAmount = redactQuickShareText('Tổng ngân sách 84.912.345.678 đ đã duyệt.');
+    expect(currencyAmount).toContain('84.912.345.678 đ');
+
     expect(redactQuickShareLine('A\u2014B\u0007C', 20)).toBe('A-BC');
   });
 

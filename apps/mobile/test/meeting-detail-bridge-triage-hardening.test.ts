@@ -322,6 +322,25 @@ function collectElements(
   return out;
 }
 
+function collectText(node: ReactNode): string {
+  if (node === null || node === undefined || typeof node === 'boolean') return '';
+  if (typeof node === 'string' || typeof node === 'number') return String(node);
+  if (Array.isArray(node)) {
+    return node.map((child) => collectText(child)).filter(Boolean).join(' ');
+  }
+  if (isValidElement(node)) {
+    const el = node as ReactElement<Record<string, unknown>>;
+    const parts: string[] = [];
+    if (typeof el.props['label'] === 'string' && el.props['label'].length > 0) {
+      parts.push(el.props['label']);
+    }
+    const childText = collectText(el.props['children'] as ReactNode);
+    if (childText) parts.push(childText);
+    return parts.join(' ');
+  }
+  return '';
+}
+
 function makeActionItem(over: Partial<MeetingActionItem> = {}): MeetingActionItem {
   return {
     id: ITEM_1,

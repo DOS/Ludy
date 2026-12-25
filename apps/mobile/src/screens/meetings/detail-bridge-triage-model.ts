@@ -768,13 +768,18 @@ function isSignedGroupedAmount(match: string, after: string): boolean {
   return match.endsWith('.000');
 }
 
+function isUnsignedGroupedAmount(match: string, after: string): boolean {
+  if (!UNSIGNED_THOUSANDS_RE.test(match)) return false;
+  return CURRENCY_AFTER_RE.test(after) || match.endsWith('.000');
+}
+
 function scrubPhonesHermes(text: string): string {
   return text
     .replace(VN_84_PHONE_RE, (match, offset: number, full: string) => {
       const after = full.slice(offset + match.length);
       if (
         isSignedGroupedAmount(match, after) ||
-        UNSIGNED_THOUSANDS_RE.test(match) ||
+        isUnsignedGroupedAmount(match, after) ||
         DATE_PREFIX_RE.test(match) ||
         ISO_DATE_PREFIX_RE.test(match)
       ) {

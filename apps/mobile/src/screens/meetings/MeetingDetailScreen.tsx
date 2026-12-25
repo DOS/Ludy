@@ -801,6 +801,8 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
   const [cachedListLinks, setCachedListLinks] = useState<readonly CachedMeetingLink[] | null>(null);
   const [cacheLoaded, setCacheLoaded] = useState(false);
   const [actionTriageFilter, setActionTriageFilter] = useState<ActionTriageFilter>('all');
+  const actionTriageFilterRef = useRef<ActionTriageFilter>(actionTriageFilter);
+  actionTriageFilterRef.current = actionTriageFilter;
   const [acceptingItemId, setAcceptingItemId] = useState<string | null>(null);
   const [bulkAccepting, setBulkAccepting] = useState(false);
   const [itemFeedback, setItemFeedback] = useState<Record<string, { tone: 'info' | 'danger'; text: string }>>({});
@@ -850,6 +852,8 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
   const [createWhenDate, setCreateWhenDate] = useState('');
   const [createErrorText, setCreateErrorText] = useState<string | null>(null);
   const [activeEditItemIds, setActiveEditItemIds] = useState<ReadonlySet<string>>(() => new Set());
+  const activeEditItemIdsRef = useRef<ReadonlySet<string>>(activeEditItemIds);
+  activeEditItemIdsRef.current = activeEditItemIds;
   const [deletingItemId, setDeletingItemId] = useState<string | null>(null);
   const [actionSectionNotice, setActionSectionNotice] = useState<{ tone: 'info' | 'danger'; text: string } | null>(null);
   const [editorForceCloseSeq, setEditorForceCloseSeq] = useState(0);
@@ -1373,7 +1377,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
           ...prev,
           [item.id]: { tone: 'danger', text: message },
         }));
-        if (actionTriageFilter !== 'all') {
+        if (actionTriageFilterRef.current !== 'all') {
           setActionSectionNotice({ tone: 'danger', text: message });
         }
         if (
@@ -1391,8 +1395,8 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
         [item.id]: { tone: 'info', text: t('meetings.detail.acceptedSuccess') },
       }));
       if (
-        !matchesActionTriageFilter({ ...item, status: 'accepted' }, actionTriageFilter) &&
-        !activeEditItemIds.has(item.id)
+        !matchesActionTriageFilter({ ...item, status: 'accepted' }, actionTriageFilterRef.current) &&
+        !activeEditItemIdsRef.current.has(item.id)
       ) {
         setActionSectionNotice({ tone: 'info', text: t('meetings.detail.acceptedSuccess') });
       }
