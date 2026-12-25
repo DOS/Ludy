@@ -52,7 +52,7 @@ vi.mock('../src/lib/api.ts', async () => {
                 return testState.nextPreviewData;
               }
               if (path.join('.') === 'org.get') {
-                return { role: 'owner' };
+                return { slug: 'acme', role: 'owner' };
               }
               if (path.join('.') === 'financeTax.fctPeriod' && testState.nextFctReport) {
                 return testState.nextFctReport;

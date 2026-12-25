@@ -183,8 +183,10 @@ function PostSignHandoverModalBody({
         data-testid="sign-post-sign-handover-modal"
       >
         <DialogHeader>
-          <DialogTitle>{t('dialogTitle')}</DialogTitle>
-          <DialogDescription>{t('dialogDescription')}</DialogDescription>
+          <DialogTitle className="[overflow-wrap:anywhere]">{t('dialogTitle')}</DialogTitle>
+          <DialogDescription className="[overflow-wrap:anywhere]">
+            {t('dialogDescription')}
+          </DialogDescription>
         </DialogHeader>
 
         <div className="space-y-4">
@@ -354,7 +356,7 @@ function PostSignHandoverModalBody({
                     maxLength={300}
                     placeholder={t('notePlaceholder')}
                     onChange={(e) => setCustomNote(e.target.value)}
-                    className="min-h-20"
+                    className="min-h-20 [overflow-wrap:anywhere]"
                     data-testid="sign-post-sign-handover-note-input"
                   />
                 </div>
@@ -429,8 +431,12 @@ function PostSignHandoverModalBody({
                     className="border-warning/40 bg-warning/10"
                     data-testid="sign-post-sign-handover-zalo-confidential-alert"
                   >
-                    <AlertTitle>{t('confidentialZaloTitle')}</AlertTitle>
-                    <AlertDescription>{t('confidentialZaloDescription')}</AlertDescription>
+                    <AlertTitle className="[overflow-wrap:anywhere]">
+                      {t('confidentialZaloTitle')}
+                    </AlertTitle>
+                    <AlertDescription className="[overflow-wrap:anywhere]">
+                      {t('confidentialZaloDescription')}
+                    </AlertDescription>
                   </Alert>
                 ) : null}
 
@@ -444,7 +450,9 @@ function PostSignHandoverModalBody({
 
               {statusMessage ? (
                 <Alert role="status" aria-live="polite" data-testid="sign-post-sign-handover-status">
-                  <AlertDescription>{statusMessage}</AlertDescription>
+                  <AlertDescription className="[overflow-wrap:anywhere]">
+                    {statusMessage}
+                  </AlertDescription>
                 </Alert>
               ) : null}
             </div>

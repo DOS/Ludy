@@ -23,6 +23,7 @@ import {
   teamworkCache,
   teamworkCaptureQueue,
   teamworkMaterialsQueue,
+  teamworkPunchHandoverQueue,
   teamworkEodCache,
   teamworkFieldOpsCache,
   teamworkProofsCache,
@@ -53,6 +54,10 @@ import {
   sharedMaterialReceiptsIdempotencyStore,
   watchMaterialReceiptsQueuePendingCount,
 } from '../teamwork/materials-model.ts';
+import {
+  sharedPunchHandoverIdempotencyStore,
+  watchPunchHandoverQueuePendingCount,
+} from '../teamwork/punch-handover-model.ts';
 import { watchSiteLogPhotoQueuePendingCount } from '../teamwork/site-log-photo-queue.ts';
 import {
   buildAccountWebUrl,
@@ -78,6 +83,7 @@ export interface AccountPrivacyScreenProps {
   pendingCaptureCount?: number;
   pendingSiteLogPhotoCount?: number;
   pendingMaterialReceiptsCount?: number;
+  pendingPunchHandoverCount?: number;
   appVersion?: string;
   canSwitchOrg?: boolean;
   onSwitchOrg?: () => void;
@@ -111,6 +117,7 @@ export function AccountPrivacyScreen(props: AccountPrivacyScreenProps) {
   const [webError, setWebError] = useState<string | null>(null);
   const [loadedPendingSiteLogPhotoCount, setLoadedPendingSiteLogPhotoCount] = useState(0);
   const [loadedPendingMaterialReceiptsCount, setLoadedPendingMaterialReceiptsCount] = useState(0);
+  const [loadedPendingPunchHandoverCount, setLoadedPendingPunchHandoverCount] = useState(0);
 
   useEffect(() => {
     if (props.pendingSiteLogPhotoCount !== undefined) {
@@ -144,10 +151,28 @@ export function AccountPrivacyScreen(props: AccountPrivacyScreenProps) {
     );
   }, [props.pendingMaterialReceiptsCount, serverUrl, orgSlug, userId]);
 
+  useEffect(() => {
+    if (props.pendingPunchHandoverCount !== undefined) {
+      setLoadedPendingPunchHandoverCount(props.pendingPunchHandoverCount);
+      return;
+    }
+    if (!orgSlug || !userId) {
+      setLoadedPendingPunchHandoverCount(0);
+      return;
+    }
+    return watchPunchHandoverQueuePendingCount(
+      teamworkPunchHandoverQueue,
+      { serverUrl, orgSlug, userId },
+      setLoadedPendingPunchHandoverCount,
+    );
+  }, [props.pendingPunchHandoverCount, serverUrl, orgSlug, userId]);
+
   const effectivePendingSiteLogPhotoCount =
     props.pendingSiteLogPhotoCount ?? loadedPendingSiteLogPhotoCount;
   const effectivePendingMaterialReceiptsCount =
     props.pendingMaterialReceiptsCount ?? loadedPendingMaterialReceiptsCount;
+  const effectivePendingPunchHandoverCount =
+    props.pendingPunchHandoverCount ?? loadedPendingPunchHandoverCount;
 
   const safeServerOrigin = formatSafeServerHost(serverUrl);
   const webOrigin = resolveWebAppOrigin(serverUrl);
@@ -218,6 +243,10 @@ export function AccountPrivacyScreen(props: AccountPrivacyScreenProps) {
           clearTeamworkMaterialsQueue: async () => {
             sharedMaterialReceiptsIdempotencyStore.clearAll();
             await teamworkMaterialsQueue.clear();
+          },
+          clearTeamworkPunchHandoverQueue: async () => {
+            sharedPunchHandoverIdempotencyStore.clearAll();
+            await teamworkPunchHandoverQueue.clear();
           },
           clearTeamworkPhotoQueue: () => teamworkPhotoController.clearAll(),
           clearTeamworkSiteLogPhotoQueue: () => teamworkSiteLogPhotoController.clearAll(),
@@ -323,6 +352,15 @@ export function AccountPrivacyScreen(props: AccountPrivacyScreenProps) {
             <Body tone="warning">
               {t('teamwork.materials.queue.disconnectWarning', {
                 count: String(effectivePendingMaterialReceiptsCount),
+              })}
+            </Body>
+          </Banner>
+        ) : null}
+        {effectivePendingPunchHandoverCount > 0 ? (
+          <Banner tone="warn">
+            <Body tone="warning">
+              {t('teamwork.punchHandover.queue.disconnectWarning', {
+                count: String(effectivePendingPunchHandoverCount),
               })}
             </Body>
           </Banner>

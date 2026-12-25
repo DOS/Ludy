@@ -17,6 +17,7 @@ import {
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { setActiveLocale } from '../src/i18n/runtime.ts';
+import { localCalendarIsoDate } from '../src/lib/accounts.ts';
 import {
   buildPaymentRemindersCsv,
   resolveCustomerDefaultChannel,
@@ -229,6 +230,7 @@ describe('Chart of Accounts by localization pack (#12108)', () => {
     // The sub-account list always reads the TT133 chart; the browser reads the chart of the books.
     state.qc.setQueryData(['accounts', 'list'], vnChart);
     state.qc.setQueryData(['accounts', 'list', { date: vietnamToday() }], browser);
+    state.qc.setQueryData(['accounts', 'list', { date: localCalendarIsoDate() }], browser);
   };
 
   it.each(['en', 'vi'] as const)('offers no Vietnam sub-account to an org on an international chart (%s)', (locale) => {

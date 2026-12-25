@@ -4,9 +4,10 @@
 // A sub-account is never deleted, so every posted entry keeps its account. The server enforces every rule; the screen
 // only offers what can succeed and shows the server's reason otherwise.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useId, useMemo, useState, type FormEvent } from 'react';
+import { useParams } from '@tanstack/react-router';
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
-import { normalizeAccountCode, vietnamToday } from '@ludy/kernel-contract';
+import { isGlobalPack, normalizeAccountCode } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
@@ -22,7 +23,8 @@ import { ErrorText, Field, LoadError, RowsSkeleton, TableSkeleton } from '../com
 import {
   ACCOUNT_BROWSER_FILTERS,
   accountLabel,
-  buildChartOfAccountsCsv,
+  buildChartOfAccountsAuditCsv,
+  chartEffectiveToday,
   chartOfAccountsCsvFilename,
   classifyAccountClass,
   countChartOfAccountsByFilter,
@@ -30,7 +32,9 @@ import {
   downloadChartOfAccountsCsv,
   filterChartOfAccounts,
   parentChoices,
+  resolveChartOrgMatch,
   subAccounts,
+  summarizeChartOfAccounts,
   type AccountBrowserFilter,
   type ChartAccount,
 } from '../lib/accounts.ts';
@@ -42,13 +46,23 @@ const refresh = () => {
   void queryClient.invalidateQueries({ queryKey: orpc.parties.list.key() });
 };
 
+function useOptionalRouteParams(): { slug?: unknown } | undefined {
+  try {
+    return useParams({ strict: false }) as { slug?: unknown } | undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function AddSubAccountDialog({
   accounts,
   isGlobal = false,
+  orgMatchesSlug = true,
   onClose,
 }: {
   accounts: readonly ChartAccount[];
   isGlobal?: boolean | undefined;
+  orgMatchesSlug?: boolean | undefined;
   onClose: () => void;
 }) {
   const t = useTranslations('accounts');
@@ -73,7 +87,7 @@ export function AddSubAccountDialog({
   };
   function submit(event: FormEvent) {
     event.preventDefault();
-    if (!parentCode || !name.trim() || !code.trim() || repeated) return;
+    if (!orgMatchesSlug || !parentCode || !name.trim() || !code.trim() || repeated) return;
     create.mutate({ parentCode, code: normalizeAccountCode(code), name: name.trim() });
   }
   return (
@@ -83,7 +97,7 @@ export function AddSubAccountDialog({
       busy={create.isPending}
       dirty={name.trim() !== '' || parentCode !== '' || code.trim() !== ''}
       submitLabel={t('add')}
-      submitDisabled={!parentCode || !name.trim() || !code.trim() || repeated !== null}
+      submitDisabled={!orgMatchesSlug || !parentCode || !name.trim() || !code.trim() || repeated !== null}
       onClose={onClose}
       onSubmit={submit}
     >
@@ -112,7 +126,15 @@ export function AddSubAccountDialog({
   );
 }
 
-function SubAccountRow({ account, canManage }: { account: ChartAccount; canManage: boolean }) {
+function SubAccountRow({
+  account,
+  canManage,
+  orgMatchesSlug,
+}: {
+  account: ChartAccount;
+  canManage: boolean;
+  orgMatchesSlug: boolean;
+}) {
   const t = useTranslations('accounts');
   const tc = useTranslations('common');
   const [renaming, setRenaming] = useState(false);
@@ -125,20 +147,22 @@ function SubAccountRow({ account, canManage }: { account: ChartAccount; canManag
       },
     }),
   );
+  const effectiveCanManage = canManage && orgMatchesSlug;
   const label = accountLabel(account);
   return (
     <li className="py-2 text-sm">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        {renaming ? (
+        {renaming && effectiveCanManage ? (
           <form
             className="accounting-panel-reveal flex min-w-0 flex-1 flex-wrap items-center gap-2"
             onSubmit={(e) => {
               e.preventDefault();
+              if (!effectiveCanManage) return;
               update.mutate({ code: account.code, name: name.trim() });
             }}
           >
             <span className="shrink-0 py-1.5 font-mono text-foreground">{account.code}</span>
-            <Input className="min-w-40 flex-1 max-md:min-h-11 pointer-coarse:min-h-11" required maxLength={200} aria-label={t('renameOf', { code: account.code })} value={name} onChange={(e) => setName(e.target.value)} />
+            <Input className="min-w-0 flex-1 sm:min-w-40 max-md:min-h-11 pointer-coarse:min-h-11" required maxLength={200} aria-label={t('renameOf', { code: account.code })} value={name} onChange={(e) => setName(e.target.value)} />
             <Button type="submit" variant="outline" size="sm" className="max-md:min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring" loading={update.isPending}>
               {t('save')}
             </Button>
@@ -147,21 +171,21 @@ function SubAccountRow({ account, canManage }: { account: ChartAccount; canManag
             </Button>
           </form>
         ) : (
-          <div className="min-w-0">
-            <p className="truncate text-foreground">
+          <div className="min-w-0 flex-1">
+            <p className="break-words text-foreground">
               <span className="font-mono">{account.code}</span> · {account.name}
             </p>
-            <p className="text-xs text-subtle-foreground">{t('under', { parent: account.parentCode ?? '', root: account.rootCode })}</p>
+            <p className="break-words text-xs text-subtle-foreground">{t('under', { parent: account.parentCode ?? '', root: account.rootCode })}</p>
           </div>
         )}
-        {!renaming && (
+        {(!renaming || !effectiveCanManage) && (
           <div className="flex shrink-0 flex-wrap items-center gap-2">
             {!account.active && (
               <Badge variant="secondary" className="accounting-status-badge">
                 {t('inactive')}
               </Badge>
             )}
-            {canManage && (
+            {effectiveCanManage && (
               <>
                 <Button variant="ghost" size="sm" className="max-md:min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring" disabled={update.isPending} onClick={() => setRenaming(true)} aria-label={t('renameOf', { code: account.code })}>
                   {t('rename')}
@@ -172,7 +196,10 @@ function SubAccountRow({ account, canManage }: { account: ChartAccount; canManag
                   className="max-md:min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
                   loading={update.isPending && update.variables?.active !== undefined}
                   disabled={update.isPending}
-                  onClick={() => update.mutate({ code: account.code, active: !account.active })}
+                  onClick={() => {
+                    if (!effectiveCanManage) return;
+                    update.mutate({ code: account.code, active: !account.active });
+                  }}
                   aria-label={account.active ? t('deactivateOf', { account: label }) : `${t('reactivate')}: ${label}`}
                 >
                   {account.active ? t('deactivate') : t('reactivate')}
@@ -205,48 +232,111 @@ export function ChartOfAccountsCard({
   defaultBrowserOpen?: boolean | undefined;
 }) {
   const t = useTranslations('accounts');
+  const params = useOptionalRouteParams();
+  const org = useQuery(orpc.org.get.queryOptions());
+  // Fail-closed tenant guard: never query, render, mutate, or export another org's Chart of Accounts across a switch.
+  const { slug, orgMatchesSlug } = resolveChartOrgMatch({
+    routeSlug: params?.slug,
+    propSlug: orgSlug,
+    loadedOrgSlug: org.data?.slug,
+    hasOrgData: org.data !== undefined,
+    orgError: org.error,
+  });
   const entity = useChosenEntity();
-  const todayYmd = vietnamToday();
+  const browserReady = orgMatchesSlug && entity.ready;
+  const effectiveIsGlobal = orgMatchesSlug && org.data ? isGlobalPack(org.data) : Boolean(isGlobal);
+  const effectiveCanManage = canManage && orgMatchesSlug;
+  const todayYmd = chartEffectiveToday({ isGlobal: effectiveIsGlobal });
   // Sub-account CRUD (finance.account.create/update) always targets the org's TT133 + custom sub-account list.
-  const accounts = useQuery(orpc.accounts.list.queryOptions());
-  // The full COA browser and CSV export resolve the entity's active regime chart (TT133, TT99, US GAAP, UK GAAP, IFRS).
+  const accounts = useQuery({
+    ...orpc.accounts.list.queryOptions(),
+    enabled: orgMatchesSlug,
+  });
+  // The full COA browser and CSV export resolve the entity's active regime chart (TT133, TT99, US GAAP, UK GAAP, IFRS)
+  // at `todayYmd` so effective-date regime transitions stay aligned for both VN and Global orgs.
   const browserInput = useMemo(
-    () => (entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : { date: todayYmd }),
+    () => (entity.legalEntityId ? { legalEntityId: entity.legalEntityId, date: todayYmd } : { date: todayYmd }),
     [entity.legalEntityId, todayYmd],
   );
   const browserAccountsQuery = useQuery({
     ...orpc.accounts.list.queryOptions({ input: browserInput }),
-    enabled: entity.ready,
+    enabled: browserReady,
   });
-  const allAccounts = accounts.data ?? EMPTY_ACCOUNTS;
-  const browserAccounts = browserAccountsQuery.data ?? EMPTY_ACCOUNTS;
+  const allAccounts = orgMatchesSlug ? (accounts.data ?? EMPTY_ACCOUNTS) : EMPTY_ACCOUNTS;
+  const browserAccounts = browserReady ? (browserAccountsQuery.data ?? EMPTY_ACCOUNTS) : EMPTY_ACCOUNTS;
   const own = subAccounts(allAccounts);
   const [adding, setAdding] = useState(false);
   const [browserOpen, setBrowserOpen] = useState(defaultBrowserOpen);
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<AccountBrowserFilter>('all');
   const [showInactive, setShowInactive] = useState(false);
+  const [exportedCount, setExportedCount] = useState<number | null>(null);
   const browserPanelId = useId();
   const searchId = useId();
+  const searchInputRef = useRef<HTMLInputElement>(null);
+
+  // Synchronous render-time reset on [slug, entity.legalEntityId] so stale search, filters, CSV status, or open
+  // sub-account dialogs never leak across tenant or legal-entity switches.
+  const scopeSlug = slug ?? '';
+  const scopeEntityId = entity.legalEntityId ?? '';
+  const scopeKey = `${scopeSlug}:${scopeEntityId}`;
+  const [seenScope, setSeenScope] = useState(() => ({ slug: scopeSlug, legalEntityId: scopeEntityId }));
+  const scopeChanged = seenScope.slug !== scopeSlug || seenScope.legalEntityId !== scopeEntityId;
+  if (scopeChanged) {
+    setSeenScope({ slug: scopeSlug, legalEntityId: scopeEntityId });
+    setAdding(false);
+    setQuery('');
+    setFilter('all');
+    setShowInactive(false);
+    setExportedCount(null);
+  }
+  const effectiveAdding = scopeChanged ? false : adding;
+  const effectiveQuery = scopeChanged ? '' : query;
+  const effectiveFilter: AccountBrowserFilter = scopeChanged ? 'all' : filter;
+  const effectiveShowInactive = scopeChanged ? false : showInactive;
+  const effectiveExportedCount = scopeChanged ? null : exportedCount;
+
+  useEffect(() => {
+    if (searchInputRef.current) searchInputRef.current.value = '';
+  }, [scopeSlug, scopeEntityId]);
+
+  const orgLoadError = !orgMatchesSlug && org.error ? org.error : null;
+  const cardLoading = !orgLoadError && (!orgMatchesSlug || accounts.isLoading);
+  const cardError = orgLoadError ?? (orgMatchesSlug && accounts.error && !accounts.data ? accounts.error : null);
 
   // Derive chart style from the loaded rows first so a Global org with TT133 fallback rows is never misclassified.
   const chartStyle = useMemo(
-    () => (browserAccounts.length > 0 ? detectChartStyle(browserAccounts) : isGlobal ? 'global' : 'vn'),
-    [browserAccounts, isGlobal],
+    () => (browserAccounts.length > 0 ? detectChartStyle(browserAccounts) : effectiveIsGlobal ? 'global' : 'vn'),
+    [browserAccounts, effectiveIsGlobal],
+  );
+  const summary = useMemo(
+    () => summarizeChartOfAccounts(browserAccounts, { style: chartStyle }),
+    [browserAccounts, chartStyle],
   );
   const filterCounts = useMemo(
-    () => countChartOfAccountsByFilter(browserAccounts, { query, includeInactive: showInactive, style: chartStyle }),
-    [browserAccounts, query, showInactive, chartStyle],
+    () =>
+      countChartOfAccountsByFilter(browserAccounts, {
+        query: effectiveQuery,
+        includeInactive: effectiveShowInactive,
+        style: chartStyle,
+      }),
+    [browserAccounts, effectiveQuery, effectiveShowInactive, chartStyle],
   );
   const filtered = useMemo(
-    () => filterChartOfAccounts(browserAccounts, { query, filter, includeInactive: showInactive, style: chartStyle }),
-    [browserAccounts, query, filter, showInactive, chartStyle],
+    () =>
+      filterChartOfAccounts(browserAccounts, {
+        query: effectiveQuery,
+        filter: effectiveFilter,
+        includeInactive: effectiveShowInactive,
+        style: chartStyle,
+      }),
+    [browserAccounts, effectiveQuery, effectiveFilter, effectiveShowInactive, chartStyle],
   );
 
   // Sub-accounts exist only under the TT133 chart (finance.account.create, #1403): on a US GAAP, UK GAAP or IFRS chart the
   // parent list would be Vietnam's, and nothing could be posted to what it makes.
-  const canHaveSubAccounts = !(isGlobal && chartStyle === 'global');
-  const hasActiveFilters = query !== '' || filter !== 'all' || showInactive;
+  const canHaveSubAccounts = !(effectiveIsGlobal && chartStyle === 'global');
+  const hasActiveFilters = effectiveQuery !== '' || effectiveFilter !== 'all' || effectiveShowInactive;
   const activeAccounts = useMemo(
     () => filterChartOfAccounts(browserAccounts, { includeInactive: false, style: chartStyle }),
     [browserAccounts, chartStyle],
@@ -256,12 +346,27 @@ export function ChartOfAccountsCard({
     setQuery('');
     setFilter('all');
     setShowInactive(false);
+    setExportedCount(null);
+    if (searchInputRef.current) searchInputRef.current.value = '';
   };
   const handleExportCsv = () => {
-    if (exportedAccounts.length === 0) return;
-    const csv = buildChartOfAccountsCsv(exportedAccounts);
-    const filename = chartOfAccountsCsvFilename(browserOpen ? filter : 'all', orgSlug);
-    downloadChartOfAccountsCsv(filename, csv);
+    if (!browserReady || browserAccountsQuery.isPending || browserAccountsQuery.error) return;
+    // Read live search input synchronously on click so CSV matches the exact filter on screen.
+    const liveQuery = browserOpen && searchInputRef.current ? searchInputRef.current.value : effectiveQuery;
+    const liveExported = browserOpen
+      ? filterChartOfAccounts(browserAccounts, {
+          query: liveQuery,
+          filter: effectiveFilter,
+          includeInactive: effectiveShowInactive,
+          style: chartStyle,
+        })
+      : activeAccounts;
+    if (liveExported.length === 0) return;
+    const csv = buildChartOfAccountsAuditCsv(liveExported, { style: chartStyle });
+    const filename = chartOfAccountsCsvFilename(browserOpen ? effectiveFilter : 'all', slug, todayYmd);
+    if (downloadChartOfAccountsCsv(filename, csv)) {
+      setExportedCount(liveExported.length);
+    }
   };
 
   return (
@@ -269,9 +374,9 @@ export function ChartOfAccountsCard({
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0 flex-1">
           <p className="text-sm font-medium text-muted-foreground">{t('title')}</p>
-          <p className="mt-2 text-sm text-muted-foreground">{isGlobal ? t('globalIntro') : t('intro')}</p>
+          <p className="mt-2 break-words text-sm text-muted-foreground">{effectiveIsGlobal ? t('globalIntro') : t('intro')}</p>
         </div>
-        {!accounts.isLoading && !(accounts.error && !accounts.data) && (
+        {!cardLoading && !cardError && (
           <div className="flex flex-wrap items-center gap-2">
             <Button
               type="button"
@@ -285,7 +390,7 @@ export function ChartOfAccountsCard({
             >
               {browserOpen
                 ? t('browseClose')
-                : browserAccountsQuery.data
+                : browserReady && browserAccountsQuery.data
                   ? t('browseOpen', { count: String(browserAccounts.length) })
                   : t('browseOpenLoading')}
             </Button>
@@ -294,7 +399,7 @@ export function ChartOfAccountsCard({
               variant="outline"
               size="sm"
               className="max-md:min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
-              disabled={browserAccountsQuery.isPending || exportedAccounts.length === 0}
+              disabled={!browserReady || browserAccountsQuery.isPending || Boolean(browserAccountsQuery.error) || exportedAccounts.length === 0}
               aria-label={t('exportCsvLabel', { count: String(exportedAccounts.length) })}
               onClick={handleExportCsv}
               data-testid="coa-export-csv"
@@ -304,17 +409,42 @@ export function ChartOfAccountsCard({
           </div>
         )}
       </div>
-      {(!browserOpen || browserAccountsQuery.isPending) && (
-        <p className="sr-only" role="status" aria-live="polite" data-testid="coa-live-status" />
-      )}
-      {accounts.isLoading ? (
+      <p className="sr-only" role="status" aria-live="polite" data-testid="coa-live-status">
+        {orgMatchesSlug && !cardLoading && !cardError && effectiveExportedCount !== null
+          ? t('csvExported', { count: String(effectiveExportedCount) })
+          : ''}
+      </p>
+      {cardLoading ? (
         <div className="accounting-shimmer" data-testid="coa-skeleton">
           <RowsSkeleton />
         </div>
+      ) : orgLoadError ? (
+        <LoadError error={orgLoadError} refetch={org.refetch} isFetching={org.isFetching} />
       ) : accounts.error && !accounts.data ? (
         <LoadError error={accounts.error} refetch={accounts.refetch} isFetching={accounts.isFetching} />
       ) : (
         <>
+          {browserReady && browserAccountsQuery.data && !browserAccountsQuery.error && (
+            <div
+              className="mt-3 flex flex-wrap items-center gap-2 text-xs text-muted-foreground"
+              role="group"
+              aria-label={t('summaryLabel')}
+              data-testid="coa-summary-strip"
+            >
+              <Badge variant="outline" className="accounting-status-badge tabular-nums" data-testid="coa-summary-active">
+                {t('summaryActive', { count: String(summary.active) })}
+              </Badge>
+              <Badge variant="outline" className="accounting-status-badge tabular-nums" data-testid="coa-summary-custom">
+                {t('summaryCustom', { count: String(summary.custom) })}
+              </Badge>
+              <Badge variant="secondary" className="accounting-status-badge tabular-nums" data-testid="coa-summary-inactive">
+                {t('summaryInactive', { count: String(summary.inactive) })}
+              </Badge>
+              <Badge variant="secondary" className="accounting-status-badge" data-testid="coa-summary-style">
+                {summary.chartStyle === 'global' ? t('chartStyleGlobal') : t('chartStyleVn')}
+              </Badge>
+            </div>
+          )}
           {!browserOpen && browserAccountsQuery.error && !browserAccountsQuery.data && (
             <div className="accounting-panel-reveal mt-3">
               <LoadError
@@ -329,11 +459,11 @@ export function ChartOfAccountsCard({
           ) : (
             <ul className="mt-3 divide-y">
               {own.map((a) => (
-                <SubAccountRow key={a.code} account={a} canManage={canManage} />
+                <SubAccountRow key={`${scopeKey}:${a.code}`} account={a} canManage={effectiveCanManage} orgMatchesSlug={orgMatchesSlug} />
               ))}
             </ul>
           )}
-          {canManage && canHaveSubAccounts && (
+          {effectiveCanManage && canHaveSubAccounts && (
             <div className="mt-4">
               <Button type="button" variant="outline" size="sm" className="max-md:min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring" onClick={() => setAdding(true)}>
                 {t('addTitle')}
@@ -350,7 +480,7 @@ export function ChartOfAccountsCard({
                     isFetching={browserAccountsQuery.isFetching}
                   />
                 </div>
-              ) : browserAccountsQuery.isPending ? (
+              ) : !browserReady || browserAccountsQuery.isPending ? (
                 // Search bar, class filter pills, and 6-column COA table near the heights they load into.
                 <div className="accounting-shimmer space-y-3" data-testid="coa-browser-skeleton">
                   <div className="flex flex-wrap items-center gap-2">
@@ -371,21 +501,29 @@ export function ChartOfAccountsCard({
                       {t('searchLabel')}
                     </label>
                     <Input
+                      ref={searchInputRef}
                       id={searchId}
                       type="search"
-                      className="min-w-48 flex-1 max-md:min-h-11 pointer-coarse:min-h-11"
-                      placeholder={isGlobal && chartStyle === 'global' ? t('globalSearchPlaceholder') : t('searchPlaceholder')}
-                      value={query}
-                      onChange={(e) => setQuery(e.target.value)}
+                      className="min-w-0 flex-1 sm:min-w-48 max-md:min-h-11 pointer-coarse:min-h-11"
+                      placeholder={effectiveIsGlobal && chartStyle === 'global' ? t('globalSearchPlaceholder') : t('searchPlaceholder')}
+                      value={effectiveQuery}
+                      onChange={(e) => {
+                        setQuery(e.target.value);
+                        setExportedCount(null);
+                      }}
                       data-testid="coa-search-input"
                     />
-                    {query !== '' && (
+                    {effectiveQuery !== '' && (
                       <Button
                         type="button"
                         variant="ghost"
                         size="sm"
                         className="max-md:min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
-                        onClick={() => setQuery('')}
+                        onClick={() => {
+                          setQuery('');
+                          setExportedCount(null);
+                          if (searchInputRef.current) searchInputRef.current.value = '';
+                        }}
                         data-testid="coa-search-clear"
                       >
                         {t('clearSearch')}
@@ -394,10 +532,13 @@ export function ChartOfAccountsCard({
                     <Button
                       type="button"
                       size="sm"
-                      variant={showInactive ? 'secondary' : 'outline'}
-                      aria-pressed={showInactive}
+                      variant={effectiveShowInactive ? 'secondary' : 'outline'}
+                      aria-pressed={effectiveShowInactive}
                       className="max-md:min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
-                      onClick={() => setShowInactive((prev) => !prev)}
+                      onClick={() => {
+                        setShowInactive((prev) => !prev);
+                        setExportedCount(null);
+                      }}
                       data-testid="coa-toggle-inactive"
                     >
                       {t('showInactive')}
@@ -405,7 +546,7 @@ export function ChartOfAccountsCard({
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label={t('filterGroupLabel')}>
                     {ACCOUNT_BROWSER_FILTERS.map((choice) => {
-                      const active = filter === choice;
+                      const active = effectiveFilter === choice;
                       return (
                         <Button
                           key={choice}
@@ -414,7 +555,10 @@ export function ChartOfAccountsCard({
                           variant={active ? 'default' : 'outline'}
                           aria-pressed={active}
                           className="gap-1.5 max-md:min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
-                          onClick={() => setFilter(choice)}
+                          onClick={() => {
+                            setFilter(choice);
+                            setExportedCount(null);
+                          }}
                           data-testid={`coa-filter-${choice}`}
                         >
                           <span>{t(`filters.${choice}`)}</span>
@@ -432,7 +576,7 @@ export function ChartOfAccountsCard({
                     })}
                   </div>
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <p className="text-xs text-subtle-foreground" role="status" aria-live="polite" data-testid="coa-result-count">
+                    <p className="text-xs tabular-nums text-subtle-foreground" role="status" aria-live="polite" data-testid="coa-result-count">
                       {t('showingCount', { shown: String(filtered.length), total: String(browserAccounts.length) })}
                     </p>
                     {hasActiveFilters && (
@@ -490,16 +634,16 @@ export function ChartOfAccountsCard({
                             const accountClass = classifyAccountClass(account, chartStyle);
                             return (
                               <TableRow key={account.code}>
-                                <TableHead scope="row" className="h-auto py-2 font-mono text-sm font-medium">
+                                <TableHead scope="row" className="h-auto py-2 font-mono text-sm font-medium tabular-nums">
                                   {account.code}
                                 </TableHead>
-                                <TableCell className="min-w-44 whitespace-normal py-2 text-foreground">
+                                <TableCell className="min-w-44 whitespace-normal break-words py-2 text-foreground">
                                   {account.name}
                                 </TableCell>
                                 <TableCell className="py-2 text-muted-foreground">
                                   {t(`classes.${accountClass}`)}
                                 </TableCell>
-                                <TableCell className="py-2 font-mono text-muted-foreground">
+                                <TableCell className="py-2 font-mono tabular-nums text-muted-foreground">
                                   {account.parentCode ?? '-'}
                                 </TableCell>
                                 <TableCell className="py-2">
@@ -523,7 +667,15 @@ export function ChartOfAccountsCard({
               )}
             </div>
           )}
-          {adding && canHaveSubAccounts && <AddSubAccountDialog accounts={allAccounts} isGlobal={isGlobal} onClose={() => setAdding(false)} />}
+          {effectiveCanManage && effectiveAdding && canHaveSubAccounts && (
+            <AddSubAccountDialog
+              key={scopeKey}
+              accounts={allAccounts}
+              isGlobal={effectiveIsGlobal}
+              orgMatchesSlug={orgMatchesSlug}
+              onClose={() => setAdding(false)}
+            />
+          )}
         </>
       )}
     </Card>
