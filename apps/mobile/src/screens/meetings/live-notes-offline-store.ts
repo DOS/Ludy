@@ -1,0 +1,679 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Crash-safe, tenant-scoped Keychain offline store for active live meeting recording notes
+// and quick scratchpad drafts (issue #12747, Initiative 4H-3).
+// Strictly scoped by (serverUrl, orgId, userId), chunked to <= 1600 UTF-8 bytes per key
+// with generation/epoch isolation, fail-closed validation, and automatic wipe on stop/discard/
+// scope-switch/sign-out.
+
+import type { SessionState } from '../../auth/session.ts';
+import type { KeyValue } from '../../auth/vault.ts';
+import { sanitizeHermesDisplayLine } from './hermes-unicode.ts';
+import { sanitizeLiveDraftText, truncateUtf16Safe } from './live-notes-model.ts';
+import {
+  MEETING_TITLE_MAX,
+  sanitizePendingRecordingNotes,
+  type PendingRecordingNote,
+} from './recording-model.ts';
+import { splitUtf8Chunks } from './recording-queue.ts';
+
+const META_KEY = 'ludy.meetings.liveNotes.meta.v1';
+const STAGE_KEY = 'ludy.meetings.liveNotes.stage.v1';
+const CLEANUP_KEY = 'ludy.meetings.liveNotes.cleanup.v1';
+const CHUNK_PREFIX = 'ludy.meetings.liveNotes.chunk.v1.';
+
+const STORE_VERSION = 1;
+export const LIVE_NOTES_CHUNK_MAX_BYTES = 1600;
+export const LIVE_NOTES_MAX_CHUNKS = 32;
+
+const SCHEME_NO_HOST_RE = /^[a-z][a-z0-9+.-]*:\/*(?:[?#].*)?$/i;
+const SCHEME_HOST_FALLBACK_RE = /^([a-z][a-z0-9+.-]*:\/\/)([^/?#]+)(.*)$/i;
+const encoder = new TextEncoder();
+
+export interface LiveRecordingNotesScope {
+  serverUrl: string;
+  orgId: string;
+  userId: string;
+}
+
+export interface PersistedLiveRecordingNotes {
+  startedAtMs: number;
+  title: string;
+  pendingNotes: PendingRecordingNote[];
+  draftText: string;
+  updatedAtMs: number;
+}
+
+export interface LiveNotesWriteOptions {
+  expectedEpoch?: number;
+  expectedQueueEpoch?: number;
+  getQueueEpoch?: () => number;
+  isSessionStillActive?: () => boolean;
+}
+
+export interface LiveRecordingNotesOfflineStore {
+  epoch(): number;
+  load(scope: LiveRecordingNotesScope): Promise<PersistedLiveRecordingNotes | null>;
+  save(
+    scope: LiveRecordingNotesScope,
+    draft: PersistedLiveRecordingNotes,
+    options?: LiveNotesWriteOptions,
+  ): Promise<boolean>;
+  clearScope(scope: LiveRecordingNotesScope): Promise<void>;
+  clear(): Promise<void>;
+}
+
+export interface LiveNotesSessionLifecycleSource {
+  state(): SessionState;
+  boundUserId(): string | null;
+  subscribe(listener: () => void): () => void;
+}
+
+interface StoredMeta {
+  v: number;
+  gen: number;
+  chunks: number;
+  serverUrl: string;
+  orgId: string;
+  userId: string;
+  updatedAtMs: number;
+}
+
+interface StoredStage {
+  v: number;
+  gen: number;
+  chunks: number;
+}
+
+interface CleanupEntry {
+  gen: number;
+  chunks: number;
+}
+
+interface StoredPayload {
+  v: number;
+  serverUrl: string;
+  orgId: string;
+  userId: string;
+  startedAtMs: number;
+  title: string;
+  pendingNotes: PendingRecordingNote[];
+  draftText: string;
+  updatedAtMs: number;
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function ownProp(obj: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
+function isPositiveInt(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 1;
+}
+
+function isNonNegativeFinite(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0;
+}
+
+function normalizeNonEmptyString(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function canonicalizeServerUrl(raw: unknown): string | null {
+  const trimmed = normalizeNonEmptyString(raw);
+  if (trimmed === null || SCHEME_NO_HOST_RE.test(trimmed)) return null;
+  try {
+    const parsed = new URL(trimmed);
+    const protocol = parsed.protocol.toLowerCase();
+    if (parsed.host) {
+      const host = parsed.host.toLowerCase();
+      const auth =
+        parsed.username || parsed.password
+          ? `${parsed.username}${parsed.password ? `:${parsed.password}` : ''}@`
+          : '';
+      const pathname = parsed.pathname.replace(/\/+$/, '');
+      return `${protocol}//${auth}${host}${pathname}${parsed.search}${parsed.hash}`;
+    }
+    const stripped = parsed.href.replace(/\/+$/, '');
+    return stripped.length > 0 && !SCHEME_NO_HOST_RE.test(stripped) ? stripped : null;
+  } catch {
+    const stripped = trimmed.replace(/\/+$/, '');
+    if (stripped.length === 0 || SCHEME_NO_HOST_RE.test(stripped)) return null;
+    const match = SCHEME_HOST_FALLBACK_RE.exec(stripped);
+    if (match) {
+      const scheme = match[1]?.toLowerCase() ?? '';
+      const host = match[2]?.toLowerCase() ?? '';
+      const rest = match[3] ?? '';
+      return `${scheme}${host}${rest}`;
+    }
+    return stripped;
+  }
+}
+
+function canonicalizeScope(scope: unknown): LiveRecordingNotesScope | null {
+  if (!isPlainRecord(scope)) return null;
+  const serverUrl = canonicalizeServerUrl(ownProp(scope, 'serverUrl'));
+  const orgId = normalizeNonEmptyString(ownProp(scope, 'orgId'));
+  const userId = normalizeNonEmptyString(ownProp(scope, 'userId'));
+  if (serverUrl === null || orgId === null || userId === null) return null;
+  return { serverUrl, orgId, userId };
+}
+
+function scopesMatch(a: LiveRecordingNotesScope, b: LiveRecordingNotesScope): boolean {
+  return (
+    a.serverUrl === b.serverUrl &&
+    a.orgId === b.orgId &&
+    a.userId.toLowerCase() === b.userId.toLowerCase()
+  );
+}
+
+function utf8ByteLength(text: string): number {
+  return encoder.encode(text).length;
+}
+
+function chunkKey(gen: number, index: number): string {
+  return `${CHUNK_PREFIX}${gen}.${index}`;
+}
+
+function isStoredMeta(raw: unknown): raw is StoredMeta {
+  if (!isPlainRecord(raw)) return false;
+  const v = ownProp(raw, 'v');
+  const gen = ownProp(raw, 'gen');
+  const chunks = ownProp(raw, 'chunks');
+  const serverUrl = ownProp(raw, 'serverUrl');
+  const orgId = ownProp(raw, 'orgId');
+  const userId = ownProp(raw, 'userId');
+  const updatedAtMs = ownProp(raw, 'updatedAtMs');
+  return (
+    v === STORE_VERSION &&
+    isPositiveInt(gen) &&
+    isPositiveInt(chunks) &&
+    chunks <= LIVE_NOTES_MAX_CHUNKS &&
+    typeof serverUrl === 'string' &&
+    serverUrl.length > 0 &&
+    typeof orgId === 'string' &&
+    orgId.length > 0 &&
+    typeof userId === 'string' &&
+    userId.length > 0 &&
+    isNonNegativeFinite(updatedAtMs)
+  );
+}
+
+function isStoredStage(raw: unknown): raw is StoredStage {
+  if (!isPlainRecord(raw)) return false;
+  const v = ownProp(raw, 'v');
+  const gen = ownProp(raw, 'gen');
+  const chunks = ownProp(raw, 'chunks');
+  return v === STORE_VERSION && isPositiveInt(gen) && isPositiveInt(chunks) && chunks <= LIVE_NOTES_MAX_CHUNKS;
+}
+
+function isCleanupList(raw: unknown): raw is CleanupEntry[] {
+  if (!Array.isArray(raw)) return false;
+  return raw.every((entry) => {
+    if (!isPlainRecord(entry)) return false;
+    const gen = ownProp(entry, 'gen');
+    const chunks = ownProp(entry, 'chunks');
+    return isPositiveInt(gen) && isPositiveInt(chunks) && chunks <= LIVE_NOTES_MAX_CHUNKS;
+  });
+}
+
+function sanitizeTitle(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return truncateUtf16Safe(sanitizeHermesDisplayLine(raw), MEETING_TITLE_MAX).trim();
+}
+
+function validateAndSanitizePayload(
+  raw: unknown,
+  expectedScope: LiveRecordingNotesScope,
+): PersistedLiveRecordingNotes | null {
+  if (!isPlainRecord(raw)) return null;
+  if (ownProp(raw, 'v') !== STORE_VERSION) return null;
+  const payloadScope = canonicalizeScope({
+    serverUrl: ownProp(raw, 'serverUrl'),
+    orgId: ownProp(raw, 'orgId'),
+    userId: ownProp(raw, 'userId'),
+  });
+  if (payloadScope === null || !scopesMatch(payloadScope, expectedScope)) {
+    return null;
+  }
+  const startedAtMs = ownProp(raw, 'startedAtMs');
+  const updatedAtMs = ownProp(raw, 'updatedAtMs');
+  const rawTitle = ownProp(raw, 'title');
+  const rawPendingNotes = ownProp(raw, 'pendingNotes');
+  const rawDraftText = ownProp(raw, 'draftText');
+  if (
+    !isNonNegativeFinite(startedAtMs) ||
+    !isNonNegativeFinite(updatedAtMs) ||
+    typeof rawTitle !== 'string' ||
+    !Array.isArray(rawPendingNotes) ||
+    typeof rawDraftText !== 'string'
+  ) {
+    return null;
+  }
+
+  return {
+    startedAtMs,
+    title: sanitizeTitle(rawTitle),
+    pendingNotes: sanitizePendingRecordingNotes(rawPendingNotes),
+    draftText: sanitizeLiveDraftText(rawDraftText),
+    updatedAtMs,
+  };
+}
+
+export function createLiveRecordingNotesOfflineStore(kv: KeyValue): LiveRecordingNotesOfflineStore {
+  let clearEpoch = 0;
+  let lock: Promise<void> = Promise.resolve();
+
+  const serialize = <T>(fn: () => Promise<T>): Promise<T> => {
+    const next = lock.then(fn, fn);
+    lock = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  };
+
+  function isWriteStale(options?: LiveNotesWriteOptions): boolean {
+    if (options?.expectedEpoch !== undefined && options.expectedEpoch !== clearEpoch) {
+      return true;
+    }
+    if (
+      options?.expectedQueueEpoch !== undefined &&
+      options.getQueueEpoch &&
+      options.getQueueEpoch() !== options.expectedQueueEpoch
+    ) {
+      return true;
+    }
+    if (options?.isSessionStillActive && !options.isSessionStillActive()) {
+      return true;
+    }
+    return false;
+  }
+
+  async function readMeta(): Promise<StoredMeta | null> {
+    try {
+      const raw = await kv.get(META_KEY);
+      if (!raw) return null;
+      const parsed: unknown = JSON.parse(raw);
+      return isStoredMeta(parsed) ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async function readStage(): Promise<StoredStage | null> {
+    try {
+      const raw = await kv.get(STAGE_KEY);
+      if (!raw) return null;
+      const parsed: unknown = JSON.parse(raw);
+      return isStoredStage(parsed) ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async function readCleanup(): Promise<CleanupEntry[]> {
+    try {
+      const raw = await kv.get(CLEANUP_KEY);
+      if (!raw) return [];
+      const parsed: unknown = JSON.parse(raw);
+      return isCleanupList(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+
+  async function removeChunks(gen: number, count: number): Promise<void> {
+    if (count <= 0) return;
+    await Promise.all(
+      Array.from({ length: count }, (_, idx) => kv.remove(chunkKey(gen, idx)).catch(() => undefined)),
+    );
+  }
+
+  async function flushCleanup(entries: readonly CleanupEntry[], skipGen?: number): Promise<void> {
+    if (entries.length === 0) return;
+    const remaining: CleanupEntry[] = [];
+    for (const entry of entries) {
+      if (skipGen !== undefined && entry.gen === skipGen) {
+        remaining.push(entry);
+        continue;
+      }
+      await removeChunks(entry.gen, entry.chunks);
+    }
+    if (remaining.length === 0) {
+      await kv.remove(CLEANUP_KEY).catch(() => undefined);
+    } else {
+      await kv.set(CLEANUP_KEY, JSON.stringify(remaining)).catch(() => undefined);
+    }
+  }
+
+  async function wipeAllUnlocked(): Promise<void> {
+    const meta = await readMeta();
+    const stage = await readStage();
+    const pending = await readCleanup();
+    const toClean: CleanupEntry[] = [...pending];
+    if (meta && !toClean.some((e) => e.gen === meta.gen)) {
+      toClean.push({ gen: meta.gen, chunks: meta.chunks });
+    }
+    if (stage && !toClean.some((e) => e.gen === stage.gen)) {
+      toClean.push({ gen: stage.gen, chunks: stage.chunks });
+    }
+    if (toClean.length > 0) {
+      await kv.set(CLEANUP_KEY, JSON.stringify(toClean)).catch(() => undefined);
+    }
+    await kv.remove(META_KEY).catch(() => undefined);
+    await kv.remove(STAGE_KEY).catch(() => undefined);
+    await flushCleanup(toClean);
+  }
+
+  return {
+    epoch() {
+      return clearEpoch;
+    },
+
+    load(scope) {
+      const canonical = canonicalizeScope(scope);
+      if (canonical === null) return Promise.resolve(null);
+      return serialize(async () => {
+        const meta = await readMeta();
+        if (!meta) return null;
+        const metaScope = canonicalizeScope({
+          serverUrl: meta.serverUrl,
+          orgId: meta.orgId,
+          userId: meta.userId,
+        });
+        if (metaScope === null || !scopesMatch(metaScope, canonical)) {
+          return null;
+        }
+        try {
+          const parts: string[] = [];
+          for (let i = 0; i < meta.chunks; i += 1) {
+            const part = await kv.get(chunkKey(meta.gen, i));
+            if (part === null || utf8ByteLength(part) > LIVE_NOTES_CHUNK_MAX_BYTES) {
+              return null;
+            }
+            parts.push(part);
+          }
+          const parsed: unknown = JSON.parse(parts.join(''));
+          return validateAndSanitizePayload(parsed, canonical);
+        } catch {
+          return null;
+        }
+      });
+    },
+
+    save(scope, draft, options) {
+      const canonical = canonicalizeScope(scope);
+      if (canonical === null || !isPlainRecord(draft) || isWriteStale(options)) {
+        return Promise.resolve(false);
+      }
+      const startedAtMs = isNonNegativeFinite(draft.startedAtMs) ? draft.startedAtMs : 0;
+      const updatedAtMs = isNonNegativeFinite(draft.updatedAtMs) ? draft.updatedAtMs : 0;
+      const payload: StoredPayload = {
+        v: STORE_VERSION,
+        serverUrl: canonical.serverUrl,
+        orgId: canonical.orgId,
+        userId: canonical.userId,
+        startedAtMs,
+        title: sanitizeTitle(draft.title),
+        pendingNotes: sanitizePendingRecordingNotes(draft.pendingNotes),
+        draftText: sanitizeLiveDraftText(draft.draftText),
+        updatedAtMs,
+      };
+      const json = JSON.stringify(payload);
+      const chunks = splitUtf8Chunks(json, LIVE_NOTES_CHUNK_MAX_BYTES);
+      if (chunks.length === 0 || chunks.length > LIVE_NOTES_MAX_CHUNKS) {
+        return Promise.resolve(false);
+      }
+      for (const chunk of chunks) {
+        if (utf8ByteLength(chunk) > LIVE_NOTES_CHUNK_MAX_BYTES) {
+          return Promise.resolve(false);
+        }
+      }
+
+      return serialize(async () => {
+        if (isWriteStale(options)) return false;
+        const previous = await readMeta();
+        const staged = await readStage();
+        const pendingCleanup = await readCleanup();
+        const maxCleanupGen = pendingCleanup.reduce((acc, entry) => Math.max(acc, entry.gen), 0);
+        const nextGen = (Math.max(previous?.gen ?? 0, staged?.gen ?? 0, maxCleanupGen) % 1_000_000) + 1;
+
+        if (staged && staged.gen !== previous?.gen) {
+          await removeChunks(staged.gen, staged.chunks);
+        }
+
+        if (isWriteStale(options)) {
+          await kv.remove(STAGE_KEY).catch(() => undefined);
+          return false;
+        }
+
+        const nextMeta: StoredMeta = {
+          v: STORE_VERSION,
+          gen: nextGen,
+          chunks: chunks.length,
+          serverUrl: canonical.serverUrl,
+          orgId: canonical.orgId,
+          userId: canonical.userId,
+          updatedAtMs,
+        };
+        const metaJson = JSON.stringify(nextMeta);
+        if (utf8ByteLength(metaJson) > LIVE_NOTES_CHUNK_MAX_BYTES) {
+          return false;
+        }
+
+        const nextStage: StoredStage = { v: STORE_VERSION, gen: nextGen, chunks: chunks.length };
+        let writtenChunks = 0;
+        try {
+          await kv.set(STAGE_KEY, JSON.stringify(nextStage));
+          for (let i = 0; i < chunks.length; i += 1) {
+            const chunk = chunks[i];
+            if (chunk === undefined) {
+              await removeChunks(nextGen, writtenChunks);
+              await kv.remove(STAGE_KEY).catch(() => undefined);
+              return false;
+            }
+            await kv.set(chunkKey(nextGen, i), chunk);
+            writtenChunks = i + 1;
+          }
+
+          if (isWriteStale(options)) {
+            await removeChunks(nextGen, writtenChunks);
+            await kv.remove(STAGE_KEY).catch(() => undefined);
+            return false;
+          }
+
+          const toClean: CleanupEntry[] = [...pendingCleanup];
+          if (previous && previous.gen !== nextGen && !toClean.some((e) => e.gen === previous.gen)) {
+            toClean.push({ gen: previous.gen, chunks: previous.chunks });
+          }
+          if (toClean.length > 0) {
+            await kv.set(CLEANUP_KEY, JSON.stringify(toClean));
+          }
+
+          await kv.set(META_KEY, metaJson);
+          await kv.remove(STAGE_KEY).catch(() => undefined);
+          await flushCleanup(toClean, nextGen);
+          return true;
+        } catch {
+          await removeChunks(nextGen, writtenChunks);
+          await kv.remove(STAGE_KEY).catch(() => undefined);
+          return false;
+        }
+      });
+    },
+
+    clearScope(scope) {
+      const canonical = canonicalizeScope(scope);
+      if (canonical === null) return Promise.resolve();
+      clearEpoch += 1;
+      return serialize(async () => {
+        const meta = await readMeta();
+        if (!meta) {
+          await wipeAllUnlocked();
+          return;
+        }
+        const metaScope = canonicalizeScope({
+          serverUrl: meta.serverUrl,
+          orgId: meta.orgId,
+          userId: meta.userId,
+        });
+        if (metaScope === null || scopesMatch(metaScope, canonical)) {
+          await wipeAllUnlocked();
+        }
+      });
+    },
+
+    clear() {
+      clearEpoch += 1;
+      return serialize(async () => {
+        await wipeAllUnlocked();
+      });
+    },
+  };
+}
+
+/**
+ * Binds session lifecycle transitions so sign-out or org/user/server switch immediately wipes
+ * persisted active recording notes, while preserving drafts across biometric lock/unlock of
+ * the same active account. Safe no-op if the provided session mock lacks subscribe/state.
+ */
+export function bindLiveNotesSessionWipe(
+  sessionSource: Partial<LiveNotesSessionLifecycleSource> | null | undefined,
+  store: Pick<LiveRecordingNotesOfflineStore, 'clear'>,
+  onClear?: () => void,
+): () => void {
+  if (
+    !sessionSource ||
+    typeof sessionSource.subscribe !== 'function' ||
+    typeof sessionSource.state !== 'function'
+  ) {
+    return () => {};
+  }
+
+  const readBoundUserId = (): string | null => {
+    const raw = typeof sessionSource.boundUserId === 'function' ? sessionSource.boundUserId() : null;
+    const normalized = normalizeNonEmptyString(raw);
+    return normalized ? normalized.toLowerCase() : null;
+  };
+  const readCanonicalServerUrl = (raw: string): string | null =>
+    canonicalizeServerUrl(raw) ?? normalizeNonEmptyString(raw);
+
+  const initial = sessionSource.state();
+  let prevServerUrl: string | null =
+    initial.status === 'active' ? readCanonicalServerUrl(initial.serverUrl) : null;
+  let prevOrgSlug: string | null =
+    initial.status === 'active' ? normalizeNonEmptyString(initial.orgSlug) : null;
+  let prevUserId: string | null = initial.status === 'active' ? readBoundUserId() : null;
+  let lastStatus = initial.status;
+
+  const triggerClear = () => {
+    onClear?.();
+    void store.clear().catch(() => undefined);
+  };
+
+  return sessionSource.subscribe(() => {
+    const nextState = sessionSource.state();
+    if (nextState.status === 'signed-out') {
+      prevServerUrl = null;
+      prevOrgSlug = null;
+      prevUserId = null;
+      if (lastStatus !== 'signed-out') {
+        triggerClear();
+      }
+      lastStatus = nextState.status;
+      return;
+    }
+
+    if (nextState.status === 'active') {
+      const nextServerUrl = readCanonicalServerUrl(nextState.serverUrl);
+      const nextOrgSlug = normalizeNonEmptyString(nextState.orgSlug);
+      const nextUserId = readBoundUserId();
+
+      const serverChanged =
+        prevServerUrl !== null && nextServerUrl !== null && nextServerUrl !== prevServerUrl;
+      const orgChanged =
+        prevOrgSlug !== null && nextOrgSlug !== null && nextOrgSlug !== prevOrgSlug;
+      const userChanged =
+        prevUserId !== null && nextUserId !== null && nextUserId !== prevUserId;
+
+      if (serverChanged || orgChanged || userChanged) {
+        triggerClear();
+        prevServerUrl = nextServerUrl;
+        prevOrgSlug = nextOrgSlug;
+        prevUserId = nextUserId;
+      } else {
+        if (nextServerUrl !== null) prevServerUrl = nextServerUrl;
+        if (nextOrgSlug !== null) prevOrgSlug = nextOrgSlug;
+        if (nextUserId !== null) prevUserId = nextUserId;
+      }
+    }
+    lastStatus = nextState.status;
+  });
+}
+
+const boundDefaultSessionSources = new WeakSet<object>();
+
+/**
+ * Permanently binds a session lifecycle source to the default Keychain-backed live notes store
+ * once per process, so sign-out or org/user/server switch from another screen (such as
+ * LockScreen, AccountPrivacyScreen, or HomeScreen) still wipes persisted live notes after
+ * RecordMeetingScreen has unmounted.
+ */
+export function ensureDefaultLiveNotesSessionWipeBound(
+  sessionSource: Partial<LiveNotesSessionLifecycleSource> | null | undefined,
+  store: Pick<LiveRecordingNotesOfflineStore, 'clear'> = getDefaultLiveRecordingNotesOfflineStore(),
+): boolean {
+  if (
+    !sessionSource ||
+    typeof sessionSource !== 'object' ||
+    typeof sessionSource.subscribe !== 'function' ||
+    typeof sessionSource.state !== 'function'
+  ) {
+    return false;
+  }
+  if (boundDefaultSessionSources.has(sessionSource)) {
+    return false;
+  }
+  boundDefaultSessionSources.add(sessionSource);
+  bindLiveNotesSessionWipe(sessionSource, store);
+  return true;
+}
+
+let cachedSecureKvPromise: Promise<KeyValue | null> | null = null;
+let defaultOfflineStore: LiveRecordingNotesOfflineStore | null = null;
+
+function resolveSecureKeyValueLazy(): Promise<KeyValue | null> {
+  if (cachedSecureKvPromise === null) {
+    cachedSecureKvPromise = import('../../platform/secure-store.ts')
+      .then((mod) => mod.secureKeyValue ?? null)
+      .catch(() => null);
+  }
+  return cachedSecureKvPromise;
+}
+
+const lazySecureKeyValue: KeyValue = {
+  async get(key) {
+    const kv = await resolveSecureKeyValueLazy();
+    return kv ? kv.get(key) : null;
+  },
+  async set(key, value) {
+    const kv = await resolveSecureKeyValueLazy();
+    if (kv) await kv.set(key, value);
+  },
+  async remove(key) {
+    const kv = await resolveSecureKeyValueLazy();
+    if (kv) await kv.remove(key);
+  },
+};
+
+export function getDefaultLiveRecordingNotesOfflineStore(): LiveRecordingNotesOfflineStore {
+  if (defaultOfflineStore === null) {
+    defaultOfflineStore = createLiveRecordingNotesOfflineStore(lazySecureKeyValue);
+  }
+  return defaultOfflineStore;
+}
