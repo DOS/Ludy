@@ -14,7 +14,7 @@ export const SIGNER_CONTACT_IMPORT_MAX_BYTES = 2 * 1024 * 1024;
 export const SIGNER_CONTACT_BOOK_MAX_ITEMS = 500;
 export const SIGNER_CONTACT_NAME_MAX_CHARS = 200;
 export const SIGNER_CONTACT_EMAIL_MAX_CHARS = 320;
-export const SIGNER_CONTACT_PHONE_MAX_CHARS = 40;
+export const SIGNER_CONTACT_PHONE_MAX_CHARS = 32;
 export const SIGNER_CONTACT_ROLE_MAX_CHARS = 100;
 export const SIGNER_CONTACT_COMPANY_MAX_CHARS = 160;
 
@@ -131,12 +131,15 @@ export interface ScopedSignerContactImportOutcome {
 }
 
 const CONTROL_CHARS_RE = /[\p{Cc}\p{Cf}]/gu;
-const HTML_TAG_RE = /<[^>]*>/g;
+const HTML_TAG_RE = /<[^<>]*>/g;
 const ANGLE_BRACKETS_RE = /[<>]/g;
 const LEADING_FORMULA_TRIGGER_RE = /^[=+\-@\s]+/;
 const MULTI_SPACE_RE = /\s+/g;
 const PHONE_ALLOWED_CHARS_RE = /^[+\d\s().-]+$/;
 const PHONE_DIGITS_RE = /\d/g;
+const VN_PHONE_COMPACT_RE = /^(?:0[235789]\d{8,9}|(?:84|0084)[235789]\d{8,9}|1[89]00\d{4,6})$/;
+const NON_TEXT_COLUMN_CELL_RE = /^[\d\s.+()\-/]+$/;
+const MAX_CELL_SANITIZE_INPUT = 4096;
 const STORAGE_KEY_PREFIX = 'ludy:sign:signer-contact-book:v1:';
 
 const HEADER_ALIASES: Readonly<Record<SignerContactImportField, readonly string[]>> = {
@@ -220,6 +223,9 @@ const HEADER_ALIASES: Readonly<Record<SignerContactImportField, readonly string[
     'vat code',
     'ma so thue',
     'ma thue',
+    'ma so doanh nghiep',
+    'ma doanh nghiep',
+    'msdn',
     'mst doanh nghiep',
     'mst cong ty',
   ],
@@ -250,7 +256,8 @@ export function neutralizeContactText(
   maxChars: number = SIGNER_CONTACT_NAME_MAX_CHARS,
 ): string {
   if (typeof raw !== 'string') return '';
-  let text = raw
+  const bounded = raw.length > MAX_CELL_SANITIZE_INPUT ? raw.slice(0, MAX_CELL_SANITIZE_INPUT) : raw;
+  let text = bounded
     .replace(CONTROL_CHARS_RE, ' ')
     .replace(HTML_TAG_RE, '')
     .replace(ANGLE_BRACKETS_RE, '')
@@ -265,7 +272,8 @@ export function neutralizeContactText(
 
 export function sanitizeContactEmail(raw: string | null | undefined): string {
   if (typeof raw !== 'string') return '';
-  return raw
+  const bounded = raw.length > MAX_CELL_SANITIZE_INPUT ? raw.slice(0, MAX_CELL_SANITIZE_INPUT) : raw;
+  return bounded
     .replace(CONTROL_CHARS_RE, '')
     .replace(HTML_TAG_RE, '')
     .replace(ANGLE_BRACKETS_RE, '')
@@ -276,7 +284,8 @@ export function sanitizeContactEmail(raw: string | null | undefined): string {
 
 export function sanitizeContactPhone(raw: string | null | undefined): string {
   if (typeof raw !== 'string') return '';
-  return raw
+  const bounded = raw.length > MAX_CELL_SANITIZE_INPUT ? raw.slice(0, MAX_CELL_SANITIZE_INPUT) : raw;
+  return bounded
     .replace(CONTROL_CHARS_RE, ' ')
     .replace(HTML_TAG_RE, '')
     .replace(ANGLE_BRACKETS_RE, '')
@@ -506,7 +515,7 @@ function inferHeaderlessMapping(
     clearMstHits: number;
     ambiguousMstPass: number;
     ambiguousMstFail: number;
-    allShortIntegers: boolean;
+    allNonText: boolean;
   }> = [];
 
   for (let c = 0; c < maxCols; c += 1) {
@@ -517,27 +526,32 @@ function inferHeaderlessMapping(
     let clearMstHits = 0;
     let ambiguousMstPass = 0;
     let ambiguousMstFail = 0;
-    let shortIntegerHits = 0;
+    let nonTextHits = 0;
 
     for (const row of sample) {
       const raw = (row[c] ?? '').trim();
       if (!raw) continue;
       nonEmpty += 1;
 
-      if (/^\d{1,5}$/.test(raw)) {
-        shortIntegerHits += 1;
+      if (NON_TEXT_COLUMN_CELL_RE.test(raw)) {
+        nonTextHits += 1;
       }
 
       const phoneClean = sanitizeContactPhone(raw);
       const validPhone = Boolean(phoneClean && isValidContactPhone(phoneClean));
-      if (validPhone) anyPhoneHits += 1;
-
-      const compactDigits = raw.replace(/[\s.-]/g, '');
-      const hasPhoneFormatting = raw.startsWith('+') || raw.includes('(') || raw.includes(')');
+      const compactDigits = raw.replace(/[\s().-]/g, '');
+      const hasPlusPrefix = raw.startsWith('+');
       const mstCheck = validateVietnamMst(raw);
 
-      if (hasPhoneFormatting) {
-        if (validPhone) clearPhoneHits += 1;
+      // Exclude 12-digit personal CCCD from phone inference so national IDs are never mapped as phone numbers.
+      if (!hasPlusPrefix && mstCheck.errorCode === 'individual_not_allowed') {
+        continue;
+      }
+
+      const matchesVnPhoneShape = VN_PHONE_COMPACT_RE.test(compactDigits);
+      if (hasPlusPrefix && validPhone) {
+        anyPhoneHits += 1;
+        clearPhoneHits += 1;
         continue;
       }
 
@@ -550,6 +564,7 @@ function inferHeaderlessMapping(
         // 03/05/07/08/09 prefixes overlap between Vietnam mobile numbers and provincial MSTs
         // (e.g. 03 HCMC, 07 Ha Nam, 08 Hai Duong, 09 Hung Yen).
         if (/^0[35789]\d{8}$/.test(compactDigits)) {
+          anyPhoneHits += 1;
           if (mstCheck.checksumValid === true) {
             ambiguousMstPass += 1;
           } else {
@@ -561,7 +576,8 @@ function inferHeaderlessMapping(
         continue;
       }
 
-      if (validPhone) {
+      if (validPhone && matchesVnPhoneShape) {
+        anyPhoneHits += 1;
         clearPhoneHits += 1;
       }
     }
@@ -574,7 +590,7 @@ function inferHeaderlessMapping(
       clearMstHits,
       ambiguousMstPass,
       ambiguousMstFail,
-      allShortIntegers: nonEmpty > 0 && shortIntegerHits === nonEmpty,
+      allNonText: nonEmpty > 0 && nonTextHits === nonEmpty,
     });
   }
 
@@ -664,13 +680,14 @@ function inferHeaderlessMapping(
     }
   }
 
-  // 4. Remaining columns in positional order: exclude leading row-number (STT) integer columns before assigning name/role/company.
-  const sttCols = new Set(colStats.filter((s) => s.allShortIntegers).map((s) => s.col));
+  // 4. Remaining text columns in positional order: exclude numeric/date/ID columns (e.g. STT, CCCD, bank accounts)
+  // and map only name, role, company (never blindly map extra text columns into mst/phone/email).
+  const nonTextCols = new Set(colStats.filter((s) => s.allNonText).map((s) => s.col));
   const remainingCols: number[] = [];
   for (let c = 0; c < maxCols; c += 1) {
-    if (!usedCols.has(c) && !sttCols.has(c)) remainingCols.push(c);
+    if (!usedCols.has(c) && !nonTextCols.has(c)) remainingCols.push(c);
   }
-  const fallbackOrder: readonly SignerContactImportField[] = ['name', 'role', 'company', 'mst', 'phone', 'email'];
+  const fallbackOrder: readonly SignerContactImportField[] = ['name', 'role', 'company'];
   for (const field of fallbackOrder) {
     if (mapping[field] !== null) continue;
     const nextCol = remainingCols.shift();

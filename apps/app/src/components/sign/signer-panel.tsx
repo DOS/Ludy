@@ -379,10 +379,20 @@ export function SignerPanel({
     if (option.imported) {
       const nextRole = option.roleLabel ?? '';
       const nextMst = option.mst ?? '';
-      setRoleLabel(nextRole);
-      setMst(nextMst);
-      rolePrefilledRef.current = Boolean(nextRole);
-      mstPrefilledRef.current = Boolean(nextMst);
+      if (nextRole) {
+        setRoleLabel(nextRole);
+        rolePrefilledRef.current = true;
+      } else if (rolePrefilledRef.current) {
+        setRoleLabel('');
+        rolePrefilledRef.current = false;
+      }
+      if (nextMst) {
+        setMst(nextMst);
+        mstPrefilledRef.current = true;
+      } else if (mstPrefilledRef.current) {
+        setMst('');
+        mstPrefilledRef.current = false;
+      }
     } else {
       if (rolePrefilledRef.current) {
         setRoleLabel('');

@@ -224,6 +224,23 @@ describe('signer-contact-import pure parser & Vietnam MST bulk validator', () =>
     expect(parsedStt.rows[0]?.name).toBe('Nguyễn Văn A');
     expect(parsedStt.rows[1]?.name).toBe('Trần Thị B');
 
+    // 12-digit CCCD is never misclassified as phone in either column order
+    const cccdThenPhone = 'Nguyen A\ta@example.com\t012345678901\t0901234567';
+    const parsedCccdThenPhone = parseAndValidateSignerContacts(cccdThenPhone);
+    expect(parsedCccdThenPhone.rows[0]?.phone).toBe('0901234567');
+    expect(parsedCccdThenPhone.rows[0]?.role).toBe('');
+
+    const phoneThenCccd = 'Nguyen A\ta@example.com\t0901234567\t012345678901';
+    const parsedPhoneThenCccd = parseAndValidateSignerContacts(phoneThenCccd);
+    expect(parsedPhoneThenCccd.rows[0]?.phone).toBe('0901234567');
+    expect(parsedPhoneThenCccd.rows[0]?.role).toBe('');
+
+    // "Mã số doanh nghiệp" maps to mst rather than company
+    const msdnCsv = 'Họ tên,Email,Mã số doanh nghiệp\nNguyen A,a@example.com,0123456787';
+    const parsedMsdn = parseAndValidateSignerContacts(msdnCsv);
+    expect(parsedMsdn.rows[0]?.mst).toBe('0123456787');
+    expect(parsedMsdn.rows[0]?.company).toBe('');
+
     // "Số ĐT" Vietnamese header alias maps to phone
     const soDtCsv = 'Họ tên,Email,Số ĐT\nNguyen A,a@example.com,0901234567';
     const parsedSoDt = parseAndValidateSignerContacts(soDtCsv);
