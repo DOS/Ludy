@@ -62733,6 +62733,8 @@ export const en = {
         printFooterNote: 'Counterparty signing receipt for record-keeping. Contains no verification codes or private signing tokens.',
         labelVerificationHash: 'SHA-256 verification code',
         verificationHashHint: 'Use this code to verify the sealed PDF has not been altered.',
+        labelDownloadedHash: 'SHA-256 of downloaded PDF',
+        downloadedHashHint: 'Computed locally from your downloaded PDF for record-keeping.',
         copyHashButton: 'Copy code',
         copyHashAria: 'Copy SHA-256 verification code',
         copyHashCopied: 'Copied',

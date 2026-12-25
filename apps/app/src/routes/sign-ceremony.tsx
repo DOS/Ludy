@@ -5346,11 +5346,15 @@ export function SignCustomerStatusPortalCard({
   const t = useTranslations('sign.ceremony');
   const locale = useLocale();
   const [downloading, setDownloading] = useState<'sealed' | 'certificate' | null>(null);
-  const [downloadError, setDownloadError] = useState<string | null>(null);
+  const [downloadError, setDownloadError] = useState<{
+    source: 'portal' | 'receipt';
+    message: string;
+  } | null>(null);
   const [computedSealedSha256, setComputedSealedSha256] = useState<string | null>(null);
 
   useEffect(() => {
     setComputedSealedSha256(null);
+    setDownloadError(null);
   }, [token, view.sealedSha256]);
 
   const hasSealedPdf = view.hasSealedPdf === true;
@@ -5368,7 +5372,7 @@ export function SignCustomerStatusPortalCard({
         : { variant: 'warning' as const, label: t('portalStatusInProgress') };
 
   const handleDownload = useCallback(
-    async (artifact: 'sealed' | 'certificate') => {
+    async (artifact: 'sealed' | 'certificate', source: 'portal' | 'receipt' = 'portal') => {
       if (!token || downloading) return;
       setDownloading(artifact);
       setDownloadError(null);
@@ -5407,7 +5411,10 @@ export function SignCustomerStatusPortalCard({
           URL.revokeObjectURL(url);
         }
       } catch (error) {
-        setDownloadError(publicErrorMessage(error, t('portalDownloadError')));
+        setDownloadError({
+          source,
+          message: publicErrorMessage(error, t('portalDownloadError')),
+        });
       } finally {
         setDownloading(null);
       }
@@ -5490,8 +5497,8 @@ export function SignCustomerStatusPortalCard({
                   </Button>
                 ) : null}
               </div>
-              {downloadError ? (
-                <ErrorText data-testid="portal-download-error">{downloadError}</ErrorText>
+              {downloadError?.source === 'portal' ? (
+                <ErrorText data-testid="portal-download-error">{downloadError.message}</ErrorText>
               ) : null}
             </div>
           ) : view.status === 'completed' && !hasSealedPdf && !hasCertificate ? (
@@ -5559,12 +5566,15 @@ export function SignCustomerStatusPortalCard({
           hasSealedPdf: view.hasSealedPdf,
           hasCertificate: view.hasCertificate,
           sealedSha256: view.sealedSha256 ?? computedSealedSha256,
+          sealedSha256Source: view.sealedSha256 ? 'server' : 'downloaded',
           hasCountersigner: view.hasCountersigner,
           countersignerRoleLabel: view.countersignerRoleLabel,
           signers: view.signers,
         }}
-        onDownloadSealed={token && hasSealedPdf ? () => handleDownload('sealed') : undefined}
+        onDownloadSealed={token && hasSealedPdf ? () => handleDownload('sealed', 'receipt') : undefined}
         downloadingSealed={downloading === 'sealed'}
+        downloadDisabled={downloading !== null}
+        downloadError={downloadError?.source === 'receipt' ? downloadError.message : null}
       />
     </div>
   );

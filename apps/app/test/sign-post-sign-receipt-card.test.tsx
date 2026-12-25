@@ -345,4 +345,85 @@ describe('PostSignReceiptCard mounted DOM interactions (#12733)', () => {
     expect(html).toContain('data-testid="post-sign-receipt-download-btn"');
     expect(html).not.toContain(secretToken);
   });
+
+  it('computes downloaded PDF SHA-256 with honest local label when server omits sealedSha256 and routes receipt errors without duplicating portal alert', async () => {
+    harness = createScopedDomHarness();
+    const body = harness.installScopedDom();
+    const pdfBytes = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x37]);
+    const expectedDigestBuf = await globalThis.crypto.subtle.digest('SHA-256', pdfBytes);
+    const expectedHex = Array.from(new Uint8Array(expectedDigestBuf), (byte) =>
+      byte.toString(16).padStart(2, '0'),
+    ).join('');
+
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:ludy-test-sealed');
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(globalThis, 'navigator', {
+      value: { clipboard: { writeText } },
+      configurable: true,
+    });
+
+    const onDownloadArtifact = vi
+      .fn<(token: string, artifact: 'sealed' | 'certificate') => Promise<Uint8Array>>()
+      .mockResolvedValueOnce(pdfBytes)
+      .mockRejectedValueOnce(new Error('Network unavailable'));
+
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    harness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(
+        <IntlProvider locale="en" messages={catalog('en')} timeZone="Asia/Ho_Chi_Minh">
+          <SignCustomerStatusPortalCard
+            token="secret-portal-token-runtime"
+            onDownloadArtifact={onDownloadArtifact}
+            view={{
+              state: 'already_completed',
+              orgName: 'Ludy SME',
+              title: 'Service Agreement',
+              status: 'completed',
+              signerRole: 'signer',
+              signerName: 'Jane Doe',
+              completedAt: '2026-12-25T05:30:00.000Z',
+              hasSealedPdf: true,
+              hasCertificate: true,
+              deposit: null,
+            }}
+          />
+        </IntlProvider>,
+      );
+    });
+
+    expect(byTestId(container, 'post-sign-receipt-hash-section')).toBeNull();
+
+    const downloadBtn = byTestId(container, 'post-sign-receipt-download-btn');
+    expect(downloadBtn).not.toBeNull();
+    await act(async () => {
+      downloadBtn?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+
+    expect(onDownloadArtifact).toHaveBeenNthCalledWith(1, 'secret-portal-token-runtime', 'sealed');
+    expect(byTestId(container, 'post-sign-receipt-hash-value')?.textContent).toBe(expectedHex);
+    expect(byTestId(container, 'post-sign-receipt-hash-label')?.textContent).toBe('SHA-256 of downloaded PDF');
+    expect(byTestId(container, 'post-sign-receipt-hash-hint')?.textContent).toContain(
+      'Computed locally from your downloaded PDF',
+    );
+    expect(byTestId(container, 'post-sign-receipt-hash-hint')?.textContent).not.toContain('not been altered');
+
+    const copyBtn = byTestId(container, 'post-sign-receipt-copy-hash-btn');
+    await act(async () => {
+      copyBtn?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    expect(writeText).toHaveBeenCalledWith(expectedHex);
+
+    await act(async () => {
+      downloadBtn?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+
+    expect(onDownloadArtifact).toHaveBeenNthCalledWith(2, 'secret-portal-token-runtime', 'sealed');
+    expect(byTestId(container, 'post-sign-receipt-download-error')).not.toBeNull();
+    expect(byTestId(container, 'portal-download-error')).toBeNull();
+  });
 });

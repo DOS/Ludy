@@ -62766,6 +62766,8 @@ export const vi = {
         printFooterNote: 'Biên nhận lưu trữ nội bộ cho người ký. Không chứa mã xác thực hoặc liên kết ký bí mật.',
         labelVerificationHash: 'Mã xác thực SHA-256',
         verificationHashHint: 'Dùng mã này để đối chiếu bản PDF niêm phong còn nguyên vẹn.',
+        labelDownloadedHash: 'Mã SHA-256 của tệp PDF vừa tải',
+        downloadedHashHint: 'Tính trực tiếp từ tệp PDF bạn vừa tải để lưu trữ đối chiếu.',
         copyHashButton: 'Sao chép mã',
         copyHashAria: 'Sao chép mã xác thực SHA-256',
         copyHashCopied: 'Đã sao chép',

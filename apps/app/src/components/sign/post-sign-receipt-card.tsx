@@ -17,6 +17,7 @@ export interface PostSignReceiptCardProps {
   readonly receipt: PostSignReceiptInput;
   readonly onDownloadSealed?: (() => void | Promise<void>) | undefined;
   readonly downloadingSealed?: boolean | undefined;
+  readonly downloadDisabled?: boolean | undefined;
   readonly downloadError?: string | null | undefined;
   readonly onCopyHash?: ((hash: string) => void | Promise<void>) | undefined;
   readonly onPrint?: (() => void) | undefined;
@@ -33,6 +34,7 @@ export function PostSignReceiptCard({
   receipt,
   onDownloadSealed,
   downloadingSealed = false,
+  downloadDisabled = false,
   downloadError,
   onCopyHash,
   onPrint,
@@ -284,8 +286,19 @@ export function PostSignReceiptCard({
               data-testid="post-sign-receipt-hash-section"
             >
               <div className="space-y-0.5">
-                <p className="text-xs font-semibold text-foreground">{t('labelVerificationHash')}</p>
-                <p className="text-xs leading-relaxed text-muted-foreground">{t('verificationHashHint')}</p>
+                <p className="text-xs font-semibold text-foreground" data-testid="post-sign-receipt-hash-label">
+                  {model.verificationSha256Source === 'downloaded'
+                    ? t('labelDownloadedHash')
+                    : t('labelVerificationHash')}
+                </p>
+                <p
+                  className="text-xs leading-relaxed text-muted-foreground"
+                  data-testid="post-sign-receipt-hash-hint"
+                >
+                  {model.verificationSha256Source === 'downloaded'
+                    ? t('downloadedHashHint')
+                    : t('verificationHashHint')}
+                </p>
               </div>
               <div className="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                 <code
@@ -359,7 +372,7 @@ export function PostSignReceiptCard({
                 <Button
                   type="button"
                   className="min-h-11 w-full gap-2 sm:flex-1"
-                  disabled={downloadingSealed}
+                  disabled={downloadingSealed || downloadDisabled}
                   loading={downloadingSealed}
                   onClick={() => void onDownloadSealed()}
                   data-testid="post-sign-receipt-download-btn"

@@ -17,6 +17,8 @@ export interface PostSignReceiptSignerEntry {
   readonly signedAt?: string | null | undefined;
 }
 
+export type PostSignReceiptHashSource = 'server' | 'downloaded';
+
 export interface PostSignReceiptInput {
   readonly title: string;
   readonly orgName?: string | null | undefined;
@@ -32,6 +34,7 @@ export interface PostSignReceiptInput {
   readonly hasCountersigner?: boolean | undefined;
   readonly countersignerRoleLabel?: string | null | undefined;
   readonly sealedSha256?: string | null | undefined;
+  readonly sealedSha256Source?: PostSignReceiptHashSource | undefined;
 }
 
 export type PostSignReceiptTimestampKind = 'signer_signed_at' | 'envelope_completed_at' | null;
@@ -55,6 +58,7 @@ export interface PostSignReceiptModel {
   readonly hasCertificate: boolean;
   readonly countersignerRoleLabel: string | null;
   readonly verificationSha256: string | null;
+  readonly verificationSha256Source: PostSignReceiptHashSource;
 }
 
 export interface DirectHandoffReceiptMeta {
@@ -237,5 +241,6 @@ export function buildPostSignReceiptModel(input: PostSignReceiptInput): PostSign
     hasCertificate,
     countersignerRoleLabel,
     verificationSha256: sanitizeVerificationSha256(input.sealedSha256),
+    verificationSha256Source: input.sealedSha256Source === 'downloaded' ? 'downloaded' : 'server',
   };
 }
