@@ -352,7 +352,7 @@ export function StudioFieldChecklist({
                 type="button"
                 size="sm"
                 variant="outline"
-                className="min-h-11 max-w-full shrink-0 whitespace-normal [overflow-wrap:anywhere] text-xs"
+                className="h-auto min-h-11 max-w-full shrink-0 whitespace-normal py-2 text-xs [overflow-wrap:anywhere]"
                 data-testid="studio-field-checklist-guard-jump"
                 onClick={() => onSelectSigner(firstUnassigned)}
               >

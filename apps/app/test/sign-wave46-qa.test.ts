@@ -277,7 +277,7 @@ function flattenLeaves(obj: Record<string, unknown>, prefix = ''): Record<string
 }
 
 function extractIcuPlaceholders(message: string): string[] {
-  const matches = [...message.matchAll(/\{([a-zA-Z0-9_]+)\}/g)].map((m) => m[1] ?? '');
+  const matches = [...message.matchAll(/\{\s*([a-zA-Z0-9_]+)\s*(?=[},])/g)].map((m) => m[1] ?? '');
   return [...new Set(matches)].sort();
 }
 
@@ -864,7 +864,7 @@ describe('Wave 47E QA (6): 375px Mobile >=44px touch-target, wrapping, paired la
         ],
       },
       {
-        name: 'MonthlyContractRegisterDrawer (with completed rows & AI-off notice)',
+        name: 'MonthlyContractRegisterDrawer (with completed rows, Vy finding & AI-off notice)',
         element: h(MonthlyContractRegisterDrawer, {
           open: true,
           onOpenChange: vi.fn(),
@@ -880,8 +880,25 @@ describe('Wave 47E QA (6): 375px Mobile >=44px touch-target, wrapping, paired la
               status: 'verified',
             },
           },
+          initialVyResult: {
+            ai: 'used',
+            summaryText: 'Tóm tắt kiểm toán định kỳ.',
+            findings: [
+              {
+                envelopeId: 'env-qa-46c',
+                severity: 'warn',
+                title: `SuperLongUnbrokenVyFindingTitle2026 ${xssTitle}`,
+                recommendation: 'Kiểm tra lưu trữ bản cứng.',
+                proposedByAi: true,
+              },
+            ],
+            readiness: {
+              items: [{ envelopeId: 'env-qa-46c', readinessStatus: 'ready', missingItems: [] }],
+              truncated: false,
+            } as unknown as SignAuditReadinessAiResult['readiness'],
+          },
         }),
-        minButtons: 8,
+        minButtons: 9,
         checkLabels: true,
         requiredMarkers: [
           'sign-monthly-register-drawer',
@@ -889,6 +906,7 @@ describe('Wave 47E QA (6): 375px Mobile >=44px touch-target, wrapping, paired la
           'sign-monthly-register-presets',
           'sign-monthly-register-kpis',
           'sign-monthly-register-ai-off-notice',
+          'sign-monthly-register-vy-findings',
           'sign-monthly-register-mobile-list',
           'sign-monthly-register-table',
           '[overflow-wrap:anywhere]',
@@ -992,6 +1010,32 @@ describe('Wave 47E QA (6): 375px Mobile >=44px touch-target, wrapping, paired la
         }
       }
     }
+
+    // Targeted element-level wrapping regression checks for the 375px polish fixes.
+    const standeeHtml = renderLocaleStrict(
+      h(QrStandeePosterModal, {
+        open: true,
+        onOpenChange: vi.fn(),
+        documentTitle: xssTitle,
+        companyName: xssCompany,
+        directUrl: 'https://app.ludy.vn/-/sign/d#secret-token-123',
+      }),
+      'vi',
+    );
+    expect(standeeHtml).toMatch(/<p[^>]*\[overflow-wrap:anywhere\][^>]*data-testid="qr-standee-preview-company"/);
+    expect(standeeHtml).toMatch(/<p[^>]*\[overflow-wrap:anywhere\][^>]*data-testid="qr-standee-preview-title"/);
+
+    const checklistHtml = renderLocaleStrict(
+      h(StudioFieldChecklist, {
+        signers: [{ id: 's-2', name: xssTitle, signerRole: 'signer', routingOrder: 1 }],
+        fields: [],
+        activeSignerId: null,
+        onSelectSigner: vi.fn(),
+        defaultExpanded: true,
+      }),
+      'vi',
+    );
+    expect(checklistHtml).toMatch(/<button[^>]*h-auto[^>]*min-h-11[^>]*\[overflow-wrap:anywhere\][^>]*data-testid="studio-field-checklist-guard-jump"/);
   });
 });
 
@@ -1042,9 +1086,17 @@ describe('Wave 47E QA (7): 100% AI-off deterministic parity across Wave 46 modul
         'vi',
       );
       expect(drawerHtml).toContain('sign-monthly-register-ai-off-notice');
-      expect(drawerHtml).toMatch(/<button[^>]*data-testid="sign-monthly-register-export-csv-btn"[^>]*>/);
-      const exportBtnTag = drawerHtml.match(/<button[^>]*data-testid="sign-monthly-register-export-csv-btn"[^>]*>/)?.[0] ?? '';
-      expect(exportBtnTag).not.toContain('disabled');
+      for (const testId of [
+        'sign-monthly-register-verify-btn',
+        'sign-monthly-register-export-csv-btn',
+        'sign-monthly-register-print-btn',
+      ]) {
+        const btnTag = drawerHtml.match(new RegExp(`<button[^>]*data-testid="${testId}"[^>]*>`))?.[0] ?? '';
+        expect(btnTag, `Missing button ${testId}`).not.toBe('');
+        expect(btnTag, `Button ${testId} should remain enabled when AI is off`).not.toMatch(
+          /\sdisabled(?:=""|(?=[\s>]))/,
+        );
+      }
 
       const qr = safeQrSvgPath('https://app.ludy.vn/-/sign/pub/det', 2);
       expect(qr.ok).toBe(true);
