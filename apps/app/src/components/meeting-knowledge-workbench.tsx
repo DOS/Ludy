@@ -250,7 +250,9 @@ function MeetingKnowledgeWorkbenchInner({
   const [submitted, setSubmitted] = useState<{ query: string; run: number } | null>(() =>
     autoSubmitInitial !== null ? { query: autoSubmitInitial, run: 1 } : null,
   );
-  const [activeFilter, setActiveFilter] = useState<KnowledgeFilterTab>(normalizedInitialFilter);
+  const [activeFilter, setActiveFilter] = useState<KnowledgeFilterTab>(() =>
+    normalizedInitialFilter === 'moment' ? 'all' : normalizedInitialFilter,
+  );
   const [entityFilter, setEntityFilter] = useState('');
   const [includeMoments, setIncludeMoments] = useState(false);
   const [momentNotes, setMomentNotes] = useState<KnowledgeMomentNoteInput[]>([]);
@@ -452,7 +454,7 @@ function MeetingKnowledgeWorkbenchInner({
       });
       if (cancelled || controller.signal.aborted) return;
       setMomentNotes(notes);
-      setMomentsFailed(failedCount > 0 && notes.length === 0);
+      setMomentsFailed(failedCount > 0);
       setMomentsLoading(false);
     };
 
@@ -483,7 +485,7 @@ function MeetingKnowledgeWorkbenchInner({
     const prev = lastSyncedUrlRef.current;
     if (prev.q === normalizedInitialQuery && prev.type === normalizedInitialFilter) return;
     lastSyncedUrlRef.current = { q: normalizedInitialQuery, type: normalizedInitialFilter };
-    setActiveFilter(normalizedInitialFilter);
+    setActiveFilter(normalizedInitialFilter === 'moment' && !includeMoments ? 'all' : normalizedInitialFilter);
     setEntityFilter('');
     setDraftText(normalizedInitialQuery);
     setTooShort(false);
@@ -498,7 +500,7 @@ function MeetingKnowledgeWorkbenchInner({
     } else {
       setSubmitted(null);
     }
-  }, [normalizedInitialQuery, normalizedInitialFilter, isViewer, resetCopy]);
+  }, [normalizedInitialQuery, normalizedInitialFilter, includeMoments, isViewer, resetCopy]);
 
   const syncUrl = useCallback(
     (nextQuery: string | null, nextFilter: KnowledgeFilterTab) => {

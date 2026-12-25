@@ -706,7 +706,7 @@ interface MeetingSyncedMediaColumnProps {
   onPlayClip: (clip: ActiveMeetingClip) => void;
   onClipPlaybackStarted: () => void;
   onMediaPlayKind: (kind: 'audio' | 'video') => void;
-  onDeepLinkMediaLoaded?: (() => void) | undefined;
+  onDeepLinkMediaLoaded?: ((kind: 'audio' | 'video') => void) | undefined;
   onUserMediaScrub?: (() => void) | undefined;
 }
 
@@ -936,7 +936,7 @@ function MeetingSyncedMediaColumn({
                         if (activeClip?.primedFromDeepLink && audioRef.current) {
                           seekPlayers([audioRef.current], activeClip.startSeconds);
                         } else {
-                          onDeepLinkMediaLoaded?.();
+                          onDeepLinkMediaLoaded?.('audio');
                         }
                       }}
                       onPlay={() => {
@@ -970,7 +970,7 @@ function MeetingSyncedMediaColumn({
                         if (activeClip?.primedFromDeepLink && videoRef.current) {
                           seekPlayers([videoRef.current], activeClip.startSeconds);
                         } else {
-                          onDeepLinkMediaLoaded?.();
+                          onDeepLinkMediaLoaded?.('video');
                         }
                         videoPlayer.current?.mediaLoaded();
                         onVideoLoaded();
@@ -1114,10 +1114,16 @@ export function MeetingDetailPage() {
     }
   });
   const [activeClip, setActiveClip] = useState<ActiveMeetingClip | null>(() => readDeepLinkClip(routeClip, routeHl));
-  const [deepLinkTime, setDeepLinkTime] = useState<number | null>(() => readDeepLinkTime(routeTime));
+  const [deepLinkTime, setDeepLinkTime] = useState<number | null>(() =>
+    readDeepLinkClip(routeClip, routeHl) ? null : readDeepLinkTime(routeTime),
+  );
   const primedClipKeyRef = useRef<string | null>(null);
-  const primedDeepLinkSecondKeyRef = useRef<string | null>(null);
-  const deepLinkSeekKeyRef = useRef<string | null>(null);
+  const primedDeepLinkSecondKeyRef = useRef<{
+    audio: string | null;
+    video: string | null;
+    announced: string | null;
+    userTookOver: boolean;
+  }>({ audio: null, video: null, announced: null, userTookOver: false });
   const selectTab = (next: string) => {
     if (!isMeetingDetailTab(next)) return;
     syncMeetingDetailTabUrl(next);
@@ -1132,9 +1138,9 @@ export function MeetingDetailPage() {
       const search = window.location ? window.location.search : '';
       setActiveTab(parseMeetingDetailTab(search));
       const deepClip = readDeepLinkClip();
-      const deepTime = readDeepLinkTime();
+      const deepTime = deepClip ? null : readDeepLinkTime();
       primedClipKeyRef.current = null;
-      primedDeepLinkSecondKeyRef.current = null;
+      primedDeepLinkSecondKeyRef.current = { audio: null, video: null, announced: null, userTookOver: false };
       setActiveClip(deepClip);
       setDeepLinkTime(deepTime);
       if (deepClip) {
@@ -1229,7 +1235,7 @@ export function MeetingDetailPage() {
   useEffect(() => {
     lastMediaKindRef.current = null;
     clipClearedRef.current = false;
-    primedDeepLinkSecondKeyRef.current = null;
+    primedDeepLinkSecondKeyRef.current = { audio: null, video: null, announced: null, userTookOver: false };
     setJump(undefined);
     setExternalSeek(undefined);
     setRoadmapSignalOpen(false);
@@ -1253,20 +1259,25 @@ export function MeetingDetailPage() {
     const sameNavScope =
       prevScope.slug === slug &&
       prevScope.id === id &&
-      prevScope.seg === seg &&
-      prevScope.routeTime === routeTime;
+      prevScope.seg === seg;
     lastTabSyncScopeRef.current = { slug, id, seg, routeTime };
-    // Keep the user on their current tab when exiting Clip Mode removes ?clip= via history.replaceState.
+    // Keep the user on their current tab when exiting Clip Mode removes ?clip=/?hl=/?t= via history.replaceState.
     if (clipClearedRef.current && sameNavScope) return;
     const search = typeof window !== 'undefined' && window.location ? window.location.search : '';
     setActiveTab(parseMeetingDetailTab(search, seg, routeClip, routeTime));
   }, [slug, id, seg, routeClip, routeTime]);
   useEffect(() => {
-    clipClearedRef.current = false;
     const deepClip = readDeepLinkClip(routeClip, routeHl);
-    const deepTime = readDeepLinkTime(routeTime);
+    const deepTime = deepClip ? null : readDeepLinkTime(routeTime);
+    // Exiting Clip Mode clears ?clip=/?hl=/?t= via history.replaceState; never reset user takeover on that same-scope cleanup.
+    if (clipClearedRef.current && deepClip === null && deepTime === null) {
+      setActiveClip(null);
+      setDeepLinkTime(null);
+      return;
+    }
+    clipClearedRef.current = false;
     primedClipKeyRef.current = null;
-    primedDeepLinkSecondKeyRef.current = null;
+    primedDeepLinkSecondKeyRef.current = { audio: null, video: null, announced: null, userTookOver: false };
     setActiveClip(deepClip);
     setDeepLinkTime(deepTime);
     if (deepClip) {
@@ -1299,7 +1310,9 @@ export function MeetingDetailPage() {
     if (suppressClipClearRef.current) return;
     clipClearedRef.current = true;
     primedClipKeyRef.current = null;
+    primedDeepLinkSecondKeyRef.current.userTookOver = true;
     setActiveClip(null);
+    setDeepLinkTime(null);
     clearMeetingDetailClipUrl();
   }, []);
   const handleToggleClipLoop = useCallback(() => {
@@ -1311,6 +1324,7 @@ export function MeetingDetailPage() {
   const handlePlayClip = useCallback(
     (clip: ActiveMeetingClip) => {
       clipClearedRef.current = false;
+      primedDeepLinkSecondKeyRef.current.userTookOver = true;
       const activeVideo =
         videoRef.current && videoRef.current.paused === false && videoRef.current.ended !== true
           ? videoRef.current
@@ -1355,9 +1369,7 @@ export function MeetingDetailPage() {
     [],
   );
   const jumpTo = (second: number, speaker?: string) => {
-    if (deepLinkSeekKeyRef.current !== null) {
-      primedDeepLinkSecondKeyRef.current = deepLinkSeekKeyRef.current;
-    }
+    primedDeepLinkSecondKeyRef.current.userTookOver = true;
     if (activeClip && (second < activeClip.startSeconds || second >= activeClip.endSeconds)) {
       handleClearClip();
     }
@@ -1370,9 +1382,7 @@ export function MeetingDetailPage() {
   // A click on the time of a transcript line (#4816): the players that are loaded go to its start; nothing is marked or started.
   // The players sit above the transcript, so a short notice says that the click did something.
   const seekTo = (second: number) => {
-    if (deepLinkSeekKeyRef.current !== null) {
-      primedDeepLinkSecondKeyRef.current = deepLinkSeekKeyRef.current;
-    }
+    primedDeepLinkSecondKeyRef.current.userTookOver = true;
     if (activeClip && (second < activeClip.startSeconds || second >= activeClip.endSeconds)) {
       handleClearClip();
     }
@@ -1460,41 +1470,49 @@ export function MeetingDetailPage() {
     }
     return null;
   }, [slug, id, seg, deepLinkTime, activeClip, visibleTranscriptSegments]);
-  deepLinkSeekKeyRef.current = deepLinkSeekTarget?.key ?? null;
   const primeDeepLinkSeek = useCallback(
-    (fromLoadedMetadata: boolean) => {
+    (targetKind: 'audio' | 'video' | 'both', fromLoadedMetadata: boolean) => {
       if (!deepLinkSeekTarget) return;
-      if (!audioUrl && !videoUrl) return;
-      if (primedDeepLinkSecondKeyRef.current === deepLinkSeekTarget.key) return;
-      const players = [audioRef.current, videoRef.current].filter(
-        (el): el is HTMLAudioElement | HTMLVideoElement => el !== null,
-      );
-      if (players.length === 0) return;
-      if (!fromLoadedMetadata && players.every((el) => !(el.readyState >= 1))) return;
-      if (seekPlayers(players, deepLinkSeekTarget.second)) {
-        primedDeepLinkSecondKeyRef.current = deepLinkSeekTarget.key;
-        setExternalSeek((s) => ({ second: deepLinkSeekTarget.second, token: (s?.token ?? 0) + 1 }));
-        const timeLabel = clock(deepLinkSeekTarget.second);
-        const announcement = /^en(?:-|$)/i.test(locale)
-          ? `Seeked to ${timeLabel}`
-          : `Đã tua đến ${timeLabel}`;
-        handleCockpitAnnounce(announcement);
-        toast(announcement, 'success');
-      }
+      const state = primedDeepLinkSecondKeyRef.current;
+      if (state.userTookOver) return;
+      const trySeekOne = (kind: 'audio' | 'video') => {
+        const el = kind === 'audio' ? audioRef.current : videoRef.current;
+        const url = kind === 'audio' ? audioUrl : videoUrl;
+        if (!el || !url) return;
+        if (!fromLoadedMetadata && !(el.readyState >= 1)) return;
+        const sourceKey = `${deepLinkSeekTarget.key}:${kind}:${url}`;
+        if (state[kind] === sourceKey) return;
+        if (seekPlayers([el], deepLinkSeekTarget.second)) {
+          state[kind] = sourceKey;
+          if (state.announced !== deepLinkSeekTarget.key) {
+            state.announced = deepLinkSeekTarget.key;
+            setExternalSeek((s) => ({ second: deepLinkSeekTarget.second, token: (s?.token ?? 0) + 1 }));
+            const timeLabel = clock(deepLinkSeekTarget.second);
+            const announcement = /^en(?:-|$)/i.test(locale)
+              ? `Seeked to ${timeLabel}`
+              : `Đã tua đến ${timeLabel}`;
+            handleCockpitAnnounce(announcement);
+            toast(announcement, 'success');
+          }
+        }
+      };
+      if (targetKind === 'audio' || targetKind === 'both') trySeekOne('audio');
+      if (targetKind === 'video' || targetKind === 'both') trySeekOne('video');
     },
     [deepLinkSeekTarget, audioUrl, videoUrl, locale, handleCockpitAnnounce],
   );
   useEffect(() => {
-    primeDeepLinkSeek(false);
+    primeDeepLinkSeek('both', false);
   }, [primeDeepLinkSeek]);
-  const handleDeepLinkMediaLoaded = useCallback(() => {
-    primeDeepLinkSeek(true);
-  }, [primeDeepLinkSeek]);
+  const handleDeepLinkMediaLoaded = useCallback(
+    (kind: 'audio' | 'video') => {
+      primeDeepLinkSeek(kind, true);
+    },
+    [primeDeepLinkSeek],
+  );
   const handleUserMediaScrub = useCallback(() => {
-    if (deepLinkSeekTarget) {
-      primedDeepLinkSecondKeyRef.current = deepLinkSeekTarget.key;
-    }
-  }, [deepLinkSeekTarget]);
+    primedDeepLinkSecondKeyRef.current.userTookOver = true;
+  }, []);
   const clipBaseUrl = useMemo(() => {
     const meetingPath = `/${encodeURIComponent(slug)}/meetings/${encodeURIComponent(id)}`;
     if (typeof window !== 'undefined' && window.location) {

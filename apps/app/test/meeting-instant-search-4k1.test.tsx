@@ -36,7 +36,11 @@ import {
   filterKnowledgeHitsByEntity,
   selectRecorderMeetingsForMoments,
 } from '../src/lib/meeting-knowledge-search.ts';
-import { buildMeetingDetailTabUrl, parseMeetingDetailTab } from '../src/lib/meeting-detail-tab.ts';
+import {
+  buildMeetingDetailTabUrl,
+  buildMeetingDetailWithoutClipUrl,
+  parseMeetingDetailTab,
+} from '../src/lib/meeting-detail-tab.ts';
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
 const ME_USER_ID = '11111111-1111-4111-8111-111111111111';
@@ -82,6 +86,7 @@ const state = vi.hoisted(() => ({
   quotesData: { hits: [], hasMore: false, capped: false } as MeetingSearchResult,
   meetingsData: [] as MeetingListItem[],
   vyPrompts: [] as Array<{ prompt?: string }>,
+  videoTicketResolver: null as (() => Promise<string>) | null,
 }));
 
 vi.mock('../src/lib/home-vy.ts', () => ({
@@ -199,7 +204,9 @@ vi.mock('../src/lib/api.ts', async () => {
     queryClient: state.queryClient,
     errorMessage: (err: unknown) => (err instanceof Error ? err.message : String(err)),
     apiFetch: vi.fn(async () => ({ blob: async () => new Blob(['audio-bytes'], { type: 'audio/webm' }) })),
-    fetchVideoTicket: vi.fn(async () => 'ticket-1'),
+    fetchVideoTicket: vi.fn(async () =>
+      state.videoTicketResolver ? await state.videoTicketResolver() : 'ticket-1',
+    ),
     isStepUpRequired: () => false,
     getCurrentOrg: () => 'acme',
     setCurrentOrg: vi.fn(),
@@ -660,6 +667,12 @@ describe('Entity pill join, opt-in moments ADR-0047, and ?t= / ?seg= tab helpers
     expect(
       buildMeetingDetailTabUrl({ pathname: `/acme/meetings/${M1}`, search: '?t=95' }, 'summary'),
     ).toBe(`/acme/meetings/${M1}?t=95&tab=summary`);
+    expect(
+      buildMeetingDetailWithoutClipUrl({
+        pathname: `/acme/meetings/${M1}`,
+        search: '?tab=transcript&clip=30-60&t=30',
+      }),
+    ).toBe(`/acme/meetings/${M1}?tab=transcript`);
   });
 });
 
@@ -697,6 +710,7 @@ describe('Mounted UI flows for 4K-1 instant search, opt-in moments, and deep-lin
     state.highlightsData = { items: [], truncated: false };
     state.quotesData = { hits: [], hasMore: false, capped: false };
     state.meetingsData = [];
+    state.videoTicketResolver = null;
   });
 
   beforeEach(() => {
@@ -1017,6 +1031,160 @@ describe('Mounted UI flows for 4K-1 instant search, opt-in moments, and deep-lin
       ).toBe('true');
       expect(view3.container.querySelector('audio')).toBeNull();
       expect(view3.container.textContent).toContain('Chốt thanh toán quý 4');
+
+      await domHarness.teardownScopedDom();
+
+      // Case 4a: ?clip=30-60&t=30 seeking outside clip to 120s must NEVER snap back to 30s.
+      const savedHistory = (globalThis as { history?: unknown }).history;
+      const replaceCalls: string[] = [];
+      const mockLocation = {
+        origin: 'https://app.ludy.vn',
+        pathname: `/acme/meetings/${M1}`,
+        search: '?tab=transcript&clip=30-60&t=30',
+        hash: '',
+      };
+      (globalThis as unknown as { location: typeof mockLocation }).location = mockLocation;
+      (globalThis as unknown as {
+        history: { state: unknown; replaceState: (_s: unknown, _t: string, u: string) => void };
+      }).history = {
+        state: null,
+        replaceState: (_s, _t, u) => {
+          replaceCalls.push(u);
+          const parsed = new URL(u, 'https://app.ludy.vn');
+          mockLocation.pathname = parsed.pathname;
+          mockLocation.search = parsed.search;
+          const nextSearch: { seg?: string; clip?: string; hl?: string; t?: number } = {};
+          const clipVal = parsed.searchParams.get('clip');
+          const hlVal = parsed.searchParams.get('hl');
+          const tVal = parsed.searchParams.get('t');
+          if (clipVal) nextSearch.clip = clipVal;
+          if (hlVal) nextSearch.hl = hlVal;
+          if (tVal) nextSearch.t = Number(tVal);
+          state.search = nextSearch;
+        },
+      };
+
+      try {
+        seedMeetingDetailQueries(makeMeetingDetail({ id: M1, hasAudio: true, hasVideo: false }), [
+          makeSegment(SEG1, 30, 60, 'Lan', 'Đoạn trong clip'),
+          makeSegment(SEG2, 120, 140, 'Nam', 'Đoạn ngoài clip'),
+        ]);
+        state.search = { clip: '30-60', t: 30 };
+
+        const view4a = mount(<MeetingDetailPage />);
+        await view4a.render();
+        await act(async () => {
+          await flushMicrotasks();
+        });
+
+        const audioEl4a = view4a.container.querySelector('audio')!;
+        const { audio: audio4a } = attachFakeAudio(audioEl4a, 240);
+        await act(async () => {
+          audio4a.dispatchEvent({ type: 'loadedmetadata', bubbles: false });
+        });
+        expect(audio4a.currentTime).toBe(30);
+
+        // Clicking transcript timestamp at 2:00 (120s) exits Clip Mode and stays at 120s without snapping back to 30s.
+        const seekBtn120 = [...view4a.container.querySelectorAll('button')].find(
+          (b) => b.textContent?.trim() === '2:00',
+        );
+        expect(seekBtn120).toBeDefined();
+        await act(async () => {
+          clickNode(seekBtn120);
+        });
+        await view4a.render();
+        await act(async () => {
+          await flushMicrotasks();
+        });
+        expect(audio4a.currentTime).toBe(120);
+        expect(view4a.container.querySelector('[data-testid="mini-player-clip-bar"]')).toBeNull();
+        expect(replaceCalls.at(-1)).not.toContain('t=');
+
+        await domHarness.teardownScopedDom();
+
+        // Case 4b: ?clip=30-60&t=30 clicking "Thoát Clip" while at 42s stays at 42s and never rewinds to 30s.
+        mockLocation.search = '?tab=transcript&clip=30-60&t=30';
+        seedMeetingDetailQueries(makeMeetingDetail({ id: M1, hasAudio: true, hasVideo: false }), [
+          makeSegment(SEG1, 30, 60, 'Lan', 'Đoạn trong clip'),
+        ]);
+        state.search = { clip: '30-60', t: 30 };
+
+        const view4b = mount(<MeetingDetailPage />);
+        await view4b.render();
+        await act(async () => {
+          await flushMicrotasks();
+        });
+
+        const audioEl4b = view4b.container.querySelector('audio')!;
+        const { audio: audio4b } = attachFakeAudio(audioEl4b, 240);
+        await act(async () => {
+          audio4b.dispatchEvent({ type: 'loadedmetadata', bubbles: false });
+        });
+        expect(audio4b.currentTime).toBe(30);
+
+        await act(async () => {
+          audio4b.currentTime = 42;
+          clickNode(view4b.container.querySelector('[data-testid="mini-player-clip-exit"]'));
+        });
+        await view4b.render();
+        await act(async () => {
+          await flushMicrotasks();
+        });
+        expect(audio4b.currentTime).toBe(42);
+        expect(view4b.container.querySelector('[data-testid="mini-player-clip-bar"]')).toBeNull();
+      } finally {
+        if (savedHistory !== undefined) (globalThis as { history?: unknown }).history = savedHistory;
+        else delete (globalThis as { history?: unknown }).history;
+      }
+
+      await domHarness.teardownScopedDom();
+
+      // Case 5: Both hasAudio and hasVideo with staggered metadata events seek BOTH audio and video to ?t=95.
+      const videoTicketGate: { resolve: ((ticket: string) => void) | null } = { resolve: null };
+      state.videoTicketResolver = () =>
+        new Promise<string>((resolve) => {
+          videoTicketGate.resolve = resolve;
+        });
+      seedMeetingDetailQueries(makeMeetingDetail({ id: M1, hasAudio: true, hasVideo: true }), [
+        makeSegment(SEG2, 95, 115, 'Nam', 'Chốt thanh toán quý 4'),
+      ]);
+      state.search = { t: 95 };
+      (globalThis as unknown as { location: { origin: string; pathname: string; search: string; hash: string } }).location = {
+        origin: 'https://app.ludy.vn',
+        pathname: `/acme/meetings/${M1}`,
+        search: '?t=95',
+        hash: '',
+      };
+
+      const view5 = mount(<MeetingDetailPage />);
+      await view5.render();
+      await act(async () => {
+        await flushMicrotasks();
+      });
+
+      // Audio is mounted while video is still waiting for its ticket.
+      const audioEl5 = view5.container.querySelector('audio')!;
+      expect(view5.container.querySelector('video')).toBeNull();
+      const { audio: audio5, playCalls: audio5Plays } = attachFakeAudio(audioEl5, 240);
+      await act(async () => {
+        audio5.dispatchEvent({ type: 'loadedmetadata', bubbles: false });
+      });
+      expect(audio5.currentTime).toBe(95);
+      expect(audio5Plays).toHaveLength(0);
+
+      // Video ticket resolves asynchronously after audio was already primed.
+      expect(videoTicketGate.resolve).not.toBeNull();
+      await act(async () => {
+        videoTicketGate.resolve?.('ticket-staggered');
+        await flushMicrotasks();
+      });
+      const videoEl5 = view5.container.querySelector('video')!;
+      const { audio: video5, playCalls: video5Plays } = attachFakeAudio(videoEl5, 240);
+      await act(async () => {
+        video5.dispatchEvent({ type: 'loadedmetadata', bubbles: false });
+      });
+      expect(video5.currentTime).toBe(95);
+      expect(video5Plays).toHaveLength(0);
     } finally {
       URL.createObjectURL = savedCreateObjectURL;
       URL.revokeObjectURL = savedRevokeObjectURL;

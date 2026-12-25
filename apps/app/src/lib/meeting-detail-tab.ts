@@ -87,7 +87,7 @@ export function buildMeetingDetailTabUrl(
   return `${pathname}${query ? `?${query}` : ''}${hash}`;
 }
 
-/** Builds a relative URL with `?clip=` and `?hl=` removed while preserving `?tab=`, `?seg=`, other params, and hash. */
+/** Builds a relative URL with `?clip=`, `?hl=`, and `?t=` removed while preserving `?tab=`, `?seg=`, other params, and hash. */
 export function buildMeetingDetailWithoutClipUrl(
   location: { pathname: string; search?: string | undefined; hash?: string | undefined },
 ): string {
@@ -97,6 +97,7 @@ export function buildMeetingDetailWithoutClipUrl(
   const params = new URLSearchParams(safeSearch);
   params.delete('clip');
   params.delete('hl');
+  params.delete('t');
   const pathname = sanitizePathname(safeLocation?.pathname);
   const query = params.toString();
   const hash = sanitizeHash(safeLocation?.hash);
