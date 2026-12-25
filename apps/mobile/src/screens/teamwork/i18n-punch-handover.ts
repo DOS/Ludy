@@ -297,6 +297,8 @@ const vi = {
     'Hạng mục lỗi đã nghiệm thu hoặc miễn trừ nên không thể sửa hay xóa.',
   'teamwork.punchHandover.error.handoverSignedImmutable':
     'Biên bản đã ký bàn giao không thể chỉnh sửa, hủy hoặc xóa.',
+  'teamwork.punchHandover.error.handoverLocked':
+    'Biên bản bàn giao đang ở trạng thái khóa nên không thể chỉnh sửa hoặc xóa.',
   'teamwork.punchHandover.error.openCriticalRequired':
     'Vui lòng tích xác nhận dự án còn lỗi nghiêm trọng đang mở trước khi tiếp tục.',
   'teamwork.punchHandover.error.codeExists': 'Mã lỗi này đã tồn tại trong dự án.',
@@ -687,6 +689,8 @@ const en: Record<keyof typeof vi, string> = {
     'Verified or waived punch items cannot be edited or deleted.',
   'teamwork.punchHandover.error.handoverSignedImmutable':
     'Signed handover certificates are immutable and cannot be edited, voided, or deleted.',
+  'teamwork.punchHandover.error.handoverLocked':
+    'This handover certificate is locked in its current state and cannot be modified or deleted.',
   'teamwork.punchHandover.error.openCriticalRequired':
     'Acknowledge the open critical punch items checkbox before proceeding.',
   'teamwork.punchHandover.error.codeExists': 'A punch item with this code already exists.',

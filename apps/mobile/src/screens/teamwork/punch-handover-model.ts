@@ -680,6 +680,10 @@ export function isHandoverSignedImmutableError(err: unknown): boolean {
   return extractPunchHandoverErrorCode(err) === 'PROJECT_HANDOVER_SIGNED_IMMUTABLE';
 }
 
+export function isHandoverLockedError(err: unknown): boolean {
+  return extractPunchHandoverErrorCode(err) === 'PROJECT_HANDOVER_LOCKED';
+}
+
 export function isOpenCriticalHandoverError(err: unknown): boolean {
   return extractPunchHandoverErrorCode(err) === 'PROJECT_HANDOVER_OPEN_CRITICAL_PUNCH_ITEMS';
 }
@@ -718,7 +722,11 @@ export function classifyPunchHandoverError(
   if (isPunchItemStaleError(err) || isHandoverStaleError(err)) {
     return { kind: 'stale', code, message };
   }
-  if (isPunchItemLockedError(err) || isHandoverSignedImmutableError(err)) {
+  if (
+    isPunchItemLockedError(err) ||
+    isHandoverSignedImmutableError(err) ||
+    isHandoverLockedError(err)
+  ) {
     return { kind: 'locked', code, message };
   }
   if (isOpenCriticalHandoverError(err)) {
@@ -1672,6 +1680,7 @@ function photoMemoryKey(
 }
 
 const punchQueueInFlightRegistry = new WeakMap<TeamworkPunchHandoverQueue, Set<string>>();
+const punchQueueNotifyRegistry = new WeakMap<TeamworkPunchHandoverQueue, () => void>();
 
 export function createTeamworkPunchHandoverQueue(kv: KeyValue): TeamworkPunchHandoverQueue {
   let queueEpoch = 1;
@@ -1886,7 +1895,9 @@ export function createTeamworkPunchHandoverQueue(kv: KeyValue): TeamworkPunchHan
     },
 
     endEdit(draftId) {
-      editLeasedIds.delete(draftId.trim());
+      if (editLeasedIds.delete(draftId.trim())) {
+        notifyListeners();
+      }
     },
 
     isEditing(draftId) {
@@ -2453,6 +2464,7 @@ export function createTeamworkPunchHandoverQueue(kv: KeyValue): TeamworkPunchHan
     },
   };
   punchQueueInFlightRegistry.set(api, inFlightIds);
+  punchQueueNotifyRegistry.set(api, notifyListeners);
   return api;
 }
 
@@ -3057,7 +3069,16 @@ export interface FlushPunchHandoverQueueResult {
   uploadedPhotos: PunchItemPhotoItem[];
   lastSummary: PunchListSummary | null;
   remainingCount: number;
-  stoppedReason: 'done' | 'empty' | 'busy' | 'offline' | 'auth' | 'mfa' | 'stale' | 'module_off';
+  stoppedReason:
+    | 'done'
+    | 'empty'
+    | 'busy'
+    | 'offline'
+    | 'auth'
+    | 'mfa'
+    | 'stale'
+    | 'module_off'
+    | 'storage_error';
   state: PunchHandoverQueueState;
 }
 
@@ -3254,8 +3275,6 @@ export async function flushPunchHandoverQueue(
             dueDate: draft.dueDate,
             idempotencyKey: draft.idempotencyKey,
           });
-          syncedItems.push(res.item);
-          lastSummary = res.summary;
 
           const promotedNow = now();
           const promotedPhotos: QueuedPunchPhotoUpload[] = draft.queuedPhotos.map((p) => ({
@@ -3304,6 +3323,12 @@ export async function flushPunchHandoverQueue(
             guard,
           );
           state = committed.state;
+          if (!committed.saved) {
+            stoppedReason = 'storage_error';
+            break;
+          }
+          syncedItems.push(res.item);
+          lastSummary = res.summary;
         } catch (err) {
           const classified = classifyPunchHandoverError(err, onKernelError);
           const isRetryInFlight = classified.code === 'RETRY';
@@ -3390,7 +3415,9 @@ export async function flushPunchHandoverQueue(
           }
         }
       } finally {
-        punchQueueInFlightRegistry.get(queue)?.delete(draft.id);
+        if (punchQueueInFlightRegistry.get(queue)?.delete(draft.id)) {
+          punchQueueNotifyRegistry.get(queue)?.();
+        }
       }
     }
 
@@ -3549,7 +3576,9 @@ export async function flushPunchHandoverQueue(
             break;
           }
         } finally {
-          punchQueueInFlightRegistry.get(queue)?.delete(photoItem.id);
+          if (punchQueueInFlightRegistry.get(queue)?.delete(photoItem.id)) {
+            punchQueueNotifyRegistry.get(queue)?.();
+          }
         }
       }
     }

@@ -763,6 +763,9 @@ describe('punch-handover-model RBAC, lifecycle guards, and local list transition
       classifyPunchHandoverError(makeKernelError('PROJECT_HANDOVER_SIGNED_IMMUTABLE', 409)).kind,
     ).toBe('locked');
     expect(
+      classifyPunchHandoverError(makeKernelError('PROJECT_HANDOVER_LOCKED', 409)).kind,
+    ).toBe('locked');
+    expect(
       classifyPunchHandoverError(
         makeKernelError('PROJECT_HANDOVER_OPEN_CRITICAL_PUNCH_ITEMS', 409),
       ).kind,
@@ -1267,6 +1270,68 @@ describe('persistent encrypted offline field snag & photo queue + authenticated 
     expect(mfaRes.state.drafts[0]?.syncStatus).toBe('pending');
     expect(mfaRes.state.drafts[0]?.retryable).toBe(true);
     expect(mfaRes.state.drafts[0]?.serverAttempts).toBe(0);
+
+    // Committing a synced draft fails gracefully on storage write error without counting as synced
+    const failingSetKv = makeMemoryKv();
+    const failQueue = createTeamworkPunchHandoverQueue(failingSetKv);
+    await failQueue.enqueueDraft(
+      scope,
+      { projectId: TEST_PROJECT_ID, projectName: 'Tower A', title: 'Storage fail test', severity: 'minor' },
+      { crypto },
+    );
+    const client2 = makeMockClient();
+    const origSet = failingSetKv.set;
+    let setCalls = 0;
+    failingSetKv.set = async (k, v) => {
+      setCalls += 1;
+      if (setCalls > 4) throw new Error('Keychain write full');
+      return origSet(k, v);
+    };
+    vi.mocked(client2.projects.punchItems.create).mockResolvedValue({
+      item: makePunchItem({ title: 'Storage fail test' }),
+      summary: makeSummary(),
+    });
+    let notifiedOnRelease = 0;
+    const unsubFail = failQueue.subscribe(() => {
+      notifiedOnRelease += 1;
+    });
+    const storageRes = await flushPunchHandoverQueue({
+      queue: failQueue,
+      scope,
+      projectId: TEST_PROJECT_ID,
+      client: client2,
+    });
+    unsubFail();
+    expect(storageRes.stoppedReason).toBe('storage_error');
+    expect(storageRes.syncedDraftCount).toBe(0);
+    expect(notifiedOnRelease).toBeGreaterThan(0);
+
+    // Unmounting sheet mid-flush while session scope remains active still commits cleanly
+    const kvUnmount = makeMemoryKv();
+    const unmountQueue = createTeamworkPunchHandoverQueue(kvUnmount);
+    await unmountQueue.enqueueDraft(
+      scope,
+      { projectId: TEST_PROJECT_ID, projectName: 'Tower A', title: 'Unmount mid-flush snag', severity: 'minor' },
+      { crypto },
+    );
+    const client3 = makeMockClient();
+    let sheetMounted = true;
+    const sessionActive = true;
+    vi.mocked(client3.projects.punchItems.create).mockImplementation(async () => {
+      sheetMounted = false;
+      return { item: makePunchItem({ title: 'Unmount mid-flush snag' }), summary: makeSummary() };
+    });
+    const unmountRes = await flushPunchHandoverQueue({
+      queue: unmountQueue,
+      scope,
+      projectId: TEST_PROJECT_ID,
+      client: client3,
+      isScopeStillActive: () => sessionActive,
+    });
+    expect(sheetMounted).toBe(false);
+    expect(unmountRes.stoppedReason).toBe('done');
+    expect(unmountRes.syncedDraftCount).toBe(1);
+    expect((await unmountQueue.load(scope)).drafts).toHaveLength(0);
   });
 
   it('enforces a single combined photo budget across drafts and direct photos and handles network loss during photo flush without burning serverAttempts', async () => {
@@ -1914,8 +1979,11 @@ describe('click-only @Vy compliance, proposal preview, no post-delete get, priva
     // Online punch:create retains idempotencyKey until enqueueLocalDraft succeeds
     expect(sheetSrc).toContain('const saved = await enqueueLocalDraft(');
     expect(sheetSrc).toContain('if (saved) {\n            idempotencyStore.clear(idemScopeKey, slotKey);');
-    // Sheet runs its own nextRetryAt backoff timer while open
+    // Sheet runs its own nextRetryAt backoff timer while open, paused on MFA/auth, and uses session-only guard for flush
     expect(sheetSrc).toContain('const due = d.nextRetryAt ?? nowMs;');
+    expect(sheetSrc).toContain('queueAutoPaused');
+    expect(sheetSrc).toContain('isScopeStillActive: () => isScopeStillActiveRef.current?.() ?? true');
+    expect(sheetSrc).toContain('editingQueuedDraftId,');
   });
 
   it('wipes teamworkPunchHandoverQueue and sharedPunchHandoverIdempotencyStore across runtime, App, and AccountPrivacyScreen', () => {
@@ -1957,6 +2025,7 @@ describe('click-only @Vy compliance, proposal preview, no post-delete get, priva
     expect(screenSrc).toContain('teamworkPunchHandoverQueue.subscribe(');
     expect(screenSrc).toContain('flushPunchHandoverQueue({');
     expect(screenSrc).toContain('runPunchHandoverQueueFlush');
+    expect(screenSrc).toContain('punchHandoverAuthPausedRef');
     expect(screenSrc).toContain('<ProjectPunchHandoverSheet');
     expect(sheetSrc).toContain('punchQueue.subscribe(');
     expect(sheetSrc).toContain('<PunchHandoverAdvisorCard');

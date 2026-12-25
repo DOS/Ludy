@@ -481,6 +481,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
   const queuedPunchHandoverRef = useRef<PunchHandoverQueueState>(queuedPunchHandover);
   queuedPunchHandoverRef.current = queuedPunchHandover;
   const punchHandoverCooldownUntilRef = useRef<number>(0);
+  const punchHandoverAuthPausedRef = useRef<boolean>(false);
   const selectedTaskTargetRef = useRef(selectedTaskTarget);
   selectedTaskTargetRef.current = selectedTaskTarget;
   const taskDetailDataRef = useRef<TaskDetailData | null>(taskDetailData);
@@ -1901,6 +1902,10 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
   const runPunchHandoverQueueFlush = useCallback(
     async (options: { forceRetry: boolean }) => {
       if (!allowed || isReadOnly || !effectiveOrgId || !userId || !queueScope) return;
+      if (options.forceRetry) {
+        punchHandoverAuthPausedRef.current = false;
+        punchHandoverCooldownUntilRef.current = 0;
+      }
       setSyncingPunchHandover(true);
       try {
         const res = await flushPunchHandoverQueue({
@@ -1916,7 +1921,16 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         });
         if (!isScopeStillActive()) return;
         setQueuedPunchHandover(res.state);
+        if (res.stoppedReason === 'mfa' || res.stoppedReason === 'auth') {
+          punchHandoverAuthPausedRef.current = true;
+          return;
+        }
+        if (res.stoppedReason === 'storage_error') {
+          punchHandoverCooldownUntilRef.current = Date.now() + 10_000;
+          return;
+        }
         if (res.syncedCount > 0) {
+          punchHandoverAuthPausedRef.current = false;
           punchHandoverCooldownUntilRef.current = 0;
           void qc.invalidateQueries({ queryKey: projectsListQueryKey });
           if (selectedProjectId) {
@@ -1965,6 +1979,10 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     if (!allowed || !effectiveOrgId || !userId || hydratingLocal) return;
     const wasReadOnly = wasReadOnlyRef.current;
     wasReadOnlyRef.current = false;
+    if (wasReadOnly) {
+      punchHandoverAuthPausedRef.current = false;
+      punchHandoverCooldownUntilRef.current = 0;
+    }
     const scopeToken = `${serverUrl}|${effectiveOrgId}|${orgSlug}|${userId}`;
     const pendingItems = queuedItemsRef.current;
     const pendingTimeOps = queuedTimeOpsRef.current;
@@ -2083,6 +2101,8 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
 
   // Keep workspace-level punch handover queue synchronized so tab badge & closed-sheet backoff stay live.
   useEffect(() => {
+    punchHandoverAuthPausedRef.current = false;
+    punchHandoverCooldownUntilRef.current = 0;
     if (!queueScope) {
       setQueuedPunchHandover({ drafts: [], photos: [] });
       return;
@@ -2106,6 +2126,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       hydratingLocal ||
       syncingPunchHandover ||
       punchHandoverTarget !== null ||
+      punchHandoverAuthPausedRef.current ||
       totalPunch === 0
     ) {
       return;
@@ -2504,8 +2525,15 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       if (materialReceiptsTarget) {
         setMaterialReceiptsRefreshToken((v) => v + 1);
       }
+      punchHandoverAuthPausedRef.current = false;
+      punchHandoverCooldownUntilRef.current = 0;
       if (punchHandoverTarget) {
         setPunchHandoverRefreshToken((v) => v + 1);
+      } else if (
+        queuedPunchHandover.drafts.length > 0 ||
+        queuedPunchHandover.photos.length > 0
+      ) {
+        void runPunchHandoverQueueFlush({ forceRetry: true });
       }
       if (proofsTarget) {
         setProofsRefreshToken((v) => v + 1);

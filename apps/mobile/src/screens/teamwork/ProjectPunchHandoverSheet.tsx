@@ -330,6 +330,8 @@ export function ProjectPunchHandoverSheet(props: ProjectPunchHandoverSheetProps)
   const [queuedDrafts, setQueuedDrafts] = useState<QueuedPunchItemDraft[]>([]);
   const [queuedPhotos, setQueuedPhotos] = useState<QueuedPunchPhotoUpload[]>([]);
   const [syncingQueue, setSyncingQueue] = useState<boolean>(false);
+  const [queueAutoPaused, setQueueAutoPaused] = useState<boolean>(false);
+  const queueCooldownUntilRef = useRef<number>(0);
 
   // Picker options
   const [members, setMembers] = useState<PunchMemberPickerOption[]>([]);
@@ -511,6 +513,8 @@ export function ProjectPunchHandoverSheet(props: ProjectPunchHandoverSheetProps)
     setHandoversError(null);
     setHandoverDetailError(null);
     setNeedsMfa(false);
+    setQueueAutoPaused(false);
+    queueCooldownUntilRef.current = 0;
     setFeedback(null);
     setMembers([]);
     setSubcontracts([]);
@@ -541,9 +545,12 @@ export function ProjectPunchHandoverSheet(props: ProjectPunchHandoverSheetProps)
           : t('teamwork.punchHandover.error.stalePunch');
       }
       if (outcome.kind === 'locked') {
-        return entity === 'handover'
-          ? t('teamwork.punchHandover.error.handoverSignedImmutable')
-          : t('teamwork.punchHandover.error.punchLocked');
+        if (entity === 'handover') {
+          return outcome.code === 'PROJECT_HANDOVER_SIGNED_IMMUTABLE'
+            ? t('teamwork.punchHandover.error.handoverSignedImmutable')
+            : t('teamwork.punchHandover.error.handoverLocked');
+        }
+        return t('teamwork.punchHandover.error.punchLocked');
       }
       if (outcome.kind === 'open-critical') {
         return t('teamwork.punchHandover.error.openCriticalRequired');
@@ -825,6 +832,14 @@ export function ProjectPunchHandoverSheet(props: ProjectPunchHandoverSheetProps)
     ],
   );
 
+  // Resume auto-flush when parent triggers a refreshToken bump (e.g. after MFA step-up succeeds)
+  useEffect(() => {
+    if (refreshToken > 0) {
+      setQueueAutoPaused(false);
+      queueCooldownUntilRef.current = 0;
+    }
+  }, [refreshToken]);
+
   // Initial & filter-driven data loads
   useEffect(() => {
     void loadPunchList();
@@ -982,6 +997,10 @@ export function ProjectPunchHandoverSheet(props: ProjectPunchHandoverSheetProps)
       if (!actionLockRef.current.tryAcquire(lockKey)) return;
       syncBusyKeys();
       setSyncingQueue(true);
+      if (opts.forceRetry) {
+        setQueueAutoPaused(false);
+        queueCooldownUntilRef.current = 0;
+      }
 
       try {
         const res = await flushPunchHandoverQueue({
@@ -994,15 +1013,22 @@ export function ProjectPunchHandoverSheet(props: ProjectPunchHandoverSheetProps)
           crypto,
           fetchFn: fetchFnRef.current,
           forceRetry: opts.forceRetry,
-          isScopeStillActive: () => canStillApply(),
+          // Keep session/org guard independent of sheet mount so Back during a flush commits cleanly.
+          isScopeStillActive: () => isScopeStillActiveRef.current?.() ?? true,
           onKernelError: (err) => onKernelErrorRef.current?.(err),
         });
         if (!canStillApply()) return;
         setQueuedDrafts(res.state.drafts.filter((d) => d.projectId === projectId));
         setQueuedPhotos(res.state.photos.filter((p) => p.projectId === projectId));
 
-        if (res.stoppedReason === 'mfa') {
-          setNeedsMfa(true);
+        if (res.stoppedReason === 'mfa' || res.stoppedReason === 'auth') {
+          setQueueAutoPaused(true);
+          if (res.stoppedReason === 'mfa') setNeedsMfa(true);
+        } else if (res.stoppedReason === 'storage_error') {
+          queueCooldownUntilRef.current = Date.now() + 10_000;
+        } else if (res.stoppedReason === 'done' || res.stoppedReason === 'empty') {
+          setQueueAutoPaused(false);
+          queueCooldownUntilRef.current = 0;
         }
         if (res.syncedCount > 0) {
           if (res.lastSummary) {
@@ -1065,6 +1091,8 @@ export function ProjectPunchHandoverSheet(props: ProjectPunchHandoverSheetProps)
     const wasOffline = prevOfflineRef.current;
     prevOfflineRef.current = isOfflineOrReadOnly;
     if (wasOffline && !isOfflineOrReadOnly && queueScope) {
+      setQueueAutoPaused(false);
+      queueCooldownUntilRef.current = 0;
       const hasRetryable =
         queuedDrafts.some((d) => isQueuedPunchDraftAutoRetryEligible(d)) ||
         queuedPhotos.some((p) => isQueuedPunchPhotoAutoRetryEligible(p));
@@ -1076,7 +1104,7 @@ export function ProjectPunchHandoverSheet(props: ProjectPunchHandoverSheetProps)
 
   // Automatic backoff timer while sheet stays open so retryable drafts/photos flush on schedule
   useEffect(() => {
-    if (isOfflineOrReadOnly || !queueScope || syncingQueue) return;
+    if (isOfflineOrReadOnly || !queueScope || syncingQueue || queueAutoPaused || needsMfa) return;
     const nowMs = Date.now();
     let earliestDue: number | null = null;
     for (const d of queuedDrafts) {
@@ -1091,12 +1119,24 @@ export function ProjectPunchHandoverSheet(props: ProjectPunchHandoverSheetProps)
       if (earliestDue === null || due < earliestDue) earliestDue = due;
     }
     if (earliestDue === null) return;
-    const delayMs = Math.max(250, earliestDue - nowMs);
+    const targetTime = Math.max(earliestDue, queueCooldownUntilRef.current);
+    const delayMs = Math.max(250, targetTime - nowMs);
     const timer = setTimeout(() => {
       void runFlushQueue({ forceRetry: false, showFeedback: false });
     }, delayMs);
     return () => clearTimeout(timer);
-  }, [isOfflineOrReadOnly, queueScope, syncingQueue, queuedDrafts, queuedPhotos, punchQueue, runFlushQueue]);
+  }, [
+    isOfflineOrReadOnly,
+    queueScope,
+    syncingQueue,
+    queueAutoPaused,
+    needsMfa,
+    editingQueuedDraftId,
+    queuedDrafts,
+    queuedPhotos,
+    punchQueue,
+    runFlushQueue,
+  ]);
 
   // -------------------------------------------------------------------------
   // Punch Item Form Handlers (Create online / offline, Edit online, Edit queued)
@@ -1852,15 +1892,19 @@ export function ProjectPunchHandoverSheet(props: ProjectPunchHandoverSheetProps)
         crypto,
         fetchFn: fetchFnRef.current,
         forceRetry: false,
-        isScopeStillActive: () => canStillApply(),
+        // Keep session/org guard independent of sheet mount so Back during a flush commits cleanly.
+        isScopeStillActive: () => isScopeStillActiveRef.current?.() ?? true,
         onKernelError: (err) => onKernelErrorRef.current?.(err),
       });
       if (!canStillApply()) return;
       setQueuedDrafts(flushRes.state.drafts.filter((d) => d.projectId === projectId));
       setQueuedPhotos(flushRes.state.photos.filter((p) => p.projectId === projectId));
-      if (flushRes.stoppedReason === 'mfa') {
-        setNeedsMfa(true);
-        setFeedback({ tone: 'danger', text: t('stepUp.kernel') });
+      if (flushRes.stoppedReason === 'mfa' || flushRes.stoppedReason === 'auth') {
+        setQueueAutoPaused(true);
+        if (flushRes.stoppedReason === 'mfa') {
+          setNeedsMfa(true);
+          setFeedback({ tone: 'danger', text: t('stepUp.kernel') });
+        }
       } else if (flushRes.syncedPhotoCount > 0) {
         setFeedback({ tone: 'info', text: t('teamwork.punchHandover.photos.uploaded') });
         void loadPunchDetail(item.id);
