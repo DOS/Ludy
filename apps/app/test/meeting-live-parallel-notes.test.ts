@@ -159,6 +159,12 @@ describe('applyQuickNoteFormat cursor/surrogate-safe formatting helpers (#12746)
 
     const bulletToggledOff = applyQuickNoteFormat('Dòng 1\n- Dòng 2', 'bullet', 12, 12);
     expect(bulletToggledOff).toEqual({ ok: true, text: 'Dòng 1\nDòng 2', cursor: 10 });
+
+    // Trimmed marker lines loaded back from saved notes toggle cleanly without doubling prefixes.
+    expect(applyQuickNoteFormat('- [ ]', 'todo', 5, 5)).toEqual({ ok: true, text: '', cursor: 0 });
+    expect(applyQuickNoteFormat('- [ ]', 'bullet', 5, 5)).toEqual({ ok: true, text: '- ', cursor: 2 });
+    expect(applyQuickNoteFormat('-', 'bullet', 1, 1)).toEqual({ ok: true, text: '', cursor: 0 });
+    expect(applyQuickNoteFormat('-', 'todo', 1, 1)).toEqual({ ok: true, text: '- [ ] ', cursor: 6 });
   });
 
   it('inserts ## heading cleanly on a fresh line and respects surrogate pairs and NOTES_BODY_MAX', () => {

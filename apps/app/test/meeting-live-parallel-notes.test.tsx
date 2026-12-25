@@ -7,7 +7,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, type ReactNode } from 'react';
 import { IntlProvider } from 'use-intl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { NOTES_BODY_MAX, type BuiltInSummaryTemplate } from '@ludy/kernel-contract';
+import { NOTES_BODY_MAX, type BuiltInSummaryTemplate, type MeetingSummaryTemplate } from '@ludy/kernel-contract';
 import { catalog, setActiveLocale } from '../src/i18n/runtime.ts';
 import {
   MEETING_LIVE_MARKER_APPENDED_EVENT,
@@ -29,7 +29,7 @@ const testState = vi.hoisted(() => ({
   phase: 'recording' as 'idle' | 'starting' | 'recording' | 'paused' | 'uploading',
   meetingId: '00000000-0000-4000-8000-000000012746' as string | null,
   elapsedMs: 75_000,
-  serverSummaryTemplate: null as BuiltInSummaryTemplate | null,
+  serverSummaryTemplate: null as MeetingSummaryTemplate | null,
   meetingsGetHandler: null as (() => Promise<Record<string, unknown>>) | null,
   notesBody: '',
   notesUpdatedAt: null as string | null,
@@ -1084,7 +1084,9 @@ describe('MeetingRecordPage live parallel notes & template/playbook switcher (#1
     });
     await waitUntil(() => resolveSlowSave !== null, 'slow save in flight');
 
-    // User keeps typing locally while T0 -> T1 save is in flight, and marker arrives with previousUpdatedAt = T1, updatedAt = T2.
+    // User keeps typing locally while T0 -> T1 save is in flight, marker arrives with previousUpdatedAt = T1,
+    // AND Stop is pressed WHILE both the save and marker are still pending!
+    const stopBtn = container.querySelectorAll('button').find((b) => b.textContent.includes('Stop and upload'))!;
     await act(async () => {
       typeTextarea(area, 'Live note draft\nUnsaved local line');
       dispatchWindowCustomEvent(MEETING_LIVE_MARKER_APPENDED_EVENT, {
@@ -1093,29 +1095,64 @@ describe('MeetingRecordPage live parallel notes & template/playbook switcher (#1
         previousUpdatedAt: '2026-12-25T05:30:00.000Z',
         updatedAt: '2026-12-25T05:31:00.000Z',
       });
+      // Press Stop BEFORE resolving the slow T0 -> T1 save!
+      testState.saveHandler = null;
+      clickNode(stopBtn);
     });
 
-    // T0 -> T1 save settles -> queued marker merges cleanly against T1 and rebases draft to T2!
+    // Now T0 -> T1 save settles -> flush drains queued marker against T1 -> T2 and sends follow-up save with T2!
     await act(async () => {
       resolveSlowSave?.();
       await Promise.resolve();
     });
-    await waitUntil(
-      () => area.value === 'Live note draft\nUnsaved local line\n[02:30] [Decision] Approve annual plan',
-      'queued marker merged after save settled',
-    );
-
-    // Next Stop flush carries local line + marker AND rebased T2 timestamp (zero NOTES_STALE).
-    testState.saveHandler = null;
-    const stopBtn = container.querySelectorAll('button').find((b) => b.textContent.includes('Stop and upload'))!;
-    await act(async () => {
-      clickNode(stopBtn);
-    });
-    await waitUntil(() => testState.saveCalls.length === 2, 'follow-up flush sent with rebased T2');
+    await waitUntil(() => testState.saveCalls.length === 2, 'Stop flush sent follow-up save with rebased T2');
     expect(testState.saveCalls[1]).toEqual({
       meetingId: MEETING_ID_A,
       body: 'Live note draft\nUnsaved local line\n[02:30] [Decision] Approve annual plan',
       basedOn: '2026-12-25T05:31:00.000Z',
     });
+  });
+
+  it('clears mismatched pre-record playbook when template changes before Start and shows org custom template when set on server', async () => {
+    // 1. Pre-record: pick BANT playbook (base customer), then change #record-template to briefing -> start recording.
+    testState.phase = 'idle';
+    testState.meetingId = null;
+    const { container, rerender } = await mount(<MeetingRecordPage />, 'vi');
+
+    const playbookPicker = container.querySelector('[data-testid="record-playbook-select"]')!;
+    const templateSelect = container.querySelector('#record-template')!;
+    await act(async () => {
+      selectValue(playbookPicker, 'bant_discovery');
+    });
+    expect(templateSelect.value).toBe('customer');
+
+    await act(async () => {
+      selectValue(templateSelect, 'briefing');
+    });
+    expect(templateSelect.value).toBe('briefing');
+    expect(playbookPicker.value).toBe('');
+
+    testState.phase = 'recording';
+    testState.meetingId = MEETING_ID_A;
+    await rerender(<MeetingRecordPage />, 'vi');
+    await waitUntil(
+      () => container.querySelector('[data-testid="scratchpad-template-switcher"]') !== null,
+      'switcher mounted after start',
+    );
+    expect(container.querySelector('[data-testid="scratchpad-template-switcher"]')?.value).toBe('template:briefing');
+    expect(container.querySelector('[data-testid="scratchpad-handoff-footer"]')?.textContent).toContain('Giao ban');
+
+    // 2. Server-side org custom template ('custom') surfaces explicitly as "Mẫu của tổ chức" and clears any playbook.
+    testState.serverSummaryTemplate = 'custom';
+    testState.queryClient.clear();
+    await domHarness.teardownScopedDom();
+    const customMount = await mount(<MeetingRecordPage />, 'vi');
+    await waitUntil(
+      () => customMount.container.querySelector('[data-testid="scratchpad-template-switcher"]')?.value === 'custom',
+      'org custom template reflected in switcher',
+    );
+    expect(customMount.container.querySelector('[data-testid="scratchpad-handoff-footer"]')?.textContent).toContain(
+      'Mẫu của tổ chức',
+    );
   });
 });

@@ -240,6 +240,7 @@ function LiveScratchpad({
   elapsedMs,
   summaryTemplate,
   selectedPlaybookId,
+  isServerCustomTemplate,
   templateSync,
   flushRef,
 }: {
@@ -247,6 +248,7 @@ function LiveScratchpad({
   elapsedMs: number;
   summaryTemplate: BuiltInSummaryTemplate;
   selectedPlaybookId: string;
+  isServerCustomTemplate: boolean;
   templateSync: LiveTemplatePlaybookSyncController;
   flushRef: MutableRefObject<(() => Promise<boolean>) | null>;
 }) {
@@ -275,8 +277,18 @@ function LiveScratchpad({
   const copyMountedRef = useRef(true);
   const copySeqRef = useRef(0);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  // The autosave in flight and the body it sends, so the Stop flush does not send the same body a second time.
-  const inFlightPromiseRef = useRef<{ body: string; promise: Promise<{ updatedAt: string | null } | null> } | null>(null);
+  // The autosave in flight and the body it sends, so the Stop flush does not send the same body a second time
+  // and can deterministically drain queued 4H-1 markers against the settled timestamp without microtask races.
+  type SettledSaveSnapshot = {
+    readonly saveId: number;
+    readonly rawText: string;
+    readonly bodyToSave: string;
+    readonly saved: boolean;
+    readonly updatedAt: string | null;
+  };
+  const inFlightPromiseRef = useRef<{ body: string; promise: Promise<SettledSaveSnapshot | null> } | null>(null);
+  const saveSeqRef = useRef(0);
+  const appliedSaveIdRef = useRef(0);
   const mountedRef = useRef(true);
   const queuedSaveRef = useRef(false);
   const markerSeqRef = useRef(0);
@@ -297,6 +309,7 @@ function LiveScratchpad({
     setLastLocalSavedAt(null);
     setInsertAnnouncement(null);
     pendingMarkersRef.current = [];
+    appliedSaveIdRef.current = saveSeqRef.current;
   }, [meetingId]);
 
   const prevStructureKeyRef = useRef(`${summaryTemplate}:${selectedPlaybookId}`);
@@ -330,7 +343,7 @@ function LiveScratchpad({
   const applyQueuedMarkers = (
     markers: readonly MeetingLiveMarkerAppendedDetail[],
     settled?: { readonly rawText: string; readonly bodyToSave: string; readonly saved: boolean; readonly updatedAt: string | null },
-  ) => {
+  ): { readonly text: string; readonly basedOn: string | null; readonly dirty: boolean } => {
     const notesQueryKey = orpc.meetings.results.notesGet.queryKey({ input: { meetingId } });
     const computePostSaveDraft = (current: NotesDraft | null): NotesDraft | null => {
       if (!settled) return current;
@@ -341,24 +354,33 @@ function LiveScratchpad({
       return null;
     };
 
-    if (markers.length === 0) {
-      if (settled) {
-        queryClient.setQueryData(notesQueryKey, {
-          meetingId,
-          body: settled.saved ? settled.bodyToSave : '',
-          updatedAt: settled.updatedAt,
-        });
-        setDraft(computePostSaveDraft);
-        setLastLocalSavedAt(settled.updatedAt);
-      }
-      return;
-    }
-
-    markerSeqRef.current += markers.length;
     const cached = queryClient.getQueryData<{ meetingId: string; body: string; updatedAt: string | null }>(notesQueryKey);
     const hasServerBase = settled !== undefined || cached !== undefined || notesDataRef.current !== undefined;
     let serverBody = settled ? (settled.saved ? settled.bodyToSave : '') : (cached?.body ?? notesDataRef.current?.body ?? '');
     let serverUpdatedAt = settled ? settled.updatedAt : (cached?.updatedAt ?? notesDataRef.current?.updatedAt ?? null);
+
+    if (markers.length === 0) {
+      if (settled) {
+        queryClient.setQueryData(notesQueryKey, {
+          meetingId,
+          body: serverBody,
+          updatedAt: serverUpdatedAt,
+        });
+        const nextDraft = computePostSaveDraft(draftRef.current);
+        draftRef.current = nextDraft;
+        setDraft(computePostSaveDraft);
+        setLastLocalSavedAt(serverUpdatedAt);
+        const effText = nextDraft?.text ?? serverBody;
+        const effBasedOn = nextDraft ? nextDraft.basedOn : serverUpdatedAt;
+        return { text: effText, basedOn: effBasedOn, dirty: nextDraft !== null && nextDraft.text.trim() !== serverBody.trim() };
+      }
+      const curDraft = draftRef.current;
+      const effText = curDraft?.text ?? serverBody;
+      const effBasedOn = curDraft ? curDraft.basedOn : serverUpdatedAt;
+      return { text: effText, basedOn: effBasedOn, dirty: curDraft !== null && curDraft.text.trim() !== serverBody.trim() };
+    }
+
+    markerSeqRef.current += markers.length;
     let needsInvalidate = !hasServerBase;
     let latestServerStamp = serverUpdatedAt;
 
@@ -394,14 +416,12 @@ function LiveScratchpad({
       setLastLocalSavedAt(latestServerStamp);
     }
 
-    const previewDraft = computePostSaveDraft(draftRef.current);
-    if (previewDraft !== null) {
-      let curText = previewDraft.text;
-      let curBasedOn = previewDraft.basedOn;
+    let computedDraft = computePostSaveDraft(draftRef.current);
+    if (computedDraft !== null) {
       for (const detail of markers) {
         const preview = applyLiveMarkerAppendedEvent({
-          currentText: curText,
-          currentBasedOn: curBasedOn,
+          currentText: computedDraft.text,
+          currentBasedOn: computedDraft.basedOn,
           detail,
           maxCodePoints: NOTES_BODY_MAX,
         });
@@ -410,11 +430,11 @@ function LiveScratchpad({
         } else if (preview.exceeded) {
           setLimitError(t('record.scratchpad.limitReached', { max: String(NOTES_BODY_MAX) }));
         } else {
-          curText = preview.text;
-          curBasedOn = preview.basedOn;
+          computedDraft = { text: preview.text, basedOn: preview.basedOn };
         }
       }
     }
+    draftRef.current = computedDraft;
 
     setDraft((currentDraft) => {
       let nextDraft = computePostSaveDraft(currentDraft);
@@ -436,21 +456,51 @@ function LiveScratchpad({
     if (needsInvalidate) {
       void queryClient.invalidateQueries({ queryKey: notesQueryKey });
     }
+    const effText = computedDraft?.text ?? serverBody;
+    const effBasedOn = computedDraft ? computedDraft.basedOn : serverUpdatedAt;
+    return {
+      text: effText,
+      basedOn: effBasedOn,
+      dirty: computedDraft !== null && computedDraft.text.trim() !== serverBody.trim(),
+    };
   };
   const applyQueuedMarkersRef = useRef(applyQueuedMarkers);
   applyQueuedMarkersRef.current = applyQueuedMarkers;
 
+  const applySettledSaveAndMarkers = (settled: SettledSaveSnapshot) => {
+    if (appliedSaveIdRef.current >= settled.saveId) {
+      const extra = pendingMarkersRef.current.splice(0);
+      return applyQueuedMarkersRef.current(extra);
+    }
+    appliedSaveIdRef.current = settled.saveId;
+    const queued = pendingMarkersRef.current.splice(0);
+    return applyQueuedMarkersRef.current(queued, {
+      rawText: settled.rawText,
+      bodyToSave: settled.bodyToSave,
+      saved: settled.saved,
+      updatedAt: settled.updatedAt,
+    });
+  };
+  const applySettledSaveAndMarkersRef = useRef(applySettledSaveAndMarkers);
+  applySettledSaveAndMarkersRef.current = applySettledSaveAndMarkers;
+
   const save = useMutation({
-    mutationFn: async (payload: { rawText: string; body: string; basedOn: string | null }) => {
+    mutationFn: async (payload: { saveId: number; rawText: string; body: string; basedOn: string | null }) => {
       const req = orpc.meetings.results.notesSave.call({ meetingId, body: payload.body, basedOn: payload.basedOn });
-      let entry: { body: string; promise: Promise<{ updatedAt: string | null } | null> } | null = null;
+      let entry: { body: string; promise: Promise<SettledSaveSnapshot | null> } | null = null;
       const clearEntry = () => {
         if (entry !== null && inFlightPromiseRef.current === entry) inFlightPromiseRef.current = null;
       };
       const tracked = req.then(
         (done) => {
           clearEntry();
-          return { updatedAt: done.updatedAt };
+          return {
+            saveId: payload.saveId,
+            rawText: payload.rawText,
+            bodyToSave: payload.body,
+            saved: done.saved,
+            updatedAt: done.updatedAt,
+          };
         },
         () => {
           clearEntry();
@@ -466,8 +516,8 @@ function LiveScratchpad({
       }
     },
     onSuccess: (done, payload) => {
-      const queued = pendingMarkersRef.current.splice(0);
-      applyQueuedMarkersRef.current(queued, {
+      applySettledSaveAndMarkersRef.current({
+        saveId: payload.saveId,
         rawText: payload.rawText,
         bodyToSave: payload.body,
         saved: done.saved,
@@ -510,8 +560,9 @@ function LiveScratchpad({
     }
     queuedSaveRef.current = false;
     setFlushError(null);
+    const saveId = ++saveSeqRef.current;
     save.mutate(
-      { rawText: cur.text, body: cur.text.trim(), basedOn: cur.basedOn },
+      { saveId, rawText: cur.text, body: cur.text.trim(), basedOn: cur.basedOn },
       {
         onSettled: () => {
           if (queuedSaveRef.current) {
@@ -548,22 +599,18 @@ function LiveScratchpad({
     const flush = async (): Promise<boolean> => {
       clearDebounce();
       if (latestRef.current.stale) return false;
-      let latestStamp: string | null | undefined;
-      const seqBeforeWait = markerSeqRef.current;
+      let settledMerged: { readonly text: string; readonly basedOn: string | null; readonly dirty: boolean } | null = null;
       while (inFlightPromiseRef.current !== null) {
         const pending = inFlightPromiseRef.current;
         const settled = await pending.promise;
         if (settled !== null) {
-          latestStamp = settled.updatedAt;
-          if (pendingMarkersRef.current.length > 0) {
-            // Allow the settling save's onSuccess handler to drain queued 4H-1 markers against settled.updatedAt first.
-            await Promise.resolve();
-          }
-          if (
-            markerSeqRef.current === seqBeforeWait &&
-            pendingMarkersRef.current.length === 0 &&
-            latestRef.current.text.trim() === pending.body
-          ) {
+          if (mountedRef.current) {
+            settledMerged = applySettledSaveAndMarkersRef.current(settled);
+            if (!settledMerged.dirty) {
+              queuedSaveRef.current = false;
+              return true;
+            }
+          } else if (latestRef.current.text.trim() === pending.body) {
             queuedSaveRef.current = false;
             return true;
           }
@@ -572,30 +619,35 @@ function LiveScratchpad({
         }
       }
       if (pendingMarkersRef.current.length > 0 && mountedRef.current) {
-        applyQueuedMarkersRef.current(pendingMarkersRef.current.splice(0));
+        settledMerged = applyQueuedMarkersRef.current(pendingMarkersRef.current.splice(0));
       }
       clearDebounce();
       const cur = latestRef.current;
       if (cur.stale) return false;
-      if (!cur.dirty) return true;
+      const rawText = settledMerged !== null ? settledMerged.text : cur.text;
+      const isDirtyToSave = settledMerged !== null ? settledMerged.dirty : cur.dirty;
+      if (!isDirtyToSave) return true;
 
       // Take over any queued autosave so an earlier save's onSettled does not send a duplicate request with an outdated stamp.
       queuedSaveRef.current = false;
-      const rawText = cur.text;
       const bodyToSave = rawText.trim();
-      const stamp =
-        latestStamp !== undefined && markerSeqRef.current === seqBeforeWait
-          ? latestStamp
-          : cur.basedOn;
+      const stamp = settledMerged !== null ? settledMerged.basedOn : cur.basedOn;
+      const saveId = ++saveSeqRef.current;
       const req = orpc.meetings.results.notesSave.call(notesSaveInput(meetingId, rawText, stamp));
-      let entry: { body: string; promise: Promise<{ updatedAt: string | null } | null> } | null = null;
+      let entry: { body: string; promise: Promise<SettledSaveSnapshot | null> } | null = null;
       const clearEntry = () => {
         if (entry !== null && inFlightPromiseRef.current === entry) inFlightPromiseRef.current = null;
       };
       const tracked = req.then(
         (done) => {
           clearEntry();
-          return { updatedAt: done.updatedAt };
+          return {
+            saveId,
+            rawText,
+            bodyToSave,
+            saved: done.saved,
+            updatedAt: done.updatedAt,
+          };
         },
         () => {
           clearEntry();
@@ -611,11 +663,11 @@ function LiveScratchpad({
       try {
         const done = await req;
         clearEntry();
-        const queued = pendingMarkersRef.current.splice(0);
         // Still on screen (Stop or Live Ask flushed while the scratchpad stays up): apply settled state and any
         // 4H-1 markers queued while this flush was in flight so the next save never hits a false NOTES_STALE.
         if (mountedRef.current) {
-          applyQueuedMarkersRef.current(queued, {
+          applySettledSaveAndMarkersRef.current({
+            saveId,
             rawText,
             bodyToSave,
             saved: done.saved,
@@ -854,6 +906,7 @@ function LiveScratchpad({
         <MeetingLiveParallelNotesHeader
           summaryTemplate={summaryTemplate}
           selectedPlaybookId={selectedPlaybookId}
+          isServerCustomTemplate={isServerCustomTemplate}
           sync={templateSync}
           onBeforeSwitch={() => setInsertAnnouncement(null)}
           onInsertHeadings={(headings) => handleInsertHeadings(headings)}
@@ -1008,6 +1061,7 @@ function LiveScratchpad({
         <MeetingLiveHandoffFooter
           summaryTemplate={summaryTemplate}
           activePlaybook={templateSync.activePlaybook}
+          isServerCustomTemplate={isServerCustomTemplate}
         />
       </CardContent>
     </Card>
@@ -1320,6 +1374,16 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
       }
     }
   }, [activeMeetingId, slug, userId, summaryTemplate, selectedPlaybookId, tickedPlaybookCues]);
+  // Hydrate the active meeting's server-side summaryTemplate so leaving during `starting` or editing the template
+  // on the meeting detail page mid-recording keeps the live switcher and handoff footer accurate.
+  const activeMeetingQuery = useQuery({
+    ...orpc.meetings.get.queryOptions({ input: { meetingId: activeMeetingId ?? '' } }),
+    enabled: (phase === 'recording' || phase === 'paused') && activeMeetingId !== null,
+    ...READ_ONCE,
+    retry: false,
+  });
+  const rawServerSummaryTemplate =
+    typeof activeMeetingQuery.data?.summaryTemplate === 'string' ? activeMeetingQuery.data.summaryTemplate : null;
   const liveTemplateSync = useLiveTemplatePlaybookSync({
     orgSlug: slug,
     userId,
@@ -1327,6 +1391,7 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
     summaryTemplate,
     selectedPlaybookId,
     tickedPlaybookCues,
+    serverIsCustomTemplate: rawServerSummaryTemplate === 'custom',
     onCommitSelection: ({ summaryTemplate: nextTemplate, selectedPlaybookId: nextPlaybookId, tickedCues: nextTickedCues }) => {
       setSummaryTemplate(nextTemplate);
       const nextCues = nextTickedCues ? new Set(nextTickedCues) : new Set<number>();
@@ -1336,41 +1401,51 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
       }
     },
   });
-  // Hydrate the active meeting's server-side summaryTemplate so leaving during `starting` or editing the template
-  // on the meeting detail page mid-recording keeps the live switcher and handoff footer accurate.
-  const activeMeetingQuery = useQuery({
-    ...orpc.meetings.get.queryOptions({ input: { meetingId: activeMeetingId ?? '' } }),
-    enabled: (phase === 'recording' || phase === 'paused') && activeMeetingId !== null,
-    ...READ_ONCE,
-    retry: false,
-  });
+  const isServerCustomTemplate = rawServerSummaryTemplate === 'custom' && !liveTemplateSync.isSwitching;
   const serverSummaryTemplate: BuiltInSummaryTemplate | null =
-    typeof activeMeetingQuery.data?.summaryTemplate === 'string' &&
-    (MEETING_SUMMARY_TEMPLATES as readonly string[]).includes(activeMeetingQuery.data.summaryTemplate)
-      ? (activeMeetingQuery.data.summaryTemplate as BuiltInSummaryTemplate)
+    rawServerSummaryTemplate !== null &&
+    (MEETING_SUMMARY_TEMPLATES as readonly string[]).includes(rawServerSummaryTemplate)
+      ? (rawServerSummaryTemplate as BuiltInSummaryTemplate)
       : null;
   const lastSyncedServerTemplateRef = useRef<string | null>(null);
   useEffect(() => {
-    if (activeMeetingId === null || serverSummaryTemplate === null || liveTemplateSync.isSwitching) return;
-    const serverKey = `${slug}:${activeMeetingId}:${serverSummaryTemplate}`;
-    if (lastSyncedServerTemplateRef.current === serverKey) return;
-    lastSyncedServerTemplateRef.current = serverKey;
-    if (summaryTemplate !== serverSummaryTemplate) {
-      setSummaryTemplate(serverSummaryTemplate);
-      setLiveRecordingTemplateState(slug, userId, activeMeetingId, serverSummaryTemplate);
-      if (
-        liveTemplateSync.activePlaybook !== null &&
-        liveTemplateSync.activePlaybook.baseTemplate !== serverSummaryTemplate
-      ) {
-        setSelectedPlaybookId('');
-        setTickedPlaybookCues(new Set());
-        setLiveRecordingPlaybookState(slug, userId, activeMeetingId, null);
+    if (activeMeetingId === null || rawServerSummaryTemplate === null || liveTemplateSync.isSwitching) return;
+    if (rawServerSummaryTemplate === 'custom') {
+      const customKey = `${slug}:${activeMeetingId}:custom`;
+      if (lastSyncedServerTemplateRef.current !== customKey) {
+        lastSyncedServerTemplateRef.current = customKey;
+        if (selectedPlaybookId !== '') {
+          setSelectedPlaybookId('');
+          setTickedPlaybookCues(new Set());
+          setLiveRecordingPlaybookState(slug, userId, activeMeetingId, null);
+        }
       }
+      return;
+    }
+    if (serverSummaryTemplate === null) return;
+    const serverKey = `${slug}:${activeMeetingId}:${serverSummaryTemplate}`;
+    const serverChanged = lastSyncedServerTemplateRef.current !== serverKey;
+    if (serverChanged) {
+      lastSyncedServerTemplateRef.current = serverKey;
+      if (summaryTemplate !== serverSummaryTemplate) {
+        setSummaryTemplate(serverSummaryTemplate);
+        setLiveRecordingTemplateState(slug, userId, activeMeetingId, serverSummaryTemplate);
+      }
+    }
+    if (
+      liveTemplateSync.activePlaybook !== null &&
+      liveTemplateSync.activePlaybook.baseTemplate !== serverSummaryTemplate
+    ) {
+      setSelectedPlaybookId('');
+      setTickedPlaybookCues(new Set());
+      setLiveRecordingPlaybookState(slug, userId, activeMeetingId, null);
     }
   }, [
     activeMeetingId,
     liveTemplateSync.activePlaybook,
     liveTemplateSync.isSwitching,
+    rawServerSummaryTemplate,
+    selectedPlaybookId,
     serverSummaryTemplate,
     slug,
     summaryTemplate,
@@ -1975,7 +2050,23 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
             <div className="min-w-0 space-y-2">
               <div className="min-w-0 space-y-1">
                 <Label htmlFor="record-template">{t('templates.label')}</Label>
-                <NativeSelect id="record-template" className="w-full min-w-0" value={summaryTemplate} onChange={(e) => setSummaryTemplate(e.target.value as BuiltInSummaryTemplate)} disabled={uploadMeetingCreated}>
+                <NativeSelect
+                  id="record-template"
+                  className="w-full min-w-0"
+                  value={summaryTemplate}
+                  onChange={(e) => {
+                    const nextTemplate = e.target.value as BuiltInSummaryTemplate;
+                    setSummaryTemplate(nextTemplate);
+                    if (
+                      liveTemplateSync.activePlaybook !== null &&
+                      liveTemplateSync.activePlaybook.baseTemplate !== nextTemplate
+                    ) {
+                      setSelectedPlaybookId('');
+                      setTickedPlaybookCues(new Set());
+                    }
+                  }}
+                  disabled={uploadMeetingCreated}
+                >
                   {MEETING_SUMMARY_TEMPLATES.map((code) => (
                     <NativeSelectOption key={code} value={code}>
                       {t(`templates.names.${code}`)}
@@ -2138,6 +2229,7 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
             elapsedMs={elapsed}
             summaryTemplate={summaryTemplate}
             selectedPlaybookId={selectedPlaybookId}
+            isServerCustomTemplate={isServerCustomTemplate}
             templateSync={liveTemplateSync}
             flushRef={flushScratchpadRef}
           />

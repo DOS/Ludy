@@ -93,6 +93,7 @@ export interface LiveParallelNotesCopy {
   readonly switcherTemplatePrefix: string;
   readonly switcherBuiltInPrefix: string;
   readonly switcherCustomPrefix: string;
+  readonly switcherOrgCustomOption: string;
   readonly switcherUpdating: string;
   readonly switcherSwitched: (label: string) => string;
   readonly switcherFailedPrefix: string;
@@ -159,6 +160,7 @@ export const LIVE_PARALLEL_NOTES_COPY: Readonly<Record<PlaybookLocale, LiveParal
     switcherTemplatePrefix: 'Mẫu',
     switcherBuiltInPrefix: 'Playbook',
     switcherCustomPrefix: 'Playbook riêng',
+    switcherOrgCustomOption: 'Mẫu của tổ chức',
     switcherUpdating: 'Đang cập nhật mẫu...',
     switcherSwitched: (label) => `Đã chuyển sang ${label}.`,
     switcherFailedPrefix: 'Không đổi được mẫu biên bản:',
@@ -191,6 +193,7 @@ export const LIVE_PARALLEL_NOTES_COPY: Readonly<Record<PlaybookLocale, LiveParal
     switcherTemplatePrefix: 'Template',
     switcherBuiltInPrefix: 'Playbook',
     switcherCustomPrefix: 'Custom playbook',
+    switcherOrgCustomOption: 'Organization template',
     switcherUpdating: 'Updating template...',
     switcherSwitched: (label) => `Switched to ${label}.`,
     switcherFailedPrefix: 'Could not update minutes template:',
@@ -432,7 +435,8 @@ function normalizeSelectionIndex(text: string, raw: number | null | undefined, f
   return isInsideSurrogatePair(text, clamped) ? clamped - 1 : clamped;
 }
 
-const TODO_PREFIX_RE = /^- \[[ xX]\] /;
+const TODO_PREFIX_RE = /^- \[[ xX]\](?: |$)/;
+const BULLET_PREFIX_RE = /^-(?: |$)/;
 
 /**
  * Applies Granola-style quick formatting at the current cursor/selection:
@@ -499,25 +503,31 @@ export function applyQuickNoteFormat(
 
   let nextLine = line;
   let nextCursor = from;
+  const todoMatch = TODO_PREFIX_RE.exec(rest);
+  const bulletMatch = todoMatch ? null : BULLET_PREFIX_RE.exec(rest);
 
   if (action === 'todo') {
-    if (TODO_PREFIX_RE.test(rest)) {
-      nextLine = `${indent}${rest.slice(6)}`;
-      nextCursor = Math.max(contentOffset, from - 6);
-    } else if (rest.startsWith('- ')) {
-      nextLine = `${indent}- [ ] ${rest.slice(2)}`;
-      nextCursor = from <= contentOffset + 2 ? contentOffset + 6 : from + 4;
+    if (todoMatch) {
+      const len = todoMatch[0].length;
+      nextLine = `${indent}${rest.slice(len)}`;
+      nextCursor = Math.max(contentOffset, from - len);
+    } else if (bulletMatch) {
+      const len = bulletMatch[0].length;
+      nextLine = `${indent}- [ ] ${rest.slice(len)}`;
+      nextCursor = from <= contentOffset + len ? contentOffset + 6 : from + (6 - len);
     } else {
       nextLine = `${indent}- [ ] ${rest}`;
       nextCursor = from < contentOffset ? contentOffset + 6 : from + 6;
     }
   } else {
-    if (TODO_PREFIX_RE.test(rest)) {
-      nextLine = `${indent}- ${rest.slice(6)}`;
-      nextCursor = from <= contentOffset + 6 ? contentOffset + 2 : from - 4;
-    } else if (rest.startsWith('- ')) {
-      nextLine = `${indent}${rest.slice(2)}`;
-      nextCursor = Math.max(contentOffset, from - 2);
+    if (todoMatch) {
+      const len = todoMatch[0].length;
+      nextLine = `${indent}- ${rest.slice(len)}`;
+      nextCursor = from <= contentOffset + len ? contentOffset + 2 : from + (2 - len);
+    } else if (bulletMatch) {
+      const len = bulletMatch[0].length;
+      nextLine = `${indent}${rest.slice(len)}`;
+      nextCursor = Math.max(contentOffset, from - len);
     } else {
       nextLine = `${indent}- ${rest}`;
       nextCursor = from < contentOffset ? contentOffset + 2 : from + 2;

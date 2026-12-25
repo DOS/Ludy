@@ -75,6 +75,7 @@ export interface UseLiveTemplatePlaybookSyncParams {
   readonly summaryTemplate: BuiltInSummaryTemplate;
   readonly selectedPlaybookId: string;
   readonly tickedPlaybookCues: ReadonlySet<number>;
+  readonly serverIsCustomTemplate?: boolean | undefined;
   readonly onCommitSelection: (next: LiveTemplatePlaybookCommit) => void;
 }
 
@@ -90,6 +91,7 @@ export function useLiveTemplatePlaybookSync({
   summaryTemplate,
   selectedPlaybookId,
   tickedPlaybookCues,
+  serverIsCustomTemplate = false,
   onCommitSelection,
 }: UseLiveTemplatePlaybookSyncParams): LiveTemplatePlaybookSyncController {
   const locale = resolveLiveParallelNotesLocale(useLocale());
@@ -235,7 +237,11 @@ export function useLiveTemplatePlaybookSync({
       selectedPlaybookId: cur.selectedPlaybookId,
       tickedCues: new Set(cur.tickedPlaybookCues),
     };
-    if (nextTemplate === previous.summaryTemplate && nextPlaybookId === previous.selectedPlaybookId) {
+    if (
+      !serverIsCustomTemplate &&
+      nextTemplate === previous.summaryTemplate &&
+      nextPlaybookId === previous.selectedPlaybookId
+    ) {
       return;
     }
 
@@ -408,6 +414,7 @@ export function useLiveTemplatePlaybookSync({
 export interface MeetingLiveParallelNotesHeaderProps {
   readonly summaryTemplate: BuiltInSummaryTemplate;
   readonly selectedPlaybookId: string;
+  readonly isServerCustomTemplate?: boolean | undefined;
   readonly sync: LiveTemplatePlaybookSyncController;
   readonly onBeforeSwitch?: (() => void) | undefined;
   readonly onInsertHeadings: (headings: readonly string[], activeLabel: string) => void;
@@ -417,6 +424,7 @@ export interface MeetingLiveParallelNotesHeaderProps {
 export function MeetingLiveParallelNotesHeader({
   summaryTemplate,
   selectedPlaybookId,
+  isServerCustomTemplate = false,
   sync,
   onBeforeSwitch,
   onInsertHeadings,
@@ -427,12 +435,16 @@ export function MeetingLiveParallelNotesHeader({
   const copy = getLiveParallelNotesCopy(locale);
   const selectId = useId();
 
-  const switcherValue = buildLiveSwitcherValue(summaryTemplate, selectedPlaybookId, sync.allPlaybooks);
-  const activeLabel = resolveActiveStructureLabel({
-    summaryTemplate,
-    activePlaybook: sync.activePlaybook,
-    locale,
-  });
+  const switcherValue = isServerCustomTemplate
+    ? 'custom'
+    : buildLiveSwitcherValue(summaryTemplate, selectedPlaybookId, sync.allPlaybooks);
+  const activeLabel = isServerCustomTemplate
+    ? copy.switcherOrgCustomOption
+    : resolveActiveStructureLabel({
+        summaryTemplate,
+        activePlaybook: sync.activePlaybook,
+        locale,
+      });
 
   const handleInsertClick = () => {
     const headings = resolveTargetHeadings({
@@ -467,6 +479,11 @@ export function MeetingLiveParallelNotesHeader({
             }}
             data-testid="scratchpad-template-switcher"
           >
+            {isServerCustomTemplate && (
+              <NativeSelectOption value="custom" disabled>
+                {copy.switcherOrgCustomOption}
+              </NativeSelectOption>
+            )}
             {MEETING_SUMMARY_TEMPLATES.map((code) => (
               <NativeSelectOption key={`template:${code}`} value={`template:${code}`}>
                 {`${copy.switcherTemplatePrefix}: ${copy.templateNames[code]}`}
@@ -648,20 +665,24 @@ export function MeetingLiveAutoSaveStatus({
 export interface MeetingLiveHandoffFooterProps {
   readonly summaryTemplate: BuiltInSummaryTemplate;
   readonly activePlaybook: MeetingPlaybook | null;
+  readonly isServerCustomTemplate?: boolean | undefined;
 }
 
 export function MeetingLiveHandoffFooter({
   summaryTemplate,
   activePlaybook,
+  isServerCustomTemplate = false,
 }: MeetingLiveHandoffFooterProps) {
   const locale = resolveLiveParallelNotesLocale(useLocale());
   const copy = getLiveParallelNotesCopy(locale);
 
-  const activeLabel = resolveActiveStructureLabel({
-    summaryTemplate,
-    activePlaybook,
-    locale,
-  });
+  const activeLabel = isServerCustomTemplate
+    ? copy.switcherOrgCustomOption
+    : resolveActiveStructureLabel({
+        summaryTemplate,
+        activePlaybook,
+        locale,
+      });
 
   return (
     <p
