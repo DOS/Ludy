@@ -254,6 +254,9 @@ const REACHABLE = [
   // Digital gift cards and prepaid store credit wallets (#12629, Wave H3, graduated from Step 0 #12638): zero-PII gift card status read (`crm.mcp.gift_cards`) and zero-PII expiry wake read (`crm.wake.gift_cards`), strictly gated to owner/admin company grants holding `ludy.read`. Pinned in test/invariant/crm-gift-cards.db.test.ts.
   'crm.mcp.gift_cards:ludy.read',
   'crm.wake.gift_cards:ludy.read',
+  // Facebook/Instagram Comment Anti-Sniping Auto-Hide and Keyword Comment-to-DM Funnel (#12845, Wave I1, graduated from Step 0 #12857): zero-PII org comment automation status/rules/suggestions/pending-lead read (`kernel.mcp.comment_automation`, `tainted: true`) and zero-PII hidden-phone lead wake read (`kernel.wake.comment_leads`: logId, conversationId, on only; never raw phone numbers, commenter names, or comment bodies), strictly gated to owner/admin company grants holding `ludy.read`. Pinned in test/invariant/conversation-comment-automation.db.test.ts.
+  'kernel.mcp.comment_automation:ludy.read',
+  'kernel.wake.comment_leads:ludy.read',
 ];
 // The cross-app signals (Vy V4 and V5, #2967 and #2969) may join the set, each one when its line has reviewed what it returns: the kernel rules and the line reads they
 // call (a query run inside a query keeps the caller's identity, so a rule over MCP needs every read it calls to declare the scope as well). They are optional here so each can land
@@ -356,17 +359,11 @@ const CRM_READS: readonly string[] = [
   'crm.wake.lifecycle_due:ludy.read',
 ];
 
-// `kernel.wake.leads:ludy.read` (#8175 PR 2) and `kernel.wake.contact_shares:ludy.read` (#8183) both graduated into REACHABLE in Step 1.
-// #12845 (Wave I1, Step 0): zero-PII wake read for auto-hidden phone comment leads (`engage.comment_phone_lead`: logId, conversationId, detectedAt only; never raw phone numbers, commenter names, or comment bodies), strictly gated to owner/admin company grants holding `ludy.read`.
-const KERNEL_WAKE_READS_PENDING: readonly string[] = [
-  'kernel.wake.comment_leads:ludy.read',
-];
+// `kernel.wake.leads:ludy.read` (#8175 PR 2), `kernel.wake.contact_shares:ludy.read` (#8183), and `kernel.wake.comment_leads:ludy.read` (#12845, Step 0 #12857) graduated into REACHABLE in Step 1; the list stays, empty, as the other graduated lists do.
+const KERNEL_WAKE_READS_PENDING: readonly string[] = [];
 
-// `kernel.mcp.review_links:ludy.read` (#8180), `kernel.mcp.zalo_audience:ludy.read` (#8182), and `kernel.mcp.conversation_context:ludy.read` (#9313) graduated into REACHABLE in Step 1.
-// #12845 (Wave I1, Step 0): zero-PII org comment automation status, enabled keyword rule summaries, pending Dy suggestion counts, and pending hidden-phone lead IDs (`tainted: true`; never raw phone numbers, commenter names, or comment text), strictly gated to owner/admin company grants holding `ludy.read`.
-const KERNEL_READS_PENDING: readonly string[] = [
-  'kernel.mcp.comment_automation:ludy.read',
-];
+// `kernel.mcp.review_links:ludy.read` (#8180), `kernel.mcp.zalo_audience:ludy.read` (#8182), `kernel.mcp.conversation_context:ludy.read` (#9313), and `kernel.mcp.comment_automation:ludy.read` (#12845, Step 0 #12857) graduated into REACHABLE in Step 1; the list stays, empty.
+const KERNEL_READS_PENDING: readonly string[] = [];
 
 // Graduated into REACHABLE in #7647 step 2 (step 0c was #8249); the list stays, empty, as the other graduated lists do.
 const MEMBER_PRIVATE_READS: readonly string[] = [];
