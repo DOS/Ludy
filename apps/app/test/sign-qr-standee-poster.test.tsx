@@ -469,6 +469,7 @@ describe('QrStandeePosterModal interactive switching & print fallback', () => {
       return node as unknown as HTMLElement;
     });
 
+    vi.useFakeTimers();
     try {
       await act(async () => {
         root.render(
@@ -489,13 +490,16 @@ describe('QrStandeePosterModal interactive switching & print fallback', () => {
         byTestId(container, 'qr-standee-print-btn')?.dispatchEvent({ type: 'click', bubbles: true });
       });
 
+      const anchor = createdAnchor as { href?: string; download?: string } | null;
       expect(openSpy).toHaveBeenCalledWith('', '_blank');
       expect(createUrlSpy).toHaveBeenCalledTimes(1);
       expect(clickSpy).toHaveBeenCalledTimes(1);
-      expect(createdAnchor?.href).toBe('blob:standee-test');
-      expect(createdAnchor?.download).toBe('ludy-standee-a5-phieu-le-tan.html');
-      expect(revokeSpy).not.toThrow();
+      expect(anchor?.href).toBe('blob:standee-test');
+      expect(anchor?.download).toBe('ludy-standee-a5-phieu-le-tan.html');
+      vi.advanceTimersByTime(1000);
+      expect(revokeSpy).toHaveBeenCalledWith('blob:standee-test');
     } finally {
+      vi.useRealTimers();
       (window as unknown as { open?: unknown }).open = origOpen;
     }
   });
@@ -503,18 +507,18 @@ describe('QrStandeePosterModal interactive switching & print fallback', () => {
 
 describe('standeePoster i18n parity & copy-ratchet', () => {
   it('maintains exact VI/EN key parity, <= 140 chars per value, and zero em/en dashes', () => {
-    const viSection = (viMessages.sign as Record<string, Record<string, string>>).standeePoster;
-    const enSection = (en.sign as Record<string, Record<string, string>>).standeePoster;
+    const viSection = viMessages.sign.standeePoster as Record<string, string>;
+    const enSection = en.sign.standeePoster as Record<string, string>;
 
     expect(viSection).toBeDefined();
     expect(enSection).toBeDefined();
-    expect(Object.keys(viSection!).sort()).toEqual(Object.keys(enSection!).sort());
+    expect(Object.keys(viSection).sort()).toEqual(Object.keys(enSection).sort());
 
-    for (const [key, value] of Object.entries(viSection!)) {
+    for (const [key, value] of Object.entries(viSection)) {
       expect(value.length, `vi.sign.standeePoster.${key} exceeds 140 chars`).toBeLessThanOrEqual(140);
       expect(value, `vi.sign.standeePoster.${key} has em/en dash`).not.toMatch(/[\u2013\u2014]/);
     }
-    for (const [key, value] of Object.entries(enSection!)) {
+    for (const [key, value] of Object.entries(enSection)) {
       expect(value.length, `en.sign.standeePoster.${key} exceeds 140 chars`).toBeLessThanOrEqual(140);
       expect(value, `en.sign.standeePoster.${key} has em/en dash`).not.toMatch(/[\u2013\u2014]/);
     }
