@@ -815,6 +815,7 @@ export type PublicSignViewState =
       completedAt?: string | null;
       hasSealedPdf?: boolean;
       hasCertificate?: boolean;
+      sealedSha256?: string | null;
       hasCountersigner?: boolean;
       countersignerRoleLabel?: string | null;
       signers?: readonly SignPublicSignerProgress[];
@@ -3161,6 +3162,9 @@ export const publicSignApi = {
         completedAt: typeof raw.completedAt === 'string' ? raw.completedAt : null,
         hasSealedPdf: raw.hasSealedPdf === true,
         hasCertificate: raw.hasCertificate === true,
+        ...(typeof raw.sealedSha256 === 'string' && raw.sealedSha256.trim()
+          ? { sealedSha256: raw.sealedSha256.trim() }
+          : {}),
         ...(rawSigners && rawSigners.length > 0 ? { signers: rawSigners } : {}),
         deposit: normalizePublicDepositSummary(raw.deposit),
         ...(Array.isArray(raw.installments)
@@ -3472,6 +3476,7 @@ export type PublicDirectSignViewState =
       completedAt?: string | null;
       hasSealedPdf?: boolean;
       hasCertificate?: boolean;
+      sealedSha256?: string | null;
       hasCountersigner?: boolean;
       countersignerRoleLabel?: string | null;
       signers?: readonly SignPublicSignerProgress[];
@@ -3608,6 +3613,9 @@ function normalizePublicDirectView(raw: Record<string, unknown>): PublicDirectSi
       completedAt: typeof raw.completedAt === 'string' ? raw.completedAt : null,
       hasSealedPdf: raw.hasSealedPdf === true,
       hasCertificate: raw.hasCertificate === true,
+      ...(typeof raw.sealedSha256 === 'string' && raw.sealedSha256.trim()
+        ? { sealedSha256: raw.sealedSha256.trim() }
+        : {}),
       ...(typeof raw.hasCountersigner === 'boolean' ? { hasCountersigner: raw.hasCountersigner } : {}),
       ...(raw.countersignerRoleLabel !== undefined
         ? { countersignerRoleLabel: typeof raw.countersignerRoleLabel === 'string' ? raw.countersignerRoleLabel : null }
