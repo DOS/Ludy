@@ -1014,7 +1014,7 @@ export function ShellNav({
                       )}
                       <span className="min-w-0 flex-1 truncate">{bucket.label}</span>
                       {typeof bucket.count === 'number' && bucket.count > 0 && (
-                        <span className="text-xs text-subtle-foreground tabular-nums">{bucket.count}</span>
+                        <span className={cn('text-xs tabular-nums', isBucketActive ? 'text-current' : 'text-subtle-foreground')}>{bucket.count}</span>
                       )}
                     </a>
                   </li>
@@ -1306,7 +1306,7 @@ export function ShellNav({
                       <ProjectIcon name={bucket.icon} className={cn('size-3.5 shrink-0', isBucketActive && 'text-primary')} />
                       <span className="min-w-0 flex-1 truncate">{bucket.label}</span>
                       {typeof bucket.count === 'number' && bucket.count > 0 && (
-                        <span className="text-xs text-subtle-foreground tabular-nums">{bucket.count}</span>
+                        <span className={cn('text-xs tabular-nums', isBucketActive ? 'text-current' : 'text-subtle-foreground')}>{bucket.count}</span>
                       )}
                     </a>
                   </li>
@@ -1347,7 +1347,7 @@ export function ShellNav({
                             {todoList.name}
                           </span>
                           {typeof todoList.openCount === 'number' && todoList.openCount > 0 && (
-                            <span className="text-xs text-subtle-foreground tabular-nums">{todoList.openCount}</span>
+                            <span className={cn('text-xs tabular-nums', isListActive ? 'text-current' : 'text-subtle-foreground')}>{todoList.openCount}</span>
                           )}
                         </a>
                       </li>
@@ -1398,7 +1398,7 @@ export function ShellNav({
                       <ProjectIcon name={bucket.icon} className="size-3.5 shrink-0" />
                       <span className="min-w-0 flex-1 truncate">{bucket.label}</span>
                       {typeof bucket.count === 'number' && bucket.count > 0 && (
-                        <span className="text-xs text-subtle-foreground tabular-nums">{bucket.count}</span>
+                        <span className={cn('text-xs tabular-nums', isBucketActive ? 'text-current' : 'text-subtle-foreground')}>{bucket.count}</span>
                       )}
                     </a>
                   </li>
@@ -1437,7 +1437,7 @@ export function ShellNav({
                             {notebook.name}
                           </span>
                           {typeof notebook.noteCount === 'number' && notebook.noteCount > 0 && (
-                            <span className="text-xs text-subtle-foreground tabular-nums">{notebook.noteCount}</span>
+                            <span className={cn('text-xs tabular-nums', isNotebookActive ? 'text-current' : 'text-subtle-foreground')}>{notebook.noteCount}</span>
                           )}
                         </a>
                       </li>
@@ -1796,7 +1796,7 @@ export function ShellNav({
                           >
                             <span className="min-w-0 flex-1 truncate">{entry.label}</span>
                             {typeof entry.count === 'number' && entry.count > 0 && (
-                              <span className="text-xs text-subtle-foreground tabular-nums">{entry.count}</span>
+                              <span className={cn('text-xs tabular-nums', entry.active ? 'text-current' : 'text-subtle-foreground')}>{entry.count}</span>
                             )}
                           </a>
                         </li>
@@ -1834,7 +1834,7 @@ export function ShellNav({
                                 <ProjectIcon name="folderTree" className="size-3.5 shrink-0" aria-hidden="true" />
                                 <span className="min-w-0 flex-1 truncate">{folder.name}</span>
                                 {typeof folder.envelopeCount === 'number' && folder.envelopeCount > 0 && (
-                                  <span className="text-xs text-subtle-foreground tabular-nums">
+                                  <span className={cn('text-xs tabular-nums', isFolderActive ? 'text-current' : 'text-subtle-foreground')}>
                                     {folder.envelopeCount}
                                   </span>
                                 )}

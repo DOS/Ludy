@@ -178,8 +178,8 @@ describe('AppRail', () => {
 
     // Recessed rail background & comfortable spacing.
     expect(html).toContain('bg-muted/55 dark:bg-background/95');
-    expect(html).toContain('gap-1.5 px-1.5 py-2.5');
-    expect(html).toContain('min-h-[54px] w-full flex-col justify-center gap-1 px-1 py-1.5 focus-visible:ring-inset');
+    expect(html).toContain('gap-1.5 px-1 py-2.5');
+    expect(html).toContain('min-h-[54px] w-full flex-col justify-center gap-1 px-0 py-1.5 focus-visible:ring-inset');
 
     // Elevated active card & 32x32 icon tile container with stronger icon strokes.
     expect(html).toContain('bg-card text-foreground shadow-xs ring-1 ring-border/70 dark:bg-foreground/10 dark:text-foreground dark:ring-foreground/10');

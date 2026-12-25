@@ -52,9 +52,9 @@ const RAIL_ITEM_CLASS: Record<RailLayout, string> = {
   // Mobile drawer: icon only, 44px targets; the names are in the menu beside it.
   icon: 'min-h-[44px] min-w-[44px] justify-center',
   // Collapsed desktop rail: generous vertical breathing room like Lark/Slack (#11755, #12674),
-  // compacting smoothly on short laptop viewports (<= 820px tall, e.g. 1366x768) so all apps fit above the fold.
+  // compacting smoothly on shorter viewports (<= 900px tall, e.g. 1366x768) so all apps fit above the fold.
   stacked:
-    'min-h-[54px] w-full flex-col justify-center gap-1 px-1 py-1.5 focus-visible:ring-inset [@media(max-height:820px)]:min-h-[50px] [@media(max-height:820px)]:gap-0.5 [@media(max-height:820px)]:py-0.5',
+    'min-h-[54px] w-full flex-col justify-center gap-1 px-0 py-1.5 focus-visible:ring-inset [@media(max-height:900px)]:min-h-[50px] [@media(max-height:900px)]:gap-0.5 [@media(max-height:900px)]:py-0.5',
   // Expanded desktop rail.
   row: 'h-10 w-full gap-3 px-2.5',
 };
@@ -114,7 +114,7 @@ function RailItemBody({
       <>
         <span
           className={cn(
-            'relative flex size-8 shrink-0 items-center justify-center rounded-[9px] transition-colors motion-reduce:transition-none [@media(max-height:820px)]:size-7',
+            'relative flex size-8 shrink-0 items-center justify-center rounded-[9px] transition-colors motion-reduce:transition-none [@media(max-height:900px)]:size-7',
             isSelected
               ? 'bg-primary/12 text-primary dark:bg-primary/25 dark:text-primary'
               : 'text-muted-foreground group-hover:bg-foreground/[0.06] group-hover:text-foreground',
@@ -391,7 +391,7 @@ export function AppRail({
           isDrawer
             ? 'items-center gap-1'
             : isCollapsed
-              ? 'gap-1.5 px-1.5 py-2.5 [@media(max-height:820px)]:gap-0.5 [@media(max-height:820px)]:py-1.5'
+              ? 'gap-1.5 px-1 py-2.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [@media(max-height:900px)]:gap-0.5 [@media(max-height:900px)]:py-1.5'
               : 'gap-1 p-2',
         )}
       >
@@ -467,7 +467,11 @@ export function AppRail({
             data-testid="rail-pinned-section"
             className={cn(
               'my-1 flex shrink-0 flex-col border-y border-sidebar-border/60 py-1.5',
-              isDrawer ? 'w-full items-center gap-1' : isCollapsed ? 'gap-1.5' : 'gap-1',
+              isDrawer
+                ? 'w-full items-center gap-1'
+                : isCollapsed
+                  ? 'gap-1.5 [@media(max-height:900px)]:gap-0.5 [@media(max-height:900px)]:py-0.5'
+                  : 'gap-1',
             )}
           >
             {layout === 'row' && (
@@ -574,7 +578,7 @@ export function AppRail({
         <div
           className={cn(
             'flex shrink-0 flex-col border-t border-sidebar-border/60',
-            isCollapsed ? 'gap-1.5 px-1.5 py-2.5 [@media(max-height:820px)]:gap-0.5 [@media(max-height:820px)]:py-1.5' : 'gap-1 p-2',
+            isCollapsed ? 'gap-1.5 px-1 py-2.5 [@media(max-height:900px)]:gap-0.5 [@media(max-height:900px)]:py-1.5' : 'gap-1 p-2',
           )}
         >
           {ADMIN_ITEMS.map((item) => {
