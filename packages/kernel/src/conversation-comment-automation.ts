@@ -5,6 +5,7 @@
 //   - Raw customer phone numbers NEVER appear in logs, audit events, suggestions, MCP reads, or wake payloads.
 //   - Opt-out ledger stores only deployment-keyed hashes via ludy_kernel.mail_address_hash (fail-closed on opt-out or erasure).
 //   - Dy weekly/on-demand rule mining produces tainted suggestions that require explicit owner/admin approval before activating.
+import { createHash } from 'node:crypto';
 import { sql } from 'kysely';
 import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
@@ -1986,6 +1987,12 @@ export function buildCommentAutoDmEnqueueCommand(options: CommentAutomationComma
       ) {
         return { queued: false, reason: 'message_not_eligible' };
       }
+      if (
+        input.expectedBodySha256 &&
+        createHash('sha256').update(comment.body).digest('hex') !== input.expectedBodySha256
+      ) {
+        return { queued: false, reason: 'edited_comment' };
+      }
 
       const identityId = comment.author_identity_id ?? parentConv.identity_id;
       if (identityId !== identityPeekId) {
@@ -2289,12 +2296,9 @@ async function recordCommentOptOutInTx(
     RETURNING id`.execute(ctx.trx);
 
   const recorded = res.rows.length > 0;
-  const optOutKind =
-    input.reason === 'stop_request'
-      ? 'stop_request'
-      : input.reason === 'recipient_unavailable'
-        ? 'recipient_unavailable'
-        : 'manual';
+  let optOutKind: ConversationCommentOptOutReason = 'manual';
+  if (input.reason === 'stop_request') optOutKind = 'stop_request';
+  else if (input.reason === 'recipient_unavailable') optOutKind = 'recipient_unavailable';
   ctx.audit({
     channel_connection_id: input.channelConnectionId,
     opt_out_reason: optOutKind,

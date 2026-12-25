@@ -73,6 +73,7 @@ export const zConversationCommentAutoCandidate = z.strictObject({
   removed: z.boolean(),
   edited: z.boolean(),
   hiddenOnly: z.boolean(),
+  expectedBodySha256: z.string().regex(/^[0-9a-f]{64}$/).optional(),
 });
 export type ConversationCommentAutoCandidate = z.infer<typeof zConversationCommentAutoCandidate>;
 

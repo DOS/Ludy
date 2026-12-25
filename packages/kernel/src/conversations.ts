@@ -1457,12 +1457,23 @@ async function ingestEvents(
   const merged = mergesOfIngest.get(ctx);
   const mergedConversations = merged?.map((m) => ({ source: m.sourceConversationId, target: m.targetConversationId, message_count: m.messageCount, note_count: m.noteCount }));
   ctx.audit({ connection_id: connectionId, ...out, ...(mergedConversations ? { merged_conversations: mergedConversations } : {}) });
+  const editedCommentMessageIds = new Set(
+    commentAutoCandidates.filter((c) => c.edited).map((c) => c.inboundMessageId),
+  );
+  const finalizedCommentAutoCandidates =
+    editedCommentMessageIds.size > 0
+      ? commentAutoCandidates.map((c) => {
+          if (!editedCommentMessageIds.has(c.inboundMessageId)) return c;
+          const { expectedBodySha256: _drop, ...rest } = c;
+          return { ...rest, edited: true };
+        })
+      : commentAutoCandidates;
   return {
     ...out,
     ...(reserved.length > 0 ? { images: reserved } : {}),
     ...(awayCandidates.length > 0 ? { awayReplyCandidates: awayCandidates } : {}),
     ...(faqCandidates.length > 0 ? { faqReplyCandidates: faqCandidates } : {}),
-    ...(commentAutoCandidates.length > 0 ? { commentAutoCandidates } : {}),
+    ...(finalizedCommentAutoCandidates.length > 0 ? { commentAutoCandidates: finalizedCommentAutoCandidates } : {}),
   };
 }
 
@@ -3254,6 +3265,7 @@ async function ingestEvent(
           removed: false,
           edited: isEdited,
           hiddenOnly: false,
+          ...(isEdited ? {} : { expectedBodySha256: createHash('sha256').update(existing.body).digest('hex') }),
         });
       };
       // Fast path for unchanged duplicate redeliveries: zero extra queries inside the channel lock (except FB/IG comments missing an enabled automation log row after a transient retry).
@@ -3867,6 +3879,7 @@ async function ingestEvent(
       removed: event.removed === true,
       edited: event.edited === true,
       hiddenOnly: event.hiddenOnly === true,
+      ...(event.edited === true ? {} : { expectedBodySha256: createHash('sha256').update(event.text).digest('hex') }),
     });
   }
   const folded = await foldThreadsOpenedByMessage(ctx, connectionId, provider, event, conversation.id);
