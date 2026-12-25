@@ -719,7 +719,65 @@ export const groupSessionPromoDraftSource = defineQuery({
   },
 });
 
+async function loadWaitlistCandidatesBySession(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  sessionIds: readonly string[],
+  maxPerSession = 25,
+): Promise<Map<string, Array<{ id: string; partyId: string | null; canonicalPartyId: string | null; email: string }>>> {
+  const bySession = new Map<
+    string,
+    Array<{ id: string; partyId: string | null; canonicalPartyId: string | null; email: string }>
+  >();
+  if (sessionIds.length === 0) return bySession;
+  const { rows } = await sql<{
+    session_id: string;
+    id: string;
+    party_id: string | null;
+    canonical_party_id: string | null;
+    email: string;
+  }>`
+    SELECT session_id, id, party_id, canonical_party_id, email
+      FROM (
+        SELECT r.session_id,
+               r.id,
+               r.party_id,
+               COALESCE(pt0.duplicate_of, pt0.id) AS canonical_party_id,
+               r.email,
+               row_number() OVER (
+                 PARTITION BY r.session_id
+                 ORDER BY r.waitlist_position ASC NULLS LAST, r.created_at ASC, r.id ASC
+               ) AS rn
+          FROM ludy_crm.group_session_registration r
+          LEFT JOIN ludy_kernel.party pt0 ON pt0.org_id = r.org_id AND pt0.id = r.party_id
+          LEFT JOIN ludy_kernel.party pt ON pt.org_id = pt0.org_id AND pt.id = COALESCE(pt0.duplicate_of, pt0.id)
+         WHERE r.org_id = ${ctx.orgId}::uuid
+           AND r.session_id = ANY(${[...sessionIds]}::uuid[])
+           AND r.status = 'waitlisted'
+           AND r.waitlist_offered_at IS NULL
+           AND r.email IS NOT NULL
+           AND pg_catalog.btrim(r.email) <> ''
+           AND (r.party_id IS NULL OR pt.erased_at IS NULL)
+      ) ranked
+     WHERE rn <= ${maxPerSession}
+     ORDER BY session_id, rn ASC
+  `.execute(ctx.trx);
+  for (const row of rows) {
+    const list = bySession.get(row.session_id) ?? [];
+    list.push({
+      id: row.id,
+      partyId: row.party_id,
+      canonicalPartyId: row.canonical_party_id,
+      email: row.email,
+    });
+    bySession.set(row.session_id, list);
+  }
+  return bySession;
+}
+
 // Zero-PII MCP read (`ludy_crm_group_sessions`): exposes IDs, timestamps, seat counts, and next waitlist registration ID only.
+// Unsubscribed Email contacts are filtered inside `mcp_company`; `mail_suppression` has `mcp_sealed_closed` by design
+// and is enforced outside `mcp_company` via SYSTEM-only `crm.group_session.waitlist_candidates_eligible` in the wake sweep
+// and fail-closed on human approval in `crm.group_session.send_waitlist_offer`.
 export const crmMcpGroupSessions = defineQuery({
   name: 'crm.mcp.group_sessions',
   input: zMcpGroupSessionsInput,
@@ -741,7 +799,6 @@ export const crmMcpGroupSessions = defineQuery({
       confirmed_count: number;
       waitlist_count: number;
       offered_count: number;
-      next_waitlist_registration_id: string | null;
     }>`
       SELECT gs.id,
              gs.event_type_id,
@@ -752,8 +809,7 @@ export const crmMcpGroupSessions = defineQuery({
              gs.waitlist_enabled,
              COALESCE(agg.confirmed_count, 0)::int AS confirmed_count,
              COALESCE(agg.waitlist_count, 0)::int AS waitlist_count,
-             COALESCE(agg.offered_count, 0)::int AS offered_count,
-             nxt.id AS next_waitlist_registration_id
+             COALESCE(agg.offered_count, 0)::int AS offered_count
         FROM ludy_crm.group_session gs
         LEFT JOIN LATERAL (
           SELECT count(*) FILTER (
@@ -770,26 +826,25 @@ export const crmMcpGroupSessions = defineQuery({
            WHERE r.org_id = gs.org_id
              AND r.session_id = gs.id
         ) agg ON true
-        LEFT JOIN LATERAL (
-          SELECT r.id
-            FROM ludy_crm.group_session_registration r
-            LEFT JOIN ludy_kernel.party pt0 ON pt0.org_id = r.org_id AND pt0.id = r.party_id
-            LEFT JOIN ludy_kernel.party pt ON pt.org_id = pt0.org_id AND pt.id = COALESCE(pt0.duplicate_of, pt0.id)
-           WHERE r.org_id = gs.org_id
-             AND r.session_id = gs.id
-             AND r.status = 'waitlisted'
-             AND r.waitlist_offered_at IS NULL
-             AND r.email IS NOT NULL
-             AND (r.party_id IS NULL OR pt.erased_at IS NULL)
-           ORDER BY r.waitlist_position ASC NULLS LAST, r.created_at ASC, r.id ASC
-           LIMIT 1
-        ) nxt ON true
        WHERE gs.org_id = ${ctx.orgId}::uuid
          AND gs.status = 'scheduled'
          AND gs.starts_at > ${nowIso}::timestamptz
        ORDER BY gs.starts_at ASC, gs.id
        LIMIT 100
     `.execute(ctx.trx);
+
+    const openSessionIds = rows
+      .filter((row) => Math.max(0, row.max_attendees - Number(row.confirmed_count ?? 0) - Number(row.offered_count ?? 0)) > 0)
+      .map((row) => row.id);
+    const candidatesBySession = await loadWaitlistCandidatesBySession(ctx, openSessionIds, 25);
+    const allCandidates: Array<{ email: string; partyId: string | null }> = [];
+    for (const list of candidatesBySession.values()) {
+      for (const cand of list) allCandidates.push({ email: cand.email, partyId: cand.canonicalPartyId ?? cand.partyId });
+    }
+    const unsub =
+      allCandidates.length > 0
+        ? await unsubscribedEmails(ctx, allCandidates)
+        : { emails: new Set<string>(), partyIds: new Set<string>() };
 
     const mapped = rows.map((row) => {
       const startsAtIso = iso(row.starts_at);
@@ -799,7 +854,18 @@ export const crmMcpGroupSessions = defineQuery({
       const offeredCount = Number(row.offered_count ?? 0);
       const remainingSeats = Math.max(0, row.max_attendees - confirmedCount);
       const unofferedSeats = Math.max(0, remainingSeats - offeredCount);
-      const nextWaitlistRegistrationId = unofferedSeats > 0 ? row.next_waitlist_registration_id : null;
+      let nextWaitlistRegistrationId: string | null = null;
+      if (unofferedSeats > 0) {
+        const candidates = candidatesBySession.get(row.id) ?? [];
+        for (const cand of candidates) {
+          const normEmail = cand.email.trim().toLowerCase();
+          const canonicalPartyId = cand.canonicalPartyId ?? cand.partyId;
+          if (!unsub.emails.has(normEmail) && (canonicalPartyId === null || !unsub.partyIds.has(canonicalPartyId))) {
+            nextWaitlistRegistrationId = cand.id;
+            break;
+          }
+        }
+      }
       const hasWaitlistOpening = unofferedSeats > 0 && nextWaitlistRegistrationId !== null;
       const underbooked48h = isUnderbooked48h(row.status, Date.parse(startsAtIso), nowMs, confirmedCount, row.max_attendees);
       return {
@@ -836,6 +902,9 @@ export const crmMcpGroupSessions = defineQuery({
 });
 
 // Zero-PII company-grant wake read (`crm.wake.group_sessions`) for Dy (`engage.session_waitlist_opening`).
+// Unsubscribed Email contacts are filtered inside `mcp_company`; `mail_suppression` and `mail_event` carry
+// `mcp_sealed_closed` so the wake sweep resolves the final eligible candidate outside `mcp_company` via
+// SYSTEM-only `crm.group_session.waitlist_candidates_eligible` (fail-closed on error).
 export const crmWakeGroupSessions = defineQuery({
   name: 'crm.wake.group_sessions',
   input: z.strictObject({}),
@@ -886,55 +955,12 @@ export const crmWakeGroupSessions = defineQuery({
     const openSessionIds = rows
       .filter((row) => Math.max(0, row.max_attendees - Number(row.confirmed_count ?? 0) - Number(row.offered_count ?? 0)) > 0)
       .map((row) => row.session_id);
-
-    const candidatesBySession = new Map<string, Array<{ id: string; party_id: string | null; email: string }>>();
-    if (openSessionIds.length > 0) {
-      const { rows: candRows } = await sql<{
-        session_id: string;
-        id: string;
-        party_id: string | null;
-        email: string;
-      }>`
-        SELECT session_id, id, party_id, email
-          FROM (
-            SELECT r.session_id,
-                   r.id,
-                   r.party_id,
-                   r.email,
-                   row_number() OVER (
-                     PARTITION BY r.session_id
-                     ORDER BY r.waitlist_position ASC NULLS LAST, r.created_at ASC, r.id ASC
-                   ) AS rn
-              FROM ludy_crm.group_session_registration r
-              LEFT JOIN ludy_kernel.party pt0 ON pt0.org_id = r.org_id AND pt0.id = r.party_id
-              LEFT JOIN ludy_kernel.party pt ON pt.org_id = pt0.org_id AND pt.id = COALESCE(pt0.duplicate_of, pt0.id)
-             WHERE r.org_id = ${ctx.orgId}::uuid
-               AND r.session_id = ANY(${openSessionIds}::uuid[])
-               AND r.status = 'waitlisted'
-               AND r.waitlist_offered_at IS NULL
-               AND r.email IS NOT NULL
-               AND (r.party_id IS NULL OR pt.erased_at IS NULL)
-          ) ranked
-         WHERE rn <= 10
-         ORDER BY session_id, rn ASC
-      `.execute(ctx.trx);
-      for (const c of candRows) {
-        const list = candidatesBySession.get(c.session_id) ?? [];
-        list.push({ id: c.id, party_id: c.party_id, email: c.email });
-        candidatesBySession.set(c.session_id, list);
-      }
-    }
+    const candidatesBySession = await loadWaitlistCandidatesBySession(ctx, openSessionIds, 25);
 
     const allCandidates: Array<{ email: string; partyId: string | null }> = [];
     for (const list of candidatesBySession.values()) {
-      for (const cand of list) allCandidates.push({ email: cand.email, partyId: cand.party_id });
+      for (const cand of list) allCandidates.push({ email: cand.email, partyId: cand.canonicalPartyId ?? cand.partyId });
     }
-    const emailHashMap =
-      allCandidates.length > 0 ? await mailAddressHashes(ctx, allCandidates.map((c) => c.email)) : new Map<string, string>();
-    const suppressedSet =
-      emailHashMap.size > 0
-        ? await suppressedEmailHashes(ctx, [...emailHashMap.values()], ['transactional', 'marketing'], ctx.now)
-        : new Set<string>();
     const unsub =
       allCandidates.length > 0
         ? await unsubscribedEmails(ctx, allCandidates)
@@ -952,19 +978,16 @@ export const crmWakeGroupSessions = defineQuery({
       if (unofferedSeats > 0) {
         const candidates = candidatesBySession.get(row.session_id) ?? [];
         for (const cand of candidates) {
-          const emailHash = emailHashMap.get(cand.email);
           const normEmail = cand.email.trim().toLowerCase();
-          const suppressed =
-            !emailHash ||
-            suppressedSet.has(emailHash) ||
-            unsub.emails.has(normEmail) ||
-            (cand.party_id !== null && unsub.partyIds.has(cand.party_id));
-          if (!suppressed) {
+          const canonicalPartyId = cand.canonicalPartyId ?? cand.partyId;
+          const unsubscribed =
+            unsub.emails.has(normEmail) || (canonicalPartyId !== null && unsub.partyIds.has(canonicalPartyId));
+          if (!unsubscribed) {
             openings.push({
               sessionId: row.session_id,
               eventTypeId: row.event_type_id,
               registrationId: cand.id,
-              partyId: cand.party_id,
+              partyId: cand.partyId,
               openedOn,
             });
             break;
@@ -986,6 +1009,114 @@ export const crmWakeGroupSessions = defineQuery({
       openings: openings.slice(0, WAKE_ROWS_MAX),
       underbooked48h: underbooked48h.slice(0, WAKE_ROWS_MAX),
     });
+  },
+});
+
+// SYSTEM-only helper for the wake sweep: resolves the first eligible (non-suppressed, non-unsubscribed)
+// waitlisted registration per session outside `mcp_company` RLS (where `mail_suppression`, `mail_event`,
+// and `mail_message` are visible) for both linked and unlinked (`party_id IS NULL`) registrations.
+// Returns strictly UUIDs (zero PII).
+export const groupSessionWaitlistCandidatesEligible = defineQuery({
+  name: 'crm.group_session.waitlist_candidates_eligible',
+  input: z.strictObject({ sessionIds: z.array(z.uuid()).max(100) }),
+  access: 'system',
+  handler: async (
+    ctx,
+    input,
+  ): Promise<{ nextBySessionId: Record<string, { registrationId: string; partyId: string | null } | null> }> => {
+    if (ctx.actor.type !== 'system') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ tiến trình hệ thống mới dùng được truy vấn này');
+    }
+    const unique = [...new Set(input.sessionIds)];
+    if (unique.length === 0) return { nextBySessionId: {} };
+
+    const candidatesBySession = await loadWaitlistCandidatesBySession(ctx, unique, 25);
+    const allCandidates: Array<{ email: string; partyId: string | null }> = [];
+    for (const list of candidatesBySession.values()) {
+      for (const cand of list) {
+        allCandidates.push({ email: cand.email, partyId: cand.canonicalPartyId ?? cand.partyId });
+      }
+    }
+    const emailHashMap =
+      allCandidates.length > 0 ? await mailAddressHashes(ctx, allCandidates.map((c) => c.email)) : new Map<string, string>();
+    const suppressedSet =
+      emailHashMap.size > 0
+        ? await suppressedEmailHashes(ctx, [...emailHashMap.values()], ['transactional', 'marketing'], ctx.now)
+        : new Set<string>();
+    const unsub =
+      allCandidates.length > 0
+        ? await unsubscribedEmails(ctx, allCandidates)
+        : { emails: new Set<string>(), partyIds: new Set<string>() };
+
+    const uniqueCanonicalPartyIds = [
+      ...new Set(allCandidates.map((c) => c.partyId).filter((id): id is string => Boolean(id))),
+    ];
+    const suppressedPartyIds = new Set<string>();
+    if (uniqueCanonicalPartyIds.length > 0) {
+      const { rows: spRows } = await sql<{ canonical_party_id: string }>`
+        WITH party_members AS (
+          SELECT u.canonical_party_id,
+                 p.id AS member_party_id,
+                 p.email AS member_email
+            FROM pg_catalog.unnest(${uniqueCanonicalPartyIds}::uuid[]) AS u(canonical_party_id)
+            JOIN ludy_kernel.party p
+              ON p.org_id = ${ctx.orgId}::uuid
+             AND p.erased_at IS NULL
+             AND (COALESCE(p.duplicate_of, p.id) = u.canonical_party_id OR p.company_id = u.canonical_party_id)
+        )
+        SELECT DISTINCT canonical_party_id
+          FROM (
+            SELECT pm.canonical_party_id
+              FROM party_members pm
+              JOIN ludy_kernel.mail_suppression ms
+                ON ms.org_id = ${ctx.orgId}::uuid
+               AND ms.lifted_at IS NULL
+               AND ms.scope IN ('all', 'marketing')
+               AND pm.member_email IS NOT NULL
+               AND pg_catalog.btrim(pm.member_email) <> ''
+               AND ms.to_hash = ludy_kernel.mail_address_hash(pm.member_email)
+            UNION
+            SELECT pm.canonical_party_id
+              FROM party_members pm
+              JOIN ludy_kernel.contact_point cp
+                ON cp.org_id = ${ctx.orgId}::uuid
+               AND cp.party_id = pm.member_party_id
+               AND cp.kind = 'email'
+               AND cp.erased_at IS NULL
+               AND cp.value_norm IS NOT NULL
+               AND pg_catalog.btrim(cp.value_norm) <> ''
+              JOIN ludy_kernel.mail_suppression ms
+                ON ms.org_id = ${ctx.orgId}::uuid
+               AND ms.lifted_at IS NULL
+               AND ms.scope IN ('all', 'marketing')
+               AND ms.to_hash = ludy_kernel.mail_address_hash(cp.value_norm)
+          ) s
+      `.execute(ctx.trx);
+      for (const r of spRows) suppressedPartyIds.add(r.canonical_party_id);
+    }
+
+    const nextBySessionId: Record<string, { registrationId: string; partyId: string | null } | null> = {};
+    for (const sessionId of unique) {
+      let picked: { registrationId: string; partyId: string | null } | null = null;
+      const candidates = candidatesBySession.get(sessionId) ?? [];
+      for (const cand of candidates) {
+        const emailHash = emailHashMap.get(cand.email);
+        const normEmail = cand.email.trim().toLowerCase();
+        const canonicalPartyId = cand.canonicalPartyId ?? cand.partyId;
+        const suppressed =
+          !emailHash ||
+          suppressedSet.has(emailHash) ||
+          unsub.emails.has(normEmail) ||
+          (canonicalPartyId !== null && (unsub.partyIds.has(canonicalPartyId) || suppressedPartyIds.has(canonicalPartyId)));
+        if (!suppressed) {
+          picked = { registrationId: cand.id, partyId: cand.partyId };
+          break;
+        }
+      }
+      nextBySessionId[sessionId] = picked;
+    }
+
+    return { nextBySessionId };
   },
 });
 
@@ -1232,7 +1363,7 @@ export const groupSessionCancel = defineCommand({
     const userId = requireUserActor(ctx.actor);
     const session = await ctx.trx
       .selectFrom('ludy_crm.group_session')
-      .select(['id', 'host_user_id', 'status', 'calendar_event_id'])
+      .select(['id', 'host_user_id', 'status', 'ends_at', 'calendar_event_id'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.sessionId)
       .forUpdate()
@@ -1246,6 +1377,9 @@ export const groupSessionCancel = defineCommand({
     }
     if (session.status === 'completed') {
       throw new DomainError('GROUP_SESSION_NOT_SCHEDULED', 409, 'Không thể hủy buổi học đã hoàn thành');
+    }
+    if (new Date(session.ends_at).getTime() <= ctx.now.getTime()) {
+      throw new DomainError('GROUP_SESSION_CLOSED', 409, 'Buổi học này đã kết thúc nên không thể hủy');
     }
 
     // Return any prepaid service pack credits already redeemed at check-in so cancelling the session never strands them.
@@ -1700,7 +1834,28 @@ export const groupSessionCheckIn = defineCommand({
       if (!pRows[0] || pRows[0].erased_at !== null) {
         throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy liên hệ khách hàng này');
       }
-      nextPartyId = pRows[0].canonical_id;
+      const targetCanonicalId = pRows[0].canonical_id;
+      if (nextCreditLedgerId !== null) {
+        let currentCanonicalId: string | null = null;
+        if (lockedReg.party_id) {
+          const { rows: curRows } = await sql<{ canonical_id: string }>`
+            SELECT COALESCE(p.duplicate_of, p.id) AS canonical_id
+              FROM ludy_kernel.party p
+             WHERE p.org_id = ${ctx.orgId}::uuid
+               AND p.id = ${lockedReg.party_id}::uuid
+             LIMIT 1
+          `.execute(ctx.trx);
+          currentCanonicalId = curRows[0]?.canonical_id ?? lockedReg.party_id;
+        }
+        if (currentCanonicalId !== targetCanonicalId) {
+          throw new DomainError(
+            'SERVICE_PACK_PARTY_MISMATCH',
+            409,
+            'Không thể đổi liên kết khách hàng khi lượt tham dự đang gắn buổi từ gói dịch vụ',
+          );
+        }
+      }
+      nextPartyId = targetCanonicalId;
     }
 
     if (input.status === 'checked_in' && input.redeemServicePackId) {
@@ -2291,4 +2446,5 @@ export const groupSessionQueries = [
   groupSessionPromoDraftSource,
   crmMcpGroupSessions,
   crmWakeGroupSessions,
+  groupSessionWaitlistCandidatesEligible,
 ];

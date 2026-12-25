@@ -894,39 +894,54 @@ export function engageWakeFeed(runtime: Runtime, now: () => Date = () => new Dat
           }
         }
         // Group session waitlist seat openings (#12628, Wave H2): zero-PII ids and Vietnam openedOn date only.
-        // Post-filter any linked partyIds through SYSTEM-only `kernel.mail.suppressed_parties` (fail-closed on error)
-        // so opted-out customers are never woken for waitlist offers.
+        // Resolve the first non-suppressed/non-unsubscribed waitlisted candidate per open session outside `mcp_company`
+        // via SYSTEM-only `crm.group_session.waitlist_candidates_eligible` (fail-closed on error) so both linked and
+        // unlinked (`party_id IS NULL`) suppressed emails are skipped and never woken for waitlist offers.
         const rawGroupSessions = await readOrNull<unknown>(runtime, 'crm.wake.group_sessions', {}, grant, plan, tracker);
         const groupSessions =
           rawGroupSessions === null
             ? null
             : parsedOrNote('crm.wake.group_sessions', grant, zEngageWakeGroupSessions, rawGroupSessions, tracker);
-        if (groupSessions && groupSessions.openings.length > 0) {
-          const uniquePartyIds = [
-            ...new Set(groupSessions.openings.map((o) => o.partyId).filter((id): id is string => Boolean(id))),
-          ];
-          const suppressed = new Set<string>();
-          let suppressionOk = true;
-          if (uniquePartyIds.length > 0) {
+        if (groupSessions && (groupSessions.openings.length > 0 || groupSessions.underbooked48h.length > 0)) {
+          const eligibleOpenings: EngageWakeGroupSessions['openings'] = [];
+          if (groupSessions.openings.length > 0) {
+            const sessionIds = [...new Set(groupSessions.openings.map((o) => o.sessionId))];
+            const nextBySessionId: Record<string, { registrationId: string; partyId: string | null } | null> = {};
+            let suppressionOk = true;
             try {
-              for (let i = 0; i < uniquePartyIds.length; i += SUPPRESSED_PARTIES_CHUNK_MAX) {
-                const chunk = uniquePartyIds.slice(i, i + SUPPRESSED_PARTIES_CHUNK_MAX);
-                const res = await runtime.query<{ suppressedPartyIds: string[] }>(
-                  'kernel.mail.suppressed_parties',
-                  { partyIds: chunk },
+              for (let i = 0; i < sessionIds.length; i += 100) {
+                const chunk = sessionIds.slice(i, i + 100);
+                const res = await runtime.query<{
+                  nextBySessionId: Record<string, { registrationId: string; partyId: string | null } | null>;
+                }>(
+                  'crm.group_session.waitlist_candidates_eligible',
+                  { sessionIds: chunk },
                   { actor: WAKE_ENGAGE_SYSTEM, orgId: grant.orgId },
                 );
-                for (const id of res.suppressedPartyIds) suppressed.add(id);
+                Object.assign(nextBySessionId, res.nextBySessionId);
               }
             } catch {
-              console.warn(`[mcp-wake-engage] kernel.mail.suppressed_parties failed for ${grant.grantId.slice(0, 8)}: skipping group session waitlist wake items`);
+              console.warn(
+                `[mcp-wake-engage] crm.group_session.waitlist_candidates_eligible failed for ${grant.grantId.slice(0, 8)}: skipping group session waitlist wake items`,
+              );
               suppressionOk = false;
             }
+            if (suppressionOk) {
+              for (const opening of groupSessions.openings) {
+                const eligible = nextBySessionId[opening.sessionId] ?? null;
+                if (!eligible) continue;
+                eligibleOpenings.push({
+                  ...opening,
+                  registrationId: eligible.registrationId,
+                  partyId: eligible.partyId,
+                });
+              }
+            }
           }
-          if (suppressionOk) {
+          if (eligibleOpenings.length > 0 || groupSessions.underbooked48h.length > 0) {
             out.push(
               ...crmGroupSessionItems({
-                openings: groupSessions.openings.filter((o) => !o.partyId || !suppressed.has(o.partyId)),
+                openings: eligibleOpenings,
                 underbooked48h: groupSessions.underbooked48h,
               }),
             );

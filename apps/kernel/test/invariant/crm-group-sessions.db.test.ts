@@ -31,6 +31,7 @@ import {
 } from '../../src/booking-page.ts';
 import { draftGroupSessionPromo, draftGroupSessionWaitlistOffer, groupSessionAi } from '../../src/group-session-ai.ts';
 import { toolsFor } from '../../src/mcp-endpoint.ts';
+import { engageWakeFeed } from '../../src/mcp-wake-engage.ts';
 import { McpWriteBudget } from '../../src/mcp-write-limit.ts';
 import { enterUser } from './fixtures/context-token.ts';
 import {
@@ -1049,5 +1050,78 @@ suite('Group Classes, Workshops & Waitlist Security Invariants (#12628)', () => 
         { actor: asUser(org.owner), orgId: org.orgId },
       ),
     ).rejects.toMatchObject({ code: 'GROUP_SESSION_EMAIL_SUPPRESSED', status: 422 });
+
+    // Wake sweep suppression outside `mcp_company` RLS: an unlinked (`party_id IS NULL`) waitlisted guest at #1
+    // whose email is in `mail_suppression` MUST be skipped in favor of eligible waitlisted guest #2.
+    const sessWake = await rt.execute<GroupSessionView>(
+      'crm.group_session.create',
+      {
+        eventTypeId: groupEt.id,
+        startsAt: new Date(Date.now() + 30 * 3_600_000).toISOString(),
+        title: 'Workshop Wake Suppression',
+        maxAttendees: 2,
+        waitlistEnabled: true,
+      },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    const seatHolder = await rt.execute<GroupSessionRegistrationView>(
+      'crm.group_session.register_staff',
+      { sessionId: sessWake.id, visitorName: 'Seat Holder 1', email: 'holder1@wake-supp.test' },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    await rt.execute<GroupSessionRegistrationView>(
+      'crm.group_session.register_staff',
+      { sessionId: sessWake.id, visitorName: 'Seat Holder 2', email: 'holder2@wake-supp.test' },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    const suppressedUnlinkedEmail = 'suppressed-unlinked@wake-supp.test';
+    const wSuppressed = await groupSessionPublicRegister(rt, org.slug, groupEt.slug, {
+      sessionId: sessWake.id,
+      name: 'Suppressed Unlinked Guest',
+      email: suppressedUnlinkedEmail,
+    });
+    const wEligible = await groupSessionPublicRegister(rt, org.slug, groupEt.slug, {
+      sessionId: sessWake.id,
+      name: 'Eligible Unlinked Guest',
+      email: 'eligible-unlinked@wake-supp.test',
+    });
+    expect(wSuppressed?.status).toBe('waitlisted');
+    expect(wEligible?.status).toBe('waitlisted');
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.mail_suppression (org_id, to_hash, scope, reason)
+         VALUES ($1::uuid, ludy_kernel.mail_address_hash($2), 'all', 'manual')
+         ON CONFLICT DO NOTHING`,
+        [org.orgId, suppressedUnlinkedEmail],
+      );
+    });
+    await rt.execute(
+      'crm.group_session.cancel_registration',
+      { registrationId: seatHolder.id },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    const workerPool = createDbPool({ connectionString: workerUrl }, dbIds);
+    try {
+      const workerRt = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS });
+      workerRt.register({ queries: [...kernelQueries, ...crmQueries], commands: [...kernelCommands, ...crmCommands] });
+      const wakeItems = await engageWakeFeed(workerRt).read(
+        { orgId: org.orgId, grantId: companyGrantId, userId: org.owner },
+        {
+          kind: 'company',
+          scopes: ['ludy.read', 'ludy.engage.write'],
+          appsOff: [],
+          unansweredHours: 4,
+          replyWindowHours: 3,
+          quoteDays: 5,
+        },
+      );
+      const openingItem = wakeItems.find(
+        (it) => it.type === 'engage.session_waitlist_opening' && it.data.session_id === sessWake.id,
+      );
+      expect(openingItem?.data.registration_id).toBe(wEligible!.registrationId);
+      expect(openingItem?.data.registration_id).not.toBe(wSuppressed!.registrationId);
+    } finally {
+      await workerPool.end();
+    }
   });
 });

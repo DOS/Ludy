@@ -565,6 +565,15 @@ suite('CRM Group Classes, Workshops & Waitlist (#12628, Wave H2)', () => {
     expect(linkedCheckIn.servicePackId).toBe(otherPack.id);
     expect(linkedCheckIn.creditLedgerId).not.toBeNull();
 
+    // Refuses relinking partyId to a different customer while a redeemed service pack credit is still attached.
+    await expect(
+      rt.execute(
+        'crm.group_session.check_in',
+        { registrationId: pubReg!.registrationId, status: 'checked_in', partyId },
+        { actor, orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'SERVICE_PACK_PARTY_MISMATCH', status: 409 });
+
     // Cancelling the session automatically returns prepaid service pack credits redeemed at check-in.
     await rt.execute('crm.group_session.cancel', { sessionId: session.id }, { actor, orgId });
     const otherPackAfterCancel = await rt.query<CustomerServicePackDetail>(
@@ -999,6 +1008,20 @@ suite('CRM Group Classes, Workshops & Waitlist (#12628, Wave H2)', () => {
     expect(inProgressPage?.sessions?.some((s) => s.id === session.id)).toBe(false);
     await expect(
       groupSessionPublicCancel(rt, slug, groupType.slug, { sessionToken: reg3!.token, action: 'cancel' }),
+    ).rejects.toMatchObject({ code: 'GROUP_SESSION_CLOSED', status: 409 });
+
+    // Once a session has ended (ends_at <= now()), crm.group_session.cancel refuses with 409 GROUP_SESSION_CLOSED.
+    await admin(async (c) => {
+      await c.query(
+        `UPDATE ludy_crm.group_session
+            SET starts_at = pg_catalog.now() - interval '2 hours',
+                ends_at = pg_catalog.now() - interval '1 hour'
+          WHERE org_id = $1::uuid AND id = $2::uuid`,
+        [orgId, session.id],
+      );
+    });
+    await expect(
+      rt.execute('crm.group_session.cancel', { sessionId: session.id }, { actor, orgId }),
     ).rejects.toMatchObject({ code: 'GROUP_SESSION_CLOSED', status: 409 });
   });
 });
