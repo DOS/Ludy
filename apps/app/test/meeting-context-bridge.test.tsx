@@ -406,7 +406,7 @@ describe('<MeetingContextBridge /> (#12633)', () => {
     expect(signPill?.textContent).toContain('1/2');
 
     const actionsPill = container.querySelector('[data-testid="meeting-context-pill-open-actions"]');
-    expect(actionsPill?.textContent).toContain('2 đầu việc đang mở');
+    expect(actionsPill?.textContent).toContain('2 đầu việc chờ duyệt');
 
     // All core links exist -> zero auto-suggest strip and zero suggest queries
     expect(container.querySelector('[data-testid="meeting-smart-suggest-strip"]')).toBeNull();
@@ -479,7 +479,7 @@ describe('<MeetingContextBridge /> (#12633)', () => {
       }
       if (!scenario.isRecorder) {
         // Non-recorder only counts published open items (1 instead of 2)
-        expect(container.querySelector('[data-testid="meeting-context-pill-open-actions"]')?.textContent).toContain('1 đầu việc đang mở');
+        expect(container.querySelector('[data-testid="meeting-context-pill-open-actions"]')?.textContent).toContain('1 đầu việc chờ duyệt');
       }
       for (const root of mountedRoots) {
         await act(async () => {

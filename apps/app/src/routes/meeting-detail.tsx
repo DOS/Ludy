@@ -1123,6 +1123,7 @@ export function MeetingDetailPage() {
   const [jump, setJump] = useState<TranscriptFocus | undefined>(undefined);
   const [externalSeek, setExternalSeek] = useState<{ second: number; token: number } | undefined>(undefined);
   const [roadmapSignalOpen, setRoadmapSignalOpen] = useState(false);
+  const [contextSuggestDismissed, setContextSuggestDismissed] = useState(false);
   const [followupGroup, setFollowupGroup] = useState<'all' | 'analysis' | 'history'>('all');
   const hubJumpTokenRef = useRef(0);
   const [hubJumpRequest, setHubJumpRequest] = useState<MeetingResultsJumpRequest | undefined>(undefined);
@@ -1151,6 +1152,7 @@ export function MeetingDetailPage() {
     setJump(undefined);
     setExternalSeek(undefined);
     setRoadmapSignalOpen(false);
+    setContextSuggestDismissed(false);
     setFollowupGroup('all');
     setHubJumpRequest(undefined);
     setQuickShareOpenTab(null);
@@ -1889,6 +1891,8 @@ export function MeetingDetailPage() {
               orgRole={orgQuery.data?.role}
               orgId={orgQuery.data?.orgId ?? ''}
               results={resultsData}
+              suggestDismissed={contextSuggestDismissed}
+              onDismissSuggest={() => setContextSuggestDismissed(true)}
             />
           )}
 

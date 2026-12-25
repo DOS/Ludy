@@ -56,6 +56,9 @@ export interface MeetingContextBridgeProps {
   orgRole: string | null | undefined;
   orgId?: string | undefined;
   results: MeetingResults | undefined;
+  /** Optional parent-controlled dismissal state so dismissing suggestions persists across tab switches. */
+  suggestDismissed?: boolean | undefined;
+  onDismissSuggest?: (() => void) | undefined;
 }
 
 interface BridgeModules {
@@ -286,6 +289,8 @@ export function MeetingContextBridge({
   orgRole,
   orgId = '',
   results,
+  suggestDismissed,
+  onDismissSuggest,
 }: MeetingContextBridgeProps) {
   const locale = resolveSmartLinkLocale(useLocale());
   const copy = getSmartLinkBridgeCopy(locale);
@@ -325,7 +330,11 @@ export function MeetingContextBridge({
     setPendingKey(null);
   }, [scopeKey]);
 
-  const dismissed = dismissedScopeKey === scopeKey;
+  const dismissed = suggestDismissed !== undefined ? suggestDismissed : dismissedScopeKey === scopeKey;
+  const handleDismissSuggest = () => {
+    setDismissedScopeKey(scopeKey);
+    onDismissSuggest?.();
+  };
   const visibleError = errorState?.scopeKey === scopeKey ? errorState.message : null;
   const visibleAnnouncement = announcementState?.scopeKey === scopeKey ? announcementState.message : '';
 
@@ -815,7 +824,7 @@ export function MeetingContextBridge({
               variant="ghost"
               size="sm"
               className="max-md:min-h-11 shrink-0 text-xs"
-              onClick={() => setDismissedScopeKey(scopeKey)}
+              onClick={handleDismissSuggest}
               data-testid="meeting-smart-suggest-dismiss"
             >
               {copy.suggestDismiss}

@@ -165,13 +165,20 @@ describe('meeting-smart-link-bridge pure deterministic engine (#12633)', () => {
     expect(displaySmartLinkLabel('\u202E\u200E   ', 'Unnamed')).toBe('Unnamed');
   });
 
-  it('extracts deterministic contiguous ILIKE search keywords from VI/EN meeting titles and skips generic titles', () => {
+  it('extracts deterministic contiguous ILIKE search keywords from VI/EN meeting titles and preserves Vietnamese names', () => {
     expect(extractMeetingTitleSearchQuery('Họp trao đổi báo giá Công ty Minh Châu 25/12/2026')).toBe('Minh Châu');
     expect(extractMeetingTitleSearchQuery('Họp Website Minh Châu 25/12/2026')).toBe('Minh Châu');
     expect(extractMeetingTitleSearchQuery('Họp Nam Việt 25/12/2026')).toBe('Nam Việt');
     expect(extractMeetingTitleSearchQuery('Họp triển khai - Công ty An Phát')).toBe('An Phát');
+    expect(extractMeetingTitleSearchQuery('Họp với Nguyễn Văn Tuấn')).toBe('Nguyễn Văn Tuấn');
+    expect(extractMeetingTitleSearchQuery('Họp với anh Thắng')).toBe('Thắng');
+    expect(extractMeetingTitleSearchQuery('Họp với chị Lan')).toBe('Lan');
+    expect(extractMeetingTitleSearchQuery('Họp với Thu')).toBe('Thu');
+    expect(extractMeetingTitleSearchQuery('Họp với Quý')).toBe('Quý');
+    expect(extractMeetingTitleSearchQuery('Họp với Công ty Minh Anh')).toBe('Minh Anh');
     expect(extractMeetingTitleSearchQuery('Weekly sync with Acme Corp 2026-12-25')).toBe('Acme');
     expect(extractMeetingTitleSearchQuery('Cuộc họp tuần Q4 12/2026')).toBeNull();
+    expect(extractMeetingTitleSearchQuery('Họp tuần này')).toBeNull();
     expect(extractMeetingTitleSearchQuery('Weekly team sync review')).toBeNull();
     expect(extractMeetingTitleSearchQuery('   ')).toBeNull();
   });
@@ -193,7 +200,7 @@ describe('meeting-smart-link-bridge pure deterministic engine (#12633)', () => {
     expect(excluded).toHaveLength(0);
   });
 
-  it('scores party search results deterministically against folded meeting title', () => {
+  it('scores party search results deterministically without confusing Vietnamese personal names', () => {
     const parties: PartyChoice[] = [
       { id: PARTY_A, name: 'Công ty TNHH Minh Châu', kind: 'organization', taxCode: '0101234567' },
       { id: PARTY_B, name: 'Công ty Cổ phần Hồng Hà', kind: 'organization', taxCode: null },
@@ -207,6 +214,25 @@ describe('meeting-smart-link-bridge pure deterministic engine (#12633)', () => {
     expect(scored).toHaveLength(1);
     expect(scored[0]?.targetId).toBe(PARTY_A);
     expect(scored[0]?.score).toBeGreaterThanOrEqual(80);
+
+    // Must preserve Tuấn/Thắng/Lan/Thu/Quý and must NOT suggest "Nguyễn Văn An" for "Nguyễn Văn Tuấn".
+    const people: PartyChoice[] = [
+      { id: PARTY_A, name: 'Nguyễn Văn An', kind: 'person', taxCode: null },
+      { id: PARTY_B, name: 'Nguyễn Văn Tuấn', kind: 'person', taxCode: null },
+    ];
+    const scoredPeople = scorePartySearchCandidates('Họp với Nguyễn Văn Tuấn', 'Nguyễn Văn Tuấn', people, new Set());
+    expect(scoredPeople.map((p) => p.targetId)).toEqual([PARTY_B]);
+
+    const shortNames: PartyChoice[] = [
+      { id: 'p-lan', name: 'Lan', kind: 'person', taxCode: null },
+      { id: 'p-thu', name: 'Thu', kind: 'person', taxCode: null },
+      { id: 'p-quy', name: 'Quý', kind: 'person', taxCode: null },
+      { id: 'p-thang', name: 'Thắng', kind: 'person', taxCode: null },
+    ];
+    expect(scorePartySearchCandidates('Họp với chị Lan', 'Lan', shortNames, new Set()).map((p) => p.targetId)).toEqual(['p-lan']);
+    expect(scorePartySearchCandidates('Họp với Thu', 'Thu', shortNames, new Set()).map((p) => p.targetId)).toEqual(['p-thu']);
+    expect(scorePartySearchCandidates('Họp với Quý', 'Quý', shortNames, new Set()).map((p) => p.targetId)).toEqual(['p-quy']);
+    expect(scorePartySearchCandidates('Họp với anh Thắng', 'Thắng', shortNames, new Set()).map((p) => p.targetId)).toEqual(['p-thang']);
   });
 
   it('selects open deals of linked parties and boosts title-matching deals', () => {

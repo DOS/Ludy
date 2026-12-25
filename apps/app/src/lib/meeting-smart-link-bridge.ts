@@ -108,20 +108,34 @@ const VIETNAMESE_STOP_PHRASES: ReadonlySet<string> = new Set([
   'ho tro',
 ]);
 
-// Exact lowercase NFC Vietnamese stop-words whose diacritics disambiguate them from proper names.
+// Exact lowercase NFC Vietnamese stop-words whose diacritics disambiguate them from proper names
+// (e.g. "tuần" vs "Tuấn", "tháng" vs "Thắng", "lần" vs "Lan", "thứ" vs "Thu"/"Thư", "năm" vs "Nam").
 const EXACT_VIETNAMESE_STOP_WORDS: ReadonlySet<string> = new Set([
+  'tuần',
+  'tháng',
   'năm',
+  'lần',
+  'thứ',
   'sáng',
   'tại',
   'số',
+  'này',
+]);
+
+// Strictly lowercase Vietnamese personal honorifics stripped only when extracting a CRM party search substring
+// (capitalized "Anh" in "Minh Anh" or "Cô" in a proper name is preserved).
+const LOWERCASE_HONORIFIC_WORDS: ReadonlySet<string> = new Set([
+  'anh',
+  'chị',
+  'ông',
+  'bà',
+  'cô',
+  'chú',
 ]);
 
 const MEETING_STOP_WORDS: ReadonlySet<string> = new Set([
   // Unambiguous single-word Vietnamese meeting & filler words (folded)
   'hop',
-  'tuan',
-  'thang',
-  'quy',
   'ngay',
   'chieu',
   'toi',
@@ -132,7 +146,6 @@ const MEETING_STOP_WORDS: ReadonlySet<string> = new Set([
   'cua',
   'va',
   'den',
-  'lan',
   // English meeting & filler words
   'meeting',
   'meetings',
@@ -217,7 +230,6 @@ const MEETING_STOP_WORDS: ReadonlySet<string> = new Set([
   'mon',
   'tue',
   'wed',
-  'thu',
   'fri',
   'sat',
   'sun',
@@ -425,7 +437,8 @@ function markStopTokenIndices(tokens: readonly TokenInfo[], includePartyTopicSto
     if (
       MEETING_STOP_WORDS.has(cur.folded) ||
       EXACT_VIETNAMESE_STOP_WORDS.has(lowerRaw) ||
-      (includePartyTopicStops && PARTY_SEARCH_TOPIC_STOP_WORDS.has(cur.folded)) ||
+      (includePartyTopicStops &&
+        (PARTY_SEARCH_TOPIC_STOP_WORDS.has(cur.folded) || LOWERCASE_HONORIFIC_WORDS.has(cur.raw))) ||
       PURE_DIGITS_RE.test(cur.folded) ||
       cur.folded.length < 2
     ) {
@@ -515,7 +528,7 @@ export function extractMeetingTitleSearchQuery(title: string | null | undefined)
   const chosen = legalRun ?? runs[runs.length - 1];
   if (!chosen || chosen.tokens.length === 0) return null;
 
-  const maxTokens = chosen.adjacentToLegal ? 3 : 2;
+  const maxTokens = chosen.adjacentToLegal || chosen.tokens.length <= 3 ? 3 : 2;
   const selected =
     chosen.tokens.length > maxTokens
       ? chosen.adjacentToLegal
@@ -662,15 +675,30 @@ export function scorePartySearchCandidates(
     if (matchedTitleCount === 0) continue;
 
     let score = 0;
+    const lastCoreToken = coreTokens[coreTokens.length - 1];
+    const lastCoreMatched =
+      lastCoreToken !== undefined && (titleCoreTokens.has(lastCoreToken) || queryCoreTokens.has(lastCoreToken));
+
     if (foldedTitle !== '' && coreTokens.length >= 2 && containsBoundedPhrase(foldedTitle, foldedCorePhrase)) {
       score = 88;
     } else if (coreTokens.length >= 2 && matchedTitleCount === coreTokens.length) {
       score = 84;
-    } else if (coreTokens.length >= 2 && matchedTitleCount >= 2 && matchedTitleCount * 2 >= coreTokens.length) {
+    } else if (
+      coreTokens.length >= 4 &&
+      matchedTitleCount >= 2 &&
+      matchedTitleCount * 2 >= coreTokens.length &&
+      lastCoreMatched
+    ) {
       score = 74;
     } else if (coreTokens.length === 1 && coreTokens[0] !== undefined && coreTokens[0].length >= 3) {
       score = coreTokens[0].length >= 4 ? 78 : 70;
-    } else if (matchedTitleCount >= 1 && longestMatched >= 4 && coreTokens.length <= 3) {
+    } else if (
+      coreTokens.length === 2 &&
+      matchedTitleCount === 1 &&
+      lastCoreMatched &&
+      longestMatched >= 4 &&
+      titleCoreTokens.size === 1
+    ) {
       score = 68;
     }
 
@@ -1041,7 +1069,7 @@ export const SMART_LINK_BRIDGE_COPY: Record<SmartLinkBridgeLocale, SmartLinkBrid
     signStatusVoided: 'Đã hủy',
     signStatusExpired: 'Hết hạn',
     signStale: 'Bản cũ',
-    openActionsLabel: (count) => `${count} đầu việc đang mở`,
+    openActionsLabel: (count) => `${count} đầu việc chờ duyệt`,
     moreParties: (count) => `+${count} liên hệ khác`,
     suggestTitle: 'Gợi ý gắn hồ sơ Ludy',
     suggestHint: 'Gợi ý tự động từ tiêu đề, lời mời lịch và nội dung họp. Bạn chọn gắn thủ công, hệ thống không tự thay đổi.',
@@ -1087,7 +1115,7 @@ export const SMART_LINK_BRIDGE_COPY: Record<SmartLinkBridgeLocale, SmartLinkBrid
     signStatusVoided: 'Voided',
     signStatusExpired: 'Expired',
     signStale: 'Outdated',
-    openActionsLabel: (count) => (count === 1 ? '1 open action item' : `${count} open action items`),
+    openActionsLabel: (count) => (count === 1 ? '1 action item to review' : `${count} action items to review`),
     moreParties: (count) => `+${count} more contacts`,
     suggestTitle: 'Suggested Ludy records',
     suggestHint: 'Deterministic suggestions from the title, calendar invitees, and transcript. Nothing links until you click Link now.',
