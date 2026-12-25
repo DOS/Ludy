@@ -634,6 +634,11 @@ function MeetingKnowledgeWorkbenchInner({
   if (quotesQuery.error) failedSources.push('quote');
   if (includeMoments && momentsFailed) failedSources.push('moment');
 
+  const failedSourceLabels = failedSources.map((source) => copy.sourceNames[source]);
+  if (meetingsQuery.error) {
+    failedSourceLabels.push(copy.entityLinksSourceName);
+  }
+
   const truncatedSources: KnowledgeSourceType[] = [];
   if (!decisionsQuery.error && (decisionsQuery.data?.hasMore || decisionsQuery.data?.capped)) {
     truncatedSources.push('decision');
@@ -849,17 +854,13 @@ function MeetingKnowledgeWorkbenchInner({
         <ListSkeleton rows={4} />
       ) : (
         <div className="space-y-4" data-testid="knowledge-results-section">
-          {failedSources.length > 0 && (
+          {failedSourceLabels.length > 0 && (
             <div
               className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive"
               role="alert"
               data-testid="knowledge-partial-error"
             >
-              <span>
-                {copy.partialErrorBanner(
-                  failedSources.map((source) => copy.sourceNames[source]).join(', '),
-                )}
-              </span>
+              <span>{copy.partialErrorBanner(failedSourceLabels.join(', '))}</span>
               <Button
                 type="button"
                 size="sm"

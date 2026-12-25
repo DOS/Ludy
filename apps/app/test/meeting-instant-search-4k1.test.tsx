@@ -1185,6 +1185,39 @@ describe('Mounted UI flows for 4K-1 instant search, opt-in moments, and deep-lin
       });
       expect(video5.currentTime).toBe(95);
       expect(video5Plays).toHaveLength(0);
+
+      await domHarness.teardownScopedDom();
+
+      // Case 6: Pressing Play while readyState === 0 must NOT cancel pending ?t=95 seek before loadedmetadata arrives.
+      seedMeetingDetailQueries(makeMeetingDetail({ id: M1, hasAudio: true, hasVideo: false }), [
+        makeSegment(SEG2, 95, 115, 'Nam', 'Chốt thanh toán quý 4'),
+      ]);
+      state.search = { t: 95 };
+      (globalThis as unknown as { location: { origin: string; pathname: string; search: string; hash: string } }).location = {
+        origin: 'https://app.ludy.vn',
+        pathname: `/acme/meetings/${M1}`,
+        search: '?t=95',
+        hash: '',
+      };
+
+      const view6 = mount(<MeetingDetailPage />);
+      await view6.render();
+      await act(async () => {
+        await flushMicrotasks();
+      });
+
+      const audioEl6 = view6.container.querySelector('audio')!;
+      const { audio: audio6 } = attachFakeAudio(audioEl6, 240);
+      audio6.readyState = 0;
+      await act(async () => {
+        audio6.dispatchEvent({ type: 'play', bubbles: false });
+      });
+      // Metadata arrives after Play was pressed: deep-link seek still moves audio to 95s.
+      audio6.readyState = 4;
+      await act(async () => {
+        audio6.dispatchEvent({ type: 'loadedmetadata', bubbles: false });
+      });
+      expect(audio6.currentTime).toBe(95);
     } finally {
       URL.createObjectURL = savedCreateObjectURL;
       URL.revokeObjectURL = savedRevokeObjectURL;

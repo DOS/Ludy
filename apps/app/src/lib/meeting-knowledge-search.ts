@@ -224,6 +224,7 @@ export interface KnowledgeCopy {
   readonly truncatedHighlightsOnlyBanner: (limit: number) => string;
   readonly truncatedHighlightsNote: (limit: number) => string;
   readonly retryFailed: string;
+  readonly entityLinksSourceName: string;
   readonly sourceNames: Record<KnowledgeSourceType, string>;
   readonly briefHeading: (query: string) => string;
   readonly briefTruncated: (shown: number, total: number) => string;
@@ -310,6 +311,7 @@ export const MEETING_KNOWLEDGE_COPY: Record<KnowledgeLocale, KnowledgeCopy> = {
       `Nguồn Đoạn nổi bật chỉ quét ${limit} đoạn gần nhất nên các đoạn cũ hơn có thể chưa xuất hiện.`,
     truncatedHighlightsNote: (limit) => `Đoạn nổi bật (chỉ quét ${limit} đoạn gần nhất)`,
     retryFailed: 'Thử tải lại',
+    entityLinksSourceName: 'Liên kết khách hàng / cơ hội / dự án',
     sourceNames: {
       decision: 'Sổ quyết định',
       action: 'Việc cần làm',
@@ -400,6 +402,7 @@ export const MEETING_KNOWLEDGE_COPY: Record<KnowledgeLocale, KnowledgeCopy> = {
       `Highlights only scans the latest ${limit} highlights, so older matching clips may not appear here.`,
     truncatedHighlightsNote: (limit) => `Highlights (searched latest ${limit} highlights only)`,
     retryFailed: 'Retry',
+    entityLinksSourceName: 'Customer / deal / project links',
     sourceNames: {
       decision: 'Decision register',
       action: 'Open actions',

@@ -607,6 +607,10 @@ function MeetingSearchInner({
       return;
     }
     setTooShort(false);
+    if (asked !== null && asked.q === q && asked.label === label && asked.offset === 0 && query.error !== null) {
+      void query.refetch();
+      return;
+    }
     setAsked({ q, offset: 0, label });
   };
   const clear = () => {

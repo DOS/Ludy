@@ -707,6 +707,7 @@ interface MeetingSyncedMediaColumnProps {
   onClipPlaybackStarted: () => void;
   onMediaPlayKind: (kind: 'audio' | 'video') => void;
   onDeepLinkMediaLoaded?: ((kind: 'audio' | 'video') => void) | undefined;
+  onDeepLinkMediaPlay?: ((kind: 'audio' | 'video') => void) | undefined;
   onUserMediaScrub?: (() => void) | undefined;
 }
 
@@ -748,6 +749,7 @@ function MeetingSyncedMediaColumn({
   onClipPlaybackStarted,
   onMediaPlayKind,
   onDeepLinkMediaLoaded,
+  onDeepLinkMediaPlay,
   onUserMediaScrub,
 }: MeetingSyncedMediaColumnProps) {
   const t = useTranslations('meetings');
@@ -940,7 +942,7 @@ function MeetingSyncedMediaColumn({
                         }
                       }}
                       onPlay={() => {
-                        onUserMediaScrub?.();
+                        onDeepLinkMediaPlay?.('audio');
                         onMediaPlayKind('audio');
                       }}
                     />
@@ -976,7 +978,7 @@ function MeetingSyncedMediaColumn({
                         onVideoLoaded();
                       }}
                       onPlay={() => {
-                        onUserMediaScrub?.();
+                        onDeepLinkMediaPlay?.('video');
                         onMediaPlayKind('video');
                       }}
                       onError={() => videoPlayer.current?.mediaError()}
@@ -1509,6 +1511,28 @@ export function MeetingDetailPage() {
       primeDeepLinkSeek(kind, true);
     },
     [primeDeepLinkSeek],
+  );
+  const handleDeepLinkMediaPlay = useCallback(
+    (kind: 'audio' | 'video') => {
+      const state = primedDeepLinkSecondKeyRef.current;
+      if (state.userTookOver) return;
+      if (!deepLinkSeekTarget) {
+        state.userTookOver = true;
+        return;
+      }
+      const el = kind === 'audio' ? audioRef.current : videoRef.current;
+      const url = kind === 'audio' ? audioUrl : videoUrl;
+      const sourceKey = url ? `${deepLinkSeekTarget.key}:${kind}:${url}` : null;
+      if (sourceKey && state[kind] !== sourceKey) {
+        if (el && el.readyState >= 1) {
+          primeDeepLinkSeek(kind, false);
+          state.userTookOver = true;
+        }
+        return;
+      }
+      state.userTookOver = true;
+    },
+    [deepLinkSeekTarget, audioUrl, videoUrl, primeDeepLinkSeek],
   );
   const handleUserMediaScrub = useCallback(() => {
     primedDeepLinkSecondKeyRef.current.userTookOver = true;
@@ -2608,6 +2632,7 @@ export function MeetingDetailPage() {
             onClipPlaybackStarted={handleClipPlaybackStarted}
             onMediaPlayKind={handleMediaPlayKind}
             onDeepLinkMediaLoaded={handleDeepLinkMediaLoaded}
+            onDeepLinkMediaPlay={handleDeepLinkMediaPlay}
             onUserMediaScrub={handleUserMediaScrub}
           />
           </div>
