@@ -368,7 +368,30 @@ describe('<MeetingPostCockpit /> (#12685)', () => {
 
     const liveRegion = () => container.querySelector('[data-testid="meeting-post-cockpit-live"]')?.textContent ?? '';
 
-    // Step 1 with visible smart-suggest strip -> focuses Link now (not Dismiss), does not call onOpenLinksSection.
+    // Step 1 when unlinked (needs_review) with visible smart-suggest strip -> focuses Link now (not Dismiss), does not call onOpenLinksSection.
+    seedCache({
+      links: [],
+      signItems: [],
+    });
+    await renderCockpit(
+      <MeetingPostCockpit
+        slug="acme"
+        orgId="org-1"
+        meetingId={MEETING_ID_A}
+        isRecorder={true}
+        orgRole="member"
+        results={makeResults()}
+        postHubInput={makeHub({ dealUpdateAvailable: true, canEmailFollowup: true, canZaloSend: true, minutesLinkEnabled: true })}
+        minutesEsignOn={true}
+        canCreateMinutesEnvelope={true}
+        canQuickShare={true}
+        onJumpToAnchor={onJumpToAnchor}
+        onSelectTab={onSelectTab}
+        onOpenLinksSection={onOpenLinksSection}
+        onOpenQuickShare={onOpenQuickShare}
+      />,
+      'vi',
+    );
     await act(async () => {
       clickNode(container.querySelector('[data-testid="meeting-post-cockpit-action-link_record"]')!);
     });
@@ -377,8 +400,30 @@ describe('<MeetingPostCockpit /> (#12685)', () => {
     expect(onOpenLinksSection).not.toHaveBeenCalled();
     expect(liveRegion()).toContain('gợi ý gắn hồ sơ');
 
-    // Hide smart-suggest strip -> Step 1 expands and focuses #meeting-links-section.
-    suggestStrip.setAttribute('hidden', '');
+    // Step 1 when already linked (done, "View links") -> opens and focuses #meeting-links-section even if smart-suggest strip is still visible for other kinds.
+    seedCache({
+      links: [makeLink('deal', DEAL_ID, 'Gói ERP'), makeLink('project', PROJECT_ID, 'Triển khai ERP')],
+      signItems: [],
+    });
+    await renderCockpit(
+      <MeetingPostCockpit
+        slug="acme"
+        orgId="org-1"
+        meetingId={MEETING_ID_A}
+        isRecorder={true}
+        orgRole="member"
+        results={makeResults()}
+        postHubInput={makeHub({ dealUpdateAvailable: true, canEmailFollowup: true, canZaloSend: true, minutesLinkEnabled: true })}
+        minutesEsignOn={true}
+        canCreateMinutesEnvelope={true}
+        canQuickShare={true}
+        onJumpToAnchor={onJumpToAnchor}
+        onSelectTab={onSelectTab}
+        onOpenLinksSection={onOpenLinksSection}
+        onOpenQuickShare={onOpenQuickShare}
+      />,
+      'vi',
+    );
     await act(async () => {
       clickNode(container.querySelector('[data-testid="meeting-post-cockpit-action-link_record"]')!);
     });
@@ -795,5 +840,71 @@ describe('<MeetingPostCockpit /> (#12685)', () => {
     expect(calledRoutes).toContain('sign.envelope.by_source');
     expect(container.querySelector('[data-testid="meeting-post-cockpit-step-update_deal"]')?.getAttribute('data-status')).toBe('done');
     expect(container.querySelector('[data-testid="meeting-post-cockpit-step-send_esign"]')?.getAttribute('data-status')).toBe('done');
+  });
+
+  it('hides cockpit when results are undefined/empty, avoids false allDone on draft-only meetings, and avoids duplicate live regions when onAnnounce is supplied', async () => {
+    seedCache({ links: [makeLink('party', PARTY_ID, 'KH A')] });
+
+    // Undefined results -> hidden.
+    await renderCockpit(
+      <MeetingPostCockpit
+        slug="acme"
+        orgId="org-1"
+        meetingId={MEETING_ID_A}
+        isRecorder={true}
+        orgRole="owner"
+        results={undefined}
+        postHubInput={makeHub({ canEmailFollowup: false })}
+        minutesEsignOn={true}
+        canCreateMinutesEnvelope={true}
+        canQuickShare={false}
+        onJumpToAnchor={vi.fn()}
+        onSelectTab={vi.fn()}
+        onOpenLinksSection={vi.fn()}
+      />,
+      'vi',
+    );
+    expect(container.querySelector('[data-testid="meeting-post-cockpit"]')).toBeNull();
+
+    // Tainted draft only with linked party -> renders awaiting-publish copy, NOT allDone green copy;
+    // when onAnnounce is supplied, does not mount a duplicate local live region.
+    const onAnnounce = vi.fn();
+    await renderCockpit(
+      <MeetingPostCockpit
+        slug="acme"
+        orgId="org-1"
+        meetingId={MEETING_ID_A}
+        isRecorder={true}
+        orgRole="owner"
+        results={makeResults({
+          published: null,
+          draft: {
+            id: 'draft-tainted',
+            feature: 'meetings.summary',
+            stage: 'draft',
+            summary: 'Bản nháp AI',
+            decisions: [],
+            tainted: true,
+          },
+          items: [],
+        })}
+        postHubInput={makeHub({ canEmailFollowup: false })}
+        minutesEsignOn={true}
+        canCreateMinutesEnvelope={true}
+        canQuickShare={false}
+        onJumpToAnchor={vi.fn()}
+        onSelectTab={vi.fn()}
+        onOpenLinksSection={vi.fn()}
+        onAnnounce={onAnnounce}
+      />,
+      'vi',
+    );
+    expect(container.querySelector('[data-testid="meeting-post-cockpit-summary"]')?.textContent).toContain('chưa công bố');
+    expect(container.querySelector('[data-testid="meeting-post-cockpit-live"]')).toBeNull();
+
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="meeting-post-cockpit-action-link_record"]')!);
+    });
+    expect(onAnnounce).toHaveBeenCalledTimes(1);
   });
 });

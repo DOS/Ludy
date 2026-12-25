@@ -36,7 +36,7 @@ export type MeetingPostCockpitStepId = (typeof MEETING_POST_COCKPIT_STEP_IDS)[nu
 export type MeetingPostCockpitStepStatus = 'done' | 'needs_review' | 'ready';
 
 export type MeetingPostCockpitAction =
-  | { kind: 'focus_link_record' }
+  | { kind: 'focus_link_record'; preferSuggest: boolean }
   | { kind: 'jump_anchor'; anchorId: PostMeetingHubAnchor }
   | { kind: 'select_tab'; tab: MeetingDetailTab }
   | { kind: 'open_quick_share'; tab: PostMeetingQuickShareTab };
@@ -113,7 +113,10 @@ export interface MeetingPostCockpitProgress {
 export interface MeetingPostCockpitModel {
   steps: readonly MeetingPostCockpitStep[];
   progress: MeetingPostCockpitProgress;
+  /** True only when minutes are published and every applicable step is done. */
   allDone: boolean;
+  /** True when only unpublished draft content exists so remaining steps cannot complete yet. */
+  awaitingPublish: boolean;
   isEmpty: boolean;
 }
 
@@ -121,6 +124,7 @@ export interface MeetingPostCockpitCopy {
   cardTitle: string;
   progressCounter: (completed: number, total: number) => string;
   progressSummaryAllDone: string;
+  progressSummaryAwaitingPublish: string;
   progressSummaryPending: (remaining: number) => string;
   toggleCollapse: string;
   toggleExpand: string;
@@ -164,11 +168,30 @@ export function resolveCockpitLocale(locale: string | null | undefined): Meeting
 /** Re-exported deterministic quote/envelope selectors for zero-duplication cache reads. */
 export { pickLatestQuoteSummary, pickMeetingMinutesEnvelope };
 
+const EMPTY_COCKPIT_MODEL: MeetingPostCockpitModel = {
+  steps: [],
+  progress: {
+    completed: 0,
+    total: 0,
+    needsReview: 0,
+    ready: 0,
+    percent: 0,
+  },
+  allDone: false,
+  awaitingPublish: false,
+  isEmpty: true,
+};
+
 /**
  * Deterministically evaluates up to 5 module- and RBAC-gated post-meeting checklist steps
  * from already-loaded meeting data. Never triggers LLM or network calls.
  */
 export function buildMeetingPostCockpitModel(input: MeetingPostCockpitInput): MeetingPostCockpitModel {
+  // Fail closed when results are not yet loaded or errored: never show a premature "all done" state.
+  if (!input.results) {
+    return EMPTY_COCKPIT_MODEL;
+  }
+
   const canWrite = isCockpitWritableRole(input.orgRole);
   const safeLinks = Array.isArray(input.links) ? input.links : [];
   const linked = analyzeLinkedEntities(safeLinks);
@@ -178,7 +201,17 @@ export function buildMeetingPostCockpitModel(input: MeetingPostCockpitInput): Me
   const hasCoreLink = linkedCoreCount > 0;
 
   const publishedMinutes = hasPublishedMeetingMinutes(input.results);
-  const publishedTainted = input.results?.published?.tainted === true;
+  const hasRecorderDraft = input.isRecorder && input.results.draft !== null && input.results.draft !== undefined;
+  const rawItems = Array.isArray(input.results.items) ? input.results.items : [];
+  const visibleItems = rawItems.filter((item) => input.isRecorder || item.stage === 'published');
+
+  // When a meeting has no published minutes, no recorder draft, and no visible action items yet,
+  // there is no post-meeting work to check off.
+  if (!publishedMinutes && !hasRecorderDraft && visibleItems.length === 0) {
+    return EMPTY_COCKPIT_MODEL;
+  }
+
+  const publishedTainted = input.results.published?.tainted === true;
   const hub = input.postHubInput ?? null;
 
   const steps: MeetingPostCockpitStep[] = [];
@@ -191,15 +224,13 @@ export function buildMeetingPostCockpitModel(input: MeetingPostCockpitInput): Me
       id: 'link_record',
       status: hasCoreLink ? 'done' : 'needs_review',
       readOnly: false,
-      primaryAction: { kind: 'focus_link_record' },
+      primaryAction: { kind: 'focus_link_record', preferSuggest: !hasCoreLink },
       linkedCount: linkedCoreCount,
     });
   }
 
   // Step 2: Review & assign open action items / push to Projects
   // Gated by visible action items (published for readers, draft+published for recorder).
-  const rawItems = Array.isArray(input.results?.items) ? input.results.items : [];
-  const visibleItems = rawItems.filter((item) => input.isRecorder || item.stage === 'published');
   if (visibleItems.length > 0) {
     let openActionCount = 0;
     let derivedCleanCount = 0;
@@ -368,6 +399,7 @@ export function buildMeetingPostCockpitModel(input: MeetingPostCockpitInput): Me
 
   const total = steps.length;
   const percent = total === 0 ? 0 : Math.round((completed / total) * 100);
+  const awaitingPublish = !publishedMinutes && total > 0;
 
   return {
     steps,
@@ -378,7 +410,8 @@ export function buildMeetingPostCockpitModel(input: MeetingPostCockpitInput): Me
       ready,
       percent,
     },
-    allDone: total > 0 && completed === total,
+    allDone: publishedMinutes && total > 0 && completed === total,
+    awaitingPublish,
     isEmpty: total === 0,
   };
 }
@@ -522,7 +555,8 @@ export const MEETING_POST_COCKPIT_COPY: Record<MeetingPostCockpitLocale, Meeting
   vi: {
     cardTitle: 'Bước tiếp theo sau họp',
     progressCounter: (completed, total) => `${completed}/${total} hoàn tất`,
-    progressSummaryAllDone: 'Mọi bước sau họp áp dụng đã sẵn sàng.',
+    progressSummaryAllDone: 'Đã hoàn tất mọi bước sau họp áp dụng.',
+    progressSummaryAwaitingPublish: 'Biên bản chưa công bố, hãy duyệt và công bố để mở các bước gửi đi.',
     progressSummaryPending: (remaining) =>
       remaining === 1 ? 'Còn 1 bước cần xử lý.' : `Còn ${remaining} bước cần xử lý.`,
     toggleCollapse: 'Thu gọn',
@@ -642,6 +676,7 @@ export const MEETING_POST_COCKPIT_COPY: Record<MeetingPostCockpitLocale, Meeting
     cardTitle: 'Post-meeting checklist',
     progressCounter: (completed, total) => `${completed}/${total} done`,
     progressSummaryAllDone: 'All applicable post-meeting steps are complete.',
+    progressSummaryAwaitingPublish: 'Minutes are still in draft; review and publish to unlock sharing and eSign steps.',
     progressSummaryPending: (remaining) =>
       remaining === 1 ? '1 step left to complete.' : `${remaining} steps left to complete.`,
     toggleCollapse: 'Collapse',

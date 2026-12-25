@@ -150,10 +150,12 @@ describe('meeting-post-cockpit pure engine (#12685)', () => {
     );
     const stepUnlinked = unlinked.steps.find((s) => s.id === 'link_record');
     expect(stepUnlinked?.status).toBe('needs_review');
-    expect(stepUnlinked?.primaryAction).toEqual({ kind: 'focus_link_record' });
+    expect(stepUnlinked?.primaryAction).toEqual({ kind: 'focus_link_record', preferSuggest: true });
 
     const withParty = buildMeetingPostCockpitModel(baseInput({ links: [makeLink('party', PARTY_ID, 'Minh Châu')] }));
-    expect(withParty.steps.find((s) => s.id === 'link_record')?.status).toBe('done');
+    const stepLinked = withParty.steps.find((s) => s.id === 'link_record');
+    expect(stepLinked?.status).toBe('done');
+    expect(stepLinked?.primaryAction).toEqual({ kind: 'focus_link_record', preferSuggest: false });
 
     const withProjectOnly = buildMeetingPostCockpitModel(
       baseInput({
@@ -550,7 +552,64 @@ describe('meeting-post-cockpit pure engine (#12685)', () => {
       percent: 100,
     });
     expect(allDoneModel.allDone).toBe(true);
+    expect(allDoneModel.awaitingPublish).toBe(false);
     expect(allDoneModel.isEmpty).toBe(false);
+  });
+
+  it('never reports allDone when results are undefined, empty, or contain only an unpublished tainted draft', () => {
+    // 1. Undefined / null results -> empty model even when a record is linked.
+    const undefinedRes = buildMeetingPostCockpitModel(
+      baseInput({
+        links: [makeLink('party', PARTY_ID, 'KH A')],
+        results: undefined,
+      }),
+    );
+    expect(undefinedRes.isEmpty).toBe(true);
+    expect(undefinedRes.allDone).toBe(false);
+
+    // 2. Empty results (no published minutes, no draft, no items) -> empty model.
+    const emptyRes = buildMeetingPostCockpitModel(
+      baseInput({
+        links: [makeLink('party', PARTY_ID, 'KH A')],
+        results: makeResults({ published: null, draft: null, items: [] }),
+        postHubInput: makeHub({ canEmailFollowup: false }),
+        canQuickShare: false,
+      }),
+    );
+    expect(emptyRes.isEmpty).toBe(true);
+    expect(emptyRes.allDone).toBe(false);
+
+    // 3. Unpublished tainted AI draft only with a linked contact -> awaitingPublish=true, allDone=false.
+    const taintedDraftOnly = buildMeetingPostCockpitModel(
+      baseInput({
+        links: [makeLink('party', PARTY_ID, 'KH A')],
+        results: makeResults({
+          published: null,
+          draft: {
+            id: 'draft-1',
+            feature: 'meetings.summary',
+            stage: 'draft',
+            summary: 'Bản nháp AI chưa rà soát',
+            decisions: [],
+            tainted: true,
+          },
+          items: [],
+          transcriptUnread: 3,
+        }),
+        postHubInput: makeHub({ canEmailFollowup: false }),
+        canQuickShare: false,
+      }),
+    );
+    expect(taintedDraftOnly.isEmpty).toBe(false);
+    expect(taintedDraftOnly.progress).toEqual({
+      completed: 1,
+      total: 1,
+      needsReview: 0,
+      ready: 0,
+      percent: 100,
+    });
+    expect(taintedDraftOnly.allDone).toBe(false);
+    expect(taintedDraftOnly.awaitingPublish).toBe(true);
   });
 
   it('focuses smart-suggest strip or links section while respecting prefers-reduced-motion', async () => {
@@ -615,6 +674,7 @@ describe('meeting-post-cockpit pure engine (#12685)', () => {
     const viCopy = getMeetingPostCockpitCopy('vi');
     const enCopy = getMeetingPostCockpitCopy('en');
     expect(viCopy.cardTitle).toBe('Bước tiếp theo sau họp');
+    expect(viCopy.progressSummaryAllDone).toBe('Đã hoàn tất mọi bước sau họp áp dụng.');
     expect(enCopy.cardTitle).toBe('Post-meeting checklist');
 
     const here = dirname(fileURLToPath(import.meta.url));

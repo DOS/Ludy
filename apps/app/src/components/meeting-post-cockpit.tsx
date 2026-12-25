@@ -260,13 +260,16 @@ export function MeetingPostCockpit({
   }
 
   const announce = (message: string) => {
+    if (onAnnounce) {
+      onAnnounce(message);
+      return;
+    }
     setAnnouncementState({ scopeKey, message });
-    onAnnounce?.(message);
   };
 
   const runAction = (action: MeetingPostCockpitAction) => {
     if (action.kind === 'focus_link_record') {
-      if (focusMeetingSmartSuggestStrip()) {
+      if (action.preferSuggest && focusMeetingSmartSuggestStrip()) {
         announce(copy.jumpAnnouncement('suggest'));
         return;
       }
@@ -310,6 +313,11 @@ export function MeetingPostCockpit({
   };
 
   const remainingCount = model.progress.total - model.progress.completed;
+  const summaryText = model.allDone
+    ? copy.progressSummaryAllDone
+    : remainingCount > 0
+      ? copy.progressSummaryPending(remainingCount)
+      : copy.progressSummaryAwaitingPublish;
 
   return (
     <section
@@ -318,9 +326,11 @@ export function MeetingPostCockpit({
       data-testid="meeting-post-cockpit"
       data-open={isOpen ? 'true' : 'false'}
     >
-      <div role="status" aria-live="polite" className="sr-only" data-testid="meeting-post-cockpit-live">
-        {visibleAnnouncement}
-      </div>
+      {!onAnnounce && (
+        <div role="status" aria-live="polite" className="sr-only" data-testid="meeting-post-cockpit-live">
+          {visibleAnnouncement}
+        </div>
+      )}
 
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -335,7 +345,7 @@ export function MeetingPostCockpit({
             {copy.progressCounter(model.progress.completed, model.progress.total)}
           </Badge>
           <span className="text-xs text-muted-foreground" data-testid="meeting-post-cockpit-summary">
-            {model.allDone ? copy.progressSummaryAllDone : copy.progressSummaryPending(remainingCount)}
+            {summaryText}
           </span>
         </div>
 

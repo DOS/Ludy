@@ -1929,24 +1929,26 @@ export function MeetingDetailPage() {
                 suggestDismissed={contextSuggestDismissed}
                 onDismissSuggest={() => setContextSuggestDismissed(true)}
               />
-              <MeetingPostCockpit
-                key={`post-cockpit-${slug}-${id}`}
-                slug={slug}
-                meetingId={meeting.id}
-                isRecorder={meeting.isRecorder}
-                orgRole={orgQuery.data?.role}
-                orgId={orgQuery.data?.orgId ?? ''}
-                results={resultsData}
-                postHubInput={postHubInput}
-                minutesEsignOn={minutesEsignOn}
-                canCreateMinutesEnvelope={canCreateMeetingMinutesEnvelope(orgQuery.data?.role, meeting.isRecorder)}
-                canQuickShare={canQuickShare}
-                onJumpToAnchor={handleHubJumpToAnchor}
-                onSelectTab={handleCockpitSelectTab}
-                onOpenLinksSection={handleOpenLinksSection}
-                onAnnounce={setCockpitLiveAnnouncement}
-                {...(canQuickShare ? { onOpenQuickShare: handleOpenQuickShare } : {})}
-              />
+              {resultsData && (
+                <MeetingPostCockpit
+                  key={`post-cockpit-${slug}-${id}`}
+                  slug={slug}
+                  meetingId={meeting.id}
+                  isRecorder={meeting.isRecorder}
+                  orgRole={orgQuery.data?.role}
+                  orgId={orgQuery.data?.orgId ?? ''}
+                  results={resultsData}
+                  postHubInput={postHubInput}
+                  minutesEsignOn={minutesEsignOn}
+                  canCreateMinutesEnvelope={canCreateMeetingMinutesEnvelope(orgQuery.data?.role, meeting.isRecorder)}
+                  canQuickShare={canQuickShare}
+                  onJumpToAnchor={handleHubJumpToAnchor}
+                  onSelectTab={handleCockpitSelectTab}
+                  onOpenLinksSection={handleOpenLinksSection}
+                  onAnnounce={setCockpitLiveAnnouncement}
+                  {...(canQuickShare ? { onOpenQuickShare: handleOpenQuickShare } : {})}
+                />
+              )}
             </>
           )}
 
