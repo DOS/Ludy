@@ -1897,6 +1897,7 @@ export interface HrAttendanceWorkbenchBriefSourceData {
       hours: string;
       capRisk: boolean;
       capNearRisk: boolean;
+      exceedsDailyCombined12h: boolean;
       exceedsMonthly40h: boolean;
       exceedsAnnualCap: boolean;
       annualCapHours: number | null;
@@ -2121,6 +2122,9 @@ export const attendanceExceptionWorkbenchBriefRead = defineQuery({
       hours: item.hours ?? '0',
       capRisk: locale.isGlobal ? false : item.capRisk,
       capNearRisk: locale.isGlobal ? false : item.capNearRisk,
+      exceedsDailyCombined12h: locale.isGlobal
+        ? false
+        : (item.capRiskDetail?.exceedsDailyCombined12h ?? false),
       exceedsMonthly40h: locale.isGlobal ? false : (item.capRiskDetail?.exceedsMonthly40h ?? false),
       exceedsAnnualCap: locale.isGlobal ? false : (item.capRiskDetail?.exceedsAnnualCap ?? false),
       annualCapHours: locale.isGlobal ? null : (item.capRiskDetail?.annualCapHours ?? null),
@@ -2228,17 +2232,28 @@ export const attendanceExceptionWorkbenchBriefAudit = defineCommand({
 });
 
 export interface AttendanceWorkbenchTodayWatchSignals {
+  currentMonth: string;
   month: string;
+  exceptionsMonth: string;
+  prePayrollMonth: string;
   exceptionsPendingCount: number;
   prePayrollUnfrozenCount: number;
   prePayrollHasBlockers: boolean;
 }
 
+function previousMonthYm(ym: string): string {
+  const [y, m] = ym.split('-').map(Number) as [number, number];
+  if (m <= 1) return `${String(y - 1).padStart(4, '0')}-12`;
+  return `${String(y).padStart(4, '0')}-${String(m - 1).padStart(2, '0')}`;
+}
+
 /**
  * Stage 45 S45-2 (#12890) content-free Vy Today watch signals for pending attendance/OT exceptions
- * and unfrozen pre-payroll timesheets. Returns integer counts and month string ONLY (zero names,
- * zero reasons, zero vault unseals, zero N+1 loops). Respects `le_scope` for HR admins and managed
- * plus active `hr_operational` delegated departments for L1 managers.
+ * and unfrozen pre-payroll timesheets. Evaluates both the prior month (while its period is unlocked
+ * or its payroll run is open) and the current month, returning integer counts and oldest blocking
+ * month strings ONLY (zero names, zero reasons, zero vault unseals, zero N+1 loops). Respects
+ * `le_scope` for HR admins and managed plus active `hr_operational` delegated departments for L1
+ * managers.
  */
 export async function loadAttendanceWorkbenchTodayWatchSignals(
   ctx: QueryContext,
@@ -2248,19 +2263,27 @@ export async function loadAttendanceWorkbenchTodayWatchSignals(
 ): Promise<AttendanceWorkbenchTodayWatchSignals> {
   const locale = await loadTenantLocaleInfo(ctx.trx, ctx.orgId);
   const todayInOrgTz = localDateInTimeZone(now, locale.orgTimezone);
-  const month = localMonthInTimeZone(now, locale.orgTimezone);
-  const start = monthStart(month);
-  const end = monthEnd(month);
+  const currentMonth = localMonthInTimeZone(now, locale.orgTimezone);
+  const priorMonth = previousMonthYm(currentMonth);
+  const targetMonths = [priorMonth, currentMonth] as const;
+  const rangeStart = monthStart(priorMonth);
+  const rangeEnd = monthEnd(currentMonth);
   const empty: AttendanceWorkbenchTodayWatchSignals = {
-    month,
+    currentMonth,
+    month: currentMonth,
+    exceptionsMonth: currentMonth,
+    prePayrollMonth: currentMonth,
     exceptionsPendingCount: 0,
     prePayrollUnfrozenCount: 0,
     prePayrollHasBlockers: false,
   };
 
   if (mode === 'hr_admin') {
-    const kioskStartUtc = shiftDateDays(start, -1);
-    const kioskEndUtc = shiftDateDays(end, 2);
+    const kioskStartUtc = shiftDateDays(rangeStart, -1);
+    const kioskEndUtc = shiftDateDays(rangeEnd, 2);
+    const attMonthExpr = sql<string>`pg_catalog.to_char(al.work_date, 'YYYY-MM')`;
+    const kioskMonthExpr = sql<string>`pg_catalog.to_char(kop.device_recorded_at AT TIME ZONE ${locale.orgTimezone}, 'YYYY-MM')`;
+    const corrMonthExpr = sql<string>`pg_catalog.to_char(c.attendance_date, 'YYYY-MM')`;
 
     const [
       attLogRows,
@@ -2269,7 +2292,7 @@ export async function loadAttendanceWorkbenchTodayWatchSignals(
       otRows,
       periodRows,
       confirmationRows,
-      openPayrollRows,
+      payrollRows,
     ] = await Promise.all([
       ctx.trx
         .selectFrom('ludy_hr.attendance_log as al')
@@ -2277,6 +2300,7 @@ export async function loadAttendanceWorkbenchTodayWatchSignals(
           join.onRef('e.org_id', '=', 'al.org_id').onRef('e.id', '=', 'al.employee_id'),
         )
         .select([
+          attMonthExpr.as('month'),
           'al.legal_entity_id',
           sql<number>`pg_catalog.count(*) FILTER (WHERE al.work_date < ${todayInOrgTz}::date AND (al.status = 'missing_checkout' OR (al.checked_in_at IS NOT NULL AND al.checked_out_at IS NULL)))::int`.as(
             'missing_checkout',
@@ -2286,11 +2310,11 @@ export async function loadAttendanceWorkbenchTodayWatchSignals(
           ),
         ])
         .where('al.org_id', '=', ctx.orgId)
-        .where('al.work_date', '>=', start)
-        .where('al.work_date', '<=', end)
+        .where('al.work_date', '>=', rangeStart)
+        .where('al.work_date', '<=', rangeEnd)
         .where('e.erased_at', 'is', null)
         .where(legalEntityScopeSql('al.legal_entity_id'))
-        .groupBy('al.legal_entity_id')
+        .groupBy([attMonthExpr, 'al.legal_entity_id'])
         .execute(),
       ctx.trx
         .selectFrom('ludy_hr.kiosk_offline_punch as kop')
@@ -2298,6 +2322,7 @@ export async function loadAttendanceWorkbenchTodayWatchSignals(
           join.onRef('e.org_id', '=', 'kop.org_id').onRef('e.id', '=', 'kop.employee_id'),
         )
         .select([
+          kioskMonthExpr.as('month'),
           'kop.legal_entity_id',
           sql<number>`pg_catalog.count(*)::int`.as('pending_kiosk'),
         ])
@@ -2306,11 +2331,11 @@ export async function loadAttendanceWorkbenchTodayWatchSignals(
         .where('kop.device_recorded_at', '>=', kioskStartUtc)
         .where('kop.device_recorded_at', '<=', kioskEndUtc)
         .where(
-          sql<boolean>`pg_catalog.to_char(kop.device_recorded_at AT TIME ZONE ${locale.orgTimezone}, 'YYYY-MM') = ${month}`,
+          sql<boolean>`pg_catalog.to_char(kop.device_recorded_at AT TIME ZONE ${locale.orgTimezone}, 'YYYY-MM') IN (${priorMonth}, ${currentMonth})`,
         )
         .where('e.erased_at', 'is', null)
         .where(legalEntityScopeSql('kop.legal_entity_id'))
-        .groupBy('kop.legal_entity_id')
+        .groupBy([kioskMonthExpr, 'kop.legal_entity_id'])
         .execute(),
       ctx.trx
         .selectFrom('ludy_hr.attendance_correction_request as c')
@@ -2318,16 +2343,17 @@ export async function loadAttendanceWorkbenchTodayWatchSignals(
           join.onRef('e.org_id', '=', 'c.org_id').onRef('e.id', '=', 'c.employee_id'),
         )
         .select([
+          corrMonthExpr.as('month'),
           'c.legal_entity_id',
           sql<number>`pg_catalog.count(*)::int`.as('pending_corrections'),
         ])
         .where('c.org_id', '=', ctx.orgId)
-        .where('c.attendance_date', '>=', start)
-        .where('c.attendance_date', '<=', end)
+        .where('c.attendance_date', '>=', rangeStart)
+        .where('c.attendance_date', '<=', rangeEnd)
         .where('c.status', 'in', [...PENDING_CORRECTION_STATUSES])
         .where('e.erased_at', 'is', null)
         .where(legalEntityScopeSql('c.legal_entity_id'))
-        .groupBy('c.legal_entity_id')
+        .groupBy([corrMonthExpr, 'c.legal_entity_id'])
         .execute(),
       ctx.trx
         .selectFrom('ludy_hr.overtime_request as ot')
@@ -2335,21 +2361,22 @@ export async function loadAttendanceWorkbenchTodayWatchSignals(
           join.onRef('e.org_id', '=', 'ot.org_id').onRef('e.id', '=', 'ot.employee_id'),
         )
         .select([
+          'ot.month',
           'ot.legal_entity_id',
           sql<number>`pg_catalog.count(*)::int`.as('pending_ot'),
         ])
         .where('ot.org_id', '=', ctx.orgId)
-        .where('ot.month', '=', month)
+        .where('ot.month', 'in', [...targetMonths])
         .where('ot.status', 'in', [...PENDING_OT_STATUSES])
         .where('e.erased_at', 'is', null)
         .where(legalEntityScopeSql('ot.legal_entity_id'))
-        .groupBy('ot.legal_entity_id')
+        .groupBy(['ot.month', 'ot.legal_entity_id'])
         .execute(),
       ctx.trx
         .selectFrom('ludy_hr.timesheet_period')
-        .select(['legal_entity_id', 'status'])
+        .select(['month', 'legal_entity_id', 'status'])
         .where('org_id', '=', ctx.orgId)
-        .where('month', '=', month)
+        .where('month', 'in', [...targetMonths])
         .where(legalEntityScopeSql('legal_entity_id'))
         .execute(),
       ctx.trx
@@ -2361,6 +2388,7 @@ export async function loadAttendanceWorkbenchTodayWatchSignals(
           join.onRef('e.org_id', '=', 'tc.org_id').onRef('e.id', '=', 'tc.employee_id'),
         )
         .select([
+          'tp.month',
           'tp.legal_entity_id',
           sql<number>`pg_catalog.count(*) FILTER (WHERE tc.status = 'disputed')::int`.as('disputed'),
           sql<number>`pg_catalog.count(*) FILTER (WHERE tc.status = 'pending')::int`.as('unconfirmed'),
@@ -2369,93 +2397,153 @@ export async function loadAttendanceWorkbenchTodayWatchSignals(
           ),
         ])
         .where('tc.org_id', '=', ctx.orgId)
-        .where('tp.month', '=', month)
+        .where('tp.month', 'in', [...targetMonths])
         .where(legalEntityScopeSql('tp.legal_entity_id'))
-        .groupBy('tp.legal_entity_id')
+        .groupBy(['tp.month', 'tp.legal_entity_id'])
         .execute(),
       ctx.trx
         .selectFrom('ludy_hr.payroll_run')
-        .select(['legal_entity_id'])
+        .select(['month', 'legal_entity_id', 'status'])
         .distinct()
         .where('org_id', '=', ctx.orgId)
-        .where('month', '=', month)
-        .where('status', 'in', ['draft', 'calculated'])
+        .where('month', 'in', [...targetMonths])
+        .where('status', 'in', ['draft', 'calculated', ...FINALIZED_PAYROLL_STATUSES])
         .where(legalEntityScopeSql('legal_entity_id'))
         .execute(),
     ]);
 
-    const missingByLe = new Map<string, number>();
-    const geofenceByLe = new Map<string, number>();
+    const keyOf = (m: string, leId: string): string => `${m}:${leId}`;
+    const missingByKey = new Map<string, number>();
+    const geofenceByKey = new Map<string, number>();
     for (const r of attLogRows) {
-      missingByLe.set(r.legal_entity_id, Number(r.missing_checkout ?? 0));
-      geofenceByLe.set(r.legal_entity_id, Number(r.geofence_anomaly ?? 0));
+      const k = keyOf(r.month, r.legal_entity_id);
+      missingByKey.set(k, Number(r.missing_checkout ?? 0));
+      geofenceByKey.set(k, Number(r.geofence_anomaly ?? 0));
     }
-    const kioskByLe = new Map<string, number>();
-    for (const r of kioskRows) kioskByLe.set(r.legal_entity_id, Number(r.pending_kiosk ?? 0));
-    const corrByLe = new Map<string, number>();
-    for (const r of corrRows) corrByLe.set(r.legal_entity_id, Number(r.pending_corrections ?? 0));
-    const otByLe = new Map<string, number>();
-    for (const r of otRows) otByLe.set(r.legal_entity_id, Number(r.pending_ot ?? 0));
-    const periodStatusByLe = new Map<string, string>();
-    for (const r of periodRows) periodStatusByLe.set(r.legal_entity_id, r.status);
-    const disputedByLe = new Map<string, number>();
-    const unconfirmedByLe = new Map<string, number>();
-    const snapshotMissingByLe = new Map<string, number>();
+    const kioskByKey = new Map<string, number>();
+    for (const r of kioskRows) {
+      kioskByKey.set(keyOf(r.month, r.legal_entity_id), Number(r.pending_kiosk ?? 0));
+    }
+    const corrByKey = new Map<string, number>();
+    for (const r of corrRows) {
+      corrByKey.set(keyOf(r.month, r.legal_entity_id), Number(r.pending_corrections ?? 0));
+    }
+    const otByKey = new Map<string, number>();
+    for (const r of otRows) {
+      otByKey.set(keyOf(r.month, r.legal_entity_id), Number(r.pending_ot ?? 0));
+    }
+    const periodStatusByKey = new Map<string, string>();
+    for (const r of periodRows) {
+      periodStatusByKey.set(keyOf(r.month, r.legal_entity_id), r.status);
+    }
+    const disputedByKey = new Map<string, number>();
+    const unconfirmedByKey = new Map<string, number>();
+    const snapshotMissingByKey = new Map<string, number>();
     for (const r of confirmationRows) {
-      disputedByLe.set(r.legal_entity_id, Number(r.disputed ?? 0));
-      unconfirmedByLe.set(r.legal_entity_id, Number(r.unconfirmed ?? 0));
-      snapshotMissingByLe.set(r.legal_entity_id, Number(r.active_missing_checkout ?? 0));
+      const k = keyOf(r.month, r.legal_entity_id);
+      disputedByKey.set(k, Number(r.disputed ?? 0));
+      unconfirmedByKey.set(k, Number(r.unconfirmed ?? 0));
+      snapshotMissingByKey.set(k, Number(r.active_missing_checkout ?? 0));
     }
-    const openPayrollLes = new Set(openPayrollRows.map((r) => r.legal_entity_id));
+    const openPayrollKeys = new Set<string>();
+    const finalizedPayrollKeys = new Set<string>();
+    for (const r of payrollRows) {
+      const k = keyOf(r.month, r.legal_entity_id);
+      if (r.status === 'draft' || r.status === 'calculated') {
+        openPayrollKeys.add(k);
+      } else {
+        finalizedPayrollKeys.add(k);
+      }
+    }
 
-    const allEntityIds = new Set<string>([
-      ...missingByLe.keys(),
-      ...geofenceByLe.keys(),
-      ...kioskByLe.keys(),
-      ...corrByLe.keys(),
-      ...otByLe.keys(),
-      ...periodStatusByLe.keys(),
-      ...disputedByLe.keys(),
-      ...unconfirmedByLe.keys(),
-      ...snapshotMissingByLe.keys(),
-      ...openPayrollLes,
+    const entitiesByMonth = new Map<string, Set<string>>([
+      [priorMonth, new Set<string>()],
+      [currentMonth, new Set<string>()],
     ]);
+    const addKeys = (keys: Iterable<string>): void => {
+      for (const k of keys) {
+        const sep = k.indexOf(':');
+        if (sep <= 0) continue;
+        const m = k.slice(0, sep);
+        const leId = k.slice(sep + 1);
+        entitiesByMonth.get(m)?.add(leId);
+      }
+    };
+    addKeys(missingByKey.keys());
+    addKeys(geofenceByKey.keys());
+    addKeys(kioskByKey.keys());
+    addKeys(corrByKey.keys());
+    addKeys(otByKey.keys());
+    addKeys(periodStatusByKey.keys());
+    addKeys(disputedByKey.keys());
+    addKeys(unconfirmedByKey.keys());
+    addKeys(snapshotMissingByKey.keys());
+    addKeys(openPayrollKeys);
 
     let exceptionsPendingCount = 0;
     let prePayrollUnfrozenCount = 0;
     let prePayrollHasBlockers = false;
+    let exceptionsMonth: string | null = null;
+    let prePayrollMonth: string | null = null;
 
-    for (const leId of allEntityIds) {
-      const missing = missingByLe.get(leId) ?? 0;
-      const geofence = geofenceByLe.get(leId) ?? 0;
-      const kiosk = kioskByLe.get(leId) ?? 0;
-      const corr = corrByLe.get(leId) ?? 0;
-      const ot = otByLe.get(leId) ?? 0;
-      const disputed = disputedByLe.get(leId) ?? 0;
-      const unconfirmed = unconfirmedByLe.get(leId) ?? 0;
-      const snapshotMissing = snapshotMissingByLe.get(leId) ?? 0;
+    for (const m of targetMonths) {
+      const isPrior = m === priorMonth;
+      let monthExceptions = 0;
+      let monthPrePayroll = 0;
 
-      exceptionsPendingCount += missing + geofence + kiosk + corr + ot + disputed;
+      for (const leId of entitiesByMonth.get(m) ?? []) {
+        const k = keyOf(m, leId);
+        const periodStatus = periodStatusByKey.get(k) ?? 'not_published';
+        const hasOpenPayroll = openPayrollKeys.has(k);
+        const hasFinalizedPayroll = finalizedPayrollKeys.has(k) && !hasOpenPayroll;
+        const hasUnfrozenPeriod = periodStatus === 'draft' || periodStatus === 'published';
 
-      const periodStatus = periodStatusByLe.get(leId) ?? 'not_published';
-      if (periodStatus === 'locked') continue;
+        // Prior month stays active while its timesheet period is unlocked (draft/published) or its
+        // payroll run is still open (draft/calculated); once locked or finalized, it stops counting.
+        if (isPrior && (periodStatus === 'locked' || hasFinalizedPayroll || (!hasUnfrozenPeriod && !hasOpenPayroll))) {
+          continue;
+        }
 
-      const hasUnfrozenPeriod = periodStatus === 'draft' || periodStatus === 'published';
-      const hasOpenPayroll = openPayrollLes.has(leId);
-      if (!hasUnfrozenPeriod && !hasOpenPayroll && disputed === 0) continue;
+        const missing = missingByKey.get(k) ?? 0;
+        const geofence = geofenceByKey.get(k) ?? 0;
+        const kiosk = kioskByKey.get(k) ?? 0;
+        const corr = corrByKey.get(k) ?? 0;
+        const ot = otByKey.get(k) ?? 0;
+        const disputed = disputedByKey.get(k) ?? 0;
+        const unconfirmed = unconfirmedByKey.get(k) ?? 0;
+        const snapshotMissing = snapshotMissingByKey.get(k) ?? 0;
 
-      const entityBlockers =
-        Math.max(missing, snapshotMissing) + geofence + kiosk + corr + ot + disputed + unconfirmed;
-      if (entityBlockers > 0) {
-        prePayrollUnfrozenCount += entityBlockers;
-        prePayrollHasBlockers = true;
-      } else {
-        prePayrollUnfrozenCount += 1;
+        monthExceptions += missing + geofence + kiosk + corr + ot + disputed;
+
+        if (periodStatus === 'locked' || hasFinalizedPayroll) continue;
+        if (!hasUnfrozenPeriod && !hasOpenPayroll && disputed === 0) continue;
+
+        const entityBlockers =
+          Math.max(missing, snapshotMissing) + geofence + kiosk + corr + ot + disputed + unconfirmed;
+        if (entityBlockers > 0) {
+          monthPrePayroll += entityBlockers;
+          prePayrollHasBlockers = true;
+        } else {
+          monthPrePayroll += 1;
+        }
       }
+
+      if (monthExceptions > 0 && exceptionsMonth === null) exceptionsMonth = m;
+      if (monthPrePayroll > 0 && prePayrollMonth === null) prePayrollMonth = m;
+      exceptionsPendingCount += monthExceptions;
+      prePayrollUnfrozenCount += monthPrePayroll;
     }
 
+    const resolvedExceptionsMonth = exceptionsMonth ?? currentMonth;
+    const resolvedPrePayrollMonth = prePayrollMonth ?? currentMonth;
+    const oldestBlockingMonth =
+      prePayrollMonth === priorMonth || exceptionsMonth === priorMonth ? priorMonth : currentMonth;
+
     return {
-      month,
+      currentMonth,
+      month: oldestBlockingMonth,
+      exceptionsMonth: resolvedExceptionsMonth,
+      prePayrollMonth: resolvedPrePayrollMonth,
       exceptionsPendingCount,
       prePayrollUnfrozenCount,
       prePayrollHasBlockers,
@@ -2523,51 +2611,90 @@ export async function loadAttendanceWorkbenchTodayWatchSignals(
   const deptIdList = [...actionableDeptIds];
   if (deptIdList.length === 0) return empty;
 
-  const [corrAgg, otAgg, disputeAgg] = await Promise.all([
+  const corrMonthExpr = sql<string>`pg_catalog.to_char(c.attendance_date, 'YYYY-MM')`;
+  const [corrRows, otRows, disputeRows, priorOpenPeriods] = await Promise.all([
     ctx.trx
       .selectFrom('ludy_hr.attendance_correction_request as c')
-      .select(sql<number>`pg_catalog.count(*)::int`.as('total'))
+      .select([
+        corrMonthExpr.as('month'),
+        'c.legal_entity_id',
+        sql<number>`pg_catalog.count(*)::int`.as('total'),
+      ])
       .where('c.org_id', '=', ctx.orgId)
       .where('c.department_id', 'in', deptIdList)
-      .where('c.attendance_date', '>=', start)
-      .where('c.attendance_date', '<=', end)
+      .where('c.attendance_date', '>=', rangeStart)
+      .where('c.attendance_date', '<=', rangeEnd)
       .where('c.status', 'in', ['pending', 'pending_l1'])
       .where(sql<boolean>`NOT ludy_hr.is_self_employee(c.org_id, c.employee_id)`)
       .where(sql<boolean>`ludy_hr.attendance_correction_employee_name(c.org_id, c.id) IS NOT NULL`)
       .where(legalEntityScopeSql('c.legal_entity_id'))
-      .executeTakeFirst(),
+      .groupBy([corrMonthExpr, 'c.legal_entity_id'])
+      .execute(),
     ctx.trx
       .selectFrom('ludy_hr.overtime_request as ot')
-      .select(sql<number>`pg_catalog.count(*)::int`.as('total'))
+      .select([
+        'ot.month',
+        'ot.legal_entity_id',
+        sql<number>`pg_catalog.count(*)::int`.as('total'),
+      ])
       .where('ot.org_id', '=', ctx.orgId)
       .where('ot.department_id', 'in', deptIdList)
-      .where('ot.month', '=', month)
+      .where('ot.month', 'in', [...targetMonths])
       .where('ot.status', '=', 'pending_l1')
       .where(sql<boolean>`NOT ludy_hr.is_self_employee(ot.org_id, ot.employee_id)`)
       .where(sql<boolean>`ludy_hr.overtime_request_employee_name(ot.org_id, ot.id) IS NOT NULL`)
       .where(legalEntityScopeSql('ot.legal_entity_id'))
-      .executeTakeFirst(),
+      .groupBy(['ot.month', 'ot.legal_entity_id'])
+      .execute(),
     ctx.trx
       .selectFrom('ludy_hr.timesheet_confirmation as tc')
       .innerJoin('ludy_hr.timesheet_period as tp', (join) =>
         join.onRef('tp.org_id', '=', 'tc.org_id').onRef('tp.id', '=', 'tc.period_id'),
       )
-      .select(sql<number>`pg_catalog.count(*)::int`.as('total'))
+      .select([
+        'tp.month',
+        'tp.legal_entity_id',
+        sql<number>`pg_catalog.count(*)::int`.as('total'),
+      ])
       .where('tc.org_id', '=', ctx.orgId)
-      .where('tp.month', '=', month)
+      .where('tp.month', 'in', [...targetMonths])
       .where('tp.status', '=', 'published')
       .where('tc.department_id', 'in', deptIdList)
       .where('tc.status', '=', 'disputed')
       .where(sql<boolean>`NOT ludy_hr.is_self_employee(tc.org_id, tc.employee_id)`)
       .where(legalEntityScopeSql('tp.legal_entity_id'))
-      .executeTakeFirst(),
+      .groupBy(['tp.month', 'tp.legal_entity_id'])
+      .execute(),
+    ctx.trx
+      .selectFrom('ludy_hr.timesheet_period')
+      .select(['legal_entity_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('month', '=', priorMonth)
+      .where('status', 'in', ['draft', 'published'])
+      .where(legalEntityScopeSql('legal_entity_id'))
+      .execute(),
   ]);
 
-  const exceptionsPendingCount =
-    Number(corrAgg?.total ?? 0) + Number(otAgg?.total ?? 0) + Number(disputeAgg?.total ?? 0);
+  const priorOpenLes = new Set(priorOpenPeriods.map((r) => r.legal_entity_id));
+  let priorCount = 0;
+  let currentCount = 0;
+  for (const r of [...corrRows, ...otRows, ...disputeRows]) {
+    const n = Number(r.total ?? 0);
+    if (r.month === priorMonth) {
+      if (priorOpenLes.has(r.legal_entity_id)) priorCount += n;
+    } else if (r.month === currentMonth) {
+      currentCount += n;
+    }
+  }
+
+  const exceptionsPendingCount = priorCount + currentCount;
+  const resolvedMonth = priorCount > 0 ? priorMonth : currentMonth;
 
   return {
-    month,
+    currentMonth,
+    month: resolvedMonth,
+    exceptionsMonth: resolvedMonth,
+    prePayrollMonth: currentMonth,
     exceptionsPendingCount,
     prePayrollUnfrozenCount: 0,
     prePayrollHasBlockers: false,

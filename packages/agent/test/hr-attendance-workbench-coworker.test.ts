@@ -132,6 +132,7 @@ describe('Ly attendance workbench checks and brief (hr.attendance_workbench_brie
           hours: '4.5',
           capRisk: false,
           capNearRisk: false,
+          exceedsDailyCombined12h: false,
           exceedsMonthly40h: false,
           exceedsAnnualCap: false,
           annualCapHours: 200,
@@ -144,6 +145,7 @@ describe('Ly attendance workbench checks and brief (hr.attendance_workbench_brie
           hours: '6',
           capRisk: true,
           capNearRisk: false,
+          exceedsDailyCombined12h: false,
           exceedsMonthly40h: true,
           exceedsAnnualCap: false,
           annualCapHours: 200,
@@ -209,6 +211,7 @@ describe('Ly attendance workbench checks and brief (hr.attendance_workbench_brie
           hours: '12',
           capRisk: false,
           capNearRisk: false,
+          exceedsDailyCombined12h: false,
           exceedsMonthly40h: false,
           exceedsAnnualCap: false,
           annualCapHours: null,
@@ -311,6 +314,7 @@ describe('Ly attendance workbench checks and brief (hr.attendance_workbench_brie
               hours: '6',
               capRisk: true,
               capNearRisk: false,
+              exceedsDailyCombined12h: false,
               exceedsMonthly40h: true,
               exceedsAnnualCap: false,
               annualCapHours: 200,
@@ -424,6 +428,7 @@ describe('Ly attendance workbench checks and brief (hr.attendance_workbench_brie
           hours: '4',
           capRisk: false,
           capNearRisk: false,
+          exceedsDailyCombined12h: false,
           exceedsMonthly40h: false,
           exceedsAnnualCap: false,
           annualCapHours: null,
@@ -514,5 +519,157 @@ describe('Ly attendance workbench checks and brief (hr.attendance_workbench_brie
     const viaReader = await reader.hrAttendanceWorkbenchBrief({ language: 'en', source });
     expect(viaReader.usedAi).toBe(true);
     expect(viaReader.ai).toEqual({ ok: true, reason: 'ok' });
+
+    // Natural L1 approval phrasing is accepted (not falsely flagged as an unauthorized alias),
+    // while non-L1 aliases like L2 remain refused.
+    const l1Accepted = await askAttendanceWorkbenchBrief(
+      { language: 'en', source },
+      {
+        generate: says(
+          'For 2026-04, 2 blockers remain open and E1 is waiting for L1 approval on 4h overtime.',
+          ['E1 has 1 missing check-out on 2026-04-08 and pending_l1 overtime on 2026-04-11.'],
+          ['Complete L1 approval for E1 in D1 before timesheet lock.'],
+        ),
+      },
+    );
+    expect(l1Accepted.usedAi).toBe(true);
+    expect(l1Accepted.ai).toEqual({ ok: true, reason: 'ok' });
+    expect(l1Accepted.summary).toContain('L1');
+
+    const l2Refused = await askAttendanceWorkbenchBrief(
+      { language: 'en', source },
+      {
+        generate: says(
+          'For 2026-04, E1 is waiting for L2 escalation in D1.',
+          ['E1 has 1 missing check-out on 2026-04-08.'],
+          ['Review E1 request.'],
+        ),
+      },
+    );
+    expect(l2Refused.usedAi).toBe(false);
+    expect(l2Refused.ai).toEqual({ ok: false, reason: 'refused' });
+  });
+
+  it('reports daily 12h combined cap breaches accurately without falsely citing 40h/month or 200h/year', async () => {
+    const source = cleanVnSource({
+      timesheetStatus: 'published',
+      pendingOvertimes: [
+        {
+          employeeAlias: 'E1',
+          departmentAlias: 'D1',
+          workDate: '2026-04-12',
+          status: 'pending_final',
+          hours: '5',
+          capRisk: true,
+          capNearRisk: false,
+          exceedsDailyCombined12h: true,
+          exceedsMonthly40h: false,
+          exceedsAnnualCap: false,
+          annualCapHours: 200,
+        },
+      ],
+      totalCounts: {
+        missingCheckout: 0,
+        geofenceKioskAnomaly: 0,
+        attendanceCorrection: 0,
+        pendingOvertime: 1,
+        overtimeCapBreach: 1,
+        overtimeCapNear: 0,
+        timesheetDispute: 0,
+        unconfirmedTimesheet: 0,
+        blockerCount: 1,
+      },
+    });
+
+    const checks = evaluateAttendanceWorkbenchChecks(source);
+    const otCheck = checks.find((c) => c.code === 'attendance_ot_pending_or_cap_risk')!;
+    expect(otCheck.severity).toBe('block');
+    expect(otCheck.summaryVi).toContain('12h/ngày');
+    expect(otCheck.summaryVi).not.toContain('40h/tháng');
+    expect(otCheck.summaryVi).not.toContain('200h/năm');
+    expect(otCheck.summaryEn).toContain('12h/day');
+    expect(otCheck.summaryEn).not.toContain('40h/month');
+    expect(otCheck.summaryEn).not.toContain('200h/year');
+
+    // Grounded AI output referencing the 12h daily cap is accepted on VN orgs.
+    const aiDaily = await askAttendanceWorkbenchBrief(
+      { language: 'en', source },
+      {
+        generate: says(
+          'For 2026-04, 1 overtime request for E1 of 5h on 2026-04-12 breaches the 12h daily Art. 107 cap.',
+          ['E1 in D1 has 1 cap-breaching overtime request exceeding 12h combined daily hours.'],
+          ['Review the 5h overtime request for E1 individually before locking 2026-04.'],
+        ),
+      },
+    );
+    expect(aiDaily.usedAi).toBe(true);
+    expect(aiDaily.ai).toEqual({ ok: true, reason: 'ok' });
+
+    // Global org prompt guard rejects exceedsDailyCombined12h: true as a VN Art. 107 leak.
+    expect(() =>
+      buildAttendanceWorkbenchBriefPrompt({
+        language: 'en',
+        source: cleanGlobalSource({
+          pendingOvertimes: [
+            {
+              employeeAlias: 'E1',
+              departmentAlias: 'D1',
+              workDate: '2026-04-12',
+              status: 'pending_final',
+              hours: '5',
+              capRisk: false,
+              capNearRisk: false,
+              exceedsDailyCombined12h: true,
+              exceedsMonthly40h: false,
+              exceedsAnnualCap: false,
+              annualCapHours: null,
+            },
+          ],
+        }),
+      }),
+    ).toThrow(PayrollPromptLeakError);
+  });
+
+  it('distinguishes unpublished/draft timesheets for current month vs past month in Check 4', () => {
+    const currentUnpublished = cleanVnSource({
+      month: '2026-04',
+      asOfDate: '2026-04-20',
+      timesheetStatus: 'not_published',
+      payrollRunStatus: 'none',
+      canLockTimesheet: false,
+    });
+    const curChecks = evaluateAttendanceWorkbenchChecks(currentUnpublished);
+    const curCheck4 = curChecks.find(
+      (c) => c.code === 'attendance_timesheet_dispute_blocking_payroll',
+    )!;
+    expect(curCheck4.severity).toBe('info');
+    expect(curCheck4.summaryEn).toContain('not published yet');
+    expect(curCheck4.summaryEn).not.toContain('clear for payroll');
+    expect(curCheck4.summaryVi).toContain('chưa phát hành');
+    const curFallback = buildDeterministicAttendanceWorkbenchBrief(
+      { language: 'en', source: currentUnpublished },
+      curChecks,
+    );
+    expect(curFallback.highlights[0]).toContain('not published yet');
+
+    const pastDraft = cleanVnSource({
+      month: '2026-04',
+      asOfDate: '2026-05-02',
+      timesheetStatus: 'draft',
+      payrollRunStatus: 'none',
+      canLockTimesheet: false,
+    });
+    const pastChecks = evaluateAttendanceWorkbenchChecks(pastDraft);
+    const pastCheck4 = pastChecks.find(
+      (c) => c.code === 'attendance_timesheet_dispute_blocking_payroll',
+    )!;
+    expect(pastCheck4.severity).toBe('warn');
+    expect(pastCheck4.count).toBe(1);
+    expect(pastCheck4.summaryEn).toContain('publish the timesheet');
+    const pastFallback = buildDeterministicAttendanceWorkbenchBrief(
+      { language: 'en', source: pastDraft },
+      pastChecks,
+    );
+    expect(pastFallback.nextActions.some((a) => a.includes('Publish the timesheet'))).toBe(true);
   });
 });

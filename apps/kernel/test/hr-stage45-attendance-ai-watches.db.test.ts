@@ -90,7 +90,7 @@ const VN_ART107_RE = /art\.?\s*107|điều\s*107|BLLĐ|200h\/300h|200\/300|BHXH|
 const FRAMING_RE = /hỏi\s+ly|ask\s+ly|trợ\s+lý\s+ly|chatbot|assistant\s+drawer/iu;
 
 const RAW_CCCD = '999000004521';
-const RAW_TAX = '8012344521';
+const RAW_TAX = '8012344501';
 const RAW_BHXH = '7920124521';
 const RAW_BANK = '19038888452101';
 
@@ -683,7 +683,24 @@ suite('HR Stage 45 S45-2 Ly attendance workbench checks, metered brief & 2 Vy wa
     expect(watchesJson).not.toContain('Quen cham cong');
     expect(watchesJson).not.toMatch(FRAMING_RE);
 
-    // Locking the timesheet clears `hr-attendance-pre-payroll-unfrozen`
+    // Prior-month rollover: on 2026-05-02 while 2026-04 is still published (unlocked), both watches
+    // still fire for 2026-04 and include &month=2026-04 in their deep-link href.
+    const rolloverWatches = await o.watches(o.admin, '2026-05-02T09:00:00Z');
+    expect(rolloverWatches.map((w) => w.id).sort()).toEqual(WATCH_IDS);
+    const rolloverExc = rolloverWatches.find((w) => w.id === 'hr-attendance-exceptions-pending')!;
+    const rolloverFreeze = rolloverWatches.find(
+      (w) => w.id === 'hr-attendance-pre-payroll-unfrozen',
+    )!;
+    expect(rolloverExc.href).toBe('/hr/attendance?view=exceptions&month=2026-04');
+    expect(rolloverExc.count).toBeGreaterThanOrEqual(6);
+    expect(rolloverFreeze.href).toBe('/hr/attendance?view=exceptions&focus=freeze&month=2026-04');
+    expect(rolloverFreeze.title).toEqual({
+      key: 'hr.attendancePrePayrollUnfrozen',
+      params: { count: rolloverFreeze.count, month: '2026-04' },
+    });
+
+    // Locking the timesheet clears `hr-attendance-pre-payroll-unfrozen` in 2026-04
+    // and clears both rollover watches on 2026-05-02.
     await adminPool.query(
       `UPDATE ludy_hr.timesheet_period SET status = 'locked', locked_at = now()
         WHERE org_id = $1 AND legal_entity_id = $2 AND month = '2026-04'`,
@@ -691,6 +708,7 @@ suite('HR Stage 45 S45-2 Ly attendance workbench checks, metered brief & 2 Vy wa
     );
     const afterLockWatches = await o.watches(o.admin, '2026-04-20T09:00:00Z');
     expect(afterLockWatches.some((w) => w.id === 'hr-attendance-pre-payroll-unfrozen')).toBe(false);
+    expect(await o.watches(o.admin, '2026-05-02T09:00:00Z')).toEqual([]);
 
     // Zero vault unseals across all reads/briefs/watches
     expect(openSpy).not.toHaveBeenCalled();

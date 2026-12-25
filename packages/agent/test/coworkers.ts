@@ -13802,6 +13802,7 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
               hours: '4',
               capRisk: false,
               capNearRisk: false,
+              exceedsDailyCombined12h: false,
               exceedsMonthly40h: false,
               exceedsAnnualCap: false,
               annualCapHours: null,

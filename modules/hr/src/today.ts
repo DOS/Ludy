@@ -1250,6 +1250,10 @@ export async function hrTodayItemsForManager(
     'hr_admin',
   );
   if (attendanceWorkbenchWatches.exceptionsPendingCount > 0) {
+    const exceptionsHref =
+      attendanceWorkbenchWatches.exceptionsMonth !== attendanceWorkbenchWatches.currentMonth
+        ? `/hr/attendance?view=exceptions&month=${attendanceWorkbenchWatches.exceptionsMonth}`
+        : '/hr/attendance?view=exceptions';
     items.push({
       app: 'hr',
       kind: 'flag',
@@ -1259,21 +1263,25 @@ export async function hrTodayItemsForManager(
       }),
       count: attendanceWorkbenchWatches.exceptionsPendingCount,
       severity: 'warn',
-      href: '/hr/attendance?view=exceptions',
+      href: exceptionsHref,
     });
   }
   if (attendanceWorkbenchWatches.prePayrollUnfrozenCount > 0) {
+    const freezeHref =
+      attendanceWorkbenchWatches.prePayrollMonth !== attendanceWorkbenchWatches.currentMonth
+        ? `/hr/attendance?view=exceptions&focus=freeze&month=${attendanceWorkbenchWatches.prePayrollMonth}`
+        : '/hr/attendance?view=exceptions&focus=freeze';
     items.push({
       app: 'hr',
       kind: 'flag',
       id: 'hr-attendance-pre-payroll-unfrozen',
       title: hrTitle('attendancePrePayrollUnfrozen', {
         count: attendanceWorkbenchWatches.prePayrollUnfrozenCount,
-        month: attendanceWorkbenchWatches.month,
+        month: attendanceWorkbenchWatches.prePayrollMonth,
       }),
       count: attendanceWorkbenchWatches.prePayrollUnfrozenCount,
       severity: attendanceWorkbenchWatches.prePayrollHasBlockers ? 'block' : 'warn',
-      href: '/hr/attendance?view=exceptions&focus=freeze',
+      href: freezeHref,
     });
   }
 
@@ -1465,6 +1473,10 @@ export async function hrTodayItemsForL1Manager(
     });
   }
   if (attendanceWorkbenchWatches.exceptionsPendingCount > 0) {
+    const exceptionsHref =
+      attendanceWorkbenchWatches.exceptionsMonth !== attendanceWorkbenchWatches.currentMonth
+        ? `/hr/attendance?view=exceptions&month=${attendanceWorkbenchWatches.exceptionsMonth}`
+        : '/hr/attendance?view=exceptions';
     out.push({
       app: 'hr',
       kind: 'flag',
@@ -1474,7 +1486,7 @@ export async function hrTodayItemsForL1Manager(
       }),
       count: attendanceWorkbenchWatches.exceptionsPendingCount,
       severity: 'warn',
-      href: '/hr/attendance?view=exceptions',
+      href: exceptionsHref,
     });
   }
 

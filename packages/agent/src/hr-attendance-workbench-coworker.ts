@@ -94,6 +94,7 @@ export interface HrAttendanceWorkbenchOvertimeFact {
   hours: string;
   capRisk: boolean;
   capNearRisk: boolean;
+  exceedsDailyCombined12h: boolean;
   exceedsMonthly40h: boolean;
   exceedsAnnualCap: boolean;
   annualCapHours: number | null;
@@ -246,12 +247,13 @@ export function evaluateAttendanceWorkbenchChecks(
     const kioskCount = source.anomalies.filter((r) => r.anomalyKind === 'kiosk_offline_pending').length;
     const geofenceCount = source.anomalies.filter((r) => r.anomalyKind === 'geofence_outside').length;
     const aliasSuffix = anomalyAliases.length > 0 ? ` (${anomalyAliases.join(', ')})` : '';
+    const breakdownComplete = source.anomalies.length === anomalyCount;
     const detailVi =
-      kioskCount > 0 || geofenceCount > 0
+      breakdownComplete && (kioskCount > 0 || geofenceCount > 0)
         ? ` (ngoài vùng: ${geofenceCount}, kiosk ngoại tuyến: ${kioskCount})`
         : '';
     const detailEn =
-      kioskCount > 0 || geofenceCount > 0
+      breakdownComplete && (kioskCount > 0 || geofenceCount > 0)
         ? ` (out of zone: ${geofenceCount}, offline kiosk: ${kioskCount})`
         : '';
     anomalyFindings.push({
@@ -282,10 +284,15 @@ export function evaluateAttendanceWorkbenchChecks(
 
   if (!globalMode) {
     const capBreachRows = source.pendingOvertimes.filter(
-      (r) => r.capRisk || r.exceedsMonthly40h || r.exceedsAnnualCap,
+      (r) => r.capRisk || r.exceedsDailyCombined12h || r.exceedsMonthly40h || r.exceedsAnnualCap,
     );
     const capNearRows = source.pendingOvertimes.filter(
-      (r) => !r.capRisk && !r.exceedsMonthly40h && !r.exceedsAnnualCap && r.capNearRisk,
+      (r) =>
+        !r.capRisk &&
+        !r.exceedsDailyCombined12h &&
+        !r.exceedsMonthly40h &&
+        !r.exceedsAnnualCap &&
+        r.capNearRisk,
     );
     const totalCapBreach = Math.max(capBreachRows.length, tc.overtimeCapBreach);
     const totalCapNear = Math.max(capNearRows.length, tc.overtimeCapNear);
@@ -295,10 +302,28 @@ export function evaluateAttendanceWorkbenchChecks(
       const breachAliases = uniqueSorted(capBreachRows.map((r) => r.employeeAlias));
       const suffix = breachAliases.length > 0 ? ` (${breachAliases.join(', ')})` : '';
       const annualCap = capBreachRows.find((r) => r.annualCapHours !== null)?.annualCapHours ?? 200;
+      const breachedCapsVi: string[] = [];
+      const breachedCapsEn: string[] = [];
+      if (capBreachRows.some((r) => r.exceedsDailyCombined12h)) {
+        breachedCapsVi.push('12h/ngày');
+        breachedCapsEn.push('12h/day');
+      }
+      if (capBreachRows.some((r) => r.exceedsMonthly40h)) {
+        breachedCapsVi.push('40h/tháng');
+        breachedCapsEn.push('40h/month');
+      }
+      if (capBreachRows.some((r) => r.exceedsAnnualCap)) {
+        breachedCapsVi.push(`${annualCap}h/năm`);
+        breachedCapsEn.push(`${annualCap}h/year`);
+      }
+      if (breachedCapsVi.length === 0) {
+        breachedCapsVi.push(`12h/ngày, 40h/tháng hoặc ${annualCap}h/năm`);
+        breachedCapsEn.push(`12h/day, 40h/month, or ${annualCap}h/year`);
+      }
       otFindings.push({
         severity: 'block',
-        vi: `Có ${totalCapBreach} đơn làm thêm giờ vượt trần Điều 107 BLLĐ (40h/tháng hoặc ${annualCap}h/năm)${suffix}, bị loại khỏi duyệt nhanh hàng loạt.`,
-        en: `${totalCapBreach} overtime request(s) breach VN Labor Code Art. 107 caps (40h/month or ${annualCap}h/year)${suffix} and are excluded from batch approval.`,
+        vi: `Có ${totalCapBreach} đơn làm thêm giờ vượt trần Điều 107 BLLĐ (${breachedCapsVi.join(', ')})${suffix}, bị loại khỏi duyệt nhanh hàng loạt.`,
+        en: `${totalCapBreach} overtime request(s) breach VN Labor Code Art. 107 caps (${breachedCapsEn.join(', ')})${suffix} and are excluded from batch approval.`,
       });
     } else if (totalCapNear > 0) {
       const nearAliases = uniqueSorted(capNearRows.map((r) => r.employeeAlias));
@@ -323,8 +348,8 @@ export function evaluateAttendanceWorkbenchChecks(
         otFindings,
         otCheckCount,
         {
-          vi: `Không có đơn làm thêm giờ chờ duyệt và không có rủi ro vượt trần Điều 107 BLLĐ (40h/tháng, 200h/300h/năm) trong kỳ ${source.month}.`,
-          en: `No overtime requests are pending approval and no VN Labor Code Art. 107 cap risk (40h/month, 200h/300h/year) is detected for ${source.month}.`,
+          vi: `Không có đơn làm thêm giờ chờ duyệt và không có rủi ro vượt trần Điều 107 BLLĐ (12h/ngày, 40h/tháng, 200h/300h/năm) trong kỳ ${source.month}.`,
+          en: `No overtime requests are pending approval and no VN Labor Code Art. 107 cap risk (12h/day, 40h/month, 200h/300h/year) is detected for ${source.month}.`,
         },
         otAliases,
       ),
@@ -360,6 +385,10 @@ export function evaluateAttendanceWorkbenchChecks(
   const payrollActiveUnfrozen =
     source.timesheetStatus !== 'locked' &&
     (source.payrollRunStatus === 'draft' || source.payrollRunStatus === 'calculated');
+  const unpublishedStatus =
+    source.timesheetStatus === 'not_published' || source.timesheetStatus === 'draft';
+  const isPastMonth = source.month < source.asOfDate.slice(0, 7);
+  const pastMonthUnpublished = !payrollActiveUnfrozen && unpublishedStatus && isPastMonth;
   const publishedReadyToLock =
     source.timesheetStatus === 'published' &&
     disputeCount === 0 &&
@@ -397,6 +426,12 @@ export function evaluateAttendanceWorkbenchChecks(
       vi: `Bảng công kỳ ${source.month} chưa khóa trong khi kỳ lương đang ở trạng thái chuẩn bị.`,
       en: `Timesheet for ${source.month} is not locked yet while payroll close is already open.`,
     });
+  } else if (pastMonthUnpublished) {
+    disputeFindings.push({
+      severity: 'warn',
+      vi: `Bảng công kỳ ${source.month} chưa phát hành, cần phát hành bảng công trước khi khóa cho kỳ lương.`,
+      en: `Timesheet for ${source.month} is not published yet; publish the timesheet before locking for payroll.`,
+    });
   } else if (publishedReadyToLock) {
     disputeFindings.push({
       severity: 'warn',
@@ -406,7 +441,7 @@ export function evaluateAttendanceWorkbenchChecks(
   }
 
   let disputeCheckCount = disputeCount + pendingCorrectionCount + unconfirmedCount;
-  if (disputeCheckCount === 0 && (payrollActiveUnfrozen || publishedReadyToLock)) {
+  if (disputeCheckCount === 0 && (payrollActiveUnfrozen || pastMonthUnpublished || publishedReadyToLock)) {
     disputeCheckCount = 1;
   }
 
@@ -415,10 +450,15 @@ export function evaluateAttendanceWorkbenchChecks(
       'attendance_timesheet_dispute_blocking_payroll',
       disputeFindings,
       disputeCheckCount,
-      {
-        vi: `Không có khiếu nại bảng công mở và trạng thái khóa công kỳ ${source.month} sẵn sàng cho kỳ lương.`,
-        en: `No open timesheet disputes and timesheet freeze readiness for ${source.month} is clear for payroll.`,
-      },
+      unpublishedStatus
+        ? {
+            vi: `Không có khiếu nại bảng công mở; bảng công kỳ ${source.month} chưa phát hành nên chưa thể khóa.`,
+            en: `No open timesheet disputes; timesheet for ${source.month} is not published yet and cannot be locked yet.`,
+          }
+        : {
+            vi: `Không có khiếu nại bảng công mở và trạng thái khóa công kỳ ${source.month} sẵn sàng cho kỳ lương.`,
+            en: `No open timesheet disputes and timesheet freeze readiness for ${source.month} is clear for payroll.`,
+          },
       disputeAliases,
     ),
   );
@@ -460,7 +500,9 @@ const INLINE_MARKDOWN_RE = /\*\*|__|`/u;
 const FENCE_RE = /\[\/?\s{0,4}UNTRUSTED_ATTENDANCE_WORKBENCH_DATA\s{0,4}\]/iu;
 const STRICT_ALIAS_RE = { E: /^E\d{1,4}$/u, D: /^D\d{1,4}$/u } as const;
 const VALID_ALIAS_RE = /(?<![\p{L}\p{N}])[ED]\d{1,4}(?![\p{L}\p{N}])/giu;
-const OTHER_ALIAS_RE = /(?<![\p{L}\p{N}])[BCLMOP]\d{1,6}(?![\p{L}\p{N}])/iu;
+const L1_APPROVAL_TOKEN_RE = /(?<![\p{L}\p{N}])(?:pending_)?L1(?![\p{L}\p{N}])/giu;
+const OTHER_ALIAS_RE =
+  /(?<![\p{L}\p{N}])(?:[BCMOP]\d{1,6}|L(?!1(?![\p{L}\p{N}]))\d{1,6})(?![\p{L}\p{N}])/iu;
 const MONTH_RE = /^\d{4}-(?:0[1-9]|1[0-2])$/u;
 const DATE_RE = /^\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])$/u;
 const DECIMAL_RE = /^\d{1,6}(?:\.\d{1,2})?$/u;
@@ -480,7 +522,7 @@ export const FORBIDDEN_CHATBOT_FRAMING_RE =
 
 // Global Mode suppression: never surface VN Labor Code Art. 107 or VN statutory insurance wording.
 export const GLOBAL_VN_OT_CAP_RE =
-  /(?<![\p{L}\p{N}])(?:art\.?\s*107|điều\s*107|dieu\s*107|bộ\s+luật\s+lao\s+động|bo\s+luat\s+lao\s+dong|BLLĐ|BLLD|200h\/300h|200\/300|BHXH|BHYT|BHTN|KPCĐ|KPCD|(?:200|300)\s*(?:h|giờ|gio|hours?)\s*(?:cap|limit|trần|tran|\/năm|\/nam|annual))(?![\p{L}\p{N}])/iu;
+  /(?<![\p{L}\p{N}])(?:art\.?\s*107|điều\s*107|dieu\s*107|bộ\s+luật\s+lao\s+động|bo\s+luat\s+lao\s+dong|BLLĐ|BLLD|200h\/300h|200\/300|BHXH|BHYT|BHTN|KPCĐ|KPCD|40\s*(?:h|giờ|gio|hours?)\s*(?:\/tháng|\/thang|\/month|monthly\s+(?:cap|limit))|(?:200|300)\s*(?:h|giờ|gio|hours?)\s*(?:cap|limit|trần|tran|\/năm|\/nam|annual))(?![\p{L}\p{N}])/iu;
 
 const SOURCE_KEYS = [
   'localizationPack',
@@ -532,6 +574,7 @@ const OVERTIME_KEYS = [
   'hours',
   'capRisk',
   'capNearRisk',
+  'exceedsDailyCombined12h',
   'exceedsMonthly40h',
   'exceedsAnnualCap',
   'annualCapHours',
@@ -697,13 +740,19 @@ export function buildAttendanceWorkbenchBriefPrompt(
     if (departmentAlias !== null) allowedAliases.add(departmentAlias);
     const capRisk = bool(row.capRisk);
     const capNearRisk = bool(row.capNearRisk);
+    const exceedsDailyCombined12h = bool(row.exceedsDailyCombined12h);
     const exceedsMonthly40h = bool(row.exceedsMonthly40h);
     const exceedsAnnualCap = bool(row.exceedsAnnualCap);
     const annualCapHours =
       row.annualCapHours === null ? null : intInRange(row.annualCapHours, 1, 1000);
     if (
       isGlobalPack &&
-      (capRisk || capNearRisk || exceedsMonthly40h || exceedsAnnualCap || annualCapHours !== null)
+      (capRisk ||
+        capNearRisk ||
+        exceedsDailyCombined12h ||
+        exceedsMonthly40h ||
+        exceedsAnnualCap ||
+        annualCapHours !== null)
     ) {
       leak();
     }
@@ -714,7 +763,14 @@ export function buildAttendanceWorkbenchBriefPrompt(
       status: oneOf(row.status, PENDING_OT_STATUSES),
       hours: decimalString(row.hours),
       ...(!isGlobalPack
-        ? { capRisk, capNearRisk, exceedsMonthly40h, exceedsAnnualCap, annualCapHours }
+        ? {
+            capRisk,
+            capNearRisk,
+            exceedsDailyCombined12h,
+            exceedsMonthly40h,
+            exceedsAnnualCap,
+            annualCapHours,
+          }
         : {}),
     };
   });
@@ -809,13 +865,18 @@ export function buildDeterministicAttendanceWorkbenchBrief(
     ? `Bảng xử lý công kỳ ${s.month} còn ${s.totalCounts.blockerCount} điểm chặn trước kỳ lương (trạng thái bảng công: ${s.timesheetStatus}). Có ${flagged.length}/${checks.length} kiểm tra tự động cần xử lý.`
     : `Attendance exception workbench for ${s.month} has ${s.totalCounts.blockerCount} pre-payroll blocker(s) (timesheet status: ${s.timesheetStatus}). ${flagged.length} of ${checks.length} automatic checks need attention.`;
 
+  const unpublishedStatus = s.timesheetStatus === 'not_published' || s.timesheetStatus === 'draft';
   const highlights =
     flagged.length > 0
       ? flagged.map((c) => (vi ? c.summaryVi : c.summaryEn))
       : [
-          vi
-            ? `Cả ${checks.length} kiểm tra tự động về công, làm thêm giờ và khóa bảng công đều đạt yêu cầu.`
-            : `All ${checks.length} automatic attendance, overtime, and freeze readiness checks are clear.`,
+          unpublishedStatus
+            ? vi
+              ? `Không có điểm chặn chấm công hoặc làm thêm giờ trong kỳ ${s.month}; bảng công chưa phát hành nên chưa thể khóa.`
+              : `No attendance or overtime blockers in ${s.month}; timesheet is not published yet and cannot be locked yet.`
+            : vi
+              ? `Cả ${checks.length} kiểm tra tự động về công, làm thêm giờ và khóa bảng công đều đạt yêu cầu.`
+              : `All ${checks.length} automatic attendance, overtime, and freeze readiness checks are clear.`,
         ];
 
   const nextActions: string[] = [];
@@ -850,9 +911,15 @@ export function buildDeterministicAttendanceWorkbenchBrief(
         ? vi
           ? 'Thực hiện khóa bảng công để chuyển sang bước tính lương.'
           : 'Lock the published timesheet to proceed to monthly payroll.'
-        : vi
-          ? 'Giải quyết khiếu nại bảng công, đơn giải trình chờ duyệt và xác nhận bảng công trước khi khóa.'
-          : 'Resolve open timesheet disputes, pending corrections, and unconfirmed timesheets before locking.',
+        : unpublishedStatus &&
+            s.totalCounts.timesheetDispute === 0 &&
+            s.totalCounts.attendanceCorrection === 0
+          ? vi
+            ? 'Phát hành bảng công để nhân viên xác nhận trước khi khóa bảng công cho kỳ lương.'
+            : 'Publish the timesheet for employee confirmation before locking for payroll.'
+          : vi
+            ? 'Giải quyết khiếu nại bảng công, đơn giải trình chờ duyệt và xác nhận bảng công trước khi khóa.'
+            : 'Resolve open timesheet disputes, pending corrections, and unconfirmed timesheets before locking.',
     );
   }
   if (nextActions.length === 0) {
@@ -874,7 +941,8 @@ export function buildDeterministicAttendanceWorkbenchBrief(
   };
 }
 
-const stripAliases = (text: string): string => text.normalize('NFKC').replace(VALID_ALIAS_RE, ' ');
+const stripAliases = (text: string): string =>
+  text.normalize('NFKC').replace(VALID_ALIAS_RE, ' ').replace(L1_APPROVAL_TOKEN_RE, ' ');
 
 interface OutputRules {
   facts: readonly string[];
@@ -952,6 +1020,8 @@ function briefFacts(
     numbers.push(
       String(tc.overtimeCapBreach),
       String(tc.overtimeCapNear),
+      '12',
+      '12h',
       '40',
       '40h',
       '107',
