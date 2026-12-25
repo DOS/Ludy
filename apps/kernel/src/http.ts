@@ -247,6 +247,13 @@ import {
 } from './email-provider-webhook.ts';
 import { MAX_BANK_FEED_WEBHOOK_BYTES, acceptBankFeedWebhook } from './bank-feed-webhook.ts';
 import { BANK_FEED_HOOKS_PER_MINUTE, MAX_BANK_FEED_HOOK_BYTES, acceptBankFeedHook, bankFeedHookAckOf } from './bank-feed-hook.ts';
+import type { PaymentDisbursementProvider } from '@ludy/payment-disbursement';
+import {
+  acceptDisbursementHook,
+  DISBURSEMENT_HOOKS_PER_MINUTE,
+  DISBURSEMENT_WEBHOOKS_PER_MINUTE,
+  MAX_DISBURSEMENT_HOOK_BYTES,
+} from './payment-disbursement-webhook.ts';
 import {
   MAX_PAYMENT_COLLECTION_HOOK_BYTES,
   PAYMENT_COLLECTION_HOOKS_PER_MINUTE,
@@ -932,6 +939,12 @@ export interface HttpDeps {
   // Requests per minute per client address, checked before the body is read, and notices per minute per hook, checked once the hook is found.
   bankFeedHookLimit?: RateLimiter;
   bankFeedHookBudget?: RateLimiter;
+  // Isolated supplier batch payout ("Chi ho") signed webhook hooks (Wave 26-1, #12946):
+  // POST /api/payment-disbursement/:provider/webhook/:hookKey validates per-IP rate limit, 16 KB cap,
+  // timestamp window, and SHA-256 hookKey lookup (org_app_on('finance') -> opaque 404); worker verifies HMAC-SHA512.
+  disbursementHooks?: Readonly<Record<string, PaymentDisbursementProvider>>;
+  disbursementHookLimit?: RateLimiter;
+  disbursementHookBudget?: RateLimiter;
   // Live payment collection webhooks (Tingee, ADR-0025; Issue #12908):
   // POST /api/payment-collection/:provider/webhook/:hookKey parks raw notices via API-only definer (zero broker.open).
   paymentCollectionLiveHooks?: Readonly<Record<string, PaymentCollectionProvider>>;
@@ -2653,6 +2666,59 @@ export function createHttpApp(deps: HttpDeps) {
         } catch (error) {
           // Nothing of the error is logged: a database error's DETAIL can quote the notice's body, which is personal data. The line carries the error's name only.
           console.error('[bank-feed-hook] request failed:', error instanceof Error ? error.name : 'error');
+          return c.json({ code: 'INTERNAL', message: 'Lỗi hệ thống' }, 500);
+        }
+      },
+    );
+  }
+
+  // Isolated supplier batch payout ("Chi ho") signed webhook intake (Wave 26-1, #12946).
+  // API edge holds zero secrets; per-IP rate limit runs ahead of 16 KB body cap; unknown/disabled orgs return opaque 404.
+  const disbursementHooks = deps.disbursementHooks;
+  if (disbursementHooks && Object.keys(disbursementHooks).length > 0 && runtime.installed('finance')) {
+    const disbAddressLimit = deps.disbursementHookLimit ?? new RateLimiter({ perMinute: DISBURSEMENT_WEBHOOKS_PER_MINUTE });
+    const disbBudget = deps.disbursementHookBudget ?? new RateLimiter({ perMinute: DISBURSEMENT_HOOKS_PER_MINUTE });
+    app.post(
+      '/api/payment-disbursement/:provider/webhook/:hookKey',
+      async (c, next) => {
+        if (!Object.hasOwn(disbursementHooks, c.req.param('provider'))) {
+          c.header('connection', 'close');
+          return c.json({ code: 'NOT_FOUND' }, 404);
+        }
+        const decision = disbAddressLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+        if (!decision.allowed) {
+          warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+          c.header('retry-after', String(decision.retryAfterSeconds));
+          c.header('connection', 'close');
+          return c.json({ code: 'RATE_LIMITED', retryAfterSeconds: decision.retryAfterSeconds }, 429);
+        }
+        await next();
+      },
+      bodyLimit({ maxSize: MAX_DISBURSEMENT_HOOK_BYTES }),
+      async (c) => {
+        try {
+          const headers: Record<string, string | undefined> = {};
+          c.req.raw.headers.forEach((value, header) => {
+            headers[header.toLowerCase()] = value;
+          });
+          const hookProvider = disbursementHooks[c.req.param('provider')] as PaymentDisbursementProvider;
+          const outcome = await acceptDisbursementHook(
+            runtime,
+            hookProvider,
+            { key: c.req.param('hookKey'), headers, body: new Uint8Array(await c.req.arrayBuffer()) },
+            disbBudget,
+          );
+          if (outcome.status === 200) {
+            return c.json({ code: '00', message: 'Success' }, 200);
+          }
+          if (outcome.status === 404) return c.json({ code: 'NOT_FOUND' }, 404);
+          if (outcome.status === 429) {
+            c.header('retry-after', String(outcome.retryAfterSeconds));
+            return c.json({ code: 'RATE_LIMITED', retryAfterSeconds: outcome.retryAfterSeconds }, 429);
+          }
+          return c.json({ code: outcome.code }, outcome.status);
+        } catch (error) {
+          console.error('[payment-disbursement-webhook] request failed:', error instanceof Error ? error.name : 'error');
           return c.json({ code: 'INTERNAL', message: 'Lỗi hệ thống' }, 500);
         }
       },

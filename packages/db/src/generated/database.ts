@@ -160,6 +160,10 @@ export interface LudyFinanceSchema {
   'ludy_finance.collection_setting': FinanceCollectionSettingTable;
   'ludy_finance.customer_collection': FinanceCustomerCollectionTable;
   'ludy_finance.depreciation_line': FinanceDepreciationLineTable;
+  'ludy_finance.disbursement_batch': FinanceDisbursementBatchTable;
+  'ludy_finance.disbursement_batch_item': FinanceDisbursementBatchItemTable;
+  'ludy_finance.disbursement_limit_policy': FinanceDisbursementLimitPolicyTable;
+  'ludy_finance.disbursement_webhook_event': FinanceDisbursementWebhookEventTable;
   'ludy_finance.document_request': FinanceDocumentRequestTable;
   'ludy_finance.document_request_item': FinanceDocumentRequestItemTable;
   'ludy_finance.einvoice_connection': FinanceEinvoiceConnectionTable;
@@ -3476,6 +3480,71 @@ export interface FinanceDepreciationLineTable {
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   legal_entity_id: ColumnType<string, string, NotGranted>;
   generation: ColumnType<number, number | undefined, NotGranted>;
+}
+
+/** ludy_finance.disbursement_batch_item */
+export interface FinanceDisbursementBatchItemTable {
+  org_id: string;
+  id: Generated<string>;
+  legal_entity_id: string;
+  batch_id: string;
+  supplier_payment_id: string;
+  purchase_document_id: string;
+  idempotency_key: string;
+  amount: string;
+  status: Generated<string>;
+  cap_date: string | null;
+  submitting_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  dispatched_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  provider_tx_id: string | null;
+  provider_code: string | null;
+  settled_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  voucher_proposal_id: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_finance.disbursement_batch */
+export interface FinanceDisbursementBatchTable {
+  org_id: string;
+  id: Generated<string>;
+  legal_entity_id: string;
+  provider: string;
+  proposal_id: string;
+  approved_by: string | null;
+  approver_step_up_at: ColumnType<Date, Date | string, Date | string>;
+  total_amount: string;
+  currency: Generated<string>;
+  hold_until: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  status: Generated<string>;
+  cancelled_by: string | null;
+  cancelled_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  cancel_reason: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_finance.disbursement_limit_policy */
+export interface FinanceDisbursementLimitPolicyTable {
+  org_id: string;
+  id: Generated<string>;
+  max_batch_amount_vnd: Generated<string>;
+  max_daily_amount_vnd: Generated<string>;
+  updated_by: string | null;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_finance.disbursement_webhook_event */
+export interface FinanceDisbursementWebhookEventTable {
+  org_id: string;
+  id: Generated<string>;
+  provider: string;
+  external_tx_id: string;
+  signature_sha512: string;
+  processing_status: Generated<string>;
+  proposal_id: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_finance.document_request_item */

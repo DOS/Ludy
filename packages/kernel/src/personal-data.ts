@@ -3415,6 +3415,9 @@ export const PERSONAL_DATA_EXEMPT_COLUMNS: Readonly<Record<string, { reason: str
   'ludy_finance.bank_line.bank_account': {
     reason: "The org's own 112 chart account code on an imported bank statement line (counterparty_account is registered separately)",
   },
+  'ludy_finance.disbursement_webhook_notice.body': {
+    reason: "Short-lived definer-only machinery queue holding a signed Tingee disbursement callback payload until claimed by the worker or swept after 10 minutes (#12946); deleted with the hook, connection, and org purge",
+  },
   'ludy_finance.household_qtt_expense_override.note': {
     reason: 'Short human note on an annual 02/CNKD-TNCN-QTT non-deductible expense override (#6782); part of the tax filing worksheet kept with the org until org purge',
   },

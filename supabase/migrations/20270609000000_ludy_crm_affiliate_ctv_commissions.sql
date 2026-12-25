@@ -2483,13 +2483,13 @@ GRANT EXECUTE ON FUNCTION ludy_crm.customer_portal_link_view(text) TO ludy_app;
 -- ============================================================================
 -- 7. Restate ludy_kernel.org_purge(integer) verbatim adding affiliate tables
 -- ============================================================================
--- migration-lint: cross-module #12847 org_purge restates the full cross-module table list from 20270608220000_ludy_social_marketing_campaigns.sql adding ludy_crm.affiliate_commission_ledger before order_return_claim/sales_order and ludy_crm.affiliate_partner after sales_order
+-- migration-lint: cross-module #12847 org_purge restates the full cross-module table list from 20270609100000_ludy_finance_supplier_disbursement.sql verbatim, adding ludy_crm.affiliate_commission_ledger and ludy_crm.affiliate_partner in child-before-parent order
 CREATE OR REPLACE FUNCTION ludy_kernel.org_purge(p_min_days integer)
  RETURNS TABLE(outcome text, counts jsonb, blob_keys text[])
  LANGUAGE plpgsql
  SECURITY DEFINER
  SET search_path = pg_catalog, pg_temp
-AS $$
+AS $
 DECLARE
   v_org uuid := ludy_kernel.ctx_org_id();
   v_refusal text;
@@ -2516,7 +2516,6 @@ DECLARE
   v_hr_cv_keys text[];
   v_prev_lc_messages text;
   v_pin_lc_messages boolean := false;
-  -- Rows of these tables are deleted whole, in this order (children before the rows they reference).
   v_kernel_first text[] := ARRAY[
     'ludy_email.provider_event_pending', 'ludy_email.provider_account_secret', 'ludy_email.provider_account',
     'ludy_email.webhook_delivery', 'ludy_email.webhook_endpoint',
@@ -2550,7 +2549,6 @@ DECLARE
     'ludy_finance.ad_invoice_posting', 'ludy_ads.ad_style_profile', 'ludy_ads.ad_flag_setting', 'ludy_ads.ad_campaign_request', 'ludy_ads.ad_campaign_draft', 'ludy_ads.ad_spend_cap', 'ludy_ads.ad_org_setting', 'ludy_ads.ad_sync_run', 'ludy_ads.ad_spend_day', 'ludy_ads.ad_invoice', 'ludy_ads.ad_account',
     'ludy_kernel.member_coworker_thread', 'ludy_kernel.org_coworker_entitlement', 'ludy_kernel.member_home_layout', 'ludy_kernel.member_nav_prefs', 'ludy_kernel.today_mail', 'ludy_kernel.saved_view', 'ludy_notes.todo_filter', 'ludy_notes.todo_feed', 'ludy_notes.link', 'ludy_notes.todo', 'ludy_notes.todo_list', 'ludy_notes.attachment', 'ludy_notes.note_version', 'ludy_notes.note_meta', 'ludy_notes.note_share_otp', 'ludy_notes.note_share_link', 'ludy_notes.notebook_share_otp', 'ludy_notes.notebook_share_link', 'ludy_notes.sop_onboarding_assignment', 'ludy_notes.sop_onboarding_pack_item', 'ludy_notes.sop_onboarding_pack', 'ludy_notes.note_comment', 'ludy_notes.note_read_ack', 'ludy_notes.note', 'ludy_notes.notebook', 'ludy_notes.note_template',
     'ludy_projects.roadmap_signal', 'ludy_projects.roadmap_announcement', 'ludy_projects.roadmap_vote', 'ludy_projects.roadmap_subscriber', 'ludy_projects.roadmap_otp', 'ludy_projects.roadmap_item', 'ludy_projects.roadmap_board',
-    'ludy_projects.project_equipment_photos', 'ludy_projects.project_equipment_checkouts', 'ludy_projects.project_equipment_assets',
     'ludy_projects.project_punch_item_photos', 'ludy_projects.project_punch_items', 'ludy_projects.project_handovers',
     'ludy_projects.project_material_receipt',
     'ludy_projects.project_subcontract_cert', 'ludy_projects.project_subcontract',
@@ -2559,6 +2557,7 @@ DECLARE
     'ludy_projects.project_snag', 'ludy_projects.project_warranty',
     'ludy_projects.project_cash_advance_settlement', 'ludy_projects.project_cash_advance', 'ludy_projects.project_material_return', 'ludy_projects.project_material_issue',
     'ludy_projects.project_work_order_attachment', 'ludy_projects.project_work_order_submission', 'ludy_projects.project_work_order',
+    'ludy_projects.project_equipment_photos', 'ludy_projects.project_equipment_checkouts', 'ludy_projects.project_equipment_assets',
     'ludy_projects.project_expense',
     'ludy_projects.project_budget_line',
     'ludy_projects.project_intake_form',
@@ -2660,6 +2659,24 @@ BEGIN
   DELETE FROM ludy_finance.einvoice_notice n WHERE n.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_finance.einvoice_notice', v_n);
+  DELETE FROM ludy_finance.disbursement_webhook_notice dwn WHERE dwn.org_id = v_org;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_finance.disbursement_webhook_notice', v_n);
+  DELETE FROM ludy_finance.disbursement_webhook_event dwe WHERE dwe.org_id = v_org;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_finance.disbursement_webhook_event', v_n);
+  DELETE FROM ludy_finance.disbursement_webhook_hook dwh WHERE dwh.org_id = v_org;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_finance.disbursement_webhook_hook', v_n);
+  DELETE FROM ludy_finance.disbursement_batch_item dbi WHERE dbi.org_id = v_org;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_finance.disbursement_batch_item', v_n);
+  DELETE FROM ludy_finance.disbursement_batch db WHERE db.org_id = v_org;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_finance.disbursement_batch', v_n);
+  DELETE FROM ludy_finance.disbursement_limit_policy dlp WHERE dlp.org_id = v_org;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_finance.disbursement_limit_policy', v_n);
   DELETE FROM ludy_finance.supplier_payment sp WHERE sp.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_finance.supplier_payment', v_n);
@@ -2669,18 +2686,18 @@ BEGIN
   DELETE FROM ludy_finance.supplier_bank_account b WHERE b.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_finance.supplier_bank_account', v_n);
-  DELETE FROM ludy_finance.recurring_invoice_generation rig WHERE rig.org_id = v_org;
-  GET DIAGNOSTICS v_n = ROW_COUNT;
-  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_finance.recurring_invoice_generation', v_n);
-  DELETE FROM ludy_finance.recurring_invoice_template rit WHERE rit.org_id = v_org;
-  GET DIAGNOSTICS v_n = ROW_COUNT;
-  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_finance.recurring_invoice_template', v_n);
   DELETE FROM ludy_finance.recurring_sales_invoice_run rsr WHERE rsr.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_finance.recurring_sales_invoice_run', v_n);
   DELETE FROM ludy_finance.recurring_sales_invoice rsi WHERE rsi.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_finance.recurring_sales_invoice', v_n);
+  DELETE FROM ludy_finance.recurring_invoice_generation rig WHERE rig.org_id = v_org;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_finance.recurring_invoice_generation', v_n);
+  DELETE FROM ludy_finance.recurring_invoice_template rit WHERE rit.org_id = v_org;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_finance.recurring_invoice_template', v_n);
   DELETE FROM ludy_finance.einvoice_draft_line l WHERE l.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_finance.einvoice_draft_line', v_n);
@@ -3110,12 +3127,12 @@ BEGIN
     'keptProposals', pg_catalog.cardinality(v_keep_proposal));
   blob_keys := v_keys;
   RETURN NEXT;
-END $$;
+END $;
 
 -- migration-lint: cross-module #12847 restated org_purge EXECUTE matrix: revoke from PUBLIC
 REVOKE ALL ON FUNCTION ludy_kernel.org_purge(integer) FROM PUBLIC;
 -- migration-lint: cross-module #12847 restated org_purge EXECUTE matrix: revoke from non-owner roles
-DO $$
+DO $
 DECLARE
   v_role name;
 BEGIN
@@ -3126,6 +3143,6 @@ BEGIN
     -- migration-lint: cross-module #12847 restated org_purge EXECUTE matrix: revoke from non-owner roles
     EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_kernel.org_purge(integer) FROM %I', v_role);
   END LOOP;
-END $$;
+END $;
 -- migration-lint: cross-module #12847 restated org_purge EXECUTE matrix: grant to ludy_worker only
 GRANT EXECUTE ON FUNCTION ludy_kernel.org_purge(integer) TO ludy_worker;

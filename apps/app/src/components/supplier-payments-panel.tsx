@@ -17,6 +17,7 @@ import { Button } from '@ludy/ui/components/button';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { PaymentConfirm } from './supplier-payment-confirm.tsx';
+import { SupplierDisbursementPanel } from './supplier-disbursement-panel.tsx';
 import { SupplierVietQrSheet } from './supplier-vietqr-sheet.tsx';
 import { StepUpPrompt } from './two-factor.tsx';
 import { ErrorText, Field, LoadError } from './ui.tsx';
@@ -675,6 +676,12 @@ export function SupplierPaymentsPanel({
           onClose={() => setVietQrPaymentId(null)}
           returnFocus={resolveVietQrTrigger}
           finalFocus={() => resolveVietQrTrigger() ?? true}
+        />
+      )}
+      {orpc.disbursement && (
+        <SupplierDisbursementPanel
+          selectedPayments={approved.filter((p) => picked.has(p.id))}
+          selectedIds={[...picked]}
         />
       )}
     </section>

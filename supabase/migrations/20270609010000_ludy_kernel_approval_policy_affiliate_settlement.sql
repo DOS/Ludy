@@ -2,11 +2,11 @@
 -- Approval policy, MCP proposal catalog, PDPL erasure, and zero-PII wake registration for
 -- External Collaborator (CTV / KOC) Affiliate Commissions and Monthly Statements (Issue #12847, Wave I3):
 --   1. Restates `ludy_kernel.approval_command_policy` and `ludy_kernel.approval_command_live` whole from
---      `20270608120000_ludy_kernel_approval_policy_gift_card_expiry.sql`, adding
+--      `20270609100000_ludy_finance_supplier_disbursement.sql`, adding
 --      `'crm.affiliate.send_settlement_notice_approved'` as an Engage twin (owner or admin, four-eyes with
 --      one-person path P10, fresh second factor P11, live: queues one grounded monthly affiliate commission
 --      settlement summary email via `crm.affiliate.send_settlement_notice` as the approver).
---      Kept equal to `packages/kernel/src/approval.ts` (`APPROVAL_POLICY_VERSION = 50`) by
+--      Kept equal to `packages/kernel/src/approval.ts` (`APPROVAL_POLICY_VERSION = 51`) by
 --      `proposal-approve-gate.db.test.ts`.
 --   2. Registers `'crm.affiliate.send_settlement_notice_approved'` in `ludy_kernel.mcp_proposal_command`
 --      (`ludy.engage.write`, `crm.affiliate_settlement_notice_send`, `ADR-0051`).
@@ -27,7 +27,7 @@ LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
                          'finance.advance_request.approve', 'finance.advance_request.refund_approve', 'finance.expense_claim.approve') AS is_ledger,
            p_command IN ('ads.write.enable', 'ads.account.enable_write', 'ads.cap.set', 'ads.autoboost.enable', 'ads.launches.unblock', 'ads.campaign.launch',
                          'ads.object.resume', 'ads.budget.raise', 'ads.schedule.extend') AS is_ads,
-           p_command IN ('finance.einvoice.issue', 'finance.supplier_payment.record', 'finance.partner_reconciliation.apply') AS is_einvoice,
+           p_command IN ('finance.einvoice.issue', 'finance.supplier_payment.record', 'finance.disbursement_batch.approve_dispatch', 'finance.partner_reconciliation.apply') AS is_einvoice,
            p_command IN ('kernel.conversation.reply_approved', 'kernel.conversation.reply_privately_approved', 'kernel.conversation.hide_approved',
                          'kernel.conversation.follow_up_approved', 'kernel.conversation.request_info_approved', 'kernel.party.fill_contact_approved', 'kernel.zalo.broadcast_send_approved',
                          'crm.quote.send_approved', 'crm.quote.accept_approved', 'crm.sales_order.create_direct_approved', 'crm.sales_order.send_payment_link_approved',
@@ -55,7 +55,7 @@ REVOKE ALL ON FUNCTION ludy_kernel.approval_command_policy(text) FROM PUBLIC, lu
 CREATE OR REPLACE FUNCTION ludy_kernel.approval_command_live(p_command text) RETURNS boolean
 LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
   SELECT p_command IN ('ads.write.enable', 'ads.account.enable_write', 'ads.cap.set', 'ads.autoboost.enable', 'ads.launches.unblock', 'ads.campaign.launch', 'ads.object.resume', 'ads.budget.raise',
-                       'ads.schedule.extend', 'finance.einvoice.issue', 'finance.supplier_payment.record', 'finance.partner_reconciliation.apply',
+                       'ads.schedule.extend', 'finance.einvoice.issue', 'finance.supplier_payment.record', 'finance.disbursement_batch.approve_dispatch', 'finance.partner_reconciliation.apply',
                        'kernel.conversation.reply_approved', 'kernel.conversation.reply_privately_approved', 'kernel.conversation.hide_approved',
                        'kernel.conversation.follow_up_approved', 'kernel.conversation.request_info_approved', 'kernel.party.fill_contact_approved', 'kernel.zalo.broadcast_send_approved',
                        'crm.quote.send_approved', 'crm.quote.accept_approved', 'crm.sales_order.create_direct_approved', 'crm.sales_order.send_payment_link_approved',
