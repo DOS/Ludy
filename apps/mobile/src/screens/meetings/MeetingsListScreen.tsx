@@ -72,6 +72,7 @@ import {
   formatMeetingDateTime,
   formatMeetingDuration,
   formatSearchHitQuotePlainText,
+  formatTodayEventTimeRange,
   formatTranscriptClock,
   groupSearchHitsByMeeting,
   MEETING_SEARCH_DEBOUNCE_MS,
@@ -101,6 +102,10 @@ import {
   type UpcomingAgendaEvent,
 } from './model.ts';
 import { canViewMeetingHighlights } from './highlights.ts';
+import {
+  buildMobileDailyRitual,
+  getMobileDailyRitualCopy,
+} from './daily-ritual-model.ts';
 import {
   buildMobileMeetingListRows,
   computeMobileSmartChipCounts,
@@ -1668,6 +1673,20 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
 
   const hubNowMs = agendaClockMs;
   const hubViewsCopy = getMobileHubSmartViewsCopy(locale);
+  const dailyRitualCopy = getMobileDailyRitualCopy(locale);
+  const dailyRitual = buildMobileDailyRitual({
+    today: todayQuery.data ?? null,
+    upcomingEvents: activeUpcomingEvents,
+    openActionsTotal,
+    displayedItems,
+    role,
+    isOffline,
+    isBlocked,
+    isRecordingActive,
+    pendingAgendaIds,
+    searchQuery: debouncedQuery,
+    nowMs: hubNowMs,
+  });
   const smartChipCounts = computeMobileSmartChipCounts(displayedItems, hubNowMs);
   const filteredDisplayedItems = filterMeetingsByMobileSmartChip(displayedItems, smartChip, hubNowMs);
   const listRows: MobileMeetingListRow[] = isBlocked
@@ -1793,6 +1812,131 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
               <Banner tone="danger">
                 <Body tone="danger">{t('meetings.error.generic')}</Body>
               </Banner>
+            ) : null}
+
+            {dailyRitual.visible ? (
+              <View
+                testID="mobile-meetings-daily-ritual"
+                style={[
+                  styles.card,
+                  {
+                    borderColor: palette.border,
+                    backgroundColor: palette.surface,
+                    gap: 8,
+                  },
+                ]}
+              >
+                <SectionHeading>{dailyRitualCopy.heading}</SectionHeading>
+
+                <View style={styles.actionsRow}>
+                  {dailyRitual.todayRemainingUnrecordedCount > 0 ? (
+                    <Badge
+                      label={dailyRitualCopy.remainingUnrecorded(
+                        dailyRitual.todayRemainingUnrecordedCount,
+                      )}
+                      tone="info"
+                    />
+                  ) : null}
+                  {dailyRitual.followUpCount > 0 ? (
+                    <Badge
+                      label={
+                        dailyRitual.followUpSource === 'offline-cache'
+                          ? dailyRitualCopy.followUpOfflinePill(dailyRitual.followUpCount)
+                          : dailyRitualCopy.followUpPill(dailyRitual.followUpCount)
+                      }
+                      tone="warn"
+                    />
+                  ) : null}
+                </View>
+
+                {dailyRitual.nextMeeting ? (() => {
+                  const nextMeeting = dailyRitual.nextMeeting;
+                  const nextTitle = nextMeeting.title || dailyRitualCopy.untitledMeeting;
+                  const timeRange = formatTodayEventTimeRange(
+                    nextMeeting.startsAt,
+                    nextMeeting.endsAt,
+                  );
+                  const briefCue = dailyRitualCopy.briefCue(
+                    nextMeeting.briefDecisionsCount,
+                    nextMeeting.briefOpenItemsCount,
+                    nextMeeting.briefDealsCount,
+                  );
+                  return (
+                    <View
+                      style={{
+                        borderTopWidth: 1,
+                        borderTopColor: palette.border,
+                        paddingTop: 8,
+                        gap: 6,
+                      }}
+                    >
+                      <View style={styles.actionsRow}>
+                        <Badge
+                          label={dailyRitualCopy.statusLabels[nextMeeting.status]}
+                          tone={
+                            nextMeeting.status === 'in_progress'
+                              ? 'success'
+                              : nextMeeting.status === 'starting_soon'
+                                ? 'warn'
+                                : 'info'
+                          }
+                        />
+                        {timeRange ? (
+                          <Text style={[styles.meta, { color: palette.muted }]}>{timeRange}</Text>
+                        ) : null}
+                        {nextMeeting.isPendingUpload ? (
+                          <Badge label={dailyRitualCopy.pendingUploadBadge} tone="warn" />
+                        ) : null}
+                      </View>
+                      <Text style={[styles.cardTitle, { color: palette.text }]}>{nextTitle}</Text>
+                      {briefCue ? (
+                        <Text style={[styles.meta, { color: palette.muted }]}>{briefCue}</Text>
+                      ) : null}
+                      <View style={styles.actionsRow}>
+                        {nextMeeting.recordedMeetingId ? (
+                          <SecondaryButton
+                            label={dailyRitualCopy.openMeeting}
+                            accessibilityLabel={dailyRitualCopy.openMeetingA11y(nextTitle)}
+                            onPress={() => handleOpenMeetingById(nextMeeting.recordedMeetingId!)}
+                          />
+                        ) : nextMeeting.canRecordNow ? (
+                          <SecondaryButton
+                            label={dailyRitualCopy.recordNow}
+                            accessibilityLabel={dailyRitualCopy.recordNowA11y(nextTitle)}
+                            onPress={() => handleRecordTodayEvent(nextMeeting.event)}
+                          />
+                        ) : null}
+                        {nextMeeting.canOpenBrief ? (
+                          <SecondaryButton
+                            label={dailyRitualCopy.viewBrief}
+                            accessibilityLabel={dailyRitualCopy.viewBriefA11y(nextTitle)}
+                            onPress={() => setBriefSheetEvent(nextMeeting.event)}
+                          />
+                        ) : null}
+                      </View>
+                    </View>
+                  );
+                })() : null}
+
+                {dailyRitual.followUpCount > 0 ? (
+                  <View style={styles.actionsRow}>
+                    {dailyRitual.canOpenActionsTab ? (
+                      <ChoiceChip
+                        label={dailyRitualCopy.openActionsTab}
+                        selected={subTab === 'actions'}
+                        onPress={() => setSubTab('actions')}
+                      />
+                    ) : null}
+                    <ChoiceChip
+                      label={dailyRitualCopy.filterNeedsAction}
+                      selected={smartChip === 'needs_action'}
+                      onPress={() =>
+                        setSmartChip(smartChip === 'needs_action' ? 'all' : 'needs_action')
+                      }
+                    />
+                  </View>
+                ) : null}
+              </View>
             ) : null}
 
             {!isReadOnly && !isBlocked && canUsePersonalSettings && debouncedQuery === '' ? (

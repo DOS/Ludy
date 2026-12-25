@@ -57,6 +57,7 @@ import { MinutesLinkSwitchCard } from '../components/minutes-link.tsx';
 import { HrMinutesAttachSwitchCard } from '../components/hr-minutes-attach-switch.tsx';
 import { MeetingHookCard } from '../components/meeting-hook.tsx';
 import { MinutesChannelsCard } from '../components/meeting-chat.tsx';
+import { MeetingsDailyRitualBar } from '../components/meetings-daily-ritual-bar.tsx';
 import { MeetingsHubAttentionBar } from '../components/meetings-hub-attention-bar.tsx';
 import { MeetingHubSmartViewsBar } from '../components/meeting-hub-smart-views-bar.tsx';
 import { RecordingNotice } from '../components/recording-notice.tsx';
@@ -1133,15 +1134,16 @@ export function MeetingsPage() {
     },
   });
   const sampleMeeting = useMemo(() => getSampleMeetingData(locale), [locale]);
-  const todayAgendaQuery = useQuery({
-    ...orpc.meetings.today.facts.queryOptions({ input: {} }),
-    enabled: meetingsOn && activeTab === 'today',
-    staleTime: 60_000,
-    refetchOnWindowFocus: false,
-  });
   const upcomingAgendaQuery = useQuery({
     ...orpc.meetings.agenda.list.queryOptions({ input: { range: 'upcoming' } }),
     enabled: meetingsOn,
+    staleTime: 60_000,
+    refetchOnWindowFocus: false,
+  });
+  // Keep #6546 lazy gate when calendar read is off, while preloading today.facts for the Daily Ritual Bar and Today badge once calendar read is enabled.
+  const todayAgendaQuery = useQuery({
+    ...orpc.meetings.today.facts.queryOptions({ input: {} }),
+    enabled: meetingsOn && (activeTab === 'today' || upcomingAgendaQuery.data?.enabled === true),
     staleTime: 60_000,
     refetchOnWindowFocus: false,
   });
@@ -1581,6 +1583,19 @@ export function MeetingsPage() {
               </div>
             )}
           </div>
+
+          <MeetingsDailyRitualBar
+            slug={slug}
+            todayFacts={todayAgendaQuery.data}
+            upcomingAgenda={upcomingAgendaQuery.data}
+            meetings={allMeetings}
+            serverTotalOpenActions={openActionsTotalQuery.data?.totalOpen}
+            openActionsFilterActive={filter.hasOpenActions}
+            onToggleOpenActionsFilter={() => setFilter((cur) => ({ ...cur, hasOpenActions: !cur.hasOpenActions }))}
+            onOpenTodayTab={() => handleTabChange('today')}
+            onOpenActionsTab={() => handleTabChange('actions')}
+            canRecord={orgRole !== 'viewer'}
+          />
 
           <MeetingsHubAttentionBar
             slug={slug}
