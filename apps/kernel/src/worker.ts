@@ -1586,6 +1586,19 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         for (const row of rows) await deps.runtime.execute('kernel.ai.budget.ensure_default', { monthlyLimit: defaultAiBudget }, { actor: system, orgId: row.org_id });
         return rows.length;
       });
+    } else if (deps.billingCommercial && deps.billingSnapshot) {
+      await attempt('disarmed legacy deployment defaults for', async () => {
+        const { rows } = await sql<{ org_id: string }>`SELECT org_id FROM ludy_kernel.ai_budget_default_armed_orgs(${AI_BUDGET_SWEEP_LIMIT}::int)`.execute(deps.workerDb);
+        let disarmed = 0;
+        for (const row of rows) {
+          const snap = await deps.billingSnapshot!(row.org_id).catch(() => ({ kind: 'unavailable' as const }));
+          if (snap.kind === 'fresh') {
+            await deps.runtime.execute('kernel.ai.budget.ensure_default', { monthlyLimit: defaultAiBudget ?? '0' }, { actor: system, orgId: row.org_id });
+            disarmed += 1;
+          }
+        }
+        return disarmed;
+      });
     }
     await attempt('told owners of', async () => {
       const { rows } = await sql<{ org_id: string; scope: string; target: string; level: string }>`SELECT org_id, scope, target, level FROM ludy_kernel.ai_budget_crossings(${AI_BUDGET_SWEEP_LIMIT}::int)`.execute(deps.workerDb);

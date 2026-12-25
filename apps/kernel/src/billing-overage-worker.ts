@@ -206,9 +206,6 @@ export async function sweepBillingOverageReports(
           { actor: SYSTEM_ACTOR, orgId },
         );
         eventsReported += updated;
-        if (updated > 0) {
-          deps.invalidateBilling?.(orgId);
-        }
       } else {
         batchesFailed += 1;
         const backoffSeconds = computeOverageBackoffSeconds(maxAttempts);

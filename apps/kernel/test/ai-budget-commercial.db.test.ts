@@ -404,19 +404,35 @@ suite('open-core AiMeter commercial ceiling and overage reporting on PostgreSQL 
     snapshots.set(oSelf.orgId, { kind: 'self_host' });
     snapshots.set(oUnavail.orgId, { kind: 'unavailable', reason: 'timeout' });
 
-    // Under both self_host and unavailable, defaultMonthlyBudget seeds DEPLOYMENT_DEFAULT_SETTER and enforces it,
-    // and zero ai_overage_event rows are written.
-    for (const o of [oSelf, oUnavail]) {
-      const meter = systemMeter(worker, { price: TEST_PRICE, defaultMonthlyBudget: '20.000000', billingSnapshot });
-      await withAiScope({ orgId: o.orgId, meter }, () =>
-        metered('social.draft', async () => ({ usage: { inputTokens: 20, outputTokens: 0 } }), undefined, NO_PROJECTION),
-      );
-      await expect(
-        withAiScope({ orgId: o.orgId, meter }, () =>
-          metered('social.draft', async () => ({ usage: { inputTokens: 5, outputTokens: 0 } }), undefined, NO_PROJECTION),
-        ),
-      ).rejects.toBeInstanceOf(AiBudgetExhaustedError);
+    // Under self_host, defaultMonthlyBudget seeds DEPLOYMENT_DEFAULT_SETTER and enforces it, with zero overage events.
+    const selfMeter = systemMeter(worker, { price: TEST_PRICE, defaultMonthlyBudget: '20.000000', billingSnapshot });
+    await withAiScope({ orgId: oSelf.orgId, meter: selfMeter }, () =>
+      metered('social.draft', async () => ({ usage: { inputTokens: 20, outputTokens: 0 } }), undefined, NO_PROJECTION),
+    );
+    await expect(
+      withAiScope({ orgId: oSelf.orgId, meter: selfMeter }, () =>
+        metered('social.draft', async () => ({ usage: { inputTokens: 5, outputTokens: 0 } }), undefined, NO_PROJECTION),
+      ),
+    ).rejects.toBeInstanceOf(AiBudgetExhaustedError);
 
+    // Under unavailable, commercial quotas fail open without seeding DEPLOYMENT_DEFAULT_SETTER or writing overage events,
+    // while owner-configured hard-stop policies remain enforced.
+    await rt.execute(
+      'kernel.agent.budget.set',
+      { scope: 'org', target: '*', monthlyLimit: '20.000000' },
+      { actor: asMfa(oUnavail.owner), orgId: oUnavail.orgId },
+    );
+    const unavailMeter = systemMeter(worker, { price: TEST_PRICE, defaultMonthlyBudget: '10.000000', billingSnapshot });
+    await withAiScope({ orgId: oUnavail.orgId, meter: unavailMeter }, () =>
+      metered('social.draft', async () => ({ usage: { inputTokens: 20, outputTokens: 0 } }), undefined, NO_PROJECTION),
+    );
+    await expect(
+      withAiScope({ orgId: oUnavail.orgId, meter: unavailMeter }, () =>
+        metered('social.draft', async () => ({ usage: { inputTokens: 5, outputTokens: 0 } }), undefined, NO_PROJECTION),
+      ),
+    ).rejects.toBeInstanceOf(AiBudgetExhaustedError);
+
+    for (const o of [oSelf, oUnavail]) {
       const overageCount = await admin((c) =>
         c.query<{ n: number }>('SELECT count(*)::int AS n FROM ludy_kernel.ai_overage_event WHERE org_id = $1', [o.orgId]),
       );

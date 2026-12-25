@@ -277,6 +277,7 @@ export async function reserveAiBudget(
   let check = await readCheck();
   if (
     commercial === null &&
+    kind === "self_host" &&
     !check.scope &&
     !check.has_org &&
     params.allowDefaultSeed &&

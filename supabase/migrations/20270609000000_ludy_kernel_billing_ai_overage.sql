@@ -65,6 +65,31 @@ REVOKE ALL ON FUNCTION ludy_kernel.ai_overage_due_orgs(integer)
   FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
 GRANT EXECUTE ON FUNCTION ludy_kernel.ai_overage_due_orgs(integer) TO ludy_worker;
 
+-- Worker-only helper listing active orgs that still carry an armed DEPLOYMENT_DEFAULT_SETTER org row,
+-- so commercial deployments can proactively disarm stale deployment defaults on a fresh snapshot before
+-- SQL preflight gates (ai_budget_exhausted, agent_wakeups_due) run.
+CREATE OR REPLACE FUNCTION ludy_kernel.ai_budget_default_armed_orgs(p_limit integer DEFAULT 200)
+RETURNS TABLE (org_id uuid)
+LANGUAGE sql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+  SELECT b.org_id
+  FROM ludy_kernel.budget_policy b
+  JOIN ludy_kernel.tenant t ON t.org_id = b.org_id
+  WHERE b.scope = 'org'
+    AND b.target = '*'
+    AND b.hard_stop = true
+    AND b.updated_by = '00000000-0000-0000-0000-000000000000'::uuid
+    AND t.status = 'active'
+  ORDER BY b.org_id
+  LIMIT GREATEST(1, LEAST(COALESCE(p_limit, 200), 500))
+$$;
+
+REVOKE ALL ON FUNCTION ludy_kernel.ai_budget_default_armed_orgs(integer)
+  FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
+GRANT EXECUTE ON FUNCTION ludy_kernel.ai_budget_default_armed_orgs(integer) TO ludy_worker;
+
 -- Restate ludy_kernel.org_purge from 20270608210000_ludy_finance_payment_collection_live.sql
 -- with ludy_kernel.ai_overage_event added to v_kernel_first (Refs #12738).
 CREATE OR REPLACE FUNCTION ludy_kernel.org_purge(p_min_days integer)
