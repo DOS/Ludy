@@ -1,0 +1,452 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Unit & SSR/DOM tests for Wave 51A (Slice 174, #12914): Quarterly Accountant Pack Preview
+// & Printable Index Sheet (A4). Covers ICT quarter date ranges, per-currency Decimal totals
+// (decimal.js), missing-MST row flags, XSS-escaped A4 HTML generation, QuarterlyPackPreviewCard
+// SSR rendering (VI/EN, min-h-11, overflow-wrap:anywhere), MonthlyContractRegisterDrawer wiring,
+// and EN/VI i18n key parity + <= 140 char + zero em/en dash hygiene.
+import { createElement, type ReactNode } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { IntlProvider } from 'use-intl';
+import { describe, expect, it, vi as vitest } from 'vitest';
+import { en } from '../src/i18n/messages/en.ts';
+import { vi } from '../src/i18n/messages/vi.ts';
+import { catalog } from '../src/i18n/runtime.ts';
+import type { SignEnvelopeSummary, SignObligationRenewalListItem } from '../src/lib/sign-api.ts';
+import {
+  buildQuarterlyPackIndexHtml,
+  buildQuarterlyPackSummary,
+  escapeQuarterlyPackHtml,
+  formatQuarterlyPackMoney,
+  getCurrentVietnamQuarter,
+  getQuarterlyPackDateRange,
+  quarterlyPackHtmlFilename,
+  resolveQuarterFromRegisterPeriod,
+} from '../src/features/sign/quarterly-pack-index.ts';
+
+vitest.mock('@ludy/ui/components/sheet', () => ({
+  Sheet: ({ children }: { children?: ReactNode }) => createElement('div', { 'data-mock': 'sheet' }, children),
+  SheetContent: ({ children, ...rest }: { children?: ReactNode; [k: string]: unknown }) =>
+    createElement('div', { 'data-mock': 'sheet-content', 'data-testid': rest['data-testid'] }, children),
+  SheetHeader: ({ children }: { children?: ReactNode }) => createElement('header', null, children),
+  SheetTitle: ({ children }: { children?: ReactNode }) => createElement('h1', null, children),
+  SheetDescription: ({ children }: { children?: ReactNode }) => createElement('p', null, children),
+  SheetBody: ({ children }: { children?: ReactNode }) => createElement('div', { 'data-mock': 'sheet-body' }, children),
+}));
+
+vitest.mock('@tanstack/react-router', () => ({
+  Link: ({ children, className, 'data-testid': testId }: { children?: ReactNode; className?: string; 'data-testid'?: string }) =>
+    createElement('a', { className, 'data-testid': testId }, children),
+}));
+
+vitest.mock('../src/lib/api.ts', async () => {
+  const { QueryClient: Client } = await import('@tanstack/react-query');
+  return {
+    queryClient: new Client({ defaultOptions: { queries: { retry: false } } }),
+    errorMessage: (err: unknown) => (err instanceof Error ? err.message : String(err)),
+    getCurrentOrg: () => 'demo',
+    orpc: {},
+  };
+});
+
+vitest.mock('../src/lib/ai-availability.ts', () => ({
+  useAiAvailability: () => ({ status: 'off' as const, reason: 'ai_off' }),
+}));
+
+vitest.mock('../src/lib/coworker-names.ts', () => ({
+  useCoworkerNames: () => ({
+    gm: 'Vy',
+    finance: 'Ly',
+    sales: 'Uy',
+    marketing: 'Dy',
+    analytics: 'Ty',
+  }),
+}));
+
+vitest.mock('../src/components/ai-action-button.tsx', async () => {
+  const { createElement: h } = await import('react');
+  return {
+    AiActionButton: ({
+      children,
+      'data-testid': testId,
+      disabled,
+    }: {
+      children?: ReactNode;
+      'data-testid'?: string;
+      disabled?: boolean;
+    }) => h('button', { type: 'button', 'data-testid': testId, disabled }, children),
+  };
+});
+
+import { QuarterlyPackPreviewCard } from '../src/components/sign/quarterly-pack-preview.tsx';
+import { MonthlyContractRegisterDrawer } from '../src/components/sign/monthly-contract-register.tsx';
+
+function makeEnvelope(overrides: Partial<SignEnvelopeSummary> = {}): SignEnvelopeSummary {
+  return {
+    id: '00000000-0000-7000-8000-000000000101',
+    title: 'Hợp đồng cung cấp dịch vụ Q4/2026',
+    status: 'completed',
+    routingMode: 'parallel',
+    sourceKind: 'crm_order',
+    sourceId: null,
+    sourceFileId: null,
+    inspectStatus: 'passed',
+    sealStatus: 'sealed',
+    certificateCode: 'CS-2026-0101',
+    pageCount: 4,
+    expiresAt: null,
+    sentAt: '2026-10-10T02:00:00.000Z',
+    completedAt: '2026-10-15T04:00:00.000Z',
+    voidedAt: null,
+    expiredAt: null,
+    version: 1,
+    createdBy: 'user-owner',
+    createdAt: '2026-10-10T01:55:00.000Z',
+    updatedAt: '2026-10-15T04:00:00.000Z',
+    signerSummary: { total: 2, signed: 2, waitingForMe: false },
+    folderName: '2026 - Q4',
+    recipients: [
+      {
+        displayName: 'Công ty TNHH Minh An (MST 0312345678)',
+        initials: 'MA',
+        status: 'signed',
+        signerRole: 'signer',
+      },
+    ],
+    ...overrides,
+  };
+}
+
+function makeRenewal(
+  envelope: SignEnvelopeSummary,
+  contractValue: string | null,
+  currency: string,
+  status: SignObligationRenewalListItem['obligation']['status'] = 'confirmed',
+): SignObligationRenewalListItem {
+  return {
+    envelope,
+    obligation: {
+      id: `obl-${envelope.id}`,
+      orgId: '01900000-0000-7000-8000-000000000501',
+      envelopeId: envelope.id,
+      status,
+      counterpartyName: 'Công ty TNHH Minh An',
+      effectiveDate: '2026-10-01',
+      expiryDate: '2027-10-01',
+      renewalNoticeDays: 30,
+      autoRenew: false,
+      contractValue,
+      currency,
+      obligations: [],
+      proposal: null,
+      promptVersion: null,
+      confirmedBy: 'user-owner',
+      confirmedAt: '2026-10-16T00:00:00.000Z',
+      createdBy: 'user-owner',
+      createdAt: '2026-10-16T00:00:00.000Z',
+      updatedAt: '2026-10-16T00:00:00.000Z',
+    },
+    renewalNoticeDate: '2027-09-01',
+    daysUntilNotice: 300,
+    daysUntilExpiry: 330,
+    pendingObligationCount: 0,
+  };
+}
+
+function renderWithIntl(node: ReactNode, locale: 'vi' | 'en' = 'vi'): string {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return renderToStaticMarkup(
+    <QueryClientProvider client={qc}>
+      <IntlProvider locale={locale} messages={catalog(locale)} timeZone="Asia/Ho_Chi_Minh">
+        {node}
+      </IntlProvider>
+    </QueryClientProvider>,
+  );
+}
+
+describe('quarterly-pack-index pure helper', () => {
+  it('computes ICT quarter date ranges accurately across Q1-Q4 and UTC midnight boundaries', () => {
+    expect(getQuarterlyPackDateRange(2026, 1, 'vi')).toMatchObject({
+      key: '2026-Q1',
+      label: 'Quý 1/2026',
+      dateFrom: '2026-01-01',
+      dateTo: '2026-03-31',
+    });
+    expect(getQuarterlyPackDateRange(2026, 2, 'en')).toMatchObject({
+      key: '2026-Q2',
+      label: 'Q2 2026',
+      dateFrom: '2026-04-01',
+      dateTo: '2026-06-30',
+    });
+    expect(getQuarterlyPackDateRange(2026, 4, 'vi')).toMatchObject({
+      key: '2026-Q4',
+      label: 'Quý 4/2026',
+      dateFrom: '2026-10-01',
+      dateTo: '2026-12-31',
+    });
+
+    // 2026-09-30T17:30:00Z is 2026-10-01 00:30 ICT -> Q4 2026
+    expect(getCurrentVietnamQuarter(new Date('2026-09-30T17:30:00.000Z'))).toEqual({
+      year: 2026,
+      quarter: 4,
+    });
+    // 2026-12-31T17:00:00Z is 2027-01-01 00:00 ICT -> Q1 2027
+    expect(getCurrentVietnamQuarter(new Date('2026-12-31T17:00:00.000Z'))).toEqual({
+      year: 2027,
+      quarter: 1,
+    });
+
+    expect(
+      resolveQuarterFromRegisterPeriod({ mode: 'month', year: 2026, month: 11, quarter: 4 }),
+    ).toEqual({ year: 2026, quarter: 4 });
+  });
+
+  it('computes exact per-currency Decimal totals via decimal.js without float precision loss', () => {
+    const envVnd1 = makeEnvelope({
+      id: 'env-vnd-1',
+      title: 'HD VND 1',
+      completedAt: '2026-09-30T17:30:00.000Z', // 2026-10-01 ICT -> Q4
+    });
+    const envVnd2 = makeEnvelope({
+      id: 'env-vnd-2',
+      title: 'HD VND 2',
+      completedAt: '2026-12-31T16:59:59.000Z', // 2026-12-31 ICT -> Q4
+    });
+    const envUsd1 = makeEnvelope({
+      id: 'env-usd-1',
+      title: 'HD USD 1',
+      completedAt: '2026-11-10T03:00:00.000Z',
+    });
+    const envUsd2 = makeEnvelope({
+      id: 'env-usd-2',
+      title: 'HD USD 2',
+      completedAt: '2026-11-12T03:00:00.000Z',
+    });
+    const envDismissed = makeEnvelope({
+      id: 'env-dismissed',
+      title: 'HD Dismissed Obligation',
+      completedAt: '2026-11-15T03:00:00.000Z',
+    });
+    const envNextYear = makeEnvelope({
+      id: 'env-next-year',
+      title: 'HD Q1 2027',
+      completedAt: '2026-12-31T17:00:00.000Z', // 2027-01-01 ICT -> excluded from Q4 2026
+    });
+    const envDraft = makeEnvelope({
+      id: 'env-draft',
+      title: 'Draft',
+      status: 'draft',
+      completedAt: '2026-11-15T03:00:00.000Z',
+    });
+
+    const summary = buildQuarterlyPackSummary({
+      envelopes: [envVnd1, envVnd2, envUsd1, envUsd2, envDismissed, envNextYear, envDraft],
+      year: 2026,
+      quarter: 4,
+      locale: 'en',
+      renewals: [
+        makeRenewal(envVnd1, '999999999999.50', 'VND'),
+        makeRenewal(envVnd2, '0.50', 'vnd'),
+        makeRenewal(envUsd1, '0.1', 'USD'),
+        makeRenewal(envUsd2, '0.2', 'USD'),
+        makeRenewal(envDismissed, '50000000', 'VND', 'dismissed'),
+      ],
+    });
+
+    expect(summary.totalDocuments).toBe(5);
+    expect(summary.valuedDocuments).toBe(4);
+    expect(summary.unvaluedDocuments).toBe(1);
+    expect(summary.currencyTotals).toEqual([
+      {
+        currency: 'VND',
+        total: '1000000000000',
+        formatted: '1,000,000,000,000 VND',
+        documentCount: 2,
+      },
+      {
+        currency: 'USD',
+        total: '0.3',
+        formatted: '0.3 USD',
+        documentCount: 2,
+      },
+    ]);
+    expect(formatQuarterlyPackMoney('150000000.25', 'VND', 'vi')).toBe('150.000.000,25 VND');
+    expect(formatQuarterlyPackMoney('150000000.25', 'VND', 'en')).toBe('150,000,000.25 VND');
+  });
+
+  it('detects 10-digit enterprise and 13-digit branch MSTs and flags missing-MST rows', () => {
+    const withEnterpriseMst = makeEnvelope({
+      id: 'mst-10',
+      title: 'HD 10-digit',
+      recipients: [
+        { displayName: 'Cong ty A - MST 0312345678', initials: 'CA', status: 'signed', signerRole: 'signer' },
+      ],
+    });
+    const withBranchMst = makeEnvelope({
+      id: 'mst-13',
+      title: 'HD Branch 0312.345.678-001',
+      recipients: [
+        { displayName: 'Chi nhanh B', initials: 'CB', status: 'signed', signerRole: 'signer' },
+      ],
+    });
+    const missingMstEnv = makeEnvelope({
+      id: 'mst-none',
+      title: 'HD Khong Co Ma So Thue',
+      recipients: [
+        { displayName: 'Nguyen Van C', initials: 'NC', status: 'signed', signerRole: 'signer' },
+      ],
+    });
+
+    const summary = buildQuarterlyPackSummary({
+      envelopes: [withEnterpriseMst, withBranchMst, missingMstEnv],
+      year: 2026,
+      quarter: 4,
+      locale: 'vi',
+    });
+
+    const byId = new Map(summary.rows.map((r) => [r.envelopeId, r]));
+    expect(byId.get('mst-10')).toMatchObject({ mst: '0312345678', missingMst: false });
+    expect(byId.get('mst-13')).toMatchObject({ mst: '0312345678-001', missingMst: false });
+    expect(byId.get('mst-none')).toMatchObject({ mst: null, missingMst: true });
+    expect(summary.missingMstCount).toBe(1);
+    expect(summary.missingMstRows.map((r) => r.envelopeId)).toEqual(['mst-none']);
+  });
+
+  it('generates strictly XSS-escaped printable A4 index sheet HTML', () => {
+    const xssTitle = '<script>alert("xss")</script> & "\' onclick=evil()';
+    const env = makeEnvelope({
+      id: 'xss-1',
+      title: xssTitle,
+      certificateCode: 'CERT"><img src=x onerror=alert(1)>',
+      recipients: [
+        { displayName: '<b>Evil Corp</b>', initials: 'EC', status: 'signed', signerRole: 'signer' },
+      ],
+    });
+    const summary = buildQuarterlyPackSummary({
+      envelopes: [env],
+      year: 2026,
+      quarter: 4,
+      locale: 'vi',
+      valueByEnvelopeId: {
+        'xss-1': { contractValue: '25000000', currency: 'VND' },
+      },
+    });
+
+    const html = buildQuarterlyPackIndexHtml({
+      summary,
+      locale: 'vi',
+      orgName: '<svg onload=alert(1)>ACME VN',
+      generatedAtLabel: '25/12/2026 10:00',
+      truncated: true,
+    });
+
+    expect(html).toContain('@page { size: A4 landscape; margin: 10mm; }');
+    expect(html).toContain('Bản kê chứng từ hợp đồng quý (A4)');
+    expect(html).toContain('25.000.000 VND');
+    expect(html).toContain('Thiếu MST');
+    expect(html).not.toContain('<script>');
+    expect(html).not.toContain('<img src=x');
+    expect(html).not.toContain('<svg onload=');
+    expect(html).toContain('&lt;script&gt;alert(&quot;xss&quot;)&lt;/script&gt;');
+    expect(escapeQuarterlyPackHtml(`<&>"'\``)).toBe('&lt;&amp;&gt;&quot;&#39;&#96;');
+    expect(quarterlyPackHtmlFilename('2026-Q4', '2026-12-25', false)).toBe(
+      'ludy-quarterly-pack-index-2026-Q4-2026-12-25.html',
+    );
+    expect(quarterlyPackHtmlFilename('2026-Q4', '2026-12-25', true)).toBe(
+      'ludy-quarterly-pack-index-2026-Q4-partial-2026-12-25.html',
+    );
+  });
+});
+
+describe('QuarterlyPackPreviewCard SSR/DOM & MonthlyContractRegisterDrawer wiring', () => {
+  it('renders totals, missing-MST alert, min-h-11 buttons, and overflow-wrap:anywhere in VI and EN', () => {
+    const envWithMst = makeEnvelope({
+      id: 'q-1',
+      title: 'Hợp đồng thiết kế website 2026',
+      completedAt: '2026-10-20T04:00:00.000Z',
+    });
+    const envMissingMst = makeEnvelope({
+      id: 'q-2',
+      title: 'Hợp đồng tư vấn không ghi mã số thuế đối tác siêu dài 2026',
+      completedAt: '2026-11-05T04:00:00.000Z',
+      recipients: [
+        { displayName: 'Khách hàng lẻ', initials: 'KL', status: 'signed', signerRole: 'signer' },
+      ],
+    });
+    const renewals = [
+      makeRenewal(envWithMst, '120000000', 'VND'),
+      makeRenewal(envMissingMst, '1500.5', 'USD'),
+    ];
+    const period = { mode: 'quarter' as const, year: 2026, month: 10, quarter: 4 as const };
+
+    const viHtml = renderWithIntl(
+      <QuarterlyPackPreviewCard
+        envelopes={[envWithMst, envMissingMst]}
+        period={period}
+        locale="vi"
+        orgName="Công ty TNHH Ludy"
+        renewals={renewals}
+      />,
+      'vi',
+    );
+
+    expect(viHtml).toContain('data-testid="sign-quarterly-pack-preview"');
+    expect(viHtml).toContain('Quý 4/2026');
+    expect(viHtml).toContain('120.000.000 VND');
+    expect(viHtml).toContain('1.500,5 USD');
+    expect(viHtml).toContain('data-testid="sign-quarterly-pack-missing-mst-alert"');
+    expect(viHtml).toContain('min-h-11');
+    expect(viHtml).toContain('[overflow-wrap:anywhere]');
+    expect(viHtml).toContain('data-testid="sign-quarterly-pack-print-btn"');
+    expect(viHtml).toContain('data-testid="sign-quarterly-pack-download-btn"');
+
+    const enHtml = renderWithIntl(
+      <QuarterlyPackPreviewCard
+        envelopes={[envWithMst, envMissingMst]}
+        period={period}
+        locale="en"
+        orgName="Ludy Ltd"
+        renewals={renewals}
+      />,
+      'en',
+    );
+    expect(enHtml).toContain('Q4 2026');
+    expect(enHtml).toContain('120,000,000 VND');
+    expect(enHtml).toContain('1,500.5 USD');
+    expect(enHtml).toContain('Print A4 index sheet');
+    expect(enHtml).toContain('Download HTML');
+  });
+
+  it('renders cleanly inside MonthlyContractRegisterDrawer and disables actions when quarter is empty', () => {
+    const emptyHtml = renderWithIntl(
+      <MonthlyContractRegisterDrawer
+        open
+        onOpenChange={() => {}}
+        envelopes={[]}
+        slug="demo"
+        orgName="Demo Co"
+      />,
+      'vi',
+    );
+
+    expect(emptyHtml).toContain('data-testid="sign-monthly-register-drawer"');
+    expect(emptyHtml).toContain('data-testid="sign-quarterly-pack-preview"');
+    expect(emptyHtml).toMatch(/data-testid="sign-quarterly-pack-print-btn"[^>]*disabled/);
+    expect(emptyHtml).toMatch(/data-testid="sign-quarterly-pack-download-btn"[^>]*disabled/);
+  });
+
+  it('maintains exact EN/VI i18n key parity, <= 140 chars per key, and zero em/en dashes', () => {
+    const enKeys = Object.keys(en.sign.quarterlyPack).sort();
+    const viKeys = Object.keys(vi.sign.quarterlyPack).sort();
+    expect(viKeys).toEqual(enKeys);
+
+    for (const key of enKeys) {
+      const enVal = en.sign.quarterlyPack[key as keyof typeof en.sign.quarterlyPack];
+      const viVal = vi.sign.quarterlyPack[key as keyof typeof vi.sign.quarterlyPack];
+      expect(enVal.length, `en.sign.quarterlyPack.${key} exceeds 140 chars`).toBeLessThanOrEqual(140);
+      expect(viVal.length, `vi.sign.quarterlyPack.${key} exceeds 140 chars`).toBeLessThanOrEqual(140);
+      expect(enVal, `en.sign.quarterlyPack.${key} contains em/en dash`).not.toMatch(/[\u2013\u2014]/);
+      expect(viVal, `vi.sign.quarterlyPack.${key} contains em/en dash`).not.toMatch(/[\u2013\u2014]/);
+    }
+  });
+});

@@ -61,7 +61,7 @@ import {
 import { useFormat } from '../../i18n/provider.tsx';
 import { useAiAvailability } from '../../lib/ai-availability.ts';
 import { errorMessage } from '../../lib/api.ts';
-import { signApi, type SignEnvelopeSummary } from '../../lib/sign-api.ts';
+import { signApi, type SignEnvelopeSummary, type SignObligationRenewalListItem } from '../../lib/sign-api.ts';
 import {
   BULK_ROSTER_PRINT_REVOKE_MS,
   downloadBulkRosterCsv,
@@ -71,6 +71,7 @@ import { toast } from '../../lib/toast.ts';
 import { AiActionButton } from '../ai-action-button.tsx';
 import { CoworkerAttribution, ProposalSurface } from '../proposal-surface.tsx';
 import { ErrorText } from '../ui.tsx';
+import { QuarterlyPackPreviewCard } from './quarterly-pack-preview.tsx';
 
 export {
   buildMonthlyRegisterCsv,
@@ -113,6 +114,7 @@ export interface MonthlyContractRegisterDrawerProps {
   readonly hasMore?: boolean | undefined;
   readonly canAskVy?: boolean | undefined;
   readonly initialHashes?: Readonly<Record<string, MonthlyRegisterHashInfo>> | undefined;
+  readonly renewals?: readonly SignObligationRenewalListItem[] | undefined;
   readonly initialVyResult?: SignAuditReadinessAiResult | null | undefined;
   readonly onVerifyEnvelopeOverride?: ((envelopeId: string, sourceKind: string) => Promise<MonthlyRegisterHashInfo>) | undefined;
   readonly onVySummaryOverride?: ((input: SignAuditReadinessAiInput) => Promise<SignAuditReadinessAiResult>) | undefined;
@@ -166,6 +168,7 @@ export function MonthlyContractRegisterDrawer({
   hasMore: hasMoreOverride,
   canAskVy = true,
   initialHashes,
+  renewals: renewalsOverride,
   initialVyResult = null,
   onVerifyEnvelopeOverride,
   onVySummaryOverride,
@@ -197,6 +200,18 @@ export function MonthlyContractRegisterDrawer({
     staleTime: 30_000,
     retry: false,
   });
+
+  const renewalsSupported = typeof signApi.listRenewalEnvelopes === 'function';
+  const renewalsQuery = useQuery({
+    queryKey: ['sign', 'monthly-register', 'renewals', normalizedSlug],
+    queryFn: () => signApi.listRenewalEnvelopes({ limit: 100 }),
+    enabled: open && envelopesOverride === undefined && renewalsOverride === undefined && renewalsSupported,
+    staleTime: 60_000,
+    retry: false,
+  });
+
+  const renewals: readonly SignObligationRenewalListItem[] =
+    renewalsOverride !== undefined ? renewalsOverride : (renewalsQuery.data?.items ?? []);
 
   const envelopes: readonly SignEnvelopeSummary[] =
     envelopesOverride !== undefined ? envelopesOverride : (completedQuery.data?.items ?? []);
@@ -241,6 +256,21 @@ export function MonthlyContractRegisterDrawer({
         ? buildMonthlyRegisterRows(envelopes, period, locale, hashMap, searchText)
         : periodRows,
     [envelopes, period, locale, hashMap, searchText, periodRows],
+  );
+
+  // Full quarter rows drive SHA-256 verification when exporting the Quarterly Accountant Pack.
+  const quarterRows = useMemo(
+    () =>
+      period.mode === 'quarter'
+        ? periodRows
+        : buildMonthlyRegisterRows(
+            envelopes,
+            { ...period, mode: 'quarter' },
+            locale,
+            hashMap,
+            '',
+          ),
+    [envelopes, period, locale, hashMap, periodRows],
   );
 
   const verifiedCount = useMemo(
@@ -697,6 +727,20 @@ export function MonthlyContractRegisterDrawer({
               </CardContent>
             </Card>
           </div>
+
+          {!isLoadingEnvelopes && !loadError ? (
+            <QuarterlyPackPreviewCard
+              envelopes={envelopes}
+              period={period}
+              locale={locale}
+              orgName={orgName}
+              hashMap={hashMap}
+              renewals={renewals}
+              truncated={truncated}
+              disabled={verifyingHashes}
+              onEnsureHashesVerified={() => ensureHashesVerified(quarterRows)}
+            />
+          ) : null}
 
           <div
             className="space-y-2.5 rounded-lg border border-border bg-muted/30 p-3"
