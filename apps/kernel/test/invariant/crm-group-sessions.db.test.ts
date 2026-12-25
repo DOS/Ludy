@@ -1103,6 +1103,16 @@ suite('Group Classes, Workshops & Waitlist Security Invariants (#12628)', () => 
         { actor: asUser(org.owner), orgId: org.orgId },
       ),
     ).rejects.toMatchObject({ code: 'GROUP_SESSION_EMAIL_SUPPRESSED', status: 422 });
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.agent_grant_wake
+           (org_id, grant_id, url, enabled, secret_sealed, secret_hint, schedule, created_by)
+         VALUES
+           ($1::uuid, $2::uuid, 'https://hooks.example.com/ludy', true, '{"keyId":"k1","envelope":"enc"}'::jsonb, 'whk_00000001', 'off', $3::uuid)
+         ON CONFLICT (org_id, grant_id) DO UPDATE SET enabled = true, signals_checked_at = NULL`,
+        [org.orgId, companyGrantId, org.owner],
+      );
+    });
     const workerPool = createDbPool({ connectionString: workerUrl }, dbIds);
     try {
       const workerRt = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS, mcpEntry: 'worker' });
