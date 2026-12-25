@@ -32589,7 +32589,6 @@ export const vi = {
         comparisonLabels: {
           startOfYear: 'Số đầu năm ({date})',
           priorPeriod: 'Kỳ trước ({period})',
-          priorYear: 'Cùng kỳ năm trước ({period})',
         },
         metadata: {
           statement: 'Thông tin báo cáo',

@@ -32561,7 +32561,6 @@ export const en = {
         comparisonLabels: {
           startOfYear: 'Start of year ({date})',
           priorPeriod: 'Prior period ({period})',
-          priorYear: 'Prior year ({period})',
         },
         metadata: {
           statement: 'Report metadata',

@@ -1054,10 +1054,14 @@ export function InternationalStatementsPanel({
               ? t('statements.csv.comparisonLabels.priorPeriod', { period: comparison.previous.period })
               : '',
             priorYear: comparison?.lastYear
-              ? t('statements.csv.comparisonLabels.priorYear', { period: comparison.lastYear.period })
+              ? t(isYear ? 'statements.columns.priorYear' : 'statements.columns.priorYearPeriod', {
+                  period: comparison.lastYear.period,
+                })
               : '',
             cashFlowPriorYear: cashFlowLastYear
-              ? t('statements.csv.comparisonLabels.priorYear', { period: cashFlowLastYear.period })
+              ? t(isYear ? 'statements.columns.priorYear' : 'statements.columns.priorYearPeriod', {
+                  period: cashFlowLastYear.period,
+                })
               : '',
           },
           ratioNames: {

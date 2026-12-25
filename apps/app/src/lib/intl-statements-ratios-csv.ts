@@ -649,6 +649,7 @@ export function buildInternationalStatementsCsv(
     totalKey: string;
     includeTotal?: boolean | undefined;
     primaryComparison?: CsvComparisonSpec | null | undefined;
+    secondaryComparison?: CsvComparisonSpec | null | undefined;
   }): void => {
     const sectionLabel = isEn ? params.section.labelEn : params.section.labelVi;
     for (const line of params.section.lines) {
@@ -660,6 +661,7 @@ export function buildInternationalStatementsCsv(
         accounts: line.accountCodes,
         amount: line.amount,
         primaryComparison: params.primaryComparison,
+        secondaryComparison: params.secondaryComparison,
       });
     }
     if (params.includeTotal !== false) {
@@ -670,6 +672,7 @@ export function buildInternationalStatementsCsv(
         lineItem: labels.sectionTotal(sectionLabel),
         amount: params.section.total,
         primaryComparison: params.primaryComparison,
+        secondaryComparison: params.secondaryComparison,
       });
     }
   };
@@ -827,23 +830,28 @@ export function buildInternationalStatementsCsv(
   // 4. Cash Flow Statement (Direct)
   if (cf) {
     const cfTitle = isEn ? cf.titleEn : cf.titleVi;
+    const cfPrimary = hasSecondaryComparison ? null : cfComparison;
+    const cfSecondary = hasSecondaryComparison ? cfComparison : null;
     pushSectionRows({
       statement: cfTitle,
       section: cf.operating,
       totalKey: 'operating_total',
-      primaryComparison: cfComparison,
+      primaryComparison: cfPrimary,
+      secondaryComparison: cfSecondary,
     });
     pushSectionRows({
       statement: cfTitle,
       section: cf.investing,
       totalKey: 'investing_total',
-      primaryComparison: cfComparison,
+      primaryComparison: cfPrimary,
+      secondaryComparison: cfSecondary,
     });
     pushSectionRows({
       statement: cfTitle,
       section: cf.financing,
       totalKey: 'financing_total',
-      primaryComparison: cfComparison,
+      primaryComparison: cfPrimary,
+      secondaryComparison: cfSecondary,
     });
     for (const line of cf.summaryLines) {
       pushStatementRow({
@@ -853,7 +861,8 @@ export function buildInternationalStatementsCsv(
         lineItem: isEn ? line.labelEn : line.labelVi,
         accounts: line.accountCodes,
         amount: line.amount,
-        primaryComparison: cfComparison,
+        primaryComparison: cfPrimary,
+        secondaryComparison: cfSecondary,
       });
     }
   }

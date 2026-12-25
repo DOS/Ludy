@@ -3,7 +3,7 @@
 // Comparative Formula-Safe CSV Export (Wave 21-4, issue #12742).
 import { readFileSync } from 'node:fs';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, type ReactElement } from 'react';
+import { act, type ReactElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -34,6 +34,43 @@ import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
 const ENTITY_A = '00000000-0000-4000-8000-0000000000a1';
 const ENTITY_B = '00000000-0000-4000-8000-0000000000b2';
+
+vi.mock('@ludy/ui/components/popover', async () => {
+  const { cloneElement, createContext, isValidElement, useContext, useState } = await import('react');
+  const PopoverCtx = createContext<{ open: boolean; setOpen: (v: boolean) => void }>({
+    open: false,
+    setOpen: () => undefined,
+  });
+  return {
+    Popover: ({ children }: { children?: ReactNode }) => {
+      const [open, setOpen] = useState(false);
+      return <PopoverCtx.Provider value={{ open, setOpen }}>{children}</PopoverCtx.Provider>;
+    },
+    PopoverTrigger: ({
+      render,
+      children,
+      ...rest
+    }: { render?: ReactNode; children?: ReactNode } & Record<string, unknown>) => {
+      const ctx = useContext(PopoverCtx);
+      const onClick = () => ctx.setOpen(!ctx.open);
+      if (isValidElement(render)) {
+        return cloneElement(render as ReactElement<Record<string, unknown>>, { ...rest, onClick }, children);
+      }
+      return (
+        <button type="button" onClick={onClick} {...rest}>
+          {children}
+        </button>
+      );
+    },
+    PopoverContent: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) => {
+      const ctx = useContext(PopoverCtx);
+      return ctx.open ? <div {...rest}>{children}</div> : null;
+    },
+    PopoverTitle: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) => (
+      <div {...rest}>{children}</div>
+    ),
+  };
+});
 
 vi.mock('../src/lib/api.ts', () => ({
   orpc: {
@@ -759,12 +796,13 @@ describe('Comparative formula-safe CSV export (#12742)', () => {
     expect(isNetRevRow?.[13]).toBe('30000.00');
     expect(isNetRevRow?.[14]).toBe('N/A');
 
-    // CF row includes cashFlowLastYear comparative variance
+    // CF row aligns cashFlowLastYear into secondary (YoY) columns when IS has both PoP + YoY comparisons
     const cfReceiptsRow = parsedRows.find((r) => r[2] === 'op_receipts_customers');
     expect(cfReceiptsRow?.[6]).toBe('28000.00');
-    expect(cfReceiptsRow?.[8]).toBe('22000.00');
-    expect(cfReceiptsRow?.[9]).toBe('6000.00');
-    expect(cfReceiptsRow?.[10]).toBe('27.27');
+    expect(cfReceiptsRow?.[8]).toBe('');
+    expect(cfReceiptsRow?.[12]).toBe('22000.00');
+    expect(cfReceiptsRow?.[13]).toBe('6000.00');
+    expect(cfReceiptsRow?.[14]).toBe('27.27');
 
     // All 6 ratios present in Financial ratios summary section
     const ratioCodes = parsedRows
