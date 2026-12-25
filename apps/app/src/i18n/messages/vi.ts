@@ -64582,6 +64582,16 @@ export const vi = {
       expiring: 'Sắp hết hạn',
       clear: 'Xóa bộ lọc',
     },
+    smartViews: {
+      groupLabel: 'Chế độ xem thông minh theo nhóm hồ sơ',
+      all: 'Tất cả',
+      awaitingCustomer: 'Chờ khách ký',
+      awaitingInternal: 'Chờ nội bộ ký',
+      expiringSoon: 'Sắp hết hạn',
+      hrRecords: 'Hồ sơ nhân sự',
+      addendum: 'Phụ lục',
+      clear: 'Xóa chế độ xem',
+    },
     sentDetailV2: {
       headlineInProgress: 'Đã ký {signed}/{total} người',
       headlineCompleted: 'Đã hoàn tất ({signed}/{total} chữ ký)',

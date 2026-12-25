@@ -64549,6 +64549,16 @@ export const en = {
       expiring: 'Expiring soon',
       clear: 'Clear filters',
     },
+    smartViews: {
+      groupLabel: 'Smart views by contract category',
+      all: 'All',
+      awaitingCustomer: 'Awaiting customer',
+      awaitingInternal: 'Awaiting internal',
+      expiringSoon: 'Expiring soon',
+      hrRecords: 'HR records',
+      addendum: 'Addenda',
+      clear: 'Clear view',
+    },
     sentDetailV2: {
       headlineInProgress: '{signed}/{total} signed',
       headlineCompleted: 'Completed ({signed}/{total} signatures)',
