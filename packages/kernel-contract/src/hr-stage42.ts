@@ -31,6 +31,7 @@ export const HR_GUIDED_PAYROLL_OBSTACLES = [
   'rules_commentary',
   'stale_lines',
   'unsynced_commissions',
+  'scheduled_pay_changes_due',
 ] as const;
 export type HrGuidedPayrollObstacle = (typeof HR_GUIDED_PAYROLL_OBSTACLES)[number];
 
@@ -118,6 +119,7 @@ export const zHrPayrollGuidedSources = z.strictObject({
   stage8cAllowances: z.number().int().nonnegative(),
   attendancePayReady: z.boolean(),
   unsyncedCommissions: z.number().int().nonnegative(),
+  scheduledPayChangesDue: z.number().int().nonnegative(),
   globalDeductionRulesCount: z.number().int().nonnegative(),
 });
 export type HrPayrollGuidedSources = z.infer<typeof zHrPayrollGuidedSources>;

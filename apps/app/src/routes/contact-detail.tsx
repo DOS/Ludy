@@ -22,6 +22,7 @@ import { CrmCustomFieldsSection } from '../components/crm-custom-fields-section.
 import { CompanyPeople, PersonCompany } from '../components/company-link.tsx';
 import { ContactAttention } from '../components/contact-attention.tsx';
 import { ContactPortalCard } from '../components/contact-portal-card.tsx';
+import { PartyReferralCard } from '../components/party-referral-card.tsx';
 import { ContactLifecycleBadges, ContactLifecycleEditor } from '../components/contact-lifecycle.tsx';
 import { ContactProfileSuggestions } from '../components/contact-profile-suggestions.tsx';
 import {
@@ -32,6 +33,8 @@ import {
 } from '../components/crm-hygiene-badge.tsx';
 import { CreateDealDialog } from '../components/deal-create-dialog.tsx';
 import { LoyaltyTierBadge, PartyLoyaltyCard } from '../components/loyalty-badge.tsx';
+import { PartyServicePacksCard } from '../components/party-service-packs-card.tsx';
+import { PartyPriceListCard } from '../components/party-price-list-card.tsx';
 import { EditParty } from '../components/party-edit.tsx';
 import {
   PartyDetailWorkspace,
@@ -535,6 +538,21 @@ export function ContactDetailPage() {
             initialLoyalty={contact.loyalty ?? null}
           />
 
+          <PartyServicePacksCard
+            key={`service-packs-${contact.id}`}
+            partyId={contact.id}
+            partyName={contact.name}
+            canEdit={canEdit}
+            canManage={canManage}
+          />
+
+          <PartyPriceListCard
+            key={`pricelist-${contact.id}`}
+            partyId={contact.id}
+            initialPriceListId={contact.profile?.priceListId ?? null}
+            canManage={canManage}
+          />
+
           {!editing && (
             <ContactLifecycleEditor
               key={`lc-${contact.id}`}
@@ -584,6 +602,13 @@ export function ContactDetailPage() {
             slug={slug}
             partyId={contact.id}
             canEdit={canEdit}
+          />
+
+          <PartyReferralCard
+            key={`referral-${contact.id}`}
+            partyId={contact.id}
+            canEdit={canEdit}
+            canManage={canManage}
           />
 
           <Card className="p-4">

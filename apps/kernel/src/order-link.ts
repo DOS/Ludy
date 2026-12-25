@@ -10,18 +10,24 @@ import {
   ORDER_PAYMENT_CODE_PATTERN,
   ORDER_TOKEN_PATTERN,
   sanitizePublicPaymentCollection,
+  zOrderReturnClaimPublicSubmitInput,
+  zOrderReturnClaimPublicSubmitResult,
   zPublicOrderVietQr,
   type OrderPublicDocument,
+  type OrderReturnClaimPublicSubmitResult,
   type PublicOrderVietQr,
+  type PublicSalesOrderMilestone,
 } from '@ludy/kernel-contract';
 import { money, vietQrForBank } from '@ludy/l10n-vn';
-import type { BlobStore, Runtime } from '@ludy/kernel-runtime';
+import { DomainError, type BlobStore, type Runtime } from '@ludy/kernel-runtime';
 import { publicPageAllowed, publicPageAllowedOrg } from './public-page-gate.ts';
-import { readLogoFile } from './quote-link.ts';
+import { readLogoFile, sanitizePublicMilestoneVietQr } from './quote-link.ts';
 
 export const ORDER_VIEWS_PER_MINUTE = 60;
 // Logo reads (a file read whole, at most QUOTE_LOGO_MAX_BYTES) in flight at once in a process.
 export const ORDER_LOGO_READS_MAX = 8;
+// Public return/exchange/warranty claim submissions per minute per client IP and per token hash (#12631).
+export const ORDER_RETURN_CLAIM_SUBMITS_PER_MINUTE = 10;
 
 const zView = z.strictObject({ token: z.string().regex(ORDER_TOKEN_PATTERN) });
 
@@ -109,14 +115,20 @@ export async function orderView(runtime: Runtime, body: unknown): Promise<OrderP
   if (!(await publicPageAllowed(runtime, { module: 'crm', kind: 'order_link' }, input.data.token))) return null;
   const raw = await runtime.orgless(async (db) => {
     const { rows } = await sql<{
-      page: (Omit<OrderPublicDocument, 'paymentCollection' | 'vietQr'> & { paymentCollection?: unknown; vietQr?: unknown }) | null;
+      page:
+        | (Omit<OrderPublicDocument, 'paymentCollection' | 'vietQr' | 'milestones'> & {
+            paymentCollection?: unknown;
+            vietQr?: unknown;
+            milestones?: Array<Omit<PublicSalesOrderMilestone, 'vietQr'> & { vietQr?: unknown }>;
+          })
+        | null;
     }>`
       SELECT ludy_crm.sales_order_link_view(${input.data.token}) AS page
     `.execute(db);
     return rows[0]?.page ?? null;
   });
   if (!raw) return null;
-  const { paymentCollection: rawPc, vietQr: rawVietQr, ...rest } = raw;
+  const { paymentCollection: rawPc, vietQr: rawVietQr, milestones: rawMilestones, ...rest } = raw;
   const orgId = await publicPageAllowedOrg(runtime, { module: 'crm', kind: 'order_link' }, input.data.token);
   const financeEntitled =
     orgId !== null && runtime.installed('finance') && (await runtime.appEntitled(orgId, 'finance').catch(() => false));
@@ -125,6 +137,9 @@ export async function orderView(runtime: Runtime, body: unknown): Promise<OrderP
       ...rest,
       paymentCollection: null,
       vietQr: null,
+      ...(Array.isArray(rawMilestones)
+        ? { milestones: rawMilestones.map(({ vietQr: _v, ...m }) => ({ ...m, vietQr: null })) }
+        : {}),
     };
   }
   const rawSanitizedPc = sanitizePublicPaymentCollection(rawPc);
@@ -141,10 +156,25 @@ export async function orderView(runtime: Runtime, body: unknown): Promise<OrderP
           status: rest.status,
           paymentStatus: rest.paymentStatus,
         });
+  const milestones: PublicSalesOrderMilestone[] | undefined = Array.isArray(rawMilestones)
+    ? rawMilestones.map(({ vietQr: mVietQr, ...m }) => ({
+        ...m,
+        vietQr:
+          rest.hasPartialCollection === true && m.status !== 'paid'
+            ? null
+            : sanitizePublicMilestoneVietQr(mVietQr, {
+                currency: rest.currency,
+                amount: m.amount,
+                orderStatus: rest.status,
+                status: m.status,
+              }),
+      }))
+    : undefined;
   return {
     ...rest,
     paymentCollection,
     vietQr,
+    ...(milestones ? { milestones } : {}),
   };
 }
 
@@ -167,4 +197,88 @@ export async function orderLogo(
     return rows[0]?.logo ?? null;
   });
   return file ? readLogoFile(store, file) : null;
+}
+
+function extractOrderToken(body: unknown): string | null {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
+  const raw = (body as { token?: unknown }).token;
+  return typeof raw === 'string' && ORDER_TOKEN_PATTERN.test(raw) ? raw : null;
+}
+
+export function mapReturnClaimSqlError(error: unknown): never {
+  const err = error as { code?: string; message?: string } | null;
+  const code = err?.code;
+  const msg = err?.message ?? '';
+  if (code === '23505' || (code === 'P0001' && msg.includes('ORDER_RETURN_CLAIM_ALREADY_OPEN'))) {
+    throw new DomainError(
+      'ORDER_RETURN_CLAIM_ALREADY_OPEN',
+      409,
+      'Sản phẩm này đã có một yêu cầu đổi/trả hoặc bảo hành đang mở.',
+    );
+  }
+  if (code === 'P0001' && msg.includes('ORDER_LINE_NOT_DELIVERED')) {
+    throw new DomainError(
+      'ORDER_LINE_NOT_DELIVERED',
+      409,
+      'Đơn hàng cần được giao thành công trước khi gửi yêu cầu đổi/trả hoặc bảo hành.',
+    );
+  }
+  if (code === '22023' && msg.includes('CLAIM_QUANTITY_EXCEEDS_DELIVERED')) {
+    throw new DomainError(
+      'CLAIM_QUANTITY_EXCEEDS_DELIVERED',
+      422,
+      'Số lượng yêu cầu vượt quá số lượng đã giao của sản phẩm.',
+    );
+  }
+  if (code === '22023' && msg.includes('WARRANTY_NOT_CONFIGURED')) {
+    throw new DomainError(
+      'WARRANTY_NOT_CONFIGURED',
+      422,
+      'Dòng sản phẩm này không áp dụng chính sách bảo hành.',
+    );
+  }
+  if (code === '22023' && msg.includes('ORDER_LINE_NOT_FOUND')) {
+    throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy dòng sản phẩm trên đơn hàng.');
+  }
+  if (code === '22023') {
+    throw new DomainError('VALIDATION', 422, 'Thông tin yêu cầu đổi/trả/bảo hành không hợp lệ.');
+  }
+  throw error;
+}
+
+// Public return/exchange/warranty claim submit from the Order Tracking Page (/-/order#<token>, #12631, Wave H5):
+// - Invalid/expired/revoked/erased/off-org token -> uniform null (404).
+// - Invalid fields on a live token -> 422 VALIDATION; undelivered order / duplicate open claim -> 409.
+export async function orderReturnClaimSubmit(
+  runtime: Runtime,
+  body: unknown,
+): Promise<OrderReturnClaimPublicSubmitResult | null> {
+  const token = extractOrderToken(body);
+  if (!token) return null;
+  if (!(await publicPageAllowed(runtime, { module: 'crm', kind: 'order_link' }, token))) return null;
+  const parsed = zOrderReturnClaimPublicSubmitInput.safeParse(body);
+  if (!parsed.success) {
+    throw new DomainError('VALIDATION', 422, 'Thông tin yêu cầu đổi/trả/bảo hành không hợp lệ. Vui lòng kiểm tra lại.');
+  }
+  const d = parsed.data;
+  const raw = await runtime.orgless(async (db) => {
+    try {
+      const { rows } = await sql<{ result: unknown }>`
+        SELECT ludy_crm.order_return_claim_submit(
+          ${d.token},
+          ${d.lineNo}::smallint,
+          ${d.claimType},
+          ${d.quantity}::numeric,
+          ${d.reason},
+          ${d.evidenceNote ?? null}
+        ) AS result
+      `.execute(db);
+      return rows[0]?.result ?? null;
+    } catch (error) {
+      mapReturnClaimSqlError(error);
+    }
+  });
+  if (!raw) return null;
+  const checked = zOrderReturnClaimPublicSubmitResult.safeParse(raw);
+  return checked.success ? checked.data : null;
 }

@@ -183,6 +183,7 @@ interface ContactRow {
   profile_target_owner_user_id: string | null;
   profile_target_notes: string | null;
   profile_tags: string[] | null;
+  profile_price_list_id: string | null;
   profile_archived_at: Date | null;
   profile_updated_at: Date | null;
 }
@@ -204,7 +205,7 @@ const CONTACT_DETAILS_SELECT = sql`
     WHERE dl.org_id = p.org_id AND dl.party_id = p.id AND st.kind = 'open') AS open_deals,
   pp.id AS profile_id, pp.lifecycle_stage AS profile_lifecycle_stage, pp.target_tier AS profile_target_tier,
   pp.target_owner_user_id AS profile_target_owner_user_id, pp.target_notes AS profile_target_notes,
-  pp.tags AS profile_tags, pp.archived_at AS profile_archived_at, pp.updated_at AS profile_updated_at
+  pp.tags AS profile_tags, pp.price_list_id AS profile_price_list_id, pp.archived_at AS profile_archived_at, pp.updated_at AS profile_updated_at
 `;
 
 const toContact = (
@@ -241,6 +242,7 @@ const toContact = (
           targetOwnerUserId: r.profile_target_owner_user_id,
           targetNotes: r.profile_target_notes,
           tags: r.profile_tags ?? [],
+          priceListId: r.profile_price_list_id,
           archivedAt: r.profile_archived_at ? r.profile_archived_at.toISOString() : null,
           updatedAt: r.profile_updated_at.toISOString(),
         },

@@ -24,6 +24,7 @@ import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, type CommandContext } from '@ludy/kernel-runtime';
 import { money } from '@ludy/l10n-vn';
 import { loadQuote } from './quotes.ts';
+import { evaluateAndIssueReferralRewardInTrx } from './referrals.ts';
 
 const EDITORS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 // 32 unambiguous uppercase alphanumeric characters (excludes I, O, 0, 1).
@@ -99,6 +100,9 @@ export const quoteSyncPaymentMatches = defineCommand({
         .where('sent_at', 'is not', null)
         .where(
           sql<boolean>`NOT (status = 'accepted' AND EXISTS (SELECT 1 FROM ludy_crm.sales_order o WHERE o.org_id = ludy_crm.quote.org_id AND o.quote_id = ludy_crm.quote.id AND o.status = 'cancelled'))`,
+        )
+        .where(
+          sql<boolean>`NOT EXISTS (SELECT 1 FROM ludy_crm.quote_payment_milestone qm WHERE qm.org_id = ludy_crm.quote.org_id AND qm.quote_id = ludy_crm.quote.id)`,
         );
       if (input.quoteId) query = query.where('id', '=', input.quoteId);
       if (input.referenceId) {
@@ -244,6 +248,8 @@ export const quoteConfirmPayment = defineCommand({
         'deal_id',
         'party_id',
         'status',
+        'currency',
+        'subtotal',
         'total',
         'version',
         'payment_status',
@@ -264,6 +270,30 @@ export const quoteConfirmPayment = defineCommand({
     }
     if (quote.payment_status === 'paid') {
       throw new DomainError('QUOTE_ALREADY_PAID', 409, 'Báo giá này đã được xác nhận thanh toán');
+    }
+    const [hasQuoteMilestones, hasOrderMilestones] = await Promise.all([
+      ctx.trx
+        .selectFrom('ludy_crm.quote_payment_milestone')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('quote_id', '=', quote.id)
+        .limit(1)
+        .executeTakeFirst(),
+      ctx.trx
+        .selectFrom('ludy_crm.sales_order_payment_milestone as m')
+        .innerJoin('ludy_crm.sales_order as o', (j) => j.onRef('o.org_id', '=', 'm.org_id').onRef('o.id', '=', 'm.order_id'))
+        .select('m.id')
+        .where('m.org_id', '=', ctx.orgId)
+        .where('o.quote_id', '=', quote.id)
+        .limit(1)
+        .executeTakeFirst(),
+    ]);
+    if (hasQuoteMilestones || hasOrderMilestones) {
+      throw new DomainError(
+        'ORDER_HAS_MILESTONES',
+        409,
+        'Báo giá này có lịch thanh toán theo đợt; hãy xác nhận thanh toán từng đợt trên đơn hàng',
+      );
     }
 
     let paidSource: QuotePaymentPaidSource;
@@ -316,6 +346,26 @@ export const quoteConfirmPayment = defineCommand({
       'quote.payment_confirmed',
       paidSource === 'manual' ? 'Xác nhận thủ công đã thanh toán báo giá' : 'Xác nhận đề xuất đã thanh toán báo giá',
     );
+    if (quote.status === 'accepted') {
+      const linkedOrder = await ctx.trx
+        .selectFrom('ludy_crm.sales_order')
+        .select(['id', 'status', 'subtotal', 'currency'])
+        .where('org_id', '=', ctx.orgId)
+        .where('quote_id', '=', quote.id)
+        .executeTakeFirst();
+      if (linkedOrder?.status === 'confirmed') {
+        await evaluateAndIssueReferralRewardInTrx(ctx, {
+          sourceKind: 'sales_order',
+          salesOrderId: linkedOrder.id,
+          quoteId: quote.id,
+          dealId: quote.deal_id,
+          partyId: quote.party_id,
+          amount: money(linkedOrder.subtotal).toFixed(),
+          currency: linkedOrder.currency,
+          userId,
+        });
+      }
+    }
     return loadQuote(ctx, quote.id, ctx.now);
   },
 });

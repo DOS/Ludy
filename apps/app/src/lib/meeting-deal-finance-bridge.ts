@@ -53,6 +53,7 @@ export interface EvaluateDealMeetingRiskInput {
   deal: DealRiskSnapshot | null | undefined;
   meetings: readonly DealRiskMeetingSnapshot[];
   now?: Date | undefined;
+  locale?: BridgeLocale | undefined;
 }
 
 export interface DealMeetingRiskResult {
@@ -502,7 +503,16 @@ function hasUnresolvedPricingObjection(meetings: readonly DealRiskMeetingSnapsho
  * Evaluates deterministic Deal-Stalled / Next-Step meeting risk signals using Vietnam UTC+7 day boundaries.
  * Closed, won, or lost deals ALWAYS return `risk: 'none'`.
  */
-export function evaluateDealMeetingRisk(input: EvaluateDealMeetingRiskInput): DealMeetingRiskResult {
+export function evaluateDealMeetingRisk(
+  input: EvaluateDealMeetingRiskInput,
+  localeArg?: BridgeLocale,
+): DealMeetingRiskResult {
+  const locale: BridgeLocale =
+    localeArg === 'en' || localeArg === 'vi'
+      ? localeArg
+      : input.locale === 'en' || input.locale === 'vi'
+        ? input.locale
+        : 'vi';
   const now = input.now ?? new Date();
   const todayVn = vietnamToday(now);
   const suggestedDueDate = addCalendarDays(todayVn, 2);
@@ -601,10 +611,11 @@ export function evaluateDealMeetingRisk(input: EvaluateDealMeetingRiskInput): De
   }
 
   const cleanMeetingTitle = sanitizeBridgeText(latestMeeting.title, 180);
+  const defaultTaskPrefix = DEAL_FINANCE_BRIDGE_COPY[locale].stalled.defaultTaskPrefix;
   const suggestedTaskTitle = sanitizeBridgeText(
     cleanMeetingTitle
-      ? `${DEAL_FINANCE_BRIDGE_COPY.vi.stalled.defaultTaskPrefix}: ${cleanMeetingTitle}`
-      : DEAL_FINANCE_BRIDGE_COPY.vi.stalled.defaultTaskPrefix,
+      ? `${defaultTaskPrefix}: ${cleanMeetingTitle}`
+      : defaultTaskPrefix,
     CRM_ACTIVITY_TITLE_MAX,
   );
 

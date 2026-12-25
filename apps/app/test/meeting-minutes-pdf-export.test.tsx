@@ -360,6 +360,7 @@ describe('MeetingMinutesPdfExport component (#12392)', () => {
     expect(body.querySelector('[data-testid="minutes-pdf-highlights-index"]')).toBeNull();
 
     // Primary Print / Save PDF mounts isolated portal under document.body and triggers print.
+    // Custom onPrint cleans up printing state and unmounts the portal in finally (#12473).
     await act(async () => {
       clickNode(body.querySelector('[data-testid="meeting-minutes-pdf-print-btn"]'));
     });
@@ -368,13 +369,8 @@ describe('MeetingMinutesPdfExport component (#12392)', () => {
       vi.advanceTimersByTime(40);
     });
     expect(onPrint).toHaveBeenCalledTimes(1);
-
-    // afterprint cleans up the portal.
-    await act(async () => {
-      const pending = Array.from(afterPrintListeners);
-      for (const fn of pending) fn();
-    });
     expect(body.querySelector('[data-testid="meeting-minutes-pdf-portal"]')).toBeNull();
+    expect(afterPrintListeners.size).toBe(0);
 
     // Secondary fallback: open print tab.
     state.openPrintableResult = true;
@@ -539,6 +535,121 @@ describe('MeetingMinutesPdfExport component (#12392)', () => {
     expect(highlightRowText).toContain('Nguyễn Minh Ánh');
     expect(highlightRowText).not.toContain('Thành viên');
     expect(highlightRowText).not.toContain('Bạn');
+  });
+
+  it('unmounts the print portal and cleans up afterprint listener even if custom onPrint throws, and cleans up window.print on afterprint (#12473)', async () => {
+    vi.useFakeTimers();
+    const body = dom.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const { createRoot } = await import('react-dom/client');
+    const root = createRoot(container as unknown as Element);
+    dom.setMountedRoot(root);
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const afterPrintListeners = new Set<() => void>();
+    const scopedGlobal = globalThis as unknown as {
+      addEventListener: (t: string, fn: (e: unknown) => void, opts?: unknown) => void;
+      removeEventListener: (t: string, fn: (e: unknown) => void, opts?: unknown) => void;
+      print?: () => void;
+    };
+    const origAdd = scopedGlobal.addEventListener;
+    const origRemove = scopedGlobal.removeEventListener;
+    const origPrint = scopedGlobal.print;
+    const windowPrint = vi.fn();
+    scopedGlobal.print = windowPrint;
+    scopedGlobal.addEventListener = (type: string, fn: (e: unknown) => void, opts?: unknown) => {
+      if (type === 'afterprint') afterPrintListeners.add(() => fn(undefined));
+      origAdd(type, fn, opts);
+    };
+    scopedGlobal.removeEventListener = (type: string, fn: (e: unknown) => void, opts?: unknown) => {
+      if (type === 'afterprint') afterPrintListeners.clear();
+      origRemove(type, fn, opts);
+    };
+
+    try {
+      // Case 1: throwing custom onPrint still executes done() in finally and unmounts the portal.
+      const throwingOnPrint = vi.fn(() => {
+        throw new Error('custom print failed');
+      });
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={qc}>
+            <IntlProvider locale="vi" messages={catalog('vi')}>
+              <MeetingMinutesPdfExport
+                meeting={MEETING}
+                results={PUBLISHED_RESULTS}
+                orgName="Công ty TNHH Ánh Dương"
+                members={MEMBERS}
+                highlights={HIGHLIGHTS}
+                transcriptSegments={SEGMENTS}
+                onPrint={throwingOnPrint}
+              />
+            </IntlProvider>
+          </QueryClientProvider>,
+        );
+      });
+
+      await act(async () => {
+        clickNode(body.querySelector('[data-testid="meeting-minutes-export-pdf-btn"]'));
+      });
+      await act(async () => {
+        clickNode(body.querySelector('[data-testid="meeting-minutes-pdf-print-btn"]'));
+      });
+      expect(body.querySelector('[data-testid="meeting-minutes-pdf-portal"]')).not.toBeNull();
+      let caught: unknown = null;
+      await act(async () => {
+        try {
+          vi.advanceTimersByTime(40);
+        } catch (err) {
+          caught = err;
+        }
+      });
+      expect(caught).toBeInstanceOf(Error);
+      expect((caught as Error).message).toBe('custom print failed');
+      expect(throwingOnPrint).toHaveBeenCalledTimes(1);
+      expect(body.querySelector('[data-testid="meeting-minutes-pdf-portal"]')).toBeNull();
+      expect(afterPrintListeners.size).toBe(0);
+
+      // Case 2: default window.print path keeps portal mounted until afterprint fires.
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={qc}>
+            <IntlProvider locale="vi" messages={catalog('vi')}>
+              <MeetingMinutesPdfExport
+                meeting={MEETING}
+                results={PUBLISHED_RESULTS}
+                orgName="Công ty TNHH Ánh Dương"
+                members={MEMBERS}
+                highlights={HIGHLIGHTS}
+                transcriptSegments={SEGMENTS}
+              />
+            </IntlProvider>
+          </QueryClientProvider>,
+        );
+      });
+      await act(async () => {
+        clickNode(body.querySelector('[data-testid="meeting-minutes-pdf-print-btn"]'));
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(40);
+      });
+      expect(windowPrint).toHaveBeenCalledTimes(1);
+      expect(body.querySelector('[data-testid="meeting-minutes-pdf-portal"]')).not.toBeNull();
+
+      await act(async () => {
+        for (const fn of Array.from(afterPrintListeners)) fn();
+      });
+      expect(body.querySelector('[data-testid="meeting-minutes-pdf-portal"]')).toBeNull();
+    } finally {
+      scopedGlobal.addEventListener = origAdd;
+      scopedGlobal.removeEventListener = origRemove;
+      if (origPrint === undefined) {
+        delete scopedGlobal.print;
+      } else {
+        scopedGlobal.print = origPrint;
+      }
+    }
   });
 
   it('renders optional Highlights Index section cleanly inside MinutesSheet when supplied', () => {

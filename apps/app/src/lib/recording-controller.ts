@@ -24,6 +24,7 @@ import {
 } from '@ludy/meeting-recorder';
 import { errorMessage, orpc, queryClient, sendLiveChunk, uploadMeetingMedia } from './api.ts';
 import { isConsentMethodNotAllowed } from './meeting-record-workbench.ts';
+import { requestUserMediaWithAudioFallback, setActiveRecordingAudioStream } from './meeting-recording-health.ts';
 import { setLocalRecording } from './recording-indicator.ts';
 import { toast } from './toast.ts';
 
@@ -59,6 +60,8 @@ export interface StartInput {
   withVideo: boolean;
   liveNotes: boolean;
   consentMethod: LiveConsentMethod;
+  // Optional microphone deviceId chosen during pre-record mic check (#12632).
+  audioDeviceId?: string | undefined;
   // Optional pre-tagged context linked atomically on meetings.meeting.create (#8913).
   projectId?: string | undefined;
   partyId?: string | undefined;
@@ -258,6 +261,10 @@ export const subscribeRecorder = (listener: () => void): (() => void) => {
   return () => void listeners.delete(listener);
 };
 export const getRecorderSnapshot = (): RecorderSnapshot => state;
+// Read-only accessor for the active recording's MediaStream during 'recording'/'paused' (#12632).
+// Keeps RecorderSnapshot.stream video-preview-only so existing video preview & tests stay intact.
+export const getActiveAudioStream = (): MediaStream | null =>
+  state.phase === 'recording' || state.phase === 'paused' ? (live?.stream ?? null) : null;
 export const recorderElapsedMs = (): number => clock.elapsedMs(Date.now());
 export const isOwnRecording = (id: string): boolean => ownIds.has(id);
 export const clearRecorderError = (): void => patch({ error: null });
@@ -294,8 +301,10 @@ function syncSideEffects(): void {
       elapsedMs: recorderElapsedMs,
       stop: () => stop(),
     });
+    setActiveRecordingAudioStream(live.stream);
   } else {
     setLocalRecording(null);
+    setActiveRecordingAudioStream(null);
   }
   if (active && ticker === null) {
     ticker = setInterval(onTick, 500);
@@ -439,10 +448,10 @@ export async function startRecording(input: StartInput): Promise<void> {
   const result = await prepareCapture<MediaStream, MediaRecorder>({
     openStore: async () => void (await store.list(scope)),
     getStream: () =>
-      navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true },
-        video: withVideo ? { width: { ideal: 1280 }, height: { ideal: 720 } } : false,
-      }),
+      requestUserMediaWithAudioFallback(
+        (constraints) => navigator.mediaDevices.getUserMedia(constraints),
+        { withVideo, audioDeviceId: input.audioDeviceId },
+      ),
     createMeeting: async () => {
       const projectId = input.projectId?.trim() || undefined;
       const partyId = input.partyId?.trim() || undefined;
@@ -815,7 +824,14 @@ function cleanupLateSettledPending(l: Live, recordingId: string): void {
 }
 
 // Uploads a recording from the device (the one just stopped or one recovered), clears the device copy once it is stored.
-export async function uploadRecording(store: ChunkStore, slug: string, meta: RecordingMeta, partial = false, justStopped = false): Promise<boolean> {
+export async function uploadRecording(
+  store: ChunkStore,
+  slug: string,
+  meta: RecordingMeta,
+  partial = false,
+  justStopped = false,
+  options?: { skipNavigate?: boolean | undefined },
+): Promise<boolean> {
   // One upload at a time from the recovery list: a second Retry click while one runs sends nothing twice. The recording just
   // stopped always uploads (it is a new recording, and it alone brings the recorder back to 'idle').
   if (inFlight.has(meta.id) || (!justStopped && state.busyId !== null)) return false;
@@ -851,7 +867,7 @@ export async function uploadRecording(store: ChunkStore, slug: string, meta: Rec
     const onRecordScreen = isOnOrgRecordScreen(slug);
     if (quiet) {
       // Leaving: nothing to say here, and nowhere to go.
-    } else if (navigateToMeeting && (!justStopped || stoppedOnRecordScreen) && onRecordScreen) {
+    } else if (!options?.skipNavigate && navigateToMeeting && (!justStopped || stoppedOnRecordScreen) && onRecordScreen) {
       toast(message, 'success');
       navigateToMeeting(slug, meta.meetingId);
     } else {

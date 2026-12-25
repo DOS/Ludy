@@ -171,6 +171,7 @@ function makeGuidedStep3State(): HrPayrollGuidedStateResult {
         attendancePayReady: true,
         unsyncedCommissions: 0,
         globalDeductionRulesCount: 0,
+        scheduledPayChangesDue: 0,
       },
       onboardingBlockers: [],
       onboardingBlockersTotal: 0,

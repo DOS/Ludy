@@ -367,6 +367,138 @@ export function AttributionReportPanel({ slug }: { slug: string }) {
         </>
       )}
 
+      {/* Referral ROI breakdown (#12507, Wave G3) */}
+      {report?.referralRoi &&
+        (report.referralRoi.activeCodes > 0 ||
+          report.referralRoi.rewardedConversions > 0 ||
+          report.referralRoi.cappedConversions > 0 ||
+          sourceFilter === 'referral') && (
+          <Card className="block space-y-3 p-4" data-testid="attribution-referral-roi-card">
+            <div className="space-y-0.5">
+              <h3 className="text-sm font-semibold text-foreground">{t('referralRoi.title')}</h3>
+              <p className="text-xs text-subtle-foreground">{t('referralRoi.subtitle')}</p>
+            </div>
+            <StatStrip columns={4}>
+              <StatCard label={t('referralRoi.activeCodes')} value={f.number(report.referralRoi.activeCodes)} />
+              <StatCard
+                label={t('referralRoi.rewarded')}
+                value={f.number(report.referralRoi.rewardedConversions)}
+                hint={t('referralRoi.vouchersHint', {
+                  issued: f.number(report.referralRoi.vouchersIssued),
+                  redeemed: f.number(report.referralRoi.vouchersRedeemed),
+                })}
+              />
+              <StatCard
+                label={t('referralRoi.referredRevenue')}
+                value={
+                  report.referralRoi.byCurrency.length === 0 ? (
+                    t('dash')
+                  ) : (
+                    <div className="space-y-0.5">
+                      {report.referralRoi.byCurrency.map((item) => (
+                        <div key={item.currency}>
+                          <MoneyText>{f.money(item.referredRevenue, item.currency)}</MoneyText>
+                        </div>
+                      ))}
+                    </div>
+                  )
+                }
+              />
+              <StatCard
+                label={t('referralRoi.roiMultiple')}
+                value={
+                  report.referralRoi.byCurrency.length === 0 ? (
+                    t('dash')
+                  ) : (
+                    <div className="space-y-0.5">
+                      {report.referralRoi.byCurrency.map((item) => (
+                        <div key={item.currency}>
+                          {item.roiMultiple ? `${item.roiMultiple}x (${item.currency})` : t('dash')}
+                        </div>
+                      ))}
+                    </div>
+                  )
+                }
+              />
+            </StatStrip>
+          </Card>
+        )}
+
+      {/* Offline QR Campaigns breakdown (#12630, Wave H4) */}
+      {report?.offlineQr &&
+        (report.offlineQr.activeCodes > 0 ||
+          report.offlineQr.totalScans > 0 ||
+          report.offlineQr.leads > 0 ||
+          report.offlineQr.wonDeals > 0) && (
+          <Card className="block space-y-3 p-4" data-testid="attribution-offline-qr-card">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="space-y-0.5">
+                <h3 className="text-sm font-semibold text-foreground">{t('offlineQr.title')}</h3>
+                <p className="text-xs text-subtle-foreground">{t('offlineQr.subtitle')}</p>
+              </div>
+              <Link
+                to="/$slug/social/qr-studio"
+                params={{ slug }}
+                className="inline-flex min-h-11 items-center text-sm text-link hover:underline md:min-h-9"
+              >
+                {t('offlineQr.openStudio')}
+              </Link>
+            </div>
+            <StatStrip columns={4}>
+              <StatCard label={t('offlineQr.activeCodes')} value={f.number(report.offlineQr.activeCodes)} />
+              <StatCard
+                label={t('offlineQr.totalScans')}
+                value={f.number(report.offlineQr.totalScans)}
+                hint={t('offlineQr.scanToLeadHint', { pct: `${report.offlineQr.scanToLeadPct}%` })}
+              />
+              <StatCard
+                label={t('offlineQr.leads')}
+                value={f.number(report.offlineQr.leads)}
+                hint={t('offlineQr.wonDealsHint', { count: f.number(report.offlineQr.wonDeals) })}
+              />
+              <StatCard
+                label={t('offlineQr.revenue')}
+                value={
+                  report.offlineQr.revenueByCurrency.length === 0 ? (
+                    t('dash')
+                  ) : (
+                    <div className="space-y-0.5">
+                      {report.offlineQr.revenueByCurrency.map((item) => (
+                        <div key={item.currency}>
+                          <MoneyText>{f.money(item.revenue, item.currency)}</MoneyText>
+                        </div>
+                      ))}
+                    </div>
+                  )
+                }
+              />
+            </StatStrip>
+            {report.offlineQr.topCampaigns.length > 0 && (
+              <div className="space-y-1.5">
+                <p className="text-xs font-medium text-muted-foreground">{t('offlineQr.topCampaignsHeading')}</p>
+                <ul className="divide-y divide-border rounded-lg border border-border text-xs">
+                  {report.offlineQr.topCampaigns.map((camp) => (
+                    <li
+                      key={camp.utmCampaign}
+                      className="flex flex-wrap items-center justify-between gap-2 px-3 py-2"
+                    >
+                      <div className="min-w-0">
+                        <span className="font-medium text-foreground">{camp.name}</span>{' '}
+                        <span className="font-mono text-subtle-foreground">({camp.utmCampaign})</span>
+                      </div>
+                      <div className="flex items-center gap-3 tabular-nums text-muted-foreground">
+                        <span>{t('offlineQr.rowScans', { count: f.number(camp.scans) })}</span>
+                        <span>{t('offlineQr.rowLeads', { count: f.number(camp.leads) })}</span>
+                        <span>{t('offlineQr.rowWon', { count: f.number(camp.wonDeals) })}</span>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </Card>
+        )}
+
       {/* Marketing coworker Monthly Channel-Mix Brief (read-only analysis card; zero coworker chat buttons) */}
       <Card className="block space-y-3 p-4" data-testid="attribution-uy-brief-card">
         <div className="flex flex-wrap items-start justify-between gap-3">

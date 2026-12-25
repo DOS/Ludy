@@ -15,18 +15,23 @@ import {
   ExternalAgentNotConfiguredError,
   ExternalAgentStreamError,
   ExternalAgentValidationError,
+  gatewayRoleForCoworkerKey,
+  NOOP_AGENT_PROVISIONING_PORT,
   NOOP_EXTERNAL_AGENT_CHAT_PORT,
+  type AgentProvisioningPort,
   type AiMeter,
   type ExternalAgentChatPort,
+  type ExternalAgentScope,
   type ExternalAgentStreamEvent,
   withAiScope,
 } from '@ludy/agent';
-import { plainLine, zId } from '@ludy/kernel-contract';
+import { COWORKER_ROSTER, plainLine, zId } from '@ludy/kernel-contract';
 import {
   COWORKER_EXTERNAL_ID_MAX_LEN,
   sanitizeCoworkerThreadTitle,
   zBoundedExternalId,
   zCoworkerEntitlementStatus,
+  zCoworkerExternalGrantMode,
   zCoworkerKey,
   type CoworkerChatPreflightResult,
   type CoworkerEntitlementView,
@@ -38,6 +43,7 @@ import { guardAiMeter } from './ai-meter.ts';
 import { actorOf, type AuthUser } from './auth.ts';
 import { ConcurrencyLimiter } from './concurrency.ts';
 import { isAllowedAppOrigin, type Config } from './config.ts';
+import { RateLimiter } from './rate-limit.ts';
 
 const SUBJECT_MAX_LEN = 256;
 const STEALTH_AND_CF_RE = /(?![\t\n\r])\p{Cc}|\p{Cf}|[\u{E0000}-\u{E007F}]/gu;
@@ -52,6 +58,13 @@ function hasAsciiControlChars(value: string): boolean {
 const DEFAULT_CONCURRENT_TURNS_TOTAL = 64;
 const DEFAULT_CONCURRENT_TURNS_PER_MEMBER = 2;
 const TURN_BUSY_RETRY_SECONDS = 2;
+const DEFINITIVE_PROVISION_REFUSAL_CODES = new Set(['provision_limit_reached', 'app_not_provisionable']);
+// Interactive provisioning rate limits (#7289): reserve headroom inside the gateway's 30 calls/min app budget
+// while preventing a single org from starving other tenants or the background sweep.
+// Enable costs 1 token (POST); disable costs 2 tokens (GET + DELETE). With the sweep capped at 20 calls/min,
+// 5 weighted tokens/min (burst + refill <= 10 calls/min) keeps total app traffic within 30 calls/min.
+const DEFAULT_PROVISION_PER_ORG_PER_MINUTE = 4;
+const DEFAULT_PROVISION_APP_PER_MINUTE = 5;
 
 const SSE_HEADERS = {
   'content-type': 'text/event-stream; charset=utf-8',
@@ -64,6 +77,7 @@ const zPutEntitlementBody = z.object({
   status: zCoworkerEntitlementStatus,
   externalAgentId: zBoundedExternalId.nullable().optional(),
   externalGrantId: zBoundedExternalId.nullable().optional(),
+  externalGrantMode: zCoworkerExternalGrantMode.optional(),
 });
 
 const zCreateThreadBody = z.object({
@@ -91,14 +105,30 @@ export interface CoworkerChatRouteDeps {
   config: Config;
   runtime: Runtime;
   externalAgentChat: ExternalAgentChatPort;
+  agentProvisioning?: AgentProvisioningPort | undefined;
   aiMeter?: ((actor: UserActor) => AiMeter) | undefined;
   turnSlots?: ConcurrencyLimiter | undefined;
+  provisionOrgLimiter?: RateLimiter | undefined;
+  provisionAppLimiter?: RateLimiter | undefined;
   problem: (c: Context, error: unknown) => Response;
 }
 
 export interface VerifiedMemberOauthSubject {
   issuer: string;
   subject: string;
+}
+
+function buildExternalAgentScope(
+  entitlement: Pick<CoworkerEntitlementView, 'externalGrantMode'> & { externalGrantId: string },
+  verified: VerifiedMemberOauthSubject,
+): ExternalAgentScope {
+  if (entitlement.externalGrantMode === 'company') {
+    return { grantId: entitlement.externalGrantId };
+  }
+  return {
+    grantId: entitlement.externalGrantId,
+    memberId: verified.subject,
+  };
 }
 
 function stripSseStealthControls(text: string): string {
@@ -325,13 +355,50 @@ export function mountCoworkerChatRoutes(
   deps: CoworkerChatRouteDeps,
 ): void {
   const { config, runtime, externalAgentChat, aiMeter, problem } = deps;
+  const agentProvisioning = deps.agentProvisioning ?? NOOP_AGENT_PROVISIONING_PORT;
   const externalAgentEnabled = externalAgentChat !== NOOP_EXTERNAL_AGENT_CHAT_PORT;
+  const agentProvisioningEnabled = agentProvisioning !== NOOP_AGENT_PROVISIONING_PORT;
   const turnSlots =
     deps.turnSlots ??
     new ConcurrencyLimiter({
       total: DEFAULT_CONCURRENT_TURNS_TOTAL,
       perKey: DEFAULT_CONCURRENT_TURNS_PER_MEMBER,
     });
+  const provisionOrgLimiter =
+    deps.provisionOrgLimiter ?? new RateLimiter({ perMinute: DEFAULT_PROVISION_PER_ORG_PER_MINUTE, maxKeys: 10_000 });
+  const provisionAppLimiter =
+    deps.provisionAppLimiter ?? new RateLimiter({ perMinute: DEFAULT_PROVISION_APP_PER_MINUTE, maxKeys: 1 });
+  const tryProvisionRateLimit = (
+    orgId: string,
+    weight: 1 | 2,
+  ): { allowed: true } | { allowed: false; retryAfterSeconds: number; message: string } => {
+    for (let i = 0; i < weight; i += 1) {
+      const orgDecision = provisionOrgLimiter.take(orgId);
+      if (!orgDecision.allowed) {
+        return {
+          allowed: false,
+          retryAfterSeconds: orgDecision.retryAfterSeconds,
+          message: 'Quá nhiều yêu cầu bật/tắt đồng nghiệp AI, hãy thử lại sau',
+        };
+      }
+      const appDecision = provisionAppLimiter.take('app');
+      if (!appDecision.allowed) {
+        return {
+          allowed: false,
+          retryAfterSeconds: appDecision.retryAfterSeconds,
+          message: 'Hệ thống đang xử lý nhiều yêu cầu bật/tắt đồng nghiệp AI, hãy thử lại sau',
+        };
+      }
+    }
+    return { allowed: true };
+  };
+  const enforceProvisionRateLimit = (c: Context, orgId: string, weight: 1 | 2): void => {
+    const decision = tryProvisionRateLimit(orgId, weight);
+    if (!decision.allowed) {
+      c.header('retry-after', String(decision.retryAfterSeconds));
+      throw new DomainError('RATE_LIMITED', 429, decision.message);
+    }
+  };
   const encoder = new TextEncoder();
 
   app.get('/api/orgs/:orgId/coworkers', async (c) => {
@@ -347,7 +414,7 @@ export function mountCoworkerChatRoutes(
         {},
         { actor: actorOf(user), orgId },
       );
-      return c.json({ enabled: externalAgentEnabled, coworkers: entitlements });
+      return c.json({ enabled: externalAgentEnabled, provisioningEnabled: agentProvisioningEnabled, coworkers: entitlements });
     } catch (error) {
       return respondError(c, problem, error);
     }
@@ -368,6 +435,171 @@ export function mountCoworkerChatRoutes(
       if (!parsed.success) {
         throw new DomainError('INVALID', 422, 'Thông tin quyền đồng nghiệp AI không hợp lệ');
       }
+      const actor = actorOf(user);
+      const canAutoProvision =
+        agentProvisioningEnabled && gatewayRoleForCoworkerKey(coworkerKey) !== null;
+      const hasManualIds =
+        parsed.data.externalAgentId !== undefined ||
+        parsed.data.externalGrantId !== undefined;
+
+      // Self-serve 1-click enable via the configured provisioning gateway (#7289).
+      if (canAutoProvision && parsed.data.status === 'active' && !hasManualIds) {
+        const { entitlement: existing, removalPending: existingRemovalPending } = await runtime.query<{
+          entitlement: CoworkerEntitlementView | null;
+          removalPending: boolean;
+        }>(
+          'kernel.coworker.entitlement.manage_check',
+          { coworkerKey },
+          { actor, orgId },
+        );
+        enforceProvisionRateLimit(c, orgId, 1);
+        // Commit intent first so an interrupted/timed-out/pending POST never orphans an add-on agent:
+        // when re-enabling a non-active row, clear old/possibly dead ids so a transient failure shows "preparing" (never "active" on a dead agent).
+        const keepExistingIds = existing?.status === 'active';
+        const pendingRow = await runtime.execute<CoworkerEntitlementView>(
+          'kernel.coworker.entitlement.set',
+          {
+            coworkerKey,
+            status: 'active',
+            externalAgentId: keepExistingIds ? (existing.externalAgentId ?? null) : null,
+            externalGrantId: keepExistingIds ? (existing.externalGrantId ?? null) : null,
+            allowPendingProvision: true,
+            removalPending: false,
+          },
+          { actor, orgId },
+        );
+        let provisioned: Awaited<ReturnType<AgentProvisioningPort['setEntitlement']>>;
+        try {
+          // Do not pass the client abort signal: once provisioning starts, we must record the created agent id even if the browser closes.
+          provisioned = await agentProvisioning.setEntitlement({
+            orgId,
+            coworkerKey,
+            status: 'active',
+            displayName: COWORKER_ROSTER[coworkerKey],
+          });
+        } catch (error) {
+          // Compensate ONLY on an explicit allowlist of definitive 4xx refusals where the gateway did not create an agent.
+          // Everything else (2xx parse/missing-id errors, 502, 409 agent_pending, 5xx, network/timeout) is ambiguous: keep pendingRow so the sweep reconciles it.
+          const isDefinitiveRefusal =
+            error instanceof ExternalAgentHttpError &&
+            (error.status === 400 ||
+              error.status === 401 ||
+              error.status === 402 ||
+              error.status === 403 ||
+              (error.status === 409 && DEFINITIVE_PROVISION_REFUSAL_CODES.has(error.errorCode ?? '')));
+          if (!isDefinitiveRefusal) {
+            // Re-read under lock: if a concurrent disable already turned this row disabled while our POST was in flight, mark removal_pending = true so any created agent is cleaned up by the sweep.
+            const reconciled = await runtime
+              .execute<CoworkerEntitlementView>(
+                'kernel.coworker.entitlement.set',
+                { coworkerKey, status: 'active', allowPendingProvision: true, markRemovalIfDisabled: true },
+                { actor, orgId },
+              )
+              .catch(() => pendingRow);
+            return c.json({ entitlement: reconciled });
+          }
+          await runtime
+            .execute(
+              'kernel.coworker.entitlement.set',
+              {
+                coworkerKey,
+                status: existing?.status ?? 'disabled',
+                externalAgentId: existing?.externalAgentId ?? null,
+                externalGrantId: existing?.externalGrantId ?? null,
+                ...(existing?.status === 'active' ? { allowPendingProvision: true } : {}),
+                removalPending: existingRemovalPending,
+                onlyIfStatus: 'active',
+                expectedAgentId: pendingRow.externalAgentId,
+              },
+              { actor, orgId },
+            )
+            .catch(() => {});
+          throw error;
+        }
+        if (!provisioned.externalAgentId) {
+          return c.json({ entitlement: pendingRow });
+        }
+        // Only preserve an existing grant_id when the gateway returned the exact same agent_id;
+        // a newly provisioned agent_id without a grant_id must start with null so the sweep reconciles its real grant_id.
+        const nextGrantId =
+          provisioned.externalGrantId ??
+          (existing?.externalAgentId === provisioned.externalAgentId ? existing.externalGrantId : null);
+        try {
+          const entitlement = await runtime.execute<CoworkerEntitlementView>(
+            'kernel.coworker.entitlement.set',
+            {
+              coworkerKey,
+              status: 'active',
+              externalAgentId: provisioned.externalAgentId,
+              externalGrantId: nextGrantId,
+              externalGrantMode: 'company',
+              allowPendingGrant: nextGrantId === null,
+              removalPending: false,
+              onlyIfStatus: 'active',
+            },
+            { actor, orgId },
+          );
+          return c.json({ entitlement });
+        } catch {
+          // Gateway already created the agent; keep pendingRow active so the background sweep reconciles it cleanly.
+          return c.json({ entitlement: pendingRow });
+        }
+      }
+
+      // Self-serve 1-click disable via the configured provisioning gateway (#7289).
+      if (canAutoProvision && parsed.data.status === 'disabled' && !hasManualIds) {
+        const { entitlement: existing } = await runtime.query<{ entitlement: CoworkerEntitlementView | null }>(
+          'kernel.coworker.entitlement.manage_check',
+          { coworkerKey },
+          { actor, orgId },
+        );
+        // Commit disabled + removalPending first so chat ALWAYS stops immediately, even under rate limiting or gateway failure.
+        const disabledRow = await runtime.execute<CoworkerEntitlementView>(
+          'kernel.coworker.entitlement.set',
+          {
+            coworkerKey,
+            status: 'disabled',
+            externalAgentId: existing?.externalAgentId ?? null,
+            externalGrantId: existing?.externalGrantId ?? null,
+            removalPending: true,
+          },
+          { actor, orgId },
+        );
+        // If interactive rate limit is exhausted (disable costs 2 gateway calls: GET + DELETE), skip the gateway call now and let the background sweep complete removal.
+        if (!tryProvisionRateLimit(orgId, 2).allowed) {
+          return c.json({ entitlement: disabledRow });
+        }
+        let removedAgentId: string | null = existing?.externalAgentId ?? null;
+        try {
+          // Do not pass the client abort signal: complete the gateway DELETE and clear ids cleanly.
+          const removed = await agentProvisioning.setEntitlement({
+            orgId,
+            coworkerKey,
+            status: 'disabled',
+            ...(existing?.externalAgentId ? { externalAgentId: existing.externalAgentId } : {}),
+          });
+          removedAgentId = removed.removedAgentId ?? existing?.externalAgentId ?? null;
+        } catch {
+          // Leave every gateway failure to the background sweep; chat is already stopped and removalPending=true guarantees retry.
+          return c.json({ entitlement: disabledRow });
+        }
+        const entitlement = await runtime.execute<CoworkerEntitlementView>(
+          'kernel.coworker.entitlement.set',
+          {
+            coworkerKey,
+            status: 'disabled',
+            externalAgentId: null,
+            externalGrantId: null,
+            removalPending: false,
+            onlyIfStatus: 'disabled',
+            expectedAgentId: existing?.externalAgentId ?? null,
+            deletedAgentId: removedAgentId,
+          },
+          { actor, orgId },
+        );
+        return c.json({ entitlement });
+      }
+
       const entitlement = await runtime.execute<CoworkerEntitlementView>(
         'kernel.coworker.entitlement.set',
         {
@@ -375,8 +607,9 @@ export function mountCoworkerChatRoutes(
           status: parsed.data.status,
           ...(parsed.data.externalAgentId !== undefined ? { externalAgentId: parsed.data.externalAgentId } : {}),
           ...(parsed.data.externalGrantId !== undefined ? { externalGrantId: parsed.data.externalGrantId } : {}),
+          ...(parsed.data.externalGrantMode !== undefined ? { externalGrantMode: parsed.data.externalGrantMode } : {}),
         },
-        { actor: actorOf(user), orgId },
+        { actor, orgId },
       );
       return c.json({ entitlement });
     } catch (error) {
@@ -460,10 +693,10 @@ export function mountCoworkerChatRoutes(
       }
       const session = await externalAgentChat.createSession({
         agentId: entitlement.externalAgentId,
-        scope: {
-          grantId: entitlement.externalGrantId,
-          memberId: verified.subject,
-        },
+        scope: buildExternalAgentScope(
+          { externalGrantId: entitlement.externalGrantId, externalGrantMode: entitlement.externalGrantMode },
+          verified,
+        ),
         ...(title !== null ? { title } : {}),
         ...(localeMetadata ? { metadata: localeMetadata } : {}),
         signal: c.req.raw.signal,
@@ -583,10 +816,10 @@ export function mountCoworkerChatRoutes(
             .sendMessage({
               agentId: thread.externalAgentId,
               sessionId: thread.externalSessionId,
-              scope: {
-                grantId: entitlement.externalGrantId,
-                memberId: verified.subject,
-              },
+              scope: buildExternalAgentScope(
+                { externalGrantId: entitlement.externalGrantId, externalGrantMode: entitlement.externalGrantMode },
+                verified,
+              ),
               text: parsed.data.text,
               idempotencyKey,
               signal: turnAbort.signal,
@@ -728,10 +961,10 @@ export function mountCoworkerChatRoutes(
       const page = await externalAgentChat.listEvents({
         agentId: thread.externalAgentId,
         sessionId: thread.externalSessionId,
-        scope: {
-          grantId: entitlement.externalGrantId,
-          memberId: verified.subject,
-        },
+        scope: buildExternalAgentScope(
+          { externalGrantId: entitlement.externalGrantId, externalGrantMode: entitlement.externalGrantMode },
+          verified,
+        ),
         ...(cursor !== undefined ? { cursor } : {}),
         ...(limit !== undefined ? { limit } : {}),
         signal: c.req.raw.signal,
@@ -784,10 +1017,10 @@ export function mountCoworkerChatRoutes(
         const result = await externalAgentChat.interruptRun({
           agentId: thread.externalAgentId,
           sessionId: thread.externalSessionId,
-          scope: {
-            grantId: entitlement.externalGrantId,
-            memberId: verified.subject,
-          },
+          scope: buildExternalAgentScope(
+            { externalGrantId: entitlement.externalGrantId, externalGrantMode: entitlement.externalGrantMode },
+            verified,
+          ),
           ...(parsed.data.runId !== undefined ? { runId: parsed.data.runId } : {}),
           signal: c.req.raw.signal,
         });

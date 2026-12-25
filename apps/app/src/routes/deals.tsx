@@ -27,6 +27,9 @@ import { DealPartyDuplicate, refreshDeals, type Member } from '../components/dea
 import { DealNextSteps, useNextStepCount } from '../components/deal-next-steps.tsx';
 import { DealRenewalsTab } from '../components/deal-renewals-tab.tsx';
 import { PromoCodesTab } from '../components/promo-codes-tab.tsx';
+import { ReferralProgramPanel } from '../components/referral-program-panel.tsx';
+import { ServicePacksTab } from '../components/service-packs-tab.tsx';
+import { PriceListsBundlesTab } from '../components/price-lists-bundles-tab.tsx';
 import { DealsAnalyticsTab } from '../components/deals-analytics-tab.tsx';
 import { DealsWorkspaceTabs } from '../components/deals-workspace-tabs.tsx';
 import { PipelineStagesDialog } from '../components/pipeline-stages-dialog.tsx';
@@ -554,10 +557,19 @@ export function DealsPage() {
                 <TabsTrigger value="promos" data-testid="promos-tab">
                   {t('view.promos')}
                 </TabsTrigger>
+                <TabsTrigger value="referrals" data-testid="referrals-tab">
+                  {t('view.referrals')}
+                </TabsTrigger>
+                <TabsTrigger value="packs" data-testid="packs-tab">
+                  {t('view.packs')}
+                </TabsTrigger>
+                <TabsTrigger value="pricing" data-testid="pricing-tab">
+                  {t('view.pricing')}
+                </TabsTrigger>
               </TabsList>
             </Tabs>
           )}
-          {hasMultiplePipelines && view !== 'next' && view !== 'renewals' && view !== 'promos' && (
+          {hasMultiplePipelines && view !== 'next' && view !== 'renewals' && view !== 'promos' && view !== 'referrals' && view !== 'packs' && view !== 'pricing' && (
             <NativeSelect
               size="sm"
               aria-label={t('pipeline.switcherLabel')}
@@ -621,6 +633,12 @@ export function DealsPage() {
         />
       ) : view === 'promos' ? (
         <PromoCodesTab canEdit={canEdit} baseCurrency={baseCurrency} />
+      ) : view === 'referrals' ? (
+        <ReferralProgramPanel canManage={canManage} canEdit={canEdit} />
+      ) : view === 'packs' ? (
+        <ServicePacksTab slug={slug} canEdit={canEdit} canManage={canManage} baseCurrency={baseCurrency} />
+      ) : view === 'pricing' ? (
+        <PriceListsBundlesTab canManage={canManage} baseCurrency={baseCurrency} />
       ) : view === 'analytics' ? (
         <DealsAnalyticsTab
           key={slug}

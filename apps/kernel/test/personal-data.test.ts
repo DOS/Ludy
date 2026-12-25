@@ -235,9 +235,20 @@ describe('personal-data registry: projects (#2591)', () => {
   });
 
   it('registers every personal-data column of ludy_projects for erasure', () => {
-    expect(personal.length).toBe(160);
+    expect(personal.length).toBe(175);
     expect(personal).toEqual(
       expect.arrayContaining([
+        'ludy_projects.project_punch_items.title',
+        'ludy_projects.project_punch_items.description',
+        'ludy_projects.project_punch_items.location',
+        'ludy_projects.project_punch_items.resolution_note',
+        'ludy_projects.project_punch_item_photos.caption',
+        'ludy_projects.project_punch_item_photos.filename',
+        'ludy_projects.project_handovers.title',
+        'ludy_projects.project_handovers.scope_summary',
+        'ludy_projects.project_handovers.client_name',
+        'ludy_projects.project_handovers.client_contact',
+        'ludy_projects.project_handovers.signed_by_client_name',
         'ludy_projects.portal_notification.recipient_masked',
         'ludy_projects.portal_notification.subject',
         'ludy_projects.portal_notification.body_text',
@@ -295,6 +306,10 @@ describe('personal-data registry: projects (#2591)', () => {
         'ludy_projects.project_subcontract.scope_summary',
         'ludy_projects.project_subcontract_cert.work_summary',
         'ludy_projects.project_subcontract_cert.inspection_notes',
+        'ludy_projects.project_material_receipt.material_name',
+        'ludy_projects.project_material_receipt.supplier_name',
+        'ludy_projects.project_material_receipt.supplier_contact',
+        'ludy_projects.project_material_receipt.notes',
         'ludy_projects.portal_csat_rating.author_name',
         'ludy_projects.portal_csat_rating.note',
         'ludy_projects.portal_csat_rating.recovery_note',
@@ -424,6 +439,8 @@ describe('personal-data registry: projects (#2591)', () => {
         key === 'ludy_projects.portal_zns_consent.phone_last3'
       ) {
         expect(entries[key]).toMatchObject({ kind: 'other', handling: 'erase' });
+      } else if (key === 'ludy_projects.project_handovers.signed_by_client_name') {
+        expect(entries[key]).toMatchObject({ kind: 'free_text', handling: 'keep_record' });
       } else {
         expect(entries[key]).toMatchObject({ kind: 'free_text', handling: 'erase' });
       }

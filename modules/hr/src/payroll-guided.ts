@@ -107,6 +107,7 @@ import {
   formatSyncBhxhDays,
   formatSyncUnpaidDays,
   loadApprovedStage6bByEmployee,
+  loadDueScheduledPayChangesForMonth,
   lockOvertimeRun,
   openDraftPayrollRunCore,
   parseInputs,
@@ -527,6 +528,7 @@ export interface EvaluateGuidedPayrollChecksInput {
   overtimePending: number;
   stage6bPendingSync: number;
   unsyncedCommissions: number;
+  scheduledPayChangesDue?: number | undefined;
   unsyncedLeaveCount?: number | undefined;
   unsyncedAttendancePayCount?: number | undefined;
   staleCount: number;
@@ -574,6 +576,10 @@ export function evaluateGuidedPayrollChecks(
   const tracksCommissions =
     (input.currency ?? (isGlobal ? 'USD' : 'VND')).toUpperCase() === 'VND';
   const effectiveCommissions = tracksCommissions ? input.unsyncedCommissions : 0;
+  const scheduledPayChangesDue =
+    isDraft || input.runStatus === 'missing'
+      ? Math.max(0, input.scheduledPayChangesDue ?? 0)
+      : 0;
   const effectiveStale = isDraft ? input.staleCount : 0;
   const unsyncedCount =
     unlockedTimesheet +
@@ -581,6 +587,7 @@ export function evaluateGuidedPayrollChecks(
     input.overtimePending +
     input.stage6bPendingSync +
     effectiveCommissions +
+    scheduledPayChangesDue +
     unsyncedLeave +
     unsyncedAttendancePay +
     effectiveStale;
@@ -589,7 +596,16 @@ export function evaluateGuidedPayrollChecks(
     effectiveCommissions > 0 ? `, hoa hồng chưa đồng bộ: ${effectiveCommissions}` : '';
   const globalCommissionsEn =
     effectiveCommissions > 0 ? `, unsynced commissions: ${effectiveCommissions}` : '';
-  const unsyncedBlocksApproval = isDraft && (effectiveCommissions > 0 || effectiveStale > 0);
+  const scheduledPayVi =
+    scheduledPayChangesDue > 0
+      ? `, điều chỉnh lương đến hạn chưa áp dụng: ${scheduledPayChangesDue}`
+      : '';
+  const scheduledPayEn =
+    scheduledPayChangesDue > 0
+      ? `, due scheduled pay changes not applied: ${scheduledPayChangesDue}`
+      : '';
+  const unsyncedBlocksApproval =
+    (isDraft && (effectiveCommissions > 0 || effectiveStale > 0)) || scheduledPayChangesDue > 0;
   const unsyncedCheck: HrPayrollGuidedDeterministicCheck = {
     code: 'guided_unsynced_inputs',
     severity: unsyncedBlocksApproval ? 'block' : unsyncedCount > 0 ? 'warn' : 'info',
@@ -600,14 +616,14 @@ export function evaluateGuidedPayrollChecks(
       unsyncedCount === 0
         ? 'Các nguồn dữ liệu đầu vào đã đồng bộ đầy đủ với kỳ lương.'
         : isGlobal
-          ? `Còn ${unsyncedCount} mục chờ duyệt hoặc chưa đồng bộ vào bảng lương (chấm công chưa khóa: ${unlockedTimesheet}, nghỉ phép chờ: ${input.leavePending}, nghỉ phép chưa đồng bộ: ${unsyncedLeave}, OT chờ: ${input.overtimePending}, tạm ứng/điều chỉnh: ${input.stage6bPendingSync}${globalCommissionsVi}, dòng cần tính lại: ${effectiveStale}).`
-          : `Còn ${unsyncedCount} mục chờ duyệt hoặc chưa đồng bộ vào bảng lương (chấm công chưa khóa: ${unlockedTimesheet}, nghỉ phép chờ: ${input.leavePending}, nghỉ phép chưa đồng bộ: ${unsyncedLeave}, OT chờ: ${input.overtimePending}, tạm ứng/điều chỉnh: ${input.stage6bPendingSync}, thưởng/phụ cấp theo công: ${unsyncedAttendancePay}, hoa hồng chưa đồng bộ: ${effectiveCommissions}, dòng cần tính lại: ${effectiveStale}).`,
+          ? `Còn ${unsyncedCount} mục chờ duyệt hoặc chưa đồng bộ vào bảng lương (chấm công chưa khóa: ${unlockedTimesheet}, nghỉ phép chờ: ${input.leavePending}, nghỉ phép chưa đồng bộ: ${unsyncedLeave}, OT chờ: ${input.overtimePending}, tạm ứng/điều chỉnh: ${input.stage6bPendingSync}${globalCommissionsVi}${scheduledPayVi}, dòng cần tính lại: ${effectiveStale}).`
+          : `Còn ${unsyncedCount} mục chờ duyệt hoặc chưa đồng bộ vào bảng lương (chấm công chưa khóa: ${unlockedTimesheet}, nghỉ phép chờ: ${input.leavePending}, nghỉ phép chưa đồng bộ: ${unsyncedLeave}, OT chờ: ${input.overtimePending}, tạm ứng/điều chỉnh: ${input.stage6bPendingSync}, thưởng/phụ cấp theo công: ${unsyncedAttendancePay}, hoa hồng chưa đồng bộ: ${effectiveCommissions}${scheduledPayVi}, dòng cần tính lại: ${effectiveStale}).`,
     summaryEn:
       unsyncedCount === 0
         ? 'All payroll input sources are synced for this pay run.'
         : isGlobal
-          ? `${unsyncedCount} pending or unsynced payroll input item(s) remain (unlocked timesheet: ${unlockedTimesheet}, pending leave: ${input.leavePending}, unsynced leave: ${unsyncedLeave}, pending OT: ${input.overtimePending}, unlinked adjustments/advances: ${input.stage6bPendingSync}${globalCommissionsEn}, stale lines: ${effectiveStale}).`
-          : `${unsyncedCount} pending or unsynced payroll input item(s) remain (unlocked timesheet: ${unlockedTimesheet}, pending leave: ${input.leavePending}, unsynced leave: ${unsyncedLeave}, pending OT: ${input.overtimePending}, unlinked adjustments/advances: ${input.stage6bPendingSync}, unsynced attendance pay: ${unsyncedAttendancePay}, unsynced commissions: ${effectiveCommissions}, stale lines: ${effectiveStale}).`,
+          ? `${unsyncedCount} pending or unsynced payroll input item(s) remain (unlocked timesheet: ${unlockedTimesheet}, pending leave: ${input.leavePending}, unsynced leave: ${unsyncedLeave}, pending OT: ${input.overtimePending}, unlinked adjustments/advances: ${input.stage6bPendingSync}${globalCommissionsEn}${scheduledPayEn}, stale lines: ${effectiveStale}).`
+          : `${unsyncedCount} pending or unsynced payroll input item(s) remain (unlocked timesheet: ${unlockedTimesheet}, pending leave: ${input.leavePending}, unsynced leave: ${unsyncedLeave}, pending OT: ${input.overtimePending}, unlinked adjustments/advances: ${input.stage6bPendingSync}, unsynced attendance pay: ${unsyncedAttendancePay}, unsynced commissions: ${effectiveCommissions}${scheduledPayEn}, stale lines: ${effectiveStale}).`,
   };
 
   const onboardingCheck: HrPayrollGuidedDeterministicCheck = {
@@ -692,6 +708,7 @@ function chooseRecommendedStep(args: {
   staleCount: number;
   actionableStage6bPendingSync: number;
   unsyncedCommissions: number;
+  scheduledPayChangesDue: number;
   unsyncedLeaveCount: number;
   unsyncedAttendancePayCount: number;
   onboardingBlockersTotal: number;
@@ -714,6 +731,7 @@ function chooseRecommendedStep(args: {
     args.staleCount > 0 ||
     args.actionableStage6bPendingSync > 0 ||
     args.unsyncedCommissions > 0 ||
+    args.scheduledPayChangesDue > 0 ||
     args.unsyncedLeaveCount > 0 ||
     args.unsyncedAttendancePayCount > 0 ||
     args.onboardingBlockersTotal > 0
@@ -1101,6 +1119,12 @@ async function computePayrollGuidedStateWithMeta(
   }
 
   // 3. Fast path when no payroll run exists for `(legalEntityId, month)` yet.
+  const dueScheduledPayChanges =
+    !runRow || runRow.status === 'draft'
+      ? await loadDueScheduledPayChangesForMonth(ctx, legalEntityId, month)
+      : { count: 0, employeeIds: [] };
+  const scheduledPayChangesDue = dueScheduledPayChanges.count;
+
   if (!runRow) {
     const eligiblePeople = currency === 'VND' ? await peopleOf(ctx, legalEntityId, month) : [];
     const unsyncedCommissions = await countUnsyncedCommissionsForEmployees(
@@ -1116,6 +1140,7 @@ async function computePayrollGuidedStateWithMeta(
       stage8cAllowances,
       attendancePayReady,
       unsyncedCommissions,
+      scheduledPayChangesDue,
       globalDeductionRulesCount,
     };
 
@@ -1132,6 +1157,7 @@ async function computePayrollGuidedStateWithMeta(
       overtimePending,
       stage6bPendingSync,
       unsyncedCommissions,
+      scheduledPayChangesDue,
       unsyncedLeaveCount: 0,
       staleCount: 0,
       onboardingBlockersTotal,
@@ -1445,6 +1471,7 @@ async function computePayrollGuidedStateWithMeta(
   if (blockingRulesCount > 0) obstacles.push('rules_commentary');
   if (isDraft && staleCount > 0) obstacles.push('stale_lines');
   if (isDraft && unsyncedCommissions > 0) obstacles.push('unsynced_commissions');
+  if (isDraft && scheduledPayChangesDue > 0) obstacles.push('scheduled_pay_changes_due');
   const approvable = isDraft && obstacles.length === 0;
 
   // Compute per-employee line flags matching `runGet`, plus count Stage 6B items skipped due to manual overrides.
@@ -1713,6 +1740,7 @@ async function computePayrollGuidedStateWithMeta(
     overtimePending,
     stage6bPendingSync: actionableStage6bPendingSync,
     unsyncedCommissions,
+    scheduledPayChangesDue,
     unsyncedLeaveCount,
     unsyncedAttendancePayCount,
     staleCount,
@@ -1802,6 +1830,7 @@ async function computePayrollGuidedStateWithMeta(
     staleCount,
     actionableStage6bPendingSync,
     unsyncedCommissions,
+    scheduledPayChangesDue,
     unsyncedLeaveCount,
     unsyncedAttendancePayCount,
     onboardingBlockersTotal,
@@ -1822,6 +1851,7 @@ async function computePayrollGuidedStateWithMeta(
     stage8cAllowances,
     attendancePayReady,
     unsyncedCommissions,
+    scheduledPayChangesDue,
     globalDeductionRulesCount,
   };
 
@@ -2053,6 +2083,13 @@ export const payrollGuidedBrief = defineQuery({
           ];
 
     const nextActions: string[] = [];
+    if (state.inputs.sources.scheduledPayChangesDue > 0) {
+      nextActions.push(
+        lang === 'en'
+          ? `Apply ${state.inputs.sources.scheduledPayChangesDue} due scheduled pay change(s) on HR Employees, then recalculate this draft payroll run before approving.`
+          : `Áp dụng ${state.inputs.sources.scheduledPayChangesDue} thay đổi lương đã đến hạn trong mục Nhân sự, sau đó tính lại bảng lương nháp trước khi duyệt.`,
+      );
+    }
     if (state.recommendedStep === 1) {
       nextActions.push(
         lang === 'en'
@@ -2688,6 +2725,7 @@ export interface HrGuidedPayrollBriefSourceData {
     stage6bPendingSync: number;
     unsyncedAttendancePayCount: number;
     unsyncedCommissions: number;
+    scheduledPayChangesDue: number;
     staleCount: number;
     refusedCount: number;
     blockingRulesCount: number;
@@ -3010,6 +3048,7 @@ export const payrollGuidedBriefRead = defineQuery({
         stage6bPendingSync: briefMeta.actionableStage6bPendingSync,
         unsyncedAttendancePayCount: briefMeta.unsyncedAttendancePayCount,
         unsyncedCommissions: state.inputs.sources.unsyncedCommissions,
+        scheduledPayChangesDue: state.inputs.sources.scheduledPayChangesDue,
         staleCount: state.finalize.staleCount,
         refusedCount: state.finalize.refusedCount,
         blockingRulesCount: state.finalize.blockingRulesCount,
@@ -3562,25 +3601,27 @@ async function computeDraftRunTodayWatchSignal(
     localizationPack === 'vn' &&
     payLines.length > 0 &&
     (Boolean(attPolicyProbe) || Boolean(attLogProbe) || hasStoredAttendanceInputs);
-  const [unsyncedCommissions, unsyncedAttendancePayCount] = await Promise.all([
-    currency.toUpperCase() === 'VND' && eligibleEmployeeIds.length > 0
-      ? ctx.trx
-          .selectFrom('ludy_hr.commission_statement_line')
-          .select([sql<number>`pg_catalog.count(*)::int`.as('n')])
-          .where('org_id', '=', ctx.orgId)
-          .where('legal_entity_id', '=', legalEntityId)
-          .where('period_month', '=', month)
-          .where('status', '=', 'approved')
-          .where('payroll_run_id', 'is', null)
-          .where('employee_id', 'in', eligibleEmployeeIds)
-          .where(legalEntityScopeSql('legal_entity_id'))
-          .executeTakeFirst()
-          .then((row) => Number(row?.n ?? 0))
-      : Promise.resolve(0),
-    needsAttendancePayCheck
-      ? countUnsyncedAttendancePayLinesCore(ctx, draft.id)
-      : Promise.resolve(0),
-  ]);
+  const [unsyncedCommissions, unsyncedAttendancePayCount, dueScheduledPayChanges] =
+    await Promise.all([
+      currency.toUpperCase() === 'VND' && eligibleEmployeeIds.length > 0
+        ? ctx.trx
+            .selectFrom('ludy_hr.commission_statement_line')
+            .select([sql<number>`pg_catalog.count(*)::int`.as('n')])
+            .where('org_id', '=', ctx.orgId)
+            .where('legal_entity_id', '=', legalEntityId)
+            .where('period_month', '=', month)
+            .where('status', '=', 'approved')
+            .where('payroll_run_id', 'is', null)
+            .where('employee_id', 'in', eligibleEmployeeIds)
+            .where(legalEntityScopeSql('legal_entity_id'))
+            .executeTakeFirst()
+            .then((row) => Number(row?.n ?? 0))
+        : Promise.resolve(0),
+      needsAttendancePayCheck
+        ? countUnsyncedAttendancePayLinesCore(ctx, draft.id)
+        : Promise.resolve(0),
+      loadDueScheduledPayChangesForMonth(ctx, legalEntityId, month),
+    ]);
 
   const { unsyncedLeaveCount } = countUnsyncedLeaveForDraftPayLines(
     payLines,
@@ -3685,6 +3726,7 @@ async function computeDraftRunTodayWatchSignal(
     overtimePending: Number(otPendingRow?.n ?? 0),
     stage6bPendingSync: actionableStage6bPendingSync,
     unsyncedCommissions,
+    scheduledPayChangesDue: dueScheduledPayChanges.count,
     unsyncedLeaveCount,
     unsyncedAttendancePayCount,
     staleCount,

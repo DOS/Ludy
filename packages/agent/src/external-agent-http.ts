@@ -10,6 +10,7 @@ import {
   ExternalAgentHttpError,
   ExternalAgentStreamError,
   ExternalAgentValidationError,
+  gatewayRoleForCoworkerKey,
   type AgentProvisioningPort,
   type CreateExternalAgentSessionInput,
   type ExternalAgentChatPort,
@@ -19,6 +20,7 @@ import {
   type ExternalAgentSession,
   type ExternalAgentStreamEvent,
   type ExternalAgentUsage,
+  type GatewayProvisionRole,
   type InterruptExternalAgentRunInput,
   type ListExternalAgentEventsInput,
   type ProvisionOrgDefaultInput,
@@ -1002,14 +1004,12 @@ export function createExternalAgentHttpClient(config: ExternalAgentHttpConfig, d
   };
 }
 
-// --- Org provisioning (#7278, #5673) ---
-// The provisioning side of the same gateway: a registered app creates and ends the default assistant ("vy", Ludy's `gm` coworker) of one of its orgs, server to server.
+// --- Org provisioning (#7278, #7289, #5673) ---
+// The provisioning side of the same gateway: a registered app creates and ends the coworkers of one of its orgs (`gm` -> `vy`, `finance` -> `ly`, `sales` -> `dy`, `marketing` -> `uy`), server to server.
 // It uses the same client assertion as chat, with `scope=agents:provision` and no grant, which the gateway answers with a short-lived provisioning token that chat routes refuse
 // (and the reverse). The routes are `POST/GET /v1/apps/orgs/{org_ref}/agents` and `DELETE /v1/apps/orgs/{org_ref}/agents/{agent_id}`; a create is idempotent on the gateway's side
-// (one live record per app, org and role), so a retry never makes a second agent. v1 provisions one role, so only the `gm` coworker is sent; any other key is refused here, with no call.
+// (one live record per app, org and role), so a retry never makes a second agent. Any unmapped coworker key (for example `system`) is refused here, with no call.
 const PROVISION_SCOPE = 'agents:provision';
-const PROVISION_ROLE = 'vy';
-const PROVISIONABLE_COWORKER_KEY = 'gm';
 const PROVISION_NAME_MAX_CHARS = 64;
 const PROVISION_EXTERNAL_ID_MAX_CHARS = 128;
 
@@ -1034,11 +1034,14 @@ function readOptionalProvisionId(record: Record<string, unknown>, keys: readonly
 }
 
 function readProvisionedAgent(raw: Record<string, unknown>): ProvisionedAgent {
+  const status = readOptionalString(raw, 'status') ?? 'provisioning';
   const agentId = readOptionalProvisionId(raw, ['agent_id', 'agentId'], 'agent_id');
   if (agentId === undefined) {
+    if (status === 'pending') {
+      throw new ExternalAgentHttpError(409, 'The org agent is still being provisioned', { errorCode: 'agent_pending', retryable: true });
+    }
     throw new ExternalAgentHttpError(502, 'Provisioning endpoint response missing agent_id', { retryable: false });
   }
-  const status = readOptionalString(raw, 'status') ?? 'provisioning';
   // A pending or gone agent has no active grant to wire; omit any grant_id in those states.
   const grantId = status === 'pending' || status === 'gone' ? undefined : readOptionalProvisionId(raw, ['grant_id', 'grantId'], 'grant_id');
   return { agentId, ...(grantId !== undefined ? { grantId } : {}), status };
@@ -1135,19 +1138,21 @@ export function createAgentProvisioningHttpClient(config: ExternalAgentHttpConfi
     return readJsonObject(response, 'Provisioning endpoint');
   }
 
-  function requireGm(coworkerKey: string): void {
-    if (coworkerKey !== PROVISIONABLE_COWORKER_KEY) {
-      throw new ExternalAgentValidationError(`The gateway provisions only the ${PROVISIONABLE_COWORKER_KEY} coworker, not ${coworkerKey}`, 'coworkerKey');
+  function resolveProvisionRole(coworkerKey: string): GatewayProvisionRole {
+    const role = gatewayRoleForCoworkerKey(coworkerKey);
+    if (role === null) {
+      throw new ExternalAgentValidationError(`The gateway does not provision coworker ${coworkerKey}`, 'coworkerKey');
     }
+    return role;
   }
 
-  async function ensureAgent(orgId: string, displayName: string | undefined, signal?: AbortSignal): Promise<ProvisionedAgent> {
+  async function ensureAgent(orgId: string, role: GatewayProvisionRole, displayName: string | undefined, signal?: AbortSignal): Promise<ProvisionedAgent> {
     const orgSegment = encodePathSegment(orgId, 'orgId');
     const name = displayName?.trim();
     if (name !== undefined && (name === '' || [...name].length > PROVISION_NAME_MAX_CHARS || hasAsciiControlChars(name))) {
       throw new ExternalAgentValidationError(`displayName must be 1 to ${PROVISION_NAME_MAX_CHARS} characters without control characters`, 'displayName');
     }
-    const raw = await request('POST', `/v1/apps/orgs/${orgSegment}/agents`, { role: PROVISION_ROLE, ...(name !== undefined ? { name } : {}) }, signal);
+    const raw = await request('POST', `/v1/apps/orgs/${orgSegment}/agents`, { role, ...(name !== undefined ? { name } : {}) }, signal);
     return readProvisionedAgent(raw ?? {});
   }
 
@@ -1158,7 +1163,7 @@ export function createAgentProvisioningHttpClient(config: ExternalAgentHttpConfi
   //   - `provisioning`: agent exists with an `agent_id` and container is booting; treated as live so DELETE can target it (gateway answers 409 operation_in_progress if busy);
   //   - `running` (and other live states): live agent with an `agent_id`;
   //   - `gone`: destroyed outside this API.
-  async function findAgent(orgId: string, signal?: AbortSignal): Promise<{ live: ProvisionedAgent | null; pending: boolean; gone: ReadonlySet<string>; partial: boolean }> {
+  async function findAgent(orgId: string, role: GatewayProvisionRole, signal?: AbortSignal): Promise<{ live: ProvisionedAgent | null; pending: boolean; gone: ReadonlySet<string>; partial: boolean }> {
     const orgSegment = encodePathSegment(orgId, 'orgId');
     const raw = await request('GET', `/v1/apps/orgs/${orgSegment}/agents`, undefined, signal);
     const data = Array.isArray(raw?.data) ? raw.data : [];
@@ -1166,7 +1171,7 @@ export function createAgentProvisioningHttpClient(config: ExternalAgentHttpConfi
     let pending = false;
     const gone = new Set<string>();
     for (const item of data) {
-      if (!isRecord(item) || readOptionalString(item, 'role') !== PROVISION_ROLE) continue;
+      if (!isRecord(item) || readOptionalString(item, 'role') !== role) continue;
       const status = readOptionalString(item, 'status') ?? 'provisioning';
       if (status === 'pending') {
         pending = true;
@@ -1184,50 +1189,58 @@ export function createAgentProvisioningHttpClient(config: ExternalAgentHttpConfi
     return { live, pending, gone, partial };
   }
 
+  async function removeAgent(orgId: string, role: GatewayProvisionRole, storedAgentId: string | undefined, signal?: AbortSignal): Promise<string | null> {
+    // A stored agent id is an admin-editable value, so it is never sent: only the agent the gateway lists for this org and role is ended (an id of another org or a malformed one would otherwise reach the gateway under the app-wide token).
+    const found = await findAgent(orgId, role, signal);
+    // An agent that is still being made cannot be ended yet: this is an answer about the org, so the caller keeps the row and tries again after its backoff instead of losing track of the agent.
+    if (found.live === null && found.pending) throw new ExternalAgentHttpError(409, 'The org agent is still being provisioned', { errorCode: 'agent_pending', retryable: true });
+    const agentId = found.live?.agentId ?? null;
+    if (agentId !== null) {
+      const orgSegment = encodePathSegment(orgId, 'orgId');
+      await request('DELETE', `/v1/apps/orgs/${orgSegment}/agents/${encodePathSegment(agentId, 'agentId')}`, undefined, signal, 404);
+      // When the org has both a live agent and a pending agent (L2, #7295), end the live one now and keep the removal open so the pending agent is not orphaned once it finishes creating.
+      if (found.pending) {
+        throw new ExternalAgentHttpError(409, 'The org still has a pending agent being provisioned', { errorCode: 'agent_pending', retryable: true });
+      }
+      // The live agent is not the stored one: the stored agent may still run, so the row is kept and tried again unless the gateway itself lists that agent as gone (the same rule as when no agent is live
+      // below). A list that is only a page proves nothing, and a complete list that does not name the stored id at all is not a confirmation either (#7291).
+      if (storedAgentId && storedAgentId !== agentId && (found.partial || !found.gone.has(storedAgentId))) {
+        throw new ExternalAgentHttpError(409, found.partial ? 'The gateway lists only part of the org agents' : 'The gateway does not list the stored org agent as gone', { errorCode: found.partial ? 'agent_list_incomplete' : 'agent_not_confirmed_gone', retryable: true });
+      }
+      return agentId;
+    }
+    // No live agent in the list. A partial page proves nothing (even without a stored agent id), and when the caller holds an agent id for the org (used here only to compare, never sent),
+    // absence is not proof that the agent is gone: the row is kept and tried again after the backoff unless the gateway itself lists that agent as gone.
+    if (found.partial) {
+      throw new ExternalAgentHttpError(409, 'The gateway lists only part of the org agents', { errorCode: 'agent_list_incomplete', retryable: true });
+    }
+    if (storedAgentId && !found.gone.has(storedAgentId)) {
+      throw new ExternalAgentHttpError(409, 'The gateway does not list the org agent as gone', { errorCode: 'agent_not_confirmed_gone', retryable: true });
+    }
+    return null;
+  }
+
   return {
     async provisionOrgDefault(input: ProvisionOrgDefaultInput): Promise<ProvisionOrgDefaultResult> {
-      requireGm(input.coworkerKey);
-      const agent = await ensureAgent(input.orgId, input.displayName, input.signal);
+      const role = resolveProvisionRole(input.coworkerKey);
+      const agent = await ensureAgent(input.orgId, role, input.displayName, input.signal);
       // Prefer the active grant_id returned by the gateway (#7289); fall back to any caller-supplied grantId or null when omitted.
       return { externalAgentId: agent.agentId, externalGrantId: agent.grantId ?? input.grantId ?? null, status: 'active' };
     },
 
     async setEntitlement(input: SetEntitlementInput): Promise<SetEntitlementResult> {
-      requireGm(input.coworkerKey);
+      const role = resolveProvisionRole(input.coworkerKey);
       const base = { orgId: input.orgId, coworkerKey: input.coworkerKey, status: input.status };
       if (input.status === 'active') {
-        const agent = await ensureAgent(input.orgId, undefined, input.signal);
+        const agent = await ensureAgent(input.orgId, role, input.displayName, input.signal);
         return { ...base, externalAgentId: agent.agentId, externalGrantId: agent.grantId ?? input.externalGrantId ?? null };
       }
       if (input.status === 'suspended') {
         // A suspension keeps the agent: Ludy stops chat turns itself, so nothing is destroyed and nothing is called.
         return { ...base, externalAgentId: input.externalAgentId ?? null, externalGrantId: input.externalGrantId ?? null };
       }
-      // A stored agent id is an admin-editable value, so it is never sent: only the agent the gateway lists for this org is ended (an id of another org or a malformed one would otherwise reach the gateway under the app-wide token).
-      const found = await findAgent(input.orgId, input.signal);
-      // An agent that is still being made cannot be ended yet: this is an answer about the org, so the caller keeps the row and tries again after its backoff instead of losing track of the agent.
-      if (found.live === null && found.pending) throw new ExternalAgentHttpError(409, 'The org agent is still being provisioned', { errorCode: 'agent_pending', retryable: true });
-      const agentId = found.live?.agentId ?? null;
-      if (agentId !== null) {
-        const orgSegment = encodePathSegment(input.orgId, 'orgId');
-        await request('DELETE', `/v1/apps/orgs/${orgSegment}/agents/${encodePathSegment(agentId, 'agentId')}`, undefined, input.signal, 404);
-        // When the org has both a live agent and a pending agent (L2, #7295), end the live one now and keep the removal open so the pending agent is not orphaned once it finishes creating.
-        if (found.pending) {
-          throw new ExternalAgentHttpError(409, 'The org still has a pending agent being provisioned', { errorCode: 'agent_pending', retryable: true });
-        }
-        // The live agent is not the stored one: the stored agent may still run, so the row is kept and tried again unless the gateway itself lists that agent as gone (the same rule as when no agent is live
-        // below). A list that is only a page proves nothing, and a complete list that does not name the stored id at all is not a confirmation either (#7291).
-        if (input.externalAgentId && input.externalAgentId !== agentId && (found.partial || !found.gone.has(input.externalAgentId))) {
-          throw new ExternalAgentHttpError(409, found.partial ? 'The gateway lists only part of the org agents' : 'The gateway does not list the stored org agent as gone', { errorCode: found.partial ? 'agent_list_incomplete' : 'agent_not_confirmed_gone', retryable: true });
-        }
-        return { ...base, externalAgentId: null, externalGrantId: null };
-      }
-      // No live agent in the list. When the caller holds an agent id for the org (the stored one, used here only to compare, never sent), an absence is not proof that the agent is gone: the list may be a page of
-      // the org's agents or filtered, and clearing the only reference to a running, billed agent would forget it. The row is kept and tried again after the backoff unless the gateway itself lists that agent as gone.
-      if (input.externalAgentId && (found.partial || !found.gone.has(input.externalAgentId))) {
-        throw new ExternalAgentHttpError(409, found.partial ? 'The gateway lists only part of the org agents' : 'The gateway does not list the org agent as gone', { errorCode: found.partial ? 'agent_list_incomplete' : 'agent_not_confirmed_gone', retryable: true });
-      }
-      return { ...base, externalAgentId: null, externalGrantId: null };
+      const removedAgentId = await removeAgent(input.orgId, role, input.externalAgentId, input.signal);
+      return { ...base, externalAgentId: null, externalGrantId: null, ...(removedAgentId !== null ? { removedAgentId } : {}) };
     },
 
     close(): void {

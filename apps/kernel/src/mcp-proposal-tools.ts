@@ -167,6 +167,15 @@ const SPECS: readonly ToolSpec[] = [
     module: 'crm',
   },
   {
+    command: 'crm.service_pack.send_renewal_approved',
+    tool: 'ludy_crm_service_pack_send_renewal',
+    title: 'Propose sending a prepaid service package renewal reminder email',
+    description:
+      'Proposes sending a grounded renewal reminder email (and optionally creating a draft renewal quote when `createQuote: true`) for a customer service pack (packId from `engage.pack_low_or_expiring` wake events or `ludy_crm_service_packs`; optional subject and body grounded strictly on exact remainingSessions and expiresAt, or omit to use Ludy\'s deterministic grounded template). When a person approves, Ludy refuses if the pack is cancelled, the customer is erased or has no valid email, or the address is suppressed or unsubscribed (fail-closed).' +
+      HOW,
+    module: 'crm',
+  },
+  {
     command: 'crm.booking.zns_remind_approved',
     tool: 'ludy_booking_zns_remind',
     title: 'Propose sending a one-off Zalo ZNS booking reminder',
@@ -221,11 +230,20 @@ const SPECS: readonly ToolSpec[] = [
     module: 'crm',
   },
   {
+    command: 'crm.sales_order.confirm_approved',
+    tool: 'ludy_sales_order_confirm',
+    title: 'Propose confirming a pending self-service sales order',
+    description:
+      'Proposes confirming a self-service landing-page sales order currently in status "pending_confirmation" (orderId from `engage.self_service_order_placed` wake events or `ludy_sales_orders_list`; optional short note up to 500 characters). When an owner or admin approves, Ludy transitions the order to "confirmed", recomputes customer loyalty tier, and emits the order-confirmed event (never auto-posts ledger, invoice, or stock). Refused at approval if the order is already confirmed or cancelled.' +
+      HOW,
+    module: 'crm',
+  },
+  {
     command: 'crm.sales_order.send_payment_link_approved',
     tool: 'ludy_order_send_payment_link',
     title: 'Propose sending a sales order payment and tracking link',
     description:
-      'Proposes sending a polite payment reminder with the public order tracking and VietQR payment link (/-/order#<token>) to a customer in a person-linked Inbox conversation (orderId from ludy_sales_orders_list; conversationId from ludy_conversations_list; message: concise customer-facing reminder text — you may reference the exact order number e.g. DH-2027-0001, but NEVER include URLs, domains, bank account numbers, phone numbers, or invented amounts because Ludy appends the official server-built URL automatically; optional lastSeenSeq from ludy_conversation). When a person approves, Ludy creates a fresh active order link, appends the official server-built URL, and sends the reply via the conversation channel. Refused at approval if the order is cancelled or already paid/proposed, or if the conversation is not linked by a person to the order\'s customer.' +
+      'Proposes sending a polite payment reminder with the public order tracking and VietQR payment link (/-/order#<token>) to a customer in a person-linked Inbox conversation (orderId from ludy_sales_orders_list; optional milestoneId from ludy_order_milestones or engage.order_milestone_due when targeting one pending payment milestone; conversationId from ludy_conversations_list; message: concise customer-facing reminder text - you may reference the exact order number e.g. DH-2027-0001 and exact payment code e.g. LDYDH... or LDYM..., but NEVER include URLs, domains, bank account numbers, phone numbers, or invented amounts because Ludy appends the official server-built URL automatically; optional lastSeenSeq from ludy_conversation). When a person approves, Ludy creates a fresh active order link, appends the official server-built URL, and sends the reply via the conversation channel. Refused at approval if the order is cancelled or already paid/proposed, if the targeted milestone is already settled or proposed, or if the conversation is not linked by a person to the order\'s customer.' +
       HOW,
     module: 'crm',
   },

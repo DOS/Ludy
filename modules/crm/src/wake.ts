@@ -11,24 +11,32 @@ import {
   ENGAGE_WAKE_ROWS_MAX,
   ENGAGE_WAKE_SHIPMENT_STATUSES,
   ORDER_UNPAID_WAKE_HOURS,
+  normalizeSelfServiceOrderVipTier,
   vietnamToday,
   zEngageWakeCrm,
+  zEngageWakeCrmCsatLow,
   zEngageWakeCrmDueBack,
   zEngageWakeCrmInput,
+  zEngageWakeCrmOrderReturnClaims,
   zEngageWakeCrmReferrals,
   zEngageWakeCrmReviewAsks,
   zEngageWakeCrmShipments,
   zEngageWakeCrmSignals,
   zEngageWakeCrmZnsUnknown,
   zEngageWakeOffsetInput,
+  zEngageWakeSelfServiceOrders,
   type EngageWakeCrm,
+  type EngageWakeCrmCsatLow,
   type EngageWakeCrmDueBack,
+  type EngageWakeCrmOrderReturnClaims,
   type EngageWakeCrmReferrals,
   type EngageWakeCrmReviewAsks,
   type EngageWakeCrmShipments,
   type EngageWakeCrmSignals,
   type EngageWakeCrmZnsUnknown,
+  type EngageWakeSelfServiceOrders,
 } from '@ludy/kernel-contract';
+import { money } from '@ludy/l10n-vn';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineQuery, requireMcpGrant } from '@ludy/kernel-runtime';
 import { queryDueBackCustomers } from './due-back.ts';
@@ -153,7 +161,12 @@ export const crmWakeFacts = defineQuery({
       WHERE o.org_id = ${ctx.orgId}::uuid
         AND o.status = 'confirmed'
         AND o.payment_status = 'unpaid'
+        AND o.total > 0
         AND (q.id IS NULL OR q.payment_status = 'unpaid')
+        AND NOT EXISTS (
+          SELECT 1 FROM ludy_crm.sales_order_payment_milestone m
+          WHERE m.org_id = o.org_id AND m.order_id = o.id
+        )
         AND o.confirmed_at <= ${unpaidOrderBefore}::timestamptz
         AND o.confirmed_at >= ${raisedSince}::timestamptz
       ORDER BY o.confirmed_at DESC, o.id
@@ -514,4 +527,189 @@ const crmWakeZnsUnknown = defineQuery({
   },
 });
 
-export const crmWakeQueries = [crmWakeFacts, crmWakeSignals, crmWakeShipments, crmWakeReviewAsks, crmWakeDueBack, crmWakeReferrals, crmWakeZnsUnknown];
+// Self-service landing-page order wake facts (#12504, Wave G1; ADR-0051 decision 13):
+// ids, closed status/payment/tier enums, Vietnam placed date, decimal amount, and currency only (ZERO customer PII).
+// Company grants of owner/admin alone.
+const crmWakeSelfServiceOrders = defineQuery({
+  name: 'crm.wake.self_service_orders',
+  input: zEngageWakeOffsetInput,
+  access: MANAGERS,
+  mcp: { scope: 'ludy.read' },
+  handler: async (ctx, input): Promise<EngageWakeSelfServiceOrders> => {
+    requireMcpGrant(ctx, { companyOnly: true });
+    const now = new Date();
+    const since = new Date(now.getTime() - ENGAGE_WAKE_LOOKBACK_DAYS * DAY_MS);
+    const { rows } = await sql<{
+      order_id: string;
+      page_id: string;
+      status: string;
+      payment_status: string;
+      placed_on: string;
+      amount: string;
+      currency: string;
+      tier_code: string | null;
+    }>`
+      SELECT o.id AS order_id,
+             o.landing_page_id AS page_id,
+             o.status,
+             o.payment_status,
+             (o.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date::text AS placed_on,
+             o.total::text AS amount,
+             o.currency,
+             pl.effective_tier_code AS tier_code
+      FROM ludy_crm.sales_order o
+      LEFT JOIN ludy_crm.party_loyalty pl
+        ON pl.org_id = o.org_id AND pl.party_id = o.party_id
+      WHERE o.org_id = ${ctx.orgId}::uuid
+        AND o.source_channel = 'landing_page'
+        AND o.landing_page_id IS NOT NULL
+        AND o.status IN ('pending_confirmation', 'confirmed')
+        AND (o.status = 'pending_confirmation' OR o.payment_status <> 'paid')
+        AND o.created_at >= ${since}::timestamptz
+      ORDER BY o.created_at DESC, o.id
+      LIMIT ${ENGAGE_WAKE_ROWS_MAX} OFFSET ${input.offset}`.execute(ctx.trx);
+    return zEngageWakeSelfServiceOrders.parse({
+      orders: rows.map((r) => ({
+        orderId: r.order_id,
+        pageId: r.page_id,
+        status: r.status as 'pending_confirmation' | 'confirmed',
+        paymentStatus: r.payment_status as 'unpaid' | 'proposed' | 'paid',
+        placedOn: r.placed_on,
+        amount: money(r.amount).toFixed(),
+        currency: r.currency,
+        vipTier: normalizeSelfServiceOrderVipTier(r.tier_code),
+      })),
+    });
+  },
+});
+
+// Low CSAT alert wake facts (#12508, Wave G4, ADR-0051 decision 13):
+// ids, closed source enum ('order' | 'booking'), closed rating word ('one' | 'two' | 'three'), and Vietnam
+// submittedOn calendar day only for open 1-3 star customer feedback received in the last 7 days.
+// Never returns customer names, comments, display names, phones, emails, or recovery notes. Company grants alone.
+const RATING_WORDS: Record<number, 'one' | 'two' | 'three'> = {
+  1: 'one',
+  2: 'two',
+  3: 'three',
+};
+
+const crmWakeCsatLow = defineQuery({
+  name: 'crm.wake.csat_low',
+  input: zEngageWakeOffsetInput,
+  access: MANAGERS,
+  mcp: { scope: 'ludy.read' },
+  handler: async (ctx, input): Promise<EngageWakeCrmCsatLow> => {
+    requireMcpGrant(ctx, { companyOnly: true });
+    const now = new Date();
+    const since = new Date(now.getTime() - ENGAGE_WAKE_LOOKBACK_DAYS * DAY_MS);
+    const { rows } = await sql<{
+      feedback_id: string;
+      party_id: string;
+      source_kind: string;
+      source_id: string | null;
+      rating: number;
+      submitted_on: string;
+    }>`
+      SELECT cf.id AS feedback_id,
+             cf.party_id,
+             cf.source_kind,
+             COALESCE(cf.sales_order_id, cf.booking_id) AS source_id,
+             cf.rating,
+             (cf.submitted_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date::text AS submitted_on
+      FROM ludy_crm.customer_feedback cf
+      JOIN ludy_kernel.party p ON p.org_id = cf.org_id AND p.id = cf.party_id
+      WHERE cf.org_id = ${ctx.orgId}::uuid
+        AND cf.submitted_at IS NOT NULL
+        AND cf.submitted_at >= ${since}::timestamptz
+        AND cf.erased_at IS NULL
+        AND p.erased_at IS NULL
+        AND cf.rating BETWEEN 1 AND 3
+        AND cf.recovery_status = 'open'
+      ORDER BY cf.submitted_at DESC, cf.id DESC
+      LIMIT ${ENGAGE_WAKE_ROWS_MAX} OFFSET ${input.offset}`.execute(ctx.trx);
+
+    return zEngageWakeCrmCsatLow.parse({
+      items: rows
+        .map((r) => {
+          const ratingWord = RATING_WORDS[Number(r.rating)];
+          if (!ratingWord || !r.source_id || (r.source_kind !== 'order' && r.source_kind !== 'booking')) return null;
+          return {
+            feedbackId: r.feedback_id,
+            partyId: r.party_id,
+            source: r.source_kind,
+            sourceId: r.source_id,
+            rating: ratingWord,
+            submittedOn: r.submitted_on,
+          };
+        })
+        .filter((item): item is EngageWakeCrmCsatLow['items'][number] => item !== null),
+    });
+  },
+});
+
+// Order return, exchange, and warranty claim wake facts (#12631, Wave H5, ADR-0051 decision 13):
+// ids, closed claimType ('return' | 'exchange' | 'warranty'), closed warrantyState ('valid' | 'expired' | 'none'),
+// and Vietnam submittedOn calendar day only for submitted claims received in the last 7 days.
+// Never returns reason, evidence_note, resolution_note, customer names, phones, or emails. Company grants alone.
+// Mail suppression is post-filtered outside `mcp_company` via `kernel.mail.suppressed_parties` in `mcp-wake-engage.ts` (fail-closed).
+const crmWakeOrderReturnClaims = defineQuery({
+  name: 'crm.wake.order_return_claims',
+  input: zEngageWakeOffsetInput,
+  access: MANAGERS,
+  mcp: { scope: 'ludy.read' },
+  handler: async (ctx, input): Promise<EngageWakeCrmOrderReturnClaims> => {
+    requireMcpGrant(ctx, { companyOnly: true });
+    const now = new Date();
+    const since = new Date(now.getTime() - ENGAGE_WAKE_LOOKBACK_DAYS * DAY_MS);
+    const { rows } = await sql<{
+      claim_id: string;
+      order_id: string;
+      party_id: string;
+      claim_type: string;
+      warranty_state: string;
+      submitted_on: string;
+    }>`
+      SELECT c.id AS claim_id,
+             c.sales_order_id AS order_id,
+             c.party_id,
+             c.claim_type,
+             CASE
+               WHEN c.warranty_expires_on IS NULL THEN 'none'
+               WHEN (c.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date <= c.warranty_expires_on THEN 'valid'
+               ELSE 'expired'
+             END AS warranty_state,
+             (c.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date::text AS submitted_on
+      FROM ludy_crm.order_return_claim c
+      JOIN ludy_kernel.party p ON p.org_id = c.org_id AND p.id = c.party_id
+      WHERE c.org_id = ${ctx.orgId}::uuid
+        AND c.status = 'submitted'
+        AND c.created_at >= ${since}::timestamptz
+        AND c.erased_at IS NULL
+        AND p.erased_at IS NULL
+      ORDER BY c.created_at DESC, c.id DESC
+      LIMIT ${ENGAGE_WAKE_ROWS_MAX} OFFSET ${input.offset}`.execute(ctx.trx);
+
+    return zEngageWakeCrmOrderReturnClaims.parse({
+      items: rows
+        .map((r) => {
+          if (
+            (r.claim_type !== 'return' && r.claim_type !== 'exchange' && r.claim_type !== 'warranty') ||
+            (r.warranty_state !== 'valid' && r.warranty_state !== 'expired' && r.warranty_state !== 'none')
+          ) {
+            return null;
+          }
+          return {
+            claimId: r.claim_id,
+            orderId: r.order_id,
+            partyId: r.party_id,
+            claimType: r.claim_type,
+            warrantyState: r.warranty_state,
+            submittedOn: r.submitted_on,
+          };
+        })
+        .filter((item): item is EngageWakeCrmOrderReturnClaims['items'][number] => item !== null),
+    });
+  },
+});
+
+export const crmWakeQueries = [crmWakeFacts, crmWakeSignals, crmWakeShipments, crmWakeReviewAsks, crmWakeDueBack, crmWakeReferrals, crmWakeZnsUnknown, crmWakeSelfServiceOrders, crmWakeCsatLow, crmWakeOrderReturnClaims];

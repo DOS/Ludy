@@ -363,6 +363,7 @@ export const projectUpdate = defineCommand({
         existingMaterialIssue,
         existingBudgetLine,
         existingSubcontract,
+        existingMaterialReceipt,
       ] = await Promise.all([
         ctx.trx
           .selectFrom('ludy_projects.project_expense')
@@ -417,6 +418,13 @@ export const projectUpdate = defineCommand({
           .where('project_id', '=', row.id)
           .limit(1)
           .executeTakeFirst(),
+        ctx.trx
+          .selectFrom('ludy_projects.project_material_receipt')
+          .select('id')
+          .where('org_id', '=', ctx.orgId)
+          .where('project_id', '=', row.id)
+          .limit(1)
+          .executeTakeFirst(),
       ]);
       if (
         existingExpense ||
@@ -425,7 +433,8 @@ export const projectUpdate = defineCommand({
         existingCashAdvance ||
         existingMaterialIssue ||
         existingBudgetLine ||
-        existingSubcontract
+        existingSubcontract ||
+        existingMaterialReceipt
       ) {
         throw new DomainError(
           'PROJECT_EXPENSE_CURRENCY_MISMATCH',
@@ -872,8 +881,8 @@ export const projectTaskRemove = defineCommand({
     tableWrite(TABLES, 'ludy_projects', 'project_task_field_value', ['org_id', 'project_id', 'task_id']),
     // Cascading DELETE on task_attachment fires task_attachment_enqueue_cleanup into task_attachment_blob_cleanup.
     tableWrite(TABLES, 'ludy_projects', 'task_attachment_blob_cleanup', ['org_id', 'storage_key', 'queued_at', 'not_before']),
-    // Removing a task from a project clears task_id via ON DELETE SET NULL (task_id) on ludy_projects.time_entry
-    // and ludy_projects.project_work_order, and clears linked_task_id on ludy_projects.portal_feedback.
+    // Removing a task from a project clears task_id via ON DELETE SET NULL (task_id) on ludy_projects.time_entry,
+    // ludy_projects.project_work_order, and ludy_projects.project_punch_items, and clears linked_task_id on ludy_projects.portal_feedback.
     tableWrite(TABLES, 'ludy_projects', 'time_entry', ['task_id']),
     tableWrite(TABLES, 'ludy_projects', 'portal_feedback', ['linked_task_id']),
     tableWrite(TABLES, 'ludy_projects', 'project_work_order', ['task_id']),
@@ -881,6 +890,7 @@ export const projectTaskRemove = defineCommand({
     tableWrite(TABLES, 'ludy_projects', 'project_material_issue', ['task_id']),
     tableWrite(TABLES, 'ludy_projects', 'project_snag', ['linked_task_id']),
     tableWrite(TABLES, 'ludy_projects', 'project_deliverable_proof_pin', ['linked_task_id']),
+    tableWrite(TABLES, 'ludy_projects', 'project_punch_items', ['task_id']),
   ],
   target: projectTarget,
   handler: async (ctx, input): Promise<{ projectId: string; taskId: string; removed: boolean }> => {

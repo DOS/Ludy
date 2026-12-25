@@ -20,7 +20,25 @@ import { ProofreadChangedError, proofreadChanges } from './proofread.ts';
 import { SUMMARY_MAX, SummaryFigureError, summaryAsk, summaryNumbersOutside, type SummaryRequest } from './summary.ts';
 import { triageSocialListeningWithUy, type SocialListeningAiTriageCheckResult, type SocialListeningAiTriageInput } from './social-listening.ts';
 import { draftLandingPageWithUy, type LandingPageAiDraftCheckResult, type LandingPageAiDraftInput } from './social-landing-page.ts';
+import {
+  draftCampaignQrCopyWithUy,
+  type CampaignQrCopyAiDraftCheckResult,
+  type CampaignQrCopyAiDraftInput,
+} from './social-campaign-qr-copy.ts';
+import {
+  draftLandingCatalogCopyWithUy,
+  type LandingCatalogCopyAiDraftCheckResult,
+  type LandingCatalogCopyAiDraftInput,
+} from './social-landing-catalog-copy.ts';
 import { draftPromoCopyWithUy, type PromoCopyAiDraftCheckResult, type PromoCopyAiDraftInput } from './social-promo-copy.ts';
+import {
+  draftTestimonialQuoteWithUy,
+  suggestLandingTestimonialsWithUy,
+  type LandingTestimonialsCheckResult,
+  type LandingTestimonialsSuggestInput,
+  type TestimonialQuoteCheckResult,
+  type TestimonialQuoteDraftInput,
+} from './social-testimonials.ts';
 import {
   analyzeInboxBottlenecksWithUy,
   type InboxBottleneckDigestCheckResult,
@@ -547,10 +565,37 @@ export class SocialWriter {
     return draftLandingPageWithUy(this.aiConfig, input);
   }
 
+  // Uy's grounded offer & FAQ copy draft for one landing page mini-catalog (#12504, Wave G1): strictly outside DB
+  // transactions, metered under social.landing_catalog_copy_draft, fail-closed on injection or ungrounded figures.
+  draftLandingCatalogCopy(input: LandingCatalogCopyAiDraftInput): Promise<LandingCatalogCopyAiDraftCheckResult> {
+    return draftLandingCatalogCopyWithUy(this.aiConfig, input);
+  }
+
+  // Uy's placement-matched print-card headline & CTA copy draft for Offline-to-Online Campaign QR Studio (#12630, Wave H4):
+  // strictly outside DB transactions, metered under social.campaign_qr_copy_draft, fail-closed on unsafe output.
+  draftCampaignQrCopy(input: CampaignQrCopyAiDraftInput): Promise<CampaignQrCopyAiDraftCheckResult> {
+    return draftCampaignQrCopyWithUy(this.aiConfig, input);
+  }
+
   // Uy's margin-safe promo & voucher campaign copy draft (#12387, Wave F1): strictly outside DB transactions, metered
   // under social.promo_copy_draft, fail-closed on prompt injection or unsafe outputs, always tainted until human review.
   draftPromoCopy(input: PromoCopyAiDraftInput): Promise<PromoCopyAiDraftCheckResult> {
     return draftPromoCopyWithUy(this.aiConfig, input);
+  }
+
+  // Uy's Social quote post draft from an owner-approved 4-5 star verified testimonial (#12508, Wave G4):
+  // metered under social.testimonial_quote, fail-closed on unsafe output, always tainted until human review.
+  draftTestimonialQuote(input: TestimonialQuoteDraftInput, onUsage?: AiUsageSink): Promise<TestimonialQuoteCheckResult> {
+    return draftTestimonialQuoteWithUy(this.aiConfig, input, onUsage ? { onUsage } : undefined);
+  }
+
+  // Uy's top verified testimonials picker for the Landing Page editor (#12508, Wave G4):
+  // metered under social.landing_testimonials, strict allowlist ID intersection.
+  suggestLandingTestimonials(
+    input: LandingTestimonialsSuggestInput,
+    onUsage?: AiUsageSink,
+  ): Promise<LandingTestimonialsCheckResult> {
+    return suggestLandingTestimonialsWithUy(this.aiConfig, input, onUsage ? { onUsage } : undefined);
   }
 
   // Uy's optional label suggestions for a draft or existing post (#10318): strictly outside DB transactions, metered

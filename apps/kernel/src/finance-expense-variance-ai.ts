@@ -25,9 +25,13 @@ export function expenseVarianceAi(reader: ExpenseVarianceAi['reader'], budget: D
   return { reader, budget, kept: new Map() };
 }
 
-// The kind of expense a line is, as the three-digit group the prompt labels. Under TT133 the chart has 6421 (selling expenses) and 6422 (administration), both under 642, so a 6421 line is the SELLING group
-// (641's label), not 642's; under TT99 the line is already 641 or 642. Every other line is its own first three digits.
+// The kind of expense a line is, as the regime group the prompt labels. Under Global regimes (us_gaap, uk_gaap, ifrs_sme) the chart uses 4-digit groups (5000, 6100, 6200, 6300, 7100, 7150, 7900, 8000).
+// Under TT133 the chart has 6421 (selling expenses) and 6422 (administration), both under 642, so a 6421 line is the SELLING group (641's label), not 642's; under TT99 the line is already 641 or 642.
+const isInternationalRegime = (regime: FinanceExpenseVariance['regime']): boolean =>
+  regime === 'us_gaap' || regime === 'uk_gaap' || regime === 'ifrs_sme';
+
 export function expenseVarianceGroup(code: string, regime: FinanceExpenseVariance['regime']): string {
+  if (isInternationalRegime(regime)) return code.slice(0, 4);
   if (regime === 'tt133' && code === '6421') return '641';
   if (regime === 'tt133' && code === '6422') return '642';
   return code.slice(0, 3);
@@ -37,10 +41,12 @@ export function expenseVarianceGroup(code: string, regime: FinanceExpenseVarianc
 // the month it is in and as none when it is only in the months it is compared with; a supplier is none, single or several by its vouchers of the month.
 export function expenseVarianceFacts(variance: FinanceExpenseVariance, language: 'vi' | 'en'): { facts: ExpenseVarianceNoteFacts; codes: string[] } {
   const lines = variance.lines.slice(0, EXPENSE_VARIANCE_NOTE_LINES);
+  const isIntl = isInternationalRegime(variance.regime);
   return {
     codes: lines.map((l) => l.code),
     facts: {
       language,
+      ...(isIntl ? { regime: variance.regime } : {}),
       lines: lines.map((l) => ({
         expenseKind: expenseVarianceGroup(l.code, variance.regime),
         direction: l.direction,

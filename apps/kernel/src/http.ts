@@ -1,4 +1,4 @@
-import { randomUUID, type X509Certificate } from 'node:crypto';
+import { createHash, randomUUID, type X509Certificate } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join, relative } from 'node:path';
@@ -43,9 +43,11 @@ import {
   ROADMAP_VOTER_HEADER,
   SIGN_DEPOSIT_PROOF_MAX_BYTES,
   SIGN_DIRECT_PAGE_PATH,
+  extractReferralCodeFromUrl,
   extractUtmFromUrl,
   mergePublicUtm,
   sanitizePublicUtmPayload,
+  sanitizeReferralCode,
   SIGN_PAGE_PATH,
   SIGN_PUBLIC_HUB_PAGE_PREFIX,
   SOCIAL_IMAGE_TYPES,
@@ -392,13 +394,30 @@ import {
   runKioskStatus,
 } from './hr-kiosk-http.ts';
 import { QuoteAcceptError, quoteAcceptPublic, quoteDeclinePublic, quoteLogo, quoteView, readLogoFile, QUOTE_ACCEPTS_PER_MINUTE, QUOTE_DECLINES_PER_MINUTE, QUOTE_LOGO_READS_MAX, QUOTE_VIEWS_PER_MINUTE } from './quote-link.ts';
-import { orderLogo, orderView, ORDER_LOGO_READS_MAX, ORDER_VIEWS_PER_MINUTE } from './order-link.ts';
 import {
+  orderLogo,
+  orderReturnClaimSubmit,
+  orderView,
+  ORDER_LOGO_READS_MAX,
+  ORDER_RETURN_CLAIM_SUBMITS_PER_MINUTE,
+  ORDER_VIEWS_PER_MINUTE,
+} from './order-link.ts';
+import {
+  customerPortalFeedbackSubmit,
   customerPortalLogo,
+  customerPortalReturnClaimSubmit,
   customerPortalView,
+  CUSTOMER_PORTAL_FEEDBACK_SUBMITS_PER_MINUTE,
   CUSTOMER_PORTAL_LOGO_READS_MAX,
+  CUSTOMER_PORTAL_RETURN_CLAIM_SUBMITS_PER_MINUTE,
   CUSTOMER_PORTAL_VIEWS_PER_MINUTE,
 } from './customer-portal-link.ts';
+import {
+  feedbackLinkSubmit,
+  feedbackLinkView,
+  FEEDBACK_SUBMITS_PER_MINUTE,
+  FEEDBACK_VIEWS_PER_MINUTE,
+} from './feedback-link.ts';
 import { reportView, REPORT_VIEWS_PER_MINUTE } from './report-link.ts';
 import { registerSignDossierRoutes } from './sign-dossier-http.ts';
 import {
@@ -661,15 +680,19 @@ import {
   LANDING_PAGE_IMAGE_MAX_CONCURRENT_READS,
   LANDING_PAGE_PER_IP_PER_SLUG_PER_HOUR,
   LANDING_PAGE_PER_SLUG_PER_MINUTE,
+  LANDING_PAGE_PROMO_CHECKS_PER_MINUTE,
   LANDING_PAGE_SUBMITS_PER_MINUTE,
   LANDING_PAGE_SUBMIT_BODY_MAX,
   LANDING_PAGE_VIEWS_PER_MINUTE,
   extractReferrerHost,
   isValidLandingSlug,
+  landingPageCheckout,
   landingPageCsp,
   landingPageImage,
+  landingPagePromoPreview,
   landingPageSubmit,
   landingPageView,
+  normalizeLandingCatalogPayload,
   renderLandingPage,
   type LandingPageRenderValues,
   type LandingPageUtms,
@@ -762,14 +785,18 @@ import { STATUS_PAGE_CSP, readStatusFile, renderStatusPage, statusView, type Pro
 import { AUTH_MAIL_TEMPLATE_CSP, AUTH_MAIL_TEMPLATE_ROUTE, renderAuthMailTemplate } from './auth-mail-templates.ts';
 import { WEB_MANIFEST_PATH, brandedManifest } from './web-manifest.ts';
 import { opsAlert } from './ops-alert.ts';
+import { campaignQrTarget, CAMPAIGN_QR_HITS_PER_MINUTE } from './campaign-qr-link.ts';
 import { shortLinkTarget, SHORT_LINK_HITS_PER_MINUTE } from './short-link.ts';
 import { ORG_SLUG, attachmentDisposition } from './attachment.ts';
 import {
+  createAgentProvisioningHttpClient,
   createExternalAgentConnectorsHttpClient,
   createExternalAgentHttpClient,
+  NOOP_AGENT_PROVISIONING_PORT,
   NOOP_EXTERNAL_AGENT_CHAT_PORT,
   NOOP_EXTERNAL_AGENT_CONNECTORS_PORT,
   withAiScope,
+  type AgentProvisioningPort,
   type AiMeter,
   type ExternalAgentChatPort,
   type ExternalAgentConnectorsPort,
@@ -807,6 +834,8 @@ import {
   handleProjectCommsAttachmentUpload,
   handleProjectProofRevisionDownload,
   handleProjectProofRevisionUpload,
+  handleProjectPunchItemPhotoDownload,
+  handleProjectPunchItemPhotoUpload,
   handleProjectSiteLogPhotoDownload,
   handleProjectSiteLogPhotoUpload,
   handleProjectTaskAttachmentDownload,
@@ -1008,14 +1037,24 @@ export interface HttpDeps {
   quoteLogoLimit?: RateLimiter;
   // How many logo reads (a stored file read whole into memory) run at once in this process, across every client (#2814). Unset: QUOTE_LOGO_READS_MAX.
   quoteLogoReads?: ConcurrencyLimiter;
-  // The public sales order tracking/payment page's budgets per client (#12303). Unset: ORDER_VIEWS_PER_MINUTE / ORDER_LOGO_READS_MAX.
+  // The public sales order tracking/payment page's budgets per client (#12303) and return/warranty claims (#12631). Unset: ORDER_VIEWS_PER_MINUTE / ORDER_LOGO_READS_MAX.
   orderLimit?: RateLimiter;
   orderLogoLimit?: RateLimiter;
   orderLogoReads?: ConcurrencyLimiter;
-  // The public Unified Customer Self-Service Hub page's budgets per client (#12389). Unset: CUSTOMER_PORTAL_VIEWS_PER_MINUTE / CUSTOMER_PORTAL_LOGO_READS_MAX.
+  orderReturnClaimLimit?: RateLimiter;
+  orderReturnClaimTokenLimit?: RateLimiter;
+  // The public Unified Customer Self-Service Hub page's budgets per client (#12389), inline CSAT submit (#12508), and inline return/warranty claim submit (#12631).
   customerPortalLimit?: RateLimiter;
   customerPortalLogoLimit?: RateLimiter;
   customerPortalLogoReads?: ConcurrencyLimiter;
+  customerPortalFeedbackLimit?: RateLimiter;
+  customerPortalFeedbackTokenLimit?: RateLimiter;
+  customerPortalReturnClaimLimit?: RateLimiter;
+  customerPortalReturnClaimTokenLimit?: RateLimiter;
+  // The public CSAT feedback collector page's budgets per client and per token hash (#12508, Wave G4).
+  feedbackViewLimit?: RateLimiter;
+  feedbackSubmitLimit?: RateLimiter;
+  feedbackSubmitTokenLimit?: RateLimiter;
   // Plan entitlements lookup used to fail closed on disabled or un-entitled modules on public edge routes (#3324).
   billing?: SignBilling;
   // Per-client, per-token-hash, and bounded PDF read concurrency limiters for public eSign routes (#3324).
@@ -1212,6 +1251,7 @@ export interface HttpDeps {
   landingPageLimits?: {
     views?: RateLimiter;
     submits?: RateLimiter;
+    promoChecks?: RateLimiter;
     perSlug?: RateLimiter;
     perIpPerSlugHour?: WindowRateLimiter;
     now?: () => number;
@@ -1235,6 +1275,7 @@ export interface HttpDeps {
   turnstile?: TurnstileVerifier | null;
   // The per-client budget of short link redirects (#706), replaceable in tests.
   shortLinkLimit?: RateLimiter;
+  campaignQrLimit?: RateLimiter;
   // Exchanges of a one-time code for an extension token per minute per client address (#2582), replaceable in tests.
   extensionTokenLimit?: RateLimiter;
   // Requests per minute per client address that carry an extension token, counted before the token is looked up.
@@ -1300,6 +1341,8 @@ export interface HttpDeps {
   socialListeningNow?: () => number;
   // External AI coworker chat gateway port (#5682); defaults to NOOP_EXTERNAL_AGENT_CHAT_PORT when AGENT_GATEWAY_URL is unset.
   externalAgentChat?: ExternalAgentChatPort | null;
+  // External AI coworker provisioning gateway port (#7289); defaults to NOOP_AGENT_PROVISIONING_PORT when AGENT_GATEWAY_URL is unset.
+  agentProvisioning?: AgentProvisioningPort | null;
   // External AI agent connectors bridge port (#11756); defaults to NOOP_EXTERNAL_AGENT_CONNECTORS_PORT when AGENT_GATEWAY_URL is unset.
   externalAgentConnectors?: ExternalAgentConnectorsPort | null;
   coworkerChatConcurrency?: ConcurrencyLimiter;
@@ -2106,6 +2149,12 @@ export function createHttpApp(deps: HttpDeps) {
       mcpEnabled: deps.oauth !== undefined,
       // External Agent Gateway (DOS Claw) is configured (AGENT_GATEWAY_URL, #5682, #11756); false in standalone self-host mode.
       externalAgentEnabled: Boolean(config.externalAgentGateway),
+      // Automatic coworker provisioning via the External Agent Gateway (#7289); false in standalone self-host mode.
+      externalAgentProvisioning:
+        Boolean(config.externalAgentGateway) ||
+        (deps.agentProvisioning !== undefined &&
+          deps.agentProvisioning !== null &&
+          deps.agentProvisioning !== NOOP_AGENT_PROVISIONING_PORT),
       // presigned: the app uploads to a staging key and downloads from the bucket (plan §7.6); direct: through the kernel.
       uploads: store.direct ? 'presigned' : 'direct',
       // Active Social video upload ceiling in bytes (#414; up to 500 MiB, configurable via SOCIAL_VIDEO_MAX_BYTES).
@@ -3759,6 +3808,54 @@ export function createHttpApp(deps: HttpDeps) {
         release();
       }
     });
+    // Public return/exchange/warranty claim submit on the Order Tracking Page (/-/order#<token>, #12631, Wave H5):
+    // fragment token in POST JSON body only, 4 KB cap, per-IP and per-token-hash rate limits, uniform opaque 404.
+    const orderReturnClaimLimit =
+      deps.orderReturnClaimLimit ?? new RateLimiter({ perMinute: ORDER_RETURN_CLAIM_SUBMITS_PER_MINUTE });
+    const orderReturnClaimTokenLimit =
+      deps.orderReturnClaimTokenLimit ?? new RateLimiter({ perMinute: ORDER_RETURN_CLAIM_SUBMITS_PER_MINUTE });
+    app.post(
+      '/api/order/return-claim',
+      async (c, next) => {
+        c.header('cache-control', 'no-store');
+        c.header('referrer-policy', 'no-referrer');
+        c.header('x-content-type-options', 'nosniff');
+        c.header('x-robots-tag', 'noindex, nofollow');
+        const decision = orderReturnClaimLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+        if (!decision.allowed) {
+          warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+          c.header('retry-after', String(decision.retryAfterSeconds));
+          return c.json({ code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds: decision.retryAfterSeconds }, 429);
+        }
+        return next();
+      },
+      bodyLimit({
+        maxSize: 8 * 1024,
+        onError: (c) => c.json({ code: 'PAYLOAD_TOO_LARGE', message: 'Nội dung yêu cầu vượt quá giới hạn cho phép' }, 413),
+      }),
+      async (c) => {
+        const rawBody = await c.req.json().catch(() => null);
+        const rawToken =
+          rawBody && typeof rawBody === 'object' && !Array.isArray(rawBody) && typeof (rawBody as { token?: unknown }).token === 'string'
+            ? (rawBody as { token: string }).token
+            : null;
+        if (rawToken) {
+          const tokenDecision = orderReturnClaimTokenLimit.take(createHash('sha256').update(rawToken, 'utf8').digest('hex'));
+          if (!tokenDecision.allowed) {
+            c.header('retry-after', String(tokenDecision.retryAfterSeconds));
+            return c.json({ code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds: tokenDecision.retryAfterSeconds }, 429);
+          }
+        }
+        try {
+          const submitted = await orderReturnClaimSubmit(runtime, rawBody);
+          return submitted
+            ? c.json(submitted)
+            : c.json({ code: 'ORDER_LINK_INVALID', message: 'Liên kết đơn hàng không hợp lệ, đã bị thu hồi hoặc đã hết hạn' }, 404);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
     // Public Unified Customer Self-Service Hub (/-/customer#<token>, #12389, Wave F3):
     // fragment token in POST JSON body (never URL), 1 KB cap, strict per-IP budget, uniform opaque 404, no-store/no-referrer/noindex.
     const customerPortalLimit = deps.customerPortalLimit ?? new RateLimiter({ perMinute: CUSTOMER_PORTAL_VIEWS_PER_MINUTE });
@@ -3820,6 +3917,176 @@ export function createHttpApp(deps: HttpDeps) {
         release();
       }
     });
+    // Inline CSAT feedback submit directly from the Unified Customer Self-Service Hub (/-/customer#<token>, #12508, Wave G4):
+    // fragment token in POST JSON body only, 4 KB cap, per-IP and per-token-hash rate limits, uniform opaque 404.
+    const customerPortalFeedbackLimit =
+      deps.customerPortalFeedbackLimit ?? new RateLimiter({ perMinute: CUSTOMER_PORTAL_FEEDBACK_SUBMITS_PER_MINUTE });
+    const customerPortalFeedbackTokenLimit =
+      deps.customerPortalFeedbackTokenLimit ?? new RateLimiter({ perMinute: CUSTOMER_PORTAL_FEEDBACK_SUBMITS_PER_MINUTE });
+    app.post(
+      '/api/customer-portal/feedback',
+      async (c, next) => {
+        c.header('cache-control', 'no-store');
+        c.header('referrer-policy', 'no-referrer');
+        c.header('x-content-type-options', 'nosniff');
+        c.header('x-robots-tag', 'noindex, nofollow');
+        const decision = customerPortalFeedbackLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+        if (!decision.allowed) {
+          warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+          c.header('retry-after', String(decision.retryAfterSeconds));
+          return c.json({ code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds: decision.retryAfterSeconds }, 429);
+        }
+        return next();
+      },
+      bodyLimit({
+        maxSize: 4 * 1024,
+        onError: (c) => c.json({ code: 'PAYLOAD_TOO_LARGE', message: 'Nội dung yêu cầu vượt quá giới hạn cho phép' }, 413),
+      }),
+      async (c) => {
+        const rawBody = await c.req.json().catch(() => null);
+        const rawToken =
+          rawBody && typeof rawBody === 'object' && !Array.isArray(rawBody) && typeof (rawBody as { token?: unknown }).token === 'string'
+            ? (rawBody as { token: string }).token
+            : null;
+        if (rawToken) {
+          const tokenDecision = customerPortalFeedbackTokenLimit.take(createHash('sha256').update(rawToken, 'utf8').digest('hex'));
+          if (!tokenDecision.allowed) {
+            c.header('retry-after', String(tokenDecision.retryAfterSeconds));
+            return c.json({ code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds: tokenDecision.retryAfterSeconds }, 429);
+          }
+        }
+        try {
+          const submitted = await customerPortalFeedbackSubmit(runtime, rawBody);
+          return submitted
+            ? c.json(submitted)
+            : c.json({ code: 'CUSTOMER_PORTAL_LINK_INVALID', message: 'Liên kết cổng khách hàng không hợp lệ, đã bị thu hồi hoặc đã hết hạn' }, 404);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
+    // Inline return/exchange/warranty claim submit directly from the Unified Customer Self-Service Hub (/-/customer#<token>, #12631, Wave H5):
+    // fragment token in POST JSON body only, 4 KB cap, per-IP and per-token-hash rate limits, uniform opaque 404.
+    const customerPortalReturnClaimLimit =
+      deps.customerPortalReturnClaimLimit ?? new RateLimiter({ perMinute: CUSTOMER_PORTAL_RETURN_CLAIM_SUBMITS_PER_MINUTE });
+    const customerPortalReturnClaimTokenLimit =
+      deps.customerPortalReturnClaimTokenLimit ?? new RateLimiter({ perMinute: CUSTOMER_PORTAL_RETURN_CLAIM_SUBMITS_PER_MINUTE });
+    app.post(
+      '/api/customer-portal/return-claim',
+      async (c, next) => {
+        c.header('cache-control', 'no-store');
+        c.header('referrer-policy', 'no-referrer');
+        c.header('x-content-type-options', 'nosniff');
+        c.header('x-robots-tag', 'noindex, nofollow');
+        const decision = customerPortalReturnClaimLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+        if (!decision.allowed) {
+          warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+          c.header('retry-after', String(decision.retryAfterSeconds));
+          return c.json({ code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds: decision.retryAfterSeconds }, 429);
+        }
+        return next();
+      },
+      bodyLimit({
+        maxSize: 8 * 1024,
+        onError: (c) => c.json({ code: 'PAYLOAD_TOO_LARGE', message: 'Nội dung yêu cầu vượt quá giới hạn cho phép' }, 413),
+      }),
+      async (c) => {
+        const rawBody = await c.req.json().catch(() => null);
+        const rawToken =
+          rawBody && typeof rawBody === 'object' && !Array.isArray(rawBody) && typeof (rawBody as { token?: unknown }).token === 'string'
+            ? (rawBody as { token: string }).token
+            : null;
+        if (rawToken) {
+          const tokenDecision = customerPortalReturnClaimTokenLimit.take(createHash('sha256').update(rawToken, 'utf8').digest('hex'));
+          if (!tokenDecision.allowed) {
+            c.header('retry-after', String(tokenDecision.retryAfterSeconds));
+            return c.json({ code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds: tokenDecision.retryAfterSeconds }, 429);
+          }
+        }
+        try {
+          const submitted = await customerPortalReturnClaimSubmit(runtime, rawBody);
+          return submitted
+            ? c.json(submitted)
+            : c.json({ code: 'CUSTOMER_PORTAL_LINK_INVALID', message: 'Liên kết cổng khách hàng không hợp lệ, đã bị thu hồi hoặc đã hết hạn' }, 404);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
+    // Public Post-Order & Post-Booking CSAT Collector (/-/feedback#<token>, #12508, Wave G4):
+    // fragment token in POST JSON body only, strict per-IP and per-token-hash rate limits, no-store/no-referrer/nosniff/noindex, uniform opaque 404.
+    const feedbackViewLimit = deps.feedbackViewLimit ?? new RateLimiter({ perMinute: FEEDBACK_VIEWS_PER_MINUTE });
+    app.post(
+      '/api/feedback/view',
+      async (c, next) => {
+        c.header('cache-control', 'no-store');
+        c.header('referrer-policy', 'no-referrer');
+        c.header('x-content-type-options', 'nosniff');
+        c.header('x-robots-tag', 'noindex, nofollow');
+        const decision = feedbackViewLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+        if (!decision.allowed) {
+          warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+          c.header('retry-after', String(decision.retryAfterSeconds));
+          return c.json({ code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds: decision.retryAfterSeconds }, 429);
+        }
+        await next();
+      },
+      bodyLimit({ maxSize: 1024 }),
+      async (c) => {
+        try {
+          const view = await feedbackLinkView(runtime, await c.req.json().catch(() => null));
+          return view
+            ? c.json(view)
+            : c.json({ code: 'FEEDBACK_LINK_INVALID', message: 'Liên kết đánh giá không hợp lệ, đã bị thu hồi hoặc đã hết hạn' }, 404);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
+    const feedbackSubmitLimit = deps.feedbackSubmitLimit ?? new RateLimiter({ perMinute: FEEDBACK_SUBMITS_PER_MINUTE });
+    const feedbackSubmitTokenLimit = deps.feedbackSubmitTokenLimit ?? new RateLimiter({ perMinute: FEEDBACK_SUBMITS_PER_MINUTE });
+    app.post(
+      '/api/feedback/submit',
+      async (c, next) => {
+        c.header('cache-control', 'no-store');
+        c.header('referrer-policy', 'no-referrer');
+        c.header('x-content-type-options', 'nosniff');
+        c.header('x-robots-tag', 'noindex, nofollow');
+        const decision = feedbackSubmitLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+        if (!decision.allowed) {
+          warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+          c.header('retry-after', String(decision.retryAfterSeconds));
+          return c.json({ code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds: decision.retryAfterSeconds }, 429);
+        }
+        return next();
+      },
+      bodyLimit({
+        maxSize: 4 * 1024,
+        onError: (c) => c.json({ code: 'PAYLOAD_TOO_LARGE', message: 'Nội dung yêu cầu vượt quá giới hạn cho phép' }, 413),
+      }),
+      async (c) => {
+        const rawBody = await c.req.json().catch(() => null);
+        const rawToken =
+          rawBody && typeof rawBody === 'object' && !Array.isArray(rawBody) && typeof (rawBody as { token?: unknown }).token === 'string'
+            ? (rawBody as { token: string }).token
+            : null;
+        if (rawToken) {
+          const tokenDecision = feedbackSubmitTokenLimit.take(createHash('sha256').update(rawToken, 'utf8').digest('hex'));
+          if (!tokenDecision.allowed) {
+            c.header('retry-after', String(tokenDecision.retryAfterSeconds));
+            return c.json({ code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds: tokenDecision.retryAfterSeconds }, 429);
+          }
+        }
+        try {
+          const submitted = await feedbackLinkSubmit(runtime, rawBody);
+          return submitted
+            ? c.json(submitted)
+            : c.json({ code: 'FEEDBACK_LINK_INVALID', message: 'Liên kết đánh giá không hợp lệ, đã bị thu hồi hoặc đã hết hạn' }, 404);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
     // Public quote direct customer self-accept (#9750): fragment token in POST JSON body (never URL), strict per-IP and
     // per-token-hash rate limits, 4 KB body cap, no-store/no-referrer headers, atomic quote_link_accept(...) recalculation,
     // and worker sales-order finalization inside Runtime.execute().
@@ -8226,6 +8493,27 @@ export function createHttpApp(deps: HttpDeps) {
         return problem(c, error);
       }
     });
+    // Offline-to-online campaign QR redirect (#12630, Wave H4): resolves strictly to verified internal org routes
+    // (/p/<slug>, /b/<slug>, /-/b/<org>/<slug>) with sanitized offline QR UTM parameters; zero open redirects.
+    const campaignQrLimit = deps.campaignQrLimit ?? new RateLimiter({ perMinute: CAMPAIGN_QR_HITS_PER_MINUTE });
+    app.get('/q/:code', async (c) => {
+      const limited = reviewBudget(c, campaignQrLimit);
+      if (limited) return limited;
+      c.header('cache-control', 'no-store');
+      c.header('referrer-policy', 'no-referrer');
+      c.header('x-content-type-options', 'nosniff');
+      try {
+        const target = await campaignQrTarget(
+          runtime,
+          c.req.param('code'),
+          c.req.header('user-agent'),
+          config.APP_URL ? appUrl(config) : undefined,
+        );
+        return target ? c.redirect(target, 302) : c.text('Mã QR không tồn tại hoặc đã bị lưu trữ', 404);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
     // An org's link-in-bio page (#707, #8199): the page, its counted links and its images, under one per-client budget.
     // Inquiry submissions (#6828, #8199) use the shared public-edge kit: per-IP burst limit with zero-third-party
     // challenge, fair per-(IP, slug) hourly share so one IP cannot exhaust the DB 30/hr cap, HTML error re-rendering
@@ -8265,10 +8553,11 @@ export function createHttpApp(deps: HttpDeps) {
         const view = await bioView(runtime, slug);
         if (!view) return notFound(c);
         const pageUtm = extractUtmFromUrl(c.req.url, c.req.header('referer'));
+        const bioRef = sanitizeReferralCode(c.req.query('ref'));
         const inquiryState =
           c.req.query('inquiry') === 'sent'
-            ? { status: 'sent' as const, utm: pageUtm }
-            : { utm: pageUtm };
+            ? { status: 'sent' as const, utm: pageUtm, referralCode: bioRef }
+            : { utm: pageUtm, referralCode: bioRef };
         return c.html(renderBioPage(slug, view, config.BRAND_NAME, inquiryState), 200, {
           'content-security-policy': bioPageCsp(Boolean(view.webChatWidgetKey)),
           'cache-control': 'no-store',
@@ -8363,6 +8652,10 @@ export function createHttpApp(deps: HttpDeps) {
         });
         const bioFallbackUtm = extractUtmFromUrl(c.req.url, c.req.header('referer'), new URL(c.req.url).hostname);
         const safeBioUtm = mergePublicUtm(sanitizePublicUtmPayload(rawPayload), bioFallbackUtm);
+        const bioFallbackRef =
+          sanitizeReferralCode(c.req.query('ref')) ?? extractReferralCodeFromUrl(c.req.header('referer'));
+        const safeBioRef =
+          sanitizeReferralCode(rawPayload?.referralCode ?? rawPayload?.ref) ?? bioFallbackRef;
         if (!rl.allowed) {
           const message = rl.challenge
             ? 'Bạn gửi nhiều yêu cầu liên tiếp. Vui lòng hoàn thành bước xác minh bên dưới để tiếp tục.'
@@ -8373,7 +8666,7 @@ export function createHttpApp(deps: HttpDeps) {
           return formError(
             c,
             canRenderPage
-              ? () => renderBioInquiryPage(slug, { error: message, values: safeValues, challenge: rl.challenge, utm: safeBioUtm })
+              ? () => renderBioInquiryPage(slug, { error: message, values: safeValues, challenge: rl.challenge, utm: safeBioUtm, referralCode: safeBioRef })
               : null,
             message,
             {
@@ -8387,7 +8680,7 @@ export function createHttpApp(deps: HttpDeps) {
           );
         }
         try {
-          const result = await bioInquirySubmit(runtime, slug, inquiryPayload, bioFallbackUtm);
+          const result = await bioInquirySubmit(runtime, slug, inquiryPayload, bioFallbackUtm, bioFallbackRef);
           if (!result) {
             rl.refundNotStored();
             return notFound(c);
@@ -8466,6 +8759,8 @@ export function createHttpApp(deps: HttpDeps) {
     // optional Turnstile verification -> opaque 404 when unpublished or social app disabled.
     const landingViews = deps.landingPageLimits?.views ?? new RateLimiter({ perMinute: LANDING_PAGE_VIEWS_PER_MINUTE });
     const landingSubmits = deps.landingPageLimits?.submits ?? new RateLimiter({ perMinute: LANDING_PAGE_SUBMITS_PER_MINUTE });
+    const landingPromoChecks =
+      deps.landingPageLimits?.promoChecks ?? new RateLimiter({ perMinute: LANDING_PAGE_PROMO_CHECKS_PER_MINUTE });
     const landingPerSlug = deps.landingPageLimits?.perSlug ?? new RateLimiter({ perMinute: LANDING_PAGE_PER_SLUG_PER_MINUTE });
     const landingPerIpPerSlugHour =
       deps.landingPageLimits?.perIpPerSlugHour ??
@@ -8538,6 +8833,32 @@ export function createHttpApp(deps: HttpDeps) {
       landingRefunds.set(c.req.raw, rl.refundNotStored);
       await next();
     };
+    const landingPromoPreBodyGuard: MiddlewareHandler = async (c, next) => {
+      c.header('cache-control', 'no-store');
+      c.header('referrer-policy', 'no-referrer');
+      c.header('x-content-type-options', 'nosniff');
+      const slug = c.req.param('slug') ?? '';
+      if (!isValidLandingSlug(slug)) return landingNotFound(c);
+      const ipKey = clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS));
+      const rl = rateLimit(c, {
+        ipKey,
+        target: slug,
+        perIp: landingPromoChecks,
+        perTarget: landingPerSlug,
+        onUntrustedProxy: () => warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS),
+      });
+      if (!rl.allowed) {
+        return formError(c, null, 'Bạn gửi quá nhiều yêu cầu kiểm tra mã, hãy thử lại sau', {
+          status: 429,
+          code: 'RATE_LIMITED',
+          retryAfterSeconds: rl.retryAfterSeconds,
+          backHref: `/p/${slug}`,
+          brand: config.BRAND_NAME,
+        });
+      }
+      landingRefunds.set(c.req.raw, rl.refundNotStored);
+      await next();
+    };
     app.get('/p/:slug', async (c) => {
       const limited = reviewBudget(c, landingViews);
       if (limited) return limited;
@@ -8554,11 +8875,13 @@ export function createHttpApp(deps: HttpDeps) {
         };
         const submitted = c.req.query('submitted') === '1';
         const referrerHost = extractReferrerHost(c.req.header('referer'));
+        const referralCode = sanitizeReferralCode(c.req.query('ref'));
         return c.html(
           renderLandingPage(slug, view, config.BRAND_NAME, {
             submitted,
             utms,
             referrerHost,
+            referralCode,
             turnstileSiteKey: landingTurnstileSiteKey,
           }),
           200,
@@ -8631,6 +8954,14 @@ export function createHttpApp(deps: HttpDeps) {
           const headerRefHost = extractReferrerHost(c.req.header('referer'));
           if (headerRefHost) payloadObj.referrerHost = headerRefHost;
         }
+        if (
+          (typeof payloadObj.referralCode !== 'string' || !payloadObj.referralCode.trim()) &&
+          (typeof payloadObj.ref !== 'string' || !payloadObj.ref.trim())
+        ) {
+          const headerRefCode =
+            sanitizeReferralCode(c.req.query('ref')) ?? extractReferralCodeFromUrl(c.req.header('referer'));
+          if (headerRefCode) payloadObj.referralCode = headerRefCode;
+        }
         const safeValues: LandingPageRenderValues = {
           ...(typeof rawPayload?.name === 'string' ? { name: rawPayload.name } : {}),
           ...(typeof rawPayload?.email === 'string' ? { email: rawPayload.email } : {}),
@@ -8671,6 +9002,7 @@ export function createHttpApp(deps: HttpDeps) {
                       values: safeValues,
                       utms: safeUtms,
                       referrerHost: typeof payloadObj.referrerHost === 'string' ? payloadObj.referrerHost : undefined,
+                      referralCode: typeof payloadObj.referralCode === 'string' ? payloadObj.referralCode : undefined,
                     })
                 : null,
               message,
@@ -8727,6 +9059,356 @@ export function createHttpApp(deps: HttpDeps) {
                     values: safeValues,
                     utms: safeUtms,
                     referrerHost: typeof payloadObj.referrerHost === 'string' ? payloadObj.referrerHost : undefined,
+                    referralCode: typeof payloadObj.referralCode === 'string' ? payloadObj.referralCode : undefined,
+                  })
+              : null,
+            message,
+            {
+              status,
+              code,
+              backHref: `/p/${slug}`,
+              brand: config.BRAND_NAME,
+              headers: landingPageHeaders(Boolean(landingTurnstileSiteKey)),
+            },
+          );
+        }
+      },
+    );
+    app.post(
+      '/p/:slug/promo-check',
+      landingPromoPreBodyGuard,
+      bodyLimit({
+        maxSize: LANDING_PAGE_SUBMIT_BODY_MAX,
+        onError: async (c) => {
+          landingRefunds.get(c.req.raw)?.();
+          const slug = c.req.param('slug') ?? '';
+          const message = 'Nội dung gửi lên quá dài, vui lòng rút ngắn và thử lại';
+          const ipKey = clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS));
+          const canRenderPage = !wantsJson(c) && isValidLandingSlug(slug) && landingErrorRenders.take(ipKey).allowed;
+          return formError(
+            c,
+            canRenderPage ? () => renderLandingErrorPage(slug, { error: message }) : null,
+            message,
+            {
+              status: 413,
+              code: 'TOO_LARGE',
+              backHref: isValidLandingSlug(slug) ? `/p/${slug}` : undefined,
+              brand: config.BRAND_NAME,
+              headers: landingPageHeaders(Boolean(landingTurnstileSiteKey)),
+            },
+          );
+        },
+      }),
+      async (c) => {
+        const slug = c.req.param('slug');
+        const refundNotStored = landingRefunds.get(c.req.raw) ?? (() => {});
+        const isJson = wantsJson(c);
+        const ipKey = clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS));
+        const contentType = (c.req.header('content-type') ?? '').toLowerCase();
+        let rawPayload: Record<string, unknown> | null = null;
+        if (contentType.includes('application/json') || contentType.includes('+json')) {
+          const parsed = await c.req.json().catch(() => null);
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            rawPayload = parsed as Record<string, unknown>;
+          }
+        } else {
+          const form = await c.req.parseBody().catch(() => null);
+          if (form && typeof form === 'object') {
+            const obj: Record<string, unknown> = {};
+            for (const [k, v] of Object.entries(form)) {
+              if (typeof v === 'string') obj[k] = v;
+            }
+            rawPayload = obj;
+          }
+        }
+        const { payload: normalized, quantities } = normalizeLandingCatalogPayload(rawPayload);
+        const safeValues: LandingPageRenderValues = {
+          ...(typeof rawPayload?.buyerName === 'string' ? { buyerName: rawPayload.buyerName } : {}),
+          ...(typeof rawPayload?.name === 'string' ? { name: rawPayload.name } : {}),
+          ...(typeof rawPayload?.email === 'string' ? { email: rawPayload.email } : {}),
+          ...(typeof rawPayload?.phone === 'string' ? { phone: rawPayload.phone } : {}),
+          ...(typeof rawPayload?.shippingAddress === 'string' ? { shippingAddress: rawPayload.shippingAddress } : {}),
+          ...(typeof rawPayload?.note === 'string' ? { note: rawPayload.note } : {}),
+          ...(typeof rawPayload?.promoCode === 'string' ? { promoCode: rawPayload.promoCode } : {}),
+          ...(rawPayload?.consent === true || rawPayload?.consent === 'on' || rawPayload?.consent === 'true' || rawPayload?.consent === '1'
+            ? { consent: true }
+            : {}),
+          quantities,
+        };
+        const safeUtms: LandingPageUtms = {
+          ...(typeof rawPayload?.utm_source === 'string' ? { utm_source: rawPayload.utm_source } : {}),
+          ...(typeof rawPayload?.utm_medium === 'string' ? { utm_medium: rawPayload.utm_medium } : {}),
+          ...(typeof rawPayload?.utm_campaign === 'string' ? { utm_campaign: rawPayload.utm_campaign } : {}),
+          ...(typeof rawPayload?.utm_content === 'string' ? { utm_content: rawPayload.utm_content } : {}),
+          ...(typeof rawPayload?.utm_term === 'string' ? { utm_term: rawPayload.utm_term } : {}),
+        };
+        const referrerHost =
+          typeof normalized.referrerHost === 'string' && normalized.referrerHost.trim()
+            ? normalized.referrerHost
+            : extractReferrerHost(c.req.header('referer'));
+        const referralCode =
+          typeof normalized.referralCode === 'string'
+            ? normalized.referralCode
+            : typeof normalized.ref === 'string'
+              ? normalized.ref
+              : undefined;
+        try {
+          const preview = await landingPagePromoPreview(runtime, slug, {
+            items: normalized.items,
+            ...(typeof normalized.promoCode === 'string' ? { promoCode: normalized.promoCode } : {}),
+          });
+          if (!preview) {
+            refundNotStored();
+            return landingNotFound(c);
+          }
+          c.header('cache-control', 'no-store');
+          c.header('referrer-policy', 'no-referrer');
+          c.header('x-content-type-options', 'nosniff');
+          if (isJson) return c.json(preview, 200);
+          const view = await landingPageView(runtime, slug);
+          if (!view) return landingNotFound(c);
+          return c.html(
+            renderLandingPage(slug, view, config.BRAND_NAME, {
+              values: safeValues,
+              promoPreview: preview,
+              utms: safeUtms,
+              referrerHost,
+              referralCode,
+              turnstileSiteKey: landingTurnstileSiteKey,
+            }),
+            200,
+            landingPageHeaders(Boolean(landingTurnstileSiteKey), Boolean(view.webChatWidgetKey)),
+          );
+        } catch (error) {
+          if (
+            error instanceof DomainError &&
+            error.code !== 'PROMO_CODE_INVALID' &&
+            (error.status === 409 || error.status === 422 || error.status === 429)
+          ) {
+            refundNotStored();
+          }
+          const domain = error instanceof DomainError ? error : null;
+          const status: 400 | 403 | 404 | 409 | 413 | 422 | 429 | 500 | 503 =
+            domain &&
+            (domain.status === 400 ||
+              domain.status === 403 ||
+              domain.status === 404 ||
+              domain.status === 409 ||
+              domain.status === 413 ||
+              domain.status === 422 ||
+              domain.status === 429 ||
+              domain.status === 503)
+              ? domain.status
+              : 500;
+          if (status === 500) console.error('[http]', error);
+          const message = domain ? domain.message : 'Lỗi hệ thống, vui lòng thử lại sau';
+          const code = domain ? domain.code : 'INTERNAL';
+          const canRenderPage =
+            !isJson && (status === 409 || status === 422 || status === 429) && landingErrorRenders.take(ipKey).allowed;
+          return formError(
+            c,
+            canRenderPage
+              ? () =>
+                  renderLandingErrorPage(slug, {
+                    error: message,
+                    values: safeValues,
+                    utms: safeUtms,
+                    referrerHost,
+                    referralCode,
+                  })
+              : null,
+            message,
+            {
+              status,
+              code,
+              backHref: `/p/${slug}`,
+              brand: config.BRAND_NAME,
+              headers: landingPageHeaders(Boolean(landingTurnstileSiteKey)),
+            },
+          );
+        }
+      },
+    );
+    app.post(
+      '/p/:slug/checkout',
+      landingSubmitPreBodyGuard,
+      bodyLimit({
+        maxSize: LANDING_PAGE_SUBMIT_BODY_MAX,
+        onError: async (c) => {
+          landingRefunds.get(c.req.raw)?.();
+          const slug = c.req.param('slug') ?? '';
+          const message = 'Nội dung gửi lên quá dài, vui lòng rút ngắn và thử lại';
+          const ipKey = clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS));
+          const canRenderPage = !wantsJson(c) && isValidLandingSlug(slug) && landingErrorRenders.take(ipKey).allowed;
+          return formError(
+            c,
+            canRenderPage ? () => renderLandingErrorPage(slug, { error: message }) : null,
+            message,
+            {
+              status: 413,
+              code: 'TOO_LARGE',
+              backHref: isValidLandingSlug(slug) ? `/p/${slug}` : undefined,
+              brand: config.BRAND_NAME,
+              headers: landingPageHeaders(Boolean(landingTurnstileSiteKey)),
+            },
+          );
+        },
+      }),
+      async (c) => {
+        const slug = c.req.param('slug');
+        const refundNotStored = landingRefunds.get(c.req.raw) ?? (() => {});
+        const isJson = wantsJson(c);
+        const ipKey = clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS));
+        const contentType = (c.req.header('content-type') ?? '').toLowerCase();
+        let rawPayload: Record<string, unknown> | null = null;
+        if (contentType.includes('application/json') || contentType.includes('+json')) {
+          const parsed = await c.req.json().catch(() => null);
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            rawPayload = parsed as Record<string, unknown>;
+          }
+        } else {
+          const form = await c.req.parseBody().catch(() => null);
+          if (form && typeof form === 'object') {
+            const obj: Record<string, unknown> = {};
+            for (const [k, v] of Object.entries(form)) {
+              if (typeof v === 'string') obj[k] = v;
+            }
+            rawPayload = obj;
+          }
+        }
+        const turnstileToken =
+          typeof rawPayload?.['cf-turnstile-response'] === 'string'
+            ? rawPayload['cf-turnstile-response']
+            : typeof rawPayload?.turnstile === 'string'
+              ? rawPayload.turnstile
+              : undefined;
+        const { payload: payloadObj, quantities } = normalizeLandingCatalogPayload(rawPayload);
+        if (typeof payloadObj.referrerHost !== 'string' || !payloadObj.referrerHost.trim()) {
+          const headerRefHost = extractReferrerHost(c.req.header('referer'));
+          if (headerRefHost) payloadObj.referrerHost = headerRefHost;
+        }
+        const safeValues: LandingPageRenderValues = {
+          ...(typeof rawPayload?.buyerName === 'string' ? { buyerName: rawPayload.buyerName } : {}),
+          ...(typeof rawPayload?.name === 'string' ? { name: rawPayload.name } : {}),
+          ...(typeof rawPayload?.email === 'string' ? { email: rawPayload.email } : {}),
+          ...(typeof rawPayload?.phone === 'string' ? { phone: rawPayload.phone } : {}),
+          ...(typeof rawPayload?.shippingAddress === 'string' ? { shippingAddress: rawPayload.shippingAddress } : {}),
+          ...(typeof rawPayload?.note === 'string' ? { note: rawPayload.note } : {}),
+          ...(typeof rawPayload?.promoCode === 'string' ? { promoCode: rawPayload.promoCode } : {}),
+          ...(rawPayload?.consent === true || rawPayload?.consent === 'on' || rawPayload?.consent === 'true' || rawPayload?.consent === '1'
+            ? { consent: true }
+            : {}),
+          quantities,
+        };
+        const safeUtms: LandingPageUtms = {
+          ...(typeof rawPayload?.utm_source === 'string' ? { utm_source: rawPayload.utm_source } : {}),
+          ...(typeof rawPayload?.utm_medium === 'string' ? { utm_medium: rawPayload.utm_medium } : {}),
+          ...(typeof rawPayload?.utm_campaign === 'string' ? { utm_campaign: rawPayload.utm_campaign } : {}),
+          ...(typeof rawPayload?.utm_content === 'string' ? { utm_content: rawPayload.utm_content } : {}),
+          ...(typeof rawPayload?.utm_term === 'string' ? { utm_term: rawPayload.utm_term } : {}),
+        };
+        const checkoutReferralCode =
+          typeof payloadObj.referralCode === 'string'
+            ? payloadObj.referralCode
+            : typeof payloadObj.ref === 'string'
+              ? payloadObj.ref
+              : undefined;
+        if (landingTurnstile) {
+          const ip = clientIp(c, config.TRUSTED_PROXY_HOPS);
+          const verified = typeof turnstileToken === 'string' && (await landingTurnstile(turnstileToken, ip));
+          if (!verified) {
+            refundNotStored();
+            const message = 'Xác minh chống tự động không hợp lệ, vui lòng thử lại';
+            const canRenderPage = !isJson && landingErrorRenders.take(ipKey).allowed;
+            return formError(
+              c,
+              canRenderPage
+                ? () =>
+                    renderLandingErrorPage(slug, {
+                      error: message,
+                      values: safeValues,
+                      utms: safeUtms,
+                      referrerHost: typeof payloadObj.referrerHost === 'string' ? payloadObj.referrerHost : undefined,
+                      referralCode: checkoutReferralCode,
+                    })
+                : null,
+              message,
+              {
+                status: 403,
+                code: 'TURNSTILE_FAILED',
+                backHref: `/p/${slug}`,
+                brand: config.BRAND_NAME,
+                headers: landingPageHeaders(Boolean(landingTurnstileSiteKey)),
+              },
+            );
+          }
+        }
+        try {
+          const result = await landingPageCheckout(runtime, slug, payloadObj);
+          if (!result) {
+            refundNotStored();
+            return landingNotFound(c);
+          }
+          c.header('cache-control', 'no-store');
+          c.header('referrer-policy', 'no-referrer');
+          c.header('x-content-type-options', 'nosniff');
+          if (!result.orderUrl) {
+            return isJson ? c.json({ accepted: true }, 202) : c.redirect(`/p/${slug}?submitted=1`, 303);
+          }
+          return isJson
+            ? c.json(
+                {
+                  accepted: result.accepted,
+                  orderUrl: result.orderUrl,
+                  orderNumber: result.orderNumber,
+                  status: result.status,
+                  currency: result.currency,
+                  subtotal: result.subtotal,
+                  vatAmount: result.vatAmount,
+                  promoCode: result.promoCode,
+                  promoDiscountAmount: result.promoDiscountAmount,
+                  total: result.total,
+                  paymentCode: result.paymentCode,
+                },
+                201,
+              )
+            : c.redirect(result.orderUrl, 303);
+        } catch (error) {
+          if (
+            error instanceof DomainError &&
+            error.code !== 'PROMO_CODE_INVALID' &&
+            (error.status === 409 || error.status === 422 || error.status === 429)
+          ) {
+            refundNotStored();
+          }
+          const domain = error instanceof DomainError ? error : null;
+          const status: 400 | 403 | 404 | 409 | 413 | 422 | 429 | 500 | 503 =
+            domain &&
+            (domain.status === 400 ||
+              domain.status === 403 ||
+              domain.status === 404 ||
+              domain.status === 409 ||
+              domain.status === 413 ||
+              domain.status === 422 ||
+              domain.status === 429 ||
+              domain.status === 503)
+              ? domain.status
+              : 500;
+          if (status === 500) console.error('[http]', error);
+          const message = domain ? domain.message : 'Lỗi hệ thống, vui lòng thử lại sau';
+          const code = domain ? domain.code : 'INTERNAL';
+          const canRenderPage =
+            !isJson && (status === 409 || status === 422 || status === 429) && landingErrorRenders.take(ipKey).allowed;
+          return formError(
+            c,
+            canRenderPage
+              ? () =>
+                  renderLandingErrorPage(slug, {
+                    error: message,
+                    values: safeValues,
+                    utms: safeUtms,
+                    referrerHost: typeof payloadObj.referrerHost === 'string' ? payloadObj.referrerHost : undefined,
+                    referralCode: checkoutReferralCode,
                   })
               : null,
             message,
@@ -9904,10 +10586,14 @@ export function createHttpApp(deps: HttpDeps) {
   const externalAgentChat =
     deps.externalAgentChat ??
     (config.externalAgentGateway ? createExternalAgentHttpClient(config.externalAgentGateway) : NOOP_EXTERNAL_AGENT_CHAT_PORT);
+  const agentProvisioning =
+    deps.agentProvisioning ??
+    (config.externalAgentGateway ? createAgentProvisioningHttpClient(config.externalAgentGateway) : NOOP_AGENT_PROVISIONING_PORT);
   mountCoworkerChatRoutes(app, {
     config,
     runtime,
     externalAgentChat,
+    agentProvisioning,
     aiMeter: deps.aiMeter,
     turnSlots: deps.coworkerChatConcurrency,
     problem,
@@ -10763,6 +11449,60 @@ export function createHttpApp(deps: HttpDeps) {
         throw new DomainError('PROJECT_SITE_LOG_PHOTO_NOT_FOUND', 404, 'Không tìm thấy ảnh nhật ký công trường này');
       }
       return await handleProjectSiteLogPhotoDownload({
+        runtime,
+        store,
+        user,
+        orgId,
+        photoId: c.req.param('id'),
+      });
+    } catch (error) {
+      return problem(c, error);
+    }
+  });
+
+  // Project punch-list site verification photo uploads & downloads (#12670, Wave 42B Slice 1):
+  // strictly enforces 3-MIME magic-byte allowlist (PNG/JPEG/WebP), <= 10 MiB cap, EXIF stripping,
+  // server-generated photoId/storageKey (no client-chosen keys), Origin check on POST, and attachment CSP on GET.
+  app.post('/api/projects/:projectId/punch-items/:itemId/photos', uploadSlot, async (c) => {
+    try {
+      const who = uploaders.get(c);
+      if (!who) throw new DomainError('INTERNAL', 500, 'Lỗi hệ thống');
+      const { user, orgId } = who;
+      if (user.extension) {
+        throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được dùng cho việc này', { rule: 'extension_scope' });
+      }
+      assertNoteUploadOrigin(c);
+      if (!runtime.installed('projects') || !(await requireAppOn(orgId, 'projects'))) {
+        throw new DomainError('NOT_FOUND', 404, 'Mô-đun Dự án chưa được bật');
+      }
+      const created = await handleProjectPunchItemPhotoUpload({
+        runtime,
+        store,
+        user,
+        orgId,
+        projectId: c.req.param('projectId'),
+        punchItemId: c.req.param('itemId'),
+        req: c.req.raw,
+      });
+      c.header('cache-control', 'private, no-store');
+      return c.json(created, 201);
+    } catch (error) {
+      return problem(c, error);
+    }
+  });
+
+  app.get('/api/projects/punch-items/photos/:id', async (c) => {
+    c.header('cache-control', 'private, no-store');
+    try {
+      const user = c.get('user');
+      if (user.extension) {
+        throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được dùng cho việc này', { rule: 'extension_scope' });
+      }
+      const orgId = await resolveOrg(runtime, user, readOrgHeader(c));
+      if (!runtime.installed('projects') || !(await requireAppOn(orgId, 'projects'))) {
+        throw new DomainError('PROJECT_PUNCH_ITEM_PHOTO_NOT_FOUND', 404, 'Không tìm thấy ảnh nghiệm thu này');
+      }
+      return await handleProjectPunchItemPhotoDownload({
         runtime,
         store,
         user,

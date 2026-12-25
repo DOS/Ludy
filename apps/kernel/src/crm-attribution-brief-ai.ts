@@ -54,8 +54,11 @@ export async function summarizeAttributionBriefWithUy(
   const generatedAt = now().toISOString();
 
   if (
-    source.topRows.length === 0 ||
-    (source.totals.leads === 0 && source.totals.deals === 0 && source.totals.revenueByCurrency.length === 0)
+    source.topRows.length === 0 &&
+    source.totals.leads === 0 &&
+    source.totals.deals === 0 &&
+    source.totals.revenueByCurrency.length === 0 &&
+    (!source.offlineQr || source.offlineQr.totalScans === 0)
   ) {
     return deterministicFallback(source, 'empty', generatedAt);
   }
@@ -82,6 +85,7 @@ export async function summarizeAttributionBriefWithUy(
       hasConnectedAds: source.hasConnectedAds,
       totals: source.totals,
       topRows: source.topRows,
+      ...(source.offlineQr ? { offlineQr: source.offlineQr } : {}),
       allowedFigures: source.allowedFigures,
     });
     if (result.kind === 'ok') {

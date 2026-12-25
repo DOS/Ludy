@@ -158,6 +158,7 @@ vi.mock('../src/lib/api.ts', async () => {
 const {
   HrGuidedPayrollWizard,
   buildEmployeesMissingDocsHref,
+  buildScheduledPayChangesHref,
   buildQuickAdjustInputsPayload,
   filterGuidedVarianceRows,
   formatGuidedSignedMoney,
@@ -239,6 +240,7 @@ function makeVnState(overrides: Partial<HrPayrollGuidedStateResult> = {}): HrPay
         attendancePayReady: true,
         unsyncedCommissions: 2,
         globalDeductionRulesCount: 0,
+        scheduledPayChangesDue: 0,
       },
       onboardingBlockers: [
         {
@@ -414,6 +416,7 @@ function makeGlobalState(overrides: Partial<HrPayrollGuidedStateResult> = {}): H
         attendancePayReady: false,
         unsyncedCommissions: 0,
         globalDeductionRulesCount: 2,
+        scheduledPayChangesDue: 0,
       },
       onboardingBlockers: [
         {
@@ -2200,6 +2203,103 @@ describe('Stage 42 S42-3 Web 3-Step Guided Payroll Run Wizard (#12352)', () => {
       for (const pattern of forbidden) {
         expect(codeBody, `Forbidden #1210 phrase in wizard code: ${pattern}`).not.toMatch(pattern);
       }
+    });
+  });
+
+  describe('7. #12651 due scheduled pay changes payroll gate UI & deep-links', () => {
+    it('builds org-scoped and fallback deep-links to /hr/employees?tab=directory&filter=scheduled_changes', () => {
+      expect(buildScheduledPayChangesHref('demo-org')).toBe(
+        '/demo-org/hr/employees?tab=directory&filter=scheduled_changes',
+      );
+      expect(buildScheduledPayChangesHref(undefined)).toBe(
+        '/hr/employees?tab=directory&filter=scheduled_changes',
+      );
+    });
+
+    it('renders blocking scheduled pay changes banner and deep-links across Steps 1, 2, and 3', () => {
+      const dueState = makeVnState({
+        recommendedStep: 1,
+        inputs: {
+          ...makeVnState().inputs,
+          run: {
+            ...makeVnState().inputs.run,
+            approvable: false,
+            obstacles: ['scheduled_pay_changes_due'],
+          },
+          sources: {
+            ...makeVnState().inputs.sources,
+            scheduledPayChangesDue: 2,
+          },
+        },
+        variance: {
+          ...makeVnState().variance,
+          checks: makeVnState().variance.checks.map((c) =>
+            c.code === 'guided_unsynced_inputs'
+              ? {
+                  ...c,
+                  severity: 'block' as const,
+                  count: 5,
+                  summaryVi: 'Con 5 muc dau vao can xu ly (thay doi luong den han chua ap dung: 2).',
+                  summaryEn: '5 input items require action (due scheduled pay changes not yet applied: 2).',
+                }
+              : c,
+          ),
+        },
+        finalize: {
+          ...makeVnState().finalize,
+          canApprove: false,
+        },
+      });
+      const currentMonth = vietnamToday().slice(0, 7);
+      const seededState = {
+        ...dueState,
+        month: currentMonth,
+        inputs: {
+          ...dueState.inputs,
+          run: { ...dueState.inputs.run, month: currentMonth },
+        },
+      };
+
+      const renderStep = (step: 1 | 2 | 3) => {
+        cache.current.clear();
+        cache.current.setQueryData(
+          ['hr', 'payroll', 'guided', 'state', { month: currentMonth, legalEntityId: LE_ID }],
+          seededState,
+        );
+        setActiveLocale('vi');
+        return renderToStaticMarkup(
+          <QueryClientProvider client={cache.current}>
+            <I18nProvider>
+              <OrgCurrencyProvider currency="VND">
+                <HrGuidedPayrollWizard
+                  orgSlug="demo-org"
+                  legalEntities={[{ id: LE_ID, name: 'Cong ty TNHH Minh Phat' }]}
+                  isGlobalOrg={false}
+                  orgCurrency="VND"
+                  isOwnerOrAdmin={true}
+                  initialStep={step}
+                />
+              </OrgCurrencyProvider>
+            </I18nProvider>
+          </QueryClientProvider>,
+        );
+      };
+
+      const expectedHref = '/demo-org/hr/employees?tab=directory&amp;filter=scheduled_changes';
+
+      const step1Html = renderStep(1);
+      expect(step1Html).toContain('data-testid="hr-guided-scheduled-pay-changes-due"');
+      expect(step1Html).toContain('data-testid="hr-guided-source-scheduled-pay-changes"');
+      expect(step1Html).toContain('data-testid="hr-guided-scheduled-pay-changes-link"');
+      expect(step1Html).toContain(expectedHref);
+
+      const step2Html = renderStep(2);
+      expect(step2Html).toContain('data-testid="hr-guided-check-scheduled-pay-changes-link"');
+      expect(step2Html).toContain(expectedHref);
+
+      const step3Html = renderStep(3);
+      expect(step3Html).toContain('data-testid="hr-guided-obstacle-scheduled-pay-changes-link"');
+      expect(step3Html).toContain(expectedHref);
     });
   });
 });

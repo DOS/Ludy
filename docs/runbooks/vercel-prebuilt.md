@@ -41,11 +41,38 @@ These are production and credential steps: a worker never runs them ([contributi
 2. Repository variable `VERCEL_PREBUILT_PROJECTS_JSON` (ids are not secrets, but they stay out of the repository):
    `{"orgId":"team_…","web":{"projectId":"prj_…","productionDomain":"<landing domain>","previewAlias":"<optional beta host>"},"app":{"projectId":"prj_…","productionDomain":"<app domain>"}}`
 3. Repository variables `VERCEL_PUBLIC_ENV_BETA_JSON` and `VERCEL_PUBLIC_ENV_PROD_JSON`: `{"web":{"NEXT_PUBLIC_…":"…"},"app":{"VITE_API_URL":"…", …}}`, copied from the Vercel projects' public build variables. Only `NEXT_PUBLIC_*` for `web` and `VITE_*` (not `VITE_BUILD`, which the workflow sets to the commit on an app Production build) for `app` are accepted. A Production app build needs `VITE_API_URL`.
-4. GitHub environments `vercel-beta` (branch `dev`) and `vercel-production` (branches `main` and `release`, with required reviewers), each with the secret `VERCEL_TOKEN`. The `release` branch must be protected against direct pushes. The team and project ids in `VERCEL_PREBUILT_PROJECTS_JSON` show in the public run logs; they are not secrets.
+4. GitHub environments `vercel-beta` (branch `dev`) and `vercel-production` (branches `main` and `release`, without required reviewers so automated `main`/`release` deploys and the release pre-flight token check run non-interactively; Production releases remain gated on maintainer-only `v*` tags and branch protection), each with the secret `VERCEL_TOKEN`. The `release` branch must be protected against direct pushes. The team and project ids in `VERCEL_PREBUILT_PROJECTS_JSON` show in the public run logs; they are not secrets.
 5. Dry run: run the workflow by hand on `dev` with `build_only` on and both apps; both builds must pass.
 6. Beta: set `VERCEL_PREBUILT_BETA_ENABLED=true`, push to `dev`, check the deploy summary and the preview.
 7. Production (owner's approval in the coordinator's chat): set `VERCEL_PREBUILT_PROD_ENABLED=true`, and set `DEPLOY_APP_URL` (for example `https://app.<domain>`) on the `pilot` GitHub environment so `deploy.yml` verifies the served bundle's `VITE_BUILD` against `/version` after `release-branch.yml` finishes instead of skipping that check. Check the landing page after the next push to `main` and the app (its `/version` reload check included) after the next release.
 8. Only after 6 and 7 pass: turn off Vercel's Git builds (`git.deploymentEnabled` in `apps/web/vercel.json` and `apps/app/vercel.json`) in a separate PR, so a push is not built twice.
+
+## Pre-flight token gate before releases
+
+Before a `v*` Production release builds images or rolls the pilot backend, `.github/workflows/deploy.yml` runs `vercel-preflight` (when `VERCEL_PREBUILT_PROD_ENABLED=true`), which dispatches `.github/workflows/release-branch.yml` on `main` with `preflight_only=true`. Its `vercel-token-preflight` job runs inside the `vercel-production` environment, calls `GET https://api.vercel.com/v2/user` with `VERCEL_TOKEN` (never echoing the token), and when `VERCEL_PREBUILT_PROJECTS_JSON` is configured also verifies read access to the `app` project under the configured team (`GET /v6/deployments?projectId=...&teamId=...&limit=1`). If `VERCEL_TOKEN` is missing, expired, wrong-scoped, or rejected by Vercel, the release fails immediately before any backend deploy or DB migration runs. Manual runs of `release-branch.yml` also pass through `vercel-token-preflight` before moving `release`.
+
+## `VERCEL_TOKEN` creation and rotation (coordinator, with the owner's approval)
+
+**Never copy a `vercel` CLI OAuth token from `auth.json` into `VERCEL_TOKEN`.** CLI OAuth tokens minted by `vercel login` expire after roughly 8 to 10 hours and fail `deploy-vercel-prebuilt.yml` with `HTTP 403` (`"invalidToken": true`).
+
+Use a dedicated, long-lived, team-scoped Vercel Access Token for CI. Because creating and updating secrets is a credential step, a worker never runs these commands directly ([contributing](../contributing.md#production-secret-and-credential-steps)); the coordinator executes them only after the owner approves in chat.
+
+1. Sign in to Vercel (owner one-time sign-in if needed) and open [https://vercel.com/account/settings/tokens](https://vercel.com/account/settings/tokens).
+2. Create a new Access Token:
+   - **Name:** `ludy-ci-prebuilt-deploy-YYYY-MM`
+   - **Scope:** select the team that owns the `web` and `app` Vercel projects (never a broader personal scope than needed)
+   - **Expiration:** `1 year`
+3. Copy the token once and store it as the `VERCEL_TOKEN` environment secret in **both** GitHub Environments:
+   - `vercel-beta` (used by `dev` preview deploys)
+   - `vercel-production` (used by `main` and `release` Production deploys and the release pre-flight check)
+4. Verify the new token is accepted by Vercel (`GET https://api.vercel.com/v2/user` returns HTTP `200`, never logging the token), and record its creation date, expiry date, and renewal reminder date (30 days before expiry) in the table below via a PR.
+5. Re-run the latest failed `deploy-vercel-prebuilt.yml` run on `dev` (or dispatch it on `dev` with `apps=all`, `build_only=false`, `force=true`) and confirm both `web` and `app` deploy cleanly.
+
+### Token expiry log
+
+| Environment(s) | Token name | Scope | Created (UTC) | Expires (UTC) | Renew by (UTC) | Notes |
+|---|---|---|---|---|---|---|
+| `vercel-beta`, `vercel-production` | _Pending owner-approved swap (#12650)_ | Team-scoped | _TBD_ | _TBD_ | _TBD (30 days before expiry)_ | Fill in after replacing CLI OAuth token with 1-year team-scoped Access Token |
 
 ## Roll back
 

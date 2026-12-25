@@ -7,10 +7,15 @@
 // - Read-only Finance ports called by CRM via ctx.query(...) so CRM never queries ludy_finance.* directly.
 import { sql } from 'kysely';
 import {
+  MILESTONE_PAYMENT_CODE_PATTERN,
   ORDER_PAYMENT_CODE_PATTERN,
   vietnamDayOf,
+  zFinanceMilestonePaymentMatchQuery,
   zFinanceOrderPaymentMatchQuery,
   zFinanceOrderVietQrInfoQuery,
+  type FinanceMilestonePaymentMatchCandidate,
+  type FinanceMilestonePaymentMatchItem,
+  type FinanceMilestonePaymentMatchResult,
   type FinanceOrderPaymentMatchCandidate,
   type FinanceOrderPaymentMatchItem,
   type FinanceOrderPaymentMatchResult,
@@ -27,6 +32,8 @@ import { foldVietnamese } from './domain/portal-status.ts';
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const REQUESTERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 const ORDER_CODE_TOKEN_RE = /(?<![A-Z0-9])LDYDH[A-Z0-9]{8}(?![A-Z0-9])/g;
+const QUOTE_CODE_TOKEN_RE = /(?<![A-Z0-9])LDYQ[A-Z0-9]{8}(?![A-Z0-9])/g;
+const MILESTONE_CODE_TOKEN_RE = /(?<![A-Z0-9])LDYM[A-Z0-9]{8}(?![A-Z0-9])/g;
 const BANK_LINE_MATCH_LIMIT = 1000;
 const PAID_INTENT_MATCH_LIMIT = 500;
 const MAX_LOOKBACK_DAYS = 180;
@@ -60,6 +67,100 @@ function extractOrderTransferCodes(description: string, reference: string | null
     out.add(hit[0]);
   }
   return out;
+}
+
+function extractQuoteTransferCodes(description: string, reference: string | null): Set<string> {
+  const combined = `${foldVietnamese(description)} ${foldVietnamese(reference ?? '')}`.toUpperCase();
+  const out = new Set<string>();
+  QUOTE_CODE_TOKEN_RE.lastIndex = 0;
+  for (const hit of combined.matchAll(QUOTE_CODE_TOKEN_RE)) {
+    out.add(hit[0]);
+  }
+  return out;
+}
+
+function extractMilestoneTransferCodes(description: string, reference: string | null): Set<string> {
+  const combined = `${foldVietnamese(description)} ${foldVietnamese(reference ?? '')}`.toUpperCase();
+  const out = new Set<string>();
+  MILESTONE_CODE_TOKEN_RE.lastIndex = 0;
+  for (const hit of combined.matchAll(MILESTONE_CODE_TOKEN_RE)) {
+    out.add(hit[0]);
+  }
+  return out;
+}
+
+// Pure deterministic matcher for split-milestone bank credits (#12627, Wave H1).
+// Returns at most one match per milestone and per bank credit; ambiguous, multi-code, or partial matches return nothing.
+export function matchMilestoneBankCredits(
+  milestones: readonly FinanceMilestonePaymentMatchCandidate[],
+  bankLines: readonly OrderMatchBankLine[],
+): FinanceMilestonePaymentMatchItem[] {
+  const codeCounts = new Map<string, number>();
+  const validMilestones: FinanceMilestonePaymentMatchCandidate[] = [];
+  for (const m of milestones) {
+    if (m.currency !== 'VND') continue;
+    const code = m.paymentCode.toUpperCase();
+    if (!MILESTONE_PAYMENT_CODE_PATTERN.test(code)) continue;
+    try {
+      if (money(m.amount).lessThanOrEqualTo(0)) continue;
+    } catch {
+      continue;
+    }
+    codeCounts.set(code, (codeCounts.get(code) ?? 0) + 1);
+    validMilestones.push({ ...m, paymentCode: code });
+  }
+  const byCode = new Map<string, FinanceMilestonePaymentMatchCandidate>();
+  for (const m of validMilestones) {
+    if (codeCounts.get(m.paymentCode) !== 1) continue;
+    byCode.set(m.paymentCode, m);
+  }
+  if (byCode.size === 0) return [];
+
+  const candidatesByMilestone = new Map<string, FinanceMilestonePaymentMatchItem[]>();
+  for (const line of bankLines) {
+    if (line.ambiguous) continue;
+    let lineAmount: ReturnType<typeof money>;
+    try {
+      lineAmount = money(line.amount);
+    } catch {
+      continue;
+    }
+    if (lineAmount.lessThanOrEqualTo(0)) continue;
+    const milestoneCodes = extractMilestoneTransferCodes(line.description, line.reference);
+    if (milestoneCodes.size !== 1) continue;
+    // Never match a bank line that also carries an order-level LDYDH or quote-level LDYQ code.
+    if (extractOrderTransferCodes(line.description, line.reference).size > 0) continue;
+    if (extractQuoteTransferCodes(line.description, line.reference).size > 0) continue;
+    const [code] = milestoneCodes;
+    if (!code) continue;
+    const milestone = byCode.get(code);
+    if (!milestone) continue;
+    if (line.legalEntityId !== milestone.issuerEntityId) continue;
+    if (line.valueDate < milestone.confirmedOn) continue;
+    if (!lineAmount.equals(money(milestone.amount))) continue;
+    const list = candidatesByMilestone.get(milestone.milestoneId);
+    const item: FinanceMilestonePaymentMatchItem = {
+      milestoneId: milestone.milestoneId,
+      orderId: milestone.orderId,
+      source: 'bank_feed',
+      refId: line.id,
+      amount: lineAmount.toFixed(),
+      matchedOn: line.valueDate,
+    };
+    if (list) list.push(item);
+    else candidatesByMilestone.set(milestone.milestoneId, [item]);
+  }
+
+  const chosen: FinanceMilestonePaymentMatchItem[] = [];
+  const refUsage = new Map<string, number>();
+  for (const list of candidatesByMilestone.values()) {
+    if (list.length !== 1) continue;
+    const picked = list[0]!;
+    const refKey = `${picked.source}:${picked.refId.toLowerCase()}`;
+    refUsage.set(refKey, (refUsage.get(refKey) ?? 0) + 1);
+    chosen.push(picked);
+  }
+  return chosen.filter((m) => refUsage.get(`${m.source}:${m.refId.toLowerCase()}`) === 1);
 }
 
 // Pure deterministic matcher for unit tests and finance.bank.order_payment_matches (#12303).
@@ -381,7 +482,7 @@ export const financeOrderVietQrInfo = defineQuery({
         }
       : null;
 
-    if (input.currency !== 'VND' || !input.paymentCode || input.paymentStatus !== 'unpaid' || hasPartialCollection) {
+    if (input.currency !== 'VND' || (!input.paymentCode && !input.hasMilestones) || input.paymentStatus !== 'unpaid' || hasPartialCollection) {
       return { bankCandidates: [], paymentCollection, hasPartialCollection };
     }
 
@@ -405,5 +506,58 @@ export const financeOrderVietQrInfo = defineQuery({
       paymentCollection,
       hasPartialCollection,
     };
+  },
+});
+
+// Read-only Finance port for deterministic VND milestone bank-feed matching (#12627, Wave H1).
+export const financeMilestonePaymentMatches = defineQuery({
+  name: 'finance.bank.milestone_payment_matches',
+  input: zFinanceMilestonePaymentMatchQuery,
+  access: REQUESTERS,
+  handler: async (ctx, input): Promise<FinanceMilestonePaymentMatchResult> => {
+    if (input.milestones.length === 0) return { matches: [] };
+    const bookCurrency = await orgBookCurrency(ctx);
+    if (bookCurrency !== 'VND') return { matches: [] };
+
+    const entityIds = [...new Set(input.milestones.map((m) => m.issuerEntityId))];
+    const exactAmounts = [...new Set(input.milestones.map((m) => money(m.amount).toFixed()))];
+    const earliestConfirmedOn = input.milestones.reduce(
+      (min, m) => (m.confirmedOn < min ? m.confirmedOn : min),
+      input.milestones[0]!.confirmedOn,
+    );
+    const minWindowDate = isoDateDaysAgo(new Date(), MAX_LOOKBACK_DAYS);
+    const sinceDate = earliestConfirmedOn > minWindowDate ? earliestConfirmedOn : minWindowDate;
+
+    const lineRows = await ctx.trx
+      .selectFrom('ludy_finance.bank_line')
+      .select(['id', 'legal_entity_id', 'value_date', 'amount', 'description', 'bank_ref', 'ambiguous'])
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', 'in', entityIds)
+      .where('value_date', '>=', sinceDate)
+      .where('ambiguous', '=', false)
+      .where(sql<boolean>`pg_catalog.left(bank_account, 4) <> '1122'`)
+      .where(sql<boolean>`amount > 0`)
+      .where(sql<boolean>`amount = ANY(${exactAmounts}::numeric[])`)
+      .where(sql<boolean>`pg_catalog.upper(COALESCE(description, '') || ' ' || COALESCE(bank_ref, '')) LIKE '%LDYM%'`)
+      .orderBy('value_date', 'desc')
+      .orderBy('id', 'desc')
+      .limit(BANK_LINE_MATCH_LIMIT + 1)
+      .execute();
+
+    if (lineRows.length > BANK_LINE_MATCH_LIMIT) return { matches: [] };
+    const bankLines: OrderMatchBankLine[] = lineRows.map((row) => ({
+      id: row.id,
+      legalEntityId: row.legal_entity_id,
+      valueDate:
+        typeof row.value_date === 'string'
+          ? row.value_date.slice(0, 10)
+          : new Date(row.value_date).toISOString().slice(0, 10),
+      amount: money(row.amount).toFixed(),
+      description: row.description,
+      reference: row.bank_ref,
+      ambiguous: row.ambiguous,
+    }));
+
+    return { matches: matchMilestoneBankCredits(input.milestones, bankLines) };
   },
 });

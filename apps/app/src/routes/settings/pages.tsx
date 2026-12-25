@@ -50,6 +50,7 @@ import { WorkingHoursCard } from '../working-hours.tsx';
 import { AddressField, ContactEmailField, OrgLocaleField, OrgSlugField, ProposalRemindersField, RotateInboundAddress, TaxCalendarField, TaxCodeField, VatFilingPeriodField } from './fields.tsx';
 import { CrmCustomFieldsSettings } from '../../components/crm-custom-fields-settings.tsx';
 import { LoyaltyTiersSettings } from '../../components/loyalty-tiers-settings.tsx';
+import { ReferralProgramPanel } from '../../components/referral-program-panel.tsx';
 import { Anchor, SettingsFrame, SettingsSection } from './frame.tsx';
 import { MembersCard } from './members-card.tsx';
 import { NotificationPreferences } from './notifications-card.tsx';
@@ -210,6 +211,7 @@ const SALES_SECTION_CARDS = {
   sales: [SETTINGS_CARD.salesProcess, 'conversation-faq', 'conversation-routing', 'whatsapp-templates'],
   customFields: [SETTINGS_CARD.crmCustomFields],
   loyalty: [SETTINGS_CARD.crmLoyalty],
+  referrals: [SETTINGS_CARD.crmReferrals],
   quotes: [SETTINGS_CARD.quoteSettings],
   bookings: [SETTINGS_CARD.bookingSettings, SETTINGS_CARD.bookingEventTypes],
 } as const;
@@ -230,7 +232,7 @@ export function SettingsSalesPage() {
         const showQuotes = canManage && crm;
         const shown = [
           ...(showSales ? (['sales'] as const) : []),
-          ...(showQuotes ? (['customFields', 'loyalty', 'quotes'] as const) : []),
+          ...(showQuotes ? (['customFields', 'loyalty', 'referrals', 'quotes'] as const) : []),
           'bookings' as const,
         ];
         // The section a link names opens, and nothing else: opening a booking card does not build the sales process, which sets up the default stages when it shows. With no link, the sections are closed (three
@@ -266,6 +268,11 @@ export function SettingsSalesPage() {
             {showQuotes && (
               <SettingsSection id="crm-loyalty" title={root('contacts.loyalty.settings.sectionTitle')} cards={SALES_SECTION_CARDS.loyalty} defaultOpen={first === 'loyalty'}>
                 <LoyaltyTiersSettings key={`crm-loyalty:${org.slug}`} canManage={canManage} />
+              </SettingsSection>
+            )}
+            {showQuotes && (
+              <SettingsSection id="crm-referrals" title={root('deals.referrals.sectionTitle')} cards={SALES_SECTION_CARDS.referrals} defaultOpen={first === 'referrals'}>
+                <ReferralProgramPanel key={`crm-referrals:${org.slug}`} canManage={canManage} canEdit={org.role !== 'viewer'} compactSettings />
               </SettingsSection>
             )}
             {showQuotes && (

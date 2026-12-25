@@ -8,8 +8,12 @@ import { z } from 'zod';
 import { DEAL_WITHOUT_INVOICE_READ, RECEIVABLE_WITH_OPEN_DEAL_READ, SUPPLIER_BANK_CHANGED_READ } from '@ludy/kernel';
 import {
   ADS_AUTOBOOST_ACTIONABLE_REFUSALS,
+  ENGAGE_WAKE_CSAT_LOW_RATINGS,
+  ENGAGE_WAKE_RETURN_CLAIM_TYPES,
+  ENGAGE_WAKE_RETURN_WARRANTY_STATES,
   ENGAGE_WAKE_SHIPMENT_STATUSES,
   MINUTES_WAKE_TYPE,
+  ORDER_MILESTONE_WAKE_URGENCIES,
   SOCIAL_PACK_OCCASIONS,
   PROJECTS_AUTOMATION_WAKE_TYPE,
   PROJECT_AUTOMATION_TASK_STATUSES,
@@ -17,6 +21,9 @@ import {
   PROJECT_TASK_PRIORITIES,
   QUOTE_DECLINE_REASON_CODES,
   REVIEW_ASK_SOURCES,
+  SELF_SERVICE_ORDER_VIP_TIERS,
+  SELF_SERVICE_ORDER_WAKE_TYPE,
+  SERVICE_PACK_WAKE_REASONS,
   ZNS_UNKNOWN_TARGET_KINDS,
   zProjectAutomationTriggerEvent,
 } from '@ludy/kernel-contract';
@@ -104,9 +111,22 @@ export const LINE_WAKE_EVENTS: LineWakeRegistry = Object.freeze({
   'engage.quote_overdue': { scope: ENGAGE, fields: { quote_id: 'id', deal_id: 'id', valid_until: 'date', amount: 'amount', currency: WAKE_CURRENCIES } },
   // Confirmed sales order remaining unpaid past 24h (#12303, Wave E1): order id, confirmed date, amount, and currency word only (zero PII).
   'engage.order_unpaid': { scope: ENGAGE, fields: { order_id: 'id', confirmed_on: 'date', amount: 'amount', currency: WAKE_CURRENCIES } },
+  // Sales order payment milestone due soon or overdue (#12627, Wave H1): ids, due day, tranche amount, currency word, and urgency enum only (zero PII).
+  'engage.order_milestone_due': {
+    scope: ENGAGE,
+    fields: { order_id: 'id', milestone_id: 'id', due_on: 'date', amount: 'amount', currency: WAKE_CURRENCIES, urgency: ORDER_MILESTONE_WAKE_URGENCIES },
+  },
+  // Self-service landing-page mini-catalog order placed (#12504, Wave G1): ids, Vietnam placed_on day, decimal amount, currency word, and VIP tier word only (zero PII). Not a sweep rule (ENGAGE_WAKE_RULES).
+  [SELF_SERVICE_ORDER_WAKE_TYPE]: { scope: ENGAGE, fields: { order_id: 'id', page_id: 'id', placed_on: 'date', amount: 'amount', currency: WAKE_CURRENCIES, vip_tier: SELF_SERVICE_ORDER_VIP_TIERS } },
   // Customer loyalty tier upgrade & near-next-tier signals (#12391, Wave F5): ids, decimal amount, currency word, and Vietnam day only (zero PII).
   'engage.customer_tier_upgraded': { scope: ENGAGE, fields: { party_id: 'id', tier_id: 'id', ltv: 'amount', currency: WAKE_CURRENCIES, upgraded_on: 'date' } },
   'engage.customer_near_tier': { scope: ENGAGE, fields: { party_id: 'id', next_tier_id: 'id', remaining: 'amount', currency: WAKE_CURRENCIES, as_of: 'date' } },
+  // Prepaid service pack low sessions or expiring soon (#12506, Wave G2): pack id, canonical party id, closed reason enum, and Vietnam week Monday date only (zero PII).
+  'engage.pack_low_or_expiring': { scope: ENGAGE, fields: { pack_id: 'id', party_id: 'id', reason: SERVICE_PACK_WAKE_REASONS, as_of: 'date' } },
+  // Low post-order / post-booking CSAT (1-3 stars, #12508, Wave G4): ids, closed source enum, closed rating enum, and Vietnam day only (zero PII, zero comment text).
+  'engage.csat_low_received': { scope: ENGAGE, fields: { feedback_id: 'id', party_id: 'id', source: ['order', 'booking'], source_id: 'id', rating: ENGAGE_WAKE_CSAT_LOW_RATINGS, submitted_on: 'date' } },
+  // Sales Order return, exchange, and warranty claim received (#12631, Wave H5): ids, closed claim_type and warranty_state enums, and Vietnam day only (zero PII, zero reason/evidence text).
+  'engage.order_return_claim_received': { scope: ENGAGE, fields: { claim_id: 'id', order_id: 'id', party_id: 'id', claim_type: ENGAGE_WAKE_RETURN_CLAIM_TYPES, warranty_state: ENGAGE_WAKE_RETURN_WARRANTY_STATES, submitted_on: 'date' } },
   'engage.booking_tomorrow': { scope: ENGAGE, fields: { booking_id: 'id', on: 'date' } },
   'engage.booking_no_show': { scope: ENGAGE, fields: { booking_id: 'id', event_type_id: 'id', on: 'date' } },
   // Booking deposit pending and human-confirmed paid wakes (#12388, Wave F2): ids, date, decimal amount, currency word only (zero PII).
@@ -136,6 +156,8 @@ export const LINE_WAKE_EVENTS: LineWakeRegistry = Object.freeze({
   'engage.customer_due_back': { scope: ENGAGE, fields: { party_id: 'id', event_type_id: 'id', last_booking_id: 'id', due_on: 'date' } },
   // Deal referral won (#8184; migration 20270523210000): deal id, referrer party id, and Vietnam won_on calendar day only; zero names, titles, amounts, or messages.
   'engage.referral_won': { scope: ENGAGE, fields: { deal_id: 'id', referrer_party_id: 'id', won_on: 'date' } },
+  // Customer referral reward voucher issued (#12507, Wave G3): ids, decimal reward value, currency word, and Vietnam day only; zero customer PII or codes.
+  'engage.referral_reward_earned': { scope: ENGAGE, fields: { conversion_id: 'id', referrer_party_id: 'id', promo_code_id: 'id', reward_value: 'amount', currency: WAKE_CURRENCIES, rewarded_on: 'date' } },
   // Zalo ZNS send settled as unknown (#8428; migration 20270525050000): send id, target kind enum, target id, and Vietnam settled day only; zero phone, name, or template params.
   'engage.zns_send_unknown': { scope: ENGAGE, fields: { send_id: 'id', target_kind: ZNS_UNKNOWN_TARGET_KINDS, target_id: 'id', on: 'date' } },
   // Dy's weekly sales note (#8181; migration 20270523170000): Monday 07:00 Vietnam time wake with week_start date only; zero PII or figures.
