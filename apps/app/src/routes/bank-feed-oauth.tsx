@@ -19,7 +19,7 @@ type CallbackState =
 function readBankFeedCallback(): CallbackState {
   const params = new URLSearchParams(window.location.search);
   window.history.replaceState(null, '', window.location.pathname);
-  const state = params.get('ref') ?? params.get('state') ?? '';
+  const state = params.get('state') ?? params.get('ref') ?? '';
   const slug = state ? takeOAuthAttempt(state) : null;
   if (params.get('error')) return { kind: 'cancelled', slug };
   if (!slug || !state) return { kind: 'lost' };

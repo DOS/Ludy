@@ -6,7 +6,8 @@
 // Amounts are parsed from exact JSON source text via reviver (never IEEE-754 floats) and converted to Ludy's sign
 // convention (money in positive; Plaid reports outflow positive and inflow negative, so the sign is negated).
 import { Decimal } from '@ludy/l10n-vn';
-import { cleanText, isPrintableAscii, isRecord, postJson } from './answer.ts';
+import { cleanText, isPrintableAscii, isRecord } from './answer.ts';
+import { postJson } from './open-banking-post.ts';
 import { calendarDay } from './cursor.ts';
 import { BankFeedError, type BankFeedErrorKind } from './error.ts';
 import type { BankFeedAccount, BankFeedProvider, BankFeedPull, BankFeedTransaction, Fetch } from './index.ts';

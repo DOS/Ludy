@@ -17,7 +17,7 @@ import {
   type TbSupportingRollForwardOut,
   type WebChatWidgetView,
 } from '@ludy/kernel-contract';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { implement, ORPCError } from '@orpc/server';
 import { RPCHandler } from '@orpc/server/fetch';
 import { ResponseHeadersPlugin } from '@orpc/server/plugins';
@@ -13449,8 +13449,9 @@ export function createRpcHandler(
           const listed = await provider.accounts(secret).catch((error: unknown) => {
             throw globalBankFeedConnectError('Wise Business', error);
           });
-          const externalAccountId = sepayConnectionKey(listed);
-          if (!externalAccountId) throw new DomainError('BANK_FEED_WISE_NO_ACCOUNT', 422, 'Mã API Wise này chưa có số dư tiền tệ nào đang hoạt động');
+          const wiseProfileId = listed[0]?.externalAccountId.split(':')[0] ?? '';
+          if (!wiseProfileId) throw new DomainError('BANK_FEED_WISE_NO_ACCOUNT', 422, 'Mã API Wise này chưa có số dư tiền tệ nào đang hoạt động');
+          const externalAccountId = `wise-${wiseProfileId}`;
           const sealed = channels.broker.seal(secret, { orgId, provider: provider.id, externalAccountId });
           const command: ChannelConnectInput = {
             provider: provider.id,
@@ -13485,10 +13486,8 @@ export function createRpcHandler(
           } catch (error) {
             throw globalBankFeedConnectError('Stripe', error);
           }
-          const listed = await provider.accounts(secret).catch((error: unknown) => {
-            throw globalBankFeedConnectError('Stripe', error);
-          });
-          const externalAccountId = sepayConnectionKey(listed) ?? 'balance:default';
+          const stripeMode = input.apiToken.startsWith('rk_live_') ? 'live' : 'test';
+          const externalAccountId = `stripe-${stripeMode}-${createHash('sha256').update(input.apiToken).digest('hex').slice(0, 16)}`;
           const sealed = channels.broker.seal(secret, { orgId, provider: provider.id, externalAccountId });
           const command: ChannelConnectInput = {
             provider: provider.id,
@@ -13621,7 +13620,7 @@ export function createRpcHandler(
           const attempt = newOAuthAttempt(false);
           const publicOrigin = (channels.publicUrl ?? '').replace(/\/+$/, '');
           if (!publicOrigin) throw new DomainError('BANK_FEED_CONFIG', 503, 'Chưa cấu hình địa chỉ công khai (APP_URL) để hoàn tất OAuth GoCardless');
-          const redirectUri = `${publicOrigin}/bank-feed/oauth/bank_gocardless/callback`;
+          const redirectUri = `${publicOrigin}/bank-feed/oauth/bank_gocardless/callback?state=${encodeURIComponent(attempt.state)}`;
           const created = await provider
             .createRequisition({
               redirectUri,

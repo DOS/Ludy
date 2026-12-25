@@ -6,7 +6,8 @@
 // Zero payment initiation or transfer endpoints exist here. Every call goes through allowlistedFetch bound to
 // bankaccountdata.gocardless.com.
 import { Decimal } from '@ludy/l10n-vn';
-import { cleanText, getJson, isPrintableAscii, isRecord, postJson } from './answer.ts';
+import { cleanText, getJson, isPrintableAscii, isRecord } from './answer.ts';
+import { postJson } from './open-banking-post.ts';
 import { calendarDay } from './cursor.ts';
 import { BankFeedError, type BankFeedErrorKind } from './error.ts';
 import type { BankFeedAccount, BankFeedProvider, BankFeedPull, BankFeedTransaction, Fetch } from './index.ts';
