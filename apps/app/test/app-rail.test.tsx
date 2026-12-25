@@ -152,7 +152,7 @@ describe('AppRail', () => {
     expect(html).not.toContain('aria-label="overview"');
   });
 
-  it('renders the collapsed desktop rail at 72px with each name under its icon and the badge on the icon (#11755)', () => {
+  it('renders the collapsed desktop rail at 76px with Lark/Slack spacing, 32x32 icon tiles, elevated active card, and crisp badge anchoring (#11755, #12674)', () => {
     mockCollapsed = true;
     mockPathname = '/acme/tasks';
     const html = renderToStaticMarkup(
@@ -170,16 +170,31 @@ describe('AppRail', () => {
     );
     expect(html).toContain('hidden');
     expect(html).toContain('md:flex');
-    expect(html).toContain('md:w-[72px]');
+    expect(html).toContain('md:w-[76px]');
+    expect(html).not.toContain('md:w-[72px]');
     expect(html).not.toContain('md:w-12');
     expect(html).not.toContain('md:w-[200px]');
     expect(html).not.toContain('max-md:fixed');
 
+    // Recessed rail background & comfortable spacing.
+    expect(html).toContain('bg-muted/55 dark:bg-background/95');
+    expect(html).toContain('gap-1.5 px-1.5 py-2.5');
+    expect(html).toContain('min-h-[54px] w-full flex-col justify-center gap-1 px-1 py-1.5 focus-visible:ring-inset');
+
+    // Elevated active card & 32x32 icon tile container with stronger icon strokes.
+    expect(html).toContain('bg-card text-foreground shadow-xs ring-1 ring-border/70 dark:bg-foreground/10 dark:text-foreground dark:ring-foreground/10');
+    expect(html).toContain('size-8 shrink-0 items-center justify-center rounded-[9px]');
+    expect(html).toContain('bg-primary/12 text-primary dark:bg-primary/25 dark:text-primary');
+    expect(html).toContain('stroke-width="2"');
+    expect(html).toContain('stroke-width="1.85"');
+
     for (const label of ['Vy', 'apps.teamwork', 'apps.finance', 'settings', 'expandAppRailShort']) {
-      expect(html, label).toMatch(new RegExp(`<span class="[^"]*\\btruncate\\b[^"]*\\btext-center\\b[^"]*\\btext-xs\\b[^"]*">${label}</span>`));
+      expect(html, label).toMatch(
+        new RegExp(`<span class="[^"]*\\btruncate\\b[^"]*\\btext-center\\b[^"]*text-\\[11px\\][^"]*">${label}</span>`),
+      );
     }
-    // The badge sits inside the icon box, before the name, so it cannot cover the name.
-    expect(html).toMatch(/<span class="relative flex shrink-0">(?:(?!<\/a>).)*aria-hidden="true">2<\/span><\/span><span[^>]*>apps\.teamwork<\/span>/s);
+    // The badge anchors on the 32x32 icon tile (-top-1 -right-1.5), before the name, so it cannot cover the name.
+    expect(html).toMatch(/<span class="relative flex size-8 shrink-0[^"]*">(?:(?!<\/a>).)*-top-1 -right-1\.5[^>]*aria-hidden="true">2<\/span><\/span><span[^>]*>apps\.teamwork<\/span>/s);
     expect(html).toContain('aria-label="apps.teamwork (2)"');
     expect(html).toContain('aria-label="apps.finance (unreadBadge)"');
     expect((html.match(/aria-current="page"/g) || []).length).toBe(1);

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Regression tests for #11740: unified 256px desktop sub-sidebar width across Messenger, Teamwork,
+// Regression tests for #11740 & #12674: unified 224px desktop sub-sidebar width across Messenger, Teamwork,
 // Settings, Finance, CRM, Marketing, HR, and eSign, plus Settings non-clipping layout constraints.
 import { readFileSync } from 'node:fs';
 import { QueryClientProvider } from '@tanstack/react-query';
@@ -48,10 +48,10 @@ vi.mock('../src/routes/settings/tax-lookup-switch-card.tsx', () => ({ TaxLookupS
 const { ShellNav } = await import('../src/components/app-nav.tsx');
 const { SettingsOrgPage } = await import('../src/routes/settings/pages.tsx');
 
-describe('Unified desktop sub-sidebar width and Settings non-clipping (#11740)', () => {
-  it('shares the exact 256px (w-64) desktop sub-sidebar token between org-layout and Messenger', () => {
-    expect(DESKTOP_SUB_SIDEBAR_WIDTH_CLASS).toBe('w-64');
-    expect(DESKTOP_SUB_SIDEBAR_LG_WIDTH_CLASS).toBe('lg:w-64');
+describe('Unified desktop sub-sidebar width and Settings non-clipping (#11740, #12674)', () => {
+  it('shares the exact 224px (w-56) desktop sub-sidebar token between org-layout and Messenger', () => {
+    expect(DESKTOP_SUB_SIDEBAR_WIDTH_CLASS).toBe('w-56');
+    expect(DESKTOP_SUB_SIDEBAR_LG_WIDTH_CLASS).toBe('lg:w-56');
 
     const orgLayout = readFileSync(new URL('../src/routes/org-layout.tsx', import.meta.url), 'utf8');
     expect(orgLayout).toContain('DESKTOP_SUB_SIDEBAR_WIDTH_CLASS');
@@ -121,6 +121,10 @@ describe('Unified desktop sub-sidebar width and Settings non-clipping (#11740)',
     );
     expect(teamworkHtml).toContain('Cuộc họp');
     expect(teamworkHtml).toContain('Tùy chỉnh điều hướng');
+    // Desktop nav rows use 36px height (md:min-h-9) while keeping 44px mobile targets (min-h-11) and crisp active pill (#12674).
+    expect(teamworkHtml).toContain('md:min-h-9');
+    expect(teamworkHtml).toContain('min-h-11');
+    expect(teamworkHtml).toContain('bg-primary/10 font-medium text-primary dark:bg-foreground/10 dark:text-foreground');
   });
 
   it('applies single-column min-w-0 grid constraints and text wrapping on /{org}/settings', () => {
