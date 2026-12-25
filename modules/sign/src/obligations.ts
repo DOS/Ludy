@@ -1115,8 +1115,12 @@ const obligationBatchConfirm = defineCommand({
     const userId = assertUser(ctx);
 
     const seenEnvelopeIds = new Set<string>();
+    const normalizedItems = input.items.map((item) => ({
+      ...item,
+      envelopeId: item.envelopeId.toLowerCase(),
+    }));
     const envelopeIds: string[] = [];
-    for (const item of input.items) {
+    for (const item of normalizedItems) {
       if (seenEnvelopeIds.has(item.envelopeId)) {
         throw new DomainError(
           'SIGN_OBLIGATION_DUPLICATE_ENVELOPE',
@@ -1179,7 +1183,7 @@ const obligationBatchConfirm = defineCommand({
     const savedByEnvId = new Map<string, ObligationDbRow>();
 
     // Write in deterministic sorted envelopeId order to avoid concurrent INSERT deadlocks (40P01).
-    const sortedItems = [...input.items].sort((a, b) =>
+    const sortedItems = [...normalizedItems].sort((a, b) =>
       a.envelopeId < b.envelopeId ? -1 : a.envelopeId > b.envelopeId ? 1 : 0,
     );
 
@@ -1410,7 +1414,9 @@ const obligationPendingProposalsList = defineQuery({
     }
 
     const rawTotal = Number.parseInt(joinedRows[0]?.total_matched ?? '0', 10);
-    const totalCount = Number.isFinite(rawTotal) && rawTotal >= accessibleRows.length ? rawTotal : accessibleRows.length;
+    const filteredOutCount = joinedRows.length - accessibleRows.length;
+    const adjustedTotal = Number.isFinite(rawTotal) ? Math.max(0, rawTotal - filteredOutCount) : accessibleRows.length;
+    const totalCount = Math.max(accessibleRows.length, adjustedTotal);
 
     const accessibleIds = accessibleRows.map((r) => r.envelope_id);
     const [signerRows, primaryDocByEnvelope] = await Promise.all([

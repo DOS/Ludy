@@ -129,6 +129,7 @@ export function EnvelopeObligationsCard({
 
   const [counterpartyName, setCounterpartyName] = useState('');
   const [counterpartyTaxCode, setCounterpartyTaxCode] = useState('');
+  const [taxCodeEdited, setTaxCodeEdited] = useState(false);
   const [effectiveDate, setEffectiveDate] = useState('');
   const [expiryDate, setExpiryDate] = useState('');
   const [renewalNoticeDays, setRenewalNoticeDays] = useState('');
@@ -172,6 +173,7 @@ export function EnvelopeObligationsCard({
 
   useEffect(() => {
     setDirty(false);
+    setTaxCodeEdited(false);
     setFormError(null);
     setAiNoticeKey(null);
   }, [envelopeId]);
@@ -182,6 +184,7 @@ export function EnvelopeObligationsCard({
     if (!obl) {
       setCounterpartyName('');
       setCounterpartyTaxCode('');
+      setTaxCodeEdited(false);
       setEffectiveDate('');
       setExpiryDate('');
       setRenewalNoticeDays('');
@@ -193,6 +196,7 @@ export function EnvelopeObligationsCard({
     }
     setCounterpartyName(obl.counterpartyName ?? '');
     setCounterpartyTaxCode(obl.counterpartyTaxCode ?? '');
+    setTaxCodeEdited(false);
     setEffectiveDate(obl.effectiveDate ?? '');
     setExpiryDate(obl.expiryDate ?? '');
     setRenewalNoticeDays(obl.renewalNoticeDays !== null ? String(obl.renewalNoticeDays) : '');
@@ -270,10 +274,18 @@ export function EnvelopeObligationsCard({
         }))
         .filter((r) => r.title.length > 0);
 
+      const trimmedCounterparty = counterpartyName.trim() || null;
+      const savedCounterparty = record?.counterpartyName?.trim() || null;
+      const counterpartyRenamed =
+        savedCounterparty !== null &&
+        (trimmedCounterparty?.toLowerCase() ?? '') !== savedCounterparty.toLowerCase();
+
       return signApi.upsertObligation({
         envelopeId,
-        counterpartyName: counterpartyName.trim() || null,
-        counterpartyTaxCode: counterpartyTaxCode.trim() || null,
+        counterpartyName: trimmedCounterparty,
+        ...(counterpartyRenamed && !taxCodeEdited
+          ? {}
+          : { counterpartyTaxCode: counterpartyTaxCode.trim() || null }),
         effectiveDate: effectiveDate.trim() || null,
         expiryDate: expiryDate.trim() || null,
         renewalNoticeDays: parsedNotice,
@@ -285,6 +297,7 @@ export function EnvelopeObligationsCard({
     },
     onSuccess: async () => {
       setDirty(false);
+      setTaxCodeEdited(false);
       setFormError(null);
       toast(t('savedToast'));
       await invalidateObligationQueries();
@@ -334,8 +347,10 @@ export function EnvelopeObligationsCard({
     if (prop.counterpartyName !== null) setCounterpartyName(prop.counterpartyName);
     if (prop.counterpartyTaxCode) {
       setCounterpartyTaxCode(prop.counterpartyTaxCode);
+      setTaxCodeEdited(true);
     } else if (counterpartyChanged) {
       setCounterpartyTaxCode('');
+      setTaxCodeEdited(true);
     }
     if (prop.effectiveDate !== null) setEffectiveDate(prop.effectiveDate);
     if (prop.expiryDate !== null) setExpiryDate(prop.expiryDate);
@@ -638,6 +653,7 @@ export function EnvelopeObligationsCard({
                   placeholder={t('counterpartyTaxCodePlaceholder')}
                   onChange={(e) => {
                     setCounterpartyTaxCode(e.target.value);
+                    setTaxCodeEdited(true);
                     setDirty(true);
                   }}
                 />
