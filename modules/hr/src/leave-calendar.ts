@@ -14,6 +14,7 @@ import type { MemberRole } from '@ludy/db';
 import {
   HR_CARRYOVER_DEFAULT_EXPIRY_MONTH_DAY,
   HR_DEFAULT_WORKING_DAYS,
+  HR_LEAVE_CATEGORIES,
   HR_TEAM_ABSENCE_MAX_SPAN_DAYS,
   HR_TEAM_MANAGER_COVERAGE_DAYS,
   countEffectiveLeaveWorkdays,
@@ -25,6 +26,7 @@ import {
   type HrAbsenceOverlap,
   type HrEffectiveHolidayItem,
   type HrHolidayOverrideKind,
+  type HrLeaveCategory,
   type HrLeaveEntryView,
   type HrLeavePayrollImpactKind,
   type HrLeavePayrollImpactNoteCode,
@@ -390,23 +392,21 @@ export const selfLeavePreview = defineQuery({
             .where('erased_at', 'is', null)
             .executeTakeFirst()
         : Promise.resolve(undefined),
-      parsed.kind === 'unpaid_leave'
-        ? ctx.trx
-            .selectFrom('ludy_hr.payroll_line as l')
-            .innerJoin('ludy_hr.payroll_run as r', (j) =>
-              j.onRef('r.org_id', '=', 'l.org_id').onRef('r.id', '=', 'l.run_id'),
-            )
-            .select(['l.gross', 'l.breakdown', 'l.inputs', 'r.working_days', 'r.currency', 'r.month'])
-            .where('l.org_id', '=', ctx.orgId)
-            .where('l.employee_id', '=', emp.id)
-            .where('l.kind', '=', 'pay')
-            .where('l.status', '=', 'calculated')
-            .where('r.status', 'in', ['approved', 'paid', 'closed'])
-            .orderBy('r.month', 'desc')
-            .orderBy('l.id', 'desc')
-            .limit(1)
-            .executeTakeFirst()
-        : Promise.resolve(undefined),
+      ctx.trx
+        .selectFrom('ludy_hr.payroll_line as l')
+        .innerJoin('ludy_hr.payroll_run as r', (j) =>
+          j.onRef('r.org_id', '=', 'l.org_id').onRef('r.id', '=', 'l.run_id'),
+        )
+        .select(['l.gross', 'l.breakdown', 'l.inputs', 'r.working_days', 'r.currency', 'r.month'])
+        .where('l.org_id', '=', ctx.orgId)
+        .where('l.employee_id', '=', emp.id)
+        .where('l.kind', '=', 'pay')
+        .where('l.status', '=', 'calculated')
+        .where('r.status', 'in', ['approved', 'paid', 'closed'])
+        .orderBy('r.month', 'desc')
+        .orderBy('l.id', 'desc')
+        .limit(1)
+        .executeTakeFirst(),
       parsed.kind === 'unpaid_leave'
         ? ctx.trx
             .selectFrom('ludy_hr.attendance_bonus_policy')
@@ -477,6 +477,19 @@ export const selfLeavePreview = defineQuery({
     }));
 
     const endedOn = emp.ended_on === null ? null : iso(emp.ended_on);
+    const latestPayslipInputs = latestPayslip ? parseJsonObject(latestPayslip.inputs) : null;
+    const rawLeaveCategory = latestPayslipInputs?.leaveCategory;
+    const resolvedLeaveCategory: HrLeaveCategory =
+      typeof rawLeaveCategory === 'string' &&
+      (HR_LEAVE_CATEGORIES as readonly string[]).includes(rawLeaveCategory)
+        ? (rawLeaveCategory as HrLeaveCategory)
+        : 'standard';
+    const resolvedStandardAnnualDays =
+      typeof latestPayslipInputs?.standardAnnualDays === 'string' &&
+      parsePositiveDecimal(latestPayslipInputs.standardAnnualDays) !== null
+        ? latestPayslipInputs.standardAnnualDays
+        : undefined;
+
     let beforeDaysStr: string | null = null;
     let afterDaysStr: string | null = null;
     let afterDaysDec: ReturnType<typeof money> | null = null;
@@ -484,7 +497,10 @@ export const selfLeavePreview = defineQuery({
     if (hireDate !== null) {
       const balance = evaluateLeaveBalanceSummary({
         year: yearStr,
-        category: 'standard',
+        category: resolvedLeaveCategory,
+        ...(resolvedStandardAnnualDays !== undefined
+          ? { standardAnnualDays: resolvedStandardAnnualDays }
+          : {}),
         hireDate,
         endedOn,
         entries,
@@ -1004,7 +1020,9 @@ export const teamLeaveCalendarRead = defineQuery({
       );
     }
 
-    // For unlinked direct managers, load accurate active headcount per managed dept via shift_visible_employees.
+    // For unlinked direct managers & delegates, load accurate active headcount per managed dept
+    // and collect active employee IDs via shift_visible_employees (without querying payroll_employee directly).
+    const unlinkedActiveEmpIds = new Set<string>();
     if (!isAdmin && !hasTeamVisRow && managedDeptIds.size > 0) {
       const managedLeIds = [
         ...new Set(
@@ -1024,8 +1042,11 @@ export const teamLeaveCalendarRead = defineQuery({
         `.execute(ctx.trx);
         const counts = new Map<string, number>();
         for (const empRow of visibleRows) {
-          if (empRow.department_id && empRow.status === 'active') {
-            counts.set(empRow.department_id, (counts.get(empRow.department_id) ?? 0) + 1);
+          if (empRow.status === 'active') {
+            unlinkedActiveEmpIds.add(empRow.id);
+            if (empRow.department_id) {
+              counts.set(empRow.department_id, (counts.get(empRow.department_id) ?? 0) + 1);
+            }
           }
         }
         for (const [deptId, count] of counts) {
@@ -1341,6 +1362,7 @@ export const teamLeaveCalendarRead = defineQuery({
 
       for (const r of scopedLeaveRequests) {
         if (r.status !== 'approved') continue;
+        if (!unlinkedActiveEmpIds.has(r.employee_id)) continue;
         fallbackByKey.set(`leave:${r.id}`, {
           requestId: r.id,
           source: 'leave',
@@ -1364,11 +1386,11 @@ export const teamLeaveCalendarRead = defineQuery({
             : Promise.resolve([] as RawCalendarLeaveRow[][]),
           Promise.all(
             fallbackRanges.map((r) => {
+              // Do NOT join payroll_employee directly: member RLS restricts payroll_employee
+              // to self only. Resolve names via the authorized SECURITY DEFINER helper and
+              // enforce active-employee filtering via unlinkedActiveEmpIds (shift_visible_employees).
               let tq = ctx.trx
                 .selectFrom('ludy_hr.business_trip_request as t')
-                .innerJoin('ludy_hr.payroll_employee as e', (join) =>
-                  join.onRef('e.org_id', '=', 't.org_id').onRef('e.id', '=', 't.employee_id'),
-                )
                 .leftJoin('ludy_hr.department as d', (join) =>
                   join.onRef('d.org_id', '=', 't.org_id').onRef('d.id', '=', 't.department_id'),
                 )
@@ -1379,13 +1401,13 @@ export const teamLeaveCalendarRead = defineQuery({
                   't.department_id',
                   't.start_on',
                   't.end_on',
-                  'e.display_name as employee_name',
+                  sql<string | null>`ludy_hr.hr_stage6b_request_employee_name(t.org_id, 'business_trip', t.id)`.as(
+                    'employee_name',
+                  ),
                   'd.name as department_name',
                 ])
                 .where('t.org_id', '=', ctx.orgId)
                 .where('t.status', '=', 'approved')
-                .where('e.erased_at', 'is', null)
-                .where('e.status', '=', 'active')
                 .where('t.department_id', 'in', managedIds)
                 .where('t.start_on', '<=', r.end)
                 .where('t.end_on', '>=', r.start);
@@ -1403,6 +1425,7 @@ export const teamLeaveCalendarRead = defineQuery({
         for (const chunk of overhangLeaves) {
           for (const r of chunk) {
             if (r.status !== 'approved') continue;
+            if (!unlinkedActiveEmpIds.has(r.employee_id)) continue;
             if (branchEmployeeIds !== null && !branchEmployeeIds.has(r.employee_id)) continue;
             fallbackByKey.set(`leave:${r.id}`, {
               requestId: r.id,
@@ -1420,6 +1443,8 @@ export const teamLeaveCalendarRead = defineQuery({
         }
         for (const chunk of tripChunks) {
           for (const t of chunk) {
+            if (t.employee_name === null) continue;
+            if (!unlinkedActiveEmpIds.has(t.employee_id)) continue;
             if (!isLeInScope(leScope, t.legal_entity_id)) continue;
             if (branchEmployeeIds !== null && !branchEmployeeIds.has(t.employee_id)) continue;
             const s = iso(t.start_on);

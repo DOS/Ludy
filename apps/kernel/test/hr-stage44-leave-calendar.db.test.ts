@@ -1056,15 +1056,18 @@ suite('HR Stage 44 S44-1 Leave Preview & Team OOO Calendar Aggregators (#12703)'
       asUser(o.staffB1),
     );
 
-    // 5. Approved business trip for mgrB today -> appears as source: 'trip' with kind: null, reason: null.
+    // 5. Approved business trip for mgrB spanning todayVn and neighborDay -> appears as source: 'trip'
+    //    with kind: null, reason: null, and overlaps staffB1's pending leave on neighborDay.
+    const tripStart = todayVn < neighborDay ? todayVn : neighborDay;
+    const tripEnd = todayVn < neighborDay ? neighborDay : todayVn;
     const mgrBTrip = await o.exec<HrSelfTripSubmitResult>(
       o.mgrB,
       'hr.self.business_trip.submit',
       {
         destination: 'Da Nang',
         purpose: 'Hop khach hang S44',
-        startOn: todayVn,
-        endOn: todayVn,
+        startOn: tripStart,
+        endOn: tripEnd,
         estimatedAllowance: '1000000',
       },
       asUser(o.mgrB),
@@ -1351,6 +1354,48 @@ suite('HR Stage 44 S44-1 Leave Preview & Team OOO Calendar Aggregators (#12703)'
     );
     // Out-of-window approved overhang MUST NOT pollute visible calendar entries.
     expect(edgeCal.entries.find((e) => e.id === edgeA2Approved.requestId)).toBeUndefined();
+
+    // Unlinked L1 delegate fallback test: delegate `o.unlinked` (NO payroll_employee row ->
+    // hasTeamVisRow = false) delegated from `o.mgrB` MUST still see approved teammate business
+    // trips in `whoIsOutToday`, `entries`, and pending-leave `teammateOverlaps` / coverage!
+    await o.exec<HrApprovalDelegationView>(
+      o.mgrB,
+      'hr.approvals.delegation.create',
+      {
+        delegateUserId: o.unlinked,
+        startsOn: addDaysIso(todayVn, -1),
+        endsOn: addDaysIso(todayVn, 7),
+        note: 'Unlinked delegate Dept B S44',
+      },
+      asUser(o.mgrB),
+    );
+    const unlinkedDelCal = await o.query<HrTeamLeaveCalendarReadResult>(
+      o.unlinked,
+      'hr.team.leave_calendar.read',
+      {
+        startOn: rangeStart,
+        endOn: rangeEnd,
+        viewMode: 'two_week',
+      },
+    );
+    expect(unlinkedDelCal.viewerCapability).toBe('l1_manager');
+    // Dept B has 2 active employees (mgrB + staffB1); mgrBTrip is approved across todayVn..neighborDay ->
+    // whoIsOutToday, entries, and b1Pending.teammateOverlaps MUST include mgrBTrip!
+    expect(unlinkedDelCal.whoIsOutToday.map((i) => i.requestId)).toContain(mgrBTrip.requestId);
+    expect(
+      unlinkedDelCal.entries.find((e) => e.id === mgrBTrip.requestId && e.source === 'trip'),
+    ).toBeDefined();
+    const unlinkedB1Pending = unlinkedDelCal.entries.find((e) => e.id === b1Pending.requestId);
+    expect(unlinkedB1Pending).toMatchObject({
+      canApprove: true,
+      coverageBeforePct: 50,
+      coverageAfterPct: 0,
+    });
+    expect(unlinkedB1Pending!.teammateOverlaps.map((ov) => ov.requestId)).toContain(
+      mgrBTrip.requestId,
+    );
+    // Unlinked Dept B delegate MUST NOT see Dept A absences/pending rows.
+    expect(unlinkedDelCal.entries.find((e) => e.id === a1Pending.requestId)).toBeUndefined();
 
     // D. Legal-entity `le_scope` isolation: admin restricted to branch LE gets 403 on main LE
     //    and 0 entries when reading without legalEntityId.
