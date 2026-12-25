@@ -1507,6 +1507,10 @@ export function OpenActionsView(props: OpenActionsViewProps) {
         role,
         row: rowWithTaskId,
         nextStatus,
+        isStillValid: () =>
+          actingSeqRef.current === seq &&
+          isSameTenantSessionEpoch(startEpoch) &&
+          scopeRef.current === activeScope,
         onKernelError: (err) => reportFencedKernelError(activeScope, startEpoch, err),
       });
 
@@ -1840,7 +1844,7 @@ export function OpenActionsView(props: OpenActionsViewProps) {
     return cachedChecklist.openActions.filter((row) => {
       if (dismissedIds[row.id]) return false;
       if (ownerScope === 'mine' && !isActionRowMine(row, userId)) return false;
-      if (ownerScope === 'unassigned' && row.assigned) return false;
+      if (ownerScope === 'unassigned' && (row.assigned || row.whoUserId !== null)) return false;
       if (overdueOnly && !row.overdue) return false;
       if (
         selectedPartyId &&
@@ -1894,6 +1898,10 @@ export function OpenActionsView(props: OpenActionsViewProps) {
       optimisticStatuses,
       dismissedIds,
     ],
+  );
+  const shareableOpenRows = useMemo(
+    () => visibleRows.filter((row) => !isActionRowOptimisticallyDone(row, optimisticStatuses)),
+    [visibleRows, optimisticStatuses],
   );
   const blockedList =
     isViewer ||
@@ -2126,14 +2134,14 @@ export function OpenActionsView(props: OpenActionsViewProps) {
       sharingChecklistRef.current ||
       sharingChecklist ||
       blockedList ||
-      visibleRows.length === 0
+      shareableOpenRows.length === 0
     ) {
       return;
     }
     const startEpoch = meetingsCache.epoch();
     if (!isSameTenantSessionEpoch(startEpoch)) return;
     const text = formatOpenActionsChecklistForShare({
-      rows: visibleRows,
+      rows: shareableOpenRows,
       groupBy,
       locale,
     });
@@ -2406,7 +2414,7 @@ export function OpenActionsView(props: OpenActionsViewProps) {
                         disabled={focusBusy || actingItem !== null}
                         onPress={() => void handleRunOpenFocus()}
                       />
-                      {visibleRows.length > 0 ? (
+                      {shareableOpenRows.length > 0 ? (
                         <SecondaryButton
                           label={t('meetings.openActions.shareButton')}
                           busy={sharingChecklist}

@@ -1353,6 +1353,53 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     return () => clearInterval(timer);
   }, [hasLiveDailyRitualAgenda, canUsePersonalSettings]);
 
+  // Keep offline Today checklist clock & midnight rollover fresh without making network calls.
+  const hasOfflineChecklistView =
+    isReadOnly &&
+    !listScopeBlocked &&
+    isActiveTab &&
+    subTab === 'meetings' &&
+    debouncedQuery === '' &&
+    !recordingOpen &&
+    !selectedMeetingId &&
+    cachedTodayChecklist !== null;
+
+  useEffect(() => {
+    if (!hasOfflineChecklistView) return;
+    let cancelled = false;
+    const expectedScope = `${serverUrl}:${orgSlug}:${userId ?? ''}`;
+    const tickOfflineClock = () => {
+      const nextMs = Date.now();
+      setAgendaClockMs(nextMs);
+      const nextDay = vietnamDayOfMs(nextMs);
+      if (nextDay !== dailyRitualVnDayRef.current) {
+        dailyRitualVnDayRef.current = nextDay;
+        if (todayChecklistCache && userId && role !== 'viewer') {
+          const checklistStartEpoch = todayChecklistCache.epoch();
+          void todayChecklistCache
+            .load(serverUrl, orgSlug, userId, { now: nextMs })
+            .then((snap) => {
+              if (
+                !cancelled &&
+                mountedRef.current &&
+                scopeRef.current === expectedScope &&
+                todayChecklistCache.epoch() === checklistStartEpoch
+              ) {
+                setCachedTodayChecklist(snap);
+              }
+            })
+            .catch(() => undefined);
+        }
+      }
+    };
+    tickOfflineClock();
+    const timer = setInterval(tickOfflineClock, 60_000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [hasOfflineChecklistView, todayChecklistCache, serverUrl, orgSlug, userId, role]);
+
   const prepQueryKey = useMemo(
     () => ['meetings', 'prep', serverUrl, orgSlug, userId ?? ''] as const,
     [serverUrl, orgSlug, userId],
@@ -1665,6 +1712,32 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     }
   }, [role, todayChecklistCache, serverUrl, orgSlug, userId]);
 
+  // Re-hydrate the persisted Today checklist when returning from sub-tabs (e.g. OpenActionsView
+  // where items may have been completed or dismissed) or when entering offline mode.
+  useEffect(() => {
+    if (!todayChecklistCache || !userId || role === 'viewer' || isBlocked) return;
+    if (!isActiveTab || subTab !== 'meetings') return;
+    let cancelled = false;
+    const expectedScope = `${serverUrl}:${orgSlug}:${userId}`;
+    const checklistStartEpoch = todayChecklistCache.epoch();
+    void todayChecklistCache
+      .load(serverUrl, orgSlug, userId)
+      .then((snap) => {
+        if (
+          !cancelled &&
+          mountedRef.current &&
+          scopeRef.current === expectedScope &&
+          todayChecklistCache.epoch() === checklistStartEpoch
+        ) {
+          setCachedTodayChecklist(snap);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [todayChecklistCache, serverUrl, orgSlug, userId, role, isBlocked, isActiveTab, subTab, isOffline]);
+
   useEffect(() => {
     if (!userId || !knowledgeSearchOpen) return;
     let cancelled = false;
@@ -1836,6 +1909,8 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
         role,
         row: rowWithKnownTaskId,
         nextStatus,
+        isStillValid: () =>
+          checklistActionSeqRef.current === seq && isSameTenantEpoch(activeScope, startEpoch),
         onKernelError: (err) => {
           if (
             checklistActionSeqRef.current === seq &&

@@ -47,9 +47,12 @@ export interface ToggleMobileActionTaskStatusInput {
   nextStatus: MobileActionTaskToggleStatus;
   idempotencyKey?: string;
   crypto?: RandomBytesPort;
+  isStillValid?: () => boolean;
   onKernelError?: (error: unknown) => void;
   loadMeetingDetailFn?: typeof meetingActions.loadMeetingDetail;
 }
+
+let fallbackIdempotencySeq = 0;
 
 function generateChecklistIdempotencyKey(cryptoPort?: RandomBytesPort): string {
   if (cryptoPort) {
@@ -73,8 +76,14 @@ function generateChecklistIdempotencyKey(cryptoPort?: RandomBytesPort): string {
   return createIdempotencyKey({
     randomBytes: (len) => {
       const out = new Uint8Array(len);
+      const now = Date.now();
+      fallbackIdempotencySeq = (fallbackIdempotencySeq + 1) >>> 0;
+      const seq = fallbackIdempotencySeq;
       for (let i = 0; i < len; i += 1) {
-        out[i] = Math.floor(Math.random() * 256);
+        const randByte = Math.floor(Math.random() * 256);
+        const timeByte = Math.floor(now / 256 ** (i % 6)) & 0xff;
+        const seqByte = (seq >>> ((i % 4) * 8)) & 0xff;
+        out[i] = (randByte ^ timeByte ^ seqByte) & 0xff;
       }
       return out;
     },
@@ -157,6 +166,9 @@ export async function toggleMobileActionTaskStatus(
   if (!isValidUuid(input.row.id) || !isValidUuid(input.row.meetingId)) {
     return { ok: false, reason: 'invalid-input' };
   }
+  if (input.isStillValid && !input.isStillValid()) {
+    return { ok: false, reason: 'auth' };
+  }
 
   let taskId = extractRowTaskId(input.row);
 
@@ -211,6 +223,12 @@ export async function toggleMobileActionTaskStatus(
         return mapTaskMutationError(error, input.onKernelError);
       }
     }
+  }
+
+  // Re-verify caller session/tenant/epoch binding right before mutating so a mid-flight account
+  // or org switch during detail lookup never executes tasks.setStatus under the new session.
+  if (input.isStillValid && !input.isStillValid()) {
+    return { ok: false, reason: 'auth' };
   }
 
   const idempotencyKey =

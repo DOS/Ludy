@@ -26,8 +26,15 @@ const MAX_CHUNKS = 32;
 const MAX_CHUNK_BYTES = 1600;
 
 export const TODAY_CHECKLIST_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const TODAY_CHECKLIST_MAX_FUTURE_SKEW_MS = 5 * 60 * 1000;
 export const TODAY_CHECKLIST_MAX_EVENTS = 20;
 export const TODAY_CHECKLIST_MAX_ACTIONS = 50;
+
+function isTimestampExpired(savedAt: number, nowMs: number): boolean {
+  if (!Number.isFinite(savedAt) || !Number.isFinite(nowMs)) return true;
+  if (savedAt > nowMs + TODAY_CHECKLIST_MAX_FUTURE_SKEW_MS) return true;
+  return nowMs - savedAt >= TODAY_CHECKLIST_CACHE_TTL_MS;
+}
 
 const MAX_TEXT_LEN = 200;
 const MAX_BRIEF_DECISIONS = 10;
@@ -678,8 +685,8 @@ export function createTodayChecklistCache(store: KeyValue): TodayChecklistCache 
     }
     highestGen = Math.max(highestGen, meta.gen);
 
-    // 7-day TTL expiry (with clock-rollback guard): wipe stale persisted snapshot automatically.
-    if (Math.abs(nowMs - meta.savedAt) >= TODAY_CHECKLIST_CACHE_TTL_MS) {
+    // 7-day TTL expiry + future clock-skew guard: wipe stale or future-dated snapshots automatically.
+    if (isTimestampExpired(meta.savedAt, nowMs)) {
       await clearUnlocked();
       return null;
     }
@@ -702,7 +709,7 @@ export function createTodayChecklistCache(store: KeyValue): TodayChecklistCache 
       ) {
         return null;
       }
-      if (Math.abs(nowMs - snapshot.savedAt) >= TODAY_CHECKLIST_CACHE_TTL_MS) {
+      if (isTimestampExpired(snapshot.savedAt, nowMs)) {
         await clearUnlocked();
         return null;
       }
@@ -710,10 +717,10 @@ export function createTodayChecklistCache(store: KeyValue): TodayChecklistCache 
       const todayExpired =
         snapshot.today === null ||
         snapshot.todaySavedAt === null ||
-        Math.abs(nowMs - snapshot.todaySavedAt) >= TODAY_CHECKLIST_CACHE_TTL_MS;
+        isTimestampExpired(snapshot.todaySavedAt, nowMs);
       const openActionsExpired =
         snapshot.openActionsSavedAt === null ||
-        Math.abs(nowMs - snapshot.openActionsSavedAt) >= TODAY_CHECKLIST_CACHE_TTL_MS;
+        isTimestampExpired(snapshot.openActionsSavedAt, nowMs);
 
       if (todayExpired && openActionsExpired) {
         await clearUnlocked();
@@ -764,9 +771,7 @@ export function createTodayChecklistCache(store: KeyValue): TodayChecklistCache 
     const previous = await readMeta();
     const staged = await readStage();
     const nextGen =
-      (Math.max(highestGen, previous?.gen ?? 0, staged?.gen ?? 0, staged?.prevGen ?? 0) %
-        1_000_000) +
-      1;
+      Math.max(highestGen, previous?.gen ?? 0, staged?.gen ?? 0, staged?.prevGen ?? 0) + 1;
     highestGen = nextGen;
 
     const sanitized = sanitizeSnapshot(snapshot);

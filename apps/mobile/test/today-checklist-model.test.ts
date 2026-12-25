@@ -50,7 +50,6 @@ const NOW_MS = Date.parse('2026-12-25T03:00:00.000Z');
 const USER_A = '00000000-0000-4000-8000-000000000901';
 const USER_B = '00000000-0000-4000-8000-000000000902';
 const MEETING_1 = '00000000-0000-4000-8000-000000000101';
-const MEETING_2 = '00000000-0000-4000-8000-000000000102';
 const ITEM_1 = '00000000-0000-4000-8000-00000000b001';
 const ITEM_2 = '00000000-0000-4000-8000-00000000b002';
 const ITEM_3 = '00000000-0000-4000-8000-00000000b003';
@@ -818,6 +817,38 @@ describe('toggleMobileActionTaskStatus', () => {
       }),
     ).toEqual({ ok: false, reason: 'module-disabled' });
   });
+
+  it('aborts before calling tasks.setStatus when session becomes invalid mid-flight during detail lookup', async () => {
+    let stillValid = true;
+    const { client, setStatus } = makeClient();
+    const detailLoader = vi.fn(async () => {
+      // Simulate account/org switch completing while loadMeetingDetail is in flight.
+      stillValid = false;
+      return {
+        ok: true as const,
+        value: {
+          resultsRestricted: false,
+          results: {
+            items: [{ id: ITEM_1, taskId: TASK_2 }],
+          },
+        },
+      };
+    });
+
+    const outcome = await toggleMobileActionTaskStatus({
+      client,
+      isOffline: false,
+      role: 'member',
+      row: makeActionRow({ id: ITEM_1, assigned: true }),
+      nextStatus: 'done',
+      isStillValid: () => stillValid,
+      loadMeetingDetailFn: detailLoader as never,
+    });
+
+    expect(outcome).toEqual({ ok: false, reason: 'auth' });
+    expect(detailLoader).toHaveBeenCalledTimes(1);
+    expect(setStatus).not.toHaveBeenCalled();
+  });
 });
 
 describe('createTodayChecklistCache & bindTodayChecklistCacheSessionWipe', () => {
@@ -908,8 +939,8 @@ describe('createTodayChecklistCache & bindTodayChecklistCacheSessionWipe', () =>
       userId: USER_A,
       savedAt: day6,
       rows: [
-        makeActionRow({ id: ITEM_1, overdue: true }),
-        makeActionRow({ id: ITEM_2, overdue: false }),
+        makeActionRow({ id: ITEM_1, whenDate: '2026-12-24', overdue: true }),
+        makeActionRow({ id: ITEM_2, whenDate: '2027-01-05', overdue: false }),
       ],
       totalOpen: 2,
       overdueCount: 1,
@@ -925,7 +956,8 @@ describe('createTodayChecklistCache & bindTodayChecklistCacheSessionWipe', () =>
     expect(afterRemove?.totalOpen).toBe(1);
     expect(afterRemove?.overdueCount).toBe(0);
 
-    // Offline overdue recomputation: item due tomorrow becomes overdue when loaded 2 days later.
+    // Offline overdue recomputation: item due tomorrow becomes overdue when loaded 2 days later,
+    // and re-saving via upsertToday does not double-count overdueCount.
     await cache.upsertOpenActions({
       serverUrl: SERVER_A,
       orgSlug: 'acme',
@@ -939,6 +971,36 @@ describe('createTodayChecklistCache & bindTodayChecklistCacheSessionWipe', () =>
     const loadedOfflineLater = await cache.load(SERVER_A, 'acme', USER_A, { now: twoDaysLater });
     expect(loadedOfflineLater?.openActions[0]?.overdue).toBe(true);
     expect(loadedOfflineLater?.overdueCount).toBe(1);
+
+    await cache.upsertToday({
+      serverUrl: SERVER_A,
+      orgSlug: 'acme',
+      userId: USER_A,
+      savedAt: twoDaysLater,
+      today: {
+        enabled: true,
+        totalMinutes: 30,
+        moreEvents: false,
+        briefsFor: null,
+        items: [makeTodayItem()],
+      },
+    });
+    const loadedAfterResave = await cache.load(SERVER_A, 'acme', USER_A, {
+      now: twoDaysLater + 1000,
+    });
+    expect(loadedAfterResave?.overdueCount).toBe(1);
+
+    // Future-dated savedAt beyond 5-minute clock skew expires and wipes immediately.
+    await cache.upsertOpenActions({
+      serverUrl: SERVER_A,
+      orgSlug: 'acme',
+      userId: USER_A,
+      savedAt: NOW_MS + 3 * 24 * 60 * 60 * 1000,
+      rows: [makeActionRow()],
+      totalOpen: 1,
+      overdueCount: 1,
+    });
+    expect(await cache.load(SERVER_A, 'acme', USER_A, { now: NOW_MS })).toBeNull();
   });
 
   it('bounds max 20 today events and max 50 open action items', async () => {
