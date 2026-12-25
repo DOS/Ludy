@@ -73,6 +73,10 @@ export function MstLookupChip({
   const trimmedTaxCode = taxCode.trim();
   const currentKeyRef = useRef(trimmedTaxCode);
   currentKeyRef.current = trimmedTaxCode;
+  const latestCurrentNameRef = useRef(currentName);
+  latestCurrentNameRef.current = currentName;
+  const latestCurrentAddressRef = useRef(currentAddress);
+  latestCurrentAddressRef.current = currentAddress;
 
   useEffect(() => {
     aliveRef.current = true;
@@ -93,8 +97,7 @@ export function MstLookupChip({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [trimmedTaxCode]);
 
-  const supportsName = currentName !== undefined;
-  const supportsAddress = currentAddress !== undefined;
+  // Removed unused supportsName/supportsAddress; latestCurrentNameRef/latestCurrentAddressRef are read post-await.
 
   const handleLookup = async () => {
     if (disabled || loading || !trimmedTaxCode) return;
@@ -134,23 +137,25 @@ export function MstLookupChip({
         return;
       }
 
-      const incomingName = supportsName && result.legalName ? result.legalName.trim() : null;
-      const incomingAddress = supportsAddress && result.address ? result.address.trim() : null;
+      const latestName = latestCurrentNameRef.current;
+      const latestAddress = latestCurrentAddressRef.current;
+      const incomingName = latestName !== undefined && result.legalName ? result.legalName.trim() : null;
+      const incomingAddress = latestAddress !== undefined && result.address ? result.address.trim() : null;
 
       const nameConflict = Boolean(
         incomingName &&
-          !isBlank(currentName) &&
-          normalizeCompare(currentName) !== normalizeCompare(incomingName),
+          !isBlank(latestName) &&
+          normalizeCompare(latestName) !== normalizeCompare(incomingName),
       );
       const addressConflict = Boolean(
         incomingAddress &&
-          !isBlank(currentAddress) &&
-          normalizeCompare(currentAddress) !== normalizeCompare(incomingAddress),
+          !isBlank(latestAddress) &&
+          normalizeCompare(latestAddress) !== normalizeCompare(incomingAddress),
       );
 
       // Auto-fill only empty fields on 1 tap; never overwrite non-empty user inputs silently.
-      const autoName = incomingName && isBlank(currentName) ? incomingName : undefined;
-      const autoAddress = incomingAddress && isBlank(currentAddress) ? incomingAddress : undefined;
+      const autoName = incomingName && isBlank(latestName) ? incomingName : undefined;
+      const autoAddress = incomingAddress && isBlank(latestAddress) ? incomingAddress : undefined;
       const shouldNormalizeCode = result.normalizedTaxCode !== trimmedTaxCode;
 
       if (autoName !== undefined || autoAddress !== undefined || shouldNormalizeCode) {
@@ -275,6 +280,14 @@ export function MstLookupChip({
             data-testid={`${testIdPrefix}-active-badge`}
           >
             {t('statusActive')}
+          </Badge>
+        ) : visibleResult?.found ? (
+          <Badge
+            variant="outline"
+            className="text-xs"
+            data-testid={`${testIdPrefix}-unknown-badge`}
+          >
+            {t('statusUnknown')}
           </Badge>
         ) : null}
 

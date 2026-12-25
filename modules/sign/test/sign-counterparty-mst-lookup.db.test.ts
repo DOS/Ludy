@@ -2,8 +2,8 @@
 // Unit + PostgreSQL 17 integration tests for Wave 53D (Slice 187, #12996):
 //   - sign.counterparty.lookup_mst enforces org_app_on(org_id, 'sign'), writer roles, and org RLS
 //   - PDPL 91/2025/QH15 Guard deterministically blocks 12-digit personal CCCD before any lookup
-//   - Lookup precedence: crm.party (when CRM on) -> confirmed ludy_sign obligations (HR-scoped) -> tax_lookup_cache
-//   - Tax-status shield classifies active/inactive/unknown and ignores household cache rows
+//   - Lookup precedence: crm.party (company only, when CRM on) -> confirmed ludy_sign obligations (HR-scoped) -> tax_lookup_cache
+//   - Tax-status shield classifies active/inactive/unknown (including negated phrases) and ignores household cache rows
 //   - Graceful offline parity when deployment or org external tax lookup is disabled
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -57,8 +57,8 @@ describe('Wave 53D MST normalization, PDPL guard, and tax-status shield (pure)',
     }
   });
 
-  it('rejects malformed tax codes with INVALID_TAX_CODE', () => {
-    for (const bad of ['12345', '01012345678901', 'ABC1234567']) {
+  it('rejects malformed tax codes and -000 branch suffix with INVALID_TAX_CODE', () => {
+    for (const bad of ['12345', '01012345678901', 'ABC1234567', '0101234567-000', '0101234567000']) {
       try {
         normalizeSignCounterpartyMst(bad);
         expect.unreachable(`Expected INVALID_TAX_CODE for ${bad}`);
@@ -79,6 +79,10 @@ describe('Wave 53D MST normalization, PDPL guard, and tax-status shield (pure)',
       taxStatus: 'inactive',
       inactiveWarning: true,
     });
+    expect(classifyVietnamTaxStatus('Không còn hoạt động tại địa chỉ đã đăng ký')).toEqual({
+      taxStatus: 'inactive',
+      inactiveWarning: true,
+    });
     expect(classifyVietnamTaxStatus('Tạm ngừng kinh doanh')).toEqual({
       taxStatus: 'inactive',
       inactiveWarning: true,
@@ -86,6 +90,10 @@ describe('Wave 53D MST normalization, PDPL guard, and tax-status shield (pure)',
     expect(classifyVietnamTaxStatus('Dissolved')).toEqual({
       taxStatus: 'inactive',
       inactiveWarning: true,
+    });
+    expect(classifyVietnamTaxStatus('Chưa hoạt động')).toEqual({
+      taxStatus: 'unknown',
+      inactiveWarning: false,
     });
     expect(classifyVietnamTaxStatus(null)).toEqual({
       taxStatus: 'unknown',
@@ -155,68 +163,66 @@ suite('eSign Wave 53D sign.counterparty.lookup_mst on PostgreSQL 17 (#12996)', (
   }
 
   beforeAll(async () => {
-    const base = new URL(ADMIN!);
-    const maint = new URL(base);
-    maint.pathname = '/postgres';
-    const maintPool = createPool(maint.toString());
-    try {
-      await maintPool.query(`CREATE DATABASE ${dbName}`);
-    } finally {
-      await maintPool.end();
-    }
+    const rootPool = createPool({ connectionString: ADMIN as string, max: 1 });
+    await rootPool.query(`CREATE DATABASE ${dbName}`);
+    await rootPool.end();
 
-    const dbUrl = new URL(base);
-    dbUrl.pathname = `/${dbName}`;
-    adminUrl = dbUrl.toString();
+    const base = new URL(ADMIN as string);
+    base.pathname = `/${dbName}`;
+    adminUrl = base.toString();
 
-    await migrate(adminUrl, MIGRATIONS);
-    const appPassword = `sign_w53d_${randomUUID()}`;
-    await setRolePasswords(adminUrl, { app: appPassword });
+    await migrate({ adminUrl, dir: MIGRATIONS });
+    await setRolePasswords(adminUrl, { ludy_app: 'w53d-app-pw', ludy_worker: 'w53d-worker-pw' });
 
-    adminPool = createPool(adminUrl);
-    const appUrl = new URL(adminUrl);
-    appUrl.username = 'ludy_app';
-    appUrl.password = appPassword;
-    appPool = createPool(appUrl.toString());
+    const login = (username: string, password: string) => {
+      const u = new URL(adminUrl);
+      u.username = username;
+      u.password = password;
+      return u.toString();
+    };
+    adminPool = createPool({ connectionString: adminUrl, max: 3 });
+    appPool = createPool({ connectionString: login('ludy_app', 'w53d-app-pw'), max: 6 });
 
-    const db = createDb(appPool);
-    runtime = new Runtime(db, {
-      modules: [kernelManifest, signManifest],
-      commands: [...kernelCommands, ...signCommands],
-      queries: [...kernelQueries, ...signQueries],
-    });
+    const manifests = [kernelManifest.tables, signManifest.tables];
+    const appDb = createDb(appPool);
 
-    ownerA = (await upsertIdentity(adminPool, { email: 'owner-a@w53d.test', name: 'Owner A' })).userId;
-    memberA = (await upsertIdentity(adminPool, { email: 'member-a@w53d.test', name: 'Member A' })).userId;
-    viewerA = (await upsertIdentity(adminPool, { email: 'viewer-a@w53d.test', name: 'Viewer A' })).userId;
-    ownerB = (await upsertIdentity(adminPool, { email: 'owner-b@w53d.test', name: 'Owner B' })).userId;
+    runtime = new Runtime(appDb, { manifests })
+      .register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: null }) })
+      .register({ commands: signCommands, queries: signQueries });
 
-    orgA = (await createOrg(adminPool, { slug: 'w53d-a', name: 'Org A', ownerUserId: ownerA })).orgId;
-    orgB = (await createOrg(adminPool, { slug: 'w53d-b', name: 'Org B', ownerUserId: ownerB })).orgId;
+    ownerA = await upsertIdentity(appDb, { issuer: 'w53d', subject: 'ownerA', email: 'owner-a@w53d.test', name: 'Owner A' });
+    memberA = await upsertIdentity(appDb, { issuer: 'w53d', subject: 'memberA', email: 'member-a@w53d.test', name: 'Member A' });
+    viewerA = await upsertIdentity(appDb, { issuer: 'w53d', subject: 'viewerA', email: 'viewer-a@w53d.test', name: 'Viewer A' });
+    ownerB = await upsertIdentity(appDb, { issuer: 'w53d', subject: 'ownerB', email: 'owner-b@w53d.test', name: 'Owner B' });
+
+    orgA = (await createOrg(runtime, asUser(ownerA), 'Org W53D A')).orgId;
+    orgB = (await createOrg(runtime, asUser(ownerB), 'Org W53D B')).orgId;
 
     await adminPool.query(
-      `INSERT INTO ludy_kernel.membership (org_id, user_id, role)
-       VALUES ($1, $2, 'member'), ($1, $3, 'viewer')`,
+      `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
+       VALUES ($1::uuid, $2::uuid, 'member'), ($1::uuid, $3::uuid, 'viewer')`,
       [orgA, memberA, viewerA],
     );
 
-    // Seed first-party CRM party in orgA (MST 0101234567).
+    // Seed first-party CRM company party in orgA (MST 0101234567) and a person party (must be skipped).
     await adminReplica(
       `INSERT INTO ludy_kernel.party (org_id, kind, name, tax_code, address)
-       VALUES ($1, 'company', 'Công ty TNHH Sao Mai', '0101234567', '12 Lê Lợi, Quận 1, TP.HCM')`,
+       VALUES
+         ($1::uuid, 'company', 'Công ty TNHH Sao Mai', '0101234567', '12 Lê Lợi, Quận 1, TP.HCM'),
+         ($1::uuid, 'person', 'Nguyễn Văn Cá Nhân', '0109990001', '1 Đường Cá Nhân')`,
       [orgA],
     );
 
-    // Seed confirmed eSign counterparty obligation in orgA (MST 0309876543-001) on a normal envelope.
+    // Seed confirmed eSign counterparty obligation in orgA (digits-only MST 0309876543001) on a normal envelope.
     const normalPdf = await ingestPdf(ownerA, orgA, 'normal');
     const normalEnv = await runtime.execute<{ envelopeId: string }>(
       'sign.envelope.create',
-      { title: 'Hợp đồng dịch vụ B', sourceFileId: normalPdf.fileId, sourceKind: 'standalone' },
+      { title: 'Hợp đồng dịch vụ B', sourceFileId: normalPdf.fileId, sourceKind: 'standalone', routingMode: 'parallel' },
       { actor: asUser(ownerA), orgId: orgA },
     );
     await adminReplica(
       `INSERT INTO ludy_sign.envelope_obligation (org_id, envelope_id, counterparty_name, counterparty_tax_code, status, confirmed_at)
-       VALUES ($1, $2, 'Công ty CP Bình Minh Chi nhánh 1', '0309876543-001', 'confirmed', now())`,
+       VALUES ($1::uuid, $2::uuid, 'Công ty CP Bình Minh Chi nhánh 1', '0309876543001', 'confirmed', now())`,
       [orgA, normalEnv.envelopeId],
     );
 
@@ -224,12 +230,12 @@ suite('eSign Wave 53D sign.counterparty.lookup_mst on PostgreSQL 17 (#12996)', (
     const proposedPdf = await ingestPdf(ownerA, orgA, 'proposed');
     const proposedEnv = await runtime.execute<{ envelopeId: string }>(
       'sign.envelope.create',
-      { title: 'Hợp đồng đề xuất', sourceFileId: proposedPdf.fileId, sourceKind: 'standalone' },
+      { title: 'Hợp đồng đề xuất', sourceFileId: proposedPdf.fileId, sourceKind: 'standalone', routingMode: 'parallel' },
       { actor: asUser(ownerA), orgId: orgA },
     );
     await adminReplica(
       `INSERT INTO ludy_sign.envelope_obligation (org_id, envelope_id, counterparty_name, counterparty_tax_code, status)
-       VALUES ($1, $2, 'Công ty Chưa Xác Nhận', '0311112222', 'proposed')`,
+       VALUES ($1::uuid, $2::uuid, 'Công ty Chưa Xác Nhận', '0311112222', 'proposed')`,
       [orgA, proposedEnv.envelopeId],
     );
 
@@ -237,12 +243,18 @@ suite('eSign Wave 53D sign.counterparty.lookup_mst on PostgreSQL 17 (#12996)', (
     const hrPdf = await ingestPdf(ownerA, orgA, 'hr');
     const hrEnv = await runtime.execute<{ envelopeId: string }>(
       'sign.envelope.create',
-      { title: 'Hợp đồng lao động mật', sourceFileId: hrPdf.fileId, sourceKind: 'hr_contract' },
+      {
+        title: 'Hợp đồng lao động mật',
+        sourceFileId: hrPdf.fileId,
+        sourceKind: 'hr_contract',
+        sourceId: randomUUID(),
+        routingMode: 'parallel',
+      },
       { actor: asUser(ownerA), orgId: orgA },
     );
     await adminReplica(
       `INSERT INTO ludy_sign.envelope_obligation (org_id, envelope_id, counterparty_name, counterparty_tax_code, status, confirmed_at)
-       VALUES ($1, $2, 'Đối tác HR Nội Bộ', '0322223333', 'confirmed', now())`,
+       VALUES ($1::uuid, $2::uuid, 'Đối tác HR Nội Bộ', '0322223333', 'confirmed', now())`,
       [orgA, hrEnv.envelopeId],
     );
 
@@ -252,28 +264,22 @@ suite('eSign Wave 53D sign.counterparty.lookup_mst on PostgreSQL 17 (#12996)', (
     await adminReplica(
       `INSERT INTO ludy_kernel.tax_lookup_cache (org_id, tax_code, found, name, address, status_text, source, fetched_at, expires_at)
        VALUES
-         ($1, '0309998888', true, 'Công ty TNHH Đã Đóng Cửa', '99 Nguyễn Trãi, Hà Nội', 'Người nộp thuế ngừng hoạt động', 'casso', now(), now() + interval '24 hours'),
-         ($1, '0307776666', true, 'Hộ kinh doanh Minh Tâm', '10 Trần Hưng Đạo', 'Đang hoạt động', 'casso', now(), now() + interval '24 hours')`,
+         ($1::uuid, '0309998888', true, 'Công ty TNHH Đã Đóng Cửa', '99 Nguyễn Trãi, Hà Nội', 'Người nộp thuế ngừng hoạt động', 'casso', now(), now() + interval '24 hours'),
+         ($1::uuid, '0307776666', true, 'Hộ kinh doanh Minh Tâm', '10 Trần Hưng Đạo', 'Đang hoạt động', 'casso', now(), now() + interval '24 hours')`,
       [orgA],
     );
-  }, 60_000);
+  }, 120_000);
 
   afterAll(async () => {
     await appPool?.end();
     await adminPool?.end();
-    if (ADMIN) {
-      const maint = new URL(ADMIN);
-      maint.pathname = '/postgres';
-      const maintPool = createPool(maint.toString());
-      try {
-        await maintPool.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
-      } finally {
-        await maintPool.end();
-      }
-    }
+    if (!ADMIN) return;
+    const rootPool = createPool({ connectionString: ADMIN, max: 1 });
+    await rootPool.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+    await rootPool.end();
   });
 
-  it('resolves first-party crm.party hit at 0 ms offline and respects org B RLS isolation', async () => {
+  it('resolves first-party crm.party company hit at 0 ms offline, skips person parties, and respects org B RLS isolation', async () => {
     const resA = await runtime.query<SignCounterpartyMstLookupResult>(
       'sign.counterparty.lookup_mst',
       { taxCode: '0101234567' },
@@ -285,6 +291,14 @@ suite('eSign Wave 53D sign.counterparty.lookup_mst on PostgreSQL 17 (#12996)', (
     expect(resA.legalName).toBe('Công ty TNHH Sao Mai');
     expect(resA.address).toBe('12 Lê Lợi, Quận 1, TP.HCM');
     expect(resA.externalLookupAttempted).toBe(false);
+
+    // Person party with tax_code must NOT be returned as a corporate counterparty.
+    const personRes = await runtime.query<SignCounterpartyMstLookupResult>(
+      'sign.counterparty.lookup_mst',
+      { taxCode: '0109990001' },
+      { actor: asUser(memberA), orgId: orgA },
+    );
+    expect(personRes.found).toBe(false);
 
     // Org B cannot see Org A's CRM party, eSign history, or tax cache.
     const resB = await runtime.query<SignCounterpartyMstLookupResult>(
@@ -373,7 +387,7 @@ suite('eSign Wave 53D sign.counterparty.lookup_mst on PostgreSQL 17 (#12996)', (
 
     // Disable sign module on orgB and confirm MODULE_OFF (404).
     await adminPool!.query(
-      `UPDATE ludy_kernel.tenant SET apps_off = ARRAY['sign']::text[] WHERE org_id = $1`,
+      `UPDATE ludy_kernel.tenant SET apps_off = ARRAY['sign']::text[] WHERE org_id = $1::uuid`,
       [orgB],
     );
     try {
@@ -386,7 +400,7 @@ suite('eSign Wave 53D sign.counterparty.lookup_mst on PostgreSQL 17 (#12996)', (
       ).rejects.toMatchObject({ code: 'MODULE_OFF', httpStatus: 404 });
     } finally {
       await adminPool!.query(
-        `UPDATE ludy_kernel.tenant SET apps_off = ARRAY[]::text[] WHERE org_id = $1`,
+        `UPDATE ludy_kernel.tenant SET apps_off = ARRAY[]::text[] WHERE org_id = $1::uuid`,
         [orgB],
       );
     }
@@ -403,7 +417,7 @@ suite('eSign Wave 53D sign.counterparty.lookup_mst on PostgreSQL 17 (#12996)', (
     expect(orgOff.externalLookupNote).toBe('org_disabled');
 
     await adminPool!.query(
-      `UPDATE ludy_kernel.tenant SET tax_lookup_enabled = true WHERE org_id = $1`,
+      `UPDATE ludy_kernel.tenant SET tax_lookup_enabled = true WHERE org_id = $1::uuid`,
       [orgA],
     );
     try {
@@ -417,7 +431,7 @@ suite('eSign Wave 53D sign.counterparty.lookup_mst on PostgreSQL 17 (#12996)', (
       expect(orgOn.externalLookupNote).toBeNull();
     } finally {
       await adminPool!.query(
-        `UPDATE ludy_kernel.tenant SET tax_lookup_enabled = false WHERE org_id = $1`,
+        `UPDATE ludy_kernel.tenant SET tax_lookup_enabled = false WHERE org_id = $1::uuid`,
         [orgA],
       );
     }

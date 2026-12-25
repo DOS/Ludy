@@ -63623,6 +63623,9 @@ export const vi = {
         get: 'Xem cấu hình tài khoản ngân hàng nhận đặt cọc mặc định của tổ chức',
         upsert: 'Lưu cấu hình tài khoản ngân hàng nhận đặt cọc VietQR của tổ chức',
       },
+      counterparty: {
+        lookup_mst: 'Tra cứu mã số thuế doanh nghiệp đối tác cho Ký kết',
+      },
       direct: {
         otp_mail_data: 'Chuẩn bị dữ liệu email gửi mã xác thực OTP cho liên kết ký trực tiếp (hệ thống)',
       },

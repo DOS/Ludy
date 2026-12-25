@@ -63590,6 +63590,9 @@ export const en = {
         get: 'Read the organization default VietQR deposit bank profile',
         upsert: 'Save the organization default VietQR deposit bank profile',
       },
+      counterparty: {
+        lookup_mst: 'Look up counterparty corporate tax code (MST) for eSign',
+      },
       direct: {
         otp_mail_data: 'Prepare a direct signing link OTP email message (system)',
       },

@@ -4,8 +4,8 @@
 //   1. Strictly enforces authenticated workspace writer role, org_app_on(org_id, 'sign'), and org RLS.
 //   2. PDPL 91/2025/QH15 Guard: deterministically blocks 12-digit personal CCCD / personal tax IDs
 //      before any DB lookup or external registry egress.
-//   3. Resolves first-party crm.party (when CRM app is enabled) and confirmed ludy_sign counterparty
-//      obligations (with HR/meeting visibility filters) at 0 ms offline.
+//   3. Resolves first-party crm.party (kind = 'company', when CRM app is enabled) and confirmed
+//      ludy_sign counterparty obligations (with HR/meeting visibility filters) at 0 ms offline.
 //   4. Reads org-scoped non-expired, non-household ludy_kernel.tax_lookup_cache (#4988) to enrich
 //      tax status / inactive warnings or resolve cached corporate records.
 //   5. Signals whether the RPC layer may perform an out-of-transaction external tax-lookup fallback
@@ -27,7 +27,8 @@ import type { SignQueryList } from './shared.ts';
 const WRITERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 
 const INACTIVE_TAX_STATUS_RE =
-  /\b(?:ngung hoat dong|tam ngung|nghi kinh doanh|giai the|cham dut|dong ma so thue|dong mst|khoa mst|khong hoat dong|inactive|closed|dissolved|suspended|ceased)\b/;
+  /\b(?:khong con hoat dong|ngung hoat dong|tam ngung|nghi kinh doanh|giai the|cham dut|dong ma so thue|dong mst|khoa mst|khong hoat dong|inactive|closed|dissolved|suspended|ceased)\b/;
+const NEGATED_STATUS_RE = /\b(?:khong|chua|ngung|nghi|dung|dong|khoa|not|non|no longer)\b/;
 const ACTIVE_TAX_STATUS_RE = /\b(?:dang hoat dong|hoat dong|active|operating)\b/;
 const HOUSEHOLD_STATUS_OR_NAME_RE =
   /(?:^|[\s,(/-])(?:ho kinh doanh|ho ca the|hkd|ho kd)(?:$|[\s,)/.-])/;
@@ -81,7 +82,7 @@ export function normalizeSignCounterpartyMst(raw: string): {
       'Không tra cứu mã định danh cá nhân (CCCD 12 chữ số) theo quy định bảo vệ dữ liệu cá nhân (PDPL 91/2025/QH15)',
     );
   }
-  if (!/^\d{10}(?:-\d{3})?$/.test(normalized)) {
+  if (!/^\d{10}(?:-(?!000)\d{3})?$/.test(normalized)) {
     throw new DomainError(
       'INVALID_TAX_CODE',
       422,
@@ -106,6 +107,9 @@ export function classifyVietnamTaxStatus(statusText: string | null | undefined):
   if (!folded) return { taxStatus: 'unknown', inactiveWarning: false };
   if (INACTIVE_TAX_STATUS_RE.test(folded)) {
     return { taxStatus: 'inactive', inactiveWarning: true };
+  }
+  if (NEGATED_STATUS_RE.test(folded)) {
+    return { taxStatus: 'unknown', inactiveWarning: false };
   }
   if (ACTIVE_TAX_STATUS_RE.test(folded)) {
     return { taxStatus: 'active', inactiveWarning: false };
@@ -175,18 +179,17 @@ export const signCounterpartyMstLookup = defineQuery({
       : null;
     const cachedStatus = classifyVietnamTaxStatus(cachedStatusText);
 
-    // 1. First-party crm.party lookup (when CRM app is enabled, 0 ms offline).
+    // 1. First-party crm.party lookup (company records only, indexed tax_code match, 0 ms offline).
     if (crmEnabled) {
+      const partyCandidates = digits === normalizedTaxCode ? [normalizedTaxCode] : [normalizedTaxCode, digits];
       const partyRows = await ctx.trx
         .selectFrom('ludy_kernel.party')
-        .select(['name', 'address', 'kind', 'updated_at'])
+        .select(['name', 'address', 'updated_at'])
         .where('org_id', '=', ctx.orgId)
+        .where('kind', '=', 'company')
         .where('erased_at', 'is', null)
         .where('duplicate_of', 'is', null)
-        .where(
-          sql<boolean>`regexp_replace(coalesce(tax_code, ''), '[^0-9]', '', 'g') = ${digits}`,
-        )
-        .orderBy(sql`CASE WHEN kind = 'company' THEN 0 ELSE 1 END`)
+        .where('tax_code', 'in', partyCandidates)
         .orderBy('updated_at', 'desc')
         .limit(1)
         .execute();
@@ -215,51 +218,52 @@ export const signCounterpartyMstLookup = defineQuery({
       }
     }
 
-    // 2. First-party confirmed ludy_sign counterparty history (0 ms offline, HR & meeting visibility scoped).
-    let signHistoryQuery = ctx.trx
-      .selectFrom('ludy_sign.envelope_obligation as o')
-      .innerJoin('ludy_sign.envelope as e', (join) =>
-        join
-          .onRef('e.org_id', '=', 'o.org_id')
-          .onRef('e.id', '=', 'o.envelope_id'),
-      )
-      .select(['o.counterparty_name', 'o.confirmed_at', 'o.updated_at'])
-      .where('o.org_id', '=', ctx.orgId)
-      .where('o.status', '=', 'confirmed')
-      .where('o.counterparty_name', 'is not', null)
-      .where(
-        sql<boolean>`regexp_replace(coalesce(o.counterparty_tax_code, ''), '[^0-9]', '', 'g') = ${digits}`,
-      );
-
-    signHistoryQuery = applyEnvelopeVisibilityFilter(signHistoryQuery, ctx, 'e');
-    signHistoryQuery = applyMeetingMinutesVisibilityFilter(signHistoryQuery, ctx, 'e');
-
-    const signHistoryRows = await signHistoryQuery
-      .orderBy('o.confirmed_at', 'desc')
-      .orderBy('o.updated_at', 'desc')
-      .limit(1)
+    // 2. First-party confirmed ludy_sign counterparty history (indexed digits match + HR/meeting visibility).
+    const obligationCandidates = await ctx.trx
+      .selectFrom('ludy_sign.envelope_obligation')
+      .select(['envelope_id', 'counterparty_name', 'confirmed_at', 'updated_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('status', '=', 'confirmed')
+      .where('counterparty_name', 'is not', null)
+      .where('counterparty_tax_code', '=', digits)
+      .orderBy('confirmed_at', 'desc')
+      .orderBy('updated_at', 'desc')
+      .limit(20)
       .execute();
 
-    const matchedSign = signHistoryRows[0];
-    if (matchedSign) {
-      const legalName = cleanLine(matchedSign.counterparty_name, 500) ?? cachedName;
-      if (legalName) {
-        const ts = matchedSign.confirmed_at ?? matchedSign.updated_at;
-        return {
-          found: true,
-          normalizedTaxCode,
-          codeKind,
-          source: 'sign_history',
-          legalName,
-          address: cachedAddress,
-          taxStatus: cachedStatus.taxStatus,
-          taxStatusText: cachedStatusText,
-          inactiveWarning: cachedStatus.inactiveWarning,
-          externalLookupAvailable: deploymentExternalEnabled,
-          externalLookupAttempted: false,
-          externalLookupNote: null,
-          fetchedAt: cachedFetchedAt ?? new Date(ts).toISOString(),
-        };
+    if (obligationCandidates.length > 0) {
+      const candidateEnvelopeIds = [...new Set(obligationCandidates.map((row) => row.envelope_id))];
+      let visibleEnvQuery = ctx.trx
+        .selectFrom('ludy_sign.envelope')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('id', 'in', candidateEnvelopeIds);
+      visibleEnvQuery = applyEnvelopeVisibilityFilter(visibleEnvQuery, ctx);
+      visibleEnvQuery = applyMeetingMinutesVisibilityFilter(visibleEnvQuery, ctx);
+      const visibleEnvRows = await visibleEnvQuery.execute();
+      const visibleIds = new Set(visibleEnvRows.map((row) => row.id));
+
+      const matchedSign = obligationCandidates.find((row) => visibleIds.has(row.envelope_id));
+      if (matchedSign) {
+        const legalName = cleanLine(matchedSign.counterparty_name, 500) ?? cachedName;
+        if (legalName) {
+          const ts = matchedSign.confirmed_at ?? matchedSign.updated_at;
+          return {
+            found: true,
+            normalizedTaxCode,
+            codeKind,
+            source: 'sign_history',
+            legalName,
+            address: cachedAddress,
+            taxStatus: cachedStatus.taxStatus,
+            taxStatusText: cachedStatusText,
+            inactiveWarning: cachedStatus.inactiveWarning,
+            externalLookupAvailable: deploymentExternalEnabled,
+            externalLookupAttempted: false,
+            externalLookupNote: null,
+            fetchedAt: cachedFetchedAt ?? new Date(ts).toISOString(),
+          };
+        }
       }
     }
 

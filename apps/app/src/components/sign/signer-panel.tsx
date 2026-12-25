@@ -1176,15 +1176,11 @@ export function SignerPanel({
 
                 <MstLookupChip
                   taxCode={mst}
-                  currentName={name}
                   disabled={busy || submitting}
                   testIdPrefix="signer-mst"
                   onApply={(fields) => {
                     mstPrefilledRef.current = false;
                     setMst(fields.normalizedTaxCode);
-                    if (fields.legalName !== undefined) {
-                      setName(fields.legalName);
-                    }
                     setFormError(null);
                   }}
                 />

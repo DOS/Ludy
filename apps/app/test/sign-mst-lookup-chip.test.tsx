@@ -307,4 +307,59 @@ describe('MstLookupChip interactive behavior (Wave 53D)', () => {
       'tra cứu ngoài đang tắt',
     );
   });
+
+  it('does not silently overwrite a field the user types into while lookup is in flight', async () => {
+    let resolveLookup: ((res: SignCounterpartyMstLookupResult) => void) | null = null;
+    const lookupFn = vi.fn(
+      () =>
+        new Promise<SignCounterpartyMstLookupResult>((resolve) => {
+          resolveLookup = resolve;
+        }),
+    );
+    const onApply = vi.fn();
+    const { container } = await mountChip(
+      <MstLookupChip
+        taxCode="0101234567"
+        currentName=""
+        currentAddress=""
+        onApply={onApply}
+        lookupFn={lookupFn}
+      />,
+    );
+
+    // Trigger lookup while currentName is empty.
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="mst-lookup-btn"]')!);
+    });
+
+    // User types into currentName before the lookup promise resolves.
+    await act(async () => {
+      activeRoot!.render(
+        <IntlProvider locale="vi" messages={catalog('vi')} timeZone="Asia/Ho_Chi_Minh">
+          <MstLookupChip
+            taxCode="0101234567"
+            currentName="Người dùng vừa gõ tay"
+            currentAddress=""
+            onApply={onApply}
+            lookupFn={lookupFn}
+          />
+        </IntlProvider>,
+      );
+    });
+
+    await act(async () => {
+      resolveLookup!(ACTIVE_CRM_RESULT);
+    });
+    await waitUntil(
+      () => container.querySelector('[data-testid="mst-lookup-overwrite-prompt"]') !== null,
+      'in-flight overwrite prompt renders',
+    );
+
+    // Empty address was auto-filled, but typed currentName was NOT silently overwritten.
+    expect(onApply).toHaveBeenCalledTimes(1);
+    expect(onApply).toHaveBeenCalledWith({
+      normalizedTaxCode: '0101234567',
+      address: '12 Lê Lợi, Quận 1, TP. Hồ Chí Minh',
+    });
+  });
 });

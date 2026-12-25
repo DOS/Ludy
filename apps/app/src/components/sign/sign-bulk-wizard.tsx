@@ -91,12 +91,44 @@ function isRpcErrorCode(error: unknown, code: string): boolean {
   return (error as { code?: unknown } | null)?.code === code;
 }
 
-const BULK_MST_VAR_RE = /(?:^|[_-])(?:mst|tax[_-]?code|ma[_-]?so[_-]?thue)(?:$|[_-])|taxcode/i;
-const BULK_COMPANY_NAME_VAR_RE = /(?:^|[_-])(?:company[_-]?name|ten[_-]?cong[_-]?ty|legal[_-]?name|party[_-]?b[_-]?name|organization|company)(?:$|[_-])/i;
-const BULK_ADDRESS_VAR_RE = /(?:^|[_-])(?:address|dia[_-]?chi|invoice[_-]?address)(?:$|[_-])/i;
+const BULK_MST_VAR_RE = /^(?:(?:party[_-]?[ab]|ben[_-]?[ab]|company|counterparty|org)[_-]?)?(?:mst|tax[_-]?code|taxcode|ma[_-]?so[_-]?thue)(?:[_-]?(?:a|b))?$/i;
+const BULK_COMPANY_NAME_BASE_RE = /^(?:company[_-]?name|ten[_-]?cong[_-]?ty|legal[_-]?name|organization|company|ten[_-]?doanh[_-]?nghiep|name)$/i;
+const BULK_ADDRESS_BASE_RE = /^(?:address|dia[_-]?chi|invoice[_-]?address|company[_-]?address|dia[_-]?chi[_-]?hoa[_-]?don)$/i;
+
+function extractBulkPartyTag(variableName: string): 'a' | 'b' | null {
+  const lower = variableName.trim().toLowerCase();
+  if (/^(?:party[_-]?a|ben[_-]?a)[_-]/.test(lower) || /[_-](?:party[_-]?a|ben[_-]?a|a)$/.test(lower)) return 'a';
+  if (/^(?:party[_-]?b|ben[_-]?b)[_-]/.test(lower) || /[_-](?:party[_-]?b|ben[_-]?b|b)$/.test(lower)) return 'b';
+  return null;
+}
+
+function stripBulkPartyTag(variableName: string): string {
+  return variableName
+    .trim()
+    .toLowerCase()
+    .replace(/^(?:party[_-]?[ab]|ben[_-]?[ab]|counterparty)[_-]+/, '')
+    .replace(/[_-]+(?:party[_-]?[ab]|ben[_-]?[ab]|[ab])$/, '');
+}
 
 function isBulkMstVariable(variableName: string): boolean {
   return BULK_MST_VAR_RE.test(variableName.trim());
+}
+
+function findPairedBulkMergeVariable(
+  mstVariable: string,
+  allVariables: readonly string[],
+  kind: 'company_name' | 'address',
+): string | undefined {
+  const mstTag = extractBulkPartyTag(mstVariable);
+  const baseRe = kind === 'company_name' ? BULK_COMPANY_NAME_BASE_RE : BULK_ADDRESS_BASE_RE;
+  return allVariables.find((candidate) => {
+    if (candidate === mstVariable) return false;
+    const candTag = extractBulkPartyTag(candidate);
+    if (mstTag !== candTag) return false;
+    const stripped = stripBulkPartyTag(candidate);
+    if (kind === 'company_name' && stripped === 'name' && mstTag === null) return false;
+    return baseRe.test(stripped);
+  });
 }
 
 type WizardStep = 1 | 2 | 3 | 4 | 5;
@@ -1810,8 +1842,12 @@ export function SignBulkWizard({
                             {mergeVariables.map((v) => {
                               const partyId = row.crmPartyId!;
                               const val = crmMergeOverrides[partyId]?.[v] ?? '';
-                              const companyVar = mergeVariables.find((mv) => BULK_COMPANY_NAME_VAR_RE.test(mv.trim()));
-                              const addressVar = mergeVariables.find((mv) => BULK_ADDRESS_VAR_RE.test(mv.trim()));
+                              const companyVar = isBulkMstVariable(v)
+                                ? findPairedBulkMergeVariable(v, mergeVariables, 'company_name')
+                                : undefined;
+                              const addressVar = isBulkMstVariable(v)
+                                ? findPairedBulkMergeVariable(v, mergeVariables, 'address')
+                                : undefined;
                               return (
                                 <div key={v} className="space-y-1">
                                   <Input
@@ -1837,7 +1873,7 @@ export function SignBulkWizard({
                                       taxCode={val}
                                       currentName={companyVar ? (crmMergeOverrides[partyId]?.[companyVar] ?? '') : undefined}
                                       currentAddress={addressVar ? (crmMergeOverrides[partyId]?.[addressVar] ?? '') : undefined}
-                                      testIdPrefix={`bulk-crm-mst-${row.rowIndex}`}
+                                      testIdPrefix={`bulk-crm-mst-${row.rowIndex}-${v}`}
                                       onApply={(fields) => {
                                         setLastCleanSummary(null);
                                         setCrmMergeOverrides((prev) => ({
@@ -1861,8 +1897,12 @@ export function SignBulkWizard({
                             {mergeVariables.map((v) => {
                               const teamUserId = selectedTeamUserIdByRowIndex.get(row.rowIndex)!;
                               const val = teamMergeOverrides[teamUserId]?.[v] ?? '';
-                              const companyVar = mergeVariables.find((mv) => BULK_COMPANY_NAME_VAR_RE.test(mv.trim()));
-                              const addressVar = mergeVariables.find((mv) => BULK_ADDRESS_VAR_RE.test(mv.trim()));
+                              const companyVar = isBulkMstVariable(v)
+                                ? findPairedBulkMergeVariable(v, mergeVariables, 'company_name')
+                                : undefined;
+                              const addressVar = isBulkMstVariable(v)
+                                ? findPairedBulkMergeVariable(v, mergeVariables, 'address')
+                                : undefined;
                               return (
                                 <div key={v} className="space-y-1">
                                   <Input
@@ -1888,7 +1928,7 @@ export function SignBulkWizard({
                                       taxCode={val}
                                       currentName={companyVar ? (teamMergeOverrides[teamUserId]?.[companyVar] ?? '') : undefined}
                                       currentAddress={addressVar ? (teamMergeOverrides[teamUserId]?.[addressVar] ?? '') : undefined}
-                                      testIdPrefix={`bulk-team-mst-${row.rowIndex}`}
+                                      testIdPrefix={`bulk-team-mst-${row.rowIndex}-${v}`}
                                       onApply={(fields) => {
                                         setLastCleanSummary(null);
                                         setTeamMergeOverrides((prev) => ({
@@ -1919,7 +1959,7 @@ export function SignBulkWizard({
                                   <MstLookupChip
                                     compact
                                     taxCode={cellVal}
-                                    testIdPrefix={`bulk-file-mst-${row.rowIndex}`}
+                                    testIdPrefix={`bulk-file-mst-${row.rowIndex}-${v}`}
                                     onApply={() => {}}
                                   />
                                 ) : null}
