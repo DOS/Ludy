@@ -50,7 +50,7 @@ import {
 } from '../lib/finance-budgets.ts';
 import {
   classifyRecurringCostDrift,
-  sumActiveRecurringByCategory,
+  summarizeRecurringCategoryDrifts,
   summarizeRecurringDriftPortfolio,
   type RecurringCostDriftResult,
 } from '../lib/spend-anomaly-intelligence.ts';
@@ -720,9 +720,11 @@ export function RecurringExpensesPanel({
   const [selectedIds, setSelectedIds] = useState<readonly string[]>([]);
 
   // Zero-extra-DB-query read of already-cached org & budget baseline data for Global currency parity and drift classification.
+  // Fail-closed on org slug mismatch or missing entity ID so prior-tenant budget caches can never leak across org switches.
   const cachedOrg = useQuery({ ...orpc.org.get.queryOptions(), enabled: false });
+  const orgSlugMismatched = Boolean(cachedOrg.data && cachedOrg.data.slug !== slug);
   const resolvedCurrency = normalizeOrgCurrency(
-    bookCurrency ?? (cachedOrg.data?.slug === slug ? cachedOrg.data.baseCurrency : undefined) ?? orgCurrency,
+    bookCurrency ?? (orgSlugMismatched ? 'VND' : (cachedOrg.data?.baseCurrency ?? orgCurrency)),
   );
   const firstEntityId = templates[0]?.legalEntityId;
   const cachedBudgetsByEntity = useQuery({
@@ -737,16 +739,17 @@ export function RecurringExpensesPanel({
   });
   const resolvedCategories = useMemo(() => {
     if (categories) return categories;
+    if (orgSlugMismatched || !firstEntityId) return [] as readonly ExpenseBudgetCategoryRow[];
     const byEntity = cachedBudgetsByEntity.data;
-    if (byEntity && byEntity.month === month && (!firstEntityId || byEntity.legalEntityId === firstEntityId)) {
+    if (byEntity && byEntity.month === month && byEntity.legalEntityId === firstEntityId) {
       return byEntity.categories;
     }
     const fallback = cachedBudgetsDefault.data;
-    if (fallback && fallback.month === month && (!firstEntityId || fallback.legalEntityId === firstEntityId)) {
+    if (fallback && fallback.month === month && fallback.legalEntityId === firstEntityId) {
       return fallback.categories;
     }
     return [] as readonly ExpenseBudgetCategoryRow[];
-  }, [categories, cachedBudgetsByEntity.data, cachedBudgetsDefault.data, month, firstEntityId]);
+  }, [categories, orgSlugMismatched, cachedBudgetsByEntity.data, cachedBudgetsDefault.data, month, firstEntityId]);
 
   const categoryByKey = useMemo(() => {
     const map = new Map<ExpenseBudgetCategory, ExpenseBudgetCategoryRow>();
@@ -756,24 +759,26 @@ export function RecurringExpensesPanel({
     return map;
   }, [resolvedCategories]);
 
-  const categoryRecurringTotals = useMemo(() => sumActiveRecurringByCategory(templates), [templates]);
-
   const driftsById = useMemo(() => {
     const map = new Map<string, RecurringCostDriftResult>();
     for (const item of templates) {
       const drift = classifyRecurringCostDrift(item, {
         categoryRow: categoryByKey.get(item.category),
-        categoryRecurringTotal: categoryRecurringTotals[item.category],
         priorAmount: priorAmounts?.[item.id],
       });
       if (drift) map.set(item.id, drift);
     }
     return map;
-  }, [templates, categoryByKey, categoryRecurringTotals, priorAmounts]);
+  }, [templates, categoryByKey, priorAmounts]);
+
+  const categoryAlerts = useMemo(
+    () => summarizeRecurringCategoryDrifts(templates, resolvedCategories),
+    [templates, resolvedCategories],
+  );
 
   const driftSummary = useMemo(
-    () => summarizeRecurringDriftPortfolio(templates, driftsById),
-    [templates, driftsById],
+    () => summarizeRecurringDriftPortfolio(templates, driftsById, categoryAlerts),
+    [templates, driftsById, categoryAlerts],
   );
 
   const eligible = useMemo(() => eligibleTemplatesForDraftGeneration(templates), [templates]);
@@ -841,10 +846,10 @@ export function RecurringExpensesPanel({
       {lastResult ? <RecurringGenerateResultBanner slug={slug} result={lastResult} /> : null}
       {generateError ? <ErrorText>{errorMessage(generateError)}</ErrorText> : null}
 
-      {driftsById.size > 0 ? (
+      {driftsById.size > 0 || categoryAlerts.length > 0 ? (
         <section
           aria-label={t('recurring.drift.summaryLabel')}
-          className="rounded-lg border border-border bg-muted/25 px-4 py-3"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-muted/25 px-4 py-3"
           data-testid="recurring-drift-summary"
         >
           <dl className="flex flex-wrap items-baseline gap-x-6 gap-y-2">
@@ -854,14 +859,38 @@ export function RecurringExpensesPanel({
                 <MoneyText>{f.money(driftSummary.activeMonthlyTotal, resolvedCurrency)}</MoneyText>
               </dd>
             </div>
-            {driftSummary.driftingCount > 0 ? (
-              <div className="flex items-baseline gap-2">
-                <Badge variant="destructive" className="tabular-nums" data-testid="recurring-drift-count">
-                  {t('recurring.drift.driftingCount', { count: String(driftSummary.driftingCount) })}
-                </Badge>
-              </div>
-            ) : null}
           </dl>
+          {categoryAlerts.length > 0 || driftSummary.driftingTemplateCount > 0 ? (
+            <div className="flex flex-wrap items-center gap-1.5" data-testid="recurring-drift-alerts">
+              {categoryAlerts.length > 0 ? (
+                <Badge variant="destructive" className="tabular-nums" data-testid="recurring-drift-count">
+                  {t('recurring.drift.driftingCategoriesCount', { count: String(categoryAlerts.length) })}
+                </Badge>
+              ) : (
+                <Badge variant="destructive" className="tabular-nums" data-testid="recurring-drift-count">
+                  {t('recurring.drift.driftingCount', { count: String(driftSummary.driftingTemplateCount) })}
+                </Badge>
+              )}
+              {categoryAlerts.map((alert) => (
+                <Badge
+                  key={alert.category}
+                  variant="outline"
+                  className="tabular-nums"
+                  data-testid={`recurring-category-drift-${alert.category}`}
+                >
+                  {alert.kind === 'over_budget'
+                    ? t('recurring.drift.categoryOverCap', {
+                        category: t(`categories.${alert.category}`),
+                        delta: f.money(alert.delta, resolvedCurrency),
+                      })
+                    : t('recurring.drift.categoryDriftUp', {
+                        category: t(`categories.${alert.category}`),
+                        percent: f.decimal(alert.percent, 1),
+                      })}
+                </Badge>
+              ))}
+            </div>
+          ) : null}
         </section>
       ) : null}
 

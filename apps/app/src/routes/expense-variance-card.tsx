@@ -39,6 +39,7 @@ import {
   expenseVarianceCsvFilename,
   filterExpenseVarianceLines,
   monthDateRange,
+  sanitizeSpendDisplayText,
   summarizeExpenseVarianceLines,
   type ContributorDriftKind,
   type ContributorDriftResult,
@@ -110,10 +111,12 @@ function Change({
 
 function Contributor({
   contributor,
+  against,
   bookCurrency,
   slug,
 }: {
   contributor: ExpenseVarianceContributor;
+  against: ExpenseVarianceLine['against'];
   bookCurrency: string;
   slug?: string | undefined;
 }) {
@@ -128,7 +131,7 @@ function Contributor({
         ? t('contributors.voucher', { date: f.date(contributor.entryDate), description: contributor.description })
         : t('contributors.voucherNoText', { date: f.date(contributor.entryDate) });
   const kind = changeKind({ change: contributor.change });
-  const drift = classifyVarianceContributor(contributor);
+  const drift = classifyVarianceContributor(contributor, { against });
   const formattedEntryDate = contributor.entryDate ? f.date(contributor.entryDate) : '';
   return (
     <li className="text-xs" data-testid={`variance-contributor-${contributor.partyId ?? contributor.entryId ?? 'item'}`}>
@@ -239,6 +242,7 @@ function LineRow({
                   <Contributor
                     key={`${c.partyId ?? ''}-${c.entryId ?? ''}-${String(idx)}`}
                     contributor={c}
+                    against={line.against}
                     bookCurrency={bookCurrency}
                     slug={slug}
                   />
@@ -349,11 +353,12 @@ export function VarianceTable({
   const summary = useMemo(() => summarizeExpenseVarianceLines(filteredLines), [filteredLines]);
   const hasActiveFilters = activeFilter !== 'all' || activeQuery.trim() !== '';
   const isTruncated = data.moreFlagged > 0;
+  const totalAvailableLines = data.lines.length + data.moreFlagged;
   const exportLabel = isTruncated ? t('intelligence.exportCsvPartial') : t('intelligence.exportCsv');
   const exportAria = isTruncated
     ? t('intelligence.exportCsvPartialAria', {
         count: String(filteredLines.length),
-        total: String(data.lines.length),
+        total: String(totalAvailableLines),
       })
     : t('intelligence.exportCsvAria', { count: String(filteredLines.length) });
 
@@ -673,10 +678,12 @@ export function ExpenseVarianceCard({
         directionLabel: (line) => t(`direction.${line.isNew ? 'new' : line.direction}`),
         driftLabel: (kind, percent) => formatDriftText({ kind, percent, change: '0' }, t, f),
         contributorSummary: (contributor, drift) => {
+          const cleanName = sanitizeSpendDisplayText(contributor.name);
+          const cleanDescription = sanitizeSpendDisplayText(contributor.description);
           const who =
             contributor.kind === 'supplier'
-              ? contributor.name ?? t('contributors.supplierUnknown')
-              : contributor.description ?? (contributor.entryDate ? f.date(contributor.entryDate) : '');
+              ? cleanName || t('contributors.supplierUnknown')
+              : cleanDescription || (contributor.entryDate ? f.date(contributor.entryDate) : '');
           const driftSuffix = drift ? ` [${formatDriftText(drift, t, f)}]` : '';
           return `${who} (${contributor.amount})${driftSuffix}`;
         },
@@ -725,23 +732,27 @@ export function ExpenseVarianceCard({
           aria-live="polite"
           data-testid="expense-variance-live-status"
         >
-          {!orgMatchesSlug
-            ? t('loading')
-            : read.isError
-              ? ''
-              : scopedData
-                ? t('compared', {
-                    month: monthText(scopedData.month),
-                    previous: monthText(scopedData.previousMonth),
-                    from: monthText(scopedData.averageMonths[0] ?? scopedData.previousMonth),
-                    to: monthText(scopedData.averageMonths[2] ?? scopedData.previousMonth),
-                  })
-                : t('loading')}
+          {org.isError && !org.data
+            ? ''
+            : !orgMatchesSlug
+              ? t('loading')
+              : read.isError
+                ? ''
+                : scopedData
+                  ? t('compared', {
+                      month: monthText(scopedData.month),
+                      previous: monthText(scopedData.previousMonth),
+                      from: monthText(scopedData.averageMonths[0] ?? scopedData.previousMonth),
+                      to: monthText(scopedData.averageMonths[2] ?? scopedData.previousMonth),
+                    })
+                  : t('loading')}
         </p>
         <p className="sr-only" role="status" aria-live="polite" data-testid="expense-variance-export-status">
           {exportedCount !== null ? t('intelligence.exportedCsvStatus', { count: String(exportedCount) }) : ''}
         </p>
-        {orgMatchesSlug && read.isError ? (
+        {org.isError && !org.data ? (
+          <LoadError error={org.error} refetch={org.refetch} isFetching={org.isFetching} />
+        ) : orgMatchesSlug && read.isError ? (
           <LoadError error={read.error} refetch={read.refetch} isFetching={read.isFetching} />
         ) : !scopedData ? (
           <div aria-busy="true" className="accounting-shimmer" data-testid="expense-variance-skeleton">

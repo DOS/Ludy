@@ -47,6 +47,7 @@ import {
   neutralizeSpendCsvFormula,
   sumActiveRecurringByCategory,
   summarizeExpenseVarianceLines,
+  summarizeRecurringCategoryDrifts,
   summarizeRecurringDriftPortfolio,
   summarizeUnusualEntryExposure,
   unusualEntriesCsvFilename,
@@ -440,6 +441,27 @@ describe('Pure decimal.js spend anomaly & cost-drift engine (#12690)', () => {
     );
     expect(voucherJump).toEqual({ kind: 'one_off_jump', percent: null, change: '9000000' });
 
+    // 4 vouchers in both periods with +40% increase -> vendor_price_hike
+    const multiVoucherHike = classifyVarianceContributor(
+      makeContributor({ amount: '1400.00', basis: '1000.00', change: '400.00', vouchers: 4 }),
+      { priorVouchers: 4 },
+    );
+    expect(multiVoucherHike).toEqual({ kind: 'vendor_price_hike', percent: '40.0', change: '400' });
+
+    // Multi-voucher contributor without known priorVouchers must NOT be falsely labeled volume_spike
+    const unknownPriorMulti = classifyVarianceContributor(
+      makeContributor({ amount: '1400.00', basis: '1000.00', change: '400.00', vouchers: 4 }),
+      { against: 'previous' },
+    );
+    expect(unknownPriorMulti).toEqual({ kind: 'one_off_jump', percent: '40.0', change: '400' });
+
+    // 3-month average basis without known priorVouchers must NOT falsely assume 1 voucher/month
+    const averageBasisUnknown = classifyVarianceContributor(
+      makeContributor({ amount: '1400.00', basis: '1000.00', change: '400.00', vouchers: 1 }),
+      { against: 'average' },
+    );
+    expect(averageBasisUnknown).toEqual({ kind: 'one_off_jump', percent: '40.0', change: '400' });
+
     // Decreasing or flat contributor -> null
     expect(
       classifyVarianceContributor(makeContributor({ amount: '800', basis: '1000', change: '-200', vouchers: 1 })),
@@ -459,6 +481,19 @@ describe('Pure decimal.js spend anomaly & cost-drift engine (#12690)', () => {
     });
     expect(classifyVarianceLine(data.lines[0]!).primaryDrift).toBe('vendor_price_hike');
     expect(classifyVarianceLine(data.lines[1]!).primaryDrift).toBeNull();
+
+    // A down line that contains a supplier with vendor_price_hike keeps primaryDrift consistent with hasVendorPriceHike
+    const mixedDownLine: ExpenseVarianceLine = {
+      ...data.lines[1]!,
+      contributors: [
+        ...data.lines[1]!.contributors,
+        makeContributor({ partyId: 'p-hike', name: 'Hike Vendor', vouchers: 1, amount: '1200.00', basis: '1000.00', change: '200.00' }),
+      ],
+    };
+    expect(classifyVarianceLine(mixedDownLine)).toMatchObject({
+      hasVendorPriceHike: true,
+      primaryDrift: 'vendor_price_hike',
+    });
 
     expect(filterExpenseVarianceLines(data.lines, { filter: 'vendor_price_hike', query: '' })).toHaveLength(1);
     expect(filterExpenseVarianceLines(data.lines, { filter: 'down', query: 'paid media' })).toHaveLength(1);
@@ -510,16 +545,16 @@ describe('Pure decimal.js spend anomaly & cost-drift engine (#12690)', () => {
     expect(summarizeUnusualEntryExposure(includingReviewed, 'EUR').reviewedCount).toBe(1);
   });
 
-  it('classifies recurring-cost drift strictly via decimal.js across VND and USD decimal currencies', () => {
+  it('classifies recurring-cost drift strictly via decimal.js without false Cost-down or default_3m_avg Over-cap alerts', () => {
     const categories: readonly ExpenseBudgetCategoryRow[] = [
       {
         category: 'saas_software',
-        budget: '2000.00',
-        actual: '1500.00',
-        remaining: '500.00',
-        percentUsed: '75.0',
-        status: 'ok',
-        source: 'manual',
+        budget: '1000.00',
+        actual: '1250.50',
+        remaining: '-250.50',
+        percentUsed: '125.1',
+        status: 'over',
+        source: 'default_3m_avg',
         defaultBudget: '1000.00',
         accountPrefixes: ['6200'],
       },
@@ -535,15 +570,37 @@ describe('Pure decimal.js spend anomaly & cost-drift engine (#12690)', () => {
         accountPrefixes: ['6200'],
       },
       {
-        category: 'utilities',
-        budget: '0',
-        actual: '0',
+        category: 'office_other',
+        budget: '10000000',
+        actual: '10000001',
+        remaining: '-1',
+        percentUsed: '100.0',
+        status: 'over',
+        source: 'default_3m_avg',
+        defaultBudget: '10000000',
+        accountPrefixes: ['6422'],
+      },
+      {
+        category: 'ads',
+        budget: '10000000',
+        actual: '10000000',
         remaining: '0',
-        percentUsed: null,
+        percentUsed: '100.0',
         status: 'ok',
-        source: 'none',
-        defaultBudget: '0',
-        accountPrefixes: ['6200'],
+        source: 'default_3m_avg',
+        defaultBudget: '10000000',
+        accountPrefixes: ['6421'],
+      },
+      {
+        category: 'logistics',
+        budget: '2000.00',
+        actual: '2400.00',
+        remaining: '-400.00',
+        percentUsed: '120.0',
+        status: 'over',
+        source: 'manual',
+        defaultBudget: '1800.00',
+        accountPrefixes: ['6100'],
       },
     ];
     const templates: readonly RecurringExpenseTemplateView[] = [
@@ -584,14 +641,14 @@ describe('Pure decimal.js spend anomaly & cost-drift engine (#12690)', () => {
       {
         id: 't-3',
         legalEntityId: ENTITY_A,
-        label: 'Fiber backup',
-        category: 'utilities',
+        label: 'Barely above 3m avg',
+        category: 'office_other',
         voucherType: 'bank_debit',
-        amount: '199.99',
+        amount: '10000001',
         partyId: null,
         partyName: null,
-        expenseAccount: '6200',
-        cashAccount: '1010',
+        expenseAccount: '6422',
+        cashAccount: '1121',
         dayOfMonth: 10,
         active: true,
         generationStatus: 'not_generated',
@@ -600,6 +657,57 @@ describe('Pure decimal.js spend anomaly & cost-drift engine (#12690)', () => {
       },
       {
         id: 't-4',
+        legalEntityId: ENTITY_A,
+        label: 'Steady 2M subscription in 10M mixed category',
+        category: 'ads',
+        voucherType: 'bank_debit',
+        amount: '2000000',
+        partyId: null,
+        partyName: null,
+        expenseAccount: '6421',
+        cashAccount: '1121',
+        dayOfMonth: 12,
+        active: true,
+        generationStatus: 'not_generated',
+        proposalId: null,
+        voucherDate: '2026-11-12',
+      },
+      {
+        id: 't-5a',
+        legalEntityId: ENTITY_A,
+        label: 'Carrier A',
+        category: 'logistics',
+        voucherType: 'bank_debit',
+        amount: '1300.00',
+        partyId: null,
+        partyName: null,
+        expenseAccount: '6100',
+        cashAccount: '1010',
+        dayOfMonth: 14,
+        active: true,
+        generationStatus: 'not_generated',
+        proposalId: null,
+        voucherDate: '2026-11-14',
+      },
+      {
+        id: 't-5b',
+        legalEntityId: ENTITY_A,
+        label: 'Carrier B',
+        category: 'logistics',
+        voucherType: 'bank_debit',
+        amount: '1100.00',
+        partyId: null,
+        partyName: null,
+        expenseAccount: '6100',
+        cashAccount: '1010',
+        dayOfMonth: 15,
+        active: true,
+        generationStatus: 'not_generated',
+        proposalId: null,
+        voucherDate: '2026-11-15',
+      },
+      {
+        id: 't-paused',
         legalEntityId: ENTITY_A,
         label: 'Paused tool',
         category: 'saas_software',
@@ -619,11 +727,10 @@ describe('Pure decimal.js spend anomaly & cost-drift engine (#12690)', () => {
 
     const totals = sumActiveRecurringByCategory(templates);
     expect(totals.saas_software).toBe('1250.5');
+    expect(totals.logistics).toBe('2400');
 
-    const driftSaas = classifyRecurringCostDrift(templates[0]!, {
-      categoryRow: categories[0],
-      categoryRecurringTotal: totals.saas_software,
-    });
+    // Single template exceeding default_3m_avg by >= 15% -> drift_up (NOT over_budget since source !== 'manual')
+    const driftSaas = classifyRecurringCostDrift(templates[0]!, { categoryRow: categories[0] });
     expect(driftSaas).toMatchObject({
       kind: 'drift_up',
       baselineSource: 'avg_3m',
@@ -631,10 +738,8 @@ describe('Pure decimal.js spend anomaly & cost-drift engine (#12690)', () => {
       percent: '25.1',
     });
 
-    const driftRent = classifyRecurringCostDrift(templates[1]!, {
-      categoryRow: categories[1],
-      categoryRecurringTotal: totals.rent,
-    });
+    // Single template exceeding manual cap -> over_budget
+    const driftRent = classifyRecurringCostDrift(templates[1]!, { categoryRow: categories[1] });
     expect(driftRent).toMatchObject({
       kind: 'over_budget',
       baselineSource: 'budget_cap',
@@ -642,16 +747,35 @@ describe('Pure decimal.js spend anomaly & cost-drift engine (#12690)', () => {
       percent: '20.0',
     });
 
-    const driftNew = classifyRecurringCostDrift(templates[2]!, {
-      categoryRow: categories[2],
-      categoryRecurringTotal: totals.utilities,
+    // default_3m_avg with 10,000,001 vs 10,000,000 (+0.00001%) must NOT fire over_budget or drift_up
+    expect(classifyRecurringCostDrift(templates[2]!, { categoryRow: categories[2] })).toBeNull();
+
+    // Unchanged 2M recurring template in a 10M mixed category must NOT emit false "Cost down"
+    expect(classifyRecurringCostDrift(templates[3]!, { categoryRow: categories[3] })).toBeNull();
+
+    // Individual templates under manual cap show steady shareOfCapPercent (category sum overage reported once at category level)
+    expect(classifyRecurringCostDrift(templates[4]!, { categoryRow: categories[4] })).toMatchObject({
+      kind: 'steady',
+      shareOfCapPercent: '65.0',
     });
-    expect(driftNew?.kind).toBe('new_recurring');
+
+    // Category-level summary reports each drifting/over-cap category ONCE (saas_software + rent + logistics = 3, never multiplying Carrier A & B)
+    const categoryAlerts = summarizeRecurringCategoryDrifts(templates, categories);
+    expect(categoryAlerts.map((a) => `${a.category}:${a.kind}`)).toEqual([
+      'saas_software:drift_up',
+      'rent:over_budget',
+      'logistics:over_budget',
+    ]);
+    expect(categoryAlerts.find((a) => a.category === 'logistics')).toMatchObject({
+      delta: '400',
+      percent: '20.0',
+      templateCount: 2,
+    });
 
     // Paused template returns null
-    expect(classifyRecurringCostDrift(templates[3]!, { categoryRow: categories[0] })).toBeNull();
+    expect(classifyRecurringCostDrift(templates[6]!, { categoryRow: categories[0] })).toBeNull();
 
-    // Explicit priorAmount decrease >= 15% -> drift_down
+    // Explicit per-template priorAmount decrease >= 15% -> drift_down; prior = 0 -> new_recurring
     const driftDown = classifyRecurringCostDrift(templates[0]!, { priorAmount: '2000.00' });
     expect(driftDown).toMatchObject({
       kind: 'drift_down',
@@ -660,17 +784,18 @@ describe('Pure decimal.js spend anomaly & cost-drift engine (#12690)', () => {
       absDelta: '749.5',
       percent: '37.5',
     });
+    expect(classifyRecurringCostDrift(templates[0]!, { priorAmount: '0' })?.kind).toBe('new_recurring');
 
     const map = new Map([
       ['t-1', driftSaas!],
       ['t-2', driftRent!],
-      ['t-3', driftNew!],
     ]);
-    const portfolio = summarizeRecurringDriftPortfolio(templates, map);
+    const portfolio = summarizeRecurringDriftPortfolio(templates.slice(0, 2), map, categoryAlerts.slice(0, 2));
     expect(portfolio).toEqual({
-      activeCount: 3,
-      driftingCount: 2,
-      activeMonthlyTotal: '3250.49',
+      activeCount: 2,
+      driftingTemplateCount: 2,
+      driftingCategoryCount: 2,
+      activeMonthlyTotal: '3050.5',
     });
   });
 
@@ -689,6 +814,10 @@ describe('Pure decimal.js spend anomaly & cost-drift engine (#12690)', () => {
       '\u034F-cmd',
       '\u2800@evil',
       '\u3164=2+2',
+      '\u200B\tfoo',
+      ' \tfoo',
+      '\u200B\rfoo',
+      '\u{E0001}=1+1',
     ];
     for (const payload of payloads) {
       const neutralized = neutralizeSpendCsvFormula(payload);
@@ -876,6 +1005,45 @@ describe('UI rendering, WCAG 2.5.3, Global/VN parity, fail-closed guard, live CS
         expect(unusualHtml).toContain('focus-visible:ring-2');
         expect(unusualHtml).not.toMatch(/Hỏi\s+Ly|Ask\s+Ly/i);
         assertWcagLabelInName(unusualHtml);
+
+        // Partial export aria-label announces full total including omitted rows (moreFlagged / omittedReviewed)
+        const partialVarHtml = renderToStaticMarkup(
+          <QueryClientProvider client={state.qc}>
+            <OrgCurrencyProvider currency="USD">
+              <IntlProvider locale={locale} messages={catalog(locale)} timeZone="UTC">
+                <VarianceTable
+                  data={{ ...variance, moreFlagged: 5 }}
+                  notes={[]}
+                  slug="acme-us"
+                  bookCurrency="USD"
+                  onExportCsv={() => {}}
+                />
+              </IntlProvider>
+            </OrgCurrencyProvider>
+          </QueryClientProvider>,
+        );
+        expect(partialVarHtml).toContain(locale === 'en' ? 'Export CSV (partial) (2 of 7 shown)' : 'Xuất CSV (một phần) (2 trên 7 dòng hiển thị)');
+        assertWcagLabelInName(partialVarHtml);
+
+        const partialUnusualHtml = renderToStaticMarkup(
+          <QueryClientProvider client={state.qc}>
+            <OrgCurrencyProvider currency="USD">
+              <IntlProvider locale={locale} messages={catalog(locale)} timeZone="UTC">
+                <UnusualEntriesList
+                  data={{ ...unusual, reviewed: 15 }}
+                  notes={[]}
+                  slug="acme-us"
+                  canMark
+                  bookCurrency="USD"
+                  unreviewedOnly={false}
+                  onExportCsv={() => {}}
+                />
+              </IntlProvider>
+            </OrgCurrencyProvider>
+          </QueryClientProvider>,
+        );
+        expect(partialUnusualHtml).toContain(locale === 'en' ? 'Export CSV (partial) (3 of 17 shown)' : 'Xuất CSV (một phần) (3 trên 17 mục hiển thị)');
+        assertWcagLabelInName(partialUnusualHtml);
       } finally {
         setActiveLocale(prevLocale);
       }
@@ -1156,12 +1324,12 @@ describe('UI rendering, WCAG 2.5.3, Global/VN parity, fail-closed guard, live CS
       categories: [
         {
           category: 'saas_software',
-          budget: '2000.00',
+          budget: '1000.00',
           actual: '1250.50',
-          remaining: '749.50',
-          percentUsed: '62.5',
-          status: 'ok',
-          source: 'manual',
+          remaining: '-250.50',
+          percentUsed: '125.1',
+          status: 'over',
+          source: 'default_3m_avg',
           defaultBudget: '1000.00',
           accountPrefixes: ['6200'],
         },
@@ -1230,9 +1398,45 @@ describe('UI rendering, WCAG 2.5.3, Global/VN parity, fail-closed guard, live CS
     expect(state.calledEndpoints).toEqual([]);
     expect(html).toContain('data-testid="recurring-drift-summary"');
     expect(html).toContain('data-testid="recurring-drift-t-usd-1"');
+    expect(html).toContain('data-testid="recurring-category-drift-saas_software"');
     expect(html).toContain('$1,250.50');
     expect(html).toContain('Cost drift (+25.1%)');
     expect(html).toContain('+$250.50 vs 3m avg');
+
+    // Fail-closed: mismatched cached org slug ignores stale cached budget & currency
+    state.qc.setQueryData(['org', 'get'], { slug: 'other-tenant', baseCurrency: 'EUR', role: 'owner' });
+    const prevLocale2 = activeLocale();
+    setActiveLocale('en');
+    let failClosedHtml = '';
+    try {
+      failClosedHtml = renderToStaticMarkup(
+        <QueryClientProvider client={state.qc}>
+          <OrgCurrencyProvider currency="VND">
+            <IntlProvider locale="en" messages={catalog('en')} timeZone="UTC">
+              <RecurringExpensesPanel
+                slug="acme-us"
+                month="2026-11"
+                templates={templates}
+                canManage
+                canGenerate
+                isGenerating={false}
+                lastResult={null}
+                generateError={null}
+                onAddTemplate={() => {}}
+                onEditTemplate={() => {}}
+                onToggleActive={() => {}}
+                onRemoveTemplate={() => {}}
+                onGenerateDrafts={() => {}}
+              />
+            </IntlProvider>
+          </OrgCurrencyProvider>
+        </QueryClientProvider>,
+      );
+    } finally {
+      setActiveLocale(prevLocale2);
+    }
+    expect(failClosedHtml).not.toContain('data-testid="recurring-drift-summary"');
+    expect(failClosedHtml).not.toContain('EUR');
   });
 });
 

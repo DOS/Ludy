@@ -276,12 +276,14 @@ export function UnusualEntriesList({
   );
   const hasAnyItems = data.hits.length > 0 || data.reviewedHits.length > 0;
   const hasActiveFilters = activeRuleFilter !== 'all' || activeQuery.trim() !== '' || !activeUnreviewedOnly;
-  const isTruncated = data.moreHits > 0;
+  const omittedReviewed = activeUnreviewedOnly ? 0 : Math.max(0, data.reviewed - data.reviewedHits.length);
+  const isTruncated = data.moreHits > 0 || omittedReviewed > 0;
+  const totalAvailableItems = scopeItems.length + data.moreHits + omittedReviewed;
   const exportLabel = isTruncated ? t('intelligence.exportCsvPartial') : t('intelligence.exportCsv');
   const exportAria = isTruncated
     ? t('intelligence.exportCsvPartialAria', {
         count: String(filteredItems.length),
-        total: String(scopeItems.length),
+        total: String(totalAvailableItems),
       })
     : t('intelligence.exportCsvAria', { count: String(filteredItems.length) });
 
@@ -646,11 +648,14 @@ export function UnusualEntriesCard({
         detailText: (hit) => formatHitDetail(hit, t, f, bookCurrency),
       },
     });
+    const omittedReviewed = unreviewedOnly
+      ? 0
+      : Math.max(0, scopedData.reviewed - scopedData.reviewedHits.length);
     const filename = unusualEntriesCsvFilename({
       orgSlug: slug,
       month: scopedData.month,
       ruleFilter,
-      partial: scopedData.moreHits > 0,
+      partial: scopedData.moreHits > 0 || omittedReviewed > 0,
     });
     if (downloadSpendAnomalyCsv(filename, csv)) {
       setExportedCount(liveItems.length);
@@ -693,18 +698,22 @@ export function UnusualEntriesCard({
       <Card className="mt-3 p-4">
         {/* Always on the page, so a screen reader hears that the read is running, then the month and how many hits it has (again when a hit is marked as reviewed). */}
         <p className="sr-only" role="status" aria-live="polite" data-testid="unusual-entries-live-status">
-          {!orgMatchesSlug
-            ? t('loading')
-            : read.isError
-              ? ''
-              : scopedData
-                ? `${t('month.option', { month: scopedData.month.slice(5), year: scopedData.month.slice(0, 4) })}, ${t('title')}: ${f.number(scopedData.hits.length + scopedData.moreHits)}`
-                : t('loading')}
+          {org.isError && !org.data
+            ? ''
+            : !orgMatchesSlug
+              ? t('loading')
+              : read.isError
+                ? ''
+                : scopedData
+                  ? `${t('month.option', { month: scopedData.month.slice(5), year: scopedData.month.slice(0, 4) })}, ${t('title')}: ${f.number(scopedData.hits.length + scopedData.moreHits)}`
+                  : t('loading')}
         </p>
         <p className="sr-only" role="status" aria-live="polite" data-testid="unusual-entries-export-status">
           {exportedCount !== null ? t('intelligence.exportedCsvStatus', { count: String(exportedCount) }) : ''}
         </p>
-        {orgMatchesSlug && read.isError ? (
+        {org.isError && !org.data ? (
+          <LoadError error={org.error} refetch={org.refetch} isFetching={org.isFetching} />
+        ) : orgMatchesSlug && read.isError ? (
           <LoadError error={read.error} refetch={read.refetch} isFetching={read.isFetching} />
         ) : !scopedData ? (
           <div aria-busy="true" className="accounting-shimmer" data-testid="unusual-entries-skeleton">
