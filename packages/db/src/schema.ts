@@ -1050,6 +1050,9 @@ export type VirtualAccountStatus = (typeof VIRTUAL_ACCOUNT_STATUSES)[number];
 export const PAYMENT_COLLECTION_WEBHOOK_STATUSES = ['received', 'matched', 'unmatched', 'ignored', 'needs_review'] as const;
 export type PaymentCollectionWebhookStatus = (typeof PAYMENT_COLLECTION_WEBHOOK_STATUSES)[number];
 
+export const PAYMENT_COLLECTION_DISPATCH_STATUSES = ['queued', 'ready', 'failed'] as const;
+export type PaymentCollectionDispatchStatus = (typeof PAYMENT_COLLECTION_DISPATCH_STATUSES)[number];
+
 export type PaymentCollectionIntentTable = Refine<
   G.FinancePaymentCollectionIntentTable,
   {
@@ -1058,6 +1061,7 @@ export type PaymentCollectionIntentTable = Refine<
     reference_kind: PaymentCollectionReferenceKind;
     currency: Generated<PaymentCollectionCurrencyDb>;
     status: Generated<PaymentCollectionIntentStatus>;
+    dispatch_status: Generated<PaymentCollectionDispatchStatus>;
   },
   'legal_entity_id'
 >;
@@ -1070,6 +1074,7 @@ export type VirtualAccountAssignmentTable = Refine<
     scope_kind: VirtualAccountScopeKindDb;
     currency: Generated<PaymentCollectionCurrencyDb>;
     status: Generated<VirtualAccountStatus>;
+    dispatch_status: Generated<PaymentCollectionDispatchStatus>;
   },
   'legal_entity_id'
 >;

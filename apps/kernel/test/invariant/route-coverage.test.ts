@@ -332,6 +332,10 @@ const PUBLIC: Record<string, string> = {
     'offline-to-online campaign QR redirect (#12630, Wave H4, graduated from Step 0 #12636): GET only, rate limited per IP, no-store and no-referrer headers, gates via publicPageAllowedOrg (org_app_on(social) + billing entitlement, plus crm entitlement for booking_page targets) -> uniform opaque 404, increments zero-PII daily scan counter via ludy_social.campaign_qr_resolve, and redirects strictly to verified internal org routes (/p/<slug>, /b/<slug>, /-/b/<org>/<slug>) with sanitized utm_source=qr&utm_medium=offline&utm_campaign=<slug> (zero external URLs, zero open redirects)',
   '/api/gift-card/view':
     'public digital gift card and prepaid store credit balance view (#12629, Wave H3, graduated from Step 0 #12638): POST JSON with 43-char 256-bit capability token in body only (never URL), 1 KB body cap, per-IP and per-token-hash rate limits, publicPageAllowed (org_app_on(crm) + billing entitlement) -> uniform opaque 404, Referrer-Policy: no-referrer, Cache-Control: no-store, noindex, and zero cross-org/PII/UUID leakage',
+  '/api/payment-collection/:provider/webhook/:hookKey':
+    'Wave 25-1 (#12908, graduated from Step 0 #12907): Tingee live payment collection signed webhook at per-connection :hookKey address (mirrors /api/bank-feed/:provider/webhook/:hookKey: per-IP rate limit, 16 KB cap, SHA-256 hookKey lookup via API-only definer checking org_app_on(finance) -> opaque 404, zero broker.open in API edge; worker verifies HMAC-SHA512 + +/-5 min replay window and files pending finance.voucher.record proposal)',
+  '/api/payment-collection/:provider/webhook/:orgId':
+    'Wave 25-1 (#12908, graduated from Step 0 #12907): sandbox-only payment collection webhook route (dev/tests only, raw-body HMAC-SHA512 + +/-5 min replay window, per-IP rate limit, 16 KB cap, never opens live org credentials)',
   '/api/payment-disbursement/:provider/webhook/:hookKey':
     'Wave 26-1 (#12946, graduated from Step 0 #12945, docs/plan/tingee-disbursement.md): Tingee supplier batch payout signed webhook at per-connection :hookKey address (per-IP rate limit, 16 KB cap, SHA-256 hookKey lookup via API-only definer checking org_app_on(finance) -> opaque 404, zero broker.open in API edge; worker verifies HMAC-SHA512 + +/-5 min replay window and queues only pending finance.voucher.record proposals)',
 };
@@ -340,10 +344,6 @@ const PUBLIC: Record<string, string> = {
 // here first, in a PR of its own; the PR that adds the route moves it into PUBLIC. A route here may be public and may
 // not exist yet; the stale-list check below skips it, and nothing else does.
 const PENDING: Record<string, string> = {
-  '/api/payment-collection/:provider/webhook/:hookKey':
-    'Wave 25-1 (#12908, Step 0 #12907): Tingee live payment collection signed webhook at per-connection :hookKey address (mirrors /api/bank-feed/:provider/webhook/:hookKey: per-IP rate limit, 16 KB cap, SHA-256 hookKey lookup via API-only definer checking org_app_on(finance) + billing entitlement -> opaque 404, zero broker.open in API edge; worker verifies HMAC-SHA512 + +/-5 min replay window)',
-  '/api/payment-collection/:provider/webhook/:orgId':
-    'Wave 25-1 (#12908, Step 0 #12907): sandbox-only payment collection webhook route (dev/tests only, raw-body HMAC-SHA512 + +/-5 min replay window, per-IP rate limit, 16 KB cap, never opens live org credentials)',
   '/p/:slug/restock-waitlist':
     'public landing page "tell me when it is back" waitlist form for a sold-out mini-catalog item (#12849, Wave I5, Step 0): POST only, validates slug before per-IP/per-slug rate limits and body cap, checks honeypot, optional Turnstile when configured, required PDPL consent, and dual-module publicPageAllowed + landingPageCheckoutAllowed (org_app_on(social) + org_app_on(crm) + billing entitlement for both) -> uniform opaque 404, stores one waitlist row via ludy_social.landing_page_restock_waitlist_join, and answers the same body for a new and an already waiting contact (no PII, UUID or membership disclosure) with Cache-Control: no-store and Referrer-Policy: no-referrer',
 };
@@ -377,6 +377,8 @@ function app(authenticate: HttpDeps['authenticate']) {
     bankFeedWebhooks: { bank_sandbox: { id: 'bank_sandbox', hosts: [], verifyWebhook: () => [] } } as unknown as NonNullable<HttpDeps['bankFeedWebhooks']>,
     bankFeedHooks: { bank_tingee: { id: 'bank_tingee', hosts: [], hookTimestampFresh: () => true, verifyHook: () => 'ok' } } as unknown as NonNullable<HttpDeps['bankFeedHooks']>,
     disbursementHooks: { disbursement_tingee: { id: 'disbursement_tingee', hosts: [], isTimestampFresh: () => true, verifyWebhook: () => ({ ok: false, reason: 'signature' }) } } as unknown as NonNullable<HttpDeps['disbursementHooks']>,
+    paymentCollectionLiveHooks: { tingee: { id: 'tingee', hosts: [], isTimestampFresh: () => true, verifyWebhook: () => ({ ok: false, reason: 'malformed' }) } } as unknown as NonNullable<HttpDeps['paymentCollectionLiveHooks']>,
+    paymentCollectionHooks: { sandbox: { provider: { id: 'sandbox', hosts: [], isTimestampFresh: () => true, verifyWebhook: () => ({ ok: false, reason: 'malformed' }) }, resolveSecret: async () => null } } as unknown as NonNullable<HttpDeps['paymentCollectionHooks']>,
     // A marketplace that takes signed pushes, so its route is registered and listed (#4346).
     // And Ludy's own partner app for it (#5491), so the app-level route without a hook key is registered and listed too.
     marketplacePush: { adapters: ['shopee'], apps: { shopee: { publicField: 'partnerId', publicId: '1000012', fill: { partnerId: '1000012', partnerKey: 'route-coverage-partner-key' } } } },

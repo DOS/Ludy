@@ -55,11 +55,13 @@ export const NOT_EXPORTED: Readonly<Record<string, string>> = {
   'ludy_projects.project_calendar_feed': "a member's project ICS calendar feed token (hash): a credential, private to its member (#9409)",
   'ludy_crm.party_attention_seen': "private to its member: a member's own seen marks on contact attention items (#4993)",
   'ludy_finance.bank_feed_hook': "a bank feed connection's webhook hook key (hash): a credential, definer-only",
+  'ludy_finance.payment_collection_hook': "a payment collection connection's webhook hook key (hash): a credential, definer-only (#12908)",
   'ludy_finance.marketplace_hook': "a marketplace connection's push hook key (hash): a credential, definer-only",
   'ludy_finance.marketplace_hook_notice': "a raw marketplace push waiting for the worker (treated as personal data), deleted when the worker claims it and, when older than ten minutes, by the next claim or the nightly sweep: machinery, definer-only",
   'ludy_finance.bank_feed_webhook_notice': "a signed provider notice waiting for the worker (a raw body: personal data), deleted when the worker claims it and, when older than ten minutes, by the next claim or the nightly sweep: machinery, definer-only",
   'ludy_finance.disbursement_webhook_hook': "a disbursement connection's webhook hook key (hash): a credential, definer-only (#12946)",
   'ludy_finance.disbursement_webhook_notice': "a transient signed disbursement webhook notice waiting for worker verification, deleted on claim and by 10-minute sweep: machinery, definer-only (#12946)",
+  'ludy_finance.payment_collection_webhook_notice': "a signed payment collection provider notice waiting for the worker (a raw body: personal data), deleted when the worker claims it and, when older than ten minutes, by the next claim or the nightly sweep: machinery, definer-only (#12908)",
   // Credentials: sealed or hashed, useless outside this deployment.
   'ludy_ads.ad_token_seal': 'sealed ad platform tokens: a credential',
   'ludy_crm.enrichment_connector_secret': 'sealed CRM BYO enrichment connector keys (envelope): definer-only credentials (#9548)',

@@ -81,28 +81,8 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
   // #12630 (Wave H4, graduated from Step 0 #12636): ludy_social.campaign_qr_resolve(text,boolean,boolean) graduated to CHECKED below.
   // #12631 (Wave H5, graduated from Step 0 #12635): ludy_crm.order_return_claim_submit and customer_portal_return_claim_submit graduated to CHECKED below.
   // #12629 (Wave H3, graduated from Step 0 #12638): ludy_crm.gift_card_link_view graduated to CHECKED below.
-  {
-    fn: 'ludy_finance.payment_collection_hook_lookup(text,text)',
-    app: 'finance',
-    mode: 'direct',
-    entitlement: 'worker_gate',
-    callerFile: 'payment-collection-webhook.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#12908 (Wave 25-1 Step 0b: Tingee live payment collection webhook hookKey lookup definer)',
-    expires: '2027-06-30',
-  },
-  {
-    fn: 'ludy_finance.payment_collection_hook_put_notice(uuid,text,text,text,text,text)',
-    app: 'finance',
-    mode: 'direct',
-    entitlement: 'worker_gate',
-    callerFile: 'payment-collection-webhook.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#12908 (Wave 25-1 Step 0b: Tingee live payment collection webhook notice parking definer)',
-    expires: '2027-06-30',
-  },
+  // #12908 (Wave 25-1, graduated from Step 0b #12942): ludy_finance.payment_collection_hook_lookup and payment_collection_hook_put_notice graduated to CHECKED below.
+  // #12946 (Wave 26-1, graduated from Step 0 #12945): ludy_finance.disbursement_hook_lookup and disbursement_hook_put_notice graduated to CHECKED below.
   // #12849 (Wave I5, Step 0): the body must ask org_app_on for both social (checked here) and crm (the table is a CRM table), as landing_page_checkout does.
   {
     fn: 'ludy_social.landing_page_restock_waitlist_join(text,jsonb)',
@@ -152,21 +132,6 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
     'ludy_messenger.can_bootstrap_channel_creator(uuid,uuid)',
     'transaction-scoped sealed-context RLS helper allowing a brand-new private/DM channel creator to insert their initial owner membership in the creating transaction only (#9580)',
     { reason: '#9580 (Phase 2A Ludy Messenger core RLS helper, Step 1 PR #9585 pending)', expires: '2027-06-30' },
-  ],
-  [
-    'ludy_finance.payment_collection_hook_set(uuid,text)',
-    'sealed-context definer (requires ctx_org_id/ctx_user_id and owner/admin role); only reachable after Runtime enforces MODULE_OFF and entitlement (#12908)',
-    { reason: '#12908 (Wave 25-1 Step 0b: Tingee live payment collection hook key create/rotate definer)', expires: '2027-06-30' },
-  ],
-  [
-    'ludy_finance.payment_collection_hook_status(uuid)',
-    'sealed-context definer (requires ctx_org_id/ctx_user_id and owner/admin role); only reachable after Runtime enforces MODULE_OFF and entitlement (#12908)',
-    { reason: '#12908 (Wave 25-1 Step 0b: Tingee live payment collection hook status definer)', expires: '2027-06-30' },
-  ],
-  [
-    'ludy_finance.personal_data_erase_payment_collection_notice(text,text)',
-    'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off (#12908)',
-    { reason: '#12908 (Wave 25-1 Step 0b: Tingee live payment collection notice PDPL erasure definer)', expires: '2027-06-30' },
   ],
   [
     'ludy_messenger.can_manage_channel_members(uuid,uuid)',
@@ -280,6 +245,8 @@ const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_finance.disbursement_hook_lookup(text,text)', app: 'finance', mode: 'direct', entitlement: 'worker_gate', callerFile: 'payment-disbursement-webhook.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_finance.disbursement_hook_put_notice(uuid,text,text,text,text,text)', app: 'finance', mode: 'direct', entitlement: 'worker_gate', callerFile: 'payment-disbursement-webhook.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_finance.bank_feed_hook_put_notice(uuid,text,text,text,text,text)', app: 'finance', mode: 'direct', entitlement: 'worker_gate', callerFile: 'bank-feed-hook.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_finance.payment_collection_hook_lookup(text,text)', app: 'finance', mode: 'direct', entitlement: 'worker_gate', callerFile: 'payment-collection-webhook.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_finance.payment_collection_hook_put_notice(uuid,text,text,text,text,text)', app: 'finance', mode: 'direct', entitlement: 'worker_gate', callerFile: 'payment-collection-webhook.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_finance.bank_feed_hook_claim(integer)', app: 'finance', mode: 'direct', entitlement: 'worker_gate', callerFile: 'bank-feed-hook.ts', secdef: true, appExecutable: false },
   { fn: 'ludy_finance.marketplace_hook_lookup(text,text)', app: 'finance', mode: 'direct', entitlement: 'worker_gate', callerFile: 'marketplace-push-hook.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_finance.marketplace_hook_put_notice(uuid,text,text,text,bytea,text)', app: 'finance', mode: 'direct', entitlement: 'worker_gate', callerFile: 'marketplace-push-hook.ts', secdef: true, appExecutable: true },
@@ -504,10 +471,13 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_finance.marketplace_hook_status(uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_finance.misa_amis_callback_enqueue(text,uuid[],integer[],boolean[],text[],text[])', 'orgless webhook pending-buffer enqueue (stores no org data; worker claim/sweep gates on org_app_on and runtime.appOn)'],
   ['ludy_finance.misa_asp_callback_enqueue(text,uuid[],integer[],boolean[],text[],text[])', 'orgless webhook pending-buffer enqueue (stores no org data; worker claim/sweep gates on org_app_on and runtime.appOn)'],
+  ['ludy_finance.payment_collection_hook_set(uuid,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id and owner/admin role); only reachable after Runtime enforces MODULE_OFF and entitlement (#12908)'],
+  ['ludy_finance.payment_collection_hook_status(uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id and owner/admin role); only reachable after Runtime enforces MODULE_OFF and entitlement (#12908)'],
   ['ludy_finance.period_lock_share(uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_finance.personal_data_clear_misa_amis_push_reason(text,text)', 'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off'],
   ['ludy_finance.personal_data_erase_bank_feed_notice(text,text)', 'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off'],
   ['ludy_finance.personal_data_erase_marketplace_hook_notice(text,text)', 'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off'],
+  ['ludy_finance.personal_data_erase_payment_collection_notice(text,text)', 'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off (#12908)'],
   ['ludy_finance.post_journal_entry(date,text,text,uuid,jsonb)', 'ludy_tenant helper delegating to sealed-context overload; executes only inside Runtime-gated commands/queries'],
   ['ludy_finance.post_journal_entry(date,text,text,uuid,jsonb,uuid)', 'ludy_tenant helper delegating to sealed-context overload; executes only inside Runtime-gated commands/queries'],
   ['ludy_finance.post_journal_entry(date,text,text,uuid,jsonb,uuid,integer)', 'ludy_tenant helper delegating to sealed-context overload; executes only inside Runtime-gated commands/queries'],

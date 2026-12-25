@@ -46,7 +46,12 @@ import {
   zCreatePaymentCollectionIntentInput,
   zListPaymentCollectionIntentsInput,
   zListVirtualAccountsInput,
+  zPaymentCollectionHookCreated,
+  zPaymentCollectionHookInput,
+  zPaymentCollectionHookStatus,
   zPaymentCollectionIntentView,
+  zRequestLivePaymentLinkInput,
+  zRequestLiveVirtualAccountInput,
   zVirtualAccountAssignmentView,
 } from './payment-collection.ts';
 import {
@@ -1045,11 +1050,15 @@ export const financeContractParts = {
   },
   paymentCollection: {
     createIntent: oc.input(zCreatePaymentCollectionIntentInput).output(zPaymentCollectionIntentView),
+    requestLiveLink: oc.input(zRequestLivePaymentLinkInput).output(zPaymentCollectionIntentView),
     cancelIntent: oc.input(zCancelPaymentCollectionIntentInput).output(zPaymentCollectionIntentView),
     listIntents: oc.input(zListPaymentCollectionIntentsInput.optional()).output(z.array(zPaymentCollectionIntentView)),
     assignVa: oc.input(zAssignVirtualAccountInput).output(zVirtualAccountAssignmentView),
+    requestLiveVa: oc.input(zRequestLiveVirtualAccountInput).output(zVirtualAccountAssignmentView),
     closeVa: oc.input(zCloseVirtualAccountInput).output(zVirtualAccountAssignmentView),
     listVas: oc.input(zListVirtualAccountsInput.optional()).output(z.array(zVirtualAccountAssignmentView)),
+    hookStatus: oc.input(zPaymentCollectionHookInput).output(zPaymentCollectionHookStatus),
+    rotateHook: oc.input(zPaymentCollectionHookInput).output(zPaymentCollectionHookCreated),
   },
   paymentReminders: {
     list: oc.input(z.object({ legalEntityId: zId.optional(), stage: zReminderStage.optional() }).optional()).output(zPaymentReminderList),

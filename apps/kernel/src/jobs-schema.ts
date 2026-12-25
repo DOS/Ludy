@@ -145,6 +145,8 @@ export const QUEUES = {
   // Created by the supplier disbursement migration (20270609100000): isolated Tingee Chi ho dispatch and status reconciliation (Wave 26-1, #12946).
   financeDisbursementDispatch: 'finance-disbursement-dispatch',
   financeDisbursementReconcile: 'finance-disbursement-reconcile',
+  // Created by the Tingee live payment collection migration (20270608160000, #12908): worker-only Tingee link/VA create & close dispatch (ADR-0025).
+  paymentCollectionDispatch: 'finance-payment-collection-dispatch',
   // Created by the e-invoice job migration (crove_finance_einvoice_job): one draft's issue, status question or evidence step (#2502).
   einvoiceIssue: 'finance-einvoice-issue',
   // Created by the marketplace poll migration (crove_finance_marketplace_poll): one marketplace connection's pull of orders (#2519).
@@ -384,6 +386,8 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   // Isolated supplier batch payout ("Chi ho") dispatch and read-only status reconciliation (Wave 26-1, #12946): offline sandbox reaches nothing; live Tingee reaches open-api.tingee.vn / uat-open-api.tingee.vn only.
   [QUEUES.financeDisbursementDispatch]: ['provider:payment_disbursement'],
   [QUEUES.financeDisbursementReconcile]: ['provider:payment_disbursement'],
+  // The payment collection hosted adapters (channels.paymentCollectionHosted, Tingee #12908): calls only inbound collection endpoints (create-link, va/create, va/close) through a host-bound allowlisted fetch.
+  [QUEUES.paymentCollectionDispatch]: ['provider:payment_collection'],
   // The e-invoice provider adapters (channels.einvoiceProviders, @ludy/einvoice): the offline sandbox reaches nothing, a real adapter (#2503) the hosts it declares, each through its
   // own host-bound fetch. The signed XML then goes through the ordinary intake (kernel.file.ingest), whose extraction job declares its own egress.
   [QUEUES.einvoiceIssue]: ['provider:einvoice'],
