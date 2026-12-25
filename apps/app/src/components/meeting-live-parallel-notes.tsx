@@ -29,6 +29,7 @@ import {
   resolveActiveStructureLabel,
   resolveLiveParallelNotesLocale,
   resolveTargetHeadings,
+  rollbackLiveRecordingTemplateState,
   setLiveRecordingTemplateState,
   type AutoSaveStatusKind,
   type LiveSwitcherSelection,
@@ -91,15 +92,28 @@ export function useLiveTemplatePlaybookSync({
   const copy = getLiveParallelNotesCopy(locale);
 
   const storageKey = useMemo(() => buildMeetingPlaybooksStorageKey(orgSlug, userId), [orgSlug, userId]);
-  const [trackedStorageKey, setTrackedStorageKey] = useState<string | null>(storageKey);
+  const refreshKey = `${storageKey ?? ''}:${meetingId ?? ''}:${selectedPlaybookId}`;
+  const [trackedRefreshKey, setTrackedRefreshKey] = useState<string>(refreshKey);
   const [customPlaybooks, setCustomPlaybooks] = useState<readonly MeetingPlaybook[]>(() =>
     storageKey !== null ? readCustomMeetingPlaybooks(orgSlug, userId) : [],
   );
 
-  if (trackedStorageKey !== storageKey) {
-    setTrackedStorageKey(storageKey);
+  if (trackedRefreshKey !== refreshKey) {
+    setTrackedRefreshKey(refreshKey);
     setCustomPlaybooks(storageKey !== null ? readCustomMeetingPlaybooks(orgSlug, userId) : []);
   }
+
+  useEffect(() => {
+    if (storageKey === null || typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== null && event.key !== storageKey) return;
+      setCustomPlaybooks(readCustomMeetingPlaybooks(orgSlug, userId));
+    };
+    window.addEventListener('storage', onStorage);
+    return () => {
+      window.removeEventListener('storage', onStorage);
+    };
+  }, [orgSlug, storageKey, userId]);
 
   const scopeKey = `${orgSlug}:${userId ?? ''}:${meetingId ?? ''}`;
   const mountedRef = useRef(true);
@@ -194,10 +208,11 @@ export function useLiveTemplatePlaybookSync({
 
     const requestScope = scopeKey;
     const requestOrgSlug = orgSlug;
+    const requestUserId = userId;
     const requestMeetingId = meetingId;
     const requestEpoch = scopeEpochRef.current;
     const requestCacheEpoch = getCacheEpoch(queryClient);
-    const previousLivePlaybook = getLiveRecordingPlaybookState(orgSlug, userId, requestMeetingId);
+    const previousLivePlaybook = getLiveRecordingPlaybookState(requestOrgSlug, requestUserId, requestMeetingId);
     const previousCues =
       previousLivePlaybook?.playbookId === previous.selectedPlaybookId && previousLivePlaybook.tickedCues.size > 0
         ? new Set(previousLivePlaybook.tickedCues)
@@ -220,10 +235,15 @@ export function useLiveTemplatePlaybookSync({
       selectedPlaybookId: nextPlaybookId,
       tickedCues: emptyCues,
     });
-    setLiveRecordingTemplateState(orgSlug, userId, requestMeetingId, nextTemplate);
+    const optimisticToken = setLiveRecordingTemplateState(
+      requestOrgSlug,
+      requestUserId,
+      requestMeetingId,
+      nextTemplate,
+    );
     setLiveRecordingPlaybookState(
-      orgSlug,
-      userId,
+      requestOrgSlug,
+      requestUserId,
       requestMeetingId,
       nextPlaybookId === '' ? null : { playbookId: nextPlaybookId, tickedCues: emptyCues },
     );
@@ -244,6 +264,31 @@ export function useLiveTemplatePlaybookSync({
         }
         setSwitchStatus(copy.switcherSwitched(nextLabel));
       } catch (err) {
+        // Always roll back module-level persistence if this request's optimistic write is still active and
+        // the session cache epoch has not changed, even if the user navigated away before the request failed.
+        if (getCacheEpoch(queryClient) === requestCacheEpoch) {
+          const rolledBack = rollbackLiveRecordingTemplateState(
+            requestOrgSlug,
+            requestUserId,
+            requestMeetingId,
+            optimisticToken,
+            previous.summaryTemplate,
+          );
+          if (rolledBack) {
+            const currentStoredPlaybookId =
+              getLiveRecordingPlaybookState(requestOrgSlug, requestUserId, requestMeetingId)?.playbookId ?? '';
+            if (currentStoredPlaybookId === nextPlaybookId) {
+              setLiveRecordingPlaybookState(
+                requestOrgSlug,
+                requestUserId,
+                requestMeetingId,
+                previous.selectedPlaybookId === ''
+                  ? null
+                  : { playbookId: previous.selectedPlaybookId, tickedCues: previousCues },
+              );
+            }
+          }
+        }
         if (!mountedRef.current || activeScopeRef.current !== requestScope || scopeEpochRef.current !== requestEpoch) {
           return;
         }
@@ -252,15 +297,6 @@ export function useLiveTemplatePlaybookSync({
           selectedPlaybookId: previous.selectedPlaybookId,
           tickedCues: previousCues,
         });
-        setLiveRecordingTemplateState(orgSlug, userId, requestMeetingId, previous.summaryTemplate);
-        setLiveRecordingPlaybookState(
-          orgSlug,
-          userId,
-          requestMeetingId,
-          previous.selectedPlaybookId === ''
-            ? null
-            : { playbookId: previous.selectedPlaybookId, tickedCues: previousCues },
-        );
         setSwitchStatus('');
         setSwitchError(`${copy.switcherFailedPrefix} ${errorMessage(err)}`);
       } finally {
@@ -297,7 +333,12 @@ export function useLiveTemplatePlaybookSync({
       setSwitchStatus('');
       return;
     }
-    const found = allPlaybooks.find((pb) => pb.id === nextPlaybookId) ?? null;
+    let found = allPlaybooks.find((pb) => pb.id === nextPlaybookId) ?? null;
+    if (found === null && storageKey !== null) {
+      const freshCustom = readCustomMeetingPlaybooks(orgSlug, userId);
+      setCustomPlaybooks(freshCustom);
+      found = freshCustom.find((pb) => pb.id === nextPlaybookId) ?? null;
+    }
     if (found === null) return;
     runSwitch({
       kind: 'playbook',

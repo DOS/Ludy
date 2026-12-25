@@ -805,5 +805,136 @@ describe('MeetingRecordPage live parallel notes & template/playbook switcher (#1
       'stale pill after Stop flush NOTES_STALE',
     );
     expect(container.querySelector('[data-testid="scratchpad-reload-latest"]')).not.toBeNull();
+
+    // 4. Reload, fail save on a dirty edit, revert text back to saved body, then click Retry -> clears error cleanly.
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="scratchpad-reload-latest"]'));
+    });
+    await waitUntil(
+      () => container.querySelector('[data-testid="scratchpad-reload-latest"]') === null,
+      'stale cleared after reload',
+    );
+    mode = 'fail-net';
+    const savedBeforeEdit = area.value;
+    await act(async () => {
+      typeTextarea(area, `${savedBeforeEdit}\nDòng thử lỗi`);
+    });
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="scratchpad-save"]'));
+    });
+    await waitUntil(
+      () => container.querySelector('[data-testid="scratchpad-autosave-status"]')?.getAttribute('data-status') === 'error',
+      'error pill after manual save fail before revert',
+    );
+    await act(async () => {
+      typeTextarea(area, savedBeforeEdit);
+    });
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="scratchpad-autosave-retry"]'));
+    });
+    await waitUntil(
+      () => container.querySelector('[data-testid="scratchpad-autosave-status"]')?.getAttribute('data-status') !== 'error',
+      'retry clears error after reverting text to saved body',
+    );
+  });
+
+  it('handles recording-end reset, pre-record custom playbook creation, repeated Heading clicks without caret jump, and unmount-then-reject rollback', async () => {
+    // 1. Pre-record Studio creates a custom playbook while idle -> starting recording exposes it in switcher & checklist.
+    testState.phase = 'idle';
+    testState.meetingId = null;
+    const { container, rerender } = await mount(<MeetingRecordPage />, 'vi');
+
+    const created = saveCustomMeetingPlaybook({
+      orgSlug: 'acme',
+      userId: 'user-1',
+      title: 'Họp triển khai ERP',
+      baseTemplate: 'customer',
+      cues: ['Chốt phạm vi', 'Chốt tiến độ'],
+      headings: ['Phạm vi triển khai', 'Mốc bàn giao'],
+    });
+    expect(created.ok).toBe(true);
+    const createdId = created.ok ? created.playbook.id : '';
+
+    testState.phase = 'recording';
+    testState.meetingId = MEETING_ID_A;
+    await rerender(<MeetingRecordPage />, 'vi');
+    await waitUntil(
+      () =>
+        container
+          .querySelector('[data-testid="scratchpad-template-switcher"]')
+          ?.textContent.includes('Playbook riêng: Họp triển khai ERP') === true,
+      'newly created custom playbook visible after recording starts',
+    );
+
+    const checklistSelect = container.querySelector('[data-testid="record-live-playbook-select"]')!;
+    await act(async () => {
+      selectValue(checklistSelect, createdId);
+      await Promise.resolve();
+    });
+    expect(testState.setTemplateCalls).toEqual([{ meetingId: MEETING_ID_A, summaryTemplate: 'customer' }]);
+    expect(container.querySelector('[data-testid="scratchpad-template-switcher"]')?.value).toBe(`playbook:${createdId}`);
+
+    // 2. Recording ends (e.g. upload failure returns to idle), then next recording starts -> both template & playbook reset consistently.
+    testState.phase = 'idle';
+    testState.meetingId = null;
+    await rerender(<MeetingRecordPage />, 'vi');
+
+    testState.phase = 'recording';
+    testState.meetingId = MEETING_ID_B;
+    await rerender(<MeetingRecordPage />, 'vi');
+    await waitUntil(
+      () => container.querySelector('[data-testid="scratchpad-template-switcher"]') !== null,
+      'second recording mounted',
+    );
+    expect(container.querySelector('[data-testid="scratchpad-template-switcher"]')?.value).toBe('template:general');
+    expect(container.querySelector('[data-testid="record-live-playbook-select"]')?.value).toBe('');
+
+    // 3. Repeated Heading click on empty "## " does not leave a stale pendingCursorRef that jumps caret on next keystroke.
+    const area = container.querySelector('[data-testid="scratchpad-textarea"]')!;
+    const setSelectionRangeSpy = vi.fn();
+    Object.assign(area, { selectionStart: 0, selectionEnd: 0, setSelectionRange: setSelectionRangeSpy });
+    const headingBtn = container.querySelector('[data-testid="scratchpad-format-heading"]')!;
+    await act(async () => {
+      clickNode(headingBtn);
+    });
+    expect(area.value).toBe('## ');
+    Object.assign(area, { selectionStart: 3, selectionEnd: 3 });
+    setSelectionRangeSpy.mockClear();
+    await act(async () => {
+      clickNode(headingBtn);
+    });
+    expect(area.value).toBe('## ');
+    expect(setSelectionRangeSpy).toHaveBeenCalledWith(3, 3);
+    setSelectionRangeSpy.mockClear();
+    await act(async () => {
+      typeTextarea(area, '## A');
+    });
+    expect(setSelectionRangeSpy).not.toHaveBeenCalled();
+
+    // 4. Unmount while setTemplate is in flight, then reject -> remount hydrates rolled-back 'general' template.
+    let rejectInFlight: ((err: Error) => void) | null = null;
+    testState.setTemplateHandler = async () =>
+      new Promise((_resolve, reject) => {
+        rejectInFlight = reject;
+      });
+    const switcher = container.querySelector('[data-testid="scratchpad-template-switcher"]')!;
+    await act(async () => {
+      selectValue(switcher, 'template:supplier');
+    });
+    expect(rejectInFlight).not.toBeNull();
+    await domHarness.teardownScopedDom();
+    await act(async () => {
+      rejectInFlight?.(new Error('Failed after unmount'));
+      await Promise.resolve();
+    });
+
+    const remounted = await mount(<MeetingRecordPage />, 'vi');
+    await waitUntil(
+      () => remounted.container.querySelector('[data-testid="scratchpad-template-switcher"]') !== null,
+      'remounted after failed in-flight switch',
+    );
+    expect(remounted.container.querySelector('[data-testid="scratchpad-template-switcher"]')?.value).toBe(
+      'template:general',
+    );
   });
 });

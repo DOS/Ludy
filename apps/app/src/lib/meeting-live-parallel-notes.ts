@@ -606,8 +606,10 @@ export function applyLiveMarkerAppendedEvent(params: {
 interface LiveRecordingTemplateEntry {
   readonly scopeKey: string;
   readonly template: BuiltInSummaryTemplate;
+  readonly token: number;
 }
 
+let liveRecordingTemplateSeq = 0;
 let liveRecordingTemplateEntry: LiveRecordingTemplateEntry | null = null;
 
 function buildLiveRecordingTemplateScopeKey(
@@ -637,14 +639,19 @@ export function getLiveRecordingTemplateState(
   return liveRecordingTemplateEntry.template;
 }
 
-/** Saves or clears in-memory live recording template state for `(orgSlug, userId, meetingId)`. */
+/**
+ * Saves or clears in-memory live recording template state for `(orgSlug, userId, meetingId)`.
+ * Returns a monotonic write token that callers can pass to `rollbackLiveRecordingTemplateState`
+ * so an unmounted/late failed request only rolls back its own optimistic write.
+ */
 export function setLiveRecordingTemplateState(
   orgSlug: unknown,
   userId: unknown,
   meetingId: unknown,
   template: BuiltInSummaryTemplate | null,
-): void {
+): number {
   const key = buildLiveRecordingTemplateScopeKey(orgSlug, userId, meetingId);
+  const token = ++liveRecordingTemplateSeq;
   if (
     key === null ||
     template === null ||
@@ -653,16 +660,43 @@ export function setLiveRecordingTemplateState(
     if (key === null || liveRecordingTemplateEntry?.scopeKey === key) {
       liveRecordingTemplateEntry = null;
     }
-    return;
+    return token;
   }
   liveRecordingTemplateEntry = {
     scopeKey: key,
     template,
+    token,
   };
+  return token;
+}
+
+/**
+ * Rolls back an optimistic live template write only if the module-level entry for `(orgSlug, userId, meetingId)`
+ * still holds `expectedToken` (preventing ABA overwrites or post-sign-out resurrection).
+ */
+export function rollbackLiveRecordingTemplateState(
+  orgSlug: unknown,
+  userId: unknown,
+  meetingId: unknown,
+  expectedToken: number,
+  previousTemplate: BuiltInSummaryTemplate | null,
+): boolean {
+  const key = buildLiveRecordingTemplateScopeKey(orgSlug, userId, meetingId);
+  if (
+    key === null ||
+    liveRecordingTemplateEntry === null ||
+    liveRecordingTemplateEntry.scopeKey !== key ||
+    liveRecordingTemplateEntry.token !== expectedToken
+  ) {
+    return false;
+  }
+  setLiveRecordingTemplateState(orgSlug, userId, meetingId, previousTemplate);
+  return true;
 }
 
 /** Clears the in-memory live recording template state (called on meeting change, org switch, and sign-out). */
 export function clearLiveRecordingTemplateState(): void {
+  liveRecordingTemplateSeq += 1;
   liveRecordingTemplateEntry = null;
 }
 

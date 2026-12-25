@@ -18,6 +18,7 @@ import {
   resolveActiveStructureLabel,
   resolveAutoSaveStatus,
   resolveTargetHeadings,
+  rollbackLiveRecordingTemplateState,
   sanitizeLiveNoteHeading,
   sanitizeLiveNoteLine,
   setLiveRecordingTemplateState,
@@ -356,7 +357,19 @@ describe('auto-save status state machine and 4H-1 live marker event interop (#12
     setLiveRecordingTemplateState('acme', 'user-1', 'm-1', 'general');
     expect(getLiveRecordingTemplateState('acme', 'user-1', 'm-1')).toBe('general');
 
+    // Token-guarded rollback restores previous template only when no newer write or sign-out intervened.
+    const tok1 = setLiveRecordingTemplateState('acme', 'user-1', 'm-1', 'supplier');
+    expect(rollbackLiveRecordingTemplateState('acme', 'user-1', 'm-1', tok1, 'general')).toBe(true);
+    expect(getLiveRecordingTemplateState('acme', 'user-1', 'm-1')).toBe('general');
+
+    const tok2 = setLiveRecordingTemplateState('acme', 'user-1', 'm-1', 'customer');
+    setLiveRecordingTemplateState('acme', 'user-1', 'm-1', 'briefing');
+    expect(rollbackLiveRecordingTemplateState('acme', 'user-1', 'm-1', tok2, 'general')).toBe(false);
+    expect(getLiveRecordingTemplateState('acme', 'user-1', 'm-1')).toBe('briefing');
+
+    const tok3 = setLiveRecordingTemplateState('acme', 'user-1', 'm-1', 'supplier');
     clearLiveRecordingTemplateState();
+    expect(rollbackLiveRecordingTemplateState('acme', 'user-1', 'm-1', tok3, 'briefing')).toBe(false);
     expect(getLiveRecordingTemplateState('acme', 'user-1', 'm-1')).toBeNull();
   });
 

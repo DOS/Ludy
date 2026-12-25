@@ -630,6 +630,12 @@ function LiveScratchpad({
       el?.focus?.();
       return;
     }
+    if (res.text === text) {
+      pendingCursorRef.current = null;
+      el?.focus?.();
+      el?.setSelectionRange?.(res.cursor, res.cursor);
+      return;
+    }
     setLimitError(null);
     setInsertAnnouncement(null);
     setSavedNotice(false);
@@ -741,7 +747,14 @@ function LiveScratchpad({
           <MeetingLiveAutoSaveStatus
             status={autoSaveStatus}
             lastSavedAt={effectiveLastSavedAt}
-            onRetry={() => triggerSave()}
+            onRetry={() => {
+              if (!latestRef.current.dirty && !latestRef.current.stale) {
+                setFlushError(null);
+                save.reset();
+                return;
+              }
+              triggerSave();
+            }}
           />
         </div>
         <CardDescription className="text-xs text-muted-foreground">
@@ -775,6 +788,7 @@ function LiveScratchpad({
             composingRef.current = false;
           }}
           onChange={(e) => {
+            pendingCursorRef.current = null;
             // The autosave below sends the text as typed, so the typed length has to fit too, not only the cleaned one.
             if (!withinNotesLimit(e.target.value) || countCodePoints(e.target.value) > NOTES_BODY_MAX) {
               setLimitError(t('record.scratchpad.limitReached', { max: String(NOTES_BODY_MAX) }));
@@ -1173,6 +1187,7 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
           setTickedPlaybookCues(stored?.tickedCues ?? new Set());
         } else {
           setSummaryTemplate('general');
+          setSelectedPlaybookId('');
           setTickedPlaybookCues(new Set());
         }
         return;
