@@ -4716,6 +4716,7 @@ export const emailCampaignWorkspaceSummary = defineQuery({
               'c.status',
               'c.scheduled_at',
               'c.sent_at',
+              'c.updated_at',
               'c.utm_enabled',
               'c.utm_campaign',
               'c.total_recipients',
@@ -4740,7 +4741,9 @@ export const emailCampaignWorkspaceSummary = defineQuery({
       rows: ReadonlyArray<{
         id: string;
         status: string;
+        scheduled_at: Date | null;
         sent_at: Date | null;
+        updated_at: Date;
         total_recipients: number;
         open_count: number;
       }>,
@@ -4754,8 +4757,11 @@ export const emailCampaignWorkspaceSummary = defineQuery({
         // Only count sent/sending campaigns in ROI totals (never unsent drafts/scheduled/cancelled).
         if (r.status !== 'sent' && r.status !== 'sending') continue;
         if (windowStartMs !== null && windowEndMs !== null) {
-          if (!r.sent_at) continue;
-          const ts = r.sent_at.getTime();
+          // For in-flight `sending` campaigns where `sent_at` is not stamped yet, fall back to
+          // `scheduled_at` or `updated_at` so active sends are included in the ROI window.
+          const effectiveDate = r.sent_at ?? (r.status === 'sending' ? (r.scheduled_at ?? r.updated_at) : null);
+          if (!effectiveDate) continue;
+          const ts = effectiveDate.getTime();
           if (ts < windowStartMs || ts > windowEndMs) continue;
         }
         recipients += r.total_recipients;

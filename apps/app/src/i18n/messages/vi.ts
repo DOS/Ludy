@@ -63131,6 +63131,7 @@ export const vi = {
       campaign: {
         ai_status: 'Kiểm tra trạng thái AI và giọng thương hiệu cho chiến dịch đa kênh',
         archive: 'Lưu trữ hoặc khôi phục chiến dịch đa kênh',
+        assert_kit_capacity: 'Kiểm tra giới hạn tài sản trước khi lưu bộ bản nháp chiến dịch',
         asset_options: 'Xem danh sách tài sản đa kênh khả dụng để gắn vào chiến dịch',
         create: 'Tạo chiến dịch đa kênh mới',
         get: 'Xem chi tiết chiến dịch đa kênh, danh sách rà soát và bảng ROI hợp nhất',

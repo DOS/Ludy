@@ -8787,9 +8787,11 @@ export function createRpcHandler(
               (willCreatePosts ? input.kit.socialPosts.length : 0) +
               (willCreateEmail ? 1 : 0);
             if (plannedItemCount > 0) {
-              // Reserve capacity once per requestId so an over-capacity request writes nothing,
-              // while an idempotent retry of a partially completed request near the 100-item limit
-              // replays this reservation instead of double-counting already-linked items.
+              // Run an idempotent upfront capacity pre-check once per requestId so an over-capacity
+              // request fails fast with zero drafts written, while a retry of the same requestId near
+              // the 100-item limit replays this check instead of double-counting already-linked items.
+              // (This does not hold a cross-request lock; each link_item still enforces the 100-item
+              // cap under a row lock, and any concurrent cap hit is reported cleanly in skippedReasons.)
               const capHash = hashPayload({
                 campaignId: campaign.id,
                 reqScope,
@@ -8872,7 +8874,15 @@ export function createRpcHandler(
                       { actor, orgId, idempotencyKey: `campaign-kit:${campaign.id}:${lpHash}:lp-link:${createdPage.id}` },
                     );
                   } catch (error: unknown) {
-                    if (!(error instanceof DomainError && error.code === 'CAMPAIGN_ITEM_ALREADY_LINKED')) throw error;
+                    if (error instanceof DomainError && error.code === 'CAMPAIGN_ITEM_ALREADY_LINKED') {
+                      // Idempotent retry: already linked.
+                    } else if (error instanceof DomainError && error.code === 'CAMPAIGN_ITEMS_LIMIT_REACHED') {
+                      skippedReasons.push(
+                        'Đã tạo bản nháp trang đích nhưng không thể gắn vào chiến dịch vì chiến dịch vừa chạm giới hạn 100 tài sản.',
+                      );
+                    } else {
+                      throw error;
+                    }
                   }
                 }
               }
@@ -8940,7 +8950,16 @@ export function createRpcHandler(
                       { actor, orgId, idempotencyKey: `campaign-kit:${campaign.id}:${postHash}:post-link:${createdPost.postId}` },
                     );
                   } catch (error: unknown) {
-                    if (!(error instanceof DomainError && error.code === 'CAMPAIGN_ITEM_ALREADY_LINKED')) throw error;
+                    if (error instanceof DomainError && error.code === 'CAMPAIGN_ITEM_ALREADY_LINKED') {
+                      // Idempotent retry: already linked.
+                    } else if (error instanceof DomainError && error.code === 'CAMPAIGN_ITEMS_LIMIT_REACHED') {
+                      skippedReasons.push(
+                        'Đã tạo bài đăng nháp nhưng không thể gắn thêm vào chiến dịch vì chiến dịch vừa chạm giới hạn 100 tài sản.',
+                      );
+                      break;
+                    } else {
+                      throw error;
+                    }
                   }
                 } catch (error: unknown) {
                   if (error instanceof DomainError && (createdLandingPageId !== null || createdSocialPostIds.length > 0)) {
@@ -8998,7 +9017,15 @@ export function createRpcHandler(
                     { actor, orgId, idempotencyKey: `campaign-kit:${campaign.id}:${emailHash}:email-link:${createdEmail.id}` },
                   );
                 } catch (error: unknown) {
-                  if (!(error instanceof DomainError && error.code === 'CAMPAIGN_ITEM_ALREADY_LINKED')) throw error;
+                  if (error instanceof DomainError && error.code === 'CAMPAIGN_ITEM_ALREADY_LINKED') {
+                    // Idempotent retry: already linked.
+                  } else if (error instanceof DomainError && error.code === 'CAMPAIGN_ITEMS_LIMIT_REACHED') {
+                    skippedReasons.push(
+                      'Đã tạo bản nháp email nhưng không thể gắn vào chiến dịch vì chiến dịch vừa chạm giới hạn 100 tài sản.',
+                    );
+                  } else {
+                    throw error;
+                  }
                 }
               } catch (error: unknown) {
                 if (

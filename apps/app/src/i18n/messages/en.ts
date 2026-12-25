@@ -63098,6 +63098,7 @@ export const en = {
       campaign: {
         ai_status: 'Check AI availability and brand voice for a multi-channel campaign',
         archive: 'Archive or restore a multi-channel campaign',
+        assert_kit_capacity: 'Check campaign item capacity before saving starter kit drafts',
         asset_options: 'List available multi-channel assets to link into a campaign',
         create: 'Create a multi-channel campaign',
         get: 'Read multi-channel campaign details, pre-launch checklist, and combined ROI board',
