@@ -978,6 +978,8 @@ export const vi = {
         guidedPayrollPayslipsUnpublished: '{count, plural, other {Bảng lương tháng {month} đã duyệt nhưng còn # phiếu lương chưa phát hành}}',
         jobPayChangePendingApproval: '{count, plural, other {# thay đổi công việc hoặc lương đang chờ duyệt}}',
         jobPayChangeScheduledDue: '{count, plural, other {# thay đổi công việc hoặc lương đã đến ngày hiệu lực nhưng chưa áp dụng}}',
+        leaveOverlapRisk: '{count, plural, other {# phòng ban có nguy cơ giảm độ phủ lịch nghỉ trong 14 ngày tới}}',
+        leavePendingOverdue: '{count, plural, other {# đơn nghỉ phép chờ duyệt quá 48 giờ hoặc sắp bắt đầu trong 3 ngày}}',
       },
       meetings: {
         draftsWaiting: '{count, plural, other {# biên bản nháp}} đang chờ bạn công bố',
@@ -37554,6 +37556,7 @@ export const vi = {
       hr_global_payroll_brief: 'Tóm tắt kiểm tra bảng lương đa tiền tệ chế độ Toàn cầu, mức sẵn sàng chi trả và biến động lương thực nhận (chỉ mã ẩn danh E1..En)',
       hr_guided_payroll_brief: 'Tóm tắt kiểm tra trước khi duyệt bảng lương 3 bước, biến động thực nhận và cảnh báo tuân thủ (chỉ mã ẩn danh E1..En, D1..Dn)',
       hr_job_pay_change_brief: 'Tóm tắt kiểm tra rủi ro của một thay đổi công việc hoặc lương (chỉ mã ẩn danh E1..En, D1..Dn, L1..Ln)',
+      hr_leave_calendar_brief: 'Tóm tắt 4 kiểm tra độ phủ, SLA duyệt đơn, số phép và tuân thủ lịch nghỉ phép (chỉ mã ẩn danh E1..En, D1..Dn)',
       today_brief: 'Bản tin hằng ngày của Vy trên Tổng quan',
       today_weekly: 'Mục "Tuần này" của Vy trên Tổng quan',
       kernel_coworker_chat: 'Trò chuyện với cộng sự AI qua cổng agent bên ngoài',
@@ -58531,6 +58534,9 @@ export const vi = {
         celebrations: 'Xem sinh nhật (ngày/tháng) và kỷ niệm làm việc sắp tới',
         directory: 'Xem danh bạ nội bộ an toàn của các đồng nghiệp đang làm việc',
         leave_calendar: {
+          ai_status: 'Kiểm tra trạng thái AI và ngân sách cho kiểm tra rủi ro lịch nghỉ phép',
+          brief_audit: 'Ghi nhận một lần chạy tóm tắt kiểm tra rủi ro lịch nghỉ phép (chỉ số đếm và chế độ AI, không lưu PII)',
+          brief_read: 'Đọc dữ liệu ẩn danh (D1..Dn, E1..En) cho 4 kiểm tra độ phủ, SLA, phép tồn và tuân thủ lịch nghỉ phép',
           read: 'Xem lịch nghỉ phép của đội ngũ theo phân quyền (ai đang nghỉ hôm nay, độ phủ 14 ngày và đơn chờ duyệt trong phạm vi)',
         },
         org_chart: 'Xem sơ đồ phòng ban và quản lý trực tiếp',

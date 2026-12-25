@@ -255,3 +255,130 @@ export const zHrTeamLeaveCalendarReadResult = z.object({
   entries: z.array(zHrTeamLeaveCalendarEntry),
 });
 export type HrTeamLeaveCalendarReadResult = z.infer<typeof zHrTeamLeaveCalendarReadResult>;
+
+// ============================================================================
+// 3. Stage 44 S44-2 (#12704): AI Ly 4 Deterministic Checks, Metered Brief & AI Status
+// ============================================================================
+
+export const HR_LEAVE_CALENDAR_CHECK_CODES = [
+  'leave_department_coverage_drop',
+  'leave_pending_sla_overdue',
+  'leave_balance_or_carryover_risk',
+  'leave_vn_global_pack_guard',
+] as const;
+export type HrLeaveCalendarCheckCode = (typeof HR_LEAVE_CALENDAR_CHECK_CODES)[number];
+
+export const HR_LEAVE_CALENDAR_CHECK_SEVERITIES = ['info', 'warn', 'block'] as const;
+export type HrLeaveCalendarCheckSeverity = (typeof HR_LEAVE_CALENDAR_CHECK_SEVERITIES)[number];
+
+export const HR_LEAVE_CALENDAR_AI_MODES = [
+  'used',
+  'off',
+  'over_budget',
+  'rate_limited',
+  'refused',
+  'unavailable',
+  'not_requested',
+] as const;
+export type HrLeaveCalendarAiMode = (typeof HR_LEAVE_CALENDAR_AI_MODES)[number];
+
+export const HR_LEAVE_CALENDAR_BRIEF_AI_REASONS = [
+  'ok',
+  'off',
+  'budget',
+  'rate_limited',
+  'refused',
+  'unavailable',
+  'not_requested',
+] as const;
+export type HrLeaveCalendarBriefAiReason = (typeof HR_LEAVE_CALENDAR_BRIEF_AI_REASONS)[number];
+
+export const zHrTeamLeaveCalendarAiStatusInput = z.strictObject({
+  legalEntityId: zId.optional(),
+  departmentId: zId.optional(),
+  workLocationId: zId.optional(),
+  expectedCapability: z.enum(['l1_manager', 'hr_admin']).optional(),
+  requiredDepartmentIds: z.array(zId).max(1000).optional(),
+  requiredLegalEntityIds: z.array(zId).max(200).optional(),
+});
+export type HrTeamLeaveCalendarAiStatusInput = z.input<typeof zHrTeamLeaveCalendarAiStatusInput>;
+
+export const zHrTeamLeaveCalendarAiStatusResult = z.strictObject({
+  aiStopped: z.boolean(),
+  aiBudgetSpent: z.boolean(),
+});
+export type HrTeamLeaveCalendarAiStatusResult = z.infer<typeof zHrTeamLeaveCalendarAiStatusResult>;
+
+export const zHrTeamLeaveCalendarBriefInput = z
+  .strictObject({
+    startOn: zLocalDate,
+    endOn: zLocalDate,
+    legalEntityId: zId.optional(),
+    departmentId: zId.optional(),
+    workLocationId: zId.optional(),
+    lang: z.enum(['vi', 'en']).default('vi'),
+    checksOnly: z.boolean().optional(),
+    withAi: z.boolean().optional(),
+  })
+  .refine((v) => v.endOn >= v.startOn, {
+    message: 'endOn must be on or after startOn',
+    path: ['endOn'],
+  })
+  .refine((v) => isoSpanDaysInclusive(v.startOn, v.endOn) <= HR_TEAM_ABSENCE_MAX_SPAN_DAYS, {
+    message: `calendar range cannot exceed ${HR_TEAM_ABSENCE_MAX_SPAN_DAYS} days`,
+    path: ['endOn'],
+  });
+export type HrTeamLeaveCalendarBriefInput = z.input<typeof zHrTeamLeaveCalendarBriefInput>;
+
+export const zHrLeaveCalendarCheck = z.strictObject({
+  code: z.enum(HR_LEAVE_CALENDAR_CHECK_CODES),
+  severity: z.enum(HR_LEAVE_CALENDAR_CHECK_SEVERITIES),
+  count: z.number().int().nonnegative(),
+  llmCost: z.literal(0),
+  aliases: z.array(z.string()),
+  summaryVi: z.string(),
+  summaryEn: z.string(),
+});
+export type HrLeaveCalendarCheck = z.infer<typeof zHrLeaveCalendarCheck>;
+
+export const zHrTeamLeaveCalendarBriefResult = z.strictObject({
+  viewerCapability: z.enum(['l1_manager', 'hr_admin']),
+  localizationPack: zLocalizationPack,
+  startOn: zLocalDate,
+  endOn: zLocalDate,
+  checks: z.array(zHrLeaveCalendarCheck),
+  summary: z.string(),
+  highlights: z.array(z.string()),
+  nextActions: z.array(z.string()),
+  deterministicSummary: z.string(),
+  llmCost: z.number().int().nonnegative(),
+  aiMode: z.enum(HR_LEAVE_CALENDAR_AI_MODES),
+  ai: z.strictObject({
+    ok: z.boolean(),
+    reason: z.enum(HR_LEAVE_CALENDAR_BRIEF_AI_REASONS),
+  }),
+  generatedAt: z.string(),
+  tainted: z.literal(true),
+  humanApprovalRequired: z.literal(true),
+});
+export type HrTeamLeaveCalendarBriefResult = z.infer<typeof zHrTeamLeaveCalendarBriefResult>;
+
+export const zHrTeamLeaveCalendarBriefAuditInput = z.strictObject({
+  startOn: zLocalDate,
+  endOn: zLocalDate,
+  lang: z.enum(['vi', 'en']),
+  aiOk: z.boolean(),
+  aiMode: z.enum(HR_LEAVE_CALENDAR_AI_MODES),
+  checkCount: z.number().int().nonnegative(),
+  flaggedCheckCount: z.number().int().nonnegative(),
+  blockingCheckCount: z.number().int().nonnegative(),
+  legalEntityId: zId.optional(),
+  departmentId: zId.optional(),
+  workLocationId: zId.optional(),
+  expectedCapability: z.enum(['l1_manager', 'hr_admin']).optional(),
+  requiredDepartmentIds: z.array(zId).max(1000).optional(),
+  requiredLegalEntityIds: z.array(zId).max(200).optional(),
+});
+export type HrTeamLeaveCalendarBriefAuditInput = z.infer<
+  typeof zHrTeamLeaveCalendarBriefAuditInput
+>;
