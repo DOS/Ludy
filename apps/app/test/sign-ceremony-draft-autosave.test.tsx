@@ -145,7 +145,14 @@ describe('eSign Wave 51B Slice 175: session-safe draft autosave helper (#12915)'
       'f-init': { signaturePngDataUrl: SAMPLE_PNG_DATA_URL, signatureKind: 'typed', signatureTypedText: 'MQ' },
       'f-stamp': { signaturePngDataUrl: SAMPLE_PNG_DATA_URL },
       'f-attach': {
-        attachment: { fileId: 'file-1', filename: 'cccd.pdf', sizeBytes: 1024, mime: 'application/pdf' },
+        attachment: {
+          fileId: 'file-1',
+          filename: 'cccd.pdf',
+          contentType: 'application/pdf',
+          sizeBytes: 1024,
+          sha256: '0'.repeat(64),
+          uploadedAt: '2026-12-25T00:00:00.000Z',
+        },
         valueText: 'cccd.pdf',
       },
       'f-image': { signaturePngDataUrl: SAMPLE_PNG_DATA_URL, valueText: SAMPLE_PNG_DATA_URL },
@@ -393,7 +400,14 @@ describe('eSign Wave 51B Slice 175: session-safe draft autosave helper (#12915)'
     const existing: Record<string, CeremonyFieldAnswer> = {
       'f-sig': { signaturePngDataUrl: SAMPLE_PNG_DATA_URL, signatureKind: 'drawn' },
       'f-attach': {
-        attachment: { fileId: 'file-9', filename: 'hop-dong.pdf', sizeBytes: 2048, mime: 'application/pdf' },
+        attachment: {
+          fileId: 'file-9',
+          filename: 'hop-dong.pdf',
+          contentType: 'application/pdf',
+          sizeBytes: 2048,
+          sha256: '1'.repeat(64),
+          uploadedAt: '2026-12-25T00:00:00.000Z',
+        },
       },
     };
 
