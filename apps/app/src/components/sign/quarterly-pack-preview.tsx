@@ -283,7 +283,7 @@ export function QuarterlyPackPreviewCard({
   };
 
   return (
-    <Card data-testid="sign-quarterly-pack-preview">
+    <Card className="min-w-0" data-testid="sign-quarterly-pack-preview">
       <CardContent className="space-y-3 p-3">
         <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
           <div className="min-w-0 space-y-1">
@@ -308,7 +308,7 @@ export function QuarterlyPackPreviewCard({
             <Button
               type="button"
               size="sm"
-              className="min-h-11"
+              className="min-h-11 [overflow-wrap:anywhere]"
               disabled={actionsDisabled}
               loading={busyAction === 'print'}
               onClick={() => {
@@ -322,7 +322,7 @@ export function QuarterlyPackPreviewCard({
               type="button"
               size="sm"
               variant="outline"
-              className="min-h-11"
+              className="min-h-11 [overflow-wrap:anywhere]"
               disabled={actionsDisabled}
               loading={busyAction === 'download'}
               onClick={() => {
@@ -339,7 +339,7 @@ export function QuarterlyPackPreviewCard({
           className="grid grid-cols-1 gap-2 sm:grid-cols-3"
           data-testid="sign-quarterly-pack-stats"
         >
-          <div className="rounded-md border border-border bg-muted/30 p-2.5">
+          <div className="min-w-0 rounded-md border border-border bg-muted/30 p-2.5">
             <p className="text-xs text-muted-foreground">{t('statDocuments')}</p>
             <p
               className="mt-1 text-base font-semibold tabular-nums text-foreground"
@@ -348,13 +348,13 @@ export function QuarterlyPackPreviewCard({
               {summary.totalDocuments}
             </p>
           </div>
-          <div className="rounded-md border border-border bg-muted/30 p-2.5">
+          <div className="min-w-0 rounded-md border border-border bg-muted/30 p-2.5">
             <p className="text-xs text-muted-foreground">{t('statVerified')}</p>
             <p className="mt-1 text-base font-semibold tabular-nums text-foreground">
               {summary.verifiedHashCount}/{summary.totalDocuments}
             </p>
           </div>
-          <div className="rounded-md border border-border bg-muted/30 p-2.5">
+          <div className="min-w-0 rounded-md border border-border bg-muted/30 p-2.5">
             <div className="flex items-center justify-between gap-1">
               <p className="text-xs text-muted-foreground">{t('statMissingMst')}</p>
               {summary.totalDocuments > 0 ? (
@@ -411,7 +411,7 @@ export function QuarterlyPackPreviewCard({
               {summary.currencyTotals.map((bucket) => (
                 <li
                   key={bucket.currency}
-                  className="rounded-md border border-border bg-muted/30 px-2.5 py-1.5 text-xs"
+                  className="min-w-0 max-w-full rounded-md border border-border bg-muted/30 px-2.5 py-1.5 text-xs"
                   data-testid={`sign-quarterly-pack-currency-${bucket.currency}`}
                 >
                   <span className="font-semibold tabular-nums text-foreground [overflow-wrap:anywhere]">
