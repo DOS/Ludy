@@ -16,6 +16,7 @@ import { formatSafeDate, resolveLinkedMeetingsSlug } from '../lib/linked-meeting
 import { getMeetingReelCopy, resolveReelLocale } from '../lib/meeting-reel.ts';
 import { installedModules } from '../lib/org-modules.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
+import { CrossMeetingRollup } from './cross-meeting-rollup.tsx';
 import { DealMeetingStalledBanner } from './deal-meeting-stalled-banner.tsx';
 import { MeetingAskCustomer } from './meeting-ask-customer.tsx';
 import { ErrorText } from './ui.tsx';
@@ -375,6 +376,20 @@ export function LinkedMeetings({
           orgId={orgId || undefined}
           orgRole={org.data?.role}
           currentUserId={me.data?.userId}
+          meetings={meetings.data ?? []}
+        />
+      )}
+
+      {(meetings.data?.length ?? 0) > 0 && (
+        <CrossMeetingRollup
+          key={`${scopeKey}-rollup`}
+          slug={slug}
+          orgId={orgId || undefined}
+          orgRole={org.data?.role}
+          kind={kind}
+          targetId={normalizedTargetId}
+          partyId={normalizedPartyId || undefined}
+          canRecordNew={canRecordOrLink}
           meetings={meetings.data ?? []}
         />
       )}
