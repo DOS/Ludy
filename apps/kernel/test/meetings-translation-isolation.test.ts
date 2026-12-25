@@ -533,6 +533,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_projects_equipment.sql',
       // #12904 (Wave 25-5 recurring customer invoices): org_purge restates the full table list adding ludy_finance.recurring_invoice_generation and ludy_finance.recurring_invoice_template ahead of ludy_finance.einvoice_draft, preserving the meetings translation policy intact.
       'ludy_finance_recurring_invoices.sql',
+      // #12849 (Wave I5 flash sales & restock waitlist): org_purge restates the full table list adding ludy_crm.restock_waitlist ahead of landing_page_catalog_item and party, preserving the meetings translation policy intact.
+      'ludy_social_flash_sales_restock_waitlist.sql',
     ]);
   });
 });

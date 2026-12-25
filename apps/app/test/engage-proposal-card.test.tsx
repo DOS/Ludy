@@ -1180,4 +1180,31 @@ describe('the occasion pack apply card (#8435)', () => {
     expect(enHtml).toContain('DH-2027-0012');
     expect(engageApproveKey('crm.sales_order_confirm')).toBe('engageApprove.crm_sales_order_confirm');
   });
+
+  it('renders crm.restock_waitlist_notice_send with item, page, and waitlist status in both locales (#12849)', () => {
+    const noticeView: EngageProposalView = {
+      command: 'crm.restock_waitlist.send_notice_approved',
+      about: [
+        { label: 'party', value: 'Chị Lan' },
+        { label: 'partyEmail', value: 'lan@example.test' },
+        { label: 'restockItem', value: 'Combo Cà Phê Phin' },
+        { label: 'restockPage', value: 'Flash Sale Tháng 6 (/p/flash-t6)' },
+        { label: 'restockWaitlistStatus', value: 'waiting' },
+      ],
+      fields: [
+        { key: 'waitlistId', value: '6f1c0000-0000-4000-8000-000000000501', long: false },
+        { key: 'subject', value: 'Hàng đã về: Combo Cà Phê Phin', long: false },
+        { key: 'bodyText', value: 'Sản phẩm đã có hàng lại rồi ạ.', long: true },
+      ],
+    };
+    const viHtml = render('vi', 'pending', noticeView, 'crm.restock_waitlist_notice_send');
+    expect(viHtml).toContain('Combo Cà Phê Phin');
+    expect(viHtml).toContain('Đang chờ báo có hàng');
+    expect(viHtml).not.toContain('engageAbout');
+    const enHtml = render('en', 'pending', noticeView, 'crm.restock_waitlist_notice_send');
+    expect(enHtml).toContain('Combo Cà Phê Phin');
+    expect(enHtml).toContain('Waiting for restock');
+    expect(enHtml).not.toContain('engageAbout');
+    expect(engageApproveKey('crm.restock_waitlist_notice_send')).toBe('engageApprove.crm_restock_waitlist_notice_send');
+  });
 });

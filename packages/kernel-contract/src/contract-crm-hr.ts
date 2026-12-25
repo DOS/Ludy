@@ -1,6 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { oc } from '@orpc/contract';
 import {
+  zRestockWaitlistCancelInput,
+  zRestockWaitlistCancelResult,
+  zRestockWaitlistDraftNoticeInput,
+  zRestockWaitlistDraftNoticeResult,
+  zRestockWaitlistListInput,
+  zRestockWaitlistListResult,
+  zRestockWaitlistSendNoticeInput,
+  zRestockWaitlistSendNoticeResult,
+} from './crm-restock-waitlist.ts';
+import {
   zAttributionBriefQuery,
   zAttributionBriefResult,
   zAttributionReport,
@@ -2099,6 +2109,13 @@ export const crmContract = {
     draftExpiryReminder: oc.input(zGiftCardExpiryDraftInput).output(zGiftCardExpiryDraftResult),
     sendExpiryReminder: oc.input(zGiftCardSendExpiryReminderInput).output(zGiftCardSendExpiryReminderResult),
     draftPromoCopy: oc.input(zGiftCardPromoDraftInput).output(zGiftCardPromoDraftResult),
+  },
+  // Restock waitlist for sold-out mini-catalog items (#12849, Wave I5).
+  restockWaitlist: {
+    list: oc.input(zRestockWaitlistListInput).output(zRestockWaitlistListResult),
+    sendNotice: oc.input(zRestockWaitlistSendNoticeInput).output(zRestockWaitlistSendNoticeResult),
+    cancel: oc.input(zRestockWaitlistCancelInput).output(zRestockWaitlistCancelResult),
+    draftNotice: oc.input(zRestockWaitlistDraftNoticeInput).output(zRestockWaitlistDraftNoticeResult),
   },
   // Unified Customer Self-Service Hub links (/-/customer#<token>) and Dy inbox suggestion (#12389, Wave F3).
   customerPortal: {

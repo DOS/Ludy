@@ -89,6 +89,7 @@ const KIND_KEYS = [
   "crm_service_pack_renewal_send",
   "crm_group_session_waitlist_offer_send",
   "crm_gift_card_expiry_reminder_send",
+  "crm_restock_waitlist_notice_send",
   "social_post_submit",
   "social_variant_schedule",
   "social_occasion_pack_apply",
@@ -214,6 +215,7 @@ const FIELD_KEYS = [
   "packId",
   "registrationId",
   "giftCardId",
+  "waitlistId",
   "subject",
   "createQuote",
 ] as const;
@@ -319,6 +321,9 @@ const ABOUT_KEYS = [
   "giftCard",
   "giftCardBalance",
   "giftCardExpiresAt",
+  "restockItem",
+  "restockPage",
+  "restockWaitlistStatus",
 ] as const satisfies readonly EngageProposalView["about"][number]["label"][];
 // A label the contract adds and this list lacks fails the typecheck here, not on a card.
 const ABOUT_KEYS_ARE_ALL: EngageProposalView["about"][number]["label"] extends (typeof ABOUT_KEYS)[number]
@@ -346,6 +351,9 @@ const STATE_KEYS = [
   "stopped",
   "failed",
   "cancelled",
+  "waiting",
+  "notified",
+  "erased",
   "applied",
   "unclear",
 ] as const;
@@ -501,6 +509,7 @@ const ID_FIELD_ABOUT: Readonly<Record<string, readonly string[]>> = {
   packId: ["servicePack"],
   registrationId: ["guest", "groupSession"],
   giftCardId: ["giftCard"],
+  waitlistId: ["restockItem"],
 };
 // Opaque references no person reads (a draft, a saved reply): never shown as a UUID.
 const OPAQUE_ID_FIELDS = ["draftId", "savedReplyId"] as const;
@@ -869,7 +878,8 @@ export function EngageProposalCard({
         a.label === "launchState" ||
         a.label === "changeState" ||
         a.label === "campaignState" ||
-        a.label === "sequenceState") &&
+        a.label === "sequenceState" ||
+        a.label === "restockWaitlistStatus") &&
       isStateKey(a.value)
     )
       return t(`engageAboutValue.${a.value}`);

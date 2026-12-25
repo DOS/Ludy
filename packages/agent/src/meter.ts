@@ -36,6 +36,8 @@ export const AI_FEATURES = {
   'social.landing_page_draft': 'social',
   // Uy operational coworker grounded offer & FAQ copy draft for landing page mini-catalog (#12504, Wave G1): grounded strictly on attached catalog items, zero DB writes, always tainted=true.
   'social.landing_catalog_copy_draft': 'social',
+  // Uy operational coworker grounded pre-drop teaser and last-call copy draft for flash sales & limited drops (#12849, Wave I5): grounded strictly on catalog prices/window/cap, zero DB writes, always tainted=true.
+  'social.landing_flash_copy_draft': 'social',
   // Uy operational coworker promo & voucher campaign copy draft (#12387, Wave F1): margin-safe headline/post/chat/CTA tainted draft, zero DB writes or auto-sends.
   'social.promo_copy_draft': 'social',
   // Uy operational coworker workshop / group class invite & promo copy draft (#12628, Wave H2): tainted social/email draft, zero DB writes or auto-sends, deterministic AI-off fallback.
@@ -47,6 +49,8 @@ export const AI_FEATURES = {
   // Uy operational coworker placement-matched print-card headline and CTA copy draft for Offline-to-Online Campaign QR Studio (#12630, Wave H4): zero DB writes, always tainted=true, deterministic AI-off fallback.
   'social.campaign_qr_copy_draft': 'social',
   'crm.booking_schedule': 'crm',
+  // Dy operational coworker grounded "Hàng đã về" restock notice draft (#12849, Wave I5): zero customer PII in prompt, grounded strictly on catalog price & org name, zero DB writes, always tainted=true.
+  'crm.restock_waitlist_notice_draft': 'crm',
   // The reply drafts of the conversation core (CV8, #2310).
   'conversation.draft': 'conversation',
   // Uy/Dy weekly repeated-question FAQ mining & suggestion drafting (#12306, Wave E4): PII-scrubbed cluster samples only, zero DB writes, tainted proposals require explicit owner/admin approval.

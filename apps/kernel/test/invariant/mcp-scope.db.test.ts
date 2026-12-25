@@ -254,6 +254,9 @@ const REACHABLE = [
   // Digital gift cards and prepaid store credit wallets (#12629, Wave H3, graduated from Step 0 #12638): zero-PII gift card status read (`crm.mcp.gift_cards`) and zero-PII expiry wake read (`crm.wake.gift_cards`), strictly gated to owner/admin company grants holding `ludy.read`. Pinned in test/invariant/crm-gift-cards.db.test.ts.
   'crm.mcp.gift_cards:ludy.read',
   'crm.wake.gift_cards:ludy.read',
+  // Time-boxed flash sales, limited-quantity drops, and restock waitlist alerts (#12849, Wave I5, graduated from Step 0 #12884): zero-PII restock waitlist MCP read (`crm.mcp.restock_waitlist`) and zero-PII restocked-item wake read (`crm.wake.restock_waitlist`), strictly gated to owner/admin company grants holding `ludy.read`. Pinned in test/invariant/flash-sales-restock-waitlist.db.test.ts.
+  'crm.mcp.restock_waitlist:ludy.read',
+  'crm.wake.restock_waitlist:ludy.read',
 ];
 // The cross-app signals (Vy V4 and V5, #2967 and #2969) may join the set, each one when its line has reviewed what it returns: the kernel rules and the line reads they
 // call (a query run inside a query keeps the caller's identity, so a rule over MCP needs every read it calls to declare the scope as well). They are optional here so each can land
@@ -354,9 +357,7 @@ const CRM_READS: readonly string[] = [
   // #12846 (Wave I2, Step 0): zero-PII owner/admin company MCP reads for customer birthday perks and consumable product reorder cadence due windows; Step 1 graduates to REACHABLE.
   'crm.mcp.lifecycle_due:ludy.read',
   'crm.wake.lifecycle_due:ludy.read',
-  // #12849 (Wave I5, Step 0): zero-PII restock waitlist counts per catalog item (`crm.mcp.restock_waitlist`) and zero-PII restocked-item wake read (`crm.wake.restock_waitlist`): ids, counts and dates only, gated to owner/admin company grants holding `ludy.read`.
-  'crm.mcp.restock_waitlist:ludy.read',
-  'crm.wake.restock_waitlist:ludy.read',
+  // #12849 (Wave I5, graduated from Step 0 #12884): crm.mcp.restock_waitlist and crm.wake.restock_waitlist moved to REACHABLE.
 ];
 
 // `kernel.wake.leads:ludy.read` (#8175 PR 2) and `kernel.wake.contact_shares:ludy.read` (#8183) both graduated into REACHABLE in Step 1.
@@ -539,7 +540,7 @@ describe('which definitions an MCP grant can reach (#2975)', () => {
     'crm.affiliate.send_settlement_notice_approved': 'ludy.engage.write',
     // #12846 (Wave I2, Step 0): proposal-only twin for Dy to propose sending a grounded 1-to-1 birthday perk or consumable reorder reminder with optional single-use voucher and /p/<slug> checkout link; runs only from an approved proposal, as the approver.
     'crm.lifecycle.send_reminder_approved': 'ludy.engage.write',
-    // #12849 (Wave I5, Step 0): proposal-only twin for Dy to propose sending a back-in-stock notice to one opted-in restock waitlist contact (R2: runs only from an approved proposal, as the approver).
+    // #12849 (Wave I5, graduated from Step 0 #12884): proposal-only twin for Dy to propose sending a back-in-stock notice to one opted-in restock waitlist contact (R2: runs only from an approved proposal, as the approver).
     'crm.restock_waitlist.send_notice_approved': 'ludy.engage.write',
   };
   it('has only the proposal-only twins of the Engage commands (E4) as commands a grant reaches as a proposal, each R2, access proposal, under its scope', () => {

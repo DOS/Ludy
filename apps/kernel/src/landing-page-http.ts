@@ -72,6 +72,11 @@ const zOptionalClean = (max: number) =>
 const zCatalogSelectionItem = z.strictObject({
   itemId: z.string().trim().toLowerCase().regex(UUID),
   quantity: z.coerce.number().int().min(1).max(LANDING_PAGE_CATALOG_MAX_QTY_MAX),
+  expectedUnitPrice: z
+    .string()
+    .trim()
+    .regex(/^\d{1,16}(?:\.\d{1,4})?$/)
+    .optional(),
 });
 
 const zLandingSubmitBody = z.strictObject({
@@ -138,6 +143,18 @@ const zLandingCheckoutBody = z.strictObject({
   website: z.string().max(200).optional(),
 });
 
+const zLandingRestockWaitlistBody = z.strictObject({
+  pageId: z.string().trim().regex(UUID),
+  pageUpdatedAt: z.string().trim().min(1).max(64).refine(noNul, 'invalid text'),
+  catalogItemId: z.string().trim().toLowerCase().regex(UUID),
+  name: zOptionalClean(120),
+  email: zOptionalClean(254),
+  phone: zOptionalClean(30),
+  consent: z.union([z.literal(true), z.literal('on'), z.literal('true'), z.literal('1')]),
+  consentVersion: z.literal(LANDING_PAGE_CONSENT_VERSION),
+  website: z.string().max(200).optional(),
+});
+
 export interface LandingPagePublicCatalogItem {
   id: string;
   sortOrder: number;
@@ -146,6 +163,16 @@ export interface LandingPagePublicCatalogItem {
   unit: string | null;
   mediaFileId: string | null;
   unitPrice: string;
+  flashPriceAmount?: string | null;
+  flashStartsAt?: string | null;
+  flashEndsAt?: string | null;
+  flashActive?: boolean;
+  effectivePrice?: string;
+  quantityCap?: number | null;
+  quantitySold?: number;
+  remainingQuantity?: number | null;
+  outOfStock?: boolean;
+  soldOut?: boolean;
   currency: string;
   vatRate: string;
   maxQty: number;
@@ -236,7 +263,9 @@ export interface LandingPageRenderValues {
 
 export interface LandingPageRenderState {
   readonly submitted?: boolean | undefined;
+  readonly waitlistSubmitted?: boolean | undefined;
   readonly error?: string | undefined;
+  readonly waitlistError?: string | undefined;
   readonly values?: LandingPageRenderValues | undefined;
   readonly promoPreview?: LandingPagePromoPreviewResult | null | undefined;
   readonly utms?: LandingPageUtms | undefined;
@@ -316,11 +345,19 @@ export function normalizeLandingCatalogPayload(
 ): { payload: Record<string, unknown>; quantities: Record<string, string> } {
   const payload: Record<string, unknown> = {};
   const quantities: Record<string, string> = {};
-  const formItems: { itemId: string; quantity: number }[] = [];
+  const expectedPrices: Record<string, string> = {};
+  const formItems: { itemId: string; quantity: number; expectedUnitPrice?: string }[] = [];
   if (!raw) return { payload, quantities };
 
   for (const [k, v] of Object.entries(raw)) {
     if (k === 'cf-turnstile-response' || k === 'turnstile') continue;
+    if (k.startsWith('price_')) {
+      const itemId = k.slice(6).trim().toLowerCase();
+      if (UUID.test(itemId) && typeof v === 'string' && v.trim() !== '') {
+        expectedPrices[itemId] = v.trim();
+      }
+      continue;
+    }
     if (k.startsWith('qty_')) {
       const itemId = k.slice(4).trim().toLowerCase();
       if (UUID.test(itemId) && typeof v === 'string') {
@@ -336,6 +373,10 @@ export function normalizeLandingCatalogPayload(
       continue;
     }
     payload[k] = v;
+  }
+  for (const item of formItems) {
+    const p = expectedPrices[item.itemId];
+    if (p) item.expectedUnitPrice = p;
   }
 
   if (!Array.isArray(payload.items) && formItems.length > 0) {
@@ -592,6 +633,9 @@ export async function landingPagePromoPreview(
       if (code === 'P0003') {
         throw new DomainError('GIFT_CARD_INVALID', 422, 'Mã thẻ quà tặng không hợp lệ, đã hết hạn hoặc không đủ số dư');
       }
+      if (code === 'P0004') {
+        throw new DomainError('CATALOG_ITEM_OUT_OF_STOCK', 409, 'Sản phẩm đã hết suất hoặc vượt quá số lượng còn lại');
+      }
       if (code === '22023') {
         throw new DomainError('VALIDATION', 422, 'Vui lòng chọn ít nhất 1 sản phẩm hợp lệ');
       }
@@ -734,6 +778,9 @@ export async function landingPageCheckout(
       if (code === 'P0003') {
         throw new DomainError('GIFT_CARD_INVALID', 422, 'Mã thẻ quà tặng không hợp lệ, đã hết hạn hoặc không đủ số dư');
       }
+      if (code === 'P0004') {
+        throw new DomainError('CATALOG_ITEM_OUT_OF_STOCK', 409, 'Sản phẩm đã hết hàng hoặc không đủ số lượng còn lại; vui lòng đăng ký chờ báo có hàng');
+      }
       if (code === '22023') {
         throw new DomainError('VALIDATION', 422, 'Thông tin đặt hàng không hợp lệ, vui lòng kiểm tra lại');
       }
@@ -768,6 +815,94 @@ export async function landingPageCheckout(
     amountDue: row.amountDue ?? row.total,
     paymentCode: row.paymentCode,
   };
+}
+
+// Public restock waitlist join for sold-out mini-catalog items (POST /p/:slug/restock-waitlist, #12849, Wave I5).
+// Enforces dual-module gate (social + crm) with uniform opaque 404, validates PDPL consent and contact fields,
+// delegates to SECURITY DEFINER ludy_social.landing_page_restock_waitlist_join(text, jsonb), and returns
+// identical opaque { accepted: true } for both new and already-waiting contacts (zero PII/UUID leak).
+export async function landingPageRestockWaitlistJoin(
+  runtime: Runtime,
+  slug: string,
+  body: unknown,
+): Promise<{ accepted: true } | null> {
+  if (!isValidLandingSlug(slug)) return null;
+  if (!(await publicPageAllowed(runtime, { module: 'social', kind: 'landing_page' }, slug))) return null;
+  if (!(await landingPageCheckoutAllowed(runtime, slug))) return null;
+  // Honeypot trap: silently accept bot submissions without writing to the database.
+  if (body && typeof body === 'object' && 'website' in body) {
+    const trap = (body as { website?: unknown }).website;
+    if (typeof trap === 'string' && trap.trim().length > 0) {
+      return { accepted: true };
+    }
+  }
+  const parsed = zLandingRestockWaitlistBody.safeParse(body);
+  if (!parsed.success) {
+    throw new DomainError(
+      'VALIDATION',
+      422,
+      'Vui lòng chọn sản phẩm, nhập email hoặc số điện thoại hợp lệ và đánh dấu đồng ý trước khi đăng ký nhận báo có hàng',
+    );
+  }
+  const r = parsed.data;
+  const name = cleanSingleLine(r.name);
+  const email = cleanSingleLine(r.email)?.toLowerCase() ?? null;
+  const phone = cleanSingleLine(r.phone);
+  if (!email && !phone) {
+    throw new DomainError('VALIDATION', 422, 'Vui lòng cung cấp ít nhất địa chỉ email hoặc số điện thoại để nhận thông báo có hàng');
+  }
+  if (phone && (!PHONE_PATTERN.test(phone) || phone.replace(/[^0-9]/g, '').length < 6)) {
+    throw new DomainError('VALIDATION', 422, 'Số điện thoại không hợp lệ');
+  }
+  if (email && !z.email().safeParse(email).success) {
+    throw new DomainError('VALIDATION', 422, 'Địa chỉ email không hợp lệ');
+  }
+
+  const payload = {
+    pageId: r.pageId,
+    pageUpdatedAt: r.pageUpdatedAt,
+    catalogItemId: r.catalogItemId,
+    name,
+    email,
+    phone,
+    consentVersion: r.consentVersion,
+  };
+
+  return runtime.orgless(async (db) => {
+    try {
+      const { rows } = await sql<{ result: { accepted?: boolean } | null }>`
+        SELECT ludy_social.landing_page_restock_waitlist_join(${slug}, ${JSON.stringify(payload)}::jsonb) AS result
+      `.execute(db);
+      return rows[0]?.result?.accepted === true ? { accepted: true } : null;
+    } catch (error) {
+      const code = (error as { code?: string } | null)?.code;
+      if (code === 'P0001') {
+        throw new DomainError('LANDING_PAGE_STALE', 409, 'Trang vừa được cập nhật, vui lòng tải lại và thử lại');
+      }
+      if (code === 'P0005') {
+        throw new DomainError('CATALOG_ITEM_IN_STOCK', 409, 'Sản phẩm này hiện vẫn còn hàng, bạn có thể đặt mua trực tiếp');
+      }
+      if (code === '22023') {
+        throw new DomainError('VALIDATION', 422, 'Thông tin đăng ký không hợp lệ, vui lòng kiểm tra lại');
+      }
+      if (code === '54000') {
+        throw new DomainError('RATE_LIMITED', 429, 'Trang này đang nhận quá nhiều yêu cầu, hãy thử lại sau');
+      }
+      throw error;
+    }
+  });
+}
+
+function formatPublicVnDeadline(isoAt: string | null | undefined): string | null {
+  if (!isoAt) return null;
+  const ms = Date.parse(isoAt);
+  if (!Number.isFinite(ms)) return null;
+  const vn = new Date(ms + 7 * 60 * 60 * 1000);
+  const dd = String(vn.getUTCDate()).padStart(2, '0');
+  const mm = String(vn.getUTCMonth() + 1).padStart(2, '0');
+  const hh = String(vn.getUTCHours()).padStart(2, '0');
+  const min = String(vn.getUTCMinutes()).padStart(2, '0');
+  return `${hh}:${min} ${dd}/${mm} (GMT+7)`;
 }
 
 function formatPublicPrice(raw: string, currency: string): string {
@@ -985,11 +1120,22 @@ ${item.comment ? `<p class="testimonial-quote">${escapeHtml(item.comment)}</p>` 
       : '';
 
   const checkoutCta = view.checkoutCtaLabel || 'Đặt hàng & Thanh toán VietQR';
-  const defaultSingleQty = catalogItems.length === 1 ? '1' : '0';
+  const availableCatalogItems = catalogItems.filter((item) => !item.soldOut);
+  const soldOutCatalogItems = catalogItems.filter((item) => item.soldOut === true);
+  const defaultSingleQty = availableCatalogItems.length === 1 && catalogItems.length === 1 ? '1' : '0';
   const catalogListHtml = isCatalogCheckout
     ? `<div class="catalog-list" role="group" aria-label="Danh sách sản phẩm đặt hàng">${catalogItems
         .map((item) => {
-          const selectedQty = values.quantities?.[item.id] ?? defaultSingleQty;
+          const soldOut = item.soldOut === true;
+          const flashActive = item.flashActive === true && Boolean(item.flashPriceAmount);
+          const effectivePrice = item.effectivePrice ?? (flashActive && item.flashPriceAmount ? item.flashPriceAmount : item.unitPrice);
+          const maxQtyAllowed =
+            soldOut
+              ? 0
+              : item.remainingQuantity != null
+                ? Math.min(item.maxQty, item.remainingQuantity)
+                : item.maxQty;
+          const selectedQty = soldOut ? '0' : (values.quantities?.[item.id] ?? defaultSingleQty);
           const imgHtml =
             item.mediaFileId && UUID.test(item.mediaFileId)
               ? `<img class="catalog-thumb" src="${base}/img/${item.mediaFileId}" alt="${escapeHtml(item.displayTitle)}" loading="lazy" decoding="async">`
@@ -999,21 +1145,65 @@ ${item.comment ? `<p class="testimonial-quote">${escapeHtml(item.comment)}</p>` 
               ? ` (chưa gồm VAT ${item.vatRate})`
               : '';
           const unitSuffix = item.unit ? ` / ${item.unit}` : '';
-          return `<div class="catalog-item${imgHtml ? ' has-thumb' : ''}">
+          const badges: string[] = [];
+          if (flashActive) {
+            const deadline = formatPublicVnDeadline(item.flashEndsAt);
+            badges.push(`<span class="badge-flash">Flash Sale${deadline ? ` · đến ${escapeHtml(deadline)}` : ''}</span>`);
+          }
+          if (soldOut) {
+            badges.push('<span class="badge-soldout">Hết hàng</span>');
+          } else if (item.quantityCap != null && item.remainingQuantity != null) {
+            badges.push(`<span class="badge-drop">Còn ${item.remainingQuantity}/${item.quantityCap} suất</span>`);
+          }
+          const badgesHtml = badges.length > 0 ? `<div class="catalog-badges">${badges.join('')}</div>` : '';
+          const priceHtml = flashActive
+            ? `<div class="catalog-price"><span class="price-flash">${escapeHtml(formatPublicPrice(effectivePrice, item.currency))}</span> <del class="price-old">${escapeHtml(formatPublicPrice(item.unitPrice, item.currency))}</del>${escapeHtml(unitSuffix)}${escapeHtml(vatLabel)}</div>`
+            : `<div class="catalog-price">${escapeHtml(formatPublicPrice(effectivePrice, item.currency))}${escapeHtml(unitSuffix)}${escapeHtml(vatLabel)}</div>`;
+          return `<div class="catalog-item${imgHtml ? ' has-thumb' : ''}${soldOut ? ' is-sold-out' : ''}">
 ${imgHtml}
 <div class="catalog-meta">
 <div class="catalog-title">${escapeHtml(item.displayTitle)}</div>
+${badgesHtml}
 ${item.description ? `<p class="catalog-desc">${escapeHtml(item.description)}</p>` : ''}
-<div class="catalog-price">${escapeHtml(formatPublicPrice(item.unitPrice, item.currency))}${escapeHtml(unitSuffix)}${escapeHtml(vatLabel)}</div>
+${priceHtml}
 </div>
 <div class="catalog-qty">
-<label for="qty-${item.id}">Số lượng</label>
-<input id="qty-${item.id}" name="qty_${item.id}" type="number" inputmode="numeric" min="0" max="${item.maxQty}" step="1" value="${escapeHtml(selectedQty)}">
+<label for="qty-${item.id}">${soldOut ? 'Tạm hết' : 'Số lượng'}</label>
+<input id="qty-${item.id}" name="qty_${item.id}" type="number" inputmode="numeric" min="0" max="${maxQtyAllowed}" step="1" value="${escapeHtml(selectedQty)}"${soldOut ? ' disabled' : ''}>${soldOut ? '' : `<input type="hidden" name="price_${item.id}" value="${escapeHtml(effectivePrice)}">`}
 </div>
 </div>`;
         })
         .join('')}</div>`
     : '';
+
+  const waitlistFormHtml =
+    isCatalogCheckout && soldOutCatalogItems.length > 0
+      ? `<section class="card waitlist-card" aria-labelledby="waitlist-heading">
+<h2 id="waitlist-heading">Báo tôi khi có hàng</h2>
+<p class="waitlist-desc">Để lại email hoặc số điện thoại để nhận thông báo sớm nhất khi sản phẩm về thêm suất.</p>
+${state.waitlistSubmitted ? '<p class="notice" role="status">Đã ghi nhận đăng ký. Chúng tôi sẽ gửi thông báo ngay khi sản phẩm có hàng trở lại.</p>' : ''}
+${state.waitlistError ? `<p class="error" role="alert">${escapeHtml(state.waitlistError)}</p>` : ''}
+<form method="post" action="${base}/restock-waitlist">
+<div class="hp" aria-hidden="true"><label for="wl-website">Website</label><input id="wl-website" name="website" type="text" tabindex="-1" autocomplete="off"></div>
+<input type="hidden" name="pageId" value="${escapeHtml(view.pageId)}">
+<input type="hidden" name="pageUpdatedAt" value="${escapeHtml(view.pageUpdatedAt)}">
+<input type="hidden" name="consentVersion" value="${escapeHtml(LANDING_PAGE_CONSENT_VERSION)}">
+${
+  soldOutCatalogItems.length === 1
+    ? `<input type="hidden" name="catalogItemId" value="${escapeHtml(soldOutCatalogItems[0]!.id)}"><p class="waitlist-item-name">Sản phẩm: <strong>${escapeHtml(soldOutCatalogItems[0]!.displayTitle)}</strong></p>`
+    : `<div class="field"><label for="wl-item">Sản phẩm quan tâm <span aria-hidden="true">*</span></label><select id="wl-item" name="catalogItemId" required>${soldOutCatalogItems
+        .map((it) => `<option value="${escapeHtml(it.id)}">${escapeHtml(it.displayTitle)}</option>`)
+        .join('')}</select></div>`
+}
+<div class="field"><label for="wl-name">Họ và tên (tùy chọn)</label><input id="wl-name" name="name" type="text" maxlength="120" autocomplete="name"></div>
+<div class="field"><label for="wl-email">Email nhận thông báo <span aria-hidden="true">*</span></label><input id="wl-email" name="email" type="email" maxlength="254" autocomplete="email" required></div>
+<div class="field"><label for="wl-phone">Số điện thoại (tùy chọn)</label><input id="wl-phone" name="phone" type="tel" maxlength="30" autocomplete="tel"></div>
+<label class="consent"><input id="wl-consent" name="consent" type="checkbox" value="on" required><span>${escapeHtml(LANDING_PAGE_CONSENT_LINE_VI)}</span></label>
+${turnstileWidget}
+<button class="promo-btn waitlist-submit" type="submit">Đăng ký nhận báo khi có hàng</button>
+</form>
+</section>`
+      : '';
 
   const promoPreviewHtml =
     isCatalogCheckout && state.promoPreview
@@ -1070,7 +1260,7 @@ ${turnstileWidget}
 <button class="submit" type="submit">${escapeHtml(checkoutCta)}</button>
 <p class="checkout-footnote">Đơn hàng sẽ ở trạng thái chờ xác nhận và mở ngay trang mã VietQR để bạn theo dõi.</p>
 </form>
-</section>`
+</section>${waitlistFormHtml}`
     : `<section class="card form-card" aria-labelledby="form-heading">
 <h2 id="form-heading">${escapeHtml(view.ctaLabel)}</h2>
 ${state.submitted ? `<p class="notice" role="status">${escapeHtml(thankYouText)}</p>` : ''}
@@ -1144,6 +1334,18 @@ h1 { font-size: clamp(1.625rem, 3vw, 2.25rem); line-height: 1.2; margin: 0 0 0.7
 .catalog-thumb { width: 56px; height: 56px; border-radius: 0.5rem; object-fit: cover; border: 1px solid var(--line); }
 .catalog-meta { min-width: 0; }
 .catalog-title { font-weight: 600; font-size: 0.9375rem; }
+.catalog-badges { display: flex; flex-wrap: wrap; gap: 0.375rem; margin: 0.25rem 0; }
+.badge-flash { font-size: 0.75rem; font-weight: 600; padding: 0.125rem 0.5rem; border-radius: 999px; background: #fef3c7; color: #92400e; border: 1px solid #fcd34d; }
+.badge-drop { font-size: 0.75rem; font-weight: 600; padding: 0.125rem 0.5rem; border-radius: 999px; background: var(--lp-soft); color: var(--lp-soft-fg); border: 1px solid var(--lp-soft-border); }
+.badge-soldout { font-size: 0.75rem; font-weight: 600; padding: 0.125rem 0.5rem; border-radius: 999px; background: var(--error-bg); color: var(--error-fg); border: 1px solid var(--error-border); }
+.catalog-item.is-sold-out { opacity: 0.78; }
+.price-flash { color: #b91c1c; font-weight: 700; }
+.price-old { color: var(--muted); font-weight: 400; font-size: 0.8125rem; }
+.waitlist-card { margin-top: 1rem; }
+.waitlist-desc { margin: 0 0 0.75rem; font-size: 0.875rem; color: var(--muted); }
+.waitlist-item-name { margin: 0 0 0.75rem; font-size: 0.875rem; }
+.waitlist-submit { width: 100%; }
+.field select { width: 100%; min-height: 44px; padding: 0.625rem 0.75rem; border: 1px solid var(--field-border); border-radius: 0.5rem; background: var(--bg); color: var(--fg); font: inherit; }
 .catalog-desc { margin: 0.125rem 0 0.25rem; font-size: 0.8125rem; color: var(--muted); }
 .catalog-price { font-size: 0.875rem; font-weight: 600; color: var(--lp-eyebrow-fg); }
 .catalog-qty { display: flex; flex-direction: column; align-items: flex-end; gap: 0.25rem; }

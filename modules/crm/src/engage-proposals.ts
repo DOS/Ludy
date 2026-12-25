@@ -32,6 +32,7 @@ import { salesOrderCancel, salesOrderConfirm, salesOrderDeliver } from './sales-
 import { servicePackSendRenewal } from './service-packs.ts';
 import { groupSessionSendWaitlistOffer } from './group-sessions.ts';
 import { giftCardSendExpiryReminder } from './gift-cards.ts';
+import { restockWaitlistSendNotice } from './restock-waitlist.ts';
 
 export const quoteSendApproved = defineCommand({
   name: 'crm.quote.send_approved',
@@ -913,6 +914,27 @@ export const giftCardSendExpiryReminderApproved = defineCommand({
   },
 });
 
+// Proposal-only twin for Dy sending a grounded back-in-stock notice to a waitlisted contact (#12849, Wave I5):
+// Dy proposes via `ludy_crm_restock_waitlist_send_notice`; a human approves in the Inbox before
+// `crm.restock_waitlist.send_notice` runs as the approving human (enforcing waiting status, in-stock item,
+// non-erased canonical contact email, and fail-closed suppression checks).
+export const restockWaitlistSendNoticeApproved = defineCommand({
+  name: 'crm.restock_waitlist.send_notice_approved',
+  input: zApprovedCall(restockWaitlistSendNotice.input),
+  risk: 'R2',
+  sideEffect: 'external',
+  access: 'proposal',
+  proposalKind: 'crm.restock_waitlist_notice_send',
+  mcp: { scope: 'ludy.engage.write', mode: 'proposal' },
+  target: (input) => ({ type: 'crm.restock_waitlist', id: input.payload.waitlistId }),
+  handler: async (ctx, input) => {
+    requireApprover(ctx);
+    const sent = await ctx.run<Record<string, unknown>>('crm.restock_waitlist.send_notice', input.payload);
+    ctx.audit({ approved_command: 'crm.restock_waitlist.send_notice' });
+    return sent;
+  },
+});
+
 export const crmEngageProposalCommands = [
   quoteSendApproved,
   quoteAcceptApproved,
@@ -935,4 +957,5 @@ export const crmEngageProposalCommands = [
   servicePackSendRenewalApproved,
   groupSessionSendWaitlistOfferApproved,
   giftCardSendExpiryReminderApproved,
+  restockWaitlistSendNoticeApproved,
 ];

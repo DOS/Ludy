@@ -233,8 +233,7 @@ const PENDING_TABLES = new Set<string>([
   'ludy_crm.affiliate_partner',
   // #12846 (Wave I2, Step 0): CRM birthday perks & consumable reorder cadence reminder log/dedupe table.
   'ludy_crm.lifecycle_reminder',
-  // #12849 (Wave I5, Step 0): opted-in contacts waiting for a sold-out mini-catalog item. Lands before its table.
-  'ludy_crm.restock_waitlist',
+  // #12849 (Wave I5, graduated from Step 0 #12884): ludy_crm.restock_waitlist graduated to active RLS checks.
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',
   'ludy_email.opt_in_token',
@@ -4055,8 +4054,8 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     }),
     update: { set: 'salutation = salutation' },
   },
-  // #12849 (Wave I5, Step 0): one opted-in contact waiting for a sold-out mini-catalog item (org_id, PRIMARY KEY (org_id, id), composite FKs, contact details only on the linked
-  // party, apply_tenant_rls). Lands in PENDING_TABLES before its migration.
+  // #12849 (Wave I5, graduated from Step 0 #12884): one opted-in contact waiting for a sold-out mini-catalog item (org_id, PRIMARY KEY (org_id, id), composite FKs, contact details only on the linked
+  // party, apply_tenant_rls). Active RLS check.
   'ludy_crm.restock_waitlist': {
     make: (o) => {
       const page = socialLandingPageRow(o);

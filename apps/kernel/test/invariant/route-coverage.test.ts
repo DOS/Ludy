@@ -318,6 +318,8 @@ const PUBLIC: Record<string, string> = {
     'public landing page self-service mini-catalog direct VietQR order checkout (#12504, Wave G1, graduated from Step 0 #12533): validates slug before per-IP/per-slug rate limits and 24 KB body cap, checks honeypot, optional Turnstile when configured, required PDPL consent, and dual-module publicPageAllowed + landingPageCheckoutAllowed (org_app_on(social) + org_app_on(crm) + billing entitlement for both) -> uniform opaque 404, atomically validates item quantities and optional Wave F1 promo code via ludy_social.landing_page_checkout to create a pending Sales Order only (never auto-posting ledger/invoice/stock), and returns signed /-/order#<token> with Referrer-Policy: no-referrer and Cache-Control: no-store',
   '/p/:slug/promo-check':
     'public landing page self-service mini-catalog promo code preview (#12504, Wave G1, graduated from Step 0 #12533): validates slug before per-IP/per-slug rate limits and 24 KB body cap, gates via dual-module publicPageAllowed + landingPageCheckoutAllowed (org_app_on(social) + org_app_on(crm) + billing entitlement for both) -> uniform opaque 404, computes exact NUMERIC discount via ludy_social.landing_page_promo_preview with uniform anti-enumeration invalid response, and sets Cache-Control: no-store and Referrer-Policy: no-referrer',
+  '/p/:slug/restock-waitlist':
+    'public landing page "tell me when it is back" waitlist form for a sold-out mini-catalog item (#12849, Wave I5, graduated from Step 0 #12884): POST only, validates slug before per-IP/per-slug rate limits and body cap, checks honeypot, optional Turnstile when configured, required PDPL consent, and dual-module publicPageAllowed + landingPageCheckoutAllowed (org_app_on(social) + org_app_on(crm) + billing entitlement for both) -> uniform opaque 404, stores one waitlist row via ludy_social.landing_page_restock_waitlist_join, and answers the same body for a new and an already waiting contact (no PII, UUID or membership disclosure) with Cache-Control: no-store and Referrer-Policy: no-referrer',
   '/api/feedback/view':
     'public post-order and post-booking CSAT feedback link view (#12508, Wave G4, graduated from Step 0 #12532): POST JSON with 43-char 256-bit capability token in body only (never URL), 1 KB body cap, per-IP and per-token-hash rate limits, publicPageAllowed (org_app_on(crm) + billing entitlement) -> uniform opaque 404, no-store/no-referrer/noindex headers, and zero customer PII',
   '/api/feedback/submit':
@@ -344,8 +346,6 @@ const PENDING: Record<string, string> = {
     'Wave 25-1 (#12908, Step 0 #12907): sandbox-only payment collection webhook route (dev/tests only, raw-body HMAC-SHA512 + +/-5 min replay window, per-IP rate limit, 16 KB cap, never opens live org credentials)',
   '/api/payment-disbursement/:provider/webhook/:hookKey':
     'Wave 26-1 (Step 0 #12945, docs/plan/tingee-disbursement.md): Tingee supplier batch payout signed webhook at per-connection :hookKey address (mirrors /api/bank-feed/:provider/webhook/:hookKey: per-IP rate limit, 16 KB cap, SHA-256 hookKey lookup via API-only definer checking org_app_on(finance) -> opaque 404, zero broker.open in API edge; worker verifies HMAC-SHA512 + +/-5 min replay window and queues only pending finance.voucher.record proposals)',
-  '/p/:slug/restock-waitlist':
-    'public landing page "tell me when it is back" waitlist form for a sold-out mini-catalog item (#12849, Wave I5, Step 0): POST only, validates slug before per-IP/per-slug rate limits and body cap, checks honeypot, optional Turnstile when configured, required PDPL consent, and dual-module publicPageAllowed + landingPageCheckoutAllowed (org_app_on(social) + org_app_on(crm) + billing entitlement for both) -> uniform opaque 404, stores one waitlist row via ludy_social.landing_page_restock_waitlist_join, and answers the same body for a new and an already waiting contact (no PII, UUID or membership disclosure) with Cache-Control: no-store and Referrer-Policy: no-referrer',
 };
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 
@@ -457,8 +457,9 @@ describe('route enumeration (ADR-0028, gate T1)', () => {
     expect(Object.keys(PENDING).filter((path) => Object.hasOwn(PUBLIC, path))).toEqual([]);
   });
 
-  it('keeps /p/:slug/restock-waitlist POST-only once registered (#12849)', () => {
+  it('keeps /p/:slug/restock-waitlist POST-only (#12849)', () => {
     const registered = routesOf(app(refusingAuthenticate({ count: 0 }))).filter((r) => r.path === '/p/:slug/restock-waitlist');
+    expect(registered.length).toBe(1);
     for (const route of registered) expect(route.method, `/p/:slug/restock-waitlist must be POST-only, found ${route.method}`).toBe('POST');
   });
 

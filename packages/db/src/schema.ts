@@ -2100,6 +2100,14 @@ export type CrmSessionCreditLedgerTable = Refine<
 export const CRM_GIFT_CARD_KINDS = ['gift_card', 'store_credit'] as const;
 export const CRM_GIFT_CARD_STATUSES = ['active', 'depleted', 'expired', 'voided'] as const;
 export const CRM_GIFT_CARD_LEDGER_ENTRY_KINDS = ['issue', 'redeem', 'refund_restore', 'expire', 'void'] as const;
+// Restock waitlist entries for sold-out mini-catalog items (#12849, Wave I5).
+export const CRM_RESTOCK_WAITLIST_STATUSES = ['waiting', 'notified', 'cancelled', 'erased'] as const;
+export type CrmRestockWaitlistTable = Refine<
+  G.CrmRestockWaitlistTable,
+  {
+    status: Generated<(typeof CRM_RESTOCK_WAITLIST_STATUSES)[number]>;
+  }
+>;
 export type CrmGiftCardTable = Refine<
   G.CrmGiftCardTable,
   {
@@ -5680,6 +5688,7 @@ type Refined = Tables<{
   'ludy_crm.referral_conversion': CrmReferralConversionTable;
   'ludy_crm.referral_program': CrmReferralProgramTable;
   'ludy_crm.rep_style_profile': CrmRepStyleProfileTable;
+  'ludy_crm.restock_waitlist': CrmRestockWaitlistTable;
   'ludy_crm.retainer': CrmRetainerTable;
   'ludy_crm.retainer_cycle': CrmRetainerCycleTable;
   'ludy_crm.sales_order': CrmSalesOrderTable;

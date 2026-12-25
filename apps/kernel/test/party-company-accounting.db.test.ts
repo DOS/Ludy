@@ -351,6 +351,8 @@ suite('the company of a person and the accounting (#2438)', () => {
       // Digital gift cards, prepaid store credit wallets, and append-only balance ledger (#12629, Wave H3) reference the canonical customer party without reading party.kind in SQL.
       'ludy_crm.gift_card.party_id',
       'ludy_crm.gift_card_ledger.party_id',
+      // Restock waitlist entries (#12849, Wave I5) link to the canonical customer party without reading party.kind in SQL.
+      'ludy_crm.restock_waitlist.party_id',
     ];
     const { rows } = await admin((c) =>
       c.query<{ ref: string }>(

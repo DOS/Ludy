@@ -280,6 +280,8 @@ export const EXPORT_TABLES = {
   // Digital gift cards, store credit wallets, and append-only ledger (#12629, Wave H3); token_sha256 is a public credential hash and stays out.
   'crm.gift_card': { from: 'ludy_crm.gift_card', omit: ['token_sha256'] },
   'crm.gift_card_ledger': { from: 'ludy_crm.gift_card_ledger', omit: [] },
+  // Opted-in restock waitlist entries for sold-out mini-catalog items (#12849, Wave I5): non-PII party links and consent timestamps.
+  'crm.restock_waitlist': { from: 'ludy_crm.restock_waitlist', omit: [] },
   'crm.party_profile': { from: 'ludy_crm.party_profile', omit: [] },
   'crm.price_list': { from: 'ludy_crm.price_list', omit: [] },
   'crm.price_list_item': { from: 'ludy_crm.price_list_item', omit: [] },
