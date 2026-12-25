@@ -205,7 +205,7 @@ function FxExposureAndSensitivity({
                         {signedMoney(money, cur.netForeignPosition, cur.currency)}
                       </TableCell>
                       <TableCell className="py-2 pr-3 pl-0 text-right font-sans tabular-nums whitespace-nowrap">
-                        {cur.appliedRate ?? t('sensitivity.needsRateCell')}
+                        {cur.rateReady ? (cur.appliedRate ?? t('sensitivity.mixedRatesCell')) : t('sensitivity.needsRateCell')}
                       </TableCell>
                       {cur.rateReady && cur.shocks ? (
                         <>
@@ -439,7 +439,7 @@ export function FxRevaluationCard({
   const [voucherOpen, setVoucherOpen] = useState<{ seq: number; copy: JournalCopy } | null>(null);
   // Last user-submitted request; null uses the resolved entity fiscal-year-end default date until the user presses Work out or toggles exclusions.
   const [askedOverride, setAskedOverride] = useState<FxAskedState | null>(null);
-  const [exportedRowCount, setExportedRowCount] = useState<number | null>(null);
+  const [exportedCsv, setExportedCsv] = useState<{ rows: number; seq: number } | null>(null);
 
   // Another tenant or legal entity starts from empty: what was typed for one scope (date, rates, rows, exclusions, export status) never rides to the next.
   // Reset during render so the first paint of the new scope is already clean.
@@ -453,7 +453,7 @@ export function FxRevaluationCard({
     setExcluded(new Set());
     setVoucherOpen(null);
     setAskedOverride(null);
-    setExportedRowCount(null);
+    setExportedCsv(null);
   }
 
   const org = useQuery(orpc.org.get.queryOptions());
@@ -555,7 +555,7 @@ export function FxRevaluationCard({
     if (!orgMatchesSlug || !canSubmit) return;
     setCustomAsOf(asOf);
     setVoucherOpen(null);
-    setExportedRowCount(null);
+    setExportedCsv(null);
     setAskedOverride({
       asOf,
       ...(bank.trim() !== '' ? { bankName: bank.trim() } : {}),
@@ -612,6 +612,7 @@ export function FxRevaluationCard({
         },
         portfolioTotalLabel: t('sensitivity.portfolioTotal'),
         needsRateLabel: t('sensitivity.needsRateCell'),
+        mixedRatesLabel: t('sensitivity.mixedRatesCell'),
         worksheetBadge: t('badge'),
         provisionalNotice: t('provisional'),
         truncatedNotice: t('truncated'),
@@ -630,7 +631,7 @@ export function FxRevaluationCard({
       partial: scopedData.truncated,
     });
     if (downloadFxRevaluationCsv(filename, csv)) {
-      setExportedRowCount(scopedData.rows.length);
+      setExportedCsv((prev) => ({ rows: scopedData.rows.length, seq: (prev?.seq ?? 0) + 1 }));
     }
   };
 
@@ -651,7 +652,11 @@ export function FxRevaluationCard({
     <section aria-labelledby="overview-fx" className="mt-8" data-testid="fx-revaluation">
       <Card className="p-4">
         <p className="sr-only" role="status" aria-live="polite" data-testid="fx-live-status">
-          {orgMatchesSlug && exportedRowCount !== null ? t('csv.exportedStatus', { rows: String(exportedRowCount) }) : ''}
+          {orgMatchesSlug && exportedCsv !== null ? (
+            <span key={exportedCsv.seq}>{t('csv.exportedStatus', { rows: String(exportedCsv.rows) })}</span>
+          ) : (
+            ''
+          )}
         </p>
         <div className="flex items-center gap-1.5">
           <h2 id="overview-fx" className="text-sm font-semibold">{t('title')}</h2>
@@ -739,7 +744,7 @@ export function FxRevaluationCard({
                 setExcluded(next);
                 setCustomAsOf((prev) => prev ?? asked.asOf);
                 setVoucherOpen(null);
-                setExportedRowCount(null);
+                setExportedCsv(null);
                 // Only the list of invoices left out changes: the rest of the last ask stays, so a half-typed row or rate is neither sent nor lost.
                 setAskedOverride({ ...asked, excludedDocumentIds: [...next] });
               }}

@@ -8,7 +8,6 @@ import {
   isInternationalRegime,
   type AccountingRegime,
   type FxRevaluation,
-  type FxRevaluationOutcome,
   type FxRevaluationRow,
 } from '@ludy/kernel-contract';
 import { Decimal, type DecimalValue } from '@ludy/l10n-vn';
@@ -128,6 +127,7 @@ export interface FxRevaluationCsvLabels {
   };
   portfolioTotalLabel: string;
   needsRateLabel: string;
+  mixedRatesLabel?: string | undefined;
   worksheetBadge?: string | undefined;
   provisionalNotice?: string | undefined;
   truncatedNotice?: string | undefined;
@@ -231,7 +231,6 @@ interface CurrencyAccumulator {
   otherLiabilityForeign: DecimalValue;
   assetBookValue: DecimalValue;
   liabilityBookValue: DecimalValue;
-  headerRate: DecimalValue | null;
   appliedRate: DecimalValue | null;
   allRowsRated: boolean;
   distinctRates: Set<string>;
@@ -252,13 +251,6 @@ export function computeFxExposureSummary(
     typeof bookCurrency === 'string' && bookCurrency.trim() !== '' ? bookCurrency.trim().toUpperCase() : 'VND';
   const bookScale = currencyMinorUnits(normalizedBook);
 
-  const currencyRateMap = new Map<string, string | null>();
-  for (const entry of data.currencies) {
-    const code = entry.currency.trim().toUpperCase();
-    if (!code) continue;
-    currencyRateMap.set(code, entry.rate);
-  }
-
   let activeRowCount = 0;
   let excludedRowCount = 0;
   const byCurrency = new Map<string, CurrencyAccumulator>();
@@ -275,8 +267,6 @@ export function computeFxExposureSummary(
 
     let acc = byCurrency.get(code);
     if (!acc) {
-      const headerRateRaw = currencyRateMap.get(code) ?? null;
-      const headerRate = parsePositiveDecimal(headerRateRaw);
       acc = {
         currency: code,
         rowCount: 0,
@@ -286,7 +276,6 @@ export function computeFxExposureSummary(
         otherLiabilityForeign: new Decimal(0),
         assetBookValue: new Decimal(0),
         liabilityBookValue: new Decimal(0),
-        headerRate,
         appliedRate: null,
         allRowsRated: true,
         distinctRates: new Set<string>(),
@@ -316,7 +305,8 @@ export function computeFxExposureSummary(
       else acc.otherLiabilityForeign = acc.otherLiabilityForeign.plus(foreign);
     }
 
-    const rowRate = parsePositiveDecimal(row.rate) ?? acc.headerRate;
+    // Never fall back to a currency header rate when an individual row is unrated (outcome === 'needs_rate' or rate === null).
+    const rowRate = row.outcome === 'needs_rate' ? null : parsePositiveDecimal(row.rate);
     if (!rowRate) {
       acc.allRowsRated = false;
     } else {
@@ -585,7 +575,11 @@ export function buildFxRevaluationCsv(
         formatFxDecimalCell(cur.netForeignPosition),
         escapeFxCsvCell(labels.directionLabel(cur.direction)),
         formatFxDecimalCell(cur.netBookCarryingValue),
-        cur.appliedRate !== null ? formatFxDecimalCell(cur.appliedRate) : escapeFxCsvCell(labels.needsRateLabel),
+        cur.rateReady
+          ? cur.appliedRate !== null
+            ? formatFxDecimalCell(cur.appliedRate)
+            : escapeFxCsvCell(labels.mixedRatesLabel ?? '')
+          : escapeFxCsvCell(labels.needsRateLabel),
         cur.currentUnrealizedNet !== null
           ? formatFxDecimalCell(cur.currentUnrealizedNet)
           : escapeFxCsvCell(labels.needsRateLabel),
@@ -796,5 +790,3 @@ export function downloadFxRevaluationCsv(filename: string, csvContent: string): 
     }
   }
 }
-
-export type { FxRevaluationOutcome };

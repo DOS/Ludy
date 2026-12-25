@@ -821,6 +821,22 @@ describe('exact decimal.js FX exposure summary and +/-2%, +/-5% rate sensitivity
     );
     expect(mixedRates.currencies[0]!.rateReady).toBe(true);
     expect(mixedRates.currencies[0]!.appliedRate).toBeNull();
+
+    // A non-null currency header rate must NEVER mask an individual unrated row (rate: null / needs_rate)
+    const maskedUnrated = computeFxExposureSummary(
+      {
+        ...VN_MULTI_CURRENCY_FX,
+        currencies: [{ currency: 'USD', rate: '25000' }],
+        rows: [
+          { ...VN_MULTI_CURRENCY_FX.rows[0]!, rate: '25000' },
+          { ...VN_MULTI_CURRENCY_FX.rows[2]!, rate: null, revaluedVnd: null, difference: null, outcome: 'needs_rate' },
+        ],
+      },
+      'VND',
+    );
+    expect(maskedUnrated.currencies[0]!.rateReady).toBe(false);
+    expect(maskedUnrated.currencies[0]!.shocks).toBeNull();
+    expect(maskedUnrated.missingRateCurrencies).toEqual(['USD']);
   });
 });
 
@@ -1102,9 +1118,9 @@ describe('FxRevaluationCard UI, FYE defaults, tenant switch, WCAG 2.5.3, and i18
       });
 
       const rootNode = container as unknown as FakeDomNode;
-      const dateInputA = findNode(rootNode, (n) => n.attributes.get('id') === 'fx-date');
-      expect(dateInputA?.attributes.get('value')).toBe('31/03/2026');
-      expect(findNode(rootNode, (n) => n.attributes.get('data-testid') === 'fx-exposure-summary')).not.toBeNull();
+      const dateInputA = findNode(rootNode, (n) => n.getAttribute('id') === 'fx-date');
+      expect(dateInputA?.value).toBe('31/03/2026');
+      expect(findNode(rootNode, (n) => n.getAttribute('data-testid') === 'fx-exposure-summary')).not.toBeNull();
 
       // Trigger CSV export on Tenant A and verify live status announces exported rows
       const exportedFiles: string[] = [];
@@ -1121,13 +1137,13 @@ describe('FxRevaluationCard UI, FYE defaults, tenant switch, WCAG 2.5.3, and i18
       vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:fx-tenant-a');
       vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
 
-      const exportBtn = findNode(rootNode, (n) => n.attributes.get('data-testid') === 'fx-export-csv');
+      const exportBtn = findNode(rootNode, (n) => n.getAttribute('data-testid') === 'fx-export-csv');
       expect(exportBtn).not.toBeNull();
       await act(async () => {
         exportBtn?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
       });
       expect(exportedFiles).toEqual(['acme-uk-fx-revaluation-2026-03-31.csv']);
-      const liveStatusA = findNode(rootNode, (n) => n.attributes.get('data-testid') === 'fx-live-status');
+      const liveStatusA = findNode(rootNode, (n) => n.getAttribute('data-testid') === 'fx-live-status');
       expect(liveStatusA?.textContent).toContain('2');
 
       // Switch to Tenant B ('viet-co') while org.get cache STILL holds stale 'acme-uk' -> MUST FAIL CLOSED!
@@ -1143,13 +1159,13 @@ describe('FxRevaluationCard UI, FYE defaults, tenant switch, WCAG 2.5.3, and i18
         );
       });
 
-      expect(findNode(rootNode, (n) => n.attributes.get('data-testid') === 'fx-exposure-summary')).toBeNull();
-      expect(findNode(rootNode, (n) => n.attributes.get('data-testid') === 'fx-sensitivity-table')).toBeNull();
-      expect(findNode(rootNode, (n) => n.attributes.get('data-testid') === 'fx-export-csv')).toBeNull();
-      const liveStatusFailClosed = findNode(rootNode, (n) => n.attributes.get('data-testid') === 'fx-live-status');
+      expect(findNode(rootNode, (n) => n.getAttribute('data-testid') === 'fx-exposure-summary')).toBeNull();
+      expect(findNode(rootNode, (n) => n.getAttribute('data-testid') === 'fx-sensitivity-table')).toBeNull();
+      expect(findNode(rootNode, (n) => n.getAttribute('data-testid') === 'fx-export-csv')).toBeNull();
+      const liveStatusFailClosed = findNode(rootNode, (n) => n.getAttribute('data-testid') === 'fx-live-status');
       expect(liveStatusFailClosed?.textContent).toBe('');
-      const dateInputFailClosed = findNode(rootNode, (n) => n.attributes.get('id') === 'fx-date');
-      expect(dateInputFailClosed?.attributes.get('value')).toBe('31/12/2026');
+      const dateInputFailClosed = findNode(rootNode, (n) => n.getAttribute('id') === 'fx-date');
+      expect(dateInputFailClosed?.value).toBe('31/12/2026');
 
       // Once Tenant B org.get matches 'viet-co' (VN org), even if stale Global booksEffective (FYE=3) remains in cache,
       // VN org ignores stale booksEffective and renders cleanly with Dec 31 default!
@@ -1181,10 +1197,10 @@ describe('FxRevaluationCard UI, FYE defaults, tenant switch, WCAG 2.5.3, and i18
         );
       });
 
-      expect(findNode(rootNode, (n) => n.attributes.get('data-testid') === 'fx-exposure-summary')).not.toBeNull();
-      expect(findNode(rootNode, (n) => n.attributes.get('data-testid') === 'fx-sensitivity-table')).not.toBeNull();
-      const dateInputB = findNode(rootNode, (n) => n.attributes.get('id') === 'fx-date');
-      expect(dateInputB?.attributes.get('value')).toBe('31/12/2026');
+      expect(findNode(rootNode, (n) => n.getAttribute('data-testid') === 'fx-exposure-summary')).not.toBeNull();
+      expect(findNode(rootNode, (n) => n.getAttribute('data-testid') === 'fx-sensitivity-table')).not.toBeNull();
+      const dateInputB = findNode(rootNode, (n) => n.getAttribute('id') === 'fx-date');
+      expect(dateInputB?.value).toBe('31/12/2026');
     } finally {
       await act(async () => {
         root.unmount();
@@ -1243,8 +1259,8 @@ describe('FxRevaluationCard UI, FYE defaults, tenant switch, WCAG 2.5.3, and i18
       expect(testState.fxRequests.length).toBeGreaterThanOrEqual(1);
       expect(testState.fxRequests.every((req) => req.asOf === '2026-03-31')).toBe(true);
       const rootNode = container as unknown as FakeDomNode;
-      const dateInput = findNode(rootNode, (n) => n.attributes.get('id') === 'fx-date');
-      expect(dateInput?.attributes.get('value')).toBe('31/03/2026');
+      const dateInput = findNode(rootNode, (n) => n.getAttribute('id') === 'fx-date');
+      expect(dateInput?.value).toBe('31/03/2026');
 
       // Verify FYE query error shows inline warning instead of silently firing Dec 31
       testState.qc.clear();
@@ -1270,10 +1286,10 @@ describe('FxRevaluationCard UI, FYE defaults, tenant switch, WCAG 2.5.3, and i18
       });
 
       expect(testState.fxRequests).toEqual([]);
-      expect(findNode(rootNode, (n) => n.attributes.get('data-testid') === 'fx-fye-error')).not.toBeNull();
+      expect(findNode(rootNode, (n) => n.getAttribute('data-testid') === 'fx-fye-error')).not.toBeNull();
 
       // Typing a manual date clears the error and unlocks Work out WITHOUT firing a premature Dec 31 read
-      const manualDateInput = findNode(rootNode, (n) => n.attributes.get('id') === 'fx-date');
+      const manualDateInput = findNode(rootNode, (n) => n.getAttribute('id') === 'fx-date');
       expect(manualDateInput).not.toBeNull();
       const fakeValueSetter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')!.set!;
       await act(async () => {
@@ -1288,7 +1304,7 @@ describe('FxRevaluationCard UI, FYE defaults, tenant switch, WCAG 2.5.3, and i18
       expect(testState.fxRequests).toEqual([]);
 
       // Pressing Work out fires exactly one FX read with the manually chosen 2026-03-31 reporting date
-      const workOutBtn = findNode(rootNode, (n) => n.attributes.get('data-testid') === 'fx-work-out');
+      const workOutBtn = findNode(rootNode, (n) => n.getAttribute('data-testid') === 'fx-work-out');
       expect(workOutBtn).not.toBeNull();
       await act(async () => {
         workOutBtn?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });

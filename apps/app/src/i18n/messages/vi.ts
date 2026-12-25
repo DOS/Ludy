@@ -2803,6 +2803,7 @@ export const vi = {
         partialNote: 'Tổng độ nhạy chưa gồm các loại tiền đang chờ tỷ giá: {currencies}.',
         portfolioTotal: 'Tổng danh mục',
         needsRateCell: 'Chờ tỷ giá',
+        mixedRatesCell: 'Nhiều tỷ giá',
         col: {
           currency: 'Loại tiền',
           netPosition: 'Vị thế ròng',

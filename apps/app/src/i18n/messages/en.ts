@@ -2773,6 +2773,7 @@ export const en = {
         partialNote: 'Sensitivity totals exclude currencies waiting for a rate: {currencies}.',
         portfolioTotal: 'Total portfolio',
         needsRateCell: 'Needs rate',
+        mixedRatesCell: 'Multiple',
         col: {
           currency: 'Currency',
           netPosition: 'Net position',
