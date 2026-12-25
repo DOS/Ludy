@@ -10,8 +10,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-
-const execFileAsync = promisify(execFile);
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import {
   checkAgentGateway,
@@ -24,6 +22,8 @@ import {
   redactSecrets,
   runPreflight,
 } from '../deploy/live-preflight.mjs';
+
+const execFileAsync = promisify(execFile);
 
 const SCRIPT_PATH = fileURLToPath(new URL('../deploy/live-preflight.mjs', import.meta.url));
 
@@ -329,6 +329,9 @@ describe('live-preflight', () => {
 
     const skipped = await checkAgentGateway({ env: {} });
     expect(skipped[0]).toMatchObject({ id: 'agent_gateway', status: 'WARN' });
+
+    const grantWithoutGateway = await checkAgentGateway({ env: {}, sampleGrantId: 'grant-orphan' });
+    expect(grantWithoutGateway[0]).toMatchObject({ id: 'agent_gateway_company_grant', status: 'FAIL' });
   });
 
   it('enforces CHANNEL_OAUTH_HUB_URL and CHANNEL_OAUTH_HUB_PROVIDERS consistency', () => {
@@ -344,6 +347,56 @@ describe('live-preflight', () => {
     expect(drift[0]?.status).toBe('FAIL');
     expect(drift[0]?.detail).toContain('zalo_oa(CHANNEL_ZALO_APP_ID)');
     expect(drift[0]?.detail).not.toContain(TEST_HUB_API_KEY);
+
+    // Kernel multi-provider fallbacks:
+    // 1. CHANNEL_META_APP_ID falls back to instagram when CHANNEL_INSTAGRAM_APP_ID is unset
+    const metaIgFallback = checkOAuthHubConsistency({
+      env: {
+        CHANNEL_OAUTH_HUB_URL: 'https://hub.example.invalid',
+        CHANNEL_OAUTH_HUB_API_KEY: TEST_HUB_API_KEY,
+        CHANNEL_OAUTH_HUB_PROVIDERS: 'facebook_page',
+        CHANNEL_META_APP_ID: '123456789',
+      },
+    });
+    expect(metaIgFallback[0]?.status).toBe('FAIL');
+    expect(metaIgFallback[0]?.detail).toContain('instagram(CHANNEL_META_APP_ID)');
+
+    // 2. CHANNEL_LINKEDIN_CLIENT_ID falls back to linkedin_page when CHANNEL_LINKEDIN_ORGANIZATIONS=true
+    const liPageFallback = checkOAuthHubConsistency({
+      env: {
+        CHANNEL_OAUTH_HUB_URL: 'https://hub.example.invalid',
+        CHANNEL_OAUTH_HUB_API_KEY: TEST_HUB_API_KEY,
+        CHANNEL_OAUTH_HUB_PROVIDERS: 'linkedin',
+        CHANNEL_LINKEDIN_CLIENT_ID: 'li-client',
+        CHANNEL_LINKEDIN_ORGANIZATIONS: 'true',
+      },
+    });
+    expect(liPageFallback[0]?.status).toBe('FAIL');
+    expect(liPageFallback[0]?.detail).toContain('linkedin_page(CHANNEL_LINKEDIN_CLIENT_ID)');
+
+    // 3. CHANNEL_LINKEDIN_PAGE_CLIENT_ID is ignored when CHANNEL_LINKEDIN_ORGANIZATIONS is not true
+    const liPageDisabled = checkOAuthHubConsistency({
+      env: {
+        CHANNEL_OAUTH_HUB_URL: 'https://hub.example.invalid',
+        CHANNEL_OAUTH_HUB_API_KEY: TEST_HUB_API_KEY,
+        CHANNEL_OAUTH_HUB_PROVIDERS: 'facebook_page',
+        CHANNEL_LINKEDIN_PAGE_CLIENT_ID: 'li-page-unused',
+      },
+    });
+    expect(liPageDisabled[0]?.status).toBe('PASS');
+
+    // 4. CHANNEL_GOOGLE_CLIENT_ID enables direct-only google_business when CHANNEL_GOOGLE_BUSINESS=true
+    const googleBizFallback = checkOAuthHubConsistency({
+      env: {
+        CHANNEL_OAUTH_HUB_URL: 'https://hub.example.invalid',
+        CHANNEL_OAUTH_HUB_API_KEY: TEST_HUB_API_KEY,
+        CHANNEL_OAUTH_HUB_PROVIDERS: 'youtube',
+        CHANNEL_GOOGLE_CLIENT_ID: 'g-client',
+        CHANNEL_GOOGLE_BUSINESS: 'true',
+      },
+    });
+    expect(googleBizFallback[0]?.status).toBe('FAIL');
+    expect(googleBizFallback[0]?.detail).toContain('google_business(CHANNEL_GOOGLE_CLIENT_ID)');
 
     // Same with explicit allowlist -> WARN (not FAIL)
     const allowlisted = checkOAuthHubConsistency({
@@ -436,15 +489,15 @@ describe('live-preflight', () => {
 
     const parsedEnv = parseEnvFileContent([
       '# comment',
-      'export PUBLIC_URL="https://api.example.invalid"',
-      "CHANNEL_OAUTH_HUB_PROVIDERS='facebook_page,instagram'",
-      'AGENT_GATEWAY_PRIVATE_KEY_PEM="line1\\nline2"',
+      'export PUBLIC_URL="https://api.example.invalid" # prod api',
+      "CHANNEL_OAUTH_HUB_PROVIDERS='facebook_page,instagram' # hub list",
+      'AGENT_GATEWAY_PRIVATE_KEY_PEM="line1\\nline2\\\\nliteral"',
       'PLAIN_VAR=hello # trailing comment',
     ].join('\n'));
     expect(parsedEnv).toEqual({
       PUBLIC_URL: 'https://api.example.invalid',
       CHANNEL_OAUTH_HUB_PROVIDERS: 'facebook_page,instagram',
-      AGENT_GATEWAY_PRIVATE_KEY_PEM: 'line1\nline2',
+      AGENT_GATEWAY_PRIVATE_KEY_PEM: 'line1\nline2\\nliteral',
       PLAIN_VAR: 'hello',
     });
 

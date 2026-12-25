@@ -165,16 +165,21 @@ export function parseEnvFileContent(content) {
     const key = stripped.slice(0, eqIdx).trim();
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) continue;
     let val = stripped.slice(eqIdx + 1).trim();
-    if (val.length >= 2 && val.startsWith('"') && val.endsWith('"')) {
-      val = val
-        .slice(1, -1)
-        .replaceAll('\\n', '\n')
-        .replaceAll('\\r', '\r')
-        .replaceAll('\\t', '\t')
-        .replaceAll('\\"', '"')
-        .replaceAll('\\\\', '\\');
-    } else if (val.length >= 2 && val.startsWith("'") && val.endsWith("'")) {
-      val = val.slice(1, -1);
+    if (val.startsWith('"')) {
+      const match = /^"((?:[^"\\]|\\.)*)"(?:\s+#.*)?$/.exec(val);
+      if (match && match[1] !== undefined) {
+        val = match[1].replace(/\\([nrt"\\])/g, (_m, ch) => {
+          if (ch === 'n') return '\n';
+          if (ch === 'r') return '\r';
+          if (ch === 't') return '\t';
+          return ch;
+        });
+      }
+    } else if (val.startsWith("'")) {
+      const match = /^'([^']*)'(?:\s+#.*)?$/.exec(val);
+      if (match && match[1] !== undefined) {
+        val = match[1];
+      }
     } else {
       const commentIdx = val.indexOf(' #');
       if (commentIdx !== -1) {
@@ -288,17 +293,25 @@ async function readBoundedJsonObject(response) {
     /** @type {Uint8Array[]} */
     const chunks = [];
     let total = 0;
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (value) {
-        total += value.byteLength;
-        if (total > MAX_RESPONSE_BYTES) {
-          await reader.cancel().catch(() => {});
-          return null;
+    let completed = false;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) {
+          completed = true;
+          break;
         }
-        chunks.push(value);
+        if (value) {
+          total += value.byteLength;
+          if (total > MAX_RESPONSE_BYTES) {
+            return null;
+          }
+          chunks.push(value);
+        }
       }
+    } finally {
+      if (!completed) await reader.cancel().catch(() => {});
+      reader.releaseLock();
     }
     const text = Buffer.concat(chunks).toString('utf8');
     const parsed = JSON.parse(text);
@@ -640,7 +653,17 @@ export async function checkAgentGateway(params) {
   const keyFile = trimmed(env.AGENT_GATEWAY_PRIVATE_KEY_FILE);
 
   const hasAny = urlRaw !== '' || clientId !== '' || keyId !== '' || pemRaw !== '' || keyFile !== '';
+  const explicitSampleGrantId = trimmed(params.sampleGrantId ?? env.PREFLIGHT_SAMPLE_GRANT_ID);
   if (!hasAny) {
+    if (explicitSampleGrantId !== '') {
+      return [
+        {
+          id: 'agent_gateway_company_grant',
+          status: 'FAIL',
+          detail: 'PREFLIGHT_SAMPLE_GRANT_ID/--sample-grant-id is set but AGENT_GATEWAY_URL is not configured',
+        },
+      ];
+    }
     return [{ id: 'agent_gateway', status: 'WARN', detail: 'AGENT_GATEWAY_URL not configured (skipped)' }];
   }
 
@@ -777,10 +800,29 @@ export function checkOAuthHubConsistency(params) {
 
   /** @type {Array<{ envKey: string, provider: string }>} */
   const enabledDirect = [];
+  const linkedinOrgsEnabled = trimmed(env.CHANNEL_LINKEDIN_ORGANIZATIONS).toLowerCase() === 'true';
+  const googleBusinessEnabled = trimmed(env.CHANNEL_GOOGLE_BUSINESS).toLowerCase() === 'true';
+
   for (const [envKey, provider] of Object.entries(CHANNEL_DIRECT_ENV_MAP)) {
-    if (trimmed(env[envKey]) !== '') {
-      enabledDirect.push({ envKey, provider });
-    }
+    if (trimmed(env[envKey]) === '') continue;
+    // Kernel ignores CHANNEL_LINKEDIN_PAGE_CLIENT_ID unless CHANNEL_LINKEDIN_ORGANIZATIONS=true.
+    if (envKey === 'CHANNEL_LINKEDIN_PAGE_CLIENT_ID' && !linkedinOrgsEnabled) continue;
+    enabledDirect.push({ envKey, provider });
+  }
+
+  // Kernel fallback rules (apps/kernel/src/kernel.ts):
+  // - instagramMetaApp() falls back to CHANNEL_META_APP_ID when CHANNEL_INSTAGRAM_APP_ID is unset.
+  if (trimmed(env.CHANNEL_META_APP_ID) !== '' && trimmed(env.CHANNEL_INSTAGRAM_APP_ID) === '') {
+    enabledDirect.push({ envKey: 'CHANNEL_META_APP_ID', provider: 'instagram' });
+  }
+  // - linkedinPagesApp() falls back to CHANNEL_LINKEDIN_CLIENT_ID when CHANNEL_LINKEDIN_ORGANIZATIONS=true
+  //   and CHANNEL_LINKEDIN_PAGE_CLIENT_ID is unset.
+  if (linkedinOrgsEnabled && trimmed(env.CHANNEL_LINKEDIN_CLIENT_ID) !== '' && trimmed(env.CHANNEL_LINKEDIN_PAGE_CLIENT_ID) === '') {
+    enabledDirect.push({ envKey: 'CHANNEL_LINKEDIN_CLIENT_ID', provider: 'linkedin_page' });
+  }
+  // - CHANNEL_GOOGLE_CLIENT_ID also enables direct-only google_business when CHANNEL_GOOGLE_BUSINESS=true.
+  if (googleBusinessEnabled && trimmed(env.CHANNEL_GOOGLE_CLIENT_ID) !== '') {
+    enabledDirect.push({ envKey: 'CHANNEL_GOOGLE_CLIENT_ID', provider: 'google_business' });
   }
 
   if (hubUrl === '' && hubProviders.length > 0) {
