@@ -56,6 +56,27 @@ function byTestId(container: FakeDomNode, testId: string): FakeDomNode | null {
   return container.querySelector(`[data-testid="${testId}"]`);
 }
 
+function installWindowKeydownDispatcher(): (event: Record<string, unknown>) => void {
+  const listeners = new Set<(event: unknown) => void>();
+  const win = globalThis.window as unknown as {
+    addEventListener: (type: string, fn: (e: unknown) => void, opts?: unknown) => void;
+    removeEventListener: (type: string, fn: (e: unknown) => void, opts?: unknown) => void;
+  };
+  const origAdd = win.addEventListener;
+  const origRemove = win.removeEventListener;
+  win.addEventListener = (type, fn, opts) => {
+    if (type === 'keydown' && typeof fn === 'function') listeners.add(fn);
+    origAdd(type, fn, opts);
+  };
+  win.removeEventListener = (type, fn, opts) => {
+    if (type === 'keydown' && typeof fn === 'function') listeners.delete(fn);
+    origRemove(type, fn, opts);
+  };
+  return (event) => {
+    for (const fn of listeners) fn(event);
+  };
+}
+
 const SAMPLE_FIELDS: PublicSignField[] = [
   {
     id: 'f-p1-name',
@@ -327,6 +348,7 @@ describe('Wave 48D: SignerPreSignChecklistBar bilingual SSR & DOM interactions (
   it('handles 1-tap field jump, 100%/125% readability toggle, and SHA-256 seal popover open/close', async () => {
     harness = createScopedDomHarness();
     const body = harness.installScopedDom();
+    const dispatchWindowKeydown = installWindowKeydownDispatcher();
     const container = new FakeDomNode(1, 'div');
     body.appendChild(container);
     root = createRoot(container as unknown as Element);
@@ -418,9 +440,18 @@ describe('Wave 48D: SignerPreSignChecklistBar bilingual SSR & DOM interactions (
       sealToggleBtn?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
     });
     expect(byTestId(container, 'presign-checklist-seal-popover')).not.toBeNull();
+    let escapePrevented = false;
     await act(async () => {
-      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }));
+      dispatchWindowKeydown({
+        type: 'keydown',
+        key: 'Escape',
+        defaultPrevented: false,
+        preventDefault: () => {
+          escapePrevented = true;
+        },
+      });
     });
+    expect(escapePrevented).toBe(true);
     expect(sealToggleBtn?.getAttribute('aria-expanded')).toBe('false');
     expect(byTestId(container, 'presign-checklist-seal-popover')).toBeNull();
   });

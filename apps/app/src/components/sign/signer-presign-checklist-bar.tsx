@@ -149,7 +149,7 @@ export function SignerPreSignChecklistBar({
             size="sm"
             variant="outline"
             aria-expanded={sealOpen}
-            aria-controls={sealPanelId}
+            aria-controls={sealOpen ? sealPanelId : undefined}
             onClick={() => setSealOpen((prev) => !prev)}
             data-testid="presign-checklist-seal-toggle"
             className="min-h-11 gap-1.5 px-3 text-xs [overflow-wrap:anywhere]"
