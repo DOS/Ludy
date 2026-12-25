@@ -535,7 +535,6 @@ export function capitalizationGuardCsvFilename(options: {
   readonly fromDate?: string | undefined;
   readonly toDate?: string | undefined;
   readonly severity?: CapitalizationGuardSeverityFilter | undefined;
-  readonly sortOrder?: CapitalizationGuardSortOrder | undefined;
   readonly partial?: boolean | undefined;
 }): string {
   const slugSegment = options.orgSlug ? sanitizeFilenameSegment(options.orgSlug) : '';
@@ -591,12 +590,13 @@ export function downloadCapitalizationGuardCsv(filename: string, csvContent: str
 
   const safeFilename = sanitizeCapitalizationCsvFilename(filename);
   const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
+  let url: string | null = null;
   let anchor: HTMLAnchorElement | null = null;
   let clicked = false;
   let revokeScheduled = false;
 
   try {
+    url = URL.createObjectURL(blob);
     anchor = document.createElement('a');
     anchor.href = url;
     anchor.download = safeFilename;
@@ -608,6 +608,8 @@ export function downloadCapitalizationGuardCsv(filename: string, csvContent: str
     anchor.click();
     clicked = true;
     return true;
+  } catch {
+    return false;
   } finally {
     try {
       if (anchor && typeof anchor.remove === 'function') {
@@ -618,20 +620,23 @@ export function downloadCapitalizationGuardCsv(filename: string, csvContent: str
     } catch {
       // Best-effort DOM cleanup so click errors are not masked.
     }
-    if (clicked) {
-      try {
-        if (typeof setTimeout === 'function') {
-          setTimeout(() => {
-            revokeObjectUrlSafely(url);
-          }, CAPITALIZATION_GUARD_CSV_REVOKE_DELAY_MS);
-          revokeScheduled = true;
+    if (url !== null) {
+      if (clicked) {
+        try {
+          if (typeof setTimeout === 'function') {
+            const urlToRevoke = url;
+            setTimeout(() => {
+              revokeObjectUrlSafely(urlToRevoke);
+            }, CAPITALIZATION_GUARD_CSV_REVOKE_DELAY_MS);
+            revokeScheduled = true;
+          }
+        } catch {
+          // Fall through to immediate revoke below.
         }
-      } catch {
-        // Fall through to immediate revoke below.
       }
-    }
-    if (!revokeScheduled) {
-      revokeObjectUrlSafely(url);
+      if (!revokeScheduled) {
+        revokeObjectUrlSafely(url);
+      }
     }
   }
 }

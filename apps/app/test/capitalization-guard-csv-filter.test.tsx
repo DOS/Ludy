@@ -867,6 +867,34 @@ describe('CapitalizationGuardPanel interactive DOM search, sort, synchronous CSV
     expect(findByTestId(container, 'cap-guard-search-input')!.value).toBe('');
     expect(findByTestId(container, 'cap-guard-no-match')).toBeNull();
 
+    // Scope reset: switching fullYear resets search/sort/status cleanly too.
+    await act(async () => setInputValue(findByTestId(container, 'cap-guard-search-input')!, 'dell'));
+    await act(async () => setSelectValue(findByTestId(container, 'cap-guard-sort-select')!, 'entry_date_asc'));
+    await flushDom();
+    await renderWithProps({ slug: 'demo', fullYear: '2025' });
+    expect(findByTestId(container, 'cap-guard-search-input')!.value).toBe('');
+    expect(findByTestId(container, 'cap-guard-sort-select')!.value).toBe('exposure_desc');
+
+    // Scope reset: switching org slug resets search/sort/status cleanly too.
+    await act(async () => setInputValue(findByTestId(container, 'cap-guard-search-input')!, 'cnc'));
+    await flushDom();
+    state.org = { slug: 'demo-2', localizationPack: 'vn', baseCurrency: 'VND' };
+    state.qc.setQueryData(['org', 'get'], state.org);
+    await renderWithProps({ slug: 'demo-2', fullYear: '2025' });
+    expect(findByTestId(container, 'cap-guard-search-input')!.value).toBe('');
+    expect(findByTestId(container, 'cap-guard-sort-select')!.value).toBe('exposure_desc');
+    expect(findByTestId(container, 'cap-guard-csv-status')!.textContent).toBe('');
+
+    // Download failure gracefully surfaces exportFailedStatus instead of throwing.
+    createObjectURL.mockImplementationOnce(() => {
+      throw new Error('blocked by browser');
+    });
+    await act(async () => clickNode(findByTestId(container, 'cap-guard-export-csv')!));
+    await flushDom();
+    expect(findByTestId(container, 'cap-guard-csv-status')!.textContent).toContain(
+      'Không thể xuất bảng tính kiểm toán CSV',
+    );
+
     await act(async () => root.unmount());
   });
 

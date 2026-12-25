@@ -664,7 +664,10 @@ export function CapitalizationGuardPanel({
           });
     }
     try {
-      return resolveLegalCitation(candidate.legalRefId, candidate.entryDate).citation.shortCode;
+      return (
+        resolveLegalCitation(candidate.legalRefId, candidate.entryDate)?.citation.shortCode ??
+        candidate.legalRefId
+      );
     } catch {
       return candidate.legalRefId;
     }
@@ -756,7 +759,6 @@ export function CapitalizationGuardPanel({
       fromDate: report.fromDate,
       toDate: report.toDate,
       severity: severityFilter,
-      sortOrder,
       partial: report.summary.truncated,
     });
 
@@ -1038,7 +1040,7 @@ export function CapitalizationGuardPanel({
                   setSortOrder(e.target.value as CapitalizationGuardSortOrder);
                   setCsvStatus(null);
                 }}
-                className="mt-1 w-full bg-background [&_select]:min-h-11"
+                className="mt-1 w-full rounded-lg bg-background [&_select]:min-h-11"
                 data-testid="cap-guard-sort-select"
               >
                 <NativeSelectOption value="exposure_desc">
