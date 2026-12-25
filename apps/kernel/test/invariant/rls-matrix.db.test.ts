@@ -323,6 +323,10 @@ const PENDING_TABLES = new Set<string>([
   // #12415 Step 0 (#12380) -> Slice 1 (Wave 40B): ludy_projects.project_subcontract and project_subcontract_cert graduated to active RLS checks under #2604 project_visibility + user/system read + project_owner_write_allowed + briefing_sealed_closed.
   // #12551 Step 0 (#12510) -> Slice 1 (Wave 41B): ludy_projects.project_material_receipt graduated to active RLS checks under #2604 project_visibility + user/system read + project_owner_write_allowed + briefing_sealed_closed.
   // #12670 Step 0 (#12626) -> Slice 1 (Wave 42B): ludy_projects.project_punch_items, project_punch_item_photos, and project_handovers graduated to active RLS checks under #2604 project_visibility + user/system read + briefing_sealed_closed (plus project_owner_write_allowed on project_handovers).
+  // #12883 (Projects Wave 43B Step 0): org-wide project equipment catalog, project equipment check-out/return log, and condition verification photos. Land before their tables.
+  'ludy_projects.project_equipment_assets',
+  'ludy_projects.project_equipment_checkouts',
+  'ludy_projects.project_equipment_photos',
   // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
   'ludy_sign.bulk_send',
   'ludy_sign.bulk_send_recipient',
@@ -611,6 +615,9 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_projects.project_deliverable_proof', () => 'false'], // Projects Wave 38A Step 0 (#12051); per-project visual deliverable proof headers, read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_deliverable_proof_pin', () => 'false'], // Projects Wave 38A Step 0 (#12051); per-revision visual proofing markup pins, read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_deliverable_proof_revision', () => 'false'], // Projects Wave 38A Step 0 (#12051); per-proof file revisions, read in user and system contexts only, agent contexts read none.
+  ['ludy_projects.project_equipment_assets', () => 'false'], // Projects Wave 43B Step 0 (#12883); org-wide equipment, machinery & shared tool catalog, read in user and system contexts only, agent contexts read none.
+  ['ludy_projects.project_equipment_checkouts', () => 'false'], // Projects Wave 43B Step 0 (#12883); per-project equipment check-out and return log, read in user and system contexts only, agent contexts read none.
+  ['ludy_projects.project_equipment_photos', () => 'false'], // Projects Wave 43B Step 0 (#12883); per-checkout condition verification photos, read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_expense', () => 'false'], // Projects Wave 25 Slice 1 (#9539 / #9538); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_goal', () => 'false'], // Projects Pro Wave 13 (#6617 / #6618 / #6619, ADR-0066); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_goal_link', () => 'false'], // Projects Pro Wave 13 (#6617 / #6618 / #6619, ADR-0066); read in user and system contexts only, agent contexts read none.
@@ -1091,6 +1098,8 @@ const USER_OR_SYSTEM_ONLY_READ_TABLES = new Set<string>([
   'ludy_projects.project_deliverable_proof',
   'ludy_projects.project_deliverable_proof_pin',
   'ludy_projects.project_deliverable_proof_revision',
+  'ludy_projects.project_equipment_checkouts',
+  'ludy_projects.project_equipment_photos',
   'ludy_projects.project_expense',
   'ludy_projects.project_goal_link',
   'ludy_projects.project_handover_pack',
@@ -1197,6 +1206,8 @@ const USER_OR_SYSTEM_ONLY_REQUIRED_APP_OPS = new Map<string, readonly Op[]>([
   ['ludy_projects.project_deliverable_proof', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_deliverable_proof_pin', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_deliverable_proof_revision', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
+  ['ludy_projects.project_equipment_checkouts', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
+  ['ludy_projects.project_equipment_photos', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_expense', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_goal_link', ['SELECT', 'INSERT', 'DELETE']],
   ['ludy_projects.project_handover_pack', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
@@ -1992,6 +2003,43 @@ const projectsDeliverableProofRevisionRow = (
     uploaded_by: o.owner,
   };
 };
+const projectsEquipmentAssetRow = (o: { id: string; owner: string }) => ({
+  org_id: o.id,
+  id: randomUUID(),
+  code: `EQ-${tag()}`,
+  name: `RLS matrix excavator ${tag()}`,
+  category: 'machinery',
+  ownership_kind: 'owned',
+  serial_number: `SN-${tag()}`,
+  vendor_name: 'RLS Equipment Co',
+  daily_rental_rate: '500000.00',
+  currency: 'VND',
+  status: 'available',
+  notes: 'RLS matrix equipment asset',
+  created_by: o.owner,
+});
+const projectsEquipmentCheckoutRow = (o: { id: string; owner: string }, projectId: string, assetId: string) => ({
+  org_id: o.id,
+  id: randomUUID(),
+  asset_id: assetId,
+  project_id: projectId,
+  checkout_number: `EQC-${tag()}`,
+  status: 'returned',
+  custodian_name: 'RLS Site Engineer',
+  checked_out_at: '2026-12-24T08:00:00Z',
+  expected_return_date: '2026-12-26',
+  returned_at: '2026-12-25T10:00:00Z',
+  checkout_condition: 'good',
+  return_condition: 'good',
+  daily_rental_rate: '500000.00',
+  currency: 'VND',
+  rental_days: 1,
+  rental_total: '500000.00',
+  checkout_note: 'RLS matrix checkout',
+  return_note: 'RLS matrix return',
+  tainted: 'false',
+  created_by: o.owner,
+});
 const projectsPunchItemRow = (o: { id: string; owner: string }, projectId: string) => ({
   org_id: o.id,
   id: randomUUID(),
@@ -11418,6 +11466,57 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // Projects Wave 43B Step 0 (#12883): org-wide equipment, machinery & shared tool catalog under user/system read + briefing_sealed_closed; lands in PENDING_TABLES before its migration.
+  'ludy_projects.project_equipment_assets': {
+    update: { set: 'notes = notes', blindSet: "notes = 'RLS matrix equipment asset updated'" },
+    make: (o) => ({ row: projectsEquipmentAssetRow(o) }),
+  },
+  // Projects Wave 43B Step 0 (#12883): per-project equipment check-out and return log under #2604 project_visibility + user/system read + briefing_sealed_closed; lands in PENDING_TABLES before its migration.
+  'ludy_projects.project_equipment_checkouts': {
+    update: { set: 'checkout_note = checkout_note', blindSet: "checkout_note = 'RLS matrix checkout updated'" },
+    make: (o) => {
+      const project = projectsProjectRow(o);
+      const asset = projectsEquipmentAssetRow(o);
+      return {
+        setup: [
+          { table: 'ludy_projects.project', values: project },
+          { table: 'ludy_projects.project_equipment_assets', values: asset },
+        ],
+        row: projectsEquipmentCheckoutRow(o, project.id, asset.id),
+      };
+    },
+  },
+  // Projects Wave 43B Step 0 (#12883): per-checkout condition verification photo under #2604 project_visibility + user/system read + briefing_sealed_closed; lands in PENDING_TABLES before its migration.
+  'ludy_projects.project_equipment_photos': {
+    update: { set: 'caption = caption', blindSet: "caption = 'RLS matrix equipment photo updated'" },
+    make: (o) => {
+      const project = projectsProjectRow(o);
+      const asset = projectsEquipmentAssetRow(o);
+      const checkout = projectsEquipmentCheckoutRow(o, project.id, asset.id);
+      const id = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_projects.project', values: project },
+          { table: 'ludy_projects.project_equipment_assets', values: asset },
+          { table: 'ludy_projects.project_equipment_checkouts', values: checkout },
+        ],
+        row: {
+          org_id: o.id,
+          id,
+          project_id: project.id,
+          checkout_id: checkout.id,
+          kind: 'checkout',
+          storage_key: `projects/${o.id}/${id}`,
+          filename: 'equipment-checkout.jpg',
+          mime_type: 'image/jpeg',
+          byte_size: 1024,
+          sha256: hex64(),
+          caption: 'RLS matrix equipment photo',
+          created_by: o.owner,
+        },
+      };
+    },
+  },
   // Projects Wave 25 Slice 1 (#9539, Refs #9538): per-project non-labor expenses under #2604 project_visibility + user/system read + project_owner_write_allowed; Step 0 (#9544) graduated to active RLS checks.
   'ludy_projects.project_expense': {
     update: { set: 'note = note', blindSet: "note = 'RLS matrix expense'" },
@@ -15727,6 +15826,10 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
               ...(table === 'ludy_projects.project_punch_items' && 'code' in baseRow ? { code: `PL-${String(++freshSeqNo).padStart(3, '0')}` } : {}),
               ...(table === 'ludy_projects.project_handovers' && 'handover_number' in baseRow
                 ? { handover_number: `HO-${String(++freshSeqNo).padStart(3, '0')}` }
+                : {}),
+              ...(table === 'ludy_projects.project_equipment_assets' && 'code' in baseRow ? { code: `EQ-${String(++freshSeqNo).padStart(3, '0')}` } : {}),
+              ...(table === 'ludy_projects.project_equipment_checkouts' && 'checkout_number' in baseRow
+                ? { checkout_number: `EQC-${String(++freshSeqNo).padStart(3, '0')}` }
                 : {}),
               ...(extra?.labelId ? { label_id: extra.labelId } : {}),
               ...(extra?.fieldId ? { field_id: extra.fieldId } : {}),
