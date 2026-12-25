@@ -336,7 +336,11 @@ export async function queryDueBirthdays(
 
   const todayYear = Number(todayVn.slice(0, 4));
   const todayMonth = Number(todayVn.slice(5, 7));
-  const endYmd = window === 'this_month' ? `${todayYear}-${pad2(todayMonth)}-31` : addDaysYmd(todayVn, BIRTHDAY_LOOKAHEAD_DAYS);
+  const lastDayOfMonth = new Date(Date.UTC(todayYear, todayMonth, 0)).getUTCDate();
+  const endYmd =
+    window === 'this_month'
+      ? `${todayYear}-${pad2(todayMonth)}-${pad2(lastDayOfMonth)}`
+      : addDaysYmd(todayVn, BIRTHDAY_LOOKAHEAD_DAYS);
   const endYear = Number(endYmd.slice(0, 4));
   const endMonth = Number(endYmd.slice(5, 7));
   const targetMonths = todayMonth === endMonth ? [todayMonth] : [todayMonth, endMonth];
@@ -1609,10 +1613,14 @@ export const crmSegmentLifecycleParties = defineQuery({
         JOIN ludy_kernel.party p
           ON p.org_id = p0.org_id
          AND p.id = COALESCE(p0.duplicate_of, p0.id)
+        LEFT JOIN ludy_crm.party_profile kp
+          ON kp.org_id = p.org_id
+         AND kp.party_id = p.id
         WHERE pp.org_id = ${ctx.orgId}::uuid
           AND pp.birth_month = ${month}::smallint
           AND pp.birth_day IS NOT NULL
           AND pp.archived_at IS NULL
+          AND kp.archived_at IS NULL
           AND p.erased_at IS NULL
           AND p.kind = 'person'
         LIMIT 5000
