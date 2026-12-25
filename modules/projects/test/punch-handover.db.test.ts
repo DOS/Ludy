@@ -46,7 +46,6 @@ import {
   type ProjectHandoverDetail,
   type ProjectHandoverListResult,
   type ProjectHandoverMutateResult,
-  type ProjectPortalLinkCreateResult,
   type ProjectPunchItemDeleteResult,
   type ProjectPunchItemDetail,
   type ProjectPunchItemListResult,
@@ -1124,7 +1123,8 @@ suite('Wave 42B Slice 1 (#12670): punch list, site verification photos & client 
     // -----------------------------------------------------------------------
     // 4. Client Portal Read-Only Handover Visibility (portal_link_open_v2)
     // -----------------------------------------------------------------------
-    const portalLink = await exec<ProjectPortalLinkCreateResult>(
+    const tokenHash = createHash('sha256').update('wave42b-s1-handover-portal-token').digest('hex');
+    await exec(
       orgId,
       owner.userId,
       'projects.portal.link.create',
@@ -1132,10 +1132,9 @@ suite('Wave 42B Slice 1 (#12670): punch list, site verification photos & client 
         projectId: project.projectId,
         label: 'Client Handover Portal',
         expiresInDays: 30,
+        tokenHash,
       },
     );
-    const rawToken = portalLink.token;
-    const tokenHash = createHash('sha256').update(rawToken).digest('hex');
 
     const { rows: portalRows } = await sql<{ page: unknown }>`
       SELECT page FROM ludy_projects.portal_link_open_v2(${tokenHash}, NULL::text)`.execute(db);
