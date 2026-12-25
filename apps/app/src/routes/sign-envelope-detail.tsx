@@ -76,6 +76,7 @@ import { InstallmentScheduleCard } from '../components/sign/installment-schedule
 import { SignEnvelopeCadenceCard } from '../components/sign/sign-envelope-cadence-card.tsx';
 import { SignSentProgressHero } from '../components/sign/sign-sent-progress-hero.tsx';
 import { ExpiryCountdownBanner } from '../components/sign/expiry-countdown-banner.tsx';
+import { DeclinedRecoveryCard } from '../components/sign/declined-recovery-card.tsx';
 import { SignEnvelopeRecoveryBanner } from '../components/sign/SignEnvelopeRecoveryBanner.tsx';
 import { isEnvelopeRecoverable } from '../features/sign/envelope-recovery.ts';
 import { SignQuickFollowUpCard } from '../components/sign/SignQuickFollowUpCard.tsx';
@@ -4292,6 +4293,28 @@ export function SignEnvelopeDetailPage() {
             )
           }
           onDownloadDossier={() => handleDownloadDossierZip()}
+        />
+      ) : null}
+
+      {!isDraft &&
+      !isConfidentialSignSourceKind(envelope.sourceKind) &&
+      (envelope.status === 'declined' || envelope.status === 'voided') ? (
+        <DeclinedRecoveryCard
+          orgSlug={slug}
+          envelopeId={envelope.id}
+          envelopeTitle={envelope.title}
+          status={envelope.status}
+          sourceKind={envelope.sourceKind}
+          declinedAt={envelope.declinedAt}
+          voidedAt={envelope.voidedAt}
+          voidReason={envelope.voidReason}
+          signers={signers}
+          events={eventsQuery.data?.events}
+          canDuplicate={canDuplicateEnvelope}
+          isDuplicating={duplicateEnvelopeMutation.isPending}
+          onReissueDraft={async () => {
+            await duplicateEnvelopeMutation.mutateAsync();
+          }}
         />
       ) : null}
 
