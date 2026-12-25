@@ -78,10 +78,22 @@ const liveMarkerSessionManager = createLiveMarkerSessionManager({
       return { release: () => undefined };
     }
     const flushed = await coordinator.flushBeforeMarkerAppend();
+    if (flushed.dirtyFailed) {
+      // Do NOT advance the server notes stamp while the scratchpad has an unsaved dirty draft that failed to flush;
+      // surface the marker in failedJobs with Retry so user text is never orphaned into NOTES_STALE.
+      throw flushed.error instanceof Error
+        ? flushed.error
+        : flushed.error ?? new Error('Scratchpad save failed before appending marker');
+    }
     coordinator.setMarkerAppendInFlight(true);
     let released = false;
     return {
-      ...(flushed.ok ? { previousUpdatedAt: flushed.serverUpdatedAt ?? null } : {}),
+      ...(flushed.ok
+        ? {
+            previousUpdatedAt: flushed.serverUpdatedAt ?? null,
+            ...(typeof flushed.expectedBaseBody === 'string' ? { expectedBaseBody: flushed.expectedBaseBody } : {}),
+          }
+        : {}),
       release: () => {
         if (released) return;
         released = true;
@@ -95,6 +107,14 @@ const liveMarkerSessionManager = createLiveMarkerSessionManager({
       elapsedSeconds: job.elapsedSeconds,
       text: job.appendText,
     }),
+  verifyAppendedBody: async (job, expectedBody, expectedUpdatedAt) => {
+    const notesGetCall = orpc.meetings.results.notesGet.call;
+    if (typeof notesGetCall !== 'function') return false;
+    const latest = await notesGetCall({ meetingId: job.meetingId });
+    const latestBody = typeof latest?.body === 'string' ? latest.body : '';
+    const latestUpdatedAt = typeof latest?.updatedAt === 'string' ? latest.updatedAt : null;
+    return latestBody === expectedBody && latestUpdatedAt === expectedUpdatedAt;
+  },
   checkAlreadyPersisted: async (job, expectedLine) => {
     const notesGetCall = orpc.meetings.results.notesGet.call;
     if (typeof notesGetCall !== 'function') return { persisted: false };

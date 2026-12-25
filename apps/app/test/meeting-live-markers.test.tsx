@@ -53,6 +53,7 @@ const state = vi.hoisted(() => ({
   appendCalls: [] as Array<{ meetingId: string; elapsedSeconds: number; text?: string | undefined }>,
   appendHandler: null as null | ((input: { meetingId: string; elapsedSeconds: number; text?: string | undefined }) => Promise<NotesAppended>),
   saveCalls: [] as Array<{ meetingId: string; body: string; basedOn?: string | null | undefined }>,
+  saveHandler: null as null | ((input: { meetingId: string; body: string; basedOn?: string | null | undefined }) => Promise<{ meetingId: string; saved: boolean; updatedAt: string | null }>),
   enforceBasedOn: false,
   staleRejections: 0,
   opLog: [] as string[],
@@ -220,6 +221,7 @@ vi.mock('../src/lib/api.ts', async () => {
               const payload = input as { meetingId: string; body: string; basedOn?: string | null | undefined };
               state.saveCalls.push(payload);
               state.opLog.push('notesSave');
+              if (state.saveHandler) return state.saveHandler(payload);
               const current = state.notesBodyByMeeting[payload.meetingId] ?? { body: '', updatedAt: null };
               if (state.enforceBasedOn && (payload.basedOn ?? null) !== (current.updatedAt ?? null)) {
                 state.staleRejections += 1;
@@ -390,6 +392,7 @@ describe('MeetingLiveMarkersBar & MeetingNotesMarkerStrip (#12745)', () => {
     state.appendCalls = [];
     state.appendHandler = null;
     state.saveCalls = [];
+    state.saveHandler = null;
     state.enforceBasedOn = false;
     state.staleRejections = 0;
     state.opLog = [];
@@ -908,5 +911,191 @@ describe('MeetingLiveMarkersBar & MeetingNotesMarkerStrip (#12745)', () => {
     expect(state.saveCalls.length).toBeGreaterThan(savesBeforeSecond);
     expect(state.notesBodyByMeeting[MEETING_A]?.body).toContain('Gửi hợp đồng trước thứ 6');
     expect(state.notesBodyByMeeting[MEETING_A]?.body).toContain('[01:05] [Giá/Chốt]');
+  });
+
+  it('prevents silent overwrite when another tab saves between load and marker append (verifyAppendedBody rejects rebase)', async () => {
+    state.phase = 'recording';
+    state.meetingId = MEETING_A;
+    state.enforceBasedOn = true;
+    state.notesBodyByMeeting[MEETING_A] = {
+      body: 'Dòng S0',
+      updatedAt: '2026-12-25T10:00:00.000Z',
+    };
+
+    const { container } = await mountWithProviders(<MeetingRecordPage />, 'vi');
+    const textarea = container.querySelector('[data-testid="scratchpad-textarea"]')!;
+
+    // Another tab updates the server note from S0 -> S1 while this tab stays clean at S0.
+    state.notesBodyByMeeting[MEETING_A] = {
+      body: 'Dòng S0\nChỉnh sửa từ tab khác',
+      updatedAt: '2026-12-25T10:01:00.000Z',
+    };
+
+    const dAppend = createDeferred<NotesAppended>();
+    state.appendHandler = async () => dAppend.promise;
+
+    await act(async () => {
+      expect(fireWindowKeydown({ altKey: true, key: '1', code: 'Digit1' }).prevented).toBe(true);
+    });
+    await flushAsync();
+
+    // User types into scratchpad while append is in flight (draft still based on S0).
+    await act(async () => {
+      typeInput(textarea, 'Dòng S0\nNội dung mới tab này');
+    });
+    dAppend.resolve({ meetingId: MEETING_A, saved: true, updatedAt: '2026-12-25T10:02:00.000Z' });
+    await flushAsync(16);
+
+    // Trigger save on blur -> must be rejected with NOTES_STALE (NOT silently overwrite tab 2's edit!).
+    await act(async () => {
+      textarea.dispatchEvent({ type: 'blur', bubbles: true, cancelable: true });
+    });
+    await flushAsync(12);
+
+    expect(state.staleRejections).toBeGreaterThanOrEqual(1);
+    expect(state.notesBodyByMeeting[MEETING_A]?.body).toContain('Chỉnh sửa từ tab khác');
+    expect(state.notesBodyByMeeting[MEETING_A]?.body).toContain('[01:05] [Quyết định]');
+  });
+
+  it('handles Alt+1 -> typing -> queued Alt+2 while first append is pending with zero NOTES_STALE', async () => {
+    state.phase = 'recording';
+    state.meetingId = MEETING_A;
+    state.enforceBasedOn = true;
+    state.notesBodyByMeeting[MEETING_A] = {
+      body: 'Bắt đầu',
+      updatedAt: '2026-12-25T10:00:00.000Z',
+    };
+
+    const d1 = createDeferred<NotesAppended>();
+    let n = 0;
+    state.appendHandler = async () => {
+      n += 1;
+      if (n === 1) return d1.promise;
+      return { meetingId: MEETING_A, saved: true, updatedAt: '2026-12-25T10:25:02.000Z' };
+    };
+
+    const { container } = await mountWithProviders(<MeetingRecordPage />, 'vi');
+    const textarea = container.querySelector('[data-testid="scratchpad-textarea"]')!;
+
+    // Trigger Alt+1 (in flight), then type text, then queue Alt+2 BEFORE Alt+1 settles!
+    await act(async () => {
+      expect(fireWindowKeydown({ altKey: true, key: '1', code: 'Digit1' }).prevented).toBe(true);
+    });
+    await flushAsync();
+    await act(async () => {
+      typeInput(textarea, 'Bắt đầu\nGhi chú giữa hai mốc');
+    });
+    state.elapsedMs = 90_000;
+    await act(async () => {
+      expect(fireWindowKeydown({ altKey: true, key: '2', code: 'Digit2' }).prevented).toBe(true);
+    });
+
+    // Resolve marker 1 -> synchronous ref rebase feeds marker 2's flush with exact updatedAt!
+    d1.resolve({ meetingId: MEETING_A, saved: true, updatedAt: '2026-12-25T10:25:01.000Z' });
+    await flushAsync(24);
+
+    expect(state.staleRejections).toBe(0);
+    expect(container.querySelector('[data-testid="scratchpad-reload-latest"]')).toBeNull();
+    expect(state.notesBodyByMeeting[MEETING_A]?.body).toContain('Ghi chú giữa hai mốc');
+    expect(state.notesBodyByMeeting[MEETING_A]?.body).toContain('[01:05] [Quyết định]');
+    expect(state.notesBodyByMeeting[MEETING_A]?.body).toContain('[01:30] [Giá/Chốt]');
+  });
+
+  it('preserves typed notes on Stop/unmount during an in-flight append, blocks append on transient save failure with working Retry, and preserves caret/trailing-space/IME', async () => {
+    // Part A: Caret & trailing-space preservation + IME composition deferral.
+    state.phase = 'recording';
+    state.meetingId = MEETING_A;
+    state.enforceBasedOn = true;
+    state.notesBodyByMeeting[MEETING_A] = {
+      body: 'Đầu',
+      updatedAt: '2026-12-25T10:00:00.000Z',
+    };
+
+    const dCaret = createDeferred<NotesAppended>();
+    state.appendHandler = async () => dCaret.promise;
+
+    const { container, unmount } = await mountWithProviders(<MeetingRecordPage />, 'vi');
+    const textarea = container.querySelector('[data-testid="scratchpad-textarea"]')!;
+    const selectionSpy = vi.fn();
+    Object.assign(textarea, { selectionStart: 13, selectionEnd: 13, setSelectionRange: selectionSpy });
+    (globalThis.document as unknown as { activeElement: unknown }).activeElement = textarea;
+
+    await act(async () => {
+      expect(fireWindowKeydown({ altKey: true, key: '1', code: 'Digit1' }).prevented).toBe(true);
+    });
+    await flushAsync();
+
+    // User types trailing space mid-sentence with caret at 13 while append is in flight.
+    await act(async () => {
+      typeInput(textarea, 'Đầu\nChốt giá ');
+    });
+    dCaret.resolve({ meetingId: MEETING_A, saved: true, updatedAt: '2026-12-25T10:30:00.000Z' });
+    await flushAsync(16);
+
+    // Trailing space preserved (not trimmed!) and caret restored to index 13!
+    expect(textarea.value).toBe('Đầu\nChốt giá \n[01:05] [Quyết định]');
+    expect(selectionSpy).toHaveBeenCalledWith(13, 13);
+
+    // Part B: Transient notesSave 503 blocks notesAppend so marker goes to failedJobs with working Retry.
+    let failSaveOnce = true;
+    state.appendHandler = null;
+    state.saveHandler = async (payload) => {
+      if (failSaveOnce) {
+        failSaveOnce = false;
+        throw new Error('503 save unavailable');
+      }
+      const current = state.notesBodyByMeeting[payload.meetingId] ?? { body: '', updatedAt: null };
+      if ((payload.basedOn ?? null) !== (current.updatedAt ?? null)) {
+        state.staleRejections += 1;
+        throw Object.assign(new Error('NOTES_STALE'), { code: 'NOTES_STALE' });
+      }
+      state.stampSeq += 1;
+      const updatedAt = `2026-12-25T10:31:${String(state.stampSeq).padStart(2, '0')}.000Z`;
+      state.notesBodyByMeeting[payload.meetingId] = { body: payload.body.trim(), updatedAt };
+      return { meetingId: payload.meetingId, saved: true, updatedAt };
+    };
+    const appendsBeforeFail = state.appendCalls.length;
+    await act(async () => {
+      typeInput(textarea, `${textarea.value}\nGhi chú cần lưu trước`);
+    });
+    await act(async () => {
+      expect(fireWindowKeydown({ altKey: true, key: '3', code: 'Digit3' }).prevented).toBe(true);
+    });
+    await flushAsync(16);
+
+    // Failed flush blocked notesAppend -> server stamp did not advance, marker surfaced in Retry alert!
+    expect(state.appendCalls).toHaveLength(appendsBeforeFail);
+    expect(container.querySelector('[data-testid="live-markers-error"]')).not.toBeNull();
+
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="live-markers-retry"]'));
+    });
+    await flushAsync(20);
+    expect(state.staleRejections).toBe(0);
+    expect(container.querySelector('[data-testid="live-markers-error"]')).toBeNull();
+    expect(state.notesBodyByMeeting[MEETING_A]?.body).toContain('Ghi chú cần lưu trước');
+    expect(state.notesBodyByMeeting[MEETING_A]?.body).toContain('[Việc cần làm]');
+
+    // Part C: Typing during a pending append followed by Stop / unmount preserves typed text with zero NOTES_STALE!
+    state.saveHandler = null;
+    const dStop = createDeferred<NotesAppended>();
+    state.appendHandler = async () => dStop.promise;
+
+    await act(async () => {
+      expect(fireWindowKeydown({ altKey: true, key: '4', code: 'Digit4' }).prevented).toBe(true);
+    });
+    await flushAsync();
+    await act(async () => {
+      typeInput(textarea, `${textarea.value}\nDòng gõ sát nút Dừng`);
+    });
+
+    // Unmount (Stop / navigation away) while dStop is still pending.
+    await unmount();
+    dStop.resolve({ meetingId: MEETING_A, saved: true, updatedAt: '2026-12-25T10:35:00.000Z' });
+    await flushAsync(24);
+
+    expect(state.staleRejections).toBe(0);
+    expect(state.notesBodyByMeeting[MEETING_A]?.body).toContain('Dòng gõ sát nút Dừng');
+    expect(state.notesBodyByMeeting[MEETING_A]?.body).toContain('[Rủi ro]');
   });
 });

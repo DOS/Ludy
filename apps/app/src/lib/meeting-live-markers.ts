@@ -649,12 +649,21 @@ export const EMPTY_LIVE_MARKER_SESSION_SNAPSHOT: LiveMarkerSessionSnapshot = Obj
   lastSaved: null,
 });
 
+interface LiveMarkerBeforeAppendGuard {
+  readonly previousUpdatedAt?: string | null | undefined;
+  readonly expectedBaseBody?: string | undefined;
+  readonly release: () => void;
+}
+
 interface LiveMarkerSessionManagerOptions {
   readonly isScopeValid: (scope: { readonly slug: string; readonly meetingId: string; readonly cacheEpoch: number }) => boolean;
-  readonly beforeAppend?: (
-    job: LiveMarkerAppendJob,
-  ) => Promise<{ readonly previousUpdatedAt?: string | null | undefined; readonly release: () => void }>;
+  readonly beforeAppend?: (job: LiveMarkerAppendJob) => Promise<LiveMarkerBeforeAppendGuard>;
   readonly runAppend: (job: LiveMarkerAppendJob) => Promise<NotesAppended>;
+  readonly verifyAppendedBody?: (
+    job: LiveMarkerAppendJob,
+    expectedBody: string,
+    expectedUpdatedAt: string,
+  ) => Promise<boolean>;
   readonly checkAlreadyPersisted?: (
     job: LiveMarkerAppendJob,
     expectedLine: string,
@@ -801,7 +810,7 @@ export function createLiveMarkerSessionManager(
         entry.inFlight = true;
         updateSnapshot(entry);
         const line = formatLiveMarkerNoteLine(job.elapsedSeconds, job.appendText);
-        let guard: { readonly previousUpdatedAt?: string | null | undefined; readonly release: () => void } | null = null;
+        let guard: LiveMarkerBeforeAppendGuard | null = null;
         try {
           if (options.beforeAppend) {
             guard = await options.beforeAppend(job);
@@ -832,6 +841,26 @@ export function createLiveMarkerSessionManager(
             const res = await options.runAppend(job);
             resolvedUpdatedAt = res.updatedAt;
           }
+          let verifiedPreviousUpdatedAt: string | null | undefined =
+            guard !== null && Object.hasOwn(guard, 'previousUpdatedAt') ? guard.previousUpdatedAt : undefined;
+          if (
+            verifiedPreviousUpdatedAt !== undefined &&
+            guard !== null &&
+            typeof guard.expectedBaseBody === 'string' &&
+            options.verifyAppendedBody
+          ) {
+            const expectedBody = appendLineToNotesBody(guard.expectedBaseBody, line);
+            let matched = false;
+            try {
+              matched = await options.verifyAppendedBody(job, expectedBody, resolvedUpdatedAt);
+            } catch {
+              matched = false;
+            }
+            if (!matched) {
+              // Another tab or process modified the note between load and append: never rebase blindly.
+              verifiedPreviousUpdatedAt = undefined;
+            }
+          }
           entry.inFlight = false;
           if (sessions.get(entry.scopeKey) !== entry || !options.isScopeValid(entry)) {
             if (sessions.get(entry.scopeKey) === entry) dropEntry(entry);
@@ -848,9 +877,7 @@ export function createLiveMarkerSessionManager(
             meetingId: job.meetingId,
             line,
             updatedAt: resolvedUpdatedAt,
-            ...(guard !== null && Object.hasOwn(guard, 'previousUpdatedAt') && guard.previousUpdatedAt !== undefined
-              ? { previousUpdatedAt: guard.previousUpdatedAt }
-              : {}),
+            ...(verifiedPreviousUpdatedAt !== undefined ? { previousUpdatedAt: verifiedPreviousUpdatedAt } : {}),
           };
           options.onAppended?.(detail);
         } catch (error) {
@@ -1000,7 +1027,10 @@ export interface MeetingLiveMarkerAppendedDetail {
 interface LiveScratchpadCoordinator {
   readonly flushBeforeMarkerAppend: () => Promise<{
     readonly ok: boolean;
+    readonly dirtyFailed?: boolean | undefined;
+    readonly error?: unknown;
     readonly serverUpdatedAt?: string | null | undefined;
+    readonly expectedBaseBody?: string | undefined;
   }>;
   readonly setMarkerAppendInFlight: (inFlight: boolean) => void;
 }
@@ -1039,9 +1069,21 @@ export function applyAppendedMarkerToDraft(
   if (draft.basedOn !== detail.previousUpdatedAt) {
     return { text: draft.text, basedOn: draft.basedOn };
   }
-  const trimmed = draft.text.trimEnd();
-  const alreadyPresent = trimmed === detail.line || trimmed.endsWith(`\n${detail.line}`);
-  const nextText = alreadyPresent ? draft.text : appendLineToNotesBody(trimmed, detail.line);
+  const alreadyPresent =
+    draft.text === detail.line ||
+    draft.text.endsWith(`\n${detail.line}`) ||
+    draft.text.trimEnd() === detail.line ||
+    draft.text.trimEnd().endsWith(`\n${detail.line}`);
+  if (alreadyPresent) {
+    return { text: draft.text, basedOn: detail.updatedAt };
+  }
+  // Preserve any trailing spaces or newlines the user just typed so active typing/caret is never disturbed.
+  const nextText =
+    draft.text === ''
+      ? detail.line
+      : draft.text.endsWith('\n')
+        ? `${draft.text}${detail.line}`
+        : `${draft.text}\n${detail.line}`;
   return { text: nextText, basedOn: detail.updatedAt };
 }
 
