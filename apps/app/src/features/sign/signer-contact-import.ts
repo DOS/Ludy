@@ -101,10 +101,13 @@ export interface SaveImportedSignerContactsResult {
   readonly contacts: readonly ImportedSignerContact[];
   readonly addedCount: number;
   readonly skippedDuplicateCount: number;
+  readonly skippedCapacityCount: number;
+  readonly persisted: boolean;
 }
 
 export interface ParseSignerContactImportOptions {
   readonly existingEmails?: readonly string[] | undefined;
+  readonly existingContactIds?: readonly string[] | undefined;
   readonly maxRows?: number | undefined;
 }
 
@@ -442,8 +445,12 @@ function detectHeaderRow(
   for (let colIdx = 0; colIdx < firstRow.length; colIdx += 1) {
     const cell = firstRow[colIdx]?.trim() ?? '';
     if (!cell) continue;
-    // A real header row never contains an email address or a valid 10/13-digit MST.
-    if (cell.includes('@') || validateVietnamMst(cell).valid) {
+    // A real header row never contains an email address, a valid phone number, or a valid 10/13-digit MST.
+    if (
+      cell.includes('@') ||
+      isValidContactPhone(sanitizeContactPhone(cell)) ||
+      validateVietnamMst(cell).valid
+    ) {
       return { isHeaderRow: false, mapping: emptyColumnMapping() };
     }
     const matched = matchHeaderField(cell);
@@ -591,6 +598,11 @@ export function parseAndValidateSignerContacts(
     const clean = sanitizeContactEmail(rawEmail);
     if (clean) existingEmailSet.add(clean);
   }
+  const existingContactIdSet = new Set<string>();
+  for (const rawId of options.existingContactIds ?? []) {
+    const clean = rawId.trim();
+    if (clean) existingContactIdSet.add(clean);
+  }
 
   const delimiter = detectImportDelimiter(rawText);
   const parsed = parseDelimitedRows(rawText, delimiter);
@@ -730,19 +742,28 @@ export function parseAndValidateSignerContacts(
     };
   });
 
-  // Pass 2: Pick winning row per valid email (prefer first row without field errors)
-  // and flag batch & existing-book duplicates.
-  const winnerByEmail = new Map<string, { rowIndex: number; hasFieldErrors: boolean }>();
+  // Pass 2: Pick winning row per valid email or phone-only contact identity
+  // (prefer first row without field errors) and flag batch & existing-book duplicates.
+  const winnerByKey = new Map<string, { rowIndex: number; hasFieldErrors: boolean }>();
+  const dedupeKeyOf = (draft: (typeof draftRows)[number]): string | null => {
+    if (draft.emailValid) return `email:${draft.email}`;
+    if (!draft.email && draft.phone && draft.name) {
+      return buildImportedContactId({ email: null, phone: draft.phone, name: draft.name });
+    }
+    return null;
+  };
+
   for (const row of draftRows) {
-    if (!row.emailValid) continue;
-    const existing = winnerByEmail.get(row.email);
+    const key = dedupeKeyOf(row);
+    if (!key) continue;
+    const existing = winnerByKey.get(key);
     if (!existing) {
-      winnerByEmail.set(row.email, {
+      winnerByKey.set(key, {
         rowIndex: row.rowIndex,
         hasFieldErrors: row.hasFieldErrors,
       });
     } else if (existing.hasFieldErrors && !row.hasFieldErrors) {
-      winnerByEmail.set(row.email, {
+      winnerByKey.set(key, {
         rowIndex: row.rowIndex,
         hasFieldErrors: false,
       });
@@ -755,6 +776,7 @@ export function parseAndValidateSignerContacts(
     let duplicateSource: 'batch' | 'existing' | null = null;
     let duplicateOfRowIndex: number | null = null;
 
+    const dedupeKey = dedupeKeyOf(draft);
     if (draft.emailValid) {
       if (existingEmailSet.has(draft.email)) {
         duplicateSource = 'existing';
@@ -764,8 +786,8 @@ export function parseAndValidateSignerContacts(
           severity: 'warning',
           detail: draft.email,
         });
-      } else {
-        const winner = winnerByEmail.get(draft.email);
+      } else if (dedupeKey) {
+        const winner = winnerByKey.get(dedupeKey);
         if (winner && winner.rowIndex !== draft.rowIndex) {
           duplicateSource = 'batch';
           duplicateOfRowIndex = winner.rowIndex;
@@ -774,6 +796,29 @@ export function parseAndValidateSignerContacts(
             field: 'email',
             severity: 'warning',
             detail: draft.email,
+            duplicateOfRowIndex: winner.rowIndex,
+          });
+        }
+      }
+    } else if (dedupeKey) {
+      if (existingContactIdSet.has(dedupeKey)) {
+        duplicateSource = 'existing';
+        warnings.push({
+          code: 'duplicate_email_existing',
+          field: 'phone',
+          severity: 'warning',
+          detail: draft.phone,
+        });
+      } else {
+        const winner = winnerByKey.get(dedupeKey);
+        if (winner && winner.rowIndex !== draft.rowIndex) {
+          duplicateSource = 'batch';
+          duplicateOfRowIndex = winner.rowIndex;
+          warnings.push({
+            code: 'duplicate_email_in_batch',
+            field: 'phone',
+            severity: 'warning',
+            detail: draft.phone,
             duplicateOfRowIndex: winner.rowIndex,
           });
         }
@@ -866,10 +911,33 @@ export function buildImportedSignerContacts(
   return result;
 }
 
-export function signerContactBookStorageKey(orgSlug: string | null | undefined): string | null {
-  const normalized = typeof orgSlug === 'string' ? orgSlug.trim().toLowerCase() : '';
-  if (!normalized) return null;
-  return `${STORAGE_KEY_PREFIX}${normalized}`;
+export function signerContactBookStorageKey(
+  orgSlug: string | null | undefined,
+  userId: string | null | undefined,
+): string | null {
+  const normalizedOrg = typeof orgSlug === 'string' ? orgSlug.trim().toLowerCase() : '';
+  const normalizedUser = typeof userId === 'string' ? userId.trim().toLowerCase() : '';
+  if (!normalizedOrg || !normalizedUser) return null;
+  return `${STORAGE_KEY_PREFIX}${normalizedOrg}:${normalizedUser}`;
+}
+
+export function clearAllSignerContactBooks(): void {
+  const storage = getBrowserLocalStorage();
+  if (!storage) return;
+  try {
+    const keysToRemove: string[] = [];
+    for (let i = 0; i < storage.length; i += 1) {
+      const k = storage.key(i);
+      if (k && k.startsWith(STORAGE_KEY_PREFIX)) {
+        keysToRemove.push(k);
+      }
+    }
+    for (const k of keysToRemove) {
+      storage.removeItem(k);
+    }
+  } catch {
+    // Ignore storage access errors during sign-out cleanup.
+  }
 }
 
 function getBrowserLocalStorage(): Storage | null {
@@ -914,8 +982,11 @@ function parseStoredContactItem(raw: unknown): ImportedSignerContact | null {
   };
 }
 
-export function loadSavedSignerContacts(orgSlug: string | null | undefined): ImportedSignerContact[] {
-  const key = signerContactBookStorageKey(orgSlug);
+export function loadSavedSignerContacts(
+  orgSlug: string | null | undefined,
+  userId: string | null | undefined,
+): ImportedSignerContact[] {
+  const key = signerContactBookStorageKey(orgSlug, userId);
   if (!key) return [];
   const storage = getBrowserLocalStorage();
   if (!storage) return [];
@@ -942,14 +1013,32 @@ export function loadSavedSignerContacts(orgSlug: string | null | undefined): Imp
 
 export function saveImportedSignerContacts(
   orgSlug: string | null | undefined,
+  userId: string | null | undefined,
   incoming: readonly ImportedSignerContact[],
 ): SaveImportedSignerContactsResult {
-  const key = signerContactBookStorageKey(orgSlug);
+  const key = signerContactBookStorageKey(orgSlug, userId);
   if (!key) {
-    return { contacts: [], addedCount: 0, skippedDuplicateCount: incoming.length };
+    return {
+      contacts: [],
+      addedCount: 0,
+      skippedDuplicateCount: 0,
+      skippedCapacityCount: 0,
+      persisted: false,
+    };
   }
 
-  const existing = loadSavedSignerContacts(orgSlug);
+  const storage = getBrowserLocalStorage();
+  if (!storage) {
+    return {
+      contacts: [],
+      addedCount: 0,
+      skippedDuplicateCount: 0,
+      skippedCapacityCount: 0,
+      persisted: false,
+    };
+  }
+
+  const existing = loadSavedSignerContacts(orgSlug, userId);
   const existingIds = new Set(existing.map((c) => c.id));
   const existingEmails = new Set(
     existing
@@ -960,6 +1049,7 @@ export function saveImportedSignerContacts(
   const merged = [...existing];
   let addedCount = 0;
   let skippedDuplicateCount = 0;
+  let skippedCapacityCount = 0;
 
   for (const contact of incoming) {
     const emailLower = contact.email?.toLowerCase() ?? '';
@@ -968,7 +1058,7 @@ export function saveImportedSignerContacts(
       continue;
     }
     if (merged.length >= SIGNER_CONTACT_BOOK_MAX_ITEMS) {
-      skippedDuplicateCount += 1;
+      skippedCapacityCount += 1;
       continue;
     }
     existingIds.add(contact.id);
@@ -977,19 +1067,24 @@ export function saveImportedSignerContacts(
     addedCount += 1;
   }
 
-  const storage = getBrowserLocalStorage();
-  if (storage) {
-    try {
-      storage.setItem(key, JSON.stringify(merged));
-    } catch {
-      // Ignore quota/storage errors in private browsing; in-memory state still updates cleanly.
-    }
+  try {
+    storage.setItem(key, JSON.stringify(merged));
+  } catch {
+    return {
+      contacts: existing,
+      addedCount: 0,
+      skippedDuplicateCount: 0,
+      skippedCapacityCount: 0,
+      persisted: false,
+    };
   }
 
   return {
     contacts: merged,
     addedCount,
     skippedDuplicateCount,
+    skippedCapacityCount,
+    persisted: true,
   };
 }
 

@@ -85,6 +85,7 @@ export interface SignerDirectoryOption {
   lastUsedAt?: string | null | undefined;
   useCount?: number | undefined;
   roleLabel?: string | null | undefined;
+  company?: string | null | undefined;
   mst?: string | null | undefined;
   imported?: boolean | undefined;
 }
@@ -315,15 +316,15 @@ export function SignerPanel({
   const [importModalOpen, setImportModalOpen] = useState(false);
   const importTriggerRef = useRef<HTMLButtonElement | null>(null);
   const [importedContacts, setImportedContacts] = useState<readonly ImportedSignerContact[]>(() =>
-    loadSavedSignerContacts(orgSlug),
+    loadSavedSignerContacts(orgSlug, currentUserId),
   );
 
   useEffect(() => {
     setDirectoryOpen(false);
     setDirectorySearch('');
     setImportModalOpen(false);
-    setImportedContacts(loadSavedSignerContacts(orgSlug));
-  }, [orgSlug]);
+    setImportedContacts(loadSavedSignerContacts(orgSlug, currentUserId));
+  }, [orgSlug, currentUserId]);
 
   const effectiveDirectoryOptions = useMemo<readonly SignerDirectoryOption[]>(() => {
     const base = directoryOptions ?? [];
@@ -348,6 +349,7 @@ export function SignerPanel({
         phone: contact.phone,
         source: 'crm',
         roleLabel: contact.role,
+        company: contact.company,
         mst: contact.mst,
         imported: true,
       });
@@ -363,6 +365,22 @@ export function SignerPanel({
     return emails;
   }, [effectiveDirectoryOptions]);
 
+  const existingDirectoryContactIds = useMemo(
+    () => importedContacts.map((c) => c.id),
+    [importedContacts],
+  );
+
+  const handlePickDirectoryOption = (option: SignerDirectoryOption) => {
+    setName(option.name);
+    setEmail(option.email ?? '');
+    setPhone(option.phone ?? '');
+    setRoleLabel(option.roleLabel ?? '');
+    setMst(option.mst ?? '');
+    setFormError(null);
+    setDirectoryOpen(false);
+    setDirectorySearch('');
+  };
+
   const filteredDirectoryOptions = useMemo(() => {
     const list = effectiveDirectoryOptions;
     const term = directorySearch.trim().toLowerCase();
@@ -373,6 +391,7 @@ export function SignerPanel({
           opt.name.toLowerCase().includes(term) ||
           (opt.email?.toLowerCase().includes(term) ?? false) ||
           (opt.phone?.toLowerCase().includes(term) ?? false) ||
+          (opt.company?.toLowerCase().includes(term) ?? false) ||
           (opt.mst?.toLowerCase().includes(term) ?? false) ||
           (opt.memberRole?.toLowerCase().includes(term) ?? false),
       )
@@ -919,17 +938,7 @@ export function SignerPanel({
               <FrequentSignersBar
                 options={effectiveDirectoryOptions}
                 disabled={busy || submitting}
-                onPick={(option) => {
-                  setName(option.name);
-                  setEmail(option.email ?? '');
-                  setPhone(option.phone ?? '');
-                  if (option.roleLabel !== undefined) setRoleLabel(option.roleLabel ?? '');
-                  else setRoleLabel('');
-                  setMst(option.mst ?? '');
-                  setFormError(null);
-                  setDirectoryOpen(false);
-                  setDirectorySearch('');
-                }}
+                onPick={handlePickDirectoryOption}
               />
             ) : null}
             {directoryOpen && effectiveDirectoryOptions.length > 0 ? (
@@ -964,23 +973,14 @@ export function SignerPanel({
                             role="option"
                             aria-selected={false}
                             className="flex w-full items-start justify-between gap-2 rounded px-2 py-1.5 text-left text-xs transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-md:min-h-11"
-                            onClick={() => {
-                              setName(option.name);
-                              setEmail(option.email ?? '');
-                              setPhone(option.phone ?? '');
-                              if (option.roleLabel) setRoleLabel(option.roleLabel);
-                              if (option.mst) setMst(option.mst);
-                              setFormError(null);
-                              setDirectoryOpen(false);
-                              setDirectorySearch('');
-                            }}
+                            onClick={() => handlePickDirectoryOption(option)}
                             data-testid={`signer-directory-option-${optIdx}`}
                           >
                             <span className="min-w-0 flex-1">
                               <span className="block truncate font-medium text-foreground">{option.name}</span>
-                              {option.email || option.phone ? (
+                              {option.email || option.phone || option.company ? (
                                 <span className="block truncate text-xs text-muted-foreground">
-                                  {[option.email, option.phone].filter(Boolean).join(' · ')}
+                                  {[option.email, option.phone, option.company].filter(Boolean).join(' · ')}
                                 </span>
                               ) : null}
                             </span>
@@ -1398,7 +1398,9 @@ export function SignerPanel({
             open={importModalOpen}
             onOpenChange={setImportModalOpen}
             orgSlug={orgSlug}
+            userId={currentUserId}
             existingEmails={existingDirectoryEmails}
+            existingContactIds={existingDirectoryContactIds}
             triggerRef={importTriggerRef}
             onContactsSaved={(contacts) => {
               setImportedContacts(contacts);

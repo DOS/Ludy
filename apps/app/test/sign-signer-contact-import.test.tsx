@@ -7,6 +7,7 @@ import { IntlProvider } from 'use-intl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   buildImportedSignerContacts,
+  clearAllSignerContactBooks,
   detectImportDelimiter,
   executeScopedSignerContactImport,
   loadSavedSignerContacts,
@@ -171,6 +172,17 @@ describe('signer-contact-import pure parser & Vietnam MST bulk validator', () =>
     expect(parsedHeaderless.rows[0]?.email).toBe('cuong@example.com');
     expect(parsedHeaderless.rows[0]?.mst).toBe('0123456787');
     expect(parsedHeaderless.rows[1]?.mst).toBe('0123456787-005');
+
+    // Headerless phone-only row with company name containing "Công ty" must not be misread as a header
+    const headerlessPhoneOnly = [
+      'Nguyễn Văn A\t+84901234567\tGiám đốc\tCông ty ABC',
+      'Trần Thị B\t0901234568\tKế toán\tCông ty XYZ',
+    ].join('\n');
+    const parsedPhoneOnly = parseAndValidateSignerContacts(headerlessPhoneOnly);
+    expect(parsedPhoneOnly.hasHeaderRow).toBe(false);
+    expect(parsedPhoneOnly.validCount).toBe(2);
+    expect(parsedPhoneOnly.rows[0]?.name).toBe('Nguyễn Văn A');
+    expect(parsedPhoneOnly.rows[0]?.phone).toBe('+84901234567');
   });
 
   it('flags invalid MSTs (12-digit CCCD, 000 branch suffix, invalid chars/length) and warns on checksum mismatch', () => {
@@ -239,6 +251,14 @@ describe('signer-contact-import pure parser & Vietnam MST bulk validator', () =>
     // Row 4 matches existing contact book
     expect(result.rows[3]?.status).toBe('duplicate');
     expect(result.rows[3]?.duplicateSource).toBe('existing');
+
+    // Phone-only duplicates are also flagged in preview
+    const phoneOnlyDup = parseAndValidateSignerContacts(
+      'Name,Phone\nNguyen A,0901234567\nNguyen A,0901234567',
+    );
+    expect(phoneOnlyDup.validCount).toBe(1);
+    expect(phoneOnlyDup.duplicateCount).toBe(1);
+    expect(phoneOnlyDup.rows[1]?.duplicateSource).toBe('batch');
   });
 
   it('neutralizes HTML tags, control chars, and formula triggers while enforcing max rows', () => {
@@ -267,33 +287,60 @@ describe('signer-contact-import pure parser & Vietnam MST bulk validator', () =>
         store.delete(k);
       },
       clear: () => store.clear(),
-      key: () => null,
-      length: 0,
+      key: (idx: number) => Array.from(store.keys())[idx] ?? null,
+      get length() {
+        return store.size;
+      },
     };
 
     const originalWindow = globalThis.window;
     (globalThis as unknown as { window: unknown }).window = { localStorage: fakeStorage };
     try {
-      expect(signerContactBookStorageKey('Org-Alpha')).toBe('ludy:sign:signer-contact-book:v1:org-alpha');
-      expect(signerContactBookStorageKey('   ')).toBeNull();
+      expect(signerContactBookStorageKey('Org-Alpha', 'User-1')).toBe(
+        'ludy:sign:signer-contact-book:v1:org-alpha:user-1',
+      );
+      expect(signerContactBookStorageKey('   ', 'user-1')).toBeNull();
+      expect(signerContactBookStorageKey('org-alpha', '')).toBeNull();
 
       const parsed = parseAndValidateSignerContacts(
         'Name,Email,Phone,MST\nNguyen An,an@example.com,0901234567,0123456787',
       );
       const contacts = buildImportedSignerContacts(parsed.validRows, '2026-12-25T00:00:00.000Z');
 
-      const firstSave = saveImportedSignerContacts('org-alpha', contacts);
+      const firstSave = saveImportedSignerContacts('org-alpha', 'user-1', contacts);
+      expect(firstSave.persisted).toBe(true);
       expect(firstSave.addedCount).toBe(1);
       expect(firstSave.skippedDuplicateCount).toBe(0);
 
-      // Re-importing same contact into org-alpha skips duplicate
-      const secondSave = saveImportedSignerContacts('org-alpha', contacts);
+      // Re-importing same contact into org-alpha/user-1 skips duplicate
+      const secondSave = saveImportedSignerContacts('org-alpha', 'user-1', contacts);
+      expect(secondSave.persisted).toBe(true);
       expect(secondSave.addedCount).toBe(0);
       expect(secondSave.skippedDuplicateCount).toBe(1);
 
-      // Org isolation: org-beta does not see org-alpha contacts
-      expect(loadSavedSignerContacts('org-alpha')).toHaveLength(1);
-      expect(loadSavedSignerContacts('org-beta')).toHaveLength(0);
+      // Org and user isolation: org-beta and user-2 do not see org-alpha/user-1 contacts
+      expect(loadSavedSignerContacts('org-alpha', 'user-1')).toHaveLength(1);
+      expect(loadSavedSignerContacts('org-beta', 'user-1')).toHaveLength(0);
+      expect(loadSavedSignerContacts('org-alpha', 'user-2')).toHaveLength(0);
+
+      // clearAllSignerContactBooks removes all stored books on sign-out
+      store.set('unrelated:key', 'keep');
+      clearAllSignerContactBooks();
+      expect(loadSavedSignerContacts('org-alpha', 'user-1')).toHaveLength(0);
+      expect(store.get('unrelated:key')).toBe('keep');
+
+      // Throwing setItem reports persisted: false instead of silently succeeding
+      (globalThis as unknown as { window: unknown }).window = {
+        localStorage: {
+          ...fakeStorage,
+          setItem: () => {
+            throw new Error('QuotaExceededError');
+          },
+        },
+      };
+      const failedSave = saveImportedSignerContacts('org-alpha', 'user-1', contacts);
+      expect(failedSave.persisted).toBe(false);
+      expect(failedSave.addedCount).toBe(0);
     } finally {
       (globalThis as unknown as { window: unknown }).window = originalWindow;
     }
@@ -526,5 +573,61 @@ describe('SignerContactImportModal mounted DOM interactions', () => {
 
     const submitBtn = byTestId(container, 'signer-contact-import-submit-btn');
     expect(submitBtn?.getAttribute('disabled')).not.toBeNull();
+  });
+
+  it('shows import error and preserves draft when localStorage setItem throws', async () => {
+    domHarness = createScopedDomHarness();
+    domHarness.installScopedDom();
+    const container = document.createElement('div') as unknown as FakeDomNode;
+    document.body.appendChild(container as unknown as Node);
+    root = createRoot(container as unknown as Element);
+
+    const originalLocalStorage = window.localStorage;
+    Object.defineProperty(window, 'localStorage', {
+      configurable: true,
+      value: {
+        getItem: () => null,
+        setItem: () => {
+          throw new Error('QuotaExceededError');
+        },
+        removeItem: () => {},
+        clear: () => {},
+        key: () => null,
+        length: 0,
+      },
+    });
+
+    try {
+      await act(async () => {
+        root!.render(
+          <IntlProvider locale="en" messages={catalog('en')} timeZone="Asia/Ho_Chi_Minh">
+            <SignerContactImportModal
+              open={true}
+              onOpenChange={() => {}}
+              orgSlug="org-one"
+              userId="user-1"
+            />
+          </IntlProvider>,
+        );
+      });
+
+      const sample = 'Name,Email,MST\nAlice,alice@example.com,0123456787';
+      await act(async () => {
+        setInputValue(byTestId(container, 'signer-contact-import-textarea'), sample);
+      });
+
+      await act(async () => {
+        clickNode(byTestId(container, 'signer-contact-import-submit-btn'));
+      });
+
+      expect(byTestId(container, 'signer-contact-import-error')).not.toBeNull();
+      expect(byTestId(container, 'signer-contact-import-success')).toBeNull();
+      expect(byTestId(container, 'signer-contact-import-textarea')?.value).toBe(sample);
+    } finally {
+      Object.defineProperty(window, 'localStorage', {
+        configurable: true,
+        value: originalLocalStorage,
+      });
+    }
   });
 });

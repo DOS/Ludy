@@ -39,7 +39,9 @@ export interface SignerContactImportModalProps {
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
   readonly orgSlug?: string | undefined;
+  readonly userId?: string | null | undefined;
   readonly existingEmails?: readonly string[] | undefined;
+  readonly existingContactIds?: readonly string[] | undefined;
   readonly triggerRef?: RefObject<HTMLElement | null> | undefined;
   readonly onImportContacts?:
     | ((
@@ -67,7 +69,9 @@ export function SignerContactImportModal({
   open,
   onOpenChange,
   orgSlug,
+  userId,
   existingEmails,
+  existingContactIds,
   triggerRef,
   onImportContacts,
   onContactsSaved,
@@ -80,11 +84,14 @@ export function SignerContactImportModal({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const normalizedOrgSlug = orgSlug?.trim().toLowerCase() ?? '';
+  const normalizedUserId = userId?.trim().toLowerCase() ?? '';
   const mountedRef = useRef(true);
   const openRef = useRef(open);
   openRef.current = open;
   const orgSlugRef = useRef(normalizedOrgSlug);
   orgSlugRef.current = normalizedOrgSlug;
+  const userIdRef = useRef(normalizedUserId);
+  userIdRef.current = normalizedUserId;
   const importSeqRef = useRef(0);
   const importingRef = useRef(false);
   const pinnedSessionIdRef = useRef<string | null | undefined>(undefined);
@@ -109,7 +116,7 @@ export function SignerContactImportModal({
     };
   }, []);
 
-  // Reset modal draft and invalidate any in-flight import whenever org scope or open state changes (#12657).
+  // Reset modal draft and invalidate any in-flight import whenever org/user scope or open state changes (#12657).
   useEffect(() => {
     importSeqRef.current += 1;
     importingRef.current = false;
@@ -121,7 +128,7 @@ export function SignerContactImportModal({
     setFilter('all');
     setRawText('');
     setFileName(null);
-  }, [normalizedOrgSlug, open]);
+  }, [normalizedOrgSlug, normalizedUserId, open]);
 
   // Abort any in-flight async import on sign-out or session switch (#12657).
   useEffect(() => {
@@ -141,8 +148,8 @@ export function SignerContactImportModal({
   }, []);
 
   const parsed = useMemo(
-    () => parseAndValidateSignerContacts(rawText, { existingEmails }),
-    [rawText, existingEmails],
+    () => parseAndValidateSignerContacts(rawText, { existingEmails, existingContactIds }),
+    [rawText, existingEmails, existingContactIds],
   );
 
   const visibleRows = useMemo<readonly ParsedSignerContactRow[]>(() => {
@@ -230,13 +237,14 @@ export function SignerContactImportModal({
     setFilter('all');
   };
 
-  const canPersistInScope = Boolean(onImportContacts || normalizedOrgSlug);
+  const canPersistInScope = Boolean(onImportContacts || (normalizedOrgSlug && normalizedUserId));
 
   const handleImport = async () => {
     if (importing || parsed.validRows.length === 0) return;
 
     const targetSlug = orgSlugRef.current;
-    if (!onImportContacts && !targetSlug) {
+    const targetUserId = userIdRef.current;
+    if (!onImportContacts && (!targetSlug || !targetUserId)) {
       setImportError(t('abortedSessionNotice'));
       return;
     }
@@ -251,7 +259,8 @@ export function SignerContactImportModal({
       mountedRef.current &&
       openRef.current &&
       importSeqRef.current === runSeq &&
-      orgSlugRef.current === targetSlug;
+      orgSlugRef.current === targetSlug &&
+      userIdRef.current === targetUserId;
 
     importingRef.current = true;
     setImporting(true);
@@ -280,6 +289,7 @@ export function SignerContactImportModal({
       }
     }
 
+    let skippedCapacityCount = 0;
     const outcome = await executeScopedSignerContactImport({
       contacts,
       isScopeCurrent,
@@ -287,7 +297,11 @@ export function SignerContactImportModal({
         if (onImportContacts) {
           return await onImportContacts(items);
         }
-        const saved = saveImportedSignerContacts(targetSlug, items);
+        const saved = saveImportedSignerContacts(targetSlug, targetUserId, items);
+        if (!saved.persisted) {
+          throw new Error(t('importFailedError'));
+        }
+        skippedCapacityCount = saved.skippedCapacityCount;
         if (isScopeCurrent()) {
           onContactsSaved?.(saved.contacts, saved.addedCount);
         }
@@ -313,6 +327,11 @@ export function SignerContactImportModal({
 
     if (outcome.status === 'error') {
       setImportError(outcome.errorMessage || t('importFailedError'));
+      return;
+    }
+
+    if (outcome.addedCount === 0 && skippedCapacityCount > 0) {
+      setImportError(t('importFailedError'));
       return;
     }
 
