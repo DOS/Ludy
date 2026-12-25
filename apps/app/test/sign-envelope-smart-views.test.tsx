@@ -16,6 +16,10 @@ import {
 } from '../src/components/sign/envelope-smart-views.tsx';
 import { catalog } from '../src/i18n/runtime.ts';
 import type { SignEnvelopeSummary } from '../src/lib/sign-api.ts';
+import {
+  readInitialWorkspaceFilters,
+  syncWorkspaceFiltersToUrl,
+} from '../src/routes/sign-envelopes.tsx';
 
 const NOW_MS = Date.parse('2026-12-25T08:00:00.000Z');
 
@@ -300,6 +304,106 @@ describe('Wave 45B (#12610): EnvelopeSmartViewsBar rendering, a11y, and VI/EN i1
     expect(html).toContain('HR records');
     expect(html).toContain('Addenda');
     expect(html).not.toContain('data-testid="sign-smart-view-clear"');
+  });
+
+  it('renders dash placeholders when countsUnavailable is true', () => {
+    const html = renderWithIntl(
+      'vi',
+      <EnvelopeSmartViewsBar
+        activeView="all"
+        counts={sampleCounts}
+        countsUnavailable
+        onSelectView={() => {}}
+      />,
+    );
+
+    expect(html).toContain('data-testid="sign-smart-view-count-all"');
+    expect(html).toContain('>-</span>');
+  });
+
+  it('hydrates and syncs ?smartView= alongside tab/folder filters without leaking onto analytical or signers sub-views', () => {
+    const originalWindow = globalThis.window;
+    let currentHref = 'https://app.ludy.vn/acme/sign/envelopes?tab=waiting&folder=f-1&smartView=hr_records';
+    const mockWindow = {
+      location: {
+        get href() {
+          return currentHref;
+        },
+        get pathname() {
+          return new URL(currentHref).pathname;
+        },
+        get search() {
+          return new URL(currentHref).search;
+        },
+        get hash() {
+          return new URL(currentHref).hash;
+        },
+      },
+      history: {
+        state: null,
+        replaceState(_state: unknown, _title: string, nextUrl: string) {
+          currentHref = new URL(nextUrl, 'https://app.ludy.vn').href;
+        },
+      },
+    };
+    Object.defineProperty(globalThis, 'window', {
+      value: mockWindow,
+      configurable: true,
+      writable: true,
+    });
+
+    try {
+      const parsed = readInitialWorkspaceFilters();
+      expect(parsed.tab).toBe('waiting');
+      expect(parsed.folderId).toBe('f-1');
+      expect(parsed.smartView).toBe('hr_records');
+
+      // Preserves ?smartView= alongside ?tab= and ?folder= on list tabs
+      syncWorkspaceFiltersToUrl({
+        tab: 'waiting',
+        folderId: 'f-1',
+        starredOnly: false,
+        stuckOnly: false,
+        waitingView: 'envelopes',
+        quickView: 'all',
+        smartView: 'addendum',
+      });
+      expect(new URL(currentHref).searchParams.get('tab')).toBe('waiting');
+      expect(new URL(currentHref).searchParams.get('folder')).toBe('f-1');
+      expect(new URL(currentHref).searchParams.get('smartView')).toBe('addendum');
+
+      // Strips ?smartView= when switching to waiting signers sub-view
+      syncWorkspaceFiltersToUrl({
+        tab: 'waiting',
+        folderId: null,
+        starredOnly: false,
+        stuckOnly: false,
+        waitingView: 'signers',
+        quickView: 'all',
+        smartView: 'addendum',
+      });
+      expect(new URL(currentHref).searchParams.get('view')).toBe('signers');
+      expect(new URL(currentHref).searchParams.get('smartView')).toBeNull();
+
+      // Strips ?smartView= on analytical tabs (renewals/counterparties/receivables)
+      syncWorkspaceFiltersToUrl({
+        tab: 'renewals',
+        folderId: null,
+        starredOnly: false,
+        stuckOnly: false,
+        waitingView: 'envelopes',
+        quickView: 'all',
+        smartView: 'hr_records',
+      });
+      expect(new URL(currentHref).searchParams.get('tab')).toBe('renewals');
+      expect(new URL(currentHref).searchParams.get('smartView')).toBeNull();
+    } finally {
+      Object.defineProperty(globalThis, 'window', {
+        value: originalWindow,
+        configurable: true,
+        writable: true,
+      });
+    }
   });
 
   it('enforces EN/VI i18n parity, <= 140 char copy-ratchet, and zero em dashes', () => {

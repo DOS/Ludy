@@ -266,6 +266,7 @@ export function filterEnvelopesBySmartView(
 export interface EnvelopeSmartViewsBarProps {
   readonly activeView: EnvelopeSmartView;
   readonly counts: EnvelopeSmartViewCounts;
+  readonly countsUnavailable?: boolean | undefined;
   readonly onSelectView: (next: EnvelopeSmartView, label: string) => void;
   readonly className?: string | undefined;
 }
@@ -273,6 +274,7 @@ export interface EnvelopeSmartViewsBarProps {
 export function EnvelopeSmartViewsBar({
   activeView,
   counts,
+  countsUnavailable = false,
   onSelectView,
   className,
 }: EnvelopeSmartViewsBarProps) {
@@ -326,7 +328,7 @@ export function EnvelopeSmartViewsBar({
                 isActive ? 'bg-primary/15 text-primary' : 'bg-muted text-muted-foreground',
               )}
             >
-              {counts[pill.key]}
+              {countsUnavailable ? '-' : counts[pill.key]}
             </span>
           </Button>
         );

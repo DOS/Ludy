@@ -4472,6 +4472,7 @@ export function SignEnvelopesPage() {
                 onClick={() => {
                   setStuckOnly(false);
                   setQuickView('all');
+                  setSmartView('all');
                   if (card.key === 'scheduled') {
                     const nextScheduled = !(tab === 'actionNeeded' && scheduledOnly);
                     setExpiringSoonOnly(false);
@@ -4521,6 +4522,7 @@ export function SignEnvelopesPage() {
             const next = !prev;
             if (next) {
               setQuickView('all');
+              setSmartView('all');
               if (tab === 'renewals') setTab('all');
             }
             return next;
@@ -4882,6 +4884,11 @@ export function SignEnvelopesPage() {
         <EnvelopeSmartViewsBar
           activeView={smartView}
           counts={smartViewCounts}
+          countsUnavailable={
+            quickView === 'deposit_pending' &&
+            !renewalsQuery.data &&
+            (renewalsQuery.isLoading || renewalsQuery.isError)
+          }
           onSelectView={(nextView, label) => {
             setSmartView(nextView);
             setLiveAnnouncement(
