@@ -162,6 +162,8 @@ describe('which commands an MCP grant may reach as a proposal (#3858 slice d)', 
       'crm.gift_card.send_expiry_reminder_approved': 'ludy.engage.write',
       // #12847 (Wave I3, Step 0): proposal-only twin for Dy to propose sending a grounded monthly CTV/KOC commission settlement summary message (R2: runs only from an approved proposal, as the approver).
       'crm.affiliate.send_settlement_notice_approved': 'ludy.engage.write',
+      // #12846 (Wave I2, Step 0): proposal-only twin for Dy to propose sending a grounded 1-to-1 birthday perk or consumable reorder reminder with optional single-use voucher and /p/<slug> checkout link (R2: runs only from an approved proposal, as the approver).
+      'crm.lifecycle.send_reminder_approved': 'ludy.engage.write',
     };
     const all = [...kernelCommands, ...financeCommands, ...meetingsCommands, ...socialCommands, ...adsCommands, ...crmCommands, ...hrCommands, ...notesCommands, ...emailCommands];
     const declared = all.filter((c) => (c as { mcp?: { mode?: string } }).mcp?.mode === 'proposal');
