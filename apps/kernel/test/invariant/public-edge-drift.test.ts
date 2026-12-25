@@ -21,7 +21,6 @@ describe('orgless public resolvers drift guard', () => {
           'apps/kernel/src/user-disable.ts',
           'apps/kernel/src/ads-deletion.ts',
           'apps/kernel/src/bank-feed-hook.ts',
-          'apps/kernel/src/payment-collection-hook.ts',
           'apps/kernel/src/marketplace-push-hook.ts',
           'apps/kernel/src/meeting-hook.ts',
           'apps/kernel/src/sign-hook.ts',
