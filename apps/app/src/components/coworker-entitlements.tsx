@@ -267,7 +267,7 @@ function EntitlementRow({
           </p>
           {save.error && <ErrorText>{errorMessage(save.error)}</ErrorText>}
           <details className="rounded-md border border-border/60 px-2.5 py-1.5" data-testid="coworker-entitlement-manual">
-            <summary className="cursor-pointer select-none py-1 text-xs font-medium text-muted-foreground hover:text-foreground">
+            <summary className="flex min-h-11 cursor-pointer select-none items-center py-1 text-xs font-medium text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 sm:min-h-0">
               {t('manualAdvanced')}
             </summary>
             <div className="pt-2">{manualForm}</div>

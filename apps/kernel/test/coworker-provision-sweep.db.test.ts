@@ -615,11 +615,25 @@ suite('org provisioning sweep (#7278)', () => {
     expect(await queue()).toEqual([{ org_id: org, external_agent_id: 'agent-gateway', failures: 0, later: true }]);
   });
 
-  it('queues only the gm agent id: another coworker\'s id is deleted with its row and never queued', async () => {
+  it('queues all 4 provisionable coworker roles (gm, finance, sales, marketing) on org_purge and never queues system (#7289)', async () => {
     const org = await purgeableOrg('keys', 'agent-gm');
-    await sqlAdmin(`INSERT INTO ludy_kernel.org_coworker_entitlement (org_id, coworker_key, status, external_agent_id) VALUES ($1, 'finance', 'active', 'agent-finance')`, [org]);
+    await sqlAdmin(
+      `INSERT INTO ludy_kernel.org_coworker_entitlement (org_id, coworker_key, status, external_agent_id)
+       VALUES ($1, 'finance', 'active', 'agent-finance'), ($1, 'system', 'active', 'agent-system')`,
+      [org],
+    );
     expect(await purge(org)).toBe(0);
-    expect((await queue()).map((q) => q.external_agent_id)).toEqual(['agent-gm']);
+    const queued = (
+      await sqlAdmin<{ coworker_key: string; external_agent_id: string }>(
+        `SELECT coworker_key, external_agent_id FROM ludy_kernel.coworker_agent_end WHERE org_id = $1 ORDER BY coworker_key`,
+        [org],
+      )
+    ).rows;
+    expect(queued).toEqual([
+      { coworker_key: 'finance', external_agent_id: 'agent-finance' },
+      { coworker_key: 'gm', external_agent_id: 'agent-gm' },
+    ]);
+    await expect(sql`SELECT * FROM ludy_kernel.coworker_agent_end_due_roles(10)`.execute(appDb)).rejects.toThrow();
   });
 
   it('doubles the wait of a queue entry from 5 minutes up to an hour', async () => {
@@ -930,6 +944,23 @@ suite('org provisioning sweep (#7278)', () => {
     expect(disableLy.status).toBe(200);
     expect(await disableLy.json()).toMatchObject({
       entitlement: { coworkerKey: 'finance', status: 'disabled', externalAgentId: null, externalGrantId: null },
+    });
+
+    // Owner 1-click enables marketing (Uy) after a previous manual/stale agent+grant existed and gateway provisions a NEW agent without grant_id yet -> must NOT reuse stale grant_id.
+    await sqlAdmin(
+      `INSERT INTO ludy_kernel.org_coworker_entitlement (org_id, coworker_key, status, external_agent_id, external_grant_id)
+       VALUES ($1, 'marketing', 'disabled', 'agent-old-uy', 'grant-stale-uy')`,
+      [org],
+    );
+    nextGrantId = null;
+    const enableUy = await app.request(`/api/orgs/${org}/coworkers/marketing`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ status: 'active' }),
+    });
+    expect(enableUy.status).toBe(200);
+    expect(await enableUy.json()).toMatchObject({
+      entitlement: { coworkerKey: 'marketing', status: 'active', externalAgentId: 'agent-marketing-1', externalGrantId: null },
     });
 
     // Owner 1-click disables sales (Dy) when gateway returns retryable 409 agent_pending -> disabled immediately while keeping agent_id for background sweep retry.

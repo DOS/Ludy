@@ -393,20 +393,24 @@ export function mountCoworkerChatRoutes(
           coworkerKey,
           status: 'active',
           displayName: COWORKER_ROSTER[coworkerKey],
-          ...(existing?.externalGrantId ? { externalGrantId: existing.externalGrantId } : {}),
           signal: c.req.raw.signal,
         });
         if (!provisioned.externalAgentId) {
           throw new ExternalAgentHttpError(502, 'Provisioning endpoint did not return an external agent id', { retryable: false });
         }
+        // Only preserve an existing grant_id when the gateway returned the exact same agent_id;
+        // a newly provisioned agent_id without a grant_id must start with null so the sweep reconciles its real grant_id.
+        const nextGrantId =
+          provisioned.externalGrantId ??
+          (existing?.externalAgentId === provisioned.externalAgentId ? existing.externalGrantId : null);
         const entitlement = await runtime.execute<CoworkerEntitlementView>(
           'kernel.coworker.entitlement.set',
           {
             coworkerKey,
             status: 'active',
             externalAgentId: provisioned.externalAgentId,
-            externalGrantId: provisioned.externalGrantId,
-            allowPendingGrant: provisioned.externalGrantId === null,
+            externalGrantId: nextGrantId,
+            allowPendingGrant: nextGrantId === null,
           },
           { actor, orgId },
         );
@@ -433,11 +437,12 @@ export function mountCoworkerChatRoutes(
           nextAgentId = removed.externalAgentId;
           nextGrantId = removed.externalGrantId;
         } catch (error) {
-          // If the agent is still pending/unconfirmed-gone or gateway is temporarily unreachable,
+          // If the agent is still pending/unconfirmed-gone or gateway times out / is temporarily unreachable,
           // keep stored IDs on the disabled row so chat stops immediately and the background sweep retries DELETE.
           if (
             (error instanceof ExternalAgentHttpError && (error.retryable || error.status === 409)) ||
-            error instanceof TypeError
+            error instanceof TypeError ||
+            (error instanceof Error && error.name === 'TimeoutError')
           ) {
             nextAgentId = existing?.externalAgentId ?? null;
             nextGrantId = existing?.externalGrantId ?? null;
