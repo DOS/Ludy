@@ -89,6 +89,7 @@ const KIND_KEYS = [
   "crm_service_pack_renewal_send",
   "crm_group_session_waitlist_offer_send",
   "crm_gift_card_expiry_reminder_send",
+  "crm_lifecycle_reminder_send",
   "social_post_submit",
   "social_variant_schedule",
   "social_occasion_pack_apply",
@@ -214,6 +215,14 @@ const FIELD_KEYS = [
   "packId",
   "registrationId",
   "giftCardId",
+  "kind",
+  "cycleKey",
+  "dueOn",
+  "quotePresetId",
+  "sourceOrderId",
+  "promoCodeId",
+  "checkoutSlug",
+  "locale",
   "subject",
   "createQuote",
 ] as const;
@@ -319,6 +328,11 @@ const ABOUT_KEYS = [
   "giftCard",
   "giftCardBalance",
   "giftCardExpiresAt",
+  "lifecycleKind",
+  "dueOn",
+  "product",
+  "promoCode",
+  "checkoutPath",
 ] as const satisfies readonly EngageProposalView["about"][number]["label"][];
 // A label the contract adds and this list lacks fails the typecheck here, not on a card.
 const ABOUT_KEYS_ARE_ALL: EngageProposalView["about"][number]["label"] extends (typeof ABOUT_KEYS)[number]

@@ -51,7 +51,14 @@ import { installedModules } from '../lib/org-modules.ts';
 import { toast } from '../lib/toast.ts';
 import { TOUCH_BUTTON } from '../lib/touch.ts';
 
-export type EmailSegmentPresetKey = 'b2bTaxCode' | 'newLeadsNeverEmailed' | 'openDeals' | 'clickedLinks60d' | 'goldVip';
+export type EmailSegmentPresetKey =
+  | 'b2bTaxCode'
+  | 'newLeadsNeverEmailed'
+  | 'openDeals'
+  | 'clickedLinks60d'
+  | 'goldVip'
+  | 'birthdayThisMonth'
+  | 'reorderDue';
 
 export interface EmailSegmentPresetDefinition {
   key: EmailSegmentPresetKey;
@@ -64,6 +71,20 @@ export const EMAIL_SEGMENT_PRESETS: readonly EmailSegmentPresetDefinition[] = [
     filter: {
       matchMode: 'all',
       loyaltyTiers: ['gold', 'vip'],
+    },
+  },
+  {
+    key: 'birthdayThisMonth',
+    filter: {
+      matchMode: 'all',
+      birthdayMonth: 'current',
+    },
+  },
+  {
+    key: 'reorderDue',
+    filter: {
+      matchMode: 'all',
+      reorderDue: true,
     },
   },
   {
@@ -206,6 +227,10 @@ export function EmailAudiencesPanel({
   const [filterRepeatBuyer, setFilterRepeatBuyer] = useState<TaxCodeChoice>(
     initialFilter?.repeatBuyer === true ? 'yes' : initialFilter?.repeatBuyer === false ? 'no' : '',
   );
+  const [filterBirthdayMonth, setFilterBirthdayMonth] = useState<string>(
+    initialFilter?.birthdayMonth !== undefined ? String(initialFilter.birthdayMonth) : '',
+  );
+  const [filterReorderDue, setFilterReorderDue] = useState<boolean>(initialFilter?.reorderDue === true);
   const [minLtvError, setMinLtvError] = useState<string | null>(null);
   const [loyaltyCampaignDraft, setLoyaltyCampaignDraft] = useState<LoyaltyCampaignSuggestOutput | null>(null);
   const [loyaltyDraftSubject, setLoyaltyDraftSubject] = useState('');
@@ -249,6 +274,8 @@ export function EmailAudiencesPanel({
     setFilterLoyaltyTiers(next.loyaltyTiers ? [...next.loyaltyTiers] : []);
     setFilterMinLtv(next.minLtv ?? '');
     setFilterRepeatBuyer(next.repeatBuyer === true ? 'yes' : next.repeatBuyer === false ? 'no' : '');
+    setFilterBirthdayMonth(next.birthdayMonth !== undefined ? String(next.birthdayMonth) : '');
+    setFilterReorderDue(next.reorderDue === true);
     setMinLtvError(null);
     setLoyaltyCampaignDraft(null);
     setBehaviourDaysError(null);
@@ -343,6 +370,12 @@ export function EmailAudiencesPanel({
       ...(filterLoyaltyTiers.length > 0 ? { loyaltyTiers: filterLoyaltyTiers } : {}),
       ...(minLtvParsed.ok && minLtvParsed.value !== undefined ? { minLtv: minLtvParsed.value } : {}),
       ...(filterRepeatBuyer === 'yes' ? { repeatBuyer: true } : filterRepeatBuyer === 'no' ? { repeatBuyer: false } : {}),
+      ...(filterBirthdayMonth === 'current'
+        ? { birthdayMonth: 'current' as const }
+        : filterBirthdayMonth !== '' && Number.isInteger(Number(filterBirthdayMonth))
+          ? { birthdayMonth: Number(filterBirthdayMonth) }
+          : {}),
+      ...(filterReorderDue ? { reorderDue: true } : {}),
     };
 
     return { valid, filter, behaviourDays, createdDays, receivedDays, clickedDays, minLtvParsed };
@@ -366,6 +399,8 @@ export function EmailAudiencesPanel({
     filterLoyaltyTiers,
     filterMinLtv,
     filterRepeatBuyer,
+    filterBirthdayMonth,
+    filterReorderDue,
   ]);
 
   const draftPreviewKey = useMemo(() => JSON.stringify(draftFilterResult.filter), [draftFilterResult.filter]);
@@ -813,7 +848,13 @@ export function EmailAudiencesPanel({
                   <div className="space-y-1.5">
                     <p className="text-xs font-medium text-muted-foreground">{t('presetsLabel')}</p>
                     <div className="flex flex-wrap gap-2" data-testid="email-segment-presets">
-                      {EMAIL_SEGMENT_PRESETS.filter((preset) => preset.key !== 'goldVip' || crmAvailable).map((preset) => (
+                      {EMAIL_SEGMENT_PRESETS.filter(
+                        (preset) =>
+                          (preset.key !== 'goldVip' &&
+                            preset.key !== 'birthdayThisMonth' &&
+                            preset.key !== 'reorderDue') ||
+                          crmAvailable,
+                      ).map((preset) => (
                         <Button
                           key={preset.key}
                           type="button"
@@ -1175,6 +1216,38 @@ export function EmailAudiencesPanel({
                               </NativeSelect>
                             )}
                           </Field>
+                        </div>
+
+                        <div className="grid gap-3 border-t border-border/60 pt-2.5 sm:grid-cols-2">
+                          <Field label={t('lifecycleBirthdayMonthLabel')} id="email-segment-birthday-month">
+                            {(control) => (
+                              <NativeSelect
+                                {...control}
+                                className="min-h-11 w-full"
+                                value={filterBirthdayMonth}
+                                data-testid="email-segment-birthday-month-select"
+                                onChange={(e) => setFilterBirthdayMonth(e.target.value)}
+                              >
+                                <NativeSelectOption value="">{t('lifecycleBirthdayAny')}</NativeSelectOption>
+                                <NativeSelectOption value="current">{t('lifecycleBirthdayCurrent')}</NativeSelectOption>
+                                {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map((m) => (
+                                  <NativeSelectOption key={m} value={String(m)}>
+                                    {t('lifecycleBirthdayMonthOption', { month: String(m) })}
+                                  </NativeSelectOption>
+                                ))}
+                              </NativeSelect>
+                            )}
+                          </Field>
+                          <div className="flex items-end pb-1">
+                            <label className="flex min-h-11 cursor-pointer items-center gap-2 text-xs text-foreground">
+                              <Checkbox
+                                checked={filterReorderDue}
+                                onCheckedChange={(checked) => setFilterReorderDue(checked === true)}
+                                data-testid="email-segment-reorder-due-checkbox"
+                              />
+                              <span>{t('lifecycleReorderDueLabel')}</span>
+                            </label>
+                          </div>
                         </div>
 
                         <div className="space-y-2 border-t border-border/60 pt-2.5">

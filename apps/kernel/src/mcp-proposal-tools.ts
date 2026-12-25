@@ -194,6 +194,15 @@ const SPECS: readonly ToolSpec[] = [
     module: 'crm',
   },
   {
+    command: 'crm.lifecycle.send_reminder_approved',
+    tool: 'ludy_crm_lifecycle_send_reminder',
+    title: 'Propose sending a 1-to-1 birthday perk or consumable reorder reminder email',
+    description:
+      'Proposes sending ONE grounded 1-to-1 customer birthday perk or consumable product reorder reminder email (partyId, kind: birthday | reorder, cycleKey, dueOn, optional quotePresetId/sourceOrderId from `engage.customer_lifecycle_due` wake events or `ludy_crm_lifecycle_due`, optional party-restricted promoCodeId, and optional published `/p/<slug>` checkoutSlug). Omit subject/body to use Ludy\'s deterministic template, or supply custom subject/body for human review. When a person approves, Ludy refuses if the customer is erased or has no valid email, the address is suppressed or unsubscribed (fail-closed), the promo code belongs to another party, or a reminder for that cycle was already sent.' +
+      HOW,
+    module: 'crm',
+  },
+  {
     command: 'crm.booking.zns_remind_approved',
     tool: 'ludy_booking_zns_remind',
     title: 'Propose sending a one-off Zalo ZNS booking reminder',

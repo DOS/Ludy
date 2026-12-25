@@ -16,6 +16,8 @@ import {
   type CrmSegmentBehaviourPartiesResult,
   type CrmSegmentDealPartiesInput,
   type CrmSegmentDealPartiesResult,
+  type CrmSegmentLifecyclePartiesInput,
+  type CrmSegmentLifecyclePartiesResult,
   type CrmSegmentLoyaltyPartiesInput,
   type CrmSegmentLoyaltyPartiesResult,
   type EmailAudience,
@@ -163,6 +165,24 @@ export async function resolveLoyaltyPartyIds(
   }
 }
 
+export async function resolveLifecyclePartyIds(
+  ctx: AudienceQueryContext,
+  input: CrmSegmentLifecyclePartiesInput,
+): Promise<string[]> {
+  if (!ctx.installed('crm')) return [];
+  if (ctx.appEnabled && !(await ctx.appEnabled('crm'))) return [];
+  try {
+    const res = await ctx.query<CrmSegmentLifecyclePartiesResult>('crm.segment.lifecycle_parties', input);
+    if (res.status !== 'ok') return [];
+    return res.value.partyIds;
+  } catch (error) {
+    if (error instanceof DomainError && (error.code === 'MODULE_OFF' || error.code === 'FORBIDDEN')) {
+      return [];
+    }
+    throw error;
+  }
+}
+
 interface ResolvedSegmentPartySets {
   behaviourPartyIds?: readonly string[];
   dealStagePartyIds?: readonly string[];
@@ -171,6 +191,8 @@ interface ResolvedSegmentPartySets {
   loyaltyTiersPartyIds?: readonly string[];
   minLtvPartyIds?: readonly string[];
   repeatBuyerPartyIds?: readonly string[];
+  birthdayMonthPartyIds?: readonly string[];
+  reorderDuePartyIds?: readonly string[];
 }
 
 async function resolveSegmentExternalPartySets(
@@ -260,6 +282,26 @@ async function resolveSegmentExternalPartySets(
       }
       resolved.repeatBuyerPartyIds = partyIds;
     }
+  }
+
+  if (filter.birthdayMonth !== undefined) {
+    const key = `birthdayMonth:${String(filter.birthdayMonth)}`;
+    let partyIds = cache?.get(key);
+    if (!partyIds) {
+      partyIds = await resolveLifecyclePartyIds(ctx, { birthdayMonth: filter.birthdayMonth });
+      cache?.set(key, partyIds);
+    }
+    resolved.birthdayMonthPartyIds = partyIds;
+  }
+
+  if (filter.reorderDue === true) {
+    const key = 'reorderDue:1';
+    let partyIds = cache?.get(key);
+    if (!partyIds) {
+      partyIds = await resolveLifecyclePartyIds(ctx, { reorderDue: true });
+      cache?.set(key, partyIds);
+    }
+    resolved.reorderDuePartyIds = partyIds;
   }
 
   return resolved;
@@ -387,7 +429,9 @@ function buildAudienceBaseQuery(
       filter.neverEmailed === true ||
       (filter.loyaltyTiers !== undefined && filter.loyaltyTiers.length > 0) ||
       filter.minLtv !== undefined ||
-      typeof filter.repeatBuyer === 'boolean';
+      typeof filter.repeatBuyer === 'boolean' ||
+      filter.birthdayMonth !== undefined ||
+      filter.reorderDue === true;
 
     if (hasRules) {
       q = q.where((eb) => {
@@ -481,6 +525,22 @@ function buildAudienceBaseQuery(
             } else {
               predicates.push(sql<SqlBool>`cp.party_id = ANY(${[...ids]}::uuid[])`);
             }
+          }
+        }
+        if (filter.birthdayMonth !== undefined) {
+          const ids = resolved?.birthdayMonthPartyIds;
+          if (!ids || ids.length === 0) {
+            predicates.push(sql<SqlBool>`false`);
+          } else {
+            predicates.push(sql<SqlBool>`cp.party_id = ANY(${[...ids]}::uuid[])`);
+          }
+        }
+        if (filter.reorderDue === true) {
+          const ids = resolved?.reorderDuePartyIds;
+          if (!ids || ids.length === 0) {
+            predicates.push(sql<SqlBool>`false`);
+          } else {
+            predicates.push(sql<SqlBool>`cp.party_id = ANY(${[...ids]}::uuid[])`);
           }
         }
         if (filter.companyIds && filter.companyIds.length > 0) {

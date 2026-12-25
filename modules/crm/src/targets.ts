@@ -46,6 +46,9 @@ interface PartyProfileRow {
   target_notes: string | null;
   tags: string[];
   price_list_id: string | null;
+  birth_month: number | null;
+  birth_day: number | null;
+  birth_year: number | null;
   archived_at: Date | string | null;
   updated_at: Date | string;
 }
@@ -176,6 +179,9 @@ function partyProfileView(row: PartyProfileRow): PartyProfile {
     targetNotes: row.target_notes,
     tags: row.tags ?? [],
     priceListId: row.price_list_id,
+    birthMonth: row.birth_month ?? null,
+    birthDay: row.birth_day ?? null,
+    birthYear: row.birth_year ?? null,
     archivedAt: row.archived_at ? isoString(row.archived_at) : null,
     updatedAt: isoString(row.updated_at),
   };
@@ -360,7 +366,7 @@ export const partyProfileGet = defineQuery({
   handler: async (ctx, input): Promise<PartyProfile | null> => {
     const partyId = await resolveCanonicalPartyId(ctx, input.partyId);
     const res = await sql<PartyProfileRow>`
-      SELECT pp.id, pp.party_id, pp.lifecycle_stage, pp.target_tier, pp.target_owner_user_id, pp.target_notes, pp.tags, pp.price_list_id, pp.archived_at, pp.updated_at
+      SELECT pp.id, pp.party_id, pp.lifecycle_stage, pp.target_tier, pp.target_owner_user_id, pp.target_notes, pp.tags, pp.price_list_id, pp.birth_month, pp.birth_day, pp.birth_year, pp.archived_at, pp.updated_at
       FROM ludy_crm.party_profile pp
       WHERE pp.org_id = ${ctx.orgId}::uuid AND pp.party_id = ${partyId}::uuid
       LIMIT 1
@@ -384,9 +390,13 @@ export const partyProfileSet = defineCommand({
     const hasOwner = input.targetOwnerUserId !== undefined;
     const hasNotes = input.targetNotes !== undefined;
     const hasTags = input.tags !== undefined;
+    const hasBirthday = input.birthMonth !== undefined || input.birthDay !== undefined || input.birthYear !== undefined;
     const targetTier: TargetAccountTier | null = hasTier ? (input.targetTier ?? null) : null;
     const targetOwnerUserId: string | null = hasOwner ? (input.targetOwnerUserId ?? null) : null;
     const targetNotes = hasNotes ? normalizeTargetNotes(input.targetNotes) : null;
+    const birthMonth: number | null = hasBirthday ? (input.birthMonth ?? null) : null;
+    const birthDay: number | null = hasBirthday ? (input.birthDay ?? null) : null;
+    const birthYear: number | null = hasBirthday ? (input.birthYear ?? null) : null;
     let normalizedTags: string[] = [];
     let existingTagKeys = new Set<string>();
     if (hasTags) {
@@ -407,7 +417,7 @@ export const partyProfileSet = defineCommand({
 
     const res = await sql<PartyProfileRow>`
       INSERT INTO ludy_crm.party_profile (
-        org_id, party_id, lifecycle_stage, target_tier, target_owner_user_id, target_notes, tags, updated_by, created_at, updated_at
+        org_id, party_id, lifecycle_stage, target_tier, target_owner_user_id, target_notes, tags, birth_month, birth_day, birth_year, updated_by, created_at, updated_at
       )
       VALUES (
         ${ctx.orgId}::uuid,
@@ -417,6 +427,9 @@ export const partyProfileSet = defineCommand({
         ${targetOwnerUserId}::uuid,
         ${targetNotes},
         ${normalizedTags}::text[],
+        ${birthMonth}::smallint,
+        ${birthDay}::smallint,
+        ${birthYear}::smallint,
         ${actorUserId}::uuid,
         ${ctx.now},
         ${ctx.now}
@@ -427,9 +440,12 @@ export const partyProfileSet = defineCommand({
         target_owner_user_id = CASE WHEN ${hasOwner}::boolean THEN EXCLUDED.target_owner_user_id ELSE ludy_crm.party_profile.target_owner_user_id END,
         target_notes = CASE WHEN ${hasNotes}::boolean THEN EXCLUDED.target_notes ELSE ludy_crm.party_profile.target_notes END,
         tags = CASE WHEN ${hasTags}::boolean THEN EXCLUDED.tags ELSE ludy_crm.party_profile.tags END,
+        birth_month = CASE WHEN ${hasBirthday}::boolean THEN EXCLUDED.birth_month ELSE ludy_crm.party_profile.birth_month END,
+        birth_day = CASE WHEN ${hasBirthday}::boolean THEN EXCLUDED.birth_day ELSE ludy_crm.party_profile.birth_day END,
+        birth_year = CASE WHEN ${hasBirthday}::boolean THEN EXCLUDED.birth_year ELSE ludy_crm.party_profile.birth_year END,
         updated_by = EXCLUDED.updated_by,
         updated_at = EXCLUDED.updated_at
-      RETURNING id, party_id, lifecycle_stage, target_tier, target_owner_user_id, target_notes, tags, price_list_id, archived_at, updated_at
+      RETURNING id, party_id, lifecycle_stage, target_tier, target_owner_user_id, target_notes, tags, price_list_id, birth_month, birth_day, birth_year, archived_at, updated_at
     `.execute(ctx.trx);
 
     const saved = res.rows[0]!;

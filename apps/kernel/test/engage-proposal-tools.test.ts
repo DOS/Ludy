@@ -46,6 +46,7 @@ const TOOLS: Record<string, string> = {
   ludy_crm_service_pack_send_renewal: 'crm.service_pack.send_renewal_approved',
   ludy_crm_group_session_send_waitlist_offer: 'crm.group_session.send_waitlist_offer_approved',
   ludy_crm_gift_card_send_expiry_reminder: 'crm.gift_card.send_expiry_reminder_approved',
+  ludy_crm_lifecycle_send_reminder: 'crm.lifecycle.send_reminder_approved',
   ludy_crm_custom_field_fill_propose: 'crm.custom_field.fill_approved',
   ludy_post_submit: 'social.post.submit_approved',
   ludy_variant_schedule: 'social.variant.schedule_approved',
@@ -106,6 +107,7 @@ describe('the Engage proposal tools (#3863)', () => {
     expect(module('ludy_crm_service_pack_send_renewal')).toBe('crm');
     expect(module('ludy_crm_group_session_send_waitlist_offer')).toBe('crm');
     expect(module('ludy_crm_gift_card_send_expiry_reminder')).toBe('crm');
+    expect(module('ludy_crm_lifecycle_send_reminder')).toBe('crm');
     expect(module('ludy_quote_send')).toBe('crm');
     expect(module('ludy_quote_accept')).toBe('crm');
     expect(module('ludy_sales_order_create_direct')).toBe('crm');
@@ -560,6 +562,45 @@ describe('the Gift Card expiry reminder proposal tool (#12629)', () => {
   it('is offered only to company grants with ludy.engage.write', () => {
     for (const actor of [grant(['ludy.read']), grant(['ludy.read', 'ludy.engage.write'], 'member'), grant(['ludy.read', 'ludy.ads.draft'])]) {
       expect(listed(actor).some((t) => t.name === 'ludy_crm_gift_card_send_expiry_reminder')).toBe(false);
+    }
+  });
+});
+
+describe('ludy_crm_lifecycle_send_reminder (#12846, Wave I2)', () => {
+  const partyId = '00000000-0000-4000-8000-000000000246';
+  const validArgs = {
+    partyId,
+    kind: 'birthday' as const,
+    cycleKey: 'bday:2027',
+    dueOn: '2027-06-12',
+    subject: 'Chuc mung sinh nhat',
+    body: 'Chuc anh/chi sinh nhat vui ve!',
+  };
+  const tool = () => listed(grant(['ludy.read', 'ludy.engage.write'])).find((t) => t.name === 'ludy_crm_lifecycle_send_reminder');
+
+  it('requires partyId, kind, cycleKey, dueOn, enforces strict schema, and hands crm.lifecycle.send_reminder_approved the payload', async () => {
+    expect(tool()).toBeDefined();
+    expect(tool()?.module).toBe('crm');
+    expect(tool()?.argsSchema.safeParse({ partyId, kind: 'birthday', cycleKey: 'bday:2027', dueOn: '2027-06-12' }).success).toBe(true);
+    expect(tool()?.argsSchema.safeParse(validArgs).success).toBe(true);
+    for (const bad of [
+      {},
+      { partyId: 'not-a-uuid', kind: 'birthday', cycleKey: 'bday:2027', dueOn: '2027-06-12' },
+      { partyId, kind: 'unknown', cycleKey: 'bday:2027', dueOn: '2027-06-12' },
+      { partyId, kind: 'birthday', cycleKey: '', dueOn: '2027-06-12' },
+      { partyId, kind: 'birthday', cycleKey: 'bday:2027', dueOn: 'not-a-date' },
+      { ...validArgs, extra: 'smuggled' },
+    ]) {
+      expect(tool()?.argsSchema.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
+    }
+    calls.length = 0;
+    expect(await tool()?.read(validArgs)).toEqual({ proposalId: '00000000-0000-4000-8000-0000000000aa', status: 'pending' });
+    expect(calls).toEqual([{ name: 'crm.lifecycle.send_reminder_approved', input: { payload: validArgs } }]);
+  });
+
+  it('is offered only to company grants with ludy.engage.write', () => {
+    for (const actor of [grant(['ludy.read']), grant(['ludy.read', 'ludy.engage.write'], 'member'), grant(['ludy.read', 'ludy.ads.draft'])]) {
+      expect(listed(actor).some((t) => t.name === 'ludy_crm_lifecycle_send_reminder')).toBe(false);
     }
   });
 });

@@ -128,6 +128,8 @@ export async function engageAboutOf(
       return crmGroupSessionWaitlistOfferAbout(trx, orgId, p);
     case 'crm.gift_card.send_expiry_reminder_approved':
       return crmGiftCardExpiryReminderAbout(trx, orgId, p);
+    case 'crm.lifecycle.send_reminder_approved':
+      return crmLifecycleReminderAbout(trx, orgId, p);
     case 'social.post.submit_approved':
     case 'social.variant.schedule_approved':
       return postAbout(trx, orgId, p);
@@ -1701,6 +1703,48 @@ async function crmGiftCardExpiryReminderAbout(trx: Transaction<Database>, orgId:
   push(out, 'giftCard', `${row.code_norm} (${row.kind === 'store_credit' ? 'store_credit' : 'gift_card'})${row.status !== 'active' ? ` [${row.status}]` : ''}`, 160);
   push(out, 'giftCardBalance', `${row.balance_amount} ${row.currency}`, 60);
   if (row.expires_at) push(out, 'giftCardExpiresAt', row.expires_at.slice(0, 10), 40);
+  if (row.party_name) push(out, 'party', row.party_erased_at ? `${row.party_name} [WARNING: erased]` : row.party_name);
+  push(out, 'partyEmail', row.party_email);
+  if (row.party_email_trust === 'unverified') push(out, 'contactEmailTrust', 'unverified');
+  return out;
+}
+
+async function crmLifecycleReminderAbout(trx: Transaction<Database>, orgId: string, payload: Record<string, unknown>): Promise<About> {
+  const partyId = idOf(payload.partyId);
+  if (!partyId) return [];
+  const quotePresetId = idOf(payload.quotePresetId);
+  const promoCodeId = idOf(payload.promoCodeId);
+  const { rows } = await sql<{
+    party_name: string | null;
+    party_email: string | null;
+    party_email_trust: string | null;
+    party_erased_at: Date | string | null;
+    preset_name: string | null;
+    promo_code: string | null;
+  }>`
+    SELECT pt.name AS party_name,
+           pt.email AS party_email,
+           pt.email_trust AS party_email_trust,
+           pt.erased_at AS party_erased_at,
+           qp.name AS preset_name,
+           pc.code AS promo_code
+      FROM ludy_kernel.party pt0
+      JOIN ludy_kernel.party pt ON pt.org_id = pt0.org_id AND pt.id = COALESCE(pt0.duplicate_of, pt0.id)
+      LEFT JOIN ludy_crm.quote_preset qp ON qp.org_id = pt0.org_id AND qp.id = ${quotePresetId}::uuid
+      LEFT JOIN ludy_crm.promo_code pc ON pc.org_id = pt0.org_id AND pc.id = ${promoCodeId}::uuid
+     WHERE pt0.org_id = ${orgId}::uuid
+       AND pt0.id = ${partyId}::uuid
+     LIMIT 1`.execute(trx);
+  const row = rows[0];
+  if (!row) return [];
+  const out: About = [];
+  if (typeof payload.kind === 'string') push(out, 'lifecycleKind', payload.kind, 40);
+  if (typeof payload.dueOn === 'string') push(out, 'dueOn', payload.dueOn.slice(0, 10), 40);
+  if (row.preset_name) push(out, 'product', row.preset_name, 160);
+  if (row.promo_code) push(out, 'promoCode', row.promo_code, 64);
+  if (typeof payload.checkoutSlug === 'string' && payload.checkoutSlug.trim()) {
+    push(out, 'checkoutPath', `/p/${payload.checkoutSlug.trim()}`, 140);
+  }
   if (row.party_name) push(out, 'party', row.party_erased_at ? `${row.party_name} [WARNING: erased]` : row.party_name);
   push(out, 'partyEmail', row.party_email);
   if (row.party_email_trust === 'unverified') push(out, 'contactEmailTrust', 'unverified');

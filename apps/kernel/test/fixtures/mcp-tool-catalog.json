@@ -276,6 +276,24 @@
       "outputSchemaSha256": "7df4e4d90c2735e329c91bbc633fc642312101f625a60b74c374c89e8fd50ea7"
     },
     {
+      "name": "ludy_crm_lifecycle_due",
+      "module": "crm",
+      "writeScope": null,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "kind",
+        "limit"
+      ],
+      "required": [],
+      "inputSchemaSha256": "ce3562fdd4e7e20a90b26e6324dd6ac0db8736c16fb04dd0aae9dd14f4c717b2",
+      "outputSchemaSha256": "a9fc407a2a825386f08aebf5cf92b9112f355a0d1d08bedbc46f46fc5026aac3"
+    },
+    {
       "name": "ludy_crm_loyalty_status",
       "module": "crm",
       "writeScope": null,
@@ -2283,6 +2301,56 @@
       "required": [],
       "inputSchemaSha256": "e39059ab767dce88458754de6069f010345f435aa242050ac0830406d4630b27",
       "outputSchemaSha256": "7df4e4d90c2735e329c91bbc633fc642312101f625a60b74c374c89e8fd50ea7"
+    },
+    {
+      "name": "ludy_crm_lifecycle_due",
+      "module": "crm",
+      "writeScope": null,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "kind",
+        "limit"
+      ],
+      "required": [],
+      "inputSchemaSha256": "ce3562fdd4e7e20a90b26e6324dd6ac0db8736c16fb04dd0aae9dd14f4c717b2",
+      "outputSchemaSha256": "a9fc407a2a825386f08aebf5cf92b9112f355a0d1d08bedbc46f46fc5026aac3"
+    },
+    {
+      "name": "ludy_crm_lifecycle_send_reminder",
+      "module": "crm",
+      "writeScope": "ludy.engage.write",
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "body",
+        "checkoutSlug",
+        "cycleKey",
+        "dueOn",
+        "kind",
+        "locale",
+        "partyId",
+        "promoCodeId",
+        "quotePresetId",
+        "sourceOrderId",
+        "subject"
+      ],
+      "required": [
+        "cycleKey",
+        "dueOn",
+        "kind",
+        "partyId"
+      ],
+      "inputSchemaSha256": "94c905cacec31baf14ebd339f3d5ca796189e6aeed55d085a97317ce7dba31f1",
+      "outputSchemaSha256": "6a2710beeaa48f59a51090fd0cef183c79a1cdfb81024d63db444a755920ade3"
     },
     {
       "name": "ludy_crm_loyalty_status",
@@ -4710,6 +4778,24 @@
       "outputSchemaSha256": "7df4e4d90c2735e329c91bbc633fc642312101f625a60b74c374c89e8fd50ea7"
     },
     {
+      "name": "ludy_crm_lifecycle_due",
+      "module": "crm",
+      "writeScope": null,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "kind",
+        "limit"
+      ],
+      "required": [],
+      "inputSchemaSha256": "ce3562fdd4e7e20a90b26e6324dd6ac0db8736c16fb04dd0aae9dd14f4c717b2",
+      "outputSchemaSha256": "a9fc407a2a825386f08aebf5cf92b9112f355a0d1d08bedbc46f46fc5026aac3"
+    },
+    {
       "name": "ludy_crm_loyalty_status",
       "module": "crm",
       "writeScope": null,
@@ -5164,6 +5250,24 @@
       "required": [],
       "inputSchemaSha256": "e39059ab767dce88458754de6069f010345f435aa242050ac0830406d4630b27",
       "outputSchemaSha256": "7df4e4d90c2735e329c91bbc633fc642312101f625a60b74c374c89e8fd50ea7"
+    },
+    {
+      "name": "ludy_crm_lifecycle_due",
+      "module": "crm",
+      "writeScope": null,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "kind",
+        "limit"
+      ],
+      "required": [],
+      "inputSchemaSha256": "ce3562fdd4e7e20a90b26e6324dd6ac0db8736c16fb04dd0aae9dd14f4c717b2",
+      "outputSchemaSha256": "a9fc407a2a825386f08aebf5cf92b9112f355a0d1d08bedbc46f46fc5026aac3"
     },
     {
       "name": "ludy_crm_loyalty_status",

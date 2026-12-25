@@ -54,6 +54,7 @@ import {
   zEngageWakeLeads,
   zEngageWakeOccasions,
   zEngageWakeGiftCards,
+  zEngageWakeLifecycleDue,
   zEngageWakeOrderMilestones,
   zEngageWakeServicePacks,
   zEngageWakeSocial,
@@ -82,6 +83,7 @@ import {
   type EngageWakeOrderMilestones,
   type EngageWakeReadName,
   type EngageWakeGiftCards,
+  type EngageWakeLifecycleDue,
   type EngageWakeServicePacks,
   type EngageWakeShipmentStatus,
   type EngageWakeSocial,
@@ -385,6 +387,20 @@ export function crmGiftCardItems(read: EngageWakeGiftCards): LineWakeItem[] {
     });
   }
   return out;
+}
+
+// Customer birthday perk & consumable product reorder due wake rule (crm.wake.lifecycle_due, #12846, Wave I2):
+// zero-PII canonical party id, closed kind word (birthday | reorder), and Vietnam due_on date only.
+export function crmLifecycleDueItems(read: EngageWakeLifecycleDue): LineWakeItem[] {
+  return read.items.map((r) => ({
+    type: 'engage.customer_lifecycle_due',
+    key: `engage_customer_lifecycle_due:${r.kind}:${r.partyId}:${r.cycleKey}`,
+    data: {
+      party_id: r.partyId,
+      kind: r.kind,
+      due_on: r.dueOn,
+    },
+  }));
 }
 
 // Low post-order / post-booking CSAT recovery wake rule (crm.wake.csat_low, #12508, Wave G4):
@@ -1048,6 +1064,33 @@ export function engageWakeFeed(runtime: Runtime, now: () => Date = () => new Dat
           }
           if (suppressionOk) {
             out.push(...crmGiftCardItems({ cards: giftCards.cards.filter((c) => !suppressed.has(c.partyId)) }));
+          }
+        }
+        // Customer birthday perks & consumable product reorder cadence (#12846, Wave I2): zero-PII party_id, kind, and due_on.
+        // Post-filter partyIds through SYSTEM-only `kernel.mail.suppressed_parties` (fail-closed on error) so opted-out/suppressed contacts are never woken.
+        const rawLifecycleDue = await readOrNull<unknown>(runtime, 'crm.wake.lifecycle_due', {}, grant, plan, tracker);
+        const lifecycleDue =
+          rawLifecycleDue === null ? null : parsedOrNote('crm.wake.lifecycle_due', grant, zEngageWakeLifecycleDue, rawLifecycleDue, tracker);
+        if (lifecycleDue && lifecycleDue.items.length > 0) {
+          const uniquePartyIds = [...new Set(lifecycleDue.items.map((r) => r.partyId))];
+          const suppressed = new Set<string>();
+          let suppressionOk = true;
+          try {
+            for (let i = 0; i < uniquePartyIds.length; i += SUPPRESSED_PARTIES_CHUNK_MAX) {
+              const chunk = uniquePartyIds.slice(i, i + SUPPRESSED_PARTIES_CHUNK_MAX);
+              const res = await runtime.query<{ suppressedPartyIds: string[] }>(
+                'kernel.mail.suppressed_parties',
+                { partyIds: chunk },
+                { actor: WAKE_ENGAGE_SYSTEM, orgId: grant.orgId },
+              );
+              for (const id of res.suppressedPartyIds) suppressed.add(id);
+            }
+          } catch {
+            console.warn(`[mcp-wake-engage] kernel.mail.suppressed_parties failed for ${grant.grantId.slice(0, 8)}: skipping lifecycle due wake items`);
+            suppressionOk = false;
+          }
+          if (suppressionOk) {
+            out.push(...crmLifecycleDueItems({ items: lifecycleDue.items.filter((r) => !suppressed.has(r.partyId)) }));
           }
         }
         // Low post-order / post-booking CSAT (1-3 stars, #12508, Wave G4): zero-PII ids, closed source/rating, and Vietnam day.

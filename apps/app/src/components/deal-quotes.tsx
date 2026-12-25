@@ -238,6 +238,7 @@ function fromQuote(quote: Quote, pricedIn: string | null = quote.currency ?? nul
     discount: l.discountPercent === '0' ? '' : l.discountPercent,
     vatRate: l.vatRate ?? '10%',
     stockItemId: l.stockItemId,
+    quotePresetId: l.quotePresetId ?? null,
     stockUnit: l.stockItemId && l.unit?.trim() ? l.unit : null,
     baseUnitPrice: null,
     basePriceCurrency: null,
@@ -278,6 +279,7 @@ function toInput(line: LineDraft): QuoteLineInput {
     ...(line.discount.trim() ? { discountPercent: decimal(line.discount) } : {}),
     vatRate: line.vatRate,
     stockItemId: isStockUnitMismatch(line) ? null : line.stockItemId,
+    ...(line.quotePresetId ? { quotePresetId: line.quotePresetId } : {}),
     ...(line.optional ? { optional: true, selected: line.selected } : {}),
     ...(warrantyMonths !== null ? { warrantyMonths } : {}),
   };

@@ -94,6 +94,8 @@ export const zQuoteLineInput = z
       vatRate: z.string().trim().min(1).max(QUOTE_VAT_RATE_INPUT_MAX),
       // A stock item of Kế toán, by id only (no cross-module key): optional, empty on a free-text line.
       stockItemId: zId.nullable().optional(),
+      // Optional CRM quote preset link for consumable reorder cadence tracking (#12846, Wave I2).
+      quotePresetId: zId.nullable().optional(),
       // Optional add-on line the customer may toggle on the public quote page (#9750). Mandatory lines are always selected.
       optional: z.boolean().optional(),
       selected: z.boolean().optional(),
@@ -169,6 +171,7 @@ export const zQuoteLine = z.strictObject({
   amount: z.string(),
   vatAmount: z.string(),
   stockItemId: z.string().nullable(),
+  quotePresetId: z.string().nullable().optional(),
   optional: z.boolean().optional(),
   selected: z.boolean().optional(),
   warrantyMonths: z.number().int().min(1).max(120).nullable().optional(),
@@ -620,6 +623,7 @@ export const zQuotePresetCreate = z.strictObject({
   unit: z.string().trim().min(1).max(QUOTE_UNIT_MAX).nullable().optional(),
   unitPrice: zUnitPrice,
   vatRate: z.string().trim().min(1).max(QUOTE_VAT_RATE_INPUT_MAX).optional(),
+  reorderCycleDays: z.number().int().min(1).max(730).nullable().optional(),
 });
 export type QuotePresetCreate = z.infer<typeof zQuotePresetCreate>;
 
@@ -630,6 +634,7 @@ export const zQuotePresetUpdate = z.strictObject({
   unit: z.string().trim().min(1).max(QUOTE_UNIT_MAX).nullable(),
   unitPrice: zUnitPrice,
   vatRate: z.string().trim().min(1).max(QUOTE_VAT_RATE_INPUT_MAX),
+  reorderCycleDays: z.number().int().min(1).max(730).nullable().optional(),
 });
 export type QuotePresetUpdate = z.infer<typeof zQuotePresetUpdate>;
 
@@ -655,6 +660,7 @@ export const zQuotePreset = z.strictObject({
   unit: z.string().nullable(),
   unitPrice: z.string(),
   vatRate: z.string(),
+  reorderCycleDays: z.number().int().min(1).max(730).nullable(),
   active: z.boolean(),
   createdAt: z.string(),
   updatedAt: z.string(),

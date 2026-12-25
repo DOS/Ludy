@@ -518,6 +518,11 @@ import { crmFollowupAi, draftCrmFollowup } from './crm-followup-ai.ts';
 import { meetingBriefAi, prepareMeetingBrief } from './crm-meeting-brief-ai.ts';
 import { meetingResearchAi, prepareMeetingResearch } from './crm-meeting-research-ai.ts';
 import { contactProfileExtractAi, extractContactProfileWithDy } from './contact-profile-ai.ts';
+import {
+  lifecycleAi,
+  suggestLifecycleBirthdayCampaignForOrg,
+  suggestLifecycleMessageForParty,
+} from './lifecycle-ai.ts';
 import { crmEnrichmentAi, prioritizeCrmEnrichmentWithDy } from './crm-enrichment-ai.ts';
 import { crmCustomFieldsAi, suggestCrmCustomFieldsWithDy } from './crm-custom-fields-ai.ts';
 import type { AttributionBriefSourceOutput, CrmCustomFieldSuggestSource, PromoAiStatusResult } from '@ludy/mod-crm';
@@ -2339,6 +2344,23 @@ export function createRpcHandler(
             : {}),
           ...(conversationReader.giftCardPromoWords
             ? { giftCardPromoWords: conversationReader.giftCardPromoWords.bind(conversationReader) }
+            : {}),
+        }
+      : null,
+    suggestionBudget(),
+  );
+  const lifecycleCoworker = lifecycleAi(
+    conversationReader?.lifecycleMessageWords || conversationReader?.lifecycleBirthdayCampaignWords
+      ? {
+          ...(conversationReader.lifecycleMessageWords
+            ? { lifecycleMessageWords: conversationReader.lifecycleMessageWords.bind(conversationReader) }
+            : {}),
+          ...(conversationReader.lifecycleBirthdayCampaignWords
+            ? {
+                lifecycleBirthdayCampaignWords: conversationReader.lifecycleBirthdayCampaignWords.bind(
+                  conversationReader,
+                ),
+              }
             : {}),
         }
       : null,
@@ -6842,6 +6864,25 @@ export function createRpcHandler(
         sendExpiryReminder: os.crm.giftCards.sendExpiryReminder.handler(crmCommand('crm.gift_card.send_expiry_reminder')),
         draftPromoCopy: os.crm.giftCards.draftPromoCopy.handler(({ context, input }) =>
           inCrm(context, (orgId, actor) => draftGiftCardPromoCopy(runtime, giftCardCoworker, orgId, actor, input)),
+        ),
+      },
+      lifecycle: {
+        dueList: os.crm.lifecycle.dueList.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.lifecycle.due_list', input, { actor, orgId })),
+        ),
+        issueVoucher: os.crm.lifecycle.issueVoucher.handler(crmCommand('crm.lifecycle.issue_voucher')),
+        enrollSequence: os.crm.lifecycle.enrollSequence.handler(crmCommand('crm.lifecycle.enroll_sequence')),
+        snooze: os.crm.lifecycle.snooze.handler(crmCommand('crm.lifecycle.snooze')),
+        sendReminder: os.crm.lifecycle.sendReminder.handler(crmCommand('crm.lifecycle.send_reminder')),
+        suggestMessage: os.crm.lifecycle.suggestMessage.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) =>
+            suggestLifecycleMessageForParty(runtime, lifecycleCoworker, orgId, actor, input),
+          ),
+        ),
+        suggestBirthdayCampaign: os.crm.lifecycle.suggestBirthdayCampaign.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) =>
+            suggestLifecycleBirthdayCampaignForOrg(runtime, lifecycleCoworker, orgId, actor, input),
+          ),
         ),
       },
       customerPortal: {

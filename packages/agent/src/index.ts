@@ -19,6 +19,7 @@ export * from './crm-custom-fields.ts';
 export * from './crm-csat-recovery.ts';
 export * from './crm-order-return-triage.ts';
 export * from './crm-loyalty.ts';
+export * from './crm-lifecycle.ts';
 export * from './crm-referral.ts';
 export * from './social-campaign-qr-copy.ts';
 export * from './social-testimonials.ts';
