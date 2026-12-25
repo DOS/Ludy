@@ -1406,21 +1406,21 @@ export function MeetingsPage() {
       return {
         kind: 'party',
         targetId: filter.partyId,
-        targetName: entityChoices.parties.find((c) => c.id === filter.partyId)?.name,
+        targetName: entityChoices?.parties?.find((c) => c.id === filter.partyId)?.name,
       };
     }
     if (filter.dealId !== '') {
       return {
         kind: 'deal',
         targetId: filter.dealId,
-        targetName: entityChoices.deals.find((c) => c.id === filter.dealId)?.name,
+        targetName: entityChoices?.deals?.find((c) => c.id === filter.dealId)?.name,
       };
     }
     if (filter.projectId !== '') {
       return {
         kind: 'project',
         targetId: filter.projectId,
-        targetName: entityChoices.projects.find((c) => c.id === filter.projectId)?.name,
+        targetName: entityChoices?.projects?.find((c) => c.id === filter.projectId)?.name,
       };
     }
     return {
@@ -1429,8 +1429,12 @@ export function MeetingsPage() {
     };
   }, [filter.partyId, filter.dealId, filter.projectId, filter.label, filter.search, entityChoices]);
 
+  const compilationSourceReady = entityFilterOn
+    ? entityMeetingsQuery.data !== undefined
+    : meetingsQuery.data !== undefined;
+
   const compilationCandidateMeetings = useMemo(() => {
-    if (meetingsQuery.data === undefined && entityMatches === undefined) return undefined;
+    if (!compilationSourceReady) return undefined;
     if (filter.dateRange === 'all') return filteredMeetings;
     const undated = filterAndSortMeetings(
       listedMeetings,
@@ -1442,8 +1446,7 @@ export function MeetingsPage() {
     );
     return filterMeetingsBySmartChip(undated, activeChip, { currentUserId });
   }, [
-    meetingsQuery.data,
-    entityMatches,
+    compilationSourceReady,
     filter,
     filteredMeetings,
     listedMeetings,
@@ -1461,7 +1464,7 @@ export function MeetingsPage() {
           title={t('title')}
           subtitle={t('subtitle')}
           actions={
-            <div className="flex flex-wrap items-center gap-2 lg:shrink-0 2xl:flex-nowrap">
+            <div className="flex flex-wrap items-center gap-2 lg:shrink-0 lg:flex-nowrap">
               <Button
                 type="button"
                 variant="outline"
@@ -1499,6 +1502,7 @@ export function MeetingsPage() {
                   scope={compilationScope}
                   initialDateRange={filter.dateRange}
                   meetings={compilationCandidateMeetings}
+                  disabled={!compilationSourceReady}
                   buttonVariant="outline"
                   buttonClassName="max-md:min-h-11"
                   testId="meetings-open-compilation-export"

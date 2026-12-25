@@ -194,7 +194,7 @@ describe('meeting-compilation-export (#12819)', () => {
 
   it('strips raw emails, UUIDs, media URLs, and media tickets across all 3 export formats', () => {
     const secretTicketUrl = 'https://app.ludy.vn/api/media/download?ticket=secret-token-999';
-    const rawEmail = 'ceo.secret@client-corp.vn';
+    const rawEmail = 'ceo.secret@example.com';
     const rawUuid = '99999999-9999-4999-8999-999999999999';
 
     const pack = buildMeetingCompilationPack({
@@ -222,7 +222,7 @@ describe('meeting-compilation-export (#12819)', () => {
               makeAction({
                 id: 'act-pii',
                 title: `Xác nhận ${rawEmail} (${rawUuid})`,
-                who: 'owner@secret.vn',
+                who: 'owner@example.com',
                 whoUserId: USER_AN,
               }),
             ],
@@ -239,7 +239,7 @@ describe('meeting-compilation-export (#12819)', () => {
           endSeconds: 112,
           clipEndSeconds: 115,
           quote: `Gửi biên bản qua ${rawEmail} với file ${secretTicketUrl}`,
-          speakerLabel: 'speaker@secret.vn',
+          speakerLabel: 'speaker@example.com',
           captionSegments: [],
           mine: false,
           markedBy: rawUuid,
@@ -266,8 +266,8 @@ describe('meeting-compilation-export (#12819)', () => {
     for (const out of [html, md, share]) {
       expect(out).not.toContain(rawEmail);
       expect(out).not.toContain('an.hidden@acme.test');
-      expect(out).not.toContain('owner@secret.vn');
-      expect(out).not.toContain('speaker@secret.vn');
+      expect(out).not.toContain('owner@example.com');
+      expect(out).not.toContain('speaker@example.com');
       expect(out).not.toContain(rawUuid);
       expect(out).not.toContain(MEETING_1);
       expect(out).not.toContain('secret-token-999');

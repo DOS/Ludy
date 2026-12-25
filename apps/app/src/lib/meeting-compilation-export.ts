@@ -1159,11 +1159,12 @@ export function buildMeetingCompilationPack(input: BuildMeetingCompilationPackIn
     const sections: CompilationSummarySection[] = [];
     if (published !== null && typeof published.summary === 'string' && published.summary.trim() !== '') {
       const parsedSections = textToSections(meeting.summaryTemplate ?? 'general', published.summary);
-      for (const sec of parsedSections) {
-        const cleanText = stripSensitiveTokens(sec.text, true);
-        if (cleanText === '') continue;
-        const cleanTitle = stripSensitiveTokens(sec.title ?? null, false) || null;
-        sections.push({ title: cleanTitle, text: cleanText });
+      if (parsedSections !== null) {
+        for (const sec of parsedSections) {
+          const cleanText = stripSensitiveTokens(sec.text, true);
+          if (cleanText === '') continue;
+          sections.push({ title: null, text: cleanText });
+        }
       }
       if (sections.length === 0) {
         const fallbackText = stripSensitiveTokens(published.summary, true);
@@ -1204,7 +1205,7 @@ export function buildMeetingCompilationPack(input: BuildMeetingCompilationPackIn
       const resolvedTaskStatus = item.taskStatus ?? meeting.taskStatuses?.[item.id] ?? null;
       const completed = resolvedTaskStatus === 'done';
       const owner = resolveOwnerDisplayName(item.who, item.whoUserId, memberById, copy.unassigned);
-      const rawDue = dueText(item.whenDate, item.when, locale);
+      const rawDue = dueText(item.whenDate) ?? item.when;
       const due = stripSensitiveTokens(rawDue, false) || '-';
 
       const entry: CompilationActionEntry = {

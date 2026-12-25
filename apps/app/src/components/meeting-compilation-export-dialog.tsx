@@ -16,7 +16,6 @@ import {
   type MeetingSummaryTemplate,
   type MinutesLinkItems,
   type Notes,
-  type Task,
 } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
@@ -92,6 +91,7 @@ export interface MeetingCompilationExportDialogProps {
   readonly buttonVariant?: 'default' | 'outline' | 'secondary' | 'ghost' | undefined;
   readonly buttonSize?: 'default' | 'sm' | 'lg' | undefined;
   readonly buttonClassName?: string | undefined;
+  readonly disabled?: boolean | undefined;
   readonly testId?: string | undefined;
   readonly now?: Date | undefined;
 }
@@ -129,14 +129,21 @@ interface OrgGetSummary {
   readonly members?: readonly CompilationMember[] | undefined;
 }
 
+interface TaskDetailRef {
+  readonly task?: {
+    readonly id?: string | undefined;
+    readonly status?: string | undefined;
+  } | undefined;
+}
+
 function isAbortError(error: unknown): boolean {
   return error instanceof Error && error.name === 'AbortError';
 }
 
 function isOrgFenced(expectedSlug: string, startedOrg: string | null): boolean {
   const current = getCurrentOrg();
-  if (current !== startedOrg) return false;
-  return current === null || current === expectedSlug;
+  if (current === null || current !== startedOrg) return false;
+  return current === expectedSlug;
 }
 
 async function invokeOrpcQuery<TData>(
@@ -227,6 +234,7 @@ export function MeetingCompilationExportDialog({
   buttonVariant = 'outline',
   buttonSize = 'default',
   buttonClassName,
+  disabled = false,
   testId = 'meeting-compilation-export-trigger',
   now,
 }: MeetingCompilationExportDialogProps) {
@@ -290,6 +298,7 @@ export function MeetingCompilationExportDialog({
   }
 
   const handleOpenChange = (nextOpen: boolean) => {
+    if (nextOpen && disabled) return;
     setOpen(nextOpen);
     setStatusNotice(null);
     if (!nextOpen) {
@@ -309,7 +318,7 @@ export function MeetingCompilationExportDialog({
     const controller = new AbortController();
     const { signal } = controller;
     const startedOrg = getCurrentOrg();
-    if (startedOrg !== null && startedOrg !== cleanSlug) return;
+    if (startedOrg === null || startedOrg !== cleanSlug) return;
     const generation = generationRef.current + 1;
     generationRef.current = generation;
 
@@ -457,21 +466,26 @@ export function MeetingCompilationExportDialog({
         });
 
         const taskStatusesByMeetingId: Record<string, Record<string, string>> = {};
-        if (referencedTaskIds.size > 0) {
-          const doneTasks = await invokeOrpcQuery<Task[]>(
-            orpc.tasks.list.queryOptions({ input: { status: ['done'] } }),
-            queryClient,
+        const referencedTaskList = Array.from(referencedTaskIds);
+        if (referencedTaskList.length > 0) {
+          const settledTasks = await runWithConcurrency(
+            referencedTaskList,
+            COMPILATION_CONCURRENCY,
+            async (taskId, _idx, abortSignal) =>
+              await invokeOrpcQuery<TaskDetailRef>(
+                orpc.tasks.get.queryOptions({ input: { id: taskId } }),
+                queryClient,
+                abortSignal ?? signal,
+              ),
             signal,
-          ).catch((err) => {
-            if (signal.aborted || isAbortError(err)) throw err;
-            return [] as Task[];
-          });
-          if (signal.aborted || !isOrgFenced(cleanSlug, startedOrg) || generationRef.current !== generation) return;
-          const doneTaskIds = new Set(
-            (Array.isArray(doneTasks) ? doneTasks : [])
-              .filter((task) => task?.status === 'done' && typeof task.id === 'string')
-              .map((task) => task.id),
           );
+          if (signal.aborted || !isOrgFenced(cleanSlug, startedOrg) || generationRef.current !== generation) return;
+          const doneTaskIds = new Set<string>();
+          settledTasks.forEach((entry, idx) => {
+            if (entry && entry.ok && entry.value?.task?.status === 'done') {
+              doneTaskIds.add(referencedTaskList[idx]!);
+            }
+          });
           if (doneTaskIds.size > 0) {
             for (const [meetingId, res] of Object.entries(resultsByMeetingId)) {
               for (const item of res.items ?? []) {
@@ -544,7 +558,7 @@ export function MeetingCompilationExportDialog({
     const controller = new AbortController();
     const { signal } = controller;
     const startedOrg = getCurrentOrg();
-    if (startedOrg !== null && startedOrg !== cleanSlug) return;
+    if (startedOrg === null || startedOrg !== cleanSlug) return;
     const generation = loaded.generation;
     setNotesLoading(true);
 
@@ -601,7 +615,7 @@ export function MeetingCompilationExportDialog({
     const controller = new AbortController();
     const { signal } = controller;
     const startedOrg = getCurrentOrg();
-    if (startedOrg !== null && startedOrg !== cleanSlug) return;
+    if (startedOrg === null || startedOrg !== cleanSlug) return;
     const generation = loaded.generation;
     setLinksLoading(true);
 
@@ -779,6 +793,7 @@ export function MeetingCompilationExportDialog({
         type="button"
         variant={buttonVariant}
         size={buttonSize}
+        disabled={disabled}
         className={cn(PHONE_TARGET, 'gap-1.5', buttonClassName)}
         onClick={() => handleOpenChange(true)}
         data-testid={testId}

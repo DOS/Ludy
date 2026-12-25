@@ -128,20 +128,23 @@ vi.mock('../src/lib/api.ts', async () => {
                     state.inFlightResultsGet -= 1;
                   }
                 }
-                if (route === 'tasks.list') {
-                  return [
-                    {
-                      id: 'task-done-2',
+                if (route === 'tasks.get') {
+                  const taskId = (input as { id: string }).id;
+                  return {
+                    task: {
+                      id: taskId,
                       title: 'Hoàn tất báo giá 12',
                       kind: 'manual',
-                      status: 'done',
+                      status: taskId === 'task-done-2' ? 'done' : 'in_progress',
                       assigneePositionId: null,
                       parentTaskId: null,
                       source: 'meetings',
                       sourceRef: null,
                       requestDepth: 0,
                     },
-                  ];
+                    comments: [],
+                    proposal: null,
+                  };
                 }
                 if (route === 'meetings.highlight.listReel') {
                   const reelInput = input as { limit?: number } | undefined;
@@ -587,5 +590,23 @@ describe('<MeetingCompilationExportDialog /> (#12819)', () => {
     });
     await flush();
     expect(container.querySelector('[data-testid="meeting-compilation-export-dialog"]')).toBeNull();
+  });
+
+  it('fails closed (runs ZERO RPCs) when active org context is null/pending', async () => {
+    setCurrentOrg(null);
+    const { container } = await mount(
+      <MeetingCompilationExportDialog
+        slug="acme"
+        orgId="org-acme"
+        orgName="Acme"
+        orgRole="member"
+        scope={{ kind: 'party', targetId: PARTY_1 }}
+        meetings={[{ id: MEETING_1, title: 'Họp 1', startedAt: '2026-12-23T02:00:00.000Z' }]}
+        now={NOW}
+      />,
+    );
+
+    await click(container.querySelector('[data-testid="meeting-compilation-export-trigger"]'));
+    expect(state.rpcCalls).toHaveLength(0);
   });
 });

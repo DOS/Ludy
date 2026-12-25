@@ -33,6 +33,7 @@ import {
 } from '../lib/cross-meeting-rollup.ts';
 import { formatSafeDate, resolveLinkedMeetingsSlug } from '../lib/linked-meetings-utils.ts';
 import { installedModules, subscribeOrgModules } from '../lib/org-modules.ts';
+import { COMPILATION_MEETINGS_CAP } from '../lib/meeting-compilation-export.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 import { MeetingCompilationExportDialog } from './meeting-compilation-export-dialog.tsx';
 
@@ -326,7 +327,7 @@ export function CrossMeetingRollup({
             orgRole={orgRole}
             orgMembers={orgMembers}
             scope={{ kind, targetId: cleanTargetId, targetName: projectName }}
-            meetings={meetings}
+            meetings={kind === 'project' && meetings.length >= COMPILATION_MEETINGS_CAP ? undefined : meetings}
             now={now}
             buttonVariant="outline"
             buttonSize="sm"
