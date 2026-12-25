@@ -450,8 +450,11 @@ describe('Ly leave calendar checks and brief (hr.leave_calendar_brief, #12704)',
       'Hỏi Ly để biết thêm chi tiết về lịch nghỉ D1.',
       'Ask Ly in the assistant drawer about D1 coverage on 2026-10-05.',
       'Tôi là trợ lý Ly chatbot hỗ trợ lịch nghỉ cho D1.',
-      // Global pack VN BHXH leak
+      'Your HR assistant recommends reviewing E1 in D1 on 2026-10-05.',
+      'Trợ lý nhân sự đề xuất xem lại đơn của E1 tại D1.',
+      // Global pack VN BHXH leak (ASCII and NFKC fullwidth)
       'Check BHXH social insurance rules for E1 in D1 on 2026-10-05.',
+      'Check ＢＨＸＨ policy for E1 in D1 on 2026-10-05.',
       // All-clear lie when checks are flagged
       'Everything looks clear and safe to approve for E1 in D1.',
       // Autonomous mutation claim

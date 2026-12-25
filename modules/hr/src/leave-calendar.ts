@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// HR Stage 44 (S44-1, #12703, docs/plan/payroll.md Section 46):
-// Zero-migration read/preview aggregators for 1-click Leave Preview (`hr.self.leave.preview`)
-// and role-differentiated Team Out-of-Office Calendar (`hr.team.leave_calendar.read`).
+// HR Stage 44 (S44-1 #12703 + S44-2 #12704, docs/plan/payroll.md Section 46):
+// Zero-migration read/preview aggregators for 1-click Leave Preview (`hr.self.leave.preview`),
+// role-differentiated Team Out-of-Office Calendar (`hr.team.leave_calendar.read`), and
+// zero-PII Leave Calendar Brief + Vy Today watch feeds (`hr.team.leave_calendar.brief_read`).
 //
 // Security & privacy invariants:
 // - ZERO SQL migrations and ZERO new write paths (mutations remain on existing Runtime.execute commands).
-// - NEVER queries `ludy_hr.payroll_employment` and NEVER calls `ctx.open` / `ctx.openMany` (`0` vault unseals).
+// - S44-1 (`selfLeavePreview`, `teamLeaveCalendarRead`) NEVER queries `ludy_hr.payroll_employment`;
+//   S44-2 (`teamLeaveCalendarBriefRead`, admin-only) queries only `min(effective_from)` for leave-balance
+//   proration with ZERO wage columns and NEVER calls `ctx.open` / `ctx.openMany` (`0` vault unseals).
 // - All monetary and leave-day arithmetic uses `decimal.js` via `@ludy/l10n-vn`, never JS floats.
 // - Peer privacy: `staff_peer` never receives teammate `kind`, `reason`, medical/BHXH fields,
 //   teammate pending rows, or salary data.
@@ -2346,6 +2349,9 @@ export const teamLeaveCalendarBriefRead = defineQuery({
         'r.payroll_leave_entry_id',
         'r.hospital_discharge_on',
         'r.bhxh_certificate_no',
+        sql<string | null>`CASE WHEN r.kind = 'comp_off' THEN COALESCE(ludy_hr.employee_scheduled_hours_per_day(r.org_id, r.employee_id, r.start_on), 8)::text ELSE NULL END`.as(
+          'scheduled_hours_per_day',
+        ),
       ])
       .where('r.org_id', '=', ctx.orgId)
       .where('r.status', 'in', ['approved', 'pending_l1', 'pending_final'])
@@ -2518,7 +2524,6 @@ export const teamLeaveCalendarBriefRead = defineQuery({
 
     const annualBalanceByEmpYear = new Map<string, ReturnType<typeof money>>();
     const compOffBalanceByEmp = new Map<string, ReturnType<typeof money>>();
-    const scheduledHoursByEmp = new Map<string, ReturnType<typeof money>>();
     const carryoverExpiringRaw: Array<{
       employeeId: string;
       remainingDays: string;
@@ -2538,6 +2543,7 @@ export const teamLeaveCalendarBriefRead = defineQuery({
       const [
         empDatesRows,
         hireDateRows,
+        latestPayslipRows,
         annualLeaveEntryRows,
         compOffBalanceRows,
         carryoverRows,
@@ -2564,6 +2570,22 @@ export const teamLeaveCalendarBriefRead = defineQuery({
               .then((r) => r.rows)
           : Promise.resolve([]),
         annualPendingEmpIds.length > 0
+          ? sql<{ employee_id: string; inputs: unknown }>`
+              SELECT DISTINCT ON (l.employee_id) l.employee_id, l.inputs
+                FROM ludy_hr.payroll_line l
+                JOIN ludy_hr.payroll_run r
+                  ON r.org_id = l.org_id AND r.id = l.run_id
+               WHERE l.org_id = ${ctx.orgId}::uuid
+                 AND l.employee_id = ANY(${annualPendingEmpIds}::uuid[])
+                 AND l.kind = 'pay'
+                 AND l.status = 'calculated'
+                 AND r.status IN ('approved', 'paid', 'closed')
+               ORDER BY l.employee_id, r.month DESC, l.id DESC
+            `
+              .execute(ctx.trx)
+              .then((r) => r.rows)
+          : Promise.resolve([]),
+        annualPendingEmpIds.length > 0
           ? ctx.trx
               .selectFrom('ludy_hr.payroll_leave_entry')
               .select(['id', 'employee_id', 'month', 'kind', 'days', 'approved'])
@@ -2575,11 +2597,11 @@ export const teamLeaveCalendarBriefRead = defineQuery({
           : Promise.resolve([]),
         compOffPendingEmpIds.length > 0
           ? sql<{ employee_id: string; balance_hours: string }>`
-              SELECT employee_id, COALESCE(pg_catalog.sum(hours), 0)::text AS balance_hours
+              SELECT employee_id, COALESCE(pg_catalog.sum(hours_delta), 0)::text AS balance_hours
                 FROM ludy_hr.comp_off_entry
                WHERE org_id = ${ctx.orgId}::uuid
                  AND employee_id = ANY(${compOffPendingEmpIds}::uuid[])
-                 AND status = 'approved'
+                 AND status = 'active'
                GROUP BY employee_id
             `
               .execute(ctx.trx)
@@ -2653,6 +2675,28 @@ export const teamLeaveCalendarBriefRead = defineQuery({
       for (const row of hireDateRows) {
         hireByEmp.set(row.employee_id, iso(row.hire_date));
       }
+      const leaveConfigByEmp = new Map<
+        string,
+        { category: HrLeaveCategory; standardAnnualDays?: string }
+      >();
+      for (const row of latestPayslipRows) {
+        const inputsObj = parseJsonObject(row.inputs);
+        const rawCategory = inputsObj?.leaveCategory;
+        const category: HrLeaveCategory =
+          typeof rawCategory === 'string' &&
+          (HR_LEAVE_CATEGORIES as readonly string[]).includes(rawCategory)
+            ? (rawCategory as HrLeaveCategory)
+            : 'standard';
+        const standardAnnualDays =
+          typeof inputsObj?.standardAnnualDays === 'string' &&
+          parsePositiveDecimal(inputsObj.standardAnnualDays) !== null
+            ? inputsObj.standardAnnualDays
+            : undefined;
+        leaveConfigByEmp.set(row.employee_id, {
+          category,
+          ...(standardAnnualDays !== undefined ? { standardAnnualDays } : {}),
+        });
+      }
       const entriesByEmpYear = new Map<string, HrLeaveEntryView[]>();
       for (const row of annualLeaveEntryRows) {
         const key = `${row.employee_id}:${row.month.slice(0, 4)}`;
@@ -2671,31 +2715,29 @@ export const teamLeaveCalendarBriefRead = defineQuery({
       for (const empId of annualPendingEmpIds) {
         const hireDate = hireByEmp.get(empId);
         if (!hireDate) continue;
+        const leaveCfg = leaveConfigByEmp.get(empId);
         for (const yearStr of yearsInWindow) {
           const key = `${empId}:${yearStr}`;
-          const summary = evaluateLeaveBalanceSummary({
-            year: yearStr,
-            category: 'standard',
-            hireDate,
-            endedOn: endedByEmp.get(empId) ?? null,
-            entries: entriesByEmpYear.get(key) ?? [],
-          });
-          annualBalanceByEmpYear.set(key, money(summary.signedBalanceDays));
+          try {
+            const summary = evaluateLeaveBalanceSummary({
+              year: yearStr,
+              category: leaveCfg?.category ?? 'standard',
+              ...(leaveCfg?.standardAnnualDays !== undefined
+                ? { standardAnnualDays: leaveCfg.standardAnnualDays }
+                : {}),
+              hireDate,
+              endedOn: endedByEmp.get(empId) ?? null,
+              entries: entriesByEmpYear.get(key) ?? [],
+            });
+            annualBalanceByEmpYear.set(key, money(summary.signedBalanceDays));
+          } catch {
+            // Skip years outside statutory leave-balance support (e.g. pre-2021 windows).
+          }
         }
       }
 
       for (const row of compOffBalanceRows) {
         compOffBalanceByEmp.set(row.employee_id, money(row.balance_hours));
-      }
-      for (const empId of compOffPendingEmpIds) {
-        const sample = pendingWindowRows.find((r) => r.employee_id === empId && r.kind === 'comp_off');
-        const hrs = await resolveScheduledHoursPerDay(
-          ctx.trx,
-          ctx.orgId,
-          empId,
-          sample ? iso(sample.start_on) : todayVn,
-        );
-        scheduledHoursByEmp.set(empId, money(hrs));
       }
 
       if (carryoverRows.length > 0) {
@@ -2825,7 +2867,7 @@ export const teamLeaveCalendarBriefRead = defineQuery({
         const key = `${r.employee_id}:${iso(r.start_on).slice(0, 4)}`;
         pendingAnnualByEmpYear.set(key, (pendingAnnualByEmpYear.get(key) ?? money('0')).plus(d));
       } else if (r.kind === 'comp_off') {
-        const hrsPerDay = scheduledHoursByEmp.get(r.employee_id) ?? money('8');
+        const hrsPerDay = money(r.scheduled_hours_per_day ?? '8');
         pendingCompOffHoursByEmp.set(
           r.employee_id,
           (pendingCompOffHoursByEmp.get(r.employee_id) ?? money('0')).plus(d.times(hrsPerDay)),
@@ -2833,8 +2875,18 @@ export const teamLeaveCalendarBriefRead = defineQuery({
       }
     }
 
-    const pendingRequests: HrTeamLeaveCalendarBriefSourceData['source']['pendingRequests'] =
-      pendingWindowRows.slice(0, LEAVE_CALENDAR_BRIEF_MAX_ROWS).map((r) => {
+    const isFlaggedPending = (
+      item: HrTeamLeaveCalendarBriefSourceData['source']['pendingRequests'][number],
+    ): boolean =>
+      item.waitingHours >= LEAVE_CALENDAR_PENDING_SLA_HOURS ||
+      item.daysUntilStart <= LEAVE_CALENDAR_PENDING_START_SOON_DAYS ||
+      item.exceedsBalance ||
+      (localizationPack === 'global' &&
+        (item.kind === 'sick_leave' || item.kind === 'parental_leave') &&
+        money(item.days).gte(money('3')));
+
+    const allPendingRequests: HrTeamLeaveCalendarBriefSourceData['source']['pendingRequests'] =
+      pendingWindowRows.map((r) => {
         const rStart = iso(r.start_on);
         const rEnd = iso(r.end_on);
         const createdAtMs =
@@ -2879,6 +2931,21 @@ export const teamLeaveCalendarBriefRead = defineQuery({
         };
       });
 
+    // Prioritize flagged pending requests (SLA overdue, starting soon, balance exceeded, Global extended sick)
+    // before bounding to LEAVE_CALENDAR_BRIEF_MAX_ROWS so late-starting risk rows are never truncated.
+    allPendingRequests.sort((a, b) => {
+      const fa = isFlaggedPending(a) ? 0 : 1;
+      const fb = isFlaggedPending(b) ? 0 : 1;
+      return (
+        fa - fb ||
+        a.daysUntilStart - b.daysUntilStart ||
+        b.waitingHours - a.waitingHours ||
+        a.startOn.localeCompare(b.startOn) ||
+        a.employeeAlias.localeCompare(b.employeeAlias, undefined, { numeric: true })
+      );
+    });
+    const pendingRequests = allPendingRequests.slice(0, LEAVE_CALENDAR_BRIEF_MAX_ROWS);
+
     // 3. Carryover expiring within 30 days.
     const carryoverExpiring: HrTeamLeaveCalendarBriefSourceData['source']['carryoverExpiring'] =
       carryoverExpiringRaw.slice(0, LEAVE_CALENDAR_BRIEF_MAX_ROWS).map((c) => ({
@@ -2888,20 +2955,31 @@ export const teamLeaveCalendarBriefRead = defineQuery({
         daysUntilExpiry: c.daysUntilExpiry,
       }));
 
-    // 4. Monthly unpaid leave >= 14 days (deduped against linked payroll_leave_entry_id).
-    const linkedLeaveEntryIds = new Set<string>();
+    // 4. Monthly unpaid leave >= 14 days.
+    // For admins, `payroll_leave_entry` (`extraUnpaidEntries`) is the authoritative posted monthly total
+    // (manual + approved leave_requests merged in place by `approve_final`), so we sum all posted entries
+    // plus only pending (or unlinked) `scopedLeaveRows`. For L1 managers (who cannot read payroll_leave_entry),
+    // we sum all scoped leave_request rows (approved + pending).
     const unpaidByEmpMonth = new Map<string, ReturnType<typeof money>>();
-    for (const r of scopedLeaveRows) {
-      if (r.kind !== 'unpaid_leave') continue;
-      if (!monthsInWindow.includes(r.month)) continue;
-      if (r.payroll_leave_entry_id) linkedLeaveEntryIds.add(r.payroll_leave_entry_id);
-      const key = `${r.employee_id}:${r.month}`;
-      unpaidByEmpMonth.set(key, (unpaidByEmpMonth.get(key) ?? money('0')).plus(money(r.days)));
-    }
-    for (const u of extraUnpaidEntries) {
-      if (linkedLeaveEntryIds.has(u.id)) continue;
-      const key = `${u.employeeId}:${u.month}`;
-      unpaidByEmpMonth.set(key, (unpaidByEmpMonth.get(key) ?? money('0')).plus(money(u.days)));
+    if (scope.isAdmin) {
+      for (const u of extraUnpaidEntries) {
+        const key = `${u.employeeId}:${u.month}`;
+        unpaidByEmpMonth.set(key, (unpaidByEmpMonth.get(key) ?? money('0')).plus(money(u.days)));
+      }
+      for (const r of scopedLeaveRows) {
+        if (r.kind !== 'unpaid_leave') continue;
+        if (!monthsInWindow.includes(r.month)) continue;
+        if (r.status === 'approved' && r.payroll_leave_entry_id !== null) continue;
+        const key = `${r.employee_id}:${r.month}`;
+        unpaidByEmpMonth.set(key, (unpaidByEmpMonth.get(key) ?? money('0')).plus(money(r.days)));
+      }
+    } else {
+      for (const r of scopedLeaveRows) {
+        if (r.kind !== 'unpaid_leave') continue;
+        if (!monthsInWindow.includes(r.month)) continue;
+        const key = `${r.employee_id}:${r.month}`;
+        unpaidByEmpMonth.set(key, (unpaidByEmpMonth.get(key) ?? money('0')).plus(money(r.days)));
+      }
     }
     const unpaidMonthlyRisks: HrTeamLeaveCalendarBriefSourceData['source']['unpaidMonthlyRisks'] = [];
     for (const [key, total] of unpaidByEmpMonth) {

@@ -477,7 +477,7 @@ const ALL_CLEAR_RE =
 
 // #1210 Vy-only rule: Ly is an autonomous operational coworker, never a chatbot or assistant.
 const FORBIDDEN_CHATBOT_FRAMING_RE =
-  /(?<![\p{L}\p{N}])(?:ask\s+ly|hỏi\s+ly|hoi\s+ly|chat\s+with\s+ly|nhắn\s+(?:cho\s+)?ly|trợ\s+lý\s+ly|tro\s+ly\s+ly|ly\s+assistant|ai\s+assistant|trợ\s+lý\s+ai|tro\s+ly\s+ai|chatbot|assistant\s+drawer|ngăn\s+chat\s+ly)(?![\p{L}\p{N}])/iu;
+  /(?<![\p{L}\p{N}])(?:ask\s+ly|hỏi\s+ly|hoi\s+ly|chat\s+with\s+ly|nhắn\s+(?:cho\s+)?ly|trợ\s+lý|tro\s+ly|assistant|chatbot|ngăn\s+chat\s+ly)(?![\p{L}\p{N}])/iu;
 
 const GLOBAL_VN_ACRONYM_RE =
   /(?<![\p{L}\p{N}])(?:BHXH|BHYT|BHTN|KPCĐ|KPCD|D02-LT|TK1-TS|05\/KK-TNCN|bảo\s+hiểm\s+(?:xã\s+hội|y\s+tế|thất\s+nghiệp)|bao\s+hiem\s+(?:xa\s+hoi|y\s+te|that\s+nghiep)|social\s+insurance)(?![\p{L}\p{N}])/iu;
@@ -839,7 +839,7 @@ interface OutputRules {
 
 function verifiedLine(raw: string, maxChars: number, rules: OutputRules): string | null {
   if (hasInvisibleFormat(raw)) return null;
-  const line = raw.replace(/[\u2013\u2014]/gu, '-').replace(/\s+/gu, ' ').trim();
+  const line = raw.normalize('NFKC').replace(/[\u2013\u2014]/gu, '-').replace(/\s+/gu, ' ').trim();
   if (line === '' || line.length > maxChars || plainLine(line, maxChars) === '') return null;
   if (hasMarkdownNoise(line) || INLINE_MARKDOWN_RE.test(line) || hasPromptMarkupLeak(line) || FENCE_RE.test(line)) {
     return null;
@@ -848,7 +848,7 @@ function verifiedLine(raw: string, maxChars: number, rules: OutputRules): string
   if (UUID_RE.test(line) || EMAIL_RE.test(line) || IBAN_RE.test(line)) return null;
   if (hasAutonomousActionDirective(line) || FORBIDDEN_AUTO_MUTATE_RE.test(line)) return null;
   if (FORBIDDEN_CHATBOT_FRAMING_RE.test(line)) return null;
-  if (rules.isFlagged && ALL_CLEAR_RE.test(line.normalize('NFKC'))) return null;
+  if (rules.isFlagged && ALL_CLEAR_RE.test(line)) return null;
   if (rules.isGlobal && GLOBAL_VN_ACRONYM_RE.test(line)) return null;
   if (
     promptLeaks(line, rules.forbidden).length > 0 ||
@@ -857,7 +857,7 @@ function verifiedLine(raw: string, maxChars: number, rules: OutputRules): string
     return null;
   }
   if (OTHER_ALIAS_RE.test(line)) return null;
-  for (const match of line.normalize('NFKC').matchAll(VALID_ALIAS_RE)) {
+  for (const match of line.matchAll(VALID_ALIAS_RE)) {
     if (!rules.aliases.has(match[0].toUpperCase())) return null;
   }
   const stripped = stripAliases(line);

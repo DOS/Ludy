@@ -1376,6 +1376,25 @@ export async function hrTodayItemsForL1Manager(
     }
   }
 
+  // Fast-path plain staff members (no managed department and no active hr_operational delegation)
+  // before running Stage 44 leave calendar watch queries.
+  if (managedDepts.length === 0) {
+    const activeDelegation = await ctx.trx
+      .selectFrom('ludy_hr.approval_delegation')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('delegate_user_id', '=', userId)
+      .where('status', '=', 'active')
+      .where('scope', '=', 'hr_operational')
+      .where('starts_on', '<=', todayVn)
+      .where('ends_on', '>=', todayVn)
+      .limit(1)
+      .executeTakeFirst();
+    if (!activeDelegation) {
+      return out;
+    }
+  }
+
   // Stage 44 S44-2 (#12704): L1 manager + active hr_operational delegate content-free leave calendar watches.
   const leaveCalWatches = await loadLeaveCalendarTodayWatchSignals(ctx, todayVn, now, 'l1_manager');
   if (leaveCalWatches.overlapRiskDepartmentCount > 0) {

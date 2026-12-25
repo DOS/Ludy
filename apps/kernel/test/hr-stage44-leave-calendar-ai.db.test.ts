@@ -825,4 +825,130 @@ suite('HR Stage 44 S44-2 Ly leave calendar checks, metered brief & 2 Vy watches 
       ),
     ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
   });
+
+  it('evaluates comp_off balances using active hours_delta and counts manual plus approved unpaid days without undercounting', async () => {
+    const o = await setupOrg('compoff-unpaid');
+    const todayVn = vietnamToday(new Date());
+    const soon = sameMonthStartSoon(todayVn);
+    const windowStart = todayVn;
+    const windowEnd = addDaysIso(todayVn, 13);
+
+    const dept = await o.exec<HrDepartmentWritten>(o.owner, 'hr.department.add', {
+      name: 'Phong Van Hanh',
+      code: 'OPS',
+      payFunction: 'admin',
+    });
+
+    const emp1 = (
+      await o.exec<HrWritten>(o.owner, 'hr.payroll.employee.add', {
+        legalEntityId: o.legalEntityId,
+        displayName: 'CompOff Staff',
+        departmentId: dept.departmentId,
+        userId: o.staffA1,
+        employment: {
+          effectiveFrom: '2025-01-01',
+          contractType: 'indefinite',
+          region: 'I',
+          baseWage: '15000000',
+        },
+      })
+    ).employeeId!;
+
+    const emp2 = (
+      await o.exec<HrWritten>(o.owner, 'hr.payroll.employee.add', {
+        legalEntityId: o.legalEntityId,
+        displayName: 'Unpaid Merge Staff',
+        departmentId: dept.departmentId,
+        userId: o.staffA2,
+        employment: {
+          effectiveFrom: '2025-01-01',
+          contractType: 'indefinite',
+          region: 'I',
+          baseWage: '15000000',
+        },
+      })
+    ).employeeId!;
+
+    // 1. Credit 8h active comp-off balance -> staffA1 submits 1-day (8h) comp_off leave -> within balance.
+    await o.exec(o.owner, 'hr.comp_off.adjust', {
+      employeeId: emp1,
+      hoursDelta: '8',
+      note: 'Seed weekend OT credit',
+    });
+    await o.exec<HrSelfLeaveSubmitResult>(
+      o.staffA1,
+      'hr.self.leave.request_submit',
+      {
+        startOn: soon.startOn,
+        endOn: soon.startOn,
+        kind: 'comp_off',
+        days: '1',
+      },
+      asUser(o.staffA1),
+    );
+
+    const withinRes = await o.runBrief(o.owner, {
+      startOn: windowStart,
+      endOn: windowEnd,
+      lang: 'vi',
+    });
+    const withinBalanceCheck = withinRes.checks.find(
+      (c) => c.code === 'leave_balance_or_carryover_risk',
+    );
+    expect(withinBalanceCheck?.count).toBe(0);
+
+    // 2. Reduce active comp-off balance by 4h (leaving 4h < 8h pending) -> exceedsBalance triggers block.
+    await o.exec(o.owner, 'hr.comp_off.adjust', {
+      employeeId: emp1,
+      hoursDelta: '-4',
+      note: 'Correction after OT audit',
+    });
+    const exceededRes = await o.runBrief(o.owner, {
+      startOn: windowStart,
+      endOn: windowEnd,
+      lang: 'vi',
+    });
+    const exceededBalanceCheck = exceededRes.checks.find(
+      (c) => c.code === 'leave_balance_or_carryover_risk',
+    );
+    expect(exceededBalanceCheck).toMatchObject({ severity: 'block', count: 1, llmCost: 0 });
+
+    // 3. Seed 10 manual unpaid days in payroll_leave_entry, then submit + approve a 4-day unpaid_leave request
+    //    so approve_final merges them into 14 days in payroll_leave_entry and links payroll_leave_entry_id.
+    await o.exec(o.owner, 'hr.payroll.leave.set', {
+      employeeId: emp2,
+      month: todayVn.slice(0, 7),
+      kind: 'unpaid_leave',
+      days: '10',
+      approved: true,
+    });
+    const day = Number(todayVn.slice(8, 10));
+    const unpaidStart = day <= 22 ? addDaysIso(todayVn, 1) : `${todayVn.slice(0, 7)}-01`;
+    const unpaidEnd = addDaysIso(unpaidStart, 3);
+    const unpaidReq = await o.exec<HrSelfLeaveSubmitResult>(
+      o.staffA2,
+      'hr.self.leave.request_submit',
+      {
+        startOn: unpaidStart,
+        endOn: unpaidEnd,
+        kind: 'unpaid_leave',
+        days: '4',
+      },
+      asUser(o.staffA2),
+    );
+    await o.exec(o.owner, 'hr.leave_request.approve_final', {
+      requestId: unpaidReq.requestId,
+    });
+
+    const unpaidBriefStart = unpaidStart < windowStart ? unpaidStart : windowStart;
+    const unpaidBriefEnd = unpaidEnd > windowEnd ? unpaidEnd : windowEnd;
+    const unpaidRes = await o.runBrief(o.owner, {
+      startOn: unpaidBriefStart,
+      endOn: unpaidBriefEnd,
+      lang: 'vi',
+    });
+    const packCheck = unpaidRes.checks.find((c) => c.code === 'leave_vn_global_pack_guard');
+    expect(packCheck).toMatchObject({ severity: 'warn', count: 1, llmCost: 0 });
+    expect(packCheck?.summaryVi).toContain('14 ngày');
+  });
 });
