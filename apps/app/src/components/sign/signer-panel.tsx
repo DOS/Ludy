@@ -41,6 +41,7 @@ import {
   SignerRolePresetsBar,
   VietnamMstField,
 } from './frequent-signers-bar.tsx';
+import { MstLookupChip } from './mst-lookup-chip.tsx';
 import { appendMstToRoleLabel, validateVietnamMst } from '../../features/sign/vietnam-mst.ts';
 import {
   loadSavedSignerContacts,
@@ -1169,6 +1170,21 @@ export function SignerPanel({
                   onChange={(nextMst) => {
                     mstPrefilledRef.current = false;
                     setMst(nextMst);
+                    setFormError(null);
+                  }}
+                />
+
+                <MstLookupChip
+                  taxCode={mst}
+                  currentName={name}
+                  disabled={busy || submitting}
+                  testIdPrefix="signer-mst"
+                  onApply={(fields) => {
+                    mstPrefilledRef.current = false;
+                    setMst(fields.normalizedTaxCode);
+                    if (fields.legalName !== undefined) {
+                      setName(fields.legalName);
+                    }
                     setFormError(null);
                   }}
                 />

@@ -44,6 +44,8 @@ import {
   zSignCommentReplyResult,
   zSignCommentResolveInput,
   zSignCommentResolveResult,
+  zSignCounterpartyMstLookupInput,
+  zSignCounterpartyMstLookupResult,
   zSignDriveImportResult,
   zSignDriveImportStartInput,
   zSignDriveImportStatusInput,
@@ -650,5 +652,8 @@ export const signContract = {
     delete: oc.input(zSignTemplateCatalogDeleteInput).output(zSignTemplateCatalogDeleteResult),
     search: oc.input(zSignTemplateCatalogSearchInput).output(zSignTemplateCatalogSearchResult),
     import_item: oc.input(zSignTemplateCatalogImportItemInput).output(zSignTemplateCatalogImportItemResult),
+  },
+  counterparty: {
+    lookup_mst: oc.input(zSignCounterpartyMstLookupInput).output(zSignCounterpartyMstLookupResult),
   },
 };
