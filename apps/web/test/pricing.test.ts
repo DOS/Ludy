@@ -12,6 +12,7 @@ import { PricingTiers, tierPriceForCycle } from '../src/components/landing/prici
 import { en } from '../src/content/en';
 import { globalEn } from '../src/content/global-en';
 import { N } from '../src/content/roster';
+import { PRIVACY_CONTACT_EMAIL } from '../src/content/site';
 import { vi } from '../src/content/vi';
 
 const SRC = join(import.meta.dirname, '..', 'src');
@@ -101,7 +102,9 @@ describe('Option A Ludy Cloud pricing (#12737)', () => {
       expect(html, `${label} AGPL-3.0`).toContain('AGPL-3.0');
       expect(html, `${label} docker compose up`).toContain('docker compose up');
       expect(html, `${label} Founding SME`).toContain('Founding SME');
-      expect(html, `${label} Founding contact link`).toContain('mailto:hi@ludy.so?subject=Founding%20SME%20Offer');
+      expect(html, `${label} Founding contact link`).toContain(
+        `mailto:${PRIVACY_CONTACT_EMAIL}?subject=Founding%20SME%20Offer`,
+      );
       expect(html, `${label} Zalo ZNS`).toContain('Zalo ZNS');
       for (const name of [N.gm, N.finance, N.sales, N.marketing]) {
         expect(html, `${label} roster ${name}`).toContain(name);
