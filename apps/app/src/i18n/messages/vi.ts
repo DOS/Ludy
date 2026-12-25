@@ -32853,6 +32853,16 @@ export const vi = {
     chooseParty: 'Chọn đối tượng (bắt buộc với 131, 331)',
     addLine: 'Thêm dòng',
     totals: 'Tổng Nợ: {debit} · Tổng Có: {credit}',
+    imbalance: {
+      balanced: 'Cân đối Nợ/Có',
+      shortDebit: 'Chênh lệch: {amount} (thiếu bên Nợ)',
+      shortCredit: 'Chênh lệch: {amount} (thiếu bên Có)',
+    },
+    autoBalance: {
+      button: 'Điền số tiền cân đối',
+      buttonAria: 'Điền số tiền cân đối: {amount} vào bên {side} dòng {line}',
+      filled: 'Đã điền {amount} vào bên {side} dòng {line}. Hãy kiểm tra lại trước khi gửi.',
+    },
     submit: 'Gửi đề xuất',
     created: 'Đã tạo đề xuất phiếu kế toán.',
     viewProposal: 'Xem đề xuất',
