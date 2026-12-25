@@ -1237,4 +1237,209 @@ describe('popup Recent Meetings hardening (#11467)', () => {
       expect(status?.className).toContain('is-error');
     });
   });
+
+  it('routes popup live markers through background live-note:enqueue, shows queued badge, and maps QUEUE_FULL (#12817)', async () => {
+    vi.resetModules();
+    const idMap = new Map<string, FakeNode>();
+    const root = makeFakeNode('div', idMap);
+    root.isConnected = true;
+    root.setAttribute('id', 'root');
+    mountedRoots.push(root);
+
+    const docKeyListeners: Array<(ev: unknown) => void> = [];
+    const sentToBg: Array<Record<string, unknown>> = [];
+    let nextQueueReply: Record<string, unknown> = {
+      ok: true,
+      handled: true,
+      status: 'queued',
+      elapsedSeconds: 30,
+      stamp: '[00:30]',
+      text: '[Rủi ro]',
+      isBookmark: false,
+      savedAt: '2026-12-25T09:00:00.000Z',
+      pendingCount: 2,
+    };
+
+    const storageData: Record<string, unknown> = {
+      [STATE_KEY]: {
+        appAddress: 'https://app.ludy.vn',
+        apiAddress: 'https://api.ludy.vn',
+        activeOrg: 'org1',
+        accounts: {
+          org1: {
+            orgId: 'org1',
+            orgSlug: 'dos',
+            orgName: 'DOS',
+            token: `crx_${'a'.repeat(43)}`,
+            expiresAt: '2028-01-01T00:00:00Z',
+            tokenId: 'tok-1',
+          },
+        },
+        enabled: { meetings: true },
+      },
+      'ludy-extension-recording': {
+        meetingId: MEETING_1,
+        title: 'Họp triển khai 4I',
+        startedAt: Date.now() - 30_000,
+        keepVideo: false,
+        micMissing: false,
+        orgId: 'org1',
+        address: 'https://api.ludy.vn',
+        tokenId: 'tok-1',
+      },
+    };
+    const sessionData: Record<string, unknown> = {};
+
+    vi.stubGlobal('document', {
+      documentElement: { lang: '' },
+      activeElement: null,
+      getElementById: (id: string) => (id === 'root' ? root : (idMap.get(id) ?? null)),
+      createElement: (tag: string) => makeFakeNode(tag, idMap),
+      addEventListener: (event: string, cb: (ev: unknown) => void) => {
+        if (event === 'keydown') docKeyListeners.push(cb);
+      },
+      removeEventListener: (event: string, cb: (ev: unknown) => void) => {
+        if (event === 'keydown') {
+          const idx = docKeyListeners.indexOf(cb);
+          if (idx !== -1) docKeyListeners.splice(idx, 1);
+        }
+      },
+    });
+    vi.stubGlobal('window', {
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+      close: () => undefined,
+    });
+    vi.stubGlobal('IDBKeyRange', { bound: (lower: unknown, upper: unknown) => ({ lower, upper }) });
+    vi.stubGlobal('indexedDB', {
+      databases: async () => [],
+      open: () => {
+        const db = {
+          objectStoreNames: { contains: () => true },
+          onversionchange: null,
+          close: () => undefined,
+          transaction: () => ({
+            oncomplete: null as null | (() => void),
+            onerror: null,
+            onabort: null,
+            error: null,
+            objectStore: () => ({
+              getAll: () => {
+                const req = { result: [], onsuccess: null as null | (() => void), onerror: null };
+                queueMicrotask(() => req.onsuccess?.());
+                return req;
+              },
+            }),
+          }),
+        };
+        const req = { result: db, onupgradeneeded: null, onsuccess: null as null | (() => void), onerror: null };
+        queueMicrotask(() => req.onsuccess?.());
+        return req;
+      },
+    });
+    vi.stubGlobal('navigator', {
+      language: 'vi-VN',
+      userAgent: 'TestBrowser',
+      clipboard: { writeText: async () => undefined },
+    });
+    vi.stubGlobal('fetch', async (url: string) => {
+      if (url.endsWith('/api/extension/me')) {
+        return new Response(
+          JSON.stringify({
+            tokenId: 'tok-1',
+            orgId: 'org1',
+            orgSlug: 'dos',
+            orgName: 'DOS',
+            scopes: ['meetings'],
+            expiresAt: '2028-01-01T00:00:00Z',
+            features: { meetings: true, notes: false, agenda: false },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/api/config')) {
+        return new Response(JSON.stringify({ uploads: 'direct', modules: ['meetings'] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return new Response('{}', { status: 404 });
+    });
+    vi.stubGlobal('chrome', {
+      i18n: { getUILanguage: () => 'vi' },
+      runtime: {
+        getURL: (path: string) => `chrome-extension://test/${path}`,
+        getManifest: () => ({ web_accessible_resources: [] }),
+        sendMessage: async (msg: Record<string, unknown>) => {
+          sentToBg.push(msg);
+          if (msg.type === 'live-note:queue-status') {
+            return { ok: true, handled: true, pendingCount: 0, syncState: 'idle' };
+          }
+          if (msg.type === 'live-note:enqueue') {
+            return nextQueueReply;
+          }
+          return { ok: true };
+        },
+      },
+      storage: {
+        local: {
+          get: async (keys: string | string[]) => {
+            const list = Array.isArray(keys) ? keys : [keys];
+            return Object.fromEntries(list.filter((k) => k in storageData).map((k) => [k, storageData[k]]));
+          },
+          set: async (items: Record<string, unknown>) => Object.assign(storageData, items),
+          remove: async (keys: string | string[]) => {
+            for (const k of Array.isArray(keys) ? keys : [keys]) delete storageData[k];
+          },
+        },
+        session: {
+          get: async (keys: string | string[]) => {
+            const list = Array.isArray(keys) ? keys : [keys];
+            return Object.fromEntries(list.filter((k) => k in sessionData).map((k) => [k, sessionData[k]]));
+          },
+          set: async (items: Record<string, unknown>) => Object.assign(sessionData, items),
+          remove: async (keys: string | string[]) => {
+            for (const k of Array.isArray(keys) ? keys : [keys]) delete sessionData[k];
+          },
+        },
+      },
+      permissions: { contains: async () => true, request: async () => true, remove: async () => true },
+      tabs: { query: async () => [{ id: 10, url: 'https://meet.google.com/abc-defg-hij' }], create: async () => undefined },
+    });
+
+    await import('../src/popup.ts');
+    await waitForUi(() => {
+      expect(idMap.get('rec-tag-risk')).toBeDefined();
+      expect(docKeyListeners.length).toBeGreaterThan(0);
+    });
+
+    // Alt+4 triggers Risk marker via live-note:enqueue and updates the queued badge.
+    let prevented = false;
+    docKeyListeners[0]!({
+      altKey: true,
+      ctrlKey: false,
+      metaKey: false,
+      shiftKey: false,
+      isComposing: false,
+      code: 'Digit4',
+      key: '4',
+      preventDefault: () => {
+        prevented = true;
+      },
+    });
+    expect(prevented).toBe(true);
+    await waitForUi(() => {
+      expect(idMap.get('rec-sync-badge')?.hidden).toBe(false);
+      expect(idMap.get('rec-sync-badge')?.textContent).toBe('Đang chờ gửi (2)');
+    });
+    expect(sentToBg.some((m) => m.type === 'live-note:enqueue' && m.text === '[Rủi ro]')).toBe(true);
+
+    // QUEUE_FULL reply displays recQueueFull error cleanly.
+    nextQueueReply = { ok: false, handled: true, code: 'QUEUE_FULL', pendingCount: 50 };
+    idMap.get('rec-tag-question')!.click();
+    await waitForUi(() => {
+      expect(idMap.get('rec-note-status')?.textContent).toBe(VIETNAMESE.recQueueFull);
+      expect(idMap.get('rec-note-status')?.className).toContain('is-error');
+    });
+  });
 });
