@@ -128,6 +128,10 @@ export interface FxRevaluationCsvLabels {
   };
   portfolioTotalLabel: string;
   needsRateLabel: string;
+  worksheetBadge?: string | undefined;
+  provisionalNotice?: string | undefined;
+  truncatedNotice?: string | undefined;
+  partialSensitivityNote?: ((currencies: readonly string[]) => string) | undefined;
   directionLabel: (direction: FxPositionDirection) => string;
   regimeLabel: (regime: AccountingRegime) => string;
   sourceLabel: (source: FxRevaluationRow['source']) => string;
@@ -229,7 +233,6 @@ interface CurrencyAccumulator {
   liabilityBookValue: DecimalValue;
   headerRate: DecimalValue | null;
   appliedRate: DecimalValue | null;
-  appliedRateRaw: string | null;
   allRowsRated: boolean;
   distinctRates: Set<string>;
   currentUnrealizedNet: DecimalValue;
@@ -284,8 +287,7 @@ export function computeFxExposureSummary(
         assetBookValue: new Decimal(0),
         liabilityBookValue: new Decimal(0),
         headerRate,
-        appliedRate: headerRate,
-        appliedRateRaw: headerRate ? canonicalDecimal(headerRate) : null,
+        appliedRate: null,
         allRowsRated: true,
         distinctRates: new Set<string>(),
         currentUnrealizedNet: new Decimal(0),
@@ -322,7 +324,6 @@ export function computeFxExposureSummary(
       acc.distinctRates.add(canonicalRowRate);
       if (!acc.appliedRate) {
         acc.appliedRate = rowRate;
-        acc.appliedRateRaw = canonicalRowRate;
       }
       const rowDiff = parseFiniteDecimal(row.difference);
       if (rowDiff) {
@@ -372,6 +373,7 @@ export function computeFxExposureSummary(
     portfolioLiabilityBook = portfolioLiabilityBook.plus(acc.liabilityBookValue);
 
     const rateReady = acc.allRowsRated && acc.appliedRate !== null;
+    const singleRate = rateReady && acc.distinctRates.size === 1 ? acc.appliedRate : null;
     let shocks: FxShockMap | null = null;
     let shockDetails: FxCurrencyShockDetail[] | null = null;
     let currentUnrealizedNet: string | null = null;
@@ -382,7 +384,6 @@ export function computeFxExposureSummary(
       currentUnrealizedNet = canonicalDecimal(roundedCurrentNet);
       portfolioCurrentNet = portfolioCurrentNet.plus(roundedCurrentNet);
 
-      const singleRate = acc.distinctRates.size === 1 ? acc.appliedRate : null;
       const roundedShocks: FxShockMap = {
         minus5: '0',
         minus2: '0',
@@ -430,7 +431,7 @@ export function computeFxExposureSummary(
       liabilityBookValue: canonicalDecimal(acc.liabilityBookValue),
       netBookCarryingValue: canonicalDecimal(netBook),
       grossBookCarryingValue: canonicalDecimal(grossBook),
-      appliedRate: rateReady ? acc.appliedRateRaw : null,
+      appliedRate: singleRate ? canonicalDecimal(singleRate) : null,
       rateReady,
       currentUnrealizedNet,
       shocks,
@@ -530,6 +531,22 @@ export function buildFxRevaluationCsv(
   const bookCurrency = summary.bookCurrency;
   const lines: string[] = [];
 
+  // Worksheet & provisional disclosures (plus incomplete-data warning when truncated) stay inside the file even if renamed.
+  if (labels.worksheetBadge || labels.provisionalNotice) {
+    lines.push(
+      [
+        ...(labels.worksheetBadge ? [escapeFxCsvCell(labels.worksheetBadge)] : []),
+        ...(labels.provisionalNotice ? [escapeFxCsvCell(labels.provisionalNotice)] : []),
+      ].join(','),
+    );
+  }
+  if (data.truncated && labels.truncatedNotice) {
+    lines.push(escapeFxCsvCell(labels.truncatedNotice));
+  }
+  if (lines.length > 0) {
+    lines.push('');
+  }
+
   // Section 1: Exposure summary & +/-2%, +/-5% rate sensitivity
   lines.push(escapeFxCsvCell(labels.sections.exposureSummary));
   lines.push(
@@ -611,6 +628,9 @@ export function buildFxRevaluationCsv(
           : escapeFxCsvCell(labels.needsRateLabel),
       ].join(','),
     );
+    if (summary.missingRateCurrencies.length > 0 && labels.partialSensitivityNote) {
+      lines.push(escapeFxCsvCell(labels.partialSensitivityNote(summary.missingRateCurrencies)));
+    }
   }
 
   // Blank separator between sections

@@ -30,8 +30,11 @@ const testState = vi.hoisted(() => ({
   qc: null as unknown as QueryClient,
   org: null as Record<string, unknown> | null,
   booksEffective: null as Record<string, unknown> | null,
+  booksEffectiveDeferred: null as (() => Promise<unknown>) | null,
   taxProfile: null as Record<string, unknown> | null,
+  taxProfileError: null as Error | null,
   fxData: null as FxRevaluation | null,
+  fxRequests: [] as Array<Record<string, unknown>>,
   journal: [] as unknown[],
 }));
 
@@ -92,15 +95,24 @@ vi.mock('../src/components/form-panel.tsx', async (importOriginal) => {
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
   testState.qc = new QC({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
-  const resolveData = (key: string): unknown => {
+  const resolveData = async (key: string, input?: unknown): Promise<unknown> => {
     switch (key) {
       case 'org.get':
         return testState.org;
       case 'booksRegime.effective':
+        if (testState.booksEffectiveDeferred) {
+          return testState.booksEffectiveDeferred();
+        }
         return testState.booksEffective;
       case 'org.taxProfile':
+        if (testState.taxProfileError) {
+          throw testState.taxProfileError;
+        }
         return testState.taxProfile;
       case 'financeFxRevaluation.get':
+        if (input && typeof input === 'object') {
+          testState.fxRequests.push(input as Record<string, unknown>);
+        }
         return testState.fxData;
       case 'journal.list':
         return testState.journal;
@@ -116,7 +128,7 @@ vi.mock('../src/lib/api.ts', async () => {
             const joined = path.join('.');
             return {
               queryKey: opts && 'input' in opts ? [...path, opts.input] : path,
-              queryFn: async () => resolveData(joined),
+              queryFn: () => resolveData(joined, opts?.input),
             };
           };
         }
@@ -380,6 +392,10 @@ function makeCsvLabels(): FxRevaluationCsvLabels {
     },
     portfolioTotalLabel: 'Total portfolio',
     needsRateLabel: 'Needs rate',
+    worksheetBadge: 'Worksheet, nothing posted',
+    provisionalNotice: 'Provisional figures: the accountant has not confirmed the rule and the worksheet yet',
+    truncatedNotice: 'There are more open invoices than the worksheet reads (500 on each side), so it is incomplete.',
+    partialSensitivityNote: (currencies) => `Sensitivity totals exclude currencies waiting for a rate: ${currencies.join(', ')}.`,
     directionLabel: (dir) => (dir === 'long' ? 'Net long' : dir === 'short' ? 'Net short' : 'Balanced'),
     regimeLabel: (regime) => regime.toUpperCase(),
     sourceLabel: (source) => (source === 'invoice' ? 'Invoice' : 'Manual balance'),
@@ -492,8 +508,11 @@ beforeEach(() => {
   testState.qc.clear();
   testState.org = null;
   testState.booksEffective = null;
+  testState.booksEffectiveDeferred = null;
   testState.taxProfile = null;
+  testState.taxProfileError = null;
   testState.fxData = null;
+  testState.fxRequests = [];
   testState.journal = [];
   setActiveLocale('en');
 });
@@ -774,6 +793,34 @@ describe('exact decimal.js FX exposure summary and +/-2%, +/-5% rate sensitivity
     expect(eur.shocks).toBeNull();
     expect(summary.missingRateCurrencies).toEqual(['EUR']);
     expect(summary.ratedCurrencyCount).toBe(1);
+
+    // Row rate overriding header rate sets appliedRate to the actual row rate; distinct rates across rows sets appliedRate to null
+    const overridden = computeFxExposureSummary(
+      {
+        ...VN_MULTI_CURRENCY_FX,
+        currencies: [{ currency: 'USD', rate: '25000' }],
+        rows: [
+          { ...VN_MULTI_CURRENCY_FX.rows[0]!, rate: '25500' },
+          { ...VN_MULTI_CURRENCY_FX.rows[2]!, rate: '25500' },
+        ],
+      },
+      'VND',
+    );
+    expect(overridden.currencies[0]!.appliedRate).toBe('25500');
+
+    const mixedRates = computeFxExposureSummary(
+      {
+        ...VN_MULTI_CURRENCY_FX,
+        currencies: [{ currency: 'USD', rate: '25000' }],
+        rows: [
+          { ...VN_MULTI_CURRENCY_FX.rows[0]!, rate: '25000' },
+          { ...VN_MULTI_CURRENCY_FX.rows[2]!, rate: '25500' },
+        ],
+      },
+      'VND',
+    );
+    expect(mixedRates.currencies[0]!.rateReady).toBe(true);
+    expect(mixedRates.currencies[0]!.appliedRate).toBeNull();
   });
 });
 
@@ -826,6 +873,8 @@ describe('formula-safe FX Revaluation CSV export (#12741)', () => {
     });
     expect(csv.startsWith(FX_CSV_UTF8_BOM)).toBe(true);
     expect(csv.endsWith('\r\n')).toBe(true);
+    expect(csv).toContain('"Worksheet, nothing posted"');
+    expect(csv).toContain('"Provisional figures: the accountant has not confirmed the rule and the worksheet yet"');
     expect(csv).toContain('"FX Exposure and Rate Sensitivity Summary"');
     expect(csv).toContain('"FX Revaluation Line Details"');
     expect(csv).toContain('"Total portfolio"');
@@ -837,6 +886,24 @@ describe('formula-safe FX Revaluation CSV export (#12741)', () => {
     // Excluded row retained in details with audit flag "Yes"
     expect(csv).toContain('"Provisioned Debtor · INV 003"');
     expect(csv).toContain('"Left out","Yes"');
+
+    // Truncated + partial-rate CSV embeds both the truncated warning and the missing-rate sensitivity note
+    const partialTruncatedCsv = buildFxRevaluationCsv(
+      {
+        ...VN_MULTI_CURRENCY_FX,
+        truncated: true,
+        currencies: [
+          { currency: 'USD', rate: '25000' },
+          { currency: 'EUR', rate: null },
+        ],
+        rows: VN_MULTI_CURRENCY_FX.rows.map((r) =>
+          r.currency === 'EUR' ? { ...r, rate: null, revaluedVnd: null, difference: null, outcome: 'needs_rate' } : r,
+        ),
+      },
+      { bookCurrency: 'VND', labels: makeCsvLabels() },
+    );
+    expect(partialTruncatedCsv).toContain('"There are more open invoices than the worksheet reads (500 on each side), so it is incomplete."');
+    expect(partialTruncatedCsv).toContain('"Sensitivity totals exclude currencies waiting for a rate: EUR."');
   });
 
   it('sanitizes filenames against traversal and invisible chars and triggers deferred blob revocation on download', () => {
@@ -1084,7 +1151,13 @@ describe('FxRevaluationCard UI, FYE defaults, tenant switch, WCAG 2.5.3, and i18
       const dateInputFailClosed = findNode(rootNode, (n) => n.attributes.get('id') === 'fx-date');
       expect(dateInputFailClosed?.attributes.get('value')).toBe('31/12/2026');
 
-      // Once Tenant B org.get matches 'viet-co', VN data renders cleanly with Dec 31 default
+      // Once Tenant B org.get matches 'viet-co' (VN org), even if stale Global booksEffective (FYE=3) remains in cache,
+      // VN org ignores stale booksEffective and renders cleanly with Dec 31 default!
+      testState.qc.setQueryData(
+        ['booksRegime', 'effective', { legalEntityId: ENTITY_B }],
+        { regime: 'uk_gaap', version: '2026.1', fiscalYearEndMonth: 3 },
+        { updatedAt: 1500 },
+      );
       testState.org = { slug: 'viet-co', role: 'owner', baseCurrency: 'VND', localizationPack: 'vn' };
       testState.taxProfile = { fiscalYearEndMonth: 12 };
       testState.fxData = VN_MULTI_CURRENCY_FX;
@@ -1112,6 +1185,92 @@ describe('FxRevaluationCard UI, FYE defaults, tenant switch, WCAG 2.5.3, and i18
       expect(findNode(rootNode, (n) => n.attributes.get('data-testid') === 'fx-sensitivity-table')).not.toBeNull();
       const dateInputB = findNode(rootNode, (n) => n.attributes.get('id') === 'fx-date');
       expect(dateInputB?.attributes.get('value')).toBe('31/12/2026');
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      await harness.teardownScopedDom();
+    }
+  });
+
+  it('waits for async FYE resolution before issuing financeFxRevaluation.get (zero Dec 31 request) and surfaces FYE fetch failure', async () => {
+    const harness = createScopedDomHarness();
+    harness.installScopedDom();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const today = new Date('2026-12-06T05:00:00Z');
+
+    try {
+      let resolveBooks!: (value: Record<string, unknown>) => void;
+      testState.booksEffectiveDeferred = () =>
+        new Promise((resolve) => {
+          resolveBooks = resolve;
+        });
+      testState.org = { slug: 'acme-uk', role: 'owner', baseCurrency: 'GBP', localizationPack: 'global' };
+      testState.taxProfile = { fiscalYearEndMonth: 3 };
+      testState.fxData = GLOBAL_UK_GBP_FX;
+      // Seed org.get immediately, leave booksEffective pending
+      testState.qc.setQueryData(['org', 'get'], testState.org, { updatedAt: 1000 });
+
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={testState.qc}>
+            <I18nProvider>
+              <OrgCurrencyProvider currency="GBP">
+                <FxRevaluationCard slug="acme-uk" legalEntityId={ENTITY_A} ready today={today} />
+              </OrgCurrencyProvider>
+            </I18nProvider>
+          </QueryClientProvider>,
+        );
+      });
+
+      // While booksEffective is pending, ZERO premature 2026-12-31 FX request is sent!
+      expect(testState.fxRequests).toEqual([]);
+
+      // Now resolve booksEffective with UK FYE=3
+      await act(async () => {
+        resolveBooks({ regime: 'uk_gaap', version: '2026.1', fiscalYearEndMonth: 3 });
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      // Wait a microtask tick for TanStack Query to settle and issue financeFxRevaluation.get
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 10));
+      });
+
+      expect(testState.fxRequests.length).toBeGreaterThanOrEqual(1);
+      expect(testState.fxRequests.every((req) => req.asOf === '2026-03-31')).toBe(true);
+      const rootNode = container as unknown as FakeDomNode;
+      const dateInput = findNode(rootNode, (n) => n.attributes.get('id') === 'fx-date');
+      expect(dateInput?.attributes.get('value')).toBe('31/03/2026');
+
+      // Verify FYE query error shows inline warning instead of silently firing Dec 31
+      testState.qc.clear();
+      testState.fxRequests = [];
+      testState.booksEffectiveDeferred = null;
+      testState.org = { slug: 'vn-err', role: 'owner', baseCurrency: 'VND', localizationPack: 'vn' };
+      testState.taxProfileError = new Error('tax profile unavailable');
+      testState.qc.setQueryData(['org', 'get'], testState.org, { updatedAt: 3000 });
+
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={testState.qc}>
+            <I18nProvider>
+              <OrgCurrencyProvider currency="VND">
+                <FxRevaluationCard slug="vn-err" legalEntityId={ENTITY_B} ready today={today} />
+              </OrgCurrencyProvider>
+            </I18nProvider>
+          </QueryClientProvider>,
+        );
+      });
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 10));
+      });
+
+      expect(testState.fxRequests).toEqual([]);
+      expect(findNode(rootNode, (n) => n.attributes.get('data-testid') === 'fx-fye-error')).not.toBeNull();
     } finally {
       await act(async () => {
         root.unmount();

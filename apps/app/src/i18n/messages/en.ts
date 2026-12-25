@@ -2758,6 +2758,7 @@ export const en = {
         portfolioTotal: 'Total net carrying exposure: {amount} ({active} active items)',
         portfolioTotalWithExcluded: 'Total net carrying exposure: {amount} ({active} active, {excluded} left out)',
         allExcluded: 'Every foreign-currency item is currently left out of exposure and sensitivity calculations.',
+        fyeLoadError: 'Could not load the fiscal year end for this entity. Choose a reporting date above to calculate.',
         direction: {
           long: 'Net long',
           short: 'Net short',

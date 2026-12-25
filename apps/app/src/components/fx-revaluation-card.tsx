@@ -237,9 +237,7 @@ function FxExposureAndSensitivity({
                       <TableHead scope="row" className="py-2 pr-3 pl-0 text-xs font-semibold text-foreground">
                         {t('sensitivity.portfolioTotal')}
                       </TableHead>
-                      <TableCell className="py-2 pr-3 pl-0 text-right font-sans tabular-nums whitespace-nowrap">
-                        {money(summary.portfolioNetBookCarryingValue)}
-                      </TableCell>
+                      <TableCell className="py-2 pr-3 pl-0 text-right text-xs text-subtle-foreground" />
                       <TableCell className="py-2 pr-3 pl-0 text-right text-xs text-subtle-foreground" />
                       <TableCell className={`py-2 pr-3 pl-0 text-right font-sans tabular-nums whitespace-nowrap ${impactToneClass(summary.portfolioShocks.minus5)}`} data-testid="fx-shock-m5-portfolio">
                         {signedMoney(money, summary.portfolioShocks.minus5, bookCurrency)}
@@ -480,10 +478,21 @@ export function FxRevaluationCard({
   const resolvedFyEndMonth = resolveFiscalYearEndMonth({
     orgMatchesSlug,
     explicit: fiscalYearEndMonth,
-    booksEffectiveMonth: booksEffective.data?.fiscalYearEndMonth,
-    taxProfileMonth: taxProfile.data?.fiscalYearEndMonth,
-    regime: booksEffective.data?.regime,
+    booksEffectiveMonth: isGlobalOrg ? booksEffective.data?.fiscalYearEndMonth : undefined,
+    taxProfileMonth: orgMatchesSlug ? taxProfile.data?.fiscalYearEndMonth : undefined,
+    regime: isGlobalOrg ? booksEffective.data?.regime : undefined,
   });
+  // Wait for FYE metadata to settle before sending an automatic default-date FX read so non-December Global entities never fire a stale Dec 31 request or diverge mid-session.
+  const fySettled =
+    fiscalYearEndMonth !== undefined ||
+    (isGlobalOrg ? booksEffective.isSuccess || (!booksEffective.isPending && taxProfile.isSuccess) : taxProfile.isSuccess);
+  const fyFailed =
+    orgMatchesSlug &&
+    fiscalYearEndMonth === undefined &&
+    customAsOf === null &&
+    (isGlobalOrg ? booksEffective.isError && taxProfile.isError : taxProfile.isError);
+  const fyReady = fySettled || customAsOf !== null || askedOverride !== null;
+
   const defaultDate = defaultFxDate(today, resolvedFyEndMonth);
   const asOf = customAsOf ?? defaultDate;
   const asked: FxAskedState = askedOverride ?? {
@@ -499,9 +508,13 @@ export function FxRevaluationCard({
   const { items, invalid: badRows } = fxItemsOf(drafts, bookCurrency);
   const dateOk = /^\d{4}-\d{2}-\d{2}$/.test(asOf);
   const inputsValid = dateOk && badRates.length === 0 && badRows.length === 0;
-  const canAsk = orgMatchesSlug && inputsValid;
+  const canAsk = orgMatchesSlug && inputsValid && fyReady;
   const input = { ...asked, ...(legalEntityId ? { legalEntityId } : {}) };
-  const read = useQuery({ ...orpc.financeFxRevaluation.get.queryOptions({ input }), enabled: ready && orgMatchesSlug, retry: false });
+  const read = useQuery({
+    ...orpc.financeFxRevaluation.get.queryOptions({ input }),
+    enabled: ready && orgMatchesSlug && fyReady,
+    retry: false,
+  });
   const scopedData = orgMismatch ? undefined : read.data;
   const entryDate = scopedData?.asOf ?? asked.asOf;
   const journal = useQuery({
@@ -534,7 +547,8 @@ export function FxRevaluationCard({
   };
 
   const ask = () => {
-    if (!orgMatchesSlug) return;
+    if (!orgMatchesSlug || !fyReady) return;
+    setCustomAsOf(asOf);
     setVoucherOpen(null);
     setExportedRowCount(null);
     setAskedOverride({
@@ -593,6 +607,10 @@ export function FxRevaluationCard({
         },
         portfolioTotalLabel: t('sensitivity.portfolioTotal'),
         needsRateLabel: t('sensitivity.needsRateCell'),
+        worksheetBadge: t('badge'),
+        provisionalNotice: t('provisional'),
+        truncatedNotice: t('truncated'),
+        partialSensitivityNote: (currencies) => t('sensitivity.partialNote', { currencies: currencies.join(', ') }),
         directionLabel: (dir) => t(`exposure.direction.${dir}`),
         regimeLabel: (regime) => t(`csv.regime.${regime}`),
         sourceLabel: (source) => t(`csv.source.${source}`),
@@ -666,6 +684,11 @@ export function FxRevaluationCard({
           ))}
         </div>
         <p id="fx-bank-hint" className="mt-1 text-xs text-subtle-foreground">{t('rateHint', { bookCurrency })}</p>
+        {fyFailed && (
+          <Alert role="alert" className="mt-2" data-testid="fx-fye-error">
+            <AlertDescription>{t('exposure.fyeLoadError')}</AlertDescription>
+          </Alert>
+        )}
         <div className="mt-3 space-y-2" data-testid="fx-typed">
           <p className="text-xs font-medium">{t('typed.title')}</p>
           <p className="text-xs text-subtle-foreground">{t(scopedData && isInternationalRegime(scopedData.regime) ? 'typed.hintIntl' : 'typed.hint', { bookCurrency })}</p>
@@ -704,10 +727,12 @@ export function FxRevaluationCard({
               summary={exposureSummary}
               excluded={excluded}
               onToggle={(id) => {
+                if (!orgMatchesSlug || !fyReady) return;
                 const next = new Set(excluded);
                 if (next.has(id)) next.delete(id);
                 else next.add(id);
                 setExcluded(next);
+                setCustomAsOf(asked.asOf);
                 setVoucherOpen(null);
                 setExportedRowCount(null);
                 // Only the list of invoices left out changes: the rest of the last ask stays, so a half-typed row or rate is neither sent nor lost.
@@ -743,7 +768,7 @@ export function FxRevaluationCard({
                     disabled={!voucherResult.ok}
                     aria-describedby={voucherResult.ok ? undefined : 'fx-voucher-block'}
                     onClick={() => {
-                      if (!voucherResult.ok || !orgMatchesSlug) return;
+                      if (!voucherResult.ok || !orgMatchesSlug || !fyReady) return;
                       setVoucherOpen((prev) => ({ seq: (prev?.seq ?? 0) + 1, copy: fxVoucherToJournalCopy(voucherResult.voucher, t('voucher.note')) }));
                     }}
                     data-testid="fx-propose-button"

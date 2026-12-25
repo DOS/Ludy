@@ -2788,6 +2788,7 @@ export const vi = {
         portfolioTotal: 'Tổng giá trị sổ sách ròng: {amount} ({active} khoản mục tính)',
         portfolioTotalWithExcluded: 'Tổng giá trị sổ sách ròng: {amount} ({active} tính, {excluded} bỏ qua)',
         allExcluded: 'Tất cả khoản mục ngoại tệ đang được bỏ qua nên chưa có số liệu vị thế và độ nhạy.',
+        fyeLoadError: 'Không tải được kỳ kết thúc năm tài chính của đơn vị. Hãy chọn ngày báo cáo ở trên để tính.',
         direction: {
           long: 'Dư mua ròng',
           short: 'Dư bán ròng',
