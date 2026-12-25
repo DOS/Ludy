@@ -452,6 +452,29 @@ describe('counterparty-history pure matcher (#12917)', () => {
     const phoneId = extractCounterpartyIdentities(phoneInTitle);
     expect(phoneId.mstDigits).toEqual([]);
     expect(phoneId.hasIdentity).toBe(false);
+
+    // Trailing dates and amounts after MST must not be absorbed into the tax code,
+    // and NFD decomposed Vietnamese "Mã số thuế" must still match cleanly.
+    const trailingDateAndAmount: CounterpartyHistoryCurrentEnvelope = {
+      id: 'env-mst-boundaries',
+      title: 'MST 0312345678 - 01/2026',
+      signers: [
+        {
+          name: 'Đối tác',
+          roleLabel: `${'Mã số thuế'.normalize('NFD')} 0312345679 - 100 triệu`,
+          signerRole: 'signer',
+          userId: null,
+        },
+        {
+          name: 'Chi nhánh',
+          roleLabel: 'MST 0312 345 678-001',
+          signerRole: 'signer',
+          userId: null,
+        },
+      ],
+    };
+    const boundaryId = extractCounterpartyIdentities(trailingDateAndAmount);
+    expect(boundaryId.mstDigits).toEqual(['0312345679', '0312345678001', '0312345678']);
   });
 
   it('merges real contract-shaped listEnvelopes and counterpartyLineage and builds accurate history', () => {
@@ -669,6 +692,108 @@ describe('counterparty-history pure matcher (#12917)', () => {
     expect(history.items[0]?.matchedBy).toBe('both');
     expect(history.completedTotalsByCurrency).toEqual([
       { currency: 'VND', total: '100000000', count: 1 },
+    ]);
+  });
+
+  it('counts completed value once per lineage chain (latest valued amendment) and does not leak group displayName MST to child nodes', () => {
+    const groups: SignCounterpartyGroup[] = [
+      {
+        counterpartyKey: 'email:billing@example.com',
+        displayName: 'Công ty Minh Khang (MST 0312345678)',
+        email: 'billing@example.com',
+        totalContracts: 3,
+        activeCount: 3,
+        expiringCount: 0,
+        latestActivityAt: '2026-12-01T03:00:00.000Z',
+        chains: [
+          {
+            rootEnvelopeId: 'env-master',
+            nodes: [
+              {
+                id: 'env-master',
+                title: 'Hợp đồng gốc 2026',
+                status: 'completed',
+                sourceKind: 'standalone',
+                parentEnvelopeId: null,
+                relationshipKind: null,
+                depth: 0,
+                createdAt: '2026-01-01T02:00:00.000Z',
+                completedAt: '2026-01-05T03:00:00.000Z',
+                effectiveDate: '2026-01-05',
+                expiryDate: '2027-01-05',
+                contractValue: '100000000',
+                currency: 'VND',
+                obligationStatus: 'active',
+                sourceFileId: 'file-master',
+                signerEmails: ['billing@example.com'],
+                signerRoleLabels: ['Khách hàng (MST 0312345678)'],
+              },
+              {
+                id: 'env-amendment',
+                title: 'Phụ lục điều chỉnh giá trị',
+                status: 'completed',
+                sourceKind: 'standalone',
+                parentEnvelopeId: 'env-master',
+                relationshipKind: 'addendum',
+                depth: 1,
+                createdAt: '2026-06-01T02:00:00.000Z',
+                completedAt: '2026-06-05T03:00:00.000Z',
+                effectiveDate: '2026-06-05',
+                expiryDate: '2027-01-05',
+                contractValue: '150000000',
+                currency: 'VND',
+                obligationStatus: 'active',
+                sourceFileId: 'file-amendment',
+                signerEmails: ['billing@example.com'],
+                signerRoleLabels: ['Khách hàng (MST 0312345678)'],
+              },
+              {
+                id: 'env-child-reassigned',
+                title: 'Phụ lục bàn giao bên thứ ba',
+                status: 'completed',
+                sourceKind: 'standalone',
+                parentEnvelopeId: 'env-master',
+                relationshipKind: 'addendum',
+                depth: 1,
+                createdAt: '2026-12-01T02:00:00.000Z',
+                completedAt: '2026-12-01T03:00:00.000Z',
+                effectiveDate: '2026-12-01',
+                expiryDate: '2027-01-05',
+                contractValue: '500000000',
+                currency: 'VND',
+                obligationStatus: 'active',
+                sourceFileId: 'file-third',
+                signerEmails: ['third-party@example.com'],
+                signerRoleLabels: ['Bên thứ ba'],
+              },
+            ],
+            latestTerms: {
+              sourceEnvelopeId: 'env-amendment',
+              sourceTitle: 'Phụ lục điều chỉnh giá trị',
+              sourceStatus: 'completed',
+              relationshipKind: 'addendum',
+              effectiveDate: '2026-06-05',
+              expiryDate: '2027-01-05',
+              contractValue: '150000000',
+              currency: 'VND',
+              isExpiringSoon: false,
+              isExpired: false,
+            },
+          },
+        ],
+      },
+    ];
+
+    const merged = mergeAuthorizedCounterpartyCandidates([], groups);
+    const history = buildCounterpartyHistory(CURRENT_ENVELOPE, merged.candidates, {
+      authorizedEnvelopeIds: merged.authorizedIds,
+    });
+
+    // Only master + amendment match (not env-child-reassigned despite group.displayName having MST),
+    // and completed total counts the chain once using the latest valued amendment (150M, not 250M).
+    expect(history.items.map((item) => item.envelopeId)).toEqual(['env-amendment', 'env-master']);
+    expect(history.completedTotalsByCurrency).toEqual([
+      { currency: 'VND', total: '150000000', count: 1 },
     ]);
   });
 });

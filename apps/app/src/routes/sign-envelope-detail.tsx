@@ -6397,8 +6397,8 @@ export function SignEnvelopeDetailPage() {
             currentEnvelope={counterpartyHistoryEnvelope}
             orgMemberEmails={currentOrgMemberEmails}
             orgTaxCode={orgQuery.data?.taxCode ?? null}
-            orgScopePending={hasOrgQuery && orgQuery.isPending}
-            orgScopeError={hasOrgQuery && orgQuery.isError}
+            orgScopePending={hasOrgQuery && orgQuery.isPending && orgQuery.data === undefined}
+            orgScopeError={hasOrgQuery && orgQuery.isError && orgQuery.data === undefined}
             onRetryOrgScope={() => void orgQuery.refetch()}
           />
         </Suspense>

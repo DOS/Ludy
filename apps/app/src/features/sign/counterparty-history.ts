@@ -3,7 +3,11 @@
 // Envelope Counterparty History Drawer matched by normalized signer email or 10/13-digit Vietnam MST.
 // Zero React imports, 100% AI-off, Decimal money rollups via @ludy/l10n-vn, and fail-closed
 // exclusion of confidential hr_contract / meeting_minutes unless already authorized in the loaded list.
-import type { SignCounterpartyGroup, SignEnvelopeStatus } from '@ludy/kernel-contract';
+import type {
+  SignCounterpartyGroup,
+  SignEnvelopeStatus,
+  SignRelationshipKind,
+} from '@ludy/kernel-contract';
 import { Decimal } from '@ludy/l10n-vn';
 import type { SignEnvelopeSummary } from '../../lib/sign-api.ts';
 import { formatOverdueMoney } from '../../lib/sign-overdue-followup.ts';
@@ -61,6 +65,9 @@ export interface CounterpartyHistoryEnvelopeCandidate {
   readonly voidedAt?: string | null | undefined;
   readonly expiredAt?: string | null | undefined;
   readonly certificateCode?: string | null | undefined;
+  readonly chainRootId?: string | null | undefined;
+  readonly parentEnvelopeId?: string | null | undefined;
+  readonly relationshipKind?: SignRelationshipKind | null | undefined;
   readonly contractValue?: string | null | undefined;
   readonly currency?: string | null | undefined;
   readonly counterpartyName?: string | null | undefined;
@@ -101,6 +108,8 @@ export interface CounterpartyHistoryItem {
   readonly matchedMsts: readonly string[];
   readonly contractValue: string | null;
   readonly currency: string | null;
+  readonly chainRootId: string | null;
+  readonly relationshipKind: SignRelationshipKind | null;
   readonly activityAt: string | null;
   readonly completedAt: string | null;
   readonly createdAt: string | null;
@@ -141,7 +150,7 @@ export interface BuildCounterpartyHistoryOptions {
 const CONTROL_CHARS_RE = /[\p{Cc}\p{Cf}]/gu;
 const BASIC_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const PREFIXED_MST_RE =
-  /(?:^|[^\p{L}\d])(?:mst|m[aã]\s+s[oố]\s+thu[eế]|tax\s*(?:code|id))\s*[:#-]?\s*(\d(?:[\s.\-\u2013\u2014]{0,3}\d){9,12})(?!\d)/giu;
+  /(?:^|[^\p{L}\d])(?:mst|m[aã]\s+s[oố]\s+thu[eế]|tax\s*(?:code|id))\s*[:#-]?\s*(\d(?:[ .]?\d){9})(?:[-\u2013\u2014]?(\d{3}))?(?!\d)/giu;
 const ICT_TIME_ZONE = 'Asia/Ho_Chi_Minh';
 const DEFAULT_CURRENCY = 'VND';
 
@@ -223,11 +232,13 @@ function extractPrefixedMstDigits(
 
   for (const raw of values) {
     if (typeof raw !== 'string' || !raw.trim()) continue;
-    const cleaned = raw.replace(CONTROL_CHARS_RE, '');
+    const cleaned = raw.normalize('NFC').replace(CONTROL_CHARS_RE, '');
     PREFIXED_MST_RE.lastIndex = 0;
     let match = PREFIXED_MST_RE.exec(cleaned);
     while (match !== null) {
-      const digits = (match[1] ?? '').replace(/\D/g, '');
+      const baseDigits = (match[1] ?? '').replace(/\D/g, '');
+      const branchDigits = (match[2] ?? '').replace(/\D/g, '');
+      const digits = branchDigits ? `${baseDigits}${branchDigits}` : baseDigits;
       if (isValidMstDigits(digits) && !seen.has(digits)) {
         seen.add(digits);
         result.push(digits);
@@ -501,6 +512,8 @@ export function mergeAuthorizedCounterpartyCandidates(
       voidedAt: env.voidedAt,
       expiredAt: env.expiredAt,
       certificateCode: env.certificateCode,
+      parentEnvelopeId: env.parentEnvelopeId ?? null,
+      relationshipKind: env.relationshipKind ?? null,
       recipients: env.recipients ?? [],
       viewerHasAccess: true,
     });
@@ -526,12 +539,16 @@ export function mergeAuthorizedCounterpartyCandidates(
           if (trimmed) nodeSigners.push({ roleLabel: trimmed, signerRole: 'signer', userId: null });
         }
         const fallbackEmail = hasNodeSigners ? null : groupEmail;
+        const fallbackName = hasNodeSigners ? null : groupName;
         const existing = byId.get(id);
         if (existing) {
           byId.set(id, {
             ...existing,
+            chainRootId: existing.chainRootId ?? chain.rootEnvelopeId,
+            parentEnvelopeId: existing.parentEnvelopeId ?? node.parentEnvelopeId,
+            relationshipKind: existing.relationshipKind ?? node.relationshipKind,
             counterpartyEmail: existing.counterpartyEmail ?? fallbackEmail,
-            counterpartyName: existing.counterpartyName ?? groupName,
+            counterpartyName: existing.counterpartyName ?? fallbackName,
             contractValue: existing.contractValue ?? node.contractValue ?? null,
             currency: existing.currency ?? node.currency ?? null,
             completedAt: existing.completedAt ?? node.completedAt ?? null,
@@ -546,12 +563,15 @@ export function mergeAuthorizedCounterpartyCandidates(
             title: node.title,
             status: node.status,
             sourceKind: node.sourceKind,
+            chainRootId: chain.rootEnvelopeId,
+            parentEnvelopeId: node.parentEnvelopeId,
+            relationshipKind: node.relationshipKind,
             createdAt: node.createdAt,
             completedAt: node.completedAt,
             contractValue: node.contractValue,
             currency: node.currency,
             counterpartyEmail: fallbackEmail,
-            counterpartyName: groupName,
+            counterpartyName: fallbackName,
             signers: nodeSigners.length > 0 ? nodeSigners : undefined,
             viewerHasAccess: true,
           });
@@ -672,21 +692,6 @@ export function buildCounterpartyHistory(
     const parsedValue = parseDecimalSafe(candidate.contractValue);
     const normalizedCurrency = parsedValue ? normalizeCurrency(candidate.currency) : null;
 
-    if (statusBucket === 'completed' && parsedValue && normalizedCurrency) {
-      const prev = totalsMap.get(normalizedCurrency);
-      if (prev) {
-        totalsMap.set(normalizedCurrency, {
-          sum: prev.sum.plus(parsedValue),
-          count: prev.count + 1,
-        });
-      } else {
-        totalsMap.set(normalizedCurrency, {
-          sum: parsedValue,
-          count: 1,
-        });
-      }
-    }
-
     items.push({
       envelopeId: candidateId,
       title: sanitizeText(candidate.title) || candidateId,
@@ -700,6 +705,8 @@ export function buildCounterpartyHistory(
       matchedMsts,
       contractValue: parsedValue ? parsedValue.toFixed() : null,
       currency: normalizedCurrency,
+      chainRootId: sanitizeText(candidate.chainRootId) || null,
+      relationshipKind: candidate.relationshipKind ?? null,
       activityAt: resolveActivityAt(candidate),
       completedAt: candidate.completedAt ?? null,
       createdAt: candidate.createdAt ?? null,
@@ -712,6 +719,30 @@ export function buildCounterpartyHistory(
     if (diff !== 0) return diff;
     return a.envelopeId.localeCompare(b.envelopeId);
   });
+
+  // Count one completed value per lineage chain (latest matched completed valued node) so
+  // amendments/renewals that restate a master contract's value are never double-counted.
+  const countedChains = new Set<string>();
+  for (const item of items) {
+    if (item.statusBucket !== 'completed' || !item.contractValue || !item.currency) continue;
+    const chainKey = item.chainRootId ?? item.envelopeId;
+    if (countedChains.has(chainKey)) continue;
+    const parsedValue = parseDecimalSafe(item.contractValue);
+    if (!parsedValue) continue;
+    countedChains.add(chainKey);
+    const prev = totalsMap.get(item.currency);
+    if (prev) {
+      totalsMap.set(item.currency, {
+        sum: prev.sum.plus(parsedValue),
+        count: prev.count + 1,
+      });
+    } else {
+      totalsMap.set(item.currency, {
+        sum: parsedValue,
+        count: 1,
+      });
+    }
+  }
 
   const completedTotalsByCurrency: CounterpartyHistoryCurrencyTotal[] = Array.from(totalsMap.entries())
     .sort(([currA], [currB]) => {

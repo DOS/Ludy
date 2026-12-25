@@ -182,17 +182,23 @@ export function CounterpartyHistoryDrawer({
     loadingOverride ??
     (orgScopePending || (useLiveQueries && (envelopesQuery.isPending || lineageQuery.isPending)));
 
+  const envelopesHardError = envelopesQuery.isError && envelopesQuery.data === undefined;
+  const lineageHardError = lineageQuery.isError && lineageQuery.data === undefined;
+
   const resolvedError =
     errorOverride !== undefined
       ? errorOverride
-      : useLiveQueries && envelopesQuery.isError && lineageQuery.isError
+      : useLiveQueries && envelopesHardError && lineageHardError
         ? errorMessage(envelopesQuery.error)
         : null;
 
-  const lineageFailed = useLiveQueries && !resolvedError && lineageQuery.isError;
+  const lineageFailed = useLiveQueries && !resolvedError && lineageHardError;
   const emailMatchingUnavailable = lineageFailed && history.identity.emails.length > 0;
   const partialWarning =
-    useLiveQueries && !resolvedError && !emailMatchingUnavailable && (envelopesQuery.isError || lineageQuery.isError);
+    useLiveQueries &&
+    !resolvedError &&
+    !emailMatchingUnavailable &&
+    (envelopesQuery.isError || lineageQuery.isError);
 
   const isTruncated =
     useLiveQueries &&
