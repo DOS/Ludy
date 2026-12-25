@@ -138,6 +138,10 @@ test('Wave 42B Slice 2 E2E: punch list, site photo verification, handover open-c
   await expect(page.getByTestId('project-punch-handover-panel')).toBeVisible();
   await expect(page.getByTestId('punch-handover-kpi-strip')).toBeVisible();
   await expect(page.getByTestId('punch-handover-advisor-slot')).toBeAttached();
+  // Wave 42B S3 (#12815): Advisor card mounts click-only in idle state (zero auto-spend on mount)
+  await expect(page.getByTestId('project-punch-handover-vy-card')).toBeVisible();
+  await expect(page.getByTestId('punch-handover-vy-idle-hint')).toBeVisible();
+  await expect(page.getByTestId('punch-handover-vy-surface')).toHaveCount(0);
 
   const internalSecretPunchTitle = 'INTERNAL_SNAG_W42B: Thấm nước hộp kỹ thuật tầng 2';
   const internalClientContact = 'secret-contact-w42b@example.com';
@@ -157,6 +161,22 @@ test('Wave 42B Slice 2 E2E: punch list, site photo verification, handover open-c
 
   await expect(page.getByTestId('punch-detail-title')).toContainText(internalSecretPunchTitle);
   await expect(page.getByTestId('punch-kpi-total')).toContainText('1');
+  await expect(page.getByTestId('punch-kpi-open-critical')).toContainText('1');
+
+  // 3b) Wave 42B S3 (#12815): Click-only @Vy advisor checks handover readiness & applies a remediation task proposal
+  await page.getByTestId('punch-handover-vy-advise-btn').click();
+  await expect(page.getByTestId('punch-handover-vy-surface')).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByTestId('punch-handover-vy-verdict-badge')).toBeVisible();
+  await expect(page.getByTestId('punch-handover-vy-human-approval-notice')).toBeVisible();
+  const firstApplyTaskBtn = page
+    .locator('[data-testid^="punch-handover-vy-apply-btn-"]')
+    .first();
+  await expect(firstApplyTaskBtn).toBeVisible();
+  await firstApplyTaskBtn.click();
+  await expect(page.getByTestId('punch-handover-vy-action-notice')).toBeVisible({
+    timeout: 15_000,
+  });
+  // Existing critical snag stays open (advisor never auto-verifies or deletes snags)
   await expect(page.getByTestId('punch-kpi-open-critical')).toContainText('1');
 
   // 4) Upload a verified PNG site photo (`before`) & open lightbox
@@ -332,6 +352,17 @@ test('Wave 42B Slice 2 E2E: punch list, site photo verification, handover open-c
     await expect(memberPage.getByTestId('punch-create-btn')).toBeVisible();
     await expect(memberPage.getByTestId('handover-create-btn')).toHaveCount(0);
     await expect(memberPage.getByTestId('punch-delete-btn')).toHaveCount(0);
+
+    // Wave 42B S3: Non-manager colleague can run click-only advisor read-only, with zero apply buttons
+    await expect(memberPage.getByTestId('project-punch-handover-vy-card')).toBeVisible();
+    await expect(memberPage.getByTestId('punch-handover-vy-surface')).toHaveCount(0);
+    await memberPage.getByTestId('punch-handover-vy-advise-btn').click();
+    await expect(memberPage.getByTestId('punch-handover-vy-surface')).toBeVisible({
+      timeout: 15_000,
+    });
+    await expect(
+      memberPage.locator('[data-testid^="punch-handover-vy-apply-btn-"]'),
+    ).toHaveCount(0);
 
     await memberPage.getByTestId('punch-handover-tab-handovers').click();
     await expect(memberPage.getByTestId('handovers-manager-only-notice')).toBeVisible();

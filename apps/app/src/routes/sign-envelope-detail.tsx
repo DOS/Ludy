@@ -80,6 +80,7 @@ import { DeclinedRecoveryCard } from '../components/sign/declined-recovery-card.
 import { SignEnvelopeRecoveryBanner } from '../components/sign/SignEnvelopeRecoveryBanner.tsx';
 import { isEnvelopeRecoverable } from '../features/sign/envelope-recovery.ts';
 import { SignQuickFollowUpCard } from '../components/sign/SignQuickFollowUpCard.tsx';
+import { SignerDeliveryHealthCard } from '../components/sign/signer-delivery-health-card.tsx';
 import { AuditTimelineExport } from '../components/sign/audit-timeline-export.tsx';
 import { SenderSharedSummaryEditor } from '../components/sign/shared-summary-card.tsx';
 import {
@@ -2729,6 +2730,36 @@ export function SignEnvelopeDetailPage() {
     setSelectedFieldId(newLocalId);
   };
 
+  const handleCopyFieldToNextPage = (
+    sourceLocalId: string,
+    targetPage: number,
+    nextBox: NormalizedBox,
+  ) => {
+    if (!canEditDraft) return;
+    if (!Number.isInteger(targetPage) || targetPage < 1 || targetPage > effectivePageCount) return;
+    if (!draftFields.some((item) => item.localId === sourceLocalId)) return;
+    const newLocalId = `dup-${globalThis.crypto.randomUUID()}`;
+    updateDraftFields((prev) => {
+      const source = prev.find((item) => item.localId === sourceLocalId);
+      if (!source) return prev;
+      const existingKeys = new Set(prev.map((f) => f.fieldKey).filter((k): k is string => Boolean(k)));
+      const fieldKey = autoFieldKeyFromLabel(source.label, source.fieldType, existingKeys);
+      const clone = cloneFieldPlacement(source);
+      return [
+        ...prev,
+        {
+          ...clone,
+          ...clampFieldBox(nextBox),
+          pageNumber: targetPage,
+          localId: newLocalId,
+          fieldKey,
+          proposedByAi: false,
+        },
+      ];
+    });
+    setSelectedFieldId(newLocalId);
+  };
+
   const handleBatchDeleteFields = (localIds: readonly string[]) => {
     if (!canEditDraft || localIds.length === 0) return;
     const idSet = new Set(localIds);
@@ -4347,6 +4378,39 @@ export function SignEnvelopeDetailPage() {
             });
           }}
           onCustomizeRecipients={() => setCloneDialogOpen(true)}
+        />
+      ) : null}
+
+      {!isDraft ? (
+        <SignerDeliveryHealthCard
+          orgSlug={slug}
+          envelopeId={envelope.id}
+          envelopeTitle={envelope.title}
+          status={envelope.status}
+          routingMode={envelope.routingMode}
+          sourceKind={envelope.sourceKind}
+          expiresAt={envelope.expiresAt}
+          signers={signers}
+          canManageLinks={canManageLinks}
+          currentUserId={currentUserId}
+          activeInPersonSignerId={inPersonSession?.signerId ?? inPersonSignerId}
+          onCopySignerLink={async (signerId) => {
+            try {
+              const minted = await signApi.createSignerLink(id, signerId);
+              const url = buildSigningUrl(minted.token);
+              setMintedLinks((prev) => [...prev.filter((item) => item.signerId !== signerId), { signerId, url }]);
+              const copied = await copyTextToClipboard(url);
+              if (copied) {
+                toast(t('actions.linkCopiedToast'));
+                return true;
+              }
+              toast(t('deliveryHealth.copyFailedMintedLink'), 'error');
+              return 'minted_copy_failed';
+            } catch (err) {
+              toast(errorMessage(err), 'error');
+              return false;
+            }
+          }}
         />
       ) : null}
 
@@ -6155,6 +6219,7 @@ export function SignEnvelopeDetailPage() {
           onUpdateFieldBox={handleUpdateFieldBox}
           onCommitFieldBox={handleCommitFieldBox}
           onDuplicateField={handleDuplicateField}
+          onCopyFieldToNextPage={handleCopyFieldToNextPage}
           onBatchUpdateFieldBoxes={handleBatchUpdateFieldBoxes}
           onBatchDeleteFields={handleBatchDeleteFields}
           onDeleteField={handleDeleteField}

@@ -8,46 +8,141 @@ export const LIVE_NOTES_SESSION_MAX = 20;
 export const LIVE_NOTE_TEXT_MAX = 500;
 export const LIVE_NOTE_ELAPSED_MAX = 3_599_999; // [999:59:59]
 
-export type LiveNoteQuickTagId = 'important' | 'action' | 'decision' | 'pricing';
+export type CanonicalLiveMomentTagId = 'decision' | 'pricing' | 'action' | 'risk' | 'question';
+export type LiveNoteQuickTagId = CanonicalLiveMomentTagId | 'important';
 export type LiveNoteQuickTagLang = 'vi' | 'en';
+export type LiveMomentShortcutDigit = 1 | 2 | 3 | 4 | 5;
 
 export interface LiveNoteQuickTagSpec {
   readonly id: LiveNoteQuickTagId;
   readonly elementId: string;
+  readonly shortcutDigit?: LiveMomentShortcutDigit;
   readonly labels: Readonly<Record<LiveNoteQuickTagLang, string>>;
   readonly prefixes: Readonly<Record<LiveNoteQuickTagLang, string>>;
 }
 
-export const LIVE_NOTE_QUICK_TAGS: readonly LiveNoteQuickTagSpec[] = Object.freeze([
-  Object.freeze<LiveNoteQuickTagSpec>({
-    id: 'important',
-    elementId: 'rec-tag-important',
-    labels: Object.freeze({ vi: 'Quan trọng', en: 'Important' }),
-    prefixes: Object.freeze({ vi: '[Quan trọng] ', en: '[Important] ' }),
-  }),
-  Object.freeze<LiveNoteQuickTagSpec>({
-    id: 'action',
-    elementId: 'rec-tag-action',
-    labels: Object.freeze({ vi: 'Việc cần làm', en: 'Action' }),
-    prefixes: Object.freeze({ vi: '[Việc cần làm] ', en: '[Action] ' }),
-  }),
-  Object.freeze<LiveNoteQuickTagSpec>({
-    id: 'decision',
-    elementId: 'rec-tag-decision',
-    labels: Object.freeze({ vi: 'Quyết định', en: 'Decision' }),
-    prefixes: Object.freeze({ vi: '[Quyết định] ', en: '[Decision] ' }),
-  }),
-  Object.freeze<LiveNoteQuickTagSpec>({
-    id: 'pricing',
-    elementId: 'rec-tag-pricing',
-    labels: Object.freeze({ vi: 'Giá/Chốt', en: 'Pricing/Deal' }),
-    prefixes: Object.freeze({ vi: '[Giá/Chốt] ', en: '[Pricing/Deal] ' }),
-  }),
+export interface CanonicalLiveMomentTagSpec extends LiveNoteQuickTagSpec {
+  readonly id: CanonicalLiveMomentTagId;
+  readonly shortcutDigit: LiveMomentShortcutDigit;
+}
+
+const DECISION_TAG: CanonicalLiveMomentTagSpec = Object.freeze({
+  id: 'decision',
+  elementId: 'rec-tag-decision',
+  shortcutDigit: 1,
+  labels: Object.freeze({ vi: 'Quyết định', en: 'Decision' }),
+  prefixes: Object.freeze({ vi: '[Quyết định] ', en: '[Decision] ' }),
+});
+
+const PRICING_TAG: CanonicalLiveMomentTagSpec = Object.freeze({
+  id: 'pricing',
+  elementId: 'rec-tag-pricing',
+  shortcutDigit: 2,
+  labels: Object.freeze({ vi: 'Giá/Chốt', en: 'Pricing/Deal' }),
+  prefixes: Object.freeze({ vi: '[Giá/Chốt] ', en: '[Pricing/Deal] ' }),
+});
+
+const ACTION_TAG: CanonicalLiveMomentTagSpec = Object.freeze({
+  id: 'action',
+  elementId: 'rec-tag-action',
+  shortcutDigit: 3,
+  labels: Object.freeze({ vi: 'Việc cần làm', en: 'Action' }),
+  prefixes: Object.freeze({ vi: '[Việc cần làm] ', en: '[Action] ' }),
+});
+
+const RISK_TAG: CanonicalLiveMomentTagSpec = Object.freeze({
+  id: 'risk',
+  elementId: 'rec-tag-risk',
+  shortcutDigit: 4,
+  labels: Object.freeze({ vi: 'Rủi ro', en: 'Risk' }),
+  prefixes: Object.freeze({ vi: '[Rủi ro] ', en: '[Risk] ' }),
+});
+
+const QUESTION_TAG: CanonicalLiveMomentTagSpec = Object.freeze({
+  id: 'question',
+  elementId: 'rec-tag-question',
+  shortcutDigit: 5,
+  labels: Object.freeze({ vi: 'Câu hỏi', en: 'Question' }),
+  prefixes: Object.freeze({ vi: '[Câu hỏi] ', en: '[Question] ' }),
+});
+
+const IMPORTANT_TAG: LiveNoteQuickTagSpec = Object.freeze({
+  id: 'important',
+  elementId: 'rec-tag-important',
+  labels: Object.freeze({ vi: 'Quan trọng', en: 'Important' }),
+  prefixes: Object.freeze({ vi: '[Quan trọng] ', en: '[Important] ' }),
+});
+
+/** 5 canonical live moment markers matching Web 4H-1 / Mobile 4H-3 in Alt+1..5 order. */
+export const CANONICAL_LIVE_MOMENT_TAGS: readonly CanonicalLiveMomentTagSpec[] = Object.freeze([
+  DECISION_TAG,
+  PRICING_TAG,
+  ACTION_TAG,
+  RISK_TAG,
+  QUESTION_TAG,
 ]);
 
-// Backward-tolerant for legacy [Câu hỏi] / [Question] prefixes alongside the 4 canonical Moment Tags.
+/** Canonical 5 markers plus legacy `important` kept backward-compatible for popup and existing tests. */
+export const LIVE_NOTE_QUICK_TAGS: readonly LiveNoteQuickTagSpec[] = Object.freeze([
+  DECISION_TAG,
+  PRICING_TAG,
+  ACTION_TAG,
+  RISK_TAG,
+  QUESTION_TAG,
+  IMPORTANT_TAG,
+]);
+
+export interface MomentShortcutEventLike {
+  readonly altKey?: boolean;
+  readonly ctrlKey?: boolean;
+  readonly metaKey?: boolean;
+  readonly shiftKey?: boolean;
+  readonly isComposing?: boolean;
+  readonly keyCode?: number;
+  readonly key?: string;
+  readonly code?: string;
+}
+
+/** Resolves an IME-safe Alt+1..5 keyboard shortcut to its canonical moment tag, or null when not applicable. */
+export function resolveMomentShortcutTag(
+  event: MomentShortcutEventLike | null | undefined,
+): CanonicalLiveMomentTagSpec | null {
+  if (!event || typeof event !== 'object') return null;
+  if (event.isComposing === true || event.keyCode === 229) return null;
+  if (event.altKey !== true || event.ctrlKey === true || event.metaKey === true || event.shiftKey === true) {
+    return null;
+  }
+  let digit: number | null = null;
+  if (typeof event.code === 'string' && /^Digit[1-5]$/.test(event.code)) {
+    digit = Number(event.code.charAt(5));
+  } else if (typeof event.key === 'string' && /^[1-5]$/.test(event.key)) {
+    digit = Number(event.key);
+  }
+  if (digit === null) return null;
+  return CANONICAL_LIVE_MOMENT_TAGS.find((tag) => tag.shortcutDigit === digit) ?? null;
+}
+
+export interface MomentTagStringCatalog {
+  readonly recMomentTags: {
+    readonly important: string;
+    readonly action: string;
+    readonly decision: string;
+    readonly pricing: string;
+  };
+  readonly recMomentRisk: string;
+  readonly recMomentQuestion: string;
+}
+
+/** Returns the localized display label for any canonical 5+1 live moment tag without mutating legacy string maps. */
+export function momentTagLabel(tagId: LiveNoteQuickTagId, strings: MomentTagStringCatalog): string {
+  if (tagId === 'risk') return strings.recMomentRisk;
+  if (tagId === 'question') return strings.recMomentQuestion;
+  return strings.recMomentTags[tagId];
+}
+
+// Recognizes all 5 canonical Moment Tags plus legacy [Quan trọng]/[Important] in both VI and EN.
 const LEADING_QUICK_TAG_RE =
-  /^\[(Quan trọng|Việc cần làm|Quyết định|Giá\/Chốt|Câu hỏi|Important|Action|Decision|Pricing\/Deal|Question)\](?:\s+|$)/;
+  /^\[(Quyết định|Giá\/Chốt|Việc cần làm|Rủi ro|Câu hỏi|Quan trọng|Decision|Pricing\/Deal|Action|Risk|Question|Important)\](?:\s+|$)/;
 
 export interface LiveNoteSessionEntry {
   elapsedSeconds: number;

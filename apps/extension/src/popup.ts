@@ -34,6 +34,7 @@ import {
   UNIFIED_CONNECT_PATH,
 } from './auth.ts';
 import { createClient, LudyError, type MeetingLinkTargets } from './api.ts';
+import { LIVE_NOTE_QUEUE_SESSION_KEY, readPersistedLiveNoteQueue } from './live-note-queue.ts';
 import {
   appendSessionLiveNote,
   cleanQuickNoteText,
@@ -44,7 +45,10 @@ import {
   formatSessionLiveNotesForCopy,
   LIVE_NOTE_QUICK_TAGS,
   LIVE_NOTE_TEXT_MAX,
+  LIVE_NOTES_SESSION_KEY,
   loadSessionLiveNotes,
+  momentTagLabel,
+  resolveMomentShortcutTag,
   type LiveNoteQuickTagId,
   type LiveNoteSessionEntry,
 } from './live-notes-session.ts';
@@ -87,6 +91,7 @@ import {
   RECORDING_KEY,
   recordingElapsedMs,
   tabAddress,
+  type LiveNoteEnqueueReply,
   type LostState,
   type PauseReply,
   type RecordingScope,
@@ -444,8 +449,10 @@ let liveNoteDraftSeconds: number | null = null;
 let liveNoteStatus = '';
 let liveNoteStatusError = false;
 let liveNoteBusy = false;
+let liveNotePendingCount = 0;
 let liveNoteOpSeq = 0;
 let liveNotesCopyOpSeq = 0;
+let liveNoteShortcutCleanup: (() => void) | null = null;
 const captureDrafts = createCaptureDraftStore();
 
 function resetLiveNoteState(): void {
@@ -456,6 +463,7 @@ function resetLiveNoteState(): void {
   liveNoteStatus = '';
   liveNoteStatusError = false;
   liveNoteBusy = false;
+  liveNotePendingCount = 0;
   liveNoteOpSeq += 1;
   liveNotesCopyOpSeq += 1;
 }
@@ -553,6 +561,10 @@ function resetDiscardState(): void {
 function clearTicker(): void {
   clearInterval(ticker);
   ticker = undefined;
+  if (liveNoteShortcutCleanup) {
+    liveNoteShortcutCleanup();
+    liveNoteShortcutCleanup = null;
+  }
 }
 
 async function copyNotice(): Promise<void> {
@@ -622,6 +634,23 @@ function mapLiveNoteError(error: unknown): string {
     if (error.code === 'MEETING_CAPTURE_ENDED') return T.recNoteEnded;
   }
   return T.recNoteFailed;
+}
+
+function mapLiveNoteReplyError(code: string): string {
+  if (code === 'NOTES_TOO_LONG') return T.recNoteTooLong;
+  if (code === 'MEETING_CAPTURE_ENDED') return T.recNoteEnded;
+  if (code === 'QUEUE_FULL') return T.recQueueFull;
+  return T.recNoteFailed;
+}
+
+function isHandledLiveNoteReply(raw: unknown): raw is LiveNoteEnqueueReply {
+  return (
+    typeof raw === 'object' &&
+    raw !== null &&
+    Object.hasOwn(raw, 'handled') &&
+    (raw as { handled?: unknown }).handled === true &&
+    typeof (raw as { ok?: unknown }).ok === 'boolean'
+  );
 }
 
 function renderLiveNoteList(listEl: HTMLElement, entries: readonly LiveNoteSessionEntry[]): void {
@@ -732,7 +761,26 @@ function recordingBanner(
       class: 'rec-note-timestamp',
       'data-frozen': liveNoteDraftSeconds !== null ? 'true' : 'false',
     });
+    const syncBadgeEl = h(
+      'span',
+      {
+        id: 'rec-sync-badge',
+        class: 'rec-sync-badge',
+        role: 'status',
+        'aria-live': 'polite',
+        hidden: liveNotePendingCount === 0,
+      },
+      liveNotePendingCount > 0 ? T.recSyncQueued.replace('{count}', String(liveNotePendingCount)) : '',
+    );
+    const syncQueueBadge = (count: number) => {
+      liveNotePendingCount = Math.max(0, Math.floor(count));
+      syncBadgeEl.hidden = liveNotePendingCount === 0;
+      syncBadgeEl.textContent =
+        liveNotePendingCount > 0 ? T.recSyncQueued.replace('{count}', String(liveNotePendingCount)) : '';
+    };
     const tagButtons = LIVE_NOTE_QUICK_TAGS.map((tag) => {
+      const label = momentTagLabel(tag.id, T);
+      const shortcut = tag.shortcutDigit ? `Alt+${tag.shortcutDigit}` : undefined;
       const btn = h(
         'button',
         {
@@ -740,9 +788,16 @@ function recordingBanner(
           type: 'button',
           class: 'rec-tag-chip rec-moment-pill',
           'aria-pressed': 'false',
+          ...(shortcut
+            ? {
+                'data-shortcut': shortcut,
+                'aria-keyshortcuts': shortcut,
+                title: `${label} (${shortcut})`,
+              }
+            : {}),
           disabled: initialDisabled,
         },
-        T.recMomentTags[tag.id],
+        label,
       ) as HTMLButtonElement;
       return { tag, el: btn };
     });
@@ -852,6 +907,74 @@ function recordingBanner(
       liveNoteBusy = true;
       syncControlsDisabled(true);
       try {
+        const queueReply = await chrome.runtime
+          ?.sendMessage?.({
+            type: 'live-note:enqueue',
+            meetingId: recording.meetingId,
+            elapsedSeconds,
+            isBookmark,
+            ...(isBookmark ? {} : { text: cleanText }),
+          })
+          .catch(() => null);
+        if (opSeq !== liveNoteOpSeq || liveNotesMeetingId !== recording.meetingId) return;
+
+        if (isHandledLiveNoteReply(queueReply)) {
+          syncQueueBadge(queueReply.pendingCount);
+          if (!queueReply.ok) {
+            setStatus(mapLiveNoteReplyError(queueReply.code), true);
+            return;
+          }
+          if (queueReply.status === 'saved') {
+            const loaded = await loadSessionLiveNotes(chrome.storage.session, recording.meetingId).catch(
+              () => [] as LiveNoteSessionEntry[],
+            );
+            const hasEntry = loaded.some(
+              (item) =>
+                item.elapsedSeconds === elapsedSeconds &&
+                item.savedAt === queueReply.savedAt &&
+                item.isBookmark === isBookmark,
+            );
+            const nextEntries = hasEntry
+              ? loaded
+              : await appendSessionLiveNote(chrome.storage.session, recording.meetingId, {
+                  elapsedSeconds,
+                  stamp,
+                  text: isBookmark ? '★' : cleanText,
+                  isBookmark,
+                  savedAt: queueReply.savedAt,
+                });
+            if (opSeq !== liveNoteOpSeq || liveNotesMeetingId !== recording.meetingId) {
+              if (liveNotesMeetingId === null) await clearSessionLiveNotes(chrome.storage.session).catch(() => undefined);
+              return;
+            }
+            liveNotesEntries = nextEntries;
+            renderLiveNoteList(listEl, liveNotesEntries);
+            syncNotesHeader(liveNotesEntries);
+          }
+          if (mode.kind === 'note' || (isMoment && cleanQuickNoteText(noteInput.value) === '')) {
+            liveNoteDraftText = '';
+            liveNoteDraftSeconds = null;
+            noteInput.value = '';
+            syncNoteComposerUi();
+          }
+          const pendingText = String(Math.max(1, queueReply.pendingCount));
+          const statusMsg =
+            queueReply.status === 'queued'
+              ? isMoment
+                ? T.recMomentQueued
+                    .replace('{time}', stamp)
+                    .replace('{tag}', () => momentTagLabel(mode.tagId, T))
+                    .replace('{count}', pendingText)
+                : T.recNoteQueued.replace('{time}', stamp).replace('{count}', pendingText)
+              : isBookmark
+                ? T.recBookmarkSaved.replace('{time}', stamp)
+                : isMoment
+                  ? T.recMomentSaved.replace('{time}', stamp).replace('{tag}', () => momentTagLabel(mode.tagId, T))
+                  : T.recNoteSaved.replace('{time}', stamp);
+          setStatus(statusMsg, false);
+          return;
+        }
+
         const res = await createClient(liveContext.apiAddress, liveContext.token).appendMeetingNote({
           meetingId: recording.meetingId,
           elapsedSeconds,
@@ -882,7 +1005,7 @@ function recordingBanner(
         const statusMsg = isBookmark
           ? T.recBookmarkSaved.replace('{time}', stamp)
           : isMoment
-            ? T.recMomentSaved.replace('{time}', stamp).replace('{tag}', () => T.recMomentTags[mode.tagId])
+            ? T.recMomentSaved.replace('{time}', stamp).replace('{tag}', () => momentTagLabel(mode.tagId, T))
             : T.recNoteSaved.replace('{time}', stamp);
         setStatus(statusMsg, false);
       } catch (error) {
@@ -908,28 +1031,100 @@ function recordingBanner(
       }
     };
 
+    const activateTag = (tagId: LiveNoteQuickTagId) => {
+      if (liveNoteBusy || stopping || pauseBusy) return;
+      if (cleanQuickNoteText(noteInput.value) === '') {
+        void submitAppend({ kind: 'moment', tagId });
+        return;
+      }
+      if (liveNoteDraftSeconds === null) {
+        liveNoteDraftSeconds = elapsedSecondsNow();
+      }
+      const nextValue = formatMomentBookmarkPayload(tagId, lang, noteInput.value);
+      noteInput.value = nextValue;
+      liveNoteDraftText = nextValue;
+      if (cleanQuickNoteText(nextValue) === '') {
+        liveNoteDraftSeconds = null;
+      }
+      syncNoteComposerUi();
+      noteInput.focus();
+      const end = noteInput.value.length;
+      noteInput.setSelectionRange?.(end, end);
+    };
+
     for (const { tag, el } of tagButtons) {
-      el.addEventListener('click', () => {
-        if (liveNoteBusy || stopping || pauseBusy) return;
-        if (cleanQuickNoteText(noteInput.value) === '') {
-          void submitAppend({ kind: 'moment', tagId: tag.id });
-          return;
-        }
-        if (liveNoteDraftSeconds === null) {
-          liveNoteDraftSeconds = elapsedSecondsNow();
-        }
-        const nextValue = formatMomentBookmarkPayload(tag.id, lang, noteInput.value);
-        noteInput.value = nextValue;
-        liveNoteDraftText = nextValue;
-        if (cleanQuickNoteText(nextValue) === '') {
-          liveNoteDraftSeconds = null;
-        }
-        syncNoteComposerUi();
-        noteInput.focus();
-        const end = noteInput.value.length;
-        noteInput.setSelectionRange?.(end, end);
-      });
+      el.addEventListener('click', () => activateTag(tag.id));
     }
+
+    onMount.push(() => {
+      if (liveNoteShortcutCleanup) {
+        liveNoteShortcutCleanup();
+        liveNoteShortcutCleanup = null;
+      }
+      const cleanups: Array<() => void> = [];
+      if (typeof document?.addEventListener === 'function') {
+        const onPopupKeyDown = (ev: KeyboardEvent) => {
+          if (!noteInput.isConnected || liveNoteBusy || stopping || pauseBusy) return;
+          const matched = resolveMomentShortcutTag(ev);
+          if (!matched) return;
+          ev.preventDefault();
+          activateTag(matched.id);
+        };
+        document.addEventListener('keydown', onPopupKeyDown);
+        cleanups.push(() => {
+          document.removeEventListener?.('keydown', onPopupKeyDown);
+        });
+      }
+      const sessionArea = chrome.storage?.session;
+      const syncFromSessionQueue = (raw: unknown): void => {
+        if (!noteInput.isConnected || liveNotesMeetingId !== recording.meetingId) return;
+        const persisted = readPersistedLiveNoteQueue(raw);
+        if (persisted && persisted.meetingId.toLowerCase() === recording.meetingId.toLowerCase()) {
+          syncQueueBadge(persisted.items.length);
+        } else {
+          syncQueueBadge(0);
+        }
+      };
+      if (sessionArea && typeof sessionArea.get === 'function') {
+        void Promise.resolve(sessionArea.get(LIVE_NOTE_QUEUE_SESSION_KEY))
+          .then((bag) => {
+            const raw = bag && typeof bag === 'object' ? (bag as Record<string, unknown>)[LIVE_NOTE_QUEUE_SESSION_KEY] : undefined;
+            if (raw !== undefined) syncFromSessionQueue(raw);
+          })
+          .catch(() => undefined);
+      }
+      const storageOnChanged = chrome.storage?.onChanged;
+      if (storageOnChanged && typeof storageOnChanged.addListener === 'function') {
+        const onSessionChanged = (
+          changes: Record<string, { oldValue?: unknown; newValue?: unknown }>,
+          areaName: string,
+        ) => {
+          if (areaName !== 'session' || !noteInput.isConnected || liveNotesMeetingId !== recording.meetingId) return;
+          if (Object.hasOwn(changes, LIVE_NOTE_QUEUE_SESSION_KEY)) {
+            syncFromSessionQueue(changes[LIVE_NOTE_QUEUE_SESSION_KEY]?.newValue);
+          }
+          if (Object.hasOwn(changes, LIVE_NOTES_SESSION_KEY) && sessionArea) {
+            void loadSessionLiveNotes(sessionArea, recording.meetingId)
+              .then((entries) => {
+                if (!noteInput.isConnected || liveNotesMeetingId !== recording.meetingId) return;
+                liveNotesEntries = entries;
+                renderLiveNoteList(listEl, liveNotesEntries);
+                syncNotesHeader(liveNotesEntries);
+              })
+              .catch(() => undefined);
+          }
+        };
+        storageOnChanged.addListener(onSessionChanged);
+        cleanups.push(() => {
+          storageOnChanged.removeListener?.(onSessionChanged);
+        });
+      }
+      if (cleanups.length > 0) {
+        liveNoteShortcutCleanup = () => {
+          for (const fn of cleanups) fn();
+        };
+      }
+    });
 
     noteInput.addEventListener('input', () => {
       liveNoteDraftText = noteInput.value;
@@ -961,7 +1156,7 @@ function recordingBanner(
           'div',
           { class: 'rec-moment-header' },
           h('span', { class: 'rec-moment-label' }, T.recQuickTagGroupLabel),
-          timestampEl,
+          h('div', { class: 'rec-moment-badges' }, syncBadgeEl, timestampEl),
         ),
         h(
           'div',
@@ -980,13 +1175,17 @@ function recordingBanner(
   updateClock();
   onMount.push(() => {
     activePauseButtonPaused = isPaused;
-    clearTicker();
+    clearInterval(ticker);
+    ticker = undefined;
     if (isPaused) return;
-    const id = setInterval(() => {
-      if (!clock.isConnected) clearInterval(id);
-      else updateClock();
+    ticker = setInterval(() => {
+      if (!clock.isConnected) {
+        clearInterval(ticker);
+        ticker = undefined;
+      } else {
+        updateClock();
+      }
     }, 1000);
-    ticker = id;
   });
   const label =
     scopeMatch === 'same'
@@ -3977,6 +4176,7 @@ async function startRecording(): Promise<void> {
       return;
     }
     let tabUrl: string | undefined;
+    let activeTabId: number | undefined;
     let streamId: string;
     try {
       const [active] = await chrome.tabs.query({ active: true, currentWindow: true });
@@ -3985,6 +4185,7 @@ async function startRecording(): Promise<void> {
         return;
       }
       if (active?.id === undefined) throw new Error('no tab');
+      activeTabId = active.id;
       try {
         tabUrl = typeof active.url === 'string' ? active.url : undefined;
       } catch {
@@ -4049,6 +4250,7 @@ async function startRecording(): Promise<void> {
       visibility: usedVisibility,
       streamId,
       ...(joinUrl ? { joinUrl } : {}),
+      ...(typeof activeTabId === 'number' && Number.isSafeInteger(activeTabId) && activeTabId >= 0 ? { tabId: activeTabId } : {}),
       ...(draft.projectId ? { projectId: draft.projectId } : {}),
       ...(draft.partyId ? { partyId: draft.partyId } : {}),
     })) as StartReply | undefined;

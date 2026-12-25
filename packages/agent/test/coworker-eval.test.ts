@@ -1161,6 +1161,52 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    projectPunchHandoverAdvisor: async () => ({
+      output: {
+        summary:
+          'Bàn giao đang bị chặn: còn 1 lỗi nghiêm trọng đang mở và 1 hạng mục thiếu ảnh nghiệm thu cần quản lý xử lý trước khi ký bàn giao.',
+        highlights: [
+          'PNC-001 là lỗi nghiêm trọng đang mở, quá hạn 5 ngày và thiếu ảnh xác nhận nghiệm thu.',
+          'HO-001 đang chờ ký 9 ngày khi còn 1 lỗi nghiêm trọng mở.',
+        ],
+        handoverChecklistDraft:
+          'Danh mục kiểm tra bàn giao (2026-12-25): xử lý lỗi PNC-001, bổ sung ảnh nghiệm thu và kiểm tra lại biên bản HO-001 trước khi quản lý ký.',
+        proposals: [
+          {
+            kind: 'create_remediation_task',
+            priority: 'high',
+            punchItemId: '01900000-0000-7000-8000-000000000971',
+            handoverId: null,
+            title: 'Khắc phục lỗi nghiêm trọng PNC-001 và bổ sung ảnh nghiệm thu',
+            description:
+              'Xử lý chống thấm khu WC và chụp ảnh sau sửa cho PNC-001 để quản lý nghiệm thu trước bàn giao.',
+            rationale: 'PNC-001 đang mở, quá hạn 5 ngày và thiếu ảnh xác nhận.',
+            location: 'Tầng 2 - WC Master',
+            severity: 'critical',
+            flagCodes: ['OPEN_CRITICAL_SNAGS', 'MISSING_VERIFICATION_PHOTO'],
+          },
+          {
+            kind: 'create_remediation_task',
+            priority: 'high',
+            punchItemId: null,
+            handoverId: '01900000-0000-7000-8000-000000000981',
+            title: 'Rà soát điều kiện bàn giao biên bản HO-001 trước khi ký',
+            description:
+              'Kiểm tra tình trạng đóng lỗi nghiêm trọng trước khi quản lý xác nhận biên bản HO-001.',
+            rationale: 'HO-001 đang ở trạng thái sẵn sàng dù còn 1 lỗi nghiêm trọng mở.',
+            location: '',
+            severity: 'major',
+            flagCodes: ['HANDOVER_READY_WITH_OPEN_CRITICAL'],
+          },
+        ],
+        verifiedFlagCodes: [
+          'OPEN_CRITICAL_SNAGS',
+          'MISSING_VERIFICATION_PHOTO',
+          'HANDOVER_READY_WITH_OPEN_CRITICAL',
+        ],
+      },
+      usage: zeroUsage,
+    }),
     projectImportAssist: async () => ({
       output: {
         summary:

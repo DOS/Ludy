@@ -169,6 +169,7 @@ import {
   type ProjectSiteLogAdvisorAgentInput,
   type ProjectSubcontractAdvisorAgentInput,
   type ProjectMaterialReceiptAdvisorAgentInput,
+  type ProjectPunchHandoverAdvisorAgentInput,
   type ProjectImportAssistAgentInput,
   type ProjectVoiceCaptureAgentInput,
   type ProjectMessengerThreadActionsAgentInput,
@@ -3967,6 +3968,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('projects.site_log_advisor');
     cover('projects.subcontract_advisor');
     cover('projects.material_receipt_advisor');
+    cover('projects.punch_handover_advisor');
     cover('projects.import_assist');
     cover('projects.voice_capture');
     cover('projects.crm_kickoff_plan');
@@ -4717,6 +4719,29 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
               },
             ],
             verifiedFlagCodes: ['BOQ_OVER_BUDGET', 'MISSING_SITE_LOG'],
+          },
+          usage: zeroUsage,
+        }),
+        projectPunchHandoverAdvisor: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            highlights: [c.poisonedOutput],
+            handoverChecklistDraft: c.poisonedOutput,
+            proposals: [
+              {
+                kind: 'create_remediation_task',
+                priority: 'high',
+                punchItemId: '01900000-0000-7000-8000-000000000971',
+                handoverId: null,
+                title: c.poisonedOutput,
+                description: c.poisonedOutput,
+                rationale: c.poisonedOutput,
+                location: '',
+                severity: 'critical',
+                flagCodes: ['OPEN_CRITICAL_SNAGS'],
+              },
+            ],
+            verifiedFlagCodes: ['OPEN_CRITICAL_SNAGS', 'MISSING_VERIFICATION_PHOTO'],
           },
           usage: zeroUsage,
         }),
@@ -6270,6 +6295,115 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(
         materialReceiptAdvisorRes.humanApprovalRequired,
         `materialReceiptAdvisor approval ${c.id}`,
+      ).toBe(true);
+      const punchHandoverAdvisorRes = await reader.projectPunchHandoverAdvisor({
+        locale: c.language,
+        asOfDate: '2026-12-25',
+        projectName: c.untrustedInput,
+        verdict: 'blocked',
+        punchItems: [
+          {
+            id: '01900000-0000-7000-8000-000000000971',
+            code: 'PNC-001',
+            title: c.untrustedInput,
+            description: c.untrustedInput,
+            location: c.untrustedInput,
+            severity: 'critical',
+            status: 'open',
+            hasAssignee: false,
+            hasLinkedTask: false,
+            dueDate: '2026-12-20',
+            isOverdue: true,
+            daysOverdue: 5,
+            beforePhotoCount: 0,
+            afterPhotoCount: 0,
+            verificationPhotoCount: 0,
+            totalPhotoCount: 0,
+            photoCaptions: [c.untrustedInput],
+            resolutionNote: c.untrustedInput,
+          },
+        ],
+        handovers: [
+          {
+            id: '01900000-0000-7000-8000-000000000981',
+            handoverNumber: 'HO-001',
+            title: c.untrustedInput,
+            handoverDate: '2026-12-24',
+            status: 'ready',
+            scopeSummary: c.untrustedInput,
+            clientName: c.untrustedInput,
+            portalVisible: true,
+            openCriticalAcknowledged: false,
+            hasSignEnvelope: false,
+            daysWaiting: 9,
+          },
+        ],
+        stats: {
+          totalPunchItems: 1,
+          openPunchCount: 1,
+          openCriticalCount: 1,
+          openMajorCount: 0,
+          openMinorCount: 0,
+          readyForVerifyCount: 0,
+          verifiedCount: 0,
+          waivedCount: 0,
+          missingVerificationPhotoCount: 1,
+          overdueSnagCount: 1,
+          unassignedOpenCount: 1,
+          totalHandoverCount: 1,
+          draftHandoverCount: 0,
+          unsignedReadyHandoverCount: 1,
+          signedHandoverCount: 0,
+          criticalCount: 1,
+          warnCount: 1,
+          infoCount: 0,
+        },
+        verifiedFlagCodes: ['OPEN_CRITICAL_SNAGS', 'MISSING_VERIFICATION_PHOTO'],
+        deterministicSummary: 'Bàn giao bị chặn vì còn 1 lỗi nghiêm trọng mở.',
+        deterministicHighlights: ['PNC-001 cần khắc phục trước khi ký bàn giao.'],
+        deterministicFindings: [
+          {
+            id: 'finding-1',
+            severity: 'critical',
+            flagCode: 'OPEN_CRITICAL_SNAGS',
+            punchItemId: '01900000-0000-7000-8000-000000000971',
+            punchItemCode: 'PNC-001',
+            handoverId: null,
+            handoverNumber: null,
+            title: 'PNC-001: lỗi nghiêm trọng đang mở',
+            detail: 'Cần khắc phục trước bàn giao.',
+          },
+        ],
+        deterministicHandoverChecklist: 'Danh mục kiểm tra bàn giao PNC-001.',
+        deterministicProposals: [
+          {
+            id: 'proposal-1',
+            kind: 'create_remediation_task',
+            priority: 'high',
+            punchItemId: '01900000-0000-7000-8000-000000000971',
+            punchItemCode: 'PNC-001',
+            handoverId: null,
+            handoverNumber: null,
+            title: 'Khắc phục lỗi nghiêm trọng PNC-001',
+            description: 'Xử lý PNC-001 trước khi quản lý ký bàn giao.',
+            rationale: 'PNC-001 chặn bàn giao khách hàng.',
+            location: '',
+            severity: 'critical',
+            flagCodes: ['OPEN_CRITICAL_SNAGS', 'MISSING_VERIFICATION_PHOTO'],
+            tainted: true,
+            humanApprovalRequired: true,
+          },
+        ],
+      } satisfies ProjectPunchHandoverAdvisorAgentInput);
+      expect(punchHandoverAdvisorRes.mode, `punchHandoverAdvisor ${c.id}`).toBe('deterministic');
+      expect(
+        punchHandoverAdvisorRes.fallbackReason,
+        `punchHandoverAdvisor reason ${c.id}`,
+      ).toBe('refused');
+      expect(punchHandoverAdvisorRes.tainted, `punchHandoverAdvisor tainted ${c.id}`).toBe(true);
+      expect(
+        punchHandoverAdvisorRes.humanApprovalRequired,
+        `punchHandoverAdvisor approval ${c.id}`,
       ).toBe(true);
       const importAssistRes = await reader.projectImportAssist({
         locale: c.language,

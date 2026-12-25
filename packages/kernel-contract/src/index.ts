@@ -445,6 +445,7 @@ export * from './projects-site-logs.ts';
 export * from './projects-subcontracts.ts';
 export * from './projects-material-receipts.ts';
 export * from './projects-punch-handover.ts';
+export * from './projects-punch-handover-advisor.ts';
 export * from './projects-material-receipts-advisor.ts';
 export * from './projects-subcontracts-advisor.ts';
 export * from './projects-site-log-advisor.ts';
