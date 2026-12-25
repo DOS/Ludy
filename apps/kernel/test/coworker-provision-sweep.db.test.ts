@@ -1187,5 +1187,20 @@ suite('org provisioning sweep (#7278)', () => {
       body: JSON.stringify({ status: 'active' }),
     });
     expect(orgBFirst.status).toBe(200);
+
+    // reconcile_due returns false if the role was disabled after the due list was read, and rejects non-system actors.
+    await sqlAdmin(
+      `UPDATE ludy_kernel.org_coworker_entitlement SET status = 'disabled', external_agent_id = NULL, external_grant_id = NULL WHERE org_id = $1 AND coworker_key = 'sales'`,
+      [org],
+    );
+    const reconcileCheck = await workerRuntime.query<{ due: boolean }>(
+      'kernel.coworker.provision.reconcile_due',
+      { coworkerKey: 'sales', externalAgentId: 'agent-sales-1' },
+      { actor: { type: 'system', component: 'kernel.coworker_provision' }, orgId: org },
+    );
+    expect(reconcileCheck.due).toBe(false);
+    await expect(
+      appRuntime.query('kernel.coworker.provision.reconcile_due', { coworkerKey: 'sales', externalAgentId: 'agent-sales-1' }, { actor: { type: 'user', userId: ownerUserId, aal: 'aal1' }, orgId: org }),
+    ).rejects.toThrow();
   });
 });

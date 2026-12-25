@@ -984,6 +984,33 @@ export const coworkerProvisionRemovalDue = defineQuery({
   },
 });
 
+// Re-reads an active grantless row right before reconcile_grant issues a gateway POST (#7289), so a role disabled by an admin after the due list was read never gets re-created.
+export const coworkerProvisionReconcileDue = defineQuery({
+  name: 'kernel.coworker.provision.reconcile_due',
+  input: z.strictObject({
+    coworkerKey: zCoworkerKey.default('gm'),
+    externalAgentId: zBoundedExternalId,
+  }),
+  access: 'system',
+  handler: async (ctx, input): Promise<{ due: boolean }> => {
+    if (ctx.actor.type !== 'system') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ tiến trình hệ thống mới thực hiện được việc này');
+    }
+    const row = await ctx.trx
+      .selectFrom('ludy_kernel.org_coworker_entitlement as e')
+      .innerJoin('ludy_kernel.tenant as t', 't.org_id', 'e.org_id')
+      .select('e.id')
+      .where('e.org_id', '=', ctx.orgId)
+      .where('e.coworker_key', '=', input.coworkerKey)
+      .where('e.status', '=', 'active')
+      .where('e.external_agent_id', '=', input.externalAgentId)
+      .where('e.external_grant_id', 'is', null)
+      .where('t.status', '=', 'active')
+      .executeTakeFirst();
+    return { due: row !== undefined };
+  },
+});
+
 export const coworkerChatCommands = [
   coworkerEntitlementSet,
   coworkerProvisionRecord,
@@ -997,6 +1024,7 @@ export const coworkerChatQueries = [
   coworkerEntitlementList,
   coworkerEntitlementManageCheck,
   coworkerProvisionRemovalDue,
+  coworkerProvisionReconcileDue,
   coworkerThreadList,
   coworkerThreadGet,
   coworkerKillSwitchCheck,

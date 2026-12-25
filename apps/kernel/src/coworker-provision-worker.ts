@@ -178,6 +178,18 @@ export async function sweepCoworkerProvisioning(deps: {
     try {
       if (row.action === 'provision' || row.action === 'reconcile_grant') {
         await waitForGatewayTurn();
+        if (row.action === 'reconcile_grant' && row.external_agent_id) {
+          const stillDue = await deps.runtime.query<{ due: boolean }>(
+            'kernel.coworker.provision.reconcile_due',
+            { coworkerKey: row.coworker_key, externalAgentId: row.external_agent_id },
+            { actor: ACTOR, orgId: row.org_id },
+          );
+          if (!stillDue.due) {
+            if (await clearRetry(deps.workerDb, row.org_id, row.coworker_key)) await noticeStuck(deps.runtime, row.org_id, { state: 'recovered', coworkerKey: row.coworker_key });
+            backoff.stuckLogged.delete(stuckKey);
+            continue;
+          }
+        }
         reserveGatewaySlot(1);
         callingGateway = true;
         const made = await deps.port.provisionOrgDefault({
@@ -187,7 +199,12 @@ export async function sweepCoworkerProvisioning(deps: {
         });
         callingGateway = false;
         if (row.action === 'reconcile_grant' && made.externalGrantId === null) {
-          // Still booting without a grant_id yet: defer without counting a failure so we do not spam the gateway.
+          // If an admin disabled this role while the reconcile POST was in flight, ensure removal_pending = true so any created agent is cleaned up; otherwise defer without blaming the role.
+          await deps.runtime.execute(
+            'kernel.coworker.provision.record',
+            { coworkerKey: row.coworker_key, outcome: 'ambiguous_provision' },
+            { actor: ACTOR, orgId: row.org_id },
+          );
           await recordRetry(deps.workerDb, row.org_id, row.coworker_key, false);
           continue;
         }
