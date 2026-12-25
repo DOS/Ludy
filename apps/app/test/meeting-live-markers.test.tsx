@@ -8,7 +8,7 @@
 // 4. Transient failure retention across subsequent successes + Retry/Dismiss + NOTES_TOO_LONG alert + org/meeting isolation.
 // 5. Post-meeting MeetingNotes categorized marker strip filter + 1-click onSeek(seconds) while preserving existing timestamps block.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, type ReactNode } from 'react';
+import { act, cloneElement, type ReactElement, type ReactNode } from 'react';
 import { IntlProvider } from 'use-intl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { NotesAppended } from '@ludy/kernel-contract';
@@ -52,8 +52,75 @@ const state = vi.hoisted(() => ({
   notesBodyByMeeting: {} as Record<string, { body: string; updatedAt: string | null }>,
   appendCalls: [] as Array<{ meetingId: string; elapsedSeconds: number; text?: string | undefined }>,
   appendHandler: null as null | ((input: { meetingId: string; elapsedSeconds: number; text?: string | undefined }) => Promise<NotesAppended>),
+  saveCalls: [] as Array<{ meetingId: string; body: string; basedOn?: string | null | undefined }>,
+  enforceBasedOn: false,
+  staleRejections: 0,
+  opLog: [] as string[],
+  stampSeq: 0,
   recorderListeners: new Set<() => void>(),
 }));
+
+vi.mock('@tanstack/react-router', async () => {
+  const { createElement: h } = await import('react');
+  return {
+    useParams: () => ({ slug: state.slug ?? 'org-a' }),
+    useSearch: () => ({}),
+    useNavigate: () => vi.fn(),
+    Link: ({
+      children,
+      to,
+      params,
+      ...rest
+    }: {
+      children?: unknown;
+      to?: string;
+      params?: Record<string, string>;
+    }) => {
+      let href = to ?? '';
+      if (params) {
+        for (const [k, v] of Object.entries(params)) href = href.replace(`$${k}`, v);
+      }
+      return h('a', { href, ...(rest as object) }, children as never);
+    },
+  };
+});
+
+vi.mock('../src/lib/auth.ts', () => ({
+  getConfig: () => ({ modules: ['kernel', 'meetings'], aiEnabled: false }),
+}));
+
+vi.mock('../src/components/confirm-dialog.tsx', () => ({
+  ConfirmDialog: ({
+    render,
+    children,
+    onConfirm,
+  }: {
+    render?: ReactElement<{ children?: ReactNode }>;
+    children?: ReactNode;
+    onConfirm: () => void;
+  }) => (
+    <span>
+      {render ? cloneElement(render, {}, children) : null}
+      <button type="button" data-testid="mock-confirm-accept" onClick={onConfirm}>
+        confirm
+      </button>
+    </span>
+  ),
+}));
+
+vi.mock('@ludy/meeting-recorder', async (importOriginal) => {
+  const original = await importOriginal<typeof import('@ludy/meeting-recorder')>();
+  return {
+    ...original,
+    createIndexedDbChunkStore: () => ({
+      put: async () => undefined,
+      append: async () => undefined,
+      list: async () => [],
+      chunks: async () => [],
+      remove: async () => undefined,
+    }),
+  };
+});
 
 vi.mock('../src/lib/recording-controller.ts', () => {
   let cached = {
@@ -89,6 +156,12 @@ vi.mock('../src/lib/recording-controller.ts', () => {
       };
     },
     recorderElapsedMs: () => state.elapsedMs,
+    isOwnRecording: () => true,
+    clearRecorderError: vi.fn(),
+    startRecording: vi.fn(),
+    pauseOrResume: vi.fn(),
+    stop: vi.fn(),
+    uploadRecording: vi.fn(),
   };
 });
 
@@ -118,6 +191,15 @@ vi.mock('../src/lib/api.ts', async () => {
                 if (route === 'meetings.results.summaryStatus') {
                   return { meetingId, enabled: false, reason: 'off' };
                 }
+                if (route === 'meetingPlatform.recordings' || route === 'meetings.list') return [];
+                if (route === 'meetings.consentPolicy.get') return { policy: 'standard' };
+                if (route === 'me.get') return { userId: 'u1' };
+                if (route === 'org.get') {
+                  return { id: 'o1', name: 'Org', slug: state.slug ?? 'org-a', role: 'owner', permissions: [], members: [] };
+                }
+                if (route === 'meetings.series.openItems') return { inSeries: false, previous: null, items: [] };
+                if (route === 'ai.meter') return { aiOn: false, state: 'ok', resetAt: null, percent: null };
+                if (route === 'meetings.agenda.list') return { enabled: true, events: [] };
                 return {};
               },
             };
@@ -134,15 +216,37 @@ vi.mock('../src/lib/api.ts', async () => {
               const entry = state.notesBodyByMeeting[meetingId] ?? { body: '', updatedAt: null };
               return { meetingId, body: entry.body, updatedAt: entry.updatedAt };
             }
+            if (route === 'meetings.results.notesSave') {
+              const payload = input as { meetingId: string; body: string; basedOn?: string | null | undefined };
+              state.saveCalls.push(payload);
+              state.opLog.push('notesSave');
+              const current = state.notesBodyByMeeting[payload.meetingId] ?? { body: '', updatedAt: null };
+              if (state.enforceBasedOn && (payload.basedOn ?? null) !== (current.updatedAt ?? null)) {
+                state.staleRejections += 1;
+                throw Object.assign(new Error('NOTES_STALE'), { code: 'NOTES_STALE' });
+              }
+              state.stampSeq += 1;
+              const updatedAt =
+                payload.body.trim() !== ''
+                  ? `2026-12-25T10:20:${String(state.stampSeq).padStart(2, '0')}.000Z`
+                  : null;
+              state.notesBodyByMeeting[payload.meetingId] = {
+                body: payload.body.trim(),
+                updatedAt,
+              };
+              return { meetingId: payload.meetingId, saved: payload.body.trim() !== '', updatedAt };
+            }
             if (route === 'meetings.notesAppend') {
               const payload = input as { meetingId: string; elapsedSeconds: number; text?: string | undefined };
               state.appendCalls.push(payload);
+              state.opLog.push('notesAppend');
+              state.stampSeq += 1;
               const result = state.appendHandler
                 ? await state.appendHandler(payload)
                 : {
                     meetingId: payload.meetingId,
                     saved: true as const,
-                    updatedAt: `2026-12-25T10:00:${String(state.appendCalls.length).padStart(2, '0')}.000Z`,
+                    updatedAt: `2026-12-25T10:20:${String(state.stampSeq).padStart(2, '0')}.000Z`,
                   };
               // Mirror server persistence in ludy_meetings.meeting_note so authoritative notesGet refresh returns latest body+stamp.
               const prev = state.notesBodyByMeeting[payload.meetingId]?.body ?? '';
@@ -164,6 +268,9 @@ vi.mock('../src/lib/api.ts', async () => {
     orpc: makeApi([]),
     queryClient: state.queryClient,
     errorMessage: (error: unknown) => describeError(error, translator(), activeLocale()),
+    uploadMeetingMedia: vi.fn(),
+    sendLiveChunk: vi.fn(),
+    assembleLivePieces: vi.fn(),
   };
 });
 
@@ -177,6 +284,7 @@ await bootstrapDom.teardownScopedDom();
 const { MeetingLiveAudioWatchdog } = await import('../src/components/meeting-recording-health.tsx');
 const { resetLiveMarkerSessionsForTests } = await import('../src/components/meeting-live-markers.tsx');
 const { MeetingNotes } = await import('../src/components/meeting-notes.tsx');
+const { MeetingRecordPage } = await import('../src/routes/meeting-record.tsx');
 
 const valueSetter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')!.set!;
 
@@ -281,6 +389,11 @@ describe('MeetingLiveMarkersBar & MeetingNotesMarkerStrip (#12745)', () => {
     state.notesBodyByMeeting = {};
     state.appendCalls = [];
     state.appendHandler = null;
+    state.saveCalls = [];
+    state.enforceBasedOn = false;
+    state.staleRejections = 0;
+    state.opLog = [];
+    state.stampSeq = 0;
     state.recorderListeners.clear();
     setActiveLocale('vi');
   });
@@ -726,5 +839,74 @@ describe('MeetingLiveMarkersBar & MeetingNotesMarkerStrip (#12745)', () => {
 
     // Vy-only & AI-off check: zero coworker chat buttons.
     expect(container.textContent).not.toMatch(/Hỏi\s+(?:Ly|Uy|Dy|My|Ty|Vy)/i);
+  });
+
+  it('on MeetingRecordPage, serializes dirty LiveScratchpad draft + Alt+1 and concurrent typing during append with zero NOTES_STALE under strict basedOn enforcement', async () => {
+    state.phase = 'recording';
+    state.meetingId = MEETING_A;
+    state.enforceBasedOn = true;
+    state.notesBodyByMeeting[MEETING_A] = {
+      body: 'Dòng mở đầu',
+      updatedAt: '2026-12-25T10:00:00.000Z',
+    };
+
+    const { container } = await mountWithProviders(<MeetingRecordPage />, 'vi');
+
+    const textarea = container.querySelector('[data-testid="scratchpad-textarea"]');
+    expect(textarea).not.toBeNull();
+    expect(container.querySelector('[data-testid="live-markers-bar"]')).not.toBeNull();
+
+    // 1. User types in LiveScratchpad (dirty draft inside 1.5s debounce) and immediately presses Alt+1.
+    await act(async () => {
+      typeInput(textarea!, 'Dòng mở đầu\nKhách đồng ý gói 12 tháng');
+    });
+    await act(async () => {
+      expect(fireWindowKeydown({ altKey: true, key: '1', code: 'Digit1' }).prevented).toBe(true);
+    });
+    await flushAsync(16);
+
+    // LiveScratchpad flushed BEFORE notesAppend -> zero NOTES_STALE, both typed text and marker preserved!
+    expect(state.staleRejections).toBe(0);
+    expect(state.opLog.slice(0, 2)).toEqual(['notesSave', 'notesAppend']);
+    expect(container.querySelector('[data-testid="scratchpad-reload-latest"]')).toBeNull();
+    expect(textarea!.value).toContain('Khách đồng ý gói 12 tháng');
+    expect(textarea!.value).toContain('[01:05] [Quyết định]');
+    expect(state.notesBodyByMeeting[MEETING_A]?.body).toBe(
+      'Dòng mở đầu\nKhách đồng ý gói 12 tháng\n[01:05] [Quyết định]',
+    );
+
+    // 2. Concurrent typing + blur while a second marker append (Alt+2) is in flight -> autosave waits, draft rebases cleanly!
+    const d2 = createDeferred<NotesAppended>();
+    state.appendHandler = async () => d2.promise;
+    const savesBeforeSecond = state.saveCalls.length;
+
+    await act(async () => {
+      expect(fireWindowKeydown({ altKey: true, key: '2', code: 'Digit2' }).prevented).toBe(true);
+    });
+    await flushAsync();
+    expect(state.appendCalls).toHaveLength(2);
+
+    // Type additional text and blur textarea while Alt+2 append is still in flight.
+    await act(async () => {
+      typeInput(textarea!, `${textarea!.value}\nGửi hợp đồng trước thứ 6`);
+    });
+    await act(async () => {
+      textarea!.dispatchEvent({ type: 'blur', bubbles: true, cancelable: true });
+    });
+    await flushAsync();
+
+    // Deferred autosave must NOT overlap with in-flight notesAppend.
+    expect(state.saveCalls).toHaveLength(savesBeforeSecond);
+
+    d2.resolve({ meetingId: MEETING_A, saved: true, updatedAt: '2026-12-25T10:25:00.000Z' });
+    await flushAsync(16);
+
+    // After append completes: draft rebased to 10:25:00.000Z, deferred save succeeded with ZERO NOTES_STALE,
+    // and both the newly typed line and the second marker are persisted!
+    expect(state.staleRejections).toBe(0);
+    expect(container.querySelector('[data-testid="scratchpad-reload-latest"]')).toBeNull();
+    expect(state.saveCalls.length).toBeGreaterThan(savesBeforeSecond);
+    expect(state.notesBodyByMeeting[MEETING_A]?.body).toContain('Gửi hợp đồng trước thứ 6');
+    expect(state.notesBodyByMeeting[MEETING_A]?.body).toContain('[01:05] [Giá/Chốt]');
   });
 });

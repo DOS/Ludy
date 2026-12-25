@@ -651,6 +651,9 @@ export const EMPTY_LIVE_MARKER_SESSION_SNAPSHOT: LiveMarkerSessionSnapshot = Obj
 
 interface LiveMarkerSessionManagerOptions {
   readonly isScopeValid: (scope: { readonly slug: string; readonly meetingId: string; readonly cacheEpoch: number }) => boolean;
+  readonly beforeAppend?: (
+    job: LiveMarkerAppendJob,
+  ) => Promise<{ readonly previousUpdatedAt?: string | null | undefined; readonly release: () => void }>;
   readonly runAppend: (job: LiveMarkerAppendJob) => Promise<NotesAppended>;
   readonly checkAlreadyPersisted?: (
     job: LiveMarkerAppendJob,
@@ -798,7 +801,15 @@ export function createLiveMarkerSessionManager(
         entry.inFlight = true;
         updateSnapshot(entry);
         const line = formatLiveMarkerNoteLine(job.elapsedSeconds, job.appendText);
+        let guard: { readonly previousUpdatedAt?: string | null | undefined; readonly release: () => void } | null = null;
         try {
+          if (options.beforeAppend) {
+            guard = await options.beforeAppend(job);
+            if (sessions.get(entry.scopeKey) !== entry || !options.isScopeValid(entry)) {
+              if (sessions.get(entry.scopeKey) === entry) dropEntry(entry);
+              return;
+            }
+          }
           let resolvedUpdatedAt: string | null = null;
           if (
             item.isRetry &&
@@ -833,11 +844,15 @@ export function createLiveMarkerSessionManager(
           if (entry.failedJobs.length === 0) {
             options.onScopeRecovered?.(entry.scopeKey);
           }
-          options.onAppended?.({
+          const detail: MeetingLiveMarkerAppendedDetail = {
             meetingId: job.meetingId,
             line,
             updatedAt: resolvedUpdatedAt,
-          });
+            ...(guard !== null && Object.hasOwn(guard, 'previousUpdatedAt') && guard.previousUpdatedAt !== undefined
+              ? { previousUpdatedAt: guard.previousUpdatedAt }
+              : {}),
+          };
+          options.onAppended?.(detail);
         } catch (error) {
           entry.inFlight = false;
           if (sessions.get(entry.scopeKey) !== entry || !options.isScopeValid(entry)) {
@@ -858,6 +873,8 @@ export function createLiveMarkerSessionManager(
               locale: job.locale ?? 'vi',
             });
           }
+        } finally {
+          guard?.release();
         }
       }
     } finally {
@@ -977,11 +994,60 @@ export interface MeetingLiveMarkerAppendedDetail {
   readonly meetingId: string;
   readonly line: string;
   readonly updatedAt: string;
+  readonly previousUpdatedAt?: string | null | undefined;
+}
+
+interface LiveScratchpadCoordinator {
+  readonly flushBeforeMarkerAppend: () => Promise<{
+    readonly ok: boolean;
+    readonly serverUpdatedAt?: string | null | undefined;
+  }>;
+  readonly setMarkerAppendInFlight: (inFlight: boolean) => void;
+}
+
+const scratchpadCoordinators = new Map<string, LiveScratchpadCoordinator>();
+
+/** Registers an active `LiveScratchpad` instance so marker appends serialize with `notesSave` and never cause `NOTES_STALE`. */
+export function registerLiveScratchpadCoordinator(
+  meetingId: string,
+  coordinator: LiveScratchpadCoordinator,
+): () => void {
+  scratchpadCoordinators.set(meetingId, coordinator);
+  return () => {
+    if (scratchpadCoordinators.get(meetingId) === coordinator) {
+      scratchpadCoordinators.delete(meetingId);
+    }
+  };
+}
+
+export function getLiveScratchpadCoordinator(meetingId: string): LiveScratchpadCoordinator | undefined {
+  return scratchpadCoordinators.get(meetingId);
+}
+
+/**
+ * Rebases an open `LiveScratchpad` draft after a persisted marker append ONLY when the draft was based
+ * on the exact server version immediately before the append, preventing silent overwrites of edits from another tab.
+ */
+export function applyAppendedMarkerToDraft(
+  draft: { readonly text: string; readonly basedOn: string | null } | null,
+  detail: MeetingLiveMarkerAppendedDetail,
+): { text: string; basedOn: string | null } | null {
+  if (draft === null) return null;
+  if (!Object.hasOwn(detail, 'previousUpdatedAt') || detail.previousUpdatedAt === undefined) {
+    return { text: draft.text, basedOn: draft.basedOn };
+  }
+  if (draft.basedOn !== detail.previousUpdatedAt) {
+    return { text: draft.text, basedOn: draft.basedOn };
+  }
+  const trimmed = draft.text.trimEnd();
+  const alreadyPresent = trimmed === detail.line || trimmed.endsWith(`\n${detail.line}`);
+  const nextText = alreadyPresent ? draft.text : appendLineToNotesBody(trimmed, detail.line);
+  return { text: nextText, basedOn: detail.updatedAt };
 }
 
 /**
  * Dispatches the cross-slice `ludy:meeting-live-marker-appended` event contract after a marker persists,
- * enabling companion recording surfaces (such as the parallel 4H-2 `LiveScratchpad` listener) to synchronize.
+ * enabling companion recording surfaces (`LiveScratchpad` and parallel 4H-2 extensions) to synchronize cleanly.
  */
 export function dispatchMeetingLiveMarkerAppended(detail: MeetingLiveMarkerAppendedDetail): void {
   if (typeof window === 'undefined' || typeof window.dispatchEvent !== 'function' || typeof CustomEvent !== 'function') {

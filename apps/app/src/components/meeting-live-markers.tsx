@@ -27,6 +27,7 @@ import {
   formatLiveMarkerAppendText,
   formatMarkerClock,
   getLiveMarkerDefinition,
+  getLiveScratchpadCoordinator,
   getParsedMarkerCategoryLabel,
   hasLiveMarkerErrorCode,
   liveMarkerToneClass,
@@ -71,6 +72,23 @@ function isBackgroundMarkerScopeValid(scope: {
 
 const liveMarkerSessionManager = createLiveMarkerSessionManager({
   isScopeValid: isBackgroundMarkerScopeValid,
+  beforeAppend: async (job) => {
+    const coordinator = getLiveScratchpadCoordinator(job.meetingId);
+    if (!coordinator) {
+      return { release: () => undefined };
+    }
+    const flushed = await coordinator.flushBeforeMarkerAppend();
+    coordinator.setMarkerAppendInFlight(true);
+    let released = false;
+    return {
+      ...(flushed.ok ? { previousUpdatedAt: flushed.serverUpdatedAt ?? null } : {}),
+      release: () => {
+        if (released) return;
+        released = true;
+        coordinator.setMarkerAppendInFlight(false);
+      },
+    };
+  },
   runAppend: (job) =>
     orpc.meetings.notesAppend.call({
       meetingId: job.meetingId,

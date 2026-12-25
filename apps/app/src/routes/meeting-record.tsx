@@ -51,6 +51,13 @@ import { errorMessage, orpc, queryClient, uploadMeetingMedia } from '../lib/api.
 import { formatTime } from '../lib/format.ts';
 import { isImeComposing } from '../lib/ime.ts';
 import {
+  MEETING_LIVE_MARKER_APPENDED_EVENT,
+  appendLineToNotesBody,
+  applyAppendedMarkerToDraft,
+  registerLiveScratchpadCoordinator,
+  type MeetingLiveMarkerAppendedDetail,
+} from '../lib/meeting-live-markers.ts';
+import {
   formatQuickMeetingTitle,
   MAX_UPCOMING_QUICK_PICK,
   QUICK_TITLE_MAX_CHARS,
@@ -243,6 +250,8 @@ function LiveScratchpad({
   const inFlightPromiseRef = useRef<{ body: string; promise: Promise<{ updatedAt: string | null } | null> } | null>(null);
   const mountedRef = useRef(true);
   const queuedSaveRef = useRef(false);
+  const markerAppendInFlightRef = useRef(false);
+  const markerAppendIdleRef = useRef<{ promise: Promise<void>; resolve: () => void } | null>(null);
 
   useEffect(() => {
     copySeqRef.current += 1;
@@ -316,8 +325,9 @@ function LiveScratchpad({
   });
 
   const stale = (save.error as { code?: string } | null)?.code === 'NOTES_STALE';
-  const latestRef = useRef({ text, basedOn, dirty, stale, isPending: save.isPending });
-  latestRef.current = { text, basedOn, dirty, stale, isPending: save.isPending };
+  const notesReady = !notes.isPending && !notes.error && notes.data !== undefined;
+  const latestRef = useRef({ text, basedOn, dirty, stale, isPending: save.isPending, notesReady });
+  latestRef.current = { text, basedOn, dirty, stale, isPending: save.isPending, notesReady };
 
   const clearDebounce = () => {
     if (debounceRef.current !== null) {
@@ -330,7 +340,7 @@ function LiveScratchpad({
     clearDebounce();
     const cur = latestRef.current;
     if (!cur.dirty || cur.stale) return;
-    if (inFlightPromiseRef.current !== null || cur.isPending) {
+    if (markerAppendInFlightRef.current || inFlightPromiseRef.current !== null || cur.isPending) {
       queuedSaveRef.current = true;
       return;
     }
@@ -367,12 +377,17 @@ function LiveScratchpad({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [text, dirty, stale]);
 
-  // Expose an awaitable serialized flush called before Live Ask Vy (so brand-new bookmarks/notes are persisted first)
+  // Expose an awaitable serialized flush called before Live Ask Vy, before live moment marker appends (#12745),
   // and on Stop/unmount. Shares `inFlightPromiseRef` with autosave so two `notesSave` calls never overlap or trigger false NOTES_STALE.
   useEffect(() => {
-    const flush = async (): Promise<boolean> => {
+    const flushInternal = async (
+      skipMarkerWait: boolean,
+    ): Promise<{ readonly ok: boolean; readonly serverUpdatedAt?: string | null | undefined }> => {
       clearDebounce();
-      if (latestRef.current.stale) return false;
+      if (!skipMarkerWait && markerAppendIdleRef.current !== null) {
+        await markerAppendIdleRef.current.promise;
+      }
+      if (latestRef.current.stale) return { ok: false };
       let latestStamp: string | null | undefined;
       while (inFlightPromiseRef.current !== null) {
         const pending = inFlightPromiseRef.current;
@@ -381,16 +396,20 @@ function LiveScratchpad({
           latestStamp = settled.updatedAt;
           if (latestRef.current.text.trim() === pending.body) {
             queuedSaveRef.current = false;
-            return true;
+            return { ok: true, serverUpdatedAt: latestStamp };
           }
         } else if (latestRef.current.stale) {
-          return false;
+          return { ok: false };
         }
       }
       clearDebounce();
       const cur = latestRef.current;
-      if (cur.stale) return false;
-      if (!cur.dirty) return true;
+      if (cur.stale) return { ok: false };
+      if (!cur.dirty) {
+        return cur.notesReady
+          ? { ok: true, serverUpdatedAt: latestStamp !== undefined ? latestStamp : cur.basedOn }
+          : { ok: false };
+      }
 
       // Take over any queued autosave so an earlier save's onSettled does not send a duplicate request with an outdated stamp.
       queuedSaveRef.current = false;
@@ -420,8 +439,8 @@ function LiveScratchpad({
           orpc.meetings.results.notesGet.queryKey({ input: { meetingId } }),
           { meetingId, body: done.saved ? bodyToSave : '', updatedAt: done.updatedAt },
         );
-        // Still on screen (Stop or Live Ask flushed while the scratchpad stays up): the draft now builds on the stamp just saved,
-        // or is cleared when unchanged, so the next save does not hit a false NOTES_STALE.
+        // Still on screen (Stop, Live Ask, or marker append flushed while the scratchpad stays up): the draft now builds on the
+        // stamp just saved, or is cleared when unchanged, so the next save does not hit a false NOTES_STALE.
         if (mountedRef.current) {
           setDraft((d) => {
             if (d === null) return null;
@@ -431,19 +450,82 @@ function LiveScratchpad({
         }
         void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.notesGet.key() });
         void queryClient.invalidateQueries({ queryKey: orpc.meetings.notesMinutes.status.key() });
-        return true;
+        return { ok: true, serverUpdatedAt: done.updatedAt };
       } catch {
-        return false;
+        return { ok: false };
       } finally {
         clearEntry();
-        if (mountedRef.current && queuedSaveRef.current) {
+        if (mountedRef.current && queuedSaveRef.current && !markerAppendInFlightRef.current) {
           queuedSaveRef.current = false;
           setFlushTick((n) => n + 1);
         }
       }
     };
+
+    const flush = async (): Promise<boolean> => (await flushInternal(false)).ok;
     flushRef.current = flush;
+
+    const unregisterCoordinator = registerLiveScratchpadCoordinator(meetingId, {
+      flushBeforeMarkerAppend: () => flushInternal(true),
+      setMarkerAppendInFlight: (inFlight) => {
+        markerAppendInFlightRef.current = inFlight;
+        if (inFlight) {
+          if (markerAppendIdleRef.current === null) {
+            let resolveIdle!: () => void;
+            const promise = new Promise<void>((res) => {
+              resolveIdle = res;
+            });
+            markerAppendIdleRef.current = { promise, resolve: resolveIdle };
+          }
+        } else {
+          const idle = markerAppendIdleRef.current;
+          markerAppendIdleRef.current = null;
+          idle?.resolve();
+          if (mountedRef.current && queuedSaveRef.current) {
+            queuedSaveRef.current = false;
+            setFlushTick((n) => n + 1);
+          }
+        }
+      },
+    });
+
+    const onMarkerAppended = (event: Event) => {
+      const detail = (event as CustomEvent<MeetingLiveMarkerAppendedDetail>).detail;
+      if (!detail || detail.meetingId !== meetingId) return;
+      if (Object.hasOwn(detail, 'previousUpdatedAt') && detail.previousUpdatedAt !== undefined) {
+        const key = orpc.meetings.results.notesGet.queryKey({ input: { meetingId } });
+        queryClient.setQueryData<{ meetingId: string; body: string; updatedAt: string | null }>(key, (prev) => {
+          if (!prev || prev.updatedAt !== detail.previousUpdatedAt) return prev;
+          const trimmed = prev.body.trimEnd();
+          const alreadyPresent = trimmed === detail.line || trimmed.endsWith(`\n${detail.line}`);
+          return {
+            meetingId,
+            body: alreadyPresent ? prev.body : appendLineToNotesBody(trimmed, detail.line),
+            updatedAt: detail.updatedAt,
+          };
+        });
+      }
+      if (mountedRef.current) {
+        setDraft((prev) => applyAppendedMarkerToDraft(prev, detail));
+      }
+    };
+    const hasWindowEvents =
+      typeof window !== 'undefined' &&
+      typeof window.addEventListener === 'function' &&
+      typeof window.removeEventListener === 'function';
+    if (hasWindowEvents) {
+      window.addEventListener(MEETING_LIVE_MARKER_APPENDED_EVENT, onMarkerAppended);
+    }
+
     return () => {
+      unregisterCoordinator();
+      if (hasWindowEvents) {
+        window.removeEventListener(MEETING_LIVE_MARKER_APPENDED_EVENT, onMarkerAppended);
+      }
+      markerAppendInFlightRef.current = false;
+      const idle = markerAppendIdleRef.current;
+      markerAppendIdleRef.current = null;
+      idle?.resolve();
       void flush();
       flushRef.current = null;
     };

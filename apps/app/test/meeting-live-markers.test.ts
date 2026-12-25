@@ -11,6 +11,7 @@ import {
   LIVE_MARKER_ELAPSED_MAX_SECONDS,
   LIVE_MARKER_IDS,
   appendLineToNotesBody,
+  applyAppendedMarkerToDraft,
   boundTextToMaxUtf16AstralSafe,
   buildLiveMarkerScopeKey,
   clampMarkerElapsedSeconds,
@@ -418,5 +419,53 @@ describe('createLiveMarkerSessionManager & error code helper (#12745)', () => {
     expect(manager.getSnapshot(scopeKey).sessionAppends).toEqual([
       { line: '[01:05] [Quyết định] Chốt', updatedAt: '2026-12-25T10:05:00.000Z' },
     ]);
+  });
+
+  it('rebases LiveScratchpad draft on marker append ONLY when previousUpdatedAt matches draft.basedOn (never overwrites another tab)', () => {
+    expect(
+      applyAppendedMarkerToDraft(
+        { text: 'Ghi chú đang gõ', basedOn: '2026-12-25T10:00:00.000Z' },
+        {
+          meetingId: 'm-1',
+          line: '[01:05] [Quyết định]',
+          updatedAt: '2026-12-25T10:01:05.000Z',
+          previousUpdatedAt: '2026-12-25T10:00:00.000Z',
+        },
+      ),
+    ).toEqual({
+      text: 'Ghi chú đang gõ\n[01:05] [Quyết định]',
+      basedOn: '2026-12-25T10:01:05.000Z',
+    });
+
+    // Mismatched basedOn (another tab edited concurrently) -> keeps original basedOn and text untouched.
+    expect(
+      applyAppendedMarkerToDraft(
+        { text: 'Bản nháp cũ', basedOn: '2026-12-25T09:50:00.000Z' },
+        {
+          meetingId: 'm-1',
+          line: '[01:05] [Quyết định]',
+          updatedAt: '2026-12-25T10:01:05.000Z',
+          previousUpdatedAt: '2026-12-25T10:00:00.000Z',
+        },
+      ),
+    ).toEqual({
+      text: 'Bản nháp cũ',
+      basedOn: '2026-12-25T09:50:00.000Z',
+    });
+
+    // Missing previousUpdatedAt (unknown server version) -> refuses to rebase blindly.
+    expect(
+      applyAppendedMarkerToDraft(
+        { text: 'Bản nháp', basedOn: null },
+        {
+          meetingId: 'm-1',
+          line: '[01:05] [Quyết định]',
+          updatedAt: '2026-12-25T10:01:05.000Z',
+        },
+      ),
+    ).toEqual({
+      text: 'Bản nháp',
+      basedOn: null,
+    });
   });
 });
