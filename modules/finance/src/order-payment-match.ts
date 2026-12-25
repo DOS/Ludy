@@ -470,7 +470,7 @@ export const financeOrderVietQrInfo = defineQuery({
         }
       : null;
 
-    if (input.currency !== 'VND' || !input.paymentCode || input.paymentStatus !== 'unpaid' || hasPartialCollection) {
+    if (input.currency !== 'VND' || (!input.paymentCode && !input.hasMilestones) || input.paymentStatus !== 'unpaid' || hasPartialCollection) {
       return { bankCandidates: [], paymentCollection, hasPartialCollection };
     }
 

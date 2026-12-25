@@ -832,7 +832,10 @@ export function SalesOrdersPage() {
                       )}
                       {order.milestoneSummary && (
                         <Badge variant="secondary" data-testid="order-workspace-milestone-progress">
-                          {order.milestoneSummary.paidCount}/{order.milestoneSummary.count} {t('orders.milestones.trancheCount', { count: String(order.milestoneSummary.count) })}
+                          {t('orders.milestones.progressShort', {
+                            paid: String(order.milestoneSummary.paidCount),
+                            count: String(order.milestoneSummary.count),
+                          })}
                         </Badge>
                       )}
                       {order.milestoneSummary?.depositPending && order.status === 'confirmed' && (

@@ -85,10 +85,10 @@ export async function draftOrderPaymentReminderForOrder(
     hasVietQr: source.hasVietQr,
     sellerName: source.sellerName,
     publicUrl,
-    milestonePosition: source.milestonePosition,
-    milestoneCount: source.milestoneCount,
-    milestoneLabel: source.milestoneLabel,
-    milestoneDueDate: source.milestoneDueDate,
+    milestonePosition: source.milestonePosition ?? null,
+    milestoneCount: source.milestoneCount ?? null,
+    milestoneLabel: source.milestoneLabel ?? null,
+    milestoneDueDate: source.milestoneDueDate ?? null,
   };
   const fallback = (state: OrderPaymentReminderAiState): OrderPaymentReminderDraft => ({
     ai: state,
@@ -98,9 +98,9 @@ export async function draftOrderPaymentReminderForOrder(
     total: source.total,
     currency: source.currency,
     paymentCode: source.paymentCode,
-    milestonePosition: source.milestonePosition,
-    milestoneLabel: source.milestoneLabel,
-    milestoneDueDate: source.milestoneDueDate,
+    milestonePosition: source.milestonePosition ?? null,
+    milestoneLabel: source.milestoneLabel ?? null,
+    milestoneDueDate: source.milestoneDueDate ?? null,
   });
 
   const ask = ai.reader?.orderPaymentReminderWords;
@@ -114,7 +114,7 @@ export async function draftOrderPaymentReminderForOrder(
         paymentStatus: source.paymentStatus,
         hasPublicUrl: publicUrl !== null,
         hasVietQr: source.hasVietQr,
-        isMilestone: source.milestonePosition !== null,
+        isMilestone: source.milestonePosition != null,
       },
       [source.sellerName],
     );

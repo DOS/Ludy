@@ -40,7 +40,7 @@ import {
 } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { money } from '@ludy/l10n-vn';
-import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
+import { DomainError, defineCommand, defineQuery, requireMcpGrant, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { loadQuote } from './quotes.ts';
 import { evaluateAndIssueReferralRewardInTrx } from './referrals.ts';
 import { loadOrder, orderNotFound } from './sales-orders.ts';
@@ -1114,9 +1114,7 @@ export const crmMcpOrderMilestones = defineQuery({
   access: MANAGERS,
   mcp: { scope: 'ludy.read' },
   handler: async (ctx, input): Promise<McpOrderMilestonesResult> => {
-    if (ctx.actor.type !== 'user' || ctx.actor.mcp?.kind === 'member') {
-      throw new DomainError('FORBIDDEN', 403, 'Chỉ khách MCP của công ty hoặc chủ sở hữu, quản trị viên mới dùng được truy vấn này');
-    }
+    requireMcpGrant(ctx, { companyOnly: true, scope: 'ludy.read' });
     const order = await ctx.trx
       .selectFrom('ludy_crm.sales_order')
       .select(['id', 'number', 'currency', 'total'])
@@ -1157,9 +1155,7 @@ export const crmWakeOrderMilestones = defineQuery({
   access: MANAGERS,
   mcp: { scope: 'ludy.read' },
   handler: async (ctx, input): Promise<EngageWakeOrderMilestones> => {
-    if (ctx.actor.type !== 'user' || ctx.actor.mcp?.kind === 'member') {
-      throw new DomainError('FORBIDDEN', 403, 'Chỉ khách MCP của công ty hoặc chủ sở hữu, quản trị viên mới dùng được truy vấn này');
-    }
+    requireMcpGrant(ctx, { companyOnly: true, scope: 'ludy.read' });
     const now = new Date();
     const todayVn = vietnamToday(now);
     const dueSoonLimit = addIsoDays(todayVn, DUE_SOON_WINDOW_DAYS);
@@ -1184,6 +1180,9 @@ export const crmWakeOrderMilestones = defineQuery({
       JOIN ludy_crm.sales_order o
         ON o.org_id = m.org_id
        AND o.id = m.order_id
+      LEFT JOIN ludy_crm.quote q
+        ON q.org_id = o.org_id
+       AND q.id = o.quote_id
       JOIN ludy_kernel.party p
         ON p.org_id = o.org_id
        AND p.id = o.party_id
@@ -1196,6 +1195,7 @@ export const crmWakeOrderMilestones = defineQuery({
         AND m.due_date >= ${overdueFloor}::date
         AND o.status = 'confirmed'
         AND o.payment_status = 'unpaid'
+        AND (q.id IS NULL OR q.payment_status = 'unpaid')
       ORDER BY m.due_date ASC, m.position ASC, m.id ASC
       LIMIT ${ENGAGE_WAKE_ROWS_MAX} OFFSET ${input.offset}
     `.execute(ctx.trx);

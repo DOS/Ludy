@@ -23,13 +23,14 @@ import {
   type PipelineStage,
   type Quote,
   type QuoteDecided,
+  type QuoteDocument,
   type QuoteSent,
   type SalesOrder,
 } from '@ludy/kernel-contract';
 import { financeCommands, financeQueries } from '@ludy/mod-finance';
 import { DraftBudget } from '../src/ai-draft-limit.ts';
 import { draftOrderPaymentReminderForOrder, orderPaymentAi } from '../src/order-payment-ai.ts';
-import { quoteAcceptPublic } from '../src/quote-link.ts';
+import { quoteAcceptPublic, quoteView } from '../src/quote-link.ts';
 import { ADMIN, startHarness, type Harness } from './engage-proposals-harness.ts';
 
 const suite = ADMIN ? describe : describe.skip;
@@ -168,11 +169,13 @@ suite('Split-Milestone & Deposit VietQR Payment Schedules end-to-end (#12627)', 
     expect(quoteCodes.every((c) => c !== null && MILESTONE_PAYMENT_CODE_PATTERN.test(c))).toBe(true);
     expect(new Set(quoteCodes).size).toBe(3);
 
-    // Revising the sent quote clones milestones with NULL paymentCode (fresh codes on next send).
+    // Revising the sent quote clones milestones with fresh distinct LDYM codes for VND quotes.
     const revised = await exec<Quote>('crm.quote.revise', { quoteId: sentQuote.id });
     expect(revised.milestones?.length).toBe(3);
     expect(revised.milestones?.map((m) => m.amount)).toEqual(['1500000', '2000000', '1500000']);
-    expect(revised.milestones?.every((m) => m.paymentCode === null)).toBe(true);
+    const revisedCodes = revised.milestones!.map((m) => m.paymentCode);
+    expect(revisedCodes.every((c) => c !== null && MILESTONE_PAYMENT_CODE_PATTERN.test(c))).toBe(true);
+    expect(revisedCodes.every((c) => !quoteCodes.includes(c))).toBe(true);
 
     // Clearing schedule on revised draft restores default single 100% behavior.
     const cleared = await exec<Quote>('crm.quote.set_milestones', {
@@ -197,6 +200,21 @@ suite('Split-Milestone & Deposit VietQR Payment Schedules end-to-end (#12627)', 
     expect(order.milestones?.map((m) => m.amount)).toEqual(['1500000', '2000000', '1500000']);
     expect(order.milestones?.[0]?.dueDate).toBe(today);
     expect(order.milestones?.[2]?.dueDate).toBe('2027-09-01');
+
+    // Early deposit paid on the sent quote date (earlier than order acceptance) still auto-matches the copied milestone.
+    const earlyDay = vietnamToday(new Date(Date.now() - 2 * 86_400_000));
+    await h.q('UPDATE ludy_crm.quote SET sent_at = $2::date + interval \'09:00\' WHERE org_id = $1 AND id = $3', [
+      h.orgId,
+      earlyDay,
+      sentQuote.id,
+    ]);
+    const earlyBankLineId = await addBankLine(`Dat coc som ${quoteCodes[0]}`, '1500000', earlyDay);
+    const earlySync = await exec<OrderSyncPaymentMatchesResult>('crm.sales_order.sync_payment_matches', {
+      orderId: order.id,
+    });
+    expect(earlySync.proposed).toBe(1);
+    const earlyInfo = await query<OrderPaymentInfo>('crm.sales_order.payment_info', { orderId: order.id });
+    expect(earlyInfo.milestones?.[0]?.proposedRefId).toBe(earlyBankLineId);
   });
 
   it('rescales milestones proportionally when customer self-accepts a public quote with optional lines unchecked', async () => {
@@ -232,13 +250,18 @@ suite('Split-Milestone & Deposit VietQR Payment Schedules end-to-end (#12627)', 
       via: 'link',
     });
 
-    // Customer accepts only the required line (unchecks optional line -> total becomes 4,000,000).
+    // Customer accepts only the required line #1 (unchecks optional line #2 -> total becomes 4,000,000).
     const accepted = await quoteAcceptPublic(h.runtime, {
       token: sent.link!.token,
-      selectedLineNos: [],
+      selectedLineNos: [1],
       acceptedByName: 'Nguyen Van Khach',
     });
     expect(accepted?.total).toBe('4000000');
+
+    // Immediately after self-accept (even before worker finalization), quoteView serves the rescaled 2,000,000 deposit QR.
+    const acceptedDoc = (await quoteView(h.runtime, { token: sent.link!.token })) as QuoteDocument;
+    expect(acceptedDoc.milestones?.map((m) => m.amount)).toEqual(['2000000', '2000000']);
+    expect(acceptedDoc.milestones?.[0]?.vietQr?.amount).toBe('2000000');
 
     const outboxRow = (
       await h.q<{ id: string }>(
@@ -341,6 +364,30 @@ suite('Split-Milestone & Deposit VietQR Payment Schedules end-to-end (#12627)', 
     expect(aiOnDraft.ai).toBe('used');
     expect(aiOnDraft.tainted).toBe(true);
     expect(aiOnDraft.message).toContain(m1.paymentCode!);
+
+    // Non-milestone order reminder passes isMilestone === false.
+    const plainOrder = await exec<SalesOrder>('crm.sales_order.create_direct', {
+      partyId,
+      currency: 'VND',
+      lines: [{ kind: 'item', description: 'Goi thu 100%', unit: 'goi', quantity: '1', unitPrice: '800000', vatRate: 'KCT' }],
+    });
+    const plainAiDraft = await draftOrderPaymentReminderForOrder(
+      h.runtime,
+      orderPaymentAi(
+        {
+          orderPaymentReminderWords: async (req) => {
+            expect(req.isMilestone).toBe(false);
+            return { kind: 'words', words: { lead: 'Da em gui thong tin thanh toan don hang a.', closing: 'Cam on anh/chi a.' } };
+          },
+        },
+        new DraftBudget(),
+      ),
+      h.orgId,
+      h.person(h.owner),
+      { orderId: plainOrder.id, locale: 'vi' },
+    );
+    expect(plainAiDraft.ai).toBe('used');
+    expect(plainAiDraft.milestonePosition).toBeNull();
 
     // R2 proposal crm.sales_order.send_payment_link_approved accepts optional milestoneId.
     const connectionId = randomUUID();

@@ -298,7 +298,7 @@ suite('Split-Milestone & Deposit VietQR Payment Schedules invariants (#12627)', 
           [s.orgId, rawOrder.id, today],
         );
       }),
-    ).rejects.toThrow(/ORDER_MILESTONE_COUNT/);
+    ).rejects.toThrow(/MILESTONE_COUNT_INVALID/);
 
     // 2. Order with sum != total rejected at commit.
     await expect(
@@ -310,7 +310,7 @@ suite('Split-Milestone & Deposit VietQR Payment Schedules invariants (#12627)', 
           [s.orgId, rawOrder.id, today],
         );
       }),
-    ).rejects.toThrow(/ORDER_MILESTONE_SUM/);
+    ).rejects.toThrow(/MILESTONE_SUM_MISMATCH/);
 
     // 3. Order with non-contiguous positions (1 and 3) rejected at commit.
     await expect(
@@ -322,7 +322,7 @@ suite('Split-Milestone & Deposit VietQR Payment Schedules invariants (#12627)', 
           [s.orgId, rawOrder.id, today],
         );
       }),
-    ).rejects.toThrow(/ORDER_MILESTONE_POSITIONS/);
+    ).rejects.toThrow(/MILESTONE_POSITION_INVALID/);
 
     // 4. Quote milestone constraint triggers enforce count and sum === total.
     await rt.execute<PipelineStage[]>('crm.pipeline.setup', {}, { actor: asUser(s.owner), orgId: s.orgId });
@@ -348,7 +348,7 @@ suite('Split-Milestone & Deposit VietQR Payment Schedules invariants (#12627)', 
           [s.orgId, quote.id],
         );
       }),
-    ).rejects.toThrow(/QUOTE_MILESTONE_SUM/);
+    ).rejects.toThrow(/MILESTONE_SUM_MISMATCH/);
   });
 
   it('enforces human-only paid/waived transitions, immutability, zero Finance auto-posting, cancel guards, and cross-org RLS', async () => {
@@ -486,7 +486,7 @@ suite('Split-Milestone & Deposit VietQR Payment Schedules invariants (#12627)', 
         { orderId: orgB.order.id, version: orgB.order.version, reason: 'Huy khi dang co de xuat' },
         { actor: asUser(orgB.owner), orgId: orgB.orgId },
       ),
-    ).rejects.toMatchObject({ code: 'ORDER_PAYMENT_LOCKED' });
+    ).rejects.toMatchObject({ code: 'ORDER_PAYMENT_PROPOSAL_PENDING' });
 
     // Waiving m2 writes waivedNote and sets remainingAmount to 0 without marking order paid.
     const afterWaive2 = await rt.execute<SalesOrder>(
@@ -614,7 +614,31 @@ suite('Split-Milestone & Deposit VietQR Payment Schedules invariants (#12627)', 
     expect(finOffQuote.milestones?.every((m) => m.vietQr === null)).toBe(true);
     await admin((c) => c.query("UPDATE ludy_kernel.tenant SET apps_off = ARRAY[]::text[] WHERE org_id = $1", [s.orgId]));
 
-    // 5. Partial payment_collection_intent (#12423) hides pending milestone VietQR.
+    // 5. Pending bank-feed proposal on a milestone withholds pending VietQR & bankNote on orderView, portalView, and accepted quoteView.
+    await admin((c) =>
+      c.query(
+        `UPDATE ludy_crm.sales_order_payment_milestone
+         SET proposed_source = 'bank_feed', proposed_ref_id = $3, proposed_amount = amount, proposed_at = now()
+         WHERE org_id = $1 AND id = $2`,
+        [s.orgId, m2.id, randomUUID()],
+      ),
+    );
+    const proposedOrderDoc = (await orderView(rt, { token: orderLink.token })) as OrderPublicDocument;
+    expect(proposedOrderDoc.milestones?.[1]?.vietQr).toBeNull();
+    expect(proposedOrderDoc.seller.bankNote).toBeNull();
+    const proposedPortal = (await customerPortalView(rt, { token: portalLink.token })) as CustomerPortalPublicHub;
+    expect(proposedPortal.orders.find((o) => o.number === s.order.number)?.milestones?.[1]?.vietQr).toBeNull();
+    expect(proposedPortal.seller.bankNote).toBeNull();
+    await admin((c) =>
+      c.query(
+        `UPDATE ludy_crm.sales_order_payment_milestone
+         SET proposed_source = NULL, proposed_ref_id = NULL, proposed_amount = NULL, proposed_at = NULL
+         WHERE org_id = $1 AND id = $2`,
+        [s.orgId, m2.id],
+      ),
+    );
+
+    // 6. Partial payment_collection_intent (#12423) hides pending milestone VietQR.
     await admin((c) =>
       c.query(
         `INSERT INTO ludy_finance.payment_collection_intent
@@ -628,6 +652,29 @@ suite('Split-Milestone & Deposit VietQR Payment Schedules invariants (#12627)', 
     expect(partialOrderDoc.milestones?.[1]?.vietQr).toBeNull();
     const partialPortal = (await customerPortalView(rt, { token: portalLink.token })) as CustomerPortalPublicHub;
     expect(partialPortal.orders.find((o) => o.number === s.order.number)?.milestones?.[1]?.vietQr).toBeNull();
+
+    // Also verify accepted quoteView linked to a sales order with a proposed milestone withholds VietQR & bankNote.
+    const acceptedFromQuote = await rt.execute<{ orderId: string | null }>(
+      'crm.quote.accept',
+      { quoteId: sentQuote.quote.id, version: sentQuote.quote.version, acceptedOn: vietnamToday(), acceptedVia: 'manual' },
+      { actor: asUser(s.member), orgId: s.orgId },
+    );
+    const acceptedOrder = await rt.query<SalesOrder>(
+      'crm.sales_order.get',
+      { orderId: acceptedFromQuote.orderId! },
+      { actor: asUser(s.member), orgId: s.orgId },
+    );
+    await admin((c) =>
+      c.query(
+        `UPDATE ludy_crm.sales_order_payment_milestone
+         SET proposed_source = 'bank_feed', proposed_ref_id = $3, proposed_amount = amount, proposed_at = now()
+         WHERE org_id = $1 AND id = $2`,
+        [s.orgId, acceptedOrder.milestones![0]!.id, randomUUID()],
+      ),
+    );
+    const proposedQuoteDoc = (await quoteView(rt, { token: sentQuote.link!.token })) as QuoteDocument;
+    expect(proposedQuoteDoc.milestones?.every((m) => m.vietQr === null)).toBe(true);
+    expect(proposedQuoteDoc.seller.bankNote).toBeNull();
   });
 
   it('scopes crm.mcp.order_milestones, enforces fail-closed mail_suppression on engage.order_milestone_due, and wires org_purge order', async () => {
@@ -696,10 +743,10 @@ suite('Split-Milestone & Deposit VietQR Payment Schedules invariants (#12627)', 
         .query<{ def: string }>("SELECT pg_catalog.pg_get_functiondef('ludy_kernel.org_purge(integer)'::regprocedure) AS def")
         .then((r) => r.rows[0]?.def ?? ''),
     );
-    const delOrderMs = purgeDef.indexOf('DELETE FROM ludy_crm.sales_order_payment_milestone');
-    const delOrder = purgeDef.indexOf('DELETE FROM ludy_crm.sales_order WHERE');
-    const delQuoteMs = purgeDef.indexOf('DELETE FROM ludy_crm.quote_payment_milestone');
-    const delQuote = purgeDef.indexOf('DELETE FROM ludy_crm.quote WHERE');
+    const delOrderMs = purgeDef.indexOf("'ludy_crm.sales_order_payment_milestone'");
+    const delOrder = purgeDef.indexOf("'ludy_crm.sales_order'");
+    const delQuoteMs = purgeDef.indexOf("'ludy_crm.quote_payment_milestone'");
+    const delQuote = purgeDef.indexOf("'ludy_crm.quote'");
     expect(delOrderMs).toBeGreaterThan(-1);
     expect(delOrder).toBeGreaterThan(delOrderMs);
     expect(delQuoteMs).toBeGreaterThan(-1);

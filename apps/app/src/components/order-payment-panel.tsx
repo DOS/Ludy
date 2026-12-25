@@ -413,7 +413,19 @@ export function OrderPaymentPanel({
                 {tMs('remainingLabel', { amount: formatMoney(milestoneSummary.remainingAmount, locale, currency) })}
               </span>
             </div>
-            <div className="h-2 w-full overflow-hidden rounded-full bg-muted" role="progressbar" aria-valuenow={milestoneProgressPct} aria-valuemin={0} aria-valuemax={100}>
+            <div
+              className="h-2 w-full overflow-hidden rounded-full bg-muted"
+              role="progressbar"
+              aria-label={tMs('progressSummary', {
+                paid: formatMoney(milestoneSummary.paidAmount, locale, currency),
+                total: formatMoney(info.total, locale, currency),
+                paidCount: String(milestoneSummary.paidCount),
+                count: String(milestoneSummary.count),
+              })}
+              aria-valuenow={milestoneProgressPct}
+              aria-valuemin={0}
+              aria-valuemax={100}
+            >
               <div className="h-full bg-primary transition-all motion-reduce:transition-none" style={{ width: `${milestoneProgressPct}%` }} />
             </div>
           </div>

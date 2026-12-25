@@ -731,6 +731,7 @@ export const zFinanceOrderVietQrInfoQuery = z.strictObject({
   total: z.string().regex(/^\d{1,16}(\.\d{1,4})?$/),
   currency: zBaseCurrency,
   paymentStatus: z.enum(QUOTE_PAYMENT_STATUSES),
+  hasMilestones: z.boolean().optional(),
 });
 export type FinanceOrderVietQrInfoQuery = z.infer<typeof zFinanceOrderVietQrInfoQuery>;
 

@@ -110,8 +110,9 @@ CREATE TRIGGER quote_payment_milestone_guard_trg
   FOR EACH ROW EXECUTE FUNCTION ludy_crm.quote_payment_milestone_guard();
 
 -- Deferred constraint trigger: when a quote has any milestones, enforce 2..4 contiguous tranches summing strictly to quote.total.
+-- SECURITY DEFINER so deferred execution at COMMIT succeeds after public SECURITY DEFINER RPCs (quote_link_accept) return to ludy_app.
 CREATE OR REPLACE FUNCTION ludy_crm.quote_payment_milestone_sum_check() RETURNS trigger
-LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   v_org_id uuid;
   v_quote_id uuid;
@@ -286,19 +287,43 @@ BEGIN
 
   IF v_actor = 'system' THEN
     IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
-    IF TG_OP = 'INSERT' THEN RETURN NEW; END IF;
-    -- System actor may only stage bank-feed/collection proposals on pending milestones (never mutate terminal rows).
+    IF TG_OP = 'INSERT' THEN
+      IF NEW.status <> 'pending'
+         OR NEW.proposed_source IS NOT NULL OR NEW.proposed_ref_id IS NOT NULL OR NEW.proposed_amount IS NOT NULL OR NEW.proposed_at IS NOT NULL
+         OR NEW.dismissed_source IS NOT NULL OR NEW.dismissed_ref_id IS NOT NULL
+         OR NEW.paid_at IS NOT NULL OR NEW.paid_by IS NOT NULL OR NEW.paid_note IS NOT NULL
+         OR NEW.waived_at IS NOT NULL OR NEW.waived_by IS NOT NULL OR NEW.waived_note IS NOT NULL THEN
+        RAISE EXCEPTION 'ORDER_MILESTONE_INVALID' USING ERRCODE = '42501', DETAIL = 'a new sales order milestone starts pending with no proposal or settlement facts';
+      END IF;
+      SELECT o.status, o.currency, o.payment_status INTO v_order_status, v_order_currency, v_order_payment_status
+      FROM ludy_crm.sales_order o
+      WHERE o.org_id = NEW.org_id AND o.id = NEW.order_id;
+      IF v_order_status IS NULL OR v_order_status NOT IN ('pending_confirmation', 'confirmed') OR v_order_payment_status <> 'unpaid' THEN
+        RAISE EXCEPTION 'ORDER_MILESTONE_LOCKED' USING ERRCODE = '42501', DETAIL = 'milestones can only be set on an active unpaid sales order';
+      END IF;
+      IF NEW.payment_code IS NOT NULL AND v_order_currency <> 'VND' THEN
+        RAISE EXCEPTION 'ORDER_MILESTONE_INVALID' USING ERRCODE = '42501', DETAIL = 'milestone VietQR payment codes are VND-only';
+      END IF;
+      RETURN NEW;
+    END IF;
+    -- System actor may only stage bank-feed/collection proposals on pending VND milestones (never mutate terminal rows).
     v_old := pg_catalog.to_jsonb(OLD) - 'updated_at';
     v_new := pg_catalog.to_jsonb(NEW) - 'updated_at';
     IF v_old IS NOT DISTINCT FROM v_new THEN
       RETURN NEW;
     END IF;
+    SELECT o.status, o.currency, o.payment_status INTO v_order_status, v_order_currency, v_order_payment_status
+    FROM ludy_crm.sales_order o
+    WHERE o.org_id = OLD.org_id AND o.id = OLD.order_id;
     IF OLD.status <> 'pending' OR NEW.status <> 'pending'
+       OR v_order_status IS NULL OR v_order_status NOT IN ('pending_confirmation', 'confirmed')
+       OR v_order_currency <> 'VND' OR v_order_payment_status <> 'unpaid'
+       OR OLD.payment_code IS NULL
        OR (v_new - v_propose_cols) IS DISTINCT FROM (v_old - v_propose_cols)
        OR OLD.proposed_ref_id IS NOT NULL
        OR NEW.proposed_ref_id IS NULL
        OR NEW.proposed_amount IS DISTINCT FROM OLD.amount THEN
-      RAISE EXCEPTION 'ORDER_MILESTONE_FROZEN' USING ERRCODE = '42501', DETAIL = 'system context may only stage an exact-amount payment match proposal on a pending milestone';
+      RAISE EXCEPTION 'ORDER_MILESTONE_FROZEN' USING ERRCODE = '42501', DETAIL = 'system context may only stage an exact-amount payment match proposal on a pending VND milestone';
     END IF;
     NEW.updated_at := pg_catalog.now();
     RETURN NEW;
@@ -434,8 +459,9 @@ CREATE TRIGGER sales_order_payment_milestone_guard_trg
   FOR EACH ROW EXECUTE FUNCTION ludy_crm.sales_order_payment_milestone_guard();
 
 -- Deferred constraint trigger: when a sales order has any milestones, enforce 2..4 contiguous tranches summing strictly to sales_order.total.
+-- SECURITY DEFINER so deferred execution at COMMIT never depends on caller table privileges.
 CREATE OR REPLACE FUNCTION ludy_crm.sales_order_payment_milestone_sum_check() RETURNS trigger
-LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   v_org_id uuid := COALESCE(NEW.org_id, OLD.org_id);
   v_order_id uuid := COALESCE(NEW.order_id, OLD.order_id);
@@ -682,6 +708,7 @@ DECLARE
   v_has_order_milestones boolean := false;
   v_has_quote_milestones boolean := false;
   v_has_milestones boolean := false;
+  v_has_proposed_milestone boolean := false;
   v_next_unpaid_pos smallint := NULL;
   v_milestones jsonb := '[]'::jsonb;
   v_milestone_summary jsonb := NULL;
@@ -814,10 +841,12 @@ BEGIN
   END IF;
 
   IF v_has_order_milestones THEN
-    SELECT pg_catalog.min(m.position)
-    INTO v_next_unpaid_pos
+    SELECT
+      pg_catalog.min(m.position) FILTER (WHERE m.status = 'pending'),
+      COALESCE(pg_catalog.bool_or(m.status = 'pending' AND m.proposed_ref_id IS NOT NULL), false)
+    INTO v_next_unpaid_pos, v_has_proposed_milestone
     FROM ludy_crm.sales_order_payment_milestone m
-    WHERE m.org_id = v_quote.org_id AND m.order_id = v_order_id AND m.status = 'pending';
+    WHERE m.org_id = v_quote.org_id AND m.order_id = v_order_id;
 
     SELECT pg_catalog.jsonb_build_object(
       'count', pg_catalog.count(*)::int,
@@ -866,6 +895,7 @@ BEGIN
               )
             WHEN v_finance_on AND v_quote.currency = 'VND' AND m.payment_code IS NOT NULL
               AND m.status = 'pending' AND m.position = v_next_unpaid_pos
+              AND m.proposed_ref_id IS NULL AND NOT v_has_proposed_milestone
               AND v_can_pay_tranche
               AND v_vietqr_candidates IS NOT NULL AND pg_catalog.jsonb_array_length(v_vietqr_candidates) > 0 THEN
               pg_catalog.jsonb_build_object(
@@ -1015,7 +1045,7 @@ BEGIN
   END IF;
 
   v_show_bank_note := CASE
-    WHEN v_has_milestones THEN (v_next_unpaid_pos IS NOT NULL AND v_can_pay_tranche)
+    WHEN v_has_milestones THEN (v_next_unpaid_pos IS NOT NULL AND NOT v_has_proposed_milestone AND v_can_pay_tranche)
     ELSE (v_effective_payment_status = 'unpaid' AND NOT v_order_settled AND NOT v_has_partial_collection)
   END;
 
@@ -1110,6 +1140,380 @@ REVOKE ALL ON FUNCTION ludy_crm.quote_link_view(text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION ludy_crm.quote_link_view(text) TO ludy_app;
 
 -- ============================================================================
+-- 5b. Restate ludy_crm.quote_link_accept(text, smallint[], text, text, text)
+--     verbatim from 20270607100000_ludy_crm_promo_codes.sql adding proportional
+--     rescaling of ludy_crm.quote_payment_milestone when optional line selection
+--     changes quote.total so the deferred sum constraint passes and quote_link_view
+--     serves the updated deposit amount immediately.
+-- ============================================================================
+CREATE OR REPLACE FUNCTION ludy_crm.quote_link_accept(
+  p_token text,
+  p_selected_line_nos smallint[],
+  p_accepted_by_name text,
+  p_accepted_note text,
+  p_idempotency_key text
+)
+RETURNS jsonb LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  v_link ludy_crm.quote_link;
+  v_quote ludy_crm.quote;
+  v_promo ludy_crm.promo_code;
+  v_minor_units integer := 0;
+  v_now timestamptz := pg_catalog.now();
+  v_today date := (v_now AT TIME ZONE 'Asia/Ho_Chi_Minh')::date;
+  v_name text;
+  v_note text;
+  v_idem text;
+  v_input_count integer;
+  v_distinct_count integer;
+  v_matched_count integer;
+  v_missing_mandatory boolean;
+  v_locked_nos smallint[];
+  v_subtotal numeric(20, 4);
+  v_vat_amount numeric(20, 4);
+  v_promo_discount numeric(20, 4);
+  v_total numeric(20, 4);
+  v_clear_proposal boolean := false;
+  v_updated integer;
+  v_event uuid;
+  v_ms_cnt integer := 0;
+  v_ms_old_sum numeric(20, 4) := 0;
+  v_ms_all_pct boolean := false;
+  v_ms_pct_sum numeric(20, 4) := 0;
+  v_ms_use_pct boolean := false;
+  v_ms_running numeric(20, 4) := 0;
+  v_ms_idx integer := 0;
+  v_ms_valid boolean := false;
+  v_ms_amt numeric(20, 4);
+  v_ms_ids uuid[];
+  v_ms_amounts numeric(20, 4)[];
+  v_ms_row record;
+BEGIN
+  IF p_token IS NULL OR p_token !~ '^[A-Za-z0-9_-]{43}$' THEN
+    RETURN NULL;
+  END IF;
+  SELECT l.* INTO v_link FROM ludy_crm.quote_link l
+  WHERE l.token_sha256 = pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(p_token, 'UTF8')), 'hex');
+  IF v_link.id IS NULL OR v_link.revoked_at IS NOT NULL OR v_link.expires_at <= v_now THEN
+    RETURN NULL;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM ludy_kernel.tenant t WHERE t.org_id = v_link.org_id AND t.status = 'active' AND ludy_kernel.org_app_on(t.org_id, 'crm')) THEN
+    RETURN NULL;
+  END IF;
+
+  SELECT q.* INTO v_quote FROM ludy_crm.quote q WHERE q.org_id = v_link.org_id AND q.id = v_link.quote_id FOR UPDATE;
+  IF v_quote.id IS NULL OR v_quote.status = 'draft' THEN
+    RETURN NULL;
+  END IF;
+  SELECT l.* INTO v_link FROM ludy_crm.quote_link l
+  WHERE l.org_id = v_quote.org_id AND l.id = v_link.id FOR UPDATE;
+  IF v_link.id IS NULL OR v_link.revoked_at IS NOT NULL OR v_link.expires_at <= v_now THEN
+    RETURN NULL;
+  END IF;
+
+  IF NOT EXISTS (SELECT 1 FROM ludy_kernel.party p WHERE p.org_id = v_quote.org_id AND p.id = v_quote.party_id AND p.erased_at IS NULL) THEN
+    RETURN pg_catalog.jsonb_build_object('ok', false, 'code', 'QUOTE_PARTY_ERASED', 'httpStatus', 410, 'message', 'Báo giá này không còn hiệu lực');
+  END IF;
+
+  v_idem := NULLIF(pg_catalog.btrim(COALESCE(p_idempotency_key, '')), '');
+  IF v_idem IS NOT NULL AND v_idem !~ '^[A-Za-z0-9_-]{8,64}$' THEN
+    v_idem := NULL;
+  END IF;
+
+  IF v_quote.status = 'accepted' THEN
+    IF v_idem IS NOT NULL AND v_quote.accepted_idempotency_key = v_idem THEN
+      RETURN pg_catalog.jsonb_build_object(
+        'ok', true,
+        'quoteId', v_quote.id,
+        'status', 'accepted',
+        'subtotal', pg_catalog.trim_scale(v_quote.subtotal)::text,
+        'vatAmount', pg_catalog.trim_scale(v_quote.vat_amount)::text,
+        'total', pg_catalog.trim_scale(v_quote.total)::text,
+        'selectedLineNos', COALESCE(pg_catalog.to_jsonb(v_quote.accepted_line_nos), '[]'::jsonb),
+        'acceptedByName', COALESCE(v_quote.accepted_by_name, ''),
+        'acceptedNote', v_quote.accepted_note,
+        'acceptedAt', pg_catalog.to_char(COALESCE(v_quote.accepted_at, v_quote.decided_at, v_now) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+      );
+    END IF;
+    RETURN pg_catalog.jsonb_build_object('ok', false, 'code', 'QUOTE_ALREADY_ACCEPTED', 'httpStatus', 409, 'message', 'Báo giá này đã được chấp nhận trước đó');
+  END IF;
+
+  IF v_quote.status IN ('declined', 'superseded') THEN
+    RETURN pg_catalog.jsonb_build_object('ok', false, 'code', 'QUOTE_WITHDRAWN', 'httpStatus', 410, 'message', 'Báo giá này đã bị thu hồi hoặc đã có bản thay thế');
+  END IF;
+  IF v_quote.status <> 'sent' THEN
+    RETURN pg_catalog.jsonb_build_object('ok', false, 'code', 'QUOTE_NOT_DECIDABLE', 'httpStatus', 409, 'message', 'Báo giá này hiện không thể chấp nhận');
+  END IF;
+  IF v_quote.customer_response_at IS NOT NULL THEN
+    RETURN pg_catalog.jsonb_build_object('ok', false, 'code', 'QUOTE_REVISION_REQUESTED', 'httpStatus', 409, 'message', 'Báo giá này đang chờ bản sửa đổi mới theo yêu cầu của khách hàng');
+  END IF;
+  IF v_quote.valid_until < v_today THEN
+    RETURN pg_catalog.jsonb_build_object('ok', false, 'code', 'QUOTE_EXPIRED', 'httpStatus', 410, 'message', 'Báo giá này đã hết hạn hiệu lực');
+  END IF;
+  IF EXISTS (SELECT 1 FROM ludy_crm.quote r WHERE r.org_id = v_quote.org_id AND r.revises_id = v_quote.id AND r.status IN ('draft', 'sent')) THEN
+    RETURN pg_catalog.jsonb_build_object('ok', false, 'code', 'QUOTE_WITHDRAWN', 'httpStatus', 410, 'message', 'Báo giá này đã có bản sửa đổi mới hơn');
+  END IF;
+  IF v_quote.issuer_entity_id IS NULL OR v_quote.buyer_name IS NULL THEN
+    RETURN pg_catalog.jsonb_build_object('ok', false, 'code', 'QUOTE_INCOMPLETE', 'httpStatus', 422, 'message', 'Báo giá chưa đủ thông tin người bán và người mua');
+  END IF;
+
+  v_name := pg_catalog.btrim(COALESCE(p_accepted_by_name, ''));
+  IF pg_catalog.length(v_name) < 1 OR pg_catalog.length(v_name) > 200 THEN
+    RETURN pg_catalog.jsonb_build_object('ok', false, 'code', 'VALIDATION', 'httpStatus', 422, 'message', 'Vui lòng nhập họ và tên người xác nhận hợp lệ');
+  END IF;
+  v_note := NULLIF(pg_catalog.btrim(COALESCE(p_accepted_note, '')), '');
+  IF v_note IS NOT NULL AND pg_catalog.length(v_note) > 500 THEN
+    RETURN pg_catalog.jsonb_build_object('ok', false, 'code', 'VALIDATION', 'httpStatus', 422, 'message', 'Ghi chú tối đa 500 ký tự');
+  END IF;
+
+  v_input_count := COALESCE(pg_catalog.cardinality(p_selected_line_nos), 0);
+  IF v_input_count = 0 THEN
+    RETURN pg_catalog.jsonb_build_object('ok', false, 'code', 'QUOTE_SELECTION_EMPTY', 'httpStatus', 422, 'message', 'Vui lòng chọn ít nhất một mục hàng để chấp nhận báo giá');
+  END IF;
+
+  SELECT pg_catalog.count(DISTINCT n)::int INTO v_distinct_count
+  FROM pg_catalog.unnest(p_selected_line_nos) AS n
+  WHERE n IS NOT NULL;
+  IF v_distinct_count <> v_input_count THEN
+    RETURN pg_catalog.jsonb_build_object('ok', false, 'code', 'QUOTE_LINE_SELECTION_INVALID', 'httpStatus', 422, 'message', 'Danh sách mục hàng được chọn không hợp lệ');
+  END IF;
+
+  SELECT pg_catalog.count(*)::int INTO v_matched_count
+  FROM ludy_crm.quote_line l
+  WHERE l.org_id = v_quote.org_id
+    AND l.quote_id = v_quote.id
+    AND l.kind = 'item'
+    AND l.line_no = ANY(p_selected_line_nos);
+  IF v_matched_count <> v_input_count THEN
+    RETURN pg_catalog.jsonb_build_object('ok', false, 'code', 'QUOTE_LINE_SELECTION_INVALID', 'httpStatus', 422, 'message', 'Danh sách mục hàng được chọn không hợp lệ');
+  END IF;
+
+  SELECT EXISTS (
+    SELECT 1 FROM ludy_crm.quote_line l
+    WHERE l.org_id = v_quote.org_id
+      AND l.quote_id = v_quote.id
+      AND l.kind = 'item'
+      AND NOT l.optional
+      AND NOT (l.line_no = ANY(p_selected_line_nos))
+  ) INTO v_missing_mandatory;
+  IF v_missing_mandatory THEN
+    RETURN pg_catalog.jsonb_build_object('ok', false, 'code', 'QUOTE_MANDATORY_LINE_REQUIRED', 'httpStatus', 422, 'message', 'Không thể bỏ chọn các mục bắt buộc trong báo giá');
+  END IF;
+
+  SELECT pg_catalog.array_agg(n ORDER BY n) INTO v_locked_nos
+  FROM pg_catalog.unnest(p_selected_line_nos) AS n;
+
+  SELECT
+    COALESCE(pg_catalog.sum(l.amount), 0)::numeric(20, 4),
+    COALESCE(pg_catalog.sum(l.vat_amount), 0)::numeric(20, 4)
+  INTO v_subtotal, v_vat_amount
+  FROM ludy_crm.quote_line l
+  WHERE l.org_id = v_quote.org_id
+    AND l.quote_id = v_quote.id
+    AND l.kind = 'item'
+    AND l.line_no = ANY(v_locked_nos);
+
+  IF v_quote.promo_code_id IS NULL THEN
+    v_promo_discount := 0;
+  ELSIF v_subtotal = v_quote.subtotal THEN
+    v_promo_discount := LEAST(COALESCE(v_quote.promo_discount_amount, 0), v_subtotal);
+  ELSE
+    SELECT p.* INTO v_promo
+    FROM ludy_crm.promo_code p
+    WHERE p.org_id = v_quote.org_id AND p.id = v_quote.promo_code_id;
+    IF v_promo.id IS NULL THEN
+      v_promo_discount := LEAST(COALESCE(v_quote.promo_discount_amount, 0), v_subtotal);
+    ELSE
+      IF v_promo.min_order_amount IS NOT NULL AND v_subtotal < v_promo.min_order_amount THEN
+        RETURN pg_catalog.jsonb_build_object(
+          'ok', false,
+          'code', 'PROMO_MIN_ORDER_NOT_MET',
+          'httpStatus', 422,
+          'message', 'Tổng tiền các mục đã chọn chưa đạt giá trị tối thiểu để áp dụng mã ưu đãi trên báo giá này'
+        );
+      END IF;
+      SELECT COALESCE(c.minor_units, 0) INTO v_minor_units
+      FROM ludy_kernel.currency c
+      WHERE c.code = v_quote.currency;
+      IF NOT FOUND THEN
+        v_minor_units := CASE WHEN v_quote.currency = 'VND' THEN 0 ELSE 2 END;
+      END IF;
+      IF v_promo.discount_kind = 'percent' THEN
+        v_promo_discount := pg_catalog.round((v_subtotal * v_promo.discount_value) / 100, v_minor_units);
+      ELSE
+        v_promo_discount := pg_catalog.round(v_promo.discount_value, v_minor_units);
+      END IF;
+      IF v_promo.max_discount_amount IS NOT NULL THEN
+        v_promo_discount := LEAST(v_promo_discount, pg_catalog.round(v_promo.max_discount_amount, v_minor_units));
+      END IF;
+      IF v_promo_discount > v_subtotal THEN
+        v_promo_discount := v_subtotal;
+      END IF;
+      IF v_promo_discount <= 0 THEN
+        RETURN pg_catalog.jsonb_build_object(
+          'ok', false,
+          'code', 'PROMO_DISCOUNT_ZERO',
+          'httpStatus', 422,
+          'message', 'Giá trị giảm giá của mã ưu đãi bằng 0 với các mục đã chọn'
+        );
+      END IF;
+    END IF;
+  END IF;
+  v_total := v_subtotal + v_vat_amount - v_promo_discount;
+
+  IF v_total <= 0 THEN
+    RETURN pg_catalog.jsonb_build_object('ok', false, 'code', 'QUOTE_SELECTION_EMPTY', 'httpStatus', 422, 'message', 'Tổng tiền các mục đã chọn phải lớn hơn 0');
+  END IF;
+
+  IF v_total IS DISTINCT FROM v_quote.total THEN
+    IF v_quote.payment_status = 'paid' THEN
+      RETURN pg_catalog.jsonb_build_object('ok', false, 'code', 'QUOTE_ALREADY_PAID', 'httpStatus', 409, 'message', 'Báo giá này đã được xác nhận thanh toán nên không thể thay đổi tổng tiền');
+    END IF;
+    IF v_quote.payment_status = 'proposed' THEN
+      v_clear_proposal := true;
+    END IF;
+  END IF;
+
+  UPDATE ludy_crm.quote
+  SET status = 'accepted',
+      decided_at = v_now,
+      accepted_at = v_now,
+      accepted_by_name = v_name,
+      accepted_note = v_note,
+      accepted_line_nos = v_locked_nos,
+      accepted_idempotency_key = v_idem,
+      subtotal = v_subtotal,
+      vat_amount = v_vat_amount,
+      promo_discount_amount = v_promo_discount,
+      total = v_total,
+      payment_status = CASE WHEN v_clear_proposal THEN 'unpaid' ELSE payment_status END,
+      payment_proposed_at = CASE WHEN v_clear_proposal THEN NULL ELSE payment_proposed_at END,
+      payment_proposed_source = CASE WHEN v_clear_proposal THEN NULL ELSE payment_proposed_source END,
+      payment_proposed_ref_id = CASE WHEN v_clear_proposal THEN NULL ELSE payment_proposed_ref_id END,
+      payment_proposed_amount = CASE WHEN v_clear_proposal THEN NULL ELSE payment_proposed_amount END,
+      version = version + 1,
+      updated_at = v_now
+  WHERE org_id = v_quote.org_id AND id = v_quote.id AND status = 'sent' AND customer_response_at IS NULL;
+
+  GET DIAGNOSTICS v_updated = ROW_COUNT;
+  IF v_updated <> 1 THEN
+    RETURN NULL;
+  END IF;
+
+  -- Proportionally rescale any quote payment milestones when optional line selection changes quote.total (#12627).
+  IF v_total IS DISTINCT FROM v_quote.total THEN
+    SELECT
+      pg_catalog.count(*)::int,
+      COALESCE(pg_catalog.sum(m.amount), 0),
+      COALESCE(pg_catalog.bool_and(m.percent IS NOT NULL), false),
+      COALESCE(pg_catalog.sum(m.percent), 0)
+    INTO v_ms_cnt, v_ms_old_sum, v_ms_all_pct, v_ms_pct_sum
+    FROM ludy_crm.quote_payment_milestone m
+    WHERE m.org_id = v_quote.org_id AND m.quote_id = v_quote.id;
+
+    IF v_ms_cnt > 0 THEN
+      SELECT COALESCE(c.minor_units, 0) INTO v_minor_units
+      FROM ludy_kernel.currency c
+      WHERE c.code = v_quote.currency;
+      IF NOT FOUND THEN
+        v_minor_units := CASE WHEN v_quote.currency = 'VND' THEN 0 ELSE 2 END;
+      END IF;
+
+      v_ms_use_pct := v_ms_all_pct AND v_ms_pct_sum = 100;
+      v_ms_running := 0;
+      v_ms_idx := 0;
+      v_ms_valid := (v_ms_cnt BETWEEN 2 AND 4) AND v_ms_old_sum > 0;
+      v_ms_ids := ARRAY[]::uuid[];
+      v_ms_amounts := ARRAY[]::numeric(20, 4)[];
+
+      IF v_ms_valid THEN
+        FOR v_ms_row IN
+          SELECT m.id, m.amount, m.percent
+          FROM ludy_crm.quote_payment_milestone m
+          WHERE m.org_id = v_quote.org_id AND m.quote_id = v_quote.id
+          ORDER BY m.position ASC
+        LOOP
+          v_ms_idx := v_ms_idx + 1;
+          IF v_ms_idx < v_ms_cnt THEN
+            IF v_ms_use_pct THEN
+              v_ms_amt := pg_catalog.round((v_total * v_ms_row.percent) / 100, v_minor_units);
+            ELSE
+              v_ms_amt := pg_catalog.round((v_total * v_ms_row.amount) / v_ms_old_sum, v_minor_units);
+            END IF;
+            IF v_ms_amt <= 0 THEN
+              v_ms_valid := false;
+              EXIT;
+            END IF;
+            v_ms_running := v_ms_running + v_ms_amt;
+          ELSE
+            v_ms_amt := pg_catalog.round(v_total - v_ms_running, v_minor_units);
+            IF v_ms_amt <= 0 THEN
+              v_ms_valid := false;
+              EXIT;
+            END IF;
+          END IF;
+          v_ms_ids := pg_catalog.array_append(v_ms_ids, v_ms_row.id);
+          v_ms_amounts := pg_catalog.array_append(v_ms_amounts, v_ms_amt);
+        END LOOP;
+      END IF;
+
+      IF v_ms_valid THEN
+        FOR v_ms_idx IN 1..v_ms_cnt LOOP
+          UPDATE ludy_crm.quote_payment_milestone
+          SET amount = v_ms_amounts[v_ms_idx],
+              updated_at = v_now
+          WHERE org_id = v_quote.org_id AND id = v_ms_ids[v_ms_idx];
+        END LOOP;
+      ELSE
+        DELETE FROM ludy_crm.quote_payment_milestone
+        WHERE org_id = v_quote.org_id AND quote_id = v_quote.id;
+      END IF;
+    END IF;
+  END IF;
+
+  IF v_quote.promo_code_id IS NOT NULL
+    AND (v_subtotal IS DISTINCT FROM v_quote.subtotal OR v_promo_discount IS DISTINCT FROM v_quote.promo_discount_amount) THEN
+    UPDATE ludy_crm.promo_redemption
+    SET order_subtotal = v_subtotal,
+        discount_amount = v_promo_discount
+    WHERE org_id = v_quote.org_id
+      AND quote_id = v_quote.id
+      AND status = 'applied';
+  END IF;
+
+  INSERT INTO ludy_kernel.outbox_event (org_id, type, payload, actor_type)
+  VALUES (
+    v_quote.org_id,
+    'crm.quote.self_accepted',
+    pg_catalog.jsonb_build_object(
+      'quoteId', v_quote.id,
+      'dealId', v_quote.deal_id,
+      'linkId', v_link.id,
+      'acceptedOn', v_today::text
+    ),
+    'system'
+  )
+  RETURNING id INTO v_event;
+  INSERT INTO ludy_kernel.outbox_pending (org_id, event_id) VALUES (v_quote.org_id, v_event);
+  PERFORM pg_catalog.pg_notify('ludy_outbox', '');
+
+  RETURN pg_catalog.jsonb_build_object(
+    'ok', true,
+    'quoteId', v_quote.id,
+    'status', 'accepted',
+    'subtotal', pg_catalog.trim_scale(v_subtotal)::text,
+    'vatAmount', pg_catalog.trim_scale(v_vat_amount)::text,
+    'total', pg_catalog.trim_scale(v_total)::text,
+    'selectedLineNos', pg_catalog.to_jsonb(v_locked_nos),
+    'acceptedByName', v_name,
+    'acceptedNote', v_note,
+    'acceptedAt', pg_catalog.to_char(v_now AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+  );
+END $$;
+REVOKE ALL ON FUNCTION ludy_crm.quote_link_accept(text, smallint[], text, text, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION ludy_crm.quote_link_accept(text, smallint[], text, text, text) TO ludy_app;
+
+-- ============================================================================
 -- 6. Restate ludy_crm.sales_order_link_view(text) from 20270607190000_ludy_social_landing_catalog_checkout.sql
 --    adding zero-UUID/zero-PII milestone progress and per-milestone VietQR for the next unpaid tranche.
 -- ============================================================================
@@ -1129,6 +1533,7 @@ DECLARE
   v_vietqr_candidates jsonb := NULL;
   v_has_partial_collection boolean := false;
   v_has_milestones boolean := false;
+  v_has_proposed_milestone boolean := false;
   v_next_unpaid_pos smallint := NULL;
   v_milestones jsonb := '[]'::jsonb;
   v_milestone_summary jsonb := NULL;
@@ -1230,10 +1635,12 @@ BEGIN
   END IF;
 
   IF v_has_milestones THEN
-    SELECT pg_catalog.min(m.position)
-    INTO v_next_unpaid_pos
+    SELECT
+      pg_catalog.min(m.position) FILTER (WHERE m.status = 'pending'),
+      COALESCE(pg_catalog.bool_or(m.status = 'pending' AND m.proposed_ref_id IS NOT NULL), false)
+    INTO v_next_unpaid_pos, v_has_proposed_milestone
     FROM ludy_crm.sales_order_payment_milestone m
-    WHERE m.org_id = v_order.org_id AND m.order_id = v_order.id AND m.status = 'pending';
+    WHERE m.org_id = v_order.org_id AND m.order_id = v_order.id;
 
     SELECT pg_catalog.jsonb_build_object(
       'count', pg_catalog.count(*)::int,
@@ -1282,6 +1689,7 @@ BEGIN
             WHEN v_finance_on AND v_order.status IN ('pending_confirmation', 'confirmed')
               AND v_order.currency = 'VND' AND m.payment_code IS NOT NULL
               AND m.status = 'pending' AND m.position = v_next_unpaid_pos
+              AND m.proposed_ref_id IS NULL AND NOT v_has_proposed_milestone
               AND v_effective_payment_status = 'unpaid' AND NOT v_has_partial_collection
               AND v_vietqr_candidates IS NOT NULL AND pg_catalog.jsonb_array_length(v_vietqr_candidates) > 0 THEN
               pg_catalog.jsonb_build_object(
@@ -1375,7 +1783,7 @@ BEGIN
     v_order.status IN ('pending_confirmation', 'confirmed')
     AND v_effective_payment_status = 'unpaid'
     AND NOT v_has_partial_collection
-    AND (NOT v_has_milestones OR v_next_unpaid_pos IS NOT NULL)
+    AND (NOT v_has_milestones OR (v_next_unpaid_pos IS NOT NULL AND NOT v_has_proposed_milestone))
   );
 
   -- Zero-PII line-level delivery progress.
@@ -1766,7 +2174,7 @@ BEGIN
     ox.status = 'confirmed'
     AND ox.effective_payment_status = 'unpaid'
     AND NOT ox.has_partial_collection
-    AND (NOT ox.has_milestones OR ox.next_unpaid_pos IS NOT NULL)
+    AND (NOT ox.has_milestones OR (ox.next_unpaid_pos IS NOT NULL AND NOT ox.has_proposed_milestone))
   ), false)
   INTO v_orders, v_has_unpaid_order
   FROM (
@@ -1786,6 +2194,7 @@ BEGIN
       eff.effective_payment_status,
       pc.has_partial_collection,
       ms.has_milestones,
+      ms.has_proposed_milestone,
       ms.next_unpaid_pos,
       ms.milestones,
       ms.milestone_summary,
@@ -1891,6 +2300,7 @@ BEGIN
     CROSS JOIN LATERAL (
       SELECT
         (pg_catalog.count(*) > 0) AS has_milestones,
+        COALESCE(pg_catalog.bool_or(m.status = 'pending' AND m.proposed_ref_id IS NOT NULL), false) AS has_proposed_milestone,
         pg_catalog.min(m.position) FILTER (WHERE m.status = 'pending') AS next_unpaid_pos,
         CASE WHEN pg_catalog.count(*) > 0 THEN
           pg_catalog.jsonb_build_object(
@@ -1937,6 +2347,12 @@ BEGIN
                 WHEN v_finance_on AND o.status = 'confirmed' AND o.currency = 'VND'
                   AND m2.payment_code IS NOT NULL
                   AND m2.status = 'pending'
+                  AND m2.proposed_ref_id IS NULL
+                  AND NOT EXISTS (
+                    SELECT 1
+                    FROM ludy_crm.sales_order_payment_milestone m4
+                    WHERE m4.org_id = o.org_id AND m4.order_id = o.id AND m4.status = 'pending' AND m4.proposed_ref_id IS NOT NULL
+                  )
                   AND m2.position = (
                     SELECT pg_catalog.min(m3.position)
                     FROM ludy_crm.sales_order_payment_milestone m3

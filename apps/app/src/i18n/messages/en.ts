@@ -23145,6 +23145,7 @@ export const en = {
       milestones: {
         editorTitle: 'Split payment schedule (deposit / milestones)',
         trancheCount: '{count} tranches',
+        progressShort: '{paid}/{count} tranches',
         enableButton: 'Split into milestones',
         clearButton: 'Remove schedule (single 100%)',
         defaultSingleHint: 'Single 100% payment by default. Enable to split into 2-4 tranches with individual VietQR codes.',

@@ -23174,6 +23174,7 @@ export const vi = {
       milestones: {
         editorTitle: 'Lịch thanh toán theo đợt (đặt cọc / nhiều đợt)',
         trancheCount: '{count} đợt',
+        progressShort: '{paid}/{count} đợt',
         enableButton: 'Chia đợt thanh toán',
         clearButton: 'Bỏ chia đợt (thu 100%)',
         defaultSingleHint: 'Mặc định thu 100% một lần. Bật nếu cần chia 2-4 đợt thanh toán có mã VietQR riêng.',

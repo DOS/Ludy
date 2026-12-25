@@ -6,6 +6,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import {
+  CURRENCY_MINOR_UNITS,
   MILESTONE_DUE_KINDS,
   MILESTONE_MAX_COUNT,
   MILESTONE_MIN_COUNT,
@@ -38,7 +39,7 @@ interface DraftMilestoneRow {
 }
 
 function minorUnits(currency: string): number {
-  return currency.trim().toUpperCase() === 'VND' ? 0 : 2;
+  return CURRENCY_MINOR_UNITS[currency.trim().toUpperCase()] ?? 2;
 }
 
 function splitTotalByPercents(totalStr: string, percents: readonly number[], currency: string): string[] {
@@ -183,7 +184,8 @@ export function PaymentMilestoneEditor(props: PaymentMilestoneEditorProps) {
       }
       if (props.mode === 'quote') {
         if (row.dueKind === 'days_after_order') {
-          const daysNum = Number(row.dueDays);
+          const trimmedDays = row.dueDays.trim();
+          const daysNum = trimmedDays === '' ? Number.NaN : Number(trimmedDays);
           if (!Number.isInteger(daysNum) || daysNum < 0 || daysNum > 365) {
             return { valid: false, sum: sum.toFixed(), diff: total, reason: t('dueDaysInvalid') };
           }
@@ -267,7 +269,7 @@ export function PaymentMilestoneEditor(props: PaymentMilestoneEditorProps) {
         percent: r.percent.trim() !== '' ? r.percent.trim() : null,
         amount: r.amount.trim(),
         dueKind: r.dueKind,
-        dueDays: r.dueKind === 'days_after_order' ? Number(r.dueDays) : null,
+        dueDays: r.dueKind === 'days_after_order' ? Number(r.dueDays.trim()) : null,
         dueDate: r.dueKind === 'fixed_date' ? r.dueDate : null,
       }));
       props.onSave(payload);
