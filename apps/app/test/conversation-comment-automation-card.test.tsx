@@ -73,7 +73,7 @@ function renderCard(locale: 'vi' | 'en' = 'vi'): string {
   qc.setQueryData(['conversations', 'commentLinkTargets', {}], {
     targets: [{ kind: 'landing_page', slug: 'bang-gia', label: 'Bảng giá 2026', path: '/p/bang-gia' }],
   });
-  qc.setQueryData(['conversations', 'commentLogs', { limit: 50 }], {
+  const sampleLogsData = {
     counts: { autoHidden7d: 3, privateReplies7d: 5, pendingPhoneLeads: 1 },
     logs: [
       {
@@ -95,7 +95,12 @@ function renderCard(locale: 'vi' | 'en' = 'vi'): string {
         createdAt: '2026-12-25T08:00:00.000Z',
       },
     ],
-  });
+  };
+  qc.setQueryData(['conversations', 'commentLogs', { limit: 50 }], sampleLogsData);
+  qc.setQueryData(
+    ['conversations', 'commentLogs', { actionKind: 'auto_hide', leadStatus: 'pending', limit: 100 }],
+    sampleLogsData,
+  );
   qc.setQueryData(['conversations', 'commentOptOuts', {}], {
     canManage: true,
     optOuts: [

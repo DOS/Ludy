@@ -50,7 +50,7 @@ describe('detectVietnamesePhoneNumbers & redactVietnamesePhones (#12845)', () =>
     }
   });
 
-  it('detects +84/84, dotted/spaced/dashed, parenthesized, fullwidth, and zero-width obfuscated phones', () => {
+  it('detects +84/84, dotted/spaced/dashed, parenthesized, fullwidth, zero-width, and adjacent-digit order comments', () => {
     const cases = [
       'Gọi +84 900 000 111 giúp mình',
       'SĐT 84-900-000-111 nhé',
@@ -60,6 +60,10 @@ describe('detectVietnamesePhoneNumbers & redactVietnamesePhones (#12845)', () =>
       '0900_000_111',
       '０９０００００１１１',
       '090\u200B0000\u200C111',
+      '0900000111 2 cái',
+      'size 0 0900000111',
+      '+84900000111 2 cái',
+      '028 0000 1111 5 hộp',
     ];
     for (const sample of cases) {
       expect(detectVietnamesePhoneNumbers(sample), sample).toEqual({ matched: true, count: 1 });
@@ -83,10 +87,12 @@ describe('detectVietnamesePhoneNumbers & redactVietnamesePhones (#12845)', () =>
     }
   });
 
-  it('redacts Vietnamese phone numbers to [SDT] while preserving surrounding text', () => {
+  it('redacts Vietnamese phone numbers to [SDT] while preserving surrounding text and adjacent quantities', () => {
     expect(redactVietnamesePhones(`Chốt đơn giúp mình ${PHONE_09} và +84 380.000.111`)).toBe(
       'Chốt đơn giúp mình [SDT] và [SDT]',
     );
+    expect(redactVietnamesePhones(`${PHONE_09} 2 cái`)).toBe('[SDT] 2 cái');
+    expect(redactVietnamesePhones(`size 0 ${PHONE_09}`)).toBe('size 0 [SDT]');
     expect(redactVietnamesePhones('Giá 250.000đ ship Q1')).toBe('Giá 250.000đ ship Q1');
   });
 });

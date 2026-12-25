@@ -105,14 +105,20 @@ export function ConversationCommentAutomationCard() {
   const settingsKey = orpc.conversations.commentSettings.queryKey({ input: {} });
   const rulesKey = orpc.conversations.commentRules.queryKey({ input: {} });
   const targetsKey = orpc.conversations.commentLinkTargets.queryKey({ input: {} });
-  const logsKey = orpc.conversations.commentLogs.queryKey({ input: { limit: 50 } });
+  const pendingLeadsKey = orpc.conversations.commentLogs.queryKey({
+    input: { actionKind: 'auto_hide', leadStatus: 'pending', limit: 100 },
+  });
   const optOutsKey = orpc.conversations.commentOptOuts.queryKey({ input: {} });
   const suggestionsKey = orpc.conversations.commentSuggestions.queryKey({ input: {} });
 
   const settingsQuery = useQuery(orpc.conversations.commentSettings.queryOptions({ input: {} }));
   const rulesQuery = useQuery(orpc.conversations.commentRules.queryOptions({ input: {} }));
   const targetsQuery = useQuery(orpc.conversations.commentLinkTargets.queryOptions({ input: {} }));
-  const logsQuery = useQuery(orpc.conversations.commentLogs.queryOptions({ input: { limit: 50 } }));
+  const pendingLeadsQuery = useQuery(
+    orpc.conversations.commentLogs.queryOptions({
+      input: { actionKind: 'auto_hide', leadStatus: 'pending', limit: 100 },
+    }),
+  );
   const optOutsQuery = useQuery(orpc.conversations.commentOptOuts.queryOptions({ input: {} }));
   const suggestionsQuery = useQuery(orpc.conversations.commentSuggestions.queryOptions({ input: {} }));
 
@@ -290,7 +296,7 @@ export function ConversationCommentAutomationCard() {
     },
     onSuccess: async ({ org, orgEpoch }) => {
       if (!isSameOrgEpoch(org, orgEpoch)) return;
-      await queryClient.invalidateQueries({ queryKey: logsKey });
+      await queryClient.invalidateQueries({ queryKey: pendingLeadsKey });
     },
   });
 
@@ -393,9 +399,8 @@ export function ConversationCommentAutomationCard() {
 
   const rules = rulesQuery.data?.rules ?? [];
   const targets = targetsQuery.data?.targets ?? [];
-  const logs = logsQuery.data?.logs ?? [];
-  const counts = logsQuery.data?.counts ?? { autoHidden7d: 0, privateReplies7d: 0, pendingPhoneLeads: 0 };
-  const pendingLeads = logs.filter((l) => l.actionKind === 'auto_hide' && l.leadFollowUpStatus === 'pending');
+  const counts = pendingLeadsQuery.data?.counts ?? { autoHidden7d: 0, privateReplies7d: 0, pendingPhoneLeads: 0 };
+  const pendingLeads = pendingLeadsQuery.data?.logs ?? [];
   const optOuts = optOutsQuery.data?.optOuts ?? [];
   const canManageOptOuts = optOutsQuery.data?.canManage ?? false;
   const suggestions = suggestionsQuery.data?.suggestions ?? [];

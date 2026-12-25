@@ -1148,8 +1148,13 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
                 { actor: SYSTEM, orgId: target.orgId },
               );
             } catch (hideError) {
-              const code = hideError instanceof DomainError ? hideError.code : 'UNKNOWN';
-              log(`comment auto-hide enqueue skipped (${notice.provider}, ${code})`);
+              if (isPermanent(hideError)) {
+                log(`comment auto-hide enqueue skipped (${notice.provider}, ${(hideError as DomainError).code})`);
+              } else {
+                failed = true;
+                const code = hideError instanceof DomainError ? hideError.code : 'UNKNOWN';
+                log(`comment auto-hide enqueue failed transiently (${notice.provider}, ${code}); will retry notice`);
+              }
             }
             try {
               await deps.runtime.execute(
@@ -1158,8 +1163,13 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
                 { actor: SYSTEM, orgId: target.orgId },
               );
             } catch (dmError) {
-              const code = dmError instanceof DomainError ? dmError.code : 'UNKNOWN';
-              log(`comment auto-dm enqueue skipped (${notice.provider}, ${code})`);
+              if (isPermanent(dmError)) {
+                log(`comment auto-dm enqueue skipped (${notice.provider}, ${(dmError as DomainError).code})`);
+              } else {
+                failed = true;
+                const code = dmError instanceof DomainError ? dmError.code : 'UNKNOWN';
+                log(`comment auto-dm enqueue failed transiently (${notice.provider}, ${code}); will retry notice`);
+              }
             }
           }
           const faqRepliedConversations = new Set<string>();

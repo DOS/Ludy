@@ -114,9 +114,16 @@ export function commentOptOutHashInput(orgId: string, connectionId: string, exte
 const STRIP_URL_RE = /https?:\/\/\S+/gi;
 const STRIP_WWW_RE = /(^|[\s,.;:!?()[\]"'/-])www\.\S+/gi;
 const STRIP_ORDER_TAG_RE = /#[A-Za-z0-9_-]{3,32}/g;
-// Bounded linear-time pattern: optional '(' + '+84'|'84'|'0' + 8..10 digits separated by at most 2 separator chars.
-// Uses Unicode letter/number lookarounds so 12-digit CCCD (079095012345) and alphanumeric order codes (DH0901234567) fail cleanly.
-const VN_PHONE_CANDIDATE_RE = /(?<![\p{L}\p{N}])\(?(?:\+?84|0)(?:[\s.\-_()]{0,2}\d){8,10}\)?(?![\p{L}\p{N}])/gu;
+// Bounded linear-time exact-length alternatives so a neighbouring standalone digit (e.g. "0900000111 2 cái",
+// "size 0 0900000111", "+84900000111 2 cái", "028 3822 1234 5 cái") is never absorbed into an over-long token and skipped:
+// - Mobile (10 local digits): (+84|84) + optional 0, or 0, then valid VN mobile prefix + 7 digits.
+// - Landline (11 local digits): (+84|84) + optional 0, or 0, then 2 + 9 digits.
+// Unicode letter/number lookarounds reject glued 12-digit CCCD (079095012345) and alphanumeric order codes (DH0901234567).
+const PHONE_SEP = '[\\s.\\-_()]{0,2}';
+const VN_PHONE_CANDIDATE_RE = new RegExp(
+  `(?<![\\p{L}\\p{N}])\\(?(?:\\+?84(?:${PHONE_SEP}0)?|0)(?:${PHONE_SEP}(?:3${PHONE_SEP}[2-9]|5${PHONE_SEP}[25689]|7${PHONE_SEP}[06-9]|8${PHONE_SEP}[1-9]|9${PHONE_SEP}\\d)(?:${PHONE_SEP}\\d){7}|${PHONE_SEP}2(?:${PHONE_SEP}\\d){9})\\)?(?![\\p{L}\\p{N}])`,
+  'gu',
+);
 const VALID_VN_LOCAL_PHONE_RE = /^(?:0(?:3[2-9]|5[25689]|7[06-9]|8[1-9]|9\d)\d{7}|02\d{9})$/;
 
 function isValidatedVietnamesePhoneToken(token: string): boolean {
@@ -1674,7 +1681,8 @@ export const conversationCommentAutoHideEnqueue = defineCommand({
   ): Promise<{ queued: boolean; reason: string; logId?: string }> => {
     requireSystem(ctx);
     if (!ALLOWED_CHANNEL_SET.has(input.provider)) return { queued: false, reason: 'channel_not_allowed' };
-    if (input.fromBot || input.isHistorySync || input.removed || input.edited || input.hiddenOnly) {
+    // Edited comments remain eligible for anti-sniping auto-hide so adding a phone number via edit cannot bypass protection.
+    if (input.fromBot || input.isHistorySync || input.removed || input.hiddenOnly) {
       return { queued: false, reason: 'not_eligible_comment' };
     }
 
@@ -1937,6 +1945,11 @@ export function buildCommentAutoDmEnqueueCommand(options: CommentAutomationComma
       // Fail-closed on erased or missing identity.
       if (!identity || identity.erased_at !== null || !identity.external_user_id) {
         return recordSkip('contact_erased');
+      }
+      // Fail-closed when Meta omitted commenter from.id and the adapter synthesized a per-thread fallback (`commenter:<threadId>`):
+      // STOP opt-outs are hashed under the real PSID/IGSID and cooldown cannot track a per-thread synthetic ID.
+      if (identity.external_user_id.startsWith('commenter:')) {
+        return recordSkip('no_recipient');
       }
 
       // Fail-closed opt-out check via deployment-keyed hash ledger.

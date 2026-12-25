@@ -840,6 +840,97 @@ suite('Facebook/Instagram comment anti-sniping & keyword comment-to-DM security 
       expect(s).not.toContain(CANARY_COMMENTER);
     }
 
+    // 7b. Synthetic `commenter:<threadId>` (when Meta omits `from.id`) MUST fail closed with `no_recipient` (never bypass opt-out/cooldown).
+    const syntheticRun = await ingestAndRun(o.fbConn, [
+      {
+        kind: 'comment_thread',
+        threadId: 'post-anon-1',
+        messageId: 'cmt-anon-1',
+        direction: 'in',
+        contact: { id: 'commenter:post-anon-1', name: 'Khách ẩn ID' },
+        text: 'Báo giá giúp mình nhé',
+        at: nowIso,
+      },
+    ]);
+    expect(syntheticRun.dmResults).toHaveLength(1);
+    expect(syntheticRun.dmResults[0]).toMatchObject({ queued: false, reason: 'no_recipient' });
+
+    // 7c. Editing a clean comment to add a VN phone number triggers anti-sniping auto-hide only (never keyword DM).
+    const editBase = await ingestAndRun(o.fbConn, [
+      {
+        kind: 'comment_thread',
+        threadId: 'post-edit-1',
+        messageId: 'cmt-edit-1',
+        direction: 'in',
+        contact: { id: 'fb-u-edit', name: 'Khách sửa bình luận' },
+        text: 'Sản phẩm đẹp quá',
+        at: nowIso,
+      },
+    ]);
+    expect(editBase.hideResults[0]?.queued).toBe(false);
+    const editWithPhone = await ingestAndRun(o.fbConn, [
+      {
+        kind: 'comment_thread',
+        threadId: 'post-edit-1',
+        messageId: 'cmt-edit-1',
+        direction: 'in',
+        contact: { id: 'fb-u-edit', name: 'Khách sửa bình luận' },
+        text: `Báo giá gửi qua ${CANARY_PHONE_ALT}`,
+        at: nowIso,
+        edited: true,
+      },
+    ]);
+    expect(editWithPhone.hideResults).toHaveLength(1);
+    expect(editWithPhone.hideResults[0]?.queued).toBe(true);
+    expect(editWithPhone.dmResults[0]?.queued).toBe(false);
+
+    // 7d. Send-time guard in reply_begin: if a commenter opts out while a comment_keyword DM is queued,
+    // reply_begin blocks the send and transitions both conversation_message and conversation_comment_log out of `queued`.
+    const queuedForStop = await ingestAndRun(o.fbConn, [
+      {
+        kind: 'comment_thread',
+        threadId: 'post-midflight-stop',
+        messageId: 'cmt-midflight-stop',
+        direction: 'in',
+        contact: { id: 'fb-u-midflight', name: 'Khách hủy giữa chừng' },
+        text: 'Xin giá bộ sản phẩm này',
+        at: nowIso,
+      },
+    ]);
+    expect(queuedForStop.dmResults[0]?.queued).toBe(true);
+    const midflightLog = await withAdmin(async (c) =>
+      (await c.query<{ id: string; dm_message_id: string }>(
+        `SELECT id, dm_message_id FROM ludy_kernel.conversation_comment_log
+         WHERE org_id = $1 AND action_kind = 'private_reply' AND comment_external_id = 'cmt-midflight-stop'`,
+        [o.orgId],
+      )).rows[0],
+    );
+    expect(midflightLog?.dm_message_id).toBeTruthy();
+    await workerRt.execute(
+      'kernel.conversation.comment_opt_out_record_system',
+      { channelConnectionId: o.fbConn, externalUserId: 'fb-u-midflight', reason: 'stop_request' },
+      { actor: asSystem, orgId: o.orgId },
+    );
+    const beginAfterStop = await workerRt.execute<{ action: string; reason?: string }>(
+      'kernel.conversation.reply_begin',
+      { messageId: midflightLog!.dm_message_id },
+      { actor: asSystem, orgId: o.orgId },
+    );
+    expect(beginAfterStop).toMatchObject({ action: 'none', reason: 'settled' });
+    const afterStopState = await withAdmin(async (c) => {
+      const msg = await c.query<{ send_state: string; send_error_code: string | null }>(
+        `SELECT send_state, send_error_code FROM ludy_kernel.conversation_message WHERE org_id = $1 AND id = $2`,
+        [o.orgId, midflightLog!.dm_message_id],
+      );
+      const logRow = await c.query<{ status: string; reason_code: string | null }>(
+        `SELECT status, reason_code FROM ludy_kernel.conversation_comment_log WHERE org_id = $1 AND id = $2`,
+        [o.orgId, midflightLog!.id],
+      );
+      return { msg: msg.rows[0], log: logRow.rows[0] };
+    });
+    expect(afterStopState.msg).toEqual({ send_state: 'failed', send_error_code: 'COMMENT_DM_OPTED_OUT' });
+    expect(afterStopState.log).toEqual({ status: 'skipped', reason_code: 'opted_out' });
+
     // 8. Seed a Dy suggestion row and verify ludy_kernel.org_purge deletes all 4 tables cleanly.
     const dayMs = 86_400_000;
     await withAdmin(async (c) => {
@@ -879,7 +970,7 @@ suite('Facebook/Instagram comment anti-sniping & keyword comment-to-DM security 
       expect(r.rows[0]?.outcome).toBe('ok');
       expect(r.rows[0]?.counts.deleted['ludy_kernel.conversation_comment_log']).toBeGreaterThanOrEqual(2);
       expect(r.rows[0]?.counts.deleted['ludy_kernel.conversation_comment_suggestion']).toBe(1);
-      expect(r.rows[0]?.counts.deleted['ludy_kernel.conversation_comment_opt_out']).toBe(1);
+      expect(r.rows[0]?.counts.deleted['ludy_kernel.conversation_comment_opt_out']).toBeGreaterThanOrEqual(2);
       expect(r.rows[0]?.counts.deleted['ludy_kernel.conversation_comment_rule']).toBe(1);
       await purgeClient.query('ROLLBACK');
     } finally {

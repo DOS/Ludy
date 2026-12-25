@@ -3115,8 +3115,10 @@ async function ingestEvent(
     .select([
       ...OBSERVED_HIDE_SELECT,
       'conversation_id',
+      'kind',
       'body',
       'direction',
+      'sent_at',
       'platform_removed_at',
       'author_identity_id',
       'sender_verified',
@@ -3158,8 +3160,58 @@ async function ingestEvent(
       const willSyncHide = Boolean(event.hidden !== undefined && existing.direction === 'in');
       const willAttach = Boolean(existing.direction === 'in' && event.attachments && event.attachments.length > 0);
       const willMailImageSlots = Boolean(event.kind === 'email' && event.mailImages && existing.direction === 'in');
-      // Fast path for unchanged duplicate redeliveries: zero extra queries inside the channel lock.
-      if (!willEdit && !willSyncHide && !willAttach && !willMailImageSlots) return 'duplicates';
+      const maybeReemitCommentCandidate = async (): Promise<void> => {
+        if (
+          existing.kind !== 'comment_thread' ||
+          existing.direction !== 'in' ||
+          (provider !== 'facebook_page' && provider !== 'instagram') ||
+          event.messageId === '' ||
+          event.fromBot === true ||
+          event.hiddenOnly === true ||
+          observedTs !== null ||
+          isTombstoneContactKey ||
+          existing.author_erased_blocked ||
+          (existing.author_external_user_id !== null && TOMBSTONE_KEY_RE.test(existing.author_external_user_id))
+        ) {
+          return;
+        }
+        const commentSetting = await ctx.trx
+          .selectFrom('ludy_kernel.conversation_setting')
+          .select(['comment_auto_hide_phone_enabled', 'comment_auto_dm_enabled'])
+          .where('org_id', '=', ctx.orgId)
+          .executeTakeFirst();
+        if (!commentSetting?.comment_auto_hide_phone_enabled && !commentSetting?.comment_auto_dm_enabled) return;
+        const logged = await ctx.trx
+          .selectFrom('ludy_kernel.conversation_comment_log')
+          .select('action_kind')
+          .where('org_id', '=', ctx.orgId)
+          .where('comment_external_id', '=', event.messageId)
+          .execute();
+        const loggedKinds = new Set(logged.map((r) => r.action_kind));
+        const needsHide = commentSetting.comment_auto_hide_phone_enabled && !loggedKinds.has('auto_hide');
+        const needsDm = commentSetting.comment_auto_dm_enabled && !loggedKinds.has('private_reply');
+        if (!needsHide && !needsDm) return;
+        commentAutoCandidates.push({
+          conversationId: existing.conversation_id,
+          inboundMessageId: existing.id,
+          connectionId,
+          provider,
+          commentExternalId: event.messageId,
+          identityId: existing.author_identity_id,
+          externalUserId: event.contact.id || existing.author_external_user_id || null,
+          messageSentAt: existing.sent_at.toISOString(),
+          fromBot: false,
+          isHistorySync: false,
+          removed: false,
+          edited: false,
+          hiddenOnly: false,
+        });
+      };
+      // Fast path for unchanged duplicate redeliveries: zero extra queries inside the channel lock (except FB/IG comments missing an enabled automation log row after a transient retry).
+      if (!willEdit && !willSyncHide && !willAttach && !willMailImageSlots) {
+        await maybeReemitCommentCandidate();
+        return 'duplicates';
+      }
       if (isTombstoneContactKey) return 'duplicates';
       // An already-tombstoned k1 author cannot have edits/attachments/mail slots applied even if erased_at was cleared or missing.
       if (existing.author_external_user_id && TOMBSTONE_KEY_RE.test(existing.author_external_user_id)) return 'ignored';
@@ -3218,6 +3270,31 @@ async function ingestEvent(
             mode: 'edited',
           });
         }
+        // Re-evaluate edited FB/IG comments for anti-sniping phone auto-hide only (`edited: true` keeps keyword DM blocked).
+        if (
+          existing.kind === 'comment_thread' &&
+          existing.direction === 'in' &&
+          (provider === 'facebook_page' || provider === 'instagram') &&
+          event.messageId !== ''
+        ) {
+          commentAutoCandidates.push({
+            conversationId: existing.conversation_id,
+            inboundMessageId: existing.id,
+            connectionId,
+            provider,
+            commentExternalId: event.messageId,
+            identityId: existing.author_identity_id,
+            externalUserId: event.contact.id || existing.author_external_user_id || null,
+            messageSentAt: existing.sent_at.toISOString(),
+            fromBot: event.fromBot === true,
+            isHistorySync: observedTs !== null,
+            removed: false,
+            edited: true,
+            hiddenOnly: event.hiddenOnly === true,
+          });
+        }
+      } else {
+        await maybeReemitCommentCandidate();
       }
       if (willSyncHide && event.hidden !== undefined) {
         await syncObservedHideState(ctx, existing, event.hidden, observedTs, receivedTs, observedInBatch);
@@ -5487,9 +5564,20 @@ export function conversationReplyBeginCommand(options: ConversationQuotaOptions 
         return { action: 'none', reason: 'in_flight' };
       }
       if (message.send_state !== 'queued') return { action: 'none', reason: 'settled' };
+      const updateCommentKeywordLog = async (status: 'failed' | 'skipped', reasonCode: string): Promise<void> => {
+        if (!message.is_auto_reply || message.auto_reply_kind !== 'comment_keyword') return;
+        await ctx.trx
+          .updateTable('ludy_kernel.conversation_comment_log')
+          .set({ status, reason_code: reasonCode, updated_at: ctx.now })
+          .where('org_id', '=', ctx.orgId)
+          .where('action_kind', '=', 'private_reply')
+          .where('dm_message_id', '=', message.id)
+          .execute();
+      };
       const connection = await connectionOf(ctx, message.channel_connection_id);
       if (!connection || connection.status !== 'active' || !conversationRules(connection.provider)) {
         await ctx.trx.updateTable('ludy_kernel.conversation_message').set({ send_state: 'failed', send_error_code: 'CHANNEL_NOT_ACTIVE' }).where('org_id', '=', ctx.orgId).where('id', '=', message.id).execute();
+        await updateCommentKeywordLog('failed', 'CHANNEL_NOT_ACTIVE');
         return { action: 'none', reason: 'channel_inactive' };
       }
       // Fail fast without calling YouTube when Google's quota was already exhausted by an earlier reply/poll,
@@ -5505,25 +5593,29 @@ export function conversationReplyBeginCommand(options: ConversationQuotaOptions 
     const conversation = await ctx.trx
       .selectFrom('ludy_kernel.conversation')
       .innerJoin('ludy_kernel.conversation_identity as i', (join) => join.onRef('i.org_id', '=', 'ludy_kernel.conversation.org_id').onRef('i.id', '=', 'ludy_kernel.conversation.identity_id'))
-      .select(['ludy_kernel.conversation.external_thread_id as thread', 'ludy_kernel.conversation.external_post_id as post', 'ludy_kernel.conversation.last_inbound_at as lastInboundAt', 'i.external_user_id as contact'])
+      .select(['ludy_kernel.conversation.external_thread_id as thread', 'ludy_kernel.conversation.external_post_id as post', 'ludy_kernel.conversation.last_inbound_at as lastInboundAt', 'i.external_user_id as contact', 'i.erased_at as contactErasedAt'])
       .where('ludy_kernel.conversation.org_id', '=', ctx.orgId)
       .where('ludy_kernel.conversation.id', '=', message.conversation_id)
       .executeTakeFirst();
     if (!conversation) {
       await ctx.trx.updateTable('ludy_kernel.conversation_message').set({ send_state: 'failed', send_error_code: 'NO_CONTACT' }).where('org_id', '=', ctx.orgId).where('id', '=', message.id).execute();
+      await updateCommentKeywordLog('failed', 'NO_CONTACT');
       return { action: 'none', reason: 'settled' };
     }
     // An account stopped (or disconnected, or without the right to reply) after the reply was queued: nothing is sent through it.
     const threadRow = await ctx.trx.selectFrom('ludy_kernel.conversation').select('reply_window_until').where('org_id', '=', ctx.orgId).where('id', '=', message.conversation_id).executeTakeFirst();
     const businessBlock = await businessReplyBlock(ctx, message.channel_connection_id, connection.provider, conversation.thread, threadRow?.reply_window_until ?? null, ctx.now.getTime());
     if (businessBlock && businessBlock !== 'window_closed') {
-      await ctx.trx.updateTable('ludy_kernel.conversation_message').set({ send_state: 'failed', send_error_code: businessBlockError(businessBlock).code }).where('org_id', '=', ctx.orgId).where('id', '=', message.id).execute();
+      const errCode = businessBlockError(businessBlock).code;
+      await ctx.trx.updateTable('ludy_kernel.conversation_message').set({ send_state: 'failed', send_error_code: errCode }).where('org_id', '=', ctx.orgId).where('id', '=', message.id).execute();
+      await updateCommentKeywordLog('failed', errCode);
       return { action: 'none', reason: 'settled' };
     }
     // Automated replies on Meta channels:
     // - Away/FAQ replies on Messenger MUST stay within Meta's 24h standard window and NEVER use HUMAN_AGENT (#6830).
     // - Comment-to-DM private replies (`auto_reply_kind === 'comment_keyword'`) use Meta's 7-day private-reply
-    //   window (`private:<commentId>`, `reply_window_until`) because `lastInboundAt` is null before customer reply (#12845).
+    //   window (`private:<commentId>`, `reply_window_until`) and recheck enabled setting, contact erasure,
+    //   synthetic `commenter:` recipient, and keyed-hash opt-out right before send (#12845).
     if (message.is_auto_reply && (connection.provider === 'facebook_page' || connection.provider === 'instagram')) {
       if (message.auto_reply_kind === 'comment_keyword') {
         const windowEndMs = threadRow?.reply_window_until ? threadRow.reply_window_until.getTime() : Number.NaN;
@@ -5534,13 +5626,51 @@ export function conversationReplyBeginCommand(options: ConversationQuotaOptions 
             .where('org_id', '=', ctx.orgId)
             .where('id', '=', message.id)
             .execute();
+          await updateCommentKeywordLog('failed', 'PRIVATE_REPLY_WINDOW_CLOSED');
+          return { action: 'none', reason: 'settled' };
+        }
+        const commentSetting = await ctx.trx
+          .selectFrom('ludy_kernel.conversation_setting')
+          .select('comment_auto_dm_enabled')
+          .where('org_id', '=', ctx.orgId)
+          .executeTakeFirst();
+        if (!commentSetting?.comment_auto_dm_enabled) {
           await ctx.trx
-            .updateTable('ludy_kernel.conversation_comment_log')
-            .set({ status: 'failed', reason_code: 'PRIVATE_REPLY_WINDOW_CLOSED', updated_at: ctx.now })
+            .updateTable('ludy_kernel.conversation_message')
+            .set({ send_state: 'failed', send_error_code: 'COMMENT_AUTO_DM_DISABLED' })
             .where('org_id', '=', ctx.orgId)
-            .where('action_kind', '=', 'private_reply')
-            .where('dm_message_id', '=', message.id)
+            .where('id', '=', message.id)
             .execute();
+          await updateCommentKeywordLog('skipped', 'disabled');
+          return { action: 'none', reason: 'settled' };
+        }
+        if (conversation.contactErasedAt !== null || !conversation.contact || conversation.contact.startsWith('commenter:')) {
+          const skipReason = conversation.contact?.startsWith('commenter:') ? 'no_recipient' : 'contact_erased';
+          await ctx.trx
+            .updateTable('ludy_kernel.conversation_message')
+            .set({ send_state: 'failed', send_error_code: 'COMMENT_DM_CONTACT_UNAVAILABLE' })
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', message.id)
+            .execute();
+          await updateCommentKeywordLog('skipped', skipReason);
+          return { action: 'none', reason: 'settled' };
+        }
+        const optOutInput = commentOptOutHashInput(ctx.orgId, message.channel_connection_id, conversation.contact);
+        const optedOutNow = await sql<{ id: string }>`
+          SELECT o.id
+          FROM ludy_kernel.conversation_comment_opt_out o
+          WHERE o.org_id = ${ctx.orgId}::uuid
+            AND o.channel_connection_id = ${message.channel_connection_id}::uuid
+            AND o.external_user_id_hash = ludy_kernel.mail_address_hash(${optOutInput})
+          LIMIT 1`.execute(ctx.trx);
+        if (optedOutNow.rows.length > 0) {
+          await ctx.trx
+            .updateTable('ludy_kernel.conversation_message')
+            .set({ send_state: 'failed', send_error_code: 'COMMENT_DM_OPTED_OUT' })
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', message.id)
+            .execute();
+          await updateCommentKeywordLog('skipped', 'opted_out');
           return { action: 'none', reason: 'settled' };
         }
       } else if (connection.provider === 'facebook_page') {
