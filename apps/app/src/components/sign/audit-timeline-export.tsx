@@ -17,16 +17,13 @@ import {
   computeAuditActorCounts,
   extractAuditEventMetadata,
   filterAuditEventsByActor,
-  type AuditActorCounts,
   type AuditTimelineActorFilter,
-  type AuditTimelineActorGroup,
-  type BuildAuditTimelineCsvInput,
-  type BuildAuditTimelinePrintHtmlInput,
-  type ExtractedAuditEventMetadata,
   type SignAuditExportEvent,
 } from '../../features/sign/audit-timeline-export.ts';
 import {
+  filterAuditTimeline,
   isExpiryExtendedAuditEvent,
+  type AuditTimelineCategory,
   type AuditTimelineLocale,
 } from '../../features/sign/audit-timeline-filter.ts';
 import {
@@ -45,12 +42,6 @@ export {
   computeAuditActorCounts,
   extractAuditEventMetadata,
   filterAuditEventsByActor,
-  type AuditActorCounts,
-  type AuditTimelineActorFilter,
-  type AuditTimelineActorGroup,
-  type BuildAuditTimelineCsvInput,
-  type BuildAuditTimelinePrintHtmlInput,
-  type ExtractedAuditEventMetadata,
   type SignAuditExportEvent,
 };
 
@@ -103,6 +94,7 @@ export function AuditTimelineExport({
   const locale: AuditTimelineLocale = rawLocale.startsWith('en') ? 'en' : 'vi';
 
   const [actorFilter, setActorFilter] = useState<AuditTimelineActorFilter>('all');
+  const [activeCategory, setActiveCategory] = useState<AuditTimelineCategory>('all');
   const [liveMessage, setLiveMessage] = useState('');
   const lastAnnouncedRef = useRef('');
   const feedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -123,6 +115,10 @@ export function AuditTimelineExport({
   const actorFilteredEvents = useMemo(
     () => filterAuditEventsByActor(events, actorFilter),
     [events, actorFilter],
+  );
+  const visibleEvents = useMemo(
+    () => filterAuditTimeline(actorFilteredEvents, activeCategory),
+    [actorFilteredEvents, activeCategory],
   );
 
   const resolveEventLabel = useCallback(
@@ -159,13 +155,14 @@ export function AuditTimelineExport({
       events,
       locale,
       actorFilter,
+      category: activeCategory,
       sourceSha256,
       sealedSha256,
       resolveEventLabel,
     });
     const filename = auditTimelineCsvFilename(envelopeTitle, actorFilter);
     onDownloadCsv(filename, csv);
-    announceFeedback(t('evidence.exportCsvDone', { count: String(actorFilteredEvents.length) }));
+    announceFeedback(t('evidence.exportCsvDone', { count: String(visibleEvents.length) }));
   };
 
   const handleExportPrint = () => {
@@ -177,6 +174,7 @@ export function AuditTimelineExport({
       sealedSha256,
       events,
       actorFilter,
+      category: activeCategory,
       locale,
       resolveEventLabel,
     });
@@ -184,7 +182,7 @@ export function AuditTimelineExport({
     const opened = onPrintHtml(html, fallbackFilename);
     announceFeedback(
       t(opened ? 'evidence.exportPrintOpened' : 'evidence.exportPrintDownloaded', {
-        count: String(actorFilteredEvents.length),
+        count: String(visibleEvents.length),
       }),
     );
   };
@@ -318,6 +316,8 @@ export function AuditTimelineExport({
           certificateCode={certificateCode}
           sealedSha256={sealedSha256}
           events={actorFilteredEvents}
+          activeCategory={activeCategory}
+          onCategoryChange={setActiveCategory}
           actorFilterLabel={
             actorFilter === 'all' ? undefined : t(`evidence.actorFilters.${actorFilter}`)
           }

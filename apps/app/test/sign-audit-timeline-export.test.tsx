@@ -388,6 +388,17 @@ describe('Wave 47C AuditTimelineExport SSR & mounted DOM interactions (#12732)',
     expect(printHtml).toContain(SAMPLE_SEALED_SHA);
     expect(printHtml).toContain('10:00');
     expect(printHtml).not.toContain('CUSTOM-BROWSER-TZ');
+
+    // Select a category with 0 signer events (payment_seal) -> CSV & Print must also respect category filter
+    await act(async () => {
+      dispatchClick(byTestId(container, 'sign-audit-filter-chip-payment_seal'));
+    });
+    await act(async () => {
+      dispatchClick(byTestId(container, 'sign-audit-export-csv-btn'));
+    });
+    const emptyCatCsv = onDownloadCsv.mock.calls[1]?.[1] ?? '';
+    expect(emptyCatCsv).not.toContain('signer_otp_verified');
+    expect(emptyCatCsv).not.toContain('in_person_signed');
   });
 
   it('shows empty actor state and resets back to all actors on button click', async () => {

@@ -2,8 +2,10 @@
 // Wave 47C (Slice 156, #12732): Pure deterministic helpers for Envelope Audit Timeline
 // Actor Filter & Printable/CSV Export (100% AI-off).
 import {
+  filterAuditTimeline,
   formatAuditEventTimestamp,
   sanitizeAuditSummaryText,
+  type AuditTimelineCategory,
   type AuditTimelineLocale,
   type SignAuditTimelineEvent,
 } from './audit-timeline-filter.ts';
@@ -17,7 +19,7 @@ export const AUDIT_TIMELINE_ACTOR_FILTERS = ['all', 'sender', 'signer', 'system_
 
 export type AuditTimelineActorFilter = (typeof AUDIT_TIMELINE_ACTOR_FILTERS)[number];
 
-export type AuditTimelineActorGroup = Exclude<AuditTimelineActorFilter, 'all'>;
+type AuditTimelineActorGroup = Exclude<AuditTimelineActorFilter, 'all'>;
 
 export interface SignAuditExportEvent extends SignAuditTimelineEvent {
   readonly documentSha256?: string | null | undefined;
@@ -25,27 +27,28 @@ export interface SignAuditExportEvent extends SignAuditTimelineEvent {
   readonly prevEventHash?: string | null | undefined;
 }
 
-export interface AuditActorCounts {
+interface AuditActorCounts {
   readonly all: number;
   readonly sender: number;
   readonly signer: number;
   readonly system_ca: number;
 }
 
-export interface ExtractedAuditEventMetadata {
+interface ExtractedAuditEventMetadata {
   readonly channel: string;
 }
 
-export interface BuildAuditTimelineCsvInput {
+interface BuildAuditTimelineCsvInput {
   readonly events: readonly SignAuditExportEvent[];
   readonly locale: AuditTimelineLocale;
   readonly actorFilter?: AuditTimelineActorFilter | undefined;
+  readonly category?: AuditTimelineCategory | undefined;
   readonly sourceSha256?: string | null | undefined;
   readonly sealedSha256?: string | null | undefined;
   readonly resolveEventLabel?: ((event: SignAuditExportEvent) => string) | undefined;
 }
 
-export interface BuildAuditTimelinePrintHtmlInput {
+interface BuildAuditTimelinePrintHtmlInput {
   readonly envelopeTitle: string;
   readonly envelopeStatus?: string | null | undefined;
   readonly certificateCode?: string | null | undefined;
@@ -53,6 +56,7 @@ export interface BuildAuditTimelinePrintHtmlInput {
   readonly sealedSha256?: string | null | undefined;
   readonly events: readonly SignAuditExportEvent[];
   readonly actorFilter?: AuditTimelineActorFilter | undefined;
+  readonly category?: AuditTimelineCategory | undefined;
   readonly locale: AuditTimelineLocale;
   readonly generatedAtLabel?: string | undefined;
   readonly resolveEventLabel?: ((event: SignAuditExportEvent) => string) | undefined;
@@ -250,13 +254,17 @@ export function buildAuditTimelineCsv(input: BuildAuditTimelineCsvInput): string
     events,
     locale,
     actorFilter = 'all',
+    category = 'all',
     sourceSha256,
     sealedSha256,
     resolveEventLabel,
   } = input;
 
   const isEn = locale === 'en';
-  const filtered = filterAuditEventsByActor(events, actorFilter).sort(compareEventsChronologically);
+  const filtered = filterAuditTimeline(
+    filterAuditEventsByActor(events, actorFilter),
+    category,
+  ).sort(compareEventsChronologically);
   const fallbackSha = formatValidSha256(sealedSha256) || formatValidSha256(sourceSha256);
 
   const headers = isEn
@@ -325,6 +333,7 @@ export function buildAuditTimelinePrintHtml(input: BuildAuditTimelinePrintHtmlIn
     sealedSha256,
     events,
     actorFilter = 'all',
+    category = 'all',
     locale,
     generatedAtLabel,
     resolveEventLabel,
@@ -333,7 +342,10 @@ export function buildAuditTimelinePrintHtml(input: BuildAuditTimelinePrintHtmlIn
   const isEn = locale === 'en';
   const lang = isEn ? 'en' : 'vi';
   const counts = computeAuditActorCounts(events);
-  const filtered = filterAuditEventsByActor(events, actorFilter).sort(compareEventsChronologically);
+  const filtered = filterAuditTimeline(
+    filterAuditEventsByActor(events, actorFilter),
+    category,
+  ).sort(compareEventsChronologically);
   const cleanTitle =
     sanitizeAuditSummaryText(envelopeTitle) || (isEn ? 'Signing envelope' : 'Hồ sơ ký điện tử');
   const cleanCert = sanitizeAuditSummaryText(certificateCode);
