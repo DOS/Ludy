@@ -36,14 +36,6 @@ export const DEFAULT_MAX_DAILY_VND = '100000000.0000';
 export const SYSTEM_CEILING_BATCH_VND = '500000000.0000';
 export const SYSTEM_CEILING_DAILY_VND = '1000000000.0000';
 
-const LIVE_ITEM_STATUSES: readonly DisbursementItemStatus[] = [
-  'queued',
-  'submitting',
-  'submitted',
-  'succeeded',
-  'ambiguous',
-];
-
 const zUuid = z.string().uuid();
 const zVndAmount = z
   .string()
