@@ -96,8 +96,15 @@ vi.mock('../src/lib/api.ts', async () => {
                 if (route === 'sign.envelope.by_source') return { items: state.signItems };
                 if (route === 'meetings.links.suggest') return state.suggest;
                 if (route === 'projects.list') return { projects: state.projectsList };
-                if (route === 'crm.parties.search') return state.partySearch;
-                if (route === 'crm.deals.byParty') return state.dealsByParty;
+                if (route === 'crm.parties.search') {
+                  const q = typeof input.q === 'string' ? input.q.trim().toLowerCase() : '';
+                  if (q === '') return [];
+                  return state.partySearch.filter((p) => p.name.toLowerCase().includes(q));
+                }
+                if (route === 'crm.deals.byParty') {
+                  const pid = typeof input.partyId === 'string' ? input.partyId : '';
+                  return state.dealsByParty.filter((d) => d.partyId === pid);
+                }
                 return [];
               },
             };
@@ -572,7 +579,7 @@ describe('<MeetingContextBridge /> (#12633)', () => {
       <MeetingContextBridge
         slug="acme"
         meetingId={MEETING_ID}
-        meetingTitle="Hop Website Minh Chau 25/12/2026"
+        meetingTitle="Họp Website Minh Châu 25/12/2026"
         isRecorder={true}
         orgRole="member"
         orgId="org-1"
@@ -581,10 +588,10 @@ describe('<MeetingContextBridge /> (#12633)', () => {
       'vi',
     );
 
-    // Bounded party search ran at most once with extracted keywords
+    // Bounded party search ran at most once with a contiguous ILIKE-compatible entity substring
     const partySearchCalls = state.queriesCalled.filter((q) => q.route === 'crm.parties.search');
     expect(partySearchCalls).toHaveLength(1);
-    expect(partySearchCalls[0]?.input).toEqual({ q: 'Website Minh Chau', limit: 5 });
+    expect(partySearchCalls[0]?.input).toEqual({ q: 'Minh Châu', limit: 5 });
 
     const items = container.querySelectorAll('[data-testid="meeting-smart-suggest-item"]');
     expect(items).toHaveLength(2);
@@ -644,23 +651,32 @@ describe('<MeetingContextBridge /> (#12633)', () => {
     expect(container.querySelector('[data-testid="meeting-smart-suggest-strip"]')).toBeNull();
   });
 
-  it('uses deals.byParty fallback when party is linked without a deal and fences stale org/cacheEpoch mutations', async () => {
+  it('uses deals.byParty fallback across multiple linked parties and fences stale org/cacheEpoch mutations', async () => {
     state.links = [
       {
-        id: 'l-party',
+        id: 'l-party-1',
         meetingId: MEETING_ID,
         kind: 'party',
         targetId: PARTY_ID,
-        label: 'Acme Corp',
+        label: 'No-Deal Partner',
         createdBy: USER_ID,
         createdAt: '2026-12-20T00:00:00.000Z',
+      },
+      {
+        id: 'l-party-2',
+        meetingId: MEETING_ID,
+        kind: 'party',
+        targetId: PARTY_SUGGEST_ID,
+        label: 'Acme Corp',
+        createdBy: USER_ID,
+        createdAt: '2026-12-20T00:01:00.000Z',
       },
     ];
     state.suggest = { tainted: true, ai: 'off', parties: [], deals: [] };
     state.dealsByParty = [
       {
         id: DEAL_SUGGEST_ID,
-        partyId: PARTY_ID,
+        partyId: PARTY_SUGGEST_ID,
         partyName: 'Acme Corp',
         title: 'Acme Annual Plan',
         amount: '25000000',

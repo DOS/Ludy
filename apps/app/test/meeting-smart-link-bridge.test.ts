@@ -165,8 +165,11 @@ describe('meeting-smart-link-bridge pure deterministic engine (#12633)', () => {
     expect(displaySmartLinkLabel('\u202E\u200E   ', 'Unnamed')).toBe('Unnamed');
   });
 
-  it('extracts deterministic search keywords from VI/EN meeting titles and skips generic titles', () => {
+  it('extracts deterministic contiguous ILIKE search keywords from VI/EN meeting titles and skips generic titles', () => {
     expect(extractMeetingTitleSearchQuery('Họp trao đổi báo giá Công ty Minh Châu 25/12/2026')).toBe('Minh Châu');
+    expect(extractMeetingTitleSearchQuery('Họp Website Minh Châu 25/12/2026')).toBe('Minh Châu');
+    expect(extractMeetingTitleSearchQuery('Họp Nam Việt 25/12/2026')).toBe('Nam Việt');
+    expect(extractMeetingTitleSearchQuery('Họp triển khai - Công ty An Phát')).toBe('An Phát');
     expect(extractMeetingTitleSearchQuery('Weekly sync with Acme Corp 2026-12-25')).toBe('Acme');
     expect(extractMeetingTitleSearchQuery('Cuộc họp tuần Q4 12/2026')).toBeNull();
     expect(extractMeetingTitleSearchQuery('Weekly team sync review')).toBeNull();
@@ -282,10 +285,31 @@ describe('meeting-smart-link-bridge pure deterministic engine (#12633)', () => {
     expect(countUnlinkedSuggestEntities(suggest, linked)).toEqual({ parties: 0, deals: 0 });
   });
 
-  it('picks latest non-superseded quote and latest minutes eSign envelope', () => {
-    const superseded = makeQuote({ id: 'q-1', number: 'BG-001', revision: 1, status: 'superseded' });
-    const latest = makeQuote({ id: 'q-2', number: 'BG-002', revision: 2, status: 'sent' });
-    expect(pickLatestQuoteSummary([superseded, latest])?.id).toBe('q-2');
+  it('picks newest non-superseded quote across independent revision chains and latest minutes eSign envelope', () => {
+    const superseded = makeQuote({
+      id: 'q-1',
+      number: 'BG-001',
+      revision: 1,
+      status: 'superseded',
+      createdAt: '2026-12-10T03:00:00.000Z',
+    });
+    const oldDeclinedRev2 = makeQuote({
+      id: 'q-2',
+      number: 'BG-001',
+      revision: 2,
+      status: 'declined',
+      createdAt: '2026-12-12T03:00:00.000Z',
+      updatedAt: '2026-12-12T04:00:00.000Z',
+    });
+    const newerChainRev1 = makeQuote({
+      id: 'q-3',
+      number: 'BG-002',
+      revision: 1,
+      status: 'sent',
+      createdAt: '2026-12-20T03:00:00.000Z',
+      updatedAt: '2026-12-20T04:00:00.000Z',
+    });
+    expect(pickLatestQuoteSummary([superseded, oldDeclinedRev2, newerChainRev1])?.id).toBe('q-3');
 
     const envOld: SignEnvelopeBySourceItem = {
       sourceId: MEETING_ID,

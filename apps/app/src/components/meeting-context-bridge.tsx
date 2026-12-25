@@ -2,7 +2,7 @@
 // Compact Linked Ludy Context Bridge & Deterministic 1-Click Smart Entity Auto-Suggest (#12633).
 // Mounted below status badges on Meeting Detail (Summary tab). 100% AI-off safe, zero LLM calls,
 // module- and RBAC-gated fail-closed queries, decimal-string money via formatMoney, and ADR-0047 human-click linking.
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useMutation, useQueries, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useLocale } from 'use-intl';
@@ -445,25 +445,42 @@ export function MeetingContextBridge({
       ? partySearchQuery.data
       : EMPTY_PARTIES;
 
-  const firstLinkedPartyId = linked.parties[0]?.targetId ?? '';
+  const linkedPartyIdsForDealFallback = useMemo(
+    () =>
+      linked.parties
+        .slice(0, MAX_VISIBLE_PARTY_PILLS)
+        .map((p) => p.targetId)
+        .filter((id) => id !== ''),
+    [linked.parties],
+  );
   const dealsByPartyEnabled =
     suggestActive &&
     crmOn &&
     !linked.missingParty &&
     linked.missingDeal &&
-    firstLinkedPartyId !== '' &&
+    linkedPartyIdsForDealFallback.length > 0 &&
     suggestQuery.isSuccess &&
     !suggestQuery.isError &&
     unlinkedSuggestCounts.deals === 0;
-  const dealsByPartyQuery = useQuery({
-    ...orpc.crm.deals.byParty.queryOptions({ input: { partyId: firstLinkedPartyId } }),
-    enabled: dealsByPartyEnabled,
-    retry: false,
+  const dealsByPartyQueries = useQueries({
+    queries: dealsByPartyEnabled
+      ? linkedPartyIdsForDealFallback.map((partyId) => ({
+          ...orpc.crm.deals.byParty.queryOptions({ input: { partyId } }),
+          enabled: true,
+          retry: false,
+        }))
+      : [],
   });
-  const dealsByLinkedParty =
-    dealsByPartyEnabled && !dealsByPartyQuery.isError && Array.isArray(dealsByPartyQuery.data)
-      ? dealsByPartyQuery.data
-      : EMPTY_DEALS;
+  const dealsByLinkedParty = useMemo<readonly Deal[]>(() => {
+    if (!dealsByPartyEnabled || dealsByPartyQueries.length === 0) return EMPTY_DEALS;
+    const merged: Deal[] = [];
+    for (const q of dealsByPartyQueries) {
+      if (!q.isError && Array.isArray(q.data)) {
+        for (const deal of q.data) merged.push(deal);
+      }
+    }
+    return merged.length > 0 ? merged : EMPTY_DEALS;
+  }, [dealsByPartyEnabled, dealsByPartyQueries]);
 
   const candidates = useMemo<readonly SmartLinkCandidate[]>(() => {
     if (!suggestActive) return EMPTY_CANDIDATES;

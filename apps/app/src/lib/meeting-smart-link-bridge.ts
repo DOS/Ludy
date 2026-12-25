@@ -77,72 +77,62 @@ const WHITESPACE_RUN_RE = /\s+/gu;
 const WORD_TOKEN_RE = /[\p{L}\p{N}]+/gu;
 const PURE_DIGITS_RE = /^\d+$/;
 const DATE_OR_TIME_SEGMENT_RE =
-  /\b(?:\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.]\d{1,2}(?:[-/.]\d{2,4})?|\d{1,2}[:h]\d{2}(?:\s?(?:am|pm))?|(?:q|quy|t|thang|w|wk|tuan)\s*\d{1,2})\b/giu;
+  /(?<![\p{L}\p{N}])(?:\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.]\d{1,2}(?:[-/.]\d{2,4})?|\d{1,2}[:h]\d{2}(?:\s?(?:am|pm))?|(?:q|quý|quy|t|tháng|thang|w|wk|tuần|tuan|thứ|thu|năm|nam)\s*\d{1,4})(?![\p{L}\p{N}])/giu;
+
+// Adjacent two-word Vietnamese meeting phrases stripped as a unit so common personal/company names
+// (e.g. "An", "Nam", "Bao", "Gia", "Dong", "Lam", "Tien", "Van", "Cao") are never stripped standalone.
+const VIETNAMESE_STOP_PHRASES: ReadonlySet<string> = new Set([
+  'cuoc hop',
+  'trao doi',
+  'lam viec',
+  'thao luan',
+  'bao cao',
+  'bao gia',
+  'chao gia',
+  'chao hang',
+  'du an',
+  'khach hang',
+  'doi tac',
+  'hop dong',
+  'bien ban',
+  'trien khai',
+  'cap nhat',
+  'tien do',
+  'ke hoach',
+  'tong ket',
+  'noi bo',
+  'hom nay',
+  'ghi chu',
+  'lich hen',
+  'tu van',
+  'ho tro',
+]);
+
+// Exact lowercase NFC Vietnamese stop-words whose diacritics disambiguate them from proper names.
+const EXACT_VIETNAMESE_STOP_WORDS: ReadonlySet<string> = new Set([
+  'năm',
+  'sáng',
+  'tại',
+  'số',
+]);
 
 const MEETING_STOP_WORDS: ReadonlySet<string> = new Set([
-  // Vietnamese meeting & filler words (folded)
+  // Unambiguous single-word Vietnamese meeting & filler words (folded)
   'hop',
-  'cuoc',
-  'trao',
-  'doi',
-  'lam',
-  'viec',
-  'thao',
-  'luan',
-  'bao',
-  'cao',
-  'gia',
-  'du',
-  'an',
-  'khach',
-  'hang',
-  'tac',
-  'dong',
-  'bien',
-  'ban',
-  'trien',
-  'khai',
-  'cap',
-  'nhat',
-  'tien',
-  'do',
-  'ke',
-  'hoach',
-  'tong',
-  'ket',
-  'noi',
-  'bo',
   'tuan',
   'thang',
   'quy',
-  'nam',
   'ngay',
-  'thu',
-  'sang',
   'chieu',
   'toi',
-  'hom',
-  'nay',
   'voi',
   'cung',
   've',
   'cho',
   'cua',
   'va',
-  'tai',
-  'tu',
   'den',
-  'moi',
   'lan',
-  'so',
-  'ghi',
-  'chu',
-  'lich',
-  'hen',
-  'chao',
-  'van',
-  'ho',
-  'tro',
   // English meeting & filler words
   'meeting',
   'meetings',
@@ -233,6 +223,39 @@ const MEETING_STOP_WORDS: ReadonlySet<string> = new Set([
   'sun',
   'am',
   'pm',
+]);
+
+// Deliverable/topic words stripped only when extracting a CRM party-search substring (kept for project matching).
+const PARTY_SEARCH_TOPIC_STOP_WORDS: ReadonlySet<string> = new Set([
+  'website',
+  'web',
+  'app',
+  'erp',
+  'crm',
+  'pos',
+  'saas',
+  'mobile',
+  'portal',
+  'landing',
+  'seo',
+  'ads',
+  'marketing',
+  'branding',
+  'design',
+  'api',
+  'cloud',
+  'system',
+  'migration',
+  'goi',
+]);
+
+const PARTY_SEARCH_TOPIC_PHRASES: ReadonlySet<string> = new Set([
+  'he thong',
+  'phan mem',
+  'ung dung',
+  'giai phap',
+  'dich vu',
+  'san pham',
 ]);
 
 const LEGAL_ENTITY_WORDS: ReadonlySet<string> = new Set([
@@ -358,16 +381,21 @@ export function analyzeLinkedEntities(links: readonly MeetingLink[]): LinkedEnti
 interface TokenInfo {
   raw: string;
   folded: string;
+  start: number;
+  end: number;
 }
 
 function tokenizePreservingOriginal(text: string): TokenInfo[] {
   const clean = sanitizeSmartLinkText(text);
   if (clean === '') return [];
-  const matches = clean.match(WORD_TOKEN_RE) ?? [];
   const tokens: TokenInfo[] = [];
-  for (const raw of matches) {
+  for (const match of clean.matchAll(WORD_TOKEN_RE)) {
+    const raw = match[0];
     const folded = foldWord(raw);
-    if (folded !== '') tokens.push({ raw, folded });
+    const start = match.index ?? 0;
+    if (folded !== '') {
+      tokens.push({ raw, folded, start, end: start + raw.length });
+    }
   }
   return tokens;
 }
@@ -378,11 +406,39 @@ function stripDatesForKeywordExtraction(text: string): string {
   return clean.replace(DATE_OR_TIME_SEGMENT_RE, ' ');
 }
 
+function markStopTokenIndices(tokens: readonly TokenInfo[], includePartyTopicStops: boolean): Set<number> {
+  const stopIndices = new Set<number>();
+  for (let i = 0; i < tokens.length; i += 1) {
+    const cur = tokens[i];
+    if (!cur) continue;
+    const next = tokens[i + 1];
+    if (next) {
+      const bigram = `${cur.folded} ${next.folded}`;
+      if (VIETNAMESE_STOP_PHRASES.has(bigram) || (includePartyTopicStops && PARTY_SEARCH_TOPIC_PHRASES.has(bigram))) {
+        stopIndices.add(i);
+        stopIndices.add(i + 1);
+        i += 1;
+        continue;
+      }
+    }
+    const lowerRaw = cur.raw.toLowerCase();
+    if (
+      MEETING_STOP_WORDS.has(cur.folded) ||
+      EXACT_VIETNAMESE_STOP_WORDS.has(lowerRaw) ||
+      (includePartyTopicStops && PARTY_SEARCH_TOPIC_STOP_WORDS.has(cur.folded)) ||
+      PURE_DIGITS_RE.test(cur.folded) ||
+      cur.folded.length < 2
+    ) {
+      stopIndices.add(i);
+    }
+  }
+  return stopIndices;
+}
+
 function extractMeaningfulFoldedTokens(text: string, stripLegalWords: boolean): string[] {
   const tokens = tokenizePreservingOriginal(stripDatesForKeywordExtraction(text));
-  const nonStop = tokens.filter(
-    (tok) => !MEETING_STOP_WORDS.has(tok.folded) && !PURE_DIGITS_RE.test(tok.folded) && tok.folded.length >= 2,
-  );
+  const stopIndices = markStopTokenIndices(tokens, false);
+  const nonStop = tokens.filter((_tok, idx) => !stopIndices.has(idx));
   if (!stripLegalWords) return nonStop.map((tok) => tok.folded);
   const withoutLegal = nonStop.filter((tok) => !LEGAL_ENTITY_WORDS.has(tok.folded));
   return (withoutLegal.length > 0 ? withoutLegal : nonStop).map((tok) => tok.folded);
@@ -399,10 +455,16 @@ function joinFoldedWords(text: string): string {
     .join(' ');
 }
 
+interface ContiguousTokenRun {
+  tokens: TokenInfo[];
+  adjacentToLegal: boolean;
+}
+
 /**
- * Deterministically extracts a compact keyword query from a meeting title for bounded `crm.parties.search`.
- * Strips dates/times, VI/EN meeting stop-words, and Vietnamese/English legal prefixes when entity words remain.
- * Returns null when the title has no meaningful entity keywords (avoiding wasteful RPCs).
+ * Deterministically extracts a compact contiguous substring from a meeting title for bounded `crm.parties.search`
+ * (`name ILIKE '%q%'` on the server). Strips dates/times, VI/EN meeting stop-phrases/words, deliverable topic words,
+ * and legal prefixes/suffixes, returning a single contiguous entity run (preserving original diacritics) so the
+ * query matches server `ILIKE` reliably. Returns null when no entity keywords exist (avoiding wasteful RPCs).
  */
 export function extractMeetingTitleSearchQuery(title: string | null | undefined): string | null {
   if (typeof title !== 'string') return null;
@@ -411,24 +473,60 @@ export function extractMeetingTitleSearchQuery(title: string | null | undefined)
   const tokens = tokenizePreservingOriginal(cleaned);
   if (tokens.length === 0) return null;
 
-  const nonStop = tokens.filter(
-    (tok) => !MEETING_STOP_WORDS.has(tok.folded) && !PURE_DIGITS_RE.test(tok.folded) && tok.folded.length >= 2,
-  );
-  if (nonStop.length === 0) return null;
+  const stopIndices = markStopTokenIndices(tokens, true);
+  const runs: ContiguousTokenRun[] = [];
+  let current: TokenInfo[] = [];
+  let currentAdjacentLegal = false;
 
-  const core = nonStop.filter((tok) => !LEGAL_ENTITY_WORDS.has(tok.folded));
-  const selected = (core.length > 0 ? core : nonStop).slice(0, 3);
-  if (selected.length === 0) return null;
+  const flushRun = (endedByLegal: boolean) => {
+    if (current.length > 0) {
+      runs.push({ tokens: current, adjacentToLegal: currentAdjacentLegal || endedByLegal });
+      current = [];
+      currentAdjacentLegal = false;
+    }
+  };
 
-  const seen = new Set<string>();
-  const dedupedRaw: string[] = [];
-  for (const tok of selected) {
-    if (seen.has(tok.folded)) continue;
-    seen.add(tok.folded);
-    dedupedRaw.push(tok.raw);
+  for (let i = 0; i < tokens.length; i += 1) {
+    const tok = tokens[i];
+    if (!tok) continue;
+    const isLegal = LEGAL_ENTITY_WORDS.has(tok.folded);
+    if (stopIndices.has(i) || isLegal) {
+      flushRun(isLegal);
+      if (isLegal) currentAdjacentLegal = true;
+      continue;
+    }
+    const prev = current[current.length - 1];
+    if (prev) {
+      const gap = cleaned.slice(prev.end, tok.start);
+      // Break runs across punctuation delimiters (dash, colon, pipe, slash, comma, parens) so ILIKE stays contiguous.
+      if (/[-:|/,;()[\]]/.test(gap)) {
+        flushRun(false);
+      }
+    }
+    current.push(tok);
   }
+  flushRun(false);
 
-  const joined = dedupedRaw.join(' ').trim();
+  if (runs.length === 0) return null;
+
+  // Prefer a contiguous run adjacent to a legal marker (e.g. "Cong ty Minh Chau" or "Acme Corp");
+  // otherwise prefer the last contiguous run (titles typically put topic first and entity last).
+  const legalRun = runs.find((r) => r.adjacentToLegal);
+  const chosen = legalRun ?? runs[runs.length - 1];
+  if (!chosen || chosen.tokens.length === 0) return null;
+
+  const maxTokens = chosen.adjacentToLegal ? 3 : 2;
+  const selected =
+    chosen.tokens.length > maxTokens
+      ? chosen.adjacentToLegal
+        ? chosen.tokens.slice(0, maxTokens)
+        : chosen.tokens.slice(-maxTokens)
+      : chosen.tokens;
+
+  const joined = selected
+    .map((tok) => tok.raw)
+    .join(' ')
+    .trim();
   if (joined.length < 2) return null;
 
   if (joined.length <= SMART_LINK_TITLE_QUERY_MAX_CHARS) return joined;
@@ -806,17 +904,15 @@ export function buildSmartLinkCandidates(input: BuildSmartLinkCandidatesInput): 
   return picked.slice(0, SMART_LINK_MAX_CANDIDATES).sort(compareCandidates);
 }
 
-/** Picks the most relevant current quote summary for a linked deal (preferring non-superseded active quotes). */
+/** Picks the newest quote summary for a linked deal (non-superseded first, sorted by createdAt desc then id desc). */
 export function pickLatestQuoteSummary(quotes: readonly QuoteSummary[] | null | undefined): QuoteSummary | null {
   if (!Array.isArray(quotes) || quotes.length === 0) return null;
   const active = quotes.filter((q) => q.status !== 'superseded');
   const pool = active.length > 0 ? active : quotes;
   const sorted = [...pool].sort((a, b) => {
-    const revDiff = (b.revision ?? 0) - (a.revision ?? 0);
-    if (revDiff !== 0) return revDiff;
-    const updatedA = typeof a.updatedAt === 'string' ? a.updatedAt : '';
-    const updatedB = typeof b.updatedAt === 'string' ? b.updatedAt : '';
-    if (updatedB !== updatedA) return updatedB.localeCompare(updatedA);
+    const createdA = typeof a.createdAt === 'string' ? a.createdAt : '';
+    const createdB = typeof b.createdAt === 'string' ? b.createdAt : '';
+    if (createdB !== createdA) return createdB.localeCompare(createdA);
     return b.id.localeCompare(a.id);
   });
   return sorted[0] ?? null;
