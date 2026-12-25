@@ -828,10 +828,10 @@ export function RecurringInvoicesPanel({
         }}
         title={t('confirmRemoveTitle')}
         description={t('confirmRemoveBody', { label: removingTemplate?.label ?? '' })}
-        confirmLabel={t('actions.remove')}
-        cancelLabel={t('actions.cancel')}
+        confirm={t('actions.remove')}
+        cancel={t('actions.cancel')}
         destructive
-        loading={removeMutation.isPending}
+        disabled={removeMutation.isPending}
         onConfirm={() => {
           if (removingTemplate) removeMutation.mutate(removingTemplate.id);
         }}

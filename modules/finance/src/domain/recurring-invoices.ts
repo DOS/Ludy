@@ -133,6 +133,7 @@ export function computeRecurringInvoiceLines(
     normalized.push(item);
     computedLines.push({
       ...item,
+      unit,
       amount: canonical(amount),
       vatAmount: canonical(vatAmount),
     });

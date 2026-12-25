@@ -10,8 +10,8 @@ import {
   computeRecurringTemplatePreview,
   recurringCurrencyMinorUnits,
 } from '../src/components/finance/recurring-invoices-panel.tsx';
-import en from '../src/i18n/messages/en.ts';
-import vi from '../src/i18n/messages/vi.ts';
+import { en } from '../src/i18n/messages/en.ts';
+import { vi } from '../src/i18n/messages/vi.ts';
 
 function flatKeys(obj: Record<string, unknown>, prefix = ''): string[] {
   const keys: string[] = [];
