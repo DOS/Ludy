@@ -54700,6 +54700,7 @@ export const en = {
       INVITE_USED: 'This invite was already used.',
       INVITE_RATE_LIMITED: 'Too many invites were sent. Try again later.',
       TOO_MANY_INVITES: 'The organization has too many pending invites. Revoke some first.',
+      QUOTA_EXCEEDED: 'This organization has reached its current plan quota limit. Upgrade the plan or free up capacity.',
       NOT_SUPPRESSED: 'Mail to this address is not stopped.',
       SUPPRESSION_NOT_FOUND: 'No active suppression entry was found.',
       MAIL_COMPLAINT_LIFT: 'The recipient reported this mail as spam. Only their own new sign-up can resume it.',
