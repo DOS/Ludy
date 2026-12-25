@@ -29,6 +29,7 @@ import { CoworkerAttribution, ProposalSurface } from './proposal-surface.tsx';
 import { REPLY_INSERT_EVENT, type ReplyInsert } from './quote-send.tsx';
 import { ErrorText } from './ui.tsx';
 import type { Locale } from '../i18n/locale.ts';
+import { normalizeOrgCurrency, useOrgCurrency } from '../i18n/provider.tsx';
 import { useAiAvailability } from '../lib/ai-availability.ts';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { TOUCH_BUTTON } from '../lib/conversation-touch.ts';
@@ -42,7 +43,14 @@ import { toast } from '../lib/toast.ts';
 
 const DAY_MS = 86_400_000;
 const ISO_DAY = /^(\d{4})-(\d{2})-(\d{2})$/;
+const ISO_CURRENCY_RE = /^[A-Z]{3}$/;
 const ZERO_DECIMAL = new Decimal(0);
+
+function resolveSettlementCurrency(explicit: string | null | undefined, fallback: string): string {
+  const trimmed = explicit?.trim().toUpperCase();
+  if (trimmed && ISO_CURRENCY_RE.test(trimmed)) return trimmed;
+  return normalizeOrgCurrency(fallback);
+}
 const FALLBACK_DISPLAY_ORDERS_MAX = 10;
 const FALLBACK_FETCH_MAX_PAGES = 5;
 const WORDING_KEYS = {
@@ -55,6 +63,7 @@ const WORDING_KEYS = {
 type SettlementBadgeData = SalesOrderSettlementItem & {
   estimated?: boolean | undefined;
   undatedAmount?: string | null | undefined;
+  currency?: string | null | undefined;
 };
 
 interface AggregatedSettlement {
@@ -275,6 +284,7 @@ function badgeVariantFor(state: Exclude<SalesOrderSettlementItem['state'], 'not_
 
 interface OrderSettlementChipProps {
   settlement: SettlementBadgeData | readonly SettlementBadgeData[] | null | undefined;
+  currency?: string | null | undefined;
   estimated?: boolean | undefined;
   undatedAmount?: string | null | undefined;
   totalOrdersCount?: number | undefined;
@@ -286,6 +296,7 @@ interface OrderSettlementChipProps {
 
 export function OrderSettlementChip({
   settlement,
+  currency,
   estimated,
   undatedAmount,
   totalOrdersCount,
@@ -296,6 +307,7 @@ export function OrderSettlementChip({
 }: OrderSettlementChipProps) {
   const t = useTranslations('quotes.orders.settlement');
   const locale = useLocale() as Locale;
+  const orgCurrency = useOrgCurrency();
   const list = Array.isArray(settlement) ? settlement : settlement ? [settlement] : [];
   const aggregated = aggregateOrderSettlements(list, { estimated, undatedAmount, totalOrdersCount, hasMoreOrders });
 
@@ -303,6 +315,15 @@ export function OrderSettlementChip({
 
   const { item } = aggregated;
   if (item.state === 'not_invoiced') return null;
+
+  const activeCurrencies = new Set(
+    list
+      .filter((entry) => entry.state !== 'not_invoiced')
+      .map((entry) => entry.currency?.trim().toUpperCase())
+      .filter((code): code is string => Boolean(code && ISO_CURRENCY_RE.test(code))),
+  );
+  const inferredItemCurrency = activeCurrencies.size === 1 ? [...activeCurrencies][0] : undefined;
+  const displayCurrency = resolveSettlementCurrency(currency, inferredItemCurrency ?? orgCurrency);
 
   const showExactTotalCap = aggregated.orderCount > aggregated.queriedCount;
   const partialPaid = item.state === 'paid' && aggregated.truncated;
@@ -315,7 +336,7 @@ export function OrderSettlementChip({
         ? overdueDays !== null
           ? t('overdueDays', { days: String(overdueDays) })
           : t('overdue')
-        : t('owed', { amount: formatMoney(item.openAmount, locale, 'VND') });
+        : t('owed', { amount: formatMoney(item.openAmount, locale, displayCurrency) });
   const variant = partialPaid ? 'outline' : badgeVariantFor(item.state);
 
   return (
@@ -353,9 +374,9 @@ export function OrderSettlementChip({
               <p>{t('ordersCount', { invoiced: String(aggregated.invoicedCount), total: String(aggregated.orderCount) })}</p>
             )
           )}
-          <p>{t('issuedTotal', { amount: formatMoney(item.issuedTotal, locale, 'VND') })}</p>
+          <p>{t('issuedTotal', { amount: formatMoney(item.issuedTotal, locale, displayCurrency) })}</p>
           {hasPositiveDecimal(item.openAmount) && (
-            <p>{t('openAmount', { amount: formatMoney(item.openAmount, locale, 'VND') })}</p>
+            <p>{t('openAmount', { amount: formatMoney(item.openAmount, locale, displayCurrency) })}</p>
           )}
           {item.dueDate && <p>{t('dueDate', { date: formatDate(item.dueDate, locale) })}</p>}
           {aggregated.estimated && (
@@ -364,7 +385,7 @@ export function OrderSettlementChip({
             </p>
           )}
           {aggregated.undatedAmount && (
-            <p>{t('undatedAmount', { amount: formatMoney(aggregated.undatedAmount, locale, 'VND') })}</p>
+            <p>{t('undatedAmount', { amount: formatMoney(aggregated.undatedAmount, locale, displayCurrency) })}</p>
           )}
           <p>{t('agingRuleInfo')}</p>
         </div>
@@ -375,6 +396,7 @@ export function OrderSettlementChip({
 
 export function DealSettlementSummary({ dealId }: { dealId: string }) {
   const financeOn = financeModuleEnabled();
+  const orgCurrency = useOrgCurrency();
   const streamLive = useStreamLive();
   const orders = useQuery({
     ...orpc.crm.salesOrders.byDeal.queryOptions({ input: { dealId } }),
@@ -421,6 +443,7 @@ export function DealSettlementSummary({ dealId }: { dealId: string }) {
   return (
     <OrderSettlementChip
       settlement={settlements.items}
+      currency={orgCurrency}
       totalOrdersCount={settlements.totalOrdersCount}
       hasMoreOrders={hasMoreOrders}
       testId="deal-settlement-chip"
@@ -496,6 +519,7 @@ export function formatChipFallbackReminderText(
     orders: readonly SalesOrderSummary[];
     settlementsByOrderId: ReadonlyMap<string, SalesOrderSettlementItem>;
     totalOpenAmount: string;
+    currency?: string | null | undefined;
     truncated?: boolean | undefined;
     listedOrderCount?: number | undefined;
   },
@@ -509,9 +533,21 @@ export function formatChipFallbackReminderText(
     if (!settlement || settlement.state === 'not_invoiced' || settlement.state === 'paid') continue;
     openOrders.push({ order, settlement });
   }
+  const explicitCurrency = params.currency?.trim().toUpperCase();
+  const openOrderCurrencies = new Set(
+    openOrders
+      .map(({ order }) => order.currency?.trim().toUpperCase())
+      .filter((code): code is string => Boolean(code && ISO_CURRENCY_RE.test(code))),
+  );
+  const fallbackCurrency =
+    explicitCurrency && ISO_CURRENCY_RE.test(explicitCurrency)
+      ? explicitCurrency
+      : openOrderCurrencies.size === 1
+        ? [...openOrderCurrencies][0]!
+        : 'VND';
   const shown = openOrders.slice(0, FALLBACK_DISPLAY_ORDERS_MAX);
   for (const { order, settlement } of shown) {
-    const amount = formatMoney(settlement.openAmount, locale, 'VND');
+    const amount = formatMoney(settlement.openAmount, locale, fallbackCurrency);
     if (settlement.dueDate) {
       lines.push(t('fallbackOrderLineWithDue', { number: order.number, amount, date: formatDate(settlement.dueDate, locale) }));
     } else {
@@ -528,11 +564,11 @@ export function formatChipFallbackReminderText(
       t('fallbackTruncatedNote', { count: listedCount }),
       t('fallbackPartialTotalLine', {
         count: listedCount,
-        amount: formatMoney(params.totalOpenAmount, locale, 'VND'),
+        amount: formatMoney(params.totalOpenAmount, locale, fallbackCurrency),
       }),
     );
   } else {
-    lines.push('', t('fallbackTotalLine', { amount: formatMoney(params.totalOpenAmount, locale, 'VND') }));
+    lines.push('', t('fallbackTotalLine', { amount: formatMoney(params.totalOpenAmount, locale, fallbackCurrency) }));
   }
   lines.push('', t('fallbackClosing'));
   return lines.join('\n').trim();
@@ -677,6 +713,7 @@ async function resolveNothingOverdueFallback(params: {
   partyName: string;
   locale: Locale;
   t: SettlementTranslator;
+  currency: string;
   hadCachedAggregated: boolean;
 }): Promise<DraftMutationOutcome> {
   try {
@@ -757,6 +794,7 @@ async function resolveNothingOverdueFallback(params: {
           orders: allOrders,
           settlementsByOrderId: freshByOrderId,
           totalOpenAmount: freshAggregated.item.openAmount,
+          currency: params.currency,
           truncated: freshAggregated.truncated,
           listedOrderCount: allOrders.length,
         },
@@ -786,6 +824,7 @@ export function ContactOrderSettlementSection({
   const t = useTranslations('quotes.orders.settlement');
   const tCommon = useTranslations('common');
   const locale = useLocale() as Locale;
+  const orgCurrency = useOrgCurrency();
   const { slug } = useParams({ strict: false }) as { slug?: string };
   const financeOn = financeModuleEnabled();
   const streamLive = useStreamLive();
@@ -1054,6 +1093,7 @@ export function ContactOrderSettlementSection({
           partyName,
           locale,
           t,
+          currency: orgCurrency,
           hadCachedAggregated: aggregated !== null,
         });
       }
@@ -1215,6 +1255,7 @@ export function ContactOrderSettlementSection({
         {aggregated ? (
           <OrderSettlementChip
             settlement={settlements.items}
+            currency={orgCurrency}
             undatedAmount={draftState?.draft?.other ?? null}
             totalOrdersCount={orders.length}
             hasMoreOrders={hasMoreOrders}

@@ -54979,7 +54979,7 @@ export const vi = {
       TEMPLATE_API_SLUG_FORBIDDEN: 'Chỉ mẫu email giao dịch tùy chỉnh mới đặt được mã API.',
       TEMPLATE_API_SLUG_REQUIRED: 'Mẫu email giao dịch tùy chỉnh cần có mã API hoặc vị trí hệ thống.',
       TEMPLATE_SLOT_API_SLUG_CONFLICT: 'Không thể dùng đồng thời cả vị trí hệ thống và mã API trên cùng một mẫu.',
-      EINVOICE_CURRENCY_UNSUPPORTED: 'Hóa đơn điện tử Việt Nam chỉ hỗ trợ đơn hàng bằng VND.',
+      EINVOICE_CURRENCY_UNSUPPORTED: 'Bản nháp hóa đơn bán ra từ đơn hàng phải khớp đồng tiền ghi sổ của tổ chức.',
       PROJECT_BUDGET_CURRENCY_UNSUPPORTED: 'Đơn vị tiền tệ của báo giá này chưa được hỗ trợ cho ngân sách dự án.',
       SHIPPING_CURRENCY_UNSUPPORTED: 'Vận đơn GHN chỉ hỗ trợ đơn hàng bằng VND.',
       ROUTING_CHANNEL_MISMATCH: 'Kênh đã chọn không khớp với loại kênh của quy tắc phân công.',
