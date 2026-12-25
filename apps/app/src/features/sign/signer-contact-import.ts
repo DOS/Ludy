@@ -285,12 +285,17 @@ export function sanitizeContactEmail(raw: string | null | undefined): string {
 export function sanitizeContactPhone(raw: string | null | undefined): string {
   if (typeof raw !== 'string') return '';
   const bounded = raw.length > MAX_CELL_SANITIZE_INPUT ? raw.slice(0, MAX_CELL_SANITIZE_INPUT) : raw;
-  return bounded
+  const cleaned = bounded
     .replace(CONTROL_CHARS_RE, ' ')
     .replace(HTML_TAG_RE, '')
     .replace(ANGLE_BRACKETS_RE, '')
     .replace(MULTI_SPACE_RE, ' ')
     .trim();
+  // Restore leading zero for 9-digit Vietnam mobile numbers stripped by Excel numeric formatting.
+  if (/^[35789]\d{8}$/.test(cleaned)) {
+    return `0${cleaned}`;
+  }
+  return cleaned;
 }
 
 export function isValidContactPhone(phone: string): boolean {

@@ -331,19 +331,32 @@ export function SignerPanel({
   const effectiveDirectoryOptions = useMemo<readonly SignerDirectoryOption[]>(() => {
     const base = directoryOptions ?? [];
     if (importedContacts.length === 0) return base;
-    const seenEmails = new Set<string>();
+    const indexByEmail = new Map<string, number>();
     const seenKeys = new Set<string>();
-    for (const opt of base) {
+    const merged: SignerDirectoryOption[] = base.map((opt, idx) => {
       seenKeys.add(opt.key);
-      if (opt.email) seenEmails.add(opt.email.trim().toLowerCase());
-    }
-    const merged: SignerDirectoryOption[] = [...base];
+      if (opt.email) indexByEmail.set(opt.email.trim().toLowerCase(), idx);
+      return opt;
+    });
     for (const contact of importedContacts) {
       const emailLower = contact.email?.trim().toLowerCase() ?? '';
-      if (emailLower && seenEmails.has(emailLower)) continue;
+      if (emailLower) {
+        const existingIdx = indexByEmail.get(emailLower);
+        if (existingIdx !== undefined) {
+          const existing = merged[existingIdx]!;
+          merged[existingIdx] = {
+            ...existing,
+            phone: existing.phone ?? contact.phone,
+            roleLabel: existing.roleLabel ?? contact.role,
+            company: existing.company ?? contact.company,
+            mst: existing.mst ?? contact.mst,
+          };
+          continue;
+        }
+      }
       if (seenKeys.has(contact.id)) continue;
       seenKeys.add(contact.id);
-      if (emailLower) seenEmails.add(emailLower);
+      if (emailLower) indexByEmail.set(emailLower, merged.length);
       merged.push({
         key: contact.id,
         name: contact.name,
@@ -361,11 +374,11 @@ export function SignerPanel({
 
   const existingDirectoryEmails = useMemo(() => {
     const emails: string[] = [];
-    for (const opt of effectiveDirectoryOptions) {
-      if (opt.email) emails.push(opt.email);
+    for (const contact of importedContacts) {
+      if (contact.email) emails.push(contact.email);
     }
     return emails;
-  }, [effectiveDirectoryOptions]);
+  }, [importedContacts]);
 
   const existingDirectoryContactIds = useMemo(
     () => importedContacts.map((c) => c.id),
@@ -376,32 +389,21 @@ export function SignerPanel({
     setName(option.name);
     setEmail(option.email ?? '');
     setPhone(option.phone ?? '');
-    if (option.imported) {
-      const nextRole = option.roleLabel ?? '';
-      const nextMst = option.mst ?? '';
-      if (nextRole) {
-        setRoleLabel(nextRole);
-        rolePrefilledRef.current = true;
-      } else if (rolePrefilledRef.current) {
-        setRoleLabel('');
-        rolePrefilledRef.current = false;
-      }
-      if (nextMst) {
-        setMst(nextMst);
-        mstPrefilledRef.current = true;
-      } else if (mstPrefilledRef.current) {
-        setMst('');
-        mstPrefilledRef.current = false;
-      }
-    } else {
-      if (rolePrefilledRef.current) {
-        setRoleLabel('');
-        rolePrefilledRef.current = false;
-      }
-      if (mstPrefilledRef.current) {
-        setMst('');
-        mstPrefilledRef.current = false;
-      }
+    const nextRole = option.roleLabel ?? '';
+    const nextMst = option.mst ?? '';
+    if (nextRole) {
+      setRoleLabel(nextRole);
+      rolePrefilledRef.current = true;
+    } else if (rolePrefilledRef.current) {
+      setRoleLabel('');
+      rolePrefilledRef.current = false;
+    }
+    if (nextMst) {
+      setMst(nextMst);
+      mstPrefilledRef.current = true;
+    } else if (mstPrefilledRef.current) {
+      setMst('');
+      mstPrefilledRef.current = false;
     }
     setFormError(null);
     setDirectoryOpen(false);
