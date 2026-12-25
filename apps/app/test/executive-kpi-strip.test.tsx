@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FinanceOverview } from '@ludy/kernel-contract';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
-import { OrgCurrencyProvider } from '../src/i18n/provider.tsx';
+import { I18nProvider, OrgCurrencyProvider } from '../src/i18n/provider.tsx';
 import { activeLocale, catalog, setActiveLocale } from '../src/i18n/runtime.ts';
 import {
   EXECUTIVE_KPI_CSV_REVOKE_DELAY_MS,
@@ -21,6 +21,7 @@ import {
   formatExecutiveCsvDecimalCell,
   minorUnitsForExecutiveCurrency,
   neutralizeExecutiveCsvFormula,
+  partialMonthOfDate,
   sanitizeExecutiveCsvFilename,
   type ExecutiveKpiCsvLabels,
   type ExecutiveKpiCsvRowDisplay,
@@ -431,6 +432,87 @@ describe('computeExecutiveKpis pure decimal.js engine (#12739)', () => {
     expect(breakEven.profitMargin.momDeltaPp).toBe('0.0');
     expect(breakEven.profitMargin.momDirection).toBe('flat');
   });
+
+  it('excludes an unfinished in-progress month when `to` is on the 1st or mid-month, and includes month-end & leap-day dates', () => {
+    expect(partialMonthOfDate('2026-06-01')).toBe('2026-06');
+    expect(partialMonthOfDate('2026-06-15')).toBe('2026-06');
+    expect(partialMonthOfDate('2026-06-30')).toBeNull();
+    expect(partialMonthOfDate('2026-02-28')).toBeNull();
+    expect(partialMonthOfDate('2028-02-28')).toBe('2028-02');
+    expect(partialMonthOfDate('2028-02-29')).toBeNull();
+
+    // Steady 50M/month burn in Mar-May, 150M cash, nothing posted yet on June 1st (2026-06 is 0/0/0).
+    // Excluding partial 2026-06 keeps true 50M/mo burn -> 3.0 mo runway (not diluted 33.3M / 4.5 mo)
+    // and computes latest completed margin from 2026-05 vs 2026-04 (not "--").
+    const onFirstOfMonth: FinanceOverview = {
+      ...makeVnBurningOverview(),
+      range: 'last_30_days',
+      from: '2026-05-03',
+      to: '2026-06-01',
+      cash: makeFigure('150000000'),
+      months: [
+        { month: '2026-01', revenue: '200000000', costs: '250000000', profit: '-50000000' },
+        { month: '2026-02', revenue: '200000000', costs: '250000000', profit: '-50000000' },
+        { month: '2026-03', revenue: '200000000', costs: '250000000', profit: '-50000000' },
+        { month: '2026-04', revenue: '200000000', costs: '250000000', profit: '-50000000' },
+        { month: '2026-05', revenue: '250000000', costs: '300000000', profit: '-50000000' },
+        { month: '2026-06', revenue: '0', costs: '0', profit: '0' },
+      ],
+    };
+
+    const snap3 = computeExecutiveKpis(onFirstOfMonth, { currency: 'VND', windowMonths: 3 });
+    expect(snap3.excludedPartialMonth).toBe('2026-06');
+    expect(snap3.runway.spanPeriods).toBe(3);
+    expect(snap3.netBurn.averageMonthlyNetFlow).toBe('-50000000');
+    expect(snap3.runway.status).toBe('burning');
+    expect(snap3.runway.months).toBe('3.0');
+    expect(snap3.profitMargin.latestMonth).toBe('2026-05');
+    expect(snap3.profitMargin.previousMonth).toBe('2026-04');
+    // 2026-05 margin = -50/250 = -20.0%; 2026-04 margin = -50/200 = -25.0%; MoM delta = +5.0 pp
+    expect(snap3.profitMargin.marginPct).toBe('-20.0');
+    expect(snap3.profitMargin.previousMarginPct).toBe('-25.0');
+    expect(snap3.profitMargin.momDeltaPp).toBe('5.0');
+    expect(snap3.profitMargin.momDirection).toBe('up');
+
+    // Mid-month (2026-06-15) with partial activity still excludes 2026-06 from 6M window -> 5 completed months.
+    const snap6Mid = computeExecutiveKpis(
+      {
+        ...onFirstOfMonth,
+        to: '2026-06-15',
+        months: [
+          ...onFirstOfMonth.months.slice(0, 5),
+          { month: '2026-06', revenue: '10000000', costs: '12000000', profit: '-2000000' },
+        ],
+      },
+      { currency: 'VND', windowMonths: 6 },
+    );
+    expect(snap6Mid.excludedPartialMonth).toBe('2026-06');
+    expect(snap6Mid.runway.spanPeriods).toBe(5);
+    expect(snap6Mid.netBurn.averageMonthlyNetFlow).toBe('-50000000');
+  });
+
+  it('treats a sub-minor-unit negative average (decimal.js -0) as break-even / cash_positive, never burning', () => {
+    const tinyLoss: FinanceOverview = {
+      ...makeVnBurningOverview(),
+      to: '2026-06-30',
+      cash: makeFigure('150000000'),
+      months: [
+        { month: '2026-01', revenue: '0', costs: '0', profit: '0' },
+        { month: '2026-02', revenue: '0', costs: '0', profit: '0' },
+        { month: '2026-03', revenue: '0', costs: '0', profit: '0' },
+        { month: '2026-04', revenue: '0', costs: '0', profit: '0' },
+        { month: '2026-05', revenue: '1000', costs: '1000.4', profit: '-0.4' },
+        { month: '2026-06', revenue: '1000', costs: '1000.4', profit: '-0.4' },
+      ],
+    };
+
+    const snap = computeExecutiveKpis(tinyLoss, { currency: 'VND', windowMonths: 6 });
+    expect(snap.runway.status).toBe('cash_positive');
+    expect(snap.runway.months).toBeNull();
+    expect(snap.netBurn.status).toBe('break_even');
+    expect(snap.netBurn.averageMonthlyNetFlow).toBe('0');
+    expect(snap.netBurn.averageMonthlyBurn).toBe('0');
+  });
 });
 
 describe('Formula-safe Snapshot CSV & filename sanitization (#12739)', () => {
@@ -570,8 +652,8 @@ describe('ExecutiveKpiStrip UI, WCAG 2.5.3, AI-off compliance, fail-closed tenan
         for (const sc of scenarios) {
           const html = renderToStaticMarkup(
             <QueryClientProvider client={state.qc}>
-              <OrgCurrencyProvider currency={sc.currency}>
-                <IntlProvider locale={locale} messages={catalog(locale)} timeZone="UTC">
+              <I18nProvider>
+                <OrgCurrencyProvider currency={sc.currency}>
                   <ExecutiveKpiStrip
                     data={sc.data}
                     slug="demo-org"
@@ -580,8 +662,8 @@ describe('ExecutiveKpiStrip UI, WCAG 2.5.3, AI-off compliance, fail-closed tenan
                     bookCurrency={sc.currency}
                     activeRegime={sc.regime}
                   />
-                </IntlProvider>
-              </OrgCurrencyProvider>
+                </OrgCurrencyProvider>
+              </I18nProvider>
             </QueryClientProvider>,
           );
 

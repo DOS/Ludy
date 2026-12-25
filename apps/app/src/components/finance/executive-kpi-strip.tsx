@@ -150,11 +150,17 @@ export function ExecutiveKpiStrip({
   const [windowMonths, setWindowMonths] = useState<ExecutiveKpiWindowMonths>(6);
   const [exportedFilename, setExportedFilename] = useState<string | null>(null);
   const [seenScope, setSeenScope] = useState(() => ({ slug, legalEntityId }));
+  const periodKey = data ? `${data.from}:${data.to}` : '';
+  const [seenPeriodKey, setSeenPeriodKey] = useState(periodKey);
 
   // Synchronous render-time reset on [slug, legalEntityId] change so no stale state flashes across tenant/entity switches.
   if (seenScope.slug !== slug || seenScope.legalEntityId !== legalEntityId) {
     setSeenScope({ slug, legalEntityId });
+    setSeenPeriodKey(periodKey);
     setWindowMonths(6);
+    setExportedFilename(null);
+  } else if (seenPeriodKey !== periodKey) {
+    setSeenPeriodKey(periodKey);
     setExportedFilename(null);
   }
 
@@ -182,11 +188,14 @@ export function ExecutiveKpiStrip({
         ? t('runway.cashPositive')
         : DASH_FALLBACK;
 
+  const runwayCashDisplay = f.money(snapshot.runway.cashBalance, resolvedCurrency);
   const runwayStatusText =
     snapshot.runway.status === 'burning'
-      ? t(`runway.status.${snapshot.runway.tone}`, {
-          cash: f.money(snapshot.runway.cashBalance, resolvedCurrency),
-        })
+      ? snapshot.runway.tone === 'critical'
+        ? t('runway.status.critical', { cash: runwayCashDisplay })
+        : snapshot.runway.tone === 'warning'
+          ? t('runway.status.warning', { cash: runwayCashDisplay })
+          : t('runway.status.healthy', { cash: runwayCashDisplay })
       : snapshot.runway.status === 'cash_positive'
         ? t('runway.status.positive', {
             periods: String(snapshot.runway.spanPeriods),
@@ -206,7 +215,9 @@ export function ExecutiveKpiStrip({
           ? t('netBurn.generateValue', {
               amount: f.money(snapshot.netBurn.averageMonthlyNetFlow, resolvedCurrency),
             })
-          : f.money(snapshot.netBurn.averageMonthlyNetFlow, resolvedCurrency);
+          : t('netBurn.breakEvenValue', {
+              amount: f.money(snapshot.netBurn.averageMonthlyNetFlow, resolvedCurrency),
+            });
 
   const netBurnToneClass =
     snapshot.netBurn.status === 'burning'
@@ -220,9 +231,11 @@ export function ExecutiveKpiStrip({
   const netBurnStatusText =
     snapshot.netBurn.status === 'insufficient_history'
       ? t('netBurn.status.insufficientHistory')
-      : t(`netBurn.status.${snapshot.netBurn.status}`, {
-          periods: String(snapshot.netBurn.spanPeriods),
-        });
+      : snapshot.netBurn.status === 'burning'
+        ? t('netBurn.status.burning', { periods: String(snapshot.netBurn.spanPeriods) })
+        : snapshot.netBurn.status === 'generating'
+          ? t('netBurn.status.generating', { periods: String(snapshot.netBurn.spanPeriods) })
+          : t('netBurn.status.break_even', { periods: String(snapshot.netBurn.spanPeriods) });
 
   const marginDisplay =
     snapshot.profitMargin.marginPct !== null
@@ -257,10 +270,32 @@ export function ExecutiveKpiStrip({
       ? t('quickLiquidity.ratioValue', { ratio: f.decimal(snapshot.quickLiquidity.ratio, 2) })
       : DASH_FALLBACK;
 
-  const liquidityStatusText = t(`quickLiquidity.status.${snapshot.quickLiquidity.status}`, {
-    assets: f.money(snapshot.quickLiquidity.quickAssets, resolvedCurrency),
-    payables: f.money(snapshot.quickLiquidity.payables, resolvedCurrency),
-  });
+  const liquidityAssetsDisplay = f.money(snapshot.quickLiquidity.quickAssets, resolvedCurrency);
+  const liquidityPayablesDisplay = f.money(snapshot.quickLiquidity.payables, resolvedCurrency);
+  const liquidityStatusText =
+    snapshot.quickLiquidity.status === 'no_payables'
+      ? t('quickLiquidity.status.no_payables')
+      : snapshot.quickLiquidity.status === 'negative_payables'
+        ? t('quickLiquidity.status.negative_payables')
+        : snapshot.quickLiquidity.status === 'healthy'
+          ? t('quickLiquidity.status.healthy', {
+              assets: liquidityAssetsDisplay,
+              payables: liquidityPayablesDisplay,
+            })
+          : snapshot.quickLiquidity.status === 'adequate'
+            ? t('quickLiquidity.status.adequate', {
+                assets: liquidityAssetsDisplay,
+                payables: liquidityPayablesDisplay,
+              })
+            : snapshot.quickLiquidity.status === 'tight'
+              ? t('quickLiquidity.status.tight', {
+                  assets: liquidityAssetsDisplay,
+                  payables: liquidityPayablesDisplay,
+                })
+              : t('quickLiquidity.status.critical', {
+                  assets: liquidityAssetsDisplay,
+                  payables: liquidityPayablesDisplay,
+                });
 
   const briefText = buildDeterministicBrief(snapshot, t, f, resolvedCurrency);
   const windowLabel = t(`window.m${windowMonths}`);
@@ -284,9 +319,13 @@ export function ExecutiveKpiStrip({
       profitMarginStatus: marginStatusText,
       profitMarginDeltaValue: marginDeltaDisplay ?? DASH_FALLBACK,
       profitMarginDeltaStatus:
-        snapshot.profitMargin.previousMonth && snapshot.profitMargin.latestMonth
+        snapshot.profitMargin.momDeltaPp !== null &&
+        snapshot.profitMargin.previousMonth &&
+        snapshot.profitMargin.latestMonth
           ? `${snapshot.profitMargin.previousMonth} -> ${snapshot.profitMargin.latestMonth}`
-          : t('profitMargin.status.noPriorRevenue'),
+          : snapshot.profitMargin.marginPct === null
+            ? t('profitMargin.status.noRevenue')
+            : t('profitMargin.status.noPriorRevenue'),
       quickLiquidityValue: liquidityDisplay,
       quickLiquidityStatus: liquidityStatusText,
       cashBalanceDisplay: f.money(snapshot.quickLiquidity.cashBalance, resolvedCurrency),

@@ -3115,7 +3115,7 @@ export const en = {
       runway: {
         label: 'Cash runway',
         infoLabel: 'How cash runway is calculated',
-        formulaInfo: 'Cash & bank balance divided by average monthly net cash burn across the trailing active months (requires at least 2 active months). Shows Cash positive when trailing net flow is zero or positive.',
+        formulaInfo: 'Cash & bank balance divided by average monthly net cash burn across the trailing completed active months (requires at least 2 completed active months; excludes an unfinished in-progress month). Shows Cash positive when trailing net flow is zero or positive.',
         monthsValue: '{months} mo',
         cashPositive: 'Cash positive',
         status: {
@@ -3129,9 +3129,10 @@ export const en = {
       netBurn: {
         label: 'Monthly net burn / flow',
         infoLabel: 'How monthly net burn is calculated',
-        formulaInfo: 'Average monthly net operating result (profit before tax) across the trailing active 3- or 6-month span in the book currency. Negative means net cash burn; positive means net cash generation.',
+        formulaInfo: 'Average monthly net operating result (profit before tax) across the trailing completed 3- or 6-month span in the book currency (excludes an unfinished in-progress month). Negative means net cash burn; positive means net cash generation.',
         burnValue: '-{amount}/mo',
         generateValue: '+{amount}/mo',
+        breakEvenValue: '{amount}/mo',
         status: {
           burning: 'Average monthly burn ({periods}m trailing)',
           generating: 'Average monthly cash generation ({periods}m trailing)',
@@ -3142,7 +3143,7 @@ export const en = {
       profitMargin: {
         label: 'Pre-tax profit margin',
         infoLabel: 'How pre-tax profit margin is calculated',
-        formulaInfo: 'Latest month profit before tax divided by latest month revenue, times 100. Month-over-month delta is shown in percentage points (pp). Shows -- when revenue is zero or non-positive.',
+        formulaInfo: 'Latest completed month profit before tax divided by its revenue, times 100 (excludes an unfinished in-progress month). Month-over-month delta is shown in percentage points (pp). Shows -- when revenue is zero or non-positive.',
         percentValue: '{percent}%',
         deltaUp: '+{pp} pp vs prior month',
         deltaDown: '-{pp} pp vs prior month',

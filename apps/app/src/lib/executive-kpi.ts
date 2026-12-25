@@ -14,25 +14,40 @@ export const EXECUTIVE_KPI_WINDOWS = [3, 6] as const;
 export type ExecutiveKpiWindowMonths = (typeof EXECUTIVE_KPI_WINDOWS)[number];
 
 export type RunwayStatus = 'burning' | 'cash_positive' | 'insufficient_history';
-export type RunwayTone = 'critical' | 'warning' | 'healthy' | 'positive' | 'neutral';
+export type RunwayBurningTone = 'critical' | 'warning' | 'healthy';
+export type RunwayTone = RunwayBurningTone | 'positive' | 'neutral';
 export type NetBurnStatus = 'burning' | 'generating' | 'break_even' | 'insufficient_history';
 export type MarginDeltaDirection = 'up' | 'down' | 'flat';
 export type LiquidityStatus = 'healthy' | 'adequate' | 'tight' | 'critical' | 'no_payables' | 'negative_payables';
 export type LiquidityTone = 'good' | 'neutral' | 'warning' | 'bad';
 
-export interface ExecutiveRunwayKpi {
-  status: RunwayStatus;
-  tone: RunwayTone;
-  /** Runway in months rounded to 1 decimal place when burning cash; null when cash-positive or history is sparse. */
-  months: string | null;
+interface ExecutiveRunwayKpiBase {
   /** Cash & bank balance used as the runway numerator, quantized to currency minor units. */
   cashBalance: string;
-  /** Count of months with non-zero activity inside the selected trailing window. */
+  /** Count of completed months with non-zero activity inside the selected trailing window. */
   activePeriods: number;
-  /** Count of months in the effective trailing span (from first active month to latest month in window). */
+  /** Count of completed months in the effective trailing span (from first active month to latest completed month in window). */
   spanPeriods: number;
   windowMonths: ExecutiveKpiWindowMonths;
 }
+
+export type ExecutiveRunwayKpi =
+  | (ExecutiveRunwayKpiBase & {
+      status: 'burning';
+      tone: RunwayBurningTone;
+      /** Runway in months rounded to 1 decimal place when burning cash. */
+      months: string;
+    })
+  | (ExecutiveRunwayKpiBase & {
+      status: 'cash_positive';
+      tone: 'positive';
+      months: null;
+    })
+  | (ExecutiveRunwayKpiBase & {
+      status: 'insufficient_history';
+      tone: 'neutral';
+      months: null;
+    });
 
 export interface ExecutiveNetBurnKpi {
   status: NetBurnStatus;
@@ -81,6 +96,8 @@ export interface ExecutiveKpiSnapshot {
   from: string;
   to: string;
   windowMonths: ExecutiveKpiWindowMonths;
+  /** YYYY-MM of the unfinished month excluded from monthly burn/margin math when `to` is mid-month, or null when `to` is month-end. */
+  excludedPartialMonth: string | null;
   runway: ExecutiveRunwayKpi;
   netBurn: ExecutiveNetBurnKpi;
   profitMargin: ExecutiveProfitMarginKpi;
@@ -172,6 +189,22 @@ const ISO_CURRENCY_RE = /^[A-Z]{3}$/;
 const PARSEABLE_DECIMAL_RE = /^-?\d+(?:\.\d+)?$/;
 const SAFE_SIGNED_DECIMAL_RE = /^-?(?:0|[1-9]\d*)(?:\.\d+)?$/;
 const SAFE_MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
+const SAFE_LOCAL_DATE_RE = /^(\d{4})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
+
+/**
+ * Returns the YYYY-MM of `toDate` when `toDate` falls strictly before the last calendar day
+ * of its month (so that month is still in progress and must not be averaged as a full month).
+ * Returns null when `toDate` is on the final day of its month (or unparseable).
+ */
+export function partialMonthOfDate(toDate: string): string | null {
+  const match = SAFE_LOCAL_DATE_RE.exec(toDate);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const monthNum = Number(match[2]);
+  const day = Number(match[3]);
+  const lastDay = new Date(Date.UTC(year, monthNum, 0)).getUTCDate();
+  return day < lastDay ? `${match[1]}-${match[2]}` : null;
+}
 
 const FORMULA_INJECTION_PREFIX_RE = /^[=+\-@\t\r\n]/;
 const LEADING_WHITESPACE_AND_INVISIBLE_RE =
@@ -261,7 +294,16 @@ export function computeExecutiveKpis(
   const apStr = canonicalFixed(apDec, minorUnits);
 
   const sortedMonths = sortValidMonths(overview.months);
-  const windowSlice = sortedMonths.slice(-windowMonths);
+  const partialMonth = partialMonthOfDate(overview.to);
+  const hasPartialMonthInSeries =
+    partialMonth !== null && sortedMonths.some((entry) => entry.month === partialMonth);
+  const excludedPartialMonth = hasPartialMonthInSeries ? partialMonth : null;
+  const completedMonths =
+    excludedPartialMonth !== null
+      ? sortedMonths.filter((entry) => entry.month !== excludedPartialMonth)
+      : sortedMonths;
+
+  const windowSlice = completedMonths.slice(-windowMonths);
   const activeFlags = windowSlice.map(hasMonthActivity);
   const activePeriods = activeFlags.filter(Boolean).length;
   const firstActiveIdx = activeFlags.indexOf(true);
@@ -300,12 +342,14 @@ export function computeExecutiveKpis(
     const avgNetFlowStr = canonicalFixed(quantizedAvg, minorUnits);
     const totalNetFlowStr = canonicalFixed(totalNetFlow, minorUnits);
 
-    if (quantizedAvg.isNegative()) {
+    // Use lt(ZERO) rather than isNegative(): in decimal.js, Decimal(-0).isNegative() is true
+    // even when a sub-minor-unit loss rounds to zero.
+    if (quantizedAvg.lt(ZERO)) {
       const burnAbs = quantizedAvg.abs();
       const rawRunway = cashDec.lte(ZERO) ? ZERO : cashDec.div(rawAvgNetFlow.abs());
       const runwayRounded = rawRunway.toDecimalPlaces(1, Decimal.ROUND_HALF_UP);
       const runwayStr = canonicalFixed(runwayRounded, 1);
-      const tone: RunwayTone = runwayRounded.lt(RUNWAY_CRITICAL_MONTHS)
+      const tone: RunwayBurningTone = runwayRounded.lt(RUNWAY_CRITICAL_MONTHS)
         ? 'critical'
         : runwayRounded.lt(RUNWAY_WARNING_MONTHS)
           ? 'warning'
@@ -351,9 +395,9 @@ export function computeExecutiveKpis(
     }
   }
 
-  // Pre-Tax Profit Margin (%) and MoM delta (pp) from latest two months in overview.months.
-  const latestMonthObj = sortedMonths[sortedMonths.length - 1];
-  const previousMonthObj = sortedMonths.length >= 2 ? sortedMonths[sortedMonths.length - 2] : undefined;
+  // Pre-Tax Profit Margin (%) and MoM delta (pp) from latest two completed months in overview.months.
+  const latestMonthObj = completedMonths[completedMonths.length - 1];
+  const previousMonthObj = completedMonths.length >= 2 ? completedMonths[completedMonths.length - 2] : undefined;
 
   const latestRevDec = parseFiniteDecimal(latestMonthObj?.revenue) ?? ZERO;
   const latestProfitDec = parseFiniteDecimal(latestMonthObj?.profit) ?? ZERO;
@@ -443,6 +487,7 @@ export function computeExecutiveKpis(
     from: overview.from,
     to: overview.to,
     windowMonths,
+    excludedPartialMonth,
     runway,
     netBurn,
     profitMargin,

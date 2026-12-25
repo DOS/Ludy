@@ -3145,7 +3145,7 @@ export const vi = {
       runway: {
         label: 'Thời gian duy trì tiền',
         infoLabel: 'Cách tính thời gian duy trì tiền',
-        formulaInfo: 'Số dư tiền mặt và tiền gửi chia cho mức đốt tiền ròng bình quân tháng trong khung 3 hoặc 6 tháng gần nhất (cần ít nhất 2 tháng có phát sinh). Hiện Tạo dòng tiền dương khi dòng tiền ròng từ 0 trở lên.',
+        formulaInfo: 'Số dư tiền mặt và tiền gửi chia cho mức đốt tiền ròng bình quân tháng trong khung 3 hoặc 6 tháng đã kết thúc gần nhất (cần ít nhất 2 tháng có phát sinh, không tính tháng đang dở dang). Hiện Tạo dòng tiền dương khi dòng tiền ròng từ 0 trở lên.',
         monthsValue: '{months} tháng',
         cashPositive: 'Tạo dòng tiền dương',
         status: {
@@ -3159,9 +3159,10 @@ export const vi = {
       netBurn: {
         label: 'Đốt tiền / tạo tiền tháng',
         infoLabel: 'Cách tính mức đốt tiền hoặc tạo tiền tháng',
-        formulaInfo: 'Bình quân kết quả trước thuế mỗi tháng trong khung 3 hoặc 6 tháng có phát sinh gần nhất theo đồng tiền hạch toán. Số âm là mức đốt tiền ròng; số dương là dòng tiền tạo ra bình quân tháng.',
+        formulaInfo: 'Bình quân kết quả trước thuế mỗi tháng trong khung 3 hoặc 6 tháng đã kết thúc gần nhất theo đồng tiền hạch toán (không tính tháng đang dở dang). Số âm là mức đốt tiền ròng; số dương là dòng tiền tạo ra bình quân tháng.',
         burnValue: '-{amount}/tháng',
         generateValue: '+{amount}/tháng',
+        breakEvenValue: '{amount}/tháng',
         status: {
           burning: 'Mức đốt tiền bình quân ({periods} tháng gần nhất)',
           generating: 'Mức tạo tiền bình quân ({periods} tháng gần nhất)',
@@ -3172,7 +3173,7 @@ export const vi = {
       profitMargin: {
         label: 'Biên lợi nhuận trước thuế',
         infoLabel: 'Cách tính biên lợi nhuận trước thuế',
-        formulaInfo: 'Lợi nhuận trước thuế tháng gần nhất chia cho doanh thu tháng gần nhất, nhân 100. Chênh lệch so với tháng trước tính bằng điểm phần trăm (pp). Hiện -- khi doanh thu bằng 0 hoặc âm.',
+        formulaInfo: 'Lợi nhuận trước thuế tháng đã kết thúc gần nhất chia cho doanh thu tháng đó, nhân 100 (không tính tháng đang dở dang). Chênh lệch so với tháng trước tính bằng điểm phần trăm (pp). Hiện -- khi doanh thu bằng 0 hoặc âm.',
         percentValue: '{percent}%',
         deltaUp: '+{pp} pp so với tháng trước',
         deltaDown: '-{pp} pp so với tháng trước',
