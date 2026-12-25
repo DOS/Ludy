@@ -5,6 +5,7 @@
 // moves money, and this file names no path of any other Tingee product (a test reads this source to keep it so; it is a guard rail, and review is what holds the line).
 // Every call goes through the fetch it is given, which the caller binds to the hosts below (allowlistedFetch(TINGEE_HOSTS)).
 import { createHmac, timingSafeEqual } from 'node:crypto';
+import { BankFeedError } from './error.ts';
 import type { BankFeedAccount, BankFeedHookAck, BankFeedHookHeaders, BankFeedHookNotice, BankFeedHookVerdict, BankFeedProvider, BankFeedPull, BankFeedTransaction, Fetch } from './index.ts';
 
 export const TINGEE_PRODUCTION_HOST = 'open-api.tingee.vn';
@@ -52,16 +53,13 @@ export type TingeeErrorKind =
 
 // An error about a call or a page. Its message carries Tingee's numeric code and the position of a bad item, never the credential, a response body or a transaction's text.
 // `itemIndex` is that position as a number (0-based, counted across the whole pull window, not within one page; null when the error is not about one item), so a screen can show it without reading the message.
-export class TingeeError extends Error {
-  readonly kind: TingeeErrorKind;
+export class TingeeError extends BankFeedError {
+  declare readonly kind: TingeeErrorKind;
   readonly tingeeCode: string | null;
-  readonly itemIndex: number | null;
   constructor(kind: TingeeErrorKind, message: string, tingeeCode: string | null = null, itemIndex: number | null = null) {
-    super(message);
+    super(kind, message, itemIndex);
     this.name = 'TingeeError';
-    this.kind = kind;
     this.tingeeCode = tingeeCode;
-    this.itemIndex = itemIndex;
   }
 }
 

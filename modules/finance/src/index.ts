@@ -70,7 +70,7 @@ import { financeToday } from './today.ts';
 import { periodLock, periodLockStateQuery, periodUnlock } from './period-lock.ts';
 import { booksConfigureGlobal, booksEffective, booksRegimeCancel, booksRegimeSet, booksRegimeState } from './books-regime.ts';
 import { bookEntitiesList } from './legal-entity.ts';
-import { statementLineDrilldownQuery, statementsExport, statementsPeriodQuery } from './statements.ts';
+import { cashBasisPnlQuery, statementLineDrilldownQuery, statementsExport, statementsPeriodQuery } from './statements.ts';
 export { balances } from './statements.ts';
 export {
   ACCOUNT_ROLES,
@@ -858,6 +858,7 @@ export const financeQueries: FinanceQueryList = [
   ledgerAccountQuery,
   ledgerBookQuery,
   statementsPeriodQuery,
+  cashBasisPnlQuery,
   statementLineDrilldownQuery,
   financeCashForecastQuery,
   ...cashForecastItemQueries,
