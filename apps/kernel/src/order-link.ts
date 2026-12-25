@@ -37,7 +37,7 @@ const zView = z.strictObject({ token: z.string().regex(ORDER_TOKEN_PATTERN) });
 // or inputs fail checks.
 export function sanitizePublicOrderVietQr(
   raw: unknown,
-  order: { currency?: string | undefined; total: string; status?: string | undefined; paymentStatus?: string | undefined },
+  order: { currency?: string | undefined; total: string; giftCardAppliedAmount?: string | undefined; status?: string | undefined; paymentStatus?: string | undefined },
 ): PublicOrderVietQr | null {
   if ((order.currency ?? 'VND') !== 'VND') return null;
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
@@ -52,7 +52,9 @@ export function sanitizePublicOrderVietQr(
   let normalizedAmount: string;
   try {
     const parsedAmount = money(rawAmount);
-    if (parsedAmount.lessThanOrEqualTo(0) || !parsedAmount.equals(money(order.total))) return null;
+    const rawDue = money(order.total).minus(money(order.giftCardAppliedAmount ?? '0'));
+    const expectedDue = rawDue.lessThan(0) ? money('0') : rawDue;
+    if (parsedAmount.lessThanOrEqualTo(0) || !parsedAmount.equals(expectedDue)) return null;
     normalizedAmount = parsedAmount.toFixed();
   } catch {
     return null;
@@ -153,6 +155,7 @@ export async function orderView(runtime: Runtime, body: unknown): Promise<OrderP
       : sanitizePublicOrderVietQr(rawVietQr, {
           currency: rest.currency,
           total: rest.total,
+          giftCardAppliedAmount: rest.giftCardAppliedAmount,
           status: rest.status,
           paymentStatus: rest.paymentStatus,
         });

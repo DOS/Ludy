@@ -797,7 +797,7 @@ export function OrderPaymentPanel({
                 <div className="w-full space-y-2 rounded-md border border-border bg-background p-2.5">
                   <p className="font-medium text-foreground">{t('manualConfirmTitle')}</p>
                   <p className="text-muted-foreground">
-                    {t('manualConfirmHint', { total: formatMoney(info.total, locale, currency) })}
+                    {t('manualConfirmHint', { total: formatMoney(info.amountDue ?? info.total, locale, currency) })}
                   </p>
                   <div className="flex flex-wrap gap-2">
                     <Button

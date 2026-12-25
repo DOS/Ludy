@@ -274,6 +274,9 @@ export const EXPORT_TABLES = {
   'crm.service_pack_template': { from: 'ludy_crm.service_pack_template', omit: [] },
   'crm.customer_service_pack': { from: 'ludy_crm.customer_service_pack', omit: [] },
   'crm.session_credit_ledger': { from: 'ludy_crm.session_credit_ledger', omit: [] },
+  // Digital gift cards, store credit wallets, and append-only ledger (#12629, Wave H3); token_sha256 is a public credential hash and stays out.
+  'crm.gift_card': { from: 'ludy_crm.gift_card', omit: ['token_sha256'] },
+  'crm.gift_card_ledger': { from: 'ludy_crm.gift_card_ledger', omit: [] },
   'crm.party_profile': { from: 'ludy_crm.party_profile', omit: [] },
   'crm.price_list': { from: 'ludy_crm.price_list', omit: [] },
   'crm.price_list_item': { from: 'ludy_crm.price_list_item', omit: [] },

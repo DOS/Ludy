@@ -79,6 +79,7 @@ describe('i18n catalog chunk splitting (#12172)', () => {
     expect(initialChunksForPath('/-/quote')).toEqual(['public-core', 'public-quote']);
     expect(initialChunksForPath('/-/customer')).toEqual(['public-core', 'public-quote']);
     expect(initialChunksForPath('/-/feedback')).toEqual(['public-core', 'public-quote']);
+    expect(initialChunksForPath('/-/gift')).toEqual(['public-core', 'public-quote']);
     expect(initialChunksForPath('/-/review')).toEqual(['public-core', 'social']);
     expect(initialChunksForPath('/-/report')).toEqual(['public-core', 'social']);
     expect(initialChunksForPath('/-/b/acme/demo')).toEqual(['public-core', 'public-misc']);

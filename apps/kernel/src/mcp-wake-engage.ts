@@ -53,6 +53,7 @@ import {
   zEngageWakeGroupSessions,
   zEngageWakeLeads,
   zEngageWakeOccasions,
+  zEngageWakeGiftCards,
   zEngageWakeOrderMilestones,
   zEngageWakeServicePacks,
   zEngageWakeSocial,
@@ -80,6 +81,7 @@ import {
   type EngageWakeLeads,
   type EngageWakeOrderMilestones,
   type EngageWakeReadName,
+  type EngageWakeGiftCards,
   type EngageWakeServicePacks,
   type EngageWakeShipmentStatus,
   type EngageWakeSocial,
@@ -360,6 +362,29 @@ export function crmGroupSessionItems(read: EngageWakeGroupSessions): LineWakeIte
       opened_on: o.openedOn,
     }),
   );
+}
+
+// Digital gift card / store credit expiring-soon wake rule (crm.wake.gift_cards, #12629, Wave H3):
+// zero-PII gift card id, canonical party id, kind word, decimal balance, currency word, and Vietnam expiry date only.
+export function crmGiftCardItems(read: EngageWakeGiftCards): LineWakeItem[] {
+  const out: LineWakeItem[] = [];
+  for (const c of read.cards) {
+    const balance = wakeAmount(c.balanceAmount);
+    if (!balance) continue;
+    out.push({
+      type: 'engage.gift_card_expiring',
+      key: `engage_gift_card_expiring:${c.giftCardId}:${c.partyId}:${c.asOf}`,
+      data: {
+        gift_card_id: c.giftCardId,
+        party_id: c.partyId,
+        kind: c.kind,
+        balance,
+        currency: currencyWord(c.currency),
+        expires_on: c.expiresOn,
+      },
+    });
+  }
+  return out;
 }
 
 // Low post-order / post-booking CSAT recovery wake rule (crm.wake.csat_low, #12508, Wave G4):
@@ -996,6 +1021,33 @@ export function engageWakeFeed(runtime: Runtime, now: () => Date = () => new Dat
                 underbooked48h: groupSessions.underbooked48h,
               }),
             );
+          }
+        }
+        // Digital gift cards & prepaid store credit expiring soon (#12629, Wave H3): zero-PII ids, kind, balance, currency, and expiry date.
+        // Post-filter partyIds through SYSTEM-only `kernel.mail.suppressed_parties` (fail-closed on error) so opted-out customers are never woken.
+        const rawGiftCards = await readOrNull<unknown>(runtime, 'crm.wake.gift_cards', {}, grant, plan, tracker);
+        const giftCards =
+          rawGiftCards === null ? null : parsedOrNote('crm.wake.gift_cards', grant, zEngageWakeGiftCards, rawGiftCards, tracker);
+        if (giftCards && giftCards.cards.length > 0) {
+          const uniquePartyIds = [...new Set(giftCards.cards.map((c) => c.partyId))];
+          const suppressed = new Set<string>();
+          let suppressionOk = true;
+          try {
+            for (let i = 0; i < uniquePartyIds.length; i += SUPPRESSED_PARTIES_CHUNK_MAX) {
+              const chunk = uniquePartyIds.slice(i, i + SUPPRESSED_PARTIES_CHUNK_MAX);
+              const res = await runtime.query<{ suppressedPartyIds: string[] }>(
+                'kernel.mail.suppressed_parties',
+                { partyIds: chunk },
+                { actor: WAKE_ENGAGE_SYSTEM, orgId: grant.orgId },
+              );
+              for (const id of res.suppressedPartyIds) suppressed.add(id);
+            }
+          } catch {
+            console.warn(`[mcp-wake-engage] kernel.mail.suppressed_parties failed for ${grant.grantId.slice(0, 8)}: skipping gift card wake items`);
+            suppressionOk = false;
+          }
+          if (suppressionOk) {
+            out.push(...crmGiftCardItems({ cards: giftCards.cards.filter((c) => !suppressed.has(c.partyId)) }));
           }
         }
         // Low post-order / post-booking CSAT (1-3 stars, #12508, Wave G4): zero-PII ids, closed source/rating, and Vietnam day.
