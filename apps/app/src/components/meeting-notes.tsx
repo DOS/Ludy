@@ -3,21 +3,32 @@
 // transcript into the sections of the meeting's template (or one block); what comes back is read here first, the recorder's own lines in one style and every line Vy added in another, "Vy thêm
 // từ bản ghi", with the time of the transcript line it rests on, and only the recorder's own click copies it into their draft (where it stays Vy's text until the recorder has read it).
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useEffect, useId, useRef, useState } from 'react';
-import { useTranslations } from 'use-intl';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useLocale, useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { NOTES_BODY_MAX, type MinutesTemplateCopy } from '@ludy/kernel-contract';
 import { ErrorText, LoadError } from './ui.tsx';
-import { MeetingNotesMarkerStrip } from './meeting-live-markers.tsx';
 import { codeText, sectionHeadingText } from './meeting-results.tsx';
 import { cleanTranscriptText, clock } from './meeting-transcript.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { getCacheEpoch } from '../lib/cache-epoch.ts';
 import { getCurrentOrg } from '../lib/http-fetch.ts';
 import { isImeComposing } from '../lib/ime.ts';
+import {
+  LIVE_MARKER_COPY,
+  MAX_RENDERED_LIVE_MARKERS,
+  PARSED_LIVE_MARKER_CATEGORIES,
+  countLiveMomentMarkers,
+  extractLiveMomentMarkers,
+  filterLiveMomentMarkers,
+  getParsedMarkerCategoryLabel,
+  liveMarkerToneClass,
+  resolveLiveMarkerLocale,
+  type LiveMarkerFilter,
+} from '../lib/meeting-live-markers.ts';
 import {
   NOTES_PREVIEW_FILTERS,
   copyWorkbenchText,
@@ -759,5 +770,113 @@ export function MeetingNotes({
         )}
       </CardContent>
     </Card>
+  );
+}
+
+function MeetingNotesMarkerStrip({
+  body,
+  onSeek,
+  resetKey,
+}: {
+  body: string;
+  onSeek: (seconds: number) => void;
+  resetKey?: string | undefined;
+}) {
+  const locale = resolveLiveMarkerLocale(useLocale());
+  const copy = LIVE_MARKER_COPY[locale];
+
+  const [filter, setFilter] = useState<LiveMarkerFilter>('all');
+  const lastResetKeyRef = useRef(resetKey);
+
+  useEffect(() => {
+    if (lastResetKeyRef.current !== resetKey) {
+      lastResetKeyRef.current = resetKey;
+      setFilter('all');
+    }
+  }, [resetKey]);
+
+  const markers = useMemo(() => extractLiveMomentMarkers(body), [body]);
+  const counts = useMemo(() => countLiveMomentMarkers(markers), [markers]);
+
+  if (markers.length === 0) return null;
+
+  const effectiveFilter: LiveMarkerFilter =
+    filter !== 'all' && counts[filter] === 0 ? 'all' : filter;
+  const filtered = filterLiveMomentMarkers(markers, effectiveFilter);
+  const visible = filtered.slice(0, MAX_RENDERED_LIVE_MARKERS);
+  const hiddenCount = Math.max(0, filtered.length - visible.length);
+
+  return (
+    <div
+      className="space-y-2 rounded-md border border-border bg-muted/20 p-3 text-sm"
+      data-testid="meeting-notes-marker-strip"
+    >
+      <p className="text-xs font-medium text-muted-foreground">{copy.postMeetingTitle}</p>
+      <div
+        className="flex flex-wrap items-center gap-1.5"
+        role="group"
+        aria-label={copy.filterGroupLabel}
+        data-testid="notes-marker-filters"
+      >
+        <Button
+          type="button"
+          size="sm"
+          variant={effectiveFilter === 'all' ? 'secondary' : 'outline'}
+          className="min-h-11 text-xs"
+          aria-pressed={effectiveFilter === 'all'}
+          onClick={() => setFilter('all')}
+          data-testid="notes-marker-filter-all"
+        >
+          {copy.filterAll(counts.all)}
+        </Button>
+        {PARSED_LIVE_MARKER_CATEGORIES.map((category) => {
+          const count = counts[category];
+          if (count === 0) return null;
+          const label = getParsedMarkerCategoryLabel(category, locale);
+          const pressed = effectiveFilter === category;
+          return (
+            <Button
+              key={category}
+              type="button"
+              size="sm"
+              variant={pressed ? 'secondary' : 'outline'}
+              className="min-h-11 text-xs"
+              aria-pressed={pressed}
+              onClick={() => setFilter(category)}
+              data-testid={`notes-marker-filter-${category}`}
+            >
+              {copy.filterCategory(label, count)}
+            </Button>
+          );
+        })}
+      </div>
+      {hiddenCount > 0 && (
+        <p className="text-xs text-muted-foreground" data-testid="notes-marker-truncated">
+          {copy.postMeetingHiddenNotice(hiddenCount, visible.length)}
+        </p>
+      )}
+      <div className="flex flex-wrap gap-1.5" data-testid="notes-marker-list">
+        {visible.map((marker) => {
+          const categoryLabel = getParsedMarkerCategoryLabel(marker.category, locale);
+          return (
+            <button
+              key={marker.id}
+              type="button"
+              className={`inline-flex min-h-11 max-w-full items-center gap-1.5 rounded-md border bg-background px-2.5 py-1.5 text-left text-xs hover:bg-muted/50 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none ${liveMarkerToneClass(marker.category)}`}
+              aria-label={copy.seekMarkerLabel(marker.timeLabel, categoryLabel, marker.note)}
+              onClick={() => onSeek(marker.seconds)}
+              data-testid="notes-marker-seek"
+              data-marker-category={marker.category}
+            >
+              <span className="shrink-0 font-mono text-link underline underline-offset-2">{marker.timeLabel}</span>
+              <Badge variant="outline" className="shrink-0 text-xs">
+                {categoryLabel}
+              </Badge>
+              {marker.note !== '' && <span className="truncate text-foreground">{marker.note}</span>}
+            </button>
+          );
+        })}
+      </div>
+    </div>
   );
 }

@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Unit tests for pure live moment marker helpers (#12745):
-// catalog, Alt+1..5 shortcut matching (macOS e.code fallback & IME guard), astral-safe sanitization/formatting,
-// linear-time ReDoS-safe parser, category counts/filters, session append merging, and scoped FIFO queue.
+// catalog, Alt+1..5 shortcut matching (macOS e.code fallback, Windows Numpad guard, & IME guard),
+// astral-safe sanitization/formatting, linear-time ReDoS-safe parser, category counts/filters,
+// session append merging, and module-level scoped FIFO session manager.
 import { describe, expect, it, vi } from 'vitest';
-import { NOTES_APPEND_TEXT_MAX } from '@ludy/kernel-contract';
+import { NOTES_APPEND_TEXT_MAX, type NotesAppended } from '@ludy/kernel-contract';
 import {
   LIVE_MARKER_CATALOG,
   LIVE_MARKER_COPY,
@@ -14,7 +15,7 @@ import {
   buildLiveMarkerScopeKey,
   clampMarkerElapsedSeconds,
   countLiveMomentMarkers,
-  createScopedFifoQueue,
+  createLiveMarkerSessionManager,
   extractLiveMomentMarkers,
   filterLiveMomentMarkers,
   formatLiveMarkerAppendText,
@@ -26,6 +27,7 @@ import {
   resolveLiveMarkerLocale,
   sanitizeLiveMarkerText,
   stripLoneSurrogates,
+  type LiveMarkerAppendJob,
 } from '../src/lib/meeting-live-markers.ts';
 
 function createDeferred<T>() {
@@ -36,6 +38,20 @@ function createDeferred<T>() {
     reject = rej;
   });
   return { promise, resolve, reject };
+}
+
+function makeJob(overrides: Partial<LiveMarkerAppendJob> = {}): LiveMarkerAppendJob {
+  return {
+    slug: 'org-a',
+    meetingId: 'm-1',
+    cacheEpoch: 1,
+    elapsedSeconds: 65,
+    markerId: 'decision',
+    markerLabel: 'Quyết định',
+    timeLabel: '[01:05]',
+    appendText: '[Quyết định]',
+    ...overrides,
+  };
 }
 
 describe('meeting-live-markers catalog & localization (#12745)', () => {
@@ -80,7 +96,12 @@ describe('matchLiveMarkerShortcut (#12745)', () => {
     expect(matchLiveMarkerShortcut({ altKey: true, key: '∞', code: 'Digit5' })).toBe('question');
   });
 
-  it('ignores non-Alt, extra modifiers, repeat events, IME composition, and out-of-range keys', () => {
+  it('ignores Windows Numpad Alt-codes, non-Alt, extra modifiers, repeat events, IME composition, and out-of-range keys', () => {
+    // Windows Alt+Numpad character entry (e.g. Alt+0225) must never trigger markers.
+    expect(matchLiveMarkerShortcut({ altKey: true, key: '1', code: 'Numpad1' })).toBeNull();
+    expect(matchLiveMarkerShortcut({ altKey: true, key: '2', code: 'Numpad2' })).toBeNull();
+    expect(matchLiveMarkerShortcut({ altKey: true, key: '5', code: 'Numpad5' })).toBeNull();
+
     expect(matchLiveMarkerShortcut({ altKey: false, key: '1', code: 'Digit1' })).toBeNull();
     expect(matchLiveMarkerShortcut({ altKey: true, ctrlKey: true, key: '1', code: 'Digit1' })).toBeNull();
     expect(matchLiveMarkerShortcut({ altKey: true, metaKey: true, key: '2', code: 'Digit2' })).toBeNull();
@@ -111,11 +132,9 @@ describe('sanitization, clock formatting, and astral-safe NOTES_APPEND_TEXT_MAX 
     const emojiNote = '😀'.repeat(300);
     const formatted = formatLiveMarkerAppendText('decision', 'vi', emojiNote);
     expect(formatted.length).toBeLessThanOrEqual(NOTES_APPEND_TEXT_MAX);
-    // Must contain zero lone surrogates after truncation.
     expect(stripLoneSurrogates(formatted)).toBe(formatted);
     expect(formatted.startsWith('[Quyết định] ')).toBe(true);
 
-    // Direct UTF-16 boundary check with odd limit on astral characters.
     const bounded = boundTextToMaxUtf16AstralSafe('😀😀😀', 5);
     expect(bounded).toBe('😀😀');
     expect(bounded.length).toBe(4);
@@ -196,7 +215,6 @@ describe('extractLiveMomentMarkers, counting, filtering, and merge (#12745)', ()
   it('merges session appends cleanly without duplicating lines already reflected in notesGet cache', () => {
     const line1 = '[00:10] [Quyết định] A';
     const line2 = '[00:20] [Rủi ro] B';
-    // Cache already updated via setQueryData -> zero duplication.
     expect(
       mergeNotesBodyWithSessionAppends(
         { body: `${line1}\n${line2}`, updatedAt: '2026-12-25T10:00:20.000Z' },
@@ -207,7 +225,6 @@ describe('extractLiveMomentMarkers, counting, filtering, and merge (#12745)', ()
       ),
     ).toBe(`${line1}\n${line2}`);
 
-    // Older initial notesGet resolved late -> newer session append is preserved.
     expect(
       mergeNotesBodyWithSessionAppends(
         { body: '[00:01] [Câu hỏi] Cũ', updatedAt: '2026-12-25T10:00:01.000Z' },
@@ -215,128 +232,137 @@ describe('extractLiveMomentMarkers, counting, filtering, and merge (#12745)', ()
       ),
     ).toBe(`[00:01] [Câu hỏi] Cũ\n${line1}`);
 
-    // notesGet unavailable -> still shows session appends.
     expect(
       mergeNotesBodyWithSessionAppends(undefined, [{ line: line1, updatedAt: '2026-12-25T10:00:10.000Z' }]),
     ).toBe(line1);
   });
 });
 
-describe('createScopedFifoQueue & error code helper (#12745)', () => {
-  it('serializes rapid writes in strict FIFO order without overlapping or dropping jobs', async () => {
-    const d1 = createDeferred<string>();
-    const d2 = createDeferred<string>();
-    const d3 = createDeferred<string>();
+describe('createLiveMarkerSessionManager & error code helper (#12745)', () => {
+  it('serializes rapid writes in strict FIFO order and triggers onDrainComplete once per burst', async () => {
+    const d1 = createDeferred<NotesAppended>();
+    const d2 = createDeferred<NotesAppended>();
+    const d3 = createDeferred<NotesAppended>();
     const started: string[] = [];
-    const completed: string[] = [];
+    const appended: string[] = [];
+    const onDrainComplete = vi.fn();
 
-    const scope = buildLiveMarkerScopeKey('org-a', 'm-1', 1);
-    const queue = createScopedFifoQueue<string, string>({
-      initialScopeKey: scope,
-      getCurrentScopeKey: () => scope,
-      run: async (job) => {
-        started.push(job);
-        if (job === 'first') return d1.promise;
-        if (job === 'second') return d2.promise;
+    const scopeKey = buildLiveMarkerScopeKey('org-a', 'm-1', 1);
+    const manager = createLiveMarkerSessionManager({
+      isScopeValid: () => true,
+      runAppend: async (job) => {
+        started.push(job.appendText);
+        if (job.appendText === '[Quyết định] 1') return d1.promise;
+        if (job.appendText === '[Giá/Chốt] 2') return d2.promise;
         return d3.promise;
       },
-      onSuccess: (result) => completed.push(result),
+      onAppended: (detail) => appended.push(detail.line),
+      onDrainComplete,
     });
 
-    queue.enqueue('first');
-    queue.enqueue('second');
-    queue.enqueue('third');
+    manager.enqueue(makeJob({ elapsedSeconds: 10, timeLabel: '[00:10]', appendText: '[Quyết định] 1' }));
+    manager.enqueue(makeJob({ elapsedSeconds: 20, timeLabel: '[00:20]', markerId: 'pricing', appendText: '[Giá/Chốt] 2' }));
+    manager.enqueue(makeJob({ elapsedSeconds: 30, timeLabel: '[00:30]', markerId: 'action', appendText: '[Việc cần làm] 3' }));
 
     await Promise.resolve();
-    expect(started).toEqual(['first']);
-    expect(queue.getPendingCount()).toBe(3);
+    expect(started).toEqual(['[Quyết định] 1']);
+    expect(manager.getSnapshot(scopeKey).pendingCount).toBe(3);
 
-    d1.resolve('done-1');
+    d1.resolve({ meetingId: 'm-1', saved: true, updatedAt: '2026-12-25T10:00:10.000Z' });
     await Promise.resolve();
     await Promise.resolve();
-    expect(completed).toEqual(['done-1']);
-    expect(started).toEqual(['first', 'second']);
+    expect(started).toEqual(['[Quyết định] 1', '[Giá/Chốt] 2']);
+    expect(onDrainComplete).not.toHaveBeenCalled();
 
-    d2.resolve('done-2');
+    d2.resolve({ meetingId: 'm-1', saved: true, updatedAt: '2026-12-25T10:00:20.000Z' });
     await Promise.resolve();
     await Promise.resolve();
-    expect(completed).toEqual(['done-1', 'done-2']);
-    expect(started).toEqual(['first', 'second', 'third']);
+    expect(started).toEqual(['[Quyết định] 1', '[Giá/Chốt] 2', '[Việc cần làm] 3']);
 
-    d3.resolve('done-3');
+    d3.resolve({ meetingId: 'm-1', saved: true, updatedAt: '2026-12-25T10:00:30.000Z' });
     await Promise.resolve();
     await Promise.resolve();
-    expect(completed).toEqual(['done-1', 'done-2', 'done-3']);
-    expect(queue.getPendingCount()).toBe(0);
-    expect(queue.isRunning()).toBe(false);
+    expect(appended).toEqual([
+      '[00:10] [Quyết định] 1',
+      '[00:20] [Giá/Chốt] 2',
+      '[00:30] [Việc cần làm] 3',
+    ]);
+    expect(manager.getSnapshot(scopeKey).pendingCount).toBe(0);
+    expect(onDrainComplete).toHaveBeenCalledTimes(1);
   });
 
-  it('discards stale in-flight completions on scope switch and drains new scope immediately', async () => {
-    let currentScope = buildLiveMarkerScopeKey('org-a', 'm-1', 1);
-    const oldReq = createDeferred<string>();
-    const newReq = createDeferred<string>();
-    const completed: Array<{ result: string; scope: string }> = [];
-    const errors: unknown[] = [];
-
-    const queue = createScopedFifoQueue<string, string>({
-      initialScopeKey: currentScope,
-      getCurrentScopeKey: () => currentScope,
-      run: async (job) => (job === 'old' ? oldReq.promise : newReq.promise),
-      onSuccess: (result, _job, scope) => completed.push({ result, scope }),
-      onError: (err) => {
-        errors.push(err);
+  it('retains failed jobs across subsequent successes and preserves original timestamp/text on retry', async () => {
+    let failFirst = true;
+    const calls: Array<{ elapsedSeconds: number; appendText: string }> = [];
+    const scopeKey = buildLiveMarkerScopeKey('org-a', 'm-1', 1);
+    const manager = createLiveMarkerSessionManager({
+      isScopeValid: () => true,
+      runAppend: async (job) => {
+        calls.push({ elapsedSeconds: job.elapsedSeconds, appendText: job.appendText });
+        if (failFirst && job.elapsedSeconds === 15) {
+          failFirst = false;
+          throw new Error('503 temporary');
+        }
+        return { meetingId: job.meetingId, saved: true, updatedAt: '2026-12-25T10:01:00.000Z' };
       },
     });
 
-    queue.enqueue('old');
-    queue.enqueue('old-queued');
+    manager.enqueue(makeJob({ elapsedSeconds: 15, timeLabel: '[00:15]', appendText: '[Rủi ro] Chậm giao hàng' }));
+    manager.enqueue(makeJob({ elapsedSeconds: 40, timeLabel: '[00:40]', appendText: '[Quyết định] Duyệt' }));
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
     await Promise.resolve();
 
-    // Switch org/meeting while 'old' is still pending.
-    currentScope = buildLiveMarkerScopeKey('org-b', 'm-2', 2);
-    queue.reset(currentScope);
-    expect(queue.getPendingCount()).toBe(0);
+    // Subsequent success must NOT erase the earlier failed marker.
+    const snap = manager.getSnapshot(scopeKey);
+    expect(snap.sessionAppends).toHaveLength(1);
+    expect(snap.failedJobs).toHaveLength(1);
+    expect(snap.failedJobs[0]?.job.elapsedSeconds).toBe(15);
+    expect(snap.failedJobs[0]?.job.appendText).toBe('[Rủi ro] Chậm giao hàng');
 
-    // Enqueue work on the new scope BEFORE the old promise resolves -> runs immediately without stalling.
-    queue.enqueue('new');
-    await Promise.resolve();
-    newReq.resolve('new-ok');
+    // Retry re-sends with original timestamp & note text and clears failedJobs on success.
+    manager.retryFailed(scopeKey);
     await Promise.resolve();
     await Promise.resolve();
-    expect(completed).toEqual([{ result: 'new-ok', scope: currentScope }]);
-
-    // Resolving the abandoned old request must be silently ignored.
-    oldReq.resolve('stale-ok');
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(completed).toEqual([{ result: 'new-ok', scope: currentScope }]);
-    expect(errors).toEqual([]);
+    expect(calls[2]).toEqual({ elapsedSeconds: 15, appendText: '[Rủi ro] Chậm giao hàng' });
+    expect(manager.getSnapshot(scopeKey).failedJobs).toHaveLength(0);
+    expect(manager.getSnapshot(scopeKey).sessionAppends).toHaveLength(2);
   });
 
-  it('clears remaining queued writes when onError returns clear (e.g. NOTES_TOO_LONG)', async () => {
-    const scope = buildLiveMarkerScopeKey('org-a', 'm-1', 1);
-    const run = vi.fn(async (job: string) => {
-      if (job === 'a') throw Object.assign(new Error('too long'), { code: 'NOTES_TOO_LONG' });
-      return 'ok';
+  it('discards stale completions on org/epoch invalidation and preserves queued notes on NOTES_TOO_LONG', async () => {
+    let validSlug = 'org-a';
+    const oldReq = createDeferred<NotesAppended>();
+    const appended: string[] = [];
+
+    const manager = createLiveMarkerSessionManager({
+      isScopeValid: (scope) => scope.slug === validSlug,
+      runAppend: async (job) => {
+        if (job.slug === 'org-a') return oldReq.promise;
+        throw Object.assign(new Error('too long'), { code: 'NOTES_TOO_LONG' });
+      },
+      onAppended: (detail) => appended.push(detail.line),
     });
-    const onError = vi.fn((err: unknown) => (hasLiveMarkerErrorCode(err, 'NOTES_TOO_LONG') ? 'clear' : 'continue'));
 
-    const queue = createScopedFifoQueue<string, string>({
-      initialScopeKey: scope,
-      getCurrentScopeKey: () => scope,
-      run,
-      onError,
-    });
+    manager.enqueue(makeJob({ slug: 'org-a', meetingId: 'm-1' }));
+    await Promise.resolve();
 
-    queue.enqueue('a');
-    queue.enqueue('b');
+    validSlug = 'org-b';
+    manager.enqueue(makeJob({ slug: 'org-b', meetingId: 'm-2', appendText: '[Quyết định] A' }));
+    manager.enqueue(makeJob({ slug: 'org-b', meetingId: 'm-2', appendText: '[Rủi ro] B' }));
+
+    oldReq.resolve({ meetingId: 'm-1', saved: true, updatedAt: '2026-12-25T10:00:00.000Z' });
     await Promise.resolve();
     await Promise.resolve();
     await Promise.resolve();
 
-    expect(run).toHaveBeenCalledTimes(1);
-    expect(onError).toHaveBeenCalledTimes(1);
-    expect(queue.getPendingCount()).toBe(0);
+    // Old org-a completion silently discarded; org-b NOTES_TOO_LONG preserves BOTH failed & queued notes for Retry/Dismiss.
+    expect(appended).toEqual([]);
+    const scopeB = buildLiveMarkerScopeKey('org-b', 'm-2', 1);
+    expect(manager.getSnapshot(scopeB).failedJobs.map((f) => f.job.appendText)).toEqual([
+      '[Quyết định] A',
+      '[Rủi ro] B',
+    ]);
     expect(hasLiveMarkerErrorCode({ cause: { data: { code: 'NOTES_TOO_LONG' } } }, 'NOTES_TOO_LONG')).toBe(true);
     expect(hasLiveMarkerErrorCode({ code: 'OTHER' }, 'NOTES_TOO_LONG')).toBe(false);
   });

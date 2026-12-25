@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Pure domain helpers for Web 1-Click Live Moment Markers & Keyboard Shortcuts During Recording (#12745):
-// 5 canonical markers (Alt+1..5 with macOS e.code fallback & IME guard), local VI/EN copy,
-// astral-safe NOTES_APPEND_TEXT_MAX formatter & sanitizer, linear-time ReDoS-safe marker parser,
-// category count/filter helpers, scoped FIFO single-flight queue, and cross-slice event dispatcher.
+// 5 canonical markers (Alt+1..5 with macOS e.code fallback, Windows Numpad guard, & IME guard),
+// local VI/EN copy, astral-safe NOTES_APPEND_TEXT_MAX formatter & sanitizer, linear-time ReDoS-safe marker parser,
+// category count/filter helpers, persistent scoped FIFO session manager, and cross-slice event dispatcher.
 // Zero RPCs; works 100% with AI off.
-import { NOTES_APPEND_TEXT_MAX } from '@ludy/kernel-contract';
+import { NOTES_APPEND_TEXT_MAX, type NotesAppended } from '@ludy/kernel-contract';
 import { isImeComposing, type ImeKeyboardEventLike } from './ime.ts';
 import { foldWord } from './search-fold.ts';
 
-export type LiveMarkerLocale = 'vi' | 'en';
+type LiveMarkerLocale = 'vi' | 'en';
 
 export const LIVE_MARKER_IDS = ['decision', 'pricing', 'action', 'risk', 'question'] as const;
 export type LiveMarkerId = (typeof LIVE_MARKER_IDS)[number];
@@ -29,7 +29,7 @@ export const MEETING_LIVE_MARKER_APPENDED_EVENT = 'ludy:meeting-live-marker-appe
 export const LIVE_MARKER_ELAPSED_MAX_SECONDS = 86_400;
 export const MAX_RENDERED_LIVE_MARKERS = 100;
 
-export interface LiveMarkerDefinition {
+interface LiveMarkerDefinition {
   readonly id: LiveMarkerId;
   readonly digit: '1' | '2' | '3' | '4' | '5';
   readonly code: 'Digit1' | 'Digit2' | 'Digit3' | 'Digit4' | 'Digit5';
@@ -83,7 +83,7 @@ const LIVE_MARKER_BY_ID: Readonly<Record<LiveMarkerId, LiveMarkerDefinition>> = 
   question: LIVE_MARKER_CATALOG[4]!,
 });
 
-export const LIVE_MARKER_CATEGORY_LABELS: Readonly<
+const LIVE_MARKER_CATEGORY_LABELS: Readonly<
   Record<ParsedLiveMarkerCategory, Readonly<Record<LiveMarkerLocale, string>>>
 > = Object.freeze({
   decision: LIVE_MARKER_BY_ID.decision.label,
@@ -94,7 +94,17 @@ export const LIVE_MARKER_CATEGORY_LABELS: Readonly<
   important: Object.freeze({ vi: 'Quan trọng', en: 'Important' }),
 });
 
-export interface LiveMarkerCopy {
+/** Shared semantic @ludy/ui border/text tone class for each parsed moment marker category. */
+export function liveMarkerToneClass(category: ParsedLiveMarkerCategory): string {
+  if (category === 'decision') return 'border-primary/30 text-foreground';
+  if (category === 'pricing') return 'border-success/40 text-foreground';
+  if (category === 'action') return 'border-label-blue/40 text-foreground';
+  if (category === 'risk') return 'border-warning/50 text-foreground';
+  if (category === 'question') return 'border-label-purple/40 text-foreground';
+  return 'border-border text-foreground';
+}
+
+interface LiveMarkerCopy {
   readonly barTitle: string;
   readonly chipsGroupLabel: string;
   readonly legendToggleShow: string;
@@ -106,6 +116,9 @@ export interface LiveMarkerCopy {
   readonly savingCount: (count: number) => string;
   readonly savedAnnouncement: (label: string, timeLabel: string) => string;
   readonly notesTooLongError: string;
+  readonly failedSummary: (count: number, reason: string) => string;
+  readonly retryFailed: string;
+  readonly dismissFailed: string;
   readonly timelineHeading: string;
   readonly filterGroupLabel: string;
   readonly filterAll: (count: number) => string;
@@ -130,6 +143,9 @@ export const LIVE_MARKER_COPY: Readonly<Record<LiveMarkerLocale, LiveMarkerCopy>
     savingCount: (count) => `Đang lưu ${count} mốc...`,
     savedAnnouncement: (label, timeLabel) => `Đã gắn mốc ${label} tại ${timeLabel}.`,
     notesTooLongError: 'Ghi chú đã đạt giới hạn tối đa nên chưa thể gắn thêm mốc.',
+    failedSummary: (count, reason) => `Chưa lưu được ${count} mốc: ${reason}`,
+    retryFailed: 'Thử lại',
+    dismissFailed: 'Bỏ qua',
     timelineHeading: 'Mốc đã gắn trong cuộc họp',
     filterGroupLabel: 'Lọc mốc khoảnh khắc theo loại',
     filterAll: (count) => `Tất cả (${count})`,
@@ -155,6 +171,10 @@ export const LIVE_MARKER_COPY: Readonly<Record<LiveMarkerLocale, LiveMarkerCopy>
     savingCount: (count) => `Saving ${count} ${count === 1 ? 'marker' : 'markers'}...`,
     savedAnnouncement: (label, timeLabel) => `Tagged ${label} at ${timeLabel}.`,
     notesTooLongError: 'Notes reached the maximum length, so no additional markers can be appended.',
+    failedSummary: (count, reason) =>
+      `Could not save ${count} ${count === 1 ? 'marker' : 'markers'}: ${reason}`,
+    retryFailed: 'Retry',
+    dismissFailed: 'Dismiss',
     timelineHeading: 'Tagged moments in this recording',
     filterGroupLabel: 'Filter moment markers by category',
     filterAll: (count) => `All (${count})`,
@@ -331,7 +351,7 @@ export function appendLineToNotesBody(existingBody: string, line: string): strin
   return `${existingBody}\n${line}`;
 }
 
-export interface LiveMarkerKeyEventLike extends ImeKeyboardEventLike {
+interface LiveMarkerKeyEventLike extends ImeKeyboardEventLike {
   altKey?: boolean | undefined;
   ctrlKey?: boolean | undefined;
   metaKey?: boolean | undefined;
@@ -342,13 +362,14 @@ export interface LiveMarkerKeyEventLike extends ImeKeyboardEventLike {
 }
 
 /**
- * Matches `Alt+1`..`Alt+5` shortcuts, enforcing `!ctrlKey && !metaKey && !shiftKey && !repeat && !isImeComposing`,
- * with `e.code` (`Digit1`..`Digit5`) fallback for macOS Option-key symbol output.
+ * Matches top-row `Alt+1`..`Alt+5` shortcuts, enforcing `!ctrlKey && !metaKey && !shiftKey && !repeat && !isImeComposing`,
+ * excluding Windows `Numpad*` Alt-code entry, with `e.code` (`Digit1`..`Digit5`) fallback for macOS Option-key symbols.
  */
 export function matchLiveMarkerShortcut(event: LiveMarkerKeyEventLike | null | undefined): LiveMarkerId | null {
   if (!event || event.altKey !== true) return null;
   if (event.ctrlKey || event.metaKey || event.shiftKey || event.repeat) return null;
   if (isImeComposing(event)) return null;
+  if (typeof event.code === 'string' && event.code.startsWith('Numpad')) return null;
   if (typeof event.key === 'string' && Object.hasOwn(DIGIT_TO_MARKER, event.key)) {
     return DIGIT_TO_MARKER[event.key] ?? null;
   }
@@ -358,7 +379,7 @@ export function matchLiveMarkerShortcut(event: LiveMarkerKeyEventLike | null | u
   return null;
 }
 
-export interface LiveMomentMarker {
+interface LiveMomentMarker {
   readonly id: string;
   readonly lineIndex: number;
   readonly timeLabel: string;
@@ -483,7 +504,7 @@ export function extractLiveMomentMarkers(body: string): LiveMomentMarker[] {
   return markers;
 }
 
-export type LiveMarkerCategoryCounts = Readonly<Record<ParsedLiveMarkerCategory, number>> & {
+type LiveMarkerCategoryCounts = Readonly<Record<ParsedLiveMarkerCategory, number>> & {
   readonly all: number;
 };
 
@@ -523,7 +544,7 @@ export function buildLiveMarkerScopeKey(
   return JSON.stringify([(slug ?? '').trim(), cacheEpoch, (meetingId ?? '').trim()]);
 }
 
-export interface SessionMarkerAppend {
+interface SessionMarkerAppend {
   readonly line: string;
   readonly updatedAt: string;
 }
@@ -540,7 +561,7 @@ function isNewerTimestamp(candidate: string, baseline: string | null | undefined
 
 /**
  * Combines cached `notesGet` body with any session appends whose timestamp is newer than `notesGet.updatedAt`,
- * preventing lost markers if an older initial `notesGet` resolves late while avoiding duplicates after `setQueryData`.
+ * preventing lost markers before the authoritative `notesGet` refresh lands while avoiding duplicates afterward.
  */
 export function mergeNotesBodyWithSessionAppends(
   serverNotes: { body?: string | undefined; updatedAt?: string | null | undefined } | null | undefined,
@@ -577,131 +598,286 @@ export function hasLiveMarkerErrorCode(error: unknown, code: string): boolean {
   return false;
 }
 
-export interface ScopedFifoQueueState {
+export interface LiveMarkerAppendJob {
+  readonly slug: string;
+  readonly meetingId: string;
+  readonly cacheEpoch: number;
+  readonly elapsedSeconds: number;
+  readonly markerId: LiveMarkerId;
+  readonly markerLabel: string;
+  readonly timeLabel: string;
+  readonly appendText: string;
+}
+
+interface FailedLiveMarkerJob {
+  readonly job: LiveMarkerAppendJob;
+  readonly error: unknown;
+}
+
+interface LiveMarkerSessionSnapshot {
   readonly pendingCount: number;
-  readonly running: boolean;
+  readonly failedJobs: readonly FailedLiveMarkerJob[];
+  readonly sessionAppends: readonly SessionMarkerAppend[];
+  readonly lastSaved: { readonly markerLabel: string; readonly timeLabel: string } | null;
 }
 
-export interface ScopedFifoQueueOptions<TJob, TResult> {
-  readonly initialScopeKey: string;
-  readonly getCurrentScopeKey: () => string;
-  readonly run: (job: TJob, scopeKey: string) => Promise<TResult>;
-  readonly onSuccess?: ((result: TResult, job: TJob, scopeKey: string) => void) | undefined;
-  readonly onError?: ((error: unknown, job: TJob, scopeKey: string) => 'continue' | 'clear' | void) | undefined;
-  readonly onStateChange?: ((state: ScopedFifoQueueState) => void) | undefined;
+export const EMPTY_LIVE_MARKER_SESSION_SNAPSHOT: LiveMarkerSessionSnapshot = Object.freeze({
+  pendingCount: 0,
+  failedJobs: Object.freeze([]),
+  sessionAppends: Object.freeze([]),
+  lastSaved: null,
+});
+
+interface LiveMarkerSessionManagerOptions {
+  readonly isScopeValid: (scope: { readonly slug: string; readonly meetingId: string; readonly cacheEpoch: number }) => boolean;
+  readonly runAppend: (job: LiveMarkerAppendJob) => Promise<NotesAppended>;
+  readonly onAppended?: ((detail: MeetingLiveMarkerAppendedDetail) => void) | undefined;
+  readonly onDrainComplete?: ((scope: { readonly slug: string; readonly meetingId: string; readonly cacheEpoch: number }) => void) | undefined;
 }
 
-export interface ScopedFifoQueue<TJob> {
-  readonly enqueue: (job: TJob) => void;
-  readonly reset: (nextScopeKey: string) => void;
-  readonly dispose: () => void;
-  readonly getScopeKey: () => string;
-  readonly getPendingCount: () => number;
-  readonly isRunning: () => boolean;
+interface LiveMarkerSessionManager {
+  readonly enqueue: (job: LiveMarkerAppendJob) => void;
+  readonly retryFailed: (scopeKey: string) => void;
+  readonly dismissFailed: (scopeKey: string) => void;
+  readonly subscribe: (scopeKey: string, listener: () => void) => () => void;
+  readonly getSnapshot: (scopeKey: string) => LiveMarkerSessionSnapshot;
+  readonly pruneInvalidScopes: () => void;
+  readonly clearAll: () => void;
+}
+
+interface InternalSessionEntry {
+  readonly scopeKey: string;
+  readonly slug: string;
+  readonly meetingId: string;
+  readonly cacheEpoch: number;
+  readonly queue: LiveMarkerAppendJob[];
+  inFlight: boolean;
+  draining: boolean;
+  hadSuccessSinceDrainStart: boolean;
+  failedJobs: FailedLiveMarkerJob[];
+  sessionAppends: SessionMarkerAppend[];
+  lastSaved: { readonly markerLabel: string; readonly timeLabel: string } | null;
+  snapshot: LiveMarkerSessionSnapshot;
+  readonly listeners: Set<() => void>;
 }
 
 /**
- * Serializes rapid writes in strict FIFO order bound to a `(slug, meetingId)` scope/epoch.
- * On scope reset or disposal, queued items are dropped and stale in-flight completions are discarded silently,
- * while a new scope can drain immediately without waiting on an abandoned prior-epoch request.
+ * Module-level FIFO persistence manager keyed by `(slug, cacheEpoch, meetingId)`.
+ * Continues draining already-enqueued markers through component unmount (route navigation or Stop -> uploading),
+ * discards work only when tenant/org/cache-epoch/active-meeting scope invalidates, retains failed jobs with
+ * original timestamps and text for explicit Retry/Dismiss, and triggers a single authoritative refresh on drain.
  */
-export function createScopedFifoQueue<TJob, TResult>(
-  options: ScopedFifoQueueOptions<TJob, TResult>,
-): ScopedFifoQueue<TJob> {
-  let scopeKey = options.initialScopeKey;
-  let epoch = 0;
-  let activeDrainEpoch: number | null = null;
-  let inFlightEpoch: number | null = null;
-  let disposed = false;
-  const queue: Array<{ job: TJob; scopeKey: string; epoch: number }> = [];
+export function createLiveMarkerSessionManager(
+  options: LiveMarkerSessionManagerOptions,
+): LiveMarkerSessionManager {
+  const sessions = new Map<string, InternalSessionEntry>();
+  const orphanListeners = new Map<string, Set<() => void>>();
 
-  const getPendingCount = (): number => queue.length + (inFlightEpoch === epoch ? 1 : 0);
-  const isRunning = (): boolean => activeDrainEpoch === epoch;
+  const notifyScope = (scopeKey: string, entry: InternalSessionEntry | undefined): void => {
+    const targets = new Set<() => void>();
+    if (entry) {
+      for (const listener of entry.listeners) targets.add(listener);
+    }
+    const waiting = orphanListeners.get(scopeKey);
+    if (waiting) {
+      for (const listener of waiting) targets.add(listener);
+    }
+    for (const listener of targets) {
+      try {
+        listener();
+      } catch {
+        // One failing subscriber must not stop other listeners or background draining.
+      }
+    }
+  };
 
-  const notify = (): void => {
-    if (disposed) return;
-    options.onStateChange?.({
-      pendingCount: getPendingCount(),
-      running: isRunning(),
+  const updateSnapshot = (entry: InternalSessionEntry): void => {
+    entry.snapshot = Object.freeze({
+      pendingCount: entry.queue.length + (entry.inFlight ? 1 : 0),
+      failedJobs: Object.freeze([...entry.failedJobs]),
+      sessionAppends: Object.freeze([...entry.sessionAppends]),
+      lastSaved: entry.lastSaved,
     });
+    notifyScope(entry.scopeKey, entry);
   };
 
-  const resetInternal = (nextScopeKey: string, shouldNotify: boolean): void => {
-    epoch += 1;
-    scopeKey = nextScopeKey;
-    queue.length = 0;
-    activeDrainEpoch = null;
-    inFlightEpoch = null;
-    if (shouldNotify) notify();
+  const dropEntry = (entry: InternalSessionEntry): void => {
+    entry.queue.length = 0;
+    entry.inFlight = false;
+    entry.draining = false;
+    entry.hadSuccessSinceDrainStart = false;
+    entry.failedJobs = [];
+    entry.sessionAppends = [];
+    entry.lastSaved = null;
+    entry.snapshot = EMPTY_LIVE_MARKER_SESSION_SNAPSHOT;
+    sessions.delete(entry.scopeKey);
+    notifyScope(entry.scopeKey, entry);
   };
 
-  const drain = async (drainEpoch: number): Promise<void> => {
-    activeDrainEpoch = drainEpoch;
-    notify();
+  const pruneInvalidScopes = (): void => {
+    for (const entry of Array.from(sessions.values())) {
+      if (!options.isScopeValid(entry)) {
+        dropEntry(entry);
+      }
+    }
+  };
+
+  const ensureEntry = (job: Pick<LiveMarkerAppendJob, 'slug' | 'meetingId' | 'cacheEpoch'>): InternalSessionEntry => {
+    const scopeKey = buildLiveMarkerScopeKey(job.slug, job.meetingId, job.cacheEpoch);
+    const existing = sessions.get(scopeKey);
+    if (existing) return existing;
+    const listeners = orphanListeners.get(scopeKey) ?? new Set<() => void>();
+    orphanListeners.delete(scopeKey);
+    const created: InternalSessionEntry = {
+      scopeKey,
+      slug: job.slug,
+      meetingId: job.meetingId,
+      cacheEpoch: job.cacheEpoch,
+      queue: [],
+      inFlight: false,
+      draining: false,
+      hadSuccessSinceDrainStart: false,
+      failedJobs: [],
+      sessionAppends: [],
+      lastSaved: null,
+      snapshot: EMPTY_LIVE_MARKER_SESSION_SNAPSHOT,
+      listeners,
+    };
+    sessions.set(scopeKey, created);
+    return created;
+  };
+
+  const drain = async (entry: InternalSessionEntry): Promise<void> => {
+    if (entry.draining) return;
+    entry.draining = true;
+    entry.hadSuccessSinceDrainStart = false;
     try {
-      while (!disposed && epoch === drainEpoch && queue.length > 0) {
-        const item = queue.shift()!;
-        if (item.epoch !== epoch || item.scopeKey !== scopeKey || options.getCurrentScopeKey() !== item.scopeKey) {
-          continue;
+      while (sessions.get(entry.scopeKey) === entry && entry.queue.length > 0) {
+        if (!options.isScopeValid(entry)) {
+          dropEntry(entry);
+          return;
         }
-        inFlightEpoch = drainEpoch;
-        notify();
+        const job = entry.queue.shift()!;
+        entry.inFlight = true;
+        updateSnapshot(entry);
         try {
-          const result = await options.run(item.job, item.scopeKey);
-          if (inFlightEpoch === drainEpoch) inFlightEpoch = null;
-          if (disposed || item.epoch !== epoch || item.scopeKey !== scopeKey || options.getCurrentScopeKey() !== item.scopeKey) {
+          const res = await options.runAppend(job);
+          entry.inFlight = false;
+          if (sessions.get(entry.scopeKey) !== entry || !options.isScopeValid(entry)) {
+            if (sessions.get(entry.scopeKey) === entry) dropEntry(entry);
             return;
           }
-          options.onSuccess?.(result, item.job, item.scopeKey);
+          const line = formatLiveMarkerNoteLine(job.elapsedSeconds, job.appendText);
+          entry.sessionAppends = [...entry.sessionAppends, { line, updatedAt: res.updatedAt }];
+          entry.lastSaved = { markerLabel: job.markerLabel, timeLabel: job.timeLabel };
+          entry.hadSuccessSinceDrainStart = true;
+          updateSnapshot(entry);
+          options.onAppended?.({
+            meetingId: job.meetingId,
+            line,
+            updatedAt: res.updatedAt,
+          });
         } catch (error) {
-          if (inFlightEpoch === drainEpoch) inFlightEpoch = null;
-          if (disposed || item.epoch !== epoch || item.scopeKey !== scopeKey || options.getCurrentScopeKey() !== item.scopeKey) {
+          entry.inFlight = false;
+          if (sessions.get(entry.scopeKey) !== entry || !options.isScopeValid(entry)) {
+            if (sessions.get(entry.scopeKey) === entry) dropEntry(entry);
             return;
           }
-          const action = options.onError?.(error, item.job, item.scopeKey);
-          if (action === 'clear' && epoch === drainEpoch) {
-            queue.length = 0;
+          entry.failedJobs = [...entry.failedJobs, { job, error }];
+          if (hasLiveMarkerErrorCode(error, 'NOTES_TOO_LONG') && entry.queue.length > 0) {
+            const overflowed = entry.queue.splice(0, entry.queue.length);
+            entry.failedJobs = [...entry.failedJobs, ...overflowed.map((pendingJob) => ({ job: pendingJob, error }))];
           }
+          updateSnapshot(entry);
         }
-        if (!disposed && epoch === drainEpoch) notify();
       }
     } finally {
-      if (inFlightEpoch === drainEpoch) inFlightEpoch = null;
-      if (activeDrainEpoch === drainEpoch) activeDrainEpoch = null;
-      if (!disposed && epoch === drainEpoch) notify();
+      entry.inFlight = false;
+      entry.draining = false;
+      const stillActive = sessions.get(entry.scopeKey) === entry && options.isScopeValid(entry);
+      if (stillActive) {
+        const shouldRefresh = entry.hadSuccessSinceDrainStart;
+        entry.hadSuccessSinceDrainStart = false;
+        updateSnapshot(entry);
+        if (shouldRefresh) {
+          options.onDrainComplete?.({
+            slug: entry.slug,
+            meetingId: entry.meetingId,
+            cacheEpoch: entry.cacheEpoch,
+          });
+        }
+      } else if (sessions.get(entry.scopeKey) === entry) {
+        dropEntry(entry);
+      }
     }
   };
 
   return {
-    enqueue(job: TJob): void {
-      if (disposed) return;
-      const liveScope = options.getCurrentScopeKey();
-      if (liveScope !== scopeKey) {
-        resetInternal(liveScope, false);
-      }
-      queue.push({ job, scopeKey, epoch });
-      if (activeDrainEpoch !== epoch) {
-        void drain(epoch);
-      } else {
-        notify();
+    enqueue(job: LiveMarkerAppendJob): void {
+      pruneInvalidScopes();
+      if (!options.isScopeValid(job)) return;
+      const entry = ensureEntry(job);
+      entry.queue.push(job);
+      updateSnapshot(entry);
+      if (!entry.draining) {
+        void drain(entry);
       }
     },
-    reset(nextScopeKey: string): void {
-      if (disposed) return;
-      resetInternal(nextScopeKey, true);
+    retryFailed(scopeKey: string): void {
+      pruneInvalidScopes();
+      const entry = sessions.get(scopeKey);
+      if (!entry || entry.failedJobs.length === 0) return;
+      const jobsToRetry = entry.failedJobs.map((item) => item.job);
+      entry.failedJobs = [];
+      entry.queue.push(...jobsToRetry);
+      updateSnapshot(entry);
+      if (!entry.draining) {
+        void drain(entry);
+      }
     },
-    dispose(): void {
-      disposed = true;
-      epoch += 1;
-      queue.length = 0;
-      activeDrainEpoch = null;
-      inFlightEpoch = null;
+    dismissFailed(scopeKey: string): void {
+      const entry = sessions.get(scopeKey);
+      if (!entry || entry.failedJobs.length === 0) return;
+      entry.failedJobs = [];
+      updateSnapshot(entry);
     },
-    getScopeKey(): string {
-      return scopeKey;
+    subscribe(scopeKey: string, listener: () => void): () => void {
+      const entry = sessions.get(scopeKey);
+      if (entry) {
+        entry.listeners.add(listener);
+        return () => {
+          entry.listeners.delete(listener);
+        };
+      }
+      let set = orphanListeners.get(scopeKey);
+      if (!set) {
+        set = new Set();
+        orphanListeners.set(scopeKey, set);
+      }
+      set.add(listener);
+      return () => {
+        const activeEntry = sessions.get(scopeKey);
+        activeEntry?.listeners.delete(listener);
+        const waiting = orphanListeners.get(scopeKey);
+        if (waiting) {
+          waiting.delete(listener);
+          if (waiting.size === 0) orphanListeners.delete(scopeKey);
+        }
+      };
     },
-    getPendingCount,
-    isRunning,
+    getSnapshot(scopeKey: string): LiveMarkerSessionSnapshot {
+      const entry = sessions.get(scopeKey);
+      if (!entry) return EMPTY_LIVE_MARKER_SESSION_SNAPSHOT;
+      if (!options.isScopeValid(entry)) return EMPTY_LIVE_MARKER_SESSION_SNAPSHOT;
+      return entry.snapshot;
+    },
+    pruneInvalidScopes,
+    clearAll(): void {
+      for (const entry of Array.from(sessions.values())) {
+        dropEntry(entry);
+      }
+      orphanListeners.clear();
+    },
   };
 }
 
@@ -711,7 +887,10 @@ export interface MeetingLiveMarkerAppendedDetail {
   readonly updatedAt: string;
 }
 
-/** Dispatches the cross-slice event so `LiveScratchpad` rebases `basedOn` without `NOTES_STALE`. */
+/**
+ * Dispatches the cross-slice `ludy:meeting-live-marker-appended` event contract after a marker persists,
+ * enabling companion recording surfaces (such as the parallel 4H-2 `LiveScratchpad` listener) to synchronize.
+ */
 export function dispatchMeetingLiveMarkerAppended(detail: MeetingLiveMarkerAppendedDetail): void {
   if (typeof window === 'undefined' || typeof window.dispatchEvent !== 'function' || typeof CustomEvent !== 'function') {
     return;

@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Mounted DOM tests for Initiative 4H-1 (#12745):
 // 1. Conditional mount in MeetingLiveAudioWatchdog (skipped when meetingId === null, active when recording/paused).
-// 2. 1-click chips, Alt+1..5 global hotkeys (including macOS e.code fallback & IME/repeat guard), optional 1-line note + Enter submit,
-//    collapsible shortcut legend, FIFO serialization, queryClient notesGet cache update, and CustomEvent interop dispatch.
-// 3. Cross-org/meeting scope reset & stale completion discard + NOTES_TOO_LONG alert handling.
-// 4. Post-meeting MeetingNotes categorized marker strip filter + 1-click onSeek(seconds) while preserving existing timestamps block.
+// 2. 1-click chips, Alt+1..5 global hotkeys (including macOS e.code fallback, Windows Numpad guard, & IME/repeat guard),
+//    optional 1-line note + Enter submit, collapsible shortcut legend, FIFO serialization, authoritative drain refresh,
+//    and CustomEvent interop dispatch.
+// 3. Survival of queued markers across Stop (uploading) and route unmount.
+// 4. Transient failure retention across subsequent successes + Retry/Dismiss + NOTES_TOO_LONG alert + org/meeting isolation.
+// 5. Post-meeting MeetingNotes categorized marker strip filter + 1-click onSeek(seconds) while preserving existing timestamps block.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, type ReactNode } from 'react';
 import { IntlProvider } from 'use-intl';
@@ -13,6 +15,8 @@ import type { NotesAppended } from '@ludy/kernel-contract';
 import { catalog, setActiveLocale } from '../src/i18n/runtime.ts';
 import {
   MEETING_LIVE_MARKER_APPENDED_EVENT,
+  appendLineToNotesBody,
+  formatLiveMarkerNoteLine,
   type MeetingLiveMarkerAppendedDetail,
 } from '../src/lib/meeting-live-markers.ts';
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
@@ -86,10 +90,6 @@ vi.mock('../src/lib/recording-controller.ts', () => {
   };
 });
 
-vi.mock('../src/lib/http-fetch.ts', () => ({
-  getCurrentOrg: () => state.slug,
-}));
-
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
   const { describeError } = await import('../src/lib/errors.ts');
@@ -130,12 +130,21 @@ vi.mock('../src/lib/api.ts', async () => {
             if (route === 'meetings.notesAppend') {
               const payload = input as { meetingId: string; elapsedSeconds: number; text?: string | undefined };
               state.appendCalls.push(payload);
-              if (state.appendHandler) return state.appendHandler(payload);
-              return {
-                meetingId: payload.meetingId,
-                saved: true as const,
-                updatedAt: `2026-12-25T10:00:${String(state.appendCalls.length).padStart(2, '0')}.000Z`,
+              const result = state.appendHandler
+                ? await state.appendHandler(payload)
+                : {
+                    meetingId: payload.meetingId,
+                    saved: true as const,
+                    updatedAt: `2026-12-25T10:00:${String(state.appendCalls.length).padStart(2, '0')}.000Z`,
+                  };
+              // Mirror server persistence in ludy_meetings.meeting_note so authoritative notesGet refresh returns latest body+stamp.
+              const prev = state.notesBodyByMeeting[payload.meetingId]?.body ?? '';
+              const line = formatLiveMarkerNoteLine(payload.elapsedSeconds, payload.text ?? '');
+              state.notesBodyByMeeting[payload.meetingId] = {
+                body: appendLineToNotesBody(prev, line),
+                updatedAt: result.updatedAt,
               };
+              return result;
             }
             return {};
           };
@@ -159,6 +168,7 @@ const { createRoot } = await import('react-dom/client');
 await bootstrapDom.teardownScopedDom();
 
 const { MeetingLiveAudioWatchdog } = await import('../src/components/meeting-recording-health.tsx');
+const { resetLiveMarkerSessionsForTests } = await import('../src/components/meeting-live-markers.tsx');
 const { MeetingNotes } = await import('../src/components/meeting-notes.tsx');
 
 const valueSetter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')!.set!;
@@ -174,7 +184,7 @@ function clickNode(node: FakeDomNode | null | undefined): void {
   node.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
 }
 
-async function flushAsync(turns = 8): Promise<void> {
+async function flushAsync(turns = 10): Promise<void> {
   await act(async () => {
     for (let i = 0; i < turns; i += 1) await Promise.resolve();
   });
@@ -254,6 +264,7 @@ describe('MeetingLiveMarkersBar & MeetingNotesMarkerStrip (#12745)', () => {
   }
 
   beforeEach(() => {
+    resetLiveMarkerSessionsForTests();
     state.queryClient.clear();
     state.slug = 'org-a';
     state.phase = 'recording';
@@ -268,6 +279,7 @@ describe('MeetingLiveMarkersBar & MeetingNotesMarkerStrip (#12745)', () => {
   });
 
   afterEach(async () => {
+    resetLiveMarkerSessionsForTests();
     await domHarness.teardownScopedDom();
     restoreWindowDispatch();
   });
@@ -292,8 +304,14 @@ describe('MeetingLiveMarkersBar & MeetingNotesMarkerStrip (#12745)', () => {
       });
       await flushAsync();
     };
+    const unmount = async () => {
+      await act(async () => {
+        root.unmount();
+      });
+      domHarness.setMountedRoot(null);
+    };
     await render(node);
-    return { container, render };
+    return { container, render, unmount };
   }
 
   it('does not mount MeetingLiveMarkersBar inside MeetingLiveAudioWatchdog when meetingId is null (standalone watchdog safe)', async () => {
@@ -318,7 +336,7 @@ describe('MeetingLiveMarkersBar & MeetingNotesMarkerStrip (#12745)', () => {
     expect(container.querySelector('[data-testid="live-markers-bar"]')).toBeNull();
   });
 
-  it('supports 1-click markers, Alt+1..5 hotkeys (macOS e.code + IME/repeat guard), Enter note submit, FIFO queue, cache update, and CustomEvent dispatch', async () => {
+  it('supports 1-click markers, Alt+1..5 hotkeys (macOS e.code + IME/repeat/Numpad guards), Enter note submit, FIFO queue, authoritative refresh, and CustomEvent dispatch', async () => {
     state.meetingId = MEETING_A;
     state.notesBodyByMeeting[MEETING_A] = { body: '', updatedAt: null };
 
@@ -339,7 +357,6 @@ describe('MeetingLiveMarkersBar & MeetingNotesMarkerStrip (#12745)', () => {
     expect(bar).not.toBeNull();
     expect(state.notesGetCalls).toBe(1);
 
-    // Every 1-click marker button has min-h-11 and aria-keyshortcuts="Alt+1..5".
     const expectedShortcuts = [
       ['decision', 'Alt+1'],
       ['pricing', 'Alt+2'],
@@ -364,16 +381,15 @@ describe('MeetingLiveMarkersBar & MeetingNotesMarkerStrip (#12745)', () => {
     expect(legendToggle.getAttribute('aria-expanded')).toBe('true');
     expect(container.querySelector('[data-testid="live-markers-legend"]')).not.toBeNull();
 
-    // IME composing and repeat events are ignored.
+    // IME composing, repeat, and Windows Numpad Alt-codes are ignored.
     await act(async () => {
-      const imeResult = fireWindowKeydown({ altKey: true, key: '1', code: 'Digit1', isComposing: true });
-      const repeatResult = fireWindowKeydown({ altKey: true, key: '1', code: 'Digit1', repeat: true });
-      expect(imeResult.prevented).toBe(false);
-      expect(repeatResult.prevented).toBe(false);
+      expect(fireWindowKeydown({ altKey: true, key: '1', code: 'Digit1', isComposing: true }).prevented).toBe(false);
+      expect(fireWindowKeydown({ altKey: true, key: '1', code: 'Digit1', repeat: true }).prevented).toBe(false);
+      expect(fireWindowKeydown({ altKey: true, key: '2', code: 'Numpad2' }).prevented).toBe(false);
     });
     expect(state.appendCalls).toHaveLength(0);
 
-    // Rapid burst: 1-click Decision -> macOS Option+2 Pricing -> note input + Enter submit (attaches to active Pricing).
+    // Rapid burst: 1-click Decision -> macOS Option+2 Pricing -> note input + Enter submit.
     const noteInput = container.querySelector('[data-testid="live-markers-note-input"]')!;
     expect(noteInput.getAttribute('maxlength')).toBe('500');
 
@@ -382,8 +398,7 @@ describe('MeetingLiveMarkersBar & MeetingNotesMarkerStrip (#12745)', () => {
     });
     state.elapsedMs = 90_000;
     await act(async () => {
-      const macOpt2 = fireWindowKeydown({ altKey: true, key: '™', code: 'Digit2' });
-      expect(macOpt2.prevented).toBe(true);
+      expect(fireWindowKeydown({ altKey: true, key: '™', code: 'Digit2' }).prevented).toBe(true);
     });
     state.elapsedMs = 125_000;
     await act(async () => {
@@ -393,19 +408,17 @@ describe('MeetingLiveMarkersBar & MeetingNotesMarkerStrip (#12745)', () => {
       noteInput.dispatchEvent({ type: 'keydown', key: 'Enter', bubbles: true, cancelable: true });
     });
 
-    // Strict FIFO: only the first request is in flight until resolved.
+    // Strict FIFO: only #1 is in flight.
     expect(state.appendCalls).toEqual([
       { meetingId: MEETING_A, elapsedSeconds: 65, text: '[Quyết định]' },
     ]);
     expect(noteInput.value).toBe('');
 
-    // Resolve #1 -> #2 starts, cache & CustomEvent updated.
     d1.resolve({ meetingId: MEETING_A, saved: true, updatedAt: '2026-12-25T10:01:05.000Z' });
     await flushAsync();
     expect(state.appendCalls).toHaveLength(2);
     expect(state.appendCalls[1]).toEqual({ meetingId: MEETING_A, elapsedSeconds: 90, text: '[Giá/Chốt]' });
 
-    // Resolve #2 -> #3 starts.
     d2.resolve({ meetingId: MEETING_A, saved: true, updatedAt: '2026-12-25T10:01:30.000Z' });
     await flushAsync();
     expect(state.appendCalls).toHaveLength(3);
@@ -415,7 +428,6 @@ describe('MeetingLiveMarkersBar & MeetingNotesMarkerStrip (#12745)', () => {
       text: '[Giá/Chốt] Chiết khấu 15%',
     });
 
-    // Resolve #3 -> all 3 persisted in notesGet cache and dispatched via CustomEvent.
     d3.resolve({ meetingId: MEETING_A, saved: true, updatedAt: '2026-12-25T10:02:05.000Z' });
     await flushAsync();
 
@@ -425,6 +437,7 @@ describe('MeetingLiveMarkersBar & MeetingNotesMarkerStrip (#12745)', () => {
       { meetingId: MEETING_A, line: '[02:05] [Giá/Chốt] Chiết khấu 15%', updatedAt: '2026-12-25T10:02:05.000Z' },
     ]);
 
+    // Authoritative drain refresh updated notesGet cache once after the 3-marker burst finished.
     const cached = state.queryClient.getQueryData<{ body: string; updatedAt: string }>([
       'meetings',
       'results',
@@ -435,10 +448,9 @@ describe('MeetingLiveMarkersBar & MeetingNotesMarkerStrip (#12745)', () => {
       '[01:05] [Quyết định]\n[01:30] [Giá/Chốt]\n[02:05] [Giá/Chốt] Chiết khấu 15%',
     );
     expect(cached?.updatedAt).toBe('2026-12-25T10:02:05.000Z');
-    // Zero extra polling refetches of notesGet.
-    expect(state.notesGetCalls).toBe(1);
+    // 1 initial read + 1 authoritative refresh after burst drain (zero per-item or timer polling).
+    expect(state.notesGetCalls).toBe(2);
 
-    // Polite live status announcement and live timeline strip filter counts.
     const status = container.querySelector('[data-testid="live-markers-status"]')!;
     expect(status.getAttribute('role')).toBe('status');
     expect(status.getAttribute('aria-live')).toBe('polite');
@@ -449,7 +461,6 @@ describe('MeetingLiveMarkersBar & MeetingNotesMarkerStrip (#12745)', () => {
     expect(container.querySelector('[data-testid="live-markers-filter-decision"]')!.textContent).toBe('Quyết định (1)');
     expect(container.querySelectorAll('[data-testid="live-marker-pill"]')).toHaveLength(3);
 
-    // Filter live timeline to pricing -> shows only 2 pricing pills.
     const pricingFilter = container.querySelector('[data-testid="live-markers-filter-pricing"]')!;
     expect(pricingFilter.className).toContain('min-h-11');
     await act(async () => {
@@ -459,25 +470,112 @@ describe('MeetingLiveMarkersBar & MeetingNotesMarkerStrip (#12745)', () => {
     expect(container.querySelectorAll('[data-testid="live-marker-pill"]')).toHaveLength(2);
   });
 
-  it('discards stale completions on org/meeting switch and surfaces NOTES_TOO_LONG in role="alert"', async () => {
+  it('continues draining 2+ queued markers cleanly across Stop (uploading) and component unmount', async () => {
     state.meetingId = MEETING_A;
     state.notesBodyByMeeting[MEETING_A] = { body: '', updatedAt: null };
-    state.notesBodyByMeeting[MEETING_B] = { body: '', updatedAt: null };
 
-    const slowOld = createDeferred<NotesAppended>();
-    state.appendHandler = async (input) => {
-      if (input.meetingId === MEETING_A) return slowOld.promise;
-      throw Object.assign(new Error('NOTES_TOO_LONG'), { code: 'NOTES_TOO_LONG' });
+    const d1 = createDeferred<NotesAppended>();
+    const d2 = createDeferred<NotesAppended>();
+    let n = 0;
+    state.appendHandler = async () => {
+      n += 1;
+      return n === 1 ? d1.promise : d2.promise;
     };
 
-    const { container } = await mountWithProviders(<MeetingLiveAudioWatchdog phase="paused" stream={null} />, 'vi');
+    const { container, render, unmount } = await mountWithProviders(
+      <MeetingLiveAudioWatchdog phase="recording" stream={null} />,
+      'vi',
+    );
 
     await act(async () => {
+      clickNode(container.querySelector('[data-testid="live-marker-btn-decision"]'));
       clickNode(container.querySelector('[data-testid="live-marker-btn-risk"]'));
     });
     expect(state.appendCalls).toHaveLength(1);
 
-    // Switch org & meeting while MEETING_A append is still pending.
+    // User clicks Stop -> phase moves to uploading (bar unmounts), then navigates away (watchdog unmounts).
+    state.phase = 'uploading';
+    await render(<MeetingLiveAudioWatchdog phase="uploading" stream={null} />);
+    expect(container.querySelector('[data-testid="live-markers-bar"]')).toBeNull();
+    await unmount();
+
+    // Queued markers still drain to completion without silent drops.
+    d1.resolve({ meetingId: MEETING_A, saved: true, updatedAt: '2026-12-25T10:05:01.000Z' });
+    await flushAsync();
+    expect(state.appendCalls).toHaveLength(2);
+    expect(state.appendCalls[1]?.text).toBe('[Rủi ro]');
+
+    d2.resolve({ meetingId: MEETING_A, saved: true, updatedAt: '2026-12-25T10:05:02.000Z' });
+    await flushAsync();
+    expect(dispatchedMarkerEvents).toHaveLength(2);
+  });
+
+  it('keeps transient failed marker across subsequent success with Retry/Dismiss, discards stale org completions, and alerts NOTES_TOO_LONG', async () => {
+    state.meetingId = MEETING_A;
+    state.notesBodyByMeeting[MEETING_A] = { body: '', updatedAt: null };
+    state.notesBodyByMeeting[MEETING_B] = { body: '', updatedAt: null };
+
+    let failFirstRisk = true;
+    const slowOld = createDeferred<NotesAppended>();
+    state.appendHandler = async (input) => {
+      if (input.meetingId === MEETING_A && input.text?.includes('Cần kiểm tra')) {
+        if (failFirstRisk) {
+          failFirstRisk = false;
+          throw new Error('503 temporary');
+        }
+        return { meetingId: MEETING_A, saved: true, updatedAt: '2026-12-25T10:08:00.000Z' };
+      }
+      if (input.meetingId === MEETING_A && input.text === '[Câu hỏi]') {
+        return slowOld.promise;
+      }
+      if (input.meetingId === MEETING_B) {
+        throw Object.assign(new Error('NOTES_TOO_LONG'), { code: 'NOTES_TOO_LONG' });
+      }
+      return { meetingId: input.meetingId, saved: true, updatedAt: '2026-12-25T10:07:00.000Z' };
+    };
+
+    const { container } = await mountWithProviders(<MeetingLiveAudioWatchdog phase="paused" stream={null} />, 'vi');
+    const noteInput = container.querySelector('[data-testid="live-markers-note-input"]')!;
+
+    // Trigger transient failure on Risk with note, followed immediately by a successful Decision marker.
+    await act(async () => {
+      typeInput(noteInput, 'Cần kiểm tra pháp lý');
+    });
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="live-marker-btn-risk"]'));
+    });
+    state.elapsedMs = 80_000;
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="live-marker-btn-decision"]'));
+    });
+    await flushAsync();
+
+    // Failed marker alert persists even though Decision succeeded afterward.
+    const alertBeforeRetry = container.querySelector('[data-testid="live-markers-error"]');
+    expect(alertBeforeRetry).not.toBeNull();
+    expect(alertBeforeRetry!.getAttribute('role')).toBe('alert');
+    expect(alertBeforeRetry!.textContent).toContain('1 mốc');
+
+    // Retry re-sends original timestamp (65s) and note text and clears alert on success.
+    const retryBtn = container.querySelector('[data-testid="live-markers-retry"]')!;
+    expect(retryBtn.className).toContain('min-h-11');
+    await act(async () => {
+      clickNode(retryBtn);
+    });
+    await flushAsync();
+    expect(container.querySelector('[data-testid="live-markers-error"]')).toBeNull();
+    expect(state.appendCalls[2]).toEqual({
+      meetingId: MEETING_A,
+      elapsedSeconds: 65,
+      text: '[Rủi ro] Cần kiểm tra pháp lý',
+    });
+
+    // Queue slow append on MEETING_A, then switch org & meeting to (org-b, MEETING_B).
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="live-marker-btn-question"]'));
+    });
+    const eventsBeforeSwitch = dispatchedMarkerEvents.length;
+
     state.slug = 'org-b';
     state.meetingId = MEETING_B;
     await act(async () => {
@@ -485,13 +583,13 @@ describe('MeetingLiveMarkersBar & MeetingNotesMarkerStrip (#12745)', () => {
     });
     await flushAsync();
 
-    // Resolving the stale MEETING_A append must NOT dispatch or pollute MEETING_B.
+    // Resolving stale MEETING_A append must NOT dispatch or pollute MEETING_B.
     slowOld.resolve({ meetingId: MEETING_A, saved: true, updatedAt: '2026-12-25T10:10:00.000Z' });
     await flushAsync();
-    expect(dispatchedMarkerEvents).toHaveLength(0);
+    expect(dispatchedMarkerEvents).toHaveLength(eventsBeforeSwitch);
     expect(container.querySelector('[data-testid="live-markers-timeline"]')).toBeNull();
 
-    // Trigger NOTES_TOO_LONG on MEETING_B -> surfaced cleanly in role="alert".
+    // Trigger NOTES_TOO_LONG on MEETING_B -> surfaced cleanly in role="alert" with Dismiss.
     await act(async () => {
       clickNode(container.querySelector('[data-testid="live-marker-btn-action"]'));
     });
@@ -500,6 +598,11 @@ describe('MeetingLiveMarkersBar & MeetingNotesMarkerStrip (#12745)', () => {
     expect(alert).not.toBeNull();
     expect(alert!.getAttribute('role')).toBe('alert');
     expect(alert!.textContent).toContain('giới hạn tối đa');
+
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="live-markers-dismiss-error"]'));
+    });
+    expect(container.querySelector('[data-testid="live-markers-error"]')).toBeNull();
   });
 
   it('mounts MeetingNotesMarkerStrip inside MeetingNotes when onSeek is provided and categorized markers exist, preserving meeting-notes-timestamps', async () => {
@@ -521,7 +624,6 @@ describe('MeetingLiveMarkersBar & MeetingNotesMarkerStrip (#12745)', () => {
       'vi',
     );
 
-    // Upgraded marker strip is rendered alongside preserved timestamps block.
     const strip = container.querySelector('[data-testid="meeting-notes-marker-strip"]');
     expect(strip).not.toBeNull();
     expect(container.querySelector('[data-testid="meeting-notes-timestamps"]')).not.toBeNull();
@@ -532,7 +634,6 @@ describe('MeetingLiveMarkersBar & MeetingNotesMarkerStrip (#12745)', () => {
     expect(container.querySelector('[data-testid="notes-marker-filter-risk"]')!.textContent).toBe('Rủi ro (1)');
     expect(container.querySelector('[data-testid="notes-marker-filter-important"]')!.textContent).toBe('Quan trọng (1)');
 
-    // Filter to risk -> only the 1 risk marker pill remains and calls onSeek(80).
     const riskFilter = container.querySelector('[data-testid="notes-marker-filter-risk"]')!;
     expect(riskFilter.className).toContain('min-h-11');
     await act(async () => {
