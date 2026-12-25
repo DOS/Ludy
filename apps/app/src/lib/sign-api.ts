@@ -1496,8 +1496,10 @@ export const signApi = {
     envelopeId: string,
     signerId: string,
     options?: { onlyIfNoFields?: boolean },
+    orgSlug?: string | null,
+    expectedSessionId?: string | null,
   ) =>
-    client.sign.signer.remove({
+    resolveScopedSignClient(orgSlug, expectedSessionId).sign.signer.remove({
       envelopeId,
       signerId,
       ...(options?.onlyIfNoFields !== undefined ? { onlyIfNoFields: options.onlyIfNoFields } : {}),
@@ -1624,11 +1626,18 @@ export const signApi = {
     expiresAt?: string | null | undefined;
   }): Promise<SignEnvelopeCreateRevisionResult> =>
     client.sign.envelope.create_revision({ ...input, idempotencyKey: crypto.randomUUID() }),
-  duplicateEnvelope: (input: {
-    envelopeId: string;
-    title?: string | undefined;
-  }): Promise<SignEnvelopeDuplicateResult> =>
-    client.sign.envelope.duplicate({ ...input, idempotencyKey: crypto.randomUUID() }),
+  duplicateEnvelope: (
+    input: {
+      envelopeId: string;
+      title?: string | undefined;
+    },
+    orgSlug?: string | null,
+    expectedSessionId?: string | null,
+  ): Promise<SignEnvelopeDuplicateResult> =>
+    resolveScopedSignClient(orgSlug, expectedSessionId).sign.envelope.duplicate({
+      ...input,
+      idempotencyKey: crypto.randomUUID(),
+    }),
   listEnvelopeComments: (envelopeId: string): Promise<{ comments: readonly SignEnvelopeCommentRecord[] }> =>
     client.sign.comment.list({ envelopeId }),
   replyEnvelopeComment: (input: {

@@ -216,6 +216,11 @@ const SendLaterDialog = lazy(() =>
 const CloneEnvelopeDialog = lazy(() =>
   import('../components/sign/clone-envelope-dialog.tsx').then((m) => ({ default: m.CloneEnvelopeDialog })),
 );
+const CloneForCounterpartyModal = lazy(() =>
+  import('../components/sign/clone-for-counterparty-modal.tsx').then((m) => ({
+    default: m.CloneForCounterpartyModal,
+  })),
+);
 const FollowupEnvelopeDialog = lazy(() =>
   import('../components/sign/followup-envelope-dialog.tsx').then((m) => ({ default: m.FollowupEnvelopeDialog })),
 );
@@ -708,6 +713,9 @@ export function SignEnvelopeDetailPage() {
   const [addendumOpen, setAddendumOpen] = useState(false);
   const mountAddendumDialog = useEverOpened(addendumOpen);
   const addendumTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const [cloneCounterpartyOpen, setCloneCounterpartyOpen] = useState(false);
+  const mountCloneCounterpartyDialog = useEverOpened(cloneCounterpartyOpen);
+  const cloneCounterpartyTriggerRef = useRef<HTMLButtonElement | null>(null);
   const [cloneDialogOpen, setCloneDialogOpen] = useState(false);
   const [saveTemplateOpen, setSaveTemplateOpen] = useState(false);
   const [revisionOpen, setRevisionOpen] = useState(false);
@@ -745,6 +753,7 @@ export function SignEnvelopeDetailPage() {
     setDryRunOpen(false);
     setCoverSheetOpen(false);
     setAddendumOpen(false);
+    setCloneCounterpartyOpen(false);
     setStudioOpen(typeof window !== 'undefined' ? hasStudioQueryParam(window.location.search) : false);
   }, [slug, id]);
   const kycSectionRef = useRef<HTMLDivElement | null>(null);
@@ -1175,6 +1184,11 @@ export function SignEnvelopeDetailPage() {
   );
   const canDuplicateEnvelope = Boolean(
     envelope && hasWriterRole && !isConfidentialSignSourceKind(envelope.sourceKind),
+  );
+  const canCloneForCounterparty = Boolean(
+    canDuplicateEnvelope &&
+      envelope &&
+      (envelope.status === 'sent' || envelope.status === 'in_progress' || envelope.status === 'completed'),
   );
   const canSaveAsTemplate = Boolean(
     envelope &&
@@ -3572,6 +3586,18 @@ export function SignEnvelopeDetailPage() {
                 {t('reminders.extendExpiry.openButton')}
               </Button>
             ) : null}
+            {canCloneForCounterparty ? (
+              <Button
+                ref={cloneCounterpartyTriggerRef}
+                type="button"
+                variant="outline"
+                className="min-h-11"
+                onClick={() => setCloneCounterpartyOpen(true)}
+                data-testid="sign-clone-for-counterparty-open-btn"
+              >
+                {t('cloneCounterparty.openButton')}
+              </Button>
+            ) : null}
             {canCreateFollowup ? (
               <>
                 <Button
@@ -5932,6 +5958,39 @@ export function SignEnvelopeDetailPage() {
             onCreated={(newEnvelopeId) => {
               setAddendumOpen(false);
               void navigate({ to: '/$slug/sign/envelopes/$id', params: { slug, id: newEnvelopeId } });
+            }}
+          />
+        </Suspense>
+      ) : null}
+      {mountCloneCounterpartyDialog && envelope ? (
+        <Suspense fallback={null}>
+          <CloneForCounterpartyModal
+            open={cloneCounterpartyOpen}
+            onOpenChange={setCloneCounterpartyOpen}
+            triggerRef={cloneCounterpartyTriggerRef}
+            orgSlug={slug}
+            envelopeId={envelope.id}
+            envelopeTitle={envelope.title}
+            envelopeStatus={envelope.status}
+            canDuplicate={canDuplicateEnvelope}
+            documentCount={documents.length}
+            signers={signers}
+            fields={detailQuery.data?.fields ?? []}
+            onCompleted={(result) => {
+              void queryClient.invalidateQueries({ queryKey: ['sign', 'envelopes'] });
+              void queryClient.invalidateQueries({ queryKey: ['sign', 'signer-directory'] });
+              if (result.partialWarning) {
+                toast(t('cloneCounterparty.partialWarningToast'), 'error');
+              } else {
+                toast(t('cloneCounterparty.successToast'));
+              }
+              setCloneCounterpartyOpen(false);
+              if (slug) {
+                void navigate({
+                  to: '/$slug/sign/envelopes/$id',
+                  params: { slug, id: result.envelopeId },
+                });
+              }
             }}
           />
         </Suspense>
