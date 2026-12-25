@@ -205,12 +205,15 @@ export function buildCitEvidenceCsv(
 export function citEvidenceCsvFilename(options: {
   readonly slug: string;
   readonly month: string;
+  /** The file holds only the rows a search or filter left. */
+  readonly filtered: boolean;
   readonly partial: boolean;
 }): string {
   const parts = [
     options.slug,
     'cit-evidence-workpaper',
     SAFE_MONTH_RE.test(options.month) ? options.month : '',
+    options.filtered ? 'filtered' : '',
     options.partial ? 'partial' : '',
   ].filter(Boolean);
   return sanitizeCapitalizationCsvFilename(`${parts.join('-')}.csv`, 'cit-evidence-workpaper');

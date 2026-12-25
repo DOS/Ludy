@@ -233,10 +233,10 @@ describe('cit-evidence-csv helpers (#12881)', () => {
   it('marks a truncated file as partial in its rows and its name', () => {
     const csv = buildCitEvidenceCsv([INVOICE_A], { ...LABELS, truncatedWarning: 'Tệp chưa đủ kỳ' });
     expect(csv.trimEnd().split('\r\n').at(-1)).toBe('"Tệp chưa đủ kỳ",,,,,,,,,,');
-    expect(citEvidenceCsvFilename({ slug: 'demo', month: '2026-08', partial: true })).toBe(
-      'demo-cit-evidence-workpaper-2026-08-partial.csv',
+    expect(citEvidenceCsvFilename({ slug: 'demo', month: '2026-08', filtered: true, partial: true })).toBe(
+      'demo-cit-evidence-workpaper-2026-08-filtered-partial.csv',
     );
-    expect(citEvidenceCsvFilename({ slug: '../Đại Phát', month: '../x', partial: false })).toBe(
+    expect(citEvidenceCsvFilename({ slug: '../Đại Phát', month: '../x', filtered: false, partial: false })).toBe(
       'dai-phat-cit-evidence-workpaper.csv',
     );
   });
@@ -402,15 +402,23 @@ describe('CitExpenseEvidencePanel workpaper toolbar (#12881)', () => {
     });
     const { body, render } = mountPanel();
     await render();
+    // The fake DOM's nodes cannot be clicked from script, which the download does on its link.
+    const doc = document as unknown as { createElement: (tag: string) => FakeDomNode };
+    const createElement = doc.createElement;
+    const anchorClick = vi.fn();
+    doc.createElement = (tag) =>
+      tag === 'a' ? Object.assign(createElement(tag), { click: anchorClick }) : createElement(tag);
     // The box changes but React has not been told yet.
     setNodeValue.call(requireByTestId(body, 'cit-evidence-search-input'), 'minh anh');
     await click(requireByTestId(body, 'cit-evidence-export-csv'));
 
     expect(blobs).toHaveLength(1);
+    expect(anchorClick).toHaveBeenCalledTimes(1);
     const csv = await blobs[0]!.text();
     expect(csv).toContain('1C26TMA-0000123');
     expect(csv).toContain('TT 96/2015/TT-BTC Điều 4');
     expect(csv).not.toContain('1C26TDD-0000456');
+    expect(csv).toContain('Tổng cộng 1/3 hóa đơn (đã lọc)');
     expect(csv).not.toMatch(UUID_RE);
     const status = requireByTestId(body, 'cit-evidence-csv-status');
     expect(status.getAttribute('aria-live')).toBe('polite');

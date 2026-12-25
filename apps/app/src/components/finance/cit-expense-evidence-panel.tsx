@@ -7,7 +7,7 @@
 // Ly's autonomous PII-free executive summary with deterministic AI-off fallback (ZERO "Hoi Ly" chat buttons).
 import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useCallback, useDeferredValue, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   CIT_EVIDENCE_CATEGORY_VALUES,
@@ -273,6 +273,7 @@ export function CitExpenseEvidencePanel({
   const feedbackRef = useRef<HTMLParagraphElement | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const allStatusesRef = useRef<HTMLButtonElement | null>(null);
   // Bumped on every scope change so a clipboard write that settles late never reports the previous org's supplier.
   const scopeEpochRef = useRef(0);
   const searchInputId = `cit-evidence-search-${panelBaseId}`;
@@ -434,7 +435,9 @@ export function CitExpenseEvidencePanel({
     },
     [checklist, selectedCategory, selectedStatus, sortOrder, rowText],
   );
-  const filteredInvoices = useMemo(() => selectInvoices(searchQuery), [selectInvoices, searchQuery]);
+  // Up to 1,000 rows: let typing paint first and the list follow.
+  const deferredQuery = useDeferredValue(searchQuery);
+  const filteredInvoices = useMemo(() => selectInvoices(deferredQuery), [selectInvoices, deferredQuery]);
   const filteredExposure = useMemo(() => sumCitExposure(filteredInvoices), [filteredInvoices]);
   const hasActiveFilters =
     selectedStatus !== 'all' || selectedCategory !== 'all' || searchQuery.trim() !== '';
@@ -444,8 +447,8 @@ export function CitExpenseEvidencePanel({
     setSelectedStatus('all');
     setSearchQuery('');
     setCsvStatus(null);
-    // The button that was pressed goes away with the filters, so keep the keyboard in the toolbar.
-    searchInputRef.current?.focus?.();
+    // The pressed button goes away with the filters; move focus to a pill, not the search box, so a phone keeps its keyboard closed.
+    allStatusesRef.current?.focus?.();
   };
 
   const handleExportCsv = () => {
@@ -453,6 +456,7 @@ export function CitExpenseEvidencePanel({
     // Read the box itself: a click right after typing can run before React has stored the last keystroke.
     const rows = selectInvoices(searchInputRef.current?.value ?? searchQuery);
     if (rows.length === 0) return;
+    const filtered = rows.length < checklist.invoices.length;
     const csv = buildCitEvidenceCsv(rows, {
       ...rowText,
       headers: {
@@ -472,13 +476,18 @@ export function CitExpenseEvidencePanel({
       status: (status) => t(`status.${status}`),
       itemState: (state) => t(`itemState.${state}`),
       legalBasis: legalBasisLabel,
-      filteredTotal: t('csv.filteredTotal', { count: String(rows.length) }),
+      filteredTotal: filtered
+        ? t('csv.filteredTotal', {
+            count: String(rows.length),
+            total: String(checklist.invoices.length),
+          })
+        : t('csv.fullTotal', { count: String(rows.length) }),
       truncatedWarning: checklist.sourceTruncated
         ? t('csv.truncatedWarning', { scanned: String(checklist.summary.scannedDocumentCount) })
         : undefined,
     });
     const ok = downloadCapitalizationGuardCsv(
-      citEvidenceCsvFilename({ slug, month, partial: checklist.sourceTruncated }),
+      citEvidenceCsvFilename({ slug, month, filtered, partial: checklist.sourceTruncated }),
       csv,
     );
     setCsvStatus((prev) => ({
@@ -829,6 +838,7 @@ export function CitExpenseEvidencePanel({
                   data-testid="cit-evidence-status-filters"
                 >
                   <button
+                    ref={allStatusesRef}
                     type="button"
                     aria-pressed={selectedStatus === 'all'}
                     onClick={() => {
@@ -994,7 +1004,12 @@ export function CitExpenseEvidencePanel({
                   className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 rounded-lg border border-border bg-muted/20 px-3 py-2 text-xs"
                   data-testid="cit-evidence-subtotal-bar"
                 >
-                  <p className="text-muted-foreground tabular-nums" data-testid="cit-evidence-showing-count">
+                  <p
+                    role="status"
+                    aria-live="polite"
+                    className="text-muted-foreground tabular-nums"
+                    data-testid="cit-evidence-showing-count"
+                  >
                     {t('search.showingCount', {
                       shown: String(filteredInvoices.length),
                       total: String(checklist.invoices.length),

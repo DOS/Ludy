@@ -72734,7 +72734,8 @@ export const vi = {
       exportButtonAria: 'Xuất bảng kiểm tra CSV cho {count} hóa đơn đang xem',
       exportedStatus: 'Đã xuất {count} hóa đơn ra bảng kiểm tra CSV.',
       exportFailedStatus: 'Không thể xuất bảng kiểm tra CSV. Vui lòng thử lại.',
-      filteredTotal: 'Tổng cộng {count} hóa đơn trong tệp',
+      fullTotal: 'Tổng cộng {count} hóa đơn',
+      filteredTotal: 'Tổng cộng {count}/{total} hóa đơn (đã lọc)',
       truncatedWarning: 'Tệp chưa đủ kỳ: mới quét {scanned} hóa đơn đầu tiên trong kỳ.',
       headers: {
         invoiceDate: 'Ngày hóa đơn',

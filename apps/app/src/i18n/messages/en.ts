@@ -72687,7 +72687,7 @@ export const en = {
     search: {
       label: 'Search invoices',
       placeholder: 'Supplier, tax ID, invoice number, missing document',
-      showingCount: 'Showing {shown} of {total} invoices',
+      showingCount: 'Invoices shown: {shown} of {total}',
     },
     sort: {
       label: 'Sort by',
@@ -72698,10 +72698,11 @@ export const en = {
     filteredExposureLabel: 'CIT exposure of invoices shown:',
     csv: {
       exportButton: 'Export workpaper CSV',
-      exportButtonAria: 'Export workpaper CSV for {count} invoices shown',
-      exportedStatus: 'Exported {count} invoices to the CSV workpaper.',
+      exportButtonAria: 'Export workpaper CSV, invoices shown: {count}',
+      exportedStatus: 'CSV workpaper exported. Invoices: {count}.',
       exportFailedStatus: 'Could not export the CSV workpaper. Please try again.',
-      filteredTotal: 'Total of {count} invoices in this file',
+      fullTotal: 'Total, invoices: {count}',
+      filteredTotal: 'Filtered total, invoices: {count} of {total}',
       truncatedWarning: 'Partial file: only the first {scanned} invoices of the period were scanned.',
       headers: {
         invoiceDate: 'Invoice date',
