@@ -39,8 +39,13 @@ vi.mock('../src/lib/api.ts', async () => {
     });
   return {
     api: node([]),
+    orpc: node([]),
     client: node([]),
+    clientForOrg: () => node([]),
+    orglessClient: node([]),
+    getCurrentOrg: () => 'demo',
     errorMessage: (e: unknown) => (e instanceof Error ? e.message : String(e)),
+    isStepUpRequired: () => false,
     queryClient: new QC(),
     serverOrigin: () => 'http://localhost',
   };
