@@ -50,11 +50,13 @@ import {
 } from './branch-coverage-model.ts';
 import { purgeHeadcountSlotsQueries } from './budget-forecast-model.ts';
 import { purgeCommissionApprovalQueries } from './commission-model.ts';
-import { DEFAULT_HR_CURRENCY, type HrLocalizationPack } from './currency.ts';
+import { DEFAULT_HR_CURRENCY, DEFAULT_HR_LOCALIZATION_PACK, type HrLocalizationPack } from './currency.ts';
+import { purgeLeaveCalendarQueriesForTrigger } from './hr-query-cache.ts';
 import { HrCommissionApprovalSection } from './HrCommissionApprovalSection.tsx';
 import { HrHeadcountSlotsCard } from './HrHeadcountSlotsCard.tsx';
 import { HrKioskOfflineQueueSection } from './HrKioskOfflineQueueSection.tsx';
 import { HrStaffExpenseApprovalSection } from './HrStaffExpenseApprovalSection.tsx';
+import { HrTeamLeaveCalendarCard } from './HrTeamLeaveCalendarCard.tsx';
 import { purgeStaffExpenseApprovalQueries } from './staff-expense-model.ts';
 import { formatShiftBranchBadge } from './shifts-model.ts';
 import {
@@ -331,6 +333,7 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
     role,
     locale,
     baseCurrency = DEFAULT_HR_CURRENCY,
+    localizationPack = DEFAULT_HR_LOCALIZATION_PACK,
     isUnlinkedManager = false,
     initialFocusKioskOffline = false,
     initialFocusKioskHighSkew = false,
@@ -349,6 +352,7 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
   const [staffExpenseRefreshSignal, setStaffExpenseRefreshSignal] = useState(0);
   const [commissionRefreshSignal, setCommissionRefreshSignal] = useState(0);
   const [headcountSlotsRefreshSignal, setHeadcountSlotsRefreshSignal] = useState(0);
+  const [leaveCalendarRefreshSignal, setLeaveCalendarRefreshSignal] = useState(0);
   const [categoryFilter, setCategoryFilter] = useState<TeamQueueCategoryFilter>('all');
   const [readinessFilter, setReadinessFilter] = useState<TeamQueueReadinessFilter>('all');
   const [selectedCoverageDate, setSelectedCoverageDate] = useState<string | null>(null);
@@ -442,6 +446,7 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
     purgeStaffExpenseApprovalQueries(qc);
     purgeCommissionApprovalQueries(qc);
     purgeHeadcountSlotsQueries(qc);
+    purgeLeaveCalendarQueriesForTrigger(qc, 'org-switch');
   }, [serverUrl, orgSlug, userId, qc]);
 
   useEffect(() => {
@@ -449,6 +454,7 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
       purgeStaffExpenseApprovalQueries(qc);
       purgeCommissionApprovalQueries(qc);
       purgeHeadcountSlotsQueries(qc);
+      purgeLeaveCalendarQueriesForTrigger(qc, 'tab-leave');
     }
   }, [isActiveTab, qc]);
 
@@ -808,6 +814,7 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
     setStaffExpenseRefreshSignal((prev) => prev + 1);
     setCommissionRefreshSignal((prev) => prev + 1);
     setHeadcountSlotsRefreshSignal((prev) => prev + 1);
+    setLeaveCalendarRefreshSignal((prev) => prev + 1);
     void consoleQuery.refetch();
     void teamBranchSummaryQuery.refetch();
     void teamBranchGapsQuery.refetch();
@@ -1496,6 +1503,22 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
             );
           })()}
         </View>
+      ) : null}
+
+      {!consoleErrorReason ? (
+        <HrTeamLeaveCalendarCard
+          serverUrl={serverUrl}
+          orgSlug={orgSlug}
+          userId={userId}
+          locale={locale}
+          localizationPack={localizationPack}
+          defaultDepartmentId={selectedDepartmentId}
+          isActive={isActiveTab}
+          isReadOnly={isReadOnly}
+          refreshSignal={leaveCalendarRefreshSignal}
+          onDecided={handleRefresh}
+          onScopeRevoked={onScopeRevoked}
+        />
       ) : null}
 
       {!isReadOnly && !consoleErrorReason ? (

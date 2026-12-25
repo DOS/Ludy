@@ -67,6 +67,7 @@ import {
   loadHrOpsActionFeed,
   loadHrOpsExecutiveDashboard,
   loadHrTodayJobPayWatches,
+  loadHrTodayLeaveCalendarWatches,
   requestHrOpsExecutiveDigest,
 } from './ops-pulse-actions.ts';
 import { formatShiftBranchBadge } from './shifts-model.ts';
@@ -98,6 +99,8 @@ import {
   hrOpsActionFeedScopeKey,
   hrOpsExecutiveQueryKey,
   hrOpsExecutiveScopeKey,
+  hrOpsTodayLeaveWatchesQueryKey,
+  hrOpsTodayLeaveWatchesScopeKey,
   hrOpsTodayWatchesQueryKey,
   hrOpsTodayWatchesScopeKey,
   mergeActionFeedWithJobPayWatches,
@@ -541,11 +544,13 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
     branchCostGate.lock('session-inactive');
     void qc.cancelQueries({ queryKey: hrOpsActionFeedScopeKey(serverUrl, orgSlug) });
     void qc.cancelQueries({ queryKey: hrOpsTodayWatchesScopeKey(serverUrl, orgSlug) });
+    void qc.cancelQueries({ queryKey: hrOpsTodayLeaveWatchesScopeKey(serverUrl, orgSlug) });
     void qc.cancelQueries({ queryKey: hrOpsExecutiveScopeKey(serverUrl, orgSlug) });
     void qc.cancelQueries({ queryKey: hrOpsBranchSummaryScopeKey(serverUrl, orgSlug) });
     void qc.cancelQueries({ queryKey: hrOpsBranchGapsScopeKey(serverUrl, orgSlug) });
     qc.removeQueries({ queryKey: hrOpsActionFeedScopeKey(serverUrl, orgSlug) });
     qc.removeQueries({ queryKey: hrOpsTodayWatchesScopeKey(serverUrl, orgSlug) });
+    qc.removeQueries({ queryKey: hrOpsTodayLeaveWatchesScopeKey(serverUrl, orgSlug) });
     qc.removeQueries({ queryKey: hrOpsExecutiveScopeKey(serverUrl, orgSlug) });
     qc.removeQueries({ queryKey: hrOpsBranchSummaryScopeKey(serverUrl, orgSlug) });
     qc.removeQueries({ queryKey: hrOpsBranchGapsScopeKey(serverUrl, orgSlug) });
@@ -631,6 +636,27 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
       canAccessOps &&
       !opsForbidden &&
       Boolean(onFocusJobPayChange),
+    retry: false,
+    staleTime: 30_000,
+  });
+
+  const todayLeaveCalendarWatchesQuery = useQuery<HrActionFeedDisplayItem[]>({
+    queryKey: hrOpsTodayLeaveWatchesQueryKey(serverUrl, orgSlug, userId),
+    queryFn: async ({ signal }) => {
+      const outcome = await loadHrTodayLeaveCalendarWatches({
+        client,
+        isOffline: isReadOnly,
+        onKernelError: (err) => void session.reportKernelError(err),
+      });
+      if (signal.aborted || !isTenantScopeCurrent()) {
+        throw new Error('stale-session');
+      }
+      if (!outcome.ok) {
+        return [];
+      }
+      return outcome.value;
+    },
+    enabled: !isReadOnly && isActive && canAccessOps && !opsForbidden,
     retry: false,
     staleTime: 30_000,
   });
@@ -861,9 +887,19 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
 
   const mergedActionFeed = useMemo(() => {
     if (!feedData) return null;
-    const watches = isAccessDenied ? [] : (todayJobPayWatchesQuery.data ?? []);
+    const watches = isAccessDenied
+      ? []
+      : [
+          ...(todayLeaveCalendarWatchesQuery.data ?? []),
+          ...(todayJobPayWatchesQuery.data ?? []),
+        ];
     return mergeActionFeedWithJobPayWatches(feedData.items, feedData.bucketCounts, watches);
-  }, [feedData, isAccessDenied, todayJobPayWatchesQuery.data]);
+  }, [
+    feedData,
+    isAccessDenied,
+    todayLeaveCalendarWatchesQuery.data,
+    todayJobPayWatchesQuery.data,
+  ]);
 
   const filteredFeedItems = useMemo(() => {
     if (!mergedActionFeed) return [];
@@ -890,6 +926,7 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
     if (onFocusJobPayChange) {
       void todayJobPayWatchesQuery.refetch();
     }
+    void todayLeaveCalendarWatchesQuery.refetch();
     void executiveQuery.refetch();
     void opsBranchSummaryQuery.refetch();
     void opsBranchGapsQuery.refetch();
@@ -904,6 +941,7 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
     onFocusJobPayChange,
     actionFeedQuery.refetch,
     todayJobPayWatchesQuery.refetch,
+    todayLeaveCalendarWatchesQuery.refetch,
     executiveQuery.refetch,
     opsBranchSummaryQuery.refetch,
     opsBranchGapsQuery.refetch,

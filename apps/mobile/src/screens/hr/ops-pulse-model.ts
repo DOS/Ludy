@@ -84,6 +84,18 @@ export function hrOpsTodayWatchesQueryKey(
   return ['hr', 'ops-today-watches', serverUrl, orgSlug, userId ?? ''] as const;
 }
 
+export function hrOpsTodayLeaveWatchesScopeKey(serverUrl: string, orgSlug: string) {
+  return ['hr', 'ops-today-leave-watches', serverUrl, orgSlug] as const;
+}
+
+export function hrOpsTodayLeaveWatchesQueryKey(
+  serverUrl: string,
+  orgSlug: string,
+  userId: string | null,
+) {
+  return ['hr', 'ops-today-leave-watches', serverUrl, orgSlug, userId ?? ''] as const;
+}
+
 export function hrOpsActionFeedQueryKey(
   serverUrl: string,
   orgSlug: string,
@@ -318,10 +330,17 @@ export const HR_JOB_PAY_CHANGE_WATCH_IDS = [
 ] as const;
 export type HrJobPayChangeWatchId = (typeof HR_JOB_PAY_CHANGE_WATCH_IDS)[number];
 
+export const HR_LEAVE_CALENDAR_WATCH_IDS = [
+  'hr-leave-overlap-risk',
+  'hr-leave-pending-overdue',
+] as const;
+export type HrLeaveCalendarWatchId = (typeof HR_LEAVE_CALENDAR_WATCH_IDS)[number];
+
 export type HrActionFeedDisplayItemId =
   | HrActionFeedItemId
   | HrGuidedPayrollWatchId
-  | HrJobPayChangeWatchId;
+  | HrJobPayChangeWatchId
+  | HrLeaveCalendarWatchId;
 
 export type HrActionFeedDisplayItem = Omit<HrActionFeedItem, 'id' | 'category'> & {
   id: HrActionFeedDisplayItemId;
@@ -384,6 +403,54 @@ export function projectJobPayChangeTodayWatches(
         (raw.id === 'hr-job-pay-change-pending-approval'
           ? '/hr/employees?tab=approvals&section=job_pay_changes'
           : '/hr/employees?tab=directory&filter=scheduled_changes'),
+    });
+  }
+  return watches;
+}
+
+/**
+ * Projects Stage 44 Team Leave Calendar watches emitted by `hr.today` (`today.list`) into
+ * Action Feed display rows without altering `HR_OPS_PILLS` or Stage 43 Job & Pay Change watches.
+ */
+export function projectLeaveCalendarTodayWatches(
+  todayItems: readonly HrTodayWatchSourceItem[] | null | undefined,
+  todayIso: string = vietnamTodayDate(),
+): HrActionFeedDisplayItem[] {
+  if (!todayItems || todayItems.length === 0) return [];
+  const watches: HrActionFeedDisplayItem[] = [];
+  for (const raw of todayItems) {
+    if (raw.id !== 'hr-leave-overlap-risk' && raw.id !== 'hr-leave-pending-overdue') {
+      continue;
+    }
+    const count =
+      typeof raw.count === 'number' && Number.isFinite(raw.count) && raw.count > 0
+        ? Math.trunc(raw.count)
+        : 0;
+    if (count <= 0) continue;
+    const dueDate =
+      typeof raw.dueAt === 'string' && /^\d{4}-\d{2}-\d{2}/.test(raw.dueAt)
+        ? raw.dueAt.slice(0, 10)
+        : null;
+    const severity: HrActionFeedSeverity =
+      raw.severity === 'block' ? 'critical' : raw.severity === 'info' ? 'info' : 'warn';
+    const bucket: HrActionFeedBucket =
+      raw.id === 'hr-leave-pending-overdue'
+        ? 'overdue'
+        : dueDate && dueDate <= todayIso
+          ? 'overdue'
+          : 'within_7d';
+    watches.push({
+      id: raw.id,
+      bucket,
+      severity,
+      count,
+      dueDate,
+      daysRemaining: null,
+      href:
+        raw.href ??
+        (raw.id === 'hr-leave-overlap-risk'
+          ? '/hr/attendance?tab=approvals&view=leave-calendar'
+          : '/hr/attendance?tab=approvals&view=leave-calendar&filter=overdue'),
     });
   }
   return watches;
@@ -503,6 +570,10 @@ export function actionFeedItemTitleKey(id: HrActionFeedDisplayItemId): MessageKe
       return 'hr.ops.feed.items.hr-job-pay-change-pending-approval';
     case 'hr-job-pay-change-scheduled-due':
       return 'hr.ops.feed.items.hr-job-pay-change-scheduled-due';
+    case 'hr-leave-overlap-risk':
+      return 'hr.ops.feed.items.hr-leave-overlap-risk';
+    case 'hr-leave-pending-overdue':
+      return 'hr.ops.feed.items.hr-leave-pending-overdue';
   }
 }
 
@@ -704,6 +775,19 @@ export function resolveActionFeedNavigation(
       section: 'job-pay-change',
       changeFilter: 'scheduled',
       buttonLabelKey: 'hr.ops.feed.actions.openJobPayChangeScheduled',
+    };
+  }
+  if (item.id === 'hr-leave-overlap-risk' || item.id === 'hr-leave-pending-overdue') {
+    if (options.canOpenTeam) {
+      return {
+        kind: 'in-app',
+        targetTab: 'team',
+        buttonLabelKey: 'hr.ops.feed.actions.openTeamLeaveCalendar',
+      };
+    }
+    return {
+      kind: 'web-only',
+      guidanceKey: 'hr.ops.feed.guidance.attendance',
     };
   }
   if (item.id === 'hr-guided-payroll-ready-to-review') {

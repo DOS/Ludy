@@ -55,6 +55,7 @@ const HR_OPS_PULSE_MESSAGES_VI = {
   'hr.ops.feed.actions.openGuidedPayrollPublish': 'Mở phát hành phiếu lương (Bước 3)',
   'hr.ops.feed.actions.openJobPayChangePending': 'Mở đề xuất thay đổi chờ duyệt',
   'hr.ops.feed.actions.openJobPayChangeScheduled': 'Mở thay đổi đã hẹn đến hạn',
+  'hr.ops.feed.actions.openTeamLeaveCalendar': 'Mở Lịch nghỉ nhóm',
   'hr.ops.feed.guidance.webOnlyBadge': 'Xử lý trên web',
   'hr.ops.feed.guidance.employees': 'Chỉ xem trên di động. Hãy mở Ludy web (mục Nhân sự > Nhân viên) để cập nhật hồ sơ và gia hạn.',
   'hr.ops.feed.guidance.attendance': 'Chỉ xem trên di động. Hãy mở Ludy web (mục Nhân sự > Chấm công & Đơn từ) để xử lý chi tiết.',
@@ -100,6 +101,8 @@ const HR_OPS_PULSE_MESSAGES_VI = {
   'hr.ops.feed.items.hr-guided-payroll-payslips-unpublished': 'Bảng lương đã duyệt nhưng chưa phát hành hết phiếu lương',
   'hr.ops.feed.items.hr-job-pay-change-pending-approval': 'Đề xuất thay đổi công việc và lương đang chờ duyệt',
   'hr.ops.feed.items.hr-job-pay-change-scheduled-due': 'Thay đổi công việc và lương đã hẹn đến hạn áp dụng',
+  'hr.ops.feed.items.hr-leave-overlap-risk': 'Lịch nghỉ nhóm có nguy cơ thiếu độ phủ bộ phận',
+  'hr.ops.feed.items.hr-leave-pending-overdue': 'Đơn nghỉ phép chờ duyệt đã quá hạn SLA',
 
   'hr.ops.feed.brief.probationOverdue': '{count} nhân sự đã quá hạn kết thúc thử việc (từ {date}).',
   'hr.ops.feed.brief.probationUpcoming': '{count} nhân sự sắp kết thúc thử việc (hạn gần nhất {date}).',
@@ -277,6 +280,7 @@ const HR_OPS_PULSE_MESSAGES_EN: Record<HrOpsPulseMessageKey, string> = {
   'hr.ops.feed.actions.openGuidedPayrollPublish': 'Open Payslip Publish (Step 3)',
   'hr.ops.feed.actions.openJobPayChangePending': 'Review pending job & pay changes',
   'hr.ops.feed.actions.openJobPayChangeScheduled': 'Review due scheduled changes',
+  'hr.ops.feed.actions.openTeamLeaveCalendar': 'Open Team Leave Calendar',
   'hr.ops.feed.guidance.webOnlyBadge': 'Handle on web',
   'hr.ops.feed.guidance.employees': 'Read-only on mobile. Open Ludy web (HR > Employees) to update records and renewals.',
   'hr.ops.feed.guidance.attendance': 'Read-only on mobile. Open Ludy web (HR > Attendance & Requests) for full review.',
@@ -322,6 +326,8 @@ const HR_OPS_PULSE_MESSAGES_EN: Record<HrOpsPulseMessageKey, string> = {
   'hr.ops.feed.items.hr-guided-payroll-payslips-unpublished': 'Approved pay run has unpublished payslips',
   'hr.ops.feed.items.hr-job-pay-change-pending-approval': 'Job and pay change requests awaiting approval',
   'hr.ops.feed.items.hr-job-pay-change-scheduled-due': 'Scheduled job and pay changes due to apply',
+  'hr.ops.feed.items.hr-leave-overlap-risk': 'Team leave overlap risk reducing department coverage',
+  'hr.ops.feed.items.hr-leave-pending-overdue': 'Pending leave requests overdue past SLA',
 
   'hr.ops.feed.brief.probationOverdue': '{count} employee(s) have overdue probation end dates (since {date}).',
   'hr.ops.feed.brief.probationUpcoming': '{count} employee(s) finish probation soon (earliest {date}).',

@@ -10,6 +10,7 @@ import {
   buildHrExecutiveDigestInput,
   classifyOpsPulseError,
   projectJobPayChangeTodayWatches,
+  projectLeaveCalendarTodayWatches,
   type HrActionFeedDisplayItem,
   type HrActionFeedResult,
   type HrExecutiveDashboardResult,
@@ -65,6 +66,18 @@ export async function loadHrTodayJobPayWatches(
   try {
     const today = await deps.client.today.list();
     return { ok: true, value: projectJobPayChangeTodayWatches(today.items) };
+  } catch (error) {
+    return mapOpsPulseError(error, deps.onKernelError);
+  }
+}
+
+export async function loadHrTodayLeaveCalendarWatches(
+  deps: HrActionDeps,
+): Promise<OpsPulseActionOutcome<HrActionFeedDisplayItem[]>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  try {
+    const today = await deps.client.today.list();
+    return { ok: true, value: projectLeaveCalendarTodayWatches(today.items) };
   } catch (error) {
     return mapOpsPulseError(error, deps.onKernelError);
   }

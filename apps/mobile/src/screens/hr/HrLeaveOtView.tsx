@@ -27,6 +27,33 @@ import {
 import { styles, usePalette } from '../../ui/theme.ts';
 import { formatDateShort, type Locale } from '../approvals/format.ts';
 import {
+  DEFAULT_HR_CURRENCY,
+  DEFAULT_HR_LOCALIZATION_PACK,
+  formatHrMoney,
+  resolveHrCurrency,
+  type HrLocalizationPack,
+} from './currency.ts';
+import {
+  HR_LEAVE_CALENDAR_GC_TIME_MS,
+  hrSelfLeavePreviewQueryKey,
+  purgeLeaveCalendarQueriesForTrigger,
+} from './hr-query-cache.ts';
+import { loadHrSelfLeavePreview } from './leave-calendar-actions.ts';
+import {
+  applyQuickLeavePreset,
+  buildSelfLeavePreviewInput,
+  coverageRiskBadgeTone,
+  coverageRiskLabelKey,
+  HR_LEAVE_QUICK_PRESETS,
+  leaveKindLabelKeyForPack,
+  payrollImpactNoteMessageKey,
+  quickLeavePresetMessageKey,
+  shouldShowVnBhxhFields,
+  type HrLeaveQuickPreset,
+  type HrSelfLeavePreviewResult,
+  type LeaveCalendarFailureReason,
+} from './leave-calendar-model.ts';
+import {
   cancelHrSelfLeaveRequest,
   cancelHrSelfOvertime,
   loadHrSelfCompOffBalance,
@@ -61,7 +88,6 @@ import {
   isCancellableRequestStatus,
   isOvertimePreviewSyncPending,
   isValidCalendarDate,
-  leaveKindMessageKey,
   leaveOtFailureMessageKey,
   normalizeDecimalTextInput,
   overtimeDayTypeMessageKey,
@@ -90,6 +116,8 @@ interface HrLeaveOtViewProps {
   orgSlug: string;
   userId: string | null;
   locale: Locale;
+  baseCurrency?: string;
+  localizationPack?: HrLocalizationPack;
   employeeStatus: HrSelfProfile['status'] | null;
   isActiveTab: boolean;
   isReadOnly: boolean;
@@ -108,6 +136,8 @@ export function HrLeaveOtView(props: HrLeaveOtViewProps) {
     orgSlug,
     userId,
     locale,
+    baseCurrency = DEFAULT_HR_CURRENCY,
+    localizationPack = DEFAULT_HR_LOCALIZATION_PACK,
     employeeStatus,
     isActiveTab,
     isReadOnly,
@@ -117,6 +147,7 @@ export function HrLeaveOtView(props: HrLeaveOtViewProps) {
   const palette = usePalette();
   const qc = useQueryClient();
   const client = useMemo(() => clientFor(serverUrl), [serverUrl]);
+  const orgCurrency = resolveHrCurrency(baseCurrency);
 
   const initialToday = vietnamTodayDate();
   const [section, setSection] = useState<RequestsSectionMode>('leave');
@@ -127,6 +158,19 @@ export function HrLeaveOtView(props: HrLeaveOtViewProps) {
   const [leaveEndOn, setLeaveEndOn] = useState(initialToday);
   const [leaveKind, setLeaveKind] = useState<HrLeaveRequestKind>('annual_leave');
   const [leaveDays, setLeaveDays] = useState('1');
+  const [activePreset, setActivePreset] = useState<HrLeaveQuickPreset | null>('full_day');
+  const [presetClampedMonth, setPresetClampedMonth] = useState<string | null>(null);
+  const [debouncedLeavePreview, setDebouncedLeavePreview] = useState<{
+    startOn: string;
+    endOn: string;
+    kind: HrLeaveRequestKind;
+    days: string;
+  }>({
+    startOn: initialToday,
+    endOn: initialToday,
+    kind: 'annual_leave',
+    days: '1',
+  });
   const [leaveReason, setLeaveReason] = useState('');
   const [hospitalDischargeOn, setHospitalDischargeOn] = useState('');
   const [bhxhCertificateNo, setBhxhCertificateNo] = useState('');
@@ -191,9 +235,18 @@ export function HrLeaveOtView(props: HrLeaveOtViewProps) {
     setLeaveEndOn(freshToday);
     setLeaveKind('annual_leave');
     setLeaveDays('1');
+    setActivePreset('full_day');
+    setPresetClampedMonth(null);
+    setDebouncedLeavePreview({
+      startOn: freshToday,
+      endOn: freshToday,
+      kind: 'annual_leave',
+      days: '1',
+    });
     setLeaveReason('');
     setHospitalDischargeOn('');
     setBhxhCertificateNo('');
+    purgeLeaveCalendarQueriesForTrigger(qc, 'org-switch');
     setLastLeaveSubmit(null);
     setLeaveActionError(null);
     setLeaveActionSuccess(null);
@@ -213,7 +266,34 @@ export function HrLeaveOtView(props: HrLeaveOtViewProps) {
     setNeedsMfaStepUp(false);
     setVerifyingMfa(false);
     setMfaFeedback(null);
-  }, [serverUrl, orgSlug, userId]);
+  }, [serverUrl, orgSlug, userId, qc]);
+
+  useEffect(() => {
+    if (!isActiveTab) {
+      purgeLeaveCalendarQueriesForTrigger(qc, 'tab-leave');
+    }
+  }, [isActiveTab, qc]);
+
+  useEffect(() => {
+    if (localizationPack !== 'vn') {
+      setHospitalDischargeOn('');
+      setBhxhCertificateNo('');
+    }
+  }, [localizationPack]);
+
+  useEffect(() => {
+    const handle = setTimeout(() => {
+      if (mountedRef.current) {
+        setDebouncedLeavePreview({
+          startOn: leaveStartOn,
+          endOn: leaveEndOn,
+          kind: leaveKind,
+          days: leaveDays,
+        });
+      }
+    }, 250);
+    return () => clearTimeout(handle);
+  }, [leaveStartOn, leaveEndOn, leaveKind, leaveDays]);
 
   const actionDeps = useMemo(
     () => ({
@@ -313,6 +393,50 @@ export function HrLeaveOtView(props: HrLeaveOtViewProps) {
     staleTime: 15_000,
   });
 
+  const debouncedPreviewBuilt = useMemo(
+    () => buildSelfLeavePreviewInput(debouncedLeavePreview),
+    [debouncedLeavePreview],
+  );
+
+  const leaveSmartPreviewQuery = useQuery<
+    HrSelfLeavePreviewResult,
+    Error & { reason?: LeaveCalendarFailureReason }
+  >({
+    queryKey: hrSelfLeavePreviewQueryKey(
+      serverUrl,
+      orgSlug,
+      userId,
+      debouncedPreviewBuilt.ok ? debouncedPreviewBuilt.payload.startOn : '',
+      debouncedPreviewBuilt.ok ? debouncedPreviewBuilt.payload.endOn : '',
+      debouncedPreviewBuilt.ok ? debouncedPreviewBuilt.payload.kind : '',
+      debouncedPreviewBuilt.ok ? (debouncedPreviewBuilt.payload.days ?? '') : '',
+    ),
+    queryFn: async ({ signal }) => {
+      const outcome = await loadHrSelfLeavePreview(actionDeps, debouncedLeavePreview);
+      if (signal.aborted || !isTenantScopeCurrent()) {
+        throw new Error('stale-session');
+      }
+      if (!outcome.ok) {
+        if (
+          outcome.reason === 'module-disabled' ||
+          outcome.reason === 'auth' ||
+          outcome.reason === 'not-linked' ||
+          outcome.reason === 'forbidden'
+        ) {
+          onScopeRevoked?.(outcome.reason);
+        }
+        throw Object.assign(new Error(outcome.message ?? outcome.reason), {
+          reason: outcome.reason,
+        });
+      }
+      return outcome.value;
+    },
+    enabled: queriesEnabled && section === 'leave' && debouncedPreviewBuilt.ok,
+    retry: false,
+    staleTime: 0,
+    gcTime: HR_LEAVE_CALENDAR_GC_TIME_MS,
+  });
+
   const otListQuery = useQuery<
     HrSelfOvertimeListResult,
     Error & { reason?: LeaveOtFailureReason }
@@ -380,7 +504,9 @@ export function HrLeaveOtView(props: HrLeaveOtViewProps) {
   const today = vietnamTodayDate();
   const isEnded = employeeStatus === 'ended';
   const busy = submittingKind !== null || cancellingId !== null;
-  const bhxhVisible = isBhxhLeaveKind(leaveKind);
+  const bhxhVisible = shouldShowVnBhxhFields(leaveKind, localizationPack);
+  const effectiveHospitalDischargeOn = bhxhVisible ? hospitalDischargeOn : '';
+  const effectiveBhxhCertificateNo = bhxhVisible ? bhxhCertificateNo : '';
 
   const leaveDraftBuilt = useMemo(
     () =>
@@ -390,10 +516,18 @@ export function HrLeaveOtView(props: HrLeaveOtViewProps) {
         kind: leaveKind,
         days: leaveDays,
         reason: leaveReason,
-        hospitalDischargeOn,
-        bhxhCertificateNo,
+        hospitalDischargeOn: effectiveHospitalDischargeOn,
+        bhxhCertificateNo: effectiveBhxhCertificateNo,
       }),
-    [leaveStartOn, leaveEndOn, leaveKind, leaveDays, leaveReason, hospitalDischargeOn, bhxhCertificateNo],
+    [
+      leaveStartOn,
+      leaveEndOn,
+      leaveKind,
+      leaveDays,
+      leaveReason,
+      effectiveHospitalDischargeOn,
+      effectiveBhxhCertificateNo,
+    ],
   );
 
   const otDraftBuilt = useMemo(
@@ -460,6 +594,7 @@ export function HrLeaveOtView(props: HrLeaveOtViewProps) {
 
   async function invalidateRequestsQueries() {
     await qc.invalidateQueries({ queryKey: hrRequestsScopeKey(serverUrl, orgSlug) });
+    purgeLeaveCalendarQueriesForTrigger(qc, 'tab-leave');
   }
 
   function handleMutationFailure(
@@ -528,6 +663,7 @@ export function HrLeaveOtView(props: HrLeaveOtViewProps) {
     void holidaysQuery.refetch();
     if (section === 'leave') {
       void leaveRequestsQuery.refetch();
+      if (debouncedPreviewBuilt.ok) void leaveSmartPreviewQuery.refetch();
       if (needsSeparateLeaveYearHolidays) void leaveYearHolidaysQuery.refetch();
     } else {
       void otListQuery.refetch();
@@ -558,8 +694,8 @@ export function HrLeaveOtView(props: HrLeaveOtViewProps) {
         kind: leaveKind,
         days: leaveDays,
         reason: leaveReason,
-        hospitalDischargeOn,
-        bhxhCertificateNo,
+        hospitalDischargeOn: effectiveHospitalDischargeOn,
+        bhxhCertificateNo: effectiveBhxhCertificateNo,
       });
       if (outcome.ok && isTenantScopeCurrent()) {
         await invalidateRequestsQueries();
@@ -954,18 +1090,49 @@ export function HrLeaveOtView(props: HrLeaveOtViewProps) {
 
             <View style={{ gap: 6 }}>
               <Text style={[styles.meta, { color: palette.muted }]}>
+                {t('hr.leaveCalendar.presets.heading')}
+              </Text>
+              <View style={styles.actionsRow}>
+                {HR_LEAVE_QUICK_PRESETS.map((preset) => (
+                  <ChoiceChip
+                    key={preset}
+                    label={t(quickLeavePresetMessageKey(preset))}
+                    selected={activePreset === preset}
+                    disabled={busy || isReadOnly}
+                    onPress={() => {
+                      const applied = applyQuickLeavePreset(preset, today);
+                      setActivePreset(preset);
+                      setLeaveStartOn(applied.startOn);
+                      setLeaveEndOn(applied.endOn);
+                      setLeaveDays(applied.days);
+                      setPresetClampedMonth(
+                        applied.clampedToMonth ? applied.startOn.slice(0, 7) : null,
+                      );
+                    }}
+                  />
+                ))}
+              </View>
+              {presetClampedMonth ? (
+                <Text style={[styles.meta, { color: palette.muted }]}>
+                  {t('hr.leaveCalendar.presets.clampedMonthHint', { month: presetClampedMonth })}
+                </Text>
+              ) : null}
+            </View>
+
+            <View style={{ gap: 6 }}>
+              <Text style={[styles.meta, { color: palette.muted }]}>
                 {t('hr.requests.leave.kindLabel')}
               </Text>
               <View style={styles.actionsRow}>
                 {HR_LEAVE_REQUEST_KINDS.map((kindItem) => (
                   <ChoiceChip
                     key={kindItem}
-                    label={t(leaveKindMessageKey(kindItem))}
+                    label={t(leaveKindLabelKeyForPack(kindItem, localizationPack))}
                     selected={leaveKind === kindItem}
                     disabled={busy || isReadOnly}
                     onPress={() => {
                       setLeaveKind(kindItem);
-                      if (!isBhxhLeaveKind(kindItem)) {
+                      if (!shouldShowVnBhxhFields(kindItem, localizationPack)) {
                         setHospitalDischargeOn('');
                         setBhxhCertificateNo('');
                       }
@@ -973,6 +1140,11 @@ export function HrLeaveOtView(props: HrLeaveOtViewProps) {
                   />
                 ))}
               </View>
+              {localizationPack === 'global' && isBhxhLeaveKind(leaveKind) ? (
+                <Text style={[styles.meta, { color: palette.muted }]}>
+                  {t('hr.leaveCalendar.globalPackNotice')}
+                </Text>
+              ) : null}
             </View>
 
             <View style={{ gap: 6 }}>
@@ -982,7 +1154,11 @@ export function HrLeaveOtView(props: HrLeaveOtViewProps) {
               <TextInput
                 accessibilityLabel={t('hr.requests.leave.startOnLabel')}
                 value={leaveStartOn}
-                onChangeText={setLeaveStartOn}
+                onChangeText={(next) => {
+                  setActivePreset(null);
+                  setPresetClampedMonth(null);
+                  setLeaveStartOn(next);
+                }}
                 maxLength={10}
                 autoCapitalize="none"
                 autoCorrect={false}
@@ -1002,7 +1178,11 @@ export function HrLeaveOtView(props: HrLeaveOtViewProps) {
               <TextInput
                 accessibilityLabel={t('hr.requests.leave.endOnLabel')}
                 value={leaveEndOn}
-                onChangeText={setLeaveEndOn}
+                onChangeText={(next) => {
+                  setActivePreset(null);
+                  setPresetClampedMonth(null);
+                  setLeaveEndOn(next);
+                }}
                 maxLength={10}
                 autoCapitalize="none"
                 autoCorrect={false}
@@ -1026,7 +1206,10 @@ export function HrLeaveOtView(props: HrLeaveOtViewProps) {
                     label={preset}
                     selected={leaveDays.trim() === preset}
                     disabled={busy || isReadOnly}
-                    onPress={() => setLeaveDays(preset)}
+                    onPress={() => {
+                      setActivePreset(null);
+                      setLeaveDays(preset);
+                    }}
                   />
                 ))}
                 {leaveWorkdayMetrics && leaveWorkdayMetrics.workdays > 0 ? (
@@ -1035,14 +1218,20 @@ export function HrLeaveOtView(props: HrLeaveOtViewProps) {
                       days: String(leaveWorkdayMetrics.workdays),
                     })}
                     disabled={busy || isReadOnly}
-                    onPress={() => setLeaveDays(String(leaveWorkdayMetrics.workdays))}
+                    onPress={() => {
+                      setActivePreset(null);
+                      setLeaveDays(String(leaveWorkdayMetrics.workdays));
+                    }}
                   />
                 ) : null}
               </View>
               <TextInput
                 accessibilityLabel={t('hr.requests.leave.daysLabel')}
                 value={leaveDays}
-                onChangeText={(raw) => setLeaveDays(normalizeDecimalTextInput(raw, 2))}
+                onChangeText={(raw) => {
+                  setActivePreset(null);
+                  setLeaveDays(normalizeDecimalTextInput(raw, 2));
+                }}
                 keyboardType="decimal-pad"
                 maxLength={6}
                 placeholder={t('hr.requests.leave.daysPlaceholder')}
@@ -1052,6 +1241,176 @@ export function HrLeaveOtView(props: HrLeaveOtViewProps) {
                   { borderColor: palette.border, color: palette.text, backgroundColor: palette.background },
                 ]}
               />
+            </View>
+
+            {/* Live Debounced Smart Preview (offline 0-RPC guard) */}
+            <View
+              style={[
+                styles.card,
+                { borderColor: palette.border, backgroundColor: palette.background, gap: 8 },
+              ]}
+            >
+              <Text style={[styles.cardTitle, { color: palette.text }]}>
+                {t('hr.leaveCalendar.preview.heading')}
+              </Text>
+
+              {isReadOnly ? (
+                <Body tone="warning">{t('hr.leaveCalendar.preview.offlineHint')}</Body>
+              ) : leaveSmartPreviewQuery.isPending && debouncedPreviewBuilt.ok ? (
+                <View style={styles.row}>
+                  <ActivityIndicator accessibilityLabel={t('hr.leaveCalendar.preview.loading')} />
+                  <Text style={[styles.meta, { color: palette.muted, flex: 1 }]}>
+                    {t('hr.leaveCalendar.preview.loading')}
+                  </Text>
+                </View>
+              ) : leaveSmartPreviewQuery.data ? (
+                (() => {
+                  const preview = leaveSmartPreviewQuery.data;
+                  const impact = preview.payrollImpact;
+                  const impactCurrency = resolveHrCurrency(impact.currency || orgCurrency);
+                  const payrollLine =
+                    impact.noteCode === 'unpaid_prorata_estimated' &&
+                    impact.estimatedDeductionAmount
+                      ? t('hr.leaveCalendar.preview.payroll.unpaid_prorata_estimated', {
+                          amount: formatHrMoney(
+                            impact.estimatedDeductionAmount,
+                            impactCurrency,
+                            locale,
+                          ),
+                          dailyRate: formatHrMoney(
+                            impact.dailyRateBasis ?? '0',
+                            impactCurrency,
+                            locale,
+                          ),
+                        })
+                      : t(payrollImpactNoteMessageKey(impact.noteCode));
+
+                  return (
+                    <View style={{ gap: 6 }}>
+                      <Text style={[styles.body, { color: palette.text, fontWeight: '600' }]}>
+                        {t('hr.leaveCalendar.preview.workdaysLine', {
+                          workdays: String(preview.effectiveWorkdays),
+                          requested: formatLeaveDaysLabel(preview.requestedDays, locale),
+                        })}
+                      </Text>
+
+                      <View style={styles.actionsRow}>
+                        {preview.excludedHolidayCount > 0 ? (
+                          <Badge
+                            tone="success"
+                            label={t('hr.leaveCalendar.preview.holidaysExcluded', {
+                              count: String(preview.excludedHolidayCount),
+                            })}
+                          />
+                        ) : null}
+                        {preview.compensatoryWorkdayCount > 0 ? (
+                          <Badge
+                            tone="info"
+                            label={t('hr.leaveCalendar.preview.compWorkdays', {
+                              count: String(preview.compensatoryWorkdayCount),
+                            })}
+                          />
+                        ) : null}
+                        <Badge
+                          tone={coverageRiskBadgeTone(preview.teamOverlap.riskLevel)}
+                          label={t(coverageRiskLabelKey(preview.teamOverlap.riskLevel))}
+                        />
+                      </View>
+
+                      {preview.balancePreview.beforeDays !== null &&
+                      preview.balancePreview.afterDays !== null ? (
+                        <View style={styles.actionsRow}>
+                          <Badge
+                            tone={preview.balancePreview.exceedsBalance ? 'danger' : 'info'}
+                            label={`${t('hr.leaveCalendar.preview.balanceLabel')}: ${t(
+                              'hr.leaveCalendar.preview.balanceTransition',
+                              {
+                                before: formatLeaveDaysLabel(
+                                  preview.balancePreview.beforeDays,
+                                  locale,
+                                ),
+                                after: formatLeaveDaysLabel(
+                                  preview.balancePreview.afterDays,
+                                  locale,
+                                ),
+                              },
+                            )}`}
+                          />
+                          {preview.balancePreview.carryoverUsedDays !== '0' ? (
+                            <Badge
+                              tone="info"
+                              label={t('hr.leaveCalendar.preview.carryoverUsed', {
+                                days: formatLeaveDaysLabel(
+                                  preview.balancePreview.carryoverUsedDays,
+                                  locale,
+                                ),
+                              })}
+                            />
+                          ) : null}
+                        </View>
+                      ) : null}
+
+                      {leaveKind === 'comp_off' ? (
+                        <Text style={[styles.meta, { color: palette.text }]}>
+                          {`${t('hr.leaveCalendar.preview.compOffLabel')}: ${t(
+                            'hr.leaveCalendar.preview.compOffTransition',
+                            {
+                              before: formatHoursDecimal(
+                                preview.balancePreview.compOffBeforeHours,
+                                locale,
+                              ),
+                              after: formatHoursDecimal(
+                                preview.balancePreview.compOffAfterHours,
+                                locale,
+                              ),
+                            },
+                          )}`}
+                        </Text>
+                      ) : null}
+
+                      {preview.balancePreview.exceedsBalance ? (
+                        <Body tone="danger">{t('hr.leaveCalendar.preview.exceedsBalance')}</Body>
+                      ) : null}
+
+                      <Text style={[styles.meta, { color: palette.text }]}>
+                        {`${
+                          preview.teamOverlap.departmentName
+                            ? t('hr.leaveCalendar.preview.coverageLabel', {
+                                dept: preview.teamOverlap.departmentName,
+                              })
+                            : t('hr.leaveCalendar.preview.coverageNoDept')
+                        }: ${t('hr.leaveCalendar.preview.coverageTransition', {
+                          before: String(preview.teamOverlap.coveragePctBefore),
+                          after: String(preview.teamOverlap.coveragePctAfter),
+                          overlapping: String(preview.teamOverlap.overlappingCount),
+                          headcount: String(preview.teamOverlap.activeHeadcount),
+                        })}`}
+                      </Text>
+
+                      {preview.teamOverlap.overlappingMembers.length > 0 ? (
+                        <Text style={[styles.meta, { color: palette.warning }]}>
+                          {t('hr.leaveCalendar.preview.overlapPeers', {
+                            names: preview.teamOverlap.overlappingMembers
+                              .map((m) => m.employeeName)
+                              .join(', '),
+                          })}
+                        </Text>
+                      ) : null}
+
+                      <Text style={[styles.meta, { color: palette.muted, fontWeight: '600' }]}>
+                        {t('hr.leaveCalendar.preview.payrollHeading')}
+                      </Text>
+                      <Text style={[styles.meta, { color: palette.text }]}>{payrollLine}</Text>
+
+                      {impact.attendanceBonusAtRisk ? (
+                        <Body tone="warning">
+                          {t('hr.leaveCalendar.preview.attendanceBonusAtRisk')}
+                        </Body>
+                      ) : null}
+                    </View>
+                  );
+                })()
+              ) : null}
             </View>
 
             {leaveWorkdayMetrics &&
@@ -1221,8 +1580,11 @@ export function HrLeaveOtView(props: HrLeaveOtViewProps) {
                       />
                     </View>
                     <View style={styles.actionsRow}>
-                      <Badge tone="info" label={t(leaveKindMessageKey(item.kind))} />
-                      {item.hospitalDischargeOn ? (
+                      <Badge
+                        tone="info"
+                        label={t(leaveKindLabelKeyForPack(item.kind, localizationPack))}
+                      />
+                      {localizationPack === 'vn' && item.hospitalDischargeOn ? (
                         <Badge
                           tone="info"
                           label={t('hr.requests.leave.hospitalDischargeMeta', {
@@ -1230,7 +1592,7 @@ export function HrLeaveOtView(props: HrLeaveOtViewProps) {
                           })}
                         />
                       ) : null}
-                      {item.bhxhCertificateNo ? (
+                      {localizationPack === 'vn' && item.bhxhCertificateNo ? (
                         <Badge
                           tone="info"
                           label={t('hr.requests.leave.bhxhCertMeta', {

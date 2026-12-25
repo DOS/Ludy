@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Shared HR React Query cache purge registry for Stage 43 S43-4 (issue #12521):
-// Centralizes HR_JOB_PAY_CHANGE_QUERY_PREFIX (gcTime: 0) and 5-trigger sensitive cache purge
-// ('lock' | 'tab-leave' | 'app-background' | 'org-switch' | 'session-inactive').
+// Shared HR React Query cache purge registry for Stage 43 S43-4 (issue #12521) and
+// Stage 44 S44-4 (issue #12706):
+// Centralizes HR_JOB_PAY_CHANGE_QUERY_PREFIX and HR_LEAVE_CALENDAR_QUERY_PREFIX (gcTime: 0)
+// plus 5-trigger sensitive cache purge ('lock' | 'tab-leave' | 'app-background' | 'org-switch' | 'session-inactive').
 
 import type { QueryClient } from '@tanstack/react-query';
 
 export const HR_JOB_PAY_CHANGE_QUERY_PREFIX = ['hr', 'job-pay-change'] as const;
 export const HR_JOB_PAY_CHANGE_GC_TIME_MS = 0;
+
+export const HR_LEAVE_CALENDAR_QUERY_PREFIX = ['hr', 'leave-calendar'] as const;
+export const HR_LEAVE_CALENDAR_GC_TIME_MS = 0;
 
 export const JOB_PAY_CHANGE_CACHE_PURGE_TRIGGERS = [
   'lock',
@@ -16,6 +20,15 @@ export const JOB_PAY_CHANGE_CACHE_PURGE_TRIGGERS = [
   'session-inactive',
 ] as const;
 export type JobPayChangeCachePurgeTrigger = (typeof JOB_PAY_CHANGE_CACHE_PURGE_TRIGGERS)[number];
+
+export const LEAVE_CALENDAR_CACHE_PURGE_TRIGGERS = [
+  'lock',
+  'tab-leave',
+  'app-background',
+  'org-switch',
+  'session-inactive',
+] as const;
+export type LeaveCalendarCachePurgeTrigger = (typeof LEAVE_CALENDAR_CACHE_PURGE_TRIGGERS)[number];
 
 export function hrJobPayChangeScopeKey(serverUrl: string, orgSlug: string) {
   return [...HR_JOB_PAY_CHANGE_QUERY_PREFIX, serverUrl, orgSlug] as const;
@@ -171,8 +184,130 @@ export function purgeJobPayChangeQueriesForTrigger(
 }
 
 /**
+ * Stage 44 S44-4 (issue #12706) query keys under HR_LEAVE_CALENDAR_QUERY_PREFIX (`gcTime: 0`).
+ */
+export function hrLeaveCalendarScopeKey(serverUrl: string, orgSlug: string) {
+  return [...HR_LEAVE_CALENDAR_QUERY_PREFIX, serverUrl, orgSlug] as const;
+}
+
+export function hrSelfLeavePreviewQueryKey(
+  serverUrl: string,
+  orgSlug: string,
+  userId: string | null,
+  startOn: string,
+  endOn: string,
+  kind: string,
+  days = '',
+) {
+  return [
+    ...HR_LEAVE_CALENDAR_QUERY_PREFIX,
+    'self-preview',
+    serverUrl,
+    orgSlug,
+    userId ?? '',
+    startOn,
+    endOn,
+    kind,
+    days,
+  ] as const;
+}
+
+export function hrTeamLeaveCalendarReadQueryKey(
+  serverUrl: string,
+  orgSlug: string,
+  userId: string | null,
+  startOn: string,
+  endOn: string,
+  viewMode: string,
+  departmentId = '',
+  workLocationId = '',
+  includePending = true,
+) {
+  return [
+    ...HR_LEAVE_CALENDAR_QUERY_PREFIX,
+    'read',
+    serverUrl,
+    orgSlug,
+    userId ?? '',
+    startOn,
+    endOn,
+    viewMode,
+    departmentId,
+    workLocationId,
+    includePending ? 'with-pending' : 'approved-only',
+  ] as const;
+}
+
+export function hrTeamLeaveCalendarAiStatusQueryKey(
+  serverUrl: string,
+  orgSlug: string,
+  userId: string | null,
+  departmentId = '',
+  workLocationId = '',
+) {
+  return [
+    ...HR_LEAVE_CALENDAR_QUERY_PREFIX,
+    'ai-status',
+    serverUrl,
+    orgSlug,
+    userId ?? '',
+    departmentId,
+    workLocationId,
+  ] as const;
+}
+
+export function hrTeamLeaveCalendarBriefQueryKey(
+  serverUrl: string,
+  orgSlug: string,
+  userId: string | null,
+  startOn: string,
+  endOn: string,
+  departmentId = '',
+  workLocationId = '',
+  lang: 'vi' | 'en' = 'vi',
+  checksOnly = true,
+) {
+  return [
+    ...HR_LEAVE_CALENDAR_QUERY_PREFIX,
+    'brief',
+    serverUrl,
+    orgSlug,
+    userId ?? '',
+    startOn,
+    endOn,
+    departmentId,
+    workLocationId,
+    lang,
+    checksOnly ? 'checks-only' : 'metered',
+  ] as const;
+}
+
+/**
+ * Cancels in-flight queries and removes all cached Stage 44 Leave Smart Preview and Team OOO
+ * Calendar data from React Query memory (never persisted to disk).
+ */
+export function purgeLeaveCalendarQueries(
+  qc: Pick<QueryClient, 'cancelQueries' | 'removeQueries'>,
+): void {
+  void qc.cancelQueries({ queryKey: HR_LEAVE_CALENDAR_QUERY_PREFIX });
+  qc.removeQueries({ queryKey: HR_LEAVE_CALENDAR_QUERY_PREFIX });
+}
+
+/**
+ * Purges Stage 44 leave-calendar queries for one of the 5 security triggers:
+ * `lock`, `tab-leave`, `app-background`, `org-switch`, or `session-inactive`.
+ */
+export function purgeLeaveCalendarQueriesForTrigger(
+  qc: Pick<QueryClient, 'cancelQueries' | 'removeQueries'>,
+  trigger: LeaveCalendarCachePurgeTrigger,
+): LeaveCalendarCachePurgeTrigger {
+  purgeLeaveCalendarQueries(qc);
+  return trigger;
+}
+
+/**
  * Shared child HR query purge helper used by HrWorkspaceScreen and tests to clear
- * Stage 43 job-pay-change sensitive queries alongside org-scoped HR caches.
+ * Stage 43 job-pay-change and Stage 44 leave-calendar sensitive queries alongside org-scoped HR caches.
  */
 export function clearChildHrQueries(
   qc: Pick<QueryClient, 'cancelQueries' | 'removeQueries'>,
@@ -182,4 +317,6 @@ export function clearChildHrQueries(
 ): void {
   purgeJobPayChangeQueriesForTrigger(qc, trigger);
   qc.removeQueries({ queryKey: hrJobPayChangeScopeKey(serverUrl, orgSlug) });
+  purgeLeaveCalendarQueriesForTrigger(qc, trigger);
+  qc.removeQueries({ queryKey: hrLeaveCalendarScopeKey(serverUrl, orgSlug) });
 }
