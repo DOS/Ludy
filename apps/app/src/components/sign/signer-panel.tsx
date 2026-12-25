@@ -390,7 +390,7 @@ export function SignerPanel({
       setFormError(t('signer.actingDelegate.tooLongError'));
       return;
     }
-    const trimmedMst = mst.trim();
+    const trimmedMst = !useActingDelegate ? mst.trim() : '';
     const mstCheck = trimmedMst ? validateVietnamMst(trimmedMst) : null;
     if (mstCheck && !mstCheck.valid) {
       setFormError(
@@ -1035,7 +1035,7 @@ export function SignerPanel({
 
             <VietnamMstField
               value={mst}
-              disabled={busy || submitting}
+              disabled={busy || submitting || (actingDelegateEnabled && signerRole !== 'cc')}
               onChange={(nextMst) => {
                 setMst(nextMst);
                 setFormError(null);

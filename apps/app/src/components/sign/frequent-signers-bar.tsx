@@ -175,7 +175,7 @@ export function VietnamMstField({
         type="text"
         inputMode="numeric"
         autoComplete="off"
-        maxLength={14}
+        maxLength={24}
         disabled={disabled}
         value={value}
         placeholder={t('signer.mstPlaceholder')}

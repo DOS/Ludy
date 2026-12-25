@@ -220,7 +220,8 @@ export function rankFrequentSigners<T extends FrequentSignerCandidate>(
   candidates: readonly T[],
   limit: number = MAX_FREQUENT_SIGNERS,
 ): T[] {
-  const cappedLimit = Math.max(0, Math.min(Math.floor(limit), MAX_FREQUENT_SIGNERS));
+  const normalizedLimit = Number.isFinite(limit) ? Math.floor(limit) : MAX_FREQUENT_SIGNERS;
+  const cappedLimit = Math.max(0, Math.min(normalizedLimit, MAX_FREQUENT_SIGNERS));
   if (cappedLimit === 0 || candidates.length === 0) return [];
 
   const merged = new Map<
