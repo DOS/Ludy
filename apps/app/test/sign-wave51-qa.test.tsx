@@ -146,7 +146,7 @@ const APP_SRC_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '
 const NOW_MS = Date.parse('2026-12-25T05:00:00.000Z'); // 12:00 ICT on 25/12/2026
 const XSS = '<script>alert(1)</script>';
 const LONG_TITLE = `SuperLongUnbrokenContractTitle2026SuperLongUnbrokenContractTitle2026 ${XSS}`;
-const LONG_EMAIL = 'superlongcounterpartyaccounting2026@enterprise-example.vn';
+const LONG_EMAIL = 'superlongcounterpartyaccounting2026@example.com';
 const SAMPLE_SHA = 'a1b2c3d4e5f60718293a4b5c6d7e8f90123456789abcdef0123456789abcdef0';
 
 // Compute checksum-valid synthetic MSTs dynamically so no literal checksum-valid MST appears in source.
@@ -820,7 +820,7 @@ describe('Wave 52F QA (4): Envelope Counterparty History Drawer (51D, #12917) (#
       id: 'env-cur',
       title: 'Hợp đồng khung 2026 0901234567',
       signers: [
-        { name: 'Nội bộ', email: 'me@myorg.vn', userId: 'u-1', roleLabel: `Bên A (MST ${ORG_MST})` },
+        { name: 'Nội bộ', email: 'me@example.com', userId: 'u-1', roleLabel: `Bên A (MST ${ORG_MST})` },
         {
           name: 'Đối tác ABC',
           email: 'Partner@Example.VN',
@@ -830,7 +830,7 @@ describe('Wave 52F QA (4): Envelope Counterparty History Drawer (51D, #12917) (#
     };
 
     const identity = extractCounterpartyIdentities(current, {
-      orgMemberEmails: ['me@myorg.vn'],
+      orgMemberEmails: ['me@example.com'],
       orgTaxCode: ORG_MST,
     });
     expect(identity.emails).toEqual(['partner@example.vn']);
@@ -901,14 +901,14 @@ describe('Wave 52F QA (4): Envelope Counterparty History Drawer (51D, #12917) (#
         title: 'HĐ Đối tác khác',
         status: 'completed',
         sourceKind: 'standalone',
-        counterpartyEmail: 'someoneelse@other.vn',
+        counterpartyEmail: 'someoneelse@example.com',
         counterpartyMst: OTHER_MST,
       },
     ];
 
     const history = buildCounterpartyHistory(current, candidates, {
       authorizedEnvelopeIds: ['env-cur', 'env-amend', 'env-usd', 'env-pending'],
-      orgMemberEmails: ['me@myorg.vn'],
+      orgMemberEmails: ['me@example.com'],
       orgTaxCode: ORG_MST,
     });
 
@@ -1297,7 +1297,7 @@ describe('Wave 52F QA (7): 100% AI-off deterministic parity across Wave 51A-51D 
           { nowMs: NOW_MS },
         );
         const history = buildCounterpartyHistory(
-          { id: 'c1', signers: [{ email: 'a@b.vn', roleLabel: `MST ${COUNTERPARTY_MST}` }] },
+          { id: 'c1', signers: [{ email: 'a@example.com', roleLabel: `MST ${COUNTERPARTY_MST}` }] },
           [
             {
               id: 'c1',
@@ -1307,7 +1307,7 @@ describe('Wave 52F QA (7): 100% AI-off deterministic parity across Wave 51A-51D 
               completedAt: '2026-12-20T04:00:00.000Z',
               contractValue: '10000000',
               currency: 'VND',
-              counterpartyEmail: 'a@b.vn',
+              counterpartyEmail: 'a@example.com',
             },
           ],
           { authorizedEnvelopeIds: ['c1'], orgTaxCode: ORG_MST },
