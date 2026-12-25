@@ -550,6 +550,29 @@ describe('createHttpBillingAdapter', () => {
     expect(result).toEqual({ kind: 'unavailable', reason: 'timeout' });
   });
 
+  it('caches accepted clock-skewed expiresAt responses for ENTITLEMENT_RETRY_MS instead of hammering upstream', async () => {
+    let nowMs = Date.parse('2026-12-25T10:00:00Z');
+    const fetchMock = vi.fn(async () =>
+      signed200(
+        makePayload(nowMs, { expiresAt: new Date(nowMs - 30_000).toISOString() }),
+        { nowMs },
+      ),
+    );
+    const adapter = createHttpBillingAdapter(makeConfig(), {
+      fetch: fetchMock as unknown as typeof fetch,
+      now: () => nowMs,
+    });
+
+    expect((await adapter.snapshot(ORG_A)).kind).toBe('fresh');
+    nowMs += 2_000;
+    expect((await adapter.snapshot(ORG_A)).kind).toBe('fresh');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    nowMs += ENTITLEMENT_RETRY_MS;
+    expect((await adapter.snapshot(ORG_A)).kind).toBe('fresh');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
   it('failOpenHttpBilling serves cached LKG on outage and falls back to full on cold outage', async () => {
     let nowMs = Date.parse('2026-12-25T10:00:00Z');
     let fail = true;

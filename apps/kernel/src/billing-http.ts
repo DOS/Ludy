@@ -279,14 +279,17 @@ async function readBoundedBody(response: Response, maxBytes: number, signal: Abo
   let onAbortCancel: (() => void) | null = null;
   const abortPromise = new Promise<never>((_, reject) => {
     onAbortCancel = () => {
-      void reader.cancel().catch(() => undefined);
       reject(new BillingHttpError('timeout', 'billing entitlement response timed out'));
+      void reader.cancel().catch(() => undefined);
     };
     signal.addEventListener('abort', onAbortCancel, { once: true });
   });
   try {
     for (;;) {
       const { done, value } = await Promise.race([reader.read(), abortPromise]);
+      if (signal.aborted) {
+        throw new BillingHttpError('timeout', 'billing entitlement response timed out');
+      }
       if (done) break;
       if (!value) continue;
       total += value.byteLength;
@@ -295,6 +298,9 @@ async function readBoundedBody(response: Response, maxBytes: number, signal: Abo
         throw new BillingHttpError('too_large', `billing response exceeds ${maxBytes} bytes`);
       }
       chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
+    }
+    if (signal.aborted) {
+      throw new BillingHttpError('timeout', 'billing entitlement response timed out');
     }
   } catch (error) {
     if (error instanceof BillingHttpError) throw error;
@@ -600,7 +606,10 @@ export function createHttpBillingAdapter(config: BillingHttpConfig, deps: Billin
 
     const etag = response.headers.get('etag')?.trim() || null;
     const ttlMs = rolloverNormalizedForMonth !== null ? ENTITLEMENT_RETRY_MS : ENTITLEMENT_TTL_MS;
-    const freshUntilMs = Math.max(responseNowMs, Math.min(responseNowMs + ttlMs, expiresAtMs));
+    const freshUntilMs =
+      expiresAtMs <= responseNowMs
+        ? responseNowMs + ENTITLEMENT_RETRY_MS
+        : Math.max(responseNowMs, Math.min(responseNowMs + ttlMs, expiresAtMs));
     return {
       snapshot,
       etag,
