@@ -275,6 +275,24 @@
       "outputSchemaSha256": "02dea26db233d8c964cba6f73e0233b6d0f5b7fc055c5ed97caf2f6b4ef1c141"
     },
     {
+      "name": "ludy_crm_order_return_claims",
+      "module": "crm",
+      "writeScope": null,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "bucket",
+        "limit"
+      ],
+      "required": [],
+      "inputSchemaSha256": "5a0b29737d862b9f422cf297f5200fd7127b2032313beae364f70bae6458705a",
+      "outputSchemaSha256": "2aca68a1b2334dd10382d014712d03ee5fa68147fca0e3845f299f7a3c7fefd7"
+    },
+    {
       "name": "ludy_crm_referral_status",
       "module": "crm",
       "writeScope": null,
@@ -2204,6 +2222,24 @@
       "outputSchemaSha256": "02dea26db233d8c964cba6f73e0233b6d0f5b7fc055c5ed97caf2f6b4ef1c141"
     },
     {
+      "name": "ludy_crm_order_return_claims",
+      "module": "crm",
+      "writeScope": null,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "bucket",
+        "limit"
+      ],
+      "required": [],
+      "inputSchemaSha256": "5a0b29737d862b9f422cf297f5200fd7127b2032313beae364f70bae6458705a",
+      "outputSchemaSha256": "2aca68a1b2334dd10382d014712d03ee5fa68147fca0e3845f299f7a3c7fefd7"
+    },
+    {
       "name": "ludy_crm_referral_status",
       "module": "crm",
       "writeScope": null,
@@ -3676,7 +3712,7 @@
       "required": [
         "lines"
       ],
-      "inputSchemaSha256": "46e9650c0602efd1ed1be3d4d0d75caac2f54dab8f4c20a1b16c32eed85c5fc5",
+      "inputSchemaSha256": "14bec52c418a1c2084fc8e014d8ae367fffe1a43fc645f0e595176942e2385a7",
       "outputSchemaSha256": "98f21e47bda6c89e0a79072942da0f8b531c75e5f1e790186fb8720ba06135f2"
     },
     {
@@ -3849,7 +3885,7 @@
         "lines",
         "messageId"
       ],
-      "inputSchemaSha256": "93e1d87cfe62a1b9aa690e534fb44731a64e0f2ee878ad7770023f0b3529f790",
+      "inputSchemaSha256": "3101f1463090c40051bab1799b9655472753c776f3b9d9eec5c3955acdce8e7b",
       "outputSchemaSha256": "6a2710beeaa48f59a51090fd0cef183c79a1cdfb81024d63db444a755920ade3"
     },
     {
@@ -4571,6 +4607,24 @@
       "outputSchemaSha256": "02dea26db233d8c964cba6f73e0233b6d0f5b7fc055c5ed97caf2f6b4ef1c141"
     },
     {
+      "name": "ludy_crm_order_return_claims",
+      "module": "crm",
+      "writeScope": null,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "bucket",
+        "limit"
+      ],
+      "required": [],
+      "inputSchemaSha256": "5a0b29737d862b9f422cf297f5200fd7127b2032313beae364f70bae6458705a",
+      "outputSchemaSha256": "2aca68a1b2334dd10382d014712d03ee5fa68147fca0e3845f299f7a3c7fefd7"
+    },
+    {
       "name": "ludy_crm_referral_status",
       "module": "crm",
       "writeScope": null,
@@ -4987,6 +5041,24 @@
       ],
       "inputSchemaSha256": "6be435380595511d60a75cd9b8c5c927cd393ed9ec35bd5d4f696f3e39019c47",
       "outputSchemaSha256": "02dea26db233d8c964cba6f73e0233b6d0f5b7fc055c5ed97caf2f6b4ef1c141"
+    },
+    {
+      "name": "ludy_crm_order_return_claims",
+      "module": "crm",
+      "writeScope": null,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "bucket",
+        "limit"
+      ],
+      "required": [],
+      "inputSchemaSha256": "5a0b29737d862b9f422cf297f5200fd7127b2032313beae364f70bae6458705a",
+      "outputSchemaSha256": "2aca68a1b2334dd10382d014712d03ee5fa68147fca0e3845f299f7a3c7fefd7"
     },
     {
       "name": "ludy_crm_referral_status",

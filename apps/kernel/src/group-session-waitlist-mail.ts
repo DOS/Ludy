@@ -34,17 +34,21 @@ export const groupSessionWaitlistOfferMailTemplate: MailTemplate = {
     if (!input.subject) return null;
     const data = zGroupSessionWaitlistOfferMailPayload.parse(input.payload);
     const brand = input.brand ?? 'Ludy';
+    const replyTo = input.conversationAddress ?? null;
     const footer =
       data.locale === 'en'
-        ? `Sent via ${brand} on behalf of ${data.orgName}. Reply to this email to confirm your spot.`
-        : `Thư này được gửi qua ${brand} thay mặt ${data.orgName}. Anh/chị có thể trả lời trực tiếp email này để xác nhận giữ chỗ.`;
+        ? replyTo
+          ? `Sent via ${brand} on behalf of ${data.orgName}. Reply to this email to confirm your spot.`
+          : `Sent via ${brand} on behalf of ${data.orgName}. Please contact ${data.orgName} to confirm your spot.`
+        : replyTo
+          ? `Thư này được gửi qua ${brand} thay mặt ${data.orgName}. Anh/chị có thể trả lời trực tiếp email này để xác nhận giữ chỗ.`
+          : `Thư này được gửi qua ${brand} thay mặt ${data.orgName}. Anh/chị vui lòng liên hệ trực tiếp ${data.orgName} để xác nhận giữ chỗ.`;
     const text = [data.body, '', footer].join('\n');
     const html = `<!doctype html>
 <html lang="${data.locale}"><body style="font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.5;color:#1f2328">
 ${paragraphs(data.body)}
 <p style="font-size:13px;color:#57606a">${escapeHtml(footer)}</p>
 </body></html>`;
-    const replyTo = input.conversationAddress ?? null;
     return {
       subject: input.subject,
       text,

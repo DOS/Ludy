@@ -1103,7 +1103,7 @@ export function GroupSessionsTab({
     [eventTypes],
   );
 
-  const list = useQuery(orpc.crm.groupSessions.list.queryOptions({ input: { period } }));
+  const list = useQuery(orpc.crm.groupSessions.list.queryOptions({ input: { period, limit: 100 } }));
   const sessions = list.data?.sessions ?? [];
 
   return (

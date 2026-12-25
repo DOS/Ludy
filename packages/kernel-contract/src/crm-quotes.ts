@@ -3,6 +3,7 @@
 // quantity is a decimal string, never a number; the totals are computed by the command from the lines (the rule of @ludy/l10n-vn, the one an e-invoice draft
 // uses), never taken from the caller.
 import { z } from 'zod';
+import { zWarrantyMonthsOptional } from './crm-order-returns.ts';
 import { zResolvedPartyPriceListInfo, zSuggestedBundle } from './crm-price-lists.ts';
 import type { PublicPaymentCollectionView } from './payment-collection.ts';
 import { zBaseCurrency, zId, zLocalizationPack, type LocalizationPack } from './schemas.ts';
@@ -90,6 +91,8 @@ export const zQuoteLineInput = z
       // Optional add-on line the customer may toggle on the public quote page (#9750). Mandatory lines are always selected.
       optional: z.boolean().optional(),
       selected: z.boolean().optional(),
+      // Optional warranty period in months (1..120, default null; #12631).
+      warrantyMonths: zWarrantyMonthsOptional,
     }),
     z.strictObject({ kind: z.literal('text'), description: z.string().trim().min(1).max(QUOTE_DESCRIPTION_MAX) }),
   ])
@@ -162,6 +165,7 @@ export const zQuoteLine = z.strictObject({
   stockItemId: z.string().nullable(),
   optional: z.boolean().optional(),
   selected: z.boolean().optional(),
+  warrantyMonths: z.number().int().min(1).max(120).nullable().optional(),
 });
 export type QuoteLine = z.infer<typeof zQuoteLine>;
 

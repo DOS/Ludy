@@ -245,6 +245,9 @@ const REACHABLE = [
   // Group classes, workshops, and waitlist reads (#12628, Wave H2, graduated from Step 0 #12646): zero-PII group session capacity/waitlist MCP read (`crm.mcp.group_sessions`) and zero-PII cancellation waitlist-opening wake read (`crm.wake.group_sessions`), strictly gated to owner/admin company grants holding `ludy.read`. Pinned in test/invariant/crm-group-sessions.db.test.ts.
   'crm.mcp.group_sessions:ludy.read',
   'crm.wake.group_sessions:ludy.read',
+  // Sales order returns, exchanges, and warranty claims reads (#12631, Wave H5, graduated from Step 0 #12635): zero-PII claims + SKU defect spike read (`crm.mcp.order_return_claims`) and zero-PII claim-received wake read (`crm.wake.order_return_claims`), strictly gated to owner/admin company grants holding `ludy.read`. Pinned in test/invariant/crm-order-returns-warranty.db.test.ts.
+  'crm.mcp.order_return_claims:ludy.read',
+  'crm.wake.order_return_claims:ludy.read',
 ];
 // The cross-app signals (Vy V4 and V5, #2967 and #2969) may join the set, each one when its line has reviewed what it returns: the kernel rules and the line reads they
 // call (a query run inside a query keeps the caller's identity, so a rule over MCP needs every read it calls to declare the scope as well). They are optional here so each can land
@@ -333,9 +336,8 @@ const CRM_READS: readonly string[] = [
   // #9552 (Step 0): partner pitch deck company dossier summary read (identifiers, deck claim topics, unverified gaps, tainted: true; zero personal PII) gated to company grants holding `ludy.engage.write`.
   'crm.mcp.dossier_get:ludy.read',
   // #12507 (Wave G3, graduated from Step 0 #12529): crm.mcp.referral_status and crm.wake.referral_rewards moved to REACHABLE.
-  // #12631 (Wave H5, Step 0): zero-PII order returns/warranty claims + SKU return spike MCP read (`crm.mcp.order_return_claims`) and zero-PII claim-received wake read (`crm.wake.order_return_claims`) gated strictly to owner/admin company grants holding `ludy.read`.
-  'crm.mcp.order_return_claims:ludy.read',
-  'crm.wake.order_return_claims:ludy.read',
+  // #12628 (Wave H2, graduated from Step 0 #12646): crm.mcp.group_sessions and crm.wake.group_sessions moved to REACHABLE.
+  // #12631 (Wave H5, graduated from Step 0 #12635): crm.mcp.order_return_claims and crm.wake.order_return_claims moved to REACHABLE.
   // #12627 (Wave H1, Step 0): zero-PII order payment milestone schedule read (`crm.mcp.order_milestones`) and due/overdue milestone wake read (`crm.wake.order_milestones`), owner/admin company grants only.
   'crm.mcp.order_milestones:ludy.read',
   'crm.wake.order_milestones:ludy.read',

@@ -213,6 +213,8 @@ export const AI_FEATURES = {
   'crm.customer_portal_suggest': 'crm',
   // Dy's grounded R2 apology & recovery reply draft for low 1-3 star CSAT feedback (#12508, Wave G4): fenced untrusted comment, forbids inventing refunds/discounts/links, deterministic VI/EN AI-off fallback, human approves before sending.
   'crm.csat_recovery': 'crm',
+  // Dy's grounded R2 empathetic reply draft for sales order return/exchange/warranty claims (#12631, Wave H5): fenced untrusted reason/evidenceNote, forbids unauthorized refund/voucher promises or links, deterministic VI/EN AI-off fallback, human approves before sending.
+  'crm.order_return_triage': 'crm',
   // The sales coworker's lead-in and closing of a follow-up message about a quiet deal or an unanswered quote (#3101): told none of the facts (the name, the quote, the total, the link and the days are
   // composed by code), and its words are refused when they hold a figure, a link or a name; a person reads, edits and sends the message.
   'crm.followup_draft': 'crm',

@@ -162,6 +162,7 @@ export async function loadCompactLoyaltyByPartyIds(
         AND COALESCE(p.duplicate_of, p.id) = ANY(${uniqueIds}::uuid[])
         AND so.status = 'confirmed'
         AND so.cancelled_at IS NULL
+        AND so.total > 0
         AND so.currency = ${config.currency}
       GROUP BY COALESCE(p.duplicate_of, p.id)
     )
@@ -651,6 +652,7 @@ export async function recomputePartyLoyaltyInTrx(
         AND COALESCE(p.duplicate_of, p.id) = ${canonicalId}::uuid
         AND so.status = 'confirmed'
         AND so.cancelled_at IS NULL
+        AND so.total > 0
         AND so.currency = ${currency}
     `.execute(ctx.trx),
     ctx.trx
@@ -949,6 +951,7 @@ export async function recomputeOrgLoyaltyInTrx(
         WHERE so.org_id = ${ctx.orgId}::uuid
           AND so.status = 'confirmed'
           AND so.cancelled_at IS NULL
+          AND so.total > 0
           AND so.currency = ${currency}
         GROUP BY COALESCE(p.duplicate_of, p.id)
       ),
@@ -1181,6 +1184,7 @@ async function loadPartyLoyaltySummary(ctx: DbReader, partyId: string): Promise<
       AND COALESCE(p.duplicate_of, p.id) = ${canonicalId}::uuid
       AND so.status = 'confirmed'
       AND so.cancelled_at IS NULL
+      AND so.total > 0
       AND so.currency = ${config.currency}
   `.execute(ctx.trx);
 
@@ -1536,6 +1540,7 @@ export const crmSegmentLoyaltyParties = defineQuery({
         WHERE so.org_id = ${ctx.orgId}::uuid
           AND so.status = 'confirmed'
           AND so.cancelled_at IS NULL
+          AND so.total > 0
           AND so.currency = ${config.currency}
         GROUP BY COALESCE(op.duplicate_of, op.id)
       )
@@ -1709,6 +1714,7 @@ export const crmWakeLoyalty = defineQuery({
           WHERE so.org_id = ${ctx.orgId}::uuid
             AND so.status = 'confirmed'
             AND so.cancelled_at IS NULL
+            AND so.total > 0
             AND so.currency = ${config.currency}
           GROUP BY mp.canonical_id
         )
@@ -1911,6 +1917,7 @@ export const loyaltySuggestCampaignSource = defineQuery({
         WHERE so.org_id = ${ctx.orgId}::uuid
           AND so.status = 'confirmed'
           AND so.cancelled_at IS NULL
+          AND so.total > 0
           AND so.currency = ${config.currency}
         GROUP BY COALESCE(op.duplicate_of, op.id)
       )

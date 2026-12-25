@@ -346,6 +346,8 @@ suite('the company of a person and the accounting (#2438)', () => {
       'ludy_crm.customer_feedback.party_id',
       // Group class and workshop registrations (#12628, Wave H2) optionally attach to a canonical customer party (ON DELETE SET NULL) without reading party.kind in SQL.
       'ludy_crm.group_session_registration.party_id',
+      // Sales order return, exchange, and warranty claim rows (#12631, Wave H5) reference the canonical customer party (ON DELETE CASCADE) without reading party.kind in SQL.
+      'ludy_crm.order_return_claim.party_id',
     ];
     const { rows } = await admin((c) =>
       c.query<{ ref: string }>(

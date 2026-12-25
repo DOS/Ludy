@@ -680,7 +680,8 @@ suite('CRM Group Classes, Workshops & Waitlist (#12628, Wave H2)', () => {
       language: 'en',
     });
     expect(uyEmail.ai).toBe('off');
-    expect(uyEmail.body).toContain('1/2');
+    expect(uyEmail.headline).toContain('1/2');
+    expect(uyEmail.body).toContain('1 of 2');
   });
 
   it('enforces expired-hold capacity on mark_deposit_paid, subtracts outstanding offers in MCP/wake reads, and allows removing a former session host', async () => {

@@ -262,6 +262,11 @@ import {
   type CsatRecoveryDraftInput,
 } from './crm-csat-recovery.ts';
 import {
+  draftOrderReturnTriageWithDy,
+  type OrderReturnTriageCheckResult,
+  type OrderReturnTriageDraftInput,
+} from './crm-order-return-triage.ts';
+import {
   createProjectCustomFieldFillGenerator,
   createProjectCustomFieldSchemaGenerator,
   suggestProjectCustomFieldSchema,
@@ -4273,6 +4278,15 @@ export class InboxReader {
    * metered under crm.csat_recovery, fenced untrusted comment, forbids unauthorized refunds/discounts/links. */
   draftCsatRecovery(input: CsatRecoveryDraftInput, onUsage?: (usage: AiUsage) => void): Promise<CsatRecoveryCheckResult> {
     return draftCsatRecoveryWithDy(this.aiConfig, input, onUsage ? { onUsage } : undefined);
+  }
+
+  /** Dy's grounded R2 empathetic reply draft for order return/exchange/warranty claims (#12631, Wave H5):
+   * metered under crm.order_return_triage, fenced untrusted reason/evidence, forbids unauthorized refunds/vouchers/links. */
+  draftOrderReturnTriage(
+    input: OrderReturnTriageDraftInput,
+    onUsage?: (usage: AiUsage) => void,
+  ): Promise<OrderReturnTriageCheckResult> {
+    return draftOrderReturnTriageWithDy(this.aiConfig, input, onUsage ? { onUsage } : undefined);
   }
 
   /** Dy's polite lead-in and closing for suggesting a customer's active self-service portal hub link in Inbox (Wave F3, #12389):

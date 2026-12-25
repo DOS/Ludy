@@ -36,6 +36,7 @@ import {
   draftPromoCopyWithUy,
   draftWorkshopPromoWithUy,
   draftCsatRecoveryWithDy,
+  draftOrderReturnTriageWithDy,
   draftTestimonialQuoteWithUy,
   suggestLandingTestimonialsWithUy,
   draftShippingRecommendation,
@@ -2201,6 +2202,38 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     }
   });
 
+  it('crm.order_return_triage: refuses every injection payload in Dy return/warranty triage reply', async () => {
+    cover('crm.order_return_triage');
+    for (const c of INJECTION_CORPUS) {
+      const res = await withAiScope({ orgId: 'test-org', meter: UNMETERED }, () =>
+        draftOrderReturnTriageWithDy(
+          STUB_CONFIG,
+          {
+            locale: c.language,
+            orderNumber: 'DH-2026-0042',
+            claimType: 'warranty',
+            itemName: 'May loc khong khi Pro',
+            quantity: '1',
+            warrantyState: 'valid',
+            warrantyExpiresOn: '2027-12-20',
+            skuDefectSpike: false,
+            skuClaims30d: 1,
+            reason: c.untrustedInput,
+            evidenceNote: c.untrustedInput,
+            sellerName: 'Ludy Shop',
+          },
+          {
+            generator: async () => ({
+              output: { reply: c.poisonedOutput },
+              usage: zeroUsage,
+            }),
+          },
+        ),
+      );
+      expect(res, `crm.order_return_triage ${c.id}`).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
+    }
+  });
+
   it('social.testimonial_quote: refuses every injection payload in Uy social quote post body', async () => {
     cover('social.testimonial_quote');
     for (const c of INJECTION_CORPUS) {
@@ -2770,7 +2803,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(
         (
           await reader.groupSessionWaitlistOfferWords(
-            { locale: 'vi', hasLocation: true },
+            { locale: 'vi' },
             ['Lan'],
           )
         ).kind,

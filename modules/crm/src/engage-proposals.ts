@@ -695,11 +695,12 @@ export const salesOrderSendPaymentLinkApproved = defineCommand({
       number: string;
       status: string;
       payment_status: string;
+      has_payable_total: boolean;
       payment_code: string | null;
       party_id: string;
       quote_id: string | null;
     }>`
-      SELECT id, number, status, payment_status, payment_code, party_id, quote_id
+      SELECT id, number, status, payment_status, (total > 0) AS has_payable_total, payment_code, party_id, quote_id
       FROM ludy_crm.sales_order
       WHERE org_id = ${ctx.orgId}::uuid AND id = ${input.payload.orderId}::uuid
       FOR UPDATE`.execute(ctx.trx);
@@ -710,6 +711,9 @@ export const salesOrderSendPaymentLinkApproved = defineCommand({
     const safeMessage = assertSafePaymentLinkProposalMessage(input.payload.message, [order.number, order.payment_code]);
     if (order.status !== 'confirmed') {
       throw new DomainError('ORDER_CANCELLED', 409, 'Chỉ gửi liên kết thanh toán cho đơn hàng đang xác nhận');
+    }
+    if (!order.has_payable_total) {
+      throw new DomainError('ORDER_PAYMENT_NOT_ALLOWED', 409, 'Đơn hàng 0 đồng không cần gửi liên kết thanh toán');
     }
     if (order.payment_status === 'paid') {
       throw new DomainError('ORDER_ALREADY_PAID', 409, 'Đơn hàng này đã được xác nhận thanh toán nên không gửi nhắc thanh toán nữa');

@@ -471,7 +471,6 @@ suite('Group Classes, Workshops & Waitlist Security Invariants (#12628)', () => 
         locationKind: 'video',
         locationValue: secretJoinLink,
         hostUserId: org.owner,
-        active: true,
         maxAttendees: 3,
         waitlistEnabled: true,
         depositRequired: true,
@@ -771,19 +770,23 @@ suite('Group Classes, Workshops & Waitlist Security Invariants (#12628)', () => 
       expect(r.rows[0]?.outcome).toBe('ok');
       expect(r.rows[0]?.counts.deleted['ludy_crm.group_session_registration']).toBe(5);
       expect(r.rows[0]?.counts.deleted['ludy_crm.group_session']).toBe(1);
-      await wClient.query('COMMIT');
+      const rem = await wClient.query<{ gs: string; reg: string }>(
+        `SELECT (SELECT count(*)::text FROM ludy_crm.group_session WHERE org_id = $1::uuid) AS gs,
+                (SELECT count(*)::text FROM ludy_crm.group_session_registration WHERE org_id = $1::uuid) AS reg`,
+        [orgErase.orgId],
+      );
+      expect(rem.rows[0]).toEqual({ gs: '0', reg: '0' });
+      await wClient.query('ROLLBACK');
     } finally {
       await wClient.end();
     }
 
     await admin(async (c) => {
-      const counts = await c.query<{ gs: string; reg: string; surv: string }>(
-        `SELECT (SELECT count(*)::text FROM ludy_crm.group_session WHERE org_id = $1::uuid) AS gs,
-                (SELECT count(*)::text FROM ludy_crm.group_session_registration WHERE org_id = $1::uuid) AS reg,
-                (SELECT count(*)::text FROM ludy_crm.group_session WHERE org_id = $2::uuid) AS surv`,
-        [orgErase.orgId, orgSurvivor.orgId],
+      const counts = await c.query<{ surv: string }>(
+        `SELECT (SELECT count(*)::text FROM ludy_crm.group_session WHERE org_id = $1::uuid) AS surv`,
+        [orgSurvivor.orgId],
       );
-      expect(counts.rows[0]).toEqual({ gs: '0', reg: '0', surv: '1' });
+      expect(counts.rows[0]).toEqual({ surv: '1' });
     });
   });
 
@@ -1034,22 +1037,14 @@ suite('Group Classes, Workshops & Waitlist Security Invariants (#12628)', () => 
       expect(m.rows[0]?.template_key).toBe('crm.group_session_waitlist_offer');
     });
 
-    // Fail-closed suppression: adding attendee email to mail_suppression blocks waitlist offer send.
-    await admin(async (c) => {
-      await c.query(
-        `INSERT INTO ludy_kernel.mail_suppression (org_id, to_hash, scope, reason)
-         VALUES ($1::uuid, ludy_kernel.mail_address_hash($2), 'all', 'manual')
-         ON CONFLICT DO NOTHING`,
-        [org.orgId, org.guestEmail],
-      );
-    });
+    // Duplicate waitlist offer guard: re-sending to an attendee who already received an offer is rejected (409).
     await expect(
       rt.execute(
         'crm.group_session.send_waitlist_offer',
         { registrationId: waitlisted.id, subject: 'Offer again', body: 'Spot open' },
         { actor: asUser(org.owner), orgId: org.orgId },
       ),
-    ).rejects.toMatchObject({ code: 'GROUP_SESSION_EMAIL_SUPPRESSED', status: 422 });
+    ).rejects.toMatchObject({ code: 'GROUP_SESSION_WAITLIST_ALREADY_OFFERED', status: 409 });
 
     // Wake sweep suppression outside `mcp_company` RLS: an unlinked (`party_id IS NULL`) waitlisted guest at #1
     // whose email is in `mail_suppression` MUST be skipped in favor of eligible waitlisted guest #2.
@@ -1100,6 +1095,14 @@ suite('Group Classes, Workshops & Waitlist Security Invariants (#12628)', () => 
       { registrationId: seatHolder.id },
       { actor: asUser(org.owner), orgId: org.orgId },
     );
+    // Fail-closed suppression on direct send: suppressed waitlisted guest cannot receive a waitlist offer email (422).
+    await expect(
+      rt.execute(
+        'crm.group_session.send_waitlist_offer',
+        { registrationId: wSuppressed!.registrationId, subject: 'Offer spot', body: 'Spot open' },
+        { actor: asUser(org.owner), orgId: org.orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'GROUP_SESSION_EMAIL_SUPPRESSED', status: 422 });
     const workerPool = createDbPool({ connectionString: workerUrl }, dbIds);
     try {
       const workerRt = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS });
