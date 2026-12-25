@@ -7,7 +7,8 @@ import { useTranslations } from 'use-intl';
 import {
   HR_TIMESHEET_CONFIRMATION_STATUSES,
   HR_TIMESHEET_NOTE_MAX,
-  vietnamMonth,
+  localMonthInTimeZone,
+  resolveOrgTimezone,
   type HrTimesheetConfirmationStatus,
   type HrTimesheetConfirmationView,
   type HrTimesheetPeriodPublishResult,
@@ -32,35 +33,142 @@ import { getCurrentOrg } from '../lib/http-fetch.ts';
 import { toast } from '../lib/toast.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 
-const VN_OFFSET_MS = 7 * 3_600_000;
+const DEFAULT_VN_TIMEZONE = 'Asia/Ho_Chi_Minh';
 const PHONE_INPUT_TARGET = 'max-md:min-h-11';
 const PHONE_SELECT_TARGET = 'max-md:min-h-11 [&_select]:max-md:min-h-11';
+const ONCE = { staleTime: Infinity, refetchOnWindowFocus: false, refetchOnReconnect: false } as const;
 
-export function defaultDeadlineVnLocal(nowMs: number = Date.now()): string {
-  const targetMs = nowMs + 48 * 3_600_000 + VN_OFFSET_MS;
-  return new Date(targetMs).toISOString().slice(0, 16);
+function resolveSafeTimeZone(timeZone: string | null | undefined): string {
+  const candidate = (timeZone ?? '').trim();
+  if (!candidate) return DEFAULT_VN_TIMEZONE;
+  try {
+    new Intl.DateTimeFormat('en-CA', { timeZone: candidate });
+    return candidate;
+  } catch {
+    return 'UTC';
+  }
 }
 
-export function vnLocalDateTimeToIso(raw: string): string | null {
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  const hasSeconds = (trimmed.match(/:/g) ?? []).length === 2;
-  const parsed = Date.parse(`${trimmed}${hasSeconds ? '' : ':00'}+07:00`);
-  if (!Number.isFinite(parsed)) return null;
-  return new Date(parsed).toISOString();
-}
-
-export function isoToVnLocalDateTime(iso: string | null | undefined): string {
+/** Formats an ISO timestamp as `YYYY-MM-DDTHH:mm` in the given IANA timezone (DST-safe, zero hardcoded offset). */
+export function isoToLocalDateTimeInTimeZone(
+  iso: string | null | undefined,
+  timeZone: string = DEFAULT_VN_TIMEZONE,
+): string {
   if (!iso) return '';
   const parsed = Date.parse(iso);
   if (!Number.isFinite(parsed)) return '';
-  return new Date(parsed + VN_OFFSET_MS).toISOString().slice(0, 16);
+  const tz = resolveSafeTimeZone(timeZone);
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: tz,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(new Date(parsed));
+  const get = (type: Intl.DateTimeFormatPartTypes) => parts.find((p) => p.type === type)?.value ?? '';
+  const year = get('year');
+  const month = get('month');
+  const day = get('day');
+  const rawHour = get('hour');
+  const hour = rawHour === '24' ? '00' : rawHour;
+  const minute = get('minute');
+  if (!year || !month || !day || !hour || !minute) return '';
+  return `${year}-${month}-${day}T${hour}:${minute}`;
+}
+
+/** Default sign-off deadline (+48h from `nowMs`) formatted as `YYYY-MM-DDTHH:mm` in the given IANA timezone. */
+export function defaultDeadlineLocalInTimeZone(
+  nowMs: number = Date.now(),
+  timeZone: string = DEFAULT_VN_TIMEZONE,
+): string {
+  return isoToLocalDateTimeInTimeZone(new Date(nowMs + 48 * 3_600_000).toISOString(), timeZone);
+}
+
+/**
+ * Converts a `YYYY-MM-DDTHH:mm[:ss]` local datetime in an IANA timezone to a UTC ISO string
+ * using iterative `Intl.DateTimeFormat` refinement (DST-safe, zero hardcoded UTC offsets).
+ */
+export function localDateTimeInTimeZoneToIso(
+  raw: string,
+  timeZone: string = DEFAULT_VN_TIMEZONE,
+): string | null {
+  const trimmed = raw.trim();
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(trimmed);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = match[6] ? Number(match[6]) : 0;
+  if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) {
+    return null;
+  }
+  const desiredUtcWallMs = Date.UTC(year, month - 1, day, hour, minute, second);
+  const check = new Date(desiredUtcWallMs);
+  if (
+    check.getUTCFullYear() !== year ||
+    check.getUTCMonth() !== month - 1 ||
+    check.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  const tz = resolveSafeTimeZone(timeZone);
+  const formatter = new Intl.DateTimeFormat('en-CA', {
+    timeZone: tz,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hourCycle: 'h23',
+  });
+  const wallMsAt = (epochMs: number): number => {
+    const parts = formatter.formatToParts(new Date(epochMs));
+    const num = (type: Intl.DateTimeFormatPartTypes) =>
+      Number(parts.find((p) => p.type === type)?.value ?? '0');
+    const h = num('hour');
+    return Date.UTC(num('year'), num('month') - 1, num('day'), h === 24 ? 0 : h, num('minute'), num('second'));
+  };
+  let guessMs = desiredUtcWallMs;
+  for (let i = 0; i < 3; i += 1) {
+    const observedWallMs = wallMsAt(guessMs);
+    const diff = desiredUtcWallMs - observedWallMs;
+    if (diff === 0) break;
+    guessMs += diff;
+  }
+  return Number.isFinite(guessMs) ? new Date(guessMs).toISOString() : null;
+}
+
+export function defaultDeadlineVnLocal(
+  nowMs: number = Date.now(),
+  timeZone: string = DEFAULT_VN_TIMEZONE,
+): string {
+  return defaultDeadlineLocalInTimeZone(nowMs, timeZone);
+}
+
+export function vnLocalDateTimeToIso(
+  raw: string,
+  timeZone: string = DEFAULT_VN_TIMEZONE,
+): string | null {
+  return localDateTimeInTimeZoneToIso(raw, timeZone);
+}
+
+export function isoToVnLocalDateTime(
+  iso: string | null | undefined,
+  timeZone: string = DEFAULT_VN_TIMEZONE,
+): string {
+  return isoToLocalDateTimeInTimeZone(iso, timeZone);
 }
 
 export function resolvePublishDeadlinePayload(args: {
   isExistingPeriod: boolean;
   deadlineDirty: boolean;
   deadlineLocal: string;
+  timeZone?: string | undefined;
 }): { deadlineAt?: string | null } {
   if (args.isExistingPeriod && !args.deadlineDirty) {
     return {};
@@ -69,7 +177,7 @@ export function resolvePublishDeadlinePayload(args: {
   if (!trimmed) {
     return { deadlineAt: null };
   }
-  return { deadlineAt: vnLocalDateTimeToIso(trimmed) };
+  return { deadlineAt: localDateTimeInTimeZoneToIso(trimmed, args.timeZone ?? DEFAULT_VN_TIMEZONE) };
 }
 
 export function resolveForceLockPromptPeriodId(args: {
@@ -136,18 +244,29 @@ export function HrTimesheetFreezePanel({
   legalEntityId,
   month: controlledMonth,
   isAdmin,
+  orgTimezone: orgTimezoneProp,
   onMonthChange,
 }: {
   legalEntityId?: string | undefined;
   month?: string | undefined;
   isAdmin: boolean;
+  orgTimezone?: string | undefined;
   onMonthChange?: ((nextMonth: string) => void) | undefined;
 }) {
   const t = useTranslations('hrAttendance.timesheetFreeze');
   const ta = useTranslations('hrAttendance');
   const f = useFormat();
 
-  const [localMonth, setLocalMonth] = useState(() => controlledMonth ?? vietnamMonth(new Date()));
+  const orgDetailQ = useQuery({
+    ...orpc.org.get.queryOptions(),
+    enabled: orgTimezoneProp === undefined,
+    ...ONCE,
+  });
+  const activeTimeZone = resolveSafeTimeZone(
+    orgTimezoneProp ?? (orgDetailQ.data !== undefined ? resolveOrgTimezone(orgDetailQ.data) : DEFAULT_VN_TIMEZONE),
+  );
+
+  const [localMonth, setLocalMonth] = useState(() => controlledMonth ?? localMonthInTimeZone(new Date(), activeTimeZone));
   const month = controlledMonth ?? localMonth;
   const setMonth = (next: string) => {
     setLocalMonth(next);
@@ -183,7 +302,9 @@ export function HrTimesheetFreezePanel({
   const resolveSeqRef = useRef(0);
 
   const [deadlineLocal, setDeadlineLocal] = useState(() =>
-    period ? isoToVnLocalDateTime(period.deadlineAt) : defaultDeadlineVnLocal(),
+    period
+      ? isoToLocalDateTimeInTimeZone(period.deadlineAt, activeTimeZone)
+      : defaultDeadlineLocalInTimeZone(Date.now(), activeTimeZone),
   );
   const [deadlineDirty, setDeadlineDirty] = useState(false);
   const [notifyEmployees, setNotifyEmployees] = useState(true);
@@ -218,8 +339,21 @@ export function HrTimesheetFreezePanel({
 
   useEffect(() => {
     if (periodQ.isPending || deadlineDirty) return;
-    setDeadlineLocal(period ? isoToVnLocalDateTime(period.deadlineAt) : defaultDeadlineVnLocal());
-  }, [month, legalEntityId, period?.id, period?.updatedAt, period?.deadlineAt, periodQ.isPending, deadlineDirty]);
+    setDeadlineLocal(
+      period
+        ? isoToLocalDateTimeInTimeZone(period.deadlineAt, activeTimeZone)
+        : defaultDeadlineLocalInTimeZone(Date.now(), activeTimeZone),
+    );
+  }, [
+    month,
+    legalEntityId,
+    activeTimeZone,
+    period?.id,
+    period?.updatedAt,
+    period?.deadlineAt,
+    periodQ.isPending,
+    deadlineDirty,
+  ]);
 
   useEffect(() => {
     if (forceLockPeriodId && forceLockPeriodId !== (period?.id ?? null)) {
@@ -232,6 +366,7 @@ export function HrTimesheetFreezePanel({
     Promise.all([
       queryClient.invalidateQueries({ queryKey: orpc.hr.timesheetPeriod.key() }),
       queryClient.invalidateQueries({ queryKey: orpc.hr.self.timesheet.key() }),
+      queryClient.invalidateQueries({ queryKey: orpc.hr.attendance.exceptionWorkbench.key() }),
     ]);
 
   const publishMut = useMutation({
@@ -254,7 +389,7 @@ export function HrTimesheetFreezePanel({
         setPublishResult(res);
         setForceLockPeriodId(null);
         setDeadlineDirty(false);
-        setDeadlineLocal(isoToVnLocalDateTime(res.period.deadlineAt));
+        setDeadlineLocal(isoToLocalDateTimeInTimeZone(res.period.deadlineAt, activeTimeZone));
       }
       toast(t('toastPublished', { month: vars.month }), 'success');
       await invalidateTimesheet();
@@ -478,8 +613,12 @@ export function HrTimesheetFreezePanel({
                       setDeadlineLocal(e.target.value);
                     }}
                     className={`w-56 ${PHONE_INPUT_TARGET}`}
+                    data-timezone={activeTimeZone}
                     data-testid="hr-timesheet-deadline"
                   />
+                  <p className="text-xs text-muted-foreground" data-testid="hr-timesheet-deadline-tz">
+                    {t('deadlineTimezoneHint', { timeZone: activeTimeZone })}
+                  </p>
                 </div>
                 <label className="inline-flex min-h-11 cursor-pointer items-center gap-2 text-sm">
                   <Checkbox
@@ -501,6 +640,7 @@ export function HrTimesheetFreezePanel({
                         isExistingPeriod: period !== null,
                         deadlineDirty,
                         deadlineLocal,
+                        timeZone: activeTimeZone,
                       }),
                       notifyEmployees,
                     })
