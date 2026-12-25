@@ -92,8 +92,8 @@ function normalizeWorkshopPromoField(
     ? value.replace(/\r\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim()
     : value.replace(/\s+/g, ' ').trim();
   if (!cleaned) return { ok: false, code: 'EMPTY' };
-  if ([...cleaned].length > max) return { ok: false, code: 'TOO_LONG' };
   if (isUnsafeWorkshopPromoText(cleaned)) return { ok: false, code: 'AI_OUTPUT_UNSAFE' };
+  if ([...cleaned].length > max) return { ok: false, code: 'TOO_LONG' };
   return { ok: true, text: cleaned };
 }
 

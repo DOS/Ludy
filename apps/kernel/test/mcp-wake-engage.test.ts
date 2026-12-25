@@ -705,9 +705,14 @@ describe('Engage wake feed helpers', () => {
               underbooked48h: [],
             };
           }
-          if (name === 'kernel.mail.suppressed_parties') {
+          if (name === 'crm.group_session.waitlist_candidates_eligible') {
             if (suppressed === 'throw') throw new Error('suppression check failed');
-            return { suppressedPartyIds: suppressed };
+            return {
+              nextBySessionId: {
+                [sessionA]: suppressed.includes(partyA) ? null : { registrationId: regA, partyId: partyA },
+                [sessionB]: suppressed.includes(partyB) ? null : { registrationId: regB, partyId: partyB },
+              },
+            };
           }
           return undefined;
         },

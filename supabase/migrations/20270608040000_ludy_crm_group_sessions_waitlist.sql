@@ -71,8 +71,7 @@ CREATE TABLE IF NOT EXISTS ludy_crm.group_session (
 );
 
 CREATE INDEX IF NOT EXISTS idx_crm_group_session_org_type_starts
-  ON ludy_crm.group_session (org_id, event_type_id, starts_at ASC)
-  WHERE status = 'scheduled';
+  ON ludy_crm.group_session (org_id, event_type_id, starts_at ASC);
 
 CREATE INDEX IF NOT EXISTS idx_crm_group_session_org_status_starts
   ON ludy_crm.group_session (org_id, status, starts_at ASC, id DESC);
@@ -274,7 +273,7 @@ BEGIN
         AND gs.starts_at < p_to
         AND gs.starts_at > pg_catalog.now()
       ORDER BY gs.starts_at ASC, gs.id ASC
-      LIMIT 60
+      LIMIT 120
     ) s;
   END IF;
 

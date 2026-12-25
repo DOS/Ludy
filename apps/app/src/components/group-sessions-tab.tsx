@@ -327,7 +327,7 @@ function PromoDraftDialog({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="font-semibold text-foreground">{draft.headline}</span>
                 <Badge variant={draft.ai === 'used' ? 'secondary' : 'outline'}>
-                  {draft.ai === 'used' ? t('aiDraftBadge') : t('fallbackDraftBadge')}
+                  {draft.ai === 'used' ? t('promo.aiDraftBadge') : t('fallbackDraftBadge')}
                 </Badge>
               </div>
               <p className="whitespace-pre-line text-foreground">{draft.body}</p>
@@ -437,7 +437,7 @@ function WaitlistOfferDialog({
             </Button>
             {draftMeta && (
               <Badge variant={draftMeta.ai === 'used' ? 'secondary' : 'outline'}>
-                {draftMeta.ai === 'used' ? t('aiDraftBadge') : t('fallbackDraftBadge')}
+                {draftMeta.ai === 'used' ? t('waitlistOffer.aiDraftBadge') : t('fallbackDraftBadge')}
               </Badge>
             )}
           </div>
@@ -972,7 +972,7 @@ function RosterSheet({
 
                 {cancelledDepositList.length > 0 && (
                   <section className="space-y-2" data-testid="group-session-cancelled-deposits">
-                    <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                    <h3 className="text-xs font-semibold tracking-wide text-muted-foreground">
                       {t('roster.cancelledDepositsHeading')} ({cancelledDepositList.length})
                     </h3>
                     {markDeposit.error && <ErrorText>{errorMessage(markDeposit.error)}</ErrorText>}

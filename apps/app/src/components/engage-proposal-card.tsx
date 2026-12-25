@@ -493,6 +493,7 @@ const ID_FIELD_ABOUT: Readonly<Record<string, readonly string[]>> = {
   cycleId: ["retainerTitle", "renewalDate"],
   renewalDealId: ["renewalDeal"],
   packId: ["servicePack"],
+  registrationId: ["guest", "groupSession"],
 };
 // Opaque references no person reads (a draft, a saved reply): never shown as a UUID.
 const OPAQUE_ID_FIELDS = ["draftId", "savedReplyId"] as const;

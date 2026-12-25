@@ -559,7 +559,7 @@ suite('Group Classes, Workshops & Waitlist Security Invariants (#12628)', () => 
     );
 
     // PDPL find locates the registration email/name/phone/note.
-    const found = await rt.query<PersonalDataResult>(
+    const found = await rt.execute<PersonalDataResult>(
       'kernel.personal_data.find',
       { value: orgErase.guestEmail },
       { actor: asUser(orgErase.owner), orgId: orgErase.orgId },
@@ -569,8 +569,8 @@ suite('Group Classes, Workshops & Waitlist Security Invariants (#12628)', () => 
     // PDPL erase scrubs visitor_name, email, phone, note and revokes request_token_sha256.
     const erased = await rt.execute<PersonalDataErasure>(
       'kernel.personal_data.erase',
-      { value: orgErase.guestEmail, idempotencyKey: randomUUID() },
-      { actor: asUser(orgErase.owner, true), orgId: orgErase.orgId },
+      { value: orgErase.guestEmail },
+      { actor: asUser(orgErase.owner, true), orgId: orgErase.orgId, idempotencyKey: randomUUID() },
     );
     expect(erased.erased.some((e) => e.column === 'ludy_crm.group_session_registration.visitor_name')).toBe(true);
 
@@ -628,7 +628,7 @@ suite('Group Classes, Workshops & Waitlist Security Invariants (#12628)', () => 
     await admin(async (c) => {
       await c.query(
         `INSERT INTO ludy_kernel.proposal (org_id, id, kind, command, status, title, payload, eligible_approvers, authors)
-         VALUES ($1::uuid, $2::uuid, 'crm.group_session_waitlist_offer', 'crm.group_session.send_waitlist_offer_approved', 'pending', 'Waitlist Offer', $3::jsonb, ARRAY[$4::uuid], '[]'::jsonb)`,
+         VALUES ($1::uuid, $2::uuid, 'crm.group_session_waitlist_offer_send', 'crm.group_session.send_waitlist_offer_approved', 'pending', 'Waitlist Offer', $3::jsonb, ARRAY[$4::uuid], '[]'::jsonb)`,
         [
           orgErase.orgId,
           proposalId,
@@ -653,8 +653,8 @@ suite('Group Classes, Workshops & Waitlist Security Invariants (#12628)', () => 
 
     await rt.execute<PersonalDataErasure>(
       'kernel.personal_data.erase',
-      { value: unlinkedEmail, idempotencyKey: randomUUID() },
-      { actor: asUser(orgErase.owner, true), orgId: orgErase.orgId },
+      { value: unlinkedEmail },
+      { actor: asUser(orgErase.owner, true), orgId: orgErase.orgId, idempotencyKey: randomUUID() },
     );
 
     await admin(async (c) => {
@@ -716,8 +716,8 @@ suite('Group Classes, Workshops & Waitlist Security Invariants (#12628)', () => 
     });
     await rt.execute<PersonalDataErasure>(
       'kernel.personal_data.erase',
-      { value: phoneOnlyGuestPhone, idempotencyKey: randomUUID() },
-      { actor: asUser(orgErase.owner, true), orgId: orgErase.orgId },
+      { value: phoneOnlyGuestPhone },
+      { actor: asUser(orgErase.owner, true), orgId: orgErase.orgId, idempotencyKey: randomUUID() },
     );
     await admin(async (c) => {
       const phoneMailRow = await c.query<{ payload: unknown; subject: string | null; to_address: string | null }>(
@@ -862,10 +862,10 @@ suite('Group Classes, Workshops & Waitlist Security Invariants (#12628)', () => 
     // Member-bound grant refused on both MCP read and wake read.
     await expect(
       rt.query('crm.mcp.group_sessions', {}, { actor: memberMcp, orgId: org.orgId }),
-    ).rejects.toMatchObject({ status: 403 });
+    ).rejects.toMatchObject({ status: 401, code: 'MCP_GRANT_INVALID' });
     await expect(
       rt.query('crm.wake.group_sessions', {}, { actor: memberMcp, orgId: org.orgId }),
-    ).rejects.toMatchObject({ status: 403 });
+    ).rejects.toMatchObject({ status: 401, code: 'MCP_GRANT_INVALID' });
 
     // Company grant MCP read marks tainted: true and leaks zero attendee PII.
     const mcpRead = await rt.query<McpGroupSessionsResult>(

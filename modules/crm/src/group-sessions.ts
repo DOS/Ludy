@@ -437,7 +437,8 @@ export const groupSessionList = defineQuery({
   handler: async (ctx, input): Promise<GroupSessionListResult> => {
     const limit = input.limit ?? 50;
     const period = input.period ?? 'upcoming';
-    const nowIso = ctx.now.toISOString();
+    const now = new Date();
+    const nowIso = now.toISOString();
     const { rows } = await sql<SessionAggRow>`
       SELECT gs.id,
              gs.event_type_id,
@@ -484,7 +485,7 @@ export const groupSessionList = defineQuery({
        ORDER BY ${period === 'past' ? sql`gs.starts_at DESC` : sql`gs.starts_at ASC`}, gs.id
        LIMIT ${limit}
     `.execute(ctx.trx);
-    const nowMs = ctx.now.getTime();
+    const nowMs = now.getTime();
     const callerUserId = ctx.actor.type === 'user' ? ctx.actor.userId : null;
     const callerIsManager = isManager(ctx);
     return zGroupSessionListResult.parse({
@@ -506,7 +507,7 @@ export const groupSessionGet = defineQuery({
   access: STAFF,
   handler: async (ctx, input): Promise<GroupSessionDetailView> => {
     const userId = requireUserActor(ctx.actor);
-    const nowMs = ctx.now.getTime();
+    const nowMs = Date.now();
     const session = await loadSessionView(ctx, input.sessionId, nowMs);
     assertSessionHostAccess(ctx, userId, session.hostUserId);
     const regs = await ctx.trx
@@ -621,7 +622,8 @@ export const groupSessionWaitlistOfferDraftSource = defineQuery({
     if (!reg) {
       throw new DomainError('GROUP_SESSION_REGISTRATION_NOT_FOUND', 404, 'Không tìm thấy lượt đăng ký buổi học này');
     }
-    const session = await loadSessionView(ctx, reg.session_id, ctx.now.getTime());
+    const nowMs = Date.now();
+    const session = await loadSessionView(ctx, reg.session_id, nowMs);
     assertSessionHostAccess(ctx, userId, session.hostUserId);
     if (reg.status !== 'waitlisted') {
       throw new DomainError('GROUP_SESSION_NOT_WAITLISTED', 409, 'Lượt đăng ký này không nằm trong danh sách chờ');
@@ -632,7 +634,7 @@ export const groupSessionWaitlistOfferDraftSource = defineQuery({
     if (session.status !== 'scheduled') {
       throw new DomainError('GROUP_SESSION_NOT_SCHEDULED', 409, 'Buổi học này không còn ở trạng thái mở lịch');
     }
-    if (Date.parse(session.startsAt) <= ctx.now.getTime()) {
+    if (Date.parse(session.startsAt) <= nowMs) {
       throw new DomainError('GROUP_SESSION_CLOSED', 409, 'Buổi học này đã bắt đầu hoặc đóng nhận đăng ký');
     }
     const [tenant, gateResult] = await Promise.all([
@@ -678,7 +680,7 @@ export const groupSessionPromoDraftSource = defineQuery({
   access: STAFF,
   handler: async (ctx, input): Promise<GroupSessionPromoDraftSource> => {
     const userId = requireUserActor(ctx.actor);
-    const session = await loadSessionView(ctx, input.sessionId, ctx.now.getTime());
+    const session = await loadSessionView(ctx, input.sessionId, Date.now());
     assertSessionHostAccess(ctx, userId, session.hostUserId);
     if (session.status !== 'scheduled') {
       throw new DomainError('GROUP_SESSION_NOT_SCHEDULED', 409, 'Chỉ tạo nội dung mời cho buổi học đang mở lịch');
@@ -722,7 +724,7 @@ export const groupSessionPromoDraftSource = defineQuery({
 async function loadWaitlistCandidatesBySession(
   ctx: Pick<QueryContext, 'trx' | 'orgId'>,
   sessionIds: readonly string[],
-  maxPerSession = 25,
+  maxPerSession = 100,
 ): Promise<Map<string, Array<{ id: string; partyId: string | null; canonicalPartyId: string | null; email: string }>>> {
   const bySession = new Map<
     string,
@@ -786,8 +788,9 @@ export const crmMcpGroupSessions = defineQuery({
   handler: async (ctx, input): Promise<McpGroupSessionsResult> => {
     requireCompanyMcp(ctx.actor);
     const limit = input.limit ?? 50;
-    const nowIso = ctx.now.toISOString();
-    const nowMs = ctx.now.getTime();
+    const now = new Date();
+    const nowIso = now.toISOString();
+    const nowMs = now.getTime();
     const { rows } = await sql<{
       id: string;
       event_type_id: string;
@@ -836,7 +839,7 @@ export const crmMcpGroupSessions = defineQuery({
     const openSessionIds = rows
       .filter((row) => Math.max(0, row.max_attendees - Number(row.confirmed_count ?? 0) - Number(row.offered_count ?? 0)) > 0)
       .map((row) => row.id);
-    const candidatesBySession = await loadWaitlistCandidatesBySession(ctx, openSessionIds, 25);
+    const candidatesBySession = await loadWaitlistCandidatesBySession(ctx, openSessionIds, 100);
     const allCandidates: Array<{ email: string; partyId: string | null }> = [];
     for (const list of candidatesBySession.values()) {
       for (const cand of list) allCandidates.push({ email: cand.email, partyId: cand.canonicalPartyId ?? cand.partyId });
@@ -912,9 +915,10 @@ export const crmWakeGroupSessions = defineQuery({
   mcp: { scope: 'ludy.read' },
   handler: async (ctx): Promise<EngageWakeGroupSessions> => {
     requireCompanyMcp(ctx.actor);
-    const nowIso = ctx.now.toISOString();
-    const nowMs = ctx.now.getTime();
-    const openedOn = vietnamDate(ctx.now);
+    const now = new Date();
+    const nowIso = now.toISOString();
+    const nowMs = now.getTime();
+    const openedOn = vietnamDate(now);
 
     const { rows } = await sql<{
       session_id: string;
@@ -955,7 +959,7 @@ export const crmWakeGroupSessions = defineQuery({
     const openSessionIds = rows
       .filter((row) => Math.max(0, row.max_attendees - Number(row.confirmed_count ?? 0) - Number(row.offered_count ?? 0)) > 0)
       .map((row) => row.session_id);
-    const candidatesBySession = await loadWaitlistCandidatesBySession(ctx, openSessionIds, 25);
+    const candidatesBySession = await loadWaitlistCandidatesBySession(ctx, openSessionIds, 100);
 
     const allCandidates: Array<{ email: string; partyId: string | null }> = [];
     for (const list of candidatesBySession.values()) {
@@ -1030,7 +1034,7 @@ export const groupSessionWaitlistCandidatesEligible = defineQuery({
     const unique = [...new Set(input.sessionIds)];
     if (unique.length === 0) return { nextBySessionId: {} };
 
-    const candidatesBySession = await loadWaitlistCandidatesBySession(ctx, unique, 25);
+    const candidatesBySession = await loadWaitlistCandidatesBySession(ctx, unique, 100);
     const allCandidates: Array<{ email: string; partyId: string | null }> = [];
     for (const list of candidatesBySession.values()) {
       for (const cand of list) {
@@ -1041,7 +1045,7 @@ export const groupSessionWaitlistCandidatesEligible = defineQuery({
       allCandidates.length > 0 ? await mailAddressHashes(ctx, allCandidates.map((c) => c.email)) : new Map<string, string>();
     const suppressedSet =
       emailHashMap.size > 0
-        ? await suppressedEmailHashes(ctx, [...emailHashMap.values()], ['transactional', 'marketing'], ctx.now)
+        ? await suppressedEmailHashes(ctx, [...emailHashMap.values()], ['transactional', 'marketing'], new Date())
         : new Set<string>();
     const unsub =
       allCandidates.length > 0
@@ -2024,7 +2028,7 @@ export const groupSessionPromoteWaitlist = defineCommand({
       .executeTakeFirst();
 
     let depositPatch: {
-      deposit_status?: string;
+      deposit_status?: GroupSessionDepositStatus;
       deposit_amount?: string | null;
       deposit_currency?: string | null;
       deposit_payment_code?: string | null;
