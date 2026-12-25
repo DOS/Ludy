@@ -3868,7 +3868,7 @@ export class InboxReader {
    * quiet short-circuit when no category is flagged, and strict code guard on the model's output. */
   async budgetAlertSentence(facts: BudgetAlertFacts, onUsage?: (usage: AiUsage) => void): Promise<BudgetAlertSentenceResult> {
     if (budgetAlertQuiet(facts)) return { kind: 'none', code: 'QUIET' };
-    const { output, usage } = await this.generateBudgetAlert({ system: budgetAlertInstructions(facts.language), prompt: budgetAlertPrompt(facts) });
+    const { output, usage } = await this.generateBudgetAlert({ system: budgetAlertInstructions(facts.language, facts.currency, facts.regime), prompt: budgetAlertPrompt(facts) });
     if (usage) onUsage?.(usage);
     return checkBudgetAlertSentence(facts, output);
   }
