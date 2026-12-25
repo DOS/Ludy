@@ -48,6 +48,7 @@ import {
 } from '../lib/meeting-prep-copy.ts';
 import type { OpenActionMemberLike } from '../lib/open-actions-filters.ts';
 import { AgendaBrief, BriefBody, PrepCopyButton } from './meeting-brief.tsx';
+import { MeetingCarryoverPrepCard } from './meeting-carryover-prep-card.tsx';
 import { ContactMeetingFacts } from './contact-meeting-facts.tsx';
 import { SmoothDisclosure } from './smooth-disclosure.tsx';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
@@ -532,9 +533,22 @@ export function TodayAgenda({
                       contentTestId="meeting-agenda-brief-panel"
                     >
                       <div className="space-y-3 px-1 pt-2 pb-1">
+                        <MeetingCarryoverPrepCard
+                          slug={slug}
+                          meetingId={canOpenMeeting ? event.meetingId!.trim() : null}
+                          agendaId={!hasMeetingId ? event.id : null}
+                          brief={brief}
+                          eventTitle={eventTitle}
+                          members={members}
+                          compact
+                          defaultOpen
+                          nowMs={effectiveNowMs}
+                          describedBy={titleId}
+                        />
                         <BriefBody
                           slug={slug}
                           showSource
+                          showCarryover={false}
                           facts={brief}
                           target={canOpenMeeting ? { meetingId: event.meetingId!.trim(), agendaId: null } : { meetingId: null, agendaId: event.id }}
                           eventTitle={eventTitle}
@@ -638,11 +652,13 @@ function UpcomingPrepSummary({
   item,
   describedBy,
   eventTitle,
+  nowMs,
 }: {
   slug: string;
   item: AgendaPrepItem;
   describedBy: string;
   eventTitle?: string | undefined;
+  nowMs?: number | undefined;
 }) {
   const t = useTranslations('meetings.agenda');
   const tBrief = useTranslations('meetings.brief');
@@ -745,6 +761,16 @@ function UpcomingPrepSummary({
               </ul>
             </section>
           )}
+          <MeetingCarryoverPrepCard
+            slug={slug}
+            agendaId={item.agendaId}
+            agendaPrep={item}
+            eventTitle={eventTitle}
+            compact
+            defaultOpen
+            nowMs={nowMs}
+            describedBy={describedBy}
+          />
         </div>
       </SmoothDisclosure>
     </div>
@@ -1017,7 +1043,13 @@ export function UpcomingAgenda({
                     ) : null}
                   </div>
                   {prepItem && (
-                    <UpcomingPrepSummary slug={slug} item={prepItem} describedBy={titleId} eventTitle={eventTitle} />
+                    <UpcomingPrepSummary
+                      slug={slug}
+                      item={prepItem}
+                      describedBy={titleId}
+                      eventTitle={eventTitle}
+                      nowMs={effectiveNowMs}
+                    />
                   )}
                   {/* The brief of an event not recorded yet opens on a click (nothing is read before it, #7314): a recorded one has it on the page of its meeting. */}
                   {!hasMeetingId && <AgendaBrief slug={slug} agendaId={event.id} describedBy={titleId} />}

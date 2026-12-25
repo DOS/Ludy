@@ -17,6 +17,9 @@
       "path": "../../packages/agent/tsconfig.dts.json"
     },
     {
+      "path": "../../packages/bank-feed/tsconfig.dts.json"
+    },
+    {
       "path": "../../packages/db/tsconfig.dts.json"
     },
     {

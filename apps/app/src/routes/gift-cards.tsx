@@ -333,6 +333,7 @@ export function GiftCardsPage() {
         giftCardId: remindCard.id,
         expectedBalanceAmount: remindDraft.balanceAmount,
         expectedExpiresAt: remindDraft.expiresAt,
+        ...(remindCard.partyEmail?.trim() ? { expectedRecipientEmail: remindCard.partyEmail.trim().toLowerCase() } : {}),
         ...(remindSubject.trim() !== '' ? { subject: remindSubject.trim() } : {}),
         ...(remindBody.trim() !== '' ? { body: remindBody.trim() } : {}),
       });
