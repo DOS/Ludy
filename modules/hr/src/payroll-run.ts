@@ -79,7 +79,7 @@ import {
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { computeAnnualLeaveBalance } from './leave.ts';
-import { vietnamDay, workPermitAlertsFor } from './employees.ts';
+import { legalEntityScopeSql, vietnamDay, workPermitAlertsFor } from './employees.ts';
 import { loadActiveGlobalDeductionRules } from './global-deduction-rules.ts';
 import { BRANCH_ALLOCATION_WRITE_COLUMNS, hrManifest } from './manifest.ts';
 import { isoDate as iso, monthEnd, monthStart, previousMonth, termsInForceForMonth } from './payroll-dates.ts';
@@ -480,6 +480,78 @@ export function figuresOf(
       refusal: error.message.slice(0, 500),
     };
   }
+}
+
+export interface DueScheduledPayChangesResult {
+  count: number;
+  employeeIds: string[];
+}
+
+const moneyEqualNullable = (a: string | null, b: string | null): boolean =>
+  a === null || b === null ? a === b : money(a).equals(money(b));
+
+/**
+ * Matches `rowHasPayChange` in `job-pay-changes.ts`: true when a lifecycle change modifies pay basis or any pay rate.
+ */
+function scheduledRowHasPayChange(row: {
+  previous_pay_basis: string | null;
+  new_pay_basis: string | null;
+  previous_base_wage: string | null;
+  new_base_wage: string | null;
+  previous_hourly_rate: string | null;
+  new_hourly_rate: string | null;
+  previous_piece_rate: string | null;
+  new_piece_rate: string | null;
+}): boolean {
+  if (row.new_pay_basis !== null && row.new_pay_basis !== row.previous_pay_basis) return true;
+  if (row.new_base_wage !== null && !moneyEqualNullable(row.previous_base_wage, row.new_base_wage)) return true;
+  if (row.new_hourly_rate !== null && !moneyEqualNullable(row.previous_hourly_rate, row.new_hourly_rate)) return true;
+  if (row.new_piece_rate !== null && !moneyEqualNullable(row.previous_piece_rate, row.new_piece_rate)) return true;
+  return false;
+}
+
+/**
+ * Counts approved-but-unapplied scheduled pay changes whose effective date affects `month`
+ * (`effective_on <= YYYY-MM-01`, matching `termsInForceForMonth` and `resolvePayrollEffectiveMonth`),
+ * scoped to active, non-erased employees eligible for the month so ended employees cannot permanently block runs.
+ */
+export async function loadDueScheduledPayChangesForMonth(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  legalEntityId: string,
+  month: string,
+): Promise<DueScheduledPayChangesResult> {
+  const start = monthStart(month);
+  const rows = await ctx.trx
+    .selectFrom('ludy_hr.employee_lifecycle_change as c')
+    .innerJoin('ludy_hr.payroll_employee as e', (j) =>
+      j.onRef('e.org_id', '=', 'c.org_id').onRef('e.id', '=', 'c.employee_id'),
+    )
+    .select([
+      'c.employee_id',
+      'c.previous_pay_basis',
+      'c.new_pay_basis',
+      'c.previous_base_wage',
+      'c.new_base_wage',
+      'c.previous_hourly_rate',
+      'c.new_hourly_rate',
+      'c.previous_piece_rate',
+      'c.new_piece_rate',
+    ])
+    .where('c.org_id', '=', ctx.orgId)
+    .where('c.legal_entity_id', '=', legalEntityId)
+    .where('c.status', '=', 'scheduled')
+    .where('c.effective_on', '<=', start)
+    .where('e.erased_at', 'is', null)
+    .where('e.status', '=', 'active')
+    .where((eb) => eb.or([eb('e.ended_on', 'is', null), eb('e.ended_on', '>=', start)]))
+    .where(legalEntityScopeSql('c.legal_entity_id'))
+    .execute();
+
+  const payRows = rows.filter(scheduledRowHasPayChange);
+  return {
+    count: payRows.length,
+    employeeIds: [...new Set(payRows.map((row) => row.employee_id))],
+  };
 }
 
 // The people a month pays and the terms and dependents each has on it, read in the user's context (the people tables are owner and admin only in the database).
@@ -4174,6 +4246,14 @@ export const runApprove = defineCommand({
     if (lines.length === 0) throw new DomainError('HR_RUN_EMPTY', 422, 'Bảng lương chưa có dòng nào để duyệt');
     const refused = lines.filter((l) => l.status === 'refused').length;
     if (refused > 0) throw new DomainError('HR_RUN_HAS_REFUSED', 422, `${refused} dòng chưa tính được; sửa số liệu của các dòng đó rồi mới duyệt`, { refused });
+    // Read due scheduled pay changes BEFORE `peopleOf` so a concurrent `apply_due` commit under READ COMMITTED
+    // is guaranteed to trigger either `HR_PAYROLL_SCHEDULED_PAY_CHANGES_DUE` (if still scheduled here)
+    // or `HR_RUN_STALE` (if already applied before this query, since `peopleOf` will see the new employment row).
+    const dueScheduledPayChanges = await loadDueScheduledPayChangesForMonth(
+      ctx,
+      run.legal_entity_id,
+      run.month,
+    );
     // The lines must still be what the calculator gives for the people, terms, dependents and rules as they are now (and rest on the terms in force): a raise, a new function, a dependent or a hire added since the month was opened,
     // or a rule that moved, would otherwise be frozen into the month unseen. The person recalculates and looks again.
     const people = await peopleOf(ctx, run.legal_entity_id, run.month);
@@ -4252,6 +4332,14 @@ export const runApprove = defineCommand({
         409,
         `Còn ${unsyncedCommissionCount} dòng hoa hồng đã duyệt chưa được đồng bộ vào kỳ lương nháp; hãy đồng bộ hoa hồng trước khi duyệt bảng lương`,
         { unsyncedCommissionCount },
+      );
+    }
+    if (dueScheduledPayChanges.count > 0) {
+      throw new DomainError(
+        'HR_PAYROLL_SCHEDULED_PAY_CHANGES_DUE',
+        409,
+        `Còn ${dueScheduledPayChanges.count} điều chỉnh lương đã hẹn ngày hiệu lực từ đầu kỳ lương ${run.month} trở về trước nhưng chưa được áp dụng; hãy áp dụng các thay đổi lương đến hạn rồi tính lại bảng lương trước khi duyệt`,
+        { scheduledPayChangesDue: dueScheduledPayChanges.count },
       );
     }
     const totals = totalsOf(lines);

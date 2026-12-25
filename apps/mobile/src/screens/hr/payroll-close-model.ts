@@ -121,6 +121,7 @@ export type HrGuidedPayrollSources = HrPayrollGuidedStateResult['inputs']['sourc
 export type HrGuidedSourceDisplayKind =
   | 'timesheet'
   | 'leave_ot'
+  | 'scheduled_pay_changes'
   | 'attendance_pay'
   | 'expenses_advances'
   | 'commissions'
@@ -525,6 +526,7 @@ export type PayrollCloseFailureReason =
   | 'run-has-refused'
   | 'flags-not-accepted'
   | 'rules-commentary'
+  | 'scheduled-pay-changes-due'
   | 'conflict'
   | 'vietqr-too-many-people'
   | 'bank-file-mismatch'
@@ -566,6 +568,8 @@ export function classifyPayrollCloseError(error: unknown): {
       return { reason: 'flags-not-accepted', code, status, message };
     case 'HR_RULES_COMMENTARY':
       return { reason: 'rules-commentary', code, status, message };
+    case 'HR_PAYROLL_SCHEDULED_PAY_CHANGES_DUE':
+      return { reason: 'scheduled-pay-changes-due', code, status, message };
     case 'HR_VIETQR_TOO_MANY_PEOPLE':
       return { reason: 'vietqr-too-many-people', code, status, message };
     case 'HR_BANK_FILE_MISMATCH':
@@ -615,6 +619,8 @@ export function payrollCloseFailureMessageKey(reason: PayrollCloseFailureReason)
       return 'hr.payrollClose.error.flagsNotAccepted';
     case 'rules-commentary':
       return 'hr.payrollClose.error.rulesCommentary';
+    case 'scheduled-pay-changes-due':
+      return 'hr.payrollClose.error.scheduledPayChangesDue';
     case 'conflict':
       return 'hr.payrollClose.error.conflict';
     case 'vietqr-too-many-people':
@@ -1826,6 +1832,12 @@ export function buildGuidedSourceItems(
       pendingCount: sources.stage6bPendingSync,
       syncedCount: sources.stage8cAllowances,
     },
+    {
+      kind: 'scheduled_pay_changes',
+      status: sources.scheduledPayChangesDue > 0 ? 'pending' : 'ready',
+      pendingCount: sources.scheduledPayChangesDue,
+      syncedCount: 0,
+    },
   ];
   if (isGlobalHrPack(pack)) {
     items.push({
@@ -1859,6 +1871,8 @@ export function guidedSourceLabelKey(source: HrGuidedSourceDisplayKind): Message
       return 'hr.payrollClose.guided.source.timesheet';
     case 'leave_ot':
       return 'hr.payrollClose.guided.source.leave_ot';
+    case 'scheduled_pay_changes':
+      return 'hr.payrollClose.guided.source.scheduled_pay_changes';
     case 'attendance_pay':
       return 'hr.payrollClose.guided.source.attendance_pay';
     case 'expenses_advances':

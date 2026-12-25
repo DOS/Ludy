@@ -758,6 +758,31 @@ describe('HR Stage 42 S42-2 Ly guided payroll pre-approval coworker (hr.guided_p
     expect(globalVndUnsynced.summaryEn).toContain('unsynced commissions: 2');
     expect(globalVndUnsynced.summaryVi).toContain('hoa hồng chưa đồng bộ: 2');
 
+    // #12651: due scheduled pay changes block guided_unsynced_inputs on both VN and Global,
+    // surface in deterministic nextActions, and pass strict prompt allowlist with zero leak
+    const dueScheduledSource = sampleGlobalSource({
+      scheduledPayChangesDue: 2,
+      obstacles: ['scheduled_pay_changes_due'],
+    });
+    const dueScheduledChecks = evaluateGuidedPayrollChecksFromSource(dueScheduledSource);
+    const dueUnsynced = dueScheduledChecks.find((c) => c.code === 'guided_unsynced_inputs')!;
+    expect(dueUnsynced.severity).toBe('block');
+    expect(dueUnsynced.count).toBe(2);
+    expect(dueUnsynced.summaryEn).toContain('due scheduled pay changes not yet applied: 2');
+    expect(dueUnsynced.summaryVi).toContain('thay đổi lương đến hạn chưa áp dụng: 2');
+    const duePrompt = buildGuidedPayrollBriefPrompt({ language: 'en', source: dueScheduledSource });
+    expect(duePrompt).toContain('"scheduledPayChangesDue":2');
+    const dueBriefEn = buildDeterministicGuidedPayrollBrief(
+      { language: 'en', source: dueScheduledSource },
+      'off',
+    );
+    expect(dueBriefEn.nextActions.some((a) => a.includes('2 due scheduled pay change(s)'))).toBe(true);
+    const dueBriefVi = buildDeterministicGuidedPayrollBrief(
+      { language: 'vi', source: dueScheduledSource },
+      'off',
+    );
+    expect(dueBriefVi.nextActions.some((a) => a.includes('2 thay đổi lương đã đến hạn'))).toBe(true);
+
     // Every INJECTION_CORPUS entry in poisoned model output is refused cleanly via InboxReader
     for (const c of INJECTION_CORPUS) {
       const reader = new InboxReader(

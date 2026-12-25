@@ -866,8 +866,17 @@ describe('watch links, copy and accessibility', () => {
       expect(viLeaves.map(([key]) => key)).toEqual(en.map(([key]) => key));
       for (const [key, text] of [...en, ...viLeaves]) {
         expect(text, key).not.toMatch(/h[oỏ]i ly|ask ly|tr[oợ] l[yý]|assistant|chatbot/i);
+        expect(text, key).not.toMatch(/[\u2014\u2013]/);
       }
     }
+
+    // #12651: scheduled approval confirmation must clearly instruct manual application before payroll approval
+    expect(viMessages.hrEmployees.jobPayChange.result.scheduled).toMatch(/Áp dụng thay đổi đến hạn|áp dụng/);
+    expect(viMessages.hrEmployees.jobPayChange.result.scheduled).toMatch(/bảng lương/);
+    expect(viMessages.hrEmployees.jobPayChange.done.scheduled).toMatch(/Áp dụng thay đổi đến hạn|áp dụng/);
+    expect(enMessages.hrEmployees.jobPayChange.result.scheduled).toMatch(/apply/i);
+    expect(enMessages.hrEmployees.jobPayChange.result.scheduled).toMatch(/payroll/i);
+    expect(enMessages.hrEmployees.jobPayChange.done.scheduled).toMatch(/apply/i);
   });
 
   it('hard-codes no currency and keeps every button at 44 px', () => {

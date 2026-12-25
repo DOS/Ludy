@@ -1072,7 +1072,11 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
           return;
         }
         setNeedsMfa(false);
-        setActionSuccess(t('hr.jobPay.actions.approvedSuccess'));
+        setActionSuccess(
+          outcome.value.status === 'scheduled'
+            ? t('hr.jobPay.actions.approvedScheduledSuccess')
+            : t('hr.jobPay.actions.approvedSuccess'),
+        );
         invalidateStage43Queries();
         onDecided?.();
       } finally {
