@@ -2933,14 +2933,19 @@ function engageReadTools(runtime: Runtime, actor: UserActor, orgId: string): Too
         let items = res.items;
         if (items.length > 0) {
           const partyIds = [...new Set(items.map((i) => i.partyId))];
-          const sup = await runtime.query<{ partyIds: string[] }>(
-            'kernel.mail.suppressed_parties',
-            { partyIds },
-            { actor: { type: 'system', component: 'mcp-lifecycle-due' }, orgId },
-          );
-          if (sup.partyIds.length > 0) {
-            const suppressed = new Set(sup.partyIds);
-            items = items.filter((i) => !suppressed.has(i.partyId));
+          try {
+            const sup = await runtime.query<{ suppressedPartyIds: string[] }>(
+              'kernel.mail.suppressed_parties',
+              { partyIds },
+              { actor: { type: 'system', component: 'mcp-lifecycle-due' }, orgId },
+            );
+            if (sup.suppressedPartyIds.length > 0) {
+              const suppressed = new Set(sup.suppressedPartyIds);
+              items = items.filter((i) => !suppressed.has(i.partyId));
+            }
+          } catch {
+            // Fail closed: never return due contacts if suppression status cannot be verified.
+            items = [];
           }
         }
         let checkoutSlugs = res.checkoutSlugs;

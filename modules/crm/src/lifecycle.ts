@@ -443,6 +443,9 @@ export async function queryDueBirthdays(
     LEFT JOIN ludy_crm.promo_code pc
       ON pc.org_id = lr.org_id
      AND pc.id = lr.promo_code_id
+     AND pc.status = 'active'
+     AND (pc.expires_at IS NULL OR pc.expires_at > ${now}::timestamptz)
+     AND (pc.max_total_uses IS NULL OR pc.redemption_count < pc.max_total_uses)
     WHERE true
       ${notUnsubscribedEmailSql(ctx, sql.raw('iw.party_id'))}
       ${mailSuppressionSql(ctx.orgId, includeMailSuppression, 'iw.party_id')}
@@ -670,6 +673,9 @@ export async function queryDueReorders(
     LEFT JOIN ludy_crm.promo_code pc
       ON pc.org_id = lr.org_id
      AND pc.id = lr.promo_code_id
+     AND pc.status = 'active'
+     AND (pc.expires_at IS NULL OR pc.expires_at > ${now}::timestamptz)
+     AND (pc.max_total_uses IS NULL OR pc.redemption_count < pc.max_total_uses)
     WHERE true
       ${notUnsubscribedEmailSql(ctx, sql.raw('iw.party_id'))}
       ${mailSuppressionSql(ctx.orgId, includeMailSuppression, 'iw.party_id')}
@@ -892,6 +898,167 @@ export const lifecycleDueList = defineQuery({
   },
 });
 
+async function resolveVerifiedLifecycleCycle(
+  ctx: CommandContext,
+  canonicalPartyId: string,
+  input: {
+    kind: LifecycleReminderKind;
+    cycleKey: string;
+    quotePresetId?: string | null;
+    sourceOrderId?: string | null;
+  },
+): Promise<{
+  cycleKey: string;
+  dueOn: string;
+  quotePresetId: string | null;
+  sourceOrderId: string | null;
+}> {
+  const todayVn = vietnamToday(ctx.now);
+  if (input.kind === 'birthday') {
+    if (!/^\d{4}$/.test(input.cycleKey)) {
+      throw new DomainError('LIFECYCLE_CYCLE_INVALID', 422, 'Chu kỳ sinh nhật không hợp lệ');
+    }
+    const bdayRes = await sql<{ birth_month: number; birth_day: number }>`
+      SELECT pp.birth_month, pp.birth_day
+      FROM ludy_crm.party_profile pp
+      JOIN ludy_kernel.party p0
+        ON p0.org_id = pp.org_id
+       AND p0.id = pp.party_id
+      LEFT JOIN ludy_crm.party_profile kp
+        ON kp.org_id = pp.org_id
+       AND kp.party_id = ${canonicalPartyId}::uuid
+      WHERE pp.org_id = ${ctx.orgId}::uuid
+        AND COALESCE(p0.duplicate_of, p0.id) = ${canonicalPartyId}::uuid
+        AND pp.birth_month IS NOT NULL
+        AND pp.birth_day IS NOT NULL
+        AND pp.archived_at IS NULL
+        AND kp.archived_at IS NULL
+      ORDER BY (p0.duplicate_of IS NULL) DESC, pp.updated_at DESC
+      LIMIT 1
+    `.execute(ctx.trx);
+    const bday = bdayRes.rows[0];
+    if (!bday) {
+      throw new DomainError('LIFECYCLE_BIRTHDAY_MISSING', 422, 'Khách hàng chưa có ngày sinh hoặc hồ sơ đã lưu trữ');
+    }
+    const todayYear = Number(todayVn.slice(0, 4));
+    const todayMonth = Number(todayVn.slice(5, 7));
+    const lookaheadEnd = addDaysYmd(todayVn, BIRTHDAY_LOOKAHEAD_DAYS);
+    const endYear = Number(lookaheadEnd.slice(0, 4));
+    const targetYear = bday.birth_month < todayMonth ? endYear : todayYear;
+    const dueOn = effectiveBirthdayInYear(targetYear, bday.birth_month, bday.birth_day);
+    const inUpcoming7d = dueOn >= todayVn && dueOn <= lookaheadEnd;
+    const inThisMonth = bday.birth_month === todayMonth && targetYear === todayYear;
+    if (!inUpcoming7d && !inThisMonth) {
+      throw new DomainError('LIFECYCLE_NOT_DUE', 409, 'Sinh nhật của khách hàng hiện không nằm trong kỳ ưu đãi');
+    }
+    if (Number(input.cycleKey) !== targetYear) {
+      throw new DomainError('LIFECYCLE_CYCLE_INVALID', 422, 'Chu kỳ sinh nhật không khớp với kỳ hiện tại của khách hàng');
+    }
+    return {
+      cycleKey: String(targetYear),
+      dueOn,
+      quotePresetId: null,
+      sourceOrderId: null,
+    };
+  }
+
+  if (!input.quotePresetId || !input.sourceOrderId) {
+    throw new DomainError('LIFECYCLE_REORDER_SOURCE_REQUIRED', 422, 'Thiếu thông tin sản phẩm hoặc đơn hàng gốc cho chu kỳ mua lại');
+  }
+  const expectedCycleKey = `${input.quotePresetId}:${input.sourceOrderId}`;
+  if (input.cycleKey !== expectedCycleKey) {
+    throw new DomainError('LIFECYCLE_CYCLE_INVALID', 422, 'Chu kỳ mua lại không khớp sản phẩm và đơn hàng gốc');
+  }
+
+  const reorderCheck = await sql<{ due_on: string; paid_at: Date | string }>`
+    SELECT
+      ((COALESCE(so.payment_paid_at, so.confirmed_at, so.created_at) AT TIME ZONE 'Asia/Ho_Chi_Minh')::date + qp.reorder_cycle_days)::text AS due_on,
+      COALESCE(so.payment_paid_at, so.confirmed_at, so.created_at) AS paid_at
+    FROM ludy_crm.quote_preset qp
+    JOIN ludy_crm.sales_order so
+      ON so.org_id = qp.org_id
+     AND so.id = ${input.sourceOrderId}::uuid
+     AND so.status = 'confirmed'
+     AND so.payment_status = 'paid'
+    JOIN ludy_kernel.party p0
+      ON p0.org_id = so.org_id
+     AND p0.id = so.party_id
+     AND COALESCE(p0.duplicate_of, p0.id) = ${canonicalPartyId}::uuid
+    LEFT JOIN ludy_crm.party_profile kp
+      ON kp.org_id = qp.org_id
+     AND kp.party_id = ${canonicalPartyId}::uuid
+    JOIN ludy_crm.sales_order_line sol
+      ON sol.org_id = so.org_id
+     AND sol.order_id = so.id
+     AND sol.kind = 'item'
+     AND (
+       sol.quote_preset_id = qp.id
+       OR (
+         sol.quote_preset_id IS NULL
+         AND pg_catalog.lower(pg_catalog.btrim(sol.description)) IN (
+           pg_catalog.lower(pg_catalog.btrim(qp.name)),
+           pg_catalog.lower(pg_catalog.btrim(qp.description))
+         )
+       )
+     )
+    WHERE qp.org_id = ${ctx.orgId}::uuid
+      AND qp.id = ${input.quotePresetId}::uuid
+      AND qp.active = true
+      AND qp.reorder_cycle_days IS NOT NULL
+      AND kp.archived_at IS NULL
+    LIMIT 1
+  `.execute(ctx.trx);
+  const rc = reorderCheck.rows[0];
+  if (!rc) {
+    throw new DomainError('LIFECYCLE_REORDER_SOURCE_INVALID', 422, 'Không tìm thấy đơn hàng đã thanh toán khớp sản phẩm mua lại');
+  }
+  const dueOn = rc.due_on.slice(0, 10);
+  const lookbackStart = addDaysYmd(todayVn, -REORDER_LOOKBACK_DAYS);
+  if (dueOn > todayVn || dueOn < lookbackStart) {
+    throw new DomainError('LIFECYCLE_NOT_DUE', 409, 'Sản phẩm này hiện không nằm trong kỳ nhắc mua lại');
+  }
+  const newerOrder = await sql<{ hit: number }>`
+    SELECT 1 AS hit
+    FROM ludy_crm.sales_order so2
+    JOIN ludy_kernel.party p2
+      ON p2.org_id = so2.org_id
+     AND p2.id = so2.party_id
+    JOIN ludy_crm.sales_order_line sol2
+      ON sol2.org_id = so2.org_id
+     AND sol2.order_id = so2.id
+     AND sol2.kind = 'item'
+    JOIN ludy_crm.quote_preset qp2
+      ON qp2.org_id = ${ctx.orgId}::uuid
+     AND qp2.id = ${input.quotePresetId}::uuid
+    WHERE so2.org_id = ${ctx.orgId}::uuid
+      AND so2.id <> ${input.sourceOrderId}::uuid
+      AND so2.status IN ('confirmed', 'pending_confirmation')
+      AND COALESCE(p2.duplicate_of, p2.id) = ${canonicalPartyId}::uuid
+      AND COALESCE(so2.payment_paid_at, so2.confirmed_at, so2.created_at) > ${rc.paid_at}::timestamptz
+      AND (
+        sol2.quote_preset_id = qp2.id
+        OR (
+          sol2.quote_preset_id IS NULL
+          AND pg_catalog.lower(pg_catalog.btrim(sol2.description)) IN (
+            pg_catalog.lower(pg_catalog.btrim(qp2.name)),
+            pg_catalog.lower(pg_catalog.btrim(qp2.description))
+          )
+        )
+      )
+    LIMIT 1
+  `.execute(ctx.trx);
+  if (newerOrder.rows.length > 0) {
+    throw new DomainError('LIFECYCLE_ALREADY_REORDERED', 409, 'Khách hàng đã đặt mua lại sản phẩm này');
+  }
+
+  return {
+    cycleKey: expectedCycleKey,
+    dueOn,
+    quotePresetId: input.quotePresetId,
+    sourceOrderId: input.sourceOrderId,
+  };
+}
+
 export const lifecycleIssueVoucher = defineCommand({
   name: 'crm.lifecycle.issue_voucher',
   input: zLifecycleIssueVoucherInput,
@@ -928,88 +1095,14 @@ export const lifecycleIssueVoucher = defineCommand({
       maxDiscount = parsedMax.toFixed();
     }
 
-    // Server-side cycle derivation/verification prevents caller-supplied cycleKey tampering from minting extra vouchers.
-    let verifiedCycleKey = input.cycleKey;
-    let verifiedDueOn = input.dueOn;
-    let verifiedPresetId: string | null = input.quotePresetId ?? null;
-    let verifiedOrderId: string | null = input.sourceOrderId ?? null;
-    if (input.kind === 'birthday') {
-      const todayYear = Number(vietnamToday(ctx.now).slice(0, 4));
-      if (!/^\d{4}$/.test(input.cycleKey)) {
-        throw new DomainError('LIFECYCLE_CYCLE_INVALID', 422, 'Chu kỳ sinh nhật không hợp lệ');
-      }
-      const targetYear = Number(input.cycleKey);
-      if (targetYear < todayYear - 1 || targetYear > todayYear + 1) {
-        throw new DomainError('LIFECYCLE_CYCLE_INVALID', 422, 'Năm áp dụng ưu đãi sinh nhật không hợp lệ');
-      }
-      const bdayRes = await sql<{ birth_month: number; birth_day: number }>`
-        SELECT pp.birth_month, pp.birth_day
-        FROM ludy_crm.party_profile pp
-        JOIN ludy_kernel.party p0
-          ON p0.org_id = pp.org_id
-         AND p0.id = pp.party_id
-        WHERE pp.org_id = ${ctx.orgId}::uuid
-          AND COALESCE(p0.duplicate_of, p0.id) = ${party.canonicalId}::uuid
-          AND pp.birth_month IS NOT NULL
-          AND pp.birth_day IS NOT NULL
-        ORDER BY (p0.duplicate_of IS NULL) DESC, pp.updated_at DESC
-        LIMIT 1
-      `.execute(ctx.trx);
-      const bday = bdayRes.rows[0];
-      if (!bday) {
-        throw new DomainError('LIFECYCLE_BIRTHDAY_MISSING', 422, 'Khách hàng chưa có ngày sinh để tạo mã ưu đãi sinh nhật');
-      }
-      verifiedCycleKey = String(targetYear);
-      verifiedDueOn = effectiveBirthdayInYear(targetYear, bday.birth_month, bday.birth_day);
-      verifiedPresetId = null;
-      verifiedOrderId = null;
-    } else {
-      if (!input.quotePresetId || !input.sourceOrderId) {
-        throw new DomainError('LIFECYCLE_REORDER_SOURCE_REQUIRED', 422, 'Thiếu thông tin sản phẩm hoặc đơn hàng gốc để tạo mã mua lại');
-      }
-      const reorderCheck = await sql<{ due_on: string }>`
-        SELECT ((COALESCE(so.payment_paid_at, so.confirmed_at, so.created_at) AT TIME ZONE 'Asia/Ho_Chi_Minh')::date + qp.reorder_cycle_days)::text AS due_on
-        FROM ludy_crm.quote_preset qp
-        JOIN ludy_crm.sales_order so
-          ON so.org_id = qp.org_id
-         AND so.id = ${input.sourceOrderId}::uuid
-         AND so.status = 'confirmed'
-         AND so.payment_status = 'paid'
-        JOIN ludy_kernel.party p0
-          ON p0.org_id = so.org_id
-         AND p0.id = so.party_id
-         AND COALESCE(p0.duplicate_of, p0.id) = ${party.canonicalId}::uuid
-        JOIN ludy_crm.sales_order_line sol
-          ON sol.org_id = so.org_id
-         AND sol.order_id = so.id
-         AND sol.kind = 'item'
-         AND (
-           sol.quote_preset_id = qp.id
-           OR (
-             sol.quote_preset_id IS NULL
-             AND pg_catalog.lower(pg_catalog.btrim(sol.description)) IN (
-               pg_catalog.lower(pg_catalog.btrim(qp.name)),
-               pg_catalog.lower(pg_catalog.btrim(qp.description))
-             )
-           )
-         )
-        WHERE qp.org_id = ${ctx.orgId}::uuid
-          AND qp.id = ${input.quotePresetId}::uuid
-          AND qp.active = true
-          AND qp.reorder_cycle_days IS NOT NULL
-        LIMIT 1
-      `.execute(ctx.trx);
-      const rc = reorderCheck.rows[0];
-      if (!rc) {
-        throw new DomainError('LIFECYCLE_REORDER_SOURCE_INVALID', 422, 'Không tìm thấy đơn hàng đã thanh toán khớp sản phẩm mua lại');
-      }
-      verifiedPresetId = input.quotePresetId;
-      verifiedOrderId = input.sourceOrderId;
-      verifiedCycleKey = `${verifiedPresetId}:${verifiedOrderId}`;
-      verifiedDueOn = rc.due_on.slice(0, 10);
-    }
+    const verified = await resolveVerifiedLifecycleCycle(ctx, party.canonicalId, input);
+    const verifiedCycleKey = verified.cycleKey;
+    const verifiedDueOn = verified.dueOn;
+    const verifiedPresetId = verified.quotePresetId;
+    const verifiedOrderId = verified.sourceOrderId;
 
-    // Idempotent cycle check: if a voucher was already issued for this canonical party + kind + verifiedCycleKey, return it.
+    // Idempotent cycle check: return an existing voucher only if active, unexpired, and unredeemed.
+    // If redeemed, refuse a duplicate voucher; if expired or archived unredeemed, mint a replacement.
     const existing = await ctx.trx
       .selectFrom('ludy_crm.lifecycle_reminder as lr')
       .leftJoin('ludy_crm.promo_code as pc', (j) => j.onRef('pc.org_id', '=', 'lr.org_id').onRef('pc.id', '=', 'lr.promo_code_id'))
@@ -1017,10 +1110,13 @@ export const lifecycleIssueVoucher = defineCommand({
         'lr.id as reminder_id',
         'lr.promo_code_id',
         'pc.code',
+        'pc.status',
         'pc.discount_kind',
         'pc.discount_value',
         'pc.currency',
         'pc.expires_at',
+        'pc.max_total_uses',
+        'pc.redemption_count',
       ])
       .where('lr.org_id', '=', ctx.orgId)
       .where('lr.party_id', '=', party.canonicalId)
@@ -1030,16 +1126,26 @@ export const lifecycleIssueVoucher = defineCommand({
       .executeTakeFirst();
 
     if (existing && existing.promo_code_id && existing.code && existing.discount_kind && existing.discount_value) {
-      return zLifecycleIssueVoucherResult.parse({
-        reminderId: existing.reminder_id,
-        promoCodeId: existing.promo_code_id,
-        code: existing.code,
-        discountKind: existing.discount_kind as 'percent' | 'fixed',
-        discountValue: money(existing.discount_value).toFixed(),
-        currency: existing.currency,
-        expiresAt: existing.expires_at ? iso(existing.expires_at) : iso(ctx.now),
-        alreadyIssued: true,
-      });
+      const exhausted =
+        existing.max_total_uses !== null &&
+        existing.redemption_count !== null &&
+        Number(existing.redemption_count) >= Number(existing.max_total_uses);
+      if (exhausted) {
+        throw new DomainError('LIFECYCLE_VOUCHER_REDEEMED', 409, 'Mã ưu đãi của kỳ này đã được khách hàng sử dụng');
+      }
+      const unexpired = !existing.expires_at || new Date(existing.expires_at).getTime() > ctx.now.getTime();
+      if (existing.status === 'active' && unexpired) {
+        return zLifecycleIssueVoucherResult.parse({
+          reminderId: existing.reminder_id,
+          promoCodeId: existing.promo_code_id,
+          code: existing.code,
+          discountKind: existing.discount_kind as 'percent' | 'fixed',
+          discountValue: money(existing.discount_value).toFixed(),
+          currency: existing.currency,
+          expiresAt: existing.expires_at ? iso(existing.expires_at) : iso(ctx.now),
+          alreadyIssued: true,
+        });
+      }
     }
 
     const prefix = input.kind === 'birthday' ? 'BD-' : 'RO-';
@@ -1102,7 +1208,8 @@ export const lifecycleIssueVoucher = defineCommand({
       )
       ON CONFLICT (org_id, party_id, kind, cycle_key) DO UPDATE SET
         action_kind = CASE
-          WHEN ludy_crm.lifecycle_reminder.action_kind = 'message_sent' THEN 'message_sent'
+          WHEN ludy_crm.lifecycle_reminder.action_kind IN ('message_sent', 'sequence_enrolled')
+            THEN ludy_crm.lifecycle_reminder.action_kind
           ELSE EXCLUDED.action_kind
         END,
         promo_code_id = EXCLUDED.promo_code_id,
@@ -1154,6 +1261,8 @@ export const lifecycleEnrollSequence = defineCommand({
       throw new DomainError('MODULE_OFF', 409, 'Ứng dụng Email Marketing chưa được bật');
     }
 
+    const verified = await resolveVerifiedLifecycleCycle(ctx, party.canonicalId, input);
+
     const cp = await ctx.trx
       .selectFrom('ludy_kernel.contact_point')
       .select(['id'])
@@ -1182,10 +1291,10 @@ export const lifecycleEnrollSequence = defineCommand({
         ${ctx.orgId}::uuid,
         ${party.canonicalId}::uuid,
         ${input.kind},
-        ${input.cycleKey},
-        ${input.quotePresetId ?? null}::uuid,
-        ${input.sourceOrderId ?? null}::uuid,
-        ${input.dueOn}::date,
+        ${verified.cycleKey},
+        ${verified.quotePresetId}::uuid,
+        ${verified.sourceOrderId}::uuid,
+        ${verified.dueOn}::date,
         'sequence_enrolled',
         ${input.sequenceId}::uuid,
         NULL,
@@ -1210,7 +1319,7 @@ export const lifecycleEnrollSequence = defineCommand({
       reminderId,
       partyId: party.canonicalId,
       kind: input.kind,
-      cycleKey: input.cycleKey,
+      cycleKey: verified.cycleKey,
       sequenceId: input.sequenceId,
     });
 
@@ -1233,17 +1342,21 @@ export const lifecycleSnooze = defineCommand({
   handler: async (ctx, input): Promise<LifecycleSnoozeResult> => {
     const userId = requireUserActor(ctx.actor);
     const party = await resolveCanonicalPartyForWrite(ctx, input.partyId);
+    const verified = await resolveVerifiedLifecycleCycle(ctx, party.canonicalId, input);
     const existingReminder = await ctx.trx
       .selectFrom('ludy_crm.lifecycle_reminder')
       .select(['action_kind'])
       .where('org_id', '=', ctx.orgId)
       .where('party_id', '=', party.canonicalId)
       .where('kind', '=', input.kind)
-      .where('cycle_key', '=', input.cycleKey)
+      .where('cycle_key', '=', verified.cycleKey)
       .forUpdate()
       .executeTakeFirst();
     if (existingReminder && existingReminder.action_kind === 'message_sent') {
       throw new DomainError('LIFECYCLE_ALREADY_SENT', 409, 'Lời nhắc cho kỳ này đã được gửi cho khách hàng');
+    }
+    if (existingReminder && existingReminder.action_kind === 'sequence_enrolled') {
+      throw new DomainError('LIFECYCLE_ALREADY_ENROLLED', 409, 'Khách hàng đã được đưa vào chuỗi Email cho kỳ này');
     }
     const snoozedUntil = new Date(ctx.now.getTime() + input.days * DAY_MS);
 
@@ -1256,10 +1369,10 @@ export const lifecycleSnooze = defineCommand({
         ${ctx.orgId}::uuid,
         ${party.canonicalId}::uuid,
         ${input.kind},
-        ${input.cycleKey},
-        ${input.quotePresetId ?? null}::uuid,
-        ${input.sourceOrderId ?? null}::uuid,
-        ${input.dueOn}::date,
+        ${verified.cycleKey},
+        ${verified.quotePresetId}::uuid,
+        ${verified.sourceOrderId}::uuid,
+        ${verified.dueOn}::date,
         'snoozed',
         ${snoozedUntil},
         ${userId}::uuid,
@@ -1279,7 +1392,7 @@ export const lifecycleSnooze = defineCommand({
       reminderId,
       partyId: party.canonicalId,
       kind: input.kind,
-      cycleKey: input.cycleKey,
+      cycleKey: verified.cycleKey,
       days: input.days,
     });
 
@@ -1371,14 +1484,18 @@ export const lifecycleSendReminder = defineCommand({
       );
     }
 
-    // Prevent duplicate outbound sends for the same cycle.
+    // Server-side cycle derivation & current-eligibility verification prevents forged cycleKeys and stale
+    // pending proposals from sending after a customer has already reordered, cleared birthday, or been archived.
+    const verified = await resolveVerifiedLifecycleCycle(ctx, party.canonicalId, input);
+
+    // Prevent duplicate outbound sends for the same verified cycle.
     const existingReminder = await ctx.trx
       .selectFrom('ludy_crm.lifecycle_reminder')
       .select(['id', 'action_kind'])
       .where('org_id', '=', ctx.orgId)
       .where('party_id', '=', party.canonicalId)
       .where('kind', '=', input.kind)
-      .where('cycle_key', '=', input.cycleKey)
+      .where('cycle_key', '=', verified.cycleKey)
       .forUpdate()
       .executeTakeFirst();
     if (existingReminder && existingReminder.action_kind === 'message_sent') {
@@ -1409,12 +1526,12 @@ export const lifecycleSendReminder = defineCommand({
     }
 
     let itemName: string | null = null;
-    if (input.quotePresetId) {
+    if (verified.quotePresetId) {
       const qp = await ctx.trx
         .selectFrom('ludy_crm.quote_preset')
         .select(['name'])
         .where('org_id', '=', ctx.orgId)
-        .where('id', '=', input.quotePresetId)
+        .where('id', '=', verified.quotePresetId)
         .executeTakeFirst();
       itemName = qp?.name ?? null;
     }
@@ -1457,10 +1574,10 @@ export const lifecycleSendReminder = defineCommand({
         ${ctx.orgId}::uuid,
         ${party.canonicalId}::uuid,
         ${input.kind},
-        ${input.cycleKey},
-        ${input.quotePresetId ?? null}::uuid,
-        ${input.sourceOrderId ?? null}::uuid,
-        ${input.dueOn}::date,
+        ${verified.cycleKey},
+        ${verified.quotePresetId}::uuid,
+        ${verified.sourceOrderId}::uuid,
+        ${verified.dueOn}::date,
         'message_sent',
         ${input.promoCodeId ?? null}::uuid,
         NULL,
@@ -1488,7 +1605,7 @@ export const lifecycleSendReminder = defineCommand({
       subject,
       payload: {
         kind: input.kind,
-        cycleKey: input.cycleKey,
+        cycleKey: verified.cycleKey,
         body,
         promoCode,
         checkoutPath,
@@ -1502,7 +1619,7 @@ export const lifecycleSendReminder = defineCommand({
       mailMessageId: mail.id,
       partyId: party.canonicalId,
       kind: input.kind,
-      cycleKey: input.cycleKey,
+      cycleKey: verified.cycleKey,
       hasPromoCode: promoCode !== null,
       hasCheckoutPath: checkoutPath !== null,
     });

@@ -228,7 +228,28 @@ suite('Customer Birthday Perks & Consumable Reorder Cadence Security Invariants 
     expect(v2.alreadyIssued).toBe(true);
     expect(v2.promoCodeId).toBe(v1.promoCodeId);
 
+    // Forged cycleKey (or non-current birthday year) is refused with LIFECYCLE_CYCLE_INVALID before creating extra vouchers or sends.
+    await expect(
+      rt.execute(
+        'crm.lifecycle.issue_voucher',
+        { partyId: itemA.partyId, kind: 'birthday', cycleKey: String(Number(itemA.cycleKey) + 1), dueOn: itemA.dueOn },
+        { actor: asUser(orgA.owner), orgId: orgA.orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'LIFECYCLE_CYCLE_INVALID', status: 422 });
+    await expect(
+      rt.execute(
+        'crm.lifecycle.send_reminder',
+        { partyId: itemA.partyId, kind: 'birthday', cycleKey: `${itemA.cycleKey}-forged`, dueOn: itemA.dueOn },
+        { actor: asUser(orgA.owner), orgId: orgA.orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'LIFECYCLE_CYCLE_INVALID', status: 422 });
+
     // Promo code is locked to partyA: send_reminder for otherPartyId using v1.promoCodeId MUST fail.
+    await rt.execute(
+      'crm.party_profile.set',
+      { partyId: orgA.otherPartyId, lifecycleStage: 'customer', birthMonth: upcoming.month, birthDay: upcoming.day },
+      { actor: asUser(orgA.owner), orgId: orgA.orgId },
+    );
     await expect(
       rt.execute(
         'crm.lifecycle.send_reminder',
@@ -282,7 +303,7 @@ suite('Customer Birthday Perks & Consumable Reorder Cadence Security Invariants 
     await expect(
       rt.execute(
         'crm.lifecycle.send_reminder',
-        { partyId: itemA.partyId, kind: itemA.kind, cycleKey: 'bday:test-suppress', dueOn: itemA.dueOn },
+        { partyId: itemA.partyId, kind: itemA.kind, cycleKey: itemA.cycleKey, dueOn: itemA.dueOn },
         { actor: asUser(orgA.owner), orgId: orgA.orgId },
       ),
     ).rejects.toMatchObject({ code: 'LIFECYCLE_EMAIL_SUPPRESSED', status: 422 });
@@ -359,7 +380,32 @@ suite('Customer Birthday Perks & Consumable Reorder Cadence Security Invariants 
     expect(mcpJson).not.toContain(PHONE_CANARY);
 
     // R2 proposal-only tool (`ludy_crm_lifecycle_send_reminder`) creates a pending proposal, never sends immediately.
+    // Also exercise the `ludy_crm_lifecycle_due` MCP wrapper with one suppressed contact and one eligible due contact
+    // so the SYSTEM `kernel.mail.suppressed_parties` post-filter is verified end-to-end.
+    await rt.execute(
+      'crm.party_profile.set',
+      { partyId: orgA.otherPartyId, lifecycleStage: 'customer', birthMonth: upcoming.month, birthDay: upcoming.day },
+      { actor: asUser(orgA.owner), orgId: orgA.orgId },
+    );
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.mail_suppression (org_id, to_hash, scope, reason)
+         VALUES ($1::uuid, ludy_kernel.mail_address_hash($2), 'all', 'manual')`,
+        [orgA.orgId, 'other-pdpl-a@example.test'],
+      ),
+    );
     const tools = toolsFor(rt, grantActor, orgA.orgId, new DraftBudget(), new McpWriteBudget());
+    const dueTool = tools.find((t) => t.name === 'ludy_crm_lifecycle_due');
+    expect(dueTool).toBeDefined();
+    const dueToolRes = (await dueTool!.read({ kind: 'all', limit: 20 })) as McpLifecycleDueResult;
+    expect(dueToolRes.tainted).toBe(true);
+    expect(dueToolRes.items.map((i) => i.partyId)).toEqual([orgA.partyId]);
+    expect(dueToolRes.birthdayCount).toBe(1);
+    const dueToolJson = JSON.stringify(dueToolRes);
+    expect(dueToolJson).not.toContain(NAME_CANARY);
+    expect(dueToolJson).not.toContain(EMAIL_CANARY);
+    expect(dueToolJson).not.toContain(PHONE_CANARY);
+
     const propTool = tools.find((t) => t.name === 'ludy_crm_lifecycle_send_reminder');
     expect(propTool).toBeDefined();
     const wakeItem = wake.items[0]!;
@@ -398,7 +444,7 @@ suite('Customer Birthday Perks & Consumable Reorder Cadence Security Invariants 
     );
     await rt.execute(
       'crm.lifecycle.snooze',
-      { partyId: orgB.partyId, kind: 'birthday', cycleKey: `bday:${upcoming.year}`, dueOn: upcoming.iso, days: 7 },
+      { partyId: orgB.partyId, kind: 'birthday', cycleKey: String(upcoming.year), dueOn: upcoming.iso, days: 7 },
       { actor: asUser(orgB.owner), orgId: orgB.orgId },
     );
 

@@ -346,7 +346,7 @@ suite('Customer Birthday Perks & Consumable Reorder Cadence product flows (#1284
     );
     expect(previewReorder.totalMatched).toBe(1);
 
-    // 5. 1-click actions: voucher issue -> send_reminder -> duplicate send blocked; sequence enroll; snooze.
+    // 5. 1-click actions: voucher issue -> expired voucher replacement -> send_reminder -> duplicate send blocked; snooze -> sequence enroll -> snooze blocked.
     const voucher = await rt.execute<LifecycleIssueVoucherResult>(
       'crm.lifecycle.issue_voucher',
       {
@@ -364,6 +364,37 @@ suite('Customer Birthday Perks & Consumable Reorder Cadence product flows (#1284
     expect(voucher.alreadyIssued).toBe(false);
     expect(voucher.discountValue).toBe('50000');
 
+    // If an unredeemed voucher expires, due_list omits the dead code and issue_voucher mints a fresh replacement.
+    await admin((c) =>
+      c.query(
+        `UPDATE ludy_crm.promo_code SET expires_at = now() - interval '1 hour' WHERE org_id = $1::uuid AND id = $2::uuid`,
+        [orgId, voucher.promoCodeId],
+      ),
+    );
+    const dueAfterExpiry = await rt.query<LifecycleDueListResult>(
+      'crm.lifecycle.due_list',
+      { kind: 'birthday', birthdayWindow: 'upcoming_7d' },
+      { actor: asUser(owner), orgId },
+    );
+    expect(dueAfterExpiry.items.find((i) => i.partyId === bdayParty)?.existingPromoCodeId).toBeNull();
+
+    const replacementVoucher = await rt.execute<LifecycleIssueVoucherResult>(
+      'crm.lifecycle.issue_voucher',
+      {
+        partyId: bdayItem.partyId,
+        kind: 'birthday',
+        cycleKey: bdayItem.cycleKey,
+        dueOn: bdayItem.dueOn,
+        discountKind: 'fixed',
+        discountValue: '50000',
+        currency: 'VND',
+        validityDays: 14,
+      },
+      { actor: asUser(owner), orgId },
+    );
+    expect(replacementVoucher.alreadyIssued).toBe(false);
+    expect(replacementVoucher.promoCodeId).not.toBe(voucher.promoCodeId);
+
     const sent = await rt.execute<LifecycleSendReminderResult>(
       'crm.lifecycle.send_reminder',
       {
@@ -371,11 +402,11 @@ suite('Customer Birthday Perks & Consumable Reorder Cadence product flows (#1284
         kind: 'birthday',
         cycleKey: bdayItem.cycleKey,
         dueOn: bdayItem.dueOn,
-        promoCodeId: voucher.promoCodeId,
+        promoCodeId: replacementVoucher.promoCodeId,
       },
       { actor: asUser(owner), orgId },
     );
-    expect(sent.promoCode).toBe(voucher.code);
+    expect(sent.promoCode).toBe(replacementVoucher.code);
 
     // Duplicate send for the same cycle is refused with 409 LIFECYCLE_ALREADY_SENT.
     await expect(
@@ -386,7 +417,23 @@ suite('Customer Birthday Perks & Consumable Reorder Cadence product flows (#1284
       ),
     ).rejects.toMatchObject({ code: 'LIFECYCLE_ALREADY_SENT', status: 409 });
 
-    // Create & activate an Email sequence, then 1-click enroll reorderParty.
+    // Snoozing a cycle hides it from active due_list.
+    const snoozed = await rt.execute<LifecycleSnoozeResult>(
+      'crm.lifecycle.snooze',
+      {
+        partyId: reorderItem.partyId,
+        kind: 'reorder',
+        cycleKey: reorderItem.cycleKey,
+        dueOn: reorderItem.dueOn,
+        quotePresetId: reorderItem.quotePresetId,
+        sourceOrderId: reorderItem.sourceOrderId,
+        days: 7,
+      },
+      { actor: asUser(owner), orgId },
+    );
+    expect(snoozed.snoozedUntil).toBeTruthy();
+
+    // Create & activate an Email sequence, then 1-click enroll reorderParty; once enrolled, snooze is refused.
     const seq = await rt.execute<EmailSequenceDetail>(
       'email.sequence.create',
       {
@@ -431,23 +478,25 @@ suite('Customer Birthday Perks & Consumable Reorder Cadence product flows (#1284
     );
     expect(enrolled.enrolled).toBe(true);
 
-    // Snoozing a cycle hides it from active due_list.
-    const snoozed = await rt.execute<LifecycleSnoozeResult>(
-      'crm.lifecycle.snooze',
-      {
-        partyId: reorderItem.partyId,
-        kind: 'reorder',
-        cycleKey: reorderItem.cycleKey,
-        dueOn: reorderItem.dueOn,
-        quotePresetId: reorderItem.quotePresetId,
-        sourceOrderId: reorderItem.sourceOrderId,
-        days: 7,
-      },
-      { actor: asUser(owner), orgId },
-    );
-    expect(snoozed.snoozedUntil).toBeTruthy();
+    // Snoozing an already sequence-enrolled cycle is refused so sequence_enrolled cannot be overwritten.
+    await expect(
+      rt.execute(
+        'crm.lifecycle.snooze',
+        {
+          partyId: reorderItem.partyId,
+          kind: 'reorder',
+          cycleKey: reorderItem.cycleKey,
+          dueOn: reorderItem.dueOn,
+          quotePresetId: reorderItem.quotePresetId,
+          sourceOrderId: reorderItem.sourceOrderId,
+          days: 7,
+        },
+        { actor: asUser(owner), orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'LIFECYCLE_ALREADY_ENROLLED', status: 409 });
 
-    // 6. Newer confirmed paid order for the same consumable preset excludes already-reordered contact immediately.
+    // 6. Newer confirmed paid order for the same consumable preset excludes already-reordered contact immediately
+    //    AND blocks late send_reminder (e.g. a pending R2 proposal approved after customer already reordered).
     const newOrder = await rt.execute<SalesOrder>(
       'crm.sales_order.create_direct',
       {
@@ -484,5 +533,20 @@ suite('Customer Birthday Perks & Consumable Reorder Cadence product flows (#1284
       { actor: asUser(owner), orgId },
     );
     expect(dueAfterReorder.items.some((i) => i.partyId === reorderParty)).toBe(false);
+
+    await expect(
+      rt.execute(
+        'crm.lifecycle.send_reminder',
+        {
+          partyId: reorderItem.partyId,
+          kind: 'reorder',
+          cycleKey: reorderItem.cycleKey,
+          dueOn: reorderItem.dueOn,
+          quotePresetId: reorderItem.quotePresetId,
+          sourceOrderId: reorderItem.sourceOrderId,
+        },
+        { actor: asUser(owner), orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'LIFECYCLE_ALREADY_REORDERED', status: 409 });
   });
 });
