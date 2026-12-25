@@ -81,14 +81,19 @@ function buildDeterministicBrief(
     );
   } else if (snapshot.runway.status === 'cash_positive' && snapshot.netBurn.averageMonthlyNetFlow !== null) {
     parts.push(
-      snapshot.netBurn.status === 'break_even'
-        ? t('summary.runwayBreakEven', {
+      snapshot.runway.tone === 'warning'
+        ? t('summary.runwayPositiveLowCash', {
+            cash: f.money(snapshot.runway.cashBalance, currency),
             periods: String(snapshot.runway.spanPeriods),
           })
-        : t('summary.runwayPositive', {
-            flow: f.money(snapshot.netBurn.averageMonthlyNetFlow, currency),
-            periods: String(snapshot.runway.spanPeriods),
-          }),
+        : snapshot.netBurn.status === 'break_even'
+          ? t('summary.runwayBreakEven', {
+              periods: String(snapshot.runway.spanPeriods),
+            })
+          : t('summary.runwayPositive', {
+              flow: f.money(snapshot.netBurn.averageMonthlyNetFlow, currency),
+              periods: String(snapshot.runway.spanPeriods),
+            }),
     );
   } else {
     parts.push(t('summary.runwaySparse'));
@@ -182,10 +187,12 @@ export function ExecutiveKpiStrip({
   }
 
   const runwayDisplay =
-    snapshot.runway.status === 'burning' && snapshot.runway.months !== null
+    snapshot.runway.status === 'burning'
       ? t('runway.monthsValue', { months: f.decimal(snapshot.runway.months, 1) })
       : snapshot.runway.status === 'cash_positive'
-        ? t('runway.cashPositive')
+        ? snapshot.runway.tone === 'warning'
+          ? t('runway.cashDepleted')
+          : t('runway.cashPositive')
         : DASH_FALLBACK;
 
   const runwayCashDisplay = f.money(snapshot.runway.cashBalance, resolvedCurrency);
@@ -197,9 +204,11 @@ export function ExecutiveKpiStrip({
           ? t('runway.status.warning', { cash: runwayCashDisplay })
           : t('runway.status.healthy', { cash: runwayCashDisplay })
       : snapshot.runway.status === 'cash_positive'
-        ? t('runway.status.positive', {
-            periods: String(snapshot.runway.spanPeriods),
-          })
+        ? snapshot.runway.tone === 'warning'
+          ? t('runway.status.positiveLowCash', { cash: runwayCashDisplay })
+          : t('runway.status.positive', {
+              periods: String(snapshot.runway.spanPeriods),
+            })
         : t('runway.status.insufficientHistory', {
             active: String(snapshot.runway.activePeriods),
           });
@@ -347,10 +356,17 @@ export function ExecutiveKpiStrip({
         status: t('csv.headers.status'),
         formula: t('csv.headers.formula'),
       },
-      trailingWindowLabel: t('csv.trailingWindowValue', {
-        window: String(snapshot.windowMonths),
-        active: String(snapshot.runway.activePeriods),
-      }),
+      trailingWindowLabel:
+        snapshot.excludedPartialMonth !== null
+          ? t('csv.trailingWindowWithExcluded', {
+              span: String(snapshot.runway.spanPeriods),
+              active: String(snapshot.runway.activePeriods),
+              excluded: snapshot.excludedPartialMonth,
+            })
+          : t('csv.trailingWindowValue', {
+              span: String(snapshot.runway.spanPeriods),
+              active: String(snapshot.runway.activePeriods),
+            }),
       units: {
         months: t('csv.units.months'),
         currencyPerMonth: t('csv.units.currencyPerMonth', { currency: resolvedCurrency }),
@@ -382,8 +398,12 @@ export function ExecutiveKpiStrip({
         cashBalance: t('csv.formulas.cashBalance'),
         receivables: t('csv.formulas.receivables'),
         payables: t('csv.formulas.payables'),
-        latestRevenue: t('csv.formulas.latestRevenue'),
-        latestProfit: t('csv.formulas.latestProfit'),
+        latestRevenue: snapshot.profitMargin.latestMonth
+          ? t('csv.formulas.latestRevenueMonth', { month: snapshot.profitMargin.latestMonth })
+          : t('csv.formulas.latestRevenue'),
+        latestProfit: snapshot.profitMargin.latestMonth
+          ? t('csv.formulas.latestProfitMonth', { month: snapshot.profitMargin.latestMonth })
+          : t('csv.formulas.latestProfit'),
       },
       supportingStatus: t('csv.supportingStatus'),
       caveatUnmappedNote: t('csv.caveatUnmappedNote', { count: String(snapshot.unmappedCount) }),

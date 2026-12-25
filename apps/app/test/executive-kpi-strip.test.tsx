@@ -508,10 +508,25 @@ describe('computeExecutiveKpis pure decimal.js engine (#12739)', () => {
 
     const snap = computeExecutiveKpis(tinyLoss, { currency: 'VND', windowMonths: 6 });
     expect(snap.runway.status).toBe('cash_positive');
+    expect(snap.runway.tone).toBe('positive');
     expect(snap.runway.months).toBeNull();
     expect(snap.netBurn.status).toBe('break_even');
     expect(snap.netBurn.averageMonthlyNetFlow).toBe('0');
     expect(snap.netBurn.averageMonthlyBurn).toBe('0');
+  });
+
+  it('uses warning tone (never positive/healthy) when trailing P&L is non-negative but cash is zero or overdrawn', () => {
+    const overdrawnProfitable = computeExecutiveKpis(
+      {
+        ...makeGlobalPositiveOverview(),
+        cash: makeFigure('-5000.00'),
+      },
+      { currency: 'USD', windowMonths: 6 },
+    );
+    expect(overdrawnProfitable.runway.status).toBe('cash_positive');
+    expect(overdrawnProfitable.runway.tone).toBe('warning');
+    expect(overdrawnProfitable.runway.months).toBeNull();
+    expect(overdrawnProfitable.runway.cashBalance).toBe('-5000.00');
   });
 });
 
@@ -830,7 +845,10 @@ describe('ExecutiveKpiStrip UI, WCAG 2.5.3, AI-off compliance, fail-closed tenan
 
       expect(downloadedNames).toEqual(['tenant-a-executive-kpi-2026-06-01-to-2026-06-30-3m.csv']);
       expect(capturedBlobs).toHaveLength(1);
-      const csvText = await capturedBlobs[0]!.text();
+      // Verify raw UTF-8 BOM bytes (0xEF 0xBB 0xBF) directly because WHATWG Blob.prototype.text() strips BOM.
+      const rawBytes = new Uint8Array(await capturedBlobs[0]!.arrayBuffer());
+      expect(Array.from(rawBytes.slice(0, 3))).toEqual([0xef, 0xbb, 0xbf]);
+      const csvText = new TextDecoder('utf-8', { ignoreBOM: true }).decode(rawBytes);
       expect(csvText.startsWith(EXECUTIVE_KPI_CSV_UTF8_BOM)).toBe(true);
       expect(csvText).toContain('"VND"');
       expect(csvText).toContain(',-50000000,');
@@ -867,7 +885,7 @@ describe('ExecutiveKpiStrip UI, WCAG 2.5.3, AI-off compliance, fail-closed tenan
       expect(stripAfter?.getAttribute('data-window-months')).toBe('6');
       expect(stripAfter?.getAttribute('data-currency')).toBe('USD');
       expect(container.querySelector('[data-testid="executive-kpi-export-status"]')?.textContent).toBe('');
-      expect(container.querySelector('[data-testid="executive-kpi-value-runway"]')?.textContent).toBe('Cash positive');
+      expect(container.querySelector('[data-testid="executive-kpi-value-runway"]')?.textContent).toBe('Net profit (P&L)');
     } finally {
       createElementSpy.mockRestore();
       URL.createObjectURL = origCreateObjectURL;

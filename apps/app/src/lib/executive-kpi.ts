@@ -13,7 +13,6 @@ export const EXECUTIVE_KPI_MIN_HISTORY_PERIODS = 2;
 export const EXECUTIVE_KPI_WINDOWS = [3, 6] as const;
 export type ExecutiveKpiWindowMonths = (typeof EXECUTIVE_KPI_WINDOWS)[number];
 
-export type RunwayStatus = 'burning' | 'cash_positive' | 'insufficient_history';
 export type RunwayBurningTone = 'critical' | 'warning' | 'healthy';
 export type RunwayTone = RunwayBurningTone | 'positive' | 'neutral';
 export type NetBurnStatus = 'burning' | 'generating' | 'break_even' | 'insufficient_history';
@@ -35,12 +34,13 @@ export type ExecutiveRunwayKpi =
   | (ExecutiveRunwayKpiBase & {
       status: 'burning';
       tone: RunwayBurningTone;
-      /** Runway in months rounded to 1 decimal place when burning cash. */
+      /** Estimated runway in months rounded to 1 decimal place when trailing operating P&L is negative. */
       months: string;
     })
   | (ExecutiveRunwayKpiBase & {
       status: 'cash_positive';
-      tone: 'positive';
+      /** Positive when cash > 0; warning when cash <= 0 despite non-negative trailing accrual P&L. */
+      tone: 'positive' | 'warning';
       months: null;
     })
   | (ExecutiveRunwayKpiBase & {
@@ -376,7 +376,7 @@ export function computeExecutiveKpis(
     } else {
       runway = {
         status: 'cash_positive',
-        tone: 'positive',
+        tone: cashDec.gt(ZERO) ? 'positive' : 'warning',
         months: null,
         cashBalance: cashBalanceStr,
         activePeriods,
