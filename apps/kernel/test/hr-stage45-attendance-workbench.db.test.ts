@@ -64,7 +64,7 @@ const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_UR
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
 const suite = ADMIN ? describe : describe.skip;
 
-const RAW_CCCD = '079095004501';
+const RAW_CCCD = '999000004501';
 const RAW_TAX = '8012344501';
 const RAW_BHXH = '7920124501';
 const RAW_BANK = '19038888450101';
@@ -550,6 +550,23 @@ suite('HR Stage 45 S45-1 Exception-First Attendance Workbench & Batch Approve Cl
     );
     expect(mayLocked.prePayrollReadiness.timesheetStatus).toBe('locked');
     expect(mayLocked.prePayrollReadiness.canLockTimesheet).toBe(false);
+
+    // Employees currently on shift today (open check-in with status='missing_checkout') MUST NOT be flagged
+    // as missing_checkout until work_date < todayInOrgTz.
+    const todayVn = vietnamToday(new Date());
+    const currentMonth = todayVn.slice(0, 7);
+    await adminPool.query(
+      `INSERT INTO ludy_hr.attendance_log (
+         org_id, legal_entity_id, employee_id, work_date, checked_in_at, checked_out_at, status, check_in_method
+       ) VALUES ($1, $2, $3, $4, now(), NULL, 'missing_checkout', 'web')`,
+      [o.orgId, o.legalEntityId, empA2, todayVn],
+    );
+    const todayRead = await o.query<HrAttendanceExceptionWorkbenchReadResult>(
+      o.admin,
+      'hr.attendance.exception_workbench.read',
+      { month: currentMonth, legalEntityId: o.legalEntityId },
+    );
+    expect(todayRead.items.filter((i) => i.bucket === 'missing_checkout' && i.workDate === todayVn)).toEqual([]);
   }, 60_000);
 
   it('batch_approve_clean routes approvals through Runtime.execute() and deterministically skips self-approval, cumulative VN Art. 107 cap breach, wrong-month, non-pending, duplicate, and unknown IDs', async () => {

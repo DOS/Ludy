@@ -36,7 +36,7 @@ import {
   type QueryDef,
 } from '@ludy/kernel-runtime';
 import { assertLegalEntityAllowed, resolveEntity, userOf } from './employees.ts';
-import { readOvertimeSettings } from './overtime.ts';
+import { lockOvertimeEmployeeMonth, readOvertimeSettings } from './overtime.ts';
 import {
   evaluateLaborCodeArt107Caps,
   loadShiftNormalHoursForEmployeeDates,
@@ -497,11 +497,12 @@ export const attendanceExceptionWorkbenchRead = defineQuery({
               .where('e.erased_at', 'is', null)
               .where((eb) =>
                 eb.or([
-                  eb('al.status', '=', 'missing_checkout'),
                   eb.and([
-                    eb('al.checked_in_at', 'is not', null),
-                    eb('al.checked_out_at', 'is', null),
                     eb('al.work_date', '<', todayInOrgTz),
+                    eb.or([
+                      eb('al.status', '=', 'missing_checkout'),
+                      eb.and([eb('al.checked_in_at', 'is not', null), eb('al.checked_out_at', 'is', null)]),
+                    ]),
                   ]),
                   eb('al.exception_status', '=', 'pending'),
                   eb.and([
@@ -545,11 +546,12 @@ export const attendanceExceptionWorkbenchRead = defineQuery({
             .where('al.work_date', '<=', end)
             .where((eb) =>
               eb.or([
-                eb('al.status', '=', 'missing_checkout'),
                 eb.and([
-                  eb('al.checked_in_at', 'is not', null),
-                  eb('al.checked_out_at', 'is', null),
                   eb('al.work_date', '<', todayInOrgTz),
+                  eb.or([
+                    eb('al.status', '=', 'missing_checkout'),
+                    eb.and([eb('al.checked_in_at', 'is not', null), eb('al.checked_out_at', 'is', null)]),
+                  ]),
                 ]),
                 eb('al.exception_status', '=', 'pending'),
                 eb.and([
@@ -666,7 +668,7 @@ export const attendanceExceptionWorkbenchRead = defineQuery({
                 join.onRef('e.org_id', '=', 'al.org_id').onRef('e.id', '=', 'al.employee_id'),
               )
               .select([
-                sql<string>`count(*) FILTER (WHERE al.status = 'missing_checkout' OR (al.checked_in_at IS NOT NULL AND al.checked_out_at IS NULL AND al.work_date < ${todayInOrgTz}::date))`.as(
+                sql<string>`count(*) FILTER (WHERE al.work_date < ${todayInOrgTz}::date AND (al.status = 'missing_checkout' OR (al.checked_in_at IS NOT NULL AND al.checked_out_at IS NULL)))`.as(
                   'missing_checkout',
                 ),
                 sql<string>`count(*) FILTER (WHERE al.exception_status = 'pending' OR ((al.geofence_status IN ('out_of_zone', 'unverified') OR al.checkout_geofence_status IN ('out_of_zone', 'unverified')) AND (al.exception_status IS NULL OR al.exception_status = 'pending')))`.as(
@@ -929,8 +931,8 @@ export const attendanceExceptionWorkbenchRead = defineQuery({
     for (const row of attendanceLogRows) {
       const workDate = iso(row.work_date);
       const isMissingCheckout =
-        row.status === 'missing_checkout' ||
-        (row.checked_in_at !== null && row.checked_out_at === null && workDate < todayInOrgTz);
+        workDate < todayInOrgTz &&
+        (row.status === 'missing_checkout' || (row.checked_in_at !== null && row.checked_out_at === null));
       const checkInGeoAnomaly = isGeofenceAnomalyStatus(row.geofence_status);
       const checkOutGeoAnomaly = isGeofenceAnomalyStatus(row.checkout_geofence_status);
       const isGeofenceOutside =
@@ -1489,10 +1491,13 @@ export const attendanceExceptionWorkbenchBatchApproveClean = defineCommand({
         : Promise.resolve([]),
     ]);
 
-    // Serialize annual Art. 107 cap checks across different months of the same year per employee (sorted order).
+    // Serialize employee-month and annual OT locks in deterministic sorted employee order BEFORE the
+    // corrections loop so batch approvals cannot deadlock with hr.self.overtime.submit (which acquires
+    // employee-month lock before employee erasure lock).
     const otEmpIds = [...new Set(overtimeRows.map((o) => o.employee_id))].sort();
-    if (!locale.isGlobal && otEmpIds.length > 0) {
-      for (const empId of otEmpIds) {
+    for (const empId of otEmpIds) {
+      await lockOvertimeEmployeeMonth(ctx.trx, ctx.orgId, empId, parsed.month);
+      if (!locale.isGlobal) {
         await lockOvertimeEmployeeYear(ctx.trx, ctx.orgId, empId, year);
       }
     }
