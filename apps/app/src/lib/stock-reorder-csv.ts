@@ -12,7 +12,7 @@ import { Decimal, type DecimalValue } from '@ludy/l10n-vn';
 import { sanitizeDownloadFilename } from './save-file.ts';
 
 export const STOCK_REORDER_CSV_UTF8_BOM = '\uFEFF';
-export const STOCK_REORDER_CSV_REVOKE_DELAY_MS = 1000;
+export const STOCK_REORDER_CSV_REVOKE_DELAY_MS = 10_000;
 
 // Quantity accepted by stock.reorderDraft: positive decimal with up to six fractional digits.
 export const STOCK_REORDER_QUANTITY_RE = /^(?=.*[1-9])[0-9]{1,14}(\.[0-9]{1,6})?$/;
@@ -35,6 +35,11 @@ const INVISIBLE_FILENAME_CHARS_RE =
 const ZERO = new Decimal(0);
 const TWO = new Decimal(2);
 
+export interface LowStockUnitSubtotal {
+  unit: string;
+  quantity: string;
+}
+
 export interface LowStockTriageSummary {
   totalCount: number;
   outOfStockCount: number;
@@ -43,6 +48,7 @@ export interface LowStockTriageSummary {
   countsByUrgency: Readonly<Record<StockReorderUrgency, number>>;
   supplierCount: number;
   totalOrderQuantity: string;
+  orderQuantityByUnit: readonly LowStockUnitSubtotal[];
   editedCount: number;
   invalidQuantityCount: number;
   criticalThresholdDays: number;
@@ -193,6 +199,7 @@ export function summarizeLowStockTriage(
     low: 0,
   };
   const supplierKeys = new Set<string>();
+  const totalsByUnit = new Map<string, DecimalValue>();
   let totalOrderQty = ZERO;
   let editedCount = 0;
   let invalidQuantityCount = 0;
@@ -208,6 +215,9 @@ export function summarizeLowStockTriage(
 
     if (isValidReorderQuantity(effectiveRaw) && effectiveDec !== null) {
       totalOrderQty = totalOrderQty.plus(effectiveDec);
+      const unitKey = item.unit.trim();
+      const prev = totalsByUnit.get(unitKey) ?? ZERO;
+      totalsByUnit.set(unitKey, prev.plus(effectiveDec));
     } else {
       invalidQuantityCount += 1;
     }
@@ -221,6 +231,14 @@ export function summarizeLowStockTriage(
 
   const fixedTotal = totalOrderQty.isZero() ? '0' : totalOrderQty.toFixed();
   const normalizedTotal = NEGATIVE_ZERO_RE.test(fixedTotal) ? fixedTotal.slice(1) : fixedTotal;
+  const orderQuantityByUnit: LowStockUnitSubtotal[] = [];
+  for (const [unit, qty] of totalsByUnit) {
+    const fixed = qty.isZero() ? '0' : qty.toFixed();
+    orderQuantityByUnit.push({
+      unit,
+      quantity: NEGATIVE_ZERO_RE.test(fixed) ? fixed.slice(1) : fixed,
+    });
+  }
 
   return {
     totalCount: items.length,
@@ -230,6 +248,7 @@ export function summarizeLowStockTriage(
     countsByUrgency: counts,
     supplierCount: supplierKeys.size,
     totalOrderQuantity: normalizedTotal,
+    orderQuantityByUnit,
     editedCount,
     invalidQuantityCount,
     criticalThresholdDays: criticalCoverThresholdDays(leadDays),

@@ -6,7 +6,8 @@
 // only fills in the item a person then confirms by assigning the line (which also teaches the name). Nothing here
 // assigns a line, orders anything or sends a mail: the message and PO CSV are drafts a person reviews and approves.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useRouter } from '@tanstack/react-router';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   STOCK_LEAD_DAYS_DEFAULT,
@@ -49,6 +50,24 @@ import {
 } from '../lib/stock-reorder-csv.ts';
 
 const NUM = 'text-right tabular-nums';
+
+function safeDecodeSlug(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
+function resolveRouterSlug(router: ReturnType<typeof useRouter> | undefined): string | undefined {
+  const matches = router?.state?.matches;
+  if (!Array.isArray(matches)) return undefined;
+  for (let i = matches.length - 1; i >= 0; i -= 1) {
+    const candidate = (matches[i]?.params as { slug?: unknown } | undefined)?.slug;
+    if (typeof candidate === 'string' && candidate.length > 0) return candidate;
+  }
+  return undefined;
+}
 
 export const lineKey = (line: { documentId: string; lineNo: number }) => `${line.documentId}:${line.lineNo}`;
 
@@ -211,6 +230,7 @@ function urgencyBadgeVariant(urgency: StockReorderUrgency): 'destructive' | 'war
 
 function ReorderGroup({
   group,
+  supplierItems,
   canWrite,
   leadDays,
   orgMatchesSlug,
@@ -220,13 +240,14 @@ function ReorderGroup({
   onExportSupplierCsv,
 }: {
   group: Group;
+  supplierItems: readonly StockLowItem[];
   canWrite: boolean;
   leadDays: number;
   orgMatchesSlug: boolean;
   typed: Readonly<Record<string, string>>;
   onQuantityChange: (itemId: string, nextValue: string) => void;
   registerInputRef: (itemId: string, el: HTMLInputElement | null) => void;
-  onExportSupplierCsv: (group: Group) => void;
+  onExportSupplierCsv: (group: Group, itemsForSupplier: readonly StockLowItem[]) => void;
 }) {
   const t = useTranslations('stock.low');
   const lang = useLocale() === 'en' ? 'en' : 'vi';
@@ -238,6 +259,7 @@ function ReorderGroup({
   const [copied, setCopied] = useState(false);
   const textRef = useRef<HTMLTextAreaElement>(null);
   const valid = group.items.every((i) => isValidReorderQuantity(quantityOf(i)));
+  const supplierCsvValid = supplierItems.every((i) => isValidReorderQuantity(quantityOf(i)));
   // A quantity is marked wrong once the person has left the field, not on every keystroke; the message under the table is tied to the fields it is about.
   const [touched, setTouched] = useState<ReadonlySet<string>>(new Set());
   const wrong = (i: StockLowItem) => touched.has(i.itemId) && !isValidReorderQuantity(quantityOf(i));
@@ -292,9 +314,9 @@ function ReorderGroup({
           size="sm"
           variant="outline"
           className="min-h-11 shrink-0 focus-visible:ring-2 focus-visible:ring-ring"
-          disabled={!orgMatchesSlug || !valid || group.items.length === 0}
-          aria-label={t('csv.exportSupplierAria', { supplier: supplierLabel, count: String(group.items.length) })}
-          onClick={() => onExportSupplierCsv(group)}
+          disabled={!orgMatchesSlug || !supplierCsvValid || supplierItems.length === 0}
+          aria-label={t('csv.exportSupplierAria', { supplier: supplierLabel, count: String(supplierItems.length) })}
+          onClick={() => onExportSupplierCsv(group, supplierItems)}
           data-testid="stock-low-export-supplier-csv"
         >
           {t('csv.exportSupplier')}
@@ -449,12 +471,16 @@ export function LowStock({
   const t = useTranslations('stock.low');
   const f = useFormat();
   const contextCurrency = useOrgCurrency();
+  const router = useRouter({ warn: false });
+  const routerSlug = resolveRouterSlug(router);
+  const pathSlug =
+    typeof window !== 'undefined' && window.location?.pathname
+      ? parseOrgPathname(window.location.pathname)?.slug
+      : undefined;
   const activeSlug =
     slug !== undefined
       ? slug
-      : typeof window !== 'undefined' && window.location?.pathname
-        ? parseOrgPathname(window.location.pathname)?.slug
-        : undefined;
+      : (routerSlug ?? (pathSlug !== undefined ? safeDecodeSlug(pathSlug) : undefined));
   const org = useQuery(orpc.org.get.queryOptions());
   // Fail-closed org slug guard: never display stale low-stock items, book currency, or PO CSV exports across a tenant switch.
   const orgMatchesSlug =
@@ -464,10 +490,15 @@ export function LowStock({
       ? normalizeBookCurrencyCode(org.data.baseCurrency)
       : normalizeBookCurrencyCode(contextCurrency);
 
+  const scopePrefix = `${activeSlug ?? ''}:${legalEntityId ?? ''}`;
   const [urgencyFilter, setUrgencyFilter] = useState<StockReorderUrgencyFilter>('all');
-  // Live edited quantities keyed by itemId; ref + DOM input registry allow synchronous reads at CSV click time.
-  const [typed, setTyped] = useState<Record<string, string>>({});
-  const typedRef = useRef<Record<string, string>>({});
+  // Live edited quantities scoped by [slug, legalEntityId]; ref + DOM input registry allow synchronous reads at CSV click time.
+  const [typedByScope, setTypedByScope] = useState<{ scope: string; values: Record<string, string> }>(() => ({
+    scope: scopePrefix,
+    values: {},
+  }));
+  const typed = typedByScope.scope === scopePrefix ? typedByScope.values : {};
+  const typedRef = useRef<{ scope: string; values: Record<string, string> }>({ scope: scopePrefix, values: {} });
   const inputRefs = useRef<Map<string, HTMLInputElement>>(new Map());
   const [exportedStatus, setExportedStatus] = useState<string | null>(null);
   const [seenScope, setSeenScope] = useState(() => ({ slug: activeSlug, legalEntityId }));
@@ -475,11 +506,14 @@ export function LowStock({
   if (seenScope.slug !== activeSlug || seenScope.legalEntityId !== legalEntityId) {
     setSeenScope({ slug: activeSlug, legalEntityId });
     setUrgencyFilter('all');
-    setTyped({});
-    typedRef.current = {};
-    inputRefs.current.clear();
+    setTypedByScope({ scope: scopePrefix, values: {} });
     setExportedStatus(null);
   }
+
+  useEffect(() => {
+    typedRef.current = { scope: scopePrefix, values: {} };
+    inputRefs.current.clear();
+  }, [scopePrefix]);
 
   // All of them, up to the most one read returns, the shortest cover first; when the list is cut the section says so.
   const low = useQuery({
@@ -491,32 +525,40 @@ export function LowStock({
     enabled: ready && orgMatchesSlug,
   });
 
-  const handleQuantityChange = useCallback((itemId: string, nextValue: string) => {
-    const next = { ...typedRef.current, [itemId]: nextValue };
-    typedRef.current = next;
-    setTyped(next);
-    setExportedStatus(null);
-  }, []);
+  const handleQuantityChange = useCallback(
+    (itemId: string, nextValue: string) => {
+      const base = typedRef.current.scope === scopePrefix ? typedRef.current.values : {};
+      const next = { ...base, [itemId]: nextValue };
+      typedRef.current = { scope: scopePrefix, values: next };
+      setTypedByScope({ scope: scopePrefix, values: next });
+      setExportedStatus(null);
+    },
+    [scopePrefix],
+  );
 
   const registerInputRef = useCallback((itemId: string, el: HTMLInputElement | null) => {
     if (el) inputRefs.current.set(itemId, el);
     else inputRefs.current.delete(itemId);
   }, []);
 
-  const readLiveQuantities = useCallback((targetItems: readonly StockLowItem[]): Record<string, string> => {
-    const snapshot: Record<string, string> = {};
-    for (const item of targetItems) {
-      const domEl = inputRefs.current.get(item.itemId);
-      if (domEl && typeof domEl.value === 'string') {
-        snapshot[item.itemId] = domEl.value;
-      } else if (Object.hasOwn(typedRef.current, item.itemId)) {
-        snapshot[item.itemId] = typedRef.current[item.itemId]!;
-      } else {
-        snapshot[item.itemId] = item.suggestedQuantity;
+  const readLiveQuantities = useCallback(
+    (targetItems: readonly StockLowItem[]): Record<string, string> => {
+      const scopedTyped = typedRef.current.scope === scopePrefix ? typedRef.current.values : {};
+      const snapshot: Record<string, string> = {};
+      for (const item of targetItems) {
+        const domEl = inputRefs.current.get(item.itemId);
+        if (domEl && typeof domEl.value === 'string') {
+          snapshot[item.itemId] = domEl.value;
+        } else if (Object.hasOwn(scopedTyped, item.itemId)) {
+          snapshot[item.itemId] = scopedTyped[item.itemId]!;
+        } else {
+          snapshot[item.itemId] = item.suggestedQuantity;
+        }
       }
-    }
-    return snapshot;
-  }, []);
+      return snapshot;
+    },
+    [scopePrefix],
+  );
 
   const items = useMemo(
     () => (orgMatchesSlug ? (low.data ?? []) : []),
@@ -593,32 +635,46 @@ export function LowStock({
     }
   };
 
-  const handleExportSupplierCsv = (group: Group) => {
-    if (!orgMatchesSlug || group.items.length === 0) return;
-    const liveQuantities = readLiveQuantities(group.items);
-    if (!group.items.every((i) => isValidReorderQuantity(liveQuantities[i.itemId]))) return;
+  const handleExportSupplierCsv = (group: Group, supplierItems: readonly StockLowItem[]) => {
+    if (!orgMatchesSlug || supplierItems.length === 0) return;
+    const liveQuantities = readLiveQuantities(supplierItems);
+    if (!supplierItems.every((i) => isValidReorderQuantity(liveQuantities[i.itemId]))) return;
     const supplierLabel = group.supplier?.name ?? t('noSupplier');
     const csv = buildStockReorderPoCsv({
-      items: group.items,
+      items: supplierItems,
       leadDays,
       bookCurrency,
       liveQuantities,
-      capped: false,
+      capped: isCapped,
       labels: csvLabels,
     });
     const filename = stockReorderPoCsvFilename({
       orgSlug: activeSlug,
       supplierName: supplierLabel,
       filter: urgencyFilter,
+      capped: isCapped,
     });
     if (downloadStockReorderCsv(filename, csv)) {
       setExportedStatus(
-        t('csv.exportedSupplier', { supplier: supplierLabel, count: String(group.items.length) }),
+        t('csv.exportedSupplier', { supplier: supplierLabel, count: String(supplierItems.length) }),
       );
     }
   };
 
-  const scopePrefix = `${activeSlug ?? ''}:${legalEntityId ?? ''}`;
+  const orderQtyDisplay =
+    summary.orderQuantityByUnit.length === 0
+      ? summary.totalOrderQuantity
+      : summary.orderQuantityByUnit
+          .map((u) => (u.unit ? `${u.quantity} ${u.unit}` : u.quantity))
+          .join(' · ');
+
+  const supplierItemsByParty = new Map<string, StockLowItem[]>();
+  for (const item of filteredItems) {
+    const partyKey = `${item.legalEntityId}:${item.supplier?.partyId ?? ''}`;
+    const bucket = supplierItemsByParty.get(partyKey);
+    if (bucket) bucket.push(item);
+    else supplierItemsByParty.set(partyKey, [item]);
+  }
 
   return (
     <section className="mb-8" aria-label={t('title')} data-testid="stock-low">
@@ -705,15 +761,18 @@ export function LowStock({
           </div>
           <div className="flex items-baseline gap-1.5">
             <dt className="text-xs text-subtle-foreground">{t('triage.kpiOrderQty')}</dt>
-            <dd className="text-sm font-semibold text-foreground tabular-nums" data-testid="stock-low-kpi-order-qty">
-              {summary.totalOrderQuantity}
+            <dd
+              className="flex flex-wrap items-center gap-1.5 text-sm font-semibold text-foreground tabular-nums"
+              data-testid="stock-low-kpi-order-qty"
+            >
+              <span>{orderQtyDisplay}</span>
+              {summary.editedCount > 0 && (
+                <Badge variant="outline" className="text-xs font-medium tabular-nums" data-testid="stock-low-kpi-edited">
+                  {t('triage.kpiEdited', { count: String(summary.editedCount) })}
+                </Badge>
+              )}
             </dd>
           </div>
-          {summary.editedCount > 0 && (
-            <Badge variant="outline" className="text-xs tabular-nums" data-testid="stock-low-kpi-edited">
-              {t('triage.kpiEdited', { count: String(summary.editedCount) })}
-            </Badge>
-          )}
           <div className="ml-auto flex items-center gap-1.5">
             <dt className="text-xs text-subtle-foreground">{t('triage.kpiCurrency')}</dt>
             <dd>
@@ -775,19 +834,23 @@ export function LowStock({
           </Button>
         </div>
       ) : (
-        filteredGroups.map((group) => (
-          <ReorderGroup
-            key={`${scopePrefix}:${group.key}`}
-            group={group}
-            canWrite={canWrite}
-            leadDays={leadDays}
-            orgMatchesSlug={orgMatchesSlug}
-            typed={typed}
-            onQuantityChange={handleQuantityChange}
-            registerInputRef={registerInputRef}
-            onExportSupplierCsv={handleExportSupplierCsv}
-          />
-        ))
+        filteredGroups.map((group) => {
+          const partyKey = `${group.legalEntityId}:${group.supplier?.partyId ?? ''}`;
+          return (
+            <ReorderGroup
+              key={`${scopePrefix}:${group.key}`}
+              group={group}
+              supplierItems={supplierItemsByParty.get(partyKey) ?? group.items}
+              canWrite={canWrite}
+              leadDays={leadDays}
+              orgMatchesSlug={orgMatchesSlug}
+              typed={typed}
+              onQuantityChange={handleQuantityChange}
+              registerInputRef={registerInputRef}
+              onExportSupplierCsv={handleExportSupplierCsv}
+            />
+          );
+        })
       )}
     </section>
   );

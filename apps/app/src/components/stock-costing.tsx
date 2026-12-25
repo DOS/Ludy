@@ -5,7 +5,8 @@
 // Household entities selecting moving_average or fifo see a Circular 152 notice.
 // Every role can request a plain-language explanation from the finance coworker, degrading cleanly to deterministic text when AI is off.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useEffect, useState } from 'react';
+import { useRouter } from '@tanstack/react-router';
+import { useEffect, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import { STOCK_COSTING_METHODS, vietnamToday, type StockCostingMethod } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
@@ -17,6 +18,24 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { ErrorText, LoadError } from './ui.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { parseOrgPathname } from '../lib/org-path.ts';
+
+function safeDecodeSlug(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
+function resolveRouterSlug(router: ReturnType<typeof useRouter> | undefined): string | undefined {
+  const matches = router?.state?.matches;
+  if (!Array.isArray(matches)) return undefined;
+  for (let i = matches.length - 1; i >= 0; i -= 1) {
+    const candidate = (matches[i]?.params as { slug?: unknown } | undefined)?.slug;
+    if (typeof candidate === 'string' && candidate.length > 0) return candidate;
+  }
+  return undefined;
+}
 
 export function StockCostingCard({
   legalEntityId,
@@ -32,12 +51,16 @@ export function StockCostingCard({
   const t = useTranslations('stock');
   const locale = useLocale();
   const lang: 'vi' | 'en' = locale.startsWith('en') ? 'en' : 'vi';
+  const router = useRouter({ warn: false });
+  const routerSlug = resolveRouterSlug(router);
+  const pathSlug =
+    typeof window !== 'undefined' && window.location?.pathname
+      ? parseOrgPathname(window.location.pathname)?.slug
+      : undefined;
   const activeSlug =
     slug !== undefined
       ? slug
-      : typeof window !== 'undefined' && window.location?.pathname
-        ? parseOrgPathname(window.location.pathname)?.slug
-        : undefined;
+      : (routerSlug ?? (pathSlug !== undefined ? safeDecodeSlug(pathSlug) : undefined));
   const org = useQuery(orpc.org.get.queryOptions());
   // Fail-closed org slug guard: never display, explain, or save stock costing settings from a previous tenant across an org switch.
   const orgMatchesSlug =
@@ -66,14 +89,31 @@ export function StockCostingCard({
 
   const view = orgMatchesSlug ? policy.data : undefined;
   const selected: StockCostingMethod = draft ?? view?.method ?? 'monthly_weighted_average';
+  const currentExplainKey = `${currentScopeKey}:${selected}`;
+
+  // Refs guard detached in-flight mutations so a settled request from a previous tenant/entity/method never mutates or invalidates the new scope.
+  const currentScopeKeyRef = useRef(currentScopeKey);
+  const currentExplainKeyRef = useRef(currentExplainKey);
+  useEffect(() => {
+    currentScopeKeyRef.current = currentScopeKey;
+    currentExplainKeyRef.current = currentExplainKey;
+  }, [currentScopeKey, currentExplainKey]);
 
   const save = useMutation({
-    mutationFn: (vars: { method: StockCostingMethod; scopeKey: string }) =>
-      client.stock.costing.set({ legalEntityId, fiscalYear, method: vars.method }),
+    mutationFn: (vars: {
+      legalEntityId: string | undefined;
+      fiscalYear: number;
+      method: StockCostingMethod;
+      scopeKey: string;
+    }) =>
+      client.stock.costing.set({
+        legalEntityId: vars.legalEntityId,
+        fiscalYear: vars.fiscalYear,
+        method: vars.method,
+      }),
     onSuccess: async (_res, vars) => {
-      if (vars.scopeKey === currentScopeKey) {
-        setDraft(null);
-      }
+      if (vars.scopeKey !== currentScopeKeyRef.current) return;
+      setDraft(null);
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: orpc.stock.key() }),
         queryClient.invalidateQueries({ queryKey: orpc.financeInventoryHealth.workbench.key() }),
@@ -82,15 +122,21 @@ export function StockCostingCard({
   });
 
   const explain = useMutation({
-    mutationFn: (_scopeKey: string) =>
+    mutationFn: (vars: {
+      legalEntityId: string | undefined;
+      fiscalYear: number;
+      method: StockCostingMethod;
+      explainKey: string;
+    }) =>
       client.stock.costing.explain({
-        legalEntityId,
-        fiscalYear,
-        method: selected,
+        legalEntityId: vars.legalEntityId,
+        fiscalYear: vars.fiscalYear,
+        method: vars.method,
         lang,
       }),
-    onSuccess: (_res, scopeKey) => {
-      setExplainScope(scopeKey);
+    onSuccess: (_res, vars) => {
+      if (vars.explainKey !== currentExplainKeyRef.current) return;
+      setExplainScope(vars.explainKey);
     },
   });
 
@@ -106,7 +152,7 @@ export function StockCostingCard({
   const dirty = view !== undefined && selected !== view.method;
   const busy = save.isPending || explain.isPending;
   const showHouseholdNotice = Boolean(view?.isHousehold && selected !== 'monthly_weighted_average');
-  const activeExplainData = explainScope === currentScopeKey ? explain.data : undefined;
+  const activeExplainData = explainScope === currentExplainKey ? explain.data : undefined;
 
   return (
     <Card className="mb-6 block p-4" data-testid="stock-costing-card">
@@ -127,7 +173,7 @@ export function StockCostingCard({
             <Label htmlFor="stock-costing-year">{t('costing.fiscalYear')}</Label>
             <NativeSelect
               id="stock-costing-year"
-              className="min-h-11 focus-visible:ring-2 focus-visible:ring-ring"
+              className="[&_select]:min-h-11"
               value={String(fiscalYear)}
               disabled={busy}
               onChange={(e) => {
@@ -158,12 +204,12 @@ export function StockCostingCard({
       ) : view ? (
         <div className="mt-4 space-y-3">
           <div className="flex flex-wrap items-end gap-3">
-            <div className="w-full min-w-0 flex-1 space-y-1 sm:min-w-64 sm:w-auto">
+            <div className="w-full min-w-0 flex-1 space-y-1 sm:w-auto sm:min-w-64">
               <Label htmlFor={canManage ? 'stock-costing-method' : undefined}>{t('costing.methodLabel')}</Label>
               {canManage ? (
                 <NativeSelect
                   id="stock-costing-method"
-                  className="min-h-11 w-full focus-visible:ring-2 focus-visible:ring-ring"
+                  className="w-full [&_select]:min-h-11"
                   value={selected}
                   disabled={view.locked || busy}
                   onChange={(e) => {
@@ -194,7 +240,12 @@ export function StockCostingCard({
                 disabled={!orgMatchesSlug || !dirty || busy}
                 onClick={() => {
                   if (!orgMatchesSlug) return;
-                  save.mutate({ method: selected, scopeKey: currentScopeKey });
+                  save.mutate({
+                    legalEntityId,
+                    fiscalYear,
+                    method: selected,
+                    scopeKey: currentScopeKey,
+                  });
                 }}
                 data-testid="stock-costing-save"
               >
@@ -209,7 +260,12 @@ export function StockCostingCard({
               disabled={!orgMatchesSlug || busy}
               onClick={() => {
                 if (!orgMatchesSlug) return;
-                explain.mutate(currentScopeKey);
+                explain.mutate({
+                  legalEntityId,
+                  fiscalYear,
+                  method: selected,
+                  explainKey: currentExplainKey,
+                });
               }}
               data-testid="stock-costing-explain-btn"
             >

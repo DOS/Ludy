@@ -253,8 +253,13 @@ describe('Low-stock urgency triage & decimal.js engine (#12744)', () => {
     expect(summaryDefault.criticalCount).toBe(1);
     expect(summaryDefault.lowCount).toBe(1);
     expect(summaryDefault.supplierCount).toBe(2);
-    // Exact decimal.js: 126 + 75.125 + 54.875 = 256
+    // Exact decimal.js: 126 + 75.125 + 54.875 = 256, plus per-unit subtotals.
     expect(summaryDefault.totalOrderQuantity).toBe('256');
+    expect(summaryDefault.orderQuantityByUnit).toEqual([
+      { unit: 'bag', quantity: '126' },
+      { unit: 'box', quantity: '75.125' },
+      { unit: 'carton', quantity: '54.875' },
+    ]);
     expect(summaryDefault.editedCount).toBe(0);
     expect(summaryDefault.invalidQuantityCount).toBe(0);
 
@@ -531,8 +536,11 @@ describe('LowStock & StockCostingCard UI, live CSV export, tenant hardening, and
       await act(async () => setInputValue(qtyInputs[0]!, '250.5'));
       await flushDom();
 
-      // 250.5 + 75.125 + 54.875 = 380.5
-      expect(findByTestId(container, 'stock-low-kpi-order-qty')!.textContent).toBe('380.5');
+      // Per-unit decimal.js subtotals shown cleanly (never summing bags + boxes + cartons blindly).
+      const orderQtyText = findByTestId(container, 'stock-low-kpi-order-qty')!.textContent;
+      expect(orderQtyText).toContain('250.5 bag');
+      expect(orderQtyText).toContain('75.125 box');
+      expect(orderQtyText).toContain('54.875 carton');
       expect(findByTestId(container, 'stock-low-kpi-edited')!.textContent).toContain('1 edited');
 
       // Mutate DOM input value right before click without waiting for any async state cycle -> synchronous read!
@@ -549,7 +557,8 @@ describe('LowStock & StockCostingCard UI, live CSV export, tenant hardening, and
       expect(allCsv).toContain('"\'=SUM(A1:A2) Paper Cups"');
       expect(allCsv).toContain('"\'  -Apex Dairy Ltd"');
 
-      // Export per-supplier CSV for first supplier (Highland Roasters Co., 2 items).
+      // Synchronous DOM read on per-supplier CSV click as well (after React re-rendered controlled inputs on setExportedStatus).
+      fakeValueSetter.call(qtyInputs[0]!, '310.75');
       const supplierExportBtns = findAllByTestId(container, 'stock-low-export-supplier-csv');
       expect(supplierExportBtns).toHaveLength(2);
       await act(async () => clickNode(supplierExportBtns[0]!));
@@ -558,7 +567,7 @@ describe('LowStock & StockCostingCard UI, live CSV export, tenant hardening, and
       expect(downloaded).toHaveLength(2);
       expect(downloaded[1]!.filename).toBe('acme-global-stock-reorder-po-highland-roasters-co.csv');
       const supplierCsv = await blobContents.get(downloaded[1]!.href)!;
-      expect(supplierCsv).toContain(',126,300.25,"USD",');
+      expect(supplierCsv).toContain(',126,310.75,"USD",');
       expect(supplierCsv).not.toContain('SKU-LOW');
 
       // Deferred Blob URL revoke scheduled.
@@ -588,7 +597,7 @@ describe('LowStock & StockCostingCard UI, live CSV export, tenant hardening, and
       await flushDom();
       expect(findByTestId(container, 'stock-low-filter-all')!.getAttribute('aria-pressed')).toBe('true');
       expect(findByTestId(container, 'stock-low-kpi-edited')).toBeNull();
-      expect(findByTestId(container, 'stock-low-kpi-order-qty')!.textContent).toBe('126');
+      expect(findByTestId(container, 'stock-low-kpi-order-qty')!.textContent).toBe('126 bag');
 
       await act(async () => root.unmount());
     } finally {
@@ -660,13 +669,13 @@ describe('LowStock & StockCostingCard UI, live CSV export, tenant hardening, and
       });
       await flushDom();
 
-      // Verify >= 44px mobile touch targets on all interactive controls.
+      // Verify >= 44px mobile touch targets on all interactive controls (including NativeSelect wrapper applying [&_select]:min-h-11).
       const yearSelect = findByTestId(container, 'stock-costing-year')!;
       const methodSelect = findByTestId(container, 'stock-costing-method')!;
       const saveBtn = findByTestId(container, 'stock-costing-save')!;
       const explainBtn = findByTestId(container, 'stock-costing-explain-btn')!;
-      expect(yearSelect.className).toContain('min-h-11');
-      expect(methodSelect.className).toContain('min-h-11');
+      expect(yearSelect.parentNode!.className).toContain('[&_select]:min-h-11');
+      expect(methodSelect.parentNode!.className).toContain('[&_select]:min-h-11');
       expect(saveBtn.className).toContain('min-h-11');
       expect(explainBtn.className).toContain('min-h-11');
 
