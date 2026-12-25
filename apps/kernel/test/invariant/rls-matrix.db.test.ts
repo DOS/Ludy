@@ -221,6 +221,9 @@ const PENDING_TABLES = new Set<string>([
   'ludy_crm.group_session_registration',
   // #12631 (Wave H5, Step 0): order-bound returns, exchanges, and warranty claims table (org_id, PRIMARY KEY (org_id, id), apply_tenant_rls, REVOKE DELETE, column-level GRANT UPDATE, RESTRICTIVE human/system policies).
   'ludy_crm.order_return_claim',
+  // #12627 (Wave H1, Step 0): split-milestone and deposit VietQR payment schedules on quotes and sales orders (org_id, PRIMARY KEY (org_id, id), NUMERIC(20,4) amounts, apply_tenant_rls). Lands before their tables.
+  'ludy_crm.quote_payment_milestone',
+  'ludy_crm.sales_order_payment_milestone',
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',
   'ludy_email.opt_in_token',
@@ -3654,6 +3657,51 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // #12627 (Wave H1, Step 0): split-milestone payment schedule tranche on a quote (2 to 4 tranches summing strictly to quote.total via deferred constraint trigger, NUMERIC(20,4) amount, deterministic LDYM payment code, apply_tenant_rls). Lands in PENDING_TABLES before its migration.
+  'ludy_crm.quote_payment_milestone': {
+    make: (o) => {
+      const stage = randomUUID();
+      const deal = randomUUID();
+      const quote = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_crm.pipeline_stage', values: { org_id: o.id, id: stage, name: `RLS ${tag()}`, kind: 'open', position: stagePosition++ } },
+          { table: 'ludy_crm.deal', values: { org_id: o.id, id: deal, party_id: o.party, title: 'RLS matrix deal', stage_id: stage, sort_key: 'V', created_by: o.owner } },
+          {
+            table: 'ludy_crm.quote',
+            values: { org_id: o.id, id: quote, deal_id: deal, party_id: o.party, valid_until: '2031-01-31', subtotal: '1000000.0000', vat_amount: '0.0000', total: '1000000.0000', created_by: o.owner },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          quote_id: quote,
+          position: 1,
+          label: 'Dat coc dot 1',
+          percent: '50.0000',
+          amount: '500000.0000',
+          due_kind: 'on_acceptance',
+        },
+        complete: [
+          {
+            table: 'ludy_crm.quote_payment_milestone',
+            values: {
+              org_id: o.id,
+              id: randomUUID(),
+              quote_id: quote,
+              position: 2,
+              label: 'Thanh toan dot 2',
+              percent: '50.0000',
+              amount: '500000.0000',
+              due_kind: 'days_after_order',
+              due_days: 7,
+            },
+          },
+        ],
+      };
+    },
+    update: { set: 'label = label' },
+  },
   // #9084 (step 0): reusable CRM-local quote item preset (name, description, unit, unit_price numeric(24,8), vat_rate, active; REVOKE DELETE, archived via active = false). Lands in PENDING_TABLES before its migration.
   'ludy_crm.quote_preset': {
     make: (o) => ({
@@ -3976,6 +4024,58 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         row: { org_id: o.id, id: randomUUID(), order_id: order, token_sha256: hex64(), expires_at: new Date(Date.now() + 86_400_000).toISOString(), created_by: o.owner },
       };
     },
+  },
+  // #12627 (Wave H1, Step 0): split-milestone payment schedule tranche on a confirmed sales order (2 to 4 tranches summing strictly to sales_order.total via deferred constraint trigger, NUMERIC(20,4) amount, human-only paid/waived transitions, apply_tenant_rls). Lands in PENDING_TABLES before its migration.
+  'ludy_crm.sales_order_payment_milestone': {
+    noInsertControl: 'a milestone is attached to a confirmed sales order, which needs a sent quote (or direct order command), so the own-org insert control cannot build its setup as a login role; crm-payment-milestones.db.test.ts tests the milestone insert as the runtime login',
+    make: (o) => {
+      const stage = randomUUID();
+      const deal = randomUUID();
+      const quote = randomUUID();
+      const entity = randomUUID();
+      const order = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_crm.pipeline_stage', values: { org_id: o.id, id: stage, name: `RLS ${tag()}`, kind: 'open', position: stagePosition++ } },
+          { table: 'ludy_crm.deal', values: { org_id: o.id, id: deal, party_id: o.party, title: 'RLS matrix deal', stage_id: stage, sort_key: 'V', created_by: o.owner } },
+          { table: 'ludy_kernel.legal_entity', values: { org_id: o.id, id: entity, name: 'RLS matrix order entity', kind: 'branch', created_by: o.owner } },
+          {
+            table: 'ludy_crm.quote',
+            values: { org_id: o.id, id: quote, deal_id: deal, party_id: o.party, valid_until: '2031-01-31', subtotal: '1000000.0000', vat_amount: '0.0000', total: '1000000.0000', created_by: o.owner, status: 'sent', number: `BG-RLS-${tag()}`, sent_at: new Date().toISOString(), sent_via: 'link', issuer_entity_id: entity },
+          },
+          {
+            table: 'ludy_crm.sales_order',
+            values: { org_id: o.id, id: order, quote_id: quote, deal_id: deal, party_id: o.party, issuer_entity_id: entity, number: `DH-RLS-${tag()}`, order_date: '2031-02-01', buyer_name: 'RLS matrix buyer', subtotal: '1000000.0000', vat_amount: '0.0000', total: '1000000.0000', created_by: o.owner },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          order_id: order,
+          position: 1,
+          label: 'Dat coc dot 1',
+          percent: '50.0000',
+          amount: '500000.0000',
+          status: 'pending',
+        },
+        complete: [
+          {
+            table: 'ludy_crm.sales_order_payment_milestone',
+            values: {
+              org_id: o.id,
+              id: randomUUID(),
+              order_id: order,
+              position: 2,
+              label: 'Thanh toan dot 2',
+              percent: '50.0000',
+              amount: '500000.0000',
+              status: 'pending',
+            },
+          },
+        ],
+      };
+    },
+    update: { set: 'label = label' },
   },
   // #6823 (GHN shipment from a sales order, step 0): shipment rows linked to a confirmed sales order and sealed carrier channel connection. Lands in PENDING_TABLES before its migration.
   'ludy_crm.sales_order_shipment': {
