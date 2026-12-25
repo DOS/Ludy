@@ -87,7 +87,7 @@ export function InsertClipToQuoteDialog({
   const [selectedDealId, setSelectedDealId] = useState<string>(() => linkedDeal?.id ?? '');
   const [selectedQuoteId, setSelectedQuoteId] = useState<string>('');
   const [notesDraft, setNotesDraft] = useState<string>('');
-  const [notesTruncated, setNotesTruncated] = useState<boolean>(false);
+  const [notesDoesNotFit, setNotesDoesNotFit] = useState<boolean>(false);
   const [savedQuote, setSavedQuote] = useState<Quote | null>(null);
   const [fallbackCopyState, setFallbackCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
   const initializedQuoteKeyRef = useRef<string>('');
@@ -98,7 +98,7 @@ export function InsertClipToQuoteDialog({
     setSelectedDealId(linkedDeal?.id ?? '');
     setSelectedQuoteId('');
     setNotesDraft('');
-    setNotesTruncated(false);
+    setNotesDoesNotFit(false);
     setSavedQuote(null);
     setFallbackCopyState('idle');
     initializedQuoteKeyRef.current = '';
@@ -172,7 +172,7 @@ export function InsertClipToQuoteDialog({
     initializedQuoteKeyRef.current = key;
     const merged = appendCitationToQuoteNotes(loadedQuote.notes, scrubbedCitation, QUOTE_TEXT_MAX);
     setNotesDraft(merged.nextNotes);
-    setNotesTruncated(merged.truncated);
+    setNotesDoesNotFit(merged.doesNotFit);
   }, [open, clip, loadedQuote, scrubbedCitation]);
 
   const saveMutation = useMutation({
@@ -185,7 +185,7 @@ export function InsertClipToQuoteDialog({
         initializedQuoteKeyRef.current = `${clip.id}:${updated.id}:v${updated.version}`;
       }
       setNotesDraft(updated.notes ?? '');
-      setNotesTruncated(false);
+      setNotesDoesNotFit(false);
       setSavedQuote(updated);
       void queryClient.invalidateQueries({ queryKey: orpc.crm.quotes.key() });
     },
@@ -206,6 +206,14 @@ export function InsertClipToQuoteDialog({
   };
 
   const overLimit = notesDraft.length > QUOTE_TEXT_MAX;
+  const retryMergePreview = useMemo(
+    () =>
+      notesDoesNotFit
+        ? appendCitationToQuoteNotes(notesDraft, scrubbedCitation, QUOTE_TEXT_MAX)
+        : null,
+    [notesDoesNotFit, notesDraft, scrubbedCitation],
+  );
+  const canRetryInsert = retryMergePreview !== null && !retryMergePreview.doesNotFit;
   const canSave =
     canWrite &&
     crmEnabled &&
@@ -213,6 +221,7 @@ export function InsertClipToQuoteDialog({
     loadedQuote.status === 'draft' &&
     !saveMutation.isPending &&
     !overLimit &&
+    !notesDoesNotFit &&
     notesDraft.trim() !== '';
 
   return (
@@ -418,15 +427,51 @@ export function InsertClipToQuoteDialog({
                           maxLength={QUOTE_TEXT_MAX}
                           value={notesDraft}
                           onChange={(e) => {
-                            setNotesDraft(e.target.value);
-                            setNotesTruncated(false);
+                            const nextVal = e.target.value;
+                            setNotesDraft(nextVal);
+                            if (notesDoesNotFit && scrubbedCitation !== '' && nextVal.includes(scrubbedCitation)) {
+                              setNotesDoesNotFit(false);
+                            }
                           }}
                           data-testid="quote-insert-notes-textarea"
                         />
-                        {notesTruncated && (
-                          <p className="text-xs text-muted-foreground" data-testid="quote-insert-notes-truncated">
-                            {copy.quoteNotesTruncated}
-                          </p>
+                        {notesDoesNotFit && (
+                          <div
+                            role="alert"
+                            className="space-y-2 rounded-md border border-warning/60 bg-warning/10 p-3 text-xs text-foreground"
+                            data-testid="quote-insert-does-not-fit"
+                          >
+                            <p>{copy.quoteNotesDoesNotFit(QUOTE_TEXT_MAX)}</p>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="default"
+                                className={PHONE_TARGET}
+                                disabled={!canRetryInsert}
+                                onClick={() => {
+                                  if (!retryMergePreview || retryMergePreview.doesNotFit) return;
+                                  setNotesDraft(retryMergePreview.nextNotes);
+                                  setNotesDoesNotFit(false);
+                                }}
+                                data-testid="quote-insert-retry-append"
+                              >
+                                {copy.quoteInsertCitationRetry}
+                              </Button>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                className={PHONE_TARGET}
+                                onClick={handleFallbackCopy}
+                                data-testid="quote-insert-fallback-copy"
+                              >
+                                {fallbackCopyState === 'copied'
+                                  ? copy.quoteFallbackCopied
+                                  : copy.quoteFallbackCopy}
+                              </Button>
+                            </div>
+                          </div>
                         )}
                         <p className="text-xs text-muted-foreground">{copy.quoteImmutableNotice}</p>
                       </div>

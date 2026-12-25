@@ -149,8 +149,13 @@ export interface HighlightLibraryCopy {
   readonly mineOnlyToggle: string;
   readonly privateMarkersToggle: string;
   readonly privateMarkersLoading: string;
+  readonly privateMarkersError: string;
+  readonly privateMarkersRetry: string;
+  readonly meetingsLinksError: string;
   readonly privateMarkersHint: (cap: number) => string;
   readonly privateBadge: string;
+  readonly truncatedLibraryNotice: (count: number) => string;
+  readonly truncatedEmptyHint: (count: number) => string;
   readonly kindGroupLabel: string;
   readonly kindAll: string;
   readonly kindHighlight: string;
@@ -180,7 +185,8 @@ export interface HighlightLibraryCopy {
   readonly quoteImmutableNotice: string;
   readonly quoteNotesLabel: string;
   readonly quoteNotesCounter: (used: number, max: number) => string;
-  readonly quoteNotesTruncated: string;
+  readonly quoteNotesDoesNotFit: (max: number) => string;
+  readonly quoteInsertCitationRetry: string;
   readonly quoteSaveButton: string;
   readonly quoteSavingButton: string;
   readonly quoteSavedStatus: string;
@@ -246,9 +252,16 @@ export const HIGHLIGHT_LIBRARY_COPY: Readonly<Record<HighlightLibraryLocale, Hig
       mineOnlyToggle: 'Chỉ của tôi',
       privateMarkersToggle: 'Gồm mốc đánh dấu riêng của tôi',
       privateMarkersLoading: 'Đang tải mốc ghi chú riêng...',
+      privateMarkersError: 'Không tải được mốc ghi chú riêng. Hãy thử lại.',
+      privateMarkersRetry: 'Thử lại',
+      meetingsLinksError: 'Không tải được liên kết khách hàng, cơ hội và dự án của cuộc họp.',
       privateMarkersHint: (cap) =>
         `Đọc tối đa ${cap} cuộc họp gần nhất do bạn ghi; chỉ mình bạn thấy các mốc này.`,
       privateBadge: 'Ghi chú riêng',
+      truncatedLibraryNotice: (count) =>
+        `Đang lọc trong ${count} đoạn nổi bật mới nhất; chọn khách hàng, cơ hội hoặc dự án để thu hẹp tìm kiếm.`,
+      truncatedEmptyHint: (count) =>
+        `Hiện chỉ tìm trong ${count} đoạn nổi bật mới nhất. Hãy nới lỏng bộ lọc hoặc chọn khách hàng, cơ hội, dự án cụ thể để tải đúng nhóm cuộc họp.`,
       kindGroupLabel: 'Lọc theo loại khoảnh khắc',
       kindAll: 'Tất cả',
       kindHighlight: 'Đoạn nổi bật',
@@ -286,7 +299,9 @@ export const HIGHLIGHT_LIBRARY_COPY: Readonly<Record<HighlightLibraryLocale, Hig
         'Thao tác này chỉ cập nhật Ghi chú của bản nháp và không gửi báo giá cho khách hàng.',
       quoteNotesLabel: 'Nội dung Ghi chú báo giá (có thể chỉnh sửa trước khi lưu)',
       quoteNotesCounter: (used, max) => `${used} / ${max} ký tự`,
-      quoteNotesTruncated: 'Nội dung đã được cắt gọn tự động để vừa giới hạn ghi chú của báo giá.',
+      quoteNotesDoesNotFit: (max) =>
+        `Ghi chú báo giá không đủ chỗ cho toàn bộ trích dẫn (giới hạn ${max} ký tự). Hãy rút gọn ghi chú rồi nhấn chèn lại, hoặc sao chép trích dẫn thủ công.`,
+      quoteInsertCitationRetry: 'Chèn lại trích dẫn',
       quoteSaveButton: 'Lưu vào ghi chú báo giá nháp',
       quoteSavingButton: 'Đang lưu...',
       quoteSavedStatus: 'Đã lưu trích dẫn vào ghi chú báo giá nháp.',
@@ -357,9 +372,16 @@ export const HIGHLIGHT_LIBRARY_COPY: Readonly<Record<HighlightLibraryLocale, Hig
       mineOnlyToggle: 'Mine only',
       privateMarkersToggle: 'Include my private moment markers',
       privateMarkersLoading: 'Loading private moment markers...',
+      privateMarkersError: 'Could not load private moment markers. Please try again.',
+      privateMarkersRetry: 'Retry',
+      meetingsLinksError: 'Could not load linked customers, deals, and projects for meetings.',
       privateMarkersHint: (cap) =>
         `Reads up to ${cap} latest meetings you recorded; only you can see these private notes.`,
       privateBadge: 'Private note',
+      truncatedLibraryNotice: (count) =>
+        `Filtering within the ${count} most recent highlights; pick a customer, deal, or project to narrow the search.`,
+      truncatedEmptyHint: (count) =>
+        `Currently searching only the ${count} most recent highlights. Loosen filters or select a specific customer, deal, or project to load that group.`,
       kindGroupLabel: 'Filter by moment kind',
       kindAll: 'All',
       kindHighlight: 'Highlight',
@@ -397,7 +419,9 @@ export const HIGHLIGHT_LIBRARY_COPY: Readonly<Record<HighlightLibraryLocale, Hig
         'This only updates draft Notes and never sends the quote to the customer.',
       quoteNotesLabel: 'Quote notes (editable before saving)',
       quoteNotesCounter: (used, max) => `${used} / ${max} chars`,
-      quoteNotesTruncated: 'Notes were shortened automatically to fit the quote notes limit.',
+      quoteNotesDoesNotFit: (max) =>
+        `Existing quote notes do not have enough room for the full citation (${max}-char limit). Shorten the notes and re-insert, or copy the citation manually.`,
+      quoteInsertCitationRetry: 'Insert citation',
       quoteSaveButton: 'Save to draft quote notes',
       quoteSavingButton: 'Saving...',
       quoteSavedStatus: 'Saved citation into draft quote notes.',
@@ -834,7 +858,13 @@ export function formatScrubbedClipCitation(
   return `${line1}\n${contextMeta}`;
 }
 
-function sanitizeMultilineNotes(raw: string | null | undefined): string {
+function preserveExistingMultilineNotes(raw: string | null | undefined): string {
+  if (typeof raw !== 'string' || raw.length === 0) return '';
+  // Preserve customer-facing formatting (tabs, ZWJ emoji, punctuation/dashes); only normalize CRLF and drop lone surrogates.
+  return raw.replace(/\r\n?/g, '\n').replace(/\p{Cs}/gu, '');
+}
+
+function sanitizeCitationMultiline(raw: string | null | undefined): string {
   if (typeof raw !== 'string' || raw.length === 0) return '';
   return raw
     .replace(/\r\n?/g, '\n')
@@ -845,25 +875,28 @@ function sanitizeMultilineNotes(raw: string | null | undefined): string {
 }
 
 /**
- * Appends a scrubbed clip citation block onto existing quote `notes`, bounded safely within `QUOTE_TEXT_MAX`
- * without splitting surrogate pairs.
+ * Appends a scrubbed clip citation block onto existing quote `notes` while preserving existing customer-facing text.
+ * If the full citation does not fit within `QUOTE_TEXT_MAX`, leaves existing notes untouched and sets `doesNotFit: true`
+ * rather than truncating mid-quote or silently dropping the citation.
  */
 export function appendCitationToQuoteNotes(
   existingNotes: string | null | undefined,
   citation: string,
   maxChars: number = QUOTE_TEXT_MAX,
-): { readonly nextNotes: string; readonly truncated: boolean } {
-  const cleanExisting = sanitizeMultilineNotes(existingNotes);
-  const cleanCitation = sanitizeMultilineNotes(citation);
-  const combined =
-    cleanExisting !== '' && cleanCitation !== ''
-      ? `${cleanExisting}\n\n${cleanCitation}`
-      : cleanExisting || cleanCitation;
-  if (combined.length <= maxChars) {
-    return { nextNotes: combined, truncated: false };
+): { readonly nextNotes: string; readonly truncated: boolean; readonly doesNotFit: boolean } {
+  const preservedExisting = preserveExistingMultilineNotes(existingNotes);
+  const cleanCitation = sanitizeCitationMultiline(citation);
+  if (cleanCitation === '') {
+    return { nextNotes: preservedExisting, truncated: false, doesNotFit: false };
   }
-  const bounded = boundTextToMaxUtf16AstralSafe(combined, maxChars).trimEnd();
-  return { nextNotes: bounded, truncated: true };
+  const combined =
+    preservedExisting.trim() !== ''
+      ? `${preservedExisting}\n\n${cleanCitation}`
+      : cleanCitation;
+  if (combined.length <= maxChars) {
+    return { nextNotes: combined, truncated: false, doesNotFit: false };
+  }
+  return { nextNotes: preservedExisting, truncated: false, doesNotFit: true };
 }
 
 /**
@@ -899,10 +932,10 @@ export function mapQuoteLineToSaveInput(line: QuoteLine): QuoteLineInput {
  * optimistic `version` lock, all `lines` and Decimal money strings verbatim, `validUntil`, `currency`, and `terms`.
  */
 export function buildQuoteNotesSavePayload(quote: Quote, nextNotes: string): QuoteSave {
-  const cleanNotes = boundTextToMaxUtf16AstralSafe(
-    sanitizeMultilineNotes(nextNotes),
+  const preservedNotes = boundTextToMaxUtf16AstralSafe(
+    preserveExistingMultilineNotes(nextNotes),
     QUOTE_TEXT_MAX,
-  ).trim();
+  );
   const parsedCurrency = quote.currency ? zBaseCurrency.safeParse(quote.currency) : null;
   const hasIsoValidUntil =
     typeof quote.validUntil === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(quote.validUntil);
@@ -911,7 +944,7 @@ export function buildQuoteNotesSavePayload(quote: Quote, nextNotes: string): Quo
     version: quote.version,
     ...(hasIsoValidUntil ? { validUntil: quote.validUntil } : {}),
     ...(parsedCurrency?.success ? { currency: parsedCurrency.data } : {}),
-    notes: cleanNotes !== '' ? cleanNotes : null,
+    notes: preservedNotes.trim() !== '' ? preservedNotes : null,
     terms: quote.terms ?? null,
     lines: quote.lines.map(mapQuoteLineToSaveInput),
   };

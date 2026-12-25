@@ -9,6 +9,7 @@ import { act, createElement, type ReactNode } from 'react';
 import { IntlProvider } from 'use-intl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  HIGHLIGHT_REEL_LIMIT_MAX,
   QUOTE_TEXT_MAX,
   type HighlightReel,
   type HighlightReelItem,
@@ -79,6 +80,8 @@ const state = vi.hoisted(() => ({
   dealsListData: [] as Array<{ id: string; title: string }>,
   quotesByDealData: {} as Record<string, QuoteSummary[]>,
   quotesGetData: {} as Record<string, Quote>,
+  meError: null as Error | null,
+  meetingsError: null as Error | null,
   copiedTexts: [] as string[],
 }));
 
@@ -121,6 +124,7 @@ vi.mock('../src/lib/api.ts', async () => {
                   };
                 }
                 if (route === 'me.get') {
+                  if (state.meError) throw state.meError;
                   return { userId: USER_1, email: 'an@acme.vn', displayName: 'An', orgs: [] };
                 }
                 if (route === 'meetings.highlight.listReel') {
@@ -129,6 +133,7 @@ vi.mock('../src/lib/api.ts', async () => {
                 }
                 if (route === 'meetings.list') {
                   state.meetingsListCalls += 1;
+                  if (state.meetingsError) throw state.meetingsError;
                   return state.meetingsData;
                 }
                 if (route === 'meetings.results.notesGet') {
@@ -632,16 +637,20 @@ describe('Highlight Clips Library pure helpers (Initiative 4K-2, #12969)', () =>
     expect(citation).not.toContain(PARTY_1);
   });
 
-  it('appends quote notes cleanly within QUOTE_TEXT_MAX and preserves Quote lines, Decimal money strings, and optimistic version lock verbatim', () => {
+  it('appends quote notes cleanly within QUOTE_TEXT_MAX, preserves existing formatting verbatim, reports doesNotFit near limit, and preserves Quote lines, Decimal money strings, and optimistic version lock verbatim', () => {
     const quote = makeDraftQuote();
-    const appended = appendCitationToQuoteNotes(quote.notes, '[01:05] Chị Lan: "Chốt gói 15 triệu."');
+    const existingRich = 'Cột A\tCột B · \uD83D\uDC68\u200D\uD83D\uDCBB · mục 1 \u2013 mục 2';
+    const appended = appendCitationToQuoteNotes(existingRich, '[01:05] Chị Lan: "Chốt gói 15 triệu."');
     expect(appended.truncated).toBe(false);
-    expect(appended.nextNotes).toBe('Ghi chú ban đầu của báo giá.\n\n[01:05] Chị Lan: "Chốt gói 15 triệu."');
+    expect(appended.doesNotFit).toBe(false);
+    expect(appended.nextNotes).toBe(`${existingRich}\n\n[01:05] Chị Lan: "Chốt gói 15 triệu."`);
 
-    // Oversized notes truncate safely within QUOTE_TEXT_MAX.
-    const oversized = appendCitationToQuoteNotes('A'.repeat(QUOTE_TEXT_MAX - 10), 'B'.repeat(100));
-    expect(oversized.truncated).toBe(true);
-    expect(oversized.nextNotes.length).toBeLessThanOrEqual(QUOTE_TEXT_MAX);
+    // Near the 2,000-character limit: never cut mid-quote or silently drop the citation.
+    const almostFull = 'A'.repeat(QUOTE_TEXT_MAX - 10);
+    const oversized = appendCitationToQuoteNotes(almostFull, 'B'.repeat(100));
+    expect(oversized.doesNotFit).toBe(true);
+    expect(oversized.truncated).toBe(false);
+    expect(oversized.nextNotes).toBe(almostFull);
 
     const payload = buildQuoteNotesSavePayload(quote, appended.nextNotes);
     expect(payload.quoteId).toBe(QUOTE_DRAFT_1);
@@ -650,6 +659,9 @@ describe('Highlight Clips Library pure helpers (Initiative 4K-2, #12969)', () =>
     expect(payload.currency).toBe('VND');
     expect(payload.terms).toBe('Thanh toán 50% khi ký hợp đồng.');
     expect(payload.notes).toBe(appended.nextNotes);
+    expect(payload.notes).toContain('Cột A\tCột B');
+    expect(payload.notes).toContain('\uD83D\uDC68\u200D\uD83D\uDCBB');
+    expect(payload.notes).toContain('\u2013');
     expect(payload.lines).toEqual([
       {
         kind: 'item',
@@ -824,6 +836,8 @@ describe('Mounted Highlight Clips Library & Insert Dialogs DOM tests (Initiative
     state.dealsListData = [];
     state.quotesByDealData = {};
     state.quotesGetData = {};
+    state.meError = null;
+    state.meetingsError = null;
     state.copiedTexts = [];
     Object.defineProperty(globalThis, 'navigator', {
       configurable: true,
@@ -1145,6 +1159,149 @@ describe('Mounted Highlight Clips Library & Insert Dialogs DOM tests (Initiative
     const internalBody = findByTestId(mounted.container, 'email-insert-body')?.value ?? '';
     expect(internalBody).toContain(`/acme/meetings/${MEETING_1}?tab=transcript&clip=45-60`);
     expect(internalBody).not.toContain('ticket=');
+
+    mounted.unmount();
+  });
+
+  it('requests HIGHLIGHT_REEL_LIMIT_MAX (50), shows truncated notice in both grid and filtered-empty state, and surfaces private-markers errors with retry', async () => {
+    state.meetingsData = [
+      makeMeeting({
+        id: MEETING_1,
+        recorderUserId: USER_1,
+      }),
+    ];
+    state.reelData = {
+      items: [
+        makeReelItem({
+          highlightId: HL_1,
+          meetingId: MEETING_1,
+          quote: 'Đoạn nổi bật nằm trong nhóm 50 bản ghi mới nhất.',
+        }),
+      ],
+      truncated: true,
+    };
+
+    const mounted = mount(<MeetingReelPage />);
+    await flushMicrotasks();
+
+    // Verifies full bounded server window (50) is requested.
+    expect(state.reelCalls).toHaveLength(1);
+    expect((state.reelCalls[0] as { limit?: number } | undefined)?.limit).toBe(
+      HIGHLIGHT_REEL_LIMIT_MAX,
+    );
+
+    // Truncated notice renders alongside the populated grid.
+    expect(findByTestId(mounted.container, 'highlight-library-grid')).not.toBeNull();
+    const truncatedNotice = findByTestId(mounted.container, 'highlight-library-truncated-notice');
+    expect(truncatedNotice).not.toBeNull();
+    expect(truncatedNotice?.textContent).toContain('1');
+
+    // Toggle private markers while me.get fails -> inline error with retry button appears.
+    state.meError = new Error('Profile temporarily unavailable');
+    act(() => {
+      clickNode(findByTestId(mounted.container, 'highlight-library-private-toggle')!);
+    });
+    await flushMicrotasks();
+
+    expect(findByTestId(mounted.container, 'highlight-library-private-error')).not.toBeNull();
+    const retryBtn = findByTestId(mounted.container, 'highlight-library-private-retry');
+    expect(retryBtn).not.toBeNull();
+
+    // Retry succeeds after error clears.
+    state.meError = null;
+    state.notesByMeeting = { [MEETING_1]: '[00:30] [Rủi ro] Chờ phản hồi kế toán' };
+    act(() => {
+      clickNode(retryBtn!);
+    });
+    await flushMicrotasks();
+    expect(findByTestId(mounted.container, 'highlight-library-private-error')).toBeNull();
+    expect(mounted.container.textContent).toContain('Chờ phản hồi kế toán');
+
+    mounted.unmount();
+
+    // Filtered-empty state when truncated: true also surfaces the truncated notice and hint.
+    state.search = { q: 'khong-ton-tai-trong-50-ban-ghi' };
+    const emptyTruncated = mount(<MeetingReelPage />);
+    await flushMicrotasks();
+    expect(findByTestId(emptyTruncated.container, 'highlight-library-grid')).toBeNull();
+    expect(findByTestId(emptyTruncated.container, 'highlight-library-truncated-notice')).not.toBeNull();
+    expect(emptyTruncated.container.textContent).toContain('đoạn nổi bật mới nhất');
+    emptyTruncated.unmount();
+  });
+
+  it('InsertClipToQuoteDialog disables Save and offers retry + copy fallback when existing notes leave no room for the full citation', async () => {
+    const nearlyFullQuote = makeDraftQuote({
+      notes: 'G'.repeat(QUOTE_TEXT_MAX - 5),
+    });
+    state.quotesByDealData = {
+      [DEAL_1]: [
+        {
+          id: QUOTE_DRAFT_1,
+          dealId: DEAL_1,
+          quoteNumber: 'BG-2026-009',
+          status: 'draft',
+          currency: 'VND',
+          total: '15592500.00',
+          validUntil: '2027-01-15',
+          version: 4,
+          sentAt: null,
+          acceptedAt: null,
+          rejectedAt: null,
+          createdAt: '2026-12-19T03:00:00.000Z',
+          updatedAt: '2026-12-19T03:00:00.000Z',
+        },
+      ],
+    };
+    state.quotesGetData = { [QUOTE_DRAFT_1]: nearlyFullQuote };
+    const clip: HighlightLibraryClip = {
+      id: HL_1,
+      source: 'highlight',
+      kind: 'highlight',
+      isPrivate: false,
+      highlightId: HL_1,
+      meetingId: MEETING_1,
+      meetingTitle: 'Họp chốt giá',
+      meetingStartedAt: '2026-12-20T03:00:00.000Z',
+      startSeconds: 65,
+      endSeconds: 80,
+      clipEndSeconds: 85,
+      speakerLabel: 'Chị Lan',
+      quote: 'Chốt gói doanh nghiệp 15 triệu đồng.',
+      captionPreview: null,
+      mine: true,
+      markedBy: null,
+      hasAudio: true,
+      hasVideo: false,
+      links: [{ targetKind: 'deal', targetId: DEAL_1, label: 'Hợp đồng Minh Phát' }],
+    };
+
+    const mounted = mount(
+      <InsertClipToQuoteDialog
+        open
+        onOpenChange={() => undefined}
+        clip={clip}
+        slug="acme"
+        locale="vi"
+        crmEnabled
+        canWrite
+      />,
+    );
+    await flushMicrotasks();
+
+    expect(findByTestId(mounted.container, 'quote-insert-does-not-fit')).not.toBeNull();
+    const saveBtn = findByTestId(mounted.container, 'quote-insert-save-button')!;
+    expect(saveBtn.disabled).toBe(true);
+    const notesTextarea = findByTestId(mounted.container, 'quote-insert-notes-textarea')!;
+    expect(notesTextarea.value).toBe('G'.repeat(QUOTE_TEXT_MAX - 5));
+    expect(state.crmQuotesSavePayloads).toHaveLength(0);
+
+    // Fallback copy works while notes are full.
+    act(() => {
+      clickNode(findByTestId(mounted.container, 'quote-insert-fallback-copy')!);
+    });
+    await flushMicrotasks();
+    expect(state.copiedTexts).toHaveLength(1);
+    expect(state.copiedTexts[0]).toContain('Chốt gói doanh nghiệp 15 triệu đồng.');
 
     mounted.unmount();
   });

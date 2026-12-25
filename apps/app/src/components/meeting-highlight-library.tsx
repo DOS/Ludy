@@ -60,6 +60,11 @@ export interface MeetingHighlightLibraryProps {
   readonly includePrivateMarkers: boolean;
   readonly onIncludePrivateMarkersChange: (next: boolean) => void;
   readonly privateMarkersLoading: boolean;
+  readonly privateMarkersError?: unknown;
+  readonly onRetryPrivateMarkers?: (() => void) | undefined;
+  readonly meetingsLinksError?: unknown;
+  readonly onRetryMeetingsLinks?: (() => void) | undefined;
+  readonly truncated?: boolean | undefined;
   readonly crmEnabled: boolean;
   readonly canWrite: boolean;
   readonly serverScopedTargetMatchesHighlights?: boolean | undefined;
@@ -80,6 +85,11 @@ export function MeetingHighlightLibrary({
   includePrivateMarkers,
   onIncludePrivateMarkersChange,
   privateMarkersLoading,
+  privateMarkersError,
+  onRetryPrivateMarkers,
+  meetingsLinksError,
+  onRetryMeetingsLinks,
+  truncated = false,
   crmEnabled,
   canWrite,
   serverScopedTargetMatchesHighlights = false,
@@ -192,6 +202,11 @@ export function MeetingHighlightLibrary({
   const filteredClips = useMemo(
     () => filterHighlightLibraryClips(clips, filterInput, filterOptions),
     [clips, filterInput, filterOptions],
+  );
+
+  const serverHighlightCount = useMemo(
+    () => clips.filter((clip) => !clip.isPrivate).length,
+    [clips],
   );
 
   const currentScopeOptions = useMemo(() => {
@@ -521,7 +536,59 @@ export function MeetingHighlightLibrary({
             )}
           </div>
         </div>
+
+        {includePrivateMarkers && privateMarkersError ? (
+          <div
+            role="alert"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-xs text-destructive"
+            data-testid="highlight-library-private-error"
+          >
+            <span>{copy.privateMarkersError}</span>
+            {onRetryPrivateMarkers && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className={PHONE_TARGET}
+                onClick={onRetryPrivateMarkers}
+                data-testid="highlight-library-private-retry"
+              >
+                {copy.privateMarkersRetry}
+              </Button>
+            )}
+          </div>
+        ) : !includePrivateMarkers && meetingsLinksError ? (
+          <div
+            role="status"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground"
+            data-testid="highlight-library-links-error"
+          >
+            <span>{copy.meetingsLinksError}</span>
+            {onRetryMeetingsLinks && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className={PHONE_TARGET}
+                onClick={onRetryMeetingsLinks}
+                data-testid="highlight-library-links-retry"
+              >
+                {copy.privateMarkersRetry}
+              </Button>
+            )}
+          </div>
+        ) : null}
       </div>
+
+      {truncated && (
+        <div
+          role="status"
+          className="rounded-md border border-border bg-muted/40 px-3.5 py-2 text-xs text-muted-foreground"
+          data-testid="highlight-library-truncated-notice"
+        >
+          {copy.truncatedLibraryNotice(serverHighlightCount)}
+        </div>
+      )}
 
       {/* Live region for citation copy feedback */}
       <span
@@ -537,7 +604,13 @@ export function MeetingHighlightLibrary({
       {filteredClips.length === 0 ? (
         <Empty
           title={hasActiveFilters ? copy.emptyFilteredTitle : reelCopy.emptyTitle}
-          hint={hasActiveFilters ? copy.emptyFilteredDesc : reelCopy.emptyDesc}
+          hint={
+            hasActiveFilters
+              ? truncated
+                ? copy.truncatedEmptyHint(serverHighlightCount)
+                : copy.emptyFilteredDesc
+              : reelCopy.emptyDesc
+          }
           action={
             hasActiveFilters ? (
               <Button

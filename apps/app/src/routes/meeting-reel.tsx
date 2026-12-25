@@ -6,7 +6,7 @@ import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-quer
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocale } from 'use-intl';
-import type { Notes } from '@ludy/kernel-contract';
+import { HIGHLIGHT_REEL_LIMIT_MAX, type Notes } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { MeetingHighlightLibrary } from '../components/meeting-highlight-library.tsx';
@@ -92,7 +92,12 @@ export function MeetingReelPage() {
   const slug = resolveLinkedMeetingsSlug(params?.slug);
   const search = useMemo<MeetingReelSearch>(() => parseMeetingReelSearch(rawSearch), [rawSearch]);
   const activeView = useMemo<MeetingReelView>(() => resolveMeetingReelView(search), [search]);
-  const rpcInput = useMemo(() => reelSearchToRpcInput(search), [search]);
+  // Request the full bounded server slice (50) in both Library and Player modes so library filtering
+  // sees the broadest server window and clips 31-50 opened from the library play cleanly in Player mode.
+  const rpcInput = useMemo(
+    () => reelSearchToRpcInput(search, HIGHLIGHT_REEL_LIMIT_MAX),
+    [search],
+  );
 
   const [scopeKind, setScopeKind] = useState<HighlightLibraryScopeKind>(() => search.targetKind ?? 'all');
   const searchTargetKindRef = useRef(search.targetKind);
@@ -295,6 +300,15 @@ export function MeetingReelPage() {
     [search.clip, updateSearch],
   );
 
+  const handleRetryPrivateMarkers = useCallback(() => {
+    if (meQuery.error) void meQuery.refetch();
+    if (meetingsQuery.error) void meetingsQuery.refetch();
+  }, [meQuery, meetingsQuery]);
+
+  const handleRetryMeetingsLinks = useCallback(() => {
+    if (meetingsQuery.error) void meetingsQuery.refetch();
+  }, [meetingsQuery]);
+
   const items = useMemo(() => reelQuery.data?.items ?? [], [reelQuery.data?.items]);
 
   const entityOptions = useMemo(
@@ -445,6 +459,11 @@ export function MeetingReelPage() {
               includePrivateMarkers={includePrivateMarkers}
               onIncludePrivateMarkersChange={setIncludePrivateMarkers}
               privateMarkersLoading={privateMarkersLoading}
+              privateMarkersError={includePrivateMarkers ? (meQuery.error ?? meetingsQuery.error) : null}
+              onRetryPrivateMarkers={handleRetryPrivateMarkers}
+              meetingsLinksError={meetingsQuery.error}
+              onRetryMeetingsLinks={handleRetryMeetingsLinks}
+              truncated={reelQuery.data?.truncated === true}
               crmEnabled={crmEnabled}
               canWrite={!isViewer}
               serverScopedTargetMatchesHighlights={Boolean(search.targetKind && search.targetId)}
