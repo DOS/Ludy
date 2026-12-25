@@ -1562,4 +1562,181 @@ suite('CRM Digital Gift Cards and Prepaid Store Credit Wallets VND (#12629, Wave
     expect(approved.giftCardId).toBe(card.card.id);
     expect(approved.mailId).toBeTruthy();
   });
+
+  it('scrubs queued and sent gift card expiry reminder mails on PDPL erasure by email and phone probes', async () => {
+    const { orgId, owner, partyId, otherPartyId } = await makeOrg('pdpl-mail');
+    const actor = asUser(owner);
+    const mfaActor: UserActor = { ...actor, aal: 'aal2', mfaAt: Math.floor(Date.now() / 1000) };
+
+    const cardQueued = await rt.execute<GiftCardIssueResult>(
+      'crm.gift_card.issue',
+      {
+        kind: 'gift_card',
+        amount: '400000',
+        currency: 'VND',
+        partyId,
+        recipientLabel: 'Khach PDPL Email',
+        note: 'The nhac han queued',
+      },
+      { actor, orgId },
+    );
+    const cardSent = await rt.execute<GiftCardIssueResult>(
+      'crm.gift_card.issue',
+      {
+        kind: 'store_credit',
+        amount: '250000',
+        currency: 'VND',
+        partyId,
+        note: 'The nhac han sent',
+      },
+      { actor, orgId },
+    );
+    const otherCardQueued = await rt.execute<GiftCardIssueResult>(
+      'crm.gift_card.issue',
+      {
+        kind: 'gift_card',
+        amount: '300000',
+        currency: 'VND',
+        partyId: otherPartyId,
+        recipientLabel: 'Khach PDPL Phone',
+      },
+      { actor, orgId },
+    );
+    const otherCardSent = await rt.execute<GiftCardIssueResult>(
+      'crm.gift_card.issue',
+      {
+        kind: 'gift_card',
+        amount: '350000',
+        currency: 'VND',
+        partyId: otherPartyId,
+      },
+      { actor, orgId },
+    );
+
+    const mailQueued = await rt.execute<GiftCardSendExpiryReminderResult>(
+      'crm.gift_card.send_expiry_reminder',
+      { giftCardId: cardQueued.card.id, subject: 'Nhac han queued', body: 'Con 400k de su dung' },
+      { actor, orgId },
+    );
+    const mailSent = await rt.execute<GiftCardSendExpiryReminderResult>(
+      'crm.gift_card.send_expiry_reminder',
+      { giftCardId: cardSent.card.id, subject: 'Nhac han sent', body: 'Con 250k de su dung' },
+      { actor, orgId },
+    );
+    const otherMailQueued = await rt.execute<GiftCardSendExpiryReminderResult>(
+      'crm.gift_card.send_expiry_reminder',
+      { giftCardId: otherCardQueued.card.id, subject: 'Nhac han other queued', body: 'Con 300k' },
+      { actor, orgId },
+    );
+    const otherMailSent = await rt.execute<GiftCardSendExpiryReminderResult>(
+      'crm.gift_card.send_expiry_reminder',
+      { giftCardId: otherCardSent.card.id, subject: 'Nhac han other sent', body: 'Con 350k' },
+      { actor, orgId },
+    );
+
+    // Transition the two "sent" reminder mails via valid mail_message_guard lifecycle steps.
+    await admin(async (c) => {
+      for (const id of [mailSent.mailId, otherMailSent.mailId]) {
+        await c.query(
+          `UPDATE ludy_kernel.mail_message SET status = 'sending' WHERE org_id = $1::uuid AND id = $2::uuid`,
+          [orgId, id],
+        );
+        await c.query(
+          `UPDATE ludy_kernel.mail_message SET status = 'sent', sent_at = now() WHERE org_id = $1::uuid AND id = $2::uuid`,
+          [orgId, id],
+        );
+      }
+    });
+
+    // 1. Email probe erases partyId's queued (suppressed) and sent (status preserved) reminder mails,
+    //    while leaving otherPartyId's mails untouched.
+    const erasedByEmail = await rt.execute<{ erased: Array<{ column: string; rows: number }> }>(
+      'kernel.personal_data.erase',
+      { value: 'pdpl-mail-customer@giftcards.test' },
+      { actor: mfaActor, orgId, idempotencyKey: randomUUID() },
+    );
+    const emailCounts = new Map(erasedByEmail.erased.map((e) => [e.column, e.rows]));
+    expect(emailCounts.get('ludy_kernel.mail_message.payload')).toBe(2);
+    expect(emailCounts.get('ludy_kernel.mail_message.subject')).toBe(2);
+    expect(emailCounts.get('ludy_kernel.mail_message.to_address')).toBe(2);
+
+    const rowsAfterEmail = await admin((c) =>
+      c.query<{ id: string; payload: unknown; subject: string | null; to_address: string | null; status: string }>(
+        `SELECT id, payload, subject, to_address, status
+           FROM ludy_kernel.mail_message
+          WHERE org_id = $1::uuid
+            AND id = ANY($2::uuid[])`,
+        [orgId, [mailQueued.mailId, mailSent.mailId, otherMailQueued.mailId, otherMailSent.mailId]],
+      ),
+    );
+    const byIdAfterEmail = new Map(rowsAfterEmail.rows.map((r) => [r.id, r]));
+    expect(byIdAfterEmail.get(mailQueued.mailId)).toMatchObject({
+      payload: null,
+      subject: null,
+      to_address: null,
+      status: 'suppressed',
+    });
+    expect(byIdAfterEmail.get(mailSent.mailId)).toMatchObject({
+      payload: null,
+      subject: null,
+      to_address: null,
+      status: 'sent',
+    });
+    expect(byIdAfterEmail.get(otherMailQueued.mailId)).toMatchObject({
+      subject: 'Nhac han other queued',
+      to_address: 'pdpl-mail-other@giftcards.test',
+      status: 'queued',
+    });
+    expect(byIdAfterEmail.get(otherMailQueued.mailId)?.payload).not.toBeNull();
+    expect(byIdAfterEmail.get(otherMailSent.mailId)?.payload).not.toBeNull();
+
+    // 2. Mark otherCardQueued as already erased before phone-probe erasure so we verify already-erased
+    //    gift cards still have their reminder mails scrubbed via the cluster-ID query.
+    await admin((c) =>
+      c.query(
+        `UPDATE ludy_crm.gift_card
+            SET recipient_label = NULL,
+                note = NULL,
+                void_reason = NULL,
+                token_sha256 = NULL,
+                erased_at = now()
+          WHERE org_id = $1::uuid
+            AND id = $2::uuid`,
+        [orgId, otherCardQueued.card.id],
+      ),
+    );
+
+    const erasedByPhone = await rt.execute<{ erased: Array<{ column: string; rows: number }> }>(
+      'kernel.personal_data.erase',
+      { value: '0907654321' },
+      { actor: mfaActor, orgId, idempotencyKey: randomUUID() },
+    );
+    const phoneCounts = new Map(erasedByPhone.erased.map((e) => [e.column, e.rows]));
+    expect(phoneCounts.get('ludy_kernel.mail_message.payload')).toBe(2);
+    expect(phoneCounts.get('ludy_kernel.mail_message.subject')).toBe(2);
+    expect(phoneCounts.get('ludy_kernel.mail_message.to_address')).toBe(2);
+
+    const rowsAfterPhone = await admin((c) =>
+      c.query<{ id: string; payload: unknown; subject: string | null; to_address: string | null; status: string }>(
+        `SELECT id, payload, subject, to_address, status
+           FROM ludy_kernel.mail_message
+          WHERE org_id = $1::uuid
+            AND id = ANY($2::uuid[])`,
+        [orgId, [otherMailQueued.mailId, otherMailSent.mailId]],
+      ),
+    );
+    const byIdAfterPhone = new Map(rowsAfterPhone.rows.map((r) => [r.id, r]));
+    expect(byIdAfterPhone.get(otherMailQueued.mailId)).toMatchObject({
+      payload: null,
+      subject: null,
+      to_address: null,
+      status: 'suppressed',
+    });
+    expect(byIdAfterPhone.get(otherMailSent.mailId)).toMatchObject({
+      payload: null,
+      subject: null,
+      to_address: null,
+      status: 'sent',
+    });
+  });
 });
