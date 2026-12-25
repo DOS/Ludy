@@ -7,6 +7,7 @@ import type { HrTeamLeaveCalendarEntry } from '@ludy/kernel-contract';
 
 const CRLF = '\r\n';
 const MAX_OCTETS = 75;
+const UTF8_ENCODER = new TextEncoder();
 
 /** Escapes RFC 5545 TEXT property values (Section 3.3.11). */
 export function escapeIcsText(value: string): string {
@@ -21,8 +22,7 @@ export function escapeIcsText(value: string): string {
 
 /** Folds an iCalendar content line at <= 75 UTF-8 octets using CRLF + single space (RFC 5545 Section 3.1). */
 export function foldIcsLine(line: string): string {
-  const encoder = new TextEncoder();
-  if (encoder.encode(line).length <= MAX_OCTETS) return line;
+  if (UTF8_ENCODER.encode(line).length <= MAX_OCTETS) return line;
 
   const chunks: string[] = [];
   let current = '';
@@ -30,7 +30,7 @@ export function foldIcsLine(line: string): string {
   let limit = MAX_OCTETS;
 
   for (const ch of line) {
-    const chBytes = encoder.encode(ch).length;
+    const chBytes = UTF8_ENCODER.encode(ch).length;
     if (currentBytes + chBytes > limit && current.length > 0) {
       chunks.push(current);
       current = ch;

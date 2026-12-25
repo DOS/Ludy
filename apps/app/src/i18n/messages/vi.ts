@@ -11162,7 +11162,7 @@ export const vi = {
           unpaid_prorata_estimated: 'Ước tính khấu trừ {amount} (đơn giá ngày: {dailyRate}).',
           unpaid_no_prior_payslip: 'Nghỉ không lương theo tỷ lệ ngày công (chưa có phiếu lương trước để ước tính số tiền).',
           vn_bhxh_social_insurance_fund: 'Chế độ nghỉ hưởng quỹ BHXH theo quy định Việt Nam.',
-          global_statutory_or_unpaid_policy: 'Áp dụng chính sách nghỉ ốm / nghỉ gia đình của tổ chức (không tính quỹ BHXH VN).',
+          global_statutory_or_unpaid_policy: 'Áp dụng theo chính sách nghỉ ốm, nghỉ gia đình hoặc nghỉ không lương của tổ chức.',
         },
         attendanceBonusRisk: 'Lưu ý: Nghỉ không lương có thể ảnh hưởng thưởng chuyên cần tháng.',
         submitBtn: 'Gửi đơn nghỉ phép',

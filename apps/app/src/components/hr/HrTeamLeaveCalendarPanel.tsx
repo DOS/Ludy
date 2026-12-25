@@ -44,8 +44,10 @@ import {
 } from './hr-leave-calendar-ics.ts';
 import { scrollAndHighlightTarget } from './hr-scroll-arrival.ts';
 import { Empty, ErrorText, LoadError } from '../ui.tsx';
+import { brandFileName } from '../../i18n/brand.ts';
 import { useFormat } from '../../i18n/provider.tsx';
-import { client, errorMessage, getCurrentOrg, orpc, queryClient } from '../../lib/api.ts';
+import { client, errorMessage, orpc, queryClient } from '../../lib/api.ts';
+import { getCurrentOrg } from '../../lib/http-fetch.ts';
 import { toast } from '../../lib/toast.ts';
 import { PHONE_TARGET } from '../../lib/touch-target.ts';
 
@@ -298,6 +300,16 @@ export function HrTeamLeaveCalendarPanel({
     }
   }, [externalDeptId]);
 
+  // Reset entity-scoped filters & popovers when legalEntityId switches.
+  useEffect(() => {
+    setSelectedWorkLocationId('');
+    if (externalDeptId === undefined) {
+      setSelectedDepartmentId('');
+    }
+    setOpenPopoverKey(null);
+    setBatchConfirmOpen(false);
+  }, [legalEntityId, externalDeptId]);
+
   useEffect(() => {
     if (!highlightArrival || !containerRef.current) return;
     scrollAndHighlightTarget(containerRef.current, { focus: true });
@@ -338,6 +350,11 @@ export function HrTeamLeaveCalendarPanel({
   const isPeerOnly = !isManagerOrAdmin;
   const isGlobalOrg = data?.localizationPack === 'global';
   const activeToday = data?.today ?? resolvedToday;
+  const isSelectedDeptManaged =
+    !effectiveDeptId ||
+    data?.viewerCapability === 'hr_admin' ||
+    Boolean(data?.departments.find((d) => d.id === effectiveDeptId)?.isManaged);
+  const canLoadLyChecks = isManagerOrAdmin && isSelectedDeptManaged;
 
   const aiStatusQ = useQuery({
     ...orpc.hr.team.leaveCalendar.aiStatus.queryOptions({
@@ -347,7 +364,7 @@ export function HrTeamLeaveCalendarPanel({
         ...(effectiveLocationId ? { workLocationId: effectiveLocationId } : {}),
       },
     }),
-    enabled: isManagerOrAdmin,
+    enabled: canLoadLyChecks,
     gcTime: 0,
     retry: false,
     refetchOnWindowFocus: false,
@@ -366,7 +383,7 @@ export function HrTeamLeaveCalendarPanel({
         checksOnly: true,
       },
     }),
-    enabled: isManagerOrAdmin,
+    enabled: canLoadLyChecks,
     gcTime: 0,
     retry: false,
     refetchOnWindowFocus: false,
@@ -484,7 +501,7 @@ export function HrTeamLeaveCalendarPanel({
   }, [data?.entries, isManagerOrAdmin, statusFilter, activeToday]);
 
   const cleanBatchEntries = useMemo(
-    () => (isManagerOrAdmin ? visibleEntries.filter(isCleanBatchEligibleEntry) : []),
+    () => (isManagerOrAdmin ? visibleEntries.filter(isCleanBatchEligibleEntry).slice(0, 100) : []),
     [isManagerOrAdmin, visibleEntries],
   );
 
@@ -530,7 +547,10 @@ export function HrTeamLeaveCalendarPanel({
       entries: data?.entries ?? [],
       lang,
     });
-    downloadLeaveCalendarIcs(ics, `ludy-team-ooo-${range.startOn}-${range.endOn}.ics`);
+    downloadLeaveCalendarIcs(
+      ics,
+      brandFileName(`ludy-team-ooo-${range.startOn}-${range.endOn}.ics`),
+    );
     toast(t('exportedIcsToast'), 'success');
   };
 
@@ -731,6 +751,32 @@ export function HrTeamLeaveCalendarPanel({
                   </Button>
                 </div>
               )}
+            </div>
+          ) : !entry.canApprove && !entry.canReject ? (
+            <div className="flex flex-wrap justify-end gap-2 border-t border-border pt-2">
+              {entry.canCancel && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="destructive"
+                  className={PHONE_TARGET}
+                  loading={isMutatingThis}
+                  disabled={isMutatingThis}
+                  onClick={() => cancelOwnMut.mutate(entry.id)}
+                  data-testid={`hr-leave-calendar-cancel-own-${entry.id}`}
+                >
+                  {t('popover.cancelOwnBtn')}
+                </Button>
+              )}
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className={PHONE_TARGET}
+                onClick={() => setOpenPopoverKey(null)}
+              >
+                {t('popover.closeBtn')}
+              </Button>
             </div>
           ) : (
             <div className="space-y-2 border-t border-border pt-2">
@@ -1250,7 +1296,7 @@ export function HrTeamLeaveCalendarPanel({
           )}
 
           {/* Ly 4 Deterministic Checks & Optional Task-Framed Brief (Managers / HR Admins Only) */}
-          {isManagerOrAdmin && (
+          {canLoadLyChecks && (
             <section
               className="space-y-3 border-t border-border pt-4"
               aria-labelledby={`${uid}-ly-heading`}

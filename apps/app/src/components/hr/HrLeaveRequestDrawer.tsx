@@ -35,7 +35,8 @@ import { DateInput } from '../date-input.tsx';
 import { normalizeLeaveDaysInput } from '../hr-leave-panel.tsx';
 import { ErrorText } from '../ui.tsx';
 import { useFormat } from '../../i18n/provider.tsx';
-import { client, errorMessage, getCurrentOrg, orpc, queryClient } from '../../lib/api.ts';
+import { client, errorMessage, orpc, queryClient } from '../../lib/api.ts';
+import { getCurrentOrg } from '../../lib/http-fetch.ts';
 import { toast } from '../../lib/toast.ts';
 import { PHONE_TARGET } from '../../lib/touch-target.ts';
 
@@ -280,6 +281,13 @@ export function HrLeaveRequestDrawer({
     },
   });
 
+  const resetSubmitMut = submitMut.reset;
+  useEffect(() => {
+    if (open) {
+      resetSubmitMut();
+    }
+  }, [open, resetSubmitMut]);
+
   const canSubmit = rangeValid && isValidDrawerLeaveDays(kind, days) && !submitMut.isPending;
 
   const applyPreset = (preset: LeaveQuickPreset) => {
@@ -299,7 +307,10 @@ export function HrLeaveRequestDrawer({
 
   const renderPayrollImpactText = (p: HrSelfLeavePreviewResult): string => {
     const impact = p.payrollImpact;
-    if (impact.noteCode === 'unpaid_prorata_estimated' && impact.estimatedDeductionAmount) {
+    if (impact.noteCode === 'unpaid_prorata_estimated') {
+      if (!impact.estimatedDeductionAmount) {
+        return t('payrollNotes.unpaid_no_prior_payslip');
+      }
       return t('payrollNotes.unpaid_prorata_estimated', {
         amount: f.money(impact.estimatedDeductionAmount, impact.currency),
         dailyRate: impact.dailyRateBasis ? f.money(impact.dailyRateBasis, impact.currency) : '-',

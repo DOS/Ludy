@@ -53,6 +53,13 @@ vi.mock('../src/lib/toast.ts', () => ({
   },
 }));
 
+vi.mock('../src/lib/http-fetch.ts', () => ({
+  getCurrentOrg: () => state.currentOrg,
+  setCurrentOrg: (slug: string | null) => {
+    state.currentOrg = slug;
+  },
+}));
+
 vi.mock('@ludy/ui/components/sheet', () => ({
   Sheet: ({ open, children }: { open?: boolean; children?: ReactNode }) =>
     open ? <div>{children}</div> : null,
@@ -679,12 +686,14 @@ describe('HR Stage 44 S44-3: 1-Click Leave Drawer, Visual Team OOO Calendar & In
       expect(s).not.toMatch(/trợ\s+lý|\bassistant\b|chatbot/i);
     }
 
-    // Global neutral leave kind labels must never mention BHXH or Social insurance.
-    for (const globalKindLabel of [
+    // Global neutral leave kind labels and Global payroll policy note must never mention BHXH or Social insurance.
+    for (const globalCopy of [
       ...collectStrings(viMessages.hrMy.leave.kindsGlobal),
       ...collectStrings(enMessages.hrMy.leave.kindsGlobal),
+      viMessages.hrTeam.leaveCalendar.drawer.payrollNotes.global_statutory_or_unpaid_policy,
+      enMessages.hrTeam.leaveCalendar.drawer.payrollNotes.global_statutory_or_unpaid_policy,
     ]) {
-      expect(globalKindLabel).not.toMatch(/BHXH|bảo hiểm xã hội|social insurance/i);
+      expect(globalCopy).not.toMatch(/BHXH|bảo hiểm xã hội|social insurance/i);
     }
 
     // Static check on newly authored source files: SPDX header, zero em/en dashes, zero #1210 violations.
@@ -969,7 +978,7 @@ describe('HR Stage 44 S44-3: 1-Click Leave Drawer, Visual Team OOO Calendar & In
     );
 
     const html = renderSsr(<HrTeamLeaveCalendarPanel todayIso="2026-04-27" />, 'en');
-    expect(html).toContain('Out (OOO)');
+    expect(html).toContain(enMessages.hrTeam.leaveCalendar.peerNeutralLeave);
     expect(html).not.toContain('hr-leave-calendar-ly-section');
     expect(html).not.toContain('hr-leave-calendar-batch-approve-btn');
     expect(html).not.toContain('hr-leave-calendar-status-filter');
@@ -1270,5 +1279,57 @@ describe('HR Stage 44 S44-3: 1-Click Leave Drawer, Visual Team OOO Calendar & In
       'vi',
     );
     expect(html).toContain('data-testid="hr-leave-calendar-overdue-banner"');
+  });
+
+  it('skips Ly aiStatus and brief queries when an l1_manager filters to an unmanaged department', async () => {
+    const unmanagedDeptId = '00000000-0000-7000-8000-000000000099';
+    const l1Data = sampleManagerCalendarData({
+      viewerCapability: 'l1_manager',
+      departments: [
+        ...sampleManagerCalendarData().departments,
+        {
+          id: unmanagedDeptId,
+          legalEntityId: ORG_LE_ID,
+          name: 'Kinh doanh',
+          code: 'SALES',
+          activeHeadcount: 4,
+          isManaged: false,
+        },
+      ],
+    });
+    state.queryHandlers.set('hr.team.leaveCalendar.read', () => Promise.resolve(l1Data));
+    state.queryHandlers.set('hr.team.leaveCalendar.aiStatus', () =>
+      Promise.resolve({ aiStopped: false, aiBudgetSpent: false }),
+    );
+    state.queryHandlers.set('hr.team.leaveCalendar.brief', () => Promise.resolve(sampleChecksResult()));
+
+    const harness = createScopedDomHarness();
+    harness.installScopedDom();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    try {
+      setActiveLocale('vi');
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={state.client}>
+            <I18nProvider>
+              <HrTeamLeaveCalendarPanel todayIso="2026-04-27" departmentId={unmanagedDeptId} />
+            </I18nProvider>
+          </QueryClientProvider>,
+        );
+      });
+
+      const rootNode = container as unknown as FakeDomNode;
+      expect(findByTestId(rootNode, 'hr-leave-calendar-ly-section')).toBeNull();
+      expect(state.calls.some((c) => c.route === 'hr.team.leaveCalendar.aiStatus')).toBe(false);
+      expect(state.calls.some((c) => c.route === 'hr.team.leaveCalendar.brief')).toBe(false);
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      await harness.teardownScopedDom();
+    }
   });
 });
