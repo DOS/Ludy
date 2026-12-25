@@ -163,6 +163,13 @@ import { withLazadaIncome, withShopeeIncome } from './marketplace-income-leg.ts'
 import { withLazadaAuthorize } from './marketplace-lazada-authorize.ts';
 import { isMarketplacePushAdapter } from './marketplace-push.ts';
 import { createAuthenticator, type Authenticate } from './auth.ts';
+import {
+  ENTITLEMENT_CACHE_MAX,
+  createHttpBillingAdapter,
+  normalizeCanonicalOrgId,
+  type BillingSnapshot,
+  type BillingSnapshotResult,
+} from './billing-http.ts';
 import { AVAILABLE_MODULES, appUrl, assertExportKey, assertSplitRoles, extractConcurrency, isLocalUrl, usageLimits, zaloMediaHostsOf, type Config, type ModuleId } from './config.ts';
 import { resolveContextTokenKey } from './context-token-key.ts';
 import { registerRuntimeExtractClient } from './hr-id-ocr.ts';
@@ -264,8 +271,12 @@ export interface Connector {
 // which holds no app but kernel. Throw (or time out, 3 seconds) only when the service itself is unavailable: the runtime then fails open to the
 // last answer it had for the org, `full` when it has none, so a failing port must never be how an org is told it holds nothing. The runtime
 // caches an answer for a minute per org and asks once at a time per org; the function should be cheap and safe to call often.
+export type { BillingSnapshot, BillingSnapshotResult };
+
 export interface Billing {
   entitlements(orgId: string): Promise<readonly string[]>;
+  snapshot?(orgId: string): Promise<BillingSnapshotResult>;
+  invalidate?(orgId: string): void;
 }
 
 export interface KernelAdapters {
@@ -273,7 +284,7 @@ export interface KernelAdapters {
   // The AI invoice reader; null runs without AI (e-invoice XML still works, PDF and images do not).
   ai: InvoiceReader | null;
   // Drafts Social posts (Social plan S7) through the same endpoint; null runs without AI drafting.
-  writer?: (Pick<SocialWriter, 'draft' | 'rewrite'> & Partial<Pick<SocialWriter, 'hashtags' | 'describeImage' | 'ideas' | 'summary' | 'triageListening' | 'suggestLabels' | 'analyzeInboxBottlenecks' | 'mineFaqSuggestions' | 'draftLandingPage' | 'draftLandingCatalogCopy' | 'draftCampaignQrCopy' | 'draftPromoCopy' | 'draftTestimonialQuote' | 'suggestLandingTestimonials' | 'draftWorkshopPromo'>>) | null;
+  writer?: (Pick<SocialWriter, 'draft' | 'rewrite'> & Partial<Pick<SocialWriter, 'hashtags' | 'describeImage' | 'ideas' | 'summary' | 'triageListening' | 'suggestLabels' | 'analyzeInboxBottlenecks' | 'mineFaqSuggestions' | 'draftLandingPage' | 'draftLandingCatalogCopy' | 'draftCampaignQrCopy' | 'draftMarketingCampaignKit' | 'summarizeMarketingCampaignRoi' | 'draftPromoCopy' | 'draftTestimonialQuote' | 'suggestLandingTestimonials' | 'draftWorkshopPromo'>>) | null;
   // Drafts and rewrites Email campaigns, drip sequences, signup form copy, dynamic segment filters, and sequence funnel summaries (Email plan E9, #546, #8770, #8944, #8946, #10762); null runs without AI drafting.
   emailWriter?: (Pick<EmailWriter, 'draft' | 'rewrite'> & Partial<Pick<EmailWriter, 'draftSequence' | 'suggestSignupFormCopy' | 'draftSegmentFilter' | 'summarizeCampaign' | 'rephraseSendTimeExplanation' | 'summarizeSequenceFunnel'>>) | null;
   // Reads the days and times a client's message asks for (#1440) through the same endpoint; null: suggestions give
@@ -361,7 +372,66 @@ export interface Kernel {
 }
 
 // No-op defaults for the optional ports: nothing can be bound, no connector is installed, every module is on.
-export const selfHostBilling: Billing = { entitlements: async () => ['full'] };
+export const selfHostBilling: Billing = {
+  entitlements: async () => ['full'],
+  snapshot: async () => ({ kind: 'self_host' }),
+  invalidate: () => {},
+};
+
+// Wraps a Billing port for direct HTTP route callers (public sign links, v1 APIs, HR careers, bot exchange)
+// that do not run through Runtime.entitlementsOf(): on outage, falls back to snapshot()'s stale last-known-good
+// modules (and retains the last-known modules even past 24h to match Runtime's ADR-0053 behavior, never widening
+// a restricted org to ['full']), or ['full'] on cold start, while Runtime itself keeps the raw throwing port.
+export function failOpenHttpBilling(billing: Billing): Billing {
+  const lastKnown = new Map<string, readonly string[]>();
+  const remember = (key: string, modules: readonly string[]) => {
+    if (!lastKnown.has(key) && lastKnown.size >= ENTITLEMENT_CACHE_MAX) {
+      const oldest = lastKnown.keys().next().value;
+      if (oldest !== undefined) lastKnown.delete(oldest);
+    }
+    lastKnown.set(key, modules);
+  };
+  const keyOf = (orgId: string) => normalizeCanonicalOrgId(orgId) ?? orgId;
+
+  if (!billing.snapshot) {
+    return {
+      async entitlements(orgId: string): Promise<readonly string[]> {
+        const key = keyOf(orgId);
+        try {
+          const modules = await billing.entitlements(orgId);
+          remember(key, modules);
+          return modules;
+        } catch {
+          return lastKnown.get(key) ?? ['full'];
+        }
+      },
+      invalidate: (orgId: string) => {
+        lastKnown.delete(keyOf(orgId));
+        billing.invalidate?.(orgId);
+      },
+    };
+  }
+  const snapshotPort = billing.snapshot.bind(billing);
+  return {
+    async entitlements(orgId: string): Promise<readonly string[]> {
+      const key = keyOf(orgId);
+      const result = await snapshotPort(orgId);
+      if (result.kind === 'fresh' || result.kind === 'stale') {
+        remember(key, result.snapshot.modules);
+        return result.snapshot.modules;
+      }
+      if (result.kind === 'unavailable') {
+        return lastKnown.get(key) ?? ['full'];
+      }
+      return ['full'];
+    },
+    snapshot: snapshotPort,
+    invalidate: (orgId: string) => {
+      lastKnown.delete(keyOf(orgId));
+      billing.invalidate?.(orgId);
+    },
+  };
+}
 
 const REQUIRED = ['identity', 'ai', 'storage'] as const;
 
@@ -493,7 +563,7 @@ export function moduleDefinitions(
           appBusy: { meetings: meetingsBusy, ads: adsBusy },
           apps: {
             deployment: config.LUDY_MODULES,
-            entitlements: (orgId) => billing.entitlements(orgId),
+            entitlements: homeLayoutEntitlementsReader,
             entitlementsReader: homeLayoutEntitlementsReader,
           },
           youtubeOrgDailyBudget: config.CHANNEL_YOUTUBE_ORG_DAILY_BUDGET,
@@ -504,7 +574,7 @@ export function moduleDefinitions(
           apps: {
             shipped: AVAILABLE_MODULES,
             deployment: config.LUDY_MODULES,
-            entitlements: (orgId) => billing.entitlements(orgId),
+            entitlements: homeLayoutEntitlementsReader,
             entitlementsReader: homeLayoutEntitlementsReader,
           },
           youtubeOrgDailyBudget: config.CHANNEL_YOUTUBE_ORG_DAILY_BUDGET,
@@ -1664,7 +1734,7 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
           authenticate,
           pool,
           db,
-          billing: resolved.billing,
+          billing: failOpenHttpBilling(resolved.billing),
           // The meetings media route seals and opens with the same broker as the worker's reseal pass. The 'none' broker
           // is left out so the route keeps its own fallback (createCredentialBroker(config)).
           ...(resolved.broker.id !== 'none' ? { broker: resolved.broker } : {}),
@@ -2074,6 +2144,8 @@ export function socialDrafter(writer: NonNullable<KernelAdapters['writer']>, sto
     ...(writer.draftLandingPage ? { draftLandingPage: writer.draftLandingPage.bind(writer) } : {}),
     ...(writer.draftLandingCatalogCopy ? { draftLandingCatalogCopy: writer.draftLandingCatalogCopy.bind(writer) } : {}),
     ...(writer.draftCampaignQrCopy ? { draftCampaignQrCopy: writer.draftCampaignQrCopy.bind(writer) } : {}),
+    ...(writer.draftMarketingCampaignKit ? { draftMarketingCampaignKit: writer.draftMarketingCampaignKit.bind(writer) } : {}),
+    ...(writer.summarizeMarketingCampaignRoi ? { summarizeMarketingCampaignRoi: writer.summarizeMarketingCampaignRoi.bind(writer) } : {}),
     ...(writer.draftPromoCopy ? { draftPromoCopy: writer.draftPromoCopy.bind(writer) } : {}),
     ...(writer.draftTestimonialQuote ? { draftTestimonialQuote: writer.draftTestimonialQuote.bind(writer) } : {}),
     ...(writer.suggestLandingTestimonials ? { suggestLandingTestimonials: writer.suggestLandingTestimonials.bind(writer) } : {}),
@@ -2128,6 +2200,24 @@ export function defaultAdapters(config: Config): KernelAdapters {
     mail: createMailer(config),
     // crove-local: the vault keyed by CREDENTIAL_KEY or CREDENTIAL_KEY_FILE; none without a key (ADR-0025).
     broker: createCredentialBroker(config),
+    billing:
+      config.BILLING_ENTITLEMENTS_URL &&
+      config.BILLING_ENTITLEMENTS_KEY_ID &&
+      config.BILLING_ENTITLEMENTS_SECRET &&
+      config.BILLING_AI_CURRENCY
+        ? createHttpBillingAdapter({
+            baseUrl: config.BILLING_ENTITLEMENTS_URL,
+            keyId: config.BILLING_ENTITLEMENTS_KEY_ID,
+            secret: config.BILLING_ENTITLEMENTS_SECRET,
+            ...(config.BILLING_ENTITLEMENTS_PREVIOUS_KEY_ID && config.BILLING_ENTITLEMENTS_PREVIOUS_SECRET
+              ? {
+                  previousKeyId: config.BILLING_ENTITLEMENTS_PREVIOUS_KEY_ID,
+                  previousSecret: config.BILLING_ENTITLEMENTS_PREVIOUS_SECRET,
+                }
+              : {}),
+            aiCurrency: config.BILLING_AI_CURRENCY,
+          })
+        : selfHostBilling,
     externalAgentChat: config.externalAgentGateway ? createExternalAgentHttpClient(config.externalAgentGateway) : NOOP_EXTERNAL_AGENT_CHAT_PORT,
     externalAgentConnectors: config.externalAgentGateway
       ? createExternalAgentConnectorsHttpClient(config.externalAgentGateway)

@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Pure helpers and sequential execution runners for bulk legacy paper-signed PDF archive (Wave 5 Package P, #7854).
+// Pure helpers and sequential execution runners for bulk legacy paper-signed PDF archive (Wave 5 Package P, #7854; Wave 52C, #12962).
+import type { SignObligationVisionPageInput } from '@ludy/kernel-contract';
 import type { SignInspectStatus } from './sign-fields.ts';
+import { isPhotoFilenameOrMimeCandidate } from './sign-photo-pdf.ts';
 
 export const BULK_ARCHIVE_MAX_FILES = 20;
 export const BULK_ARCHIVE_MAX_FILE_BYTES = 10 * 1024 * 1024;
+export const BULK_ARCHIVE_SCAN_TEXT_MIN_CHARS = 80;
 const BULK_ARCHIVE_INSPECT_MAX_ATTEMPTS = 6;
 const BULK_ARCHIVE_INSPECT_INTERVAL_MS = 1000;
 const BULK_ARCHIVE_INSPECT_TIMEOUT_MS = 8000;
@@ -18,10 +21,16 @@ export type BulkExtractStatus =
   | 'extracting'
   | 'extracted'
   | 'no_obligations'
+  | 'scan_manual'
   | 'ai_blocked'
   | 'error';
 
-type BulkArchiveRejectionReason = 'not_pdf' | 'too_large' | 'batch_limit' | 'duplicate_drive';
+type BulkArchiveRejectionReason = 'not_pdf' | 'too_large' | 'batch_limit' | 'duplicate_drive' | 'invalid_photo';
+
+export interface BulkArchiveScanThumbnail {
+  page: number;
+  dataUrl: string;
+}
 
 export interface BulkArchiveRejectedFile {
   fileName: string;
@@ -52,6 +61,13 @@ export interface BulkArchiveQueueItem {
   extractCount: number;
   extractedExpiryDate: string | null;
   extractNote: string | null;
+  bundledPhotoCount?: number | undefined;
+  isImageOnlyScan?: boolean | undefined;
+  scanThumbnails?: readonly BulkArchiveScanThumbnail[] | undefined;
+  visionFallbackUsed?: boolean | undefined;
+  manualCounterparty?: string | undefined;
+  manualExpiryDate?: string | undefined;
+  manualSaved?: boolean | undefined;
 }
 
 export interface BulkArchiveBatchDefaults {
@@ -73,17 +89,23 @@ interface BulkArchiveExternalResponse {
   inspectStatus: SignInspectStatus;
 }
 
+interface BulkObligationProposalFields {
+  counterpartyName?: string | null | undefined;
+  effectiveDate?: string | null | undefined;
+  expiryDate: string | null;
+  renewalNoticeDays?: number | null | undefined;
+  autoRenew?: boolean | undefined;
+  contractValue?: string | null | undefined;
+  depositProposal?: unknown | null | undefined;
+  obligations: ReadonlyArray<unknown>;
+}
+
 interface BulkObligationExtractResponse {
   ai: string;
   status: string;
-  obligation: {
-    expiryDate: string | null;
-    obligations: ReadonlyArray<unknown>;
-    proposal?: {
-      expiryDate: string | null;
-      obligations: ReadonlyArray<unknown>;
-    } | null;
-  } | null;
+  obligation: (BulkObligationProposalFields & {
+    proposal?: BulkObligationProposalFields | null | undefined;
+  }) | null;
 }
 
 export function getTodayIsoDate(now: Date = new Date()): string {
@@ -106,6 +128,42 @@ export function formatFileSizeKbMb(sizeBytes: number): string {
 
 function isPdfCandidate(file: Pick<File, 'name' | 'type'>): boolean {
   return file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
+}
+
+export function partitionBulkArchiveIncomingFiles(incoming: readonly File[]): {
+  pdfAndOtherFiles: File[];
+  photoFiles: File[];
+} {
+  const pdfAndOtherFiles: File[] = [];
+  const photoFiles: File[] = [];
+  for (const file of incoming) {
+    if (!isPdfCandidate(file) && isPhotoFilenameOrMimeCandidate(file)) {
+      photoFiles.push(file);
+    } else {
+      pdfAndOtherFiles.push(file);
+    }
+  }
+  return { pdfAndOtherFiles, photoFiles };
+}
+
+export function isSparseScannedPdfPages(
+  pages: ReadonlyArray<{ page: number; text: string }> | undefined,
+): boolean {
+  if (!pages || pages.length === 0) return true;
+  let total = 0;
+  const uniqueTexts = new Set<string>();
+  let uniqueChars = 0;
+  for (const p of pages) {
+    const trimmed = p.text.trim();
+    if (!trimmed) continue;
+    total += trimmed.length;
+    const norm = trimmed.replace(/\s+/g, ' ').toLowerCase();
+    if (!uniqueTexts.has(norm)) {
+      uniqueTexts.add(norm);
+      uniqueChars += trimmed.length;
+    }
+  }
+  return total < BULK_ARCHIVE_SCAN_TEXT_MIN_CHARS || uniqueChars < BULK_ARCHIVE_SCAN_TEXT_MIN_CHARS;
 }
 
 function toSignedAtIso(signedDate: string): string | null {
@@ -408,9 +466,19 @@ export async function runBulkObligationExtraction(params: {
   getEnvelope: (envelopeId: string) => Promise<{ inspectStatus: SignInspectStatus }>;
   extractPdfText: (file: File) => Promise<Array<{ page: number; text: string }> | undefined>;
   extractDrivePdfText?: ((importedFileId: string) => Promise<Array<{ page: number; text: string }> | undefined>) | undefined;
+  rasterizeScanPages?: (
+    file: File,
+    options?: { thumbnailOnly?: boolean },
+  ) => Promise<{
+    pageCount: number;
+    visionPages: SignObligationVisionPageInput[];
+    thumbnails: BulkArchiveScanThumbnail[];
+  }>;
+  aiAvailable?: boolean | undefined;
   extractObligations: (
     envelopeId: string,
     pages?: ReadonlyArray<{ page: number; text: string }>,
+    visionPages?: ReadonlyArray<SignObligationVisionPageInput>,
   ) => Promise<BulkObligationExtractResponse>;
   formatError: (err: unknown) => string;
   onUpdate: (id: string, patch: Partial<BulkArchiveQueueItem>) => void;
@@ -426,6 +494,7 @@ export async function runBulkObligationExtraction(params: {
   extractedFiles: number;
   totalObligations: number;
   failedFiles: number;
+  scanManualFiles: number;
   blockedReason: 'off' | 'budget' | null;
 }> {
   const {
@@ -433,6 +502,8 @@ export async function runBulkObligationExtraction(params: {
     getEnvelope,
     extractPdfText,
     extractDrivePdfText,
+    rasterizeScanPages,
+    aiAvailable = true,
     extractObligations,
     formatError,
     onUpdate,
@@ -443,7 +514,9 @@ export async function runBulkObligationExtraction(params: {
   let extractedFiles = 0;
   let totalObligations = 0;
   let failedFiles = 0;
+  let scanManualFiles = 0;
   let blockedReason: 'off' | 'budget' | null = null;
+  let effectiveAiAvailable = aiAvailable;
 
   for (const item of items) {
     if (isCancelled?.()) break;
@@ -483,24 +556,99 @@ export async function runBulkObligationExtraction(params: {
       }
     }
 
-    try {
-      const res = await extractObligations(item.envelopeId, pages);
-      if (res.ai === 'off' || res.ai === 'budget') {
-        blockedReason = res.ai;
+    const isImageOnlyScan = isSparseScannedPdfPages(pages);
+    let visionPages: SignObligationVisionPageInput[] | undefined;
+    let scanThumbnails: BulkArchiveScanThumbnail[] | undefined = item.scanThumbnails
+      ? [...item.scanThumbnails]
+      : undefined;
+
+    if (!effectiveAiAvailable) {
+      if (isImageOnlyScan) {
+        if (rasterizeScanPages && item.file) {
+          try {
+            const rasterized = await rasterizeScanPages(item.file, { thumbnailOnly: true });
+            if (rasterized.thumbnails.length > 0) {
+              scanThumbnails = rasterized.thumbnails;
+            }
+          } catch {
+            // Thumbnail generation is best-effort; manual entry remains usable even without canvas.
+          }
+        }
+        scanManualFiles += 1;
+        onUpdate(item.id, {
+          isImageOnlyScan: true,
+          ...(scanThumbnails ? { scanThumbnails } : {}),
+          visionFallbackUsed: false,
+          extractStatus: 'scan_manual',
+          extractNote: blockedReason ?? 'ai_off_scan',
+        });
+      } else {
         onUpdate(item.id, {
           extractStatus: 'ai_blocked',
-          extractNote: res.ai,
+          extractNote: blockedReason ?? 'off',
         });
-        break;
+      }
+      continue;
+    }
+
+    if (isImageOnlyScan && rasterizeScanPages && item.file) {
+      try {
+        const rasterized = await rasterizeScanPages(item.file, { thumbnailOnly: false });
+        if (rasterized.thumbnails.length > 0) {
+          scanThumbnails = rasterized.thumbnails;
+        }
+        if (rasterized.visionPages.length > 0) {
+          visionPages = rasterized.visionPages.slice(0, 3);
+        }
+      } catch {
+        // Rasterization failure falls back gracefully to server response / manual entry.
+      }
+    }
+
+    try {
+      const res =
+        visionPages && visionPages.length > 0
+          ? await extractObligations(item.envelopeId, pages, visionPages)
+          : await extractObligations(item.envelopeId, pages);
+      if (res.ai === 'off' || res.ai === 'budget') {
+        blockedReason = res.ai;
+        effectiveAiAvailable = false;
+        if (isImageOnlyScan) {
+          scanManualFiles += 1;
+          onUpdate(item.id, {
+            isImageOnlyScan: true,
+            ...(scanThumbnails ? { scanThumbnails } : {}),
+            visionFallbackUsed: false,
+            extractStatus: 'scan_manual',
+            extractNote: res.ai,
+          });
+        } else {
+          onUpdate(item.id, {
+            extractStatus: 'ai_blocked',
+            extractNote: res.ai,
+          });
+        }
+        continue;
       }
 
       if (res.status === 'proposed' || res.status === 'confirmed') {
         const source = res.obligation?.proposal ?? res.obligation;
         const count = source?.obligations.length ?? 0;
         const expiryDate = source?.expiryDate ?? null;
-        const hasAny = count > 0 || expiryDate !== null;
+        const hasAny =
+          count > 0 ||
+          expiryDate !== null ||
+          Boolean(source?.counterpartyName?.trim()) ||
+          Boolean(source?.effectiveDate) ||
+          (source?.renewalNoticeDays !== null && source?.renewalNoticeDays !== undefined) ||
+          source?.autoRenew === true ||
+          Boolean(source?.contractValue) ||
+          Boolean(source?.depositProposal);
         onUpdate(item.id, {
-          extractStatus: hasAny ? 'extracted' : 'no_obligations',
+          isImageOnlyScan,
+          ...(scanThumbnails ? { scanThumbnails } : {}),
+          visionFallbackUsed: Boolean(visionPages && visionPages.length > 0),
+          extractStatus: hasAny ? 'extracted' : isImageOnlyScan ? 'scan_manual' : 'no_obligations',
           extractCount: count,
           extractedExpiryDate: expiryDate,
           extractNote: hasAny ? null : 'empty',
@@ -508,33 +656,131 @@ export async function runBulkObligationExtraction(params: {
         if (hasAny) {
           extractedFiles += 1;
           totalObligations += count;
+        } else if (isImageOnlyScan) {
+          scanManualFiles += 1;
         }
         continue;
       }
 
       if (res.ai === 'empty' || res.ai === 'no_text') {
-        onUpdate(item.id, {
-          extractStatus: 'no_obligations',
-          extractCount: 0,
-          extractedExpiryDate: null,
-          extractNote: res.ai,
-        });
+        if (isImageOnlyScan) {
+          scanManualFiles += 1;
+          onUpdate(item.id, {
+            isImageOnlyScan: true,
+            ...(scanThumbnails ? { scanThumbnails } : {}),
+            visionFallbackUsed: Boolean(visionPages && visionPages.length > 0),
+            extractStatus: 'scan_manual',
+            extractCount: 0,
+            extractedExpiryDate: null,
+            extractNote: res.ai,
+          });
+        } else {
+          onUpdate(item.id, {
+            extractStatus: 'no_obligations',
+            extractCount: 0,
+            extractedExpiryDate: null,
+            extractNote: res.ai,
+          });
+        }
         continue;
       }
 
       failedFiles += 1;
       onUpdate(item.id, {
+        isImageOnlyScan,
+        ...(scanThumbnails ? { scanThumbnails } : {}),
         extractStatus: 'error',
         extractNote: res.ai || res.status || 'failed',
       });
     } catch (err) {
       failedFiles += 1;
       onUpdate(item.id, {
+        isImageOnlyScan,
+        ...(scanThumbnails ? { scanThumbnails } : {}),
         extractStatus: 'error',
         extractNote: formatError(err),
       });
     }
   }
 
-  return { extractedFiles, totalObligations, failedFiles, blockedReason };
+  return { extractedFiles, totalObligations, failedFiles, scanManualFiles, blockedReason };
+}
+
+export interface ManualScanExistingObligation {
+  status: string;
+  counterpartyName: string | null;
+  effectiveDate: string | null;
+  expiryDate: string | null;
+  renewalNoticeDays: number | null;
+  autoRenew: boolean;
+  contractValue: string | null;
+  currency: string;
+  obligations: ReadonlyArray<{
+    id: string;
+    title: string;
+    dueDate: string | null;
+    status: 'pending' | 'completed';
+    pageNumber: number | null;
+    quoteExcerpt: string | null;
+    proposedByAi: boolean;
+  }>;
+  proposal?: unknown | null;
+}
+
+export async function saveManualScanObligation(params: {
+  envelopeId: string;
+  counterpartyName: string | null;
+  expiryDate: string | null;
+  getObligation: (envelopeId: string) => Promise<{ obligation: ManualScanExistingObligation | null }>;
+  upsertObligation: (input: {
+    envelopeId: string;
+    counterpartyName?: string | null;
+    effectiveDate?: string | null;
+    expiryDate?: string | null;
+    renewalNoticeDays?: number | null;
+    autoRenew: boolean;
+    contractValue?: string | null;
+    currency: string;
+    obligations: Array<{
+      id?: string;
+      title: string;
+      dueDate?: string | null;
+      status?: 'pending' | 'completed';
+      pageNumber?: number | null;
+      quoteExcerpt?: string | null;
+      proposedByAi?: boolean;
+    }>;
+  }) => Promise<unknown>;
+}): Promise<{ outcome: 'saved' | 'has_pending_proposal' }> {
+  const { envelopeId, counterpartyName, expiryDate, getObligation, upsertObligation } = params;
+  // Never swallow read errors: failing closed avoids wiping confirmed terms on transient failures.
+  const fetched = await getObligation(envelopeId);
+  const existing = fetched.obligation;
+
+  // Never auto-confirm or overwrite a pending AI proposal; require explicit review on the envelope card.
+  if (existing?.proposal) {
+    return { outcome: 'has_pending_proposal' };
+  }
+
+  const confirmedBase = existing?.status === 'confirmed' ? existing : null;
+  await upsertObligation({
+    envelopeId,
+    counterpartyName: counterpartyName ?? confirmedBase?.counterpartyName ?? null,
+    effectiveDate: confirmedBase?.effectiveDate ?? null,
+    expiryDate: expiryDate ?? confirmedBase?.expiryDate ?? null,
+    renewalNoticeDays: confirmedBase?.renewalNoticeDays ?? null,
+    autoRenew: confirmedBase?.autoRenew ?? false,
+    contractValue: confirmedBase?.contractValue ?? null,
+    currency: confirmedBase?.currency ?? 'VND',
+    obligations: (confirmedBase?.obligations ?? []).map((o) => ({
+      id: o.id,
+      title: o.title,
+      dueDate: o.dueDate,
+      status: o.status,
+      pageNumber: o.pageNumber,
+      quoteExcerpt: o.quoteExcerpt,
+      proposedByAi: o.proposedByAi,
+    })),
+  });
+  return { outcome: 'saved' };
 }

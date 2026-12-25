@@ -443,6 +443,8 @@ export const EXPORT_TABLES = {
   'social.landing_page': { from: 'ludy_social.landing_page', omit: [] },
   'social.landing_page_catalog_item': { from: 'ludy_social.landing_page_catalog_item', omit: [] },
   'social.landing_page_submission': { from: 'ludy_social.landing_page_submission', omit: [] },
+  'social.marketing_campaign': { from: 'ludy_social.marketing_campaign', omit: [] },
+  'social.marketing_campaign_item': { from: 'ludy_social.marketing_campaign_item', omit: [] },
   'social.brand_voice': { from: 'ludy_social.brand_voice', omit: [] },
   'social.calendar_note': { from: 'ludy_social.calendar_note', omit: [] },
   'social.channel_option': { from: 'ludy_social.channel_option', omit: [] },

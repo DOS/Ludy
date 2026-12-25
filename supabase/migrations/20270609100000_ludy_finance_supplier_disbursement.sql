@@ -970,6 +970,7 @@ DECLARE
     'ludy_social.account_snapshot', 'ludy_social.bio_click', 'ludy_social.bio_inquiry', 'ludy_social.bio_page',
     'ludy_social.campaign_qr_scan_daily', 'ludy_social.campaign_qr',
     'ludy_social.landing_page_catalog_item', 'ludy_social.landing_page_submission', 'ludy_social.landing_page',
+    'ludy_social.marketing_campaign_item', 'ludy_social.marketing_campaign',
     'ludy_social.brand_voice',
     'ludy_social.calendar_feed', 'ludy_social.calendar_note', 'ludy_social.channel_policy',
     'ludy_social.channel_set', 'ludy_social.chat_alert_target', 'ludy_social.chat_alert',

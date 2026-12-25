@@ -900,4 +900,100 @@ suite('eSign Slice 4e post-signature obligations, renewals, and Vy Home alerts (
       title: { key: 'sign.obligationMore', params: { count: expectedOwnerOverflow } },
     });
   }, 60_000);
+
+  it('persists Vision fallback proposals when scan has sparse (<80 chars) text and refuses hr_contract (#12962)', async () => {
+    const scanEnvId = await createEnvelopeFor(member, {
+      title: 'Red-Stamp Scanned Lease 2026',
+      completed: true,
+    });
+    const hrEnvId = await createEnvelopeFor(owner, {
+      title: 'Confidential HR Scan',
+      sourceKind: 'hr_contract',
+      completed: true,
+    });
+
+    const pngBytes = new Uint8Array(32);
+    pngBytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52], 0);
+    // 800x1000 IHDR
+    pngBytes.set([0x00, 0x00, 0x03, 0x20, 0x00, 0x00, 0x03, 0xe8], 16);
+    const pngBase64 = Buffer.from(pngBytes).toString('base64');
+
+    const meter: AiMeter = {
+      admit: async () => {},
+      record: async () => {},
+    };
+    let modelCalls = 0;
+    const reader = new SignAiReader(
+      { baseURL: 'http://127.0.0.1:1', apiKey: 'test', model: 'test-model' },
+      {
+        obligationExtract: async () => {
+          modelCalls += 1;
+          return {
+            output: {
+              counterpartyName: 'Công ty TNHH Minh Phát',
+              effectiveDate: '2026-01-15',
+              expiryDate: '2027-01-15',
+              renewalNoticeDays: 30,
+              autoRenew: false,
+              contractValue: '120000000',
+              currency: 'VND',
+              citations: [
+                { field: 'counterpartyName', pageNumber: 1, quoteExcerpt: 'Bên B: Công ty TNHH Minh Phát' },
+                { field: 'effectiveDate', pageNumber: 1, quoteExcerpt: 'Hiệu lực từ ngày 15/01/2026' },
+                { field: 'expiryDate', pageNumber: 1, quoteExcerpt: 'Hết hạn ngày 15/01/2027' },
+                { field: 'renewalNoticeDays', pageNumber: 1, quoteExcerpt: 'Báo trước 30 ngày' },
+                { field: 'contractValue', pageNumber: 1, quoteExcerpt: 'Tổng giá trị 120.000.000 VND' },
+              ],
+              obligations: [
+                {
+                  title: 'Thanh toán đợt 1',
+                  dueDate: '2026-02-01',
+                  pageNumber: 1,
+                  quoteExcerpt: 'Thanh toán đợt 1 trước 01/02/2026',
+                },
+              ],
+              depositProposal: null,
+            },
+            usage: { inputTokens: 120, outputTokens: 60 },
+          };
+        },
+      },
+    );
+
+    const visionOutcome = await proposeEnvelopeObligations({
+      ai: signAi(reader, new DraftBudget()),
+      runtime,
+      orgId: org.orgId,
+      actor: asUser(member),
+      envelopeId: scanEnvId,
+      pages: [{ page: 1, text: 'Scanned with CamScanner - Page 1' }], // sparse < 80 chars
+      visionPages: [
+        { page: 1, mediaType: 'image/png', dataBase64: pngBase64, widthPx: 800, heightPx: 1000 },
+      ],
+      meter,
+    });
+
+    expect(modelCalls).toBe(1);
+    expect(visionOutcome.ai).toBe('used');
+    expect(visionOutcome.status).toBe('proposed');
+    expect(visionOutcome.obligation?.proposal?.counterpartyName).toBe('Công ty TNHH Minh Phát');
+    expect(visionOutcome.obligation?.proposal?.contractValue).toBe('120000000');
+    expect(visionOutcome.obligation?.proposal?.obligations).toHaveLength(1);
+
+    const hrVisionOutcome = await proposeEnvelopeObligations({
+      ai: signAi(reader, new DraftBudget()),
+      runtime,
+      orgId: org.orgId,
+      actor: asUser(owner),
+      envelopeId: hrEnvId,
+      pages: [{ page: 1, text: 'Page 1' }],
+      visionPages: [
+        { page: 1, mediaType: 'image/png', dataBase64: pngBase64, widthPx: 800, heightPx: 1000 },
+      ],
+      meter,
+    });
+
+    expect(hrVisionOutcome.ai).toBe('off');
+    expect(modelCalls).toBe(1);
+  });
 });
