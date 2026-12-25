@@ -55083,7 +55083,7 @@ export const en = {
       TEMPLATE_API_SLUG_FORBIDDEN: 'Only custom transactional templates can define an API slug.',
       TEMPLATE_API_SLUG_REQUIRED: 'A custom transactional template needs an API slug or system slot.',
       TEMPLATE_SLOT_API_SLUG_CONFLICT: 'A template cannot set both a system slot and a custom API slug.',
-      EINVOICE_CURRENCY_UNSUPPORTED: 'Vietnamese e-invoices only support orders denominated in VND.',
+      EINVOICE_CURRENCY_UNSUPPORTED: 'Sales invoice drafts from orders must match the organization book currency.',
       PROJECT_BUDGET_CURRENCY_UNSUPPORTED: 'This quote currency is not supported for project budgets.',
       SHIPPING_CURRENCY_UNSUPPORTED: 'GHN shipping only supports orders denominated in VND.',
       ROUTING_CHANNEL_MISMATCH: 'The selected channel does not match the routing rule provider.',
