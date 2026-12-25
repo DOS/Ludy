@@ -8381,7 +8381,12 @@ export function createHttpApp(deps: HttpDeps) {
       c.header('referrer-policy', 'no-referrer');
       c.header('x-content-type-options', 'nosniff');
       try {
-        const target = await campaignQrTarget(runtime, c.req.param('code'), c.req.header('user-agent'));
+        const target = await campaignQrTarget(
+          runtime,
+          c.req.param('code'),
+          c.req.header('user-agent'),
+          config.APP_URL ? appUrl(config) : undefined,
+        );
         return target ? c.redirect(target, 302) : c.text('Mã QR không tồn tại hoặc đã bị lưu trữ', 404);
       } catch (error) {
         return problem(c, error);

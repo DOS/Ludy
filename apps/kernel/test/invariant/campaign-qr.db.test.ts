@@ -81,6 +81,53 @@ describe('buildSafeCampaignQrRedirect open-redirect prevention (#12630)', () => 
       }),
     ).toBe('/-/b/tiem-banh/tu-van?utm_source=qr&utm_medium=offline&utm_campaign=dat-lich-quay&utm_content=counter_standee');
 
+    // Split hosting: booking_page prefixes APP_URL when valid; /p/ and /b/ remain relative; invalid origins are ignored.
+    expect(
+      buildSafeCampaignQrRedirect(
+        {
+          targetKind: 'booking_page',
+          targetPath: '/-/b/tiem-banh/tu-van',
+          utmCampaign: 'dat-lich-quay',
+          placement: 'counter_standee',
+        },
+        'https://app.ludy.vn',
+      ),
+    ).toBe('https://app.ludy.vn/-/b/tiem-banh/tu-van?utm_source=qr&utm_medium=offline&utm_campaign=dat-lich-quay&utm_content=counter_standee');
+
+    expect(
+      buildSafeCampaignQrRedirect(
+        {
+          targetKind: 'landing_page',
+          targetPath: '/p/khai-truong',
+          utmCampaign: 'standee_q1',
+          placement: 'counter_standee',
+        },
+        'https://app.ludy.vn',
+      ),
+    ).toBe('/p/khai-truong?utm_source=qr&utm_medium=offline&utm_campaign=standee_q1&utm_content=counter_standee');
+
+    expect(
+      buildSafeCampaignQrRedirect(
+        {
+          targetKind: 'booking_page',
+          targetPath: '/-/b/tiem-banh/tu-van',
+          utmCampaign: 'dat-lich-quay',
+          placement: 'counter_standee',
+        },
+        'javascript:alert(1)',
+      ),
+    ).toBe('/-/b/tiem-banh/tu-van?utm_source=qr&utm_medium=offline&utm_campaign=dat-lich-quay&utm_content=counter_standee');
+
+    // Rejects 7+ consecutive digits in utmCampaign (which landing-page UTM sanitization strips)
+    expect(
+      buildSafeCampaignQrRedirect({
+        targetKind: 'landing_page',
+        targetPath: '/p/khai-truong',
+        utmCampaign: 'promo20261225',
+        placement: 'counter_standee',
+      }),
+    ).toBeNull();
+
     expect(
       buildSafeCampaignQrRedirect({
         targetKind: 'feedback',

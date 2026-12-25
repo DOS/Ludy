@@ -21,7 +21,7 @@ CREATE TABLE IF NOT EXISTS ludy_social.campaign_qr (
   placement text NOT NULL CHECK (placement IN ('counter_standee', 'packaging_card', 'flyer', 'menu', 'event_booth', 'other')),
   target_kind text NOT NULL CHECK (target_kind IN ('landing_page', 'bio_page', 'booking_page', 'feedback')),
   target_slug text NOT NULL CHECK (target_slug ~ '^[a-z0-9](?:[a-z0-9-]{0,58}[a-z0-9])?$'),
-  utm_campaign text NOT NULL CHECK (utm_campaign ~ '^[a-z0-9][a-z0-9_-]{0,79}$'),
+  utm_campaign text NOT NULL CHECK (utm_campaign ~ '^[a-z0-9][a-z0-9_-]{0,79}$' AND utm_campaign !~ '[0-9]{7,}'),
   headline text NOT NULL DEFAULT '' CHECK (pg_catalog.length(headline) <= 120),
   cta_text text NOT NULL DEFAULT '' CHECK (pg_catalog.length(cta_text) <= 80),
   status text NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'archived')),

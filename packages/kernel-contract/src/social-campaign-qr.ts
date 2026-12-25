@@ -42,14 +42,23 @@ export type CampaignQrAiState = (typeof CAMPAIGN_QR_AI_STATES)[number];
 export const CAMPAIGN_QR_CODE_RE = /^[A-Za-z0-9]{8,16}$/;
 export const CAMPAIGN_QR_TARGET_SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,58}[a-z0-9])?$/;
 export const CAMPAIGN_QR_UTM_CAMPAIGN_RE = /^[a-z0-9][a-z0-9_-]{0,79}$/;
+export const CAMPAIGN_QR_LONG_DIGIT_RUN_RE = /\d{7,}/;
 export const CAMPAIGN_QR_MAX_ACTIVE = 100;
 
 const noNul = (value: string) => !value.includes('\u0000');
 const zSafeText = (min: number, max: number) => z.string().trim().min(min).max(max).refine(noNul, 'NUL character');
+const zCampaignQrUtmCampaign = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .regex(CAMPAIGN_QR_UTM_CAMPAIGN_RE, 'invalid utm_campaign slug')
+  .refine((value) => !CAMPAIGN_QR_LONG_DIGIT_RUN_RE.test(value), 'utm_campaign cannot contain 7 or more consecutive digits');
 
 /**
  * Normalizes a user-supplied campaign label or name into a safe lowercase UTM campaign slug
- * matching `^[a-z0-9][a-z0-9_-]{0,79}$`. Returns `null` when no ASCII alphanumeric characters remain.
+ * matching `^[a-z0-9][a-z0-9_-]{0,79}$` with no 7+ consecutive digit runs (which landing-page
+ * UTM sanitization drops as potential phone numbers). Returns `null` when no ASCII alphanumeric
+ * characters remain.
  */
 export function normalizeCampaignQrUtm(raw: string): string | null {
   const ascii = raw
@@ -58,10 +67,12 @@ export function normalizeCampaignQrUtm(raw: string): string | null {
     .replace(/[đĐ]/g, 'd')
     .toLowerCase()
     .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/\d{7,}/g, (run) => run.replace(/(\d{4})(?=\d)/g, '$1-'))
     .replace(/^-+|-+$/g, '')
     .replace(/-{2,}/g, '-')
-    .slice(0, 80);
-  if (!ascii || !CAMPAIGN_QR_UTM_CAMPAIGN_RE.test(ascii)) return null;
+    .slice(0, 80)
+    .replace(/-+$/g, '');
+  if (!ascii || !CAMPAIGN_QR_UTM_CAMPAIGN_RE.test(ascii) || CAMPAIGN_QR_LONG_DIGIT_RUN_RE.test(ascii)) return null;
   return ascii;
 }
 
@@ -214,7 +225,7 @@ export const zCampaignQrCreateInput = z.strictObject({
   placement: z.enum(CAMPAIGN_QR_PLACEMENTS),
   targetKind: z.enum(CAMPAIGN_QR_TARGET_KINDS),
   targetSlug: z.string().trim().toLowerCase().regex(CAMPAIGN_QR_TARGET_SLUG_RE, 'invalid target slug'),
-  utmCampaign: z.string().trim().toLowerCase().regex(CAMPAIGN_QR_UTM_CAMPAIGN_RE, 'invalid utm_campaign slug').optional(),
+  utmCampaign: zCampaignQrUtmCampaign.optional(),
   headline: zSafeText(0, 120).optional(),
   ctaText: zSafeText(0, 80).optional(),
 });
@@ -226,7 +237,7 @@ export const zCampaignQrUpdateInput = z.strictObject({
   placement: z.enum(CAMPAIGN_QR_PLACEMENTS).optional(),
   targetKind: z.enum(CAMPAIGN_QR_TARGET_KINDS).optional(),
   targetSlug: z.string().trim().toLowerCase().regex(CAMPAIGN_QR_TARGET_SLUG_RE, 'invalid target slug').optional(),
-  utmCampaign: z.string().trim().toLowerCase().regex(CAMPAIGN_QR_UTM_CAMPAIGN_RE, 'invalid utm_campaign slug').optional(),
+  utmCampaign: zCampaignQrUtmCampaign.optional(),
   headline: zSafeText(0, 120).optional(),
   ctaText: zSafeText(0, 80).optional(),
 });

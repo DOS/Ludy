@@ -58,6 +58,7 @@ interface QrFormDraft {
   placement: CampaignQrPlacement;
   targetKey: string;
   utmCampaign: string;
+  originalUtmCampaign: string;
   headline: string;
   ctaText: string;
   offerHint: string;
@@ -135,6 +136,7 @@ export function SocialQrStudioPage() {
     placement: 'counter_standee',
     targetKey: '',
     utmCampaign: '',
+    originalUtmCampaign: '',
     headline: '',
     ctaText: '',
     offerHint: '',
@@ -269,6 +271,7 @@ export function SocialQrStudioPage() {
       placement: defaultPlacement,
       targetKey: firstTarget ? targetKeyOf(firstTarget.targetKind, firstTarget.slug) : '',
       utmCampaign: '',
+      originalUtmCampaign: '',
       headline: defaultCopy.headline,
       ctaText: defaultCopy.ctaText,
       offerHint: '',
@@ -285,6 +288,7 @@ export function SocialQrStudioPage() {
       placement: item.placement,
       targetKey: targetKeyOf(item.targetKind, item.targetSlug),
       utmCampaign: item.utmCampaign,
+      originalUtmCampaign: item.utmCampaign,
       headline: item.headline,
       ctaText: item.ctaText,
       offerHint: '',
@@ -342,9 +346,11 @@ export function SocialQrStudioPage() {
   }, [targets]);
 
   const effectiveUtmPreview = useMemo(() => {
-    const raw = form.utmCampaign.trim() || form.name.trim();
-    return normalizeCampaignQrUtm(raw) ?? 'campaign';
-  }, [form.utmCampaign, form.name]);
+    const typed = form.utmCampaign.trim();
+    if (typed) return normalizeCampaignQrUtm(typed) ?? 'campaign';
+    if (form.id && form.originalUtmCampaign) return form.originalUtmCampaign;
+    return normalizeCampaignQrUtm(form.name.trim()) ?? 'campaign';
+  }, [form.utmCampaign, form.id, form.originalUtmCampaign, form.name]);
 
   return (
     <div className="space-y-6" data-testid="social-qr-studio-page">

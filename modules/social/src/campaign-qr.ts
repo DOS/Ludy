@@ -559,7 +559,8 @@ export const campaignQrCreate = defineCommand({
       const utmCampaign =
         input.utmCampaign ??
         normalizeCampaignQrUtm(input.name) ??
-        `qr-${code.toLowerCase()}`;
+        normalizeCampaignQrUtm(`qr-${code.toLowerCase()}`) ??
+        'qr-campaign';
       inserted = await ctx.trx
         .insertInto('ludy_social.campaign_qr')
         .values({
@@ -823,13 +824,20 @@ export const campaignQrAttributionSummary = defineQuery({
   }),
   access: ALL,
   handler: async (ctx, input): Promise<CampaignQrAttributionSummaryOutput> => {
-    const [activeRes, scanRes] = await Promise.all([
+    const [activeRes, totalScansRes, scanRes] = await Promise.all([
       ctx.trx
         .selectFrom('ludy_social.campaign_qr')
         .select((eb) => eb.fn.countAll<string>().as('cnt'))
         .where('org_id', '=', ctx.orgId)
         .where('status', '=', 'active')
         .executeTakeFirst(),
+      sql<{ total_scans: string }>`
+        SELECT coalesce(pg_catalog.sum(s.scan_count), 0)::text AS total_scans
+        FROM ludy_social.campaign_qr_scan_daily s
+        WHERE s.org_id = ${ctx.orgId}::uuid
+          AND s.scan_date >= ${input.fromDay}::date
+          AND s.scan_date <= ${input.toDay}::date
+      `.execute(ctx.trx),
       sql<{
         utm_campaign: string;
         name: string;
@@ -854,11 +862,10 @@ export const campaignQrAttributionSummary = defineQuery({
       `.execute(ctx.trx),
     ]);
 
-    let totalScans = 0;
+    const totalScans = Number.parseInt(totalScansRes.rows[0]?.total_scans ?? '0', 10) || 0;
     const byCampaign: CampaignQrAttributionSummaryItem[] = [];
     for (const row of scanRes.rows) {
       const scans = Number.parseInt(row.scans, 10) || 0;
-      totalScans += scans;
       byCampaign.push({
         utmCampaign: row.utm_campaign,
         name: row.name,

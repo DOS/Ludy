@@ -6,6 +6,7 @@
 import { sql } from 'kysely';
 import {
   CAMPAIGN_QR_CODE_RE,
+  CAMPAIGN_QR_LONG_DIGIT_RUN_RE,
   CAMPAIGN_QR_PLACEMENTS,
   CAMPAIGN_QR_TARGET_KINDS,
   CAMPAIGN_QR_UTM_CAMPAIGN_RE,
@@ -36,11 +37,16 @@ interface CampaignQrResolveRow {
 }
 
 /**
- * Pure validator and relative URL builder for campaign QR redirects.
- * Guarantees same-origin internal paths only (rejecting external URLs, protocol-relative paths,
- * backslashes, path traversal, or control characters).
+ * Pure validator and URL builder for campaign QR redirects.
+ * Guarantees verified internal Ludy paths only (rejecting external URLs, protocol-relative paths,
+ * backslashes, path traversal, or control characters). For split-hosted deployments where `APP_URL`
+ * differs from the API origin, `booking_page` (`/-/b/...`, an app screen) may be prefixed with the
+ * validated `appOrigin`; `/p/` and `/b/` remain relative to the kernel origin.
  */
-export function buildSafeCampaignQrRedirect(raw: CampaignQrResolveRow | null | undefined): string | null {
+export function buildSafeCampaignQrRedirect(
+  raw: CampaignQrResolveRow | null | undefined,
+  appOrigin?: string,
+): string | null {
   if (!raw || typeof raw !== 'object') return null;
   const targetPath = typeof raw.targetPath === 'string' ? raw.targetPath : '';
   const targetKind = typeof raw.targetKind === 'string' ? raw.targetKind : '';
@@ -50,7 +56,7 @@ export function buildSafeCampaignQrRedirect(raw: CampaignQrResolveRow | null | u
 
   if (!ALLOWED_TARGET_KINDS.has(targetKind)) return null;
   if (!ALLOWED_PLACEMENTS.has(placement)) return null;
-  if (!CAMPAIGN_QR_UTM_CAMPAIGN_RE.test(utmCampaign)) return null;
+  if (!CAMPAIGN_QR_UTM_CAMPAIGN_RE.test(utmCampaign) || CAMPAIGN_QR_LONG_DIGIT_RUN_RE.test(utmCampaign)) return null;
   if (fragment === false) return null;
   const pathPattern = ALLOWED_TARGET_PATH_BY_KIND[targetKind];
   if (
@@ -84,7 +90,16 @@ export function buildSafeCampaignQrRedirect(raw: CampaignQrResolveRow | null | u
     const parsed = new URL(relativeUrl, 'https://ludy.invalid');
     if (parsed.origin !== 'https://ludy.invalid') return null;
     if (parsed.pathname !== targetPath) return null;
-    return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+    const safeRelative = `${parsed.pathname}${parsed.search}${parsed.hash}`;
+    if (targetKind === 'booking_page' && appOrigin) {
+      if (URL.canParse(appOrigin)) {
+        const parsedOrigin = new URL(appOrigin);
+        if ((parsedOrigin.protocol === 'https:' || parsedOrigin.protocol === 'http:') && parsedOrigin.origin === appOrigin) {
+          return `${parsedOrigin.origin}${safeRelative}`;
+        }
+      }
+    }
+    return safeRelative;
   } catch {
     return null;
   }
@@ -94,13 +109,14 @@ export { isAutomated };
 
 /**
  * Resolves a live active campaign QR code for an active, social-entitled org to a strictly
- * internal relative Ludy route with sanitized offline QR UTM parameters, incrementing the
+ * internal Ludy route with sanitized offline QR UTM parameters, incrementing the
  * privacy-preserving daily scan counter unless the request is automated.
  */
 export async function campaignQrTarget(
   runtime: Runtime,
   code: string,
   userAgent: string | undefined,
+  appOrigin?: string,
 ): Promise<string | null> {
   if (!CAMPAIGN_QR_CODE_RE.test(code)) return null;
   if (!(await publicPageAllowed(runtime, { module: 'social', kind: 'campaign_qr' }, code))) return null;
@@ -115,5 +131,5 @@ export async function campaignQrTarget(
     `.execute(db);
     return rows[0]?.resolved ?? null;
   });
-  return buildSafeCampaignQrRedirect(resolved);
+  return buildSafeCampaignQrRedirect(resolved, appOrigin);
 }

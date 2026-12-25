@@ -12,14 +12,15 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import type {
-  AttributionReport,
-  CampaignQrSummary,
-  CampaignQrTargetsOutput,
-  Deal,
-  LandingPageDetail,
-  PipelineStage,
-  Quote,
+import {
+  LANDING_PAGE_CONSENT_VERSION,
+  type AttributionReport,
+  type CampaignQrSummary,
+  type CampaignQrTargetsOutput,
+  type Deal,
+  type LandingPageDetail,
+  type PipelineStage,
+  type Quote,
 } from '@ludy/kernel-contract';
 import { DomainError, Runtime, type BlobStore, type UserActor } from '@ludy/kernel-runtime';
 import { buildDeterministicAttributionBrief, crmCommands, crmQueries } from '@ludy/mod-crm';
@@ -252,6 +253,111 @@ suite('offline-to-online campaign QR studio end-to-end attribution (#12630)', ()
     expect(briefVi.takeaways.some((line) => line.includes('QR ngoại tuyến') && line.includes('1500000 VND'))).toBe(true);
     const briefEn = buildDeterministicAttributionBrief(report, 'en');
     expect(briefEn.takeaways.some((line) => line.includes('Offline QR campaigns') && line.includes('1500000 VND'))).toBe(true);
+
+    // Filtered attribution report omits org-wide offlineQr so scanToLeadPct never mixes filtered leads with all scans
+    const filteredReport = await rt.query<AttributionReport>(
+      'crm.attribution.report',
+      { days: 30, model: 'first', sourceKind: 'booking' },
+      { actor: asUser(owner), orgId },
+    );
+    expect(filteredReport.offlineQr).toBeUndefined();
+
+    // 6b. Date-bearing campaign name splits 7+ digit runs so landing-page UTM sanitization keeps utm_campaign intact
+    await expect(
+      rt.execute(
+        'social.campaign_qr.create',
+        {
+          name: 'Explicit digits rejected',
+          placement: 'flyer',
+          targetKind: 'landing_page',
+          targetSlug: lpSlug,
+          utmCampaign: 'promo20261225',
+        },
+        { actor: asUser(owner), orgId },
+      ),
+    ).rejects.toThrow();
+
+    const { item: dateQr } = await rt.execute<{ item: CampaignQrSummary }>(
+      'social.campaign_qr.create',
+      {
+        name: 'Khai trương 20261225',
+        placement: 'packaging_card',
+        targetKind: 'landing_page',
+        targetSlug: lpSlug,
+      },
+      { actor: asUser(owner), orgId },
+    );
+    expect(dateQr.utmCampaign).toBe('khai-truong-2026-1225');
+    expect(/\d{7,}/.test(dateQr.utmCampaign)).toBe(false);
+
+    const submitRes = await app.request(`/p/${lpSlug}/submit`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        accept: 'application/json',
+        'user-agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)',
+      },
+      body: JSON.stringify({
+        pageId: lp.id,
+        name: 'Anh Minh QR',
+        email: `minh-${randomUUID().slice(0, 6)}@cqr-e2e.test`,
+        phone: '0900000002',
+        consent: true,
+        consentVersion: LANDING_PAGE_CONSENT_VERSION,
+        utm_source: 'qr',
+        utm_medium: 'offline',
+        utm_campaign: dateQr.utmCampaign,
+        utm_content: 'packaging_card',
+      }),
+    });
+    expect(submitRes.status).toBe(202);
+
+    const adminClient = new pg.Client({ connectionString: adminUrl });
+    await adminClient.connect();
+    let subRow: { utm_source: string | null; utm_medium: string | null; utm_campaign: string | null } | undefined;
+    try {
+      const res = await adminClient.query<{ utm_source: string | null; utm_medium: string | null; utm_campaign: string | null }>(
+        `SELECT utm_source, utm_medium, utm_campaign
+         FROM ludy_social.landing_page_submission
+         WHERE org_id = $1 AND page_id = $2
+         ORDER BY created_at DESC LIMIT 1`,
+        [orgId, lp.id],
+      );
+      subRow = res.rows[0];
+    } finally {
+      await adminClient.end();
+    }
+    expect(subRow).toEqual({
+      utm_source: 'qr',
+      utm_medium: 'offline',
+      utm_campaign: 'khai-truong-2026-1225',
+    });
+
+    const dateParty = await rt.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { kind: 'person', name: 'Anh Minh QR', email: `minh2-${randomUUID().slice(0, 6)}@cqr-e2e.test`, phone: '0900000002' },
+      { actor: asUser(owner), orgId },
+    );
+    await workerRt.execute(
+      'crm.attribution.record',
+      {
+        partyId: dateParty.partyId,
+        sourceKind: 'landing_page',
+        utmSource: subRow!.utm_source!,
+        utmMedium: subRow!.utm_medium!,
+        utmCampaign: subRow!.utm_campaign!,
+        utmContent: 'packaging_card',
+      },
+      { actor: SYSTEM, orgId },
+    );
+
+    const listAfterDateLead = await rt.query<{ items: CampaignQrSummary[]; activeCount: number }>(
+      'social.campaign_qr.list',
+      {},
+      { actor: asUser(owner), orgId },
+    );
+    const dateItem = listAfterDateLead.items.find((i) => i.id === dateQr.id)!;
+    expect(dateItem.leadsCount).toBe(1);
 
     // 7. Booking-page QR gates on CRM app state
     const et = await rt.execute<{ slug: string }>(
