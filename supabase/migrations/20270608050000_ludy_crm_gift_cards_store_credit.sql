@@ -24,7 +24,7 @@ CREATE TABLE IF NOT EXISTS ludy_crm.gift_card (
   org_id uuid NOT NULL REFERENCES ludy_kernel.tenant (org_id) ON DELETE CASCADE,
   id uuid NOT NULL DEFAULT ludy_kernel.uuid_v7(),
   kind text NOT NULL CHECK (kind IN ('gift_card', 'store_credit')),
-  code_norm text NOT NULL CHECK (code_norm ~ '^[A-Z0-9_-]{4,32}$'),
+  code_norm text NOT NULL CHECK (code_norm ~ '^[A-Z0-9_-]{14,32}$'),
   currency text NOT NULL DEFAULT 'VND' REFERENCES ludy_kernel.currency (code),
   initial_amount numeric(20,4) NOT NULL CHECK (initial_amount > 0),
   balance_amount numeric(20,4) NOT NULL CHECK (balance_amount >= 0),
@@ -216,7 +216,7 @@ BEGIN
     ALTER TABLE ludy_crm.quote
       ADD CONSTRAINT quote_gift_card_pair_ck CHECK (
         (gift_card_id IS NULL AND gift_card_code IS NULL AND gift_card_applied_amount = 0)
-        OR (gift_card_id IS NOT NULL AND gift_card_code IS NOT NULL AND gift_card_code ~ '^[A-Z0-9_-]{4,32}$' AND gift_card_applied_amount > 0)
+        OR (gift_card_id IS NOT NULL AND gift_card_code IS NOT NULL AND gift_card_code ~ '^[A-Z0-9_-]{14,32}$' AND gift_card_applied_amount > 0)
       );
   END IF;
 END $$;
@@ -266,7 +266,7 @@ BEGIN
     ALTER TABLE ludy_crm.sales_order
       ADD CONSTRAINT sales_order_gift_card_pair_ck CHECK (
         (gift_card_id IS NULL AND gift_card_code IS NULL AND gift_card_applied_amount = 0)
-        OR (gift_card_id IS NOT NULL AND gift_card_code IS NOT NULL AND gift_card_code ~ '^[A-Z0-9_-]{4,32}$' AND gift_card_applied_amount > 0)
+        OR (gift_card_id IS NOT NULL AND gift_card_code IS NOT NULL AND gift_card_code ~ '^[A-Z0-9_-]{14,32}$' AND gift_card_applied_amount > 0)
       );
   END IF;
 END $$;
@@ -2877,7 +2877,7 @@ BEGIN
 
   v_gc_code := NULLIF(pg_catalog.upper(pg_catalog.btrim(COALESCE(p_payload ->> 'giftCardCode', ''))), '');
   IF v_gc_code IS NOT NULL THEN
-    IF v_gc_code !~ '^[A-Z0-9_-]{4,32}$' THEN
+    IF v_gc_code !~ '^[A-Z0-9_-]{14,32}$' THEN
       RAISE EXCEPTION 'gift_card_invalid' USING ERRCODE = 'P0003';
     END IF;
     SELECT g.* INTO v_gc
@@ -3357,7 +3357,7 @@ BEGIN
   -- Optional atomic Gift Card / Store Credit redemption under FOR UPDATE row lock (#12629, Wave H3).
   v_gc_code := NULLIF(pg_catalog.upper(pg_catalog.btrim(COALESCE(p_payload ->> 'giftCardCode', ''))), '');
   IF v_gc_code IS NOT NULL THEN
-    IF v_gc_code !~ '^[A-Z0-9_-]{4,32}$' THEN
+    IF v_gc_code !~ '^[A-Z0-9_-]{14,32}$' THEN
       RAISE EXCEPTION 'gift_card_invalid' USING ERRCODE = 'P0003';
     END IF;
     SELECT g.* INTO v_gc
@@ -3697,6 +3697,7 @@ DECLARE
     'ludy_kernel.calendar_event_link', 'ludy_kernel.calendar_event', 'ludy_kernel.calendar_connection', 'ludy_kernel.meeting_platform_recording', 'ludy_kernel.meeting_platform_credential', 'ludy_kernel.meeting_platform_connection', 'ludy_crm.enrichment_external_proposal', 'ludy_crm.enrichment_connector_secret', 'ludy_crm.enrichment_connector', 'ludy_crm.retainer_cycle', 'ludy_crm.retainer', 'ludy_crm.referral_conversion', 'ludy_crm.customer_referral_code', 'ludy_crm.referral_program', 'ludy_crm.promo_redemption', 'ludy_crm.sales_order_shipment', 'ludy_crm.shipping_carrier_config', 'ludy_crm.order_return_claim', 'ludy_crm.sales_order_delivery', 'ludy_crm.sales_order_line', 'ludy_crm.customer_portal_link', 'ludy_crm.gift_card_ledger', 'ludy_crm.sales_order_link', 'ludy_crm.sales_order', 'ludy_crm.quote_link', 'ludy_crm.quote_line', 'ludy_crm.quote', 'ludy_crm.gift_card', 'ludy_crm.promo_code', 'ludy_crm.quote_preset', 'ludy_crm.quote_setting', 'ludy_crm.deal_next_step', 'ludy_crm.deal_setting', 'ludy_crm.activity_log', 'ludy_crm.company_dossier', 'ludy_crm.deal_stage_history', 'ludy_crm.custom_field_value', 'ludy_crm.custom_field_definition', 'ludy_crm.deal', 'ludy_crm.pipeline_stage', 'ludy_crm.pipeline', 'ludy_crm.enrichment_schedule', 'ludy_crm.enrichment_run', 'ludy_crm.import_row', 'ludy_crm.import_batch', 'ludy_crm.event_type'];
   v_social text[] := ARRAY[
     'ludy_social.account_snapshot', 'ludy_social.bio_click', 'ludy_social.bio_inquiry', 'ludy_social.bio_page',
+    'ludy_social.campaign_qr_scan_daily', 'ludy_social.campaign_qr',
     'ludy_social.landing_page_catalog_item', 'ludy_social.landing_page_submission', 'ludy_social.landing_page',
     'ludy_social.brand_voice',
     'ludy_social.calendar_feed', 'ludy_social.calendar_note', 'ludy_social.channel_policy',

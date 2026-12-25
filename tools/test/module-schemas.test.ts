@@ -79,6 +79,10 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
     modules: ['crm'],
     why: 'the public Unified Customer Self-Service Hub routes (/api/customer-portal/view and /api/customer-portal/logo, #12389) call ludy_crm.customer_portal_link_view and ludy_crm.customer_portal_link_logo after publicPageAllowedOrg / publicPageAllowed, mounted only when crm is installed (http.ts)',
   },
+  'apps/kernel/src/gift-card-link.ts': {
+    modules: ['crm'],
+    why: 'the public Digital Gift Card and Store Credit balance viewer route (/api/gift-card/view, #12629) calls ludy_crm.gift_card_link_view after publicPageAllowedOrg / publicPageAllowed, mounted only when crm is installed (http.ts)',
+  },
   'apps/kernel/src/auth-bot.ts': {
     modules: ['meetings'],
     why: "the meeting bot's two credentials on the HTTP edge (#6081, ADR-0052): ludy_meetings.bot_grant_exchange and ludy_meetings.bot_session_verify turn the SHA-256 of a capture grant or a session token into its session for the API login, with no member context. Both routes answer 404 unless the Meetings module is installed (runtime.installed) and the deployment's bot switch is on, so the code never runs with meetings off",
@@ -301,6 +305,10 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
   'apps/kernel/src/public-page-gate.ts': {
     modules: ['crm', 'email', 'finance', 'meetings', 'notes', 'projects', 'social'],
     why: 'orgless public-page entitlement gate (#3393, #4903, #5893, #542, #543, #545, #6752, #8344, #9082, #9409, #9725, ADR-0053): calls ludy_social.public_page_org only from social public routes (mounted only when social is installed), ludy_crm.public_page_org only from crm public routes (mounted only when crm is installed), ludy_email.public_page_org only from email signup, unsubscribe, click, and open-pixel routes (mounted only when email is installed), ludy_finance.public_page_org only from finance public document-request upload link routes behind POST /api/finance/document-request/* (mounted only when finance is installed), ludy_notes.public_page_org only from personal to-do ICS feed behind GET /cal/:file and public note share link routes behind POST /api/notes/share/* (mounted only when notes is installed), ludy_projects.public_page_org only from projects portal/intake/calendar-feed routes (mounted only when projects is installed), and ludy_meetings.public_page_org only from apps/kernel/src/minutes-link.ts behind POST /api/minutes/view (mounted only when meetings is installed)',
+  },
+  'apps/kernel/src/campaign-qr-link.ts': {
+    modules: ['social'],
+    why: 'orgless public offline-to-online campaign QR redirect route /q/:code (#12630, Wave H4): calls ludy_social.campaign_qr_resolve behind publicPageAllowed and publicPageAllowedOrg, registered only when social is installed (http.ts)',
   },
   'apps/kernel/src/landing-page-http.ts': {
     modules: ['social'],

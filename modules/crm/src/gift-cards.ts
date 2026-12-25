@@ -120,14 +120,25 @@ function mintGiftCardToken(): { token: string; tokenHash: string; path: string }
   };
 }
 
-function generateGiftCardCode(kind: GiftCardKind): string {
-  const prefix = kind === 'store_credit' ? 'SC' : 'GC';
-  const bytes = randomBytes(8);
+export function maskGiftCardCode(code: string): string {
+  const trimmed = code.trim();
+  if (trimmed.length <= 4) return '••••';
+  return `••••-${trimmed.slice(-4)}`;
+}
+
+// Always generate 12 CSPRNG base32 characters (60 bits of cryptographic entropy; 256 % 32 === 0
+// so modulo reduction has zero bias). An optional human-readable prefix may be prepended, never
+// replacing the server-generated random suffix.
+function generateGiftCardCode(kind: GiftCardKind, prefix?: string): string {
+  const defaultPrefix = kind === 'store_credit' ? 'SC' : 'GC';
+  const cleanPrefix = prefix ? normalizeGiftCardCode(prefix).replace(/[-_]+$/g, '').slice(0, 16) : defaultPrefix;
+  const tag = cleanPrefix.length >= 2 ? cleanPrefix : defaultPrefix;
+  const bytes = randomBytes(12);
   let body = '';
-  for (let i = 0; i < 8; i++) {
+  for (let i = 0; i < 12; i++) {
     body += CODE_ALPHABET[bytes[i]! % CODE_ALPHABET.length];
   }
-  return `${prefix}-${body.slice(0, 4)}-${body.slice(4)}`;
+  return `${tag}-${body.slice(0, 4)}-${body.slice(4, 8)}-${body.slice(8, 12)}`;
 }
 
 function vietnamWeekMonday(now: Date): string {
@@ -253,7 +264,7 @@ interface RawGiftCardRow {
   updated_at: Date | string;
 }
 
-function mapGiftCardRow(r: RawGiftCardRow, nowMs: number): GiftCardView {
+function mapGiftCardRow(r: RawGiftCardRow, nowMs: number, maskCode = false): GiftCardView {
   const status = r.status as GiftCardStatus;
   const balanceTrimmed = trimDecimalString(r.balance_amount);
   const expiresAtIso = r.expires_at ? iso(r.expires_at) : null;
@@ -263,7 +274,7 @@ function mapGiftCardRow(r: RawGiftCardRow, nowMs: number): GiftCardView {
   return zGiftCardView.parse({
     id: r.id,
     kind: r.kind as GiftCardKind,
-    code: r.code_norm,
+    code: maskCode ? maskGiftCardCode(r.code_norm) : r.code_norm,
     currency: r.currency,
     initialAmount: trimDecimalString(r.initial_amount),
     balanceAmount: balanceTrimmed,
@@ -319,7 +330,12 @@ function mapLedgerRow(r: {
   });
 }
 
-async function loadGiftCardView(ctx: DbReader, giftCardId: string, nowMs: number): Promise<GiftCardView | null> {
+async function loadGiftCardView(
+  ctx: DbReader,
+  giftCardId: string,
+  nowMs: number,
+  maskCode = false,
+): Promise<GiftCardView | null> {
   const res = await sql<RawGiftCardRow>`
     SELECT
       gc.id,
@@ -358,7 +374,7 @@ async function loadGiftCardView(ctx: DbReader, giftCardId: string, nowMs: number
     LIMIT 1
   `.execute(ctx.trx);
   const row = res.rows[0];
-  return row ? mapGiftCardRow(row, nowMs) : null;
+  return row ? mapGiftCardRow(row, nowMs, maskCode) : null;
 }
 
 async function loadGiftCardLedger(
@@ -692,32 +708,23 @@ export const giftCardIssue = defineCommand({
       );
     }
 
-    // Resolve unique normalized code within the org.
-    let codeNorm: string;
-    if (input.code) {
-      codeNorm = normalizeGiftCardCode(input.code);
+    // Always generate a unique code with >= 60 bits of server CSPRNG entropy (optional prefix only).
+    let codeNorm: string | null = null;
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const candidate = generateGiftCardCode(input.kind, input.code);
       const dup = await ctx.trx
         .selectFrom('ludy_crm.gift_card')
         .select('id')
         .where('org_id', '=', ctx.orgId)
-        .where('code_norm', '=', codeNorm)
+        .where('code_norm', '=', candidate)
         .executeTakeFirst();
-      if (dup) {
-        throw new DomainError('GIFT_CARD_CODE_EXISTS', 409, 'Mã thẻ quà tặng này đã tồn tại trong tổ chức');
+      if (!dup) {
+        codeNorm = candidate;
+        break;
       }
-    } else {
-      let generated = generateGiftCardCode(input.kind);
-      for (let attempt = 0; attempt < 8; attempt++) {
-        const dup = await ctx.trx
-          .selectFrom('ludy_crm.gift_card')
-          .select('id')
-          .where('org_id', '=', ctx.orgId)
-          .where('code_norm', '=', generated)
-          .executeTakeFirst();
-        if (!dup) break;
-        generated = generateGiftCardCode(input.kind);
-      }
-      codeNorm = generated;
+    }
+    if (!codeNorm) {
+      throw new DomainError('GIFT_CARD_CODE_EXISTS', 409, 'Mã thẻ quà tặng này đã tồn tại trong tổ chức');
     }
 
     const issuedAt = ctx.now;
@@ -791,13 +798,14 @@ export const giftCardIssue = defineCommand({
     }
 
     if (canonicalPartyId) {
+      const maskedCode = maskGiftCardCode(codeNorm);
       await ctx.activity(
         'kernel.party',
         canonicalPartyId,
         'crm.gift_card.issued',
         input.kind === 'store_credit'
-          ? `Đã cấp ví trả trước ${codeNorm} (${formatVndReadable(amountFixed, input.currency)})`
-          : `Đã phát hành thẻ quà tặng ${codeNorm} (${formatVndReadable(amountFixed, input.currency)})`,
+          ? `Đã cấp ví trả trước ${maskedCode} (${formatVndReadable(amountFixed, input.currency)})`
+          : `Đã phát hành thẻ quà tặng ${maskedCode} (${formatVndReadable(amountFixed, input.currency)})`,
       );
     }
 
@@ -1218,11 +1226,12 @@ export const giftCardRedeem = defineCommand({
     }
 
     if (targetPartyId) {
+      const maskedCode = maskGiftCardCode(card.code_norm);
       await ctx.activity(
         'kernel.party',
         targetPartyId,
         'crm.gift_card.redeemed',
-        `Đã sử dụng ${formatVndReadable(applied.toFixed(4), card.currency)} từ mã ${card.code_norm} (còn ${formatVndReadable(nextBalance.toFixed(4), card.currency)})`,
+        `Đã sử dụng ${formatVndReadable(applied.toFixed(4), card.currency)} từ mã ${maskedCode} (còn ${formatVndReadable(nextBalance.toFixed(4), card.currency)})`,
       );
     }
 
@@ -1289,7 +1298,7 @@ export const giftCardRestore = defineCommand({
         const todayRes = await sql<{ today: string }>`
           SELECT (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date::text AS today
         `.execute(ctx.trx);
-        const todayVn = todayRes.rows[0]?.today ?? ctx.now.toISOString().slice(0, 10);
+        const todayVn = todayRes.rows[0]?.today ?? vietnamDate(ctx.now);
         const validUntilStr =
           q.valid_until instanceof Date ? q.valid_until.toISOString().slice(0, 10) : q.valid_until ? String(q.valid_until).slice(0, 10) : null;
         const hasOpenOrder = await ctx.trx
@@ -1960,7 +1969,7 @@ export const giftCardSendExpiryReminder = defineCommand({
       'kernel.party',
       party.canonicalId,
       'crm.gift_card.expiry_reminded',
-      `Đã gửi nhắc sử dụng thẻ ${card.code_norm} (số dư còn ${formatVndReadable(balanceTrimmed, card.currency)})`,
+      `Đã gửi nhắc sử dụng thẻ ${maskGiftCardCode(card.code_norm)} (số dư còn ${formatVndReadable(balanceTrimmed, card.currency)})`,
     );
 
     ctx.audit({
@@ -2005,6 +2014,7 @@ export const giftCardList = defineQuery({
     const nowMs = now.getTime();
     const expiringCutoff = new Date(nowMs + GIFT_CARD_EXPIRING_SOON_DAYS * DAY_MS);
 
+    const maskCode = ctx.role === 'viewer';
     const kindClause = input.kind ? sql`AND gc.kind = ${input.kind}` : sql``;
     const partyClause =
       canonicalPartyId !== null
@@ -2013,7 +2023,9 @@ export const giftCardList = defineQuery({
     const searchTerm = input.search?.trim();
     const searchPattern = searchTerm ? `%${searchTerm.replace(/[\\%_]/g, '\\$&')}%` : null;
     const searchClause = searchPattern
-      ? sql`AND (gc.code_norm ILIKE ${searchPattern} ESCAPE '\' OR pk.name ILIKE ${searchPattern} ESCAPE '\' OR gc.recipient_label ILIKE ${searchPattern} ESCAPE '\')`
+      ? maskCode
+        ? sql`AND (pk.name ILIKE ${searchPattern} ESCAPE '\' OR gc.recipient_label ILIKE ${searchPattern} ESCAPE '\')`
+        : sql`AND (gc.code_norm ILIKE ${searchPattern} ESCAPE '\' OR pk.name ILIKE ${searchPattern} ESCAPE '\' OR gc.recipient_label ILIKE ${searchPattern} ESCAPE '\')`
       : sql``;
 
     const filterClause =
@@ -2114,7 +2126,7 @@ export const giftCardList = defineQuery({
 
     const stats = statsRes.rows[0];
     return zGiftCardListResult.parse({
-      cards: rowsRes.rows.map((r) => mapGiftCardRow(r, nowMs)),
+      cards: rowsRes.rows.map((r) => mapGiftCardRow(r, nowMs, maskCode)),
       activeCount: Number.parseInt(stats?.active_count ?? '0', 10),
       expiringSoonCount: Number.parseInt(stats?.expiring_soon_count ?? '0', 10),
       totalActiveBalanceVnd: trimDecimalString(stats?.total_active_vnd ?? '0'),
@@ -2128,7 +2140,7 @@ export const giftCardGet = defineQuery({
   access: ALL,
   handler: async (ctx, input): Promise<GiftCardDetail> => {
     const nowMs = Date.now();
-    const card = await loadGiftCardView(ctx, input.giftCardId, nowMs);
+    const card = await loadGiftCardView(ctx, input.giftCardId, nowMs, ctx.role === 'viewer');
     if (!card) {
       throw new DomainError('GIFT_CARD_NOT_FOUND', 404, 'Không tìm thấy thẻ quà tặng');
     }
@@ -2210,7 +2222,8 @@ export const giftCardPartySummary = defineQuery({
       LIMIT 50
     `.execute(ctx.trx);
 
-    const cards = res.rows.map((r) => mapGiftCardRow(r, nowMs));
+    const maskCode = ctx.role === 'viewer';
+    const cards = res.rows.map((r) => mapGiftCardRow(r, nowMs, maskCode));
     let activeCount = 0;
     let totalVnd = money('0');
     for (const c of cards) {

@@ -224,7 +224,9 @@ const isStockUnitMismatch = (line: Pick<LineDraft, 'stockItemId' | 'stockUnit' |
   normalizeUnit(line.unit) !== '' &&
   normalizeUnit(line.unit) !== normalizeUnit(line.stockUnit);
 
-function fromQuote(quote: Quote): LineDraft[] {
+// `pricedIn` is the currency the saved prices are in. A saved line no longer says where its price came from, so a currency
+// switch clears it rather than keep the figures under another currency (#12659).
+function fromQuote(quote: Quote, pricedIn: string | null = quote.currency ?? null): LineDraft[] {
   return quote.lines.map((l) => ({
     key: nextKey++,
     kind: l.kind,
@@ -238,6 +240,7 @@ function fromQuote(quote: Quote): LineDraft[] {
     stockUnit: l.stockItemId && l.unit?.trim() ? l.unit : null,
     baseUnitPrice: null,
     basePriceCurrency: null,
+    autoPriceCurrency: l.unitPrice === null ? null : (pricedIn?.trim().toUpperCase() ?? null),
     priceOrigin: 'manual',
     lastResolvedQty: l.quantity ?? '1',
     optional: l.optional ?? false,
@@ -409,6 +412,8 @@ export function QuoteSuggestions({
         floorUnitPrice: l.floorUnitPrice ?? null,
         baseUnitPrice: null,
         basePriceCurrency: null,
+        // The suggested price is in the currency it was asked for, so a currency switch must clear it (#12659).
+        autoPriceCurrency: l.unitPrice === null ? null : currency.trim().toUpperCase(),
         priceOrigin: 'manual',
         lastResolvedQty: l.quantity,
         optional: false,
@@ -605,7 +610,7 @@ export function QuoteEditor({
   const [validUntil, setValidUntil] = useState(quote.validUntil);
   const [notes, setNotes] = useState(quote.notes ?? '');
   const [terms, setTerms] = useState(quote.terms ?? '');
-  const [lines, setLines] = useState<LineDraft[]>(() => fromQuote(quote));
+  const [lines, setLines] = useState<LineDraft[]>(() => fromQuote(quote, initialCurrency));
   const [invalid, setInvalid] = useState<number | null>(null);
   const [presetsOpen, setPresetsOpen] = useState(false);
   const [promoCodeInput, setPromoCodeInput] = useState('');
@@ -857,7 +862,7 @@ export function QuoteEditor({
   // Picking a description the customer was quoted before offers that price, unit and rate; a person edits them.
   const describe = (line: LineDraft, description: string) => {
     const hint = hints.find((h) => h.description.toLowerCase() === description.trim().toLowerCase());
-    patch(line.key, hint && !line.unitPrice ? { description, unit: line.unit || (hint.unit ?? ''), unitPrice: hint.unitPrice, vatRate: hint.vatRate } : { description });
+    patch(line.key, hint && !line.unitPrice ? { description, unit: line.unit || (hint.unit ?? ''), unitPrice: hint.unitPrice, vatRate: hint.vatRate, autoPriceCurrency: quoteCurrency.trim().toUpperCase() } : { description });
   };
 
   // The totals as the server will compute them (the same rule), summing selected item lines only while typing.

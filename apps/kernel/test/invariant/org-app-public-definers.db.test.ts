@@ -77,6 +77,7 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
   // #12389 (Wave F3, graduated from Step 0 #12399): ludy_crm.customer_portal_link_view(text) and customer_portal_link_logo(text) graduated to CHECKED below.
   // #12504 (Wave G1, graduated from Step 0 #12533): ludy_social.landing_page_checkout(text,jsonb,text) and landing_page_promo_preview(text,jsonb) graduated to CHECKED below.
   // #12508 (Wave G4, graduated from Step 0 #12532): ludy_crm.feedback_link_view, feedback_link_submit, and customer_portal_feedback_submit graduated to CHECKED below.
+  // #12630 (Wave H4, graduated from Step 0 #12636): ludy_social.campaign_qr_resolve(text,boolean,boolean) graduated to CHECKED below.
   // #12628 (Wave H2, Step 0): concurrency-safe public group session registration, status lookup, and visitor cancel definers delegating org_app_on('crm') to ludy_crm.booking_event_type(text,text).
   {
     fn: 'ludy_crm.group_session_public_register(text,text,uuid,text,text,text,text,bytea)',
@@ -115,17 +116,6 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
     expires: '2027-07-31',
   },
   // #12631 (Wave H5, graduated from Step 0 #12635): ludy_crm.order_return_claim_submit and customer_portal_return_claim_submit graduated to CHECKED below.
-  {
-    fn: 'ludy_social.campaign_qr_resolve(text,boolean,boolean)',
-    app: 'social',
-    mode: 'direct',
-    entitlement: 'public_page_gate',
-    callerFile: 'campaign-qr-link.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#12630 (Wave H4 offline-to-online campaign QR resolver, Step 0 pre-registration; Step 1 graduates to CHECKED)',
-    expires: '2027-07-31',
-  },
   // #12629 (Wave H3, graduated from Step 0 #12638): ludy_crm.gift_card_link_view graduated to CHECKED below.
 ];
 // Meeting bot RTMS wiring (#7112, design note docs/plan/meetings-bot-rtms-wiring.md): the three definers of the doorbell-to-bot-session path were registered here before the migration that creates them. Slice 3 promotes the ring (CHECKED, worker_gate) and the end (EXEMPT); the launch claim stays pending until the launch route has a caller. All are orgless
@@ -220,6 +210,7 @@ const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_social.landing_page_submit(text,jsonb)', app: 'social', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'landing-page-http.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_social.landing_page_promo_preview(text,jsonb)', app: 'social', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'landing-page-http.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_social.landing_page_checkout(text,jsonb,text)', app: 'social', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'landing-page-http.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_social.campaign_qr_resolve(text,boolean,boolean)', app: 'social', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'campaign-qr-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_social.calendar_feed_events(text)', app: 'social', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'calendar-feed.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_social.public_page_org(text,text)', app: 'social', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'public-page-gate.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_social.review_link_view(text)', app: 'social', mode: 'delegate', delegate: 'ludy_social.review_link_by_token(text,boolean)', entitlement: 'public_page_gate', callerFile: 'review-link.ts', secdef: true, appExecutable: true },

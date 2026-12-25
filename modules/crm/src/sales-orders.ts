@@ -68,6 +68,7 @@ import { computeLineTotals, Decimal, money, normalizeVatRate, sumLineTotals, typ
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { z } from 'zod';
 import { allocateOrderPaymentCode } from './order-payments.ts';
+import { maskGiftCardCode } from './gift-cards.ts';
 import { ORDER_ZNS_AUTO_TRIGGER_EVENT } from './order-zns.ts';
 import { insertPromoRedemptionRow, releasePromoRedemption, reservePromoCode, transferQuotePromoToOrder } from './promo-codes.ts';
 import { getAttestedSentQuoteLogoPdf } from './quote-pdf.ts';
@@ -1556,7 +1557,7 @@ function base(ctx: Reader) {
     .where('o.org_id', '=', ctx.orgId);
 }
 
-function summary(r: OrderRow, partyLoyalty: PartyLoyaltyCompact | null = null): SalesOrderSummary {
+function summary(r: OrderRow, partyLoyalty: PartyLoyaltyCompact | null = null, maskGiftCard = false): SalesOrderSummary {
   return {
     id: r.id,
     number: r.number,
@@ -1576,7 +1577,7 @@ function summary(r: OrderRow, partyLoyalty: PartyLoyaltyCompact | null = null): 
     promoCode: r.promo_code ?? null,
     promoDiscountAmount: money(r.promo_discount_amount ?? '0').toFixed(),
     giftCardId: r.gift_card_id ?? null,
-    giftCardCode: r.gift_card_code ?? null,
+    giftCardCode: r.gift_card_code ? (maskGiftCard ? maskGiftCardCode(r.gift_card_code) : r.gift_card_code) : null,
     giftCardAppliedAmount: money(r.gift_card_applied_amount ?? '0').toFixed(),
     lineCount: r.line_count,
     version: r.version,
@@ -1661,7 +1662,7 @@ export async function loadDeliveries(ctx: Reader, orderId: string): Promise<Sale
   }));
 }
 
-export async function loadOrder(ctx: Reader, orderId: string): Promise<SalesOrder> {
+export async function loadOrder(ctx: Reader, orderId: string, maskGiftCard = false): Promise<SalesOrder> {
   const row = await base(ctx).where('o.id', '=', orderId).executeTakeFirst();
   if (!row) throw orderNotFound();
   const [extra, loyaltyMap] = await Promise.all([
@@ -1674,7 +1675,7 @@ export async function loadOrder(ctx: Reader, orderId: string): Promise<SalesOrde
     loadOrderLoyaltyMap(ctx, [row.party_id]),
   ]);
   return {
-    ...summary(row, loyaltyMap.get(row.party_id) ?? null),
+    ...summary(row, loyaltyMap.get(row.party_id) ?? null, maskGiftCard),
     issuerEntityId: extra.issuer_entity_id,
     currency: row.currency,
     buyer: buyerOf({ buyer_name: row.buyer_name, buyer_tax_code: extra.buyer_tax_code, buyer_address: extra.buyer_address, buyer_email: extra.buyer_email }),
@@ -1692,7 +1693,7 @@ export const salesOrderGet = defineQuery({
   name: 'crm.sales_order.get',
   input: zSalesOrderRef,
   access: ALL,
-  handler: async (ctx, input): Promise<SalesOrder> => loadOrder(ctx, input.orderId),
+  handler: async (ctx, input): Promise<SalesOrder> => loadOrder(ctx, input.orderId, ctx.role === 'viewer'),
 });
 
 export const salesOrderList = defineQuery({
@@ -1710,7 +1711,8 @@ export const salesOrderList = defineQuery({
     const rows = await q.select('o.created_at').orderBy('o.created_at', 'desc').orderBy('o.id', 'desc').limit(limit + 1).execute();
     const pageRows = rows.slice(0, limit);
     const loyaltyMap = await loadOrderLoyaltyMap(ctx, pageRows.map((r) => r.party_id));
-    const items = pageRows.map((r) => summary(r, loyaltyMap.get(r.party_id) ?? null));
+    const maskGiftCard = ctx.role === 'viewer';
+    const items = pageRows.map((r) => summary(r, loyaltyMap.get(r.party_id) ?? null, maskGiftCard));
     const last = pageRows.at(-1);
     return { items, next: rows.length > limit && last ? { createdAt: iso(last.created_at), id: last.id } : null };
   },
@@ -1724,7 +1726,8 @@ export const dealSalesOrders = defineQuery({
   handler: async (ctx, input): Promise<SalesOrderSummary[]> => {
     const rows = await base(ctx).where('o.deal_id', '=', input.dealId).orderBy('o.created_at', 'desc').orderBy('o.id', 'desc').limit(100).execute();
     const loyaltyMap = await loadOrderLoyaltyMap(ctx, rows.map((r) => r.party_id));
-    return rows.map((r) => summary(r, loyaltyMap.get(r.party_id) ?? null));
+    const maskGiftCard = ctx.role === 'viewer';
+    return rows.map((r) => summary(r, loyaltyMap.get(r.party_id) ?? null, maskGiftCard));
   },
 });
 

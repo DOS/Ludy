@@ -331,7 +331,7 @@ export function crmGiftCardItems(read: EngageWakeGiftCards): LineWakeItem[] {
         party_id: c.partyId,
         kind: c.kind,
         balance,
-        currency: wakeCurrency(c.currency),
+        currency: currencyWord(c.currency),
         expires_on: c.expiresOn,
       },
     });

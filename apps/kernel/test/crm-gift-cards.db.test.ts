@@ -118,8 +118,8 @@ suite('CRM Digital Gift Cards and Prepaid Store Credit Wallets VND (#12629, Wave
 
   async function createDraftQuote(orgId: string, owner: string, partyId: string, unitPrice = '1500000') {
     const actor = asUser(owner);
-    const stages = await rt.query<PipelineStage[]>('crm.pipeline.list', {}, { actor, orgId });
-    const openStage = stages.find((s) => s.kind === 'open')!;
+    const pipelines = await rt.query<Array<{ stages: PipelineStage[] }>>('crm.pipeline.list', {}, { actor, orgId });
+    const openStage = pipelines[0]!.stages.find((s) => s.kind === 'open')!;
     const deal = await rt.execute<Deal>(
       'crm.deal.create',
       {
@@ -208,7 +208,8 @@ suite('CRM Digital Gift Cards and Prepaid Store Credit Wallets VND (#12629, Wave
       ),
     ).rejects.toMatchObject({ code: 'STORE_CREDIT_REQUIRES_PARTY', status: 422 });
 
-    // Issue a 1,000,000 VND digital gift card with custom code, then mint a one-time public link.
+    // Issue a 1,000,000 VND digital gift card with optional custom prefix (server appends 60-bit CSPRNG suffix),
+    // then mint a one-time public link.
     const issued = await rt.execute<GiftCardIssueResult>(
       'crm.gift_card.issue',
       {
@@ -223,7 +224,7 @@ suite('CRM Digital Gift Cards and Prepaid Store Credit Wallets VND (#12629, Wave
       },
       { actor, orgId },
     );
-    expect(issued.card.code).toBe('GC-TET2027');
+    expect(issued.card.code).toMatch(/^GC-TET2027-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}$/);
     expect(issued.card.initialAmount).toBe('1000000');
     expect(issued.card.balanceAmount).toBe('1000000');
     expect(issued.card.status).toBe('active');
@@ -239,19 +240,19 @@ suite('CRM Digital Gift Cards and Prepaid Store Credit Wallets VND (#12629, Wave
     );
     expect(initialLink.path).toBe(`/-/gift#${initialLink.token}`);
 
-    // Duplicate code in the same org is refused.
-    await expect(
-      rt.execute(
-        'crm.gift_card.issue',
-        { kind: 'gift_card', code: 'GC-TET2027', amount: '500000', currency: 'VND' },
-        { actor, orgId },
-      ),
-    ).rejects.toMatchObject({ code: 'GIFT_CARD_CODE_EXISTS', status: 409 });
+    // Issuing another card with the same prefix generates a distinct high-entropy code.
+    const secondSamePrefix = await rt.execute<GiftCardIssueResult>(
+      'crm.gift_card.issue',
+      { kind: 'gift_card', code: 'GC-TET2027', amount: '500000', currency: 'VND' },
+      { actor, orgId },
+    );
+    expect(secondSamePrefix.card.code).toMatch(/^GC-TET2027-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}$/);
+    expect(secondSamePrefix.card.code).not.toBe(issued.card.code);
 
-    // Partial redemption of 350,000 VND.
+    // Partial redemption of 350,000 VND (case-insensitive full code).
     const r1 = await rt.execute<GiftCardRedeemResult>(
       'crm.gift_card.redeem',
-      { code: 'gc-tet2027', amount: '350000', note: 'Dich vu goi dau' },
+      { code: issued.card.code.toLowerCase(), amount: '350000', note: 'Dich vu goi dau' },
       { actor, orgId },
     );
     expect(r1.appliedAmount).toBe('350000');
@@ -283,7 +284,7 @@ suite('CRM Digital Gift Cards and Prepaid Store Credit Wallets VND (#12629, Wave
     // Public balance viewer works with the minted token and shows append-only history without PII.
     const pub = await giftCardView(rt, { token: initialLink.token });
     expect(pub).not.toBeNull();
-    expect(pub?.code).toBe('GC-TET2027');
+    expect(pub?.code).toBe(issued.card.code);
     expect(pub?.balanceAmount).toBe('800000');
     expect(pub?.initialAmount).toBe('1000000');
     expect(pub?.recentHistory.length).toBe(3);
@@ -607,8 +608,8 @@ suite('CRM Digital Gift Cards and Prepaid Store Credit Wallets VND (#12629, Wave
 
     // 2. Public quote self-accept deselecting an optional line so total < gift_card_applied_amount clamps & restores excess,
     //    then cancelling that order restores the remaining applied balance.
-    const stages = await rt.query<PipelineStage[]>('crm.pipeline.list', {}, { actor, orgId });
-    const openStage = stages.find((s) => s.kind === 'open')!;
+    const pipelines = await rt.query<Array<{ stages: PipelineStage[] }>>('crm.pipeline.list', {}, { actor, orgId });
+    const openStage = pipelines[0]!.stages.find((s) => s.kind === 'open')!;
     const dealOpt = await rt.execute<Deal>(
       'crm.deal.create',
       { title: 'Deal Optional Lines', stageId: openStage.id, partyId, amount: '700000', currency: 'VND' },
@@ -1046,6 +1047,8 @@ suite('CRM Digital Gift Cards and Prepaid Store Credit Wallets VND (#12629, Wave
       },
       { actor, orgId },
     );
+    const lpCardCode = card.card.code;
+    expect(lpCardCode).toMatch(/^LUDYLP500K-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}$/);
 
     // Seed a published landing page with a mini-catalog item directly via admin for checkout SQL definer testing.
     const slug = `gc-shop-${randomUUID().slice(0, 8)}`;
@@ -1065,12 +1068,22 @@ suite('CRM Digital Gift Cards and Prepaid Store Credit Wallets VND (#12629, Wave
       return lp.rows[0]!.id;
     });
 
+    // Bare short prefix without the high-entropy suffix is rejected with uniform P0003 gift_card_invalid.
+    await expect(
+      admin((c) =>
+        c.query(`SELECT ludy_social.landing_page_promo_preview($1, $2::jsonb)`, [
+          slug,
+          JSON.stringify({ items: [{ itemId, quantity: 1 }], giftCardCode: 'LUDYLP500K' }),
+        ]),
+      ),
+    ).rejects.toMatchObject({ code: 'P0003', message: expect.stringMatching(/gift_card_invalid/i) });
+
     // Promo preview validates giftCardCode and returns exact giftCardAppliedAmount + amountDue.
     const preview = await rt.orgless(async (db) => {
       const { rows } = await sql<{ out: Record<string, unknown> }>`
         SELECT ludy_social.landing_page_promo_preview(
           ${slug},
-          ${JSON.stringify({ items: [{ itemId, quantity: 1 }], giftCardCode: 'ludylp500k' })}::jsonb
+          ${JSON.stringify({ items: [{ itemId, quantity: 1 }], giftCardCode: lpCardCode.toLowerCase() })}::jsonb
         ) AS out
       `.execute(db);
       return rows[0]?.out ?? null;
@@ -1078,7 +1091,7 @@ suite('CRM Digital Gift Cards and Prepaid Store Credit Wallets VND (#12629, Wave
     expect(preview).toMatchObject({
       valid: true,
       subtotal: '1200000',
-      giftCardCode: 'LUDYLP500K',
+      giftCardCode: lpCardCode,
       giftCardAppliedAmount: '500000',
       total: '1200000',
       amountDue: '700000',
@@ -1097,7 +1110,7 @@ suite('CRM Digital Gift Cards and Prepaid Store Credit Wallets VND (#12629, Wave
             email: 'minh@giftcards.test',
             consentVersion: 'v1',
             items: [{ itemId, quantity: 1 }],
-            giftCardCode: 'LUDYLP500K',
+            giftCardCode: lpCardCode,
           })}::jsonb,
           ${orderTokenHash1}
         ) AS out
@@ -1117,24 +1130,22 @@ suite('CRM Digital Gift Cards and Prepaid Store Credit Wallets VND (#12629, Wave
     // Reusing the depleted gift card on checkout returns uniform P0003 gift_card_invalid.
     const orderTokenHash2 = createHash('sha256').update(`gc-checkout-2-${randomUUID()}`).digest('hex');
     await expect(
-      rt.orgless(async (db) => {
-        await sql`
-          SELECT ludy_social.landing_page_checkout(
-            ${slug},
-            ${JSON.stringify({
-              pageId,
-              buyerName: 'Nguyen Minh',
-              phone: '0901234567',
-              email: 'minh@giftcards.test',
-              consentVersion: 'v1',
-              items: [{ itemId, quantity: 1 }],
-              giftCardCode: 'LUDYLP500K',
-            })}::jsonb,
-            ${orderTokenHash2}
-          )
-        `.execute(db);
-      }),
-    ).rejects.toThrow(/gift_card_invalid/i);
+      admin((c) =>
+        c.query(`SELECT ludy_social.landing_page_checkout($1, $2::jsonb, $3)`, [
+          slug,
+          JSON.stringify({
+            pageId,
+            buyerName: 'Nguyen Minh',
+            phone: '0901234567',
+            email: 'minh@giftcards.test',
+            consentVersion: 'v1',
+            items: [{ itemId, quantity: 1 }],
+            giftCardCode: lpCardCode,
+          }),
+          orderTokenHash2,
+        ]),
+      ),
+    ).rejects.toMatchObject({ code: 'P0003', message: expect.stringMatching(/gift_card_invalid/i) });
 
     // Issue another expiring card for Dy expiry reminder + Uy promo copy tests.
     const expCard = await rt.execute<GiftCardIssueResult>(

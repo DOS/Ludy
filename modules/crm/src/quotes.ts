@@ -60,6 +60,7 @@ import { createMailMessage } from '@ludy/kernel';
 import { computeLineTotals, money, normalizeVatRate, sumLineTotals } from '@ludy/l10n-vn';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { QUOTE_MAIL_SOURCE, QUOTE_MAIL_TEMPLATE, zQuoteMail } from './quote-mail.ts';
+import { maskGiftCardCode } from './gift-cards.ts';
 import { assertQuotePromoStillValid, claimPromoRedemption, recomputeQuotePromoAfterSave, releasePromoRedemption } from './promo-codes.ts';
 import { allocateQuotePaymentCode } from './quote-payments.ts';
 import { sentQuotePdfSha256, type QuoteParty } from './pdf/quote-document.ts';
@@ -418,7 +419,7 @@ function base(ctx: Reader): SelectQueryBuilder<QuoteBaseDb, 'q' | 'd' | 'p' | 'r
 }
 
 // Expired is derived, never stored: a sent quote whose validity date is before today in Vietnam's calendar.
-function summary(r: SummaryRow, now: Date): QuoteSummary {
+function summary(r: SummaryRow, now: Date, maskGiftCard = false): QuoteSummary {
   const validUntil = day(r.valid_until);
   return {
     id: r.id,
@@ -440,7 +441,7 @@ function summary(r: SummaryRow, now: Date): QuoteSummary {
     promoCode: r.promo_code ?? null,
     promoDiscountAmount: money(r.promo_discount_amount ?? '0').toFixed(),
     giftCardId: r.gift_card_id ?? null,
-    giftCardCode: r.gift_card_code ?? null,
+    giftCardCode: r.gift_card_code ? (maskGiftCard ? maskGiftCardCode(r.gift_card_code) : r.gift_card_code) : null,
     giftCardAppliedAmount: money(r.gift_card_applied_amount ?? '0').toFixed(),
     lineCount: r.line_count,
     sentAt: r.sent_at === null ? null : iso(r.sent_at),
@@ -522,19 +523,19 @@ async function loadLinks(ctx: Reader, quoteId: string, now: Date): Promise<Quote
   }));
 }
 
-export async function loadQuote(ctx: Reader, quoteId: string, now: Date = new Date()): Promise<Quote> {
+export async function loadQuote(ctx: Reader, quoteId: string, now: Date = new Date(), maskGiftCard = false): Promise<Quote> {
   const row = await base(ctx).where('q.id', '=', quoteId).executeTakeFirst();
   if (!row) throw notFound();
   const buyer = row.buyer_name === null ? null : { name: row.buyer_name, taxCode: row.buyer_tax_code, address: row.buyer_address, email: row.buyer_email };
   const acceptedLineNos = row.status === 'accepted' ? row.accepted_line_nos : null;
-  return { ...summary(row, now), notes: row.remarks, terms: row.terms, buyer, lines: await loadLines(ctx, quoteId, acceptedLineNos), links: await loadLinks(ctx, quoteId, now) };
+  return { ...summary(row, now, maskGiftCard), notes: row.remarks, terms: row.terms, buyer, lines: await loadLines(ctx, quoteId, acceptedLineNos), links: await loadLinks(ctx, quoteId, now) };
 }
 
 export const quoteGet = defineQuery({
   name: 'crm.quote.get',
   input: zQuoteRef,
   access: ALL,
-  handler: async (ctx, input): Promise<Quote> => loadQuote(ctx, input.quoteId),
+  handler: async (ctx, input): Promise<Quote> => loadQuote(ctx, input.quoteId, new Date(), ctx.role === 'viewer'),
 });
 
 // Locks the quote row FOR SHARE inside a writable caller transaction (e.g. sign.envelope.create) so
@@ -570,7 +571,8 @@ export const quoteList = defineQuery({
     if (input.cursor) q = q.where(sql<boolean>`(q.created_at, q.id) < (${new Date(input.cursor.createdAt)}::timestamptz, ${input.cursor.id}::uuid)`);
     const rows = await q.orderBy('q.created_at', 'desc').orderBy('q.id', 'desc').limit(limit + 1).execute();
     const now = new Date();
-    const items = rows.slice(0, limit).map((r) => summary(r, now));
+    const maskGiftCard = ctx.role === 'viewer';
+    const items = rows.slice(0, limit).map((r) => summary(r, now, maskGiftCard));
     const last = items.at(-1);
     return { items, next: rows.length > limit && last ? { createdAt: last.createdAt, id: last.id } : null };
   },
@@ -584,7 +586,8 @@ export const dealQuotes = defineQuery({
   handler: async (ctx, input): Promise<QuoteSummary[]> => {
     const rows = await base(ctx).where('q.deal_id', '=', input.dealId).orderBy('q.created_at', 'desc').orderBy('q.id', 'desc').limit(100).execute();
     const now = new Date();
-    return rows.map((r) => summary(r, now));
+    const maskGiftCard = ctx.role === 'viewer';
+    return rows.map((r) => summary(r, now, maskGiftCard));
   },
 });
 

@@ -1,5 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Helpers for one-page campaign landing pages (/p/<slug>, #12123): public URL, UTM builder, and Vietnamese slugifier.
+// Helpers for one-page campaign landing pages (/p/<slug>, #12123): public URL, UTM builder, Vietnamese slugifier, and the editor's save.
+import type {
+  LandingPageCatalogItemInput,
+  LandingPageCatalogSaveInput,
+  LandingPageCreateInput,
+  LandingPageDetail,
+  LandingPageUpdateInput,
+} from '@ludy/kernel-contract';
 import { serverOrigin } from './api-base.ts';
 
 export interface UtmParamsInput {
@@ -43,4 +50,29 @@ export function slugFromTitle(title: string): string {
     .slice(0, 60)
     .replace(/-+$/, '');
   return base.length >= 3 ? base : `${base || 'chien-dich'}-page`.slice(0, 60);
+}
+
+export interface LandingPageSaveApi {
+  create: (input: LandingPageCreateInput) => Promise<{ page: LandingPageDetail }>;
+  update: (input: LandingPageUpdateInput) => Promise<{ page: LandingPageDetail }>;
+  catalogSave: (input: LandingPageCatalogSaveInput) => Promise<{ page: LandingPageDetail }>;
+}
+
+// An existing page may be live, so its content, its order switch and its catalog go in one command: a refused catalog
+// saves nothing (#12659). A new page is a draft nobody can order from until it is published, so two steps are safe.
+export async function saveLandingPage(
+  api: LandingPageSaveApi,
+  input: {
+    pageId: string | null;
+    payload: LandingPageCreateInput;
+    // null: the catalog did not change.
+    catalogItems: LandingPageCatalogItemInput[] | null;
+    onDraftCreated: (id: string) => void;
+  },
+): Promise<{ page: LandingPageDetail }> {
+  const { pageId, payload, catalogItems, onDraftCreated } = input;
+  if (pageId) return api.update({ id: pageId, ...payload, ...(catalogItems ? { catalogItems } : {}) });
+  const created = await api.create(payload);
+  onDraftCreated(created.page.id);
+  return catalogItems ? api.catalogSave({ pageId: created.page.id, items: catalogItems }) : created;
 }

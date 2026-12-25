@@ -421,7 +421,7 @@ function createStubRuntime() {
       usage: zeroUsage,
     }),
     giftCardPromo: async () => ({
-      output: { headline: 'Tang the qua tang VND tinh te', bodyLead: 'Lua chon qua tang thiet thuc, de su dung trong dip dac biet.', cta: 'Nhan tin dat the ngay' },
+      output: { headline: 'Tang the qua tang dien tu tinh te', bodyLead: 'Lua chon qua tang thiet thuc, de su dung trong dip dac biet.', cta: 'Nhan tin dat the ngay' },
       usage: zeroUsage,
     }),
     customerPortalSuggest: async () => ({

@@ -11,7 +11,7 @@ import { Link, useParams } from '@tanstack/react-router';
 import { useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import {
-  GIFT_CARD_CODE_PATTERN,
+  GIFT_CARD_CODE_PREFIX_PATTERN,
   GIFT_CARD_LIST_FILTERS,
   GIFT_CARD_MAX_VALIDITY_DAYS,
   GIFT_CARD_NOTE_MAX,
@@ -25,6 +25,7 @@ import {
   type GiftCardPromoDraftResult,
   type GiftCardPromoOccasion,
   type GiftCardView,
+  type PartyChoice,
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -44,7 +45,7 @@ import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { AiWrittenBadge } from '../components/ai-written-badge.tsx';
-import { PartyPicker, type PartyChoice } from '../components/deal-form.tsx';
+import { PartyPicker } from '../components/deal-form.tsx';
 import { CodeText, DataTable, Empty, ErrorText, Field, LoadError, MoneyText, PageHeader, ScreenTitle, TableSkeleton } from '../components/ui.tsx';
 import { useLocaleSetting } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
@@ -150,7 +151,7 @@ export function GiftCardsPage() {
         throw new Error(t('validation.partyRequiredForCredit'));
       }
       const normalizedCode = issueCode.trim().toUpperCase();
-      if (normalizedCode !== '' && !GIFT_CARD_CODE_PATTERN.test(normalizedCode)) {
+      if (normalizedCode !== '' && !GIFT_CARD_CODE_PREFIX_PATTERN.test(normalizedCode)) {
         throw new Error(t('validation.codeInvalid'));
       }
       let expiresInDays: number | null = null;
@@ -349,8 +350,8 @@ export function GiftCardsPage() {
       <ScreenTitle name={t('title')} />
       <PageHeader
         title={t('title')}
-        hint={t('subtitle')}
-        action={
+        subtitle={t('subtitle')}
+        actions={
           <div className="flex flex-wrap items-center gap-2">
             {canEdit && (
               <Button
@@ -717,7 +718,7 @@ export function GiftCardsPage() {
                 {(c) => (
                   <Input
                     {...c}
-                    maxLength={32}
+                    maxLength={16}
                     placeholder={t('issueDialog.codePlaceholder')}
                     value={issueCode}
                     onChange={(e) => setIssueCode(e.target.value.toUpperCase())}
@@ -946,7 +947,7 @@ export function GiftCardsPage() {
           <DialogHeader>
             <DialogTitle className="flex flex-wrap items-center gap-2">
               <span>{t('remindDialog.title')}</span>
-              {remindDraft?.tainted && <AiWrittenBadge actorOrigin="ai" tainted={true} />}
+              {remindDraft?.tainted && <AiWrittenBadge actorOrigin="mcp" tainted={true} />}
             </DialogTitle>
             <DialogDescription>
               {remindCard
@@ -1021,7 +1022,7 @@ export function GiftCardsPage() {
           <DialogHeader>
             <DialogTitle className="flex flex-wrap items-center gap-2">
               <span>{t('promoDialog.title')}</span>
-              {promoDraft?.tainted && <AiWrittenBadge actorOrigin="ai" tainted={true} />}
+              {promoDraft?.tainted && <AiWrittenBadge actorOrigin="mcp" tainted={true} />}
             </DialogTitle>
             <DialogDescription>{t('promoDialog.description')}</DialogDescription>
           </DialogHeader>

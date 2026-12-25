@@ -30,7 +30,8 @@ export const zGiftCardPromoOccasion = z.enum(GIFT_CARD_PROMO_OCCASIONS);
 export const GIFT_CARD_PRESET_AMOUNTS_VND = ['500000', '1000000', '2000000'] as const;
 export const GIFT_CARD_PAGE_PATH = '/-/gift' as const;
 export const GIFT_CARD_TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
-export const GIFT_CARD_CODE_PATTERN = /^[A-Z0-9_-]{4,32}$/;
+export const GIFT_CARD_CODE_PATTERN = /^[A-Z0-9_-]{14,32}$/;
+export const GIFT_CARD_CODE_PREFIX_PATTERN = /^[A-Z0-9][A-Z0-9_-]{1,15}$/;
 export const GIFT_CARD_EXPIRING_SOON_DAYS = 14;
 export const GIFT_CARD_REMINDER_COOLDOWN_DAYS = 7;
 export const GIFT_CARD_MAX_VALIDITY_DAYS = 3650;
@@ -199,7 +200,7 @@ export const zGiftCardIssueInput = z.strictObject({
     .string()
     .trim()
     .transform((s) => s.toUpperCase())
-    .refine((s) => GIFT_CARD_CODE_PATTERN.test(s), 'code must be 4-32 uppercase letters, digits, hyphens, or underscores')
+    .refine((s) => GIFT_CARD_CODE_PREFIX_PATTERN.test(s), 'optional code prefix must be 2-16 uppercase letters, digits, hyphens, or underscores')
     .optional(),
   amount: zPositiveMoney,
   currency: zCurrency.default('VND'),

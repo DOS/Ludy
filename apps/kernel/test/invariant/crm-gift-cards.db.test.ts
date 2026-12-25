@@ -256,8 +256,8 @@ suite('Digital Gift Cards & Store Credit Wallets Security Invariants (#12629)', 
 
     // Store credit is strictly bound to its customer party on quotes.
     await rt.execute<PipelineStage[]>('crm.pipeline.setup', {}, { actor: asUser(orgA.owner), orgId: orgA.orgId });
-    const stages = await rt.query<PipelineStage[]>('crm.pipeline.list', {}, { actor: asUser(orgA.owner), orgId: orgA.orgId });
-    const openStage = stages.find((s) => s.kind === 'open')!;
+    const pipelines = await rt.query<Array<{ stages: PipelineStage[] }>>('crm.pipeline.list', {}, { actor: asUser(orgA.owner), orgId: orgA.orgId });
+    const openStage = pipelines[0]!.stages.find((s) => s.kind === 'open')!;
     const dealOther = await rt.execute<{ id: string }>(
       'crm.deal.create',
       { title: 'Other party deal', stageId: openStage.id, partyId: orgA.otherPartyId, amount: '900000', currency: 'VND' },
@@ -413,11 +413,12 @@ suite('Digital Gift Cards & Store Credit Wallets Security Invariants (#12629)', 
     );
 
     const grantId = randomUUID();
+    const oauthGrantId = randomUUID();
     await admin((c) =>
       c.query(
-        `INSERT INTO ludy_kernel.mcp_grant (org_id, id, user_id, client_id, client_name, kind, scopes)
-         VALUES ($1::uuid, $2::uuid, $3::uuid, 'c-gc', 'Dy', 'company', ARRAY['ludy.read', 'ludy.engage.write'])`,
-        [orgA.orgId, grantId, orgA.owner],
+        `INSERT INTO ludy_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind, member_id)
+         VALUES ($1::uuid, $2::uuid, $3::uuid, 'c-gc', 'Dy', 'client.example.com', ARRAY['ludy.read', 'ludy.engage.write']::text[], $4::uuid, now(), now() + interval '30 days', $3::uuid, 'company', NULL)`,
+        [orgA.orgId, grantId, orgA.owner, oauthGrantId],
       ),
     );
     const mcpActor: UserActor = {
@@ -538,5 +539,47 @@ suite('Digital Gift Cards & Store Credit Wallets Security Invariants (#12629)', 
     expect(Number(remaining.rows[0]!.a)).toBe(0);
     expect(Number(remaining.rows[0]!.b)).toBe(1);
     expect(cardB.card.id).toBeTruthy();
+
+    // Viewer role never sees full redeemable bearer codes (masked as ••••-XXXX) and cannot brute-force codes via list search.
+    const viewer = orgB.viewer;
+    const prefixed = await rt.execute<GiftCardIssueResult>(
+      'crm.gift_card.issue',
+      { kind: 'gift_card', code: 'TET2027', amount: '500000', currency: 'VND', partyId: orgB.partyId },
+      { actor: asUser(orgB.owner), orgId: orgB.orgId },
+    );
+    // Server always appends a 12-character (60-bit) CSPRNG base32 suffix even when a custom prefix is supplied.
+    expect(prefixed.card.code).toMatch(/^TET2027-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}$/);
+    const expectedMasked = `••••-${prefixed.card.code.slice(-4)}`;
+
+    const viewerGet = await rt.query<{ card: { code: string } }>(
+      'crm.gift_card.get',
+      { giftCardId: prefixed.card.id },
+      { actor: asUser(viewer), orgId: orgB.orgId },
+    );
+    expect(viewerGet.card.code).toBe(expectedMasked);
+    expect(viewerGet.card.code).not.toBe(prefixed.card.code);
+
+    const viewerList = await rt.query<{ cards: Array<{ id: string; code: string }> }>(
+      'crm.gift_card.list',
+      {},
+      { actor: asUser(viewer), orgId: orgB.orgId },
+    );
+    const listedPrefixed = viewerList.cards.find((c) => c.id === prefixed.card.id);
+    expect(listedPrefixed?.code).toBe(expectedMasked);
+
+    // Search oracle guard: searching by raw code prefix/substring as viewer returns zero cards.
+    const viewerSearchOracle = await rt.query<{ cards: Array<{ id: string }> }>(
+      'crm.gift_card.list',
+      { search: prefixed.card.code.slice(0, 12) },
+      { actor: asUser(viewer), orgId: orgB.orgId },
+    );
+    expect(viewerSearchOracle.cards).toHaveLength(0);
+
+    const viewerSummary = await rt.query<{ cards: Array<{ id: string; code: string }> }>(
+      'crm.gift_card.party_summary',
+      { partyId: orgB.partyId },
+      { actor: asUser(viewer), orgId: orgB.orgId },
+    );
+    expect(viewerSummary.cards.find((c) => c.id === prefixed.card.id)?.code).toBe(expectedMasked);
   });
 });

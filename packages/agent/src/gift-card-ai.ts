@@ -152,7 +152,7 @@ export const GIFT_CARD_PROMO_TEMPLATES: Readonly<
     },
     general: {
       headline: 'Flexible digital gift cards for every occasion',
-      bodyLead: 'Share a thoughtful digital gift card that recipients can check online and redeem smoothly across one or multiple orders.',
+      bodyLead: 'Share a thoughtful digital gift card that recipients can check online and redeem smoothly across single or multiple orders.',
       cta: 'Contact us today to issue a digital gift card in minutes.',
     },
   },
@@ -229,6 +229,7 @@ function checkPlainPiece(
   maxLen: number,
   names: readonly string[],
   locale: GiftCardAiLocale,
+  forbidInventedNames: boolean,
 ): 'EMPTY' | 'FIGURES' | 'LINK' | 'NAME' | 'TOO_LONG' | 'TAINTED' | null {
   if (text === '') return 'EMPTY';
   if (Array.from(text).length > maxLen) return 'TOO_LONG';
@@ -239,7 +240,7 @@ function checkPlainPiece(
   if (problem) return problem;
   if (hasObfuscatedContactOrLink(text, [])) return 'TAINTED';
   if (saysName(text, names)) return 'NAME';
-  if (locale === 'vi' && inventsName(text)) return 'NAME';
+  if (forbidInventedNames && locale === 'vi' && inventsName(text)) return 'NAME';
   return null;
 }
 
@@ -251,8 +252,8 @@ export function checkGiftCardExpiryWords(
   const lead = cleanLine(output?.lead);
   const closing = cleanLine(output?.closing);
   const problem =
-    checkPlainPiece(lead, GIFT_CARD_EXPIRY_LEAD_MAX, names, locale) ??
-    checkPlainPiece(closing, GIFT_CARD_EXPIRY_CLOSING_MAX, names, locale);
+    checkPlainPiece(lead, GIFT_CARD_EXPIRY_LEAD_MAX, names, locale, true) ??
+    checkPlainPiece(closing, GIFT_CARD_EXPIRY_CLOSING_MAX, names, locale, true);
   if (problem) return { kind: 'none', code: problem };
   return { kind: 'words', words: { lead, closing } };
 }
@@ -266,9 +267,9 @@ export function checkGiftCardPromoWords(
   const bodyLead = cleanLine(output?.bodyLead);
   const cta = cleanLine(output?.cta);
   const problem =
-    checkPlainPiece(headline, GIFT_CARD_PROMO_HEADLINE_MAX, names, locale) ??
-    checkPlainPiece(bodyLead, GIFT_CARD_PROMO_BODY_LEAD_MAX, names, locale) ??
-    checkPlainPiece(cta, GIFT_CARD_PROMO_CTA_MAX, names, locale);
+    checkPlainPiece(headline, GIFT_CARD_PROMO_HEADLINE_MAX, names, locale, false) ??
+    checkPlainPiece(bodyLead, GIFT_CARD_PROMO_BODY_LEAD_MAX, names, locale, false) ??
+    checkPlainPiece(cta, GIFT_CARD_PROMO_CTA_MAX, names, locale, false);
   if (problem) return { kind: 'none', code: problem };
   return { kind: 'words', words: { headline, bodyLead, cta } };
 }

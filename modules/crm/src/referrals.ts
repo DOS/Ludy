@@ -835,12 +835,19 @@ interface PairValidationFail {
 async function refereeHasPriorPurchaseInTrx(
   ctx: DbReader,
   refereeCluster: readonly string[],
-  exclude: { salesOrderId?: string | null | undefined; quoteId?: string | null | undefined; dealId?: string | null | undefined } = {},
+  exclude: {
+    salesOrderId?: string | null | undefined;
+    quoteId?: string | null | undefined;
+    dealId?: string | null | undefined;
+    // An order paid after this moment is a later purchase, not a prior one.
+    ordersPaidFrom?: Date | null | undefined;
+  } = {},
 ): Promise<boolean> {
   if (refereeCluster.length === 0) return false;
   const exOrderId = exclude.salesOrderId ?? null;
   const exQuoteId = exclude.quoteId ?? null;
   const exDealId = exclude.dealId ?? null;
+  const paidFrom = exclude.ordersPaidFrom ?? null;
   const res = await sql<{ has_prior: boolean }>`
     SELECT (
       EXISTS (
@@ -850,6 +857,7 @@ async function refereeHasPriorPurchaseInTrx(
           AND so.party_id = ANY(${[...refereeCluster]}::uuid[])
           AND so.status = 'confirmed'
           AND so.payment_status = 'paid'
+          AND (${paidFrom}::timestamptz IS NULL OR so.payment_paid_at IS NULL OR so.payment_paid_at < ${paidFrom}::timestamptz)
           AND (${exOrderId}::uuid IS NULL OR so.id <> ${exOrderId}::uuid)
           AND (${exQuoteId}::uuid IS NULL OR so.quote_id IS NULL OR so.quote_id <> ${exQuoteId}::uuid)
           AND (${exDealId}::uuid IS NULL OR so.deal_id IS NULL OR so.deal_id <> ${exDealId}::uuid)
@@ -891,7 +899,12 @@ async function refereeHasPriorPurchaseInTrx(
 
 async function validateReferralPairInTrx(
   ctx: DbReader,
-  params: { referrerPartyId: string; refereePartyId: string },
+  params: {
+    referrerPartyId: string;
+    refereePartyId: string;
+    // The order being attributed is not itself a prior purchase.
+    excludePurchase?: { salesOrderId: string; quoteId: string | null; dealId: string | null; ordersPaidFrom: Date | null } | undefined;
+  },
 ): Promise<PairValidationOk | PairValidationFail> {
   const [referrer, referee] = await Promise.all([
     resolveCanonicalParty(ctx, params.referrerPartyId),
@@ -939,7 +952,7 @@ async function validateReferralPairInTrx(
 
   if (existing) {
     if (existing.status === 'pending' && referrerCluster.includes(existing.referrer_party_id)) {
-      if (await refereeHasPriorPurchaseInTrx(ctx, refereeCluster)) {
+      if (await refereeHasPriorPurchaseInTrx(ctx, refereeCluster, params.excludePurchase)) {
         return {
           ok: false,
           rejectionCode: 'already_referred',
@@ -965,7 +978,7 @@ async function validateReferralPairInTrx(
     };
   }
 
-  if (await refereeHasPriorPurchaseInTrx(ctx, refereeCluster)) {
+  if (await refereeHasPriorPurchaseInTrx(ctx, refereeCluster, params.excludePurchase)) {
     return {
       ok: false,
       rejectionCode: 'already_referred',
@@ -1186,6 +1199,8 @@ export async function evaluateAndIssueReferralRewardInTrx(
     quoteId?: string | null | undefined;
     dealId?: string | null | undefined;
     referredByPartyId?: string | null | undefined;
+    // Set when the order was paid earlier than now: orders paid after it do not count as prior purchases.
+    paidAt?: Date | null | undefined;
     userId: string | null;
   },
 ): Promise<ReferralRewardEvaluationResult | null> {
@@ -1317,6 +1332,7 @@ export async function evaluateAndIssueReferralRewardInTrx(
       salesOrderId: params.salesOrderId,
       quoteId: params.quoteId,
       dealId: params.dealId,
+      ordersPaidFrom: params.paidAt,
     })
   ) {
     return rejectPending('already_referred');
@@ -2082,14 +2098,42 @@ export const referralAttributeParty = defineCommand({
       });
     }
 
+    // Same lock order as confirming a payment (order row, then referee): the conversion's foreign key needs this row too.
+    if (input.salesOrderId) {
+      await ctx.trx
+        .selectFrom('ludy_crm.sales_order')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.salesOrderId)
+        .forKeyShare()
+        .executeTakeFirst();
+    }
     const refereeInfo = await resolveCanonicalParty(ctx, input.refereePartyId);
     if (refereeInfo.exists) {
       await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`ludy_crm:referral:referee:${ctx.orgId}:${refereeInfo.canonicalId}`}, 0))`.execute(ctx.trx);
     }
 
+    // Read the payment state only after both locks: a payment that committed first is visible here, and a later one
+    // waits for this command and then finds the pending conversion (#12659).
+    const orderRow = input.salesOrderId
+      ? await ctx.trx
+          .selectFrom('ludy_crm.sales_order')
+          .select(['id', 'party_id', 'quote_id', 'deal_id', 'status', 'payment_status', 'payment_paid_at', 'subtotal', 'currency'])
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', input.salesOrderId)
+          .executeTakeFirst()
+      : undefined;
+    // Only the system intake of a checkout may attribute an order that is already paid: a person must not be able to
+    // name a referrer afterwards and mint a reward.
+    const paidOrder =
+      ctx.actor.type === 'system' && orderRow?.status === 'confirmed' && orderRow.payment_status === 'paid' ? orderRow : null;
+
     const pair = await validateReferralPairInTrx(ctx, {
       referrerPartyId: codeRow.party_id,
       refereePartyId: input.refereePartyId,
+      excludePurchase: paidOrder
+        ? { salesOrderId: paidOrder.id, quoteId: paidOrder.quote_id, dealId: paidOrder.deal_id, ordersPaidFrom: paidOrder.payment_paid_at }
+        : undefined,
     });
     if (!pair.ok) {
       ctx.audit({
@@ -2124,12 +2168,6 @@ export const referralAttributeParty = defineCommand({
     }
 
     if (input.salesOrderId) {
-      const orderRow = await ctx.trx
-        .selectFrom('ludy_crm.sales_order')
-        .select(['id', 'party_id'])
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', input.salesOrderId)
-        .executeTakeFirst();
       if (!orderRow) {
         throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy đơn hàng để gắn giới thiệu');
       }
@@ -2137,6 +2175,23 @@ export const referralAttributeParty = defineCommand({
         throw new DomainError('VALIDATION', 422, 'Đơn hàng phải thuộc về khách hàng được giới thiệu');
       }
     }
+
+    // The payment ran before this attribution and found no referral, so its reward is decided here.
+    const settlePaidOrder = async (): Promise<Pick<ReferralAttributePartyResult, 'status' | 'rejectionReason'>> => {
+      if (!paidOrder) return { status: 'pending', rejectionReason: null };
+      const evaluated = await evaluateAndIssueReferralRewardInTrx(ctx, {
+        sourceKind: 'sales_order',
+        salesOrderId: paidOrder.id,
+        quoteId: paidOrder.quote_id,
+        dealId: paidOrder.deal_id,
+        partyId: paidOrder.party_id,
+        amount: money(paidOrder.subtotal).toFixed(),
+        currency: paidOrder.currency,
+        paidAt: paidOrder.payment_paid_at,
+        userId: null,
+      });
+      return { status: evaluated?.status ?? 'pending', rejectionReason: evaluated?.reason ?? null };
+    };
 
     if (pair.existingSameReferrerPendingId) {
       if (input.dealId) {
@@ -2153,8 +2208,7 @@ export const referralAttributeParty = defineCommand({
         conversionId: pair.existingSameReferrerPendingId,
         referrerPartyId: pair.canonicalReferrerId,
         refereePartyId: pair.canonicalRefereeId,
-        status: 'pending',
-        rejectionReason: null,
+        ...(await settlePaidOrder()),
       });
     }
 
@@ -2217,8 +2271,7 @@ export const referralAttributeParty = defineCommand({
       conversionId,
       referrerPartyId: pair.canonicalReferrerId,
       refereePartyId: pair.canonicalRefereeId,
-      status: 'pending',
-      rejectionReason: null,
+      ...(await settlePaidOrder()),
     });
   },
 });

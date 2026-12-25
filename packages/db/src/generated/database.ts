@@ -629,6 +629,8 @@ export interface LudySocialSchema {
   'ludy_social.brand_voice': SocialBrandVoiceTable;
   'ludy_social.calendar_feed': SocialCalendarFeedTable;
   'ludy_social.calendar_note': SocialCalendarNoteTable;
+  'ludy_social.campaign_qr': SocialCampaignQrTable;
+  'ludy_social.campaign_qr_scan_daily': SocialCampaignQrScanDailyTable;
   'ludy_social.channel_option': SocialChannelOptionTable;
   'ludy_social.channel_policy': SocialChannelPolicyTable;
   'ludy_social.channel_set': SocialChannelSetTable;
@@ -1618,6 +1620,24 @@ export interface CrmEventTypeTable {
   deposit_hold_minutes: Generated<number>;
 }
 
+/** ludy_crm.gift_card_ledger */
+export interface CrmGiftCardLedgerTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  gift_card_id: ColumnType<string, string, NotGranted>;
+  entry_kind: ColumnType<string, string, NotGranted>;
+  delta_amount: ColumnType<string, string, NotGranted>;
+  balance_after: ColumnType<string, string, NotGranted>;
+  currency: ColumnType<string, string | undefined, NotGranted>;
+  quote_id: ColumnType<string | null, string | null, NotGranted>;
+  sales_order_id: ColumnType<string | null, string | null, NotGranted>;
+  party_id: ColumnType<string | null, string | null, NotGranted>;
+  note: ColumnType<string | null, string | null, NotGranted>;
+  actor_user_id: ColumnType<string | null, string | null, NotGranted>;
+  occurred_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+}
+
 /** ludy_crm.gift_card */
 export interface CrmGiftCardTable {
   org_id: string;
@@ -1647,24 +1667,6 @@ export interface CrmGiftCardTable {
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_by: string | null;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
-}
-
-/** ludy_crm.gift_card_ledger */
-export interface CrmGiftCardLedgerTable {
-  org_id: ColumnType<string, string, NotGranted>;
-  id: ColumnType<string, string | undefined, NotGranted>;
-  gift_card_id: ColumnType<string, string, NotGranted>;
-  entry_kind: ColumnType<string, string, NotGranted>;
-  delta_amount: ColumnType<string, string, NotGranted>;
-  balance_after: ColumnType<string, string, NotGranted>;
-  currency: ColumnType<string, string | undefined, NotGranted>;
-  quote_id: ColumnType<string | null, string | null, NotGranted>;
-  sales_order_id: ColumnType<string | null, string | null, NotGranted>;
-  party_id: ColumnType<string | null, string | null, NotGranted>;
-  note: ColumnType<string | null, string | null, NotGranted>;
-  actor_user_id: ColumnType<string | null, string | null, NotGranted>;
-  occurred_at: ColumnType<Date, Date | string | undefined, NotGranted>;
-  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
 }
 
 /** ludy_crm.import_batch */
@@ -11836,6 +11838,37 @@ export interface SocialCalendarNoteTable {
   created_by: ColumnType<string, string, NotGranted>;
   updated_by: string;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_social.campaign_qr_scan_daily */
+export interface SocialCampaignQrScanDailyTable {
+  org_id: ColumnType<string, NotGranted, NotGranted>;
+  id: ColumnType<string, NotGranted, NotGranted>;
+  campaign_qr_id: ColumnType<string, NotGranted, NotGranted>;
+  scan_date: ColumnType<string, NotGranted, NotGranted>;
+  scan_count: ColumnType<string, NotGranted, NotGranted>;
+  created_at: ColumnType<Date, NotGranted, NotGranted>;
+  updated_at: ColumnType<Date, NotGranted, NotGranted>;
+}
+
+/** ludy_social.campaign_qr */
+export interface SocialCampaignQrTable {
+  org_id: string;
+  id: Generated<string>;
+  code: string;
+  name: string;
+  placement: string;
+  target_kind: string;
+  target_slug: string;
+  utm_campaign: string;
+  headline: Generated<string>;
+  cta_text: Generated<string>;
+  status: Generated<string>;
+  archived_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_by: string;
+  updated_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
