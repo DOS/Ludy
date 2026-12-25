@@ -856,6 +856,21 @@ export function createMomentsSearchCache(store: KeyValue): MomentsSearchCache {
           const preservedMarkers = prevBucket
             ? prevBucket.items.filter((item) => item.source !== 'highlight')
             : [];
+          const mergedHighlights = new Map<string, CachedMomentItem>();
+          if (prevBucket) {
+            for (const prev of prevBucket.items) {
+              if (prev.source === 'highlight') {
+                mergedHighlights.set(prev.id, prev);
+              }
+            }
+          }
+          for (const item of incoming) {
+            const existingHl = mergedHighlights.get(item.id);
+            mergedHighlights.set(item.id, {
+              ...item,
+              segmentId: item.segmentId ?? existingHl?.segmentId ?? null,
+            });
+          }
           const first = incoming[0];
           nextMeetings[mId] = {
             meetingId: mId,
@@ -864,7 +879,7 @@ export function createMomentsSearchCache(store: KeyValue): MomentsSearchCache {
             updatedAt: params.savedAt,
             highlightsUpdatedAt: params.savedAt,
             notesUpdatedAt: prevBucket?.notesUpdatedAt ?? null,
-            items: [...preservedMarkers, ...incoming],
+            items: [...preservedMarkers, ...Array.from(mergedHighlights.values())],
           };
         }
 

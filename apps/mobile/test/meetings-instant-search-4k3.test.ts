@@ -1297,12 +1297,16 @@ describe('QuickKnowledgeSearchModal 4K-3 offline fallback, highlight spans, and 
     expect(reelCached[0]!.text).toContain('bảo hành 12 tháng');
     expect(reelCached[0]!.speakerOrAuthor).toBe('Anh Minh');
 
-    await activeMomentsCache.upsertReelHighlights({
+    const { kv } = createMemoryKeyValue();
+    const momentsCache = createMomentsSearchCache(kv);
+    registerMomentsSearchCache(momentsCache);
+
+    await momentsCache.upsertReelHighlights({
       serverUrl: SERVER_A,
       orgSlug: ORG_A,
       userId: USER_1,
       items: reelCached,
-      now: Date.now(),
+      savedAt: Date.now(),
     });
 
     const props: QuickKnowledgeSearchModalProps = {
@@ -1339,5 +1343,200 @@ describe('QuickKnowledgeSearchModal 4K-3 offline fallback, highlight spans, and 
     (input.props as { onChangeText: (v: string) => void }).onChangeText('bao hanh');
     tree = await renderAndSettle(props);
     expect(findByType(tree, stubs.Pressable)).toHaveLength(1);
+  });
+
+  it('resolves fractional-second transcript lines for whole-second highlight anchors', () => {
+    const fractionalSegments: MeetingTranscriptSegment[] = [
+      {
+        id: SEG_1,
+        stage: 'published',
+        startSeconds: 8.0,
+        endSeconds: 12.5,
+        speakerLabel: 'Anh Nam',
+        text: 'Dòng trước kết thúc ở 12.5 giây.',
+        corrected: false,
+        source: 'ludy',
+      },
+      {
+        id: SEG_2,
+        stage: 'published',
+        startSeconds: 12.7,
+        endSeconds: 15.0,
+        speakerLabel: 'Chị Lan',
+        text: 'Chốt giá 45 triệu đồng ngay tại mốc 12.7 giây.',
+        corrected: false,
+        source: 'ludy',
+      },
+    ];
+
+    const cached = buildCachedMomentItemsFromHighlights({
+      meetingId: MEETING_1,
+      meetingTitle: 'Họp chốt giá',
+      heldAt: '2026-12-22T09:00:00Z',
+      highlights: [
+        {
+          id: 'hl-frac-12',
+          startSeconds: 12,
+          endSeconds: 12,
+          markedBy: 'Chị Lan',
+          markedAt: '2026-12-22T09:05:00Z',
+          mine: true,
+        },
+      ],
+      segments: fractionalSegments,
+      cachedAt: 1_700_000_000_000,
+    });
+    expect(cached).toHaveLength(1);
+    expect(cached[0]!.segmentId).toBe(SEG_2);
+
+    const jump = resolveInitialSeekJumpTarget({
+      initialSegmentId: null,
+      initialSeekSeconds: 12,
+      segments: fractionalSegments,
+    });
+    expect(jump.shouldOpenTranscript).toBe(true);
+    expect(jump.segmentId).toBe(SEG_2);
+    expect(jump.targetSeconds).toBe(12);
+  });
+
+  it('merges reel highlights without dropping detail-cached highlights or segmentIds and purges cleared recorder markers on online submit', async () => {
+    const { kv } = createMemoryKeyValue();
+    const momentsCache = createMomentsSearchCache(kv);
+    registerMomentsSearchCache(momentsCache);
+    const now = Date.now();
+    await momentsCache.upsertMeetingHighlights({
+      serverUrl: SERVER_A,
+      orgSlug: ORG_A,
+      userId: USER_1,
+      savedAt: now,
+      meetingId: MEETING_1,
+      meetingTitle: 'Họp A',
+      heldAt: '2026-12-20T09:00:00Z',
+      items: [
+        {
+          id: 'hl-keep-1',
+          source: 'highlight',
+          category: 'important',
+          meetingId: MEETING_1,
+          meetingTitle: 'Họp A',
+          heldAt: '2026-12-20T09:00:00Z',
+          startSeconds: 15,
+          endSeconds: 15,
+          text: 'Mốc chi tiết 1',
+          speakerOrAuthor: 'Anh Nam',
+          segmentId: SEG_1,
+          mine: true,
+          cachedAt: now,
+        },
+        {
+          id: 'hl-overlap-2',
+          source: 'highlight',
+          category: 'important',
+          meetingId: MEETING_1,
+          meetingTitle: 'Họp A',
+          heldAt: '2026-12-20T09:00:00Z',
+          startSeconds: 85,
+          endSeconds: 85,
+          text: 'Mốc chi tiết 2',
+          speakerOrAuthor: 'Chị Lan',
+          segmentId: SEG_2,
+          mine: true,
+          cachedAt: now,
+        },
+      ],
+    });
+
+    // Partial reel update touching only hl-overlap-2 (with segmentId: null) must preserve hl-keep-1 and SEG_2.
+    const mergedSnap = await momentsCache.upsertReelHighlights({
+      serverUrl: SERVER_A,
+      orgSlug: ORG_A,
+      userId: USER_1,
+      savedAt: now + 1000,
+      items: [
+        {
+          id: 'hl-overlap-2',
+          source: 'highlight',
+          category: 'important',
+          meetingId: MEETING_1,
+          meetingTitle: 'Họp A',
+          heldAt: '2026-12-20T09:00:00Z',
+          startSeconds: 85,
+          endSeconds: 95,
+          text: 'Mốc chi tiết 2 cập nhật từ reel',
+          speakerOrAuthor: 'Chị Lan',
+          segmentId: null,
+          mine: true,
+          cachedAt: now + 1000,
+        },
+      ],
+    });
+    const bucketItems = mergedSnap?.meetings[MEETING_1]?.items ?? [];
+    expect(bucketItems.map((i) => i.id).sort()).toEqual(['hl-keep-1', 'hl-overlap-2']);
+    expect(bucketItems.find((i) => i.id === 'hl-overlap-2')?.segmentId).toBe(SEG_2);
+
+    // Seed a cached private marker for MEETING_1, then run online submit where notesGet returns empty body.
+    await momentsCache.upsertMeetingMarkers({
+      serverUrl: SERVER_A,
+      orgSlug: ORG_A,
+      userId: USER_1,
+      savedAt: now + 2000,
+      meetingId: MEETING_1,
+      meetingTitle: 'Họp A',
+      heldAt: '2026-12-20T09:00:00Z',
+      items: buildCachedMomentItemsFromNotes({
+        meetingId: MEETING_1,
+        meetingTitle: 'Họp A',
+        heldAt: '2026-12-20T09:00:00Z',
+        notesBody: '[01:05] [Rủi ro] Ghi chú cũ cần bị xóa',
+        cachedAt: now + 2000,
+      }),
+    });
+
+    actionsMock.loadDecisionRegister.mockResolvedValueOnce({
+      ok: true,
+      value: { rows: [], nextCursor: null, total: 0 },
+    });
+    actionsMock.loadOpenActionItems.mockResolvedValueOnce({
+      ok: true,
+      value: { result: { rows: [], nextCursor: null, total: 0 }, chartPositions: [] },
+    });
+    actionsMock.searchMeetingTranscripts.mockResolvedValueOnce({
+      ok: true,
+      value: { hits: [] },
+    });
+    mockListReel.mockResolvedValueOnce({ items: [] });
+    mockNotesGet.mockResolvedValueOnce({ meetingId: MEETING_1, body: '', updatedAt: null });
+
+    const props: QuickKnowledgeSearchModalProps = {
+      visible: true,
+      serverUrl: SERVER_A,
+      orgSlug: ORG_A,
+      userId: USER_1,
+      role: 'member',
+      locale: 'vi',
+      isReadOnly: false,
+      isBlocked: false,
+      meetings: [makeMeeting(MEETING_1, 'Họp A', USER_1)],
+      cachedSnapshot: null,
+      onClose: vi.fn(),
+      onOpenMeeting: vi.fn(),
+    };
+
+    let tree = await renderAndSettle(props);
+    const input = findByType(tree, stubs.TextInput)[0]!;
+    (input.props as { onChangeText: (v: string) => void }).onChangeText('ghi chu cu');
+    tree = await renderAndSettle(props);
+    expect(findByType(tree, stubs.Pressable)).toHaveLength(1);
+
+    const submit = findByType(tree, stubs.PrimaryButton)[0]!;
+    (submit.props as { onPress: () => void }).onPress();
+    await flushMicrotasks(12);
+    tree = await renderAndSettle(props);
+
+    const afterPurge = await momentsCache.load(SERVER_A, ORG_A, USER_1);
+    const remainingMarkers = (afterPurge?.meetings[MEETING_1]?.items ?? []).filter(
+      (i) => i.source === 'marker',
+    );
+    expect(remainingMarkers).toHaveLength(0);
   });
 });

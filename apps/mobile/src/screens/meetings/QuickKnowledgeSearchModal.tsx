@@ -16,6 +16,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import { isMfaRequired, isStepUpRequired } from '@ludy/client';
 import { clientFor, meetingsCache, session } from '../../runtime.ts';
 import {
   Badge,
@@ -70,6 +71,7 @@ import {
 } from './live-notes-offline-store.ts';
 import {
   formatTranscriptClock,
+  isLikelyNetworkError,
   isMeetingsModuleUnavailableError,
   MEETING_SEARCH_MAX,
   MEETING_SEARCH_MIN,
@@ -520,7 +522,7 @@ export function QuickKnowledgeSearchModal(props: QuickKnowledgeSearchModalProps)
 
     const loadReelSafe = async (): Promise<
       | { ok: true; items: OnlineReelSearchItem[] }
-      | { ok: false; skip: boolean; reason: 'auth' | 'module-disabled' | 'network' }
+      | { ok: false; skip: boolean; reason: 'auth' | 'module-disabled' | 'network' | 'error' }
     > => {
       if (typeof listReelFn !== 'function') {
         return { ok: true, items: [] };
@@ -535,6 +537,10 @@ export function QuickKnowledgeSearchModal(props: QuickKnowledgeSearchModalProps)
           : [];
         return { ok: true, items };
       } catch (err) {
+        if (isStepUpRequired(err) || isMfaRequired(err)) {
+          deps.onKernelError(err);
+          return { ok: false, skip: false, reason: 'error' };
+        }
         if (isAuthBlockingError(err)) {
           deps.onKernelError(err);
           return { ok: false, skip: false, reason: 'auth' };
@@ -546,17 +552,21 @@ export function QuickKnowledgeSearchModal(props: QuickKnowledgeSearchModalProps)
         if (code === 'NOT_FOUND' || status === 404) {
           return { ok: true, items: [] };
         }
-        return { ok: false, skip: false, reason: 'network' };
+        if (isLikelyNetworkError(err)) {
+          return { ok: false, skip: false, reason: 'network' };
+        }
+        return { ok: false, skip: false, reason: 'error' };
       }
     };
 
     const loadRecorderNotesSafe = async (): Promise<{
       notes: OnlineRecorderNoteSource[];
       anyNetworkError: boolean;
+      anyOtherError: boolean;
       revokedReason: 'auth' | 'module-disabled' | null;
     }> => {
       if (recorderCandidates.length === 0) {
-        return { notes: [], anyNetworkError: false, revokedReason: null };
+        return { notes: [], anyNetworkError: false, anyOtherError: false, revokedReason: null };
       }
       const settled = await Promise.all(
         recorderCandidates.map(async (m) => {
@@ -570,26 +580,27 @@ export function QuickKnowledgeSearchModal(props: QuickKnowledgeSearchModalProps)
       );
       const notes: OnlineRecorderNoteSource[] = [];
       let anyNetworkError = false;
+      let anyOtherError = false;
       for (const { meeting: m, outcome } of settled) {
         if (!outcome.ok) {
           if (outcome.reason === 'auth' || outcome.reason === 'module-disabled') {
-            return { notes: [], anyNetworkError: false, revokedReason: outcome.reason };
+            return { notes: [], anyNetworkError: false, anyOtherError: false, revokedReason: outcome.reason };
           }
           if (outcome.reason === 'network' || outcome.reason === 'offline') {
             anyNetworkError = true;
+          } else if (outcome.reason !== 'not-found') {
+            anyOtherError = true;
           }
           continue;
         }
-        if (outcome.value.body.trim().length > 0) {
-          notes.push({
-            meetingId: m.id,
-            meetingTitle: m.title,
-            heldAt: m.startedAt ?? m.createdAt ?? '',
-            body: outcome.value.body,
-          });
-        }
+        notes.push({
+          meetingId: m.id,
+          meetingTitle: m.title,
+          heldAt: m.startedAt ?? m.createdAt ?? '',
+          body: outcome.value.body,
+        });
       }
-      return { notes, anyNetworkError, revokedReason: null };
+      return { notes, anyNetworkError, anyOtherError, revokedReason: null };
     };
 
     try {
@@ -662,10 +673,16 @@ export function QuickKnowledgeSearchModal(props: QuickKnowledgeSearchModalProps)
         }
       }
       if (!reelOutcome.ok && !reelOutcome.skip) {
-        hitNetworkFailure = true;
+        failedSources.push(instantCopy.reelSourceName);
+        if (reelOutcome.reason === 'network') {
+          hitNetworkFailure = true;
+        }
       }
-      if (notesOutcome.anyNetworkError) {
-        hitNetworkFailure = true;
+      if (notesOutcome.anyNetworkError || notesOutcome.anyOtherError) {
+        failedSources.push(instantCopy.notesSourceName);
+        if (notesOutcome.anyNetworkError) {
+          hitNetworkFailure = true;
+        }
       }
 
       const nextOnlineHits = buildOnlineInstantHits(
@@ -719,25 +736,23 @@ export function QuickKnowledgeSearchModal(props: QuickKnowledgeSearchModalProps)
             notesBody: noteSrc.body,
             cachedAt: nowMs,
           });
-          if (cachedMarkers.length > 0) {
-            void momentsCache
-              .upsertMeetingMarkers({
-                serverUrl,
-                orgSlug,
-                userId,
-                savedAt: nowMs,
-                meetingId: noteSrc.meetingId,
-                meetingTitle: noteSrc.meetingTitle,
-                heldAt: noteSrc.heldAt,
-                items: cachedMarkers,
-                expectedEpoch: startMomentsEpoch,
-                isSessionStillActive: isStillActive,
-              })
-              .then((saved) => {
-                if (saved && isStillActive()) setMomentsSnapshot(saved);
-              })
-              .catch(() => undefined);
-          }
+          void momentsCache
+            .upsertMeetingMarkers({
+              serverUrl,
+              orgSlug,
+              userId,
+              savedAt: nowMs,
+              meetingId: noteSrc.meetingId,
+              meetingTitle: noteSrc.meetingTitle,
+              heldAt: noteSrc.heldAt,
+              items: cachedMarkers,
+              expectedEpoch: startMomentsEpoch,
+              isSessionStillActive: isStillActive,
+            })
+            .then((saved) => {
+              if (saved && isStillActive()) setMomentsSnapshot(saved);
+            })
+            .catch(() => undefined);
         }
       }
     } catch (err) {

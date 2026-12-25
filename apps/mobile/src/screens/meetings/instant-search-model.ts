@@ -18,6 +18,7 @@ import {
 import type { PersistedLiveRecordingNotes } from './live-notes-offline-store.ts';
 import {
   findActiveSegmentIndex,
+  findChapterTranscriptSegmentIndex,
   foldSearchWord,
   splitMatchedSnippetParts,
   type DecisionRegisterRow,
@@ -680,11 +681,9 @@ export function buildCachedMomentItemsFromHighlights(input: {
       matchedLines.map((l) => l.text).join(' '),
     );
     if (!captionText) continue;
-    const firstSeg = published.find(
-      (s) => s.startSeconds >= hl.startSeconds && s.startSeconds <= hl.endSeconds,
-    );
+    const firstSeg = matchedLines[0];
     const speaker = sanitizeHermesDisplayLine(
-      matchedLines[0]?.speakerLabel || hl.markedBy || '',
+      firstSeg?.speakerLabel || hl.markedBy || '',
     );
     out.push({
       id: hl.id,
@@ -1366,6 +1365,17 @@ export function resolveInitialSeekJumpTarget(input: {
   }
 
   if (validSeekSeconds !== null && input.segments.length > 0) {
+    if (Number.isInteger(validSeekSeconds)) {
+      const chapterIdx = findChapterTranscriptSegmentIndex(input.segments, validSeekSeconds);
+      const chapterSeg = chapterIdx >= 0 ? input.segments[chapterIdx] : undefined;
+      if (chapterSeg) {
+        return {
+          shouldOpenTranscript: true,
+          segmentId: chapterSeg.id,
+          targetSeconds: validSeekSeconds,
+        };
+      }
+    }
     const activeIdx = findActiveSegmentIndex(input.segments, validSeekSeconds);
     const activeSeg = activeIdx >= 0 ? input.segments[activeIdx] : undefined;
     if (activeSeg) {

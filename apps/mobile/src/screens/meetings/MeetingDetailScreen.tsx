@@ -2766,7 +2766,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       !userId ||
       !meeting ||
       !highlightsQuery.data ||
-      transcriptSegments.length === 0
+      !transcript
     ) {
       return;
     }
@@ -2818,6 +2818,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     meetingId,
     meeting,
     highlightsQuery.data,
+    transcript,
     transcriptSegments,
   ]);
 
