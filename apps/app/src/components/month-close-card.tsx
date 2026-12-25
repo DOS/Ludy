@@ -8,14 +8,21 @@ import { useState, type ReactNode } from 'react';
 import { Link } from '@tanstack/react-router';
 import { useLocale, useTranslations } from 'use-intl';
 import { isGlobalPack, type MonthCloseItem, type MonthCloseKey } from '@ludy/kernel-contract';
+import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { Stepper, type StepperStep } from '@ludy/ui/components/stepper';
 import { cn } from '@ludy/ui/lib/utils';
 import { CardSkeleton, LoadError } from './ui.tsx';
 import { useChosenEntity } from './entity-switcher.tsx';
 import { normalizeOrgCurrency, useOrgCurrency } from '../i18n/provider.tsx';
 import { orpc } from '../lib/api.ts';
+import {
+  buildMonthCloseSignoffCsv,
+  downloadCloseReadinessCsv,
+  monthCloseSignoffCsvFilename,
+} from '../lib/close-readiness-csv.ts';
 import { formatMoney } from '../lib/format.ts';
 import {
   COUNTED_ITEMS,
@@ -59,6 +66,19 @@ function ItemLink({ item, month, slug, children }: { item: MonthCloseItem; month
   }
 }
 
+function monthCloseItemLabel(
+  item: MonthCloseItem,
+  isGlobal: boolean,
+  t: ReturnType<typeof useTranslations<'financeOverview.monthClose'>>,
+): string {
+  const open = item.count > 0;
+  return open
+    ? isGlobal && (item.key === 'cash' || item.key === 'advances' || item.key === 'opening_depreciation')
+      ? t(`items.${item.key}.openGlobal`, { count: item.count })
+      : t(`items.${item.key}.open`, { count: item.count })
+    : t(`items.${item.key}.done`);
+}
+
 function Row({
   item,
   month,
@@ -77,11 +97,7 @@ function Row({
   const open = item.count > 0;
   const counted = COUNTED_ITEMS.includes(item.key);
   const bankMismatch = item.key === 'bank' ? item.bankBalanceMismatch : undefined;
-  const label = open
-    ? isGlobal && (item.key === 'cash' || item.key === 'advances' || item.key === 'opening_depreciation')
-      ? t(`items.${item.key}.openGlobal`, { count: item.count })
-      : t(`items.${item.key}.open`, { count: item.count })
-    : t(`items.${item.key}.done`);
+  const label = monthCloseItemLabel(item, isGlobal, t);
   return (
     <li className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-border py-1 first:border-t-0" data-testid={`month-close-item-${item.key}`} data-open={open || Boolean(bankMismatch) ? 'true' : 'false'}>
       <span className={cn('inline-flex min-h-11 min-w-16 items-center justify-center rounded-md px-2 text-xs font-medium', open || bankMismatch ? 'bg-warning/15 text-warning' : 'bg-success/15 text-success')}>
@@ -118,14 +134,17 @@ function useNote(input: { month: string; legalEntityId?: string }, ready: boolea
 
 export function MonthCloseCard({ slug, today = new Date() }: { slug: string; today?: Date }) {
   const t = useTranslations('financeOverview.monthClose');
+  const locale = useLocale() === 'en' ? 'en' : 'vi';
   const entity = useChosenEntity();
   const orgCurrency = useOrgCurrency();
   const [month, setMonth] = useState(() => defaultCloseMonth(today));
-  // Reset local picker state immediately when switching tenant or legal entity.
+  const [exportStatus, setExportStatus] = useState<string | null>(null);
+  // Reset local picker and export announcement immediately when switching tenant or legal entity.
   const [seenScope, setSeenScope] = useState(() => ({ slug, legalEntityId: entity.legalEntityId }));
   if (seenScope.slug !== slug || seenScope.legalEntityId !== entity.legalEntityId) {
     setSeenScope({ slug, legalEntityId: entity.legalEntityId });
     setMonth(defaultCloseMonth(today));
+    setExportStatus(null);
   }
   const org = useQuery(orpc.org.get.queryOptions());
   // Fail-closed org slug guard: never fire queries or leak a previous org's Global pack, book currency, or checklist while org is pending or mismatched.
@@ -158,6 +177,58 @@ export function MonthCloseCard({ slug, today = new Date() }: { slug: string; tod
         status: phase.status,
       }))
     : [];
+  const entityName =
+    entity.entities?.find((entry) => entry.id === entity.legalEntityId)?.name ??
+    entity.entities?.find((entry) => entry.isDefault)?.name ??
+    slug;
+  const exportButtonLabel = t('signoffCsv.button');
+  // WCAG 2.5.3: aria-label begins verbatim with the visible button label in both EN and VI.
+  const exportButtonAriaLabel = `${exportButtonLabel} (${month})`;
+  const canExportSignoff = orgMatchesSlug && Boolean(data) && items.length > 0;
+  const handleExportSignoffCsv = () => {
+    if (!orgMatchesSlug || !data || items.length === 0) return;
+    const csv = buildMonthCloseSignoffCsv({
+      month,
+      entityName,
+      bookCurrency,
+      isGlobal: isGlobalOrg,
+      items,
+      labels: {
+        headers: {
+          month: t('signoffCsv.headers.month'),
+          pack: t('signoffCsv.headers.pack'),
+          entity: t('signoffCsv.headers.entity'),
+          currency: t('signoffCsv.headers.currency'),
+          completionPct: t('signoffCsv.headers.completionPct'),
+          openItemsTotal: t('signoffCsv.headers.openItemsTotal'),
+          phase: t('signoffCsv.headers.phase'),
+          phaseStatus: t('signoffCsv.headers.phaseStatus'),
+          itemKey: t('signoffCsv.headers.itemKey'),
+          status: t('signoffCsv.headers.status'),
+          openCount: t('signoffCsv.headers.openCount'),
+          details: t('signoffCsv.headers.details'),
+        },
+        packLabel: isGlobalOrg ? t('signoffCsv.packGlobal') : t('signoffCsv.packVn'),
+        phaseLabel: (phaseId) => (phaseId === 'taxAssets' && isGlobalOrg ? t('stepper.stockAssets') : t(`stepper.${phaseId}`)),
+        phaseStatusLabel: (status) => t(`signoffCsv.phaseStatus.${status}`),
+        statusLabel: (open) => (open ? t('status.open') : t('status.done')),
+        itemDetail: (item) => {
+          const base = monthCloseItemLabel(item, isGlobalOrg, t);
+          if (item.key === 'bank' && item.bankBalanceMismatch) {
+            const mismatchText = t('items.bank.balanceMismatch', {
+              count: item.bankBalanceMismatch.count,
+              difference: formatMoney(item.bankBalanceMismatch.difference, locale, bookCurrency),
+            });
+            return `${base}. ${mismatchText}`;
+          }
+          return base;
+        },
+      },
+    });
+    const filename = monthCloseSignoffCsvFilename({ orgSlug: slug, month, isGlobal: isGlobalOrg });
+    const downloaded = downloadCloseReadinessCsv(filename, csv);
+    setExportStatus(downloaded ? t('signoffCsv.done', { filename }) : t('signoffCsv.failed'));
+  };
   return (
     <section className="mt-6" aria-labelledby="month-close-title" data-testid="month-close">
       <Card className="p-4">
@@ -175,9 +246,30 @@ export function MonthCloseCard({ slug, today = new Date() }: { slug: string; tod
             >
               {t('openHub')}
             </Link>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={!canExportSignoff}
+              aria-label={exportButtonAriaLabel}
+              className="min-h-11 gap-1.5 whitespace-normal"
+              onClick={handleExportSignoffCsv}
+              data-testid="month-close-signoff-csv-btn"
+            >
+              <ProjectIcon name="download" className="size-3.5 shrink-0" aria-hidden="true" />
+              <span>{exportButtonLabel}</span>
+            </Button>
             <label className="flex items-center gap-2 text-xs text-subtle-foreground">
               <span className="whitespace-nowrap">{t('month.label')}</span>
-              <NativeSelect className="w-40 [&_select]:min-h-11" value={month} onChange={(e) => setMonth(e.target.value)} data-testid="month-close-month">
+              <NativeSelect
+                className="w-40 [&_select]:min-h-11"
+                value={month}
+                onChange={(e) => {
+                  setMonth(e.target.value);
+                  setExportStatus(null);
+                }}
+                data-testid="month-close-month"
+              >
                 {closeMonths(today).map((m) => (
                   <NativeSelectOption key={m} value={m}>
                     {t('month.option', { month: String(Number(m.slice(5))), year: m.slice(0, 4) })}
@@ -187,6 +279,14 @@ export function MonthCloseCard({ slug, today = new Date() }: { slug: string; tod
             </label>
           </div>
         </div>
+        <p
+          role="status"
+          aria-live="polite"
+          data-testid="month-close-signoff-csv-status"
+          className={exportStatus ? 'mt-2 text-xs text-success' : 'sr-only'}
+        >
+          {exportStatus ?? ''}
+        </p>
         {orgMatchesSlug && checklist.isError && <LoadError error={checklist.error} refetch={checklist.refetch} isFetching={checklist.isFetching} />}
         {!data && (!orgMatchesSlug || !checklist.isError) && (
           <div aria-busy="true" className="mt-3">
