@@ -101,6 +101,7 @@ import { createExtractClient } from '@ludy/extract-contract';
 import { MEETING_PLATFORM_VIDEO_MAX_BYTES, type ModuleManifest } from '@ludy/kernel-contract';
 import { assertRlsEnforced, assertSystemContextAccess, createDb, createPool, singleCell, type CellResolver, type Db } from '@ludy/db';
 import {
+  SELF_HOST_BILLING_SNAPSHOT,
   TaxLookupLimiter,
   buildKernelCommands,
   createEntitlementsReader,
@@ -109,6 +110,7 @@ import {
   offTaxLookupProvider,
   setMeetingPlatformVideoImport,
   setMessageIdDomain,
+  type BillingSnapshotPort,
   type OverviewContribution,
   type PartyTaxLookupOptions,
   type TaxLookupProvider,
@@ -551,7 +553,9 @@ export function moduleDefinitions(
     kernel: () => {
       // Share one 60s ADR-0053 entitlement reader cache between homeLayoutGetQuery and homeLayoutSaveCommand.
       const homeLayoutEntitlementsReader = createEntitlementsReader((orgId) => billing.entitlements(orgId));
-      const billingSnapshot = billing.snapshot ? (orgId: string) => billing.snapshot!(orgId) : undefined;
+      const billingSnapshot = billing.snapshot
+        ? (orgId: string) => billing.snapshot!(orgId)
+        : SELF_HOST_BILLING_SNAPSHOT;
       return {
         commands: buildKernelCommands({
           orgCreateLimits: { perDay: config.ORG_CREATE_LIMIT_PER_DAY, total: config.ORG_CREATE_LIMIT_TOTAL },
@@ -569,6 +573,7 @@ export function moduleDefinitions(
           },
           billingSnapshot,
           youtubeOrgDailyBudget: config.CHANNEL_YOUTUBE_ORG_DAILY_BUDGET,
+          billingSnapshot,
         }),
         queries: kernelQueries({
           inboundDomain: config.INBOUND_DOMAIN ?? null,
@@ -580,6 +585,7 @@ export function moduleDefinitions(
             entitlementsReader: homeLayoutEntitlementsReader,
           },
           youtubeOrgDailyBudget: config.CHANNEL_YOUTUBE_ORG_DAILY_BUDGET,
+          billingSnapshot,
         }),
       };
     },
@@ -1741,7 +1747,13 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
           // is left out so the route keeps its own fallback (createCredentialBroker(config)).
           ...(resolved.broker.id !== 'none' ? { broker: resolved.broker } : {}),
           aiEnabled: resolved.ai !== null,
-          aiMeter: (actor) => memberMeter(runtime, actor, { price: { inputPerMTok: config.AI_PRICE_INPUT_PER_MTOK, outputPerMTok: config.AI_PRICE_OUTPUT_PER_MTOK } }),
+          aiMeter: (actor) =>
+            memberMeter(runtime, actor, {
+              price: { inputPerMTok: config.AI_PRICE_INPUT_PER_MTOK, outputPerMTok: config.AI_PRICE_OUTPUT_PER_MTOK },
+              billingSnapshot: resolved.billing.snapshot
+                ? (orgId) => resolved.billing.snapshot!(orgId)
+                : SELF_HOST_BILLING_SNAPSHOT,
+            }),
           ...(resolved.writer ? { socialWriter: { ...socialDrafter(resolved.writer, config.AI_VISION === 'true' ? store : null), ...(resolved.today ? { brief: resolved.today.brief.bind(resolved.today) } : {}), ...(resolved.weekly ? { weekly: resolved.weekly.weekly.bind(resolved.weekly) } : {}) } } : {}),
           ...(resolved.scheduler ? { bookingReader: resolved.scheduler } : {}),
           ...(resolved.inboxReader ? { conversationReader: resolved.inboxReader } : {}),
@@ -1972,6 +1984,18 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
             usageLimits: usageLimits(config),
             securityAlerts: alerts,
             aiPrice: { inputPerMTok: config.AI_PRICE_INPUT_PER_MTOK, outputPerMTok: config.AI_PRICE_OUTPUT_PER_MTOK, audioPerMinute: config.AI_PRICE_AUDIO_PER_MIN, defaultMonthlyBudget: config.AI_DEFAULT_MONTHLY_BUDGET ?? null },
+            billingSnapshot: resolved.billing.snapshot
+              ? (orgId) => resolved.billing.snapshot!(orgId)
+              : SELF_HOST_BILLING_SNAPSHOT,
+            ...(config.BILLING_USAGE_REPORT_URL && config.BILLING_ENTITLEMENTS_KEY_ID && config.BILLING_ENTITLEMENTS_SECRET
+              ? {
+                  billingUsageReport: {
+                    url: config.BILLING_USAGE_REPORT_URL,
+                    keyId: config.BILLING_ENTITLEMENTS_KEY_ID,
+                    secret: config.BILLING_ENTITLEMENTS_SECRET,
+                  },
+                }
+              : {}),
             ...(transcribeEnabled(config) ? { meetingsTranscribe: { provider: { baseURL: config.TRANSCRIBE_BASE_URL as string, apiKey: resolveTranscribeApiKey(config), model: config.TRANSCRIBE_MODEL as string, mode: config.TRANSCRIBE_API_MODE }, measurer: mediaMeasurerFor(config.MEDIA_URL, config.MEDIA_CALL_TIMEOUT_MS) } } : {}),
             outboxLagPauseSeconds: config.OUTBOX_LAG_PAUSE_SECONDS,
             ...(vapid ? { push: { sender: createPushSender(vapid), brand: config.BRAND_NAME } } : {}),

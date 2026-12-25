@@ -6,7 +6,7 @@ import { PgBoss, type Db as BossDb, type SendOptions } from 'pg-boss';
 import type { Database, Db } from '@ludy/db';
 import { CRM_DOSSIER_REQUESTED_EVENT, CRM_QUOTE_PUBLIC_DECLINED_EVENT, CRM_QUOTE_SELF_ACCEPTED_EVENT, HR_NOTIFYING_EVENTS, isBankFeedProviderId, MINUTES_PUBLISHED_EVENT, PAYMENT_COLLECTION_RECEIVED_EVENT, PROJECT_AUTOMATION_GOAL_FANOUT_MAX, PROJECT_AUTOMATION_WAKE_EVENT, PROPOSAL_DECIDED_EVENT, SUMMARY_READY_EVENT, TRACKER_ALERT_EVENT, vietnamToday, zConversationCampaignReplyRecordedEvent, zConversationInboundRecordedEvent, zDyBundleGenerateRequestedEvent, zEmailReplyAiClassifyRequestedEvent } from '@ludy/kernel-contract';
 import { DomainError, inboundKey, moduleOffOf, type AgentProgram, type BlobStore, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
-import { KERNEL_NOTIFYING_EVENTS, PUSH_EVENTS, MCP_ENGAGE_READS_NOTICE_SWEEP_MS, MCP_PROPOSAL_NOTICE_SWEEP_MS, PROPOSAL_NUDGE_SWEEP_MS, TODAY_MAIL_SWEEP_MS, TaxLookupLimiter, runAgentWake, sweepMcpEngageReadsNotices, sweepMcpProposalNotices, sweepProposalNudges, sweepTodayMail, type SealedChannelCredential, type UsageLimits, type ZaloBroadcastBeginResult } from '@ludy/kernel';
+import { KERNEL_NOTIFYING_EVENTS, PUSH_EVENTS, MCP_ENGAGE_READS_NOTICE_SWEEP_MS, MCP_PROPOSAL_NOTICE_SWEEP_MS, PROPOSAL_NUDGE_SWEEP_MS, TODAY_MAIL_SWEEP_MS, TaxLookupLimiter, runAgentWake, sweepMcpEngageReadsNotices, sweepMcpProposalNotices, sweepProposalNudges, sweepTodayMail, type BillingSnapshotPort, type SealedChannelCredential, type UsageLimits, type ZaloBroadcastBeginResult } from '@ludy/kernel';
 import { NOOP_AGENT_PROVISIONING_PORT, aiDocumentFailure, type AdsCampaignWriter, type AgentProvisioningPort, type ConversationWriter, type DyBundleWriter, type EmailReplyOptOutWriter, type InboxReader, type InvoiceReader } from '@ludy/agent';
 import type { CalendarAdapter, ConversationAdapter, MeetingPlatformAdapter, OAuthHubSlug, Publisher, Refresher, ShippingCarrierAdapter, ShippingCarrierId } from '@ludy/channel';
 import { isWhatsAppTemplateStubAllowed, type OrderShipmentWorkerPayload, type ShippingCarrierTestPayload } from '@ludy/mod-crm';
@@ -90,6 +90,11 @@ import { ExportSealer } from './export-seal.ts';
 import { AVAILABLE_MODULES } from './config.ts';
 import { JOB_SCHEMA, QUEUES, SOCIAL_PUBLISH_QUEUES, socialPublishQueue } from './jobs-schema.ts';
 import { systemMeter } from './ai-meter.ts';
+import {
+  BILLING_OVERAGE_SWEEP_MS,
+  sweepBillingOverageReports,
+  type BillingOverageReportConfig,
+} from './billing-overage-worker.ts';
 import { jobGroup, jobKey, systemJobKey } from './job-keys.ts';
 import { runLinkPreviewJob } from './link-preview.ts';
 import { runPushJob, type PushSender } from './web-push.ts';
@@ -1257,6 +1262,10 @@ export interface WorkerDeps {
   // defaultMonthlyBudget (AI_DEFAULT_MONTHLY_BUDGET, #2382) is the monthly AI budget an org with none of its own gets;
   // unset: none.
   aiPrice?: { inputPerMTok: string; outputPerMTok: string; audioPerMinute?: string; defaultMonthlyBudget?: string | null };
+  // Server-side Billing snapshot port for AiMeter commercial cap and overage recording (#12738 Slice 1B).
+  billingSnapshot?: BillingSnapshotPort | undefined;
+  // Optional signed HTTP overage batch reporter config (active ONLY when BILLING_USAGE_REPORT_URL is set).
+  billingUsageReport?: BillingOverageReportConfig | undefined;
   // Transcription of a meeting as the recorder's own Vy (#2578, M4b): the provider's endpoint. Unset: no job is queued or worked (the module works with it off).
   meetingsTranscribe?: { provider: MeetingsTranscribeDeps['provider']; measurer: MeetingsTranscribeDeps['measurer'] };
   // Back-pressure (#894): above this outbox lag the agent, bulk mail, archive and retention queues stop fetching
@@ -1549,7 +1558,11 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
   if (finance) console.log(`[extract] up to ${extractWorkers(deps.extract)} extract job(s) at once`);
   // The AI budget meter of the worker's own model calls (#2382): an extraction counts against its org as the system.
   const defaultAiBudget = deps.aiPrice?.defaultMonthlyBudget ?? null;
-  const aiMeter = systemMeter(deps.runtime, { price: deps.aiPrice, defaultMonthlyBudget: defaultAiBudget });
+  const aiMeter = systemMeter(deps.runtime, {
+    price: deps.aiPrice,
+    defaultMonthlyBudget: defaultAiBudget,
+    billingSnapshot: deps.billingSnapshot,
+  });
   // Run with the agent sweep: gives an org with no budget the deployment's default, and tells the owners and admins once
   // when a budget crossed its warning percentage or 100%. Documents waiting for the budget need no sweep: their own read
   // is asked again every few minutes (extractAndPropose). Each step is best effort and never stops the other.
@@ -2674,6 +2687,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       provider: deps.meetingsTranscribe.provider,
       measurer: deps.meetingsTranscribe.measurer,
       price: { inputPerMTok: deps.aiPrice?.inputPerMTok ?? '0', outputPerMTok: deps.aiPrice?.outputPerMTok ?? '0', audioPerMinute: deps.aiPrice?.audioPerMinute ?? '0' },
+      billingSnapshot: deps.billingSnapshot,
     };
     await boss.work<MeetingsTranscribeJob>(QUEUES.meetingsTranscribe, { batchSize: 1 }, async ([job]) => {
       // The audio is opened through a kernel command, which no gate refuses: an org whose Meetings is off (ADR-0053) must not have it sent to a provider.
@@ -3230,6 +3244,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         workerDb: deps.workerDb,
         writer: briefWriter,
         price: deps.aiPrice ? { inputPerMTok: deps.aiPrice.inputPerMTok, outputPerMTok: deps.aiPrice.outputPerMTok } : undefined,
+        billingSnapshot: deps.billingSnapshot,
       });
       if (done.prepared + done.failures > 0) console.log(`[meetings-brief-daily] prepared ${done.prepared}, failures ${done.failures}`);
       // The lines this sweep writes expire after 36 hours: delete the expired ones here too, a few batches a pass (#5788), so an expiry is not left to the nightly run.
@@ -5363,6 +5378,32 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
   };
   const securityTimer = setInterval(() => void securitySweep(), SECURITY_SWEEP_MS);
   void securitySweep();
+
+  // Signed idempotent AI overage batch reporter (#12738 Slice 1B): active ONLY when BILLING_USAGE_REPORT_URL is set.
+  let reportingOverage = false;
+  const billingOverageConfig = deps.billingUsageReport;
+  const billingOverageSweep = async () => {
+    if (!billingOverageConfig || reportingOverage) return;
+    reportingOverage = true;
+    try {
+      const done = await sweepBillingOverageReports({
+        workerDb: deps.workerDb,
+        runtime: deps.runtime,
+        config: billingOverageConfig,
+      });
+      if (done.eventsReported > 0) {
+        console.log(`[billing-overage] reported ${done.eventsReported} event(s) across ${done.orgsProcessed} org(s)`);
+      }
+    } catch (error) {
+      console.error('[billing-overage] sweep error', error instanceof Error ? error.name : 'unknown');
+    } finally {
+      reportingOverage = false;
+    }
+  };
+  const billingOverageTimer = billingOverageConfig
+    ? setInterval(() => void billingOverageSweep(), BILLING_OVERAGE_SWEEP_MS)
+    : null;
+  if (billingOverageTimer) void billingOverageSweep();
 
   // Missing-invoice reminders (#669): every 15 minutes, the orgs whose monthly reminder is due.
   let remindingInvoices = false;
@@ -7991,6 +8032,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     if (nativePushTimer) clearInterval(nativePushTimer);
     clearInterval(mcpEngageReadsNoticeTimer);
     clearInterval(securityTimer);
+    if (billingOverageTimer) clearInterval(billingOverageTimer);
     if (closingTimer) clearInterval(closingTimer);
     if (documentRequestReminderTimer) clearInterval(documentRequestReminderTimer);
     if (reportTimer) clearInterval(reportTimer);

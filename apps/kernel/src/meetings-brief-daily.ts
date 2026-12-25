@@ -14,6 +14,7 @@ import type { Db } from '@ludy/db';
 import { MEMBER_VY_RUN_ERROR_CODES, type MemberVyRunErrorCode } from '@ludy/kernel';
 import { MORNING_BRIEFING_CAPS, briefLines, type BriefFacts, type DailyBriefFacts, type DailyBriefItem } from '@ludy/kernel-contract';
 import { DomainError, memberVyRuntime, type Runtime, type SystemActor } from '@ludy/kernel-runtime';
+import type { BillingSnapshotPort } from '@ludy/kernel';
 import { memberVyRunMeter, type AiPrice } from './ai-meter.ts';
 
 export const MEETINGS_BRIEF_DAILY_CRON = '*/5 * * * *';
@@ -48,6 +49,7 @@ export interface BriefDailySweepDeps {
   workerDb: Db;
   writer?: MeetingsBriefWriter | null | undefined;
   price?: AiPrice | undefined;
+  billingSnapshot?: BillingSnapshotPort | undefined;
   perPass?: number | undefined;
   orgId?: string | undefined;
   userId?: string | undefined;
@@ -234,6 +236,7 @@ export async function runMeetingsBriefDailyForMember(
         orgId: row.org_id,
         agentId: started.agentId,
         price: deps.price,
+        billingSnapshot: deps.billingSnapshot,
       }),
     };
 

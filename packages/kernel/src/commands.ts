@@ -99,14 +99,14 @@ import { homeLayoutCommands, type HomeLayoutAppsOptions } from './home-layout.ts
 import { memberNavPrefsCommands } from './member-nav-prefs.ts';
 import { legalEntityCommands } from './legal-entities.ts';
 import { numberingCommands } from './numbering.ts';
-import { cancelMemberVyRuns, memberVyCommands } from './member-vy.ts';
+import { buildMemberVyCommands, cancelMemberVyRuns } from './member-vy.ts';
 import { roleCommands } from './roles.ts';
 import { calendarCommands } from './calendar.ts';
 import { dropMemberCalendarConnections } from './calendar-connections.ts';
 import { meetingPlatformCommands } from './meeting-platform.ts';
 import { proposalReminderCommands } from './proposal-reminders.ts';
 import { PROPOSAL_PREPARERS, REQUESTABLE, preparedCoAuthors, preparedEntity, resubmitProposal, zPreparedProposal } from './proposal-resubmit.ts';
-import { aiBudgetCommands } from './ai-budget.ts';
+import { buildAiBudgetCommands, type BillingSnapshotPort } from './ai-budget.ts';
 import { DEFAULT_UPLOAD_BYTES_PER_DAY, admitUpload, admitUploadCommand, assertUploadCapNotReached, usageCommands } from './usage-limits.ts';
 import { userStatusCommands } from './user-status.ts';
 import { subjectKeyCommands } from './subject-key-reseal.ts';
@@ -1467,7 +1467,6 @@ const otherKernelCommands = [
   ...legalEntityCommands,
   ...numberingCommands,
   ...roleCommands,
-  ...memberVyCommands,
   ...calendarCommands,
   ...meetingPlatformCommands,
   setAddress,
@@ -1483,7 +1482,6 @@ const otherKernelCommands = [
   ...taxCalendarCommands,
   ...auditLogCommands,
   ...usageCommands,
-  ...aiBudgetCommands,
   ...userStatusCommands,
   ...personalDataCommands,
   ...subjectKeyCommands,
@@ -1521,6 +1519,8 @@ export function buildKernelCommands(
     billingSnapshot?: SeatCeilingSnapshotReader | undefined;
     // Per-org daily Google/YouTube Data API quota cap across all of an org's YouTube channels (#3149).
     youtubeOrgDailyBudget?: number | undefined;
+    // Server-side Billing snapshot port for commercial AI budget caps and overage recording (#12738 Slice 1B).
+    billingSnapshot?: BillingSnapshotPort | undefined;
   } = {},
 ): CommandDef<any, any>[] {
   return [
@@ -1535,6 +1535,8 @@ export function buildKernelCommands(
       : createInvite,
     options.billingSnapshot ? inviteAcceptCommand({ billingSnapshot: options.billingSnapshot }) : acceptInvite,
     ...otherKernelCommands,
+    ...buildMemberVyCommands({ billingSnapshot: options.billingSnapshot }),
+    ...buildAiBudgetCommands({ billingSnapshot: options.billingSnapshot }),
   ...zaloShareInfoCommands,
     ...(options.youtubeOrgDailyBudget !== undefined ? buildConversationCommands({ youtubeOrgDailyBudget: options.youtubeOrgDailyBudget }) : conversationCommands),
     ...taxLookupCommands,
