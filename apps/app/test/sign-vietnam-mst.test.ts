@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Unit and SSR tests for eSign Wave 45C (#12611): Signer Contact Book Frequent Picks,
 // 1-click Vietnamese/English role presets, and Vietnam 10/13-digit MST validation/formatting.
+import { enterpriseCheckDigit } from '@ludy/l10n-vn';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -64,42 +65,49 @@ function renderWithIntl(node: ReactNode, locale: 'vi' | 'en' = 'vi'): string {
   );
 }
 
+const SYNTHETIC_PREFIX = '990000001';
+const VALID_ENTERPRISE_MST = `${SYNTHETIC_PREFIX}${enterpriseCheckDigit(SYNTHETIC_PREFIX)}`;
+const VALID_BRANCH_MST = `${VALID_ENTERPRISE_MST}-001`;
+const VALID_BRANCH_RAW = `${VALID_ENTERPRISE_MST}001`;
+
 describe('eSign Wave 45C: Vietnam MST formatting and validation (#12611)', () => {
   it('auto-formats 10-digit enterprise, 12-digit individual, and 13-digit branch MST inputs cleanly', () => {
     expect(formatVietnamMst('')).toBe('');
     expect(formatVietnamMst(null)).toBe('');
-    expect(formatVietnamMst('0123456787')).toBe('0123456787');
-    expect(formatVietnamMst('0123 456 787')).toBe('0123456787');
+    expect(formatVietnamMst(VALID_ENTERPRISE_MST)).toBe(VALID_ENTERPRISE_MST);
+    expect(formatVietnamMst(`${VALID_ENTERPRISE_MST.slice(0, 4)} ${VALID_ENTERPRISE_MST.slice(4, 7)} ${VALID_ENTERPRISE_MST.slice(7)}`)).toBe(
+      VALID_ENTERPRISE_MST,
+    );
     expect(formatVietnamMst('012345678901')).toBe('012345678901');
-    expect(formatVietnamMst('0123456787001')).toBe('0123456787-001');
-    expect(formatVietnamMst('0123456787-001')).toBe('0123456787-001');
-    expect(formatVietnamMst('0123456787\u2014002')).toBe('0123456787-002');
+    expect(formatVietnamMst(VALID_BRANCH_RAW)).toBe(VALID_BRANCH_MST);
+    expect(formatVietnamMst(VALID_BRANCH_MST)).toBe(VALID_BRANCH_MST);
+    expect(formatVietnamMst(`${VALID_ENTERPRISE_MST}\u2014002`)).toBe(`${VALID_ENTERPRISE_MST}-002`);
     // Overlong input is not silently truncated so validation rejects it as invalid_length.
-    expect(formatVietnamMst('0123456787001999')).toBe('0123456787-001999');
+    expect(formatVietnamMst(`${VALID_BRANCH_RAW}999`)).toBe(`${VALID_BRANCH_MST}999`);
   });
 
   it('validates 10-digit, 12-digit individual, and 13-digit Vietnam MSTs with mod-11 check digit', () => {
-    expect(validateVietnamMst('0123456787')).toEqual({
+    expect(validateVietnamMst(VALID_ENTERPRISE_MST)).toEqual({
       valid: true,
-      normalized: '0123456787',
-      digits: '0123456787',
+      normalized: VALID_ENTERPRISE_MST,
+      digits: VALID_ENTERPRISE_MST,
       kind: 'enterprise',
       checksumValid: true,
       errorCode: null,
     });
 
-    expect(validateVietnamMst('0123456787001')).toEqual({
+    expect(validateVietnamMst(VALID_BRANCH_RAW)).toEqual({
       valid: true,
-      normalized: '0123456787-001',
-      digits: '0123456787001',
+      normalized: VALID_BRANCH_MST,
+      digits: VALID_BRANCH_RAW,
       kind: 'branch',
       checksumValid: true,
       errorCode: null,
     });
 
-    expect(validateVietnamMst('0123456787-001')).toMatchObject({
+    expect(validateVietnamMst(VALID_BRANCH_MST)).toMatchObject({
       valid: true,
-      normalized: '0123456787-001',
+      normalized: VALID_BRANCH_MST,
       kind: 'branch',
       checksumValid: true,
     });
@@ -114,7 +122,7 @@ describe('eSign Wave 45C: Vietnam MST formatting and validation (#12611)', () =>
       errorCode: 'individual_not_allowed',
     });
 
-    // Bad mod-11 check digit (0123456789 expects check digit 7): non-blocking warning (checksumValid: false)
+    // Bad mod-11 check digit (0123456789 fails checksum): non-blocking warning (checksumValid: false)
     expect(validateVietnamMst('0123456789')).toMatchObject({
       valid: true,
       normalized: '0123456789',
@@ -151,52 +159,54 @@ describe('eSign Wave 45C: Vietnam MST formatting and validation (#12611)', () =>
       errorCode: 'invalid_length',
     });
 
-    expect(validateVietnamMst('01234567870019')).toMatchObject({
+    expect(validateVietnamMst(`${VALID_BRANCH_RAW}9`)).toMatchObject({
       valid: false,
       errorCode: 'invalid_length',
     });
 
-    expect(validateVietnamMst('0123456787-000')).toMatchObject({
+    expect(validateVietnamMst(`${VALID_ENTERPRISE_MST}-000`)).toMatchObject({
       valid: false,
       errorCode: 'invalid_branch_suffix',
-      normalized: '0123456787-000',
+      normalized: `${VALID_ENTERPRISE_MST}-000`,
     });
   });
 
   it('appends validated MST to role labels without duplication and within the 100-char API limit', () => {
-    expect(appendMstToRoleLabel('Giám đốc', '0123456787')).toBe('Giám đốc (MST 0123456787)');
-    expect(appendMstToRoleLabel('', '0123456787001')).toBe('MST 0123456787-001');
-    expect(appendMstToRoleLabel('Giám đốc (MST 0123456787)', '0123456787')).toBe(
-      'Giám đốc (MST 0123456787)',
+    expect(appendMstToRoleLabel('Giám đốc', VALID_ENTERPRISE_MST)).toBe(
+      `Giám đốc (MST ${VALID_ENTERPRISE_MST})`,
+    );
+    expect(appendMstToRoleLabel('', VALID_BRANCH_RAW)).toBe(`MST ${VALID_BRANCH_MST}`);
+    expect(appendMstToRoleLabel(`Giám đốc (MST ${VALID_ENTERPRISE_MST})`, VALID_ENTERPRISE_MST)).toBe(
+      `Giám đốc (MST ${VALID_ENTERPRISE_MST})`,
     );
     // Whole-token match: 10-digit enterprise MST is not treated as duplicate of 13-digit branch MST.
-    expect(appendMstToRoleLabel('Giám đốc (MST 0123456787-001)', '0123456787')).toBe(
-      'Giám đốc (MST 0123456787-001) (MST 0123456787)',
+    expect(appendMstToRoleLabel(`Giám đốc (MST ${VALID_BRANCH_MST})`, VALID_ENTERPRISE_MST)).toBe(
+      `Giám đốc (MST ${VALID_BRANCH_MST}) (MST ${VALID_ENTERPRISE_MST})`,
     );
     expect(appendMstToRoleLabel('Kế toán trưởng', '12345')).toBe('Kế toán trưởng');
     // Refuses 12-digit individual CCCD MST so personal IDs are never written to role_label
     expect(appendMstToRoleLabel('Giám đốc', '012345678901')).toBe('Giám đốc');
 
-    expect(stripMstFromRoleLabel('Giám đốc (MST 0123456787)')).toBe('Giám đốc');
-    expect(stripMstFromRoleLabel('Giám đốc (MST 0123456787-001)')).toBe('Giám đốc');
-    expect(stripMstFromRoleLabel('MST 0123456787')).toBe('');
+    expect(stripMstFromRoleLabel(`Giám đốc (MST ${VALID_ENTERPRISE_MST})`)).toBe('Giám đốc');
+    expect(stripMstFromRoleLabel(`Giám đốc (MST ${VALID_BRANCH_MST})`)).toBe('Giám đốc');
+    expect(stripMstFromRoleLabel(`MST ${VALID_ENTERPRISE_MST}`)).toBe('');
     expect(
       resolveContactPresetPrefillValue('title', {
         name: 'Nguyen Van An',
-        roleLabel: 'Giám đốc (MST 0123456787)',
+        roleLabel: `Giám đốc (MST ${VALID_ENTERPRISE_MST})`,
       }),
     ).toBe('Giám đốc');
     expect(
       resolveContactPresetPrefillValue('title', {
         name: 'Nguyen Van An',
-        roleLabel: 'MST 0123456787',
+        roleLabel: `MST ${VALID_ENTERPRISE_MST}`,
       }),
     ).toBeNull();
 
     const longTitle = 'A'.repeat(95);
-    const appended = appendMstToRoleLabel(longTitle, '0123456787-001');
+    const appended = appendMstToRoleLabel(longTitle, VALID_BRANCH_MST);
     expect(appended.length).toBeLessThanOrEqual(SIGNER_ROLE_LABEL_MAX_CHARS);
-    expect(appended.endsWith('(MST 0123456787-001)')).toBe(true);
+    expect(appended.endsWith(`(MST ${VALID_BRANCH_MST})`)).toBe(true);
   });
 
   it('provides all 4 Vietnamese and English role presets', () => {
@@ -386,18 +396,18 @@ describe('eSign Wave 45C: Frequent signers ranking and UI (#12611)', () => {
     expect(emptyHtml).not.toContain('aria-invalid="true"');
 
     const valid10Html = renderWithIntl(
-      createElement(VietnamMstField, { value: '0123456787', onChange: () => {} }),
+      createElement(VietnamMstField, { value: VALID_ENTERPRISE_MST, onChange: () => {} }),
       'vi',
     );
     expect(valid10Html).toContain('data-testid="signer-vietnam-mst-valid"');
-    expect(valid10Html).toContain('MST doanh nghiệp hợp lệ: 0123456787');
+    expect(valid10Html).toContain(`MST doanh nghiệp hợp lệ: ${VALID_ENTERPRISE_MST}`);
 
     const valid13Html = renderWithIntl(
-      createElement(VietnamMstField, { value: '0123456787-001', onChange: () => {} }),
+      createElement(VietnamMstField, { value: VALID_BRANCH_MST, onChange: () => {} }),
       'en',
     );
     expect(valid13Html).toContain('data-testid="signer-vietnam-mst-valid"');
-    expect(valid13Html).toContain('Valid 13-digit branch MST: 0123456787-001');
+    expect(valid13Html).toContain(`Valid 13-digit branch MST: ${VALID_BRANCH_MST}`);
 
     const individualCccdHtml = renderWithIntl(
       createElement(VietnamMstField, { value: '012345678901', onChange: () => {} }),
@@ -424,14 +434,14 @@ describe('eSign Wave 45C: Frequent signers ranking and UI (#12611)', () => {
     expect(invalidCharsHtml).toContain('role="alert"');
 
     const invalidBranchHtml = renderWithIntl(
-      createElement(VietnamMstField, { value: '0123456787-000', onChange: () => {} }),
+      createElement(VietnamMstField, { value: `${VALID_ENTERPRISE_MST}-000`, onChange: () => {} }),
       'en',
     );
     expect(invalidBranchHtml).toContain('data-testid="signer-vietnam-mst-error"');
     expect(invalidBranchHtml).toContain('001 and 999');
 
     const overlongHtml = renderWithIntl(
-      createElement(VietnamMstField, { value: '01234567870019', onChange: () => {} }),
+      createElement(VietnamMstField, { value: `${VALID_BRANCH_RAW}9`, onChange: () => {} }),
       'en',
     );
     expect(overlongHtml).toContain('data-testid="signer-vietnam-mst-error"');
