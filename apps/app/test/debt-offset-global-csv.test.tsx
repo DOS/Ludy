@@ -747,7 +747,9 @@ describe('DebtOffsetAdvancePanel SSR & mounted DOM (#12785)', () => {
         await flushDom();
       });
       expect(createdBlobs).toHaveLength(1);
-      const csvText = await createdBlobs[0]!.text();
+      const csvBytes = new Uint8Array(await createdBlobs[0]!.arrayBuffer());
+      expect(Array.from(csvBytes.slice(0, 3))).toEqual([0xef, 0xbb, 0xbf]);
+      const csvText = new TextDecoder('utf-8', { ignoreBOM: true }).decode(csvBytes);
       expect(csvText.startsWith(DEBT_OFFSET_CSV_UTF8_BOM)).toBe(true);
       expect(csvText).toContain('"\'=CMD|""/C calc""!A0"');
       expect(rootNode.querySelector('[data-testid="debt-offset-live-status"]')?.textContent).toContain(
