@@ -1572,6 +1572,7 @@ export interface CatalogItemSummaryForCrm {
   pageSlug: string;
   pageTitle: string;
   pageStatus: LandingPageStatus;
+  catalogEnabled: boolean;
   displayTitle: string;
   unitPrice: string;
   flashPriceAmount: string | null;
@@ -1607,6 +1608,7 @@ export const landingPageCatalogItemsSummary = defineQuery({
         'lp.slug as page_slug',
         'lp.title as page_title',
         'lp.status as page_status',
+        'lp.catalog_enabled as catalog_enabled',
         'ci.display_title',
         'ci.unit_price',
         'ci.flash_price_amount',
@@ -1636,6 +1638,7 @@ export const landingPageCatalogItemsSummary = defineQuery({
           pageSlug: r.page_slug,
           pageTitle: r.page_title,
           pageStatus: r.page_status as LandingPageStatus,
+          catalogEnabled: r.catalog_enabled,
           displayTitle: r.display_title,
           unitPrice,
           flashPriceAmount,

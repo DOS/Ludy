@@ -47,6 +47,7 @@ interface CatalogItemMeta {
   pageSlug: string;
   pageTitle: string;
   pageStatus: string;
+  catalogEnabled: boolean;
   displayTitle: string;
   unitPrice: string;
   flashPriceAmount: string | null;
@@ -371,11 +372,11 @@ export const restockWaitlistSendNotice = defineCommand({
 
     const metaMap = await fetchCatalogMetaMap(ctx, [row.catalog_item_id]);
     const meta = metaMap.get(row.catalog_item_id);
-    if (!meta || !meta.active || meta.pageStatus !== 'published' || meta.soldOut) {
+    if (!meta || !meta.active || meta.pageStatus !== 'published' || !meta.catalogEnabled || meta.soldOut) {
       throw new DomainError(
         'CATALOG_ITEM_OUT_OF_STOCK',
         409,
-        'Sản phẩm hiện chưa sẵn sàng mở bán trở lại; hãy đảm bảo trang đang xuất bản và sản phẩm còn hàng trước khi gửi thông báo',
+        'Sản phẩm hiện chưa sẵn sàng mở bán trở lại; hãy đảm bảo trang đang xuất bản, bật mini-catalog và sản phẩm còn hàng trước khi gửi thông báo',
       );
     }
 

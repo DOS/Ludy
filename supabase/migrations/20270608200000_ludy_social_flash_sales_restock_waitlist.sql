@@ -1451,13 +1451,17 @@ BEGIN
     LIMIT 1;
   END IF;
 
-  -- If the party already has an active waiting row for this item, succeed silently with the exact same response.
+  -- If the canonical contact (or any duplicate merged into it) already has an active waiting row for this item, succeed silently with the exact same response.
   IF v_party_id IS NOT NULL AND EXISTS (
-    SELECT 1 FROM ludy_crm.restock_waitlist rw
+    SELECT 1
+    FROM ludy_crm.restock_waitlist rw
+    JOIN ludy_kernel.party rp
+      ON rp.org_id = rw.org_id
+     AND rp.id = rw.party_id
     WHERE rw.org_id = v_page.org_id
       AND rw.catalog_item_id = v_cat.id
-      AND rw.party_id = v_party_id
       AND rw.status = 'waiting'
+      AND COALESCE(rp.duplicate_of, rp.id) = v_party_id
   ) THEN
     RETURN pg_catalog.jsonb_build_object('accepted', true);
   END IF;
