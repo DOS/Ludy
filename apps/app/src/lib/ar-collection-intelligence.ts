@@ -33,6 +33,8 @@ export const CHRONIC_LATE_MIN_DAYS = 30;
 export const CHRONIC_LATE_OLDEST_DAYS = 60;
 export const CRITICAL_OLDEST_DAYS = 90;
 export const CRITICAL_CHRONIC_WEIGHTED_DAYS = 45;
+export const NOTICE_LEVEL_FIRM_DAYS = 15;
+export const NOTICE_LEVEL_FINAL_DAYS = 30;
 
 const PRIORITY_TIER_RANK: Record<CollectionPriorityTier, number> = {
   critical: 0,
@@ -53,6 +55,7 @@ export interface CustomerFollowUpPriorityRow {
   overdueInvoiceCount: number;
   invoicesOver30DaysCount: number;
   totalOverdueExposure: string;
+  weightedDaysNumerator: string;
   weightedAvgDaysOverdue: string;
   oldestDaysOverdue: number;
   earliestDueDate: string;
@@ -122,7 +125,7 @@ function classifyTier(input: {
   ) {
     return 'critical';
   }
-  if (input.chronicLatePayer || input.oldestDaysOverdue >= 30) {
+  if (input.chronicLatePayer || input.oldestDaysOverdue >= NOTICE_LEVEL_FINAL_DAYS) {
     return 'high';
   }
   if (input.overdueInvoiceCount > 0) {
@@ -139,10 +142,31 @@ function recommendCadence(input: {
   chronicLatePayer: boolean;
 }): CollectionCadenceStep {
   if (input.priorityTier === 'critical') return 'escalate_call';
-  if (input.chronicLatePayer || input.oldestDaysOverdue >= 30) return 'final_3';
-  if (input.oldestDaysOverdue >= 15) return 'firm_2';
+  if (input.chronicLatePayer || input.oldestDaysOverdue >= NOTICE_LEVEL_FINAL_DAYS) return 'final_3';
+  if (input.oldestDaysOverdue >= NOTICE_LEVEL_FIRM_DAYS) return 'firm_2';
   if (input.overdueInvoiceCount > 0 || input.dueTodayInvoiceCount > 0) return 'gentle_1';
   return 'pre_due_3d';
+}
+
+export function customerPriorityKey(item: { partyId: string; partyName: string }): string {
+  return item.partyId || item.partyName;
+}
+
+/**
+ * Filters a pre-scored Customer Follow-Up Priority Queue to only customers who have at least one
+ * invoice matching the active search/band filters, preserving each customer's full risk profile
+ * (priority tier, chronic flag, total overdue exposure, weighted days, and cadence step).
+ */
+export function filterCustomerFollowUpQueue(
+  allScoredRows: readonly CustomerFollowUpPriorityRow[],
+  matchingInvoices: readonly Pick<ReceivableReviewInvoiceRow, 'partyId' | 'partyName'>[],
+): CustomerFollowUpPriorityRow[] {
+  if (allScoredRows.length === 0 || matchingInvoices.length === 0) return [];
+  const matchingKeys = new Set<string>();
+  for (const invoice of matchingInvoices) {
+    matchingKeys.add(customerPriorityKey(invoice));
+  }
+  return allScoredRows.filter((row) => matchingKeys.has(customerPriorityKey(row)));
 }
 
 function comparePriorityRows(a: CustomerFollowUpPriorityRow, b: CustomerFollowUpPriorityRow): number {
@@ -192,7 +216,7 @@ export function buildCustomerFollowUpQueue(
     const amount = parsePositiveDecimal(invoice.amountDue);
     if (!amount) continue;
     const days = Number.isFinite(invoice.daysOverdue) ? Math.trunc(invoice.daysOverdue) : 0;
-    const key = invoice.partyId || invoice.partyName;
+    const key = customerPriorityKey(invoice);
     let acc = byParty.get(key);
     if (!acc) {
       acc = {
@@ -228,16 +252,18 @@ export function buildCustomerFollowUpQueue(
 
   const rows: CustomerFollowUpPriorityRow[] = [];
   for (const acc of byParty.values()) {
-    const weightedAvg = acc.totalOverdueExposure.greaterThan(0)
-      ? acc.weightedDaysNumerator.dividedBy(acc.totalOverdueExposure).toDecimalPlaces(1, Decimal.ROUND_HALF_UP)
+    // Classify tier on unrounded Decimal weighted average so values like 44.95d stay below the 45d threshold.
+    const rawWeightedAvg = acc.totalOverdueExposure.greaterThan(0)
+      ? acc.weightedDaysNumerator.dividedBy(acc.totalOverdueExposure)
       : new Decimal(0);
+    const displayWeightedAvg = rawWeightedAvg.toDecimalPlaces(1, Decimal.ROUND_HALF_UP);
     const chronicLatePayer =
       acc.invoicesOver30DaysCount >= CHRONIC_LATE_MIN_INVOICES || acc.oldestDaysOverdue >= CHRONIC_LATE_OLDEST_DAYS;
     const priorityTier = classifyTier({
       overdueInvoiceCount: acc.overdueInvoiceCount,
       oldestDaysOverdue: acc.oldestDaysOverdue,
       chronicLatePayer,
-      weightedAvgDaysOverdue: weightedAvg,
+      weightedAvgDaysOverdue: rawWeightedAvg,
     });
     const cadenceStep = recommendCadence({
       priorityTier,
@@ -254,7 +280,8 @@ export function buildCustomerFollowUpQueue(
       overdueInvoiceCount: acc.overdueInvoiceCount,
       invoicesOver30DaysCount: acc.invoicesOver30DaysCount,
       totalOverdueExposure: canonicalDecimal(acc.totalOverdueExposure),
-      weightedAvgDaysOverdue: canonicalDecimal(weightedAvg),
+      weightedDaysNumerator: canonicalDecimal(acc.weightedDaysNumerator),
+      weightedAvgDaysOverdue: canonicalDecimal(displayWeightedAvg),
       oldestDaysOverdue: acc.oldestDaysOverdue,
       earliestDueDate: acc.earliestDueDate,
       chronicLatePayer,
@@ -291,9 +318,14 @@ export function summarizeCustomerFollowUpQueue(
     const exposure = parsePositiveDecimal(row.totalOverdueExposure);
     if (!exposure) continue;
     totalOverdueExposure = totalOverdueExposure.plus(exposure);
-    const weighted = parsePositiveDecimal(row.weightedAvgDaysOverdue);
-    if (weighted) {
-      weightedDaysNumerator = weightedDaysNumerator.plus(exposure.times(weighted));
+    const exactNumerator = parsePositiveDecimal(row.weightedDaysNumerator);
+    if (exactNumerator) {
+      weightedDaysNumerator = weightedDaysNumerator.plus(exactNumerator);
+    } else {
+      const weighted = parsePositiveDecimal(row.weightedAvgDaysOverdue);
+      if (weighted) {
+        weightedDaysNumerator = weightedDaysNumerator.plus(exposure.times(weighted));
+      }
     }
   }
 
@@ -389,11 +421,13 @@ export function arCollectionPriorityCsvFilename(options: {
   orgSlug?: string | undefined;
   asOf?: string | undefined;
   band?: ReceivableReviewBandFilter | undefined;
+  filtered?: boolean | undefined;
   partial?: boolean | undefined;
 }): string {
   const slugSegment = options.orgSlug ? sanitizeSegment(options.orgSlug) : '';
   const asOfSegment = options.asOf && SAFE_DATE_RE.test(options.asOf) ? options.asOf : '';
   const bandSegment = options.band && options.band !== 'all' ? sanitizeSegment(options.band, 24) : '';
+  const filteredSegment = options.filtered ? 'filtered' : '';
   const partialSegment = options.partial ? 'partial' : '';
 
   const parts = [
@@ -401,6 +435,7 @@ export function arCollectionPriorityCsvFilename(options: {
     'ar-collection-priority',
     asOfSegment,
     bandSegment,
+    filteredSegment,
     partialSegment,
   ].filter((part) => part.length > 0);
 

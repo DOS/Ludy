@@ -27,7 +27,9 @@ import {
   arCollectionPriorityCsvFilename,
   buildArCollectionPriorityCsv,
   buildCustomerFollowUpQueue,
+  customerPriorityKey,
   downloadArCollectionPriorityCsv,
+  filterCustomerFollowUpQueue,
   summarizeCustomerFollowUpQueue,
   type CollectionPriorityTier,
 } from '../lib/ar-collection-intelligence.ts';
@@ -113,11 +115,19 @@ export function ReceivableReviewTable({
     () => summarizeReceivableReviewInvoices(filteredInvoices, data.bands),
     [filteredInvoices, data.bands],
   );
-  const priorityRows = useMemo(
-    () => buildCustomerFollowUpQueue(filteredInvoices, { isGlobal }),
-    [filteredInvoices, isGlobal],
+  // Score customers once over ALL loaded invoices so active search/aging-band filters never downgrade a customer's risk profile.
+  const allPriorityRows = useMemo(
+    () => buildCustomerFollowUpQueue(data.invoices, { isGlobal }),
+    [data.invoices, isGlobal],
   );
-  const prioritySummary = useMemo(() => summarizeCustomerFollowUpQueue(priorityRows), [priorityRows]);
+  const priorityRows = useMemo(
+    () => filterCustomerFollowUpQueue(allPriorityRows, filteredInvoices),
+    [allPriorityRows, filteredInvoices],
+  );
+  const prioritySummary = useMemo(
+    () => (viewMode === 'priority_queue' ? summarizeCustomerFollowUpQueue(priorityRows) : null),
+    [priorityRows, viewMode],
+  );
   const bandCounts = useMemo(() => {
     const counts = new Map<ReceivableReviewBandFilter, number>();
     counts.set('all', data.invoices.length);
@@ -324,7 +334,7 @@ export function ReceivableReviewTable({
                 </Button>
               )}
             </div>
-          ) : viewMode === 'priority_queue' ? (
+          ) : viewMode === 'priority_queue' && prioritySummary ? (
             <div className="space-y-3" data-testid="ar-collection-priority-queue">
               <section
                 aria-label={t('collectionIntelligence.summaryLabel')}
@@ -366,6 +376,11 @@ export function ReceivableReviewTable({
                 <p className="mt-2 text-xs text-subtle-foreground" data-testid="ar-collection-cadence-scope">
                   {isGlobal ? t('collectionIntelligence.cadenceScopeGlobal') : t('collectionIntelligence.cadenceScopeVn')}
                 </p>
+                {data.truncated && (
+                  <p className="mt-1.5 text-xs text-warning" data-testid="ar-collection-priority-truncated">
+                    {t('collectionIntelligence.truncatedPriorityNotice')}
+                  </p>
+                )}
               </section>
               <div className="accounting-table-region accounting-stacked-cv">
                 <DataTable
@@ -380,7 +395,7 @@ export function ReceivableReviewTable({
                   stacked
                 >
                   {priorityRows.map((row) => (
-                    <TableRow key={row.partyId} data-testid="ar-collection-priority-row">
+                    <TableRow key={customerPriorityKey(row)} data-testid="ar-collection-priority-row">
                       <TableCell className="font-medium" data-label={t('collectionIntelligence.colCustomer')}>
                         <div>{row.partyName}</div>
                         <div className="text-xs font-normal text-subtle-foreground">
@@ -548,8 +563,8 @@ export function ReceivableReviewCard({
     [scopedData, isGlobalOrg],
   );
   const filteredPriorityCustomers = useMemo(
-    () => buildCustomerFollowUpQueue(filteredInvoices, { isGlobal: isGlobalOrg }),
-    [filteredInvoices, isGlobalOrg],
+    () => filterCustomerFollowUpQueue(allPriorityCustomers, filteredInvoices),
+    [allPriorityCustomers, filteredInvoices],
   );
 
   // The whole list as an Excel file for the year-end working papers (#6894, #12571); it carries the same reference-only caution.
@@ -633,14 +648,14 @@ export function ReceivableReviewCard({
 
   function handleExportPriorityCsv() {
     if (!orgMatchesSlug || !scopedData) return;
-    // Evaluate synchronously against the live input value so there is zero deferred-query lag.
+    // Evaluate synchronously against the live input value while preserving full customer scores from all loaded invoices.
     const liveQuery = searchInputRef.current ? searchInputRef.current.value : searchQuery;
     const liveInvoices = filterReceivableReviewInvoices(scopedData.invoices, {
       query: liveQuery,
       band: bandFilter,
       formatInvoiceLabel,
     });
-    const livePriorityRows = buildCustomerFollowUpQueue(liveInvoices, { isGlobal: isGlobalOrg });
+    const livePriorityRows = filterCustomerFollowUpQueue(allPriorityCustomers, liveInvoices);
     if (livePriorityRows.length === 0) return;
     const csv = buildArCollectionPriorityCsv(livePriorityRows, {
       asOf: scopedData.asOf,
@@ -672,6 +687,7 @@ export function ReceivableReviewCard({
       orgSlug: activeSlug,
       asOf: scopedData.asOf,
       band: bandFilter,
+      filtered: liveQuery.trim().length > 0,
       partial: scopedData.truncated,
     });
     if (downloadArCollectionPriorityCsv(filename, csv)) {
@@ -721,6 +737,7 @@ export function ReceivableReviewCard({
     });
     if (downloadReceivableReviewCsv(filename, csv)) {
       setExportedCount(liveRows.length);
+      setExportedPriorityCount(null);
     }
   }
 

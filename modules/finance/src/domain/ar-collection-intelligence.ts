@@ -68,6 +68,7 @@ export interface CustomerCollectionScore {
   invoicesOver30DaysCount: number;
   totalOverdueExposure: string;
   totalOpenExposure: string;
+  weightedDaysNumerator: string;
   weightedAvgDaysOverdue: string;
   oldestDaysOverdue: number;
   earliestDueDate: string | null;
@@ -197,16 +198,18 @@ export function scoreCustomerCollection(
     }
   }
 
-  const weightedAvgDec = totalOverdueExposure.greaterThan(0)
-    ? weightedDaysNumerator.dividedBy(totalOverdueExposure).toDecimalPlaces(1, Decimal.ROUND_HALF_UP)
+  // Classify priority on the unrounded Decimal weighted average so values like 44.95d never prematurely round up to 45d.
+  const rawWeightedAvg = totalOverdueExposure.greaterThan(0)
+    ? weightedDaysNumerator.dividedBy(totalOverdueExposure)
     : new Decimal(0);
+  const displayWeightedAvg = rawWeightedAvg.toDecimalPlaces(1, Decimal.ROUND_HALF_UP);
   const chronicLatePayer =
     invoicesOver30DaysCount >= CHRONIC_LATE_MIN_INVOICES || oldestDaysOverdue >= CHRONIC_LATE_OLDEST_DAYS;
   const priorityTier = classifyCollectionPriorityTier({
     overdueInvoiceCount,
     oldestDaysOverdue,
     chronicLatePayer,
-    weightedAvgDaysOverdue: weightedAvgDec,
+    weightedAvgDaysOverdue: rawWeightedAvg,
   });
   const cadenceStep = recommendCollectionCadenceStep({
     priorityTier,
@@ -226,7 +229,8 @@ export function scoreCustomerCollection(
     invoicesOver30DaysCount,
     totalOverdueExposure: canonical(totalOverdueExposure),
     totalOpenExposure: canonical(totalOpenExposure),
-    weightedAvgDaysOverdue: canonical(weightedAvgDec),
+    weightedDaysNumerator: canonical(weightedDaysNumerator),
+    weightedAvgDaysOverdue: canonical(displayWeightedAvg),
     oldestDaysOverdue,
     earliestDueDate,
     chronicLatePayer,
@@ -321,9 +325,14 @@ export function summarizeCollectionQueue(scores: readonly CustomerCollectionScor
     const exposure = parsePositiveDecimal(score.totalOverdueExposure);
     if (!exposure) continue;
     totalOverdueExposure = totalOverdueExposure.plus(exposure);
-    const weighted = parsePositiveDecimal(score.weightedAvgDaysOverdue);
-    if (weighted) {
-      weightedDaysNumerator = weightedDaysNumerator.plus(exposure.times(weighted));
+    const exactNumerator = parsePositiveDecimal(score.weightedDaysNumerator);
+    if (exactNumerator) {
+      weightedDaysNumerator = weightedDaysNumerator.plus(exactNumerator);
+    } else {
+      const weighted = parsePositiveDecimal(score.weightedAvgDaysOverdue);
+      if (weighted) {
+        weightedDaysNumerator = weightedDaysNumerator.plus(exposure.times(weighted));
+      }
     }
   }
 

@@ -19,6 +19,7 @@ import {
   arCollectionPriorityCsvFilename,
   buildArCollectionPriorityCsv,
   buildCustomerFollowUpQueue,
+  filterCustomerFollowUpQueue,
   summarizeCustomerFollowUpQueue,
   type ArCollectionPriorityCsvLabels,
 } from '../src/lib/ar-collection-intelligence.ts';
@@ -130,7 +131,7 @@ const GLOBAL_USD_REVIEW: ReceivableReview = {
   localizationPack: 'global',
   bands: [
     bandRow('not_due', 0, '0', null, null),
-    bandRow('under_6_months', 3, '1250.30', null, null),
+    bandRow('under_6_months', 4, '1350.30', null, null),
     bandRow('months_6_to_12', 1, '1000.20', '30', '300.06'),
     bandRow('years_1_to_2', 0, '0', '50', '0'),
     bandRow('years_2_to_3', 0, '0', '70', '0'),
@@ -149,6 +150,19 @@ const GLOBAL_USD_REVIEW: ReceivableReview = {
       daysOverdue: 303,
       monthsOverdue: 9,
       band: 'months_6_to_12',
+    },
+    {
+      documentId: 'g-1b',
+      partyId: 'party-acme',
+      partyName: '=HYPERLINK("https://evil.example","Acme Corp")',
+      series: 'INV',
+      number: '1002',
+      date: '2026-11-21',
+      dueDate: '2026-12-21',
+      amountDue: '100.00',
+      daysOverdue: 10,
+      monthsOverdue: 0,
+      band: 'under_6_months',
     },
     {
       documentId: 'g-2',
@@ -190,7 +204,7 @@ const GLOBAL_USD_REVIEW: ReceivableReview = {
       band: 'under_6_months',
     },
   ],
-  overdueTotal: '2250.50',
+  overdueTotal: '2350.50',
   referenceTotal: '300.06',
   undated: '0',
   truncated: false,
@@ -292,18 +306,22 @@ describe('ar-collection-intelligence client helpers & formula-safe CSV (#12688)'
     const queue = buildCustomerFollowUpQueue(GLOBAL_USD_REVIEW.invoices, { isGlobal: true });
     expect(queue).toHaveLength(3);
 
-    // 1st: Acme Corp (303d -> critical, chronic, escalate_call, email_wire)
+    // 1st: Acme Corp (303d + 10d -> critical, chronic, escalate_call, email_wire; total = 1100.2, weighted = (1000.2*303 + 100*10)/1100.2 = 276.4)
     expect(queue[0]).toMatchObject({
       partyId: 'party-acme',
-      overdueInvoiceCount: 1,
-      totalOverdueExposure: '1000.2',
-      weightedAvgDaysOverdue: '303',
+      overdueInvoiceCount: 2,
+      totalOverdueExposure: '1100.2',
+      weightedAvgDaysOverdue: '276.4',
       oldestDaysOverdue: 303,
       chronicLatePayer: true,
       priorityTier: 'critical',
       cadenceStep: 'escalate_call',
       channelMode: 'email_wire',
     });
+
+    // Filtering by only Acme's 10-day invoice still preserves Acme's full critical/chronic score.
+    const filteredToAcme10d = filterCustomerFollowUpQueue(queue, [GLOBAL_USD_REVIEW.invoices[1]!]);
+    expect(filteredToAcme10d).toEqual([queue[0]]);
 
     // 2nd: Northwind Trading (2 invoices >= 30d: 500.10 @ 42d + 500.10 @ 34d -> weighted avg = 38 exact, chronic=true, high, final_3)
     expect(queue[1]).toMatchObject({
@@ -339,8 +357,8 @@ describe('ar-collection-intelligence client helpers & formula-safe CSV (#12688)'
     expect(summary.criticalCount).toBe(1);
     expect(summary.highCount).toBe(1);
     expect(summary.standardCount).toBe(1);
-    // 1000.2 + 1000.2 + 250.1 = 2250.5 exact.
-    expect(summary.totalOverdueExposure).toBe('2250.5');
+    // 1100.2 + 1000.2 + 250.1 = 2350.5 exact.
+    expect(summary.totalOverdueExposure).toBe('2350.5');
   });
 
   it('builds formula-safe UTF-8 BOM RFC 4180 CRLF CSV neutralizing =, +, -, @, whitespace, and invisible Unicode', () => {
@@ -352,7 +370,7 @@ describe('ar-collection-intelligence client helpers & formula-safe CSV (#12688)'
           partyName: '\u200B=HYPERLINK("https://evil.example","Pay")',
         },
         {
-          ...GLOBAL_USD_REVIEW.invoices[3]!,
+          ...GLOBAL_USD_REVIEW.invoices[4]!,
           partyId: 'p-2',
           partyName: '  +CMD|"/C calc"!A0',
         },
@@ -380,9 +398,10 @@ describe('ar-collection-intelligence client helpers & formula-safe CSV (#12688)'
         orgSlug: '../Global Co\u200B',
         asOf: '2026-12-31',
         band: 'months_6_to_12',
+        filtered: true,
         partial: true,
       }),
-    ).toBe('global-co-ar-collection-priority-2026-12-31-months-6-to-12-partial.csv');
+    ).toBe('global-co-ar-collection-priority-2026-12-31-months-6-to-12-filtered-partial.csv');
   });
 });
 
@@ -433,7 +452,8 @@ describe('ReceivableReviewCard Customer Follow-Up Priority Queue UI, Global pari
       expect(html).toContain('data-testid="ar-collection-tier-standard"');
       expect(html).toContain('data-testid="ar-collection-chronic-badge"');
       expect(html).toContain('href="/global-co/payment-reminders"');
-      expect(html).toContain('$1,000.20');
+      expect(html).toContain('$1,100.20');
+      expect(html).not.toContain('data-testid="ar-collection-priority-truncated"');
       // Zero VN-only leaks on Global pack.
       expect(html).not.toContain('Zalo');
       expect(html).not.toContain('VietQR');
@@ -457,6 +477,20 @@ describe('ReceivableReviewCard Customer Follow-Up Priority Queue UI, Global pari
         expect(tag).toContain('focus-visible:ring-2');
       }
     }
+
+    const truncatedHtml = renderStatic(
+      <ReceivableReviewTable
+        data={{ ...GLOBAL_USD_REVIEW, truncated: true }}
+        slug="global-co"
+        isGlobalOrg
+        bookCurrency="USD"
+        viewMode="priority_queue"
+        onViewModeChange={() => undefined}
+      />,
+      'en',
+      'USD',
+    );
+    expect(truncatedHtml).toContain('data-testid="ar-collection-priority-truncated"');
 
     // VN org keeps Circular 48 + VND + Email / Zalo OA cadence parity.
     const vnHtml = renderStatic(
@@ -528,7 +562,7 @@ describe('ReceivableReviewCard Customer Follow-Up Priority Queue UI, Global pari
 
       const rootNode = container as unknown as FakeDomNode;
       // Default view is overdue invoices.
-      expect(rootNode.querySelectorAll('[data-testid="receivable-review-row"]')).toHaveLength(4);
+      expect(rootNode.querySelectorAll('[data-testid="receivable-review-row"]')).toHaveLength(5);
       expect(rootNode.querySelector('[data-testid="ar-collection-priority-queue"]')).toBeNull();
 
       // Switch to Customer Follow-Up Priority Queue.
@@ -541,7 +575,27 @@ describe('ReceivableReviewCard Customer Follow-Up Priority Queue UI, Global pari
 
       expect(rootNode.querySelectorAll('[data-testid="ar-collection-priority-row"]')).toHaveLength(3);
       expect(rootNode.querySelectorAll('[data-testid="ar-collection-chronic-badge"]')).toHaveLength(2);
-      expect(rootNode.querySelector('[data-testid="ar-priority-summary-exposure"]')?.textContent).toContain('2,250.50');
+      expect(rootNode.querySelector('[data-testid="ar-priority-summary-exposure"]')?.textContent).toContain('2,350.50');
+
+      // Filtering by under_6_months band must NOT downgrade Acme Corp (has 303d in months_6_to_12 + 10d in under_6_months).
+      const under6mChip = rootNode.querySelector('[data-testid="receivable-review-chip-under_6_months"]');
+      expect(under6mChip).not.toBeNull();
+      await act(async () => {
+        clickNode(under6mChip!);
+        await flushDom();
+      });
+      expect(rootNode.querySelectorAll('[data-testid="ar-collection-priority-row"]')).toHaveLength(3);
+      expect(rootNode.querySelectorAll('[data-testid="ar-collection-tier-critical"]')).toHaveLength(1);
+      expect(rootNode.querySelectorAll('[data-testid="ar-collection-chronic-badge"]')).toHaveLength(2);
+      expect(rootNode.querySelector('[data-testid="ar-priority-summary-exposure"]')?.textContent).toContain('2,350.50');
+
+      // Reset band filter before testing WCAG 2.5.3 and live-query CSV export.
+      const clearFiltersBtn = rootNode.querySelector('[data-testid="receivable-review-clear-filters"]');
+      expect(clearFiltersBtn).not.toBeNull();
+      await act(async () => {
+        clickNode(clearFiltersBtn!);
+        await flushDom();
+      });
 
       // WCAG 2.5.3 verbatim prefix check on Priority CSV button in EN (normal & truncated) and VI (normal & truncated).
       for (const truncated of [false, true]) {
@@ -583,9 +637,10 @@ describe('ReceivableReviewCard Customer Follow-Up Priority Queue UI, Global pari
       expect(searchInput).not.toBeNull();
       expect(exportPriorityBtn).not.toBeNull();
 
-      // Type "acme" and click Export Priority CSV in the SAME act() tick: must read searchInputRef.current.value synchronously!
+      // Type "1002" (Acme's 10-day invoice) and click Export Priority CSV in the SAME act() tick:
+      // must read searchInputRef.current.value synchronously AND preserve Acme's full critical/chronic score ($1100.2, 276.4d, escalate_call)!
       await act(async () => {
-        setInputValue(searchInput!, 'acme');
+        setInputValue(searchInput!, '1002');
         clickNode(exportPriorityBtn!);
         await flushDom();
       });
@@ -598,8 +653,10 @@ describe('ReceivableReviewCard Customer Follow-Up Priority Queue UI, Global pari
       const csvLines = csvText.slice(1).split('\r\n').filter(Boolean);
       expect(csvLines).toHaveLength(2);
       expect(csvLines[1]).toContain('"\'=HYPERLINK(""https://evil.example"",""Acme Corp"")"');
+      expect(csvLines[1]).toContain('"Critical","Yes",2,303,276.4');
+      expect(csvLines[1]).toContain('"USD",1100.2,"Escalate: Direct call"');
       expect(csvLines[1]).not.toContain('Northwind Trading');
-      expect(downloadedNames[0]).toBe('global-co-ar-collection-priority-2026-12-31.csv');
+      expect(downloadedNames[0]).toBe('global-co-ar-collection-priority-2026-12-31-filtered.csv');
       expect(rootNode.querySelector('[data-testid="receivable-review-live-status"]')?.textContent).toContain('1');
 
       // Switch legalEntityId -> viewMode, searchQuery, and bandFilter must all reset to defaults.
@@ -609,7 +666,7 @@ describe('ReceivableReviewCard Customer Follow-Up Priority Queue UI, Global pari
         await flushDom();
       });
       expect(rootNode.querySelector('[data-testid="ar-collection-priority-queue"]')).toBeNull();
-      expect(rootNode.querySelectorAll('[data-testid="receivable-review-row"]')).toHaveLength(4);
+      expect(rootNode.querySelectorAll('[data-testid="receivable-review-row"]')).toHaveLength(5);
       expect(rootNode.querySelector('[data-testid="receivable-review-search"]')?.value ?? '').toBe('');
 
       // Re-open Priority Queue, then switch org slug -> must reset viewMode and fail closed if slug mismatches.

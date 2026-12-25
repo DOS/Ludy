@@ -241,6 +241,45 @@ describe('ar-collection-intelligence domain engine (#12688)', () => {
     // 1500.4 + 300 + 800.3 + 500.2 + 100.1 = 3201 exact.
     expect(summary.totalOverdueExposure).toBe('3201');
   });
+
+  it('classifies tier on unrounded weighted avg days and avoids double-rounding in portfolio summary', () => {
+    // 44.95 days exact: (45 * 99 + 40 * 1) = 4495 / 100 = 44.95 (< 45 unrounded -> stays high, NOT critical, even though display rounds to 45).
+    const justBelow45 = scoreCustomerCollection({
+      partyId: 'p-4495',
+      partyName: 'Just Below 45 Co',
+      invoices: [
+        { amountDue: '99', daysOverdue: 45 },
+        { amountDue: '1', daysOverdue: 40 },
+      ],
+    });
+    expect(justBelow45.chronicLatePayer).toBe(true);
+    expect(justBelow45.weightedDaysNumerator).toBe('4495');
+    expect(justBelow45.weightedAvgDaysOverdue).toBe('45');
+    expect(justBelow45.priorityTier).toBe('high');
+    expect(justBelow45.cadenceStep).toBe('final_3');
+
+    // Portfolio zero double-rounding: equal exposure 100 each at 10.25d and 10.20d -> exact avg 10.225 -> '10.2' (not '10.3' from rounding 10.25->10.3 first).
+    const custA = scoreCustomerCollection({
+      partyId: 'p-a',
+      partyName: 'Alpha Co',
+      invoices: [
+        { amountDue: '75', daysOverdue: 10 },
+        { amountDue: '25', daysOverdue: 11 },
+      ],
+    });
+    const custB = scoreCustomerCollection({
+      partyId: 'p-b',
+      partyName: 'Beta Co',
+      invoices: [
+        { amountDue: '80', daysOverdue: 10 },
+        { amountDue: '20', daysOverdue: 11 },
+      ],
+    });
+    expect(custA.weightedAvgDaysOverdue).toBe('10.3');
+    expect(custB.weightedAvgDaysOverdue).toBe('10.2');
+    const summary = summarizeCollectionQueue([custA, custB]);
+    expect(summary.portfolioWeightedAvgDaysOverdue).toBe('10.2');
+  });
 });
 
 describe('payment-reminder Global-pack channel gating and behavior-aware tone (#12688)', () => {
