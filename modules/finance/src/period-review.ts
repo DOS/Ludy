@@ -106,10 +106,12 @@ async function resolveReviewStanding(
   let hasEntityChiefAccountant = false;
   let hasExternalAccountant = false;
 
+  const isViewer = ctx.role === 'viewer';
   for (const row of assignments) {
-    if (row.role_key === 'finance.chief_accountant' && row.legal_entity_id === null) {
+    if (!isViewer && row.role_key === 'finance.chief_accountant' && row.legal_entity_id === null) {
       hasChiefAccountant = true;
     } else if (
+      !isViewer &&
       row.role_key === 'finance.entity_chief_accountant' &&
       (row.legal_entity_id === null || row.legal_entity_id === legalEntityId)
     ) {

@@ -302,5 +302,47 @@ suite('finance.period_review (Wave 25-6 #12905)', () => {
 
     expect(org2Summary.signoff).toBeNull();
     expect(org2Summary.queries).toHaveLength(0);
+
+    // Demoted viewer with leftover finance.chief_accountant assignment must NOT retain sign-off or query write rights.
+    const demotedChiefId = await person('demoted-chief');
+    const admin = new pg.Client({ connectionString: adminUrl });
+    await admin.connect();
+    try {
+      await admin.query(
+        `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'viewer')`,
+        [org1.orgId, demotedChiefId],
+      );
+      await admin.query(
+        `INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by)
+         VALUES ($1, $2, 'finance.chief_accountant', NULL, $3)`,
+        [org1.orgId, demotedChiefId, org1.owner],
+      );
+    } finally {
+      await admin.end();
+    }
+
+    const demotedSummary = (await rt.query(
+      'finance.period_review.summary',
+      { periodYm, legalEntityId: org1.defaultEntityId, locale: 'en' },
+      { orgId: org1.orgId, actor: asUser(demotedChiefId) },
+    )) as PeriodReviewSummaryOut;
+    expect(demotedSummary.canSignOff).toBe(false);
+    expect(demotedSummary.canWriteQueries).toBe(false);
+
+    await expect(
+      rt.execute(
+        'finance.period_review.signoff_set',
+        { periodYm, legalEntityId: org1.defaultEntityId, status: 'ready_for_filing' },
+        { orgId: org1.orgId, actor: asUser(demotedChiefId) },
+      ),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+
+    await expect(
+      rt.execute(
+        'finance.period_review.query_create',
+        { periodYm, legalEntityId: org1.defaultEntityId, subject: 'Demoted chief should fail' },
+        { orgId: org1.orgId, actor: asUser(demotedChiefId) },
+      ),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
   });
 });
