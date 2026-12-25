@@ -186,6 +186,7 @@ export function MonthlyContractRegisterDrawer({
   const [vyState, setVyState] = useState<ScopedVyRegisterSummary | null>(null);
   const vyReqSeqRef = useRef(0);
   const verifySeqRef = useRef(0);
+  const verifyingRef = useRef(false);
 
   const normalizedSlug = slug ?? '';
 
@@ -212,6 +213,7 @@ export function MonthlyContractRegisterDrawer({
   useEffect(() => {
     vyReqSeqRef.current += 1;
     verifySeqRef.current += 1;
+    verifyingRef.current = false;
     setVerifyingHashes(false);
     setVyState(null);
     setHashMap(initialHashes ? { ...initialHashes } : {});
@@ -294,6 +296,8 @@ export function MonthlyContractRegisterDrawer({
   const ensureHashesVerified = async (
     targetRows: readonly MonthlyRegisterRow[],
   ): Promise<Record<string, MonthlyRegisterHashInfo> | null> => {
+    if (verifyingRef.current) return null;
+    verifyingRef.current = true;
     const seq = ++verifySeqRef.current;
     setVerifyingHashes(true);
     try {
@@ -309,6 +313,7 @@ export function MonthlyContractRegisterDrawer({
       return merged;
     } finally {
       if (seq === verifySeqRef.current) {
+        verifyingRef.current = false;
         setVerifyingHashes(false);
       }
     }
@@ -328,7 +333,7 @@ export function MonthlyContractRegisterDrawer({
             unverified: String(unverified),
           })
         : t('verifyHashesDoneToast', { verified: String(verified), total: String(periodRows.length) }),
-      unverified > 0 ? 'info' : 'success',
+      unverified > 0 ? 'error' : 'success',
     );
   };
 
@@ -342,14 +347,14 @@ export function MonthlyContractRegisterDrawer({
     const filename = monthlyRegisterCsvFilename(periodRange.key, undefined, truncated);
     downloadBulkRosterCsv(filename, csv);
     if (truncated) {
-      toast(t('exportCsvPartialToast', { count: String(resolvedRows.length) }), 'info');
+      toast(t('exportCsvPartialToast', { count: String(resolvedRows.length) }), 'error');
     } else if (unverified > 0) {
       toast(
         t('exportCsvUnverifiedToast', {
           count: String(resolvedRows.length),
           unverified: String(unverified),
         }),
-        'info',
+        'error',
       );
     } else {
       toast(t('exportCsvSuccess', { count: String(resolvedRows.length) }), 'success');
@@ -394,7 +399,7 @@ export function MonthlyContractRegisterDrawer({
           unverified > 0
             ? t('printUnverifiedToast', { unverified: String(unverified) })
             : t('printOpenedToast'),
-          unverified > 0 ? 'info' : 'success',
+          unverified > 0 ? 'error' : 'success',
         );
         return;
       }
@@ -407,14 +412,14 @@ export function MonthlyContractRegisterDrawer({
           unverified > 0
             ? t('printUnverifiedToast', { unverified: String(unverified) })
             : t('printOpenedToast'),
-          unverified > 0 ? 'info' : 'success',
+          unverified > 0 ? 'error' : 'success',
         );
       } else {
         toast(
           unverified > 0
             ? t('printFallbackUnverifiedToast', { unverified: String(unverified) })
             : t('printFallbackToast'),
-          unverified > 0 ? 'info' : 'success',
+          unverified > 0 ? 'error' : 'success',
         );
       }
     } catch (err) {

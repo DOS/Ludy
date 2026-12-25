@@ -182,7 +182,7 @@ export function classifyVerifyEnvelopeResult(
   const sealed = verify.files.sealedSha256?.trim() || null;
   const source = verify.files.sourceSha256?.trim() || null;
 
-  if (verify.valid && verify.sealStatus === 'sealed' && sealed) {
+  if (verify.valid && verify.files.pointersConsistent && verify.sealStatus === 'sealed' && sealed) {
     return {
       sha256: sealed,
       hashKind: 'sealed',
@@ -191,7 +191,7 @@ export function classifyVerifyEnvelopeResult(
     };
   }
 
-  if (sourceKind === 'external_archived' && verify.valid && source) {
+  if (sourceKind === 'external_archived' && verify.valid && verify.files.pointersConsistent && source) {
     return {
       sha256: source,
       hashKind: 'source',
