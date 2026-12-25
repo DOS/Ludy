@@ -1390,6 +1390,9 @@ export const projectBudgetLineDelete = defineCommand({
     tableWrite(TABLES, 'ludy_projects', 'project_material_issue', ['budget_line_id']),
     tableWrite(TABLES, 'ludy_projects', 'project_work_order', ['budget_line_id']),
     tableWrite(TABLES, 'ludy_projects', 'project_cash_advance', ['budget_line_id']),
+    tableWrite(TABLES, 'ludy_projects', 'project_subcontract', ['budget_line_id', 'updated_at']),
+    tableWrite(TABLES, 'ludy_projects', 'project_subcontract_cert', ['updated_at']),
+    tableWrite(TABLES, 'ludy_projects', 'project_material_receipt', ['budget_line_id', 'updated_at']),
   ],
   target: projectTarget,
   handler: async (ctx, input): Promise<ProjectBudgetLineDeleteResult> => {
@@ -1420,6 +1423,63 @@ export const projectBudgetLineDelete = defineCommand({
         'Hạng mục dự toán đã khóa nên không thể xóa; hãy mở khóa trước',
       );
     }
+
+    await sql`
+      WITH locked_subs AS MATERIALIZED (
+        SELECT ps.id
+        FROM ludy_projects.project_subcontract ps
+        WHERE ps.org_id = ${ctx.orgId}::uuid
+          AND ps.project_id = ${project.id}::uuid
+          AND ps.budget_line_id = ${existing.id}::uuid
+        ORDER BY ps.id ASC
+        FOR UPDATE
+      )
+      UPDATE ludy_projects.project_subcontract ps
+      SET updated_at = GREATEST(ps.updated_at + interval '1 millisecond', ${ctx.now}::timestamptz)
+      FROM locked_subs
+      WHERE ps.org_id = ${ctx.orgId}::uuid
+        AND ps.project_id = ${project.id}::uuid
+        AND ps.id = locked_subs.id`.execute(ctx.trx);
+
+    await sql`
+      WITH locked_certs AS MATERIALIZED (
+        SELECT c.id
+        FROM ludy_projects.project_subcontract_cert c
+        JOIN ludy_projects.project_subcontract ps
+          ON ps.org_id = c.org_id
+         AND ps.project_id = c.project_id
+         AND ps.id = c.subcontract_id
+        WHERE c.org_id = ${ctx.orgId}::uuid
+          AND c.project_id = ${project.id}::uuid
+          AND ps.budget_line_id = ${existing.id}::uuid
+          AND c.status IN ('draft', 'submitted')
+        ORDER BY c.id ASC
+        FOR UPDATE OF c
+      )
+      UPDATE ludy_projects.project_subcontract_cert c
+      SET updated_at = GREATEST(c.updated_at + interval '1 millisecond', ${ctx.now}::timestamptz)
+      FROM locked_certs
+      WHERE c.org_id = ${ctx.orgId}::uuid
+        AND c.project_id = ${project.id}::uuid
+        AND c.id = locked_certs.id`.execute(ctx.trx);
+
+    await sql`
+      WITH locked_receipts AS MATERIALIZED (
+        SELECT r.id
+        FROM ludy_projects.project_material_receipt r
+        WHERE r.org_id = ${ctx.orgId}::uuid
+          AND r.project_id = ${project.id}::uuid
+          AND r.budget_line_id = ${existing.id}::uuid
+          AND r.status IN ('draft', 'submitted')
+        ORDER BY r.id ASC
+        FOR UPDATE
+      )
+      UPDATE ludy_projects.project_material_receipt r
+      SET updated_at = GREATEST(r.updated_at + interval '1 millisecond', ${ctx.now}::timestamptz)
+      FROM locked_receipts
+      WHERE r.org_id = ${ctx.orgId}::uuid
+        AND r.project_id = ${project.id}::uuid
+        AND r.id = locked_receipts.id`.execute(ctx.trx);
 
     await ctx.trx
       .deleteFrom('ludy_projects.project_budget_line')
@@ -1916,8 +1976,22 @@ export const projectBudgetLineBatchAssign = defineCommand({
           );
         }
         const archivedIds = await loadArchivedLineIdSet(found);
+        const linkedReceiptRows = await ctx.trx
+          .selectFrom('ludy_projects.project_material_receipt')
+          .select('expense_id')
+          .where('org_id', '=', ctx.orgId)
+          .where('project_id', '=', project.id)
+          .where('expense_id', 'in', ids)
+          .execute();
+        const linkedReceiptExpenseIds = new Set(
+          linkedReceiptRows.map((r) => r.expense_id).filter((v): v is string => v !== null),
+        );
         const eligibleIds = found
-          .filter((r) => r.budget_line_id === null || archivedIds.has(r.budget_line_id))
+          .filter(
+            (r) =>
+              !linkedReceiptExpenseIds.has(r.id) &&
+              (r.budget_line_id === null || archivedIds.has(r.budget_line_id)),
+          )
           .map((r) => r.id);
         let updatedCountForKind = 0;
         if (eligibleIds.length > 0) {
@@ -1943,6 +2017,21 @@ export const projectBudgetLineBatchAssign = defineCommand({
         updatedByKind.expense = updatedCountForKind;
         skippedCount += found.length - updatedCountForKind;
       } else {
+        const linkedReceipt = await ctx.trx
+          .selectFrom('ludy_projects.project_material_receipt')
+          .select('id')
+          .where('org_id', '=', ctx.orgId)
+          .where('project_id', '=', project.id)
+          .where('expense_id', 'in', ids)
+          .limit(1)
+          .executeTakeFirst();
+        if (linkedReceipt) {
+          throw new DomainError(
+            'PROJECT_EXPENSE_LINKED_MATERIAL_RECEIPT',
+            409,
+            'Khoản chi phí được tạo từ phiếu nhập vật tư công trường đã phê duyệt nên không thể gán lại hạng mục dự toán',
+          );
+        }
         const updated = await ctx.trx
           .updateTable('ludy_projects.project_expense')
           .set({ budget_line_id: input.budgetLineId, updated_at: ctx.now })

@@ -348,14 +348,14 @@ describe('the Email campaign send card (#6441)', () => {
       ],
     };
     const vi = render('vi', 'pending', shipmentAsk, 'crm.order_shipment_create');
-    expect(vi).toContain('Tạo vận đơn GHN từ đơn hàng đã xác nhận');
+    expect(vi).toContain('Tạo vận đơn từ đơn hàng đã xác nhận');
     expect(vi).toContain('DH-2026-0001');
     // Money is grouped, the quote's time stays beside it.
     expect(vi).toContain('32.500');
     expect(vi).toContain('(2026-12-12T03:00:00.000Z)');
     expect(vi).not.toContain('32500.00');
-    expect(vi).toContain('Phí GHN báo giá (từ hệ thống)');
-    expect(vi).toContain('Người nhận (theo báo phí GHN)');
+    expect(vi).toContain('Phí vận chuyển báo giá (từ hệ thống)');
+    expect(vi).toContain('Người nhận (theo báo phí)');
     expect(vi).toContain('Nguyen Van A');
     expect(vi).toContain('0901234567');
     expect(vi).toContain('123 Le Loi, Q1');
@@ -363,12 +363,12 @@ describe('the Email campaign send card (#6441)', () => {
     expect(vi).not.toContain('250000.00');
     expect(vi).toContain('750 g');
     const en = render('en', 'pending', shipmentAsk, 'crm.order_shipment_create');
-    expect(en).toContain('Create a GHN shipment from a confirmed sales order');
-    expect(en).toContain('GHN quoted fee (server quote)');
-    expect(en).toContain('Recipient (from GHN quote)');
-    expect(en).toContain('COD amount (from GHN quote)');
-    expect(en).toContain('Delivery address (from GHN quote)');
-    expect(en).toContain('Parcel weight (from GHN quote)');
+    expect(en).toContain('Create a shipment from a confirmed sales order');
+    expect(en).toContain('Quoted shipping fee (server quote)');
+    expect(en).toContain('Recipient (from shipping quote)');
+    expect(en).toContain('COD amount (from shipping quote)');
+    expect(en).toContain('Delivery address (from shipping quote)');
+    expect(en).toContain('Parcel weight (from shipping quote)');
     expect(en).toContain('250,000');
   });
 
@@ -599,6 +599,9 @@ describe('typed renderers on every kind of card (#8200)', () => {
     { kind: 'crm.booking_move', view: { command: 'crm.booking.move_approved', about: about(['guest', 'Nguyễn Văn Khách'], ['bookingTime', '2026-12-18T02:00:00Z']), fields: [f('bookingId', U(12)), f('startsAt', '2026-12-20T02:00:00Z')] } },
     { kind: 'crm.booking_cancel', view: { command: 'crm.booking.cancel_approved', about: about(['guest', 'Nguyễn Văn Khách'], ['eventType', 'Tư vấn thuế']), fields: [f('bookingId', U(13))] } },
     { kind: 'crm.booking_rebook_invite', view: { command: 'crm.booking.rebook_invite_approved', about: about(['guest', 'Nguyễn Văn Khách'], ['eventType', 'Tư vấn thuế']), fields: [f('bookingId', U(33)), f('note', 'Mời anh chọn lại giờ thuận tiện hơn')] } },
+    { kind: 'crm.booking_deposit_reminder_send', view: { command: 'crm.booking.send_deposit_reminder_approved', about: about(['guest', 'Nguyễn Văn Khách'], ['eventType', 'Tư vấn thuế'], ['paymentCode', 'LDYDL12345678']), fields: [f('bookingId', U(42)), f('note', 'Mời anh hoàn tất đặt cọc để giữ giờ hẹn')] } },
+    { kind: 'crm.service_pack_renewal_send', view: { command: 'crm.service_pack.send_renewal_approved', about: about(['servicePack', 'Gói 10 buổi Pilates'], ['servicePackRemaining', '2/10'], ['servicePackExpiresAt', '2027-01-15'], ['party', 'Nguyễn Thị Khách']), fields: [f('packId', U(43)), f('subject', 'Nhắc gia hạn gói 10 buổi Pilates'), f('body', 'Gói còn 2/10 buổi, hết hạn 2027-01-15.', true), f('createQuote', 'true')] } },
+    { kind: 'crm.group_session_waitlist_offer_send', view: { command: 'crm.group_session.send_waitlist_offer_approved', about: about(['groupSession', 'Workshop Gốm Thủ Công'], ['groupSessionStartsAt', '2027-02-10T02:00:00Z'], ['groupSessionCapacity', '9/10 (còn 1)'], ['guest', 'Nguyễn Thị Học Viên']), fields: [f('registrationId', U(44)), f('subject', 'Còn chỗ trống cho Workshop Gốm Thủ Công'), f('body', 'Hiện còn 1/10 chỗ trống, mời bạn xác nhận giữ chỗ.', true)] } },
     { kind: 'crm.booking_zns_remind', view: { command: 'crm.booking.zns_remind_approved', about: about(['guest', 'Nguyễn Văn Khách']), fields: [f('bookingId', U(14))] } },
     { kind: 'crm.whatsapp_template_send', view: { command: 'crm.whatsapp.template_send_approved', about: about(['whatsappNoticeType', 'order_confirmation'], ['whatsappTemplate', 'Xác nhận đơn hàng'], ['whatsappCost', '400.00 VND'], ['whatsappConsent', 'proven:...003'], ['order', 'DH-2026-0001']), fields: [f('noticeType', 'order_confirmation'), f('orderId', U(15))] } },
     { kind: 'crm.order_shipment_create', view: { command: 'crm.order.shipment_create_approved', about: about(['order', 'DH-2026-0001'], ['quotedFee', '32832000.00 VND']), fields: [f('orderId', U(15)), f('shipmentId', U(16)), f('quotedFeeVnd', '32832000.00'), f('codAmountVnd', '1250000.00')] } },
@@ -1153,5 +1156,27 @@ describe('the occasion pack apply card (#8435)', () => {
     };
     expect(render('en', 'pending', missingAboutView, 'crm.sales_order_create_direct')).toContain('Warning: linked stock item not found or invalid');
     expect(render('en', 'pending', missingAboutView, 'crm.sales_order_create_direct')).toContain('data-testid="engage-stock-link-warning"');
+  });
+
+  it('renders crm.sales_order_confirm in both locales without auto-invoicing claims (#12504)', () => {
+    const confirmView: EngageProposalView = {
+      command: 'crm.sales_order.confirm_approved',
+      about: [
+        { label: 'order', value: 'DH-2027-0012' },
+        { label: 'orderTotal', value: '500000 VND' },
+        { label: 'party', value: 'Chị Hương' },
+      ],
+      fields: [
+        { key: 'orderId', value: '6f1c0000-0000-4000-8000-000000000101', long: false },
+        { key: 'version', value: '1', long: false },
+      ],
+    };
+    const viHtml = render('vi', 'pending', confirmView, 'crm.sales_order_confirm');
+    expect(viHtml).toContain('Xác nhận đơn hàng tự đặt đang chờ xác nhận');
+    expect(viHtml).toContain('DH-2027-0012');
+    const enHtml = render('en', 'pending', confirmView, 'crm.sales_order_confirm');
+    expect(enHtml).toContain('Confirm a pending self-service sales order');
+    expect(enHtml).toContain('DH-2027-0012');
+    expect(engageApproveKey('crm.sales_order_confirm')).toBe('engageApprove.crm_sales_order_confirm');
   });
 });

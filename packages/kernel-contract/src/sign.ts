@@ -3143,6 +3143,11 @@ export const zSignTemplateSummary = z.strictObject({
   documentCount: z.number().int().min(1).max(SIGN_MAX_PACKET_DOCS).optional(),
   roleCount: z.number().int(),
   nonCcRoleCount: z.number().int(),
+  signerRoleCount: z.number().int().nonnegative().optional(),
+  signerRolesWithoutFields: z.number().int().nonnegative().optional(),
+  signerRolesWithoutSignature: z.number().int().nonnegative().optional(),
+  anyDocumentInspectFailed: z.boolean().optional(),
+  anyDocumentInspectPending: z.boolean().optional(),
   fieldCount: z.number().int(),
   hasSourceDocx: z.boolean().default(false),
   mergeVariables: z.array(zSignDocxVarKey).max(SIGN_DOCX_MAX_MERGE_VARS).default([]),
@@ -3913,6 +3918,11 @@ export const SIGN_STARTER_TEMPLATE_KINDS = [
   'goods_purchase',
   'business_cooperation',
   'combined_acceptance_liquidation',
+  'internal_advance_request',
+  'employee_asset_handover',
+  'internal_employee_nda',
+  'company_handbook_ack',
+  'internal_signing_auth',
 ] as const;
 export type SignStarterTemplateKind = (typeof SIGN_STARTER_TEMPLATE_KINDS)[number];
 export const zSignStarterTemplateKind = z.enum(SIGN_STARTER_TEMPLATE_KINDS);
@@ -4022,6 +4032,7 @@ export const SIGN_STARTER_TEMPLATE_CATEGORIES = [
   'confidentiality',
   'handover',
   'freelance',
+  'internal_team',
 ] as const;
 export type SignStarterTemplateCategory = (typeof SIGN_STARTER_TEMPLATE_CATEGORIES)[number];
 export const zSignStarterTemplateCategory = z.enum(SIGN_STARTER_TEMPLATE_CATEGORIES);
@@ -4264,6 +4275,10 @@ export const SIGN_CA_SUBFILTERS = ['ETSI.CAdES.detached', 'adbe.pkcs7.detached']
 export type SignCaSubFilter = (typeof SIGN_CA_SUBFILTERS)[number];
 export const zSignCaSubFilter = z.enum(SIGN_CA_SUBFILTERS);
 
+export const SIGN_CA_SCOPES = ['org', 'member'] as const;
+export type SignCaScope = (typeof SIGN_CA_SCOPES)[number];
+export const zSignCaScope = z.enum(SIGN_CA_SCOPES);
+
 export type SignCaConnectionRecord = {
     id: string;
     provider: (typeof SIGN_CA_PROVIDERS)[number];
@@ -4371,7 +4386,9 @@ export type SignCaSigningRequestRecord = {
     id: string;
     envelopeId: string;
     signerId: string | null;
-    caConnectionId: string;
+    caConnectionId: string | null;
+    memberCaConnectionId: string | null;
+    caScope: SignCaScope;
     provider: (typeof SIGN_CA_PROVIDERS)[number];
     digestSha256: string;
     certRef: string;
@@ -4394,7 +4411,9 @@ export const zSignCaSigningRequestRecord: z.ZodType<SignCaSigningRequestRecord, 
   id: zId,
   envelopeId: zId,
   signerId: zId.nullable(),
-  caConnectionId: zId,
+  caConnectionId: zId.nullable(),
+  memberCaConnectionId: zId.nullable(),
+  caScope: zSignCaScope,
   provider: zSignCaProvider,
   digestSha256: z.string(),
   certRef: z.string(),
@@ -4416,13 +4435,17 @@ export const zSignCaSigningRequestRecord: z.ZodType<SignCaSigningRequestRecord, 
 
 export type ZSignCaRequestInitiateInputShape = {
     envelopeId: string;
+    caScope?: SignCaScope | undefined;
     caConnectionId?: string | undefined;
+    memberCaConnectionId?: string | undefined;
     signerId?: string | undefined;
     idempotencyKey?: string | undefined;
   };
 export const zSignCaRequestInitiateInput: z.ZodType<ZSignCaRequestInitiateInputShape, ZSignCaRequestInitiateInputShape> = z.strictObject({
   envelopeId: zId,
+  caScope: zSignCaScope.optional(),
   caConnectionId: zId.optional(),
+  memberCaConnectionId: zId.optional(),
   signerId: zId.optional(),
   idempotencyKey: zId.optional(),
 });
@@ -9262,6 +9285,11 @@ export const SIGN_VN_SME_STARTER_KEYS = [
   'liquidation_minutes',
   'goods_purchase',
   'corporate_poa',
+  'internal_advance_request',
+  'employee_asset_handover',
+  'internal_employee_nda',
+  'company_handbook_ack',
+  'internal_signing_auth',
 ] as const;
 export type SignVnSmeStarterKey = (typeof SIGN_VN_SME_STARTER_KEYS)[number];
 export const zSignVnSmeStarterKey = z.enum(SIGN_VN_SME_STARTER_KEYS);
@@ -9275,6 +9303,7 @@ export const SIGN_VN_SME_STARTER_CATEGORIES = [
   'freelance',
   'amendment',
   'corporate',
+  'internal_team',
 ] as const;
 export type SignVnSmeStarterCategory = (typeof SIGN_VN_SME_STARTER_CATEGORIES)[number];
 export const zSignVnSmeStarterCategory = z.enum(SIGN_VN_SME_STARTER_CATEGORIES);

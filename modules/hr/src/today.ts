@@ -52,6 +52,9 @@ import { addDaysLocalDate } from './shifts.ts';
 import { loadStaffExpenseWatchesForScope } from './staff-expenses.ts';
 import { loadCommissionWatchesForScope } from './sales-commission.ts';
 import { loadBudgetWatchesForScope } from './payroll-budget.ts';
+import { loadGuidedPayrollTodayWatchSignals } from './payroll-guided.ts';
+import { loadJobPayChangeTodayWatchSignals } from './job-pay-changes.ts';
+import { loadLeaveCalendarTodayWatchSignals } from './leave-calendar.ts';
 import { loadUpcomingCelebrations } from './team-directory.ts';
 import { loadManagedLocationSet } from './work-locations.ts';
 
@@ -1148,6 +1151,96 @@ export async function hrTodayItemsForManager(
     }
   }
 
+  // Stage 42 S42-2 (#12351): 2 content-free Vy guided payroll watches (zero employee names, zero salary amounts, zero PII).
+  const guidedWatches = await loadGuidedPayrollTodayWatchSignals(ctx);
+  if (guidedWatches.readyToReview) {
+    items.push({
+      app: 'hr',
+      kind: 'flag',
+      id: 'hr-guided-payroll-ready-to-review',
+      title: hrTitle('guidedPayrollReadyToReview', {
+        count: guidedWatches.readyToReview.count,
+        month: guidedWatches.readyToReview.month,
+      }),
+      count: guidedWatches.readyToReview.count,
+      severity: guidedWatches.readyToReview.hasBlocking ? 'block' : 'warn',
+      href: `/hr/payroll?mode=guided&step=2&runId=${guidedWatches.readyToReview.runId}`,
+    });
+  }
+  if (guidedWatches.payslipsUnpublished) {
+    items.push({
+      app: 'hr',
+      kind: 'flag',
+      id: 'hr-guided-payroll-payslips-unpublished',
+      title: hrTitle('guidedPayrollPayslipsUnpublished', {
+        count: guidedWatches.payslipsUnpublished.count,
+        month: guidedWatches.payslipsUnpublished.month,
+      }),
+      count: guidedWatches.payslipsUnpublished.count,
+      severity: 'warn',
+      href: `/hr/payroll?mode=guided&step=3&runId=${guidedWatches.payslipsUnpublished.runId}`,
+    });
+  }
+
+  // Stage 43 S43-2 (#12519): 2 content-free Vy watches on job and pay changes (counts and one date, no name, title or amount).
+  const changeWatches = await loadJobPayChangeTodayWatchSignals(ctx, todayVn);
+  if (changeWatches.pendingApprovalCount > 0) {
+    items.push({
+      app: 'hr',
+      kind: 'flag',
+      id: 'hr-job-pay-change-pending-approval',
+      title: hrTitle('jobPayChangePendingApproval', { count: changeWatches.pendingApprovalCount }),
+      count: changeWatches.pendingApprovalCount,
+      severity: 'warn',
+      href: '/hr/employees?tab=approvals&section=job_pay_changes',
+    });
+  }
+  if (changeWatches.scheduledDueCount > 0) {
+    items.push({
+      app: 'hr',
+      kind: 'flag',
+      id: 'hr-job-pay-change-scheduled-due',
+      title: hrTitle('jobPayChangeScheduledDue', { count: changeWatches.scheduledDueCount }),
+      count: changeWatches.scheduledDueCount,
+      severity: 'warn',
+      ...(changeWatches.scheduledDueSince !== null
+        ? { dueAt: `${changeWatches.scheduledDueSince}${HR_DUE_TIME}` }
+        : {}),
+      href: '/hr/employees?tab=directory&filter=scheduled_changes',
+    });
+  }
+
+  // Stage 44 S44-2 (#12704): 2 content-free Vy leave calendar watches (counts + earliest date only; zero names/reasons/PII).
+  const leaveCalWatches = await loadLeaveCalendarTodayWatchSignals(ctx, todayVn, now, 'hr_admin');
+  if (leaveCalWatches.overlapRiskDepartmentCount > 0) {
+    items.push({
+      app: 'hr',
+      kind: 'flag',
+      id: 'hr-leave-overlap-risk',
+      title: hrTitle('leaveOverlapRisk', { count: leaveCalWatches.overlapRiskDepartmentCount }),
+      count: leaveCalWatches.overlapRiskDepartmentCount,
+      severity: 'warn',
+      ...(leaveCalWatches.overlapRiskEarliestDate !== null
+        ? { dueAt: `${leaveCalWatches.overlapRiskEarliestDate}${HR_DUE_TIME}` }
+        : {}),
+      href: '/hr/attendance?tab=approvals&view=leave-calendar',
+    });
+  }
+  if (leaveCalWatches.pendingOverdueCount > 0) {
+    items.push({
+      app: 'hr',
+      kind: 'flag',
+      id: 'hr-leave-pending-overdue',
+      title: hrTitle('leavePendingOverdue', { count: leaveCalWatches.pendingOverdueCount }),
+      count: leaveCalWatches.pendingOverdueCount,
+      severity: 'warn',
+      ...(leaveCalWatches.pendingOverdueEarliestDate !== null
+        ? { dueAt: `${leaveCalWatches.pendingOverdueEarliestDate}${HR_DUE_TIME}` }
+        : {}),
+      href: '/hr/attendance?tab=approvals&view=leave-calendar&filter=overdue',
+    });
+  }
+
   return items;
 }
 
@@ -1199,7 +1292,11 @@ async function hrTodayCelebrationItems(
  * only waiting `pending_l1` leave, advance, and business trip requests in their managed department(s),
  * excluding their own linked employee requests and erased employees.
  */
-export async function hrTodayItemsForL1Manager(ctx: QueryContext): Promise<TodayItem[]> {
+export async function hrTodayItemsForL1Manager(
+  ctx: QueryContext,
+  todayVn: string = vietnamToday(new Date()),
+  now: Date = new Date(),
+): Promise<TodayItem[]> {
   const userId = ctx.actor.type === 'user' ? ctx.actor.userId : null;
   if (userId === null) return [];
 
@@ -1210,71 +1307,122 @@ export async function hrTodayItemsForL1Manager(ctx: QueryContext): Promise<Today
     .where('manager_user_id', '=', userId)
     .where('archived_at', 'is', null)
     .execute();
-  if (managedDepts.length === 0) return [];
 
-  const managedDeptIds = managedDepts.map((d) => d.id);
   const out: TodayItem[] = [];
+  if (managedDepts.length > 0) {
+    const managedDeptIds = managedDepts.map((d) => d.id);
 
-  const countRow = await ctx.trx
-    .selectFrom('ludy_hr.leave_request as r')
-    .select(sql<number>`pg_catalog.count(*)::int`.as('total'))
-    .where('r.org_id', '=', ctx.orgId)
-    .where('r.department_id', 'in', managedDeptIds)
-    .where('r.status', '=', 'pending_l1')
-    .where(sql<boolean>`NOT ludy_hr.is_self_employee(r.org_id, r.employee_id)`)
-    .where(sql<boolean>`ludy_hr.leave_request_employee_name(r.org_id, r.id) IS NOT NULL`)
-    .executeTakeFirst();
-  const pendingL1Count = Number(countRow?.total ?? 0);
-  if (pendingL1Count > 0) {
-    out.push({
-      app: 'hr',
-      kind: 'proposal',
-      id: 'leave-approvals-l1',
-      title: hrTitle('deptLeave', { count: pendingL1Count }),
-      count: pendingL1Count,
-      href: '/hr/my',
-    });
+    const countRow = await ctx.trx
+      .selectFrom('ludy_hr.leave_request as r')
+      .select(sql<number>`pg_catalog.count(*)::int`.as('total'))
+      .where('r.org_id', '=', ctx.orgId)
+      .where('r.department_id', 'in', managedDeptIds)
+      .where('r.status', '=', 'pending_l1')
+      .where(sql<boolean>`NOT ludy_hr.is_self_employee(r.org_id, r.employee_id)`)
+      .where(sql<boolean>`ludy_hr.leave_request_employee_name(r.org_id, r.id) IS NOT NULL`)
+      .executeTakeFirst();
+    const pendingL1Count = Number(countRow?.total ?? 0);
+    if (pendingL1Count > 0) {
+      out.push({
+        app: 'hr',
+        kind: 'proposal',
+        id: 'leave-approvals-l1',
+        title: hrTitle('deptLeave', { count: pendingL1Count }),
+        count: pendingL1Count,
+        href: '/hr/my',
+      });
+    }
+
+    const advL1Row = await ctx.trx
+      .selectFrom('ludy_hr.salary_advance_request as r')
+      .select(sql<number>`pg_catalog.count(*)::int`.as('total'))
+      .where('r.org_id', '=', ctx.orgId)
+      .where('r.department_id', 'in', managedDeptIds)
+      .where('r.status', '=', 'pending_l1')
+      .where(sql<boolean>`NOT ludy_hr.is_self_employee(r.org_id, r.employee_id)`)
+      .where(sql<boolean>`ludy_hr.hr_stage6b_request_employee_name(r.org_id, 'salary_advance', r.id) IS NOT NULL`)
+      .executeTakeFirst();
+    const pendingAdvL1Count = Number(advL1Row?.total ?? 0);
+    if (pendingAdvL1Count > 0) {
+      out.push({
+        app: 'hr',
+        kind: 'proposal',
+        id: 'salary-advance-approvals-l1',
+        title: hrTitle('deptSalaryAdvances', { count: pendingAdvL1Count }),
+        count: pendingAdvL1Count,
+        href: '/hr/my',
+      });
+    }
+
+    const tripL1Row = await ctx.trx
+      .selectFrom('ludy_hr.business_trip_request as r')
+      .select(sql<number>`pg_catalog.count(*)::int`.as('total'))
+      .where('r.org_id', '=', ctx.orgId)
+      .where('r.department_id', 'in', managedDeptIds)
+      .where('r.status', '=', 'pending_l1')
+      .where(sql<boolean>`NOT ludy_hr.is_self_employee(r.org_id, r.employee_id)`)
+      .where(sql<boolean>`ludy_hr.hr_stage6b_request_employee_name(r.org_id, 'business_trip', r.id) IS NOT NULL`)
+      .executeTakeFirst();
+    const pendingTripL1Count = Number(tripL1Row?.total ?? 0);
+    if (pendingTripL1Count > 0) {
+      out.push({
+        app: 'hr',
+        kind: 'proposal',
+        id: 'business-trip-approvals-l1',
+        title: hrTitle('deptBusinessTrips', { count: pendingTripL1Count }),
+        count: pendingTripL1Count,
+        href: '/hr/my',
+      });
+    }
   }
 
-  const advL1Row = await ctx.trx
-    .selectFrom('ludy_hr.salary_advance_request as r')
-    .select(sql<number>`pg_catalog.count(*)::int`.as('total'))
-    .where('r.org_id', '=', ctx.orgId)
-    .where('r.department_id', 'in', managedDeptIds)
-    .where('r.status', '=', 'pending_l1')
-    .where(sql<boolean>`NOT ludy_hr.is_self_employee(r.org_id, r.employee_id)`)
-    .where(sql<boolean>`ludy_hr.hr_stage6b_request_employee_name(r.org_id, 'salary_advance', r.id) IS NOT NULL`)
-    .executeTakeFirst();
-  const pendingAdvL1Count = Number(advL1Row?.total ?? 0);
-  if (pendingAdvL1Count > 0) {
-    out.push({
-      app: 'hr',
-      kind: 'proposal',
-      id: 'salary-advance-approvals-l1',
-      title: hrTitle('deptSalaryAdvances', { count: pendingAdvL1Count }),
-      count: pendingAdvL1Count,
-      href: '/hr/my',
-    });
+  // Fast-path plain staff members (no managed department and no active hr_operational delegation)
+  // before running Stage 44 leave calendar watch queries.
+  if (managedDepts.length === 0) {
+    const activeDelegation = await ctx.trx
+      .selectFrom('ludy_hr.approval_delegation')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('delegate_user_id', '=', userId)
+      .where('status', '=', 'active')
+      .where('scope', '=', 'hr_operational')
+      .where('starts_on', '<=', todayVn)
+      .where('ends_on', '>=', todayVn)
+      .limit(1)
+      .executeTakeFirst();
+    if (!activeDelegation) {
+      return out;
+    }
   }
 
-  const tripL1Row = await ctx.trx
-    .selectFrom('ludy_hr.business_trip_request as r')
-    .select(sql<number>`pg_catalog.count(*)::int`.as('total'))
-    .where('r.org_id', '=', ctx.orgId)
-    .where('r.department_id', 'in', managedDeptIds)
-    .where('r.status', '=', 'pending_l1')
-    .where(sql<boolean>`NOT ludy_hr.is_self_employee(r.org_id, r.employee_id)`)
-    .where(sql<boolean>`ludy_hr.hr_stage6b_request_employee_name(r.org_id, 'business_trip', r.id) IS NOT NULL`)
-    .executeTakeFirst();
-  const pendingTripL1Count = Number(tripL1Row?.total ?? 0);
-  if (pendingTripL1Count > 0) {
+  // Stage 44 S44-2 (#12704): L1 manager + active hr_operational delegate content-free leave calendar watches.
+  const leaveCalWatches = await loadLeaveCalendarTodayWatchSignals(ctx, todayVn, now, 'l1_manager');
+  if (leaveCalWatches.overlapRiskDepartmentCount > 0) {
     out.push({
       app: 'hr',
-      kind: 'proposal',
-      id: 'business-trip-approvals-l1',
-      title: hrTitle('deptBusinessTrips', { count: pendingTripL1Count }),
-      count: pendingTripL1Count,
-      href: '/hr/my',
+      kind: 'flag',
+      id: 'hr-leave-overlap-risk',
+      title: hrTitle('leaveOverlapRisk', { count: leaveCalWatches.overlapRiskDepartmentCount }),
+      count: leaveCalWatches.overlapRiskDepartmentCount,
+      severity: 'warn',
+      ...(leaveCalWatches.overlapRiskEarliestDate !== null
+        ? { dueAt: `${leaveCalWatches.overlapRiskEarliestDate}${HR_DUE_TIME}` }
+        : {}),
+      href: '/hr/attendance?tab=approvals&view=leave-calendar',
+    });
+  }
+  if (leaveCalWatches.pendingOverdueCount > 0) {
+    out.push({
+      app: 'hr',
+      kind: 'flag',
+      id: 'hr-leave-pending-overdue',
+      title: hrTitle('leavePendingOverdue', { count: leaveCalWatches.pendingOverdueCount }),
+      count: leaveCalWatches.pendingOverdueCount,
+      severity: 'warn',
+      ...(leaveCalWatches.pendingOverdueEarliestDate !== null
+        ? { dueAt: `${leaveCalWatches.pendingOverdueEarliestDate}${HR_DUE_TIME}` }
+        : {}),
+      href: '/hr/attendance?tab=approvals&view=leave-calendar&filter=overdue',
     });
   }
 
@@ -1520,7 +1668,7 @@ export const hrToday = defineQuery({
       const now = input.now ? new Date(input.now) : new Date();
       const todayVn = vietnamToday(now);
       const [l1Items, celebrationItems, selfCertItems, selfDocItems, selfOtItems] = await Promise.all([
-        hrTodayItemsForL1Manager(ctx),
+        hrTodayItemsForL1Manager(ctx, todayVn, now),
         hrTodayCelebrationItems(ctx, todayVn, '/hr/my'),
         hrTodaySelfCertificateItems(ctx, todayVn),
         hrTodaySelfDocumentItems(ctx, todayVn),

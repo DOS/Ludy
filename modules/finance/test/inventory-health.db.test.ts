@@ -569,4 +569,150 @@ suite('Inventory Capital Health DB integration (Wave 8C-1, #11094)', () => {
       status: 409,
     });
   });
+
+  it('computes Global US GAAP USD GL/COGS tie-out on 1200-1230/1290/5000 (excluding 8900) and does not block provision on unrelated 1120 other receivables (#12438)', async () => {
+    const owner = await identity('owner-us-gaap');
+    const { orgId } = await createOrg(
+      rt,
+      asUser(owner),
+      'Acme US Inventory LLC',
+      undefined,
+      undefined,
+      {
+        countryCode: 'US',
+        localizationPack: 'global',
+        baseCurrency: 'USD',
+      },
+    );
+    const entities = await adminQuery<{ id: string }>(
+      'SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1::uuid AND is_default',
+      [orgId],
+    );
+    const entity = entities[0]?.id;
+    if (!entity) throw new Error('default legal entity missing');
+    const org: OrgCtx = { orgId, owner, viewer: owner, entity };
+
+    await rt.execute(
+      'finance.books.configure_global',
+      { legalEntityId: org.entity, regime: 'us_gaap' },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+
+    const todayRows = await adminQuery<{ today: string }>(
+      "SELECT (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date::text AS today",
+    );
+    const today = todayRows[0]?.today;
+    if (!today) throw new Error('database today missing');
+    const period = today.slice(0, 7);
+    const monthStart = `${period}-01`;
+
+    // Create Global stock items on 1200 (merchandise) and 1210 (raw materials) via command
+    const merch = await rt.execute<{ id: string }>(
+      'finance.stock_item.save',
+      {
+        itemId: null,
+        legalEntityId: org.entity,
+        code: 'US-SKU-1',
+        name: 'Merchandise Widget',
+        unit: 'pcs',
+        stockAccount: '1200',
+        trade: 'goods',
+      },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    const rawMat = await rt.execute<{ id: string }>(
+      'finance.stock_item.save',
+      {
+        itemId: null,
+        legalEntityId: org.entity,
+        code: 'US-RAW-1',
+        name: 'Steel Sheet',
+        unit: 'kg',
+        stockAccount: '1210',
+        trade: 'goods',
+      },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+
+    // Opening stock in current month: 1200 = $200.50, 1210 = $50.25 (total sub-ledger = $250.75)
+    await seedManualMove(org, merch.id, monthStart, '10', '200.50', true);
+    await seedManualMove(org, rawMat.id, monthStart, '5', '50.25', true);
+
+    // Seed matching GL balances on 1200 ($200.50), 1210 ($50.25), 1290 provision ($15.25),
+    // unrelated 1120 Other Receivables ($75.00), COGS 5000 ($125.00), and 8900 closing (excluded!)
+    await seedJournalEntry(org, monthStart, 'US GAAP opening inventory and other receivables', [
+      { account: '1200', debit: '200.50', credit: '0' },
+      { account: '1210', debit: '50.25', credit: '0' },
+      { account: '1120', debit: '75.00', credit: '0' },
+      { account: '1010', debit: '0', credit: '325.75' },
+    ]);
+    await seedJournalEntry(org, monthStart, 'Operating COGS and write-down allowance', [
+      { account: '5000', debit: '125.00', credit: '0' },
+      { account: '1290', debit: '0', credit: '15.25' },
+      { account: '1010', debit: '0', credit: '109.75' },
+    ]);
+    await seedJournalEntry(org, monthStart, 'Close 5000 to 8900 income summary (excluded)', [
+      { account: '8900', debit: '125.00', credit: '0' },
+      { account: '5000', debit: '0', credit: '125.00' },
+    ]);
+
+    const out = await rt.query<FinanceInventoryHealthOut>(
+      'finance.inventory_health.workbench',
+      { period, asOf: today },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+
+    expect(() => zFinanceInventoryHealthOut.parse(out)).not.toThrow();
+    expect(out.regime).toBe('us_gaap');
+    expect(out.gl.gl152).toBe('50.25');
+    expect(out.gl.gl156).toBe('200.5');
+    expect(out.gl.glInventoryGross).toBe('250.75');
+    expect(out.gl.existingProvision2294).toBe('15.25');
+    expect(out.gl.glInventoryNet).toBe('235.5');
+    // Unrelated 1120 Other Receivables ($75.00) MUST NOT report as inventory shortage or block provision!
+    expect(out.gl.waitingShortage1381).toBe('0');
+    expect(out.provisionHint.prerequisites.hasWaitingShortage1381).toBe(false);
+    // 1200 + 1210 tie out with GL -> 0 gap, no mismatch, readyForProposal = true
+    expect(out.gl.subledger156Value).toBe('250.75');
+    expect(out.gl.reconciliationGap156).toBe('0');
+    expect(out.gl.glSubledgerMismatch).toBe(false);
+    expect(out.cogsHealth.status).toBe('healthy');
+    expect(out.provisionHint.prerequisites.readyForProposal).toBe(true);
+    // COGS = 125.00 (8900 closing excluded!)
+    expect(out.gl.periodCogs).toBe('125');
+    expect(out.provisionHint.accounts).toEqual({ expense: '5000', provision: '1290' });
+
+    // Request a decimal USD provision proposal on 5000/1290 (Dr 5000 10.50 / Cr 1290 10.50)
+    const prop = await rt.execute<{ proposalId: string }>(
+      'kernel.proposal.request',
+      {
+        command: JOURNAL_VOUCHER_COMMAND,
+        input: {
+          date: today,
+          description: `${inventoryProvisionKey(today)} Inventory write-down provision top-up`,
+          legalEntityId: org.entity,
+          lines: [
+            { account: '5000', debit: '10.5', credit: '0' },
+            { account: '1290', debit: '0', credit: '10.5' },
+          ],
+        },
+      },
+      { actor: asUser(org.owner), orgId: org.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(prop.proposalId).toBeTruthy();
+
+    // Unreconciled 1210-only GL adjustment MUST trigger glSubledgerMismatch and block provision
+    await seedJournalEntry(org, monthStart, 'Unreconciled raw materials GL adjustment', [
+      { account: '1210', debit: '10.00', credit: '0' },
+      { account: '1010', debit: '0', credit: '10.00' },
+    ]);
+    const mismatchOut = await rt.query<FinanceInventoryHealthOut>(
+      'finance.inventory_health.workbench',
+      { period, asOf: today },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    expect(mismatchOut.gl.glSubledgerMismatch).toBe(true);
+    expect(mismatchOut.gl.reconciliationGap156).toBe('10');
+    expect(mismatchOut.provisionHint.prerequisites.readyForProposal).toBe(false);
+  });
 });

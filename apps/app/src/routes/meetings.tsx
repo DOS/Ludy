@@ -57,11 +57,35 @@ import { MinutesLinkSwitchCard } from '../components/minutes-link.tsx';
 import { HrMinutesAttachSwitchCard } from '../components/hr-minutes-attach-switch.tsx';
 import { MeetingHookCard } from '../components/meeting-hook.tsx';
 import { MinutesChannelsCard } from '../components/meeting-chat.tsx';
+import { MeetingsDailyRitualBar } from '../components/meetings-daily-ritual-bar.tsx';
 import { MeetingsHubAttentionBar } from '../components/meetings-hub-attention-bar.tsx';
+import { MeetingHubSmartViewsBar } from '../components/meeting-hub-smart-views-bar.tsx';
 import { RecordingNotice } from '../components/recording-notice.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, extractMeetingTranscriptDocx, orpc, queryClient, uploadMeetingMedia } from '../lib/api.ts';
+import {
+  applySavedViewFilters,
+  buildFilteredReelSelection,
+  buildMeetingHubViewsStorageKey,
+  computeSmartChipCounts,
+  deleteMeetingHubSavedView,
+  filterMeetingsBySmartChip,
+  getMeetingHubViewsCopy,
+  groupMeetingsForHub,
+  readMeetingHubSavedViews,
+  saveMeetingHubView,
+  snapshotMeetingFilterForSavedView,
+  subscribeMeetingHubViewsSignOut,
+  type DeleteMeetingHubViewResult,
+  type FilteredReelSelection,
+  type MeetingHubGroupBy,
+  type MeetingHubSavedView,
+  type MeetingSmartChip,
+  type SaveMeetingHubViewResult,
+} from '../lib/meeting-hub-views.ts';
 import { formatQuickMeetingTitle, QUICK_TITLE_MAX_CHARS, resolveQuickTitleLocale } from '../lib/meeting-quick-title.ts';
+import { getMeetingReelCopy } from '../lib/meeting-reel.ts';
+import { getTeamInsightsCopy } from '../lib/meeting-team-insights.ts';
 import { isConsentMethodNotAllowed } from '../lib/meeting-record-workbench.ts';
 import {
   checkDocxTranscriptSize,
@@ -814,10 +838,16 @@ export function MeetingsPage() {
   const [attentionDismissedSlug, setAttentionDismissedSlug] = useState<string | null>(null);
   const [filter, setFilter] = useState<MeetingListFilter>(() => initialUrlState.filter);
   const [sort, setSort] = useState<MeetingSort>(() => initialUrlState.sort);
+  const [activeChip, setActiveChip] = useState<MeetingSmartChip>('all');
+  const [groupBy, setGroupBy] = useState<MeetingHubGroupBy>('none');
+  const [activeSavedViewId, setActiveSavedViewId] = useState<string | null>(null);
   const [trackedSlug, setTrackedSlug] = useState(slug);
   if (trackedSlug !== slug) {
     setTrackedSlug(slug);
     setFilter((cur) => clearOrgScopedMeetingFilters(cur));
+    setActiveChip('all');
+    setGroupBy('none');
+    setActiveSavedViewId(null);
   }
   const nonSearchSyncKey = (f: MeetingListFilter, s: MeetingSort): string =>
     JSON.stringify([
@@ -1036,7 +1066,36 @@ export function MeetingsPage() {
   const orgRole = useQuery(orpc.org.get.queryOptions()).data?.role;
   const currentUserId = useQuery(orpc.me.get.queryOptions()).data?.userId ?? null;
   const canSeeLoad = orgRole === 'owner' || orgRole === 'admin';
+  const canCompileReel = orgRole === 'owner' || orgRole === 'admin' || orgRole === 'member';
   const locale = useLocale() === 'en' ? 'en' : 'vi';
+  const hubViewsCopy = getMeetingHubViewsCopy(locale);
+  const savedViewsStorageKey = useMemo(
+    () => buildMeetingHubViewsStorageKey(slug, currentUserId),
+    [slug, currentUserId],
+  );
+  const [trackedViewsKey, setTrackedViewsKey] = useState<string | null>(savedViewsStorageKey);
+  const [savedViews, setSavedViews] = useState<readonly MeetingHubSavedView[]>(() =>
+    savedViewsStorageKey !== null ? readMeetingHubSavedViews(slug, currentUserId) : [],
+  );
+  if (trackedViewsKey !== savedViewsStorageKey) {
+    setTrackedViewsKey(savedViewsStorageKey);
+    setSavedViews(savedViewsStorageKey !== null ? readMeetingHubSavedViews(slug, currentUserId) : []);
+    setActiveSavedViewId(null);
+  }
+  useEffect(
+    () =>
+      subscribeMeetingHubViewsSignOut(
+        () => {
+          setSavedViews([]);
+          setActiveSavedViewId(null);
+        },
+        {
+          loadSubscriber: () =>
+            import('../lib/ceremony-boot.ts').then((mod) => mod.subscribeCeremonySignedOut),
+        },
+      ),
+    [],
+  );
   const meetingsQuery = useQuery(orpc.meetings.list.queryOptions({ input: { limit: 200 } }));
   // The entity filter (customer, deal, project) is answered by the server from the stored links, not from the at most ten display links of a row (#8815): while a filter is chosen, the same list is asked with it.
   const entityFilterOn = filter.partyId !== '' || filter.dealId !== '' || filter.projectId !== '';
@@ -1075,16 +1134,23 @@ export function MeetingsPage() {
     },
   });
   const sampleMeeting = useMemo(() => getSampleMeetingData(locale), [locale]);
-  const todayAgendaQuery = useQuery({
-    ...orpc.meetings.today.facts.queryOptions({ input: {} }),
-    enabled: meetingsOn && activeTab === 'today',
-    staleTime: 60_000,
-    refetchOnWindowFocus: false,
-  });
   const upcomingAgendaQuery = useQuery({
     ...orpc.meetings.agenda.list.queryOptions({ input: { range: 'upcoming' } }),
     enabled: meetingsOn,
     staleTime: 60_000,
+    refetchOnWindowFocus: false,
+  });
+  // Keep #6546 lazy gate when calendar read is off, while preloading today.facts for the Daily Ritual Bar and Today badge once calendar read is enabled.
+  const todayAgendaQuery = useQuery({
+    ...orpc.meetings.today.facts.queryOptions({ input: {} }),
+    enabled: meetingsOn && (activeTab === 'today' || upcomingAgendaQuery.data?.enabled === true),
+    staleTime: 60_000,
+    refetchOnWindowFocus: false,
+  });
+  const calendarProvidersQuery = useQuery({
+    ...orpc.calendar.providers.queryOptions(),
+    enabled: meetingsOn && upcomingAgendaQuery.data?.enabled === false && orgRole !== 'viewer',
+    staleTime: 5 * 60_000,
     refetchOnWindowFocus: false,
   });
 
@@ -1101,12 +1167,99 @@ export function MeetingsPage() {
   const listedMeetings = entityMatches ?? allMeetings;
   // The labels of the rows listed (each row carries its own): the entity filter's rows may not all be among the unfiltered list's.
   const labelsByMeeting = useMemo(() => labelsByMeetingOf(listedMeetings), [listedMeetings]);
-  const filteredMeetings = useMemo(
+  const baseFilteredMeetings = useMemo(
     () => filterAndSortMeetings(listedMeetings, filter, sort, labelsByMeeting, entityMatchIds, { currentUserId }),
     [listedMeetings, filter, sort, labelsByMeeting, entityMatchIds, currentUserId],
   );
+  const smartChipCounts = useMemo(
+    () => computeSmartChipCounts(baseFilteredMeetings, { currentUserId }),
+    [baseFilteredMeetings, currentUserId],
+  );
+  const filteredMeetings = useMemo(
+    () => filterMeetingsBySmartChip(baseFilteredMeetings, activeChip, { currentUserId }),
+    [baseFilteredMeetings, activeChip, currentUserId],
+  );
+  const groupedMeetings = useMemo(
+    () => groupMeetingsForHub(filteredMeetings, groupBy),
+    [filteredMeetings, groupBy],
+  );
+  const filteredReelSelection = useMemo(
+    () => buildFilteredReelSelection(filteredMeetings),
+    [filteredMeetings],
+  );
+  const currentFilterSnapshotJson = useMemo(
+    () => JSON.stringify(snapshotMeetingFilterForSavedView(filter, sort)),
+    [filter, sort],
+  );
+  const effectiveActiveSavedViewId = useMemo(() => {
+    if (activeSavedViewId === null) return null;
+    const match = savedViews.find((v) => v.id === activeSavedViewId);
+    if (!match) return null;
+    if (match.chip !== activeChip || match.groupBy !== groupBy) return null;
+    if (JSON.stringify(match.filters) !== currentFilterSnapshotJson) return null;
+    return match.id;
+  }, [activeSavedViewId, savedViews, activeChip, groupBy, currentFilterSnapshotJson]);
   const activeFilterCount = countActiveMeetingFilters(filter);
-  const filterOrSearchActive = hasActiveMeetingFilter(filter);
+  const filterOrSearchActive = hasActiveMeetingFilter(filter) || activeChip !== 'all';
+
+  const handleSelectChip = (chip: MeetingSmartChip) => {
+    setActiveChip(chip);
+    setActiveSavedViewId(null);
+  };
+
+  const handleGroupByChange = (nextGroupBy: MeetingHubGroupBy) => {
+    setGroupBy(nextGroupBy);
+    setActiveSavedViewId(null);
+  };
+
+  const handleSaveCurrentView = (name: string): SaveMeetingHubViewResult => {
+    const result = saveMeetingHubView({
+      orgSlug: slug,
+      userId: currentUserId,
+      name,
+      chip: activeChip,
+      groupBy,
+      filter,
+      sort,
+    });
+    if (result.ok) {
+      setSavedViews(result.views);
+      setActiveSavedViewId(result.view.id);
+    } else if (result.reason !== 'missing_scope') {
+      setSavedViews(result.views);
+    }
+    return result;
+  };
+
+  const handleApplySavedView = (view: MeetingHubSavedView) => {
+    setActiveChip(view.chip);
+    setGroupBy(view.groupBy);
+    setFilter(applySavedViewFilters(view.filters));
+    setSort(view.filters.sort ?? 'started_desc');
+    setActiveSavedViewId(view.id);
+  };
+
+  const handleDeleteSavedView = (viewId: string): DeleteMeetingHubViewResult => {
+    const result = deleteMeetingHubSavedView(slug, currentUserId, viewId);
+    if (result.ok) {
+      setSavedViews(result.views);
+      if (activeSavedViewId === viewId) {
+        setActiveSavedViewId(null);
+      }
+    } else if (result.reason !== 'missing_scope') {
+      setSavedViews(result.views);
+    }
+    return result;
+  };
+
+  const handleCompileFilteredReel = (selection: FilteredReelSelection) => {
+    if (!canCompileReel || selection.meetingIds.length === 0) return;
+    void navigate({
+      to: '/$slug/meetings/reel',
+      params: { slug },
+      search: { meetingIds: selection.meetingIdsParam },
+    });
+  };
 
   // Scoped Recorded-tab keyboard ergonomics: `/` focuses and selects #meeting-search, while `j`/`k` steps rows inside the DataTable without hijacking editable or overlay keys (WCAG 2.1.4).
   useEffect(() => {
@@ -1263,6 +1416,24 @@ export function MeetingsPage() {
               >
                 {t('settingsTrigger')}
               </Button>
+              <Link
+                to="/$slug/meetings/reel"
+                params={{ slug }}
+                className={buttonVariants({ variant: 'outline', className: 'max-md:min-h-11' })}
+                data-testid="meetings-open-reel"
+              >
+                {getMeetingReelCopy(locale).entryButton}
+              </Link>
+              {canCompileReel && (
+                <Link
+                  to="/$slug/meetings/insights"
+                  params={{ slug }}
+                  className={buttonVariants({ variant: 'outline', className: 'max-md:min-h-11' })}
+                  data-testid="meetings-open-insights"
+                >
+                  {getTeamInsightsCopy(locale).entryButton}
+                </Link>
+              )}
               <Link to="/$slug/meetings/record" params={{ slug }} className={buttonVariants({ variant: 'outline', className: 'max-md:min-h-11' })}>
                 {t('record.open')}
               </Link>
@@ -1419,6 +1590,27 @@ export function MeetingsPage() {
             )}
           </div>
 
+          <MeetingsDailyRitualBar
+            slug={slug}
+            todayFacts={todayAgendaQuery.data}
+            upcomingAgenda={upcomingAgendaQuery.data}
+            meetings={allMeetings}
+            serverTotalOpenActions={openActionsTotalQuery.data?.totalOpen}
+            openActionsFilterActive={filter.hasOpenActions}
+            onToggleOpenActionsFilter={() => setFilter((cur) => ({ ...cur, hasOpenActions: !cur.hasOpenActions }))}
+            onOpenTodayTab={() => handleTabChange('today')}
+            onOpenActionsTab={() => handleTabChange('actions')}
+            onVietnamDayChange={() => {
+              void upcomingAgendaQuery.refetch();
+              if (todayAgendaQuery.isEnabled) {
+                void todayAgendaQuery.refetch();
+              }
+            }}
+            todayDataUpdatedAt={todayAgendaQuery.dataUpdatedAt}
+            canRecord={orgRole !== 'viewer'}
+            hasCalendarProviders={(calendarProvidersQuery.data?.length ?? 0) > 0}
+          />
+
           <MeetingsHubAttentionBar
             slug={slug}
             summary={attentionSummary}
@@ -1432,6 +1624,25 @@ export function MeetingsPage() {
               focusTarget?.focus?.({ preventScroll: true });
             }}
           />
+
+          {!meetingsQuery.error && (allMeetings.length > 0 || savedViews.length > 0 || activeChip !== 'all' || groupBy !== 'none') && (
+            <MeetingHubSmartViewsBar
+              activeChip={activeChip}
+              counts={smartChipCounts}
+              onSelectChip={handleSelectChip}
+              groupBy={groupBy}
+              onGroupByChange={handleGroupByChange}
+              savedViews={savedViews}
+              activeSavedViewId={effectiveActiveSavedViewId}
+              canSaveViews={savedViewsStorageKey !== null}
+              onSaveView={handleSaveCurrentView}
+              onApplySavedView={handleApplySavedView}
+              onDeleteSavedView={handleDeleteSavedView}
+              canCompileReel={canCompileReel}
+              reelSelection={filteredReelSelection}
+              onCompileFilteredReel={handleCompileFilteredReel}
+            />
+          )}
 
           <div className="space-y-2">
             <FilterBar
@@ -1773,7 +1984,11 @@ export function MeetingsPage() {
                   variant="ghost"
                   className="max-md:min-h-11 text-muted-foreground hover:text-foreground"
                   data-testid="meetings-quick-triage-reset"
-                  onClick={() => setFilter(EMPTY_MEETING_FILTER)}
+                  onClick={() => {
+                    setFilter(EMPTY_MEETING_FILTER);
+                    setActiveChip('all');
+                    setActiveSavedViewId(null);
+                  }}
                 >
                   {t('filters.reset')}
                 </Button>
@@ -1860,7 +2075,11 @@ export function MeetingsPage() {
                 <Button
                   type="button"
                   variant="outline"
-                  onClick={() => setFilter(EMPTY_MEETING_FILTER)}
+                  onClick={() => {
+                    setFilter(EMPTY_MEETING_FILTER);
+                    setActiveChip('all');
+                    setActiveSavedViewId(null);
+                  }}
                   className="max-md:min-h-11"
                   data-testid="meetings-clear-filters"
                 >
@@ -1870,11 +2089,9 @@ export function MeetingsPage() {
             />
           ) : (
             <div ref={tableContainerRef}>
-              <DataTable
-                stacked
-                head={[t('table.colMeeting'), t('table.colWhen'), t('table.colSummary'), t('table.colRetention')]}
-              >
-                {filteredMeetings.map((m: MeetingListItem, index: number) => {
+              {(() => {
+                const tableHead = [t('table.colMeeting'), t('table.colWhen'), t('table.colSummary'), t('table.colRetention')];
+                const renderMeetingRow = (m: MeetingListItem, index: number) => {
                   const duration = m.lengthSeconds === null ? null : formatMeetingDuration(m.lengthSeconds, durationLabels);
                   const rowLabels = sliceMeetingRowBadges(labelsByMeeting.get(m.id) ?? []);
                   const rowLinks = sliceMeetingRowBadges(m.links ?? []);
@@ -1989,8 +2206,46 @@ export function MeetingsPage() {
                       </TableCell>
                     </TableRow>
                   );
-                })}
-              </DataTable>
+                };
+
+                if (groupBy === 'none') {
+                  return (
+                    <DataTable stacked head={tableHead}>
+                      {filteredMeetings.map((m: MeetingListItem, index: number) => renderMeetingRow(m, index))}
+                    </DataTable>
+                  );
+                }
+
+                let rowOffset = 0;
+                return (
+                  <div className="space-y-4" data-testid="meetings-grouped-list">
+                    {groupedMeetings.map((group) => {
+                      if (group.key === 'all') return null;
+                      const heading = hubViewsCopy.groupHeadings[group.key];
+                      const startOffset = rowOffset;
+                      rowOffset += group.items.length;
+                      return (
+                        <section
+                          key={group.key}
+                          aria-label={heading}
+                          data-testid={`meetings-group-${group.key}`}
+                          className="space-y-2"
+                        >
+                          <div className="flex items-center gap-2">
+                            <h2 className="text-sm font-semibold text-foreground">{heading}</h2>
+                            <Badge variant="secondary" className="tabular-nums" data-testid={`meetings-group-count-${group.key}`}>
+                              {f.number(group.items.length)}
+                            </Badge>
+                          </div>
+                          <DataTable stacked head={tableHead}>
+                            {group.items.map((m, idx) => renderMeetingRow(m, startOffset + idx))}
+                          </DataTable>
+                        </section>
+                      );
+                    })}
+                  </div>
+                );
+              })()}
             </div>
           )}
         </TabsContent>

@@ -28,6 +28,8 @@ export const NOT_EXPORTED: Readonly<Record<string, string>> = {
   'ludy_kernel.external_mcp_tool': 'cached external Remote MCP tool schemas and per-tool toggles: deployment-bound integration cache ended when the org closes (#11758)',
   'ludy_kernel.external_mcp_action_proposal': 'human-reviewed external Remote MCP write action proposals: transient tainted integration queue ended when the org closes (#11758)',
   'ludy_kernel.conversation_routing_cursor': 'transient deterministic round-robin pointer state for Inbox smart routing: runtime machinery (#12124)',
+  'ludy_kernel.conversation_faq_hit': 'per-conversation/rule FAQ auto-reply cooldown log: runtime rate-limit machinery, no message content (#12306)',
+  'ludy_kernel.web_chat_session': 'public website live chat visitor session token hashes (token_sha256): ephemeral definer-only credentials purged with the org and on PDPL erasure (#12307)',
   // Private to one member by row security (no owner or admin path): the snapshot reads as the system context, which would give the owner what the app never shows them.
   'ludy_kernel.notification': "private to its member: a member's own notifications are readable by that member alone",
   'ludy_kernel.notification_mute': "private to its member: a member's own mutes are readable by that member alone",
@@ -77,6 +79,7 @@ export const NOT_EXPORTED: Readonly<Record<string, string>> = {
   'ludy_meetings.member_hook': "a member's own webhook with its sealed secret: a credential, private to its member",
   'ludy_sign.api_key': 'scoped external eSign REST API key hashes (key_sha256): definer-only credentials',
   'ludy_sign.ca_connection': 'sealed CA provider credentials (secret_envelope): definer-only credentials',
+  'ludy_sign.member_ca_connection': "private to its member: a member's own sealed personal CA credentials (secret_envelope), definer-only (#12483)",
   'ludy_sign.webhook': 'outbound eSign webhook endpoints with broker-sealed HMAC secrets (secret_envelope): definer-only credentials',
   'ludy_sign.webhook_delivery': 'an outbound eSign webhook delivery queue and log row: runtime machinery',
   'ludy_sign.signing_token': 'signing link token hashes: credentials',

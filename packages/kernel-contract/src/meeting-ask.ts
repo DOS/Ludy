@@ -79,18 +79,37 @@ const askBase = z.strictObject({
   target: zAskTarget.optional(),
   // With `target` (#9189) or with neither it nor `meetingId` (#9236): the window is a way to read less, never a new door. One meeting has no window.
   window: zAskWindow.optional(),
+  // In-meeting live copilot (#12364): recorder-only opt-in reading live transcript lines, personal scratchpad/bookmarks, and pre-meeting context for one meeting.
+  live: z.literal(true).optional(),
 });
 const windowWithTarget = (v: { window?: AskWindow | undefined; target?: unknown }): boolean => v.window === undefined || v.target !== undefined;
 const windowNotWithMeeting = (v: { window?: AskWindow | undefined; meetingId?: string | undefined }): boolean => v.window === undefined || v.meetingId === undefined;
+function checkLiveScope(
+  v: { live?: true | undefined; meetingId?: string | undefined; target?: unknown; window?: AskWindow | undefined },
+  ctx: z.RefinementCtx,
+): void {
+  if (v.live !== true) return;
+  if (v.meetingId === undefined) {
+    ctx.addIssue({ code: 'custom', path: ['meetingId'], message: 'Live meeting ask requires a meetingId' });
+  }
+  if (v.target !== undefined) {
+    ctx.addIssue({ code: 'custom', path: ['target'], message: 'Live meeting ask cannot be combined with a customer target' });
+  }
+  if (v.window !== undefined) {
+    ctx.addIssue({ code: 'custom', path: ['window'], message: 'Live meeting ask cannot be combined with a date window' });
+  }
+}
 export const zAskInput = askBase
   .refine((v) => v.meetingId === undefined || v.target === undefined, { message: 'Ask about one meeting or one customer, not both' })
-  .refine(windowNotWithMeeting, { message: 'A window does not go with one meeting' });
+  .refine(windowNotWithMeeting, { message: 'A window does not go with one meeting' })
+  .superRefine(checkLiveScope);
 export type AskInput = z.infer<typeof zAskInput>;
 // The plain list of the lines of one meeting or one customer's meetings (no model): one of `meetingId` and `target` is required, so the route is one bounded read of meetings the caller reads, never the cross-meeting search
 // without the question box's budget.
 export const zAskMeetingLinesInput = askBase
   .refine((v) => (v.meetingId === undefined) !== (v.target === undefined), { message: 'Name one meeting or one customer' })
-  .refine(windowWithTarget, { message: 'A window needs a customer' });
+  .refine(windowWithTarget, { message: 'A window needs a customer' })
+  .superRefine(checkLiveScope);
 
 // Whether Vy may be asked now, and why not: the deployment's switch is off (`off`), the member may not work with Vy (`forbidden`), a kill switch of the org, the module or the operator holds AI (`paused`), or this month's budget of the org or
 // the meetings module is spent (`budget`). `estimate` is the cost of one question; null cost when the deployment sets no price. The amount left is not here: only an owner or an admin reads the

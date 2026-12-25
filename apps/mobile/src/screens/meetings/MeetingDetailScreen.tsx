@@ -99,15 +99,29 @@ import { MeetingEcosystemSyncCard } from './MeetingEcosystemSyncCard.tsx';
 import { MeetingHighlightsCard } from './MeetingHighlightsCard.tsx';
 import { MeetingLabelsCard } from './MeetingLabelsCard.tsx';
 import { MeetingLinksCard } from './MeetingLinksCard.tsx';
+import { MeetingDetailActionTriageStrip } from './MeetingDetailActionTriageStrip.tsx';
+import { MeetingDetailContextBridgeStrip } from './MeetingDetailContextBridgeStrip.tsx';
+import {
+  buildContextBridgeEntityWebPath,
+  getDetailBridgeTriageCopy,
+  selectVisibleActionItemsForTriage,
+  shouldSurfaceActionSectionNotice,
+  type ActionTriageFilter,
+  type CachedMeetingLink,
+  type ContextBridgeEntityKind,
+} from './detail-bridge-triage-model.ts';
 import { MeetingNotesCard } from './MeetingNotesCard.tsx';
 import { MeetingRedactionModal } from './MeetingRedactionModal.tsx';
 import { MeetingSettingsCard } from './MeetingSettingsCard.tsx';
 import { MeetingTrackerHitsCard } from './MeetingTrackerHitsCard.tsx';
 import { MeetingTranscriptEditModal } from './MeetingTranscriptEditModal.tsx';
+import { MinutesExportShareModal } from './MinutesExportShareModal.tsx';
+import { reelText } from './i18n-reel-export.ts';
 import { MinutesLinkCard } from './MinutesLinkCard.tsx';
 import { MinutesTranslationCard } from './MinutesTranslationCard.tsx';
 import { NextMeetingCard } from './NextMeetingCard.tsx';
 import { OverdueReminderCard } from './OverdueReminderCard.tsx';
+import { PostMeetingQuickFollowupBar } from './PostMeetingQuickFollowupBar.tsx';
 import {
   planAutoFollowScroll,
   resetFocusedSegmentYForJump,
@@ -119,6 +133,7 @@ import {
   type AutoFollowScrollPlan,
 } from './playback-sync.ts';
 import { SeriesFollowThroughCard } from './SeriesFollowThroughCard.tsx';
+import { SmartShareAudienceCard } from './SmartShareAudienceCard.tsx';
 import { SpeakerRenameModal } from './SpeakerRenameModal.tsx';
 import { SpeakingStyleCard } from './SpeakingStyleCard.tsx';
 import { filterCounts, LINE_FILTERS, type LineFilter } from './transcript-filters.ts';
@@ -231,6 +246,7 @@ interface MeetingDetailScreenProps {
   isReadOnly?: boolean;
   onBack: () => void;
   onOpenMeeting?: (meetingId: string) => void;
+  onOpenApprovals?: () => void;
   onMeetingNotFound?: (meetingId: string) => void;
   onMeetingRenamed?: (meetingId: string, title: string) => void;
   sharePort?: SharePort;
@@ -267,6 +283,7 @@ function ActionItemCard(props: {
   onReloadLatest: () => Promise<MeetingResults | null>;
   onDeletePress: (item: MeetingActionItem) => void;
   onEditingStateChange: (itemId: string, active: boolean) => void;
+  onEditorOpenChange?: (itemId: string, open: boolean) => void;
   onSeekTo?: (seconds: number) => void;
 }) {
   const {
@@ -290,6 +307,7 @@ function ActionItemCard(props: {
     onReloadLatest,
     onDeletePress,
     onEditingStateChange,
+    onEditorOpenChange,
     onSeekTo,
   } = props;
   const palette = usePalette();
@@ -365,11 +383,18 @@ function ActionItemCard(props: {
   const effectiveLockedOut = editLockedOut || (editing && !editable);
 
   const isInlineEditActive = (editing && !effectiveLockedOut) || savingEdit || reloadingEdit;
+  const isEditorMounted = editing || savingEdit || reloadingEdit;
   useEffect(() => {
     onEditingStateChange(item.id, isInlineEditActive);
   }, [item.id, isInlineEditActive, onEditingStateChange]);
 
   useEffect(() => () => onEditingStateChange(item.id, false), [item.id, onEditingStateChange]);
+
+  useEffect(() => {
+    onEditorOpenChange?.(item.id, isEditorMounted);
+  }, [item.id, isEditorMounted, onEditorOpenChange]);
+
+  useEffect(() => () => onEditorOpenChange?.(item.id, false), [item.id, onEditorOpenChange]);
 
   const editAttendeeOptions = useMemo(
     () =>
@@ -769,6 +794,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     isReadOnly = false,
     onBack,
     onOpenMeeting,
+    onOpenApprovals,
     onMeetingNotFound,
     onMeetingRenamed,
   } = props;
@@ -781,7 +807,11 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     resolveInitialMobileMeetingTab(isValidUuid(initialSegmentId) ? initialSegmentId : null),
   );
   const [cachedDetail, setCachedDetail] = useState<CachedMeetingDetail | null>(null);
+  const [cachedListLinks, setCachedListLinks] = useState<readonly CachedMeetingLink[] | null>(null);
   const [cacheLoaded, setCacheLoaded] = useState(false);
+  const [actionTriageFilter, setActionTriageFilter] = useState<ActionTriageFilter>('all');
+  const actionTriageFilterRef = useRef<ActionTriageFilter>(actionTriageFilter);
+  actionTriageFilterRef.current = actionTriageFilter;
   const [acceptingItemId, setAcceptingItemId] = useState<string | null>(null);
   const [bulkAccepting, setBulkAccepting] = useState(false);
   const [itemFeedback, setItemFeedback] = useState<Record<string, { tone: 'info' | 'danger'; text: string }>>({});
@@ -831,6 +861,15 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
   const [createWhenDate, setCreateWhenDate] = useState('');
   const [createErrorText, setCreateErrorText] = useState<string | null>(null);
   const [activeEditItemIds, setActiveEditItemIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [mountedEditItemIds, setMountedEditItemIds] = useState<ReadonlySet<string>>(() => new Set());
+  const triagePinnedItemIds = useMemo(() => {
+    if (mountedEditItemIds.size === 0) return activeEditItemIds;
+    const merged = new Set(activeEditItemIds);
+    for (const id of mountedEditItemIds) merged.add(id);
+    return merged;
+  }, [activeEditItemIds, mountedEditItemIds]);
+  const triagePinnedItemIdsRef = useRef<ReadonlySet<string>>(triagePinnedItemIds);
+  triagePinnedItemIdsRef.current = triagePinnedItemIds;
   const [deletingItemId, setDeletingItemId] = useState<string | null>(null);
   const [actionSectionNotice, setActionSectionNotice] = useState<{ tone: 'info' | 'danger'; text: string } | null>(null);
   const [editorForceCloseSeq, setEditorForceCloseSeq] = useState(0);
@@ -868,6 +907,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
   } | null>(null);
   const [redactionModalOpen, setRedactionModalOpen] = useState(false);
   const [chatRecapModalOpen, setChatRecapModalOpen] = useState(false);
+  const [exportModalOpen, setExportModalOpen] = useState(false);
   const [followupModalOpen, setFollowupModalOpen] = useState(false);
   const [followupSentNotice, setFollowupSentNotice] = useState<string | null>(null);
   const [lastRedactedSummary, setLastRedactedSummary] =
@@ -931,7 +971,12 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
   const followupPanelYRef = useRef<number | null>(null);
   const nextMeetingCardYRef = useRef<number | null>(null);
   const minutesLinkCardYRef = useRef<number | null>(null);
-  const pendingFollowupJumpRef = useRef<'next-meeting' | 'minutes-link' | null>(null);
+  const linksCardYRef = useRef<number | null>(null);
+  const summaryPanelYRef = useRef<number | null>(null);
+  const publishedCardYRef = useRef<number | null>(null);
+  const publishedBodyYRef = useRef<number | null>(null);
+  const decisionsSectionYRef = useRef<number | null>(null);
+  const pendingFollowupJumpRef = useRef<'next-meeting' | 'minutes-link' | 'links' | null>(null);
   const lastAutoScrolledIdRef = useRef<string | null>(null);
   const pendingScrollSegmentIdRef = useRef<string | null>(null);
   const lastScrolledYRef = useRef<number | null>(null);
@@ -977,6 +1022,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     setCreateErrorText(null);
     setDeletingItemId(null);
     setActiveEditItemIds(new Set());
+    setMountedEditItemIds(new Set());
     setEditorForceCloseSeq((n) => n + 1);
   }, []);
 
@@ -1026,6 +1072,11 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     followupPanelYRef.current = null;
     nextMeetingCardYRef.current = null;
     minutesLinkCardYRef.current = null;
+    linksCardYRef.current = null;
+    summaryPanelYRef.current = null;
+    publishedCardYRef.current = null;
+    publishedBodyYRef.current = null;
+    decisionsSectionYRef.current = null;
     pendingFollowupJumpRef.current = null;
     lastAutoScrolledIdRef.current = null;
     pendingScrollSegmentIdRef.current = null;
@@ -1034,7 +1085,9 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     // initialSegmentId is synced via the dedicated [targetSegmentId, meetingId] effect below.
     setActiveTab(resolveInitialMobileMeetingTab(isValidUuid(initialSegmentId) ? initialSegmentId : null));
     setCachedDetail(null);
+    setCachedListLinks(null);
     setCacheLoaded(false);
+    setActionTriageFilter('all');
     setAcceptingItemId(null);
     setBulkAccepting(false);
     setItemFeedback({});
@@ -1104,12 +1157,18 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       .then((snap) => {
         if (!cancelled) {
           setCachedDetail(snap?.details[meetingId] ?? null);
+          const normalizedId = meetingId.toLowerCase();
+          const listEntry = Array.isArray(snap?.meetings)
+            ? (snap.meetings.find((m) => m.id.toLowerCase() === normalizedId) ?? null)
+            : null;
+          setCachedListLinks(listEntry?.links ?? null);
           setCacheLoaded(true);
         }
       })
       .catch(() => {
         if (!cancelled) {
           setCachedDetail(null);
+          setCachedListLinks(null);
           setCacheLoaded(true);
         }
       });
@@ -1167,6 +1226,8 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
           });
           if (mountedRef.current && scopeRef.current === activeScope) {
             setCachedDetail(null);
+            setCachedListLinks(null);
+            setActionTriageFilter('all');
           }
         }
         throw Object.assign(new Error(outcome.reason), { reason: outcome.reason });
@@ -1213,6 +1274,38 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     refetchOnWindowFocus: false,
   });
 
+  async function handleOpenWebEntity(kind: ContextBridgeEntityKind, targetId: string) {
+    if (!mountedRef.current || openWebActingRef.current || effectiveReadOnly || accessRevoked) return;
+    const startEpoch = meetingsCache.epoch();
+    const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+    if (!isSameReadableTenantEpoch(activeScope, startEpoch)) return;
+    const seq = ++openWebSeqRef.current;
+    openWebActingRef.current = true;
+    setWebFeedback(null);
+    try {
+      const path = buildContextBridgeEntityWebPath(kind, targetId);
+      const url = path ? buildWebUrl(serverUrl, orgSlug, path, SERVER_POLICY) : null;
+      const allowedOrigin = normalizeServerUrl(serverUrl);
+      if (!url || !allowedOrigin) {
+        setWebFeedback(t('approvals.outcome.webError'));
+        return;
+      }
+      const ok = await externalBrowser.openWeb(url, allowedOrigin);
+      if (!isSameReadableTenantEpoch(activeScope, startEpoch) || openWebSeqRef.current !== seq) {
+        return;
+      }
+      if (!ok) setWebFeedback(t('approvals.outcome.webError'));
+    } catch {
+      if (isSameReadableTenantEpoch(activeScope, startEpoch) && openWebSeqRef.current === seq) {
+        setWebFeedback(t('approvals.outcome.webError'));
+      }
+    } finally {
+      if (scopeRef.current === activeScope && openWebSeqRef.current === seq) {
+        openWebActingRef.current = false;
+      }
+    }
+  }
+
   async function handleOpenWeb() {
     if (!mountedRef.current || openWebActingRef.current) return;
     const startEpoch = meetingsCache.epoch();
@@ -1254,6 +1347,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     const seq = ++acceptingSeqRef.current;
     acceptingItemRef.current = item.id;
     setAcceptingItemId(item.id);
+    setActionSectionNotice(null);
     setItemFeedback((prev) => {
       const next = { ...prev };
       delete next[item.id];
@@ -1301,6 +1395,14 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
           [item.id]: { tone: 'danger', text: message },
         }));
         if (
+          shouldSurfaceActionSectionNotice({
+            filter: actionTriageFilterRef.current,
+            outcomeKind: 'error',
+          })
+        ) {
+          setActionSectionNotice({ tone: 'danger', text: message });
+        }
+        if (
           outcome.code === 'ACTION_ITEM_NOT_FOUND' ||
           outcome.reason === 'already-accepted' ||
           outcome.reason === 'stale'
@@ -1314,6 +1416,16 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
         ...prev,
         [item.id]: { tone: 'info', text: t('meetings.detail.acceptedSuccess') },
       }));
+      if (
+        shouldSurfaceActionSectionNotice({
+          filter: actionTriageFilterRef.current,
+          outcomeKind: 'success',
+          itemAfterMutation: { ...item, status: 'accepted' },
+          pinnedItemIds: triagePinnedItemIdsRef.current,
+        })
+      ) {
+        setActionSectionNotice({ tone: 'info', text: t('meetings.detail.acceptedSuccess') });
+      }
 
       if (hasUserId && userId) {
         void meetingsCache
@@ -1754,7 +1866,11 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
   }, [shouldCloseActionEditors, resetActionEditors]);
 
   useEffect(() => {
+    let observedEpoch = meetingsCache.epoch();
     return session.subscribe(() => {
+      const nextEpoch = meetingsCache.epoch();
+      const epochChanged = nextEpoch !== observedEpoch;
+      observedEpoch = nextEpoch;
       const cur = session.state();
       const bound = session.boundUserId();
       const stillValid =
@@ -1764,6 +1880,17 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
         cur.serverUrl === serverUrl &&
         cur.orgSlug === orgSlug &&
         bound === userId;
+      const scopeInvalid =
+        epochChanged ||
+        !hasUserId ||
+        cur.status !== 'active' ||
+        cur.serverUrl !== serverUrl ||
+        cur.orgSlug !== orgSlug ||
+        bound !== userId;
+      if (scopeInvalid && mountedRef.current) {
+        setActionTriageFilter('all');
+        setCachedListLinks(null);
+      }
       if (!stillValid && mountedRef.current) {
         confirmAlertOpenRef.current = false;
         confirmAlertSeqRef.current += 1;
@@ -2006,15 +2133,43 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     return true;
   }
 
-  function maybeScrollToFollowupTarget(target: 'next-meeting' | 'minutes-link') {
+  function maybeScrollToFollowupTarget(target: 'next-meeting' | 'minutes-link' | 'links') {
     if (activeTab !== 'followup') return false;
     const panelY = followupPanelYRef.current;
     const cardY =
-      target === 'next-meeting' ? nextMeetingCardYRef.current : minutesLinkCardYRef.current;
+      target === 'next-meeting'
+        ? nextMeetingCardYRef.current
+        : target === 'minutes-link'
+          ? minutesLinkCardYRef.current
+          : linksCardYRef.current;
     if (panelY === null || cardY === null) return false;
     const targetY = Math.max(0, panelY + cardY - 16);
     scrollViewRef.current?.scrollTo({ y: targetY, animated: true });
     return true;
+  }
+
+  function handleOpenLinksTab() {
+    if (activeTab === 'followup') {
+      if (maybeScrollToFollowupTarget('links')) {
+        pendingFollowupJumpRef.current = null;
+      } else {
+        pendingFollowupJumpRef.current = 'links';
+      }
+      return;
+    }
+    pendingFollowupJumpRef.current = 'links';
+    setActiveTab('followup');
+  }
+
+  function handleJumpDecisions() {
+    if (activeTab !== 'summary') return;
+    const panelY = summaryPanelYRef.current;
+    const cardY = publishedCardYRef.current;
+    if (panelY === null || cardY === null) return;
+    const bodyY = publishedBodyYRef.current ?? 0;
+    const offsetY = decisionsSectionYRef.current ?? 0;
+    const targetY = Math.max(0, panelY + cardY + bodyY + offsetY - 16);
+    scrollViewRef.current?.scrollTo({ y: targetY, animated: true });
   }
 
   function scrollOrQueueSegment(segmentId: string) {
@@ -3203,6 +3358,8 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       setPendingCitation(null);
       setCitationNotice(null);
       setCachedDetail(null);
+      setCachedListLinks(null);
+      setActionTriageFilter('all');
       onMeetingNotFound?.(meetingId);
     }
   }
@@ -3232,6 +3389,8 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       setPendingCitation(null);
       setCitationNotice(null);
       setCachedDetail(null);
+      setCachedListLinks(null);
+      setActionTriageFilter('all');
     }
   }
 
@@ -3260,6 +3419,8 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       setPendingCitation(null);
       setCitationNotice(null);
       setCachedDetail(null);
+      setCachedListLinks(null);
+      setActionTriageFilter('all');
     }
     if (!isReadOnly && hasUserId) {
       void detailQuery.refetch();
@@ -3501,6 +3662,10 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       exact: true,
     });
     void qc.invalidateQueries({
+      queryKey: ['meetings', 'smart-share-links', serverUrl, orgSlug, userId ?? '', meetingId],
+      exact: true,
+    });
+    void qc.invalidateQueries({
       queryKey: ['meetings', 'link-suggestions', serverUrl, orgSlug, userId ?? '', meetingId],
       exact: true,
     });
@@ -3556,6 +3721,11 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     () => [...minutesView.publishedItems, ...minutesView.draftItems],
     [minutesView.publishedItems, minutesView.draftItems],
   );
+  const visibleActionItems = useMemo(
+    () => selectVisibleActionItemsForTriage(allActionItems, actionTriageFilter, triagePinnedItemIds),
+    [allActionItems, actionTriageFilter, triagePinnedItemIds],
+  );
+  const triageCopy = getDetailBridgeTriageCopy(locale);
   const cleanItems = useMemo(() => selectCleanActionItems(allActionItems), [allActionItems]);
   const meetingReaders = useMemo(
     () => (meeting && 'readers' in meeting ? meeting.readers : []),
@@ -3579,6 +3749,17 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       if (active === has) return prev;
       const next = new Set(prev);
       if (active) next.add(itemId);
+      else next.delete(itemId);
+      return next;
+    });
+  }, []);
+
+  const handleItemEditorOpenChange = useCallback((itemId: string, open: boolean) => {
+    setMountedEditItemIds((prev) => {
+      const has = prev.has(itemId);
+      if (open === has) return prev;
+      const next = new Set(prev);
+      if (open) next.add(itemId);
       else next.delete(itemId);
       return next;
     });
@@ -4086,6 +4267,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
   ): Promise<ActionItemEditSubmitOutcome> {
     const startEpoch = meetingsCache.epoch();
     const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+    setActionSectionNotice(null);
     const outcome = await editMeetingActionItem(
       {
         client,
@@ -4130,16 +4312,25 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
         outcome.reason === 'already-dismissed' ||
         outcome.reason === 'item-locked'
       ) {
+        const lockedMessage =
+          outcome.code === 'ACTION_ITEM_NOT_FOUND'
+            ? t('meetings.detail.actionItem.error.deletedOnServer')
+            : formatMeetingOutcomeMessage(outcome);
+        if (
+          shouldSurfaceActionSectionNotice({
+            filter: actionTriageFilterRef.current,
+            outcomeKind: 'error',
+          })
+        ) {
+          setActionSectionNotice({ tone: 'danger', text: lockedMessage });
+        }
         void qc.invalidateQueries({ queryKey: detailQueryKey, exact: true });
         void qc.invalidateQueries({ queryKey: ['meetings', 'open-actions', serverUrl, orgSlug] });
         return {
           ok: false,
           conflict: false,
           lockedOut: true,
-          message:
-            outcome.code === 'ACTION_ITEM_NOT_FOUND'
-              ? t('meetings.detail.actionItem.error.deletedOnServer')
-              : formatMeetingOutcomeMessage(outcome),
+          message: lockedMessage,
         };
       }
       return {
@@ -4151,9 +4342,10 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     }
 
     if (!outcome.value.unchanged) {
+      const savedText = t('meetings.detail.actionItem.savedSuccess');
       setItemFeedback((prev) => ({
         ...prev,
-        [item.id]: { tone: 'info', text: t('meetings.detail.actionItem.savedSuccess') },
+        [item.id]: { tone: 'info', text: savedText },
       }));
       await Promise.all([
         qc.invalidateQueries({ queryKey: detailQueryKey, exact: true }),
@@ -4165,6 +4357,19 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
           exact: true,
         }),
       ]);
+      if (isSameTenantEpoch(activeScope, startEpoch)) {
+        const refreshedDetail = qc.getQueryData<LoadedMeetingDetail>(detailQueryKey);
+        const updatedItem = refreshedDetail?.results?.items.find((row) => row.id === item.id) ?? null;
+        if (
+          shouldSurfaceActionSectionNotice({
+            filter: actionTriageFilterRef.current,
+            outcomeKind: 'success',
+            itemAfterMutation: updatedItem,
+          })
+        ) {
+          setActionSectionNotice({ tone: 'info', text: savedText });
+        }
+      }
     }
 
     return { ok: true };
@@ -4235,6 +4440,14 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
           [item.id]: { tone: 'danger', text: message },
         }));
         if (
+          shouldSurfaceActionSectionNotice({
+            filter: actionTriageFilterRef.current,
+            outcomeKind: 'error',
+          })
+        ) {
+          setActionSectionNotice({ tone: 'danger', text: message });
+        }
+        if (
           outcome.code === 'ACTION_ITEM_NOT_FOUND' ||
           outcome.reason === 'already-accepted' ||
           outcome.reason === 'already-dismissed' ||
@@ -4249,6 +4462,12 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       }
 
       setActiveEditItemIds((prev) => {
+        if (!prev.has(item.id)) return prev;
+        const next = new Set(prev);
+        next.delete(item.id);
+        return next;
+      });
+      setMountedEditItemIds((prev) => {
         if (!prev.has(item.id)) return prev;
         const next = new Set(prev);
         next.delete(item.id);
@@ -5129,8 +5348,33 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
             testID="meeting-detail-panel-summary"
             accessibilityElementsHidden={activeTab !== 'summary'}
             importantForAccessibility={activeTab === 'summary' ? 'auto' : 'no-hide-descendants'}
+            onLayout={(event) => {
+              if (activeTab !== 'summary' || event.nativeEvent.layout.height <= 0) return;
+              summaryPanelYRef.current = event.nativeEvent.layout.y;
+            }}
             style={activeTab === 'summary' ? { gap: 12 } : { display: 'none' }}
           >
+            <MeetingDetailContextBridgeStrip
+              key={`context-bridge:${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`}
+              meetingId={meetingId}
+              cachedLinks={initialMeeting?.links ?? cachedListLinks}
+              openActionCount={openActionCount}
+              serverUrl={serverUrl}
+              orgSlug={orgSlug}
+              userId={userId}
+              role={role}
+              isRecorder={effectiveIsRecorder}
+              locale={locale}
+              isReadOnly={effectiveReadOnly}
+              hasLiveDetail={Boolean(liveData?.meeting)}
+              resultsRestricted={resultsRestricted}
+              accessRevoked={accessRevoked}
+              onOpenWebEntity={(kind, targetId) => void handleOpenWebEntity(kind, targetId)}
+              onOpenLinksTab={handleOpenLinksTab}
+              onScopeRevoked={handleScopeRevokedFromDraft}
+              onMeetingNotFound={handleMeetingNotFoundFromDraft}
+            />
+
             {!resultsRestricted && postStripModel.visible ? (
               <View
                 testID="meeting-detail-post-strip"
@@ -5209,7 +5453,13 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
             </Banner>
           ) : results ? (
             <>
-              <View style={[styles.card, { borderColor: palette.border, backgroundColor: palette.surface }]}>
+              <View
+                onLayout={(event) => {
+                  if (activeTab !== 'summary' || event.nativeEvent.layout.height <= 0) return;
+                  publishedCardYRef.current = event.nativeEvent.layout.y;
+                }}
+                style={[styles.card, { borderColor: palette.border, backgroundColor: palette.surface }]}
+              >
                 <View style={styles.row}>
                   <SectionHeading>{t('meetings.detail.publishedTitle')}</SectionHeading>
                   {minutesView.publishedTainted ? (
@@ -5218,7 +5468,13 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
                 </View>
 
                 {minutesView.hasPublished ? (
-                  <View style={{ gap: 10 }}>
+                  <View
+                    onLayout={(event) => {
+                      if (activeTab !== 'summary' || event.nativeEvent.layout.height <= 0) return;
+                      publishedBodyYRef.current = event.nativeEvent.layout.y;
+                    }}
+                    style={{ gap: 10 }}
+                  >
                     {minutesView.publishedTainted ? (
                       <Banner tone="warn">
                         <Body tone="warning">{t('meetings.detail.taintedNotice')}</Body>
@@ -5233,7 +5489,13 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
                       </View>
                     ) : null}
                     {minutesView.publishedDecisions.length > 0 ? (
-                      <View style={{ gap: 6 }}>
+                      <View
+                        onLayout={(event) => {
+                          if (activeTab !== 'summary' || event.nativeEvent.layout.height <= 0) return;
+                          decisionsSectionYRef.current = event.nativeEvent.layout.y;
+                        }}
+                        style={{ gap: 6 }}
+                      >
                         <Text style={[styles.meta, { color: palette.muted, fontWeight: '600' }]}>
                           {t('meetings.detail.decisionsTitle')}
                         </Text>
@@ -5248,6 +5510,10 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
                     <Body tone="muted">{t('meetings.detail.unpublishedNotice')}</Body>
                   </Banner>
                 )}
+
+                {minutesView.hasPublished && !accessRevoked ? (
+                  <SecondaryButton label={reelText(locale, 'exportOpen')} onPress={() => setExportModalOpen(true)} />
+                ) : null}
 
                 {shareText !== null || canShowChatRecap || canShowFollowupEmail ? (
                   <View style={{ gap: 8, paddingTop: 4 }}>
@@ -5307,6 +5573,25 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
                   </View>
                 ) : null}
               </View>
+
+              {!resultsRestricted ? (
+                <PostMeetingQuickFollowupBar
+                  key={`quick-followup:${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`}
+                  meetingId={meetingId}
+                  meetingTitle={meeting.title}
+                  heldAtLabel={dateLabel || null}
+                  results={results}
+                  serverUrl={serverUrl}
+                  orgSlug={orgSlug}
+                  userId={userId}
+                  role={role}
+                  locale={locale}
+                  isReadOnly={effectiveReadOnly}
+                  accessRevoked={accessRevoked}
+                  sharePort={activeSharePort}
+                  onOpenApprovals={onOpenApprovals}
+                />
+              ) : null}
 
               {!effectiveIsRecorder && role !== 'viewer' && hasPublishedMinutes && !resultsRestricted ? (
                 <CatchUpCard
@@ -5431,6 +5716,30 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
                   ))}
                 </View>
               ) : null}
+
+              <MeetingDetailActionTriageStrip
+                key={`action-triage:${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`}
+                meetingId={meetingId}
+                meetingTitle={meeting.title}
+                heldAtLabel={dateLabel || null}
+                results={results}
+                actionItems={allActionItems}
+                activeFilter={actionTriageFilter}
+                onSelectFilter={setActionTriageFilter}
+                decisionsCount={minutesView.publishedDecisions.length}
+                onJumpDecisions={
+                  minutesView.publishedDecisions.length > 0 ? handleJumpDecisions : undefined
+                }
+                serverUrl={serverUrl}
+                orgSlug={orgSlug}
+                userId={userId}
+                role={role}
+                locale={locale}
+                isReadOnly={effectiveReadOnly}
+                resultsRestricted={resultsRestricted}
+                accessRevoked={accessRevoked}
+                sharePort={activeSharePort}
+              />
 
               <View style={{ gap: 10 }}>
                 <View style={styles.row}>
@@ -5565,8 +5874,19 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
 
                 {allActionItems.length === 0 ? (
                   <Body tone="muted">{t('meetings.detail.actionItemsEmpty')}</Body>
+                ) : visibleActionItems.length === 0 ? (
+                  <View style={{ gap: 8 }}>
+                    <Body tone="muted">{triageCopy.triageFilteredEmpty}</Body>
+                    <View style={styles.actionsRow}>
+                      <SecondaryButton
+                        label={triageCopy.triageResetFilter}
+                        accessibilityLabel={triageCopy.triageResetFilterA11y}
+                        onPress={() => setActionTriageFilter('all')}
+                      />
+                    </View>
+                  </View>
                 ) : (
-                  allActionItems.map((item) => (
+                  visibleActionItems.map((item) => (
                     <ActionItemCard
                       key={item.id}
                       item={item}
@@ -5589,6 +5909,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
                       onReloadLatest={handleReloadLatestActionItems}
                       onDeletePress={handleConfirmDeleteActionItem}
                       onEditingStateChange={handleItemEditingStateChange}
+                      onEditorOpenChange={handleItemEditorOpenChange}
                       onSeekTo={
                         canPlayAudio
                           ? (seconds) => void handleSeekAndPlay(seconds, true)
@@ -6707,22 +7028,56 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
               />
             ) : null}
 
-            <MeetingLinksCard
-              key={`links:${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`}
-              meetingId={meetingId}
-              hasTranscript={Boolean(meeting.hasTranscript || transcriptSegments.length > 0)}
-              aiEnabled={aiEnabled}
-              serverUrl={serverUrl}
-              orgSlug={orgSlug}
-              userId={userId}
-              role={role}
-              isRecorder={effectiveIsRecorder}
-              isReadOnly={effectiveReadOnly}
-              isDetailPending={detailQuery.isPending && !isReadOnly}
-              hasLiveDetail={Boolean(liveData?.meeting)}
-              onScopeRevoked={handleScopeRevokedFromDraft}
-              onMeetingNotFound={handleMeetingNotFoundFromDraft}
-            />
+            <View
+              onLayout={(event) => {
+                if (activeTab !== 'followup' || event.nativeEvent.layout.height <= 0) return;
+                linksCardYRef.current = event.nativeEvent.layout.y;
+                if (
+                  pendingFollowupJumpRef.current === 'links' &&
+                  maybeScrollToFollowupTarget('links')
+                ) {
+                  pendingFollowupJumpRef.current = null;
+                }
+              }}
+            >
+              <MeetingLinksCard
+                key={`links:${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`}
+                meetingId={meetingId}
+                hasTranscript={Boolean(meeting.hasTranscript || transcriptSegments.length > 0)}
+                aiEnabled={aiEnabled}
+                serverUrl={serverUrl}
+                orgSlug={orgSlug}
+                userId={userId}
+                role={role}
+                isRecorder={effectiveIsRecorder}
+                isReadOnly={effectiveReadOnly}
+                isDetailPending={detailQuery.isPending && !isReadOnly}
+                hasLiveDetail={Boolean(liveData?.meeting)}
+                onScopeRevoked={handleScopeRevokedFromDraft}
+                onMeetingNotFound={handleMeetingNotFoundFromDraft}
+              />
+            </View>
+
+            {role !== 'viewer' && !resultsRestricted && Boolean(results?.published) && results?.published?.tainted !== true ? (
+              <SmartShareAudienceCard
+                key={`smart-share:${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`}
+                meetingId={meetingId}
+                meetingTitle={meeting.title}
+                meetingVisibility={meeting.visibility}
+                heldAtLabel={dateLabel || null}
+                results={results}
+                readers={meetingReaders}
+                orgMembers={orgMembers}
+                serverUrl={serverUrl}
+                orgSlug={orgSlug}
+                userId={userId}
+                role={role}
+                locale={locale}
+                isReadOnly={effectiveReadOnly}
+                hasLiveDetail={Boolean(liveData?.meeting)}
+                sharePort={activeSharePort}
+              />
+            ) : null}
 
             {role !== 'viewer' ? (
               <MeetingEcosystemSyncCard
@@ -7029,6 +7384,22 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
         onClose={() => setChatRecapModalOpen(false)}
         onScopeRevoked={handleScopeRevokedFromDraft}
         onMeetingNotFound={handleMeetingNotFoundFromDraft}
+      />
+
+      <MinutesExportShareModal
+        key={`minutes-export:${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`}
+        visible={exportModalOpen && !accessRevoked && !resultsRestricted}
+        meetingId={meetingId}
+        meetingTitle={meeting?.title ?? ''}
+        heldAtLabel={dateLabel || null}
+        results={results}
+        serverUrl={serverUrl}
+        orgSlug={orgSlug}
+        userId={userId}
+        locale={locale}
+        isReadOnly={effectiveReadOnly}
+        sharePort={activeSharePort}
+        onClose={() => setExportModalOpen(false)}
       />
 
       <FollowupEmailModal

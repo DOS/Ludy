@@ -1,3 +1,4 @@
+import { pricingVi } from './pricing';
 import { N, team } from './roster';
 import { GITHUB_URL } from './site';
 // Vietnamese copy of the landing page (the default language). en.ts mirrors this shape; the Dictionary type keeps
@@ -67,32 +68,32 @@ export const vi = {
     trackEnLabel: 'English',
   },
   tour: {
-    title: 'Ba bước từ chứng từ đến ghi sổ, gọn bằng bàn phím',
-    lead: 'Dữ liệu đầu vào được kiểm tra bằng quy tắc cố định trước khi đề xuất. Không có gì tự chạy ngoài quyền duyệt của bạn.',
+    title: 'Ba bước từ lúc nhận hóa đơn đến khi lên sổ',
+    lead: 'Phần mềm tự đối chiếu số liệu trước khi gợi ý định khoản. Chỉ khi bạn duyệt thì bút toán mới vào sổ.',
     sample: 'Dữ liệu mẫu',
     replay: 'Xem lại',
     steps: [
       {
         key: 'receive' as const,
         label: 'Đầu vào',
-        title: 'Nhận hóa đơn, tin nhắn và tệp ký',
-        body: 'Chuyển tiếp email hóa đơn XML, tải PDF hoặc nhận tin nhắn khách hàng vào một hộp thư chung.',
+        title: 'Gom hóa đơn, tin nhắn và hợp đồng',
+        body: 'Chuyển tiếp email hóa đơn XML, tải PDF hoặc nhận tin nhắn khách hàng vào một nơi duy nhất.',
         chip: 'Đồng bộ ngay',
         tone: 'neutral',
       },
       {
         key: 'draft' as const,
         label: 'Kiểm tra và soạn nháp',
-        title: 'Quy tắc kiểm số, AI soạn phần còn lại',
-        body: 'Cộng tiền, thuế suất, mã số thuế kiểm bằng quy tắc cố định; đồng nghiệp AI gợi ý định khoản hoặc câu trả lời.',
+        title: 'Tự kiểm số liệu, AI soạn sẵn phần việc',
+        body: 'Cộng tiền, thuế suất, mã số thuế được đối chiếu tự động; đồng nghiệp AI gợi ý tài khoản hoặc câu trả lời.',
         chip: '5/5 kiểm tra đạt',
         tone: 'accent',
       },
       {
         key: 'approve' as const,
         label: 'Bạn quyết định',
-        title: 'Bấm duyệt bằng mã xác thực hai lớp',
-        body: 'Xem nhanh lý do đề xuất, chỉnh nhẹ nếu cần rồi xác nhận để ghi sổ, xuất Excel hoặc gửi khách.',
+        title: 'Xem nhanh lý do rồi bấm duyệt',
+        body: 'Chỉnh nhẹ nếu cần rồi xác nhận để ghi sổ, xuất Excel hoặc gửi khách. Quyền chốt luôn nằm ở bạn.',
         chip: 'Người duyệt giữ quyền',
         tone: 'ok',
       },
@@ -149,7 +150,7 @@ export const vi = {
       learn: 'Theo quy tắc đã học: cùng mặt hàng của nhà cung cấp này',
       approve: 'Duyệt',
       edit: 'Sửa tài khoản',
-      postedNote: 'Đã ghi sổ. Chị Lan duyệt lúc 16:05 14/10/2026 bằng mã hai lớp.',
+      postedNote: 'Đã ghi sổ. Chị Lan xác nhận lúc 16:05 14/10/2026.',
     },
     palette: {
       placeholder: 'Gõ lệnh hoặc tìm kiếm',
@@ -180,14 +181,14 @@ export const vi = {
   keys: {
     items: [
       { keys: ['J', 'K'], label: 'Di chuyển', body: 'Lên xuống giữa các dòng trong Chứng từ chờ duyệt.' },
-      { keys: ['A'], label: 'Duyệt', body: 'Hỏi mã hai lớp rồi ghi sổ.' },
+      { keys: ['A'], label: 'Duyệt', body: 'Xác nhận rồi ghi thẳng vào sổ.' },
       { keys: ['E'], label: 'Sửa tài khoản', body: 'Đổi tài khoản, Ludy nhớ cho nhà cung cấp đó.' },
       { keys: ['⌘', 'K'], label: 'Bảng lệnh', body: 'Mở sổ, xuất Excel, tìm chứng từ.' },
     ],
   },
   flow: {
     title: 'Bốn bước từ hộp thư đến sổ cái',
-    lead: 'Ludy làm ba bước đầu và ghi lại từng bước. Bước cuối luôn do người có thẩm quyền duyệt bằng mã xác thực hai lớp.',
+    lead: 'Ludy lo ba bước đầu và lưu vết đầy đủ. Bước chốt sổ luôn do người có thẩm quyền trực tiếp duyệt.',
     actorLabel: 'Xử lý',
     timeLabel: 'Lúc',
     invoice: {
@@ -217,14 +218,14 @@ export const vi = {
     },
     approve: {
       title: 'Duyệt HĐ 00001284',
-      sub: 'Nhập mã hai lớp để ghi sổ',
+      sub: 'Xác nhận 2 lớp để ghi sổ',
       code: '481027',
       button: 'Duyệt và ghi sổ',
     },
     steps: [
       {
         name: 'Nhận',
-        body: 'Chuyển tiếp email hoặc tải lên. Ludy nhận hoá đơn XML theo Nghị định 254/2026 và Thông tư 91/2026, cả PDF và ảnh chụp.',
+        body: 'Chuyển tiếp email hoặc tải lên. Ludy nhận hóa đơn XML theo Nghị định 254/2026 và Thông tư 91/2026, cả PDF và ảnh chụp.',
         actor: 'Ludy',
         time: '14/10/2026 15:58',
         confirm: 'Đã nhận',
@@ -232,7 +233,7 @@ export const vi = {
       },
       {
         name: 'Kiểm tra',
-        body: 'Đối chiếu tổng tiền từng dòng, thuế suất, mã số thuế, mã của cơ quan thuế và hoá đơn trùng. Việc kiểm tra dùng quy tắc cố định, không dùng AI.',
+        body: 'Tự đối chiếu tổng tiền từng dòng, thuế suất, mã số thuế, mã cơ quan thuế và hóa đơn trùng. Phần kiểm số chạy hoàn toàn tự động, không phụ thuộc AI.',
         actor: 'Ludy',
         time: '14/10/2026 15:58',
         confirm: '5/5 kiểm tra đạt',
@@ -240,7 +241,7 @@ export const vi = {
       },
       {
         name: 'Đề xuất',
-        body: 'Bút toán theo TT133 vào thẻ Chờ duyệt của Chứng từ, kèm lý do chọn tài khoản. Ludy nhớ tài khoản đã dùng cho từng nhà cung cấp.',
+        body: 'Bút toán theo TT133 vào mục Chờ duyệt kèm lý do chọn tài khoản. Ludy nhớ sẵn tài khoản đã dùng cho từng nhà cung cấp.',
         actor: `${N.finance}`,
         time: '14/10/2026 15:59',
         confirm: 'Đề xuất, chưa ghi sổ',
@@ -248,7 +249,7 @@ export const vi = {
       },
       {
         name: 'Duyệt',
-        body: 'Người duyệt xem, sửa tài khoản nếu cần, rồi nhập mã hai lớp mới. Lúc đó bút toán mới vào sổ.',
+        body: 'Người phụ trách xem lại, đổi tài khoản nếu cần rồi xác nhận duyệt. Lúc đó bút toán mới chính thức vào sổ.',
         actor: 'Chị Lan, Kế toán trưởng',
         time: '14/10/2026 16:05',
         confirm: 'Đã duyệt và ghi sổ',
@@ -263,51 +264,51 @@ export const vi = {
     coworkerPrefix: 'Đồng nghiệp AI:',
     apps: [
       {
-        key: 'finance' as const, name: 'Ludy Tài chính', shortLabel: 'Tài chính', coworker: N.finance,
+        key: 'finance' as const, name: 'Ludy Finance', shortLabel: 'Finance', coworker: N.finance,
         short: 'Hóa đơn, chứng từ, đối soát ngân hàng và sổ kép TT133.',
         bullets: [
-          'Đọc hóa đơn đầu vào, kiểm tra 5 bước và lập dự thảo hạch toán tự động.',
-          'Quản lý công nợ 131/331, đối soát sao kê và sổ kép chỉ ghi khi bạn duyệt.'
+          'Đọc hóa đơn đầu vào, tự kiểm tra 5 bước và lên sẵn bút toán chờ duyệt.',
+          'Theo dõi công nợ 131/331, đối soát sao kê và chỉ ghi sổ khi bạn duyệt.'
         ]
       },
       {
-        key: 'teamwork' as const, name: 'Ludy Cộng tác', shortLabel: 'Cộng tác', coworker: N.gm,
+        key: 'teamwork' as const, name: 'Ludy Teamwork', shortLabel: 'Teamwork', coworker: N.gm,
         short: 'Dự án, cổng khách hàng, wiki SOP, biên lãi và cuộc họp.',
         bullets: [
-          'Quản lý dự án, việc riêng, cổng khách hàng, wiki SOP, phiếu phát sinh ký số và biên lãi.',
-          `Ghi chú gắn hồ sơ, họp có biên bản A4, bấm giờ di động và điểm tin nhanh từ ${N.gm}.`
+          'Quản lý dự án, việc cá nhân, cổng khách hàng, wiki SOP, phiếu phát sinh và biên lãi.',
+          `Ghi chú gắn hồ sơ, họp in biên bản A4, bấm giờ trên điện thoại và điểm tin nhanh từ ${N.gm}.`
         ]
       },
       {
         key: 'crm' as const, name: 'Ludy CRM', shortLabel: 'CRM', coworker: N.sales,
-        short: 'Hộp thư đa kênh, lịch hẹn và pipeline chốt đơn.',
+        short: 'Hộp thư đa kênh, lịch hẹn và phễu chốt đơn.',
         bullets: [
           'Gom tin nhắn khách hàng, bình luận và lịch hẹn về một hộp thư chung.',
-          'Theo dõi cơ hội bán hàng và đẩy đơn đã chốt thẳng sang Kế toán.'
+          'Theo dõi cơ hội bán hàng và chuyển đơn đã chốt thẳng sang kế toán.'
         ]
       },
       {
         key: 'marketing' as const, name: 'Ludy Marketing', shortLabel: 'Marketing', coworker: N.marketing,
-        short: 'Đăng bài đa kênh, chiến dịch Email và đo lường Ads.',
+        short: 'Đăng bài đa kênh, chiến dịch Email và đo hiệu quả Ads.',
         bullets: [
-          'Lên lịch đăng bài Facebook, Instagram, TikTok, Zalo OA và gửi Email.',
-          'Theo dõi chi phí, ROAS quảng cáo Meta, Google, TikTok theo thời gian thực.'
+          'Lên lịch đăng bài Facebook, Instagram, TikTok, Zalo OA và gửi Email khách hàng.',
+          'Theo dõi chi phí, ROAS quảng cáo Meta, Google, TikTok ngay trên một màn hình.'
         ]
       },
       {
-        key: 'hr' as const, name: 'Ludy Nhân sự', shortLabel: 'Nhân sự', coworker: N.finance,
-        short: 'Chấm công, duyệt phép, hợp đồng và bảng lương BHXH.',
+        key: 'hr' as const, name: 'Ludy HRM', shortLabel: 'HRM', coworker: N.finance,
+        short: 'Hồ sơ nhân viên, chấm công, phép năm và bảng lương BHXH.',
         bullets: [
-          'Quản lý hồ sơ nhân sự, chấm công và duyệt nghỉ phép trong vài giây.',
-          'Tự động tính bảng lương, BHXH và thuế TNCN đồng bộ thẳng sang sổ chi.'
+          'Quản lý hồ sơ nhân sự, hợp đồng, chấm công và duyệt nghỉ phép nhanh gọn.',
+          'Tự tính bảng lương, BHXH, thuế TNCN và chuyển tổng chi phí sang sổ sách.'
         ]
       },
       {
-        key: 'sign' as const, name: 'Ludy Ký số', shortLabel: 'Ký số', coworker: N.gm,
+        key: 'sign' as const, name: 'Ludy eSign', shortLabel: 'eSign', coworker: N.gm,
         short: 'Ký hợp đồng điện tử qua Zalo, QR và thu cọc VietQR.',
         bullets: [
-          'Gửi ký hợp đồng điện tử qua Zalo hoặc QR, khách không cần tài khoản.',
-          'Lưu vết kiểm toán chống chỉnh sửa và kiểm tra tính toàn vẹn công khai.'
+          'Gửi ký hợp đồng qua Zalo hoặc mã QR, khách ký ngay không cần tạo tài khoản.',
+          'Lưu vết kiểm toán chống sửa đổi và kiểm tra bản gốc công khai.'
         ]
       }
     ],
@@ -408,7 +409,7 @@ export const vi = {
         title: 'Chị Lan',
         sub: `Kế toán trưởng. Duyệt bút toán của ${N.finance}.`,
         items: [
-          { title: 'HĐ 00001284', amount: '32.832.000 ₫', sub: 'Công ty CP Bao Bì Phú Thịnh', tone: 'ok', chip: 'Đã duyệt bằng mã hai lớp', note: '16:05 14/10/2026' },
+          { title: 'HĐ 00001284', amount: '32.832.000 ₫', sub: 'Công ty CP Bao Bì Phú Thịnh', tone: 'ok', chip: 'Đã duyệt ghi sổ', note: '16:05 14/10/2026' },
           { title: 'Phiếu mua gạo', amount: '148.500.000 ₫', sub: 'Hợp tác xã Tân Hồng', tone: 'warn', chip: 'Thiếu mã CQT', note: `${N.finance} chuyển lên, chờ chị xem` },
         ],
       },
@@ -461,7 +462,7 @@ export const vi = {
       lanes: [
         { key: 'self', title: 'AI tự làm nhẹ', body: 'Đọc dữ liệu và soạn sẵn bản nháp.', examples: ['Đọc hóa đơn XML, PDF', 'Nhớ tài khoản hay dùng'] },
         { key: 'review', title: 'AI gợi ý, người duyệt', body: 'Việc giao tiếp ra ngoài luôn chờ bạn xem lại.', examples: ['Trả lời hộp thư Zalo OA', 'Lên lịch bài mạng xã hội'] },
-        { key: 'locked', title: 'Luôn cần mã hai lớp', body: 'Thao tác không thể đảo ngược chỉ dành cho người có thẩm quyền.', examples: ['Ghi bút toán vào sổ sách'] },
+        { key: 'locked', title: 'Khóa duyệt an toàn', body: 'Thao tác quan trọng luôn cần người có thẩm quyền xác nhận 2 lớp.', examples: ['Ghi bút toán vào sổ sách'] },
       ],
       note: 'Chủ doanh nghiệp đặt giới hạn riêng cho từng vị trí.',
       neverTitle: 'Giới hạn cứng AI không bao giờ chạm',
@@ -478,7 +479,7 @@ export const vi = {
     deptLabel: 'Phòng của',
     pageLink: 'Xem trang giới thiệu',
     finance: {
-      name: 'Ludy Tài chính',
+      name: 'Ludy Finance',
       body: 'Chứng từ chờ duyệt cho hoá đơn mua và bán, sổ nhật ký chung, sổ cái, báo cáo tài chính nháp, phiếu thu chi, sao kê ngân hàng nhập từ Excel hoặc CSV, tài sản, tệp tờ khai thuế GTGT, Excel theo mẫu nhập liệu MISA SME, sổ riêng cho từng pháp nhân và khoá sổ theo tháng.',
       points: [
         'Hoá đơn bán ra: số bị hở trong dãy được chỉ ra trước khi nộp tờ khai',
@@ -555,7 +556,7 @@ export const vi = {
       ],
     },
     notes: {
-      name: 'Ludy Cộng tác',
+      name: 'Ludy Teamwork',
       body: 'Việc của tôi, Việc nhóm, Ghi chú và Cuộc họp ở cùng một chỗ. Ghi chú về khách hàng, nhà cung cấp, chứng từ, bút toán và lịch hẹn, riêng của bạn hoặc dùng chung với các thành viên; tìm không cần gõ dấu, cả trong Ctrl K.',
       points: [
         'Ghi chú riêng chỉ bạn đọc được, ghi chú dùng chung thì mọi thành viên của tổ chức, trừ người chỉ xem, cùng đọc',
@@ -598,7 +599,7 @@ export const vi = {
       body: 'Hộp thư chung, bình luận mạng xã hội, danh bạ liên hệ, công ty, phễu cơ hội và lịch hẹn dùng chung dữ liệu với kế toán.',
       points: [
         'Hộp thư chung cho tin nhắn Zalo OA và bình luận khách hàng trên một màn hình',
-        'Danh bạ liên hệ và công ty dùng chung với Ludy Tài chính, bảng cơ hội và trang đặt lịch hẹn',
+        'Danh bạ liên hệ và công ty dùng chung với Ludy Finance, bảng cơ hội và trang đặt lịch hẹn',
       ],
       people: [
         { name: 'Chị Hoa', initials: 'H', agent: false },
@@ -607,7 +608,7 @@ export const vi = {
     },
     marketing: {
       name: 'Ludy Marketing',
-      body: 'Lên lịch bài đăng đa kênh, theo dõi quảng cáo, Email Marketing chuẩn đồng ý và báo cáo hiệu quả trong một ứng dụng.',
+      body: 'Lên lịch bài đăng đa kênh, theo dõi quảng cáo, gửi Email Marketing đúng luật và xem báo cáo hiệu quả trong một ứng dụng.',
       points: [
         'Lên lịch bài đăng đa kênh (Facebook, Instagram, TikTok, LinkedIn, Zalo OA) qua bước duyệt',
         'Theo dõi quảng cáo Meta, Google, TikTok, Email Marketing và báo cáo tổng hợp từng mảng',
@@ -655,7 +656,7 @@ export const vi = {
       suggest: `Khách nhắn "chiều thứ Ba được không?": ${N.sales} gợi ý 14:00 hoặc 15:30, Chị Hoa xem rồi gửi trả lời.`,
     },
     hr: {
-      name: 'Ludy Nhân sự',
+      name: 'Ludy HRM',
       body: 'Hồ sơ nhân viên mã hóa từng người, hợp đồng, chấm công, sổ phép năm, bảng lương và tuyển dụng gọn cho SME.',
       points: [
         'Hồ sơ mã hóa riêng từng nhân viên, theo dõi hợp đồng, thử việc và xuất sổ quản lý lao động',
@@ -698,41 +699,7 @@ export const vi = {
       { key: 'export', title: 'Không khóa dữ liệu', body: 'Xuất toàn bộ sổ sách Excel, ghi chú Markdown và tệp chứng từ gốc khi cần chuyển hệ thống.' },
     ],
   },
-  pricing: {
-    title: 'Chọn cách bắt đầu phù hợp',
-    lead: 'Dùng ngay bản Ludy Cloud không cần cấu hình, hoặc tự host miễn phí trên máy chủ riêng.',
-    cloud: {
-      badge: 'Khuyên dùng',
-      name: 'Ludy Cloud',
-      price: 'Dùng thử miễn phí',
-      body: 'Sẵn sàng dùng ngay cho đội ngũ doanh nghiệp nhỏ, không cần cài đặt hay bảo trì máy chủ.',
-      items: [
-        'Đủ 6 ứng dụng dùng chung một dữ liệu',
-        'Cập nhật tính năng mới và sao lưu tự động',
-        'Sẵn sàng dùng ngay với đội đồng nghiệp AI',
-        'Xuất toàn bộ dữ liệu bất cứ lúc nào',
-      ],
-      cta: 'Dùng thử miễn phí',
-    },
-    selfHost: {
-      tag: 'AGPL-3.0',
-      name: 'Tự host',
-      price: 'Miễn phí mãi mãi',
-      body: 'Toàn bộ mã nguồn mở chạy gọn bằng Docker Compose trên hạ tầng của công ty bạn.',
-      items: [
-        'Đầy đủ mọi phân hệ và bộ kiểm thử',
-        'Chạy một lệnh qua Docker Compose',
-        'Tự chọn model AI bất kỳ, hỗ trợ chạy nội bộ',
-        'Dữ liệu lưu hoàn toàn trên máy chủ riêng',
-      ],
-      command: 'git clone https://github.com/DOS/Ludy.git\ncd Ludy\ndocker compose up',
-      copy: 'Chép lệnh',
-      copied: 'Đã chép',
-      copyFail: 'Không chép được. Hãy chọn lệnh và chép thủ công.',
-      openHint: 'Sau khi khởi động, mở http://localhost:8080 để tạo tài khoản đầu tiên.',
-      cta: 'Hướng dẫn tự host',
-    },
-  },
+  pricing: pricingVi,
   faq: {
     title: 'Câu hỏi thường gặp',
     items: [
@@ -742,11 +709,11 @@ export const vi = {
       },
       {
         q: 'Đồng nghiệp AI có tự ghi sổ không?',
-        a: `Không. ${N.finance} và các đồng nghiệp AI chỉ kiểm tra, soạn nháp; chỉ người có quyền bấm duyệt bằng mã xác thực hai lớp mới ghi vào sổ sách.`,
+        a: `Không. ${N.finance} và các đồng nghiệp AI chỉ kiểm tra, soạn sẵn bản nháp; chỉ người có quyền bấm duyệt (có xác thực hai lớp) mới ghi vào sổ sách.`,
       },
       {
         q: 'Ludy đọc được những định dạng chứng từ nào?',
-        a: 'Hóa đơn điện tử XML được đọc trực tiếp bằng quy tắc cố định không cần AI. Tệp PDF và ảnh chụp được đọc bằng model AI do bạn chọn.',
+        a: 'Hóa đơn điện tử XML được đọc và kiểm tra trực tiếp không cần AI. Tệp PDF và ảnh chụp được đọc bằng model AI do bạn chọn.',
       },
       {
         q: 'Bản Cloud khác gì so với bản Tự host?',

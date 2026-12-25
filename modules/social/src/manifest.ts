@@ -12,10 +12,12 @@ export const socialManifest = defineModule({
       banned_word: columns(['org_id', 'id', 'phrase', 'normalized', 'level', 'reason', 'connection_ids', 'created_by', 'created_at']),
       bio_click: columns(['org_id', 'id', 'page_id', 'target', 'day', 'clicks']),
       bio_inquiry: columns(['org_id', 'id', 'page_id', 'conversation_id', 'consent_version', 'consented_at', 'created_at']),
-      bio_page: columns(['org_id', 'id', 'slug', 'title', 'about', 'avatar_file_id', 'buttons', 'show_posts', 'published', 'inquiry_enabled', 'created_by', 'created_at', 'updated_at']),
+      bio_page: columns(['org_id', 'id', 'slug', 'title', 'about', 'avatar_file_id', 'buttons', 'show_posts', 'published', 'inquiry_enabled', 'web_chat_enabled', 'created_by', 'created_at', 'updated_at']),
       brand_voice: columns(['org_id', 'id', 'channel_connection_id', 'description', 'use_words', 'avoid_words', 'emoji', 'updated_by', 'created_at', 'updated_at']),
       calendar_feed: columns(['org_id', 'id', 'token_sha256', 'created_by', 'created_at', 'revoked_at', 'revoked_by']),
       calendar_note: columns(['org_id', 'id', 'starts_on', 'ends_on', 'title', 'color', 'created_by', 'updated_by', 'created_at', 'updated_at']),
+      campaign_qr: columns(['org_id', 'id', 'code', 'name', 'placement', 'target_kind', 'target_slug', 'utm_campaign', 'headline', 'cta_text', 'status', 'archived_at', 'created_by', 'updated_by', 'created_at', 'updated_at']),
+      campaign_qr_scan_daily: columns(['org_id', 'id', 'campaign_qr_id', 'scan_date', 'scan_count', 'created_at', 'updated_at']),
       channel_option: columns(['org_id', 'id', 'channel_connection_id', 'kind', 'status', 'items', 'error', 'requested_at', 'fetched_at', 'created_at']),
       channel_policy: columns(['org_id', 'id', 'channel_connection_id', 'approvals_required', 'updated_by', 'updated_at', 'review_reminders', 'short_links', 'four_eyes', 'client_approval', 'signature', 'avatar_data_url', 'avatar_synced_at']),
       channel_set: columns(['org_id', 'id', 'name', 'connection_ids', 'updated_by', 'created_at', 'updated_at', 'queue_time_zone', 'queue_slots']),
@@ -30,8 +32,9 @@ export const socialManifest = defineModule({
       idea: columns(['org_id', 'id', 'title', 'note', 'link_url', 'file_ids', 'stage', 'post_id', 'created_by', 'created_at', 'updated_at', 'origin']),
       idea_label: columns(['org_id', 'id', 'idea_id', 'label_id', 'created_at']),
       label: columns(['org_id', 'id', 'name', 'color', 'created_by', 'created_at', 'starts_on', 'ends_on', 'utm_campaign', 'utm_medium']),
-      landing_page: columns(['org_id', 'id', 'slug', 'title', 'status', 'headline', 'subheadline', 'hero_file_id', 'accent', 'benefits', 'offer_title', 'offer_highlight', 'offer_note', 'faqs', 'cta_label', 'thank_you_message', 'form_fields', 'pipeline_id', 'stage_id', 'source_tag', 'email_sequence_id', 'email_consent_label', 'tainted', 'published_at', 'published_by', 'archived_at', 'created_by', 'updated_by', 'created_at', 'updated_at']),
-      landing_page_submission: columns(['org_id', 'id', 'page_id', 'conversation_id', 'party_id', 'deal_id', 'email_contact_point_id', 'email_sequence_id', 'email_enrollment_id', 'status', 'consent_version', 'consented_at', 'email_marketing_consent', 'utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term', 'referrer_host', 'created_at']),
+      landing_page: columns(['org_id', 'id', 'slug', 'title', 'status', 'headline', 'subheadline', 'hero_file_id', 'accent', 'benefits', 'offer_title', 'offer_highlight', 'offer_note', 'faqs', 'cta_label', 'thank_you_message', 'form_fields', 'pipeline_id', 'stage_id', 'source_tag', 'email_sequence_id', 'email_consent_label', 'web_chat_enabled', 'allow_promo_code', 'catalog_enabled', 'checkout_cta_label', 'show_testimonials', 'testimonial_ids', 'tainted', 'published_at', 'published_by', 'archived_at', 'created_by', 'updated_by', 'created_at', 'updated_at']),
+      landing_page_catalog_item: columns(['org_id', 'id', 'page_id', 'sort_order', 'source_kind', 'source_id', 'display_title', 'description', 'unit', 'media_file_id', 'unit_price', 'currency', 'vat_rate', 'max_qty', 'active', 'created_by', 'updated_by', 'created_at', 'updated_at']),
+      landing_page_submission: columns(['org_id', 'id', 'page_id', 'conversation_id', 'party_id', 'deal_id', 'sales_order_id', 'submission_kind', 'email_contact_point_id', 'email_sequence_id', 'email_enrollment_id', 'promo_code_id', 'status', 'consent_version', 'consented_at', 'email_marketing_consent', 'utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term', 'referrer_host', 'created_at']),
       link_preview: columns(['org_id', 'id', 'url', 'url_sha256', 'status', 'title', 'description', 'site_name', 'error', 'requested_at', 'fetched_at', 'created_at', 'text']),
       listening_item: columns(
         ['org_id', 'id', 'source_id', 'ingest_channel', 'source_label', 'external_id', 'platform', 'item_kind', 'rating', 'published_at', 'sentiment', 'triage_source', 'matched_keywords', 'ai_suggest_crm_followup', 'ai_triaged_at', 'status', 'decided_by', 'decided_at', 'conversation_id', 'party_id', 'task_id', 'tainted', 'actor_origin', 'ai_grant_id', 'created_by', 'created_at', 'updated_at'],
@@ -78,6 +81,7 @@ export const socialManifest = defineModule({
   // Its entities (#1656), each with its table: every type its commands name as their audit target, the records the
   // kernel numbers, and the records other code names by type; apps/kernel/test/manifest.db.test.ts checks them.
   entities: [
+    { type: 'social.campaign_qr', table: 'campaign_qr', legalEntityScoped: false, audit: 'command' },
     { type: 'social.channel_option', table: 'channel_option', legalEntityScoped: false, audit: 'command' },
     { type: 'social.chat_alert', table: 'chat_alert', legalEntityScoped: false, audit: 'command' },
     { type: 'social.feed', table: 'feed', legalEntityScoped: false, audit: 'command' },

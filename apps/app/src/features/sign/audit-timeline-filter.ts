@@ -39,6 +39,8 @@ export interface FormatAuditTimelineSummaryInput {
   readonly locale: AuditTimelineLocale;
   readonly events: readonly SignAuditTimelineEvent[];
   readonly category?: AuditTimelineCategory | undefined;
+  readonly actorFilterLabel?: string | undefined;
+  readonly totalEventCount?: number | undefined;
   readonly certificateCode?: string | null | undefined;
   readonly sealedSha256?: string | null | undefined;
   readonly envelopeStatus?: string | null | undefined;
@@ -118,10 +120,11 @@ const SUMMARY_CATEGORY_LABELS: Record<AuditTimelineLocale, Record<AuditTimelineC
 };
 
 const SECRET_FRAGMENT_PATTERNS: readonly RegExp[] = [
+  /\/-\/sign(?:\/d)?[?#/][^\s"'<>)\],;]+/gi,
   /\b(?:bearer)\s+[A-Za-z0-9._~+/-]+=*/gi,
-  /\b(?:token|access_token|refresh_token|sign_token|secret)\s*[:=]\s*[^\s,;]+/gi,
+  /\b(?:token|access_token|refresh_token|sign_token|signing_token|session_token|api_key|apikey|secret)\s*[:=]\s*[^\s,;]+/gi,
+  /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g,
   /\b(?:otp|otp_code|passcode|pin|pin_code)\s*[:=]\s*\d{4,12}\b/gi,
-  /\/-\/sign(?:\/d)?(?:\?[^\s#]*)?[#/][A-Za-z0-9._~-]+/gi,
 ];
 
 const SEALED_SHA_SHORT_LENGTH = 12;
@@ -280,6 +283,8 @@ export function formatAuditTimelineSummary(input: FormatAuditTimelineSummaryInpu
     locale,
     events,
     category = 'all',
+    actorFilterLabel,
+    totalEventCount,
     certificateCode,
     sealedSha256,
     envelopeStatus,
@@ -293,12 +298,23 @@ export function formatAuditTimelineSummary(input: FormatAuditTimelineSummaryInpu
   const shouldIncludeSeal = envelopeStatus === undefined || envelopeStatus === null || envelopeStatus === 'completed';
   const sealedShort = shouldIncludeSeal ? formatSealedShaShortCode(sealedSha256) : null;
 
+  const cleanActorFilter = sanitizeAuditSummaryText(actorFilterLabel);
+  const effectiveTotal =
+    typeof totalEventCount === 'number' && totalEventCount >= filtered.length
+      ? totalEventCount
+      : events.length;
+
   const lines: string[] = [];
 
   if (locale === 'vi') {
     lines.push(`Tóm tắt nhật ký kiểm toán: ${cleanTitle}`);
+    if (cleanActorFilter) {
+      lines.push(`Bộ lọc tác nhân: ${cleanActorFilter} (${filtered.length}/${effectiveTotal} sự kiện)`);
+    }
     if (category === 'all') {
-      lines.push(`Tổng số sự kiện: ${filtered.length}`);
+      if (!cleanActorFilter) {
+        lines.push(`Tổng số sự kiện: ${filtered.length}`);
+      }
     } else {
       lines.push(`Bộ lọc: ${SUMMARY_CATEGORY_LABELS.vi[category]} (${filtered.length} sự kiện)`);
     }
@@ -310,8 +326,13 @@ export function formatAuditTimelineSummary(input: FormatAuditTimelineSummaryInpu
     }
   } else {
     lines.push(`Audit Timeline Summary: ${cleanTitle}`);
+    if (cleanActorFilter) {
+      lines.push(`Actor filter: ${cleanActorFilter} (${filtered.length}/${effectiveTotal} events)`);
+    }
     if (category === 'all') {
-      lines.push(`Total events: ${filtered.length}`);
+      if (!cleanActorFilter) {
+        lines.push(`Total events: ${filtered.length}`);
+      }
     } else {
       lines.push(`Filter: ${SUMMARY_CATEGORY_LABELS.en[category]} (${filtered.length} events)`);
     }

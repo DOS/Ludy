@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Monthly operating expense budgets (Budget vs Actual) for one legal entity and calendar month (#7929, Wave 65a; Refs #7892,
-// plan docs/plan/expense-budgets-and-recurring-vouchers.md). Seven fixed SME operating categories compatible with TT133 and TT99;
-// zero-setup defaults initialize from the trailing 3 ended months of posted 641/642/154 ledger averages in the same chart.
+// Monthly operating expense budgets (Budget vs Actual) for one legal entity and calendar month (#7929, Wave 65a; Refs #7892, #12384,
+// plan docs/plan/expense-budgets-and-recurring-vouchers.md). Seven fixed SME operating categories compatible with Vietnam TT133/TT99
+// (641/642/154) and Global pack regimes US GAAP, UK GAAP, IFRS for SMEs (6100/6200/6300/1220); zero-setup defaults initialize from
+// the trailing 3 ended months of posted operating expense ledger averages in the same chart.
 // All monetary values are canonical decimal strings; JS numbers are never used for money or threshold checks.
 import { z } from 'zod';
+import { ACCOUNTING_REGIMES, zAccountingRegime } from './accounting-standards.ts';
 import { zId, zMoney } from './schemas.ts';
 
 export const EXPENSE_BUDGET_CATEGORIES = ['rent', 'payroll_bhxh', 'ads', 'saas_software', 'utilities', 'logistics', 'office_other'] as const;
@@ -18,8 +20,8 @@ export const EXPENSE_BUDGET_SOURCES = ['manual', 'default_3m_avg', 'none'] as co
 export const zExpenseBudgetSource = z.enum(EXPENSE_BUDGET_SOURCES);
 export type ExpenseBudgetSource = z.infer<typeof zExpenseBudgetSource>;
 
-export const EXPENSE_BUDGET_REGIMES = ['tt133', 'tt99'] as const;
-export const zExpenseBudgetRegime = z.enum(EXPENSE_BUDGET_REGIMES);
+export const EXPENSE_BUDGET_REGIMES = ACCOUNTING_REGIMES;
+export const zExpenseBudgetRegime = zAccountingRegime;
 export type ExpenseBudgetRegime = z.infer<typeof zExpenseBudgetRegime>;
 
 export const EXPENSE_BUDGET_WARNING_PERCENT = '80';

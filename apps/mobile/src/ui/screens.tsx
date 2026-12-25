@@ -1030,6 +1030,7 @@ export function HomeScreen(props: {
             isReadOnly={isReadOnly}
             locale={locale}
             onInitialMeetingConsumed={handleInitialMeetingConsumed}
+            onOpenApprovals={() => setActiveTab('approvals')}
             onSwitchOrg={activeWorkspace.onSwitchOrg}
             orgId={activeWorkspace.orgId}
             orgName={activeWorkspace.orgName}

@@ -63,6 +63,7 @@ export const zPartyProfile = z.strictObject({
   targetOwnerUserId: zId.nullable(),
   targetNotes: z.string().nullable(),
   tags: z.array(z.string()).optional(),
+  priceListId: zId.nullable().optional(),
   archivedAt: z.string().nullable().optional(),
   updatedAt: z.string(),
 });

@@ -37,6 +37,11 @@ import { roadmapOtpMailTemplate } from './roadmap-otp-mail.ts';
 import { roadmapShippedMailTemplate } from './roadmap-shipped-mail.ts';
 import { proposalReminderMailTemplate } from './proposal-reminder-mail.ts';
 import { QUOTE_MAIL_TEMPLATE, quoteMailTemplate } from './quote-mail.ts';
+import { SERVICE_PACK_RENEWAL_MAIL_TEMPLATE, servicePackRenewalMailTemplate } from './service-pack-renewal-mail.ts';
+import {
+  GROUP_SESSION_WAITLIST_OFFER_MAIL_TEMPLATE,
+  groupSessionWaitlistOfferMailTemplate,
+} from './group-session-waitlist-mail.ts';
 import { reportMailTemplate } from './report-mail.ts';
 import { signMailTemplates } from './sign-mail.ts';
 import { morningMailTemplate } from './morning-mail.ts';
@@ -78,6 +83,10 @@ export const MAIL_TEMPLATES: MailTemplates = {
   'crm.booking': bookingMailTemplate,
   // A sent quote's mail with the link to its page (#2694).
   [QUOTE_MAIL_TEMPLATE]: quoteMailTemplate,
+  // Grounded prepaid service pack renewal reminder email (#12506, Wave G2).
+  [SERVICE_PACK_RENEWAL_MAIL_TEMPLATE]: servicePackRenewalMailTemplate,
+  // Grounded group session waitlist seat-opening offer email (#12628, Wave H2).
+  [GROUP_SESSION_WAITLIST_OFFER_MAIL_TEMPLATE]: groupSessionWaitlistOfferMailTemplate,
   // The follow-up of a meeting, sent by the recorder's click with the published summary (L3, #2590).
   [FOLLOWUP_MAIL_TEMPLATE]: followupMailTemplate,
   // The recorder's "minutes draft ready" mail: a fixed line and the link, no title and no text of the draft (#3730).

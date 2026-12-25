@@ -90,11 +90,24 @@ export class FakeDomNode {
   scrollLeft = 0;
   scrollTop = 0;
   scrollHeight = 40;
-  style = Object.assign(Object.create(null) as Record<string, unknown>, {
-    setProperty: (_name: string, _val: string) => undefined,
-    removeProperty: (_name: string) => '',
-    getPropertyValue: (_name: string) => '',
-  });
+  style: Record<string, unknown> & {
+    setProperty: (name: string, val: string) => void;
+    removeProperty: (name: string) => string;
+    getPropertyValue: (name: string) => string;
+  } = (() => {
+    const bag = Object.create(null) as Record<string, unknown>;
+    return Object.assign(bag, {
+      setProperty: (name: string, val: string) => {
+        bag[name] = String(val ?? '');
+      },
+      removeProperty: (name: string) => {
+        const prev = typeof bag[name] === 'string' ? (bag[name] as string) : '';
+        delete bag[name];
+        return prev;
+      },
+      getPropertyValue: (name: string) => (typeof bag[name] === 'string' ? (bag[name] as string) : ''),
+    });
+  })();
   classList = {
     add: (...tokens: string[]) => {
       const next = new Set(this.className.split(/\s+/).filter(Boolean));
@@ -154,6 +167,12 @@ export class FakeDomNode {
   get text(): string {
     return this.textContent;
   }
+  get data(): string {
+    return this.nodeValue;
+  }
+  set data(v: string) {
+    this.nodeValue = String(v ?? '');
+  }
   get options(): FakeDomNode[] {
     return this.querySelectorAll('option');
   }
@@ -173,6 +192,17 @@ export class FakeDomNode {
   }
   get firstChild(): FakeDomNode | null {
     return this.childNodes[0] ?? null;
+  }
+  get lastChild(): FakeDomNode | null {
+    return this.childNodes[this.childNodes.length - 1] ?? null;
+  }
+  get children(): FakeDomNode[] {
+    return this.childNodes.filter((c) => c.nodeType === 1);
+  }
+  get previousSibling(): FakeDomNode | null {
+    if (!this.parentNode) return null;
+    const i = this.parentNode.childNodes.indexOf(this);
+    return i > 0 ? (this.parentNode.childNodes[i - 1] ?? null) : null;
   }
   get nextSibling(): FakeDomNode | null {
     if (!this.parentNode) return null;
@@ -613,6 +643,8 @@ export function createScopedDomHarness(onTeardown?: () => void) {
         getBoundingClientRect: () => ({ top: 0, bottom: 0, left: 0, right: 0, width: 0, height: 0 }),
       }),
       getElementById: (id: string) => body.querySelector(`[id="${id}"]`),
+      querySelector: (selector: string) => body.querySelector(selector),
+      querySelectorAll: (selector: string) => body.querySelectorAll(selector),
       addEventListener: (type: string, fn: (e: unknown) => void, options?: boolean | { capture?: boolean }) => {
         const capture = typeof options === 'boolean' ? options : Boolean(options?.capture);
         let set = docListeners.get(type);

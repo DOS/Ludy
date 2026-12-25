@@ -10,6 +10,12 @@ import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import {
+  SIGNATURE_CAPTION_MAX_CHARS,
+  sanitizeSignatureCaption,
+  strokesWithCaptionToPngDataUrl,
+  typedTextWithCaptionToPngDataUrl,
+} from '../../features/sign/signature-caption.ts';
+import {
   SIGNATURE_CANVAS_HEIGHT,
   SIGNATURE_CANVAS_WIDTH,
   SIGNATURE_PHOTO_ACCEPT,
@@ -34,6 +40,7 @@ export interface SignaturePadModalProps {
   open: boolean;
   mode?: 'signature' | 'initials';
   defaultName?: string;
+  defaultCaption?: string;
   savedSignature?: SavedSignatureOption | null;
   canSaveProfile?: boolean;
   onOpenChange: (open: boolean) => void;
@@ -41,6 +48,7 @@ export interface SignaturePadModalProps {
     pngDataUrl: string;
     kind: 'drawn' | 'typed';
     typedText?: string;
+    caption?: string;
     saveForNextTime?: boolean;
     applyToAllInitials?: boolean;
   }) => void;
@@ -51,6 +59,7 @@ export function SignaturePadModal({
   open,
   mode = 'signature',
   defaultName = '',
+  defaultCaption = '',
   savedSignature = null,
   canSaveProfile = false,
   showApplyAllInitials = false,
@@ -62,6 +71,7 @@ export function SignaturePadModal({
   const [tab, setTab] = useState<'draw' | 'type' | 'upload'>('draw');
   const [strokes, setStrokes] = useState<SignatureStroke[]>([]);
   const [typedName, setTypedName] = useState(defaultName);
+  const [caption, setCaption] = useState(mode === 'initials' ? '' : defaultCaption);
   const [uploadedFile, setUploadedFile] = useState<File | null>(null);
   const [removeBackground, setRemoveBackground] = useState(true);
   const [uploadedResult, setUploadedResult] = useState<CleanedSignatureUploadResult | null>(null);
@@ -84,7 +94,8 @@ export function SignaturePadModal({
     setSaveForNextTime(false);
     setApplyToAllInitials(true);
     setTypedName(mode === 'initials' ? '' : defaultName);
-  }, [open, mode, defaultName]);
+    setCaption(mode === 'initials' ? '' : defaultCaption);
+  }, [open, mode, defaultName, defaultCaption]);
 
   useEffect(() => {
     if (!open || !uploadedFile) return;
@@ -176,13 +187,19 @@ export function SignaturePadModal({
     onOpenChange(false);
   };
 
+  const sanitizedCaption = mode === 'signature' ? sanitizeSignatureCaption(caption) : '';
+  const showCaptionComposer = mode === 'signature' && (tab === 'draw' || tab === 'type');
+
   const handleConfirm = () => {
     if (tab === 'draw') {
-      const pngDataUrl = strokesToPngDataUrl(strokes);
+      const pngDataUrl = sanitizedCaption
+        ? strokesWithCaptionToPngDataUrl(strokes, sanitizedCaption)
+        : strokesToPngDataUrl(strokes);
       if (!pngDataUrl) return;
       onConfirm({
         pngDataUrl,
         kind: 'drawn',
+        ...(mode === 'signature' ? { caption: sanitizedCaption } : {}),
         ...(canSaveProfile && saveForNextTime ? { saveForNextTime: true } : {}),
         ...(showApplyAllInitials ? { applyToAllInitials } : {}),
       });
@@ -201,12 +218,15 @@ export function SignaturePadModal({
       onOpenChange(false);
       return;
     }
-    const pngDataUrl = typedTextToPngDataUrl(typedName);
+    const pngDataUrl = sanitizedCaption
+      ? typedTextWithCaptionToPngDataUrl(typedName, sanitizedCaption)
+      : typedTextToPngDataUrl(typedName);
     if (!pngDataUrl) return;
     onConfirm({
       pngDataUrl,
       kind: 'typed',
       typedText: typedName.trim(),
+      ...(mode === 'signature' ? { caption: sanitizedCaption } : {}),
       ...(canSaveProfile && saveForNextTime ? { saveForNextTime: true } : {}),
       ...(showApplyAllInitials ? { applyToAllInitials } : {}),
     });
@@ -280,6 +300,14 @@ export function SignaturePadModal({
                 onPointerCancel={finishStroke}
                 className="h-48 w-full touch-none select-none sm:h-44"
               />
+              {sanitizedCaption ? (
+                <div
+                  className="border-t border-field-border px-4 py-1.5 text-center text-xs font-medium text-foreground [overflow-wrap:anywhere] dark:text-background"
+                  data-testid="signature-caption-live-preview"
+                >
+                  {sanitizedCaption}
+                </div>
+              ) : null}
             </div>
             <div className="flex items-center justify-between gap-2">
               <p className="text-xs text-muted-foreground">{t('drawHint')}</p>
@@ -300,10 +328,18 @@ export function SignaturePadModal({
                 onChange={(e) => setTypedName(e.target.value)}
               />
             </div>
-            <div className="flex h-32 items-center justify-center rounded-lg border border-field-border bg-muted px-4">
-              <span className="truncate text-3xl font-semibold italic text-foreground">
+            <div className="flex min-h-32 flex-col items-center justify-center rounded-lg border border-field-border bg-muted px-4 py-3">
+              <span className="max-w-full truncate text-3xl font-semibold italic text-foreground">
                 {typedName.trim() || t('typePlaceholder')}
               </span>
+              {sanitizedCaption ? (
+                <span
+                  className="mt-2 w-full border-t border-field-border pt-1.5 text-center text-xs font-medium text-foreground [overflow-wrap:anywhere]"
+                  data-testid="signature-caption-live-preview"
+                >
+                  {sanitizedCaption}
+                </span>
+              ) : null}
             </div>
           </TabsContent>
 
@@ -366,6 +402,30 @@ export function SignaturePadModal({
             ) : null}
           </TabsContent>
         </Tabs>
+
+        {showCaptionComposer ? (
+          <div className="space-y-1.5" data-testid="signature-caption-composer">
+            <div className="flex items-center justify-between gap-2">
+              <Label htmlFor="signature-caption-input">{t('captionLabel')}</Label>
+              <span className="text-xs text-muted-foreground tabular-nums" data-testid="signature-caption-counter">
+                {Array.from(sanitizedCaption).length}/{SIGNATURE_CAPTION_MAX_CHARS}
+              </span>
+            </div>
+            <Input
+              id="signature-caption-input"
+              className="min-h-11"
+              maxLength={SIGNATURE_CAPTION_MAX_CHARS}
+              placeholder={t('captionPlaceholder')}
+              aria-describedby="signature-caption-hint"
+              value={caption}
+              onChange={(e) => setCaption(e.target.value)}
+              data-testid="signature-caption-input"
+            />
+            <p id="signature-caption-hint" className="text-xs text-muted-foreground">
+              {t('captionHint')}
+            </p>
+          </div>
+        ) : null}
 
         {showApplyAllInitials ? (
           <label

@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { containsGoogleReviewLink, isSalesWeekWakeDue, previousCompletedSalesWeekStart, type AdsFlag } from '@ludy/kernel-contract';
 import { LINE_WAKE_EVENTS, wakeBody } from '../src/mcp-wake-body.ts';
-import { SHIPMENT_STATUS_KEY_IDS, adsAutoboostRefusalItems, adsItems, channelItems, contactShareItems, conversationItems, crmDueBackItems, crmItems, crmReferralItems, crmReviewAskItems, crmShipmentItems, crmSignalItems, crmZnsUnknownItems, emailItems, emailWelcomeMissingItems, engageWakeFeed, leadItems, occasionItems, OCCASION_KEY_IDS, salesWeekItems, socialItems, wakeAmount, wakeKey } from '../src/mcp-wake-engage.ts';
+import { ORDER_MILESTONE_URGENCY_KEY_IDS, SHIPMENT_STATUS_KEY_IDS, adsAutoboostRefusalItems, adsItems, channelItems, contactShareItems, conversationItems, crmDueBackItems, crmGroupSessionItems, crmItems, crmLoyaltyItems, crmOrderMilestoneItems, crmReferralItems, crmReferralRewardItems, crmReviewAskItems, crmServicePackItems, crmShipmentItems, crmSignalItems, crmZnsUnknownItems, emailItems, emailWelcomeMissingItems, engageWakeFeed, leadItems, occasionItems, OCCASION_KEY_IDS, salesWeekItems, socialItems, wakeAmount, wakeKey } from '../src/mcp-wake-engage.ts';
 import type { Runtime } from '@ludy/kernel-runtime';
 
 const KEY = /^(engage|social|ads)(_[a-z]+)+(:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}){1,3}:\d{4}-\d{2}-\d{2}$/;
@@ -41,24 +41,66 @@ describe('Engage wake feed helpers', () => {
     }
   });
 
-  it('turns the CRM rows into events: the quote follow-up with its amount and currency, a booking tomorrow, a no-show booking, and a quiet past customer', () => {
-    const [step, deal, booking, noShowBooking, eventType, party, quietDeal, conv] = [randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+  it('turns due/overdue order payment milestones into zero-PII engage.order_milestone_due events (#12627)', () => {
+    const [orderA, msA, partyA, orderB, msB, partyB] = [
+      randomUUID(),
+      randomUUID(),
+      randomUUID(),
+      randomUUID(),
+      randomUUID(),
+      randomUUID(),
+    ];
+    const items = crmOrderMilestoneItems({
+      milestones: [
+        { orderId: orderA, milestoneId: msA, partyId: partyA, dueOn: '2027-06-20', amount: '500000.0000', currency: 'VND', urgency: 'due_soon' },
+        { orderId: orderB, milestoneId: msB, partyId: partyB, dueOn: '2027-06-15', amount: '250.5000', currency: 'USD', urgency: 'overdue' },
+      ],
+    });
+    expect(items).toEqual([
+      {
+        type: 'engage.order_milestone_due',
+        key: `engage_order_milestone_due:${msA}:${ORDER_MILESTONE_URGENCY_KEY_IDS.due_soon}:2027-06-20`,
+        data: { order_id: orderA, milestone_id: msA, due_on: '2027-06-20', amount: '500000', currency: 'vnd', urgency: 'due_soon' },
+      },
+      {
+        type: 'engage.order_milestone_due',
+        key: `engage_order_milestone_due:${msB}:${ORDER_MILESTONE_URGENCY_KEY_IDS.overdue}:2027-06-15`,
+        data: { order_id: orderB, milestone_id: msB, due_on: '2027-06-15', amount: '250.5', currency: 'usd', urgency: 'overdue' },
+      },
+    ]);
+    for (const i of items) {
+      expect(i.key).toMatch(KEY);
+      expect(Object.hasOwn(LINE_WAKE_EVENTS, i.type)).toBe(true);
+      expect(() => wakeBody({ ...head(i.type), data: i.data })).not.toThrow();
+    }
+  });
+
+  it('turns the CRM rows into events: the quote follow-up with its amount and currency, a booking tomorrow, a no-show booking, booking deposits, and a quiet past customer', () => {
+    const [step, deal, booking, noShowBooking, eventType, party, quietDeal, conv, depPendingBooking, depPaidBooking] = [randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID()];
     const items = crmItems({
       quoteSteps: [{ stepId: step, dealId: deal, sinceOn: '2026-11-14', dealAmount: '15000000.00', currency: 'VND' }],
       bookingsTomorrow: [{ bookingId: booking, on: '2026-11-20' }],
       bookingsNoShow: [{ bookingId: noShowBooking, eventTypeId: eventType, on: '2026-11-19' }],
+      bookingsDepositPending: [{ bookingId: depPendingBooking, eventTypeId: eventType, expiresOn: '2026-11-19', amount: '200000.0000', currency: 'VND' }],
+      bookingsDepositConfirmed: [{ bookingId: depPaidBooking, eventTypeId: eventType, paidOn: '2026-11-19', amount: '200000.0000', currency: 'VND' }],
       quietCustomers: [{ partyId: party, dealId: quietDeal, conversationId: conv, channel: 'email', lastContactOn: '2026-09-10' }],
     });
     expect(items.map((i) => i.data)).toEqual([
       { deal_id: deal, next_step_id: step, since: '2026-11-14', deal_amount: '15000000', currency: 'vnd' },
       { booking_id: booking, on: '2026-11-20' },
       { booking_id: noShowBooking, event_type_id: eventType, on: '2026-11-19' },
+      { booking_id: depPendingBooking, event_type_id: eventType, expires_on: '2026-11-19', amount: '200000', currency: 'vnd' },
+      { booking_id: depPaidBooking, event_type_id: eventType, paid_on: '2026-11-19', amount: '200000', currency: 'vnd' },
       { party_id: party, deal_id: quietDeal, conversation_id: conv, channel: 'email', last_contact_on: '2026-09-10' },
     ]);
     expect(items[2]?.type).toBe('engage.booking_no_show');
     expect(items[2]?.key).toBe(`engage_booking_no_show:${noShowBooking}:2026-11-19`);
-    expect(items[3]?.type).toBe('engage.customer_quiet');
-    expect(items[3]?.key).toBe(`engage_customer_quiet:${party}:2026-09-10`);
+    expect(items[3]?.type).toBe('engage.booking_deposit_pending');
+    expect(items[3]?.key).toBe(`engage_booking_deposit_pending:${depPendingBooking}:2026-11-19`);
+    expect(items[4]?.type).toBe('engage.booking_deposit_confirmed');
+    expect(items[4]?.key).toBe(`engage_booking_deposit_confirmed:${depPaidBooking}:2026-11-19`);
+    expect(items[5]?.type).toBe('engage.customer_quiet');
+    expect(items[5]?.key).toBe(`engage_customer_quiet:${party}:2026-09-10`);
     const withoutQuiet = crmItems(
       {
         quoteSteps: [],
@@ -497,5 +539,268 @@ describe('Engage wake feed helpers', () => {
       expect(Object.hasOwn(LINE_WAKE_EVENTS, i.type)).toBe(true);
       expect(() => wakeBody({ ...head(i.type), data: i.data })).not.toThrow();
     }
+  });
+
+  it('turns due/overdue order payment milestones into zero-PII engage.order_milestone_due events (#12627)', () => {
+    const [orderA, msA, partyA, orderB, msB, partyB] = [
+      randomUUID(),
+      randomUUID(),
+      randomUUID(),
+      randomUUID(),
+      randomUUID(),
+      randomUUID(),
+    ];
+    const items = crmOrderMilestoneItems({
+      milestones: [
+        { orderId: orderA, milestoneId: msA, partyId: partyA, dueOn: '2027-06-20', amount: '500000.0000', currency: 'VND', urgency: 'due_soon' },
+        { orderId: orderB, milestoneId: msB, partyId: partyB, dueOn: '2027-06-15', amount: '250.5000', currency: 'USD', urgency: 'overdue' },
+      ],
+    });
+    expect(items).toEqual([
+      {
+        type: 'engage.order_milestone_due',
+        key: `engage_order_milestone_due:${msA}:${ORDER_MILESTONE_URGENCY_KEY_IDS.due_soon}:2027-06-20`,
+        data: { order_id: orderA, milestone_id: msA, due_on: '2027-06-20', amount: '500000', currency: 'vnd', urgency: 'due_soon' },
+      },
+      {
+        type: 'engage.order_milestone_due',
+        key: `engage_order_milestone_due:${msB}:${ORDER_MILESTONE_URGENCY_KEY_IDS.overdue}:2027-06-15`,
+        data: { order_id: orderB, milestone_id: msB, due_on: '2027-06-15', amount: '250.5', currency: 'usd', urgency: 'overdue' },
+      },
+    ]);
+    for (const i of items) {
+      expect(i.key).toMatch(KEY);
+      expect(Object.hasOwn(LINE_WAKE_EVENTS, i.type)).toBe(true);
+      expect(() => wakeBody({ ...head(i.type), data: i.data })).not.toThrow();
+    }
+  });
+
+  it('turns unpaid sales order CRM wake facts into zero-PII engage.order_unpaid events (#12303)', () => {
+    const orderId = randomUUID();
+    const items = crmItems({
+      quoteSteps: [],
+      bookingsTomorrow: [],
+      bookingsNoShow: [],
+      quietCustomers: [],
+      ordersUnpaid: [{ orderId, confirmedOn: '2026-12-18', amount: '2200000.0000', currency: 'VND' }],
+    });
+    expect(items).toEqual([
+      {
+        type: 'engage.order_unpaid',
+        key: `engage_order_unpaid:${orderId}:2026-12-18`,
+        data: { order_id: orderId, confirmed_on: '2026-12-18', amount: '2200000', currency: 'vnd' },
+      },
+    ]);
+    for (const i of items) {
+      expect(i.key).toMatch(KEY);
+      expect(Object.hasOwn(LINE_WAKE_EVENTS, i.type)).toBe(true);
+      expect(() => wakeBody({ ...head(i.type), data: i.data })).not.toThrow();
+    }
+  });
+
+  it('turns customer loyalty tier upgrades and near-next-tier signals into zero-PII wake events with composite keys (#12391)', () => {
+    const [partyA, tierGold, partyB, tierVip] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+    const items = crmLoyaltyItems({
+      upgraded: [{ partyId: partyA, tierId: tierGold, ltv: '22500000.0000', currency: 'VND', upgradedOn: '2026-12-20' }],
+      nearTier: [{ partyId: partyB, nextTierId: tierVip, remaining: '150.5000', currency: 'USD', asOf: '2026-12-21' }],
+    });
+    expect(items).toEqual([
+      {
+        type: 'engage.customer_tier_upgraded',
+        key: `engage_customer_tier_upgraded:${partyA}:${tierGold}:2026-12-20`,
+        data: { party_id: partyA, tier_id: tierGold, ltv: '22500000', currency: 'vnd', upgraded_on: '2026-12-20' },
+      },
+      {
+        type: 'engage.customer_near_tier',
+        key: `engage_customer_near_tier:${partyB}:${tierVip}:2026-12-21`,
+        data: { party_id: partyB, next_tier_id: tierVip, remaining: '150.5', currency: 'usd', as_of: '2026-12-21' },
+      },
+    ]);
+    for (const i of items) {
+      expect(i.key).toMatch(KEY);
+      expect(Object.hasOwn(LINE_WAKE_EVENTS, i.type)).toBe(true);
+      expect(() => wakeBody({ ...head(i.type), data: i.data })).not.toThrow();
+    }
+    expect(crmLoyaltyItems({ upgraded: [], nearTier: [] })).toEqual([]);
+  });
+
+  it('turns newly issued referral reward vouchers into zero-PII wake events with composite keys (#12507)', () => {
+    const [conversionId, referrerPartyId, promoCodeId] = [randomUUID(), randomUUID(), randomUUID()];
+    const items = crmReferralRewardItems({
+      items: [
+        {
+          conversionId,
+          referrerPartyId,
+          promoCodeId,
+          rewardValue: '50000.0000',
+          currency: 'VND',
+          rewardedOn: '2026-12-22',
+        },
+      ],
+    });
+    expect(items).toEqual([
+      {
+        type: 'engage.referral_reward_earned',
+        key: `engage_referral_reward_earned:${conversionId}:2026-12-22`,
+        data: {
+          conversion_id: conversionId,
+          referrer_party_id: referrerPartyId,
+          promo_code_id: promoCodeId,
+          reward_value: '50000',
+          currency: 'vnd',
+          rewarded_on: '2026-12-22',
+        },
+      },
+    ]);
+    for (const i of items) {
+      expect(i.key).toMatch(KEY);
+      expect(Object.hasOwn(LINE_WAKE_EVENTS, i.type)).toBe(true);
+      expect(() => wakeBody({ ...head(i.type), data: i.data })).not.toThrow();
+    }
+    expect(crmReferralRewardItems({ items: [] })).toEqual([]);
+  });
+
+  it('turns low-session and expiring service packs into zero-PII engage.pack_low_or_expiring events and fail-closed filters suppressed parties (#12506)', async () => {
+    const [packA, partyA, packB, partyB] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+    const items = crmServicePackItems({
+      packs: [
+        { packId: packA, partyId: partyA, reason: 'low_sessions', asOf: '2026-12-24' },
+        { packId: packB, partyId: partyB, reason: 'both', asOf: '2026-12-24' },
+      ],
+    });
+    expect(items).toEqual([
+      {
+        type: 'engage.pack_low_or_expiring',
+        key: `engage_pack_low_or_expiring:${packA}:${partyA}:2026-12-24`,
+        data: { pack_id: packA, party_id: partyA, reason: 'low_sessions', as_of: '2026-12-24' },
+      },
+      {
+        type: 'engage.pack_low_or_expiring',
+        key: `engage_pack_low_or_expiring:${packB}:${partyB}:2026-12-24`,
+        data: { pack_id: packB, party_id: partyB, reason: 'both', as_of: '2026-12-24' },
+      },
+    ]);
+    for (const i of items) {
+      expect(i.key).toMatch(KEY);
+      expect(Object.hasOwn(LINE_WAKE_EVENTS, i.type)).toBe(true);
+      expect(() => wakeBody({ ...head(i.type), data: i.data })).not.toThrow();
+    }
+    expect(crmServicePackItems({ packs: [] })).toEqual([]);
+
+    const fakeRuntime = (suppressed: readonly string[] | 'throw') =>
+      ({
+        query: async (name: string) => {
+          if (name === 'crm.wake.service_packs') {
+            return {
+              packs: [
+                { packId: packA, partyId: partyA, reason: 'low_sessions', asOf: '2026-12-24' },
+                { packId: packB, partyId: partyB, reason: 'expiring_soon', asOf: '2026-12-24' },
+              ],
+            };
+          }
+          if (name === 'kernel.mail.suppressed_parties') {
+            if (suppressed === 'throw') throw new Error('suppression check failed');
+            return { suppressedPartyIds: suppressed };
+          }
+          return undefined;
+        },
+      }) as unknown as Runtime;
+
+    const grant = { orgId: randomUUID(), grantId: randomUUID(), userId: randomUUID() };
+    const plan = {
+      kind: 'company' as const,
+      scopes: ['ludy.read', 'ludy.engage.write'],
+      appsOff: ['social'],
+      unansweredHours: 4,
+      replyWindowHours: 3,
+      quoteDays: 5,
+    };
+    const at = () => new Date('2026-12-24T05:00:00.000Z');
+    const filtered = await engageWakeFeed(fakeRuntime([partyA]), at).read(grant, plan);
+    expect(filtered.filter((i) => i.type === 'engage.pack_low_or_expiring').map((i) => i.data.pack_id)).toEqual([packB]);
+
+    // Fail-closed: if suppression lookup errors, emit zero pack renewal wake events.
+    const failClosed = await engageWakeFeed(fakeRuntime('throw'), at).read(grant, plan);
+    expect(failClosed.filter((i) => i.type === 'engage.pack_low_or_expiring')).toEqual([]);
+  });
+
+  it('turns group session cancellation waitlist openings into zero-PII engage.session_waitlist_opening events and fail-closed filters suppressed parties (#12628)', async () => {
+    const [sessionA, etA, regA, partyA, sessionB, etB, regB, partyB] = [
+      randomUUID(),
+      randomUUID(),
+      randomUUID(),
+      randomUUID(),
+      randomUUID(),
+      randomUUID(),
+      randomUUID(),
+      randomUUID(),
+    ];
+    const items = crmGroupSessionItems({
+      openings: [
+        { sessionId: sessionA, eventTypeId: etA, registrationId: regA, partyId: partyA, openedOn: '2026-12-25' },
+        { sessionId: sessionB, eventTypeId: etB, registrationId: regB, partyId: null, openedOn: '2026-12-25' },
+      ],
+      underbooked48h: [],
+    });
+    expect(items).toEqual([
+      {
+        type: 'engage.session_waitlist_opening',
+        key: `engage_session_waitlist_opening:${regA}:2026-12-25`,
+        data: { session_id: sessionA, event_type_id: etA, registration_id: regA, opened_on: '2026-12-25' },
+      },
+      {
+        type: 'engage.session_waitlist_opening',
+        key: `engage_session_waitlist_opening:${regB}:2026-12-25`,
+        data: { session_id: sessionB, event_type_id: etB, registration_id: regB, opened_on: '2026-12-25' },
+      },
+    ]);
+    for (const i of items) {
+      expect(i.key).toMatch(KEY);
+      expect(Object.hasOwn(LINE_WAKE_EVENTS, i.type)).toBe(true);
+      expect(() => wakeBody({ ...head(i.type), data: i.data })).not.toThrow();
+    }
+    expect(crmGroupSessionItems({ openings: [], underbooked48h: [] })).toEqual([]);
+
+    const fakeRuntime = (suppressed: readonly string[] | 'throw') =>
+      ({
+        query: async (name: string) => {
+          if (name === 'crm.wake.group_sessions') {
+            return {
+              openings: [
+                { sessionId: sessionA, eventTypeId: etA, registrationId: regA, partyId: partyA, openedOn: '2026-12-25' },
+                { sessionId: sessionB, eventTypeId: etB, registrationId: regB, partyId: partyB, openedOn: '2026-12-25' },
+              ],
+              underbooked48h: [],
+            };
+          }
+          if (name === 'crm.group_session.waitlist_candidates_eligible') {
+            if (suppressed === 'throw') throw new Error('suppression check failed');
+            return {
+              nextBySessionId: {
+                [sessionA]: suppressed.includes(partyA) ? null : { registrationId: regA, partyId: partyA },
+                [sessionB]: suppressed.includes(partyB) ? null : { registrationId: regB, partyId: partyB },
+              },
+            };
+          }
+          return undefined;
+        },
+      }) as unknown as Runtime;
+
+    const grant = { orgId: randomUUID(), grantId: randomUUID(), userId: randomUUID() };
+    const plan = {
+      kind: 'company' as const,
+      scopes: ['ludy.read', 'ludy.engage.write'],
+      appsOff: ['social'],
+      unansweredHours: 4,
+      replyWindowHours: 3,
+      quoteDays: 5,
+    };
+    const at = () => new Date('2026-12-25T05:00:00.000Z');
+    const filtered = await engageWakeFeed(fakeRuntime([partyA]), at).read(grant, plan);
+    expect(filtered.filter((i) => i.type === 'engage.session_waitlist_opening').map((i) => i.data.registration_id)).toEqual([regB]);
+
+    // Fail-closed: if suppression lookup errors, drop openings tied to a partyId.
+    const failClosed = await engageWakeFeed(fakeRuntime('throw'), at).read(grant, plan);
+    expect(failClosed.filter((i) => i.type === 'engage.session_waitlist_opening')).toEqual([]);
   });
 });

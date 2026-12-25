@@ -2,6 +2,7 @@
 // Contacts of the CRM (CRM plan 5 and 6, step K4, #2228): the parties of the org as a list a member searches, filters and
 // saves views of, and the command that adds one by hand. A contact is a kernel `party`; nothing here is a new record.
 import { z } from 'zod';
+import { zPartyLoyaltyCompact } from './crm-loyalty.ts';
 import { zPartyProfile } from './crm-targets.ts';
 import { zFilterAstShape, zSavedViewSortShape } from './saved-view.ts';
 import { zId } from './schemas.ts';
@@ -195,6 +196,8 @@ export const zContact = z.object({
   erasedAt: z.string().nullable().optional(),
   // Optional CRM-local Target Account & Contact Lifecycle Stage profile (ludy_crm.party_profile, #9551 Slice 2).
   profile: zPartyProfile.nullable().optional(),
+  // Optional CRM-local Customer Loyalty Tier & repeat-buyer LTV summary (ludy_crm.party_loyalty, #12391 Wave F5).
+  loyalty: zPartyLoyaltyCompact.nullable().optional(),
 });
 export type Contact = z.infer<typeof zContact>;
 

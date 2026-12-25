@@ -71,16 +71,24 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
   // #11940 (Wave C5b per-org BYO email provider accounts, graduated from Step 0 #11996): ludy_email.provider_account_webhook_lookup and provider_event_enqueue graduated to CHECKED below.
   // #12078 (Projects Wave 38A Slice 1, graduated from Step 0 #12051): ludy_projects.portal_proof_{file,pin_create,decide} graduated to CHECKED below.
   // #12123 (Wave D3 campaign landing pages, graduated from Step 0 #12131): ludy_social.landing_page_{view,file,submit} graduated to CHECKED below.
-  // #12301 (Projects Wave 39B Step 0): Client Portal daily site log photo metadata public definer enforcing org_app_on(org_id, 'projects') + publicPageAllowed in projects-portal.ts.
+  // #12328 (Projects Wave 39B Slice 1, graduated from Step 0 #12301): ludy_projects.portal_site_log_photo_meta graduated to CHECKED below.
+  // #12307 (Wave E5, graduated from Step 0 #12324): all 5 ludy_kernel.web_chat_* public definers graduated to CHECKED below.
+  // #12303 (Wave E1, graduated from Step 0 #12323): ludy_crm.sales_order_link_view(text) and sales_order_link_logo(text) graduated to CHECKED below.
+  // #12389 (Wave F3, graduated from Step 0 #12399): ludy_crm.customer_portal_link_view(text) and customer_portal_link_logo(text) graduated to CHECKED below.
+  // #12504 (Wave G1, graduated from Step 0 #12533): ludy_social.landing_page_checkout(text,jsonb,text) and landing_page_promo_preview(text,jsonb) graduated to CHECKED below.
+  // #12508 (Wave G4, graduated from Step 0 #12532): ludy_crm.feedback_link_view, feedback_link_submit, and customer_portal_feedback_submit graduated to CHECKED below.
+  // #12628 (Wave H2, graduated from Step 0 #12646): ludy_crm.group_session_public_{register,status,cancel} graduated to CHECKED below.
+  // #12630 (Wave H4, graduated from Step 0 #12636): ludy_social.campaign_qr_resolve(text,boolean,boolean) graduated to CHECKED below.
+  // #12631 (Wave H5, graduated from Step 0 #12635): ludy_crm.order_return_claim_submit and customer_portal_return_claim_submit graduated to CHECKED below.
   {
-    fn: 'ludy_projects.portal_site_log_photo_meta(text,uuid,text)',
-    app: 'projects',
+    fn: 'ludy_crm.gift_card_link_view(text)',
+    app: 'crm',
     mode: 'direct',
     entitlement: 'public_page_gate',
-    callerFile: 'projects-portal.ts',
+    callerFile: 'gift-card-link.ts',
     secdef: true,
     appExecutable: true,
-    reason: '#12301 (Wave 39B Step 0: Client Portal daily site log photo metadata definer enforcing org_app_on(org_id, projects), portal_visible = true, optional OTP verification, and publicPageAllowed in projects-portal.ts)',
+    reason: '#12629 (Wave H3 Step 0: public digital gift card and prepaid store credit balance view gated by org_app_on(crm) + publicPageAllowed)',
     expires: '2027-07-31',
   },
 ];
@@ -156,9 +164,11 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
     "sealed-context definer (requires ctx_org_id, ctx_user_id owner/admin role, ludy_kernel.org_app_on(ctx_org_id, 'finance'), active global tenant, period_lock FOR UPDATE, and zero posted journal entries or pending posting proposals); configures international books regime and optional fiscal year-end before first posting (#11393)",
     { reason: '#11393 (International Accounting Standards Slice 1 configure_global_books definer, Step 1 PR pending)', expires: '2027-06-30' },
   ],
+  // #12482 Step 0 -> #12483 (Wave 43-CA Step 1): all 6 ludy_sign.member_ca_connection_* author-only definers graduated to EXEMPT below.
   // #11699 (Accounting Partner Connect Slice 1, graduated from Step 0 #11706, ADR-0070): all 9 partner_grant_* and partner_access_audit_record definers graduated to EXEMPT below.
   // #11758 (Pillar 3 External MCP Connectors, graduated from Step 0 #11796): all 3 external_mcp_secret_{put,get,drop} definers graduated to EXEMPT below.
   // #11940 (Wave C5b per-org BYO email provider accounts, graduated from Step 0 #11996): all 3 ludy_email.provider_account_secret_{put,get,drop} definers graduated to EXEMPT below.
+  // #12307 (Wave E5, graduated from Step 0 #12324): ludy_kernel.web_chat_sessions_erase_for_conversations(uuid[]) graduated to EXEMPT below.
 ];
 
 const CHECKED: ReadonlyArray<CheckedDefiner> = [
@@ -172,6 +182,9 @@ const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_social.landing_page_view(text)', app: 'social', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'landing-page-http.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_social.landing_page_file(text,uuid)', app: 'social', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'landing-page-http.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_social.landing_page_submit(text,jsonb)', app: 'social', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'landing-page-http.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_social.landing_page_promo_preview(text,jsonb)', app: 'social', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'landing-page-http.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_social.landing_page_checkout(text,jsonb,text)', app: 'social', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'landing-page-http.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_social.campaign_qr_resolve(text,boolean,boolean)', app: 'social', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'campaign-qr-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_social.calendar_feed_events(text)', app: 'social', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'calendar-feed.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_social.public_page_org(text,text)', app: 'social', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'public-page-gate.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_social.review_link_view(text)', app: 'social', mode: 'delegate', delegate: 'ludy_social.review_link_by_token(text,boolean)', entitlement: 'public_page_gate', callerFile: 'review-link.ts', secdef: true, appExecutable: true },
@@ -190,6 +203,15 @@ const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_crm.quote_link_logo(text)', app: 'crm', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'quote-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_crm.quote_link_accept(text,smallint[],text,text,text)', app: 'crm', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'quote-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_crm.quote_link_decline(text,text,text,text,text)', app: 'crm', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'quote-link.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_crm.sales_order_link_view(text)', app: 'crm', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'order-link.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_crm.sales_order_link_logo(text)', app: 'crm', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'order-link.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_crm.customer_portal_link_view(text)', app: 'crm', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'customer-portal-link.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_crm.customer_portal_link_logo(text)', app: 'crm', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'customer-portal-link.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_crm.feedback_link_view(text)', app: 'crm', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'feedback-link.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_crm.feedback_link_submit(text,smallint,text,boolean,text)', app: 'crm', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'feedback-link.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_crm.customer_portal_feedback_submit(text,text,uuid,smallint,text,boolean,text)', app: 'crm', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'customer-portal-link.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_crm.order_return_claim_submit(text,smallint,text,numeric,text,text)', app: 'crm', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'order-link.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_crm.customer_portal_return_claim_submit(text,uuid,smallint,text,numeric,text,text)', app: 'crm', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'customer-portal-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_crm.public_page_org(text,text)', app: 'crm', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'public-page-gate.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_crm.booking_page(text,text,timestamp with time zone,timestamp with time zone)', app: 'crm', mode: 'delegate', delegate: 'ludy_crm.booking_event_type(text,text)', entitlement: 'public_page_gate', callerFile: 'booking-page.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_crm.booking_request(text,text,timestamp with time zone,text,text,text,text,text,bytea)', app: 'crm', mode: 'delegate', delegate: 'ludy_crm.booking_event_type(text,text)', entitlement: 'public_page_gate', callerFile: 'booking-page.ts', secdef: true, appExecutable: true },
@@ -199,6 +221,9 @@ const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_crm.booking_status(text,text,bytea)', app: 'crm', mode: 'delegate', delegate: 'ludy_crm.booking_event_type(text,text)', entitlement: 'public_page_gate', callerFile: 'booking-page.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_crm.booking_manage_view(text,text,text)', app: 'crm', mode: 'delegate', delegate: 'ludy_crm.booking_manage_find(text,text,text)', entitlement: 'public_page_gate', callerFile: 'booking-page.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_crm.booking_manage_request(text,text,text,text,timestamp with time zone)', app: 'crm', mode: 'delegate', delegate: 'ludy_crm.booking_manage_find(text,text,text)', entitlement: 'public_page_gate', callerFile: 'booking-page.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_crm.group_session_public_register(text,text,uuid,text,text,text,text,bytea)', app: 'crm', mode: 'delegate', delegate: 'ludy_crm.booking_event_type(text,text)', entitlement: 'public_page_gate', callerFile: 'booking-page.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_crm.group_session_public_status(text,text,bytea)', app: 'crm', mode: 'delegate', delegate: 'ludy_crm.booking_event_type(text,text)', entitlement: 'public_page_gate', callerFile: 'booking-page.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_crm.group_session_public_cancel(text,text,bytea)', app: 'crm', mode: 'delegate', delegate: 'ludy_crm.booking_event_type(text,text)', entitlement: 'public_page_gate', callerFile: 'booking-page.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_meetings.minutes_link_view(text)', app: 'meetings', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'minutes-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_meetings.public_page_org(text,text)', app: 'meetings', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'public-page-gate.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_meetings.bot_session_notice_age(text)', app: 'meetings', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'auth-bot.ts', secdef: true, appExecutable: true },
@@ -363,6 +388,14 @@ const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_projects.portal_proof_file(text,uuid,text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-portal.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_projects.portal_proof_pin_create(text,uuid,uuid,integer,numeric,numeric,text,text,text,text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-portal.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_projects.portal_proof_decide(text,uuid,uuid,text,text,text,text,text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-portal.ts', secdef: true, appExecutable: true },
+  // #12328 (Projects Wave 39B Slice 1, graduated from Step 0 #12301): orgless ludy_app definer enforcing ludy_kernel.org_app_on(..., 'projects') + publicPageAllowed in projects-portal.ts.
+  { fn: 'ludy_projects.portal_site_log_photo_meta(text,uuid,text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-portal.ts', secdef: true, appExecutable: true },
+  // #12307 (Wave E5, graduated from Step 0 #12324): orgless ludy_app definers enforcing ludy_kernel.org_app_on(..., 'social') + publicPageAllowed in web-chat-http.ts.
+  { fn: 'ludy_kernel.web_chat_widget_public_config(text)', app: 'social', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'web-chat-http.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_kernel.web_chat_session_create(text,text,text,text,text,timestamp with time zone)', app: 'social', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'web-chat-http.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_kernel.web_chat_message_enqueue(text,text,text,text,text,text,text)', app: 'social', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'web-chat-http.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_kernel.web_chat_messages_poll(text,text,bigint)', app: 'social', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'web-chat-http.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_kernel.web_chat_session_mark_read(text,text,bigint)', app: 'social', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'web-chat-http.ts', secdef: true, appExecutable: true },
 ];
 
 // Every SECURITY DEFINER in ludy_* schemas executable by ludy_app that is not a public/webhook org-lookup definer.
@@ -813,6 +846,12 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_sign.is_exportable_sign_file(uuid,uuid,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_sign.is_meeting_minutes_reader_for_user(uuid,uuid,uuid)', 'sealed-context definer (requires ctx_org_id, ctx_user_id, active non-agent org member and caller reader gate); only reachable inside Runtime-gated eSign approval commands and triggers'],
   ['ludy_sign.meeting_minutes_revision(uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_sign.member_ca_connection_disable(uuid)', 'sealed-context author-only definer (requires ctx_org_id/ctx_user_id and enforces owner_user_id = ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement'],
+  ['ludy_sign.member_ca_connection_list()', 'sealed-context author-only definer (requires ctx_org_id/ctx_user_id and enforces owner_user_id = ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement'],
+  ['ludy_sign.member_ca_connection_lookup_id(text)', 'sealed-context author-only definer (requires ctx_org_id/ctx_user_id and enforces owner_user_id = ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement'],
+  ['ludy_sign.member_ca_connection_record_test(uuid,text)', 'sealed-context author-only definer (requires ctx_org_id/ctx_user_id and enforces owner_user_id = ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement'],
+  ['ludy_sign.member_ca_connection_update_session_cas(uuid,text,text,text,text,text)', 'sealed-context author-only definer (requires ctx_org_id/ctx_user_id and enforces owner_user_id = ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement'],
+  ['ludy_sign.member_ca_connection_upsert(uuid,text,text,text,text,text,text)', 'sealed-context author-only definer (requires ctx_org_id/ctx_user_id and enforces owner_user_id = ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement'],
   ['ludy_sign.mint_in_person_signing_token(uuid,uuid,text,timestamp with time zone)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_sign.mint_signing_token(uuid,uuid,text,timestamp with time zone)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_sign.personal_data_erase_kyc_check(text,text)', 'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off'],
@@ -853,6 +892,7 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_kernel.api_key_list()', 'sealed-context definer (requires ctx_org_id, ctx_user_id, owner/admin role, and user actor); returns metadata without key_sha256 only through authenticated org API key list query (#10368)'],
   ['ludy_kernel.api_key_revoke(uuid)', 'sealed-context definer (requires ctx_org_id, ctx_user_id, owner/admin role, and user actor); revokes key in ctx_org_id only through authenticated org API key revoke command (#10368)'],
   ['ludy_kernel.api_key_rotate(uuid,uuid,text,text,text,timestamp with time zone)', 'sealed-context definer (requires ctx_org_id, ctx_user_id, owner/admin role, and human user actor with ctx_agent_id IS NULL); atomically mints a replacement org API key inheriting scopes and applies immediate or 24h/72h grace expiry to the source key only through authenticated kernel.api_key.rotate command (#10876)'],
+  ['ludy_kernel.web_chat_sessions_erase_for_conversations(uuid[])', 'sealed-context PDPL erasure helper deleting MACHINERY ludy_kernel.web_chat_session rows linked to erased conversations of ctx_org_id only; requires system context or active owner/admin user context and refuses agent/member/viewer/unsealed calls (#12307)'],
   ['ludy_email.api_daily_usage_today()', 'sealed-context definer (requires ctx_org_id and ctx_user_id); returns integer count of today API sends only after Runtime enforces MODULE_OFF and entitlement (#10368)'],
   ['ludy_email.api_guard_resume(timestamp with time zone)', 'sealed-context definer (requires ctx_org_id, ctx_user_id, owner/admin role, and human user actor with ctx_agent_id IS NULL); clears api_guard_paused_at and resets api_guard_resumed_at only after Runtime enforces MODULE_OFF and entitlement via email.api_guard.resume (#10875)'],
   ['ludy_messenger.incoming_webhook_list(uuid)', 'sealed-context owner/admin definer listing channel-scoped incoming webhook metadata (never returning token hashes) after Runtime enforces MODULE_OFF and RBAC (#11757)'],

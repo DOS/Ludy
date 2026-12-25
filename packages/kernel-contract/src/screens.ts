@@ -155,6 +155,7 @@ const SOCIAL_SCREENS = {
     { path: 'social/listening', app: 'marketing' },
     { path: 'social/bio' },
     { path: 'social/landing-pages', app: 'marketing', find: 'socialLandingPages' },
+    { path: 'social/qr-studio', app: 'marketing', find: 'socialQrStudio' },
     // The updates of the posts: the second tab of Bài đăng (#3225), found with Ctrl K as "Cập nhật bài đăng" (lean nav F5, #4795).
     { path: 'social/notifications', app: 'marketing', find: 'socialNotifications' },
     // The Inbox (CV3, #2306): comments and private messages together, in three panes. The path `inbox` is the kernel's documents Inbox, so Social's is
@@ -198,9 +199,11 @@ const CRM_SCREENS = {
     { path: 'bookings' },
     { path: 'deals' },
     { path: 'deals/$dealId', app: 'crm' },
-    // Org-wide Quotes and Sales Orders workspaces (#10657): tabs of Deals, found in Ctrl K.
+    // Org-wide Quotes, Sales Orders, Returns & Warranty, and CSAT Feedback workspaces (#10657, #12508, #12631): found in Ctrl K.
     { path: 'quotes', app: 'crm', find: 'quotes' },
     { path: 'orders', app: 'crm', find: 'salesOrders' },
+    { path: 'orders/returns', app: 'crm', find: 'orderReturns' },
+    { path: 'feedback', app: 'crm', find: 'feedback' },
     { path: 'contacts' },
     { path: 'contacts/$contactId', app: 'crm' },
     { path: 'contacts/import' },
@@ -214,8 +217,8 @@ const CRM_SCREENS = {
     { path: 'crm/contacts', app: 'crm' },
     { path: 'crm/contacts/import', app: 'crm' },
   ],
-  // The public booking page (#1318) and a sent quote's page (#2694), no account.
-  outside: [{ path: '/-/b/$org/$type', public: true }, { path: '/-/quote', public: true }],
+  // The public booking page (#1318), sent quote page (#2694), public sales order tracking/payment page (#12303), customer self-service hub (#12389), and post-order/post-booking CSAT collector (#12508), no account.
+  outside: [{ path: '/-/b/$org/$type', public: true }, { path: '/-/quote', public: true }, { path: '/-/order', public: true }, { path: '/-/customer', public: true }, { path: '/-/feedback', public: true }],
   nav: [
     // The contacts: the org's parties with search, filters and saved views (K4, #2228).
     { app: 'crm', group: 'crm', path: 'contacts', label: 'contacts' },
@@ -277,7 +280,7 @@ const HR_SCREENS = {
 // AI Meeting Notes (issue #2576, ADR-0047, meetings plan M2): "Cuộc họp" is an item of Cộng tác (#3225); the Cuộc họp tab inside Ghi chú stays; the in-app recorder at /$slug/meetings/record (M7, #2581)
 // and individual meetings at /$slug/meetings/$id belong to the same app. The printable minutes ("Xem biên bản", A4, #3162) are outside the org's frame so only the sheet reaches the paper.
 export const MEETINGS_SCREENS = {
-  routes: [{ path: 'meetings' }, { path: 'meetings/record' }, { path: 'meetings/sample' }, { path: 'meetings/$id' }, { path: 'print/meeting-minutes/$id' }],
+  routes: [{ path: 'meetings' }, { path: 'meetings/record' }, { path: 'meetings/sample' }, { path: 'meetings/reel' }, { path: 'meetings/knowledge' }, { path: 'meetings/insights' }, { path: 'meetings/$id' }, { path: 'print/meeting-minutes/$id' }],
   // The page a minutes link opens for a person outside the org (#4822): /-/minutes#<token>, no account.
   outside: [{ path: '/-/minutes', public: true }],
   nav: [{ app: 'teamwork', group: 'work', path: 'meetings', label: 'meetings' }],

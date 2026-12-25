@@ -16,6 +16,7 @@ import {
   paymentReminderSource,
   paymentReminderSourceLevel,
   reminderLang,
+  reminderQr,
   renderPaymentReminderMail,
   templateWords,
   totalOf,
@@ -235,6 +236,17 @@ describe('notice level and language', () => {
     expect(reminderLang([])).toBe('vi');
     // Documents recorded before the currency rules may spell the book currency in lower case.
     expect(reminderLang([{ currency: 'vnd' }, { currency: ' VND ' }])).toBe('vi');
+    // Global localization pack always uses English, even when invoices are denominated in VND.
+    expect(reminderLang([{ currency: 'VND' }], 'global')).toBe('en');
+    expect(reminderLang([], 'global')).toBe('en');
+  });
+
+  it('suppresses VietQR payload generation for Global localization pack even in VND with a verified VN bank BIN (#12295)', () => {
+    const account = { bankCode: 'VCB', number: '0011223344' };
+    const vnQr = reminderQr(account, '1500000', 'LNABCD2345', true, undefined, 'vn');
+    expect(vnQr).not.toBeNull();
+    expect(reminderQr(account, '1500000', 'LNABCD2345', true, undefined, 'global')).toBeNull();
+    expect(reminderQr(account, '1500000', 'LNABCD2345', true, () => ({ napasBin: '970436' }), 'global')).toBeNull();
   });
 });
 
@@ -388,6 +400,42 @@ describe('renderPaymentReminderMail', () => {
   it('keeps an invoice series and number on one line', () => {
     const mail = renderPaymentReminderMail({ ...base, invoices: [{ ...base.invoices[0], series: 'C26\nTAA', number: '1\r\n2' }] , count: 1 }, { replyTo: null });
     expect(mail.text).toContain('số 1 2, ký hiệu C26 TAA');
+  });
+
+  it('omits blank or dash invoice series in both English and Vietnamese emails while preserving real series (#12295)', () => {
+    const invoices = [
+      { ...base.invoices[0]!, series: 'C26TAA', number: 'INV-100' },
+      { ...base.invoices[0]!, series: '', number: 'INV-101' },
+      { ...base.invoices[0]!, series: '   ', number: 'INV-102' },
+      { ...base.invoices[0]!, series: '-', number: 'INV-103' },
+      { ...base.invoices[0]!, series: ' - ', number: 'INV-104' },
+      { ...base.invoices[0]!, series: '\u202E \n\t\u202C', number: 'INV-105' },
+    ];
+    const en = renderPaymentReminderMail({ ...base, lang: 'en', invoices, count: invoices.length }, { replyTo: null });
+    expect(en.text).toContain('1. no. INV-100, series C26TAA,');
+    expect(en.text).toContain('2. no. INV-101,');
+    expect(en.text).toContain('3. no. INV-102,');
+    expect(en.text).toContain('4. no. INV-103,');
+    expect(en.text).toContain('5. no. INV-104,');
+    expect(en.text).toContain('6. no. INV-105,');
+    expect(en.text).not.toContain('series -');
+    expect(en.html).not.toContain('series -');
+    expect(en.html).toContain('>no. INV-100, series C26TAA<');
+    expect(en.html).toContain('>no. INV-101<');
+    expect(en.html).toContain('>no. INV-103<');
+
+    const vi = renderPaymentReminderMail({ ...base, lang: 'vi', invoices, count: invoices.length }, { replyTo: null });
+    expect(vi.text).toContain('1. số INV-100, ký hiệu C26TAA,');
+    expect(vi.text).toContain('2. số INV-101,');
+    expect(vi.text).toContain('3. số INV-102,');
+    expect(vi.text).toContain('4. số INV-103,');
+    expect(vi.text).toContain('5. số INV-104,');
+    expect(vi.text).toContain('6. số INV-105,');
+    expect(vi.text).not.toContain('ký hiệu -');
+    expect(vi.html).not.toContain('ký hiệu -');
+    expect(vi.html).toContain('>số INV-100, ký hiệu C26TAA<');
+    expect(vi.html).toContain('>số INV-101<');
+    expect(vi.html).toContain('>số INV-103<');
   });
 
   it('refuses merge data that is not what the template needs', () => {

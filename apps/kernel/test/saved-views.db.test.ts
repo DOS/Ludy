@@ -647,6 +647,8 @@ suite('saved views on PostgreSQL (CRM K3, #2227)', () => {
         'crm.party:company:is', 'crm.party:company:is_empty',
         // Target Accounts & Contact Lifecycle Stage (#9551 Slice 2) and tags/archive (#11198) filter through ludy_crm.party_profile: modules/crm/test/targets.db.test.ts and contact-bulk.db.test.ts run them.
         'crm.party:lifecycle_stage:is', 'crm.party:target_tier:is', 'crm.party:tag:is', 'crm.party:archived:is',
+        // Customer Loyalty Tiers (#12391, Wave F5) filter through live sales_order LTV + ludy_crm.party_loyalty overrides: apps/kernel/test/invariant/crm-loyalty-tiers.db.test.ts runs them.
+        'crm.party:loyalty_tier:is', 'crm.party:loyalty_tier:in',
         'kernel.task:search:contains', 'kernel.task:status:is', 'kernel.task:status:in', 'kernel.task:assignee:is',
         'kernel.task:assignee:is_me', 'kernel.task:assignee:is_empty', 'kernel.task:due:before', 'kernel.task:due:after',
         'kernel.task:due:overdue', 'kernel.task:due:within_next_days', 'kernel.task:due:is_empty', 'kernel.task:tainted:is',

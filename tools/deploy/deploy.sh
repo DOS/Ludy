@@ -3984,20 +3984,20 @@ count_plain_idempotency_rows() {
 # those names and of AUTH_SIGNUP_POLICY, AUTH_SIGNUP_ALLOWED_DOMAINS and PROBER_AUTH_URL (the kernel refuses a sign-up policy that
 # needs the bundled proxy; the prober then follows PUBLIC_AUTH_URL). Every other line stays as it is, AUTH_JWT_SECRET included.
 #
-# The three OAuth App settings (#4713: AUTH_OAUTH_CLIENT_ID, AUTH_SIGN_IN, AUTH_OAUTH_NAME, AUTH_SETTING_CARRIED) follow a different
+# The four OAuth App settings (#4713, #12672: AUTH_OAUTH_CLIENT_ID, AUTH_SIGN_IN, AUTH_OAUTH_NAME, AUTH_POST_LOGOUT_URL, AUTH_SETTING_CARRIED) follow a different
 # rule, "carried": a line the settings file gives (with a value) replaces every assignment of that name in the env file, as above;
 # a line it does not give leaves the env file's own assignment of that name alone, so a deploy that sets the other settings never
 # drops an OAuth App sign-in that is already there (the pilot's was set by hand before this existed). The reverse holds as well: the
-# file is not the whole truth for these three, so a deploy cannot clear one (remove the variable and the line stays; to go back
+# file is not the whole truth for these four, so a deploy cannot clear one (remove the variable and the line stays; to go back
 # to the form set AUTH_SIGN_IN=form, which the kernel reads as its default; clearing the client id or the words needs the host or a
 # later change). Their values are checked here (a UUID, form or oauth, the button's words), and the combination is checked against
 # what the env file would hold once written (auth_oauth_check): AUTH_SIGN_IN=oauth needs a client id and none of
 # AUTH_OAUTH_PROVIDERS and AUTH_HOSTED_LOGIN_URL, as the kernel's boot demands, so a deploy that the kernel would refuse stops before
 # anything is pulled or written.
 
-AUTH_SETTING_NAMES=(AUTH_ISSUER AUTH_JWKS_URL PUBLIC_AUTH_URL PUBLIC_AUTH_ANON_KEY AUTH_ALLOWED_EMAILS AUTH_OAUTH_PROVIDERS AUTH_HOSTED_LOGIN_URL AUTH_HOSTED_LOGIN_TOKEN_URL AUTH_HOSTED_LOGIN_NAME AUTH_OAUTH_CLIENT_ID AUTH_SIGN_IN AUTH_OAUTH_NAME)
+AUTH_SETTING_NAMES=(AUTH_ISSUER AUTH_JWKS_URL PUBLIC_AUTH_URL PUBLIC_AUTH_ANON_KEY AUTH_ALLOWED_EMAILS AUTH_OAUTH_PROVIDERS AUTH_HOSTED_LOGIN_URL AUTH_HOSTED_LOGIN_TOKEN_URL AUTH_HOSTED_LOGIN_NAME AUTH_OAUTH_CLIENT_ID AUTH_SIGN_IN AUTH_OAUTH_NAME AUTH_POST_LOGOUT_URL)
 AUTH_SETTING_REQUIRED=(AUTH_ISSUER AUTH_JWKS_URL PUBLIC_AUTH_URL PUBLIC_AUTH_ANON_KEY AUTH_ALLOWED_EMAILS)
-AUTH_SETTING_CARRIED=(AUTH_OAUTH_CLIENT_ID AUTH_SIGN_IN AUTH_OAUTH_NAME)
+AUTH_SETTING_CARRIED=(AUTH_OAUTH_CLIENT_ID AUTH_SIGN_IN AUTH_OAUTH_NAME AUTH_POST_LOGOUT_URL)
 AUTH_SETTING_DROPPED=(AUTH_SIGNUP_POLICY AUTH_SIGNUP_ALLOWED_DOMAINS PROBER_AUTH_URL)
 # The result of auth_settings_load: the values by name (an associative array, declared there so that the other commands, smoke
 # included, still load under bash 3), and the lines to write.
@@ -4126,7 +4126,7 @@ auth_settings_load() {
       bad=1
     fi
   done
-  for name in AUTH_ISSUER AUTH_JWKS_URL PUBLIC_AUTH_URL AUTH_HOSTED_LOGIN_URL AUTH_HOSTED_LOGIN_TOKEN_URL; do
+  for name in AUTH_ISSUER AUTH_JWKS_URL PUBLIC_AUTH_URL AUTH_HOSTED_LOGIN_URL AUTH_HOSTED_LOGIN_TOKEN_URL AUTH_POST_LOGOUT_URL; do
     if [ -n "${AUTH_SET[$name]:-}" ] && ! auth_url_ok "${AUTH_SET[$name]}"; then
       err "$name must be an https address of a host name, with a plain path and no query, fragment or user"
       bad=1
@@ -4246,6 +4246,14 @@ auth_oauth_check() {
     carried_name="$(env_var_last_value AUTH_OAUTH_NAME "$envf" 2>/dev/null || true)"
     if [ -n "$carried_name" ] && ! auth_name_ok "$carried_name"; then
       err 'AUTH_OAUTH_NAME in the env file must be at most 40 characters of plain text'
+      ok=0
+    fi
+  fi
+  if [ -z "${AUTH_SET[AUTH_POST_LOGOUT_URL]:-}" ]; then
+    local carried_post_logout
+    carried_post_logout="$(env_var_last_value AUTH_POST_LOGOUT_URL "$envf" 2>/dev/null || true)"
+    if [ -n "$carried_post_logout" ] && ! auth_url_ok "$carried_post_logout"; then
+      err 'AUTH_POST_LOGOUT_URL in the env file must be an https address of a host name, with a plain path and no query, fragment or user'
       ok=0
     fi
   fi

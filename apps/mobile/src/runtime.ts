@@ -51,6 +51,13 @@ import {
   type TeamworkBoqCache,
 } from './screens/teamwork/boq-cache.ts';
 import { sharedBoqIdempotencyStore } from './screens/teamwork/boq-model.ts';
+import { sharedSubcontractsIdempotencyStore } from './screens/teamwork/subcontracts-model.ts';
+import {
+  bindMaterialReceiptsQueueSessionWipe,
+  createTeamworkMaterialReceiptsQueue,
+  sharedMaterialReceiptsIdempotencyStore,
+  type TeamworkMaterialReceiptsQueue,
+} from './screens/teamwork/materials-model.ts';
 import {
   bindFieldOpsCacheSessionWipe,
   createTeamworkFieldOpsCache,
@@ -63,6 +70,24 @@ import {
   type TeamworkSnagsWarrantyCache,
 } from './screens/teamwork/snags-warranty-cache.ts';
 import { sharedSnagsWarrantyIdempotencyStore } from './screens/teamwork/snags-warranty-model.ts';
+import {
+  bindProofsCacheSessionWipe,
+  createTeamworkProofsCache,
+  type TeamworkProofsCache,
+} from './screens/teamwork/proofs-cache.ts';
+import { sharedProofsIdempotencyStore } from './screens/teamwork/proofs-model.ts';
+import {
+  bindSiteLogsCacheSessionWipe,
+  createTeamworkSiteLogsCache,
+  type TeamworkSiteLogsCache,
+} from './screens/teamwork/site-logs-cache.ts';
+import { sharedSiteLogsIdempotencyStore } from './screens/teamwork/site-logs-model.ts';
+import {
+  createSiteLogPhotoUploadController,
+  createTeamworkSiteLogPhotoQueue,
+  type SiteLogPhotoUploadController,
+  type TeamworkSiteLogPhotoQueue,
+} from './screens/teamwork/site-log-photo-queue.ts';
 import {
   createTeamworkProjectsCache,
   type TeamworkProjectsCache,
@@ -98,10 +123,18 @@ export const teamworkBoqCache: TeamworkBoqCache = createTeamworkBoqCache(secureK
 export const teamworkFieldOpsCache: TeamworkFieldOpsCache = createTeamworkFieldOpsCache(secureKeyValue);
 export const teamworkSnagsWarrantyCache: TeamworkSnagsWarrantyCache =
   createTeamworkSnagsWarrantyCache(secureKeyValue);
+export const teamworkProofsCache: TeamworkProofsCache =
+  createTeamworkProofsCache(secureKeyValue);
+export const teamworkSiteLogsCache: TeamworkSiteLogsCache =
+  createTeamworkSiteLogsCache(secureKeyValue);
+export const teamworkSiteLogPhotoQueue: TeamworkSiteLogPhotoQueue =
+  createTeamworkSiteLogPhotoQueue(secureKeyValue);
 export const teamworkManagerApprovalsCache: TeamworkManagerApprovalsCache =
   createTeamworkManagerApprovalsCache(secureKeyValue);
 export const teamworkSopCache: TeamworkSopCache = createTeamworkSopCache(secureKeyValue);
 export const teamworkCaptureQueue: TeamworkCaptureQueue = createTeamworkCaptureQueue(secureKeyValue);
+export const teamworkMaterialsQueue: TeamworkMaterialReceiptsQueue =
+  createTeamworkMaterialReceiptsQueue(secureKeyValue);
 export const teamworkPhotoQueue: TeamworkPhotoQueue = createTeamworkPhotoQueue(secureKeyValue);
 export const teamworkTimeQueue: TeamworkTimeQueue = createTeamworkTimeQueue(secureKeyValue);
 export const activeRecordingStore: ActiveRecordingStore = createActiveRecordingStore();
@@ -171,6 +204,11 @@ bindSnagsWarrantyCacheSessionWipe(session, teamworkSnagsWarrantyCache, () => {
 
 bindBoqCacheSessionWipe(session, teamworkBoqCache, () => {
   sharedBoqIdempotencyStore.clearAll();
+  sharedSubcontractsIdempotencyStore.clearAll();
+});
+
+bindProofsCacheSessionWipe(session, teamworkProofsCache, () => {
+  sharedProofsIdempotencyStore.clearAll();
 });
 
 export const stepUp = createStepUpGate({
@@ -249,6 +287,45 @@ export const teamworkPhotoController: TaskPhotoUploadController = createTaskPhot
     const bound = session.boundUserId();
     return bound === null || bound === scope.userId;
   },
+});
+
+export const teamworkSiteLogPhotoController: SiteLogPhotoUploadController =
+  createSiteLogPhotoUploadController({
+    store: teamworkSiteLogPhotoQueue,
+    crypto: deviceCrypto,
+    createClient: (serverUrl, orgSlug, accessToken) =>
+      createLudyClient({
+        origin: serverUrl,
+        headers: () => requestHeaders(accessToken, orgSlug),
+      }),
+    blobPort: deviceReceiptBlobPort,
+    fetchFn: (input, init) => fetch(input, init),
+    getAccessToken: () => session.accessToken(),
+    now: () => Date.now(),
+    onKernelError: (error) => {
+      void session.reportKernelError(error);
+    },
+    isScopeActive: (scope) => {
+      const cur = session.state();
+      if (
+        cur.status !== 'active' ||
+        cur.serverUrl !== scope.serverUrl ||
+        cur.orgSlug !== scope.orgSlug
+      ) {
+        return false;
+      }
+      const bound = session.boundUserId();
+      return bound === null || bound === scope.userId;
+    },
+  });
+
+bindSiteLogsCacheSessionWipe(session, teamworkSiteLogsCache, () => {
+  sharedSiteLogsIdempotencyStore.clearAll();
+  void teamworkSiteLogPhotoController.clearAll();
+});
+
+bindMaterialReceiptsQueueSessionWipe(session, teamworkMaterialsQueue, () => {
+  sharedMaterialReceiptsIdempotencyStore.clearAll();
 });
 
 // What the phone keeps of a recording once the queue is done with it: failed entries expire after 7 days, and a file no entry names goes after a grace period (#5867).

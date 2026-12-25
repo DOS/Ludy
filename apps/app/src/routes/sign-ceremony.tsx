@@ -21,7 +21,9 @@ import { CeremonyMissingFieldsGuard } from '../components/sign/ceremony-missing-
 import { CeremonyDraftPreviewDialog } from '../components/sign/ceremony-draft-preview-dialog.tsx';
 import { CeremonyDraftRestoreBanner } from '../components/sign/ceremony-draft-restore-banner.tsx';
 import { CeremonyPreSignSummaryCard } from '../components/sign/ceremony-pre-sign-summary-card.tsx';
-import { SignPostSignReceiptCard } from '../components/sign/SignPostSignReceiptCard.tsx';
+import { SignerPreSignChecklistBar } from '../components/sign/signer-presign-checklist-bar.tsx';
+import { SignCeremonyStepper } from '../components/sign/SignCeremonyStepper.tsx';
+import { PostSignReceiptCard } from '../components/sign/post-sign-receipt-card.tsx';
 import { CounterpartySummaryBanner } from '../components/sign/shared-summary-card.tsx';
 import {
   CeremonyCommentsDrawer,
@@ -65,6 +67,16 @@ import {
   isAltNShortcut,
   orderSignFieldsByPosition,
 } from '../features/sign/public-sign-field-nav.ts';
+import {
+  buildCeremonyStepperState,
+  hasCeremonySharedSummary,
+  type CeremonyStepId,
+} from '../features/sign/ceremony-stepper.ts';
+import {
+  buildSignerPreSignChecklistState,
+  getReadabilityScaleClassName,
+  type SignerReadabilityScale,
+} from '../features/sign/signer-presign-checklist.ts';
 import {
   clearDirectHandoffReceiptMeta,
   consumeDirectHandoffReceiptMeta,
@@ -2725,20 +2737,36 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
   const completedRequiredCount = requiredFieldProgress.completed;
   const progressPercent = requiredFieldProgress.percent;
   const consentCardRef = useRef<HTMLDivElement | null>(null);
+  const sharedSummaryRef = useRef<HTMLDivElement | null>(null);
+  const documentViewerRef = useRef<HTMLDivElement | null>(null);
+  const fieldsSectionRef = useRef<HTMLDivElement | null>(null);
+  const submitDockRef = useRef<HTMLDivElement | null>(null);
+  const submitButtonRef = useRef<HTMLButtonElement | null>(null);
   const localOverlayFieldRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const localFieldCardRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const [uncontrolledActiveFieldId, setUncontrolledActiveFieldId] = useState<string | null>(null);
   const [uncontrolledHasStarted, setUncontrolledHasStarted] = useState(false);
   const [uncontrolledValidationTriggered, setUncontrolledValidationTriggered] = useState(false);
   const [consentHighlighted, setConsentHighlighted] = useState(false);
+  const [sharedSummaryHighlighted, setSharedSummaryHighlighted] = useState(false);
+  const [submitDockHighlighted, setSubmitDockHighlighted] = useState(false);
   const [lastJumpedFieldId, setLastJumpedFieldId] = useState<string | null>(null);
+  const [readabilityScale, setReadabilityScale] = useState<SignerReadabilityScale>(100);
   const [fieldNavAnnouncement, setFieldNavAnnouncement] = useState('');
   const consentHighlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const sharedSummaryHighlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const submitDockHighlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     return () => {
       if (consentHighlightTimerRef.current !== null) {
         clearTimeout(consentHighlightTimerRef.current);
+      }
+      if (sharedSummaryHighlightTimerRef.current !== null) {
+        clearTimeout(sharedSummaryHighlightTimerRef.current);
+      }
+      if (submitDockHighlightTimerRef.current !== null) {
+        clearTimeout(submitDockHighlightTimerRef.current);
       }
     };
   }, []);
@@ -2870,6 +2898,39 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
     }, 2500);
   };
 
+  const handleJumpToSharedSummary = () => {
+    sharedSummaryRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+    sharedSummaryRef.current?.focus?.();
+    setSharedSummaryHighlighted(true);
+    setFieldNavAnnouncement(t('stepper.jumpedSummaryAnnouncement'));
+    if (sharedSummaryHighlightTimerRef.current !== null) {
+      clearTimeout(sharedSummaryHighlightTimerRef.current);
+    }
+    sharedSummaryHighlightTimerRef.current = setTimeout(() => {
+      setSharedSummaryHighlighted(false);
+      sharedSummaryHighlightTimerRef.current = null;
+    }, 2500);
+  };
+
+  const handleJumpToSubmitDock = () => {
+    submitDockRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+    if (stepperState.canSubmit && !props.submitting) {
+      submitButtonRef.current?.focus?.();
+      setFieldNavAnnouncement(t('stepper.jumpedSubmitReadyAnnouncement'));
+    } else {
+      submitDockRef.current?.focus?.();
+      setFieldNavAnnouncement(t('stepper.jumpedSubmitReviewAnnouncement'));
+    }
+    setSubmitDockHighlighted(true);
+    if (submitDockHighlightTimerRef.current !== null) {
+      clearTimeout(submitDockHighlightTimerRef.current);
+    }
+    submitDockHighlightTimerRef.current = setTimeout(() => {
+      setSubmitDockHighlighted(false);
+      submitDockHighlightTimerRef.current = null;
+    }, 2500);
+  };
+
   const nextIncompleteField = useMemo(
     () =>
       findNextIncompleteField(visibleFields, answers, lastJumpedFieldId, {
@@ -2880,6 +2941,61 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
       incompleteRequired[0] ??
       null,
     [visibleFields, answers, lastJumpedFieldId, logicEval, packetDocuments, doc1Id, incompleteRequired],
+  );
+
+  const hasSharedSummary = useMemo(
+    () => hasCeremonySharedSummary(viewState.sharedSummary),
+    [viewState.sharedSummary],
+  );
+
+  const stepperState = useMemo(
+    () =>
+      buildCeremonyStepperState({
+        consentChecked: props.consentChecked,
+        requiredFieldProgress,
+        incompleteFieldCount: incompleteRequired.length,
+        nextIncompleteFieldId: nextIncompleteField?.id ?? null,
+        canSubmit: props.canSubmit,
+        submitting: props.submitting,
+        hasSharedSummary,
+        isApproverCeremony,
+      }),
+    [
+      props.consentChecked,
+      requiredFieldProgress,
+      incompleteRequired.length,
+      nextIncompleteField?.id,
+      props.canSubmit,
+      props.submitting,
+      hasSharedSummary,
+      isApproverCeremony,
+    ],
+  );
+
+  const presignChecklistState = useMemo(
+    () =>
+      buildSignerPreSignChecklistState({
+        fields: visibleFields,
+        answers,
+        incompleteFields: incompleteRequired,
+        currentFieldId: lastJumpedFieldId,
+        readabilityScale,
+        isApproverCeremony,
+        logicEval,
+        documents: packetDocuments,
+        doc1Id,
+      }),
+    [
+      visibleFields,
+      answers,
+      incompleteRequired,
+      lastJumpedFieldId,
+      readabilityScale,
+      isApproverCeremony,
+      logicEval,
+      packetDocuments,
+      doc1Id,
+    ],
   );
 
   const triggerGuidedJump = () => {
@@ -2896,6 +3012,31 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
     );
     handleJumpToField(nextField.id);
     props.onJumpToNext();
+  };
+
+  const handleSelectStepperStep = (stepId: CeremonyStepId) => {
+    if (stepId === 'consent') {
+      handleJumpToConsent();
+      setFieldNavAnnouncement(t('stepper.jumpedConsentAnnouncement'));
+      return;
+    }
+    if (stepId === 'fill') {
+      if (nextIncompleteField) {
+        triggerGuidedJump();
+        return;
+      }
+      if (fieldsSectionRef.current) {
+        fieldsSectionRef.current.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+        fieldsSectionRef.current.focus?.();
+        setFieldNavAnnouncement(t('stepper.jumpedFieldsDoneAnnouncement'));
+        return;
+      }
+      documentViewerRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+      documentViewerRef.current?.focus?.();
+      setFieldNavAnnouncement(t('stepper.jumpedDocumentAnnouncement'));
+      return;
+    }
+    handleJumpToSubmitDock();
   };
 
   const triggerGuidedJumpRef = useRef(triggerGuidedJump);
@@ -3044,8 +3185,10 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
       className={cn(
         'space-y-4 overflow-x-clip',
         !isApproverCeremony ? 'pb-[calc(9.5rem+env(safe-area-inset-bottom))] sm:pb-8' : '',
+        getReadabilityScaleClassName(readabilityScale),
       )}
       data-testid="sign-ceremony-ready"
+      data-readability-scale={String(readabilityScale)}
     >
       <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-border/80 bg-card/95 px-3 py-2.5 shadow-sm sm:px-4 sm:py-3">
         <div className="min-w-0 flex-1 space-y-0.5">
@@ -3123,6 +3266,18 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
         </div>
       </div>
 
+      <SignCeremonyStepper
+        state={stepperState}
+        onSelectStep={handleSelectStepperStep}
+        onJumpToSharedSummary={hasSharedSummary ? handleJumpToSharedSummary : undefined}
+      />
+
+      <SignerPreSignChecklistBar
+        state={presignChecklistState}
+        onJumpNext={triggerGuidedJump}
+        onToggleReadabilityScale={setReadabilityScale}
+      />
+
       <CeremonyPreSignSummaryCard
         viewState={viewState}
         visibleFields={visibleFields}
@@ -3135,7 +3290,7 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
 
       {!isApproverCeremony ? (
         <div
-          className="hidden sm:flex sticky top-3 z-30 items-center justify-between gap-4 rounded-xl border border-border/80 bg-card/95 px-4 py-2.5 shadow-sm backdrop-blur"
+          className="hidden sm:flex items-center justify-between gap-4 rounded-xl border border-border/80 bg-card/95 px-4 py-2.5 shadow-sm"
           data-testid="ceremony-desktop-guided-bar"
         >
           <div className="flex min-w-0 flex-1 items-center gap-3">
@@ -3233,16 +3388,14 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
         </div>
       ) : null}
 
-      {!isApproverCeremony ? (
-        <p
-          role="status"
-          aria-live="polite"
-          className="sr-only"
-          data-testid="ceremony-field-nav-status"
-        >
-          {fieldNavAnnouncement}
-        </p>
-      ) : null}
+      <p
+        role="status"
+        aria-live="polite"
+        className="sr-only"
+        data-testid="ceremony-field-nav-status"
+      >
+        {fieldNavAnnouncement}
+      </p>
 
       {!isApproverCeremony && initialsSummary.totalFields >= 2 ? (
         <div
@@ -3361,11 +3514,21 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
       ) : null}
 
       {viewState.sharedSummary ? (
-        <CounterpartySummaryBanner
-          sharedSummary={viewState.sharedSummary}
-          pageCount={packetDocuments[0]?.pageCount ?? viewState.pageCount}
-          onJumpToPage={(page) => jumpToCounterpartySummaryPage(selectDoc, doc1Id, page)}
-        />
+        <div
+          ref={sharedSummaryRef}
+          tabIndex={-1}
+          data-testid="ceremony-shared-summary-section"
+          className={cn(
+            'scroll-mt-36 rounded-xl transition-shadow focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 sm:scroll-mt-28',
+            sharedSummaryHighlighted ? 'ring-2 ring-primary ring-offset-2' : '',
+          )}
+        >
+          <CounterpartySummaryBanner
+            sharedSummary={viewState.sharedSummary}
+            pageCount={packetDocuments[0]?.pageCount ?? viewState.pageCount}
+            onJumpToPage={(page) => jumpToCounterpartySummaryPage(selectDoc, doc1Id, page)}
+          />
+        </div>
       ) : null}
 
       {viewState.installments && viewState.installments.length > 0 ? (
@@ -3401,6 +3564,11 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
         />
       ) : null}
 
+      <div
+        ref={documentViewerRef}
+        tabIndex={-1}
+        className="scroll-mt-36 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 sm:scroll-mt-28"
+      >
       <PdfCanvasViewer
         panelId={packetDocuments.length > 1 ? packetPanelId : undefined}
         panelRole={packetDocuments.length > 1 ? 'tabpanel' : undefined}
@@ -3519,6 +3687,7 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
           </div>
         )}
       />
+      </div>
 
       {isApproverCeremony ? (
         <Card data-testid="ceremony-approver-card">
@@ -3786,6 +3955,11 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
       })()}
 
       {visibleFields.some((f) => f.fieldType !== 'attachment') ? (
+        <div
+          ref={fieldsSectionRef}
+          tabIndex={-1}
+          className="scroll-mt-36 rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 sm:scroll-mt-28"
+        >
         <Card>
           <CardHeader className="pb-2">
             <CardTitle className="text-sm">{tField('paletteTitle')}</CardTitle>
@@ -4395,6 +4569,7 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
             })}
           </CardContent>
         </Card>
+        </div>
       ) : null}
 
       {!isApproverCeremony ? (
@@ -4410,7 +4585,7 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
         />
       ) : null}
 
-      <div ref={consentCardRef}>
+      <div ref={consentCardRef} className="scroll-mt-36 sm:scroll-mt-28">
         <Card
           className={cn(
             'border-border/80 shadow-sm transition-shadow',
@@ -4451,7 +4626,15 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
             </div>
           ) : null}
 
-          <div className="flex flex-col-reverse gap-2.5 border-t border-border/60 pt-4 sm:flex-row sm:items-center sm:justify-between">
+          <div
+            ref={submitDockRef}
+            tabIndex={-1}
+            data-testid="ceremony-submit-dock"
+            className={cn(
+              'flex scroll-mt-36 flex-col-reverse gap-2.5 rounded-lg border-t border-border/60 pt-4 transition-shadow focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 sm:scroll-mt-28 sm:flex-row sm:items-center sm:justify-between',
+              submitDockHighlighted ? 'ring-2 ring-primary ring-offset-2' : '',
+            )}
+          >
             <div className="flex flex-col gap-2 sm:flex-row">
               <Button
                 type="button"
@@ -4506,6 +4689,7 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
               data-testid="ceremony-submit-btn-wrapper"
             >
               <Button
+                ref={submitButtonRef}
                 type="button"
                 className={cn('min-h-11 w-full sm:w-auto', submitCtaBrand.className)}
                 style={submitCtaBrand.style}
@@ -5203,7 +5387,16 @@ export function SignCustomerStatusPortalCard({
   const t = useTranslations('sign.ceremony');
   const locale = useLocale();
   const [downloading, setDownloading] = useState<'sealed' | 'certificate' | null>(null);
-  const [downloadError, setDownloadError] = useState<string | null>(null);
+  const [downloadError, setDownloadError] = useState<{
+    source: 'portal' | 'receipt';
+    message: string;
+  } | null>(null);
+  const [computedSealedSha256, setComputedSealedSha256] = useState<string | null>(null);
+
+  useEffect(() => {
+    setComputedSealedSha256(null);
+    setDownloadError(null);
+  }, [token, view.sealedSha256]);
 
   const hasSealedPdf = view.hasSealedPdf === true;
   const hasCertificate = view.hasCertificate === true;
@@ -5220,7 +5413,7 @@ export function SignCustomerStatusPortalCard({
         : { variant: 'warning' as const, label: t('portalStatusInProgress') };
 
   const handleDownload = useCallback(
-    async (artifact: 'sealed' | 'certificate') => {
+    async (artifact: 'sealed' | 'certificate', source: 'portal' | 'receipt' = 'portal') => {
       if (!token || downloading) return;
       setDownloading(artifact);
       setDownloadError(null);
@@ -5229,6 +5422,22 @@ export function SignCustomerStatusPortalCard({
         const bytes = await fetcher(token, artifact);
         const copy = new Uint8Array(bytes.byteLength);
         copy.set(bytes);
+        if (
+          artifact === 'sealed' &&
+          !view.sealedSha256 &&
+          typeof globalThis.crypto !== 'undefined' &&
+          typeof globalThis.crypto.subtle?.digest === 'function'
+        ) {
+          try {
+            const digest = await globalThis.crypto.subtle.digest('SHA-256', copy);
+            const hex = Array.from(new Uint8Array(digest), (byte) =>
+              byte.toString(16).padStart(2, '0'),
+            ).join('');
+            setComputedSealedSha256(hex);
+          } catch {
+            // Keep download resilient even when Web Crypto digest is unavailable.
+          }
+        }
         const blob = new Blob([copy], { type: 'application/pdf' });
         const url = URL.createObjectURL(blob);
         try {
@@ -5243,12 +5452,15 @@ export function SignCustomerStatusPortalCard({
           URL.revokeObjectURL(url);
         }
       } catch (error) {
-        setDownloadError(publicErrorMessage(error, t('portalDownloadError')));
+        setDownloadError({
+          source,
+          message: publicErrorMessage(error, t('portalDownloadError')),
+        });
       } finally {
         setDownloading(null);
       }
     },
-    [downloading, onDownloadArtifact, t, token, view.title],
+    [downloading, onDownloadArtifact, t, token, view.sealedSha256, view.title],
   );
 
   const signerStatusMeta = (signer: { status: string; signerRole: 'signer' | 'approver' }) => {
@@ -5272,7 +5484,7 @@ export function SignCustomerStatusPortalCard({
   };
 
   return (
-    <div className="mx-auto max-w-lg space-y-4">
+    <div className="mx-auto w-full min-w-0 max-w-lg space-y-4">
       <Card className="print:hidden" data-testid="sign-ceremony-completed">
       <CardHeader className="py-6 text-center">
         <CeremonyStatusIcon kind="check" tone="success" />
@@ -5326,8 +5538,8 @@ export function SignCustomerStatusPortalCard({
                   </Button>
                 ) : null}
               </div>
-              {downloadError ? (
-                <ErrorText data-testid="portal-download-error">{downloadError}</ErrorText>
+              {downloadError?.source === 'portal' ? (
+                <ErrorText data-testid="portal-download-error">{downloadError.message}</ErrorText>
               ) : null}
             </div>
           ) : view.status === 'completed' && !hasSealedPdf && !hasCertificate ? (
@@ -5382,7 +5594,7 @@ export function SignCustomerStatusPortalCard({
         </CardContent>
       ) : null}
       </Card>
-      <SignPostSignReceiptCard
+      <PostSignReceiptCard
         receipt={{
           title: view.title,
           orgName: view.orgName,
@@ -5394,10 +5606,16 @@ export function SignCustomerStatusPortalCard({
           completedAt: view.completedAt,
           hasSealedPdf: view.hasSealedPdf,
           hasCertificate: view.hasCertificate,
+          sealedSha256: view.sealedSha256 ?? computedSealedSha256,
+          sealedSha256Source: view.sealedSha256 ? 'server' : 'downloaded',
           hasCountersigner: view.hasCountersigner,
           countersignerRoleLabel: view.countersignerRoleLabel,
           signers: view.signers,
         }}
+        onDownloadSealed={token && hasSealedPdf ? () => handleDownload('sealed', 'receipt') : undefined}
+        downloadingSealed={downloading === 'sealed'}
+        downloadDisabled={downloading !== null}
+        downloadError={downloadError?.source === 'receipt' ? downloadError.message : null}
       />
     </div>
   );

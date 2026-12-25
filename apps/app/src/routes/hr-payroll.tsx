@@ -57,6 +57,13 @@ import { HrPayrollVariancePanel } from '../components/hr-payroll-variance-panel.
 import { HrGlobalDeductionRulesDrawer } from '../components/hr-global-deduction-rules-drawer.tsx';
 import { HrGlobalPayrollClosePanel } from '../components/hr-global-payroll-close-panel.tsx';
 import { HrPayrollCloseHubPanel } from '../components/hr/HrPayrollCloseHubPanel.tsx';
+import {
+  HrGuidedPayrollWizard,
+  resolveDefaultPayrollMode,
+  resolvePayrollGuidedSearch,
+  type HrGuidedPayrollMode,
+  type HrGuidedPayrollStep,
+} from '../components/hr/HrGuidedPayrollWizard.tsx';
 import { HrPayrollVietQrPanel } from '../components/hr-payroll-vietqr-panel.tsx';
 import { ThirteenthMonthPanel } from '../components/hr-thirteenth-month-panel.tsx';
 import { HrPayrollAdjustmentsPanel } from '../components/hr-stage6b-cards.tsx';
@@ -90,16 +97,8 @@ import { PHONE_TARGET } from '../lib/touch-target.ts';
 import { toast } from '../lib/toast.ts';
 import { cashAccountChoices } from '../lib/vouchers.ts';
 
-const invalidateCloseHub = () => {
-  const closeHubKey = orpc.hr?.payroll?.closeHub?.key;
-  if (typeof closeHubKey === 'function') {
-    return queryClient.invalidateQueries({ queryKey: closeHubKey() });
-  }
-  return Promise.resolve();
-};
 const refresh = async () => {
   await queryClient.invalidateQueries({ queryKey: orpc.hr.key() });
-  await invalidateCloseHub();
 };
 // A sensitive read leaves an audit row each time: the screen reads once and again only after its own change.
 const ONCE = { staleTime: Infinity, refetchOnWindowFocus: false, refetchOnReconnect: false } as const;
@@ -2347,7 +2346,21 @@ export function HrPayrollContent({ orgSlug: orgSlugProp }: { orgSlug?: string | 
   const [activeTab, setActiveTab] = useState<HrPayrollTab>(() =>
     typeof window !== 'undefined' ? resolvePayrollTabParam(window.location?.search ?? '') : 'payroll',
   );
+  const [initialGuided] = useState(() =>
+    typeof window !== 'undefined'
+      ? resolvePayrollGuidedSearch(window.location?.search ?? '')
+      : { mode: null, step: null, runId: null },
+  );
+  const [explicitMode, setExplicitMode] = useState<HrGuidedPayrollMode | null>(initialGuided.mode);
+  const [pinnedDefaultMode, setPinnedDefaultMode] = useState<HrGuidedPayrollMode | null>(null);
+  const [guidedStep, setGuidedStep] = useState<HrGuidedPayrollStep | null>(initialGuided.step);
+  const [guidedRunId, setGuidedRunId] = useState<string | null>(initialGuided.runId);
+  const [guidedMutationPending, setGuidedMutationPending] = useState(false);
   const [deductionRulesOpen, setDeductionRulesOpen] = useState(false);
+  const [deductionRulesScope, setDeductionRulesScope] = useState<{
+    legalEntityId?: string;
+    currency?: string;
+  } | null>(null);
   const meQ = useQuery({ ...orpc.me.get.queryOptions(), ...ONCE });
   const orgDetailQ = useQuery({ ...orpc.org.get.queryOptions(), ...ONCE });
   const orgRole = orgSlugProp ? meQ.data?.orgs.find((o) => o.slug === orgSlugProp)?.role : undefined;
@@ -2484,6 +2497,106 @@ export function HrPayrollContent({ orgSlug: orgSlugProp }: { orgSlug?: string | 
     },
     [month, open, rows, scrollIntoViewDeferred],
   );
+
+  const syncPayrollGuidedUrl = useCallback(
+    (nextMode: HrGuidedPayrollMode, nextStep: HrGuidedPayrollStep | null, nextRunId: string | null) => {
+      if (typeof window === 'undefined' || typeof window.history?.replaceState !== 'function') return;
+      try {
+        const url = new URL(window.location.href);
+        url.searchParams.set('mode', nextMode);
+        if (nextMode === 'guided') {
+          if (nextStep !== null) url.searchParams.set('step', String(nextStep));
+          else url.searchParams.delete('step');
+          if (nextRunId) url.searchParams.set('runId', nextRunId);
+          else url.searchParams.delete('runId');
+        } else {
+          url.searchParams.delete('step');
+          url.searchParams.delete('runId');
+        }
+        window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`);
+      } catch {
+        // Ignore history restrictions in non-browser test environments.
+      }
+    },
+    [],
+  );
+
+  const handleGuidedStepChange = useCallback(
+    (step: HrGuidedPayrollStep, runId: string | null) => {
+      setGuidedStep(step);
+      setGuidedRunId(runId);
+      if (explicitMode === 'guided') {
+        syncPayrollGuidedUrl('guided', step, runId);
+      }
+    },
+    [explicitMode, syncPayrollGuidedUrl],
+  );
+
+  const handleGuidedScopeChange = useCallback(
+    (runId: string | null) => {
+      setGuidedRunId(runId);
+      if (runId === null) {
+        setGuidedStep(null);
+        if (explicitMode === 'guided') {
+          syncPayrollGuidedUrl('guided', null, null);
+        }
+      } else if (explicitMode === 'guided') {
+        syncPayrollGuidedUrl('guided', guidedStep, runId);
+      }
+    },
+    [explicitMode, guidedStep, syncPayrollGuidedUrl],
+  );
+
+  const handleSwitchToAdvanced = useCallback(
+    (opts?: { runId?: string | null; anchor?: string | null }) => {
+      setExplicitMode('advanced');
+      if (opts?.runId) {
+        setGuidedRunId(opts.runId);
+      }
+      syncPayrollGuidedUrl('advanced', null, null);
+      const targetAnchor = opts?.anchor?.replace(/^#/, '') ?? null;
+      const targetRunId = opts?.runId ?? null;
+      if (targetAnchor === 'hr-global-payroll-close' && !targetRunId) {
+        setOpen(null);
+        setPendingAnchor(null);
+        scrollIntoViewDeferred(targetAnchor);
+        return;
+      }
+      if (targetRunId) {
+        if (open !== targetRunId) {
+          setOpen(targetRunId);
+          if (targetAnchor) setPendingAnchor(targetAnchor);
+        } else if (targetAnchor) {
+          scrollIntoViewDeferred(targetAnchor);
+        }
+        return;
+      }
+      if (targetAnchor) {
+        handleJumpToLocalAnchor(targetAnchor);
+      }
+    },
+    [handleJumpToLocalAnchor, open, scrollIntoViewDeferred, syncPayrollGuidedUrl],
+  );
+
+  // Resolve and latch the default mode and fallback prior-month draft runId once after runs load so:
+  // 1) orgs whose default is Advanced never flash the Guided wizard or fire an unneeded guided.state read
+  // 2) a prior-month draft opens that draft run instead of an empty current-month screen
+  // 3) approving the last draft run inside Guided mode never unmounts the wizard mid-publish/retry.
+  const currentPayrollMonth = vietnamToday().slice(0, 7);
+  const computedDefaultMode = resolveDefaultPayrollMode(rows, currentPayrollMonth);
+  const priorMonthDraftRunId = !rows.some((r) => r.status === 'draft' && r.month === currentPayrollMonth)
+    ? ([...rows]
+        .filter((r) => r.status === 'draft')
+        .sort((a, b) => b.month.localeCompare(a.month))[0]?.id ?? null)
+    : null;
+  if (pinnedDefaultMode === null && (list.isSuccess || list.isError)) {
+    setPinnedDefaultMode(computedDefaultMode);
+    if (explicitMode === null && guidedRunId === null && priorMonthDraftRunId !== null) {
+      setGuidedRunId(priorMonthDraftRunId);
+    }
+  }
+  const defaultModeResolved = explicitMode !== null || pinnedDefaultMode !== null || !list.isPending;
+  const activeMode: HrGuidedPayrollMode = explicitMode ?? pinnedDefaultMode ?? computedDefaultMode;
 
   const normalizedRunSearch = deferredRunMonthSearch.trim().toLowerCase();
   const filteredRuns = rows.filter((r) => {
@@ -2650,17 +2763,85 @@ export function HrPayrollContent({ orgSlug: orgSlugProp }: { orgSlug?: string | 
         </TabsContent>
 
         <TabsContent value="payroll" className="min-w-0">
-          {!isGlobalOrg && (
-            <HrPayrollCloseHubPanel
+          <div
+            className="mb-4 flex flex-wrap items-center justify-between gap-2 print:hidden"
+            role="group"
+            aria-label={t('guided.modeSwitcherLabel')}
+            data-testid="hr-payroll-mode-switcher"
+          >
+            <div className="inline-flex flex-wrap gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant={defaultModeResolved && activeMode === 'guided' && open === null ? 'default' : 'outline'}
+                aria-pressed={defaultModeResolved && activeMode === 'guided' && open === null}
+                className={PHONE_TARGET}
+                onClick={() => {
+                  setExplicitMode('guided');
+                  setOpen(null);
+                  setPendingAnchor(null);
+                  syncPayrollGuidedUrl('guided', guidedStep, guidedRunId);
+                }}
+                data-testid="hr-payroll-mode-guided"
+              >
+                {t('guided.modeGuided')}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant={(defaultModeResolved && activeMode === 'advanced') || open !== null ? 'default' : 'outline'}
+                aria-pressed={(defaultModeResolved && activeMode === 'advanced') || open !== null}
+                disabled={guidedMutationPending}
+                className={PHONE_TARGET}
+                onClick={() => {
+                  setExplicitMode('advanced');
+                  syncPayrollGuidedUrl('advanced', null, null);
+                }}
+                data-testid="hr-payroll-mode-advanced"
+              >
+                {t('guided.modeAdvanced')}
+              </Button>
+            </div>
+          </div>
+
+          {defaultModeResolved && activeMode === 'guided' && open === null && (
+            <HrGuidedPayrollWizard
               orgSlug={orgSlugProp}
               legalEntities={entities}
-              selectedLegalEntityId={openRunSummary?.legalEntityId}
-              activeRunMonth={openRunSummary?.month}
-              onSelectRun={handleSelectRun}
-              onJumpToLocalAnchor={handleJumpToLocalAnchor}
-              onScopeChange={handleCloseHubScopeChange}
+              initialStep={guidedStep}
+              initialRunId={guidedRunId}
+              isGlobalOrg={isGlobalOrg}
+              orgCurrency={orgCurrency}
+              isOwnerOrAdmin={isOwnerOrAdmin}
+              onOpenDeductionRules={
+                isGlobalOrg && isOwnerOrAdmin
+                  ? (scope) => {
+                      setDeductionRulesScope(scope ?? null);
+                      setDeductionRulesOpen(true);
+                    }
+                  : undefined
+              }
+              onSwitchToAdvanced={handleSwitchToAdvanced}
+              onStepChange={handleGuidedStepChange}
+              onScopeChange={handleGuidedScopeChange}
+              onPendingChange={setGuidedMutationPending}
+              onDataChanged={refresh}
             />
           )}
+
+          {(explicitMode !== 'guided' || open !== null) && (
+            <>
+              {!isGlobalOrg && (
+                <HrPayrollCloseHubPanel
+                  orgSlug={orgSlugProp}
+                  legalEntities={entities}
+                  selectedLegalEntityId={openRunSummary?.legalEntityId}
+                  activeRunMonth={openRunSummary?.month}
+                  onSelectRun={handleSelectRun}
+                  onJumpToLocalAnchor={handleJumpToLocalAnchor}
+                  onScopeChange={handleCloseHubScopeChange}
+                />
+              )}
           {open ? (
             <Sheet
               key={open}
@@ -2846,15 +3027,31 @@ export function HrPayrollContent({ orgSlug: orgSlugProp }: { orgSlug?: string | 
               </DisclosureCard>
             </div>
           )}
+            </>
+          )}
         </TabsContent>
       </Tabs>
       {isGlobalOrg && isOwnerOrAdmin && (
         <HrGlobalDeductionRulesDrawer
           open={deductionRulesOpen}
-          onOpenChange={setDeductionRulesOpen}
+          onOpenChange={(next) => {
+            setDeductionRulesOpen(next);
+            if (!next) setDeductionRulesScope(null);
+          }}
           isOwnerOrAdmin={isOwnerOrAdmin}
-          legalEntityId={openRunSummary?.legalEntityId ?? latestGlobalRun?.legalEntityId ?? latestRun?.legalEntityId ?? entities[0]?.id}
-          currency={openRunSummary?.currency ?? latestGlobalRun?.currency ?? orgCurrency}
+          legalEntityId={
+            deductionRulesScope?.legalEntityId ??
+            openRunSummary?.legalEntityId ??
+            latestGlobalRun?.legalEntityId ??
+            latestRun?.legalEntityId ??
+            entities[0]?.id
+          }
+          currency={
+            deductionRulesScope?.currency ??
+            openRunSummary?.currency ??
+            latestGlobalRun?.currency ??
+            orgCurrency
+          }
           employees={(employeesQ.data ?? []).map((emp) => ({ id: emp.id, name: emp.displayName }))}
           onChanged={refresh}
         />

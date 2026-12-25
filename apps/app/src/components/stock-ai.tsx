@@ -1,11 +1,25 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The finance coworker on the Hàng hóa screen (#2514): which item an unassigned invoice line is about, and the items running low with a reorder message to the supplier. The screen works
-// the same with AI off: the low-stock list and the template message need no model, and a suggestion only fills in the item a person then confirms by assigning the line (which also
-// teaches the name). Nothing here assigns a line, orders anything or sends a mail: the message is a draft to read, edit, copy or open in the person's own mail.
+// The finance coworker on the Hàng hóa screen (#2514; urgency triage, PO reorder CSV and tenant hardening #12744):
+// which item an unassigned invoice line is about, and the items running low with urgency triage, live-edited
+// Purchase Order CSV exports, and a reorder message to the supplier. The screen works the same with AI off:
+// the low-stock list, urgency triage, PO CSV exports, and the template message need no model, and a suggestion
+// only fills in the item a person then confirms by assigning the line (which also teaches the name). Nothing here
+// assigns a line, orders anything or sends a mail: the message and PO CSV are drafts a person reviews and approves.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
-import { STOCK_LEAD_DAYS_DEFAULT, STOCK_LOW_MAX, STOCK_REORDER_HINT_MAX, STOCK_REORDER_ITEMS_MAX, STOCK_SUGGEST_LINES_MAX, type MarketplaceUnassignedLine, type StockAiState, type StockItem, type StockLowItem, type StockUnassignedLine } from '@ludy/kernel-contract';
+import {
+  STOCK_LEAD_DAYS_DEFAULT,
+  STOCK_LOW_MAX,
+  STOCK_REORDER_HINT_MAX,
+  STOCK_REORDER_ITEMS_MAX,
+  STOCK_SUGGEST_LINES_MAX,
+  type MarketplaceUnassignedLine,
+  type StockAiState,
+  type StockItem,
+  type StockLowItem,
+  type StockUnassignedLine,
+} from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
@@ -15,9 +29,35 @@ import { Label } from '@ludy/ui/components/label';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { DataTable, ErrorText, LoadError } from './ui.tsx';
+import { useFormat, useOrgCurrency } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc } from '../lib/api.ts';
+import { getCurrentOrg } from '../lib/http-fetch.ts';
+import { parseOrgPathname } from '../lib/org-path.ts';
+import {
+  STOCK_REORDER_URGENCY_FILTERS,
+  buildStockReorderPoCsv,
+  classifyLowStockUrgency,
+  downloadStockReorderCsv,
+  filterLowStockByUrgency,
+  isValidReorderQuantity,
+  normalizeBookCurrencyCode,
+  resolveEffectiveReorderQuantity,
+  stockReorderPoCsvFilename,
+  summarizeLowStockTriage,
+  type StockReorderPoCsvLabels,
+  type StockReorderUrgency,
+  type StockReorderUrgencyFilter,
+} from '../lib/stock-reorder-csv.ts';
 
 const NUM = 'text-right tabular-nums';
+
+function safeDecodeSlug(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
 
 export const lineKey = (line: { documentId: string; lineNo: number }) => `${line.documentId}:${line.lineNo}`;
 
@@ -106,7 +146,7 @@ export function SuggestBar({ suggestions, testId = 'stock-suggest' }: { suggesti
   return (
     <div className="mb-3 space-y-1" data-testid={`${testId}-bar`}>
       <div className="flex flex-wrap items-center gap-2">
-        <Button variant="outline" size="sm" loading={pending} disabled={!canAsk || pending} onClick={send} data-testid={testId}>
+        <Button type="button" variant="outline" size="sm" className="min-h-11 focus-visible:ring-2 focus-visible:ring-ring" loading={pending} disabled={!canAsk || pending} onClick={send} data-testid={testId}>
           {t('button')}
         </Button>
         {remaining > 0 && <span className="text-xs text-subtle-foreground">{t('remaining', { count: remaining })}</span>}
@@ -134,7 +174,7 @@ export function SuggestionChip({ suggestion, asked, items, onUse, testId = 'stoc
         {item.code} {item.name}
       </p>
       <p className="text-xs text-muted-foreground">{suggestion.reason}</p>
-      <Button type="button" size="sm" variant="outline" onClick={onUse} data-testid={`${testId}-use`}>
+      <Button type="button" size="sm" variant="outline" className="min-h-11 focus-visible:ring-2 focus-visible:ring-ring" onClick={onUse} data-testid={`${testId}-use`}>
         {t('use')}
       </Button>
     </div>
@@ -142,11 +182,8 @@ export function SuggestionChip({ suggestion, asked, items, onUse, testId = 'stoc
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Items running low, and the reorder message
+// Items running low, urgency triage, PO CSV export, and the reorder message
 // ---------------------------------------------------------------------------------------------------------------------
-
-// A quantity the server takes: digits with up to six decimals, and not zero.
-const QUANTITY = /^(?=.*[1-9])[0-9]{1,14}(\.[0-9]{1,6})?$/;
 
 interface Group {
   key: string;
@@ -175,22 +212,47 @@ function groupsOf(items: readonly StockLowItem[]): Group[] {
   return groups;
 }
 
-function ReorderGroup({ group, canWrite }: { group: Group; canWrite: boolean }) {
+function urgencyBadgeVariant(urgency: StockReorderUrgency): 'destructive' | 'warning' | 'secondary' {
+  if (urgency === 'out_of_stock') return 'destructive';
+  if (urgency === 'critical') return 'warning';
+  return 'secondary';
+}
+
+function ReorderGroup({
+  group,
+  supplierItems,
+  canWrite,
+  leadDays,
+  orgMatchesSlug,
+  typed,
+  onQuantityChange,
+  registerInputRef,
+  onExportSupplierCsv,
+}: {
+  group: Group;
+  supplierItems: readonly StockLowItem[];
+  canWrite: boolean;
+  leadDays: number;
+  orgMatchesSlug: boolean;
+  typed: Readonly<Record<string, string>>;
+  onQuantityChange: (itemId: string, nextValue: string) => void;
+  registerInputRef: (itemId: string, el: HTMLInputElement | null) => void;
+  onExportSupplierCsv: (group: Group, itemsForSupplier: readonly StockLowItem[]) => void;
+}) {
   const t = useTranslations('stock.low');
   const lang = useLocale() === 'en' ? 'en' : 'vi';
   const id = `reorder-${group.key}`;
-  // What the person typed per item; an item they have not touched is asked for at the quantity the list suggests.
-  const [typed, setTyped] = useState<Record<string, string>>({});
-  const quantityOf = (i: StockLowItem) => (typed[i.itemId] ?? i.suggestedQuantity).trim();
+  const quantityOf = (i: StockLowItem) => resolveEffectiveReorderQuantity(i, typed);
   const [hint, setHint] = useState('');
   const [text, setText] = useState<string | null>(null);
   const [state, setState] = useState<StockAiState | null>(null);
   const [copied, setCopied] = useState(false);
   const textRef = useRef<HTMLTextAreaElement>(null);
-  const valid = group.items.every((i) => QUANTITY.test(quantityOf(i)));
+  const valid = group.items.every((i) => isValidReorderQuantity(quantityOf(i)));
+  const supplierCsvValid = supplierItems.every((i) => isValidReorderQuantity(quantityOf(i)));
   // A quantity is marked wrong once the person has left the field, not on every keystroke; the message under the table is tied to the fields it is about.
   const [touched, setTouched] = useState<ReadonlySet<string>>(new Set());
-  const wrong = (i: StockLowItem) => touched.has(i.itemId) && !QUANTITY.test(quantityOf(i));
+  const wrong = (i: StockLowItem) => touched.has(i.itemId) && !isValidReorderQuantity(quantityOf(i));
   const errorId = `${id}-error`;
   // The items and quantities on screen. A message belongs to the ones it was drafted for: when they change (an edit, or the list refreshing after a line was assigned) it is hidden, so the
   // text beside the quantities is always the text for them.
@@ -223,53 +285,95 @@ function ReorderGroup({ group, canWrite }: { group: Group; canWrite: boolean }) 
       setCopied(false);
     }
   };
+  const supplierLabel = group.supplier?.name ?? t('noSupplier');
   const email = group.supplier?.email ?? null;
   const asProposal = state === 'used';
   return (
-    <Card className="mb-4 block p-4" aria-label={group.supplier?.name ?? t('noSupplier')} data-testid="stock-low-group">
-      <div className="mb-2">
-        <h3 className="text-sm font-medium text-foreground">{group.supplier?.name ?? t('noSupplier')}</h3>
-        {group.supplier ? <p className="text-xs text-subtle-foreground">{email ?? t('noEmail')}</p> : <p className="text-xs text-subtle-foreground">{t('noSupplierHint')}</p>}
+    <Card className="mb-4 block p-4" aria-label={supplierLabel} data-testid="stock-low-group">
+      <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
+        <div className="min-w-0">
+          <h3 className="text-sm font-medium text-foreground">{supplierLabel}</h3>
+          {group.supplier ? (
+            <p className="text-xs text-subtle-foreground">{email ?? t('noEmail')}</p>
+          ) : (
+            <p className="text-xs text-subtle-foreground">{t('noSupplierHint')}</p>
+          )}
+        </div>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className="min-h-11 shrink-0 focus-visible:ring-2 focus-visible:ring-ring"
+          disabled={!orgMatchesSlug || !supplierCsvValid || supplierItems.length === 0}
+          aria-label={t('csv.exportSupplierAria', { supplier: supplierLabel, count: String(supplierItems.length) })}
+          onClick={() => onExportSupplierCsv(group, supplierItems)}
+          data-testid="stock-low-export-supplier-csv"
+        >
+          {t('csv.exportSupplier')}
+        </Button>
       </div>
-      <DataTable head={[t('code'), t('name'), t('onHand'), t('cover'), t('daily'), t('orderQuantity')]} numeric={[2, 3, 4]}>
-        {group.items.map((i) => (
-          <TableRow key={i.itemId} data-testid="stock-low-item">
-            <TableCell>{i.code}</TableCell>
-            <TableCell>{i.name}</TableCell>
-            <TableCell className={NUM}>
-              <div>
-                {i.onHand} {i.unit}
-              </div>
-              {i.byWarehouse && i.byWarehouse.length > 1 && (
-                <div className="text-xs text-subtle-foreground" data-testid="stock-low-by-warehouse">
-                  {i.byWarehouse.map((w) => `${w.code}: ${w.onHand}`).join(' · ')}
-                </div>
-              )}
-            </TableCell>
-            <TableCell className={NUM}>{t('coverDays', { count: i.coverDays })}</TableCell>
-            <TableCell className={NUM}>{i.dailyOut}</TableCell>
-            <TableCell className="text-right">
-              <Label htmlFor={`${id}-${i.itemId}`} className="sr-only">
-                {t('orderQuantityOf', { name: i.name })}
-              </Label>
-              <Input
-                id={`${id}-${i.itemId}`}
-                className="ml-auto w-24 text-right"
-                value={typed[i.itemId] ?? i.suggestedQuantity}
-                inputMode="decimal"
-                // Locked while a draft is being written, so the message that comes back is always the one for the quantities on screen.
-                disabled={!canWrite || draft.isPending}
-                aria-invalid={wrong(i)}
-                aria-describedby={wrong(i) ? errorId : undefined}
-                onBlur={() => setTouched((was) => new Set([...was, i.itemId]))}
-                onChange={(e) => setTyped((was) => ({ ...was, [i.itemId]: e.target.value }))}
-                data-testid="stock-low-quantity"
-              />
-              <span className="ml-1 text-xs text-subtle-foreground">{i.unit}</span>
-            </TableCell>
-          </TableRow>
-        ))}
-      </DataTable>
+      <div className="accounting-table-region">
+        <DataTable head={[t('code'), t('name'), t('onHand'), t('cover'), t('daily'), t('orderQuantity')]} numeric={[2, 3, 4]}>
+          {group.items.map((i) => {
+            const urgency = classifyLowStockUrgency(i, leadDays);
+            return (
+              <TableRow key={i.itemId} data-testid="stock-low-item">
+                <TableCell className="whitespace-nowrap">{i.code}</TableCell>
+                <TableCell>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span>{i.name}</span>
+                    <Badge
+                      variant={urgencyBadgeVariant(urgency)}
+                      data-testid="stock-low-urgency-badge"
+                    >
+                      {t(`triage.badges.${urgency}`)}
+                    </Badge>
+                  </div>
+                </TableCell>
+                <TableCell className={NUM}>
+                  <div>
+                    {i.onHand} {i.unit}
+                  </div>
+                  {i.byWarehouse && i.byWarehouse.length > 1 && (
+                    <div className="text-xs text-subtle-foreground" data-testid="stock-low-by-warehouse">
+                      {i.byWarehouse.map((w) => `${w.code}: ${w.onHand}`).join(' · ')}
+                    </div>
+                  )}
+                </TableCell>
+                <TableCell className={NUM}>{t('coverDays', { count: i.coverDays })}</TableCell>
+                <TableCell className={NUM}>{i.dailyOut}</TableCell>
+                <TableCell className="text-right">
+                  <div className="flex items-center justify-end gap-1">
+                    <Label htmlFor={`${id}-${i.itemId}`} className="sr-only">
+                      {t('orderQuantityOf', { name: i.name })}
+                    </Label>
+                    <Input
+                      ref={(el) => registerInputRef(i.itemId, el)}
+                      id={`${id}-${i.itemId}`}
+                      className="min-h-11 w-24 text-right tabular-nums"
+                      value={typed[i.itemId] ?? i.suggestedQuantity}
+                      inputMode="decimal"
+                      // Locked while a draft is being written, so the message that comes back is always the one for the quantities on screen.
+                      disabled={!canWrite || draft.isPending}
+                      aria-invalid={wrong(i)}
+                      aria-describedby={wrong(i) ? errorId : undefined}
+                      onBlur={() => setTouched((was) => new Set([...was, i.itemId]))}
+                      onChange={(e) => onQuantityChange(i.itemId, e.target.value)}
+                      data-testid="stock-low-quantity"
+                    />
+                    <span className="text-xs text-subtle-foreground">{i.unit}</span>
+                  </div>
+                </TableCell>
+              </TableRow>
+            );
+          })}
+        </DataTable>
+      </div>
+      {group.items.some(wrong) && (
+        <p id={errorId} className="mt-2 text-xs text-destructive" role="alert">
+          {t('quantityInvalid')}
+        </p>
+      )}
       {canWrite && (
         <div className="mt-3 space-y-2">
           <div className="flex flex-wrap items-end gap-2">
@@ -277,17 +381,30 @@ function ReorderGroup({ group, canWrite }: { group: Group; canWrite: boolean }) 
               <Label htmlFor={`${id}-hint`} className="text-xs text-subtle-foreground">
                 {t('hint')}
               </Label>
-              <Input id={`${id}-hint`} value={hint} maxLength={STOCK_REORDER_HINT_MAX} placeholder={t('hintExample')} disabled={draft.isPending} onChange={(e) => setHint(e.target.value)} />
+              <Input
+                id={`${id}-hint`}
+                className="min-h-11"
+                value={hint}
+                maxLength={STOCK_REORDER_HINT_MAX}
+                placeholder={t('hintExample')}
+                disabled={draft.isPending}
+                onChange={(e) => setHint(e.target.value)}
+              />
             </div>
-            <Button loading={draft.isPending} disabled={!valid || draft.isPending} onClick={() => draft.mutate(signature)} data-testid="stock-low-draft">
+            <Button
+              type="button"
+              className="min-h-11 focus-visible:ring-2 focus-visible:ring-ring"
+              loading={draft.isPending}
+              disabled={!orgMatchesSlug || !valid || draft.isPending}
+              onClick={() => {
+                if (!orgMatchesSlug) return;
+                draft.mutate(signature);
+              }}
+              data-testid="stock-low-draft"
+            >
               {t('draft')}
             </Button>
           </div>
-          {group.items.some(wrong) && (
-            <p id={errorId} className="text-xs text-destructive">
-              {t('quantityInvalid')}
-            </p>
-          )}
           {draft.error && <ErrorText>{errorMessage(draft.error)}</ErrorText>}
           {text !== null && draftFor === signature && (
             // What the model wrote is an AI proposal nobody approved (DESIGN.md §3.1): the proposal badge and a dashed outline. The fixed template is the books' own words.
@@ -303,13 +420,15 @@ function ReorderGroup({ group, canWrite }: { group: Group; canWrite: boolean }) 
               </Label>
               <Textarea id={`${id}-message`} ref={textRef} rows={9} maxLength={4000} value={text} onChange={(e) => setText(e.target.value)} />
               <div className="flex flex-wrap items-center gap-2">
-                <Button size="sm" variant="outline" onClick={() => void copy()} data-testid="stock-low-copy">
+                <Button type="button" size="sm" variant="outline" className="min-h-11 focus-visible:ring-2 focus-visible:ring-ring" onClick={() => void copy()} data-testid="stock-low-copy">
                   {copied ? t('copied') : t('copy')}
                 </Button>
                 {email && (
                   <Button
+                    type="button"
                     size="sm"
                     variant="outline"
+                    className="min-h-11 focus-visible:ring-2 focus-visible:ring-ring"
                     onClick={() => {
                       // The server only sends a plain address; each part is encoded anyway, so nothing in it can read as a header of the link.
                       window.location.href = `mailto:${email.split('@').map(encodeURIComponent).join('@')}?subject=${encodeURIComponent(t('mailSubject'))}&body=${encodeURIComponent(text)}`;
@@ -328,34 +447,401 @@ function ReorderGroup({ group, canWrite }: { group: Group; canWrite: boolean }) 
   );
 }
 
-export function LowStock({ legalEntityId, ready, canWrite }: { legalEntityId: string | undefined; ready: boolean; canWrite: boolean }) {
+export function LowStock({
+  legalEntityId,
+  ready,
+  canWrite,
+  slug,
+}: {
+  legalEntityId: string | undefined;
+  ready: boolean;
+  canWrite: boolean;
+  slug?: string | undefined;
+}) {
   const t = useTranslations('stock.low');
+  const f = useFormat();
+  const contextCurrency = useOrgCurrency();
+  const pathSlug =
+    typeof window !== 'undefined' && window.location?.pathname
+      ? parseOrgPathname(window.location.pathname)?.slug
+      : undefined;
+  const activeSlug =
+    slug !== undefined
+      ? slug
+      : pathSlug !== undefined
+        ? safeDecodeSlug(pathSlug)
+        : (getCurrentOrg() ?? undefined);
+  const org = useQuery(orpc.org.get.queryOptions());
+  // Fail-closed org slug guard: never display stale low-stock items, book currency, or PO CSV exports across a tenant switch.
+  const orgMatchesSlug =
+    activeSlug === undefined ? true : Boolean(activeSlug) && org.data?.slug === activeSlug;
+  const bookCurrency =
+    orgMatchesSlug && org.data?.baseCurrency
+      ? normalizeBookCurrencyCode(org.data.baseCurrency)
+      : normalizeBookCurrencyCode(contextCurrency);
+
+  const scopePrefix = `${activeSlug ?? ''}:${legalEntityId ?? ''}`;
+  const [urgencyFilter, setUrgencyFilter] = useState<StockReorderUrgencyFilter>('all');
+  // Live edited quantities scoped by [slug, legalEntityId]; ref + DOM input registry allow synchronous reads at CSV click time.
+  const [typedByScope, setTypedByScope] = useState<{ scope: string; values: Record<string, string> }>(() => ({
+    scope: scopePrefix,
+    values: {},
+  }));
+  const typed = typedByScope.scope === scopePrefix ? typedByScope.values : {};
+  const typedRef = useRef<{ scope: string; values: Record<string, string> }>({ scope: scopePrefix, values: {} });
+  const inputRefs = useRef<Map<string, HTMLInputElement>>(new Map());
+  const [exportedStatus, setExportedStatus] = useState<string | null>(null);
+  const [seenScope, setSeenScope] = useState(() => ({ slug: activeSlug, legalEntityId }));
+
+  if (seenScope.slug !== activeSlug || seenScope.legalEntityId !== legalEntityId) {
+    setSeenScope({ slug: activeSlug, legalEntityId });
+    setUrgencyFilter('all');
+    setTypedByScope({ scope: scopePrefix, values: {} });
+    setExportedStatus(null);
+  }
+
+  useEffect(() => {
+    typedRef.current = { scope: scopePrefix, values: {} };
+    inputRefs.current.clear();
+  }, [scopePrefix]);
+
   // All of them, up to the most one read returns, the shortest cover first; when the list is cut the section says so.
-  const low = useQuery({ ...orpc.stock.low.queryOptions({ input: { legalEntityId, limit: STOCK_LOW_MAX } }), enabled: ready });
-  const setting = useQuery({ ...orpc.stock.settings.get.queryOptions(), enabled: ready });
-  if (low.error && !low.data) return <LoadError error={low.error} refetch={low.refetch} isFetching={low.isFetching} />;
-  const items = low.data ?? [];
-  if (items.length === 0) return null;
+  const low = useQuery({
+    ...orpc.stock.low.queryOptions({ input: { legalEntityId, limit: STOCK_LOW_MAX } }),
+    enabled: ready && orgMatchesSlug,
+  });
+  const setting = useQuery({
+    ...orpc.stock.settings.get.queryOptions(),
+    enabled: ready && orgMatchesSlug,
+  });
+
+  const handleQuantityChange = useCallback(
+    (itemId: string, nextValue: string) => {
+      const base = typedRef.current.scope === scopePrefix ? typedRef.current.values : {};
+      const next = { ...base, [itemId]: nextValue };
+      typedRef.current = { scope: scopePrefix, values: next };
+      setTypedByScope({ scope: scopePrefix, values: next });
+      setExportedStatus(null);
+    },
+    [scopePrefix],
+  );
+
+  const registerInputRef = useCallback((itemId: string, el: HTMLInputElement | null) => {
+    if (el) inputRefs.current.set(itemId, el);
+    else inputRefs.current.delete(itemId);
+  }, []);
+
+  const readLiveQuantities = useCallback(
+    (targetItems: readonly StockLowItem[]): Record<string, string> => {
+      const scopedTyped = typedRef.current.scope === scopePrefix ? typedRef.current.values : {};
+      const snapshot: Record<string, string> = {};
+      for (const item of targetItems) {
+        const domEl = inputRefs.current.get(item.itemId);
+        if (domEl && typeof domEl.value === 'string') {
+          snapshot[item.itemId] = domEl.value;
+        } else if (Object.hasOwn(scopedTyped, item.itemId)) {
+          snapshot[item.itemId] = scopedTyped[item.itemId]!;
+        } else {
+          snapshot[item.itemId] = item.suggestedQuantity;
+        }
+      }
+      return snapshot;
+    },
+    [scopePrefix],
+  );
+
+  const items = useMemo(
+    () => (orgMatchesSlug ? (low.data ?? []) : []),
+    [orgMatchesSlug, low.data],
+  );
   const leadDays = setting.data?.leadDays ?? STOCK_LEAD_DAYS_DEFAULT;
+  const summary = useMemo(
+    () => summarizeLowStockTriage(items, leadDays, typed),
+    [items, leadDays, typed],
+  );
+  const filteredItems = useMemo(
+    () => filterLowStockByUrgency(items, urgencyFilter, leadDays),
+    [items, urgencyFilter, leadDays],
+  );
+  const filteredGroups = useMemo(() => groupsOf(filteredItems), [filteredItems]);
+  const filteredAllValid = useMemo(
+    () => filteredItems.every((i) => isValidReorderQuantity(resolveEffectiveReorderQuantity(i, typed))),
+    [filteredItems, typed],
+  );
+
+  if (!orgMatchesSlug) return null;
+  if (low.error && !low.data) return <LoadError error={low.error} refetch={low.refetch} isFetching={low.isFetching} />;
+  if (items.length === 0) return null;
+
+  const isCapped = items.length >= STOCK_LOW_MAX;
+  const csvLabels: StockReorderPoCsvLabels = {
+    headers: {
+      supplier: t('csv.headers.supplier'),
+      supplierEmail: t('csv.headers.supplierEmail'),
+      urgency: t('csv.headers.urgency'),
+      code: t('csv.headers.code'),
+      name: t('csv.headers.name'),
+      unit: t('csv.headers.unit'),
+      onHand: t('csv.headers.onHand'),
+      dailyOut: t('csv.headers.dailyOut'),
+      coverDays: t('csv.headers.coverDays'),
+      suggestedQuantity: t('csv.headers.suggestedQuantity'),
+      orderQuantity: t('csv.headers.orderQuantity'),
+      currency: t('csv.headers.currency'),
+      unitPrice: t('csv.headers.unitPrice'),
+      lineTotal: t('csv.headers.lineTotal'),
+      warehouses: t('csv.headers.warehouses'),
+      notes: t('csv.headers.notes'),
+    },
+    urgency: {
+      out_of_stock: t('triage.badges.out_of_stock'),
+      critical: t('triage.badges.critical'),
+      low: t('triage.badges.low'),
+    },
+    unknownSupplier: t('noSupplier'),
+    cappedRowLabel: t('csv.cappedRowLabel'),
+    cappedNotice: t('csv.cappedNotice', { count: String(STOCK_LOW_MAX) }),
+  };
+
+  const handleExportConsolidatedCsv = () => {
+    if (!orgMatchesSlug || filteredItems.length === 0) return;
+    const liveQuantities = readLiveQuantities(filteredItems);
+    if (!filteredItems.every((i) => isValidReorderQuantity(liveQuantities[i.itemId]))) return;
+    const csv = buildStockReorderPoCsv({
+      items: filteredItems,
+      leadDays,
+      bookCurrency,
+      liveQuantities,
+      capped: isCapped,
+      labels: csvLabels,
+    });
+    const filename = stockReorderPoCsvFilename({
+      orgSlug: activeSlug,
+      filter: urgencyFilter,
+      capped: isCapped,
+    });
+    if (downloadStockReorderCsv(filename, csv)) {
+      setExportedStatus(t('csv.exportedAll', { count: String(filteredItems.length) }));
+    }
+  };
+
+  const handleExportSupplierCsv = (group: Group, supplierItems: readonly StockLowItem[]) => {
+    if (!orgMatchesSlug || supplierItems.length === 0) return;
+    const liveQuantities = readLiveQuantities(supplierItems);
+    if (!supplierItems.every((i) => isValidReorderQuantity(liveQuantities[i.itemId]))) return;
+    const supplierLabel = group.supplier?.name ?? t('noSupplier');
+    const csv = buildStockReorderPoCsv({
+      items: supplierItems,
+      leadDays,
+      bookCurrency,
+      liveQuantities,
+      capped: isCapped,
+      labels: csvLabels,
+    });
+    const filename = stockReorderPoCsvFilename({
+      orgSlug: activeSlug,
+      supplierName: supplierLabel,
+      filter: urgencyFilter,
+      capped: isCapped,
+    });
+    if (downloadStockReorderCsv(filename, csv)) {
+      setExportedStatus(
+        t('csv.exportedSupplier', { supplier: supplierLabel, count: String(supplierItems.length) }),
+      );
+    }
+  };
+
+  const orderQtyDisplay =
+    summary.orderQuantityByUnit.length === 0
+      ? summary.totalOrderQuantity
+      : summary.orderQuantityByUnit
+          .map((u) => (u.unit ? `${u.quantity} ${u.unit}` : u.quantity))
+          .join(' · ');
+
+  const supplierItemsByParty = new Map<string, StockLowItem[]>();
+  for (const item of filteredItems) {
+    const partyKey = `${item.legalEntityId}:${item.supplier?.partyId ?? ''}`;
+    const bucket = supplierItemsByParty.get(partyKey);
+    if (bucket) bucket.push(item);
+    else supplierItemsByParty.set(partyKey, [item]);
+  }
+
   return (
     <section className="mb-8" aria-label={t('title')} data-testid="stock-low">
-      <div className="flex items-center gap-1.5">
-        <h2 className="text-base font-medium text-foreground">{t('title')}</h2>
-        <InfoPopover label={t('title')} side="bottom" align="start">
-          {t('subtitleInfo', { days: leadDays })}
-        </InfoPopover>
+      <p className="sr-only" role="status" aria-live="polite" data-testid="stock-low-csv-status">
+        {exportedStatus ?? ''}
+      </p>
+      <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5">
+          <h2 className="text-base font-medium text-foreground">{t('title')}</h2>
+          <InfoPopover label={t('title')} side="bottom" align="start">
+            {t('subtitleInfo', { days: leadDays })}
+          </InfoPopover>
+        </div>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className="min-h-11 focus-visible:ring-2 focus-visible:ring-ring"
+          disabled={!orgMatchesSlug || filteredItems.length === 0 || !filteredAllValid}
+          aria-label={t('csv.exportAllAria', { count: String(filteredItems.length) })}
+          onClick={handleExportConsolidatedCsv}
+          data-testid="stock-low-export-all-csv"
+        >
+          {t('csv.exportAll')}
+        </Button>
       </div>
       <p className="mb-3 text-sm text-subtle-foreground" data-testid="stock-low-subtitle">{t('subtitle', { days: leadDays })}</p>
       {/* The delivery time could not be read: the list still shows, but it says it assumes the default instead of passing it off as the org's own (#5238). */}
       {setting.isError && <ErrorText>{t('leadDaysFailed', { days: leadDays })}</ErrorText>}
-      {items.length >= STOCK_LOW_MAX && (
+      {isCapped && (
         <p className="mb-3 text-sm text-subtle-foreground" data-testid="stock-low-capped">
           {t('capped', { count: STOCK_LOW_MAX })}
         </p>
       )}
-      {groupsOf(items).map((group) => (
-        <ReorderGroup key={group.key} group={group} canWrite={canWrite} />
-      ))}
+
+      <div
+        role="region"
+        aria-label={t('triage.kpiLabel')}
+        className="mb-3 rounded-lg border border-border bg-muted/25 px-3 py-2.5"
+        data-testid="stock-low-triage-kpi"
+      >
+        <dl className="flex flex-wrap items-baseline gap-x-5 gap-y-2">
+          <div className="flex items-baseline gap-1.5">
+            <dt className="text-xs text-subtle-foreground">{t('triage.kpiTotal')}</dt>
+            <dd className="text-sm font-semibold text-foreground tabular-nums" data-testid="stock-low-kpi-total">
+              {f.number(summary.totalCount)}
+            </dd>
+          </div>
+          <div className="flex items-baseline gap-1.5">
+            <dt className={summary.outOfStockCount > 0 ? 'text-xs text-destructive' : 'text-xs text-subtle-foreground'}>
+              {t('triage.kpiOutOfStock')}
+            </dt>
+            <dd
+              className={
+                summary.outOfStockCount > 0
+                  ? 'text-sm font-semibold text-destructive tabular-nums'
+                  : 'text-sm font-semibold text-foreground tabular-nums'
+              }
+              data-testid="stock-low-kpi-out-of-stock"
+            >
+              {f.number(summary.outOfStockCount)}
+            </dd>
+          </div>
+          <div className="flex items-baseline gap-1.5">
+            <dt className={summary.criticalCount > 0 ? 'text-xs text-warning' : 'text-xs text-subtle-foreground'}>
+              {t('triage.kpiCritical')}
+            </dt>
+            <dd
+              className={
+                summary.criticalCount > 0
+                  ? 'text-sm font-semibold text-warning tabular-nums'
+                  : 'text-sm font-semibold text-foreground tabular-nums'
+              }
+              data-testid="stock-low-kpi-critical"
+            >
+              {f.number(summary.criticalCount)}
+            </dd>
+          </div>
+          <div className="flex items-baseline gap-1.5">
+            <dt className="text-xs text-subtle-foreground">{t('triage.kpiSuppliers')}</dt>
+            <dd className="text-sm font-semibold text-foreground tabular-nums" data-testid="stock-low-kpi-suppliers">
+              {f.number(summary.supplierCount)}
+            </dd>
+          </div>
+          <div className="flex items-baseline gap-1.5">
+            <dt className="text-xs text-subtle-foreground">{t('triage.kpiOrderQty')}</dt>
+            <dd
+              className="flex flex-wrap items-center gap-1.5 text-sm font-semibold text-foreground tabular-nums"
+              data-testid="stock-low-kpi-order-qty"
+            >
+              <span>{orderQtyDisplay}</span>
+              {summary.editedCount > 0 && (
+                <Badge variant="outline" className="text-xs font-medium tabular-nums" data-testid="stock-low-kpi-edited">
+                  {t('triage.kpiEdited', { count: String(summary.editedCount) })}
+                </Badge>
+              )}
+            </dd>
+          </div>
+          <div className="ml-auto flex items-center gap-1.5">
+            <dt className="text-xs text-subtle-foreground">{t('triage.kpiCurrency')}</dt>
+            <dd>
+              <Badge variant="secondary" className="font-mono text-xs tabular-nums" data-testid="stock-low-book-currency">
+                {bookCurrency}
+              </Badge>
+            </dd>
+          </div>
+        </dl>
+      </div>
+
+      <div
+        role="group"
+        aria-label={t('triage.filterLabel')}
+        className="mb-3 flex flex-wrap items-center gap-2"
+        data-testid="stock-low-filter-group"
+      >
+        {STOCK_REORDER_URGENCY_FILTERS.map((filterKey) => {
+          const active = urgencyFilter === filterKey;
+          const count =
+            filterKey === 'all'
+              ? summary.totalCount
+              : summary.countsByUrgency[filterKey];
+          return (
+            <Button
+              key={filterKey}
+              type="button"
+              size="sm"
+              variant={active ? 'default' : 'outline'}
+              aria-pressed={active}
+              className="min-h-11 focus-visible:ring-2 focus-visible:ring-ring"
+              onClick={() => {
+                setUrgencyFilter(filterKey);
+                setExportedStatus(null);
+              }}
+              data-testid={`stock-low-filter-${filterKey}`}
+            >
+              {t(`triage.filters.${filterKey}`)} ({count})
+            </Button>
+          );
+        })}
+      </div>
+
+      {filteredGroups.length === 0 ? (
+        <div
+          className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/20 px-4 py-3 text-sm text-subtle-foreground"
+          data-testid="stock-low-filter-empty"
+        >
+          <span>{t('triage.emptyFiltered')}</span>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="min-h-11 focus-visible:ring-2 focus-visible:ring-ring"
+            onClick={() => setUrgencyFilter('all')}
+            data-testid="stock-low-filter-reset"
+          >
+            {t('triage.showAll')}
+          </Button>
+        </div>
+      ) : (
+        filteredGroups.map((group) => {
+          const partyKey = `${group.legalEntityId}:${group.supplier?.partyId ?? ''}`;
+          return (
+            <ReorderGroup
+              key={`${scopePrefix}:${group.key}`}
+              group={group}
+              supplierItems={supplierItemsByParty.get(partyKey) ?? group.items}
+              canWrite={canWrite}
+              leadDays={leadDays}
+              orgMatchesSlug={orgMatchesSlug}
+              typed={typed}
+              onQuantityChange={handleQuantityChange}
+              registerInputRef={registerInputRef}
+              onExportSupplierCsv={handleExportSupplierCsv}
+            />
+          );
+        })
+      )}
     </section>
   );
 }

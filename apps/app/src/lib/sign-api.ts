@@ -815,6 +815,7 @@ export type PublicSignViewState =
       completedAt?: string | null;
       hasSealedPdf?: boolean;
       hasCertificate?: boolean;
+      sealedSha256?: string | null;
       hasCountersigner?: boolean;
       countersignerRoleLabel?: string | null;
       signers?: readonly SignPublicSignerProgress[];
@@ -854,6 +855,20 @@ export interface PublicCertificateVerifyResponse {
   signerCount?: number;
   eventCount?: number;
   anchorReceipt?: SignHashAnchorReceipt | undefined;
+}
+
+export function formatSignSessionError(err: unknown, locale: 'vi' | 'en'): string | null {
+  if (err instanceof SignSessionMismatchError) {
+    return locale === 'en'
+      ? 'Your sign-in session changed. Please reload the page and try again.'
+      : 'Phiên đăng nhập đã thay đổi. Vui lòng tải lại trang và thử lại.';
+  }
+  if (err instanceof SignSessionUnverifiedError) {
+    return locale === 'en'
+      ? 'Could not verify your current sign-in session. Please sign in again and try again.'
+      : 'Không thể xác minh phiên đăng nhập hiện tại. Vui lòng đăng nhập lại và thử lại.';
+  }
+  return null;
 }
 
 export class SignSessionMismatchError extends Error {
@@ -1015,6 +1030,22 @@ export async function fetchUserScopeForSession(
     orgId,
     sessionId: after.sessionId,
   };
+}
+
+function resolveScopedSignClient(
+  orgSlug?: string | null,
+  expectedSessionId?: string | null,
+): ContractRouterClient<typeof contract> {
+  const resolvedOrg = orgSlug === undefined ? getCurrentOrg() : orgSlug;
+  if (expectedSessionId !== undefined) {
+    return createORPCClient<ContractRouterClient<typeof contract>>(
+      new RPCLink({
+        url: `${serverOrigin(true)}/api/rpc`,
+        headers: () => resolvePinnedRequestHeaders(resolvedOrg, expectedSessionId),
+      }),
+    );
+  }
+  return orgSlug && typeof clientForOrg === 'function' ? clientForOrg(orgSlug) : client;
 }
 
 export async function uploadSignPdf(
@@ -1273,7 +1304,11 @@ export const signApi = {
   getFieldResponses: (
     input: SignEnvelopeFieldResponsesInput = {},
   ): Promise<SignEnvelopeFieldResponsesResult> => client.sign.envelope.field_responses(input),
-  getEnvelope: (envelopeId: string) => client.sign.envelope.get({ envelopeId }),
+  getEnvelope: (
+    envelopeId: string,
+    orgSlug?: string | null,
+    expectedSessionId?: string | null,
+  ) => resolveScopedSignClient(orgSlug, expectedSessionId).sign.envelope.get({ envelopeId }),
   getEnvelopeEvents: (envelopeId: string) => client.sign.envelope.events({ envelopeId }),
   verifyEnvelope: (envelopeId: string) => client.sign.envelope.verify({ envelopeId }),
   createEnvelope: (
@@ -1343,8 +1378,13 @@ export const signApi = {
     pages: Array<{ sourcePage: number; rotateDeg: 0 | 90 | 180 | 270 }>;
     confirmDropAffectedFields?: boolean;
   }) => client.sign.envelope.prep_pages({ ...input, idempotencyKey: crypto.randomUUID() }),
-  sendEnvelope: (envelopeId: string, options?: Omit<SignEnvelopeSendInput, 'envelopeId'>) =>
-    client.sign.envelope.send({
+  sendEnvelope: (
+    envelopeId: string,
+    options?: Omit<SignEnvelopeSendInput, 'envelopeId'>,
+    orgSlug?: string | null,
+    expectedSessionId?: string | null,
+  ) =>
+    resolveScopedSignClient(orgSlug, expectedSessionId).sign.envelope.send({
       envelopeId,
       ...(options?.expectedVersion !== undefined ? { expectedVersion: options.expectedVersion } : {}),
       ...(options?.expectedScheduledSendAt !== undefined
@@ -1356,8 +1396,10 @@ export const signApi = {
     envelopeId: string,
     signerId?: string,
     options?: { subject?: string | null; message?: string | null },
+    orgSlug?: string | null,
+    expectedSessionId?: string | null,
   ) =>
-    client.sign.envelope.remind({
+    resolveScopedSignClient(orgSlug, expectedSessionId).sign.envelope.remind({
       envelopeId,
       ...(signerId ? { signerId } : {}),
       ...(options?.subject !== undefined ? { subject: options.subject } : {}),
@@ -1429,8 +1471,8 @@ export const signApi = {
       signerRole: SignSignerRole;
       roleLabel?: string;
       name: string;
-      email?: string;
-      phone?: string;
+      email?: string | null | undefined;
+      phone?: string | null | undefined;
       deliveryMode: SignDeliveryMode;
       requireEmailOtp: boolean;
       passcode?: string | null;
@@ -1457,8 +1499,10 @@ export const signApi = {
     envelopeId: string,
     signerId: string,
     options?: { onlyIfNoFields?: boolean },
+    orgSlug?: string | null,
+    expectedSessionId?: string | null,
   ) =>
-    client.sign.signer.remove({
+    resolveScopedSignClient(orgSlug, expectedSessionId).sign.signer.remove({
       envelopeId,
       signerId,
       ...(options?.onlyIfNoFields !== undefined ? { onlyIfNoFields: options.onlyIfNoFields } : {}),
@@ -1507,7 +1551,14 @@ export const signApi = {
       validation?: SignFieldValidation | null;
       prefillValue?: string | null;
     }>,
-  ) => client.sign.field.set({ envelopeId, fields, idempotencyKey: crypto.randomUUID() }),
+    orgSlug?: string | null,
+    expectedSessionId?: string | null,
+  ) =>
+    resolveScopedSignClient(orgSlug, expectedSessionId).sign.field.set({
+      envelopeId,
+      fields,
+      idempotencyKey: crypto.randomUUID(),
+    }),
   suggestAiLogic: (envelopeId: string): Promise<SignAiSuggestLogicResult> =>
     client.sign.ai.suggest_logic({ envelopeId }),
   analyzeAi: async (
@@ -1531,26 +1582,42 @@ export const signApi = {
     client.sign.drafter.proposeClauses(input),
   prefillFromBrief: (input: SignDrafterPrefillFromBriefInput): Promise<SignDrafterPrefillFromBriefResult> =>
     client.sign.drafter.prefillFromBrief(input),
-  renderStarterContractPdf: (input: SignContractDraftVariables): Promise<SignDrafterRenderPdfResult> =>
-    client.sign.drafter.renderPdf(input),
-  renderFollowupPdf: (input: SignFollowupRenderPdfInput): Promise<SignDrafterRenderPdfResult> =>
-    client.sign.drafter.renderFollowupPdf(input),
+  renderStarterContractPdf: (
+    input: SignContractDraftVariables,
+    orgSlug?: string | null,
+    expectedSessionId?: string | null,
+  ): Promise<SignDrafterRenderPdfResult> =>
+    resolveScopedSignClient(orgSlug, expectedSessionId).sign.drafter.renderPdf(input),
+  renderFollowupPdf: (
+    input: SignFollowupRenderPdfInput,
+    orgSlug?: string | null,
+    expectedSessionId?: string | null,
+  ): Promise<SignDrafterRenderPdfResult> =>
+    resolveScopedSignClient(orgSlug, expectedSessionId).sign.drafter.renderFollowupPdf(input),
   proposeFollowupDraft: (input: SignFollowupDraftAiInput): Promise<SignFollowupDraftAiResult> =>
     client.sign.drafter.proposeFollowup(input),
-  createFollowupEnvelope: (input: {
-    parentEnvelopeId: string;
-    relationshipKind: SignFollowupRelationshipKind;
-    title: string;
-    subject?: string | null | undefined;
-    message?: string | null | undefined;
-    sourceFileId: string;
-    sourceDocxSha256?: string | undefined;
-    copySigners?: boolean | undefined;
-    routingMode?: SignRoutingMode | undefined;
-    allowDelegation?: boolean | undefined;
-    autoRemindBeforeExpiry?: boolean | undefined;
-    expiresAt?: string | null | undefined;
-  }) => client.sign.envelope.create_followup({ ...input, idempotencyKey: crypto.randomUUID() }),
+  createFollowupEnvelope: (
+    input: {
+      parentEnvelopeId: string;
+      relationshipKind: SignFollowupRelationshipKind;
+      title: string;
+      subject?: string | null | undefined;
+      message?: string | null | undefined;
+      sourceFileId: string;
+      sourceDocxSha256?: string | undefined;
+      copySigners?: boolean | undefined;
+      routingMode?: SignRoutingMode | undefined;
+      allowDelegation?: boolean | undefined;
+      autoRemindBeforeExpiry?: boolean | undefined;
+      expiresAt?: string | null | undefined;
+    },
+    orgSlug?: string | null,
+    expectedSessionId?: string | null,
+  ) =>
+    resolveScopedSignClient(orgSlug, expectedSessionId).sign.envelope.create_followup({
+      ...input,
+      idempotencyKey: crypto.randomUUID(),
+    }),
   createRevisionEnvelope: (input: {
     parentEnvelopeId: string;
     title?: string | undefined;
@@ -1562,11 +1629,18 @@ export const signApi = {
     expiresAt?: string | null | undefined;
   }): Promise<SignEnvelopeCreateRevisionResult> =>
     client.sign.envelope.create_revision({ ...input, idempotencyKey: crypto.randomUUID() }),
-  duplicateEnvelope: (input: {
-    envelopeId: string;
-    title?: string | undefined;
-  }): Promise<SignEnvelopeDuplicateResult> =>
-    client.sign.envelope.duplicate({ ...input, idempotencyKey: crypto.randomUUID() }),
+  duplicateEnvelope: (
+    input: {
+      envelopeId: string;
+      title?: string | undefined;
+    },
+    orgSlug?: string | null,
+    expectedSessionId?: string | null,
+  ): Promise<SignEnvelopeDuplicateResult> =>
+    resolveScopedSignClient(orgSlug, expectedSessionId).sign.envelope.duplicate({
+      ...input,
+      idempotencyKey: crypto.randomUUID(),
+    }),
   listEnvelopeComments: (envelopeId: string): Promise<{ comments: readonly SignEnvelopeCommentRecord[] }> =>
     client.sign.comment.list({ envelopeId }),
   replyEnvelopeComment: (input: {
@@ -1619,7 +1693,11 @@ export const signApi = {
     }),
   listTemplates: (input: { status?: SignTemplateStatus; query?: string; limit?: number } = {}) =>
     client.sign.template.list(input),
-  getTemplate: (templateId: string) => client.sign.template.get({ templateId }),
+  getTemplate: (
+    templateId: string,
+    orgSlug?: string | null,
+    expectedSessionId?: string | null,
+  ) => resolveScopedSignClient(orgSlug, expectedSessionId).sign.template.get({ templateId }),
   createTemplate: (input: {
     title: string;
     description?: string | null;
@@ -1762,7 +1840,10 @@ export const signApi = {
     mergeValues?: Record<string, string>;
     quoteItems?: SignQuoteTableRowInput[];
     quoteCurrency?: string;
-  }) => client.sign.template.instantiate(input),
+  },
+  orgSlug?: string | null,
+  expectedSessionId?: string | null,
+  ) => resolveScopedSignClient(orgSlug, expectedSessionId).sign.template.instantiate(input),
   prefillTemplateVariables: (input: SignTemplatePrefillInput): Promise<SignTemplatePrefillResult> =>
     client.sign.template.prefill(input),
   setTemplateDirectLink: (input: {
@@ -1794,9 +1875,26 @@ export const signApi = {
   testCaConnection: (connectionId: string) => client.sign.ca.test_connection({ connectionId }),
   verifyMisaCaOtp: (input: { connectionId: string; otp: string; challengeId?: string }) =>
     client.sign.ca.verify_misa_otp(input),
+  getMemberCaSettings: () => client.sign.ca.member_settings(),
+  saveMemberCaConnection: (input: {
+    provider: SignCaProvider;
+    label: string;
+    certRef?: string;
+    status?: SignCaConnectionStatus;
+    credentials?: SignCaCredentialsInput;
+  }) => client.sign.ca.member_save_connection({ status: 'active', ...input }),
+  disableMemberCaConnection: (connectionId: string) => client.sign.ca.member_disable_connection({ connectionId }),
+  testMemberCaConnection: (connectionId: string) => client.sign.ca.member_test_connection({ connectionId }),
+  verifyMemberMisaCaOtp: (input: { connectionId: string; otp: string; challengeId?: string }) =>
+    client.sign.ca.member_verify_misa_otp(input),
   listCaRequests: (envelopeId: string) => client.sign.ca.list_requests({ envelopeId }),
-  initiateCaRequest: (input: { envelopeId: string; caConnectionId?: string; signerId?: string }) =>
-    client.sign.ca.initiate_request({ ...input, idempotencyKey: crypto.randomUUID() }),
+  initiateCaRequest: (input: {
+    envelopeId: string;
+    caScope?: 'org' | 'member';
+    caConnectionId?: string;
+    memberCaConnectionId?: string;
+    signerId?: string;
+  }) => client.sign.ca.initiate_request({ ...input, idempotencyKey: crypto.randomUUID() }),
   getObligation: (envelopeId: string) => client.sign.obligation.get({ envelopeId }),
   listRenewalEnvelopes: (input: { limit?: number } = {}) => client.sign.obligation.renewals_list(input),
   extractObligations: (envelopeId: string, pages?: ReadonlyArray<{ page: number; text: string }>) =>
@@ -2739,6 +2837,11 @@ export interface SignTemplateSummary {
   documentCount?: number | undefined;
   roleCount: number;
   nonCcRoleCount: number;
+  signerRoleCount?: number | undefined;
+  signerRolesWithoutFields?: number | undefined;
+  signerRolesWithoutSignature?: number | undefined;
+  anyDocumentInspectFailed?: boolean | undefined;
+  anyDocumentInspectPending?: boolean | undefined;
   fieldCount: number;
   hasSourceDocx?: boolean;
   mergeVariables?: string[];
@@ -3070,6 +3173,9 @@ export const publicSignApi = {
         completedAt: typeof raw.completedAt === 'string' ? raw.completedAt : null,
         hasSealedPdf: raw.hasSealedPdf === true,
         hasCertificate: raw.hasCertificate === true,
+        ...(typeof raw.sealedSha256 === 'string' && raw.sealedSha256.trim()
+          ? { sealedSha256: raw.sealedSha256.trim() }
+          : {}),
         ...(rawSigners && rawSigners.length > 0 ? { signers: rawSigners } : {}),
         deposit: normalizePublicDepositSummary(raw.deposit),
         ...(Array.isArray(raw.installments)
@@ -3381,6 +3487,7 @@ export type PublicDirectSignViewState =
       completedAt?: string | null;
       hasSealedPdf?: boolean;
       hasCertificate?: boolean;
+      sealedSha256?: string | null;
       hasCountersigner?: boolean;
       countersignerRoleLabel?: string | null;
       signers?: readonly SignPublicSignerProgress[];
@@ -3517,6 +3624,9 @@ function normalizePublicDirectView(raw: Record<string, unknown>): PublicDirectSi
       completedAt: typeof raw.completedAt === 'string' ? raw.completedAt : null,
       hasSealedPdf: raw.hasSealedPdf === true,
       hasCertificate: raw.hasCertificate === true,
+      ...(typeof raw.sealedSha256 === 'string' && raw.sealedSha256.trim()
+        ? { sealedSha256: raw.sealedSha256.trim() }
+        : {}),
       ...(typeof raw.hasCountersigner === 'boolean' ? { hasCountersigner: raw.hasCountersigner } : {}),
       ...(raw.countersignerRoleLabel !== undefined
         ? { countersignerRoleLabel: typeof raw.countersignerRoleLabel === 'string' ? raw.countersignerRoleLabel : null }

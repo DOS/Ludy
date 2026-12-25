@@ -6,7 +6,19 @@
 // the control plane as the API login role.
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { BIO_INQUIRY_CONSENT_LINE_VI, BIO_INQUIRY_CONSENT_VERSION } from '@ludy/kernel-contract';
+import {
+  BIO_INQUIRY_CONSENT_LINE_VI,
+  BIO_INQUIRY_CONSENT_VERSION,
+  WEB_CHAT_WIDGET_KEY,
+  mergePublicUtm,
+  sanitizePublicUtmPayload,
+  sanitizeReferralCode,
+  serializePublicUtmGuc,
+  zPublicUtmInputShape,
+  zPublicVerifiedTestimonial,
+  type PublicUtmFields,
+  type PublicVerifiedTestimonial,
+} from '@ludy/kernel-contract';
 import { DomainError, readVerified, type BlobStore, type Runtime } from '@ludy/kernel-runtime';
 import { DEFAULT_BRAND_NAME } from './config.ts';
 import {
@@ -17,7 +29,7 @@ import {
   isAutomated,
   type EdgeChallengePrompt,
 } from './public-edge.ts';
-import { publicPageAllowed } from './public-page-gate.ts';
+import { publicPageAllowed, publicPageAllowedOrg } from './public-page-gate.ts';
 
 export const BIO_HITS_PER_MINUTE = 120;
 // Fair abuse-gate defaults (#8199): 3/min burst per IP (trips lightweight challenge), 5/hour fair share per (IP, slug)
@@ -35,6 +47,11 @@ const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const DEFAULT_IMAGE_SEMAPHORE = new ConcurrencySemaphore({ maxConcurrent: BIO_IMAGE_MAX_CONCURRENT_READS });
 
 export const BIO_PAGE_CSP = PUBLIC_PAGE_CSP;
+
+export function bioPageCsp(withWebChat = false): string {
+  if (!withWebChat) return PUBLIC_PAGE_CSP;
+  return `${PUBLIC_PAGE_CSP}; script-src 'self'; connect-src 'self'`;
+}
 
 const noNul = (s: string) => !s.includes('\u0000');
 const zBioInquiryBody = z.strictObject({
@@ -60,6 +77,9 @@ const zBioInquiryBody = z.strictObject({
   consent: z.union([z.literal(true), z.literal('on'), z.literal('true'), z.literal('1')]),
   consentVersion: z.literal(BIO_INQUIRY_CONSENT_VERSION),
   website: z.string().max(200).optional(),
+  referralCode: z.string().trim().max(32).optional(),
+  ref: z.string().trim().max(32).optional(),
+  ...zPublicUtmInputShape,
 });
 
 export interface BioView {
@@ -70,6 +90,8 @@ export interface BioView {
   buttons: { label: string }[];
   posts: { postId: string; fileId: string; excerpt: string | null; linked: boolean }[];
   inquiryEnabled: boolean;
+  webChatWidgetKey?: string | null;
+  testimonials?: PublicVerifiedTestimonial[];
 }
 
 export interface BioInquiryFormValues {
@@ -84,6 +106,8 @@ export interface BioInquiryRenderState {
   readonly error?: string | undefined;
   readonly values?: BioInquiryFormValues | undefined;
   readonly challenge?: EdgeChallengePrompt | null | undefined;
+  readonly utm?: PublicUtmFields | undefined;
+  readonly referralCode?: string | null | undefined;
 }
 
 export type BioImageSize = 'full' | 'thumb';
@@ -96,10 +120,23 @@ export interface BioImageOptions {
 export async function bioView(runtime: Runtime, slug: string): Promise<BioView | null> {
   if (!SLUG.test(slug)) return null;
   if (!(await publicPageAllowed(runtime, { module: 'social', kind: 'bio' }, slug))) return null;
-  return runtime.orgless(async (db) => {
-    const { rows } = await sql<{ page: BioView | null }>`SELECT ludy_social.bio_page_view(${slug}) AS page`.execute(db);
+  const raw = await runtime.orgless(async (db) => {
+    const { rows } = await sql<{ page: (BioView & { testimonials?: unknown }) | null }>`SELECT ludy_social.bio_page_view(${slug}) AS page`.execute(db);
     return rows[0]?.page ?? null;
   });
+  if (!raw) return null;
+  const { testimonials: rawTestimonials, ...rest } = raw;
+  const hasRawTestimonials = Array.isArray(rawTestimonials) && rawTestimonials.length > 0;
+  if (!hasRawTestimonials || !runtime.installed('crm')) return rest;
+  const orgId = await publicPageAllowedOrg(runtime, { module: 'social', kind: 'bio' }, slug);
+  const crmEntitled = Boolean(orgId) && (await runtime.appEntitled(orgId!, 'crm').catch(() => false));
+  if (!crmEntitled) return rest;
+  const testimonials: PublicVerifiedTestimonial[] = [];
+  for (const entry of rawTestimonials) {
+    const parsed = zPublicVerifiedTestimonial.safeParse(entry);
+    if (parsed.success) testimonials.push(parsed.data);
+  }
+  return testimonials.length > 0 ? { ...rest, testimonials } : rest;
 }
 
 // The link behind a button or a shown post, counted unless the visitor is automated; null for anything else.
@@ -170,7 +207,13 @@ export async function bioImage(
  * Enforces honeypot drop, explicit consent + version check, strict size caps, and publicPageAllowed
  * (org_app_on + entitlement), then resolves org_id strictly inside ludy_social.bio_page_inquiry_submit.
  */
-export async function bioInquirySubmit(runtime: Runtime, slug: string, body: unknown): Promise<{ accepted: boolean; inquiryId: string | null } | null> {
+export async function bioInquirySubmit(
+  runtime: Runtime,
+  slug: string,
+  body: unknown,
+  fallbackUtm?: PublicUtmFields | null,
+  fallbackReferralCode?: string | null,
+): Promise<{ accepted: boolean; inquiryId: string | null } | null> {
   if (!SLUG.test(slug)) return null;
   if (!(await publicPageAllowed(runtime, { module: 'social', kind: 'bio' }, slug))) return null;
   // Honeypot trap: if the hidden website field is filled, silently accept without touching the database.
@@ -183,10 +226,17 @@ export async function bioInquirySubmit(runtime: Runtime, slug: string, body: unk
     throw new DomainError('VALIDATION', 422, 'Vui lòng điền đầy đủ thông tin và đánh dấu đồng ý trước khi gửi');
   }
   const r = parsed.data;
+  const mergedUtm = mergePublicUtm(sanitizePublicUtmPayload(r), fallbackUtm ?? sanitizePublicUtmPayload(null));
+  const referralCode = sanitizeReferralCode(r.referralCode ?? r.ref ?? fallbackReferralCode);
+  const utmGuc = serializePublicUtmGuc(mergedUtm, referralCode);
   const id = await runtime.orgless(async (db) => {
     try {
       const { rows } = await sql<{ id: string | null }>`
-        SELECT ludy_social.bio_page_inquiry_submit(${slug}, ${r.name}, ${r.phone}, ${r.message}, ${r.consentVersion}) AS id`.execute(db);
+        WITH _cfg AS MATERIALIZED (
+          SELECT pg_catalog.set_config('ludy.public_utm', ${utmGuc}, true) AS _v
+        )
+        SELECT ludy_social.bio_page_inquiry_submit(${slug}, ${r.name}, ${r.phone}, ${r.message}, ${r.consentVersion}) AS id
+        FROM _cfg`.execute(db);
       return rows[0]?.id ?? null;
     } catch (error) {
       const code = (error as { code?: string } | null)?.code;
@@ -231,14 +281,48 @@ export function renderBioPage(
     state.challenge && state.challenge.kind === 'math'
       ? `<div class="field challenge"><input type="hidden" name="challengeToken" value="${escapeHtml(state.challenge.token)}"><label for="inq-challenge">Xác minh bạn không phải máy: ${escapeHtml(state.challenge.prompt ?? '')}</label><input id="inq-challenge" name="challengeAnswer" type="text" inputmode="numeric" pattern="[0-9]{1,3}" maxlength="3" required autocomplete="off"></div>`
       : '';
+  const utmHiddenInputs = state.utm
+    ? [
+        state.utm.utmSource ? `<input type="hidden" name="utm_source" value="${escapeHtml(state.utm.utmSource)}">` : '',
+        state.utm.utmMedium ? `<input type="hidden" name="utm_medium" value="${escapeHtml(state.utm.utmMedium)}">` : '',
+        state.utm.utmCampaign ? `<input type="hidden" name="utm_campaign" value="${escapeHtml(state.utm.utmCampaign)}">` : '',
+        state.utm.utmContent ? `<input type="hidden" name="utm_content" value="${escapeHtml(state.utm.utmContent)}">` : '',
+        state.utm.referrerHost ? `<input type="hidden" name="referrer_host" value="${escapeHtml(state.utm.referrerHost)}">` : '',
+      ]
+        .filter(Boolean)
+        .join('\n')
+    : '';
+  const sanitizedBioRef = sanitizeReferralCode(state.referralCode);
+  const bioRefHiddenInput = sanitizedBioRef
+    ? `<input type="hidden" name="referralCode" value="${escapeHtml(sanitizedBioRef)}">`
+    : '';
+  const testimonials = Array.isArray(view.testimonials) ? view.testimonials : [];
+  const testimonialsSection =
+    testimonials.length > 0
+      ? `<section class="testimonials" aria-labelledby="bio-testimonials-heading">
+<h2 id="bio-testimonials-heading">Đánh giá đã xác thực</h2>
+${testimonials
+          .map((item) => {
+            const stars = '★'.repeat(Math.max(4, Math.min(5, item.rating)));
+            return `<article class="testimonial-item">
+<div class="testimonial-head"><span class="testimonial-stars" aria-label="${item.rating} trên 5 sao">${stars}</span><span class="testimonial-badge">Đã xác thực</span></div>
+${item.comment ? `<p class="testimonial-quote">${escapeHtml(item.comment)}</p>` : ''}
+<p class="testimonial-author">${escapeHtml(item.displayName)}</p>
+</article>`;
+          })
+          .join('\n')}
+</section>`
+      : '';
   const inquirySection = view.inquiryEnabled
-    ? `<section class="inquiry" aria-labelledby="inquiry-heading">
+    ? `<section id="inquiry" class="inquiry" aria-labelledby="inquiry-heading">
 <h2 id="inquiry-heading">Gửi tin nhắn</h2>
 ${state.status === 'sent' ? '<p class="notice" role="status">Đã gửi tin nhắn. Cửa hàng sẽ liên hệ lại với bạn sớm.</p>' : ''}
 ${state.error ? `<p class="error" role="alert">${escapeHtml(state.error)}</p>` : ''}
 <form method="post" action="${base}/inquiry">
 <div class="hp" aria-hidden="true"><label for="inq-website">Website</label><input id="inq-website" name="website" type="text" tabindex="-1" autocomplete="off"></div>
 <input type="hidden" name="consentVersion" value="${escapeHtml(BIO_INQUIRY_CONSENT_VERSION)}">
+${utmHiddenInputs}
+${bioRefHiddenInput}
 <div class="field"><label for="inq-name">Họ và tên</label><input id="inq-name" name="name" type="text" maxlength="100" required autocomplete="name" value="${escapeHtml(safeName)}"></div>
 <div class="field"><label for="inq-phone">Số điện thoại</label><input id="inq-phone" name="phone" type="tel" maxlength="30" required autocomplete="tel" value="${escapeHtml(safePhone)}"></div>
 <div class="field"><label for="inq-message">Nội dung cần tư vấn</label><textarea id="inq-message" name="message" rows="3" maxlength="2000" required>${escapeHtml(safeMessage)}</textarea></div>
@@ -248,6 +332,10 @@ ${challengeHtml}
 </form>
 </section>`
     : '';
+  const webChatScript =
+    view.webChatWidgetKey && WEB_CHAT_WIDGET_KEY.test(view.webChatWidgetKey)
+      ? `<script src="/api/web-chat/widget.js" data-widget="${escapeHtml(view.webChatWidgetKey)}" data-source="bio_page" data-slug="${escapeHtml(slug)}" defer></script>`
+      : '';
   return `<!doctype html>
 <html lang="vi">
 <head>
@@ -269,6 +357,14 @@ p.about { color: var(--muted); margin: 0 0 1.5rem; white-space: pre-line; }
 .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.25rem; margin-top: 1.5rem; }
 .post { display: block; aspect-ratio: 1; overflow: hidden; border-radius: 0.375rem; background: var(--line); }
 .post img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.testimonials { margin-top: 1.5rem; padding: 1.125rem; border: 1px solid var(--line); border-radius: 0.75rem; background: var(--card); text-align: left; display: grid; gap: 0.625rem; }
+.testimonials h2 { font-size: 1rem; margin: 0 0 0.25rem; }
+.testimonial-item { border: 1px solid var(--line); border-radius: 0.5rem; padding: 0.75rem; background: var(--bg); }
+.testimonial-head { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; margin-bottom: 0.25rem; }
+.testimonial-stars { color: #d97706; font-size: 0.875rem; letter-spacing: 0.05em; }
+.testimonial-badge { font-size: 0.75rem; font-weight: 600; color: var(--muted); }
+.testimonial-quote { margin: 0 0 0.375rem; font-size: 0.875rem; white-space: pre-line; }
+.testimonial-author { margin: 0; font-size: 0.8125rem; font-weight: 600; color: var(--muted); }
 .inquiry { margin-top: 1.75rem; padding: 1.25rem; border: 1px solid var(--line); border-radius: 0.75rem; background: var(--card); text-align: left; }
 .inquiry h2 { font-size: 1.125rem; margin: 0 0 0.75rem; }
 .inquiry .notice { padding: 0.75rem; border: 1px solid var(--line); border-radius: 0.5rem; margin: 0 0 0.75rem; font-size: 0.875rem; }
@@ -290,9 +386,11 @@ ${avatar}
 ${view.about ? `<p class="about">${escapeHtml(view.about)}</p>` : ''}
 ${buttons}
 ${posts ? `<div class="grid">\n${posts}\n</div>` : ''}
+${testimonialsSection}
 ${inquirySection}
 <footer>${escapeHtml(brand)}</footer>
 </main>
+${webChatScript}
 </body>
 </html>`;
 }

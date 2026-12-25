@@ -2,7 +2,7 @@
 // the receivables and payables per party, from posted entries, with one Excel workbook of all of them. The period
 // lock (#329) and the year archive have their own Kết thúc kỳ tab (#3602). The financial statements tab (issue #154) shows the DRAFT B01-DNN and B02-DNN
 // of the same period, with a workbook of its own.
-import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useInfiniteQuery, useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { useLocale, useTranslations } from 'use-intl';
@@ -10,12 +10,17 @@ import { isGlobalPack, type StatementKind, type StatementVarianceMap } from '@lu
 import { Alert } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
+import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { cn } from '@ludy/ui/lib/utils';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
-import { InternationalStatementsPanel } from '../components/finance/international-statements-panel.tsx';
+import {
+  InternationalStatementsPanel,
+  type InternationalCompareMode,
+  type InternationalStatementLineClick,
+} from '../components/finance/international-statements-panel.tsx';
 import {
   StatementDrilldownSheet,
   StatementVarianceCommentaryCard,
@@ -55,6 +60,25 @@ import {
   type LedgerTab,
   type StatementCompare,
 } from '../lib/ledger.ts';
+import {
+  TRIAL_BALANCE_CLASS_FILTERS,
+  ZERO_PARTY_TOTALS,
+  accountLedgerCsvFilename,
+  buildAccountLedgerCsv,
+  buildPartiesCsv,
+  buildTrialBalanceCsv,
+  countTrialBalanceByClass,
+  detectLedgerChartStyle,
+  downloadLedgerCsv,
+  filterPartyRows,
+  filterTrialBalanceRows,
+  partiesCsvFilename,
+  summarizePartyTotals,
+  summarizeTrialBalanceTotals,
+  trialBalanceCsvFilename,
+  type LedgerTrialBalanceRow,
+  type TrialBalanceClassFilter,
+} from '../lib/ledger-csv.ts';
 import { yearOptions } from '../lib/vat.ts';
 
 interface PartyRow {
@@ -73,6 +97,7 @@ interface PartyLedger {
 }
 
 const NUM = 'text-right tabular-nums';
+const EMPTY_TB_ROWS: readonly LedgerTrialBalanceRow[] = [];
 
 function Balance({ value }: { value: string }) {
   const t = useTranslations('ledger');
@@ -103,16 +128,24 @@ function LedgerEmpty() {
 function PartyTable({
   ledger,
   partyLabel,
+  accountCode,
+  isGlobalOrg = false,
   customers = false,
   canConfirm = false,
+  isFiltered = false,
+  onResetFilters,
   periodFrom,
   periodTo,
   legalEntityId,
 }: {
   ledger: PartyLedger;
   partyLabel: string;
+  accountCode: string;
+  isGlobalOrg?: boolean;
   customers?: boolean;
   canConfirm?: boolean;
+  isFiltered?: boolean;
+  onResetFilters?: (() => void) | undefined;
   periodFrom: string;
   periodTo: string;
   legalEntityId?: string | undefined;
@@ -122,71 +155,106 @@ function PartyTable({
   const f = useFormat();
   const { slug } = useParams({ strict: false }) as { slug: string };
   const [confirmParty, setConfirmParty] = useState<{ id: string; name: string } | null>(null);
-  if (ledger.rows.length === 0) return <Empty title={t('partiesEmpty')} hint={t('partiesEmptyHint')} />;
+  useEffect(() => {
+    setConfirmParty(null);
+  }, [slug, legalEntityId, accountCode]);
+  useEffect(() => {
+    if (!canConfirm) setConfirmParty(null);
+  }, [canConfirm]);
+  const taxColLabel = isGlobalOrg ? t('columns.taxId') : t('columns.taxCode');
+  // Map Vietnam (131/331) and Global (1100/2000) AR/AP control accounts to the confirmation direction ('131' | '331').
+  const confirmAccountCode: '131' | '331' | null =
+    accountCode === '131' || accountCode === '1100'
+      ? '131'
+      : accountCode === '331' || accountCode === '2000'
+        ? '331'
+        : null;
+  const showConfirm = canConfirm && confirmAccountCode !== null;
+  if (ledger.rows.length === 0) {
+    if (isFiltered) {
+      return (
+        <Empty
+          compact
+          title={t('filters.partiesNoMatchTitle')}
+          hint={t('filters.partiesNoMatchHint')}
+          action={
+            onResetFilters ? (
+              <Button type="button" variant="outline" className="min-h-11" onClick={onResetFilters}>
+                {t('filters.reset')}
+              </Button>
+            ) : undefined
+          }
+        />
+      );
+    }
+    return <Empty title={t('partiesEmpty')} hint={t('partiesEmptyHint')} />;
+  }
   return (
     <>
-      <DataTable scrollFade
-        stickyFirstCol
-        stacked
-        numeric={[2, 3, 4, 5]}
-        head={[
-          t('columns.taxCode'),
-          partyLabel,
-          t('columns.opening'),
-          t('columns.increase'),
-          t('columns.decrease'),
-          t('columns.closing'),
-          ...(canConfirm ? [''] : []),
-        ]}
-        foot={
-          <TableRow>
-            <TableCell />
-            <TableCell className="text-foreground">{t('total')}</TableCell>
-            <TableCell data-label={t('columns.opening')} className={NUM}>{f.money(ledger.totals.opening)}</TableCell>
-            <TableCell data-label={t('columns.increase')} className={NUM}>{f.money(ledger.totals.increase)}</TableCell>
-            <TableCell data-label={t('columns.decrease')} className={NUM}>{f.money(ledger.totals.decrease)}</TableCell>
-            <TableCell data-label={t('columns.closing')} className={NUM}>{f.money(ledger.totals.closing)}</TableCell>
-            {canConfirm && <TableCell />}
-          </TableRow>
-        }>
-        {ledger.rows.map((row) => (
-          <TableRow key={row.partyId ?? 'none'}>
-            <TableCell data-label={t('columns.taxCode')} className="font-mono text-xs text-muted-foreground">{row.partyTaxCode ?? ''}</TableCell>
-            <TableCell className="text-foreground">
-              {row.partyId === null ? (
-                t('noParty')
-              ) : customers ? (
-                <Link to="/$slug/customers" params={{ slug }} search={{ q: partySearch({ taxCode: row.partyTaxCode, name: row.partyName }) }} className="text-link hover:underline">
-                  {row.partyName ?? ''}
-                </Link>
-              ) : (
-                (row.partyName ?? '')
-              )}
-            </TableCell>
-            <TableCell data-label={t('columns.opening')} className={NUM}>{f.money(row.opening)}</TableCell>
-            <TableCell data-label={t('columns.increase')} className={NUM}>{f.money(row.increase)}</TableCell>
-            <TableCell data-label={t('columns.decrease')} className={NUM}>{f.money(row.decrease)}</TableCell>
-            <TableCell data-label={t('columns.closing')} className={`${NUM} font-medium text-foreground`}>{f.money(row.closing)}</TableCell>
-            {canConfirm && (
-              <TableCell className="text-right">
-                {row.partyId !== null && (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    className="min-h-11"
-                    aria-label={tc('actionOf', { name: row.partyName ?? '' })}
-                    onClick={() => setConfirmParty({ id: row.partyId as string, name: row.partyName ?? '' })}
-                  >
-                    {tc('action')}
-                  </Button>
+      <div className="accounting-table-region accounting-stacked-cv">
+        <DataTable scrollFade
+          stickyFirstCol
+          stacked
+          numeric={[2, 3, 4, 5]}
+          head={[
+            taxColLabel,
+            partyLabel,
+            t('columns.opening'),
+            t('columns.increase'),
+            t('columns.decrease'),
+            t('columns.closing'),
+            ...(showConfirm ? [''] : []),
+          ]}
+          foot={
+            <TableRow>
+              <TableCell />
+              <TableCell className="text-foreground">{isFiltered ? t('filters.filteredTotal') : t('total')}</TableCell>
+              <TableCell data-label={t('columns.opening')} className={NUM}>{f.money(ledger.totals.opening)}</TableCell>
+              <TableCell data-label={t('columns.increase')} className={NUM}>{f.money(ledger.totals.increase)}</TableCell>
+              <TableCell data-label={t('columns.decrease')} className={NUM}>{f.money(ledger.totals.decrease)}</TableCell>
+              <TableCell data-label={t('columns.closing')} className={NUM}>{f.money(ledger.totals.closing)}</TableCell>
+              {showConfirm && <TableCell />}
+            </TableRow>
+          }>
+          {ledger.rows.map((row) => (
+            <TableRow key={row.partyId ?? 'none'}>
+              <TableCell data-label={taxColLabel} className="font-mono text-xs text-muted-foreground">{row.partyTaxCode ?? ''}</TableCell>
+              <TableCell className="text-foreground">
+                {row.partyId === null ? (
+                  t('noParty')
+                ) : customers ? (
+                  <Link to="/$slug/customers" params={{ slug }} search={{ q: partySearch({ taxCode: row.partyTaxCode, name: row.partyName }) }} className="text-link hover:underline">
+                    {row.partyName ?? ''}
+                  </Link>
+                ) : (
+                  (row.partyName ?? '')
                 )}
               </TableCell>
-            )}
-          </TableRow>
-        ))}
-      </DataTable>
-      {confirmParty && (
+              <TableCell data-label={t('columns.opening')} className={NUM}>{f.money(row.opening)}</TableCell>
+              <TableCell data-label={t('columns.increase')} className={NUM}>{f.money(row.increase)}</TableCell>
+              <TableCell data-label={t('columns.decrease')} className={NUM}>{f.money(row.decrease)}</TableCell>
+              <TableCell data-label={t('columns.closing')} className={`${NUM} font-medium text-foreground`}>{f.money(row.closing)}</TableCell>
+              {showConfirm && (
+                <TableCell className="text-right">
+                  {row.partyId !== null && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="min-h-11"
+                      aria-label={tc('actionOf', { name: row.partyName ?? '' })}
+                      onClick={() => setConfirmParty({ id: row.partyId as string, name: row.partyName ?? '' })}
+                    >
+                      {tc('action')}
+                    </Button>
+                  )}
+                </TableCell>
+              )}
+            </TableRow>
+          ))}
+        </DataTable>
+      </div>
+      {showConfirm && confirmParty && confirmAccountCode !== null && (
         <PartyBalanceConfirmationDialog
           open={confirmParty !== null}
           onOpenChange={(open) => {
@@ -195,9 +263,10 @@ function PartyTable({
           partyId={confirmParty.id}
           partyName={confirmParty.name}
           legalEntityId={legalEntityId}
-          defaultAccountCode={customers ? '131' : '331'}
+          defaultAccountCode={confirmAccountCode}
           defaultFromDate={periodFrom}
           defaultAsOfDate={periodTo}
+          isGlobalPack={isGlobalOrg}
         />
       )}
     </>
@@ -207,10 +276,26 @@ function PartyTable({
 // How many lines of an account the tab loads at a time (#8172).
 const ACCOUNT_PAGE = 200;
 
-function AccountLedger({ period, accountCode }: { period: string; accountCode: string }) {
+function AccountLedger({
+  period,
+  accountCode,
+  slug,
+  canExportCsv,
+  bookCurrency,
+}: {
+  period: string;
+  accountCode: string;
+  slug: string;
+  canExportCsv: boolean;
+  bookCurrency: string;
+}) {
   const t = useTranslations('ledger');
   const f = useFormat();
   const entity = useChosenEntity();
+  const [exportedCount, setExportedCount] = useState<number | null>(null);
+  useEffect(() => {
+    setExportedCount(null);
+  }, [slug, entity.legalEntityId, period, accountCode]);
   // The account's lines come ACCOUNT_PAGE at a time (#8172): the server works out the opening balance, the turnover, the closing balance and every running balance on the whole account, so the figures do not
   // depend on how many pages are loaded.
   const query = useInfiniteQuery({
@@ -227,8 +312,75 @@ function AccountLedger({ period, accountCode }: { period: string; accountCode: s
   const first = pages[0];
   if (!first) return null;
   const ledger = { ...first, lines: pages.flatMap((page) => page.lines) };
+  const isPartial = ledger.lines.length < ledger.total;
+
+  function handleExportCsv() {
+    if (!canExportCsv) return;
+    const csv = buildAccountLedgerCsv(ledger, bookCurrency, {
+      headers: {
+        date: t('columns.date'),
+        reference: t('columns.reference'),
+        description: t('columns.description'),
+        account: t('columns.lineAccount'),
+        counter: t('columns.counter'),
+        party: t('columns.party'),
+        debit: t('columns.debit'),
+        credit: t('columns.credit'),
+        balance: t('columns.balance'),
+        reversal: t('columns.reversal'),
+        currency: t('columns.currency'),
+      },
+      openingRow: t('openingRow'),
+      turnoverRow: t('turnoverRow'),
+      closingRow: t('closingRow'),
+      reversalYes: t('csv.reversalYes'),
+      ...(isPartial ? { partialNotice: t('shown', { shown: String(ledger.lines.length), total: String(ledger.total) }) } : {}),
+    });
+    const filename = accountLedgerCsvFilename({
+      orgSlug: slug,
+      period,
+      accountCode: ledger.account.code,
+      partial: isPartial,
+    });
+    if (downloadLedgerCsv(filename, csv)) {
+      setExportedCount(ledger.lines.length);
+    }
+  }
+
   return (
     <>
+    <div className="flex flex-wrap items-center justify-between gap-2" data-testid="gl-toolbar">
+      <p className="text-xs text-subtle-foreground" role="status" aria-live="polite" data-testid="gl-status">
+        {exportedCount !== null
+          ? isPartial
+            ? t('csv.exportedAccountLedgerPartial', { shown: String(exportedCount), total: String(ledger.total), code: ledger.account.code })
+            : t('csv.exportedAccountLedger', { count: String(exportedCount), code: ledger.account.code })
+          : ''}
+      </p>
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        className="min-h-11 md:min-h-9"
+        disabled={!canExportCsv}
+        aria-label={
+          isPartial
+            ? t('csv.exportAccountLedgerPartialAria', {
+                code: ledger.account.code,
+                shown: String(ledger.lines.length),
+                total: String(ledger.total),
+              })
+            : t('csv.exportAccountLedgerAria', {
+                code: ledger.account.code,
+                count: String(ledger.lines.length),
+              })
+        }
+        onClick={handleExportCsv}
+        data-testid="gl-export-csv"
+      >
+        {t('csv.exportButton')}
+      </Button>
+    </div>
     <div className="accounting-table-region">
     <DataTable scrollFade
       stickyFirstCol
@@ -309,7 +461,17 @@ function AccountLedger({ period, accountCode }: { period: string; accountCode: s
             {t('shown', { shown: String(ledger.lines.length), total: String(ledger.total) })}
           </p>
           {query.hasNextPage && (
-            <Button type="button" variant="outline" className="min-h-11" loading={query.isFetchingNextPage} onClick={() => void query.fetchNextPage()} data-testid="ledger-account-more">
+            <Button
+              type="button"
+              variant="outline"
+              className="min-h-11"
+              loading={query.isFetchingNextPage}
+              onClick={() => {
+                setExportedCount(null);
+                void query.fetchNextPage();
+              }}
+              data-testid="ledger-account-more"
+            >
               {t('showMore')}
             </Button>
           )}
@@ -449,7 +611,8 @@ export function StatementTable({
               </TableCell>
               {extra.map((column) => {
                 const prior = columnAmount(column.amounts, line.code);
-                const lineVariance = column.variance?.[line.code] ?? computeFallbackLineVariance(line.amount, prior);
+                const lineVariance =
+                  column.variance?.[line.code] ?? computeFallbackLineVariance(line.amount, prior, bookCurrency);
                 return (
                   <Fragment key={column.head}>
                     <TableCell className={NUM}>
@@ -735,7 +898,15 @@ function B09NotesSection({ notes, from, to }: { notes: B09Data; from: string; to
   );
 }
 
-function Statements({ period, isGlobalOrg }: { period: string; isGlobalOrg: boolean }) {
+function Statements({
+  period,
+  isGlobalOrg,
+  orgMatchesSlug,
+}: {
+  period: string;
+  isGlobalOrg: boolean;
+  orgMatchesSlug: boolean;
+}) {
   const t = useTranslations('ledger');
   const tg = useTranslations('globalBooks');
   const f = useFormat();
@@ -776,11 +947,18 @@ function Statements({ period, isGlobalOrg }: { period: string; isGlobalOrg: bool
   });
   // B02 reads against the same period a year earlier unless the user picks the period before (a month or a quarter).
   const [compare, setCompare] = useState<StatementCompare>('last_year');
+  const [intlCompareMode, setIntlCompareMode] = useState<InternationalCompareMode>('both');
+  useEffect(() => {
+    setCompare('last_year');
+    setIntlCompareMode('both');
+  }, [slug, entity.legalEntityId]);
   useEffect(() => {
     setActiveDrilldown(null);
-  }, [period, entity.legalEntityId, compare]);
+    drilldownTriggerRef.current = null;
+  }, [slug, entity.legalEntityId, period, compare, intlCompareMode]);
 
   const openDrilldown = (target: StatementDrilldownTarget, trigger: HTMLButtonElement) => {
+    if (!orgMatchesSlug) return;
     drilldownTriggerRef.current = trigger;
     setActiveDrilldown(target);
   };
@@ -800,21 +978,118 @@ function Statements({ period, isGlobalOrg }: { period: string; isGlobalOrg: bool
   const data = query.data;
   if (!data) return null;
   if (data.international) {
+    const intlData = data.international;
     const chosenEntityName =
       entity.entities.find((e) => e.id === entity.legalEntityId)?.name ??
       entity.entities.find((e) => e.isDefault)?.name ??
       getCurrentOrg() ??
       undefined;
+    const intlStartOfYear = data.comparison.startOfYear;
+    const intlLastYear = data.comparison.lastYear;
+    const intlPrevious = data.comparison.previous;
+    const intlIsYear = data.period.kind === 'year';
+    const intlDrilldownIsCompare =
+      intlCompareMode === 'previous' && intlPrevious
+        ? {
+            from: intlPrevious.from,
+            to: intlPrevious.to,
+            label: tg('statements.columns.priorPeriod', { period: intlPrevious.period }),
+          }
+        : intlLastYear
+          ? {
+              from: intlLastYear.from,
+              to: intlLastYear.to,
+              label: tg(intlIsYear ? 'statements.columns.priorYear' : 'statements.columns.priorYearPeriod', {
+                period: intlLastYear.period,
+              }),
+            }
+          : intlPrevious
+            ? {
+                from: intlPrevious.from,
+                to: intlPrevious.to,
+                label: tg('statements.columns.priorPeriod', { period: intlPrevious.period }),
+              }
+            : null;
+    const handleIntlLineClick = (line: InternationalStatementLineClick, trigger: HTMLButtonElement) => {
+      if (line.statement === 'b01') {
+        openDrilldown(
+          {
+            statement: 'b01',
+            lineCode: line.lineCode,
+            lineLabel: line.lineLabel,
+            fromDate: data.period.from,
+            toDate: data.b01.asOf,
+            regime: intlData.regime,
+            currency: intlData.currency,
+            ...(intlStartOfYear
+              ? {
+                  compareToDate: intlStartOfYear.asOf,
+                  compareLabel: tg('statements.columns.startOfYear', { date: f.date(intlStartOfYear.asOf) }),
+                }
+              : {}),
+          },
+          trigger,
+        );
+      } else {
+        openDrilldown(
+          {
+            statement: 'b02',
+            lineCode: line.lineCode,
+            lineLabel: line.lineLabel,
+            fromDate: data.b02.from,
+            toDate: data.b02.to,
+            regime: intlData.regime,
+            currency: intlData.currency,
+            ...(intlDrilldownIsCompare?.from && intlDrilldownIsCompare.to
+              ? {
+                  compareFromDate: intlDrilldownIsCompare.from,
+                  compareToDate: intlDrilldownIsCompare.to,
+                  compareLabel: intlDrilldownIsCompare.label,
+                }
+              : {}),
+          },
+          trigger,
+        );
+      }
+    };
     return (
-      <InternationalStatementsPanel
-        international={data.international}
-        period={data.period}
-        orgName={chosenEntityName}
-        mixedCharts={data.mixedCharts === true}
-        onExportExcel={() => exportXlsx.mutate()}
-        isExportingExcel={exportXlsx.isPending}
-        exportExcelError={exportXlsx.error ? errorMessage(exportXlsx.error) : null}
-      />
+      <>
+        <InternationalStatementsPanel
+          international={intlData}
+          period={data.period}
+          slug={slug}
+          orgName={chosenEntityName}
+          legalEntityId={entity.legalEntityId}
+          orgMatchesSlug={orgMatchesSlug}
+          mixedCharts={data.mixedCharts === true}
+          comparison={data.comparison}
+          cashFlowLastYear={data.b03?.lastYear ?? null}
+          variance={data.variance}
+          compareMode={intlCompareMode}
+          onCompareModeChange={setIntlCompareMode}
+          onExportExcel={() => exportXlsx.mutate()}
+          isExportingExcel={exportXlsx.isPending}
+          exportExcelError={exportXlsx.error ? errorMessage(exportXlsx.error) : null}
+          activeDrilldown={
+            activeDrilldown && (activeDrilldown.statement === 'b01' || activeDrilldown.statement === 'b02')
+              ? { statement: activeDrilldown.statement, lineCode: activeDrilldown.lineCode }
+              : null
+          }
+          drilldownSheetId={drilldownSheetId}
+          onLineClick={orgMatchesSlug ? handleIntlLineClick : undefined}
+        />
+        <StatementDrilldownSheet
+          open={orgMatchesSlug && activeDrilldown !== null}
+          orgMatchesSlug={orgMatchesSlug}
+          onClose={() => setActiveDrilldown(null)}
+          slug={slug}
+          period={period}
+          legalEntityId={entity.legalEntityId}
+          target={orgMatchesSlug ? activeDrilldown : null}
+          sheetId={drilldownSheetId}
+          finalFocus={() => (drilldownTriggerRef.current?.isConnected ? drilldownTriggerRef.current : true)}
+        />
+      </>
     );
   }
   if (isGlobalOrg) {
@@ -914,6 +1189,7 @@ function Statements({ period, isGlobalOrg }: { period: string; isGlobalOrg: bool
         period={period}
         legalEntityId={entity.legalEntityId}
         regime={tt99 ? 'tt99' : 'tt133'}
+        orgMatchesSlug={orgMatchesSlug}
         b01Balanced={data.b01.balanced}
         compareB02Period={commentaryB02Period}
         compareB01AsOf={startOfYear?.asOf ?? null}
@@ -1040,12 +1316,13 @@ function Statements({ period, isGlobalOrg }: { period: string; isGlobalOrg: bool
       )}
       {data.b09 && <B09NotesSection notes={data.b09} from={data.b02.from} to={data.b02.to} />}
       <StatementDrilldownSheet
-        open={activeDrilldown !== null}
+        open={orgMatchesSlug && activeDrilldown !== null}
+        orgMatchesSlug={orgMatchesSlug}
         onClose={() => setActiveDrilldown(null)}
         slug={slug}
         period={period}
         legalEntityId={entity.legalEntityId}
-        target={activeDrilldown}
+        target={orgMatchesSlug ? activeDrilldown : null}
         sheetId={drilldownSheetId}
         finalFocus={() => (drilldownTriggerRef.current?.isConnected ? drilldownTriggerRef.current : true)}
       />
@@ -1056,6 +1333,7 @@ function Statements({ period, isGlobalOrg }: { period: string; isGlobalOrg: bool
 export function LedgerPage() {
   const t = useTranslations('ledger');
   const f = useFormat();
+  const bookCurrency = useOrgCurrency();
   const { slug } = useParams({ strict: false }) as { slug: string };
   // The period, tab and account live in the address (#1513), so a reload or a shared link keeps them and Back returns
   // to the previous one; a default is left out.
@@ -1065,8 +1343,10 @@ export function LedgerPage() {
   // Every report and download of the page is for the entity chosen in the shell (#1280).
   const entity = useChosenEntity();
   const org = useQuery(orpc.org.get.queryOptions());
-  const isGlobalOrg = org.data?.slug === slug && isGlobalPack(org.data);
-  const canConfirm = org.data?.role === 'owner' || org.data?.role === 'admin' || org.data?.role === 'member';
+  const orgMatchesSlug = org.data?.slug === slug;
+  const isGlobalOrg = orgMatchesSlug && isGlobalPack(org.data);
+  const canExportCsv = !org.isPending && orgMatchesSlug;
+  const canConfirm = orgMatchesSlug && (org.data?.role === 'owner' || org.data?.role === 'admin' || org.data?.role === 'member');
   const taxProfile = useQuery(orpc.org.taxProfile.queryOptions());
   const fyEndMonth = effectiveFiscalYearEndMonth(entity.entities, entity.legalEntityId, taxProfile.data?.fiscalYearEndMonth);
   const chosenEntity = entity.entities.find((e) => e.id === entity.legalEntityId) ?? entity.entities.find((e) => e.isDefault) ?? entity.entities[0];
@@ -1089,9 +1369,165 @@ export function LedgerPage() {
   // The trial balance, general ledger and party tabs wait for this report. The statements tab runs its own query, so a
   // period too large for the ledger report (PERIOD_TOO_LARGE) still gets its statements.
   const reportStatus = report.isPending ? <TableSkeleton columns={8} rows={8} /> : report.error ? <LoadError error={report.error} refetch={report.refetch} isFetching={report.isFetching} /> : null;
-  const rows = data?.trialBalance.rows ?? [];
+  const rows = data?.trialBalance.rows ?? EMPTY_TB_ROWS;
   // The account the general ledger shows: the one picked if the period has it, else the first one.
   const account = rows.find((r) => r.accountCode === picked)?.accountCode ?? rows[0]?.accountCode ?? null;
+
+  // Local filter & CSV export state for Trial Balance and Parties tabs (#12346).
+  const [tbSearch, setTbSearch] = useState('');
+  const [tbClass, setTbClass] = useState<TrialBalanceClassFilter>('all');
+  const [tbHideZero, setTbHideZero] = useState(false);
+  const [tbExportedCount, setTbExportedCount] = useState<number | null>(null);
+  const [partiesSearch, setPartiesSearch] = useState('');
+  const [partiesExportedCount, setPartiesExportedCount] = useState<number | null>(null);
+
+  // Reset all local filter and export states on org or legal-entity switch to guarantee tenancy isolation.
+  useEffect(() => {
+    setTbSearch('');
+    setTbClass('all');
+    setTbHideZero(false);
+    setTbExportedCount(null);
+    setPartiesSearch('');
+    setPartiesExportedCount(null);
+  }, [slug, entity.legalEntityId]);
+
+  useEffect(() => {
+    setTbExportedCount(null);
+    setPartiesExportedCount(null);
+  }, [period]);
+
+  const chartStyle = useMemo(
+    () => detectLedgerChartStyle(rows, isGlobalOrg ? 'global' : 'vn'),
+    [rows, isGlobalOrg],
+  );
+  const tbHasActiveFilters = tbSearch.trim() !== '' || tbClass !== 'all' || tbHideZero;
+  const filteredTbRows = useMemo(
+    () =>
+      filterTrialBalanceRows(rows, {
+        query: tbSearch,
+        accountClass: tbClass,
+        hideZero: tbHideZero,
+        style: chartStyle,
+      }),
+    [rows, tbSearch, tbClass, tbHideZero, chartStyle],
+  );
+  const tbClassCounts = useMemo(
+    () =>
+      countTrialBalanceByClass(rows, {
+        query: tbSearch,
+        hideZero: tbHideZero,
+        style: chartStyle,
+      }),
+    [rows, tbSearch, tbHideZero, chartStyle],
+  );
+  const displayedTbTotals = useMemo(() => {
+    if (!tbHasActiveFilters && data) return data.trialBalance.totals;
+    return summarizeTrialBalanceTotals(filteredTbRows, rows);
+  }, [tbHasActiveFilters, data, filteredTbRows, rows]);
+
+  const arAccountCode = data?.receivables.accountCode || (isGlobalOrg ? '1100' : '131');
+  const apAccountCode = data?.payables.accountCode || (isGlobalOrg ? '2000' : '331');
+  const partiesHasActiveFilters = partiesSearch.trim() !== '';
+  const noPartyLabel = t('noParty');
+  const filteredReceivablesRows = useMemo(
+    () => filterPartyRows(data?.receivables.rows ?? [], partiesSearch, noPartyLabel),
+    [data?.receivables.rows, partiesSearch, noPartyLabel],
+  );
+  const filteredPayablesRows = useMemo(
+    () => filterPartyRows(data?.payables.rows ?? [], partiesSearch, noPartyLabel),
+    [data?.payables.rows, partiesSearch, noPartyLabel],
+  );
+  const filteredReceivablesLedger: PartyLedger = useMemo(
+    () => ({
+      rows: filteredReceivablesRows,
+      totals: partiesHasActiveFilters
+        ? summarizePartyTotals(filteredReceivablesRows)
+        : (data?.receivables.totals ?? ZERO_PARTY_TOTALS),
+    }),
+    [filteredReceivablesRows, partiesHasActiveFilters, data?.receivables.totals],
+  );
+  const filteredPayablesLedger: PartyLedger = useMemo(
+    () => ({
+      rows: filteredPayablesRows,
+      totals: partiesHasActiveFilters
+        ? summarizePartyTotals(filteredPayablesRows)
+        : (data?.payables.totals ?? ZERO_PARTY_TOTALS),
+    }),
+    [filteredPayablesRows, partiesHasActiveFilters, data?.payables.totals],
+  );
+  const totalPartiesCount = (data?.receivables.rows.length ?? 0) + (data?.payables.rows.length ?? 0);
+  const filteredPartiesCount = filteredReceivablesRows.length + filteredPayablesRows.length;
+
+  function resetTbFilters() {
+    setTbSearch('');
+    setTbClass('all');
+    setTbHideZero(false);
+    setTbExportedCount(null);
+  }
+
+  function resetPartiesFilters() {
+    setPartiesSearch('');
+    setPartiesExportedCount(null);
+  }
+
+  function handleExportTrialBalanceCsv() {
+    if (!canExportCsv || !data || filteredTbRows.length === 0) return;
+    const csv = buildTrialBalanceCsv(filteredTbRows, displayedTbTotals, bookCurrency, {
+      headers: {
+        code: t('columns.code'),
+        name: t('columns.name'),
+        level: t('columns.level'),
+        openingDebit: t('columns.openingDebit'),
+        openingCredit: t('columns.openingCredit'),
+        debit: t('columns.debit'),
+        credit: t('columns.credit'),
+        closingDebit: t('columns.closingDebit'),
+        closingCredit: t('columns.closingCredit'),
+        currency: t('columns.currency'),
+      },
+      total: tbHasActiveFilters ? t('filters.filteredTotal') : t('total'),
+    });
+    const filename = trialBalanceCsvFilename({
+      orgSlug: slug,
+      period,
+      accountClass: tbClass,
+      hideZero: tbHideZero,
+    });
+    if (downloadLedgerCsv(filename, csv)) {
+      setTbExportedCount(filteredTbRows.length);
+    }
+  }
+
+  function handleExportPartiesCsv() {
+    if (!canExportCsv || !data || filteredPartiesCount === 0) return;
+    const csv = buildPartiesCsv(
+      [
+        { side: 'receivable', accountCode: arAccountCode, rows: filteredReceivablesRows },
+        { side: 'payable', accountCode: apAccountCode, rows: filteredPayablesRows },
+      ],
+      bookCurrency,
+      {
+        headers: {
+          type: t('columns.type'),
+          account: t('columns.lineAccount'),
+          taxCode: isGlobalOrg ? t('columns.taxId') : t('columns.taxCode'),
+          party: t('columns.party'),
+          opening: t('columns.opening'),
+          increase: t('columns.increase'),
+          decrease: t('columns.decrease'),
+          closing: t('columns.closing'),
+          currency: t('columns.currency'),
+        },
+        receivableType: t('csv.receivableType'),
+        payableType: t('csv.payableType'),
+        noParty: t('noParty'),
+      },
+    );
+    const filename = partiesCsvFilename({ orgSlug: slug, period });
+    if (downloadLedgerCsv(filename, csv)) {
+      setPartiesExportedCount(filteredPartiesCount);
+    }
+  }
 
   const exportXlsx = useMutation({
     mutationFn: async () => {
@@ -1114,7 +1550,7 @@ export function LedgerPage() {
         subtitle={t('subtitle')}
         info={t('subtitleInfo')}
         actions={
-          <Button loading={exportXlsx.isPending} size="lg" className="min-h-11 md:min-h-10" onClick={() => exportXlsx.mutate()} disabled={exportXlsx.isPending || !data}>
+          <Button loading={exportXlsx.isPending} size="lg" className="min-h-11 md:min-h-10" onClick={() => exportXlsx.mutate()} disabled={exportXlsx.isPending || !data || !canExportCsv}>
             {t('export')}
           </Button>
         }
@@ -1188,56 +1624,179 @@ export function LedgerPage() {
               {rows.length === 0 ? (
                 <LedgerEmpty />
               ) : (
-                <DataTable scrollFade
-                  stickyFirstCol
-                  numeric={[2, 3, 4, 5, 6, 7]}
-                  head={[
-                    t('columns.code'),
-                    t('columns.name'),
-                    t('columns.openingDebit'),
-                    t('columns.openingCredit'),
-                    t('columns.debit'),
-                    t('columns.credit'),
-                    t('columns.closingDebit'),
-                    t('columns.closingCredit'),
-                  ]}
-                  foot={
-                    <TableRow className="font-semibold">
-                      <TableCell />
-                      <TableCell className="text-foreground">{t('total')}</TableCell>
-                      <TableCell className={NUM}>{f.money(data.trialBalance.totals.openingDebit)}</TableCell>
-                      <TableCell className={NUM}>{f.money(data.trialBalance.totals.openingCredit)}</TableCell>
-                      <TableCell className={NUM}>{f.money(data.trialBalance.totals.debit)}</TableCell>
-                      <TableCell className={NUM}>{f.money(data.trialBalance.totals.credit)}</TableCell>
-                      <TableCell className={NUM}>{f.money(data.trialBalance.totals.closingDebit)}</TableCell>
-                      <TableCell className={NUM}>{f.money(data.trialBalance.totals.closingCredit)}</TableCell>
-                    </TableRow>
-                  }>
-                  {rows.map((row) => (
-                    <TableRow key={row.accountCode} className={row.level === 0 ? 'font-medium' : ''}>
-                      <TableCell className="font-mono text-xs text-foreground">
-                        {/* The account's own lines in the same period: the tab and the account are in the address, so Back returns here. */}
-                        <button
+                <div className="space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-3" data-testid="tb-filter-toolbar">
+                    <div className="flex min-w-0 flex-1 flex-wrap items-center gap-3">
+                      <div className="w-full max-w-sm">
+                        <Input
+                          type="search"
+                          className="min-h-11 md:min-h-9"
+                          aria-label={t('filters.tbSearchLabel')}
+                          placeholder={isGlobalOrg ? t('filters.tbSearchPlaceholderGlobal') : t('filters.tbSearchPlaceholder')}
+                          maxLength={120}
+                          value={tbSearch}
+                          onChange={(e) => {
+                            setTbSearch(e.target.value);
+                            setTbExportedCount(null);
+                          }}
+                          data-testid="tb-search-input"
+                        />
+                      </div>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant={tbHideZero ? 'secondary' : 'outline'}
+                        aria-pressed={tbHideZero}
+                        className="min-h-11 md:min-h-9"
+                        onClick={() => {
+                          setTbHideZero((prev) => !prev);
+                          setTbExportedCount(null);
+                        }}
+                        data-testid="tb-hide-zero-toggle"
+                      >
+                        {t('filters.hideZero')}
+                      </Button>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {tbHasActiveFilters && (
+                        <Button
                           type="button"
-                          className="inline-flex min-h-11 items-center rounded-sm text-link underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                          aria-label={t('openAccountLedger', { code: row.accountCode })}
-                          onClick={() => setSearch({ report: 'generalLedger', account: row.accountCode })}
+                          variant="ghost"
+                          size="sm"
+                          className="min-h-11 md:min-h-9"
+                          onClick={resetTbFilters}
+                          data-testid="tb-reset-filters"
                         >
-                          {row.accountCode}
-                        </button>
-                      </TableCell>
-                      <TableCell className="text-foreground" style={{ paddingLeft: `${0.75 + row.level * 1.25}rem` }}>
-                        {row.accountName}
-                      </TableCell>
-                      <TableCell className={NUM}>{f.money(row.openingDebit)}</TableCell>
-                      <TableCell className={NUM}>{f.money(row.openingCredit)}</TableCell>
-                      <TableCell className={NUM}>{f.money(row.debit)}</TableCell>
-                      <TableCell className={NUM}>{f.money(row.credit)}</TableCell>
-                      <TableCell className={NUM}>{f.money(row.closingDebit)}</TableCell>
-                      <TableCell className={NUM}>{f.money(row.closingCredit)}</TableCell>
-                    </TableRow>
-                  ))}
-                </DataTable>
+                          {t('filters.reset')}
+                        </Button>
+                      )}
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="min-h-11 md:min-h-9"
+                        disabled={!canExportCsv || filteredTbRows.length === 0}
+                        aria-label={t('csv.exportTrialBalanceAria', { count: String(filteredTbRows.length) })}
+                        onClick={handleExportTrialBalanceCsv}
+                        data-testid="tb-export-csv"
+                      >
+                        {t('csv.exportButton')}
+                      </Button>
+                    </div>
+                  </div>
+                  <div
+                    className="flex flex-wrap items-center gap-1.5"
+                    role="group"
+                    aria-label={t('filters.classGroupLabel')}
+                    data-testid="tb-class-filters"
+                  >
+                    {TRIAL_BALANCE_CLASS_FILTERS.map((choiceClass) => {
+                      const active = tbClass === choiceClass;
+                      return (
+                        <Button
+                          key={choiceClass}
+                          type="button"
+                          size="sm"
+                          variant={active ? 'default' : 'outline'}
+                          aria-pressed={active}
+                          className="gap-1.5 min-h-11 md:min-h-9"
+                          onClick={() => {
+                            setTbClass(choiceClass);
+                            setTbExportedCount(null);
+                          }}
+                          data-testid={`tb-class-${choiceClass}`}
+                        >
+                          <span>{t(`filters.classes.${choiceClass}`)}</span>
+                          <span
+                            className={cn(
+                              'inline-flex min-w-5 items-center justify-center rounded-full px-1.5 py-0.5 font-mono text-xs leading-none tabular-nums',
+                              active ? 'bg-primary-foreground/20 text-primary-foreground' : 'bg-muted text-muted-foreground',
+                            )}
+                            data-testid={`tb-class-count-${choiceClass}`}
+                          >
+                            {String(tbClassCounts[choiceClass])}
+                          </span>
+                        </Button>
+                      );
+                    })}
+                  </div>
+                  <p className="text-xs text-subtle-foreground" role="status" aria-live="polite" data-testid="tb-filter-status">
+                    {tbExportedCount !== null
+                      ? t('csv.exportedTrialBalance', { count: String(tbExportedCount) })
+                      : t('filters.tbShowing', { shown: String(filteredTbRows.length), total: String(rows.length) })}
+                  </p>
+                  {filteredTbRows.length === 0 ? (
+                    <Empty
+                      compact
+                      title={t('filters.tbNoMatchTitle')}
+                      hint={t('filters.tbNoMatchHint')}
+                      action={
+                        <Button
+                          type="button"
+                          variant="outline"
+                          className="min-h-11"
+                          onClick={resetTbFilters}
+                          data-testid="tb-empty-reset"
+                        >
+                          {t('filters.reset')}
+                        </Button>
+                      }
+                    />
+                  ) : (
+                    <div className="accounting-table-region">
+                      <DataTable scrollFade
+                        stickyFirstCol
+                        numeric={[2, 3, 4, 5, 6, 7]}
+                        head={[
+                          t('columns.code'),
+                          t('columns.name'),
+                          t('columns.openingDebit'),
+                          t('columns.openingCredit'),
+                          t('columns.debit'),
+                          t('columns.credit'),
+                          t('columns.closingDebit'),
+                          t('columns.closingCredit'),
+                        ]}
+                        foot={
+                          <TableRow className="font-semibold">
+                            <TableCell />
+                            <TableCell className="text-foreground">{tbHasActiveFilters ? t('filters.filteredTotal') : t('total')}</TableCell>
+                            <TableCell className={NUM}>{f.money(displayedTbTotals.openingDebit)}</TableCell>
+                            <TableCell className={NUM}>{f.money(displayedTbTotals.openingCredit)}</TableCell>
+                            <TableCell className={NUM}>{f.money(displayedTbTotals.debit)}</TableCell>
+                            <TableCell className={NUM}>{f.money(displayedTbTotals.credit)}</TableCell>
+                            <TableCell className={NUM}>{f.money(displayedTbTotals.closingDebit)}</TableCell>
+                            <TableCell className={NUM}>{f.money(displayedTbTotals.closingCredit)}</TableCell>
+                          </TableRow>
+                        }>
+                        {filteredTbRows.map((row) => (
+                          <TableRow key={row.accountCode} className={row.level === 0 ? 'font-medium' : ''}>
+                            <TableCell className="font-mono text-xs text-foreground">
+                              {/* The account's own lines in the same period: the tab and the account are in the address, so Back returns here. */}
+                              <button
+                                type="button"
+                                className="inline-flex min-h-11 items-center rounded-sm text-link underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                aria-label={t('openAccountLedger', { code: row.accountCode })}
+                                onClick={() => setSearch({ report: 'generalLedger', account: row.accountCode })}
+                              >
+                                {row.accountCode}
+                              </button>
+                            </TableCell>
+                            <TableCell className="text-foreground" style={{ paddingLeft: `${0.75 + row.level * 1.25}rem` }}>
+                              {row.accountName}
+                            </TableCell>
+                            <TableCell className={NUM}>{f.money(row.openingDebit)}</TableCell>
+                            <TableCell className={NUM}>{f.money(row.openingCredit)}</TableCell>
+                            <TableCell className={NUM}>{f.money(row.debit)}</TableCell>
+                            <TableCell className={NUM}>{f.money(row.credit)}</TableCell>
+                            <TableCell className={NUM}>{f.money(row.closingDebit)}</TableCell>
+                            <TableCell className={NUM}>{f.money(row.closingCredit)}</TableCell>
+                          </TableRow>
+                        ))}
+                      </DataTable>
+                    </div>
+                  )}
+                </div>
               )}
             </>
           ) : (
@@ -1253,7 +1812,7 @@ export function LedgerPage() {
                 <div className="space-y-4">
                   <label className="block text-xs">
                     <span className="text-subtle-foreground">{t('account')}</span>
-                    <NativeSelect aria-label={t('account')} className="mt-1 w-96 max-w-full" value={account} onChange={(e) => setPicked(e.target.value)}>
+                    <NativeSelect aria-label={t('account')} className="mt-1 min-h-11 w-96 max-w-full md:min-h-9" value={account} onChange={(e) => setPicked(e.target.value)}>
                       {rows.map((row) => (
                         <NativeSelectOption key={row.accountCode} value={row.accountCode}>
                           {`${' '.repeat(row.level * 4)}${row.accountCode} ${row.accountName}`}
@@ -1261,7 +1820,13 @@ export function LedgerPage() {
                       ))}
                     </NativeSelect>
                   </label>
-                  <AccountLedger period={period} accountCode={account} />
+                  <AccountLedger
+                    period={period}
+                    accountCode={account}
+                    slug={slug}
+                    canExportCsv={canExportCsv}
+                    bookCurrency={bookCurrency}
+                  />
                 </div>
               )}
             </>
@@ -1272,31 +1837,95 @@ export function LedgerPage() {
         <TabsContent value="parties" className="accounting-below-fold accounting-entry-reveal mt-4">
           {data ? (
             <>
-              <div className="space-y-8">
+              <div className="space-y-6">
+                <div className="space-y-2" data-testid="parties-filter-toolbar">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="w-full max-w-sm">
+                      <Input
+                        type="search"
+                        className="min-h-11 md:min-h-9"
+                        aria-label={t('filters.partiesSearchLabel')}
+                        placeholder={isGlobalOrg ? t('filters.partiesSearchPlaceholderGlobal') : t('filters.partiesSearchPlaceholder')}
+                        maxLength={120}
+                        value={partiesSearch}
+                        onChange={(e) => {
+                          setPartiesSearch(e.target.value);
+                          setPartiesExportedCount(null);
+                        }}
+                        data-testid="parties-search-input"
+                      />
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {partiesHasActiveFilters && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          className="min-h-11 md:min-h-9"
+                          onClick={resetPartiesFilters}
+                          data-testid="parties-reset-filters"
+                        >
+                          {t('filters.reset')}
+                        </Button>
+                      )}
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="min-h-11 md:min-h-9"
+                        disabled={!canExportCsv || filteredPartiesCount === 0}
+                        aria-label={t('csv.exportPartiesAria', { count: String(filteredPartiesCount) })}
+                        onClick={handleExportPartiesCsv}
+                        data-testid="parties-export-csv"
+                      >
+                        {t('csv.exportButton')}
+                      </Button>
+                    </div>
+                  </div>
+                  <p className="text-xs text-subtle-foreground" role="status" aria-live="polite" data-testid="parties-filter-status">
+                    {partiesExportedCount !== null
+                      ? t('csv.exportedParties', { count: String(partiesExportedCount) })
+                      : t('filters.partiesShowing', { shown: String(filteredPartiesCount), total: String(totalPartiesCount) })}
+                  </p>
+                </div>
                 <section>
-                  <h2 className="mb-2 text-base font-semibold text-foreground">{t('receivablesTitle')}</h2>
+                  <h2 className="mb-2 text-base font-semibold text-foreground">
+                    {isGlobalOrg ? t('receivablesTitleGlobal', { code: arAccountCode }) : t('receivablesTitle')}
+                  </h2>
                   <PartyTable
-                    ledger={data.receivables}
+                    ledger={filteredReceivablesLedger}
                     partyLabel={t('columns.customer')}
+                    accountCode={arAccountCode}
+                    isGlobalOrg={isGlobalOrg}
                     customers
                     canConfirm={canConfirm}
+                    isFiltered={partiesHasActiveFilters}
+                    onResetFilters={resetPartiesFilters}
                     periodFrom={data.period.from}
                     periodTo={data.period.to}
                     legalEntityId={entity.legalEntityId}
                   />
                 </section>
                 <section>
-                  <h2 className="mb-2 text-base font-semibold text-foreground">{t('payablesTitle')}</h2>
+                  <h2 className="mb-2 text-base font-semibold text-foreground">
+                    {isGlobalOrg ? t('payablesTitleGlobal', { code: apAccountCode }) : t('payablesTitle')}
+                  </h2>
                   <PartyTable
-                    ledger={data.payables}
+                    ledger={filteredPayablesLedger}
                     partyLabel={t('columns.vendor')}
+                    accountCode={apAccountCode}
+                    isGlobalOrg={isGlobalOrg}
                     canConfirm={canConfirm}
+                    isFiltered={partiesHasActiveFilters}
+                    onResetFilters={resetPartiesFilters}
                     periodFrom={data.period.from}
                     periodTo={data.period.to}
                     legalEntityId={entity.legalEntityId}
                   />
                 </section>
-                <p className="text-xs text-subtle-foreground">{t('partiesNote')}</p>
+                <p className="text-xs text-subtle-foreground">
+                  {isGlobalOrg ? t('partiesNoteGlobal', { ar: arAccountCode, ap: apAccountCode }) : t('partiesNote')}
+                </p>
               </div>
             </>
           ) : (
@@ -1304,7 +1933,7 @@ export function LedgerPage() {
           )}
         </TabsContent>
         <TabsContent value="statements" className="accounting-below-fold accounting-entry-reveal mt-4">
-          <Statements period={period} isGlobalOrg={isGlobalOrg} />
+          <Statements period={period} isGlobalOrg={isGlobalOrg} orgMatchesSlug={orgMatchesSlug} />
         </TabsContent>
         {/* Locking a month and archiving a year are the end of a period, not a report (#3602): their own tab, so a lock is not a card under the trial balance. */}
         <TabsContent value="closing" className="accounting-below-fold accounting-entry-reveal mt-4">

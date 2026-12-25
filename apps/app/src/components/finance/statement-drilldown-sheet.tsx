@@ -7,7 +7,10 @@ import { Link } from '@tanstack/react-router';
 import { useMemo, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
+  ACCOUNTING_STANDARD_META,
   STATEMENT_DRILLDOWN_LIMIT_DEFAULT,
+  isInternationalRegime,
+  type AccountingRegime,
   type StatementKind,
   type StatementLineDrilldown,
   type StatementsVariance,
@@ -102,6 +105,8 @@ export interface StatementDrilldownTarget {
   compareFromDate?: string | undefined;
   compareToDate?: string | undefined;
   compareLabel?: string | undefined;
+  regime?: AccountingRegime | undefined;
+  currency?: string | undefined;
 }
 
 export interface StatementDrilldownSheetProps {
@@ -110,6 +115,7 @@ export interface StatementDrilldownSheetProps {
   slug: string;
   period: string;
   legalEntityId?: string | undefined;
+  orgMatchesSlug?: boolean | undefined;
   target: StatementDrilldownTarget | null;
   sheetId: string;
   finalFocus?: PeekSheetProps['finalFocus'];
@@ -121,6 +127,7 @@ export function StatementDrilldownSheet({
   slug,
   period,
   legalEntityId,
+  orgMatchesSlug = true,
   target,
   sheetId,
   finalFocus,
@@ -128,8 +135,10 @@ export function StatementDrilldownSheet({
   const t = useTranslations('ledger');
   const tc = useTranslations('common');
   const f = useFormat();
-  const bookCurrency = useOrgCurrency();
+  const orgCurrency = useOrgCurrency();
+  const bookCurrency = target?.currency ?? orgCurrency;
   const locale = useLocale() === 'en' ? 'en' : 'vi';
+  const canOpen = open && orgMatchesSlug && target !== null;
 
   const queryInput = useMemo(
     () =>
@@ -156,11 +165,11 @@ export function StatementDrilldownSheet({
 
   const drilldownQuery = useQuery<StatementLineDrilldown>({
     ...orpc.ledger.statementLineDrilldown.queryOptions({ input: queryInput }),
-    enabled: open && target !== null,
+    enabled: canOpen,
   });
 
   const data =
-    target &&
+    canOpen &&
     drilldownQuery.data &&
     drilldownQuery.data.statement === target.statement &&
     drilldownQuery.data.lineCode === target.lineCode &&
@@ -170,7 +179,14 @@ export function StatementDrilldownSheet({
       ? drilldownQuery.data
       : undefined;
 
-  const statementCodeLabel = target ? target.statement.toUpperCase() : '';
+  const effectiveRegime = data?.regime ?? target?.regime;
+  const isIntl = effectiveRegime !== undefined && isInternationalRegime(effectiveRegime);
+  const statementCodeLabel = target
+    ? isIntl
+      ? t(`drilldown.intlStatementBadge.${target.statement}`)
+      : target.statement.toUpperCase()
+    : '';
+  const deltaAmountLabel = isIntl ? t('drilldown.deltaAmount', { currency: bookCurrency }) : t('columns.deltaVnd');
   const hasComparison = data !== undefined && data.lineTotal.prior !== null;
 
   const rangeDescription = target
@@ -181,7 +197,7 @@ export function StatementDrilldownSheet({
 
   return (
     <PeekSheet
-      open={open}
+      open={canOpen}
       onClose={onClose}
       peekId={sheetId}
       size="wide"
@@ -190,15 +206,24 @@ export function StatementDrilldownSheet({
       badges={
         target ? (
           <>
-            <Badge variant="brand" className={WRAP_BADGE_CLASS}>
+            <Badge variant="brand" className={WRAP_BADGE_CLASS} data-testid="statement-drilldown-statement-badge">
               {statementCodeLabel}
             </Badge>
             <Badge variant="outline" className={cn(WRAP_BADGE_CLASS, 'font-mono')}>
               {t('drilldown.lineCodeBadge', { code: target.lineCode })}
             </Badge>
-            {data ? (
-              <Badge variant="secondary" className={WRAP_BADGE_CLASS}>
-                {data.regime.toUpperCase()}
+            {effectiveRegime ? (
+              <Badge variant="secondary" className={WRAP_BADGE_CLASS} data-testid="statement-drilldown-regime-badge">
+                {ACCOUNTING_STANDARD_META[effectiveRegime].shortLabel}
+              </Badge>
+            ) : null}
+            {isIntl ? (
+              <Badge
+                variant="outline"
+                className={cn(WRAP_BADGE_CLASS, 'font-mono')}
+                data-testid="statement-drilldown-currency-badge"
+              >
+                {bookCurrency}
               </Badge>
             ) : null}
           </>
@@ -268,7 +293,7 @@ export function StatementDrilldownSheet({
                     </p>
                   </div>
                   <div className="min-w-0 rounded-lg border border-border bg-muted/30 p-3">
-                    <p className="text-xs text-muted-foreground">{t('columns.deltaVnd')}</p>
+                    <p className="text-xs text-muted-foreground">{deltaAmountLabel}</p>
                     <p
                       className={cn(
                         'mt-1 text-sm font-semibold',
@@ -315,7 +340,7 @@ export function StatementDrilldownSheet({
                     t('columns.name'),
                     t('drilldown.summaryCurrent'),
                     ...(hasComparison
-                      ? [t('drilldown.summaryPrior'), t('columns.deltaVnd'), t('columns.deltaPct')]
+                      ? [t('drilldown.summaryPrior'), deltaAmountLabel, t('columns.deltaPct')]
                       : []),
                   ]}
                 >
@@ -345,7 +370,7 @@ export function StatementDrilldownSheet({
                             <MoneyText>{formatMoney(acc.prior ?? '0', locale, bookCurrency)}</MoneyText>
                           </TableCell>
                           <TableCell
-                            data-label={t('columns.deltaVnd')}
+                            data-label={deltaAmountLabel}
                             className={cn(NUM, varianceAmountToneClass(acc.direction ?? 'flat'))}
                           >
                             <MoneyText>{formatDeltaMoney(acc.deltaVnd ?? '0', locale, bookCurrency)}</MoneyText>
@@ -450,7 +475,9 @@ export function StatementDrilldownSheet({
 export interface StatementVarianceCommentaryCardProps {
   period: string;
   legalEntityId?: string | undefined;
-  regime: 'tt133' | 'tt99';
+  regime: AccountingRegime;
+  currency?: string | undefined;
+  orgMatchesSlug?: boolean | undefined;
   b01Balanced: boolean;
   compareB02Period: string | null;
   compareB01AsOf: string | null;
@@ -462,10 +489,28 @@ function buildDeterministicHighlight(
   locale: 'vi' | 'en',
   t: ReturnType<typeof useTranslations<'ledger'>>,
   currency: string = 'VND',
+  isIntl: boolean = false,
 ): string {
-  const statementCode = mover.statement.toUpperCase();
+  const statementCode = isIntl
+    ? t(`drilldown.intlStatementBadge.${mover.statement}`)
+    : mover.statement.toUpperCase();
   const deltaVnd = formatDeltaMoney(mover.deltaVnd, locale, currency);
   const deltaPct = formatDeltaPct(mover.deltaPct, locale);
+  if (isIntl) {
+    if (deltaPct === null) {
+      return t('commentary.deterministicItemIntlNew', {
+        statement: statementCode,
+        label: mover.label,
+        deltaVnd,
+      });
+    }
+    return t('commentary.deterministicItemIntl', {
+      statement: statementCode,
+      label: mover.label,
+      deltaVnd,
+      deltaPct,
+    });
+  }
   if (deltaPct === null) {
     return t('commentary.deterministicItemNew', {
       statement: statementCode,
@@ -494,6 +539,8 @@ export function StatementVarianceCommentaryCard({
   period,
   legalEntityId,
   regime,
+  currency,
+  orgMatchesSlug = true,
   b01Balanced,
   compareB02Period,
   compareB01AsOf,
@@ -501,9 +548,11 @@ export function StatementVarianceCommentaryCard({
 }: StatementVarianceCommentaryCardProps) {
   const t = useTranslations('ledger');
   const f = useFormat();
-  const bookCurrency = useOrgCurrency();
+  const orgCurrency = useOrgCurrency();
+  const bookCurrency = currency ?? orgCurrency;
+  const isIntl = isInternationalRegime(regime);
   const locale: 'vi' | 'en' = useLocale() === 'en' ? 'en' : 'vi';
-  const ai = useAiAvailability('finance');
+  const ai = useAiAvailability('finance', { enabled: orgMatchesSlug });
   const [requestedFingerprint, setRequestedFingerprint] = useState<string | null>(null);
 
   const movers = useMemo(() => (variance?.topMovers.combined ?? []).slice(0, 5), [variance]);
@@ -512,10 +561,18 @@ export function StatementVarianceCommentaryCard({
 
   const basisSummary = useMemo(() => {
     const parts: string[] = [];
-    if (compareB01AsOf) parts.push(t('commentary.basisB01', { date: f.date(compareB01AsOf) }));
-    if (compareB02Period) parts.push(t('commentary.basisB02', { period: compareB02Period }));
+    if (compareB01AsOf) {
+      parts.push(
+        t(isIntl ? 'commentary.basisIntlBs' : 'commentary.basisB01', { date: f.date(compareB01AsOf) }),
+      );
+    }
+    if (compareB02Period) {
+      parts.push(
+        t(isIntl ? 'commentary.basisIntlIs' : 'commentary.basisB02', { period: compareB02Period }),
+      );
+    }
     return parts.length > 0 ? parts.join(' · ') : null;
-  }, [compareB01AsOf, compareB02Period, f, t]);
+  }, [compareB01AsOf, compareB02Period, f, isIntl, t]);
 
   const fingerprint = useMemo(
     () =>
@@ -523,6 +580,7 @@ export function StatementVarianceCommentaryCard({
         legalEntityId,
         period,
         regime,
+        currency: bookCurrency,
         b01Balanced,
         b02Basis,
         compareB02Period,
@@ -530,11 +588,11 @@ export function StatementVarianceCommentaryCard({
         locale,
         variance,
       }),
-    [legalEntityId, period, regime, b01Balanced, b02Basis, compareB02Period, compareB01AsOf, locale, variance],
+    [legalEntityId, period, regime, bookCurrency, b01Balanced, b02Basis, compareB02Period, compareB01AsOf, locale, variance],
   );
 
-  // Stale-scope guard: only queries and displays AI commentary when the active scope fingerprint matches.
-  const optedInForScope = requestedFingerprint === fingerprint;
+  // Stale-scope & fail-closed slug guard: only queries and displays AI commentary when the active scope matches.
+  const optedInForScope = orgMatchesSlug && requestedFingerprint === fingerprint;
 
   const baseOptions = orpc.ledger.statementVarianceCommentary.queryOptions({
     input: {
@@ -562,14 +620,14 @@ export function StatementVarianceCommentaryCard({
     if (!hasMovers) {
       return {
         headline: t('commentary.quietHeadline', { period }),
-        highlights: [t('commentary.quietHint')],
+        highlights: [t(isIntl ? 'commentary.quietHintIntl' : 'commentary.quietHint')],
       };
     }
     return {
       headline: t('commentary.deterministicHeadline', { count: String(movers.length), period }),
-      highlights: movers.map((mover) => buildDeterministicHighlight(mover, locale, t, bookCurrency)),
+      highlights: movers.map((mover) => buildDeterministicHighlight(mover, locale, t, bookCurrency, isIntl)),
     };
-  }, [hasMovers, movers, period, locale, t, bookCurrency]);
+  }, [hasMovers, movers, period, locale, t, bookCurrency, isIntl]);
 
   const headline = activeData?.headline.trim() ? activeData.headline : deterministic.headline;
   const highlights =
@@ -585,6 +643,7 @@ export function StatementVarianceCommentaryCard({
   }, [optedInForScope, commentaryQuery.isFetching, commentaryQuery.isError, activeData, t]);
 
   const canTriggerAi =
+    orgMatchesSlug &&
     ai.status === 'ready' &&
     hasMovers &&
     !aiUsed &&

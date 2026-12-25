@@ -36,15 +36,16 @@ import {
 import { createClient, LudyError, type MeetingLinkTargets } from './api.ts';
 import {
   appendSessionLiveNote,
-  applyLiveNoteQuickTagPrefix,
   cleanQuickNoteText,
   clearSessionLiveNotes,
   detectLiveNoteQuickTagId,
   formatElapsedStamp,
+  formatMomentBookmarkPayload,
   formatSessionLiveNotesForCopy,
   LIVE_NOTE_QUICK_TAGS,
   LIVE_NOTE_TEXT_MAX,
   loadSessionLiveNotes,
+  type LiveNoteQuickTagId,
   type LiveNoteSessionEntry,
 } from './live-notes-session.ts';
 import {
@@ -160,6 +161,7 @@ let redetectStatus = '';
 let redetectStatusTone: 'ok' | 'info' | 'warn' = 'info';
 let redetectOpSeq = 0;
 let consentMethodLoaded = false;
+let consentMethodRemembered = false;
 let summaryTemplateLoaded = false;
 let summaryTemplatePicked = false;
 const popupLang = (): 'vi' | 'en' => (T === ENGLISH ? 'en' : 'vi');
@@ -493,6 +495,7 @@ function resetMeetingFormPreferences(): void {
   titleEditedByUser = false;
   titleAutoFilledFallback = false;
   consentMethodLoaded = false;
+  consentMethodRemembered = false;
   summaryTemplateLoaded = false;
   summaryTemplatePicked = false;
   draft.summaryTemplate = DEFAULT_SUMMARY_TEMPLATE;
@@ -735,11 +738,11 @@ function recordingBanner(
         {
           id: tag.elementId,
           type: 'button',
-          class: 'rec-tag-chip',
+          class: 'rec-tag-chip rec-moment-pill',
           'aria-pressed': 'false',
           disabled: initialDisabled,
         },
-        tag.labels[lang],
+        T.recMomentTags[tag.id],
       ) as HTMLButtonElement;
       return { tag, el: btn };
     });
@@ -769,7 +772,7 @@ function recordingBanner(
       {
         id: 'rec-bookmark',
         type: 'button',
-        class: 'btn-secondary btn-sm btn-block',
+        class: 'btn-outline btn-sm btn-block rec-bookmark-btn',
         disabled: initialDisabled,
       },
       T.recBookmark.replace('{time}', formatElapsedStamp(elapsedSecondsNow())),
@@ -830,11 +833,20 @@ function recordingBanner(
       setStatus(copied ? T.recNotesCopied : T.recNotesCopyFailed, !copied);
     };
 
-    const submitAppend = async (isBookmark: boolean) => {
+    const submitAppend = async (
+      mode: { kind: 'bookmark' } | { kind: 'note' } | { kind: 'moment'; tagId: LiveNoteQuickTagId },
+    ) => {
       if (liveNoteBusy || stopping || pauseBusy) return;
-      const cleanText = isBookmark ? '' : cleanQuickNoteText(noteInput.value);
+      const isBookmark = mode.kind === 'bookmark';
+      const isMoment = mode.kind === 'moment';
+      const cleanText = isBookmark
+        ? ''
+        : isMoment
+          ? formatMomentBookmarkPayload(mode.tagId, lang)
+          : cleanQuickNoteText(noteInput.value);
       if (!isBookmark && !cleanText) return;
-      const elapsedSeconds = isBookmark ? elapsedSecondsNow() : (liveNoteDraftSeconds ?? elapsedSecondsNow());
+      const elapsedSeconds =
+        isBookmark || isMoment ? elapsedSecondsNow() : (liveNoteDraftSeconds ?? elapsedSecondsNow());
       const stamp = formatElapsedStamp(elapsedSeconds);
       const opSeq = ++liveNoteOpSeq;
       liveNoteBusy = true;
@@ -861,13 +873,18 @@ function recordingBanner(
         liveNotesEntries = nextEntries;
         renderLiveNoteList(listEl, liveNotesEntries);
         syncNotesHeader(liveNotesEntries);
-        if (!isBookmark) {
+        if (mode.kind === 'note' || (isMoment && cleanQuickNoteText(noteInput.value) === '')) {
           liveNoteDraftText = '';
           liveNoteDraftSeconds = null;
           noteInput.value = '';
           syncNoteComposerUi();
         }
-        setStatus((isBookmark ? T.recBookmarkSaved : T.recNoteSaved).replace('{time}', stamp), false);
+        const statusMsg = isBookmark
+          ? T.recBookmarkSaved.replace('{time}', stamp)
+          : isMoment
+            ? T.recMomentSaved.replace('{time}', stamp).replace('{tag}', () => T.recMomentTags[mode.tagId])
+            : T.recNoteSaved.replace('{time}', stamp);
+        setStatus(statusMsg, false);
       } catch (error) {
         if (opSeq === liveNoteOpSeq && liveNotesMeetingId === recording.meetingId) {
           setStatus(mapLiveNoteError(error), true);
@@ -878,7 +895,12 @@ function recordingBanner(
           if (noteInput.isConnected) {
             syncControlsDisabled(false);
             syncNoteComposerUi();
-            if (!isBookmark && !noteInput.disabled) noteInput.focus();
+            if (mode.kind === 'note' && !noteInput.disabled) {
+              noteInput.focus();
+            } else if (mode.kind === 'moment') {
+              const targetBtn = tagButtons.find((item) => item.tag.id === mode.tagId)?.el;
+              if (targetBtn && targetBtn.isConnected && !targetBtn.disabled) targetBtn.focus();
+            }
           } else if (liveNotesMeetingId === recording.meetingId) {
             void render().catch(() => undefined);
           }
@@ -889,11 +911,19 @@ function recordingBanner(
     for (const { tag, el } of tagButtons) {
       el.addEventListener('click', () => {
         if (liveNoteBusy || stopping || pauseBusy) return;
+        if (cleanQuickNoteText(noteInput.value) === '') {
+          void submitAppend({ kind: 'moment', tagId: tag.id });
+          return;
+        }
         if (liveNoteDraftSeconds === null) {
           liveNoteDraftSeconds = elapsedSecondsNow();
         }
-        noteInput.value = applyLiveNoteQuickTagPrefix(noteInput.value, tag.id, lang);
-        liveNoteDraftText = noteInput.value;
+        const nextValue = formatMomentBookmarkPayload(tag.id, lang, noteInput.value);
+        noteInput.value = nextValue;
+        liveNoteDraftText = nextValue;
+        if (cleanQuickNoteText(nextValue) === '') {
+          liveNoteDraftSeconds = null;
+        }
         syncNoteComposerUi();
         noteInput.focus();
         const end = noteInput.value.length;
@@ -914,11 +944,11 @@ function recordingBanner(
       if (ev.isComposing || ev.keyCode === 229) return;
       if (ev.key === 'Enter') {
         ev.preventDefault();
-        void submitAppend(false);
+        void submitAppend({ kind: 'note' });
       }
     });
-    saveBtn.addEventListener('click', () => void submitAppend(false));
-    bookmarkBtn.addEventListener('click', () => void submitAppend(true));
+    saveBtn.addEventListener('click', () => void submitAppend({ kind: 'note' }));
+    bookmarkBtn.addEventListener('click', () => void submitAppend({ kind: 'bookmark' }));
     copyNotesBtn.addEventListener('click', () => void copySessionNotes());
 
     syncNoteComposerUi();
@@ -927,18 +957,19 @@ function recordingBanner(
       h(
         'div',
         { class: 'rec-notes', id: 'rec-notes' },
-        bookmarkBtn,
         h(
           'div',
-          { class: 'rec-note-tools' },
-          h(
-            'div',
-            { class: 'rec-tag-chips', role: 'group', 'aria-label': T.recQuickTagGroupLabel },
-            ...tagButtons.map(({ el }) => el),
-          ),
+          { class: 'rec-moment-header' },
+          h('span', { class: 'rec-moment-label' }, T.recQuickTagGroupLabel),
           timestampEl,
         ),
+        h(
+          'div',
+          { class: 'rec-tag-grid', id: 'rec-tag-grid', role: 'group', 'aria-label': T.recQuickTagGroupLabel },
+          ...tagButtons.map(({ el }) => el),
+        ),
         h('div', { class: 'rec-note-row' }, noteInput, saveBtn),
+        bookmarkBtn,
         statusEl,
         notesHeaderEl,
         listEl,
@@ -2320,12 +2351,17 @@ async function meetingsView(
     if (!consentMethodLoaded) {
       if (draft.consentMethod === '') {
         const remembered = await loadLastConsentMethod(area, true);
-        if (draft.consentMethod === '' && remembered !== '') draft.consentMethod = remembered;
+        if (!isCurrent()) return out;
+        if (draft.consentMethod === '' && remembered !== '') {
+          draft.consentMethod = remembered;
+          consentMethodRemembered = true;
+        }
       }
       consentMethodLoaded = true;
     }
     if (!isWrittenConsentMethod(draft.consentMethod)) {
       draft.consentMethod = '';
+      consentMethodRemembered = false;
     }
   }
   if (!summaryTemplateLoaded) {
@@ -2498,6 +2534,15 @@ async function meetingsView(
   // with written methods only after the server refuses with 422 CONSENT_METHOD_NOT_ALLOWED.
   let consentCard: Node | null = null;
   if (strictOrg) {
+    const rememberedHint = h(
+      'span',
+      {
+        class: 'consent-remembered',
+        id: 'consent-remembered',
+        hidden: !(consentMethodRemembered && draft.consentMethod !== ''),
+      },
+      T.consentRemembered,
+    );
     const method = h(
       'select',
       { id: 'method' },
@@ -2506,6 +2551,8 @@ async function meetingsView(
     );
     method.addEventListener('change', () => {
       draft.consentMethod = method.value;
+      consentMethodRemembered = false;
+      rememberedHint.hidden = true;
       syncStartDisabled();
     });
     const agreed = h('input', { type: 'checkbox', id: 'agreed', checked: draft.consentAgreed });
@@ -2536,7 +2583,12 @@ async function meetingsView(
       h('div', { class: 'consent-header' }, h('strong', {}, T.consentTitle), h('span', { class: 'badge badge-warn' }, T.consentRequired)),
       h('p', { class: 'note' }, T.consentNotice),
       noticeDetails,
-      h('div', {}, h('label', { class: 'block', for: 'method' }, T.consentMethod), method),
+      h(
+        'div',
+        {},
+        h('div', { class: 'field-header' }, h('label', { class: 'block', for: 'method' }, T.consentMethod), rememberedHint),
+        method,
+      ),
       h('p', { class: 'note', id: 'strict-note' }, T.strictNote),
       h('div', { class: 'check-row' }, agreed, h('label', { for: 'agreed' }, T.consentConfirm)),
     );
@@ -2693,13 +2745,18 @@ async function meetingsView(
   out.push(
     h(
       'div',
-      { class: 'card' },
-      h('div', {}, h('div', { class: 'field-header' }, h('label', { class: 'block', for: 'title' }, T.meetingTitle), quickTitleBtn), title),
+      { class: 'card start-card' },
+      h(
+        'div',
+        { class: 'start-title-group' },
+        h('div', { class: 'field-header' }, h('label', { class: 'block', for: 'title' }, T.meetingTitle), quickTitleBtn),
+        title,
+      ),
       optionsDetails,
       consentCard,
       h(
         'div',
-        { class: 'stack-xs' },
+        { class: 'start-toggles' },
         h(
           'div',
           { class: 'checks-row' },
@@ -2715,7 +2772,7 @@ async function meetingsView(
       h(
         'button',
         {
-          class: 'btn-outline btn-block btn-sm',
+          class: 'btn-outline btn-block btn-sm start-turn-off',
           id: 'meetings-off',
           disabled: permissionActionBusy,
           'aria-busy': permissionActionBusy ? 'true' : undefined,
@@ -4068,6 +4125,7 @@ async function startRecording(): Promise<void> {
           agendaNote = T.agendaFilled;
         }
         consentMethodLoaded = false;
+        consentMethodRemembered = false;
         if (resolved.consentMethod === 'told_at_start') {
           const stored = await loadLastConsentMethod(area, false).catch(() => '');
           if (stored === 'told_at_start' && opSeq === startOpSeq && (await isSameScope())) {

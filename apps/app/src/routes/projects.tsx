@@ -220,9 +220,44 @@ const LazyProjectProofVyCard = lazy(() =>
     default: m.ProjectProofVyCard,
   })),
 );
+const LazyProjectSiteLogsPanel = lazy(() =>
+  import('../components/projects/project-site-logs-panel.tsx').then((m) => ({
+    default: m.ProjectSiteLogsPanel,
+  })),
+);
+const LazyProjectSiteLogVyCard = lazy(() =>
+  import('../components/projects/project-site-log-vy-card.tsx').then((m) => ({
+    default: m.ProjectSiteLogVyCard,
+  })),
+);
 const LazyProjectSnagsWarrantyPanel = lazy(() =>
   import('../components/projects/project-snags-warranty-panel.tsx').then((m) => ({
     default: m.ProjectSnagsWarrantyPanel,
+  })),
+);
+const LazyProjectPunchHandoverPanel = lazy(() =>
+  import('../components/projects/project-punch-handover-panel.tsx').then((m) => ({
+    default: m.ProjectPunchHandoverPanel,
+  })),
+);
+const LazyProjectSubcontractsPanel = lazy(() =>
+  import('../components/projects/project-subcontracts-panel.tsx').then((m) => ({
+    default: m.ProjectSubcontractsPanel,
+  })),
+);
+const LazyProjectSubcontractsAdvisor = lazy(() =>
+  import('../components/projects/project-subcontracts-advisor.tsx').then((m) => ({
+    default: m.ProjectSubcontractsAdvisor,
+  })),
+);
+const LazyProjectMaterialReceiptsPanel = lazy(() =>
+  import('../components/projects/project-material-receipts-panel.tsx').then((m) => ({
+    default: m.ProjectMaterialReceiptsPanel,
+  })),
+);
+const LazyProjectMaterialReceiptsAdvisor = lazy(() =>
+  import('../components/projects/project-material-receipts-advisor.tsx').then((m) => ({
+    default: m.ProjectMaterialReceiptsAdvisor,
   })),
 );
 const LazyProjectPortalDocReminderVyCard = lazy(() =>
@@ -2056,7 +2091,12 @@ export function ProjectDetailView({
   });
   const timeTasksQuery = useQuery({
     ...orpc.projects.board.queryOptions({ input: { projectId: id } }),
-    enabled: view === 'time' || view === 'portal' || view === 'proofs' || view === 'snags_warranty',
+    enabled:
+      view === 'time' ||
+      view === 'portal' ||
+      view === 'proofs' ||
+      view === 'snags_warranty' ||
+      view === 'punch_handover',
     retry: false,
   });
   const projectTriageBadgeQuery = useQuery(
@@ -2800,6 +2840,13 @@ export function ProjectDetailView({
   });
 
   const handleViewChange = (next: ProjectViewMode, opts?: { animate?: boolean | undefined }) => {
+    if (
+      (next === 'subcontracts' || next === 'material-receipts') &&
+      boardQuery.data &&
+      !boardQuery.data.project.canManage
+    ) {
+      return;
+    }
     const commitViewState = () => {
       userPickedView.current = true;
       setView(next);
@@ -3017,6 +3064,38 @@ export function ProjectDetailView({
 
   useEffect(() => {
     if (!boardQuery.data || boardQuery.isPlaceholderData) return;
+    if (
+      (view === 'subcontracts' || view === 'material-receipts') &&
+      !boardQuery.data.project.canManage
+    ) {
+      const fallback = lastWorkViewRef.current || 'board';
+      setView(fallback);
+      if (
+        typeof window !== 'undefined' &&
+        typeof window.history?.replaceState === 'function' &&
+        window.location?.href
+      ) {
+        try {
+          const url = new URL(window.location.href);
+          if (fallback === 'board') {
+            url.searchParams.delete('view');
+          } else {
+            url.searchParams.set('view', fallback);
+          }
+          window.history.replaceState(
+            window.history.state,
+            '',
+            `${url.pathname}${url.search}${url.hash}`,
+          );
+        } catch {
+          // Ignore invalid synthetic test URLs.
+        }
+      }
+    }
+  }, [boardQuery.data, boardQuery.isPlaceholderData, view]);
+
+  useEffect(() => {
+    if (!boardQuery.data || boardQuery.isPlaceholderData) return;
     const urlTaskId = initialUrlTaskIdRef.current;
     if (!urlTaskId || initialUrlTaskHandledRef.current === urlTaskId) return;
     initialUrlTaskHandledRef.current = urlTaskId;
@@ -3169,6 +3248,12 @@ export function ProjectDetailView({
   const { project, seats, members, tasks, hiddenByEntityCount } = board;
   const currentUserId = me.data?.userId ?? null;
   const currentOrgRole = members.find((m) => m.userId === currentUserId)?.role;
+  const canUseSiteLogAdvisor =
+    project.canManage ||
+    project.canWrite ||
+    currentOrgRole === 'owner' ||
+    currentOrgRole === 'admin' ||
+    currentOrgRole === 'member';
   const canConfigureGithub = (currentOrgRole === 'owner' || currentOrgRole === 'admin') && project.status !== 'archived';
   const githubEnabled = project.githubEnabled === true;
   const otherMemberCount = countOtherProjectMembers(members, currentUserId);
@@ -3259,12 +3344,17 @@ export function ProjectDetailView({
     );
   };
 
+  const effectiveView: ProjectViewMode =
+    (view === 'subcontracts' || view === 'material-receipts') && !project.canManage
+      ? lastWorkView
+      : view;
+
   const isWorkItemsView =
-    view === 'board' ||
-    view === 'list' ||
-    view === 'table' ||
-    view === 'calendar' ||
-    view === 'timeline';
+    effectiveView === 'board' ||
+    effectiveView === 'list' ||
+    effectiveView === 'table' ||
+    effectiveView === 'calendar' ||
+    effectiveView === 'timeline';
   const totalTaskCount = openCount + doneCount;
   const showNotesTab = notesInstalled();
   const canOpenAcceptance =
@@ -3274,25 +3364,33 @@ export function ProjectDetailView({
     signAppEnabled;
 
   const activeSectionLabel =
-    view === 'comms'
+    effectiveView === 'comms'
       ? t('detail.viewComms')
-      : view === 'triage'
+      : effectiveView === 'triage'
         ? t('detail.viewTriage')
-        : view === 'time'
+        : effectiveView === 'time'
           ? t('detail.viewTime')
-          : view === 'analytics'
+          : effectiveView === 'analytics'
             ? t('detail.viewAnalytics')
-            : view === 'portal'
+            : effectiveView === 'portal'
               ? t('detail.viewPortal')
-              : view === 'proofs'
+              : effectiveView === 'proofs'
                 ? t('detail.viewProofs')
-                : view === 'snags_warranty'
-                  ? t('detail.viewSnagsWarranty')
-                  : view === 'notes'
-                    ? t('detail.viewNotes')
-                    : view === 'automations'
-                      ? t('detail.viewAutomations')
-                      : t('detail.workItemsTab');
+                : effectiveView === 'site_logs'
+                  ? t('detail.viewSiteLogs')
+                  : effectiveView === 'snags_warranty'
+                    ? t('detail.viewSnagsWarranty')
+                    : effectiveView === 'punch_handover'
+                      ? t('detail.viewPunchHandover')
+                      : effectiveView === 'subcontracts'
+                      ? t('detail.viewSubcontracts')
+                      : effectiveView === 'material-receipts'
+                        ? t('detail.viewMaterialReceipts')
+                        : effectiveView === 'notes'
+                        ? t('detail.viewNotes')
+                        : effectiveView === 'automations'
+                          ? t('detail.viewAutomations')
+                          : t('detail.workItemsTab');
 
   const filterPositions = seats.map((seat) => ({
     id: seat.id,
@@ -3548,12 +3646,16 @@ export function ProjectDetailView({
   const activeCustomFields = (board.customFields ?? []).filter((f) => f.archivedAt === null);
   const activeRollups = (board.customFieldRollups ?? []).filter((r) => r.count > 0);
   const isMoreTabActive =
-    view === 'triage' ||
-    view === 'analytics' ||
-    view === 'portal' ||
-    view === 'proofs' ||
-    view === 'snags_warranty' ||
-    view === 'automations';
+    effectiveView === 'triage' ||
+    effectiveView === 'analytics' ||
+    effectiveView === 'portal' ||
+    effectiveView === 'proofs' ||
+    effectiveView === 'site_logs' ||
+    effectiveView === 'snags_warranty' ||
+    effectiveView === 'punch_handover' ||
+    (effectiveView === 'subcontracts' && project.canManage) ||
+    (effectiveView === 'material-receipts' && project.canManage) ||
+    effectiveView === 'automations';
   const moreTabBadgeCount =
     projectTriagePendingCount + (automationsTabEnabled ? pendingAutomationProposalsCount : 0);
   const handleExportCsv = () => {
@@ -3785,7 +3887,7 @@ export function ProjectDetailView({
                         : t('detail.moreTabsAria')
                   }
                   data-testid="project-tabs-more-trigger"
-                  data-active-tab={isMoreTabActive ? view : undefined}
+                  data-active-tab={isMoreTabActive ? effectiveView : undefined}
                   className={cn(
                     'relative inline-flex min-h-11 shrink-0 items-center gap-1 rounded-md px-2.5 text-xs font-medium whitespace-nowrap transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-7',
                     isMoreTabActive
@@ -3866,6 +3968,18 @@ export function ProjectDetailView({
                     {view === 'proofs' && <ProjectIcon name="check" className="size-3.5" />}
                   </DropdownMenuItem>
                   <DropdownMenuItem
+                    onClick={() => handleViewChange('site_logs')}
+                    data-testid="view-toggle-site-logs"
+                    aria-current={view === 'site_logs' ? 'page' : undefined}
+                    className={cn(
+                      'justify-between max-md:min-h-11',
+                      view === 'site_logs' && 'bg-primary/10 font-medium text-primary',
+                    )}
+                  >
+                    <span>{t('detail.viewSiteLogs')}</span>
+                    {view === 'site_logs' && <ProjectIcon name="check" className="size-3.5" />}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
                     onClick={() => handleViewChange('snags_warranty')}
                     data-testid="view-toggle-snags-warranty"
                     aria-current={view === 'snags_warranty' ? 'page' : undefined}
@@ -3877,6 +3991,48 @@ export function ProjectDetailView({
                     <span>{t('detail.viewSnagsWarranty')}</span>
                     {view === 'snags_warranty' && <ProjectIcon name="check" className="size-3.5" />}
                   </DropdownMenuItem>
+                  <DropdownMenuItem
+                    onClick={() => handleViewChange('punch_handover')}
+                    data-testid="view-toggle-punch-handover"
+                    aria-current={view === 'punch_handover' ? 'page' : undefined}
+                    className={cn(
+                      'justify-between max-md:min-h-11',
+                      view === 'punch_handover' && 'bg-primary/10 font-medium text-primary',
+                    )}
+                  >
+                    <span>{t('detail.viewPunchHandover')}</span>
+                    {view === 'punch_handover' && <ProjectIcon name="check" className="size-3.5" />}
+                  </DropdownMenuItem>
+                  {project.canManage && (
+                    <DropdownMenuItem
+                      onClick={() => handleViewChange('subcontracts')}
+                      data-testid="view-toggle-subcontracts"
+                      aria-current={effectiveView === 'subcontracts' ? 'page' : undefined}
+                      className={cn(
+                        'justify-between max-md:min-h-11',
+                        effectiveView === 'subcontracts' && 'bg-primary/10 font-medium text-primary',
+                      )}
+                    >
+                      <span>{t('detail.viewSubcontracts')}</span>
+                      {effectiveView === 'subcontracts' && <ProjectIcon name="check" className="size-3.5" />}
+                    </DropdownMenuItem>
+                  )}
+                  {project.canManage && (
+                    <DropdownMenuItem
+                      onClick={() => handleViewChange('material-receipts')}
+                      data-testid="view-toggle-material-receipts"
+                      aria-current={effectiveView === 'material-receipts' ? 'page' : undefined}
+                      className={cn(
+                        'justify-between max-md:min-h-11',
+                        effectiveView === 'material-receipts' && 'bg-primary/10 font-medium text-primary',
+                      )}
+                    >
+                      <span>{t('detail.viewMaterialReceipts')}</span>
+                      {effectiveView === 'material-receipts' && (
+                        <ProjectIcon name="check" className="size-3.5" />
+                      )}
+                    </DropdownMenuItem>
+                  )}
                   {automationsTabEnabled && (
                     <DropdownMenuItem
                       onClick={() => handleViewChange('automations')}
@@ -5003,6 +5159,35 @@ export function ProjectDetailView({
             }
           />
         </Suspense>
+      ) : view === 'site_logs' ? (
+        <Suspense fallback={<ListSkeleton rows={4} />}>
+          <LazyProjectSiteLogsPanel
+            key={project.id}
+            slug={slug}
+            projectId={project.id}
+            projectName={project.name}
+            projectStatus={project.status}
+            canWrite={project.canWrite}
+            canManage={project.canManage}
+            currentUserId={currentUserId}
+            onOpenPortalTab={() => handleViewChange('portal')}
+            advisorSlot={({ projectId: activeProjectId, onReload }) =>
+              canUseSiteLogAdvisor ? (
+                <Suspense fallback={<ListSkeleton rows={2} />}>
+                  <LazyProjectSiteLogVyCard
+                    projectId={activeProjectId}
+                    canUse={canUseSiteLogAdvisor}
+                    canApply={
+                      (project.canManage || project.canWrite) && project.status !== 'archived'
+                    }
+                    isArchived={project.status === 'archived'}
+                    onReload={onReload}
+                  />
+                </Suspense>
+              ) : null
+            }
+          />
+        </Suspense>
       ) : view === 'snags_warranty' ? (
         <Suspense fallback={<ListSkeleton rows={4} />}>
           <LazyProjectSnagsWarrantyPanel
@@ -5029,6 +5214,95 @@ export function ProjectDetailView({
               handleOpenProjectTaskById(taskId, { fallbackNavigate: false });
             }}
             onOpenPortalTab={() => handleViewChange('portal')}
+          />
+        </Suspense>
+      ) : view === 'punch_handover' ? (
+        <Suspense fallback={<ListSkeleton rows={4} />}>
+          <LazyProjectPunchHandoverPanel
+            key={project.id}
+            slug={slug}
+            projectId={project.id}
+            projectName={project.name}
+            projectStatus={project.status}
+            projectVisibility={project.visibility}
+            canWrite={project.canWrite}
+            canManage={project.canManage}
+            currentUserId={currentUserId}
+            tasks={resolveTimeTabTasks({
+              boardFiltered,
+              boardTasks: board.tasks,
+              unfilteredTasks: timeTasksQuery.data?.tasks,
+            })}
+            members={members}
+            signAppEnabled={signAppEnabled}
+            onOpenTask={(taskId) => {
+              handleOpenProjectTaskById(taskId, { fallbackNavigate: false });
+            }}
+            onOpenPortalTab={() => handleViewChange('portal')}
+          />
+        </Suspense>
+      ) : effectiveView === 'subcontracts' && project.canManage ? (
+        <Suspense fallback={<ListSkeleton rows={4} />}>
+          <LazyProjectSubcontractsPanel
+            key={project.id}
+            slug={slug}
+            projectId={project.id}
+            projectName={project.name}
+            projectStatus={project.status}
+            projectCurrency={project.budgetCurrency}
+            canManage={project.canManage}
+            onOpenTimeTab={() => handleViewChange('time')}
+            onOpenSiteLogsTab={() => handleViewChange('site_logs')}
+            advisorSlot={({ projectId: activeProjectId, selectedSubcontract, onReload }) =>
+              project.canManage ? (
+                <Suspense fallback={<ListSkeleton rows={2} />}>
+                  <LazyProjectSubcontractsAdvisor
+                    projectId={activeProjectId}
+                    selectedSubcontract={selectedSubcontract}
+                    canManage={project.canManage}
+                    isArchived={project.status === 'archived'}
+                    onReload={onReload}
+                  />
+                </Suspense>
+              ) : null
+            }
+          />
+        </Suspense>
+      ) : effectiveView === 'material-receipts' && project.canManage ? (
+        <Suspense fallback={<ListSkeleton rows={4} />}>
+          <LazyProjectMaterialReceiptsPanel
+            key={project.id}
+            slug={slug}
+            projectId={project.id}
+            projectName={project.name}
+            projectStatus={project.status}
+            projectCurrency={project.budgetCurrency}
+            canManage={project.canManage}
+            onOpenTimeTab={() => handleViewChange('time')}
+            onOpenSiteLogsTab={() => handleViewChange('site_logs')}
+            advisorSlot={({
+              projectId: activeProjectId,
+              selectedReceiptId,
+              selectedReceiptLabel,
+              selectedReceiptLoading,
+              selectedReceipt,
+              onReload,
+            }) =>
+              project.canManage ? (
+                <Suspense fallback={<ListSkeleton rows={2} />}>
+                  <LazyProjectMaterialReceiptsAdvisor
+                    projectId={activeProjectId}
+                    selectedReceiptId={selectedReceiptId}
+                    selectedReceiptLabel={selectedReceiptLabel}
+                    selectedReceiptLoading={selectedReceiptLoading}
+                    selectedReceipt={selectedReceipt}
+                    canManage={project.canManage}
+                    isArchived={project.status === 'archived'}
+                    onReload={onReload}
+                  />
+                </Suspense>
+              ) : null
+            }
           />
         </Suspense>
       ) : view === 'automations' ? (

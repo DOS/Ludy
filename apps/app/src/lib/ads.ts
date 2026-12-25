@@ -238,10 +238,10 @@ export function booksMonths<T extends { month: string; spend: string }>(months: 
   return months.filter((m) => !isZeroAmount(m.spend)).slice(-ADS_BACKFILL_MONTHS);
 }
 
-// The account the year closing moves every expense and revenue account to (finance.year_closing, #889). It posts on the
-// year's last day and credits an expense account with the whole year's balance against 911, so December's own ledger would
+// The accounts the year closing moves every expense and revenue account to (finance.year_closing, #889): 911 in Vietnam, 8900 on a Global chart. It posts on the
+// year's last day and credits an expense account with the whole year's balance against one of them, so December's own ledger would
 // show December less the year, and the line is left out of what the books hold for the month.
-export const CLOSING_COUNTER_ACCOUNT = '911';
+export const CLOSING_COUNTER_ACCOUNTS: readonly string[] = ['911', '8900'];
 
 interface LedgerLine {
   debit: string;
@@ -255,7 +255,7 @@ interface LedgerLine {
 export function booksExpense(ledger: { lines: readonly LedgerLine[] }): string {
   let net = 0n;
   for (const line of ledger.lines) {
-    if (line.counterAccounts.includes(CLOSING_COUNTER_ACCOUNT)) continue;
+    if (line.counterAccounts.some((code) => CLOSING_COUNTER_ACCOUNTS.includes(code))) continue;
     net += toUnits(line.debit) - toUnits(line.credit);
   }
   return fromUnits(net);

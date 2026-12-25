@@ -1,7 +1,8 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- #12310: a landing page submission without pageUpdatedAt skipped the staleness check and was
 -- stored against the latest page version. The version is now required. Body otherwise unchanged
--- from 20270606180000; CREATE OR REPLACE keeps the owner and grants.
+-- from 20270608020000_ludy_crm_referral_rewards.sql (preserving promo code validation,
+-- restricted_party_id blocking, and referralCode forwarding); CREATE OR REPLACE keeps the owner and grants.
 
 CREATE OR REPLACE FUNCTION ludy_social.landing_page_submit(p_slug text, p_payload jsonb)
 RETURNS uuid LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
@@ -25,6 +26,9 @@ DECLARE
   v_utm_content text;
   v_utm_term text;
   v_referrer_host text;
+  v_referral_code text;
+  v_promo_code text;
+  v_promo_code_id uuid := NULL;
   v_bucket text;
   v_id uuid;
   v_consented_at timestamptz;
@@ -86,8 +90,9 @@ BEGIN
   v_utm_content := NULLIF(pg_catalog.btrim(coalesce(p_payload ->> 'utmContent', '')), '');
   v_utm_term := NULLIF(pg_catalog.btrim(coalesce(p_payload ->> 'utmTerm', '')), '');
   v_referrer_host := NULLIF(pg_catalog.lower(pg_catalog.btrim(coalesce(p_payload ->> 'referrerHost', ''))), '');
+  v_referral_code := NULLIF(pg_catalog.upper(pg_catalog.btrim(coalesce(p_payload ->> 'referralCode', ''))), '');
 
-  -- Keep UTM/referrer attribution strictly non-PII: drop free-text or identifier-like tokens instead of storing them.
+  -- Keep UTM/referrer/referral attribution strictly non-PII and non-enumerating: drop malformed tokens silently.
   IF v_utm_source IS NOT NULL AND (pg_catalog.length(v_utm_source) > 80 OR v_utm_source !~ '^[A-Za-z0-9._:/+-]+$' OR v_utm_source ~ '[0-9]{7,}') THEN
     v_utm_source := NULL;
   END IF;
@@ -105,6 +110,9 @@ BEGIN
   END IF;
   IF v_referrer_host IS NOT NULL AND (pg_catalog.length(v_referrer_host) > 253 OR v_referrer_host !~ '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$') THEN
     v_referrer_host := NULL;
+  END IF;
+  IF v_referral_code IS NOT NULL AND v_referral_code !~ '^[A-Z0-9_-]{4,32}$' THEN
+    v_referral_code := NULL;
   END IF;
 
   v_req_name := coalesce(v_page.form_fields ->> 'name', 'required') = 'required';
@@ -129,6 +137,47 @@ BEGIN
      OR (v_email <> '' AND (v_email ~ '\s' OR v_at_pos <= 1 OR pg_catalog.strpos(pg_catalog.substr(v_email, v_at_pos + 1), '.') <= 1))
      OR (v_phone = '' AND v_email = '') THEN
     RAISE EXCEPTION 'invalid landing page submission' USING ERRCODE = '22023';
+  END IF;
+
+  -- Server-side promo validation when enabled on this page (#12387, #12507): uniform opaque P0002 error on
+  -- any non-existent, cross-org, party-restricted reward voucher, paused, archived, unstarted, expired, or exhausted code.
+  v_promo_code := NULL;
+  IF v_page.allow_promo_code THEN
+    v_promo_code := NULLIF(pg_catalog.upper(pg_catalog.btrim(coalesce(p_payload ->> 'promoCode', ''))), '');
+    IF v_promo_code IS NOT NULL THEN
+      IF v_promo_code !~ '^[A-Z0-9_-]{3,32}$' OR NOT ludy_kernel.org_app_on(v_page.org_id, 'crm') THEN
+        RAISE EXCEPTION 'promo_code_invalid' USING ERRCODE = 'P0002';
+      END IF;
+      SELECT pc.id INTO v_promo_code_id
+      FROM ludy_crm.promo_code pc
+      WHERE pc.org_id = v_page.org_id
+        AND pc.code = v_promo_code
+        AND pc.status = 'active'
+        AND pc.restricted_party_id IS NULL
+        AND (pc.starts_at IS NULL OR pc.starts_at <= pg_catalog.now())
+        AND (pc.expires_at IS NULL OR pc.expires_at > pg_catalog.now())
+        AND (
+          pc.max_total_uses IS NULL
+          OR (
+            pc.redemption_count - (
+              SELECT pg_catalog.count(*)::int
+              FROM ludy_crm.promo_redemption pr
+              JOIN ludy_crm.quote q
+                ON q.org_id = pr.org_id AND q.id = pr.quote_id
+              WHERE pr.org_id = pc.org_id
+                AND pr.promo_code_id = pc.id
+                AND pr.target_kind = 'quote'
+                AND pr.status = 'applied'
+                AND q.status = 'sent'
+                AND q.valid_until < (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
+            )
+          ) < pc.max_total_uses
+        )
+      LIMIT 1;
+      IF NOT FOUND THEN
+        RAISE EXCEPTION 'promo_code_invalid' USING ERRCODE = 'P0002';
+      END IF;
+    END IF;
   END IF;
 
   -- Serialize per landing page so the hourly cap holds under concurrent requests.
@@ -169,11 +218,11 @@ BEGIN
   END IF;
 
   INSERT INTO ludy_social.landing_page_submission (
-    org_id, page_id, email_sequence_id, status, consent_version, email_marketing_consent,
+    org_id, page_id, email_sequence_id, promo_code_id, status, consent_version, email_marketing_consent,
     utm_source, utm_medium, utm_campaign, utm_content, utm_term, referrer_host
   )
   VALUES (
-    v_page.org_id, v_page.id, CASE WHEN v_email_consent THEN v_page.email_sequence_id ELSE NULL END, 'queued', v_stored_consent_version, v_email_consent,
+    v_page.org_id, v_page.id, CASE WHEN v_email_consent THEN v_page.email_sequence_id ELSE NULL END, v_promo_code_id, 'queued', v_stored_consent_version, v_email_consent,
     v_utm_source, v_utm_medium, v_utm_campaign, v_utm_content, v_utm_term, v_referrer_host
   )
   RETURNING id, consented_at INTO v_id, v_consented_at;
@@ -189,6 +238,9 @@ BEGIN
       'stageId', v_page.stage_id,
       'sourceTag', v_page.source_tag,
       'emailSequenceId', v_page.email_sequence_id,
+      'promoCodeId', v_promo_code_id,
+      'promoCode', v_promo_code,
+      'referralCode', v_referral_code,
       'name', NULLIF(v_name, ''),
       'email', NULLIF(v_email, ''),
       'phone', NULLIF(v_phone, ''),

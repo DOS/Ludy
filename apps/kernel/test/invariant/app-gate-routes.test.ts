@@ -232,8 +232,34 @@ const CLASSES: Record<string, { app: string; gate: Gate; why: string }> = {
   '/p/:slug': { app: 'social', gate: 'sql', why: '#12123 (Wave D3: ludy_social.public_page_org + runtime.appEntitled + landing_page_view gate org_app_on + entitlement -> opaque 404)' },
   '/p/:slug/submit': { app: 'social', gate: 'sql', why: '#12123 (Wave D3: ludy_social.public_page_org + runtime.appEntitled + landing_page_submit gate org_app_on + entitlement -> opaque 404)' },
   '/p/:slug/img/:file': { app: 'social', gate: 'sql', why: '#12123 (Wave D3: ludy_social.public_page_org + runtime.appEntitled + landing_page_file gate org_app_on + entitlement -> opaque 404)' },
-  // #12301 (Projects Wave 39B Step 0): pending Slice 1 PR moves this Client Portal daily site log photo route from 'pending' to 'sql'.
-  '/api/projects/portal/site-log/photo': { app: 'projects', gate: 'pending', why: '#12301 (Wave 39B Step 0: ludy_projects.public_page_org + runtime.appEntitled + portal_site_log_photo_meta gate org_app_on + entitlement -> opaque 404)' },
+  // #12328 (Projects Wave 39B Slice 1, graduated from Step 0 #12301): Client Portal daily site log photo route gated in SQL + publicPageAllowed -> opaque 404.
+  '/api/projects/portal/site-log/photo': { app: 'projects', gate: 'sql', why: '#12328 (Wave 39B Slice 1, graduated from Step 0 #12301: ludy_projects.public_page_org + runtime.appEntitled + portal_site_log_photo_meta gate org_app_on + entitlement -> opaque 404)' },
+  // #12307 (Wave E5, graduated from Step 0 #12324): static widget.js is kernel/kernel; the 4 tenant-backed /api/web-chat/* routes gate via publicPageAllowed + SQL definers.
+  '/api/web-chat/widget.js': { app: 'kernel', gate: 'kernel', why: '#12307 (Wave E5: static zero-tenant-data embeddable widget script)' },
+  '/api/web-chat/config': { app: 'social', gate: 'sql', why: '#12307 (Wave E5: ludy_social.public_page_org + runtime.appEntitled + ludy_kernel.web_chat_widget_public_config gate org_app_on + entitlement -> opaque 404)' },
+  '/api/web-chat/sessions': { app: 'social', gate: 'sql', why: '#12307 (Wave E5: ludy_social.public_page_org + runtime.appEntitled + ludy_kernel.web_chat_session_create gate org_app_on + entitlement -> opaque 404)' },
+  '/api/web-chat/messages': { app: 'social', gate: 'sql', why: '#12307 (Wave E5: ludy_social.public_page_org + runtime.appEntitled + ludy_kernel.web_chat_message_enqueue / web_chat_messages_poll gate org_app_on + entitlement -> opaque 404)' },
+  '/api/web-chat/read': { app: 'social', gate: 'sql', why: '#12307 (Wave E5: ludy_social.public_page_org + runtime.appEntitled + ludy_kernel.web_chat_session_mark_read gate org_app_on + entitlement -> opaque 404)' },
+  // #12303 (Wave E1, graduated from Step 0 #12323): public Sales Order tracking and payment routes gated via publicPageAllowed + SQL definers.
+  '/api/order/view': { app: 'crm', gate: 'sql', why: '#12303 (Wave E1: ludy_crm.public_page_org(order_link) + runtime.appEntitled + sales_order_link_view gate org_app_on(crm) + entitlement -> opaque 404)' },
+  '/api/order/logo': { app: 'crm', gate: 'sql', why: '#12303 (Wave E1: ludy_crm.public_page_org(order_link) + runtime.appEntitled + sales_order_link_logo gate org_app_on(crm) + entitlement -> opaque 404)' },
+  // #12389 (Wave F3, graduated from Step 0 #12399): public Unified Customer Self-Service Hub routes gated via publicPageAllowedOrg / publicPageAllowed + SQL definers.
+  '/api/customer-portal/view': { app: 'crm', gate: 'sql', why: '#12389 (Wave F3: ludy_crm.public_page_org(customer_portal_link) + runtime.appEntitled + customer_portal_link_view gate org_app_on(crm) + entitlement -> opaque 404)' },
+  '/api/customer-portal/logo': { app: 'crm', gate: 'sql', why: '#12389 (Wave F3: ludy_crm.public_page_org(customer_portal_link) + runtime.appEntitled + customer_portal_link_logo gate org_app_on(crm) + entitlement -> opaque 404)' },
+  // #12504 (Wave G1, graduated from Step 0 #12533): public landing page mini-catalog checkout and promo preview routes gated via dual-module social+crm org_app_on + entitlement + SQL definers -> opaque 404.
+  '/p/:slug/checkout': { app: 'social+crm', gate: 'sql', why: '#12504 (Wave G1, graduated from Step 0 #12533: publicPageAllowed(social) + landingPageCheckoutAllowed(social+crm) + ludy_social.landing_page_checkout gate org_app_on(social) AND org_app_on(crm) + billing entitlements -> opaque 404)' },
+  '/p/:slug/promo-check': { app: 'social+crm', gate: 'sql', why: '#12504 (Wave G1, graduated from Step 0 #12533: publicPageAllowed(social) + landingPageCheckoutAllowed(social+crm) + ludy_social.landing_page_promo_preview gate org_app_on(social) AND org_app_on(crm) + billing entitlements -> opaque 404)' },
+  // #12508 (Wave G4, graduated from Step 0 #12532): public post-order/post-booking CSAT feedback link and Customer Hub feedback submission routes gated via publicPageAllowed + SQL definers.
+  '/api/feedback/view': { app: 'crm', gate: 'sql', why: '#12508 (Wave G4: ludy_crm.public_page_org(feedback_link) + runtime.appEntitled + feedback_link_view gate org_app_on(crm) + entitlement -> opaque 404)' },
+  '/api/feedback/submit': { app: 'crm', gate: 'sql', why: '#12508 (Wave G4: ludy_crm.public_page_org(feedback_link) + runtime.appEntitled + feedback_link_submit gate org_app_on(crm) + entitlement -> opaque 404)' },
+  '/api/customer-portal/feedback': { app: 'crm', gate: 'sql', why: '#12508 (Wave G4: ludy_crm.public_page_org(customer_portal_link) + runtime.appEntitled + customer_portal_feedback_submit gate org_app_on(crm) + entitlement -> opaque 404)' },
+  // #12631 (Wave H5, graduated from Step 0 #12635): public Sales Order page and Customer Hub self-service return/exchange/warranty claim routes gated via publicPageAllowed + SQL definers.
+  '/api/order/return-claim': { app: 'crm', gate: 'sql', why: '#12631 (Wave H5: ludy_crm.public_page_org(order_link) + runtime.appEntitled + order_return_claim_submit gate org_app_on(crm) + entitlement -> opaque 404)' },
+  '/api/customer-portal/return-claim': { app: 'crm', gate: 'sql', why: '#12631 (Wave H5: ludy_crm.public_page_org(customer_portal_link) + runtime.appEntitled + customer_portal_return_claim_submit gate org_app_on(crm) + entitlement -> opaque 404)' },
+  // #12630 (Wave H4, graduated from Step 0 #12636): public offline-to-online campaign QR redirect route gated via publicPageAllowedOrg + SQL definer.
+  '/q/:code': { app: 'social', gate: 'sql', why: '#12630 (Wave H4: ludy_social.public_page_org(campaign_qr) + runtime.appEntitled + campaign_qr_resolve gate org_app_on(social) and crm entitlement for booking_page targets -> opaque 404)' },
+  // #12629 (Wave H3, Step 0): public digital gift card and prepaid store credit balance view; Step 1 moves to 'sql'.
+  '/api/gift-card/view': { app: 'crm', gate: 'pending', why: '#12629 (Wave H3 Step 0: public gift card and store credit balance view; Step 1 moves to sql via ludy_crm.public_page_org(gift_card_link) + runtime.appEntitled + gift_card_link_view -> opaque 404)' },
 };
 
 // The paths of the two lists of route-coverage.test.ts: a key at the start of a line inside `const PUBLIC` or `const PENDING`. A line at the key indent that

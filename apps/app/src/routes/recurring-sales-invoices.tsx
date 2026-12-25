@@ -13,6 +13,7 @@ import {
   RECURRING_SALES_INVOICE_CADENCES,
   RECURRING_SALES_LINES_MAX,
   isGlobalPack,
+  vietnamToday,
   type BuyerKind,
   type RecurringSalesInvoice,
   type RecurringSalesInvoiceCadence,
@@ -55,6 +56,12 @@ import {
 import { useFormat, useLocaleSetting, useOrgCurrency } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import {
+  buildRecurringSalesInvoicesCsv,
+  downloadRecurringSalesInvoicesCsv,
+  recurringSalesInvoicesCsvFilename,
+} from '../lib/recurring-sales-invoices-csv.ts';
+import {
+  RECURRING_SALES_CADENCE_FILTERS,
   RECURRING_SALES_FILTERS,
   RECURRING_SALES_INTL_TAX_RATES,
   RECURRING_SALES_VAT_RATES,
@@ -72,7 +79,10 @@ import {
   recurringFormFromSchedule,
   recurringRunStatusBadgeVariant,
   recurringStatusBadgeVariant,
+  summarizeFilteredRecurringSchedules,
+  summarizeRecurringCadences,
   validateRecurringScheduleForm,
+  type RecurringSalesCadenceFilter,
   type RecurringSalesFilter,
   type RecurringScheduleFormErrors,
   type RecurringScheduleFormState,
@@ -80,6 +90,7 @@ import {
 } from '../lib/recurring-sales-invoices.ts';
 
 const NUM = 'text-right tabular-nums';
+const EMPTY_SCHEDULES: readonly RecurringSalesInvoice[] = [];
 
 const KNOWN_DRAFT_STATES = new Set(['draft', 'submitting', 'pending', 'issued', 'rejected', 'failed'] as const);
 type KnownDraftState = 'draft' | 'submitting' | 'pending' | 'issued' | 'rejected' | 'failed';
@@ -129,7 +140,7 @@ export function RecurringLineTaxField({
             aria-invalid={invalid}
             aria-describedby={describedBy}
             onChange={(e) => onChange(e.target.value)}
-            className="min-h-11 tabular-nums"
+            className="min-h-11 pointer-coarse:min-h-11 tabular-nums"
             data-testid="recurring-sales-line-tax-rate"
           />
           <datalist id={`${id}-rates`}>
@@ -139,7 +150,7 @@ export function RecurringLineTaxField({
           </datalist>
         </>
       ) : (
-        <NativeSelect id={id} value={value} onChange={(e) => onChange(e.target.value)} className="min-h-11">
+        <NativeSelect id={id} value={value} onChange={(e) => onChange(e.target.value)} className="min-h-11 pointer-coarse:min-h-11">
           {vatRateOptionsFor(value).map((rate) => (
             <NativeSelectOption key={rate} value={rate}>
               {rate === 'KCT'
@@ -174,7 +185,9 @@ export function RecurringSalesInvoicesPage() {
   const canDelete = org.data?.role === 'owner' || org.data?.role === 'admin';
 
   const [statusFilter, setStatusFilter] = useState<RecurringSalesFilter>('all');
+  const [cadenceFilter, setCadenceFilter] = useState<RecurringSalesCadenceFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const [exportAnnouncement, setExportAnnouncement] = useState<string | null>(null);
 
   // Create / Edit PeekSheet state
   const [formOpen, setFormOpen] = useState(false);
@@ -200,6 +213,7 @@ export function RecurringSalesInvoicesPage() {
 
   // Accessible IDs
   const filterGroupId = useId();
+  const cadenceFilterGroupId = useId();
   const searchInputId = useId();
   const formId = useId();
   const nameId = useId();
@@ -386,7 +400,7 @@ export function RecurringSalesInvoicesPage() {
     deleteMutation.reset();
   };
 
-  // Clean state reset whenever the chosen legal entity changes.
+  // Clean state reset whenever the org slug or chosen legal entity changes.
   useEffect(() => {
     setFormOpen(false);
     setFormErrors({});
@@ -395,9 +409,11 @@ export function RecurringSalesInvoicesPage() {
     setFeedbackNotice(null);
     setFeedbackError(null);
     setStatusFilter('all');
+    setCadenceFilter('all');
     setSearchQuery('');
+    setExportAnnouncement(null);
     resetMutationsRef.current();
-  }, [entity.legalEntityId]);
+  }, [slug, entity.legalEntityId]);
 
   useEffect(() => {
     if (feedbackNotice && noticeRef.current) {
@@ -422,17 +438,101 @@ export function RecurringSalesInvoicesPage() {
 
   const seriesList = isGlobalOrg ? [] : (seriesQuery.data ?? []);
   const defaultSeriesId = seriesList.find((s) => s.isDefault)?.id ?? seriesList[0]?.id ?? '';
-  const items = listQuery.data?.items ?? [];
+  const items = listQuery.data?.items ?? EMPTY_SCHEDULES;
   const summary = summaryQuery.data;
 
   const monthlyEstimatedVnd = useMemo(
     () => computeMonthlyEstimatedVnd(items, bookCurrency),
     [items, bookCurrency],
   );
-  const visibleItems = useMemo(
-    () => filterRecurringSchedules(items, statusFilter, searchQuery),
+  const statusAndSearchItems = useMemo(
+    () => filterRecurringSchedules(items, statusFilter, searchQuery, 'all'),
     [items, statusFilter, searchQuery],
   );
+  const cadenceCounts = useMemo(
+    () => summarizeRecurringCadences(statusAndSearchItems),
+    [statusAndSearchItems],
+  );
+  const visibleItems = useMemo(
+    () => filterRecurringSchedules(items, statusFilter, searchQuery, cadenceFilter),
+    [items, statusFilter, searchQuery, cadenceFilter],
+  );
+  const filteredSummary = useMemo(
+    () => summarizeFilteredRecurringSchedules(visibleItems, bookCurrency),
+    [visibleItems, bookCurrency],
+  );
+  const hasActiveFilters =
+    statusFilter !== 'all' || cadenceFilter !== 'all' || searchQuery.trim() !== '';
+
+  const resetFilters = () => {
+    setStatusFilter('all');
+    setCadenceFilter('all');
+    setSearchQuery('');
+    setExportAnnouncement(null);
+  };
+
+  useEffect(() => {
+    setExportAnnouncement(null);
+  }, [statusFilter, cadenceFilter, searchQuery, slug, entity.legalEntityId, items]);
+
+  const handleExportCsv = () => {
+    if (visibleItems.length === 0) return;
+    const csv = buildRecurringSalesInvoicesCsv({
+      items: visibleItems,
+      defaultCurrency: bookCurrency,
+      labels: {
+        headers: {
+          name: t('csv.headers.name'),
+          status: t('csv.headers.status'),
+          cadence: t('csv.headers.cadence'),
+          dayOfMonth: t('csv.headers.dayOfMonth'),
+          startDate: t('csv.headers.startDate'),
+          endDate: t('csv.headers.endDate'),
+          nextRunOn: t('csv.headers.nextRunOn'),
+          lastRunOn: t('csv.headers.lastRunOn'),
+          buyerName: t('csv.headers.buyerName'),
+          buyerTaxId: isGlobalOrg ? t('intl.buyerTaxId') : t('form.buyerTaxCodeLabel'),
+          buyerEmail: t('csv.headers.buyerEmail'),
+          subtotal: t('csv.headers.subtotal'),
+          taxAmount: isGlobalOrg ? t('intl.taxAmount') : t('form.vatAmount'),
+          cycleTotal: t('csv.headers.cycleTotal'),
+          estimatedMrr: t('csv.headers.estimatedMrr'),
+          currency: t('csv.headers.currency'),
+          note: t('csv.headers.note'),
+        },
+        statuses: {
+          active: t('status.active'),
+          paused: t('status.paused'),
+          ended: t('status.ended'),
+        },
+        cadences: {
+          monthly: t('cadence.monthly'),
+          quarterly: t('cadence.quarterly'),
+          yearly: t('cadence.yearly'),
+        },
+        consumerFallback: t('buyer.consumerFallback'),
+      },
+    });
+    const filename = recurringSalesInvoicesCsvFilename({
+      todayIso: vietnamToday(),
+      status: statusFilter,
+      cadence: cadenceFilter,
+      orgSlug: slug,
+    });
+    try {
+      const exported = downloadRecurringSalesInvoicesCsv(filename, csv);
+      if (exported) {
+        setFeedbackError(null);
+        setExportAnnouncement(t('summary.exported', { count: visibleItems.length }));
+      } else {
+        setExportAnnouncement(null);
+        setFeedbackError(t('feedback.exportFailed'));
+      }
+    } catch {
+      setExportAnnouncement(null);
+      setFeedbackError(t('feedback.exportFailed'));
+    }
+  };
   const formCurrency = formState.currency ?? bookCurrency;
   const draftTotals = useMemo(
     () => computeLineDraftTotals(formState.lines, localeSetting, formCurrency),
@@ -487,7 +587,7 @@ export function RecurringSalesInvoicesPage() {
 
   return (
     <PageCanvas>
-      <div ref={topFocusRef} tabIndex={-1} className="outline-none">
+      <div ref={topFocusRef} tabIndex={-1} className="outline-hidden focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring">
         <PageHeader
           title={t('title')}
           subtitle={isGlobalOrg ? t('intl.subtitle') : t('subtitle')}
@@ -496,7 +596,7 @@ export function RecurringSalesInvoicesPage() {
               <Link
                 to="/$slug/sales-invoices"
                 params={{ slug }}
-                className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'min-h-11')}
+                className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring')}
                 data-testid="recurring-sales-open-drafts"
               >
                 {t('actions.openDrafts')}
@@ -505,7 +605,7 @@ export function RecurringSalesInvoicesPage() {
                 <Button
                   type="button"
                   size="sm"
-                  className="min-h-11"
+                  className="min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
                   onClick={openCreateSheet}
                   data-testid="recurring-sales-new"
                 >
@@ -518,7 +618,7 @@ export function RecurringSalesInvoicesPage() {
       </div>
 
       {feedbackNotice && (
-        <div ref={noticeRef} tabIndex={-1} className="accounting-panel-reveal mb-4 outline-none" role="status" aria-live="polite" data-testid="recurring-sales-notice">
+        <div ref={noticeRef} tabIndex={-1} className="accounting-panel-reveal mb-4 outline-hidden focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring" role="status" aria-live="polite" data-testid="recurring-sales-notice">
           <Notice>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span>{feedbackNotice.text}</span>
@@ -526,7 +626,7 @@ export function RecurringSalesInvoicesPage() {
                 <Link
                   to="/$slug/sales-invoices"
                   params={{ slug }}
-                  className="inline-flex min-h-11 items-center rounded-sm text-link underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  className="inline-flex min-h-11 pointer-coarse:min-h-11 items-center rounded-sm text-link underline underline-offset-2 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
                   data-testid="recurring-sales-notice-drafts-link"
                 >
                   {t('actions.viewGeneratedDraft')}
@@ -538,7 +638,7 @@ export function RecurringSalesInvoicesPage() {
       )}
 
       {feedbackError && (
-        <div ref={errorRef} tabIndex={-1} className="accounting-panel-reveal mb-4 outline-none" role="alert" data-testid="recurring-sales-error">
+        <div ref={errorRef} tabIndex={-1} className="accounting-panel-reveal mb-4 outline-hidden focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring" role="alert" data-testid="recurring-sales-error">
           <ErrorText>{feedbackError}</ErrorText>
         </div>
       )}
@@ -550,23 +650,28 @@ export function RecurringSalesInvoicesPage() {
           isFetching={listQuery.isFetching}
         />
       ) : listQuery.isPending || summaryQuery.isPending ? (
-        // The KPI strip, the filter card (the search wraps under the buttons on a phone) and the table, near the heights they load into.
-        <div data-testid="recurring-sales-skeleton">
-          <StatStrip columns={4} className="mb-6">
-            {[0, 1, 2, 3].map((i) => (
-              <CardSkeleton key={i} className="min-h-[110px]" />
-            ))}
-          </StatStrip>
-          <Skeleton className="mb-4 h-[124px] w-full rounded-xl sm:h-[76px]" />
-          <TableSkeleton columns={5} rows={5} rowClassName="min-h-15 py-2" />
-        </div>
+        // The KPI strip, the 3-row filter/summary card and the table, near the heights they load into.
+        <>
+          <p className="sr-only" role="status" aria-live="polite" data-testid="recurring-sales-live-status" />
+          <div className="accounting-shimmer" data-testid="recurring-sales-skeleton">
+            <StatStrip columns={4} className="mb-6">
+              {[0, 1, 2, 3].map((i) => (
+                <CardSkeleton key={i} className="min-h-[110px]" />
+              ))}
+            </StatStrip>
+            <Skeleton className="mb-4 h-[260px] w-full rounded-xl sm:h-[168px]" />
+            <TableSkeleton columns={5} rows={5} rowClassName="min-h-15 py-2" />
+          </div>
+        </>
       ) : (
         <>
-          <p className="sr-only" role="status" aria-live="polite" data-testid="recurring-sales-live-status">
-            {`${t(`filters.${statusFilter}`)}: ${String(visibleItems.length)}`}
-          </p>
+          {items.length === 0 && (
+            <p className="sr-only" role="status" aria-live="polite" data-testid="recurring-sales-live-status">
+              {t('summary.showing', { shown: '0', total: '0' })}
+            </p>
+          )}
           {/* Top 4 StatStrip KPIs (responsive 360px typography & min-w-0 per Audit R8) */}
-          <StatStrip columns={4} className="mb-6" data-testid="recurring-sales-kpis">
+          <StatStrip columns={4} className="accounting-entry-reveal mb-6" data-testid="recurring-sales-kpis">
             <StatCard
               label={t('kpi.activeSchedules')}
               value={
@@ -664,14 +769,14 @@ export function RecurringSalesInvoicesPage() {
                     <Link
                       to="/$slug/sales-invoices"
                       params={{ slug }}
-                      className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'min-h-11')}
+                      className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring')}
                       data-testid="recurring-sales-brief-drafts-link"
                     >
                       {t('brief.reviewDraftsLink', { count: String(summary.unissuedDraftCount) })}
                     </Link>
                   )}
                   {summary.failedRunCount > 0 && (
-                    <Badge variant="destructive" data-testid="recurring-sales-brief-failed-badge">
+                    <Badge variant="destructive" className="accounting-status-badge" data-testid="recurring-sales-brief-failed-badge">
                       {t('brief.failedRunsBadge', { count: String(summary.failedRunCount) })}
                     </Badge>
                   )}
@@ -680,41 +785,181 @@ export function RecurringSalesInvoicesPage() {
             </ProposalSurface>
           )}
 
-          {/* Filter Strip & Search */}
+          {/* Filter Strip, Cadence Pills, CSV Export & Filtered MRR Summary */}
           <Card className="mb-4 p-3 sm:p-4" data-testid="recurring-sales-filters">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div role="group" aria-labelledby={filterGroupId} className="flex flex-wrap items-center gap-1.5">
-                <span id={filterGroupId} className="sr-only">
-                  {t('filters.groupLabel')}
-                </span>
-                {RECURRING_SALES_FILTERS.map((key) => (
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div role="group" aria-labelledby={filterGroupId} className="flex flex-wrap items-center gap-1.5">
+                  <span id={filterGroupId} className="sr-only">
+                    {t('filters.groupLabel')}
+                  </span>
+                  {RECURRING_SALES_FILTERS.map((key) => (
+                    <Button
+                      key={key}
+                      type="button"
+                      size="sm"
+                      variant={statusFilter === key ? 'default' : 'outline'}
+                      aria-pressed={statusFilter === key}
+                      className="min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
+                      onClick={() => setStatusFilter(key)}
+                      data-testid={`recurring-sales-filter-${key}`}
+                    >
+                      {t(`filters.${key}`)}
+                    </Button>
+                  ))}
+                </div>
+                <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+                  <div className="min-w-0 flex-1 sm:w-64 sm:flex-none">
+                    <Label htmlFor={searchInputId} className="sr-only">
+                      {t('filters.searchLabel')}
+                    </Label>
+                    <Input
+                      id={searchInputId}
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder={isGlobalOrg ? t('intl.searchPlaceholder') : t('filters.searchPlaceholder')}
+                      className="min-h-11 pointer-coarse:min-h-11"
+                      data-testid="recurring-sales-search"
+                    />
+                  </div>
                   <Button
-                    key={key}
                     type="button"
+                    variant="outline"
                     size="sm"
-                    variant={statusFilter === key ? 'default' : 'outline'}
-                    aria-pressed={statusFilter === key}
-                    className="min-h-11"
-                    onClick={() => setStatusFilter(key)}
-                    data-testid={`recurring-sales-filter-${key}`}
+                    className="min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
+                    disabled={visibleItems.length === 0}
+                    aria-label={t('csv.exportAria', { count: visibleItems.length })}
+                    onClick={handleExportCsv}
+                    data-testid="recurring-sales-export-csv"
                   >
-                    {t(`filters.${key}`)}
+                    {t('csv.export')}
                   </Button>
-                ))}
+                </div>
               </div>
-              <div className="w-full sm:w-64">
-                <Label htmlFor={searchInputId} className="sr-only">
-                  {t('filters.searchLabel')}
-                </Label>
-                <Input
-                  id={searchInputId}
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder={isGlobalOrg ? t('intl.searchPlaceholder') : t('filters.searchPlaceholder')}
-                  className="min-h-11"
-                  data-testid="recurring-sales-search"
-                />
+
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/70 pt-3">
+                <div
+                  role="group"
+                  aria-labelledby={cadenceFilterGroupId}
+                  className="flex flex-wrap items-center gap-1.5"
+                  data-testid="recurring-sales-cadence-filters"
+                >
+                  <span id={cadenceFilterGroupId} className="sr-only">
+                    {t('filters.cadenceGroupLabel')}
+                  </span>
+                  {RECURRING_SALES_CADENCE_FILTERS.map((key) => {
+                    const active = cadenceFilter === key;
+                    const label =
+                      key === 'all'
+                        ? t('filters.cadenceAll', { count: String(cadenceCounts.all) })
+                        : key === 'monthly'
+                          ? t('filters.cadenceMonthly', { count: String(cadenceCounts.monthly) })
+                          : key === 'quarterly'
+                            ? t('filters.cadenceQuarterly', { count: String(cadenceCounts.quarterly) })
+                            : t('filters.cadenceYearly', { count: String(cadenceCounts.yearly) });
+                    return (
+                      <Button
+                        key={key}
+                        type="button"
+                        size="sm"
+                        variant={active ? 'default' : 'outline'}
+                        aria-pressed={active}
+                        className="min-h-11 pointer-coarse:min-h-11 tabular-nums focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
+                        onClick={() => setCadenceFilter(key)}
+                        data-testid={`recurring-sales-cadence-filter-${key}`}
+                      >
+                        {label}
+                      </Button>
+                    );
+                  })}
+                </div>
+                {hasActiveFilters && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
+                    onClick={resetFilters}
+                    data-testid="recurring-sales-clear-filters"
+                  >
+                    {t('filters.clear')}
+                  </Button>
+                )}
               </div>
+
+              {items.length > 0 && (
+                <div
+                  data-testid="recurring-sales-summary-strip"
+                  className="accounting-panel-reveal flex flex-wrap items-center justify-between gap-x-6 gap-y-2 border-t border-border/70 pt-3 text-xs"
+                >
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                    <p
+                      role="status"
+                      aria-live="polite"
+                      data-testid="recurring-sales-live-status"
+                      className="text-muted-foreground tabular-nums"
+                    >
+                      {t('summary.showing', {
+                        shown: String(visibleItems.length),
+                        total: String(items.length),
+                      })}
+                      {exportAnnouncement ? ` · ${exportAnnouncement}` : ''}
+                    </p>
+                    {filteredSummary.byCurrency.length > 1 && (
+                      <span
+                        data-testid="recurring-sales-summary-mixed-currencies"
+                        className="text-subtle-foreground"
+                      >
+                        {t('summary.mixedCurrencies')}
+                      </span>
+                    )}
+                  </div>
+                  <dl className="flex flex-wrap items-center gap-x-5 gap-y-1">
+                    <div className="flex flex-wrap items-baseline gap-1.5">
+                      <dt className="text-subtle-foreground">{t('summary.cycleTotal')}:</dt>
+                      <dd
+                        data-testid="recurring-sales-summary-cycle-total"
+                        className="font-medium text-foreground tabular-nums"
+                      >
+                        {filteredSummary.byCurrency.length === 0 ? (
+                          <MoneyText>{f.money('0')}</MoneyText>
+                        ) : (
+                          filteredSummary.byCurrency.map((group, idx) => (
+                            <span
+                              key={group.currency}
+                              data-testid={`recurring-sales-summary-cycle-${group.currency}`}
+                            >
+                              {idx > 0 ? ' · ' : ''}
+                              <MoneyText>{f.money(group.cycleTotal, group.currency)}</MoneyText>
+                            </span>
+                          ))
+                        )}
+                      </dd>
+                    </div>
+                    <div className="flex flex-wrap items-baseline gap-1.5">
+                      <dt className="text-subtle-foreground">{t('summary.estimatedMrr')}:</dt>
+                      <dd
+                        data-testid="recurring-sales-summary-mrr"
+                        className="font-semibold text-foreground tabular-nums"
+                      >
+                        {filteredSummary.byCurrency.length === 0 ? (
+                          <MoneyText>{f.money('0')}</MoneyText>
+                        ) : (
+                          filteredSummary.byCurrency.map((group, idx) => (
+                            <span
+                              key={group.currency}
+                              data-testid={`recurring-sales-summary-mrr-${group.currency}`}
+                            >
+                              {idx > 0 ? ' · ' : ''}
+                              <MoneyText>{f.money(group.estimatedMrr, group.currency)}</MoneyText>
+                            </span>
+                          ))
+                        )}
+                      </dd>
+                    </div>
+                  </dl>
+                </div>
+              )}
             </div>
           </Card>
 
@@ -727,7 +972,7 @@ export function RecurringSalesInvoicesPage() {
                 canWrite ? (
                   <Button
                     type="button"
-                    className="min-h-11"
+                    className="min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
                     onClick={openCreateSheet}
                     data-testid="recurring-sales-empty-new"
                   >
@@ -745,11 +990,9 @@ export function RecurringSalesInvoicesPage() {
                 <Button
                   type="button"
                   variant="outline"
-                  className="min-h-11"
-                  onClick={() => {
-                    setStatusFilter('all');
-                    setSearchQuery('');
-                  }}
+                  className="min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
+                  onClick={resetFilters}
+                  data-testid="recurring-sales-empty-clear-filters"
                 >
                   {t('filters.clear')}
                 </Button>
@@ -795,7 +1038,7 @@ export function RecurringSalesInvoicesPage() {
                       </div>
                     </TableCell>
                     <TableCell data-label={t('table.amount')} className={NUM}>
-                      <MoneyText>{f.money(schedule.total)}</MoneyText>
+                      <MoneyText>{f.money(schedule.total, schedule.currency?.trim() || undefined)}</MoneyText>
                     </TableCell>
                     <TableCell data-label={t('table.status')}>
                       <Badge variant={recurringStatusBadgeVariant(schedule.status)} className="accounting-status-badge">
@@ -808,7 +1051,7 @@ export function RecurringSalesInvoicesPage() {
                           type="button"
                           variant="outline"
                           size="sm"
-                          className="min-h-11"
+                          className="min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
                           aria-label={t('actions.scopedLabel', { action: t('actions.history'), target: schedule.name })}
                           onClick={() => setHistoryScheduleId(schedule.id)}
                           data-testid={`recurring-sales-history-${schedule.id}`}
@@ -820,7 +1063,7 @@ export function RecurringSalesInvoicesPage() {
                             type="button"
                             variant="outline"
                             size="sm"
-                            className="min-h-11"
+                            className="min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
                             disabled={isBusy}
                             loading={runNowMutation.isPending && busyScheduleId === schedule.id}
                             aria-label={t('actions.scopedLabel', { action: t('actions.runNow'), target: schedule.name })}
@@ -835,7 +1078,7 @@ export function RecurringSalesInvoicesPage() {
                             type="button"
                             variant="ghost"
                             size="sm"
-                            className="min-h-11"
+                            className="min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
                             disabled={isBusy}
                             loading={statusMutation.isPending && busyScheduleId === schedule.id}
                             aria-label={t('actions.scopedLabel', {
@@ -858,7 +1101,7 @@ export function RecurringSalesInvoicesPage() {
                             type="button"
                             variant="ghost"
                             size="sm"
-                            className="min-h-11"
+                            className="min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
                             disabled={isBusy}
                             aria-label={t('actions.scopedLabel', { action: t('actions.edit'), target: schedule.name })}
                             onClick={() => openEditSheet(schedule)}
@@ -872,7 +1115,7 @@ export function RecurringSalesInvoicesPage() {
                             type="button"
                             variant="ghost"
                             size="sm"
-                            className="min-h-11 text-destructive hover:text-destructive"
+                            className="min-h-11 pointer-coarse:min-h-11 text-destructive hover:text-destructive focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
                             disabled={isBusy}
                             aria-label={t('actions.scopedLabel', { action: t('actions.delete'), target: schedule.name })}
                             onClick={() => setDeleteTarget(schedule)}
@@ -906,7 +1149,7 @@ export function RecurringSalesInvoicesPage() {
             <Button
               type="button"
               variant="outline"
-              className="min-h-11"
+              className="min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
               onClick={() => setFormOpen(false)}
               disabled={saveMutation.isPending}
             >
@@ -915,7 +1158,7 @@ export function RecurringSalesInvoicesPage() {
             <Button
               type="submit"
               form={formId}
-              className="min-h-11"
+              className="min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
               loading={saveMutation.isPending}
               data-testid="recurring-sales-form-submit"
             >
@@ -929,7 +1172,7 @@ export function RecurringSalesInvoicesPage() {
             <div
               ref={formErrorRef}
               tabIndex={-1}
-              className="accounting-panel-reveal outline-none"
+              className="accounting-panel-reveal outline-hidden focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
               role="alert"
               data-testid="recurring-sales-form-error"
             >
@@ -948,7 +1191,7 @@ export function RecurringSalesInvoicesPage() {
                 placeholder={t('form.namePlaceholder')}
                 aria-invalid={Boolean(formErrors.name)}
                 aria-describedby={formErrors.name ? fieldErrorId(nameErrId) : undefined}
-                className="min-h-11"
+                className="min-h-11 pointer-coarse:min-h-11"
                 data-testid="recurring-sales-input-name"
               />
               {formErrors.name && (
@@ -968,7 +1211,7 @@ export function RecurringSalesInvoicesPage() {
                       cadence: e.target.value as RecurringSalesInvoiceCadence,
                     }))
                   }
-                  className="min-h-11"
+                  className="min-h-11 pointer-coarse:min-h-11"
                   data-testid="recurring-sales-input-cadence"
                 >
                   {RECURRING_SALES_INVOICE_CADENCES.map((c) => (
@@ -989,7 +1232,7 @@ export function RecurringSalesInvoicesPage() {
                   onChange={(e) => setFormState((prev) => ({ ...prev, dayOfMonth: e.target.value }))}
                   aria-invalid={Boolean(formErrors.dayOfMonth)}
                   aria-describedby={formErrors.dayOfMonth ? fieldErrorId(dayOfMonthErrId) : undefined}
-                  className="min-h-11 tabular-nums"
+                  className="min-h-11 pointer-coarse:min-h-11 tabular-nums"
                   data-testid="recurring-sales-input-day"
                 />
                 {formErrors.dayOfMonth && (
@@ -1007,7 +1250,7 @@ export function RecurringSalesInvoicesPage() {
                   onChange={(val) => setFormState((prev) => ({ ...prev, startDate: val }))}
                   aria-invalid={Boolean(formErrors.startDate)}
                   aria-describedby={formErrors.startDate ? fieldErrorId(startDateErrId) : undefined}
-                  inputClassName="min-h-11"
+                  inputClassName="min-h-11 pointer-coarse:min-h-11"
                   data-testid="recurring-sales-input-start-date"
                 />
                 {formErrors.startDate && (
@@ -1022,7 +1265,7 @@ export function RecurringSalesInvoicesPage() {
                   onChange={(val) => setFormState((prev) => ({ ...prev, endDate: val }))}
                   aria-invalid={Boolean(formErrors.endDate)}
                   aria-describedby={formErrors.endDate ? fieldErrorId(endDateErrId) : undefined}
-                  inputClassName="min-h-11"
+                  inputClassName="min-h-11 pointer-coarse:min-h-11"
                   data-testid="recurring-sales-input-end-date"
                 />
                 {formErrors.endDate && (
@@ -1038,7 +1281,7 @@ export function RecurringSalesInvoicesPage() {
                   id={seriesId}
                   value={formState.seriesId}
                   onChange={(e) => setFormState((prev) => ({ ...prev, seriesId: e.target.value }))}
-                  className="min-h-11"
+                  className="min-h-11 pointer-coarse:min-h-11"
                   data-testid="recurring-sales-input-series"
                 >
                   <NativeSelectOption value="">{t('form.seriesDefaultOption')}</NativeSelectOption>
@@ -1077,7 +1320,7 @@ export function RecurringSalesInvoicesPage() {
                       buyerEmail: picked.email ?? '',
                     }));
                   }}
-                  className="min-h-11"
+                  className="min-h-11 pointer-coarse:min-h-11"
                   data-testid="recurring-sales-pick-customer"
                 >
                   <NativeSelectOption value="">{t('form.pickCustomerPlaceholder')}</NativeSelectOption>
@@ -1102,7 +1345,7 @@ export function RecurringSalesInvoicesPage() {
                     buyerKind: e.target.value as BuyerKind,
                   }))
                 }
-                className="min-h-11"
+                className="min-h-11 pointer-coarse:min-h-11"
                 data-testid="recurring-sales-input-buyer-kind"
               >
                 {BUYER_KINDS.map((kind) => (
@@ -1124,7 +1367,7 @@ export function RecurringSalesInvoicesPage() {
                       onChange={(e) => setFormState((prev) => ({ ...prev, buyerName: e.target.value }))}
                       aria-invalid={Boolean(formErrors.buyerName)}
                       aria-describedby={formErrors.buyerName ? fieldErrorId(buyerNameErrId) : undefined}
-                      className="min-h-11"
+                      className="min-h-11 pointer-coarse:min-h-11"
                       data-testid="recurring-sales-input-buyer-name"
                     />
                     {formErrors.buyerName && (
@@ -1137,7 +1380,7 @@ export function RecurringSalesInvoicesPage() {
                       id={buyerTaxCodeId}
                       value={formState.buyerTaxCode}
                       onChange={(e) => setFormState((prev) => ({ ...prev, buyerTaxCode: e.target.value }))}
-                      className="min-h-11 tabular-nums"
+                      className="min-h-11 pointer-coarse:min-h-11 tabular-nums"
                       data-testid="recurring-sales-input-buyer-taxcode"
                     />
                   </div>
@@ -1149,7 +1392,7 @@ export function RecurringSalesInvoicesPage() {
                       id={buyerAddressId}
                       value={formState.buyerAddress}
                       onChange={(e) => setFormState((prev) => ({ ...prev, buyerAddress: e.target.value }))}
-                      className="min-h-11"
+                      className="min-h-11 pointer-coarse:min-h-11"
                     />
                   </div>
                   <div className="space-y-1.5">
@@ -1161,7 +1404,7 @@ export function RecurringSalesInvoicesPage() {
                       onChange={(e) => setFormState((prev) => ({ ...prev, buyerEmail: e.target.value }))}
                       aria-invalid={Boolean(formErrors.buyerEmail)}
                       aria-describedby={formErrors.buyerEmail ? fieldErrorId(buyerEmailErrId) : undefined}
-                      className="min-h-11"
+                      className="min-h-11 pointer-coarse:min-h-11"
                     />
                     {formErrors.buyerEmail && (
                       <FieldError id={buyerEmailErrId}>{t('form.errors.buyerEmailTooShort')}</FieldError>
@@ -1181,7 +1424,7 @@ export function RecurringSalesInvoicesPage() {
                   type="button"
                   variant="outline"
                   size="sm"
-                  className="min-h-11"
+                  className="min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
                   onClick={() =>
                     setFormState((prev) => ({ ...prev, lines: [...prev.lines, blankRecurringLine(isGlobalOrg)] }))
                   }
@@ -1218,7 +1461,7 @@ export function RecurringSalesInvoicesPage() {
                           type="button"
                           variant="ghost"
                           size="sm"
-                          className="min-h-11 text-destructive hover:text-destructive"
+                          className="min-h-11 pointer-coarse:min-h-11 text-destructive hover:text-destructive focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
                           aria-label={t('form.removeLineAria', { index: String(index + 1) })}
                           onClick={() =>
                             setFormState((prev) => ({
@@ -1241,7 +1484,7 @@ export function RecurringSalesInvoicesPage() {
                         placeholder={t('form.lineDescriptionPlaceholder')}
                         aria-invalid={Boolean(formErrors.lines && line.description.trim() === '')}
                         aria-describedby={formErrors.lines ? fieldErrorId(linesErrId) : undefined}
-                        className="min-h-11"
+                        className="min-h-11 pointer-coarse:min-h-11"
                       />
                     </div>
                     <div className="grid gap-2.5 sm:grid-cols-4">
@@ -1252,7 +1495,7 @@ export function RecurringSalesInvoicesPage() {
                           value={line.unit}
                           onChange={(e) => updateLine(index, { unit: e.target.value })}
                           placeholder={t('form.lineUnitPlaceholder')}
-                          className="min-h-11"
+                          className="min-h-11 pointer-coarse:min-h-11"
                         />
                       </div>
                       <div className="space-y-1.5">
@@ -1265,7 +1508,7 @@ export function RecurringSalesInvoicesPage() {
                             formErrors.lines && isRecurringLineQuantityInvalid(line.quantity, localeSetting),
                           )}
                           aria-describedby={formErrors.lines ? fieldErrorId(linesErrId) : undefined}
-                          className="min-h-11 tabular-nums"
+                          className="min-h-11 pointer-coarse:min-h-11 tabular-nums"
                         />
                       </div>
                       <div className="space-y-1.5">
@@ -1278,7 +1521,7 @@ export function RecurringSalesInvoicesPage() {
                             formErrors.lines && isRecurringLineUnitPriceInvalid(line.unitPrice, localeSetting),
                           )}
                           aria-describedby={formErrors.lines ? fieldErrorId(linesErrId) : undefined}
-                          className="min-h-11 tabular-nums"
+                          className="min-h-11 pointer-coarse:min-h-11 tabular-nums"
                         />
                       </div>
                       <RecurringLineTaxField
@@ -1343,7 +1586,7 @@ export function RecurringSalesInvoicesPage() {
             <Button
               type="button"
               variant="outline"
-              className="min-h-11"
+              className="min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
               onClick={() => setHistoryScheduleId(null)}
             >
               {t('actions.close')}
@@ -1351,7 +1594,7 @@ export function RecurringSalesInvoicesPage() {
             {canWrite && detailQuery.data && detailQuery.data.status !== 'ended' && (
               <Button
                 type="button"
-                className="min-h-11"
+                className="min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
                 loading={runNowMutation.isPending && busyScheduleId === detailQuery.data.id}
                 onClick={() => {
                   if (detailQuery.data) runNowMutation.mutate(detailQuery.data);
@@ -1371,7 +1614,9 @@ export function RecurringSalesInvoicesPage() {
             isFetching={detailQuery.isFetching}
           />
         ) : detailQuery.isPending || !detailQuery.data ? (
-          <RowsSkeleton rows={3} className="mt-0" />
+          <div className="accounting-shimmer">
+            <RowsSkeleton rows={3} className="mt-0" />
+          </div>
         ) : detailQuery.data.runs.length === 0 ? (
           <Empty title={t('history.emptyTitle')} hint={t('history.emptyHint')} compact />
         ) : (
@@ -1391,7 +1636,7 @@ export function RecurringSalesInvoicesPage() {
                       {t(`history.runStatus.${run.status}`)}
                     </Badge>
                     {run.einvoiceDraftState && (
-                      <Badge variant="secondary">
+                      <Badge variant="secondary" className="accounting-status-badge">
                         {t('history.draftState', {
                           state: isKnownDraftState(run.einvoiceDraftState)
                             ? isGlobalOrg && run.einvoiceDraftState === 'pending'
@@ -1416,7 +1661,7 @@ export function RecurringSalesInvoicesPage() {
                     <Link
                       to="/$slug/sales-invoices"
                       params={{ slug }}
-                      className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'min-h-11')}
+                      className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring')}
                       data-testid={`recurring-sales-run-draft-link-${run.id}`}
                     >
                       {t('actions.viewGeneratedDraft')}

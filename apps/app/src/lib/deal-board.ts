@@ -6,9 +6,9 @@ import type { DealColumnCalcMode } from './deal-display-prefs.ts';
 import { EMPTY_DEAL_FILTER, type DealFilterState } from './deal-filter.ts';
 import { parseMoneyInput } from './money-input.ts';
 
-// The four ways to look at deals (#3647, #10328, #11029). `?tab=` keeps the active view through a reload, Home links to `?tab=next`, and `?tab=analytics` (legacy `?tab=reports`) opens the dedicated Deals Analytics & Forecast tab.
+// The five ways to look at deals (#3647, #10328, #11029, #12304). `?tab=` keeps the active view through a reload, Home links to `?tab=next`, `?tab=renewals` opens recurring retainers, and `?tab=analytics` (legacy `?tab=reports`) opens the dedicated Deals Analytics & Forecast tab.
 // It is read and written on the address directly: `tab` is a param of other screens too, with other values, which the router's typed search cannot hold at once.
-export const DEAL_VIEWS = ['board', 'list', 'next', 'analytics'] as const;
+export const DEAL_VIEWS = ['board', 'list', 'next', 'renewals', 'promos', 'referrals', 'packs', 'pricing', 'analytics'] as const;
 export type DealView = (typeof DEAL_VIEWS)[number];
 export type DealOverviewView = Exclude<DealView, 'analytics'>;
 export type DealTopTab = 'overview' | 'analytics';

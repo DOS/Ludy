@@ -12,6 +12,7 @@ import {
   classifyHrActionError,
   formatDecimalString,
   hrFailureMessageKey,
+  vietnamTodayDate,
   type HrActionFailureReason,
 } from './model.ts';
 
@@ -69,6 +70,18 @@ export function canOpenHrOpsSubTab(role: OrgRole): boolean {
 
 export function hrOpsActionFeedScopeKey(serverUrl: string, orgSlug: string) {
   return ['hr', 'ops-action-feed', serverUrl, orgSlug] as const;
+}
+
+export function hrOpsTodayWatchesScopeKey(serverUrl: string, orgSlug: string) {
+  return ['hr', 'ops-today-watches', serverUrl, orgSlug] as const;
+}
+
+export function hrOpsTodayWatchesQueryKey(
+  serverUrl: string,
+  orgSlug: string,
+  userId: string | null,
+) {
+  return ['hr', 'ops-today-watches', serverUrl, orgSlug, userId ?? ''] as const;
 }
 
 export function hrOpsActionFeedQueryKey(
@@ -237,10 +250,10 @@ export function countForActionFeedBucket(
   return counts[filter];
 }
 
-export function filterActionFeedItems(
-  items: readonly HrActionFeedItem[],
+export function filterActionFeedItems<T extends { bucket: HrActionFeedBucket }>(
+  items: readonly T[],
   filter: HrActionFeedFilterBucket,
-): HrActionFeedItem[] {
+): T[] {
   return items.filter((item) => matchesActionFeedBucket(item.bucket, filter));
 }
 
@@ -293,7 +306,126 @@ export function actionFeedBucketBadgeMessageKey(bucket: HrActionFeedBucket): Mes
   }
 }
 
-export function actionFeedItemTitleKey(id: HrActionFeedItemId): MessageKey {
+export const HR_GUIDED_PAYROLL_WATCH_IDS = [
+  'hr-guided-payroll-ready-to-review',
+  'hr-guided-payroll-payslips-unpublished',
+] as const;
+export type HrGuidedPayrollWatchId = (typeof HR_GUIDED_PAYROLL_WATCH_IDS)[number];
+
+export const HR_JOB_PAY_CHANGE_WATCH_IDS = [
+  'hr-job-pay-change-pending-approval',
+  'hr-job-pay-change-scheduled-due',
+] as const;
+export type HrJobPayChangeWatchId = (typeof HR_JOB_PAY_CHANGE_WATCH_IDS)[number];
+
+export type HrActionFeedDisplayItemId =
+  | HrActionFeedItemId
+  | HrGuidedPayrollWatchId
+  | HrJobPayChangeWatchId;
+
+export type HrActionFeedDisplayItem = Omit<HrActionFeedItem, 'id' | 'category'> & {
+  id: HrActionFeedDisplayItemId;
+  category?: HrActionFeedItem['category'];
+};
+
+export type HrTodayWatchSourceItem = {
+  id: string;
+  app?: string;
+  count?: number;
+  severity?: 'info' | 'warn' | 'block';
+  dueAt?: string;
+  href?: string;
+};
+
+/**
+ * Projects Stage 43 Job & Pay Change watches emitted by `hr.today` (`today.list`) into
+ * Action Feed display rows so Ops Pulse exposes 1-tap shortcuts into the mobile Job & Pay
+ * Change queue without altering `HR_OPS_PILLS` or backend `hr.today.actionFeed` contracts.
+ */
+export function projectJobPayChangeTodayWatches(
+  todayItems: readonly HrTodayWatchSourceItem[] | null | undefined,
+  todayIso: string = vietnamTodayDate(),
+): HrActionFeedDisplayItem[] {
+  if (!todayItems || todayItems.length === 0) return [];
+  const watches: HrActionFeedDisplayItem[] = [];
+  for (const raw of todayItems) {
+    if (
+      raw.id !== 'hr-job-pay-change-pending-approval' &&
+      raw.id !== 'hr-job-pay-change-scheduled-due'
+    ) {
+      continue;
+    }
+    const count =
+      typeof raw.count === 'number' && Number.isFinite(raw.count) && raw.count > 0
+        ? Math.trunc(raw.count)
+        : 0;
+    if (count <= 0) continue;
+    const dueDate =
+      typeof raw.dueAt === 'string' && /^\d{4}-\d{2}-\d{2}/.test(raw.dueAt)
+        ? raw.dueAt.slice(0, 10)
+        : null;
+    const severity: HrActionFeedSeverity =
+      raw.severity === 'block' ? 'critical' : raw.severity === 'info' ? 'info' : 'warn';
+    const bucket: HrActionFeedBucket =
+      raw.id === 'hr-job-pay-change-scheduled-due'
+        ? dueDate && dueDate < todayIso
+          ? 'overdue'
+          : 'within_7d'
+        : 'attention';
+    watches.push({
+      id: raw.id,
+      bucket,
+      severity,
+      count,
+      dueDate,
+      daysRemaining: null,
+      href:
+        raw.href ??
+        (raw.id === 'hr-job-pay-change-pending-approval'
+          ? '/hr/employees?tab=approvals&section=job_pay_changes'
+          : '/hr/employees?tab=directory&filter=scheduled_changes'),
+    });
+  }
+  return watches;
+}
+
+export function mergeActionFeedWithJobPayWatches(
+  feedItems: readonly HrActionFeedItem[],
+  bucketCounts: HrActionFeedResult['bucketCounts'] | null | undefined,
+  watchItems: readonly HrActionFeedDisplayItem[],
+): {
+  items: HrActionFeedDisplayItem[];
+  bucketCounts: HrActionFeedResult['bucketCounts'];
+} {
+  const baseCounts: HrActionFeedResult['bucketCounts'] = bucketCounts
+    ? { ...bucketCounts }
+    : {
+        total: 0,
+        overdue: 0,
+        within_7d: 0,
+        days_8_15: 0,
+        days_16_30: 0,
+        attention: 0,
+      };
+  if (watchItems.length === 0) {
+    return { items: [...feedItems], bucketCounts: baseCounts };
+  }
+  const existingIds = new Set<string>(feedItems.map((it) => it.id));
+  const extra: HrActionFeedDisplayItem[] = [];
+  for (const w of watchItems) {
+    if (existingIds.has(w.id)) continue;
+    existingIds.add(w.id);
+    extra.push(w);
+    baseCounts.total += w.count;
+    baseCounts[w.bucket] += w.count;
+  }
+  return {
+    items: [...extra, ...feedItems],
+    bucketCounts: baseCounts,
+  };
+}
+
+export function actionFeedItemTitleKey(id: HrActionFeedDisplayItemId): MessageKey {
   switch (id) {
     case 'probation-overdue':
       return 'hr.ops.feed.items.probation-overdue';
@@ -363,6 +495,14 @@ export function actionFeedItemTitleKey(id: HrActionFeedItemId): MessageKey {
       return 'hr.ops.feed.items.hr-onboarding-missing-payroll-fields';
     case 'hr-self-onboarding-pending-review':
       return 'hr.ops.feed.items.hr-self-onboarding-pending-review';
+    case 'hr-guided-payroll-ready-to-review':
+      return 'hr.ops.feed.items.hr-guided-payroll-ready-to-review';
+    case 'hr-guided-payroll-payslips-unpublished':
+      return 'hr.ops.feed.items.hr-guided-payroll-payslips-unpublished';
+    case 'hr-job-pay-change-pending-approval':
+      return 'hr.ops.feed.items.hr-job-pay-change-pending-approval';
+    case 'hr-job-pay-change-scheduled-due':
+      return 'hr.ops.feed.items.hr-job-pay-change-scheduled-due';
   }
 }
 
@@ -484,7 +624,48 @@ export type ActionFeedNavigationTarget =
       onboardingFilter: 'payroll_blocking' | 'pending_review';
       buttonLabelKey: MessageKey;
     }
+  | {
+      kind: 'in-app-section';
+      section: 'payroll-close';
+      guidedStep: 1 | 2 | 3;
+      runId: string | null;
+      buttonLabelKey: MessageKey;
+    }
+  | {
+      kind: 'in-app-section';
+      section: 'job-pay-change';
+      changeFilter: 'pending_approval' | 'scheduled';
+      buttonLabelKey: MessageKey;
+    }
   | { kind: 'web-only'; guidanceKey: MessageKey };
+
+const GUIDED_PAYROLL_UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function extractGuidedPayrollRunIdFromHref(href: string | null | undefined): string | null {
+  if (typeof href !== 'string') return null;
+  const trimmed = href.trim();
+  if (!trimmed.startsWith('/') || trimmed.startsWith('//')) return null;
+  const withoutHash = trimmed.split('#')[0] ?? '';
+  const queryStart = withoutHash.indexOf('?');
+  if (queryStart === -1) return null;
+  const path = withoutHash.slice(0, queryStart);
+  if (path !== '/hr/payroll' && !path.startsWith('/hr/payroll/')) return null;
+  const query = withoutHash.slice(queryStart + 1);
+  for (const part of query.split('&')) {
+    const eq = part.indexOf('=');
+    if (eq === -1) continue;
+    const key = part.slice(0, eq);
+    if (key !== 'runId') continue;
+    try {
+      const val = decodeURIComponent(part.slice(eq + 1)).trim();
+      return GUIDED_PAYROLL_UUID_RE.test(val) ? val : null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
 
 function webGuidanceKeyForHref(href: string): MessageKey {
   if (href.startsWith('/hr/employees')) return 'hr.ops.feed.guidance.employees';
@@ -497,12 +678,52 @@ function webGuidanceKeyForHref(href: string): MessageKey {
 /**
  * Resolves safe navigation for Action Feed items: pending approvals route in-app to the 'team' tab
  * when available; kiosk offline & anomaly items open the in-screen offline punch review section;
+ * Stage 41 self-onboarding watches focus Self-Onboarding; Stage 42 guided payroll watches jump
+ * directly to Payroll Close Step 2 or Step 3 without altering HR_OPS_PILLS;
  * web-only items always display read-only guidance without external URL launches.
  */
 export function resolveActionFeedNavigation(
-  item: Pick<HrActionFeedItem, 'id' | 'category' | 'href'>,
+  item: {
+    id: HrActionFeedDisplayItemId;
+    category?: HrActionFeedItem['category'];
+    href: string;
+  },
   options: { canOpenTeam: boolean },
 ): ActionFeedNavigationTarget {
+  if (item.id === 'hr-job-pay-change-pending-approval') {
+    return {
+      kind: 'in-app-section',
+      section: 'job-pay-change',
+      changeFilter: 'pending_approval',
+      buttonLabelKey: 'hr.ops.feed.actions.openJobPayChangePending',
+    };
+  }
+  if (item.id === 'hr-job-pay-change-scheduled-due') {
+    return {
+      kind: 'in-app-section',
+      section: 'job-pay-change',
+      changeFilter: 'scheduled',
+      buttonLabelKey: 'hr.ops.feed.actions.openJobPayChangeScheduled',
+    };
+  }
+  if (item.id === 'hr-guided-payroll-ready-to-review') {
+    return {
+      kind: 'in-app-section',
+      section: 'payroll-close',
+      guidedStep: 2,
+      runId: extractGuidedPayrollRunIdFromHref(item.href),
+      buttonLabelKey: 'hr.ops.feed.actions.openGuidedPayrollReview',
+    };
+  }
+  if (item.id === 'hr-guided-payroll-payslips-unpublished') {
+    return {
+      kind: 'in-app-section',
+      section: 'payroll-close',
+      guidedStep: 3,
+      runId: extractGuidedPayrollRunIdFromHref(item.href),
+      buttonLabelKey: 'hr.ops.feed.actions.openGuidedPayrollPublish',
+    };
+  }
   if (
     item.id === 'hr-onboarding-missing-payroll-fields' ||
     item.category === 'onboarding_missing_payroll_fields'

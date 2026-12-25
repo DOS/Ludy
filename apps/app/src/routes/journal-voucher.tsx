@@ -1,9 +1,9 @@
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { Fragment, useId, useState } from 'react';
+import { Fragment, useEffect, useId, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { useTranslations } from 'use-intl';
-import { JOURNAL_VOUCHER_MAX_LINES, needsParty, vietnamToday } from '@ludy/kernel-contract';
+import { JOURNAL_VOUCHER_MAX_LINES, isCalendarDate, needsParty, vietnamToday, type AccountingRegime } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Button } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
@@ -15,11 +15,14 @@ import { DateInput } from '../components/date-input.tsx';
 import { FormPanel } from '../components/form-panel.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { ErrorText, FieldError, fieldControl, fieldErrorId, focusFirstInvalid } from '../components/ui.tsx';
-import { useFormat } from '../i18n/provider.tsx';
-import { accountLabel, pickableAccounts } from '../lib/accounts.ts';
+import type { Locale } from '../i18n/locale.ts';
+import { useFormat, useLocaleSetting, useOrgCurrency } from '../i18n/provider.tsx';
+import { accountLabel, detectChartStyle, pickableAccounts } from '../lib/accounts.ts';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { showDecimal } from '../lib/decimal-input.ts';
 import { journalAmount, journalFormProblem, journalLineProblem, journalTotals, journalVoucherProblem, type JournalCopy } from '../lib/journal-voucher.ts';
 import { journalAdvancePartyIds } from '../lib/staff-advances.ts';
+import { minorUnitsOf, reformatVoucherLineAmount } from '../lib/vouchers.ts';
 
 interface Line {
   key: string;
@@ -27,10 +30,26 @@ interface Line {
   partyId: string;
   debit: string;
   credit: string;
+  amountLocale: Locale;
   memo: string;
 }
 
-const newLine = (account = ''): Line => ({ key: crypto.randomUUID(), account, partyId: '', debit: '', credit: '', memo: '' });
+const newLine = (locale: Locale, account = ''): Line => ({
+  key: crypto.randomUUID(),
+  account,
+  partyId: '',
+  debit: '',
+  credit: '',
+  amountLocale: locale,
+  memo: '',
+});
+
+const formatCopyAmount = (value: string, locale: Locale, currency: string): string => {
+  const trimmed = value.trim();
+  if (!trimmed) return '';
+  const canonical = trimmed.includes('.') ? trimmed.replace(/\.?0+$/, '') : trimmed;
+  return minorUnitsOf(currency) > 0 ? showDecimal(canonical, locale) : canonical;
+};
 
 // Enters a phiếu kế toán khác, NVK (#888): a balanced entry by hand, for accruals, salaries, depreciation and the like.
 // It becomes a proposal; an owner or admin approves it in the Inbox (R3, four-eyes, fresh MFA), which numbers it
@@ -40,11 +59,57 @@ export function JournalVoucherFormPanel({ slug, onClose, copyFrom }: { slug: str
   const root = useTranslations();
   const t = useTranslations('journalVoucher');
   const f = useFormat();
-  const accounts = useQuery(orpc.accounts.list.queryOptions());
-  const parties = useQuery(orpc.parties.list.queryOptions({ input: { all: true } }));
+  const { locale } = useLocaleSetting();
+  const orgCurrency = useOrgCurrency();
+  const org = useQuery(orpc.org.get.queryOptions());
+  const bookCurrency = org.data?.slug === slug && org.data?.baseCurrency ? org.data.baseCurrency : orgCurrency;
+  // The voucher goes to the books of the entity chosen in the shell (#1280).
+  const entity = useChosenEntity();
   const [date, setDate] = useState(() => copyFrom?.date ?? vietnamToday());
+  const effectiveDate = isCalendarDate(date) ? date : vietnamToday();
+  const booksEffective = useQuery({
+    ...orpc.booksRegime.effective.queryOptions({
+      input: { legalEntityId: entity.legalEntityId, date: effectiveDate },
+    }),
+    enabled: entity.ready,
+    placeholderData: keepPreviousData,
+  });
+  const accounts = useQuery({
+    ...orpc.accounts.list.queryOptions({
+      input: { legalEntityId: entity.legalEntityId, date: effectiveDate },
+    }),
+    enabled: entity.ready,
+    placeholderData: keepPreviousData,
+  });
+  const parties = useQuery(orpc.parties.list.queryOptions({ input: { all: true } }));
   const [description, setDescription] = useState(copyFrom?.description ?? '');
-  const [lines, setLines] = useState<Line[]>(() => (copyFrom ? copyFrom.lines.map((l) => ({ ...newLine(l.account), debit: l.debit, credit: l.credit, partyId: l.partyId ?? '', memo: l.memo ?? '' })) : [newLine(), newLine()]));
+  const [lines, setLines] = useState<Line[]>(() =>
+    copyFrom
+      ? copyFrom.lines.map((l) => ({
+          ...newLine(locale, l.account),
+          debit: formatCopyAmount(l.debit, locale, bookCurrency),
+          credit: formatCopyAmount(l.credit, locale, bookCurrency),
+          partyId: l.partyId ?? '',
+          memo: l.memo ?? '',
+        }))
+      : [newLine(locale), newLine(locale)],
+  );
+  // Reformat line amounts when UI locale switches mid-edit so decimal vs thousands separators never flip (#11702, #12342).
+  useEffect(() => {
+    setLines((current) =>
+      current.map((l) => {
+        if (l.amountLocale === locale) return l;
+        const nextDebit = reformatVoucherLineAmount(l.debit, l.amountLocale, locale, bookCurrency);
+        const nextCredit = reformatVoucherLineAmount(l.credit, l.amountLocale, locale, bookCurrency);
+        return {
+          ...l,
+          debit: nextDebit.amount,
+          credit: nextCredit.amount,
+          amountLocale: nextDebit.amountLocale === locale && nextCredit.amountLocale === locale ? locale : l.amountLocale,
+        };
+      }),
+    );
+  }, [locale, bookCurrency]);
   const [touched, setTouched] = useState(false);
   // A note on each line opens on request, or right away when a pre-fill carries line memos (#6934).
   const [details, setDetails] = useState(() => Boolean(copyFrom?.lines.some((l) => Boolean(l.memo))));
@@ -54,15 +119,19 @@ export function JournalVoucherFormPanel({ slug, onClose, copyFrom }: { slug: str
   // One key per form: a retry of the same request returns the same proposal.
   const [idempotencyKey, setIdempotencyKey] = useState(() => crypto.randomUUID());
   const request = useMutation(orpc.inbox.request.mutationOptions({ onSettled: () => void queryClient.invalidateQueries() }));
-  // The voucher goes to the books of the entity chosen in the shell (#1280).
-  const entity = useChosenEntity();
 
   const chart = accounts.data ?? [];
+  const chartRegime: AccountingRegime | undefined =
+    booksEffective.data?.regime ?? (detectChartStyle(chart) === 'global' ? 'us_gaap' : undefined);
   // The first account of the chart until the user picks one.
   const account = (l: Line) => l.account || chart[0]?.code || '';
-  const form = { date, description, lines: lines.map((l) => ({ account: account(l), partyId: l.partyId, debit: l.debit, credit: l.credit })) };
-  const problem = journalFormProblem(form);
-  const totals = journalTotals(form.lines);
+  const form = {
+    date,
+    description,
+    lines: lines.map((l) => ({ account: account(l), partyId: l.partyId, debit: l.debit, credit: l.credit, amountLocale: l.amountLocale })),
+  };
+  const problem = journalFormProblem(form, bookCurrency, locale, chartRegime);
+  const totals = journalTotals(form.lines, bookCurrency, locale);
   const advancePartyIds = journalAdvancePartyIds(form.lines, parties.data);
   const refused = journalVoucherProblem(request.error);
   const setLine = (key: string, patch: Partial<Line>) => setLines((current) => current.map((l) => (l.key === key ? { ...l, ...patch } : l)));
@@ -89,27 +158,28 @@ export function JournalVoucherFormPanel({ slug, onClose, copyFrom }: { slug: str
             <Button
               type="button"
               variant="outline"
+              className="min-h-11 md:min-h-8 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring"
               onClick={() => {
                 request.reset();
                 setIdempotencyKey(crypto.randomUUID());
                 setDescription('');
-                setLines([newLine(), newLine()]);
+                setLines([newLine(locale), newLine(locale)]);
                 setTouched(false);
                 setChecked(new Set());
               }}
             >
               {t('another')}
             </Button>
-            <Button type="button" onClick={onClose}>
+            <Button type="button" className="min-h-11 md:min-h-8 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring" onClick={onClose}>
               {root('common.close')}
             </Button>
           </>
         }
       >
-        <Alert>
+        <Alert className="accounting-panel-reveal" role="status" aria-live="polite">
           <AlertDescription>
             {t('created')}{' '}
-            <Link to="/$slug/inbox/$id" params={{ slug, id: request.data.proposalId }} className="text-link underline">
+            <Link to="/$slug/inbox/$id" params={{ slug, id: request.data.proposalId }} className="inline-flex min-h-11 items-center rounded-sm text-link underline focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring md:min-h-0 pointer-coarse:min-h-11">
               {t('viewProposal')}
             </Link>
           </AlertDescription>
@@ -139,8 +209,8 @@ export function JournalVoucherFormPanel({ slug, onClose, copyFrom }: { slug: str
             lines: lines.map((l) => ({
               account: account(l),
               partyId: l.partyId || null,
-              debit: journalAmount(l.debit),
-              credit: journalAmount(l.credit),
+              debit: journalAmount(l.debit, bookCurrency, l.amountLocale),
+              credit: journalAmount(l.credit, bookCurrency, l.amountLocale),
               ...(l.memo.trim() ? { memo: l.memo.trim() } : {}),
             })),
             legalEntityId: entity.legalEntityId,
@@ -149,16 +219,16 @@ export function JournalVoucherFormPanel({ slug, onClose, copyFrom }: { slug: str
       }}
       footer={
         <>
-          <Button type="button" variant="ghost" onClick={onClose} disabled={request.isPending}>
+          <Button type="button" variant="ghost" className="min-h-11 md:min-h-8 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring" onClick={onClose} disabled={request.isPending}>
             {root('common.cancel')}
           </Button>
-          <Button loading={request.isPending} type="submit">
+          <Button loading={request.isPending} type="submit" className="min-h-11 md:min-h-8 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring">
             {t('submit')}
           </Button>
         </>
       }
     >
-      <div className="grid gap-4">
+      <div className="accounting-entry-reveal grid gap-4">
         <div>
           <label className="block text-xs">
             <span className="text-subtle-foreground">{t('description')}</span>
@@ -169,7 +239,7 @@ export function JournalVoucherFormPanel({ slug, onClose, copyFrom }: { slug: str
               value={description}
               onChange={(e) => setDescription(e.target.value)}
               placeholder={t('descriptionPlaceholder')}
-              className="mt-1 w-full"
+              className="mt-1 w-full min-h-11 md:min-h-8 pointer-coarse:min-h-11"
             />
           </label>
           <FieldError id={descriptionId} className="mt-1">
@@ -178,7 +248,7 @@ export function JournalVoucherFormPanel({ slug, onClose, copyFrom }: { slug: str
         </div>
         <label className="block text-xs sm:w-48">
           <span className="text-subtle-foreground">{t('date')}</span>
-          <DateInput required value={date} onChange={setDate} className="mt-1 w-full" />
+          <DateInput required value={date} onChange={setDate} className="mt-1 w-full" inputClassName="min-h-11 md:min-h-8 pointer-coarse:min-h-11" />
         </label>
       </div>
 
@@ -188,13 +258,13 @@ export function JournalVoucherFormPanel({ slug, onClose, copyFrom }: { slug: str
           {lines.map((l, i) => {
             const line = String(i + 1);
             const lineId = `${ids}-line-${l.key}`;
-            const lineProblem = touched || checked.has(l.key) ? journalLineProblem(form.lines[i] ?? l) : null;
+            const lineProblem = touched || checked.has(l.key) ? journalLineProblem(form.lines[i] ?? l, bookCurrency, l.amountLocale, chartRegime) : null;
             const amountInvalid = lineProblem === 'amount' || lineProblem === 'side';
             const linked = (invalid: boolean) => ({ 'aria-invalid': invalid || undefined, 'aria-describedby': invalid ? fieldErrorId(lineId) : undefined });
             return (
               <Fragment key={l.key}>
                 <div className="grid gap-2 rounded-md border border-border p-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]">
-                  <NativeSelect aria-label={t('lineAccount', { line })} className="w-full" value={account(l)} onChange={(e) => setLine(l.key, { account: e.target.value })}>
+                  <NativeSelect aria-label={t('lineAccount', { line })} className="w-full min-h-11 md:min-h-8 pointer-coarse:[&_select]:min-h-11" value={account(l)} onChange={(e) => setLine(l.key, { account: e.target.value })}>
                     {pickableAccounts(chart, account(l)).map((a) => (
                       <NativeSelectOption key={a.code} value={a.code}>
                         {accountLabel(a)}
@@ -203,50 +273,53 @@ export function JournalVoucherFormPanel({ slug, onClose, copyFrom }: { slug: str
                   </NativeSelect>
                   <PartyCombobox
                     value={l.partyId}
-                    noneLabel={needsParty(account(l)) ? t('chooseParty') : t('noParty')}
-                    inputProps={{ ...linked(lineProblem === 'party'), 'aria-label': t('lineParty', { line }) }}
+                    noneLabel={needsParty(account(l), chartRegime) ? t('chooseParty') : t('noParty')}
+                    inputProps={{ ...linked(lineProblem === 'party'), 'aria-label': t('lineParty', { line }), className: 'min-h-11 md:min-h-8 pointer-coarse:min-h-11' }}
                     onChange={(partyId) => setLine(l.key, { partyId })}
                   />
                   <AmountInput
                     {...linked(amountInvalid)}
+                    currency={bookCurrency}
                     aria-label={t('lineDebit', { line })}
                     placeholder={t('debit')}
                     value={l.debit}
                     onChange={(debit) => {
-                      setLine(l.key, { debit });
+                      setLine(l.key, { debit, amountLocale: locale });
                       check(l.key, false);
                     }}
                     onBlur={(e) => e.target.value.trim() && check(l.key, true)}
-                    className="w-full text-right tabular-nums"
+                    className="w-full min-h-11 text-right tabular-nums md:min-h-8 pointer-coarse:min-h-11"
                   />
                   <AmountInput
                     {...linked(amountInvalid)}
+                    currency={bookCurrency}
                     aria-label={t('lineCredit', { line })}
                     placeholder={t('credit')}
                     value={l.credit}
                     onChange={(credit) => {
-                      setLine(l.key, { credit });
+                      setLine(l.key, { credit, amountLocale: locale });
                       check(l.key, false);
                     }}
                     onBlur={(e) => e.target.value.trim() && check(l.key, true)}
-                    className="w-full text-right tabular-nums"
+                    className="w-full min-h-11 text-right tabular-nums md:min-h-8 pointer-coarse:min-h-11"
                   />
                   {details && (
-                    <div className="sm:col-span-3">
-                    <Input
-                      maxLength={300}
-                      aria-label={t('lineMemo', { line })}
-                      placeholder={t('memoPlaceholder')}
-                      value={l.memo}
-                      onChange={(e) => setLine(l.key, { memo: e.target.value })}
-                      className="w-full"
-                    />
+                    <div className="accounting-panel-reveal sm:col-span-3">
+                      <Input
+                        maxLength={300}
+                        aria-label={t('lineMemo', { line })}
+                        placeholder={t('memoPlaceholder')}
+                        value={l.memo}
+                        onChange={(e) => setLine(l.key, { memo: e.target.value })}
+                        className="w-full min-h-11 md:min-h-8 pointer-coarse:min-h-11"
+                      />
                     </div>
                   )}
                   <div className="order-last flex justify-end sm:order-none sm:col-start-3 sm:row-start-1">
                     <Button
                       type="button"
                       variant="ghost"
+                      className="min-h-11 min-w-11 md:min-h-8 md:min-w-8 pointer-coarse:min-h-11 pointer-coarse:min-w-11 focus-visible:ring-2 focus-visible:ring-ring"
                       disabled={lines.length <= 2}
                       aria-label={t('removeLine', { line })}
                       onClick={() => setLines((current) => current.filter((x) => x.key !== l.key))}
@@ -261,10 +334,12 @@ export function JournalVoucherFormPanel({ slug, onClose, copyFrom }: { slug: str
           })}
         </div>
         <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
-          <Button type="button" variant="outline" disabled={lines.length >= JOURNAL_VOUCHER_MAX_LINES} onClick={() => setLines((current) => [...current, newLine()])}>
+          <Button type="button" variant="outline" className="min-h-11 md:min-h-8 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring" disabled={lines.length >= JOURNAL_VOUCHER_MAX_LINES} onClick={() => setLines((current) => [...current, newLine(locale)])}>
             {t('addLine')}
           </Button>
-          <p className="text-sm font-medium text-foreground tabular-nums">{t('totals', { debit: f.money(totals.debit), credit: f.money(totals.credit) })}</p>
+          <p role="status" aria-live="polite" data-testid="journal-voucher-live-totals" className="text-sm font-medium text-foreground tabular-nums">
+            {t('totals', { debit: f.money(totals.debit, bookCurrency), credit: f.money(totals.credit, bookCurrency) })}
+          </p>
         </div>
       </div>
 
@@ -272,14 +347,22 @@ export function JournalVoucherFormPanel({ slug, onClose, copyFrom }: { slug: str
 
       {!details && (
         <div>
-          <Button type="button" variant="ghost" size="sm" onClick={() => setDetails(true)}>
+          <Button type="button" variant="ghost" size="sm" className="min-h-11 md:min-h-8 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring" onClick={() => setDetails(true)}>
             {t('moreDetails')}
           </Button>
         </div>
       )}
 
-      {formLevel && <ErrorText>{t(`formProblems.${formLevel}`)}</ErrorText>}
-      {request.error && <ErrorText>{refused ? t(`problems.${refused}`) : errorMessage(request.error)}</ErrorText>}
+      {formLevel && (
+        <div className="accounting-panel-reveal">
+          <ErrorText>{t(`formProblems.${formLevel}`)}</ErrorText>
+        </div>
+      )}
+      {request.error && (
+        <div className="accounting-panel-reveal">
+          <ErrorText>{refused ? t(`problems.${refused}`) : errorMessage(request.error)}</ErrorText>
+        </div>
+      )}
     </FormPanel>
   );
 }

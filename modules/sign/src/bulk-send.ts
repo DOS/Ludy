@@ -2310,6 +2310,7 @@ const bulkSendProcessRecipient = defineCommand({
       envelope: {
         id: env.id,
         title: env.title,
+        subject: env.subject,
         source_kind: 'standalone',
         created_by: batch.created_by,
         routing_mode: env.routing_mode,
@@ -2501,6 +2502,7 @@ const bulkSendSendMergedRecipient = defineCommand({
       .select([
         'id',
         'title',
+        'subject',
         'status',
         'source_kind',
         'routing_mode',

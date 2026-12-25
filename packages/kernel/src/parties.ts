@@ -133,6 +133,8 @@ export const PARTY_KIND_HOLDERS = [
   ['ludy_crm.sales_order', 'party_id'],
   // Custom field values bind a party as either contact (person) or company (organization) (#12122): a kind flip would orphan them and skip PDPL erasure.
   ['ludy_crm.custom_field_value', 'party_id'],
+  // Recurring retainers bind a customer party to its renewal schedule (#12304): the same kind rule as deals and sales orders.
+  ['ludy_crm.retainer', 'party_id'],
   // A marketplace platform's party (#2516): the entries that name it as the counterparty of 131 must keep reading an organization.
   ['ludy_finance.marketplace_party', 'party_id'],
   ['ludy_kernel.conversation_identity', 'party_id'],
@@ -788,6 +790,37 @@ export const unmarkDuplicate = defineCommand({
     if (party.duplicate_of !== keepGuess) throw new DomainError('PARTY_CHANGING', 409, PARTY_CHANGING_MESSAGE);
     const keep = rows.find((r) => r.id === keepGuess);
     if (!keep) throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy đối tác');
+    // Revoke any active Unified Customer Self-Service Hub links on this merged cluster before splitting (#12389)
+    // so a link previously issued to the split-out contact cannot continue exposing the keeper's hub data.
+    const revokedByUserId = ctx.actor.type === 'user' ? ctx.actor.userId : null;
+    await sql`
+      WITH RECURSIVE up_chain(id, duplicate_of, depth) AS (
+        SELECT p.id, p.duplicate_of, 1
+          FROM ludy_kernel.party p
+         WHERE p.org_id = ${ctx.orgId}::uuid
+           AND p.id IN (${partyId}::uuid, ${keepGuess}::uuid)
+        UNION
+        SELECT p.id, p.duplicate_of, u.depth + 1
+          FROM up_chain u
+          JOIN ludy_kernel.party p
+            ON p.org_id = ${ctx.orgId}::uuid AND p.id = u.duplicate_of
+         WHERE u.depth < 10
+      ),
+      cluster(id, depth) AS (
+        SELECT id, 1 FROM up_chain
+        UNION
+        SELECT p.id, c.depth + 1
+          FROM cluster c
+          JOIN ludy_kernel.party p
+            ON p.org_id = ${ctx.orgId}::uuid AND p.duplicate_of = c.id
+         WHERE c.depth < 10
+      )
+      UPDATE ludy_crm.customer_portal_link cpl
+         SET revoked_at = ${ctx.now},
+             revoked_by = ${revokedByUserId}::uuid
+       WHERE cpl.org_id = ${ctx.orgId}::uuid
+         AND cpl.revoked_at IS NULL
+         AND cpl.party_id IN (SELECT id FROM cluster)`.execute(ctx.trx);
     await ctx.trx
       .updateTable('ludy_kernel.party')
       .set({ duplicate_of: null, version: party.version + 1, updated_at: ctx.now })

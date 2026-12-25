@@ -67,6 +67,12 @@ import { HrShiftsView } from './HrShiftsView.tsx';
 import { HrTeamConsoleView } from './HrTeamConsoleView.tsx';
 import { HrTripsAdvanceView } from './HrTripsAdvanceView.tsx';
 import {
+  clearChildHrQueries as clearJobPayChangeChildHrQueries,
+  HR_JOB_PAY_CHANGE_QUERY_PREFIX,
+  purgeJobPayChangeQueries,
+  purgeJobPayChangeQueriesForTrigger,
+} from './hr-query-cache.ts';
+import {
   hrKioskOfflinePunchScopeKey,
   hrSelfKioskPinStatusScopeKey,
 } from './kiosk-model.ts';
@@ -74,14 +80,18 @@ import {
   canOpenHrOpsSubTab,
   hrOpsActionFeedScopeKey,
   hrOpsExecutiveScopeKey,
+  hrOpsTodayWatchesScopeKey,
 } from './ops-pulse-model.ts';
 import {
   HR_ATTENDANCE_PAY_QUERY_PREFIX,
   HR_BRANCH_PAYROLL_COST_QUERY_PREFIX,
   HR_GLOBAL_PAYROLL_QUERY_PREFIX,
+  HR_GUIDED_PAYROLL_QUERY_PREFIX,
   hrGlobalPayrollScopeKey,
+  hrGuidedPayrollScopeKey,
   hrSelfAttendancePayScopeKey,
   purgeGlobalPayrollQueries,
+  purgeGuidedPayrollQueries,
   purgePayrollCloseQueries,
 } from './payroll-close-model.ts';
 import {
@@ -236,7 +246,9 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
     purgeBudgetForecastQueries(qc);
     purgeHeadcountSlotsQueries(qc);
     purgeGlobalPayrollQueries(qc);
+    purgeGuidedPayrollQueries(qc);
     purgeSelfOnboardingQueries(qc);
+    purgeJobPayChangeQueriesForTrigger(qc, 'org-switch');
   }, [serverUrl, orgSlug, userId, qc]);
 
   useEffect(() => {
@@ -248,7 +260,9 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
       purgeBudgetForecastQueries(qc);
       purgeHeadcountSlotsQueries(qc);
       purgeGlobalPayrollQueries(qc);
+      purgeGuidedPayrollQueries(qc);
       purgeSelfOnboardingQueries(qc);
+      purgeJobPayChangeQueriesForTrigger(qc, 'tab-leave');
     }
   }, [isActiveTab, qc]);
 
@@ -262,7 +276,9 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
         purgeBudgetForecastQueries(qc);
         purgeHeadcountSlotsQueries(qc);
         purgeGlobalPayrollQueries(qc);
+        purgeGuidedPayrollQueries(qc);
         purgeSelfOnboardingQueries(qc);
+        purgeJobPayChangeQueriesForTrigger(qc, 'app-background');
       }
     });
     return () => subscription.remove();
@@ -286,7 +302,9 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
         purgeBudgetForecastQueries(qc);
         purgeHeadcountSlotsQueries(qc);
         purgeGlobalPayrollQueries(qc);
+        purgeGuidedPayrollQueries(qc);
         purgeSelfOnboardingQueries(qc);
+        purgeJobPayChangeQueriesForTrigger(qc, 'session-inactive');
       }
     });
   }, [serverUrl, orgSlug, userId, qc]);
@@ -317,8 +335,11 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
     purgeSalaryAdvanceQueries(qc);
     purgePayrollCloseQueries(qc);
     purgeGlobalPayrollQueries(qc);
+    purgeGuidedPayrollQueries(qc);
     qc.removeQueries({ queryKey: HR_GLOBAL_PAYROLL_QUERY_PREFIX });
     qc.removeQueries({ queryKey: hrGlobalPayrollScopeKey(serverUrl, orgSlug) });
+    qc.removeQueries({ queryKey: HR_GUIDED_PAYROLL_QUERY_PREFIX });
+    qc.removeQueries({ queryKey: hrGuidedPayrollScopeKey(serverUrl, orgSlug) });
     qc.removeQueries({ queryKey: HR_BRANCH_PAYROLL_COST_QUERY_PREFIX });
     qc.removeQueries({ queryKey: HR_ATTENDANCE_PAY_QUERY_PREFIX });
     qc.removeQueries({ queryKey: hrSelfAttendancePayScopeKey(serverUrl, orgSlug) });
@@ -351,6 +372,7 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
       qc.removeQueries({ queryKey: hrTeamBranchSummaryScopeKey(serverUrl, orgSlug) });
       qc.removeQueries({ queryKey: hrTeamBranchGapsScopeKey(serverUrl, orgSlug) });
       qc.removeQueries({ queryKey: hrOpsActionFeedScopeKey(serverUrl, orgSlug) });
+      qc.removeQueries({ queryKey: hrOpsTodayWatchesScopeKey(serverUrl, orgSlug) });
       qc.removeQueries({ queryKey: hrKioskOfflinePunchScopeKey(serverUrl, orgSlug) });
       qc.removeQueries({ queryKey: hrOpsExecutiveScopeKey(serverUrl, orgSlug) });
       qc.removeQueries({ queryKey: hrOpsBranchSummaryScopeKey(serverUrl, orgSlug) });
@@ -365,6 +387,9 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
       purgeSelfOnboardingQueries(qc);
       qc.removeQueries({ queryKey: HR_SELF_ONBOARDING_QUERY_PREFIX });
       qc.removeQueries({ queryKey: hrSelfOnboardingScopeKey(serverUrl, orgSlug) });
+      purgeJobPayChangeQueries(qc);
+      qc.removeQueries({ queryKey: HR_JOB_PAY_CHANGE_QUERY_PREFIX });
+      clearJobPayChangeChildHrQueries(qc, serverUrl, orgSlug);
       qc.removeQueries({ queryKey: hrOrgDetailScopeKey(serverUrl, orgSlug) });
     }
   }
@@ -651,9 +676,11 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
       qc.removeQueries({ queryKey: hrRecruitingScopeKey(serverUrl, orgSlug) });
       purgePayrollCloseQueries(qc);
       purgeGlobalPayrollQueries(qc);
+      purgeGuidedPayrollQueries(qc);
       purgeOpsBranchCostQueries(qc);
       purgeBudgetForecastQueries(qc);
       purgeSelfOnboardingQueries(qc);
+      purgeJobPayChangeQueriesForTrigger(qc, 'session-inactive');
     }
     if (!canOpenHrOps && !canOpenTeam) {
       qc.removeQueries({ queryKey: hrKioskOfflinePunchScopeKey(serverUrl, orgSlug) });
@@ -899,9 +926,11 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
                 if (subTab === 'hr-ops' && tabItem.id !== 'hr-ops') {
                   purgePayrollCloseQueries(qc);
                   purgeGlobalPayrollQueries(qc);
+                  purgeGuidedPayrollQueries(qc);
                   purgeOpsBranchCostQueries(qc);
                   purgeBudgetForecastQueries(qc);
                   purgeSelfOnboardingQueries(qc);
+                  purgeJobPayChangeQueriesForTrigger(qc, 'tab-leave');
                 }
                 if (subTab === 'team' && tabItem.id !== 'team') {
                   purgeHeadcountSlotsQueries(qc);
@@ -960,6 +989,12 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
           employeeLinked={Boolean(profile.linked && childRevokedReason !== 'not-linked')}
           employeeStatus={profile.status}
           managesDepartmentCount={profile.managesDepartmentCount}
+          selfHireDate={profile.hireDate}
+          selfEndedOn={profile.endedOn}
+          selfJobTitle={profile.jobTitle}
+          selfDepartmentName={profile.departmentName}
+          selfDepartmentManagerName={profile.departmentManagerName}
+          selfLegalEntityName={profile.legalEntityName}
           initialEmployeeId={pendingEmployeeId}
           onInitialEmployeeConsumed={handleEmployeeConsumed}
           isActiveTab={isActiveTab && subTab === 'people-docs'}

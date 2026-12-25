@@ -46,6 +46,8 @@ export interface PublicConfig {
   mcpEnabled?: boolean;
   // External Agent Gateway (DOS Claw) is configured (AGENT_GATEWAY_URL, #5682, #11756); false/absent in standalone self-host mode.
   externalAgentEnabled?: boolean;
+  // Automatic coworker provisioning via the External Agent Gateway (#7289); false/absent in standalone self-host mode.
+  externalAgentProvisioning?: boolean;
   // Cloudflare Turnstile's site key for the booking form (TURNSTILE_SITE_KEY, #1353); null when the deployment sets none.
   turnstileSiteKey?: string | null;
   // Google Picker for the audio of a Google Meet recording (#3174, ADR-0025 amendment): public browser values of the Google project; null when the deployment sets none.

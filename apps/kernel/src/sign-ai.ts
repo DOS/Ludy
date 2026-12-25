@@ -2215,6 +2215,7 @@ export async function prefillSignTemplateVariables(
   let crmSalesOrder: SignTemplatePrefillSalesOrderContext | null = null;
   let crmSourceLines: readonly QuoteLine[] = [];
   let crmSourceCurrency: string | undefined;
+  let crmSourceHasPromoDiscount = false;
 
   const hasCrmSelection = Boolean(input.crmContactId || input.crmQuoteId || input.crmSalesOrderId);
   const crmAvailable =
@@ -2248,6 +2249,10 @@ export async function prefillSignTemplateVariables(
         { quoteId: input.crmQuoteId },
         { actor, orgId },
       );
+      const quotePromo = quote.promoDiscountAmount ? money(quote.promoDiscountAmount) : money('0');
+      const netQuoteSubtotal = quotePromo.gt(0)
+        ? Decimal.max(money('0'), money(quote.subtotal).minus(quotePromo)).toFixed()
+        : quote.subtotal;
       crmQuote = {
         id: quote.id,
         number: quote.number,
@@ -2258,7 +2263,7 @@ export async function prefillSignTemplateVariables(
         buyerAddress: quote.buyer?.address ?? null,
         buyerEmail: quote.buyer?.email ?? null,
         currency: quote.currency,
-        subtotal: quote.subtotal,
+        subtotal: netQuoteSubtotal,
         vatAmount: quote.vatAmount,
         total: quote.total,
         lines: quote.lines.map((l) => ({
@@ -2270,6 +2275,7 @@ export async function prefillSignTemplateVariables(
       };
       crmSourceLines = quote.lines;
       crmSourceCurrency = quote.currency;
+      if (quotePromo.gt(0)) crmSourceHasPromoDiscount = true;
     }
     if (input.crmSalesOrderId) {
       const order = await runtime.query<SalesOrder>(
@@ -2277,6 +2283,10 @@ export async function prefillSignTemplateVariables(
         { orderId: input.crmSalesOrderId },
         { actor, orgId },
       );
+      const orderPromo = order.promoDiscountAmount ? money(order.promoDiscountAmount) : money('0');
+      const netOrderSubtotal = orderPromo.gt(0)
+        ? Decimal.max(money('0'), money(order.subtotal).minus(orderPromo)).toFixed()
+        : order.subtotal;
       crmSalesOrder = {
         id: order.id,
         number: order.number,
@@ -2287,7 +2297,7 @@ export async function prefillSignTemplateVariables(
         buyerAddress: order.buyer.address,
         buyerEmail: order.buyer.email,
         currency: order.currency,
-        subtotal: order.subtotal,
+        subtotal: netOrderSubtotal,
         vatAmount: order.vatAmount,
         total: order.total,
         lines: order.lines.map((l) => ({
@@ -2299,8 +2309,18 @@ export async function prefillSignTemplateVariables(
       };
       crmSourceLines = order.lines;
       crmSourceCurrency = order.currency;
+      if (orderPromo.gt(0)) crmSourceHasPromoDiscount = true;
+    }
+    if (crmSourceHasPromoDiscount) {
+      crmSourceLines = [];
     }
   }
+
+  const promoWarning = crmSourceHasPromoDiscount
+    ? 'Báo giá hoặc đơn hàng có áp dụng mã ưu đãi; hệ thống giữ nguyên tổng tiền sau giảm và không tự chèn bảng hạng mục chưa khấu trừ để bạn đối chiếu trước khi ký.'
+    : null;
+  const mergeWarning = (base: string | null): string | null =>
+    promoWarning && base ? `${promoWarning} ${base}` : (promoWarning ?? base);
 
   const quoteItems = mapCrmLinesToSignQuoteItems(crmSourceLines);
   const computedQuote =
@@ -2331,7 +2351,7 @@ export async function prefillSignTemplateVariables(
       ...quoteExtras,
       proposedByAi: false,
       summary: null,
-      warning: null,
+      warning: mergeWarning(null),
       costDisplay: null,
     };
   }
@@ -2344,7 +2364,7 @@ export async function prefillSignTemplateVariables(
       ...quoteExtras,
       proposedByAi: false,
       summary: null,
-      warning: null,
+      warning: mergeWarning(null),
       costDisplay: null,
     };
   }
@@ -2384,7 +2404,7 @@ export async function prefillSignTemplateVariables(
         ...quoteExtras,
         proposedByAi: false,
         summary: null,
-        warning: null,
+        warning: mergeWarning(null),
         costDisplay: null,
       };
     }
@@ -2396,10 +2416,11 @@ export async function prefillSignTemplateVariables(
         ...quoteExtras,
         proposedByAi: false,
         summary: null,
-        warning:
+        warning: mergeWarning(
           aiRes.code === 'REFUSED'
             ? 'Vy đã bỏ qua đề xuất chưa đủ căn cứ; các trường CRM chuẩn xác vẫn được điền sẵn.'
             : null,
+        ),
         costDisplay: null,
       };
     }
@@ -2416,7 +2437,9 @@ export async function prefillSignTemplateVariables(
       ...quoteExtras,
       proposedByAi: usedAiForAnyKey,
       summary: aiRes.summary,
-      warning: aiRes.droppedCount > 0 ? 'Một số giá trị Vy đề xuất chưa đủ căn cứ đã được lọc bỏ.' : null,
+      warning: mergeWarning(
+        aiRes.droppedCount > 0 ? 'Một số giá trị Vy đề xuất chưa đủ căn cứ đã được lọc bỏ.' : null,
+      ),
       costDisplay: null,
     };
   } catch (error: unknown) {
@@ -2427,7 +2450,7 @@ export async function prefillSignTemplateVariables(
         ...quoteExtras,
         proposedByAi: false,
         summary: null,
-        warning: null,
+        warning: mergeWarning(null),
         costDisplay: null,
       };
     }
@@ -2438,7 +2461,7 @@ export async function prefillSignTemplateVariables(
         ...quoteExtras,
         proposedByAi: false,
         summary: null,
-        warning: null,
+        warning: mergeWarning(null),
         costDisplay: null,
       };
     }
@@ -2455,7 +2478,7 @@ export async function prefillSignTemplateVariables(
       ...quoteExtras,
       proposedByAi: false,
       summary: null,
-      warning: null,
+      warning: mergeWarning(null),
       costDisplay: null,
     };
   } finally {

@@ -220,7 +220,7 @@ suite('the owner-entered items of the cash forecast (#5326)', () => {
     const o = await org();
     const bad: Array<Record<string, unknown>> = [
       { ...rent, amount: '0' },
-      { ...rent, amount: '1.5' },
+      { ...rent, amount: '0.00' },
       { ...rent, amount: '-100' },
       { ...rent, amount: '1000000000000000' },
       { ...rent, amount: 'abc' },
@@ -237,6 +237,7 @@ suite('the owner-entered items of the cash forecast (#5326)', () => {
       { ...rent, endDate: '2026-12-04' },
     ];
     for (const input of bad) await expect(setItem(o, input), JSON.stringify(input)).rejects.toMatchObject({ code: 'VALIDATION' });
+    await expect(setItem(o, { ...rent, amount: '1.5' })).rejects.toMatchObject({ code: 'AMOUNT_SCALE' });
     expect((await list(o)).items).toEqual([]);
   });
 
@@ -328,8 +329,20 @@ suite('the owner-entered items of the cash forecast (#5326)', () => {
       ['Khoản lớn nhất', '1000000000000000'],
       ['Khoản nhỏ nhất', '0.0001'],
     ]);
-    // A new item is still whole dong: the table's width is for what is read back, not for what is entered.
-    await expect(setItem(o, { ...rent, amount: '1500.5' })).rejects.toMatchObject({ code: 'VALIDATION' });
+    // A new VND item still refuses fractional dong via assertBookAmount (AMOUNT_SCALE).
+    await expect(setItem(o, { ...rent, amount: '1500.5' })).rejects.toMatchObject({ code: 'AMOUNT_SCALE' });
+  });
+
+  it('accepts 2-decimal amounts for USD Global orgs and rejects excess fractional digits with AMOUNT_SCALE (#12342)', async () => {
+    const o = await org();
+    await admin((c) =>
+      c.query("UPDATE ludy_kernel.tenant SET base_currency = 'USD', localization_pack = 'global', country_code = 'US' WHERE org_id = $1", [o.orgId]),
+    );
+    const saved = await setItem(o, { ...rent, label: 'Office rent', amount: '1250.50' });
+    expect(saved).toMatchObject({ legalEntityId: o.entity });
+    const listed = await list(o);
+    expect(listed.items.find((i) => i.id === saved.id)?.amount).toBe('1250.5');
+    await expect(setItem(o, { ...rent, label: 'Excess decimals', amount: '1250.505' })).rejects.toMatchObject({ code: 'AMOUNT_SCALE' });
   });
 
   it('finds and erases a person\'s number written in a label (PDPL), keeping the item itself', async () => {

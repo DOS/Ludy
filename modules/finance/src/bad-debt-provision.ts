@@ -13,22 +13,28 @@ import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtim
 import { Decimal } from '@ludy/l10n-vn';
 import { prefixConditionSql } from './account-prefix-sql.ts';
 import { orgBookCurrency } from './book-currency.ts';
-import { buildBadDebtProvision, overrideProblem, ruleFor } from './domain/bad-debt-provision.ts';
+import { badDebtAccountsFor, buildBadDebtProvision, overrideProblem, ruleFor } from './domain/bad-debt-provision.ts';
 import { canonical } from './domain/money.ts';
 import { receivableReview } from './receivable-review.ts';
+import { effectiveBooksRegime } from './statements-regime.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 
-// The doubtful-debt provision account and its sub-accounts.
+// Default Vietnam doubtful-debt provision account and its sub-accounts (international regimes resolve 1110 via badDebtAccountsFor).
 export const PROVISION_ACCOUNT = '2293';
 
-// The 2293 balance of an entity on a day: credit less debit of every line on it dated on or before the day.
-async function provisionBalance(ctx: QueryContext, entity: string, asOf: string): Promise<string> {
+// The allowance/provision balance of an entity on a day: credit less debit of every line on the resolved provision account dated on or before the day.
+export async function provisionBalance(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  entity: string,
+  asOf: string,
+  provisionAccount: string = PROVISION_ACCOUNT,
+): Promise<string> {
   const { rows } = await sql<{ balance: string | null }>`
     SELECT sum(l.credit - l.debit) AS balance
     FROM ludy_finance.journal_line l
     JOIN ludy_finance.journal_entry j ON j.org_id = l.org_id AND j.id = l.entry_id
-    WHERE l.org_id = ${ctx.orgId}::uuid AND l.legal_entity_id = ${entity}::uuid AND ${prefixConditionSql(sql.ref('l.account_code'), PROVISION_ACCOUNT)} AND j.entry_date <= ${asOf}::date`.execute(ctx.trx);
+    WHERE l.org_id = ${ctx.orgId}::uuid AND l.legal_entity_id = ${entity}::uuid AND ${prefixConditionSql(sql.ref('l.account_code'), provisionAccount)} AND j.entry_date <= ${asOf}::date`.execute(ctx.trx);
   return canonical(new Decimal(rows[0]?.balance ?? '0'));
 }
 
@@ -41,15 +47,20 @@ export async function badDebtProvision(ctx: QueryContext, input: BadDebtProvisio
   if (problem?.problem === 'unknown') {
     throw new DomainError('BAD_DEBT_OVERRIDE_UNKNOWN', 422, 'Tỷ lệ nhập tay cho một hóa đơn không nằm trong danh sách nợ quá hạn của ngày báo cáo', { documentId: problem.documentId });
   }
-  const [existing, bookCurrency] = await Promise.all([
-    provisionBalance(ctx, review.legalEntityId, review.asOf),
+  const [{ regime }, bookCurrency] = await Promise.all([
+    effectiveBooksRegime(ctx, review.legalEntityId, review.asOf),
     orgBookCurrency(ctx),
   ]);
+  const accounts = badDebtAccountsFor(regime);
+  const existing = await provisionBalance(ctx, review.legalEntityId, review.asOf, accounts.provision);
   const built = buildBadDebtProvision(review.invoices, input.overrides, existing, bookCurrency);
   return {
     asOf: review.asOf,
     legalEntityId: review.legalEntityId,
-    rule: ruleFor(review.asOf),
+    regime,
+    bookCurrency,
+    accounts,
+    rule: ruleFor(review.asOf, regime),
     ...built,
     undated: review.undated,
     truncated: review.truncated,

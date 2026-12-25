@@ -38,7 +38,11 @@ import {
   zEngageWakeContactShares,
   zEngageWakeConversations,
   zEngageWakeCrm,
+  zEngageWakeCrmCsatLow,
   zEngageWakeCrmDueBack,
+  zEngageWakeCrmLoyalty,
+  zEngageWakeCrmOrderReturnClaims,
+  zEngageWakeCrmReferralRewards,
   zEngageWakeCrmReferrals,
   zEngageWakeCrmReviewAsks,
   zEngageWakeCrmShipments,
@@ -46,8 +50,11 @@ import {
   zEngageWakeCrmZnsUnknown,
   zEngageWakeEmail,
   zEngageWakeEmailFacts,
+  zEngageWakeGroupSessions,
   zEngageWakeLeads,
   zEngageWakeOccasions,
+  zEngageWakeOrderMilestones,
+  zEngageWakeServicePacks,
   zEngageWakeSocial,
   zEngageWakeAdsAutoboostRefusals,
   zAdsFlag,
@@ -57,7 +64,11 @@ import {
   type EngageWakeContactShares,
   type EngageWakeConversations,
   type EngageWakeCrm,
+  type EngageWakeCrmCsatLow,
   type EngageWakeCrmDueBack,
+  type EngageWakeCrmLoyalty,
+  type EngageWakeCrmOrderReturnClaims,
+  type EngageWakeCrmReferralRewards,
   type EngageWakeCrmReferrals,
   type EngageWakeCrmReviewAsks,
   type EngageWakeCrmShipments,
@@ -65,10 +76,14 @@ import {
   type EngageWakeCrmZnsUnknown,
   type EngageWakeEmail,
   type EngageWakeEmailFacts,
+  type EngageWakeGroupSessions,
   type EngageWakeLeads,
+  type EngageWakeOrderMilestones,
   type EngageWakeReadName,
+  type EngageWakeServicePacks,
   type EngageWakeShipmentStatus,
   type EngageWakeSocial,
+  type OrderMilestoneWakeUrgency,
   type SocialPackOccasion,
 } from '@ludy/kernel-contract';
 import { DomainError, type Runtime, type UserActor } from '@ludy/kernel-runtime';
@@ -128,6 +143,18 @@ export function crmItems(read: EngageWakeCrm, opts: { includeQuietCustomers?: bo
   for (const q of read.quotesOverdue ?? []) {
     const amount = wakeAmount(q.amount);
     if (amount !== null) out.push(item('engage.quote_overdue', q.quoteId, q.validUntil, { quote_id: q.quoteId, deal_id: q.dealId, valid_until: q.validUntil, amount, currency: currencyWord(q.currency) }));
+  }
+  for (const o of read.ordersUnpaid ?? []) {
+    const amount = wakeAmount(o.amount);
+    if (amount !== null) out.push(item('engage.order_unpaid', o.orderId, o.confirmedOn, { order_id: o.orderId, confirmed_on: o.confirmedOn, amount, currency: currencyWord(o.currency) }));
+  }
+  for (const b of read.bookingsDepositPending ?? []) {
+    const amount = wakeAmount(b.amount);
+    if (amount !== null) out.push(item('engage.booking_deposit_pending', b.bookingId, b.expiresOn, { booking_id: b.bookingId, event_type_id: b.eventTypeId, expires_on: b.expiresOn, amount, currency: currencyWord(b.currency) }));
+  }
+  for (const b of read.bookingsDepositConfirmed ?? []) {
+    const amount = wakeAmount(b.amount);
+    if (amount !== null) out.push(item('engage.booking_deposit_confirmed', b.bookingId, b.paidOn, { booking_id: b.bookingId, event_type_id: b.eventTypeId, paid_on: b.paidOn, amount, currency: currencyWord(b.currency) }));
   }
   if (opts.includeQuietCustomers !== false) {
     for (const q of read.quietCustomers) {
@@ -215,6 +242,154 @@ export function crmDueBackItems(read: EngageWakeCrmDueBack): LineWakeItem[] {
       due_on: r.dueOn,
     },
   }));
+}
+
+// Customer loyalty tier upgrade and near-next-tier wake rules (crm.wake.loyalty, #12391): zero-PII ids, decimal amount, currency word, and Vietnam day only.
+export function crmLoyaltyItems(read: EngageWakeCrmLoyalty): LineWakeItem[] {
+  const out: LineWakeItem[] = [];
+  for (const u of read.upgraded) {
+    const ltv = wakeAmount(u.ltv);
+    if (ltv !== null) {
+      out.push({
+        type: 'engage.customer_tier_upgraded',
+        key: `engage_customer_tier_upgraded:${u.partyId}:${u.tierId}:${u.upgradedOn}`,
+        data: {
+          party_id: u.partyId,
+          tier_id: u.tierId,
+          ltv,
+          currency: currencyWord(u.currency),
+          upgraded_on: u.upgradedOn,
+        },
+      });
+    }
+  }
+  for (const n of read.nearTier) {
+    const remaining = wakeAmount(n.remaining);
+    if (remaining !== null) {
+      out.push({
+        type: 'engage.customer_near_tier',
+        key: `engage_customer_near_tier:${n.partyId}:${n.nextTierId}:${n.asOf}`,
+        data: {
+          party_id: n.partyId,
+          next_tier_id: n.nextTierId,
+          remaining,
+          currency: currencyWord(n.currency),
+          as_of: n.asOf,
+        },
+      });
+    }
+  }
+  return out;
+}
+
+// Customer referral reward voucher issued wake rule (crm.wake.referral_rewards, #12507, Wave G3): zero-PII ids, decimal reward value, currency word, and Vietnam day only.
+export function crmReferralRewardItems(read: EngageWakeCrmReferralRewards): LineWakeItem[] {
+  const out: LineWakeItem[] = [];
+  for (const r of read.items) {
+    const rewardValue = wakeAmount(r.rewardValue);
+    if (rewardValue !== null) {
+      out.push({
+        type: 'engage.referral_reward_earned',
+        key: `engage_referral_reward_earned:${r.conversionId}:${r.rewardedOn}`,
+        data: {
+          conversion_id: r.conversionId,
+          referrer_party_id: r.referrerPartyId,
+          promo_code_id: r.promoCodeId,
+          reward_value: rewardValue,
+          currency: currencyWord(r.currency),
+          rewarded_on: r.rewardedOn,
+        },
+      });
+    }
+  }
+  return out;
+}
+
+// Deterministic UUIDs per urgency level so the seen-key fits `^engage_order_milestone_due(:<uuid>){1,3}:<yyyy-mm-dd>$`
+// and a milestone wakes once when due_soon and once again if it later becomes overdue (#12627, Wave H1).
+export const ORDER_MILESTONE_URGENCY_KEY_IDS: Readonly<Record<OrderMilestoneWakeUrgency, string>> = Object.freeze({
+  due_soon: '00000000-0000-4000-8000-0000000000b1',
+  overdue: '00000000-0000-4000-8000-0000000000b2',
+});
+
+// Sales order payment milestone due soon or overdue wake rule (crm.wake.order_milestones, #12627, Wave H1):
+// zero-PII ids, due day, decimal tranche amount, currency word, and urgency enum only.
+export function crmOrderMilestoneItems(read: EngageWakeOrderMilestones): LineWakeItem[] {
+  const out: LineWakeItem[] = [];
+  for (const m of read.milestones) {
+    const amount = wakeAmount(m.amount);
+    if (amount !== null) {
+      out.push({
+        type: 'engage.order_milestone_due',
+        key: `engage_order_milestone_due:${m.milestoneId}:${ORDER_MILESTONE_URGENCY_KEY_IDS[m.urgency]}:${m.dueOn}`,
+        data: {
+          order_id: m.orderId,
+          milestone_id: m.milestoneId,
+          due_on: m.dueOn,
+          amount,
+          currency: currencyWord(m.currency),
+          urgency: m.urgency,
+        },
+      });
+    }
+  }
+  return out;
+}
+
+// Prepaid service pack low-sessions or expiring-soon wake rule (crm.wake.service_packs, #12506): zero-PII pack id, party id, closed reason word, and Vietnam week Monday date only.
+export function crmServicePackItems(read: EngageWakeServicePacks): LineWakeItem[] {
+  return read.packs.map((p) => ({
+    type: 'engage.pack_low_or_expiring',
+    key: `engage_pack_low_or_expiring:${p.packId}:${p.partyId}:${p.asOf}`,
+    data: {
+      pack_id: p.packId,
+      party_id: p.partyId,
+      reason: p.reason,
+      as_of: p.asOf,
+    },
+  }));
+}
+
+// Group session waitlist seat-opening wake rule (crm.wake.group_sessions, #12628, Wave H2): zero-PII ids and Vietnam day only.
+export function crmGroupSessionItems(read: EngageWakeGroupSessions): LineWakeItem[] {
+  return read.openings.map((o) =>
+    item('engage.session_waitlist_opening', o.registrationId, o.openedOn, {
+      session_id: o.sessionId,
+      event_type_id: o.eventTypeId,
+      registration_id: o.registrationId,
+      opened_on: o.openedOn,
+    }),
+  );
+}
+
+// Low post-order / post-booking CSAT recovery wake rule (crm.wake.csat_low, #12508, Wave G4):
+// zero-PII ids, closed source & rating enums, and Vietnam day only; never customer name, comment, phone, or email.
+export function crmCsatLowItems(read: EngageWakeCrmCsatLow): LineWakeItem[] {
+  return read.items.map((r) =>
+    item('engage.csat_low_received', r.feedbackId, r.submittedOn, {
+      feedback_id: r.feedbackId,
+      party_id: r.partyId,
+      source: r.source,
+      source_id: r.sourceId,
+      rating: r.rating,
+      submitted_on: r.submittedOn,
+    }),
+  );
+}
+
+// Sales Order return/exchange/warranty claim wake rule (crm.wake.order_return_claims, #12631, Wave H5):
+// zero-PII ids, closed claim_type & warranty_state enums, and Vietnam day only; never reason, evidence_note, or PII.
+export function crmOrderReturnClaimItems(read: EngageWakeCrmOrderReturnClaims): LineWakeItem[] {
+  return read.items.map((r) =>
+    item('engage.order_return_claim_received', r.claimId, r.submittedOn, {
+      claim_id: r.claimId,
+      order_id: r.orderId,
+      party_id: r.partyId,
+      claim_type: r.claimType,
+      warranty_state: r.warrantyState,
+      submitted_on: r.submittedOn,
+    }),
+  );
 }
 
 // Deal referral won wake rule (crm.wake.referrals, #8184): once per referred deal's first win day (`referral_won_at`).
@@ -503,7 +678,7 @@ async function readPages<T>(runtime: Runtime, name: string, base: Record<string,
 // `now` is the clock of the date rules (the occasion pack); a test pins it so a rule that depends on the calendar does not change its answer with the day the test runs.
 export function engageWakeFeed(runtime: Runtime, now: () => Date = () => new Date()): LineWakeFeed {
   return {
-    types: ['engage.conversation_new', 'engage.conversation_unanswered', 'engage.reply_window_closing', 'engage.quote_unanswered', 'engage.quote_paid', 'engage.quote_overdue', 'engage.booking_tomorrow', 'engage.booking_no_show', 'engage.email_campaign_sent', 'engage.email_marketing_paused', 'engage.email_welcome_missing', 'engage.review_new', 'engage.customer_quiet', 'engage.quote_viewed', 'engage.deal_stale', 'engage.channel_broken', 'engage.shipment_update', 'engage.order_unshipped', 'engage.lead_new', 'engage.review_ask_due', 'engage.contact_shared', 'engage.customer_due_back', 'engage.referral_won', 'engage.zns_send_unknown', 'engage.sales_week_ready', 'social.post_comment_new', 'social.post_failed', 'social.queue_low', 'social.occasion_ahead', 'ads.pace_over', 'ads.daily_cap_over', 'ads.monthly_cap_over', 'ads.autoboost_refused'],
+    types: ['engage.conversation_new', 'engage.conversation_unanswered', 'engage.reply_window_closing', 'engage.quote_unanswered', 'engage.quote_paid', 'engage.quote_overdue', 'engage.order_unpaid', 'engage.order_milestone_due', 'engage.booking_tomorrow', 'engage.booking_no_show', 'engage.booking_deposit_pending', 'engage.booking_deposit_confirmed', 'engage.email_campaign_sent', 'engage.email_marketing_paused', 'engage.email_welcome_missing', 'engage.review_new', 'engage.customer_quiet', 'engage.quote_viewed', 'engage.deal_stale', 'engage.channel_broken', 'engage.shipment_update', 'engage.order_unshipped', 'engage.lead_new', 'engage.review_ask_due', 'engage.contact_shared', 'engage.customer_due_back', 'engage.customer_tier_upgraded', 'engage.customer_near_tier', 'engage.pack_low_or_expiring', 'engage.session_waitlist_opening', 'engage.csat_low_received', 'engage.order_return_claim_received', 'engage.referral_won', 'engage.referral_reward_earned', 'engage.zns_send_unknown', 'engage.sales_week_ready', 'social.post_comment_new', 'social.post_failed', 'social.queue_low', 'social.occasion_ahead', 'ads.pace_over', 'ads.daily_cap_over', 'ads.monthly_cap_over', 'ads.autoboost_refused'],
     read: async (grant, plan) => {
       const out: LineWakeItem[] = [];
       const tracker: PassFaultTracker = { failed: new Map(), succeeded: new Set() };
@@ -549,13 +724,19 @@ export function engageWakeFeed(runtime: Runtime, now: () => Date = () => new Dat
             quietCustomers: pages.flatMap((p) => p.quietCustomers),
             quotesPaid: pages.flatMap((p) => p.quotesPaid ?? []),
             quotesOverdue: pages.flatMap((p) => p.quotesOverdue ?? []),
+            ordersUnpaid: pages.flatMap((p) => p.ordersUnpaid ?? []),
+            bookingsDepositPending: pages.flatMap((p) => p.bookingsDepositPending ?? []),
+            bookingsDepositConfirmed: pages.flatMap((p) => p.bookingsDepositConfirmed ?? []),
           }),
           (p) =>
             p.quoteSteps.length >= ENGAGE_WAKE_ROWS_MAX ||
             p.bookingsTomorrow.length >= ENGAGE_WAKE_ROWS_MAX ||
             p.bookingsNoShow.length >= ENGAGE_WAKE_ROWS_MAX ||
             (p.quotesPaid?.length ?? 0) >= ENGAGE_WAKE_ROWS_MAX ||
-            (p.quotesOverdue?.length ?? 0) >= ENGAGE_WAKE_ROWS_MAX,
+            (p.quotesOverdue?.length ?? 0) >= ENGAGE_WAKE_ROWS_MAX ||
+            (p.ordersUnpaid?.length ?? 0) >= ENGAGE_WAKE_ROWS_MAX ||
+            (p.bookingsDepositPending?.length ?? 0) >= ENGAGE_WAKE_ROWS_MAX ||
+            (p.bookingsDepositConfirmed?.length ?? 0) >= ENGAGE_WAKE_ROWS_MAX,
           tracker,
         );
         if (crm) {
@@ -691,6 +872,206 @@ export function engageWakeFeed(runtime: Runtime, now: () => Date = () => new Dat
             out.push(...crmDueBackItems({ items: dueBack.items.filter((r) => !suppressed.has(r.partyId)) }));
           }
         }
+        // Customer loyalty tier upgrades & near-next-tier signals (#12391): zero-PII ids, amounts, and Vietnam day only.
+        // Post-filter partyIds through SYSTEM-only `kernel.mail.suppressed_parties` (fail-closed on error) so opted-out customers are never woken.
+        const loyalty = await readPages<EngageWakeCrmLoyalty>(
+          runtime,
+          'crm.wake.loyalty',
+          {},
+          grant,
+          plan,
+          (raw) => parsedOrNote('crm.wake.loyalty', grant, zEngageWakeCrmLoyalty, raw, tracker),
+          (pages) => ({
+            upgraded: pages.flatMap((p) => p.upgraded),
+            nearTier: pages.flatMap((p) => p.nearTier),
+          }),
+          (p) => p.hasMore === true || p.upgraded.length >= ENGAGE_WAKE_ROWS_MAX || p.nearTier.length >= ENGAGE_WAKE_ROWS_MAX,
+          tracker,
+        );
+        if (loyalty && (loyalty.upgraded.length > 0 || loyalty.nearTier.length > 0)) {
+          const uniquePartyIds = [
+            ...new Set([...loyalty.upgraded.map((u) => u.partyId), ...loyalty.nearTier.map((n) => n.partyId)]),
+          ];
+          const suppressed = new Set<string>();
+          let suppressionOk = true;
+          try {
+            for (let i = 0; i < uniquePartyIds.length; i += SUPPRESSED_PARTIES_CHUNK_MAX) {
+              const chunk = uniquePartyIds.slice(i, i + SUPPRESSED_PARTIES_CHUNK_MAX);
+              const res = await runtime.query<{ suppressedPartyIds: string[] }>(
+                'kernel.mail.suppressed_parties',
+                { partyIds: chunk },
+                { actor: WAKE_ENGAGE_SYSTEM, orgId: grant.orgId },
+              );
+              for (const id of res.suppressedPartyIds) suppressed.add(id);
+            }
+          } catch {
+            console.warn(`[mcp-wake-engage] kernel.mail.suppressed_parties failed for ${grant.grantId.slice(0, 8)}: skipping loyalty wake items`);
+            suppressionOk = false;
+          }
+          if (suppressionOk) {
+            out.push(
+              ...crmLoyaltyItems({
+                upgraded: loyalty.upgraded.filter((u) => !suppressed.has(u.partyId)),
+                nearTier: loyalty.nearTier.filter((n) => !suppressed.has(n.partyId)),
+              }),
+            );
+          }
+        }
+        // Prepaid service packs low on sessions or expiring soon (#12506, Wave G2): zero-PII ids, closed reason enum, and Monday date.
+        // Post-filter partyIds through SYSTEM-only `kernel.mail.suppressed_parties` (fail-closed on error) so opted-out customers are never woken.
+        const rawServicePacks = await readOrNull<unknown>(runtime, 'crm.wake.service_packs', {}, grant, plan, tracker);
+        const servicePacks =
+          rawServicePacks === null ? null : parsedOrNote('crm.wake.service_packs', grant, zEngageWakeServicePacks, rawServicePacks, tracker);
+        if (servicePacks && servicePacks.packs.length > 0) {
+          const uniquePartyIds = [...new Set(servicePacks.packs.map((p) => p.partyId))];
+          const suppressed = new Set<string>();
+          let suppressionOk = true;
+          try {
+            for (let i = 0; i < uniquePartyIds.length; i += SUPPRESSED_PARTIES_CHUNK_MAX) {
+              const chunk = uniquePartyIds.slice(i, i + SUPPRESSED_PARTIES_CHUNK_MAX);
+              const res = await runtime.query<{ suppressedPartyIds: string[] }>(
+                'kernel.mail.suppressed_parties',
+                { partyIds: chunk },
+                { actor: WAKE_ENGAGE_SYSTEM, orgId: grant.orgId },
+              );
+              for (const id of res.suppressedPartyIds) suppressed.add(id);
+            }
+          } catch {
+            console.warn(`[mcp-wake-engage] kernel.mail.suppressed_parties failed for ${grant.grantId.slice(0, 8)}: skipping service pack wake items`);
+            suppressionOk = false;
+          }
+          if (suppressionOk) {
+            out.push(...crmServicePackItems({ packs: servicePacks.packs.filter((p) => !suppressed.has(p.partyId)) }));
+          }
+        }
+        // Group session waitlist seat openings (#12628, Wave H2): zero-PII ids and Vietnam openedOn date only.
+        // Resolve the first non-suppressed/non-unsubscribed waitlisted candidate per open session outside `mcp_company`
+        // via SYSTEM-only `crm.group_session.waitlist_candidates_eligible` (fail-closed on error) so both linked and
+        // unlinked (`party_id IS NULL`) suppressed emails are skipped and never woken for waitlist offers.
+        const rawGroupSessions = await readOrNull<unknown>(runtime, 'crm.wake.group_sessions', {}, grant, plan, tracker);
+        const groupSessions =
+          rawGroupSessions === null
+            ? null
+            : parsedOrNote('crm.wake.group_sessions', grant, zEngageWakeGroupSessions, rawGroupSessions, tracker);
+        if (groupSessions && (groupSessions.openings.length > 0 || groupSessions.underbooked48h.length > 0)) {
+          const eligibleOpenings: EngageWakeGroupSessions['openings'] = [];
+          if (groupSessions.openings.length > 0) {
+            const sessionIds = [...new Set(groupSessions.openings.map((o) => o.sessionId))];
+            const nextBySessionId: Record<string, { registrationId: string; partyId: string | null } | null> = {};
+            let suppressionOk = true;
+            try {
+              for (let i = 0; i < sessionIds.length; i += 100) {
+                const chunk = sessionIds.slice(i, i + 100);
+                const res = await runtime.query<{
+                  nextBySessionId: Record<string, { registrationId: string; partyId: string | null } | null>;
+                }>(
+                  'crm.group_session.waitlist_candidates_eligible',
+                  { sessionIds: chunk },
+                  { actor: WAKE_ENGAGE_SYSTEM, orgId: grant.orgId },
+                );
+                Object.assign(nextBySessionId, res.nextBySessionId);
+              }
+            } catch {
+              console.warn(
+                `[mcp-wake-engage] crm.group_session.waitlist_candidates_eligible failed for ${grant.grantId.slice(0, 8)}: skipping group session waitlist wake items`,
+              );
+              suppressionOk = false;
+            }
+            if (suppressionOk) {
+              for (const opening of groupSessions.openings) {
+                const eligible = nextBySessionId[opening.sessionId] ?? null;
+                if (!eligible) continue;
+                eligibleOpenings.push({
+                  ...opening,
+                  registrationId: eligible.registrationId,
+                  partyId: eligible.partyId,
+                });
+              }
+            }
+          }
+          if (eligibleOpenings.length > 0 || groupSessions.underbooked48h.length > 0) {
+            out.push(
+              ...crmGroupSessionItems({
+                openings: eligibleOpenings,
+                underbooked48h: groupSessions.underbooked48h,
+              }),
+            );
+          }
+        }
+        // Low post-order / post-booking CSAT (1-3 stars, #12508, Wave G4): zero-PII ids, closed source/rating, and Vietnam day.
+        // Post-filter partyIds through SYSTEM-only `kernel.mail.suppressed_parties` (fail-closed on error) so opted-out customers are never woken.
+        const csatLow = await readPages<EngageWakeCrmCsatLow>(
+          runtime,
+          'crm.wake.csat_low',
+          {},
+          grant,
+          plan,
+          (raw) => parsedOrNote('crm.wake.csat_low', grant, zEngageWakeCrmCsatLow, raw, tracker),
+          (pages) => ({ items: pages.flatMap((p) => p.items) }),
+          (p) => p.items.length >= ENGAGE_WAKE_ROWS_MAX,
+          tracker,
+        );
+        if (csatLow && csatLow.items.length > 0) {
+          const uniquePartyIds = [...new Set(csatLow.items.map((r) => r.partyId))];
+          const suppressed = new Set<string>();
+          let suppressionOk = true;
+          try {
+            for (let i = 0; i < uniquePartyIds.length; i += SUPPRESSED_PARTIES_CHUNK_MAX) {
+              const chunk = uniquePartyIds.slice(i, i + SUPPRESSED_PARTIES_CHUNK_MAX);
+              const res = await runtime.query<{ suppressedPartyIds: string[] }>(
+                'kernel.mail.suppressed_parties',
+                { partyIds: chunk },
+                { actor: WAKE_ENGAGE_SYSTEM, orgId: grant.orgId },
+              );
+              for (const id of res.suppressedPartyIds) suppressed.add(id);
+            }
+          } catch {
+            console.warn(`[mcp-wake-engage] kernel.mail.suppressed_parties failed for ${grant.grantId.slice(0, 8)}: skipping low CSAT wake items`);
+            suppressionOk = false;
+          }
+          if (suppressionOk) {
+            out.push(...crmCsatLowItems({ items: csatLow.items.filter((r) => !suppressed.has(r.partyId)) }));
+          }
+        }
+        // Sales Order return, exchange, and warranty claims (#12631, Wave H5): zero-PII ids, closed claimType/warrantyState, and Vietnam day.
+        // Post-filter partyIds through SYSTEM-only `kernel.mail.suppressed_parties` (fail-closed on error) so opted-out customers are never woken.
+        const orderReturnClaims = await readPages<EngageWakeCrmOrderReturnClaims>(
+          runtime,
+          'crm.wake.order_return_claims',
+          {},
+          grant,
+          plan,
+          (raw) => parsedOrNote('crm.wake.order_return_claims', grant, zEngageWakeCrmOrderReturnClaims, raw, tracker),
+          (pages) => ({ items: pages.flatMap((p) => p.items) }),
+          (p) => p.items.length >= ENGAGE_WAKE_ROWS_MAX,
+          tracker,
+        );
+        if (orderReturnClaims && orderReturnClaims.items.length > 0) {
+          const uniquePartyIds = [...new Set(orderReturnClaims.items.map((r) => r.partyId))];
+          const suppressed = new Set<string>();
+          let suppressionOk = true;
+          try {
+            for (let i = 0; i < uniquePartyIds.length; i += SUPPRESSED_PARTIES_CHUNK_MAX) {
+              const chunk = uniquePartyIds.slice(i, i + SUPPRESSED_PARTIES_CHUNK_MAX);
+              const res = await runtime.query<{ suppressedPartyIds: string[] }>(
+                'kernel.mail.suppressed_parties',
+                { partyIds: chunk },
+                { actor: WAKE_ENGAGE_SYSTEM, orgId: grant.orgId },
+              );
+              for (const id of res.suppressedPartyIds) suppressed.add(id);
+            }
+          } catch {
+            console.warn(`[mcp-wake-engage] kernel.mail.suppressed_parties failed for ${grant.grantId.slice(0, 8)}: skipping order return claim wake items`);
+            suppressionOk = false;
+          }
+          if (suppressionOk) {
+            out.push(
+              ...crmOrderReturnClaimItems({
+                items: orderReturnClaims.items.filter((r) => !suppressed.has(r.partyId)),
+              }),
+            );
+          }
+        }
         // Deal referral won (#8184): ids and first-win Vietnam day only; wakes Dy once per referred deal so Dy can propose a thank-you.
         const referrals = await readPages<EngageWakeCrmReferrals>(
           runtime,
@@ -704,6 +1085,49 @@ export function engageWakeFeed(runtime: Runtime, now: () => Date = () => new Dat
           tracker,
         );
         if (referrals) out.push(...crmReferralItems(referrals));
+        // Customer referral reward voucher earned (#12507, Wave G3): zero-PII ids, reward value, currency word, and Vietnam day only.
+        // Post-filter referrerPartyIds through SYSTEM-only `kernel.mail.suppressed_parties` (fail-closed on error) so opted-out customers are never woken.
+        const referralRewards = await readPages<EngageWakeCrmReferralRewards>(
+          runtime,
+          'crm.wake.referral_rewards',
+          {},
+          grant,
+          plan,
+          (raw) => parsedOrNote('crm.wake.referral_rewards', grant, zEngageWakeCrmReferralRewards, raw, tracker),
+          (pages) => ({
+            items: pages.flatMap((p) => p.items),
+          }),
+          (p) => p.hasMore === true || p.items.length >= ENGAGE_WAKE_ROWS_MAX,
+          tracker,
+        );
+        if (referralRewards && referralRewards.items.length > 0) {
+          const uniqueReferrerIds = [...new Set(referralRewards.items.map((r) => r.referrerPartyId))];
+          const suppressed = new Set<string>();
+          let suppressionOk = true;
+          try {
+            for (let i = 0; i < uniqueReferrerIds.length; i += SUPPRESSED_PARTIES_CHUNK_MAX) {
+              const chunk = uniqueReferrerIds.slice(i, i + SUPPRESSED_PARTIES_CHUNK_MAX);
+              const res = await runtime.query<{ suppressedPartyIds: string[] }>(
+                'kernel.mail.suppressed_parties',
+                { partyIds: chunk },
+                { actor: WAKE_ENGAGE_SYSTEM, orgId: grant.orgId },
+              );
+              for (const id of res.suppressedPartyIds) suppressed.add(id);
+            }
+          } catch {
+            console.warn(
+              `[mcp-wake-engage] kernel.mail.suppressed_parties failed for ${grant.grantId.slice(0, 8)}: skipping referral reward wake items`,
+            );
+            suppressionOk = false;
+          }
+          if (suppressionOk) {
+            out.push(
+              ...crmReferralRewardItems({
+                items: referralRewards.items.filter((r) => !suppressed.has(r.referrerPartyId)),
+              }),
+            );
+          }
+        }
         // Zalo ZNS sends settled as unknown (#8428): ids and Vietnam settled day only; wakes Dy so the owner can verify by hand.
         const znsUnknown = await readPages<EngageWakeCrmZnsUnknown>(
           runtime,
@@ -717,6 +1141,47 @@ export function engageWakeFeed(runtime: Runtime, now: () => Date = () => new Dat
           tracker,
         );
         if (znsUnknown) out.push(...crmZnsUnknownItems(znsUnknown));
+        // Sales order payment milestones due soon or overdue (#12627, Wave H1): zero-PII ids, due date, amount, currency, and urgency.
+        // Post-filter partyIds through SYSTEM-only `kernel.mail.suppressed_parties` (fail-closed on error) so opted-out customers are never woken.
+        const orderMilestones = await readPages<EngageWakeOrderMilestones>(
+          runtime,
+          'crm.wake.order_milestones',
+          {},
+          grant,
+          plan,
+          (raw) => parsedOrNote('crm.wake.order_milestones', grant, zEngageWakeOrderMilestones, raw, tracker),
+          (pages) => ({ milestones: pages.flatMap((p) => p.milestones) }),
+          (p) => p.milestones.length >= ENGAGE_WAKE_ROWS_MAX,
+          tracker,
+        );
+        if (orderMilestones && orderMilestones.milestones.length > 0) {
+          const uniquePartyIds = [...new Set(orderMilestones.milestones.map((m) => m.partyId))];
+          const suppressed = new Set<string>();
+          let suppressionOk = true;
+          try {
+            for (let i = 0; i < uniquePartyIds.length; i += SUPPRESSED_PARTIES_CHUNK_MAX) {
+              const chunk = uniquePartyIds.slice(i, i + SUPPRESSED_PARTIES_CHUNK_MAX);
+              const res = await runtime.query<{ suppressedPartyIds: string[] }>(
+                'kernel.mail.suppressed_parties',
+                { partyIds: chunk },
+                { actor: WAKE_ENGAGE_SYSTEM, orgId: grant.orgId },
+              );
+              for (const id of res.suppressedPartyIds) suppressed.add(id);
+            }
+          } catch {
+            console.warn(
+              `[mcp-wake-engage] kernel.mail.suppressed_parties failed for ${grant.grantId.slice(0, 8)}: skipping order milestone wake items`,
+            );
+            suppressionOk = false;
+          }
+          if (suppressionOk) {
+            out.push(
+              ...crmOrderMilestoneItems({
+                milestones: orderMilestones.milestones.filter((m) => !suppressed.has(m.partyId)),
+              }),
+            );
+          }
+        }
         // Dy's weekly sales note (#8181): Monday 07:00+ Vietnam time, once per org per week, skipped when CRM or Notes is switched off.
         if (!plan.appsOff.includes('crm') && !plan.appsOff.includes('notes')) {
           out.push(...salesWeekItems(now(), grant.orgId));

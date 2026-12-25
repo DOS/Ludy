@@ -10,18 +10,18 @@ import { money } from '@ludy/l10n-vn';
 import { zCashCountWorksheetInput, type CashCountWorksheet } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { defineQuery } from '@ludy/kernel-runtime';
-import { booksOn } from './books.ts';
-import { isDongCashAccount } from './domain/cash-count.ts';
+import {
+  cashCountAccountPrefix,
+  defaultCashCountAccount,
+  isSupportedCashCountAccount,
+} from './domain/cash-count.ts';
 import { canonical } from './domain/money.ts';
 import { householdProfileView } from './household.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { balances } from './statements.ts';
+import { effectiveBooksRegime } from './statements-regime.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
-
-// The account a count starts on when the entity has no dong cash entry yet. Circular 133 Art. 12 khoản 2 gives 111 two level-2 accounts, 1111 (tiền Việt Nam) and 1112 (ngoại tệ); the Circular 99 chart of
-// the books (migration 20261103020000, chart_account) lists 111 "Tiền mặt" with no sub-account, so a posting to 1111 is refused there (a journal line must be in the entity's chart). A household keeps its cash on 111.
-const defaultCashAccount = (books: CashCountWorksheet['books']): string => (books === 'tt133' ? '1111' : '111');
 
 export const cashCountWorksheet = defineQuery({
   name: 'finance.cash_count.worksheet',
@@ -35,8 +35,9 @@ export const cashCountWorksheet = defineQuery({
       const hasCashBook = view.books.some((b) => b.book === 'S2e');
       if (!hasCashBook) return { date, legalEntityId, books: 'household', bookAvailable: false, accounts: [] };
     }
-    const { regime } = await booksOn(ctx, legalEntityId, date);
-    const rows = await balances(ctx, legalEntityId, null, date, false, ['111']).execute();
+    const { regime } = await effectiveBooksRegime(ctx, legalEntityId, date);
+    const cashPrefix = kind?.kind === 'household' ? '111' : cashCountAccountPrefix(regime);
+    const rows = await balances(ctx, legalEntityId, null, date, false, [cashPrefix], undefined, regime).execute();
     const totals = new Map<string, ReturnType<typeof money>>();
     for (const row of rows) {
       totals.set(
@@ -46,9 +47,15 @@ export const cashCountWorksheet = defineQuery({
     }
     const accounts: CashCountWorksheet['accounts'] = [...totals.keys()]
       .sort()
-      .map((account) => ({ account, bookBalance: canonical(totals.get(account) as ReturnType<typeof money>), supported: isDongCashAccount(account) }));
+      .map((account) => ({
+        account,
+        bookBalance: canonical(totals.get(account) as ReturnType<typeof money>),
+        supported: isSupportedCashCountAccount(account, regime),
+      }));
     const books: CashCountWorksheet['books'] = kind?.kind === 'household' ? 'household' : regime === 'tt99' ? 'tt99' : 'tt133';
-    if (!accounts.some((a) => a.supported)) accounts.unshift({ account: defaultCashAccount(books), bookBalance: '0', supported: true });
+    if (!accounts.some((a) => a.supported)) {
+      accounts.unshift({ account: defaultCashCountAccount(regime, kind?.kind), bookBalance: '0', supported: true });
+    }
     return { date, legalEntityId, books, bookAvailable: true, accounts };
   },
 });

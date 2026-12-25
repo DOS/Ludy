@@ -31,7 +31,7 @@ import {
 } from '../lib/integrations-hub.ts';
 import { installedModules, useModulesVersion } from '../lib/org-modules.ts';
 
-const MESSAGING_PROVIDERS = new Set(['zalo_oa', 'zalo', 'messenger', 'telegram', 'whatsapp', 'email', 'line', 'tiktok_shop', 'bio_inquiry', 'landing_page']);
+const MESSAGING_PROVIDERS = new Set(['zalo_oa', 'zalo', 'messenger', 'telegram', 'whatsapp', 'email', 'line', 'tiktok_shop', 'bio_inquiry', 'landing_page', 'web_chat']);
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
 
 function isSafeOAuthRedirectUrl(raw: string): boolean {

@@ -493,6 +493,38 @@ suite('CRM custom fields on PostgreSQL (#12122)', () => {
     expect(updateLine).toContain('[text]');
     expect(updateLine).toContain('Khách cần triển khai tháng 3 -> Khách dời triển khai sang tháng 4');
 
+    // The card hides the raw values, so ten long old -> new diffs must all be listed, never cut (#12309).
+    const longFields: CrmCustomFieldDefinition[] = [];
+    for (let i = 1; i <= 10; i += 1) {
+      longFields.push(
+        await exec<CrmCustomFieldDefinition>(o, 'crm.custom_field.create', { entityType: 'deal', name: `Mô tả dài ${i}`, fieldType: 'text' }),
+      );
+    }
+    const proposeLong = (ch: string) =>
+      rt.execute<{ proposalId: string }>(
+        'crm.custom_field.fill_approved',
+        {
+          payload: {
+            entityType: 'deal',
+            entityId: targetDealId,
+            values: longFields.map((f, i) => ({ fieldId: f.id, value: `${ch.repeat(490)}-${i}`, citation: 'Khách gửi mô tả' })),
+          },
+        },
+        { actor: mcpActor, orgId: o.orgId },
+      );
+    const first = await proposeLong('a');
+    await exec(o, 'kernel.proposal.approve', { id: first.proposalId, revision: 1 }, asUser(o.admin));
+    const second = await proposeLong('b');
+    const longInbox = await query<{ engage: { about: Array<{ label: string; value: string }> } | null }>(
+      o,
+      'kernel.inbox.get',
+      { id: second.proposalId },
+      asUser(o.admin),
+    );
+    const longLine = longInbox.engage?.about.find((a) => a.label === 'customFieldUpdates')?.value ?? '';
+    expect(longLine).toContain('Mô tả dài 10');
+    expect(longLine).toContain(`${'a'.repeat(490)}-9 -> ${'b'.repeat(490)}-9`);
+
     // Proposal targeting an already human-verified field surfaces an explicit warning in the inbox card
     // and must fail approval with 409 VERIFIED_VALUE_PROTECTED.
     const verifiedProposal = await rt.execute<{ proposalId: string }>(

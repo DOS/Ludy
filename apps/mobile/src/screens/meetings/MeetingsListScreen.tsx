@@ -72,6 +72,7 @@ import {
   formatMeetingDateTime,
   formatMeetingDuration,
   formatSearchHitQuotePlainText,
+  formatTodayEventTimeRange,
   formatTranscriptClock,
   groupSearchHitsByMeeting,
   MEETING_SEARCH_DEBOUNCE_MS,
@@ -100,10 +101,31 @@ import {
   type RecordMeetingPrefill,
   type UpcomingAgendaEvent,
 } from './model.ts';
+import { canViewMeetingHighlights } from './highlights.ts';
+import {
+  buildMobileDailyRitual,
+  getMobileDailyRitualCopy,
+  vietnamDayOfMs,
+} from './daily-ritual-model.ts';
+import {
+  buildMobileMeetingListRows,
+  computeMobileSmartChipCounts,
+  filterMeetingsByMobileSmartChip,
+  getMobileHubSmartViewsCopy,
+  MOBILE_MEETING_GROUP_MODES,
+  MOBILE_MEETING_SMART_CHIPS,
+  type MobileMeetingGroupBy,
+  type MobileMeetingListRow,
+  type MobileMeetingSmartChip,
+} from './hub-smart-views-model.ts';
 import { MeetingsOrgAdminModal } from './MeetingsOrgAdminModal.tsx';
 import { MeetingsPersonalSettingsModal } from './MeetingsPersonalSettingsModal.tsx';
+import { HighlightReelModal } from './HighlightReelModal.tsx';
+import { QuickKnowledgeSearchModal } from './QuickKnowledgeSearchModal.tsx';
+import { reelText } from './i18n-reel-export.ts';
 import { canManageOrgMeetingsAdmin } from './slice3y-model.ts';
 import { OpenActionsView } from './OpenActionsView.tsx';
+import { PreMeetingBriefSheet } from './PreMeetingBriefSheet.tsx';
 import { PreMeetingPrepCard } from './PreMeetingPrepCard.tsx';
 import { RecordMeetingScreen } from './RecordMeetingScreen.tsx';
 import type { MeetingRecordingScope } from './recording-queue.ts';
@@ -122,6 +144,7 @@ interface MeetingsListScreenProps {
   locale: Locale;
   canSwitchOrg: boolean;
   onSwitchOrg: () => void;
+  onOpenApprovals?: () => void;
   isActiveTab?: boolean;
   isReadOnly?: boolean;
   initialMeetingId?: string | null;
@@ -304,6 +327,10 @@ export function matchesOfflineMeetingTitle(title: string, query: string): boolea
   return foldMeetingTitleForOfflineSearch(title).includes(foldedQuery);
 }
 
+function extractMeetingListRowKey(row: MobileMeetingListRow | MeetingListItem): string {
+  return 'kind' in row ? row.key : row.id;
+}
+
 function RowSeparator() {
   return <View style={{ height: 12 }} />;
 }
@@ -319,6 +346,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     locale,
     canSwitchOrg,
     onSwitchOrg,
+    onOpenApprovals,
     isActiveTab = true,
     isReadOnly = false,
     initialMeetingId,
@@ -358,6 +386,11 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
   const [webFeedback, setWebFeedback] = useState<string | null>(null);
   const [personalSettingsOpen, setPersonalSettingsOpen] = useState(false);
   const [orgAdminOpen, setOrgAdminOpen] = useState(false);
+  const [reelOpen, setReelOpen] = useState(false);
+  const [knowledgeSearchOpen, setKnowledgeSearchOpen] = useState(false);
+  const [smartChip, setSmartChip] = useState<MobileMeetingSmartChip>('all');
+  const [groupBy, setGroupBy] = useState<MobileMeetingGroupBy>('none');
+  const [briefSheetEvent, setBriefSheetEvent] = useState<UpcomingAgendaEvent | null>(null);
   const [subTab, setSubTab] = useState<MeetingsSubTab>('meetings');
   const [openActionsTotal, setOpenActionsTotal] = useState<number | null>(null);
   const [childRevocationReason, setChildRevocationReason] = useState<'module-disabled' | 'auth' | null>(null);
@@ -424,6 +457,11 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     setWebFeedback(null);
     setPersonalSettingsOpen(false);
     setOrgAdminOpen(false);
+    setReelOpen(false);
+    setKnowledgeSearchOpen(false);
+    setSmartChip('all');
+    setGroupBy('none');
+    setBriefSheetEvent(null);
     setSubTab('meetings');
     setOpenActionsTotal(null);
     setChildRevocationReason(null);
@@ -483,10 +521,21 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     if (typeof session.subscribe !== 'function') return;
     return session.subscribe(() => {
       if (mountedRef.current) {
+        const st = session.state();
+        if (st.status !== 'active') {
+          setBriefSheetEvent(null);
+          setKnowledgeSearchOpen(false);
+        } else if (
+          st.serverUrl !== serverUrl ||
+          st.orgSlug !== orgSlug ||
+          !isStrictlyBoundUser(session.boundUserId(), userId)
+        ) {
+          setKnowledgeSearchOpen(false);
+        }
         setSessionBindingTick((n) => n + 1);
       }
     });
-  }, []);
+  }, [serverUrl, orgSlug, userId]);
 
   useEffect(() => {
     let cancelled = false;
@@ -934,6 +983,45 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     return () => clearTimeout(timer);
   }, [upcomingEventsForExpiry]);
 
+  const hasLiveDailyRitualAgenda =
+    !isReadOnly &&
+    !listScopeBlocked &&
+    isActiveTab &&
+    subTab === 'meetings' &&
+    debouncedQuery === '' &&
+    !recordingOpen &&
+    !selectedMeetingId &&
+    ((todayQuery.data?.enabled === true && todayQuery.data.items.length > 0) ||
+      upcomingEventsForExpiry.length > 0);
+
+  const dailyRitualVnDayRef = useRef<string>(vietnamDayOfMs(Date.now()));
+  const todayRefetchRef = useRef(todayQuery.refetch);
+  todayRefetchRef.current = todayQuery.refetch;
+  const upcomingRefetchRef = useRef(upcomingAgendaQuery.refetch);
+  upcomingRefetchRef.current = upcomingAgendaQuery.refetch;
+
+  useEffect(() => {
+    if (!hasLiveDailyRitualAgenda) return;
+    const checkDayRollover = (nextMs: number) => {
+      const nextDay = vietnamDayOfMs(nextMs);
+      if (nextDay !== dailyRitualVnDayRef.current) {
+        dailyRitualVnDayRef.current = nextDay;
+        setAgendaClockMs(nextMs);
+        void upcomingRefetchRef.current();
+        if (canUsePersonalSettings) {
+          void todayRefetchRef.current();
+        }
+      }
+    };
+    checkDayRollover(Date.now());
+    const timer = setInterval(() => {
+      const nextMs = Date.now();
+      setAgendaClockMs(nextMs);
+      checkDayRollover(nextMs);
+    }, 30_000);
+    return () => clearInterval(timer);
+  }, [hasLiveDailyRitualAgenda, canUsePersonalSettings]);
+
   const prepQueryKey = useMemo(
     () => ['meetings', 'prep', serverUrl, orgSlug, userId ?? ''] as const,
     [serverUrl, orgSlug, userId],
@@ -1129,6 +1217,27 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     setSelectedMeetingId(hit.meetingId);
   }
 
+  function handleOpenKnowledgeHit(
+    targetMeetingId: string,
+    targetSegmentId?: string | null,
+    targetSearchQuery?: string | null,
+  ) {
+    if (!isValidUuid(targetMeetingId)) return;
+    const targetLower = targetMeetingId.toLowerCase();
+    const matched =
+      displayedItems.find((item) => item.id.toLowerCase() === targetLower) ??
+      cachedSnapshot?.meetings.find((item) => item.id.toLowerCase() === targetLower) ??
+      null;
+    setSelectedMeetingSummary(matched);
+    setSelectedSegmentId(
+      targetSegmentId && isValidUuid(targetSegmentId) ? targetSegmentId : null,
+    );
+    setSelectedSearchQuery(
+      targetSearchQuery && targetSearchQuery.trim() !== '' ? targetSearchQuery.trim() : null,
+    );
+    setSelectedMeetingId(matched?.id ?? targetMeetingId);
+  }
+
   async function handleCopySearchQuote(hit: MeetingSearchHit) {
     if (copyingQuoteRef.current || copyingQuoteSegmentId !== null) return;
     const quoteText = formatSearchHitQuotePlainText(hit);
@@ -1189,12 +1298,43 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
       setOpenActionsTotal(null);
       setPersonalSettingsOpen(false);
       setOrgAdminOpen(false);
+      setKnowledgeSearchOpen(false);
+      setBriefSheetEvent(null);
       setSelectedMeetingId(null);
       setSelectedMeetingSummary(null);
       setSelectedSegmentId(null);
       setSelectedSearchQuery(null);
     }
   }, [isBlocked]);
+
+  useEffect(() => {
+    if (role === 'viewer') {
+      setKnowledgeSearchOpen(false);
+    }
+  }, [role]);
+
+  useEffect(() => {
+    if (!userId || !knowledgeSearchOpen) return;
+    let cancelled = false;
+    const expectedScope = `${serverUrl}:${orgSlug}:${userId}`;
+    const startEpoch = meetingsCache.epoch();
+    void meetingsCache
+      .load(serverUrl, orgSlug, userId)
+      .then((snap) => {
+        if (
+          !cancelled &&
+          mountedRef.current &&
+          scopeRef.current === expectedScope &&
+          meetingsCache.epoch() === startEpoch
+        ) {
+          setCachedSnapshot(snap);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [knowledgeSearchOpen, serverUrl, orgSlug, userId]);
 
   function handleRefreshMeetings() {
     setAgendaClockMs(Date.now());
@@ -1234,17 +1374,19 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
   function handleRecordUpcomingEvent(event: UpcomingAgendaEvent) {
     if (role === 'viewer' || isReadOnly || isBlocked) return;
     if (activeRecordingStore.get() !== null) return;
-    if (event.meetingId) {
-      handleOpenMeetingById(event.meetingId);
+    const latestEvents = upcomingAgendaQuery.data?.enabled ? upcomingAgendaQuery.data.events : [];
+    const liveEvent = latestEvents.find((item) => item.id === event.id) ?? event;
+    if (liveEvent.meetingId) {
+      handleOpenMeetingById(liveEvent.meetingId);
       return;
     }
-    const endMs = Date.parse(event.endsAt);
+    const endMs = Date.parse(liveEvent.endsAt);
     if (!Number.isNaN(endMs) && endMs <= Date.now()) {
       setAgendaClockMs(Date.now());
       return;
     }
-    if (pendingAgendaIds.has(event.id.toLowerCase())) return;
-    setRecordPrefill(buildRecordPrefillFromAgendaEvent(event));
+    if (pendingAgendaIds.has(liveEvent.id.toLowerCase())) return;
+    setRecordPrefill(buildRecordPrefillFromAgendaEvent(liveEvent));
     setRecordingOpen(true);
   }
 
@@ -1267,6 +1409,16 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
           setRecordPrefill(null);
         }}
         onRecordingUploaded={handleRecordingUploaded}
+        onScopeRevoked={(reason) => {
+          void meetingsCache.clearScope({ serverUrl, orgSlug, userId }).catch(() => undefined);
+          clearRevokedMeetingsQueries(qc, { serverUrl, orgSlug });
+          setRecordingOpen(false);
+          setRecordPrefill(null);
+          setBriefSheetEvent(null);
+          setChildRevocationReason(reason);
+          setCachedSnapshot(null);
+          setOpenActionsTotal(null);
+        }}
         onOpenMeeting={(meetingId) => {
           if (!isValidUuid(meetingId)) return;
           setRecordingOpen(false);
@@ -1300,8 +1452,25 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
           setSelectedMeetingSummary(null);
           setSelectedSegmentId(null);
           setSelectedSearchQuery(null);
+          if (userId) {
+            const expectedScope = `${serverUrl}:${orgSlug}:${userId}`;
+            const startEpoch = meetingsCache.epoch();
+            void meetingsCache
+              .load(serverUrl, orgSlug, userId)
+              .then((snap) => {
+                if (
+                  mountedRef.current &&
+                  scopeRef.current === expectedScope &&
+                  meetingsCache.epoch() === startEpoch
+                ) {
+                  setCachedSnapshot(snap);
+                }
+              })
+              .catch(() => undefined);
+          }
         }}
         onOpenMeeting={handleOpenMeetingById}
+        onOpenApprovals={onOpenApprovals}
         onMeetingNotFound={(notFoundId) => {
           setSelectedMeetingSummary((prev) => (prev?.id === notFoundId ? null : prev));
           setCachedSnapshot((prev) =>
@@ -1535,12 +1704,41 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
   const activeUpcomingEvents = upcomingAgendaData
     ? filterActiveUpcomingAgendaEvents(upcomingAgendaData.events, agendaClockMs)
     : [];
+  const latestUpcomingEvents = upcomingAgendaQuery.data?.enabled
+    ? upcomingAgendaQuery.data.events
+    : [];
+  const resolvedBriefSheetEvent = briefSheetEvent
+    ? (latestUpcomingEvents.find((item) => item.id === briefSheetEvent.id) ?? briefSheetEvent)
+    : null;
+
+  const hubNowMs = agendaClockMs;
+  const hubViewsCopy = getMobileHubSmartViewsCopy(locale);
+  const dailyRitualCopy = getMobileDailyRitualCopy(locale);
+  const dailyRitual = buildMobileDailyRitual({
+    today: todayQuery.data ?? null,
+    upcomingEvents: activeUpcomingEvents,
+    openActionsTotal,
+    displayedItems,
+    role,
+    isOffline,
+    isBlocked,
+    isRecordingActive,
+    hasMoreMeetings: meetingsQuery.hasNextPage === true,
+    pendingAgendaIds,
+    searchQuery: debouncedQuery,
+    nowMs: hubNowMs,
+  });
+  const smartChipCounts = computeMobileSmartChipCounts(displayedItems, hubNowMs);
+  const filteredDisplayedItems = filterMeetingsByMobileSmartChip(displayedItems, smartChip, hubNowMs);
+  const listRows: MobileMeetingListRow[] = isBlocked
+    ? []
+    : buildMobileMeetingListRows(filteredDisplayedItems, groupBy, locale, hubNowMs);
 
   return (
     <View style={{ flex: 1, backgroundColor: palette.background }}>
       <FlatList
-        data={isBlocked ? [] : displayedItems}
-        keyExtractor={(item) => item.id}
+        data={listRows}
+        keyExtractor={extractMeetingListRowKey}
         ItemSeparatorComponent={RowSeparator}
         contentContainerStyle={styles.scrollContent}
         refreshControl={
@@ -1586,6 +1784,16 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
                     label={t('meetings.refresh')}
                     busy={meetingsQuery.isFetching && !meetingsQuery.isPending}
                     onPress={handleRefreshMeetings}
+                  />
+                ) : null}
+                {!isReadOnly && !isBlocked && canViewMeetingHighlights({ role }) ? (
+                  <SecondaryButton label={reelText(locale, 'reelOpen')} onPress={() => setReelOpen(true)} />
+                ) : null}
+                {!isBlocked && role !== 'viewer' ? (
+                  <SecondaryButton
+                    label={hubViewsCopy.openQuickSearch}
+                    accessibilityLabel={hubViewsCopy.openQuickSearchA11y}
+                    onPress={() => setKnowledgeSearchOpen(true)}
                   />
                 ) : null}
                 {!isBlocked && canUsePersonalSettings ? (
@@ -1647,6 +1855,136 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
               </Banner>
             ) : null}
 
+            {dailyRitual.visible ? (
+              <View
+                testID="mobile-meetings-daily-ritual"
+                style={[
+                  styles.card,
+                  {
+                    borderColor: palette.border,
+                    backgroundColor: palette.surface,
+                    gap: 8,
+                  },
+                ]}
+              >
+                <SectionHeading>{dailyRitualCopy.heading}</SectionHeading>
+
+                <View style={styles.actionsRow}>
+                  {dailyRitual.todayRemainingUnrecordedCount > 0 ? (
+                    <Badge
+                      label={dailyRitualCopy.remainingUnrecorded(
+                        dailyRitual.todayRemainingUnrecordedCount,
+                      )}
+                      tone="info"
+                    />
+                  ) : null}
+                  {dailyRitual.followUpCount > 0 ? (
+                    <Badge
+                      label={
+                        dailyRitual.followUpSource === 'offline-cache'
+                          ? dailyRitualCopy.followUpOfflinePill(dailyRitual.followUpCount)
+                          : dailyRitual.followUpSource === 'loaded'
+                            ? dailyRitualCopy.followUpLoadedPill(
+                                dailyRitual.followUpCount,
+                                dailyRitual.hasMoreFollowUpPages,
+                              )
+                            : dailyRitualCopy.followUpPill(dailyRitual.followUpCount)
+                      }
+                      tone="warn"
+                    />
+                  ) : null}
+                </View>
+
+                {dailyRitual.nextMeeting ? (() => {
+                  const nextMeeting = dailyRitual.nextMeeting;
+                  const nextTitle = nextMeeting.title || dailyRitualCopy.untitledMeeting;
+                  const timeRange = formatTodayEventTimeRange(
+                    nextMeeting.startsAt,
+                    nextMeeting.endsAt,
+                  );
+                  const briefCue = dailyRitualCopy.briefCue(
+                    nextMeeting.briefDecisionsCount,
+                    nextMeeting.briefOpenItemsCount,
+                    nextMeeting.briefDealsCount,
+                  );
+                  return (
+                    <View
+                      style={{
+                        borderTopWidth: 1,
+                        borderTopColor: palette.border,
+                        paddingTop: 8,
+                        gap: 6,
+                      }}
+                    >
+                      <View style={styles.actionsRow}>
+                        <Badge
+                          label={dailyRitualCopy.statusLabels[nextMeeting.status]}
+                          tone={
+                            nextMeeting.status === 'in_progress'
+                              ? 'success'
+                              : nextMeeting.status === 'starting_soon'
+                                ? 'warn'
+                                : 'info'
+                          }
+                        />
+                        {timeRange ? (
+                          <Text style={[styles.meta, { color: palette.muted }]}>{timeRange}</Text>
+                        ) : null}
+                        {nextMeeting.isPendingUpload ? (
+                          <Badge label={dailyRitualCopy.pendingUploadBadge} tone="warn" />
+                        ) : null}
+                      </View>
+                      <Text style={[styles.cardTitle, { color: palette.text }]}>{nextTitle}</Text>
+                      {briefCue ? (
+                        <Text style={[styles.meta, { color: palette.muted }]}>{briefCue}</Text>
+                      ) : null}
+                      <View style={styles.actionsRow}>
+                        {nextMeeting.recordedMeetingId ? (
+                          <SecondaryButton
+                            label={dailyRitualCopy.openMeeting}
+                            accessibilityLabel={dailyRitualCopy.openMeetingA11y(nextTitle)}
+                            onPress={() => handleOpenMeetingById(nextMeeting.recordedMeetingId!)}
+                          />
+                        ) : nextMeeting.canRecordNow ? (
+                          <SecondaryButton
+                            label={dailyRitualCopy.recordNow}
+                            accessibilityLabel={dailyRitualCopy.recordNowA11y(nextTitle)}
+                            onPress={() => handleRecordTodayEvent(nextMeeting.event)}
+                          />
+                        ) : null}
+                        {nextMeeting.canOpenBrief ? (
+                          <SecondaryButton
+                            label={dailyRitualCopy.viewBrief}
+                            accessibilityLabel={dailyRitualCopy.viewBriefA11y(nextTitle)}
+                            onPress={() => setBriefSheetEvent(nextMeeting.event)}
+                          />
+                        ) : null}
+                      </View>
+                    </View>
+                  );
+                })() : null}
+
+                {dailyRitual.followUpCount > 0 ? (
+                  <View style={styles.actionsRow}>
+                    {dailyRitual.canOpenActionsTab ? (
+                      <ChoiceChip
+                        label={dailyRitualCopy.openActionsTab}
+                        selected={subTab === 'actions'}
+                        onPress={() => setSubTab('actions')}
+                      />
+                    ) : null}
+                    <ChoiceChip
+                      label={dailyRitualCopy.filterNeedsAction}
+                      selected={smartChip === 'needs_action'}
+                      onPress={() =>
+                        setSmartChip(smartChip === 'needs_action' ? 'all' : 'needs_action')
+                      }
+                    />
+                  </View>
+                ) : null}
+              </View>
+            ) : null}
+
             {!isReadOnly && !isBlocked && canUsePersonalSettings && debouncedQuery === '' ? (
               <TodayMeetingsHubCard
                 key={`today-hub:${serverUrl}:${orgSlug}:${userId ?? ''}`}
@@ -1677,6 +2015,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
                 nowMs={agendaClockMs}
                 onOpenMeeting={handleOpenMeetingById}
                 onRecordEvent={handleRecordUpcomingEvent}
+                onOpenBrief={(event) => setBriefSheetEvent(event)}
               />
             ) : null}
 
@@ -2025,6 +2364,37 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
                 </View>
               )
             ) : null}
+
+            {!isBlocked && (displayedItems.length > 0 || smartChip !== 'all' || groupBy !== 'none') ? (
+              <View style={{ gap: 8 }}>
+                <Text style={[styles.meta, { color: palette.muted, fontWeight: '600' }]}>
+                  {hubViewsCopy.chipsHeading}
+                </Text>
+                <View style={styles.actionsRow}>
+                  {MOBILE_MEETING_SMART_CHIPS.map((chip) => (
+                    <ChoiceChip
+                      key={chip}
+                      label={`${hubViewsCopy.chips[chip]} (${smartChipCounts[chip]})`}
+                      selected={smartChip === chip}
+                      onPress={() => setSmartChip(chip)}
+                    />
+                  ))}
+                </View>
+                <Text style={[styles.meta, { color: palette.muted, fontWeight: '600' }]}>
+                  {hubViewsCopy.groupByLabel}
+                </Text>
+                <View style={styles.actionsRow}>
+                  {MOBILE_MEETING_GROUP_MODES.map((mode) => (
+                    <ChoiceChip
+                      key={mode}
+                      label={hubViewsCopy.groupModes[mode]}
+                      selected={groupBy === mode}
+                      onPress={() => setGroupBy(mode)}
+                    />
+                  ))}
+                </View>
+              </View>
+            ) : null}
           </View>
         }
         ListEmptyComponent={
@@ -2032,6 +2402,16 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
             <View style={{ paddingVertical: 24, alignItems: 'center', gap: 10 }}>
               <ActivityIndicator accessibilityLabel={t('meetings.loading')} />
               <Body tone="muted">{t('meetings.loading')}</Body>
+            </View>
+          ) : !isBlocked && smartChip !== 'all' && displayedItems.length > 0 && filteredDisplayedItems.length === 0 ? (
+            <View style={{ gap: 8 }}>
+              <Banner tone="info">
+                <Body tone="muted">{hubViewsCopy.emptyFiltered}</Body>
+              </Banner>
+              <SecondaryButton
+                label={hubViewsCopy.resetFilter}
+                onPress={() => setSmartChip('all')}
+              />
             </View>
           ) : !isModuleDisabled &&
             !isForbidden &&
@@ -2062,17 +2442,28 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
           ) : undefined
         }
         renderItem={({ item }) => {
-          const dateLabel = formatMeetingDateTime(item, locale);
-          const durationLabel = formatMeetingDuration(item.lengthSeconds, locale);
+          const maybeRow = item as MobileMeetingListRow | MeetingListItem;
+          if ('kind' in maybeRow && maybeRow.kind === 'header') {
+            return (
+              <View accessibilityRole="header" style={styles.row}>
+                <SectionHeading>{maybeRow.title}</SectionHeading>
+                <Badge label={String(maybeRow.count)} tone="info" />
+              </View>
+            );
+          }
+          const meeting =
+            'kind' in maybeRow && maybeRow.kind === 'meeting' ? maybeRow.item : (maybeRow as MeetingListItem);
+          const dateLabel = formatMeetingDateTime(meeting, locale);
+          const durationLabel = formatMeetingDuration(meeting.lengthSeconds, locale);
           return (
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={`${item.title}${dateLabel ? `, ${dateLabel}` : ''}`}
+              accessibilityLabel={`${meeting.title}${dateLabel ? `, ${dateLabel}` : ''}`}
               onPress={() => {
-                setSelectedMeetingSummary(item);
+                setSelectedMeetingSummary(meeting);
                 setSelectedSegmentId(null);
                 setSelectedSearchQuery(null);
-                setSelectedMeetingId(item.id);
+                setSelectedMeetingId(meeting.id);
               }}
               style={[
                 styles.card,
@@ -2083,25 +2474,92 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
                 },
               ]}
             >
-              <Text style={[styles.cardTitle, { color: palette.text }]}>{item.title}</Text>
+              <Text style={[styles.cardTitle, { color: palette.text }]}>{meeting.title}</Text>
               <View style={styles.actionsRow}>
-                <Badge label={t(meetingVisibilityLabelKey(item.visibility))} tone="info" />
+                <Badge label={t(meetingVisibilityLabelKey(meeting.visibility))} tone="info" />
                 <Badge
-                  label={t(meetingStatusLabelKey(item.status))}
-                  tone={item.status === 'error' ? 'danger' : item.status === 'completed' ? 'success' : 'info'}
+                  label={t(meetingStatusLabelKey(meeting.status))}
+                  tone={meeting.status === 'error' ? 'danger' : meeting.status === 'completed' ? 'success' : 'info'}
                 />
-                {item.labels.map((label, idx) => (
-                  <Badge key={`${item.id}-lbl-${idx}`} label={label} tone="info" />
+                {meeting.labels.map((label, idx) => (
+                  <Badge key={`${meeting.id}-lbl-${idx}`} label={label} tone="info" />
                 ))}
               </View>
               <Text style={[styles.meta, { color: palette.muted }]}>
                 {durationLabel ? `${dateLabel} · ${durationLabel}` : dateLabel}
               </Text>
-              {item.place ? (
-                <Text style={[styles.meta, { color: palette.muted }]}>{item.place}</Text>
+              {meeting.place ? (
+                <Text style={[styles.meta, { color: palette.muted }]}>{meeting.place}</Text>
               ) : null}
             </Pressable>
           );
+        }}
+      />
+      {!isBlocked && role !== 'viewer' ? (
+        <QuickKnowledgeSearchModal
+          key={`knowledge-search:${serverUrl}:${orgSlug}:${userId ?? ''}`}
+          visible={knowledgeSearchOpen}
+          serverUrl={serverUrl}
+          orgSlug={orgSlug}
+          userId={userId}
+          role={role}
+          locale={locale}
+          isReadOnly={isReadOnly}
+          isBlocked={isBlocked}
+          meetings={liveItems}
+          cachedSnapshot={cachedSnapshot}
+          onClose={() => setKnowledgeSearchOpen(false)}
+          onOpenMeeting={handleOpenKnowledgeHit}
+          onScopeRevoked={(reason) => {
+            void meetingsCache.clearScope({ serverUrl, orgSlug, userId }).catch(() => undefined);
+            clearRevokedMeetingsQueries(qc, { serverUrl, orgSlug });
+            setKnowledgeSearchOpen(false);
+            setChildRevocationReason(reason);
+            setCachedSnapshot(null);
+            setOpenActionsTotal(null);
+          }}
+        />
+      ) : null}
+      {reelOpen && !isBlocked && !isReadOnly && sessionBound ? (
+        <HighlightReelModal
+          key={`reel:${serverUrl}:${orgSlug}:${userId ?? ''}`}
+          serverUrl={serverUrl}
+          orgSlug={orgSlug}
+          userId={userId}
+          locale={locale}
+          meetings={liveItems}
+          onClose={() => setReelOpen(false)}
+          onOpenMeeting={handleOpenMeetingById}
+        />
+      ) : null}
+      <PreMeetingBriefSheet
+        key={`pre-brief-sheet:${serverUrl}:${orgSlug}:${userId ?? ''}`}
+        visible={resolvedBriefSheetEvent !== null && !isBlocked}
+        event={resolvedBriefSheetEvent}
+        serverUrl={serverUrl}
+        orgSlug={orgSlug}
+        userId={userId}
+        role={role}
+        locale={locale}
+        isReadOnly={isReadOnly}
+        isRecordingActive={isRecordingActive}
+        isPendingUpload={
+          resolvedBriefSheetEvent !== null &&
+          pendingAgendaIds.has(resolvedBriefSheetEvent.id.trim().toLowerCase())
+        }
+        cachedSnapshot={cachedSnapshot}
+        onClose={() => setBriefSheetEvent(null)}
+        onRecordNow={(event) => {
+          setBriefSheetEvent(null);
+          handleRecordUpcomingEvent(event);
+        }}
+        onScopeRevoked={(reason) => {
+          void meetingsCache.clearScope({ serverUrl, orgSlug, userId }).catch(() => undefined);
+          clearRevokedMeetingsQueries(qc, { serverUrl, orgSlug });
+          setBriefSheetEvent(null);
+          setChildRevocationReason(reason);
+          setCachedSnapshot(null);
+          setOpenActionsTotal(null);
         }}
       />
       <MeetingsPersonalSettingsModal

@@ -92,8 +92,10 @@ describe('module screens against the router (#1652)', () => {
       '/',
       '/-/b/$org/$type',
       '/-/balance-confirm',
+      '/-/customer',
       '/-/doc-upload',
       '/-/extension/connect',
+      '/-/feedback',
       '/-/intake',
       '/-/intake/$token',
       '/-/interview',
@@ -101,6 +103,7 @@ describe('module screens against the router (#1652)', () => {
       '/-/minutes',
       '/-/note',
       '/-/note/$token',
+      '/-/order',
       '/-/portal',
       '/-/portal/$token',
       '/-/preboard',
@@ -146,6 +149,9 @@ describe('module screens against the router (#1652)', () => {
       '/-/balance-confirm': 'finance',
       '/-/doc-upload': 'finance',
       '/-/quote': 'crm',
+      '/-/order': 'crm',
+      '/-/customer': 'crm',
+      '/-/feedback': 'crm',
       '/-/minutes': 'meetings',
       '/-/intake': 'projects',
       '/-/intake/$token': 'projects',
@@ -292,7 +298,7 @@ describe('module screens against the router (#1652)', () => {
     expect(BELL_ITEM && [BELL_ITEM.to, BELL_ITEM.label]).toEqual(['/$slug/notifications', 'alerts']);
     expect(ADMIN_ITEMS.map((i) => [i.to, i.label])).toEqual([['/$slug/settings', 'settings']]);
     expect(ALL_NAV.map((i) => i.label)).toEqual([
-      'overview', 'messenger', 'tasks', 'projects', 'notes', 'meetings', 'accountingOverview', 'documents', 'salesInvoices', 'vendors', 'bank', 'tax', 'stock', 'journal', 'socialInbox', 'contacts', 'deals', 'bookings', 'social', 'ads', 'email', 'reports', 'employees', 'hrAttendance', 'payroll', 'hrMy', 'recruiting', 'signEnvelopes', 'signTemplates', 'signVerify', 'signSettings', 'analytics', 'agents', 'aiUsage', 'aiConnections', 'alerts', 'settings', 'inbox', 'settingsMembers', 'settingsApps', 'settingsBookings', 'settingsSales', 'settingsQuotes', 'settingsAccounting', 'settingsConnections', 'settingsIntegrations', 'settingsNotifications', 'settingsSecurity', 'settingsData', 'monthEndHub', 'financeReports', 'riskControl', 'form01Tndn', 'fct', 'taxCalendarHub', 'staffAdvances', 'voucherRecovery', 'financeCosting', 'documentsAll', 'vouchers', 'recurringSalesInvoices', 'household', 'marketplace', 'fixedAssets', 'budgets', 'ledger', 'portalList', 'customers', 'paymentReminders', 'declarations', 'bankTemplates', 'socialLandingPages', 'socialNotifications', 'adsCampaigns', 'quotes', 'salesOrders', 'companies', 'myWork',
+      'overview', 'messenger', 'tasks', 'projects', 'notes', 'meetings', 'accountingOverview', 'documents', 'salesInvoices', 'vendors', 'bank', 'tax', 'stock', 'journal', 'socialInbox', 'contacts', 'deals', 'bookings', 'social', 'ads', 'email', 'reports', 'employees', 'hrAttendance', 'payroll', 'hrMy', 'recruiting', 'signEnvelopes', 'signTemplates', 'signVerify', 'signSettings', 'analytics', 'agents', 'aiUsage', 'aiConnections', 'alerts', 'settings', 'inbox', 'settingsMembers', 'settingsApps', 'settingsBookings', 'settingsSales', 'settingsQuotes', 'settingsAccounting', 'settingsConnections', 'settingsIntegrations', 'settingsNotifications', 'settingsSecurity', 'settingsData', 'monthEndHub', 'financeReports', 'riskControl', 'form01Tndn', 'fct', 'taxCalendarHub', 'staffAdvances', 'voucherRecovery', 'financeCosting', 'documentsAll', 'vouchers', 'recurringSalesInvoices', 'household', 'marketplace', 'fixedAssets', 'budgets', 'ledger', 'portalList', 'customers', 'paymentReminders', 'declarations', 'bankTemplates', 'socialLandingPages', 'socialQrStudio', 'socialNotifications', 'adsCampaigns', 'quotes', 'salesOrders', 'orderReturns', 'feedback', 'companies', 'myWork',
     ]);
   });
 
@@ -544,11 +550,11 @@ describe('a module turned off, outside /$slug (ADR-0031 §3, #1660)', () => {
     session.token = null;
     try {
       const publicRoutes = (Object.values(MODULE_SCREENS) as ModuleScreens[]).flatMap((m) => (m.outside ?? []).filter((r) => r.public).map((r) => r.path)).sort();
-      expect(publicRoutes).toEqual(['/-/b/$org/$type', '/-/balance-confirm', '/-/doc-upload', '/-/intake', '/-/intake/$token', '/-/interview', '/-/minutes', '/-/note', '/-/note/$token', '/-/portal', '/-/portal/$token', '/-/preboard', '/-/quote', '/-/report', '/-/review', '/-/roadmap/$orgSlug/$boardSlug', '/-/sign', '/-/sign/d', '/-/sign/p/$orgSlug', '/-/sign/verify', '/-/wiki', '/-/wiki/$token', '/-/work-order', '/careers/$orgSlug', '/kiosk']);
+      expect(publicRoutes).toEqual(['/-/b/$org/$type', '/-/balance-confirm', '/-/customer', '/-/doc-upload', '/-/feedback', '/-/intake', '/-/intake/$token', '/-/interview', '/-/minutes', '/-/note', '/-/note/$token', '/-/order', '/-/portal', '/-/portal/$token', '/-/preboard', '/-/quote', '/-/report', '/-/review', '/-/roadmap/$orgSlug/$boardSlug', '/-/sign', '/-/sign/d', '/-/sign/p/$orgSlug', '/-/sign/verify', '/-/wiki', '/-/wiki/$token', '/-/work-order', '/careers/$orgSlug', '/kiosk']);
       session.modules = ['kernel', 'finance', 'social', 'crm', 'sign', 'projects', 'notes', 'meetings', 'hr'];
-      for (const address of ['/-/review', '/-/report', '/-/quote', '/-/balance-confirm', '/-/doc-upload', '/-/minutes', '/-/intake', '/-/intake/demo-token', '/-/note', '/-/note/demo-token', '/-/wiki', '/-/wiki/demo-token', '/-/portal', '/-/portal/demo-token', '/-/work-order', '/-/roadmap/acme/main', '/-/sign', '/-/sign/d', '/-/sign/p/acme', '/-/sign/verify', '/careers/acme', '/kiosk', '/-/interview', '/-/preboard', BOOKING]) expect(await answer(address), address).toEqual({ path: address, notFound: false });
+      for (const address of ['/-/review', '/-/report', '/-/quote', '/-/order', '/-/customer', '/-/feedback', '/-/balance-confirm', '/-/doc-upload', '/-/minutes', '/-/intake', '/-/intake/demo-token', '/-/note', '/-/note/demo-token', '/-/wiki', '/-/wiki/demo-token', '/-/portal', '/-/portal/demo-token', '/-/work-order', '/-/roadmap/acme/main', '/-/sign', '/-/sign/d', '/-/sign/p/acme', '/-/sign/verify', '/careers/acme', '/kiosk', '/-/interview', '/-/preboard', BOOKING]) expect(await answer(address), address).toEqual({ path: address, notFound: false });
       session.modules = ['kernel'];
-      for (const address of ['/-/review', '/-/report', '/-/quote', '/-/balance-confirm', '/-/doc-upload', '/-/minutes', '/-/intake', '/-/intake/demo-token', '/-/note', '/-/note/demo-token', '/-/wiki', '/-/wiki/demo-token', '/-/portal', '/-/portal/demo-token', '/-/work-order', '/-/roadmap/acme/main', '/-/sign', '/-/sign/d', '/-/sign/p/acme', '/-/sign/verify', '/careers/acme', '/kiosk', '/-/interview', '/-/preboard', BOOKING]) expect(await answer(address), address).toEqual({ path: address, notFound: true });
+      for (const address of ['/-/review', '/-/report', '/-/quote', '/-/order', '/-/customer', '/-/feedback', '/-/balance-confirm', '/-/doc-upload', '/-/minutes', '/-/intake', '/-/intake/demo-token', '/-/note', '/-/note/demo-token', '/-/wiki', '/-/wiki/demo-token', '/-/portal', '/-/portal/demo-token', '/-/work-order', '/-/roadmap/acme/main', '/-/sign', '/-/sign/d', '/-/sign/p/acme', '/-/sign/verify', '/careers/acme', '/kiosk', '/-/interview', '/-/preboard', BOOKING]) expect(await answer(address), address).toEqual({ path: address, notFound: true });
       // A signed-in screen still asks for a sign-in where its module runs.
       session.modules = ['kernel', 'social'];
       expect((await answer('/channels/oauth/x/callback')).path).toBe('/login');
@@ -628,11 +634,14 @@ describe('the menu budget of the apps and of Settings (lean nav F11, #4801)', ()
 });
 
 describe('meetings route lazy loading (#6546)', () => {
-  it('lazy-loads all 6 meetings routes with lazyRouteComponent and avoids static route imports', () => {
+  it('lazy-loads all 9 meetings routes with lazyRouteComponent and avoids static route imports', () => {
     const meetingRouteIds = [
       '/$slug/meetings',
       '/$slug/meetings/record',
       '/$slug/meetings/sample',
+      '/$slug/meetings/reel',
+      '/$slug/meetings/knowledge',
+      '/$slug/meetings/insights',
       '/$slug/meetings/$id',
       '/$slug/print/meeting-minutes/$id',
       '/meetings/oauth/$provider/callback',
@@ -646,6 +655,9 @@ describe('meetings route lazy loading (#6546)', () => {
     for (const file of [
       './routes/meetings.tsx',
       './routes/meeting-sample.tsx',
+      './routes/meeting-reel.tsx',
+      './routes/meeting-knowledge.tsx',
+      './routes/meeting-insights.tsx',
       './routes/meeting-detail.tsx',
       './routes/meeting-record.tsx',
       './routes/meeting-minutes.tsx',

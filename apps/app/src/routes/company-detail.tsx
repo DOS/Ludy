@@ -32,6 +32,9 @@ import {
   readPartyHygieneResult,
 } from '../components/crm-hygiene-badge.tsx';
 import { CreateDealDialog } from '../components/deal-create-dialog.tsx';
+import { LoyaltyTierBadge, PartyLoyaltyCard } from '../components/loyalty-badge.tsx';
+import { PartyServicePacksCard } from '../components/party-service-packs-card.tsx';
+import { PartyPriceListCard } from '../components/party-price-list-card.tsx';
 import { EditParty } from '../components/party-edit.tsx';
 import {
   PartyDetailWorkspace,
@@ -153,6 +156,7 @@ export function CompanyDetailPage() {
 
   const org = useQuery(orpc.org.get.queryOptions());
   const canEdit = org.data?.role === 'owner' || org.data?.role === 'admin' || org.data?.role === 'member';
+  const canManage = org.data?.role === 'owner' || org.data?.role === 'admin';
   const stages = useQuery({ ...orpc.crm.pipeline.stages.queryOptions({ input: {} }), enabled: canEdit });
 
   const companyQuery = useQuery({
@@ -299,6 +303,9 @@ export function CompanyDetailPage() {
               <h1 className="truncate text-2xl font-semibold tracking-tight text-foreground" data-testid="company-detail-title">
                 {company.name}
               </h1>
+              {company.loyalty && (company.loyalty.orderCount > 0 || company.loyalty.isManualOverride) && (
+                <LoyaltyTierBadge loyalty={company.loyalty} testId="company-detail-loyalty-badge" />
+              )}
               {company.taxCode && (
                 <Badge variant="outline" className="font-mono text-xs" data-testid="company-detail-mst-badge">
                   {company.taxCode}
@@ -474,6 +481,29 @@ export function CompanyDetailPage() {
               />
             )}
           </Card>
+
+          <PartyLoyaltyCard
+            key={`loyalty-${company.id}`}
+            partyId={company.id}
+            canEdit={canEdit}
+            canManage={canManage}
+            initialLoyalty={company.loyalty ?? null}
+          />
+
+          <PartyServicePacksCard
+            key={`service-packs-${company.id}`}
+            partyId={company.id}
+            partyName={company.name}
+            canEdit={canEdit}
+            canManage={canManage}
+          />
+
+          <PartyPriceListCard
+            key={`pricelist-${company.id}`}
+            partyId={company.id}
+            initialPriceListId={company.profile?.priceListId ?? null}
+            canManage={canManage}
+          />
 
           {!editing && (
             <ContactLifecycleEditor

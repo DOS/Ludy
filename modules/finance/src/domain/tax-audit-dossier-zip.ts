@@ -7,10 +7,13 @@
 import { createHash } from 'node:crypto';
 import {
   INVISIBLE_PATTERN,
+  TAX_AUDIT_DOSSIER_NON_FILING_BANNER_GLOBAL_EN,
   TAX_AUDIT_DOSSIER_NON_FILING_BANNER_VI,
   TAX_AUDIT_DOSSIER_SCHEMA_VERSION,
   TAX_AUDIT_DOSSIER_STATUS,
   TB_SUPPORTING_ACCOUNT_CODES,
+  isInternationalRegime,
+  type AccountingRegime,
   type BankAccountBalanceCheck,
   type TaxAuditDossierFolderCountsContract,
   type TaxAuditDossierManifestContract,
@@ -21,7 +24,9 @@ import {
   type TbSupportingRollForwardOut,
 } from '@ludy/kernel-contract';
 import { money } from '@ludy/l10n-vn';
+import { accountFor } from './account-map.ts';
 import type { CitEvidenceChecklistResult } from './cit-expense-evidence.ts';
+import { getTrackedAccountForRegime } from './tb-supporting-rollforward.ts';
 
 export const TAX_AUDIT_DOSSIER_MAX_ENTRIES = 2_000;
 export const TAX_AUDIT_DOSSIER_MAX_ORIGINAL_FILES = TAX_AUDIT_DOSSIER_MAX_ENTRIES - 100;
@@ -36,6 +41,34 @@ export const TAX_AUDIT_DOSSIER_INDEX_HEADER = [
   'Kỳ kế toán',
   'Kích thước (bytes)',
   'SHA-256',
+] as const;
+
+export const TAX_AUDIT_DOSSIER_INDEX_HEADER_GLOBAL = [
+  'File path',
+  'Folder',
+  'Group',
+  'Period',
+  'Size (bytes)',
+  'SHA-256',
+] as const;
+
+export const ACCOUNTANT_READINESS_SUMMARY_PATH_GLOBAL = '00_Accountant_Readiness_Summary.csv';
+export const ACCOUNTANT_READINESS_SUMMARY_PATH_VI = '00_TomTatSanSangKiemToan.csv';
+
+export const ACCOUNTANT_READINESS_SUMMARY_HEADER_GLOBAL = [
+  'Section',
+  'Metric',
+  'Value',
+  'Status',
+  'Notes',
+] as const;
+
+export const ACCOUNTANT_READINESS_SUMMARY_HEADER_VI = [
+  'Hạng mục',
+  'Chỉ tiêu',
+  'Giá trị',
+  'Trạng thái',
+  'Ghi chú',
 ] as const;
 
 export const TAX_DOSSIER_MAX_SEGMENT_CHARS = 80;
@@ -408,6 +441,8 @@ export interface TaxAuditDossierBuildInput {
   readonly fiscalYearEndMonth: number;
   readonly periods: readonly string[];
   readonly legalEntityId: string;
+  readonly regime?: AccountingRegime;
+  readonly bookCurrency?: string;
   readonly invoices: readonly DossierInvoiceRecord[];
   readonly originalFiles: readonly DossierOriginalInvoiceFile[];
   readonly originalFilesSkippedCount: number;
@@ -504,8 +539,31 @@ export function dedupeTaxDossierPath(
   return null;
 }
 
+interface DossierBuildContext {
+  readonly regime: AccountingRegime;
+  readonly isIntl: boolean;
+  readonly bookCurrency: string;
+  readonly bankCode: string;
+}
+
+function resolveDossierBuildContext(input: TaxAuditDossierBuildInput): DossierBuildContext {
+  const regime: AccountingRegime = input.regime ?? input.tbRollForwards[0]?.regime ?? 'tt133';
+  const isIntl = isInternationalRegime(regime);
+  const rawCurrency = (
+    input.bookCurrency ??
+    input.tbRollForwards[0]?.bookCurrency ??
+    'VND'
+  )
+    .trim()
+    .toUpperCase();
+  const bookCurrency = /^[A-Z]{3}$/.test(rawCurrency) ? rawCurrency : 'VND';
+  const bankCode = isIntl ? accountFor(regime, 'bank_account') : '112';
+  return { regime, isIntl, bookCurrency, bankCode };
+}
+
 function buildFolder01Entries(
   input: TaxAuditDossierBuildInput,
+  ctx: DossierBuildContext,
 ): { entries: PreparedDossierEntry[]; originalIncluded: number } {
   const entries: PreparedDossierEntry[] = [];
   const sortedInvoices = [...input.invoices].sort(
@@ -520,7 +578,13 @@ function buildFolder01Entries(
 
   const invoiceRows = sortedInvoices.map((inv) => [
     inv.periodYm,
-    inv.direction === 'purchase' ? 'Mua vào' : 'Bán ra',
+    ctx.isIntl
+      ? inv.direction === 'purchase'
+        ? 'Purchase'
+        : 'Sale'
+      : inv.direction === 'purchase'
+        ? 'Mua vào'
+        : 'Bán ra',
     inv.invoiceDate,
     inv.entryDate ?? '',
     inv.invoiceSeries,
@@ -540,31 +604,52 @@ function buildFolder01Entries(
   ]);
 
   entries.push({
-    path: '01_Invoices/00_DanhMucHoaDon.csv',
+    path: ctx.isIntl ? '01_Invoices/00_Invoices_Register.csv' : '01_Invoices/00_DanhMucHoaDon.csv',
     folder: '01_Invoices',
-    group: 'Danh mục hóa đơn mua vào & bán ra',
+    group: ctx.isIntl ? 'Purchase & sales invoices register' : 'Danh mục hóa đơn mua vào & bán ra',
     period: input.period,
     data: buildNeutralizedCsvBytes(
-      [
-        'Kỳ kế toán',
-        'Loại hóa đơn',
-        'Ngày hóa đơn',
-        'Ngày hạch toán',
-        'Ký hiệu',
-        'Số hóa đơn',
-        'Đối tác',
-        'MST đối tác',
-        'Nguyên tệ',
-        'Tổng nguyên tệ',
-        'Tỷ giá',
-        'Tiền hàng (VND)',
-        'Tiền thuế GTGT (VND)',
-        'Tổng thanh toán (VND)',
-        'HTTT',
-        'Mã CQT',
-        'Có tệp gốc',
-        'Mã chứng từ',
-      ],
+      ctx.isIntl
+        ? [
+            'Period',
+            'Direction',
+            'Invoice date',
+            'Posting date',
+            'Series',
+            'Invoice number',
+            'Counterparty',
+            'Counterparty tax ID',
+            'Original currency',
+            'Original total',
+            'Exchange rate',
+            `Subtotal (${ctx.bookCurrency})`,
+            `Tax (${ctx.bookCurrency})`,
+            `Total (${ctx.bookCurrency})`,
+            'Payment method',
+            'Tax authority code',
+            'Has original file',
+            'Document ID',
+          ]
+        : [
+            'Kỳ kế toán',
+            'Loại hóa đơn',
+            'Ngày hóa đơn',
+            'Ngày hạch toán',
+            'Ký hiệu',
+            'Số hóa đơn',
+            'Đối tác',
+            'MST đối tác',
+            'Nguyên tệ',
+            'Tổng nguyên tệ',
+            'Tỷ giá',
+            `Tiền hàng (${ctx.bookCurrency})`,
+            `Tiền thuế GTGT (${ctx.bookCurrency})`,
+            `Tổng thanh toán (${ctx.bookCurrency})`,
+            'HTTT',
+            'Mã CQT',
+            'Có tệp gốc',
+            'Mã chứng từ',
+          ],
       invoiceRows,
     ),
     compression: 'deflate',
@@ -639,20 +724,32 @@ function buildFolder01Entries(
   entries.push({
     path: '01_Invoices/invoices_summary.csv',
     folder: '01_Invoices',
-    group: 'Tổng hợp hóa đơn theo kỳ',
+    group: ctx.isIntl ? 'Invoices summary by period' : 'Tổng hợp hóa đơn theo kỳ',
     period: input.period,
     data: buildNeutralizedCsvBytes(
-      [
-        'Kỳ kế toán',
-        'SL HĐ mua vào',
-        'Tiền hàng mua vào (VND)',
-        'Thuế GTGT mua vào (VND)',
-        'Tổng mua vào (VND)',
-        'SL HĐ bán ra',
-        'Tiền hàng bán ra (VND)',
-        'Thuế GTGT bán ra (VND)',
-        'Tổng bán ra (VND)',
-      ],
+      ctx.isIntl
+        ? [
+            'Period',
+            'Purchase invoice count',
+            `Purchase subtotal (${ctx.bookCurrency})`,
+            `Purchase tax (${ctx.bookCurrency})`,
+            `Purchase total (${ctx.bookCurrency})`,
+            'Sales invoice count',
+            `Sales subtotal (${ctx.bookCurrency})`,
+            `Sales tax (${ctx.bookCurrency})`,
+            `Sales total (${ctx.bookCurrency})`,
+          ]
+        : [
+            'Kỳ kế toán',
+            'SL HĐ mua vào',
+            `Tiền hàng mua vào (${ctx.bookCurrency})`,
+            `Thuế GTGT mua vào (${ctx.bookCurrency})`,
+            `Tổng mua vào (${ctx.bookCurrency})`,
+            'SL HĐ bán ra',
+            `Tiền hàng bán ra (${ctx.bookCurrency})`,
+            `Thuế GTGT bán ra (${ctx.bookCurrency})`,
+            `Tổng bán ra (${ctx.bookCurrency})`,
+          ],
       summaryRows,
     ),
     compression: 'deflate',
@@ -676,7 +773,9 @@ function buildFolder01Entries(
     entries.push({
       path: `01_Invoices/originals/${safeDir}/${safeBase}`,
       folder: '01_Invoices',
-      group: 'Tệp gốc hóa đơn điện tử (XML/PDF)',
+      group: ctx.isIntl
+        ? 'Original invoice files (XML/PDF)'
+        : 'Tệp gốc hóa đơn điện tử (XML/PDF)',
       period: orig.periodYm,
       data: orig.bytes,
       compression: orig.contentType === 'application/pdf' ? 'store' : 'deflate',
@@ -686,7 +785,10 @@ function buildFolder01Entries(
   return { entries, originalIncluded: sortedOriginals.length };
 }
 
-function buildFolder02Entries(input: TaxAuditDossierBuildInput): PreparedDossierEntry[] {
+function buildFolder02Entries(
+  input: TaxAuditDossierBuildInput,
+  ctx: DossierBuildContext,
+): PreparedDossierEntry[] {
   const sortedChecks = [...input.bankChecks].sort(
     (a, b) =>
       compareCodePoints(a.periodYm, b.periodYm) ||
@@ -717,35 +819,55 @@ function buildFolder02Entries(input: TaxAuditDossierBuildInput): PreparedDossier
 
   return [
     {
-      path: '02_Bank_Reconciliation/tk112_reconciliation.csv',
+      path: ctx.isIntl
+        ? `02_Bank_Reconciliation/bank_${ctx.bankCode}_reconciliation.csv`
+        : '02_Bank_Reconciliation/tk112_reconciliation.csv',
       folder: '02_Bank_Reconciliation',
-      group: 'Đối chiếu số dư ngân hàng TK 112',
+      group: ctx.isIntl
+        ? `Bank account (${ctx.bankCode}) reconciliation`
+        : 'Đối chiếu số dư ngân hàng TK 112',
       period: input.period,
       data: buildNeutralizedCsvBytes(
-        [
-          'Kỳ kế toán',
-          'Tài khoản TK 112',
-          'Ngày đối chiếu',
-          'Số dư sao kê ngân hàng',
-          'Số dư sổ kế toán',
-          'Chênh lệch',
-          'Trạng thái',
-          'Nguyên nhân chênh lệch',
-        ],
+        ctx.isIntl
+          ? [
+              'Period',
+              `Bank account (${ctx.bankCode})`,
+              'As-of date',
+              `Statement balance (${ctx.bookCurrency})`,
+              `Ledger balance (${ctx.bookCurrency})`,
+              `Difference (${ctx.bookCurrency})`,
+              'Status',
+              'Likely cause',
+            ]
+          : [
+              'Kỳ kế toán',
+              'Tài khoản TK 112',
+              'Ngày đối chiếu',
+              'Số dư sao kê ngân hàng',
+              'Số dư sổ kế toán',
+              'Chênh lệch',
+              'Trạng thái',
+              'Nguyên nhân chênh lệch',
+            ],
         csvRows,
       ),
       compression: 'deflate',
     },
     {
-      path: '02_Bank_Reconciliation/tk112_reconciliation.json',
+      path: ctx.isIntl
+        ? `02_Bank_Reconciliation/bank_${ctx.bankCode}_reconciliation.json`
+        : '02_Bank_Reconciliation/tk112_reconciliation.json',
       folder: '02_Bank_Reconciliation',
-      group: 'Dữ liệu đối chiếu TK 112 (JSON)',
+      group: ctx.isIntl
+        ? `Bank account (${ctx.bankCode}) reconciliation (JSON)`
+        : 'Dữ liệu đối chiếu TK 112 (JSON)',
       period: input.period,
       data: Buffer.from(
         canonicalJsonStringify({
           schemaVersion: TAX_AUDIT_DOSSIER_SCHEMA_VERSION,
           scope: input.scope,
           period: input.period,
+          ...(ctx.isIntl ? { regime: ctx.regime, bookCurrency: ctx.bookCurrency } : {}),
           records: sortedChecks.map(({ periodYm, check }) => ({
             periodYm,
             ...check,
@@ -756,18 +878,30 @@ function buildFolder02Entries(input: TaxAuditDossierBuildInput): PreparedDossier
       compression: 'deflate',
     },
     {
-      path: '02_Bank_Reconciliation/tk112_summary.csv',
+      path: ctx.isIntl
+        ? `02_Bank_Reconciliation/bank_${ctx.bankCode}_summary.csv`
+        : '02_Bank_Reconciliation/tk112_summary.csv',
       folder: '02_Bank_Reconciliation',
-      group: 'Tổng hợp đối chiếu ngân hàng theo kỳ',
+      group: ctx.isIntl
+        ? 'Bank reconciliation summary by period'
+        : 'Tổng hợp đối chiếu ngân hàng theo kỳ',
       period: input.period,
       data: buildNeutralizedCsvBytes(
-        [
-          'Kỳ kế toán',
-          'Số TK 112 có sao kê',
-          'Số TK khớp',
-          'Số TK lệch',
-          'Tổng giá trị lệch tuyệt đối',
-        ],
+        ctx.isIntl
+          ? [
+              'Period',
+              `Bank accounts (${ctx.bankCode}) checked`,
+              'Matched accounts',
+              'Mismatched accounts',
+              `Total absolute difference (${ctx.bookCurrency})`,
+            ]
+          : [
+              'Kỳ kế toán',
+              'Số TK 112 có sao kê',
+              'Số TK khớp',
+              'Số TK lệch',
+              'Tổng giá trị lệch tuyệt đối',
+            ],
         summaryRows,
       ),
       compression: 'deflate',
@@ -775,17 +909,23 @@ function buildFolder02Entries(input: TaxAuditDossierBuildInput): PreparedDossier
   ];
 }
 
-function buildFolder03Entries(input: TaxAuditDossierBuildInput): PreparedDossierEntry[] {
+function buildFolder03Entries(
+  input: TaxAuditDossierBuildInput,
+  ctx: DossierBuildContext,
+): PreparedDossierEntry[] {
   const entries: PreparedDossierEntry[] = [];
   const sortedRfs = [...input.tbRollForwards].sort((a, b) => compareCodePoints(a.month, b.month));
 
   const indexRows: Array<Array<string | number>> = [];
   for (const rf of sortedRfs) {
     for (const acc of rf.accounts) {
+      const displayCode = ctx.isIntl
+        ? (acc.displayAccountCode ?? getTrackedAccountForRegime(acc.accountCode, ctx.regime).displayAccountCode)
+        : acc.accountCode;
       indexRows.push([
         rf.month,
-        acc.accountCode,
-        acc.accountNameVi,
+        displayCode,
+        ctx.isIntl ? acc.accountNameEn : acc.accountNameVi,
         acc.normalSide,
         acc.priorClosingNet,
         acc.currentClosingNet,
@@ -798,7 +938,7 @@ function buildFolder03Entries(input: TaxAuditDossierBuildInput): PreparedDossier
         acc.carriedEvidenceCount,
         acc.totalEvidenceCount,
         acc.evidenceTruncated ? 'yes' : 'no',
-        acc.guidanceVi,
+        ctx.isIntl ? acc.guidanceEn : acc.guidanceVi,
       ]);
     }
   }
@@ -806,27 +946,48 @@ function buildFolder03Entries(input: TaxAuditDossierBuildInput): PreparedDossier
   entries.push({
     path: '03_TB_Supporting_Docs/tb_supporting_index.csv',
     folder: '03_TB_Supporting_Docs',
-    group: 'Bảng tổng hợp hồ sơ 7 tài khoản CĐKT',
+    group: ctx.isIntl
+      ? '7-account balance-sheet supporting docs index'
+      : 'Bảng tổng hợp hồ sơ 7 tài khoản CĐKT',
     period: input.period,
     data: buildNeutralizedCsvBytes(
-      [
-        'Kỳ kế toán',
-        'Tài khoản',
-        'Tên tài khoản',
-        'Bên số dư chuẩn',
-        'Số dư cuối kỳ trước',
-        'Số dư cuối kỳ này',
-        'Biến động ròng',
-        'Phân loại biến động',
-        'Trạng thái hồ sơ',
-        'Kỳ phát sinh gốc',
-        'Kế thừa từ kỳ',
-        'Chứng từ kỳ này',
-        'Chứng từ kế thừa',
-        'Tổng chứng từ',
-        'Chạm giới hạn quét',
-        'Hướng dẫn kiểm tra',
-      ],
+      ctx.isIntl
+        ? [
+            'Period',
+            'Account',
+            'Account name',
+            'Normal side',
+            `Prior closing (${ctx.bookCurrency})`,
+            `Current closing (${ctx.bookCurrency})`,
+            `Net delta (${ctx.bookCurrency})`,
+            'Balance change',
+            'Folder status',
+            'Origin period',
+            'Carried from period',
+            'Current-period docs',
+            'Carried-forward docs',
+            'Total docs',
+            'Evidence truncated',
+            'Review guidance',
+          ]
+        : [
+            'Kỳ kế toán',
+            'Tài khoản',
+            'Tên tài khoản',
+            'Bên số dư chuẩn',
+            'Số dư cuối kỳ trước',
+            'Số dư cuối kỳ này',
+            'Biến động ròng',
+            'Phân loại biến động',
+            'Trạng thái hồ sơ',
+            'Kỳ phát sinh gốc',
+            'Kế thừa từ kỳ',
+            'Chứng từ kỳ này',
+            'Chứng từ kế thừa',
+            'Tổng chứng từ',
+            'Chạm giới hạn quét',
+            'Hướng dẫn kiểm tra',
+          ],
       indexRows,
     ),
     compression: 'deflate',
@@ -835,20 +996,26 @@ function buildFolder03Entries(input: TaxAuditDossierBuildInput): PreparedDossier
   entries.push({
     path: '03_TB_Supporting_Docs/tb_supporting_summary.json',
     folder: '03_TB_Supporting_Docs',
-    group: 'Dữ liệu roll-forward 7 tài khoản CĐKT (JSON)',
+    group: ctx.isIntl
+      ? '7-account balance-sheet roll-forward data (JSON)'
+      : 'Dữ liệu roll-forward 7 tài khoản CĐKT (JSON)',
     period: input.period,
     data: Buffer.from(
       canonicalJsonStringify({
         schemaVersion: TAX_AUDIT_DOSSIER_SCHEMA_VERSION,
         scope: input.scope,
         period: input.period,
+        ...(ctx.isIntl ? { regime: ctx.regime, bookCurrency: ctx.bookCurrency } : {}),
         periods: sortedRfs.map((rf) => ({
           month: rf.month,
           priorMonth: rf.priorMonth,
           asOfDate: rf.asOfDate,
           summary: rf.summary,
           accounts: rf.accounts.map((a) => ({
-            accountCode: a.accountCode,
+            accountCode: ctx.isIntl
+              ? (a.displayAccountCode ?? getTrackedAccountForRegime(a.accountCode, ctx.regime).displayAccountCode)
+              : a.accountCode,
+            ...(ctx.isIntl ? { canonicalBucket: a.accountCode } : {}),
             normalSide: a.normalSide,
             priorClosingNet: a.priorClosingNet,
             currentClosingNet: a.currentClosingNet,
@@ -872,10 +1039,16 @@ function buildFolder03Entries(input: TaxAuditDossierBuildInput): PreparedDossier
   for (const code of TB_SUPPORTING_ACCOUNT_CODES) {
     const accountRows: Array<Array<string | number>> = [];
     const periodSnapshots: unknown[] = [];
+    let resolvedDisplayCode = ctx.isIntl
+      ? getTrackedAccountForRegime(code, ctx.regime).displayAccountCode
+      : code;
 
     for (const rf of sortedRfs) {
       const acc = rf.accounts.find((a) => a.accountCode === code);
       if (!acc) continue;
+      if (ctx.isIntl && acc.displayAccountCode) {
+        resolvedDisplayCode = acc.displayAccountCode;
+      }
       periodSnapshots.push({
         month: rf.month,
         priorClosingNet: acc.priorClosingNet,
@@ -885,7 +1058,7 @@ function buildFolder03Entries(input: TaxAuditDossierBuildInput): PreparedDossier
         folderStatus: acc.folderStatus,
         originPeriodYm: acc.originPeriodYm,
         carriedFromPeriodYm: acc.carriedFromPeriodYm,
-        guidanceVi: acc.guidanceVi,
+        ...(ctx.isIntl ? { guidanceEn: acc.guidanceEn } : { guidanceVi: acc.guidanceVi }),
         evidenceCount: acc.totalEvidenceCount,
         evidenceTruncated: acc.evidenceTruncated,
       });
@@ -906,38 +1079,63 @@ function buildFolder03Entries(input: TaxAuditDossierBuildInput): PreparedDossier
       }
     }
 
+    const folderSegment = ctx.isIntl
+      ? `Account_${resolvedDisplayCode.replaceAll('/', '-')}`
+      : `TK_${code}`;
+
     entries.push({
-      path: `03_TB_Supporting_Docs/TK_${code}/supporting_docs.csv`,
+      path: `03_TB_Supporting_Docs/${folderSegment}/supporting_docs.csv`,
       folder: '03_TB_Supporting_Docs',
-      group: `Chứng từ chứng minh số dư TK ${code}`,
+      group: ctx.isIntl
+        ? `Supporting documents for account ${resolvedDisplayCode}`
+        : `Chứng từ chứng minh số dư TK ${code}`,
       period: input.period,
       data: buildNeutralizedCsvBytes(
-        [
-          'Kỳ báo cáo',
-          'Kỳ chứng từ',
-          'Loại kế thừa',
-          'Nguồn dữ liệu',
-          'Ngày chứng từ',
-          'Số hiệu',
-          'Diễn giải',
-          'Số tiền',
-          'Trạng thái',
-          'Tệp đính kèm',
-          'Mã bản ghi',
-        ],
+        ctx.isIntl
+          ? [
+              'Report period',
+              'Document period',
+              'Roll-forward type',
+              'Source',
+              'Document date',
+              'Reference',
+              'Summary',
+              `Amount (${ctx.bookCurrency})`,
+              'Status',
+              'Attachment',
+              'Record ID',
+            ]
+          : [
+              'Kỳ báo cáo',
+              'Kỳ chứng từ',
+              'Loại kế thừa',
+              'Nguồn dữ liệu',
+              'Ngày chứng từ',
+              'Số hiệu',
+              'Diễn giải',
+              'Số tiền',
+              'Trạng thái',
+              'Tệp đính kèm',
+              'Mã bản ghi',
+            ],
         accountRows,
       ),
       compression: 'deflate',
     });
 
     entries.push({
-      path: `03_TB_Supporting_Docs/TK_${code}/rollforward.json`,
+      path: `03_TB_Supporting_Docs/${folderSegment}/rollforward.json`,
       folder: '03_TB_Supporting_Docs',
-      group: `Diễn biến số dư TK ${code} (JSON)`,
+      group: ctx.isIntl
+        ? `Balance roll-forward for account ${resolvedDisplayCode} (JSON)`
+        : `Diễn biến số dư TK ${code} (JSON)`,
       period: input.period,
       data: Buffer.from(
         canonicalJsonStringify({
-          accountCode: code,
+          accountCode: ctx.isIntl ? resolvedDisplayCode : code,
+          ...(ctx.isIntl
+            ? { canonicalBucket: code, regime: ctx.regime, bookCurrency: ctx.bookCurrency }
+            : {}),
           scope: input.scope,
           period: input.period,
           snapshots: periodSnapshots,
@@ -951,10 +1149,54 @@ function buildFolder03Entries(input: TaxAuditDossierBuildInput): PreparedDossier
   return entries;
 }
 
-function buildFolder04Entries(input: TaxAuditDossierBuildInput): PreparedDossierEntry[] {
+function buildFolder04Entries(
+  input: TaxAuditDossierBuildInput,
+  ctx: DossierBuildContext,
+): PreparedDossierEntry[] {
   const sortedChecklists = [...input.citChecklists].sort((a, b) =>
     compareCodePoints(a.month, b.month),
   );
+
+  if (ctx.isIntl) {
+    const periodRows = sortedChecklists.map((cl) => [
+      cl.month,
+      'not_evaluated',
+      'Vietnam CIT expense-evidence rules do not apply under international accounting standards; review purchase invoices in 01_Invoices.',
+    ]);
+    const summaryNotEvalRows = [
+      ...sortedChecklists.map((cl) => [
+        cl.month,
+        'not_evaluated',
+        'Not evaluated under international accounting standards',
+      ]),
+      [
+        'TOTAL',
+        'not_evaluated',
+        'Vietnam CIT expense-evidence rules skipped for international regime',
+      ],
+    ];
+    return [
+      {
+        path: '04_CIT_Expense_Evidence/expense_evidence.csv',
+        folder: '04_CIT_Expense_Evidence',
+        group: 'Expense evidence status (not evaluated on Global regime)',
+        period: input.period,
+        data: buildNeutralizedCsvBytes(['Period', 'Status', 'Notes'], periodRows),
+        compression: 'deflate',
+      },
+      {
+        path: '04_CIT_Expense_Evidence/expense_evidence_summary.csv',
+        folder: '04_CIT_Expense_Evidence',
+        group: 'Expense evidence summary (not evaluated on Global regime)',
+        period: input.period,
+        data: buildNeutralizedCsvBytes(
+          ['Period', 'Evaluation status', 'Notes'],
+          summaryNotEvalRows,
+        ),
+        compression: 'deflate',
+      },
+    ];
+  }
 
   const invoiceRows: Array<Array<string | number>> = [];
   const summaryRows: Array<Array<string | number>> = [];
@@ -1068,8 +1310,8 @@ function buildFolder04Entries(input: TaxAuditDossierBuildInput): PreparedDossier
           'Số hóa đơn',
           'Nhà cung cấp',
           'MST NCC',
-          'Tổng thanh toán (VND)',
-          'Rủi ro thuế TNDN ước tính (VND)',
+          `Tổng thanh toán (${ctx.bookCurrency})`,
+          `Rủi ro thuế TNDN ước tính (${ctx.bookCurrency})`,
           'Nhóm chi phí đặc thù',
           'Trạng thái hồ sơ',
           'Số mục yêu cầu',
@@ -1099,7 +1341,7 @@ function buildFolder04Entries(input: TaxAuditDossierBuildInput): PreparedDossier
           'Tổng mục yêu cầu',
           'Mục đã tải lên',
           'Mục còn thiếu',
-          'Tổng rủi ro TNDN (VND)',
+          `Tổng rủi ro TNDN (${ctx.bookCurrency})`,
           'Chạm giới hạn quét',
         ],
         summaryRows,
@@ -1109,7 +1351,10 @@ function buildFolder04Entries(input: TaxAuditDossierBuildInput): PreparedDossier
   ];
 }
 
-function buildFolder05Entries(input: TaxAuditDossierBuildInput): PreparedDossierEntry[] {
+function buildFolder05Entries(
+  input: TaxAuditDossierBuildInput,
+  ctx: DossierBuildContext,
+): PreparedDossierEntry[] {
   const entries: PreparedDossierEntry[] = [];
   const sortedReceipts = [...input.taxFilingReceipts].sort(
     (a, b) =>
@@ -1125,7 +1370,9 @@ function buildFolder05Entries(input: TaxAuditDossierBuildInput): PreparedDossier
   entries.push({
     path: '05_Tax_Filings/filing_records.json',
     folder: '05_Tax_Filings',
-    group: 'Hồ sơ khai thuế & biên nhận điện tử',
+    group: ctx.isIntl
+      ? 'Archived tax filing records & receipts'
+      : 'Hồ sơ khai thuế & biên nhận điện tử',
     period: input.period,
     data: Buffer.from(
       canonicalJsonStringify({
@@ -1134,7 +1381,13 @@ function buildFolder05Entries(input: TaxAuditDossierBuildInput): PreparedDossier
         humanSigningRequired: true,
         autoSigned: false,
         autoFiled: false,
-        nonFilingBannerVi: TAX_AUDIT_DOSSIER_NON_FILING_BANNER_VI,
+        ...(ctx.isIntl
+          ? {
+              regime: ctx.regime,
+              bookCurrency: ctx.bookCurrency,
+              nonFilingBanner: TAX_AUDIT_DOSSIER_NON_FILING_BANNER_GLOBAL_EN,
+            }
+          : { nonFilingBannerVi: TAX_AUDIT_DOSSIER_NON_FILING_BANNER_VI }),
         scope: input.scope,
         period: input.period,
         taxFilingReceipts: sortedReceipts,
@@ -1159,19 +1412,32 @@ function buildFolder05Entries(input: TaxAuditDossierBuildInput): PreparedDossier
   entries.push({
     path: '05_Tax_Filings/tax_filings_summary.csv',
     folder: '05_Tax_Filings',
-    group: 'Tổng hợp biên nhận nộp tờ khai thuế',
+    group: ctx.isIntl
+      ? 'Archived tax filing receipts summary'
+      : 'Tổng hợp biên nhận nộp tờ khai thuế',
     period: input.period,
     data: buildNeutralizedCsvBytes(
-      [
-        'Kỳ khai thuế',
-        'Loại tờ khai',
-        'Số biên nhận/mã giao dịch',
-        'Ngày nộp',
-        'Tên tệp biên nhận',
-        'Định dạng',
-        'SHA-256 tệp biên nhận',
-        'Mã bản ghi',
-      ],
+      ctx.isIntl
+        ? [
+            'Filing period',
+            'Return kind',
+            'Receipt / transaction number',
+            'Submitted date',
+            'Receipt filename',
+            'Content type',
+            'Receipt SHA-256',
+            'Record ID',
+          ]
+        : [
+            'Kỳ khai thuế',
+            'Loại tờ khai',
+            'Số biên nhận/mã giao dịch',
+            'Ngày nộp',
+            'Tên tệp biên nhận',
+            'Định dạng',
+            'SHA-256 tệp biên nhận',
+            'Mã bản ghi',
+          ],
       summaryRows,
     ),
     compression: 'deflate',
@@ -1204,17 +1470,298 @@ export interface PreparedTaxAuditDossierPlan {
   }[];
 }
 
+function buildAccountantReadinessSummaryBytes(
+  input: TaxAuditDossierBuildInput,
+  ctx: DossierBuildContext,
+  folderCounts: TaxAuditDossierFolderCountsContract,
+  originalIncluded: number,
+): Uint8Array {
+  const totalPeriods =
+    input.periodStatuses.length > 0 ? input.periodStatuses.length : input.periods.length;
+  const lockedPeriods = input.periodStatuses.filter((p) => p.locked).length;
+  const unlockedPeriods = input.periodStatuses
+    .filter((p) => !p.locked)
+    .map((p) => p.periodYm)
+    .sort(compareCodePoints);
+  const lockStatus =
+    totalPeriods > 0 && lockedPeriods === totalPeriods
+      ? 'locked'
+      : lockedPeriods > 0
+        ? 'partially_locked'
+        : 'unlocked';
+
+  const sortedRfs = [...input.tbRollForwards].sort((a, b) => compareCodePoints(a.month, b.month));
+  const latestRf = sortedRfs[sortedRfs.length - 1];
+  const tbTrackedCount = latestRf?.summary.trackedAccountCount ?? TB_SUPPORTING_ACCOUNT_CODES.length;
+  const tbAttentionCount = latestRf?.summary.attentionRequiredCount ?? tbTrackedCount;
+  const tbReadyCount = latestRf ? Math.max(0, tbTrackedCount - tbAttentionCount) : 0;
+  const tbTotalEvidenceCount = latestRf?.summary.totalEvidenceCount ?? 0;
+  const tbTotalAttentionAcrossPeriods = input.periodStatuses.reduce(
+    (sum, p) => sum + p.tbAttentionCount,
+    0,
+  );
+  const tbStatus =
+    latestRf && tbAttentionCount === 0 && tbTotalAttentionAcrossPeriods === 0
+      ? 'ready'
+      : 'attention_required';
+
+  const periodBankChecked = input.periodStatuses.reduce((sum, p) => sum + p.bankAccountCheckCount, 0);
+  const periodBankMismatched = input.periodStatuses.reduce(
+    (sum, p) => sum + p.bankMismatchedCount,
+    0,
+  );
+  const bankCheckedCount = input.bankChecks.length > 0 ? input.bankChecks.length : periodBankChecked;
+  const bankMismatchedCount =
+    input.bankChecks.length > 0
+      ? input.bankChecks.filter((c) => !c.check.matched).length
+      : periodBankMismatched;
+  const bankMatchedCount = Math.max(0, bankCheckedCount - bankMismatchedCount);
+  const bankStatus =
+    bankMismatchedCount > 0 ? 'mismatch' : bankCheckedCount > 0 ? 'matched' : 'no_statements';
+
+  const sortedFindings = [...input.missingSourceFindings].sort(
+    (a, b) =>
+      compareCodePoints(a.folder, b.folder) ||
+      compareCodePoints(a.periodYm ?? '', b.periodYm ?? '') ||
+      compareCodePoints(a.code, b.code) ||
+      compareCodePoints(a.severity, b.severity) ||
+      compareCodePoints(ctx.isIntl ? a.messageEn : a.messageVi, ctx.isIntl ? b.messageEn : b.messageVi),
+  );
+  const warningFindingsCount = sortedFindings.filter((f) => f.severity === 'warning').length;
+  const infoFindingsCount = sortedFindings.length - warningFindingsCount;
+  const missingStatus =
+    warningFindingsCount > 0 ? 'warning' : infoFindingsCount > 0 ? 'info' : 'clean';
+  const sortedMissingPeriods = [...input.missingSourcePeriods].sort(compareCodePoints);
+
+  const rows: Array<Array<string | number>> = [];
+
+  if (ctx.isIntl) {
+    rows.push(
+      [
+        'Pack metadata',
+        'Scope & reporting period',
+        `${input.scope} (${input.period})`,
+        'info',
+        `Covered periods (${input.periods.length}): ${input.periods.join(', ')}`,
+      ],
+      [
+        'Pack metadata',
+        'Accounting regime',
+        ctx.regime,
+        'info',
+        `Fiscal year end month: ${input.fiscalYearEndMonth}`,
+      ],
+      [
+        'Pack metadata',
+        'Book currency',
+        ctx.bookCurrency,
+        'info',
+        'All monetary registers and roll-forward schedules use the organization book currency.',
+      ],
+      [
+        'Period lock',
+        'Period lock state',
+        `${lockedPeriods} of ${totalPeriods}`,
+        lockStatus,
+        lockStatus === 'locked'
+          ? 'All covered periods are locked.'
+          : unlockedPeriods.length > 0
+            ? `Unlocked period(s): ${unlockedPeriods.join(', ')}`
+            : 'Period lock status unavailable for this scope.',
+      ],
+      [
+        'TB roll-forward',
+        '7-account TB roll-forward ratio',
+        `${tbReadyCount} of ${tbTrackedCount}`,
+        tbStatus,
+        latestRf
+          ? `Latest period ${latestRf.month}: ${latestRf.summary.completeCount} complete, ${latestRf.summary.carriedForwardCount} carried forward, ${latestRf.summary.settledCount} settled, ${latestRf.summary.noBalanceCount} no balance, ${tbAttentionCount} attention required, ${tbTotalEvidenceCount} linked item(s)${sortedRfs.length > 1 ? `; total period-account alerts across scope: ${tbTotalAttentionAcrossPeriods}` : ''}.`
+          : 'No trial-balance roll-forward snapshot supplied for this scope.',
+      ],
+      [
+        'Bank reconciliation',
+        `Bank account (${ctx.bankCode}) reconciliation counts`,
+        `${bankMatchedCount} of ${bankCheckedCount}`,
+        bankStatus,
+        `Checked: ${bankCheckedCount}; matched: ${bankMatchedCount}; mismatched: ${bankMismatchedCount}.`,
+      ],
+      [
+        'Archive contents',
+        '5-folder file counts',
+        folderCounts.invoices +
+          folderCounts.bankReconciliation +
+          folderCounts.tbSupportingDocs +
+          folderCounts.citExpenseEvidence +
+          folderCounts.taxFilings,
+        'info',
+        `01_Invoices=${folderCounts.invoices} (${input.invoices.length} invoices, ${originalIncluded} originals included, ${input.originalFilesSkippedCount} skipped); 02_Bank_Reconciliation=${folderCounts.bankReconciliation}; 03_TB_Supporting_Docs=${folderCounts.tbSupportingDocs}; 04_CIT_Expense_Evidence=${folderCounts.citExpenseEvidence}; 05_Tax_Filings=${folderCounts.taxFilings}.`,
+      ],
+      [
+        'Missing sources',
+        'Missing-source findings summary',
+        `${warningFindingsCount} warning(s), ${infoFindingsCount} info`,
+        missingStatus,
+        sortedMissingPeriods.length > 0
+          ? `Periods with missing sources: ${sortedMissingPeriods.join(', ')}`
+          : 'No periods flagged with missing source data.',
+      ],
+    );
+
+    for (const finding of sortedFindings) {
+      rows.push([
+        'Missing source finding',
+        `${finding.folder} (${finding.code})`,
+        finding.periodYm ?? input.period,
+        finding.severity,
+        finding.messageEn,
+      ]);
+    }
+
+    rows.push([
+      'Sign-off',
+      'Human sign-off required',
+      'humanSigningRequired=true; autoSigned=false; autoFiled=false',
+      TAX_AUDIT_DOSSIER_STATUS,
+      `${TAX_AUDIT_DOSSIER_NON_FILING_BANNER_GLOBAL_EN} Human accountant review and explicit sign-off are required before external filing or final audit handover.`,
+    ]);
+  } else {
+    rows.push(
+      [
+        'Thông tin bộ hồ sơ',
+        'Phạm vi & kỳ báo cáo',
+        `${input.scope} (${input.period})`,
+        'info',
+        `Các kỳ bao gồm (${input.periods.length}): ${input.periods.join(', ')}`,
+      ],
+      [
+        'Thông tin bộ hồ sơ',
+        'Chế độ kế toán',
+        ctx.regime,
+        'info',
+        `Tháng kết thúc năm tài chính: ${input.fiscalYearEndMonth}`,
+      ],
+      [
+        'Thông tin bộ hồ sơ',
+        'Đồng tiền ghi sổ',
+        ctx.bookCurrency,
+        'info',
+        'Toàn bộ bảng kê và đối chiếu số dư trình bày theo đồng tiền ghi sổ của đơn vị.',
+      ],
+      [
+        'Khóa kỳ kế toán',
+        'Trạng thái khóa kỳ',
+        `${lockedPeriods} trên ${totalPeriods}`,
+        lockStatus,
+        lockStatus === 'locked'
+          ? 'Tất cả các kỳ trong phạm vi đã được khóa sổ.'
+          : unlockedPeriods.length > 0
+            ? `Kỳ chưa khóa sổ: ${unlockedPeriods.join(', ')}`
+            : 'Chưa có dữ liệu trạng thái khóa kỳ cho phạm vi này.',
+      ],
+      [
+        'Đối chiếu CĐKT',
+        'Tỷ lệ sẵn sàng 7 tài khoản CĐKT',
+        `${tbReadyCount} trên ${tbTrackedCount}`,
+        tbStatus,
+        latestRf
+          ? `Kỳ gần nhất ${latestRf.month}: ${latestRf.summary.completeCount} đủ hồ sơ, ${latestRf.summary.carriedForwardCount} kế thừa, ${latestRf.summary.settledCount} đã tất toán, ${latestRf.summary.noBalanceCount} không số dư, ${tbAttentionCount} cần rà soát, ${tbTotalEvidenceCount} chứng từ liên kết${sortedRfs.length > 1 ? `; tổng lượt cảnh báo trong phạm vi: ${tbTotalAttentionAcrossPeriods}` : ''}.`
+          : 'Chưa có dữ liệu roll-forward 7 tài khoản cho phạm vi này.',
+      ],
+      [
+        'Đối chiếu ngân hàng',
+        'Số lượng đối chiếu TK 112',
+        `${bankMatchedCount} trên ${bankCheckedCount}`,
+        bankStatus,
+        `Đã đối chiếu: ${bankCheckedCount}; khớp: ${bankMatchedCount}; lệch: ${bankMismatchedCount}.`,
+      ],
+      [
+        'Nội dung lưu trữ',
+        'Số lượng tệp 5 thư mục',
+        folderCounts.invoices +
+          folderCounts.bankReconciliation +
+          folderCounts.tbSupportingDocs +
+          folderCounts.citExpenseEvidence +
+          folderCounts.taxFilings,
+        'info',
+        `01_Invoices=${folderCounts.invoices} (${input.invoices.length} hóa đơn, đính kèm ${originalIncluded} tệp gốc, bỏ qua ${input.originalFilesSkippedCount}); 02_Bank_Reconciliation=${folderCounts.bankReconciliation}; 03_TB_Supporting_Docs=${folderCounts.tbSupportingDocs}; 04_CIT_Expense_Evidence=${folderCounts.citExpenseEvidence}; 05_Tax_Filings=${folderCounts.taxFilings}.`,
+      ],
+      [
+        'Thiếu dữ liệu nguồn',
+        'Tổng hợp cảnh báo thiếu nguồn',
+        `${warningFindingsCount} cảnh báo, ${infoFindingsCount} thông tin`,
+        missingStatus,
+        sortedMissingPeriods.length > 0
+          ? `Kỳ thiếu dữ liệu nguồn: ${sortedMissingPeriods.join(', ')}`
+          : 'Không có kỳ nào bị đánh dấu thiếu dữ liệu nguồn.',
+      ],
+    );
+
+    for (const finding of sortedFindings) {
+      rows.push([
+        'Chi tiết thiếu nguồn',
+        `${finding.folder} (${finding.code})`,
+        finding.periodYm ?? input.period,
+        finding.severity,
+        finding.messageVi,
+      ]);
+    }
+
+    rows.push([
+      'Phê duyệt & Ký nộp',
+      'Bắt buộc kế toán kiểm tra và ký duyệt',
+      'humanSigningRequired=true; autoSigned=false; autoFiled=false',
+      TAX_AUDIT_DOSSIER_STATUS,
+      `${TAX_AUDIT_DOSSIER_NON_FILING_BANNER_VI} Yêu cầu kế toán phụ trách trực tiếp kiểm tra, xác nhận và ký duyệt trước khi nộp tờ khai hoặc bàn giao kiểm toán.`,
+    ]);
+  }
+
+  return buildNeutralizedCsvBytes(
+    ctx.isIntl ? ACCOUNTANT_READINESS_SUMMARY_HEADER_GLOBAL : ACCOUNTANT_READINESS_SUMMARY_HEADER_VI,
+    rows,
+  );
+}
+
 /**
- * Pure domain assembly of all 5 folder entries, root INDEX.csv, and canonical MANIFEST.sha256.json.
+ * Pure builder for the root Accountant Readiness Summary CSV cover sheet included in every
+ * 5-folder Supporting Pack / Tax-Audit Dossier ZIP.
+ */
+export function buildAccountantReadinessSummaryCsv(
+  input: TaxAuditDossierBuildInput,
+): { readonly path: string; readonly bytes: Uint8Array } {
+  const ctx = resolveDossierBuildContext(input);
+  const { entries: folder01, originalIncluded } = buildFolder01Entries(input, ctx);
+  const folder02 = buildFolder02Entries(input, ctx);
+  const folder03 = buildFolder03Entries(input, ctx);
+  const folder04 = buildFolder04Entries(input, ctx);
+  const folder05 = buildFolder05Entries(input, ctx);
+  const folderCounts: TaxAuditDossierFolderCountsContract = {
+    invoices: folder01.length,
+    bankReconciliation: folder02.length,
+    tbSupportingDocs: folder03.length,
+    citExpenseEvidence: folder04.length,
+    taxFilings: folder05.length,
+  };
+  return {
+    path: ctx.isIntl
+      ? ACCOUNTANT_READINESS_SUMMARY_PATH_GLOBAL
+      : ACCOUNTANT_READINESS_SUMMARY_PATH_VI,
+    bytes: buildAccountantReadinessSummaryBytes(input, ctx, folderCounts, originalIncluded),
+  };
+}
+
+/**
+ * Pure domain assembly of the root readiness cover sheet, all 5 folder entries, root INDEX.csv,
+ * and canonical MANIFEST.sha256.json.
  */
 export function prepareTaxAuditDossierPlan(
   input: TaxAuditDossierBuildInput,
 ): PreparedTaxAuditDossierPlan {
-  const { entries: folder01, originalIncluded } = buildFolder01Entries(input);
-  const folder02 = buildFolder02Entries(input);
-  const folder03 = buildFolder03Entries(input);
-  const folder04 = buildFolder04Entries(input);
-  const folder05 = buildFolder05Entries(input);
+  const ctx = resolveDossierBuildContext(input);
+  const { entries: folder01, originalIncluded } = buildFolder01Entries(input, ctx);
+  const folder02 = buildFolder02Entries(input, ctx);
+  const folder03 = buildFolder03Entries(input, ctx);
+  const folder04 = buildFolder04Entries(input, ctx);
+  const folder05 = buildFolder05Entries(input, ctx);
 
   const folderCounts: TaxAuditDossierFolderCountsContract = {
     invoices: folder01.length,
@@ -1224,7 +1771,20 @@ export function prepareTaxAuditDossierPlan(
     taxFilings: folder05.length,
   };
 
-  const contentEntries = [...folder01, ...folder02, ...folder03, ...folder04, ...folder05];
+  const coverSheetEntry: PreparedDossierEntry = {
+    path: ctx.isIntl
+      ? ACCOUNTANT_READINESS_SUMMARY_PATH_GLOBAL
+      : ACCOUNTANT_READINESS_SUMMARY_PATH_VI,
+    folder: 'root',
+    group: ctx.isIntl
+      ? 'Accountant handover & audit readiness summary'
+      : 'Tóm tắt sẵn sàng bàn giao kế toán & kiểm toán',
+    period: input.period,
+    data: buildAccountantReadinessSummaryBytes(input, ctx, folderCounts, originalIncluded),
+    compression: 'deflate',
+  };
+
+  const contentEntries = [coverSheetEntry, ...folder01, ...folder02, ...folder03, ...folder04, ...folder05];
   const maxEntries = input.caps?.maxEntries ?? TAX_AUDIT_DOSSIER_MAX_ENTRIES;
   const prepared = contentEntries
     .map((entry, idx) => ({
@@ -1262,7 +1822,7 @@ export function prepareTaxAuditDossierPlan(
   }));
 
   const indexCsvBytes = buildNeutralizedCsvBytes(
-    TAX_AUDIT_DOSSIER_INDEX_HEADER,
+    ctx.isIntl ? TAX_AUDIT_DOSSIER_INDEX_HEADER_GLOBAL : TAX_AUDIT_DOSSIER_INDEX_HEADER,
     contentManifestEntries.map((e) => [
       e.path,
       e.folder,
@@ -1276,7 +1836,9 @@ export function prepareTaxAuditDossierPlan(
   const indexManifestEntry: TaxAuditDossierManifestEntryContract = {
     path: 'INDEX.csv',
     folder: 'root',
-    group: 'Mục lục toàn bộ tệp hồ sơ kiểm tra thuế',
+    group: ctx.isIntl
+      ? 'Complete index of month-end supporting pack files'
+      : 'Mục lục toàn bộ tệp hồ sơ kiểm tra thuế',
     period: input.period,
     sizeBytes: indexCsvBytes.byteLength,
     sha256: sha256Hex(indexCsvBytes),
@@ -1293,11 +1855,14 @@ export function prepareTaxAuditDossierPlan(
     fiscalYearEndMonth: input.fiscalYearEndMonth,
     periods: [...input.periods],
     legalEntityId: input.legalEntityId,
+    ...(ctx.isIntl ? { regime: ctx.regime, bookCurrency: ctx.bookCurrency } : {}),
     status: TAX_AUDIT_DOSSIER_STATUS,
     humanSigningRequired: true,
     autoSigned: false,
     autoFiled: false,
-    nonFilingBannerVi: TAX_AUDIT_DOSSIER_NON_FILING_BANNER_VI,
+    nonFilingBannerVi: ctx.isIntl
+      ? TAX_AUDIT_DOSSIER_NON_FILING_BANNER_GLOBAL_EN
+      : TAX_AUDIT_DOSSIER_NON_FILING_BANNER_VI,
     periodStatuses: [...input.periodStatuses],
     missingSourcePeriods: [...input.missingSourcePeriods],
     missingSourceFindings: [...input.missingSourceFindings],
@@ -1318,7 +1883,9 @@ export function prepareTaxAuditDossierPlan(
   const safeScopeTag = sanitizeTaxDossierSegment(scopeTag, 'period');
 
   return {
-    fileName: `Ludy_TaxAuditDossier_${safeScopeTag}.zip`,
+    fileName: ctx.isIntl
+      ? `Ludy_SupportingPack_${safeScopeTag}.zip`
+      : `Ludy_TaxAuditDossier_${safeScopeTag}.zip`,
     folderCounts,
     manifest,
     manifestSha256,

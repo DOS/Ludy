@@ -1,4 +1,5 @@
 import { crmAgentQueries } from './agent.ts';
+import { attributionCommands, attributionQueries } from './attribution.ts';
 import { bookingFeedCommands, bookingFeedQueries } from './booking-feed.ts';
 import { bookingZnsCommands, bookingZnsQueries } from './booking-zns.ts';
 import { orderZnsCommands, orderZnsQueries } from './order-zns.ts';
@@ -6,6 +7,7 @@ import { whatsappTemplateCommands, whatsappTemplateQueries } from './whatsapp-te
 export { isWhatsAppTemplateStubAllowed } from './whatsapp-templates.ts';
 import { shippingCommands, shippingQueries } from './shipping.ts';
 import { bookingCommands, bookingQueries } from './bookings.ts';
+import { bookingDepositCommands, bookingDepositQueries } from './booking-deposits.ts';
 import {
   buildUnverifiedAndQuestions,
   companyDossierAccess,
@@ -89,6 +91,7 @@ export {
   bookingCreateApproved,
   bookingMoveApproved,
   bookingRebookInviteApproved,
+  bookingSendDepositReminderApproved,
   bookingZnsRemindApproved,
   customFieldFillApproved,
   eventTypeCreateApproved,
@@ -98,8 +101,12 @@ export {
   quoteAcceptApproved,
   quoteSendApproved,
   salesOrderCancelApproved,
+  salesOrderConfirmApproved,
   salesOrderCreateDirectApproved,
   salesOrderDeliverApproved,
+  salesOrderSendPaymentLinkApproved,
+  servicePackSendRenewalApproved,
+  groupSessionSendWaitlistOfferApproved,
 } from './engage-proposals.ts';
 export {
   DEFAULT_BOOKING_DURATION_MIN,
@@ -113,6 +120,7 @@ export {
   uniqueEventTypeSlug,
 } from '@ludy/kernel-contract';
 export {
+  ORDER_SHIPMENT_CANCEL_REQUESTED_EVENT,
   ORDER_SHIPMENT_QUEUED_EVENT,
   ORDER_SHIPMENT_QUOTE_REQUESTED_EVENT,
   SHIPMENT_NON_LIVE_STATUSES,
@@ -120,10 +128,14 @@ export {
   SHIPMENT_QUOTE_RETENTION_HOURS,
   SHIPMENT_STALE_ORGS_BATCH,
   SHIPMENT_STALE_TIMEOUT_MINUTES,
+  SHIPPING_CARRIER_TEST_REQUESTED_EVENT,
+  buildOrderShipmentRecommendation,
+  selectFreshShippingQuoteCandidates,
   mcpOrderShipmentQuote,
   orderShipmentPiiRedact,
   type OrderShipmentTrackTarget,
   type OrderShipmentWorkerPayload,
+  type ShippingCarrierTestPayload,
 } from './shipping.ts';
 import { eventTypeCommands, eventTypeQueries } from './event-types.ts';
 import { importCommands, importQueries } from './import.ts';
@@ -137,7 +149,11 @@ import { meetingBriefQueries } from './meeting-brief.ts';
 import { bookingPrepCommands, bookingPrepQueries } from './booking-prep.ts';
 import { meetingFactsCommands, meetingFactsQueries } from './meeting-facts.ts';
 import { quoteCommands, quoteQueries } from './quotes.ts';
+import { promoCodeCommands, promoCodeQueries } from './promo-codes.ts';
 import { quotePaymentCommands } from './quote-payments.ts';
+import { orderPaymentCommands, orderPaymentQueries } from './order-payments.ts';
+import { orderReturnCommands, orderReturnQueries } from './order-returns.ts';
+import { paymentMilestoneCommands, paymentMilestoneQueries } from './payment-milestones.ts';
 import { quotePresetCommands, quotePresetQueries } from './quote-presets.ts';
 import { dealAnalyticsQueries } from './deal-analytics.ts';
 import { dealForecastQueries } from './deal-forecast.ts';
@@ -156,6 +172,11 @@ import { quietCustomerQueries } from './quiet-customers.ts';
 import { reviewAskQueries } from './review-asks.ts';
 import { salesWeekQueries } from './sales-week.ts';
 import { targetCommands, targetQueries } from './targets.ts';
+import { retainerCommands, retainerQueries } from './retainers.ts';
+import { customerPortalCommands, customerPortalQueries } from './customer-portal.ts';
+import { feedbackCommands, feedbackQueries } from './feedback.ts';
+import { servicePackCommands, servicePackQueries } from './service-packs.ts';
+import { groupSessionCommands, groupSessionQueries } from './group-sessions.ts';
 
 export { activityCommands, activityCreate, activityDelete, activityQueries, activityUpdate, dealTimeline, partyActivityList } from './activity-log.ts';
 export { contactBulkCommands, contactBulkUpdate } from './contact-bulk.ts';
@@ -167,6 +188,19 @@ export { pipelineArchive, pipelineCommands, pipelineCreate, pipelineList, pipeli
 export { boardQueries, dealBoard, stageAdd, stageCommands, stageRemove, stageRename, stageReorder, stageSetProbability } from './stages.ts';
 export * from './event-types.ts';
 export * from './bookings.ts';
+export {
+  bookingConfirmDeposit,
+  bookingDepositCommands,
+  bookingDepositInfo,
+  bookingDepositQueries,
+  bookingDepositReminderSource,
+  bookingDismissDepositProposal,
+  bookingExpireDeposits,
+  bookingSendDepositReminder,
+  bookingSyncDepositMatches,
+  buildLocalBookingDepositVietQr,
+  type BookingDepositReminderSource,
+} from './booking-deposits.ts';
 export * from './booking-zns.ts';
 export * from './order-zns.ts';
 export * from './whatsapp-templates.ts';
@@ -208,7 +242,45 @@ export { attestSentQuoteLogoPdf, loadQuoteDocument, quoteDocument, quoteMailDocu
 export { renderQuotePdf, sentQuotePdfSha256, type QuoteDocument, type QuoteParty } from './pdf/quote-document.ts';
 export { readLogoImage, type ExifOrientation, type PdfImage } from './pdf/image.ts';
 export { quoteConfirmPayment, quoteDismissPaymentProposal, quotePaymentCommands, quoteSyncPaymentMatches, randomQuotePaymentCode } from './quote-payments.ts';
-export { dealHasQuotes, dealQuotes, quoteCommands, quoteDefaults, quoteDeleteDraft, newQuoteToken, quoteGet, quoteLinkCreate, quoteLinkRevoke, quoteList, quoteLogoRemove, quoteLogoSet, quoteQueries, quoteRevise, quoteSave, quoteSend, quoteSettingGet, quoteSettingSet, quoteTokenHash } from './quotes.ts';
+export {
+  allocateOrderPaymentCode,
+  newOrderToken,
+  orderPaymentCommands,
+  orderPaymentQueries,
+  orderTokenHash,
+  randomOrderPaymentCode,
+  salesOrderConfirmPayment,
+  salesOrderDismissPaymentProposal,
+  salesOrderLinkCreate,
+  salesOrderLinkRevoke,
+  salesOrderPaymentInfo,
+  salesOrderPaymentReminderSource,
+  salesOrderSyncPaymentMatches,
+  type OrderPaymentReminderSource,
+} from './order-payments.ts';
+export { dealHasQuotes, dealQuotes, quoteApplyPromo, quoteCommands, quoteDefaults, quoteDeleteDraft, newQuoteToken, quoteGet, quoteLinkCreate, quoteLinkRevoke, quoteList, quoteLogoRemove, quoteLogoSet, quoteQueries, quoteRemovePromo, quoteRevise, quoteSave, quoteSend, quoteSettingGet, quoteSettingSet, quoteTokenHash } from './quotes.ts';
+export {
+  claimPromoRedemption,
+  computePromoDiscount,
+  insertPromoRedemptionRow,
+  normalizePromoCode,
+  promoCodeAiStatus,
+  promoCodeCommands,
+  promoCodeCreate,
+  promoCodeGet,
+  promoCodeList,
+  promoCodePreview,
+  promoCodeQueries,
+  promoCodeSetStatus,
+  promoCodeUpdate,
+  recomputeQuotePromoAfterSave,
+  releasePromoRedemption,
+  reservePromoCode,
+  transferQuotePromoToOrder,
+  validatePromoRow,
+  type ComputedPromoDiscount,
+  type PromoAiStatusResult,
+} from './promo-codes.ts';
 
 export { QUOTE_MAIL_SOURCE, QUOTE_MAIL_TEMPLATE, renderQuoteMail, zQuoteMail } from './quote-mail.ts';
 
@@ -223,8 +295,8 @@ export { meetingBriefQueries, meetingBriefSourceQuery, type MeetingBriefSource }
 export { BOOKING_PREP_LEAD_HOURS, BOOKING_PREP_MIN_MINUTES, BOOKING_PREP_PER_ORG, bookingPrepCommands, bookingPrepDue, bookingPrepGet, bookingPrepQueries, bookingPrepSetEnabled, bookingPrepSettings, bookingPrepSource, bookingPrepStore, type BookingPrepDue, type BookingPrepSource } from './booking-prep.ts';
 export { quoteReport } from './quote-report.ts';
 
-export { dealSalesOrders, quoteAccept, quoteDecline, quotePublicAcceptFinalize, quotePublicAcceptRecover, quotePublicDeclineFinalize, salesOrderCancel, salesOrderCommands, salesOrderCreateDirect, salesOrderDeliver, salesOrderGet, salesOrderHandoff, salesOrderList, salesOrderQueries, salesOrderUndeliver, type CrmQuotePublicDeclineFinalizeResult, type CrmQuoteSelfAcceptFinalizeResult } from './sales-orders.ts';
-export { chatOrderSuggestSource, type ChatOrderSuggestMessage, type ChatOrderSuggestSource } from './chat-order-suggest.ts';
+export { dealSalesOrders, quoteAccept, quoteDecline, quotePublicAcceptFinalize, quotePublicAcceptRecover, quotePublicDeclineFinalize, salesOrderCancel, salesOrderCommands, salesOrderConfirm, salesOrderCreateDirect, salesOrderDeliver, salesOrderFinalizeSelfService, salesOrderGet, salesOrderHandoff, salesOrderList, salesOrderQueries, salesOrderUndeliver, type CrmQuotePublicDeclineFinalizeResult, type CrmQuoteSelfAcceptFinalizeResult, type CrmSelfServiceOrderFinalizeResult } from './sales-orders.ts';
+export { chatOrderSuggestSource, type ChatOrderSuggestMessage, type ChatOrderSuggestPromo, type ChatOrderSuggestSource } from './chat-order-suggest.ts';
 export { crmSegmentBehaviourParties, crmSegmentDealParties, segmentBehaviourQueries } from './segment-behaviour.ts';
 
 export { crmToday } from './today.ts';
@@ -366,7 +438,255 @@ import { hygieneQueries } from './hygiene.ts';
 import { preMeetingBriefCommands, preMeetingBriefQueries } from './pre-meeting-brief.ts';
 import { quietCustomerCommands } from './quiet-customers.ts';
 import { quoteStockCatalogQueries } from './quote-stock-catalog.ts';
+import { loyaltyCommands, loyaltyQueries } from './loyalty.ts';
+import { priceListCommands, priceListQueries } from './price-lists.ts';
+import { referralCommands, referralQueries } from './referrals.ts';
+export {
+  computeReferralRoiSummaryInTrx,
+  crmMcpReferralStatus,
+  crmWakeReferralRewards,
+  evaluateAndIssueReferralRewardInTrx,
+  loadEffectiveReferralProgram,
+  loadPartyClusterIds,
+  partiesShareContactPoint,
+  previewReferralCodeDiscount,
+  referralAttributeParty,
+  referralCodeEnsure,
+  referralCodeSetStatus,
+  referralCommands,
+  referralConversionsList,
+  referralPartySummary,
+  referralProgramGet,
+  referralProgramSave,
+  referralQueries,
+  referralRoiSummary,
+  referralSuggestCampaignSource,
+  referralSuggestMessageSource,
+  resolveCanonicalParty,
+  resolveRefereePromoForReferralCode,
+  revokeReferralRewardOnOrderCancelInTrx,
+  type CanonicalPartyInfo,
+  type ReferralCampaignSuggestSource,
+  type ReferralMessageSuggestSource,
+  type ReferralRewardEvaluationResult,
+} from './referrals.ts';
+export {
+  buildCanonicalPartyClustersQuery,
+  resolveCanonicalPartyClusterIds,
+  resolveCanonicalPartyClusters,
+  type PartyClusterMember,
+} from './party-cluster.ts';
+export {
+  buildCompactLoyaltyQuery,
+  buildPartyLoyaltyCompact,
+  crmMcpLoyaltyStatus,
+  crmSegmentLoyaltyParties,
+  crmWakeLoyalty,
+  ensureLoyaltyTiersSeeded,
+  loadEffectiveLoyaltyConfig,
+  loyaltyCommands,
+  loyaltyOverrideSet,
+  loyaltyPartyGet,
+  loyaltyQueries,
+  loyaltyRecompute,
+  loyaltySuggestCampaignSource,
+  loyaltySuggestMessageSource,
+  loyaltyTiersList,
+  loyaltyTiersSave,
+  recomputeOrgLoyaltyInTrx,
+  recomputePartyLoyaltyInTrx,
+  resolveLoyaltyTierProgress,
+  type EffectiveLoyaltyConfig,
+  type EffectiveLoyaltyTier,
+  type LoyaltyCampaignSuggestSource,
+  type LoyaltyMessageSuggestSource,
+} from './loyalty.ts';
 
-export const crmCommands = [...crmEngageProposalCommands, ...activityCommands, ...crmCustomFieldCommands, ...eventTypeCommands, ...bookingCommands, ...bookingZnsCommands, ...orderZnsCommands, ...whatsappTemplateCommands, ...shippingCommands, ...bookingFeedCommands, ...companyDossierCommands, ...contactBulkCommands, ...pipelineCommands, ...dealCommands, ...dealBulkCommands, ...dealImportCommands, ...dealMeetingUpdateCommands, ...dyBundleCommands, ...preMeetingBriefCommands, ...quietCustomerCommands, ...repStyleCommands, ...stageCommands, ...importCommands, ...nextStepCommands, ...attentionCommands, ...quoteCommands, ...quotePaymentCommands, ...quotePresetCommands, ...quotePdfCommands, ...salesOrderCommands, ...mcpCrmWriteCommands, ...meetingFactsCommands, ...profileSuggestCommands, ...bookingPrepCommands, ...dueBackCommands, ...enrichmentCommands, ...enrichmentSignatureCommands, ...enrichmentConnectorCommands, ...enrichmentBatchCommands, ...targetCommands];
-export const crmQueries = [...activityQueries, ...crmCustomFieldQueries, ...eventTypeQueries, ...bookingQueries, ...bookingZnsQueries, ...orderZnsQueries, ...whatsappTemplateQueries, ...shippingQueries, ...crmAgentQueries, ...bookingFeedQueries, ...companyDossierQueries, ...coworkerTelemetryQueries, ...pipelineQueries, ...dealQueries, ...dealAnalyticsQueries, ...dealForecastQueries, ...dyBundleGateQueries, ...dyBundleQueries, ...preMeetingBriefQueries, ...repStyleQueries, ...boardQueries, ...contactQueries, ...companySuggestQueries, ...profileSuggestQueries, ...importQueries, crmItemsLastSoldPrices, ...nextStepQueries, ...attentionQueries, ...quoteQueries, ...quotePresetQueries, ...quoteStockCatalogQueries, quoteSuggestSource, chatOrderSuggestSource, ...followupQueries, ...meetingBriefQueries, ...meetingFactsQueries, quoteReport, ...quotePdfQueries, ...salesOrderQueries, ...segmentBehaviourQueries, crmToday, crmWonDealsSignals, crmOpenDealsSignals, ...mcpCrmQueries, ...crmWakeQueries, ...quietCustomerQueries, ...dueBackQueries, ...reviewAskQueries, ...bookingPrepQueries, ...salesWeekQueries, ...enrichmentQueries, ...enrichmentSignatureQueries, ...enrichmentConnectorQueries, ...enrichmentBatchQueries, ...hygieneQueries, ...targetQueries];
+export {
+  retainerBySource,
+  retainerCancel,
+  retainerCommands,
+  retainerCreate,
+  retainerDueForSweep,
+  retainerGet,
+  retainerLinkProposal,
+  retainerList,
+  retainerOpenCycle,
+  retainerPause,
+  retainerPrepareRenewalProposal,
+  retainerQueries,
+  retainerRenewalApprove,
+  retainerResume,
+  retainerUpdate,
+  type RetainerDueSweepItem,
+  type RetainerOpenCycleResult,
+} from './retainers.ts';
+export {
+  attributionCommands,
+  attributionQueries,
+  buildDeterministicAttributionBrief,
+  collectAttributionAllowedFigures,
+  crmAttributionBriefSource,
+  crmAttributionRecord,
+  crmAttributionReport,
+  deriveSourceKindFromConversation,
+  loadAttributionReport,
+  parseStoredAttributionJson,
+  recordPartyAttributionTouch,
+  snapshotDealAttribution,
+  type AttributionBriefAggregateRow,
+  type AttributionBriefSourceOutput,
+  type RecordPartyTouchParams,
+  type SnapshotDealAttributionParams,
+} from './attribution.ts';
+export {
+  customerPortalCommands,
+  customerPortalInboxSuggestionSource,
+  customerPortalLinkCreate,
+  customerPortalLinkRevoke,
+  customerPortalLinksList,
+  customerPortalQueries,
+  customerPortalTokenHash,
+  detectCustomerPortalInquiryTopics,
+  newCustomerPortalToken,
+  type CustomerPortalInboxSuggestionSource,
+} from './customer-portal.ts';
+export {
+  crmMcpServicePacks,
+  crmWakeServicePacks,
+  findEligiblePackForBookingInTrx,
+  findUnreversedBookingRedeemInTrx,
+  redeemPackInTrx,
+  SERVICE_PACK_RENEWAL_MAIL_SOURCE,
+  SERVICE_PACK_RENEWAL_MAIL_TEMPLATE,
+  servicePackAdjust,
+  servicePackCancel,
+  servicePackCommands,
+  servicePackGet,
+  servicePackGrant,
+  servicePackList,
+  servicePackQueries,
+  servicePackRedeem,
+  servicePackRenewalDraftSource,
+  servicePackSendRenewal,
+  servicePackTemplateCreate,
+  servicePackTemplateList,
+  servicePackTemplateToggle,
+  servicePackTemplateUpdate,
+  servicePackUndo,
+  undoPackInTrx,
+  type RedeemPackInTrxParams,
+  type ServicePackRenewalDraftSource,
+  type UndoPackInTrxParams,
+} from './service-packs.ts';
+export {
+  expandItemBundleLines,
+  itemBundleCreate,
+  itemBundleExpand,
+  itemBundleGet,
+  itemBundleList,
+  itemBundleSetStatus,
+  itemBundleUpdate,
+  loadActiveSuggestedBundlesInTrx,
+  matchSuggestedBundles,
+  normalizePriceItemKey,
+  partyPriceListSet,
+  priceListCommands,
+  priceListCreate,
+  priceListGet,
+  priceListItemDelete,
+  priceListItemUpsert,
+  priceListList,
+  priceListQueries,
+  priceListResolveForParty,
+  priceListSetStatus,
+  priceListUpdate,
+  resolveCustomerUnitPrice,
+  resolvePartyPriceListInTrx,
+  trimPriceDecimal,
+  type LoadedPartyPriceList,
+  type PriceListRuleCandidate,
+} from './price-lists.ts';
+export {
+  crmMcpFeedbackList,
+  feedbackCommands,
+  feedbackLinkCreate,
+  feedbackLinkRevoke,
+  feedbackList,
+  feedbackModerate,
+  feedbackQueries,
+  feedbackRecoveryAiSource,
+  feedbackRecoveryResolve,
+  feedbackSocialQuoteAiSource,
+  feedbackSummary,
+  feedbackTestimonialsList,
+  feedbackTokenHash,
+  newFeedbackToken,
+  type FeedbackRecoveryAiSource,
+  type FeedbackSocialQuoteAiSource,
+} from './feedback.ts';
+export {
+  GROUP_SESSION_WAITLIST_OFFER_MAIL_SOURCE,
+  GROUP_SESSION_WAITLIST_OFFER_MAIL_TEMPLATE,
+  crmMcpGroupSessions,
+  crmWakeGroupSessions,
+  groupSessionCancel,
+  groupSessionCancelRegistration,
+  groupSessionCheckIn,
+  groupSessionCommands,
+  groupSessionCreate,
+  groupSessionGet,
+  groupSessionList,
+  groupSessionMarkDepositPaid,
+  groupSessionPromoDraftSource,
+  groupSessionPromoteWaitlist,
+  groupSessionQueries,
+  groupSessionRegisterStaff,
+  groupSessionSendWaitlistOffer,
+  groupSessionUpdate,
+  groupSessionWaitlistOfferDraftSource,
+  type GroupSessionPromoDraftSource,
+  type GroupSessionWaitlistOfferDraftSource,
+} from './group-sessions.ts';
+export {
+  crmMcpOrderReturnClaims,
+  orderReturnClaimClose,
+  orderReturnClaimCreate,
+  orderReturnClaimCreateReplacementDraft,
+  orderReturnClaimDecide,
+  orderReturnClaimGet,
+  orderReturnClaimList,
+  orderReturnClaimTriageAiSource,
+  orderReturnCommands,
+  orderReturnQueries,
+  warrantyStateOf,
+  type OrderReturnClaimTriageAiSource,
+} from './order-returns.ts';
+export {
+  addIsoDays,
+  allocateMilestonePaymentCode,
+  cloneQuoteMilestonesToQuoteInTrx,
+  computeMilestoneSummary,
+  copyQuoteMilestonesToOrderInTrx,
+  crmMcpOrderMilestones,
+  crmWakeOrderMilestones,
+  ensureQuoteMilestonePaymentCodesInTrx,
+  insertDirectOrderMilestonesInTrx,
+  loadOrderMilestones,
+  loadOrderMilestoneSummariesMap,
+  loadQuoteMilestones,
+  paymentMilestoneCommands,
+  paymentMilestoneQueries,
+  quoteSetMilestones,
+  randomMilestonePaymentCode,
+  rescaleMilestoneAmounts,
+  resolveQuoteMilestoneDueDate,
+  salesOrderDismissMilestoneProposal,
+  salesOrderMarkMilestonePaid,
+  salesOrderSetMilestones,
+  salesOrderWaiveMilestone,
+  syncDraftQuoteMilestonesInTrx,
+} from './payment-milestones.ts';
+export const crmCommands = [...crmEngageProposalCommands, ...activityCommands, ...attributionCommands, ...crmCustomFieldCommands, ...eventTypeCommands, ...bookingCommands, ...bookingDepositCommands, ...bookingZnsCommands, ...orderZnsCommands, ...whatsappTemplateCommands, ...shippingCommands, ...bookingFeedCommands, ...companyDossierCommands, ...contactBulkCommands, ...pipelineCommands, ...dealCommands, ...dealBulkCommands, ...dealImportCommands, ...dealMeetingUpdateCommands, ...dyBundleCommands, ...preMeetingBriefCommands, ...quietCustomerCommands, ...repStyleCommands, ...stageCommands, ...importCommands, ...nextStepCommands, ...attentionCommands, ...quoteCommands, ...promoCodeCommands, ...quotePaymentCommands, ...orderPaymentCommands, ...orderReturnCommands, ...paymentMilestoneCommands, ...quotePresetCommands, ...quotePdfCommands, ...salesOrderCommands, ...mcpCrmWriteCommands, ...meetingFactsCommands, ...profileSuggestCommands, ...bookingPrepCommands, ...dueBackCommands, ...enrichmentCommands, ...enrichmentSignatureCommands, ...enrichmentConnectorCommands, ...enrichmentBatchCommands, ...targetCommands, ...retainerCommands, ...customerPortalCommands, ...loyaltyCommands, ...priceListCommands, ...servicePackCommands, ...groupSessionCommands, ...feedbackCommands, ...referralCommands];
+export const crmQueries = [...activityQueries, ...attributionQueries, ...crmCustomFieldQueries, ...eventTypeQueries, ...bookingQueries, ...bookingDepositQueries, ...bookingZnsQueries, ...orderZnsQueries, ...whatsappTemplateQueries, ...shippingQueries, ...crmAgentQueries, ...bookingFeedQueries, ...companyDossierQueries, ...coworkerTelemetryQueries, ...pipelineQueries, ...dealQueries, ...dealAnalyticsQueries, ...dealForecastQueries, ...dyBundleGateQueries, ...dyBundleQueries, ...preMeetingBriefQueries, ...repStyleQueries, ...boardQueries, ...contactQueries, ...companySuggestQueries, ...profileSuggestQueries, ...importQueries, crmItemsLastSoldPrices, ...nextStepQueries, ...attentionQueries, ...quoteQueries, ...promoCodeQueries, ...orderPaymentQueries, ...orderReturnQueries, ...paymentMilestoneQueries, ...quotePresetQueries, ...quoteStockCatalogQueries, quoteSuggestSource, chatOrderSuggestSource, ...followupQueries, ...meetingBriefQueries, ...meetingFactsQueries, quoteReport, ...quotePdfQueries, ...salesOrderQueries, ...segmentBehaviourQueries, crmToday, crmWonDealsSignals, crmOpenDealsSignals, ...mcpCrmQueries, ...crmWakeQueries, ...quietCustomerQueries, ...dueBackQueries, ...reviewAskQueries, ...bookingPrepQueries, ...salesWeekQueries, ...enrichmentQueries, ...enrichmentSignatureQueries, ...enrichmentConnectorQueries, ...enrichmentBatchQueries, ...hygieneQueries, ...targetQueries, ...retainerQueries, ...customerPortalQueries, ...loyaltyQueries, ...priceListQueries, ...servicePackQueries, ...groupSessionQueries, ...feedbackQueries, ...referralQueries];
 export { crmManifest } from './manifest.ts';

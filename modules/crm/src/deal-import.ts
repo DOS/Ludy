@@ -24,6 +24,7 @@ import {
 import { checkPartyFields, memberProfiles } from '@ludy/kernel';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, type CommandContext } from '@ludy/kernel-runtime';
+import { snapshotDealAttribution } from './attribution.ts';
 import { applyCsvCustomFieldValues, type CsvCustomFieldRowAssignment } from './custom-fields.ts';
 import { ensureStages } from './deals.ts';
 import { loadOrgBaseCurrency } from './org-currency.ts';
@@ -828,6 +829,10 @@ export const dealImportCsv = defineCommand({
           })),
         )
         .execute();
+
+      for (const d of dealsToCreate) {
+        await snapshotDealAttribution(ctx, { dealId: d.id, partyId: d.partyId });
+      }
 
       for (const d of dealsToCreate) {
         await ctx.activity('kernel.party', d.partyId, 'deal.created', 'Nhập cơ hội từ CSV');

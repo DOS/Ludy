@@ -12,13 +12,12 @@ export { isVyWorkspacePath };
 export const SIDEBAR_COLLAPSED_STORAGE_KEY = 'ludy-sidebar-collapsed';
 
 /**
- * Unified desktop sub-sidebar width (256px / Tailwind `w-64`) shared by the shell secondary
+ * Unified desktop sub-sidebar width (224px / Tailwind `w-56`) shared by the shell secondary
  * sidebar (Teamwork, Settings, Finance, CRM, Marketing, HR, eSign) and Messenger's channel
- * sidebar so switching apps produces zero horizontal layout jump and Vietnamese navigation
- * labels fit without truncation (#11740).
+ * sidebar so switching apps produces zero horizontal layout jump (#11740, #12674).
  */
-export const DESKTOP_SUB_SIDEBAR_WIDTH_CLASS = 'w-64';
-export const DESKTOP_SUB_SIDEBAR_LG_WIDTH_CLASS = 'lg:w-64';
+export const DESKTOP_SUB_SIDEBAR_WIDTH_CLASS = 'w-56';
+export const DESKTOP_SUB_SIDEBAR_LG_WIDTH_CLASS = 'lg:w-56';
 
 const listeners = new Set<() => void>();
 let memoryCollapsed = false;

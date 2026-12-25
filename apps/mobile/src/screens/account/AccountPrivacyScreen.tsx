@@ -3,7 +3,7 @@
 // immediate device disconnect + local wipe, Apple 5.1.1(v) & Google Play data deletion guidance, and legal links.
 
 import { useQueryClient } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { ScrollView, Text, View } from 'react-native';
 import { resolveWebAppOrigin } from '../../config.ts';
 import { externalBrowser } from '../../platform/browser.ts';
@@ -22,8 +22,12 @@ import {
   teamworkBoqCache,
   teamworkCache,
   teamworkCaptureQueue,
+  teamworkMaterialsQueue,
   teamworkEodCache,
   teamworkFieldOpsCache,
+  teamworkProofsCache,
+  teamworkSiteLogPhotoController,
+  teamworkSiteLogsCache,
   teamworkSnagsWarrantyCache,
   teamworkManagerApprovalsCache,
   teamworkPhotoController,
@@ -46,6 +50,11 @@ import { styles, usePalette } from '../../ui/theme.ts';
 import type { OrgDetail } from '../approvals/model.ts';
 import { clearDeploymentAiCache } from '../conversations/model.ts';
 import {
+  sharedMaterialReceiptsIdempotencyStore,
+  watchMaterialReceiptsQueuePendingCount,
+} from '../teamwork/materials-model.ts';
+import { watchSiteLogPhotoQueuePendingCount } from '../teamwork/site-log-photo-queue.ts';
+import {
   buildAccountWebUrl,
   canManagePersonalData,
   disconnectDeviceAndWipe,
@@ -67,6 +76,8 @@ export interface AccountPrivacyScreenProps {
   userId: string | null;
   isReadOnly?: boolean;
   pendingCaptureCount?: number;
+  pendingSiteLogPhotoCount?: number;
+  pendingMaterialReceiptsCount?: number;
   appVersion?: string;
   canSwitchOrg?: boolean;
   onSwitchOrg?: () => void;
@@ -98,6 +109,45 @@ export function AccountPrivacyScreen(props: AccountPrivacyScreenProps) {
   const [disconnecting, setDisconnecting] = useState(false);
   const [erasureExpanded, setErasureExpanded] = useState(false);
   const [webError, setWebError] = useState<string | null>(null);
+  const [loadedPendingSiteLogPhotoCount, setLoadedPendingSiteLogPhotoCount] = useState(0);
+  const [loadedPendingMaterialReceiptsCount, setLoadedPendingMaterialReceiptsCount] = useState(0);
+
+  useEffect(() => {
+    if (props.pendingSiteLogPhotoCount !== undefined) {
+      setLoadedPendingSiteLogPhotoCount(props.pendingSiteLogPhotoCount);
+      return;
+    }
+    if (!orgSlug || !userId) {
+      setLoadedPendingSiteLogPhotoCount(0);
+      return;
+    }
+    return watchSiteLogPhotoQueuePendingCount(
+      teamworkSiteLogPhotoController,
+      { serverUrl, orgSlug, userId },
+      setLoadedPendingSiteLogPhotoCount,
+    );
+  }, [props.pendingSiteLogPhotoCount, serverUrl, orgSlug, userId]);
+
+  useEffect(() => {
+    if (props.pendingMaterialReceiptsCount !== undefined) {
+      setLoadedPendingMaterialReceiptsCount(props.pendingMaterialReceiptsCount);
+      return;
+    }
+    if (!orgSlug || !userId) {
+      setLoadedPendingMaterialReceiptsCount(0);
+      return;
+    }
+    return watchMaterialReceiptsQueuePendingCount(
+      teamworkMaterialsQueue,
+      { serverUrl, orgSlug, userId },
+      setLoadedPendingMaterialReceiptsCount,
+    );
+  }, [props.pendingMaterialReceiptsCount, serverUrl, orgSlug, userId]);
+
+  const effectivePendingSiteLogPhotoCount =
+    props.pendingSiteLogPhotoCount ?? loadedPendingSiteLogPhotoCount;
+  const effectivePendingMaterialReceiptsCount =
+    props.pendingMaterialReceiptsCount ?? loadedPendingMaterialReceiptsCount;
 
   const safeServerOrigin = formatSafeServerHost(serverUrl);
   const webOrigin = resolveWebAppOrigin(serverUrl);
@@ -160,10 +210,17 @@ export function AccountPrivacyScreen(props: AccountPrivacyScreenProps) {
           clearTeamworkBoqCache: () => teamworkBoqCache.clear(),
           clearTeamworkFieldOpsCache: () => teamworkFieldOpsCache.clear(),
           clearTeamworkSnagsWarrantyCache: () => teamworkSnagsWarrantyCache.clear(),
+          clearTeamworkProofsCache: () => teamworkProofsCache.clear(),
+          clearTeamworkSiteLogsCache: () => teamworkSiteLogsCache.clear(),
           clearTeamworkManagerApprovalsCache: () => teamworkManagerApprovalsCache.clear(),
           clearTeamworkSopCache: () => teamworkSopCache.clear(),
           clearTeamworkCaptureQueue: () => teamworkCaptureQueue.clear(),
+          clearTeamworkMaterialsQueue: async () => {
+            sharedMaterialReceiptsIdempotencyStore.clearAll();
+            await teamworkMaterialsQueue.clear();
+          },
           clearTeamworkPhotoQueue: () => teamworkPhotoController.clearAll(),
+          clearTeamworkSiteLogPhotoQueue: () => teamworkSiteLogPhotoController.clearAll(),
           clearTeamworkTimeQueue: () => teamworkTimeQueue.clear(),
           clearDeploymentAi: () => clearDeploymentAiCache(),
         });
@@ -250,6 +307,24 @@ export function AccountPrivacyScreen(props: AccountPrivacyScreenProps) {
         {pendingCaptureCount > 0 ? (
           <Banner tone="warn">
             <Body tone="warning">{t('account.disconnectPendingWarning', { count: String(pendingCaptureCount) })}</Body>
+          </Banner>
+        ) : null}
+        {effectivePendingSiteLogPhotoCount > 0 ? (
+          <Banner tone="warn">
+            <Body tone="warning">
+              {t('teamwork.siteLogs.queue.disconnectWarning', {
+                count: String(effectivePendingSiteLogPhotoCount),
+              })}
+            </Body>
+          </Banner>
+        ) : null}
+        {effectivePendingMaterialReceiptsCount > 0 ? (
+          <Banner tone="warn">
+            <Body tone="warning">
+              {t('teamwork.materials.queue.disconnectWarning', {
+                count: String(effectivePendingMaterialReceiptsCount),
+              })}
+            </Body>
           </Banner>
         ) : null}
         {confirmDisconnect ? (

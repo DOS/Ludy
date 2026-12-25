@@ -2346,11 +2346,19 @@ const signerCorrectRecipient = defineCommand({
 
     if (res.signerRole !== 'cc' && res.signerStatus === 'pending') {
       if (res.deliveryMode === 'email' && res.email) {
-        const tenant = await ctx.trx
-          .selectFrom('ludy_kernel.tenant')
-          .select('name')
-          .where('org_id', '=', ctx.orgId)
-          .executeTakeFirstOrThrow();
+        const [tenant, envSubjectRow] = await Promise.all([
+          ctx.trx
+            .selectFrom('ludy_kernel.tenant')
+            .select('name')
+            .where('org_id', '=', ctx.orgId)
+            .executeTakeFirstOrThrow(),
+          ctx.trx
+            .selectFrom('ludy_sign.envelope')
+            .select('subject')
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', res.envelopeId)
+            .executeTakeFirst(),
+        ]);
         const mail = await queueSignInviteEmail(ctx, {
           source: SIGN_CORRECT_INVITE_MAIL_SOURCE,
           templateKey: SIGN_INVITE_MAIL_TEMPLATE,
@@ -2359,6 +2367,7 @@ const signerCorrectRecipient = defineCommand({
           signerId: res.signerId,
           signerRole: res.signerRole === 'approver' ? 'approver' : 'signer',
           to: res.email,
+          ...(envSubjectRow?.subject ? { subject: envSubjectRow.subject } : {}),
           docTitle: res.envelopeTitle,
           roleLabel: res.roleLabel,
           expiresAt: res.envelopeExpiresAt,

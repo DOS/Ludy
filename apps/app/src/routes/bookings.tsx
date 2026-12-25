@@ -34,6 +34,7 @@ import { BookingDetailSheet, type BookingDetailTab } from '../components/booking
 import { BookingFeedCard } from '../components/booking-feed.tsx';
 import { BookingLinkBlock, BookingSettingsLink, useBookingLink } from '../components/booking-link.tsx';
 import { BookingSuggestCard } from '../components/booking-suggest.tsx';
+import { GroupSessionsTab } from '../components/group-sessions-tab.tsx';
 import { useMe } from '../components/conversation-inbox.tsx';
 import { meetingsInstalled } from '../components/linked-meetings.tsx';
 import { notesInstalled } from '../components/notes-panel.tsx';
@@ -67,6 +68,7 @@ type Scope = 'mine' | 'org';
 
 const refresh = () => {
   void queryClient.invalidateQueries({ queryKey: orpc.crm.bookings.list.key() });
+  void queryClient.invalidateQueries({ queryKey: orpc.crm.servicePacks.key() });
   void queryClient.invalidateQueries({ queryKey: orpc.today.key() });
 };
 // How often the list is read again while a booking's Google Meet is pending.
@@ -99,10 +101,12 @@ function Actions({ booking, slug, zone, when }: { booking: BookingItem; slug: st
   const cancel = useMutation(orpc.crm.bookings.cancel.mutationOptions({ onSuccess: done }));
   const move = useMutation(orpc.crm.bookings.move.mutationOptions({ onSuccess: done }));
   const path = `/api/booking/${encodeURIComponent(slug)}/${encodeURIComponent(booking.eventType.slug)}`;
+  const canMove = booking.status === 'confirmed' && booking.eventType.active;
+  const canCancel = booking.status === 'confirmed' || (booking.status === 'awaiting_deposit' && booking.deposit?.status !== 'proposed');
   return (
     <>
       <div className="flex flex-wrap gap-1">
-        {booking.eventType.active ? (
+        {canMove ? (
           <Button
             size="sm"
             variant="outline"
@@ -115,17 +119,19 @@ function Actions({ booking, slug, zone, when }: { booking: BookingItem; slug: st
             {t('move')}
           </Button>
         ) : null}
-        <Button
-          size="sm"
-          variant="outline"
-          className={PHONE_TARGET}
-          onClick={() => {
-            cancel.reset();
-            setMode('cancel');
-          }}
-        >
-          {t('cancel')}
-        </Button>
+        {canCancel ? (
+          <Button
+            size="sm"
+            variant="outline"
+            className={PHONE_TARGET}
+            onClick={() => {
+              cancel.reset();
+              setMode('cancel');
+            }}
+          >
+            {t('cancel')}
+          </Button>
+        ) : null}
       </div>
       <Dialog open={mode === 'cancel'} onOpenChange={(open) => !open && close()}>
         <DialogContent variant="destructive" closeLabel={tCommon('close')} data-testid="booking-cancel-dialog">
@@ -204,6 +210,18 @@ function BookingRow({
   const confirmContact = useMutation(orpc.crm.bookings.confirmContact.mutationOptions({ onSuccess: () => void refresh() }));
   const confirmZns = useMutation(orpc.crm.bookings.confirmZnsConsent.mutationOptions({ onSuccess: () => void refresh() }));
   const markNoShow = useMutation(orpc.crm.bookings.markNoShow.mutationOptions({ onSuccess: () => void refresh() }));
+  const markAttended = useMutation(
+    orpc.crm.bookings.markAttended.mutationOptions({
+      onSuccess: (res) => {
+        void refresh();
+        if (res.attended) {
+          toast(res.redeemedPackId ? t('attendedWithPack') : t('attendedSaved'), 'success');
+        } else {
+          toast(res.undoneLedgerEntryId ? t('attendedUndoneWithPack') : t('attendedUndone'), 'success');
+        }
+      },
+    }),
+  );
   const rebookInvite = useMutation(
     orpc.crm.bookings.rebookInvite.mutationOptions({
       onSuccess: () => {
@@ -354,17 +372,67 @@ function BookingRow({
         <TableCell>
           <div className="flex flex-wrap items-center gap-1.5">
             <Badge
-              variant={b.status === 'confirmed' ? 'success' : b.status === 'no_show' ? 'warning' : 'outline'}
-              data-testid={b.status === 'no_show' ? 'booking-status-no-show' : undefined}
+              variant={
+                b.status === 'confirmed'
+                  ? 'success'
+                  : b.status === 'no_show' || b.status === 'awaiting_deposit'
+                    ? 'warning'
+                    : 'outline'
+              }
+              data-testid={
+                b.status === 'no_show'
+                  ? 'booking-status-no-show'
+                  : b.status === 'awaiting_deposit'
+                    ? 'booking-status-awaiting-deposit'
+                    : b.status === 'deposit_expired'
+                      ? 'booking-status-deposit-expired'
+                      : undefined
+              }
             >
-              {t(`status.${b.status === 'confirmed' ? 'confirmed' : b.status === 'no_show' ? 'no_show' : 'cancelled'}`)}
+              {t(
+                `status.${
+                  b.status === 'confirmed'
+                    ? 'confirmed'
+                    : b.status === 'no_show'
+                      ? 'no_show'
+                      : b.status === 'awaiting_deposit'
+                        ? 'awaiting_deposit'
+                        : b.status === 'deposit_expired'
+                          ? 'deposit_expired'
+                          : 'cancelled'
+                }`,
+              )}
             </Badge>
+            {b.deposit && b.deposit.status !== 'none' && (
+              <Badge
+                variant={
+                  b.deposit.status === 'paid'
+                    ? 'success'
+                    : b.deposit.status === 'proposed' || b.deposit.status === 'late_received'
+                      ? 'warning'
+                      : 'outline'
+                }
+                data-testid="booking-row-deposit-badge"
+              >
+                {t(`deposit.status.${b.deposit.status}`)}
+              </Badge>
+            )}
             {b.rebookInvitedAt !== null && (
               <Badge variant="outline" data-testid="booking-rebook-invited">
                 {t('rebookInvited')}
               </Badge>
             )}
+            {Boolean(b.attendedAt) && (
+              <Badge variant="success" data-testid="booking-attended-badge">
+                {b.redeemedPackId ? t('attendedPackDeducted') : t('attendedBadge')}
+              </Badge>
+            )}
           </div>
+          {b.deposit?.paymentCode && (
+            <p className="mt-1 font-mono text-xs text-muted-foreground" data-testid="booking-row-deposit-code">
+              {b.deposit.paymentCode}
+            </p>
+          )}
         </TableCell>
         <TableCell>
           <div className="space-y-1.5">
@@ -379,8 +447,36 @@ function BookingRow({
               >
                 {t('detail.open')}
               </Button>
-              {b.status === 'confirmed' && Date.parse(b.startsAt) > now && <Actions booking={b} slug={slug} zone={zone} when={when} />}
-              {editor && b.status === 'confirmed' && ended && (
+              {(b.status === 'confirmed' || b.status === 'awaiting_deposit') && !b.attendedAt && Date.parse(b.startsAt) > now && (
+                <Actions booking={b} slug={slug} zone={zone} when={when} />
+              )}
+              {editor && b.status === 'confirmed' && !b.attendedAt && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className={PHONE_TARGET}
+                  loading={markAttended.isPending}
+                  onClick={() => markAttended.mutate({ bookingId: b.id, attended: true })}
+                  aria-label={t('markAttendedOf', { name: rowLabel })}
+                  data-testid="booking-mark-attended"
+                >
+                  {t('markAttended')}
+                </Button>
+              )}
+              {editor && b.status === 'confirmed' && Boolean(b.attendedAt) && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className={PHONE_TARGET}
+                  loading={markAttended.isPending}
+                  onClick={() => markAttended.mutate({ bookingId: b.id, attended: false })}
+                  aria-label={t('undoAttendedOf', { name: rowLabel })}
+                  data-testid="booking-undo-attended"
+                >
+                  {t('undoAttended')}
+                </Button>
+              )}
+              {editor && b.status === 'confirmed' && !b.attendedAt && ended && (
                 <Button
                   size="sm"
                   variant="outline"
@@ -465,6 +561,7 @@ function BookingRow({
               )}
             </div>
             {markNoShow.error && <ErrorText>{errorMessage(markNoShow.error)}</ErrorText>}
+            {markAttended.error && <ErrorText>{errorMessage(markAttended.error)}</ErrorText>}
           </div>
         </TableCell>
       </TableRow>
@@ -514,7 +611,13 @@ export function BookingsPage() {
   const tCommon = useTranslations('common');
   const { locale } = useLocaleSetting();
   const [zone] = useState(visitorTimeZone);
-  const [activeTab, setActiveTab] = useState<BookingsWorkspaceTab>(search.tab === 'event-types' ? 'event-types' : 'bookings');
+  const [activeTab, setActiveTab] = useState<BookingsWorkspaceTab>(
+    search.tab === 'event-types'
+      ? 'event-types'
+      : search.tab === 'group-sessions'
+        ? 'group-sessions'
+        : 'bookings',
+  );
   const [period, setPeriod] = useState<Period>(search.period === 'past' ? 'past' : 'upcoming');
   const [selectedBookingId, setSelectedBookingId] = useState<string | null>(() =>
     typeof search.booking === 'string' && BOOKING_UUID_RE.test(search.booking) ? search.booking.toLowerCase() : null,
@@ -528,7 +631,13 @@ export function BookingsPage() {
       setPeriod(search.period === 'past' ? 'past' : 'upcoming');
     }
     if (search.tab !== prev.tab) {
-      setActiveTab(search.tab === 'event-types' ? 'event-types' : 'bookings');
+      setActiveTab(
+        search.tab === 'event-types'
+          ? 'event-types'
+          : search.tab === 'group-sessions'
+            ? 'group-sessions'
+            : 'bookings',
+      );
     }
     if (search.booking !== prev.booking) {
       setSelectedBookingId(
@@ -622,7 +731,8 @@ export function BookingsPage() {
   );
 
   const handleTabChange = (next: string) => {
-    const tabValue: BookingsWorkspaceTab = next === 'event-types' ? 'event-types' : 'bookings';
+    const tabValue: BookingsWorkspaceTab =
+      next === 'event-types' ? 'event-types' : next === 'group-sessions' ? 'group-sessions' : 'bookings';
     setActiveTab(tabValue);
     syncBookingsUrl({ tab: tabValue });
   };
@@ -653,6 +763,9 @@ export function BookingsPage() {
             <TabsList aria-label={t('workspace.tabsLabel')} className="scroll-fade-x max-w-full justify-start overflow-x-auto">
               <TabsTrigger value="bookings" className={PHONE_TARGET} data-testid="bookings-tab-bookings">
                 {t('workspace.tabBookings')}
+              </TabsTrigger>
+              <TabsTrigger value="group-sessions" className={PHONE_TARGET} data-testid="bookings-tab-group-sessions">
+                {t('workspace.tabGroupSessions')}
               </TabsTrigger>
               <TabsTrigger value="event-types" className={PHONE_TARGET} data-testid="bookings-tab-event-types">
                 {t('workspace.tabEventTypes')}
@@ -827,9 +940,11 @@ export function BookingsPage() {
                             data-testid="booking-filter-status"
                           >
                             <NativeSelectOption value="">{t('filters.any')}</NativeSelectOption>
+                            <NativeSelectOption value="awaiting_deposit">{t('status.awaiting_deposit')}</NativeSelectOption>
                             <NativeSelectOption value="confirmed">{t('status.confirmed')}</NativeSelectOption>
                             <NativeSelectOption value="cancelled">{t('status.cancelled')}</NativeSelectOption>
                             <NativeSelectOption value="no_show">{t('status.no_show')}</NativeSelectOption>
+                            <NativeSelectOption value="deposit_expired">{t('status.deposit_expired')}</NativeSelectOption>
                           </NativeSelect>
                         </div>
 
@@ -1003,6 +1118,19 @@ export function BookingsPage() {
               ))}
             </DataTable>
           )}
+        </TabsContent>
+
+        <TabsContent value="group-sessions">
+          {activeTab === 'group-sessions' ? (
+            <GroupSessionsTab
+              eventTypes={link.types}
+              zone={zone}
+              editor={editor}
+              manager={manager}
+              currentUserId={userId ?? null}
+              onOpenEventTypes={() => handleTabChange('event-types')}
+            />
+          ) : null}
         </TabsContent>
 
         <TabsContent value="event-types">

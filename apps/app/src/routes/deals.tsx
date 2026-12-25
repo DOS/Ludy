@@ -25,6 +25,11 @@ import { DealImportDialog } from '../components/deal-import-dialog.tsx';
 import { DealFilterBar } from '../components/deal-filter-bar.tsx';
 import { DealPartyDuplicate, refreshDeals, type Member } from '../components/deal-form.tsx';
 import { DealNextSteps, useNextStepCount } from '../components/deal-next-steps.tsx';
+import { DealRenewalsTab } from '../components/deal-renewals-tab.tsx';
+import { PromoCodesTab } from '../components/promo-codes-tab.tsx';
+import { ReferralProgramPanel } from '../components/referral-program-panel.tsx';
+import { ServicePacksTab } from '../components/service-packs-tab.tsx';
+import { PriceListsBundlesTab } from '../components/price-lists-bundles-tab.tsx';
 import { DealsAnalyticsTab } from '../components/deals-analytics-tab.tsx';
 import { DealsWorkspaceTabs } from '../components/deals-workspace-tabs.tsx';
 import { PipelineStagesDialog } from '../components/pipeline-stages-dialog.tsx';
@@ -295,7 +300,9 @@ export function DealsPage() {
   const stages = useQuery(orpc.crm.pipeline.stages.queryOptions({ input: stagesQueryInput }));
   // When the Deals list is filtered to a single pipeline in a multi-pipeline org, load all pipelines' stages
   // for DealBulkBar so users can bulk-move deals across active pipelines without clearing the filter (#12026).
-  const needsAllStagesForBulk = canEdit && view === 'list' && hasMultiplePipelines && Boolean(listOrAnalyticsPipelineId);
+  const needsAllStagesForBulk =
+    canEdit &&
+    ((view === 'list' && hasMultiplePipelines && Boolean(listOrAnalyticsPipelineId)) || view === 'renewals');
   const allStages = useQuery({
     ...orpc.crm.pipeline.stages.queryOptions({ input: {} }),
     enabled: needsAllStagesForBulk,
@@ -544,10 +551,25 @@ export function DealsPage() {
                 <TabsTrigger value="next" data-testid="next-steps-tab">
                   {nextCount > 0 ? t('view.nextCount', { count: String(nextCount) }) : t('view.next')}
                 </TabsTrigger>
+                <TabsTrigger value="renewals" data-testid="renewals-tab">
+                  {t('view.renewals')}
+                </TabsTrigger>
+                <TabsTrigger value="promos" data-testid="promos-tab">
+                  {t('view.promos')}
+                </TabsTrigger>
+                <TabsTrigger value="referrals" data-testid="referrals-tab">
+                  {t('view.referrals')}
+                </TabsTrigger>
+                <TabsTrigger value="packs" data-testid="packs-tab">
+                  {t('view.packs')}
+                </TabsTrigger>
+                <TabsTrigger value="pricing" data-testid="pricing-tab">
+                  {t('view.pricing')}
+                </TabsTrigger>
               </TabsList>
             </Tabs>
           )}
-          {hasMultiplePipelines && view !== 'next' && (
+          {hasMultiplePipelines && view !== 'next' && view !== 'renewals' && view !== 'promos' && view !== 'referrals' && view !== 'packs' && view !== 'pricing' && (
             <NativeSelect
               size="sm"
               aria-label={t('pipeline.switcherLabel')}
@@ -602,6 +624,21 @@ export function DealsPage() {
       </header>
       {view === 'next' ? (
         <DealNextSteps canEdit={canEdit} canManage={canManage} slug={slug} />
+      ) : view === 'renewals' ? (
+        <DealRenewalsTab
+          slug={slug}
+          canEdit={canEdit}
+          pipelines={activePipelines}
+          allStages={allStages.data ?? stageList}
+        />
+      ) : view === 'promos' ? (
+        <PromoCodesTab canEdit={canEdit} baseCurrency={baseCurrency} />
+      ) : view === 'referrals' ? (
+        <ReferralProgramPanel canManage={canManage} canEdit={canEdit} />
+      ) : view === 'packs' ? (
+        <ServicePacksTab slug={slug} canEdit={canEdit} canManage={canManage} baseCurrency={baseCurrency} />
+      ) : view === 'pricing' ? (
+        <PriceListsBundlesTab canManage={canManage} baseCurrency={baseCurrency} />
       ) : view === 'analytics' ? (
         <DealsAnalyticsTab
           key={slug}

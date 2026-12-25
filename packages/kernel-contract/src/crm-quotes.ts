@@ -3,6 +3,14 @@
 // quantity is a decimal string, never a number; the totals are computed by the command from the lines (the rule of @ludy/l10n-vn, the one an e-invoice draft
 // uses), never taken from the caller.
 import { z } from 'zod';
+import { zWarrantyMonthsOptional } from './crm-order-returns.ts';
+import { zResolvedPartyPriceListInfo, zSuggestedBundle } from './crm-price-lists.ts';
+import {
+  zMilestoneSummary,
+  zQuotePaymentMilestone,
+  type MilestoneSummary,
+  type PublicQuoteMilestone,
+} from './crm-payment-milestones.ts';
 import type { PublicPaymentCollectionView } from './payment-collection.ts';
 import { zBaseCurrency, zId, zLocalizationPack, type LocalizationPack } from './schemas.ts';
 
@@ -89,6 +97,8 @@ export const zQuoteLineInput = z
       // Optional add-on line the customer may toggle on the public quote page (#9750). Mandatory lines are always selected.
       optional: z.boolean().optional(),
       selected: z.boolean().optional(),
+      // Optional warranty period in months (1..120, default null; #12631).
+      warrantyMonths: zWarrantyMonthsOptional,
     }),
     z.strictObject({ kind: z.literal('text'), description: z.string().trim().min(1).max(QUOTE_DESCRIPTION_MAX) }),
   ])
@@ -110,6 +120,7 @@ export const zQuoteSave = z
     currency: zBaseCurrency.optional(),
     notes: zText.nullable().optional(),
     terms: zText.nullable().optional(),
+    removePromo: z.boolean().optional(),
     lines: z.array(zQuoteLineInput).max(QUOTE_LINES_MAX),
   })
   .superRefine((v, ctx) => {
@@ -160,6 +171,7 @@ export const zQuoteLine = z.strictObject({
   stockItemId: z.string().nullable(),
   optional: z.boolean().optional(),
   selected: z.boolean().optional(),
+  warrantyMonths: z.number().int().min(1).max(120).nullable().optional(),
 });
 export type QuoteLine = z.infer<typeof zQuoteLine>;
 
@@ -181,6 +193,9 @@ export const zQuoteSummary = z.strictObject({
   subtotal: z.string(),
   vatAmount: z.string(),
   total: z.string(),
+  promoCodeId: zId.nullable().optional(),
+  promoCode: z.string().nullable().optional(),
+  promoDiscountAmount: z.string().optional(),
   lineCount: z.number().int(),
   // When and how the quote was sent, and the first time the customer opened a link (null until then).
   sentAt: z.string().nullable(),
@@ -238,6 +253,8 @@ export const zQuote = zQuoteSummary.extend({
   buyer: zQuoteBuyer.nullable(),
   lines: z.array(zQuoteLine),
   links: z.array(zQuoteLinkSummary),
+  milestones: z.array(zQuotePaymentMilestone).optional(),
+  milestoneSummary: zMilestoneSummary.nullable().optional(),
 });
 export type Quote = z.infer<typeof zQuote>;
 
@@ -306,6 +323,14 @@ export interface QuoteDocument {
   localizationPack?: LocalizationPack | undefined;
   subtotal: string;
   vatAmount: string;
+  promoCode?: string | null | undefined;
+  promoDiscountAmount?: string | undefined;
+  promoTerms?: {
+    discountKind: 'percent' | 'fixed';
+    discountValue: string;
+    minOrderAmount: string | null;
+    maxDiscountAmount: string | null;
+  } | null | undefined;
   total: string;
   seller: { name: string; taxCode: string | null; address: string | null; phone: string | null; email: string | null; bankNote: string | null };
   // Whether the letterhead has a logo; the image is asked for apart, by the same token (#2814).
@@ -342,6 +367,9 @@ export interface QuoteDocument {
   paymentStatus?: QuotePaymentStatus | undefined;
   paymentPaidAt?: string | null | undefined;
   vietQr?: PublicQuoteVietQr | null | undefined;
+  // Optional 2..4 payment milestone schedule (#12627).
+  milestones?: PublicQuoteMilestone[] | undefined;
+  milestoneSummary?: MilestoneSummary | null | undefined;
 }
 
 export const zPublicQuoteVietQr = z.strictObject({
@@ -487,7 +515,7 @@ export type QuotePublicDeclinedEventPayload = z.infer<typeof zQuotePublicDecline
 // it does with AI off. A line's price is empty when no source holds one; priceFrom says where a price came from.
 export const QUOTE_SUGGEST_STATES = ['used', 'off', 'busy', 'budget', 'failed', 'refused', 'words_off', 'no_text'] as const;
 export type QuoteSuggestState = (typeof QUOTE_SUGGEST_STATES)[number];
-export const QUOTE_PRICE_FROM = ['earlier', 'preset', 'message', 'deal'] as const;
+export const QUOTE_PRICE_FROM = ['earlier', 'preset', 'message', 'deal', 'price_list'] as const;
 export const QUOTE_STOCK_WARNING_KINDS = ['out_of_stock', 'low_stock'] as const;
 export type QuoteStockWarningKind = (typeof QUOTE_STOCK_WARNING_KINDS)[number];
 export const QUOTE_STOCK_CATALOG_PAGE_SIZE = 25;
@@ -507,8 +535,17 @@ export const zQuoteSuggestedLine = z.strictObject({
   stockOnHand: z.string().nullable().optional(),
   stockWarning: z.enum(QUOTE_STOCK_WARNING_KINDS).nullable().optional(),
   stockProvisional: z.boolean().optional(),
+  // Deterministic Customer Price List / Loyalty Tier & floor-price check (#12509, Wave G5).
+  floorUnitPrice: z.string().nullable().optional(),
+  belowFloor: z.boolean().optional(),
+  matchedMinQuantity: z.string().nullable().optional(),
 });
-export const zQuoteSuggested = z.strictObject({ ai: z.enum(QUOTE_SUGGEST_STATES), lines: z.array(zQuoteSuggestedLine) });
+export const zQuoteSuggested = z.strictObject({
+  ai: z.enum(QUOTE_SUGGEST_STATES),
+  lines: z.array(zQuoteSuggestedLine),
+  appliedPriceList: zResolvedPartyPriceListInfo.nullable().optional(),
+  suggestedBundles: z.array(zSuggestedBundle).optional(),
+});
 export type QuoteSuggested = z.infer<typeof zQuoteSuggested>;
 
 // Bounded read-only Finance stock catalog lookup for CRM Quote Editor (#11934, docs/plan/crm-quotes.md sections 2, 4.2, 5, 10).
@@ -599,6 +636,7 @@ export type QuotePresetArchive = z.infer<typeof zQuotePresetArchive>;
 
 export const zQuotePresetListQuery = z.strictObject({
   includeArchived: z.boolean().optional(),
+  ids: z.array(zId).max(200).optional(),
   q: z.string().trim().max(100).optional(),
   limit: z.number().int().min(1).max(200).optional(),
   offset: z.number().int().min(0).max(10000).optional(),

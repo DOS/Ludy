@@ -27,7 +27,7 @@ import { EInvoiceSeriesBadge } from '../components/einvoice-series-badge.tsx';
 import { InvoiceCollectionPanel, isPaymentCollectionConfigured } from '../components/finance/virtual-account-panel.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { DataTable, Empty, ErrorText, fieldControl, FieldError, fieldHintId, LoadError, PageCanvas, PageHeader, TableSkeleton } from '../components/ui.tsx';
-import { useFormat, useLocaleSetting } from '../i18n/provider.tsx';
+import { normalizeOrgCurrency, useFormat, useLocaleSetting, useOrgCurrency } from '../i18n/provider.tsx';
 import type { Locale } from '../i18n/locale.ts';
 import { StepUpPrompt } from '../components/two-factor.tsx';
 import { defaultCashRegisterSeries, quickRetailPresetSeriesId, seriesKindOf } from '../lib/einvoice-connections.ts';
@@ -40,6 +40,17 @@ import { appendSource, bookingDay, bookingSourceText, dealSourceText } from '../
 import { ClientError, client, errorMessage, getCurrentOrg, isStepUpRequired, orpc, queryClient, uploadAgreement } from '../lib/api.ts';
 import { installedModules, useModulesVersion } from '../lib/org-modules.ts';
 import { formatSalesInvoicePrefillDescription, type SalesInvoiceHandoffSearch } from '../lib/project-acceptance-pdf.ts';
+import {
+  SALES_INVOICE_QUICK_FILTERS,
+  buildSalesInvoicesCsv,
+  countSalesInvoiceQuickFilters,
+  downloadSalesInvoicesCsv,
+  filterSalesInvoices,
+  resolveSalesInvoiceCurrency,
+  salesInvoicesCsvFilename,
+  summarizeSalesInvoices,
+  type SalesInvoiceQuickFilter,
+} from '../lib/sales-invoices-csv.ts';
 
 // How long the invoice form stays still before the live check asks the server (#8172).
 const CHECK_DEBOUNCE_MS = 300;
@@ -1359,9 +1370,28 @@ export function DraftDeleteAction({ draft, pending, isInternational = false, onD
 
 // Asking to issue a draft (ADR-0044 point 3): the request is made here and the approval is an owner's or an admin's, who may be the one asking when nobody else can
 // approve (the one-person path). The approval needs a fresh second factor; where another person must approve, the request waits in the Inbox.
-export function IssueAction({ draft, canApprove }: { draft: EInvoiceDraftSummary; canApprove: boolean }) {
+export function IssueAction({
+  draft,
+  canApprove,
+  bookCurrency,
+}: {
+  draft: EInvoiceDraftSummary;
+  canApprove: boolean;
+  bookCurrency?: string | undefined;
+}) {
   const t = useTranslations('salesInvoices');
   const f = useFormat();
+  const orgCurrency = useOrgCurrency();
+  const { slug } = useParams({ strict: false }) as { slug?: string };
+  const org = useQuery(orpc.org.get.queryOptions());
+  const orgMatchesSlug =
+    slug === undefined
+      ? true
+      : !org.isPending && org.data !== undefined && (org.data.slug === undefined || org.data.slug === slug);
+  const resolvedBookCurrency = orgMatchesSlug
+    ? normalizeOrgCurrency(bookCurrency ?? org.data?.baseCurrency ?? orgCurrency)
+    : 'VND';
+  const issueCurrency = resolveSalesInvoiceCurrency(draft.currency, resolvedBookCurrency);
   const [requestKey] = useState(() => crypto.randomUUID());
   const [approveKey] = useState(() => crypto.randomUUID());
   const [proposalId, setProposalId] = useState<string | null>(null);
@@ -1395,11 +1425,19 @@ export function IssueAction({ draft, canApprove }: { draft: EInvoiceDraftSummary
           {/* An issued invoice cannot be edited or taken back, so the button asks first, naming the buyer and the total (#8169). */}
           <ConfirmDialog
             disabled={busy}
-            title={t('issueConfirm.title', { total: f.money(draft.total, 'VND') })}
+            title={t('issueConfirm.title', { total: f.money(draft.total, issueCurrency) })}
             description={t('issueConfirm.description', { buyer: draft.buyerName ?? t('consumerName'), date: f.date(draft.date) })}
             confirm={t('issueConfirm.yes')}
             cancel={t('issueConfirm.keep')}
-            render={<Button size="sm" className="min-h-11 min-w-11 md:min-h-8" loading={busy} data-testid="invoice-issue-button" title={t('issueHint')} />}
+            render={
+              <Button
+                size="sm"
+                className="min-h-11 min-w-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring md:min-h-8"
+                loading={busy}
+                data-testid="invoice-issue-button"
+                title={t('issueHint')}
+              />
+            }
             onConfirm={() => (proposalId !== null && canApprove ? approve.mutate(proposalId) : request.mutate())}
           >
             {t('issue')}
@@ -1409,7 +1447,7 @@ export function IssueAction({ draft, canApprove }: { draft: EInvoiceDraftSummary
           </InfoPopover>
         </div>
       )}
-      {stepUp && proposalId !== null && <StepUpPrompt action={t('issueStepUp', { total: f.money(draft.total, 'VND') })} onVerified={() => approve.mutate(proposalId)} onCancel={() => approve.reset()} />}
+      {stepUp && proposalId !== null && <StepUpPrompt action={t('issueStepUp', { total: f.money(draft.total, issueCurrency) })} onVerified={() => approve.mutate(proposalId)} onCancel={() => approve.reset()} />}
       {notice === 'awaiting' && <p role="status" aria-live="polite" className="text-xs text-subtle-foreground" data-testid="invoice-issue-awaiting">{t('issueAwaiting')}</p>}
       {notice === 'sent' && <p role="status" aria-live="polite" className="text-xs text-subtle-foreground" data-testid="invoice-issue-sent">{t('issueSent')}</p>}
       {request.error && <ErrorText>{errorMessage(request.error)}</ErrorText>}
@@ -1505,12 +1543,19 @@ function EodTransmissionAlert({ draft }: { draft: EInvoiceDraftSummary }) {
 
 export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSearch } = {}) {
   const t = useTranslations('salesInvoices');
+  const tSeries = useTranslations('einvoiceSeries');
   const f = useFormat();
+  const orgCurrency = useOrgCurrency();
   const { locale } = useLocaleSetting();
   const entity = useChosenEntity();
   const { slug } = useParams({ strict: false }) as { slug: string };
   const org = useQuery(orpc.org.get.queryOptions());
+  const orgMatchesSlug =
+    !org.isPending && org.data !== undefined && (org.data.slug === undefined || org.data.slug === slug);
   const isGlobalOrg = org.data?.slug === slug && isGlobalPack(org.data);
+  const defaultCurrency = orgMatchesSlug
+    ? normalizeOrgCurrency(org.data?.baseCurrency ?? orgCurrency)
+    : 'VND';
   const booksEffective = useQuery({
     ...orpc.booksRegime.effective.queryOptions({
       input: entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {},
@@ -1525,7 +1570,6 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
   const canSync = org.data?.role === 'owner' || org.data?.role === 'admin';
   // Owners and admins approve an issue (the one who asked too, when nobody else can); a member asks and an approver decides in the Inbox.
   const canApprove = canSync;
-  const orgMatchesSlug = org.data?.slug === undefined || org.data.slug === slug;
   const vnEinvoiceQueriesEnabled = !org.isPending && orgMatchesSlug && !isGlobalOrg;
   const status = useQuery({ ...orpc.einvoice.status.queryOptions(), enabled: vnEinvoiceQueriesEnabled });
   const seriesQuery = useQuery({ ...orpc.einvoice.series.list.queryOptions(), enabled: vnEinvoiceQueriesEnabled });
@@ -1599,17 +1643,43 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
   const [prefillDismissedKey, setPrefillDismissedKey] = useState<string | null>(null);
   const [filterQuery, setFilterQuery] = useState('');
   const [filterState, setFilterState] = useState<string>('all');
+  const [quickFilter, setQuickFilter] = useState<SalesInvoiceQuickFilter>('all');
+  const [exportAnnouncement, setExportAnnouncement] = useState<string | null>(null);
   const deferredFilterQuery = useDeferredValue(filterQuery.trim().toLowerCase());
-  const filteredDrafts = useMemo(() => {
-    if (!deferredFilterQuery && filterState === 'all') return loadedDrafts;
-    return loadedDrafts.filter((d) => {
-      if (filterState !== 'all' && d.state !== filterState) return false;
-      if (!deferredFilterQuery) return true;
-      const haystack = [d.buyerName ?? '', d.seriesSymbol ?? '', d.issuedNumber ?? '', d.date].join(' ').toLowerCase();
-      return haystack.includes(deferredFilterQuery);
-    });
-  }, [loadedDrafts, deferredFilterQuery, filterState]);
-  const hasActiveFilter = filterQuery.trim().length > 0 || filterState !== 'all';
+  const quickFilterCounts = useMemo(
+    () => countSalesInvoiceQuickFilters(loadedDrafts),
+    [loadedDrafts],
+  );
+  const filteredDrafts = useMemo(
+    () =>
+      filterSalesInvoices(loadedDrafts, {
+        quickFilter,
+        state: filterState,
+        query: deferredFilterQuery,
+        isGlobal: isGlobalOrg,
+      }),
+    [loadedDrafts, quickFilter, filterState, deferredFilterQuery, isGlobalOrg],
+  );
+  const summary = useMemo(
+    () => summarizeSalesInvoices(filteredDrafts, { defaultCurrency }),
+    [filteredDrafts, defaultCurrency],
+  );
+  const hasActiveFilter = filterQuery.trim().length > 0 || filterState !== 'all' || quickFilter !== 'all';
+  const resetFilters = () => {
+    setFilterQuery('');
+    setFilterState('all');
+    setQuickFilter('all');
+    setExportAnnouncement(null);
+  };
+  useEffect(() => {
+    setFilterQuery('');
+    setFilterState('all');
+    setQuickFilter('all');
+    setExportAnnouncement(null);
+  }, [slug, entity.legalEntityId]);
+  useEffect(() => {
+    setExportAnnouncement(null);
+  }, [quickFilter, filterState, deferredFilterQuery, slug, entity.legalEntityId, loadedDrafts.length]);
   const sync = useMutation({ mutationFn: () => client.einvoice.series.sync({ legalEntityId: entity.legalEntityId ?? null, provider: 'sandbox' }), onSuccess: refresh });
   const remove = useMutation({ mutationFn: (draftId: string) => client.einvoice.drafts.delete({ draftId }), onSuccess: refresh });
   // The series of the entity on screen; an entity with none yet sees none (a series belongs to one entity).
@@ -1711,6 +1781,81 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
   const stateLabelOf = (state: string) => {
     if (isGlobalOrg && state === 'pending') return t('intl.states.pending');
     return t(STATE_KEY[state as keyof typeof STATE_KEY] ?? 'states.failed');
+  };
+
+  const exportDisabled = filteredDrafts.length === 0 || org.isPending || !orgMatchesSlug;
+
+  const handleExportCsv = () => {
+    if (exportDisabled) return;
+    const csv = buildSalesInvoicesCsv({
+      rows: filteredDrafts,
+      defaultCurrency,
+      isGlobal: isGlobalOrg,
+      isTruncated,
+      labels: {
+        headers: {
+          date: t('csv.headers.date'),
+          buyer: isGlobalOrg ? t('csv.headers.customer') : t('csv.headers.buyer'),
+          buyerKind: isGlobalOrg ? t('csv.headers.customerKind') : t('csv.headers.buyerKind'),
+          series: t('csv.headers.series'),
+          seriesKind: t('csv.headers.seriesKind'),
+          invoiceNumber: t('csv.headers.invoiceNumber'),
+          total: t('csv.headers.total'),
+          currency: t('csv.headers.currency'),
+          status: t('csv.headers.status'),
+          eodTransmission: t('csv.headers.eodTransmission'),
+          issueCount: t('csv.headers.issueCount'),
+          correction: t('csv.headers.correction'),
+          notes: t('csv.headers.notes'),
+        },
+        consumerName: t('consumerName'),
+        buyerKinds: {
+          business: t('kinds.business'),
+          individual: t('kinds.individual'),
+          consumer: t('kinds.consumer'),
+        },
+        resolveStateLabel: stateLabelOf,
+        resolveSeriesKindLabel: (kind, symbol) => {
+          const resolved = kind ?? seriesKindOf(symbol);
+          return resolved ? tSeries(`kinds.${resolved}`) : '';
+        },
+        resolveEodLabel: (row) => {
+          const isCashRegister = (row.seriesKind ?? seriesKindOf(row.seriesSymbol)) === 'cash_register';
+          if (row.state !== 'issued' || !isCashRegister || row.eodTransmissionState === 'not_applicable') {
+            return '';
+          }
+          if (row.eodTransmissionState === 'transmitted') return t('eod.transmitted');
+          if (row.eodTransmissionState === 'failed') return t('eod.failed');
+          if (isEInvoiceEodOverdue(row)) return t('csv.eodOverdue');
+          return t('eod.pending');
+        },
+        resolveErrorLabel: (code) => (isDraftError(code) ? t(`draftErrors.${code}`) : t('draftErrors.UNKNOWN')),
+        corrections: {
+          adjustment: t('correction.badgeAdjustment'),
+          replacement: t('correction.badgeReplacement'),
+        },
+        replacedNote: t('csv.notesReplaced'),
+        truncatedRowLabel: t('csv.truncatedRowLabel'),
+        truncatedNotice: t('csv.truncatedNotice', {
+          exported: filteredDrafts.length,
+          loaded: loadedDrafts.length,
+        }),
+      },
+    });
+    const filename = salesInvoicesCsvFilename({
+      todayIso: vietnamToday(),
+      quickFilter,
+      state: filterState,
+      orgSlug: slug,
+    });
+    const exported = downloadSalesInvoicesCsv(filename, csv);
+    if (exported) {
+      setExportAnnouncement(
+        isTruncated
+          ? t('summary.exportedTruncated', { count: filteredDrafts.length })
+          : t('summary.exported', { count: filteredDrafts.length }),
+      );
+    }
   };
 
   return (
@@ -1817,33 +1962,190 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
                 aria-label={isGlobalOrg ? t('intl.filterSearch') : t('filterSearch')}
                 value={filterQuery}
                 onChange={(e) => setFilterQuery(e.target.value)}
+                data-testid="sales-invoices-search-input"
               />
             }
             filters={
-              <NativeSelect
-                aria-label={t('filterState')}
-                className="w-44 [&_select]:max-md:min-h-11"
-                value={filterState}
-                onChange={(e) => setFilterState(e.target.value)}
+              <div className="flex flex-wrap items-center gap-2">
+                <div
+                  role="group"
+                  aria-label={t('filters.quickLabel')}
+                  className="flex flex-wrap items-center gap-1.5"
+                  data-testid="sales-invoices-quick-filters"
+                >
+                  {SALES_INVOICE_QUICK_FILTERS.map((key) => {
+                    const active = quickFilter === key;
+                    const label =
+                      key === 'all'
+                        ? t('filters.all', { count: quickFilterCounts.all })
+                        : key === 'needs_attention'
+                          ? t('filters.needsAttention', { count: quickFilterCounts.needs_attention })
+                          : t('filters.corrections', { count: quickFilterCounts.corrections });
+                    return (
+                      <Button
+                        key={key}
+                        type="button"
+                        size="sm"
+                        variant={active ? 'default' : 'outline'}
+                        aria-pressed={active}
+                        className="max-md:min-h-11 tabular-nums focus-visible:ring-2"
+                        onClick={() => setQuickFilter(key)}
+                        data-testid={`sales-invoices-quick-filter-${key}`}
+                      >
+                        {label}
+                      </Button>
+                    );
+                  })}
+                </div>
+                <NativeSelect
+                  aria-label={t('filterState')}
+                  className="w-44 [&_select]:max-md:min-h-11"
+                  value={filterState}
+                  onChange={(e) => setFilterState(e.target.value)}
+                  data-testid="sales-invoices-state-filter"
+                >
+                  <NativeSelectOption value="all">{t('filterAllStates')}</NativeSelectOption>
+                  {Object.keys(STATE_KEY).map((key) => (
+                    <NativeSelectOption key={key} value={key}>
+                      {stateLabelOf(key)}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              </div>
+            }
+            actions={
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="max-md:min-h-11 focus-visible:ring-2"
+                disabled={exportDisabled}
+                aria-label={t('csv.exportAria', { count: filteredDrafts.length })}
+                onClick={handleExportCsv}
+                data-testid="sales-invoices-export-csv-btn"
               >
-                <NativeSelectOption value="all">{t('filterAllStates')}</NativeSelectOption>
-                {Object.keys(STATE_KEY).map((key) => (
-                  <NativeSelectOption key={key} value={key}>
-                    {stateLabelOf(key)}
-                  </NativeSelectOption>
-                ))}
-              </NativeSelect>
+                {t('csv.export')}
+              </Button>
             }
             hasActiveFilters={hasActiveFilter}
-            onClearAll={() => {
-              setFilterQuery('');
-              setFilterState('all');
-            }}
+            onClearAll={resetFilters}
             clearLabel={t('filterClear')}
           />
+          <div
+            data-testid="sales-invoices-summary-strip"
+            className="accounting-panel-reveal flex flex-wrap items-center justify-between gap-x-6 gap-y-2 border-b border-border bg-muted/20 px-4 py-2.5 text-xs"
+          >
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <p
+                role="status"
+                aria-live="polite"
+                data-testid="sales-invoices-live-status"
+                className="text-muted-foreground tabular-nums"
+              >
+                {t('summary.showing', { shown: filteredDrafts.length, total: loadedDrafts.length })}
+                {exportAnnouncement ? ` · ${exportAnnouncement}` : ''}
+              </p>
+              <span
+                data-testid="sales-invoices-summary-counts"
+                className="flex flex-wrap items-center gap-x-2 gap-y-1 text-subtle-foreground tabular-nums"
+              >
+                <span>{t('summary.draftCount', { count: summary.draftCount })}</span>
+                <span aria-hidden="true">·</span>
+                <span>{t('summary.issuedCount', { count: summary.issuedCount })}</span>
+                <span aria-hidden="true">·</span>
+                <span className={summary.needsAttentionCount > 0 ? 'font-medium text-warning' : undefined}>
+                  {t('summary.needsAttentionCount', { count: summary.needsAttentionCount })}
+                </span>
+              </span>
+              {summary.replacedExcludedCount > 0 && (
+                <span
+                  data-testid="sales-invoices-summary-replaced-note"
+                  className="text-subtle-foreground tabular-nums"
+                >
+                  {t('summary.replacedExcluded', { count: summary.replacedExcludedCount })}
+                </span>
+              )}
+              {summary.pendingReplacementExcludedCount > 0 && (
+                <span
+                  data-testid="sales-invoices-summary-pending-replacement-note"
+                  className="text-subtle-foreground tabular-nums"
+                >
+                  {t('summary.pendingReplacementExcluded', { count: summary.pendingReplacementExcludedCount })}
+                </span>
+              )}
+              {isTruncated && (
+                <span
+                  data-testid="sales-invoices-summary-loaded-only"
+                  className="text-subtle-foreground"
+                >
+                  {t('summary.loadedOnly')}
+                </span>
+              )}
+            </div>
+            <div
+              className="flex flex-wrap items-center gap-x-5 gap-y-1"
+              data-testid="sales-invoices-summary-totals"
+            >
+              {summary.byCurrency.length === 0 ? (
+                <dl className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                  <div className="flex items-baseline gap-1.5">
+                    <dt className="text-subtle-foreground">{t('summary.total')}:</dt>
+                    <dd
+                      data-testid={`sales-invoices-summary-total-${defaultCurrency}`}
+                      className="font-semibold text-foreground tabular-nums"
+                    >
+                      {f.money('0', defaultCurrency)}
+                    </dd>
+                  </div>
+                </dl>
+              ) : (
+                summary.byCurrency.map((group) => (
+                  <div
+                    key={group.currency}
+                    data-testid={`sales-invoices-summary-currency-${group.currency}`}
+                    className="flex flex-wrap items-baseline gap-x-2 gap-y-1"
+                  >
+                    {summary.byCurrency.length > 1 && (
+                      <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs font-medium text-foreground">
+                        {group.currency}
+                      </span>
+                    )}
+                    <dl className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                      <div className="flex items-baseline gap-1">
+                        <dt className="text-subtle-foreground">{t('summary.total')}:</dt>
+                        <dd
+                          data-testid={`sales-invoices-summary-total-${group.currency}`}
+                          className="font-semibold text-foreground tabular-nums"
+                        >
+                          {f.money(group.total, group.currency)}
+                        </dd>
+                      </div>
+                    </dl>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
           {filteredDrafts.length === 0 ? (
             <div className="p-4">
-              <Empty title={t('noMatch')} compact />
+              <Empty
+                title={t('noMatch')}
+                compact
+                action={
+                  hasActiveFilter ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="max-md:min-h-11 focus-visible:ring-2"
+                      onClick={resetFilters}
+                      data-testid="sales-invoices-empty-clear-filters"
+                    >
+                      {t('filterClear')}
+                    </Button>
+                  ) : undefined
+                }
+              />
             </div>
           ) : (
             <div className="accounting-table-region accounting-stacked-cv [&>div]:rounded-none [&>div]:border-0">
@@ -1853,10 +2155,7 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
               <TableCell data-label={t('date')} className="tabular-nums">{f.date(d.date)}</TableCell>
               <TableCell data-label={t('buyer')}>{d.buyerName ?? t('consumerName')}</TableCell>
               <TableCell data-label={t('total')} className={NUM}>
-                {(() => {
-                  const rowCurrency = d.currency ?? (isGlobalOrg ? undefined : 'VND');
-                  return rowCurrency ? f.money(d.total, rowCurrency) : f.money(d.total);
-                })()}
+                {f.money(d.total, resolveSalesInvoiceCurrency(d.currency, defaultCurrency))}
               </TableCell>
               <TableCell data-label={t('status')}>
                 <Badge variant="secondary" className="accounting-status-badge">{stateLabelOf(d.state)}</Badge>
@@ -1881,7 +2180,7 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
                 {!isGlobalOrg && canWrite && d.state === 'issued' && d.evidenceStored && activeForm === null && !d.replaced && <NoticeAction key={`notice-${d.id}`} draft={d} />}
                 {!isGlobalOrg && canWrite && d.state === 'issued' && d.evidenceStored && activeForm === null && <CorrectionAction key={`${d.id}:${d.updatedAt}`} draft={d} onStarted={(draftId) => void open(draftId)} />}
                 {/* Issuing needs a provider this deployment has switched on: with none, the request would be approved and nothing would send it. */}
-                {!isGlobalOrg && canWrite && d.state === 'draft' && d.issueCount === 0 && status.data?.sandbox && <IssueAction key={`${d.id}:${d.updatedAt}`} draft={d} canApprove={canApprove} />}
+                {!isGlobalOrg && canWrite && d.state === 'draft' && d.issueCount === 0 && status.data?.sandbox && <IssueAction key={`${d.id}:${d.updatedAt}`} draft={d} canApprove={canApprove} bookCurrency={defaultCurrency} />}
               </TableCell>
               <TableCell className="text-right">
                 <span className="flex flex-wrap items-center justify-end gap-1">

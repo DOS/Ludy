@@ -84,10 +84,10 @@ function CustomerRow({
                   type="button"
                   variant="ghost"
                   size="sm"
-                  className="min-h-11"
+                  className="min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
                   onClick={() => setVaOpen((o) => !o)}
                   aria-expanded={vaOpen}
-                  aria-label={tva('toggleAria', { name: customer.name })}
+                  aria-label={`${tva('toggleButton')}: ${customer.name}`}
                   data-testid={`customer-va-toggle-${customer.id}`}
                 >
                   {tva('toggleButton')}
@@ -97,20 +97,20 @@ function CustomerRow({
                 type="button"
                 variant="ghost"
                 size="sm"
-                className="min-h-11"
+                className="min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
                 onClick={() => setConfirmOpen(true)}
                 aria-label={tc('actionOf', { name: customer.name })}
               >
                 {tc('action')}
               </Button>
               {!editing && (
-                <Button variant="ghost" size="sm" className="min-h-11" onClick={() => setEditing(true)} aria-label={t('editOf', { name: customer.name })}>
+                <Button variant="ghost" size="sm" className="min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring" onClick={() => setEditing(true)} aria-label={t('editOf', { name: customer.name })}>
                   {t('edit')}
                 </Button>
               )}
               {/* The party's notes (#1671), beside its other actions. */}
               {notesInstalled() && (
-                <Button variant="ghost" size="sm" className="min-h-11" onClick={() => setNotesOpen((o) => !o)} aria-expanded={notesOpen} aria-label={tn('panel.toggleOf', { name: customer.name })}>
+                <Button variant="ghost" size="sm" className="min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring" onClick={() => setNotesOpen((o) => !o)} aria-expanded={notesOpen} aria-label={tn('panel.toggleOf', { name: customer.name })}>
                   {tn('panel.title')}
                 </Button>
               )}
@@ -131,26 +131,32 @@ function CustomerRow({
       {editing && (
         <TableRow>
           <TableCell colSpan={columns} className="py-3">
-            <EditParty party={customer} ns="customers" onDone={() => setEditing(false)} />
-            {canManage && (
-              <div className="mt-4 border-t pt-3">
-                <MergeParty party={customer} others={others} ns="customers" />
-              </div>
-            )}
+            <div className="accounting-panel-reveal">
+              <EditParty party={customer} ns="customers" onDone={() => setEditing(false)} />
+              {canManage && (
+                <div className="mt-4 border-t pt-3">
+                  <MergeParty party={customer} others={others} ns="customers" />
+                </div>
+              )}
+            </div>
           </TableCell>
         </TableRow>
       )}
       {collectionAvailable && vaOpen && (
         <TableRow>
           <TableCell colSpan={columns} className="py-3">
-            <PartnerVirtualAccountCard partyId={customer.id} partyName={customer.name} canEdit={canEdit} />
+            <div className="accounting-panel-reveal">
+              <PartnerVirtualAccountCard partyId={customer.id} partyName={customer.name} canEdit={canEdit} />
+            </div>
           </TableCell>
         </TableRow>
       )}
       {notesOpen && (
         <TableRow>
           <TableCell colSpan={columns} className="py-3">
-            <RecordNotesPanel slug={slug} target={{ targetType: 'kernel.party', targetId: customer.id }} headingId={`notes-${customer.id}`} label={tn('panel.toggleOf', { name: customer.name })} />
+            <div className="accounting-panel-reveal">
+              <RecordNotesPanel slug={slug} target={{ targetType: 'kernel.party', targetId: customer.id }} headingId={`notes-${customer.id}`} label={tn('panel.toggleOf', { name: customer.name })} />
+            </div>
           </TableCell>
         </TableRow>
       )}
@@ -256,6 +262,7 @@ export function CustomersPage() {
               placeholder={searchLabel}
               aria-label={searchLabel}
               maxLength={100}
+              className="max-md:min-h-11 pointer-coarse:min-h-11"
               value={q}
               onChange={(e) => setQ(e.target.value)}
             />
@@ -275,7 +282,7 @@ export function CustomersPage() {
                   size="sm"
                   variant={active ? 'default' : 'outline'}
                   aria-pressed={active}
-                  className="gap-1.5 max-md:min-h-11"
+                  className="gap-1.5 max-md:min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
                   onClick={() => setBalanceFilter(choice)}
                   data-testid={`customers-filter-${choice}`}
                 >
@@ -298,7 +305,7 @@ export function CustomersPage() {
           type="button"
           variant="outline"
           size="sm"
-          className="max-md:min-h-11"
+          className="max-md:min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
           disabled={customers.isPending || Boolean(customers.isPlaceholderData) || filteredRows.length === 0}
           aria-label={t('csv.exportAria')}
           onClick={handleExportCsv}
@@ -307,9 +314,14 @@ export function CustomersPage() {
           {t('csv.exportButton')}
         </Button>
       </div>
+      <p className="sr-only" role="status" aria-live="polite" data-testid="customers-live-status">
+        {!customers.isPending && !customers.error && rows.length === 0
+          ? t('filters.summaryAll', { count: 0, openCount: 0 })
+          : ''}
+      </p>
       {rows.length > 0 && (
         <div
-          className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/30 px-3 py-2 text-xs text-muted-foreground"
+          className="accounting-panel-reveal mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/30 px-3 py-2 text-xs text-muted-foreground"
           data-testid="customers-loaded-summary"
         >
           <p role="status" aria-live="polite" data-testid="customers-filter-summary">
@@ -323,31 +335,39 @@ export function CustomersPage() {
         </div>
       )}
       {customers.isPending ? (
-        <TableSkeleton columns={head.length} />
+        <div aria-busy="true" className="accounting-shimmer" data-testid="customers-skeleton">
+          <TableSkeleton columns={head.length} />
+        </div>
       ) : customers.error && rows.length === 0 ? (
-        <LoadError error={customers.error} refetch={customers.refetch} isFetching={customers.isFetching} />
+        <div className="accounting-panel-reveal">
+          <LoadError error={customers.error} refetch={customers.refetch} isFetching={customers.isFetching} />
+        </div>
       ) : rows.length === 0 ? (
-        <Empty title={term ? t('noMatch') : t('empty')} hint={term ? undefined : t('emptyHint')} />
+        <div className="accounting-entry-reveal">
+          <Empty title={term ? t('noMatch') : t('empty')} hint={term ? undefined : t('emptyHint')} />
+        </div>
       ) : (
-        <>
+        <div className="accounting-entry-reveal">
           {filteredRows.length === 0 ? (
-            <Empty
-              compact
-              title={t('filters.noMatch')}
-              hint={customers.hasNextPage ? t('filters.noMatchMoreHint') : undefined}
-              action={
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  className="min-h-11"
-                  onClick={() => setBalanceFilter('all')}
-                  data-testid="customers-filter-reset"
-                >
-                  {t('filters.reset')}
-                </Button>
-              }
-            />
+            <div className="accounting-panel-reveal">
+              <Empty
+                compact
+                title={t('filters.noMatch')}
+                hint={customers.hasNextPage ? t('filters.noMatchMoreHint') : undefined}
+                action={
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
+                    onClick={() => setBalanceFilter('all')}
+                    data-testid="customers-filter-reset"
+                  >
+                    {t('filters.reset')}
+                  </Button>
+                }
+              />
+            </div>
           ) : (
             <div className="accounting-table-region accounting-stacked-cv">
               <DataTable head={head} numeric={[2, 4]} stacked>
@@ -367,20 +387,20 @@ export function CustomersPage() {
             </div>
           )}
           {customers.error && (
-            <div className="mt-3">
+            <div className="accounting-panel-reveal mt-3">
               <LoadError error={customers.error} refetch={customers.refetch} isFetching={customers.isFetching} />
             </div>
           )}
           {customers.hasNextPage && (
             <div className="mt-3 flex flex-wrap items-center gap-3">
-              <p className="text-xs text-muted-foreground" role="status" data-testid="customers-more-status">
+              <p className="text-xs text-muted-foreground" role="status" aria-live="polite" data-testid="customers-more-status">
                 {t('more', { count: rows.length })}
               </p>
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
-                className="min-h-11"
+                className="min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
                 loading={customers.isFetchingNextPage}
                 disabled={customers.isFetchingNextPage}
                 onClick={() => void customers.fetchNextPage()}
@@ -393,11 +413,15 @@ export function CustomersPage() {
           <p className="mt-3 text-xs text-subtle-foreground">
             {isGlobalOrg ? t('global.receivableNote') : t('receivableNote')}{' '}
             {/* Underlined: in a sentence a link is told apart by more than its color (WCAG 1.4.1, #1572). */}
-            <Link to="/$slug/ledger" params={{ slug }} className="text-link underline">
+            <Link
+              to="/$slug/ledger"
+              params={{ slug }}
+              className="inline-flex min-h-11 pointer-coarse:min-h-11 items-center rounded-sm text-link underline focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring md:min-h-0"
+            >
               {t('toLedger')}
             </Link>
           </p>
-        </>
+        </div>
       )}
     </PageCanvas>
   );

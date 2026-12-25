@@ -16,9 +16,11 @@ import {
   t,
   teamworkCache,
   teamworkCaptureQueue,
+  teamworkMaterialsQueue,
   teamworkManagerApprovalsCache,
   teamworkPhotoController,
   teamworkProjectsCache,
+  teamworkSiteLogPhotoController,
   teamworkSopCache,
   teamworkTimeQueue,
 } from '../../runtime.ts';
@@ -133,11 +135,25 @@ import {
   type TaskBoardDetailPatch,
 } from './projects-model.ts';
 import type { QueuedTaskPhotoItem } from './photo-queue.ts';
+import type { QueuedSiteLogPhotoItem } from './site-log-photo-queue.ts';
 import { TaskDetailSheet } from './TaskDetailSheet.tsx';
 import {
   ProjectBoqSheet,
   type ProjectBoqTarget,
 } from './ProjectBoqSheet.tsx';
+import {
+  ProjectSubcontractsSheet,
+  type ProjectSubcontractsTarget,
+} from './ProjectSubcontractsSheet.tsx';
+import {
+  ProjectMaterialReceiptsSheet,
+  type ProjectMaterialReceiptsTarget,
+} from './ProjectMaterialReceiptsSheet.tsx';
+import {
+  flushMaterialReceiptsQueue,
+  isQueuedMaterialReceiptAutoRetryEligible,
+  type QueuedMaterialReceiptItem,
+} from './materials-model.ts';
 import {
   ProjectFieldOpsSheet,
   type ProjectFieldOpsTarget,
@@ -146,6 +162,14 @@ import {
   ProjectSnagsWarrantySheet,
   type ProjectSnagsWarrantyTarget,
 } from './ProjectSnagsWarrantySheet.tsx';
+import {
+  ProjectProofsSheet,
+  type ProjectProofsTarget,
+} from './ProjectProofsSheet.tsx';
+import {
+  ProjectSiteLogsSheet,
+  type ProjectSiteLogsTarget,
+} from './ProjectSiteLogsSheet.tsx';
 import type { EnqueueTaskPhotoControllerResult } from './task-photo-uploader.ts';
 import {
   appendChecklistStep,
@@ -364,6 +388,12 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
   const [queuedTimeOps, setQueuedTimeOps] = useState<QueuedTimeOperation[]>([]);
   const [queuedTaskPhotos, setQueuedTaskPhotos] = useState<QueuedTaskPhotoItem[]>([]);
   const [syncingTaskPhotos, setSyncingTaskPhotos] = useState(false);
+  const [queuedSiteLogPhotos, setQueuedSiteLogPhotos] = useState<QueuedSiteLogPhotoItem[]>([]);
+  const [syncingSiteLogPhotos, setSyncingSiteLogPhotos] = useState(false);
+  const [queuedMaterialReceipts, setQueuedMaterialReceipts] = useState<
+    QueuedMaterialReceiptItem[]
+  >([]);
+  const [syncingMaterialReceipts, setSyncingMaterialReceipts] = useState(false);
   const [selectedTaskTarget, setSelectedTaskTarget] = useState<{
     projectId: string;
     projectName: string;
@@ -377,6 +407,16 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
   const [snagsWarrantyRefreshToken, setSnagsWarrantyRefreshToken] = useState(0);
   const [boqTarget, setBoqTarget] = useState<ProjectBoqTarget | null>(null);
   const [boqRefreshToken, setBoqRefreshToken] = useState(0);
+  const [subcontractsTarget, setSubcontractsTarget] =
+    useState<ProjectSubcontractsTarget | null>(null);
+  const [subcontractsRefreshToken, setSubcontractsRefreshToken] = useState(0);
+  const [materialReceiptsTarget, setMaterialReceiptsTarget] =
+    useState<ProjectMaterialReceiptsTarget | null>(null);
+  const [materialReceiptsRefreshToken, setMaterialReceiptsRefreshToken] = useState(0);
+  const [proofsTarget, setProofsTarget] = useState<ProjectProofsTarget | null>(null);
+  const [proofsRefreshToken, setProofsRefreshToken] = useState(0);
+  const [siteLogsTarget, setSiteLogsTarget] = useState<ProjectSiteLogsTarget | null>(null);
+  const [siteLogsRefreshToken, setSiteLogsRefreshToken] = useState(0);
   const [taskDetailData, setTaskDetailData] = useState<TaskDetailData | null>(null);
   const [taskDetailLoading, setTaskDetailLoading] = useState(false);
   const [taskDetailRefreshing, setTaskDetailRefreshing] = useState(false);
@@ -414,6 +454,11 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
   queuedTimeOpsRef.current = queuedTimeOps;
   const queuedTaskPhotosRef = useRef<QueuedTaskPhotoItem[]>(queuedTaskPhotos);
   queuedTaskPhotosRef.current = queuedTaskPhotos;
+  const queuedSiteLogPhotosRef = useRef<QueuedSiteLogPhotoItem[]>(queuedSiteLogPhotos);
+  queuedSiteLogPhotosRef.current = queuedSiteLogPhotos;
+  const queuedMaterialReceiptsRef = useRef<QueuedMaterialReceiptItem[]>(queuedMaterialReceipts);
+  queuedMaterialReceiptsRef.current = queuedMaterialReceipts;
+  const materialReceiptsCooldownUntilRef = useRef<number>(0);
   const selectedTaskTargetRef = useRef(selectedTaskTarget);
   selectedTaskTargetRef.current = selectedTaskTarget;
   const taskDetailDataRef = useRef<TaskDetailData | null>(taskDetailData);
@@ -517,6 +562,10 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       setFieldOpsTarget(null);
       setSnagsWarrantyTarget(null);
       setBoqTarget(null);
+      setSubcontractsTarget(null);
+      setMaterialReceiptsTarget(null);
+      setProofsTarget(null);
+      setSiteLogsTarget(null);
       setTaskDetailData(null);
       selectedTaskTargetRef.current = null;
       taskDetailDataRef.current = null;
@@ -531,6 +580,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       setDeletingAttachmentId(null);
       setTaskDetailFeedback(null);
       setSyncingTaskPhotos(false);
+      setSyncingSiteLogPhotos(false);
       taskDetailLoadSeqRef.current += 1;
       deferredTaskDetailReloadRef.current = false;
       taskDetailLoadingRef.current = false;
@@ -553,6 +603,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     setActiveTimer(null);
     setQueuedTimeOps([]);
     setQueuedTaskPhotos([]);
+    setQueuedSiteLogPhotos([]);
     onPendingCountChangeRef.current?.(0);
 
     if (!allowed || !userId) {
@@ -648,6 +699,22 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
               userId,
             })
           : [];
+        const loadedSiteLogPhotos = resolvedOrg
+          ? await teamworkSiteLogPhotoController.load({
+              serverUrl,
+              orgId: resolvedOrg,
+              orgSlug,
+              userId,
+            })
+          : [];
+        const loadedMaterialReceipts = resolvedOrg
+          ? await teamworkMaterialsQueue.load({
+              serverUrl,
+              orgId: resolvedOrg,
+              orgSlug,
+              userId,
+            })
+          : [];
 
         if (cancelled) return;
         setVerifiedOrgId(resolvedOrg);
@@ -677,8 +744,14 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         setActiveTimer(loadedTimeState.activeTimer);
         setQueuedTimeOps(loadedTimeState.items);
         setQueuedTaskPhotos(loadedTaskPhotos);
+        setQueuedSiteLogPhotos(loadedSiteLogPhotos);
+        setQueuedMaterialReceipts(loadedMaterialReceipts);
         onPendingCountChangeRef.current?.(
-          loadedQueue.length + loadedTimeState.items.length + loadedTaskPhotos.length,
+          loadedQueue.length +
+            loadedTimeState.items.length +
+            loadedTaskPhotos.length +
+            loadedSiteLogPhotos.length +
+            loadedMaterialReceipts.length,
         );
       } finally {
         if (!cancelled) setHydratingLocal(false);
@@ -1363,9 +1436,13 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     },
   });
 
-  // Sync combined pending offline count (quick capture + time tracking + field photo queue) to parent tab badge.
+  // Sync combined pending offline count (quick capture + time tracking + field photo & material receipt queues) to parent tab badge.
   const totalPendingSyncCount =
-    queuedItems.length + queuedTimeOps.length + queuedTaskPhotos.length;
+    queuedItems.length +
+    queuedTimeOps.length +
+    queuedTaskPhotos.length +
+    queuedSiteLogPhotos.length +
+    queuedMaterialReceipts.length;
   useEffect(() => {
     onPendingCountChangeRef.current?.(totalPendingSyncCount);
   }, [totalPendingSyncCount]);
@@ -1736,6 +1813,54 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     [allowed, isReadOnly, effectiveOrgId, userId, queueScope, isScopeStillActive],
   );
 
+  const runMaterialReceiptsQueueFlush = useCallback(
+    async (options: { forceRetry: boolean }) => {
+      if (!allowed || isReadOnly || !effectiveOrgId || !userId || !queueScope) return;
+      setSyncingMaterialReceipts(true);
+      try {
+        const res = await flushMaterialReceiptsQueue({
+          queue: teamworkMaterialsQueue,
+          scope: queueScope,
+          client,
+          forceRetry: options.forceRetry,
+          isScopeStillActive,
+          onKernelError: (err) => void session.reportKernelError(err),
+        });
+        if (!isScopeStillActive()) return;
+        setQueuedMaterialReceipts(res.items);
+        if (res.syncedCount > 0) {
+          materialReceiptsCooldownUntilRef.current = 0;
+          void qc.invalidateQueries({ queryKey: projectsListQueryKey });
+          if (selectedProjectId) {
+            void qc.invalidateQueries({ queryKey: projectBoardQueryKey });
+          }
+        } else if (
+          res.stoppedReason === 'busy' ||
+          (res.stoppedReason === 'done' && res.remainingCount > 0)
+        ) {
+          materialReceiptsCooldownUntilRef.current = Date.now() + 2_000;
+        }
+      } finally {
+        if (isScopeStillActive()) {
+          setSyncingMaterialReceipts(false);
+        }
+      }
+    },
+    [
+      allowed,
+      isReadOnly,
+      effectiveOrgId,
+      userId,
+      queueScope,
+      client,
+      isScopeStillActive,
+      qc,
+      projectsListQueryKey,
+      projectBoardQueryKey,
+      selectedProjectId,
+    ],
+  );
+
   // Keep a ref to latest queued items so AppState listeners and one-shot reconnect flushes never loop.
   const queuedItemsRef = useRef<QueuedTeamworkCaptureItem[]>(queuedItems);
   queuedItemsRef.current = queuedItems;
@@ -1756,7 +1881,15 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     const pendingItems = queuedItemsRef.current;
     const pendingTimeOps = queuedTimeOpsRef.current;
     const pendingPhotos = queuedTaskPhotosRef.current;
-    if (pendingItems.length === 0 && pendingTimeOps.length === 0 && pendingPhotos.length === 0) {
+    const pendingSiteLogPhotos = queuedSiteLogPhotosRef.current;
+    const pendingMaterialReceipts = queuedMaterialReceiptsRef.current;
+    if (
+      pendingItems.length === 0 &&
+      pendingTimeOps.length === 0 &&
+      pendingPhotos.length === 0 &&
+      pendingSiteLogPhotos.length === 0 &&
+      pendingMaterialReceipts.length === 0
+    ) {
       autoFlushedScopeRef.current = scopeToken;
       return;
     }
@@ -1778,6 +1911,42 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     if (pendingPhotos.length > 0 && (transitionedOnline || hasPendingPhotos)) {
       void runTaskPhotoDrain({ force: transitionedOnline });
     }
+    const hasPendingSiteLogPhotos = pendingSiteLogPhotos.some(
+      (item) =>
+        item.status === 'queued' ||
+        item.status === 'uploading' ||
+        (item.status === 'failed' && item.retryable),
+    );
+    if (
+      queueScope &&
+      pendingSiteLogPhotos.length > 0 &&
+      (transitionedOnline || hasPendingSiteLogPhotos)
+    ) {
+      setSyncingSiteLogPhotos(true);
+      void teamworkSiteLogPhotoController
+        .drain(queueScope, {
+          force: transitionedOnline,
+          includeRetryableFailed: true,
+          isOffline: false,
+          isReadOnly: false,
+        })
+        .then((res) => {
+          if (isScopeStillActive()) setQueuedSiteLogPhotos(res.items);
+        })
+        .finally(() => {
+          if (isScopeStillActive()) setSyncingSiteLogPhotos(false);
+        });
+    }
+    const hasPendingMaterials = pendingMaterialReceipts.some((item) =>
+      isQueuedMaterialReceiptAutoRetryEligible(item),
+    );
+    if (
+      queueScope &&
+      pendingMaterialReceipts.length > 0 &&
+      (transitionedOnline || hasPendingMaterials)
+    ) {
+      void runMaterialReceiptsQueueFlush({ forceRetry: transitionedOnline });
+    }
   }, [
     allowed,
     isReadOnly,
@@ -1786,9 +1955,148 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     orgSlug,
     userId,
     hydratingLocal,
+    queueScope,
+    isScopeStillActive,
     runQueueFlush,
     runTimeQueueFlush,
     runTaskPhotoDrain,
+    runMaterialReceiptsQueueFlush,
+  ]);
+
+  // Keep workspace-level material receipts queue synchronized so tab badge & closed-sheet backoff stay live.
+  useEffect(() => {
+    if (!queueScope) {
+      setQueuedMaterialReceipts([]);
+      return;
+    }
+    const refreshMaterialsQueue = () => {
+      void teamworkMaterialsQueue.load(queueScope).then((items) => {
+        if (isScopeStillActive()) setQueuedMaterialReceipts(items);
+      });
+    };
+    const unsub = teamworkMaterialsQueue.subscribe(refreshMaterialsQueue);
+    return () => unsub();
+  }, [isScopeStillActive, queueScope]);
+
+  // Schedule automatic backoff retry for queued material receipts across all projects when sheet is closed.
+  useEffect(() => {
+    if (
+      !allowed ||
+      isReadOnly ||
+      !queueScope ||
+      hydratingLocal ||
+      syncingMaterialReceipts ||
+      materialReceiptsTarget !== null ||
+      queuedMaterialReceipts.length === 0
+    ) {
+      return;
+    }
+    const nowMs = Date.now();
+    let earliestRetryAt: number | null = null;
+    let eligibleNow = false;
+    for (const item of queuedMaterialReceipts) {
+      if (!isQueuedMaterialReceiptAutoRetryEligible(item)) {
+        continue;
+      }
+      if (item.nextRetryAt === null || item.nextRetryAt <= nowMs) {
+        eligibleNow = true;
+        break;
+      }
+      if (earliestRetryAt === null || item.nextRetryAt < earliestRetryAt) {
+        earliestRetryAt = item.nextRetryAt;
+      }
+    }
+    if (eligibleNow) {
+      const cooldownRemaining = materialReceiptsCooldownUntilRef.current - nowMs;
+      if (cooldownRemaining > 0) {
+        const timer = setTimeout(() => {
+          if (isScopeStillActive()) {
+            void runMaterialReceiptsQueueFlush({ forceRetry: false });
+          }
+        }, Math.min(cooldownRemaining + 50, 10_000));
+        return () => clearTimeout(timer);
+      }
+      void runMaterialReceiptsQueueFlush({ forceRetry: false });
+      return;
+    }
+    if (earliestRetryAt === null) return;
+    const delayMs = Math.max(1_000, Math.min(earliestRetryAt - nowMs + 50, 300_000));
+    const timer = setTimeout(() => {
+      if (isScopeStillActive()) {
+        void runMaterialReceiptsQueueFlush({ forceRetry: false });
+      }
+    }, delayMs);
+    return () => clearTimeout(timer);
+  }, [
+    allowed,
+    isReadOnly,
+    queueScope,
+    hydratingLocal,
+    syncingMaterialReceipts,
+    materialReceiptsTarget,
+    queuedMaterialReceipts,
+    isScopeStillActive,
+    runMaterialReceiptsQueueFlush,
+  ]);
+
+  // Keep workspace-level site log photo queue state synchronized so reconnect & backoff timers stay live even when the sheet is closed.
+  useEffect(() => {
+    if (!queueScope) {
+      setQueuedSiteLogPhotos([]);
+      return;
+    }
+    const refreshSiteLogQueue = () => {
+      void teamworkSiteLogPhotoController.load(queueScope).then((items) => {
+        if (isScopeStillActive()) setQueuedSiteLogPhotos(items);
+      });
+    };
+    const unsub = teamworkSiteLogPhotoController.subscribe(refreshSiteLogQueue);
+    return () => unsub();
+  }, [isScopeStillActive, queueScope]);
+
+  // Schedule automatic backoff retry for transiently failed site log photos at workspace level.
+  useEffect(() => {
+    if (
+      !allowed ||
+      isReadOnly ||
+      !queueScope ||
+      hydratingLocal ||
+      syncingSiteLogPhotos ||
+      teamworkSiteLogPhotoController.getPausedReason(queueScope) !== null
+    ) {
+      return;
+    }
+    let earliestRetryAt: number | null = null;
+    for (const photo of queuedSiteLogPhotos) {
+      if (!photo.retryable || photo.nextRetryAt === null) continue;
+      if (photo.status !== 'queued' && photo.status !== 'failed') continue;
+      if (earliestRetryAt === null || photo.nextRetryAt < earliestRetryAt) {
+        earliestRetryAt = photo.nextRetryAt;
+      }
+    }
+    if (earliestRetryAt === null) return;
+    const delayMs = Math.max(1_000, earliestRetryAt - Date.now() + 50);
+    const timer = setTimeout(() => {
+      if (!isScopeStillActive()) return;
+      setSyncingSiteLogPhotos(true);
+      void teamworkSiteLogPhotoController
+        .drain(queueScope, { force: false, isOffline: false, isReadOnly: false })
+        .then((res) => {
+          if (isScopeStillActive()) setQueuedSiteLogPhotos(res.items);
+        })
+        .finally(() => {
+          if (isScopeStillActive()) setSyncingSiteLogPhotos(false);
+        });
+    }, delayMs);
+    return () => clearTimeout(timer);
+  }, [
+    allowed,
+    isReadOnly,
+    queueScope,
+    hydratingLocal,
+    syncingSiteLogPhotos,
+    queuedSiteLogPhotos,
+    isScopeStillActive,
   ]);
 
   // Schedule automatic retry when transient field photo failures back off while online.
@@ -1891,6 +2199,34 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       ) {
         void runTaskPhotoDrain({ force: false });
       }
+      if (
+        queueScope &&
+        queuedSiteLogPhotosRef.current.some(
+          (item) =>
+            item.status === 'queued' ||
+            item.status === 'uploading' ||
+            (item.status === 'failed' && item.retryable),
+        )
+      ) {
+        void teamworkSiteLogPhotoController
+          .drain(queueScope, {
+            force: false,
+            includeRetryableFailed: true,
+            isOffline: false,
+            isReadOnly: false,
+          })
+          .then((res) => {
+            if (isScopeStillActive()) setQueuedSiteLogPhotos(res.items);
+          });
+      }
+      if (
+        queueScope &&
+        queuedMaterialReceiptsRef.current.some((item) =>
+          isQueuedMaterialReceiptAutoRetryEligible(item),
+        )
+      ) {
+        void runMaterialReceiptsQueueFlush({ forceRetry: false });
+      }
     });
     return () => subscription.remove();
   }, [
@@ -1901,6 +2237,9 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     runQueueFlush,
     runTimeQueueFlush,
     runTaskPhotoDrain,
+    runMaterialReceiptsQueueFlush,
+    queueScope,
+    isScopeStillActive,
     timeZone,
     qc,
     myWorkQueryKey,
@@ -1956,6 +2295,28 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       }
       if (boqTarget) {
         setBoqRefreshToken((v) => v + 1);
+      }
+      if (subcontractsTarget) {
+        setSubcontractsRefreshToken((v) => v + 1);
+      }
+      if (materialReceiptsTarget) {
+        setMaterialReceiptsRefreshToken((v) => v + 1);
+      }
+      if (proofsTarget) {
+        setProofsRefreshToken((v) => v + 1);
+      }
+      if (siteLogsTarget) {
+        setSiteLogsRefreshToken((v) => v + 1);
+      }
+      if (queueScope) {
+        void teamworkSiteLogPhotoController.drain(queueScope, {
+          force: true,
+          isOffline: isReadOnlyRef.current,
+          isReadOnly: isReadOnlyRef.current,
+        });
+        if (queuedMaterialReceiptsRef.current.length > 0 && !isReadOnlyRef.current) {
+          void runMaterialReceiptsQueueFlush({ forceRetry: true });
+        }
       }
       await Promise.all([
         myWorkQuery.refetch(),
@@ -6776,6 +7137,108 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
             onKernelError={(err) => void session.reportKernelError(err)}
             onBack={() => setBoqTarget(null)}
           />
+        ) : subcontractsTarget && subcontractsTarget.canManage ? (
+          <ProjectSubcontractsSheet
+            key={`${serverUrl}|${effectiveOrgId ?? orgSlug}|${userId ?? ''}|${subcontractsTarget.projectId}`}
+            client={client}
+            serverUrl={serverUrl}
+            orgId={effectiveOrgId}
+            orgSlug={orgSlug}
+            userId={userId}
+            projectId={subcontractsTarget.projectId}
+            projectName={subcontractsTarget.projectName}
+            projectStatus={subcontractsTarget.projectStatus}
+            canManage={subcontractsTarget.canManage}
+            locale={locale}
+            todayIso={todayIso}
+            isOfflineOrReadOnly={projectsOfflineOrReadOnly}
+            verifyingMfa={verifyingMfa}
+            mfaFeedback={mfaFeedback}
+            refreshToken={subcontractsRefreshToken}
+            isScopeStillActive={isScopeStillActive}
+            onVerifyMfa={() => void handleVerifyMfa()}
+            onKernelError={(err) => void session.reportKernelError(err)}
+            onBack={() => setSubcontractsTarget(null)}
+          />
+        ) : materialReceiptsTarget ? (
+          <ProjectMaterialReceiptsSheet
+            key={`${serverUrl}|${effectiveOrgId ?? orgSlug}|${userId ?? ''}|${materialReceiptsTarget.projectId}`}
+            client={client}
+            serverUrl={serverUrl}
+            orgId={effectiveOrgId}
+            orgSlug={orgSlug}
+            userId={userId}
+            projectId={materialReceiptsTarget.projectId}
+            projectName={materialReceiptsTarget.projectName}
+            projectStatus={materialReceiptsTarget.projectStatus}
+            canManage={materialReceiptsTarget.canManage}
+            locale={locale}
+            todayIso={todayIso}
+            isOfflineOrReadOnly={projectsOfflineOrReadOnly}
+            verifyingMfa={verifyingMfa}
+            mfaFeedback={mfaFeedback}
+            refreshToken={materialReceiptsRefreshToken}
+            isScopeStillActive={isScopeStillActive}
+            onRetryConnection={() => {
+              if (!isReadOnly) {
+                void projectsListQuery.refetch();
+                if (selectedProjectId) {
+                  void projectBoardQuery.refetch();
+                }
+              }
+            }}
+            onVerifyMfa={() => void handleVerifyMfa()}
+            onKernelError={(err) => void session.reportKernelError(err)}
+            onBack={() => setMaterialReceiptsTarget(null)}
+          />
+        ) : proofsTarget ? (
+          <ProjectProofsSheet
+            key={`${serverUrl}|${effectiveOrgId ?? orgSlug}|${userId ?? ''}|${proofsTarget.projectId}`}
+            client={client}
+            getAccessToken={() => session.accessToken()}
+            serverUrl={serverUrl}
+            orgId={effectiveOrgId}
+            orgSlug={orgSlug}
+            userId={userId}
+            projectId={proofsTarget.projectId}
+            projectName={proofsTarget.projectName}
+            canManageFallback={proofsTarget.canManage}
+            canWriteFallback={proofsTarget.canWrite}
+            locale={locale}
+            isOfflineOrReadOnly={projectsOfflineOrReadOnly}
+            verifyingMfa={verifyingMfa}
+            mfaFeedback={mfaFeedback}
+            refreshToken={proofsRefreshToken}
+            isScopeStillActive={isScopeStillActive}
+            onVerifyMfa={() => void handleVerifyMfa()}
+            onKernelError={(err) => void session.reportKernelError(err)}
+            onBack={() => setProofsTarget(null)}
+          />
+        ) : siteLogsTarget ? (
+          <ProjectSiteLogsSheet
+            key={`${serverUrl}|${effectiveOrgId ?? orgSlug}|${userId ?? ''}|${siteLogsTarget.projectId}`}
+            client={client}
+            getAccessToken={() => session.accessToken()}
+            serverUrl={serverUrl}
+            orgId={effectiveOrgId}
+            orgSlug={orgSlug}
+            userId={userId}
+            projectId={siteLogsTarget.projectId}
+            projectName={siteLogsTarget.projectName}
+            projectStatus={siteLogsTarget.projectStatus}
+            canManageFallback={siteLogsTarget.canManage}
+            canWriteFallback={siteLogsTarget.canWrite}
+            canAdviseFallback={siteLogsTarget.canAdvise}
+            locale={locale}
+            isOfflineOrReadOnly={projectsOfflineOrReadOnly}
+            verifyingMfa={verifyingMfa}
+            mfaFeedback={mfaFeedback}
+            refreshToken={siteLogsRefreshToken}
+            isScopeStillActive={isScopeStillActive}
+            onVerifyMfa={() => void handleVerifyMfa()}
+            onKernelError={(err) => void session.reportKernelError(err)}
+            onBack={() => setSiteLogsTarget(null)}
+          />
         ) : fieldOpsTarget ? (
           <ProjectFieldOpsSheet
             key={`${serverUrl}|${effectiveOrgId ?? orgSlug}|${userId ?? ''}|${fieldOpsTarget.projectId}`}
@@ -6954,6 +7417,10 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
               setFieldOpsTarget(null);
               setSnagsWarrantyTarget(null);
               setBoqTarget(null);
+              setSubcontractsTarget(null);
+              setMaterialReceiptsTarget(null);
+              setProofsTarget(null);
+              setSiteLogsTarget(null);
               setSelectedProjectId(projectId);
             }}
             onBackToProjectsList={() => {
@@ -6962,6 +7429,10 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
               setFieldOpsTarget(null);
               setSnagsWarrantyTarget(null);
               setBoqTarget(null);
+              setSubcontractsTarget(null);
+              setMaterialReceiptsTarget(null);
+              setProofsTarget(null);
+              setSiteLogsTarget(null);
               setSelectedProjectId(null);
             }}
             onOpenApprovals={onOpenApprovals}
@@ -6970,19 +7441,72 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
               setSelectedTaskTarget(null);
               setSnagsWarrantyTarget(null);
               setBoqTarget(null);
+              setSubcontractsTarget(null);
+              setMaterialReceiptsTarget(null);
+              setProofsTarget(null);
+              setSiteLogsTarget(null);
               setFieldOpsTarget(target);
             }}
             onOpenSnagsWarranty={(target) => {
               setSelectedTaskTarget(null);
               setFieldOpsTarget(null);
               setBoqTarget(null);
+              setSubcontractsTarget(null);
+              setMaterialReceiptsTarget(null);
+              setProofsTarget(null);
+              setSiteLogsTarget(null);
               setSnagsWarrantyTarget(target);
             }}
             onOpenBoq={(target) => {
               setSelectedTaskTarget(null);
               setFieldOpsTarget(null);
               setSnagsWarrantyTarget(null);
+              setSubcontractsTarget(null);
+              setMaterialReceiptsTarget(null);
+              setProofsTarget(null);
+              setSiteLogsTarget(null);
               setBoqTarget(target);
+            }}
+            onOpenSubcontracts={(target) => {
+              if (!target.canManage) return;
+              setSelectedTaskTarget(null);
+              setFieldOpsTarget(null);
+              setSnagsWarrantyTarget(null);
+              setBoqTarget(null);
+              setMaterialReceiptsTarget(null);
+              setProofsTarget(null);
+              setSiteLogsTarget(null);
+              setSubcontractsTarget(target);
+            }}
+            onOpenMaterialReceipts={(target) => {
+              setSelectedTaskTarget(null);
+              setFieldOpsTarget(null);
+              setSnagsWarrantyTarget(null);
+              setBoqTarget(null);
+              setSubcontractsTarget(null);
+              setProofsTarget(null);
+              setSiteLogsTarget(null);
+              setMaterialReceiptsTarget(target);
+            }}
+            onOpenProofs={(target) => {
+              setSelectedTaskTarget(null);
+              setFieldOpsTarget(null);
+              setSnagsWarrantyTarget(null);
+              setBoqTarget(null);
+              setSubcontractsTarget(null);
+              setMaterialReceiptsTarget(null);
+              setSiteLogsTarget(null);
+              setProofsTarget(target);
+            }}
+            onOpenSiteLogs={(target) => {
+              setSelectedTaskTarget(null);
+              setFieldOpsTarget(null);
+              setSnagsWarrantyTarget(null);
+              setBoqTarget(null);
+              setSubcontractsTarget(null);
+              setMaterialReceiptsTarget(null);
+              setProofsTarget(null);
+              setSiteLogsTarget(target);
             }}
             onOpenTaskDetail={handleOpenTaskDetail}
             onToggleTaskStatus={(projectId, task) =>

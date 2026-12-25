@@ -59,6 +59,8 @@ export const QUEUES = {
   crmBooking: 'crm-booking',
   // Created by the crm booking manage migration (20261031250000).
   crmBookingRemind: 'crm-booking-remind',
+  // Created by the booking deposits migration (20270607090000, #12388): every 5 minutes releases expired pending deposit holds.
+  crmBookingDepositExpire: 'crm-booking-deposit-expire',
   // Created by the Zalo ZNS booking reminders migration (20270508190000): sends one fixed Zalo-approved ZNS booking reminder or order notice template (#6829, #8178).
   crmBookingZnsRemind: 'crm-booking-zns-remind',
   // Created by the Zalo ZNS order notices migration (20270517060000): zero-egress evaluator that runs crm.order.zns_auto_queue (R2 external) from R1 order/shipment events (#8178).
@@ -68,9 +70,11 @@ export const QUEUES = {
   // Created by the WhatsApp outbound templates migration (20270601180000, #9795): sends one fixed approved WhatsApp Business template message and sweeps stale queued sends.
   crmWhatsAppTemplateSend: 'crm-whatsapp-template-send',
   crmWhatsAppTemplateStale: 'crm-whatsapp-template-stale',
-  // Created by the GHN shipping migration (20270509030000), tracking migration (20270516040000), and stale-settlement migration (20270525040000): quotes a GHN shipping fee, creates a GHN shipment, polls open GHN tracking status, and settles stale quoting/queued shipments (#6823, #8176, #8428).
+  // Created by the shipping migrations (20270509030000, 20270516040000, 20270525040000, 20270606200000): quotes shipping fees, creates/cancels shipments, tests carrier connections, polls tracking status, and settles stale quoting/queued shipments (#6823, #8176, #8428, #12305).
   crmOrderShipmentQuote: 'crm-order-shipment-quote',
   crmOrderShipmentCreate: 'crm-order-shipment-create',
+  crmOrderShipmentCancel: 'crm-order-shipment-cancel',
+  crmShippingCarrierTest: 'crm-shipping-carrier-test',
   crmOrderShipmentTrack: 'crm-order-shipment-track',
   crmOrderShipmentStale: 'crm-order-shipment-stale',
   // Created by the live calendar check migration (20261113090000): a visitor's booking request or manage ask, decided after the
@@ -90,6 +94,8 @@ export const QUEUES = {
   // Created by the batch company enrichment migration (20270530130000, #9546).
   crmEnrichmentBatchSweep: 'crm-enrichment-batch-sweep',
   crmEnrichmentBatchScan: 'crm-enrichment-batch-scan',
+  // Created by the CRM recurring retainers migration (20270606210000, #12304): daily auto-renewal sweep opening renewal deals and Dy renewal quote/check-in proposals.
+  crmRetainerRenewal: 'crm-retainer-renewal',
   // Created by the period balance migration (20261101160000).
   periodBalanceVerify: 'finance-period-balance-verify',
   // Created by the recurring sales invoices migration (20270602070000, #10100): daily 07:00 VN sweep creating unissued draft sales e-invoices.
@@ -164,6 +170,8 @@ export const QUEUES = {
   conversationsReply: 'kernel-conversation-reply',
   // Created by the conversation drafts migration (20261119200000): Vy's draft of a reply to a customer's message, ids only in its data (#2310).
   conversationsDraft: 'kernel-conversation-draft',
+  // Created by the conversation FAQ auto-replies migration (20270606210000): Uy/Dy weekly repeated-question FAQ mining sweep (#12306, Wave E4).
+  conversationFaqMine: 'kernel-conversation-faq-mine',
   // Created by the Zalo OA follower broadcast migration (20270517220000): sends one approved Zalo OA follower broadcast via channels.publishers.zalo_oa (#8182).
   zaloBroadcastSend: 'kernel-zalo-broadcast-send',
   // Created by the campaign request migration (20261121180000): the AI coworker's draft of an ad campaign, ids only in its data (#2295, W1b).
@@ -290,6 +298,8 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   [QUEUES.yearArchive]: 'none',
   [QUEUES.crmBooking]: 'none',
   [QUEUES.crmBookingRemind]: 'none',
+  // Releases expired pending booking deposit holds in Postgres only (crm.booking.expire_deposits); never touches network or AI (#12388).
+  [QUEUES.crmBookingDepositExpire]: 'none',
   // Sends a fixed Zalo-approved ZNS booking reminder or order notice through channels.publishers.zalo_oa (#6829, #8178).
   [QUEUES.crmBookingZnsRemind]: CHANNELS,
   // Sends one fixed approved WhatsApp Business outbound template through channels.conversationAdapters.whatsapp (#9795).
@@ -298,9 +308,11 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   [QUEUES.crmOrderZnsAuto]: 'none',
   // Sends an approved Zalo OA follower broadcast through channels.publishers.zalo_oa (#8182).
   [QUEUES.zaloBroadcastSend]: CHANNELS,
-  // GHN shipping fee quote, shipment creation, and tracking poll (#6823, #8176): reaches only the host-allowlisted shipping adapter (online-gateway.ghn.vn).
+  // Multi-carrier shipping fee quote, shipment creation/cancellation, carrier connection test, and tracking poll (#6823, #8176, #12305): reaches only host-allowlisted shipping adapters (GHN, GHTK, Viettel Post).
   [QUEUES.crmOrderShipmentQuote]: ['provider:shipping'],
   [QUEUES.crmOrderShipmentCreate]: ['provider:shipping'],
+  [QUEUES.crmOrderShipmentCancel]: ['provider:shipping'],
+  [QUEUES.crmShippingCarrierTest]: ['provider:shipping'],
   [QUEUES.crmOrderShipmentTrack]: ['provider:shipping'],
   // The live check reaches the calendar adapters (channels.calendars: provider:channel for OAuth, tenant_url for CalDAV); the decision itself is a command.
   [QUEUES.crmBookingLive]: ['provider:channel', 'tenant_url'],
@@ -323,6 +335,8 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   // Scheduled enrichment sweep & stale recovery read/write Postgres only ('none'); batch scan executes HTTPS website & MST probes via guarded egress.
   [QUEUES.crmEnrichmentBatchSweep]: 'none',
   [QUEUES.crmEnrichmentBatchScan]: ['tenant_url'],
+  // Daily CRM recurring retainer renewal sweep (#12304): opens due renewal deals and optionally calls Dy's retainerRenewalWords (provider:ai) with deterministic AI-off fallback.
+  [QUEUES.crmRetainerRenewal]: ['provider:ai'],
   [QUEUES.periodBalanceVerify]: 'none',
   // Scans due recurring sales schedules and creates unissued e-invoice drafts in Postgres only; never calls external providers (#10100).
   [QUEUES.financeRecurringSales]: 'none',
@@ -403,6 +417,8 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   [QUEUES.conversationsReply]: CHANNELS,
   // The model reads a thread's text and writes the draft (packages/agent's ConversationWriter): the AI endpoint, nothing else.
   [QUEUES.conversationsDraft]: ['provider:ai'],
+  // Weekly Uy/Dy repeated-question FAQ mining sweep (#12306, Wave E4): deterministic clustering with optional AI refinement via ConversationWriter ('provider:ai'), stores tainted suggestions only.
+  [QUEUES.conversationFaqMine]: ['provider:ai'],
   // The model reads a member's brief and writes a campaign's creative part (packages/agent's AdsCampaignWriter): the AI endpoint, nothing else.
   [QUEUES.adsCampaignDraft]: ['provider:ai'],
   // The one revoking call of the ad platform's writer (DELETE /me/permissions), through the narrowed `channels.adRevokers`: nothing else is reachable.

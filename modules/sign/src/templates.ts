@@ -607,42 +607,66 @@ export const templateList = defineQuery({
     const ids = rows.map((r) => r.id);
     const roleRows = await ctx.trx
       .selectFrom('ludy_sign.template_role')
-      .select(['template_id', 'signer_role'])
+      .select(['id', 'template_id', 'signer_role'])
       .where('org_id', '=', ctx.orgId)
       .where('template_id', 'in', ids)
       .execute();
 
     const fieldRows = await ctx.trx
       .selectFrom('ludy_sign.template_field')
-      .select(['template_id'])
+      .select(['template_id', 'template_role_id', 'field_type', 'required'])
       .where('org_id', '=', ctx.orgId)
       .where('template_id', 'in', ids)
       .execute();
 
     const docRows = await ctx.trx
       .selectFrom('ludy_sign.template_document')
-      .select(['template_id', 'source_docx_file_id'])
+      .select(['template_id', 'source_docx_file_id', 'inspect_status'])
       .where('org_id', '=', ctx.orgId)
       .where('template_id', 'in', ids)
       .execute();
 
-    const roleCountByTpl = new Map<string, { total: number; nonCc: number }>();
+    const roleCountByTpl = new Map<string, { total: number; nonCc: number; signerIds: string[] }>();
     for (const r of roleRows) {
-      const cur = roleCountByTpl.get(r.template_id) ?? { total: 0, nonCc: 0 };
+      const cur = roleCountByTpl.get(r.template_id) ?? { total: 0, nonCc: 0, signerIds: [] };
       cur.total += 1;
       if (r.signer_role !== 'cc') cur.nonCc += 1;
+      if (r.signer_role === 'signer') cur.signerIds.push(r.id);
       roleCountByTpl.set(r.template_id, cur);
     }
     const fieldCountByTpl = new Map<string, number>();
+    const fieldRolesByTpl = new Map<string, Set<string>>();
+    const requiredSigRolesByTpl = new Map<string, Set<string>>();
     for (const f of fieldRows) {
       fieldCountByTpl.set(f.template_id, (fieldCountByTpl.get(f.template_id) ?? 0) + 1);
+      let rolesWithFields = fieldRolesByTpl.get(f.template_id);
+      if (!rolesWithFields) {
+        rolesWithFields = new Set<string>();
+        fieldRolesByTpl.set(f.template_id, rolesWithFields);
+      }
+      rolesWithFields.add(f.template_role_id);
+      if (f.required && (f.field_type === 'signature' || f.field_type === 'stamp')) {
+        let sigRoles = requiredSigRolesByTpl.get(f.template_id);
+        if (!sigRoles) {
+          sigRoles = new Set<string>();
+          requiredSigRolesByTpl.set(f.template_id, sigRoles);
+        }
+        sigRoles.add(f.template_role_id);
+      }
     }
     const docCountByTpl = new Map<string, number>();
     const hasDocxByTpl = new Map<string, boolean>();
+    const anyDocInspectFailedByTpl = new Map<string, boolean>();
+    const anyDocInspectPendingByTpl = new Map<string, boolean>();
     for (const d of docRows) {
       docCountByTpl.set(d.template_id, (docCountByTpl.get(d.template_id) ?? 0) + 1);
       if (d.source_docx_file_id !== null) {
         hasDocxByTpl.set(d.template_id, true);
+      }
+      if (d.inspect_status === 'failed') {
+        anyDocInspectFailedByTpl.set(d.template_id, true);
+      } else if (d.inspect_status === 'pending') {
+        anyDocInspectPendingByTpl.set(d.template_id, true);
       }
     }
 
@@ -659,7 +683,15 @@ export const templateList = defineQuery({
 
     return {
       items: rows.map((r) => {
-        const counts = roleCountByTpl.get(r.id) ?? { total: 0, nonCc: 0 };
+        const counts = roleCountByTpl.get(r.id) ?? { total: 0, nonCc: 0, signerIds: [] };
+        const rolesWithFields = fieldRolesByTpl.get(r.id);
+        const sigRoles = requiredSigRolesByTpl.get(r.id);
+        let signerRolesWithoutFields = 0;
+        let signerRolesWithoutSignature = 0;
+        for (const signerId of counts.signerIds) {
+          if (!rolesWithFields?.has(signerId)) signerRolesWithoutFields += 1;
+          if (!sigRoles?.has(signerId)) signerRolesWithoutSignature += 1;
+        }
         const link = parseDirectLinkJson(r.direct_link_state);
         return {
           id: r.id,
@@ -678,6 +710,11 @@ export const templateList = defineQuery({
           documentCount: docCountByTpl.get(r.id) ?? 1,
           roleCount: counts.total,
           nonCcRoleCount: counts.nonCc,
+          signerRoleCount: counts.signerIds.length,
+          signerRolesWithoutFields,
+          signerRolesWithoutSignature,
+          anyDocumentInspectFailed: anyDocInspectFailedByTpl.get(r.id) === true,
+          anyDocumentInspectPending: anyDocInspectPendingByTpl.get(r.id) === true,
           fieldCount: fieldCountByTpl.get(r.id) ?? 0,
           hasSourceDocx: r.source_docx_file_id !== null || hasDocxByTpl.get(r.id) === true,
           mergeVariables: parseMergeVariables(r.merge_variables_json),
@@ -4672,6 +4709,7 @@ export const templateInstantiate = defineCommand({
         envelope: {
           id: env.id,
           title: env.title,
+          subject: env.subject,
           source_kind: sourceKind,
           created_by: userId,
           routing_mode: env.routing_mode,

@@ -18,9 +18,13 @@ import { EntityHeaderBar } from '../components/entity-header-bar.tsx';
 import { AgendaAttach } from '../components/meeting-agenda.tsx';
 import { ImportAutoClaim } from '../components/meeting-import-claim.tsx';
 import { MeetingLinks } from '../components/meeting-links.tsx';
+import { MeetingContextBridge } from '../components/meeting-context-bridge.tsx';
+import { MeetingPostCockpit } from '../components/meeting-post-cockpit.tsx';
 import { MeetingEcosystemHub } from '../components/meeting-ecosystem-hub.tsx';
+import { MeetingSmartShareCard } from '../components/meeting-smart-share-card.tsx';
 import { SendToTriageDialog } from '../components/send-to-triage-dialog.tsx';
 import { canCreateMeetingMinutesEnvelope } from '../components/meeting-minutes-sign-handoff.tsx';
+import { MeetingMinutesPdfExport } from '../components/meeting-minutes-pdf-export.tsx';
 import { PostMeetingHubTrigger } from '../components/meeting-post-hub.tsx';
 import {
   MeetingResults,
@@ -53,6 +57,8 @@ import { MeetingTemplateSuggest } from '../components/meeting-template-suggest.t
 import { MeetingAskThis } from '../components/meeting-ask-this.tsx';
 import { MeetingOpenPoints } from '../components/meeting-open-points.tsx';
 import { MeetingProcedure } from '../components/meeting-procedure.tsx';
+import { MeetingCoachingScorecard } from '../components/meeting-coaching-scorecard.tsx';
+import { MeetingPlaybookStudio } from '../components/meeting-playbook-studio.tsx';
 import { MeetingSalesInsight } from '../components/meeting-sales-insight.tsx';
 import { MeetingNotes } from '../components/meeting-notes.tsx';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
@@ -1052,6 +1058,10 @@ export function MeetingDetailPage() {
       deleteInFlightRef.current = false;
       addReaderInFlightRef.current = false;
       removeReaderInFlightRef.current = false;
+      if (cockpitTabFocusTimerRef.current !== null) {
+        clearTimeout(cockpitTabFocusTimerRef.current);
+        cockpitTabFocusTimerRef.current = null;
+      }
     };
   }, []);
 
@@ -1118,6 +1128,17 @@ export function MeetingDetailPage() {
   const [jump, setJump] = useState<TranscriptFocus | undefined>(undefined);
   const [externalSeek, setExternalSeek] = useState<{ second: number; token: number } | undefined>(undefined);
   const [roadmapSignalOpen, setRoadmapSignalOpen] = useState(false);
+  const [contextSuggestDismissed, setContextSuggestDismissed] = useState(false);
+  const [cockpitCollapsed, setCockpitCollapsed] = useState(false);
+  const [linksSectionOpen, setLinksSectionOpen] = useState(true);
+  const [cockpitLiveAnnouncement, setCockpitLiveAnnouncement] = useState<{ message: string; seq: number }>({
+    message: '',
+    seq: 0,
+  });
+  const handleCockpitAnnounce = useCallback((message: string) => {
+    setCockpitLiveAnnouncement((prev) => ({ message, seq: prev.seq + 1 }));
+  }, []);
+  const cockpitTabFocusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [followupGroup, setFollowupGroup] = useState<'all' | 'analysis' | 'history'>('all');
   const hubJumpTokenRef = useRef(0);
   const [hubJumpRequest, setHubJumpRequest] = useState<MeetingResultsJumpRequest | undefined>(undefined);
@@ -1127,6 +1148,22 @@ export function MeetingDetailPage() {
     setQuickShareOpenSeq((seq) => seq + 1);
     setQuickShareOpenTab(tab);
   }, []);
+  const handleOpenLinksSection = useCallback(() => {
+    setLinksSectionOpen(true);
+  }, []);
+  const handleCockpitSelectTab = (tab: MeetingDetailTab) => {
+    selectTab(tab);
+    if (cockpitTabFocusTimerRef.current !== null) {
+      clearTimeout(cockpitTabFocusTimerRef.current);
+      cockpitTabFocusTimerRef.current = null;
+    }
+    cockpitTabFocusTimerRef.current = setTimeout(() => {
+      cockpitTabFocusTimerRef.current = null;
+      if (!mountedRef.current || typeof document === 'undefined' || typeof document.querySelector !== 'function') return;
+      const trigger = document.querySelector(`[data-testid="meeting-detail-tab-${tab}"]`) as HTMLElement | null;
+      trigger?.focus?.({ preventScroll: false });
+    }, 0);
+  };
   const [hasActiveItemEdit, setHasActiveItemEdit] = useState(false);
   const [hasUnsavedDraftForNote, setHasUnsavedDraftForNote] = useState(false);
   const [selectedNotebookId, setSelectedNotebookId] = useState('');
@@ -1146,6 +1183,14 @@ export function MeetingDetailPage() {
     setJump(undefined);
     setExternalSeek(undefined);
     setRoadmapSignalOpen(false);
+    setContextSuggestDismissed(false);
+    setCockpitCollapsed(false);
+    setLinksSectionOpen(true);
+    setCockpitLiveAnnouncement((prev) => (prev.message === '' ? prev : { message: '', seq: prev.seq + 1 }));
+    if (cockpitTabFocusTimerRef.current !== null) {
+      clearTimeout(cockpitTabFocusTimerRef.current);
+      cockpitTabFocusTimerRef.current = null;
+    }
     setFollowupGroup('all');
     setHubJumpRequest(undefined);
     setQuickShareOpenTab(null);
@@ -1802,6 +1847,24 @@ export function MeetingDetailPage() {
                   results={resultsData}
                   className="max-md:min-h-11"
                 />
+                {resultsData && orgQuery.data && (
+                  <MeetingMinutesPdfExport
+                    key={`pdf-export-${slug}-${id}`}
+                    meeting={meeting}
+                    results={resultsData}
+                    orgName={orgQuery.data.name}
+                    members={orgMembers}
+                    {...(meQuery.data
+                      ? { viewerUserId: meQuery.data.userId, viewerDisplayName: meQuery.data.displayName }
+                      : {})}
+                    {...(!transcriptQuery.isPending && !transcriptQuery.error && transcriptData?.meetingId === id
+                      ? { transcriptSegments: visibleTranscriptSegments }
+                      : {})}
+                    sectionTitleOf={(key) => t(`templates.sections.${meeting.summaryTemplate}.${key}` as never)}
+                    buttonSize="sm"
+                    buttonVariant="outline"
+                  />
+                )}
                 {canQuickShare && resultsData && (
                   <MeetingQuickShareSheet
                     key={`${id}:${quickShareOpenSeq}`}
@@ -1855,6 +1918,51 @@ export function MeetingDetailPage() {
               </p>
             )}
           </div>
+
+          <div role="status" aria-live="polite" className="sr-only" data-testid="meeting-detail-cockpit-live">
+            {cockpitLiveAnnouncement.message ? (
+              <span key={cockpitLiveAnnouncement.seq}>{cockpitLiveAnnouncement.message}</span>
+            ) : null}
+          </div>
+
+          {activeTab === 'summary' && (
+            <>
+              <MeetingContextBridge
+                key={`context-bridge-${slug}-${id}`}
+                slug={slug}
+                meetingId={meeting.id}
+                meetingTitle={meeting.title}
+                isRecorder={meeting.isRecorder}
+                orgRole={orgQuery.data?.role}
+                orgId={orgQuery.data?.orgId ?? ''}
+                results={resultsData}
+                suggestDismissed={contextSuggestDismissed}
+                onDismissSuggest={() => setContextSuggestDismissed(true)}
+              />
+              {resultsData && (
+                <MeetingPostCockpit
+                  key={`post-cockpit-${slug}-${id}`}
+                  slug={slug}
+                  meetingId={meeting.id}
+                  isRecorder={meeting.isRecorder}
+                  orgRole={orgQuery.data?.role}
+                  orgId={orgQuery.data?.orgId ?? ''}
+                  results={resultsData}
+                  postHubInput={postHubInput}
+                  minutesEsignOn={minutesEsignOn}
+                  canCreateMinutesEnvelope={canCreateMeetingMinutesEnvelope(orgQuery.data?.role, meeting.isRecorder)}
+                  canQuickShare={canQuickShare}
+                  onJumpToAnchor={handleHubJumpToAnchor}
+                  onSelectTab={handleCockpitSelectTab}
+                  onOpenLinksSection={handleOpenLinksSection}
+                  onAnnounce={handleCockpitAnnounce}
+                  collapsed={cockpitCollapsed}
+                  onCollapsedChange={setCockpitCollapsed}
+                  {...(canQuickShare ? { onOpenQuickShare: handleOpenQuickShare } : {})}
+                />
+              )}
+            </>
+          )}
 
           {/* Next to the header, so the owner sees it right after the confirm dialog closes; its code field takes the focus. */}
           {activeOwnerDeleteError && isStepUpRequired(activeOwnerDeleteError) && pendingOwnerDeleteId?.toLowerCase() === normalizedRouteId && (
@@ -2006,6 +2114,21 @@ export function MeetingDetailPage() {
                 {...(audioUrl || videoUrl ? { onSeek: seekTo } : {})}
               />
             )}
+            {orgQuery.data?.role && orgQuery.data.role !== 'viewer' && (
+              <MeetingPlaybookStudio
+                key={`playbook-studio-${slug}-${id}`}
+                slug={slug}
+                userId={meQuery.data?.userId ?? null}
+                meetingId={id}
+                meetingTitle={meeting.title}
+                summaryTemplate={meeting.summaryTemplate}
+                isRecorder={meeting.isRecorder}
+                orgRole={orgQuery.data.role}
+                publishedSummary={resultsData?.published?.summary ?? null}
+                draftSummary={meeting.isRecorder ? (resultsData?.draft?.summary ?? null) : null}
+                installedModules={installedModules()}
+              />
+            )}
           </TabsContent>
 
           {/* Minutes & Transcript tab */}
@@ -2038,6 +2161,22 @@ export function MeetingDetailPage() {
 
           {/* Action Items & Follow-up tab */}
           <TabsContent value="followup" keepMounted className="min-w-0 space-y-6" data-testid="meeting-detail-panel-followup">
+            <MeetingSmartShareCard
+              key={`smart-share-${slug}-${id}-${redactedEpoch}`}
+              slug={slug}
+              meetingId={id}
+              meetingTitle={meeting.title}
+              meetingOccurredAtLabel={formatSafeMeetingDate(meeting.startedAt ?? meeting.createdAt, f.date) || createdAtLabel}
+              meetingLanguage={meeting.language}
+              meetingVisibility={meeting.visibility}
+              isRecorder={meeting.isRecorder}
+              orgRole={orgQuery.data?.role}
+              readers={meeting.readers}
+              orgMembers={orgMembers}
+              results={resultsData}
+              isActive={activeTab === 'followup'}
+              {...(canQuickShare ? { onOpenQuickShare: handleOpenQuickShare } : {})}
+            />
             <MeetingEcosystemHub
               key={`ecosystem-hub-${id}-${redactedEpoch}`}
               slug={slug}
@@ -2106,6 +2245,18 @@ export function MeetingDetailPage() {
               <MeetingProcedure key={`procedure-${id}-${redactedEpoch}`} slug={slug} meetingId={id} isRecorder={meeting.isRecorder} hasTranscript={hasTranscript} onJump={jumpTo} />
               {/* Did the meeting cover its agenda (#3959): the recorder's own click, Vy compares the agenda with the transcript above and cites the lines */}
               <MeetingAdherence key={`adherence-${id}`} meetingId={id} isRecorder={meeting.isRecorder} onJump={jumpTo} redactedEpoch={redactedEpoch} />
+              {/* Unified deterministic meeting coaching & sales scorecard (#12444): works 100% with AI off, zero extra RPCs */}
+              <MeetingCoachingScorecard
+                key={`coaching-scorecard:${slug}:${id}:${redactedEpoch}`}
+                slug={slug}
+                orgId={orgQuery.data?.orgId ?? slug}
+                meetingId={id}
+                meetingTitle={meeting.title}
+                isRecorder={meeting.isRecorder}
+                resultsData={resultsData}
+                redactedEpoch={redactedEpoch}
+                onJump={jumpTo}
+              />
               {/* Sales call insights for a meeting linked to an open deal (#4920, L26): recorder-only, ephemeral and clears on redaction */}
               <MeetingSalesInsight key={`sales-insight-${id}-${redactedEpoch}`} meetingId={id} isRecorder={meeting.isRecorder} hasTranscript={hasTranscript} onJump={jumpTo} />
             </section>
@@ -2253,9 +2404,10 @@ export function MeetingDetailPage() {
           </TabsContent>
 
           {/* Linked projects/records: mounted once and visible on Summary and Settings tabs */}
-          <div hidden={!showLinks}>
+          <div id="meeting-links-section" hidden={!showLinks}>
             <SmoothDisclosure
-              defaultOpen
+              open={linksSectionOpen}
+              onOpenChange={setLinksSectionOpen}
               openLabel={t('detail.linksToggleHide')}
               closedLabel={t('detail.linksToggleShow')}
               toggleTestId="meeting-links-disclosure-toggle"

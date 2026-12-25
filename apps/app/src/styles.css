@@ -177,6 +177,36 @@ html.ludy-theme-switching *::after {
   size: A4 portrait;
   margin: 14mm;
 }
+@page sign-cover-sheet {
+  size: A4 portrait;
+  margin: 12mm;
+}
+/* Printable desk standee QR posters opened in a blob: tab (#12697): CSP style-src 'self' drops inline styles, so A4/A5 @page rules live here. */
+@page sign-standee-a4 {
+  size: A4 portrait;
+  margin: 12mm;
+}
+@page sign-standee-a5 {
+  size: A5 portrait;
+  margin: 8mm;
+}
+/* Offline-to-online campaign QR printable cards (#12630, Wave H4): blob: tabs inherit style-src 'self', so page geometry and print rules live in the bundled stylesheet. */
+@page campaign-qr-a6 {
+  size: A6 portrait;
+  margin: 8mm;
+}
+@page campaign-qr-table-tent {
+  size: A5 portrait;
+  margin: 10mm;
+}
+.campaign-qr-sheet-a6 {
+  page: campaign-qr-a6;
+  max-width: 105mm;
+}
+.campaign-qr-sheet-table-tent {
+  page: campaign-qr-table-tent;
+  max-width: 148mm;
+}
 @media print {
   .app-shell-header,
   .app-shell-sidebar {
@@ -194,7 +224,8 @@ html.ludy-theme-switching *::after {
   body:has([data-slot='dialog-content'] .balance-confirmation-sheet) #root,
   body:has(.note-print-sheet) #root,
   body:has(.handover-pack-print-sheet) #root,
-  body:has(.warranty-sticker-print-sheet) #root {
+  body:has(.warranty-sticker-print-sheet) #root,
+  body:has(.sign-cover-sheet) #root {
     display: none;
   }
   body:has(.voucher-print-sheet) > :not(.voucher-print-sheet) {
@@ -205,6 +236,27 @@ html.ludy-theme-switching *::after {
     background: Canvas;
     color: CanvasText;
   }
+  .campaign-qr-print-body {
+    padding: 0 !important;
+    color-scheme: light;
+    background: Canvas !important;
+    color: CanvasText !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+  .campaign-qr-print-tip {
+    display: none !important;
+  }
+  .campaign-qr-sheet-a6,
+  .campaign-qr-sheet-table-tent {
+    max-width: none !important;
+    margin: 0 !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    color-scheme: light;
+    background: Canvas !important;
+    color: CanvasText !important;
+  }
   body:has(.balance-confirmation-sheet) [data-slot='dialog-overlay'],
   body:has(.balance-confirmation-sheet) [data-slot='dialog-close'],
   body:has(.note-print-sheet) [data-slot='dialog-overlay'],
@@ -214,7 +266,9 @@ html.ludy-theme-switching *::after {
   body:has(.handover-pack-print-sheet) [data-slot='sheet-overlay'],
   body:has(.handover-pack-print-sheet) [data-slot='sheet-content'],
   body:has(.warranty-sticker-print-sheet) [data-slot='dialog-overlay'],
-  body:has(.warranty-sticker-print-sheet) [data-slot='dialog-close'] {
+  body:has(.warranty-sticker-print-sheet) [data-slot='dialog-close'],
+  body:has(.sign-cover-sheet) [data-slot='dialog-overlay'],
+  body:has(.sign-cover-sheet) [data-slot='dialog-close'] {
     display: none !important;
   }
   .balance-confirmation-sheet {
@@ -252,6 +306,25 @@ html.ludy-theme-switching *::after {
     color: CanvasText;
     box-shadow: none !important;
   }
+  .sign-cover-sheet {
+    page: sign-cover-sheet;
+    color-scheme: light;
+    background: Canvas;
+    color: CanvasText;
+    box-shadow: none !important;
+  }
+  .sign-cover-sheet [data-slot='table-container'] {
+    overflow: visible;
+  }
+  .sign-cover-sheet [data-slot='table-head'],
+  .sign-cover-sheet [data-slot='table-cell'] {
+    padding: 4px 6px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .sign-cover-sheet [data-slot='table-row'] {
+    break-inside: avoid;
+  }
   .minutes-sheet {
     page: minutes;
   }
@@ -286,5 +359,30 @@ html.ludy-theme-switching *::after {
   }
   .declaration-sheet [data-slot='table-row'] {
     break-inside: avoid;
+  }
+  .sign-standee-print-tip {
+    display: none !important;
+  }
+  .sign-standee-poster-a4 {
+    page: sign-standee-a4;
+    color-scheme: light;
+    background: Canvas;
+    color: CanvasText;
+    height: 270mm;
+    max-height: 270mm;
+    overflow: hidden;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+  .sign-standee-poster-a5 {
+    page: sign-standee-a5;
+    color-scheme: light;
+    background: Canvas;
+    color: CanvasText;
+    height: 192mm;
+    max-height: 192mm;
+    overflow: hidden;
+    break-inside: avoid;
+    page-break-inside: avoid;
   }
 }

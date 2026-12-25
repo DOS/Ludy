@@ -38,6 +38,7 @@ const FIELD_KEY: Record<string, string> = {
   company: 'company',
   lifecycle_stage: 'lifecycleStage',
   target_tier: 'targetTier',
+  loyalty_tier: 'loyaltyTier',
   tag: 'tag',
   archived: 'archived',
 };
@@ -96,6 +97,7 @@ export function conditionText(_scope: ConditionScope, c: FilterCondition, x: Con
       if (typeof v === 'string' && c.field === 'status' && STATUSES.has(v)) return chip('is', { value: x.t(`filterChips.value.${v}`) });
       if (typeof v === 'string' && c.field === 'lifecycle_stage' && LIFECYCLE_STAGES.has(v)) return chip('is', { value: x.t(`filterChips.value.lifecycle_${v}`) });
       if (typeof v === 'string' && c.field === 'target_tier' && TARGET_TIERS.has(v)) return chip('is', { value: x.t(`filterChips.value.tier_${v}`) });
+      if (c.field === 'loyalty_tier' && isText(v)) return chip('is', { value: x.names?.get(`loyalty_tier:${v.trim()}`) ?? v.trim() });
       if (c.field === 'tag' && isText(v)) return chip('is', { value: v.trim() });
       const n = name(v);
       return n === null ? null : chip('is', { value: n });

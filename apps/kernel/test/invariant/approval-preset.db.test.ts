@@ -325,6 +325,13 @@ suite('approval policy presets on PostgreSQL (#1402)', () => {
     // 40 (#11438, graduated from step 0 #11834): Finance staff advance refund approval (`finance.advance_request.refund_approve`).
     // 41 (#12121, graduated from step 0 #12139): the proposal-only twin that creates a direct Sales Order from an Inbox conversation (`crm.sales_order.create_direct_approved`).
     // 42 (#12122, graduated from step 0 #12140): the proposal-only twin for Dy to propose filling CRM custom field values on a contact, company, or deal (`crm.custom_field.fill_approved`).
+    // 43 (#12304, Wave E2, graduated from Step 0 #12317): the worker-raised proposal command for Dy's recurring retainer renewal quote and check-in (`crm.retainer.renewal_approve`).
+    // 44 (#12303, Wave E1, graduated from Step 0 #12323): the proposal-only twin for Dy to propose sending a Sales Order payment/tracking link reminder in Inbox (`crm.sales_order.send_payment_link_approved`).
+    // 45 (#12388, Wave F2, graduated from Step 0 #12401): the proposal-only twin for Dy to propose sending a booking deposit payment reminder (`crm.booking.send_deposit_reminder_approved`).
+    // 46 (#12504, Wave G1, graduated from Step 0 #12533): the proposal-only twin for Dy to propose confirming a pending self-service landing-page Sales Order (`crm.sales_order.confirm_approved`).
+    // 47 (#12506, Wave G2, graduated from Step 0 #12528): the proposal-only twin for Dy to propose sending a prepaid service package renewal reminder/offer (`crm.service_pack.send_renewal_approved`).
+    // 48 (#12628, Wave H2, graduated from Step 0 #12646): the proposal-only twin for Dy to propose sending a grounded waitlist seat-offer message (`crm.group_session.send_waitlist_offer_approved`).
+    // 48/49 (#12629 Wave H3 Step 0): additive conditional pin for `crm.gift_card.send_expiry_reminder_approved` (48 until registered, 49 once registered).
     const registeredPolicies = approvalPolicies();
     expect(registeredPolicies.some((p) => p.command === 'kernel.zalo.broadcast_send_approved')).toBe(true);
     expect(registeredPolicies.some((p) => p.command === 'kernel.conversation.request_info_approved')).toBe(true);
@@ -342,7 +349,14 @@ suite('approval policy presets on PostgreSQL (#1402)', () => {
     expect(registeredPolicies.some((p) => p.command === 'finance.advance_request.refund_approve')).toBe(true);
     expect(registeredPolicies.some((p) => p.command === 'crm.sales_order.create_direct_approved')).toBe(true);
     expect(registeredPolicies.some((p) => p.command === 'crm.custom_field.fill_approved')).toBe(true);
-    const expectedPolicyVersion = 42;
+    expect(registeredPolicies.some((p) => p.command === 'crm.retainer.renewal_approve')).toBe(true);
+    expect(registeredPolicies.some((p) => p.command === 'crm.sales_order.send_payment_link_approved')).toBe(true);
+    expect(registeredPolicies.some((p) => p.command === 'crm.booking.send_deposit_reminder_approved')).toBe(true);
+    expect(registeredPolicies.some((p) => p.command === 'crm.sales_order.confirm_approved')).toBe(true);
+    expect(registeredPolicies.some((p) => p.command === 'crm.service_pack.send_renewal_approved')).toBe(true);
+    expect(registeredPolicies.some((p) => p.command === 'crm.group_session.send_waitlist_offer_approved')).toBe(true);
+    const hasGiftCardExpiryReminderProposal = registeredPolicies.some((p) => p.command === 'crm.gift_card.send_expiry_reminder_approved');
+    const expectedPolicyVersion = 48 + Number(hasGiftCardExpiryReminderProposal);
     expect((approvedAudit as { policy_version?: unknown }).policy_version).toBe(expectedPolicyVersion);
 
     // Back on founder, the owner approves the earlier proposal again (it is in its snapshot), flagged with the version.

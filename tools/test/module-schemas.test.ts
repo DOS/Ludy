@@ -71,6 +71,14 @@ const KERNEL_DIRS = ['packages/kernel/src', 'packages/kernel-runtime/src', 'apps
 const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why: string }> = {
   'packages/db/src/generated/database.ts': { modules: ['ads', 'analytics', 'crm', 'email', 'finance', 'hr', 'meetings', 'messenger', 'notes', 'projects', 'sign', 'social'], why: 'Kysely types of every table crove_tenant reads, generated (pnpm db:types); types only, no SQL' },
   'packages/db/src/schema.ts': { modules: ['ads', 'analytics', 'crm', 'email', 'finance', 'hr', 'meetings', 'messenger', 'notes', 'projects', 'sign', 'social'], why: 'refinements of the generated table types (CHECK unions, trigger-set columns); types only, no SQL' },
+  'apps/kernel/src/order-link.ts': {
+    modules: ['crm'],
+    why: 'the public Sales Order tracking and VietQR payment page routes (/api/order/view and /api/order/logo, #12303) call ludy_crm.sales_order_link_view and ludy_crm.sales_order_link_logo after publicPageAllowed, mounted only when crm is installed (http.ts)',
+  },
+  'apps/kernel/src/customer-portal-link.ts': {
+    modules: ['crm'],
+    why: 'the public Unified Customer Self-Service Hub routes (/api/customer-portal/view and /api/customer-portal/logo, #12389) call ludy_crm.customer_portal_link_view and ludy_crm.customer_portal_link_logo after publicPageAllowedOrg / publicPageAllowed, mounted only when crm is installed (http.ts)',
+  },
   'apps/kernel/src/auth-bot.ts': {
     modules: ['meetings'],
     why: "the meeting bot's two credentials on the HTTP edge (#6081, ADR-0052): ludy_meetings.bot_grant_exchange and ludy_meetings.bot_session_verify turn the SHA-256 of a capture grant or a session token into its session for the API login, with no member context. Both routes answer 404 unless the Meetings module is installed (runtime.installed) and the deployment's bot switch is on, so the code never runs with meetings off",
@@ -93,7 +101,7 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
   },
   'packages/kernel/src/conversations.ts': {
     modules: ['crm', 'email'],
-    why: "kernel.conversation.get checks ctx.installed('crm') and ctx.appEnabled('crm') before reading open deal title and earliest verified upcoming booking from ludy_crm.deal, ludy_crm.pipeline_stage, ludy_crm.booking, and ludy_crm.event_type for savedReplyContext merge fields (#9086), returning nulls when CRM is absent or disabled; and campaign reply attribution/display (#9834) reads campaign names from ludy_email.campaign under caller RLS only for verified email campaign replies",
+    why: "kernel.conversation.get checks ctx.installed('crm') and ctx.appEnabled('crm') before reading open deal title, earliest verified upcoming booking, and active customer portal link presence from ludy_crm.deal, ludy_crm.pipeline_stage, ludy_crm.booking, ludy_crm.event_type, and ludy_crm.customer_portal_link for savedReplyContext merge fields (#9086, #12389), returning nulls/omitting portal link flags when CRM is absent or disabled; and campaign reply attribution/display (#9834) reads campaign names from ludy_email.campaign under caller RLS only for verified email campaign replies",
   },
   'packages/kernel/src/engage-view.ts': {
     modules: ['ads', 'crm', 'email', 'social'],
@@ -294,9 +302,17 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
     modules: ['crm', 'email', 'finance', 'meetings', 'notes', 'projects', 'social'],
     why: 'orgless public-page entitlement gate (#3393, #4903, #5893, #542, #543, #545, #6752, #8344, #9082, #9409, #9725, ADR-0053): calls ludy_social.public_page_org only from social public routes (mounted only when social is installed), ludy_crm.public_page_org only from crm public routes (mounted only when crm is installed), ludy_email.public_page_org only from email signup, unsubscribe, click, and open-pixel routes (mounted only when email is installed), ludy_finance.public_page_org only from finance public document-request upload link routes behind POST /api/finance/document-request/* (mounted only when finance is installed), ludy_notes.public_page_org only from personal to-do ICS feed behind GET /cal/:file and public note share link routes behind POST /api/notes/share/* (mounted only when notes is installed), ludy_projects.public_page_org only from projects portal/intake/calendar-feed routes (mounted only when projects is installed), and ludy_meetings.public_page_org only from apps/kernel/src/minutes-link.ts behind POST /api/minutes/view (mounted only when meetings is installed)',
   },
+  'apps/kernel/src/campaign-qr-link.ts': {
+    modules: ['social'],
+    why: 'orgless public offline-to-online campaign QR redirect route /q/:code (#12630, Wave H4): calls ludy_social.campaign_qr_resolve behind publicPageAllowed and publicPageAllowedOrg, registered only when social is installed (http.ts)',
+  },
   'apps/kernel/src/landing-page-http.ts': {
     modules: ['social'],
     why: 'orgless public campaign landing page /p/:slug view, hero image, and lead submit routes (#12123): calls ludy_social.landing_page_view, landing_page_file, and landing_page_submit behind publicPageAllowed, registered only when social is installed (http.ts)',
+  },
+  'apps/kernel/src/feedback-link.ts': {
+    modules: ['crm'],
+    why: 'orgless public CSAT feedback collector view and submit routes (#12508, Wave G4): calls ludy_crm.feedback_link_view and feedback_link_submit behind publicPageAllowed, registered only when crm is installed (http.ts)',
   },
   'apps/kernel/src/quote-link.ts': { modules: ['crm'], why: 'the public quote page route (the definer crove_crm.quote_link_view), registered only when crm is installed (http.ts)' },
   'apps/kernel/src/report-link.ts': { modules: ['social'], why: 'public report link routes, registered only when social is installed (http.ts)' },

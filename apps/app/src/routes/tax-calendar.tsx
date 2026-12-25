@@ -26,6 +26,7 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { cn } from '@ludy/ui/lib/utils';
+import { CsvExportButton } from '../components/finance/csv-export-button.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { CoworkerAttribution, ProposalSurface } from '../components/proposal-surface.tsx';
 import {
@@ -43,6 +44,13 @@ import {
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { decodeBase64ToBlob } from '../lib/month-end-hub.ts';
+import {
+  buildGlobalMilestonesCsv,
+  buildTaxCalendarCsv,
+  complianceCsvFilename,
+  computeGlobalComplianceMilestones,
+  localCalendarDate,
+} from '../lib/tax-calendar-csv.ts';
 import {
   TAX_CALENDAR_FILTERS,
   buildTaxCalendarYearOptions,
@@ -151,11 +159,35 @@ export function InternationalTaxCalendarView({
   const f = useFormat();
   const normalizedCountry = (countryCode ?? '').trim().toUpperCase();
   const meta = regime ? ACCOUNTING_STANDARD_META[regime] : null;
-  const todayIso = useMemo(() => new Date().toISOString().slice(0, 10), []);
+  const todayIso = useMemo(() => localCalendarDate(new Date()), []);
   const nextFyeIso = useMemo(
     () => nextFiscalYearEndIso(fiscalYearEndMonth, todayIso),
     [fiscalYearEndMonth, todayIso],
   );
+  const milestones = useMemo(
+    () => computeGlobalComplianceMilestones({ countryCode: normalizedCountry, fiscalYearEndMonth, todayIso }),
+    [normalizedCountry, fiscalYearEndMonth, todayIso],
+  );
+  const buildMilestonesCsv = () => ({
+    filename: complianceCsvFilename(slug, 'compliance-calendar', todayIso),
+    csv: buildGlobalMilestonesCsv({
+      milestones,
+      countryCode: normalizedCountry,
+      labels: {
+        headers: {
+          date: t('csv.headers.date'),
+          milestone: t('csv.headers.milestone'),
+          basis: t('csv.headers.basis'),
+          fiscalYearEnd: t('csv.headers.fiscalYearEnd'),
+          country: t('csv.headers.country'),
+          note: t('csv.headers.note'),
+        },
+        title: (id) => t(`intl.milestones.items.${id}.title`),
+        note: (id) => t(`intl.milestones.items.${id}.note`),
+        basis: (basis) => t(`intl.milestones.basis.${basis}`),
+      },
+    }),
+  });
   const jurisdictionKey =
     normalizedCountry === 'US' ? 'jurisdictionUs' : normalizedCountry === 'GB' ? 'jurisdictionUk' : 'jurisdictionOther';
 
@@ -170,7 +202,7 @@ export function InternationalTaxCalendarView({
               to="/$slug/ledger"
               params={{ slug }}
               search={{ report: 'statements' }}
-              className={cn(buttonVariants({ variant: 'default', size: 'sm' }), 'min-h-11')}
+              className={cn(buttonVariants({ variant: 'default', size: 'sm' }), 'min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring')}
               data-testid="intl-tax-calendar-statements-link"
             >
               {t('intl.openStatements')}
@@ -178,7 +210,7 @@ export function InternationalTaxCalendarView({
             <Link
               to="/$slug/accounting/reports"
               params={{ slug }}
-              className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'min-h-11')}
+              className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring')}
               data-testid="intl-tax-calendar-reports-link"
             >
               {t('intl.openReports')}
@@ -187,7 +219,7 @@ export function InternationalTaxCalendarView({
               to="/$slug/settings/accounting"
               params={{ slug }}
               hash="books-regime"
-              className={cn(buttonVariants({ variant: 'ghost', size: 'sm' }), 'min-h-11')}
+              className={cn(buttonVariants({ variant: 'ghost', size: 'sm' }), 'min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring')}
               data-testid="intl-tax-calendar-settings-link"
             >
               {t('intl.openSettings')}
@@ -196,9 +228,9 @@ export function InternationalTaxCalendarView({
         }
       />
 
-      <Card className="mb-6 p-4 space-y-3" data-testid="intl-tax-calendar-summary">
+      <Card className="accounting-entry-reveal mb-6 p-4 space-y-3" data-testid="intl-tax-calendar-summary">
         <div className="flex flex-wrap items-center gap-2">
-          <Badge variant="secondary" data-testid="intl-tax-calendar-standard-badge">
+          <Badge variant="secondary" className="accounting-status-badge" data-testid="intl-tax-calendar-standard-badge">
             {meta ? meta.displayLabel : t('intl.standardNotConfigured')}
           </Badge>
           {normalizedCountry && (
@@ -235,7 +267,57 @@ export function InternationalTaxCalendarView({
         </p>
       </Card>
 
-      <section aria-labelledby="intl-tax-guidance-heading" className="space-y-3" data-testid="intl-tax-calendar-guidance">
+      <section
+        aria-labelledby="intl-tax-milestones-heading"
+        className="accounting-panel-reveal mb-6 space-y-3"
+        data-testid="intl-tax-calendar-milestones"
+      >
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="min-w-0 flex-1">
+            <h2 id="intl-tax-milestones-heading" className="text-sm font-semibold text-foreground">
+              {t('intl.milestones.title')}
+            </h2>
+            <p className="mt-0.5 text-xs text-muted-foreground">{t('intl.milestones.hint')}</p>
+          </div>
+          <CsvExportButton
+            key={slug}
+            label={t('csv.export')}
+            ariaLabel={t('csv.exportMilestonesAria')}
+            errorText={t('csv.exportFailed')}
+            build={buildMilestonesCsv}
+            testId="intl-tax-calendar-export-csv"
+          />
+        </div>
+        <Card className="px-4 py-1">
+          <ol className="divide-y divide-border">
+            {milestones.map((m) => (
+              <li
+                key={m.id}
+                className="flex flex-wrap items-start gap-x-4 gap-y-1 py-3"
+                data-testid={`intl-tax-milestone-${m.id}`}
+              >
+                <time dateTime={m.date} className="w-28 shrink-0 text-sm font-medium tabular-nums text-foreground">
+                  {f.date(m.date)}
+                </time>
+                <div className="min-w-0 flex-1 basis-60 space-y-0.5">
+                  <p className="text-sm font-medium text-foreground">{t(`intl.milestones.items.${m.id}.title`)}</p>
+                  <p className="text-xs text-muted-foreground">{t(`intl.milestones.items.${m.id}.note`)}</p>
+                  {m.fiscalYearEnd && (
+                    <p className="text-xs text-subtle-foreground">
+                      {t('intl.milestones.fiscalYear', { date: f.date(m.fiscalYearEnd) })}
+                    </p>
+                  )}
+                </div>
+                <Badge variant={m.basis === 'typical' ? 'secondary' : 'outline'}>
+                  {t(`intl.milestones.basis.${m.basis}`)}
+                </Badge>
+              </li>
+            ))}
+          </ol>
+        </Card>
+      </section>
+
+      <section aria-labelledby="intl-tax-guidance-heading" className="accounting-panel-reveal space-y-3" data-testid="intl-tax-calendar-guidance">
         <h2 id="intl-tax-guidance-heading" className="text-sm font-semibold text-foreground">
           {t('intl.guidanceTitle')}
         </h2>
@@ -250,7 +332,7 @@ export function InternationalTaxCalendarView({
                 to="/$slug/ledger"
                 params={{ slug }}
                 search={{ report: 'trialBalance' }}
-                className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'min-h-11')}
+                className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring')}
               >
                 {t('intl.stepCloseAction')}
               </Link>
@@ -266,7 +348,7 @@ export function InternationalTaxCalendarView({
               <Link
                 to="/$slug/accounting/reports"
                 params={{ slug }}
-                className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'min-h-11')}
+                className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring')}
               >
                 {t('intl.stepIndirectAction')}
               </Link>
@@ -285,7 +367,7 @@ export function InternationalTaxCalendarView({
                 to="/$slug/ledger"
                 params={{ slug }}
                 search={{ report: 'statements' }}
-                className={cn(buttonVariants({ variant: 'default', size: 'sm' }), 'min-h-11')}
+                className={cn(buttonVariants({ variant: 'default', size: 'sm' }), 'min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring')}
               >
                 {t('intl.stepStatementsAction')}
               </Link>
@@ -302,7 +384,7 @@ export function InternationalTaxCalendarView({
                 to="/$slug/settings/accounting"
                 params={{ slug }}
                 hash="books-regime"
-                className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'min-h-11')}
+                className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring')}
               >
                 {t('intl.stepCorporateAction')}
               </Link>
@@ -325,6 +407,7 @@ export function TaxCalendarPage() {
   const entity = useChosenEntity();
   const org = useQuery(orpc.org.get.queryOptions());
   const isGlobalOrg = org.data?.slug === slug && isGlobalPack(org.data);
+  const bookCurrency = (org.data?.slug === slug && org.data.baseCurrency) || 'VND';
   const booksEffective = useQuery({
     ...orpc.booksRegime.effective.queryOptions({
       input: entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {},
@@ -469,6 +552,37 @@ export function TaxCalendarPage() {
     [hub, filter],
   );
 
+  const buildVnCsv = () => ({
+    filename: complianceCsvFilename(slug, 'tax-calendar', hub?.today ?? today),
+    csv: buildTaxCalendarCsv({
+      items: visibleItems,
+      bookCurrency,
+      labels: {
+        headers: {
+          dueDate: t('columns.dueDate'),
+          daysLeft: t('csv.headers.daysLeft'),
+          obligation: t('columns.obligation'),
+          period: t('columns.period'),
+          legalBasis: t('csv.headers.legalBasis'),
+          deadlineCheck: t('csv.headers.deadlineCheck'),
+          estimatedPayable: t('columns.estimatedPayable'),
+          currency: t('csv.headers.currency'),
+          readiness: t('columns.readiness'),
+          filingStatus: t('csv.headers.filingStatus'),
+          blockers: t('csv.headers.blockers'),
+          warnings: t('csv.headers.warnings'),
+          receiptNumber: t('csv.headers.receiptNumber'),
+          notes: t('csv.headers.notes'),
+        },
+        obligation: (item) => t(`obligations.${item.obligation}`),
+        period: (item) => formatTaxCalendarPeriod(item.period, locale),
+        readiness: (item) => t(`readiness.${item.readiness}`),
+        filingStatus: (item) => t(`filingStatus.${item.filingStatus}`),
+        unconfirmed: tt('unconfirmedShort'),
+      },
+    }),
+  });
+
   const brief = briefQuery.data;
   const briefAiUsed = brief?.ai === 'used' && !brief.fallback;
 
@@ -483,7 +597,10 @@ export function TaxCalendarPage() {
   if (org.isPending || org.data?.slug !== slug) {
     return (
       <PageCanvas>
-        <TableSkeleton columns={4} rows={6} rowClassName="min-h-11 py-2" />
+        <p className="sr-only" role="status" aria-live="polite" data-testid="tax-calendar-live-status" />
+        <div aria-busy="true" className="accounting-shimmer" data-testid="tax-calendar-org-skeleton">
+          <TableSkeleton columns={4} rows={6} rowClassName="min-h-11 py-2" />
+        </div>
       </PageCanvas>
     );
   }
@@ -503,7 +620,10 @@ export function TaxCalendarPage() {
     if (!entity.ready || booksEffective.isPending) {
       return (
         <PageCanvas>
-          <TableSkeleton columns={4} rows={6} rowClassName="min-h-11 py-2" />
+          <p className="sr-only" role="status" aria-live="polite" data-testid="tax-calendar-live-status" />
+          <div aria-busy="true" className="accounting-shimmer" data-testid="tax-calendar-org-skeleton">
+            <TableSkeleton columns={4} rows={6} rowClassName="min-h-11 py-2" />
+          </div>
         </PageCanvas>
       );
     }
@@ -535,7 +655,7 @@ export function TaxCalendarPage() {
             <Link
               to="/$slug/vat"
               params={{ slug }}
-              className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'min-h-11')}
+              className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring')}
               data-testid="tax-calendar-quick-vat"
             >
               {t('quickLinks.vat')}
@@ -543,7 +663,7 @@ export function TaxCalendarPage() {
             <Link
               to="/$slug/accounting/fct"
               params={{ slug }}
-              className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'min-h-11')}
+              className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring')}
               data-testid="tax-calendar-quick-fct"
             >
               {t('quickLinks.fct')}
@@ -552,7 +672,7 @@ export function TaxCalendarPage() {
               to="/$slug/accounting/month-end"
               params={{ slug }}
               hash="receipts"
-              className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'min-h-11')}
+              className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring')}
               data-testid="tax-calendar-quick-receipts"
             >
               {t('quickLinks.receipts')}
@@ -560,7 +680,7 @@ export function TaxCalendarPage() {
             <Link
               to="/$slug/accounting/risk-control"
               params={{ slug }}
-              className={cn(buttonVariants({ variant: 'ghost', size: 'sm' }), 'min-h-11')}
+              className={cn(buttonVariants({ variant: 'ghost', size: 'sm' }), 'min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring')}
               data-testid="tax-calendar-quick-risk"
             >
               {t('quickLinks.riskControl')}
@@ -582,7 +702,7 @@ export function TaxCalendarPage() {
                 size="sm"
                 variant={horizon === '90d' ? 'default' : 'outline'}
                 aria-pressed={horizon === '90d'}
-                className="min-h-11"
+                className="min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
                 onClick={() => setHorizon('90d')}
                 data-testid="tax-calendar-horizon-90d"
               >
@@ -593,7 +713,7 @@ export function TaxCalendarPage() {
                 size="sm"
                 variant={horizon === 'year' ? 'default' : 'outline'}
                 aria-pressed={horizon === 'year'}
-                className="min-h-11"
+                className="min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
                 onClick={() => setHorizon('year')}
                 data-testid="tax-calendar-horizon-year"
               >
@@ -611,7 +731,7 @@ export function TaxCalendarPage() {
                 id={yearSelectId}
                 value={String(year)}
                 onChange={(e) => setYear(Number(e.target.value))}
-                className="min-h-11"
+                className="min-h-11 pointer-coarse:min-h-11"
                 data-testid="tax-calendar-year-select"
               >
                 {yearOptions.map((y) => (
@@ -633,7 +753,7 @@ export function TaxCalendarPage() {
                 size="sm"
                 variant={fctCadence === 'per_occurrence' ? 'default' : 'outline'}
                 aria-pressed={fctCadence === 'per_occurrence'}
-                className="min-h-11"
+                className="min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
                 onClick={() => setFctCadence('per_occurrence')}
                 data-testid="tax-calendar-fct-per-occurrence"
               >
@@ -644,7 +764,7 @@ export function TaxCalendarPage() {
                 size="sm"
                 variant={fctCadence === 'monthly' ? 'default' : 'outline'}
                 aria-pressed={fctCadence === 'monthly'}
-                className="min-h-11"
+                className="min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
                 onClick={() => setFctCadence('monthly')}
                 data-testid="tax-calendar-fct-monthly"
               >
@@ -664,17 +784,17 @@ export function TaxCalendarPage() {
       </Card>
 
       {markNotice && (
-        <div ref={markNoticeRef} tabIndex={-1} className="accounting-panel-reveal mb-4 outline-none" role="status" aria-live="polite">
+        <div ref={markNoticeRef} tabIndex={-1} className="accounting-panel-reveal mb-4 outline-hidden focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring" role="status" aria-live="polite">
           <Notice>{markNotice}</Notice>
         </div>
       )}
       {markDoneMutation.isError && (
-        <div ref={markErrorRef} tabIndex={-1} className="accounting-panel-reveal mb-4 outline-none" role="alert">
+        <div ref={markErrorRef} tabIndex={-1} className="accounting-panel-reveal mb-4 outline-hidden focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring" role="alert">
           <ErrorText>{errorMessage(markDoneMutation.error)}</ErrorText>
         </div>
       )}
       {receiptDownloadErr && (
-        <div ref={receiptErrRef} tabIndex={-1} className="accounting-panel-reveal mb-4 outline-none" role="alert">
+        <div ref={receiptErrRef} tabIndex={-1} className="accounting-panel-reveal mb-4 outline-hidden focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring" role="alert">
           <ErrorText>{receiptDownloadErr}</ErrorText>
         </div>
       )}
@@ -688,19 +808,22 @@ export function TaxCalendarPage() {
       ) : hubQuery.isPending || !hub || !kpis ? (
         // The KPI strip, the filter row (it wraps on a phone) and the table, near the heights they load into. The brief is
         // not held: it is optional and loads after the hub.
-        <div data-testid="tax-calendar-skeleton">
-          <StatStrip columns={4} className="mb-6">
-            {[0, 1, 2, 3].map((i) => (
-              <CardSkeleton key={i} className="min-h-[110px]" />
-            ))}
-          </StatStrip>
-          <div className="mb-4 min-h-[172px] sm:min-h-[94px] lg:min-h-11" aria-hidden="true" />
-          <TableSkeleton columns={6} rows={6} rowClassName="min-h-15 py-2" />
-        </div>
+        <>
+          <p className="sr-only" role="status" aria-live="polite" data-testid="tax-calendar-live-status" />
+          <div className="accounting-shimmer" data-testid="tax-calendar-skeleton">
+            <StatStrip columns={4} className="mb-6">
+              {[0, 1, 2, 3].map((i) => (
+                <CardSkeleton key={i} className="min-h-[110px]" />
+              ))}
+            </StatStrip>
+            <div className="mb-4 min-h-[172px] sm:min-h-[94px] lg:min-h-11" aria-hidden="true" />
+            <TableSkeleton columns={6} rows={6} rowClassName="min-h-15 py-2" />
+          </div>
+        </>
       ) : (
         <>
           {/* Top 4 StatStrip KPIs */}
-          <StatStrip columns={4} className="mb-6" data-testid="tax-calendar-kpis">
+          <StatStrip columns={4} className="accounting-entry-reveal mb-6" data-testid="tax-calendar-kpis">
             <StatCard
               label={t('kpi.overdue')}
               value={
@@ -731,12 +854,12 @@ export function TaxCalendarPage() {
               label={t('kpi.estimatedPayable')}
               value={
                 <MoneyText className="text-base sm:text-xl lg:text-2xl">
-                  {f.money(kpis.estimatedPayableVnd, 'VND')}
+                  {f.money(kpis.estimatedPayableVnd, bookCurrency)}
                 </MoneyText>
               }
               hint={
                 hub.summary.fctOpenCount > 0
-                  ? t('kpi.estimatedPayableFctHint', { amount: f.money(hub.summary.estimatedFctOutflowVnd, 'VND') })
+                  ? t('kpi.estimatedPayableFctHint', { amount: f.money(hub.summary.estimatedFctOutflowVnd, bookCurrency) })
                   : t('kpi.estimatedPayableHint')
               }
               className="min-w-0"
@@ -804,9 +927,9 @@ export function TaxCalendarPage() {
                         <DomainDeepLink
                           target={target}
                           slug={slug}
-                          className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'min-h-11 shrink-0')}
+                          className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'min-h-11 pointer-coarse:min-h-11 shrink-0 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring')}
                           testId={`tax-calendar-brief-link-${idx}`}
-                          ariaLabel={t('brief.openActionAria', { obligation: obLabel, period: periodStr })}
+                          ariaLabel={`${t(`deepLinkLabel.${target.kind}`)}: ${obLabel} (${periodStr})`}
                         >
                           {t(`deepLinkLabel.${target.kind}`)}
                         </DomainDeepLink>
@@ -831,7 +954,7 @@ export function TaxCalendarPage() {
                   size="sm"
                   variant={filter === key ? 'default' : 'outline'}
                   aria-pressed={filter === key}
-                  className="min-h-11"
+                  className="min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
                   onClick={() => setFilter(key)}
                   data-testid={`tax-calendar-filter-${key}`}
                 >
@@ -839,9 +962,20 @@ export function TaxCalendarPage() {
                 </Button>
               ))}
             </div>
-            <p className="text-xs text-muted-foreground tabular-nums" role="status" aria-live="polite" data-testid="tax-calendar-row-count">
-              {t('table.showingCount', { shown: String(visibleItems.length), total: String(hub.items.length) })}
-            </p>
+            <div className="flex flex-wrap items-center gap-3">
+              <p className="text-xs text-muted-foreground tabular-nums" role="status" aria-live="polite" data-testid="tax-calendar-row-count">
+                {t('table.showingCount', { shown: String(visibleItems.length), total: String(hub.items.length) })}
+              </p>
+              <CsvExportButton
+                key={hub.legalEntityId}
+                label={t('csv.export')}
+                ariaLabel={t('csv.exportCalendarAria')}
+                errorText={t('csv.exportFailed')}
+                build={buildVnCsv}
+                disabled={visibleItems.length === 0}
+                testId="tax-calendar-export-csv"
+              />
+            </div>
           </div>
 
           {/* Readiness Table (stacked mobile cards on 360px-390px via DataTable stacked) */}
@@ -922,7 +1056,7 @@ export function TaxCalendarPage() {
 
                     <TableCell data-label={t('columns.estimatedPayable')} className="text-right tabular-nums">
                       {item.estimatedAmountVnd !== null ? (
-                        <MoneyText>{f.money(item.estimatedAmountVnd, 'VND')}</MoneyText>
+                        <MoneyText>{f.money(item.estimatedAmountVnd, bookCurrency)}</MoneyText>
                       ) : (
                         <span className="text-muted-foreground">-</span>
                       )}
@@ -972,13 +1106,10 @@ export function TaxCalendarPage() {
                             type="button"
                             variant="outline"
                             size="sm"
-                            className="min-h-11"
+                            className="min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
                             loading={downloadingReceiptId === item.receipt.id}
                             onClick={() => void handleDownloadReceipt(item.receipt!.id)}
-                            aria-label={t('actions.downloadReceiptAria', {
-                              obligation: obLabel,
-                              period: periodStr,
-                            })}
+                            aria-label={`${t('actions.downloadReceipt')}: ${obLabel} (${periodStr})`}
                             data-testid={`tax-calendar-download-receipt-${item.id}`}
                           >
                             <NavIcon name="portalList" className="mr-1.5 size-4" aria-hidden="true" />
@@ -991,7 +1122,7 @@ export function TaxCalendarPage() {
                             type="button"
                             variant="outline"
                             size="sm"
-                            className="min-h-11"
+                            className="min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
                             disabled={markDoneMutation.isPending}
                             loading={markingItemId === item.id && markDoneMutation.isPending}
                             onClick={() =>
@@ -1002,10 +1133,7 @@ export function TaxCalendarPage() {
                                 legalEntityId: hub.legalEntityId,
                               })
                             }
-                            aria-label={t('actions.markDoneAria', {
-                              obligation: obLabel,
-                              period: periodStr,
-                            })}
+                            aria-label={`${tt('markDone')}: ${obLabel} (${periodStr})`}
                             data-testid={`tax-calendar-mark-done-${item.id}`}
                           >
                             {tt('markDone')}
@@ -1015,12 +1143,9 @@ export function TaxCalendarPage() {
                         <DomainDeepLink
                           target={deepLink}
                           slug={slug}
-                          className={cn(buttonVariants({ variant: 'ghost', size: 'sm' }), 'min-h-11')}
+                          className={cn(buttonVariants({ variant: 'ghost', size: 'sm' }), 'min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring')}
                           testId={`tax-calendar-open-${item.id}`}
-                          ariaLabel={t('actions.openDetailAria', {
-                            obligation: obLabel,
-                            period: periodStr,
-                          })}
+                          ariaLabel={`${t(`deepLinkLabel.${deepLink.kind}`)}: ${obLabel} (${periodStr})`}
                         >
                           {t(`deepLinkLabel.${deepLink.kind}`)}
                         </DomainDeepLink>
@@ -1036,7 +1161,7 @@ export function TaxCalendarPage() {
           {/* Legal & Truncation Footer Notes */}
           <div className="mt-4 space-y-1.5 text-xs text-subtle-foreground">
             {hub.truncated && (
-              <p className="font-medium text-warning" role="status" data-testid="tax-calendar-truncated">
+              <p className="font-medium text-warning" role="status" aria-live="polite" data-testid="tax-calendar-truncated">
                 {t('table.truncated')}
               </p>
             )}

@@ -97,6 +97,30 @@ import { stockLotCommands, stockLotQueries } from './stock-lot.ts';
 import { paymentCollectionCommands, paymentCollectionQueries } from './payment-collection.ts';
 import { financeQuotePaymentMatches, matchQuoteBankCredits, type QuoteMatchBankLine, type QuoteMatchPaidIntent } from './quote-payment-match.ts';
 export { matchQuoteBankCredits, type QuoteMatchBankLine, type QuoteMatchPaidIntent };
+import {
+  financeMilestonePaymentMatches,
+  financeOrderPaymentMatches,
+  financeOrderVietQrInfo,
+  matchMilestoneBankCredits,
+  matchOrderBankCredits,
+  type OrderMatchBankLine,
+  type OrderMatchPaidIntent,
+} from './order-payment-match.ts';
+export { matchMilestoneBankCredits, matchOrderBankCredits, type OrderMatchBankLine, type OrderMatchPaidIntent };
+import {
+  extractBookingDepositTransferCodes,
+  financeBookingDepositMatches,
+  financeBookingDepositVietQrInfo,
+  matchBookingDepositCredits,
+  type BookingDepositMatchBankLine,
+  type BookingDepositMatchPaidIntent,
+} from './booking-deposit-match.ts';
+export {
+  extractBookingDepositTransferCodes,
+  matchBookingDepositCredits,
+  type BookingDepositMatchBankLine,
+  type BookingDepositMatchPaidIntent,
+};
 import { paymentReminderCommands, paymentReminderQueries } from './payment-reminders.ts';
 import { financeAgingQuery } from './aging.ts';
 import { financeCashForecastQuery } from './cash-forecast.ts';
@@ -917,6 +941,11 @@ export const financeQueries: FinanceQueryList = [
   ...stockLotQueries,
   ...paymentCollectionQueries,
   financeQuotePaymentMatches,
+  financeOrderPaymentMatches,
+  financeMilestonePaymentMatches,
+  financeOrderVietQrInfo,
+  financeBookingDepositMatches,
+  financeBookingDepositVietQrInfo,
   ...paymentReminderQueries,
   ...einvoiceQueries,
   ...einvoiceCorrectionQueries,

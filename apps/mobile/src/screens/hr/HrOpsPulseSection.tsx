@@ -66,6 +66,7 @@ import { hrSelfOnboardingScopeKey } from './self-onboarding-model.ts';
 import {
   loadHrOpsActionFeed,
   loadHrOpsExecutiveDashboard,
+  loadHrTodayJobPayWatches,
   requestHrOpsExecutiveDigest,
 } from './ops-pulse-actions.ts';
 import { formatShiftBranchBadge } from './shifts-model.ts';
@@ -97,10 +98,13 @@ import {
   hrOpsActionFeedScopeKey,
   hrOpsExecutiveQueryKey,
   hrOpsExecutiveScopeKey,
+  hrOpsTodayWatchesQueryKey,
+  hrOpsTodayWatchesScopeKey,
+  mergeActionFeedWithJobPayWatches,
   opsPulseFailureMessageKey,
   resolveActionFeedNavigation,
+  type HrActionFeedDisplayItem,
   type HrActionFeedFilterBucket,
-  type HrActionFeedItem,
   type HrActionFeedResult,
   type HrExecutiveDashboardResult,
   type HrExecutiveDepartmentSummary,
@@ -122,6 +126,8 @@ export interface HrOpsPulseSectionProps {
   headerContent?: ReactNode;
   onNavigateHrTab?: (tab: 'team') => void;
   onFocusSelfOnboarding?: (options: { filter: 'payroll_blocking' | 'pending_review' }) => void;
+  onFocusJobPayChange?: (options: { filter: 'pending_approval' | 'scheduled' }) => void;
+  onOpenGuidedPayroll?: (options: { step: 1 | 2 | 3; runId: string | null }) => void;
   onRefresh?: () => void;
   onScopeRevoked?: (reason: 'module-disabled' | 'auth') => void;
   localAuth?: LocalAuthPort;
@@ -132,12 +138,14 @@ function RowSeparator() {
 }
 
 interface ActionFeedCardProps {
-  item: HrActionFeedItem;
+  item: HrActionFeedDisplayItem;
   locale: Locale;
   canOpenTeam: boolean;
   onNavigateHrTab?: (tab: 'team') => void;
   onFocusKioskOffline?: (options: { filterHighSkew: boolean }) => void;
   onFocusSelfOnboarding?: (options: { filter: 'payroll_blocking' | 'pending_review' }) => void;
+  onFocusJobPayChange?: (options: { filter: 'pending_approval' | 'scheduled' }) => void;
+  onOpenGuidedPayroll?: (options: { step: 1 | 2 | 3; runId: string | null }) => void;
 }
 
 const ActionFeedCard = memo(function ActionFeedCard(props: ActionFeedCardProps) {
@@ -148,6 +156,8 @@ const ActionFeedCard = memo(function ActionFeedCard(props: ActionFeedCardProps) 
     onNavigateHrTab,
     onFocusKioskOffline,
     onFocusSelfOnboarding,
+    onFocusJobPayChange,
+    onOpenGuidedPayroll,
   } = props;
   const palette = usePalette();
   const daysHint = formatActionFeedDaysHint(item.daysRemaining, t);
@@ -213,6 +223,22 @@ const ActionFeedCard = memo(function ActionFeedCard(props: ActionFeedCardProps) 
         <SecondaryButton
           label={t(navTarget.buttonLabelKey)}
           onPress={() => onFocusSelfOnboarding({ filter: navTarget.onboardingFilter })}
+        />
+      ) : navTarget.kind === 'in-app-section' &&
+        navTarget.section === 'job-pay-change' &&
+        onFocusJobPayChange ? (
+        <SecondaryButton
+          label={t(navTarget.buttonLabelKey)}
+          onPress={() => onFocusJobPayChange({ filter: navTarget.changeFilter })}
+        />
+      ) : navTarget.kind === 'in-app-section' &&
+        navTarget.section === 'payroll-close' &&
+        onOpenGuidedPayroll ? (
+        <SecondaryButton
+          label={t(navTarget.buttonLabelKey)}
+          onPress={() =>
+            onOpenGuidedPayroll({ step: navTarget.guidedStep, runId: navTarget.runId })
+          }
         />
       ) : (
         <Text style={[styles.meta, { color: palette.muted }]}>
@@ -301,6 +327,8 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
     headerContent,
     onNavigateHrTab,
     onFocusSelfOnboarding,
+    onFocusJobPayChange,
+    onOpenGuidedPayroll,
     onRefresh,
     onScopeRevoked,
     localAuth = deviceLocalAuth,
@@ -344,7 +372,7 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
   } | null>(null);
 
   const mountedRef = useRef(true);
-  const listRef = useRef<FlatList<HrActionFeedItem> | null>(null);
+  const listRef = useRef<FlatList<HrActionFeedDisplayItem> | null>(null);
   const digestReqRef = useRef(0);
   const revokedNotifiedRef = useRef<string | null>(null);
   const isActiveRef = useRef(isActive);
@@ -512,10 +540,12 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
     setDigestNeedsMfa(false);
     branchCostGate.lock('session-inactive');
     void qc.cancelQueries({ queryKey: hrOpsActionFeedScopeKey(serverUrl, orgSlug) });
+    void qc.cancelQueries({ queryKey: hrOpsTodayWatchesScopeKey(serverUrl, orgSlug) });
     void qc.cancelQueries({ queryKey: hrOpsExecutiveScopeKey(serverUrl, orgSlug) });
     void qc.cancelQueries({ queryKey: hrOpsBranchSummaryScopeKey(serverUrl, orgSlug) });
     void qc.cancelQueries({ queryKey: hrOpsBranchGapsScopeKey(serverUrl, orgSlug) });
     qc.removeQueries({ queryKey: hrOpsActionFeedScopeKey(serverUrl, orgSlug) });
+    qc.removeQueries({ queryKey: hrOpsTodayWatchesScopeKey(serverUrl, orgSlug) });
     qc.removeQueries({ queryKey: hrOpsExecutiveScopeKey(serverUrl, orgSlug) });
     qc.removeQueries({ queryKey: hrOpsBranchSummaryScopeKey(serverUrl, orgSlug) });
     qc.removeQueries({ queryKey: hrOpsBranchGapsScopeKey(serverUrl, orgSlug) });
@@ -575,6 +605,32 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
       return outcome.value;
     },
     enabled: !isReadOnly && isActive && canAccessOps && !opsForbidden,
+    retry: false,
+    staleTime: 30_000,
+  });
+
+  const todayJobPayWatchesQuery = useQuery<HrActionFeedDisplayItem[]>({
+    queryKey: hrOpsTodayWatchesQueryKey(serverUrl, orgSlug, userId),
+    queryFn: async ({ signal }) => {
+      const outcome = await loadHrTodayJobPayWatches({
+        client,
+        isOffline: isReadOnly,
+        onKernelError: (err) => void session.reportKernelError(err),
+      });
+      if (signal.aborted || !isTenantScopeCurrent()) {
+        throw new Error('stale-session');
+      }
+      if (!outcome.ok) {
+        return [];
+      }
+      return outcome.value;
+    },
+    enabled:
+      !isReadOnly &&
+      isActive &&
+      canAccessOps &&
+      !opsForbidden &&
+      Boolean(onFocusJobPayChange),
     retry: false,
     staleTime: 30_000,
   });
@@ -803,10 +859,16 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
       execErrorReason === 'kernel-step-up' ||
       branchCostErrorReason === 'kernel-step-up');
 
+  const mergedActionFeed = useMemo(() => {
+    if (!feedData) return null;
+    const watches = isAccessDenied ? [] : (todayJobPayWatchesQuery.data ?? []);
+    return mergeActionFeedWithJobPayWatches(feedData.items, feedData.bucketCounts, watches);
+  }, [feedData, isAccessDenied, todayJobPayWatchesQuery.data]);
+
   const filteredFeedItems = useMemo(() => {
-    if (!feedData) return [];
-    return filterActionFeedItems(feedData.items, bucketFilter);
-  }, [feedData, bucketFilter]);
+    if (!mergedActionFeed) return [];
+    return filterActionFeedItems(mergedActionFeed.items, bucketFilter);
+  }, [mergedActionFeed, bucketFilter]);
 
   const visibleDigest =
     !isAccessDenied &&
@@ -825,6 +887,9 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
     setKioskOfflineRefreshSignal((prev) => prev + 1);
     onRefresh?.();
     void actionFeedQuery.refetch();
+    if (onFocusJobPayChange) {
+      void todayJobPayWatchesQuery.refetch();
+    }
     void executiveQuery.refetch();
     void opsBranchSummaryQuery.refetch();
     void opsBranchGapsQuery.refetch();
@@ -836,7 +901,9 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
     isReadOnly,
     canAccessOps,
     opsForbidden,
+    onFocusJobPayChange,
     actionFeedQuery.refetch,
+    todayJobPayWatchesQuery.refetch,
     executiveQuery.refetch,
     opsBranchSummaryQuery.refetch,
     opsBranchGapsQuery.refetch,
@@ -1010,12 +1077,20 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
     [onFocusSelfOnboarding],
   );
 
+  const handleFocusJobPayChange = useCallback(
+    (options: { filter: 'pending_approval' | 'scheduled' }) => {
+      onFocusJobPayChange?.(options);
+      listRef.current?.scrollToOffset({ offset: 0, animated: true });
+    },
+    [onFocusJobPayChange],
+  );
+
   const handleKioskOfflineDecided = useCallback(() => {
     void actionFeedQuery.refetch();
   }, [actionFeedQuery.refetch]);
 
   const renderFeedItem = useCallback(
-    ({ item }: { item: HrActionFeedItem }) => (
+    ({ item }: { item: HrActionFeedDisplayItem }) => (
       <ActionFeedCard
         item={item}
         locale={locale}
@@ -1023,6 +1098,8 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
         onNavigateHrTab={onNavigateHrTab}
         onFocusKioskOffline={handleFocusKioskOffline}
         onFocusSelfOnboarding={onFocusSelfOnboarding ? handleFocusSelfOnboarding : undefined}
+        onFocusJobPayChange={onFocusJobPayChange ? handleFocusJobPayChange : undefined}
+        onOpenGuidedPayroll={onOpenGuidedPayroll}
       />
     ),
     [
@@ -1032,10 +1109,13 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
       handleFocusKioskOffline,
       onFocusSelfOnboarding,
       handleFocusSelfOnboarding,
+      onFocusJobPayChange,
+      handleFocusJobPayChange,
+      onOpenGuidedPayroll,
     ],
   );
 
-  const feedKeyExtractor = useCallback((item: HrActionFeedItem) => item.id, []);
+  const feedKeyExtractor = useCallback((item: HrActionFeedDisplayItem) => item.id, []);
 
   if (!canAccessOps) {
     return (
@@ -1171,7 +1251,12 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
                     key={bucket}
                     accessibilityRole="tab"
                     label={t(actionFeedBucketFilterMessageKey(bucket), {
-                      count: String(countForActionFeedBucket(feedData.bucketCounts, bucket)),
+                      count: String(
+                        countForActionFeedBucket(
+                          mergedActionFeed?.bucketCounts ?? feedData.bucketCounts,
+                          bucket,
+                        ),
+                      ),
                     })}
                     selected={bucketFilter === bucket}
                     onPress={() => setBucketFilter(bucket)}
@@ -1201,7 +1286,9 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
         {bucketFilter !== 'total' ? (
           <SecondaryButton
             label={t('hr.ops.feed.buckets.total', {
-              count: String(feedData.bucketCounts.total),
+              count: String(
+                (mergedActionFeed?.bucketCounts ?? feedData.bucketCounts).total,
+              ),
             })}
             onPress={() => setBucketFilter('total')}
           />

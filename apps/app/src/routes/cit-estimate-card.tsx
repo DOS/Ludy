@@ -24,6 +24,7 @@ import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { Skeleton } from '@ludy/ui/components/skeleton';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { citQuarterParts, citQuarters } from '../lib/cit-estimate.ts';
@@ -50,7 +51,7 @@ export function CitEstimateTable({ data, note }: { data: FinanceCitEstimate; not
   return (
     <>
       <p className="mb-2 flex flex-wrap items-center gap-2 text-xs text-subtle-foreground">
-        <span className="rounded border px-1.5 py-0.5 font-semibold text-foreground" data-testid="cit-badge">
+        <span className="accounting-status-badge rounded border px-1.5 py-0.5 font-semibold text-foreground" data-testid="cit-badge">
           {t('badge')}
         </span>
         <span>{t('period', { from: f.date(data.from), to: f.date(data.to) })}</span>
@@ -66,7 +67,7 @@ export function CitEstimateTable({ data, note }: { data: FinanceCitEstimate; not
         </p>
       )}
       {note !== null && (
-        <div className="mb-4 rounded-md border bg-muted/40 p-3" data-testid="cit-note">
+        <div className="accounting-panel-reveal mb-4 rounded-md border bg-muted/40 p-3" data-testid="cit-note">
           <p className="text-xs font-medium text-muted-foreground">{t('note.by')}</p>
           <p className="mt-1 text-sm">{note}</p>
           <p className="mt-2 text-xs text-subtle-foreground">{t('note.caution')}</p>
@@ -137,7 +138,7 @@ export function CitProposeForm({ year, amount, pending, error, onSubmit }: { yea
   const f = useFormat();
   return (
     <form
-      className="mt-4 space-y-2 border-t pt-4"
+      className="accounting-panel-reveal mt-4 space-y-2 border-t pt-4"
       aria-label={t('title', { year })}
       data-testid="cit-propose"
       onSubmit={(event) => {
@@ -153,7 +154,7 @@ export function CitProposeForm({ year, amount, pending, error, onSubmit }: { yea
       </div>
       <p className="text-xs text-subtle-foreground">{t('intro', { year, amount: f.money(amount, 'VND') })}</p>
       {error !== null && <ErrorText>{error}</ErrorText>}
-      <Button loading={pending} type="submit" disabled={pending}>
+      <Button loading={pending} type="submit" className="min-h-11 md:min-h-8 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring" disabled={pending}>
         {t('submit')}
       </Button>
     </form>
@@ -278,20 +279,20 @@ export function CitYearInputForm({
           <Label htmlFor={`${id}-founded`} className="leading-snug">
             {t('foundedOn', { year: y })}
           </Label>
-          <DateInput id={`${id}-founded`} className="w-44" inputClassName="min-h-11 md:min-h-8" min={`${year}-01-01`} max={maxDate} value={foundedOn} aria-invalid={!dateValid} aria-describedby={dateValid ? undefined : `${id}-date-error`} onChange={onFoundedOn} />
+          <DateInput id={`${id}-founded`} className="w-44" inputClassName="min-h-11 md:min-h-8 pointer-coarse:min-h-11" min={`${year}-01-01`} max={maxDate} value={foundedOn} aria-invalid={!dateValid} aria-describedby={dateValid ? undefined : `${id}-date-error`} onChange={onFoundedOn} />
         </div>
         <div className="space-y-1">
           <Label htmlFor={`${id}-amount`} className="leading-snug">
             {t(first ? 'expected' : 'filed', { year: y })}
           </Label>
-          <Input id={`${id}-amount`} className="min-h-11 w-52 md:min-h-8" inputMode="numeric" autoComplete="off" value={amount} aria-invalid={!amountValid} aria-describedby={amountValid ? `${id}-hint` : `${id}-hint ${id}-amount-error`} onChange={(e) => onAmount(e.target.value)} />
+          <Input id={`${id}-amount`} className="min-h-11 w-52 md:min-h-8 pointer-coarse:min-h-11" inputMode="numeric" autoComplete="off" value={amount} aria-invalid={!amountValid} aria-describedby={amountValid ? `${id}-hint` : `${id}-hint ${id}-amount-error`} onChange={(e) => onAmount(e.target.value)} />
         </div>
       </div>
       <p id={`${id}-hint`} className="text-xs text-subtle-foreground">
         {t(first ? 'expectedHint' : 'filedHint', { year: y })}
       </p>
       {first && (
-        <div className="flex min-h-11 items-start gap-2 text-sm md:min-h-8">
+        <div className="flex min-h-11 items-start gap-2 text-sm md:min-h-8 pointer-coarse:min-h-11">
           <Checkbox id={`${id}-related`} checked={related} onCheckedChange={(value) => onRelated(value === true)} />
           <Label htmlFor={`${id}-related`} className="text-sm leading-snug">
             {t('related')}
@@ -312,7 +313,7 @@ export function CitYearInputForm({
               </Label>
               <Input
                 id={`${id}-charter-capital`}
-                className="min-h-11 w-full sm:w-64 md:min-h-8"
+                className="min-h-11 w-full sm:w-64 md:min-h-8 pointer-coarse:min-h-11"
                 inputMode="numeric"
                 autoComplete="off"
                 value={registeredCharterCapital}
@@ -324,7 +325,7 @@ export function CitYearInputForm({
             </div>
 
             <div className="space-y-1">
-              <div className="flex min-h-11 items-start gap-2 text-sm md:min-h-8">
+              <div className="flex min-h-11 items-start gap-2 text-sm md:min-h-8 pointer-coarse:min-h-11">
                 <Checkbox
                   id={`${id}-related-party-tx`}
                   checked={hasRelatedPartyTransactions}
@@ -351,7 +352,7 @@ export function CitYearInputForm({
                     </Label>
                     <Input
                       id={`${id}-cf-year-${idx}`}
-                      className="min-h-11 w-28 md:min-h-8"
+                      className="min-h-11 w-28 md:min-h-8 pointer-coarse:min-h-11"
                       inputMode="numeric"
                       autoComplete="off"
                       value={row.originYear}
@@ -367,7 +368,7 @@ export function CitYearInputForm({
                     </Label>
                     <Input
                       id={`${id}-cf-amt-${idx}`}
-                      className="min-h-11 w-44 md:min-h-8"
+                      className="min-h-11 w-44 md:min-h-8 pointer-coarse:min-h-11"
                       inputMode="numeric"
                       autoComplete="off"
                       value={row.remainingAmount}
@@ -381,7 +382,7 @@ export function CitYearInputForm({
                     type="button"
                     variant="ghost"
                     size="sm"
-                    className="min-h-11 md:min-h-8"
+                    className="min-h-11 min-w-11 md:min-h-8 md:min-w-8 pointer-coarse:min-h-11 pointer-coarse:min-w-11 focus-visible:ring-2 focus-visible:ring-ring"
                     aria-label={t('carryforwardRemove', { year: row.originYear || String(idx + 1) })}
                     onClick={() => onCarryforwardRows?.(carryforwardRows.filter((_, i) => i !== idx))}
                   >
@@ -394,7 +395,7 @@ export function CitYearInputForm({
                   type="button"
                   variant="outline"
                   size="sm"
-                  className="min-h-11 md:min-h-8"
+                  className="min-h-11 md:min-h-8 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring"
                   onClick={() => onCarryforwardRows?.([...carryforwardRows, { originYear: String(year - 1), remainingAmount: '' }])}
                   data-testid="cit-carryforward-add-btn"
                 >
@@ -410,11 +411,11 @@ export function CitYearInputForm({
       {!carryforwardValid && <ErrorText id={`${id}-carryforward-error`}>{t('carryforwardInvalid', { year: y })}</ErrorText>}
       {error !== null && <ErrorText>{error}</ErrorText>}
       {saved && error === null && (
-        <p className="text-xs text-success" role="status" data-testid={`${id}-saved`}>
+        <p className="accounting-panel-reveal text-xs text-success" role="status" aria-live="polite" data-testid={`${id}-saved`}>
           {t('saved')}
         </p>
       )}
-      <Button loading={pending} type="submit" size="sm" disabled={pending || !formValid}>
+      <Button loading={pending} type="submit" size="sm" className="min-h-11 md:min-h-8 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring" disabled={pending || !formValid}>
         {t('save')}
       </Button>
     </form>
@@ -584,7 +585,7 @@ export function CitTrueUpForm({
   const t = useTranslations('financeOverview.cit.trueUp');
   return (
     <form
-      className="mt-4 space-y-2 border-t pt-4"
+      className="accounting-panel-reveal mt-4 space-y-2 border-t pt-4"
       aria-label={t('title')}
       data-testid="cit-true-up"
       onSubmit={(event) => {
@@ -602,7 +603,7 @@ export function CitTrueUpForm({
       <div className="flex flex-wrap items-end gap-3">
         <div className="space-y-1">
           <Label htmlFor="cit-true-up-year">{t('year')}</Label>
-          <NativeSelect id="cit-true-up-year" className="min-h-11 w-32 md:min-h-8" value={year} onChange={(e) => onYear(e.target.value)}>
+          <NativeSelect id="cit-true-up-year" className="min-h-11 w-32 md:min-h-8 pointer-coarse:[&_select]:min-h-11" value={year} onChange={(e) => onYear(e.target.value)}>
             {years.map((value) => (
               <NativeSelectOption key={value} value={String(value)}>
                 {value}
@@ -612,12 +613,12 @@ export function CitTrueUpForm({
         </div>
         <div className="space-y-1">
           <Label htmlFor="cit-true-up-amount">{t('amount')}</Label>
-          <Input id="cit-true-up-amount" className="min-h-11 w-48 md:min-h-8" inputMode="numeric" autoComplete="off" value={amount} aria-invalid={amount !== '' && !valid} aria-describedby={amount !== '' && !valid ? 'cit-true-up-invalid' : undefined} onChange={(e) => onAmount(e.target.value)} />
+          <Input id="cit-true-up-amount" className="min-h-11 w-48 md:min-h-8 pointer-coarse:min-h-11" inputMode="numeric" autoComplete="off" value={amount} aria-invalid={amount !== '' && !valid} aria-describedby={amount !== '' && !valid ? 'cit-true-up-invalid' : undefined} onChange={(e) => onAmount(e.target.value)} />
         </div>
       </div>
       {amount !== '' && !valid && <ErrorText id="cit-true-up-invalid">{t('invalid')}</ErrorText>}
       {error !== null && <ErrorText>{error}</ErrorText>}
-      <Button loading={pending} type="submit" disabled={pending || !valid}>
+      <Button loading={pending} type="submit" className="min-h-11 md:min-h-8 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring" disabled={pending || !valid}>
         {t('submit')}
       </Button>
     </form>
@@ -642,10 +643,10 @@ function CitTrueUpPanel({ slug, legalEntityId, years }: { slug: string; legalEnt
   const request = useMutation(orpc.inbox.request.mutationOptions({ onSettled: () => void queryClient.invalidateQueries() }));
   if (request.data) {
     return (
-      <Alert className="mt-4">
+      <Alert className="accounting-panel-reveal mt-4" role="status" aria-live="polite">
         <AlertDescription>
           {t('created', { year })}{' '}
-          <Link to="/$slug/inbox/$id" params={{ slug, id: request.data.proposalId }} className="text-link underline">
+          <Link to="/$slug/inbox/$id" params={{ slug, id: request.data.proposalId }} className="inline-flex min-h-11 items-center rounded-sm text-link underline focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring md:min-h-0 pointer-coarse:min-h-11">
             {t('view')}
           </Link>
         </AlertDescription>
@@ -678,10 +679,10 @@ function CitProposePanel({ slug, year, legalEntityId, amount }: { slug: string; 
   const request = useMutation(orpc.inbox.request.mutationOptions({ onSettled: () => void queryClient.invalidateQueries() }));
   if (request.data) {
     return (
-      <Alert className="mt-4">
+      <Alert className="accounting-panel-reveal mt-4" role="status" aria-live="polite">
         <AlertDescription>
           {t('created', { year })}{' '}
-          <Link to="/$slug/inbox/$id" params={{ slug, id: request.data.proposalId }} className="text-link underline">
+          <Link to="/$slug/inbox/$id" params={{ slug, id: request.data.proposalId }} className="inline-flex min-h-11 items-center rounded-sm text-link underline focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring md:min-h-0 pointer-coarse:min-h-11">
             {t('view')}
           </Link>
         </AlertDescription>
@@ -737,7 +738,7 @@ export function CitEstimateCard({ slug, legalEntityId, ready }: { slug: string; 
         </div>
         <label className="flex items-center gap-2 text-xs text-subtle-foreground">
           <span className="whitespace-nowrap">{t('quarter.label')}</span>
-          <NativeSelect className="min-h-11 w-44 md:min-h-8" value={quarter} onChange={(e) => setQuarter(e.target.value)}>
+          <NativeSelect className="min-h-11 w-44 md:min-h-8 pointer-coarse:[&_select]:min-h-11" value={quarter} onChange={(e) => setQuarter(e.target.value)}>
             {quarters.map((value) => (
               <NativeSelectOption key={value} value={value}>
                 {t('quarterName', citQuarterParts(value))}
@@ -747,14 +748,23 @@ export function CitEstimateCard({ slug, legalEntityId, ready }: { slug: string; 
         </label>
       </div>
       <Card className="mt-3 p-4">
+        <p className="sr-only" role="status" aria-live="polite" data-testid="cit-estimate-live-status">
+          {read.isError ? '' : data ? `${t('quarterName', citQuarterParts(data.quarter))}, ${t('title')}` : t('loading')}
+        </p>
         {read.isError ? (
           <LoadError error={read.error} refetch={read.refetch} isFetching={read.isFetching} />
         ) : !data ? (
-          <p className="text-sm text-muted-foreground" aria-busy="true">
-            {t('loading')}
-          </p>
+          <div aria-busy="true" className="accounting-shimmer space-y-3" data-testid="cit-estimate-skeleton">
+            <Skeleton className="h-4 w-56 max-w-full" />
+            {[0, 1, 2, 3, 4, 5].map((i) => (
+              <div key={i} className="flex items-center justify-between gap-4 border-b py-2.5">
+                <Skeleton className="h-4 w-48 max-w-[65%]" />
+                <Skeleton className="h-4 w-24" />
+              </div>
+            ))}
+          </div>
         ) : (
-          <>
+          <div className="accounting-entry-reveal">
             <CitEstimateTable data={data} note={note} />
             <DisclosureCard title={t('inputs.title')} className="mt-4" data-testid="cit-inputs">
               <div className="flex items-center gap-1.5">
@@ -773,7 +783,7 @@ export function CitEstimateCard({ slug, legalEntityId, ready }: { slug: string; 
             {data.calendarYear && data.quarterEnded && quarter.endsWith('-Q4') && !data.empty && !/^0+(\.0+)?$/.test(data.toBook) && (
               <CitProposePanel key={`${quarter}:${legalEntityId ?? ''}`} slug={slug} year={String(data.year)} legalEntityId={legalEntityId} amount={data.toBook} />
             )}
-          </>
+          </div>
         )}
       </Card>
     </section>

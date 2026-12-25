@@ -33,6 +33,7 @@ const TOOLS: Record<string, string> = {
   ludy_booking_move: 'crm.booking.move_approved',
   ludy_booking_cancel: 'crm.booking.cancel_approved',
   ludy_booking_rebook_invite: 'crm.booking.rebook_invite_approved',
+  ludy_booking_send_deposit_reminder: 'crm.booking.send_deposit_reminder_approved',
   ludy_booking_zns_remind: 'crm.booking.zns_remind_approved',
   ludy_order_zns_notify: 'crm.order.zns_notify_approved',
   ludy_whatsapp_template_send: 'crm.whatsapp.template_send_approved',
@@ -40,6 +41,10 @@ const TOOLS: Record<string, string> = {
   ludy_sales_order_create_direct: 'crm.sales_order.create_direct_approved',
   ludy_sales_order_deliver: 'crm.sales_order.deliver_approved',
   ludy_sales_order_cancel: 'crm.sales_order.cancel_approved',
+  ludy_sales_order_confirm: 'crm.sales_order.confirm_approved',
+  ludy_order_send_payment_link: 'crm.sales_order.send_payment_link_approved',
+  ludy_crm_service_pack_send_renewal: 'crm.service_pack.send_renewal_approved',
+  ludy_crm_group_session_send_waitlist_offer: 'crm.group_session.send_waitlist_offer_approved',
   ludy_crm_custom_field_fill_propose: 'crm.custom_field.fill_approved',
   ludy_post_submit: 'social.post.submit_approved',
   ludy_variant_schedule: 'social.variant.schedule_approved',
@@ -62,9 +67,9 @@ const ADS_TOOLS = Object.entries(TOOLS).filter(([, c]) => c.startsWith('ads.')).
 const names = (actor: UserActor) => listed(actor).map((t) => t.name).filter((n) => n in TOOLS);
 
 describe('the Engage proposal tools (#3863)', () => {
-  it('has one tool for each of the 37 twins of ENGAGE_PROPOSALS, and none for another command (the four ads commands that start or raise spend are not offered, by decision)', () => {
+  it('has one tool for each of the 42 twins of ENGAGE_PROPOSALS, and none for another command (the four ads commands that start or raise spend are not offered, by decision)', () => {
     expect(Object.values(TOOLS).sort()).toEqual(ENGAGE_PROPOSALS.map((p) => p.command).sort());
-    expect(Object.values(TOOLS)).toHaveLength(37);
+    expect(Object.values(TOOLS)).toHaveLength(42);
     for (const raised of ['ads.campaign.launch', 'ads.object.resume', 'ads.budget.raise', 'ads.schedule.extend']) expect(Object.values(TOOLS).join(' ')).not.toContain(raised);
   });
 
@@ -79,7 +84,7 @@ describe('the Engage proposal tools (#3863)', () => {
 
   it('makes each a write descriptor under its twin\'s scope, with a strict argument schema, a module where the app can be switched off, and a description that says it only asks', () => {
     const all = listed(grant(['ludy.read', 'ludy.engage.write', 'ludy.ads.draft'])).filter((t) => t.name in TOOLS);
-    expect(all.length).toBe(37);
+    expect(all.length).toBe(42);
     for (const tool of all) {
       const twin = ENGAGE_PROPOSALS.find((p) => p.command === TOOLS[tool.name]);
       expect(tool.writeScope, tool.name).toBe(twin?.scope);
@@ -96,11 +101,15 @@ describe('the Engage proposal tools (#3863)', () => {
     expect(module('ludy_booking_create')).toBe('crm');
     expect(module('ludy_booking_move')).toBe('crm');
     expect(module('ludy_booking_rebook_invite')).toBe('crm');
+    expect(module('ludy_booking_send_deposit_reminder')).toBe('crm');
+    expect(module('ludy_crm_service_pack_send_renewal')).toBe('crm');
+    expect(module('ludy_crm_group_session_send_waitlist_offer')).toBe('crm');
     expect(module('ludy_quote_send')).toBe('crm');
     expect(module('ludy_quote_accept')).toBe('crm');
     expect(module('ludy_sales_order_create_direct')).toBe('crm');
     expect(module('ludy_sales_order_deliver')).toBe('crm');
     expect(module('ludy_sales_order_cancel')).toBe('crm');
+    expect(module('ludy_sales_order_confirm')).toBe('crm');
     expect(module('ludy_crm_custom_field_fill_propose')).toBe('crm');
     expect(module('ludy_order_zns_notify')).toBe('crm');
     expect(module('ludy_whatsapp_template_send')).toBe('crm');
@@ -382,6 +391,7 @@ describe('the Chat Commerce direct sales order proposal tool (#12121)', () => {
     buyerName: 'Chị Lan',
     buyerPhone: '0912345678',
     buyerAddress: '12 Lê Lợi, Q1',
+    currency: 'VND' as const,
     lines: [{ kind: 'item' as const, description: 'Áo thun trắng size M', unit: 'cái', quantity: '2', unitPrice: '250000', vatRate: '10%' }],
   };
   const tool = () => listed(grant(['ludy.read', 'ludy.engage.write'])).find((t) => t.name === 'ludy_sales_order_create_direct');
@@ -406,6 +416,111 @@ describe('the Chat Commerce direct sales order proposal tool (#12121)', () => {
   it('is offered only to company grants with ludy.engage.write', () => {
     for (const actor of [grant(['ludy.read']), grant(['ludy.read', 'ludy.engage.write'], 'member'), grant(['ludy.read', 'ludy.ads.draft'])]) {
       expect(listed(actor).some((t) => t.name === 'ludy_sales_order_create_direct')).toBe(false);
+    }
+  });
+});
+
+describe('the Sales Order payment link proposal tool (#12303)', () => {
+  const orderId = '00000000-0000-4000-8000-000000000031';
+  const convId = '00000000-0000-4000-8000-000000000032';
+  const validArgs = {
+    orderId,
+    conversationId: convId,
+    message: 'Dạ em gửi anh/chị đường dẫn xem đơn hàng và thanh toán VietQR ạ.',
+  };
+  const tool = () => listed(grant(['ludy.read', 'ludy.engage.write'])).find((t) => t.name === 'ludy_order_send_payment_link');
+
+  it('requires orderId, conversationId, and message; refuses unknown keys and hands crm.sales_order.send_payment_link_approved the payload', async () => {
+    expect(tool()).toBeDefined();
+    expect(tool()?.module).toBe('crm');
+    expect(tool()?.argsSchema.safeParse(validArgs).success).toBe(true);
+    for (const bad of [
+      { ...validArgs, orderId: 'not-a-uuid' },
+      { ...validArgs, conversationId: undefined },
+      { ...validArgs, message: '' },
+      { ...validArgs, token: 'smuggled' },
+    ]) {
+      expect(tool()?.argsSchema.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
+    }
+    calls.length = 0;
+    expect(await tool()?.read(validArgs)).toEqual({ proposalId: '00000000-0000-4000-8000-0000000000aa', status: 'pending' });
+    expect(calls).toEqual([{ name: 'crm.sales_order.send_payment_link_approved', input: { payload: validArgs } }]);
+  });
+
+  it('is offered only to company grants with ludy.engage.write', () => {
+    for (const actor of [grant(['ludy.read']), grant(['ludy.read', 'ludy.engage.write'], 'member'), grant(['ludy.read', 'ludy.ads.draft'])]) {
+      expect(listed(actor).some((t) => t.name === 'ludy_order_send_payment_link')).toBe(false);
+    }
+  });
+});
+
+describe('the Service Pack renewal reminder proposal tool (#12506)', () => {
+  const packId = '00000000-0000-4000-8000-000000000041';
+  const validArgs = {
+    packId,
+    subject: 'Nhắc gia hạn gói 10 buổi Pilates',
+    body: 'Chào anh/chị, gói 10 buổi Pilates hiện còn 2/10 buổi. Mời anh/chị gia hạn gói tiếp theo ạ.',
+    createQuote: true,
+  };
+  const tool = () => listed(grant(['ludy.read', 'ludy.engage.write'])).find((t) => t.name === 'ludy_crm_service_pack_send_renewal');
+
+  it('requires packId, enforces strict schema, and hands crm.service_pack.send_renewal_approved the payload', async () => {
+    expect(tool()).toBeDefined();
+    expect(tool()?.module).toBe('crm');
+    expect(tool()?.argsSchema.safeParse({ packId }).success).toBe(true);
+    expect(tool()?.argsSchema.safeParse(validArgs).success).toBe(true);
+    for (const bad of [
+      {},
+      { packId: 'not-a-uuid' },
+      { packId, subject: '' },
+      { packId, body: '' },
+      { packId, extra: 'smuggled' },
+    ]) {
+      expect(tool()?.argsSchema.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
+    }
+    calls.length = 0;
+    expect(await tool()?.read(validArgs)).toEqual({ proposalId: '00000000-0000-4000-8000-0000000000aa', status: 'pending' });
+    expect(calls).toEqual([{ name: 'crm.service_pack.send_renewal_approved', input: { payload: validArgs } }]);
+  });
+
+  it('is offered only to company grants with ludy.engage.write', () => {
+    for (const actor of [grant(['ludy.read']), grant(['ludy.read', 'ludy.engage.write'], 'member'), grant(['ludy.read', 'ludy.ads.draft'])]) {
+      expect(listed(actor).some((t) => t.name === 'ludy_crm_service_pack_send_renewal')).toBe(false);
+    }
+  });
+});
+
+describe('the Group Session waitlist seat-offer proposal tool (#12628)', () => {
+  const registrationId = '00000000-0000-4000-8000-000000000042';
+  const validArgs = {
+    registrationId,
+    subject: 'Còn chỗ trống cho Workshop Gốm Thủ Công',
+    body: 'Chào bạn, vừa có 1 chỗ trống cho Workshop Gốm Thủ Công. Mời bạn phản hồi để xác nhận giữ chỗ nhé.',
+  };
+  const tool = () => listed(grant(['ludy.read', 'ludy.engage.write'])).find((t) => t.name === 'ludy_crm_group_session_send_waitlist_offer');
+
+  it('requires registrationId, enforces strict schema, and hands crm.group_session.send_waitlist_offer_approved the payload', async () => {
+    expect(tool()).toBeDefined();
+    expect(tool()?.module).toBe('crm');
+    expect(tool()?.argsSchema.safeParse({ registrationId }).success).toBe(false);
+    expect(tool()?.argsSchema.safeParse(validArgs).success).toBe(true);
+    for (const bad of [
+      {},
+      { registrationId: 'not-a-uuid' },
+      { registrationId, subject: '' },
+      { registrationId, body: '' },
+      { registrationId, extra: 'smuggled' },
+    ]) {
+      expect(tool()?.argsSchema.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
+    }
+    calls.length = 0;
+    expect(await tool()?.read(validArgs)).toEqual({ proposalId: '00000000-0000-4000-8000-0000000000aa', status: 'pending' });
+    expect(calls).toEqual([{ name: 'crm.group_session.send_waitlist_offer_approved', input: { payload: validArgs } }]);
+  });
+
+  it('is offered only to company grants with ludy.engage.write', () => {
+    for (const actor of [grant(['ludy.read']), grant(['ludy.read', 'ludy.engage.write'], 'member'), grant(['ludy.read', 'ludy.ads.draft'])]) {
+      expect(listed(actor).some((t) => t.name === 'ludy_crm_group_session_send_waitlist_offer')).toBe(false);
     }
   });
 });

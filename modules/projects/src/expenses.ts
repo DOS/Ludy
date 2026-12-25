@@ -446,6 +446,32 @@ export const projectExpenseUpdate = defineCommand({
         'Khoản chi phí được tạo từ chứng từ hoàn ứng tạm ứng nên không thể chỉnh sửa hoặc xóa trực tiếp',
       );
     }
+    const linkedSubcontractCert = await ctx.trx
+      .selectFrom('ludy_projects.project_subcontract_cert')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('expense_id', '=', existing.id)
+      .executeTakeFirst();
+    if (linkedSubcontractCert) {
+      throw new DomainError(
+        'PROJECT_EXPENSE_LINKED_SUBCONTRACT_CERT',
+        409,
+        'Khoản chi phí được tạo từ biên bản nghiệm thu thầu phụ đã phê duyệt nên không thể chỉnh sửa hoặc xóa trực tiếp',
+      );
+    }
+    const linkedMaterialReceipt = await ctx.trx
+      .selectFrom('ludy_projects.project_material_receipt')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('expense_id', '=', existing.id)
+      .executeTakeFirst();
+    if (linkedMaterialReceipt) {
+      throw new DomainError(
+        'PROJECT_EXPENSE_LINKED_MATERIAL_RECEIPT',
+        409,
+        'Khoản chi phí được tạo từ phiếu nhập vật tư công trường đã phê duyệt nên không thể chỉnh sửa hoặc xóa trực tiếp',
+      );
+    }
     if (existing.voucher_handoff_status !== 'none' || existing.finance_voucher_proposal_id !== null) {
       throw new DomainError(
         'PROJECT_EXPENSE_FINANCE_LOCKED',
@@ -577,6 +603,32 @@ export const projectExpenseDelete = defineCommand({
         'PROJECT_EXPENSE_LINKED_ADVANCE_SETTLEMENT',
         409,
         'Khoản chi phí được tạo từ chứng từ hoàn ứng tạm ứng nên không thể chỉnh sửa hoặc xóa trực tiếp',
+      );
+    }
+    const linkedSubcontractCert = await ctx.trx
+      .selectFrom('ludy_projects.project_subcontract_cert')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('expense_id', '=', existing.id)
+      .executeTakeFirst();
+    if (linkedSubcontractCert) {
+      throw new DomainError(
+        'PROJECT_EXPENSE_LINKED_SUBCONTRACT_CERT',
+        409,
+        'Khoản chi phí được tạo từ biên bản nghiệm thu thầu phụ đã phê duyệt nên không thể chỉnh sửa hoặc xóa trực tiếp',
+      );
+    }
+    const linkedMaterialReceipt = await ctx.trx
+      .selectFrom('ludy_projects.project_material_receipt')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('expense_id', '=', existing.id)
+      .executeTakeFirst();
+    if (linkedMaterialReceipt) {
+      throw new DomainError(
+        'PROJECT_EXPENSE_LINKED_MATERIAL_RECEIPT',
+        409,
+        'Khoản chi phí được tạo từ phiếu nhập vật tư công trường đã phê duyệt nên không thể chỉnh sửa hoặc xóa trực tiếp',
       );
     }
     if (existing.voucher_handoff_status !== 'none' || existing.finance_voucher_proposal_id !== null) {

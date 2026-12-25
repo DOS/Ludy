@@ -52,6 +52,7 @@ const ORDER_SUMMARY_KEYS = [
   'orderDate',
   'partyId',
   'partyName',
+  'paymentStatus',
   'quoteId',
   'sourceChannel',
   'status',
@@ -152,6 +153,8 @@ interface McpSalesOrderSummary {
   vatAmount: string;
   total: string;
   currency: string;
+  paymentStatus: 'unpaid' | 'proposed' | 'paid';
+  paymentCode: string | null;
   lineCount: number;
   deliverableLineCount: number;
   deliveredLineCount: number;
@@ -430,6 +433,7 @@ suite('the CRM sales order MCP reads (#6707)', () => {
       const listed = await listOrders('owner', 'company');
       for (const o of listed.orders) {
         expect(Object.keys(o).sort(), o.id).toEqual(ORDER_SUMMARY_KEYS);
+        expect(o.paymentStatus, o.id).toBe('unpaid');
         expect(o.conversationId, o.id).toBeNull();
         expect(o.sourceChannel, o.id).toBeNull();
         expect(o.orderDate, o.id).toMatch(DAY_RE);
@@ -553,6 +557,7 @@ suite('the CRM sales order MCP reads (#6707)', () => {
     it('reads a confirmed business order with buyer, lines, deliveries (including reversed), scrubbed text, and zero forbidden fields', async () => {
       const full = await getOrder('owner', 'company', { orderId: order.o1 });
       expect(Object.keys(full).sort()).toEqual(ORDER_FULL_KEYS);
+      expect(full.paymentStatus).toBe('unpaid');
       expect(full.conversationId).toBeNull();
       expect(full.sourceChannel).toBeNull();
       expectZnsSends(full);
@@ -634,6 +639,7 @@ suite('the CRM sales order MCP reads (#6707)', () => {
     it('reads a cancelled consumer order with consumer buyer kind, acceptedVia, and scrubbed cancelReason', async () => {
       const full = await getOrder('owner', 'company', { orderId: order.o2 });
       expect(Object.keys(full).sort()).toEqual(ORDER_FULL_KEYS);
+      expect(full.paymentStatus).toBe('unpaid');
       expect(full.conversationId).toBeNull();
       expect(full.sourceChannel).toBeNull();
       expectZnsSends(full);
@@ -743,6 +749,7 @@ suite('the CRM sales order MCP reads (#6707)', () => {
       try {
         const full = await getOrder('owner', 'company', { orderId: order.o1 });
         expect(Object.keys(full).sort()).toEqual(ORDER_FULL_KEYS);
+        expect(full.paymentStatus).toBe('unpaid');
         expect(full.conversationId).toBeNull();
         expect(full.sourceChannel).toBeNull();
         expectZnsSends(full);

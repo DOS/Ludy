@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Balance-Sheet Supporting-Docs Roll-Forward & 1-Click 5-Folder Tax-Audit Dossier Panel
-// (Wave 8B-2, issue #11097; backed by Wave 8B-1 #11096).
+// Balance-Sheet Supporting-Docs Roll-Forward & 1-Click 5-Folder Supporting Pack / Tax-Audit Dossier Panel
+// (Wave 8B-2, issue #11097; Wave 17-3, issue #12513 Global pack & currency parity).
 // Mounted inside Month-End Hub (/$slug/accounting/month-end?tab=dossier):
-// - Card 1: 7-account roll-forward (TK 131/141/242/244/331/335/341) with KPI StatStrip,
-//   collapsible source-item evidence, MoneyText/decimal.js formatting, and contextual deep-links.
-// - Card 2: 5-folder Tax-Audit Dossier ZIP preview & audited R1 export (month vs fiscal_year,
-//   optional original XML/PDF toggle up to 20 MB), DECLARATION_NOT_SENT non-filing banner,
-//   missing-source warnings, autonomous Ly readiness brief (PII-free, AI-off deterministic fallback,
-//   ZERO "Hoi Ly" chat buttons), fail-closed RBAC, stale-scope export guard, and copyable SHA-256 digests.
+// - Card 1: 7-account roll-forward (VN TK 131/141/242/244/331/335/341; Global 1100/1130/1300/1350/2000/2100/2400-2500)
+//   with KPI StatStrip, collapsible source-item evidence, MoneyText/decimal.js formatting in book currency, and contextual deep-links.
+// - Card 2: 5-folder Supporting Pack / Tax-Audit Dossier ZIP preview & audited R1 export (month vs fiscal_year,
+//   optional original XML/PDF toggle up to 20 MB), non-filing banner, missing-source warnings, autonomous Ly readiness brief
+//   (PII-free, AI-off deterministic fallback, ZERO "Hoi Ly" chat buttons), fail-closed RBAC & orgMatchesSlug guard,
+//   stale-scope export guard, and copyable SHA-256 digests.
 import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { Fragment, useEffect, useId, useMemo, useRef, useState } from 'react';
@@ -16,6 +16,8 @@ import {
   TAX_AUDIT_DOSSIER_FOLDER_VALUES,
   TAX_AUDIT_DOSSIER_STATUS,
   fiscalYearOfDate,
+  isGlobalPack,
+  isInternationalRegime,
   type TaxAuditDossierExportOut,
   type TaxAuditDossierFolderContract,
   type TaxAuditDossierPreviewOut,
@@ -48,13 +50,20 @@ import {
   TableRow,
 } from '@ludy/ui/components/table';
 import { cn } from '@ludy/ui/lib/utils';
+import { normalizeOrgCurrency, useOrgCurrency } from '../../i18n/provider.tsx';
 import { useAiAvailability } from '../../lib/ai-availability.ts';
 import { client, errorMessage, orpc } from '../../lib/api.ts';
 import { copyText } from '../../lib/document-request-link.ts';
 import { formatDate, formatFileSize, formatMoney } from '../../lib/format.ts';
 import { scrollBehavior } from '../../lib/media.ts';
 import { decodeBase64ToBlob, shortSha256 } from '../../lib/month-end-hub.ts';
-import { pollEvery, SAFETY_POLL_MS, useStreamLive } from '../../lib/stream-hook.ts';
+import { SAFETY_POLL_MS, pollEvery, useStreamLive } from '../../lib/stream-hook.ts';
+import {
+  buildTbRollForwardCsv,
+  computeHandoverReadinessMetrics,
+  downloadCsvFile,
+  tbRollForwardCsvFilename,
+} from '../../lib/tb-supporting-csv.ts';
 import { toast } from '../../lib/toast.ts';
 import { canEnterVoucher } from '../../lib/vouchers.ts';
 import { CoworkerAttribution, ProposalSurface } from '../proposal-surface.tsx';
@@ -188,12 +197,21 @@ export function sanitizeDossierDisplayText(
   return cleaned || fallback;
 }
 
-/** Formats signed VND delta with exact decimal.js sign inspection (never JS Number math). */
-export function formatSignedVndDelta(deltaNet: string, locale: 'vi' | 'en'): string {
+/** Formats signed currency delta with exact decimal.js sign inspection (never JS Number math). */
+export function formatSignedMoneyDelta(
+  deltaNet: string,
+  locale: 'vi' | 'en',
+  currency = 'VND',
+): string {
   const dec = money(deltaNet);
-  const formatted = formatMoney(deltaNet, locale, 'VND');
+  const formatted = formatMoney(deltaNet, locale, currency);
   if (dec.greaterThan(0)) return `+${formatted}`;
   return formatted;
+}
+
+/** Formats signed VND delta with exact decimal.js sign inspection (kept for VN compatibility). */
+export function formatSignedVndDelta(deltaNet: string, locale: 'vi' | 'en'): string {
+  return formatSignedMoneyDelta(deltaNet, locale, 'VND');
 }
 
 function isTbAttentionStatus(status: TbSupportingFolderStatusContract): boolean {
@@ -291,17 +309,26 @@ export interface TbSupportingDossierPanelProps {
 
 function AccountDeepLinks({
   accountCode,
+  displayAccountCode,
+  isGlobal,
   folderStatus,
   month,
   slug,
 }: {
   accountCode: TbSupportingAccountCodeContract;
+  displayAccountCode: string;
+  isGlobal: boolean;
   folderStatus: TbSupportingFolderStatusContract;
   month: string;
   slug: string;
 }) {
   const t = useTranslations('taxAuditDossier.rollForward.links');
   const needsAction = isTbAttentionStatus(folderStatus);
+  const ledgerCodes = displayAccountCode
+    .split('/')
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0);
+  const resolvedLedgerCodes = ledgerCodes.length > 0 ? ledgerCodes : [accountCode];
 
   return (
     <div
@@ -316,7 +343,7 @@ function AccountDeepLinks({
           data-testid="tb-link-131-customers"
         >
           <NavIcon name="customers" className="size-3.5" />
-          <span>{t('arBalanceConfirm')}</span>
+          <span>{t('arBalanceConfirm', { code: displayAccountCode })}</span>
         </Link>
       ) : null}
 
@@ -328,7 +355,7 @@ function AccountDeepLinks({
           data-testid="tb-link-331-vendors"
         >
           <NavIcon name="vendors" className="size-3.5" />
-          <span>{t('apBalanceConfirm')}</span>
+          <span>{t('apBalanceConfirm', { code: displayAccountCode })}</span>
         </Link>
       ) : null}
 
@@ -340,7 +367,7 @@ function AccountDeepLinks({
           data-testid="tb-link-141-advances"
         >
           <NavIcon name="payroll" className="size-3.5" />
-          <span>{t('employeeAdvances')}</span>
+          <span>{t('employeeAdvances', { code: displayAccountCode })}</span>
         </Link>
       ) : null}
 
@@ -353,20 +380,31 @@ function AccountDeepLinks({
           data-testid="tb-link-242-fixed-assets"
         >
           <NavIcon name="fixedAssets" className="size-3.5" />
-          <span>{t('fixedAssets242')}</span>
+          <span>{t('fixedAssets242', { code: displayAccountCode })}</span>
         </Link>
       ) : null}
 
-      <Link
-        to="/$slug/ledger"
-        params={{ slug }}
-        search={{ period: month, report: 'generalLedger', account: accountCode }}
-        className={ACTION_LINK_CLASS}
-        data-testid={`tb-link-${accountCode}-ledger`}
-      >
-        <NavIcon name="ledger" className="size-3.5" />
-        <span>{t('generalLedger', { code: accountCode })}</span>
-      </Link>
+      {resolvedLedgerCodes.map((ledgerCode, idx) => (
+        <Link
+          key={ledgerCode}
+          to="/$slug/ledger"
+          params={{ slug }}
+          search={{ period: month, report: 'generalLedger', account: ledgerCode }}
+          className={ACTION_LINK_CLASS}
+          data-testid={
+            idx === 0
+              ? `tb-link-${accountCode}-ledger`
+              : `tb-link-${accountCode}-ledger-${ledgerCode}`
+          }
+        >
+          <NavIcon name="ledger" className="size-3.5" />
+          <span>
+            {isGlobal
+              ? t('generalLedgerGlobal', { code: ledgerCode })
+              : t('generalLedger', { code: ledgerCode })}
+          </span>
+        </Link>
+      ))}
 
       {needsAction ? (
         <Link
@@ -391,11 +429,12 @@ export function TbSupportingDossierPanel({
 }: TbSupportingDossierPanelProps) {
   const t = useTranslations('taxAuditDossier');
   const locale: 'vi' | 'en' = useLocale() === 'en' ? 'en' : 'vi';
+  const contextCurrency = useOrgCurrency();
   const baseId = useId();
   const tbTableCaptionId = `${baseId}-tb-rollforward-caption`;
   const includeOriginalsId = `${baseId}-include-originals`;
 
-  const entityKey = legalEntityId ?? '__default__';
+  const entityKey = `${slug}:${legalEntityId ?? '__default__'}`;
   const [scope, setScope] = useState<TaxAuditDossierScopeContract>('month');
   const [includeOriginalFiles, setIncludeOriginalFiles] = useState(false);
   const [fyEndState, setFyEndState] = useState<{ entityKey: string; endMonth: number }>({
@@ -423,7 +462,12 @@ export function TbSupportingDossierPanel({
   );
   const dossierPeriod = scope === 'month' ? month : fiscalYearLabel;
 
-  // Reset transient expanded rows, export result, stale export guards, and copy timers on scope/period/entity change.
+  // Reset includeOriginalFiles when switching org or legal entity.
+  useEffect(() => {
+    setIncludeOriginalFiles(false);
+  }, [slug, legalEntityId]);
+
+  // Reset transient expanded rows, export result, stale export guards, and copy timers on org/scope/period/entity change.
   useEffect(() => {
     exportRequestIdRef.current += 1;
     exportInFlightRef.current = false;
@@ -437,7 +481,7 @@ export function TbSupportingDossierPanel({
     setIsExporting(false);
     setCopiedChecksum(null);
     setStatusFeedback(null);
-  }, [month, legalEntityId, scope, dossierPeriod]);
+  }, [slug, month, legalEntityId, scope, dossierPeriod]);
 
   // Clear locale-bound copy feedback when switching display language.
   useEffect(() => {
@@ -462,8 +506,17 @@ export function TbSupportingDossierPanel({
 
   const live = useStreamLive();
   const orgQuery = useQuery(orpc.org.get.queryOptions());
-  const orgLoaded = orgQuery.isSuccess && Boolean(orgQuery.data);
+  // Fail-closed org slug guard: never leak stale cached Global/VN pack, currency, or RBAC across an org switch.
+  const orgSlug = orgQuery.data?.slug;
+  const orgMatchesSlug =
+    orgQuery.isSuccess && Boolean(orgQuery.data) && (orgSlug === undefined || orgSlug === slug);
+  const orgMismatchedSlug = Boolean(orgSlug && orgSlug !== slug);
+  const orgLoaded = orgMatchesSlug;
   const canExport = canExportTaxAuditDossier(orgQuery.data?.role, orgLoaded);
+  const bookCurrency =
+    orgMatchesSlug && orgQuery.data?.baseCurrency
+      ? normalizeOrgCurrency(orgQuery.data.baseCurrency)
+      : contextCurrency;
 
   const rollForwardInput = useMemo(
     () => ({
@@ -475,7 +528,7 @@ export function TbSupportingDossierPanel({
 
   const rollForwardQuery = useQuery<TbSupportingRollForwardOut>({
     ...orpc.financeMonthEnd.tbSupportingRollForward.queryOptions({ input: rollForwardInput }),
-    enabled: ready,
+    enabled: ready && !orgMismatchedSlug,
     refetchInterval: pollEvery(live, 60_000, SAFETY_POLL_MS),
   });
 
@@ -490,11 +543,11 @@ export function TbSupportingDossierPanel({
 
   const previewQuery = useQuery<TaxAuditDossierPreviewOut>({
     ...orpc.financeMonthEnd.taxAuditDossierPreview.queryOptions({ input: previewInput }),
-    enabled: ready,
+    enabled: ready && !orgMismatchedSlug,
     refetchInterval: pollEvery(live, 60_000, SAFETY_POLL_MS),
   });
 
-  const preview = previewQuery.data;
+  const preview = orgMismatchedSlug ? undefined : previewQuery.data;
   const previewFiscalYearEndMonth = preview?.fiscalYearEndMonth;
   useEffect(() => {
     if (previewFiscalYearEndMonth === undefined) return;
@@ -510,7 +563,7 @@ export function TbSupportingDossierPanel({
     [preview],
   );
 
-  const ai = useAiAvailability('finance', { enabled: ready });
+  const ai = useAiAvailability('finance', { enabled: ready && !orgMismatchedSlug });
   const aiAllowed = ai.status === 'ready';
   const readinessBase = orpc.financeMonthEnd.taxAuditDossierReadiness.queryOptions({
     input: {
@@ -522,23 +575,93 @@ export function TbSupportingDossierPanel({
   const readinessQuery = useQuery<TaxAuditDossierReadinessOut>({
     ...readinessBase,
     queryKey: [...readinessBase.queryKey, previewDigest] as const,
-    enabled: ready && previewDigest !== null && aiAllowed,
+    enabled: ready && !orgMismatchedSlug && previewDigest !== null && aiAllowed,
     staleTime: 5 * 60_000,
     refetchOnWindowFocus: false,
     retry: false,
   });
 
   const readinessData =
-    !aiAllowed || readinessQuery.isFetching || readinessQuery.isError
+    orgMismatchedSlug || !aiAllowed || readinessQuery.isFetching || readinessQuery.isError
       ? undefined
       : readinessQuery.data;
   const aiUsed = aiAllowed && readinessData?.ai === 'used' && !readinessData.fallback;
 
-  const rollForward = rollForwardQuery.data;
+  const rollForward = orgMismatchedSlug ? undefined : rollForwardQuery.data;
+  const displayCurrency = normalizeOrgCurrency(
+    rollForward?.bookCurrency ?? preview?.bookCurrency ?? bookCurrency,
+  );
+  const activeRegime = orgMismatchedSlug ? undefined : (rollForward?.regime ?? preview?.regime);
+  const isGlobal =
+    activeRegime !== undefined
+      ? isInternationalRegime(activeRegime)
+      : orgMatchesSlug && isGlobalPack(orgQuery.data);
   const rollForwardKpis = useMemo(
     () => (rollForward ? computeTbRollForwardKpis(rollForward) : null),
     [rollForward],
   );
+  const handoverMetrics = useMemo(
+    () =>
+      preview
+        ? computeHandoverReadinessMetrics(preview, scope === 'month' ? rollForward : undefined)
+        : null,
+    [preview, rollForward, scope],
+  );
+
+  const handleExportRollForwardCsv = () => {
+    if (!rollForward || orgMismatchedSlug || rollForward.accounts.length === 0) return;
+    const csv = buildTbRollForwardCsv(rollForward, {
+      locale,
+      isGlobal,
+      bookCurrency: displayCurrency,
+      labels: {
+        headers: {
+          period: t('handover.csvHeaders.period'),
+          priorPeriod: t('handover.csvHeaders.priorPeriod'),
+          accountCode: t('handover.csvHeaders.accountCode'),
+          accountName: t('handover.csvHeaders.accountName'),
+          normalSide: t('handover.csvHeaders.normalSide'),
+          currency: t('handover.csvHeaders.currency'),
+          priorClosing: t('handover.csvHeaders.priorClosing', { currency: displayCurrency }),
+          currentClosing: t('handover.csvHeaders.currentClosing', { currency: displayCurrency }),
+          deltaNet: t('handover.csvHeaders.deltaNet', { currency: displayCurrency }),
+          balanceChange: t('handover.csvHeaders.balanceChange'),
+          folderStatus: t('handover.csvHeaders.folderStatus'),
+          originPeriod: t('handover.csvHeaders.originPeriod'),
+          carriedFromPeriod: t('handover.csvHeaders.carriedFromPeriod'),
+          currentDocs: t('handover.csvHeaders.currentDocs'),
+          carriedDocs: t('handover.csvHeaders.carriedDocs'),
+          totalDocs: t('handover.csvHeaders.totalDocs'),
+          guidance: t('handover.csvHeaders.guidance'),
+        },
+        changeLabels: {
+          unchanged: t('rollForward.change.unchanged'),
+          increased: t('rollForward.change.increased'),
+          decreased: t('rollForward.change.decreased'),
+          settled_zero: t('rollForward.change.settled_zero'),
+          new_balance: t('rollForward.change.new_balance'),
+        },
+        folderStatusLabels: {
+          complete: t('rollForward.folderStatus.complete'),
+          carried_forward: t('rollForward.folderStatus.carried_forward'),
+          needs_evidence: t('rollForward.folderStatus.needs_evidence'),
+          needs_new_evidence: t('rollForward.folderStatus.needs_new_evidence'),
+          partial_settlement_check: t('rollForward.folderStatus.partial_settlement_check'),
+          settled: t('rollForward.folderStatus.settled'),
+          no_balance: t('rollForward.folderStatus.no_balance'),
+        },
+      },
+    });
+    const fileName = tbRollForwardCsvFilename(slug, month);
+    downloadCsvFile(fileName, csv);
+    setStatusFeedback(
+      t('handover.exportCsvSuccess', {
+        count: String(rollForward.accounts.length),
+        fileName,
+      }),
+    );
+    feedbackRef.current?.scrollIntoView?.({ behavior: scrollBehavior(), block: 'nearest' });
+  };
 
   const localDeterministicReadiness = useMemo(() => {
     if (!preview) return '';
@@ -556,19 +679,25 @@ export function TbSupportingDossierPanel({
       isTbAttentionStatus(a.folderStatus),
     ).length;
     if (warningCount === 0 && tbAttention === 0) {
-      return t('lyReadiness.fallbackReady', {
+      return t(isGlobal ? 'lyReadiness.global.fallbackReady' : 'lyReadiness.fallbackReady', {
         period: preview.period,
         folders: String(totalFiles),
       });
     }
-    return t('lyReadiness.fallbackAttention', {
+    return t(isGlobal ? 'lyReadiness.global.fallbackAttention' : 'lyReadiness.fallbackAttention', {
       period: preview.period,
       warnings: String(warningCount),
       tbAttention: String(tbAttention),
     });
-  }, [preview, t]);
+  }, [preview, isGlobal, t]);
 
-  const readinessText = readinessData?.summary?.trim() || localDeterministicReadiness;
+  const serverSummarySafeForRegime =
+    aiUsed ||
+    !isGlobal ||
+    (preview?.regime !== undefined && isInternationalRegime(preview.regime));
+  const readinessText =
+    (serverSummarySafeForRegime ? readinessData?.summary?.trim() : '') ||
+    localDeterministicReadiness;
 
   const toggleAccount = (accountCode: TbSupportingAccountCodeContract) => {
     setExpandedAccounts((prev) => {
@@ -608,7 +737,7 @@ export function TbSupportingDossierPanel({
   };
 
   const handleExportDossier = async () => {
-    if (!canExport || !preview || exportInFlightRef.current) return;
+    if (!canExport || !preview || orgMismatchedSlug || exportInFlightRef.current) return;
     exportInFlightRef.current = true;
     const reqId = ++exportRequestIdRef.current;
     const requestedOriginals = includeOriginalFiles;
@@ -644,8 +773,10 @@ export function TbSupportingDossierPanel({
     }
   };
 
-  const rollForwardPending = !rollForwardQuery.isError && (!ready || rollForwardQuery.isPending);
-  const previewPending = !previewQuery.isError && (!ready || previewQuery.isPending);
+  const rollForwardPending =
+    orgMismatchedSlug || (!rollForwardQuery.isError && (!ready || rollForwardQuery.isPending));
+  const previewPending =
+    orgMismatchedSlug || (!previewQuery.isError && (!ready || previewQuery.isPending));
 
   const rollForwardBadgeVariant: 'success' | 'warning' | 'destructive' | 'secondary' = !rollForwardKpis
     ? 'secondary'
@@ -670,7 +801,12 @@ export function TbSupportingDossierPanel({
   const renderAccountRow = (row: TbSupportingAccountRowContract) => {
     const isExpanded = expandedAccounts.has(row.accountCode);
     const detailRowId = `${baseId}-tb-detail-${row.accountCode}`;
+    const displayCode = row.displayAccountCode ?? row.accountCode;
+    const accountLabel = isGlobal
+      ? t('rollForward.accountPrefixGlobal', { code: displayCode })
+      : t('rollForward.accountPrefix', { code: displayCode });
     const accountName = locale === 'en' ? row.accountNameEn : row.accountNameVi;
+    const visibleToggleLabel = `${accountLabel} ${accountName}`;
     const guidance = locale === 'en' ? row.guidanceEn : row.guidanceVi;
     const deltaDec = money(row.deltaNet);
 
@@ -682,11 +818,11 @@ export function TbSupportingDossierPanel({
               type="button"
               aria-expanded={isExpanded}
               aria-controls={isExpanded ? detailRowId : undefined}
-              aria-label={
+              aria-label={`${visibleToggleLabel} (${
                 isExpanded
-                  ? t('rollForward.collapseRow', { code: row.accountCode })
-                  : t('rollForward.expandRow', { code: row.accountCode })
-              }
+                  ? t('rollForward.collapseRow', { code: displayCode })
+                  : t('rollForward.expandRow', { code: displayCode })
+              })`}
               onClick={() => toggleAccount(row.accountCode)}
               data-testid={`tb-account-toggle-${row.accountCode}`}
               className="flex min-h-11 w-full items-center gap-2 rounded-md py-1.5 text-left transition-colors motion-reduce:transition-none hover:text-link focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
@@ -696,33 +832,39 @@ export function TbSupportingDossierPanel({
                 className="size-4 shrink-0 text-muted-foreground"
               />
               <span className="min-w-0 break-words">
-                <CodeText className="font-semibold text-foreground">
-                  {t('rollForward.accountPrefix', { code: row.accountCode })}
-                </CodeText>
-                <span className="ml-1.5 text-xs text-muted-foreground">{accountName}</span>
+                <CodeText className="font-semibold text-foreground">{accountLabel}</CodeText>{' '}
+                <span className="ml-1 text-xs text-muted-foreground">{accountName}</span>
               </span>
             </button>
           </TableCell>
           <TableCell className="text-right" data-testid={`tb-prior-${row.accountCode}`}>
-            <MoneyText>{formatMoney(row.priorClosingNet, locale, 'VND')}</MoneyText>
+            <MoneyText>{formatMoney(row.priorClosingNet, locale, displayCurrency)}</MoneyText>
           </TableCell>
           <TableCell className="text-right" data-testid={`tb-current-${row.accountCode}`}>
             <MoneyText className="font-medium text-foreground">
-              {formatMoney(row.currentClosingNet, locale, 'VND')}
+              {formatMoney(row.currentClosingNet, locale, displayCurrency)}
             </MoneyText>
           </TableCell>
           <TableCell className="text-right" data-testid={`tb-delta-${row.accountCode}`}>
-            <MoneyText
-              className={
-                deltaDec.isZero()
-                  ? 'text-muted-foreground'
-                  : deltaDec.greaterThan(0)
-                    ? 'text-foreground'
-                    : 'text-success'
-              }
-            >
-              {formatSignedVndDelta(row.deltaNet, locale)}
-            </MoneyText>
+            <div className="inline-flex flex-col items-end gap-0.5">
+              <MoneyText
+                className={
+                  deltaDec.isZero()
+                    ? 'text-muted-foreground'
+                    : deltaDec.greaterThan(0)
+                      ? 'text-foreground'
+                      : 'text-success'
+                }
+              >
+                {formatSignedMoneyDelta(row.deltaNet, locale, displayCurrency)}
+              </MoneyText>
+              <span
+                className="font-mono text-xs uppercase text-muted-foreground"
+                data-testid={`tb-delta-currency-${row.accountCode}`}
+              >
+                {displayCurrency}
+              </span>
+            </div>
           </TableCell>
           <TableCell className="whitespace-normal">
             <Badge
@@ -838,7 +980,9 @@ export function TbSupportingDossierPanel({
                           <div className="min-w-0 flex-1 space-y-1">
                             <div className="flex flex-wrap items-center gap-1.5">
                               <Badge variant="outline" className={WRAP_BADGE_CLASS}>
-                                {t(`rollForward.sources.${item.source}`)}
+                                {isGlobal && item.source === 'tax_risk_explanation'
+                                  ? t('rollForward.global.taxRiskExplanationSource')
+                                  : t(`rollForward.sources.${item.source}`)}
                               </Badge>
                               <CodeText className="text-xs font-semibold text-foreground">
                                 {safeRef}
@@ -868,7 +1012,7 @@ export function TbSupportingDossierPanel({
                           {item.amount !== null ? (
                             <div className="shrink-0 text-right">
                               <MoneyText className="text-xs font-semibold text-foreground">
-                                {formatMoney(item.amount, locale, 'VND')}
+                                {formatMoney(item.amount, locale, displayCurrency)}
                               </MoneyText>
                             </div>
                           ) : null}
@@ -880,6 +1024,8 @@ export function TbSupportingDossierPanel({
 
                 <AccountDeepLinks
                   accountCode={row.accountCode}
+                  displayAccountCode={displayCode}
+                  isGlobal={isGlobal}
                   folderStatus={row.folderStatus}
                   month={month}
                   slug={slug}
@@ -915,7 +1061,7 @@ export function TbSupportingDossierPanel({
           <div className="min-w-0 flex-1 space-y-1">
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="text-base font-semibold text-foreground">
-                {t('rollForward.title')}
+                {isGlobal ? t('rollForward.global.title') : t('rollForward.title')}
               </h2>
               {rollForwardKpis ? (
                 <Badge
@@ -928,12 +1074,27 @@ export function TbSupportingDossierPanel({
               ) : null}
             </div>
             <p className="text-sm text-muted-foreground">
-              {t('rollForward.subtitle', {
+              {t(isGlobal ? 'rollForward.global.subtitle' : 'rollForward.subtitle', {
                 month,
                 priorMonth: rollForward?.priorMonth ?? month,
               })}
             </p>
           </div>
+          {rollForward && rollForwardKpis ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={rollForward.accounts.length === 0}
+              onClick={handleExportRollForwardCsv}
+              aria-label={`${t('handover.exportCsvButton')} (${month}, ${displayCurrency})`}
+              className="h-auto min-h-11 max-w-full shrink-0 whitespace-normal py-2 text-left"
+              data-testid="tb-rollforward-export-csv-btn"
+            >
+              <ProjectIcon name="download" className="mr-1.5 size-4 shrink-0" />
+              <span>{t('handover.exportCsvButton')}</span>
+            </Button>
+          ) : null}
         </div>
 
         {rollForwardPending ? (
@@ -1004,7 +1165,9 @@ export function TbSupportingDossierPanel({
               <div data-testid="tb-rollforward-zero-state">
                 <Empty
                   title={t('rollForward.emptyTitle')}
-                  hint={t('rollForward.emptyBody', { month })}
+                  hint={t(isGlobal ? 'rollForward.global.emptyBody' : 'rollForward.emptyBody', {
+                    month,
+                  })}
                 />
               </div>
             ) : (
@@ -1017,7 +1180,9 @@ export function TbSupportingDossierPanel({
                 data-testid="tb-rollforward-table"
               >
                 <TableCaption id={tbTableCaptionId} className="sr-only">
-                  {t('rollForward.tableCaption', { month })}
+                  {t(isGlobal ? 'rollForward.global.tableCaption' : 'rollForward.tableCaption', {
+                    month,
+                  })}
                 </TableCaption>
                 <TableHeader>
                   <TableRow>
@@ -1029,7 +1194,7 @@ export function TbSupportingDossierPanel({
                       {t('rollForward.columns.currentClosing')}
                     </TableHead>
                     <TableHead scope="col" className="text-right">
-                      {t('rollForward.columns.delta')}
+                      {t('rollForward.columns.delta')} ({displayCurrency})
                     </TableHead>
                     <TableHead scope="col">{t('rollForward.columns.change')}</TableHead>
                     <TableHead scope="col">{t('rollForward.columns.folderStatus')}</TableHead>
@@ -1045,18 +1210,20 @@ export function TbSupportingDossierPanel({
         ) : (
           <Empty
             title={t('rollForward.emptyTitle')}
-            hint={t('rollForward.emptyBody', { month })}
+            hint={t(isGlobal ? 'rollForward.global.emptyBody' : 'rollForward.emptyBody', {
+              month,
+            })}
           />
         )}
       </Card>
 
-      {/* Card 2: 1-Click 5-Folder Tax-Audit Dossier ZIP Export */}
+      {/* Card 2: 1-Click 5-Folder Supporting Pack / Tax-Audit Dossier ZIP Export */}
       <Card className="space-y-4 p-4" data-testid="tax-audit-dossier-export-card">
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div className="min-w-0 flex-1 space-y-1">
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="text-base font-semibold text-foreground">
-                {t('exportCard.title')}
+                {isGlobal ? t('exportCard.global.title') : t('exportCard.title')}
               </h2>
               <Badge
                 variant="outline"
@@ -1064,10 +1231,12 @@ export function TbSupportingDossierPanel({
                 data-testid="dossier-status-badge"
               >
                 <NavIcon name="signVerify" className="mr-1 size-3.5 shrink-0" />
-                {t('exportCard.statusBadge')}
+                {isGlobal ? t('exportCard.global.statusBadge') : t('exportCard.statusBadge')}
               </Badge>
             </div>
-            <p className="text-sm text-muted-foreground">{t('exportCard.subtitle')}</p>
+            <p className="text-sm text-muted-foreground">
+              {isGlobal ? t('exportCard.global.subtitle') : t('exportCard.subtitle')}
+            </p>
           </div>
         </div>
 
@@ -1076,7 +1245,9 @@ export function TbSupportingDossierPanel({
           <div className="space-y-1">
             <div
               role="group"
-              aria-label={t('exportCard.scopeGroupLabel')}
+              aria-label={
+                isGlobal ? t('exportCard.global.scopeGroupLabel') : t('exportCard.scopeGroupLabel')
+              }
               className="flex flex-wrap items-center gap-2"
               data-testid="dossier-scope-selector"
             >
@@ -1166,9 +1337,11 @@ export function TbSupportingDossierPanel({
             </CodeText>
           </AlertTitle>
           <AlertDescription className="break-words text-xs leading-relaxed text-foreground">
-            {locale === 'vi' && preview?.nonFilingBannerVi
+            {!isGlobal && locale === 'vi' && preview?.nonFilingBannerVi
               ? preview.nonFilingBannerVi
-              : t('exportCard.nonFilingBanner')}
+              : isGlobal
+                ? t('exportCard.global.nonFilingBanner')
+                : t('exportCard.nonFilingBanner')}
           </AlertDescription>
         </Alert>
 
@@ -1221,7 +1394,9 @@ export function TbSupportingDossierPanel({
                           </Badge>
                         </div>
                         <p className="break-words text-xs leading-snug text-muted-foreground">
-                          {t(`exportCard.folders.${folder}.description`)}
+                          {isGlobal
+                            ? t(`exportCard.global.folders.${folder}.description`)
+                            : t(`exportCard.folders.${folder}.description`)}
                         </p>
                       </div>
                     </li>
@@ -1291,7 +1466,7 @@ export function TbSupportingDossierPanel({
             >
               <CoworkerAttribution
                 coworker="finance"
-                title={t('lyReadiness.title')}
+                title={isGlobal ? t('lyReadiness.global.title') : t('lyReadiness.title')}
                 titleAs="h3"
                 badgeLabel={aiUsed ? t('lyReadiness.aiBadge') : t('lyReadiness.fallbackBadge')}
                 badgeVariant={aiUsed ? 'proposal' : 'secondary'}
@@ -1305,6 +1480,105 @@ export function TbSupportingDossierPanel({
                 {readinessText}
               </p>
             </ProposalSurface>
+
+            {/* Accountant Handover Readiness badge strip */}
+            {handoverMetrics ? (
+              <div
+                role="region"
+                aria-label={t('handover.stripLabel')}
+                className="space-y-2 rounded-lg border border-border bg-muted/20 p-3"
+                data-testid="dossier-handover-readiness-strip"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-foreground">
+                    {t('handover.stripTitle')}
+                  </span>
+                  <Badge
+                    variant={handoverMetrics.overallState === 'ready' ? 'success' : 'warning'}
+                    className={WRAP_BADGE_CLASS}
+                    data-testid="dossier-handover-status-badge"
+                  >
+                    {handoverMetrics.overallState === 'ready'
+                      ? t('handover.statusReady')
+                      : t('handover.statusAttention')}
+                  </Badge>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Badge
+                    variant={handoverMetrics.allPeriodsLocked ? 'success' : 'warning'}
+                    className={WRAP_BADGE_CLASS}
+                    data-testid="handover-badge-lock"
+                  >
+                    {handoverMetrics.allPeriodsLocked
+                      ? t('handover.periodLocked', {
+                          locked: String(handoverMetrics.lockedPeriods),
+                          total: String(handoverMetrics.totalPeriods),
+                        })
+                      : t('handover.periodUnlocked', {
+                          locked: String(handoverMetrics.lockedPeriods),
+                          total: String(handoverMetrics.totalPeriods),
+                        })}
+                  </Badge>
+                  <Badge
+                    variant={handoverMetrics.tbAttentionCount === 0 ? 'success' : 'warning'}
+                    className={WRAP_BADGE_CLASS}
+                    data-testid="handover-badge-tb"
+                  >
+                    {t('handover.tbRatio', {
+                      ready: String(handoverMetrics.tbReadyCount),
+                      total: String(handoverMetrics.tbTrackedCount),
+                    })}
+                  </Badge>
+                  <Badge
+                    variant={
+                      handoverMetrics.bankMismatchedCount > 0
+                        ? 'destructive'
+                        : handoverMetrics.bankCheckedCount > 0
+                          ? 'success'
+                          : 'secondary'
+                    }
+                    className={WRAP_BADGE_CLASS}
+                    data-testid="handover-badge-bank"
+                  >
+                    {handoverMetrics.bankMismatchedCount > 0
+                      ? t('handover.bankMismatch', {
+                          mismatched: String(handoverMetrics.bankMismatchedCount),
+                          checked: String(handoverMetrics.bankCheckedCount),
+                        })
+                      : handoverMetrics.bankCheckedCount > 0
+                        ? t('handover.bankMatched', {
+                            checked: String(handoverMetrics.bankCheckedCount),
+                          })
+                        : t('handover.bankNoStatements')}
+                  </Badge>
+                  <Badge
+                    variant={handoverMetrics.missingWarningCount > 0 ? 'warning' : 'success'}
+                    className={WRAP_BADGE_CLASS}
+                    data-testid="handover-badge-missing"
+                  >
+                    {handoverMetrics.missingWarningCount > 0
+                      ? t('handover.missingWarnings', {
+                          count: String(handoverMetrics.missingWarningCount),
+                        })
+                      : t('handover.missingNone')}
+                  </Badge>
+                  <Badge
+                    variant="outline"
+                    className={WRAP_BADGE_CLASS}
+                    data-testid="handover-badge-coversheet"
+                  >
+                    {t('handover.coverSheetIncluded', { currency: displayCurrency })}
+                  </Badge>
+                  <Badge
+                    variant="outline"
+                    className={WRAP_BADGE_CLASS}
+                    data-testid="handover-badge-signoff"
+                  >
+                    {t('handover.humanSignOffRequired')}
+                  </Badge>
+                </div>
+              </div>
+            ) : null}
 
             {/* 1-Click Export Button & Fail-Closed RBAC Notice */}
             <div className="space-y-3 border-t border-border pt-3">
@@ -1321,8 +1595,12 @@ export function TbSupportingDossierPanel({
                   <ProjectIcon name="download" className="mr-1.5 size-4 shrink-0" />
                   <span>
                     {isExporting
-                      ? t('exportCard.exportingButton')
-                      : t('exportCard.exportButton')}
+                      ? isGlobal
+                        ? t('exportCard.global.exportingButton')
+                        : t('exportCard.exportingButton')
+                      : isGlobal
+                        ? t('exportCard.global.exportButton')
+                        : t('exportCard.exportButton')}
                   </span>
                 </Button>
 
@@ -1331,7 +1609,9 @@ export function TbSupportingDossierPanel({
                     className="min-w-0 flex-1 break-words text-xs text-muted-foreground"
                     data-testid="dossier-export-viewer-readonly"
                   >
-                    {t('exportCard.viewerReadOnlyHint')}
+                    {isGlobal
+                      ? t('exportCard.global.viewerReadOnlyHint')
+                      : t('exportCard.viewerReadOnlyHint')}
                   </p>
                 ) : null}
               </div>
@@ -1349,7 +1629,9 @@ export function TbSupportingDossierPanel({
                 >
                   <div className="space-y-1">
                     <p className="font-semibold text-foreground">
-                      {t('exportCard.exportSuccessTitle')}
+                      {isGlobal
+                        ? t('exportCard.global.exportSuccessTitle')
+                        : t('exportCard.exportSuccessTitle')}
                     </p>
                     <p
                       className="break-words text-muted-foreground tabular-nums"
@@ -1394,7 +1676,11 @@ export function TbSupportingDossierPanel({
                         type="button"
                         variant="outline"
                         size="sm"
-                        aria-label={`${t('exportCard.copyChecksum')} ${t('exportCard.zipSha256Label')}`}
+                        aria-label={`${
+                          copiedChecksum === 'zipSha256'
+                            ? t('exportCard.copiedChecksum')
+                            : t('exportCard.copyChecksum')
+                        } ${t('exportCard.zipSha256Label')}`}
                         className="h-auto min-h-11 shrink-0 whitespace-normal py-2"
                         onClick={() =>
                           void handleCopyDigest(
@@ -1435,7 +1721,11 @@ export function TbSupportingDossierPanel({
                         type="button"
                         variant="outline"
                         size="sm"
-                        aria-label={`${t('exportCard.copyChecksum')} ${t('exportCard.manifestSha256Label')}`}
+                        aria-label={`${
+                          copiedChecksum === 'manifestSha256'
+                            ? t('exportCard.copiedChecksum')
+                            : t('exportCard.copyChecksum')
+                        } ${t('exportCard.manifestSha256Label')}`}
                         className="h-auto min-h-11 shrink-0 whitespace-normal py-2"
                         onClick={() =>
                           void handleCopyDigest(
@@ -1469,9 +1759,9 @@ export function TbSupportingDossierPanel({
       <PartnerDiscoveryBanner
         touchpoint="dossier"
         slug={slug}
-        role={orgQuery.data?.role}
-        localizationPack={orgQuery.data?.localizationPack}
-        countryCode={orgQuery.data?.countryCode}
+        role={orgMatchesSlug ? orgQuery.data?.role : undefined}
+        localizationPack={orgMatchesSlug ? orgQuery.data?.localizationPack : undefined}
+        countryCode={orgMatchesSlug ? orgQuery.data?.countryCode : undefined}
       />
     </div>
   );

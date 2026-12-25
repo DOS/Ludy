@@ -7,14 +7,14 @@ import { useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 import type { ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
-import { dongInWords } from '@ludy/l10n-vn';
+import { isGlobalPack } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
 import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { ErrorText, RowsSkeleton } from '../components/ui.tsx';
-import { useFormat } from '../i18n/provider.tsx';
+import { normalizeOrgCurrency, useFormat, useOrgCurrency } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
 import { useScreenTitle } from '../lib/screen-title.ts';
-import { VOUCHER_SIGNATURES, isPrintableVoucherType, printedLines, voucherPrintState } from '../lib/voucher-print.ts';
+import { VOUCHER_SIGNATURES, formatVoucherAmountInWords, isPrintableVoucherType, printedLines, voucherPrintState } from '../lib/voucher-print.ts';
 
 // One labelled value of the paper. An empty value leaves a dotted line to write on.
 function Row({ label, children }: { label: string; children?: ReactNode }) {
@@ -30,6 +30,14 @@ export function VoucherPrintPage() {
   const { slug, id } = useParams({ strict: false }) as { slug?: string; id?: string };
   const t = useTranslations('vouchers');
   const f = useFormat();
+  const bookCurrency = useOrgCurrency();
+  const org = useQuery(orpc.org.get.queryOptions());
+  const orgMatchesSlug = Boolean(slug && org.data?.slug === slug);
+  const isGlobalOrg = orgMatchesSlug && isGlobalPack(org.data);
+  const effectiveCurrency =
+    orgMatchesSlug && org.data?.baseCurrency
+      ? normalizeOrgCurrency(org.data.baseCurrency)
+      : bookCurrency;
   const voucher = useQuery({ ...orpc.vouchers.get.queryOptions({ input: { id: id ?? '' } }), enabled: Boolean(id) });
   const state = voucherPrintState(voucher.data);
   // The tab names the paper ("Phiếu thu PT00001"), which is also the file name the browser offers when the paper is saved as PDF; the vouchers' screen name stands while there is no paper to name.
@@ -38,20 +46,57 @@ export function VoucherPrintPage() {
   const entry = useQuery({ ...orpc.journal.get.queryOptions({ input: { id: voucher.data?.journalEntryId ?? '' } }), enabled: state === 'ready' });
   const entities = useQuery(orpc.legalEntities.list.queryOptions());
 
-  if (voucher.isLoading) return <RowsSkeleton />;
-  if (voucher.error) return <ErrorText>{errorMessage(voucher.error)}</ErrorText>;
+  const loading = voucher.isLoading || org.isLoading || (org.data !== undefined && !orgMatchesSlug) || (!org.error && !org.data);
+  const v = voucher.data;
+  const ready = !loading && !voucher.error && !org.error && Boolean(v) && state === 'ready' && Boolean(v && isPrintableVoucherType(v.type));
+  const liveStatus = (
+    <p className="sr-only" role="status" aria-live="polite" data-testid="voucher-print-live-status">
+      {ready && v && isPrintableVoucherType(v.type) ? `${t(`types.${v.type}`)} ${v.code}` : ''}
+    </p>
+  );
+
+  if (loading) {
+    return (
+      <>
+        {liveStatus}
+        <div aria-busy="true" className="accounting-shimmer" data-testid="voucher-print-skeleton">
+          <RowsSkeleton />
+        </div>
+      </>
+    );
+  }
+  if (voucher.error) {
+    return (
+      <>
+        {liveStatus}
+        <ErrorText>{errorMessage(voucher.error)}</ErrorText>
+      </>
+    );
+  }
+  if (org.error) {
+    return (
+      <>
+        {liveStatus}
+        <ErrorText>{errorMessage(org.error)}</ErrorText>
+      </>
+    );
+  }
   const back = (
-    <Link to="/$slug/vouchers" params={{ slug: slug ?? '' }} className="text-sm text-link hover:underline print:hidden">
+    <Link
+      to="/$slug/vouchers"
+      params={{ slug: slug ?? '' }}
+      className="inline-flex min-h-11 items-center rounded-sm text-sm text-link hover:underline focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:min-h-11 print:hidden"
+    >
       {t('print.back')}
     </Link>
   );
-  const v = voucher.data;
   if (!v || state !== 'ready' || !isPrintableVoucherType(v.type)) {
     const why = state === 'not_cash' ? 'print.notCash' : state === 'not_posted' ? 'print.notPosted' : 'print.notFound';
     return (
-      <div className="space-y-3">
+      <div className="accounting-panel-reveal space-y-3">
+        {liveStatus}
         {back}
-        <p role="status" className="text-sm text-muted-foreground" data-testid="voucher-print-unavailable">
+        <p role="status" aria-live="polite" className="text-sm text-muted-foreground" data-testid="voucher-print-unavailable">
           {t(why)}
         </p>
       </div>
@@ -61,13 +106,14 @@ export function VoucherPrintPage() {
   const receipt = v.type === 'cash_receipt';
   const entity = (entities.data ?? []).find((e) => e.id === v.legalEntityId);
   const lines = entry.data ? printedLines(entry.data) : [];
-  const words = dongInWords(v.amount);
+  const words = formatVoucherAmountInWords(v.amount, { currency: effectiveCurrency, isGlobal: isGlobalOrg });
 
   return (
     <div className="mx-auto max-w-3xl">
+      {liveStatus}
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3 print:hidden">
         {back}
-        <Button type="button" onClick={() => window.print()}>
+        <Button type="button" className="min-h-11 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring" onClick={() => window.print()}>
           {t('print.button')}
         </Button>
       </div>
@@ -75,7 +121,7 @@ export function VoucherPrintPage() {
         aria-labelledby="voucher-print-title"
         data-testid="voucher-print"
         data-reversed={v.reversal ? 'true' : 'false'}
-        className="relative overflow-hidden rounded-md border bg-card p-6 text-foreground sm:p-8 print:rounded-none print:border-0 print:p-0"
+        className="accounting-entry-reveal relative overflow-hidden rounded-md border bg-card p-6 text-foreground sm:p-8 print:rounded-none print:border-0 print:p-0 print:transition-none"
       >
         {v.reversal && (
           <p
@@ -119,39 +165,41 @@ export function VoucherPrintPage() {
           <Row label={t('columns.account')}>{v.cashAccount}</Row>
           <Row label={t('columns.amount')}>
             <span className="font-semibold" data-testid="voucher-print-amount">
-              {f.money(v.amount)}
+              {f.money(v.amount, effectiveCurrency)}
             </span>
           </Row>
           <Row label={t('print.inWords')}>
-            <span data-testid="voucher-print-words">{words ?? '—'}</span>
+            <span data-testid="voucher-print-words">{words ?? '-'}</span>
           </Row>
         </dl>
         {lines.length > 0 && (
-          <Table container={{ className: 'mt-6 print:overflow-visible' }} className="relative caption-top [&_td]:whitespace-normal">
-            <TableCaption className="mt-0 mb-1 text-left font-medium text-foreground">{t('print.linesTitle')}</TableCaption>
-            <TableHeader>
-              <TableRow className="text-left text-muted-foreground hover:bg-transparent">
-                <TableHead scope="col" className="h-auto py-1 pr-2 pl-0 font-medium text-muted-foreground">
-                  {t('print.account')}
-                </TableHead>
-                <TableHead scope="col" className="h-auto px-2 py-1 text-right font-medium text-muted-foreground">
-                  {t('print.debit')}
-                </TableHead>
-                <TableHead scope="col" className="h-auto py-1 pr-0 pl-2 text-right font-medium text-muted-foreground">
-                  {t('print.credit')}
-                </TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {lines.map((l) => (
-                <TableRow key={l.lineNo}>
-                  <TableCell className="py-1 pr-2 pl-0">{l.account}</TableCell>
-                  <TableCell className="px-2 py-1 text-right tabular-nums">{l.debit ? f.money(l.debit) : ''}</TableCell>
-                  <TableCell className="py-1 pr-0 pl-2 text-right tabular-nums">{l.credit ? f.money(l.credit) : ''}</TableCell>
+          <div className="accounting-table-region">
+            <Table container={{ className: 'mt-6 print:overflow-visible' }} className="relative caption-top [&_td]:whitespace-normal">
+              <TableCaption className="mt-0 mb-1 text-left font-medium text-foreground">{t('print.linesTitle')}</TableCaption>
+              <TableHeader>
+                <TableRow className="text-left text-muted-foreground hover:bg-transparent">
+                  <TableHead scope="col" className="h-auto py-1 pr-2 pl-0 font-medium text-muted-foreground">
+                    {t('print.account')}
+                  </TableHead>
+                  <TableHead scope="col" className="h-auto px-2 py-1 text-right font-medium text-muted-foreground">
+                    {t('print.debit')}
+                  </TableHead>
+                  <TableHead scope="col" className="h-auto py-1 pr-0 pl-2 text-right font-medium text-muted-foreground">
+                    {t('print.credit')}
+                  </TableHead>
                 </TableRow>
-              ))}
-            </TableBody>
-          </Table>
+              </TableHeader>
+              <TableBody>
+                {lines.map((l) => (
+                  <TableRow key={l.lineNo}>
+                    <TableCell className="py-1 pr-2 pl-0">{l.account}</TableCell>
+                    <TableCell className="px-2 py-1 text-right tabular-nums">{l.debit ? f.money(l.debit, effectiveCurrency) : ''}</TableCell>
+                    <TableCell className="py-1 pr-0 pl-2 text-right tabular-nums">{l.credit ? f.money(l.credit, effectiveCurrency) : ''}</TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </div>
         )}
         <ul className="relative mt-10 flex flex-wrap gap-6 text-center text-sm print:flex-nowrap" data-testid="voucher-print-signatures">
           {VOUCHER_SIGNATURES[v.type].map((key) => (

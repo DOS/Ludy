@@ -23,8 +23,12 @@ import {
   teamworkBoqCache,
   teamworkCache,
   teamworkCaptureQueue,
+  teamworkMaterialsQueue,
   teamworkEodCache,
   teamworkFieldOpsCache,
+  teamworkProofsCache,
+  teamworkSiteLogPhotoController,
+  teamworkSiteLogsCache,
   teamworkSnagsWarrantyCache,
   teamworkManagerApprovalsCache,
   teamworkPhotoController,
@@ -33,6 +37,7 @@ import {
   teamworkTimeQueue,
 } from './runtime.ts';
 import { wipeLocalMobileData } from './screens/account/model.ts';
+import { sharedMaterialReceiptsIdempotencyStore } from './screens/teamwork/materials-model.ts';
 import { clearDeploymentAiCache } from './screens/conversations/model.ts';
 import { wipeVyAndMessengerQueries } from './screens/vy/model.ts';
 import { HomeScreen, LockScreen, SignInScreen } from './ui/screens.tsx';
@@ -101,11 +106,16 @@ export default function App() {
         void teamworkProjectsCache.clear();
         void teamworkBoqCache.clear();
         void teamworkFieldOpsCache.clear();
+        void teamworkProofsCache.clear();
+        void teamworkSiteLogsCache.clear();
         void teamworkSnagsWarrantyCache.clear();
         void teamworkManagerApprovalsCache.clear();
         void teamworkSopCache.clear();
         void teamworkCaptureQueue.clear();
+        void teamworkMaterialsQueue.clear();
+        sharedMaterialReceiptsIdempotencyStore.clearAll();
         void teamworkPhotoController.clearAll();
+        void teamworkSiteLogPhotoController.clearAll();
         void teamworkTimeQueue.clear();
       }
       previousScope.current = activeScope;
@@ -129,10 +139,17 @@ export default function App() {
         clearTeamworkBoqCache: () => teamworkBoqCache.clear(),
         clearTeamworkFieldOpsCache: () => teamworkFieldOpsCache.clear(),
         clearTeamworkSnagsWarrantyCache: () => teamworkSnagsWarrantyCache.clear(),
+        clearTeamworkProofsCache: () => teamworkProofsCache.clear(),
+        clearTeamworkSiteLogsCache: () => teamworkSiteLogsCache.clear(),
         clearTeamworkManagerApprovalsCache: () => teamworkManagerApprovalsCache.clear(),
         clearTeamworkSopCache: () => teamworkSopCache.clear(),
         clearTeamworkCaptureQueue: () => teamworkCaptureQueue.clear(),
+        clearTeamworkMaterialsQueue: async () => {
+          sharedMaterialReceiptsIdempotencyStore.clearAll();
+          await teamworkMaterialsQueue.clear();
+        },
         clearTeamworkPhotoQueue: () => teamworkPhotoController.clearAll(),
+        clearTeamworkSiteLogPhotoQueue: () => teamworkSiteLogPhotoController.clearAll(),
         clearTeamworkTimeQueue: () => teamworkTimeQueue.clear(),
         clearDeploymentAi: () => clearDeploymentAiCache(),
       });

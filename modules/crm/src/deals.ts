@@ -49,9 +49,12 @@ import { crmCustomFieldFilterResolver } from './custom-fields.ts';
 import type { Database, MemberRole } from '@ludy/db';
 import { z } from 'zod';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
+import { money } from '@ludy/l10n-vn';
+import { evaluateAndIssueReferralRewardInTrx, revokeReferralRewardOnDealReopenInTrx } from './referrals.ts';
 import { triggerEmailSequencesForCrm } from './email-sequence-trigger.ts';
 import { DEAL_DEFAULT_SORT, dealFields, dealSortColumns, dealSortText, dealsAfter } from './deal-filter.ts';
 import { closeNextSteps } from './next-steps.ts';
+import { deriveSourceKindFromConversation, parseStoredAttributionJson, snapshotDealAttribution } from './attribution.ts';
 import { assertSupportedCurrency, DEFAULT_CRM_CURRENCY, loadOrgBaseCurrency } from './org-currency.ts';
 import { assertActivePipeline, ensureDefaultPipeline, lockPipelineOrg } from './pipelines.ts';
 import { dealHasQuotes } from './quotes.ts';
@@ -475,6 +478,9 @@ export const dealCreate = defineCommand({
         changed_at: ctx.now,
       })
       .execute();
+    if (ctx.actor.type !== 'agent' && !(ctx.actor.type === 'user' && ctx.actor.mcp !== undefined)) {
+      await snapshotDealAttribution(ctx, { dealId: row.id, partyId: input.partyId });
+    }
     ctx.audit({ dealId: row.id, partyId: input.partyId, pipelineId: stage.pipelineId, stageId: stage.id, ownerUserId: owner, currency, ...(referredByPartyId ? { referredByPartyId } : {}) });
     await ctx.activity('kernel.party', input.partyId, 'deal.created', 'Tạo cơ hội bán hàng');
     return loadView(ctx, row.id);
@@ -606,7 +612,7 @@ export const dealMove = defineCommand({
     const before = await ctx.trx
       .selectFrom('ludy_crm.deal as d')
       .innerJoin('ludy_crm.pipeline_stage as s', (j) => j.onRef('s.org_id', '=', 'd.org_id').onRef('s.id', '=', 'd.stage_id'))
-      .select(['d.id', 'd.party_id', 'd.stage_id', 'd.closed_at', 'd.referred_by_party_id', 'd.referral_won_at', 'd.version', 's.kind as stage_kind', 's.name as stage_name'])
+      .select(['d.id', 'd.party_id', 'd.stage_id', 'd.amount', 'd.currency', 'd.closed_at', 'd.referred_by_party_id', 'd.referral_won_at', 'd.version', 's.kind as stage_kind', 's.name as stage_name'])
       .where('d.org_id', '=', ctx.orgId)
       .where('d.id', '=', input.dealId)
       .forUpdate('d')
@@ -692,6 +698,30 @@ export const dealMove = defineCommand({
     if (firstReferralWon && before.referred_by_party_id !== null) {
       await ctx.activity('kernel.party', before.referred_by_party_id, REFERRAL_WON_ACTIVITY_KIND, 'Cơ hội được giới thiệu đã thắng');
     }
+    if (before.stage_kind === 'won' && stage.kind !== 'won') {
+      await revokeReferralRewardOnDealReopenInTrx(ctx, { dealId: input.dealId, userId });
+    }
+    if (!sameClosedKind && stage.kind === 'won' && before.amount !== null && money(before.amount).gt(0)) {
+      const linkedOrder = await ctx.trx
+        .selectFrom('ludy_crm.sales_order')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('deal_id', '=', input.dealId)
+        .where('status', '=', 'confirmed')
+        .limit(1)
+        .executeTakeFirst();
+      if (!linkedOrder) {
+        await evaluateAndIssueReferralRewardInTrx(ctx, {
+          sourceKind: 'deal',
+          dealId: input.dealId,
+          partyId: before.party_id,
+          amount: money(before.amount).toFixed(),
+          currency: before.currency,
+          referredByPartyId: before.referred_by_party_id,
+          userId,
+        });
+      }
+    }
     return loadView(ctx, input.dealId);
   },
 });
@@ -712,6 +742,26 @@ export const dealDelete = defineCommand({
     if (deal.version !== input.version) throw stale();
     // A quote the customer holds is a document: a deal with one is kept (plan docs/plan/crm-quotes.md 4.1).
     if (await dealHasQuotes(ctx, input.dealId)) throw new DomainError('DEAL_HAS_QUOTES', 409, 'Cơ hội này đã có báo giá nên không xóa được');
+    // A deal linked to a recurring retainer (source or renewal cycle) is kept so retainer history stays intact (#12304).
+    const linkedRetainer = await ctx.trx
+      .selectFrom('ludy_crm.retainer')
+      .select(['id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('source_deal_id', '=', input.dealId)
+      .limit(1)
+      .executeTakeFirst();
+    const linkedCycle = linkedRetainer
+      ? null
+      : await ctx.trx
+          .selectFrom('ludy_crm.retainer_cycle')
+          .select(['id'])
+          .where('org_id', '=', ctx.orgId)
+          .where('renewal_deal_id', '=', input.dealId)
+          .limit(1)
+          .executeTakeFirst();
+    if (linkedRetainer || linkedCycle) {
+      throw new DomainError('DEAL_HAS_RETAINER', 409, 'Cơ hội này đang gắn với lịch gia hạn định kỳ nên không xóa được');
+    }
     await ctx.trx.deleteFrom('ludy_crm.deal').where('org_id', '=', ctx.orgId).where('id', '=', input.dealId).execute();
     ctx.audit({ dealId: input.dealId, partyId: deal.party_id });
     await ctx.activity('kernel.party', deal.party_id, 'deal.deleted', 'Xóa một cơ hội bán hàng');
@@ -901,12 +951,29 @@ export const dealCreateFromLead = defineCommand({
 
     const conv = await ctx.trx
       .selectFrom('ludy_kernel.conversation')
-      .select(['id', 'kind', 'channel_connection_id'])
+      .select([
+        'id',
+        'kind',
+        'channel_connection_id',
+        'referral_ad_id',
+        'lead_form_id',
+        'campaign_id',
+        'attribution',
+        'opened_at',
+        'last_inbound_at',
+      ])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.conversationId)
       .executeTakeFirst();
     if (!conv || conv.kind !== 'lead') throw new DomainError('CONVERSATION_NOT_FOUND', 404, 'Không tìm thấy khách hàng tiềm năng này');
     await assertParty(ctx, input.partyId);
+
+    const leadChannel = await ctx.trx
+      .selectFrom('ludy_kernel.channel_connection')
+      .select(['connected_by', 'provider'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', conv.channel_connection_id)
+      .executeTakeFirst();
 
     // Resolve target stage: explicit active open stage -> explicit active pipeline's first open stage -> default pipeline's first open stage.
     let targetStageId: string | null = null;
@@ -949,15 +1016,7 @@ export const dealCreateFromLead = defineCommand({
       .select(['created_by', 'base_currency'])
       .where('org_id', '=', ctx.orgId)
       .executeTakeFirst();
-    const channel = !tenant?.created_by
-      ? await ctx.trx
-          .selectFrom('ludy_kernel.channel_connection')
-          .select('connected_by')
-          .where('org_id', '=', ctx.orgId)
-          .where('id', '=', conv.channel_connection_id)
-          .executeTakeFirst()
-      : undefined;
-    const createdBy = tenant?.created_by ?? channel?.connected_by;
+    const createdBy = tenant?.created_by ?? leadChannel?.connected_by;
     if (!createdBy) throw new DomainError('ORG_CREATOR_MISSING', 409, 'Không xác định được người tạo cơ hội');
     const currency = tenant?.base_currency ?? DEFAULT_CRM_CURRENCY;
 
@@ -995,6 +1054,41 @@ export const dealCreateFromLead = defineCommand({
         changed_at: ctx.now,
       })
       .execute();
+    const leadSourceKind = deriveSourceKindFromConversation({
+      provider: leadChannel?.provider ?? null,
+      referralAdId: conv.referral_ad_id,
+      leadFormId: conv.lead_form_id,
+      campaignId: conv.campaign_id,
+    });
+    const leadUtm = parseStoredAttributionJson(conv.attribution);
+    // Lead ingest stores the true submission timestamp on `last_inbound_at` while `opened_at` is processing time.
+    const leadTouchedAt = conv.last_inbound_at ?? conv.opened_at;
+    let skipLandingFallback = false;
+    if (leadSourceKind === 'landing_page') {
+      const existingLandingTouch = await ctx.trx
+        .selectFrom('ludy_crm.attribution_touch')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('party_id', '=', input.partyId)
+        .where('deal_id', 'is', null)
+        .where('touch_role', '=', 'last')
+        .where('source_kind', '=', 'landing_page')
+        .where('touched_at', '>=', leadTouchedAt)
+        .executeTakeFirst();
+      skipLandingFallback = Boolean(existingLandingTouch);
+    }
+    await snapshotDealAttribution(ctx, {
+      dealId: row.id,
+      partyId: input.partyId,
+      fallback: skipLandingFallback
+        ? null
+        : {
+            sourceKind: leadSourceKind,
+            sourceRefId: conv.referral_ad_id ?? conv.lead_form_id ?? conv.campaign_id ?? null,
+            utm: leadUtm,
+            touchedAt: leadTouchedAt,
+          },
+    });
     ctx.audit({
       dealId: row.id,
       partyId: input.partyId,

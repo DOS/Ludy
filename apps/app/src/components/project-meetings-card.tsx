@@ -6,7 +6,7 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
-import { useTranslations } from 'use-intl';
+import { useLocale, useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@ludy/ui/components/card';
@@ -16,12 +16,14 @@ import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { getCurrentOrg } from '../lib/http-fetch.ts';
 import { formatSafeDate, resolveLinkedMeetingsSlug } from '../lib/linked-meetings-utils.ts';
+import { getMeetingReelCopy, resolveReelLocale } from '../lib/meeting-reel.ts';
 import { useModulesVersion } from '../lib/org-modules.ts';
 import {
   buildProjectMeetingRecordSearch,
   filterLinkableProjectMeetings,
 } from '../lib/project-meetings-workbench.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
+import { CrossMeetingRollup } from './cross-meeting-rollup.tsx';
 import { meetingsInstalled } from './linked-meetings.tsx';
 import { MeetingProjectStatus } from './meeting-project-status.tsx';
 import { ErrorText } from './ui.tsx';
@@ -60,6 +62,7 @@ export function ProjectMeetingsCard({
   const t = useTranslations('meetings');
   const tp = useTranslations('projects.meetingsCard');
   const tc = useTranslations('common');
+  const reelCopy = getMeetingReelCopy(resolveReelLocale(useLocale()));
   const f = useFormat();
   const baseId = useId();
   const pickerId = `${baseId}-picker`;
@@ -263,33 +266,48 @@ export function ProjectMeetingsCard({
         <CardTitle role="heading" aria-level={2} className="text-sm font-medium">
           {t('links.forProject')}
         </CardTitle>
-        {showEmptyActions && (
+        {(rows.length > 0 || showEmptyActions) && (
           <div className="flex flex-wrap items-center gap-2">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className={PHONE_TARGET}
-              aria-expanded={linkOpen}
-              aria-controls={linkOpen ? pickerId : undefined}
-              onClick={() => {
-                setLinkError(null);
-                setLinkOpen((prev) => !prev);
-              }}
-              data-testid="project-meetings-toggle-picker"
-            >
-              {linkOpen ? tp('cancelLink') : tp('linkExisting')}
-            </Button>
-            {recordSearch !== null && (
+            {rows.length > 0 && (
               <Link
-                to="/$slug/meetings/record"
+                to="/$slug/meetings/reel"
                 params={{ slug }}
-                search={recordSearch}
+                search={{ targetKind: 'project', targetId: normalizedProjectId }}
                 className={buttonVariants({ variant: 'outline', size: 'sm', className: PHONE_TARGET })}
-                data-testid="project-meetings-record-new"
+                data-testid="project-meetings-open-reel"
               >
-                {tp('recordNew')}
+                {reelCopy.entryButton}
               </Link>
+            )}
+            {showEmptyActions && (
+              <>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className={PHONE_TARGET}
+                  aria-expanded={linkOpen}
+                  aria-controls={linkOpen ? pickerId : undefined}
+                  onClick={() => {
+                    setLinkError(null);
+                    setLinkOpen((prev) => !prev);
+                  }}
+                  data-testid="project-meetings-toggle-picker"
+                >
+                  {linkOpen ? tp('cancelLink') : tp('linkExisting')}
+                </Button>
+                {recordSearch !== null && (
+                  <Link
+                    to="/$slug/meetings/record"
+                    params={{ slug }}
+                    search={recordSearch}
+                    className={buttonVariants({ variant: 'outline', size: 'sm', className: PHONE_TARGET })}
+                    data-testid="project-meetings-record-new"
+                  >
+                    {tp('recordNew')}
+                  </Link>
+                )}
+              </>
             )}
           </div>
         )}
@@ -369,6 +387,18 @@ export function ProjectMeetingsCard({
           </p>
         ) : (
           <>
+            <CrossMeetingRollup
+              key={`${statusScopeKey}-rollup`}
+              slug={slug}
+              orgId={orgId || undefined}
+              orgRole={org.data?.role}
+              orgMembers={org.data?.members}
+              kind="project"
+              targetId={normalizedProjectId}
+              projectName={projectName}
+              canRecordNew={showEmptyActions}
+              meetings={rows}
+            />
             <ul className="space-y-1 text-sm">
               {rows.map((m) => {
                 const dateLabel = formatSafeDate(m.startedAt, f.date);
