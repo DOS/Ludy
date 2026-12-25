@@ -8,6 +8,7 @@ import { HR_COMMISSION_MESSAGES } from './screens/hr/i18n-commission.ts';
 import { HR_MESSAGES_EN, HR_MESSAGES_VI } from './screens/hr/i18n-hr.ts';
 import { HR_JOB_PAY_CHANGE_MESSAGES } from './screens/hr/i18n-job-pay-change.ts';
 import { HR_KIOSK_MESSAGES } from './screens/hr/i18n-kiosk.ts';
+import { HR_LEAVE_CALENDAR_MESSAGES } from './screens/hr/i18n-leave-calendar.ts';
 import { HR_LEAVE_OT_MESSAGES } from './screens/hr/i18n-leave-ot.ts';
 import { HR_OPS_PULSE_MESSAGES } from './screens/hr/i18n-ops-pulse.ts';
 import { HR_PAYROLL_CLOSE_MESSAGES } from './screens/hr/i18n-payroll-close.ts';
@@ -2924,6 +2925,7 @@ const vi = {
   ...HR_COMMISSION_MESSAGES.vi,
   ...HR_JOB_PAY_CHANGE_MESSAGES.vi,
   ...HR_KIOSK_MESSAGES.vi,
+  ...HR_LEAVE_CALENDAR_MESSAGES.vi,
   ...HR_LEAVE_OT_MESSAGES.vi,
   ...HR_OPS_PULSE_MESSAGES.vi,
   ...HR_PAYSLIPS_MESSAGES_VI,
@@ -5825,6 +5827,7 @@ const en: Record<MessageKey, string> = {
   ...HR_COMMISSION_MESSAGES.en,
   ...HR_JOB_PAY_CHANGE_MESSAGES.en,
   ...HR_KIOSK_MESSAGES.en,
+  ...HR_LEAVE_CALENDAR_MESSAGES.en,
   ...HR_LEAVE_OT_MESSAGES.en,
   ...HR_OPS_PULSE_MESSAGES.en,
   ...HR_PAYSLIPS_MESSAGES_EN,
