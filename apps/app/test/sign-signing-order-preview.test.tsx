@@ -163,6 +163,28 @@ describe('Wave 47A (#12730): SigningOrderPreview rendering (VI and EN)', () => {
     expect(enHtml).toContain('CC after completion: HR Archive');
     expect(enHtml).toContain('Move Tran Thi Binh earlier');
     expect(enHtml).toContain('Move Tran Thi Binh later');
+    // Step 1 move-up and last active signer move-down must be disabled even when CC follows.
+    expect(enHtml).toMatch(/disabled=""[^>]*data-testid="signing-order-preview-move-up-emp"/);
+    expect(enHtml).toMatch(/disabled=""[^>]*data-testid="signing-order-preview-move-down-dir"/);
+    // Active mode toggle button remains enabled for contrast and keyboard focus.
+    expect(enHtml).toMatch(/aria-pressed="true"[^>]*data-testid="signing-order-preview-mode-sequential-btn"/);
+    expect(enHtml).not.toMatch(/disabled=""[^>]*data-testid="signing-order-preview-mode-sequential-btn"/);
+  });
+
+  it('renders singular step label when duplicate sequential orders collapse to 1 step', () => {
+    const dupSigners: SigningOrderPreviewSigner[] = [
+      makeSigner({ id: 's1', name: 'Signer One', routingOrder: 1 }),
+      makeSigner({ id: 's2', name: 'Signer Two', routingOrder: 1 }),
+    ];
+    const enHtml = renderWithIntl(
+      'en',
+      <SigningOrderPreview
+        signers={dupSigners}
+        routingMode="sequential"
+      />,
+    );
+    expect(enHtml).toContain('1 step for 2 signers in order.');
+    expect(enHtml).toContain('data-testid="signing-order-preview-duplicate-order-note"');
   });
 
   it('renders parallel all-at-once view without reorder buttons in VI and EN', () => {

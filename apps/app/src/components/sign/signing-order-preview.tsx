@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Visual signing-order flow preview and parallel/sequential summary for draft eSign envelopes (#12730).
 // Runs 100% deterministically with AI off and never alters server routing or send gates.
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -217,12 +217,35 @@ export function SigningOrderPreview({
   onMoveSigner,
 }: SigningOrderPreviewProps) {
   const t = useTranslations('sign.signingOrderPreview');
+  const [reordering, setReordering] = useState(false);
+  const isBusy = busy || reordering;
 
   const flow = useMemo(() => buildSigningOrderFlow(signers, routingMode), [signers, routingMode]);
   const signerIndexById = useMemo(
     () => new Map(signers.map((signer, index) => [signer.id, index])),
     [signers],
   );
+  const activeSignerIndexById = useMemo(() => {
+    const map = new Map<string, number>();
+    let activeIdx = 0;
+    for (const signer of signers) {
+      if (signer.signerRole !== 'cc') {
+        map.set(signer.id, activeIdx);
+        activeIdx += 1;
+      }
+    }
+    return map;
+  }, [signers]);
+
+  const handleMove = async (signerId: string, direction: -1 | 1) => {
+    if (!onMoveSigner || isBusy) return;
+    setReordering(true);
+    try {
+      await onMoveSigner(signerId, direction);
+    } finally {
+      setReordering(false);
+    }
+  };
 
   const summaryText =
     flow.activeSignerCount <= 1
@@ -231,11 +254,11 @@ export function SigningOrderPreview({
         : null
       : routingMode === 'sequential'
         ? t('summarySequential', {
-            steps: String(flow.steps.length),
-            signers: String(flow.activeSignerCount),
+            steps: flow.steps.length,
+            signers: flow.activeSignerCount,
           })
         : t('summaryParallel', {
-            signers: String(flow.activeSignerCount),
+            signers: flow.activeSignerCount,
           });
 
   const hintText =
@@ -283,8 +306,12 @@ export function SigningOrderPreview({
             variant={routingMode === 'sequential' ? 'default' : 'outline'}
             className="min-h-11 px-3 text-xs sm:min-h-9"
             aria-pressed={routingMode === 'sequential'}
-            disabled={busy || routingMode === 'sequential'}
-            onClick={() => onChangeRoutingMode?.('sequential')}
+            disabled={isBusy}
+            onClick={() => {
+              if (routingMode !== 'sequential') {
+                onChangeRoutingMode?.('sequential');
+              }
+            }}
             data-testid={`${testIdPrefix}-mode-sequential-btn`}
           >
             {t('modeSequential')}
@@ -295,8 +322,12 @@ export function SigningOrderPreview({
             variant={routingMode === 'parallel' ? 'default' : 'outline'}
             className="min-h-11 px-3 text-xs sm:min-h-9"
             aria-pressed={routingMode === 'parallel'}
-            disabled={busy || routingMode === 'parallel'}
-            onClick={() => onChangeRoutingMode?.('parallel')}
+            disabled={isBusy}
+            onClick={() => {
+              if (routingMode !== 'parallel') {
+                onChangeRoutingMode?.('parallel');
+              }
+            }}
             data-testid={`${testIdPrefix}-mode-parallel-btn`}
           >
             {t('modeParallel')}
@@ -362,9 +393,16 @@ export function SigningOrderPreview({
                     <div className="space-y-1.5">
                       {step.signers.map((signer) => {
                         const originalIndex = signerIndexById.get(signer.id) ?? 0;
+                        const activeIndex = activeSignerIndexById.get(signer.id) ?? 0;
                         const palette = signerChipStyle(originalIndex);
-                        const canMoveEarlier = originalIndex > 0;
-                        const canMoveLater = originalIndex < signers.length - 1;
+                        const canMoveEarlier =
+                          activeIndex > 0 &&
+                          originalIndex > 0 &&
+                          signers[originalIndex - 1]?.signerRole !== 'cc';
+                        const canMoveLater =
+                          activeIndex < flow.activeSignerCount - 1 &&
+                          originalIndex < signers.length - 1 &&
+                          signers[originalIndex + 1]?.signerRole !== 'cc';
                         return (
                           <div
                             key={signer.id}
@@ -400,9 +438,9 @@ export function SigningOrderPreview({
                                   size="sm"
                                   variant="outline"
                                   className="min-h-11 min-w-11 px-2"
-                                  disabled={busy || !canMoveEarlier}
+                                  disabled={isBusy || !canMoveEarlier}
                                   aria-label={t('moveEarlierLabel', { name: signer.name })}
-                                  onClick={() => void onMoveSigner?.(signer.id, -1)}
+                                  onClick={() => void handleMove(signer.id, -1)}
                                   data-testid={`${testIdPrefix}-move-up-${signer.id}`}
                                 >
                                   <MoveEarlierIcon />
@@ -412,9 +450,9 @@ export function SigningOrderPreview({
                                   size="sm"
                                   variant="outline"
                                   className="min-h-11 min-w-11 px-2"
-                                  disabled={busy || !canMoveLater}
+                                  disabled={isBusy || !canMoveLater}
                                   aria-label={t('moveLaterLabel', { name: signer.name })}
-                                  onClick={() => void onMoveSigner?.(signer.id, 1)}
+                                  onClick={() => void handleMove(signer.id, 1)}
                                   data-testid={`${testIdPrefix}-move-down-${signer.id}`}
                                 >
                                   <MoveLaterIcon />

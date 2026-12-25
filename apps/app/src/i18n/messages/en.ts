@@ -63114,7 +63114,7 @@ export const en = {
       modeSequential: 'Sequential',
       modeParallel: 'Parallel',
       modeToggleGroupLabel: 'Signing order mode',
-      summarySequential: '{steps} steps for {signers} signers in order.',
+      summarySequential: '{steps, plural, one {# step} other {# steps}} for {signers} signers in order.',
       summaryParallel: 'All {signers} signers invited at once.',
       summarySingle: '1 signer receives this invite immediately.',
       hintSequential: 'Each signer receives the invite only after the previous step finishes.',
