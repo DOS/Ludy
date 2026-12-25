@@ -1,6 +1,6 @@
 // The org's chart of accounts on screen (issue #319): TT133/TT99 or Global accounts plus the org's sub-accounts, as
 // finance.accounts.list returns them (inactive sub-accounts included).
-import { isRevenueAccount, isTaggedCode, type DocumentDirection } from '@ludy/kernel-contract';
+import { isCalendarDate, isRevenueAccount, isTaggedCode, vietnamToday, type DocumentDirection } from '@ludy/kernel-contract';
 import { sanitizeDownloadFilename } from './save-file.ts';
 
 export interface ChartAccount {
@@ -32,6 +32,86 @@ export interface FilterChartOfAccountsOptions {
   filter?: AccountBrowserFilter | undefined;
   includeInactive?: boolean | undefined;
   style?: ChartStyle | undefined;
+}
+
+export interface ChartOfAccountsSummary {
+  total: number;
+  active: number;
+  custom: number;
+  inactive: number;
+  standard: number;
+  chartStyle: ChartStyle;
+}
+
+export interface ResolveChartOrgMatchInput {
+  routeSlug?: unknown;
+  propSlug?: string | undefined;
+  loadedOrgSlug?: string | undefined;
+  hasOrgData?: boolean | undefined;
+  orgError?: unknown;
+  isBrowser?: boolean | undefined;
+}
+
+export interface ChartOrgMatch {
+  slug: string | undefined;
+  orgMatchesSlug: boolean;
+}
+
+const normalizeSlug = (value: unknown): string | undefined =>
+  typeof value === 'string' && value.trim().length > 0 ? value.trim() : undefined;
+
+/**
+ * Resolves the active tenant slug and fail-closed `orgMatchesSlug` guard for ChartOfAccountsCard.
+ * - Fails closed if route slug and prop slug disagree, if `org.get` errored, or if loaded `org.data` mismatches or lacks a slug.
+ * - Fails closed if detached (no route/prop slug) while `org.data` is loaded.
+ * - In browser/mounted runtime (`isBrowser === true`), always fails closed until `org.get` resolves with a matching slug.
+ * - Preserves isolated non-browser SSR unit tests (`isBrowser === false`, `org.data === undefined`, no error) that
+ *   pre-seed `accounts.list` without seeding `org.get`.
+ */
+export function resolveChartOrgMatch(input: ResolveChartOrgMatchInput): ChartOrgMatch {
+  const routeSlug = normalizeSlug(input.routeSlug);
+  const propSlug = normalizeSlug(input.propSlug);
+  const loadedOrgSlug = normalizeSlug(input.loadedOrgSlug);
+
+  if (routeSlug !== undefined && propSlug !== undefined && routeSlug !== propSlug) {
+    return { slug: routeSlug, orgMatchesSlug: false };
+  }
+  const slug = routeSlug ?? propSlug;
+  if (input.orgError) {
+    return { slug, orgMatchesSlug: false };
+  }
+  if (loadedOrgSlug !== undefined) {
+    return { slug, orgMatchesSlug: slug !== undefined && loadedOrgSlug === slug };
+  }
+  if (input.hasOrgData) {
+    return { slug, orgMatchesSlug: false };
+  }
+  const isBrowser = input.isBrowser ?? typeof window !== 'undefined';
+  if (isBrowser) {
+    return { slug, orgMatchesSlug: false };
+  }
+  return { slug, orgMatchesSlug: true };
+}
+
+/**
+ * Returns the local calendar ISO date (YYYY-MM-DD) for Global orgs, falling back safely to `vietnamToday()` on invalid Dates.
+ */
+export function localCalendarIsoDate(now: Date = new Date()): string {
+  if (Number.isNaN(now.getTime())) return vietnamToday();
+  const year = String(now.getFullYear()).padStart(4, '0');
+  const month = String(now.getMonth() + 1).padStart(2, '0');
+  const day = String(now.getDate()).padStart(2, '0');
+  const candidate = `${year}-${month}-${day}`;
+  return isCalendarDate(candidate) ? candidate : vietnamToday();
+}
+
+/**
+ * Returns the effective calendar date for Chart of Accounts regime lookups and CSV filenames:
+ * local calendar ISO date for Global orgs, and Vietnam today (UTC+7) for Vietnam orgs.
+ */
+export function chartEffectiveToday(options?: { isGlobal?: boolean | undefined; now?: Date | undefined }): string {
+  const now = options?.now ?? new Date();
+  return options?.isGlobal ? localCalendarIsoDate(now) : vietnamToday(now);
 }
 
 export const accountLabel = (a: Pick<ChartAccount, 'code' | 'name'>) => (a.name ? `${a.code} · ${a.name}` : a.code);
@@ -225,6 +305,35 @@ export function countChartOfAccountsByFilter(
   return counts;
 }
 
+/**
+ * Computes Active / Custom / Inactive / Standard counts and resolved chart style in a single O(n) pass.
+ */
+export function summarizeChartOfAccounts(
+  accounts: readonly ChartAccount[],
+  options?: { style?: ChartStyle | undefined; fallbackStyle?: ChartStyle | undefined },
+): ChartOfAccountsSummary {
+  const chartStyle =
+    options?.style ?? (accounts.length > 0 ? detectChartStyle(accounts) : (options?.fallbackStyle ?? 'vn'));
+  let active = 0;
+  let custom = 0;
+  let inactive = 0;
+  let standard = 0;
+  for (const account of accounts) {
+    if (account.active) active += 1;
+    else inactive += 1;
+    if (account.custom) custom += 1;
+    else standard += 1;
+  }
+  return {
+    total: accounts.length,
+    active,
+    custom,
+    inactive,
+    standard,
+    chartStyle,
+  };
+}
+
 export const CHART_OF_ACCOUNTS_CSV_UTF8_BOM = '\uFEFF';
 export const CHART_OF_ACCOUNTS_CSV_HEADERS = [
   'code',
@@ -234,10 +343,29 @@ export const CHART_OF_ACCOUNTS_CSV_HEADERS = [
   'type',
   'status',
 ] as const;
+export const CHART_OF_ACCOUNTS_AUDIT_CSV_HEADERS = [
+  'code',
+  'name',
+  'class',
+  'chartStyle',
+  'parentCode',
+  'rootCode',
+  'type',
+  'status',
+] as const;
 
-const FORMULA_INJECTION_PREFIX_RE = /^[=+\-@\t\r]/;
-// Leading ASCII whitespace, C0/C1 controls, or Unicode format/invisible chars spreadsheets may strip before evaluating a formula.
-const LEADING_FORMULA_MASK_RE = /^[\s\p{Cc}\p{Cf}\u034F\u115F\u1160\u180B-\u180E\u2800\u3164\uFFA0]+/u;
+export interface BuildChartOfAccountsCsvOptions {
+  includeAuditColumns?: boolean | undefined;
+  style?: ChartStyle | undefined;
+}
+
+const FORMULA_INJECTION_PREFIX_RE = /^[=+\-@\t\r\n]/;
+// Leading ASCII whitespace, C0/C1 controls, lone surrogates, Unicode format/bidi chars, invisible fillers, and Unicode Tags
+// that spreadsheets may strip before evaluating a formula.
+const LEADING_FORMULA_MASK_RE =
+  /^[\s\p{Cc}\p{Cf}\p{Cs}\u034F\u115F\u1160\u17B4\u17B5\u180B-\u180E\u2800\u3164\uFFA0\u{E0000}-\u{E007F}]+/u;
+const INVISIBLE_FILENAME_CHARS_RE =
+  /[\p{Cc}\p{Cf}\p{Cs}\u034F\u115F\u1160\u17B4\u17B5\u180B-\u180E\u2800\u3164\uFFA0\u{E0000}-\u{E007F}]+/gu;
 const CSV_NEEDS_QUOTING_RE = /[",;\t\r\n]/;
 
 export function neutralizeChartCsvCell(raw: string): string {
@@ -262,9 +390,34 @@ export function escapeChartCsvCell(raw: string | null | undefined): string {
 }
 
 /**
- * Builds a formula-safe UTF-8 BOM RFC 4180 CSV export of the given Chart of Accounts rows.
+ * Builds a formula-safe UTF-8 BOM RFC 4180 CRLF CSV export of the given Chart of Accounts rows.
+ * Pass `{ includeAuditColumns: true, style }` (or use `buildChartOfAccountsAuditCsv`) to include resolved
+ * accounting `class` (`asset`/`liability`/`equity`/`revenue`/`expense`/`other`) and `chartStyle` (`vn`/`global`).
  */
-export function buildChartOfAccountsCsv(accounts: readonly ChartAccount[]): string {
+export function buildChartOfAccountsCsv(
+  accounts: readonly ChartAccount[],
+  options?: BuildChartOfAccountsCsvOptions,
+): string {
+  if (options?.includeAuditColumns) {
+    const resolvedStyle = options.style ?? detectChartStyle(accounts);
+    const lines: string[] = [CHART_OF_ACCOUNTS_AUDIT_CSV_HEADERS.map(escapeChartCsvCell).join(',')];
+    for (const account of accounts) {
+      lines.push(
+        [
+          escapeChartCsvCell(account.code),
+          escapeChartCsvCell(account.name),
+          escapeChartCsvCell(classifyAccountClass(account, resolvedStyle)),
+          escapeChartCsvCell(resolvedStyle),
+          escapeChartCsvCell(account.parentCode ?? ''),
+          escapeChartCsvCell(account.rootCode),
+          escapeChartCsvCell(account.custom ? 'custom' : 'standard'),
+          escapeChartCsvCell(account.active ? 'active' : 'inactive'),
+        ].join(','),
+      );
+    }
+    return `${CHART_OF_ACCOUNTS_CSV_UTF8_BOM}${lines.join('\r\n')}\r\n`;
+  }
+
   const lines: string[] = [CHART_OF_ACCOUNTS_CSV_HEADERS.map(escapeChartCsvCell).join(',')];
   for (const account of accounts) {
     lines.push(
@@ -281,17 +434,30 @@ export function buildChartOfAccountsCsv(accounts: readonly ChartAccount[]): stri
   return `${CHART_OF_ACCOUNTS_CSV_UTF8_BOM}${lines.join('\r\n')}\r\n`;
 }
 
+/**
+ * Builds the enriched regime-aware Audit CSV (with resolved `class` and `chartStyle`) for Chart of Accounts exports.
+ */
+export function buildChartOfAccountsAuditCsv(
+  accounts: readonly ChartAccount[],
+  options?: { style?: ChartStyle | undefined },
+): string {
+  return buildChartOfAccountsCsv(accounts, { includeAuditColumns: true, style: options?.style });
+}
+
 export function chartOfAccountsCsvFilename(
   filter: AccountBrowserFilter = 'all',
   orgSlug?: string,
+  exportDate?: string,
 ): string {
-  const cleanSlug = foldAccountSearchText(orgSlug ?? '')
+  const cleanSlug = foldAccountSearchText((orgSlug ?? '').replace(INVISIBLE_FILENAME_CHARS_RE, ''))
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, 48)
     .replace(/-+$/, '');
   const filterSuffix = filter === 'all' ? '' : `-${filter}`;
-  const rawName = `${cleanSlug ? `${cleanSlug}-` : ''}chart-of-accounts${filterSuffix}.csv`;
+  const safeDate = exportDate && isCalendarDate(exportDate) ? exportDate : '';
+  const dateSuffix = safeDate ? `-${safeDate}` : '';
+  const rawName = `${cleanSlug ? `${cleanSlug}-` : ''}chart-of-accounts${filterSuffix}${dateSuffix}.csv`;
   return sanitizeDownloadFilename(rawName);
 }
 

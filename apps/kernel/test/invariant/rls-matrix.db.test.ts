@@ -49,6 +49,10 @@ const MACHINERY = new Set([
   // the worker claims them and by the sweep after 10 minutes): reached only by definers, RLS enabled, no login role grant. Their tables landed in #4316 (step 2), which removed them from PENDING_TABLES.
   'ludy_finance.marketplace_hook',
   'ludy_finance.marketplace_hook_notice',
+  // #12907 (Wave 25-1 #12908, Step 0): live payment collection webhook hook key (only the SHA-256 of 128 random bits, never the key) and transient signed notices waiting for worker HMAC-SHA512 verification
+  // (deleted on claim and by 10-minute sweep): reached only by definers, RLS enabled, zero login role grants. Land before their tables (PENDING_TABLES).
+  'ludy_finance.payment_collection_hook',
+  'ludy_finance.payment_collection_webhook_notice',
   // The sealed copy of a closed ads connection's token (W2-1, #2296): read only by the revoke worker through a definer.
   'ludy_ads.ad_token_seal',
   // #9548: definer-only CredentialBroker-sealed API key envelope per BYO CRM enrichment connector: reached only by definers, RLS enabled, zero login role grants.
@@ -254,6 +258,13 @@ const PENDING_TABLES = new Set<string>([
   // #10102 (Wave 5C-B1, Step 0 #10109 -> Slice 1; Refs #10099): ludy_finance.employee_advance, ludy_finance.expense_claim, and ludy_finance.expense_claim_line graduated to active RLS checks.
   // #10100 (Wave 5C-A1, Step 1; Refs #10099): ludy_finance.recurring_sales_invoice and ludy_finance.recurring_sales_invoice_run graduated to active RLS checks in Step 1.
   // #11699 (Accounting Partner Connect Slice 1, graduated from Step 0 #11706, ADR-0070): ludy_finance.partner_access_audit graduated to active APPEND_ONLY RLS checks.
+  // #12907 (Wave 25-0 Step 0): pre-registered Wave 25-1 (#12908 Tingee live payment collection hooks & notices), Wave 25-5 (#12904 recurring customer invoices), and Wave 25-6 (#12905 external accountant period review hub). Land before their tables.
+  'ludy_finance.payment_collection_hook',
+  'ludy_finance.payment_collection_webhook_notice',
+  'ludy_finance.period_review_query',
+  'ludy_finance.period_review_signoff',
+  'ludy_finance.recurring_invoice_generation',
+  'ludy_finance.recurring_invoice_template',
   // #7039 (Stock costing methods, Build 14a, step 0; Refs #2525): per-entity fiscal-year costing policy and append-only FIFO closing layers. Lands before their tables.
   'ludy_finance.stock_costing_policy',
   // #7042 (Optional lot and expiry tracking, Build 14d; Refs #2525): ludy_finance.stock_lot graduated to active RLS checks in Step 1.
@@ -1049,6 +1060,8 @@ const APPEND_ONLY = new Set<string>([
   'ludy_finance.partner_access_audit',
   // #7918 (Wave 65a, step 0b; Refs #7892, #7929): idempotency log of generated recurring fixed-expense voucher proposals; append-only (SELECT and INSERT only).
   'ludy_finance.recurring_expense_generation',
+  // #12907 (Wave 25-5 #12904, Step 0): idempotency log of generated recurring customer invoice drafts; append-only (SELECT and INSERT only, matching recurring_expense_generation).
+  'ludy_finance.recurring_invoice_generation',
   // #2682 N3: count lines are entered once for a draft count; a mistake cancels the draft instead of editing lines.
   'ludy_finance.stock_count_line',
   // #7039 (Stock costing methods, Build 14a, step 0; Refs #2525): remaining open FIFO cost layers at the end of a closed month; append-only (SELECT and INSERT only) like stock_period and stock_period_item.
@@ -1340,6 +1353,12 @@ let expenseBudgetMonthSeq = 0;
 const expenseBudgetMonth = () => {
   const n = expenseBudgetMonthSeq++;
   return `${2030 + Math.floor(n / 12)}-${String((n % 12) + 1).padStart(2, '0')}`;
+};
+// A period review sign-off (#12907 / #12905) is unique per (org_id, legal_entity_id, period_ym): each seeded row takes the next month from 2034-01.
+let periodReviewSignoffMonthSeq = 0;
+const periodReviewSignoffMonth = () => {
+  const n = periodReviewSignoffMonthSeq++;
+  return `${2034 + Math.floor(n / 12)}-${String((n % 12) + 1).padStart(2, '0')}`;
 };
 // A sales revenue target (#9551 Slice 2) is unique per (org_id, period_kind, period_start) for org scope: each seeded row takes the next month from 2032-01.
 let salesTargetMonthSeq = 0;
@@ -6331,6 +6350,16 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // #12907 (Wave 25-1 #12908, Step 0): per-connection webhook hook key (SHA-256 of 128 random bits) for live payment collection (mirrors bank_feed_hook). Definer-only, in MACHINERY; lands in PENDING_TABLES before its migration.
+  'ludy_finance.payment_collection_hook': {
+    make: (o) => {
+      const connection = { ...channelConnectionRow(o), provider: 'bank_tingee' };
+      return {
+        setup: [{ table: 'ludy_kernel.channel_connection', values: connection }],
+        row: { org_id: o.id, id: randomUUID(), channel_connection_id: connection.id, key_sha256: hex64() },
+      };
+    },
+  },
   // #9532 (Tingee payment collection & VA foundation, step 0 of 2): inbound-only payment collection intent (dynamic QR / payment link / VA) with tenant RLS via apply_tenant_rls. Lands in PENDING_TABLES before its migration.
   'ludy_finance.payment_collection_intent': {
     update: { set: 'status = status', blindSet: "status = 'pending'" },
@@ -6365,6 +6394,20 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         processing_status: 'received',
       },
     }),
+  },
+  // #12907 (Wave 25-1 #12908, Step 0): transient signed webhook notice parked for worker HMAC-SHA512 verification (mirrors bank_feed_webhook_notice). Definer-only, in MACHINERY; deleted on claim and by 10-minute sweep. Lands in PENDING_TABLES before its migration.
+  'ludy_finance.payment_collection_webhook_notice': {
+    make: (o) => {
+      const connection = { ...channelConnectionRow(o), provider: 'bank_tingee' };
+      const hook = { org_id: o.id, id: randomUUID(), channel_connection_id: connection.id, key_sha256: hex64() };
+      return {
+        setup: [
+          { table: 'ludy_kernel.channel_connection', values: connection },
+          { table: 'ludy_finance.payment_collection_hook', values: hook },
+        ],
+        row: { org_id: o.id, id: randomUUID(), hook_id: hook.id, request_id: randomUUID(), notice_timestamp: '20261225120000000', signature: hex64(), body: '{"clientId":"rls-matrix"}' },
+      };
+    },
   },
   // #7981 (Wave 63b, step 0; Refs #7890): cross-channel (Email + Zalo OA) 3-stage payment reminder delivery log.
   // Takes the org's default legal entity via b_legal_entity (FK ludy_kernel.legal_entity) and seeds its customer party; status transitions from queued to sent/failed. Lands in PENDING_TABLES before its migration.
@@ -6423,6 +6466,35 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     seed: false,
     noInsertControl: 'one row per org, which the posting guard already created',
     make: (o) => ({ row: { org_id: o.id, locked_from: '2020-01-01', locked_through: '2020-01-31', updated_by: o.owner } }),
+  },
+  // #12907 (Wave 25-6 #12905, Step 0): external accountant period review query pinned to (org_id, legal_entity_id, period_ym) with optional voucher_id/bank_line_id.
+  // Takes the org's default legal entity via b_legal_entity (FK ludy_kernel.legal_entity) with le_scope enforcement; lands in PENDING_TABLES before its migration.
+  'ludy_finance.period_review_query': {
+    update: { set: 'status = status', blindSet: "status = 'open'" },
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        period_ym: '2026-12',
+        status: 'open',
+        subject: `RLS matrix review query ${tag()}`,
+        created_by: o.owner,
+      },
+    }),
+  },
+  // #12907 (Wave 25-6 #12905, Step 0): per-entity external accountant period review sign-off status (in_review | needs_changes | ready_for_filing).
+  // Takes the org's default legal entity via b_legal_entity (FK ludy_kernel.legal_entity) with le_scope enforcement; lands in PENDING_TABLES before its migration.
+  'ludy_finance.period_review_signoff': {
+    update: { set: 'status = status', blindSet: "status = 'in_review'" },
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        period_ym: periodReviewSignoffMonth(),
+        status: 'in_review',
+        reviewer_user_id: o.owner,
+      },
+    }),
   },
   // The tax portal's purchase lists (#465): one imported file per period, pending until the worker records its outcome;
   // the same file once per period while not removed, so every row gets its own period. Tenant roles update only the
@@ -6577,6 +6649,66 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         created_by: o.owner,
       },
     }),
+  },
+  // #12907 (Wave 25-5 #12904, Step 0): idempotency log tying a recurring customer invoice template and period_ym to its generated draft sales invoice/proposal.
+  // Takes the org's default legal entity via b_legal_entity (FK ludy_kernel.legal_entity), seeds its parent template and party, and is append-only (SELECT and INSERT only). Lands in PENDING_TABLES before its migration.
+  'ludy_finance.recurring_invoice_generation': {
+    make: (o) => {
+      const party = randomUUID();
+      const template = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_kernel.party', values: { org_id: o.id, id: party, kind: 'organization', name: `RLS matrix customer ${tag()}` } },
+          {
+            table: 'ludy_finance.recurring_invoice_template',
+            values: {
+              org_id: o.id,
+              id: template,
+              party_id: party,
+              label: `RLS matrix recurring invoice ${tag()}`,
+              frequency: 'monthly',
+              day_of_month: 5,
+              currency: 'VND',
+              lines_json: JSON.stringify([{ description: 'Monthly retainer', quantity: '1', unit_price: '1000000', vat_rate: '10%' }]),
+              auto_payment_link: 'false',
+              active: 'true',
+              created_by: o.owner,
+            },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          template_id: template,
+          period_ym: '2026-12',
+          created_by: o.owner,
+        },
+      };
+    },
+  },
+  // #12907 (Wave 25-5 #12904, Step 0): recurring customer invoice template per legal entity (monthly | quarterly, decimal-string safe currency/lines_json, optional auto_payment_link).
+  // Takes the org's default legal entity via b_legal_entity (FK ludy_kernel.legal_entity) and seeds its customer party; lands in PENDING_TABLES before its migration.
+  'ludy_finance.recurring_invoice_template': {
+    update: { set: 'label = label' },
+    make: (o) => {
+      const party = randomUUID();
+      return {
+        setup: [{ table: 'ludy_kernel.party', values: { org_id: o.id, id: party, kind: 'organization', name: `RLS matrix customer ${tag()}` } }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          party_id: party,
+          label: `RLS matrix recurring invoice ${tag()}`,
+          frequency: 'monthly',
+          day_of_month: 5,
+          currency: 'VND',
+          lines_json: JSON.stringify([{ description: 'Monthly retainer', quantity: '1', unit_price: '1000000', vat_rate: '10%' }]),
+          auto_payment_link: 'false',
+          active: 'true',
+          created_by: o.owner,
+        },
+      };
+    },
   },
   // #10100 (Wave 5C-A1, Step 0; Refs #10099): recurring sales invoice schedule per legal entity.
   // Takes the org's default legal entity via b_legal_entity (FK ludy_kernel.legal_entity). Lands in PENDING_TABLES before its migration.

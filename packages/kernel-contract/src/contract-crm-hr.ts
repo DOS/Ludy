@@ -1675,6 +1675,12 @@ import {
   zHrOffboardingSettlementHubInput,
   zHrOffboardingSettlementHubResult,
 } from './hr-offboarding-hub.ts';
+import {
+  zHrAttendanceExceptionWorkbenchBatchApproveCleanInput,
+  zHrAttendanceExceptionWorkbenchBatchApproveCleanResult,
+  zHrAttendanceExceptionWorkbenchReadInput,
+  zHrAttendanceExceptionWorkbenchReadResult,
+} from './hr-stage45.ts';
 
   // Ludy CRM's booking slice (issue #1314), when the deployment runs the crm module: the org's event types, which
   // everyone reads; owners and admins manage them all, a member those they host.
@@ -2485,6 +2491,14 @@ export const hrContract = {
     list: oc.input(zHrAttendanceList).output(zHrAttendanceListResult),
     adjust: oc.input(zHrAttendanceAdjust).output(zHrAdminAttendanceRow),
     decideException: oc.input(zHrAttendanceExceptionDecide).output(zHrAdminAttendanceRow),
+    exceptionWorkbench: {
+      read: oc
+        .input(zHrAttendanceExceptionWorkbenchReadInput)
+        .output(zHrAttendanceExceptionWorkbenchReadResult),
+      batchApproveClean: oc
+        .input(zHrAttendanceExceptionWorkbenchBatchApproveCleanInput)
+        .output(zHrAttendanceExceptionWorkbenchBatchApproveCleanResult),
+    },
     corrections: {
       list: oc.input(zHrAttendanceCorrectionList).output(z.array(zHrAttendanceCorrectionView)),
       approveL1: oc.input(zHrAttendanceCorrectionDecide).output(zHrAttendanceCorrectionActionResult),
