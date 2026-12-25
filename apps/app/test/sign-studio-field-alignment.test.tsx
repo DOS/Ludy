@@ -567,9 +567,9 @@ describe('StudioAlignmentToolbar & SignPrepareStudio mounted DOM interactions (#
       await fireWindowKeyDown({ key: 'ArrowRight', target: inputEl });
       expect(byTestId(container, 'debug-f1-pos')?.textContent).toBe('0.12,0.2,0.28');
 
-      // 4. ArrowRight on canvas nudges f1 safely
+      // 4. ArrowRight on canvas nudges f1 by 1px on the rendered pdf-page-surface (FakeDomNode rect is 100x100 => +0.01)
       await fireWindowKeyDown({ key: 'ArrowRight', target: container });
-      expect(byTestId(container, 'debug-f1-pos')?.textContent).toBe('0.122,0.2,0.28');
+      expect(byTestId(container, 'debug-f1-pos')?.textContent).toBe('0.13,0.2,0.28');
     } finally {
       globalThis.window.addEventListener = origAdd;
       globalThis.window.removeEventListener = origRemove;
