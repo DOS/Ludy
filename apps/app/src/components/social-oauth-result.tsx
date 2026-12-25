@@ -115,7 +115,8 @@ function OAuthResult({ handoff, open, onClose }: { handoff: OAuthHandoff; open: 
       disablePointerDismissal
       onOpenChange={(next, details) => {
         if (next) return;
-        if (selectAccounts.isPending) {
+        // Leaving for Meta's sign-in counts too: closing now would not stop it.
+        if (selectAccounts.isPending || metaAdsOAuthStart.isPending) {
           details.cancel();
           return;
         }
@@ -188,7 +189,7 @@ function OAuthResult({ handoff, open, onClose }: { handoff: OAuthHandoff; open: 
               <Button type="button" className="min-h-11" loading={metaAdsOAuthStart.isPending} onClick={() => metaAdsOAuthStart.mutate()} data-testid="guided-meta-ads-connect">
                 {t('guidedMetaAdsAction')}
               </Button>
-              <Button type="button" variant="ghost" className="min-h-11" onClick={onClose} data-testid="guided-meta-ads-skip">
+              <Button type="button" variant="ghost" className="min-h-11" disabled={metaAdsOAuthStart.isPending} onClick={onClose} data-testid="guided-meta-ads-skip">
                 {t('guidedMetaAdsSkip')}
               </Button>
             </div>
