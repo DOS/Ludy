@@ -289,7 +289,7 @@ export function HrTeamLeaveCalendarCard(props: HrTeamLeaveCalendarCardProps) {
       }
       return outcome.value;
     },
-    enabled: !isReadOnly && isActive,
+    enabled: !isReadOnly && isActive && isTenantScopeCurrent(),
     retry: false,
     staleTime: 0,
     gcTime: HR_LEAVE_CALENDAR_GC_TIME_MS,
@@ -325,7 +325,7 @@ export function HrTeamLeaveCalendarCard(props: HrTeamLeaveCalendarCardProps) {
       }
       return outcome.value;
     },
-    enabled: !isReadOnly && isActive && isManagerView,
+    enabled: !isReadOnly && isActive && isManagerView && isTenantScopeCurrent(),
     retry: false,
     staleTime: 0,
     gcTime: HR_LEAVE_CALENDAR_GC_TIME_MS,
@@ -366,7 +366,7 @@ export function HrTeamLeaveCalendarCard(props: HrTeamLeaveCalendarCardProps) {
       }
       return outcome.value;
     },
-    enabled: !isReadOnly && isActive && isManagerView,
+    enabled: !isReadOnly && isActive && isManagerView && isTenantScopeCurrent(),
     retry: false,
     staleTime: 0,
     gcTime: HR_LEAVE_CALENDAR_GC_TIME_MS,
@@ -376,6 +376,8 @@ export function HrTeamLeaveCalendarCard(props: HrTeamLeaveCalendarCardProps) {
     if (refreshSignal <= 0 || refreshSignal === lastRefreshSignalRef.current) return;
     if (isReadOnly || !isActive) return;
     lastRefreshSignalRef.current = refreshSignal;
+    setBriefState(null);
+    setBriefError(null);
     void calendarQuery.refetch();
     if (isManagerView) {
       void aiStatusQuery.refetch();
@@ -405,7 +407,7 @@ export function HrTeamLeaveCalendarCard(props: HrTeamLeaveCalendarCardProps) {
 
   const visibleBrief =
     briefState && briefState.scopeKey === briefScopeKey ? briefState.data : null;
-  const activeChecks = visibleBrief?.checks ?? deterministicChecksQuery.data?.checks ?? [];
+  const activeChecks = deterministicChecksQuery.data?.checks ?? visibleBrief?.checks ?? [];
 
   const isStaleError =
     calendarQuery.isError && calendarQuery.error.message === 'stale-session';
@@ -418,6 +420,7 @@ export function HrTeamLeaveCalendarCard(props: HrTeamLeaveCalendarCardProps) {
     if (isReadOnly || !isActive) return;
     setActionError(null);
     setActionSuccess(null);
+    setBriefState(null);
     setBriefError(null);
     void calendarQuery.refetch();
     if (isManagerView) {
@@ -460,6 +463,8 @@ export function HrTeamLeaveCalendarCard(props: HrTeamLeaveCalendarCardProps) {
         }
         setReviewEntryId(null);
         setDecisionNote('');
+        setBriefState(null);
+        setBriefError(null);
         setActionSuccess(
           decision === 'approve'
             ? t('hr.leaveCalendar.card.approvedSuccess', { name: entry.employeeName })
@@ -515,6 +520,8 @@ export function HrTeamLeaveCalendarCard(props: HrTeamLeaveCalendarCardProps) {
         return;
       }
       setBatchConfirmOpen(false);
+      setBriefState(null);
+      setBriefError(null);
       const approvedCount = outcome.value.processedCount;
       const skippedCount = Math.max(0, cleanBatch.cleanItems.length - approvedCount);
       setActionSuccess(
@@ -567,8 +574,11 @@ export function HrTeamLeaveCalendarCard(props: HrTeamLeaveCalendarCardProps) {
           setActionError(t(leaveCalendarFailureMessageKey(outcome.reason)));
           return;
         }
+        setBriefState(null);
+        setBriefError(null);
         setActionSuccess(t('hr.leaveCalendar.card.cancelledSuccess'));
         void calendarQuery.refetch();
+        if (isManagerView) void deterministicChecksQuery.refetch();
         void qc.invalidateQueries({ queryKey: hrOpsTodayLeaveWatchesScopeKey(serverUrl, orgSlug) });
         onDecided?.();
       } finally {
@@ -576,7 +586,19 @@ export function HrTeamLeaveCalendarCard(props: HrTeamLeaveCalendarCardProps) {
         if (mountedRef.current && scopeRef.current === callScope) setSubmittingTarget(null);
       }
     },
-    [busy, isReadOnly, actionDeps, onScopeRevoked, calendarQuery.refetch, qc, serverUrl, orgSlug, onDecided],
+    [
+      busy,
+      isReadOnly,
+      actionDeps,
+      onScopeRevoked,
+      calendarQuery.refetch,
+      isManagerView,
+      deterministicChecksQuery.refetch,
+      qc,
+      serverUrl,
+      orgSlug,
+      onDecided,
+    ],
   );
 
   const handleGenerateLyBrief = useCallback(async () => {

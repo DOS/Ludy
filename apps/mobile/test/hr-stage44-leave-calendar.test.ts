@@ -47,7 +47,9 @@ import {
   classifyLeaveCalendarError,
   coverageRiskBadgeTone,
   coverageRiskLabelKey,
+  HR_LEAVE_CALENDAR_BATCH_NOTE_MAX,
   HR_LEAVE_CALENDAR_CHECK_CODES,
+  HR_LEAVE_CALENDAR_NOTE_MAX,
   HR_LEAVE_CALENDAR_VIEW_MODES,
   HR_LEAVE_QUICK_PRESETS,
   isCleanPendingCalendarEntry,
@@ -450,8 +452,19 @@ describe('Stage 44 S44-4: Team OOO Calendar Window, Peer Privacy & Manager Inlin
   });
 
   it('routes inline approval/rejection stages, blocks self-approval, and filters clean pending batch entries', () => {
-    const l1Entry = makeCalendarEntry({ id: UUID_A, approvalStage: 'l1' });
-    const finalEntry = makeCalendarEntry({ id: UUID_B, status: 'pending_final', approvalStage: 'final' });
+    const l1Entry = makeCalendarEntry({
+      id: UUID_A,
+      approvalStage: 'l1',
+      startOn: '2026-06-10',
+      endOn: '2026-06-11',
+    });
+    const finalEntry = makeCalendarEntry({
+      id: UUID_B,
+      status: 'pending_final',
+      approvalStage: 'final',
+      startOn: '2026-06-15',
+      endOn: '2026-06-16',
+    });
     const selfBlocked = makeCalendarEntry({ id: UUID_C, isSelfBlocked: true, isSelf: true });
     const overlapEntry = makeCalendarEntry({
       id: UUID_D,
@@ -485,6 +498,23 @@ describe('Stage 44 S44-4: Team OOO Calendar Window, Peer Privacy & Manager Inlin
       stage: 'reject',
       payload: { requestId: UUID_A, note: 'Coverage' },
     });
+    // Single decision permits up to HR_LEAVE_CALENDAR_NOTE_MAX (2000) while batch caps at 500
+    expect(HR_LEAVE_CALENDAR_NOTE_MAX).toBe(2000);
+    expect(HR_LEAVE_CALENDAR_BATCH_NOTE_MAX).toBe(500);
+    expect(
+      buildCalendarSingleDecisionInput({
+        entry: l1Entry,
+        decision: 'approve',
+        note: 'n'.repeat(1500),
+      }).ok,
+    ).toBe(true);
+    expect(
+      buildCalendarSingleDecisionInput({
+        entry: l1Entry,
+        decision: 'approve',
+        note: 'n'.repeat(HR_LEAVE_CALENDAR_NOTE_MAX + 1),
+      }),
+    ).toEqual({ ok: false, reason: 'note-invalid' });
     expect(buildCalendarSingleDecisionInput({ entry: selfBlocked, decision: 'approve' })).toEqual({
       ok: false,
       reason: 'self-blocked',
@@ -512,6 +542,32 @@ describe('Stage 44 S44-4: Team OOO Calendar Window, Peer Privacy & Manager Inlin
     expect(selected.cleanItems.map((e) => e.id)).toEqual([UUID_A, UUID_B]);
     expect(selected.totalCleanCount).toBe(2);
     expect(selected.remainingAboveLimitCount).toBe(0);
+
+    // Pairwise pending overlap in the same department excludes both from clean batch
+    const mutualA = makeCalendarEntry({
+      id: UUID_A,
+      departmentId: UUID_D,
+      startOn: '2026-06-10',
+      endOn: '2026-06-11',
+      coverageAfterPct: 75,
+    });
+    const mutualB = makeCalendarEntry({
+      id: UUID_B,
+      departmentId: UUID_D,
+      startOn: '2026-06-11',
+      endOn: '2026-06-12',
+      coverageAfterPct: 75,
+    });
+    const otherDept = makeCalendarEntry({
+      id: UUID_C,
+      departmentId: UUID_E,
+      startOn: '2026-06-10',
+      endOn: '2026-06-11',
+      coverageAfterPct: 80,
+    });
+    const mutualSelected = selectCleanPendingCalendarEntries([mutualA, mutualB, otherDept]);
+    expect(mutualSelected.cleanItems.map((e) => e.id)).toEqual([UUID_C]);
+    expect(mutualSelected.totalCleanCount).toBe(1);
 
     const batchBuilt = buildCalendarBatchApproveInput({
       entries: [l1Entry, overlapEntry, selfBlocked],

@@ -25,7 +25,6 @@ export type HrSelfLeavePreviewInput = Parameters<LudyClient['hr']['self']['leave
 export type HrSelfLeavePreviewResult = Awaited<
   ReturnType<LudyClient['hr']['self']['leave']['preview']>
 >;
-export type HrSelfLeaveBalancePreview = HrSelfLeavePreviewResult['balancePreview'];
 export type HrSelfLeaveTeamOverlap = HrSelfLeavePreviewResult['teamOverlap'];
 export type HrSelfLeavePayrollImpact = HrSelfLeavePreviewResult['payrollImpact'];
 export type HrLeavePayrollImpactNoteCode = HrSelfLeavePayrollImpact['noteCode'];
@@ -39,13 +38,6 @@ export type HrTeamLeaveCalendarReadResult = Awaited<
 export type HrTeamLeaveCalendarViewMode = HrTeamLeaveCalendarReadResult['viewMode'];
 export type HrTeamLeaveCalendarCapability = HrTeamLeaveCalendarReadResult['viewerCapability'];
 export type HrTeamLeaveCalendarEntry = HrTeamLeaveCalendarReadResult['entries'][number];
-export type HrTeamLeaveCalendarStripDay = HrTeamLeaveCalendarReadResult['next14DaysStrip'][number];
-export type HrTeamLeaveCalendarOutTodayItem =
-  HrTeamLeaveCalendarReadResult['whoIsOutToday'][number];
-export type HrTeamLeaveCalendarDepartmentOption =
-  HrTeamLeaveCalendarReadResult['departments'][number];
-export type HrTeamLeaveCalendarWorkLocationOption =
-  HrTeamLeaveCalendarReadResult['workLocations'][number];
 
 export type HrTeamLeaveCalendarAiStatusInput = Parameters<
   LudyClient['hr']['team']['leaveCalendar']['aiStatus']
@@ -445,7 +437,21 @@ export function selectCleanPendingCalendarEntries(
   totalCleanCount: number;
   remainingAboveLimitCount: number;
 } {
-  const allClean = entries.filter(isCleanPendingCalendarEntry);
+  const candidates = entries.filter(isCleanPendingCalendarEntry);
+  // Exclude mutually overlapping pending entries in the same department (or same entity when
+  // unassigned) so batch-approving multiple clean entries together cannot push coverage below 70%.
+  const allClean = candidates.filter(
+    (entry) =>
+      !candidates.some(
+        (other) =>
+          other.id !== entry.id &&
+          (entry.departmentId !== null
+            ? other.departmentId === entry.departmentId
+            : other.departmentId === null && other.legalEntityId === entry.legalEntityId) &&
+          entry.startOn <= other.endOn &&
+          other.startOn <= entry.endOn,
+      ),
+  );
   const capped = allClean.slice(0, HR_LEAVE_CALENDAR_BATCH_MAX);
   return {
     cleanItems: capped,
@@ -472,7 +478,7 @@ export function buildCalendarSingleDecisionInput(params: {
   if (decision === 'reject' && !entry.canReject) return { ok: false, reason: 'not-actionable' };
 
   const note = cleanOptionalNote(params.note);
-  if (note && (note.length > HR_LEAVE_CALENDAR_BATCH_NOTE_MAX || note.includes('\u0000'))) {
+  if (note && (note.length > HR_LEAVE_CALENDAR_NOTE_MAX || note.includes('\u0000'))) {
     return { ok: false, reason: 'note-invalid' };
   }
 
