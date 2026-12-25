@@ -1399,4 +1399,167 @@ suite('CRM Digital Gift Cards and Prepaid Store Credit Wallets VND (#12629, Wave
       ),
     ).rejects.toThrow();
   });
+
+  it('blocks cancelling a gift-card-backed sales order with paid/proposed linked quote or collections, and pins expectedRecipientEmail on expiry reminders (#12629 P1 guards)', async () => {
+    const { orgId, owner, partyId } = await makeOrg('p1-guards');
+    const actor = asUser(owner);
+
+    // Issue a gift card and apply it to an order derived from a quote.
+    const card = await rt.execute<GiftCardIssueResult>(
+      'crm.gift_card.issue',
+      { kind: 'gift_card', amount: '500000', currency: 'VND', partyId, expiresInDays: 10 },
+      { actor, orgId },
+    );
+
+    const { quote: q1 } = await createDraftQuote(orgId, owner, partyId, '800000');
+    const q1Sent = await rt.execute<QuoteSent>('crm.quote.send', { quoteId: q1.id, version: q1.version, via: 'link' }, { actor, orgId });
+    const q1Acc = await rt.execute<QuoteDecided>('crm.quote.accept', { quoteId: q1.id, version: q1Sent.quote.version }, { actor, orgId });
+    const order1Id = q1Acc.orderId!;
+
+    await rt.execute<GiftCardRedeemResult>(
+      'crm.gift_card.redeem',
+      { giftCardId: card.card.id, salesOrderId: order1Id, amount: '200000' },
+      { actor, orgId },
+    );
+    const order1 = await rt.query<SalesOrder>('crm.sales_order.get', { orderId: order1Id }, { actor, orgId });
+
+    // 1a. Linked quote payment_status = 'paid' blocks salesOrderCancel and preserves gift card balance.
+    await admin((c) =>
+      c.query(`UPDATE ludy_crm.quote SET payment_status = 'paid' WHERE org_id = $1::uuid AND id = $2::uuid`, [orgId, q1.id]),
+    );
+    await expect(
+      rt.execute(
+        'crm.sales_order.cancel',
+        { orderId: order1Id, version: order1.version, reason: 'Try cancel after quote paid' },
+        { actor, orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'ORDER_ALREADY_PAID', status: 409 });
+
+    // 1b. Linked quote payment_status = 'proposed' blocks salesOrderCancel and preserves gift card balance.
+    await admin((c) =>
+      c.query(`UPDATE ludy_crm.quote SET payment_status = 'proposed' WHERE org_id = $1::uuid AND id = $2::uuid`, [orgId, q1.id]),
+    );
+    await expect(
+      rt.execute(
+        'crm.sales_order.cancel',
+        { orderId: order1Id, version: order1.version, reason: 'Try cancel while quote proposed' },
+        { actor, orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'ORDER_PAYMENT_PROPOSAL_PENDING', status: 409 });
+
+    // Reset quote to unpaid, then seed a partial payment collection intent on the sales order.
+    await admin((c) =>
+      c.query(`UPDATE ludy_crm.quote SET payment_status = 'unpaid' WHERE org_id = $1::uuid AND id = $2::uuid`, [orgId, q1.id]),
+    );
+    const defaultLeId = await admin(async (c) => {
+      const res = await c.query<{ id: string }>(
+        `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1::uuid AND is_default = true LIMIT 1`,
+        [orgId],
+      );
+      return res.rows[0]!.id;
+    });
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_finance.payment_collection_intent
+           (org_id, id, legal_entity_id, provider, reference_kind, reference_id, amount, paid_amount, currency, status)
+         VALUES ($1::uuid, $2::uuid, $3::uuid, 'tingee', 'sales_order', $4, 600000, 100000, 'VND', 'partial')`,
+        [orgId, randomUUID(), defaultLeId, order1Id],
+      ),
+    );
+
+    // 1c. Existing payment collection blocks salesOrderCancel with 409 and never restores gift card balance.
+    await expect(
+      rt.execute(
+        'crm.sales_order.cancel',
+        { orderId: order1Id, version: order1.version, reason: 'Try cancel after partial collection' },
+        { actor, orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'ORDER_ALREADY_PAID', status: 409 });
+
+    const cardAfterBlockedCancels = await rt.query<GiftCardDetail>('crm.gift_card.get', { giftCardId: card.card.id }, { actor, orgId });
+    expect(cardAfterBlockedCancels.card.balanceAmount).toBe('300000');
+
+    // 2a. Direct expiry reminder rejects mismatched expectedRecipientEmail with 409 GIFT_CARD_RECIPIENT_CHANGED.
+    await expect(
+      rt.execute(
+        'crm.gift_card.send_expiry_reminder',
+        { giftCardId: card.card.id, expectedRecipientEmail: 'other@example.com' },
+        { actor, orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'GIFT_CARD_RECIPIENT_CHANGED', status: 409 });
+
+    // 2b. MCP proposal pins normalized expectedRecipientEmail; editing party.email before approval fails closed with 409.
+    const originalEmail = await admin(async (c) => {
+      const res = await c.query<{ email: string }>(
+        `SELECT email FROM ludy_kernel.party WHERE org_id = $1::uuid AND id = $2::uuid`,
+        [orgId, partyId],
+      );
+      return res.rows[0]!.email.trim().toLowerCase();
+    });
+
+    const grantId = randomUUID();
+    const oauthGrantId = randomUUID();
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.agent_grant
+           (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind, member_id)
+         VALUES ($1::uuid, $2::uuid, $3::uuid, 'c-gc-p1', 'Dy', 'client.example.com', ARRAY['ludy.read', 'ludy.engage.write']::text[], $4::uuid, now(), now() + interval '30 days', $3::uuid, 'company', NULL)`,
+        [orgId, grantId, owner, oauthGrantId],
+      ),
+    );
+    const mcpActor: UserActor = {
+      type: 'user',
+      userId: owner,
+      aal: 'aal1',
+      mcp: { grantId, clientId: 'c-gc-p1', clientName: 'Dy', kind: 'company', scopes: ['ludy.read', 'ludy.engage.write'] },
+    };
+
+    const proposed = await rt.execute<{ proposalId: string; status: string }>(
+      'crm.gift_card.send_expiry_reminder_approved',
+      { payload: { giftCardId: card.card.id } },
+      { actor: mcpActor, orgId },
+    );
+    expect(proposed.status).toBe('pending');
+
+    const storedProposal = await admin((c) =>
+      c.query<{ payload: { expectedRecipientEmail?: string } }>(
+        `SELECT payload FROM ludy_kernel.proposal WHERE org_id = $1::uuid AND id = $2::uuid`,
+        [orgId, proposed.proposalId],
+      ),
+    );
+    expect(storedProposal.rows[0]?.payload.expectedRecipientEmail).toBe(originalEmail);
+
+    // Mutate party email to a different address before human approval -> approval must fail closed with 409.
+    const mfaActor: UserActor = { ...actor, aal: 'aal2', mfaAt: Math.floor(Date.now() / 1000) };
+    await admin((c) =>
+      c.query(`UPDATE ludy_kernel.party SET email = 'redirected@evil.example' WHERE org_id = $1::uuid AND id = $2::uuid`, [orgId, partyId]),
+    );
+    await expect(
+      rt.execute(
+        'kernel.proposal.approve',
+        { id: proposed.proposalId, revision: 1 },
+        { actor: mfaActor, orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'GIFT_CARD_RECIPIENT_CHANGED', status: 409 });
+
+    const redirectedMails = await admin((c) =>
+      c.query<{ count: string }>(
+        `SELECT count(*)::text AS count FROM ludy_kernel.mail_message WHERE org_id = $1::uuid AND to_address = 'redirected@evil.example'`,
+        [orgId],
+      ),
+    );
+    expect(redirectedMails.rows[0]?.count).toBe('0');
+
+    // Restore original email -> approval succeeds and queues reminder to the pinned email.
+    await admin((c) =>
+      c.query(`UPDATE ludy_kernel.party SET email = $3 WHERE org_id = $1::uuid AND id = $2::uuid`, [orgId, partyId, originalEmail]),
+    );
+    const approved = await rt.execute<GiftCardSendExpiryReminderResult>(
+      'kernel.proposal.approve',
+      { id: proposed.proposalId, revision: 1 },
+      { actor: mfaActor, orgId },
+    );
+    expect(approved.giftCardId).toBe(card.card.id);
+    expect(approved.mailId).toBeTruthy();
+  });
 });
