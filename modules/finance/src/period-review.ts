@@ -262,8 +262,17 @@ export const periodReviewSummary = defineQuery({
     const bounds = monthBounds(periodYm);
     const today = vietnamToday();
 
-    const [standing, booksHealth, taxRiskAudit, docReqSummaryRows, queryRows, signoffRow, recentVouchers, recentBankLines] =
-      await Promise.all([
+    const [
+      standing,
+      booksHealth,
+      taxRiskAudit,
+      docReqSummaryRows,
+      queryCountRows,
+      queryRows,
+      signoffRow,
+      recentVouchers,
+      recentBankLines,
+    ] = await Promise.all([
         resolveReviewStanding(ctx, legalEntityId),
         financeBooksHealthSummary.handler(ctx, { month: periodYm, legalEntityId, locale }),
         isGlobal
@@ -287,12 +296,29 @@ export const periodReviewSummary = defineQuery({
           WHERE org_id = ${ctx.orgId}::uuid
             AND legal_entity_id = ${legalEntityId}::uuid
         `.execute(ctx.trx),
+        sql<{
+          open_count: string;
+          answered_count: string;
+          resolved_count: string;
+          total_count: string;
+        }>`
+          SELECT
+            pg_catalog.count(*) FILTER (WHERE status = 'open')::text AS open_count,
+            pg_catalog.count(*) FILTER (WHERE status = 'answered')::text AS answered_count,
+            pg_catalog.count(*) FILTER (WHERE status = 'resolved')::text AS resolved_count,
+            pg_catalog.count(*)::text AS total_count
+          FROM ludy_finance.period_review_query
+          WHERE org_id = ${ctx.orgId}::uuid
+            AND legal_entity_id = ${legalEntityId}::uuid
+            AND period_ym = ${periodYm}
+        `.execute(ctx.trx),
         ctx.trx
           .selectFrom('ludy_finance.period_review_query')
           .selectAll()
           .where('org_id', '=', ctx.orgId)
           .where('legal_entity_id', '=', legalEntityId)
           .where('period_ym', '=', periodYm)
+          .orderBy(sql`CASE WHEN status = 'open' THEN 0 WHEN status = 'answered' THEN 1 ELSE 2 END`, 'asc')
           .orderBy('created_at', 'desc')
           .orderBy('id', 'desc')
           .limit(MAX_QUERIES_RETURNED)
@@ -329,15 +355,12 @@ export const periodReviewSummary = defineQuery({
       ]);
 
     const docStats = docReqSummaryRows.rows[0];
+    const queryStats = queryCountRows.rows[0];
     const queries = queryRows.map(mapQueryRow);
-    let open = 0;
-    let answered = 0;
-    let resolved = 0;
-    for (const q of queries) {
-      if (q.status === 'open') open += 1;
-      else if (q.status === 'answered') answered += 1;
-      else resolved += 1;
-    }
+    const open = Number.parseInt(queryStats?.open_count ?? '0', 10) || 0;
+    const answered = Number.parseInt(queryStats?.answered_count ?? '0', 10) || 0;
+    const resolved = Number.parseInt(queryStats?.resolved_count ?? '0', 10) || 0;
+    const totalQueries = Number.parseInt(queryStats?.total_count ?? '0', 10) || 0;
 
     let hardBlockerCount = 0;
     let highCount = 0;
@@ -385,7 +408,7 @@ export const periodReviewSummary = defineQuery({
         open,
         answered,
         resolved,
-        total: queries.length,
+        total: totalQueries,
       },
       queries,
       signoff: signoffRow ? mapSignoffRow(signoffRow) : null,
@@ -518,10 +541,11 @@ export const periodReviewQueryReply = defineCommand({
       },
     ];
 
+    const nextStatus = ctx.actor.userId === existing.created_by ? 'open' : 'answered';
     const updated = await ctx.trx
       .updateTable('ludy_finance.period_review_query')
       .set({
-        status: 'answered',
+        status: nextStatus,
         replies: JSON.stringify(nextReplies),
         updated_at: now,
       })

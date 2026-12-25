@@ -163,6 +163,19 @@ suite('finance.period_review (Wave 25-6 #12905)', () => {
     expect(replied.replies).toHaveLength(1);
     expect(replied.replies[0]?.authorRole).toBe('member');
 
+    // Creator following up transitions query back to 'open' so it stays in the open queue.
+    const followUp = (await rt.execute(
+      'finance.period_review.query_reply',
+      {
+        queryId: created.id,
+        legalEntityId: org1.defaultEntityId,
+        body: 'Please also attach the XML file.',
+      },
+      { orgId: org1.orgId, actor: asUser(externalAccUserId) },
+    )) as PeriodReviewQueryRow;
+    expect(followUp.status).toBe('open');
+    expect(followUp.replies).toHaveLength(2);
+
     const resolved = (await rt.execute(
       'finance.period_review.query_resolve',
       {
