@@ -981,6 +981,8 @@ export const vi = {
         jobPayChangeScheduledDue: '{count, plural, other {# thay đổi công việc hoặc lương đã đến ngày hiệu lực nhưng chưa áp dụng}}',
         leaveOverlapRisk: '{count, plural, other {# phòng ban có nguy cơ giảm độ phủ lịch nghỉ trong 14 ngày tới}}',
         leavePendingOverdue: '{count, plural, other {# đơn nghỉ phép chờ duyệt quá 48 giờ hoặc sắp bắt đầu trong 3 ngày}}',
+        attendanceExceptionsPending: '{count, plural, other {# ngoại lệ chấm công hoặc làm thêm giờ đang chờ xử lý}}',
+        attendancePrePayrollUnfrozen: '{count, plural, other {Bảng công tháng {month} còn # điểm chặn hoặc kỳ công chưa khóa trước khi tính lương}}',
       },
       meetings: {
         draftsWaiting: '{count, plural, other {# biên bản nháp}} đang chờ bạn công bố',
@@ -38788,6 +38790,7 @@ export const vi = {
       hr_guided_payroll_brief: 'Tóm tắt kiểm tra trước khi duyệt bảng lương 3 bước, biến động thực nhận và cảnh báo tuân thủ (chỉ mã ẩn danh E1..En, D1..Dn)',
       hr_job_pay_change_brief: 'Tóm tắt kiểm tra rủi ro của một thay đổi công việc hoặc lương (chỉ mã ẩn danh E1..En, D1..Dn, L1..Ln)',
       hr_leave_calendar_brief: 'Tóm tắt 4 kiểm tra độ phủ, SLA duyệt đơn, số phép và tuân thủ lịch nghỉ phép (chỉ mã ẩn danh E1..En, D1..Dn)',
+      hr_attendance_workbench_brief: 'Tóm tắt 4 kiểm tra ngoại lệ chấm công, làm thêm giờ và khóa công trước kỳ lương (chỉ mã ẩn danh E1..En, D1..Dn)',
       today_brief: 'Bản tin hằng ngày của Vy trên Tổng quan',
       today_weekly: 'Mục "Tuần này" của Vy trên Tổng quan',
       kernel_coworker_chat: 'Trò chuyện với cộng sự AI qua cổng agent bên ngoài',
@@ -59493,8 +59496,11 @@ export const vi = {
           decide: 'Duyệt hoặc từ chối ngoại lệ chấm công ngoài vùng văn phòng của nhân viên',
         },
         exception_workbench: {
-          read: 'Xem bảng xử lý ngoại lệ chấm công, làm thêm giờ và mức sẵn sàng khóa công trước kỳ lương',
+          ai_status: 'Kiểm tra trạng thái AI và ngân sách cho kiểm tra bảng xử lý công',
           batch_approve_clean: 'Duyệt nhanh hàng loạt các đơn giải trình chấm công và làm thêm giờ sạch qua lệnh chuẩn',
+          brief_audit: 'Ghi nhận một lần chạy tóm tắt kiểm tra trước khóa công (chỉ số đếm và chế độ AI, không lưu PII)',
+          brief_read: 'Đọc dữ liệu ẩn danh (E1..En, D1..Dn) cho 4 kiểm tra ngoại lệ chấm công, làm thêm giờ và khóa công trước kỳ lương',
+          read: 'Xem bảng xử lý ngoại lệ chấm công, làm thêm giờ và mức sẵn sàng khóa công trước kỳ lương',
         },
         geofence: {
           create: 'Thêm cấu hình vùng chấm công GPS/WiFi văn phòng cho pháp nhân',
