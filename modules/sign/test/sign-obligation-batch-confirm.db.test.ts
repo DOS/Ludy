@@ -303,6 +303,42 @@ suite('eSign Wave 52A (#12960) counterparty_tax_code, batch_confirm & pending_pr
     );
     expect(preserved.counterpartyTaxCode).toBe('0101234567001');
 
+    // Changing counterpartyName while omitting counterpartyTaxCode clears stale MST
+    const renamed = await runtime.execute<SignEnvelopeObligationRecordContract>(
+      'sign.obligation.upsert',
+      {
+        envelopeId: envId,
+        counterpartyName: 'Cong ty Khac Ltd',
+        effectiveDate: '2026-01-01',
+        expiryDate: '2026-12-31',
+        renewalNoticeDays: 45,
+        autoRenew: false,
+        contractValue: '12000000',
+        currency: 'VND',
+        obligations: [],
+      },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    expect(renamed.counterpartyTaxCode).toBeNull();
+
+    // Restore MST, then verify explicit null clears it
+    await runtime.execute<SignEnvelopeObligationRecordContract>(
+      'sign.obligation.upsert',
+      {
+        envelopeId: envId,
+        counterpartyName: 'Cong ty TNHH Minh Anh',
+        counterpartyTaxCode: '0101234567-001',
+        effectiveDate: '2026-01-01',
+        expiryDate: '2026-12-31',
+        renewalNoticeDays: 45,
+        autoRenew: false,
+        contractValue: '12000000',
+        currency: 'VND',
+        obligations: [],
+      },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+
     const cleared = await runtime.execute<SignEnvelopeObligationRecordContract>(
       'sign.obligation.upsert',
       {
@@ -569,6 +605,50 @@ suite('eSign Wave 52A (#12960) counterparty_tax_code, batch_confirm & pending_pr
         { actor: asUser(ownerA), orgId: orgA },
       ),
     ).rejects.toMatchObject({ code: 'SIGN_OBLIGATION_ALREADY_CONFIRMED', status: 409 });
+
+    // Dismissed proposal cannot be batch confirmed (409 SIGN_OBLIGATION_NOT_CONFIRMABLE)
+    const dismissedEnv = await createEnvelope(orgA, ownerA, 'batch-dismissed', 'HD Dismissed', {
+      sourceKind: 'external_archived',
+    });
+    await runtime.execute(
+      'sign.obligation.propose',
+      {
+        envelopeId: dismissedEnv,
+        promptVersion: 'v1',
+        proposal: {
+          counterpartyName: 'Dismissed Co',
+          autoRenew: false,
+          currency: 'VND',
+          citations: [{ field: 'counterpartyName', pageNumber: 1, quoteExcerpt: 'Dismissed Co' }],
+          obligations: [],
+        },
+        extractedPages: [{ page: 1, text: 'Dismissed Co' }],
+      },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    await runtime.execute(
+      'sign.obligation.dismiss_proposal',
+      { envelopeId: dismissedEnv },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    await expect(
+      runtime.execute(
+        'sign.obligation.batch_confirm',
+        {
+          items: [
+            {
+              envelopeId: dismissedEnv,
+              counterpartyName: 'Dismissed Co',
+              counterpartyTaxCode: '0108889999',
+              autoRenew: false,
+              currency: 'VND',
+              obligations: [],
+            },
+          ],
+        },
+        { actor: asUser(ownerA), orgId: orgA },
+      ),
+    ).rejects.toMatchObject({ code: 'SIGN_OBLIGATION_NOT_CONFIRMABLE', status: 409 });
 
     // Immediately visible in renewals_list with populated counterpartyTaxCode
     const renewals = await runtime.query<SignObligationRenewalsListResult>(

@@ -933,9 +933,18 @@ const obligationUpsert = defineCommand({
       .forUpdate()
       .executeTakeFirst();
 
+    const existingCounterpartyName =
+      typeof existing?.counterparty_name === 'string' && existing.counterparty_name.trim().length > 0
+        ? cleanLine(existing.counterparty_name, 300)
+        : null;
+    const sameCounterparty =
+      (existingCounterpartyName ? normalizeSearchText(existingCounterpartyName) : null) ===
+      (counterpartyName ? normalizeSearchText(counterpartyName) : null);
     const counterpartyTaxCode = hasCounterpartyTaxCode
       ? (parsedCounterpartyTaxCode ?? null)
-      : (existing?.counterparty_tax_code ?? null);
+      : sameCounterparty
+        ? (existing?.counterparty_tax_code ?? null)
+        : null;
 
     const priorCompletedAtById = new Map<string, string | null>();
     if (existing) {
@@ -1141,6 +1150,13 @@ const obligationBatchConfirm = defineCommand({
           'SIGN_OBLIGATION_ALREADY_CONFIRMED',
           409,
           'Envelope obligations are already confirmed; use sign.obligation.upsert to edit confirmed terms',
+        );
+      }
+      if (existing && (existing.status !== 'proposed' || existing.superseded_by_envelope_id !== null)) {
+        throw new DomainError(
+          'SIGN_OBLIGATION_NOT_CONFIRMABLE',
+          409,
+          'Obligation proposal was dismissed or superseded and cannot be batch confirmed',
         );
       }
 
