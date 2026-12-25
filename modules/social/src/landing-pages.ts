@@ -671,7 +671,7 @@ export const landingPageSubmissionLink = defineCommand({
 
     ctx.audit({
       submission_id: input.submissionId,
-      status: input.status ?? null,
+      status: keepsProcessed ? 'processed' : (input.status ?? null),
       conversation_id: input.conversationId ?? null,
       deal_id: input.dealId ?? null,
       email_contact_point_id: input.emailContactPointId ?? null,

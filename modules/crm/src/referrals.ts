@@ -835,12 +835,19 @@ interface PairValidationFail {
 async function refereeHasPriorPurchaseInTrx(
   ctx: DbReader,
   refereeCluster: readonly string[],
-  exclude: { salesOrderId?: string | null | undefined; quoteId?: string | null | undefined; dealId?: string | null | undefined } = {},
+  exclude: {
+    salesOrderId?: string | null | undefined;
+    quoteId?: string | null | undefined;
+    dealId?: string | null | undefined;
+    // An order paid after this moment is a later purchase, not a prior one.
+    ordersPaidFrom?: Date | null | undefined;
+  } = {},
 ): Promise<boolean> {
   if (refereeCluster.length === 0) return false;
   const exOrderId = exclude.salesOrderId ?? null;
   const exQuoteId = exclude.quoteId ?? null;
   const exDealId = exclude.dealId ?? null;
+  const paidFrom = exclude.ordersPaidFrom ?? null;
   const res = await sql<{ has_prior: boolean }>`
     SELECT (
       EXISTS (
@@ -850,6 +857,7 @@ async function refereeHasPriorPurchaseInTrx(
           AND so.party_id = ANY(${[...refereeCluster]}::uuid[])
           AND so.status = 'confirmed'
           AND so.payment_status = 'paid'
+          AND (${paidFrom}::timestamptz IS NULL OR so.payment_paid_at IS NULL OR so.payment_paid_at < ${paidFrom}::timestamptz)
           AND (${exOrderId}::uuid IS NULL OR so.id <> ${exOrderId}::uuid)
           AND (${exQuoteId}::uuid IS NULL OR so.quote_id IS NULL OR so.quote_id <> ${exQuoteId}::uuid)
           AND (${exDealId}::uuid IS NULL OR so.deal_id IS NULL OR so.deal_id <> ${exDealId}::uuid)
@@ -895,7 +903,7 @@ async function validateReferralPairInTrx(
     referrerPartyId: string;
     refereePartyId: string;
     // The order being attributed is not itself a prior purchase.
-    excludePurchase?: { salesOrderId: string; quoteId: string | null; dealId: string | null } | undefined;
+    excludePurchase?: { salesOrderId: string; quoteId: string | null; dealId: string | null; ordersPaidFrom: Date | null } | undefined;
   },
 ): Promise<PairValidationOk | PairValidationFail> {
   const [referrer, referee] = await Promise.all([
@@ -1191,6 +1199,8 @@ export async function evaluateAndIssueReferralRewardInTrx(
     quoteId?: string | null | undefined;
     dealId?: string | null | undefined;
     referredByPartyId?: string | null | undefined;
+    // Set when the order was paid earlier than now: orders paid after it do not count as prior purchases.
+    paidAt?: Date | null | undefined;
     userId: string | null;
   },
 ): Promise<ReferralRewardEvaluationResult | null> {
@@ -1322,6 +1332,7 @@ export async function evaluateAndIssueReferralRewardInTrx(
       salesOrderId: params.salesOrderId,
       quoteId: params.quoteId,
       dealId: params.dealId,
+      ordersPaidFrom: params.paidAt,
     })
   ) {
     return rejectPending('already_referred');
@@ -2107,7 +2118,7 @@ export const referralAttributeParty = defineCommand({
     const orderRow = input.salesOrderId
       ? await ctx.trx
           .selectFrom('ludy_crm.sales_order')
-          .select(['id', 'party_id', 'quote_id', 'deal_id', 'status', 'payment_status', 'subtotal', 'currency'])
+          .select(['id', 'party_id', 'quote_id', 'deal_id', 'status', 'payment_status', 'payment_paid_at', 'subtotal', 'currency'])
           .where('org_id', '=', ctx.orgId)
           .where('id', '=', input.salesOrderId)
           .executeTakeFirst()
@@ -2121,7 +2132,7 @@ export const referralAttributeParty = defineCommand({
       referrerPartyId: codeRow.party_id,
       refereePartyId: input.refereePartyId,
       excludePurchase: paidOrder
-        ? { salesOrderId: paidOrder.id, quoteId: paidOrder.quote_id, dealId: paidOrder.deal_id }
+        ? { salesOrderId: paidOrder.id, quoteId: paidOrder.quote_id, dealId: paidOrder.deal_id, ordersPaidFrom: paidOrder.payment_paid_at }
         : undefined,
     });
     if (!pair.ok) {
@@ -2176,6 +2187,7 @@ export const referralAttributeParty = defineCommand({
         partyId: paidOrder.party_id,
         amount: money(paidOrder.subtotal).toFixed(),
         currency: paidOrder.currency,
+        paidAt: paidOrder.payment_paid_at,
         userId: null,
       });
       return { status: evaluated?.status ?? 'pending', rejectionReason: evaluated?.reason ?? null };

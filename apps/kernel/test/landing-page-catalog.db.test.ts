@@ -761,6 +761,15 @@ suite('landing page mini-catalog end-to-end checkout, promo, VietQR, attribution
     );
     expect(await conversions(early.partyId)).toEqual(rewarded);
 
+    // Two orders of one new customer, both paid before the worker runs: the first one paid earns the reward, once.
+    const first = await checkout('Khách mua hai lần', '0900000005');
+    const second = await checkout('Khách mua hai lần', '0900000005');
+    expect(second.partyId).toBe(first.partyId);
+    await pay(first);
+    await pay(second);
+    await drain();
+    expect(await conversions(first.partyId)).toEqual([{ status: 'rewarded', sales_order_id: first.id, rewarded: true }]);
+
     // Worker first, paid second: unchanged.
     const late = await checkout('Khách trả sau', '0900000003');
     await drain();
