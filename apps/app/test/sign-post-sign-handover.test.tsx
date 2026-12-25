@@ -218,26 +218,83 @@ describe('Wave 50B post-sign-handover pure helpers (#12860)', () => {
     expect(readyModel.shortSha256).toBe('a1b2c3d4e5f6');
     expect(readyModel.signedParties).toEqual(['Nguyễn Văn An', 'Trần Thị Bình']);
 
-    const pendingModel = buildPostSignHandoverModel({
+    for (const unsealedStatus of ['pending', 'failed', null] as const) {
+      const unsealedModel = buildPostSignHandoverModel({
+        envelope: {
+          id: `env-${String(unsealedStatus)}`,
+          title: 'Unsealed completed doc',
+          status: 'completed',
+          sourceKind: 'standalone',
+          sealStatus: unsealedStatus,
+          sealedFileId: null,
+          certificateFileId: null,
+          certificateCode: null,
+          sealedSha256: null,
+          sourceSha256: SAMPLE_SOURCE_SHA,
+        },
+        origin: 'https://app.ludy.vn',
+        locale: 'en',
+      });
+      const expectedStatus = unsealedStatus === 'failed' ? 'failed' : 'pending';
+      expect(unsealedModel.readyCount).toBe(1); // Only A4 filing cover sheet is ready
+      expect(unsealedModel.documentSha256).toBeNull();
+      expect(unsealedModel.verifyUrl).toBeNull();
+      expect(unsealedModel.deliverables.find((d) => d.id === 'signed_pdf')?.status).toBe(
+        expectedStatus,
+      );
+      expect(unsealedModel.deliverables.find((d) => d.id === 'sha256_seal')?.status).toBe(
+        expectedStatus,
+      );
+      expect(unsealedModel.deliverables.find((d) => d.id === 'public_verify_url')?.status).toBe(
+        expectedStatus,
+      );
+
+      const unsealedZaloEn = buildPostSignHandoverZalo(unsealedModel, { locale: 'en' });
+      expect(unsealedZaloEn.text).not.toContain('fully signed and sealed');
+      expect(unsealedZaloEn.text).not.toContain('Audit Certificate are ready');
+      expect(unsealedZaloEn.text).not.toContain(SAMPLE_SOURCE_SHA.slice(0, 12));
+
+      const unsealedZaloVi = buildPostSignHandoverZalo(unsealedModel, { locale: 'vi' });
+      expect(unsealedZaloVi.text).not.toContain('hoàn tất ký và niêm phong');
+      expect(unsealedZaloVi.text).not.toContain('Chứng chỉ kiểm toán đã sẵn sàng');
+    }
+
+    // external_archived envelopes have no sealing or certificate workflow
+    const archivedModel = buildPostSignHandoverModel({
       envelope: {
-        id: 'env-pending',
-        title: 'Pending seal doc',
+        id: 'env-ext-archived',
+        title: 'Hợp đồng ký giấy lưu trữ 2026',
         status: 'completed',
-        sourceKind: 'standalone',
-        sealStatus: 'pending',
+        sourceKind: 'external_archived',
+        sealStatus: null,
         sealedFileId: null,
         certificateFileId: null,
         certificateCode: null,
         sealedSha256: null,
-        sourceSha256: null,
+        sourceSha256: SAMPLE_SOURCE_SHA,
       },
       origin: 'https://app.ludy.vn',
-      locale: 'en',
+      locale: 'vi',
     });
-    expect(pendingModel.readyCount).toBe(1); // Only A4 filing cover sheet is ready
-    expect(pendingModel.deliverables.find((d) => d.id === 'signed_pdf')?.ready).toBe(false);
-    expect(pendingModel.deliverables.find((d) => d.id === 'sha256_seal')?.ready).toBe(false);
-    expect(pendingModel.deliverables.find((d) => d.id === 'public_verify_url')?.ready).toBe(false);
+    expect(archivedModel.isExternalArchived).toBe(true);
+    expect(archivedModel.isSealed).toBe(false);
+    expect(archivedModel.readyCount).toBe(1);
+    expect(archivedModel.deliverables.find((d) => d.id === 'signed_pdf')?.status).toBe(
+      'not_applicable',
+    );
+    expect(archivedModel.deliverables.find((d) => d.id === 'sha256_seal')?.status).toBe(
+      'not_applicable',
+    );
+    expect(archivedModel.deliverables.find((d) => d.id === 'audit_certificate')?.status).toBe(
+      'not_applicable',
+    );
+    expect(archivedModel.deliverables.find((d) => d.id === 'public_verify_url')?.status).toBe(
+      'not_applicable',
+    );
+    const archivedZalo = buildPostSignHandoverZalo(archivedModel, { locale: 'vi' });
+    expect(archivedZalo.text).toContain('đã được lưu trữ');
+    expect(archivedZalo.text).not.toContain('niêm phong');
+    expect(archivedZalo.text).not.toContain('Chứng chỉ kiểm toán');
   });
 
   it('composes formal VI and EN handover emails with selected deliverables and zero em/en dashes', () => {

@@ -69,9 +69,16 @@ export interface PostSignHandoverSignerInput {
   readonly signedAt?: string | null | undefined;
 }
 
+export type PostSignHandoverDeliverableStatus =
+  | 'ready'
+  | 'pending'
+  | 'failed'
+  | 'not_applicable';
+
 export interface PostSignHandoverDeliverable {
   readonly id: PostSignHandoverDeliverableId;
   readonly ready: boolean;
+  readonly status: PostSignHandoverDeliverableStatus;
   readonly detail: string | null;
 }
 
@@ -81,8 +88,11 @@ export interface PostSignHandoverModel {
   readonly contractCode: string | null;
   readonly orgName: string | null;
   readonly sourceKind: string;
+  readonly sealStatus: string | null;
   readonly isConfidential: boolean;
+  readonly isExternalArchived: boolean;
   readonly isSealed: boolean;
+  readonly hasAuditCertificate: boolean;
   readonly completedAtIct: string | null;
   readonly documentSha256: string | null;
   readonly shortSha256: string | null;
@@ -249,22 +259,28 @@ export function buildPostSignHandoverModel(
   const orgName = sanitizeHandoverText(input.orgName, ORG_MAX_CHARS) || null;
   const sourceKind =
     typeof input.envelope.sourceKind === 'string' ? input.envelope.sourceKind.trim() : '';
+  const sealStatus =
+    typeof input.envelope.sealStatus === 'string' && input.envelope.sealStatus.trim()
+      ? input.envelope.sealStatus.trim()
+      : null;
   const isConfidential = isPostSignHandoverConfidential(sourceKind);
+  const isExternalArchived = sourceKind === 'external_archived';
   const isSealed =
-    input.envelope.sealStatus === 'sealed' || Boolean(input.envelope.sealedFileId);
+    !isExternalArchived &&
+    (sealStatus === 'sealed' || Boolean(input.envelope.sealedFileId));
 
-  const sealedSha256 = normalizeVerifySha256(input.envelope.sealedSha256);
-  const sourceSha256 = normalizeVerifySha256(input.envelope.sourceSha256);
-  const documentSha256 = sealedSha256 ?? sourceSha256;
+  // Only a valid sealed PDF digest counts as the SHA-256 seal; never present sourceSha256 as a seal hash.
+  const sealedSha256 = isExternalArchived
+    ? null
+    : normalizeVerifySha256(input.envelope.sealedSha256);
+  const documentSha256 = sealedSha256;
   const shortSha256 = documentSha256 ? formatShortSha256(documentSha256, 12) : null;
 
   const resolvedOrigin =
     input.origin ?? (typeof window !== 'undefined' ? window.location.origin : null);
-  const verifyUrl = buildPostSignHandoverVerifyUrl(
-    resolvedOrigin,
-    documentSha256,
-    contractCode,
-  );
+  const verifyUrl = isExternalArchived
+    ? null
+    : buildPostSignHandoverVerifyUrl(resolvedOrigin, sealedSha256, contractCode);
 
   const completedAtIct = formatPostSignHandoverTimestamp(input.envelope.completedAt, locale);
 
@@ -281,41 +297,54 @@ export function buildPostSignHandoverModel(
   const signedParties = allSignedNames.slice(0, MAX_LISTED_PARTIES);
   const omittedPartiesCount = Math.max(0, allSignedNames.length - signedParties.length);
 
-  const hasAuditCertificate = Boolean(
-    input.envelope.certificateFileId ||
-      normalizeVerifySha256(input.envelope.certificateSha256) ||
-      contractCode ||
-      input.envelope.sealStatus === 'sealed',
-  );
+  const hasAuditCertificate =
+    !isExternalArchived &&
+    Boolean(
+      input.envelope.certificateFileId ||
+        normalizeVerifySha256(input.envelope.certificateSha256) ||
+        contractCode ||
+        sealStatus === 'sealed',
+    );
   const hasFilingCoverSheet = input.envelope.status === 'completed';
+
+  const unreadySealStatus: PostSignHandoverDeliverableStatus = isExternalArchived
+    ? 'not_applicable'
+    : sealStatus === 'failed'
+      ? 'failed'
+      : 'pending';
 
   const deliverables: PostSignHandoverDeliverable[] = [
     {
       id: 'signed_pdf',
       ready: isSealed,
+      status: isSealed ? 'ready' : unreadySealStatus,
       detail:
-        typeof input.envelope.pageCount === 'number' && input.envelope.pageCount > 0
+        isSealed && typeof input.envelope.pageCount === 'number' && input.envelope.pageCount > 0
           ? `${input.envelope.pageCount}p`
           : null,
     },
     {
       id: 'sha256_seal',
       ready: documentSha256 !== null,
+      status: documentSha256 !== null ? 'ready' : unreadySealStatus,
       detail: shortSha256,
     },
     {
       id: 'audit_certificate',
       ready: hasAuditCertificate,
-      detail: contractCode,
+      status: hasAuditCertificate ? 'ready' : unreadySealStatus,
+      detail: hasAuditCertificate ? contractCode : null,
     },
     {
       id: 'filing_cover_sheet',
       ready: hasFilingCoverSheet,
+      status: hasFilingCoverSheet ? 'ready' : 'pending',
       detail: 'A4',
     },
     {
       id: 'public_verify_url',
       ready: verifyUrl !== null,
+      status: verifyUrl !== null ? 'ready' : unreadySealStatus,
       detail: verifyUrl,
     },
   ];
@@ -328,8 +357,11 @@ export function buildPostSignHandoverModel(
     contractCode,
     orgName,
     sourceKind,
+    sealStatus,
     isConfidential,
+    isExternalArchived,
     isSealed,
+    hasAuditCertificate,
     completedAtIct,
     documentSha256,
     shortSha256,
@@ -517,18 +549,29 @@ export function buildPostSignHandoverZalo(
   const recipient = sanitizeHandoverText(options.recipientName, NAME_MAX_CHARS);
 
   if (model.isConfidential && options.includeConfidentialDetails !== true) {
+    const enStatusLine = model.isSealed
+      ? 'Your confidential document has been fully signed and sealed.'
+      : model.isExternalArchived
+        ? 'Your confidential document has been archived.'
+        : 'Your confidential document has been signed and completed.';
+    const viStatusLine = model.isSealed
+      ? 'Hồ sơ bảo mật đã được hoàn tất ký kết và niêm phong.'
+      : model.isExternalArchived
+        ? 'Hồ sơ bảo mật đã được lưu trữ.'
+        : 'Hồ sơ bảo mật đã được hoàn tất ký kết.';
+
     const safeBlocks =
       locale === 'en'
         ? [
             recipient ? `Hi ${recipient},` : 'Hello,',
-            'Your confidential document has been fully signed and sealed.',
-            'For privacy protection, document details and files are not shared over Zalo. Please check your email or open Ludy to download the signed copy.',
+            enStatusLine,
+            'For privacy protection, document details and files are not shared over Zalo. Please check your email or open Ludy to access the completed copy.',
             ...(model.orgName ? [`Best regards, ${model.orgName}`] : []),
           ]
         : [
             recipient ? `Chào ${recipient},` : 'Xin chào Anh/Chị,',
-            'Hồ sơ bảo mật đã được hoàn tất ký kết và niêm phong.',
-            'Để bảo vệ thông tin riêng tư, chi tiết hồ sơ không gửi qua Zalo. Anh/Chị vui lòng kiểm tra email hoặc mở Ludy để tải bản đã ký.',
+            viStatusLine,
+            'Để bảo vệ thông tin riêng tư, chi tiết hồ sơ không gửi qua Zalo. Anh/Chị vui lòng kiểm tra email hoặc mở Ludy để xem bản hoàn tất.',
             ...(model.orgName ? [`Trân trọng, ${model.orgName}`] : []),
           ];
 
@@ -547,7 +590,13 @@ export function buildPostSignHandoverZalo(
 
   if (locale === 'en') {
     blocks.push(recipient ? `Hi ${recipient},` : 'Hello,');
-    blocks.push(`"${model.contractTitle}" is now fully signed and sealed.`);
+    blocks.push(
+      model.isSealed
+        ? `"${model.contractTitle}" is now fully signed and sealed.`
+        : model.isExternalArchived
+          ? `"${model.contractTitle}" has been archived for handover.`
+          : `"${model.contractTitle}" has been completed.`,
+    );
     const details: string[] = [];
     if (model.contractCode) details.push(`- Code: ${model.contractCode}`);
     if (model.completedAtIct) details.push(`- Completed: ${model.completedAtIct}`);
@@ -555,14 +604,25 @@ export function buildPostSignHandoverZalo(
     if (model.verifyUrl) details.push(`- Verify: ${model.verifyUrl}`);
     if (details.length > 0) blocks.push(details.join('\n'));
     if (note) blocks.push(note);
-    blocks.push(
-      model.orgName
-        ? `Signed PDF and Audit Certificate are ready for handover. Thank you - ${model.orgName}`
-        : 'Signed PDF and Audit Certificate are ready for handover. Thank you!',
-    );
+
+    const closingCore =
+      model.isSealed && model.hasAuditCertificate
+        ? 'Signed PDF and Audit Certificate are ready for handover.'
+        : model.isSealed
+          ? 'The signed PDF is ready for handover.'
+          : model.isExternalArchived
+            ? 'The archived copy is ready for your records.'
+            : 'The sealed copy is being finalized and will be shared once ready.';
+    blocks.push(model.orgName ? `${closingCore} Thank you - ${model.orgName}` : `${closingCore} Thank you!`);
   } else {
     blocks.push(recipient ? `Chào ${recipient},` : 'Xin chào Anh/Chị,');
-    blocks.push(`Hồ sơ "${model.contractTitle}" đã hoàn tất ký và niêm phong.`);
+    blocks.push(
+      model.isSealed
+        ? `Hồ sơ "${model.contractTitle}" đã hoàn tất ký và niêm phong.`
+        : model.isExternalArchived
+          ? `Hồ sơ "${model.contractTitle}" đã được lưu trữ sẵn sàng bàn giao.`
+          : `Hồ sơ "${model.contractTitle}" đã hoàn tất ký kết.`,
+    );
     const details: string[] = [];
     if (model.contractCode) details.push(`- Mã hồ sơ: ${model.contractCode}`);
     if (model.completedAtIct) details.push(`- Hoàn tất: ${model.completedAtIct}`);
@@ -570,10 +630,19 @@ export function buildPostSignHandoverZalo(
     if (model.verifyUrl) details.push(`- Xác thực: ${model.verifyUrl}`);
     if (details.length > 0) blocks.push(details.join('\n'));
     if (note) blocks.push(note);
+
+    const closingCore =
+      model.isSealed && model.hasAuditCertificate
+        ? 'Bản PDF đã ký và Chứng chỉ kiểm toán đã sẵn sàng bàn giao.'
+        : model.isSealed
+          ? 'Bản PDF đã ký đã sẵn sàng bàn giao.'
+          : model.isExternalArchived
+            ? 'Bản lưu trữ đã sẵn sàng cho hồ sơ của Anh/Chị.'
+            : 'Bản PDF niêm phong đang được hoàn tất và sẽ gửi lại ngay khi sẵn sàng.';
     blocks.push(
       model.orgName
-        ? `Bản PDF đã ký và Chứng chỉ kiểm toán đã sẵn sàng bàn giao. Cảm ơn Anh/Chị - ${model.orgName}`
-        : 'Bản PDF đã ký và Chứng chỉ kiểm toán đã sẵn sàng bàn giao. Cảm ơn Anh/Chị!',
+        ? `${closingCore} Cảm ơn Anh/Chị - ${model.orgName}`
+        : `${closingCore} Cảm ơn Anh/Chị!`,
     );
   }
 

@@ -63017,6 +63017,8 @@ export const en = {
       deliverablePublicVerifyUrl: 'Public verification link',
       statusReady: 'Ready',
       statusPending: 'Pending',
+      statusFailed: 'Seal failed',
+      statusNotApplicable: 'N/A',
       composerOptionsTitle: 'Message options',
       languageLabel: 'Message language',
       langVi: 'Vietnamese',

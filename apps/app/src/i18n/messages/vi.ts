@@ -63050,6 +63050,8 @@ export const vi = {
       deliverablePublicVerifyUrl: 'Liên kết xác thực công khai',
       statusReady: 'Sẵn sàng',
       statusPending: 'Đang tạo',
+      statusFailed: 'Lỗi niêm phong',
+      statusNotApplicable: 'Không áp dụng',
       composerOptionsTitle: 'Tùy chỉnh nội dung bàn giao',
       languageLabel: 'Ngôn ngữ nội dung',
       langVi: 'Tiếng Việt',

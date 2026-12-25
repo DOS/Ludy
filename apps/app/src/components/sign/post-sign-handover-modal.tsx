@@ -25,6 +25,7 @@ import {
   buildPostSignHandoverModel,
   buildPostSignHandoverZalo,
   type PostSignHandoverDeliverableId,
+  type PostSignHandoverDeliverableStatus,
   type PostSignHandoverEnvelopeInput,
   type PostSignHandoverLocale,
   type PostSignHandoverSignerInput,
@@ -55,6 +56,19 @@ const DELIVERABLE_LABEL_KEYS: Record<
   audit_certificate: 'deliverableAuditCertificate',
   filing_cover_sheet: 'deliverableFilingCoverSheet',
   public_verify_url: 'deliverablePublicVerifyUrl',
+};
+
+const DELIVERABLE_STATUS_BADGE: Record<
+  PostSignHandoverDeliverableStatus,
+  {
+    readonly variant: 'success' | 'secondary' | 'destructive' | 'outline';
+    readonly key: 'statusReady' | 'statusPending' | 'statusFailed' | 'statusNotApplicable';
+  }
+> = {
+  ready: { variant: 'success', key: 'statusReady' },
+  pending: { variant: 'secondary', key: 'statusPending' },
+  failed: { variant: 'destructive', key: 'statusFailed' },
+  not_applicable: { variant: 'outline', key: 'statusNotApplicable' },
 };
 
 function defaultSelectedDeliverables(): ReadonlySet<PostSignHandoverDeliverableId> {
@@ -263,10 +277,10 @@ function PostSignHandoverModalBody({
                           </div>
                         </div>
                         <Badge
-                          variant={item.ready ? 'success' : 'secondary'}
+                          variant={DELIVERABLE_STATUS_BADGE[item.status].variant}
                           className="shrink-0"
                         >
-                          {item.ready ? t('statusReady') : t('statusPending')}
+                          {t(DELIVERABLE_STATUS_BADGE[item.status].key)}
                         </Badge>
                       </li>
                     );
