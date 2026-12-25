@@ -273,8 +273,8 @@ export function InvoiceTable({
         },
         registerLabel: registerName,
         filteredSubtotalLabel: t('workpaperCsv.sections.filteredSubtotal'),
-        rateLabel: (rate) => t(`rates.${rate as Rate}`),
-        warningLabel: (warning) => t(`warnings.${warning as Warning}`),
+        rateLabel: (rate) => (t.has(`rates.${rate as Rate}`) ? t(`rates.${rate as Rate}`) : t('rates.other')),
+        warningLabel: (warning) => (t.has(`warnings.${warning as Warning}`) ? t(`warnings.${warning as Warning}`) : warning),
         correctionLabel: (invoice) => {
           if (!invoice.correction) return '';
           const original = `${invoice.correction.series ? `${invoice.correction.series}-` : ''}${invoice.correction.number}`;
@@ -1334,20 +1334,22 @@ export function VatPage() {
   const navigate = useNavigate();
   const fallback = defaultPeriod(filing ?? 'month');
   const choice = (search.period ? periodChoiceOf(search.period) : null) ?? fallback;
-  const setChoice = (next: PeriodChoice) => void navigate({ to: '/$slug/vat', params: { slug }, search: periodSearch(periodKey(next), periodKey(fallback)) });
+  const setChoice = (next: PeriodChoice) => {
+    if (!slug) return;
+    void navigate({ to: '/$slug/vat', params: { slug }, search: periodSearch(periodKey(next), periodKey(fallback)) });
+  };
   const period = periodKey(choice);
   // The VAT working of the entity chosen in the shell (#1280); the downloads and the filed mark follow it.
   const entity = useChosenEntity();
   const tenantReady = orgMatchesSlug && entity.ready;
   const entityName = useMemo(() => {
-    const matched = entity.entities.find((e) => e.id === entity.legalEntityId) ?? entity.entities.find((e) => e.isDefault);
+    const list = entity.entities ?? [];
+    const matched = list.find((e) => e.id === entity.legalEntityId) ?? list.find((e) => e.isDefault);
     return matched?.name ?? t('workpaperCsv.defaultEntity');
   }, [entity.entities, entity.legalEntityId, t]);
-  const baseReport = orpc.vat.period.queryOptions({ input: { period, legalEntityId: entity.legalEntityId } });
-  const report = useQuery({ ...baseReport, queryKey: [...baseReport.queryKey, slug], enabled: tenantReady });
+  const report = useQuery({ ...orpc.vat.period.queryOptions({ input: { period, legalEntityId: entity.legalEntityId } }), enabled: tenantReady });
   // The tie-out to the ledger is a read of its own (#6766): a failure of it leaves the working as it is, with no tie-out section.
-  const baseLedgerTie = orpc.vat.ledgerTie.queryOptions({ input: { period, legalEntityId: entity.legalEntityId } });
-  const ledgerTie = useQuery({ ...baseLedgerTie, queryKey: [...baseLedgerTie.queryKey, slug], enabled: tenantReady, retry: false });
+  const ledgerTie = useQuery({ ...orpc.vat.ledgerTie.queryOptions({ input: { period, legalEntityId: entity.legalEntityId } }), enabled: tenantReady, retry: false });
   const data = orgMatchesSlug ? report.data : undefined;
   const tieData = orgMatchesSlug ? ledgerTie.data : undefined;
   // The XML is a filing, so the server refuses the other kind (PERIOD_KIND_MISMATCH); the button says why first.
@@ -1356,6 +1358,7 @@ export function VatPage() {
   // Synchronous [slug, entity.legalEntityId] state reset (#12879) so Entity A carry-forward [22] or [25]
   // choices never bleed into Entity B return, UI strip, or XML/CSV exports.
   const scopeKey = `${slug}:${entity.legalEntityId ?? ''}`;
+  const summaryScopeKey = `${scopeKey}:${period}`;
   const [prevScopeKey, setPrevScopeKey] = useState(scopeKey);
   // What [25] holds in the XML (#692, #917): 0 by default, the accountant's choice per download.
   const [deductState, setDeductState] = useState<{ scopeKey: string; choice: DeductChoice }>({ scopeKey, choice: 'none' });
@@ -1382,7 +1385,7 @@ export function VatPage() {
       ? carriedEdit.text
       : (data?.carryForward.amount ?? '0');
   const carried = wholeDong(carriedText);
-  const activeSummaryCsvStatus = summaryCsvStatus?.scopeKey === scopeKey ? summaryCsvStatus : null;
+  const activeSummaryCsvStatus = summaryCsvStatus?.scopeKey === summaryScopeKey ? summaryCsvStatus : null;
 
   const download = async (path: string, filename: string, extra: Record<string, string> = {}) => {
     if (!orgMatchesSlug || !entity.ready) {
@@ -1390,28 +1393,48 @@ export function VatPage() {
     }
     const response = await apiFetch(`${path}?${exportQuery({ period, ...extra }, entity.legalEntityId)}`);
     const url = URL.createObjectURL(await response.blob());
+    let anchor: HTMLAnchorElement | null = null;
+    let clicked = false;
     let revokeScheduled = false;
     try {
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = sanitizeDownloadFilename(filename);
-      a.rel = 'noopener noreferrer';
-      a.click();
+      anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = sanitizeDownloadFilename(filename);
+      anchor.rel = 'noopener noreferrer';
+      if (anchor.style && typeof anchor.style === 'object') {
+        anchor.style.display = 'none';
+      }
+      if (document.body && typeof document.body.appendChild === 'function') {
+        document.body.appendChild(anchor);
+      }
+      anchor.click();
+      clicked = true;
+    } finally {
       try {
-        if (typeof setTimeout === 'function') {
-          setTimeout(() => {
-            try {
-              URL.revokeObjectURL(url);
-            } catch {
-              // Best-effort cleanup.
-            }
-          }, 10_000);
-          revokeScheduled = true;
+        if (anchor && typeof anchor.remove === 'function') {
+          anchor.remove();
+        } else if (anchor?.parentNode && typeof anchor.parentNode.removeChild === 'function') {
+          anchor.parentNode.removeChild(anchor);
         }
       } catch {
-        // Fall through to immediate revoke below.
+        // Best-effort DOM cleanup.
       }
-    } finally {
+      if (clicked) {
+        try {
+          if (typeof setTimeout === 'function') {
+            setTimeout(() => {
+              try {
+                URL.revokeObjectURL(url);
+              } catch {
+                // Best-effort cleanup.
+              }
+            }, 10_000);
+            revokeScheduled = true;
+          }
+        } catch {
+          // Fall through to immediate revoke below.
+        }
+      }
       if (!revokeScheduled) {
         try {
           URL.revokeObjectURL(url);
@@ -1480,8 +1503,8 @@ export function VatPage() {
       periodTo: data.period.to,
       carriedIn: carriedInForCsv,
       carriedInNote: carriedInEdited ? t('workpaperCsv.summaryRows.editedNote', { amount: f.money(data.carryForward.amount, 'VND') }) : '',
-      deduct25: fileDeduct25,
-      deduct25Note: t('workpaperCsv.summaryRows.suggestedNote', { amount: f.money(suggested25, 'VND') }),
+      deduct25: data.filed ? data.filed.deductible : fileDeduct25,
+      deduct25Note: data.filed ? '' : t('workpaperCsv.summaryRows.suggestedNote', { amount: f.money(suggested25, 'VND') }),
       resultCode: result ? (result.kind === 'payable' ? '40' : '43') : '',
       resultAmount: result?.amount ?? '',
       resultNote: result
@@ -1531,7 +1554,7 @@ export function VatPage() {
           estimatedResult: t('workpaperCsv.summaryRows.estimatedResult'),
           filedStatus: t('workpaperCsv.summaryRows.filedStatus'),
         },
-        rateLabel: (rate) => t(`rates.${rate as Rate}`),
+        rateLabel: (rate) => (t.has(`rates.${rate as Rate}`) ? t(`rates.${rate as Rate}`) : t('rates.other')),
         rateBreakdownNote: (row) =>
           t('workpaperCsv.rateBreakdownNote', {
             outputTaxable: f.money(row.outputTaxable, 'VND'),
@@ -1551,9 +1574,9 @@ export function VatPage() {
     });
     const filename = vatIndicatorSummaryCsvFilename({ orgSlug: slug, entityName, period: data.period.period });
     if (downloadVatWorkpaperCsv(filename, csv)) {
-      setSummaryCsvStatus({ scopeKey, kind: 'exported', count: data.indicators.length });
+      setSummaryCsvStatus({ scopeKey: summaryScopeKey, kind: 'exported', count: data.indicators.length });
     } else {
-      setSummaryCsvStatus({ scopeKey, kind: 'failed' });
+      setSummaryCsvStatus({ scopeKey: summaryScopeKey, kind: 'failed' });
     }
   };
 
@@ -1639,6 +1662,10 @@ export function VatPage() {
             <AlertDescription>{t('orgMismatchBlocked')}</AlertDescription>
           </Alert>
         </div>
+      ) : report.error ? (
+        <div className="accounting-panel-reveal">
+          <LoadError error={report.error} refetch={report.refetch} isFetching={report.isFetching} />
+        </div>
       ) : org.isPending || !entity.ready || report.isPending ? (
         <div className="space-y-6" data-testid="vat-skeleton">
           <Skeleton className="h-11 w-full rounded-lg" />
@@ -1664,10 +1691,6 @@ export function VatPage() {
           <div data-testid="vat-table-skeleton">
             <TableSkeleton columns={3} rows={8} rowClassName="min-h-11 py-2" />
           </div>
-        </div>
-      ) : report.error ? (
-        <div className="accounting-panel-reveal">
-          <LoadError error={report.error} refetch={report.refetch} isFetching={report.isFetching} />
         </div>
       ) : data ? (
         <div className="accounting-entry-reveal space-y-6">
@@ -1867,7 +1890,7 @@ export function VatPage() {
 
               <LateSummary data={data} legalEntityId={entity.legalEntityId} ready={tenantReady} version={report.dataUpdatedAt} />
 
-              <SupplementaryItems data={data} />
+              <SupplementaryItems key={`${scopeKey}:${data.period.period}`} data={data} />
 
               <LateSales data={data} />
 

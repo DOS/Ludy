@@ -569,9 +569,42 @@ describe('vat-workpaper-csv pure helpers (#12879)', () => {
     );
   });
 
-  it('defers URL.revokeObjectURL during downloadVatWorkpaperCsv and fails safely when DOM is absent', () => {
+  it('defers URL.revokeObjectURL during downloadVatWorkpaperCsv and fails safely when DOM is absent', async () => {
     expect(downloadVatWorkpaperCsv('test.csv', 'a,b\r\n')).toBe(false);
     expect(VAT_WORKPAPER_CSV_REVOKE_DELAY_MS).toBeGreaterThanOrEqual(1000);
+
+    vi.useFakeTimers();
+    const dom = createScopedDomHarness();
+    dom.installScopedDom();
+    const origCreateElement = document.createElement.bind(document);
+    const clicked: string[] = [];
+    const createSpy = vi.spyOn(document, 'createElement').mockImplementation(((tag: string) => {
+      const node = origCreateElement(tag) as unknown as FakeDomNode & { download?: string; rel?: string; click?: () => void };
+      if (tag.toLowerCase() === 'a') {
+        node.click = () => clicked.push(`${node.download ?? ''}|${node.rel ?? ''}`);
+      }
+      return node as unknown as HTMLElement;
+    }) as typeof document.createElement);
+    const origCreateUrl = URL.createObjectURL;
+    const origRevokeUrl = URL.revokeObjectURL;
+    const revokeSpy = vi.fn();
+    URL.createObjectURL = vi.fn(() => 'blob:deferred-revoke');
+    URL.revokeObjectURL = revokeSpy;
+    try {
+      expect(downloadVatWorkpaperCsv('../vat-01gtgt.csv', `${VAT_WORKPAPER_CSV_UTF8_BOM}a,b\r\n`)).toBe(true);
+      expect(clicked).toEqual(['vat-01gtgt.csv|noopener noreferrer']);
+      expect(revokeSpy).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(VAT_WORKPAPER_CSV_REVOKE_DELAY_MS - 1);
+      expect(revokeSpy).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      expect(revokeSpy).toHaveBeenCalledWith('blob:deferred-revoke');
+    } finally {
+      createSpy.mockRestore();
+      URL.createObjectURL = origCreateUrl;
+      URL.revokeObjectURL = origRevokeUrl;
+      await dom.teardownScopedDom();
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -635,6 +668,15 @@ describe('VatPage tenant hardening, cross-entity [22]/[25] reset, register searc
     const root = createRoot(container as unknown as Element);
     dom.setMountedRoot(root);
 
+    const xmlDownloads: string[] = [];
+    const origCreateElement = document.createElement.bind(document);
+    const createElementSpy = vi.spyOn(document, 'createElement').mockImplementation(((tag: string) => {
+      const node = origCreateElement(tag) as unknown as FakeDomNode & { download?: string; click?: () => void };
+      if (tag.toLowerCase() === 'a') {
+        node.click = () => xmlDownloads.push(node.download ?? '');
+      }
+      return node as unknown as HTMLElement;
+    }) as typeof document.createElement);
     const origCreateObjectUrl = URL.createObjectURL;
     const origRevokeObjectUrl = URL.revokeObjectURL;
     URL.createObjectURL = vi.fn(() => 'blob:xml-export');
@@ -674,7 +716,7 @@ describe('VatPage tenant hardening, cross-entity [22]/[25] reset, register searc
         setControlValue(deductSelectA, 'all');
       });
 
-      // Export XML on Entity A -> carries carried=9500000 & deductInput=1
+      // Export XML on Entity A -> carries carried=9500000 & deductInput=1 with zero export error
       await act(async () => {
         clickNode(container.querySelector('[data-testid="vat-export-xml"]')!);
       });
@@ -682,6 +724,8 @@ describe('VatPage tenant hardening, cross-entity [22]/[25] reset, register searc
       expect(testState.apiFetchCalls.at(-1)).toContain('carried=9500000');
       expect(testState.apiFetchCalls.at(-1)).toContain('deductInput=1');
       expect(testState.apiFetchCalls.at(-1)).toContain(`legalEntityId=${ENTITY_A}`);
+      expect(xmlDownloads).toHaveLength(1);
+      expect(container.querySelector('[role="alert"]')).toBeNull();
 
       // 2. Switch to Entity B -> [22] and [25] reset synchronously!
       testState.legalEntityId = ENTITY_B;
@@ -705,6 +749,8 @@ describe('VatPage tenant hardening, cross-entity [22]/[25] reset, register searc
       expect(testState.apiFetchCalls.at(-1)).toContain('carried=1200000');
       expect(testState.apiFetchCalls.at(-1)).not.toContain('deductInput=1');
       expect(testState.apiFetchCalls.at(-1)).toContain(`legalEntityId=${ENTITY_B}`);
+      expect(xmlDownloads).toHaveLength(2);
+      expect(container.querySelector('[role="alert"]')).toBeNull();
 
       // 3. Switch back to Entity A -> previous manual edits must NOT resurrect
       testState.legalEntityId = ENTITY_A;
@@ -712,6 +758,7 @@ describe('VatPage tenant hardening, cross-entity [22]/[25] reset, register searc
       const carryInputAAgain = container.querySelector('[data-testid="vat-carry-input"]')!;
       expect(carryInputAAgain.value.replace(/[.,\s]/g, '')).toBe('500000');
     } finally {
+      createElementSpy.mockRestore();
       URL.createObjectURL = origCreateObjectUrl;
       URL.revokeObjectURL = origRevokeObjectUrl;
     }
