@@ -32,6 +32,7 @@ export interface MeetingDetailContextBridgeStripProps {
   orgSlug: string;
   userId: string | null;
   role: OrgRole;
+  isRecorder?: boolean;
   locale: Locale;
   isReadOnly: boolean;
   hasLiveDetail: boolean;
@@ -72,6 +73,7 @@ export function MeetingDetailContextBridgeStrip(props: MeetingDetailContextBridg
     orgSlug,
     userId,
     role,
+    isRecorder = false,
     locale,
     isReadOnly,
     hasLiveDetail,
@@ -303,6 +305,8 @@ export function MeetingDetailContextBridgeStrip(props: MeetingDetailContextBridg
         cachedLinks,
         openActionCount,
         role,
+        isRecorder,
+        isReadOnly,
         resultsRestricted,
         accessRevoked,
         locale,
@@ -312,6 +316,8 @@ export function MeetingDetailContextBridgeStrip(props: MeetingDetailContextBridg
       cachedLinks,
       openActionCount,
       role,
+      isRecorder,
+      isReadOnly,
       resultsRestricted,
       accessRevoked,
       locale,
@@ -327,7 +333,7 @@ export function MeetingDetailContextBridgeStrip(props: MeetingDetailContextBridg
       onOpenWebEntity(pill.kind, pill.targetId);
       return;
     }
-    if (summary.canManageLinks && typeof onOpenLinksTab === 'function') {
+    if (summary.canViewLinks && typeof onOpenLinksTab === 'function') {
       onOpenLinksTab();
     }
   }
@@ -364,12 +370,14 @@ export function MeetingDetailContextBridgeStrip(props: MeetingDetailContextBridg
           {summary.pills.map((pill) => {
             const kindLabel = copy.bridgeKindLabels[pill.kind];
             const canOpenWeb = !isReadOnly && pill.webPath !== null && typeof onOpenWebEntity === 'function';
-            const canJumpLinks = !canOpenWeb && summary.canManageLinks && typeof onOpenLinksTab === 'function';
+            const canJumpLinks = !canOpenWeb && summary.canViewLinks && typeof onOpenLinksTab === 'function';
             const interactive = canOpenWeb || canJumpLinks;
             const a11yLabel = canOpenWeb
               ? copy.bridgePillOpenWebA11y(kindLabel, pill.label)
               : canJumpLinks
-                ? copy.bridgePillOpenLinksA11y(kindLabel, pill.label)
+                ? summary.canManageLinks
+                  ? copy.bridgePillOpenLinksA11y(kindLabel, pill.label)
+                  : copy.bridgePillViewLinksA11y(kindLabel, pill.label)
                 : copy.bridgePillReadOnlyA11y(kindLabel, pill.label);
             return (
               <Pressable
@@ -412,12 +420,14 @@ export function MeetingDetailContextBridgeStrip(props: MeetingDetailContextBridg
         <Body tone="muted">{copy.bridgeEmptyHint}</Body>
       )}
 
-      {summary.canManageLinks && typeof onOpenLinksTab === 'function' ? (
+      {summary.canViewLinks && typeof onOpenLinksTab === 'function' ? (
         <View style={styles.actionsRow}>
           <Pressable
             testID="context-bridge-manage-links"
             accessibilityRole="button"
-            accessibilityLabel={copy.bridgeManageLinksA11y}
+            accessibilityLabel={
+              summary.canManageLinks ? copy.bridgeManageLinksA11y : copy.bridgeViewLinksA11y
+            }
             onPress={onOpenLinksTab}
             style={{
               minHeight: 44,
@@ -439,7 +449,7 @@ export function MeetingDetailContextBridgeStrip(props: MeetingDetailContextBridg
                 color: palette.primary,
               }}
             >
-              {copy.bridgeManageLinks}
+              {summary.canManageLinks ? copy.bridgeManageLinks : copy.bridgeViewLinks}
             </Text>
           </Pressable>
         </View>

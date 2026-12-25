@@ -434,6 +434,7 @@ describe('<MeetingDetailContextBridgeStrip /> hardening (#12687)', () => {
       orgSlug: ORG,
       userId: USER_1,
       role: 'member',
+      isRecorder: true,
       locale: 'vi',
       isReadOnly: false,
       hasLiveDetail: true,
@@ -462,8 +463,36 @@ describe('<MeetingDetailContextBridgeStrip /> hardening (#12687)', () => {
       (el) => el.props['testID'] === 'context-bridge-manage-links',
     )[0];
     expect(manageBtn).toBeDefined();
+    expect(collectText(manageBtn)).toContain('Quản lý liên kết');
     (manageBtn!.props['onPress'] as () => void)();
     expect(onOpenLinksTab).toHaveBeenCalledTimes(1);
+
+    // Non-recorder non-viewer gets "Xem liên kết" (view-only label) instead of "Quản lý liên kết".
+    resetHooks();
+    const nonRecorderTree = renderComponent(MeetingDetailContextBridgeStrip, {
+      meetingId: MEETING_1,
+      cachedLinks: [],
+      openActionCount: 0,
+      serverUrl: SERVER,
+      orgSlug: ORG,
+      userId: USER_1,
+      role: 'member',
+      isRecorder: false,
+      locale: 'vi',
+      isReadOnly: false,
+      hasLiveDetail: true,
+      resultsRestricted: false,
+      accessRevoked: false,
+      onOpenWebEntity,
+      onOpenLinksTab,
+    });
+    const viewBtn = collectElements(
+      nonRecorderTree,
+      (el) => el.props['testID'] === 'context-bridge-manage-links',
+    )[0];
+    expect(viewBtn).toBeDefined();
+    expect(collectText(viewBtn)).toContain('Xem liên kết');
+    expect(collectText(viewBtn)).not.toContain('Quản lý liên kết');
   });
 
   it('uses cachedLinks offline with 0 RPCs and jumps to links tab instead of opening web', () => {
@@ -669,6 +698,68 @@ describe('<MeetingDetailActionTriageStrip /> hardening (#12687)', () => {
     expect(decisionsBtn).toBeDefined();
     (decisionsBtn!.props['onPress'] as () => void)();
     expect(onJumpDecisions).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses active items (excluding dismissed) for progressbar/badge and shows 100% success tone when only dismissed remain', () => {
+    const mixedItems = [
+      makeActionItem({ id: ITEM_1, status: 'accepted' }),
+      makeActionItem({ id: ITEM_2, status: 'dismissed' }),
+    ];
+    const mixedTree = renderComponent(MeetingDetailActionTriageStrip, {
+      meetingId: MEETING_1,
+      meetingTitle: 'Họp giao ban',
+      heldAtLabel: '09:00 25/12/2026',
+      results: makeResults({ items: mixedItems }),
+      actionItems: mixedItems,
+      activeFilter: 'all',
+      onSelectFilter: vi.fn(),
+      decisionsCount: 0,
+      serverUrl: SERVER,
+      orgSlug: ORG,
+      userId: USER_1,
+      role: 'member',
+      locale: 'vi',
+      isReadOnly: false,
+      resultsRestricted: false,
+      accessRevoked: false,
+    });
+    const mixedProgress = collectElements(
+      mixedTree,
+      (el) => el.props['testID'] === 'action-triage-progress-bar',
+    )[0];
+    expect(mixedProgress?.props['accessibilityValue']).toEqual({ min: 0, max: 1, now: 1 });
+    expect(collectText(mixedTree)).toContain('1/1 đã giao');
+    expect(collectText(mixedTree)).toContain('Tất cả (2)');
+
+    resetHooks();
+    const allDismissedItems = [
+      makeActionItem({ id: ITEM_1, status: 'dismissed' }),
+      makeActionItem({ id: ITEM_2, status: 'dismissed' }),
+    ];
+    const allDismissedTree = renderComponent(MeetingDetailActionTriageStrip, {
+      meetingId: MEETING_1,
+      meetingTitle: 'Họp giao ban',
+      heldAtLabel: '09:00 25/12/2026',
+      results: makeResults({ items: allDismissedItems }),
+      actionItems: allDismissedItems,
+      activeFilter: 'all',
+      onSelectFilter: vi.fn(),
+      decisionsCount: 0,
+      serverUrl: SERVER,
+      orgSlug: ORG,
+      userId: USER_1,
+      role: 'member',
+      locale: 'vi',
+      isReadOnly: false,
+      resultsRestricted: false,
+      accessRevoked: false,
+    });
+    const dismissedProgress = collectElements(
+      allDismissedTree,
+      (el) => el.props['testID'] === 'action-triage-progress-bar',
+    )[0];
+    expect(dismissedProgress?.props['accessibilityValue']).toEqual({ min: 0, max: 0, now: 0 });
+    expect(collectText(allDismissedTree)).toContain('0/0 đã giao');
   });
 
   it('shares and copies published-only presets offline and fences stale callbacks on epoch/lock change', async () => {

@@ -268,6 +268,7 @@ describe('buildContextBridgeSummary (#12687)', () => {
       cachedLinks: [{ kind: 'party', id: PARTY_1, name: 'Stale cached name' }],
       openActionCount: 3,
       role: 'member',
+      isRecorder: true,
       resultsRestricted: false,
       accessRevoked: false,
       locale: 'vi',
@@ -275,6 +276,7 @@ describe('buildContextBridgeSummary (#12687)', () => {
 
     expect(summary.visible).toBe(true);
     expect(summary.source).toBe('live');
+    expect(summary.canViewLinks).toBe(true);
     expect(summary.canManageLinks).toBe(true);
     expect(summary.openActionCount).toBe(3);
     expect(summary.partyCount).toBe(1);
@@ -373,8 +375,53 @@ describe('buildContextBridgeSummary (#12687)', () => {
       locale: 'vi',
     });
     expect(viewerWithCached.visible).toBe(true);
+    expect(viewerWithCached.canViewLinks).toBe(false);
     expect(viewerWithCached.canManageLinks).toBe(false);
     expect(viewerWithCached.pills).toHaveLength(1);
+  });
+
+  it('gates canManageLinks via canManageMeetingLinks (recorder + online + non-viewer) while keeping canViewLinks for non-viewers', () => {
+    const nonRecorderOnline = buildContextBridgeSummary({
+      liveLinks: [makeLiveLink()],
+      openActionCount: 1,
+      role: 'member',
+      isRecorder: false,
+      isReadOnly: false,
+      resultsRestricted: false,
+      accessRevoked: false,
+      locale: 'vi',
+    });
+    expect(nonRecorderOnline.visible).toBe(true);
+    expect(nonRecorderOnline.canViewLinks).toBe(true);
+    expect(nonRecorderOnline.canManageLinks).toBe(false);
+
+    const recorderOffline = buildContextBridgeSummary({
+      liveLinks: undefined,
+      cachedLinks: [{ kind: 'party', id: PARTY_1, name: 'Minh Anh' }],
+      openActionCount: 1,
+      role: 'owner',
+      isRecorder: true,
+      isReadOnly: true,
+      resultsRestricted: false,
+      accessRevoked: false,
+      locale: 'vi',
+    });
+    expect(recorderOffline.visible).toBe(true);
+    expect(recorderOffline.canViewLinks).toBe(true);
+    expect(recorderOffline.canManageLinks).toBe(false);
+
+    const recorderOnline = buildContextBridgeSummary({
+      liveLinks: [makeLiveLink()],
+      openActionCount: 0,
+      role: 'member',
+      isRecorder: true,
+      isReadOnly: false,
+      resultsRestricted: false,
+      accessRevoked: false,
+      locale: 'en',
+    });
+    expect(recorderOnline.canViewLinks).toBe(true);
+    expect(recorderOnline.canManageLinks).toBe(true);
   });
 });
 
@@ -440,8 +487,52 @@ describe('Action triage summary & filter engine (#12687)', () => {
   it('handles empty action list safely with 0% progress', () => {
     const empty = summarizeActionTriage([]);
     expect(empty.total).toBe(0);
+    expect(empty.active).toBe(0);
+    expect(empty.dismissed).toBe(0);
     expect(empty.progressPercent).toBe(0);
     expect(empty.counts).toEqual({ all: 0, open: 0, clean: 0, attention: 0, done: 0 });
+  });
+
+  it('excludes dismissed items from the active denominator and treats all-dismissed as 100% (web parity)', () => {
+    const mixedItems: MeetingActionItem[] = [
+      makeActionItem({ id: ITEM_1, status: 'accepted' }),
+      makeActionItem({ id: ITEM_2, status: 'accepted' }),
+      makeActionItem({ id: ITEM_3, status: 'accepted' }),
+      makeActionItem({ id: ITEM_4, status: 'dismissed' }),
+    ];
+    const mixed = summarizeActionTriage(mixedItems);
+    expect(mixed.total).toBe(4);
+    expect(mixed.active).toBe(3);
+    expect(mixed.dismissed).toBe(1);
+    expect(mixed.accepted).toBe(3);
+    expect(mixed.open).toBe(0);
+    expect(mixed.progressPercent).toBe(100);
+    expect(mixed.counts).toEqual({ all: 4, open: 0, clean: 0, attention: 0, done: 3 });
+
+    const mixedWithOpen: MeetingActionItem[] = [
+      makeActionItem({ id: ITEM_1, status: 'accepted' }),
+      makeActionItem({ id: ITEM_2, status: 'suggested', clean: true }),
+      makeActionItem({ id: ITEM_3, status: 'dismissed' }),
+    ];
+    const partial = summarizeActionTriage(mixedWithOpen);
+    expect(partial.total).toBe(3);
+    expect(partial.active).toBe(2);
+    expect(partial.dismissed).toBe(1);
+    expect(partial.progressPercent).toBe(50);
+    expect(partial.counts.all).toBe(3);
+
+    const allDismissedItems: MeetingActionItem[] = [
+      makeActionItem({ id: ITEM_1, status: 'dismissed' }),
+      makeActionItem({ id: ITEM_2, status: 'dismissed' }),
+    ];
+    const allDismissed = summarizeActionTriage(allDismissedItems);
+    expect(allDismissed.total).toBe(2);
+    expect(allDismissed.active).toBe(0);
+    expect(allDismissed.dismissed).toBe(2);
+    expect(allDismissed.accepted).toBe(0);
+    expect(allDismissed.open).toBe(0);
+    expect(allDismissed.progressPercent).toBe(100);
+    expect(allDismissed.counts).toEqual({ all: 2, open: 0, clean: 0, attention: 0, done: 0 });
   });
 
   it('keeps actively edited action items mounted across filter changes and refetch reclassification', () => {

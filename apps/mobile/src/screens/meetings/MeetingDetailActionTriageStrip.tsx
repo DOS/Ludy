@@ -287,6 +287,10 @@ export function MeetingDetailActionTriageStrip(props: MeetingDetailActionTriageS
 
   const presetLabel = copy.quickSharePresetLabels[selectedPreset];
   const canJumpDecisions = decisionsCount > 0 && typeof onJumpDecisions === 'function';
+  const allActiveDone =
+    triage.active > 0
+      ? triage.accepted === triage.active
+      : triage.dismissed > 0 && triage.dismissed === triage.total;
 
   return (
     <View
@@ -306,8 +310,8 @@ export function MeetingDetailActionTriageStrip(props: MeetingDetailActionTriageS
             <SectionHeading>{copy.triageHeading}</SectionHeading>
             <View style={styles.actionsRow}>
               <Badge
-                label={copy.triageProgressBadge(triage.accepted, triage.total)}
-                tone={triage.accepted === triage.total ? 'success' : 'info'}
+                label={copy.triageProgressBadge(triage.accepted, triage.active)}
+                tone={allActiveDone ? 'success' : 'info'}
               />
               {canJumpDecisions ? (
                 <Pressable
@@ -339,8 +343,8 @@ export function MeetingDetailActionTriageStrip(props: MeetingDetailActionTriageS
           <View
             testID="action-triage-progress-bar"
             accessibilityRole="progressbar"
-            accessibilityLabel={copy.triageProgressA11y(triage.accepted, triage.total)}
-            accessibilityValue={{ min: 0, max: triage.total, now: triage.accepted }}
+            accessibilityLabel={copy.triageProgressA11y(triage.accepted, triage.active)}
+            accessibilityValue={{ min: 0, max: triage.active, now: triage.accepted }}
             style={{
               height: 8,
               borderRadius: 999,
@@ -352,8 +356,7 @@ export function MeetingDetailActionTriageStrip(props: MeetingDetailActionTriageS
               style={{
                 height: '100%',
                 width: `${triage.progressPercent}%`,
-                backgroundColor:
-                  triage.accepted === triage.total ? palette.success : palette.primary,
+                backgroundColor: allActiveDone ? palette.success : palette.primary,
                 borderRadius: 999,
               }}
             />

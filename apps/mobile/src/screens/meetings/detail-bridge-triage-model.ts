@@ -12,6 +12,8 @@ import {
   sanitizeHermesDisplayLine,
 } from './hermes-unicode.ts';
 import {
+  canManageMeetingLinks,
+  canViewMeetingLinks,
   formatActionItemDue,
   type MeetingActionItem,
   type MeetingListItem,
@@ -72,10 +74,13 @@ export interface DetailBridgeTriageCopy {
   readonly bridgeOpenActionsBadge: (count: number) => string;
   readonly bridgeManageLinks: string;
   readonly bridgeManageLinksA11y: string;
+  readonly bridgeViewLinks: string;
+  readonly bridgeViewLinksA11y: string;
   readonly bridgeKindLabels: Readonly<Record<ContextBridgeEntityKind, string>>;
   readonly bridgeUnnamedByKind: Readonly<Record<ContextBridgeEntityKind, string>>;
   readonly bridgePillOpenWebA11y: (kindLabel: string, name: string) => string;
   readonly bridgePillOpenLinksA11y: (kindLabel: string, name: string) => string;
+  readonly bridgePillViewLinksA11y: (kindLabel: string, name: string) => string;
   readonly bridgePillReadOnlyA11y: (kindLabel: string, name: string) => string;
   readonly triageHeading: string;
   readonly triageProgressBadge: (accepted: number, total: number) => string;
@@ -117,6 +122,8 @@ const DETAIL_BRIDGE_TRIAGE_COPY: Readonly<Record<Locale, DetailBridgeTriageCopy>
     bridgeOpenActionsBadge: (count) => `${count} việc mở`,
     bridgeManageLinks: 'Quản lý liên kết',
     bridgeManageLinksA11y: 'Mở thẻ quản lý liên kết cuộc họp',
+    bridgeViewLinks: 'Xem liên kết',
+    bridgeViewLinksA11y: 'Mở thẻ liên kết cuộc họp',
     bridgeKindLabels: {
       party: 'Khách hàng',
       deal: 'Cơ hội',
@@ -129,6 +136,7 @@ const DETAIL_BRIDGE_TRIAGE_COPY: Readonly<Record<Locale, DetailBridgeTriageCopy>
     },
     bridgePillOpenWebA11y: (kindLabel, name) => `Mở ${kindLabel} ${name} trên web`,
     bridgePillOpenLinksA11y: (kindLabel, name) => `${kindLabel} ${name}, mở thẻ quản lý liên kết`,
+    bridgePillViewLinksA11y: (kindLabel, name) => `${kindLabel} ${name}, mở thẻ liên kết`,
     bridgePillReadOnlyA11y: (kindLabel, name) => `${kindLabel} ${name} (chỉ đọc)`,
     triageHeading: 'Phân loại việc sau họp',
     triageProgressBadge: (accepted, total) => `${accepted}/${total} đã giao`,
@@ -183,6 +191,8 @@ const DETAIL_BRIDGE_TRIAGE_COPY: Readonly<Record<Locale, DetailBridgeTriageCopy>
     bridgeOpenActionsBadge: (count) => `${count} open`,
     bridgeManageLinks: 'Manage links',
     bridgeManageLinksA11y: 'Open meeting links management card',
+    bridgeViewLinks: 'View links',
+    bridgeViewLinksA11y: 'Open meeting links card',
     bridgeKindLabels: {
       party: 'Contact',
       deal: 'Deal',
@@ -195,6 +205,7 @@ const DETAIL_BRIDGE_TRIAGE_COPY: Readonly<Record<Locale, DetailBridgeTriageCopy>
     },
     bridgePillOpenWebA11y: (kindLabel, name) => `Open ${kindLabel} ${name} in web app`,
     bridgePillOpenLinksA11y: (kindLabel, name) => `${kindLabel} ${name}, open links manager`,
+    bridgePillViewLinksA11y: (kindLabel, name) => `${kindLabel} ${name}, open links card`,
     bridgePillReadOnlyA11y: (kindLabel, name) => `${kindLabel} ${name} (read only)`,
     triageHeading: 'Action triage',
     triageProgressBadge: (accepted, total) => `${accepted}/${total} assigned`,
@@ -421,6 +432,7 @@ export interface ContextBridgeSummary {
   readonly projectCount: number;
   readonly openActionCount: number;
   readonly source: 'live' | 'cache' | 'none';
+  readonly canViewLinks: boolean;
   readonly canManageLinks: boolean;
 }
 
@@ -429,6 +441,8 @@ export interface BuildContextBridgeSummaryInput {
   readonly cachedLinks?: readonly CachedMeetingLink[] | null | undefined;
   readonly openActionCount: number;
   readonly role: OrgRole;
+  readonly isRecorder?: boolean | undefined;
+  readonly isReadOnly?: boolean | undefined;
   readonly resultsRestricted: boolean;
   readonly accessRevoked: boolean;
   readonly locale: Locale;
@@ -442,6 +456,7 @@ const HIDDEN_BRIDGE_SUMMARY: ContextBridgeSummary = Object.freeze({
   projectCount: 0,
   openActionCount: 0,
   source: 'none',
+  canViewLinks: false,
   canManageLinks: false,
 });
 
@@ -459,7 +474,13 @@ export function buildContextBridgeSummary(
 
   const copy = getDetailBridgeTriageCopy(input.locale);
   const openActionCount = clampNonNegativeInt(input.openActionCount);
-  const canManageLinks = input.role !== 'viewer';
+  const canViewLinks = canViewMeetingLinks({ role: input.role });
+  const canManageLinks = canManageMeetingLinks({
+    isRecorder: Boolean(input.isRecorder),
+    role: input.role,
+    isReadOnly: Boolean(input.isReadOnly),
+    accessRevoked: input.accessRevoked,
+  });
 
   const hasLive = Array.isArray(input.liveLinks);
   const source: 'live' | 'cache' | 'none' = hasLive
@@ -549,6 +570,7 @@ export function buildContextBridgeSummary(
     projectCount,
     openActionCount,
     source: pills.length > 0 ? source : 'none',
+    canViewLinks,
     canManageLinks,
   };
 }
@@ -579,6 +601,8 @@ export function isActionItemAttention(item: MeetingActionItem): boolean {
 
 export interface ActionTriageSummary {
   readonly total: number;
+  readonly active: number;
+  readonly dismissed: number;
   readonly accepted: number;
   readonly open: number;
   readonly clean: number;
@@ -594,6 +618,7 @@ export function summarizeActionTriage(items: readonly MeetingActionItem[]): Acti
   let open = 0;
   let clean = 0;
   let attention = 0;
+  let dismissed = 0;
   for (const item of items) {
     if (!item || typeof item !== 'object') continue;
     if (isActionItemDone(item)) {
@@ -605,12 +630,22 @@ export function summarizeActionTriage(items: readonly MeetingActionItem[]): Acti
       } else {
         attention += 1;
       }
+    } else if (item.status === 'dismissed') {
+      dismissed += 1;
     }
   }
   const total = items.length;
-  const progressPercent = total > 0 ? Math.min(100, Math.max(0, Math.round((done / total) * 100))) : 0;
+  const active = done + open;
+  const progressPercent =
+    active > 0
+      ? Math.min(100, Math.max(0, Math.round((done / active) * 100)))
+      : dismissed > 0 && dismissed === total
+        ? 100
+        : 0;
   return {
     total,
+    active,
+    dismissed,
     accepted: done,
     open,
     clean,

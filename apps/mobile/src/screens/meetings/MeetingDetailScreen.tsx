@@ -1326,6 +1326,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     const seq = ++acceptingSeqRef.current;
     acceptingItemRef.current = item.id;
     setAcceptingItemId(item.id);
+    setActionSectionNotice(null);
     setItemFeedback((prev) => {
       const next = { ...prev };
       delete next[item.id];
@@ -1372,6 +1373,9 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
           ...prev,
           [item.id]: { tone: 'danger', text: message },
         }));
+        if (actionTriageFilter !== 'all') {
+          setActionSectionNotice({ tone: 'danger', text: message });
+        }
         if (
           outcome.code === 'ACTION_ITEM_NOT_FOUND' ||
           outcome.reason === 'already-accepted' ||
@@ -5280,6 +5284,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
               orgSlug={orgSlug}
               userId={userId}
               role={role}
+              isRecorder={effectiveIsRecorder}
               locale={locale}
               isReadOnly={effectiveReadOnly}
               hasLiveDetail={Boolean(liveData?.meeting)}
