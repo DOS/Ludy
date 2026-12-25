@@ -26538,6 +26538,8 @@ export const vi = {
       cancelledToast: 'Đã hủy buổi học.',
       cancelSession: 'Hủy buổi học',
       cancelSessionConfirm: 'Buổi học sẽ đóng nhận đăng ký mới. Bạn chắc chắn muốn hủy?',
+      cancelSessionConfirmWithAttendees:
+        'Hiện có {confirmed} người xác nhận ({paid} đã đặt cọc) và {waitlist} người chờ. Hãy thông báo và hoàn cọc thủ công nếu cần.',
       cancelSessionYes: 'Hủy buổi học',
       seatsMax: 'tối đa {count} chỗ',
       seatCounter: '{confirmed}/{max} chỗ',
@@ -52169,6 +52171,7 @@ export const vi = {
       GROUP_SESSION_CHECK_IN_INVALID: 'Không thể điểm danh cho lượt đăng ký ở trạng thái hiện tại.',
       GROUP_SESSION_CLOSED: 'Buổi học này đã đóng nhận đăng ký.',
       GROUP_SESSION_DEPOSIT_ALREADY_SETTLED: 'Khoản đặt cọc này đã được xác nhận hoặc miễn trước đó.',
+      GROUP_SESSION_DEPOSIT_HOLD_EXPIRED: 'Giữ chỗ đặt cọc đã hết hạn hoặc bị hủy và buổi học hiện đã đủ người; cần hoàn tiền cho khách hàng.',
       GROUP_SESSION_DEPOSIT_NOT_REQUIRED: 'Lượt đăng ký này không có yêu cầu đặt cọc.',
       GROUP_SESSION_DUPLICATE_EMAIL: 'Email này đã có trong danh sách đăng ký của buổi học.',
       GROUP_SESSION_EMAIL_REQUIRED: 'Người tham dự chưa có email hợp lệ để gửi thông báo.',

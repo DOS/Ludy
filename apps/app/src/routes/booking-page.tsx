@@ -1274,13 +1274,14 @@ function GroupSessionBook({
 
   if (selected) {
     const when = whenOf({ start: selected.startsAt, end: selected.endsAt }, zone, locale);
+    const joinsWaitlist = selected.joinsWaitlist ?? (selected.isFull && selected.waitlistEnabled);
     return (
       <form className="space-y-3" noValidate onSubmit={handleSubmit} aria-label={t('formTitle')} data-testid="public-group-session-form">
         <div className="space-y-1">
           <p className="text-sm font-medium text-foreground">{selected.title}</p>
           <p className="text-xs text-muted-foreground">
             {when} ·{' '}
-            {selected.isFull
+            {joinsWaitlist
               ? t('groupSessions.waitlistNotice')
               : t('groupSessions.remainingSeats', {
                   remaining: String(selected.remainingSeats),
@@ -1351,7 +1352,7 @@ function GroupSessionBook({
             disabled={register.isPending || Boolean(siteKey && !check)}
             data-testid="public-group-session-submit"
           >
-            {selected.isFull ? t('groupSessions.joinWaitlist') : t('groupSessions.registerSeat')}
+            {joinsWaitlist ? t('groupSessions.joinWaitlist') : t('groupSessions.registerSeat')}
           </Button>
           <Button type="button" variant="ghost" className={PHONE_TARGET} onClick={() => setSelected(null)}>
             {t('back')}
@@ -1370,6 +1371,7 @@ function GroupSessionBook({
       ) : (
         <ul className="space-y-2">
           {sessions.map((s) => {
+            const joinsWaitlist = s.joinsWaitlist ?? (s.isFull && s.waitlistEnabled);
             const canRegister = !s.isFull || s.waitlistEnabled;
             return (
               <li
@@ -1383,15 +1385,17 @@ function GroupSessionBook({
                     {whenOf({ start: s.startsAt, end: s.endsAt }, zone, locale)}
                   </p>
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <Badge variant={s.isFull ? 'warning' : 'success'}>
+                    <Badge variant={s.isFull || joinsWaitlist ? 'warning' : 'success'}>
                       {s.isFull
                         ? s.waitlistEnabled
                           ? t('groupSessions.fullWaitlistBadge')
                           : t('groupSessions.fullClosedBadge')
-                        : t('groupSessions.remainingSeats', {
-                            remaining: String(s.remainingSeats),
-                            max: String(s.maxAttendees),
-                          })}
+                        : joinsWaitlist
+                          ? t('groupSessions.fullWaitlistBadge')
+                          : t('groupSessions.remainingSeats', {
+                              remaining: String(s.remainingSeats),
+                              max: String(s.maxAttendees),
+                            })}
                     </Badge>
                   </div>
                 </div>
@@ -1403,7 +1407,7 @@ function GroupSessionBook({
                   onClick={() => setSelected(s)}
                   data-testid="public-group-session-choose"
                 >
-                  {s.isFull ? t('groupSessions.joinWaitlist') : t('groupSessions.registerSeat')}
+                  {joinsWaitlist ? t('groupSessions.joinWaitlist') : t('groupSessions.registerSeat')}
                 </Button>
               </li>
             );

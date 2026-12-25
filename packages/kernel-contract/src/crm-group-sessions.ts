@@ -52,6 +52,7 @@ export const zPublicGroupSession = z.strictObject({
   waitlistEnabled: z.boolean(),
   waitlistCount: z.number().int().min(0),
   isFull: z.boolean(),
+  joinsWaitlist: z.boolean().optional(),
 });
 export type PublicGroupSession = z.infer<typeof zPublicGroupSession>;
 

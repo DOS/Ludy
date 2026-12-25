@@ -16,12 +16,14 @@ import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/
 import type {
   CustomerServicePackDetail,
   CustomerServicePackView,
+  EngageWakeGroupSessions,
   EventType,
   GroupSessionDetailView,
   GroupSessionListResult,
   GroupSessionRegistrationView,
   GroupSessionSendWaitlistOfferResult,
   GroupSessionView,
+  McpGroupSessionsResult,
   ServicePackTemplateView,
 } from '@ludy/kernel-contract';
 import { Runtime, type UserActor } from '@ludy/kernel-runtime';
@@ -173,11 +175,11 @@ suite('CRM Group Classes, Workshops & Waitlist (#12628, Wave H2)', () => {
       ),
     ).rejects.toMatchObject({ status: 422 });
 
-    // Refuses scheduling a group session on a 1-on-1 event type.
+    // Refuses scheduling a group session on a 1-on-1 event type (even with a maxAttendees override).
     await expect(
       rt.execute(
         'crm.group_session.create',
-        { eventTypeId: oneOnOne.id, startsAt: new Date(Date.now() + 72 * 3_600_000).toISOString() },
+        { eventTypeId: oneOnOne.id, startsAt: new Date(Date.now() + 72 * 3_600_000).toISOString(), maxAttendees: 5 },
         { actor, orgId },
       ),
     ).rejects.toMatchObject({ code: 'GROUP_SESSION_CAPACITY_INVALID', status: 422 });
@@ -307,7 +309,15 @@ suite('CRM Group Classes, Workshops & Waitlist (#12628, Wave H2)', () => {
     expect(cancelled!.status).toBe('cancelled');
     expect(cancelled!.remainingSeats).toBe(1);
 
-    // Waitlist fairness: while r3 is waiting, a new public guest queues behind r3 instead of jumping ahead.
+    // Waitlist fairness: bookingView reports joinsWaitlist=true while r3 is waiting, and new public guest queues behind r3.
+    const viewDuringWaitlist = await bookingView(rt, slug, groupType.slug, {
+      from: new Date().toISOString(),
+      to: new Date(Date.now() + 7 * 86_400_000).toISOString(),
+    });
+    const sessionSummary = viewDuringWaitlist?.sessions?.find((s) => s.id === session.id);
+    expect(sessionSummary?.remainingSeats).toBe(1);
+    expect(sessionSummary?.joinsWaitlist).toBe(true);
+
     const r4 = await groupSessionPublicRegister(rt, slug, groupType.slug, {
       sessionId: session.id,
       name: 'Vo Khoa',
@@ -316,7 +326,7 @@ suite('CRM Group Classes, Workshops & Waitlist (#12628, Wave H2)', () => {
     expect(r4!.status).toBe('waitlisted');
     expect(r4!.waitlistPosition).toBe(2);
 
-    // Staff promotes r3 from waitlist -> confirmed with pending deposit initialized from event type.
+    // Staff promotes r3 from waitlist -> confirmed with pending deposit and NO silent expiry deadline.
     const promoted = await rt.execute<GroupSessionRegistrationView>(
       'crm.group_session.promote_waitlist',
       { registrationId: r3!.registrationId },
@@ -326,6 +336,22 @@ suite('CRM Group Classes, Workshops & Waitlist (#12628, Wave H2)', () => {
     expect(promoted.promotedAt).not.toBeNull();
     expect(promoted.depositStatus).toBe('pending');
     expect(promoted.depositPaymentCode).toMatch(/^LUDYGS/);
+    await admin(async (c) => {
+      const depRow = await c.query<{ deposit_expires_at: Date | null }>(
+        `SELECT deposit_expires_at FROM ludy_crm.group_session_registration WHERE org_id = $1::uuid AND id = $2::uuid`,
+        [orgId, r3!.registrationId],
+      );
+      expect(depRow.rows[0]?.deposit_expires_at).toBeNull();
+    });
+
+    // Updating only startsAt shifts endsAt by the original duration (90 minutes).
+    const shiftedStart = new Date(Date.now() + 30 * 3_600_000).toISOString();
+    const shifted = await rt.execute<GroupSessionView>(
+      'crm.group_session.update',
+      { sessionId: session.id, startsAt: shiftedStart },
+      { actor, orgId },
+    );
+    expect(Date.parse(shifted.endsAt) - Date.parse(shifted.startsAt)).toBe(90 * 60_000);
 
     const r3Status = await groupSessionPublicStatus(rt, slug, groupType.slug, { sessionToken: r3!.token });
     expect(r3Status!.status).toBe('confirmed');
@@ -580,5 +606,148 @@ suite('CRM Group Classes, Workshops & Waitlist (#12628, Wave H2)', () => {
     });
     expect(uyEmail.ai).toBe('off');
     expect(uyEmail.body).toContain('1/2');
+  });
+
+  it('enforces expired-hold capacity on mark_deposit_paid, subtracts outstanding offers in MCP/wake reads, and allows removing a former session host', async () => {
+    const { orgId, slug, owner } = await makeOrg('guards');
+    const actor = asUser(owner);
+    const ownerAal2: UserActor = { ...actor, aal: 'aal2', mfaAt: Math.floor(Date.now() / 1000) };
+
+    // Add a second member who will host a group session and later be removed from the org.
+    const hostMember = await upsertIdentity(appDb, {
+      issuer: 'test-group-sessions',
+      subject: `host-remove-${randomUUID()}`,
+      email: `host-${randomUUID().slice(0, 8)}@sessions.test`,
+      name: 'Host Member',
+    });
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1::uuid, $2::uuid, 'member')`,
+        [orgId, hostMember],
+      );
+    });
+
+    const groupType = await rt.execute<EventType>(
+      'crm.event_type.create',
+      eventTypeInput(owner, {
+        slug: 'workshop-guard',
+        title: 'Workshop Guard Test',
+        durationMin: 60,
+        maxAttendees: 2,
+        waitlistEnabled: true,
+        depositRequired: true,
+        depositAmount: '150000',
+        depositHoldMinutes: 30,
+      }),
+      { actor, orgId },
+    );
+    const session = await rt.execute<GroupSessionView>(
+      'crm.group_session.create',
+      {
+        eventTypeId: groupType.id,
+        hostUserId: hostMember,
+        startsAt: new Date(Date.now() + 48 * 3_600_000).toISOString(),
+      },
+      { actor, orgId },
+    );
+
+    // Removing the member who hosted this session succeeds (no ON DELETE RESTRICT deadlock).
+    await rt.execute('kernel.member.remove', { userId: hostMember }, { actor: ownerAal2, orgId });
+
+    // Public reg #1 + #2 fill the 2 seats with pending deposits.
+    const reg1 = await groupSessionPublicRegister(rt, slug, groupType.slug, {
+      sessionId: session.id,
+      name: 'Guest One',
+      email: 'one@guards.test',
+    });
+    const reg2 = await groupSessionPublicRegister(rt, slug, groupType.slug, {
+      sessionId: session.id,
+      name: 'Guest Two',
+      email: 'two@guards.test',
+    });
+    expect(reg1!.status).toBe('confirmed');
+    expect(reg2!.status).toBe('confirmed');
+
+    // Backdate reg1's deposit hold expiry into the past, then let reg3 take the freed seat.
+    await admin(async (c) => {
+      await c.query(
+        `UPDATE ludy_crm.group_session_registration
+            SET deposit_expires_at = pg_catalog.now() - interval '10 minutes'
+          WHERE org_id = $1::uuid AND id = $2::uuid`,
+        [orgId, reg1!.registrationId],
+      );
+    });
+    const reg3 = await groupSessionPublicRegister(rt, slug, groupType.slug, {
+      sessionId: session.id,
+      name: 'Guest Three',
+      email: 'three@guards.test',
+    });
+    expect(reg3!.status).toBe('confirmed');
+
+    // Now session is full (reg2 + reg3 = 2/2) and reg1 was auto-cancelled on expiry.
+    // Marking reg1 deposit paid must fail with 409 GROUP_SESSION_DEPOSIT_HOLD_EXPIRED instead of overselling!
+    await expect(
+      rt.execute('crm.group_session.mark_deposit_paid', { registrationId: reg1!.registrationId }, { actor, orgId }),
+    ).rejects.toMatchObject({ code: 'GROUP_SESSION_DEPOSIT_HOLD_EXPIRED', status: 409 });
+
+    // Free 1 seat by cancelling reg3 -> marking reg1 paid now restores reg1's seat cleanly without overselling.
+    await groupSessionPublicCancel(rt, slug, groupType.slug, { sessionToken: reg3!.token, action: 'cancel' });
+    const restored = await rt.execute<GroupSessionRegistrationView>(
+      'crm.group_session.mark_deposit_paid',
+      { registrationId: reg1!.registrationId },
+      { actor, orgId },
+    );
+    expect(restored.status).toBe('confirmed');
+    expect(restored.cancelledAt).toBeNull();
+    expect(restored.depositStatus).toBe('paid');
+
+    // Add two waitlisted guests (w1, w2), then cancel reg2 so exactly 1 seat opens.
+    const w1 = await rt.execute<GroupSessionRegistrationView>(
+      'crm.group_session.register_staff',
+      { sessionId: session.id, visitorName: 'Wait 1', email: 'w1@guards.test', allowWaitlist: true },
+      { actor, orgId },
+    );
+    await rt.execute<GroupSessionRegistrationView>(
+      'crm.group_session.register_staff',
+      { sessionId: session.id, visitorName: 'Wait 2', email: 'w2@guards.test', allowWaitlist: true },
+      { actor, orgId },
+    );
+    await groupSessionPublicCancel(rt, slug, groupType.slug, { sessionToken: reg2!.token, action: 'cancel' });
+
+    const companyGrantId = randomUUID();
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.agent_grant
+           (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind, member_id)
+         VALUES
+           ($1::uuid, $2::uuid, $3::uuid, 'dy-client', 'Dy', 'dy.ludy.vn', ARRAY['ludy.read', 'ludy.engage.write'], 'og-guards', now(), now() + interval '7 days', $3::uuid, 'company', NULL)`,
+        [orgId, companyGrantId, owner],
+      );
+    });
+    const mcpActor: UserActor = {
+      type: 'user',
+      userId: owner,
+      aal: 'aal1',
+      mcp: { grantId: companyGrantId, clientId: 'dy-client', clientName: 'Dy', scopes: ['ludy.read', 'ludy.engage.write'], kind: 'company' },
+    };
+
+    // Before sending offer: both MCP read and wake read report 1 opening for w1.
+    const mcpBefore = await rt.query<McpGroupSessionsResult>('crm.mcp.group_sessions', {}, { actor: mcpActor, orgId });
+    expect(mcpBefore.sessions.find((s) => s.sessionId === session.id)?.nextWaitlistRegistrationId).toBe(w1.id);
+    const wakeBefore = await rt.query<EngageWakeGroupSessions>('crm.wake.group_sessions', {}, { actor: mcpActor, orgId });
+    expect(wakeBefore.openings.map((o) => o.registrationId)).toEqual([w1.id]);
+
+    // Offer the 1 open seat to w1 -> outstanding offer consumes the open seat so w2 is NOT also offered the same seat!
+    await rt.execute(
+      'crm.group_session.send_waitlist_offer',
+      { registrationId: w1.id, subject: 'Co cho trong', body: 'Moi ban giu cho.' },
+      { actor, orgId },
+    );
+    const mcpAfter = await rt.query<McpGroupSessionsResult>('crm.mcp.group_sessions', {}, { actor: mcpActor, orgId });
+    const mcpRowAfter = mcpAfter.sessions.find((s) => s.sessionId === session.id);
+    expect(mcpRowAfter?.hasWaitlistOpening).toBe(false);
+    expect(mcpRowAfter?.nextWaitlistRegistrationId).toBeNull();
+    const wakeAfter = await rt.query<EngageWakeGroupSessions>('crm.wake.group_sessions', {}, { actor: mcpActor, orgId });
+    expect(wakeAfter.openings).toHaveLength(0);
   });
 });

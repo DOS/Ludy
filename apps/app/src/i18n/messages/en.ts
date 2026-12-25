@@ -26509,6 +26509,8 @@ export const en = {
       cancelledToast: 'Session cancelled.',
       cancelSession: 'Cancel session',
       cancelSessionConfirm: 'New registrations will close for this session. Cancel it?',
+      cancelSessionConfirmWithAttendees:
+        '{confirmed} confirmed ({paid} paid deposits) and {waitlist} waitlisted attendees will not be emailed; notify and refund if needed.',
       cancelSessionYes: 'Cancel session',
       seatsMax: 'up to {count} seats',
       seatCounter: '{confirmed}/{max} seats',
@@ -52136,6 +52138,7 @@ export const en = {
       GROUP_SESSION_CHECK_IN_INVALID: 'Cannot check in a registration in its current status.',
       GROUP_SESSION_CLOSED: 'Registration for this session is closed.',
       GROUP_SESSION_DEPOSIT_ALREADY_SETTLED: 'This deposit has already been settled or waived.',
+      GROUP_SESSION_DEPOSIT_HOLD_EXPIRED: 'This deposit hold expired or was cancelled and the session is now full; issue a refund instead.',
       GROUP_SESSION_DEPOSIT_NOT_REQUIRED: 'This registration does not require a deposit.',
       GROUP_SESSION_DUPLICATE_EMAIL: 'This email is already on this session roster.',
       GROUP_SESSION_EMAIL_REQUIRED: 'This attendee does not have a valid email address.',

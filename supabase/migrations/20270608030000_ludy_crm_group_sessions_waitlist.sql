@@ -62,8 +62,6 @@ CREATE TABLE IF NOT EXISTS ludy_crm.group_session (
   PRIMARY KEY (org_id, id),
   CONSTRAINT group_session_event_type_fk
     FOREIGN KEY (org_id, event_type_id) REFERENCES ludy_crm.event_type (org_id, id) ON DELETE RESTRICT,
-  CONSTRAINT group_session_host_fk
-    FOREIGN KEY (org_id, host_user_id) REFERENCES ludy_kernel.tenant_member (org_id, user_id) ON DELETE RESTRICT,
   CONSTRAINT group_session_calendar_event_fk
     FOREIGN KEY (org_id, calendar_event_id) REFERENCES ludy_kernel.calendar_event (org_id, id) ON DELETE SET NULL (calendar_event_id),
   CONSTRAINT group_session_time_bounds
@@ -234,7 +232,8 @@ BEGIN
           'remainingSeats', GREATEST(0, s.max_attendees - s.confirmed_count),
           'waitlistEnabled', s.waitlist_enabled,
           'waitlistCount', s.waitlist_count,
-          'isFull', s.confirmed_count >= s.max_attendees
+          'isFull', s.confirmed_count >= s.max_attendees,
+          'joinsWaitlist', s.waitlist_enabled AND (s.confirmed_count >= s.max_attendees OR s.waitlist_count > 0)
         )
         ORDER BY s.starts_at ASC, s.id ASC
       ),

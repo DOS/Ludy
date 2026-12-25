@@ -557,6 +557,9 @@ export const groupSessionWaitlistOfferDraftSource = defineQuery({
     if (session.status !== 'scheduled') {
       throw new DomainError('GROUP_SESSION_NOT_SCHEDULED', 409, 'Buổi học này không còn ở trạng thái mở lịch');
     }
+    if (Date.parse(session.startsAt) <= ctx.now.getTime()) {
+      throw new DomainError('GROUP_SESSION_CLOSED', 409, 'Buổi học này đã bắt đầu hoặc đóng nhận đăng ký');
+    }
     const [tenant, gateResult] = await Promise.all([
       ctx.trx
         .selectFrom('ludy_kernel.tenant')
@@ -661,6 +664,7 @@ export const crmMcpGroupSessions = defineQuery({
       waitlist_enabled: boolean;
       confirmed_count: number;
       waitlist_count: number;
+      offered_count: number;
       next_waitlist_registration_id: string | null;
     }>`
       SELECT gs.id,
@@ -672,6 +676,7 @@ export const crmMcpGroupSessions = defineQuery({
              gs.waitlist_enabled,
              COALESCE(agg.confirmed_count, 0)::int AS confirmed_count,
              COALESCE(agg.waitlist_count, 0)::int AS waitlist_count,
+             COALESCE(agg.offered_count, 0)::int AS offered_count,
              nxt.id AS next_waitlist_registration_id
         FROM ludy_crm.group_session gs
         LEFT JOIN LATERAL (
@@ -679,7 +684,8 @@ export const crmMcpGroupSessions = defineQuery({
                    WHERE r.status IN ('confirmed', 'checked_in', 'no_show')
                      AND NOT (r.status = 'confirmed' AND r.deposit_status = 'pending' AND r.deposit_expires_at IS NOT NULL AND r.deposit_expires_at <= ${nowIso}::timestamptz)
                  ) AS confirmed_count,
-                 count(*) FILTER (WHERE r.status = 'waitlisted') AS waitlist_count
+                 count(*) FILTER (WHERE r.status = 'waitlisted') AS waitlist_count,
+                 count(*) FILTER (WHERE r.status = 'waitlisted' AND r.waitlist_offered_at IS NOT NULL) AS offered_count
             FROM ludy_crm.group_session_registration r
            WHERE r.org_id = gs.org_id
              AND r.session_id = gs.id
@@ -692,6 +698,7 @@ export const crmMcpGroupSessions = defineQuery({
            WHERE r.org_id = gs.org_id
              AND r.session_id = gs.id
              AND r.status = 'waitlisted'
+             AND r.waitlist_offered_at IS NULL
              AND r.email IS NOT NULL
              AND (r.party_id IS NULL OR pt.erased_at IS NULL)
            ORDER BY r.waitlist_position ASC NULLS LAST, r.created_at ASC, r.id ASC
@@ -709,8 +716,11 @@ export const crmMcpGroupSessions = defineQuery({
       const endsAtIso = iso(row.ends_at);
       const confirmedCount = Number(row.confirmed_count ?? 0);
       const waitlistCount = Number(row.waitlist_count ?? 0);
+      const offeredCount = Number(row.offered_count ?? 0);
       const remainingSeats = Math.max(0, row.max_attendees - confirmedCount);
-      const hasWaitlistOpening = remainingSeats > 0 && row.next_waitlist_registration_id !== null;
+      const unofferedSeats = Math.max(0, remainingSeats - offeredCount);
+      const nextWaitlistRegistrationId = unofferedSeats > 0 ? row.next_waitlist_registration_id : null;
+      const hasWaitlistOpening = unofferedSeats > 0 && nextWaitlistRegistrationId !== null;
       const underbooked48h = isUnderbooked48h(row.status, Date.parse(startsAtIso), nowMs, confirmedCount, row.max_attendees);
       return {
         sessionId: row.id,
@@ -723,7 +733,7 @@ export const crmMcpGroupSessions = defineQuery({
         remainingSeats,
         waitlistEnabled: row.waitlist_enabled,
         waitlistCount,
-        nextWaitlistRegistrationId: row.next_waitlist_registration_id,
+        nextWaitlistRegistrationId,
         hasWaitlistOpening,
         underbooked48h,
       };
@@ -763,18 +773,21 @@ export const crmWakeGroupSessions = defineQuery({
       starts_at: Date | string;
       max_attendees: number;
       confirmed_count: number;
+      offered_count: number;
     }>`
       SELECT gs.id AS session_id,
              gs.event_type_id,
              gs.starts_at,
              gs.max_attendees,
-             COALESCE(agg.confirmed_count, 0)::int AS confirmed_count
+             COALESCE(agg.confirmed_count, 0)::int AS confirmed_count,
+             COALESCE(agg.offered_count, 0)::int AS offered_count
         FROM ludy_crm.group_session gs
         LEFT JOIN LATERAL (
           SELECT count(*) FILTER (
                    WHERE r.status IN ('confirmed', 'checked_in', 'no_show')
                      AND NOT (r.status = 'confirmed' AND r.deposit_status = 'pending' AND r.deposit_expires_at IS NOT NULL AND r.deposit_expires_at <= ${nowIso}::timestamptz)
-                 ) AS confirmed_count
+                 ) AS confirmed_count,
+                 count(*) FILTER (WHERE r.status = 'waitlisted' AND r.waitlist_offered_at IS NOT NULL) AS offered_count
             FROM ludy_crm.group_session_registration r
            WHERE r.org_id = gs.org_id
              AND r.session_id = gs.id
@@ -787,7 +800,7 @@ export const crmWakeGroupSessions = defineQuery({
     `.execute(ctx.trx);
 
     const openSessionIds = rows
-      .filter((row) => Math.max(0, row.max_attendees - Number(row.confirmed_count ?? 0)) > 0)
+      .filter((row) => Math.max(0, row.max_attendees - Number(row.confirmed_count ?? 0) - Number(row.offered_count ?? 0)) > 0)
       .map((row) => row.session_id);
 
     const candidatesBySession = new Map<string, Array<{ id: string; party_id: string | null; email: string }>>();
@@ -833,9 +846,11 @@ export const crmWakeGroupSessions = defineQuery({
 
     for (const row of rows) {
       const confirmedCount = Number(row.confirmed_count ?? 0);
+      const offeredCount = Number(row.offered_count ?? 0);
       const remainingSeats = Math.max(0, row.max_attendees - confirmedCount);
+      const unofferedSeats = Math.max(0, remainingSeats - offeredCount);
       const startsAtIso = iso(row.starts_at);
-      if (remainingSeats > 0) {
+      if (unofferedSeats > 0) {
         const candidates = candidatesBySession.get(row.session_id) ?? [];
         for (const cand of candidates) {
           const emailHash = await mailAddressHash(ctx, cand.email);
@@ -920,6 +935,12 @@ export const groupSessionCreate = defineCommand({
       }
     }
 
+    if (!eventType.active) {
+      throw new DomainError('BOOKING_EVENT_TYPE_INACTIVE', 422, 'Loại lịch hẹn này đang tạm dừng hoạt động');
+    }
+    if (eventType.max_attendees < 2) {
+      throw new DomainError('GROUP_SESSION_CAPACITY_INVALID', 422, 'Hãy bật sức chứa nhóm (tối thiểu 2 người) trên loại lịch hẹn trước khi tạo buổi học');
+    }
     const maxAttendees = input.maxAttendees ?? eventType.max_attendees;
     if (maxAttendees < 2) {
       throw new DomainError('GROUP_SESSION_CAPACITY_INVALID', 422, 'Buổi học nhóm hoặc workshop cần sức chứa tối thiểu 2 người');
@@ -1026,8 +1047,13 @@ export const groupSessionUpdate = defineCommand({
       throw new DomainError('GROUP_SESSION_NOT_SCHEDULED', 409, 'Chỉ có thể chỉnh sửa buổi học đang mở lịch');
     }
 
+    const oldDurationMs = new Date(session.ends_at).getTime() - new Date(session.starts_at).getTime();
     const nextStartsAt = input.startsAt ? new Date(input.startsAt) : new Date(session.starts_at);
-    const nextEndsAt = input.endsAt ? new Date(input.endsAt) : new Date(session.ends_at);
+    const nextEndsAt = input.endsAt
+      ? new Date(input.endsAt)
+      : input.startsAt
+        ? new Date(nextStartsAt.getTime() + Math.max(60_000, oldDurationMs))
+        : new Date(session.ends_at);
     if (!Number.isFinite(nextStartsAt.getTime()) || !Number.isFinite(nextEndsAt.getTime()) || nextEndsAt <= nextStartsAt) {
       throw new DomainError('GROUP_SESSION_TIME_INVALID', 422, 'Thời gian kết thúc buổi học phải sau thời gian bắt đầu');
     }
@@ -1605,7 +1631,7 @@ export const groupSessionPromoteWaitlist = defineCommand({
     // Strict lock order: lock group_session FOR UPDATE first so concurrent promotions/registrations never oversell.
     const session = await ctx.trx
       .selectFrom('ludy_crm.group_session')
-      .select(['id', 'event_type_id', 'host_user_id', 'max_attendees', 'status'])
+      .select(['id', 'event_type_id', 'host_user_id', 'starts_at', 'max_attendees', 'status'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', regRef.session_id)
       .forUpdate()
@@ -1613,6 +1639,9 @@ export const groupSessionPromoteWaitlist = defineCommand({
     assertSessionHostAccess(ctx, userId, session.host_user_id);
     if (session.status !== 'scheduled') {
       throw new DomainError('GROUP_SESSION_NOT_SCHEDULED', 409, 'Buổi học này không còn ở trạng thái mở lịch');
+    }
+    if (new Date(session.starts_at).getTime() <= ctx.now.getTime()) {
+      throw new DomainError('GROUP_SESSION_CLOSED', 409, 'Buổi học này đã bắt đầu nên không thể chuyển từ danh sách chờ');
     }
 
     await expireOverduePendingDeposits(ctx, session.id);
@@ -1654,13 +1683,14 @@ export const groupSessionPromoteWaitlist = defineCommand({
       money(eventType.deposit_amount).greaterThan(0)
     ) {
       const paymentCode = await generateDepositPaymentCode(ctx);
-      const holdMin = Math.max(1, eventType.deposit_hold_minutes ?? 30);
+      // Staff promotion sends no automated payment-deadline email yet, so keep deposit_expires_at null
+      // instead of starting a silent countdown that would cancel the guest unexpectedly.
       depositPatch = {
         deposit_status: 'pending',
         deposit_amount: eventType.deposit_amount,
         deposit_currency: eventType.deposit_currency ?? 'VND',
         deposit_payment_code: paymentCode,
-        deposit_expires_at: new Date(ctx.now.getTime() + holdMin * 60_000),
+        deposit_expires_at: null,
       };
     }
 
@@ -1731,64 +1761,98 @@ export const groupSessionMarkDepositPaid = defineCommand({
     }
     const session = await ctx.trx
       .selectFrom('ludy_crm.group_session')
-      .select(['id', 'event_type_id', 'host_user_id'])
+      .select(['id', 'event_type_id', 'host_user_id', 'max_attendees', 'status'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', regRef.session_id)
       .forUpdate()
       .executeTakeFirstOrThrow();
     assertSessionHostAccess(ctx, userId, session.host_user_id);
+    if (session.status !== 'scheduled') {
+      throw new DomainError('GROUP_SESSION_NOT_SCHEDULED', 409, 'Buổi học này không còn ở trạng thái mở lịch');
+    }
 
     const lockedReg = await ctx.trx
       .selectFrom('ludy_crm.group_session_registration')
-      .select(['id', 'deposit_status', 'deposit_amount', 'deposit_payment_code'])
+      .select(['id', 'status', 'deposit_status', 'deposit_amount', 'deposit_payment_code', 'deposit_expires_at'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.registrationId)
       .forUpdate()
       .executeTakeFirstOrThrow();
 
-    if (lockedReg.deposit_status === 'none' || lockedReg.deposit_amount === null || lockedReg.deposit_payment_code === null) {
+    if (
+      lockedReg.status === 'waitlisted' ||
+      lockedReg.deposit_status === 'none' ||
+      lockedReg.deposit_amount === null ||
+      lockedReg.deposit_payment_code === null
+    ) {
       throw new DomainError('GROUP_SESSION_DEPOSIT_NOT_REQUIRED', 409, 'Lượt đăng ký này không có yêu cầu đặt cọc');
     }
     if (lockedReg.deposit_status !== 'pending') {
       throw new DomainError('GROUP_SESSION_DEPOSIT_ALREADY_SETTLED', 409, 'Khoản đặt cọc này đã được xác nhận hoặc miễn trước đó');
     }
 
+    const holdExpired =
+      lockedReg.status === 'confirmed' &&
+      lockedReg.deposit_expires_at !== null &&
+      new Date(lockedReg.deposit_expires_at).getTime() <= ctx.now.getTime();
+    const needsSeatRestore = lockedReg.status === 'cancelled' || holdExpired;
+    if (needsSeatRestore) {
+      const confirmedCount = await countConfirmedSeats(ctx, session.id, ctx.now);
+      if (confirmedCount >= session.max_attendees) {
+        throw new DomainError(
+          'GROUP_SESSION_DEPOSIT_HOLD_EXPIRED',
+          409,
+          'Giữ chỗ đặt cọc đã hết hạn hoặc bị hủy và buổi học hiện đã đủ người; cần hoàn tiền cho khách hàng',
+        );
+      }
+    }
+
     const nextStatus = input.waive === true ? 'waived' : 'paid';
-    const updated = await ctx.trx
-      .updateTable('ludy_crm.group_session_registration')
-      .set({
-        deposit_status: nextStatus,
-        deposit_paid_at: nextStatus === 'paid' ? ctx.now : null,
-        updated_by: userId,
-        updated_at: ctx.now,
-      })
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', input.registrationId)
-      .returning([
-        'id',
-        'session_id',
-        'party_id',
-        'visitor_name',
-        'email',
-        'phone',
-        'note',
-        'status',
-        'source',
-        'waitlist_position',
-        'service_pack_id',
-        'credit_ledger_id',
-        'deposit_status',
-        'deposit_amount',
-        'deposit_currency',
-        'deposit_payment_code',
-        'deposit_paid_at',
-        'checked_in_at',
-        'promoted_at',
-        'waitlist_offered_at',
-        'cancelled_at',
-        'created_at',
-      ])
-      .executeTakeFirstOrThrow();
+    let updated;
+    try {
+      updated = await ctx.trx
+        .updateTable('ludy_crm.group_session_registration')
+        .set({
+          ...(needsSeatRestore ? { status: 'confirmed', cancelled_at: null, cancelled_by: null } : {}),
+          deposit_status: nextStatus,
+          deposit_paid_at: nextStatus === 'paid' ? ctx.now : null,
+          deposit_expires_at: null,
+          updated_by: userId,
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.registrationId)
+        .returning([
+          'id',
+          'session_id',
+          'party_id',
+          'visitor_name',
+          'email',
+          'phone',
+          'note',
+          'status',
+          'source',
+          'waitlist_position',
+          'service_pack_id',
+          'credit_ledger_id',
+          'deposit_status',
+          'deposit_amount',
+          'deposit_currency',
+          'deposit_payment_code',
+          'deposit_paid_at',
+          'checked_in_at',
+          'promoted_at',
+          'waitlist_offered_at',
+          'cancelled_at',
+          'created_at',
+        ])
+        .executeTakeFirstOrThrow();
+    } catch (error) {
+      if ((error as { code?: string } | null)?.code === '23505') {
+        throw new DomainError('GROUP_SESSION_DUPLICATE_EMAIL', 409, 'Email này đã có lượt đăng ký hoạt động khác trong buổi học');
+      }
+      throw error;
+    }
 
     ctx.audit({ groupSessionId: session.id, registrationId: updated.id, depositStatus: nextStatus });
     const eligibleMap = updated.party_id
@@ -1827,6 +1891,9 @@ export const groupSessionSendWaitlistOffer = defineCommand({
     assertSessionHostAccess(ctx, userId, session.host_user_id);
     if (session.status !== 'scheduled') {
       throw new DomainError('GROUP_SESSION_NOT_SCHEDULED', 409, 'Buổi học này không còn ở trạng thái mở lịch');
+    }
+    if (new Date(session.starts_at).getTime() <= ctx.now.getTime()) {
+      throw new DomainError('GROUP_SESSION_CLOSED', 409, 'Buổi học này đã bắt đầu nên không thể gửi thông báo chỗ trống');
     }
 
     const reg = await ctx.trx

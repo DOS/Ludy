@@ -957,7 +957,17 @@ function RosterSheet({
         <DialogContent variant="destructive" closeLabel={tCommon('close')}>
           <DialogHeader>
             <DialogTitle>{t('cancelSession')}</DialogTitle>
-            <DialogDescription>{t('cancelSessionConfirm')}</DialogDescription>
+            <DialogDescription>
+              {session && (session.confirmedCount > 0 || session.waitlistCount > 0)
+                ? t('cancelSessionConfirmWithAttendees', {
+                    confirmed: String(session.confirmedCount),
+                    paid: String(
+                      (detail.data?.registrations ?? []).filter((r) => r.depositStatus === 'paid').length,
+                    ),
+                    waitlist: String(session.waitlistCount),
+                  })
+                : t('cancelSessionConfirm')}
+            </DialogDescription>
           </DialogHeader>
           {cancelSession.error && <ErrorText>{errorMessage(cancelSession.error)}</ErrorText>}
           <DialogFooter>
