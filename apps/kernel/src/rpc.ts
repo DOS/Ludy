@@ -19505,6 +19505,7 @@ export function createRpcHandler(
               actor,
               envelopeId: input.envelopeId,
               ...(input.pages ? { pages: input.pages } : {}),
+              ...(input.visionPages ? { visionPages: input.visionPages } : {}),
               meter: 'runtime',
               ...(aiPrice ? { meterOptions: { price: aiPrice } } : {}),
             }),
