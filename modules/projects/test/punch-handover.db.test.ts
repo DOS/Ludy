@@ -55,7 +55,7 @@ import {
   type ProjectPunchListSummaryResult,
   type ProjectSubcontractMutateResult,
 } from '@ludy/kernel-contract';
-import { DomainError, Runtime, defineQuery, type UserActor } from '@ludy/kernel-runtime';
+import { DomainError, Runtime, defineCommand, defineQuery, type UserActor } from '@ludy/kernel-runtime';
 import { projectsCommands, projectsManifest, projectsQueries } from '../src/index.ts';
 
 type Pool = ReturnType<typeof createPool>;
@@ -109,6 +109,7 @@ suite('Wave 42B Slice 1 (#12670): punch list, site verification photos & client 
   let workerPool: Pool | undefined;
   let db: Db;
   let rt: Runtime;
+  let workerRt: Runtime;
 
   // In-memory stub for cross-module `sign.envelope.get` lookup so all eSign gate rules
   // are tested behaviorally without introducing a cross-module import from @ludy/mod-sign.
@@ -214,12 +215,42 @@ suite('Wave 42B Slice 1 (#12670): punch list, site verification photos & client 
     workerPool = createPool({ connectionString: workerUrl.toString(), max: 2 });
     db = createDb(appPool);
 
+    const manifests = [kernelManifest.tables, projectsManifest.tables];
     rt = new Runtime(db, {
-      manifests: [kernelManifest.tables, projectsManifest.tables],
+      manifests,
       stepUp: 'required',
     }).register({
       commands: [...kernelCommands, ...projectsCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...projectsQueries, stubSignEnvelopeGet],
+    });
+
+    const testOrgPurgeCommand = defineCommand({
+      name: 'kernel.org.purge',
+      input: z.strictObject({ minDays: z.number().int() }),
+      risk: 'R3',
+      sideEffect: 'irreversible',
+      access: 'system',
+      handler: async (
+        ctx,
+        input,
+      ): Promise<{
+        outcome: string;
+        counts: { deleted?: Record<string, number> };
+        blobKeys: string[];
+      }> => {
+        const { rows } = await sql<{
+          outcome: string;
+          counts: { deleted?: Record<string, number> };
+          blob_keys: string[];
+        }>`SELECT outcome, counts, blob_keys FROM ludy_kernel.org_purge(${input.minDays}::int)`.execute(ctx.trx);
+        const row = rows[0]!;
+        return { outcome: row.outcome, counts: row.counts, blobKeys: row.blob_keys };
+      },
+    });
+
+    workerRt = new Runtime(createDb(workerPool), { manifests }).register({
+      commands: [...kernelCommands, ...projectsCommands, testOrgPurgeCommand],
+      queries: [...kernelQueries({ inboundDomain: null }), ...projectsQueries],
     });
   }, 120_000);
 
@@ -1299,34 +1330,19 @@ suite('Wave 42B Slice 1 (#12670): punch list, site verification photos & client 
       }
     });
 
-    const workerClient = await workerPool!.connect();
-    let purgeResult: {
+    const purgeResult = await workerRt.execute<{
       outcome: string;
       counts: { deleted?: Record<string, number> };
-      blob_keys: string[];
-    };
-    try {
-      await workerClient.query('BEGIN');
-      try {
-        await workerClient.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [orgId]);
-        const res = await workerClient.query<{
-          outcome: string;
-          counts: { deleted?: Record<string, number> };
-          blob_keys: string[];
-        }>(`SELECT outcome, counts, blob_keys FROM ludy_kernel.org_purge(30)`);
-        await workerClient.query('COMMIT');
-        purgeResult = res.rows[0]!;
-      } catch (err) {
-        await workerClient.query('ROLLBACK');
-        throw err;
-      }
-    } finally {
-      workerClient.release();
-    }
+      blobKeys: string[];
+    }>(
+      'kernel.org.purge',
+      { minDays: 30 },
+      { actor: { type: 'system', component: 'operator' }, orgId, idempotencyKey: randomUUID() },
+    );
 
     expect(purgeResult.outcome).toBe('ok');
     expect(purgeResult.counts.deleted?.['ludy_projects.project_handovers']).toBeGreaterThanOrEqual(1);
-    expect(purgeResult.blob_keys).toContain(verifyStorageKey);
+    expect(purgeResult.blobKeys).toContain(verifyStorageKey);
 
     const remaining = await withAdmin((c) =>
       c.query<{ punch: string; photos: string; handovers: string }>(
