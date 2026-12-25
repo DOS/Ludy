@@ -50274,6 +50274,8 @@ export const en = {
         currencyLabel: 'Currency',
         goalLabel: 'Goal and key message',
         goalPlaceholder: 'Example: Drive direct bookings and repeat orders',
+        save: 'Save campaign',
+        saving: 'Saving...',
       },
       linkDialog: {
         title: 'Link asset to campaign',
@@ -56822,6 +56824,7 @@ export const en = {
       CAMPAIGN_ITEMS_LIMIT_REACHED: 'Each campaign can link at most 100 assets',
       CAMPAIGN_LIMIT_REACHED: 'Each organization can have at most 100 active campaigns; archive an older campaign first',
       CAMPAIGN_UTM_TAKEN: 'Another active campaign already uses this utm_campaign',
+      CRM_RANGE_INVALID: 'Invalid campaign reporting date range: start must precede end and cover at most 366 days',
       COVER_INVALID: 'A cover is a moment in the video or an image',
       COVER_TYPE_UNSUPPORTED: 'A cover must be a JPG or PNG image',
       COVER_TOO_LARGE: 'The cover image is too large for this channel; YouTube takes up to 2 MB, Facebook up to 10 MB',

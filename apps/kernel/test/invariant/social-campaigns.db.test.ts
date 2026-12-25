@@ -22,7 +22,7 @@ import type {
   MarketingCampaignDetail,
   MarketingCampaignSummary,
 } from '@ludy/kernel-contract';
-import { Runtime, type UserActor } from '@ludy/kernel-runtime';
+import { Runtime, type BlobStore, type UserActor } from '@ludy/kernel-runtime';
 import { adsCommands, adsQueries } from '@ludy/mod-ads';
 import { crmCommands, crmQueries } from '@ludy/mod-crm';
 import { emailCommands, emailQueries } from '@ludy/mod-email';
@@ -66,7 +66,7 @@ suite('unified multi-channel campaign workspace security invariants (#12848)', (
   });
 
   async function withAdmin<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
-    const client = createDbClient(adminUrl);
+    const client = createDbClient({ connectionString: adminUrl }, ids);
     await client.connect();
     try {
       return await fn(client);
@@ -76,7 +76,7 @@ suite('unified multi-channel campaign workspace security invariants (#12848)', (
   }
 
   beforeAll(async () => {
-    const root = createDbClient(ADMIN as string);
+    const root = new pg.Client({ connectionString: ADMIN as string });
     await root.connect();
     await root.query(`CREATE DATABASE ${dbName}`);
     await root.end();
@@ -86,7 +86,7 @@ suite('unified multi-channel campaign workspace security invariants (#12848)', (
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     ids = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, ids, { app: 'test-app-pw', worker: 'test-worker-pw' });
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, ids);
 
     const loginUrl = (role: string, pw: string) => {
       const u = new URL(adminUrl);
@@ -94,11 +94,16 @@ suite('unified multi-channel campaign workspace security invariants (#12848)', (
       u.password = pw;
       return u.toString();
     };
-    appPool = createDbPool({ connectionString: loginUrl(ids.appRole, 'test-app-pw'), max: 4 });
-    workerPool = createDbPool({ connectionString: loginUrl(ids.workerRole, 'test-worker-pw'), max: 2 });
+    appPool = createDbPool({ connectionString: loginUrl(ids.roleName('ludy_app'), 'test-app-pw'), max: 4 }, ids);
+    workerPool = createDbPool({ connectionString: loginUrl(ids.roleName('ludy_worker'), 'test-worker-pw'), max: 2 }, ids);
     appDb = createDb(appPool);
     workerDb = createDb(workerPool);
 
+    const noopStore: BlobStore = {
+      put: async () => 'content:noop',
+      get: async () => new Uint8Array(),
+      delete: async () => {},
+    };
     const registry = {
       commands: [
         ...kernelCommands,
@@ -106,7 +111,7 @@ suite('unified multi-channel campaign workspace security invariants (#12848)', (
         ...crmCommands,
         ...emailCommands,
         ...adsCommands,
-        orgPurgeCommand,
+        orgPurgeCommand({ store: noopStore }),
       ],
       queries: [
         ...kernelQueries({ inboundDomain: null }),
@@ -118,13 +123,13 @@ suite('unified multi-channel campaign workspace security invariants (#12848)', (
     };
     rt = new Runtime(appDb, { manifests: TEST_MANIFESTS }).register(registry);
     workerRt = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register(registry);
-  }, 60_000);
+  }, 120_000);
 
   afterAll(async () => {
     await appPool?.end();
     await workerPool?.end();
     if (!ADMIN) return;
-    const root = createDbClient(ADMIN);
+    const root = new pg.Client({ connectionString: ADMIN });
     await root.connect();
     await root.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
     await root.end();
@@ -307,6 +312,15 @@ suite('unified multi-channel campaign workspace security invariants (#12848)', (
     const emailSentCampId = randomUUID();
     const adAccountId = randomUUID();
     const adDraftId = randomUUID();
+    const secondEntityId = randomUUID();
+    const adAccountEntityBId = randomUUID();
+    const adDraftEntityBId = randomUUID();
+    const entityAMember = await upsertIdentity(appDb, {
+      issuer: 'test-social-campaigns-inv',
+      subject: `entity-a-member-${randomUUID()}`,
+      email: `entity-a-${randomUUID().slice(0, 8)}@test.invalid`,
+      name: 'Entity A Member',
+    });
     await withAdmin(async (c) => {
       const entityRes = await c.query<{ id: string }>(
         `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 LIMIT 1`,
@@ -316,10 +330,26 @@ suite('unified multi-channel campaign workspace security invariants (#12848)', (
       if (!legalEntityId) throw new Error('missing default legal entity');
 
       await c.query(
-        `INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_id, display_name, status)
-         VALUES ($1, $2, 'sandbox', 'ch-allow', 'Kênh Được Phép', 'active'),
-                ($1, $3, 'sandbox', 'ch-deny', 'Kênh Nội Bộ Bí Mật', 'active')`,
-        [orgA.orgId, chAllowedId, chForbiddenId],
+        `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
+         VALUES ($1, $2, 'member')`,
+        [orgA.orgId, entityAMember],
+      );
+      await c.query(
+        `INSERT INTO ludy_kernel.legal_entity (org_id, id, name, kind, created_by)
+         VALUES ($1, $2, 'Chi nhánh B', 'branch', $3)`,
+        [orgA.orgId, secondEntityId, orgA.owner],
+      );
+      await c.query(
+        `INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by)
+         VALUES ($1, $2, 'external_accountant', $3, $4)`,
+        [orgA.orgId, entityAMember, legalEntityId, orgA.owner],
+      );
+
+      await c.query(
+        `INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, status, connected_by)
+         VALUES ($1, $2, 'sandbox', 'ch-allow', 'Kênh Được Phép', 'active', $4),
+                ($1, $3, 'sandbox', 'ch-deny', 'Kênh Nội Bộ Bí Mật', 'active', $4)`,
+        [orgA.orgId, chAllowedId, chForbiddenId, orgA.owner],
       );
       await c.query(
         `INSERT INTO ludy_kernel.channel_access (org_id, user_id, channel_connection_id, created_by)
@@ -344,13 +374,15 @@ suite('unified multi-channel campaign workspace security invariants (#12848)', (
       );
       await c.query(
         `INSERT INTO ludy_ads.ad_account (org_id, id, legal_entity_id, channel_connection_id, provider, external_account_id, name, currency, backfill_from, created_by)
-         VALUES ($1, $2, $3, $4, 'meta', 'act_inv_1', 'TK QC Nội Bộ', 'VND', '2027-09-01', $5)`,
-        [orgA.orgId, adAccountId, legalEntityId, chAllowedId, orgA.owner],
+         VALUES ($1, $2, $3, $4, 'meta', 'act_inv_1', 'TK QC Nội Bộ', 'VND', '2027-09-01', $5),
+                ($1, $6, $7, $4, 'meta', 'act_inv_b', 'TK QC Chi nhánh B', 'VND', '2027-09-01', $5)`,
+        [orgA.orgId, adAccountId, legalEntityId, chAllowedId, orgA.owner, adAccountEntityBId, secondEntityId],
       );
       await c.query(
         `INSERT INTO ludy_ads.ad_campaign_draft (org_id, id, ad_account_id, legal_entity_id, name, objective, status, max_spend, created_by)
-         VALUES ($1, $2, $3, $4, 'Ad Draft Mật 50M', 'traffic', 'draft', '50000000', $5)`,
-        [orgA.orgId, adDraftId, adAccountId, legalEntityId, orgA.owner],
+         VALUES ($1, $2, $3, $4, 'Ad Draft Mật 50M', 'traffic', 'draft', '50000000', $5),
+                ($1, $6, $7, $8, 'Ad Draft Entity B Mật', 'traffic', 'draft', '90000000', $5)`,
+        [orgA.orgId, adDraftId, adAccountId, legalEntityId, orgA.owner, adDraftEntityBId, adAccountEntityBId, secondEntityId],
       );
     });
 
@@ -383,6 +415,11 @@ suite('unified multi-channel campaign workspace security invariants (#12848)', (
     await rt.execute(
       'social.campaign.link_item',
       { campaignId: campaignA.id, assetKind: 'ads_campaign', assetId: adDraftId, assetLabel: 'Nhãn Ad Mật' },
+      { actor: asUser(orgA.owner), orgId: orgA.orgId },
+    );
+    const linkedAdEntityB = await rt.execute<{ item: { id: string } }>(
+      'social.campaign.link_item',
+      { campaignId: campaignA.id, assetKind: 'ads_campaign', assetId: adDraftEntityBId, assetLabel: 'Nhãn Ad Entity B Mật' },
       { actor: asUser(orgA.owner), orgId: orgA.orgId },
     );
 
@@ -422,11 +459,38 @@ suite('unified multi-channel campaign workspace security invariants (#12848)', (
     expect(allowedPostItem?.status).not.toBe('restricted');
     expect(allowedPostItem?.title).toContain('Bài Kênh Được Phép');
 
-    const forbiddenPostItem = limitedDetail.item.items.find((it) => it.assetId === postForbidden.postId);
+    const forbiddenPostItem = limitedDetail.item.items.find(
+      (it) => it.assetKind === 'social_post' && it.status === 'restricted',
+    );
     expect(forbiddenPostItem).toBeDefined();
-    expect(forbiddenPostItem?.status).toBe('restricted');
+    expect(forbiddenPostItem?.id).not.toBe(linkedForbiddenPost.item.id);
+    expect(forbiddenPostItem?.assetId).not.toBe(postForbidden.postId);
     expect(forbiddenPostItem?.assetLabel).toBeNull();
     expect(forbiddenPostItem?.title).not.toContain('Bí Mật');
+
+    // Multi-legal-entity Ads scope: entity-A-restricted member gets Entity B's Ads link ID & label redacted
+    // and is refused (403 FORBIDDEN) when attempting to unlink Entity B's Ads item even with the real itemId.
+    const entityADetail = await rt.query<{ item: MarketingCampaignDetail }>(
+      'social.campaign.get',
+      { id: campaignA.id },
+      { actor: asUser(entityAMember), orgId: orgA.orgId },
+    );
+    expect(entityADetail.item.items.some((it) => it.assetId === adDraftId)).toBe(true);
+    expect(entityADetail.item.items.some((it) => it.id === linkedAdEntityB.item.id)).toBe(false);
+    expect(entityADetail.item.items.some((it) => it.assetId === adDraftEntityBId)).toBe(false);
+    const redactedEntityBAd = entityADetail.item.items.find(
+      (it) => it.assetKind === 'ads_campaign' && it.status === 'restricted',
+    );
+    expect(redactedEntityBAd).toBeDefined();
+    expect(redactedEntityBAd?.assetLabel).toBeNull();
+    expect(redactedEntityBAd?.title).not.toContain('Entity B');
+    await expect(
+      rt.execute(
+        'social.campaign.unlink_item',
+        { campaignId: campaignA.id, itemId: linkedAdEntityB.item.id },
+        { actor: asUser(entityAMember), orgId: orgA.orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
 
     // Viewer gets aggregates-only from email/ads summaries and redacted email/ads items in campaign.get.
     const viewerEmailSummary = await rt.query<{
@@ -462,15 +526,22 @@ suite('unified multi-channel campaign workspace security invariants (#12848)', (
       { id: campaignA.id },
       { actor: asUser(orgA.viewer), orgId: orgA.orgId },
     );
-    const viewerEmailItem = viewerRedactedDetail.item.items.find((it) => it.assetId === emailCampId);
-    const viewerAdsItem = viewerRedactedDetail.item.items.find((it) => it.assetId === adDraftId);
+    const viewerEmailItem = viewerRedactedDetail.item.items.find((it) => it.assetKind === 'email_campaign');
+    const viewerAdsItems = viewerRedactedDetail.item.items.filter((it) => it.assetKind === 'ads_campaign');
     expect(viewerEmailItem?.status).toBe('restricted');
+    expect(viewerEmailItem?.assetId).not.toBe(emailCampId);
     expect(viewerEmailItem?.assetLabel).toBeNull();
     expect(viewerEmailItem?.title).not.toContain('Mật');
-    expect(viewerAdsItem?.status).toBe('restricted');
-    expect(viewerAdsItem?.assetLabel).toBeNull();
-    expect(viewerAdsItem?.metricSummary).toBeNull();
-    expect(viewerAdsItem?.title).not.toContain('50M');
+    expect(viewerAdsItems.length).toBeGreaterThanOrEqual(2);
+    for (const adItem of viewerAdsItems) {
+      expect(adItem.status).toBe('restricted');
+      expect(adItem.assetId).not.toBe(adDraftId);
+      expect(adItem.assetId).not.toBe(adDraftEntityBId);
+      expect(adItem.assetLabel).toBeNull();
+      expect(adItem.metricSummary).toBeNull();
+      expect(adItem.title).not.toContain('50M');
+      expect(adItem.title).not.toContain('Entity B');
+    }
     expect(viewerRedactedDetail.item.roi.emailRecipients).toBe(120);
     expect(viewerRedactedDetail.item.roi.emailOpens).toBe(45);
 

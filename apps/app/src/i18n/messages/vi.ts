@@ -50307,6 +50307,8 @@ export const vi = {
         currencyLabel: 'Loại tiền tệ',
         goalLabel: 'Mục tiêu & thông điệp chính',
         goalPlaceholder: 'Ví dụ: Tăng đơn hàng đặt trực tiếp và giữ chân khách quay lại',
+        save: 'Lưu chiến dịch',
+        saving: 'Đang lưu...',
       },
       linkDialog: {
         title: 'Gắn nội dung vào chiến dịch',
@@ -56855,6 +56857,7 @@ export const vi = {
       CAMPAIGN_ITEMS_LIMIT_REACHED: 'Mỗi chiến dịch chỉ gắn tối đa 100 tài sản',
       CAMPAIGN_LIMIT_REACHED: 'Mỗi tổ chức chỉ có tối đa 100 chiến dịch đang hoạt động; hãy lưu trữ bớt chiến dịch cũ',
       CAMPAIGN_UTM_TAKEN: 'Mã utm_campaign này đã được dùng cho một chiến dịch khác đang hoạt động',
+      CRM_RANGE_INVALID: 'Khoảng ngày báo cáo chiến dịch không hợp lệ: ngày bắt đầu phải trước ngày kết thúc và tối đa 366 ngày',
       COVER_INVALID: 'Ảnh bìa phải là một khoảnh khắc trong video hoặc một ảnh',
       COVER_TYPE_UNSUPPORTED: 'Ảnh bìa phải là ảnh JPG hoặc PNG',
       COVER_TOO_LARGE: 'Ảnh bìa quá lớn cho kênh này; YouTube nhận ảnh tối đa 2 MB, Facebook tối đa 10 MB',

@@ -359,6 +359,18 @@ function isDateSpanOutsideCampaignWindow(
   return false;
 }
 
+async function isWholeOrgEntityScope(trx: QueryContext['trx']): Promise<boolean> {
+  const { rows } = await sql<{ whole: boolean }>`
+    SELECT coalesce('*' = ANY ((SELECT ludy_kernel.ctx_le_scope())::text[]), false) AS whole
+  `.execute(trx);
+  return Boolean(rows[0]?.whole);
+}
+
+function redactedUuid(index: number, bucket: number): string {
+  const seq = String(bucket * 10_000 + index + 1).padStart(12, '0');
+  return `00000000-0000-4000-8000-${seq}`;
+}
+
 async function loadAssetCountsMap(
   ctx: Pick<QueryContext, 'trx' | 'orgId'>,
   campaignIds: readonly string[],
@@ -593,7 +605,10 @@ async function loadCampaignDetail(
   const canonicalUtm = campaign.utm_campaign.trim().toLowerCase();
 
   const isViewer = ctx.actor.type === 'user' && ctx.role === 'viewer';
-  const scope = await channelScope(ctx);
+  const [scope, wholeOrgEntities] = await Promise.all([
+    channelScope(ctx),
+    isWholeOrgEntityScope(ctx.trx),
+  ]);
 
   const [
     postRows,
@@ -711,15 +726,15 @@ async function loadCampaignDetail(
     );
   };
 
-  const linkedItems: MarketingCampaignLinkedItem[] = rawItems.map((raw) => {
+  const linkedItems: MarketingCampaignLinkedItem[] = rawItems.map((raw, itemIndex) => {
     if (raw.asset_kind === 'social_post') {
       const post = postById.get(raw.asset_id);
       if (!post) {
         if (scope !== null) {
           return {
-            id: raw.id,
+            id: redactedUuid(itemIndex, 1),
             assetKind: raw.asset_kind,
-            assetId: raw.asset_id,
+            assetId: redactedUuid(itemIndex, 2),
             assetLabel: null,
             title: 'Bài đăng ngoài phạm vi kênh',
             status: 'restricted',
@@ -772,10 +787,17 @@ async function loadCampaignDetail(
           : isOutsideCampaignWindow(effectiveAt, campaign.starts_at, campaign.ends_at);
       if (scheduleMismatch) scheduleMismatchCount += 1;
 
-      const utms = [
-        extractUtmCampaignFromUrl(post.link_url),
-        ...variants.map((v) => extractUtmCampaignFromSettings(v.settings) ?? extractUtmCampaignFromUrl(v.link_url)),
-      ].filter((u): u is string => Boolean(u));
+      // Match publishing.ts / domain/utm.ts tagLink(): an explicit utm_campaign already on the
+      // variant's effective URL takes precedence over settings.utm.campaign.
+      const utms = (
+        variants.length > 0
+          ? variants.map(
+              (v) =>
+                extractUtmCampaignFromUrl(v.link_url ?? post.link_url) ??
+                extractUtmCampaignFromSettings(v.settings),
+            )
+          : [extractUtmCampaignFromUrl(post.link_url)]
+      ).filter((u): u is string => Boolean(u));
       const mismatchedUtm = utms.find((u) => u !== canonicalUtm);
       const utmMatches = mismatchedUtm === undefined;
       const detectedUtm = mismatchedUtm ?? utms[0] ?? null;
@@ -806,9 +828,9 @@ async function loadCampaignDetail(
     if (raw.asset_kind === 'email_campaign') {
       if (isViewer) {
         return {
-          id: raw.id,
+          id: redactedUuid(itemIndex, 3),
           assetKind: raw.asset_kind,
-          assetId: raw.asset_id,
+          assetId: redactedUuid(itemIndex, 4),
           assetLabel: null,
           title: 'Chiến dịch email',
           status: 'restricted',
@@ -885,9 +907,9 @@ async function loadCampaignDetail(
     if (raw.asset_kind === 'ads_campaign') {
       if (isViewer) {
         return {
-          id: raw.id,
+          id: redactedUuid(itemIndex, 5),
           assetKind: raw.asset_kind,
-          assetId: raw.asset_id,
+          assetId: redactedUuid(itemIndex, 6),
           assetLabel: null,
           title: 'Chiến dịch quảng cáo',
           status: 'restricted',
@@ -906,6 +928,29 @@ async function loadCampaignDetail(
       }
       const draft = adsById.get(raw.asset_id);
       if (!draft) {
+        // When Ads is enabled and the caller is restricted to specific legal entities, Ads RLS
+        // hides drafts belonging to other entities. Redact link IDs and labels instead of leaking them.
+        if (adsRes.available && !wholeOrgEntities) {
+          return {
+            id: redactedUuid(itemIndex, 5),
+            assetKind: raw.asset_kind,
+            assetId: redactedUuid(itemIndex, 6),
+            assetLabel: null,
+            title: 'Chiến dịch quảng cáo ngoài phạm vi đơn vị',
+            status: 'restricted',
+            scheduledAt: null,
+            startsAt: null,
+            endsAt: null,
+            utmCampaign: null,
+            utmMatches: true,
+            needsApproval: false,
+            scheduleMismatch: false,
+            missing: false,
+            slugOrCode: null,
+            metricSummary: null,
+            createdAt: raw.created_at.toISOString(),
+          };
+        }
         return {
           id: raw.id,
           assetKind: raw.asset_kind,
@@ -2018,8 +2063,54 @@ export const marketingCampaignUnlinkItem = defineCommand({
       throw new DomainError('CAMPAIGN_ITEM_NOT_FOUND', 404, 'Không tìm thấy liên kết tài sản này trong chiến dịch');
     }
 
+    // Reauthorize every linked asset kind under caller scope before deletion so restricted
+    // channel or legal-entity members cannot unlink assets outside their scope.
+    const wholeOrgEntities = await isWholeOrgEntityScope(ctx.trx);
+    const isOrgAdmin = ctx.role === 'owner' || ctx.role === 'admin';
+    const today = vietnamToday(ctx.now);
+
     if (existing.asset_kind === 'social_post') {
       await refusePostOutside(ctx, existing.asset_id);
+    } else if (existing.asset_kind === 'ads_campaign') {
+      const adsRes = await queryAdsWorkspace(ctx, { ids: [existing.asset_id], fromDay: today, toDay: today });
+      if (!adsRes.available) {
+        if (!(wholeOrgEntities && isOrgAdmin)) {
+          throw new DomainError(
+            'FORBIDDEN',
+            403,
+            'Bạn không có quyền gỡ liên kết quảng cáo ngoài phạm vi đơn vị pháp lý hoặc khi ứng dụng Quảng cáo đang tắt',
+          );
+        }
+      } else if (!adsRes.data.drafts.some((d) => d.id === existing.asset_id) && !wholeOrgEntities) {
+        throw new DomainError(
+          'FORBIDDEN',
+          403,
+          'Bạn không có quyền gỡ chiến dịch quảng cáo thuộc đơn vị pháp lý khác',
+        );
+      }
+    } else if (existing.asset_kind === 'email_campaign') {
+      const emailRes = await queryEmailWorkspace(ctx, { ids: [existing.asset_id] });
+      if (!emailRes.available) {
+        if (!(wholeOrgEntities && isOrgAdmin)) {
+          throw new DomainError('FORBIDDEN', 403, 'Bạn không có quyền gỡ liên kết email khi ứng dụng Email đang tắt');
+        }
+      } else if (!emailRes.data.campaigns.some((c) => c.id === existing.asset_id) && !wholeOrgEntities) {
+        throw new DomainError('FORBIDDEN', 403, 'Bạn không có quyền gỡ chiến dịch email ngoài phạm vi');
+      }
+    } else if (existing.asset_kind === 'promo_code') {
+      const crmRes = await queryCrmWorkspace(ctx, {
+        landingPageIds: [],
+        promoCodeIds: [existing.asset_id],
+        fromDay: today,
+        toDay: today,
+      });
+      if (!crmRes.available) {
+        if (!(wholeOrgEntities && isOrgAdmin)) {
+          throw new DomainError('FORBIDDEN', 403, 'Bạn không có quyền gỡ mã giảm giá khi ứng dụng CRM đang tắt');
+        }
+      } else if (!crmRes.data.promoCodes.some((p) => p.id === existing.asset_id) && !wholeOrgEntities) {
+        throw new DomainError('FORBIDDEN', 403, 'Bạn không có quyền gỡ mã giảm giá ngoài phạm vi');
+      }
     }
 
     await ctx.trx

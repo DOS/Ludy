@@ -204,9 +204,9 @@ suite('unified multi-channel campaign workspace end-to-end (#12848)', () => {
       if (!legalEntityId) throw new Error('missing default legal entity');
 
       await c.query(
-        `INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_id, display_name, status)
-         VALUES ($1, $2, 'sandbox', 'sb-1', 'Fanpage Hoa Sen', 'active')`,
-        [orgId, channelId],
+        `INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, status, connected_by)
+         VALUES ($1, $2, 'sandbox', 'sb-1', 'Fanpage Hoa Sen', 'active', $3)`,
+        [orgId, channelId, owner],
       );
       await c.query(
         `INSERT INTO ludy_kernel.party (org_id, id, kind, name)
@@ -214,9 +214,9 @@ suite('unified multi-channel campaign workspace end-to-end (#12848)', () => {
         [orgId, partyId],
       );
       await c.query(
-        `INSERT INTO ludy_crm.deal (org_id, id, party_id, pipeline_id, stage_id, title, currency, amount, closed_at, created_by)
-         VALUES ($1, $2, $3, $4, $5, 'Đơn combo 10.10', 'VND', '1200000', '2026-03-05T10:00:00+07:00', $6)`,
-        [orgId, dealId, partyId, wonStage.pipelineId, wonStage.id, owner],
+        `INSERT INTO ludy_crm.deal (org_id, id, party_id, stage_id, sort_key, title, currency, amount, closed_at, created_by)
+         VALUES ($1, $2, $3, $4, 'a', 'Đơn combo 10.10', 'VND', '1200000', '2026-03-05T10:00:00+07:00', $5)`,
+        [orgId, dealId, partyId, wonStage.id, owner],
       );
       await c.query(
         `INSERT INTO ludy_crm.promo_code (org_id, id, code, name, discount_kind, discount_value, currency, redemption_count, status, created_by, updated_by)
@@ -464,6 +464,7 @@ suite('unified multi-channel campaign workspace end-to-end (#12848)', () => {
       },
       { actor, orgId },
     );
+    await rt.execute('social.landing_page.publish', { id: lpLong.id, publish: true }, { actor, orgId });
     const qrLong = await rt.execute<{ item: CampaignQrSummary }>(
       'social.campaign_qr.create',
       {
@@ -507,6 +508,7 @@ suite('unified multi-channel campaign workspace end-to-end (#12848)', () => {
       },
       { actor, orgId },
     );
+    await rt.execute('social.landing_page.publish', { id: lpRetro.id, publish: true }, { actor, orgId });
     const qrRetro = await rt.execute<{ item: CampaignQrSummary }>(
       'social.campaign_qr.create',
       {
@@ -541,9 +543,9 @@ suite('unified multi-channel campaign workspace end-to-end (#12848)', () => {
       if (!legalEntityId) throw new Error('missing default legal entity');
 
       await c.query(
-        `INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_id, display_name, status)
-         VALUES ($1, $2, 'sandbox', 'sb-win', 'Fanpage ROI', 'active')`,
-        [orgId, channelId],
+        `INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, status, connected_by)
+         VALUES ($1, $2, 'sandbox', 'sb-win', 'Fanpage ROI', 'active', $3)`,
+        [orgId, channelId, owner],
       );
       await c.query(
         `INSERT INTO ludy_kernel.party (org_id, id, kind, name)
@@ -723,9 +725,9 @@ suite('unified multi-channel campaign workspace end-to-end (#12848)', () => {
     const emailAudienceId = randomUUID();
     await withAdmin(async (c) => {
       await c.query(
-        `INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_id, display_name, status)
-         VALUES ($1, $2, 'sandbox', 'sb-kit', 'Fanpage Bộ Nháp', 'active')`,
-        [orgId, channelId],
+        `INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, status, connected_by)
+         VALUES ($1, $2, 'sandbox', 'sb-kit', 'Fanpage Bộ Nháp', 'active', $3)`,
+        [orgId, channelId, ownerAcct.userId],
       );
       await c.query(
         `INSERT INTO ludy_email.topic (org_id, id, name, preference_text, created_by)

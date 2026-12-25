@@ -656,7 +656,7 @@ export function SocialCampaignsPage() {
         </Card>
       )}
 
-      {actionError && <ErrorText message={actionError} />}
+      {actionError && <ErrorText>{actionError}</ErrorText>}
 
       {/* Main 2-column workspace */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
@@ -698,7 +698,7 @@ export function SocialCampaignsPage() {
               <Spinner />
             </div>
           ) : listQuery.isError ? (
-            <ErrorText message={errorMessage(listQuery.error)} />
+            <ErrorText>{errorMessage(listQuery.error)}</ErrorText>
           ) : items.length === 0 ? (
             <Empty className="border border-border bg-card">
               <EmptyHeader>
@@ -778,7 +778,7 @@ export function SocialCampaignsPage() {
               <Spinner />
             </div>
           ) : detailQuery.isError ? (
-            <ErrorText message={errorMessage(detailQuery.error)} />
+            <ErrorText>{errorMessage(detailQuery.error)}</ErrorText>
           ) : detail ? (
             <>
               {/* 1. Campaign Summary Header Card */}
@@ -1098,12 +1098,18 @@ export function SocialCampaignsPage() {
                         <div className="min-w-0 space-y-1">
                           <div className="flex flex-wrap items-center gap-2">
                             <Badge variant="outline">{t(`assetKinds.${item.assetKind}`)}</Badge>
-                            <a
-                              href={assetHref(slug, item)}
-                              className="truncate font-medium text-foreground hover:underline"
-                            >
-                              {item.title}
-                            </a>
+                            {item.status === 'restricted' ? (
+                              <span className="truncate font-medium text-muted-foreground">
+                                {item.title}
+                              </span>
+                            ) : (
+                              <a
+                                href={assetHref(slug, item)}
+                                className="truncate font-medium text-foreground hover:underline"
+                              >
+                                {item.title}
+                              </a>
+                            )}
                             {item.status && <Badge variant="secondary">{item.status}</Badge>}
                             {item.needsApproval && (
                               <Badge variant="destructive">{t('assets.needsApproval')}</Badge>
@@ -1154,7 +1160,7 @@ export function SocialCampaignsPage() {
                       <CoworkerAttribution
                         coworker="marketing"
                         badgeLabel={t('kit.badge')}
-                        tag={activeKitResult ? (activeKitResult.tainted ? 'ai' : 'deterministic') : undefined}
+                        tag={activeKitResult ? (activeKitResult.tainted ? 'ai' : 'rule') : undefined}
                       />
                       <h3 className="text-base font-semibold text-foreground">{t('kit.title')}</h3>
                       <p className="text-xs text-muted-foreground">{t('kit.subtitle')}</p>
@@ -1201,7 +1207,7 @@ export function SocialCampaignsPage() {
 
                       <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
                         <div className="space-y-1 rounded-lg border border-border bg-card p-3">
-                          <div className="text-xs font-semibold uppercase text-muted-foreground">
+                          <div className="text-xs font-semibold text-muted-foreground">
                             {t('kit.preview.landingPage')}
                           </div>
                           <div className="font-medium text-foreground">{activeKitResult.kit.landingPage.title}</div>
@@ -1210,7 +1216,7 @@ export function SocialCampaignsPage() {
                         </div>
 
                         <div className="space-y-1 rounded-lg border border-border bg-card p-3">
-                          <div className="text-xs font-semibold uppercase text-muted-foreground">
+                          <div className="text-xs font-semibold text-muted-foreground">
                             {t('kit.preview.email')}
                           </div>
                           <div className="font-medium text-foreground">{activeKitResult.kit.email.subject}</div>
@@ -1218,7 +1224,7 @@ export function SocialCampaignsPage() {
                         </div>
 
                         <div className="space-y-1.5 rounded-lg border border-border bg-card p-3 md:col-span-2">
-                          <div className="text-xs font-semibold uppercase text-muted-foreground">
+                          <div className="text-xs font-semibold text-muted-foreground">
                             {t('kit.preview.socialPosts', { count: f.number(activeKitResult.kit.socialPosts.length) })}
                           </div>
                           <ul className="space-y-2">
@@ -1234,7 +1240,7 @@ export function SocialCampaignsPage() {
                         </div>
 
                         <div className="space-y-1 rounded-lg border border-border bg-card p-3 md:col-span-2">
-                          <div className="text-xs font-semibold uppercase text-muted-foreground">
+                          <div className="text-xs font-semibold text-muted-foreground">
                             {t('kit.preview.promoSuggestion')}
                           </div>
                           <div className="font-mono text-sm font-semibold text-foreground">
@@ -1300,7 +1306,7 @@ export function SocialCampaignsPage() {
                       <CoworkerAttribution
                         coworker="marketing"
                         badgeLabel={t('roiBrief.badge')}
-                        tag={activeRoiBriefResult ? (activeRoiBriefResult.tainted ? 'ai' : 'deterministic') : undefined}
+                        tag={activeRoiBriefResult ? (activeRoiBriefResult.tainted ? 'ai' : 'rule') : undefined}
                       />
                       <h3 className="text-base font-semibold text-foreground">{t('roiBrief.title')}</h3>
                       <p className="text-xs text-muted-foreground">{t('roiBrief.subtitle')}</p>
@@ -1344,13 +1350,13 @@ export function SocialCampaignsPage() {
 
       {/* Create / Edit Campaign Dialog */}
       <Dialog open={formOpen} onOpenChange={setFormOpen}>
-        <DialogContent className="max-w-lg">
+        <DialogContent className="max-w-lg" closeLabel={tCommon('close')}>
           <DialogHeader>
             <DialogTitle>{form.id ? t('form.editTitle') : t('form.createTitle')}</DialogTitle>
             <DialogDescription>{t('form.description')}</DialogDescription>
           </DialogHeader>
           <div className="space-y-3">
-            {formError && <ErrorText message={formError} />}
+            {formError && <ErrorText>{formError}</ErrorText>}
             <div className="space-y-1">
               <Label htmlFor="campaign-form-preset">{t('form.presetLabel')}</Label>
               <NativeSelect
@@ -1494,7 +1500,7 @@ export function SocialCampaignsPage() {
               onClick={() => saveCampaignMutation.mutate()}
               data-testid="campaign-form-submit"
             >
-              {saveCampaignMutation.isPending ? tCommon('saving') : tCommon('save')}
+              {saveCampaignMutation.isPending ? t('form.saving') : t('form.save')}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -1502,13 +1508,13 @@ export function SocialCampaignsPage() {
 
       {/* Link Existing Multi-Channel Asset Dialog */}
       <Dialog open={linkOpen} onOpenChange={setLinkOpen}>
-        <DialogContent className="max-w-md">
+        <DialogContent className="max-w-md" closeLabel={tCommon('close')}>
           <DialogHeader>
             <DialogTitle>{t('linkDialog.title')}</DialogTitle>
             <DialogDescription>{t('linkDialog.description')}</DialogDescription>
           </DialogHeader>
           <div className="space-y-3">
-            {linkError && <ErrorText message={linkError} />}
+            {linkError && <ErrorText>{linkError}</ErrorText>}
             <div className="space-y-1">
               <Label htmlFor="campaign-link-kind">{t('linkDialog.kindLabel')}</Label>
               <NativeSelect
@@ -1582,13 +1588,13 @@ export function SocialCampaignsPage() {
           if (open) setSaveKitRequestId(crypto.randomUUID());
         }}
       >
-        <DialogContent className="max-w-lg">
+        <DialogContent className="max-w-lg" closeLabel={tCommon('close')}>
           <DialogHeader>
             <DialogTitle>{t('saveKitDialog.title')}</DialogTitle>
             <DialogDescription>{t('saveKitDialog.description')}</DialogDescription>
           </DialogHeader>
           <div className="space-y-4">
-            {saveKitError && <ErrorText message={saveKitError} />}
+            {saveKitError && <ErrorText>{saveKitError}</ErrorText>}
             <label className="flex min-h-11 items-center gap-2 text-sm">
               <Checkbox
                 checked={canCreateLandingPage && saveLandingPage}
@@ -1694,7 +1700,7 @@ export function SocialCampaignsPage() {
               onClick={() => saveKitMutation.mutate()}
               data-testid="campaign-kit-save-confirm"
             >
-              {saveKitMutation.isPending ? tCommon('saving') : t('saveKitDialog.confirm')}
+              {saveKitMutation.isPending ? t('form.saving') : t('saveKitDialog.confirm')}
             </Button>
           </DialogFooter>
         </DialogContent>

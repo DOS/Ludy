@@ -135,9 +135,12 @@ describe('Unified Multi-Channel Campaign Workspace helpers and compliance (#1284
     expect(en.aiMeter.features.social_marketing_campaign_roi_brief).toBeTruthy();
     expect(viMessages.social.campaigns.pageTitle).toBeTruthy();
     expect(en.social.campaigns.pageTitle).toBeTruthy();
-    expect(viMessages.errors.CAMPAIGN_UTM_TAKEN).toBeTruthy();
-    expect(en.errors.CAMPAIGN_UTM_TAKEN).toBeTruthy();
-    expect(viMessages.errors.CAMPAIGN_NOT_FOUND).toBeTruthy();
+    expect(viMessages.kernelErrors.codes.CAMPAIGN_UTM_TAKEN).toBeTruthy();
+    expect(en.kernelErrors.codes.CAMPAIGN_UTM_TAKEN).toBeTruthy();
+    expect(viMessages.kernelErrors.codes.CAMPAIGN_NOT_FOUND).toBeTruthy();
+    expect(en.kernelErrors.codes.CAMPAIGN_NOT_FOUND).toBeTruthy();
+    expect(viMessages.kernelErrors.codes.CRM_RANGE_INVALID).toBeTruthy();
+    expect(en.kernelErrors.codes.CRM_RANGE_INVALID).toBeTruthy();
     expect(en.errors.CAMPAIGN_NOT_FOUND).toBeTruthy();
 
     // Vy-only chat rule (#1210 / DESIGN.md 1.1): zero "Hỏi Uy" / "Ask Uy" buttons or drawers.

@@ -4705,6 +4705,7 @@ export const emailCampaignWorkspaceSummary = defineQuery({
       openCount: row.open_count,
     });
 
+    const linkedIdSet = new Set(uniqueIds);
     const campaignsPromise =
       uniqueIds.length === 0 && !utm
         ? Promise.resolve([])
@@ -4727,11 +4728,31 @@ export const emailCampaignWorkspaceSummary = defineQuery({
             .where((eb) => {
               const clauses = [];
               if (uniqueIds.length > 0) clauses.push(eb('c.id', 'in', uniqueIds));
-              if (utm) clauses.push(sql<boolean>`pg_catalog.lower(c.utm_campaign) = ${utm}`);
+              if (utm) {
+                clauses.push(sql<boolean>`pg_catalog.lower(c.utm_campaign) = ${utm}`);
+                clauses.push(
+                  eb.and([
+                    eb('c.utm_enabled', '=', true),
+                    eb('c.utm_campaign', 'is', null),
+                  ]),
+                );
+              }
               return eb.or(clauses);
             })
             .orderBy('c.updated_at', 'desc')
-            .execute();
+            .execute()
+            .then((rawRows) =>
+              rawRows.filter((row) => {
+                if (linkedIdSet.has(row.id)) return true;
+                if (!utm) return false;
+                const resolved = resolveCampaignUtmParams({
+                  name: row.name,
+                  utmEnabled: row.utm_enabled,
+                  utmCampaign: row.utm_campaign,
+                });
+                return resolved !== null && resolved.utm_campaign.trim().toLowerCase() === utm;
+              }),
+            );
 
     const windowStartMs = input.fromDay ? Date.parse(`${input.fromDay}T00:00:00+07:00`) : null;
     const windowEndMs = input.toDay ? Date.parse(`${input.toDay}T23:59:59.999+07:00`) : null;
