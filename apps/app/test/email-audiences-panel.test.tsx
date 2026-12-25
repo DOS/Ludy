@@ -142,7 +142,7 @@ describe('EmailAudiencesPanel dynamic segments UI (#8944)', () => {
       matchMode: 'all',
       birthdayMonth: 'current',
     });
-    expect(EMAIL_SEGMENT_PRESETS.find((p) => p.key === 'consumableReorderDue')?.filter).toEqual({
+    expect(EMAIL_SEGMENT_PRESETS.find((p) => p.key === 'reorderDue')?.filter).toEqual({
       matchMode: 'all',
       reorderDue: true,
     });

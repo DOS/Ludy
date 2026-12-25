@@ -1881,8 +1881,8 @@ export const crmMcpLifecycleDue = defineQuery({
         sourceOrderId: item.sourceOrderId,
         hasEmail: Boolean(item.email && item.email.includes('@')),
       }));
-    // `checkoutSlugs` is populated outside `mcp_company` by `apps/kernel/src/mcp-endpoint.ts` via
-    // `social.landing_page.list` as the granting owner/admin, alongside SYSTEM suppression post-filtering.
+    // `checkoutSlugs` stays empty in `mcp_company` scope to keep the read strictly within the MCP grant boundary
+    // without calling non-MCP queries. Wake sweeps and human-approved sends enforce SYSTEM mail suppression.
     return zMcpLifecycleDueResult.parse({
       tainted: true,
       birthdayCount: birthdays.length,

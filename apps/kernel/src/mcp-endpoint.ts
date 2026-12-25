@@ -2878,7 +2878,7 @@ function engageReadTools(runtime: Runtime, actor: UserActor, orgId: string): Too
       name: 'ludy_crm_lifecycle_due',
       title: 'Customer birthday perks and consumable reorder due queue',
       description:
-        'Lists opted-in contacts with upcoming birthdays (7-day window) or due consumable product reorders (last confirmed paid order + reorder_cycle_days elapsed within the 60-day lookback, excluding opted-out, suppressed, erased, archived, snoozed, and already-reordered contacts) with strictly zero customer PII (returns partyId, contactPointId, kind, Vietnam dueOn date, daysDelta, cycleKey, quotePresetId, reorderCycleDays, sourceOrderId, hasEmail, and published checkoutSlugs; never returns names, emails, phones, or notes). Use after engage.customer_lifecycle_due wakes before proposing a human-approved 1-to-1 care or reorder reminder via ludy_crm_lifecycle_send_reminder (passing the pinned contactPointId). Read only.',
+        'Lists opted-in contacts with upcoming birthdays (7-day window) or due consumable product reorders (last confirmed paid order + reorder_cycle_days elapsed within the 60-day lookback, excluding opted-out, suppressed, erased, archived, snoozed, and already-reordered contacts) with strictly zero customer PII (returns partyId, contactPointId, kind, Vietnam dueOn date, daysDelta, cycleKey, quotePresetId, reorderCycleDays, sourceOrderId, and hasEmail; checkoutSlugs is empty in MCP company scope; never returns names, emails, phones, or notes). Use after engage.customer_lifecycle_due wakes before proposing a human-approved 1-to-1 care or reorder reminder via ludy_crm_lifecycle_send_reminder (passing the pinned contactPointId). Read only.',
       module: 'crm',
       inputSchema: {
         type: 'object',
@@ -2930,39 +2930,7 @@ function engageReadTools(runtime: Runtime, actor: UserActor, orgId: string): Too
         required: ['tainted', 'birthdayCount', 'reorderCount', 'checkoutSlugs', 'items'],
       },
       annotations: READ_ONLY,
-      read: async (args) => {
-        const res = await runtime.query<McpLifecycleDueResult>(
-          'crm.mcp.lifecycle_due',
-          args,
-          { actor, orgId },
-        );
-        let checkoutSlugs = res.checkoutSlugs;
-        if (checkoutSlugs.length === 0 && actor.type === 'user') {
-          try {
-            const pagesRes = await runtime.query<{
-              pages: Array<{ slug: string; status: string; catalogEnabled?: boolean; publishedAt?: string | null }>;
-            }>('social.landing_page.list', {}, { actor: { type: 'user', userId: actor.userId, aal: actor.aal }, orgId });
-            checkoutSlugs = pagesRes.pages
-              .filter((p) => p.status === 'published' && /^[a-z0-9][a-z0-9-]{0,119}$/.test(p.slug))
-              .sort((a, b) => {
-                const aCat = a.catalogEnabled ? 1 : 0;
-                const bCat = b.catalogEnabled ? 1 : 0;
-                if (bCat !== aCat) return bCat - aCat;
-                const aPub = a.publishedAt ? Date.parse(a.publishedAt) : 0;
-                const bPub = b.publishedAt ? Date.parse(b.publishedAt) : 0;
-                return bPub - aPub;
-              })
-              .map((p) => p.slug)
-              .slice(0, 20);
-          } catch {
-            checkoutSlugs = [];
-          }
-        }
-        return {
-          ...res,
-          checkoutSlugs,
-        };
-      },
+      read: run('crm.mcp.lifecycle_due'),
       rows: (value) => rowCount(value.items),
     },
     {

@@ -54,8 +54,10 @@ suite('Customer Birthday Perks & Consumable Reorder Cadence product flows (#1284
   const dbName = `ludy_test_crm_lifecycle_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let pool: pg.Pool | undefined;
+  let workerPool: pg.Pool | undefined;
   let db!: Db;
   let rt!: Runtime;
+  let workerRt!: Runtime;
 
   const asUser = (userId: string): UserActor => ({ type: 'user', userId, aal: 'aal1' });
   const asMfa = (userId: string): UserActor => ({
@@ -100,9 +102,19 @@ suite('Customer Birthday Perks & Consumable Reorder Cadence product flows (#1284
       commands: [...kernelCommands, ...crmCommands, ...emailCommands, ...socialCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...crmQueries, ...emailQueries, ...socialQueries],
     });
+
+    const workerUrl = new URL(adminUrl);
+    workerUrl.username = 'ludy_worker';
+    workerUrl.password = 'test-worker-pw';
+    workerPool = createPool({ connectionString: workerUrl.toString(), max: 4 });
+    workerRt = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS }).register({
+      commands: [...kernelCommands, ...crmCommands, ...emailCommands, ...socialCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...crmQueries, ...emailQueries, ...socialQueries],
+    });
   }, 240_000);
 
   afterAll(async () => {
+    await workerPool?.end();
     await pool?.end();
     if (!ADMIN) return;
     const root = new pg.Client({ connectionString: ADMIN });
@@ -522,19 +534,31 @@ suite('Customer Birthday Perks & Consumable Reorder Cadence product flows (#1284
       { actor: asUser(owner), orgId },
     );
     // Unsubscribe the contact after queueing, before the worker begins delivery.
-    await admin((c) =>
-      c.query(
-        `UPDATE ludy_email.subscription s
-            SET status = 'unsubscribed', updated_at = now()
-           FROM ludy_kernel.contact_point cp
-          WHERE s.org_id = $1::uuid
-            AND cp.org_id = s.org_id
-            AND cp.id = s.contact_point_id
-            AND cp.party_id = $2::uuid`,
+    await admin(async (c) => {
+      const sub = await c.query<{ contact_point_id: string; topic_id: string }>(
+        `SELECT s.contact_point_id, s.topic_id
+           FROM ludy_email.subscription s
+           JOIN ludy_kernel.contact_point cp
+             ON cp.org_id = s.org_id AND cp.id = s.contact_point_id
+          WHERE s.org_id = $1::uuid AND cp.party_id = $2::uuid`,
         [orgId, optOutParty],
-      ),
-    );
-    const begunAfterOptOut = await rt.execute<QueuedMailBegin>(
+      );
+      for (const row of sub.rows) {
+        const ce = await c.query<{ id: string }>(
+          `INSERT INTO ludy_email.consent_event (org_id, contact_point_id, topic_id, action, basis, source, evidence)
+           VALUES ($1::uuid, $2::uuid, $3::uuid, 'opt_out', 'api', 'unsubscribe:one_click', '{}'::jsonb)
+           RETURNING id`,
+          [orgId, row.contact_point_id, row.topic_id],
+        );
+        await c.query(
+          `UPDATE ludy_email.subscription
+              SET status = 'unsubscribed', latest_event_id = $4::uuid, updated_at = now()
+            WHERE org_id = $1::uuid AND contact_point_id = $2::uuid AND topic_id = $3::uuid`,
+          [orgId, row.contact_point_id, row.topic_id, ce.rows[0]!.id],
+        );
+      }
+    });
+    const begunAfterOptOut = await workerRt.execute<QueuedMailBegin>(
       'kernel.mail.queue.begin',
       { messageId: queuedForOptOut.mailMessageId, provider: 'log', safety: 'never' },
       { actor: { type: 'system', component: 'kernel.mail' }, orgId },
