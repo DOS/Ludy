@@ -23,6 +23,7 @@ import { validateVietnamMst } from './vietnam-mst.ts';
 export type QuarterlyPackLocale = 'vi' | 'en';
 export type QuarterlyPackQuarter = 1 | 2 | 3 | 4;
 export type QuarterlyPackValuesStatus = 'ready' | 'loading' | 'error' | 'partial';
+export type QuarterlyPackMstStatus = 'found' | 'missing' | 'not_checked';
 
 export interface QuarterlyPackPeriod {
   readonly year: number;
@@ -55,6 +56,7 @@ export interface QuarterlyPackRow {
   readonly parties: string;
   readonly counterpartyName: string | null;
   readonly mst: string | null;
+  readonly mstStatus: QuarterlyPackMstStatus;
   readonly missingMst: boolean;
   readonly completedAt: string | null;
   readonly completedYmd: string;
@@ -81,8 +83,10 @@ export interface QuarterlyPackSummary {
   readonly unvaluedDocuments: number;
   readonly verifiedHashCount: number;
   readonly missingMstCount: number;
+  readonly uncheckedMstCount: number;
   readonly excludedHrCount: number;
   readonly missingMstRows: readonly QuarterlyPackRow[];
+  readonly uncheckedMstRows: readonly QuarterlyPackRow[];
   readonly currencyTotals: readonly QuarterlyPackCurrencyTotal[];
   readonly rows: readonly QuarterlyPackRow[];
 }
@@ -102,6 +106,7 @@ export interface BuildQuarterlyPackInput {
   readonly valueByEnvelopeId?: Readonly<Record<string, QuarterlyPackValueMeta>> | undefined;
   readonly renewals?: readonly SignObligationRenewalListItem[] | undefined;
   readonly mstByEnvelopeId?: Readonly<Record<string, string | null | undefined>> | undefined;
+  readonly uncheckedMstIds?: readonly string[] | undefined;
   readonly orgTaxCode?: string | null | undefined;
   readonly includeHrContracts?: boolean | undefined;
 }
@@ -118,8 +123,8 @@ export interface BuildQuarterlyPackHtmlInput {
 const STRICT_DECIMAL_RE = /^[+-]?\d+(?:\.\d+)?$/;
 const ISO_CURRENCY_RE = /^[A-Z]{3}$/;
 const LABELED_MST_RE = /(?:mst|ma\s+so\s+thue|tax\s*code)\s*[:#-]?\s*(\d(?:[\s.-]{0,3}\d){9,12})(?!\d)/gi;
-export const QUARTERLY_PACK_MST_LOOKUP_CAP = 50;
 export const QUARTERLY_PACK_MST_CONCURRENCY = 4;
+const MST_RATE_LIMIT_MAX_RETRIES = 2;
 
 const CURRENCY_PRIORITY: Readonly<Record<string, number>> = {
   VND: 0,
@@ -271,7 +276,12 @@ function stripDiacriticsForMstLabel(raw: string): string {
     .replace(/\u0110/g, 'd');
 }
 
-function extractLabeledMstFromText(raw: string, ownOrgMst: string | null): string | null {
+function extractLabeledMstFromText(
+  raw: string,
+  ownOrgMst: string | null,
+  options?: { readonly requireChecksum?: boolean | undefined },
+): string | null {
+  const requireChecksum = options?.requireChecksum ?? true;
   const normalized = stripDiacriticsForMstLabel(raw);
   LABELED_MST_RE.lastIndex = 0;
   let match: RegExpExecArray | null = LABELED_MST_RE.exec(normalized);
@@ -282,7 +292,8 @@ function extractLabeledMstFromText(raw: string, ownOrgMst: string | null): strin
       const formatted = formatNormalizedMstDigits(digits);
       if (formatted) {
         const check = validateVietnamMst(formatted);
-        if (check.valid && check.checksumValid === true && check.normalized !== ownOrgMst) {
+        const checksumOk = !requireChecksum || check.checksumValid === true;
+        if (check.valid && checksumOk && check.normalized !== ownOrgMst) {
           return check.normalized;
         }
       }
@@ -347,7 +358,11 @@ export function extractCounterpartyMstFromSigners(
   ];
   for (const signer of ordered) {
     if (signer.roleLabel) {
-      const fromLabel = extractExplicitMst(signer.roleLabel, ownOrgMst);
+      // `appendMstToRoleLabel` always prefixes with `MST `; requiring the label prevents
+      // phone numbers inside free-text role labels (e.g. "Giam doc 0912345678") from matching.
+      const fromLabel = extractLabeledMstFromText(signer.roleLabel, ownOrgMst, {
+        requireChecksum: false,
+      });
       if (fromLabel) return fromLabel;
     }
     if (signer.name) {
@@ -358,9 +373,31 @@ export function extractCounterpartyMstFromSigners(
   return null;
 }
 
+function extractMstRateLimitDelayMs(err: unknown): number | null {
+  if (!err || typeof err !== 'object') return null;
+  const obj = err as { status?: unknown; code?: unknown; retryAfterSeconds?: unknown; data?: unknown };
+  const data =
+    obj.data && typeof obj.data === 'object'
+      ? (obj.data as { code?: unknown; retryAfterSeconds?: unknown })
+      : null;
+  const isRateLimited =
+    obj.status === 429 || obj.code === 'RATE_LIMITED' || data?.code === 'RATE_LIMITED';
+  if (!isRateLimited) return null;
+  const rawSec =
+    typeof obj.retryAfterSeconds === 'number'
+      ? obj.retryAfterSeconds
+      : typeof data?.retryAfterSeconds === 'number'
+        ? data.retryAfterSeconds
+        : 2;
+  const boundedSec = Math.min(60, Math.max(1, Number.isFinite(rawSec) ? rawSec : 2));
+  return boundedSec * 1000;
+}
+
 /**
- * Loads signer `roleLabel` MSTs for a quarter's completed envelopes with bounded concurrency
- * (`concurrency = 4`, capped at `maxEnvelopes = 50`).
+ * Loads signer `roleLabel` MSTs for every completed commercial envelope in the quarter
+ * with bounded concurrency (`concurrency = 4`) and HTTP 429 / RATE_LIMITED retry.
+ * Any envelope whose lookup fails is returned in `failedEnvelopeIds` so it is shown as
+ * "MST not checked" rather than falsely flagged as "Missing MST".
  */
 export async function fetchQuarterEnvelopeMsts(
   envelopeIds: readonly string[],
@@ -368,46 +405,54 @@ export async function fetchQuarterEnvelopeMsts(
   options?: {
     readonly orgTaxCode?: string | null | undefined;
     readonly concurrency?: number | undefined;
-    readonly maxEnvelopes?: number | undefined;
+    readonly sleep?: ((ms: number) => Promise<void>) | undefined;
   },
 ): Promise<{
   readonly mstByEnvelopeId: Record<string, string | null>;
-  readonly truncated: boolean;
-  readonly failedCount: number;
+  readonly failedEnvelopeIds: string[];
 }> {
-  const maxEnvelopes = Math.max(1, options?.maxEnvelopes ?? QUARTERLY_PACK_MST_LOOKUP_CAP);
   const concurrency = Math.max(1, options?.concurrency ?? QUARTERLY_PACK_MST_CONCURRENCY);
-  const targetIds = envelopeIds.slice(0, maxEnvelopes);
-  const truncated = envelopeIds.length > maxEnvelopes;
+  const sleepFn =
+    options?.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const mstByEnvelopeId: Record<string, string | null> = {};
-  let failedCount = 0;
+  const failedEnvelopeIds: string[] = [];
 
-  for (let i = 0; i < targetIds.length; i += concurrency) {
-    const chunk = targetIds.slice(i, i + concurrency);
-    const results = await Promise.all(
-      chunk.map(async (id) => {
-        try {
-          const detail = await loadEnvelope(id);
-          return {
-            id,
-            ok: true as const,
-            mst: extractCounterpartyMstFromSigners(detail.signers, options?.orgTaxCode),
-          };
-        } catch {
-          return { id, ok: false as const, mst: null };
+  const loadWithRetry = async (
+    id: string,
+  ): Promise<{ readonly id: string; readonly ok: true; readonly mst: string | null } | { readonly id: string; readonly ok: false }> => {
+    for (let attempt = 0; attempt <= MST_RATE_LIMIT_MAX_RETRIES; attempt += 1) {
+      try {
+        const detail = await loadEnvelope(id);
+        return {
+          id,
+          ok: true,
+          mst: extractCounterpartyMstFromSigners(detail.signers, options?.orgTaxCode),
+        };
+      } catch (err) {
+        const delayMs = extractMstRateLimitDelayMs(err);
+        if (delayMs !== null && attempt < MST_RATE_LIMIT_MAX_RETRIES) {
+          await sleepFn(delayMs);
+          continue;
         }
-      }),
-    );
+        return { id, ok: false };
+      }
+    }
+    return { id, ok: false };
+  };
+
+  for (let i = 0; i < envelopeIds.length; i += concurrency) {
+    const chunk = envelopeIds.slice(i, i + concurrency);
+    const results = await Promise.all(chunk.map((id) => loadWithRetry(id)));
     for (const entry of results) {
       if (entry.ok) {
         mstByEnvelopeId[entry.id] = entry.mst;
       } else {
-        failedCount += 1;
+        failedEnvelopeIds.push(entry.id);
       }
     }
   }
 
-  return { mstByEnvelopeId, truncated, failedCount };
+  return { mstByEnvelopeId, failedEnvelopeIds };
 }
 
 function buildValueLookup(
@@ -452,6 +497,7 @@ export function buildQuarterlyPackSummary(input: BuildQuarterlyPackInput): Quart
   const valueLookup = buildValueLookup(input.renewals, input.valueByEnvelopeId);
   const hashMap = input.hashMap ?? {};
   const mstMap = input.mstByEnvelopeId ?? {};
+  const uncheckedMstSet = new Set(input.uncheckedMstIds ?? []);
 
   const seenIds = new Set<string>();
   const rows: QuarterlyPackRow[] = [];
@@ -496,7 +542,9 @@ export function buildQuarterlyPackSummary(input: BuildQuarterlyPackInput): Quart
       ],
       ownOrgMst,
     );
-    const missingMst = mst === null;
+    const mstStatus: QuarterlyPackMstStatus =
+      mst !== null ? 'found' : uncheckedMstSet.has(env.id) ? 'not_checked' : 'missing';
+    const missingMst = mstStatus === 'missing';
 
     const parsedAmount = parsePositiveDecimal(activeMeta?.contractValue);
     let contractValue: string | null = null;
@@ -532,6 +580,7 @@ export function buildQuarterlyPackSummary(input: BuildQuarterlyPackInput): Quart
       parties,
       counterpartyName,
       mst,
+      mstStatus,
       missingMst,
       completedAt: completionIso,
       completedYmd: parts.ymd,
@@ -572,7 +621,8 @@ export function buildQuarterlyPackSummary(input: BuildQuarterlyPackInput): Quart
       };
     });
 
-  const missingMstRows = rows.filter((r) => r.missingMst);
+  const missingMstRows = rows.filter((r) => r.mstStatus === 'missing');
+  const uncheckedMstRows = rows.filter((r) => r.mstStatus === 'not_checked');
 
   return {
     period,
@@ -581,8 +631,10 @@ export function buildQuarterlyPackSummary(input: BuildQuarterlyPackInput): Quart
     unvaluedDocuments: rows.length - valuedDocuments,
     verifiedHashCount,
     missingMstCount: missingMstRows.length,
+    uncheckedMstCount: uncheckedMstRows.length,
     excludedHrCount,
     missingMstRows,
+    uncheckedMstRows,
     currencyTotals,
     rows,
   };
@@ -648,6 +700,7 @@ export function buildQuarterlyPackIndexHtml(input: BuildQuarterlyPackHtmlInput):
         docsCol: 'Documents',
         totalCol: 'Total value',
         missingMstBanner: `${summary.missingMstCount} document(s) are missing a counterparty Vietnam tax code (MST). Review before quarterly tax filing.`,
+        uncheckedMstBanner: `${summary.uncheckedMstCount} document(s) could not be checked for signer tax code (MST) due to a loading error.`,
         truncatedBanner:
           'Partial pack: loaded the newest 10,100 completed contracts (API limit). Older contracts may be omitted.',
         valuesPartialBanner:
@@ -664,6 +717,7 @@ export function buildQuarterlyPackIndexHtml(input: BuildQuarterlyPackHtmlInput):
         colValue: 'Contract value',
         colVerify: 'Certificate / SHA-256',
         missingMstCell: 'Missing MST',
+        uncheckedMstCell: 'MST not checked',
         empty: 'No completed contracts found in this quarter.',
         sigAccountant: 'Prepared by (Accountant)',
         sigDirector: 'Approved by (Chief Accountant / Director)',
@@ -684,6 +738,7 @@ export function buildQuarterlyPackIndexHtml(input: BuildQuarterlyPackHtmlInput):
         docsCol: 'Số chứng từ',
         totalCol: 'Tổng giá trị',
         missingMstBanner: `Có ${summary.missingMstCount} chứng từ chưa ghi nhận mã số thuế (MST) đối tác. Kế toán cần bổ sung trước khi khóa sổ quý.`,
+        uncheckedMstBanner: `Có ${summary.uncheckedMstCount} chứng từ chưa kiểm tra được mã số thuế (MST) do lỗi tải dữ liệu.`,
         truncatedBanner:
           'Lưu ý bản kê một phần: chỉ tải tối đa 10.100 hợp đồng hoàn tất gần nhất theo giới hạn API; hợp đồng cũ hơn có thể thiếu.',
         valuesPartialBanner:
@@ -700,6 +755,7 @@ export function buildQuarterlyPackIndexHtml(input: BuildQuarterlyPackHtmlInput):
         colValue: 'Giá trị hợp đồng',
         colVerify: 'Chứng thư / SHA-256',
         missingMstCell: 'Thiếu MST',
+        uncheckedMstCell: 'Chưa kiểm tra MST',
         empty: 'Không có hợp đồng hoàn tất nào trong quý đã chọn.',
         sigAccountant: 'Người lập bảng kê (Kế toán)',
         sigDirector: 'Kế toán trưởng / Giám đốc duyệt',
@@ -739,9 +795,12 @@ ${summary.currencyTotals
           .map((row, idx) => {
             const completedText = formatCompletedDisplay(row.completedAt, locale);
             const counterpartyText = row.parties || row.counterpartyName || '-';
-            const mstCellHtml = row.missingMst
-              ? `<span class="mst-missing">${escapeQuarterlyPackHtml(labels.missingMstCell)}</span>`
-              : `<span class="mono">${escapeQuarterlyPackHtml(row.mst ?? '')}</span>`;
+            const mstCellHtml =
+              row.mstStatus === 'missing'
+                ? `<span class="mst-missing">${escapeQuarterlyPackHtml(labels.missingMstCell)}</span>`
+                : row.mstStatus === 'not_checked'
+                  ? `<span class="muted">${escapeQuarterlyPackHtml(labels.uncheckedMstCell)}</span>`
+                  : `<span class="mono">${escapeQuarterlyPackHtml(row.mst ?? '')}</span>`;
             const valueText = row.formattedValue ?? '-';
             const statusText = `${formatMonthlyRegisterHashStatus(row.hashStatus, locale)} (${formatMonthlyRegisterHashKind(row.hashKind, locale)})`;
             const certLine = row.certificateCode
@@ -785,6 +844,11 @@ ${summary.currencyTotals
   const missingMstHtml =
     summary.missingMstCount > 0
       ? `<div class="warn-box">${escapeQuarterlyPackHtml(labels.missingMstBanner)}</div>`
+      : '';
+
+  const uncheckedMstHtml =
+    summary.uncheckedMstCount > 0
+      ? `<div class="warn-box">${escapeQuarterlyPackHtml(labels.uncheckedMstBanner)}</div>`
       : '';
 
   return `<!DOCTYPE html>
@@ -838,6 +902,7 @@ td.empty { text-align: center; opacity: 0.7; padding: 12px; }
 ${truncatedHtml}
 ${valuesNoticeHtml}
 ${missingMstHtml}
+${uncheckedMstHtml}
 ${excludedHrHtml}
 
 <div class="kpis">

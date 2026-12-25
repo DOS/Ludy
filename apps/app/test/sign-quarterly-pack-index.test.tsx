@@ -341,6 +341,49 @@ describe('quarterly-pack-index pure helper', () => {
         '0123456787',
       ),
     ).toBeNull();
+    // Unlabeled phone number in roleLabel must NOT be misclassified as MST
+    expect(
+      extractCounterpartyMstFromSigners(
+        [{ signerRole: 'signer', name: 'Khach hang', roleLabel: 'Giam doc 0912345678' }],
+        null,
+      ),
+    ).toBeNull();
+
+    // >50 envelopes all looked up + failed lookup tracked in failedEnvelopeIds as not_checked
+    const manyIds = Array.from({ length: 55 }, (_, i) => `bulk-${i + 1}`);
+    const bulkResult = await fetchQuarterEnvelopeMsts(
+      manyIds,
+      async (id) => {
+        if (id === 'bulk-55') {
+          throw new Error('network failure');
+        }
+        return {
+          signers: [{ signerRole: 'signer', name: 'Doi tac', roleLabel: 'Dai dien (MST 0123456787-001)' }],
+        };
+      },
+      { concurrency: 4, sleep: async () => {} },
+    );
+    expect(Object.keys(bulkResult.mstByEnvelopeId)).toHaveLength(54);
+    expect(bulkResult.mstByEnvelopeId['bulk-54']).toBe('0123456787-001');
+    expect(bulkResult.failedEnvelopeIds).toEqual(['bulk-55']);
+
+    const uncheckedSummary = buildQuarterlyPackSummary({
+      envelopes: [phoneOnlyEnv],
+      year: 2026,
+      quarter: 4,
+      locale: 'en',
+      uncheckedMstIds: ['mst-phone'],
+    });
+    expect(uncheckedSummary.missingMstCount).toBe(0);
+    expect(uncheckedSummary.uncheckedMstCount).toBe(1);
+    expect(uncheckedSummary.rows[0]).toMatchObject({ mstStatus: 'not_checked', missingMst: false });
+    const uncheckedHtml = buildQuarterlyPackIndexHtml({
+      summary: uncheckedSummary,
+      locale: 'en',
+      generatedAtLabel: '25/12/2026 10:00',
+    });
+    expect(uncheckedHtml).toContain('MST not checked');
+    expect(uncheckedHtml).not.toContain('Missing MST');
 
     const summary = buildQuarterlyPackSummary({
       envelopes: [withEnterpriseMst, withBranchMst, phoneOnlyEnv, roleLabelOnlyEnv, ownOrgOnlyEnv, hrEnv],
@@ -481,7 +524,7 @@ describe('QuarterlyPackPreviewCard SSR/DOM & MonthlyContractRegisterDrawer wirin
     expect(enHtml).toContain('Download HTML');
   });
 
-  it('renders cleanly inside MonthlyContractRegisterDrawer and disables actions when quarter is empty', () => {
+  it('renders cleanly inside MonthlyContractRegisterDrawer and disables actions when quarter is empty or orgTaxCodeLoading', () => {
     const emptyHtml = renderWithIntl(
       <MonthlyContractRegisterDrawer
         open
@@ -489,6 +532,7 @@ describe('QuarterlyPackPreviewCard SSR/DOM & MonthlyContractRegisterDrawer wirin
         envelopes={[]}
         slug="demo"
         orgName="Demo Co"
+        orgTaxCode="0123456787"
       />,
       'vi',
     );
@@ -497,6 +541,20 @@ describe('QuarterlyPackPreviewCard SSR/DOM & MonthlyContractRegisterDrawer wirin
     expect(emptyHtml).toContain('data-testid="sign-quarterly-pack-preview"');
     expect(emptyHtml).toMatch(/data-testid="sign-quarterly-pack-print-btn"[^>]*disabled/);
     expect(emptyHtml).toMatch(/data-testid="sign-quarterly-pack-download-btn"[^>]*disabled/);
+
+    const loadingOrgHtml = renderWithIntl(
+      <MonthlyContractRegisterDrawer
+        open
+        onOpenChange={() => {}}
+        envelopes={[makeEnvelope({ id: 'org-load-1' })]}
+        slug="demo"
+        orgName="Demo Co"
+        orgTaxCodeLoading
+      />,
+      'vi',
+    );
+    expect(loadingOrgHtml).toMatch(/data-testid="sign-quarterly-pack-print-btn"[^>]*disabled/);
+    expect(loadingOrgHtml).toMatch(/data-testid="sign-quarterly-pack-download-btn"[^>]*disabled/);
   });
 
   it('maintains exact EN/VI i18n key parity, <= 140 chars per key, and zero em/en dashes', () => {

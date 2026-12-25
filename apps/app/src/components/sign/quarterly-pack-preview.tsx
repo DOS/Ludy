@@ -37,6 +37,7 @@ export interface QuarterlyPackPreviewCardProps {
   readonly renewals?: readonly SignObligationRenewalListItem[] | undefined;
   readonly valueByEnvelopeId?: Readonly<Record<string, QuarterlyPackValueMeta>> | undefined;
   readonly mstByEnvelopeId?: Readonly<Record<string, string | null | undefined>> | undefined;
+  readonly uncheckedMstIds?: readonly string[] | undefined;
   readonly truncated?: boolean | undefined;
   readonly valuesStatus?: QuarterlyPackValuesStatus | undefined;
   readonly mstLoading?: boolean | undefined;
@@ -73,6 +74,7 @@ export function QuarterlyPackPreviewCard({
   renewals,
   valueByEnvelopeId,
   mstByEnvelopeId,
+  uncheckedMstIds,
   truncated = false,
   valuesStatus = 'ready',
   mstLoading = false,
@@ -96,6 +98,7 @@ export function QuarterlyPackPreviewCard({
         renewals,
         valueByEnvelopeId,
         mstByEnvelopeId,
+        uncheckedMstIds,
         orgTaxCode,
       }),
     [
@@ -107,6 +110,7 @@ export function QuarterlyPackPreviewCard({
       renewals,
       valueByEnvelopeId,
       mstByEnvelopeId,
+      uncheckedMstIds,
       orgTaxCode,
     ],
   );
@@ -124,6 +128,7 @@ export function QuarterlyPackPreviewCard({
     html: string;
     filename: string;
     missingMstCount: number;
+    uncheckedMstCount: number;
     unverifiedCount: number;
   } | null> => {
     let resolvedHashMap = hashMap;
@@ -144,6 +149,7 @@ export function QuarterlyPackPreviewCard({
             renewals,
             valueByEnvelopeId,
             mstByEnvelopeId,
+            uncheckedMstIds,
             orgTaxCode,
           });
     const html = buildQuarterlyPackIndexHtml({
@@ -163,13 +169,14 @@ export function QuarterlyPackPreviewCard({
       html,
       filename,
       missingMstCount: resolvedSummary.missingMstCount,
+      uncheckedMstCount: resolvedSummary.uncheckedMstCount,
       unverifiedCount,
     };
   };
 
   const notifyExportResult = (
     kind: 'print' | 'download' | 'fallback',
-    payload: { missingMstCount: number; unverifiedCount: number },
+    payload: { missingMstCount: number; uncheckedMstCount: number; unverifiedCount: number },
   ) => {
     if (payload.unverifiedCount > 0) {
       toast(
@@ -185,6 +192,15 @@ export function QuarterlyPackPreviewCard({
         kind === 'print'
           ? t('printMissingMstToast', { count: String(payload.missingMstCount) })
           : t('downloadMissingMstToast', { count: String(payload.missingMstCount) }),
+        'error',
+      );
+      return;
+    }
+    if (payload.uncheckedMstCount > 0) {
+      toast(
+        kind === 'print'
+          ? t('printUncheckedMstToast', { count: String(payload.uncheckedMstCount) })
+          : t('downloadUncheckedMstToast', { count: String(payload.uncheckedMstCount) }),
         'error',
       );
       return;
@@ -337,8 +353,18 @@ export function QuarterlyPackPreviewCard({
             <div className="flex items-center justify-between gap-1">
               <p className="text-xs text-muted-foreground">{t('statMissingMst')}</p>
               {summary.totalDocuments > 0 ? (
-                <Badge variant={summary.missingMstCount > 0 ? 'warning' : 'success'}>
-                  {summary.missingMstCount > 0 ? t('mstWarningBadge') : t('mstReadyBadge')}
+                <Badge
+                  variant={
+                    summary.missingMstCount > 0 || summary.uncheckedMstCount > 0
+                      ? 'warning'
+                      : 'success'
+                  }
+                >
+                  {summary.missingMstCount > 0
+                    ? t('mstWarningBadge')
+                    : summary.uncheckedMstCount > 0
+                      ? t('mstUncheckedBadge')
+                      : t('mstReadyBadge')}
                 </Badge>
               ) : null}
             </div>
@@ -425,6 +451,13 @@ export function QuarterlyPackPreviewCard({
                   {t('missingMstMore', { count: String(missingOverflow) })}
                 </p>
               ) : null}
+            </AlertDescription>
+          </Alert>
+        ) : null}
+        {summary.uncheckedMstCount > 0 ? (
+          <Alert data-testid="sign-quarterly-pack-unchecked-mst-alert">
+            <AlertDescription className="text-xs [overflow-wrap:anywhere]">
+              {t('uncheckedMstNotice', { count: String(summary.uncheckedMstCount) })}
             </AlertDescription>
           </Alert>
         ) : null}

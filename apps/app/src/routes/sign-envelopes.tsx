@@ -6258,6 +6258,8 @@ export function SignEnvelopesPage() {
             onOpenChange={setMonthlyRegisterOpen}
             slug={slug}
             orgName={currentOrgInfo?.name ?? null}
+            orgTaxCode={orgQuery.data?.taxCode ?? null}
+            orgTaxCodeLoading={hasOrgQuery && orgQuery.isLoading}
             canAskVy={canAskVy}
           />
         </Suspense>

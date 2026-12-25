@@ -116,6 +116,7 @@ export interface MonthlyContractRegisterDrawerProps {
   readonly slug?: string | undefined;
   readonly orgName?: string | null | undefined;
   readonly orgTaxCode?: string | null | undefined;
+  readonly orgTaxCodeLoading?: boolean | undefined;
   readonly hasMore?: boolean | undefined;
   readonly canAskVy?: boolean | undefined;
   readonly initialHashes?: Readonly<Record<string, MonthlyRegisterHashInfo>> | undefined;
@@ -175,6 +176,7 @@ export function MonthlyContractRegisterDrawer({
   slug,
   orgName,
   orgTaxCode,
+  orgTaxCodeLoading = false,
   hasMore: hasMoreOverride,
   canAskVy = true,
   initialHashes,
@@ -328,6 +330,7 @@ export function MonthlyContractRegisterDrawer({
       ),
     enabled:
       open &&
+      !orgTaxCodeLoading &&
       initialMsts === undefined &&
       (envelopesOverride === undefined || onGetEnvelopeOverride !== undefined) &&
       canLoadEnvelopeMsts &&
@@ -338,12 +341,19 @@ export function MonthlyContractRegisterDrawer({
 
   const resolvedMstByEnvelopeId =
     initialMsts !== undefined ? initialMsts : quarterMstsQuery.data?.mstByEnvelopeId;
+  const uncheckedMstIds =
+    initialMsts !== undefined
+      ? undefined
+      : quarterMstsQuery.isError
+        ? quarterCommercialIds
+        : quarterMstsQuery.data?.failedEnvelopeIds;
   const mstLoading =
-    initialMsts === undefined &&
-    (envelopesOverride === undefined || onGetEnvelopeOverride !== undefined) &&
-    canLoadEnvelopeMsts &&
-    quarterCommercialIds.length > 0 &&
-    quarterMstsQuery.isLoading;
+    orgTaxCodeLoading ||
+    (initialMsts === undefined &&
+      (envelopesOverride === undefined || onGetEnvelopeOverride !== undefined) &&
+      canLoadEnvelopeMsts &&
+      quarterCommercialIds.length > 0 &&
+      quarterMstsQuery.isLoading);
 
   const verifiedCount = useMemo(
     () => periodRows.filter((r) => r.hashStatus === 'verified' && Boolean(r.sha256)).length,
@@ -810,6 +820,7 @@ export function MonthlyContractRegisterDrawer({
               hashMap={hashMap}
               renewals={renewals}
               mstByEnvelopeId={resolvedMstByEnvelopeId}
+              uncheckedMstIds={uncheckedMstIds}
               truncated={truncated}
               valuesStatus={valuesStatus}
               mstLoading={mstLoading}
