@@ -4640,6 +4640,151 @@ export const campaignCommands = [
   emailWelcomeEnqueue,
 ];
 
+export interface EmailCampaignWorkspaceItem {
+  id: string;
+  name: string;
+  status: string;
+  scheduledAt: string | null;
+  sentAt: string | null;
+  utmEnabled: boolean;
+  utmCampaign: string | null;
+  totalRecipients: number;
+  queuedCount: number;
+  openCount: number;
+}
+
+export interface EmailCampaignWorkspaceSummaryResult {
+  campaigns: EmailCampaignWorkspaceItem[];
+  pickerCampaigns: EmailCampaignWorkspaceItem[];
+  topics: Array<{ id: string; name: string }>;
+  audiences: Array<{ id: string; name: string }>;
+}
+
+const ALL_ROLES: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
+
+export const emailCampaignWorkspaceSummary = defineQuery({
+  name: 'email.campaign.workspace_summary',
+  input: z.strictObject({
+    ids: z.array(zId).max(100).default([]),
+    utmCampaign: z.string().trim().max(80).optional(),
+    includePicker: z.boolean().optional(),
+  }),
+  access: ALL_ROLES,
+  handler: async (ctx, input): Promise<EmailCampaignWorkspaceSummaryResult> => {
+    const uniqueIds = [...new Set(input.ids)];
+    const utm = input.utmCampaign ? input.utmCampaign.trim().toLowerCase() : null;
+
+    const toItem = (row: {
+      id: string;
+      name: string;
+      status: string;
+      scheduled_at: Date | null;
+      sent_at: Date | null;
+      utm_enabled: boolean;
+      utm_campaign: string | null;
+      total_recipients: number;
+      queued_count: number;
+      open_count: number;
+    }): EmailCampaignWorkspaceItem => ({
+      id: row.id,
+      name: row.name,
+      status: row.status,
+      scheduledAt: row.scheduled_at ? row.scheduled_at.toISOString() : null,
+      sentAt: row.sent_at ? row.sent_at.toISOString() : null,
+      utmEnabled: row.utm_enabled,
+      utmCampaign: row.utm_campaign,
+      totalRecipients: row.total_recipients,
+      queuedCount: row.queued_count,
+      openCount: row.open_count,
+    });
+
+    const campaignsPromise =
+      uniqueIds.length === 0 && !utm
+        ? Promise.resolve([])
+        : ctx.trx
+            .selectFrom('ludy_email.campaign as c')
+            .select([
+              'c.id',
+              'c.name',
+              'c.status',
+              'c.scheduled_at',
+              'c.sent_at',
+              'c.utm_enabled',
+              'c.utm_campaign',
+              'c.total_recipients',
+              'c.queued_count',
+              'c.open_count',
+            ])
+            .where('c.org_id', '=', ctx.orgId)
+            .where((eb) => {
+              const clauses = [];
+              if (uniqueIds.length > 0) clauses.push(eb('c.id', 'in', uniqueIds));
+              if (utm) clauses.push(sql<boolean>`pg_catalog.lower(c.utm_campaign) = ${utm}`);
+              return eb.or(clauses);
+            })
+            .orderBy('c.updated_at', 'desc')
+            .limit(200)
+            .execute();
+
+    if (!input.includePicker) {
+      const rows = await campaignsPromise;
+      return {
+        campaigns: rows.map(toItem),
+        pickerCampaigns: [],
+        topics: [],
+        audiences: [],
+      };
+    }
+
+    const [rows, pickerRows, topics, audiences] = await Promise.all([
+      campaignsPromise,
+      ctx.trx
+        .selectFrom('ludy_email.campaign as c')
+        .select([
+          'c.id',
+          'c.name',
+          'c.status',
+          'c.scheduled_at',
+          'c.sent_at',
+          'c.utm_enabled',
+          'c.utm_campaign',
+          'c.total_recipients',
+          'c.queued_count',
+          'c.open_count',
+        ])
+        .where('c.org_id', '=', ctx.orgId)
+        .where('c.status', '<>', 'cancelled')
+        .orderBy('c.updated_at', 'desc')
+        .limit(100)
+        .execute(),
+      ctx.trx
+        .selectFrom('ludy_email.topic')
+        .select(['id', 'name'])
+        .where('org_id', '=', ctx.orgId)
+        .where('archived_at', 'is', null)
+        .orderBy('is_default', 'desc')
+        .orderBy('name', 'asc')
+        .limit(50)
+        .execute(),
+      ctx.trx
+        .selectFrom('ludy_email.audience')
+        .select(['id', 'name'])
+        .where('org_id', '=', ctx.orgId)
+        .where('archived_at', 'is', null)
+        .orderBy('updated_at', 'desc')
+        .limit(50)
+        .execute(),
+    ]);
+
+    return {
+      campaigns: rows.map(toItem),
+      pickerCampaigns: pickerRows.map(toItem),
+      topics: topics.map((t) => ({ id: t.id, name: t.name })),
+      audiences: audiences.map((a) => ({ id: a.id, name: a.name })),
+    };
+  },
+});
+
 export const campaignQueries = [
   emailCampaignList,
   emailCampaignGet,
@@ -4649,4 +4794,5 @@ export const campaignQueries = [
   emailCampaignRenderContext,
   emailWelcomeRenderContext,
   emailLintQuery,
+  emailCampaignWorkspaceSummary,
 ];

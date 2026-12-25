@@ -1140,6 +1140,24 @@
       "outputSchemaSha256": "5cc475c5f674ec9a91568b4a60cd35c7de0a8871deecdd9cd568ee270dee6805"
     },
     {
+      "name": "ludy_social_campaigns_list",
+      "module": "social",
+      "writeScope": null,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "limit",
+        "status"
+      ],
+      "required": [],
+      "inputSchemaSha256": "99b382b8a841e9d10a2b199ca10ea8e88b2ed187a53374d9638886b41907d641",
+      "outputSchemaSha256": "4ff00586c1239899553bd8d51e03385fef97071e51de1660a5e5b0531b3332ae"
+    },
+    {
       "name": "ludy_social_channels_list",
       "module": "social",
       "writeScope": null,
@@ -4188,6 +4206,24 @@
       "required": [],
       "inputSchemaSha256": "f6007211f17831850ba08b966fa8277324530b70dd9b225a5ed372b3617cc965",
       "outputSchemaSha256": "5bfeb5b43fe620d87fc68b3c93c77489ad332f9266c67fee1c9954a9529e381e"
+    },
+    {
+      "name": "ludy_social_campaigns_list",
+      "module": "social",
+      "writeScope": null,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "limit",
+        "status"
+      ],
+      "required": [],
+      "inputSchemaSha256": "99b382b8a841e9d10a2b199ca10ea8e88b2ed187a53374d9638886b41907d641",
+      "outputSchemaSha256": "4ff00586c1239899553bd8d51e03385fef97071e51de1660a5e5b0531b3332ae"
     },
     {
       "name": "ludy_social_change_requests",
