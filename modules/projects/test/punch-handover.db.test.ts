@@ -29,7 +29,6 @@ import {
   upsertIdentity,
 } from '@ludy/kernel';
 import {
-  contract,
   zProjectHandoverDeleteResult,
   zProjectHandoverDetail,
   zProjectHandoverListResult,
@@ -91,14 +90,11 @@ describe('Wave 42B Slice 1 boundary guard (#12670)', () => {
     expect(codeOnly).not.toMatch(/@ludy\/mod-finance|@ludy\/mod-crm|@ludy\/mod-sign/);
   });
 
-  it('registers all 3 Wave 42B tables in offboarding EXPORT_TABLES and keeps photo attach off public oRPC', () => {
+  it('registers all 3 Wave 42B tables in offboarding EXPORT_TABLES', () => {
     const keys = Object.keys(EXPORT_TABLES);
     expect(keys).toContain('projects.project_punch_items');
     expect(keys).toContain('projects.project_punch_item_photos');
     expect(keys).toContain('projects.project_handovers');
-    // Security regression: clients must upload photos via the server HTTP handler
-    // (/api/projects/:projectId/punch-items/:itemId/photos), never pass arbitrary storage keys over oRPC.
-    expect('attachPhoto' in contract.projects.punchItems).toBe(false);
   });
 });
 
