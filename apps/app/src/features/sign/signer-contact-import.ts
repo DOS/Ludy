@@ -616,6 +616,16 @@ function inferHeaderlessMapping(
       }
 
       if (mstCheck.valid && mstCheck.kind === 'enterprise') {
+        // 1800/1900 10-digit hotlines are phone numbers (treat checksum-passing ones as ambiguous).
+        if (/^1[89]00\d{6}$/.test(compactDigits)) {
+          anyPhoneHits += 1;
+          if (mstCheck.checksumValid === true) {
+            ambiguousMstPass += 1;
+          } else {
+            clearPhoneHits += 1;
+          }
+          continue;
+        }
         // 03/05/07/08/09 prefixes overlap between Vietnam mobile numbers and provincial MSTs
         // (e.g. 03 HCMC, 07 Ha Nam, 08 Hai Duong, 09 Hung Yen).
         if (/^0[35789]\d{8}$/.test(compactDigits)) {
@@ -625,8 +635,11 @@ function inferHeaderlessMapping(
           } else {
             ambiguousMstFail += 1;
           }
-        } else {
+        } else if (mstCheck.checksumValid === true) {
           clearMstHits += 1;
+        } else {
+          // Unverified 10-digit non-mobile code (e.g. old landline or checksum typo) counts only when no phone evidence dominates.
+          ambiguousMstFail += 1;
         }
         continue;
       }
@@ -649,9 +662,10 @@ function inferHeaderlessMapping(
     });
   }
 
-  // Step A: Assign clear MST column (13-digit branch or non-0[35789] 10-digit enterprise MST).
+  // Step A: Assign clear MST column (13-digit branch or checksum-valid non-0[35789] 10-digit enterprise MST)
+  // only when MST evidence outweighs phone evidence in the same column.
   const bestClearMst = [...colStats]
-    .filter((s) => s.clearMstHits > 0)
+    .filter((s) => s.clearMstHits > 0 && s.clearMstHits > s.clearPhoneHits + s.ambiguousMstFail)
     .sort((a, b) => b.clearMstHits - a.clearMstHits || b.col - a.col)[0];
   if (bestClearMst) {
     mapping.mst = bestClearMst.col;

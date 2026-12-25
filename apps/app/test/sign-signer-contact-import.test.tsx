@@ -267,6 +267,18 @@ describe('signer-contact-import pure parser & Vietnam MST bulk validator', () =>
     const blankLeadingCol = '\tNguyen A\ta@example.com';
     expect(parseAndValidateSignerContacts(blankLeadingCol).rows[0]?.name).toBe('Nguyen A');
 
+    // Mixed mobile + 1900 hotline column stays mapped to phone (with and without an 03 MST column)
+    const hotlineNoMst = 'Cong Ty A\ta@example.com\t0901234567\nCong Ty B\tb@example.com\t1900545415';
+    const parsedHotlineNoMst = parseAndValidateSignerContacts(hotlineNoMst);
+    expect(parsedHotlineNoMst.columnMapping.phone).toBe(2);
+    expect(parsedHotlineNoMst.columnMapping.mst).toBeNull();
+
+    const hotlineWithMst =
+      'Cong Ty A\ta@example.com\t0901234567\t0312345673\nCong Ty B\tb@example.com\t1900545415\t0312345673';
+    const parsedHotlineWithMst = parseAndValidateSignerContacts(hotlineWithMst);
+    expect(parsedHotlineWithMst.columnMapping.phone).toBe(2);
+    expect(parsedHotlineWithMst.columnMapping.mst).toBe(3);
+
     // 9-digit Excel MST with valid mod-11 checksum restores leading zero; angle-bracket emails extract cleanly
     const excelMstAndAngleEmail =
       'Tên khách hàng,Mailing Address,Email,MST\nNguyen A,123 Le Loi,An <a@example.com>,123456787';
