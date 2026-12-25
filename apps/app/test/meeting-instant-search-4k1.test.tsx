@@ -226,7 +226,10 @@ vi.mock('../src/lib/api.ts', async () => {
   };
 });
 
-vi.mock('../src/i18n/provider.tsx', () => ({
+vi.mock('../src/i18n/provider.tsx', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  useLocaleSetting: () => ({ locale: 'vi' as const, setLocale: () => undefined }),
+  useOrgCurrency: () => 'VND',
   useFormat: () => ({
     date: (v: string) => `d:${v.slice(0, 10)}`,
     dateTime: (v: string) => `dt:${v.slice(0, 16)}`,
