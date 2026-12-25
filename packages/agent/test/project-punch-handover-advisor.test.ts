@@ -398,7 +398,7 @@ describe('project-punch-handover-advisor (@Vy Wave 42B S3)', () => {
 
   it('omits raw clientName and fail-closed redacts street addresses before prompt construction', () => {
     const base = makeInput();
-    const prompt = buildProjectPunchHandoverAdvisorUserPrompt({
+    const prompt = projectPunchHandoverAdvisorPrompt({
       ...base,
       punchItems: [
         {
