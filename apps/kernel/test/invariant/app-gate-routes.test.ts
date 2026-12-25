@@ -253,6 +253,11 @@ const CLASSES: Record<string, { app: string; gate: Gate; why: string }> = {
   '/api/feedback/view': { app: 'crm', gate: 'pending', why: '#12508 (Wave G4 Step 0: ludy_crm.public_page_org(feedback_link) + runtime.appEntitled + feedback_link_view gate org_app_on(crm) + entitlement -> opaque 404)' },
   '/api/feedback/submit': { app: 'crm', gate: 'pending', why: '#12508 (Wave G4 Step 0: ludy_crm.public_page_org(feedback_link) + runtime.appEntitled + feedback_link_submit gate org_app_on(crm) + entitlement -> opaque 404)' },
   '/api/customer-portal/feedback': { app: 'crm', gate: 'pending', why: '#12508 (Wave G4 Step 0: ludy_crm.public_page_org(customer_portal_link) + runtime.appEntitled + customer_portal_feedback_submit gate org_app_on(crm) + entitlement -> opaque 404)' },
+  // #12631 (Wave H5, Step 0): public Sales Order page and Customer Hub self-service return/exchange/warranty claim routes; Step 1 moves to 'sql'.
+  '/api/order/return-claim': { app: 'crm', gate: 'pending', why: '#12631 (Wave H5 Step 0: ludy_crm.public_page_org(order_link) + runtime.appEntitled + order_return_claim_submit gate org_app_on(crm) + entitlement -> opaque 404)' },
+  '/api/customer-portal/return-claim': { app: 'crm', gate: 'pending', why: '#12631 (Wave H5 Step 0: ludy_crm.public_page_org(customer_portal_link) + runtime.appEntitled + customer_portal_return_claim_submit gate org_app_on(crm) + entitlement -> opaque 404)' },
+  // #12630 (Wave H4, Step 0): public offline-to-online campaign QR redirect route; Step 1 moves to 'sql'.
+  '/q/:code': { app: 'social', gate: 'pending', why: '#12630 (Wave H4 Step 0: ludy_social.public_page_org(campaign_qr) + runtime.appEntitled + campaign_qr_resolve gate org_app_on(social) and crm entitlement for booking_page targets -> opaque 404)' },
 };
 
 // The paths of the two lists of route-coverage.test.ts: a key at the start of a line inside `const PUBLIC` or `const PENDING`. A line at the key indent that
