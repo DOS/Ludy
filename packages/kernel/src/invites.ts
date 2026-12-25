@@ -9,8 +9,61 @@ import type { Db, LocalizationPack, MemberRole } from '@ludy/db';
 import { zBuiltinRoleKey, zId, zInviteLegalEntityIds, zInviteRole, zInviteToken } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type SessionStatusSource } from '@ludy/kernel-runtime';
 import { createMailMessage, type DirectMail } from './mail.ts';
+import { acquireAdvisoryXactLock, advisoryLockKey } from './advisory-lock.ts';
 import { memberProfiles } from './profiles.ts';
 import { ROLE_LABELS, roleRefusal } from './roles.ts';
+
+export interface SeatCeilingSnapshot {
+  readonly quotas: {
+    readonly seats: {
+      readonly hard: number | null;
+    };
+  };
+}
+
+export type SeatCeilingSnapshotResult =
+  | { readonly kind: 'self_host' }
+  | { readonly kind: 'fresh'; readonly snapshot: SeatCeilingSnapshot }
+  | { readonly kind: 'stale'; readonly snapshot: SeatCeilingSnapshot }
+  | { readonly kind: 'unavailable' };
+
+export type SeatCeilingSnapshotReader = (orgId: string) => Promise<SeatCeilingSnapshotResult>;
+
+export interface InviteCreateOptions {
+  messageIdDomain?: string | undefined;
+  billingSnapshot?: SeatCeilingSnapshotReader | undefined;
+}
+
+export interface InviteAcceptOptions {
+  billingSnapshot?: SeatCeilingSnapshotReader | undefined;
+}
+
+// Resolves the org's commercial hard seat ceiling from the billing snapshot port. Skips enforcement on self-host,
+// unavailable snapshots, unbounded ceilings (null), or unexpected adapter errors (ADR-0053 fail-open policy).
+export async function resolveSeatHardLimit(
+  snapshotReader: SeatCeilingSnapshotReader | undefined,
+  orgId: string,
+): Promise<number | null> {
+  if (!snapshotReader) return null;
+  let result: SeatCeilingSnapshotResult;
+  try {
+    result = await snapshotReader(orgId);
+  } catch {
+    return null;
+  }
+  if (result.kind !== 'fresh' && result.kind !== 'stale') return null;
+  const hard = result.snapshot.quotas.seats.hard;
+  if (hard === null || !Number.isSafeInteger(hard) || hard < 0) return null;
+  return hard;
+}
+
+function seatCeilingRefusal(limit: number, current: number, action: 'create' | 'accept'): DomainError {
+  const message =
+    action === 'create'
+      ? `Tổ chức đã đạt giới hạn số thành viên của gói hiện tại (tối đa ${limit} chỗ, hiện có ${current}); hãy nâng cấp gói hoặc thu hồi lời mời chờ`
+      : `Tổ chức đã đạt giới hạn số thành viên của gói hiện tại (tối đa ${limit} chỗ, hiện có ${current}); hãy nhờ chủ sở hữu nâng cấp gói hoặc giảm bớt thành viên`;
+  return new DomainError('QUOTA_EXCEEDED', 403, message, { resource: 'seats', limit, current });
+}
 
 // How long an invite stays valid. The table allows at most 30 days.
 export const INVITE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -232,7 +285,7 @@ async function pendingRefusals(ctx: CommandContext, email: string, locked: Locke
 // stopped mail to the address; otherwise as sending, and the API, which holds the token, reads it back
 // (kernel.mail.direct.get), sends the mail and records the outcome. The answer stays the one #35 defined, the same
 // for every address. mail.messageIdDomain is the right-hand side of its Message-ID.
-export function inviteCreateCommand(limits: InviteLimits = DEFAULT_INVITE_LIMITS, mail: { messageIdDomain?: string | undefined } = {}) {
+export function inviteCreateCommand(limits: InviteLimits = DEFAULT_INVITE_LIMITS, options: InviteCreateOptions = {}) {
   if (!Number.isInteger(limits.perRecipientPerDay) || limits.perRecipientPerDay < 1 || limits.perRecipientPerDay > 1000) {
     throw new Error('perRecipientPerDay must be an integer from 1 to 1000');
   }
@@ -244,6 +297,9 @@ export function inviteCreateCommand(limits: InviteLimits = DEFAULT_INVITE_LIMITS
     access: ADMINS,
     handler: async (ctx, input) => {
       if (ctx.actor.type !== 'user') throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới mời được thành viên');
+      // Resolve the billing snapshot server-side before acquiring any DB row or advisory locks so billing latency
+      // never stalls database locks (docs/plan/ludy-cloud-billing-entitlements.md Section 4.3).
+      const seatHardLimit = await resolveSeatHardLimit(options.billingSnapshot, ctx.orgId);
       const actorId = ctx.actor.userId;
       const locked = await lockRoles(ctx, actorId);
       const role = locked.role;
@@ -310,6 +366,20 @@ export function inviteCreateCommand(limits: InviteLimits = DEFAULT_INVITE_LIMITS
       // The same refusals under the locks, which decide; the pending invite this one replaces is locked after the
       // membership rows.
       const previous = await pendingRefusals(ctx, email, locked, true);
+      if (seatHardLimit !== null) {
+        // Count active members and other unexpired pending invitations in one SQL statement so both read the same
+        // MVCC snapshot under READ COMMITTED (no transient double-count if another invite is accepted concurrently).
+        const { rows: seatRows } = await sql<{ total: number }>`
+          SELECT (
+            (SELECT pg_catalog.count(*)::int FROM ludy_kernel.tenant_member WHERE org_id = ${ctx.orgId}::uuid)
+            + (SELECT pg_catalog.count(*)::int FROM ludy_kernel.member_invite
+               WHERE org_id = ${ctx.orgId}::uuid AND status = 'pending' AND email <> ${email} AND expires_at > ${ctx.now})
+          ) AS total`.execute(ctx.trx);
+        const current = seatRows[0]?.total ?? 0;
+        if (current >= seatHardLimit) {
+          throw seatCeilingRefusal(seatHardLimit, current, 'create');
+        }
+      }
       const replaced =
         previous.length === 0
           ? []
@@ -361,7 +431,7 @@ export function inviteCreateCommand(limits: InviteLimits = DEFAULT_INVITE_LIMITS
         templateKey: 'kernel.member.invite',
         to: email,
         status: 'sending',
-        messageIdDomain: mail.messageIdDomain,
+        messageIdDomain: options.messageIdDomain,
       });
       ctx.audit({ invite_id: invite.id, role: input.role, role_key: roleKey, legal_entity_ids: legalEntityIds, replaced: replaced.map((r) => r.id), mail: message.status });
       await ctx.activity(
@@ -442,104 +512,126 @@ export interface AcceptedInvite {
 // command's audit row in the same transaction (a deferred trigger refuses an accepted invite without it). The org
 // comes from the invite alone: nothing in the request can point it at another org. R1: the user consents for
 // themself and gains only the role the inviter chose.
-export const acceptInvite = defineCommand({
-  name: 'kernel.member.invite.accept',
-  input: z.object({ token: zInviteToken }),
-  risk: 'R1',
-  sideEffect: 'internal',
-  access: ALL,
-  bootstrap: async (trx, actor, input, _idempotencyKey, env) =>
-    withInviteErrors(async () => {
-      const { rows } = await sql<{ org_id: string | null }>`
-        SELECT ludy_kernel.invite_accept(${actor.userId}::uuid, ${input.token}, ${upstreamAuth(env.sessionMode)}) AS org_id`.execute(trx);
-      const orgId = rows[0]?.org_id;
-      if (!orgId) throw new DomainError('INTERNAL', 500, 'Không chấp nhận được lời mời');
-      return orgId;
-    }),
-  handler: async (ctx, input): Promise<AcceptedInvite> => {
-    if (ctx.actor.type !== 'user') throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới chấp nhận được lời mời');
-    const userId = ctx.actor.userId;
-    const invite = await ctx.trx
-      .selectFrom('ludy_kernel.member_invite')
-      .select(['id', 'email', 'role', 'invited_by', 'accepted_at', 'legal_entity_ids', 'role_key'])
-      .where('org_id', '=', ctx.orgId)
-      .where('token_sha256', '=', inviteTokenHash(input.token))
-      .where('status', '=', 'accepted')
-      .where('accepted_by', '=', userId)
-      .executeTakeFirstOrThrow();
-    const membership = await ctx.trx
-      .selectFrom('ludy_kernel.tenant_member')
-      .select(['role', 'created_at'])
-      .where('org_id', '=', ctx.orgId)
-      .where('user_id', '=', userId)
-      .executeTakeFirstOrThrow();
-    const tenant = await ctx.trx
-      .selectFrom('ludy_kernel.tenant')
-      .select(['org_id', 'slug', 'name', 'country_code', 'localization_pack', 'base_currency'])
-      .where('org_id', '=', ctx.orgId)
-      .executeTakeFirstOrThrow();
-    // A department role (#2611) was granted by invite_accept under the rules of role.assign; the database does not know which
-    // modules this deployment runs, so that one check is here. Failing throws, which rolls the whole accept back: never the
-    // base role alone.
-    let roleApplied = false;
-    if (invite.role_key) {
-      const catalog = await ctx.trx.selectFrom('ludy_kernel.role').select('module').where('key', '=', invite.role_key).executeTakeFirst();
-      if (!catalog || (catalog.module !== 'kernel' && !ctx.installed(catalog.module))) {
-        throw new DomainError('INVITE_ROLE_STALE', 409, 'Lời mời này không còn dùng được vì vai trò kèm theo đã thay đổi; hãy nhờ chủ sở hữu mời lại');
-      }
-      const granted = await ctx.trx
-        .selectFrom('ludy_kernel.role_assignment')
-        .select('id')
+export function inviteAcceptCommand(options: InviteAcceptOptions = {}) {
+  return defineCommand({
+    name: 'kernel.member.invite.accept',
+    input: z.object({ token: zInviteToken }),
+    risk: 'R1',
+    sideEffect: 'internal',
+    access: ALL,
+    bootstrap: async (trx, actor, input, _idempotencyKey, env) =>
+      withInviteErrors(async () => {
+        const { rows } = await sql<{ org_id: string | null }>`
+          SELECT ludy_kernel.invite_accept(${actor.userId}::uuid, ${input.token}, ${upstreamAuth(env.sessionMode)}) AS org_id`.execute(trx);
+        const orgId = rows[0]?.org_id;
+        if (!orgId) throw new DomainError('INTERNAL', 500, 'Không chấp nhận được lời mời');
+        return orgId;
+      }),
+    handler: async (ctx, input): Promise<AcceptedInvite> => {
+      if (ctx.actor.type !== 'user') throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới chấp nhận được lời mời');
+      const userId = ctx.actor.userId;
+      const invite = await ctx.trx
+        .selectFrom('ludy_kernel.member_invite')
+        .select(['id', 'email', 'role', 'invited_by', 'accepted_at', 'legal_entity_ids', 'role_key'])
+        .where('org_id', '=', ctx.orgId)
+        .where('token_sha256', '=', inviteTokenHash(input.token))
+        .where('status', '=', 'accepted')
+        .where('accepted_by', '=', userId)
+        .executeTakeFirstOrThrow();
+      const membership = await ctx.trx
+        .selectFrom('ludy_kernel.tenant_member')
+        .select(['role', 'created_at'])
         .where('org_id', '=', ctx.orgId)
         .where('user_id', '=', userId)
-        .where('role_key', '=', invite.role_key)
-        .where('legal_entity_id', 'is', null)
-        .where('granted_by', '=', invite.invited_by)
-        .executeTakeFirst();
-      if (!granted) throw new DomainError('INVITE_ROLE_STALE', 409, 'Lời mời này không còn dùng được vì vai trò kèm theo đã thay đổi; hãy nhờ chủ sở hữu mời lại');
-      roleApplied = true;
-    }
-    // A user who already belonged to the org keeps their role; the membership row then predates this transaction.
-    const alreadyMember = invite.accepted_at !== null && membership.created_at.getTime() < invite.accepted_at.getTime();
-    // A membership change records target_user, role and previous_role like a role change (#88). The target is the
-    // actor: a user only ever joins through their own consent.
-    ctx.audit({
-      invite_id: invite.id,
-      invited_by: invite.invited_by,
-      invited_role: invite.role,
-      target_user: userId,
-      role: membership.role,
-      previous_role: alreadyMember ? membership.role : null,
-      already_member: alreadyMember,
-      // A scoped invite (#1281): the entities, and whether the definer granted them. An existing member's acceptance of
-      // a scoped invite is refused (#1459), so scope_applied is false only for an unscoped invite.
-      legal_entity_ids: invite.legal_entity_ids,
-      scope_applied: invite.legal_entity_ids !== null,
-      // A department role (#2611): which one, and whether it was granted (as the inviter, like the entity roles).
-      role_key: invite.role_key,
-      role_applied: roleApplied,
-    });
-    await ctx.activity(
-      'kernel.member',
-      userId,
-      'member.joined',
-      alreadyMember
-        ? `Chấp nhận lời mời (đã là thành viên, giữ vai trò ${ROLE_LABEL[membership.role]})`
-        : invite.role_key
-          ? `Chấp nhận lời mời và tham gia với vai trò ${ROLE_LABEL[membership.role]}, kèm vai trò ${ROLE_LABELS[invite.role_key as keyof typeof ROLE_LABELS] ?? invite.role_key}`
-          : `Chấp nhận lời mời và tham gia với vai trò ${ROLE_LABEL[membership.role]}`,
-    );
-    return {
-      orgId: tenant.org_id,
-      slug: tenant.slug,
-      name: tenant.name,
-      role: membership.role,
-      countryCode: tenant.country_code,
-      localizationPack: tenant.localization_pack,
-      baseCurrency: tenant.base_currency,
-    };
-  },
-});
+        .executeTakeFirstOrThrow();
+      // A user who already belonged to the org keeps their role; the membership row then predates this transaction.
+      const alreadyMember = invite.accepted_at !== null && membership.created_at.getTime() < invite.accepted_at.getTime();
+      if (!alreadyMember) {
+        // Resolve the billing snapshot server-side before taking the per-org seat-accept advisory lock.
+        const seatHardLimit = await resolveSeatHardLimit(options.billingSnapshot, ctx.orgId);
+        if (seatHardLimit !== null) {
+          // Serialize concurrent accepts per org so an org downgraded below its pending invites cannot exceed
+          // quotas.seats.hard. bootstrap (invite_accept) already inserted this user into tenant_member and marked
+          // the invite accepted, so throwing here rolls back both changes atomically.
+          await acquireAdvisoryXactLock(ctx.trx, advisoryLockKey('ludy.org_seat_accept', ctx.orgId));
+          const activeMembers = await ctx.trx
+            .selectFrom('ludy_kernel.tenant_member')
+            .select(sql<number>`pg_catalog.count(*)::int`.as('n'))
+            .where('org_id', '=', ctx.orgId)
+            .executeTakeFirstOrThrow();
+          if (activeMembers.n > seatHardLimit) {
+            throw seatCeilingRefusal(seatHardLimit, activeMembers.n - 1, 'accept');
+          }
+        }
+      }
+      const tenant = await ctx.trx
+        .selectFrom('ludy_kernel.tenant')
+        .select(['org_id', 'slug', 'name', 'country_code', 'localization_pack', 'base_currency'])
+        .where('org_id', '=', ctx.orgId)
+        .executeTakeFirstOrThrow();
+      // A department role (#2611) was granted by invite_accept under the rules of role.assign; the database does not know which
+      // modules this deployment runs, so that one check is here. Failing throws, which rolls the whole accept back: never the
+      // base role alone.
+      let roleApplied = false;
+      if (invite.role_key) {
+        const catalog = await ctx.trx.selectFrom('ludy_kernel.role').select('module').where('key', '=', invite.role_key).executeTakeFirst();
+        if (!catalog || (catalog.module !== 'kernel' && !ctx.installed(catalog.module))) {
+          throw new DomainError('INVITE_ROLE_STALE', 409, 'Lời mời này không còn dùng được vì vai trò kèm theo đã thay đổi; hãy nhờ chủ sở hữu mời lại');
+        }
+        const granted = await ctx.trx
+          .selectFrom('ludy_kernel.role_assignment')
+          .select('id')
+          .where('org_id', '=', ctx.orgId)
+          .where('user_id', '=', userId)
+          .where('role_key', '=', invite.role_key)
+          .where('legal_entity_id', 'is', null)
+          .where('granted_by', '=', invite.invited_by)
+          .executeTakeFirst();
+        if (!granted) throw new DomainError('INVITE_ROLE_STALE', 409, 'Lời mời này không còn dùng được vì vai trò kèm theo đã thay đổi; hãy nhờ chủ sở hữu mời lại');
+        roleApplied = true;
+      }
+      // A membership change records target_user, role and previous_role like a role change (#88). The target is the
+      // actor: a user only ever joins through their own consent.
+      ctx.audit({
+        invite_id: invite.id,
+        invited_by: invite.invited_by,
+        invited_role: invite.role,
+        target_user: userId,
+        role: membership.role,
+        previous_role: alreadyMember ? membership.role : null,
+        already_member: alreadyMember,
+        // A scoped invite (#1281): the entities, and whether the definer granted them. An existing member's acceptance of
+        // a scoped invite is refused (#1459), so scope_applied is false only for an unscoped invite.
+        legal_entity_ids: invite.legal_entity_ids,
+        scope_applied: invite.legal_entity_ids !== null,
+        // A department role (#2611): which one, and whether it was granted (as the inviter, like the entity roles).
+        role_key: invite.role_key,
+        role_applied: roleApplied,
+      });
+      await ctx.activity(
+        'kernel.member',
+        userId,
+        'member.joined',
+        alreadyMember
+          ? `Chấp nhận lời mời (đã là thành viên, giữ vai trò ${ROLE_LABEL[membership.role]})`
+          : invite.role_key
+            ? `Chấp nhận lời mời và tham gia với vai trò ${ROLE_LABEL[membership.role]}, kèm vai trò ${ROLE_LABELS[invite.role_key as keyof typeof ROLE_LABELS] ?? invite.role_key}`
+            : `Chấp nhận lời mời và tham gia với vai trò ${ROLE_LABEL[membership.role]}`,
+      );
+      return {
+        orgId: tenant.org_id,
+        slug: tenant.slug,
+        name: tenant.name,
+        role: membership.role,
+        countryCode: tenant.country_code,
+        localizationPack: tenant.localization_pack,
+        baseCurrency: tenant.base_currency,
+      };
+    },
+  });
+}
+
+export const acceptInvite = inviteAcceptCommand();
 
 export interface InvitePreview {
   orgName: string;
