@@ -175,6 +175,8 @@ const HEADER_ALIASES: Readonly<Record<SignerContactImportField, readonly string[
     'tel',
     'telephone',
     'sdt',
+    'so dt',
+    'dt',
     'so dien thoai',
     'dien thoai',
     'di dong',
@@ -495,48 +497,109 @@ function inferHeaderlessMapping(
     usedCols.add(bestEmailCol);
   }
 
-  // 2. MST column (10/13-digit Vietnam tax code, excluding obvious VN phone prefixes like 09/03/07/08/05 if phone-like)
-  let bestMstCol = -1;
-  let bestMstHits = 0;
+  // 2. Score remaining columns for clear phone vs Vietnam MST (handling HCMC 03xxxxxxxx MSTs cleanly).
+  const colStats: Array<{
+    col: number;
+    nonEmpty: number;
+    clearPhoneHits: number;
+    anyPhoneHits: number;
+    clearMstHits: number;
+    checksumMstHits: number;
+  }> = [];
+
   for (let c = 0; c < maxCols; c += 1) {
     if (usedCols.has(c)) continue;
-    let hits = 0;
+    let nonEmpty = 0;
+    let clearPhoneHits = 0;
+    let anyPhoneHits = 0;
+    let clearMstHits = 0;
+    let checksumMstHits = 0;
+
     for (const row of sample) {
       const raw = (row[c] ?? '').trim();
       if (!raw) continue;
-      if (raw.startsWith('+') || /^0[35789]\d{8}$/.test(raw.replace(/[\s.-]/g, ''))) {
+      nonEmpty += 1;
+
+      const phoneClean = sanitizeContactPhone(raw);
+      const validPhone = Boolean(phoneClean && isValidContactPhone(phoneClean));
+      if (validPhone) anyPhoneHits += 1;
+
+      const compactDigits = raw.replace(/[\s.-]/g, '');
+      const hasPhoneFormatting = raw.startsWith('+') || raw.includes('(') || raw.includes(')');
+      const mstCheck = validateVietnamMst(raw);
+
+      if (hasPhoneFormatting) {
+        if (validPhone) clearPhoneHits += 1;
         continue;
       }
-      if (validateVietnamMst(raw).valid) hits += 1;
+
+      if (mstCheck.valid && mstCheck.kind === 'branch') {
+        clearMstHits += 1;
+        continue;
+      }
+
+      if (mstCheck.valid && mstCheck.kind === 'enterprise') {
+        const isMobilePrefix = /^0[35789]\d{8}$/.test(compactDigits);
+        if (!isMobilePrefix) {
+          clearMstHits += 1;
+        } else if (mstCheck.checksumValid === true) {
+          checksumMstHits += 1;
+        } else if (validPhone) {
+          clearPhoneHits += 1;
+        }
+        continue;
+      }
+
+      if (validPhone) {
+        clearPhoneHits += 1;
+      }
     }
-    if (hits > bestMstHits) {
-      bestMstHits = hits;
-      bestMstCol = c;
-    }
-  }
-  if (bestMstCol >= 0) {
-    mapping.mst = bestMstCol;
-    usedCols.add(bestMstCol);
+
+    colStats.push({
+      col: c,
+      nonEmpty,
+      clearPhoneHits,
+      anyPhoneHits,
+      clearMstHits,
+      checksumMstHits,
+    });
   }
 
-  // 3. Phone column
-  let bestPhoneCol = -1;
-  let bestPhoneHits = 0;
-  for (let c = 0; c < maxCols; c += 1) {
-    if (usedCols.has(c)) continue;
-    let hits = 0;
-    for (const row of sample) {
-      const cell = sanitizeContactPhone(row[c]);
-      if (cell && isValidContactPhone(cell)) hits += 1;
-    }
-    if (hits > bestPhoneHits) {
-      bestPhoneHits = hits;
-      bestPhoneCol = c;
-    }
+  // Assign clear phone column first (if one exists) so an adjacent HCMC 03xxxxxxxx column maps to MST.
+  const bestClearPhone = [...colStats]
+    .filter((s) => s.clearPhoneHits > 0)
+    .sort((a, b) => b.clearPhoneHits - a.clearPhoneHits || b.anyPhoneHits - a.anyPhoneHits)[0];
+  if (bestClearPhone) {
+    mapping.phone = bestClearPhone.col;
+    usedCols.add(bestClearPhone.col);
   }
-  if (bestPhoneCol >= 0) {
-    mapping.phone = bestPhoneCol;
-    usedCols.add(bestPhoneCol);
+
+  // Assign MST column: prefer clear MSTs, or columns where every non-empty cell is a checksum-valid 03... MST.
+  const bestMst = [...colStats]
+    .filter(
+      (s) =>
+        !usedCols.has(s.col) &&
+        (s.clearMstHits > 0 || (s.checksumMstHits > 0 && s.checksumMstHits === s.nonEmpty)),
+    )
+    .sort(
+      (a, b) =>
+        b.clearMstHits - a.clearMstHits ||
+        b.checksumMstHits - a.checksumMstHits,
+    )[0];
+  if (bestMst) {
+    mapping.mst = bestMst.col;
+    usedCols.add(bestMst.col);
+  }
+
+  // Fallback phone column if no clear phone column was found earlier
+  if (mapping.phone === null) {
+    const bestFallbackPhone = [...colStats]
+      .filter((s) => !usedCols.has(s.col) && s.anyPhoneHits > 0)
+      .sort((a, b) => b.anyPhoneHits - a.anyPhoneHits)[0];
+    if (bestFallbackPhone) {
+      mapping.phone = bestFallbackPhone.col;
+      usedCols.add(bestFallbackPhone.col);
+    }
   }
 
   // 4. Remaining columns in positional order: name, role, company, then fallback mst/phone if still unmapped

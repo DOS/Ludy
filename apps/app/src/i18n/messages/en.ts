@@ -64322,6 +64322,8 @@ export const en = {
         importValidButton: 'Import {count} valid contacts',
         importingButton: 'Importing contacts...',
         importSuccessNotice: 'Imported {added} contacts into this organization signer directory.',
+        importPartialCapacityNotice: 'Imported {added} contacts; {skipped} skipped because the 500-contact limit was reached.',
+        contactBookFullError: 'Contact book reached the {max}-contact limit. Remove old entries before importing more.',
         importFailedError: 'Could not save imported contacts. Please try again.',
         abortedSessionNotice: 'Import stopped because the active organization or session changed.',
         fields: {
@@ -64350,6 +64352,8 @@ export const en = {
           mstChecksumWarning: 'Check digit mismatch for MST {mst}; verify before sending.',
           duplicateExisting: 'Email already exists in this organization contact book.',
           duplicateInBatch: 'Duplicate email in this list (matches row #{row}).',
+          duplicatePhoneExisting: 'Contact already exists in this organization contact book.',
+          duplicatePhoneInBatch: 'Duplicate contact in this list (matches row #{row}).',
         },
       },
       directoryMemberRoles: {

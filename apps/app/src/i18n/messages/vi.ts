@@ -64355,6 +64355,8 @@ export const vi = {
         importValidButton: 'Nhập {count} liên hệ hợp lệ',
         importingButton: 'Đang nhập danh bạ...',
         importSuccessNotice: 'Đã nhập {added} liên hệ vào danh bạ người ký của tổ chức này.',
+        importPartialCapacityNotice: 'Đã nhập {added} liên hệ; bỏ qua {skipped} dòng do danh bạ đã đầy giới hạn 500 liên hệ.',
+        contactBookFullError: 'Danh bạ đã đạt giới hạn {max} liên hệ. Vui lòng dọn bớt trước khi nhập thêm.',
         importFailedError: 'Không thể lưu danh bạ đã nhập. Vui lòng thử lại.',
         abortedSessionNotice: 'Đã dừng nhập vì tổ chức đang làm việc hoặc phiên đăng nhập đã thay đổi.',
         fields: {
@@ -64383,6 +64385,8 @@ export const vi = {
           mstChecksumWarning: 'Chữ số kiểm tra của MST {mst} không khớp; nên đối chiếu lại.',
           duplicateExisting: 'Email này đã có trong danh bạ của tổ chức.',
           duplicateInBatch: 'Email bị trùng trong danh sách nhập (trùng dòng #{row}).',
+          duplicatePhoneExisting: 'Liên hệ này đã có trong danh bạ của tổ chức.',
+          duplicatePhoneInBatch: 'Liên hệ bị trùng trong danh sách nhập (trùng dòng #{row}).',
         },
       },
       directoryMemberRoles: {

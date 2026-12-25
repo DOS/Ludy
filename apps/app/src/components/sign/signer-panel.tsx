@@ -315,6 +315,7 @@ export function SignerPanel({
   const [directorySearch, setDirectorySearch] = useState('');
   const [importModalOpen, setImportModalOpen] = useState(false);
   const importTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const prefilledFromImportedRef = useRef(false);
   const [importedContacts, setImportedContacts] = useState<readonly ImportedSignerContact[]>(() =>
     loadSavedSignerContacts(orgSlug, currentUserId),
   );
@@ -374,8 +375,15 @@ export function SignerPanel({
     setName(option.name);
     setEmail(option.email ?? '');
     setPhone(option.phone ?? '');
-    setRoleLabel(option.roleLabel ?? '');
-    setMst(option.mst ?? '');
+    if (option.imported) {
+      setRoleLabel(option.roleLabel ?? '');
+      setMst(option.mst ?? '');
+      prefilledFromImportedRef.current = true;
+    } else if (prefilledFromImportedRef.current) {
+      setRoleLabel('');
+      setMst('');
+      prefilledFromImportedRef.current = false;
+    }
     setFormError(null);
     setDirectoryOpen(false);
     setDirectorySearch('');

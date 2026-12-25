@@ -183,6 +183,24 @@ describe('signer-contact-import pure parser & Vietnam MST bulk validator', () =>
     expect(parsedPhoneOnly.validCount).toBe(2);
     expect(parsedPhoneOnly.rows[0]?.name).toBe('Nguyễn Văn A');
     expect(parsedPhoneOnly.rows[0]?.phone).toBe('+84901234567');
+
+    // Headerless HCMC 03xxxxxxxx checksum-valid MST (both with and without a phone column)
+    const hcmcNoPhone = 'Cong Ty HCMC\thcmc@example.com\t0312345673';
+    const parsedHcmcNoPhone = parseAndValidateSignerContacts(hcmcNoPhone);
+    expect(parsedHcmcNoPhone.validCount).toBe(1);
+    expect(parsedHcmcNoPhone.rows[0]?.mst).toBe('0312345673');
+    expect(parsedHcmcNoPhone.rows[0]?.phone).toBe('');
+
+    const hcmcWithPhone = 'Cong Ty HCMC\thcmc@example.com\t0901234567\t0312345673';
+    const parsedHcmcWithPhone = parseAndValidateSignerContacts(hcmcWithPhone);
+    expect(parsedHcmcWithPhone.validCount).toBe(1);
+    expect(parsedHcmcWithPhone.rows[0]?.phone).toBe('0901234567');
+    expect(parsedHcmcWithPhone.rows[0]?.mst).toBe('0312345673');
+
+    // "Số ĐT" Vietnamese header alias maps to phone
+    const soDtCsv = 'Họ tên,Email,Số ĐT\nNguyen A,a@example.com,0901234567';
+    const parsedSoDt = parseAndValidateSignerContacts(soDtCsv);
+    expect(parsedSoDt.rows[0]?.phone).toBe('0901234567');
   });
 
   it('flags invalid MSTs (12-digit CCCD, 000 branch suffix, invalid chars/length) and warns on checksum mismatch', () => {

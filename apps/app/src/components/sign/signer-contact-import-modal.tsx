@@ -184,11 +184,17 @@ export function SignerContactImportModal({
       case 'mst_checksum_warning':
         return t('issues.mstChecksumWarning', { mst: issue.detail ?? '' });
       case 'duplicate_email_existing':
-        return t('issues.duplicateExisting');
+        return issue.field === 'phone'
+          ? t('issues.duplicatePhoneExisting')
+          : t('issues.duplicateExisting');
       case 'duplicate_email_in_batch':
-        return t('issues.duplicateInBatch', {
-          row: String(issue.duplicateOfRowIndex ?? 1),
-        });
+        return issue.field === 'phone'
+          ? t('issues.duplicatePhoneInBatch', {
+              row: String(issue.duplicateOfRowIndex ?? 1),
+            })
+          : t('issues.duplicateInBatch', {
+              row: String(issue.duplicateOfRowIndex ?? 1),
+            });
       case 'invalid_mst':
         if (issue.mstErrorCode === 'invalid_characters') return t('issues.mstInvalidCharacters');
         if (issue.mstErrorCode === 'invalid_branch_suffix') return t('issues.mstInvalidBranchSuffix');
@@ -216,7 +222,8 @@ export function SignerContactImportModal({
     const slugAtStart = orgSlugRef.current;
 
     try {
-      const content = await file.text();
+      const buffer = await file.arrayBuffer();
+      const content = new TextDecoder('utf-8', { fatal: true }).decode(buffer);
       if (!mountedRef.current || !openRef.current) return;
       if (importSeqRef.current !== seqAtStart || orgSlugRef.current !== slugAtStart) return;
       setFileName(file.name);
@@ -331,7 +338,11 @@ export function SignerContactImportModal({
     }
 
     if (outcome.addedCount === 0 && skippedCapacityCount > 0) {
-      setImportError(t('importFailedError'));
+      setImportError(
+        t('contactBookFullError', {
+          max: String(SIGNER_CONTACT_IMPORT_MAX_ROWS),
+        }),
+      );
       return;
     }
 
@@ -340,13 +351,20 @@ export function SignerContactImportModal({
     }
 
     setImportNotice(
-      t('importSuccessNotice', {
-        added: String(outcome.addedCount),
-      }),
+      skippedCapacityCount > 0
+        ? t('importPartialCapacityNotice', {
+            added: String(outcome.addedCount),
+            skipped: String(skippedCapacityCount),
+          })
+        : t('importSuccessNotice', {
+            added: String(outcome.addedCount),
+          }),
     );
-    setRawText('');
-    setFileName(null);
-    setFilter('all');
+    if (skippedCapacityCount === 0) {
+      setRawText('');
+      setFileName(null);
+      setFilter('all');
+    }
   };
 
   const delimiterLabel =
