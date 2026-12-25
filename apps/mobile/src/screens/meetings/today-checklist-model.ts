@@ -129,6 +129,8 @@ export interface TodayChecklistCopy {
   readonly moreTodayMeetingsHint: (extraCount: number) => string;
   readonly emptyActionsAll: string;
   readonly emptyActionsMine: string;
+  readonly emptyActionsMineMore: string;
+  readonly loadingActionsMine: string;
   readonly emptyActionsOverdue: string;
   readonly untitledMeeting: string;
   readonly duePrefix: (dateLabel: string) => string;
@@ -204,6 +206,8 @@ const TODAY_CHECKLIST_COPY: Readonly<Record<Locale, TodayChecklistCopy>> = {
     moreTodayMeetingsHint: (extraCount) => `Còn ${extraCount} cuộc họp khác hôm nay.`,
     emptyActionsAll: 'Chưa có việc sau họp nào đang mở.',
     emptyActionsMine: 'Bạn không có việc sau họp nào đang mở.',
+    emptyActionsMineMore: 'Danh sách việc có nhiều mục hơn bản xem nhanh. Chọn "Xem tất cả việc" để lọc theo Của tôi.',
+    loadingActionsMine: 'Đang tải danh sách việc của bạn...',
     emptyActionsOverdue: 'Không có việc sau họp nào quá hạn.',
     untitledMeeting: 'Cuộc họp chưa đặt tên',
     duePrefix: (dateLabel) => `Hạn: ${dateLabel}`,
@@ -279,6 +283,8 @@ const TODAY_CHECKLIST_COPY: Readonly<Record<Locale, TodayChecklistCopy>> = {
       `${extraCount} more meeting${extraCount === 1 ? '' : 's'} scheduled today.`,
     emptyActionsAll: 'No open post-meeting action items.',
     emptyActionsMine: 'No open post-meeting action items assigned to you.',
+    emptyActionsMineMore: 'More action items exist beyond this preview. Tap "View all actions" to filter Mine.',
+    loadingActionsMine: 'Loading your action items...',
     emptyActionsOverdue: 'No overdue post-meeting action items.',
     untitledMeeting: 'Untitled meeting',
     duePrefix: (dateLabel) => `Due: ${dateLabel}`,
@@ -695,8 +701,8 @@ export function reconcileOptimisticCompletedAfterFetch(input: {
       continue;
     }
 
-    // Reopened (`todo`) or stale retained entry that is now back in server rows: clean up.
-    if (fetchedIds.has(id)) {
+    // Reopened (`todo`) returned by server, or orphan retained entry with no optimistic status: clean up.
+    if (fetchedIds.has(id) || status === undefined) {
       if (Object.hasOwn(input.retainedMap, id)) {
         nextRetained ??= { ...input.retainedMap };
         delete nextRetained[id];

@@ -86,6 +86,15 @@ export interface TodayChecklistCache {
       overdueCount: number;
     } & TodayChecklistWriteOptions,
   ): Promise<CachedTodayChecklistSnapshot | null>;
+  removeOpenAction(
+    params: {
+      serverUrl: string;
+      orgSlug: string;
+      userId: string | null;
+      itemId: string;
+      savedAt: number;
+    } & TodayChecklistWriteOptions,
+  ): Promise<CachedTodayChecklistSnapshot | null>;
   clearScope(params: { serverUrl: string; orgSlug: string; userId?: string | null }): Promise<void>;
   clear(): Promise<void>;
 }
@@ -887,6 +896,53 @@ export function createTodayChecklistCache(store: KeyValue): TodayChecklistCache 
             openActions: [...params.rows],
             totalOpen: params.totalOpen,
             overdueCount: params.overdueCount,
+          },
+          params,
+        );
+      });
+    },
+
+    removeOpenAction(params) {
+      if (
+        !isNonEmptyString(params.serverUrl) ||
+        !isNonEmptyString(params.orgSlug) ||
+        !isNonEmptyString(params.userId) ||
+        !isNonEmptyString(params.itemId)
+      ) {
+        return Promise.resolve(null);
+      }
+      if (isWriteFencedOut(params)) return Promise.resolve(null);
+      const userId = params.userId;
+      const targetId = params.itemId.trim().toLowerCase();
+      return serialize(async () => {
+        if (isWriteFencedOut(params)) return null;
+        const existing = await loadUnlocked(
+          params.serverUrl,
+          params.orgSlug,
+          userId,
+          params.savedAt,
+        );
+        if (!existing || existing.openActionsSavedAt === null) return existing;
+        const removed = existing.openActions.find((r) => r.id.toLowerCase() === targetId);
+        if (!removed) return existing;
+        const nextRows = existing.openActions.filter((r) => r.id.toLowerCase() !== targetId);
+        const nextTotalOpen = Math.max(nextRows.length, existing.totalOpen - 1);
+        const nextOverdueCount = Math.max(
+          nextRows.filter((r) => r.overdue).length,
+          removed.overdue ? existing.overdueCount - 1 : existing.overdueCount,
+        );
+        return saveUnlocked(
+          {
+            serverUrl: params.serverUrl,
+            orgSlug: params.orgSlug,
+            userId,
+            savedAt: Math.max(existing.savedAt, params.savedAt),
+            todaySavedAt: existing.todaySavedAt,
+            openActionsSavedAt: existing.openActionsSavedAt,
+            today: existing.today,
+            openActions: nextRows,
+            totalOpen: nextTotalOpen,
+            overdueCount: nextOverdueCount,
           },
           params,
         );

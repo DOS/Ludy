@@ -563,6 +563,16 @@ describe('Quick filters, live badge counters, and optimistic Complete/Reopen tra
     expect(step2.optimisticMap[ITEM_1]).toBeUndefined();
     expect(step2.retainedMap[ITEM_1]).toBeUndefined();
     expect(step2.confirmedDroppedIds.has(ITEM_1)).toBe(false);
+
+    // 6. Orphan retained row (e.g. optimisticMap cleared mid-flight by refresh) is cleaned up on fetch!
+    const orphanCleaned = reconcileOptimisticCompletedAfterFetch({
+      optimisticMap: {},
+      retainedMap: { [ITEM_1]: completedRow },
+      confirmedDroppedIds: new Set(),
+      fetchedRows: [remainingRow],
+    });
+    expect(orphanCleaned.changed).toBe(true);
+    expect(orphanCleaned.retainedMap[ITEM_1]).toBeUndefined();
   });
 
   it('extracts optional taskId and formats due labels safely', () => {
@@ -868,6 +878,30 @@ describe('createTodayChecklistCache & bindTodayChecklistCacheSessionWipe', () =>
     expect(onDay8?.today?.items).toHaveLength(1);
     expect(onDay8?.openActions).toHaveLength(0);
     expect(onDay8?.totalOpen).toBe(0);
+
+    // removeOpenAction removes completed/dismissed item from cache & decrements totals without renewing todaySavedAt.
+    await cache.upsertOpenActions({
+      serverUrl: SERVER_A,
+      orgSlug: 'acme',
+      userId: USER_A,
+      savedAt: day6,
+      rows: [
+        makeActionRow({ id: ITEM_1, overdue: true }),
+        makeActionRow({ id: ITEM_2, overdue: false }),
+      ],
+      totalOpen: 2,
+      overdueCount: 1,
+    });
+    const afterRemove = await cache.removeOpenAction({
+      serverUrl: SERVER_A,
+      orgSlug: 'acme',
+      userId: USER_A,
+      itemId: ITEM_1,
+      savedAt: day6 + 1000,
+    });
+    expect(afterRemove?.openActions.map((r) => r.id)).toEqual([ITEM_2]);
+    expect(afterRemove?.totalOpen).toBe(1);
+    expect(afterRemove?.overdueCount).toBe(0);
   });
 
   it('bounds max 20 today events and max 50 open action items', async () => {

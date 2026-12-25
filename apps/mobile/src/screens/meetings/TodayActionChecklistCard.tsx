@@ -28,10 +28,12 @@ import type {
 import {
   applyOptimisticTaskStatus,
   buildTodayChecklistMeetings,
+  computeLiveOpenActionsOverdueCount,
   countTodayChecklistBadges,
   filterTodayChecklistRows,
   formatChecklistDueLabel,
   getTodayChecklistCopy,
+  isActionRowOptimisticallyDone,
   TODAY_CHECKLIST_ITEMS_MAX,
   TODAY_CHECKLIST_MEETINGS_MAX,
   type AcceptedTaskRecord,
@@ -43,6 +45,14 @@ import {
 export interface TodayActionChecklistCardProps {
   today: MeetingsTodayFacts | null;
   openActions: readonly OpenActionItemRow[];
+  fetchedOpenActions?: readonly OpenActionItemRow[];
+  mineOpenActions?: readonly OpenActionItemRow[] | null;
+  mineLoading?: boolean;
+  totalOpenCount?: number | null;
+  serverOverdueCount?: number | null;
+  hasMoreOpenActions?: boolean;
+  quickFilter?: TodayChecklistQuickFilter;
+  onQuickFilterChange?: (next: TodayChecklistQuickFilter) => void;
   role: OrgRole;
   userId: string | null;
   locale: Locale;
@@ -72,6 +82,14 @@ export function TodayActionChecklistCard(props: TodayActionChecklistCardProps) {
   const {
     today,
     openActions,
+    fetchedOpenActions,
+    mineOpenActions = null,
+    mineLoading = false,
+    totalOpenCount = null,
+    serverOverdueCount = null,
+    hasMoreOpenActions = false,
+    quickFilter: controlledQuickFilter,
+    onQuickFilterChange,
     role,
     userId,
     locale,
@@ -99,7 +117,12 @@ export function TodayActionChecklistCard(props: TodayActionChecklistCardProps) {
 
   const palette = usePalette();
   const copy = useMemo(() => getTodayChecklistCopy(locale), [locale]);
-  const [quickFilter, setQuickFilter] = useState<TodayChecklistQuickFilter>('all');
+  const [internalQuickFilter, setInternalQuickFilter] = useState<TodayChecklistQuickFilter>('all');
+  const quickFilter = controlledQuickFilter ?? internalQuickFilter;
+  const setQuickFilter = (next: TodayChecklistQuickFilter) => {
+    setInternalQuickFilter(next);
+    onQuickFilterChange?.(next);
+  };
   const [expandedTodayMeetings, setExpandedTodayMeetings] = useState(false);
 
   const todayBundle = useMemo(
@@ -135,25 +158,77 @@ export function TodayActionChecklistCard(props: TodayActionChecklistCardProps) {
     [openActions, optimisticStatuses, acceptedMap],
   );
 
-  const filterCounts = useMemo(
-    () => countTodayChecklistBadges(normalizedActions, userId),
-    [normalizedActions, userId],
+  const normalizedMineActions = useMemo(
+    () =>
+      mineOpenActions
+        ? applyOptimisticTaskStatus(mineOpenActions, {
+            optimisticMap: optimisticStatuses,
+            acceptedMap: acceptedMap ?? null,
+          })
+        : null,
+    [mineOpenActions, optimisticStatuses, acceptedMap],
   );
 
-  const visibleActions = useMemo(
-    () =>
-      filterTodayChecklistRows(
-        normalizedActions,
-        quickFilter,
+  const filterCounts = useMemo(() => {
+    const localCounts = countTodayChecklistBadges(normalizedActions, userId);
+    const baseFetched = fetchedOpenActions ?? openActions;
+    const completedFetchedAll = baseFetched.filter((row) =>
+      isActionRowOptimisticallyDone(row, optimisticStatuses),
+    ).length;
+    const accurateAll =
+      typeof totalOpenCount === 'number' && Number.isFinite(totalOpenCount)
+        ? Math.max(0, Math.floor(totalOpenCount) - completedFetchedAll)
+        : localCounts.all;
+    const accurateOverdue =
+      typeof serverOverdueCount === 'number' && Number.isFinite(serverOverdueCount)
+        ? computeLiveOpenActionsOverdueCount({
+            serverOverdueCount,
+            fetchedRows: baseFetched,
+            optimisticMap: optimisticStatuses,
+          })
+        : localCounts.overdue;
+    const mineCount = normalizedMineActions
+      ? countTodayChecklistBadges(normalizedMineActions, userId).all
+      : hasMoreOpenActions
+        ? null
+        : localCounts.mine;
+    return {
+      all: accurateAll,
+      overdue: accurateOverdue,
+      mine: mineCount,
+    };
+  }, [
+    normalizedActions,
+    normalizedMineActions,
+    userId,
+    fetchedOpenActions,
+    openActions,
+    optimisticStatuses,
+    totalOpenCount,
+    serverOverdueCount,
+    hasMoreOpenActions,
+  ]);
+
+  const visibleActions = useMemo(() => {
+    if (quickFilter === 'mine' && normalizedMineActions) {
+      return filterTodayChecklistRows(
+        normalizedMineActions,
+        'all',
         userId,
         TODAY_CHECKLIST_ITEMS_MAX,
-      ),
-    [normalizedActions, quickFilter, userId],
-  );
+      );
+    }
+    return filterTodayChecklistRows(
+      normalizedActions,
+      quickFilter,
+      userId,
+      TODAY_CHECKLIST_ITEMS_MAX,
+    );
+  }, [normalizedActions, normalizedMineActions, quickFilter, userId]);
 
   if (isBlocked) return null;
   const hasTodayMeetings = todayBundle.rows.length > 0;
-  const hasAnyActions = normalizedActions.length > 0;
+  const hasAnyActions = normalizedActions.length > 0 || (normalizedMineActions?.length ?? 0) > 0;
   if (!hasTodayMeetings && !hasAnyActions) return null;
 
   const mutationsDisabled = isOffline || role === 'viewer';
@@ -165,7 +240,11 @@ export function TodayActionChecklistCard(props: TodayActionChecklistCardProps) {
 
   const emptyFilterMessage =
     quickFilter === 'mine'
-      ? copy.emptyActionsMine
+      ? mineLoading
+        ? copy.loadingActionsMine
+        : hasMoreOpenActions && !normalizedMineActions
+          ? copy.emptyActionsMineMore
+          : copy.emptyActionsMine
       : quickFilter === 'overdue'
         ? copy.emptyActionsOverdue
         : copy.emptyActionsAll;
@@ -344,7 +423,7 @@ export function TodayActionChecklistCard(props: TodayActionChecklistCardProps) {
           <View style={styles.actionsRow}>
             <ChoiceChip
               label={
-                filterCounts.mine > 0
+                filterCounts.mine !== null && filterCounts.mine > 0
                   ? `${copy.filterMine} (${filterCounts.mine})`
                   : copy.filterMine
               }

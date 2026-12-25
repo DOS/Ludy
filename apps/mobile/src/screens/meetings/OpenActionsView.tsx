@@ -850,6 +850,9 @@ export function OpenActionsView(props: OpenActionsViewProps) {
   const actingSeqRef = useRef(0);
   const confirmedDroppedRef = useRef<ReadonlySet<string>>(new Set());
   const lastToggleAtMsRef = useRef(0);
+  const activeFilterKey = `${ownerScope}:${overdueOnly ? '1' : '0'}:${debouncedQuery}:${selectedPartyId ?? ''}:${selectedDealId ?? ''}:${selectedProjectId ?? ''}`;
+  const activeFilterKeyRef = useRef(activeFilterKey);
+  activeFilterKeyRef.current = activeFilterKey;
   const focusSeqRef = useRef(0);
   const focusBusyRef = useRef(false);
   const shareSeqRef = useRef(0);
@@ -1474,6 +1477,7 @@ export function OpenActionsView(props: OpenActionsViewProps) {
     const activeScope = currentScope;
     if (!isSameTenantEpoch(activeScope, startEpoch)) return;
     const seq = ++actingSeqRef.current;
+    const filterKeyAtStart = activeFilterKeyRef.current;
     actingItemRef.current = row.id;
     setActingItem({ id: row.id, mode: 'toggle-status' });
     setBannerNotice(null);
@@ -1546,16 +1550,39 @@ export function OpenActionsView(props: OpenActionsViewProps) {
 
       if (isSameTenantEpoch(activeScope, startEpoch)) {
         resetFocusState();
+        setOptimisticStatuses((prev) => nextOptimisticTaskStatusMap(prev, row.id, nextStatus));
         setAcceptedTaskIds((prev) => ({ ...prev, [row.id]: outcome.taskId }));
         lastToggleAtMsRef.current = Date.now();
         const nextDropped = new Set(confirmedDroppedRef.current);
         nextDropped.delete(row.id);
         confirmedDroppedRef.current = nextDropped;
         if (nextStatus === 'done') {
-          setRetainedCompletedRows((prev) => ({
-            ...prev,
-            [row.id]: { ...rowWithTaskId, assigned: true, taskId: outcome.taskId },
-          }));
+          if (activeFilterKeyRef.current === filterKeyAtStart) {
+            setRetainedCompletedRows((prev) => ({
+              ...prev,
+              [row.id]: { ...rowWithTaskId, assigned: true, taskId: outcome.taskId },
+            }));
+          }
+          const checklistCache = getRegisteredTodayChecklistCache();
+          if (checklistCache && userId) {
+            const checklistEpoch = checklistCache.epoch();
+            void checklistCache
+              .removeOpenAction({
+                serverUrl,
+                orgSlug,
+                userId,
+                itemId: row.id,
+                savedAt: Date.now(),
+                expectedEpoch: checklistEpoch,
+                isSessionStillActive: () => isActiveBoundSession(),
+              })
+              .then((saved) => {
+                if (saved && isSameTenantEpoch(activeScope, startEpoch)) {
+                  setCachedChecklist(saved);
+                }
+              })
+              .catch(() => undefined);
+          }
         }
         setItemFeedback((prev) => ({
           ...prev,
@@ -1657,6 +1684,26 @@ export function OpenActionsView(props: OpenActionsViewProps) {
         resetFocusState();
         setDismissedIds((prev) => ({ ...prev, [row.id]: true }));
         setBannerNotice({ tone: 'info', text: t('meetings.openActions.dismissedSuccess') });
+        const checklistCache = getRegisteredTodayChecklistCache();
+        if (checklistCache && userId) {
+          const checklistEpoch = checklistCache.epoch();
+          void checklistCache
+            .removeOpenAction({
+              serverUrl,
+              orgSlug,
+              userId,
+              itemId: row.id,
+              savedAt: Date.now(),
+              expectedEpoch: checklistEpoch,
+              isSessionStillActive: () => isActiveBoundSession(),
+            })
+            .then((saved) => {
+              if (saved && isSameTenantEpoch(activeScope, startEpoch)) {
+                setCachedChecklist(saved);
+              }
+            })
+            .catch(() => undefined);
+        }
       }
 
       await invalidateRowQueries(row.meetingId);
@@ -1787,16 +1834,46 @@ export function OpenActionsView(props: OpenActionsViewProps) {
     if (!hasOfflineCachedChecklist || !cachedChecklist) return [];
     const queryLower = debouncedQuery.trim().toLowerCase();
     return cachedChecklist.openActions.filter((row) => {
+      if (dismissedIds[row.id]) return false;
       if (ownerScope === 'mine' && !isActionRowMine(row, userId)) return false;
       if (ownerScope === 'unassigned' && row.assigned) return false;
       if (overdueOnly && !row.overdue) return false;
+      if (
+        selectedPartyId &&
+        !row.links.some((link) => link.kind === 'party' && link.id === selectedPartyId)
+      ) {
+        return false;
+      }
+      if (
+        selectedDealId &&
+        !row.links.some((link) => link.kind === 'deal' && link.id === selectedDealId)
+      ) {
+        return false;
+      }
+      if (
+        selectedProjectId &&
+        !row.links.some((link) => link.kind === 'project' && link.id === selectedProjectId)
+      ) {
+        return false;
+      }
       if (queryLower.length > 0) {
         const haystack = `${row.title} ${row.who} ${row.meetingTitle}`.toLowerCase();
         if (!haystack.includes(queryLower)) return false;
       }
       return true;
     });
-  }, [hasOfflineCachedChecklist, cachedChecklist, ownerScope, overdueOnly, debouncedQuery, userId]);
+  }, [
+    hasOfflineCachedChecklist,
+    cachedChecklist,
+    dismissedIds,
+    ownerScope,
+    overdueOnly,
+    selectedPartyId,
+    selectedDealId,
+    selectedProjectId,
+    debouncedQuery,
+    userId,
+  ]);
 
   const visibleRows = useMemo(
     () =>
@@ -1898,7 +1975,8 @@ export function OpenActionsView(props: OpenActionsViewProps) {
       isForbidden ||
       !isActiveBoundSession() ||
       actionsQuery.isFetching ||
-      refreshingRef.current
+      refreshingRef.current ||
+      actingItemRef.current !== null
     ) {
       return;
     }
