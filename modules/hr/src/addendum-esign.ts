@@ -836,16 +836,16 @@ export const addendumEsignSync = defineCommand({
           const employee = await loadEmployee(ctx, locked.employee_id);
           if (linkedChange.status !== 'applied') {
             requireActive(employee);
+            await assertStage6bNotSelfApprover(
+              ctx.trx,
+              ctx.orgId,
+              callerUserId,
+              role,
+              locked.employee_id,
+              locked.created_by,
+              true,
+            );
           }
-          await assertStage6bNotSelfApprover(
-            ctx.trx,
-            ctx.orgId,
-            callerUserId,
-            role,
-            locked.employee_id,
-            locked.created_by,
-            true,
-          );
           if (linkedChange.status === 'scheduled' && isDueNow && linkedChange.new_manager_employee_id !== null) {
             await assertValidManagerAssignment(
               ctx.trx,

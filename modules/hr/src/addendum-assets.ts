@@ -265,15 +265,24 @@ async function preReadAndLockAddendum(ctx: CommandContext, addendumId: string) {
   if (!preRead) throw addendumNotFound();
   await lockEmployeeErasure(ctx.trx, ctx.orgId, preRead.employee_id);
   await loadEmployee(ctx, preRead.employee_id);
+  // Canonical lock order matching job-pay-changes.ts and addendum-esign.ts:
+  // lockEmployeeErasure -> employee_lifecycle_change FOR UPDATE -> contract_addendum FOR UPDATE.
+  const linkedChange = await ctx.trx
+    .selectFrom('ludy_hr.employee_lifecycle_change')
+    .select(['id', 'status'])
+    .where('org_id', '=', ctx.orgId)
+    .where('contract_addendum_id', '=', addendumId)
+    .forUpdate()
+    .executeTakeFirst();
   const existing = await ctx.trx
     .selectFrom('ludy_hr.contract_addendum')
-    .select(['id', 'employee_id', 'addendum_number', 'status', 'synced_employment_id'])
+    .select(['id', 'employee_id', 'addendum_number', 'status', 'esign_status', 'synced_employment_id'])
     .where('org_id', '=', ctx.orgId)
     .where('id', '=', addendumId)
     .forUpdate()
     .executeTakeFirst();
   if (!existing) throw addendumNotFound();
-  return existing;
+  return { ...existing, linkedChangeStatus: linkedChange?.status ?? null };
 }
 
 async function preReadAndLockAsset(ctx: CommandContext, assetId: string) {
@@ -564,11 +573,15 @@ export const addendumVoid = defineCommand({
     if (existing.status === 'voided') {
       throw new DomainError('HR_ADDENDUM_ALREADY_VOIDED', 409, 'Phụ lục này đã bị hủy trước đó');
     }
-    if (existing.synced_employment_id !== null) {
+    if (
+      existing.synced_employment_id !== null ||
+      (existing.esign_status === 'completed' &&
+        (existing.linkedChangeStatus === 'scheduled' || existing.linkedChangeStatus === 'applied'))
+    ) {
       throw new DomainError(
         'HR_ADDENDUM_SYNCED_IMMUTABLE',
         409,
-        'Phụ lục này đã đồng bộ vào hợp đồng lương, không thể hủy',
+        'Phụ lục này đã ký hoàn tất hoặc đã đồng bộ vào hợp đồng lương, không thể hủy',
       );
     }
 

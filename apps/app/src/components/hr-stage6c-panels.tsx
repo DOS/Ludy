@@ -616,7 +616,9 @@ export function HrAddendumPanel({
                           }
                         />
                       )}
-                      {item.status !== 'voided' && item.syncedEmploymentId === null && (
+                      {item.status !== 'voided' &&
+                        item.syncedEmploymentId === null &&
+                        !(item.esignStatus === 'completed' && item.newPayRate === null) && (
                         <Button
                           type="button"
                           size="sm"

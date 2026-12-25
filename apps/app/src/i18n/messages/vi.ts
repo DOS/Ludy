@@ -52270,7 +52270,7 @@ export const vi = {
       HR_ADDENDUM_LINKED_CHANGE_NOT_APPROVED: 'Yêu cầu thay đổi công việc hoặc lương liên kết với phụ lục này chưa được phê duyệt',
       HR_ADDENDUM_LINKED_TERMS_LOCKED: 'Phụ lục gắn với yêu cầu thay đổi công việc hoặc lương không được sửa ngày hiệu lực, mức lương hoặc chức danh',
       HR_ADDENDUM_UNSUPPORTED_PAY_BASIS_OR_CURRENCY: 'Phụ lục hợp đồng tự động chỉ hỗ trợ điều chỉnh lương tháng bằng VND theo chuẩn Việt Nam',
-      HR_LIFECYCLE_CHANGE_ADDENDUM_SYNCED: 'Không thể hủy yêu cầu vì phụ lục liên kết đã đồng bộ điều khoản lương vào hợp đồng',
+      HR_LIFECYCLE_CHANGE_ADDENDUM_SYNCED: 'Không thể hủy yêu cầu vì phụ lục liên kết đã ký hoàn tất hoặc đã đồng bộ điều khoản lương',
       HR_LIFECYCLE_CHANGE_AMOUNT_PRECISION: 'Mức lương hoặc đơn giá vượt quá số chữ số thập phân cho phép của loại tiền này',
       HR_LIFECYCLE_CHANGE_BEFORE_HIRE: 'Ngày hiệu lực của thay đổi công việc hoặc lương không được sớm hơn ngày bắt đầu hợp đồng lao động đầu tiên',
       HR_LIFECYCLE_CHANGE_CLOSED: 'Yêu cầu này đã áp dụng, đã hủy hoặc đã từ chối nên không còn gì để rà soát',

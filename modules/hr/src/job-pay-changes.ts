@@ -1775,15 +1775,19 @@ export const jobPayChangeCancel = defineCommand({
     if (locked.contract_addendum_id !== null) {
       const linkedAddendum = await ctx.trx
         .selectFrom('ludy_hr.contract_addendum')
-        .select(['id', 'esign_status', 'synced_employment_id'])
+        .select(['id', 'status', 'esign_status', 'synced_employment_id'])
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', locked.contract_addendum_id)
         .forUpdate()
         .executeTakeFirst();
+      const lockedHasPay = rowHasPayChange(locked);
       if (
         linkedAddendum &&
         (linkedAddendum.synced_employment_id !== null ||
-          (locked.status === 'scheduled' && linkedAddendum.esign_status === 'completed'))
+          (!lockedHasPay &&
+            locked.status === 'scheduled' &&
+            linkedAddendum.status !== 'voided' &&
+            linkedAddendum.esign_status === 'completed'))
       ) {
         throw new DomainError(
           'HR_LIFECYCLE_CHANGE_ADDENDUM_SYNCED',

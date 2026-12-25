@@ -618,10 +618,21 @@ suite('HR #12749 Addendum Pay-Basis/Currency Guard & Future Non-Pay Sync Preserv
       await expect(
         o.exec(o.admin, 'hr.job_pay_change.cancel', {
           changeId: marTitleId,
-          reason: 'Attempt cancel after eSign completion',
+          decisionNote: 'Attempt cancel after eSign completion',
         }),
       ).rejects.toMatchObject({
         code: 'HR_LIFECYCLE_CHANGE_ADDENDUM_SYNCED',
+        status: 409,
+      });
+
+      // Voiding the signed non-pay addendum while linked change is scheduled is blocked with 409
+      await expect(
+        o.exec(o.admin, 'hr.addendum.void', {
+          addendumId: marAddendumId,
+          reason: 'Attempt void after eSign completion while scheduled',
+        }),
+      ).rejects.toMatchObject({
+        code: 'HR_ADDENDUM_SYNCED_IMMUTABLE',
         status: 409,
       });
 
@@ -701,6 +712,17 @@ suite('HR #12749 Addendum Pay-Basis/Currency Guard & Future Non-Pay Sync Preserv
       });
       expect(money(marSheet.lines[0]?.figures?.gross ?? '0').equals('20000000')).toBe(true);
 
+      // Voiding the signed non-pay addendum after linked change is applied is also blocked with 409
+      await expect(
+        o.exec(o.admin, 'hr.addendum.void', {
+          addendumId: marAddendumId,
+          reason: 'Attempt void after linked title change applied',
+        }),
+      ).rejects.toMatchObject({
+        code: 'HR_ADDENDUM_SYNCED_IMMUTABLE',
+        status: 409,
+      });
+
       // Post-apply batch sync stays idempotent
       const afterApplySync = await o.exec<HrAddendumEsignSyncResult>(o.admin, 'hr.addendum.esign.sync', {
         employeeId,
@@ -725,8 +747,10 @@ suite('HR #12749 Addendum Pay-Basis/Currency Guard & Future Non-Pay Sync Preserv
     });
     const employeeId = emp.employeeId as string;
 
-    // Case A: Due-now non-pay addendum signed & synced on effectiveOn
-    await withVietnamDate('2030-04-01', async () => {
+    // Case A: Due-now non-pay addendum scheduled beforehand, then signed & synced on effectiveOn
+    let dueChangeId = '';
+    let dueAddendumId = '';
+    await withVietnamDate('2030-03-15', async () => {
       const dueChange = await o.exec<HrJobPayChangeView>(o.owner, 'hr.job_pay_change.create', {
         employeeId,
         changeKind: 'title_change',
@@ -735,26 +759,29 @@ suite('HR #12749 Addendum Pay-Basis/Currency Guard & Future Non-Pay Sync Preserv
         createAddendumDraft: true,
         addendumNumber: 'PL-12749-DUE-TITLE',
       });
-      const addendumId = dueChange.contractAddendumId as string;
+      dueChangeId = dueChange.id;
+      dueAddendumId = dueChange.contractAddendumId as string;
       const approved = await o.exec<HrJobPayChangeView>(o.admin, 'hr.job_pay_change.approve', {
-        changeId: dueChange.id,
+        changeId: dueChangeId,
       });
       expect(approved.status).toBe('scheduled');
+    });
 
-      await o.exec(o.owner, 'hr.addendum.issue', { addendumId });
-      const env = await ingestAddendumPdfAndCreateEnvelope(o, o.owner, addendumId);
+    await withVietnamDate('2030-04-01', async () => {
+      await o.exec(o.owner, 'hr.addendum.issue', { addendumId: dueAddendumId });
+      const env = await ingestAddendumPdfAndCreateEnvelope(o, o.owner, dueAddendumId);
       await o.exec(o.owner, 'hr.addendum.esign.link', {
-        addendumId,
+        addendumId: dueAddendumId,
         signEnvelopeId: env.envelopeId,
       });
       await markEnvelopeCompleted(o.orgId, env.envelopeId, env.fileId);
 
       const sync = await o.exec<HrAddendumEsignSyncResult>(o.admin, 'hr.addendum.esign.sync', {
-        addendumId,
+        addendumId: dueAddendumId,
       });
       expect(sync.syncedCount).toBe(1);
       expect(sync.items[0]).toMatchObject({
-        addendumId,
+        addendumId: dueAddendumId,
         esignStatus: 'completed',
         outcome: 'synced',
         syncedEmploymentId: null,
@@ -768,18 +795,30 @@ suite('HR #12749 Addendum Pay-Basis/Currency Guard & Future Non-Pay Sync Preserv
 
       const { rows: lc } = await adminPool.query<{ status: string; applied_employment_id: string | null }>(
         `SELECT status, applied_employment_id FROM ludy_hr.employee_lifecycle_change WHERE org_id = $1 AND id = $2`,
-        [o.orgId, dueChange.id],
+        [o.orgId, dueChangeId],
       );
       expect(lc[0]).toEqual({ status: 'applied', applied_employment_id: null });
 
+      await expect(
+        o.exec(o.admin, 'hr.addendum.void', {
+          addendumId: dueAddendumId,
+          reason: 'Attempt void after due-now non-pay eSign sync',
+        }),
+      ).rejects.toMatchObject({
+        code: 'HR_ADDENDUM_SYNCED_IMMUTABLE',
+        status: 409,
+      });
+
       const repeat = await o.exec<HrAddendumEsignSyncResult>(o.admin, 'hr.addendum.esign.sync', {
-        addendumId,
+        addendumId: dueAddendumId,
       });
       expect(repeat).toMatchObject({ checkedCount: 0, syncedCount: 0, items: [] });
     });
 
-    // Case B: Applied-first via apply_due, then signed & synced later
-    await withVietnamDate('2030-05-01', async () => {
+    // Case B: Scheduled beforehand, applied-first via apply_due on effectiveOn, then signed & synced later
+    let laterChangeId = '';
+    let laterAddendumId = '';
+    await withVietnamDate('2030-04-15', async () => {
       const laterChange = await o.exec<HrJobPayChangeView>(o.owner, 'hr.job_pay_change.create', {
         employeeId,
         changeKind: 'title_change',
@@ -788,31 +827,35 @@ suite('HR #12749 Addendum Pay-Basis/Currency Guard & Future Non-Pay Sync Preserv
         createAddendumDraft: true,
         addendumNumber: 'PL-12749-LATER-SIGN',
       });
-      const addendumId = laterChange.contractAddendumId as string;
-      await o.exec<HrJobPayChangeView>(o.admin, 'hr.job_pay_change.approve', {
-        changeId: laterChange.id,
+      laterChangeId = laterChange.id;
+      laterAddendumId = laterChange.contractAddendumId as string;
+      const approved = await o.exec<HrJobPayChangeView>(o.admin, 'hr.job_pay_change.approve', {
+        changeId: laterChangeId,
       });
+      expect(approved.status).toBe('scheduled');
+    });
 
+    await withVietnamDate('2030-05-01', async () => {
       const applied = await o.exec<HrJobPayChangeApplyDueResult>(o.admin, 'hr.job_pay_change.apply_due', {
         asOfDate: '2030-05-01',
-        changeId: laterChange.id,
+        changeId: laterChangeId,
       });
       expect(applied.appliedCount).toBe(1);
 
-      await o.exec(o.owner, 'hr.addendum.issue', { addendumId });
-      const env = await ingestAddendumPdfAndCreateEnvelope(o, o.owner, addendumId);
+      await o.exec(o.owner, 'hr.addendum.issue', { addendumId: laterAddendumId });
+      const env = await ingestAddendumPdfAndCreateEnvelope(o, o.owner, laterAddendumId);
       await o.exec(o.owner, 'hr.addendum.esign.link', {
-        addendumId,
+        addendumId: laterAddendumId,
         signEnvelopeId: env.envelopeId,
       });
       await markEnvelopeCompleted(o.orgId, env.envelopeId, env.fileId);
 
       const sync = await o.exec<HrAddendumEsignSyncResult>(o.admin, 'hr.addendum.esign.sync', {
-        addendumId,
+        addendumId: laterAddendumId,
       });
       expect(sync.syncedCount).toBe(1);
       expect(sync.items[0]).toMatchObject({
-        addendumId,
+        addendumId: laterAddendumId,
         esignStatus: 'completed',
         outcome: 'synced',
         syncedEmploymentId: null,
@@ -823,6 +866,16 @@ suite('HR #12749 Addendum Pay-Basis/Currency Guard & Future Non-Pay Sync Preserv
         [o.orgId, employeeId],
       );
       expect(empRows).toHaveLength(1);
+
+      await expect(
+        o.exec(o.admin, 'hr.addendum.void', {
+          addendumId: laterAddendumId,
+          reason: 'Attempt void after applied-first non-pay eSign sync',
+        }),
+      ).rejects.toMatchObject({
+        code: 'HR_ADDENDUM_SYNCED_IMMUTABLE',
+        status: 409,
+      });
 
       const repeat = await o.exec<HrAddendumEsignSyncResult>(o.admin, 'hr.addendum.esign.sync', {
         employeeId,
