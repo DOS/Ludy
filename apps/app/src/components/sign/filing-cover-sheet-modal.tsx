@@ -157,7 +157,7 @@ function FilingCoverSheetModalBody({
       <DialogContent
         closeLabel={common('close')}
         finalFocus={triggerRef}
-        className="max-h-[92dvh] overflow-y-auto sm:max-w-4xl"
+        className="min-w-0 max-h-[92dvh] overflow-y-auto sm:max-w-4xl"
         data-testid="sign-filing-cover-modal"
       >
         <DialogHeader>
@@ -427,7 +427,7 @@ function FilingCoverSheetModalBody({
           role="status"
           aria-live="polite"
           data-testid="sign-filing-cover-status"
-          className={statusMessage ? 'text-xs text-foreground' : 'sr-only'}
+          className={statusMessage ? 'text-xs text-foreground [overflow-wrap:anywhere]' : 'sr-only'}
         >
           {statusMessage}
         </div>

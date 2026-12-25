@@ -153,7 +153,7 @@ export function TemplateQuickPreviewModal({
   return (
     <Dialog open={open && Boolean(preview)} onOpenChange={onOpenChange}>
       <DialogContent
-        className="sm:max-w-2xl"
+        className="min-w-0 sm:max-w-2xl"
         closeLabel={common('close')}
         finalFocus={() => (skipTriggerRestoreRef.current ? false : (triggerRef?.current ?? true))}
         data-testid="sign-tpl-quick-preview-modal"
