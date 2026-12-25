@@ -33120,6 +33120,16 @@ export const en = {
     chooseParty: 'Choose a party (required on 131, 331)',
     addLine: 'Add line',
     totals: 'Debits: {debit} · Credits: {credit}',
+    imbalance: {
+      balanced: 'Balanced',
+      shortDebit: 'Out of balance: {amount} (short on Debit)',
+      shortCredit: 'Out of balance: {amount} (short on Credit)',
+    },
+    autoBalance: {
+      button: 'Fill balancing amount',
+      buttonAria: 'Fill balancing amount: {amount} into {side} on line {line}',
+      filled: 'Filled {amount} into {side} on line {line}. Review the lines before sending.',
+    },
     submit: 'Send proposal',
     created: 'General journal voucher proposal created.',
     viewProposal: 'View proposal',
