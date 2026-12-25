@@ -149,7 +149,7 @@ export interface ProjectEquipmentPanelProps {
   projectId: string;
   projectName: string;
   projectStatus: ProjectStatus;
-  projectCurrency: string;
+  projectCurrency?: string | undefined;
   isTemplate?: boolean | undefined;
   canManage: boolean;
   members?: readonly Pick<ProjectMemberView, 'userId' | 'displayName' | 'email' | 'role'>[] | undefined;
@@ -449,6 +449,7 @@ function EquipmentAssetFormDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
+        closeLabel={tc('close')}
         className="max-h-[90dvh] overflow-y-auto sm:max-w-lg"
         data-testid="equipment-asset-form-dialog"
       >
@@ -748,6 +749,7 @@ function EquipmentCheckoutFormDialog({
   const [staleConflict, setStaleConflict] = useState(false);
 
   const initKeyRef = useRef<string | null>(null);
+  const autoFilledCustodianNameRef = useRef<string | null>(null);
   const [expectedUpdatedAt, setExpectedUpdatedAt] = useState('');
   const [waitingReload, setWaitingReload] = useState(false);
   const [snapshotUpdatedAt, setSnapshotUpdatedAt] = useState('');
@@ -755,6 +757,7 @@ function EquipmentCheckoutFormDialog({
   useEffect(() => {
     if (!open) {
       initKeyRef.current = null;
+      autoFilledCustodianNameRef.current = null;
       setWaitingReload(false);
       return;
     }
@@ -775,6 +778,16 @@ function EquipmentCheckoutFormDialog({
       setCheckoutNumber(checkout.checkoutNumber);
       setCustodianMemberId(checkout.custodianMemberId ?? '');
       setCustodianName(checkout.custodianName);
+      const matchedMember = checkout.custodianMemberId
+        ? members.find((m) => m.userId === checkout.custodianMemberId)
+        : undefined;
+      const matchedLabel = matchedMember
+        ? (matchedMember.displayName || matchedMember.email || '')
+        : (checkout.custodianMemberName ?? '');
+      autoFilledCustodianNameRef.current =
+        matchedLabel !== '' && checkout.custodianName.trim() === matchedLabel
+          ? checkout.custodianName
+          : null;
       setExpectedReturnDate(checkout.expectedReturnDate ?? '');
       setCheckoutCondition(checkout.checkoutCondition);
       setCurrency(checkout.currency);
@@ -785,14 +798,14 @@ function EquipmentCheckoutFormDialog({
       );
       setCheckoutNote(checkout.checkoutNote);
     } else {
-      const initialAsset =
-        (preselectedAssetId
-          ? availableAssets.find((a) => a.id === preselectedAssetId)
-          : undefined) ?? availableAssets[0];
+      const initialAsset = preselectedAssetId
+        ? availableAssets.find((a) => a.id === preselectedAssetId)
+        : availableAssets[0];
       setAssetId(initialAsset?.id ?? '');
       setCheckoutNumber('');
       setCustodianMemberId('');
       setCustodianName('');
+      autoFilledCustodianNameRef.current = null;
       setExpectedReturnDate('');
       setCheckoutCondition('good');
       const nextCurr = initialAsset?.currency ?? (projectCurrency || 'VND');
@@ -813,6 +826,7 @@ function EquipmentCheckoutFormDialog({
     availableAssets,
     preselectedAssetId,
     projectCurrency,
+    members,
     waitingReload,
     snapshotUpdatedAt,
   ]);
@@ -820,10 +834,9 @@ function EquipmentCheckoutFormDialog({
   // Auto-select once async availableAssets arrive if dialog opened before fetch completed
   useEffect(() => {
     if (!open || mode !== 'create' || assetId || availableAssets.length === 0) return;
-    const picked =
-      (preselectedAssetId
-        ? availableAssets.find((a) => a.id === preselectedAssetId)
-        : undefined) ?? availableAssets[0];
+    const picked = preselectedAssetId
+      ? availableAssets.find((a) => a.id === preselectedAssetId)
+      : availableAssets[0];
     if (!picked) return;
     setAssetId(picked.id);
     setCurrency(picked.currency);
@@ -855,11 +868,29 @@ function EquipmentCheckoutFormDialog({
   };
 
   const handleMemberChange = (nextMemberId: string) => {
+    const prevMemberId = custodianMemberId;
     setCustodianMemberId(nextMemberId);
-    if (!nextMemberId) return;
-    const member = members.find((m) => m.userId === nextMemberId);
-    if (member && !custodianName.trim()) {
-      setCustodianName(member.displayName || member.email || '');
+    const prevMember = prevMemberId ? members.find((m) => m.userId === prevMemberId) : undefined;
+    const prevMemberLabel = prevMember ? (prevMember.displayName || prevMember.email || '') : '';
+    const trimmedCurrent = custodianName.trim();
+    const isAutoFilledOrEmpty =
+      !trimmedCurrent ||
+      (autoFilledCustodianNameRef.current !== null &&
+        custodianName === autoFilledCustodianNameRef.current) ||
+      (prevMemberLabel !== '' && trimmedCurrent === prevMemberLabel);
+
+    if (!nextMemberId) {
+      if (isAutoFilledOrEmpty) {
+        setCustodianName('');
+        autoFilledCustodianNameRef.current = null;
+      }
+      return;
+    }
+    const nextMember = members.find((m) => m.userId === nextMemberId);
+    if (nextMember && isAutoFilledOrEmpty) {
+      const nextLabel = nextMember.displayName || nextMember.email || '';
+      setCustodianName(nextLabel);
+      autoFilledCustodianNameRef.current = nextLabel;
     }
   };
 
@@ -974,6 +1005,7 @@ function EquipmentCheckoutFormDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
+        closeLabel={tc('close')}
         className="max-h-[90dvh] overflow-y-auto sm:max-w-lg"
         data-testid={
           mode === 'create'
@@ -1102,7 +1134,13 @@ function EquipmentCheckoutFormDialog({
               <Input
                 id={custodianNameFieldId}
                 value={custodianName}
-                onChange={(e) => setCustodianName(e.target.value)}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setCustodianName(next);
+                  if (next !== autoFilledCustodianNameRef.current) {
+                    autoFilledCustodianNameRef.current = null;
+                  }
+                }}
                 maxLength={PROJECT_EQUIPMENT_CHECKOUT_CUSTODIAN_NAME_MAX}
                 placeholder={t('checkoutForm.custodianNamePlaceholder')}
                 className="min-h-11"
@@ -1479,6 +1517,7 @@ function ReturnCheckoutDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
+        closeLabel={tc('close')}
         className="max-h-[90dvh] overflow-y-auto sm:max-w-lg"
         data-testid="equipment-return-dialog"
       >
@@ -1741,7 +1780,7 @@ export function ProjectEquipmentPanel({
   projectId,
   projectName,
   projectStatus,
-  projectCurrency,
+  projectCurrency = 'VND',
   isTemplate = false,
   canManage,
   members = [],
@@ -1809,7 +1848,7 @@ export function ProjectEquipmentPanel({
   const [checkoutFormMode, setCheckoutFormMode] = useState<'create' | 'edit'>('create');
   const [checkoutFormTarget, setCheckoutFormTarget] =
     useState<ProjectEquipmentCheckoutView | null>(null);
-  const [preselectedAssetId, setPreselectedAssetId] = useState<string | null>(null);
+  const [preselectedAsset, setPreselectedAsset] = useState<ProjectEquipmentAssetView | null>(null);
 
   const [returnTarget, setReturnTarget] = useState<ProjectEquipmentCheckoutView | null>(null);
   const [cancelTarget, setCancelTarget] = useState<ProjectEquipmentCheckoutView | null>(null);
@@ -1899,7 +1938,7 @@ export function ProjectEquipmentPanel({
     setDeleteAssetTarget(null);
     setCheckoutFormOpen(false);
     setCheckoutFormTarget(null);
-    setPreselectedAssetId(null);
+    setPreselectedAsset(null);
     setReturnTarget(null);
     setCancelTarget(null);
     setCancelReason('');
@@ -2126,9 +2165,16 @@ export function ProjectEquipmentPanel({
   }, [cancelTarget, checkoutDetailQuery.data, checkouts]);
 
   const availableAssetsForDialog = useMemo<readonly ProjectEquipmentAssetView[]>(() => {
-    if (availableAssetsQuery.data?.items) return availableAssetsQuery.data.items;
-    return assets.filter((a) => a.status === 'available');
-  }, [availableAssetsQuery.data, assets]);
+    const base = availableAssetsQuery.data?.items ?? assets.filter((a) => a.status === 'available');
+    if (
+      preselectedAsset &&
+      preselectedAsset.status === 'available' &&
+      !base.some((a) => a.id === preselectedAsset.id)
+    ) {
+      return [preselectedAsset, ...base];
+    }
+    return base;
+  }, [availableAssetsQuery.data, assets, preselectedAsset]);
 
   // Reset per-checkout photo transient state when switching selection
   useEffect(() => {
@@ -2632,7 +2678,7 @@ export function ProjectEquipmentPanel({
                 setActiveWorkspace('checkouts');
                 setCheckoutFormMode('create');
                 setCheckoutFormTarget(null);
-                setPreselectedAssetId(null);
+                setPreselectedAsset(null);
                 setCheckoutFormOpen(true);
               }}
               data-testid="equipment-checkout-create-btn"
@@ -2931,7 +2977,9 @@ export function ProjectEquipmentPanel({
             </CardContent>
           </Card>
 
-          {checkoutListQuery.isError && <ErrorText error={checkoutListQuery.error} />}
+          {checkoutListQuery.isError && (
+            <ErrorText>{errorMessage(checkoutListQuery.error)}</ErrorText>
+          )}
 
           {checkoutListQuery.isLoading && !checkoutListQuery.data ? (
             <ListSkeleton rows={4} />
@@ -3649,7 +3697,7 @@ export function ProjectEquipmentPanel({
             </CardContent>
           </Card>
 
-          {assetListQuery.isError && <ErrorText error={assetListQuery.error} />}
+          {assetListQuery.isError && <ErrorText>{errorMessage(assetListQuery.error)}</ErrorText>}
 
           {assetListQuery.isLoading && !assetListQuery.data ? (
             <ListSkeleton rows={4} />
@@ -3782,7 +3830,7 @@ export function ProjectEquipmentPanel({
                               onClick={() => {
                                 setCheckoutFormMode('create');
                                 setCheckoutFormTarget(null);
-                                setPreselectedAssetId(activeAsset.id);
+                                setPreselectedAsset(activeAsset);
                                 setCheckoutFormOpen(true);
                               }}
                               data-testid="equipment-asset-checkout-cta"
@@ -3976,12 +4024,12 @@ export function ProjectEquipmentPanel({
           availableAssetsQuery.isLoading ||
           (availableAssetsQuery.isFetching && availableAssetsForDialog.length === 0)
         }
-        preselectedAssetId={preselectedAssetId}
+        preselectedAssetId={preselectedAsset?.id ?? null}
         members={members}
         open={checkoutFormOpen}
         onOpenChange={(nextOpen) => {
           setCheckoutFormOpen(nextOpen);
-          if (!nextOpen) setPreselectedAssetId(null);
+          if (!nextOpen) setPreselectedAsset(null);
         }}
         onSaved={(res, isNew) => {
           patchCheckoutMutationInCache(res);
@@ -4028,7 +4076,7 @@ export function ProjectEquipmentPanel({
           }
         }}
       >
-        <DialogContent data-testid="equipment-cancel-dialog">
+        <DialogContent closeLabel={tc('close')} data-testid="equipment-cancel-dialog">
           <DialogHeader>
             <DialogTitle>
               {t('cancelDialog.title', { number: resolvedCancelTarget?.checkoutNumber ?? '' })}
@@ -4123,7 +4171,7 @@ export function ProjectEquipmentPanel({
           }
         }}
       >
-        <DialogContent data-testid="equipment-asset-delete-dialog">
+        <DialogContent closeLabel={tc('close')} data-testid="equipment-asset-delete-dialog">
           <DialogHeader>
             <DialogTitle>
               {t('assetDeleteDialog.title', { code: deleteAssetTarget?.code ?? '' })}
@@ -4179,7 +4227,7 @@ export function ProjectEquipmentPanel({
           }
         }}
       >
-        <DialogContent data-testid="equipment-photo-delete-dialog">
+        <DialogContent closeLabel={tc('close')} data-testid="equipment-photo-delete-dialog">
           <DialogHeader>
             <DialogTitle>{t('photos.deleteConfirmTitle')}</DialogTitle>
             <DialogDescription>
@@ -4235,7 +4283,11 @@ export function ProjectEquipmentPanel({
           if (!nextOpen) setLightboxPhotoId(null);
         }}
       >
-        <DialogContent className="sm:max-w-3xl" data-testid="equipment-photo-lightbox">
+        <DialogContent
+          closeLabel={tc('close')}
+          className="sm:max-w-3xl"
+          data-testid="equipment-photo-lightbox"
+        >
           <DialogHeader>
             <DialogTitle>{t('photos.lightboxTitle')}</DialogTitle>
             <DialogDescription>

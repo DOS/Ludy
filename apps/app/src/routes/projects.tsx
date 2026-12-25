@@ -5294,7 +5294,7 @@ export function ProjectDetailView({
             projectId={project.id}
             projectName={project.name}
             projectStatus={project.status}
-            projectCurrency={project.budgetCurrency}
+            projectCurrency={project.budgetCurrency ?? 'VND'}
             canManage={project.canManage}
             members={members}
             onOpenExpensesTab={() => handleViewChange('time')}
