@@ -5,7 +5,15 @@
 // - Structural UX & safety checks (fail-closed orgMatchesSlug, [slug, legalEntityId] reset, zero coworker chat controls)
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi as vitestVi } from 'vitest';
+
+vitestVi.mock('../src/lib/api.ts', () => ({
+  client: {},
+  errorMessage: (e: unknown) => String(e),
+  orpc: {},
+  queryClient: { invalidateQueries: () => Promise.resolve() },
+}));
+
 import {
   computeRecurringTemplatePreview,
   recurringCurrencyMinorUnits,

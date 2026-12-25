@@ -54743,6 +54743,8 @@ export const en = {
       HOUSEHOLD_CNKD_MONTH_OPEN: 'This month has not ended yet, so the 01/CNKD file cannot be made; it is available the day after the month ends',
       CASH_FORECAST_ITEM_LIMIT: 'An entity holds at most 100 expected items; remove one before adding another.',
       RECURRING_EXPENSE_TEMPLATE_LIMIT: 'An entity holds at most 100 recurring fixed-expense templates; remove one before adding another.',
+      RECURRING_INVOICE_TEMPLATE_LIMIT: 'An entity holds at most 100 recurring customer invoice templates; remove one before adding another.',
+      PERIOD_ALREADY_COLLECTED: 'This billing period already has a recorded payment from an earlier draft and cannot generate a duplicate collection intent.',
       RECURRING_SALES_DATE_RANGE: 'The recurring sales invoice schedule date range is invalid.',
       RECURRING_SALES_ENDED: 'This recurring sales invoice schedule has ended and cannot generate new drafts.',
       RECURRING_SALES_LIMIT: 'An entity holds at most 200 recurring sales invoice schedules; remove one before adding another.',
@@ -59299,6 +59301,16 @@ export const en = {
       recurring_expense_template: {
         set: 'Create or update a recurring fixed-expense voucher template',
         remove: 'Remove a recurring fixed-expense voucher template',
+      },
+      recurring_invoice_templates: {
+        list: 'View recurring customer invoice templates and monthly draft status',
+      },
+      recurring_invoice_template: {
+        set: 'Create or update a recurring customer invoice template',
+        remove: 'Remove a recurring customer invoice template',
+      },
+      recurring_invoice: {
+        generate_drafts: 'Generate unissued recurring customer invoice drafts and optional pending payment-link drafts for a month',
       },
       recurring_sales_invoice: {
         create: 'Create a recurring sales e-invoice draft schedule',

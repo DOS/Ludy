@@ -121,8 +121,9 @@ suite('recurring customer invoice templates & draft generator (Wave 25-5)', () =
     app.password = 'test-app-pw';
     pool = createPool({ connectionString: app.toString(), max: 4 });
     db = createDb(pool);
-    rt = new Runtime(db, [...kernelCommands, ...financeCommands], [...kernelQueries, ...financeQueries], {
-      manifests: TEST_MANIFESTS,
+    rt = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
+      commands: [...kernelCommands, ...financeCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries],
     });
   }, 60_000);
 
