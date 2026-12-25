@@ -7,7 +7,6 @@ import { Button } from '@ludy/ui/components/button';
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@ludy/ui/components/sheet';
 import { CoworkerAttribution, ProposalSurface } from '../proposal-surface.tsx';
 import { errorMessage, queryClient } from '../../lib/api.ts';
-import { useCoworkerNames } from '../../lib/coworker-names.ts';
 import {
   SIGN_OBLIGATION_BATCH_CONFIRM_MAX,
   type SignObligationPendingProposalItem,
@@ -38,7 +37,6 @@ export function PendingObligationsBanner({
 }: PendingObligationsBannerProps) {
   const t = useTranslations('sign.bulkArchiveReview');
   const root = useTranslations();
-  const coworkerNames = useCoworkerNames();
 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [rows, setRows] = useState<BulkReviewRow[]>([]);
@@ -163,7 +161,7 @@ export function PendingObligationsBanner({
             badgeVariant="proposal"
           />
           <p className="text-xs text-muted-foreground [overflow-wrap:anywhere]">
-            {t('pendingBannerHint', { gm: coworkerNames.gm })}
+            {t('pendingBannerHint')}
           </p>
         </div>
         {canWriteSign ? (

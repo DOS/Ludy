@@ -42,6 +42,7 @@ import {
   type BulkArchiveQueueItem,
   type BulkArchiveRejectedFile,
   type BulkExtractStatus,
+  type ManualScanSavedRecord,
 } from '../../lib/sign-bulk-archive.ts';
 import {
   GoogleDriveMultiPickButton,
@@ -856,6 +857,7 @@ export function BulkArchiveExternalDialog({
     const expiryDate = (item.manualExpiryDate ?? '').trim() || null;
     if (!counterparty && !expiryDate) return;
     setSavingManualId(item.id);
+    let savedRecord: ManualScanSavedRecord | null = null;
     try {
       const saveResult = await saveManualScanObligation({
         envelopeId: item.envelopeId,
@@ -863,6 +865,9 @@ export function BulkArchiveExternalDialog({
         expiryDate,
         getObligation: (id) => signApi.getObligation(id),
         upsertObligation: (payload) => signApi.upsertObligation(payload),
+        onSaved: (saved) => {
+          savedRecord = saved;
+        },
       });
       if (!live.current) return;
       if (saveResult.outcome === 'has_pending_proposal') {
@@ -870,25 +875,26 @@ export function BulkArchiveExternalDialog({
         toast(tScan('manualPendingProposalToast'), 'error');
         return;
       }
+      const synced = savedRecord as ManualScanSavedRecord | null;
       patchItem(item.id, {
         manualSaved: true,
         confirmedOnServer: true,
-        extractedExpiryDate: saveResult.saved.expiryDate ?? item.extractedExpiryDate,
+        extractedExpiryDate: synced?.expiryDate ?? expiryDate ?? item.extractedExpiryDate,
       });
       setReviewRows((prev) =>
         prev.map((r) =>
           r.envelopeId === item.envelopeId
             ? {
                 ...r,
-                counterpartyName: saveResult.saved.counterpartyName ?? '',
-                counterpartyTaxCode: saveResult.saved.counterpartyTaxCode ?? '',
-                effectiveDate: saveResult.saved.effectiveDate ?? '',
-                expiryDate: saveResult.saved.expiryDate ?? '',
+                counterpartyName: synced?.counterpartyName ?? counterparty ?? '',
+                counterpartyTaxCode: synced?.counterpartyTaxCode ?? '',
+                effectiveDate: synced?.effectiveDate ?? '',
+                expiryDate: synced?.expiryDate ?? expiryDate ?? '',
                 renewalNoticeDays:
-                  saveResult.saved.renewalNoticeDays !== null ? String(saveResult.saved.renewalNoticeDays) : '',
-                autoRenew: saveResult.saved.autoRenew,
-                contractValue: saveResult.saved.contractValue ?? '',
-                currency: saveResult.saved.currency,
+                  synced && synced.renewalNoticeDays !== null ? String(synced.renewalNoticeDays) : '',
+                autoRenew: synced?.autoRenew ?? false,
+                contractValue: synced?.contractValue ?? '',
+                currency: synced?.currency ?? 'VND',
                 confirmed: true,
                 selected: false,
                 editedFields: [],

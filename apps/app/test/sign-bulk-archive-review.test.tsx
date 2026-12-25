@@ -135,7 +135,6 @@ describe('Wave 52B deterministic pre-scan and validation helpers', () => {
     expect(parseDecimalMoneyInput('120000000')).toBe('120000000');
     expect(parseDecimalMoneyInput('120.000')).toBeNull();
     expect(parseDecimalMoneyInput('50.000')).toBeNull();
-    expect(parseDecimalMoneyInput('1.250', { allowDotThousands: true })).toBe('1.25');
     expect(parseDecimalMoneyInput('1250.50')).toBe('1250.5');
     expect(parseDecimalMoneyInput('999999999999999.9999')).toBe('999999999999999.9999');
     expect(parseDecimalMoneyInput('-500')).toBeNull();

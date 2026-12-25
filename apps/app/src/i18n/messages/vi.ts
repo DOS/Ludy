@@ -64406,7 +64406,7 @@ export const vi = {
       errorExpiryBeforeEffective: 'Ngày hết hạn phải từ ngày hiệu lực trở đi.',
       errorInvalidNoticeDays: 'Số ngày báo trước phải từ 0 đến 365.',
       pendingBannerTitle: 'Chờ duyệt trích xuất ({count})',
-      pendingBannerHint: '{gm} đã trích xuất thông tin hợp đồng. Kiểm tra nhanh trên 1 màn hình và duyệt để hiện trên Radar gia hạn.',
+      pendingBannerHint: 'Thông tin hợp đồng đã được trích xuất. Kiểm tra nhanh trên 1 màn hình và duyệt để hiện trên Radar gia hạn.',
       pendingBannerAction: 'Duyệt nhanh ({count})',
       pendingDrawerTitle: 'Chờ duyệt trích xuất ({count})',
       pendingDrawerDescription: 'Kiểm tra, chỉnh sửa trực tiếp và duyệt hàng loạt hợp đồng vào Radar gia hạn.',

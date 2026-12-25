@@ -64373,7 +64373,7 @@ export const en = {
       errorExpiryBeforeEffective: 'Expiry date must be on or after effective date.',
       errorInvalidNoticeDays: 'Notice days must be between 0 and 365.',
       pendingBannerTitle: 'Pending confirmation ({count})',
-      pendingBannerHint: '{gm} extracted contract terms. Review in one screen and confirm to add them to Renewal Radar.',
+      pendingBannerHint: 'Contract terms have been extracted. Review in one screen and confirm to add them to Renewal Radar.',
       pendingBannerAction: 'Review & confirm ({count})',
       pendingDrawerTitle: 'Pending confirmation ({count})',
       pendingDrawerDescription: 'Inspect, edit inline, and batch-confirm extracted contracts into Renewal Radar.',

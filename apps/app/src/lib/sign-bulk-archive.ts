@@ -745,6 +745,17 @@ export interface ManualScanExistingObligation {
   proposal?: unknown | null;
 }
 
+export interface ManualScanSavedRecord {
+  counterpartyName: string | null;
+  counterpartyTaxCode: string | null;
+  effectiveDate: string | null;
+  expiryDate: string | null;
+  renewalNoticeDays: number | null;
+  autoRenew: boolean;
+  contractValue: string | null;
+  currency: string;
+}
+
 export async function saveManualScanObligation(params: {
   envelopeId: string;
   counterpartyName: string | null;
@@ -769,23 +780,9 @@ export async function saveManualScanObligation(params: {
       proposedByAi?: boolean;
     }>;
   }) => Promise<unknown>;
-}): Promise<
-  | {
-      outcome: 'saved';
-      saved: {
-        counterpartyName: string | null;
-        counterpartyTaxCode: string | null;
-        effectiveDate: string | null;
-        expiryDate: string | null;
-        renewalNoticeDays: number | null;
-        autoRenew: boolean;
-        contractValue: string | null;
-        currency: string;
-      };
-    }
-  | { outcome: 'has_pending_proposal' }
-> {
-  const { envelopeId, counterpartyName, expiryDate, getObligation, upsertObligation } = params;
+  onSaved?: ((saved: ManualScanSavedRecord) => void) | undefined;
+}): Promise<{ outcome: 'saved' | 'has_pending_proposal' }> {
+  const { envelopeId, counterpartyName, expiryDate, getObligation, upsertObligation, onSaved } = params;
   // Never swallow read errors: failing closed avoids wiping confirmed terms on transient failures.
   const fetched = await getObligation(envelopeId);
   const existing = fetched.obligation;
@@ -822,11 +819,9 @@ export async function saveManualScanObligation(params: {
     response && typeof response === 'object' && 'counterpartyTaxCode' in response
       ? ((response as { counterpartyTaxCode?: string | null }).counterpartyTaxCode ?? null)
       : (confirmedBase?.counterpartyTaxCode ?? null);
-  return {
-    outcome: 'saved',
-    saved: {
-      ...savedPayload,
-      counterpartyTaxCode: serverTaxCode,
-    },
-  };
+  onSaved?.({
+    ...savedPayload,
+    counterpartyTaxCode: serverTaxCode,
+  });
+  return { outcome: 'saved' };
 }

@@ -130,14 +130,11 @@ export function isValidIsoCalendarDate(raw: string): boolean {
   return dt.getUTCFullYear() === year && dt.getUTCMonth() === month - 1 && dt.getUTCDate() === day;
 }
 
-export function parseDecimalMoneyInput(
-  raw: string,
-  options?: { allowDotThousands?: boolean | undefined },
-): string | null {
+export function parseDecimalMoneyInput(raw: string): string | null {
   const trimmed = raw.trim().replace(/\s+/g, '');
   if (trimmed === '') return null;
   // Guard against dot-grouped thousands (e.g. "50.000" or "120.000") silently parsing as 50 or 120.
-  if (!options?.allowDotThousands && /^\d{1,3}(\.\d{3})+$/.test(trimmed)) {
+  if (/^\d{1,3}(\.\d{3})+$/.test(trimmed)) {
     return null;
   }
   if (!/^\d+(\.\d{1,4})?$/.test(trimmed)) return null;
@@ -606,9 +603,7 @@ export function validateBulkReviewRow(row: BulkReviewRow): BulkReviewRowErrors {
     errors.counterpartyTaxCode = 'invalid_mst';
   }
 
-  const valueWasEdited = Boolean(row.editedFields?.includes('contractValue'));
-  const allowDotThousands = !valueWasEdited && row.proposedByAi && row.currency.trim().toUpperCase() !== 'VND';
-  if (row.contractValue.trim() !== '' && parseDecimalMoneyInput(row.contractValue, { allowDotThousands }) === null) {
+  if (row.contractValue.trim() !== '' && parseDecimalMoneyInput(row.contractValue) === null) {
     errors.contractValue = 'invalid_value';
   }
 
@@ -689,12 +684,8 @@ export function buildBatchConfirmPayload(rows: readonly BulkReviewRow[]): BatchC
       : 'VND';
     const normalizedTaxCode =
       row.counterpartyTaxCode.trim() === '' ? null : normalizeTaxCodeDigits(row.counterpartyTaxCode);
-    const valueWasEdited = Boolean(row.editedFields?.includes('contractValue'));
-    const allowDotThousands = !valueWasEdited && row.proposedByAi && normalizedCurrency !== 'VND';
     const normalizedValue =
-      row.contractValue.trim() === ''
-        ? null
-        : parseDecimalMoneyInput(row.contractValue, { allowDotThousands });
+      row.contractValue.trim() === '' ? null : parseDecimalMoneyInput(row.contractValue);
     const noticeTrim = row.renewalNoticeDays.trim();
     const parsedNotice = noticeTrim === '' ? null : Number.parseInt(noticeTrim, 10);
 
