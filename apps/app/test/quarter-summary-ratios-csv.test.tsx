@@ -276,6 +276,12 @@ function setSelectValue(node: FakeDomNode, value: string): void {
   node.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
 }
 
+function selectedOptionValue(node: FakeDomNode | null): string {
+  if (!node) return '';
+  const selected = node.options.find((opt) => opt.selected);
+  return selected ? selected.value : node.value;
+}
+
 function clickNode(node: FakeDomNode): void {
   node.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
 }
@@ -412,6 +418,27 @@ describe('quarter-summary Global date helper & exact decimal.js CFO ratios (#127
     expect(borderline.cashToAp.tone).toBe('warning');
     // Non-zero fractional VND balance preserved without truncation: 99.6 + 0.65 - 100 = 0.25.
     expect(borderline.netWorkingBalance.currentAmount).toBe('0.25');
+
+    // Unrounded delta accuracy: 10.06% vs 10.04% differs by 0.02 pp -> rounds to 0.0 pp (not 10.1 - 10.0 = 0.1).
+    const unroundedDelta = computeQuarterCfoRatios(
+      {
+        figures: [
+          fig('revenue', '10000', '10000', '10000', 'steady', 'steady'),
+          fig('costs', '8994', '8996', '8996', 'steady', 'steady'),
+          fig('profit', '1006', '1004', '1004', 'steady', 'steady'),
+          fig('cash', '1006', '1004', '1004', 'steady', 'steady'),
+          fig('receivables', '0', '0', '0', 'none', 'none'),
+          fig('payables', '1000', '1000', '1000', 'steady', 'steady'),
+        ],
+      },
+      'VND',
+    );
+    expect(unroundedDelta.netProfitMargin.currentPct).toBe('10.1');
+    expect(unroundedDelta.netProfitMargin.previousPct).toBe('10.0');
+    expect(unroundedDelta.netProfitMargin.qoqDeltaPp).toBe('0.0');
+    expect(unroundedDelta.netProfitMargin.qoqDirection).toBe('flat');
+    expect(unroundedDelta.costToRevenue.qoqDeltaPp).toBe('0.0');
+    expect(unroundedDelta.cashToAp.qoqDelta).toBe('0.00');
   });
 
   it('neutralizes formula injection including leading whitespace, controls, and invisible Unicode chars', () => {
@@ -760,14 +787,14 @@ describe('QuarterSummaryCard tenant hardening, CFO Ratio Strip, WCAG 2.5.3, AI-o
       const rootNode = container as unknown as FakeDomNode;
       const picker = rootNode.querySelector('[data-testid="quarter-summary-picker"]');
       expect(picker).not.toBeNull();
-      expect(picker!.value).toBe(defaultQ);
+      expect(selectedOptionValue(picker)).toBe(defaultQ);
 
       // Select an older quarter.
       await act(async () => {
         setSelectValue(picker!, secondQ);
         await flushDom();
       });
-      expect(rootNode.querySelector('[data-testid="quarter-summary-picker"]')?.value).toBe(secondQ);
+      expect(selectedOptionValue(rootNode.querySelector('[data-testid="quarter-summary-picker"]'))).toBe(secondQ);
 
       // Click Export CSV -> verify UTF-8 BOM bytes, CRLF, CFO ratios, and live status announcement.
       const exportBtn = rootNode.querySelector('[data-testid="quarter-summary-export-csv"]');
@@ -789,12 +816,19 @@ describe('QuarterSummaryCard tenant hardening, CFO Ratio Strip, WCAG 2.5.3, AI-o
         downloadedNames[0]!,
       );
 
-      // Switch legalEntityId -> selected quarter must reset back to defaultQ and clear export status.
+      // Switch legalEntityId -> selected quarter must reset back to defaultQ (without firing stale secondQ RPC) and clear export status.
+      const callsBeforeEntitySwitch = testState.getCalls.length;
       await act(async () => {
         root.render(renderCard('global-co', '0190a000-0000-7000-8000-000000000099'));
         await flushDom();
       });
-      expect(rootNode.querySelector('[data-testid="quarter-summary-picker"]')?.value).toBe(defaultQ);
+      expect(selectedOptionValue(rootNode.querySelector('[data-testid="quarter-summary-picker"]'))).toBe(defaultQ);
+      expect(testState.getCalls.slice(callsBeforeEntitySwitch)).toEqual([
+        { quarter: defaultQ, legalEntityId: '0190a000-0000-7000-8000-000000000099' },
+      ]);
+      expect(rootNode.querySelector('[data-testid="quarter-summary-live-status"]')?.textContent).not.toContain(
+        downloadedNames[0]!,
+      );
 
       // Select secondQ again, then switch route slug -> fails closed and resets selected quarter.
       await act(async () => {
@@ -802,7 +836,7 @@ describe('QuarterSummaryCard tenant hardening, CFO Ratio Strip, WCAG 2.5.3, AI-o
         setSelectValue(nextPicker, secondQ);
         await flushDom();
       });
-      expect(rootNode.querySelector('[data-testid="quarter-summary-picker"]')?.value).toBe(secondQ);
+      expect(selectedOptionValue(rootNode.querySelector('[data-testid="quarter-summary-picker"]'))).toBe(secondQ);
 
       testState.slug = 'other-org';
       await act(async () => {
@@ -810,7 +844,7 @@ describe('QuarterSummaryCard tenant hardening, CFO Ratio Strip, WCAG 2.5.3, AI-o
         await flushDom();
       });
       expect(rootNode.querySelector('[data-testid="quarter-summary-skeleton"]')).not.toBeNull();
-      expect(rootNode.querySelector('[data-testid="quarter-summary-picker"]')?.value).toBe(
+      expect(selectedOptionValue(rootNode.querySelector('[data-testid="quarter-summary-picker"]'))).toBe(
         defaultQuarter(quarterTodayForOrg(false)),
       );
     } finally {

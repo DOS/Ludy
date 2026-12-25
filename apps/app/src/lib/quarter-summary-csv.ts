@@ -238,35 +238,34 @@ function computeRoundedDivision(
   numeratorRaw: string | null | undefined,
   denominatorRaw: string | null | undefined,
   options: { readonly scaleBy100: boolean; readonly digits: number },
-): { readonly value: string | null; readonly reason: QuarterRatioUnavailableReason | null } {
+): {
+  readonly value: string | null;
+  readonly raw: DecimalValue | null;
+  readonly reason: QuarterRatioUnavailableReason | null;
+} {
   const num = parseStrictQuarterDecimal(numeratorRaw);
   const denom = parseStrictQuarterDecimal(denominatorRaw);
   if (!num || !denom) {
-    return { value: null, reason: 'missing_input' };
+    return { value: null, raw: null, reason: 'missing_input' };
   }
   if (denom.isZero()) {
-    return { value: null, reason: 'zero_denominator' };
+    return { value: null, raw: null, reason: 'zero_denominator' };
   }
   if (denom.isNegative()) {
-    return { value: null, reason: 'negative_denominator' };
+    return { value: null, raw: null, reason: 'negative_denominator' };
   }
   const quotient = options.scaleBy100 ? num.div(denom).times(HUNDRED) : num.div(denom);
   if (!quotient.isFinite()) {
-    return { value: null, reason: 'missing_input' };
+    return { value: null, raw: null, reason: 'missing_input' };
   }
-  return { value: formatFixedDecimal(quotient, options.digits), reason: null };
+  return { value: formatFixedDecimal(quotient, options.digits), raw: quotient, reason: null };
 }
 
 function computeRoundedDifference(
-  currentStr: string | null,
-  priorStr: string | null,
+  current: DecimalValue | null,
+  prior: DecimalValue | null,
   digits: number,
 ): { readonly delta: string | null; readonly direction: QuarterDeltaDirection | null } {
-  if (currentStr === null || priorStr === null) {
-    return { delta: null, direction: null };
-  }
-  const current = parseStrictQuarterDecimal(currentStr);
-  const prior = parseStrictQuarterDecimal(priorStr);
   if (!current || !prior) {
     return { delta: null, direction: null };
   }
@@ -340,8 +339,8 @@ export function computeQuarterCfoRatios(
     scaleBy100: true,
     digits: 1,
   });
-  const npmQoq = computeRoundedDifference(npmCurrent.value, npmPrevious.value, 1);
-  const npmYoy = computeRoundedDifference(npmCurrent.value, npmLastYear.value, 1);
+  const npmQoq = computeRoundedDifference(npmCurrent.raw, npmPrevious.raw, 1);
+  const npmYoy = computeRoundedDifference(npmCurrent.raw, npmLastYear.raw, 1);
 
   const netProfitMargin: QuarterNetProfitMarginRatio = {
     currentPct: npmCurrent.value,
@@ -367,8 +366,8 @@ export function computeQuarterCfoRatios(
     scaleBy100: true,
     digits: 1,
   });
-  const ctrQoq = computeRoundedDifference(ctrCurrent.value, ctrPrevious.value, 1);
-  const ctrYoy = computeRoundedDifference(ctrCurrent.value, ctrLastYear.value, 1);
+  const ctrQoq = computeRoundedDifference(ctrCurrent.raw, ctrPrevious.raw, 1);
+  const ctrYoy = computeRoundedDifference(ctrCurrent.raw, ctrLastYear.raw, 1);
   const costsDec = parseStrictQuarterDecimal(costs?.amount);
   const revenueDec = parseStrictQuarterDecimal(revenue?.amount);
 
@@ -398,8 +397,8 @@ export function computeQuarterCfoRatios(
     scaleBy100: false,
     digits: 2,
   });
-  const liqQoq = computeRoundedDifference(liqCurrent.value, liqPrevious.value, 2);
-  const liqYoy = computeRoundedDifference(liqCurrent.value, liqLastYear.value, 2);
+  const liqQoq = computeRoundedDifference(liqCurrent.raw, liqPrevious.raw, 2);
+  const liqYoy = computeRoundedDifference(liqCurrent.raw, liqLastYear.raw, 2);
 
   let cashToApStatus: CashToApStatus;
   let cashToApTone: CashToApTone;
