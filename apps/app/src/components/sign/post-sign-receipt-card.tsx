@@ -44,6 +44,7 @@ export function PostSignReceiptCard({
   const rawLocale = useLocale();
   const locale: PostSignReceiptLocale = rawLocale === 'en' ? 'en' : 'vi';
   const headingId = useId();
+  const hashLabelId = useId();
   const hashCodeId = useId();
 
   const [copyStatus, setCopyStatus] = useState<CopyStatus>('idle');
@@ -286,7 +287,11 @@ export function PostSignReceiptCard({
               data-testid="post-sign-receipt-hash-section"
             >
               <div className="space-y-0.5">
-                <p className="text-xs font-semibold text-foreground" data-testid="post-sign-receipt-hash-label">
+                <p
+                  id={hashLabelId}
+                  className="text-xs font-semibold text-foreground"
+                  data-testid="post-sign-receipt-hash-label"
+                >
                   {model.verificationSha256Source === 'downloaded'
                     ? t('labelDownloadedHash')
                     : t('labelVerificationHash')}
@@ -313,7 +318,7 @@ export function PostSignReceiptCard({
                     type="button"
                     variant="outline"
                     className="min-h-11 w-full shrink-0 gap-2 sm:w-auto"
-                    aria-label={t('copyHashAria')}
+                    aria-describedby={hashLabelId}
                     data-copied={copyStatus === 'copied' ? '' : undefined}
                     data-failed={copyStatus === 'failed' ? '' : undefined}
                     onClick={() => void handleCopyHash()}

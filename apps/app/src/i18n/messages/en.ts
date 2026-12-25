@@ -62736,7 +62736,6 @@ export const en = {
         labelDownloadedHash: 'SHA-256 of downloaded PDF',
         downloadedHashHint: 'Computed locally from your downloaded PDF for record-keeping.',
         copyHashButton: 'Copy code',
-        copyHashAria: 'Copy SHA-256 verification code',
         copyHashCopied: 'Copied',
         copyHashFailed: 'Copy failed',
         downloadSealedButton: 'Download sealed PDF',

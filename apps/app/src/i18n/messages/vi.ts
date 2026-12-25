@@ -62769,7 +62769,6 @@ export const vi = {
         labelDownloadedHash: 'Mã SHA-256 của tệp PDF vừa tải',
         downloadedHashHint: 'Tính trực tiếp từ tệp PDF bạn vừa tải để lưu trữ đối chiếu.',
         copyHashButton: 'Sao chép mã',
-        copyHashAria: 'Sao chép mã xác thực SHA-256',
         copyHashCopied: 'Đã sao chép',
         copyHashFailed: 'Không sao chép được',
         downloadSealedButton: 'Tải bản PDF đã niêm phong',

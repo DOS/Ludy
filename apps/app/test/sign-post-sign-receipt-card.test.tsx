@@ -357,6 +357,15 @@ describe('PostSignReceiptCard mounted DOM interactions (#12733)', () => {
 
     vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:ludy-test-sealed');
     vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    const linkClickSpy = vi.fn();
+    const origCreateElement = globalThis.document.createElement.bind(globalThis.document);
+    vi.spyOn(globalThis.document, 'createElement').mockImplementation(((tagName: string) => {
+      const el = origCreateElement(tagName);
+      if (tagName.toLowerCase() === 'a') {
+        (el as unknown as { click: () => void }).click = linkClickSpy;
+      }
+      return el;
+    }) as typeof globalThis.document.createElement);
     const writeText = vi.fn(async () => {});
     Object.defineProperty(globalThis, 'navigator', {
       value: { clipboard: { writeText } },
@@ -404,8 +413,14 @@ describe('PostSignReceiptCard mounted DOM interactions (#12733)', () => {
       downloadBtn?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
     });
 
+    await vi.waitFor(() => {
+      expect(byTestId(container, 'post-sign-receipt-hash-value')?.textContent).toBe(expectedHex);
+      expect(byTestId(container, 'post-sign-receipt-download-btn')?.getAttribute('disabled')).toBeNull();
+    });
+
     expect(onDownloadArtifact).toHaveBeenNthCalledWith(1, 'secret-portal-token-runtime', 'sealed');
-    expect(byTestId(container, 'post-sign-receipt-hash-value')?.textContent).toBe(expectedHex);
+    expect(linkClickSpy).toHaveBeenCalledTimes(1);
+    expect(byTestId(container, 'post-sign-receipt-download-error')).toBeNull();
     expect(byTestId(container, 'post-sign-receipt-hash-label')?.textContent).toBe('SHA-256 of downloaded PDF');
     expect(byTestId(container, 'post-sign-receipt-hash-hint')?.textContent).toContain(
       'Computed locally from your downloaded PDF',
@@ -422,8 +437,11 @@ describe('PostSignReceiptCard mounted DOM interactions (#12733)', () => {
       downloadBtn?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
     });
 
+    await vi.waitFor(() => {
+      expect(byTestId(container, 'post-sign-receipt-download-error')).not.toBeNull();
+    });
+
     expect(onDownloadArtifact).toHaveBeenNthCalledWith(2, 'secret-portal-token-runtime', 'sealed');
-    expect(byTestId(container, 'post-sign-receipt-download-error')).not.toBeNull();
     expect(byTestId(container, 'portal-download-error')).toBeNull();
   });
 });
