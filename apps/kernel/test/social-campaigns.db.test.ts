@@ -9,35 +9,59 @@
 //   - Combined currency-safe ROI board (strict per-currency grouping for VND & USD, confirmed order
 //     deduplication across landing page + promo code + UTM, QR scans, email recipients/opens,
 //     promo redemptions, and decimal.js ROAS).
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { SignJWT } from 'jose';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import type {
-  CampaignQrSummary,
-  LandingPageDetail,
-  MarketingCampaignAssetOptionsOutput,
-  MarketingCampaignDetail,
-  MarketingCampaignSummary,
-  PipelineStage,
+import {
+  buildDeterministicCampaignKit,
+  type CampaignQrSummary,
+  type LandingPageDetail,
+  type MarketingCampaignAssetOptionsOutput,
+  type MarketingCampaignDetail,
+  type MarketingCampaignSummary,
+  type PipelineStage,
 } from '@ludy/kernel-contract';
-import { Runtime, type UserActor } from '@ludy/kernel-runtime';
+import { CredentialVault, parseVaultKey, Runtime, type BlobStore, type UserActor } from '@ludy/kernel-runtime';
 import { adsCommands, adsQueries } from '@ludy/mod-ads';
 import { crmCommands, crmQueries } from '@ludy/mod-crm';
 import { emailCommands, emailQueries } from '@ludy/mod-email';
-import { socialCommands, socialQueries } from '@ludy/mod-social';
+import { socialCommands, socialQueries, type CampaignRoiBriefSourceOutput } from '@ludy/mod-social';
+import { createAuthenticator } from '../src/auth.ts';
+import { loadConfig } from '../src/config.ts';
+import { createHttpApp } from '../src/http.ts';
+import { createSessionStatusSource } from '../src/sessions.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
+const JWT_SECRET = 'test-only-jwt-secret-for-campaigns-0123456789';
+const JWT_ISSUER = 'ludy-auth';
 const suite = ADMIN ? describe : describe.skip;
+
+function vietnamTodayIso(now: Date = new Date()): string {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Ho_Chi_Minh',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(now);
+}
+
+function shiftIsoDay(isoDay: string, deltaDays: number): string {
+  const dt = new Date(`${isoDay}T00:00:00Z`);
+  dt.setUTCDate(dt.getUTCDate() + deltaDays);
+  return dt.toISOString().slice(0, 10);
+}
 
 suite('unified multi-channel campaign workspace end-to-end (#12848)', () => {
   const dbName = `ludy_test_mkt_camp_e2e_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
+  let appUrl = '';
   let appPool: pg.Pool;
   let appDb: Db;
   let rt: Runtime;
@@ -77,10 +101,15 @@ suite('unified multi-channel campaign workspace end-to-end (#12848)', () => {
       u.password = pw;
       return u.toString();
     };
-    appPool = createPool({ connectionString: loginUrl('ludy_app', 'test-app-pw'), max: 4 });
+    appUrl = loginUrl('ludy_app', 'test-app-pw');
+    appPool = createPool({ connectionString: appUrl, max: 4 });
     appDb = createDb(appPool);
 
-    rt = new Runtime(appDb, { manifests: TEST_MANIFESTS }).register({
+    rt = new Runtime(appDb, {
+      manifests: TEST_MANIFESTS,
+      sessions: createSessionStatusSource('off'),
+      stepUp: 'required',
+    }).register({
       commands: [...kernelCommands, ...socialCommands, ...crmCommands, ...emailCommands, ...adsCommands],
       queries: [
         ...kernelQueries({ inboundDomain: null }),
@@ -117,25 +146,25 @@ suite('unified multi-channel campaign workspace end-to-end (#12848)', () => {
     const { item: campaign } = await rt.execute<{ item: MarketingCampaignSummary }>(
       'social.campaign.create',
       {
-        name: 'Sale Ngày Đôi 10/10 2027',
+        name: 'Sale Ngày Đôi 10/10 2026',
         occasionPreset: 'sale_10_10',
-        utmCampaign: 'sale_10_10_2027',
-        startsAt: '2027-10-01T00:00:00+07:00',
-        endsAt: '2027-10-15T23:59:59+07:00',
+        utmCampaign: 'sale_10_10_2026',
+        startsAt: '2026-03-01T00:00:00+07:00',
+        endsAt: '2026-03-15T23:59:59+07:00',
         goalSummary: 'Tăng đơn hàng trực tiếp dịp 10.10',
         budgetAmount: '5000000',
         currency: 'VND',
       },
       { actor, orgId },
     );
-    expect(campaign.utmCampaign).toBe('sale_10_10_2027');
+    expect(campaign.utmCampaign).toBe('sale_10_10_2026');
     expect(campaign.status).toBe('draft');
 
     // Duplicate active UTM is refused (409 CAMPAIGN_UTM_TAKEN)
     await expect(
       rt.execute(
         'social.campaign.create',
-        { name: 'Trùng UTM', utmCampaign: 'SALE_10_10_2027' },
+        { name: 'Trùng UTM', utmCampaign: 'SALE_10_10_2026' },
         { actor, orgId },
       ),
     ).rejects.toMatchObject({ code: 'CAMPAIGN_UTM_TAKEN', status: 409 });
@@ -146,8 +175,8 @@ suite('unified multi-channel campaign workspace end-to-end (#12848)', () => {
         'social.campaign.create',
         {
           name: 'Ngày ngược',
-          startsAt: '2027-10-20T00:00:00+07:00',
-          endsAt: '2027-10-10T00:00:00+07:00',
+          startsAt: '2026-03-20T00:00:00+07:00',
+          endsAt: '2026-03-10T00:00:00+07:00',
         },
         { actor, orgId },
       ),
@@ -186,7 +215,7 @@ suite('unified multi-channel campaign workspace end-to-end (#12848)', () => {
       );
       await c.query(
         `INSERT INTO ludy_crm.deal (org_id, id, party_id, pipeline_id, stage_id, title, currency, amount, closed_at, created_by)
-         VALUES ($1, $2, $3, $4, $5, 'Đơn combo 10.10', 'VND', '1200000', '2027-10-05T10:00:00+07:00', $6)`,
+         VALUES ($1, $2, $3, $4, $5, 'Đơn combo 10.10', 'VND', '1200000', '2026-03-05T10:00:00+07:00', $6)`,
         [orgId, dealId, partyId, wonStage.pipelineId, wonStage.id, owner],
       );
       await c.query(
@@ -206,21 +235,21 @@ suite('unified multi-channel campaign workspace end-to-end (#12848)', () => {
       );
       await c.query(
         `INSERT INTO ludy_email.campaign (org_id, id, name, topic_id, audience_id, subject, preheader, blocks, content_hash, status, utm_enabled, utm_campaign, total_recipients, open_count, created_by)
-         VALUES ($1, $2, 'Email mở bán 10.10', $3, $4, 'Ưu đãi 10.10', 'Giảm 10%', '[{"type":"text","text":"Xin chào"}]'::jsonb, 'h1', 'sent', true, 'sale_10_10_2027', 200, 75, $5)`,
+         VALUES ($1, $2, 'Email mở bán 10.10', $3, $4, 'Ưu đãi 10.10', 'Giảm 10%', '[{"type":"text","text":"Xin chào"}]'::jsonb, 'h1', 'sent', true, 'sale_10_10_2026', 200, 75, $5)`,
         [orgId, emailCampaignId, emailTopicId, emailAudienceId, owner],
       );
       await c.query(
         `INSERT INTO ludy_ads.ad_account (org_id, id, legal_entity_id, channel_connection_id, provider, external_account_id, name, currency, backfill_from, created_by)
-         VALUES ($1, $2, $3, $4, 'meta', 'act_1010', 'TK QC Hoa Sen', 'VND', '2027-09-01', $5)`,
+         VALUES ($1, $2, $3, $4, 'meta', 'act_1010', 'TK QC Hoa Sen', 'VND', '2026-02-01', $5)`,
         [orgId, adAccountId, legalEntityId, channelId, owner],
       );
       // Seed ad spend in VND and USD (two currencies to assert strict per-currency grouping)
-      // plus a longer-slug prefix-collision row that MUST NOT be claimed by 'sale_10_10_2027'.
+      // plus a longer-slug prefix-collision row that MUST NOT be claimed by 'sale_10_10_2026'.
       await c.query(
         `INSERT INTO ludy_ads.ad_spend_day (org_id, ad_account_id, legal_entity_id, level, external_object_id, object_name, day, currency, spend, impressions, clicks)
-         VALUES ($1, $2, $3, 'campaign', 'camp_vnd_1', 'Meta sale_10_10_2027', '2027-10-05', 'VND', '1000000', '5000', '120'),
-                ($1, $2, $3, 'campaign', 'camp_usd_1', 'Meta sale_10_10_2027 USD', '2027-10-06', 'USD', '50.00', '1000', '30'),
-                ($1, $2, $3, 'campaign', 'camp_prefix_collision', 'Meta sale_10_10_2027_extended', '2027-10-06', 'VND', '9999999', '9000', '200')`,
+         VALUES ($1, $2, $3, 'campaign', 'camp_vnd_1', 'Meta sale_10_10_2026', '2026-03-05', 'VND', '1000000', '5000', '120'),
+                ($1, $2, $3, 'campaign', 'camp_usd_1', 'Meta sale_10_10_2026 USD', '2026-03-06', 'USD', '50.00', '1000', '30'),
+                ($1, $2, $3, 'campaign', 'camp_prefix_collision', 'Meta sale_10_10_2026_extended', '2026-03-06', 'VND', '9999999', '9000', '200')`,
         [orgId, adAccountId, legalEntityId],
       );
     });
@@ -232,7 +261,7 @@ suite('unified multi-channel campaign workspace end-to-end (#12848)', () => {
         title: 'Trang ưu đãi 10.10',
         headline: 'Sale ngày đôi 10.10',
         allowPromoCode: true,
-        sourceTag: 'sale_10_10_2027',
+        sourceTag: 'sale_10_10_2026',
         ctaLabel: 'Đặt ngay',
       },
       { actor, orgId },
@@ -273,23 +302,23 @@ suite('unified multi-channel campaign workspace end-to-end (#12848)', () => {
 
       await c.query(
         `INSERT INTO ludy_social.campaign_qr_scan_daily (org_id, campaign_qr_id, scan_date, scan_count)
-         VALUES ($1, $2, '2027-10-05', 33)`,
+         VALUES ($1, $2, '2026-03-05', 33)`,
         [orgId, qr.item.id],
       );
       await c.query(
         `INSERT INTO ludy_crm.attribution_touch (org_id, id, party_id, touch_role, source_kind, utm_source, utm_medium, utm_campaign, touched_at)
-         VALUES ($1, $2, $3, 'first', 'qr', 'qr', 'offline', 'sale_10_10_2027', '2027-10-05T08:00:00+07:00')`,
+         VALUES ($1, $2, $3, 'first', 'qr', 'qr', 'offline', 'sale_10_10_2026', '2026-03-05T08:00:00+07:00')`,
         [orgId, randomUUID(), partyId],
       );
       await c.query(
         `INSERT INTO ludy_crm.sales_order (org_id, id, number, party_id, issuer_entity_id, buyer_name, deal_id, landing_page_id, promo_code_id, status, currency, subtotal, vat_amount, total, order_date, created_by)
-         VALUES ($1, $2, 'SO-1010-VND', $3, $4, 'Khách Hàng 10.10', $5, $6, $7, 'confirmed', 'VND', '4000000', '0', '4000000', '2027-10-06', $8),
-                ($1, $9, 'SO-1010-USD', $3, $4, 'Khách Hàng 10.10', $5, $6, NULL, 'confirmed', 'USD', '200.00', '0', '200.00', '2027-10-07', $8)`,
+         VALUES ($1, $2, 'SO-1010-VND', $3, $4, 'Khách Hàng 10.10', $5, $6, $7, 'confirmed', 'VND', '4000000', '0', '4000000', '2026-03-06', $8),
+                ($1, $9, 'SO-1010-USD', $3, $4, 'Khách Hàng 10.10', $5, $6, NULL, 'confirmed', 'USD', '200.00', '0', '200.00', '2026-03-07', $8)`,
         [orgId, orderVndId, partyId, issuerEntityId, dealId, lp.id, promoId, owner, orderUsdId],
       );
       await c.query(
         `INSERT INTO ludy_crm.promo_redemption (org_id, id, promo_code_id, target_kind, sales_order_id, party_id, currency, order_subtotal, discount_amount, status, applied_by, applied_at)
-         VALUES ($1, $2, $3, 'sales_order', $4, $5, 'VND', '4000000', '400000', 'applied', $6, '2027-10-06T12:00:00+07:00')`,
+         VALUES ($1, $2, $3, 'sales_order', $4, $5, 'VND', '4000000', '400000', 'applied', $6, '2026-03-06T12:00:00+07:00')`,
         [orgId, randomUUID(), promoId, orderVndId, partyId, owner],
       );
     });
@@ -391,5 +420,567 @@ suite('unified multi-channel campaign workspace end-to-end (#12848)', () => {
       { actor, orgId },
     );
     expect(restored.status).toBe('draft');
+  });
+
+  it('clamps far-future ROI windows to today and uses a lookback when startsAt is null with endsAt before created_at', async () => {
+    const owner = await upsertIdentity(appDb, {
+      issuer: 'test',
+      subject: randomUUID(),
+      email: `owner-win-${randomUUID().slice(0, 8)}@camp-e2e.test`,
+      name: 'Chủ Shop Cửa Sổ ROI',
+    });
+    const { orgId } = await createOrg(rt, asUser(owner), 'Shop Cửa Sổ ROI');
+    const actor = asUser(owner);
+    const today = vietnamTodayIso();
+    const twoDaysAgo = shiftIsoDay(today, -2);
+    const twoYearsAhead = shiftIsoDay(today, 730);
+    const fifteenDaysAgo = shiftIsoDay(today, -15);
+    const twentyDaysAgo = shiftIsoDay(today, -20);
+    const eighteenDaysAgo = shiftIsoDay(today, -18);
+
+    // 1. Running campaign ending more than 1 year in the future: toDay clamps to today so today's metrics are counted.
+    const { item: longRun } = await rt.execute<{ item: MarketingCampaignSummary }>(
+      'social.campaign.create',
+      {
+        name: 'Chiến dịch dài hạn 2 năm',
+        utmCampaign: 'evergreen_2y',
+        startsAt: `${twoDaysAgo}T00:00:00+07:00`,
+        endsAt: `${twoYearsAhead}T23:59:59+07:00`,
+      },
+      { actor, orgId },
+    );
+
+    const lpLong = await rt.execute<LandingPageDetail>(
+      'social.landing_page.create',
+      {
+        slug: `evergreen-${randomUUID().slice(0, 6)}`,
+        title: 'Trang ưu đãi dài hạn',
+        headline: 'Ưu đãi cả năm',
+        sourceTag: 'evergreen_2y',
+        ctaLabel: 'Đặt ngay',
+      },
+      { actor, orgId },
+    );
+    const qrLong = await rt.execute<{ item: CampaignQrSummary }>(
+      'social.campaign_qr.create',
+      {
+        name: 'QR Dài Hạn',
+        placement: 'counter_standee',
+        targetKind: 'landing_page',
+        targetSlug: lpLong.slug,
+        utmCampaign: 'evergreen_2y',
+      },
+      { actor, orgId },
+    );
+    await rt.execute(
+      'social.campaign.link_item',
+      { campaignId: longRun.id, assetKind: 'landing_page', assetId: lpLong.id },
+      { actor, orgId },
+    );
+    await rt.execute(
+      'social.campaign.link_item',
+      { campaignId: longRun.id, assetKind: 'campaign_qr', assetId: qrLong.item.id },
+      { actor, orgId },
+    );
+
+    // 2. Retroactive past campaign with startsAt = null and endsAt before created_at.
+    const { item: retro } = await rt.execute<{ item: MarketingCampaignSummary }>(
+      'social.campaign.create',
+      {
+        name: 'Chiến dịch quá khứ không có ngày bắt đầu',
+        utmCampaign: 'retro_past_camp',
+        endsAt: `${fifteenDaysAgo}T23:59:59+07:00`,
+      },
+      { actor, orgId },
+    );
+    const lpRetro = await rt.execute<LandingPageDetail>(
+      'social.landing_page.create',
+      {
+        slug: `retro-${randomUUID().slice(0, 6)}`,
+        title: 'Trang ưu đãi quá khứ',
+        headline: 'Tổng kết đợt cũ',
+        sourceTag: 'retro_past_camp',
+        ctaLabel: 'Xem lại',
+      },
+      { actor, orgId },
+    );
+    const qrRetro = await rt.execute<{ item: CampaignQrSummary }>(
+      'social.campaign_qr.create',
+      {
+        name: 'QR Đợt Cũ',
+        placement: 'counter_standee',
+        targetKind: 'landing_page',
+        targetSlug: lpRetro.slug,
+        utmCampaign: 'retro_past_camp',
+      },
+      { actor, orgId },
+    );
+    await rt.execute(
+      'social.campaign.link_item',
+      { campaignId: retro.id, assetKind: 'landing_page', assetId: lpRetro.id },
+      { actor, orgId },
+    );
+    await rt.execute(
+      'social.campaign.link_item',
+      { campaignId: retro.id, assetKind: 'campaign_qr', assetId: qrRetro.item.id },
+      { actor, orgId },
+    );
+
+    const partyId = randomUUID();
+    const channelId = randomUUID();
+    const adAccountId = randomUUID();
+    await withAdmin(async (c) => {
+      const entityRes = await c.query<{ id: string }>(
+        `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 LIMIT 1`,
+        [orgId],
+      );
+      const legalEntityId = entityRes.rows[0]?.id;
+      if (!legalEntityId) throw new Error('missing default legal entity');
+
+      await c.query(
+        `INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_id, display_name, status)
+         VALUES ($1, $2, 'sandbox', 'sb-win', 'Fanpage ROI', 'active')`,
+        [orgId, channelId],
+      );
+      await c.query(
+        `INSERT INTO ludy_kernel.party (org_id, id, kind, name)
+         VALUES ($1, $2, 'person', 'Khách ROI')`,
+        [orgId, partyId],
+      );
+      await c.query(
+        `INSERT INTO ludy_ads.ad_account (org_id, id, legal_entity_id, channel_connection_id, provider, external_account_id, name, currency, backfill_from, created_by)
+         VALUES ($1, $2, $3, $4, 'meta', 'act_win', 'TK QC ROI', 'VND', $5, $6)`,
+        [orgId, adAccountId, legalEntityId, channelId, shiftIsoDay(today, -60), owner],
+      );
+      // Today's metrics for the 2-year running campaign
+      await c.query(
+        `INSERT INTO ludy_social.campaign_qr_scan_daily (org_id, campaign_qr_id, scan_date, scan_count)
+         VALUES ($1, $2, $3, 19), ($1, $4, $5, 12)`,
+        [orgId, qrLong.item.id, today, qrRetro.item.id, twentyDaysAgo],
+      );
+      await c.query(
+        `INSERT INTO ludy_crm.attribution_touch (org_id, id, party_id, touch_role, source_kind, utm_source, utm_medium, utm_campaign, touched_at)
+         VALUES ($1, $2, $3, 'first', 'qr', 'qr', 'offline', 'evergreen_2y', $4)`,
+        [orgId, randomUUID(), partyId, `${today}T08:00:00+07:00`],
+      );
+      await c.query(
+        `INSERT INTO ludy_crm.sales_order (org_id, id, number, party_id, issuer_entity_id, buyer_name, landing_page_id, status, currency, subtotal, vat_amount, total, order_date, created_by)
+         VALUES ($1, $2, 'SO-LONG-1', $3, $4, 'Khách ROI', $5, 'confirmed', 'VND', '2500000', '0', '2500000', $6, $7),
+                ($1, $8, 'SO-RETRO-1', $3, $4, 'Khách ROI', $9, 'confirmed', 'VND', '900000', '0', '900000', $10, $7)`,
+        [orgId, randomUUID(), partyId, legalEntityId, lpLong.id, today, owner, randomUUID(), lpRetro.id, eighteenDaysAgo],
+      );
+      await c.query(
+        `INSERT INTO ludy_ads.ad_spend_day (org_id, ad_account_id, legal_entity_id, level, external_object_id, object_name, day, currency, spend, impressions, clicks)
+         VALUES ($1, $2, $3, 'campaign', 'camp_win_1', 'Meta evergreen_2y', $4, 'VND', '500000', '2000', '60')`,
+        [orgId, adAccountId, legalEntityId, today],
+      );
+    });
+
+    const { item: longDetail } = await rt.query<{ item: MarketingCampaignDetail }>(
+      'social.campaign.get',
+      { id: longRun.id },
+      { actor, orgId },
+    );
+    expect(longDetail.roi.periodFrom).toBe(twoDaysAgo);
+    expect(longDetail.roi.periodTo).toBe(today);
+    expect(longDetail.roi.qrScans).toBe(19);
+    expect(longDetail.roi.leads).toBe(1);
+    expect(longDetail.roi.confirmedOrders).toBe(1);
+    expect(longDetail.roi.revenueByCurrency).toEqual([{ currency: 'VND', amount: '2500000', count: 1 }]);
+    expect(longDetail.roi.adSpendByCurrency).toEqual([{ currency: 'VND', amount: '500000', count: 1 }]);
+    expect(longDetail.roi.roasByCurrency).toEqual([{ currency: 'VND', spend: '500000', revenue: '2500000', roas: '5.00' }]);
+
+    const briefSource = await rt.query<CampaignRoiBriefSourceOutput>(
+      'social.campaign.roi_brief_source',
+      { campaignId: longRun.id, language: 'vi' },
+      { actor, orgId },
+    );
+    expect(briefSource.roi.periodTo).toBe(today);
+    expect(briefSource.roi.qrScans).toBe(19);
+    expect(briefSource.roi.confirmedOrders).toBe(1);
+
+    const { item: retroDetail } = await rt.query<{ item: MarketingCampaignDetail }>(
+      'social.campaign.get',
+      { id: retro.id },
+      { actor, orgId },
+    );
+    expect(retroDetail.roi.periodTo).toBe(fifteenDaysAgo);
+    expect(retroDetail.roi.periodFrom).toBe(shiftIsoDay(fifteenDaysAgo, -29));
+    expect(retroDetail.roi.qrScans).toBe(12);
+    expect(retroDetail.roi.confirmedOrders).toBe(1);
+    expect(retroDetail.roi.revenueByCurrency).toEqual([{ currency: 'VND', amount: '900000', count: 1 }]);
+  });
+
+  it('enforces server-derived AI origin, email CTA button, idempotent retry near capacity, over-capacity refusal, and member LP gate on saveKitDrafts RPC', async () => {
+    const vault = new CredentialVault([parseVaultKey(randomBytes(32).toString('base64'))]);
+    const config = loadConfig({
+      DATABASE_URL: appUrl,
+      AUTH_JWT_SECRET: JWT_SECRET,
+      AUTH_ISSUER: JWT_ISSUER,
+      AUTH_SESSION_CHECK: 'off',
+      MIGRATIONS_DIR: MIGRATIONS,
+      WEB_DIST: '/nonexistent',
+    });
+    const app = createHttpApp({
+      config,
+      runtime: rt,
+      store: {} as BlobStore,
+      authenticate: createAuthenticator(config, appDb),
+      pool: appPool,
+      aiEnabled: false,
+      channels: { broker: vault, sandbox: true, publicUrl: 'https://campaigns.ludy.test' },
+    });
+
+    interface Account {
+      subject: string;
+      email: string;
+      session: string;
+      userId: string;
+    }
+    const ownerAcct: Account = {
+      subject: randomUUID(),
+      email: `owner-kit-${randomUUID().slice(0, 8)}@camp-e2e.test`,
+      session: randomUUID(),
+      userId: '',
+    };
+    const memberAcct: Account = {
+      subject: randomUUID(),
+      email: `member-kit-${randomUUID().slice(0, 8)}@camp-e2e.test`,
+      session: randomUUID(),
+      userId: '',
+    };
+
+    async function tokenFor(who: Account, options: { mfa?: boolean } = {}) {
+      const now = Math.floor(Date.now() / 1000);
+      const mfa = options.mfa ? { aal: 'aal2', amr: [{ method: 'totp', timestamp: now }] } : {};
+      return new SignJWT({
+        role: 'authenticated',
+        email: who.email,
+        session_id: who.session,
+        aal: 'aal1',
+        is_anonymous: false,
+        ...mfa,
+      })
+        .setProtectedHeader({ alg: 'HS256' })
+        .setSubject(who.subject)
+        .setIssuer(JWT_ISSUER)
+        .setAudience('authenticated')
+        .setIssuedAt()
+        .setExpirationTime('15m')
+        .sign(new TextEncoder().encode(JWT_SECRET));
+    }
+
+    let orgSlug = '';
+    let orgId = '';
+    async function rpc(path: string, token: string, input: unknown, slug: string | null = orgSlug) {
+      const response = await app.request(`/api/rpc/${path}`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${token}`,
+          'content-type': 'application/json',
+          ...(slug ? { 'x-ludy-org': slug } : {}),
+        },
+        body: JSON.stringify(input === undefined ? {} : { json: input }),
+      });
+      const raw = (await response.json().catch(() => null)) as ({ json?: unknown } & Record<string, unknown>) | null;
+      return { status: response.status, body: (raw && 'json' in raw ? raw.json : raw) as Record<string, any> };
+    }
+
+    const ownerToken = await tokenFor(ownerAcct);
+    const memberToken = await tokenFor(memberAcct);
+    for (const [acct, tok] of [
+      [ownerAcct, ownerToken],
+      [memberAcct, memberToken],
+    ] as const) {
+      const me = await rpc('me/get', tok, undefined, null);
+      expect(me.status).toBe(200);
+      acct.userId = String(me.body?.userId);
+    }
+
+    const orgRes = await rpc('org/create', ownerToken, { name: 'Shop Bộ Bản Nháp', idempotencyKey: randomUUID() }, null);
+    expect(orgRes.status).toBe(200);
+    orgSlug = String(orgRes.body?.slug);
+    orgId = String(orgRes.body?.orgId);
+
+    const invRes = await rpc('org/invite', await tokenFor(ownerAcct, { mfa: true }), {
+      email: memberAcct.email,
+      role: 'member',
+    });
+    expect(invRes.status).toBe(200);
+    const accRes = await rpc(
+      'invites/accept',
+      memberToken,
+      { token: String(invRes.body?.acceptPath).split('#')[1] },
+      null,
+    );
+    expect(accRes.status).toBe(200);
+
+    const channelId = randomUUID();
+    const emailTopicId = randomUUID();
+    const emailAudienceId = randomUUID();
+    await withAdmin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_id, display_name, status)
+         VALUES ($1, $2, 'sandbox', 'sb-kit', 'Fanpage Bộ Nháp', 'active')`,
+        [orgId, channelId],
+      );
+      await c.query(
+        `INSERT INTO ludy_email.topic (org_id, id, name, preference_text, created_by)
+         VALUES ($1, $2, 'Tin khuyến mãi', 'Nhận ưu đãi chiến dịch', $3)`,
+        [orgId, emailTopicId, ownerAcct.userId],
+      );
+      await c.query(
+        `INSERT INTO ludy_email.audience (org_id, id, name, kind, created_by)
+         VALUES ($1, $2, 'Khách hàng chiến dịch', 'static', $3)`,
+        [orgId, emailAudienceId, ownerAcct.userId],
+      );
+    });
+
+    // 1. Altered kit sent with originAi=false MUST still be marked AI on landing page, social posts, and email.
+    const campAiRes = await rpc('social/campaigns/create', ownerToken, {
+      name: 'Chiến dịch Kit AI',
+      occasionPreset: 'sale_10_10',
+      utmCampaign: 'kit_ai_check',
+      goalSummary: 'Đẩy đơn hàng tháng 10',
+    });
+    expect(campAiRes.status).toBe(200);
+    const campAi = campAiRes.body.item as MarketingCampaignSummary;
+    const baseAiKit = buildDeterministicCampaignKit({
+      campaignName: campAi.name,
+      utmCampaign: campAi.utmCampaign,
+      occasionPreset: campAi.occasionPreset,
+      goalSummary: campAi.goalSummary,
+      offerHint: 'Giảm 15%',
+      language: 'vi',
+    });
+    const alteredKit = {
+      ...baseAiKit,
+      landingPage: { ...baseAiKit.landingPage, headline: 'Tiêu đề tự sửa khác mẫu hệ thống' },
+    };
+    const saveAlteredRes = await rpc('social/campaigns/saveKitDrafts', ownerToken, {
+      campaignId: campAi.id,
+      kit: alteredKit,
+      offerHint: 'Giảm 15%',
+      language: 'vi',
+      originAi: false,
+      requestId: 'req-altered-kit-1',
+      createLandingPage: true,
+      socialChannelIds: [channelId],
+      emailTopicId,
+      emailAudienceId,
+    });
+    expect(saveAlteredRes.status).toBe(200);
+    expect(saveAlteredRes.body.createdLandingPageId).toBeTruthy();
+    expect(saveAlteredRes.body.createdSocialPostIds).toHaveLength(3);
+    expect(saveAlteredRes.body.createdEmailCampaignId).toBeTruthy();
+
+    await withAdmin(async (c) => {
+      const lpRow = await c.query<{ tainted: boolean; status: string }>(
+        `SELECT tainted, status FROM ludy_social.landing_page WHERE org_id = $1 AND id = $2`,
+        [orgId, saveAlteredRes.body.createdLandingPageId],
+      );
+      expect(lpRow.rows[0]).toEqual({ tainted: true, status: 'draft' });
+
+      const postRows = await c.query<{ origin: string; status: string }>(
+        `SELECT origin, status FROM ludy_social.post WHERE org_id = $1 AND id = ANY($2::uuid[])`,
+        [orgId, saveAlteredRes.body.createdSocialPostIds],
+      );
+      expect(postRows.rows).toHaveLength(3);
+      for (const r of postRows.rows) {
+        expect(r).toEqual({ origin: 'ai', status: 'draft' });
+      }
+
+      const emailRow = await c.query<{ ai_drafted: boolean; status: string }>(
+        `SELECT ai_drafted, status FROM ludy_email.campaign WHERE org_id = $1 AND id = $2`,
+        [orgId, saveAlteredRes.body.createdEmailCampaignId],
+      );
+      expect(emailRow.rows[0]).toEqual({ ai_drafted: true, status: 'draft' });
+    });
+
+    // 2. Exact deterministic kit with originAi=false is marked human AND attaches the CTA button pointing to /p/<slug>.
+    const campHumanRes = await rpc('social/campaigns/create', ownerToken, {
+      name: 'Chiến dịch Kit Mẫu',
+      occasionPreset: 'tet',
+      utmCampaign: 'kit_human_check',
+      goalSummary: 'Tăng lịch hẹn dịp Tết',
+    });
+    expect(campHumanRes.status).toBe(200);
+    const campHuman = campHumanRes.body.item as MarketingCampaignSummary;
+    const exactKit = buildDeterministicCampaignKit({
+      campaignName: campHuman.name,
+      utmCampaign: campHuman.utmCampaign,
+      occasionPreset: campHuman.occasionPreset,
+      goalSummary: campHuman.goalSummary,
+      offerHint: 'Tặng kèm quà Tết',
+      language: 'vi',
+    });
+    const humanPayload = {
+      campaignId: campHuman.id,
+      kit: exactKit,
+      offerHint: 'Tặng kèm quà Tết',
+      language: 'vi' as const,
+      originAi: false,
+      requestId: 'req-human-kit-1',
+      createLandingPage: true,
+      socialChannelIds: [channelId],
+      emailTopicId,
+      emailAudienceId,
+    };
+    const saveHumanRes = await rpc('social/campaigns/saveKitDrafts', ownerToken, humanPayload);
+    expect(saveHumanRes.status).toBe(200);
+    expect(saveHumanRes.body.createdLandingPageId).toBeTruthy();
+    expect(saveHumanRes.body.createdSocialPostIds).toHaveLength(3);
+    expect(saveHumanRes.body.createdEmailCampaignId).toBeTruthy();
+
+    await withAdmin(async (c) => {
+      const lpRow = await c.query<{ slug: string; tainted: boolean; status: string }>(
+        `SELECT slug, tainted, status FROM ludy_social.landing_page WHERE org_id = $1 AND id = $2`,
+        [orgId, saveHumanRes.body.createdLandingPageId],
+      );
+      expect(lpRow.rows[0]?.tainted).toBe(false);
+      expect(lpRow.rows[0]?.status).toBe('draft');
+      const lpSlug = lpRow.rows[0]?.slug;
+      expect(lpSlug).toBeTruthy();
+
+      const postRows = await c.query<{ origin: string; status: string }>(
+        `SELECT origin, status FROM ludy_social.post WHERE org_id = $1 AND id = ANY($2::uuid[])`,
+        [orgId, saveHumanRes.body.createdSocialPostIds],
+      );
+      expect(postRows.rows).toHaveLength(3);
+      for (const r of postRows.rows) {
+        expect(r).toEqual({ origin: 'human', status: 'draft' });
+      }
+
+      const emailRow = await c.query<{ ai_drafted: boolean; status: string; blocks: Array<Record<string, unknown>> }>(
+        `SELECT ai_drafted, status, blocks FROM ludy_email.campaign WHERE org_id = $1 AND id = $2`,
+        [orgId, saveHumanRes.body.createdEmailCampaignId],
+      );
+      expect(emailRow.rows[0]?.ai_drafted).toBe(false);
+      expect(emailRow.rows[0]?.status).toBe('draft');
+      expect(emailRow.rows[0]?.blocks).toContainEqual({
+        type: 'button',
+        label: exactKit.email.ctaLabel,
+        url: `https://campaigns.ludy.test/p/${lpSlug}`,
+        promotional: true,
+      });
+    });
+
+    // 3. Retry with the same requestId creates ZERO duplicates.
+    const retryHumanRes = await rpc('social/campaigns/saveKitDrafts', ownerToken, humanPayload);
+    expect(retryHumanRes.status).toBe(200);
+    expect(retryHumanRes.body.createdLandingPageId).toBe(saveHumanRes.body.createdLandingPageId);
+    expect(retryHumanRes.body.createdSocialPostIds).toEqual(saveHumanRes.body.createdSocialPostIds);
+    expect(retryHumanRes.body.createdEmailCampaignId).toBe(saveHumanRes.body.createdEmailCampaignId);
+    const humanDetail = await rpc('social/campaigns/get', ownerToken, { id: campHuman.id });
+    expect(humanDetail.status).toBe(200);
+    expect(humanDetail.body.item.assetCounts.total).toBe(5);
+
+    // 4. Member cannot create the landing page (skipped cleanly while social posts + email are still drafted).
+    const memberSaveRes = await rpc('social/campaigns/saveKitDrafts', memberToken, {
+      ...humanPayload,
+      requestId: 'req-member-kit-1',
+    });
+    expect(memberSaveRes.status).toBe(200);
+    expect(memberSaveRes.body.createdLandingPageId).toBeNull();
+    expect(memberSaveRes.body.createdSocialPostIds).toHaveLength(3);
+    expect(memberSaveRes.body.createdEmailCampaignId).toBeTruthy();
+    expect(
+      (memberSaveRes.body.skippedReasons as string[]).some((reason) => reason.includes('Trang đích')),
+    ).toBe(true);
+
+    // 5. Over-capacity kit writes NOTHING (96 existing + 5 planned > 100 => 422 CAMPAIGN_ITEMS_LIMIT_REACHED).
+    const campCapRes = await rpc('social/campaigns/create', ownerToken, {
+      name: 'Chiến dịch Giới Hạn 100',
+      utmCampaign: 'kit_cap_check',
+    });
+    expect(campCapRes.status).toBe(200);
+    const campCap = campCapRes.body.item as MarketingCampaignSummary;
+    const capKit = buildDeterministicCampaignKit({
+      campaignName: campCap.name,
+      utmCampaign: campCap.utmCampaign,
+      occasionPreset: campCap.occasionPreset,
+      goalSummary: campCap.goalSummary,
+      offerHint: null,
+      language: 'vi',
+    });
+
+    const dummyItemIds: string[] = [];
+    await withAdmin(async (c) => {
+      for (let i = 0; i < 96; i += 1) {
+        const id = randomUUID();
+        dummyItemIds.push(id);
+        await c.query(
+          `INSERT INTO ludy_social.marketing_campaign_item (org_id, id, campaign_id, asset_kind, asset_id, linked_by)
+           VALUES ($1, $2, $3, 'promo_code', $4, $5)`,
+          [orgId, id, campCap.id, randomUUID(), ownerAcct.userId],
+        );
+      }
+    });
+
+    const countOrgDrafts = () =>
+      withAdmin(async (c) => {
+        const lp = await c.query<{ n: string }>(`SELECT count(*)::text AS n FROM ludy_social.landing_page WHERE org_id = $1`, [orgId]);
+        const post = await c.query<{ n: string }>(`SELECT count(*)::text AS n FROM ludy_social.post WHERE org_id = $1`, [orgId]);
+        const email = await c.query<{ n: string }>(`SELECT count(*)::text AS n FROM ludy_email.campaign WHERE org_id = $1`, [orgId]);
+        const items = await c.query<{ n: string }>(
+          `SELECT count(*)::text AS n FROM ludy_social.marketing_campaign_item WHERE org_id = $1 AND campaign_id = $2`,
+          [orgId, campCap.id],
+        );
+        return {
+          lp: Number(lp.rows[0]?.n ?? 0),
+          post: Number(post.rows[0]?.n ?? 0),
+          email: Number(email.rows[0]?.n ?? 0),
+          items: Number(items.rows[0]?.n ?? 0),
+        };
+      });
+
+    const beforeOverCap = await countOrgDrafts();
+    const overCapRes = await rpc('social/campaigns/saveKitDrafts', ownerToken, {
+      campaignId: campCap.id,
+      kit: capKit,
+      language: 'vi',
+      originAi: false,
+      requestId: 'req-over-cap-1',
+      createLandingPage: true,
+      socialChannelIds: [channelId],
+      emailTopicId,
+      emailAudienceId,
+    });
+    expect(overCapRes.status).toBe(422);
+    expect(overCapRes.body).toMatchObject({ code: 'CAMPAIGN_ITEMS_LIMIT_REACHED' });
+    expect(await countOrgDrafts()).toEqual(beforeOverCap);
+
+    // 6. Retry near the 100-item capacity limit with the same requestId succeeds (95 + 5 = 100, retry at 100 replays cleanly).
+    await withAdmin(async (c) => {
+      await c.query(
+        `DELETE FROM ludy_social.marketing_campaign_item WHERE org_id = $1 AND id = $2`,
+        [orgId, dummyItemIds[0]],
+      );
+    });
+    const atCapPayload = {
+      campaignId: campCap.id,
+      kit: capKit,
+      language: 'vi' as const,
+      originAi: false,
+      requestId: 'req-at-cap-1',
+      createLandingPage: true,
+      socialChannelIds: [channelId],
+      emailTopicId,
+      emailAudienceId,
+    };
+    const atCapFirst = await rpc('social/campaigns/saveKitDrafts', ownerToken, atCapPayload);
+    expect(atCapFirst.status).toBe(200);
+    expect(atCapFirst.body.createdLandingPageId).toBeTruthy();
+    expect(atCapFirst.body.createdSocialPostIds).toHaveLength(3);
+    expect(atCapFirst.body.createdEmailCampaignId).toBeTruthy();
+    expect((await countOrgDrafts()).items).toBe(100);
+
+    // Retrying the exact same requestId at 100 items MUST NOT fail with 100 + 5 > 100.
+    const atCapRetry = await rpc('social/campaigns/saveKitDrafts', ownerToken, atCapPayload);
+    expect(atCapRetry.status).toBe(200);
+    expect(atCapRetry.body.createdLandingPageId).toBe(atCapFirst.body.createdLandingPageId);
+    expect(atCapRetry.body.createdSocialPostIds).toEqual(atCapFirst.body.createdSocialPostIds);
+    expect(atCapRetry.body.createdEmailCampaignId).toBe(atCapFirst.body.createdEmailCampaignId);
+    expect((await countOrgDrafts()).items).toBe(100);
   });
 });

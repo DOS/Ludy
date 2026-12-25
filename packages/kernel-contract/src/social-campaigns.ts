@@ -613,7 +613,7 @@ export function buildDeterministicCampaignKit(params: {
         subject: clampKitText(`${name}: your seasonal offer is ready`, 160, meta.labelEn),
         preheader: clampKitText(offer || goal, 180, meta.defaultGoalEn),
         bodyParagraph: clampKitText(
-          `Hello,\n\nWe are launching ${name}. ${offer || goal}.\n\nClick the button below to view full details, book an appointment, or apply your campaign offer before the campaign ends.`,
+          `Hello,\n\nWe are launching ${name}. ${offer || goal}.\n\nView full details, book an appointment, or apply your campaign offer before the campaign ends.`,
           2000,
           meta.defaultGoalEn,
         ),
@@ -678,7 +678,7 @@ export function buildDeterministicCampaignKit(params: {
       subject: clampKitText(`${name}: ưu đãi đặc biệt dành cho bạn`, 160, meta.labelVi),
       preheader: clampKitText(offer || goal, 180, meta.defaultGoalVi),
       bodyParagraph: clampKitText(
-        `Xin chào,\n\nChúng tôi chính thức khởi động chiến dịch ${name}. ${offer || goal}.\n\nMời bạn bấm vào nút bên dưới để xem chi tiết ưu đãi, đặt lịch hoặc đặt hàng trực tiếp trong thời gian diễn ra chương trình.`,
+        `Xin chào,\n\nChúng tôi chính thức khởi động chiến dịch ${name}. ${offer || goal}.\n\nMời bạn xem chi tiết ưu đãi, đặt lịch hoặc đặt hàng trực tiếp trong thời gian diễn ra chương trình.`,
         2000,
         meta.defaultGoalVi,
       ),

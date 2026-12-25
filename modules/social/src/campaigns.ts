@@ -286,12 +286,19 @@ function resolveCampaignRoiWindow(
   now: Date = new Date(),
 ): { fromDay: string; toDay: string } {
   const today = vietnamToday(now);
-  let fromDay = campaign.starts_at
-    ? vietnamDayOf(campaign.starts_at)
-    : vietnamDayOf(campaign.created_at) || shiftIsoDay(today, -29);
-  let toDay = campaign.ends_at ? vietnamDayOf(campaign.ends_at) : today;
-  if (toDay < fromDay) {
-    toDay = fromDay;
+  const rawEndDay = campaign.ends_at ? vietnamDayOf(campaign.ends_at) : today;
+  let toDay = rawEndDay > today ? today : rawEndDay;
+  let fromDay: string;
+  if (campaign.starts_at) {
+    fromDay = vietnamDayOf(campaign.starts_at);
+    if (toDay < fromDay) {
+      // Campaign has not started yet (starts_at > today): keep a 1-day window at starts_at
+      // rather than letting a far-future ends_at push fromDay past today.
+      toDay = fromDay;
+    }
+  } else {
+    const createdDay = vietnamDayOf(campaign.created_at);
+    fromDay = createdDay && createdDay <= toDay ? createdDay : shiftIsoDay(toDay, -29);
   }
   const spanDays = Math.floor((Date.parse(`${toDay}T00:00:00Z`) - Date.parse(`${fromDay}T00:00:00Z`)) / 86_400_000);
   if (spanDays >= MAX_ROI_WINDOW_DAYS) {
@@ -2197,12 +2204,57 @@ export const mcpMarketingCampaigns = defineQuery({
   },
 });
 
+export const marketingCampaignAssertKitCapacity = defineCommand({
+  name: 'social.campaign.assert_kit_capacity',
+  input: z.strictObject({
+    campaignId: zId,
+    plannedItemCount: z.number().int().min(1).max(10),
+  }),
+  risk: 'R0',
+  sideEffect: 'none',
+  access: EDITORS,
+  writes: [],
+  handler: async (ctx, input): Promise<{ ok: true; remainingSlots: number }> => {
+    const campaign = await ctx.trx
+      .selectFrom('ludy_social.marketing_campaign')
+      .select(['id', 'status'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.campaignId)
+      .executeTakeFirst();
+    if (!campaign) {
+      throw new DomainError('CAMPAIGN_NOT_FOUND', 404, 'Không tìm thấy chiến dịch');
+    }
+    if (campaign.status === 'archived') {
+      throw new DomainError('CAMPAIGN_ARCHIVED', 409, 'Chiến dịch đã lưu trữ không thể lưu thêm bản nháp');
+    }
+    const countRow = await ctx.trx
+      .selectFrom('ludy_social.marketing_campaign_item')
+      .select(sql<string>`count(*)::text`.as('cnt'))
+      .where('org_id', '=', ctx.orgId)
+      .where('campaign_id', '=', input.campaignId)
+      .executeTakeFirst();
+    const currentCount = Number(countRow?.cnt ?? 0);
+    if (currentCount + input.plannedItemCount > MARKETING_CAMPAIGN_MAX_ITEMS) {
+      throw new DomainError(
+        'CAMPAIGN_ITEMS_LIMIT_REACHED',
+        422,
+        `Chiến dịch chỉ còn chỗ cho ${Math.max(0, MARKETING_CAMPAIGN_MAX_ITEMS - currentCount)} tài sản; hãy bỏ bớt mục hoặc gỡ tài sản cũ trước khi lưu bộ bản nháp.`,
+      );
+    }
+    return {
+      ok: true,
+      remainingSlots: MARKETING_CAMPAIGN_MAX_ITEMS - currentCount,
+    };
+  },
+});
+
 export const marketingCampaignCommands = [
   marketingCampaignCreate,
   marketingCampaignUpdate,
   marketingCampaignArchive,
   marketingCampaignLinkItem,
   marketingCampaignUnlinkItem,
+  marketingCampaignAssertKitCapacity,
 ];
 
 export const marketingCampaignQueries = [

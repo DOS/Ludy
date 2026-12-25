@@ -172,7 +172,6 @@ import {
 import { CAPABILITIES, isProvider as isSocialProvider, strictestAltTextLimit } from '@ludy/mod-social/contract';
 import {
   SOCIAL_LISTENING_BINDING_PROVIDER,
-  MARKETING_CAMPAIGN_MAX_ITEMS,
   buildDeterministicCampaignKit,
   buildDeterministicCampaignQrCopy,
   type LandingPageDetail,
@@ -8773,6 +8772,12 @@ export function createRpcHandler(
             const isAiOrigin =
               input.originAi !== false || JSON.stringify(input.kit) !== JSON.stringify(deterministicTemplate);
 
+            // Separate per-step payload hashes scoped by client requestId so retries of the same
+            // submission are idempotent while later re-saves create fresh drafts instead of replaying stale keys.
+            const reqScope = input.requestId ?? randomBytes(12).toString('hex');
+            const hashPayload = (payload: unknown): string =>
+              createHash('sha256').update(JSON.stringify(payload)).digest('hex').slice(0, 16);
+
             const channelIds = [...new Set(input.socialChannelIds ?? [])].sort();
             const willCreateLp = input.createLandingPage && (role === 'owner' || role === 'admin');
             const willCreatePosts = channelIds.length > 0;
@@ -8781,24 +8786,31 @@ export function createRpcHandler(
               (willCreateLp ? 1 : 0) +
               (willCreatePosts ? input.kit.socialPosts.length : 0) +
               (willCreateEmail ? 1 : 0);
-            if (plannedItemCount > 0 && campaign.assetCounts.total + plannedItemCount > MARKETING_CAMPAIGN_MAX_ITEMS) {
-              throw new DomainError(
-                'CAMPAIGN_ITEMS_LIMIT_REACHED',
-                422,
-                `Chiến dịch chỉ còn chỗ cho ${Math.max(0, MARKETING_CAMPAIGN_MAX_ITEMS - campaign.assetCounts.total)} tài sản; hãy bỏ bớt mục hoặc gỡ tài sản cũ trước khi lưu bộ bản nháp.`,
+            if (plannedItemCount > 0) {
+              // Reserve capacity once per requestId so an over-capacity request writes nothing,
+              // while an idempotent retry of a partially completed request near the 100-item limit
+              // replays this reservation instead of double-counting already-linked items.
+              const capHash = hashPayload({
+                campaignId: campaign.id,
+                reqScope,
+                plannedItemCount,
+                willCreateLp,
+                channelIds,
+                emailTopicId: willCreateEmail ? input.emailTopicId : null,
+                emailAudienceId: willCreateEmail ? input.emailAudienceId : null,
+              });
+              await runtime.execute(
+                'social.campaign.assert_kit_capacity',
+                { campaignId: campaign.id, plannedItemCount },
+                { actor, orgId, idempotencyKey: `campaign-kit:${campaign.id}:${capHash}:capacity` },
               );
             }
 
             let createdLandingPageId: string | null = null;
+            let createdLandingPageSlug: string | null = null;
             const createdSocialPostIds: string[] = [];
             let createdEmailCampaignId: string | null = null;
             const skippedReasons: string[] = [];
-
-            // Separate per-step payload hashes scoped by client requestId so retries of the same
-            // submission are idempotent while later re-saves create fresh drafts instead of replaying stale keys.
-            const reqScope = input.requestId ?? randomBytes(12).toString('hex');
-            const hashPayload = (payload: unknown): string =>
-              createHash('sha256').update(JSON.stringify(payload)).digest('hex').slice(0, 16);
 
             // 1. Landing Page draft (strictly draft status, never auto-published).
             if (input.createLandingPage) {
@@ -8852,6 +8864,7 @@ export function createRpcHandler(
                 }
                 if (createdPage) {
                   createdLandingPageId = createdPage.id;
+                  createdLandingPageSlug = createdPage.slug;
                   try {
                     await runtime.execute(
                       'social.campaign.link_item',
@@ -8910,16 +8923,49 @@ export function createRpcHandler(
               skippedReasons.push('Chưa chọn chủ đề hoặc nhóm nhận email; đã bỏ qua tạo email chiến dịch nháp.');
             } else {
               try {
+                const existingLpPath =
+                  campaign.items.find(
+                    (it) =>
+                      it.assetKind === 'landing_page' &&
+                      typeof it.slugOrCode === 'string' &&
+                      it.slugOrCode.startsWith('/p/'),
+                  )?.slugOrCode ?? null;
+                const lpPath = createdLandingPageSlug ? `/p/${createdLandingPageSlug}` : existingLpPath;
+                const rawOrigin = (channels?.apiUrl ?? channels?.publicUrl ?? '').trim().replace(/\/+$/, '');
+                let landingPageUrl: string | null = null;
+                if (lpPath && /^https?:\/\//i.test(rawOrigin)) {
+                  try {
+                    const parsed = new URL(`${rawOrigin}${lpPath}`);
+                    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+                      landingPageUrl = parsed.toString();
+                    }
+                  } catch {
+                    landingPageUrl = null;
+                  }
+                }
+                const emailBlocks: Array<
+                  | { type: 'heading'; level: 2; text: string }
+                  | { type: 'text'; text: string; promotional: true }
+                  | { type: 'button'; label: string; url: string; promotional: true }
+                > = [
+                  { type: 'heading', level: 2, text: input.kit.email.subject.slice(0, 500) },
+                  { type: 'text', text: input.kit.email.bodyParagraph.slice(0, 5000), promotional: true },
+                ];
+                if (landingPageUrl && input.kit.email.ctaLabel.trim().length > 0) {
+                  emailBlocks.push({
+                    type: 'button',
+                    label: input.kit.email.ctaLabel.trim().slice(0, 120),
+                    url: landingPageUrl.slice(0, 1000),
+                    promotional: true,
+                  });
+                }
                 const emailPayload = {
                   name: input.kit.email.name.slice(0, 120),
                   topicId: input.emailTopicId!,
                   audienceId: input.emailAudienceId!,
                   subject: input.kit.email.subject.slice(0, 240),
                   preheader: input.kit.email.preheader.slice(0, 240),
-                  blocks: [
-                    { type: 'heading', level: 2, text: input.kit.email.subject.slice(0, 500) },
-                    { type: 'text', text: input.kit.email.bodyParagraph.slice(0, 5000), promotional: true },
-                  ],
+                  blocks: emailBlocks,
                   aiDrafted: isAiOrigin,
                   utmEnabled: true,
                   utmCampaign: campaign.utmCampaign.slice(0, 80),
