@@ -162,6 +162,12 @@ describe('pull', () => {
     expect((await failure(() => crowded.adapter.pull(SECRET, ACCOUNT, '2026-11-10T00:00:00.000Z'))).kind).toBe('too_many_lines');
   });
 
+  it('stops a halved window where the overlap starts', async () => {
+    const { adapter } = setup(Array.from({ length: 5001 }, (_, i) => line(new Date(Date.parse('2026-11-03T00:00:00Z') + i * 280_000).toISOString(), '1')));
+    const pull = await adapter.pull(SECRET, ACCOUNT, '2026-11-03T00:00:00.000Z');
+    expect(pull).toMatchObject({ cursor: '2026-11-18T03:00:00.000Z', more: true });
+  });
+
   it('asks for nothing when the cursor is ahead of this clock', async () => {
     const { adapter, calls } = setup();
     expect(await adapter.pull(SECRET, ACCOUNT, '2026-11-21T00:00:00.000Z')).toEqual({ transactions: [], cursor: '2026-11-21T00:00:00.000Z', more: false });

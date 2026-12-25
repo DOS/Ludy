@@ -184,8 +184,10 @@ export function stripeBankFeed(options: StripeOptions): BankFeedProvider {
       // From the start of a day: windows of whole days, each walked back from its newest transaction (Stripe lists no other way), halved when it holds more than one pull may carry.
       const from = Date.parse(`${at.day}T00:00:00Z`);
       for (let days = MAX_WINDOW_DAYS; ; days = Math.max(1, Math.floor(days / 2))) {
-        const end = from + days * DAY_MS;
-        // A first try that would end within the overlap goes on to the present, so the cursor it leaves is still OVERLAP_DAYS back.
+        // No window ends within the overlap when it can help it, so the cursor stays OVERLAP_DAYS back: a first try goes on to the present, a halved one stops at the last day that begins before the overlap.
+        const reach = from + days * DAY_MS;
+        const settledDay = Math.floor(settled / DAY_MS) * DAY_MS;
+        const end = reach > settled && days < MAX_WINDOW_DAYS && from < settledDay ? settledDay : reach;
         const bounded = end <= (days === MAX_WINDOW_DAYS ? settled : present);
         const entries: Entry[] = [];
         let more = true;

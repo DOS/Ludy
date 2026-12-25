@@ -190,6 +190,11 @@ describe('pull', () => {
     expect(await adapter.pull(SECRET, 'balance:EUR', '2026-11-20|')).toEqual({ transactions: [], cursor: '2026-11-20|', more: false });
   });
 
+  it('stops a halved window at the last day before the overlap', async () => {
+    const { adapter } = setup(Array.from({ length: 2600 }, (_, i) => txn(new Date(Date.parse('2026-11-03T00:00:00Z') + i * 560_000).toISOString(), 1)));
+    expect(await adapter.pull(SECRET, 'balance:USD', '2026-11-03|')).toMatchObject({ cursor: '2026-11-18|', more: true });
+  });
+
   it('halves a first window that holds too much, and says so when one day does', async () => {
     const spread = Array.from({ length: 2600 }, (_, i) => txn(new Date(Date.parse('2026-10-20T00:00:00Z') + i * 1_000_000).toISOString(), 1));
     const { adapter } = setup(spread);

@@ -157,9 +157,10 @@ export function wiseBankFeed(options: WiseOptions): BankFeedProvider {
       // A cursor at or after this clock (it was set back): nothing to ask for yet.
       if (from >= present) return { transactions: [], cursor: new Date(from).toISOString(), more: false };
       for (let days = MAX_WINDOW_DAYS; ; days = Math.max(1, Math.floor(days / 2))) {
-        // A first try that would end within the overlap goes on to the present, so the cursor it leaves is still OVERLAP_DAYS back.
+        // No window ends within the overlap when it can help it, so the cursor stays OVERLAP_DAYS back: a first try goes on to the present, a halved one stops where the overlap starts.
         const reach = from + days * DAY_MS;
-        const end = reach > (days === MAX_WINDOW_DAYS ? present - OVERLAP_DAYS * DAY_MS : present) ? present : reach;
+        const settled = present - OVERLAP_DAYS * DAY_MS;
+        const end = reach <= settled ? reach : days === MAX_WINDOW_DAYS ? present : from < settled ? settled : Math.min(reach, present);
         const answer = await call(
           apiToken,
           `/profiles/${profileId}/balance-statements/${balanceId}/statement.json`,
@@ -181,7 +182,7 @@ export function wiseBankFeed(options: WiseOptions): BankFeedProvider {
         read.sort((a, b) => a.at - b.at);
         const more = end < present;
         // A window that reaches the present leaves the cursor OVERLAP_DAYS back, never behind where it started.
-        const next = more ? end : Math.max(from, present - OVERLAP_DAYS * DAY_MS);
+        const next = more ? end : Math.max(from, settled);
         return { transactions: read.map((r) => r.line), cursor: new Date(next).toISOString(), more };
       }
     },
