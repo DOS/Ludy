@@ -1446,6 +1446,7 @@ export function InstantiateTemplateForm({
               <Label htmlFor="sign-tpl-inst-starter-tax">{t('starterPartyBTaxCodeLabel')}</Label>
               <Input
                 id="sign-tpl-inst-starter-tax"
+                className="max-md:min-h-11"
                 value={starterValues.party_b_tax_code ?? ''}
                 onChange={(e) => onChangeStarterValue('party_b_tax_code', e.target.value)}
                 maxLength={32}
@@ -1455,6 +1456,7 @@ export function InstantiateTemplateForm({
               <Label htmlFor="sign-tpl-inst-starter-value">{t('starterContractValueLabel')}</Label>
               <Input
                 id="sign-tpl-inst-starter-value"
+                className="max-md:min-h-11"
                 value={starterValues.contract_value ?? ''}
                 onChange={(e) => onChangeStarterValue('contract_value', e.target.value)}
                 maxLength={30}
@@ -1465,6 +1467,7 @@ export function InstantiateTemplateForm({
             <Label htmlFor="sign-tpl-inst-starter-address">{t('starterPartyBAddressLabel')}</Label>
             <Input
               id="sign-tpl-inst-starter-address"
+              className="max-md:min-h-11"
               value={starterValues.party_b_address ?? ''}
               onChange={(e) => onChangeStarterValue('party_b_address', e.target.value)}
               maxLength={500}

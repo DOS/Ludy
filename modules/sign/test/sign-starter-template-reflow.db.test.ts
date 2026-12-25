@@ -21,10 +21,12 @@ import {
 } from '@ludy/kernel';
 import { Runtime, contentGeneration, fileKey, sha256Hex } from '@ludy/kernel-runtime';
 import {
+  buildA4PageDimensions,
   buildDefaultStarterIntakeSchema,
   buildStarterDraftVariablesFromConfig,
   generateRawSigningToken,
   hashSigningToken,
+  parseStrictStarterDecimal,
   renderStarterContractPdf,
   signCommands,
   signManifest,
@@ -180,7 +182,7 @@ suite('eSign Wave 53C Zero-Word Starter Template -> Public Web Form A4 PDF Auto-
 
     const previewFileId = await ingestPdfBytes(orgId, ownerId, initialPdf.filename, initialPdf.bytes);
 
-    // 2. Save directly as an active Dynamic Reflow Template with starter_config_json
+    // 2. Save as Dynamic Reflow Template with starter_config_json, mark server-rendered A4 PDF inspected via system command, and activate
     const created = await runtime.execute<{
       templateId: string;
       status: string;
@@ -195,14 +197,32 @@ suite('eSign Wave 53C Zero-Word Starter Template -> Public Web Form A4 PDF Auto-
         sourceFileId: previewFileId,
         copyRolesAndFields: false,
         starterConfig,
-        starterRenderedPageCount: initialPdf.pageCount,
-        status: 'active',
+        status: 'draft',
       },
       { actor: asUser(ownerId), orgId },
     );
 
-    expect(created.status).toBe('active');
-    expect(created.inspectStatus).toBe('passed');
+    await runtime.execute(
+      'sign.template.inspect_complete',
+      {
+        templateId: created.templateId,
+        outcome: 'passed',
+        pageCount: initialPdf.pageCount,
+        pageDimensions: buildA4PageDimensions(initialPdf.pageCount),
+        detectedTags: [],
+      },
+      { actor: asSystem('sign.starter_reflow'), orgId },
+    );
+
+    const activated = await runtime.execute<{ status: string }>(
+      'sign.template.update',
+      {
+        templateId: created.templateId,
+        status: 'active',
+      },
+      { actor: asUser(ownerId), orgId },
+    );
+    expect(activated.status).toBe('active');
 
     // Verify template.list and template.get expose starterConfig & isStarterReflow
     const listed = await runtime.query<{
@@ -328,7 +348,7 @@ suite('eSign Wave 53C Zero-Word Starter Template -> Public Web Form A4 PDF Auto-
         SELECT ludy_sign.public_direct_start(
           ${tokenHash},
           ${'Lê Thị Hồng Nhung'},
-          ${'nhung@hoanggia.vn'},
+          ${'nhung@example.com'},
           ${null},
           ${signingTokenHash},
           ${null}::jsonb,
@@ -392,7 +412,17 @@ suite('eSign Wave 53C Zero-Word Starter Template -> Public Web Form A4 PDF Auto-
     expect(envDetail.envelope.pageCount).toBe(reflowPdf.pageCount);
     expect(envDetail.fields.every((f) => f.pageNumber === reflowPdf.pageCount)).toBe(true);
 
-    // 6. Test internal instantiation (sign.template.instantiate with starterReflow)
+    // Strict decimal validation rejects negative and comma-decimal inputs (no silent fallback)
+    expect(() => parseStrictStarterDecimal('-50000000')).toThrow();
+    expect(() => parseStrictStarterDecimal('50,5')).toThrow();
+    expect(() =>
+      buildStarterDraftVariablesFromConfig({
+        config: starterConfig,
+        values: { contract_value: '-100' },
+      }),
+    ).toThrow();
+
+    // 6. Test internal instantiation + synchronous apply_starter_reflow
     const instantiated = await runtime.execute<{ envelopeId: string; status: string }>(
       'sign.template.instantiate',
       {
@@ -404,12 +434,60 @@ suite('eSign Wave 53C Zero-Word Starter Template -> Public Web Form A4 PDF Auto-
           {
             roleKey: 'r2',
             name: 'Lê Thị Hồng Nhung',
-            email: 'nhung@hoanggia.vn',
+            email: 'nhung@example.com',
             deliveryMode: 'link',
             requireEmailOtp: false,
           },
         ],
-        starterReflow: {
+      },
+      { actor: asUser(ownerId), orgId },
+    );
+    await runtime.execute(
+      'sign.template.apply_starter_reflow',
+      {
+        envelopeId: instantiated.envelopeId,
+        fileId: reflowFileId,
+        pageCount: reflowPdf.pageCount,
+        preplacedFields: reflowPdf.preplacedFields.map((f) => ({
+          roleKey: f.roleKey,
+          fieldType: f.fieldType,
+          pageNumber: f.pageNumber,
+          xNorm: f.xNorm,
+          yNorm: f.yNorm,
+          wNorm: f.wNorm,
+          hNorm: f.hNorm,
+          label: f.label,
+          required: f.required,
+          ...(f.fontSizePt !== undefined ? { fontSizePt: f.fontSizePt } : {}),
+        })),
+      },
+      { actor: asSystem('sign.starter_reflow'), orgId },
+    );
+    const instDetail = await runtime.query<{
+      envelope: { sourceFileId: string; inspectStatus: string; pageCount: number };
+      fields: Array<{ pageNumber: number }>;
+    }>('sign.envelope.get', { envelopeId: instantiated.envelopeId }, { actor: asUser(ownerId), orgId });
+    expect(instDetail.envelope.sourceFileId).toBe(reflowFileId);
+    expect(instDetail.envelope.inspectStatus).toBe('passed');
+    expect(instDetail.envelope.pageCount).toBe(reflowPdf.pageCount);
+    expect(instDetail.fields.every((f) => f.pageNumber === reflowPdf.pageCount)).toBe(true);
+
+    // 7. Security invariant: hr_contract envelopes cannot receive starter reflow
+    const hrEnv = await runtime.execute<{ envelopeId: string }>(
+      'sign.envelope.create',
+      {
+        title: 'HR Confidential',
+        sourceKind: 'hr_contract',
+        sourceId: randomUUID(),
+        sourceFileId: previewFileId,
+      },
+      { actor: asUser(ownerId), orgId },
+    );
+    await expect(
+      runtime.execute(
+        'sign.template.apply_starter_reflow',
+        {
+          envelopeId: hrEnv.envelopeId,
           fileId: reflowFileId,
           pageCount: reflowPdf.pageCount,
           preplacedFields: reflowPdf.preplacedFields.map((f) => ({
@@ -425,47 +503,7 @@ suite('eSign Wave 53C Zero-Word Starter Template -> Public Web Form A4 PDF Auto-
             ...(f.fontSizePt !== undefined ? { fontSizePt: f.fontSizePt } : {}),
           })),
         },
-      },
-      { actor: asUser(ownerId), orgId },
-    );
-    const instDetail = await runtime.query<{
-      envelope: { sourceFileId: string; inspectStatus: string; pageCount: number };
-      fields: Array<{ pageNumber: number }>;
-    }>('sign.envelope.get', { envelopeId: instantiated.envelopeId }, { actor: asUser(ownerId), orgId });
-    expect(instDetail.envelope.sourceFileId).toBe(reflowFileId);
-    expect(instDetail.envelope.inspectStatus).toBe('passed');
-    expect(instDetail.envelope.pageCount).toBe(reflowPdf.pageCount);
-    expect(instDetail.fields.every((f) => f.pageNumber === reflowPdf.pageCount)).toBe(true);
-
-    // 7. Security invariant: hr_contract and meeting_minutes cannot use starterReflow
-    await expect(
-      runtime.execute(
-        'sign.template.instantiate',
-        {
-          templateId: created.templateId,
-          title: 'HR Confidential',
-          sourceKind: 'hr_contract',
-          sourceId: randomUUID(),
-          autoSend: false,
-          recipients: [{ roleKey: 'r2', name: 'Nhân viên A', deliveryMode: 'link', requireEmailOtp: false }],
-          starterReflow: {
-            fileId: reflowFileId,
-            pageCount: reflowPdf.pageCount,
-            preplacedFields: reflowPdf.preplacedFields.map((f) => ({
-              roleKey: f.roleKey,
-              fieldType: f.fieldType,
-              pageNumber: f.pageNumber,
-              xNorm: f.xNorm,
-              yNorm: f.yNorm,
-              wNorm: f.wNorm,
-              hNorm: f.hNorm,
-              label: f.label,
-              required: f.required,
-              ...(f.fontSizePt !== undefined ? { fontSizePt: f.fontSizePt } : {}),
-            })),
-          },
-        },
-        { actor: asUser(ownerId), orgId },
+        { actor: asSystem('sign.starter_reflow'), orgId },
       ),
     ).rejects.toMatchObject({ status: 403 });
 

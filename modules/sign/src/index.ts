@@ -152,6 +152,7 @@ export {
   formatContractDecimalAmount,
   isDynamicReflowStarterKind,
   neutralizeContractInputText,
+  parseStrictStarterDecimal,
   relationshipToFollowupTemplateKind,
   renderFollowupContractPdf,
   renderStarterContractPdf,

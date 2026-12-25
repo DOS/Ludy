@@ -1162,18 +1162,20 @@ export function buildDefaultStarterIntakeSchema(kind: SignDynamicReflowStarterKi
   return fields;
 }
 
-function normalizeStarterDecimalInput(raw: string | null | undefined): string | null {
-  if (raw === null || raw === undefined) return null;
-  const cleaned = neutralizeContractInputText(raw).replace(/[\s,]/g, '');
-  if (!cleaned) return null;
-  try {
-    const dec = money(cleaned);
-    if (!dec.isFinite() || dec.isNegative()) return null;
-    const formatted = dec.toDecimalPlaces(4, Decimal.ROUND_HALF_UP).toFixed();
-    return DECIMAL_VALUE_RE.test(formatted) ? formatted : null;
-  } catch {
-    return null;
+export function parseStrictStarterDecimal(raw: string): string {
+  const cleaned = neutralizeContractInputText(raw);
+  if (!DECIMAL_VALUE_RE.test(cleaned)) {
+    throw new Error('Contract value must be a non-negative decimal number using dot notation (e.g. 50000000 or 50000000.5)');
   }
+  const dec = money(cleaned);
+  if (!dec.isFinite() || dec.isNegative()) {
+    throw new Error('Contract value must be a non-negative decimal number');
+  }
+  const formatted = dec.toDecimalPlaces(4, Decimal.ROUND_HALF_UP).toFixed();
+  if (!DECIMAL_VALUE_RE.test(formatted)) {
+    throw new Error('Contract value exceeds allowed decimal precision or range');
+  }
+  return formatted;
 }
 
 export function buildStarterDraftVariablesFromConfig(params: {
@@ -1242,8 +1244,11 @@ export function buildStarterDraftVariablesFromConfig(params: {
 
   const submittedValue = pick('contract_value', 'gia_tri_hop_dong', 'gia_thue');
   const contractValue =
-    normalizeStarterDecimalInput(submittedValue) ??
-    normalizeStarterDecimalInput(config.defaultContractValue ?? null);
+    submittedValue !== null
+      ? parseStrictStarterDecimal(submittedValue)
+      : config.defaultContractValue
+        ? parseStrictStarterDecimal(config.defaultContractValue)
+        : null;
 
   const contractNumber = pick('contract_number', 'so_hop_dong');
 

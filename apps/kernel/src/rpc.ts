@@ -56,6 +56,7 @@ import {
   STARTER_CONTRACT_TEMPLATES,
   STARTER_TEMPLATE_CATALOG,
   assertSignCaProviderAllowed,
+  buildA4PageDimensions,
   buildDefaultStarterIntakeSchema,
   buildDeterministicSealExplanation,
   buildDeterministicStarterVariables,
@@ -19571,6 +19572,8 @@ export function createRpcHandler(
                   }
                 : null;
 
+            const STARTER_REFLOW_SYSTEM = { type: 'system' as const, component: 'sign.starter_reflow' };
+
             const created = await runtime.execute<{
               templateId: string;
               status: string;
@@ -19584,16 +19587,25 @@ export function createRpcHandler(
                 routingMode: enableDirectLink ? 'sequential' : 'parallel',
                 sourceFileId: ingested.fileId,
                 copyRolesAndFields: false,
-                ...(starterConfig
-                  ? {
-                      starterConfig,
-                      starterRenderedPageCount: rendered.pageCount,
-                      status: 'active' as const,
-                    }
-                  : { status: 'draft' as const }),
+                ...(starterConfig ? { starterConfig } : {}),
+                status: 'draft' as const,
               },
               { actor, orgId },
             );
+
+            if (starterConfig) {
+              await runtime.execute(
+                'sign.template.inspect_complete',
+                {
+                  templateId: created.templateId,
+                  outcome: 'passed',
+                  pageCount: rendered.pageCount,
+                  pageDimensions: buildA4PageDimensions(rendered.pageCount),
+                  detectedTags: [],
+                },
+                { actor: STARTER_REFLOW_SYSTEM, orgId },
+              );
+            }
 
             const rolesRes = await runtime.execute<{
               templateId: string;
@@ -19671,6 +19683,19 @@ export function createRpcHandler(
               { actor, orgId },
             );
 
+            let latestVersion = fieldsRes.version;
+            if (starterConfig) {
+              const activated = await runtime.execute<{ version: number }>(
+                'sign.template.update',
+                {
+                  templateId: created.templateId,
+                  status: 'active',
+                },
+                { actor, orgId },
+              );
+              latestVersion = activated.version;
+            }
+
             let directLinkToken: string | undefined;
             let intakeSchema: ReturnType<typeof buildDefaultStarterIntakeSchema> | undefined;
             if (enableDirectLink && isDynamicReflowStarterKind(input.kind)) {
@@ -19730,7 +19755,7 @@ export function createRpcHandler(
             return {
               templateId: created.templateId,
               sourceFileId: ingested.fileId,
-              version: fieldsRes.version,
+              version: latestVersion,
               rolesCount: rolesRes.roles.length,
               fieldsCount: fieldsRes.fieldCount,
               pageCount: rendered.pageCount,
@@ -19851,7 +19876,6 @@ export function createRpcHandler(
           inSign(context, async (orgId, actor) => {
             if (
               store &&
-              !input.starterReflow &&
               input.sourceKind !== 'hr_contract' &&
               input.sourceKind !== 'meeting_minutes'
             ) {
@@ -19865,11 +19889,20 @@ export function createRpcHandler(
               const starterConfig = detail?.template.starterConfig ?? null;
               if (starterConfig) {
                 const partyBRec = input.recipients.find((r) => r.roleKey === 'r2') ?? input.recipients[0];
-                const draftVars = buildStarterDraftVariablesFromConfig({
-                  config: starterConfig,
-                  submittedName: partyBRec?.name ?? null,
-                  values: input.starterValues ?? null,
-                });
+                let draftVars: ReturnType<typeof buildStarterDraftVariablesFromConfig>;
+                try {
+                  draftVars = buildStarterDraftVariablesFromConfig({
+                    config: starterConfig,
+                    submittedName: partyBRec?.name ?? null,
+                    values: input.starterValues ?? null,
+                  });
+                } catch (err) {
+                  throw new DomainError(
+                    'VALIDATION',
+                    422,
+                    err instanceof Error ? err.message : 'Invalid starter reflow variable value',
+                  );
+                }
                 const rendered = renderStarterContractPdf(draftVars);
                 const storageKey = fileKey(orgId, rendered.sha256);
                 await runtime.execute(
@@ -19891,29 +19924,50 @@ export function createRpcHandler(
                   },
                   { actor, orgId },
                 );
-                return runtime.execute(
+                const instRes = await runtime.execute<{
+                  envelopeId: string;
+                  status: 'draft' | 'sent';
+                  version: number;
+                  links: Array<{ signerId: string; token: string }>;
+                }>(
                   'sign.template.instantiate',
                   {
                     ...input,
-                    starterReflow: {
-                      fileId: ingested.fileId,
-                      pageCount: rendered.pageCount,
-                      preplacedFields: rendered.preplacedFields.map((f) => ({
-                        roleKey: f.roleKey,
-                        fieldType: f.fieldType,
-                        pageNumber: f.pageNumber,
-                        xNorm: f.xNorm,
-                        yNorm: f.yNorm,
-                        wNorm: f.wNorm,
-                        hNorm: f.hNorm,
-                        label: f.label,
-                        required: f.required,
-                        ...(f.fontSizePt !== undefined ? { fontSizePt: f.fontSizePt } : {}),
-                      })),
-                    },
+                    autoSend: false,
                   },
                   { actor, orgId },
                 );
+                await runtime.execute(
+                  'sign.template.apply_starter_reflow',
+                  {
+                    envelopeId: instRes.envelopeId,
+                    fileId: ingested.fileId,
+                    pageCount: rendered.pageCount,
+                    preplacedFields: rendered.preplacedFields.map((f) => ({
+                      roleKey: f.roleKey,
+                      fieldType: f.fieldType,
+                      pageNumber: f.pageNumber,
+                      xNorm: f.xNorm,
+                      yNorm: f.yNorm,
+                      wNorm: f.wNorm,
+                      hNorm: f.hNorm,
+                      label: f.label,
+                      required: f.required,
+                      ...(f.fontSizePt !== undefined ? { fontSizePt: f.fontSizePt } : {}),
+                    })),
+                  },
+                  { actor: { type: 'system' as const, component: 'sign.starter_reflow' }, orgId },
+                );
+                if (input.autoSend) {
+                  const sent = await runtime.execute<{
+                    envelopeId: string;
+                    status: 'sent';
+                    version: number;
+                    links: Array<{ signerId: string; token: string }>;
+                  }>('sign.envelope.send', { envelopeId: instRes.envelopeId }, { actor, orgId });
+                  return sent;
+                }
+                return instRes;
               }
             }
             return runtime.execute('sign.template.instantiate', input, { actor, orgId });

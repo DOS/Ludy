@@ -3202,13 +3202,6 @@ export const zSignStarterReflowValues = z
   .refine((v) => Object.keys(v).length <= SIGN_DIRECT_INTAKE_MAX_FIELDS, 'At most 30 starter values are allowed');
 export type SignStarterReflowValues = z.infer<typeof zSignStarterReflowValues>;
 
-export const zSignStarterReflowAttachment = z.strictObject({
-  fileId: zId,
-  pageCount: z.number().int().min(1).max(SIGN_MAX_PAGES),
-  preplacedFields: z.array(zSignStarterPreplacedField).min(1).max(24),
-});
-export type SignStarterReflowAttachment = z.infer<typeof zSignStarterReflowAttachment>;
-
 export const zSignTemplateSummary = z.strictObject({
   id: zId,
   title: z.string(),
@@ -3308,7 +3301,6 @@ export const zSignTemplateCreateInput = z
     copyRolesAndFields: z.boolean().default(true),
     copyFieldLogic: z.boolean().optional(),
     starterConfig: zSignTemplateStarterConfig.nullable().optional(),
-    starterRenderedPageCount: z.number().int().min(1).max(SIGN_MAX_PAGES).optional(),
     status: z.enum(['draft', 'active']).optional(),
     idempotencyKey: zId.optional(),
   })
@@ -3655,7 +3647,6 @@ export const zSignTemplateInstantiateInput = z.strictObject({
   quoteItems: z.array(zSignQuoteTableRowInput).max(SIGN_QUOTE_TABLE_MAX_ROWS).optional(),
   quoteCurrency: z.string().trim().regex(/^[A-Z]{3}$/, 'ISO 4217 currency code').optional(),
   starterValues: zSignStarterReflowValues.optional(),
-  starterReflow: zSignStarterReflowAttachment.optional(),
 });
 
 export const SIGN_TEMPLATE_PREFILL_STATUSES = ['used', 'off', 'budget', 'busy', 'no_vars', 'failed'] as const;
