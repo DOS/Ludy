@@ -648,6 +648,30 @@ export async function recordVoucherPayload(
     ];
   });
 
+  let disbursementItem: { supplier_payment_id: string; amount: string; legal_entity_id: string } | undefined;
+  if (ctx.proposalId && !supplierPaymentId) {
+    // Wave 26-1 (#12946): when a human approves a disbursement-reconciled voucher proposal, verify exact amount & legal entity
+    // before posting and link cash_voucher.supplier_payment_id so reversal guards protect the settled voucher.
+    disbursementItem = await ctx.trx
+      .selectFrom('ludy_finance.disbursement_batch_item')
+      .select(['supplier_payment_id', 'amount', 'legal_entity_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('voucher_proposal_id', '=', ctx.proposalId)
+      .where('status', '=', 'succeeded')
+      .executeTakeFirst();
+    if (disbursementItem) {
+      if (!money(total).eq(money(disbursementItem.amount)) || disbursementItem.legal_entity_id !== legalEntityId) {
+        throw new DomainError(
+          'SUPPLIER_PAYMENT_SETTLE_MISMATCH',
+          409,
+          'Số tiền hoặc pháp nhân của phiếu chi không khớp với khoản chi hộ đã thanh toán',
+          { paymentId: disbursementItem.supplier_payment_id },
+        );
+      }
+    }
+  }
+  const effectiveSupplierPaymentId = supplierPaymentId ?? disbursementItem?.supplier_payment_id ?? null;
+
   const voucher = await ctx.trx
     .insertInto('ludy_finance.cash_voucher')
     .values({
@@ -665,7 +689,7 @@ export async function recordVoucherPayload(
       counter_bank_line_id: payload.counterBankLineId ?? null,
       ...(storedFxRows.length > 0 ? { fx_settlements: sql`${JSON.stringify(storedFxRows)}::jsonb` as unknown as typeof storedFxRows } : {}),
       ...(payroll ? { payroll_run_id: payroll.runId, payroll_payment_kind: payroll.kind } : {}),
-      ...(supplierPaymentId ? { supplier_payment_id: supplierPaymentId } : {}),
+      ...(effectiveSupplierPaymentId ? { supplier_payment_id: effectiveSupplierPaymentId } : {}),
       created_by: ctx.actor.type === 'user' ? ctx.actor.userId : null,
     })
     .returning(['id', 'number'])
@@ -729,23 +753,38 @@ export async function recordVoucherPayload(
     await autoCloseDocumentRequestsForBankLines(ctx.trx, ctx.orgId, bankLineIds, matchedDocumentId);
   }
 
-  if (ctx.proposalId && !supplierPaymentId) {
-    // Wave 26-1 (#12946): when a human approves a disbursement-reconciled voucher proposal, settle the linked supplier_payment atomically.
-    const disbItem = await ctx.trx
-      .selectFrom('ludy_finance.disbursement_batch_item')
-      .select(['supplier_payment_id'])
+  if (disbursementItem) {
+    // Atomically mark the linked supplier_payment paid; if RLS refuses a non-owner/admin chief accountant
+    // or the payment status changed concurrently, roll back the entire voucher transaction cleanly.
+    const moved = await ctx.trx
+      .updateTable('ludy_finance.supplier_payment')
+      .set({ status: 'paid' })
       .where('org_id', '=', ctx.orgId)
-      .where('voucher_proposal_id', '=', ctx.proposalId)
-      .where('status', '=', 'succeeded')
+      .where('id', '=', disbursementItem.supplier_payment_id)
+      .where('status', '=', 'approved')
+      .returning('id')
       .executeTakeFirst();
-    if (disbItem) {
-      await ctx.trx
-        .updateTable('ludy_finance.supplier_payment')
-        .set({ status: 'paid' })
+    if (!moved) {
+      const current = await ctx.trx
+        .selectFrom('ludy_finance.supplier_payment')
+        .select('status')
         .where('org_id', '=', ctx.orgId)
-        .where('id', '=', disbItem.supplier_payment_id)
-        .where('status', '=', 'approved')
-        .execute();
+        .where('id', '=', disbursementItem.supplier_payment_id)
+        .executeTakeFirst();
+      if (current?.status === 'approved') {
+        throw new DomainError(
+          'FORBIDDEN',
+          403,
+          'Chỉ chủ sở hữu hoặc quản trị viên mới duyệt phiếu chi tất toán khoản chi hộ này',
+          { paymentId: disbursementItem.supplier_payment_id },
+        );
+      }
+      throw new DomainError(
+        'SUPPLIER_PAYMENT_NOT_APPROVED',
+        409,
+        'Khoản chi hộ này không còn ở trạng thái đã duyệt',
+        { paymentId: disbursementItem.supplier_payment_id },
+      );
     }
   }
 

@@ -508,7 +508,7 @@ export const disbursementBatchApproveDispatch = defineCommand({
     const { capDate } = await assertWithinVndCaps(ctx.trx, ctx.orgId, totalAmount);
 
     const batchId = randomUUID();
-    const stepUpAt = ctx.actor.mfaAt ? new Date(ctx.actor.mfaAt) : ctx.now;
+    const stepUpAt = ctx.actor.mfaAt ? new Date(ctx.actor.mfaAt * 1000) : ctx.now;
     await ctx.trx
       .insertInto('ludy_finance.disbursement_batch')
       .values({
@@ -652,13 +652,72 @@ export const disbursementBatchMarkSubmitting = defineCommand({
 
     const items = await ctx.trx
       .selectFrom('ludy_finance.disbursement_batch_item')
-      .select(['id', 'amount', 'cap_date'])
+      .select(['id', 'supplier_payment_id', 'purchase_document_id', 'amount', 'cap_date'])
       .where('org_id', '=', ctx.orgId)
       .where('batch_id', '=', batch.id)
       .where('status', '=', 'queued')
       .forUpdate()
       .execute();
     if (items.length === 0) return { ready: false as const, reason: 'EMPTY' };
+
+    // P1 TOCTOU guard: re-verify every linked supplier_payment, pinned bank account hash, 24h hold,
+    // non-voided purchase document, and frozen proposal amount under FOR UPDATE OF p before submitting.
+    const paymentIds = [...new Set(items.map((i) => i.supplier_payment_id))].sort();
+    const { rows: guardRows } = await sql<{
+      id: string;
+      status: string;
+      payable_ready: boolean;
+      account_ok: boolean;
+      voided: boolean;
+      frozen_amount: string | null;
+    }>`
+      SELECT p.id, p.status,
+             (p.payable_after IS NULL OR p.payable_after <= pg_catalog.now()) AS payable_ready,
+             (a.id IS NOT NULL AND a.status = 'active' AND a.number_hash = p.number_hash
+              AND a.hash_key_id = p.hash_key_id AND a.party_id = p.party_id) AS account_ok,
+             (v.document_id IS NOT NULL) AS voided,
+             (q.payload ->> 'amount') AS frozen_amount
+      FROM ludy_finance.supplier_payment p
+      LEFT JOIN ludy_finance.supplier_bank_account a ON a.org_id = p.org_id AND a.id = p.bank_account_id
+      LEFT JOIN ludy_finance.purchase_document_void v ON v.org_id = p.org_id AND v.document_id = p.purchase_document_id
+      LEFT JOIN ludy_kernel.proposal q ON q.org_id = p.org_id AND q.id = p.proposal_id AND q.command = ${SUPPLIER_PAYMENT_COMMAND}
+      WHERE p.org_id = ${ctx.orgId}::uuid AND p.id = ANY(${paymentIds}::uuid[])
+      ORDER BY p.id ASC
+      FOR UPDATE OF p
+    `.execute(ctx.trx);
+    const guardById = new Map(guardRows.map((r) => [r.id, r]));
+    const anyHeld = items.some((i) => guardById.get(i.supplier_payment_id)?.payable_ready === false);
+    if (anyHeld) return { ready: false as const, reason: 'HELD' };
+
+    const anyInvalid = items.some((i) => {
+      const g = guardById.get(i.supplier_payment_id);
+      if (!g) return true;
+      if (g.status !== 'approved' || !g.account_ok || g.voided) return true;
+      if (g.frozen_amount !== null && !money(g.frozen_amount).eq(money(i.amount))) return true;
+      return false;
+    });
+    if (anyInvalid) {
+      await ctx.trx
+        .updateTable('ludy_finance.disbursement_batch_item')
+        .set({ status: 'failed', provider_code: 'PRE_DISPATCH_GUARD', updated_at: sql`pg_catalog.now()` })
+        .where('org_id', '=', ctx.orgId)
+        .where('batch_id', '=', batch.id)
+        .where('status', '=', 'queued')
+        .execute();
+      const allAfter = await ctx.trx
+        .selectFrom('ludy_finance.disbursement_batch_item')
+        .select('status')
+        .where('org_id', '=', ctx.orgId)
+        .where('batch_id', '=', batch.id)
+        .execute();
+      await ctx.trx
+        .updateTable('ludy_finance.disbursement_batch')
+        .set({ status: computeBatchStatus(allAfter.map((r) => r.status)), updated_at: sql`pg_catalog.now()` })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', batch.id)
+        .execute();
+      return { ready: false as const, reason: 'PRE_DISPATCH_GUARD' };
+    }
 
     // Dispatch-time Vietnam-day accounting: re-verify daily cap for today's Vietnam date (prevents midnight rollover bypass).
     const today = await vietnamToday(ctx.trx);
@@ -669,7 +728,7 @@ export const disbursementBatchMarkSubmitting = defineCommand({
       WHERE i.org_id = ${ctx.orgId}::uuid
         AND i.batch_id <> ${batch.id}::uuid
         AND i.status IN ('queued', 'submitting', 'submitted', 'succeeded', 'ambiguous')
-        AND (i.cap_date = ${today}::date OR (i.cap_date IS NULL AND i.status = 'queued'))
+        AND (i.cap_date = ${today}::date OR i.status = 'queued')
     `.execute(ctx.trx);
     const batchTotal = items.reduce((acc, i) => acc.plus(money(i.amount)), money('0'));
     const projectedDaily = money(otherRows[0]?.total ?? '0').plus(batchTotal);
@@ -779,37 +838,58 @@ export const disbursementReconcileStatus = defineCommand({
       }
     }
 
-    const item = await ctx.trx
-      .selectFrom('ludy_finance.disbursement_batch_item')
-      .select([
-        'id',
-        'batch_id',
-        'legal_entity_id',
-        'supplier_payment_id',
-        'purchase_document_id',
-        'amount',
-        'status',
-        'voucher_proposal_id',
-      ])
-      .where('org_id', '=', ctx.orgId)
-      .where('idempotency_key', '=', input.idempotencyKey)
-      .forUpdate()
-      .executeTakeFirst();
+    // P1 cross-provider guard + batch lock: join disbursement_batch requiring b.provider = input.provider
+    // and lock both item and batch rows so a sandbox webhook/poll can never reconcile a live Tingee item
+    // and concurrent reconciliations compute batch status atomically.
+    const { rows: itemRows } = await sql<{
+      id: string;
+      batch_id: string;
+      legal_entity_id: string;
+      supplier_payment_id: string;
+      purchase_document_id: string;
+      amount: string;
+      status: DisbursementItemStatus;
+      provider_code: string | null;
+      voucher_proposal_id: string | null;
+    }>`
+      SELECT i.id, i.batch_id, i.legal_entity_id, i.supplier_payment_id, i.purchase_document_id,
+             i.amount::text AS amount, i.status, i.provider_code, i.voucher_proposal_id
+      FROM ludy_finance.disbursement_batch_item i
+      INNER JOIN ludy_finance.disbursement_batch b
+        ON b.org_id = i.org_id AND b.id = i.batch_id
+      WHERE i.org_id = ${ctx.orgId}::uuid
+        AND i.idempotency_key = ${input.idempotencyKey}
+        AND b.provider = ${input.provider}
+      FOR UPDATE OF i, b
+    `.execute(ctx.trx);
+    const item = itemRows[0];
 
     if (!item) {
       return { duplicate: false, found: false, voucherProposalId: null as string | null };
     }
 
-    if (item.status === 'succeeded' || item.status === 'cancelled') {
-      return { duplicate: false, found: true, voucherProposalId: item.voucher_proposal_id };
+    // P1 guard: once a webhook flagged AMOUNT_MISMATCH, a subsequent status poll (without reportedAmount)
+    // must NEVER clear ambiguous -> succeeded or create a voucher proposal.
+    if (item.provider_code === 'AMOUNT_MISMATCH') {
+      return { duplicate: false, found: true, status: 'ambiguous' as const, voucherProposalId: item.voucher_proposal_id };
+    }
+
+    // P1 guard: allow retry when succeeded item still has voucher_proposal_id === null (e.g. after PERIOD_LOCKED),
+    // while keeping already-settled succeeded items and cancelled items strictly terminal.
+    if (item.status === 'cancelled' || (item.status === 'succeeded' && item.voucher_proposal_id !== null)) {
+      return { duplicate: false, found: true, status: item.status, voucherProposalId: item.voucher_proposal_id };
     }
 
     // P1 guard: if a verified webhook reports an amount that differs from the approved item amount,
     // mark the item ambiguous with AMOUNT_MISMATCH and do NOT create a voucher proposal.
     const amountMismatch =
       input.reportedAmount !== undefined && !money(input.reportedAmount).eq(money(item.amount));
-    const effectiveStatus: DisbursementItemStatus = amountMismatch ? 'ambiguous' : input.status;
-    const effectiveProviderCode = amountMismatch ? 'AMOUNT_MISMATCH' : (input.providerCode ?? null);
+    const effectiveStatus: DisbursementItemStatus = amountMismatch
+      ? 'ambiguous'
+      : item.status === 'succeeded'
+        ? 'succeeded'
+        : input.status;
+    const effectiveProviderCode = amountMismatch ? 'AMOUNT_MISMATCH' : (input.providerCode ?? item.provider_code ?? null);
 
     let voucherProposalId = item.voucher_proposal_id;
     const settledAt =
