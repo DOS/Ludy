@@ -41,6 +41,7 @@ import { guardAiMeter } from './ai-meter.ts';
 import { actorOf, type AuthUser } from './auth.ts';
 import { ConcurrencyLimiter } from './concurrency.ts';
 import { isAllowedAppOrigin, type Config } from './config.ts';
+import { RateLimiter } from './rate-limit.ts';
 
 const SUBJECT_MAX_LEN = 256;
 const STEALTH_AND_CF_RE = /(?![\t\n\r])\p{Cc}|\p{Cf}|[\u{E0000}-\u{E007F}]/gu;
@@ -56,6 +57,10 @@ const DEFAULT_CONCURRENT_TURNS_TOTAL = 64;
 const DEFAULT_CONCURRENT_TURNS_PER_MEMBER = 2;
 const TURN_BUSY_RETRY_SECONDS = 2;
 const DEFINITIVE_PROVISION_REFUSAL_CODES = new Set(['provision_limit_reached', 'app_not_provisionable']);
+// Interactive provisioning rate limits (#7289): reserve headroom inside the gateway's 30 calls/min app budget
+// while preventing a single org from starving other tenants or the background sweep.
+const DEFAULT_PROVISION_PER_ORG_PER_MINUTE = 6;
+const DEFAULT_PROVISION_APP_PER_MINUTE = 10;
 
 const SSE_HEADERS = {
   'content-type': 'text/event-stream; charset=utf-8',
@@ -98,6 +103,8 @@ export interface CoworkerChatRouteDeps {
   agentProvisioning?: AgentProvisioningPort | undefined;
   aiMeter?: ((actor: UserActor) => AiMeter) | undefined;
   turnSlots?: ConcurrencyLimiter | undefined;
+  provisionOrgLimiter?: RateLimiter | undefined;
+  provisionAppLimiter?: RateLimiter | undefined;
   problem: (c: Context, error: unknown) => Response;
 }
 
@@ -339,6 +346,22 @@ export function mountCoworkerChatRoutes(
       total: DEFAULT_CONCURRENT_TURNS_TOTAL,
       perKey: DEFAULT_CONCURRENT_TURNS_PER_MEMBER,
     });
+  const provisionOrgLimiter =
+    deps.provisionOrgLimiter ?? new RateLimiter({ perMinute: DEFAULT_PROVISION_PER_ORG_PER_MINUTE, maxKeys: 10_000 });
+  const provisionAppLimiter =
+    deps.provisionAppLimiter ?? new RateLimiter({ perMinute: DEFAULT_PROVISION_APP_PER_MINUTE, maxKeys: 1 });
+  const enforceProvisionRateLimit = (c: Context, orgId: string): void => {
+    const orgDecision = provisionOrgLimiter.take(orgId);
+    if (!orgDecision.allowed) {
+      c.header('retry-after', String(orgDecision.retryAfterSeconds));
+      throw new DomainError('RATE_LIMITED', 429, 'Quá nhiều yêu cầu bật/tắt đồng nghiệp AI, hãy thử lại sau');
+    }
+    const appDecision = provisionAppLimiter.take('app');
+    if (!appDecision.allowed) {
+      c.header('retry-after', String(appDecision.retryAfterSeconds));
+      throw new DomainError('RATE_LIMITED', 429, 'Hệ thống đang xử lý nhiều yêu cầu bật/tắt đồng nghiệp AI, hãy thử lại sau');
+    }
+  };
   const encoder = new TextEncoder();
 
   app.get('/api/orgs/:orgId/coworkers', async (c) => {
@@ -392,6 +415,7 @@ export function mountCoworkerChatRoutes(
           { coworkerKey },
           { actor, orgId },
         );
+        enforceProvisionRateLimit(c, orgId);
         // Commit intent first so an interrupted/timed-out/pending POST never orphans an add-on agent:
         // when re-enabling a non-active row, clear old/possibly dead ids so a transient failure shows "preparing" (never "active" on a dead agent).
         const keepExistingIds = existing?.status === 'active';
@@ -491,6 +515,7 @@ export function mountCoworkerChatRoutes(
           { coworkerKey },
           { actor, orgId },
         );
+        enforceProvisionRateLimit(c, orgId);
         // Commit disabled + removalPending first so chat stops immediately even if the gateway refuses, times out, or the client disconnects.
         const disabledRow = await runtime.execute<CoworkerEntitlementView>(
           'kernel.coworker.entitlement.set',

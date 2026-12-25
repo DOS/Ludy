@@ -29,10 +29,10 @@ export const COWORKER_PROVISION_ORGS_PER_PASS = 20;
 export const COWORKER_AGENT_END_PER_PASS = 10;
 // An org (or a queue entry) that has failed this many tries (about two hours of backoff) is logged once as stuck, so an operator sees it (docs/runbooks/org-offboarding.md).
 export const COWORKER_STUCK_AFTER = 6;
-// Pace per gateway HTTP call (L6, #7295): the gateway enforces 30 provisioning calls per minute per app.
-// Provision makes 1 call (POST); remove and agent-end make up to 2 (GET + DELETE). At 2.2s per call weight,
-// any 60-second window stays at or below 28 calls while a worst-case pass (60 calls) finishes in ~2.2 minutes.
-export const COWORKER_PROVISION_CALL_GAP_MS = 2_200;
+// Pace per gateway HTTP call (L6, #7295, #7289): the gateway enforces 30 provisioning calls per minute per app.
+// Provision makes 1 call (POST); remove and agent-end make up to 2 (GET + DELETE). At 3.0s per call weight,
+// the background sweep uses at most 20 calls/min, reserving 10 calls/min of headroom for interactive 1-click toggles.
+export const COWORKER_PROVISION_CALL_GAP_MS = 3_000;
 // Upper bound on the in-memory stuck-logged set (L3, #7295): per-org retry state moved to Postgres in #7659,
 // and bounding this set prevents stale entries (orgs resolved or purged out of band) from growing unboundedly.
 export const COWORKER_STUCK_LOGGED_MAX = 1_000;

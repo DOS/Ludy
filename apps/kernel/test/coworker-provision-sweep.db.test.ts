@@ -25,6 +25,7 @@ import { DomainError, Runtime, type BlobStore } from '@ludy/kernel-runtime';
 import type { AuthUser } from '../src/auth.ts';
 import type { Config } from '../src/config.ts';
 import { mountCoworkerChatRoutes } from '../src/coworker-chat.ts';
+import { RateLimiter } from '../src/rate-limit.ts';
 import {
   COWORKER_PROVISION_CALL_GAP_MS,
   COWORKER_STUCK_AFTER,
@@ -891,6 +892,8 @@ suite('org provisioning sweep (#7278)', () => {
       runtime: appRuntime,
       externalAgentChat: NOOP_EXTERNAL_AGENT_CHAT_PORT,
       agentProvisioning: fakeProvisioning,
+      provisionOrgLimiter: new RateLimiter({ perMinute: 20, maxKeys: 100 }),
+      provisionAppLimiter: new RateLimiter({ perMinute: 40, maxKeys: 1 }),
       problem: (c, error) => {
         if (error instanceof DomainError) return c.json({ code: error.code, message: error.message }, error.status as 400);
         return c.json({ code: 'INTERNAL' }, 500);
@@ -1127,5 +1130,45 @@ suite('org provisioning sweep (#7278)', () => {
       )
     ).rows[0];
     expect(afterWorkerOverlap).toEqual({ external_agent_id: null, removal_pending: false });
+
+    // Per-org interactive toggle rate limiter returns 429 for a noisy org without starving another org.
+    const limitedApp = new Hono<{ Variables: { user: AuthUser } }>();
+    limitedApp.use('*', async (c, next) => {
+      const uid = c.req.header('x-test-user') ?? ownerUserId;
+      c.set('user', { userId: uid, issuer: 'cw-provision', subject: uid, aal: 'aal1' } as AuthUser);
+      await next();
+    });
+    nextFailure = null;
+    nextGrantId = 'grant-rate-ok';
+    mountCoworkerChatRoutes(limitedApp, {
+      config: { AUTH_ISSUER: 'cw-provision', PUBLIC_URL: 'http://localhost', APP_URL: 'http://localhost' } as unknown as Config,
+      runtime: appRuntime,
+      externalAgentChat: NOOP_EXTERNAL_AGENT_CHAT_PORT,
+      agentProvisioning: fakeProvisioning,
+      provisionOrgLimiter: new RateLimiter({ perMinute: 1, maxKeys: 10 }),
+      provisionAppLimiter: new RateLimiter({ perMinute: 5, maxKeys: 1 }),
+      problem: (c, error) => {
+        if (error instanceof DomainError) return c.json({ code: error.code, message: error.message }, error.status as 400);
+        return c.json({ code: 'INTERNAL' }, 500);
+      },
+    });
+    const orgAFirst = await limitedApp.request(`/api/orgs/${org}/coworkers/marketing`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', 'x-test-user': ownerUserId },
+      body: JSON.stringify({ status: 'active' }),
+    });
+    expect(orgAFirst.status).toBe(200);
+    const orgASecond = await limitedApp.request(`/api/orgs/${org}/coworkers/marketing`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', 'x-test-user': ownerUserId },
+      body: JSON.stringify({ status: 'disabled' }),
+    });
+    expect(orgASecond.status).toBe(429);
+    const orgBFirst = await limitedApp.request(`/api/orgs/${otherOrg}/coworkers/marketing`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', 'x-test-user': outsiderUserId },
+      body: JSON.stringify({ status: 'active' }),
+    });
+    expect(orgBFirst.status).toBe(200);
   });
 });
