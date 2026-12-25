@@ -984,6 +984,168 @@ describe('persistent offline field queue, reconnect flush, deduplication, and se
     expect(createMock.mock.calls[0]?.[0]?.unitCost).toBe('12.50');
   });
 
+  it('preserves outcomeUnknown across MFA/auth/409-RETRY refusals and recovers cold-start syncing drafts', async () => {
+    const kv = makeMemoryKv();
+    const queue = createTeamworkMaterialReceiptsQueue(kv);
+    const scope = makeScope();
+    const crypto = fakeCrypto(23);
+
+    const enq = await queue.enqueueBatch(
+      scope,
+      [
+        {
+          projectId: 'proj-1',
+          projectName: 'Site A',
+          materialName: 'Rebar D16',
+          unit: 'kg',
+          quantity: '500.0000',
+          unitCost: '18500.00',
+          currency: 'VND',
+          supplierName: 'Hoa Phat',
+          supplierContact: '',
+          deliveryDate: '2026-04-28',
+          receiptNumber: 'RB-01',
+          budgetLineId: 'boq-1',
+          budgetLineLabel: 'Steel',
+          siteLogId: null,
+          siteLogLabel: null,
+          status: 'submitted',
+          notes: '',
+        },
+      ],
+      { crypto, now: () => 5_000_000 },
+    );
+    expect(enq.ok).toBe(true);
+    if (!enq.ok) return;
+    const item = enq.added[0]!;
+
+    const client = makeMockClient();
+    const createMock = client.projects.materialReceipts.create as ReturnType<typeof vi.fn>;
+
+    // Attempt 1: Network loss sets outcomeUnknown = true
+    createMock.mockRejectedValueOnce(new TypeError('Network request failed'));
+    const r1 = await flushMaterialReceiptsQueue({
+      queue,
+      scope,
+      projectId: 'proj-1',
+      client,
+      forceRetry: true,
+      now: () => 5_001_000,
+    });
+    expect(r1.stoppedReason).toBe('offline');
+    expect(r1.items[0]?.outcomeUnknown).toBe(true);
+
+    // Attempt 2: MFA_REQUIRED (pre-idempotency refusal) MUST keep outcomeUnknown = true
+    createMock.mockRejectedValueOnce(
+      Object.assign(new Error('MFA required'), { status: 403, code: 'MFA_REQUIRED' }),
+    );
+    const r2 = await flushMaterialReceiptsQueue({
+      queue,
+      scope,
+      projectId: 'proj-1',
+      client,
+      forceRetry: true,
+      now: () => 5_005_000,
+    });
+    expect(r2.stoppedReason).toBe('mfa');
+    expect(r2.items[0]?.outcomeUnknown).toBe(true);
+    const blockedAfterMfa = await queue.updateDraft(
+      scope,
+      item.id,
+      { quantity: '501.0000' },
+      { crypto, now: () => 5_005_100 },
+    );
+    expect(blockedAfterMfa.ok).toBe(false);
+    expect(blockedAfterMfa.reason).toBe('outcome_unknown');
+
+    // Attempt 3: 409 RETRY (still processing in-flight on server) MUST stay transient + outcomeUnknown = true
+    createMock.mockRejectedValueOnce(
+      Object.assign(new Error('Still processing'), { status: 409, code: 'RETRY' }),
+    );
+    const r3 = await flushMaterialReceiptsQueue({
+      queue,
+      scope,
+      projectId: 'proj-1',
+      client,
+      forceRetry: true,
+      now: () => 5_010_000,
+    });
+    expect(r3.stoppedReason).toBe('done');
+    expect(r3.items[0]?.outcomeUnknown).toBe(true);
+    expect(r3.items[0]?.retryable).toBe(true);
+    expect(r3.items[0]?.syncStatus).toBe('pending');
+    expect(r3.items[0]?.idempotencyKey).toBe(item.idempotencyKey);
+    expect(shouldRetainMaterialIdempotencyKeyAfterError('generic', 'RETRY')).toBe(true);
+
+    // Attempt 4: Definitive command-handler rejection (PROJECT_BUDGET_LINE_ARCHIVED) clears outcomeUnknown
+    createMock.mockRejectedValueOnce(
+      Object.assign(new Error('BOQ archived'), {
+        status: 409,
+        code: 'PROJECT_BUDGET_LINE_ARCHIVED',
+      }),
+    );
+    const r4 = await flushMaterialReceiptsQueue({
+      queue,
+      scope,
+      projectId: 'proj-1',
+      client,
+      forceRetry: true,
+      now: () => 5_020_000,
+    });
+    expect(r4.items[0]?.outcomeUnknown).toBe(false);
+    expect(r4.items[0]?.retryable).toBe(false);
+    const unlockedEdit = await queue.updateDraft(
+      scope,
+      item.id,
+      { budgetLineId: null, budgetLineLabel: null },
+      { crypto, now: () => 5_021_000 },
+    );
+    expect(unlockedEdit.ok).toBe(true);
+    expect(unlockedEdit.item?.idempotencyKey).not.toBe(item.idempotencyKey);
+
+    // Cold-start recovery: simulate an item persisted as `syncing` before app kill, read by a fresh instance
+    await queue.update(scope, (curr) => ({
+      items: curr.map((e) => ({ ...e, syncStatus: 'syncing' as const, outcomeUnknown: false })),
+      write: true,
+    }));
+    const restartedQueue = createTeamworkMaterialReceiptsQueue(kv);
+    const recovered = await restartedQueue.load(scope);
+    expect(recovered).toHaveLength(1);
+    expect(recovered[0]?.syncStatus).toBe('pending');
+    expect(recovered[0]?.outcomeUnknown).toBe(true);
+  });
+
+  it('returns too_large when serialized queue payload exceeds Keychain chunk limit', async () => {
+    const kv = makeMemoryKv();
+    const queue = createTeamworkMaterialReceiptsQueue(kv);
+    const scope = makeScope();
+    const crypto = fakeCrypto(29);
+
+    // 40 chunks * 1600 bytes = 64 KB max; 20 items (under 30 cap) * ~4 KB notes exceeds limit
+    const hugeNote = 'X'.repeat(3800);
+    const hugeBatch = Array.from({ length: 20 }, (_, i) => ({
+      projectId: 'proj-1',
+      projectName: 'Site Huge',
+      materialName: `Material ${i + 1}`,
+      unit: 'pcs',
+      quantity: '1.0000',
+      unitCost: '10000.00',
+      currency: 'VND' as const,
+      supplierName: 'Long Supplier Name Ltd',
+      supplierContact: 'ops@example.com',
+      deliveryDate: '2026-04-28',
+      receiptNumber: `BIG-${i + 1}`,
+      budgetLineId: null,
+      budgetLineLabel: null,
+      siteLogId: null,
+      siteLogLabel: null,
+      status: 'draft' as const,
+      notes: hugeNote,
+    }));
+    const res = await queue.enqueueBatch(scope, hugeBatch, { crypto, now: () => 6_000_000 });
+    expect(res).toEqual({ ok: false, reason: 'too_large' });
+  });
+
   it('enforces queue cap and wipes encrypted queue + idempotency store on sign-out or org switch', async () => {
     const kv = makeMemoryKv();
     const queue = createTeamworkMaterialReceiptsQueue(kv);

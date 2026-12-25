@@ -181,6 +181,7 @@ export function shouldRetainMaterialIdempotencyKeyAfterError(
   code?: string | null,
 ): boolean {
   if (code === 'IDEMPOTENCY_MISMATCH') return false;
+  if (code === 'RETRY') return true;
   return kind === 'offline' || kind === 'generic' || kind === 'mfa';
 }
 
@@ -825,6 +826,9 @@ export function classifyMaterialReceiptError(
   ) {
     return { kind: 'not-found', code, message };
   }
+  if (code === 'RETRY') {
+    return { kind: 'generic', code, message };
+  }
   if (info.status === 409 || code === 'IDEMPOTENCY_MISMATCH') {
     return { kind: 'conflict', code, message };
   }
@@ -1210,7 +1214,14 @@ export interface TeamworkMaterialReceiptsQueue {
     guard?: MaterialQueueWriteGuard,
   ): Promise<{
     ok: boolean;
-    reason?: 'invalid_scope' | 'not_found' | 'in_flight' | 'outcome_unknown' | 'invalid_input' | 'storage_error';
+    reason?:
+      | 'invalid_scope'
+      | 'not_found'
+      | 'in_flight'
+      | 'outcome_unknown'
+      | 'invalid_input'
+      | 'too_large'
+      | 'storage_error';
     item: QueuedMaterialReceiptItem | null;
     items: QueuedMaterialReceiptItem[];
   }>;
@@ -1328,7 +1339,10 @@ function isMaterialQueueStage(raw: unknown): raw is MaterialQueueStage {
   );
 }
 
-function parseQueuedMaterialReceiptItem(raw: unknown): QueuedMaterialReceiptItem | null {
+function parseQueuedMaterialReceiptItem(
+  raw: unknown,
+  activeInFlightIds?: ReadonlySet<string>,
+): QueuedMaterialReceiptItem | null {
   if (!raw || typeof raw !== 'object') return null;
   const r = raw as Record<string, unknown>;
   if (
@@ -1356,10 +1370,15 @@ function parseQueuedMaterialReceiptItem(raw: unknown): QueuedMaterialReceiptItem
   ) {
     return null;
   }
+  const id = r.id.trim();
   const nextRetryAt =
     typeof r.nextRetryAt === 'number' && Number.isFinite(r.nextRetryAt) ? r.nextRetryAt : null;
+  // Cold-start recovery: only recover `syncing` -> `pending` (with `outcomeUnknown: true`) when
+  // the item is NOT actively in-flight in this live queue instance (e.g. after app restart/kill).
+  const isLiveInFlight = r.syncStatus === 'syncing' && Boolean(activeInFlightIds?.has(id));
+  const isColdStartRecovered = r.syncStatus === 'syncing' && !isLiveInFlight;
   return {
-    id: r.id.trim(),
+    id,
     idempotencyKey: r.idempotencyKey.trim(),
     projectId: r.projectId.trim(),
     projectName: typeof r.projectName === 'string' ? r.projectName.trim().slice(0, 200) : '',
@@ -1382,13 +1401,11 @@ function parseQueuedMaterialReceiptItem(raw: unknown): QueuedMaterialReceiptItem
     deliveryDate: r.deliveryDate.trim(),
     status: r.status,
     notes: clipText(r.notes as string | undefined, MATERIAL_RECEIPT_NOTES_MAX),
-    // Cold-start recovery: any item left in `syncing` from a killed app returns to `pending`
-    // and marks `outcomeUnknown: true` because the in-flight request may have committed on the server.
-    syncStatus: r.syncStatus === 'syncing' ? 'pending' : r.syncStatus,
+    syncStatus: isColdStartRecovered ? 'pending' : r.syncStatus,
     attempts: r.attempts,
     nextRetryAt,
     retryable: r.retryable !== false,
-    outcomeUnknown: r.syncStatus === 'syncing' ? true : r.outcomeUnknown === true,
+    outcomeUnknown: isColdStartRecovered ? true : r.outcomeUnknown === true,
     lastErrorCode: clipNullableText(r.lastErrorCode as string | null | undefined, 80),
     lastErrorMessage: clipNullableText(r.lastErrorMessage as string | null | undefined, 240),
     createdAt: r.createdAt,
@@ -1414,9 +1431,12 @@ function metaMatchesScope(meta: MaterialQueueMeta, scope: MaterialReceiptsQueueS
   );
 }
 
+const queueInFlightRegistry = new WeakMap<TeamworkMaterialReceiptsQueue, Set<string>>();
+
 export function createTeamworkMaterialReceiptsQueue(kv: KeyValue): TeamworkMaterialReceiptsQueue {
   let queueEpoch = 1;
   let opChain: Promise<unknown> = Promise.resolve();
+  const inFlightIds = new Set<string>();
 
   const serialize = <T>(fn: () => Promise<T>): Promise<T> => {
     const next = opChain.then(fn, fn);
@@ -1487,7 +1507,7 @@ export function createTeamworkMaterialReceiptsQueue(kv: KeyValue): TeamworkMater
       if (!Array.isArray(parsed)) return [];
       const out: QueuedMaterialReceiptItem[] = [];
       for (const entry of parsed) {
-        const item = parseQueuedMaterialReceiptItem(entry);
+        const item = parseQueuedMaterialReceiptItem(entry, inFlightIds);
         if (item) out.push(item);
       }
       return out;
@@ -1553,6 +1573,7 @@ export function createTeamworkMaterialReceiptsQueue(kv: KeyValue): TeamworkMater
   }
 
   async function clearUnlocked(): Promise<void> {
+    inFlightIds.clear();
     const rawMeta = await readJsonBestEffort(QUEUE_META_KEY);
     const meta = isMaterialQueueMeta(rawMeta) ? rawMeta : null;
     const rawStage = await readJsonBestEffort(QUEUE_STAGE_KEY);
@@ -1576,7 +1597,7 @@ export function createTeamworkMaterialReceiptsQueue(kv: KeyValue): TeamworkMater
     return true;
   };
 
-  return {
+  const api: TeamworkMaterialReceiptsQueue = {
     epoch() {
       return queueEpoch;
     },
@@ -1827,7 +1848,12 @@ export function createTeamworkMaterialReceiptsQueue(kv: KeyValue): TeamworkMater
         nextItems[idx] = updatedItem;
         const writeOutcome = await writeUnlocked(scope, nextItems, nowMs);
         if (writeOutcome !== 'ok') {
-          return { ok: false, reason: 'storage_error', item: null, items: current };
+          return {
+            ok: false,
+            reason: writeOutcome === 'too_large' ? 'too_large' : 'storage_error',
+            item: null,
+            items: current,
+          };
         }
         return { ok: true, item: updatedItem, items: nextItems };
       });
@@ -1859,6 +1885,7 @@ export function createTeamworkMaterialReceiptsQueue(kv: KeyValue): TeamworkMater
         const nextItems = current.filter((item) => item.id !== itemId);
         const writeOutcome = await writeUnlocked(scope, nextItems, Date.now());
         if (writeOutcome !== 'ok') return current;
+        inFlightIds.delete(itemId);
         return nextItems;
       });
     },
@@ -1879,6 +1906,22 @@ export function createTeamworkMaterialReceiptsQueue(kv: KeyValue): TeamworkMater
           return { saved: false, items: result.items };
         }
         const writeOutcome = await writeUnlocked(scope, result.items, Date.now());
+        if (writeOutcome === 'ok') {
+          const nextIds = new Set<string>();
+          for (const entry of result.items) {
+            nextIds.add(entry.id);
+            if (entry.syncStatus === 'syncing') {
+              inFlightIds.add(entry.id);
+            } else {
+              inFlightIds.delete(entry.id);
+            }
+          }
+          for (const entry of current) {
+            if (!nextIds.has(entry.id)) {
+              inFlightIds.delete(entry.id);
+            }
+          }
+        }
         return {
           saved: writeOutcome === 'ok',
           items: writeOutcome === 'ok' ? result.items : current,
@@ -1907,6 +1950,8 @@ export function createTeamworkMaterialReceiptsQueue(kv: KeyValue): TeamworkMater
       return serialize(() => clearUnlocked());
     },
   };
+  queueInFlightRegistry.set(api, inFlightIds);
+  return api;
 }
 
 export interface FlushMaterialReceiptsQueueParams {
@@ -2054,91 +2099,106 @@ export async function flushMaterialReceiptsQueue(
       }
 
       try {
-        const res = await client.projects.materialReceipts.create({
-          projectId: item.projectId,
-          budgetLineId: item.budgetLineId,
-          siteLogId: item.siteLogId,
-          receiptNumber: item.receiptNumber,
-          materialName: item.materialName,
-          unit: item.unit,
-          quantity: item.quantity,
-          unitCost: item.unitCost,
-          currency: item.currency,
-          supplierName: item.supplierName,
-          supplierContact: item.supplierContact,
-          deliveryDate: item.deliveryDate,
-          status: item.status,
-          notes: item.notes,
-          idempotencyKey: item.idempotencyKey,
-        });
+        try {
+          const res = await client.projects.materialReceipts.create({
+            projectId: item.projectId,
+            budgetLineId: item.budgetLineId,
+            siteLogId: item.siteLogId,
+            receiptNumber: item.receiptNumber,
+            materialName: item.materialName,
+            unit: item.unit,
+            quantity: item.quantity,
+            unitCost: item.unitCost,
+            currency: item.currency,
+            supplierName: item.supplierName,
+            supplierContact: item.supplierContact,
+            deliveryDate: item.deliveryDate,
+            status: item.status,
+            notes: item.notes,
+            idempotencyKey: item.idempotencyKey,
+          });
 
-        syncedReceipts.push(res.receipt);
-        lastSummary = res.summary;
-        items = await queue.remove(scope, item.id, guard, {
-          idempotencyKey: item.idempotencyKey,
-          updatedAt: syncingUpdatedAt,
-        });
-      } catch (err) {
-        const classified = classifyMaterialReceiptError(err, onKernelError);
-        const isTransient =
-          classified.kind === 'offline' ||
-          classified.kind === 'generic' ||
-          classified.kind === 'mfa';
-        const isAmbiguousOutcome =
-          classified.kind === 'offline' || classified.kind === 'generic';
-        const isPermanent =
-          classified.kind === 'boq-archived' ||
-          classified.kind === 'validation' ||
-          classified.kind === 'conflict' ||
-          classified.kind === 'forbidden' ||
-          classified.kind === 'not-found';
+          syncedReceipts.push(res.receipt);
+          lastSummary = res.summary;
+          items = await queue.remove(scope, item.id, guard, {
+            idempotencyKey: item.idempotencyKey,
+            updatedAt: syncingUpdatedAt,
+          });
+        } catch (err) {
+          const classified = classifyMaterialReceiptError(err, onKernelError);
+          const isRetryInFlight = classified.code === 'RETRY';
+          const isTransient =
+            classified.kind === 'offline' ||
+            classified.kind === 'generic' ||
+            classified.kind === 'mfa' ||
+            isRetryInFlight;
+          const isAmbiguousOutcome =
+            classified.kind === 'offline' || classified.kind === 'generic' || isRetryInFlight;
+          const isDefinitiveRejection =
+            classified.kind === 'boq-archived' ||
+            classified.kind === 'validation' ||
+            classified.kind === 'not-found' ||
+            (classified.kind === 'conflict' && !isRetryInFlight);
+          const isPermanent =
+            isDefinitiveRejection || classified.kind === 'forbidden';
 
-        const nextAttempts = item.attempts + 1;
-        const canAutoRetry = isTransient && nextAttempts < MAX_MATERIAL_SYNC_ATTEMPTS;
-        const nextRetryAt = canAutoRetry ? now() + computeMaterialSyncBackoffMs(nextAttempts) : null;
+          // Preserve `outcomeUnknown` when a retry is refused before idempotency lookup
+          // (`mfa`, `auth`, `forbidden`, `module-disabled`) or still in-flight (`RETRY`).
+          const nextOutcomeUnknown = isAmbiguousOutcome
+            ? true
+            : isDefinitiveRejection
+              ? false
+              : item.outcomeUnknown;
 
-        const updated = await queue.update(
-          scope,
-          (curr) => {
-            const next = curr.map((entry) =>
-              entry.id === item.id &&
-              entry.idempotencyKey === item.idempotencyKey &&
-              entry.updatedAt === syncingUpdatedAt
-                ? {
-                    ...entry,
-                    syncStatus: (canAutoRetry ? 'pending' : 'failed') as OfflineMaterialQueueStatus,
-                    attempts: nextAttempts,
-                    nextRetryAt,
-                    retryable: !isPermanent && canAutoRetry,
-                    outcomeUnknown: isAmbiguousOutcome ? true : false,
-                    lastErrorCode: classified.code,
-                    lastErrorMessage: clipNullableText(classified.message, 240),
-                    updatedAt: now(),
-                  }
-                : entry,
-            );
-            return { items: next, write: true };
-          },
-          guard,
-        );
-        items = updated.items;
+          const nextAttempts = item.attempts + 1;
+          const canAutoRetry = isTransient && nextAttempts < MAX_MATERIAL_SYNC_ATTEMPTS;
+          const nextRetryAt = canAutoRetry ? now() + computeMaterialSyncBackoffMs(nextAttempts) : null;
 
-        if (classified.kind === 'auth') {
-          stoppedReason = 'auth';
-          break;
+          const updated = await queue.update(
+            scope,
+            (curr) => {
+              const next = curr.map((entry) =>
+                entry.id === item.id &&
+                entry.idempotencyKey === item.idempotencyKey &&
+                entry.updatedAt === syncingUpdatedAt
+                  ? {
+                      ...entry,
+                      syncStatus: (canAutoRetry ? 'pending' : 'failed') as OfflineMaterialQueueStatus,
+                      attempts: nextAttempts,
+                      nextRetryAt,
+                      retryable: !isPermanent && canAutoRetry,
+                      outcomeUnknown: nextOutcomeUnknown,
+                      lastErrorCode: classified.code,
+                      lastErrorMessage: clipNullableText(classified.message, 240),
+                      updatedAt: now(),
+                    }
+                  : entry,
+              );
+              return { items: next, write: true };
+            },
+            guard,
+          );
+          items = updated.items;
+
+          if (classified.kind === 'auth') {
+            stoppedReason = 'auth';
+            break;
+          }
+          if (classified.kind === 'mfa') {
+            stoppedReason = 'mfa';
+            break;
+          }
+          if (classified.kind === 'module-disabled') {
+            stoppedReason = 'module_off';
+            break;
+          }
+          if (classified.kind === 'offline') {
+            stoppedReason = 'offline';
+            break;
+          }
         }
-        if (classified.kind === 'mfa') {
-          stoppedReason = 'mfa';
-          break;
-        }
-        if (classified.kind === 'module-disabled') {
-          stoppedReason = 'module_off';
-          break;
-        }
-        if (classified.kind === 'offline') {
-          stoppedReason = 'offline';
-          break;
-        }
+      } finally {
+        queueInFlightRegistry.get(queue)?.delete(item.id);
       }
     }
 

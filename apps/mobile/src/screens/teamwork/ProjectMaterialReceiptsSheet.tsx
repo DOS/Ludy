@@ -151,6 +151,7 @@ export interface ProjectMaterialReceiptsSheetProps {
   materialsQueue?: TeamworkMaterialReceiptsQueue;
   sharePort?: SharePort;
   isScopeStillActive?: () => boolean;
+  onRetryConnection?: () => void;
   onVerifyMfa?: () => void;
   onKernelError?: (error: unknown) => void;
   onBack: () => void;
@@ -190,6 +191,7 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
     materialsQueue = teamworkMaterialsQueue,
     sharePort,
     isScopeStillActive,
+    onRetryConnection,
     onVerifyMfa,
     onKernelError,
     onBack,
@@ -243,6 +245,7 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
   // Offline field queue state
   const [queuedItems, setQueuedItems] = useState<QueuedMaterialReceiptItem[]>([]);
   const [syncingQueue, setSyncingQueue] = useState<boolean>(false);
+  const queueFlushCooldownUntilRef = useRef<number>(0);
 
   // Picker data (BOQ lines + Daily Site Logs)
   const [boqLines, setBoqLines] = useState<MaterialReceiptBoqPickerLine[]>([]);
@@ -699,6 +702,7 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
           setSummary(res.lastSummary);
         }
         if (res.syncedCount > 0) {
+          queueFlushCooldownUntilRef.current = 0;
           void loadList({ isRefresh: true });
           setFeedback({
             tone: res.remainingCount > 0 ? 'warn' : 'info',
@@ -712,6 +716,13 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
                     synced: String(res.syncedCount),
                   }),
           });
+        } else if (
+          res.stoppedReason === 'busy' ||
+          (res.stoppedReason === 'done' && res.remainingCount > 0)
+        ) {
+          // Back off briefly before auto-flush retries when a concurrent flush holds the lock
+          // or a claim write could not persist, preventing a tight effect loop.
+          queueFlushCooldownUntilRef.current = Date.now() + 2_000;
         } else if (res.stoppedReason === 'offline' && !opts?.silentIfEmpty) {
           setFeedback({ tone: 'warn', text: t('teamwork.materials.queue.syncStillOffline') });
         } else if (res.stoppedReason === 'mfa') {
@@ -739,7 +750,7 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
   );
 
   // Auto-flush offline queue on reconnect, on online mount with pending drafts, and on backoff timer.
-  // Never auto-flush while the user is actively editing a queued draft in the modal.
+  // Never auto-flush while the create/edit modal is open (avoids racing with inline submit or draft edits).
   useEffect(() => {
     const wasOffline = prevOfflineRef.current;
     prevOfflineRef.current = isOfflineOrReadOnly;
@@ -748,7 +759,7 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
       !canMutate ||
       syncingQueue ||
       queuedItems.length === 0 ||
-      (formOpen && formMode === 'edit-queued')
+      formOpen
     ) {
       return;
     }
@@ -762,6 +773,15 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
         (item.nextRetryAt === null || item.nextRetryAt <= nowMs),
     );
     if (eligibleNow || (wasOffline && queuedItems.some((item) => item.retryable))) {
+      const cooldownRemaining = queueFlushCooldownUntilRef.current - nowMs;
+      if (cooldownRemaining > 0 && !wasOffline) {
+        const cooldownTimer = setTimeout(() => {
+          if (canStillApply()) {
+            void handleFlushQueue({ forceRetry: false, silentIfEmpty: true });
+          }
+        }, Math.min(cooldownRemaining + 50, 10_000));
+        return () => clearTimeout(cooldownTimer);
+      }
       void handleFlushQueue({ forceRetry: false, silentIfEmpty: true });
       return;
     }
@@ -795,7 +815,6 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
     canMutate,
     syncingQueue,
     formOpen,
-    formMode,
     handleFlushQueue,
     canStillApply,
   ]);
@@ -1030,7 +1049,9 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
           setFormError(
             res.reason === 'outcome_unknown'
               ? t('teamwork.materials.queue.outcomeUnknownHint')
-              : t('teamwork.materials.error.generic'),
+              : res.reason === 'too_large'
+                ? t('teamwork.materials.queue.tooLarge')
+                : t('teamwork.materials.error.generic'),
           );
           return;
         }
@@ -1042,12 +1063,9 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
 
       // Case 2: Creating new receipt(s)
       if (formMode === 'create') {
-        const buildEnqueueInputs = (
-          startIndex: number,
-          preservedFirstKey?: string,
-        ): EnqueueMaterialReceiptInput[] => {
+        const buildEnqueueInputs = (): EnqueueMaterialReceiptInput[] => {
           const out: EnqueueMaterialReceiptInput[] = [];
-          for (let i = startIndex; i < formLines.length; i += 1) {
+          for (let i = 0; i < formLines.length; i += 1) {
             const line = formLines[i]!;
             const prev = batchPreview.linePreviews[i]!;
             if (!prev.ok) continue;
@@ -1069,50 +1087,145 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
               deliveryDate: formDeliveryDate.trim(),
               status: formStatus,
               notes: formNotes.trim(),
-              ...(i === startIndex && preservedFirstKey
-                ? { idempotencyKey: preservedFirstKey, outcomeUnknown: true }
-                : {}),
             });
           }
           return out;
         };
 
-        // Offline save path -> directly into persistent encrypted offline field queue
-        if (isOfflineOrReadOnly) {
-          if (!queueScope) {
-            setFormError(t('teamwork.materials.error.generic'));
-            return;
+        const mapEnqueueError = (reason: string): string => {
+          if (reason === 'queue_full') {
+            return t('teamwork.materials.queue.queueFull', {
+              max: String(MAX_OFFLINE_MATERIAL_RECEIPTS),
+            });
           }
+          if (reason === 'too_large') {
+            return t('teamwork.materials.queue.tooLarge');
+          }
+          return t('teamwork.materials.error.generic');
+        };
+
+        // Durable queue-first save when queueScope is available:
+        // Persist all lines with stable idempotency keys BEFORE making any network call so
+        // auto-lock, unmount, or mid-batch network drops can never lose unsent lines 2..n.
+        if (queueScope) {
           const startEpoch = materialsQueue.epoch();
           const enqueued = await materialsQueue.enqueueBatch(
             queueScope,
-            buildEnqueueInputs(0),
+            buildEnqueueInputs(),
             { crypto },
-            { expectedEpoch: startEpoch, isScopeStillActive: canStillApply },
+            { expectedEpoch: startEpoch, isScopeStillActive: isSessionScopeActive },
           );
-          if (!canStillApply()) return;
           if (!enqueued.ok) {
-            setFormError(
-              enqueued.reason === 'queue_full'
-                ? t('teamwork.materials.queue.queueFull', {
-                    max: String(MAX_OFFLINE_MATERIAL_RECEIPTS),
-                  })
-                : t('teamwork.materials.error.generic'),
-            );
+            if (!canStillApply()) return;
+            setFormError(mapEnqueueError(enqueued.reason));
             return;
           }
-          setQueuedItems(enqueued.items.filter((i) => i.projectId === projectId));
-          setFormOpen(false);
-          setFeedback({
-            tone: 'info',
-            text: t('teamwork.materials.queue.savedOffline', {
-              count: String(enqueued.added.length),
-            }),
+
+          if (canStillApply()) {
+            setQueuedItems(enqueued.items.filter((i) => i.projectId === projectId));
+          }
+
+          if (isOfflineOrReadOnly) {
+            if (!canStillApply()) return;
+            setFormOpen(false);
+            setFeedback({
+              tone: 'info',
+              text: t('teamwork.materials.queue.savedOffline', {
+                count: String(enqueued.added.length),
+              }),
+            });
+            return;
+          }
+
+          // Flush immediately while online; each line is removed as soon as the server confirms it.
+          const flushRes = await flushMaterialReceiptsQueue({
+            queue: materialsQueue,
+            scope: queueScope,
+            projectId,
+            client,
+            forceRetry: true,
+            isScopeStillActive: isSessionScopeActive,
+            onKernelError: (err) => onKernelErrorRef.current?.(err),
           });
+          if (!canStillApply()) return;
+
+          const projectRemaining = flushRes.items.filter((i) => i.projectId === projectId);
+          setQueuedItems(projectRemaining);
+          if (flushRes.lastSummary) {
+            setSummary(flushRes.lastSummary);
+          }
+
+          const addedIds = new Set(enqueued.added.map((entry) => entry.id));
+          const remainingAdded = projectRemaining.filter((entry) => addedIds.has(entry.id));
+          const syncedAddedCount = enqueued.added.length - remainingAdded.length;
+
+          if (flushRes.syncedCount > 0) {
+            queueFlushCooldownUntilRef.current = 0;
+            if (flushRes.syncedReceipts.length === 1 && enqueued.added.length === 1) {
+              const createdReceipt = flushRes.syncedReceipts[0]!;
+              setItems((prev) => [
+                createdReceipt,
+                ...prev.filter((i) => i.id !== createdReceipt.id),
+              ]);
+            }
+            void loadList({ isRefresh: true });
+          }
+
+          setFormOpen(false);
+
+          if (remainingAdded.length === 0) {
+            setFeedback({
+              tone: 'info',
+              text:
+                enqueued.added.length > 1
+                  ? t('teamwork.materials.feedback.createdBatch', {
+                      count: String(enqueued.added.length),
+                    })
+                  : t('teamwork.materials.feedback.created'),
+            });
+          } else if (flushRes.stoppedReason === 'busy') {
+            queueFlushCooldownUntilRef.current = Date.now() + 2_000;
+            setFeedback({
+              tone: 'info',
+              text: t('teamwork.materials.queue.savedOffline', {
+                count: String(remainingAdded.length),
+              }),
+            });
+          } else if (flushRes.stoppedReason === 'mfa') {
+            setNeedsMfa(true);
+            setFeedback({ tone: 'danger', text: t('stepUp.kernel') });
+          } else if (flushRes.stoppedReason === 'offline') {
+            setFeedback({
+              tone: 'warn',
+              text: t('teamwork.materials.queue.networkFallbackSaved', {
+                count: String(remainingAdded.length),
+              }),
+            });
+          } else if (syncedAddedCount > 0) {
+            setFeedback({
+              tone: 'warn',
+              text: t('teamwork.materials.queue.syncPartial', {
+                synced: String(syncedAddedCount),
+                remaining: String(remainingAdded.length),
+              }),
+            });
+          } else {
+            const firstErrMsg = remainingAdded[0]?.lastErrorMessage?.trim();
+            setFeedback({
+              tone: 'danger',
+              text: firstErrMsg || t('teamwork.materials.error.generic'),
+            });
+          }
           return;
         }
 
-        // Online submission path (with automatic offline queue fallback preserving idempotencyKey on network failure)
+        // Offline without a hydrated queueScope cannot persist safely.
+        if (isOfflineOrReadOnly) {
+          setFormError(t('teamwork.materials.error.generic'));
+          return;
+        }
+
+        // Fallback direct online path when queueScope is unavailable (e.g. unhydrated orgId).
         let createdCount = 0;
         let lastReceipt: MaterialReceiptItem | null = null;
         let lastSummary: MaterialReceiptSummary | null = null;
@@ -1165,54 +1278,8 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
           });
 
           if (!outcome.ok) {
-            if (outcome.kind === 'offline' && queueScope && isSessionScopeActive()) {
-              // Run offline fallback under session scope BEFORE mounted check so leaving the
-              // screen mid-request never drops remaining unsent lines or loses the idempotencyKey.
-              const startEpoch = materialsQueue.epoch();
-              const remaining = buildEnqueueInputs(i, idemKey);
-              const enqueued = await materialsQueue.enqueueBatch(
-                queueScope,
-                remaining,
-                { crypto },
-                { expectedEpoch: startEpoch, isScopeStillActive: isSessionScopeActive },
-              );
-              if (enqueued.ok) {
-                idempotencyStore.clear(idemScopeKey, slotKey);
-                if (!canStillApply()) return;
-                setQueuedItems(enqueued.items.filter((item) => item.projectId === projectId));
-                if (createdCount > 0) {
-                  void loadList({ isRefresh: true });
-                }
-                setFormOpen(false);
-                setFeedback({
-                  tone: 'warn',
-                  text: t('teamwork.materials.queue.networkFallbackSaved', {
-                    count: String(enqueued.added.length),
-                  }),
-                });
-                return;
-              }
-              if (!canStillApply()) return;
-              if (committedLineIds.size > 0) {
-                setFormLines((prevLines) =>
-                  prevLines.filter((item) => !committedLineIds.has(item.id)),
-                );
-              }
-              setFormError(
-                enqueued.reason === 'queue_full'
-                  ? t('teamwork.materials.queue.queueFull', {
-                      max: String(MAX_OFFLINE_MATERIAL_RECEIPTS),
-                    })
-                  : t('teamwork.materials.error.generic'),
-              );
-              if (createdCount > 0) {
-                void loadList({ isRefresh: true });
-              }
-              return;
-            }
             if (!canStillApply()) return;
             if (committedLineIds.size > 0) {
-              // Trim already-committed lines so retrying never duplicates line 1..k on the server.
               setFormLines((prevLines) => prevLines.filter((item) => !committedLineIds.has(item.id)));
             }
             if (!shouldRetainMaterialIdempotencyKeyAfterError(outcome.kind, outcome.code)) {
@@ -1613,9 +1680,13 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
           <RefreshControl
             refreshing={refreshing}
             onRefresh={() => {
+              if (isOfflineOrReadOnly) {
+                onRetryConnection?.();
+                return;
+              }
               void loadList({ isRefresh: true });
               void loadPickers();
-              if (queuedItems.length > 0 && canMutate && !isOfflineOrReadOnly) {
+              if (queuedItems.length > 0 && canMutate) {
                 void handleFlushQueue({ forceRetry: true, silentIfEmpty: true });
               }
             }}
@@ -1679,6 +1750,12 @@ export function ProjectMaterialReceiptsSheet(props: ProjectMaterialReceiptsSheet
                 ? t('teamwork.materials.offlineBanner')
                 : t('teamwork.materials.offlineBannerReadOnly')}
             </Body>
+            {onRetryConnection ? (
+              <SecondaryButton
+                label={t('teamwork.materials.retryConnection')}
+                onPress={onRetryConnection}
+              />
+            ) : null}
           </Banner>
         ) : null}
 

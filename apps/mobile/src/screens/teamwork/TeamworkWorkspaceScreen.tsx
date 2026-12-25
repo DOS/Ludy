@@ -7006,6 +7006,14 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
             mfaFeedback={mfaFeedback}
             refreshToken={materialReceiptsRefreshToken}
             isScopeStillActive={isScopeStillActive}
+            onRetryConnection={() => {
+              if (!isReadOnly) {
+                void projectsListQuery.refetch();
+                if (selectedProjectId) {
+                  void projectBoardQuery.refetch();
+                }
+              }
+            }}
             onVerifyMfa={() => void handleVerifyMfa()}
             onKernelError={(err) => void session.reportKernelError(err)}
             onBack={() => setMaterialReceiptsTarget(null)}

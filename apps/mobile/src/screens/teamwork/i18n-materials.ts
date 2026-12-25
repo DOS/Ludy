@@ -25,6 +25,7 @@ const vi = {
     'Đang ngoại tuyến hoặc ở chế độ chỉ đọc. Bạn vẫn có thể ghi phiếu mới vào hàng đợi ngoại tuyến trên máy để đồng bộ tự động khi có mạng.',
   'teamwork.materials.offlineBannerReadOnly':
     'Đang ngoại tuyến hoặc ở chế độ chỉ đọc. Dữ liệu máy chủ sẽ được tải lại khi có kết nối mạng.',
+  'teamwork.materials.retryConnection': 'Thử kết nối lại',
   'teamwork.materials.form.currencyLabel': 'Tiền tệ phiếu nhận',
   'teamwork.materials.offlineWriteBlocked':
     'Cần kết nối mạng trực tiếp tới máy chủ để sửa, xóa, phê duyệt phiếu hoặc chạy {gm}.',
@@ -85,6 +86,8 @@ const vi = {
     'Vẫn chưa kết nối được máy chủ. Phiếu được giữ nguyên trong hàng đợi ngoại tuyến.',
   'teamwork.materials.queue.queueFull':
     'Hàng đợi ngoại tuyến đã đầy (tối đa {max} phiếu). Hãy đồng bộ hoặc xóa bớt trước khi thêm mới.',
+  'teamwork.materials.queue.tooLarge':
+    'Dữ liệu hàng đợi ngoại tuyến vượt giới hạn lưu trữ an toàn trên thiết bị. Hãy rút gọn ghi chú hoặc đồng bộ bớt phiếu trước khi lưu thêm.',
   'teamwork.materials.queue.attemptsMeta': 'Đã thử {attempts} lần',
 
   // Filters & Statuses
@@ -335,6 +338,7 @@ const en: Record<keyof typeof vi, string> = {
     'Offline or read-only mode. You can still queue new site receipts locally and sync cleanly once back online.',
   'teamwork.materials.offlineBannerReadOnly':
     'Offline or read-only mode. Server receipts will refresh once you are back online.',
+  'teamwork.materials.retryConnection': 'Retry connection',
   'teamwork.materials.form.currencyLabel': 'Receipt currency',
   'teamwork.materials.offlineWriteBlocked':
     'A live server connection is required to edit, delete, decide receipts, or run {gm}.',
@@ -395,6 +399,8 @@ const en: Record<keyof typeof vi, string> = {
     'Server is still unreachable. Queued receipts remain safely saved offline.',
   'teamwork.materials.queue.queueFull':
     'Offline queue is full (max {max} receipts). Sync or discard existing drafts first.',
+  'teamwork.materials.queue.tooLarge':
+    'Offline queue exceeds secure device storage capacity. Shorten notes or sync existing drafts before saving more.',
   'teamwork.materials.queue.attemptsMeta': '{attempts} sync attempt(s)',
 
   // Filters & Statuses
