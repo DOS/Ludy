@@ -733,6 +733,26 @@ suite('landing page mini-catalog end-to-end checkout, promo, VietQR, attribution
     const rewarded = [{ status: 'rewarded', sales_order_id: early.id, rewarded: true }];
     expect(await conversions(early.partyId)).toEqual(rewarded);
 
+    // A follow-up step that runs out of retries does not mark the placed order's submission as failed.
+    const { rows: subs } = await admin((c) =>
+      c.query<{ id: string }>(`SELECT id FROM ludy_social.landing_page_submission WHERE org_id = $1 AND sales_order_id = $2`, [
+        org.orgId,
+        early.id,
+      ]),
+    );
+    await workerRt.execute(
+      'social.landing_page.submission_link',
+      { submissionId: subs[0]!.id, status: 'failed' },
+      { actor: { type: 'system', component: 'test.landing.catalog' }, orgId: org.orgId },
+    );
+    const { rows: after } = await admin((c) =>
+      c.query<{ status: string }>(`SELECT status FROM ludy_social.landing_page_submission WHERE org_id = $1 AND id = $2`, [
+        org.orgId,
+        subs[0]!.id,
+      ]),
+    );
+    expect(after).toEqual([{ status: 'processed' }]);
+
     // The same notice again (a retry after a crash) does not reward twice.
     await workerRt.execute(
       'crm.referral.attribute_party',

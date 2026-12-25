@@ -2087,13 +2087,23 @@ export const referralAttributeParty = defineCommand({
       });
     }
 
+    // Same lock order as confirming a payment (order row, then referee): the conversion's foreign key needs this row too.
+    if (input.salesOrderId) {
+      await ctx.trx
+        .selectFrom('ludy_crm.sales_order')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.salesOrderId)
+        .forKeyShare()
+        .executeTakeFirst();
+    }
     const refereeInfo = await resolveCanonicalParty(ctx, input.refereePartyId);
     if (refereeInfo.exists) {
       await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`ludy_crm:referral:referee:${ctx.orgId}:${refereeInfo.canonicalId}`}, 0))`.execute(ctx.trx);
     }
 
-    // Read the order only after the referee lock: a payment that committed first is visible here, and one still open
-    // waits on the same lock in evaluateAndIssueReferralRewardInTrx and then finds the pending conversion (#12659).
+    // Read the payment state only after both locks: a payment that committed first is visible here, and a later one
+    // waits for this command and then finds the pending conversion (#12659).
     const orderRow = input.salesOrderId
       ? await ctx.trx
           .selectFrom('ludy_crm.sales_order')

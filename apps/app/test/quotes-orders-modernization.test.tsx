@@ -841,5 +841,26 @@ describe('CRM UX Wave 2 Slice 1A: Quotes & Sales Orders modernization (#10656)',
     });
     expect(lineValues()).not.toContain('100000');
     expect(lineValues()).toContain('Oolong tea');
+
+    // Saved and reopened, the line no longer says where its price came from: the switch still clears it.
+    const saved = makeQuoteDetail(QUOTE_2_ID, { status: 'draft', currency: 'VND' });
+    const savedPrice = saved.lines[0]!.unitPrice!;
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={testState.queryClient}>
+          <I18nProvider>
+            <QuoteEditor key="reopened" quote={saved} canEdit sent={null} onSent={() => undefined} onClose={() => undefined} fallbackCurrency="VND" />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+    await waitUntil(() => container.querySelector('[data-testid="quote-line"]') !== null, 'saved draft reopened');
+    expect(lineValues()).toContain(savedPrice);
+    const reopenedSelect = container.querySelector('[data-testid="quote-currency-select"]');
+    await act(async () => {
+      selectValueSetter.call(reopenedSelect!, 'USD');
+      reopenedSelect!.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+    });
+    expect(lineValues()).not.toContain(savedPrice);
   });
 });

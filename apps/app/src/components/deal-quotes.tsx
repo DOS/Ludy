@@ -222,7 +222,9 @@ const isStockUnitMismatch = (line: Pick<LineDraft, 'stockItemId' | 'stockUnit' |
   normalizeUnit(line.unit) !== '' &&
   normalizeUnit(line.unit) !== normalizeUnit(line.stockUnit);
 
-function fromQuote(quote: Quote): LineDraft[] {
+// `pricedIn` is the currency the saved prices are in. A saved line no longer says where its price came from, so a currency
+// switch clears it rather than keep the figures under another currency (#12659).
+function fromQuote(quote: Quote, pricedIn: string | null = quote.currency ?? null): LineDraft[] {
   return quote.lines.map((l) => ({
     key: nextKey++,
     kind: l.kind,
@@ -236,6 +238,7 @@ function fromQuote(quote: Quote): LineDraft[] {
     stockUnit: l.stockItemId && l.unit?.trim() ? l.unit : null,
     baseUnitPrice: null,
     basePriceCurrency: null,
+    autoPriceCurrency: l.unitPrice === null ? null : (pricedIn?.trim().toUpperCase() ?? null),
     priceOrigin: 'manual',
     lastResolvedQty: l.quantity ?? '1',
     optional: l.optional ?? false,
@@ -586,7 +589,7 @@ export function QuoteEditor({
   const [validUntil, setValidUntil] = useState(quote.validUntil);
   const [notes, setNotes] = useState(quote.notes ?? '');
   const [terms, setTerms] = useState(quote.terms ?? '');
-  const [lines, setLines] = useState<LineDraft[]>(() => fromQuote(quote));
+  const [lines, setLines] = useState<LineDraft[]>(() => fromQuote(quote, initialCurrency));
   const [invalid, setInvalid] = useState<number | null>(null);
   const [presetsOpen, setPresetsOpen] = useState(false);
   const [promoCodeInput, setPromoCodeInput] = useState('');

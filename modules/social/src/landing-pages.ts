@@ -637,7 +637,7 @@ export const landingPageSubmissionLink = defineCommand({
     }
     const existing = await ctx.trx
       .selectFrom('ludy_social.landing_page_submission')
-      .select(['id', 'email_enrollment_id'])
+      .select(['id', 'email_enrollment_id', 'status', 'sales_order_id'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.submissionId)
       .forUpdate()
@@ -645,7 +645,9 @@ export const landingPageSubmissionLink = defineCommand({
     const existingEnrollmentId = existing?.email_enrollment_id ?? null;
 
     const patch: Record<string, unknown> = {};
-    if (input.status !== undefined) patch.status = input.status;
+    // A checkout already linked to its order stays processed when a later follow-up step runs out of retries.
+    const keepsProcessed = input.status === 'failed' && existing?.status === 'processed' && existing.sales_order_id !== null;
+    if (input.status !== undefined && !keepsProcessed) patch.status = input.status;
     if (input.conversationId !== undefined) patch.conversation_id = input.conversationId;
     if (input.partyId !== undefined) patch.party_id = input.partyId;
     if (input.dealId !== undefined) patch.deal_id = input.dealId;
