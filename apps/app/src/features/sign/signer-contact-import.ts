@@ -518,7 +518,7 @@ function inferHeaderlessMapping(
   sampleRows: readonly (readonly string[])[],
 ): Record<SignerContactImportField, number | null> {
   const mapping = emptyColumnMapping();
-  const sample = sampleRows.slice(0, 10);
+  const sample = sampleRows.slice(0, SIGNER_CONTACT_IMPORT_MAX_ROWS);
   const maxCols = sample.reduce((max, row) => Math.max(max, row.length), 0);
   if (maxCols === 0) return mapping;
 
@@ -583,6 +583,24 @@ function inferHeaderlessMapping(
       // Exclude 12-digit personal CCCD from phone inference so national IDs are never mapped as phone numbers.
       if (!hasPlusPrefix && mstCheck.errorCode === 'individual_not_allowed') {
         continue;
+      }
+
+      // Handle 9-digit Excel cells that lost their leading zero before generic phone matching.
+      if (!hasPlusPrefix && /^\d{9}$/.test(compactDigits)) {
+        const paddedCheck = validateVietnamMst(`0${compactDigits}`);
+        if (/^[35789]\d{8}$/.test(compactDigits)) {
+          anyPhoneHits += 1;
+          if (paddedCheck.valid && paddedCheck.checksumValid === true) {
+            ambiguousMstPass += 1;
+          } else {
+            ambiguousMstFail += 1;
+          }
+          continue;
+        }
+        if (paddedCheck.valid && paddedCheck.checksumValid === true) {
+          clearMstHits += 1;
+          continue;
+        }
       }
 
       const matchesVnPhoneShape = VN_PHONE_COMPACT_RE.test(phoneClean.replace(/[\s().-]/g, ''));
@@ -717,12 +735,12 @@ function inferHeaderlessMapping(
     }
   }
 
-  // 4. Remaining text columns in positional order: exclude numeric/date/ID columns (e.g. STT, CCCD, bank accounts)
+  // 4. Remaining text columns in positional order: exclude blank and numeric/date/ID columns (e.g. STT, CCCD, bank accounts)
   // and map only name, role, company (never blindly map extra text columns into mst/phone/email).
-  const nonTextCols = new Set(colStats.filter((s) => s.allNonText).map((s) => s.col));
+  const excludedCols = new Set(colStats.filter((s) => s.nonEmpty === 0 || s.allNonText).map((s) => s.col));
   const remainingCols: number[] = [];
   for (let c = 0; c < maxCols; c += 1) {
-    if (!usedCols.has(c) && !nonTextCols.has(c)) remainingCols.push(c);
+    if (!usedCols.has(c) && !excludedCols.has(c)) remainingCols.push(c);
   }
   const fallbackOrder: readonly SignerContactImportField[] = ['name', 'role', 'company'];
   for (const field of fallbackOrder) {

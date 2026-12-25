@@ -247,6 +247,26 @@ describe('signer-contact-import pure parser & Vietnam MST bulk validator', () =>
     const excelPhoneOnly = 'Nguyen A\t901234567';
     expect(parseAndValidateSignerContacts(excelPhoneOnly).rows[0]?.phone).toBe('0901234567');
 
+    // Headerless text phone + 9-digit stripped HCMC MST (and both stripped in both orders)
+    const phoneAndStrippedMst = 'Cong Ty A\ta@example.com\t0901234567\t312345673';
+    const parsedPhoneAndStrippedMst = parseAndValidateSignerContacts(phoneAndStrippedMst);
+    expect(parsedPhoneAndStrippedMst.rows[0]?.phone).toBe('0901234567');
+    expect(parsedPhoneAndStrippedMst.rows[0]?.mst).toBe('0312345673');
+
+    const bothStrippedPhoneFirst = 'Cong Ty A\ta@example.com\t901234567\t312345673';
+    const parsedBothPhoneFirst = parseAndValidateSignerContacts(bothStrippedPhoneFirst);
+    expect(parsedBothPhoneFirst.rows[0]?.phone).toBe('0901234567');
+    expect(parsedBothPhoneFirst.rows[0]?.mst).toBe('0312345673');
+
+    const bothStrippedMstFirst = 'Cong Ty A\ta@example.com\t312345673\t901234567';
+    const parsedBothMstFirst = parseAndValidateSignerContacts(bothStrippedMstFirst);
+    expect(parsedBothMstFirst.rows[0]?.phone).toBe('0901234567');
+    expect(parsedBothMstFirst.rows[0]?.mst).toBe('0312345673');
+
+    // Blank leading column is excluded from name assignment
+    const blankLeadingCol = '\tNguyen A\ta@example.com';
+    expect(parseAndValidateSignerContacts(blankLeadingCol).rows[0]?.name).toBe('Nguyen A');
+
     // 9-digit Excel MST with valid mod-11 checksum restores leading zero; angle-bracket emails extract cleanly
     const excelMstAndAngleEmail =
       'Tên khách hàng,Mailing Address,Email,MST\nNguyen A,123 Le Loi,An <a@example.com>,123456787';
