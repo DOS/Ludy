@@ -651,7 +651,8 @@ export async function recordVoucherPayload(
   let disbursementItem: { supplier_payment_id: string; amount: string; legal_entity_id: string } | undefined;
   if (ctx.proposalId && !supplierPaymentId) {
     // Wave 26-1 (#12946): when a human approves a disbursement-reconciled voucher proposal, verify exact amount & legal entity
-    // before posting and link cash_voucher.supplier_payment_id so reversal guards protect the settled voucher.
+    // before posting; cash_voucher.supplier_payment_id stays NULL per docs/plan/tingee-disbursement.md Section 4.2
+    // (linked via disbursement_batch_item.voucher_proposal_id = cash_voucher.proposal_id).
     disbursementItem = await ctx.trx
       .selectFrom('ludy_finance.disbursement_batch_item')
       .select(['supplier_payment_id', 'amount', 'legal_entity_id'])
@@ -670,7 +671,6 @@ export async function recordVoucherPayload(
       }
     }
   }
-  const effectiveSupplierPaymentId = supplierPaymentId ?? disbursementItem?.supplier_payment_id ?? null;
 
   const voucher = await ctx.trx
     .insertInto('ludy_finance.cash_voucher')
@@ -689,7 +689,7 @@ export async function recordVoucherPayload(
       counter_bank_line_id: payload.counterBankLineId ?? null,
       ...(storedFxRows.length > 0 ? { fx_settlements: sql`${JSON.stringify(storedFxRows)}::jsonb` as unknown as typeof storedFxRows } : {}),
       ...(payroll ? { payroll_run_id: payroll.runId, payroll_payment_kind: payroll.kind } : {}),
-      ...(effectiveSupplierPaymentId ? { supplier_payment_id: effectiveSupplierPaymentId } : {}),
+      ...(supplierPaymentId ? { supplier_payment_id: supplierPaymentId } : {}),
       created_by: ctx.actor.type === 'user' ? ctx.actor.userId : null,
     })
     .returning(['id', 'number'])
