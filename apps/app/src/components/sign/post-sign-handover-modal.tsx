@@ -216,8 +216,8 @@ function PostSignHandoverModalBody({
             <div className="flex flex-wrap items-center gap-1.5">
               <Badge variant="success" data-testid="sign-post-sign-handover-progress-badge">
                 {t('readyCountBadge', {
-                  ready: model.readyCount,
-                  total: model.totalCount,
+                  ready: String(model.readyCount),
+                  total: String(model.totalCount),
                 })}
               </Badge>
               {model.isSealed ? (

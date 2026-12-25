@@ -16,7 +16,6 @@ import {
 } from './verify-fragment.ts';
 
 export type PostSignHandoverLocale = 'vi' | 'en';
-export type PostSignHandoverChannel = 'email' | 'zalo';
 
 export type PostSignHandoverDeliverableId =
   | 'signed_pdf'
