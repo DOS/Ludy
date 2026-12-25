@@ -1233,9 +1233,9 @@ describe('QuickKnowledgeSearchModal 4K-3 offline fallback, highlight spans, and 
     const manyRecorderMeetings = Array.from({ length: 14 }, (_, i) =>
       makeMeeting(makeUuid(i + 1), `Họp recorder ${i + 1}`, USER_1),
     );
-    actionsMock.loadDecisionRegister.mockResolvedValueOnce({ ok: false, reason: 'network' });
-    actionsMock.loadOpenActionItems.mockResolvedValueOnce({ ok: false, reason: 'network' });
-    actionsMock.searchMeetingTranscripts.mockResolvedValueOnce({ ok: false, reason: 'network' });
+    actionsMock.loadDecisionRegister.mockResolvedValueOnce({ ok: false, reason: 'offline' });
+    actionsMock.loadOpenActionItems.mockResolvedValueOnce({ ok: false, reason: 'offline' });
+    actionsMock.searchMeetingTranscripts.mockResolvedValueOnce({ ok: false, reason: 'offline' });
     mockListReel.mockResolvedValueOnce({ items: [] });
     mockNotesGet.mockResolvedValue({ meetingId: makeUuid(1), body: '', updatedAt: null });
 
@@ -1379,7 +1379,6 @@ describe('QuickKnowledgeSearchModal 4K-3 offline fallback, highlight spans, and 
           startSeconds: 12,
           endSeconds: 12,
           markedBy: 'Chị Lan',
-          markedAt: '2026-12-22T09:05:00Z',
           mine: true,
         },
       ],

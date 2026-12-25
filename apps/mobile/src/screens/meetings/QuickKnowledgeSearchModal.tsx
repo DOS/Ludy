@@ -586,7 +586,7 @@ export function QuickKnowledgeSearchModal(props: QuickKnowledgeSearchModalProps)
           if (outcome.reason === 'auth' || outcome.reason === 'module-disabled') {
             return { notes: [], anyNetworkError: false, anyOtherError: false, revokedReason: outcome.reason };
           }
-          if (outcome.reason === 'network' || outcome.reason === 'offline') {
+          if (outcome.reason === 'offline') {
             anyNetworkError = true;
           } else if (outcome.reason !== 'not-found') {
             anyOtherError = true;
@@ -656,19 +656,19 @@ export function QuickKnowledgeSearchModal(props: QuickKnowledgeSearchModalProps)
       let hitNetworkFailure = false;
       if (!decisionsOutcome.ok) {
         failedSources.push(copy.sourceNames.decisions);
-        if (decisionsOutcome.reason === 'network' || decisionsOutcome.reason === 'offline') {
+        if (decisionsOutcome.reason === 'offline') {
           hitNetworkFailure = true;
         }
       }
       if (!actionsOutcome.ok) {
         failedSources.push(copy.sourceNames.actions);
-        if (actionsOutcome.reason === 'network' || actionsOutcome.reason === 'offline') {
+        if (actionsOutcome.reason === 'offline') {
           hitNetworkFailure = true;
         }
       }
       if (!quotesOutcome.ok) {
         failedSources.push(copy.sourceNames.quotes);
-        if (quotesOutcome.reason === 'network' || quotesOutcome.reason === 'offline') {
+        if (quotesOutcome.reason === 'offline') {
           hitNetworkFailure = true;
         }
       }

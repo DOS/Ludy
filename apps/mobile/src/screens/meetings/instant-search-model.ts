@@ -123,6 +123,13 @@ export interface MobileInstantSearchCounts {
   readonly sources: Readonly<Record<MobileSearchSourceTab, number>>;
 }
 
+export interface OnlineReelCaptionSegment {
+  readonly startSeconds: number;
+  readonly endSeconds: number;
+  readonly speakerLabel: string | null;
+  readonly text: string;
+}
+
 export interface OnlineReelSearchItem {
   readonly highlightId: string;
   readonly meetingId: string;
@@ -133,12 +140,7 @@ export interface OnlineReelSearchItem {
   readonly clipEndSeconds?: number | null;
   readonly quote?: string | null;
   readonly speakerLabel?: string | null;
-  readonly captionSegments?: readonly {
-    readonly startSeconds: number;
-    readonly endSeconds: number;
-    readonly speakerLabel: string | null;
-    readonly text: string;
-  }[];
+  readonly captionSegments?: readonly OnlineReelCaptionSegment[];
   readonly mine?: boolean;
 }
 
@@ -750,7 +752,9 @@ export function buildCachedMomentItemsFromReel(
     if (!item || typeof item !== 'object') continue;
     const meetingId = normalizeUuid(item.meetingId);
     if (!meetingId) continue;
-    const captions = Array.isArray(item.captionSegments) ? item.captionSegments : [];
+    const captions: readonly OnlineReelCaptionSegment[] = Array.isArray(item.captionSegments)
+      ? item.captionSegments
+      : [];
     const captionText = sanitizeHermesDisplayLine(
       captions.length > 0
         ? captions.map((c) => c.text).join(' ')
@@ -1112,7 +1116,9 @@ export function buildOnlineInstantHits(
       if (!item || typeof item !== 'object') continue;
       const meetingId = normalizeUuid(item.meetingId);
       if (!meetingId) continue;
-      const captions = Array.isArray(item.captionSegments) ? item.captionSegments : [];
+      const captions: readonly OnlineReelCaptionSegment[] = Array.isArray(item.captionSegments)
+        ? item.captionSegments
+        : [];
       const captionText = sanitizeHermesDisplayLine(
         captions.length > 0
           ? captions.map((c) => c.text).join(' ')
