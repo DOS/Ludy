@@ -67,10 +67,14 @@ vi.mock('../src/lib/api.ts', async () => {
 
 vi.mock('../src/lib/sign-api.ts', () => ({
   uploadSignPdf: vi.fn(),
+  importSignFromGoogleDrive: vi.fn(),
   signApi: {
     archiveExternalEnvelope: vi.fn(),
     getEnvelope: vi.fn(),
     extractObligations: vi.fn(),
+    suggestFolder: vi.fn(),
+    setEnvelopeFolder: vi.fn(),
+    createFolder: vi.fn(),
   },
 }));
 

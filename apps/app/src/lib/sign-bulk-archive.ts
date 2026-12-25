@@ -8,7 +8,9 @@ const BULK_ARCHIVE_INSPECT_MAX_ATTEMPTS = 6;
 const BULK_ARCHIVE_INSPECT_INTERVAL_MS = 1000;
 const BULK_ARCHIVE_INSPECT_TIMEOUT_MS = 8000;
 
-export type BulkArchiveFileStatus = 'queued' | 'uploading' | 'archived' | 'error';
+export type BulkArchiveFileStatus = 'queued' | 'importing_drive' | 'uploading' | 'archived' | 'error';
+
+export type BulkArchiveItemSource = 'local' | 'drive';
 
 export type BulkExtractStatus =
   | 'idle'
@@ -19,16 +21,25 @@ export type BulkExtractStatus =
   | 'ai_blocked'
   | 'error';
 
-type BulkArchiveRejectionReason = 'not_pdf' | 'too_large' | 'batch_limit';
+type BulkArchiveRejectionReason = 'not_pdf' | 'too_large' | 'batch_limit' | 'duplicate_drive';
 
 export interface BulkArchiveRejectedFile {
   fileName: string;
   reason: BulkArchiveRejectionReason;
 }
 
+export interface DriveImportCandidate {
+  fileId: string;
+  name?: string | undefined;
+  sizeBytes?: number | undefined;
+}
+
 export interface BulkArchiveQueueItem {
   id: string;
-  file: File;
+  source?: BulkArchiveItemSource | undefined;
+  file: File | null;
+  driveFileId?: string | null | undefined;
+  importedFileId?: string | null | undefined;
   fileName: string;
   sizeBytes: number;
   title: string;
@@ -132,10 +143,71 @@ export function validateAndEnqueueBulkArchiveFiles(
     }
     nextItems.push({
       id: createId(),
+      source: 'local',
       file,
+      driveFileId: null,
+      importedFileId: null,
       fileName: file.name,
       sizeBytes: file.size,
       title: deriveContractTitleFromFilename(file.name),
+      signedDate: defaultSignedDate,
+      status: 'queued',
+      errorMessage: null,
+      envelopeId: null,
+      inspectStatus: null,
+      extractStatus: 'idle',
+      extractCount: 0,
+      extractedExpiryDate: null,
+      extractNote: null,
+    });
+  }
+
+  return { nextItems, rejected };
+}
+
+export function validateAndEnqueueDriveArchiveFiles(
+  existing: readonly BulkArchiveQueueItem[],
+  incoming: readonly DriveImportCandidate[],
+  defaultSignedDate: string,
+  createId: () => string = () => crypto.randomUUID(),
+): {
+  nextItems: BulkArchiveQueueItem[];
+  rejected: BulkArchiveRejectedFile[];
+} {
+  const nextItems: BulkArchiveQueueItem[] = [...existing];
+  const rejected: BulkArchiveRejectedFile[] = [];
+  const seenDriveIds = new Set<string>(
+    existing
+      .map((item) => item.driveFileId?.trim())
+      .filter((id): id is string => typeof id === 'string' && id.length > 0),
+  );
+
+  for (const candidate of incoming) {
+    const driveFileId = candidate.fileId.trim();
+    if (!driveFileId) continue;
+    const displayName = candidate.name?.trim() || `drive-${driveFileId.slice(0, 8)}.pdf`;
+    if (seenDriveIds.has(driveFileId)) {
+      rejected.push({ fileName: displayName, reason: 'duplicate_drive' });
+      continue;
+    }
+    if (candidate.sizeBytes !== undefined && candidate.sizeBytes > BULK_ARCHIVE_MAX_FILE_BYTES) {
+      rejected.push({ fileName: displayName, reason: 'too_large' });
+      continue;
+    }
+    if (nextItems.length >= BULK_ARCHIVE_MAX_FILES) {
+      rejected.push({ fileName: displayName, reason: 'batch_limit' });
+      continue;
+    }
+    seenDriveIds.add(driveFileId);
+    nextItems.push({
+      id: createId(),
+      source: 'drive',
+      file: null,
+      driveFileId,
+      importedFileId: null,
+      fileName: displayName,
+      sizeBytes: candidate.sizeBytes ?? 0,
+      title: deriveContractTitleFromFilename(displayName),
       signedDate: defaultSignedDate,
       status: 'queued',
       errorMessage: null,
@@ -169,25 +241,62 @@ export async function archiveSingleBulkItem(params: {
   item: BulkArchiveQueueItem;
   defaults: BulkArchiveBatchDefaults;
   uploadPdf: (file: File) => Promise<{ fileId: string }>;
+  importFromDrive?: ((driveFileId: string) => Promise<{ fileId: string; filename?: string; pageCount?: number }>) | undefined;
   archiveExternal: (payload: BulkArchiveExternalPayload) => Promise<BulkArchiveExternalResponse>;
   formatError: (err: unknown) => string;
   onUpdate: (id: string, patch: Partial<BulkArchiveQueueItem>) => void;
 }): Promise<{ ok: boolean; envelopeId: string | null }> {
-  const { item, defaults, uploadPdf, archiveExternal, formatError, onUpdate } = params;
-  onUpdate(item.id, { status: 'uploading', errorMessage: null });
+  const { item, defaults, uploadPdf, importFromDrive, archiveExternal, formatError, onUpdate } = params;
 
-  const resolvedTitle = item.title.trim() || deriveContractTitleFromFilename(item.fileName);
+  const isDriveItem = item.source === 'drive' || (item.file === null && Boolean(item.driveFileId));
+  let resolvedFileName = item.fileName;
+  let resolvedTitle = item.title.trim() || deriveContractTitleFromFilename(resolvedFileName);
   try {
-    const uploaded = await uploadPdf(item.file);
+    let sourceFileId: string;
+    if (isDriveItem) {
+      if (item.importedFileId) {
+        sourceFileId = item.importedFileId;
+        onUpdate(item.id, { status: 'uploading', errorMessage: null });
+      } else {
+        if (!importFromDrive || !item.driveFileId) {
+          throw new Error('Google Drive import is unavailable');
+        }
+        onUpdate(item.id, { status: 'importing_drive', errorMessage: null });
+        const imported = await importFromDrive(item.driveFileId);
+        sourceFileId = imported.fileId;
+        if (imported.filename?.trim()) {
+          resolvedFileName = imported.filename.trim();
+          if (!item.title.trim() || item.title.trim() === deriveContractTitleFromFilename(item.fileName)) {
+            resolvedTitle = deriveContractTitleFromFilename(resolvedFileName);
+          }
+        }
+        onUpdate(item.id, {
+          importedFileId: imported.fileId,
+          fileName: resolvedFileName,
+          title: resolvedTitle,
+          status: 'uploading',
+          errorMessage: null,
+        });
+      }
+    } else {
+      if (!item.file) {
+        throw new Error('Missing local PDF file');
+      }
+      onUpdate(item.id, { status: 'uploading', errorMessage: null });
+      const uploaded = await uploadPdf(item.file);
+      sourceFileId = uploaded.fileId;
+    }
+
     const archived = await archiveExternal({
       title: resolvedTitle,
-      sourceFileId: uploaded.fileId,
+      sourceFileId,
       signedAt: toSignedAtIso(item.signedDate),
       folderId: defaults.folderId || null,
       notes: defaults.notes.trim() || null,
     });
     onUpdate(item.id, {
       title: resolvedTitle,
+      fileName: resolvedFileName,
       status: 'archived',
       errorMessage: null,
       envelopeId: archived.envelopeId,
@@ -207,12 +316,13 @@ export async function runBulkArchiveQueue(params: {
   items: readonly BulkArchiveQueueItem[];
   defaults: BulkArchiveBatchDefaults;
   uploadPdf: (file: File) => Promise<{ fileId: string }>;
+  importFromDrive?: ((driveFileId: string) => Promise<{ fileId: string; filename?: string; pageCount?: number }>) | undefined;
   archiveExternal: (payload: BulkArchiveExternalPayload) => Promise<BulkArchiveExternalResponse>;
   formatError: (err: unknown) => string;
   onUpdate: (id: string, patch: Partial<BulkArchiveQueueItem>) => void;
   isCancelled?: () => boolean;
 }): Promise<{ archivedCount: number; failedCount: number }> {
-  const { items, defaults, uploadPdf, archiveExternal, formatError, onUpdate, isCancelled } = params;
+  const { items, defaults, uploadPdf, importFromDrive, archiveExternal, formatError, onUpdate, isCancelled } = params;
   let archivedCount = 0;
   let failedCount = 0;
 
@@ -223,6 +333,7 @@ export async function runBulkArchiveQueue(params: {
       item,
       defaults,
       uploadPdf,
+      importFromDrive,
       archiveExternal,
       formatError,
       onUpdate,
@@ -354,11 +465,13 @@ export async function runBulkObligationExtraction(params: {
     onUpdate(item.id, { inspectStatus: finalInspect, extractStatus: 'extracting' });
 
     let pages: Array<{ page: number; text: string }> | undefined;
-    try {
-      const parsed = await extractPdfText(item.file);
-      if (parsed && parsed.length > 0) pages = parsed;
-    } catch {
-      // Client-side PDF text extraction is best-effort; server handles fallback cleanly.
+    if (item.file) {
+      try {
+        const parsed = await extractPdfText(item.file);
+        if (parsed && parsed.length > 0) pages = parsed;
+      } catch {
+        // Client-side PDF text extraction is best-effort; server handles fallback cleanly.
+      }
     }
 
     try {
