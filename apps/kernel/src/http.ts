@@ -698,6 +698,7 @@ import {
   landingPagePromoPreview,
   landingPageSubmit,
   landingPageView,
+  landingValuesForView,
   normalizeLandingCatalogPayload,
   renderLandingPage,
   type LandingPageRenderValues,
@@ -8876,12 +8877,14 @@ export function createHttpApp(deps: HttpDeps) {
     const renderLandingErrorPage = async (
       slug: string,
       state: Parameters<typeof renderLandingPage>[3],
+      submitted: Parameters<typeof landingValuesForView>[1] = {},
     ): Promise<string | null> => {
       if (!isValidLandingSlug(slug)) return null;
       const view = await landingPageView(runtime, slug).catch(() => null);
       if (!view) return null;
       return renderLandingPage(slug, { ...view, webChatWidgetKey: null }, config.BRAND_NAME, {
         ...state,
+        ...(state?.values ? { values: landingValuesForView(state.values, submitted, view) } : {}),
         turnstileSiteKey: landingTurnstileSiteKey,
       });
     };
@@ -9087,7 +9090,7 @@ export function createHttpApp(deps: HttpDeps) {
                       utms: safeUtms,
                       referrerHost: typeof payloadObj.referrerHost === 'string' ? payloadObj.referrerHost : undefined,
                       referralCode: typeof payloadObj.referralCode === 'string' ? payloadObj.referralCode : undefined,
-                    })
+                    }, payloadObj)
                 : null,
               message,
               {
@@ -9145,7 +9148,7 @@ export function createHttpApp(deps: HttpDeps) {
                     utms: safeUtms,
                     referrerHost: typeof payloadObj.referrerHost === 'string' ? payloadObj.referrerHost : undefined,
                     referralCode: typeof payloadObj.referralCode === 'string' ? payloadObj.referralCode : undefined,
-                  })
+                  }, payloadObj)
               : null,
             message,
             {
@@ -9303,7 +9306,7 @@ export function createHttpApp(deps: HttpDeps) {
                     utms: safeUtms,
                     referrerHost,
                     referralCode,
-                  })
+                  }, normalized)
               : null,
             message,
             {
@@ -9419,7 +9422,7 @@ export function createHttpApp(deps: HttpDeps) {
                       utms: safeUtms,
                       referrerHost: typeof payloadObj.referrerHost === 'string' ? payloadObj.referrerHost : undefined,
                       referralCode: checkoutReferralCode,
-                    })
+                    }, payloadObj)
                 : null,
               message,
               {
@@ -9502,7 +9505,7 @@ export function createHttpApp(deps: HttpDeps) {
                     utms: safeUtms,
                     referrerHost: typeof payloadObj.referrerHost === 'string' ? payloadObj.referrerHost : undefined,
                     referralCode: checkoutReferralCode,
-                  })
+                  }, payloadObj)
               : null,
             message,
             {
