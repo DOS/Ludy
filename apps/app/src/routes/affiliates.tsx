@@ -59,6 +59,7 @@ import {
   TableSkeleton,
 } from '../components/ui.tsx';
 import { useLocaleSetting } from '../i18n/provider.tsx';
+import { serverOrigin } from '../lib/api-base.ts';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { formatDateTime, formatMoney } from '../lib/format.ts';
 import { parseMoneyInput } from '../lib/money-input.ts';
@@ -85,6 +86,39 @@ function isNegativeAmount(raw: string): boolean {
     return new Decimal(raw).lessThan(0);
   } catch {
     return false;
+  }
+}
+
+function parseAffiliateRateInput(raw: string, rateKind: AffiliateRateKind): string | null {
+  const s = raw.trim().replace(/\s+/g, '');
+  if (s === '') return null;
+  if (rateKind === 'percent') {
+    const normalized = s.includes(',') && !s.includes('.') ? s.replace(',', '.') : s;
+    if (!/^\d+(?:\.\d{1,4})?$/.test(normalized)) return null;
+    try {
+      const d = new Decimal(normalized);
+      return d.greaterThan(0) && d.lessThanOrEqualTo(100) ? d.toFixed() : null;
+    } catch {
+      return null;
+    }
+  }
+  // fixed_vnd: preserve canonical decimal strings up to 4 fractional digits (e.g. "50000.125", "1.125")
+  // losslessly on round-trip, and fall back to parseMoneyInput for grouped values (e.g. "1.000.000", "50,000").
+  if (/^\d+(?:\.\d{1,4})?$/.test(s)) {
+    try {
+      const d = new Decimal(s);
+      return d.greaterThan(0) ? d.toFixed() : null;
+    } catch {
+      return null;
+    }
+  }
+  const parsed = parseMoneyInput(s);
+  if (!parsed) return null;
+  try {
+    const d = new Decimal(parsed);
+    return d.greaterThan(0) ? d.toFixed() : null;
+  } catch {
+    return null;
   }
 }
 
@@ -199,7 +233,7 @@ export function AffiliatesPage() {
       if (!regParty) throw new Error(t('validation.partyRequired'));
       const code = normalizeAffiliateCode(regCode);
       if (!AFFILIATE_CODE_PATTERN.test(code)) throw new Error(t('validation.codeInvalid'));
-      const rateVal = parseMoneyInput(regRateValue);
+      const rateVal = parseAffiliateRateInput(regRateValue, regRateKind);
       if (!rateVal) throw new Error(t('validation.rateInvalid'));
       const slugVal = regLandingSlug.trim().toLowerCase();
       if (slugVal !== '' && !AFFILIATE_LANDING_SLUG_PATTERN.test(slugVal)) {
@@ -232,7 +266,7 @@ export function AffiliatesPage() {
   const updateMutation = useMutation({
     mutationFn: () => {
       if (!editPartner) throw new Error('missing partner');
-      const rateVal = parseMoneyInput(editRateValue);
+      const rateVal = parseAffiliateRateInput(editRateValue, editRateKind);
       if (!rateVal) throw new Error(t('validation.rateInvalid'));
       const slugVal = editLandingSlug.trim().toLowerCase();
       if (slugVal !== '' && !AFFILIATE_LANDING_SLUG_PATTERN.test(slugVal)) {
@@ -433,7 +467,7 @@ export function AffiliatesPage() {
   };
 
   const handleCopyPath = async (path: string, kind: 'share' | 'qr' | 'code') => {
-    const text = kind === 'code' ? path : `${window.location.origin}${path.startsWith('/') ? path : `/${path}`}`;
+    const text = kind === 'code' ? path : `${serverOrigin()}${path.startsWith('/') ? path : `/${path}`}`;
     const ok = await copyTextToClipboard(text);
     toast(
       ok
@@ -1534,7 +1568,7 @@ export function AffiliatesPage() {
                     {promoDraft.sharePath && promoDraft.sharePath.startsWith('/')
                       ? promoDraft.caption.replaceAll(
                           promoDraft.sharePath,
-                          `${window.location.origin}${promoDraft.sharePath}`,
+                          `${serverOrigin()}${promoDraft.sharePath}`,
                         )
                       : promoDraft.caption}
                   </p>
@@ -1553,7 +1587,7 @@ export function AffiliatesPage() {
                       promoDraft.sharePath && promoDraft.sharePath.startsWith('/')
                         ? promoDraft.caption.replaceAll(
                             promoDraft.sharePath,
-                            `${window.location.origin}${promoDraft.sharePath}`,
+                            `${serverOrigin()}${promoDraft.sharePath}`,
                           )
                         : promoDraft.caption;
                     const combined = `${promoDraft.headline}\n\n${resolvedCaption}\n\n${promoDraft.ctaText}`;

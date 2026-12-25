@@ -25513,7 +25513,7 @@ export const en = {
       description: 'Each contact receives one unique affiliate code and a single-level commission rate (no MLM tiers).',
       partyLabel: 'Collaborator contact',
       codeLabel: 'Affiliate code (3-32 uppercase letters, digits, - or _)',
-      codePlaceholder: 'e.g. KOC_LAN2027',
+      codePlaceholder: 'e.g. KOC-LAN2027',
       rateKindLabel: 'Commission model',
       ratePercentLabel: 'Commission rate (% of net order subtotal)',
       rateFixedLabel: 'Fixed commission per paid order (VND)',

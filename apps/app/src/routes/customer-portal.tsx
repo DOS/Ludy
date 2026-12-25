@@ -31,7 +31,7 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { Textarea } from '@ludy/ui/components/textarea';
 import { ErrorText, isEmailAddress, Logo, PageSkeleton, ScreenTitle } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
-import { apiUrl } from '../lib/api-base.ts';
+import { apiUrl, serverOrigin } from '../lib/api-base.ts';
 import { errorMessage } from '../lib/api.ts';
 import { customerPortalTokenOfHash, subscribeToHash } from '../lib/customer-portal-hash.ts';
 import { apiErrorFromResponse } from '../lib/errors.ts';
@@ -1156,7 +1156,7 @@ function CustomerPortalView({ token }: { token: string | null }) {
                     const p = hub.affiliate!.sharePath!;
                     const fullUrl =
                       typeof window !== 'undefined'
-                        ? `${window.location.origin}${p.startsWith('/') ? p : `/${p}`}`
+                        ? `${serverOrigin()}${p.startsWith('/') ? p : `/${p}`}`
                         : p;
                     void handleCopy(fullUrl, 'copiedAffiliateLink');
                   }}
@@ -1174,7 +1174,7 @@ function CustomerPortalView({ token }: { token: string | null }) {
                     const p = hub.affiliate!.qrPath!;
                     const fullUrl =
                       typeof window !== 'undefined'
-                        ? `${window.location.origin}${p.startsWith('/') ? p : `/${p}`}`
+                        ? `${serverOrigin()}${p.startsWith('/') ? p : `/${p}`}`
                         : p;
                     void handleCopy(fullUrl, 'copiedAffiliateLink');
                   }}

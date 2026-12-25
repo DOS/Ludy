@@ -25542,7 +25542,7 @@ export const vi = {
       description: 'Mỗi liên hệ được gắn một mã CTV duy nhất và một mức hoa hồng 1 cấp (không áp dụng đa cấp).',
       partyLabel: 'Liên hệ CTV / KOC',
       codeLabel: 'Mã CTV (3-32 ký tự chữ hoa, số, - hoặc _)',
-      codePlaceholder: 'VD: KOC_LAN2027',
+      codePlaceholder: 'VD: KOC-LAN2027',
       rateKindLabel: 'Hình thức tính hoa hồng',
       ratePercentLabel: 'Tỷ lệ hoa hồng (% trên giá trị ròng trước VAT)',
       rateFixedLabel: 'Mức hoa hồng cố định mỗi đơn (VND)',

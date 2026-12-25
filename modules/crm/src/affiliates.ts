@@ -68,6 +68,27 @@ export const AFFILIATE_SETTLEMENT_MAIL_TEMPLATE = 'crm.affiliate_settlement_noti
 export const AFFILIATE_SETTLEMENT_MAIL_SOURCE = 'crm.affiliate.send_settlement_notice';
 
 type DbReader = Pick<QueryContext, 'trx' | 'orgId'>;
+type ModuleReader = Pick<QueryContext, 'trx' | 'orgId' | 'installed' | 'query'>;
+
+interface SocialLandingPageLite {
+  slug: string;
+  status: string;
+  catalogEnabled: boolean;
+}
+
+interface SocialCampaignQrByCodeLite {
+  id: string;
+  code: string;
+  affiliateCode: string | null;
+  status: string;
+}
+
+function isModuleUnavailable(error: unknown): boolean {
+  return (
+    error instanceof DomainError &&
+    (error.code === 'MODULE_DISABLED' || error.code === 'APP_DISABLED')
+  );
+}
 
 function requireUserActor(actor: QueryContext['actor']): string {
   if (actor.type !== 'user') {
@@ -291,17 +312,35 @@ async function loadPriorCarryForwardByPartner(
   return result;
 }
 
-async function resolveDefaultPublishedLandingSlug(ctx: DbReader): Promise<string | null> {
-  const { rows } = await sql<{ slug: string }>`
-    SELECT lp.slug
-    FROM ludy_social.landing_page lp
-    WHERE lp.org_id = ${ctx.orgId}::uuid
-      AND lp.status = 'published'
-      AND lp.catalog_enabled
-    ORDER BY lp.updated_at DESC, lp.id DESC
-    LIMIT 1
-  `.execute(ctx.trx);
-  return rows[0]?.slug ?? null;
+async function listSocialLandingPages(ctx: ModuleReader): Promise<SocialLandingPageLite[]> {
+  if (!ctx.installed('social')) return [];
+  try {
+    const res = await ctx.query<{ pages: SocialLandingPageLite[] }>('social.landing_page.list', {});
+    return res.status === 'ok' ? res.value.pages : [];
+  } catch (error: unknown) {
+    if (isModuleUnavailable(error)) return [];
+    throw error;
+  }
+}
+
+async function resolveDefaultPublishedLandingSlug(ctx: ModuleReader): Promise<string | null> {
+  const pages = await listSocialLandingPages(ctx);
+  const hit = pages.find((p) => p.status === 'published' && p.catalogEnabled);
+  return hit?.slug ?? null;
+}
+
+async function findSocialCampaignQrByCode(
+  ctx: ModuleReader,
+  code: string,
+): Promise<SocialCampaignQrByCodeLite | null> {
+  if (!ctx.installed('social')) return null;
+  try {
+    const res = await ctx.query<SocialCampaignQrByCodeLite | null>('social.campaign_qr.get_by_code', { code });
+    return res.status === 'ok' ? res.value : null;
+  } catch (error: unknown) {
+    if (isModuleUnavailable(error)) return null;
+    throw error;
+  }
 }
 
 async function findNextUnsettledMonth(ctx: DbReader, partnerId: string, startMonth: string): Promise<string> {
@@ -397,7 +436,7 @@ function mapPartnerView(row: PartnerRowRaw, fallbackLandingSlug: string | null):
   };
 }
 
-async function loadPartnerView(ctx: DbReader, partnerId: string): Promise<AffiliatePartnerView | null> {
+async function loadPartnerView(ctx: ModuleReader, partnerId: string): Promise<AffiliatePartnerView | null> {
   const [res, fallbackSlug] = await Promise.all([
     sql<PartnerRowRaw>`
       SELECT
@@ -961,39 +1000,26 @@ export async function clawbackAffiliateCommissionForOrderCancelInTrx(
 }
 
 async function ensureAndBindCampaignQr(
-  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'now'>,
-  userId: string,
+  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'installed' | 'query' | 'run'>,
   campaignQrCode: string,
   partnerCodeNorm: string,
 ): Promise<void> {
-  const qr = await ctx.trx
-    .selectFrom('ludy_social.campaign_qr')
-    .select(['id', 'affiliate_code'])
-    .where('org_id', '=', ctx.orgId)
-    .where('code', '=', campaignQrCode)
-    .forUpdate()
-    .executeTakeFirst();
+  const qr = await findSocialCampaignQrByCode(ctx, campaignQrCode);
   if (!qr) {
     throw new DomainError('CAMPAIGN_QR_NOT_FOUND', 404, 'Không tìm thấy mã QR chiến dịch đã chọn');
   }
-  if (qr.affiliate_code !== null && qr.affiliate_code !== partnerCodeNorm) {
+  if (qr.affiliateCode !== null && qr.affiliateCode !== partnerCodeNorm) {
     throw new DomainError(
       'CAMPAIGN_QR_AFFILIATE_MISMATCH',
       409,
-      `Mã QR chiến dịch này đang gắn mã CTV ${qr.affiliate_code}, không khớp với mã ${partnerCodeNorm}`,
+      `Mã QR chiến dịch này đang gắn mã CTV ${qr.affiliateCode}, không khớp với mã ${partnerCodeNorm}`,
     );
   }
-  if (qr.affiliate_code === null) {
-    await ctx.trx
-      .updateTable('ludy_social.campaign_qr')
-      .set({
-        affiliate_code: partnerCodeNorm,
-        updated_by: userId,
-        updated_at: ctx.now,
-      })
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', qr.id)
-      .execute();
+  if (qr.affiliateCode === null) {
+    await ctx.run('social.campaign_qr.update', {
+      id: qr.id,
+      affiliateCode: partnerCodeNorm,
+    });
   }
 }
 
@@ -1017,19 +1043,14 @@ export const affiliatePartnerRegister = defineCommand({
     const codeNorm = normalizeAffiliateCode(input.code);
 
     if (input.defaultLandingSlug) {
-      const lp = await ctx.trx
-        .selectFrom('ludy_social.landing_page')
-        .select(['id'])
-        .where('org_id', '=', ctx.orgId)
-        .where('slug', '=', input.defaultLandingSlug)
-        .executeTakeFirst();
-      if (!lp) {
+      const pages = await listSocialLandingPages(ctx);
+      if (!pages.some((p) => p.slug === input.defaultLandingSlug)) {
         throw new DomainError('LANDING_PAGE_NOT_FOUND', 404, 'Không tìm thấy trang đích đã chọn');
       }
     }
 
     if (input.campaignQrCode) {
-      await ensureAndBindCampaignQr(ctx, userId, input.campaignQrCode, codeNorm);
+      await ensureAndBindCampaignQr(ctx, input.campaignQrCode, codeNorm);
     }
 
     let insertedId: string;
@@ -1101,44 +1122,14 @@ export const affiliatePartnerUpdate = defineCommand({
     }
 
     if (input.defaultLandingSlug) {
-      const lp = await ctx.trx
-        .selectFrom('ludy_social.landing_page')
-        .select(['id'])
-        .where('org_id', '=', ctx.orgId)
-        .where('slug', '=', input.defaultLandingSlug)
-        .executeTakeFirst();
-      if (!lp) {
+      const pages = await listSocialLandingPages(ctx);
+      if (!pages.some((p) => p.slug === input.defaultLandingSlug)) {
         throw new DomainError('LANDING_PAGE_NOT_FOUND', 404, 'Không tìm thấy trang đích đã chọn');
       }
     }
 
     if (input.campaignQrCode) {
-      await ensureAndBindCampaignQr(ctx, userId, input.campaignQrCode, existing.code_norm);
-    }
-    if (
-      input.campaignQrCode !== undefined &&
-      existing.campaign_qr_code !== null &&
-      input.campaignQrCode !== existing.campaign_qr_code
-    ) {
-      const oldQr = await ctx.trx
-        .selectFrom('ludy_social.campaign_qr')
-        .select(['id', 'affiliate_code'])
-        .where('org_id', '=', ctx.orgId)
-        .where('code', '=', existing.campaign_qr_code)
-        .forUpdate()
-        .executeTakeFirst();
-      if (oldQr && oldQr.affiliate_code === existing.code_norm) {
-        await ctx.trx
-          .updateTable('ludy_social.campaign_qr')
-          .set({
-            affiliate_code: null,
-            updated_by: userId,
-            updated_at: ctx.now,
-          })
-          .where('org_id', '=', ctx.orgId)
-          .where('id', '=', oldQr.id)
-          .execute();
-      }
+      await ensureAndBindCampaignQr(ctx, input.campaignQrCode, existing.code_norm);
     }
 
     await ctx.trx
@@ -1156,6 +1147,22 @@ export const affiliatePartnerUpdate = defineCommand({
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', existing.id)
       .execute();
+
+    // Unlink old QR after updating affiliate_partner so social.campaign_qr.update's
+    // cross-module linked-partner check sees the partner no longer references the old QR.
+    if (
+      input.campaignQrCode !== undefined &&
+      existing.campaign_qr_code !== null &&
+      input.campaignQrCode !== existing.campaign_qr_code
+    ) {
+      const oldQr = await findSocialCampaignQrByCode(ctx, existing.campaign_qr_code);
+      if (oldQr && oldQr.affiliateCode === existing.code_norm) {
+        await ctx.run('social.campaign_qr.update', {
+          id: oldQr.id,
+          affiliateCode: null,
+        });
+      }
+    }
 
     ctx.audit({
       affiliatePartnerId: existing.id,
@@ -1482,7 +1489,7 @@ export const affiliateSettleMonth = defineCommand({
       code: partner.code_norm,
       statementMonth: input.statementMonth,
       settledAmountVnd: trimDecimal(netPayable.toFixed(4)),
-      payoutRef: input.payoutRef.trim(),
+      hasPayoutRef: input.payoutRef.trim().length > 0,
       crmOnlySettlement: true,
     });
     await ctx.activity(
@@ -1513,7 +1520,7 @@ export const affiliateSendSettlementNotice = defineCommand({
   access: MANAGERS,
   target: (input) => ({ type: 'crm.affiliate_partner', id: input.affiliatePartnerId }),
   handler: async (ctx, input): Promise<AffiliateSendSettlementNoticeResult> => {
-    const userId = requireUserActor(ctx.actor);
+    requireUserActor(ctx.actor);
 
     const partner = await loadPartnerView(ctx, input.affiliatePartnerId);
     if (!partner) {
@@ -1524,12 +1531,12 @@ export const affiliateSendSettlementNotice = defineCommand({
       throw new DomainError('AFFILIATE_PARTNER_NO_EMAIL', 422, 'Cộng tác viên chưa có địa chỉ email hợp lệ để gửi đối soát');
     }
 
-    const emailHash = mailAddressHash(ctx.orgId, toEmail);
-    const [suppressed, unsubscribed] = await Promise.all([
-      isSuppressed(ctx.trx, ctx.orgId, emailHash),
-      isEmailUnsubscribed(ctx.trx, ctx.orgId, emailHash),
-    ]);
-    if (suppressed || unsubscribed) {
+    const addrHash = await mailAddressHash(ctx, toEmail);
+    if (
+      (await isSuppressed(ctx, addrHash, 'transactional', ctx.now)) ||
+      (await isSuppressed(ctx, addrHash, 'marketing', ctx.now)) ||
+      (await isEmailUnsubscribed(ctx, toEmail, partner.partyId))
+    ) {
       throw new DomainError(
         'AFFILIATE_RECIPIENT_SUPPRESSED',
         409,
@@ -1591,13 +1598,17 @@ export const affiliateSendSettlementNotice = defineCommand({
             'Cảm ơn bạn đã đồng hành cùng chúng tôi!',
           ].join('\n');
 
-    const mailId = await createMailMessage(ctx.trx, {
-      orgId: ctx.orgId,
-      to: toEmail,
-      template: AFFILIATE_SETTLEMENT_MAIL_TEMPLATE,
+    const subject = (input.subject?.trim() || defaultSubject).slice(0, 200);
+    const body = (input.body?.trim() || defaultBody).slice(0, 2000);
+
+    const mail = await createMailMessage(ctx, {
+      stream: 'transactional',
       source: AFFILIATE_SETTLEMENT_MAIL_SOURCE,
-      actorUserId: userId,
-      params: {
+      sourceId: partner.id,
+      templateKey: AFFILIATE_SETTLEMENT_MAIL_TEMPLATE,
+      to: toEmail,
+      subject,
+      payload: {
         orgName,
         partnerName: partner.partyName,
         partnerCode: partner.code,
@@ -1609,15 +1620,22 @@ export const affiliateSendSettlementNotice = defineCommand({
         settled: row.settled,
         payoutRef: row.payoutRef,
         locale: input.locale,
-        subject: input.subject?.trim() || defaultSubject,
-        body: input.body?.trim() || defaultBody,
+        body,
       },
+      status: 'queued',
     });
+    if (mail.status === 'suppressed') {
+      throw new DomainError(
+        'AFFILIATE_RECIPIENT_SUPPRESSED',
+        409,
+        'Địa chỉ email của cộng tác viên đang nằm trong danh sách chặn hoặc hủy nhận email',
+      );
+    }
 
     ctx.audit({
       affiliatePartnerId: partner.id,
       statementMonth: input.statementMonth,
-      mailId,
+      mailId: mail.id,
       netPayableVnd: row.netPayableVnd,
       settled: row.settled,
     });
@@ -1631,7 +1649,7 @@ export const affiliateSendSettlementNotice = defineCommand({
     return zAffiliateSendSettlementNoticeResult.parse({
       affiliatePartnerId: partner.id,
       statementMonth: input.statementMonth,
-      mailId,
+      mailId: mail.id,
       queuedTo: toEmail,
       netPayableVnd: row.netPayableVnd,
       settled: row.settled,
@@ -1644,7 +1662,7 @@ export const affiliateSendSettlementNotice = defineCommand({
 // ---------------------------------------------------------------------------
 async function buildMonthlyStatement(
   ctx: DbReader,
-  input: { statementMonth?: string; affiliatePartnerId?: string },
+  input: { statementMonth?: string | undefined; affiliatePartnerId?: string | undefined },
 ): Promise<AffiliateMonthlyStatementResult> {
   const statementMonth = input.statementMonth ?? currentVietnamMonth();
   const partnerClause = input.affiliatePartnerId ? sql`AND ap.id = ${input.affiliatePartnerId}::uuid` : sql``;
@@ -2060,7 +2078,7 @@ export const affiliatePromoKitDraftSource = defineQuery({
   access: STAFF,
   handler: async (ctx, input): Promise<AffiliatePromoKitDraftSource> => {
     const statementMonth = input.statementMonth ?? currentVietnamMonth();
-    const [tenant, gateResult, statement, fallbackSlug, selectedPartner] = await Promise.all([
+    const [tenant, gateResult, statement, landingPages, selectedPartner] = await Promise.all([
       ctx.trx
         .selectFrom('ludy_kernel.tenant')
         .select(['name', 'localization_pack'])
@@ -2079,7 +2097,7 @@ export const affiliatePromoKitDraftSource = defineQuery({
         ) AS blocked
       `.execute(ctx.trx),
       buildMonthlyStatement(ctx, { statementMonth }),
-      resolveDefaultPublishedLandingSlug(ctx),
+      listSocialLandingPages(ctx),
       input.affiliatePartnerId ? loadPartnerView(ctx, input.affiliatePartnerId) : Promise.resolve(null),
     ]);
 
@@ -2091,7 +2109,20 @@ export const affiliatePromoKitDraftSource = defineQuery({
       netPayableVnd: r.netPayableVnd,
     }));
 
-    const sharePath = selectedPartner?.sharePath ?? (fallbackSlug ? `/p/${fallbackSlug}` : null);
+    const publishedCatalogPages = landingPages.filter((p) => p.status === 'published' && p.catalogEnabled);
+    const fallbackSlug = publishedCatalogPages[0]?.slug ?? null;
+    const partnerPreferredSlug =
+      selectedPartner?.defaultLandingSlug &&
+      publishedCatalogPages.some((p) => p.slug === selectedPartner.defaultLandingSlug)
+        ? selectedPartner.defaultLandingSlug
+        : fallbackSlug;
+    const sharePath = selectedPartner
+      ? partnerPreferredSlug
+        ? `/p/${partnerPreferredSlug}?ctv=${selectedPartner.code}`
+        : null
+      : fallbackSlug
+        ? `/p/${fallbackSlug}`
+        : null;
 
     return {
       orgName: tenant.name.trim() || 'Shop',
@@ -2285,7 +2316,6 @@ export const crmWakeAffiliates = defineQuery({
       HAVING NOT COALESCE(pg_catalog.bool_or(l.entry_kind = 'settlement'), false)
          AND COALESCE(pg_catalog.sum(l.amount) FILTER (WHERE l.entry_kind <> 'settlement'), 0) > 0
       ORDER BY l.statement_month ASC, ap.id ASC
-      LIMIT ${WAKE_AFFILIATES_MAX}
     `.execute(ctx.trx);
 
     const uniquePartnerIds = [...new Set(rows.map((r) => r.affiliate_partner_id))];
@@ -2299,6 +2329,7 @@ export const crmWakeAffiliates = defineQuery({
 
     const due: EngageWakeAffiliateSettlements['due'] = [];
     for (const r of rows) {
+      if (due.length >= WAKE_AFFILIATES_MAX) break;
       const carry = carryByMonth.get(r.statement_month)?.get(r.affiliate_partner_id)?.carryForwardDeficit ?? money('0');
       const adjustedNet = money(r.net_payable).plus(carry);
       if (adjustedNet.lessThanOrEqualTo(0)) continue;
@@ -2316,6 +2347,22 @@ export const crmWakeAffiliates = defineQuery({
   },
 });
 
+export const affiliatePartnerByQr = defineQuery({
+  name: 'crm.affiliate.partner_by_qr',
+  input: z.strictObject({ campaignQrCode: z.string().trim().min(1).max(32) }),
+  access: ALL,
+  handler: async (ctx, input): Promise<{ code: string } | null> => {
+    const row = await ctx.trx
+      .selectFrom('ludy_crm.affiliate_partner')
+      .select(['code_norm'])
+      .where('org_id', '=', ctx.orgId)
+      .where('campaign_qr_code', '=', input.campaignQrCode)
+      .where('erased_at', 'is', null)
+      .executeTakeFirst();
+    return row ? { code: row.code_norm } : null;
+  },
+});
+
 export const affiliateCommands = [
   affiliatePartnerRegister,
   affiliatePartnerUpdate,
@@ -2328,6 +2375,7 @@ export const affiliateCommands = [
 export const affiliateQueries = [
   affiliatePartnerList,
   affiliatePartnerGet,
+  affiliatePartnerByQr,
   affiliateMonthlyStatement,
   affiliateStatementCsv,
   affiliatePromoKitDraftSource,

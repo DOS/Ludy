@@ -87,19 +87,19 @@ suite('CRM External Collaborator (CTV / KOC) Affiliate Commissions (#12847, Wave
     const { ctvPartyId, ctv2PartyId, buyerPartyId } = await admin(async (c) => {
       const p1 = await c.query<{ id: string }>(
         `INSERT INTO ludy_kernel.party (org_id, name, kind, email, phone)
-         VALUES ($1::uuid, $2, 'person', $3, '0901234501')
+         VALUES ($1::uuid, $2, 'person', $3, '0900000001')
          RETURNING id`,
         [orgId, `=CTV Lan ${tag}`, `${tag}-ctv1@affiliates.test`],
       );
       const p2 = await c.query<{ id: string }>(
         `INSERT INTO ludy_kernel.party (org_id, name, kind, email, phone)
-         VALUES ($1::uuid, $2, 'person', $3, '0901234502')
+         VALUES ($1::uuid, $2, 'person', $3, '0900000002')
          RETURNING id`,
         [orgId, `KOC Minh ${tag}`, `${tag}-ctv2@affiliates.test`],
       );
       const p3 = await c.query<{ id: string }>(
         `INSERT INTO ludy_kernel.party (org_id, name, kind, email, phone)
-         VALUES ($1::uuid, $2, 'person', $3, '0901234599')
+         VALUES ($1::uuid, $2, 'person', $3, '0900000003')
          RETURNING id`,
         [orgId, `Khach Hang ${tag}`, `${tag}-buyer@affiliates.test`],
       );
@@ -153,12 +153,22 @@ suite('CRM External Collaborator (CTV / KOC) Affiliate Commissions (#12847, Wave
       await admin(async (c) => {
         await c.query('BEGIN');
         await c.query('SET LOCAL session_replication_role = replica');
+        const promoCode = `PROMO${randomUUID().slice(0, 6).toUpperCase()}`;
+        const promoRes = await c.query<{ id: string }>(
+          `INSERT INTO ludy_crm.promo_code (
+             org_id, code, name, discount_kind, discount_value, currency, created_by, updated_by
+           ) VALUES ($1::uuid, $2, 'Test Promo', 'fixed', $3::numeric, 'VND', $4::uuid, $4::uuid)
+           RETURNING id`,
+          [orgId, promoCode, opts.promoDiscountAmount, owner],
+        );
         await c.query(
           `UPDATE ludy_crm.sales_order
-           SET promo_discount_amount = $3::numeric,
+           SET promo_code_id = $4::uuid,
+               promo_code = $5,
+               promo_discount_amount = $3::numeric,
                total = GREATEST(total - $3::numeric, 0)
            WHERE org_id = $1::uuid AND id = $2::uuid`,
-          [orgId, created.id, opts.promoDiscountAmount],
+          [orgId, created.id, opts.promoDiscountAmount, promoRes.rows[0]!.id, promoCode],
         );
         await c.query('COMMIT');
       });
@@ -799,6 +809,34 @@ suite('CRM External Collaborator (CTV / KOC) Affiliate Commissions (#12847, Wave
       ),
     ).rejects.toMatchObject({ code: 'CAMPAIGN_QR_AFFILIATE_MISMATCH', status: 409 });
 
+    // Plain member cannot bind or change affiliateCode on a Campaign QR (owner/admin only).
+    const plainMember = await upsertIdentity(appDb, {
+      issuer: 'test-affiliate-ctv',
+      subject: `qr-member-${randomUUID()}`,
+      email: `qr-member-${randomUUID().slice(0, 8)}@affiliates.test`,
+      name: 'Plain Member',
+    });
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1::uuid, $2::uuid, 'member')`,
+        [orgId, plainMember],
+      );
+    });
+    await expect(
+      rt.execute(
+        'social.campaign_qr.create',
+        {
+          name: 'Member Hijack QR',
+          placement: 'packaging_card',
+          targetKind: 'landing_page',
+          targetSlug: slug,
+          utmCampaign: 'ctv_member_hijack',
+          affiliateCode: 'CTV_QR_01',
+        },
+        { actor: asUser(plainMember), orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+
     // Linking an unbound QR via partner_update auto-binds its affiliate_code to partner.code.
     const unboundQr = await rt.execute<{ item: { id: string; code: string; affiliateCode: string | null } }>(
       'social.campaign_qr.create',
@@ -812,6 +850,13 @@ suite('CRM External Collaborator (CTV / KOC) Affiliate Commissions (#12847, Wave
       { actor, orgId },
     );
     expect(unboundQr.item.affiliateCode).toBeNull();
+    await expect(
+      rt.execute(
+        'social.campaign_qr.update',
+        { id: unboundQr.item.id, affiliateCode: 'CTV_QR_01' },
+        { actor: asUser(plainMember), orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
     await rt.execute(
       'crm.affiliate.partner_update',
       { affiliatePartnerId: partner.id, campaignQrCode: unboundQr.item.code },
@@ -837,7 +882,7 @@ suite('CRM External Collaborator (CTV / KOC) Affiliate Commissions (#12847, Wave
     const checkedOut = await landingPageCheckout(rt, slug, {
       pageId,
       name: 'Khach Mua Qua Link CTV',
-      phone: '0909998877',
+      phone: '0900000004',
       email: 'buyer-ctv-link@affiliates.test',
       consent: true,
       consentVersion: LANDING_PAGE_CONSENT_VERSION,
@@ -859,7 +904,7 @@ suite('CRM External Collaborator (CTV / KOC) Affiliate Commissions (#12847, Wave
     const selfCheckout = await landingPageCheckout(rt, slug, {
       pageId,
       name: 'CTV Tu Mua',
-      phone: '0901234501',
+      phone: '0900000001',
       email: 'qr-ai-ctv1@affiliates.test',
       consent: true,
       consentVersion: LANDING_PAGE_CONSENT_VERSION,
@@ -976,6 +1021,7 @@ suite('CRM External Collaborator (CTV / KOC) Affiliate Commissions (#12847, Wave
           subject: settleOn.subject,
           body: settleOn.body,
           expectedNetPayableVnd: '999999',
+          expectedSettled: settleOn.settled,
         },
         { actor, orgId },
       ),

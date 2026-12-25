@@ -1211,8 +1211,7 @@ BEGIN
       'utmContent', v_utm_content,
       'utmTerm', v_utm_term,
       'referrerHost', v_referrer_host,
-      'referralCode', v_referral_code,
-      'affiliateCode', v_affiliate_code_applied
+      'referralCode', v_referral_code
     )::text,
     'UTF8'
   );
@@ -1294,6 +1293,7 @@ DECLARE
   v_referral jsonb := NULL;
   v_affiliate jsonb := NULL;
   v_aff ludy_crm.affiliate_partner;
+  v_aff_ids uuid[];
   v_aff_share_path text := NULL;
   v_aff_qr_path text := NULL;
   v_aff_month text;
@@ -2299,13 +2299,20 @@ BEGIN
   ) INTO v_has_logo;
 
   -- Read-only zero-PII/zero-UUID CTV affiliate commission summary when the customer is a registered collaborator (#12847, Wave I3).
-  SELECT ap.* INTO v_aff
+  -- Aggregate across all non-erased partner records in the merged party cluster so merged duplicate CTVs keep full history.
+  SELECT pg_catalog.array_agg(ap.id ORDER BY (ap.status = 'active') DESC, ap.created_at ASC, ap.id ASC)
+  INTO v_aff_ids
   FROM ludy_crm.affiliate_partner ap
   WHERE ap.org_id = v_link.org_id
     AND ap.party_id = ANY(v_party_ids)
-    AND ap.erased_at IS NULL
-  ORDER BY (ap.status = 'active') DESC, ap.created_at ASC, ap.id ASC
-  LIMIT 1;
+    AND ap.erased_at IS NULL;
+
+  IF v_aff_ids IS NOT NULL AND pg_catalog.array_length(v_aff_ids, 1) > 0 THEN
+    SELECT ap.* INTO v_aff
+    FROM ludy_crm.affiliate_partner ap
+    WHERE ap.org_id = v_link.org_id
+      AND ap.id = v_aff_ids[1];
+  END IF;
 
   IF v_aff.id IS NOT NULL THEN
     v_aff_month := pg_catalog.to_char(v_today_vn, 'YYYY-MM');
@@ -2353,7 +2360,7 @@ BEGIN
       v_aff_life_settled
     FROM ludy_crm.affiliate_commission_ledger l
     WHERE l.org_id = v_link.org_id
-      AND l.affiliate_partner_id = v_aff.id;
+      AND l.affiliate_partner_id = ANY(v_aff_ids);
 
     -- Walk full partner history chronologically so EVERY unsettled month (including past unsettled months in recentMonths)
     -- carries forward prior unsettled deficits identically to modules/crm/src/affiliates.ts computeCarryForwardFromHistory.
@@ -2371,7 +2378,7 @@ BEGIN
         pg_catalog.max(l.created_at) FILTER (WHERE l.entry_kind = 'settlement') AS settled_at
       FROM ludy_crm.affiliate_commission_ledger l
       WHERE l.org_id = v_link.org_id
-        AND l.affiliate_partner_id = v_aff.id
+        AND l.affiliate_partner_id = ANY(v_aff_ids)
       GROUP BY l.statement_month
       ORDER BY l.statement_month ASC
     LOOP

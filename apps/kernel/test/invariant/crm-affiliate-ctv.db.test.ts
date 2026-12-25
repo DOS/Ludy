@@ -46,7 +46,7 @@ const NOTE_CANARY = 'AffiliateStaffSecretNote12847';
 const HANDOFF_CANARY = 'FinanceHandoffSecret12847';
 const BUYER_NAME_CANARY = 'AffiliateBuyerSecret12847';
 const BUYER_EMAIL_CANARY = 'aff-buyer-secret-12847@example.test';
-const BUYER_PHONE_CANARY = '0908812847';
+const BUYER_PHONE_CANARY = '0900000008';
 const UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 
 suite('External Collaborator (CTV / KOC) Affiliate Commissions Security Invariants (#12847)', () => {
@@ -104,7 +104,7 @@ suite('External Collaborator (CTV / KOC) Affiliate Commissions Security Invarian
       );
       const p1 = await c.query<{ id: string }>(
         `INSERT INTO ludy_kernel.party (org_id, name, kind, email, phone)
-         VALUES ($1::uuid, $2, 'person', $3, '0901112847')
+         VALUES ($1::uuid, $2, 'person', $3, '0900000009')
          RETURNING id`,
         [orgId, `CTV Partner ${label}`, ctvEmail],
       );

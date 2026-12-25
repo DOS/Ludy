@@ -428,6 +428,14 @@ function createStubRuntime() {
       output: { headline: 'Tang the qua tang dien tu tinh te', bodyLead: 'Lua chon qua tang thiet thuc, de su dung trong dip dac biet.', cta: 'Nhan tin dat the ngay' },
       usage: zeroUsage,
     }),
+    affiliatePromoKit: async () => ({
+      output: { headline: 'Bo noi dung gioi thieu san pham thang moi', bodyLead: 'Chia se trai nghiem thuc te va duong dan dat hang chinh thuc den ban be.', cta: 'Bam vao duong dan ben duoi de dat hang ngay.' },
+      usage: zeroUsage,
+    }),
+    affiliateSettlement: async () => ({
+      output: { lead: 'Da em gui anh/chi bang doi soat hoa hong cong tac vien ky nay a.', closing: 'Cam on anh/chi da dong hanh cung ben em a.' },
+      usage: zeroUsage,
+    }),
     customerPortalSuggest: async () => ({
       output: { lead: 'Da em gui anh/chi cong thong tin khach hang de theo doi tien loi a.', closing: 'Cam on anh/chi nhieu a.' },
       usage: zeroUsage,

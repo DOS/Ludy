@@ -919,12 +919,21 @@ export const giftCardSendExpiryReminderApproved = defineCommand({
 // `crm.affiliate.send_settlement_notice` runs as the approving human (enforcing RBAC, valid non-suppressed email,
 // non-empty statement, and expectedNetPayableVnd staleness guard when custom copy is provided).
 const zAffiliateSettlementNoticeProposalPayload = affiliateSendSettlementNotice.input.superRefine((payload, ctx) => {
-  if ((payload.subject !== undefined || payload.body !== undefined) && payload.expectedNetPayableVnd === undefined) {
-    ctx.addIssue({
-      code: 'custom',
-      path: ['expectedNetPayableVnd'],
-      message: 'expectedNetPayableVnd is required when providing custom subject or body',
-    });
+  if (payload.subject !== undefined || payload.body !== undefined) {
+    if (payload.expectedNetPayableVnd === undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['expectedNetPayableVnd'],
+        message: 'expectedNetPayableVnd is required when providing custom subject or body',
+      });
+    }
+    if (payload.expectedSettled === undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['expectedSettled'],
+        message: 'expectedSettled is required when providing custom subject or body',
+      });
+    }
   }
 });
 

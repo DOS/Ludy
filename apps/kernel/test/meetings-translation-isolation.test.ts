@@ -529,6 +529,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_crm_group_sessions_waitlist.sql',
       // #12629 (Wave H3 digital gift cards & prepaid store credit wallets VND): org_purge restates the full table list adding ludy_crm.gift_card_ledger and ludy_crm.gift_card ahead of ludy_crm.sales_order/quote, preserving the meetings translation policy intact.
       'ludy_crm_gift_cards_store_credit.sql',
+      // #12847 (Wave I3 external CTV / KOC affiliate tracking links & monthly commission statements): org_purge restates the full table list adding ludy_crm.affiliate_commission_ledger and ludy_crm.affiliate_partner ahead of ludy_crm.sales_order/quote, preserving the meetings translation policy intact.
+      'ludy_crm_affiliate_ctv_commissions.sql',
     ]);
   });
 });

@@ -1135,6 +1135,50 @@ export interface CrmActivityLogTable {
   deleted_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
+/** ludy_crm.affiliate_commission_ledger */
+export interface CrmAffiliateCommissionLedgerTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  affiliate_partner_id: ColumnType<string, string, NotGranted>;
+  statement_month: ColumnType<string, string, NotGranted>;
+  entry_kind: ColumnType<string, string, NotGranted>;
+  amount: ColumnType<string, string, NotGranted>;
+  currency: ColumnType<string, string | undefined, NotGranted>;
+  order_net_base: ColumnType<string | null, string | null, NotGranted>;
+  rate_kind: ColumnType<string | null, string | null, NotGranted>;
+  rate_value: ColumnType<string | null, string | null, NotGranted>;
+  sales_order_id: ColumnType<string | null, string | null, NotGranted>;
+  order_return_claim_id: ColumnType<string | null, string | null, NotGranted>;
+  source_ledger_id: ColumnType<string | null, string | null, NotGranted>;
+  payout_ref: ColumnType<string | null, string | null, NotGranted>;
+  finance_handoff_note: ColumnType<string | null, string | null, NotGranted>;
+  note: ColumnType<string | null, string | null, NotGranted>;
+  actor_user_id: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+}
+
+/** ludy_crm.affiliate_partner */
+export interface CrmAffiliatePartnerTable {
+  org_id: string;
+  id: Generated<string>;
+  party_id: string;
+  code: string;
+  code_norm: string;
+  rate_kind: string;
+  rate_value: string;
+  currency: Generated<string>;
+  status: Generated<string>;
+  default_landing_slug: string | null;
+  campaign_qr_code: string | null;
+  note: string | null;
+  finance_handoff_note: string | null;
+  erased_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_by: string;
+  updated_by: string;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_crm.attribution_touch */
 export interface CrmAttributionTouchTable {
   org_id: string;
@@ -1629,50 +1673,6 @@ export interface CrmEventTypeTable {
   deposit_hold_minutes: Generated<number>;
   max_attendees: Generated<number>;
   waitlist_enabled: Generated<boolean>;
-}
-
-/** ludy_crm.affiliate_partner */
-export interface CrmAffiliatePartnerTable {
-  org_id: string;
-  id: Generated<string>;
-  party_id: string;
-  code: string;
-  code_norm: string;
-  rate_kind: string;
-  rate_value: string;
-  currency: Generated<string>;
-  status: Generated<string>;
-  default_landing_slug: string | null;
-  campaign_qr_code: string | null;
-  note: string | null;
-  finance_handoff_note: string | null;
-  erased_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
-  created_by: string;
-  updated_by: string;
-  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
-  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
-}
-
-/** ludy_crm.affiliate_commission_ledger */
-export interface CrmAffiliateCommissionLedgerTable {
-  org_id: ColumnType<string, string, NotGranted>;
-  id: ColumnType<string, string | undefined, NotGranted>;
-  affiliate_partner_id: ColumnType<string, string, NotGranted>;
-  statement_month: ColumnType<string, string, NotGranted>;
-  entry_kind: ColumnType<string, string, NotGranted>;
-  amount: ColumnType<string, string, NotGranted>;
-  currency: ColumnType<string, string | undefined, NotGranted>;
-  order_net_base: ColumnType<string | null, string | null, NotGranted>;
-  rate_kind: ColumnType<string | null, string | null, NotGranted>;
-  rate_value: ColumnType<string | null, string | null, NotGranted>;
-  sales_order_id: ColumnType<string | null, string | null, NotGranted>;
-  order_return_claim_id: ColumnType<string | null, string | null, NotGranted>;
-  source_ledger_id: ColumnType<string | null, string | null, NotGranted>;
-  payout_ref: ColumnType<string | null, string | null, NotGranted>;
-  finance_handoff_note: ColumnType<string | null, string | null, NotGranted>;
-  note: ColumnType<string | null, string | null, NotGranted>;
-  actor_user_id: ColumnType<string | null, string | null, NotGranted>;
-  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
 }
 
 /** ludy_crm.gift_card_ledger */
@@ -12089,7 +12089,6 @@ export interface SocialCampaignQrTable {
   target_kind: string;
   target_slug: string;
   utm_campaign: string;
-  affiliate_code: string | null;
   headline: Generated<string>;
   cta_text: Generated<string>;
   status: Generated<string>;
@@ -12098,6 +12097,7 @@ export interface SocialCampaignQrTable {
   updated_by: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  affiliate_code: string | null;
 }
 
 /** ludy_social.channel_option */
