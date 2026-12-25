@@ -46,8 +46,8 @@ const NOW_VN_DEC_20 = Date.parse('2026-12-20T02:00:00.000Z');
 const NOW_UTC_LATE_VN_DEC_21 = Date.parse('2026-12-20T18:30:00.000Z');
 
 const MEMBERS = [
-  { userId: USER_LAN, displayName: 'Chị Lan', email: 'lan@acme.vn' },
-  { userId: USER_MINH, displayName: null, email: 'minh@acme.vn' },
+  { userId: USER_LAN, displayName: 'Chị Lan', email: 'lan@example.com' },
+  { userId: USER_MINH, displayName: null, email: 'minh@example.com' },
 ] as const;
 
 function makeSeriesItem(over: Partial<SeriesOpenItem> = {}): SeriesOpenItem {
@@ -254,7 +254,7 @@ describe('buildCarryoverPrepModel (#12886)', () => {
       'Gui bao gia cap nhat',
       'Kiểm tra kho hàng cuối tháng',
     ]);
-    expect(model.openActions[0]).toMatchObject({ dueSoon: true, owner: 'minh@acme.vn', sourceKind: 'party' });
+    expect(model.openActions[0]).toMatchObject({ dueSoon: true, owner: 'minh@example.com', sourceKind: 'party' });
     expect(model.openActions[1]).toMatchObject({ id: 'act:ctx-same-title-distinct-id', dueSoon: true });
     expect(model.openActions[2]).toMatchObject({ unassigned: true, dueSoon: false });
 

@@ -2247,25 +2247,37 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
   };
 
   // Bind the active recording's meetingId to its starting agendaId (via start() across route hops,
-  // plus a mount-scoped ref when landing already-recording) so navigating to /record?agendaId=B while
+  // plus pure mount-scoped state when landing already-recording) so navigating to /record?agendaId=B while
   // meeting A is recording never offers B's staged carryover inside A.
-  const mountedRecordingAgendaRef = useRef<{ meetingId: string; agendaId: string | null } | null>(null);
-  if (phase === 'idle' || activeMeetingId === null) {
-    if (recordingAgendaByMeetingId.size > 0) recordingAgendaByMeetingId.clear();
-    mountedRecordingAgendaRef.current = null;
-  } else if (!recordingAgendaByMeetingId.has(activeMeetingId)) {
-    if (mountedRecordingAgendaRef.current?.meetingId !== activeMeetingId) {
-      mountedRecordingAgendaRef.current = {
-        meetingId: activeMeetingId,
-        agendaId: effectivePrefill.agendaId ?? null,
-      };
+  const [mountedRecordingAgenda, setMountedRecordingAgenda] = useState<{
+    meetingId: string;
+    agendaId: string | null;
+  } | null>(() =>
+    activeMeetingId !== null && phase !== 'idle' && !recordingAgendaByMeetingId.has(activeMeetingId)
+      ? { meetingId: activeMeetingId, agendaId: effectivePrefill.agendaId ?? null }
+      : null,
+  );
+  useEffect(() => {
+    if (phase === 'idle' || activeMeetingId === null) {
+      if (recordingAgendaByMeetingId.size > 0) recordingAgendaByMeetingId.clear();
+      setMountedRecordingAgenda((prev) => (prev === null ? null : null));
+      return;
     }
-  }
+    if (!recordingAgendaByMeetingId.has(activeMeetingId)) {
+      setMountedRecordingAgenda((prev) =>
+        prev?.meetingId === activeMeetingId
+          ? prev
+          : { meetingId: activeMeetingId, agendaId: effectivePrefill.agendaId ?? null },
+      );
+    }
+  }, [phase, activeMeetingId, effectivePrefill.agendaId]);
   const boundRecordingAgendaId =
-    activeMeetingId !== null
-      ? (recordingAgendaByMeetingId.has(activeMeetingId)
-          ? (recordingAgendaByMeetingId.get(activeMeetingId) ?? undefined)
-          : (mountedRecordingAgendaRef.current?.agendaId ?? undefined))
+    activeMeetingId !== null && phase !== 'idle'
+      ? recordingAgendaByMeetingId.has(activeMeetingId)
+        ? (recordingAgendaByMeetingId.get(activeMeetingId) ?? undefined)
+        : mountedRecordingAgenda?.meetingId === activeMeetingId
+          ? (mountedRecordingAgenda.agendaId ?? undefined)
+          : effectivePrefill.agendaId
       : undefined;
   const { agendaId: _livePrefillAgendaId, ...restEffectivePrefill } = effectivePrefill;
   const boundRecordingPrefill: RecordPrefill =

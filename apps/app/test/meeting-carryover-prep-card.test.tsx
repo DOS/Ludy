@@ -126,6 +126,9 @@ vi.mock('../src/lib/recording-controller.ts', () => {
 vi.mock('../src/i18n/provider.tsx', () => ({
   useFormat: () => ({
     date: (value: string) => value.slice(0, 10),
+    time: (value: string) => value.slice(11, 16),
+    weekdayShort: () => 'CN',
+    dayMonth: (value: string) => value.slice(5, 10),
     aiAmount: (value: string) => `$${value}`,
     number: (value: number | bigint | string) => String(value),
     money: (value: string, currency?: string) => (currency ? `${value} ${currency}` : `${value} VND`),
@@ -159,7 +162,7 @@ vi.mock('../src/lib/api.ts', async () => {
                     slug: 'acme',
                     role: 'owner',
                     permissions: [],
-                    members: [{ userId: USER_LAN, displayName: 'Chị Lan', email: 'lan@acme.vn' }],
+                    members: [{ userId: USER_LAN, displayName: 'Chị Lan', email: 'lan@example.com' }],
                   };
                 }
                 if (route === 'me.get') {
@@ -884,7 +887,8 @@ describe('MeetingCarryoverPrepCard & integrations (#12886)', () => {
     );
 
     // Type text with trailing whitespace into LiveScratchpad textarea
-    const textarea = container.querySelector('[data-testid="record-scratchpad"] textarea')!;
+    const scratchpadCard = container.querySelector('[data-testid="record-scratchpad"]')!;
+    const textarea = scratchpadCard.querySelector('textarea')!;
     await act(async () => {
       valueSetter.call(textarea, 'Ý chính đầu giờ   ');
       textarea.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });

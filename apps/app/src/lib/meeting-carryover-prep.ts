@@ -22,8 +22,6 @@ export type CarryoverPrepLocale = 'vi' | 'en';
 
 export type CarryoverSourceKind = 'series' | 'project' | 'party' | 'deal' | 'agenda_prep';
 
-export type CarryoverItemKind = 'overdue_action' | 'open_action' | 'risk_signal' | 'decision';
-
 export interface CarryoverActionItem {
   readonly id: string;
   readonly kind: 'overdue_action' | 'open_action';
@@ -362,7 +360,7 @@ export const CARRYOVER_PREP_COPY: Readonly<Record<CarryoverPrepLocale, Carryover
     agendaSourceLine: (previousTitle) => `Source: ${previousTitle}`,
     decisionPrefix: 'Prior decision',
     pendingBannerTitle: 'Carryover agenda ready',
-    pendingBannerDesc: 'Prepared from your upcoming event. Insert into live notes without overwriting what you typed.',
+    pendingBannerDesc: 'Prepared from your upcoming event. Add to live notes without overwriting what you typed.',
     pendingBannerCount: (count) => `${count} items`,
     pendingInsertButton: 'Insert carryover agenda into notes',
     pendingInserting: 'Inserting into notes...',
@@ -624,16 +622,7 @@ function stableHash(input: string): string {
 }
 
 function countCodePoints(text: string): number {
-  let count = 0;
-  for (let i = 0; i < text.length; i += 1) {
-    const code = text.charCodeAt(i);
-    if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
-      const next = text.charCodeAt(i + 1);
-      if (next >= 0xdc00 && next <= 0xdfff) i += 1;
-    }
-    count += 1;
-  }
-  return count;
+  return Array.from(text).length;
 }
 
 /**
@@ -1084,7 +1073,7 @@ export function formatCarryoverAgendaMarkdown(
 
   const lines: string[] = [];
   for (const item of selectedItems) {
-    if (!isPlainRecord(item)) continue;
+    if (!item || typeof item !== 'object') continue;
     if (item.kind === 'overdue_action' || item.kind === 'open_action') {
       const title = cleanInline(item.title);
       if (title === '') continue;
