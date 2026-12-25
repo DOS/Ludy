@@ -52,6 +52,25 @@ export const TAX_AUDIT_DOSSIER_INDEX_HEADER_GLOBAL = [
   'SHA-256',
 ] as const;
 
+export const ACCOUNTANT_READINESS_SUMMARY_PATH_GLOBAL = '00_Accountant_Readiness_Summary.csv';
+export const ACCOUNTANT_READINESS_SUMMARY_PATH_VI = '00_TomTatSanSangKiemToan.csv';
+
+export const ACCOUNTANT_READINESS_SUMMARY_HEADER_GLOBAL = [
+  'Section',
+  'Metric',
+  'Value',
+  'Status',
+  'Notes',
+] as const;
+
+export const ACCOUNTANT_READINESS_SUMMARY_HEADER_VI = [
+  'Hạng mục',
+  'Chỉ tiêu',
+  'Giá trị',
+  'Trạng thái',
+  'Ghi chú',
+] as const;
+
 export const TAX_DOSSIER_MAX_SEGMENT_CHARS = 80;
 const MAX_PATH_CHARS = 180;
 const INVISIBLE_RE = new RegExp(INVISIBLE_PATTERN, 'gu');
@@ -1451,8 +1470,281 @@ export interface PreparedTaxAuditDossierPlan {
   }[];
 }
 
+function buildAccountantReadinessSummaryBytes(
+  input: TaxAuditDossierBuildInput,
+  ctx: DossierBuildContext,
+  folderCounts: TaxAuditDossierFolderCountsContract,
+  originalIncluded: number,
+): Uint8Array {
+  const totalPeriods =
+    input.periodStatuses.length > 0 ? input.periodStatuses.length : input.periods.length;
+  const lockedPeriods = input.periodStatuses.filter((p) => p.locked).length;
+  const unlockedPeriods = input.periodStatuses
+    .filter((p) => !p.locked)
+    .map((p) => p.periodYm)
+    .sort(compareCodePoints);
+  const lockStatus =
+    totalPeriods > 0 && lockedPeriods === totalPeriods
+      ? 'locked'
+      : lockedPeriods > 0
+        ? 'partially_locked'
+        : 'unlocked';
+
+  const sortedRfs = [...input.tbRollForwards].sort((a, b) => compareCodePoints(a.month, b.month));
+  const latestRf = sortedRfs[sortedRfs.length - 1];
+  const tbTrackedCount = latestRf?.summary.trackedAccountCount ?? TB_SUPPORTING_ACCOUNT_CODES.length;
+  const tbAttentionCount = latestRf?.summary.attentionRequiredCount ?? tbTrackedCount;
+  const tbReadyCount = latestRf ? Math.max(0, tbTrackedCount - tbAttentionCount) : 0;
+  const tbTotalEvidenceCount = latestRf?.summary.totalEvidenceCount ?? 0;
+  const tbTotalAttentionAcrossPeriods = input.periodStatuses.reduce(
+    (sum, p) => sum + p.tbAttentionCount,
+    0,
+  );
+  const tbStatus = latestRf && tbAttentionCount === 0 ? 'ready' : 'attention_required';
+
+  const periodBankChecked = input.periodStatuses.reduce((sum, p) => sum + p.bankAccountCheckCount, 0);
+  const periodBankMismatched = input.periodStatuses.reduce(
+    (sum, p) => sum + p.bankMismatchedCount,
+    0,
+  );
+  const bankCheckedCount = input.bankChecks.length > 0 ? input.bankChecks.length : periodBankChecked;
+  const bankMismatchedCount =
+    input.bankChecks.length > 0
+      ? input.bankChecks.filter((c) => !c.check.matched).length
+      : periodBankMismatched;
+  const bankMatchedCount = Math.max(0, bankCheckedCount - bankMismatchedCount);
+  const bankStatus =
+    bankMismatchedCount > 0 ? 'mismatch' : bankCheckedCount > 0 ? 'matched' : 'no_statements';
+
+  const sortedFindings = [...input.missingSourceFindings].sort(
+    (a, b) =>
+      compareCodePoints(a.folder, b.folder) ||
+      compareCodePoints(a.periodYm ?? '', b.periodYm ?? '') ||
+      compareCodePoints(a.code, b.code) ||
+      compareCodePoints(a.severity, b.severity) ||
+      compareCodePoints(ctx.isIntl ? a.messageEn : a.messageVi, ctx.isIntl ? b.messageEn : b.messageVi),
+  );
+  const warningFindingsCount = sortedFindings.filter((f) => f.severity === 'warning').length;
+  const infoFindingsCount = sortedFindings.length - warningFindingsCount;
+  const missingStatus =
+    warningFindingsCount > 0 ? 'warning' : infoFindingsCount > 0 ? 'info' : 'clean';
+  const sortedMissingPeriods = [...input.missingSourcePeriods].sort(compareCodePoints);
+
+  const rows: Array<Array<string | number>> = [];
+
+  if (ctx.isIntl) {
+    rows.push(
+      [
+        'Pack metadata',
+        'Scope & reporting period',
+        `${input.scope} (${input.period})`,
+        'info',
+        `Covered periods (${input.periods.length}): ${input.periods.join(', ')}`,
+      ],
+      [
+        'Pack metadata',
+        'Accounting regime',
+        ctx.regime,
+        'info',
+        `Fiscal year end month: ${input.fiscalYearEndMonth}`,
+      ],
+      [
+        'Pack metadata',
+        'Book currency',
+        ctx.bookCurrency,
+        'info',
+        'All monetary registers and roll-forward schedules use the organization book currency.',
+      ],
+      [
+        'Period lock',
+        'Period lock state',
+        `${lockedPeriods}/${totalPeriods}`,
+        lockStatus,
+        unlockedPeriods.length > 0
+          ? `Unlocked period(s): ${unlockedPeriods.join(', ')}`
+          : 'All covered periods are locked.',
+      ],
+      [
+        'TB roll-forward',
+        '7-account TB roll-forward ratio',
+        `${tbReadyCount}/${tbTrackedCount}`,
+        tbStatus,
+        latestRf
+          ? `Latest period ${latestRf.month}: ${latestRf.summary.completeCount} complete, ${latestRf.summary.carriedForwardCount} carried forward, ${latestRf.summary.settledCount} settled, ${latestRf.summary.noBalanceCount} no balance, ${tbAttentionCount} attention required, ${tbTotalEvidenceCount} linked item(s)${sortedRfs.length > 1 ? `; total period-account alerts across scope: ${tbTotalAttentionAcrossPeriods}` : ''}.`
+          : 'No trial-balance roll-forward snapshot supplied for this scope.',
+      ],
+      [
+        'Bank reconciliation',
+        `Bank account (${ctx.bankCode}) reconciliation counts`,
+        `${bankMatchedCount}/${bankCheckedCount}`,
+        bankStatus,
+        `Checked: ${bankCheckedCount}; matched: ${bankMatchedCount}; mismatched: ${bankMismatchedCount}.`,
+      ],
+      [
+        'Archive contents',
+        '5-folder file counts',
+        folderCounts.invoices +
+          folderCounts.bankReconciliation +
+          folderCounts.tbSupportingDocs +
+          folderCounts.citExpenseEvidence +
+          folderCounts.taxFilings,
+        'info',
+        `01_Invoices=${folderCounts.invoices} (${input.invoices.length} invoices, ${originalIncluded} originals included, ${input.originalFilesSkippedCount} skipped); 02_Bank_Reconciliation=${folderCounts.bankReconciliation}; 03_TB_Supporting_Docs=${folderCounts.tbSupportingDocs}; 04_CIT_Expense_Evidence=${folderCounts.citExpenseEvidence}; 05_Tax_Filings=${folderCounts.taxFilings}.`,
+      ],
+      [
+        'Missing sources',
+        'Missing-source findings summary',
+        `${warningFindingsCount} warning(s), ${infoFindingsCount} info`,
+        missingStatus,
+        sortedMissingPeriods.length > 0
+          ? `Periods with missing sources: ${sortedMissingPeriods.join(', ')}`
+          : 'No periods flagged with missing source data.',
+      ],
+    );
+
+    for (const finding of sortedFindings) {
+      rows.push([
+        'Missing source finding',
+        `${finding.folder} (${finding.code})`,
+        finding.periodYm ?? input.period,
+        finding.severity,
+        finding.messageEn,
+      ]);
+    }
+
+    rows.push([
+      'Sign-off',
+      'Human sign-off required',
+      'humanSigningRequired=true; autoSigned=false; autoFiled=false',
+      TAX_AUDIT_DOSSIER_STATUS,
+      `${TAX_AUDIT_DOSSIER_NON_FILING_BANNER_GLOBAL_EN} Human accountant review and explicit sign-off are required before external filing or final audit handover.`,
+    ]);
+  } else {
+    rows.push(
+      [
+        'Thông tin bộ hồ sơ',
+        'Phạm vi & kỳ báo cáo',
+        `${input.scope} (${input.period})`,
+        'info',
+        `Các kỳ bao gồm (${input.periods.length}): ${input.periods.join(', ')}`,
+      ],
+      [
+        'Thông tin bộ hồ sơ',
+        'Chế độ kế toán',
+        ctx.regime,
+        'info',
+        `Tháng kết thúc năm tài chính: ${input.fiscalYearEndMonth}`,
+      ],
+      [
+        'Thông tin bộ hồ sơ',
+        'Đồng tiền ghi sổ',
+        ctx.bookCurrency,
+        'info',
+        'Toàn bộ bảng kê và đối chiếu số dư trình bày theo đồng tiền ghi sổ của đơn vị.',
+      ],
+      [
+        'Khóa kỳ kế toán',
+        'Trạng thái khóa kỳ',
+        `${lockedPeriods}/${totalPeriods}`,
+        lockStatus,
+        unlockedPeriods.length > 0
+          ? `Kỳ chưa khóa sổ: ${unlockedPeriods.join(', ')}`
+          : 'Tất cả các kỳ trong phạm vi đã được khóa sổ.',
+      ],
+      [
+        'Đối chiếu CĐKT',
+        'Tỷ lệ sẵn sàng 7 tài khoản CĐKT',
+        `${tbReadyCount}/${tbTrackedCount}`,
+        tbStatus,
+        latestRf
+          ? `Kỳ gần nhất ${latestRf.month}: ${latestRf.summary.completeCount} đủ hồ sơ, ${latestRf.summary.carriedForwardCount} kế thừa, ${latestRf.summary.settledCount} đã tất toán, ${latestRf.summary.noBalanceCount} không số dư, ${tbAttentionCount} cần rà soát, ${tbTotalEvidenceCount} chứng từ liên kết${sortedRfs.length > 1 ? `; tổng lượt cảnh báo trong phạm vi: ${tbTotalAttentionAcrossPeriods}` : ''}.`
+          : 'Chưa có dữ liệu roll-forward 7 tài khoản cho phạm vi này.',
+      ],
+      [
+        'Đối chiếu ngân hàng',
+        'Số lượng đối chiếu TK 112',
+        `${bankMatchedCount}/${bankCheckedCount}`,
+        bankStatus,
+        `Đã đối chiếu: ${bankCheckedCount}; khớp: ${bankMatchedCount}; lệch: ${bankMismatchedCount}.`,
+      ],
+      [
+        'Nội dung lưu trữ',
+        'Số lượng tệp 5 thư mục',
+        folderCounts.invoices +
+          folderCounts.bankReconciliation +
+          folderCounts.tbSupportingDocs +
+          folderCounts.citExpenseEvidence +
+          folderCounts.taxFilings,
+        'info',
+        `01_Invoices=${folderCounts.invoices} (${input.invoices.length} hóa đơn, đính kèm ${originalIncluded} tệp gốc, bỏ qua ${input.originalFilesSkippedCount}); 02_Bank_Reconciliation=${folderCounts.bankReconciliation}; 03_TB_Supporting_Docs=${folderCounts.tbSupportingDocs}; 04_CIT_Expense_Evidence=${folderCounts.citExpenseEvidence}; 05_Tax_Filings=${folderCounts.taxFilings}.`,
+      ],
+      [
+        'Thiếu dữ liệu nguồn',
+        'Tổng hợp cảnh báo thiếu nguồn',
+        `${warningFindingsCount} cảnh báo, ${infoFindingsCount} thông tin`,
+        missingStatus,
+        sortedMissingPeriods.length > 0
+          ? `Kỳ thiếu dữ liệu nguồn: ${sortedMissingPeriods.join(', ')}`
+          : 'Không có kỳ nào bị đánh dấu thiếu dữ liệu nguồn.',
+      ],
+    );
+
+    for (const finding of sortedFindings) {
+      rows.push([
+        'Chi tiết thiếu nguồn',
+        `${finding.folder} (${finding.code})`,
+        finding.periodYm ?? input.period,
+        finding.severity,
+        finding.messageVi,
+      ]);
+    }
+
+    rows.push([
+      'Phê duyệt & Ký nộp',
+      'Bắt buộc kế toán kiểm tra và ký duyệt',
+      'humanSigningRequired=true; autoSigned=false; autoFiled=false',
+      TAX_AUDIT_DOSSIER_STATUS,
+      `${TAX_AUDIT_DOSSIER_NON_FILING_BANNER_VI} Yêu cầu kế toán phụ trách trực tiếp kiểm tra, xác nhận và ký duyệt trước khi nộp tờ khai hoặc bàn giao kiểm toán.`,
+    ]);
+  }
+
+  return buildNeutralizedCsvBytes(
+    ctx.isIntl ? ACCOUNTANT_READINESS_SUMMARY_HEADER_GLOBAL : ACCOUNTANT_READINESS_SUMMARY_HEADER_VI,
+    rows,
+  );
+}
+
 /**
- * Pure domain assembly of all 5 folder entries, root INDEX.csv, and canonical MANIFEST.sha256.json.
+ * Pure builder for the root Accountant Readiness Summary CSV cover sheet included in every
+ * 5-folder Supporting Pack / Tax-Audit Dossier ZIP.
+ */
+export function buildAccountantReadinessSummaryCsv(
+  input: TaxAuditDossierBuildInput,
+): { readonly path: string; readonly bytes: Uint8Array } {
+  const ctx = resolveDossierBuildContext(input);
+  const { entries: folder01, originalIncluded } = buildFolder01Entries(input, ctx);
+  const folder02 = buildFolder02Entries(input, ctx);
+  const folder03 = buildFolder03Entries(input, ctx);
+  const folder04 = buildFolder04Entries(input, ctx);
+  const folder05 = buildFolder05Entries(input, ctx);
+  const folderCounts: TaxAuditDossierFolderCountsContract = {
+    invoices: folder01.length,
+    bankReconciliation: folder02.length,
+    tbSupportingDocs: folder03.length,
+    citExpenseEvidence: folder04.length,
+    taxFilings: folder05.length,
+  };
+  return {
+    path: ctx.isIntl
+      ? ACCOUNTANT_READINESS_SUMMARY_PATH_GLOBAL
+      : ACCOUNTANT_READINESS_SUMMARY_PATH_VI,
+    bytes: buildAccountantReadinessSummaryBytes(input, ctx, folderCounts, originalIncluded),
+  };
+}
+
+/**
+ * Pure domain assembly of the root readiness cover sheet, all 5 folder entries, root INDEX.csv,
+ * and canonical MANIFEST.sha256.json.
  */
 export function prepareTaxAuditDossierPlan(
   input: TaxAuditDossierBuildInput,
@@ -1472,7 +1764,20 @@ export function prepareTaxAuditDossierPlan(
     taxFilings: folder05.length,
   };
 
-  const contentEntries = [...folder01, ...folder02, ...folder03, ...folder04, ...folder05];
+  const coverSheetEntry: PreparedDossierEntry = {
+    path: ctx.isIntl
+      ? ACCOUNTANT_READINESS_SUMMARY_PATH_GLOBAL
+      : ACCOUNTANT_READINESS_SUMMARY_PATH_VI,
+    folder: 'root',
+    group: ctx.isIntl
+      ? 'Accountant handover & audit readiness summary'
+      : 'Tóm tắt sẵn sàng bàn giao kế toán & kiểm toán',
+    period: input.period,
+    data: buildAccountantReadinessSummaryBytes(input, ctx, folderCounts, originalIncluded),
+    compression: 'deflate',
+  };
+
+  const contentEntries = [coverSheetEntry, ...folder01, ...folder02, ...folder03, ...folder04, ...folder05];
   const maxEntries = input.caps?.maxEntries ?? TAX_AUDIT_DOSSIER_MAX_ENTRIES;
   const prepared = contentEntries
     .map((entry, idx) => ({

@@ -57,7 +57,13 @@ import { copyText } from '../../lib/document-request-link.ts';
 import { formatDate, formatFileSize, formatMoney } from '../../lib/format.ts';
 import { scrollBehavior } from '../../lib/media.ts';
 import { decodeBase64ToBlob, shortSha256 } from '../../lib/month-end-hub.ts';
-import { pollEvery, SAFETY_POLL_MS, useStreamLive } from '../../lib/stream-hook.ts';
+import { SAFETY_POLL_MS, pollEvery, useStreamLive } from '../../lib/stream-hook.ts';
+import {
+  buildTbRollForwardCsv,
+  computeHandoverReadinessMetrics,
+  downloadCsvFile,
+  tbRollForwardCsvFilename,
+} from '../../lib/tb-supporting-csv.ts';
 import { toast } from '../../lib/toast.ts';
 import { canEnterVoucher } from '../../lib/vouchers.ts';
 import { CoworkerAttribution, ProposalSurface } from '../proposal-surface.tsx';
@@ -594,6 +600,65 @@ export function TbSupportingDossierPanel({
     () => (rollForward ? computeTbRollForwardKpis(rollForward) : null),
     [rollForward],
   );
+  const handoverMetrics = useMemo(
+    () => (preview ? computeHandoverReadinessMetrics(preview, rollForward) : null),
+    [preview, rollForward],
+  );
+
+  const handleExportRollForwardCsv = () => {
+    if (!rollForward || orgMismatchedSlug || rollForward.accounts.length === 0) return;
+    const csv = buildTbRollForwardCsv(rollForward, {
+      locale,
+      isGlobal,
+      bookCurrency: displayCurrency,
+      labels: {
+        headers: {
+          period: t('handover.csvHeaders.period'),
+          priorPeriod: t('handover.csvHeaders.priorPeriod'),
+          accountCode: t('handover.csvHeaders.accountCode'),
+          accountName: t('handover.csvHeaders.accountName'),
+          normalSide: t('handover.csvHeaders.normalSide'),
+          currency: t('handover.csvHeaders.currency'),
+          priorClosing: t('handover.csvHeaders.priorClosing', { currency: displayCurrency }),
+          currentClosing: t('handover.csvHeaders.currentClosing', { currency: displayCurrency }),
+          deltaNet: t('handover.csvHeaders.deltaNet', { currency: displayCurrency }),
+          balanceChange: t('handover.csvHeaders.balanceChange'),
+          folderStatus: t('handover.csvHeaders.folderStatus'),
+          originPeriod: t('handover.csvHeaders.originPeriod'),
+          carriedFromPeriod: t('handover.csvHeaders.carriedFromPeriod'),
+          currentDocs: t('handover.csvHeaders.currentDocs'),
+          carriedDocs: t('handover.csvHeaders.carriedDocs'),
+          totalDocs: t('handover.csvHeaders.totalDocs'),
+          guidance: t('handover.csvHeaders.guidance'),
+        },
+        changeLabels: {
+          unchanged: t('rollForward.change.unchanged'),
+          increased: t('rollForward.change.increased'),
+          decreased: t('rollForward.change.decreased'),
+          settled_zero: t('rollForward.change.settled_zero'),
+          new_balance: t('rollForward.change.new_balance'),
+        },
+        folderStatusLabels: {
+          complete: t('rollForward.folderStatus.complete'),
+          carried_forward: t('rollForward.folderStatus.carried_forward'),
+          needs_evidence: t('rollForward.folderStatus.needs_evidence'),
+          needs_new_evidence: t('rollForward.folderStatus.needs_new_evidence'),
+          partial_settlement_check: t('rollForward.folderStatus.partial_settlement_check'),
+          settled: t('rollForward.folderStatus.settled'),
+          no_balance: t('rollForward.folderStatus.no_balance'),
+        },
+      },
+    });
+    const fileName = tbRollForwardCsvFilename(slug, month);
+    downloadCsvFile(fileName, csv);
+    setStatusFeedback(
+      t('handover.exportCsvSuccess', {
+        count: String(rollForward.accounts.length),
+        fileName,
+      }),
+    );
+    feedbackRef.current?.scrollIntoView?.({ behavior: scrollBehavior(), block: 'nearest' });
+  };
 
   const localDeterministicReadiness = useMemo(() => {
     if (!preview) return '';
@@ -778,17 +843,25 @@ export function TbSupportingDossierPanel({
             </MoneyText>
           </TableCell>
           <TableCell className="text-right" data-testid={`tb-delta-${row.accountCode}`}>
-            <MoneyText
-              className={
-                deltaDec.isZero()
-                  ? 'text-muted-foreground'
-                  : deltaDec.greaterThan(0)
-                    ? 'text-foreground'
-                    : 'text-success'
-              }
-            >
-              {formatSignedMoneyDelta(row.deltaNet, locale, displayCurrency)}
-            </MoneyText>
+            <div className="inline-flex flex-col items-end gap-0.5">
+              <MoneyText
+                className={
+                  deltaDec.isZero()
+                    ? 'text-muted-foreground'
+                    : deltaDec.greaterThan(0)
+                      ? 'text-foreground'
+                      : 'text-success'
+                }
+              >
+                {formatSignedMoneyDelta(row.deltaNet, locale, displayCurrency)}
+              </MoneyText>
+              <span
+                className="font-mono text-[11px] uppercase text-muted-foreground"
+                data-testid={`tb-delta-currency-${row.accountCode}`}
+              >
+                {displayCurrency}
+              </span>
+            </div>
           </TableCell>
           <TableCell className="whitespace-normal">
             <Badge
@@ -1004,6 +1077,21 @@ export function TbSupportingDossierPanel({
               })}
             </p>
           </div>
+          {rollForward && rollForwardKpis ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={rollForward.accounts.length === 0}
+              onClick={handleExportRollForwardCsv}
+              aria-label={`${t('handover.exportCsvButton')} (${month}, ${displayCurrency})`}
+              className="h-auto min-h-11 max-w-full shrink-0 whitespace-normal py-2 text-left"
+              data-testid="tb-rollforward-export-csv-btn"
+            >
+              <ProjectIcon name="download" className="mr-1.5 size-4 shrink-0" />
+              <span>{t('handover.exportCsvButton')}</span>
+            </Button>
+          ) : null}
         </div>
 
         {rollForwardPending ? (
@@ -1103,7 +1191,7 @@ export function TbSupportingDossierPanel({
                       {t('rollForward.columns.currentClosing')}
                     </TableHead>
                     <TableHead scope="col" className="text-right">
-                      {t('rollForward.columns.delta')}
+                      {t('rollForward.columns.delta')} ({displayCurrency})
                     </TableHead>
                     <TableHead scope="col">{t('rollForward.columns.change')}</TableHead>
                     <TableHead scope="col">{t('rollForward.columns.folderStatus')}</TableHead>
@@ -1389,6 +1477,103 @@ export function TbSupportingDossierPanel({
                 {readinessText}
               </p>
             </ProposalSurface>
+
+            {/* Accountant Handover Readiness badge strip */}
+            {handoverMetrics ? (
+              <div
+                role="region"
+                aria-label={t('handover.stripLabel')}
+                className="space-y-2 rounded-lg border border-border bg-muted/20 p-3"
+                data-testid="dossier-handover-readiness-strip"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-foreground">
+                    {t('handover.stripTitle')}
+                  </span>
+                  <Badge
+                    variant={handoverMetrics.overallState === 'ready' ? 'success' : 'warning'}
+                    className={WRAP_BADGE_CLASS}
+                    data-testid="dossier-handover-status-badge"
+                  >
+                    {handoverMetrics.overallState === 'ready'
+                      ? t('handover.statusReady')
+                      : t('handover.statusAttention')}
+                  </Badge>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Badge
+                    variant={handoverMetrics.allPeriodsLocked ? 'success' : 'warning'}
+                    className={WRAP_BADGE_CLASS}
+                    data-testid="handover-badge-lock"
+                  >
+                    {handoverMetrics.allPeriodsLocked
+                      ? t('handover.periodLocked', {
+                          locked: String(handoverMetrics.lockedPeriods),
+                          total: String(handoverMetrics.totalPeriods),
+                        })
+                      : t('handover.periodUnlocked', {
+                          locked: String(handoverMetrics.lockedPeriods),
+                          total: String(handoverMetrics.totalPeriods),
+                        })}
+                  </Badge>
+                  <Badge
+                    variant={handoverMetrics.tbAttentionCount === 0 ? 'success' : 'warning'}
+                    className={WRAP_BADGE_CLASS}
+                    data-testid="handover-badge-tb"
+                  >
+                    {t('handover.tbRatio', {
+                      ready: String(handoverMetrics.tbReadyCount),
+                      total: String(handoverMetrics.tbTrackedCount),
+                    })}
+                  </Badge>
+                  <Badge
+                    variant={
+                      handoverMetrics.bankMismatchedCount > 0
+                        ? 'destructive'
+                        : handoverMetrics.bankCheckedCount > 0
+                          ? 'success'
+                          : 'secondary'
+                    }
+                    className={WRAP_BADGE_CLASS}
+                    data-testid="handover-badge-bank"
+                  >
+                    {handoverMetrics.bankMismatchedCount > 0
+                      ? t('handover.bankMismatch', {
+                          mismatched: String(handoverMetrics.bankMismatchedCount),
+                          checked: String(handoverMetrics.bankCheckedCount),
+                        })
+                      : t('handover.bankMatched', {
+                          checked: String(handoverMetrics.bankCheckedCount),
+                        })}
+                  </Badge>
+                  <Badge
+                    variant={handoverMetrics.missingWarningCount > 0 ? 'warning' : 'success'}
+                    className={WRAP_BADGE_CLASS}
+                    data-testid="handover-badge-missing"
+                  >
+                    {handoverMetrics.missingWarningCount > 0
+                      ? t('handover.missingWarnings', {
+                          count: String(handoverMetrics.missingWarningCount),
+                        })
+                      : t('handover.missingNone')}
+                  </Badge>
+                  <Badge
+                    variant="outline"
+                    className={WRAP_BADGE_CLASS}
+                    data-testid="handover-badge-coversheet"
+                  >
+                    {t('handover.coverSheetIncluded', { currency: displayCurrency })}
+                  </Badge>
+                  <Badge
+                    variant="outline"
+                    className={WRAP_BADGE_CLASS}
+                    data-testid="handover-badge-signoff"
+                  >
+                    {t('handover.humanSignOffRequired')}
+                  </Badge>
+                </div>
+              </div>
+            ) : null}
 
             {/* 1-Click Export Button & Fail-Closed RBAC Notice */}
             <div className="space-y-3 border-t border-border pt-3">
