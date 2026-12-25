@@ -177,6 +177,7 @@ export interface HrPayrollCloseSectionProps {
   initialGuidedRunId?: string | null;
   guidedFocusSignal?: number;
   onFocusSelfOnboarding?: (options: { filter: 'payroll_blocking' | 'pending_review' }) => void;
+  onFocusJobPayChange?: (options: { filter: 'pending_approval' | 'scheduled' }) => void;
   onScopeRevoked?: (reason: 'module-disabled' | 'auth') => void;
   localAuth?: LocalAuthPort;
   sharePort?: SharePort;
@@ -412,6 +413,7 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
     initialGuidedRunId = null,
     guidedFocusSignal = 0,
     onFocusSelfOnboarding,
+    onFocusJobPayChange,
     onScopeRevoked,
     localAuth = deviceLocalAuth,
     sharePort,
@@ -1519,6 +1521,9 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
         if (outcome.reason === 'kernel-step-up') {
           setNeedsMfaStepUp(true);
         }
+        if (outcome.reason === 'scheduled-pay-changes-due') {
+          void guidedStateQuery.refetch();
+        }
         setGuidedApproveErrorReason(outcome.reason);
         setGuidedApproveError(t(payrollCloseFailureMessageKey(outcome.reason)));
         return;
@@ -2157,6 +2162,9 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
                 onFocusSelfOnboarding
                   ? () => onFocusSelfOnboarding({ filter: 'payroll_blocking' })
                   : undefined
+              }
+              onFocusScheduledPayChanges={
+                onFocusJobPayChange ? () => onFocusJobPayChange({ filter: 'scheduled' }) : undefined
               }
               syncBusy={guidedSyncBusy}
               syncResult={guidedSyncResult}

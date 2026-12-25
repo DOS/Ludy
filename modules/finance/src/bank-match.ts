@@ -431,8 +431,9 @@ export async function lineMatchFor(
   state: BankLineState,
   parties: readonly PartyRow[],
   withBalances = true,
+  bookCurrency?: string,
 ): Promise<{ made: BankLineVoucher; invoices: Array<{ partyId: string; series: string; number: string; currency: string }>; truncated: boolean }> {
-  const bookCurrency = await orgBookCurrency(ctx);
+  const resolvedBookCurrency = bookCurrency ?? (await orgBookCurrency(ctx));
   const amount = new Decimal(line.amount).abs();
   const type = bankVoucherType(line.amount);
   const inflow = type === 'bank_credit';
@@ -517,6 +518,7 @@ export async function lineMatchFor(
     learnedHits.account,
     open,
     remindedHits,
+    resolvedBookCurrency,
   );
   const byId = new Map(parties.map((p) => [p.id, p]));
   const view = (c: MatchCandidate): BankLineCandidate[] => {
@@ -525,7 +527,7 @@ export async function lineMatchFor(
     return [{ party: { id: party.id, name: party.name, taxCode: party.tax_code }, reason: c.reason, ...(c.invoice ? { invoice: c.invoice } : {}) }];
   };
   const description = line.description.replace(/\s+/g, ' ').trim().slice(0, DESCRIPTION_MAX).trim();
-  const formattedVoucherAmount = bookVoucherAmount(amount, bookCurrency);
+  const formattedVoucherAmount = bookVoucherAmount(amount, resolvedBookCurrency);
   const made: BankLineVoucher = {
     bankAccount: line.bankAccount,
     line: bankLineView(line, state),
@@ -569,10 +571,11 @@ export async function lineMatchesFor(
   ctx: QueryContext,
   lines: readonly StoredBankLine[],
   parties: readonly PartyRow[],
+  bookCurrency?: string,
 ): Promise<Map<string, LineMatchResult>> {
   const results = new Map<string, LineMatchResult>();
   if (lines.length === 0) return results;
-  const bookCurrency = await orgBookCurrency(ctx);
+  const resolvedBookCurrency = bookCurrency ?? (await orgBookCurrency(ctx));
 
   const preparedParties = prepareMatchParties(parties.map((p) => ({ id: p.id, name: p.name, taxCode: p.tax_code })));
   const partyById = new Map(parties.map((p) => [p.id, p]));
@@ -716,9 +719,10 @@ export async function lineMatchesFor(
         learnedHits.account,
         undefined,
         remindedHits,
+        resolvedBookCurrency,
       );
       const description = line.description.replace(/\s+/g, ' ').trim().slice(0, DESCRIPTION_MAX).trim();
-      const formattedVoucherAmount = bookVoucherAmount(amount, bookCurrency);
+      const formattedVoucherAmount = bookVoucherAmount(amount, resolvedBookCurrency);
       const made: BankLineVoucher = {
         bankAccount: line.bankAccount,
         line: bankLineView(line, { status: 'open' }),

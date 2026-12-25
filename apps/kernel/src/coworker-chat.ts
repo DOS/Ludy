@@ -21,6 +21,7 @@ import {
   type AgentProvisioningPort,
   type AiMeter,
   type ExternalAgentChatPort,
+  type ExternalAgentScope,
   type ExternalAgentStreamEvent,
   withAiScope,
 } from '@ludy/agent';
@@ -30,6 +31,7 @@ import {
   sanitizeCoworkerThreadTitle,
   zBoundedExternalId,
   zCoworkerEntitlementStatus,
+  zCoworkerExternalGrantMode,
   zCoworkerKey,
   type CoworkerChatPreflightResult,
   type CoworkerEntitlementView,
@@ -75,6 +77,7 @@ const zPutEntitlementBody = z.object({
   status: zCoworkerEntitlementStatus,
   externalAgentId: zBoundedExternalId.nullable().optional(),
   externalGrantId: zBoundedExternalId.nullable().optional(),
+  externalGrantMode: zCoworkerExternalGrantMode.optional(),
 });
 
 const zCreateThreadBody = z.object({
@@ -113,6 +116,19 @@ export interface CoworkerChatRouteDeps {
 export interface VerifiedMemberOauthSubject {
   issuer: string;
   subject: string;
+}
+
+function buildExternalAgentScope(
+  entitlement: Pick<CoworkerEntitlementView, 'externalGrantMode'> & { externalGrantId: string },
+  verified: VerifiedMemberOauthSubject,
+): ExternalAgentScope {
+  if (entitlement.externalGrantMode === 'company') {
+    return { grantId: entitlement.externalGrantId };
+  }
+  return {
+    grantId: entitlement.externalGrantId,
+    memberId: verified.subject,
+  };
 }
 
 function stripSseStealthControls(text: string): string {
@@ -516,6 +532,7 @@ export function mountCoworkerChatRoutes(
               status: 'active',
               externalAgentId: provisioned.externalAgentId,
               externalGrantId: nextGrantId,
+              externalGrantMode: 'company',
               allowPendingGrant: nextGrantId === null,
               removalPending: false,
               onlyIfStatus: 'active',
@@ -590,6 +607,7 @@ export function mountCoworkerChatRoutes(
           status: parsed.data.status,
           ...(parsed.data.externalAgentId !== undefined ? { externalAgentId: parsed.data.externalAgentId } : {}),
           ...(parsed.data.externalGrantId !== undefined ? { externalGrantId: parsed.data.externalGrantId } : {}),
+          ...(parsed.data.externalGrantMode !== undefined ? { externalGrantMode: parsed.data.externalGrantMode } : {}),
         },
         { actor, orgId },
       );
@@ -675,10 +693,10 @@ export function mountCoworkerChatRoutes(
       }
       const session = await externalAgentChat.createSession({
         agentId: entitlement.externalAgentId,
-        scope: {
-          grantId: entitlement.externalGrantId,
-          memberId: verified.subject,
-        },
+        scope: buildExternalAgentScope(
+          { externalGrantId: entitlement.externalGrantId, externalGrantMode: entitlement.externalGrantMode },
+          verified,
+        ),
         ...(title !== null ? { title } : {}),
         ...(localeMetadata ? { metadata: localeMetadata } : {}),
         signal: c.req.raw.signal,
@@ -798,10 +816,10 @@ export function mountCoworkerChatRoutes(
             .sendMessage({
               agentId: thread.externalAgentId,
               sessionId: thread.externalSessionId,
-              scope: {
-                grantId: entitlement.externalGrantId,
-                memberId: verified.subject,
-              },
+              scope: buildExternalAgentScope(
+                { externalGrantId: entitlement.externalGrantId, externalGrantMode: entitlement.externalGrantMode },
+                verified,
+              ),
               text: parsed.data.text,
               idempotencyKey,
               signal: turnAbort.signal,
@@ -943,10 +961,10 @@ export function mountCoworkerChatRoutes(
       const page = await externalAgentChat.listEvents({
         agentId: thread.externalAgentId,
         sessionId: thread.externalSessionId,
-        scope: {
-          grantId: entitlement.externalGrantId,
-          memberId: verified.subject,
-        },
+        scope: buildExternalAgentScope(
+          { externalGrantId: entitlement.externalGrantId, externalGrantMode: entitlement.externalGrantMode },
+          verified,
+        ),
         ...(cursor !== undefined ? { cursor } : {}),
         ...(limit !== undefined ? { limit } : {}),
         signal: c.req.raw.signal,
@@ -999,10 +1017,10 @@ export function mountCoworkerChatRoutes(
         const result = await externalAgentChat.interruptRun({
           agentId: thread.externalAgentId,
           sessionId: thread.externalSessionId,
-          scope: {
-            grantId: entitlement.externalGrantId,
-            memberId: verified.subject,
-          },
+          scope: buildExternalAgentScope(
+            { externalGrantId: entitlement.externalGrantId, externalGrantMode: entitlement.externalGrantMode },
+            verified,
+          ),
           ...(parsed.data.runId !== undefined ? { runId: parsed.data.runId } : {}),
           signal: c.req.raw.signal,
         });

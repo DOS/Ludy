@@ -7896,6 +7896,7 @@ export interface KernelOrgCoworkerEntitlementTable {
   external_grant_id: string | null;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_by: string | null;
+  external_grant_mode: Generated<string>;
   removal_pending: Generated<boolean>;
 }
 

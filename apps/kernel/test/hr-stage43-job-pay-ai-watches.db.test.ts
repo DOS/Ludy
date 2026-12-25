@@ -584,10 +584,17 @@ suite('HR Stage 43 S43-2 Ly job and pay change checks, brief and content-free Vy
       newManagerEmployeeId: employeeId,
     });
     await o.exec(o.admin, 'hr.job_pay_change.approve', { changeId: link.id });
-    const applied = await o.exec<HrJobPayChangeApplyDueResult>(o.admin, 'hr.job_pay_change.apply_due', {
-      asOfDate: '2030-05-01',
-      changeId: link.id,
-    });
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2030-05-01T03:00:00Z'));
+    let applied: HrJobPayChangeApplyDueResult;
+    try {
+      applied = await o.exec<HrJobPayChangeApplyDueResult>(o.admin, 'hr.job_pay_change.apply_due', {
+        asOfDate: '2030-05-01',
+        changeId: link.id,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
     expect(applied.appliedCount).toBe(1);
     expect(await manager(colleagueId)).toMatchObject({ severity: 'block', aliases: ['E1', 'E2'] });
 

@@ -36,6 +36,12 @@ import {
   type ActingDelegateMode,
 } from '../../features/sign/acting-delegate.ts';
 import { ErrorText, isEmailAddress } from '../ui.tsx';
+import {
+  FrequentSignersBar,
+  SignerRolePresetsBar,
+  VietnamMstField,
+} from './frequent-signers-bar.tsx';
+import { appendMstToRoleLabel, validateVietnamMst } from '../../features/sign/vietnam-mst.ts';
 
 export interface AddSignerFormInput {
   name: string;
@@ -71,6 +77,8 @@ export interface SignerDirectoryOption {
   phone: string | null;
   source: SignerDirectorySource;
   memberRole?: string | null | undefined;
+  lastUsedAt?: string | null | undefined;
+  useCount?: number | undefined;
 }
 
 export interface SignerCrmContactLike {
@@ -87,13 +95,31 @@ export interface SignerTeamMemberLike {
 }
 
 export function mergeSignerDirectoryOptions(
-  pastSigners: readonly Pick<SignSignerDirectoryItem, 'name' | 'email' | 'phone'>[],
+  pastSigners: readonly (Pick<SignSignerDirectoryItem, 'name' | 'email' | 'phone'> & {
+    lastUsedAt?: string | null | undefined;
+    useCount?: number | undefined;
+  })[],
   crmContacts: readonly SignerCrmContactLike[] = [],
   teamMembers: readonly SignerTeamMemberLike[] = [],
 ): SignerDirectoryOption[] {
-  const seenComposite = new Set<string>();
+  const seenComposite = new Map<string, number>();
   const indexByEmail = new Map<string, number>();
   const out: SignerDirectoryOption[] = [];
+
+  const pickNewerTimestamp = (
+    first: string | null | undefined,
+    second: string | null | undefined,
+  ): string | null => {
+    const a = first?.trim() || null;
+    const b = second?.trim() || null;
+    if (!a) return b;
+    if (!b) return a;
+    const aMs = Date.parse(a);
+    const bMs = Date.parse(b);
+    if (!Number.isFinite(aMs)) return b;
+    if (!Number.isFinite(bMs)) return a;
+    return bMs > aMs ? b : a;
+  };
 
   const add = (
     nameRaw: string | null | undefined,
@@ -101,25 +127,43 @@ export function mergeSignerDirectoryOptions(
     phoneRaw: string | null | undefined,
     source: SignerDirectorySource,
     memberRoleRaw?: string | null | undefined,
+    lastUsedAtRaw?: string | null | undefined,
+    useCountRaw?: number | undefined,
   ) => {
     const email = emailRaw?.trim() || null;
     const name = nameRaw?.trim() || (source === 'team' ? (email ?? '') : '');
     if (!name) return;
     const phone = phoneRaw?.trim() || null;
     const memberRole = memberRoleRaw?.trim().toLowerCase() || null;
+    const lastUsedAt = lastUsedAtRaw?.trim() || null;
+    const countIncrement =
+      typeof useCountRaw === 'number' && Number.isFinite(useCountRaw) && useCountRaw > 0
+        ? Math.floor(useCountRaw)
+        : source === 'past'
+          ? 1
+          : 0;
     const emailKey = email ? email.toLowerCase() : null;
     const dedupeKey = `${emailKey ?? ''}|${phone ?? ''}|${name.toLowerCase()}`;
 
-    const existingIdx = emailKey ? indexByEmail.get(emailKey) : undefined;
+    const existingIdx = emailKey ? indexByEmail.get(emailKey) : seenComposite.get(dedupeKey);
     if (existingIdx !== undefined) {
       const existing = out[existingIdx];
       if (existing) {
         const mergedPhone = existing.phone ?? phone;
+        const mergedLastUsedAt = pickNewerTimestamp(existing.lastUsedAt, lastUsedAt);
+        const mergedUseCount = Math.max(existing.useCount ?? 0, countIncrement);
         const upgradeToTeam = source === 'team' && existing.source !== 'team';
-        if (mergedPhone !== existing.phone || upgradeToTeam) {
+        if (
+          mergedPhone !== existing.phone ||
+          mergedLastUsedAt !== (existing.lastUsedAt ?? null) ||
+          mergedUseCount !== (existing.useCount ?? 0) ||
+          upgradeToTeam
+        ) {
           out[existingIdx] = {
             ...existing,
             phone: mergedPhone,
+            ...(mergedLastUsedAt ? { lastUsedAt: mergedLastUsedAt } : {}),
+            ...(mergedUseCount > 0 ? { useCount: mergedUseCount } : {}),
             ...(upgradeToTeam
               ? {
                   key: `team:${dedupeKey}`,
@@ -133,9 +177,8 @@ export function mergeSignerDirectoryOptions(
       return;
     }
 
-    if (seenComposite.has(dedupeKey)) return;
-    seenComposite.add(dedupeKey);
     const nextIdx = out.length;
+    seenComposite.set(dedupeKey, nextIdx);
     if (emailKey) {
       indexByEmail.set(emailKey, nextIdx);
     }
@@ -146,11 +189,13 @@ export function mergeSignerDirectoryOptions(
       phone,
       source,
       ...(memberRole ? { memberRole } : {}),
+      ...(lastUsedAt ? { lastUsedAt } : {}),
+      ...(countIncrement > 0 ? { useCount: countIncrement } : {}),
     });
   };
 
   for (const item of pastSigners) {
-    add(item.name, item.email, item.phone, 'past');
+    add(item.name, item.email, item.phone, 'past', null, item.lastUsedAt, item.useCount);
   }
   for (const contact of crmContacts) {
     add(contact.name, contact.email, contact.phone, 'crm');
@@ -241,6 +286,7 @@ export function SignerPanel({
   const [phone, setPhone] = useState('');
   const [signerRole, setSignerRole] = useState<SignSignerRole>('signer');
   const [roleLabel, setRoleLabel] = useState('');
+  const [mst, setMst] = useState('');
   const [deliveryMode, setDeliveryMode] = useState<SignDeliveryMode>('link');
   const [requireEmailOtp, setRequireEmailOtp] = useState(false);
   const [passcodeEnabled, setPasscodeEnabled] = useState(false);
@@ -344,7 +390,25 @@ export function SignerPanel({
       setFormError(t('signer.actingDelegate.tooLongError'));
       return;
     }
-    const effectiveRoleLabel = useActingDelegate ? actingFormattedPreview : roleLabel.trim();
+    const trimmedMst = !useActingDelegate ? mst.trim() : '';
+    const mstCheck = trimmedMst ? validateVietnamMst(trimmedMst) : null;
+    if (mstCheck && !mstCheck.valid) {
+      setFormError(
+        mstCheck.errorCode === 'invalid_characters'
+          ? t('signer.mstInvalidCharacters')
+          : mstCheck.errorCode === 'invalid_branch_suffix'
+            ? t('signer.mstInvalidBranchSuffix')
+            : mstCheck.errorCode === 'individual_not_allowed'
+              ? t('signer.mstIndividualNotAllowed')
+              : t('signer.mstInvalidLength'),
+      );
+      return;
+    }
+    const baseRoleLabel = useActingDelegate ? actingFormattedPreview : roleLabel.trim();
+    const effectiveRoleLabel =
+      !useActingDelegate && mstCheck?.valid
+        ? appendMstToRoleLabel(baseRoleLabel, mstCheck.normalized)
+        : baseRoleLabel;
     const trimmedPasscode = passcodeEnabled && signerRole !== 'cc' ? passcode.trim() : '';
     if (passcodeEnabled && signerRole !== 'cc' && (trimmedPasscode.length < 4 || trimmedPasscode.length > 12)) {
       setFormError(t('signer.passcodeInvalidLength'));
@@ -371,6 +435,7 @@ export function SignerPanel({
       setEmail('');
       setPhone('');
       setRoleLabel('');
+      setMst('');
       setRequireEmailOtp(false);
       setPasscodeEnabled(false);
       setPasscode('');
@@ -782,6 +847,20 @@ export function SignerPanel({
                 </Button>
               ) : null}
             </div>
+            {directoryOptions && directoryOptions.length > 0 ? (
+              <FrequentSignersBar
+                options={directoryOptions}
+                disabled={busy || submitting}
+                onPick={(option) => {
+                  setName(option.name);
+                  setEmail(option.email ?? '');
+                  setPhone(option.phone ?? '');
+                  setFormError(null);
+                  setDirectoryOpen(false);
+                  setDirectorySearch('');
+                }}
+              />
+            ) : null}
             {directoryOpen && directoryOptions && directoryOptions.length > 0 ? (
               <div
                 className="space-y-2 rounded-md border bg-muted/30 p-2"
@@ -946,6 +1025,32 @@ export function SignerPanel({
                 />
               </div>
             </div>
+
+            {!(actingDelegateEnabled && signerRole !== 'cc') ? (
+              <>
+                <SignerRolePresetsBar
+                  value={roleLabel}
+                  disabled={busy || submitting}
+                  onSelect={(presetLabel) => {
+                    setRoleLabel(presetLabel);
+                    setFormError(null);
+                  }}
+                />
+
+                <VietnamMstField
+                  value={mst}
+                  disabled={busy || submitting}
+                  onChange={(nextMst) => {
+                    setMst(nextMst);
+                    setFormError(null);
+                  }}
+                />
+              </>
+            ) : mst.trim() ? (
+              <p className="text-xs text-muted-foreground" data-testid="signer-vietnam-mst-acting-note">
+                {t('signer.mstOmittedInActingMode')}
+              </p>
+            ) : null}
 
             {signerRole !== 'cc' ? (
               <div className="space-y-2">

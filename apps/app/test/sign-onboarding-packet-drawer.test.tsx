@@ -259,11 +259,12 @@ describe('Wave 44A Onboarding Packet pure helpers (#12560)', () => {
     });
 
     const options = buildOnboardingTemplateOptions([installedNda, customLabor], 'vi');
-    expect(options).toHaveLength(WAVE43E_ONBOARDING_STARTERS.length + 1);
+    expect(options).toHaveLength(WAVE43E_ONBOARDING_STARTERS.length + 2);
 
     const ndaOption = options.find((opt) => opt.starterKind === 'internal_employee_nda');
     expect(ndaOption?.source).toBe('template');
     expect(ndaOption?.templateId).toBe('tpl-nda-installed');
+    expect(ndaOption?.defaultSelected).toBe(false);
 
     const handbookOption = options.find((opt) => opt.starterKind === 'company_handbook_ack');
     expect(handbookOption?.source).toBe('starter');
@@ -273,7 +274,7 @@ describe('Wave 44A Onboarding Packet pure helpers (#12560)', () => {
     expect(defaults).toHaveLength(3);
     expect(defaults.length).toBeGreaterThanOrEqual(ONBOARDING_PACKET_MIN_TEMPLATES);
     expect(defaults.length).toBeLessThanOrEqual(ONBOARDING_PACKET_MAX_TEMPLATES);
-    expect(defaults).toContain('template:tpl-nda-installed');
+    expect(defaults).toContain('starter:internal_employee_nda');
     expect(defaults).toContain('starter:employee_asset_handover');
     expect(defaults).toContain('starter:company_handbook_ack');
   });

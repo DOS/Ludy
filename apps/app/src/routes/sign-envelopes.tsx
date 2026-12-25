@@ -59,6 +59,11 @@ import { SignMonthlyValueStrip } from '../components/sign/SignMonthlyValueStrip.
 import { OnboardingPacketDrawer, OnboardingPacketProgressStrip } from '../components/sign/onboarding-packet-drawer.tsx';
 import { SignShortcutsDialog } from '../components/sign/SignShortcutsDialog.tsx';
 import {
+  RenewalAddendumHost,
+  RenewalQuickActions,
+  buildRenewalFollowupTarget,
+} from '../components/sign/renewal-quick-actions.tsx';
+import {
   SignSignerProgressPanel,
   WaitingViewToggle,
   type WaitingSubView,
@@ -363,6 +368,7 @@ export interface SignRenewalRadarSectionProps {
   onOpenPeek: (id: string) => void;
   canCreateFollowupFor: (item: SignEnvelopeSummary) => boolean;
   onOpenFollowup: (entry: SignObligationRenewalListItem) => void;
+  onOpenAddendum?: ((entry: SignObligationRenewalListItem) => void) | undefined;
   onDownloadSealed: (item: SignEnvelopeSummary) => void;
   pendingRowAction: { id: string; kind: string } | null;
   renderEnvelopeTitleControl: (item: SignEnvelopeSummary) => ReactNode;
@@ -389,6 +395,7 @@ export function SignRenewalRadarSection({
   onOpenPeek,
   canCreateFollowupFor,
   onOpenFollowup,
+  onOpenAddendum,
   onDownloadSealed,
   pendingRowAction,
   renderEnvelopeTitleControl,
@@ -617,19 +624,12 @@ export function SignRenewalRadarSection({
                         />
                       ) : null}
                       {canCreateFollowupFor(item) ? (
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="outline"
-                          className="max-md:min-h-11"
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            onOpenFollowup(entry);
-                          }}
-                          data-testid="sign-renewal-followup-btn"
-                        >
-                          {t('followup.openButton')}
-                        </Button>
+                        <RenewalQuickActions
+                          entry={entry}
+                          onRenew={onOpenFollowup}
+                          onAddendum={onOpenAddendum}
+                          renewTestId="sign-renewal-followup-btn"
+                        />
                       ) : null}
                       <DropdownMenu>
                         <DropdownMenuTrigger
@@ -2789,6 +2789,7 @@ export function SignEnvelopesPage() {
     defaultContractValue?: string | null | undefined;
     defaultCurrency?: string | null | undefined;
   } | null>(null);
+  const [renewalAddendumEntry, setRenewalAddendumEntry] = useState<SignObligationRenewalListItem | null>(null);
   const [sharedLinkDialog, setSharedLinkDialog] = useState<{ title: string; url: string } | null>(null);
   const [pendingRowAction, setPendingRowAction] = useState<{
     id: string;
@@ -2829,6 +2830,7 @@ export function SignEnvelopesPage() {
     setDiffOpen(false);
     setDrafterOpen(false);
     setFollowupTarget(null);
+    setRenewalAddendumEntry(null);
     setMoveFolderTarget(null);
     setArchiveOrganizerOpen(false);
     setFieldResponsesOpen(false);
@@ -3171,6 +3173,7 @@ export function SignEnvelopesPage() {
     archiveExternalOpen ||
     bulkArchiveOpen ||
     Boolean(followupTarget) ||
+    Boolean(renewalAddendumEntry) ||
     Boolean(moveFolderTarget) ||
     archiveOrganizerOpen ||
     Boolean(voidTarget) ||
@@ -4927,17 +4930,8 @@ export function SignEnvelopesPage() {
             onPeekRowClick={(id, event) => peek.onRowClick(id, event)}
             onOpenPeek={(id) => peek.openPeek(id)}
             canCreateFollowupFor={canCreateFollowupFor}
-            onOpenFollowup={(entry) =>
-              setFollowupTarget({
-                parentEnvelopeId: entry.envelope.id,
-                parentTitle: entry.envelope.title,
-                defaultRelationshipKind: 'renewal',
-                parentEffectiveDate: entry.obligation.effectiveDate,
-                defaultExpiryDate: entry.obligation.expiryDate,
-                defaultContractValue: entry.obligation.contractValue,
-                defaultCurrency: entry.obligation.currency,
-              })
-            }
+            onOpenFollowup={(entry) => setFollowupTarget(buildRenewalFollowupTarget(entry))}
+            onOpenAddendum={(entry) => setRenewalAddendumEntry(entry)}
             onDownloadSealed={(item) => void handleDownloadSealed(item)}
             pendingRowAction={pendingRowAction}
             renderEnvelopeTitleControl={renderEnvelopeTitleControl}
@@ -4960,7 +4954,13 @@ export function SignEnvelopesPage() {
           />
         ) : isReceivablesTab ? (
           <Suspense fallback={<TableSkeleton columns={5} rows={4} />}>
-            <SignReceivablesPanel slug={slug} canWriteSign={canWriteSign} />
+            <SignReceivablesPanel
+              slug={slug}
+              canWriteSign={canWriteSign}
+              canCreateFollowupFor={canCreateFollowupFor}
+              onOpenRenewalFollowup={(entry) => setFollowupTarget(buildRenewalFollowupTarget(entry))}
+              onOpenRenewalAddendum={(entry) => setRenewalAddendumEntry(entry)}
+            />
           </Suspense>
         ) : (
         <>
@@ -6043,6 +6043,19 @@ export function SignEnvelopesPage() {
           />
         </Suspense>
       ) : null}
+
+      <RenewalAddendumHost
+        slug={slug}
+        entry={renewalAddendumEntry}
+        onClose={() => setRenewalAddendumEntry(null)}
+        onCreated={async (newEnvelopeId) => {
+          setRenewalAddendumEntry(null);
+          await queryClient.invalidateQueries({ queryKey: ['sign', 'envelopes'] });
+          if (slug) {
+            await navigate({ to: '/$slug/sign/envelopes/$id', params: { slug, id: newEnvelopeId } });
+          }
+        }}
+      />
 
       {moveFolderTarget ? (
         <Suspense fallback={null}>

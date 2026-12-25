@@ -216,11 +216,17 @@ const PENDING_TABLES = new Set<string>([
   // #12508 (Wave G4, graduated from Step 0 #12532): ludy_crm.customer_feedback graduated to active RLS checks.
   // #12507 (Wave G3, graduated from Step 0 #12529): ludy_crm.customer_referral_code, ludy_crm.referral_conversion, and ludy_crm.referral_program graduated to active RLS checks.
   // #12509 (Wave G5, graduated from Step 0 #12527): ludy_crm.item_bundle, ludy_crm.item_bundle_line, ludy_crm.price_list, and ludy_crm.price_list_item graduated to active RLS checks.
+  // #12629 (Wave H3, Step 0): digital gift cards and prepaid store credit wallets (gift_card) and append-only balance movement ledger (gift_card_ledger). Land before their tables.
+  'ludy_crm.gift_card',
+  'ludy_crm.gift_card_ledger',
   // #12628 (Wave H2, Step 0): group classes, workshops, and capacity-capped event registrations with waitlist. Land before their tables.
   'ludy_crm.group_session',
   'ludy_crm.group_session_registration',
   // #12631 (Wave H5, Step 0): order-bound returns, exchanges, and warranty claims table (org_id, PRIMARY KEY (org_id, id), apply_tenant_rls, REVOKE DELETE, column-level GRANT UPDATE, RESTRICTIVE human/system policies).
   'ludy_crm.order_return_claim',
+  // #12627 (Wave H1, Step 0): split-milestone and deposit VietQR payment schedules on quotes and sales orders (org_id, PRIMARY KEY (org_id, id), NUMERIC(20,4) amounts, apply_tenant_rls). Lands before their tables.
+  'ludy_crm.quote_payment_milestone',
+  'ludy_crm.sales_order_payment_milestone',
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',
   'ludy_email.opt_in_token',
@@ -342,6 +348,9 @@ const PENDING_TABLES = new Set<string>([
   // #9894 Step 0 (#10002) -> Slice 1: ludy_social.listening_item, ludy_social.listening_source, and ludy_social.listening_source_secret graduated to active RLS checks.
   // #12123 (Wave D3, Step 0): one-page campaign landing pages (/p/<slug>) and PII-free submission consent/attribution linkage. Land before their tables.
   // #12504 (Wave G1, graduated from Step 0 #12533): ludy_social.landing_page_catalog_item graduated to active RLS checks.
+  // #12630 (Wave H4, Step 0): offline-to-online campaign QR studio codes and zero-PII daily scan counters. Land before their tables.
+  'ludy_social.campaign_qr',
+  'ludy_social.campaign_qr_scan_daily',
 ]);
 // Tables whose rows belong to one member (ADR-0037, notes plan §3.6 and step N1): unlike saved_view and notification,
 // the system context reads only what the value's predicate selects (over alias t, operators schema-qualified so a
@@ -991,6 +1000,8 @@ const leScopeOrOrgPredicate = (c: string) =>
 const APPEND_ONLY = new Set<string>([
   // #9188: append-only CRM deal stage transition history (SELECT and INSERT only; UPDATE and DELETE revoked from ludy_tenant).
   'ludy_crm.deal_stage_history',
+  // #12629 (Wave H3, Step 0): append-only gift card and prepaid store credit wallet ledger (issue, redeem, refund_restore, expire, void; SELECT and INSERT only; UPDATE and DELETE revoked from ludy_tenant).
+  'ludy_crm.gift_card_ledger',
   // The delivery of a sales order line and its reversal (Q4b, #2697, ADR-0050 point 4): a wrong mark is reversed by a reversing row, never changed or deleted.
   'ludy_crm.sales_order_delivery',
   // The lines of a sales order (Q4 of docs/plan/crm-quotes.md, ADR-0050, #2696): a frozen copy made with the order; a correction is a cancelled order and a new quote.
@@ -1561,6 +1572,17 @@ const socialLandingPageRow = (o: { id: string; owner: string }) => ({
   slug: `rls-lp-${tag()}`,
   title: 'RLS matrix landing page',
   headline: 'RLS matrix headline',
+  created_by: o.owner,
+});
+const socialCampaignQrRow = (o: { id: string; owner: string }) => ({
+  org_id: o.id,
+  id: randomUUID(),
+  code: `qr${tag()}`.slice(0, 16),
+  name: 'RLS matrix campaign QR',
+  placement: 'counter_standee',
+  target_kind: 'landing_page',
+  target_slug: `rls-lp-${tag()}`,
+  utm_campaign: `qr-${tag()}`,
   created_by: o.owner,
 });
 const socialIdeaRow = (o: { id: string; owner: string }) => ({ org_id: o.id, id: randomUUID(), title: 'RLS matrix idea', stage: 'new', created_by: o.owner });
@@ -3104,6 +3126,59 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   'ludy_crm.event_type': {
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), slug: `rls-${tag()}`, title: 'RLS matrix event type', duration_min: 30, host_user_id: o.owner, created_by: o.owner } }),
   },
+  // #12629 (Wave H3, Step 0): digital gift cards and prepaid store credit wallets (org_id, PRIMARY KEY (org_id, id), UNIQUE (org_id, code_norm), NUMERIC(20,4) amounts with CHECK (balance_amount >= 0 AND balance_amount <= initial_amount), SHA-256 token_sha256 only, apply_tenant_rls, REVOKE DELETE). Lands in PENDING_TABLES before its migration.
+  'ludy_crm.gift_card': {
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        kind: 'gift_card',
+        code_norm: `GC${tag().toUpperCase()}`,
+        currency: 'VND',
+        initial_amount: '1000000.0000',
+        balance_amount: '1000000.0000',
+        status: 'active',
+        created_by: o.owner,
+        updated_by: o.owner,
+      },
+    }),
+    update: { set: 'updated_at = updated_at' },
+  },
+  // #12629 (Wave H3, Step 0): append-only gift card and prepaid store credit wallet ledger (issue, redeem, refund_restore, expire, void; SELECT and INSERT only; UPDATE and DELETE revoked from ludy_tenant). Lands in PENDING_TABLES and APPEND_ONLY before its migration.
+  'ludy_crm.gift_card_ledger': {
+    make: (o) => {
+      const cardId = randomUUID();
+      return {
+        setup: [
+          {
+            table: 'ludy_crm.gift_card',
+            values: {
+              org_id: o.id,
+              id: cardId,
+              kind: 'gift_card',
+              code_norm: `GC${tag().toUpperCase()}`,
+              currency: 'VND',
+              initial_amount: '1000000.0000',
+              balance_amount: '1000000.0000',
+              status: 'active',
+              created_by: o.owner,
+              updated_by: o.owner,
+            },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          gift_card_id: cardId,
+          entry_kind: 'issue',
+          delta_amount: '1000000.0000',
+          balance_after: '1000000.0000',
+          currency: 'VND',
+          actor_user_id: o.owner,
+        },
+      };
+    },
+  },
   // #12628 (Wave H2, Step 0): scheduled multi-seat group class or workshop session tied to a booking event type (org_id, PRIMARY KEY (org_id, id), composite FKs, apply_tenant_rls). Lands in PENDING_TABLES before its migration.
   'ludy_crm.group_session': {
     make: (o) => {
@@ -3654,6 +3729,51 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // #12627 (Wave H1, Step 0): split-milestone payment schedule tranche on a quote (2 to 4 tranches summing strictly to quote.total via deferred constraint trigger, NUMERIC(20,4) amount, deterministic LDYM payment code, apply_tenant_rls). Lands in PENDING_TABLES before its migration.
+  'ludy_crm.quote_payment_milestone': {
+    make: (o) => {
+      const stage = randomUUID();
+      const deal = randomUUID();
+      const quote = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_crm.pipeline_stage', values: { org_id: o.id, id: stage, name: `RLS ${tag()}`, kind: 'open', position: stagePosition++ } },
+          { table: 'ludy_crm.deal', values: { org_id: o.id, id: deal, party_id: o.party, title: 'RLS matrix deal', stage_id: stage, sort_key: 'V', created_by: o.owner } },
+          {
+            table: 'ludy_crm.quote',
+            values: { org_id: o.id, id: quote, deal_id: deal, party_id: o.party, valid_until: '2031-01-31', subtotal: '1000000.0000', vat_amount: '0.0000', total: '1000000.0000', created_by: o.owner },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          quote_id: quote,
+          position: 1,
+          label: 'Dat coc dot 1',
+          percent: '50.0000',
+          amount: '500000.0000',
+          due_kind: 'on_acceptance',
+        },
+        complete: [
+          {
+            table: 'ludy_crm.quote_payment_milestone',
+            values: {
+              org_id: o.id,
+              id: randomUUID(),
+              quote_id: quote,
+              position: 2,
+              label: 'Thanh toan dot 2',
+              percent: '50.0000',
+              amount: '500000.0000',
+              due_kind: 'days_after_order',
+              due_days: 7,
+            },
+          },
+        ],
+      };
+    },
+    update: { set: 'label = label' },
+  },
   // #9084 (step 0): reusable CRM-local quote item preset (name, description, unit, unit_price numeric(24,8), vat_rate, active; REVOKE DELETE, archived via active = false). Lands in PENDING_TABLES before its migration.
   'ludy_crm.quote_preset': {
     make: (o) => ({
@@ -3976,6 +4096,58 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         row: { org_id: o.id, id: randomUUID(), order_id: order, token_sha256: hex64(), expires_at: new Date(Date.now() + 86_400_000).toISOString(), created_by: o.owner },
       };
     },
+  },
+  // #12627 (Wave H1, Step 0): split-milestone payment schedule tranche on a confirmed sales order (2 to 4 tranches summing strictly to sales_order.total via deferred constraint trigger, NUMERIC(20,4) amount, human-only paid/waived transitions, apply_tenant_rls). Lands in PENDING_TABLES before its migration.
+  'ludy_crm.sales_order_payment_milestone': {
+    noInsertControl: 'a milestone is attached to a confirmed sales order, which needs a sent quote (or direct order command), so the own-org insert control cannot build its setup as a login role; crm-payment-milestones.db.test.ts tests the milestone insert as the runtime login',
+    make: (o) => {
+      const stage = randomUUID();
+      const deal = randomUUID();
+      const quote = randomUUID();
+      const entity = randomUUID();
+      const order = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_crm.pipeline_stage', values: { org_id: o.id, id: stage, name: `RLS ${tag()}`, kind: 'open', position: stagePosition++ } },
+          { table: 'ludy_crm.deal', values: { org_id: o.id, id: deal, party_id: o.party, title: 'RLS matrix deal', stage_id: stage, sort_key: 'V', created_by: o.owner } },
+          { table: 'ludy_kernel.legal_entity', values: { org_id: o.id, id: entity, name: 'RLS matrix order entity', kind: 'branch', created_by: o.owner } },
+          {
+            table: 'ludy_crm.quote',
+            values: { org_id: o.id, id: quote, deal_id: deal, party_id: o.party, valid_until: '2031-01-31', subtotal: '1000000.0000', vat_amount: '0.0000', total: '1000000.0000', created_by: o.owner, status: 'sent', number: `BG-RLS-${tag()}`, sent_at: new Date().toISOString(), sent_via: 'link', issuer_entity_id: entity },
+          },
+          {
+            table: 'ludy_crm.sales_order',
+            values: { org_id: o.id, id: order, quote_id: quote, deal_id: deal, party_id: o.party, issuer_entity_id: entity, number: `DH-RLS-${tag()}`, order_date: '2031-02-01', buyer_name: 'RLS matrix buyer', subtotal: '1000000.0000', vat_amount: '0.0000', total: '1000000.0000', created_by: o.owner },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          order_id: order,
+          position: 1,
+          label: 'Dat coc dot 1',
+          percent: '50.0000',
+          amount: '500000.0000',
+          status: 'pending',
+        },
+        complete: [
+          {
+            table: 'ludy_crm.sales_order_payment_milestone',
+            values: {
+              org_id: o.id,
+              id: randomUUID(),
+              order_id: order,
+              position: 2,
+              label: 'Thanh toan dot 2',
+              percent: '50.0000',
+              amount: '500000.0000',
+              status: 'pending',
+            },
+          },
+        ],
+      };
+    },
+    update: { set: 'label = label' },
   },
   // #6823 (GHN shipment from a sales order, step 0): shipment rows linked to a confirmed sales order and sealed carrier channel connection. Lands in PENDING_TABLES before its migration.
   'ludy_crm.sales_order_shipment': {
@@ -12897,6 +13069,18 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   'ludy_social.calendar_feed': { make: (o) => ({ row: { org_id: o.id, id: randomUUID(), token_sha256: hex64(), created_by: o.owner } }) },
   // A team's note on calendar dates (#794): a title over one day or a range, with a colour from the app's palette.
   'ludy_social.calendar_note': { make: (o) => ({ row: { org_id: o.id, id: randomUUID(), starts_on: '2026-10-20', ends_on: '2026-10-22', title: 'RLS matrix note', created_by: o.owner, updated_by: o.owner } }) },
+  // Offline-to-online campaign QR studio codes and zero-PII daily scan counters (#12630, Wave H4 Step 0).
+  'ludy_social.campaign_qr': { make: (o) => ({ row: socialCampaignQrRow(o) }) },
+  'ludy_social.campaign_qr_scan_daily': {
+    make: (o) => {
+      const qr = socialCampaignQrRow(o);
+      return {
+        setup: [{ table: 'ludy_social.campaign_qr', values: qr }],
+        row: { org_id: o.id, id: randomUUID(), campaign_qr_id: qr.id, scan_date: '2026-10-20', scan_count: 3 },
+      };
+    },
+    noInsertControl: 'only the campaign QR redirect definer counts daily scans, for a visitor scanning the code; tenant roles may only read them',
+  },
   // A channel's options for the composer (#1120, a Pinterest board's sections), cached per connection and kind: asked
   // for by a member, filled in by the worker. One row per connection and kind, so each row gets its own fresh
   // connection however many rows an org gets.

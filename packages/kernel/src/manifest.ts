@@ -123,7 +123,7 @@ export const kernelManifest = defineModule({
       number_series_policy: columns(['org_id', 'id', 'legal_entity_id', 'doc_type', 'reset', 'updated_by', 'updated_at', 'schedule']),
       number_void: columns(['org_id', 'id', 'allocation_id', 'legal_entity_id', 'reason', 'voided_by', 'voided_at']),
       oauth_state: columns(['org_id', 'id', 'user_id', 'provider', 'state_hash', 'created_at', 'expires_at', 'consumed_at'], { code_verifier: 'sensitive' }),
-      org_coworker_entitlement: columns(['org_id', 'id', 'coworker_key', 'status', 'external_agent_id', 'external_grant_id', 'removal_pending', 'updated_at', 'updated_by']),
+      org_coworker_entitlement: columns(['org_id', 'id', 'coworker_key', 'status', 'external_agent_id', 'external_grant_id', 'external_grant_mode', 'removal_pending', 'updated_at', 'updated_by']),
       org_external_link: columns(['org_id', 'id', 'external_issuer', 'external_org_id', 'external_slug', 'status', 'last_synced_at', 'created_at', 'updated_at']),
       org_usage: columns(['org_id', 'id', 'metric', 'amount', 'created_at', 'feature', 'module', 'agent_id', 'input_tokens', 'output_tokens']),
       outbox_archive: columns(['org_id', 'day', 'object_key', 'sha256', 'row_count', 'archived_at', 'purged_at', 'purged_rows']),
