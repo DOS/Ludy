@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Unit, i18n, SSR, and mounted DOM tests for eSign Wave 49C (Slice 166, #12812):
 // Declined & Voided Envelope Recovery Helper Card.
-import { act } from 'react';
+import { act, type ComponentProps } from 'react';
 import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
@@ -291,40 +291,29 @@ describe('sign.declinedRecovery i18n parity and hygiene', () => {
 });
 
 describe('DeclinedRecoveryCard SSR and mounted DOM behavior', () => {
-  let cleanupDom: (() => void) | null = null;
-  let unmountRoot: (() => void) | null = null;
+  const domHarness = createScopedDomHarness();
 
-  afterEach(() => {
-    if (unmountRoot) {
-      act(() => {
-        unmountRoot?.();
-      });
-      unmountRoot = null;
-    }
-    if (cleanupDom) {
-      cleanupDom();
-      cleanupDom = null;
-    }
+  afterEach(async () => {
+    await domHarness.teardownScopedDom();
   });
 
   function mountCard(
-    props: React.ComponentProps<typeof DeclinedRecoveryCard>,
+    props: ComponentProps<typeof DeclinedRecoveryCard>,
     locale: 'vi' | 'en' = 'vi',
   ) {
-    const harness = createScopedDomHarness();
-    cleanupDom = harness.cleanup;
-    const container = harness.document.createElement('div');
-    harness.document.body.appendChild(container);
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
     const root = createRoot(container as unknown as Element);
-    unmountRoot = () => root.unmount();
+    domHarness.setMountedRoot(root);
 
     const renderWith = (
-      nextProps: React.ComponentProps<typeof DeclinedRecoveryCard>,
+      nextProps: ComponentProps<typeof DeclinedRecoveryCard>,
       nextLocale: 'vi' | 'en' = locale,
     ) => {
       act(() => {
         root.render(
-          <IntlProvider locale={nextLocale} messages={catalog(nextLocale)}>
+          <IntlProvider locale={nextLocale} messages={catalog(nextLocale)} timeZone="Asia/Ho_Chi_Minh">
             <DeclinedRecoveryCard {...nextProps} />
           </IntlProvider>,
         );
@@ -337,7 +326,7 @@ describe('DeclinedRecoveryCard SSR and mounted DOM behavior', () => {
 
   it('SSR renders nothing for non-declined/voided statuses and renders full card with 375px wrapping classes for declined', () => {
     const draftHtml = renderToStaticMarkup(
-      <IntlProvider locale="vi" messages={catalog('vi')}>
+      <IntlProvider locale="vi" messages={catalog('vi')} timeZone="Asia/Ho_Chi_Minh">
         <DeclinedRecoveryCard
           envelopeId="env-1"
           envelopeTitle="Hợp đồng thử việc"
@@ -349,7 +338,7 @@ describe('DeclinedRecoveryCard SSR and mounted DOM behavior', () => {
     expect(draftHtml).toBe('');
 
     const declinedHtml = renderToStaticMarkup(
-      <IntlProvider locale="vi" messages={catalog('vi')}>
+      <IntlProvider locale="vi" messages={catalog('vi')} timeZone="Asia/Ho_Chi_Minh">
         <DeclinedRecoveryCard
           envelopeId="env-2"
           envelopeTitle="Hợp đồng dịch vụ 2027"
