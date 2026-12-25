@@ -360,6 +360,14 @@ export function GiftCardsPage() {
     onError: (err) => setPromoError(errorMessage(err)),
   });
 
+  const closeIssueDialog = () => {
+    setIssueOpen(false);
+    setIssuedShareUrl(null);
+    setIssuedCardForLinkRetry(null);
+    setIssuedLinkError(null);
+    setIssueError(null);
+  };
+
   const openIssueDialog = (defaultKind: GiftCardKind = 'gift_card') => {
     setIssueKind(defaultKind);
     setIssueAmount(GIFT_CARD_PRESET_AMOUNTS_VND[0]);
@@ -371,6 +379,8 @@ export function GiftCardsPage() {
     setIssueCreateLink(true);
     setIssueError(null);
     setIssuedShareUrl(null);
+    setIssuedCardForLinkRetry(null);
+    setIssuedLinkError(null);
     setIssueOpen(true);
   };
 
@@ -677,11 +687,10 @@ export function GiftCardsPage() {
       <Dialog
         open={issueOpen}
         onOpenChange={(open) => {
-          setIssueOpen(open);
-          if (!open) {
-            setIssuedShareUrl(null);
-            setIssuedCardForLinkRetry(null);
-            setIssuedLinkError(null);
+          if (open) {
+            setIssueOpen(true);
+          } else {
+            closeIssueDialog();
           }
         }}
       >
@@ -709,7 +718,7 @@ export function GiftCardsPage() {
                 >
                   {t('actions.copyLink')}
                 </Button>
-                <Button type="button" size="sm" variant="outline" className={PHONE_TARGET} onClick={() => setIssueOpen(false)}>
+                <Button type="button" size="sm" variant="outline" className={PHONE_TARGET} onClick={closeIssueDialog}>
                   {tCommon('close')}
                 </Button>
               </div>
@@ -730,7 +739,7 @@ export function GiftCardsPage() {
                 >
                   {t('issueDialog.retryCreateLink')}
                 </Button>
-                <Button type="button" size="sm" variant="outline" className={PHONE_TARGET} onClick={() => setIssueOpen(false)}>
+                <Button type="button" size="sm" variant="outline" className={PHONE_TARGET} onClick={closeIssueDialog}>
                   {tCommon('close')}
                 </Button>
               </div>

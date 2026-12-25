@@ -284,7 +284,7 @@ suite('Digital Gift Cards & Store Credit Wallets Security Invariants (#12629)', 
     const appClient = await pool!.connect();
     try {
       await appClient.query('BEGIN');
-      await enterUser(appClient, orgA.orgId, orgA.owner);
+      await enterUser(appClient, orgA.owner, orgA.orgId);
 
       await expect(
         appClient.query('DELETE FROM ludy_crm.gift_card WHERE org_id = $1::uuid AND id = $2::uuid', [orgA.orgId, credit.card.id]),
@@ -292,28 +292,28 @@ suite('Digital Gift Cards & Store Credit Wallets Security Invariants (#12629)', 
       await appClient.query('ROLLBACK');
 
       await appClient.query('BEGIN');
-      await enterUser(appClient, orgA.orgId, orgA.owner);
+      await enterUser(appClient, orgA.owner, orgA.orgId);
       await expect(
         appClient.query("UPDATE ludy_crm.gift_card_ledger SET note = 'tampered' WHERE org_id = $1::uuid AND gift_card_id = $2::uuid", [orgA.orgId, credit.card.id]),
       ).rejects.toThrow(/permission denied/);
       await appClient.query('ROLLBACK');
 
       await appClient.query('BEGIN');
-      await enterUser(appClient, orgA.orgId, orgA.owner);
+      await enterUser(appClient, orgA.owner, orgA.orgId);
       await expect(
         appClient.query('DELETE FROM ludy_crm.gift_card_ledger WHERE org_id = $1::uuid AND gift_card_id = $2::uuid', [orgA.orgId, credit.card.id]),
       ).rejects.toThrow(/permission denied/);
       await appClient.query('ROLLBACK');
 
       await appClient.query('BEGIN');
-      await enterUser(appClient, orgA.orgId, orgA.owner);
+      await enterUser(appClient, orgA.owner, orgA.orgId);
       await expect(
         appClient.query('UPDATE ludy_crm.gift_card SET initial_amount = 9999999 WHERE org_id = $1::uuid AND id = $2::uuid', [orgA.orgId, credit.card.id]),
       ).rejects.toThrow(/GIFT_CARD_IMMUTABLE/);
       await appClient.query('ROLLBACK');
 
       await appClient.query('BEGIN');
-      await enterUser(appClient, orgA.orgId, orgA.owner);
+      await enterUser(appClient, orgA.owner, orgA.orgId);
       await expect(
         appClient.query('UPDATE ludy_crm.gift_card SET balance_amount = -1 WHERE org_id = $1::uuid AND id = $2::uuid', [orgA.orgId, credit.card.id]),
       ).rejects.toThrow(/check constraint/);

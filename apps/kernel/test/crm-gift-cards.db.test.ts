@@ -926,7 +926,7 @@ suite('CRM Digital Gift Cards and Prepaid Store Credit Wallets VND (#12629, Wave
     );
     // Issue ledger row does not duplicate free-text gift_card.note so PDPL erasure clears it cleanly.
     const wakeFullLedger = await rt.query<GiftCardLedgerListResult>(
-      'crm.gift_card.ledger',
+      'crm.gift_card.ledger_list',
       { giftCardId: wakeFullCard.card.id },
       { actor, orgId },
     );
@@ -1312,7 +1312,7 @@ suite('CRM Digital Gift Cards and Prepaid Store Credit Wallets VND (#12629, Wave
 
     // Public sales_order_link_view masks giftCardCode as ••••-XXXX so public order link bearers never get a reusable code.
     const orderLink = await rt.execute<{ token: string }>(
-      'crm.sales_order.create_link',
+      'crm.sales_order.link_create',
       { orderId: q2Acc.orderId! },
       { actor, orgId },
     );
