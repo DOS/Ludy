@@ -64089,6 +64089,7 @@ export const vi = {
         routingSequentialHint: 'Người ký nhận và ký lần lượt theo thứ tự từng bước.',
         routingParallelHint: 'Tất cả người ký có thể ký song song cùng lúc.',
         loadingDetail: 'Đang tải chi tiết vai trò và các ô ký...',
+        detailUnavailable: 'Chưa thể tải chi tiết vai trò lúc này. Vui lòng thử lại ở trên.',
         noRolesHint: 'Mẫu này chưa được cấu hình vai trò người ký.',
         stepNumber: 'Bước {step}',
         parallelStepBadge: 'Song song',

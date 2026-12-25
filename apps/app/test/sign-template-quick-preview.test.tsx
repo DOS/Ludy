@@ -378,13 +378,17 @@ describe('template-quick-preview pure analyzer (#12781)', () => {
     expect(model.variableChecklist.map((v) => v.category)).toContain('vn_mst');
   });
 
-  it('classifies Vietnam SME field names and field types accurately', () => {
+  it('classifies Vietnam SME field names and field types accurately, including email_address and deposit_date', () => {
     expect(classifyVnSmeChecklistCategory('ma_so_thue')).toBe('vn_mst');
     expect(classifyVnSmeChecklistCategory('Số CCCD')).toBe('vn_cccd');
     expect(classifyVnSmeChecklistCategory('Địa chỉ trụ sở')).toBe('vn_address');
     expect(classifyVnSmeChecklistCategory('Giá trị hợp đồng')).toBe('contract_value');
     expect(classifyVnSmeChecklistCategory('so_dien_thoai')).toBe('vn_phone');
     expect(classifyVnSmeChecklistCategory('tong_tien_bang_chu')).toBe('custom');
+    expect(classifyVnSmeChecklistCategory('email_address', 'email')).toBe('email');
+    expect(classifyVnSmeChecklistCategory('Địa chỉ email')).toBe('email');
+    expect(classifyVnSmeChecklistCategory('deposit_date', 'date')).toBe('date');
+    expect(classifyVnSmeChecklistCategory('deposit_date')).toBe('date');
 
     expect(mapFieldTypeToPreviewCategory('signature')).toBe('signature');
     expect(mapFieldTypeToPreviewCategory('initials')).toBe('initials');
@@ -392,6 +396,36 @@ describe('template-quick-preview pure analyzer (#12781)', () => {
     expect(mapFieldTypeToPreviewCategory('date')).toBe('date');
     expect(mapFieldTypeToPreviewCategory('text')).toBe('text');
     expect(mapFieldTypeToPreviewCategory('pricing_table')).toBe('other');
+  });
+
+  it('keeps distinct Party B fields of the same core category and excludes items.* quote-table columns', () => {
+    const summary = makeSummary({
+      mergeVariables: ['mst', 'items.unit_price', 'items.description'],
+    });
+    const detail = makeDetail();
+    detail.template.mergeVariables = ['mst', 'items.unit_price', 'items.description'];
+    detail.fields.push({
+      id: 'f-mst-b',
+      templateRoleId: 'role-1',
+      roleKey: 'r1',
+      fieldType: 'text',
+      fieldKey: 'mst_ben_b',
+      pageNumber: 1,
+      xNorm: 0.1,
+      yNorm: 0.3,
+      wNorm: 0.3,
+      hNorm: 0.04,
+      label: 'MST Bên B',
+      required: true,
+      fontSizePt: null,
+    });
+
+    const model = buildTemplateQuickPreview({ summary, detail });
+    const rawKeys = model.variableChecklist.map((v) => v.rawKey);
+    expect(rawKeys).toContain('{{mst}}');
+    expect(rawKeys).toContain('mst_ben_b');
+    expect(rawKeys).not.toContain('{{items.unit_price}}');
+    expect(rawKeys).not.toContain('{{items.description}}');
   });
 });
 
@@ -475,6 +509,23 @@ describe('TemplateQuickPreviewModal SSR & DOM (#12781)', () => {
     expect(archivedHtml).toContain('Mẫu đã lưu trữ không thể dùng để tạo hồ sơ ký mới.');
     expect(archivedHtml).toContain('disabled=""');
     expect(archivedHtml).toContain('...');
+
+    const failedDetailHtml = renderLocale(
+      <TemplateQuickPreviewModal
+        open
+        onOpenChange={() => {}}
+        template={makeSummary({ roleCount: 3, fieldCount: 8 })}
+        detail={null}
+        loadingDetail={false}
+        detailError="Request failed"
+        onRetryDetail={() => {}}
+        onUseTemplate={() => {}}
+      />,
+      'vi',
+    );
+    expect(failedDetailHtml).toContain('sign-tpl-preview-roles-unavailable');
+    expect(failedDetailHtml).not.toContain('Mẫu này chưa được cấu hình vai trò người ký.');
+    expect(failedDetailHtml).toContain('--');
 
     const viewerHtml = renderLocale(
       <TemplateQuickPreviewModal

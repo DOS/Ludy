@@ -240,6 +240,13 @@ export function TemplateQuickPreviewModal({
               >
                 {t('loadingDetail')}
               </div>
+            ) : !preview.hasDetail ? (
+              <div
+                className="rounded-lg border border-dashed border-border bg-muted/20 px-3 py-3 text-xs text-muted-foreground"
+                data-testid="sign-tpl-preview-roles-unavailable"
+              >
+                {t('detailUnavailable')}
+              </div>
             ) : preview.roles.length === 0 ? (
               <div className="rounded-lg border border-dashed border-border bg-muted/20 px-3 py-3 text-xs text-muted-foreground">
                 {t('noRolesHint')}
@@ -333,7 +340,7 @@ export function TemplateQuickPreviewModal({
                     {fieldCategoryLabels[entry.category]}
                   </span>
                   <span className="shrink-0 text-sm font-semibold tabular-nums text-foreground">
-                    {loadingDetail && !preview.hasDetail ? '...' : entry.count}
+                    {!preview.hasDetail ? (loadingDetail ? '...' : '--') : entry.count}
                   </span>
                 </div>
               ))}

@@ -64056,6 +64056,7 @@ export const en = {
         routingSequentialHint: 'Signers receive and sign in step order.',
         routingParallelHint: 'All signers can sign at the same time.',
         loadingDetail: 'Loading roles and field breakdown...',
+        detailUnavailable: 'Role details are currently unavailable. Try again above.',
         noRolesHint: 'No signer roles configured on this template yet.',
         stepNumber: 'Step {step}',
         parallelStepBadge: 'All',

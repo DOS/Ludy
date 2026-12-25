@@ -233,11 +233,17 @@ export function classifyVnSmeChecklistCategory(
   rawIdentifier: string,
   hintedFormat?: TemplateVariableFormatKind,
 ): VnSmeChecklistCategory {
+  if (hintedFormat === 'vn_mst') return 'vn_mst';
+  if (hintedFormat === 'vn_cccd') return 'vn_cccd';
+  if (hintedFormat === 'vn_phone') return 'vn_phone';
+  if (hintedFormat === 'email') return 'email';
+  if (hintedFormat === 'date') return 'date';
+  if (hintedFormat === 'amount') return 'contract_value';
+
   const normalized = normalizeAsciiText(rawIdentifier);
   const tokens = tokenizeNormalized(normalized);
 
   if (
-    hintedFormat === 'vn_mst' ||
     hasAnyToken(tokens, ['mst', 'taxcode', 'taxid']) ||
     normalized.includes('ma so thue') ||
     normalized.includes('ma_so_thue') ||
@@ -249,7 +255,6 @@ export function classifyVnSmeChecklistCategory(
   }
 
   if (
-    hintedFormat === 'vn_cccd' ||
     hasAnyToken(tokens, ['cccd', 'cmnd']) ||
     normalized.includes('can cuoc') ||
     normalized.includes('can_cuoc') ||
@@ -259,6 +264,29 @@ export function classifyVnSmeChecklistCategory(
     normalized.includes('so cccd')
   ) {
     return 'vn_cccd';
+  }
+
+  if (hasAnyToken(tokens, ['email', 'mail'])) {
+    return 'email';
+  }
+
+  if (
+    hasAnyToken(tokens, ['phone', 'sdt', 'mobile', 'tel', 'hotline', 'zalo']) ||
+    normalized.includes('dien thoai') ||
+    normalized.includes('dien_thoai')
+  ) {
+    return 'vn_phone';
+  }
+
+  if (
+    hasAnyToken(tokens, ['date', 'ngay', 'dob', 'birthday', 'deadline']) ||
+    normalized.includes('hieu luc') ||
+    normalized.includes('hieu_luc')
+  ) {
+    if (normalized.includes('so ngay') || normalized.includes('so_ngay') || normalized.includes('duration')) {
+      return 'custom';
+    }
+    return 'date';
   }
 
   if (
@@ -273,7 +301,6 @@ export function classifyVnSmeChecklistCategory(
   }
 
   if (
-    hintedFormat === 'amount' ||
     hasAnyToken(tokens, ['value', 'amount', 'price', 'total', 'fee', 'deposit', 'salary', 'budget']) ||
     normalized.includes('gia tri') ||
     normalized.includes('gia_tri') ||
@@ -294,31 +321,6 @@ export function classifyVnSmeChecklistCategory(
       return 'custom';
     }
     return 'contract_value';
-  }
-
-  if (
-    hintedFormat === 'vn_phone' ||
-    hasAnyToken(tokens, ['phone', 'sdt', 'mobile', 'tel', 'hotline', 'zalo']) ||
-    normalized.includes('dien thoai') ||
-    normalized.includes('dien_thoai')
-  ) {
-    return 'vn_phone';
-  }
-
-  if (hintedFormat === 'email' || hasAnyToken(tokens, ['email', 'mail'])) {
-    return 'email';
-  }
-
-  if (
-    hintedFormat === 'date' ||
-    hasAnyToken(tokens, ['date', 'ngay', 'dob', 'birthday', 'deadline']) ||
-    normalized.includes('hieu luc') ||
-    normalized.includes('hieu_luc')
-  ) {
-    if (normalized.includes('so ngay') || normalized.includes('so_ngay') || normalized.includes('duration')) {
-      return 'custom';
-    }
-    return 'date';
   }
 
   if (
@@ -514,14 +516,14 @@ function buildVariableChecklist(
 
   const declaredMergeVars: string[] = [];
   for (const v of summary.mergeVariables ?? []) {
-    declaredMergeVars.push(v);
+    if (!v.startsWith('items.')) declaredMergeVars.push(v);
   }
   for (const v of detail?.template.mergeVariables ?? []) {
-    declaredMergeVars.push(v);
+    if (!v.startsWith('items.')) declaredMergeVars.push(v);
   }
   for (const doc of detail?.documents ?? []) {
     for (const v of doc.mergeVariables ?? []) {
-      declaredMergeVars.push(v);
+      if (!v.startsWith('items.')) declaredMergeVars.push(v);
     }
   }
 
@@ -569,13 +571,6 @@ function buildVariableChecklist(
           : `field:${category}:${normalizedId || field.id}`;
 
       if (seenKeys.has(canonicalKey)) continue;
-      // Avoid duplicating a core category already represented by a merge variable with the same key.
-      if (
-        isCoreVnSmeCategory(category) &&
-        items.some((existing) => existing.category === category && existing.source !== 'template_field')
-      ) {
-        continue;
-      }
       seenKeys.add(canonicalKey);
 
       const preset = VN_SME_CATEGORY_PRESETS[category];
