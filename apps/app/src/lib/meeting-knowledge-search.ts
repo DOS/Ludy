@@ -710,7 +710,7 @@ export function filterKnowledgeHitsByEntity(
   return hits.filter(
     (hit) =>
       Array.isArray(hit.entities) &&
-      hit.entities.some((entity) => `${entity.kind}:${entity.id}` === trimmed),
+      hit.entities.some((entity: KnowledgeEntityLink) => `${entity.kind}:${entity.id}` === trimmed),
   );
 }
 
@@ -768,7 +768,10 @@ export async function fetchRecorderMomentNotes(options: {
         : KNOWLEDGE_MOMENTS_CONCURRENCY,
     ),
   );
-  const results: Array<KnowledgeMomentNoteInput | null> = new Array(targets.length).fill(null);
+  const results: Array<KnowledgeMomentNoteInput | null> = Array.from(
+    { length: targets.length },
+    () => null,
+  );
   let nextIndex = 0;
   let failedCount = 0;
 

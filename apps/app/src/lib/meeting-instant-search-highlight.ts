@@ -254,7 +254,7 @@ function computeSnippetWindow(
 
 /**
  * Pure O(n) Vietnamese instant-search highlighter with optional ~160-char snippet windowing.
- * Returns plain text runs `{ text, mark, exact }` (never HTML; never uses `dangerouslySetInnerHTML`).
+ * Returns plain text runs `{ text, mark, exact }` rendered as React text children (never raw HTML sinks).
  */
 export function highlightInstantSearchText(
   text: string,

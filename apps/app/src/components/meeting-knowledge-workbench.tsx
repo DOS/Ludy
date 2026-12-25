@@ -693,7 +693,11 @@ function MeetingKnowledgeWorkbenchInner({
     Number(Boolean(actionsQuery.error)) +
     Number(Boolean(highlightsQuery.error)) +
     Number(Boolean(quotesQuery.error));
-  const allFailed = canQuery && coreFailedCount === 4;
+  const allFailed =
+    canQuery &&
+    coreFailedCount === 4 &&
+    allHits.length === 0 &&
+    !(includeMoments && momentsLoading);
   const firstError =
     decisionsQuery.error ?? actionsQuery.error ?? highlightsQuery.error ?? quotesQuery.error;
 

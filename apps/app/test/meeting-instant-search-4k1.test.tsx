@@ -86,7 +86,8 @@ const state = vi.hoisted(() => ({
   quotesData: { hits: [], hasMore: false, capped: false } as MeetingSearchResult,
   meetingsData: [] as MeetingListItem[],
   vyPrompts: [] as Array<{ prompt?: string }>,
-  videoTicketResolver: null as (() => Promise<string>) | null,
+  videoTicketResolver: null as (() => Promise<{ ticket: string; expiresInSeconds: number }>) | null,
+  failCoreSources: false,
 }));
 
 vi.mock('../src/lib/home-vy.ts', () => ({
@@ -97,6 +98,7 @@ vi.mock('../src/lib/home-vy.ts', () => ({
 
 vi.mock('../src/lib/api-base.ts', () => ({
   serverOrigin: () => 'http://localhost:3000',
+  apiUrl: (path: string, origin?: string) => `${origin ?? 'http://localhost:3000'}${path}`,
 }));
 
 vi.mock('../src/lib/auth.ts', () => ({
@@ -161,18 +163,22 @@ vi.mock('../src/lib/api.ts', async () => {
                 }
                 if (route === 'meetings.decisions.list') {
                   state.rpcCalls.push({ route, input: opts?.input });
+                  if (state.failCoreSources) throw new Error('decisions down');
                   return state.decisionsData;
                 }
                 if (route === 'meetings.actionItems.openList') {
                   state.rpcCalls.push({ route, input: opts?.input });
+                  if (state.failCoreSources) throw new Error('actions down');
                   return state.actionsData;
                 }
                 if (route === 'meetings.highlight.listReel') {
                   state.rpcCalls.push({ route, input: opts?.input });
+                  if (state.failCoreSources) throw new Error('highlights down');
                   return state.highlightsData;
                 }
                 if (route === 'meetings.search') {
                   state.rpcCalls.push({ route, input: opts?.input });
+                  if (state.failCoreSources) throw new Error('quotes down');
                   return state.quotesData;
                 }
                 if (route === 'meetings.list') {
@@ -205,7 +211,9 @@ vi.mock('../src/lib/api.ts', async () => {
     errorMessage: (err: unknown) => (err instanceof Error ? err.message : String(err)),
     apiFetch: vi.fn(async () => ({ blob: async () => new Blob(['audio-bytes'], { type: 'audio/webm' }) })),
     fetchVideoTicket: vi.fn(async () =>
-      state.videoTicketResolver ? await state.videoTicketResolver() : 'ticket-1',
+      state.videoTicketResolver
+        ? await state.videoTicketResolver()
+        : { ticket: 'ticket-1', expiresInSeconds: 300 },
     ),
     isStepUpRequired: () => false,
     getCurrentOrg: () => 'acme',
@@ -711,6 +719,7 @@ describe('Mounted UI flows for 4K-1 instant search, opt-in moments, and deep-lin
     state.quotesData = { hits: [], hasMore: false, capped: false };
     state.meetingsData = [];
     state.videoTicketResolver = null;
+    state.failCoreSources = false;
   });
 
   beforeEach(() => {
@@ -907,6 +916,31 @@ describe('Mounted UI flows for 4K-1 instant search, opt-in moments, and deep-lin
     expect(state.vyPrompts[0]?.prompt).not.toContain('SECRET_MOMENT_DRAFT');
   });
 
+  it('keeps opt-in personal moment hits visible with partial-error banner when all 4 core sources fail', async () => {
+    state.failCoreSources = true;
+    state.meetingsData = [makeMeetingListItem({ id: M1, recorderUserId: ME_USER_ID })];
+    state.notesByMeetingId.set(M1, '[02:15] [Giá/Chốt] chốt thanh toán đợt 1');
+
+    const view = mount(<MeetingKnowledgeWorkbench slug="acme" role="member" initialQuery="thanh toan" />);
+    await view.render();
+    await act(async () => {
+      await flushMicrotasks();
+    });
+
+    const toggle = view.container.querySelector('[data-testid="knowledge-moments-toggle"]')!;
+    await act(async () => {
+      clickNode(toggle);
+    });
+    await act(async () => {
+      await flushMicrotasks(20);
+    });
+
+    expect(view.container.querySelector('[data-testid="knowledge-results-section"]')).not.toBeNull();
+    expect(view.container.querySelector('[data-testid="knowledge-partial-error"]')).not.toBeNull();
+    expect(view.container.querySelector('[data-testid="knowledge-moment-category-badge"]')?.textContent).toBe('Giá/Chốt');
+    expect(view.container.textContent).toContain('chốt thanh toán đợt 1');
+  });
+
   it('primes audio once on ?t= without auto-playing or overriding user scrub, and supports ?seg= + expired media degradation', async () => {
     const savedLocation = (globalThis as { location?: unknown }).location;
     const savedMatchMedia = (globalThis as { matchMedia?: unknown }).matchMedia;
@@ -1008,9 +1042,11 @@ describe('Mounted UI flows for 4K-1 instant search, opt-in moments, and deep-lin
 
       await domHarness.teardownScopedDom();
 
-      // Case 3: Expired media (hasAudio: false, hasVideo: false) degrades cleanly to Transcript tab.
+      // Case 3: Expired media (hasAudio: false, hasVideo: false) with mid-line ?t=95 (segment 90..115) degrades cleanly
+      // to Transcript tab and highlights the containing transcript segment.
       seedMeetingDetailQueries(makeMeetingDetail({ id: M1, hasAudio: false, hasVideo: false }), [
-        makeSegment(SEG2, 95, 115, 'Nam', 'Chốt thanh toán quý 4'),
+        makeSegment(SEG1, 10, 40, 'Lan', 'Mở đầu cuộc họp'),
+        makeSegment(SEG2, 90, 115, 'Nam', 'Chốt thanh toán quý 4'),
       ]);
       state.search = { t: 95 };
       (globalThis as unknown as { location: { origin: string; pathname: string; search: string; hash: string } }).location = {
@@ -1030,7 +1066,9 @@ describe('Mounted UI flows for 4K-1 instant search, opt-in moments, and deep-lin
         view3.container.querySelector('[data-testid="meeting-detail-tab-transcript"]')?.getAttribute('aria-selected'),
       ).toBe('true');
       expect(view3.container.querySelector('audio')).toBeNull();
-      expect(view3.container.textContent).toContain('Chốt thanh toán quý 4');
+      const focusedLine3 = view3.container.querySelector('[data-testid="transcript-line"][data-focused="true"]');
+      expect(focusedLine3).not.toBeNull();
+      expect(focusedLine3?.textContent).toContain('Chốt thanh toán quý 4');
 
       await domHarness.teardownScopedDom();
 
@@ -1140,9 +1178,11 @@ describe('Mounted UI flows for 4K-1 instant search, opt-in moments, and deep-lin
       await domHarness.teardownScopedDom();
 
       // Case 5: Both hasAudio and hasVideo with staggered metadata events seek BOTH audio and video to ?t=95.
-      const videoTicketGate: { resolve: ((ticket: string) => void) | null } = { resolve: null };
+      const videoTicketGate: {
+        resolve: ((ticket: { ticket: string; expiresInSeconds: number }) => void) | null;
+      } = { resolve: null };
       state.videoTicketResolver = () =>
-        new Promise<string>((resolve) => {
+        new Promise<{ ticket: string; expiresInSeconds: number }>((resolve) => {
           videoTicketGate.resolve = resolve;
         });
       seedMeetingDetailQueries(makeMeetingDetail({ id: M1, hasAudio: true, hasVideo: true }), [
@@ -1175,10 +1215,12 @@ describe('Mounted UI flows for 4K-1 instant search, opt-in moments, and deep-lin
       // Video ticket resolves asynchronously after audio was already primed.
       expect(videoTicketGate.resolve).not.toBeNull();
       await act(async () => {
-        videoTicketGate.resolve?.('ticket-staggered');
-        await flushMicrotasks();
+        videoTicketGate.resolve?.({ ticket: 'ticket-staggered', expiresInSeconds: 300 });
+        await flushMicrotasks(20);
       });
+      state.videoTicketResolver = null;
       const videoEl5 = view5.container.querySelector('video')!;
+      expect(videoEl5).not.toBeNull();
       const { audio: video5, playCalls: video5Plays } = attachFakeAudio(videoEl5, 240);
       await act(async () => {
         video5.dispatchEvent({ type: 'loadedmetadata', bubbles: false });

@@ -119,6 +119,42 @@ import { createVideoTicketPlayer, videoStreamUrl, type VideoTicketPlayer } from 
 import { startSafeViewTransition } from '../lib/view-transition.ts';
 import '../styles/meetings-detail-ux.css';
 
+function resolveDeepLinkTranscriptSegment(
+  segments: readonly ClipSegmentLike[],
+  targetSeconds: number,
+): ClipSegmentLike | undefined {
+  if (!Number.isFinite(targetSeconds) || targetSeconds < 0 || segments.length === 0) return undefined;
+  const targetWhole = Math.floor(targetSeconds);
+  let containing: ClipSegmentLike | undefined;
+  let preceding: ClipSegmentLike | undefined;
+  for (const segment of segments) {
+    if (
+      !segment ||
+      typeof segment.startSeconds !== 'number' ||
+      !Number.isFinite(segment.startSeconds) ||
+      segment.startSeconds < 0
+    ) {
+      continue;
+    }
+    if (Math.floor(segment.startSeconds) === targetWhole) return segment;
+    if (segment.startSeconds <= targetSeconds) {
+      if (
+        typeof segment.endSeconds === 'number' &&
+        Number.isFinite(segment.endSeconds) &&
+        segment.endSeconds >= segment.startSeconds &&
+        targetSeconds <= segment.endSeconds &&
+        (!containing || segment.startSeconds >= containing.startSeconds)
+      ) {
+        containing = segment;
+      }
+      if (!preceding || segment.startSeconds >= preceding.startSeconds) {
+        preceding = segment;
+      }
+    }
+  }
+  return containing ?? preceding;
+}
+
 const LG_DESKTOP_QUERY = '(min-width: 64rem)';
 
 const CONSENT_KEYS = {
@@ -1126,6 +1162,7 @@ export function MeetingDetailPage() {
     audio: string | null;
     video: string | null;
     announced: string | null;
+    transcriptJump: string | null;
     audioTookOver: boolean;
     videoTookOver: boolean;
     userTookOver: boolean;
@@ -1133,6 +1170,7 @@ export function MeetingDetailPage() {
     audio: null,
     video: null,
     announced: null,
+    transcriptJump: null,
     audioTookOver: false,
     videoTookOver: false,
     userTookOver: false,
@@ -1157,6 +1195,7 @@ export function MeetingDetailPage() {
         audio: null,
         video: null,
         announced: null,
+        transcriptJump: null,
         audioTookOver: false,
         videoTookOver: false,
         userTookOver: false,
@@ -1261,6 +1300,7 @@ export function MeetingDetailPage() {
       audio: null,
       video: null,
       announced: null,
+      transcriptJump: null,
       audioTookOver: false,
       videoTookOver: false,
       userTookOver: false,
@@ -1310,6 +1350,7 @@ export function MeetingDetailPage() {
       audio: null,
       video: null,
       announced: null,
+      transcriptJump: null,
       audioTookOver: false,
       videoTookOver: false,
       userTookOver: false,
@@ -1542,6 +1583,30 @@ export function MeetingDetailPage() {
   useEffect(() => {
     primeDeepLinkSeek('both', false);
   }, [primeDeepLinkSeek]);
+  // Resolve mid-line ?t=<sec> deep links (e.g. a marked moment inside a 90..115s line) to the containing
+  // transcript segment start second so MeetingTranscript highlights and scrolls to it even when media is expired.
+  useEffect(() => {
+    if (activeClip || seg) return;
+    if (!deepLinkTime || deepLinkTime.scopeKey !== scopeKey) return;
+    if (visibleTranscriptSegments.length === 0) return;
+    const state = primedDeepLinkSecondKeyRef.current;
+    if (state.userTookOver) return;
+    const jumpKey = `${scopeKey}:t=${deepLinkTime.second}`;
+    if (state.transcriptJump === jumpKey) return;
+    state.transcriptJump = jumpKey;
+    const matched = resolveDeepLinkTranscriptSegment(visibleTranscriptSegments, deepLinkTime.second);
+    if (!matched) return;
+    const resolvedSecond = Math.floor(matched.startSeconds);
+    if (resolvedSecond !== deepLinkTime.second) {
+      setJump((j) => ({
+        second: resolvedSecond,
+        ...(typeof matched.speakerLabel === 'string' && matched.speakerLabel !== ''
+          ? { speaker: matched.speakerLabel }
+          : {}),
+        token: (j?.token ?? 0) + 1,
+      }));
+    }
+  }, [activeClip, seg, deepLinkTime, scopeKey, visibleTranscriptSegments]);
   const handleDeepLinkMediaLoaded = useCallback(
     (kind: 'audio' | 'video') => {
       primeDeepLinkSeek(kind, true);
