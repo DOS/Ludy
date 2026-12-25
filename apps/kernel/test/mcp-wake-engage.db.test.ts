@@ -389,13 +389,13 @@ suite('Engage wake rules on PostgreSQL (#3862)', () => {
     asked.length = 0;
     await occasionFeed.read(grant, plan(['ludy.read', 'ludy.social.draft'], ['social']));
     expect(asked).toEqual([]);
-    // Engage's scope asks the inbox, leads, contact shares, the CRM's reads, the channels and Email; a Social that is switched off leaves out the inbox, leads, contact shares, review asks, the channels and Social's own read (#6818, #8176, #8175, #8180, #8183, #8179, #8184, #8428, #12391, #12506, #12627).
+    // Engage's scope asks the inbox, leads, contact shares, the CRM's wake reads, the channels and Email; a Social that is switched off leaves out the inbox, leads, contact shares, review asks, the channels and Social's own read (#6818, #8176, #8175, #8180, #8183, #8179, #8184, #8428, #12391, #12506, #12627, #12628).
     asked.length = 0;
     await feed.read(grant, plan(['ludy.read', 'ludy.engage.write']));
-    expect([...asked].sort()).toEqual(['crm.wake.csat_low', 'crm.wake.due_back', 'crm.wake.facts', 'crm.wake.loyalty', 'crm.wake.order_milestones', 'crm.wake.order_return_claims', 'crm.wake.referral_rewards', 'crm.wake.referrals', 'crm.wake.review_asks', 'crm.wake.service_packs', 'crm.wake.shipments', 'crm.wake.signals', 'crm.wake.zns_unknown', 'email.mcp.campaigns', 'email.wake.facts', 'kernel.wake.channels', 'kernel.wake.contact_shares', 'kernel.wake.conversations', 'kernel.wake.leads']);
+    expect([...asked].sort()).toEqual(['crm.wake.csat_low', 'crm.wake.due_back', 'crm.wake.facts', 'crm.wake.group_sessions', 'crm.wake.loyalty', 'crm.wake.order_milestones', 'crm.wake.order_return_claims', 'crm.wake.referral_rewards', 'crm.wake.referrals', 'crm.wake.review_asks', 'crm.wake.service_packs', 'crm.wake.shipments', 'crm.wake.signals', 'crm.wake.zns_unknown', 'email.mcp.campaigns', 'email.wake.facts', 'kernel.wake.channels', 'kernel.wake.contact_shares', 'kernel.wake.conversations', 'kernel.wake.leads']);
     asked.length = 0;
     await feed.read(grant, plan(['ludy.read', 'ludy.engage.write', 'ludy.social.draft'], ['social']));
-    expect([...asked].sort()).toEqual(['crm.wake.csat_low', 'crm.wake.due_back', 'crm.wake.facts', 'crm.wake.loyalty', 'crm.wake.order_milestones', 'crm.wake.order_return_claims', 'crm.wake.referral_rewards', 'crm.wake.referrals', 'crm.wake.service_packs', 'crm.wake.shipments', 'crm.wake.signals', 'crm.wake.zns_unknown', 'email.mcp.campaigns', 'email.wake.facts']);
+    expect([...asked].sort()).toEqual(['crm.wake.csat_low', 'crm.wake.due_back', 'crm.wake.facts', 'crm.wake.group_sessions', 'crm.wake.loyalty', 'crm.wake.order_milestones', 'crm.wake.order_return_claims', 'crm.wake.referral_rewards', 'crm.wake.referrals', 'crm.wake.service_packs', 'crm.wake.shipments', 'crm.wake.signals', 'crm.wake.zns_unknown', 'email.mcp.campaigns', 'email.wake.facts']);
 
     const o = await org();
     for (let n = 0; n < 25; n += 1) await o.thread({ kind: 'direct', sinceMinutes: 6 * 60 + n });

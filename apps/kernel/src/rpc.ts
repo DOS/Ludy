@@ -151,6 +151,8 @@ import {
   type PromoCopyAiDraftInput,
   type TestimonialQuoteCheckResult,
   type TestimonialQuoteDraftInput,
+  type WorkshopPromoAiDraftCheckResult,
+  type WorkshopPromoAiDraftInput,
   type ScheduleReading,
   type ScheduleWindow,
   type SchedulingReader,
@@ -668,6 +670,7 @@ import { chatOrderAi, suggestChatOrderForConversation } from './chat-order-ai.ts
 import { draftOrderPaymentReminderForOrder, orderPaymentAi } from './order-payment-ai.ts';
 import { bookingDepositAi, draftBookingDepositReminderForBooking } from './booking-deposit-ai.ts';
 import { draftServicePackRenewalForPack, servicePackAi } from './service-pack-ai.ts';
+import { draftGroupSessionPromo, draftGroupSessionWaitlistOffer, groupSessionAi } from './group-session-ai.ts';
 import { customerPortalAi, suggestCustomerPortalForConversation } from './customer-portal-ai.ts';
 import {
   crmFeedbackAi,
@@ -988,6 +991,8 @@ export type SocialDrafter = Pick<SocialWriter, 'draft' | 'rewrite'> &
     draftTestimonialQuote?: (input: TestimonialQuoteDraftInput) => Promise<TestimonialQuoteCheckResult>;
     // Uy's top verified testimonials picker for the Landing Page editor (#12508, Wave G4).
     suggestLandingTestimonials?: (input: LandingTestimonialsSuggestInput) => Promise<LandingTestimonialsCheckResult>;
+    // Uy's workshop and group class invite/promo copy draft (#12628, Wave H2).
+    draftWorkshopPromo?: (input: WorkshopPromoAiDraftInput) => Promise<WorkshopPromoAiDraftCheckResult>;
   };
 
 // A stored file as the vision reads take it: the row's reference, hash and recorded size.
@@ -2296,6 +2301,17 @@ export function createRpcHandler(
     conversationReader?.servicePackRenewalWords
       ? { servicePackRenewalWords: conversationReader.servicePackRenewalWords.bind(conversationReader) }
       : null,
+    suggestionBudget(),
+  );
+  const groupSessionCoworker = groupSessionAi(
+    {
+      groupSessionWaitlistOfferWords: conversationReader?.groupSessionWaitlistOfferWords
+        ? conversationReader.groupSessionWaitlistOfferWords.bind(conversationReader)
+        : null,
+      draftWorkshopPromo: socialWriter?.draftWorkshopPromo
+        ? socialWriter.draftWorkshopPromo.bind(socialWriter)
+        : null,
+    },
     suggestionBudget(),
   );
   const customerPortalCoworker = customerPortalAi(
@@ -6700,6 +6716,33 @@ export function createRpcHandler(
           inCrm(context, (orgId, actor) => draftServicePackRenewalForPack(runtime, servicePackCoworker, orgId, actor, input)),
         ),
         sendRenewal: os.crm.servicePacks.sendRenewal.handler(crmCommand('crm.service_pack.send_renewal')),
+      },
+      groupSessions: {
+        list: os.crm.groupSessions.list.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.group_session.list', input, { actor, orgId })),
+        ),
+        get: os.crm.groupSessions.get.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.group_session.get', input, { actor, orgId })),
+        ),
+        create: os.crm.groupSessions.create.handler(crmCommand('crm.group_session.create')),
+        update: os.crm.groupSessions.update.handler(crmCommand('crm.group_session.update')),
+        cancel: os.crm.groupSessions.cancel.handler(crmCommand('crm.group_session.cancel')),
+        registerStaff: os.crm.groupSessions.registerStaff.handler(crmCommand('crm.group_session.register_staff')),
+        cancelRegistration: os.crm.groupSessions.cancelRegistration.handler(
+          crmCommand('crm.group_session.cancel_registration'),
+        ),
+        checkIn: os.crm.groupSessions.checkIn.handler(crmCommand('crm.group_session.check_in')),
+        promoteWaitlist: os.crm.groupSessions.promoteWaitlist.handler(crmCommand('crm.group_session.promote_waitlist')),
+        markDepositPaid: os.crm.groupSessions.markDepositPaid.handler(crmCommand('crm.group_session.mark_deposit_paid')),
+        draftWaitlistOffer: os.crm.groupSessions.draftWaitlistOffer.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => draftGroupSessionWaitlistOffer(runtime, groupSessionCoworker, orgId, actor, input)),
+        ),
+        sendWaitlistOffer: os.crm.groupSessions.sendWaitlistOffer.handler(
+          crmCommand('crm.group_session.send_waitlist_offer'),
+        ),
+        draftPromo: os.crm.groupSessions.draftPromo.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => draftGroupSessionPromo(runtime, groupSessionCoworker, orgId, actor, input)),
+        ),
       },
       customerPortal: {
         listLinks: os.crm.customerPortal.listLinks.handler(({ context, input }) =>

@@ -262,6 +262,9 @@ export const EXPORT_TABLES = {
   'crm.event_type': { from: 'ludy_crm.event_type', omit: [] },
   // Visitors' bookings (#1318); the request token's hash is the visitor's credential and stays out.
   'crm.booking': { from: 'ludy_crm.booking', omit: ['request_token_sha256'] },
+  // Group classes and capacity-capped event sessions with waitlist (#12628, Wave H2); omit public registration token hash.
+  'crm.group_session': { from: 'ludy_crm.group_session', omit: [] },
+  'crm.group_session_registration': { from: 'ludy_crm.group_session_registration', omit: ['request_token_sha256'] },
   'crm.booking_zns_config': { from: 'ludy_crm.booking_zns_config', omit: [] },
   'crm.booking_zns_send': { from: 'ludy_crm.booking_zns_send', omit: [] },
   'crm.order_zns_template': { from: 'ludy_crm.order_zns_template', omit: [] },

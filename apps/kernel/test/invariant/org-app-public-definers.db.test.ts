@@ -77,44 +77,8 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
   // #12389 (Wave F3, graduated from Step 0 #12399): ludy_crm.customer_portal_link_view(text) and customer_portal_link_logo(text) graduated to CHECKED below.
   // #12504 (Wave G1, graduated from Step 0 #12533): ludy_social.landing_page_checkout(text,jsonb,text) and landing_page_promo_preview(text,jsonb) graduated to CHECKED below.
   // #12508 (Wave G4, graduated from Step 0 #12532): ludy_crm.feedback_link_view, feedback_link_submit, and customer_portal_feedback_submit graduated to CHECKED below.
+  // #12628 (Wave H2, graduated from Step 0 #12646): ludy_crm.group_session_public_{register,status,cancel} graduated to CHECKED below.
   // #12630 (Wave H4, graduated from Step 0 #12636): ludy_social.campaign_qr_resolve(text,boolean,boolean) graduated to CHECKED below.
-  // #12628 (Wave H2, Step 0): concurrency-safe public group session registration, status lookup, and visitor cancel definers delegating org_app_on('crm') to ludy_crm.booking_event_type(text,text).
-  {
-    fn: 'ludy_crm.group_session_public_register(text,text,uuid,text,text,text,text,bytea)',
-    app: 'crm',
-    mode: 'delegate',
-    delegate: 'ludy_crm.booking_event_type(text,text)',
-    entitlement: 'public_page_gate',
-    callerFile: 'booking-page.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#12628 (Wave H2 Step 0: public atomic seat-booking and waitlist registration definer gated via booking_event_type + publicPageAllowed)',
-    expires: '2027-07-31',
-  },
-  {
-    fn: 'ludy_crm.group_session_public_status(text,text,bytea)',
-    app: 'crm',
-    mode: 'delegate',
-    delegate: 'ludy_crm.booking_event_type(text,text)',
-    entitlement: 'public_page_gate',
-    callerFile: 'booking-page.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#12628 (Wave H2 Step 0: public group session registration status read by SHA-256 token gated via booking_event_type + publicPageAllowed)',
-    expires: '2027-07-31',
-  },
-  {
-    fn: 'ludy_crm.group_session_public_cancel(text,text,bytea)',
-    app: 'crm',
-    mode: 'delegate',
-    delegate: 'ludy_crm.booking_event_type(text,text)',
-    entitlement: 'public_page_gate',
-    callerFile: 'booking-page.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#12628 (Wave H2 Step 0: public group session registration self-cancel by SHA-256 token gated via booking_event_type + publicPageAllowed)',
-    expires: '2027-07-31',
-  },
   // #12631 (Wave H5, graduated from Step 0 #12635): ludy_crm.order_return_claim_submit and customer_portal_return_claim_submit graduated to CHECKED below.
   {
     fn: 'ludy_crm.gift_card_link_view(text)',
@@ -257,6 +221,9 @@ const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_crm.booking_status(text,text,bytea)', app: 'crm', mode: 'delegate', delegate: 'ludy_crm.booking_event_type(text,text)', entitlement: 'public_page_gate', callerFile: 'booking-page.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_crm.booking_manage_view(text,text,text)', app: 'crm', mode: 'delegate', delegate: 'ludy_crm.booking_manage_find(text,text,text)', entitlement: 'public_page_gate', callerFile: 'booking-page.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_crm.booking_manage_request(text,text,text,text,timestamp with time zone)', app: 'crm', mode: 'delegate', delegate: 'ludy_crm.booking_manage_find(text,text,text)', entitlement: 'public_page_gate', callerFile: 'booking-page.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_crm.group_session_public_register(text,text,uuid,text,text,text,text,bytea)', app: 'crm', mode: 'delegate', delegate: 'ludy_crm.booking_event_type(text,text)', entitlement: 'public_page_gate', callerFile: 'booking-page.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_crm.group_session_public_status(text,text,bytea)', app: 'crm', mode: 'delegate', delegate: 'ludy_crm.booking_event_type(text,text)', entitlement: 'public_page_gate', callerFile: 'booking-page.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_crm.group_session_public_cancel(text,text,bytea)', app: 'crm', mode: 'delegate', delegate: 'ludy_crm.booking_event_type(text,text)', entitlement: 'public_page_gate', callerFile: 'booking-page.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_meetings.minutes_link_view(text)', app: 'meetings', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'minutes-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_meetings.public_page_org(text,text)', app: 'meetings', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'public-page-gate.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_meetings.bot_session_notice_age(text)', app: 'meetings', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'auth-bot.ts', secdef: true, appExecutable: true },

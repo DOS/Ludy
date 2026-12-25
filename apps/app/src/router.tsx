@@ -1515,9 +1515,9 @@ const tasksRoute = createRoute({
   component: TasksPage,
 });
 const BOOKING_TARGET_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const parseBookingsSearch = (search: Record<string, unknown>): { period?: 'upcoming' | 'past'; tab?: 'bookings' | 'event-types'; booking?: string } => ({
+const parseBookingsSearch = (search: Record<string, unknown>): { period?: 'upcoming' | 'past'; tab?: 'bookings' | 'event-types' | 'group-sessions'; booking?: string } => ({
   ...(search.period === 'past' || search.period === 'upcoming' ? { period: search.period } : {}),
-  ...(search.tab === 'bookings' || search.tab === 'event-types' ? { tab: search.tab } : {}),
+  ...(search.tab === 'bookings' || search.tab === 'event-types' || search.tab === 'group-sessions' ? { tab: search.tab } : {}),
   ...(typeof search.booking === 'string' && BOOKING_TARGET_UUID_RE.test(search.booking) ? { booking: search.booking.toLowerCase() } : {}),
 });
 // The bookings of the public booking page (#1320, #8185, #10658), with the crm module.

@@ -18,6 +18,11 @@ import {
   type BookingPage as Page,
   type BookingStatus,
   type PublicBookingDeposit,
+  type PublicGroupSession,
+  type PublicGroupSessionCancelResult,
+  type PublicGroupSessionDeposit,
+  type PublicGroupSessionRegisterResult,
+  type PublicGroupSessionStatusResult,
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -850,6 +855,7 @@ function Book({ path, zone }: { path: string; zone: string }) {
     );
   }
   const { eventType, orgName } = page.data;
+  const isGroupType = (eventType.maxAttendees ?? 1) > 1;
   const showZnsConsent = isPublicBookingZnsConsentVisible(page.data, form.phone);
   return (
     <main className="mx-auto max-w-2xl space-y-4 p-4 sm:p-6">
@@ -858,6 +864,7 @@ function Book({ path, zone }: { path: string; zone: string }) {
         <h1 className="text-xl font-semibold text-foreground">{eventType.title}</h1>
         <p className="text-sm text-muted-foreground">
           {t('minutes', { count: String(eventType.durationMin) })} · {t(`locations.${eventType.locationKind}`)}
+          {isGroupType ? ` · ${t('groupSessions.maxSeatsSummary', { count: String(eventType.maxAttendees) })}` : ''}
         </p>
         {eventType.depositRequired && eventType.depositAmount && (
           <p className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-muted-foreground" data-testid="booking-page-deposit-notice">
@@ -866,7 +873,7 @@ function Book({ path, zone }: { path: string; zone: string }) {
                 amount: formatMoney(eventType.depositAmount, locale, eventType.depositCurrency || 'VND'),
               })}
             </Badge>
-            {eventType.depositHoldMinutes ? (
+            {!isGroupType && eventType.depositHoldMinutes ? (
               <span>{t('deposit.holdMinutesNotice', { minutes: String(eventType.depositHoldMinutes) })}</span>
             ) : null}
           </p>
@@ -874,7 +881,15 @@ function Book({ path, zone }: { path: string; zone: string }) {
         {eventType.description && <p className="mt-2 whitespace-pre-line text-sm text-foreground">{eventType.description}</p>}
       </header>
       <Card className="block p-4">
-        {token && slot ? (
+        {isGroupType ? (
+          <GroupSessionBook
+            path={path}
+            zone={zone}
+            sessions={page.data.sessions ?? []}
+            siteKey={siteKey}
+            onRefresh={() => void page.refetch()}
+          />
+        ) : token && slot ? (
           <Followed path={path} token={token} when={whenOf(slot, zone, locale)} onAgain={again} />
         ) : slot ? (
           <form className="space-y-3" noValidate onSubmit={submit} aria-label={t('formTitle')}>
@@ -987,5 +1002,616 @@ function Book({ path, zone }: { path: string; zone: string }) {
         </section>
       )}
     </main>
+  );
+}
+
+// Public VietQR deposit card for a confirmed group session registration (#12628, Wave H2).
+function PublicGroupSessionDepositPanel({
+  deposit,
+  sessionStatus,
+  registrationStatus,
+}: {
+  deposit: PublicGroupSessionDeposit;
+  sessionStatus: PublicGroupSessionStatusResult['sessionStatus'];
+  registrationStatus: PublicGroupSessionStatusResult['status'];
+}) {
+  const t = useTranslations('booking');
+  const { locale } = useLocaleSetting();
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [copyNote, setCopyNote] = useState('');
+  const currency = deposit.currency || 'VND';
+  const amountLabel = deposit.amount ? formatMoney(deposit.amount, locale, currency) : '';
+  const plainAmount = deposit.amount ? deposit.amount.replace(/\.0+$/, '') : null;
+
+  const expiresMs = deposit.expiresAt ? Date.parse(deposit.expiresAt) : NaN;
+  const remainingMs = Number.isFinite(expiresMs) ? Math.max(0, expiresMs - nowMs) : 0;
+  const isPaid = deposit.status === 'paid';
+  const isExpired =
+    !isPaid &&
+    deposit.status === 'pending' &&
+    Number.isFinite(expiresMs) &&
+    remainingMs <= 0;
+  const canPay =
+    sessionStatus === 'scheduled' &&
+    (registrationStatus === 'confirmed' || registrationStatus === 'checked_in') &&
+    deposit.status === 'pending' &&
+    !isExpired;
+  const timerActive = canPay && Number.isFinite(expiresMs) && remainingMs > 0;
+
+  useEffect(() => {
+    if (!timerActive) return;
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [timerActive]);
+
+  const vietQr = canPay ? deposit.vietQr : null;
+  const vietQrSvg = vietQr && vietQr.status === 'pending' && vietQr.qrData ? safeQrSvgPath(vietQr.qrData, 2) : null;
+
+  const handleCopy = async (value: string, key: 'copiedAccount' | 'copiedAmount' | 'copiedCode') => {
+    const ok = await copyTextToClipboard(value);
+    setCopyNote(ok ? t(`deposit.${key}`) : t('deposit.copyFailed'));
+  };
+
+  if (!isPaid && !canPay && !isExpired) return null;
+
+  return (
+    <section
+      className="space-y-3 rounded-lg border border-border bg-muted/20 p-4"
+      aria-label={t('deposit.title')}
+      data-testid="public-group-session-deposit"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <h2 className="text-sm font-semibold text-foreground">{t('deposit.title')}</h2>
+          <Badge variant={isPaid ? 'success' : isExpired ? 'outline' : 'warning'}>
+            {isPaid
+              ? t('deposit.statusPaid')
+              : isExpired
+                ? t('deposit.statusExpired')
+                : t('deposit.statusPending')}
+          </Badge>
+        </div>
+        {amountLabel && <span className="text-base font-semibold tabular-nums text-foreground">{amountLabel}</span>}
+      </div>
+      {timerActive && (
+        <p className="text-xs font-medium text-muted-foreground tabular-nums" data-testid="public-group-session-deposit-countdown">
+          {t('deposit.holdCountdown', { time: formatCountdown(remainingMs) })}
+        </p>
+      )}
+      {isPaid && (
+        <p className="text-sm text-foreground" role="status">
+          {t('deposit.paidMessage')}
+        </p>
+      )}
+      {canPay && (
+        <div className="space-y-3">
+          {vietQr && vietQrSvg && vietQrSvg.ok && (
+            <div className="flex flex-col items-center gap-3 rounded-lg border border-border bg-background p-4 sm:flex-row sm:items-start">
+              <div className="w-fit rounded-md border border-border bg-image-surface p-2 text-foreground dark:text-background">
+                <svg viewBox={vietQrSvg.viewBox} className="h-44 w-44" role="img" aria-label={t('deposit.qrAria')} shapeRendering="crispEdges">
+                  <path d={vietQrSvg.d} fill="currentColor" />
+                </svg>
+              </div>
+              <div className="w-full space-y-2 text-xs">
+                {vietQr.bankCode && (
+                  <p className="text-muted-foreground">
+                    {t('deposit.bankLabel')}: <span className="font-medium text-foreground">{vietQr.bankCode}</span>
+                  </p>
+                )}
+                {vietQr.accountNumber && (
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-mono text-sm font-medium text-foreground">{vietQr.accountNumber}</span>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className={PHONE_TARGET}
+                      onClick={() => void handleCopy(vietQr.accountNumber as string, 'copiedAccount')}
+                    >
+                      {t('deposit.copyAccount')}
+                    </Button>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+          {deposit.bankNote && !vietQrSvg?.ok && (
+            <div className="whitespace-pre-line rounded-lg border border-border bg-background p-3 text-xs text-foreground">
+              {deposit.bankNote}
+            </div>
+          )}
+          <div className="grid gap-2 sm:grid-cols-2">
+            {plainAmount && (
+              <div className="flex items-center justify-between gap-2 rounded-md border border-border bg-background px-3 py-2 text-xs">
+                <div className="min-w-0">
+                  <p className="text-muted-foreground">{t('deposit.amountLabel')}</p>
+                  <p className="font-semibold tabular-nums text-foreground">{amountLabel}</p>
+                </div>
+                <Button type="button" size="sm" variant="outline" className={PHONE_TARGET} onClick={() => void handleCopy(plainAmount, 'copiedAmount')}>
+                  {t('deposit.copyAmount')}
+                </Button>
+              </div>
+            )}
+            {deposit.paymentCode && (
+              <div className="flex items-center justify-between gap-2 rounded-md border border-border bg-background px-3 py-2 text-xs">
+                <div className="min-w-0">
+                  <p className="text-muted-foreground">{t('deposit.memoLabel')}</p>
+                  <p className="font-mono font-semibold text-foreground">{deposit.paymentCode}</p>
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className={PHONE_TARGET}
+                  onClick={() => void handleCopy(deposit.paymentCode as string, 'copiedCode')}
+                >
+                  {t('deposit.copyCode')}
+                </Button>
+              </div>
+            )}
+          </div>
+          {copyNote && (
+            <p role="status" aria-live="polite" className="text-xs text-muted-foreground">
+              {copyNote}
+            </p>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
+
+// Public group session picker, registration form, and self-service status/cancel view (#12628, Wave H2).
+// Displays strictly remaining seat counts (remainingSeats/maxAttendees), never other attendees' PII.
+const GROUP_WINDOW_DAYS = 30;
+const GROUP_WINDOW_CHUNKS = 2;
+const GROUP_MAX_WINDOW_INDEX = 5;
+
+function GroupSessionBook({
+  path,
+  zone,
+  sessions: initialSessions,
+  siteKey,
+  onRefresh,
+}: {
+  path: string;
+  zone: string;
+  sessions: readonly PublicGroupSession[];
+  siteKey: string | null;
+  onRefresh: () => void;
+}) {
+  const t = useTranslations('booking');
+  const { locale } = useLocaleSetting();
+  const storageKey = `ludy:gs:${path}`;
+  const readStoredRegistrations = (): {
+    activeSessionId: string | null;
+    bySession: Record<string, PublicGroupSessionRegisterResult>;
+  } => {
+    try {
+      const raw = typeof window !== 'undefined' ? window.sessionStorage.getItem(storageKey) : null;
+      if (!raw) return { activeSessionId: null, bySession: {} };
+      const parsed = JSON.parse(raw) as unknown;
+      if (parsed && typeof parsed === 'object' && 'bySession' in parsed) {
+        const state = parsed as { activeSessionId?: string | null; bySession?: Record<string, PublicGroupSessionRegisterResult> };
+        const bySession = state.bySession && typeof state.bySession === 'object' ? state.bySession : {};
+        const activeSessionId = typeof state.activeSessionId === 'string' && bySession[state.activeSessionId] ? state.activeSessionId : null;
+        return { activeSessionId, bySession };
+      }
+      if (parsed && typeof parsed === 'object' && 'sessionId' in parsed && 'token' in parsed) {
+        const legacy = parsed as PublicGroupSessionRegisterResult;
+        return { activeSessionId: legacy.sessionId, bySession: { [legacy.sessionId]: legacy } };
+      }
+      return { activeSessionId: null, bySession: {} };
+    } catch {
+      return { activeSessionId: null, bySession: {} };
+    }
+  };
+  const persistRegistrations = (
+    bySession: Record<string, PublicGroupSessionRegisterResult>,
+    activeSessionId: string | null,
+  ) => {
+    try {
+      window.sessionStorage.setItem(storageKey, JSON.stringify({ activeSessionId, bySession }));
+    } catch {
+      // Ignore storage errors in restricted browsing modes.
+    }
+  };
+  const [now] = useState(() => Date.now());
+  const [windowIndex, setWindowIndex] = useState(0);
+  const [selected, setSelected] = useState<PublicGroupSession | null>(null);
+  const [form, setForm] = useState({ name: '', email: '', phone: '', note: '' });
+  const [check, setCheck] = useState<string | null>(null);
+  const [round, setRound] = useState(0);
+  const [savedBySession, setSavedBySession] = useState<Record<string, PublicGroupSessionRegisterResult>>(
+    () => readStoredRegistrations().bySession,
+  );
+  const [registered, setRegistered] = useState<PublicGroupSessionRegisterResult | null>(() => {
+    const initial = readStoredRegistrations();
+    return initial.activeSessionId ? (initial.bySession[initial.activeSessionId] ?? null) : null;
+  });
+
+  // Fetch successive 30-day windows (strictly within the API's 31-day cap) so classes scheduled
+  // more than 7 days out are immediately visible and visitors can browse further ahead.
+  const sessionsQuery = useQuery({
+    queryKey: ['public-group-sessions', path, windowIndex],
+    queryFn: async (): Promise<PublicGroupSession[]> => {
+      const dayMs = 86_400_000;
+      const baseMs = now + windowIndex * GROUP_WINDOW_CHUNKS * GROUP_WINDOW_DAYS * dayMs;
+      const chunks = Array.from({ length: GROUP_WINDOW_CHUNKS }, (_, idx) => {
+        const from = new Date(baseMs + idx * GROUP_WINDOW_DAYS * dayMs).toISOString();
+        const to = new Date(baseMs + (idx + 1) * GROUP_WINDOW_DAYS * dayMs).toISOString();
+        return call<Page>(`${path}?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`);
+      });
+      const pages = await Promise.all(chunks);
+      const seen = new Map<string, PublicGroupSession>();
+      for (const p of pages) {
+        for (const s of p?.sessions ?? []) {
+          seen.set(s.id, s);
+        }
+      }
+      return [...seen.values()].sort((a, b) => Date.parse(a.startsAt) - Date.parse(b.startsAt));
+    },
+  });
+  const sessions = sessionsQuery.data ?? (windowIndex === 0 ? initialSessions : []);
+
+  const fields = useFieldErrors<'name' | 'email'>((field) => {
+    if (field === 'name') return form.name.trim() ? null : t('nameRequired');
+    return !form.email.trim() ? t('emailRequired') : isEmailAddress(form.email) ? null : t('emailInvalid');
+  });
+
+  const register = useMutation({
+    mutationFn: (body: unknown) => post<PublicGroupSessionRegisterResult>(path, body),
+    onSuccess: (res) => {
+      if (res) {
+        setRegistered(res);
+        setSavedBySession((prev) => {
+          const next = { ...prev, [res.sessionId]: res };
+          persistRegistrations(next, res.sessionId);
+          return next;
+        });
+        void sessionsQuery.refetch();
+        onRefresh();
+      }
+    },
+    onError: () => setRound((n) => n + 1),
+  });
+
+  const statusQuery = useQuery({
+    queryKey: ['public-group-session-status', path, registered?.token ?? null],
+    enabled: registered !== null,
+    refetchOnMount: 'always',
+    queryFn: () => post<PublicGroupSessionStatusResult>(path, { sessionToken: registered!.token }),
+    refetchInterval: (q) => {
+      const data = q.state.data;
+      if (!data) return false;
+      if (data.sessionStatus !== 'scheduled') return false;
+      if (data.status !== 'confirmed') return false;
+      if (data.deposit?.status !== 'pending') return false;
+      const exp = data.deposit.expiresAt ? Date.parse(data.deposit.expiresAt) : NaN;
+      if (Number.isFinite(exp) && exp <= Date.now()) return false;
+      return 10_000;
+    },
+  });
+
+  const liveStatus = statusQuery.data ?? null;
+
+  const selfCancel = useMutation({
+    mutationFn: (sessionToken: string) =>
+      post<PublicGroupSessionCancelResult>(path, { sessionToken, action: 'cancel' }),
+    onSuccess: () => {
+      void statusQuery.refetch();
+      void sessionsQuery.refetch();
+      onRefresh();
+    },
+  });
+
+  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!fields.checkAll(['name', 'email'])) {
+      focusFirstInvalid(event.currentTarget);
+      return;
+    }
+    if (!selected || register.isPending || (siteKey && !check)) return;
+    register.mutate({
+      sessionId: selected.id,
+      name: form.name.trim(),
+      email: form.email.trim(),
+      phone: form.phone.trim() || null,
+      note: form.note.trim() || null,
+      ...(siteKey && check ? { turnstile: check } : {}),
+    });
+  };
+
+  if (registered) {
+    const activeSessionStatus = liveStatus?.sessionStatus ?? 'scheduled';
+    const activeStatus = liveStatus?.status ?? registered.status;
+    const activeTitle = liveStatus?.title ?? registered.title;
+    const activeStartsAt = liveStatus?.startsAt ?? registered.startsAt;
+    const activeEndsAt = liveStatus?.endsAt ?? registered.endsAt;
+    const activeWaitlistPos = liveStatus ? liveStatus.waitlistPosition : registered.waitlistPosition;
+    const activeDeposit = liveStatus ? liveStatus.deposit : registered.deposit;
+    const activeLocationText =
+      activeSessionStatus === 'cancelled'
+        ? null
+        : liveStatus
+          ? liveStatus.locationText
+          : registered.locationText;
+    const when = whenOf({ start: activeStartsAt, end: activeEndsAt }, zone, locale);
+    const isSessionCancelled = activeSessionStatus === 'cancelled';
+    const showDepositPanel =
+      activeDeposit !== null &&
+      (activeDeposit.status === 'paid' || (!isSessionCancelled && activeStatus !== 'cancelled'));
+    return (
+      <div className="space-y-4" data-testid="public-group-session-confirmed">
+        <div className="space-y-1">
+          <Badge
+            variant={
+              isSessionCancelled || activeStatus === 'cancelled'
+                ? 'outline'
+                : activeStatus === 'waitlisted'
+                  ? 'warning'
+                  : 'success'
+            }
+          >
+            {isSessionCancelled
+              ? t('groupSessions.sessionCancelled')
+              : activeStatus === 'cancelled'
+                ? t('groupSessions.statusCancelled')
+                : activeStatus === 'waitlisted'
+                  ? t('groupSessions.statusWaitlisted', { pos: String(activeWaitlistPos ?? 1) })
+                  : t('groupSessions.statusConfirmed')}
+          </Badge>
+          <h2 className="text-base font-semibold text-foreground">{activeTitle}</h2>
+          <p className="text-sm text-muted-foreground">{when}</p>
+          {activeLocationText && <p className="text-xs text-muted-foreground">{activeLocationText}</p>}
+        </div>
+        {showDepositPanel && (
+          <PublicGroupSessionDepositPanel
+            deposit={activeDeposit}
+            sessionStatus={activeSessionStatus}
+            registrationStatus={activeStatus}
+          />
+        )}
+        {(statusQuery.error || selfCancel.error) && <ErrorText>{errorMessage(statusQuery.error ?? selfCancel.error)}</ErrorText>}
+        <div className="flex flex-wrap gap-2">
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className={PHONE_TARGET}
+            loading={statusQuery.isFetching}
+            onClick={() => void statusQuery.refetch()}
+            data-testid="public-group-session-refresh-status"
+          >
+            {t('groupSessions.refreshStatus')}
+          </Button>
+          {!isSessionCancelled &&
+            (activeStatus === 'confirmed' || activeStatus === 'waitlisted') &&
+            Date.parse(activeStartsAt) > Date.now() && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className={PHONE_TARGET}
+              loading={selfCancel.isPending}
+              onClick={() => selfCancel.mutate(registered.token)}
+              data-testid="public-group-session-self-cancel"
+            >
+              {t('groupSessions.cancelRegistration')}
+            </Button>
+          )}
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className={PHONE_TARGET}
+            onClick={() => {
+              setRegistered(null);
+              setSelected(null);
+              register.reset();
+              persistRegistrations(savedBySession, null);
+              void sessionsQuery.refetch();
+              onRefresh();
+            }}
+          >
+            {t('groupSessions.registerAnother')}
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
+  if (selected) {
+    const when = whenOf({ start: selected.startsAt, end: selected.endsAt }, zone, locale);
+    const joinsWaitlist = selected.joinsWaitlist ?? (selected.isFull && selected.waitlistEnabled);
+    return (
+      <form className="space-y-3" noValidate onSubmit={handleSubmit} aria-label={t('formTitle')} data-testid="public-group-session-form">
+        <div className="space-y-1">
+          <p className="text-sm font-medium text-foreground">{selected.title}</p>
+          <p className="text-xs text-muted-foreground">
+            {when} ·{' '}
+            {joinsWaitlist
+              ? t('groupSessions.waitlistNotice')
+              : t('groupSessions.remainingSeats', {
+                  remaining: String(selected.remainingSeats),
+                  max: String(selected.maxAttendees),
+                })}
+          </p>
+        </div>
+        <div className="space-y-1">
+          <Label htmlFor="gs-pub-name">{t('name')}</Label>
+          <Input
+            {...fieldControl('gs-pub-name', { error: Boolean(fields.of('name')) })}
+            required
+            maxLength={160}
+            autoComplete="name"
+            value={form.name}
+            onChange={(e) => {
+              setForm({ ...form, name: e.target.value });
+              fields.edit('name');
+            }}
+            onBlur={(e) => fields.blur('name', e.target.value)}
+          />
+          <FieldError id="gs-pub-name">{fields.of('name')}</FieldError>
+        </div>
+        <div className="space-y-1">
+          <Label htmlFor="gs-pub-email">{t('email')}</Label>
+          <Input
+            {...fieldControl('gs-pub-email', { error: Boolean(fields.of('email')) })}
+            required
+            type="email"
+            maxLength={320}
+            autoComplete="email"
+            value={form.email}
+            onChange={(e) => {
+              setForm({ ...form, email: e.target.value });
+              fields.edit('email');
+            }}
+            onBlur={(e) => fields.blur('email', e.target.value)}
+          />
+          <FieldError id="gs-pub-email">{fields.of('email')}</FieldError>
+        </div>
+        <div className="space-y-1">
+          <Label htmlFor="gs-pub-phone">{t('phone')}</Label>
+          <Input
+            id="gs-pub-phone"
+            type="tel"
+            maxLength={40}
+            autoComplete="tel"
+            value={form.phone}
+            onChange={(e) => setForm({ ...form, phone: e.target.value })}
+          />
+        </div>
+        <div className="space-y-1">
+          <Label htmlFor="gs-pub-note">{t('note')}</Label>
+          <Textarea
+            id="gs-pub-note"
+            rows={3}
+            maxLength={1000}
+            value={form.note}
+            onChange={(e) => setForm({ ...form, note: e.target.value })}
+          />
+        </div>
+        {siteKey && <TurnstileWidget siteKey={siteKey} round={round} onToken={setCheck} />}
+        <div className="flex flex-wrap gap-2">
+          <Button
+            loading={register.isPending}
+            type="submit"
+            className={PHONE_TARGET}
+            disabled={register.isPending || Boolean(siteKey && !check)}
+            data-testid="public-group-session-submit"
+          >
+            {joinsWaitlist ? t('groupSessions.joinWaitlist') : t('groupSessions.registerSeat')}
+          </Button>
+          <Button type="button" variant="ghost" className={PHONE_TARGET} onClick={() => setSelected(null)}>
+            {t('back')}
+          </Button>
+        </div>
+        {register.error && <ErrorText>{errorMessage(register.error)}</ErrorText>}
+      </form>
+    );
+  }
+
+  return (
+    <div className="space-y-3" data-testid="public-group-session-list">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-sm font-medium text-foreground">{t('groupSessions.pickSession')}</p>
+        <div className="flex gap-2">
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className={PHONE_TARGET}
+            disabled={windowIndex === 0}
+            onClick={() => setWindowIndex((w) => Math.max(0, w - 1))}
+            data-testid="public-group-session-prev-period"
+          >
+            {t('groupSessions.previousPeriod')}
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className={PHONE_TARGET}
+            disabled={windowIndex >= GROUP_MAX_WINDOW_INDEX}
+            onClick={() => setWindowIndex((w) => Math.min(GROUP_MAX_WINDOW_INDEX, w + 1))}
+            data-testid="public-group-session-next-period"
+          >
+            {t('groupSessions.nextPeriod')}
+          </Button>
+        </div>
+      </div>
+      {sessionsQuery.isLoading && sessions.length === 0 ? (
+        <SlotsSkeleton />
+      ) : sessionsQuery.error && sessions.length === 0 ? (
+        <RetryError error={sessionsQuery.error} onRetry={() => void sessionsQuery.refetch()} />
+      ) : sessions.length === 0 ? (
+        <p className="text-sm text-muted-foreground">{t('groupSessions.noUpcomingSessions')}</p>
+      ) : (
+        <ul className="space-y-2">
+          {sessions.map((s) => {
+            const joinsWaitlist = s.joinsWaitlist ?? (s.isFull && s.waitlistEnabled);
+            const canRegister = !s.isFull || s.waitlistEnabled;
+            return (
+              <li
+                key={s.id}
+                className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-background p-3"
+                data-testid="public-group-session-card"
+              >
+                <div className="min-w-0 space-y-1">
+                  <p className="text-sm font-semibold text-foreground">{s.title}</p>
+                  <p className="text-xs text-muted-foreground">
+                    {whenOf({ start: s.startsAt, end: s.endsAt }, zone, locale)}
+                  </p>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Badge variant={s.isFull || joinsWaitlist ? 'warning' : 'success'}>
+                      {s.isFull
+                        ? s.waitlistEnabled
+                          ? t('groupSessions.fullWaitlistBadge')
+                          : t('groupSessions.fullClosedBadge')
+                        : joinsWaitlist
+                          ? t('groupSessions.fullWaitlistBadge')
+                          : t('groupSessions.remainingSeats', {
+                              remaining: String(s.remainingSeats),
+                              max: String(s.maxAttendees),
+                            })}
+                    </Badge>
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {savedBySession[s.id] && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className={PHONE_TARGET}
+                      onClick={() => {
+                        const saved = savedBySession[s.id];
+                        if (!saved) return;
+                        setRegistered(saved);
+                        persistRegistrations(savedBySession, saved.sessionId);
+                      }}
+                      data-testid="public-group-session-reopen-saved"
+                    >
+                      {t('groupSessions.refreshStatus')}
+                    </Button>
+                  )}
+                  <Button
+                    type="button"
+                    size="sm"
+                    className={PHONE_TARGET}
+                    disabled={!canRegister}
+                    onClick={() => setSelected(s)}
+                    data-testid="public-group-session-choose"
+                  >
+                    {joinsWaitlist ? t('groupSessions.joinWaitlist') : t('groupSessions.registerSeat')}
+                  </Button>
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </div>
   );
 }

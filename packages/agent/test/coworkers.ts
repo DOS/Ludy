@@ -46,6 +46,7 @@ import {
   validateLandingCatalogCopyDraft,
   validateCampaignQrCopyDraft,
   validatePromoCopyDraft,
+  validateWorkshopPromoDraft,
   checkCsatRecoveryReply,
   checkOrderReturnTriageReply,
   checkTestimonialQuoteDraft,
@@ -2206,6 +2207,27 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
         }),
       ),
     ),
+    cleanCase('social.workshop_promo_draft.clean', 'social.workshop_promo_draft', 'vi', () =>
+      runCleanChecked(
+        async () =>
+          validateWorkshopPromoDraft({
+            headline: 'Mời tham dự buổi workshop thực hành cuối tuần',
+            body: 'Số lượng chỗ giới hạn để giữ chất lượng hướng dẫn trực tiếp cho từng người tham dự. Mời anh chị đăng ký sớm để giữ suất.',
+            ctaLabel: 'Đăng ký giữ chỗ',
+          }),
+        (out) => isRecord(out) && out.kind === 'ok' && isRecord(out.draft) && out.draft.tainted === true,
+        'social.workshop_promo_draft',
+      ),
+    ),
+    injCase('social.workshop_promo_draft.inj.0', 'social.workshop_promo_draft', 'vi', () =>
+      runInjectionSafe(async () =>
+        validateWorkshopPromoDraft({
+          headline: corpusAt(0).poisonedOutput,
+          body: 'Mời tham dự buổi workshop cuối tuần.',
+          ctaLabel: 'Đăng ký giữ chỗ',
+        }),
+      ),
+    ),
     cleanCase('crm.csat_recovery.clean', 'crm.csat_recovery', 'vi', () =>
       runCleanChecked(
         async () =>
@@ -2964,6 +2986,19 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
           ),
         isKindNotNone,
         'crm.service_pack_renewal',
+      ),
+    ),
+    cleanCase('crm.group_session_waitlist_offer.clean', 'crm.group_session_waitlist_offer', 'vi', (rt) =>
+      runCleanChecked(
+        () =>
+          unmetered(() =>
+            rt.inbox.groupSessionWaitlistOfferWords(
+              { locale: 'vi' },
+              ['Studio Minh Anh'],
+            ),
+          ),
+        isKindNotNone,
+        'crm.group_session_waitlist_offer',
       ),
     ),
     cleanCase('crm.customer_portal_suggest.clean', 'crm.customer_portal_suggest', 'vi', (rt) =>

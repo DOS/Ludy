@@ -50,6 +50,7 @@ import {
   zEngageWakeCrmZnsUnknown,
   zEngageWakeEmail,
   zEngageWakeEmailFacts,
+  zEngageWakeGroupSessions,
   zEngageWakeLeads,
   zEngageWakeOccasions,
   zEngageWakeOrderMilestones,
@@ -75,6 +76,7 @@ import {
   type EngageWakeCrmZnsUnknown,
   type EngageWakeEmail,
   type EngageWakeEmailFacts,
+  type EngageWakeGroupSessions,
   type EngageWakeLeads,
   type EngageWakeOrderMilestones,
   type EngageWakeReadName,
@@ -346,6 +348,18 @@ export function crmServicePackItems(read: EngageWakeServicePacks): LineWakeItem[
       as_of: p.asOf,
     },
   }));
+}
+
+// Group session waitlist seat-opening wake rule (crm.wake.group_sessions, #12628, Wave H2): zero-PII ids and Vietnam day only.
+export function crmGroupSessionItems(read: EngageWakeGroupSessions): LineWakeItem[] {
+  return read.openings.map((o) =>
+    item('engage.session_waitlist_opening', o.registrationId, o.openedOn, {
+      session_id: o.sessionId,
+      event_type_id: o.eventTypeId,
+      registration_id: o.registrationId,
+      opened_on: o.openedOn,
+    }),
+  );
 }
 
 // Low post-order / post-booking CSAT recovery wake rule (crm.wake.csat_low, #12508, Wave G4):
@@ -664,7 +678,7 @@ async function readPages<T>(runtime: Runtime, name: string, base: Record<string,
 // `now` is the clock of the date rules (the occasion pack); a test pins it so a rule that depends on the calendar does not change its answer with the day the test runs.
 export function engageWakeFeed(runtime: Runtime, now: () => Date = () => new Date()): LineWakeFeed {
   return {
-    types: ['engage.conversation_new', 'engage.conversation_unanswered', 'engage.reply_window_closing', 'engage.quote_unanswered', 'engage.quote_paid', 'engage.quote_overdue', 'engage.order_unpaid', 'engage.order_milestone_due', 'engage.booking_tomorrow', 'engage.booking_no_show', 'engage.booking_deposit_pending', 'engage.booking_deposit_confirmed', 'engage.email_campaign_sent', 'engage.email_marketing_paused', 'engage.email_welcome_missing', 'engage.review_new', 'engage.customer_quiet', 'engage.quote_viewed', 'engage.deal_stale', 'engage.channel_broken', 'engage.shipment_update', 'engage.order_unshipped', 'engage.lead_new', 'engage.review_ask_due', 'engage.contact_shared', 'engage.customer_due_back', 'engage.customer_tier_upgraded', 'engage.customer_near_tier', 'engage.pack_low_or_expiring', 'engage.csat_low_received', 'engage.order_return_claim_received', 'engage.referral_won', 'engage.referral_reward_earned', 'engage.zns_send_unknown', 'engage.sales_week_ready', 'social.post_comment_new', 'social.post_failed', 'social.queue_low', 'social.occasion_ahead', 'ads.pace_over', 'ads.daily_cap_over', 'ads.monthly_cap_over', 'ads.autoboost_refused'],
+    types: ['engage.conversation_new', 'engage.conversation_unanswered', 'engage.reply_window_closing', 'engage.quote_unanswered', 'engage.quote_paid', 'engage.quote_overdue', 'engage.order_unpaid', 'engage.order_milestone_due', 'engage.booking_tomorrow', 'engage.booking_no_show', 'engage.booking_deposit_pending', 'engage.booking_deposit_confirmed', 'engage.email_campaign_sent', 'engage.email_marketing_paused', 'engage.email_welcome_missing', 'engage.review_new', 'engage.customer_quiet', 'engage.quote_viewed', 'engage.deal_stale', 'engage.channel_broken', 'engage.shipment_update', 'engage.order_unshipped', 'engage.lead_new', 'engage.review_ask_due', 'engage.contact_shared', 'engage.customer_due_back', 'engage.customer_tier_upgraded', 'engage.customer_near_tier', 'engage.pack_low_or_expiring', 'engage.session_waitlist_opening', 'engage.csat_low_received', 'engage.order_return_claim_received', 'engage.referral_won', 'engage.referral_reward_earned', 'engage.zns_send_unknown', 'engage.sales_week_ready', 'social.post_comment_new', 'social.post_failed', 'social.queue_low', 'social.occasion_ahead', 'ads.pace_over', 'ads.daily_cap_over', 'ads.monthly_cap_over', 'ads.autoboost_refused'],
     read: async (grant, plan) => {
       const out: LineWakeItem[] = [];
       const tracker: PassFaultTracker = { failed: new Map(), succeeded: new Set() };
@@ -928,6 +942,60 @@ export function engageWakeFeed(runtime: Runtime, now: () => Date = () => new Dat
           }
           if (suppressionOk) {
             out.push(...crmServicePackItems({ packs: servicePacks.packs.filter((p) => !suppressed.has(p.partyId)) }));
+          }
+        }
+        // Group session waitlist seat openings (#12628, Wave H2): zero-PII ids and Vietnam openedOn date only.
+        // Resolve the first non-suppressed/non-unsubscribed waitlisted candidate per open session outside `mcp_company`
+        // via SYSTEM-only `crm.group_session.waitlist_candidates_eligible` (fail-closed on error) so both linked and
+        // unlinked (`party_id IS NULL`) suppressed emails are skipped and never woken for waitlist offers.
+        const rawGroupSessions = await readOrNull<unknown>(runtime, 'crm.wake.group_sessions', {}, grant, plan, tracker);
+        const groupSessions =
+          rawGroupSessions === null
+            ? null
+            : parsedOrNote('crm.wake.group_sessions', grant, zEngageWakeGroupSessions, rawGroupSessions, tracker);
+        if (groupSessions && (groupSessions.openings.length > 0 || groupSessions.underbooked48h.length > 0)) {
+          const eligibleOpenings: EngageWakeGroupSessions['openings'] = [];
+          if (groupSessions.openings.length > 0) {
+            const sessionIds = [...new Set(groupSessions.openings.map((o) => o.sessionId))];
+            const nextBySessionId: Record<string, { registrationId: string; partyId: string | null } | null> = {};
+            let suppressionOk = true;
+            try {
+              for (let i = 0; i < sessionIds.length; i += 100) {
+                const chunk = sessionIds.slice(i, i + 100);
+                const res = await runtime.query<{
+                  nextBySessionId: Record<string, { registrationId: string; partyId: string | null } | null>;
+                }>(
+                  'crm.group_session.waitlist_candidates_eligible',
+                  { sessionIds: chunk },
+                  { actor: WAKE_ENGAGE_SYSTEM, orgId: grant.orgId },
+                );
+                Object.assign(nextBySessionId, res.nextBySessionId);
+              }
+            } catch {
+              console.warn(
+                `[mcp-wake-engage] crm.group_session.waitlist_candidates_eligible failed for ${grant.grantId.slice(0, 8)}: skipping group session waitlist wake items`,
+              );
+              suppressionOk = false;
+            }
+            if (suppressionOk) {
+              for (const opening of groupSessions.openings) {
+                const eligible = nextBySessionId[opening.sessionId] ?? null;
+                if (!eligible) continue;
+                eligibleOpenings.push({
+                  ...opening,
+                  registrationId: eligible.registrationId,
+                  partyId: eligible.partyId,
+                });
+              }
+            }
+          }
+          if (eligibleOpenings.length > 0 || groupSessions.underbooked48h.length > 0) {
+            out.push(
+              ...crmGroupSessionItems({
+                openings: eligibleOpenings,
+                underbooked48h: groupSessions.underbooked48h,
+              }),
+            );
           }
         }
         // Low post-order / post-booking CSAT (1-3 stars, #12508, Wave G4): zero-PII ids, closed source/rating, and Vietnam day.
