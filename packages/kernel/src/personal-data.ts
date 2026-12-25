@@ -101,6 +101,15 @@ import {
   PROJECT_HANDOVER_CLIENT_NAME_MAX,
   PROJECT_HANDOVER_SCOPE_SUMMARY_MAX,
   PROJECT_HANDOVER_TITLE_MAX,
+  PROJECT_EQUIPMENT_ASSET_NAME_MAX,
+  PROJECT_EQUIPMENT_ASSET_NOTES_MAX,
+  PROJECT_EQUIPMENT_ASSET_SERIAL_MAX,
+  PROJECT_EQUIPMENT_ASSET_VENDOR_NAME_MAX,
+  PROJECT_EQUIPMENT_CHECKOUT_CUSTODIAN_NAME_MAX,
+  PROJECT_EQUIPMENT_CHECKOUT_NOTE_MAX,
+  PROJECT_EQUIPMENT_CHECKOUT_RETURN_NOTE_MAX,
+  PROJECT_EQUIPMENT_PHOTO_CAPTION_MAX,
+  PROJECT_EQUIPMENT_PHOTO_FILENAME_MAX,
   PROJECT_SNAG_DESCRIPTION_MAX,
   PROJECT_SNAG_LOCATION_MAX,
   PROJECT_SNAG_PHOTO_FILENAME_MAX,
@@ -683,6 +692,13 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'erase',
     reason: "The owner's own label for a monthly recurring fixed-expense voucher template, which may name a person: mentions are replaced with a redaction marker",
   },
+  // Recurring customer invoice templates (#12904, Wave 25-5): the owner's own label may name an individual customer or contact,
+  // so an erasure redacts mentions out of the label while keeping the template. Never copied to audit_event or LLM prompts.
+  'ludy_finance.recurring_invoice_template.label': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: "The owner's own label for a recurring customer invoice template, which may name a person: mentions are replaced with a redaction marker",
+  },
   // Stock warehouses (#7040, Refs #2525): street address of the org's own warehouse or stock location.
   'ludy_finance.stock_warehouse.address': {
     kind: 'address',
@@ -936,6 +952,26 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'keep_legal',
     reason: 'Append-only accountant explanation for a tax risk audit finding, kept with the books by law (Accounting Law 88/2015, Art. 41) (#8645)',
   },
+  'ludy_finance.period_review_query.subject': {
+    kind: 'free_text',
+    handling: 'keep_legal',
+    reason: 'External accountant period review query subject tied to books periods/vouchers, kept with the books by law (Accounting Law 88/2015, Art. 41) (#12905)',
+  },
+  'ludy_finance.period_review_query.question': {
+    kind: 'free_text',
+    handling: 'keep_legal',
+    reason: 'External accountant period review query details tied to books periods/vouchers, kept with the books by law (Accounting Law 88/2015, Art. 41) (#12905)',
+  },
+  'ludy_finance.period_review_query.replies': {
+    kind: 'free_text',
+    handling: 'keep_legal',
+    reason: 'Structured period review query replies between business and external accountant, kept with the books by law (Accounting Law 88/2015, Art. 41) (#12905)',
+  },
+  'ludy_finance.period_review_signoff.notes': {
+    kind: 'free_text',
+    handling: 'keep_legal',
+    reason: 'Per-entity external accountant period review sign-off notes, kept with the books by law (Accounting Law 88/2015, Art. 41) (#12905)',
+  },
   // Free text that can name a person (#1948): searched for the value anywhere inside it. Social's posts and comments
   // are left out while Social is paused (decision D5).
   'ludy_kernel.activity.summary': {
@@ -1001,6 +1037,13 @@ export const PERSONAL_DATA_COLUMNS = {
     // A machinery table closed to the tenant role: the finder does not read it, and the erasure goes through ludy_finance.personal_data_erase_bank_feed_notice.
     machinery: true,
     reason: "The raw body of a bank feed provider's signed notice, which carries the transfer content and the payer's name: deleted when the worker claims it, and any notice older than ten minutes by the next claim or the nightly sweep; also deleted by an erasure whose value its text mentions, and with the connection and the org",
+  },
+  // The raw body of a payment collection provider's signed webhook notice waiting for the worker (#12908, Wave 25-1): carries payer/transfer text; deleted on worker claim or 10-minute sweep and via personal_data_erase_payment_collection_notice.
+  'ludy_finance.payment_collection_webhook_notice.body': {
+    kind: 'free_text',
+    handling: 'erase',
+    machinery: true,
+    reason: "The raw body of a payment collection provider's signed webhook notice waiting for the worker (#12908): deleted when the worker claims it, and any notice older than ten minutes by the next claim or the nightly sweep; also deleted by an erasure whose value its text mentions, and with the connection and the org",
   },
   // The raw body of a marketplace push waiting for the worker (#4316, S1 of #4315): ids, statuses and times in the subscribed order, return and authorization topics, but a seller can subscribe chat or address topics, so
   // it is treated as personal data. A claim deletes it when the worker takes it; any push older than ten minutes is deleted by the next claim or the nightly sweep; it is never logged, is deleted by an erasure that its text
@@ -2348,6 +2391,51 @@ export const PERSONAL_DATA_COLUMNS = {
     kind: 'free_text',
     handling: 'keep_record',
     reason: 'Client signatory name on an immutable signed project handover record (#12670); signed handovers cannot be altered in place and are removed on org purge',
+  },
+  'ludy_projects.project_equipment_assets.name': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Equipment asset name (#12912) which may mention a person; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_equipment_assets.serial_number': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Equipment serial or plate identifier (#12912) which may contain personal identifier text; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_equipment_assets.vendor_name': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Equipment vendor or rental supplier name (#12912) which may name an individual; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_equipment_assets.notes': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Free-text notes on a project equipment asset (#12912) which may mention a person; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_equipment_checkouts.custodian_name': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Custodian name on a project equipment checkout (#12912) which names an individual; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_equipment_checkouts.checkout_note': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Checkout dispatch note on a project equipment checkout (#12912) which may mention a person; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_equipment_checkouts.return_note': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Return or damage note on a project equipment checkout (#12912) which may mention a person; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_equipment_photos.caption': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Caption on a project equipment condition verification photo (#12912) which may mention a person; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_equipment_photos.filename': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Filename on a project equipment condition verification photo (#12912) which may mention a person; mentions are replaced with a redaction marker',
   },
   'ludy_projects.portal_feedback.author_name': {
     kind: 'free_text',
@@ -6439,6 +6527,15 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_projects.project_handovers.scope_summary',
   'ludy_projects.project_handovers.client_name',
   'ludy_projects.project_handovers.client_contact',
+  'ludy_projects.project_equipment_assets.name',
+  'ludy_projects.project_equipment_assets.serial_number',
+  'ludy_projects.project_equipment_assets.vendor_name',
+  'ludy_projects.project_equipment_assets.notes',
+  'ludy_projects.project_equipment_checkouts.custodian_name',
+  'ludy_projects.project_equipment_checkouts.checkout_note',
+  'ludy_projects.project_equipment_checkouts.return_note',
+  'ludy_projects.project_equipment_photos.caption',
+  'ludy_projects.project_equipment_photos.filename',
   'ludy_projects.portal_feedback.author_name',
   'ludy_projects.portal_feedback.body',
   'ludy_projects.portal_feedback.reply_body',
@@ -6450,6 +6547,7 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_projects.portal_notification.zns_params_json',
   'ludy_finance.cash_forecast_item.label',
   'ludy_finance.recurring_expense_template.label',
+  'ludy_finance.recurring_invoice_template.label',
   'ludy_finance.recurring_sales_invoice.name',
   'ludy_finance.recurring_sales_invoice.note',
   'ludy_finance.employee_advance.purpose',
@@ -8774,6 +8872,11 @@ export const personalDataErase = defineCommand({
       SELECT ludy_finance.personal_data_erase_bank_feed_notice(${probe.kind}, ${probeValue(probe)}) AS rows`.execute(ctx.trx);
     add('ludy_finance.bank_feed_webhook_notice.body', Number(hookNotices[0]?.rows ?? 0));
 
+    // The raw body of a payment collection notice waiting for the worker (#12908): deleted when its text mentions the value.
+    const { rows: paymentCollectionNotices } = await sql<{ rows: number }>`
+      SELECT ludy_finance.personal_data_erase_payment_collection_notice(${probe.kind}, ${probeValue(probe)}) AS rows`.execute(ctx.trx);
+    add('ludy_finance.payment_collection_webhook_notice.body', Number(paymentCollectionNotices[0]?.rows ?? 0));
+
     // The raw body of a marketplace push that waits for the worker (#4316): the same, deleted when its text mentions the value.
     const { rows: marketplaceNotices } = await sql<{ rows: number }>`
       SELECT ludy_finance.personal_data_erase_marketplace_hook_notice(${probe.kind}, ${probeValue(probe)}) AS rows`.execute(ctx.trx);
@@ -10762,6 +10865,125 @@ export const personalDataErase = defineCommand({
       add('ludy_projects.project_handovers.client_name', handoverRows.filter((r) => r.client_name).length);
       add('ludy_projects.project_handovers.client_contact', handoverRows.filter((r) => r.client_contact).length);
 
+      const equipAssetNameMatch = freeTextMatch(probe, sql.ref('pea.name'));
+      const equipAssetSerialMatch = freeTextMatch(probe, sql.ref('pea.serial_number'));
+      const equipAssetVendorMatch = freeTextMatch(probe, sql.ref('pea.vendor_name'));
+      const equipAssetNotesMatch = freeTextMatch(probe, sql.ref('pea.notes'));
+      const { rows: equipAssetRows } = await sql<{
+        name: boolean;
+        serial_number: boolean;
+        vendor_name: boolean;
+        notes: boolean;
+      }>`
+        UPDATE ludy_projects.project_equipment_assets pea
+           SET name = CASE
+                        WHEN ${equipAssetNameMatch}
+                          THEN COALESCE(
+                            NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pea.name'), REDACTED_MARK)}, ${PROJECT_EQUIPMENT_ASSET_NAME_MAX}::int)), ''),
+                            ${REDACTED_MARK}
+                          )
+                        ELSE pea.name
+                      END,
+               serial_number = CASE
+                                 WHEN ${equipAssetSerialMatch}
+                                   THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('pea.serial_number'), REDACTED_MARK)}, ${PROJECT_EQUIPMENT_ASSET_SERIAL_MAX}::int)
+                                 ELSE pea.serial_number
+                               END,
+               vendor_name = CASE
+                               WHEN ${equipAssetVendorMatch}
+                                 THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('pea.vendor_name'), REDACTED_MARK)}, ${PROJECT_EQUIPMENT_ASSET_VENDOR_NAME_MAX}::int)
+                               ELSE pea.vendor_name
+                             END,
+               notes = CASE
+                         WHEN ${equipAssetNotesMatch}
+                           THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('pea.notes'), REDACTED_MARK)}, ${PROJECT_EQUIPMENT_ASSET_NOTES_MAX}::int)
+                         ELSE pea.notes
+                       END,
+               updated_at = ${ctx.now}
+          FROM ludy_projects.project_equipment_assets o
+         WHERE o.org_id = pea.org_id AND o.id = pea.id AND pea.org_id = ${ctx.orgId}::uuid
+           AND (
+             ${equipAssetNameMatch}
+             OR ${equipAssetSerialMatch}
+             OR ${equipAssetVendorMatch}
+             OR ${equipAssetNotesMatch}
+           )
+         RETURNING ${freeTextMatch(probe, sql.ref('o.name'))} AS name,
+                   ${freeTextMatch(probe, sql.ref('o.serial_number'))} AS serial_number,
+                   ${freeTextMatch(probe, sql.ref('o.vendor_name'))} AS vendor_name,
+                   ${freeTextMatch(probe, sql.ref('o.notes'))} AS notes`.execute(ctx.trx);
+      add('ludy_projects.project_equipment_assets.name', equipAssetRows.filter((r) => r.name).length);
+      add('ludy_projects.project_equipment_assets.serial_number', equipAssetRows.filter((r) => r.serial_number).length);
+      add('ludy_projects.project_equipment_assets.vendor_name', equipAssetRows.filter((r) => r.vendor_name).length);
+      add('ludy_projects.project_equipment_assets.notes', equipAssetRows.filter((r) => r.notes).length);
+
+      const equipCheckoutCustodianMatch = freeTextMatch(probe, sql.ref('pec.custodian_name'));
+      const equipCheckoutNoteMatch = freeTextMatch(probe, sql.ref('pec.checkout_note'));
+      const equipCheckoutReturnNoteMatch = freeTextMatch(probe, sql.ref('pec.return_note'));
+      const { rows: equipCheckoutRows } = await sql<{
+        custodian_name: boolean;
+        checkout_note: boolean;
+        return_note: boolean;
+      }>`
+        UPDATE ludy_projects.project_equipment_checkouts pec
+           SET custodian_name = CASE
+                                  WHEN ${equipCheckoutCustodianMatch}
+                                    THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('pec.custodian_name'), REDACTED_MARK)}, ${PROJECT_EQUIPMENT_CHECKOUT_CUSTODIAN_NAME_MAX}::int)
+                                  ELSE pec.custodian_name
+                                END,
+               checkout_note = CASE
+                                 WHEN ${equipCheckoutNoteMatch}
+                                   THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('pec.checkout_note'), REDACTED_MARK)}, ${PROJECT_EQUIPMENT_CHECKOUT_NOTE_MAX}::int)
+                                 ELSE pec.checkout_note
+                               END,
+               return_note = CASE
+                               WHEN ${equipCheckoutReturnNoteMatch}
+                                 THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('pec.return_note'), REDACTED_MARK)}, ${PROJECT_EQUIPMENT_CHECKOUT_RETURN_NOTE_MAX}::int)
+                               ELSE pec.return_note
+                             END,
+               updated_at = ${ctx.now}
+          FROM ludy_projects.project_equipment_checkouts o
+         WHERE o.org_id = pec.org_id AND o.id = pec.id AND pec.org_id = ${ctx.orgId}::uuid
+           AND (
+             ${equipCheckoutCustodianMatch}
+             OR ${equipCheckoutNoteMatch}
+             OR ${equipCheckoutReturnNoteMatch}
+           )
+         RETURNING ${freeTextMatch(probe, sql.ref('o.custodian_name'))} AS custodian_name,
+                   ${freeTextMatch(probe, sql.ref('o.checkout_note'))} AS checkout_note,
+                   ${freeTextMatch(probe, sql.ref('o.return_note'))} AS return_note`.execute(ctx.trx);
+      add('ludy_projects.project_equipment_checkouts.custodian_name', equipCheckoutRows.filter((r) => r.custodian_name).length);
+      add('ludy_projects.project_equipment_checkouts.checkout_note', equipCheckoutRows.filter((r) => r.checkout_note).length);
+      add('ludy_projects.project_equipment_checkouts.return_note', equipCheckoutRows.filter((r) => r.return_note).length);
+
+      const equipPhotoCaptionMatch = freeTextMatch(probe, sql.ref('pep.caption'));
+      const equipPhotoFilenameMatch = freeTextMatch(probe, sql.ref('pep.filename'));
+      const { rows: equipPhotoRows } = await sql<{
+        caption: boolean;
+        filename: boolean;
+      }>`
+        UPDATE ludy_projects.project_equipment_photos pep
+           SET caption = CASE
+                           WHEN ${equipPhotoCaptionMatch}
+                             THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('pep.caption'), REDACTED_MARK)}, ${PROJECT_EQUIPMENT_PHOTO_CAPTION_MAX}::int)
+                           ELSE pep.caption
+                         END,
+               filename = CASE
+                            WHEN ${equipPhotoFilenameMatch}
+                              THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('pep.filename'), REDACTED_MARK)}, ${PROJECT_EQUIPMENT_PHOTO_FILENAME_MAX}::int)
+                            ELSE pep.filename
+                          END
+          FROM ludy_projects.project_equipment_photos o
+         WHERE o.org_id = pep.org_id AND o.id = pep.id AND pep.org_id = ${ctx.orgId}::uuid
+           AND (
+             ${equipPhotoCaptionMatch}
+             OR ${equipPhotoFilenameMatch}
+           )
+         RETURNING ${freeTextMatch(probe, sql.ref('o.caption'))} AS caption,
+                   ${freeTextMatch(probe, sql.ref('o.filename'))} AS filename`.execute(ctx.trx);
+      add('ludy_projects.project_equipment_photos.caption', equipPhotoRows.filter((r) => r.caption).length);
+      add('ludy_projects.project_equipment_photos.filename', equipPhotoRows.filter((r) => r.filename).length);
+
       const portalFbAuthorMatch = freeTextMatch(probe, sql.ref('pf.author_name'));
       const portalFbBodyMatch = freeTextMatch(probe, sql.ref('pf.body'));
       const portalFbReplyMatch = freeTextMatch(probe, sql.ref('pf.reply_body'));
@@ -11947,6 +12169,20 @@ export const personalDataErase = defineCommand({
          WHERE o.org_id = r.org_id AND o.id = r.id AND r.org_id = ${ctx.orgId}::uuid AND ${recurringLabel}
          RETURNING ${freeTextMatch(probe, sql.ref('o.label'))} AS label`.execute(ctx.trx);
       add('ludy_finance.recurring_expense_template.label', recurringTemplates.filter((r) => r.label).length);
+
+      // Recurring customer invoice templates whose label quotes the person (#12904, Wave 25-5): replace the mention, bounded to 120 chars and trimmed.
+      const recurringInvoiceLabel = freeTextMatch(probe, sql.ref('ri.label'));
+      const { rows: recurringInvoiceTemplates } = await sql<{ label: boolean }>`
+        UPDATE ludy_finance.recurring_invoice_template ri
+           SET label = COALESCE(
+                 NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('ri.label'), REDACTED_MARK)}, 120::int)), ''),
+                 ${REDACTED_MARK}
+               ),
+               updated_at = ${ctx.now}
+          FROM ludy_finance.recurring_invoice_template o
+         WHERE o.org_id = ri.org_id AND o.id = ri.id AND ri.org_id = ${ctx.orgId}::uuid AND ${recurringInvoiceLabel}
+         RETURNING ${freeTextMatch(probe, sql.ref('o.label'))} AS label`.execute(ctx.trx);
+      add('ludy_finance.recurring_invoice_template.label', recurringInvoiceTemplates.filter((r) => r.label).length);
 
       // Standalone TK 141 employee advances and expense claims (#10102, Wave 5C-B1): redact mentions out of mutable free-text fields, bounded to column CHECK limits.
       const advancePurpose = freeTextMatch(probe, sql.ref('a.purpose'));

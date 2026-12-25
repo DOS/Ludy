@@ -333,7 +333,7 @@ suite('approval policy presets on PostgreSQL (#1402)', () => {
     // 48 (#12628, Wave H2, graduated from Step 0 #12646): the proposal-only twin for Dy to propose sending a grounded waitlist seat-offer message (`crm.group_session.send_waitlist_offer_approved`).
     // 49 (#12629, Wave H3, graduated from Step 0 #12638): the proposal-only twin for Dy to propose sending a gift card or store credit expiry reminder (`crm.gift_card.send_expiry_reminder_approved`).
     // 50 (#12847, Wave I3, graduated from Step 0 #12853): the proposal-only twin for Dy to propose sending a monthly CTV / KOC affiliate commission settlement summary email (`crm.affiliate.send_settlement_notice_approved`).
-    // 50/51 (#12846 Wave I2 Step 0): additive conditional pin for `crm.lifecycle.send_reminder_approved` (50 now, 51 after Wave I2 Step 1 lands, then pinned strictly).
+    // 50/51/52/53 (#12846 Wave I2 Step 0 + #12849 Wave I5 Step 0 + Finance disbursement batch Step 0): additive conditional pin for `crm.lifecycle.send_reminder_approved`, `crm.restock_waitlist.send_notice_approved`, and `finance.disbursement_batch.approve_dispatch` (50 now, +1 for each once its Step 1 lands, then pinned strictly).
     const registeredPolicies = approvalPolicies();
     expect(registeredPolicies.some((p) => p.command === 'kernel.zalo.broadcast_send_approved')).toBe(true);
     expect(registeredPolicies.some((p) => p.command === 'kernel.conversation.request_info_approved')).toBe(true);
@@ -360,7 +360,13 @@ suite('approval policy presets on PostgreSQL (#1402)', () => {
     expect(registeredPolicies.some((p) => p.command === 'crm.gift_card.send_expiry_reminder_approved')).toBe(true);
     expect(registeredPolicies.some((p) => p.command === 'crm.affiliate.send_settlement_notice_approved')).toBe(true);
     const hasLifecycleReminderProposal = registeredPolicies.some((p) => p.command === 'crm.lifecycle.send_reminder_approved');
-    const expectedPolicyVersion = 50 + Number(hasLifecycleReminderProposal);
+    const hasRestockNoticeProposal = registeredPolicies.some((p) => p.command === 'crm.restock_waitlist.send_notice_approved');
+    const hasDisbursementBatchApproveProposal = registeredPolicies.some((p) => p.command === 'finance.disbursement_batch.approve_dispatch');
+    const expectedPolicyVersion =
+      50 +
+      Number(hasLifecycleReminderProposal) +
+      Number(hasRestockNoticeProposal) +
+      Number(hasDisbursementBatchApproveProposal);
     expect((approvedAudit as { policy_version?: unknown }).policy_version).toBe(expectedPolicyVersion);
 
     // Back on founder, the owner approves the earlier proposal again (it is in its snapshot), flagged with the version.

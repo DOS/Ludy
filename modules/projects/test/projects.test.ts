@@ -61,6 +61,9 @@ describe('@ludy/mod-projects (#2591)', () => {
       'project_deliverable_proof',
       'project_deliverable_proof_pin',
       'project_deliverable_proof_revision',
+      'project_equipment_assets',
+      'project_equipment_checkouts',
+      'project_equipment_photos',
       'project_expense',
       'project_goal',
       'project_goal_link',
@@ -299,6 +302,18 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(projectsManifest.tables.ludy_projects.project_handovers.client_contact).toBe('pii');
     expect(projectsManifest.tables.ludy_projects.project_handovers.signed_by_client_name).toBe('pii');
     expect(projectsManifest.tables.ludy_projects.project_handovers.status).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.project_equipment_assets.name).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_equipment_assets.serial_number).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_equipment_assets.vendor_name).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_equipment_assets.notes).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_equipment_assets.status).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.project_equipment_checkouts.custodian_name).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_equipment_checkouts.checkout_note).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_equipment_checkouts.return_note).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_equipment_checkouts.status).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.project_equipment_photos.filename).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_equipment_photos.caption).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_equipment_photos.storage_key).toBe('internal');
     expect(projectsManifest.entities).toEqual([
       { type: 'projects.github_task_link', table: 'github_task_link', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.portal_csat_rating', table: 'portal_csat_rating', legalEntityScoped: false, audit: 'command' },
@@ -326,6 +341,9 @@ describe('@ludy/mod-projects (#2591)', () => {
       { type: 'projects.project_deliverable_proof', table: 'project_deliverable_proof', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_deliverable_proof_pin', table: 'project_deliverable_proof_pin', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_deliverable_proof_revision', table: 'project_deliverable_proof_revision', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.project_equipment_assets', table: 'project_equipment_assets', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.project_equipment_checkouts', table: 'project_equipment_checkouts', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.project_equipment_photos', table: 'project_equipment_photos', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_expense', table: 'project_expense', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_goal', table: 'project_goal', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_goal_link', table: 'project_goal_link', legalEntityScoped: false, audit: 'command' },
@@ -359,7 +377,7 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(projectsManifest.nav).toEqual(MODULE_SCREENS.projects.nav);
   });
 
-  it('exports all 255 commands and 164 queries with consistent module prefix', () => {
+  it('exports all 264 commands and 170 queries with consistent module prefix', () => {
     expect(projectsCommands.map((c) => c.name).sort()).toEqual([
       'projects.attachment.set_portal_curated',
       'projects.automation.dispatch',
@@ -437,6 +455,15 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.cycle.update',
       'projects.dependency.add',
       'projects.dependency.remove',
+      'projects.equipment_asset.create',
+      'projects.equipment_asset.delete',
+      'projects.equipment_asset.update',
+      'projects.equipment_checkout.cancel',
+      'projects.equipment_checkout.create',
+      'projects.equipment_checkout.return',
+      'projects.equipment_checkout.update',
+      'projects.equipment_photo.attach',
+      'projects.equipment_photo.delete',
       'projects.expense.create',
       'projects.expense.create_passthrough_invoice_draft',
       'projects.expense.delete',
@@ -729,6 +756,12 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.cycle_summary_source',
       'projects.dependency.list',
       'projects.embeds.resolve',
+      'projects.equipment_asset.get',
+      'projects.equipment_asset.list',
+      'projects.equipment_checkout.get',
+      'projects.equipment_checkout.list',
+      'projects.equipment_checkout.summary',
+      'projects.equipment_photo.download_meta',
       'projects.esign_handoff.vy_draft_source',
       'projects.expense.cost_audit_source',
       'projects.expense.list',

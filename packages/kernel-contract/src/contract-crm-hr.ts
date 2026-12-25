@@ -1684,8 +1684,12 @@ import {
   zHrOffboardingSettlementHubResult,
 } from './hr-offboarding-hub.ts';
 import {
+  zHrAttendanceExceptionWorkbenchAiStatusInput,
+  zHrAttendanceExceptionWorkbenchAiStatusResult,
   zHrAttendanceExceptionWorkbenchBatchApproveCleanInput,
   zHrAttendanceExceptionWorkbenchBatchApproveCleanResult,
+  zHrAttendanceExceptionWorkbenchBriefInput,
+  zHrAttendanceExceptionWorkbenchBriefResult,
   zHrAttendanceExceptionWorkbenchReadInput,
   zHrAttendanceExceptionWorkbenchReadResult,
 } from './hr-stage45.ts';
@@ -2511,6 +2515,12 @@ export const hrContract = {
       batchApproveClean: oc
         .input(zHrAttendanceExceptionWorkbenchBatchApproveCleanInput)
         .output(zHrAttendanceExceptionWorkbenchBatchApproveCleanResult),
+      aiStatus: oc
+        .input(zHrAttendanceExceptionWorkbenchAiStatusInput)
+        .output(zHrAttendanceExceptionWorkbenchAiStatusResult),
+      brief: oc
+        .input(zHrAttendanceExceptionWorkbenchBriefInput)
+        .output(zHrAttendanceExceptionWorkbenchBriefResult),
     },
     corrections: {
       list: oc.input(zHrAttendanceCorrectionList).output(z.array(zHrAttendanceCorrectionView)),

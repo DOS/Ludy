@@ -233,6 +233,9 @@ describe('CRM and Marketing secondary sidebar collapsible trees', () => {
     expect(mktHtml).toContain('data-testid="sidebar-engage-social-calendar"');
     expect(mktHtml).toContain('href="/acme/social"');
     expect(mktHtml).toContain('>Lịch đăng</span>');
+    expect(mktHtml).toContain('data-testid="sidebar-engage-social-campaigns"');
+    expect(mktHtml).toContain('href="/acme/social/campaigns"');
+    expect(mktHtml).toContain('>Chiến dịch đa kênh</span>');
     expect(mktHtml).toContain('data-testid="sidebar-engage-social-notifications"');
     expect(mktHtml).toContain('href="/acme/social/notifications"');
     expect(mktHtml).toContain('>Thông báo bài đăng</span>');
@@ -306,6 +309,7 @@ describe('CRM and Marketing secondary sidebar collapsible trees', () => {
     expect(activeEngageContactsItem('/acme/deals')).toBeNull();
 
     expect(activeEngageSocialItem('/acme/social')).toBe('calendar');
+    expect(activeEngageSocialItem('/acme/social/campaigns')).toBe('campaigns');
     expect(activeEngageSocialItem('/acme/social/new')).toBe('calendar');
     expect(activeEngageSocialItem('/acme/social/11111111-1111-4111-8111-111111111111')).toBe('calendar');
     expect(activeEngageSocialItem('/acme/social/channels')).toBe('channels');

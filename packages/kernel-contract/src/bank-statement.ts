@@ -501,7 +501,7 @@ const BANK_FEED_PROVIDER_ID = /^bank_[a-z0-9_]{1,27}$/;
 // How many days back a provider's first pull reaches (the adapters' own windows: packages/bank-feed tingee.ts FIRST_PULL_DAYS, the
 // sandbox's SANDBOX_FIRST_DAYS). A cut-over day (#4218) earlier than that would skip file lines the feed never fetches, so the
 // earliest day an owner may name is today (Vietnam) minus these days.
-export const BANK_FEED_FIRST_PULL_DAYS: Readonly<Record<string, number>> = { bank_sandbox: 7, bank_tingee: 31, bank_sepay: 31 };
+export const BANK_FEED_FIRST_PULL_DAYS: Readonly<Record<string, number>> = { bank_sandbox: 7, bank_tingee: 31, bank_sepay: 31, bank_wise: 31, bank_stripe: 31, bank_plaid: 31, bank_gocardless: 31 };
 
 export const isBankFeedProviderId = (provider: string): boolean => BANK_FEED_PROVIDER_ID.test(provider);
 
@@ -537,6 +537,85 @@ export const zBankFeedTestSepay = z.strictObject({
   webhookSecret: z.string().trim().min(1).max(200).regex(/^[^\p{Cc}]+$/u).optional(),
 });
 export type BankFeedTestSepay = z.infer<typeof zBankFeedTestSepay>;
+
+const zAsciiSecret = z.string().trim().min(1).max(300).regex(/^[\x21-\x7e]+$/);
+
+// Connects a Wise Business read-only API token (Wave 26-2, #12947).
+export const zBankFeedConnectWise = z.strictObject({
+  apiToken: zAsciiSecret,
+  displayName: z.string().trim().min(1).max(200).optional(),
+});
+export type BankFeedConnectWise = z.infer<typeof zBankFeedConnectWise>;
+
+// Connects a Stripe restricted read-only key (rk_live_ or rk_test_; full sk_ keys are refused).
+export const zBankFeedConnectStripe = z.strictObject({
+  apiToken: z.string().trim().min(1).max(300).regex(/^rk_(live|test)_[A-Za-z0-9_]+$/),
+  displayName: z.string().trim().min(1).max(200).optional(),
+});
+export type BankFeedConnectStripe = z.infer<typeof zBankFeedConnectStripe>;
+
+// Starts a strictly read-only Plaid Link flow (`products: ['transactions']`) with CSRF state bound to org + user.
+export const zBankFeedPlaidLinkStart = z.strictObject({
+  countryCodes: z.array(z.string().trim().regex(/^[A-Za-z]{2}$/)).min(1).max(10).default(['US']),
+  clientId: zAsciiSecret.optional(),
+  secret: zAsciiSecret.optional(),
+});
+export type BankFeedPlaidLinkStart = z.infer<typeof zBankFeedPlaidLinkStart>;
+export const zBankFeedPlaidLinkStartResult = z.strictObject({
+  linkToken: z.string().min(1).max(500),
+  state: z.string().min(1).max(200),
+  expiresAt: z.string(),
+});
+export type BankFeedPlaidLinkStartResult = z.infer<typeof zBankFeedPlaidLinkStartResult>;
+
+// Completes a Plaid Link flow: consumes one-time CSRF state, exchanges public_token, and seals the read-only access_token.
+export const zBankFeedPlaidLinkComplete = z.strictObject({
+  state: z.string().trim().min(1).max(200),
+  publicToken: z.string().trim().min(1).max(500).regex(/^[\x21-\x7e]+$/),
+  clientId: zAsciiSecret.optional(),
+  secret: zAsciiSecret.optional(),
+  displayName: z.string().trim().min(1).max(200).optional(),
+});
+export type BankFeedPlaidLinkComplete = z.infer<typeof zBankFeedPlaidLinkComplete>;
+
+// Lists UK/EU Open Banking institutions available via GoCardless Bank Account Data for an ISO country code.
+export const zBankFeedGocardlessInstitutions = z.strictObject({
+  country: z.string().trim().regex(/^[A-Za-z]{2}$/),
+  secretId: zAsciiSecret.optional(),
+  secretKey: zAsciiSecret.optional(),
+});
+export type BankFeedGocardlessInstitutions = z.infer<typeof zBankFeedGocardlessInstitutions>;
+export const zBankFeedGocardlessInstitution = z.strictObject({
+  id: z.string().min(1).max(128),
+  name: z.string().min(1).max(200),
+  bic: z.string().max(32),
+});
+export type BankFeedGocardlessInstitution = z.infer<typeof zBankFeedGocardlessInstitution>;
+
+// Starts a GoCardless Bank Account Data read-only OAuth requisition bound to a one-time CSRF state nonce.
+export const zBankFeedGocardlessStart = z.strictObject({
+  institutionId: z.string().trim().min(1).max(128).regex(/^[A-Za-z0-9_-]+$/),
+  secretId: zAsciiSecret.optional(),
+  secretKey: zAsciiSecret.optional(),
+  displayName: z.string().trim().min(1).max(200).optional(),
+});
+export type BankFeedGocardlessStart = z.infer<typeof zBankFeedGocardlessStart>;
+export const zBankFeedGocardlessStartResult = z.strictObject({
+  authorizeUrl: z.string().url(),
+  state: z.string().min(1).max(200),
+  requisitionId: z.string().min(1).max(128),
+  expiresAt: z.string(),
+});
+export type BankFeedGocardlessStartResult = z.infer<typeof zBankFeedGocardlessStartResult>;
+
+// Completes a GoCardless Bank Account Data OAuth callback: consumes CSRF state, verifies linked status, and seals requisition.
+export const zBankFeedGocardlessComplete = z.strictObject({
+  state: z.string().trim().min(1).max(200),
+  secretId: zAsciiSecret.optional(),
+  secretKey: zAsciiSecret.optional(),
+  displayName: z.string().trim().min(1).max(200).optional(),
+});
+export type BankFeedGocardlessComplete = z.infer<typeof zBankFeedGocardlessComplete>;
 
 // The webhook hook key of a bank feed connection (#4203, Tingee S3, ADR-0039 as amended): a provider that signs its notices with each customer's own secret posts them to an address that carries a key of the connection's
 // own. `hookSet` makes the hook or replaces its key (the old address stops at once) and answers the key ONCE: 128 random bits, 22 characters, the path to paste is /api/bank-feed/<provider>/webhook/<key>. Only its SHA-256

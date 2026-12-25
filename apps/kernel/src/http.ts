@@ -252,6 +252,7 @@ import {
   PAYMENT_COLLECTION_HOOKS_PER_MINUTE,
   acceptPaymentCollectionWebhook,
 } from './payment-collection-hook.ts';
+import { acceptPaymentCollectionHook } from './payment-collection-webhook.ts';
 import {
   SANDBOX_COLLECTION_SECRET,
   sandboxPaymentCollection,
@@ -699,6 +700,7 @@ import {
   landingPagePromoPreview,
   landingPageSubmit,
   landingPageView,
+  landingValuesForView,
   normalizeLandingCatalogPayload,
   renderLandingPage,
   type LandingPageRenderValues,
@@ -844,6 +846,8 @@ import {
   handleProjectCommsAttachmentUpload,
   handleProjectProofRevisionDownload,
   handleProjectProofRevisionUpload,
+  handleProjectEquipmentPhotoDownload,
+  handleProjectEquipmentPhotoUpload,
   handleProjectPunchItemPhotoDownload,
   handleProjectPunchItemPhotoUpload,
   handleProjectSiteLogPhotoDownload,
@@ -928,7 +932,12 @@ export interface HttpDeps {
   // Requests per minute per client address, checked before the body is read, and notices per minute per hook, checked once the hook is found.
   bankFeedHookLimit?: RateLimiter;
   bankFeedHookBudget?: RateLimiter;
-  // Payment collection webhook handlers (Tingee and offline sandbox; Issue #9532):
+  // Live payment collection webhooks (Tingee, ADR-0025; Issue #12908):
+  // POST /api/payment-collection/:provider/webhook/:hookKey parks raw notices via API-only definer (zero broker.open).
+  paymentCollectionLiveHooks?: Readonly<Record<string, PaymentCollectionProvider>>;
+  paymentCollectionLiveHookLimit?: RateLimiter;
+  paymentCollectionLiveHookBudget?: RateLimiter;
+  // Offline sandbox payment collection webhook handlers (dev/tests only; Issue #9532):
   // POST /api/payment-collection/:provider/webhook/:orgId validates raw-body HMAC-SHA512 + +/-5 min replay window.
   paymentCollectionHooks?: Readonly<
     Record<
@@ -2215,11 +2224,15 @@ export function createHttpApp(deps: HttpDeps) {
       signupPolicy: config.AUTH_SIGNUP_POLICY,
       // Channels the app may offer to connect without a platform account (ADR-0025).
       // OAuth providers only with a credential key: their tokens could not be sealed otherwise.
-      // Bank feeds (ADR-0039): which providers this deployment offers; none hides the feature.
+      // Bank feeds (ADR-0039, Wave 26-2 #12947): which providers this deployment offers; none hides the feature.
       bankFeeds: {
         sandbox: Boolean(deps.channels?.bankFeedSandbox),
         tingee: Boolean(deps.channels?.bankFeedHosted && Object.hasOwn(deps.channels.bankFeedHosted, 'bank_tingee')),
         sepay: Boolean(deps.channels?.bankFeedHosted && Object.hasOwn(deps.channels.bankFeedHosted, 'bank_sepay')),
+        wise: Boolean(deps.channels?.bankFeedHosted && Object.hasOwn(deps.channels.bankFeedHosted, 'bank_wise')),
+        stripe: Boolean(deps.channels?.bankFeedHosted && Object.hasOwn(deps.channels.bankFeedHosted, 'bank_stripe')),
+        plaid: Boolean(deps.channels?.bankFeedHosted && Object.hasOwn(deps.channels.bankFeedHosted, 'bank_plaid')),
+        gocardless: Boolean(deps.channels?.bankFeedHosted && Object.hasOwn(deps.channels.bankFeedHosted, 'bank_gocardless')),
       },
       // Ad platforms (ADR-0040): which this deployment offers; none leaves the Ads screen with nothing to connect.
       ads: { sandbox: Object.hasOwn(deps.channels?.adsPlatforms ?? {}, 'sandbox_ads') },
@@ -2646,9 +2659,12 @@ export function createHttpApp(deps: HttpDeps) {
     );
   }
 
-  // Inbound payment collection webhooks (Tingee and explicit opt-in offline sandbox; Issue #9532).
-  // Never mount the sandbox provider by default in production: only mount when deps.paymentCollectionHooks
-  // is explicitly supplied or LUDY_PAYMENT_COLLECTION_SANDBOX=1 is enabled for local docker compose / tests.
+  // Inbound payment collection webhooks:
+  //   1. Live ADR-0025 path: POST /api/payment-collection/:provider/webhook/:hookKey (Issue #12908)
+  //      Per-IP rate limit -> 16 KB body cap -> SHA-256 hookKey lookup -> per-hook budget -> park raw notice
+  //      via API-only definer (zero broker.open in API edge); worker verifies HMAC-SHA512 + +/-5 min window.
+  //   2. Offline sandbox path (dev/tests only): POST /api/payment-collection/:provider/webhook/:orgId (Issue #9532).
+  const collectionLiveHooks = deps.paymentCollectionLiveHooks;
   const collectionHooks:
     | Readonly<
         Record<
@@ -2669,12 +2685,111 @@ export function createHttpApp(deps: HttpDeps) {
           },
         }
       : undefined);
-  if (collectionHooks && Object.keys(collectionHooks).length > 0 && runtime.installed('finance')) {
-    const collectionHookLimit = deps.paymentCollectionHookLimit ?? new RateLimiter({ perMinute: PAYMENT_COLLECTION_HOOKS_PER_MINUTE });
+
+  const hasLiveCollectionHooks = Boolean(collectionLiveHooks && Object.keys(collectionLiveHooks).length > 0);
+  const hasSandboxCollectionHooks = Boolean(collectionHooks && Object.keys(collectionHooks).length > 0);
+  const collectionHookLimit = deps.paymentCollectionHookLimit ?? new RateLimiter({ perMinute: PAYMENT_COLLECTION_HOOKS_PER_MINUTE });
+  const collectionLiveHookLimit = deps.paymentCollectionLiveHookLimit ?? new RateLimiter({ perMinute: BANK_FEED_WEBHOOKS_PER_MINUTE });
+  const collectionLiveHookBudget = deps.paymentCollectionLiveHookBudget ?? new RateLimiter({ perMinute: PAYMENT_COLLECTION_HOOKS_PER_MINUTE });
+
+  const handleSandboxCollectionWebhook = async (c: Context, providerName: string, orgId: string) => {
+    try {
+      const entry = collectionHooks?.[providerName];
+      if (!entry) return c.json({ code: 'NOT_FOUND' }, 404);
+      const secret = await entry.resolveSecret(orgId);
+      if (!secret) return c.json({ code: 'NOT_FOUND' }, 404);
+      const headers: Record<string, string | undefined> = {};
+      c.req.raw.headers.forEach((value, header) => {
+        headers[header.toLowerCase()] = value;
+      });
+      const outcome = await acceptPaymentCollectionWebhook(runtime, entry.provider, secret, {
+        orgId,
+        headers,
+        body: new Uint8Array(await c.req.arrayBuffer()),
+      });
+      if (outcome.status === 200) {
+        return c.json(
+          {
+            code: '00',
+            message: 'Success',
+            duplicate: outcome.result.duplicate,
+            matched: outcome.result.matched,
+            proposalId: outcome.result.proposalId,
+          },
+          200,
+        );
+      }
+      return c.json({ code: outcome.code }, outcome.status);
+    } catch (error) {
+      if (error instanceof DomainError && (error.status === 404 || error.code === 'ORG_NOT_FOUND' || error.code === 'MODULE_NOT_INSTALLED')) {
+        return c.json({ code: 'NOT_FOUND' }, 404);
+      }
+      console.error('[payment-collection-hook] request failed:', error instanceof Error ? error.name : 'error');
+      return c.json({ code: 'INTERNAL', message: 'Lỗi hệ thống' }, 500);
+    }
+  };
+
+  if (hasLiveCollectionHooks && runtime.installed('finance')) {
+    app.post(
+      '/api/payment-collection/:provider/webhook/:hookKey',
+      async (c, next) => {
+        const providerName = c.req.param('provider');
+        const isLive = Boolean(collectionLiveHooks && Object.hasOwn(collectionLiveHooks, providerName));
+        const isSandbox = Boolean(collectionHooks && Object.hasOwn(collectionHooks, providerName));
+        if (!isLive && !isSandbox) {
+          c.header('connection', 'close');
+          return c.json({ code: 'NOT_FOUND' }, 404);
+        }
+        const limiter = isLive ? collectionLiveHookLimit : collectionHookLimit;
+        const decision = limiter.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+        if (!decision.allowed) {
+          warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+          c.header('retry-after', String(decision.retryAfterSeconds));
+          c.header('connection', 'close');
+          return c.json({ code: 'RATE_LIMITED', retryAfterSeconds: decision.retryAfterSeconds }, 429);
+        }
+        await next();
+      },
+      bodyLimit({ maxSize: MAX_PAYMENT_COLLECTION_HOOK_BYTES }),
+      async (c) => {
+        const providerName = c.req.param('provider');
+        if (!collectionLiveHooks || !Object.hasOwn(collectionLiveHooks, providerName)) {
+          return handleSandboxCollectionWebhook(c, providerName, c.req.param('hookKey'));
+        }
+        try {
+          const headers: Record<string, string | undefined> = {};
+          c.req.raw.headers.forEach((value, header) => {
+            headers[header.toLowerCase()] = value;
+          });
+          const hookProvider = collectionLiveHooks[providerName] as PaymentCollectionProvider;
+          const outcome = await acceptPaymentCollectionHook(
+            runtime,
+            hookProvider,
+            { key: c.req.param('hookKey'), headers, body: new Uint8Array(await c.req.arrayBuffer()) },
+            collectionLiveHookBudget,
+          );
+          if (outcome.status === 200) {
+            return c.json({ code: '00', message: 'Success' }, 200);
+          }
+          if (outcome.status === 404) return c.json({ code: 'NOT_FOUND' }, 404);
+          if (outcome.status === 429) {
+            c.header('retry-after', String(outcome.retryAfterSeconds));
+            return c.json({ code: 'RATE_LIMITED', retryAfterSeconds: outcome.retryAfterSeconds }, 429);
+          }
+          return c.json({ code: outcome.code }, outcome.status);
+        } catch (error) {
+          console.error('[payment-collection-hook] request failed:', error instanceof Error ? error.name : 'error');
+          return c.json({ code: 'INTERNAL', message: 'Lỗi hệ thống' }, 500);
+        }
+      },
+    );
+  }
+
+  if (hasSandboxCollectionHooks && runtime.installed('finance')) {
     app.post(
       '/api/payment-collection/:provider/webhook/:orgId',
       async (c, next) => {
-        if (!Object.hasOwn(collectionHooks, c.req.param('provider'))) {
+        if (!collectionHooks || !Object.hasOwn(collectionHooks, c.req.param('provider'))) {
           c.header('connection', 'close');
           return c.json({ code: 'NOT_FOUND' }, 404);
         }
@@ -2688,43 +2803,7 @@ export function createHttpApp(deps: HttpDeps) {
         await next();
       },
       bodyLimit({ maxSize: MAX_PAYMENT_COLLECTION_HOOK_BYTES }),
-      async (c) => {
-        try {
-          const entry = collectionHooks[c.req.param('provider')];
-          if (!entry) return c.json({ code: 'NOT_FOUND' }, 404);
-          const orgId = c.req.param('orgId');
-          const secret = await entry.resolveSecret(orgId);
-          if (!secret) return c.json({ code: 'NOT_FOUND' }, 404);
-          const headers: Record<string, string | undefined> = {};
-          c.req.raw.headers.forEach((value, header) => {
-            headers[header.toLowerCase()] = value;
-          });
-          const outcome = await acceptPaymentCollectionWebhook(runtime, entry.provider, secret, {
-            orgId,
-            headers,
-            body: new Uint8Array(await c.req.arrayBuffer()),
-          });
-          if (outcome.status === 200) {
-            return c.json(
-              {
-                code: '00',
-                message: 'Success',
-                duplicate: outcome.result.duplicate,
-                matched: outcome.result.matched,
-                proposalId: outcome.result.proposalId,
-              },
-              200,
-            );
-          }
-          return c.json({ code: outcome.code }, outcome.status);
-        } catch (error) {
-          if (error instanceof DomainError && (error.status === 404 || error.code === 'ORG_NOT_FOUND' || error.code === 'MODULE_NOT_INSTALLED')) {
-            return c.json({ code: 'NOT_FOUND' }, 404);
-          }
-          console.error('[payment-collection-hook] request failed:', error instanceof Error ? error.name : 'error');
-          return c.json({ code: 'INTERNAL', message: 'Lỗi hệ thống' }, 500);
-        }
-      },
+      async (c) => handleSandboxCollectionWebhook(c, c.req.param('provider'), c.req.param('orgId')),
     );
   }
 
@@ -8875,12 +8954,14 @@ export function createHttpApp(deps: HttpDeps) {
     const renderLandingErrorPage = async (
       slug: string,
       state: Parameters<typeof renderLandingPage>[3],
+      submitted: Parameters<typeof landingValuesForView>[1] = {},
     ): Promise<string | null> => {
       if (!isValidLandingSlug(slug)) return null;
       const view = await landingPageView(runtime, slug).catch(() => null);
       if (!view) return null;
       return renderLandingPage(slug, { ...view, webChatWidgetKey: null }, config.BRAND_NAME, {
         ...state,
+        ...(state?.values ? { values: landingValuesForView(state.values, submitted, view) } : {}),
         turnstileSiteKey: landingTurnstileSiteKey,
       });
     };
@@ -9088,7 +9169,7 @@ export function createHttpApp(deps: HttpDeps) {
                       utms: safeUtms,
                       referrerHost: typeof payloadObj.referrerHost === 'string' ? payloadObj.referrerHost : undefined,
                       referralCode: typeof payloadObj.referralCode === 'string' ? payloadObj.referralCode : undefined,
-                    })
+                    }, payloadObj)
                 : null,
               message,
               {
@@ -9146,7 +9227,7 @@ export function createHttpApp(deps: HttpDeps) {
                     utms: safeUtms,
                     referrerHost: typeof payloadObj.referrerHost === 'string' ? payloadObj.referrerHost : undefined,
                     referralCode: typeof payloadObj.referralCode === 'string' ? payloadObj.referralCode : undefined,
-                  })
+                  }, payloadObj)
               : null,
             message,
             {
@@ -9312,7 +9393,7 @@ export function createHttpApp(deps: HttpDeps) {
                     referrerHost,
                     referralCode,
                     affiliateCode,
-                  })
+                  }, normalized)
               : null,
             message,
             {
@@ -9442,7 +9523,7 @@ export function createHttpApp(deps: HttpDeps) {
                       referrerHost: typeof payloadObj.referrerHost === 'string' ? payloadObj.referrerHost : undefined,
                       referralCode: checkoutReferralCode,
                       affiliateCode: checkoutAffiliateCode,
-                    })
+                    }, payloadObj)
                 : null,
               message,
               {
@@ -9526,7 +9607,7 @@ export function createHttpApp(deps: HttpDeps) {
                     referrerHost: typeof payloadObj.referrerHost === 'string' ? payloadObj.referrerHost : undefined,
                     referralCode: checkoutReferralCode,
                     affiliateCode: checkoutAffiliateCode,
-                  })
+                  }, payloadObj)
               : null,
             message,
             {
@@ -11620,6 +11701,64 @@ export function createHttpApp(deps: HttpDeps) {
         throw new DomainError('PROJECT_PUNCH_ITEM_PHOTO_NOT_FOUND', 404, 'Không tìm thấy ảnh nghiệm thu này');
       }
       return await handleProjectPunchItemPhotoDownload({
+        runtime,
+        store,
+        user,
+        orgId,
+        photoId: c.req.param('id'),
+      });
+    } catch (error) {
+      return problem(c, error);
+    }
+  });
+
+  // Project equipment checkout condition photo uploads & downloads (#12912, Wave 43B Slice 1):
+  // strictly enforces 3-MIME magic-byte allowlist (PNG/JPEG/WebP), <= 10 MiB cap, EXIF stripping,
+  // server-generated photoId/storageKey (no client-chosen keys), Origin check on POST, and attachment CSP on GET.
+  app.post('/api/projects/:projectId/equipment-checkouts/:checkoutId/photos', uploadSlot, async (c) => {
+    try {
+      const who = uploaders.get(c);
+      if (!who) throw new DomainError('INTERNAL', 500, 'Lỗi hệ thống');
+      const { user, orgId } = who;
+      if (user.extension) {
+        throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được dùng cho việc này', { rule: 'extension_scope' });
+      }
+      assertNoteUploadOrigin(c);
+      if (!runtime.installed('projects') || !(await requireAppOn(orgId, 'projects'))) {
+        throw new DomainError('NOT_FOUND', 404, 'Mô-đun Dự án chưa được bật');
+      }
+      const created = await handleProjectEquipmentPhotoUpload({
+        runtime,
+        store,
+        user,
+        orgId,
+        projectId: c.req.param('projectId'),
+        checkoutId: c.req.param('checkoutId'),
+        req: c.req.raw,
+      });
+      c.header('cache-control', 'private, no-store');
+      return c.json(created, 201);
+    } catch (error) {
+      return problem(c, error);
+    }
+  });
+
+  app.get('/api/projects/equipment-checkouts/photos/:id', async (c) => {
+    c.header('cache-control', 'private, no-store');
+    try {
+      const user = c.get('user');
+      if (user.extension) {
+        throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được dùng cho việc này', { rule: 'extension_scope' });
+      }
+      const orgId = await resolveOrg(runtime, user, readOrgHeader(c));
+      if (!runtime.installed('projects') || !(await requireAppOn(orgId, 'projects'))) {
+        throw new DomainError(
+          'PROJECT_EQUIPMENT_PHOTO_NOT_FOUND',
+          404,
+          'Không tìm thấy ảnh tình trạng thiết bị này',
+        );
+      }
+      return await handleProjectEquipmentPhotoDownload({
         runtime,
         store,
         user,

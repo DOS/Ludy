@@ -230,6 +230,8 @@ export const EXPORT_TABLES = {
   'finance.tax_risk_explanation': { from: 'ludy_finance.tax_risk_explanation', omit: [] },
   'finance.owner_tax_confirmation': { from: 'ludy_finance.owner_tax_confirmation', omit: [] },
   'finance.period_carry_forward': { from: 'ludy_finance.period_carry_forward', omit: [] },
+  'finance.period_review_query': { from: 'ludy_finance.period_review_query', omit: [] },
+  'finance.period_review_signoff': { from: 'ludy_finance.period_review_signoff', omit: [] },
   'finance.vat_return_filed': { from: 'ludy_finance.vat_return_filed', omit: [] },
   'finance.purchase_document_void': { from: 'ludy_finance.purchase_document_void', omit: [] },
   'finance.period_lock': { from: 'ludy_finance.period_lock', omit: [] },
@@ -244,6 +246,9 @@ export const EXPORT_TABLES = {
   'finance.expense_budget': { from: 'ludy_finance.expense_budget', omit: [] },
   'finance.recurring_expense_template': { from: 'ludy_finance.recurring_expense_template', omit: [] },
   'finance.recurring_expense_generation': { from: 'ludy_finance.recurring_expense_generation', omit: [] },
+  // Recurring customer invoice templates and append-only period generation log (#12904, Wave 25-5).
+  'finance.recurring_invoice_template': { from: 'ludy_finance.recurring_invoice_template', omit: [] },
+  'finance.recurring_invoice_generation': { from: 'ludy_finance.recurring_invoice_generation', omit: [] },
   // What a person told Ludy about an entity and tax year for the CIT estimate (#6774): the founding date, the revenue of a filed return, an expected revenue and a related-company flag. Planning input, no names.
   'finance.cit_year_input': { from: 'ludy_finance.cit_year_input', omit: [] },
   // Per-line human confirm/override decisions on flagged non-deductible expenses in 02/CNKD-TNCN-QTT (#6782).
@@ -436,6 +441,8 @@ export const EXPORT_TABLES = {
   'social.landing_page': { from: 'ludy_social.landing_page', omit: [] },
   'social.landing_page_catalog_item': { from: 'ludy_social.landing_page_catalog_item', omit: [] },
   'social.landing_page_submission': { from: 'ludy_social.landing_page_submission', omit: [] },
+  'social.marketing_campaign': { from: 'ludy_social.marketing_campaign', omit: [] },
+  'social.marketing_campaign_item': { from: 'ludy_social.marketing_campaign_item', omit: [] },
   'social.brand_voice': { from: 'ludy_social.brand_voice', omit: [] },
   'social.calendar_note': { from: 'ludy_social.calendar_note', omit: [] },
   'social.channel_option': { from: 'ludy_social.channel_option', omit: [] },
@@ -534,6 +541,9 @@ export const EXPORT_TABLES = {
   'projects.project_deliverable_proof': { from: 'ludy_projects.project_deliverable_proof', omit: ['decided_by_email_hash'] },
   'projects.project_deliverable_proof_pin': { from: 'ludy_projects.project_deliverable_proof_pin', omit: ['author_email_hash'] },
   'projects.project_deliverable_proof_revision': { from: 'ludy_projects.project_deliverable_proof_revision', omit: [] },
+  'projects.project_equipment_assets': { from: 'ludy_projects.project_equipment_assets', omit: [] },
+  'projects.project_equipment_checkouts': { from: 'ludy_projects.project_equipment_checkouts', omit: [] },
+  'projects.project_equipment_photos': { from: 'ludy_projects.project_equipment_photos', omit: [] },
   'projects.project_goal_link': { from: 'ludy_projects.project_goal_link', omit: [] },
   'projects.project_handover_pack': { from: 'ludy_projects.project_handover_pack', omit: [] },
   'projects.project_handovers': { from: 'ludy_projects.project_handovers', omit: [] },

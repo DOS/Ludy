@@ -46,6 +46,10 @@ export const AI_FEATURES = {
   'social.landing_testimonials': 'social',
   // Uy operational coworker placement-matched print-card headline and CTA copy draft for Offline-to-Online Campaign QR Studio (#12630, Wave H4): zero DB writes, always tainted=true, deterministic AI-off fallback.
   'social.campaign_qr_copy_draft': 'social',
+  // Uy operational coworker starter multi-channel campaign kit draft (#12848, Wave I4): landing page + 3 social posts + email + promo suggestion strictly as tainted drafts for human review, zero auto-publish/send/spend, 100% AI-off fallback.
+  'social.marketing_campaign_kit_draft': 'social',
+  // Uy operational coworker post-campaign combined ROI brief (#12848, Wave I4): strictly zero-PII aggregates grouped by currency, grounded figures only, 100% deterministic AI-off fallback.
+  'social.marketing_campaign_roi_brief': 'social',
   'crm.booking_schedule': 'crm',
   // The reply drafts of the conversation core (CV8, #2310).
   'conversation.draft': 'conversation',
@@ -547,6 +551,8 @@ export const AI_FEATURES = {
   'hr.job_pay_change_brief': 'hr',
   // Ly's pseudonymized Stage 44 leave calendar coverage and risk brief (#12704 Stage 44 S44-2): reads E1..En / D1..Dn aliases, localization pack, ISO dates/months, decimal days, and integer counts/percentages only (0 names, 0 reasons, 0 medical/BHXH details, 0 salaries, 0 IDs); tainted output, human approval required, deterministic VI/EN AI-off fallback.
   'hr.leave_calendar_brief': 'hr',
+  // Ly's pseudonymized Stage 45 attendance exception, overtime, and pre-payroll freeze brief (#12890 Stage 45 S45-2): reads E1..En / D1..Dn aliases, localization pack, ISO dates/months, decimal hours, closed statuses, and integer counts only (0 names, 0 reasons, 0 GPS, 0 salaries, 0 IDs); tainted output, human approval required, deterministic VI/EN AI-off fallback.
+  'hr.attendance_workbench_brief': 'hr',
   // Vy (the general manager) proposing signing field placements on a draft eSign PDF (#3351): one call over page sizes, declared signer role keys and bounded page text per ask, the member waiting for it. A key of its own, so field proposals never cut off risky clause summaries or other AI features.
   'sign.field_propose': 'sign',
   // Vy (the general manager) summarizing risky clauses with exact verbatim quotes from a draft eSign PDF (#3351): one call over bounded page text per ask, the member waiting for it.

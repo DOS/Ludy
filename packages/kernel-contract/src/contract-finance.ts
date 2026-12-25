@@ -14,6 +14,16 @@ import {
 import { zBooksConfigureGlobalInput, zBooksConfigureGlobalResult, zBooksEffective, zBooksEffectiveInput } from './finance-books.ts';
 import { zFinanceBooksHealthInput, zFinanceBooksHealthResult } from './finance-books-health.ts';
 import {
+  zPeriodReviewQueryCreateInput,
+  zPeriodReviewQueryReplyInput,
+  zPeriodReviewQueryResolveInput,
+  zPeriodReviewQueryRow,
+  zPeriodReviewSignoffSetInput,
+  zPeriodReviewSignoffView,
+  zPeriodReviewSummaryInput,
+  zPeriodReviewSummaryOut,
+} from './period-review.ts';
+import {
   zAdvanceRequestCancelInput,
   zAdvanceRequestCreateInput,
   zAdvanceRequestGetInput,
@@ -36,7 +46,12 @@ import {
   zCreatePaymentCollectionIntentInput,
   zListPaymentCollectionIntentsInput,
   zListVirtualAccountsInput,
+  zPaymentCollectionHookCreated,
+  zPaymentCollectionHookInput,
+  zPaymentCollectionHookStatus,
   zPaymentCollectionIntentView,
+  zRequestLivePaymentLinkInput,
+  zRequestLiveVirtualAccountInput,
   zVirtualAccountAssignmentView,
 } from './payment-collection.ts';
 import {
@@ -434,6 +449,8 @@ import {
 } from './finance-cash-forecast.ts';
 import { zAskBooksAnswer, zFinanceAskBooksInput } from './finance-ask-books.ts';
 import {
+  zCashBasisPnl,
+  zCashBasisPnlInput,
   zFinanceOverview,
   zFinanceOverviewExplainAsk,
   zFinanceOverviewInput,
@@ -543,6 +560,16 @@ import {
   zFinanceRecurringExpenseTemplatesList,
   zFinanceRecurringExpenseTemplatesListInput,
 } from './finance-expense-budgets.ts';
+import {
+  zFinanceRecurringInvoiceGenerateDraftsInput,
+  zFinanceRecurringInvoiceGenerateDraftsResult,
+  zFinanceRecurringInvoiceTemplateRemoveInput,
+  zFinanceRecurringInvoiceTemplateRemoved,
+  zFinanceRecurringInvoiceTemplateSaved,
+  zFinanceRecurringInvoiceTemplateSetInput,
+  zFinanceRecurringInvoiceTemplatesList,
+  zFinanceRecurringInvoiceTemplatesListInput,
+} from './recurring-invoices.ts';
 import {
   zFinanceUnusualEntries,
   zFinanceUnusualEntriesExplainAsk,
@@ -671,6 +698,16 @@ import {
   zBankFeedAccountView,
   zBankFeedConnectTingee,
   zBankFeedConnectSepay,
+  zBankFeedConnectWise,
+  zBankFeedConnectStripe,
+  zBankFeedPlaidLinkStart,
+  zBankFeedPlaidLinkStartResult,
+  zBankFeedPlaidLinkComplete,
+  zBankFeedGocardlessInstitutions,
+  zBankFeedGocardlessInstitution,
+  zBankFeedGocardlessStart,
+  zBankFeedGocardlessStartResult,
+  zBankFeedGocardlessComplete,
   zBankFeedTestTingee,
   zBankFeedTestSepay,
   zBankFeedConnectionView,
@@ -747,6 +784,13 @@ import {
 } from './finance-balance-confirmation.ts';
 
 export const financeContractParts = {
+  periodReview: {
+    summary: oc.input(zPeriodReviewSummaryInput).output(zPeriodReviewSummaryOut),
+    queryCreate: oc.input(zPeriodReviewQueryCreateInput).output(zPeriodReviewQueryRow),
+    queryReply: oc.input(zPeriodReviewQueryReplyInput).output(zPeriodReviewQueryRow),
+    queryResolve: oc.input(zPeriodReviewQueryResolveInput).output(zPeriodReviewQueryRow),
+    signoffSet: oc.input(zPeriodReviewSignoffSetInput).output(zPeriodReviewSignoffView),
+  },
   documentRequests: {
     create: oc.input(zDocumentRequestCreateInput).output(zDocumentRequestCreateResult),
     cancel: oc.input(zDocumentRequestCancelInput).output(z.object({ success: z.boolean() })),
@@ -942,11 +986,15 @@ export const financeContractParts = {
   },
   paymentCollection: {
     createIntent: oc.input(zCreatePaymentCollectionIntentInput).output(zPaymentCollectionIntentView),
+    requestLiveLink: oc.input(zRequestLivePaymentLinkInput).output(zPaymentCollectionIntentView),
     cancelIntent: oc.input(zCancelPaymentCollectionIntentInput).output(zPaymentCollectionIntentView),
     listIntents: oc.input(zListPaymentCollectionIntentsInput.optional()).output(z.array(zPaymentCollectionIntentView)),
     assignVa: oc.input(zAssignVirtualAccountInput).output(zVirtualAccountAssignmentView),
+    requestLiveVa: oc.input(zRequestLiveVirtualAccountInput).output(zVirtualAccountAssignmentView),
     closeVa: oc.input(zCloseVirtualAccountInput).output(zVirtualAccountAssignmentView),
     listVas: oc.input(zListVirtualAccountsInput.optional()).output(z.array(zVirtualAccountAssignmentView)),
+    hookStatus: oc.input(zPaymentCollectionHookInput).output(zPaymentCollectionHookStatus),
+    rotateHook: oc.input(zPaymentCollectionHookInput).output(zPaymentCollectionHookCreated),
   },
   paymentReminders: {
     list: oc.input(z.object({ legalEntityId: zId.optional(), stage: zReminderStage.optional() }).optional()).output(zPaymentReminderList),
@@ -1590,6 +1638,16 @@ export const financeContractParts = {
     templateRemove: oc.input(zFinanceRecurringExpenseTemplateRemoveInput).output(zFinanceRecurringExpenseTemplateRemoved),
     generateDrafts: oc.input(zFinanceRecurringExpenseGenerateDraftsInput).output(zFinanceRecurringExpenseGenerateDraftsResult),
   },
+  // Recurring customer invoice templates and idempotent draft generator (Wave 25-5; Refs #12904):
+  // templatesList is read-only for all roles; templateSet/templateRemove are R1 user-only writes for owners/admins;
+  // generateDrafts creates unissued sales invoice drafts and optional pending payment-collection intent drafts idempotently
+  // per (template_id, period_ym) and NEVER auto-issues e-invoices or auto-posts journal entries.
+  financeRecurringInvoices: {
+    templatesList: oc.input(zFinanceRecurringInvoiceTemplatesListInput).output(zFinanceRecurringInvoiceTemplatesList),
+    templateSet: oc.input(zFinanceRecurringInvoiceTemplateSetInput).output(zFinanceRecurringInvoiceTemplateSaved),
+    templateRemove: oc.input(zFinanceRecurringInvoiceTemplateRemoveInput).output(zFinanceRecurringInvoiceTemplateRemoved),
+    generateDrafts: oc.input(zFinanceRecurringInvoiceGenerateDraftsInput).output(zFinanceRecurringInvoiceGenerateDraftsResult),
+  },
   // The monthly review of posted entries that look unusual (#5182) on the Tổng quan: get answers the entries of one ended month that five rules flag (a second copy of an invoice, a manual voucher on a control
   // account, an amount far outside the usual range, an account never used with this party or kind of voucher, an entry typed on a day off), ranked and capped in SQL, every role, read only; explain is the finance
   // coworker's one possible thing to look at per hit, asked of the model outside any transaction, and a note that states a number, a date, a name or says the entry is wrong is dropped; review is a person's
@@ -1680,6 +1738,8 @@ export const financeContractParts = {
     // Wave 7C-1A (#10958): line-item GL drilldown for B01/B02/B03 and metered PII-free Ly variance commentary.
     statementLineDrilldown: oc.input(zStatementLineDrilldownInput).output(zStatementLineDrilldown),
     statementVarianceCommentary: oc.input(zStatementVarianceCommentaryInput).output(zStatementVarianceCommentaryOut),
+    // Wave 25-4 (#12903): deterministic Cash Basis P&L and Accrual-to-Cash Bridge.
+    cashBasisPnl: oc.input(zCashBasisPnlInput).output(zCashBasisPnl),
   },
   // Period lock (#329): every member reads it; owners and admins lock the next month once it has ended; only owners
   // unlock the last locked month (R3: fresh MFA), with a reason. A retry with the same idempotencyKey returns the first
@@ -1847,6 +1907,20 @@ export const financeContractParts = {
     connectSepay: oc.input(zBankFeedConnectSepay).output(z.object({ connectionId: zId })),
     // Stateless pre-save probe for an unsaved SePay draft (#8835): owner/admin only, fixed origin via guardedRequest, rate-limited, zero DB writes, never echoes secrets.
     testSepay: oc.input(zBankFeedTestSepay).output(zConnectorProbeResult),
+    // Connects a Wise Business read-only API token (Wave 26-2, #12947).
+    connectWise: oc.input(zBankFeedConnectWise).output(z.object({ connectionId: zId })),
+    // Connects a Stripe restricted read-only key (rk_live_ or rk_test_; Wave 26-2, #12947).
+    connectStripe: oc.input(zBankFeedConnectStripe).output(z.object({ connectionId: zId })),
+    // Starts a read-only Plaid Link session with one-time CSRF state bound to org + user (Wave 26-2, #12947).
+    plaidLinkStart: oc.input(zBankFeedPlaidLinkStart).output(zBankFeedPlaidLinkStartResult),
+    // Completes a read-only Plaid Link session: consumes CSRF state, exchanges public_token, and seals access_token.
+    plaidLinkComplete: oc.input(zBankFeedPlaidLinkComplete).output(z.object({ connectionId: zId })),
+    // Lists UK/EU Open Banking institutions available through GoCardless Bank Account Data for a country.
+    gocardlessInstitutions: oc.input(zBankFeedGocardlessInstitutions).output(z.array(zBankFeedGocardlessInstitution)),
+    // Starts a read-only GoCardless Bank Account Data OAuth requisition bound to a one-time CSRF state nonce.
+    gocardlessStart: oc.input(zBankFeedGocardlessStart).output(zBankFeedGocardlessStartResult),
+    // Completes a GoCardless Bank Account Data OAuth callback: consumes CSRF state, verifies linked status, and seals requisition.
+    gocardlessComplete: oc.input(zBankFeedGocardlessComplete).output(z.object({ connectionId: zId })),
     // The accounts a connection reaches, as the worker last listed them.
     listed: oc
       .input(z.object({ connectionId: zId }))

@@ -4823,12 +4823,37 @@ export const zSignRenewalBriefResult: z.ZodType<SignRenewalBriefResult, SignRene
     language: z.enum(['vi', 'en']),
   });
 
+export const SIGN_OBLIGATION_VISION_MAX_PAGES = 3;
+export const SIGN_OBLIGATION_VISION_MAX_DIM_PX = 1280;
+export const SIGN_OBLIGATION_VISION_MAX_IMAGE_BYTES = 350 * 1024;
+export const SIGN_OBLIGATION_VISION_MAX_BASE64_CHARS = 480_000;
+
+export interface SignObligationVisionPageInput {
+  page: number;
+  mediaType: 'image/png' | 'image/jpeg';
+  dataBase64: string;
+  widthPx: number;
+  heightPx: number;
+}
+
+export const zSignObligationVisionPage: z.ZodType<
+  SignObligationVisionPageInput,
+  SignObligationVisionPageInput
+> = z.strictObject({
+  page: z.number().int().min(1).max(SIGN_MAX_PAGES),
+  mediaType: z.enum(['image/png', 'image/jpeg']),
+  dataBase64: z.string().min(16).max(SIGN_OBLIGATION_VISION_MAX_BASE64_CHARS),
+  widthPx: z.number().int().min(1).max(SIGN_OBLIGATION_VISION_MAX_DIM_PX),
+  heightPx: z.number().int().min(1).max(SIGN_OBLIGATION_VISION_MAX_DIM_PX),
+});
+
 export const zSignObligationExtractInput = z.strictObject({
   envelopeId: zId,
   pages: z
     .array(z.strictObject({ page: z.number().int().min(1).max(SIGN_MAX_PAGES), text: z.string().max(250_000) }))
     .max(SIGN_MAX_PAGES)
     .optional(),
+  visionPages: z.array(zSignObligationVisionPage).max(SIGN_OBLIGATION_VISION_MAX_PAGES).optional(),
 });
 
 export type ZSignObligationExtractResultShape = {
@@ -8599,6 +8624,8 @@ export type SignCounterpartyLineageNode = {
   currency: string | null;
   obligationStatus: string | null;
   sourceFileId: string | null;
+  signerEmails?: string[] | undefined;
+  signerRoleLabels?: string[] | undefined;
 };
 export const zSignCounterpartyLineageNode: z.ZodType<
   SignCounterpartyLineageNode,
@@ -8619,6 +8646,8 @@ export const zSignCounterpartyLineageNode: z.ZodType<
   currency: z.string().nullable(),
   obligationStatus: z.string().nullable(),
   sourceFileId: zId.nullable(),
+  signerEmails: z.array(z.string()).optional(),
+  signerRoleLabels: z.array(z.string()).optional(),
 });
 
 export type SignCounterpartyLatestTerms = {
