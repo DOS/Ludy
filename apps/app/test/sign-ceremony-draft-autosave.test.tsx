@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CeremonyDraftResumeBanner } from '../src/components/sign/ceremony-draft-resume-banner.tsx';
 import {
   CEREMONY_SESSION_DRAFT_MAX_BYTES,
+  CEREMONY_SESSION_DRAFT_MAX_TEXT_LENGTH,
   CEREMONY_SESSION_DRAFT_SCHEMA_VERSION,
   CEREMONY_SESSION_DRAFT_STORAGE_PREFIX,
   CEREMONY_SESSION_DRAFT_TTL_MS,
@@ -17,10 +18,12 @@ import {
   isCeremonyFieldAutosavable,
   isCeremonySessionDraftAllowed,
   loadCeremonySessionDraft,
+  resolveCeremonyDraftResumePlan,
   sanitizeCeremonySessionDraftAnswers,
   saveCeremonySessionDraft,
   type CeremonySessionDraftStorage,
 } from '../src/features/sign/ceremony-draft-autosave.ts';
+import { SIGN_CEREMONY_DRAFT_SCHEMA_VERSION, type CeremonyDraftRecord } from '../src/lib/sign-ceremony-draft.ts';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viCatalog } from '../src/i18n/messages/vi.ts';
 import { catalog } from '../src/i18n/runtime.ts';
@@ -273,8 +276,20 @@ describe('eSign Wave 51B Slice 175: session-safe draft autosave helper (#12915)'
     expect(() => clearCeremonySessionDraft(TOKEN_A, { storage: throwingStorage })).not.toThrow();
   });
 
-  it('skips oversized payloads beyond the 64 KiB cap and disables in-person / approver modes', () => {
+  it('skips oversized payloads beyond the 64 KiB cap (clearing stale entries), skips >4000-char text, preserves unchecked checkboxes, and disables in-person / approver modes', () => {
     const storage = createMemorySessionStorage();
+    const now = 1_760_000_000_000;
+
+    // Seed an earlier valid draft, then exceed 64 KiB -> stale entry must be purged rather than left behind.
+    expect(
+      saveCeremonySessionDraft(
+        TOKEN_A,
+        { 'f-text': { valueText: 'Initial value' } },
+        { fields: CEREMONY_FIELDS, storage, now, inPersonIsolated: false },
+      ),
+    ).toBe(true);
+    expect(storage.data.size).toBe(1);
+
     const hugeAnswers: Record<string, CeremonyFieldAnswer> = {};
     const hugeFields: PublicSignField[] = [];
     for (let i = 0; i < 25; i += 1) {
@@ -287,10 +302,22 @@ describe('eSign Wave 51B Slice 175: session-safe draft autosave helper (#12915)'
       saveCeremonySessionDraft(TOKEN_A, hugeAnswers, {
         fields: hugeFields,
         storage,
+        now,
         inPersonIsolated: false,
       }),
     ).toBe(false);
     expect(storage.data.size).toBe(0);
+
+    // Over-limit text (> 4,000 chars) is skipped rather than silently truncated; explicit false checkbox is preserved.
+    const sanitized = sanitizeCeremonySessionDraftAnswers(
+      {
+        'f-text': { valueText: 'A'.repeat(CEREMONY_SESSION_DRAFT_MAX_TEXT_LENGTH + 1) },
+        'f-check': { valueChecked: false },
+      },
+      CEREMONY_FIELDS,
+    );
+    expect(sanitized['f-text']).toBeUndefined();
+    expect(sanitized['f-check']).toEqual({ valueChecked: false });
 
     expect(isCeremonySessionDraftAllowed({ isInPerson: true, inPersonIsolated: false })).toBe(false);
     expect(isCeremonySessionDraftAllowed({ inPersonMode: true, inPersonIsolated: false })).toBe(false);
@@ -299,6 +326,56 @@ describe('eSign Wave 51B Slice 175: session-safe draft autosave helper (#12915)'
     expect(isCeremonySessionDraftAllowed({ inPersonIsolated: false })).toBe(true);
     expect(isCeremonyFieldAutosavable(makeField({ id: 'x', fieldType: 'signature' }))).toBe(false);
     expect(isCeremonyFieldAutosavable(makeField({ id: 'y', fieldType: 'text' }))).toBe(true);
+  });
+
+  it('preserves device-draft signatures and pricing tables when both device and session drafts exist, while layering newer session text entries', () => {
+    const pricingField = makeField({ id: 'f-pricing', fieldType: 'pricing_table', label: 'Bảng giá' });
+    const fieldsWithPricing = [...CEREMONY_FIELDS, pricingField];
+
+    const deviceDraft: CeremonyDraftRecord = {
+      version: SIGN_CEREMONY_DRAFT_SCHEMA_VERSION,
+      savedAt: 1_760_000_000_000,
+      answers: {
+        'f-text': { valueText: 'Older Name' },
+        'f-sig': { signaturePngDataUrl: SAMPLE_PNG_DATA_URL, signatureKind: 'drawn' },
+        'f-pricing': { valueText: '{"rows":[{"qty":2}]}' },
+      },
+    };
+    const newerSessionDraft = {
+      version: CEREMONY_SESSION_DRAFT_SCHEMA_VERSION,
+      savedAt: 1_760_000_010_000,
+      answers: {
+        'f-text': { valueText: 'Updated Name' },
+        'f-check': { valueChecked: true },
+      },
+    };
+
+    const planBoth = resolveCeremonyDraftResumePlan({
+      sessionDraft: newerSessionDraft,
+      deviceDraft,
+      viewFields: fieldsWithPricing,
+    });
+    expect(planBoth).not.toBeNull();
+    expect(planBoth!.source).toBe('device');
+    expect(planBoth!.savedAt).toBe(newerSessionDraft.savedAt);
+    expect(planBoth!.restorableCount).toBe(4);
+
+    const restored = planBoth!.apply();
+    expect(restored.answers['f-sig']?.signaturePngDataUrl).toBe(SAMPLE_PNG_DATA_URL);
+    expect(restored.answers['f-pricing']?.valueText).toBe('{"rows":[{"qty":2}]}');
+    expect(restored.answers['f-text']?.valueText).toBe('Updated Name');
+    expect(restored.answers['f-check']?.valueChecked).toBe(true);
+
+    // When no device draft exists, the session draft drives CeremonyDraftResumeBanner directly.
+    const planSessionOnly = resolveCeremonyDraftResumePlan({
+      sessionDraft: newerSessionDraft,
+      deviceDraft: null,
+      viewFields: fieldsWithPricing,
+    });
+    expect(planSessionOnly).not.toBeNull();
+    expect(planSessionOnly!.source).toBe('session');
+    expect(planSessionOnly!.restorableCount).toBe(2);
+    expect(planSessionOnly!.apply().answers['f-text']?.valueText).toBe('Updated Name');
   });
 
   it('applies restorable session draft answers while validating choice options and preserving existing signatures/attachments', () => {

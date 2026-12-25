@@ -4,6 +4,8 @@
 // keyed by a deterministic non-raw token fingerprint (never the raw signing token), with a 2-hour TTL,
 // strict exclusion of signatures/initials/stamps/attachments/KYC images, and graceful quota/privacy error handling.
 import type { PublicSignField } from '../../lib/sign-api.ts';
+import type { CeremonyDraftRecord } from '../../lib/sign-ceremony-draft.ts';
+import { filterRestorableDraftAnswers } from '../../lib/sign-ceremony-draft.ts';
 import type { CeremonyFieldAnswer } from '../../lib/sign-ceremony-validation.ts';
 import type { SignFieldType } from '../../lib/sign-fields.ts';
 import { isInPersonCeremonyIsolated } from '../../lib/sign-hash.ts';
@@ -56,6 +58,15 @@ export interface CeremonySessionDraftRecord {
 export interface AppliedCeremonySessionDraftResult {
   answers: Record<string, CeremonyFieldAnswer>;
   restoredFieldCount: number;
+}
+
+export interface CeremonyDraftResumePlan {
+  readonly source: 'session' | 'device';
+  readonly savedAt: number;
+  readonly restorableCount: number;
+  readonly apply: (
+    currentAnswers?: Readonly<Record<string, CeremonyFieldAnswer>>,
+  ) => AppliedCeremonySessionDraftResult;
 }
 
 function utf8ByteLength(value: string): number {
@@ -123,13 +134,17 @@ function sanitizeSingleSessionAnswer(raw: unknown): CeremonySessionDraftAnswer |
 
   if (typeof candidate.valueText === 'string') {
     const trimmed = candidate.valueText.trim();
-    if (trimmed.length > 0 && !DATA_URI_PATTERN.test(trimmed)) {
-      cleaned.valueText = candidate.valueText.slice(0, CEREMONY_SESSION_DRAFT_MAX_TEXT_LENGTH);
+    if (
+      trimmed.length > 0 &&
+      candidate.valueText.length <= CEREMONY_SESSION_DRAFT_MAX_TEXT_LENGTH &&
+      !DATA_URI_PATTERN.test(trimmed)
+    ) {
+      cleaned.valueText = candidate.valueText;
     }
   }
 
-  if (typeof candidate.valueChecked === 'boolean' && candidate.valueChecked) {
-    cleaned.valueChecked = true;
+  if (typeof candidate.valueChecked === 'boolean') {
+    cleaned.valueChecked = candidate.valueChecked;
   }
 
   return Object.keys(cleaned).length > 0 ? cleaned : null;
@@ -271,6 +286,11 @@ export function saveCeremonySessionDraft(
   } satisfies CeremonySessionDraftRecord);
 
   if (utf8ByteLength(serialized) > CEREMONY_SESSION_DRAFT_MAX_BYTES) {
+    try {
+      storage.removeItem?.(key);
+    } catch {
+      // Ignore storage removal errors.
+    }
     return false;
   }
 
@@ -352,4 +372,68 @@ export function applyCeremonySessionDraft(
   }
 
   return { answers: merged, restoredFieldCount };
+}
+
+/**
+ * Coordinates an optional 24-hour device draft (which may contain signatures, initials, stamps,
+ * and pricing tables) with the tab-scoped session-safe draft (non-sensitive form fields only).
+ * Whenever a restorable device draft exists, it takes precedence so signatures and pricing values
+ * are never hidden or overwritten; if the session draft is newer, its non-sensitive form entries
+ * are layered on top while preserving all device-draft signatures and pricing tables.
+ */
+export function resolveCeremonyDraftResumePlan(params: {
+  sessionDraft: CeremonySessionDraftRecord | null | undefined;
+  deviceDraft: CeremonyDraftRecord | null | undefined;
+  viewFields: readonly PublicSignField[];
+}): CeremonyDraftResumePlan | null {
+  const devicePreview = params.deviceDraft
+    ? filterRestorableDraftAnswers(params.deviceDraft, params.viewFields)
+    : null;
+  const sessionPreview = params.sessionDraft
+    ? applyCeremonySessionDraft(params.sessionDraft, params.viewFields)
+    : null;
+
+  const hasDevice = Boolean(params.deviceDraft && devicePreview && devicePreview.restoredFieldCount > 0);
+  const hasSession = Boolean(params.sessionDraft && sessionPreview && sessionPreview.restoredFieldCount > 0);
+
+  if (hasDevice && params.deviceDraft && devicePreview) {
+    const deviceRecord = params.deviceDraft;
+    const sessionRecord = hasSession && params.sessionDraft && params.sessionDraft.savedAt > deviceRecord.savedAt
+      ? params.sessionDraft
+      : null;
+    const mergedKeys = new Set<string>(Object.keys(devicePreview.answers));
+    if (sessionRecord && sessionPreview) {
+      for (const fieldId of Object.keys(sessionPreview.answers)) {
+        mergedKeys.add(fieldId);
+      }
+    }
+    return {
+      source: 'device',
+      savedAt: sessionRecord ? sessionRecord.savedAt : deviceRecord.savedAt,
+      restorableCount: mergedKeys.size,
+      apply: (currentAnswers = {}) => {
+        const afterDevice = filterRestorableDraftAnswers(deviceRecord, params.viewFields, currentAnswers);
+        if (!sessionRecord) {
+          return afterDevice;
+        }
+        const afterSession = applyCeremonySessionDraft(sessionRecord, params.viewFields, afterDevice.answers);
+        return {
+          answers: afterSession.answers,
+          restoredFieldCount: mergedKeys.size,
+        };
+      },
+    };
+  }
+
+  if (hasSession && params.sessionDraft && sessionPreview) {
+    const sessionRecord = params.sessionDraft;
+    return {
+      source: 'session',
+      savedAt: sessionRecord.savedAt,
+      restorableCount: sessionPreview.restoredFieldCount,
+      apply: (currentAnswers = {}) => applyCeremonySessionDraft(sessionRecord, params.viewFields, currentAnswers),
+    };
+  }
+
+  return null;
 }
