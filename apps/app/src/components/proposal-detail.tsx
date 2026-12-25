@@ -1758,11 +1758,17 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
               bookCurrency,
             );
             // Render the high-value cap explanation strictly when the server flagged high_value_amount (matching bank-match-groups.tsx),
-            // never asserting "below threshold" client-side for unconverted foreign invoices or null-total proposals.
+            // never asserting "below threshold" client-side or showing a book-currency cap chip for unconverted foreign invoices.
+            const chipReasons = needsRate ? reasons.filter((r) => r !== 'high_value_amount') : reasons;
             const hasHighValueCap = !needsRate && reasons.includes('high_value_amount');
             const hasDuplicate = Boolean(item.duplicateOf) || reasons.includes('possible_duplicate');
             const hasOverrideHistory = reasons.includes('rule_history_overridden');
-            const showInvoiceRiskChecks = payload !== null || hasDuplicate || hasOverrideHistory;
+            const showDuplicateCheck = (payload !== null && item.extracted) || hasDuplicate;
+            const showOverrideCheck = (payload !== null && item.extracted) || hasOverrideHistory;
+            const proposedByLy =
+              !item.requestedByAgent &&
+              !item.requestedByMcp &&
+              ((payload !== null && item.extracted) || voucher?.matchedBy?.kind === 'suggested');
             const baseBasis = payload
               ? payload.extractionMethod === 'einvoice_xml'
                 ? item.signatureStatus === 'verified'
@@ -1806,7 +1812,9 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
                     anomaly: anomalyCount,
                   })
                 : t('whyProposed.checksTally', { pass: passCount, warn: warnCount, fail: failCount });
-            const whyToggleLabel = t('whyProposed.title', { name: coworkerNames.finance });
+            const whyToggleLabel = proposedByLy
+              ? t('whyProposed.title', { name: coworkerNames.finance })
+              : t('whyProposed.neutralTitle');
             return (
               <Card padding="md" className="block space-y-3" data-testid="confidence-reasons">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1820,9 +1828,11 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
                     )}
                   </div>
                 </div>
-                <div className="flex flex-wrap gap-1.5">
-                  <ConfidenceReasonChips reasons={item.confidenceReasons} bookCurrency={bookCurrency} />
-                </div>
+                {chipReasons.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    <ConfidenceReasonChips reasons={chipReasons} bookCurrency={bookCurrency} />
+                  </div>
+                )}
                 {isFinanceProposal && (
                   <div className="border-t border-border pt-2">
                     <Button
@@ -1873,21 +1883,21 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
                               </dd>
                             </div>
                           )}
-                          {showInvoiceRiskChecks && (
-                            <>
-                              <div>
-                                <dt className="font-medium text-subtle-foreground">{t('whyProposed.duplicateLabel')}</dt>
-                                <dd className={hasDuplicate ? 'font-medium text-warning' : 'text-foreground'} data-testid="why-proposed-duplicate">
-                                  {hasDuplicate ? t('whyProposed.duplicateFlagged') : t('whyProposed.duplicateClear')}
-                                </dd>
-                              </div>
-                              <div>
-                                <dt className="font-medium text-subtle-foreground">{t('whyProposed.overrideLabel')}</dt>
-                                <dd className={hasOverrideHistory ? 'font-medium text-warning' : 'text-foreground'} data-testid="why-proposed-override">
-                                  {hasOverrideHistory ? t('whyProposed.overrideFlagged') : t('whyProposed.overrideClear')}
-                                </dd>
-                              </div>
-                            </>
+                          {showDuplicateCheck && (
+                            <div>
+                              <dt className="font-medium text-subtle-foreground">{t('whyProposed.duplicateLabel')}</dt>
+                              <dd className={hasDuplicate ? 'font-medium text-warning' : 'text-foreground'} data-testid="why-proposed-duplicate">
+                                {hasDuplicate ? t('whyProposed.duplicateFlagged') : t('whyProposed.duplicateClear')}
+                              </dd>
+                            </div>
+                          )}
+                          {showOverrideCheck && (
+                            <div>
+                              <dt className="font-medium text-subtle-foreground">{t('whyProposed.overrideLabel')}</dt>
+                              <dd className={hasOverrideHistory ? 'font-medium text-warning' : 'text-foreground'} data-testid="why-proposed-override">
+                                {hasOverrideHistory ? t('whyProposed.overrideFlagged') : t('whyProposed.overrideClear')}
+                              </dd>
+                            </div>
                           )}
                         </dl>
                         <p className="mt-2.5 text-subtle-foreground" data-testid="why-proposed-deterministic-note">

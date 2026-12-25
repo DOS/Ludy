@@ -34144,6 +34144,7 @@ export const en = {
     confidenceScoreLabel: 'Score {score}',
     whyProposed: {
       title: 'Why {name} proposed this',
+      neutralTitle: 'Why this confidence level',
       toggleAria: '{label}: {title}',
       basisLabel: 'Match / source basis',
       basis: {

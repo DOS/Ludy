@@ -394,7 +394,7 @@ describe('ProposalDetail currency-aware confidence & Why Ly proposed this (#1268
   });
 
   it('SSR: omits high-value cap row when unflagged or awaiting FX rate, hides inapplicable invoice checks on reversals/vouchers, distinguishes voucher provenance, and omits Ly disclosure on non-finance proposals', () => {
-    // 1. Foreign-currency invoice awaiting exchange rate (EUR invoice on USD org) -> omits book-currency high-value cap row.
+    // 1. Foreign-currency invoice awaiting exchange rate (EUR invoice on USD org) -> omits BOTH book-currency high-value cap chip and row.
     testState.qc.setQueryData(
       ['inbox', 'get', { id: 'prop-fx-pending' }],
       makeProposalDetail({
@@ -407,8 +407,9 @@ describe('ProposalDetail currency-aware confidence & Why Ly proposed this (#1268
     );
     const fxPendingHtml = renderStatic(<ProposalDetail slug="acme-us" id="prop-fx-pending" mode="embedded" />, 'en', 'USD');
     expect(fxPendingHtml).not.toContain('data-testid="why-proposed-high-value"');
+    expect(fxPendingHtml).not.toContain('data-testid="confidence-reason-high_value_amount"');
 
-    // 2. Reversal proposal with null total -> omits high-value cap and inapplicable duplicate/override rows.
+    // 2. Reversal proposal with null total -> uses neutral confidence title (not Ly) and omits high-value cap and inapplicable duplicate/override rows.
     testState.qc.setQueryData(
       ['inbox', 'get', { id: 'prop-reversal' }],
       makeProposalDetail({
@@ -425,10 +426,31 @@ describe('ProposalDetail currency-aware confidence & Why Ly proposed this (#1268
       }),
     );
     const reversalHtml = renderStatic(<ProposalDetail slug="acme-us" id="prop-reversal" mode="embedded" />, 'en', 'USD');
-    expect(reversalHtml).toContain('Why Ly proposed this');
+    expect(reversalHtml).toContain('Why this confidence level');
+    expect(reversalHtml).not.toContain('Why Ly proposed this');
     expect(reversalHtml).not.toContain('data-testid="why-proposed-high-value"');
     expect(reversalHtml).not.toContain('data-testid="why-proposed-duplicate"');
     expect(reversalHtml).not.toContain('data-testid="why-proposed-override"');
+
+    // 2b. Unextracted agent invoice proposal -> uses neutral title and does NOT claim "No duplicate invoice detected".
+    testState.qc.setQueryData(
+      ['inbox', 'get', { id: 'prop-agent-unextracted' }],
+      {
+        ...makeProposalDetail({
+          id: 'prop-agent-unextracted',
+          total: '400.00',
+          duplicateOf: null,
+          confidenceReasons: ['rule_vendor_exact'],
+          warnChecks: 0,
+        }),
+        extracted: false,
+        requestedByAgent: { id: '0190a000-0000-7000-8000-00000000009a', name: 'Import Bot' },
+      },
+    );
+    const unextractedHtml = renderStatic(<ProposalDetail slug="acme-us" id="prop-agent-unextracted" mode="embedded" />, 'en', 'USD');
+    expect(unextractedHtml).toContain('Why this confidence level');
+    expect(unextractedHtml).not.toContain('data-testid="why-proposed-duplicate"');
+    expect(unextractedHtml).not.toContain('data-testid="why-proposed-override"');
 
     // 3. Suggested voucher without reason classifies as bank statement match; voucher without matchedBy uses neutral voucher basis (not manual).
     testState.qc.setQueryData(

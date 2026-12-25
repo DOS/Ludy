@@ -34172,6 +34172,7 @@ export const vi = {
     confidenceScoreLabel: 'Điểm {score}',
     whyProposed: {
       title: 'Vì sao {name} đề xuất',
+      neutralTitle: 'Vì sao có mức tin cậy này',
       toggleAria: '{label}: {title}',
       basisLabel: 'Cơ sở khớp / nguồn đề xuất',
       basis: {
