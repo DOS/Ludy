@@ -421,6 +421,8 @@ The flash price window and the atomic quantity cap add columns to the existing `
 
 **Open-core Billing Seat Ceiling Pre-Lock Org Lookup, step 0 (Slice 1C, Refs #12738; `docs/plan/ludy-cloud-billing-entitlements.md` Section 4.3).** Ahead of Slice 1C Step 1 adding `ludy_kernel.invite_org_id(uuid,text,boolean)` (read-only `SECURITY DEFINER` mirroring `ludy_kernel.invite_role_key` with `p_lock = false` and `GRANT EXECUTE TO ludy_app` only so `kernel.member.invite.accept` can fetch `BillingSnapshotResult` before acquiring DB row/advisory locks), Step 0 pre-registers `ludy_kernel.invite_org_id(uuid,text,boolean)` in `PENDING_EXEMPT` of `org-app-public-definers.db.test.ts` with zero migrations and zero runtime code changes. Step 1 graduates it into `EXEMPT`.
 
+**Open-Core AiMeter Commercial Overage Ledger, step 0 (Slice 1B, Refs #12738; `docs/plan/ludy-cloud-billing-entitlements.md` Section 4.2).** Ahead of Slice 1B landing the forward migration for `ludy_kernel.ai_overage_event`, Step 0 adds a purely additive pre-registration in `rls-matrix.db.test.ts` (`PENDING_TABLES` and `ROW_FACTORIES` for `ludy_kernel.ai_overage_event`, linked by `(org_id, usage_id)` to `ludy_kernel.org_usage`, with `PRIMARY KEY (org_id, id)`, `updated_at`, and `apply_tenant_rls`) with zero migrations, zero runtime code changes, and zero loosening of existing invariants. Slice 1B graduates `ludy_kernel.ai_overage_event` out of `PENDING_TABLES` into active RLS checks and adds it to `ludy_kernel.org_purge`.
+
 ## How CI runs it
 
 From `.github/workflows/protected.yml`, on every PR:
