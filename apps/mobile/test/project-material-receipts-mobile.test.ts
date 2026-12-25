@@ -723,6 +723,7 @@ describe('persistent offline field queue, reconnect flush, deduplication, and se
     // (1) Pure network drops (no HTTP status) NEVER consume `serverAttempts` or exhaust the cap.
     // Mixed sequence: 6 offline failures -> 1 HTTP 500 -> MUST stay pending/retryable -> auto-syncs on recovery!
     for (let attempt = 1; attempt <= MAX_MATERIAL_SYNC_ATTEMPTS + 1; attempt += 1) {
+      const attemptNow = 2_000_000 + attempt * 400_000;
       createMock.mockRejectedValueOnce(new TypeError('Network request failed'));
       const res = await flushMaterialReceiptsQueue({
         queue,
@@ -730,7 +731,7 @@ describe('persistent offline field queue, reconnect flush, deduplication, and se
         projectId: 'proj-1',
         client,
         forceRetry: false,
-        now: () => 2_000_000 + attempt * 400_000,
+        now: () => attemptNow,
       });
       expect(res.stoppedReason).toBe('offline');
       expect(res.syncedCount).toBe(0);
@@ -740,7 +741,7 @@ describe('persistent offline field queue, reconnect flush, deduplication, and se
       expect(res.items[0]?.retryable).toBe(true);
       expect(res.items[0]?.serverAttempts).toBe(0);
       expect(res.items[0]?.nextRetryAt).not.toBeNull();
-      expect(isQueuedMaterialReceiptAutoRetryEligible(res.items[0]!)).toBe(true);
+      expect(isQueuedMaterialReceiptAutoRetryEligible(res.items[0]!, attemptNow)).toBe(true);
     }
 
     // One HTTP 500 after 6 offline failures only increments serverAttempts to 1 (< 5), stays pending!
@@ -758,7 +759,7 @@ describe('persistent offline field queue, reconnect flush, deduplication, and se
     expect(afterMixed500.items[0]?.syncStatus).toBe('pending');
     expect(afterMixed500.items[0]?.retryable).toBe(true);
     expect(afterMixed500.items[0]?.serverAttempts).toBe(1);
-    expect(isQueuedMaterialReceiptAutoRetryEligible(afterMixed500.items[0]!)).toBe(true);
+    expect(isQueuedMaterialReceiptAutoRetryEligible(afterMixed500.items[0]!, 5_500_000)).toBe(true);
 
     // Next automatic flush succeeds once server recovers
     createMock.mockResolvedValueOnce({ receipt: makeReceipt({ id: 'mat-mixed-ok' }), summary });
@@ -833,7 +834,12 @@ describe('persistent offline field queue, reconnect flush, deduplication, and se
     const afterMax = await queueServer.loadProject(scope, 'proj-1');
     expect(afterMax[0]?.syncStatus).toBe('failed');
     expect(afterMax[0]?.retryable).toBe(false);
-    expect(isQueuedMaterialReceiptAutoRetryEligible(afterMax[0]!)).toBe(false);
+    expect(
+      isQueuedMaterialReceiptAutoRetryEligible(
+        afterMax[0]!,
+        2_500_000 + MAX_MATERIAL_SYNC_ATTEMPTS * 1000,
+      ),
+    ).toBe(false);
 
     // Non-forced auto-flush MUST NOT call server again once MAX_MATERIAL_SYNC_ATTEMPTS is reached
     const callsBeforeAuto = serverCreateMock.mock.calls.length;
