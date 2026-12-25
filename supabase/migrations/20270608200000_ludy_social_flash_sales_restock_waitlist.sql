@@ -13,7 +13,7 @@
 --      pricing inside `[flash_starts_at, flash_ends_at]`.
 --   5. Creates `ludy_app`-only `SECURITY DEFINER` RPC `ludy_social.landing_page_restock_waitlist_join(text, jsonb)`
 --      enforcing `org_app_on(social)` and `org_app_on(crm)`, sold-out check, PDPL consent, and idempotent opaque output.
---   6. Restates `ludy_kernel.org_purge(integer)` verbatim from `20270608170000_ludy_projects_equipment.sql` adding
+--   6. Restates `ludy_kernel.org_purge(integer)` verbatim from `20270608180000_ludy_finance_recurring_invoices.sql` adding
 --      `'ludy_crm.restock_waitlist'` ahead of `v_social` and `ludy_kernel.party`.
 -- Idempotent; applied files stay untouched.
 SET LOCAL lock_timeout = '2s';

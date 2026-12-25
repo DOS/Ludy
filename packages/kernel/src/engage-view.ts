@@ -1712,7 +1712,7 @@ async function crmGiftCardExpiryReminderAbout(trx: Transaction<Database>, orgId:
 // Restock waitlist back-in-stock notice (#12849, Wave I5): reads authoritative catalog item, page slug,
 // waitlist status, and canonical contact from the database for human approval.
 async function crmRestockWaitlistNoticeAbout(trx: Transaction<Database>, orgId: string, p: Record<string, unknown>): Promise<About> {
-  const waitlistId = uuidOf(p, 'waitlistId');
+  const waitlistId = idOf(p.waitlistId);
   if (!waitlistId) return [];
   const { rows } = await sql<{
     status: string;
