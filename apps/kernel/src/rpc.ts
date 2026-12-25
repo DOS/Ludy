@@ -808,6 +808,33 @@ function resolveFinanceBriefRegime(
   return booksRegime;
 }
 
+interface FinanceNoteOrg {
+  baseCurrency?: string;
+  localizationPack?: 'vn' | 'global';
+}
+
+// The org's book currency and localization pack for a Ly note, read as the member. A failed read falls back to Vietnam books in VND,
+// as the other briefs do.
+function financeNoteOrg(runtime: Runtime, ctx: { actor: UserActor; orgId: string }): Promise<FinanceNoteOrg> {
+  return runtime
+    .query<FinanceNoteOrg>('kernel.org.get', {}, ctx)
+    .catch((): FinanceNoteOrg => ({ baseCurrency: 'VND', localizationPack: 'vn' }));
+}
+
+// The regime a Ly note reads the books in on `date`. Only a Global org needs the books read: Vietnam orgs keep what their report says.
+async function financeNoteRegime(
+  runtime: Runtime,
+  ctx: { actor: UserActor; orgId: string },
+  org: FinanceNoteOrg,
+  ask: { legalEntityId: string; date: string },
+): Promise<FinanceBriefRegime | undefined> {
+  if (org.localizationPack !== 'global') return undefined;
+  const books = await runtime
+    .query<{ regime?: FinanceBriefRegime }>('finance.books.effective', ask, ctx)
+    .catch((): { regime?: FinanceBriefRegime } => ({}));
+  return resolveFinanceBriefRegime(books.regime, org.localizationPack);
+}
+
 function monthEndDateOf(month: string): string {
   const [y, m] = month.split('-').map(Number) as [number, number];
   const lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate();
@@ -10349,8 +10376,15 @@ export function createRpcHandler(
             hasReader: Boolean(financeMonthCloseAi.reader),
             legalEntityId: ask.legalEntityId,
             off: { ai: 'off' as const, text: null, order: [] },
-            read: () => runtime.query<MonthClose>('finance.month_close', ask, { actor, orgId }),
-            explain: (checklist) => explainMonthClose(financeMonthCloseAi, orgId, actor.userId, checklist, lang ?? 'vi'),
+            read: async () => {
+              const [checklist, org] = await Promise.all([
+                runtime.query<MonthClose>('finance.month_close', ask, { actor, orgId }),
+                financeNoteOrg(runtime, { actor, orgId }),
+              ]);
+              return { checklist, isGlobalPack: org.localizationPack === 'global' };
+            },
+            explain: ({ checklist, isGlobalPack }) =>
+              explainMonthClose(financeMonthCloseAi, orgId, actor.userId, checklist, lang ?? 'vi', Date.now, isGlobalPack),
           });
         }),
       ),
@@ -10959,8 +10993,15 @@ export function createRpcHandler(
             hasReader: Boolean(financeYearEndAi.reader),
             legalEntityId: ask.legalEntityId,
             off: { ai: 'off' as const, text: null, order: [] },
-            read: () => runtime.query<YearEnd>('finance.year_end', ask, { actor, orgId }),
-            explain: (checklist) => explainYearEnd(financeYearEndAi, orgId, actor.userId, checklist, lang ?? 'vi'),
+            read: async () => {
+              const [checklist, org] = await Promise.all([
+                runtime.query<YearEnd>('finance.year_end', ask, { actor, orgId }),
+                financeNoteOrg(runtime, { actor, orgId }),
+              ]);
+              return { checklist, isGlobalPack: org.localizationPack === 'global' };
+            },
+            explain: ({ checklist, isGlobalPack }) =>
+              explainYearEnd(financeYearEndAi, orgId, actor.userId, checklist, lang ?? 'vi', Date.now, isGlobalPack),
           });
         }),
       ),
@@ -11009,9 +11050,19 @@ export function createRpcHandler(
       explain: os.financeExpenseBudgets.explain.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
           const { lang, ...ask } = input;
-          const budgets = await runtime.query<FinanceExpenseBudgets>('finance.expense_budgets.get', ask, { actor, orgId });
+          const [budgets, org] = await Promise.all([
+            runtime.query<FinanceExpenseBudgets>('finance.expense_budgets.get', ask, { actor, orgId }),
+            financeNoteOrg(runtime, { actor, orgId }),
+          ]);
+          const regime = await financeNoteRegime(runtime, { actor, orgId }, org, {
+            legalEntityId: budgets.legalEntityId,
+            date: monthEndDateOf(budgets.month),
+          });
           const budgetAi = await withKillSwitchOff(runtime, { actor, orgId }, financeBudgetAlertAi);
-          return explainBudgetAlert(budgetAi, orgId, actor.userId, budgets, lang ?? 'vi');
+          return explainBudgetAlert(budgetAi, orgId, actor.userId, budgets, lang ?? 'vi', Date.now, {
+            regime,
+            currency: org.baseCurrency ?? 'VND',
+          });
         }),
       ),
       set: os.financeExpenseBudgets.set.handler(({ context, input }) =>
@@ -11092,10 +11143,11 @@ export function createRpcHandler(
               },
               { actor, orgId },
             ),
-            runtime.query<{ baseCurrency?: string }>('kernel.org.get', {}, { actor, orgId }).catch(() => ({ baseCurrency: 'VND' })),
+            financeNoteOrg(runtime, { actor, orgId }),
           ]);
+          const regime = await financeNoteRegime(runtime, { actor, orgId }, org, { legalEntityId: source.legalEntityId, date: source.asOf });
           const advanceSettle = await withKillSwitchOff(runtime, { actor, orgId }, financeAdvanceSettleAi);
-          return proposeAdvanceSettle(advanceSettle, orgId, actor.userId, source, input.language, org?.baseCurrency ?? 'VND');
+          return proposeAdvanceSettle(advanceSettle, orgId, actor.userId, source, input.language, org.baseCurrency ?? 'VND', regime);
         }),
       ),
     },

@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // API-side orchestration for Ly's staff advance settlement proposal (#6927, Refs #6916).
-// finance.advance.settle_candidates runs in a short read-only transaction to load the open 141 balance and
+// finance.advance.settle_candidates runs in a short read-only transaction to load the open advance balance and
 // eligible purchase documents; the metered LLM call and deterministic decimal.js validation then run here
 // strictly OUTSIDE any DB transaction, rate-limited by DraftBudget and scoped by inFinance's withAiScope.
 // Never writes to any ledger or document table: human approval happens via the journal voucher flow.
 import { validateAdvanceSettleProposal, type InboxReader } from '@ludy/agent';
 import {
   zAdvanceSettleProposal,
+  type AccountingRegime,
   type AdvanceSettleCandidates,
   type AdvanceSettleProposal,
 } from '@ludy/kernel-contract';
+import { accountFor } from '@ludy/mod-finance';
 import type { DraftBudget } from './ai-draft-limit.ts';
 
 export interface AdvanceSettleAi {
@@ -28,7 +30,12 @@ export async function proposeAdvanceSettle(
   source: AdvanceSettleCandidates,
   language: 'vi' | 'en',
   currency: string = 'VND',
+  regime?: AccountingRegime,
 ): Promise<AdvanceSettleProposal> {
+  // The codes the note may cite, from the one account map (141 and 331 on Vietnam books, 1130 and 2000 on an international chart).
+  const books = regime
+    ? { regime, advanceAccountCode: accountFor(regime, 'employee_advances'), payableAccountCode: accountFor(regime, 'accounts_payable') }
+    : {};
   if (source.candidates.length === 0) {
     return zAdvanceSettleProposal.parse({
       ...source,
@@ -69,6 +76,7 @@ export async function proposeAdvanceSettle(
       openBalance: source.openBalance,
       oldestDate: source.oldestDate,
       ...(currency !== 'VND' ? { currency } : {}),
+      ...books,
       language,
       candidates: source.candidates.map((c) => ({
         documentId: c.documentId,
@@ -121,6 +129,7 @@ export async function proposeAdvanceSettle(
       raw.note,
       source.openBalance,
       currency,
+      { ...books, language },
     );
     return zAdvanceSettleProposal.parse({
       ...source,
