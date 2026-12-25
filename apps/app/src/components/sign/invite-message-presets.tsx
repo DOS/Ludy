@@ -3,6 +3,7 @@
 // and a live 375px mobile Email/Zalo preview card. Works 100% with AI off; pairs with VyInviteComposer below.
 import { useEffect, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
+import { COWORKER_ROSTER } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { cn } from '@ludy/ui/lib/utils';
@@ -509,7 +510,7 @@ export function InviteMessagePresets({
       />
 
       <p className="text-xs text-muted-foreground" data-testid={`${testIdPrefix}-ai-off-hint`}>
-        {t('polishOfflineHint')}
+        {t('polishOfflineHint', { gm: COWORKER_ROSTER.gm })}
       </p>
     </div>
   );
