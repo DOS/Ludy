@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Check } from 'lucide-react';
-import { pricingSignUpHref } from '../../content/pricing';
+import { pricingForEdition } from '../../content/pricing';
 import type { Dictionary } from '../../content/vi';
-import { DOCS_URL } from '../../content/site';
+import { DOCS_URL, LEGAL_PAGES, PRIVACY_CONTACT_EMAIL } from '../../content/site';
 import { appUrlsForEdition, type Edition } from '../../lib/edition';
 import { CopyCommand } from './copy-command';
 import { PricingTiers } from './pricing-tiers';
@@ -11,9 +11,12 @@ import { ButtonLink, Section, SectionHead } from './ui';
 // Option A Ludy Cloud pricing (4 per-org flat platform tiers with Monthly/Annual -20% toggle,
 // monthly operational AI coworker add-ons, top-ups, Founding SME Offer) plus Self-host Free Forever (AGPL-3.0).
 export function Pricing({ dict, edition = 'vn' }: { dict: Dictionary; edition?: Edition }) {
-  const { pricing } = dict;
+  const pricing = pricingForEdition(dict.pricing, edition, dict.lang === 'en' ? 'en' : 'vi');
   const { platformStrip, billing, tiers, coworkers, topUps, founding, selfHost } = pricing;
   const { signUpUrl } = appUrlsForEdition(edition);
+  const foundingHref = PRIVACY_CONTACT_EMAIL
+    ? `mailto:${PRIVACY_CONTACT_EMAIL}?subject=Founding%20SME%20Offer`
+    : LEGAL_PAGES.support.path;
 
   return (
     <Section id="bang-gia" labelledBy="pricing-title" tinted>
@@ -80,7 +83,7 @@ export function Pricing({ dict, edition = 'vn' }: { dict: Dictionary; edition?: 
             </div>
             <p className="mt-2.5 text-sm text-muted">{coworkers.combo.summary}</p>
             <div className="mt-auto pt-4">
-              <ButtonLink href={pricingSignUpHref(signUpUrl, { addon: 'ai-team-combo' })} className="min-h-11 w-full">
+              <ButtonLink href={signUpUrl} className="min-h-11 w-full">
                 {coworkers.combo.cta}
               </ButtonLink>
             </div>
@@ -118,7 +121,7 @@ export function Pricing({ dict, edition = 'vn' }: { dict: Dictionary; edition?: 
             ))}
           </ul>
           <div className="mt-auto pt-5">
-            <ButtonLink href={pricingSignUpHref(signUpUrl, { offer: 'founding-sme' })} className="min-h-11 w-full sm:w-auto">
+            <ButtonLink href={foundingHref} className="min-h-11 w-full sm:w-auto">
               {founding.cta}
             </ButtonLink>
           </div>

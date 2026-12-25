@@ -11,7 +11,6 @@ import { Pricing } from '../src/components/landing/pricing';
 import { PricingTiers, tierPriceForCycle } from '../src/components/landing/pricing-tiers';
 import { en } from '../src/content/en';
 import { globalEn } from '../src/content/global-en';
-import { pricingSignUpHref } from '../src/content/pricing';
 import { N } from '../src/content/roster';
 import { vi } from '../src/content/vi';
 
@@ -85,25 +84,25 @@ describe('Option A Ludy Cloud pricing (#12737)', () => {
     }
   });
 
-  it('renders AI coworker add-ons, top-ups, Founding SME Offer, and #tu-host AGPL-3.0 card in VI, EN, and globalEn', () => {
-    const viHtml = renderToStaticMarkup(createElement(Pricing, { dict: vi, edition: 'vn' }));
-    const enHtml = renderToStaticMarkup(createElement(Pricing, { dict: en, edition: 'vn' }));
-    const globalHtml = renderToStaticMarkup(createElement(Pricing, { dict: globalEn, edition: 'global' }));
+  it('binds currency to edition across all four (lang, edition) combinations and renders Founding SME + #tu-host', () => {
+    const viVnHtml = renderToStaticMarkup(createElement(Pricing, { dict: vi, edition: 'vn' }));
+    const enVnHtml = renderToStaticMarkup(createElement(Pricing, { dict: en, edition: 'vn' }));
+    const enGlobalHtml = renderToStaticMarkup(createElement(Pricing, { dict: globalEn, edition: 'global' }));
+    const viGlobalHtml = renderToStaticMarkup(createElement(Pricing, { dict: vi, edition: 'global' }));
 
     for (const [label, html, prices] of [
-      ['vi', viHtml, ['0 VNĐ', '490.000 VNĐ', '1.490.000 VNĐ', '2.990.000 VNĐ', '290.000 VNĐ', '690.000 VNĐ', '100.000 / 500.000 VNĐ', '2.000 VNĐ/HĐ', '0 VNĐ mãi mãi']],
-      ['en', enHtml, ['0 USD', '39 USD', '99 USD', '199 USD', '25 USD', '59 USD', '10 / 50 USD', '0.20 USD/contract', '0 USD forever']],
-      ['globalEn', globalHtml, ['0 USD', '39 USD', '99 USD', '199 USD', '25 USD', '59 USD', '10 / 50 USD', '0.20 USD/contract', '0 USD forever']],
+      ['vi/vn', viVnHtml, ['0 VNĐ', '490.000 VNĐ', '1.490.000 VNĐ', '2.990.000 VNĐ', '290.000 VNĐ', '690.000 VNĐ', '100.000 / 500.000 VNĐ', '2.000 VNĐ/HĐ', '0 VNĐ mãi mãi']],
+      ['en/vn', enVnHtml, ['0 VND', '490,000 VND', '1,490,000 VND', '2,990,000 VND', '290,000 VND', '690,000 VND', '100,000 / 500,000 VND', '2,000 VND/contract', '0 VND forever']],
+      ['en/global', enGlobalHtml, ['0 USD', '39 USD', '99 USD', '199 USD', '25 USD', '59 USD', '10 / 50 USD', '0.20 USD/contract', '0 USD forever']],
+      ['vi/global', viGlobalHtml, ['0 USD', '39 USD', '99 USD', '199 USD', '25 USD', '59 USD', '10 / 50 USD', '0,20 USD/HĐ', '0 USD mãi mãi']],
     ] as const) {
       expect(html, `${label} #bang-gia`).toContain('id="bang-gia"');
       expect(html, `${label} #tu-host`).toContain('id="tu-host"');
       expect(html, `${label} AGPL-3.0`).toContain('AGPL-3.0');
       expect(html, `${label} docker compose up`).toContain('docker compose up');
       expect(html, `${label} Founding SME`).toContain('Founding SME');
+      expect(html, `${label} Founding contact link`).toContain('mailto:hi@ludy.so?subject=Founding%20SME%20Offer');
       expect(html, `${label} Zalo ZNS`).toContain('Zalo ZNS');
-      expect(html, `${label} plan query param`).toContain('plan=growth');
-      expect(html, `${label} combo query param`).toContain('addon=ai-team-combo');
-      expect(html, `${label} founding query param`).toContain('offer=founding-sme');
       for (const name of [N.gm, N.finance, N.sales, N.marketing]) {
         expect(html, `${label} roster ${name}`).toContain(name);
       }
@@ -112,10 +111,7 @@ describe('Option A Ludy Cloud pricing (#12737)', () => {
       }
     }
 
-    expect(globalHtml).toContain('non-VND book-currency Ludy Finance is rolling out next');
-    expect(pricingSignUpHref('https://app.ludy.vn/login?mode=signup', { plan: 'growth', cycle: 'annual' })).toBe(
-      'https://app.ludy.vn/login?mode=signup&plan=growth&cycle=annual',
-    );
+    expect(enGlobalHtml).toContain('non-VND book-currency Ludy Finance is rolling out next');
   });
 
   it('maintains VI/EN parity, 9 core apps + Ludy AI copy, unified module names, and zero em dashes', () => {

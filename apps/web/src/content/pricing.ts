@@ -1,17 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Option A Ludy Cloud pricing (per-org flat platform tiers, monthly operational AI coworker add-ons,
 // top-ups, Founding SME Offer, and AGPL-3.0 Self-Host) for ludy.vn (VND) and ludy.so (USD).
+import type { Edition } from '../lib/edition';
 import { N } from './roster';
 
 export type BillingCycle = 'monthly' | 'annual';
-
-export function pricingSignUpHref(baseUrl: string, params: Record<string, string>): string {
-  const url = new URL(baseUrl);
-  for (const [key, value] of Object.entries(params)) {
-    url.searchParams.set(key, value);
-  }
-  return url.toString();
-}
 
 export interface PricingTier {
   key: 'free' | 'starter' | 'growth' | 'scale';
@@ -479,3 +472,72 @@ export const pricingEn: PricingCopy = {
     cta: 'Self-host guide',
   },
 };
+
+const EN_VND_TIERS: Record<PricingTier['key'], { monthly: string; annual: string; cap: string }> = {
+  free: { monthly: '0 VND', annual: '0 VND', cap: `${N.gm} AI cap ~15,000 VND/month` },
+  starter: { monthly: '490,000 VND', annual: '390,000 VND', cap: `${N.gm} AI cap ~80,000 VND/month` },
+  growth: { monthly: '1,490,000 VND', annual: '1,190,000 VND', cap: `${N.gm} AI cap ~200,000 VND/month` },
+  scale: { monthly: '2,990,000 VND', annual: '2,390,000 VND', cap: `${N.gm} AI cap ~450,000 VND/month` },
+};
+
+const VI_USD_TIERS: Record<PricingTier['key'], { monthly: string; annual: string; cap: string }> = {
+  free: { monthly: '0 USD', annual: '0 USD', cap: `Hạn mức AI cho ${N.gm} ~0,5 USD/tháng` },
+  starter: { monthly: '39 USD', annual: '29 USD', cap: `Hạn mức AI cho ${N.gm} ~3 USD/tháng` },
+  growth: { monthly: '99 USD', annual: '79 USD', cap: `Hạn mức AI cho ${N.gm} ~8 USD/tháng` },
+  scale: { monthly: '199 USD', annual: '159 USD', cap: `Hạn mức AI cho ${N.gm} ~18 USD/tháng` },
+};
+
+// Keep price currency bound to edition (ludy.vn = VND, ludy.so = USD) regardless of UI language toggle.
+export function pricingForEdition(pricing: PricingCopy, edition: Edition, lang: 'vi' | 'en'): PricingCopy {
+  if (edition === 'vn' && lang === 'en') {
+    const topUpPrices = ['100,000 / 500,000 VND', '2,000 VND/contract', '10,000 VND / 1,000 emails'] as const;
+    return {
+      ...pricing,
+      billing: { ...pricing.billing, annualHint: 'Save 20% with annual billing (shown as effective monthly rate).' },
+      tiers: pricing.tiers.map((tier) => ({
+        ...tier,
+        monthlyPrice: EN_VND_TIERS[tier.key].monthly,
+        annualPrice: EN_VND_TIERS[tier.key].annual,
+        annualNote: tier.key === 'free' ? tier.annualNote : 'Billed annually, save 20%',
+        items: [...tier.items.slice(0, -1), EN_VND_TIERS[tier.key].cap],
+      })),
+      coworkers: {
+        ...pricing.coworkers,
+        items: pricing.coworkers.items.map((item) => ({ ...item, price: '290,000 VND' })),
+        combo: { ...pricing.coworkers.combo, price: '690,000 VND' },
+      },
+      topUps: {
+        ...pricing.topUps,
+        items: pricing.topUps.items.map((item, idx) => ({ ...item, price: topUpPrices[idx] ?? item.price })),
+      },
+      selfHost: { ...pricing.selfHost, price: '0 VND forever' },
+    };
+  }
+
+  if (edition === 'global' && lang === 'vi') {
+    const topUpPrices = ['10 / 50 USD', '0,20 USD/HĐ', '1 USD / 1.000 email'] as const;
+    return {
+      ...pricing,
+      billing: { ...pricing.billing, annualHint: 'Tiết kiệm từ 20% khi thanh toán theo năm (hiển thị giá quy đổi mỗi tháng).' },
+      tiers: pricing.tiers.map((tier) => ({
+        ...tier,
+        monthlyPrice: VI_USD_TIERS[tier.key].monthly,
+        annualPrice: VI_USD_TIERS[tier.key].annual,
+        annualNote: tier.key === 'starter' ? 'Thanh toán theo năm, tiết kiệm từ 20%' : tier.annualNote,
+        items: [...tier.items.slice(0, -1), VI_USD_TIERS[tier.key].cap],
+      })),
+      coworkers: {
+        ...pricing.coworkers,
+        items: pricing.coworkers.items.map((item) => ({ ...item, price: '25 USD' })),
+        combo: { ...pricing.coworkers.combo, price: '59 USD' },
+      },
+      topUps: {
+        ...pricing.topUps,
+        items: pricing.topUps.items.map((item, idx) => ({ ...item, price: topUpPrices[idx] ?? item.price })),
+      },
+      selfHost: { ...pricing.selfHost, price: '0 USD mãi mãi' },
+    };
+  }
+
+  return pricing;
+}
