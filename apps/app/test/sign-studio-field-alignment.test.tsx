@@ -368,7 +368,7 @@ describe('StudioAlignmentToolbar & SignPrepareStudio mounted DOM interactions (#
   const domHarness = createScopedDomHarness();
 
   afterEach(async () => {
-    await domHarness.cleanup();
+    await domHarness.teardownScopedDom();
     aiState.status = 'off';
   });
 
