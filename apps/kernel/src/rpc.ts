@@ -905,7 +905,12 @@ function globalBankFeedConnectError(providerLabel: string, error: unknown): Doma
 
 // Prefix GoCardless requisition ids stored in oauth_state.code_verifier so every value fits the 43..128 char verifier constraint.
 const GOCARDLESS_VERIFIER_PREFIX = 'gocardless-requisition-id-0000000000-';
-const encodeGocardlessVerifier = (requisitionId: string): string => `${GOCARDLESS_VERIFIER_PREFIX}${requisitionId}`;
+const encodeGocardlessVerifier = (requisitionId: string): string => {
+  if (requisitionId.length < 6 || requisitionId.length > 91) {
+    throw new DomainError('BANK_FEED_UPSTREAM', 503, 'GoCardless trả về mã kết nối không hợp lệ; hãy thử lại sau');
+  }
+  return `${GOCARDLESS_VERIFIER_PREFIX}${requisitionId}`;
+};
 const decodeGocardlessVerifier = (verifier: string | null): string | null =>
   verifier !== null && verifier.startsWith(GOCARDLESS_VERIFIER_PREFIX) ? verifier.slice(GOCARDLESS_VERIFIER_PREFIX.length) : null;
 
@@ -13542,6 +13547,9 @@ export function createRpcHandler(
           const hosted = channels?.bankFeedHosted;
           if (!channels || !hosted || !Object.hasOwn(hosted, 'bank_plaid')) throw new DomainError('BANK_FEED_PLAID_DISABLED', 404, 'Nguồn giao dịch Plaid chưa được bật trên máy chủ này');
           if (channels.broker.id === 'none') throw new DomainError('BROKER_NOT_CONFIGURED', 503, 'Chưa cấu hình khóa mã hóa thông tin kết nối (CREDENTIAL_KEY)');
+          const own = globalBankConnectsPerOrg.take(orgId);
+          const ticket = own.allowed ? [globalBankConnectsAll.take('all')].find((t) => !t.allowed) : own;
+          if (ticket) throw new DomainError('RATE_LIMITED', 429, 'Đã thử kết nối ngân hàng nhiều lần trong phút này, hãy đợi một lát rồi thử lại', { retryAfterSeconds: ticket.retryAfterSeconds });
           // Consume CSRF state BEFORE exchanging public_token so every state works at most once.
           await runtime.execute<{ codeVerifier: string | null }>(
             'kernel.channel.oauth_consume',
@@ -13644,6 +13652,9 @@ export function createRpcHandler(
           const hosted = channels?.bankFeedHosted;
           if (!channels || !hosted || !Object.hasOwn(hosted, 'bank_gocardless')) throw new DomainError('BANK_FEED_GOCARDLESS_DISABLED', 404, 'Nguồn giao dịch GoCardless chưa được bật trên máy chủ này');
           if (channels.broker.id === 'none') throw new DomainError('BROKER_NOT_CONFIGURED', 503, 'Chưa cấu hình khóa mã hóa thông tin kết nối (CREDENTIAL_KEY)');
+          const own = globalBankConnectsPerOrg.take(orgId);
+          const ticket = own.allowed ? [globalBankConnectsAll.take('all')].find((t) => !t.allowed) : own;
+          if (ticket) throw new DomainError('RATE_LIMITED', 429, 'Đã thử kết nối ngân hàng nhiều lần trong phút này, hãy đợi một lát rồi thử lại', { retryAfterSeconds: ticket.retryAfterSeconds });
           const consumed = await runtime.execute<{ codeVerifier: string | null }>(
             'kernel.channel.oauth_consume',
             { provider: 'bank_gocardless', stateHash: oauthStateHash(input.state) },

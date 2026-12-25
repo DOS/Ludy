@@ -168,7 +168,7 @@ subscribeToCeremonyIsolation(() => {
   }
 });
 
-const THIRD_PARTY_OAUTH_CALLBACK_RE = /^\/(?:channels|calendar|meetings|marketplace)\/oauth\/[^/]+\/callback\/?$/;
+const THIRD_PARTY_OAUTH_CALLBACK_RE = /^\/(?:channels|calendar|bank-feed|meetings|marketplace)\/oauth\/[^/]+\/callback\/?$/;
 
 // Third-party integration OAuth callbacks (channels, calendar, meetings, marketplace) carry their own query params
 // (`code`, `error`, `state`) for the callback route to read and scrub; auth-js and settleCallback must not consume them.

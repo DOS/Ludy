@@ -348,15 +348,8 @@ export function ConnectGocardlessForm({ orgSlug }: { orgSlug?: string | undefine
   const t = useTranslations('bankFeeds');
   const [country, setCountry] = useState('GB');
   const [institutionId, setInstitutionId] = useState('');
-  const [secretId, setSecretId] = useState('');
-  const [secretKey, setSecretKey] = useState('');
-  const [showByo, setShowByo] = useState(false);
   const countryId = useId();
   const institutionSelectId = useId();
-  const secretIdInputId = useId();
-  const secretKeyInputId = useId();
-
-  useEffect(() => () => setSecretKey(''), []);
 
   const institutions = useMutation({
     ...orpc.bankFeeds.gocardlessInstitutions.mutationOptions({
@@ -380,18 +373,12 @@ export function ConnectGocardlessForm({ orgSlug }: { orgSlug?: string | undefine
   });
 
   const loadBanks = () => {
-    institutions.mutate({
-      country,
-      ...(secretId.trim() && secretKey.trim() ? { secretId: secretId.trim(), secretKey: secretKey.trim() } : {}),
-    });
+    institutions.mutate({ country });
   };
 
   const onStart = () => {
     if (!institutionId) return;
-    start.mutate({
-      institutionId,
-      ...(secretId.trim() && secretKey.trim() ? { secretId: secretId.trim(), secretKey: secretKey.trim() } : {}),
-    });
+    start.mutate({ institutionId });
   };
 
   return (
@@ -422,34 +409,6 @@ export function ConnectGocardlessForm({ orgSlug }: { orgSlug?: string | undefine
             {t('gocardless.loadBanks')}
           </Button>
         </div>
-      </div>
-      <div className="space-y-2 rounded-md border p-2 text-xs">
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          aria-expanded={showByo}
-          className="min-h-11 w-full justify-start px-2 text-xs font-medium text-muted-foreground pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring"
-          onClick={() => setShowByo((prev) => !prev)}
-        >
-          {t('gocardless.byoSummary')}
-        </Button>
-        {showByo && (
-          <div className="grid gap-2 sm:grid-cols-2">
-            <div className="flex flex-col gap-1">
-              <Label htmlFor={secretIdInputId} className="text-xs font-normal text-muted-foreground">
-                {t('gocardless.secretIdLabel')}
-              </Label>
-              <Input id={secretIdInputId} className="min-h-11 pointer-coarse:min-h-11" maxLength={300} autoComplete="off" value={secretId} onChange={(e) => setSecretId(e.target.value)} />
-            </div>
-            <div className="flex flex-col gap-1">
-              <Label htmlFor={secretKeyInputId} className="text-xs font-normal text-muted-foreground">
-                {t('gocardless.secretKeyLabel')}
-              </Label>
-              <Input id={secretKeyInputId} className="min-h-11 pointer-coarse:min-h-11" type="password" maxLength={300} autoComplete="new-password" value={secretKey} onChange={(e) => setSecretKey(e.target.value)} />
-            </div>
-          </div>
-        )}
       </div>
       {institutions.error && <ErrorText>{errorMessage(institutions.error)}</ErrorText>}
       {institutions.data && institutions.data.length > 0 && (
