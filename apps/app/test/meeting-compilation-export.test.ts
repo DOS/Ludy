@@ -300,6 +300,9 @@ describe('meeting-compilation-export (#12819)', () => {
     expect(stripSensitiveTokens('link:https://app.ludy.vn/doc?ids=1,2&token=xyz')).toBe('link:');
     expect(stripSensitiveTokens('file:/api/media/a(1).mp4?ticket=abc')).toBe('file:');
     expect(stripSensitiveTokens('Xem [rec](/api/media/a(1).mp4?ticket=abc "t") nhé')).toBe('Xem rec nhé');
+    expect(stripSensitiveTokens('[broken](no close và [recording](/api/media/file?ticket=abc)')).toBe(
+      '[broken](no close và recording',
+    );
     expect(stripSensitiveTokens('24/12/2026:mai@example.com và Anh/chị:mai@example.com')).toBe(
       '24/12/2026: và Anh/chị:',
     );
@@ -364,8 +367,9 @@ describe('meeting-compilation-export (#12819)', () => {
       expect(out).not.toContain('ticket=abc');
       expect(out).not.toContain(inlineUuid);
       expect(out).toContain('Chốt gói 45 triệu/năm');
-      expect(out).toContain('24/12/2026');
     }
+    expect(html).toContain('24/12/2026');
+    expect(md).toContain('24/12/2026');
     expect(pack.openActions[0]?.owner).toBe('Chưa phân công');
   });
 

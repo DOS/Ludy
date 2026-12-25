@@ -1110,8 +1110,9 @@ function scrubMarkdownLinks(line: string): string {
     }
     const closeParen = findMarkdownLinkCloseParen(line, sep + 2);
     if (closeParen === -1) {
-      out += line.slice(pos);
-      break;
+      out += line.slice(pos, sep + 2);
+      pos = sep + 2;
+      continue;
     }
     const isImage = openBracket > pos && line[openBracket - 1] === '!';
     const linkStart = isImage ? openBracket - 1 : openBracket;
