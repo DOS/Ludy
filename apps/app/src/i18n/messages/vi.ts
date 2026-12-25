@@ -4997,6 +4997,13 @@ export const vi = {
     colStatus: 'Trạng thái',
     typeStandard: 'Mặc định',
     typeCustom: 'Tự tạo',
+    summaryLabel: 'Tóm tắt hệ thống tài khoản',
+    summaryActive: 'Đang dùng: {count}',
+    summaryCustom: 'Tài khoản con: {count}',
+    summaryInactive: 'Ngừng dùng: {count}',
+    chartStyleVn: 'Hệ thống tài khoản Việt Nam',
+    chartStyleGlobal: 'Hệ thống tài khoản quốc tế',
+    csvExported: 'Đã xuất {count} tài khoản ra tệp CSV.',
   },
   misaGoods: {
     title: 'Mã hàng và mã kho cho MISA',
