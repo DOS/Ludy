@@ -10,11 +10,14 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import {
+  acceptInviteWithSeatCeiling,
   buildKernelCommands,
   createOrg,
   kernelQueries,
+  lookupInviteOrgId,
   newInviteToken,
   upsertIdentity,
+  type SeatCeilingSnapshotReader,
   type SeatCeilingSnapshotResult,
 } from '@ludy/kernel';
 import { Runtime } from '@ludy/kernel-runtime';
@@ -40,6 +43,11 @@ suite('billing seat ceiling enforcement on PostgreSQL (#12738 Slice 1C)', () => 
   let db: Db;
   let runtime: Runtime;
   const snapshotsByOrg = new Map<string, SeatCeilingSnapshotResult>();
+  let snapshotObserver: ((orgId: string) => Promise<void> | void) | null = null;
+  const billingSnapshot: SeatCeilingSnapshotReader = async (orgId) => {
+    await snapshotObserver?.(orgId);
+    return snapshotsByOrg.get(orgId) ?? { kind: 'self_host' };
+  };
 
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
   const asMfa = (userId: string) => ({
@@ -89,7 +97,7 @@ suite('billing seat ceiling enforcement on PostgreSQL (#12738 Slice 1C)', () => 
   const tokenOf = (created: CreatedInvite) => created.acceptPath.slice(created.acceptPath.indexOf('#') + 1);
 
   const accept = (token: string, userId: string) =>
-    runtime.executeOrgless<{ orgId: string; role: string }>('kernel.member.invite.accept', { token }, { actor: asUser(userId) });
+    acceptInviteWithSeatCeiling(runtime, asUser(userId), token, billingSnapshot);
 
   async function memberCount(orgId: string): Promise<number> {
     return admin(
@@ -125,7 +133,7 @@ suite('billing seat ceiling enforcement on PostgreSQL (#12738 Slice 1C)', () => 
     const queries = kernelQueries({ inboundDomain: null });
     runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
       commands: buildKernelCommands({
-        billingSnapshot: async (orgId) => snapshotsByOrg.get(orgId) ?? { kind: 'self_host' },
+        billingSnapshot,
       }),
       queries,
     });
@@ -352,5 +360,58 @@ suite('billing seat ceiling enforcement on PostgreSQL (#12738 Slice 1C)', () => 
     const accepted = await accept(extraToken, member.id);
     expect(accepted.orgId).toBe(orgId);
     expect(await memberCount(orgId)).toBe(2);
+  });
+
+  it('resolves billing snapshot strictly before invite_accept acquires DB locks and invite_org_id returns NULL on invalid/mismatched/expired tokens', async () => {
+    const owner = await person('owner');
+    const alice = await person('alice');
+    const other = await person('other');
+    const orgId = await orgOf(owner, freshLimit(3));
+
+    const created = await invite(orgId, owner.id, alice.email, 'member');
+    const token = tokenOf(created);
+
+    // Valid pending invite for Alice returns orgId without locking; invalid token or mismatched email returns NULL.
+    expect(await runtime.forUser(asUser(alice.id), (tx) => lookupInviteOrgId(tx, alice.id, token, { upstream: false }))).toBe(orgId);
+    expect(await runtime.forUser(asUser(other.id), (tx) => lookupInviteOrgId(tx, other.id, token, { upstream: false }))).toBeNull();
+    expect(
+      await runtime.forUser(asUser(alice.id), (tx) => lookupInviteOrgId(tx, alice.id, newInviteToken(), { upstream: false })),
+    ).toBeNull();
+
+    // Expired pending invite returns NULL (never leaks org_id).
+    const expiredToken = newInviteToken();
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.member_invite (org_id, email, role, token_sha256, invited_by, status, created_at, expires_at)
+         VALUES ($1::uuid, $2, 'member', encode(sha256(convert_to($3::text, 'UTF8')), 'hex'), $4::uuid, 'pending',
+                 now() - interval '10 days', now() - interval '3 days')`,
+        [orgId, other.email, expiredToken, owner.id],
+      ),
+    );
+    expect(await runtime.forUser(asUser(other.id), (tx) => lookupInviteOrgId(tx, other.id, expiredToken, { upstream: false }))).toBeNull();
+
+    // During acceptInviteWithSeatCeiling, billingSnapshot is called exactly once BEFORE invite_accept writes
+    // tenant_member or marks the invite accepted (and is never called again inside ctx.trx).
+    const observations: Array<{ orgId: string; status: string | null; members: number }> = [];
+    snapshotObserver = async (requestedOrgId) => {
+      observations.push({
+        orgId: requestedOrgId,
+        status: await inviteStatus(orgId, created.inviteId),
+        members: await memberCount(orgId),
+      });
+    };
+    try {
+      const accepted = await accept(token, alice.id);
+      expect(accepted.orgId).toBe(orgId);
+    } finally {
+      snapshotObserver = null;
+    }
+
+    expect(observations).toEqual([{ orgId, status: 'pending', members: 1 }]);
+    expect(await inviteStatus(orgId, created.inviteId)).toBe('accepted');
+    expect(await memberCount(orgId)).toBe(2);
+
+    // Already-used invite returns NULL from invite_org_id.
+    expect(await runtime.forUser(asUser(alice.id), (tx) => lookupInviteOrgId(tx, alice.id, token, { upstream: false }))).toBeNull();
   });
 });

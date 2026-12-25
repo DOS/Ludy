@@ -2,12 +2,21 @@
 // person behind that email joins only by accepting, signed in with that email. Membership rows are written only by
 // definers (the org's first owner by create_or_replay_org, everyone else by invite_accept): the runtime roles hold
 // no INSERT on tenant_member.
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomBytes } from 'node:crypto';
 import { sql, type RawBuilder } from 'kysely';
 import { z } from 'zod';
 import type { Db, LocalizationPack, MemberRole } from '@ludy/db';
 import { zBuiltinRoleKey, zId, zInviteLegalEntityIds, zInviteRole, zInviteToken } from '@ludy/kernel-contract';
-import { DomainError, defineCommand, defineQuery, type CommandContext, type SessionStatusSource } from '@ludy/kernel-runtime';
+import {
+  DomainError,
+  defineCommand,
+  defineQuery,
+  type CommandContext,
+  type Runtime,
+  type SessionStatusSource,
+  type UserActor,
+} from '@ludy/kernel-runtime';
 import { createMailMessage, type DirectMail } from './mail.ts';
 import { acquireAdvisoryXactLock, advisoryLockKey } from './advisory-lock.ts';
 import { memberProfiles } from './profiles.ts';
@@ -56,6 +65,9 @@ export async function resolveSeatHardLimit(
   if (hard === null || !Number.isSafeInteger(hard) || hard < 0) return null;
   return hard;
 }
+
+// Per-invocation server-side handoff for seat ceiling limits resolved before opening the invite.accept DB transaction.
+const prefetchedSeatLimits = new AsyncLocalStorage<ReadonlyMap<string, number | null>>();
 
 function seatCeilingRefusal(limit: number, current: number, action: 'create' | 'accept'): DomainError {
   const message =
@@ -547,8 +559,14 @@ export function inviteAcceptCommand(options: InviteAcceptOptions = {}) {
       // A user who already belonged to the org keeps their role; the membership row then predates this transaction.
       const alreadyMember = invite.accepted_at !== null && membership.created_at.getTime() < invite.accepted_at.getTime();
       if (!alreadyMember) {
-        // Resolve the billing snapshot server-side before taking the per-org seat-accept advisory lock.
-        const seatHardLimit = await resolveSeatHardLimit(options.billingSnapshot, ctx.orgId);
+        // Use the pre-fetched server-side seat limit (resolved outside any DB transaction by
+        // acceptInviteWithSeatCeiling) so no outbound HTTP I/O runs while holding invite_accept's DB locks.
+        // Direct executeOrgless callers fall back to resolveSeatHardLimit for defense in depth.
+        const prefetched = prefetchedSeatLimits.getStore();
+        const seatHardLimit =
+          prefetched !== undefined && prefetched.has(ctx.orgId)
+            ? (prefetched.get(ctx.orgId) ?? null)
+            : await resolveSeatHardLimit(options.billingSnapshot, ctx.orgId);
         if (seatHardLimit !== null) {
           // Serialize concurrent accepts per org so an org downgraded below its pending invites cannot exceed
           // quotas.seats.hard. bootstrap (invite_accept) already inserted this user into tenant_member and marked
@@ -632,6 +650,41 @@ export function inviteAcceptCommand(options: InviteAcceptOptions = {}) {
 }
 
 export const acceptInvite = inviteAcceptCommand();
+
+// Read-only org lookup for an invite token (zero row locks via ludy_kernel.invite_org_id). Returns null on any
+// invalid, mismatched-email, unconfirmed, expired, revoked, or used token so org_id is never leaked.
+export async function lookupInviteOrgId(
+  db: Db,
+  userId: string,
+  token: string,
+  options: { upstream: boolean },
+): Promise<string | null> {
+  const { rows } = await sql<{ org_id: string | null }>`
+    SELECT ludy_kernel.invite_org_id(${userId}::uuid, ${token}, ${options.upstream}) AS org_id`.execute(db);
+  return rows[0]?.org_id ?? null;
+}
+
+// Accepts an invite after resolving the org's billing seat ceiling strictly outside any DB transaction or lock
+// (docs/plan/ludy-cloud-billing-entitlements.md Section 4.3).
+export async function acceptInviteWithSeatCeiling(
+  runtime: Runtime,
+  actor: UserActor,
+  token: string,
+  billingSnapshot?: SeatCeilingSnapshotReader | undefined,
+): Promise<AcceptedInvite> {
+  let prefetched: Map<string, number | null> | undefined;
+  if (billingSnapshot) {
+    const orgId = await runtime.forUser(actor, (db) =>
+      lookupInviteOrgId(db, actor.userId, token, { upstream: upstreamAuth(runtime.sessionMode) }),
+    );
+    if (orgId) {
+      const limit = await resolveSeatHardLimit(billingSnapshot, orgId);
+      prefetched = new Map([[orgId, limit]]);
+    }
+  }
+  const run = () => runtime.executeOrgless<AcceptedInvite>('kernel.member.invite.accept', { token }, { actor });
+  return prefetched ? prefetchedSeatLimits.run(prefetched, run) : run();
+}
 
 export interface InvitePreview {
   orgName: string;

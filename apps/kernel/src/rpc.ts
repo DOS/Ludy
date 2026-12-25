@@ -193,12 +193,14 @@ import {
   listUserExternalOrgs,
   myOrgs,
   offTaxLookupProvider,
+  acceptInviteWithSeatCeiling,
   previewInvite,
   revokeOwnSessionsWithoutOrg,
   sessionOrgs,
   syncUserExternalOrgs,
   upstreamAuth,
   type AcceptedInvite,
+  type SeatCeilingSnapshotReader,
   type BulkApproveResult,
   type ChannelConnectInput,
   type ChannelConnectionView,
@@ -1639,6 +1641,8 @@ export function createRpcHandler(
   externalOrgSync?: { mode: 'off' | 'jwt'; db: Db },
   // Optional credential broker for HMAC-signed deal booking links (#8250). Falls back to channels.broker when omitted.
   dealBookingBroker?: DealBookingKeyBroker,
+  // Optional server-side billing snapshot reader for pre-lock seat ceiling resolution on invite.accept (#12738).
+  billingSnapshot?: SeatCeilingSnapshotReader,
 ) {
   const os = implement(contract).$context<RpcContext>();
   const draftBucket = (perUserPerMinute = 6, perOrgPerMinute = 30) =>
@@ -10112,9 +10116,7 @@ export function createRpcHandler(
         ),
       ),
       accept: os.invites.accept.handler(({ context, input }) =>
-        guard(() =>
-          runtime.executeOrgless<AcceptedInvite>('kernel.member.invite.accept', { token: input.token }, { actor: actorOf(context.user) }),
-        ),
+        guard(() => acceptInviteWithSeatCeiling(runtime, actorOf(context.user), input.token, billingSnapshot)),
       ),
     },
     sessions: {
