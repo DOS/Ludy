@@ -549,43 +549,76 @@ describe('Batch 98 P1 #2: Starter onboarding PDFs populate selected employee nam
     );
   });
 
-  it('distinguishes unmodified system-installed starter templates from customized templates', () => {
-    const systemStarterDetail = {
-      template: {
-        routingMode: 'parallel',
-        subject: null,
-        message: null,
-        sourceDocxFileId: null,
-        mergeVariables: [],
-      },
-      documents: [{ id: 'doc-1' }],
-      roles: [
-        { roleKey: 'r1', roleLabel: 'BÊN A (Công ty / Employer)' },
-        { roleKey: 'r2', roleLabel: 'BÊN B (Nhân sự cam kết / Employee)' },
+  it('distinguishes unmodified system-installed starter templates from customized templates across all 5 Wave 43E kinds', () => {
+    const serverRoleLabelsByKind: Partial<Record<string, readonly [string, string]>> = {
+      internal_employee_nda: ['BÊN A (Công ty / Employer)', 'BÊN B (Nhân sự cam kết / Employee)'],
+      employee_asset_handover: ['BÊN A (Bên giao tài sản / Company)', 'BÊN B (Bên nhận tài sản / Employee)'],
+      company_handbook_ack: ['BÊN A (Công ty / Employer)', 'BÊN B (Nhân viên xác nhận / Employee)'],
+      internal_advance_request: ['BÊN A (Người phê duyệt / Company Approver)', 'BÊN B (Người đề nghị / Employee)'],
+      internal_signing_auth: [
+        'BÊN A (Người ủy quyền / Legal Representative)',
+        'BÊN B (Nhân sự được ủy quyền / Authorized Employee)',
       ],
-      fields: [{}, {}, {}, {}, {}, {}],
     };
-    expect(isUnmodifiedSystemStarterTemplate(systemStarterDetail, 'internal_employee_nda')).toBe(true);
 
-    // Customized subject/message, DOCX merge template, or custom role must NOT be treated as unmodified starter.
-    expect(
-      isUnmodifiedSystemStarterTemplate(
-        { ...systemStarterDetail, template: { ...systemStarterDetail.template, subject: 'Custom subject' } },
-        'internal_employee_nda',
-      ),
-    ).toBe(false);
-    expect(
-      isUnmodifiedSystemStarterTemplate(
-        {
-          ...systemStarterDetail,
-          roles: [
-            { roleKey: 'r1', roleLabel: 'Giám đốc Nhân sự' },
-            { roleKey: 'r2', roleLabel: 'BÊN B (Nhân sự cam kết / Employee)' },
-          ],
+    for (const starter of WAVE43E_ONBOARDING_STARTERS) {
+      const pair = serverRoleLabelsByKind[starter.kind];
+      expect(pair).toBeDefined();
+      const [partyARole, partyBRole] = pair!;
+      const systemStarterDetail = {
+        template: {
+          routingMode: 'parallel',
+          allowDelegation: false,
+          subject: null,
+          message: null,
+          expiresInHours: null,
+          sourceDocxFileId: null,
+          mergeVariables: [],
+          shareSummaryWithSigners: false,
+          sharedSummary: null,
         },
-        'internal_employee_nda',
-      ),
-    ).toBe(false);
+        documents: [{ id: 'doc-1' }],
+        approvers: [],
+        roles: [
+          { roleKey: 'r1', roleLabel: partyARole, signerRole: 'signer', deliveryMode: 'link', requireEmailOtp: false },
+          { roleKey: 'r2', roleLabel: partyBRole, signerRole: 'signer', deliveryMode: 'link', requireEmailOtp: false },
+        ],
+        fields: [{}, {}, {}, {}, {}, {}],
+      };
+      expect(isUnmodifiedSystemStarterTemplate(systemStarterDetail, starter.kind)).toBe(true);
+
+      // Customized templates (approvers, OTP, expiry, subject, or custom roles) must NOT be replaced.
+      expect(
+        isUnmodifiedSystemStarterTemplate(
+          { ...systemStarterDetail, approvers: [{ id: 'apr-1' }] },
+          starter.kind,
+        ),
+      ).toBe(false);
+      expect(
+        isUnmodifiedSystemStarterTemplate(
+          {
+            ...systemStarterDetail,
+            roles: [
+              systemStarterDetail.roles[0]!,
+              { ...systemStarterDetail.roles[1]!, requireEmailOtp: true },
+            ],
+          },
+          starter.kind,
+        ),
+      ).toBe(false);
+      expect(
+        isUnmodifiedSystemStarterTemplate(
+          { ...systemStarterDetail, template: { ...systemStarterDetail.template, subject: 'Custom subject' } },
+          starter.kind,
+        ),
+      ).toBe(false);
+      expect(
+        isUnmodifiedSystemStarterTemplate(
+          { ...systemStarterDetail, template: { ...systemStarterDetail.template, expiresInHours: 48 } },
+          starter.kind,
+        ),
+      ).toBe(false);
+    }
   });
 
   it('never prints the employee name as company representative when companyRepName is blank', async () => {

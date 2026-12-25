@@ -540,8 +540,8 @@ const ONBOARDING_STARTER_SCOPE_BY_KIND: Readonly<
   company_handbook_ack: {
     vi: 'Xác nhận đã tiếp nhận, đọc hiểu và cam kết tuân thủ Nội quy lao động, chính sách làm việc và quy định bảo mật của công ty.',
     en: 'Acknowledgement of receipt, understanding, and compliance with the Company Handbook, workplace policies, and security rules.',
-    partyARoleVi: 'BÊN A (Công ty / Company)',
-    partyBRoleVi: 'BÊN B (Nhân viên / Employee)',
+    partyARoleVi: 'BÊN A (Công ty / Employer)',
+    partyBRoleVi: 'BÊN B (Nhân viên xác nhận / Employee)',
   },
   internal_advance_request: {
     vi: 'Đề nghị tạm ứng công tác phí hoặc thanh toán chi phí vận hành nội bộ, cam kết hoàn ứng và nộp đủ chứng từ kế toán đúng hạn.',
@@ -552,8 +552,8 @@ const ONBOARDING_STARTER_SCOPE_BY_KIND: Readonly<
   internal_signing_auth: {
     vi: 'Ủy quyền ký duyệt phiếu chi nội bộ, biên bản bàn giao và đơn đặt hàng trong phạm vi và thời hạn xác định.',
     en: 'Time-bounded internal authorization to sign payment vouchers, handover minutes, and purchase orders within defined limits.',
-    partyARoleVi: 'BÊN A (Người ủy quyền / Authorizer)',
-    partyBRoleVi: 'BÊN B (Nhân sự được ủy quyền / Authorized Staff)',
+    partyARoleVi: 'BÊN A (Người ủy quyền / Legal Representative)',
+    partyBRoleVi: 'BÊN B (Nhân sự được ủy quyền / Authorized Employee)',
   },
   service_agreement: {
     vi: 'Cung cấp dịch vụ chuyên môn theo báo giá và lịch bàn giao đã thống nhất giữa hai bên.',
@@ -759,32 +759,66 @@ export function isUnmodifiedSystemStarterTemplate(
   detail: {
     readonly template: {
       readonly routingMode: string;
+      readonly allowDelegation?: boolean | undefined;
       readonly subject: string | null;
       readonly message: string | null;
+      readonly expiresInHours?: number | null | undefined;
       readonly sourceDocxFileId?: string | null | undefined;
       readonly mergeVariables?: readonly string[] | undefined;
+      readonly shareSummaryWithSigners?: boolean | undefined;
+      readonly sharedSummary?: unknown | null | undefined;
     };
     readonly documents?: readonly unknown[] | undefined;
-    readonly roles: readonly Pick<SignTemplateRoleRecord, 'roleKey' | 'roleLabel'>[];
-    readonly fields: readonly unknown[];
+    readonly approvers?: readonly unknown[] | undefined;
+    readonly roles: readonly (Pick<SignTemplateRoleRecord, 'roleKey' | 'roleLabel'> & {
+      readonly signerRole?: string | undefined;
+      readonly deliveryMode?: string | undefined;
+      readonly requireEmailOtp?: boolean | undefined;
+      readonly fixedName?: string | null | undefined;
+      readonly fixedEmail?: string | null | undefined;
+    })[];
+    readonly fields: readonly {
+      readonly roleKey?: string | undefined;
+      readonly fieldType?: string | undefined;
+      readonly condition?: unknown | null | undefined;
+      readonly formula?: unknown | null | undefined;
+      readonly validation?: unknown | null | undefined;
+      readonly prefillValue?: string | null | undefined;
+    }[];
   },
   starterKind: SignStarterTemplateKind,
 ): boolean {
   const scopeMeta = ONBOARDING_STARTER_SCOPE_BY_KIND[starterKind];
   if (detail.template.routingMode !== 'parallel') return false;
+  if (detail.template.allowDelegation) return false;
   if (detail.template.subject || detail.template.message) return false;
+  if (detail.template.expiresInHours !== undefined && detail.template.expiresInHours !== null) return false;
+  if (detail.template.shareSummaryWithSigners || detail.template.sharedSummary) return false;
   if (detail.template.sourceDocxFileId) return false;
   if ((detail.template.mergeVariables?.length ?? 0) > 0) return false;
   if ((detail.documents?.length ?? 0) > 1) return false;
+  if ((detail.approvers?.length ?? 0) > 0) return false;
   if (detail.roles.length !== 2 || detail.fields.length !== 6) return false;
+
   const r1 = detail.roles.find((role) => role.roleKey === 'r1');
   const r2 = detail.roles.find((role) => role.roleKey === 'r2');
-  return Boolean(
-    r1 &&
-      r2 &&
-      r1.roleLabel === scopeMeta.partyARoleVi &&
-      r2.roleLabel === scopeMeta.partyBRoleVi,
-  );
+  if (!r1 || !r2) return false;
+  if (r1.roleLabel !== scopeMeta.partyARoleVi || r2.roleLabel !== scopeMeta.partyBRoleVi) {
+    return false;
+  }
+  for (const role of [r1, r2]) {
+    if (role.signerRole && role.signerRole !== 'signer') return false;
+    if (role.deliveryMode && role.deliveryMode !== 'link') return false;
+    if (role.requireEmailOtp) return false;
+    if (role.fixedName || role.fixedEmail) return false;
+  }
+
+  for (const field of detail.fields) {
+    if (field.condition || field.formula || field.validation || field.prefillValue) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function readSignErrorCode(err: unknown): string | null {
@@ -845,13 +879,13 @@ export async function sendOnboardingEnvelopeWithInspectRetry(input: {
         throw sendErr;
       }
       const code = readSignErrorCode(sendErr);
-      const isRetryable =
-        code === 'SIGN_DOCUMENT_NOT_INSPECTED' || code === 'SIGN_VERSION_CONFLICT';
-      if (!isRetryable || attempt === maxAttempts - 1) {
+      // Only retry when the server explicitly reports async PDF inspection is still pending.
+      // Never auto-retry SIGN_VERSION_CONFLICT so concurrent edits by another user are never sent unreviewed.
+      if (code !== 'SIGN_DOCUMENT_NOT_INSPECTED' || attempt === maxAttempts - 1) {
         return 'draft';
       }
 
-      // Wait for async PDF inspection to finish, then re-read the envelope to pick up any version bump.
+      // Wait for async PDF inspection to finish, then re-read the envelope to pick up the inspection version bump.
       for (let poll = attempt; poll < maxAttempts - 1; poll += 1) {
         if (delayMs > 0) {
           await new Promise((resolve) => setTimeout(resolve, delayMs));
@@ -873,6 +907,10 @@ export async function sendOnboardingEnvelopeWithInspectRetry(input: {
           return 'draft';
         }
         if (latest.envelope.inspectStatus === 'passed') {
+          // Only accept a single-step inspection version bump (+0 or +1); larger jumps indicate concurrent edits.
+          if (latest.envelope.version > currentVersion + 1) {
+            return 'draft';
+          }
           currentVersion = latest.envelope.version;
           break;
         }
@@ -936,6 +974,7 @@ export interface SendOnboardingStarterDocumentInput {
     orgSlug?: string | null,
     expectedSessionId?: string | null,
   ) => Promise<{ version: number }>;
+  readonly onEnvelopeCreated?: ((envelopeId: string) => void) | undefined;
 }
 
 export async function sendOnboardingStarterDocument(
@@ -1013,6 +1052,7 @@ export async function sendOnboardingStarterDocument(
     input.targetSlug,
     input.expectedSessionId,
   );
+  input.onEnvelopeCreated?.(created.envelopeId);
 
   if (!input.isScopeCurrent()) {
     return { cancelled: true };
@@ -1466,11 +1506,11 @@ export function OnboardingPacketDrawer({
           signApi.addSigner(payload, orgSlugArg, sessionArg),
         setFields: (envelopeId, fields, orgSlugArg, sessionArg) =>
           signApi.setFields(envelopeId, fields, orgSlugArg, sessionArg),
+        onEnvelopeCreated,
       });
       if (createdStarter.cancelled) {
         return { cancelled: true };
       }
-      onEnvelopeCreated(createdStarter.envelopeId);
       const finalStatus = await sendWithInspectRetry(
         createdStarter.envelopeId,
         envelopeTitle,

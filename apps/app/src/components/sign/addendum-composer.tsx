@@ -505,11 +505,11 @@ export async function executeAddendumCreation(
     pdfBytes = base64ToPdfBytes(rendered.pdfBase64);
     filename = rendered.filename;
   } catch (err) {
-    if (err instanceof SignSessionMismatchError || err instanceof SignSessionUnverifiedError) {
-      return { cancelled: true };
-    }
     if (!isSyncScopeCurrent()) {
       return { cancelled: true };
+    }
+    if (err instanceof SignSessionMismatchError || err instanceof SignSessionUnverifiedError) {
+      throw err;
     }
     if (isClientOrDomainRenderError(err)) {
       throw err;
@@ -538,9 +538,6 @@ export async function executeAddendumCreation(
   try {
     uploaded = await input.uploadPdf(pdfFile, pinnedOrgSlug, pinnedSessionId);
   } catch (err) {
-    if (err instanceof SignSessionMismatchError) {
-      return { cancelled: true };
-    }
     if (!isSyncScopeCurrent()) {
       return { cancelled: true };
     }
@@ -568,19 +565,13 @@ export async function executeAddendumCreation(
       pinnedSessionId,
     );
   } catch (err) {
-    if (err instanceof SignSessionMismatchError) {
-      return { cancelled: true };
-    }
     if (!isSyncScopeCurrent()) {
       return { cancelled: true };
     }
     throw err;
   }
 
-  if (!(await isScopeCurrent())) {
-    return { cancelled: true };
-  }
-
+  // Envelope is already created in pinnedOrgSlug; return its ID so the UI can navigate if still in scope.
   return { cancelled: false, envelopeId: created.envelopeId };
 }
 
