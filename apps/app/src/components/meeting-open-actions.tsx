@@ -40,6 +40,7 @@ import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { ConfirmDialog } from './confirm-dialog.tsx';
 import { DateInput, hasInvalidDate } from './date-input.tsx';
+import { MeetingActionInboxDispatch, type CompletedActionUndoOffer } from './meeting-action-inbox-dispatch.tsx';
 import { MeetingActionTimebox } from './meeting-action-timebox.tsx';
 import { isAiStatusError, MeetingAsk } from './meeting-ask.tsx';
 import { MeetingNextMeeting } from './meeting-next.tsx';
@@ -50,7 +51,18 @@ import { Empty, ErrorText, ListSkeleton, LoadError } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { useAiAvailability } from '../lib/ai-availability.ts';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
-import { useModulesVersion } from '../lib/org-modules.ts';
+import {
+  ACTION_URGENCY_BUCKETS,
+  buildAssigneeFilterOptions,
+  buildMeetingFilterOptions,
+  countActionUrgencyBuckets,
+  extractVisibleAcceptedTaskIds,
+  filterInboxActionRows,
+  getActionInboxCopy,
+  normalizeUuid,
+  type ActionUrgencyBucket,
+} from '../lib/meeting-action-inbox.ts';
+import { installedModules, useModulesVersion } from '../lib/org-modules.ts';
 import {
   EMPTY_OPEN_ACTIONS_FILTERS,
   OPEN_ACTIONS_GROUP_MODES,
@@ -83,6 +95,9 @@ function nonSearchSyncKey(filters: OpenActionsFilters, groupBy: OpenActionsGroup
   return JSON.stringify([
     filters.ownerScope,
     filters.overdueOnly,
+    filters.urgency ?? 'all',
+    filters.assigneeUserId ?? '',
+    filters.meetingId ?? '',
     filters.partyId,
     filters.dealId,
     filters.projectId,
@@ -171,8 +186,14 @@ export function openActionsFilterInput(filters: OpenActionsFilters): OpenFocusAs
 
 export function openActionsInput(filters: OpenActionsFilters, page: number): OpenActionItemsInput {
   const offset = page * OPEN_ACTIONS_PAGE_DEFAULT;
+  const urgency = !filters.overdueOnly && filters.urgency && filters.urgency !== 'all' ? filters.urgency : undefined;
+  const assigneeUserId = filters.assigneeUserId && filters.assigneeUserId !== '' ? filters.assigneeUserId : undefined;
+  const meetingId = filters.meetingId && filters.meetingId !== '' ? filters.meetingId : undefined;
   return {
     ...openActionsFilterInput(filters),
+    ...(urgency !== undefined ? { urgency } : {}),
+    ...(assigneeUserId !== undefined ? { assigneeUserId } : {}),
+    ...(meetingId !== undefined ? { meetingId } : {}),
     limit: OPEN_ACTIONS_PAGE_DEFAULT,
     ...(offset > 0 ? { offset } : {}),
   };
@@ -348,6 +369,23 @@ function hasNotesModule(): boolean {
   } catch {
     return false;
   }
+}
+
+function hasOrgModule(name: 'projects' | 'crm'): boolean {
+  try {
+    return installedModules().includes(name);
+  } catch {
+    return false;
+  }
+}
+
+function makeUndoIdempotencyKey(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  const hex = (len: number) =>
+    Array.from({ length: len }, () => Math.floor(Math.random() * 16).toString(16)).join('');
+  return `${hex(8)}-${hex(4)}-4${hex(3)}-${(8 + Math.floor(Math.random() * 4)).toString(16)}${hex(3)}-${hex(12)}`;
 }
 
 function invalidateOpenActionQueries(): void {
@@ -1428,6 +1466,9 @@ function OpenActionCard({
   members,
   canAccept,
   notesOn,
+  projectsOn,
+  crmOn,
+  linkedProject,
   aiOff,
   acceptedExternally,
   dismissedExternally,
@@ -1440,6 +1481,9 @@ function OpenActionCard({
   showMeetingMeta = true,
   showScheduleAction = false,
   onScheduleFollowup,
+  statusResetVersion,
+  onCompletedUndoOffer,
+  onStatusReverted,
   onToggleForm,
   onSubmitAccept,
   onToggleSelect,
@@ -1450,6 +1494,9 @@ function OpenActionCard({
   members: readonly MemberItem[];
   canAccept: boolean;
   notesOn: boolean;
+  projectsOn: boolean;
+  crmOn: boolean;
+  linkedProject: { id: string; name: string } | null;
   aiOff: boolean;
   acceptedExternally: boolean;
   dismissedExternally: boolean;
@@ -1462,6 +1509,9 @@ function OpenActionCard({
   showMeetingMeta?: boolean;
   showScheduleAction?: boolean;
   onScheduleFollowup?: ((target: { meetingId: string; meetingTitle: string }) => void) | undefined;
+  statusResetVersion?: number | undefined;
+  onCompletedUndoOffer?: ((offer: CompletedActionUndoOffer) => void) | undefined;
+  onStatusReverted?: ((itemId: string) => void) | undefined;
   onToggleForm: (itemId: string, nextOpen: boolean) => void;
   onSubmitAccept: (vars: AcceptOpenActionVariables) => void;
   onToggleSelect: (itemId: string, next: boolean) => void;
@@ -1690,6 +1740,21 @@ function OpenActionCard({
           </SmoothDisclosure>
         </div>
       )}
+
+      {!dismissedExternally && (
+        <MeetingActionInboxDispatch
+          slug={slug}
+          row={row}
+          canWrite={canAccept}
+          projectsInstalled={projectsOn}
+          crmInstalled={crmOn}
+          linkedProject={linkedProject}
+          disabled={bulkBusy || acceptPending || (acceptedExternally && !row.taskId)}
+          statusResetVersion={statusResetVersion}
+          onCompletedUndoOffer={onCompletedUndoOffer}
+          onStatusReverted={onStatusReverted}
+        />
+      )}
     </li>
   );
 }
@@ -1749,12 +1814,15 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
   const root = useTranslations();
   const t = useTranslations('meetings.openActions');
   const locale = useLocale() === 'en' ? 'en' : 'vi';
+  const inboxCopy = getActionInboxCopy(locale);
   const f = useFormat();
   const idPrefix = useId();
   const titleId = `${idPrefix}-open-actions-title`;
   const askPanelId = `${idPrefix}-open-actions-ask-panel`;
   const searchId = `${idPrefix}-open-actions-q`;
   const ownerId = `${idPrefix}-open-actions-owner`;
+  const assigneeFilterId = `${idPrefix}-open-actions-assignee`;
+  const meetingFilterId = `${idPrefix}-open-actions-meeting`;
   const partyId = `${idPrefix}-open-actions-party`;
   const dealId = `${idPrefix}-open-actions-deal`;
   const projectId = `${idPrefix}-open-actions-project`;
@@ -1764,6 +1832,10 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
   const [filters, setFilters] = useState<OpenActionsFilters>(() => initialUrlState.filters);
   const [groupBy, setGroupBy] = useState<OpenActionsGroupMode>(() => initialUrlState.groupBy);
   const [scheduleTarget, setScheduleTarget] = useState<{ meetingId: string; meetingTitle: string } | null>(null);
+  const [completedUndoOffer, setCompletedUndoOffer] = useState<CompletedActionUndoOffer | null>(null);
+  const [statusResetVersions, setStatusResetVersions] = useState<ReadonlyMap<string, number>>(() => new Map());
+  const [undoBannerPending, setUndoBannerPending] = useState(false);
+  const [undoBannerError, setUndoBannerError] = useState<unknown>(null);
   const [typed, setTyped] = useState<string>(() => initialUrlState.filters.q);
   const [page, setPage] = useState(0);
   const [askOpen, setAskOpen] = useState(false);
@@ -1824,6 +1896,10 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
     setTyped('');
     setPage(0);
     setScheduleTarget(null);
+    setCompletedUndoOffer(null);
+    setStatusResetVersions(new Map());
+    setUndoBannerPending(false);
+    setUndoBannerError(null);
     setAskOpen(false);
     setBulkConfirmOpen(false);
     setDismissConfirmOpen(false);
@@ -1975,6 +2051,8 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
 
   useModulesVersion();
   const notesOn = hasNotesModule();
+  const projectsOn = hasOrgModule('projects');
+  const crmOn = hasOrgModule('crm');
   const ai = useAiAvailability('meetings');
   const orgQuery = useQuery(orpc.org.get.queryOptions());
   const members = orgQuery.data?.members ?? EMPTY_MEMBERS;
@@ -2040,10 +2118,105 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
     () => (!query.error && data ? data.rows.filter((row) => !dismissedIds.has(row.id)) : []),
     [query.error, data, dismissedIds],
   );
+  const todayVn = vietnamToday();
+  const hasServerBucketCounts = data?.todayCount !== undefined && data?.thisWeekCount !== undefined;
+  const pageUrgencyCounts = useMemo(
+    () => countActionUrgencyBuckets(visibleRows, todayVn),
+    [visibleRows, todayVn],
+  );
+  const urgencyCounts = useMemo(() => {
+    if (data && hasServerBucketCounts) {
+      return {
+        all: data.totalOpen,
+        overdue: data.overdueCount,
+        today: data.todayCount ?? 0,
+        this_week: data.thisWeekCount ?? 0,
+      };
+    }
+    return {
+      all: data ? data.totalOpen : pageUrgencyCounts.all,
+      overdue: data ? data.overdueCount : pageUrgencyCounts.overdue,
+      today: pageUrgencyCounts.today,
+      this_week: pageUrgencyCounts.this_week,
+    };
+  }, [data, hasServerBucketCounts, pageUrgencyCounts]);
+  const assigneeOptions = useMemo(() => {
+    if (Array.isArray(data?.assigneeOptions)) {
+      return data.assigneeOptions.map((opt) => ({
+        id: opt.id,
+        label: memberLabel(members, opt.id, opt.name) || opt.name,
+        count: 0,
+      }));
+    }
+    return buildAssigneeFilterOptions(visibleRows, members);
+  }, [data?.assigneeOptions, visibleRows, members]);
+  const meetingOptions = useMemo(() => {
+    if (Array.isArray(data?.meetingOptions)) {
+      return data.meetingOptions.map((opt) => ({
+        id: opt.id,
+        label: opt.name,
+        count: 0,
+      }));
+    }
+    return buildMeetingFilterOptions(visibleRows);
+  }, [data?.meetingOptions, visibleRows]);
+  const activeUrgency: ActionUrgencyBucket = filters.overdueOnly ? 'overdue' : (filters.urgency ?? 'all');
+  const hasServerInboxOnlyFilter =
+    (!filters.overdueOnly && (filters.urgency ?? 'all') !== 'all') ||
+    (filters.assigneeUserId ?? '') !== '' ||
+    (filters.meetingId ?? '') !== '';
+  const inboxCriteria = useMemo(
+    () => ({
+      urgency: filters.overdueOnly ? ('all' as const) : (filters.urgency ?? 'all'),
+      assigneeUserId: filters.assigneeUserId,
+      meetingId: filters.meetingId,
+    }),
+    [filters.overdueOnly, filters.urgency, filters.assigneeUserId, filters.meetingId],
+  );
+  // Server applies urgency/assignee/meeting before LIMIT/OFFSET; only run client fallback when a legacy response lacks server counts.
+  const displayRows = useMemo(
+    () => (data ? (hasServerBucketCounts ? data.rows : filterInboxActionRows(data.rows, inboxCriteria, todayVn)) : []),
+    [data, hasServerBucketCounts, inboxCriteria, todayVn],
+  );
+  const filteredVisibleRows = useMemo(
+    () => (hasServerBucketCounts ? visibleRows : filterInboxActionRows(visibleRows, inboxCriteria, todayVn)),
+    [hasServerBucketCounts, visibleRows, inboxCriteria, todayVn],
+  );
+  const visibleAcceptedTaskIds = useMemo(
+    () => extractVisibleAcceptedTaskIds(data?.rows ?? []),
+    [data?.rows],
+  );
+  // Single batched Projects membership read over all visible caller-readable accepted tasks (zero N+1 reads).
+  const taskProjectsQuery = useQuery({
+    ...orpc.projects.taskProjects.queryOptions({ input: { taskIds: visibleAcceptedTaskIds } }),
+    enabled:
+      trackedSlug === slug &&
+      !query.isPlaceholderData &&
+      projectsOn &&
+      canAccept &&
+      visibleAcceptedTaskIds.length > 0,
+    staleTime: 30_000,
+    refetchOnWindowFocus: false,
+    retry: false,
+  });
+  const taskProjectByTaskId = useMemo(() => {
+    const map = new Map<string, { id: string; name: string }>();
+    const entries = taskProjectsQuery.data;
+    if (Array.isArray(entries)) {
+      for (const entry of entries) {
+        if (!entry || typeof entry !== 'object') continue;
+        const tid = normalizeUuid(entry.taskId);
+        if (tid !== '' && entry.project && typeof entry.project.id === 'string') {
+          map.set(tid, { id: entry.project.id, name: entry.project.name ?? '' });
+        }
+      }
+    }
+    return map;
+  }, [taskProjectsQuery.data]);
   const unassignedOwnerLabel = t('group.unassignedOwner');
   const checklistText = useMemo(() => {
     try {
-      return formatOpenActionsChecklistPlainText(visibleRows, {
+      return formatOpenActionsChecklistPlainText(filteredVisibleRows, {
         groupBy,
         locale,
         members,
@@ -2052,12 +2225,12 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
     } catch {
       return '';
     }
-  }, [visibleRows, groupBy, locale, members, unassignedOwnerLabel]);
+  }, [filteredVisibleRows, groupBy, locale, members, unassignedOwnerLabel]);
 
   const handleCopyChecklist = () => {
-    if (visibleRows.length === 0 || query.isPlaceholderData || checklistText === '') return;
+    if (filteredVisibleRows.length === 0 || query.isPlaceholderData || checklistText === '') return;
     const seq = ++copyRequestSeqRef.current;
-    const count = visibleRows.length;
+    const count = filteredVisibleRows.length;
     const clipboard = typeof navigator === 'undefined' ? undefined : navigator.clipboard;
     void copyPlainText(checklistText, clipboard).then((ok) => {
       if (copyRequestSeqRef.current !== seq) return;
@@ -2098,10 +2271,10 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
   const showAiToggle = ai.status !== 'off';
   // The click of "what to do first" reads the first rows of the list with these filters; a result belongs to the filters it was made with, so it is dropped (the component remounts) when they change.
   const focusAsk = openActionsFilterInput(activeFilters);
-  const eligibleCleanRows = (data?.rows ?? []).filter(
+  const eligibleCleanRows = displayRows.filter(
     (row) => !acceptedIds.has(row.id) && !dismissedIds.has(row.id) && isCleanBulkAcceptable(row),
   );
-  const dismissEligibleRows = (data?.rows ?? []).filter(
+  const dismissEligibleRows = displayRows.filter(
     (row) => !acceptedIds.has(row.id) && !dismissedIds.has(row.id) && isBulkDismissEligible(row),
   );
   const selectedEligibleRows = dismissEligibleRows.filter((row) => selectedIds.has(row.id));
@@ -2693,6 +2866,41 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
     }
   };
 
+  const handleUndoCompletedBanner = async () => {
+    const offer = completedUndoOffer;
+    if (!offer || undoBannerPending) return;
+    const reqSlug = activeSlugRef.current;
+    setUndoBannerPending(true);
+    setUndoBannerError(null);
+    try {
+      await orpc.tasks.setStatus.call({
+        id: offer.taskId,
+        status: offer.previousStatus,
+        idempotencyKey: makeUndoIdempotencyKey(),
+      });
+      if (activeSlugRef.current !== reqSlug) return;
+      invalidateOpenActionQueries();
+      if (mountedRef.current) {
+        setCompletedUndoOffer((cur) => (cur?.itemId === offer.itemId ? null : cur));
+        setStatusResetVersions((prev) => {
+          const next = new Map(prev);
+          next.set(offer.itemId, (next.get(offer.itemId) ?? 0) + 1);
+          return next;
+        });
+      }
+      toast(inboxCopy.undoneToast, 'success');
+    } catch (error: unknown) {
+      if (mountedRef.current && activeSlugRef.current === reqSlug) {
+        setUndoBannerError(error);
+        toast(errorMessage(error), 'error');
+      }
+    } finally {
+      if (mountedRef.current && activeSlugRef.current === reqSlug) {
+        setUndoBannerPending(false);
+      }
+    }
+  };
+
   const renderRowList = (
     rows: readonly OpenActionItemRow[],
     opts: { showMeetingMeta: boolean; showScheduleAction: boolean; listClassName?: string; listTestId?: string },
@@ -2701,32 +2909,47 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
       className={opts.listClassName ?? 'divide-y'}
       {...(opts.listTestId !== undefined ? { 'data-testid': opts.listTestId } : {})}
     >
-      {rows.map((row) => (
-        <OpenActionCard
-          key={`${slug}:${row.id}`}
-          slug={slug}
-          row={row}
-          typed={filters.q}
-          members={members}
-          canAccept={canAccept}
-          notesOn={notesOn}
-          aiOff={ai.status === 'off'}
-          acceptedExternally={acceptedIds.has(row.id)}
-          dismissedExternally={dismissedIds.has(row.id)}
-          selected={selectedIds.has(row.id)}
-          bulkBusy={bulkBusy}
-          formOpen={openFormIds.has(row.id)}
-          acceptPending={pendingAcceptIds.has(row.id)}
-          acceptError={itemAcceptErrors.get(row.id) ?? null}
-          initialDraft={trackedSlug === slug ? itemDraftsRef.current.get(row.id) : undefined}
-          showMeetingMeta={opts.showMeetingMeta}
-          showScheduleAction={opts.showScheduleAction}
-          onScheduleFollowup={setScheduleTarget}
-          onToggleForm={toggleItemForm}
-          onSubmitAccept={handleSubmitAccept}
-          onToggleSelect={toggleSelect}
-        />
-      ))}
+      {rows.map((row) => {
+        const readableTaskId = row.taskHidden === true ? '' : normalizeUuid(row.taskId);
+        const linkedProject = readableTaskId !== '' ? (taskProjectByTaskId.get(readableTaskId) ?? null) : null;
+        return (
+          <OpenActionCard
+            key={`${slug}:${row.id}`}
+            slug={slug}
+            row={row}
+            typed={filters.q}
+            members={members}
+            canAccept={canAccept}
+            notesOn={notesOn}
+            projectsOn={projectsOn}
+            crmOn={crmOn}
+            linkedProject={linkedProject}
+            aiOff={ai.status === 'off'}
+            acceptedExternally={acceptedIds.has(row.id)}
+            dismissedExternally={dismissedIds.has(row.id)}
+            selected={selectedIds.has(row.id)}
+            bulkBusy={bulkBusy}
+            formOpen={openFormIds.has(row.id)}
+            acceptPending={pendingAcceptIds.has(row.id)}
+            acceptError={itemAcceptErrors.get(row.id) ?? null}
+            initialDraft={trackedSlug === slug ? itemDraftsRef.current.get(row.id) : undefined}
+            showMeetingMeta={opts.showMeetingMeta}
+            showScheduleAction={opts.showScheduleAction}
+            onScheduleFollowup={setScheduleTarget}
+            statusResetVersion={statusResetVersions.get(row.id) ?? 0}
+            onCompletedUndoOffer={(offer) => {
+              setUndoBannerError(null);
+              setCompletedUndoOffer(offer);
+            }}
+            onStatusReverted={(itemId) => {
+              setCompletedUndoOffer((cur) => (cur?.itemId === itemId ? null : cur));
+            }}
+            onToggleForm={toggleItemForm}
+            onSubmitAccept={handleSubmitAccept}
+            onToggleSelect={toggleSelect}
+          />
+        );
+      })}
     </ul>
   );
 
@@ -2858,7 +3081,9 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
         </div>
       )}
 
-      {data && data.rows.length > 0 && <MeetingOpenFocus key={`${slug}:${JSON.stringify(focusAsk)}`} slug={slug} ask={focusAsk} />}
+      {data && data.rows.length > 0 && !hasServerInboxOnlyFilter && (
+        <MeetingOpenFocus key={`${slug}:${JSON.stringify(focusAsk)}`} slug={slug} ask={focusAsk} />
+      )}
       {bulkError !== null && (
         <div data-testid="open-actions-bulk-error">
           <ErrorText>{errorMessage(bulkError)}</ErrorText>
@@ -2939,7 +3164,7 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
               aria-pressed={filters.overdueOnly}
               className="max-md:min-h-11"
               data-testid="open-actions-preset-overdue"
-              onClick={() => change({ overdueOnly: !filters.overdueOnly })}
+              onClick={() => change({ overdueOnly: !filters.overdueOnly, urgency: undefined })}
             >
               {t('presets.overdue')}
             </Button>
@@ -2961,7 +3186,7 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
               type="button"
               size="sm"
               variant="outline"
-              disabled={visibleRows.length === 0 || query.isPlaceholderData}
+              disabled={filteredVisibleRows.length === 0 || query.isPlaceholderData}
               onClick={handleCopyChecklist}
               className="max-md:min-h-11"
               data-testid="open-actions-copy-checklist"
@@ -2979,6 +3204,48 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
           </div>
         </div>
 
+        <div
+          className="flex min-w-0 max-w-full flex-wrap items-center gap-2"
+          role="group"
+          aria-label={inboxCopy.urgencyGroupLabel}
+          data-testid="open-actions-urgency-pills"
+        >
+          {ACTION_URGENCY_BUCKETS.map((bucket) => {
+            const label =
+              bucket === 'all'
+                ? inboxCopy.urgencyAll
+                : bucket === 'overdue'
+                  ? inboxCopy.urgencyOverdue
+                  : bucket === 'today'
+                    ? inboxCopy.urgencyToday
+                    : inboxCopy.urgencyThisWeek;
+            const hideCount =
+              !hasServerBucketCounts && filters.overdueOnly && (bucket === 'today' || bucket === 'this_week');
+            const count = urgencyCounts[bucket];
+            const active = activeUrgency === bucket;
+            return (
+              <Button
+                key={bucket}
+                type="button"
+                size="sm"
+                variant={active ? 'secondary' : 'outline'}
+                aria-pressed={active}
+                className="max-md:min-h-11 tabular-nums"
+                data-testid={`open-actions-urgency-${bucket}`}
+                onClick={() => {
+                  if (bucket === 'all') {
+                    change({ urgency: undefined, overdueOnly: false });
+                  } else {
+                    change({ urgency: bucket, overdueOnly: false });
+                  }
+                }}
+              >
+                {hideCount ? label : `${label} (${count})`}
+              </Button>
+            );
+          })}
+        </div>
+
         <div className="flex min-w-0 flex-wrap items-end gap-3" data-testid="open-actions-filters-row">
           <div className="min-w-0 w-full space-y-1 sm:w-44">
             <Label htmlFor={ownerId}>{t('ownerLabel')}</Label>
@@ -2994,6 +3261,65 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
               <NativeSelectOption value="unassigned">{t('ownerUnassigned')}</NativeSelectOption>
             </NativeSelect>
           </div>
+
+          {(assigneeOptions.length > 0 || (filters.assigneeUserId ?? '') !== '') && (
+            <div className="min-w-0 w-full space-y-1 sm:w-44">
+              <Label htmlFor={assigneeFilterId}>{inboxCopy.assigneeLabel}</Label>
+              <NativeSelect
+                id={assigneeFilterId}
+                value={filters.assigneeUserId ?? ''}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  change({ assigneeUserId: val !== '' ? val : undefined });
+                }}
+                className="w-full [&_select]:max-md:min-h-11"
+                data-testid="open-actions-assignee-select"
+              >
+                <NativeSelectOption value="">{inboxCopy.assigneeAll}</NativeSelectOption>
+                {(filters.assigneeUserId ?? '') !== '' &&
+                  !assigneeOptions.some((opt) => opt.id === filters.assigneeUserId) && (
+                    <NativeSelectOption value={filters.assigneeUserId ?? ''}>
+                      {memberLabel(members, filters.assigneeUserId ?? '', filters.assigneeUserId ?? '') ||
+                        filters.assigneeUserId}
+                    </NativeSelectOption>
+                  )}
+                {assigneeOptions.map((opt) => (
+                  <NativeSelectOption key={opt.id} value={opt.id}>
+                    {opt.count > 0 ? `${opt.label} (${opt.count})` : opt.label}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            </div>
+          )}
+
+          {(meetingOptions.length > 0 || (filters.meetingId ?? '') !== '') && (
+            <div className="min-w-0 w-full space-y-1 sm:w-48">
+              <Label htmlFor={meetingFilterId}>{inboxCopy.meetingLabel}</Label>
+              <NativeSelect
+                id={meetingFilterId}
+                value={filters.meetingId ?? ''}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  change({ meetingId: val !== '' ? val : undefined });
+                }}
+                className="w-full [&_select]:max-md:min-h-11"
+                data-testid="open-actions-meeting-select"
+              >
+                <NativeSelectOption value="">{inboxCopy.meetingAll}</NativeSelectOption>
+                {(filters.meetingId ?? '') !== '' &&
+                  !meetingOptions.some((opt) => opt.id === filters.meetingId) && (
+                    <NativeSelectOption value={filters.meetingId ?? ''}>
+                      {filters.meetingId}
+                    </NativeSelectOption>
+                  )}
+                {meetingOptions.map((opt) => (
+                  <NativeSelectOption key={opt.id} value={opt.id}>
+                    {opt.count > 0 ? `${opt.label} (${opt.count})` : opt.label}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            </div>
+          )}
 
           {(partyOptions.length > 0 || filters.partyId !== '') && (
             <div className="min-w-0 w-full space-y-1 sm:w-44">
@@ -3068,7 +3394,7 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
             <Checkbox
               id={overdueId}
               checked={filters.overdueOnly}
-              onCheckedChange={(checked) => change({ overdueOnly: Boolean(checked) })}
+              onCheckedChange={(checked) => change({ overdueOnly: Boolean(checked), urgency: undefined })}
               data-testid="open-actions-overdue-checkbox"
             />
             <Label htmlFor={overdueId} className="cursor-pointer max-md:min-h-11">
@@ -3098,8 +3424,57 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
       </form>
 
       <p role="status" className="sr-only">
-        {data ? t('status', { count: f.number(data.rows.length) }) : ''}
+        {data ? t('status', { count: f.number(displayRows.length) }) : ''}
       </p>
+
+      {completedUndoOffer !== null && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted/50 px-3 py-2 text-xs"
+          data-testid="open-actions-completed-undo-banner"
+        >
+          <span className="min-w-0 break-words text-foreground">
+            {inboxCopy.completedBannerPrefix}: <strong className="font-medium">{completedUndoOffer.title}</strong>
+          </span>
+          <div className="flex shrink-0 items-center gap-2">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="max-md:min-h-11"
+              loading={undoBannerPending}
+              disabled={undoBannerPending}
+              onClick={() => {
+                void handleUndoCompletedBanner();
+              }}
+              data-testid="open-actions-completed-undo-btn"
+            >
+              {inboxCopy.undoButton}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              className="max-md:min-h-11"
+              disabled={undoBannerPending}
+              aria-label={inboxCopy.dismissBannerLabel}
+              onClick={() => {
+                setCompletedUndoOffer(null);
+                setUndoBannerError(null);
+              }}
+              data-testid="open-actions-completed-undo-dismiss"
+            >
+              {inboxCopy.closeLabel}
+            </Button>
+          </div>
+          {undoBannerError !== null && (
+            <div className="w-full">
+              <ErrorText>{errorMessage(undoBannerError)}</ErrorText>
+            </div>
+          )}
+        </div>
+      )}
 
       <div ref={listRef} tabIndex={-1} className="space-y-3 outline-none" data-testid="open-actions-region">
         {query.error && data && (
@@ -3109,7 +3484,7 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
           <LoadError error={query.error} refetch={query.refetch} isFetching={query.isFetching} />
         ) : !data ? (
           <ListSkeleton rows={3} />
-        ) : data.rows.length === 0 ? (
+        ) : displayRows.length === 0 ? (
           <Empty
             compact
             title={filtered ? t('noneFiltered') : t('none')}
@@ -3117,7 +3492,7 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
           />
         ) : groupBy === 'meeting' ? (
           <div className="space-y-4" data-testid="open-actions-grouped-meeting">
-            {groupOpenActionsByMeeting(data.rows).map((group) => {
+            {groupOpenActionsByMeeting(displayRows).map((group) => {
               const groupHeldAt = safeFormatOpenActionDate(f.date, group.heldAt);
               return (
                 <OpenActionGroupSection
@@ -3167,7 +3542,7 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
           </div>
         ) : groupBy === 'owner' ? (
           <div className="space-y-4" data-testid="open-actions-grouped-owner">
-            {groupOpenActionsByOwner(data.rows, members, t('group.unassignedOwner')).map((group, idx) => (
+            {groupOpenActionsByOwner(displayRows, members, t('group.unassignedOwner')).map((group, idx) => (
               <OpenActionGroupSection
                 key={group.key}
                 headingId={`${idPrefix}-open-actions-owner-group-${idx}`}
@@ -3185,7 +3560,7 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
             ))}
           </div>
         ) : (
-          renderRowList(data.rows, {
+          renderRowList(displayRows, {
             showMeetingMeta: true,
             showScheduleAction: canSchedule,
             listClassName: 'divide-y rounded-lg border border-border bg-card',
