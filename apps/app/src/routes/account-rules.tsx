@@ -3,6 +3,7 @@
 // provenance. Owners and admins remove any rule and add purchase or sales keyword rules; every role reads them. The
 // server enforces every rule; the screen only offers what can succeed and shows the server's reason otherwise.
 import { useMutation, useQuery } from '@tanstack/react-query';
+import { useParams } from '@tanstack/react-router';
 import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent, type RefObject } from 'react';
 import { useTranslations } from 'use-intl';
 import { isRevenueAccount, type CategorizationRule, type DocumentDirection, type Party } from '@ludy/kernel-contract';
@@ -21,12 +22,27 @@ import { ErrorText, Field, RowsSkeleton } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { accountLabel, pickableAccounts } from '../lib/accounts.ts';
 import { ACCOUNT_RULE_EVERY_VENDOR, filterPartyChoices, filterRulesByDirection, filterRulesByVendor, ruleVendorOptions } from '../lib/account-rules.ts';
+import {
+  accountRulesAuditCsvFilename,
+  buildAccountRulesAuditCsv,
+  downloadAccountingRulesCsv,
+  filterAccountRulesBySearch,
+  resolveOrgMatchesSlug,
+} from '../lib/accounting-rules-csv.ts';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { duplicateKeywordRule } from '../lib/duplicates.ts';
 import { fold } from '../lib/palette.ts';
 import { useDebounced } from '../lib/use-debounced.ts';
 
 const refresh = () => void queryClient.invalidateQueries({ queryKey: orpc.accountRules.list.key() });
+
+function useOptionalRouteParams(): { slug?: unknown } | undefined {
+  try {
+    return useParams({ strict: false }) as { slug?: unknown } | undefined;
+  } catch {
+    return undefined;
+  }
+}
 // All org parties (every role reads; AddKeywordRuleDialog only mounts for owners/admins). Uses parties.pick for truncated/include support (#8549).
 
 type SelectedVendor = Pick<Party, 'id' | 'name' | 'taxCode'>;
@@ -39,6 +55,7 @@ function VendorPicker({
   query,
   error,
   inputRef,
+  enabled = true,
   onSelect,
   onQueryChange,
 }: {
@@ -47,6 +64,7 @@ function VendorPicker({
   query: string;
   error: string | null;
   inputRef: RefObject<HTMLInputElement | null>;
+  enabled?: boolean | undefined;
   onSelect: (party: SelectedVendor | null) => void;
   onQueryChange: (query: string) => void;
 }) {
@@ -76,14 +94,17 @@ function VendorPicker({
           noMatch: t('vendorNoMatch'),
         };
   // All org parties via parties.pick (#8549): preserves `include` for an already-selected party outside the first page and queries server `q` when `truncated` is true.
-  const initialParties = useQuery(orpc.parties.pick.queryOptions({ input: { all: true, ...(selected ? { include: [selected.id] } : {}) } }));
+  const initialParties = useQuery({
+    ...orpc.parties.pick.queryOptions({ input: { all: true, ...(selected ? { include: [selected.id] } : {}) } }),
+    enabled,
+  });
   const serverCapped = initialParties.data?.truncated === true;
   const searchText = selected ? '' : query;
   const trimmedSearch = searchText.trim().slice(0, 100);
   const debouncedSearch = useDebounced(trimmedSearch, 250);
   const searchedParties = useQuery({
     ...orpc.parties.pick.queryOptions({ input: { q: debouncedSearch, all: true } }),
-    enabled: serverCapped && debouncedSearch !== '',
+    enabled: enabled && serverCapped && debouncedSearch !== '',
   });
   const searchSettling = serverCapped && trimmedSearch !== '' && debouncedSearch !== trimmedSearch;
   const partySource = (() => {
@@ -296,7 +317,17 @@ export function AddKeywordRuleDialog({
   onClose: () => void;
 }) {
   const t = useTranslations('accountRules');
-  const accounts = useQuery(orpc.accounts.list.queryOptions());
+  const params = useOptionalRouteParams();
+  const org = useQuery(orpc.org.get.queryOptions());
+  const { slug, orgMatchesSlug } = resolveOrgMatchesSlug(params, org.data?.slug);
+  // A keyword rule is learned for the entity chosen in the shell (#1280); scope accounts.list to that entity so Global/multi-entity COA matches.
+  const entity = useChosenEntity();
+  const accounts = useQuery({
+    ...orpc.accounts.list.queryOptions(
+      entity.legalEntityId ? { input: { legalEntityId: entity.legalEntityId } } : undefined,
+    ),
+    enabled: entity.ready && orgMatchesSlug,
+  });
   const [direction, setDirection] = useState<DocumentDirection>('purchase');
   const [keyword, setKeyword] = useState('');
   const [selectedVendor, setSelectedVendor] = useState<SelectedVendor | null>(null);
@@ -304,8 +335,20 @@ export function AddKeywordRuleDialog({
   const [vendorError, setVendorError] = useState<string | null>(null);
   const [accountCode, setAccountCode] = useState('');
   const vendorInputRef = useRef<HTMLInputElement>(null);
-  // A keyword rule is learned for the entity chosen in the shell (#1280).
-  const entity = useChosenEntity();
+
+  const scopeSlug = slug ?? '';
+  const scopeEntityId = entity.legalEntityId ?? '';
+  const [seenScope, setSeenScope] = useState(() => ({ slug: scopeSlug, legalEntityId: scopeEntityId }));
+  if (seenScope.slug !== scopeSlug || seenScope.legalEntityId !== scopeEntityId) {
+    setSeenScope({ slug: scopeSlug, legalEntityId: scopeEntityId });
+    setDirection('purchase');
+    setKeyword('');
+    setSelectedVendor(null);
+    setVendorQuery('');
+    setVendorError(null);
+    setAccountCode('');
+  }
+
   const create = useMutation(
     orpc.accountRules.create.mutationOptions({
       onSuccess: (_data, variables) => {
@@ -318,7 +361,7 @@ export function AddKeywordRuleDialog({
   const vendorPartyId = selectedVendor?.id ?? null;
   // The same keyword already listed for the chosen direction and scope (the list is the chosen entity's), flagged while typed.
   const repeated = duplicateKeywordRule(rules, keyword, vendorPartyId, direction);
-  const incomplete = !entity.ready || !keyword.trim() || !accountCode;
+  const incomplete = !orgMatchesSlug || !entity.ready || !keyword.trim() || !accountCode;
   function handleDirectionChange(next: DocumentDirection) {
     setDirection(next);
     setVendorError(null);
@@ -328,7 +371,7 @@ export function AddKeywordRuleDialog({
   }
   function submit(event: FormEvent) {
     event.preventDefault();
-    if (incomplete || repeated) return;
+    if (!orgMatchesSlug || incomplete || repeated) return;
     if (selectedVendor === null && vendorQuery.trim() !== '') {
       if (direction === 'sale') setVendorError(t('customerPickRequired'));
       else setVendorError(t('vendorPickRequired'));
@@ -387,6 +430,7 @@ export function AddKeywordRuleDialog({
         query={vendorQuery}
         error={vendorError}
         inputRef={vendorInputRef}
+        enabled={orgMatchesSlug}
         onSelect={(party) => {
           setSelectedVendor(party);
           setVendorError(null);
@@ -408,7 +452,7 @@ export function AddKeywordRuleDialog({
           <NativeSelect {...control} required className="max-md:min-h-11" value={accountCode} onChange={(e) => setAccountCode(e.target.value)}>
             <NativeSelectOption value="">{t('pickAccount')}</NativeSelectOption>
             {/* Purchase rules allow expense/asset/inventory accounts; sales rules allow revenue accounts (#430, #1452). */}
-            {pickableAccounts(accounts.data ?? [], null, direction).map((a) => (
+            {(orgMatchesSlug ? pickableAccounts(accounts.data ?? [], null, direction) : []).map((a) => (
               <NativeSelectOption key={a.code} value={a.code}>
                 {accountLabel(a)}
               </NativeSelectOption>
@@ -421,12 +465,13 @@ export function AddKeywordRuleDialog({
   );
 }
 
-function RuleRow({ rule, canManage }: { rule: CategorizationRule; canManage: boolean }) {
+function RuleRow({ rule, canManage, orgMatchesSlug }: { rule: CategorizationRule; canManage: boolean; orgMatchesSlug: boolean }) {
   const t = useTranslations('accountRules');
   const tc = useTranslations('common');
   const f = useFormat();
   const [confirming, setConfirming] = useState(false);
   const remove = useMutation(orpc.accountRules.remove.mutationOptions({ onSuccess: refresh }));
+  const effectiveCanManage = canManage && orgMatchesSlug;
   const text = rule.label?.trim() || rule.matchText;
   const name = rule.confirmedBy ?? t('formerMember');
   const date = f.date(rule.confirmedAt);
@@ -450,17 +495,17 @@ function RuleRow({ rule, canManage }: { rule: CategorizationRule; canManage: boo
             </Badge>
             <span data-testid="rule-vendor">{partyLabel}</span>
             <span aria-hidden>·</span>
-            <span className="font-mono">{t('toAccount', { code: rule.accountCode })}</span>
+            <span className="font-mono tabular-nums">{t('toAccount', { code: rule.accountCode })}</span>
             <span aria-hidden>·</span>
-            <span data-testid="rule-corrections">{rule.corrections === 0 ? t('correctionsNone') : t('corrections', { count: rule.corrections })}</span>
+            <span className="tabular-nums" data-testid="rule-corrections">{rule.corrections === 0 ? t('correctionsNone') : t('corrections', { count: rule.corrections })}</span>
           </div>
-          <p className="mt-1 text-xs text-subtle-foreground">{invoice ? t('learnedFrom', { name, date, invoice }) : t('addedBy', { name, date })}</p>
+          <p className="mt-1 text-xs tabular-nums text-subtle-foreground">{invoice ? t('learnedFrom', { name, date, invoice }) : t('addedBy', { name, date })}</p>
         </div>
-        {canManage && !confirming && (
+        {effectiveCanManage && !confirming && (
           <Button
             variant="ghost"
             size="sm"
-            className="max-md:min-h-11"
+            className="max-md:min-h-11 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring"
             disabled={remove.isPending}
             onClick={() => setConfirming(true)}
             aria-label={t('removeOf', { rule: text })}
@@ -469,22 +514,25 @@ function RuleRow({ rule, canManage }: { rule: CategorizationRule; canManage: boo
           </Button>
         )}
       </div>
-      {confirming && (
+      {effectiveCanManage && confirming && (
         <div className="accounting-panel-reveal mt-2 flex flex-wrap items-center gap-2" role="alert">
           <span className="text-sm text-foreground">{t('confirmRemove')}</span>
           <Button
             loading={remove.isPending}
             variant="destructive"
             size="sm"
-            className="max-md:min-h-11"
-            onClick={() => remove.mutate({ id: rule.id })}
+            className="max-md:min-h-11 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring"
+            onClick={() => {
+              if (!effectiveCanManage) return;
+              remove.mutate({ id: rule.id });
+            }}
           >
             {t('confirm')}
           </Button>
           <Button
             variant="ghost"
             size="sm"
-            className="max-md:min-h-11"
+            className="max-md:min-h-11 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring"
             disabled={remove.isPending}
             onClick={() => setConfirming(false)}
           >
@@ -499,49 +547,91 @@ function RuleRow({ rule, canManage }: { rule: CategorizationRule; canManage: boo
 
 export function AccountRulesCard({ canManage }: { canManage: boolean }) {
   const t = useTranslations('accountRules');
+  const tf = useTranslations('financeRules');
+  const params = useOptionalRouteParams();
+  const org = useQuery(orpc.org.get.queryOptions());
+  // Fail-closed tenant guard: never query, render, mutate, or export another org's rules across a tenant switch.
+  const { slug, orgMatchesSlug } = resolveOrgMatchesSlug(params, org.data?.slug);
   // The rules of the entity chosen in the shell (#1280).
   const entity = useChosenEntity();
-  const rules = useQuery({ ...orpc.accountRules.list.queryOptions({ input: { legalEntityId: entity.legalEntityId } }), enabled: entity.ready });
+  const activeEntityName = entity.entities?.find((item) => item.id === entity.legalEntityId)?.name ?? '';
+  const rules = useQuery({
+    ...orpc.accountRules.list.queryOptions({ input: { legalEntityId: entity.legalEntityId } }),
+    enabled: entity.ready && orgMatchesSlug,
+  });
   const [adding, setAdding] = useState(false);
   const [directionFilter, setDirectionFilter] = useState<'' | DocumentDirection>('');
   const [vendorFilter, setVendorFilter] = useState('');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [exportedCount, setExportedCount] = useState<number | null>(null);
   const directionFilterId = useId();
   const filterId = useId();
+  const searchId = useId();
   const filterRef = useRef<HTMLSelectElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
 
-  const allRules = rules.data ?? [];
+  // Synchronous render-time reset on [slug, entity.legalEntityId] so stale filters, search, or open dialogs never leak across tenant/entity switches.
+  const scopeSlug = slug ?? '';
+  const scopeEntityId = entity.legalEntityId ?? '';
+  const scopeKey = `${scopeSlug}:${scopeEntityId}`;
+  const [seenScope, setSeenScope] = useState(() => ({ slug: scopeSlug, legalEntityId: scopeEntityId }));
+  const scopeChanged = seenScope.slug !== scopeSlug || seenScope.legalEntityId !== scopeEntityId;
+  if (scopeChanged) {
+    setSeenScope({ slug: scopeSlug, legalEntityId: scopeEntityId });
+    setAdding(false);
+    setDirectionFilter('');
+    setVendorFilter('');
+    setSearchQuery('');
+    setExportedCount(null);
+  }
+  const effectiveAdding = scopeChanged ? false : adding;
+  const effectiveDirectionFilter = scopeChanged ? '' : directionFilter;
+  const effectiveVendorFilter = scopeChanged ? '' : vendorFilter;
+  const effectiveSearchQuery = scopeChanged ? '' : searchQuery;
+  const effectiveExportedCount = scopeChanged ? null : exportedCount;
+
+  useEffect(() => {
+    if (searchInputRef.current) searchInputRef.current.value = '';
+  }, [scopeSlug, scopeEntityId]);
+
+  const orgLoadError = !orgMatchesSlug && slug !== undefined && org.error ? org.error : null;
+  const loading = (!orgMatchesSlug && !orgLoadError) || rules.isPending;
+  const loadError = orgLoadError ?? (orgMatchesSlug ? rules.error : null);
+  const allRules = orgMatchesSlug ? (rules.data ?? []) : [];
   const hasPurchase = allRules.some((r) => r.direction !== 'sale');
   const hasSale = allRules.some((r) => r.direction === 'sale');
-  const directionFiltered = filterRulesByDirection(allRules, directionFilter);
+  const directionFiltered = filterRulesByDirection(allRules, effectiveDirectionFilter);
   const { hasEveryVendor, vendors } = ruleVendorOptions(directionFiltered);
   const validFilter =
-    vendorFilter === '' ||
-    (vendorFilter === ACCOUNT_RULE_EVERY_VENDOR && hasEveryVendor) ||
-    vendors.some((v) => v.partyId === vendorFilter)
-      ? vendorFilter
+    effectiveVendorFilter === '' ||
+    (effectiveVendorFilter === ACCOUNT_RULE_EVERY_VENDOR && hasEveryVendor) ||
+    vendors.some((v) => v.partyId === effectiveVendorFilter)
+      ? effectiveVendorFilter
       : '';
-  const filteredRules = filterRulesByVendor(directionFiltered, validFilter);
+  const vendorFiltered = filterRulesByVendor(directionFiltered, validFilter);
+  const filteredRules = filterAccountRulesBySearch(vendorFiltered, effectiveSearchQuery, {
+    everyVendorLabel: t('allVendors'),
+    everyCustomerLabel: t('allCustomers'),
+  });
 
   const partyScope =
-    directionFilter === 'sale' || (directionFilter === '' && !hasPurchase && hasSale)
+    effectiveDirectionFilter === 'sale' || (effectiveDirectionFilter === '' && !hasPurchase && hasSale)
       ? { filterLabel: t('filterCustomer'), sharedLabel: t('allCustomers'), emptyText: t('filteredEmptyCustomer') }
-      : directionFilter === '' && hasPurchase && hasSale
+      : effectiveDirectionFilter === '' && hasPurchase && hasSale
         ? { filterLabel: t('filterParty'), sharedLabel: t('allParties'), emptyText: t('filteredEmptyParty') }
         : { filterLabel: t('filterVendor'), sharedLabel: t('allVendors'), emptyText: t('filteredEmpty') };
 
-  const emptyText =
-    validFilter === '' && directionFilter === 'sale'
+  const hasSearch = effectiveSearchQuery.trim() !== '';
+  const hasActiveFilter = validFilter !== '' || effectiveDirectionFilter !== '' || hasSearch;
+  const emptyText = hasSearch
+    ? tf('search.empty')
+    : validFilter === '' && effectiveDirectionFilter === 'sale'
       ? t('filteredEmptySale')
-      : validFilter === '' && directionFilter === 'purchase'
+      : validFilter === '' && effectiveDirectionFilter === 'purchase'
         ? t('filteredEmptyPurchase')
         : partyScope.emptyText;
 
-  // Clear stale filter state when switching entities or after deleting a party's last rule so it never reactivates later.
-  useEffect(() => {
-    setDirectionFilter('');
-    setVendorFilter('');
-  }, [entity.legalEntityId]);
-
+  // Clear stale vendor selection after deleting a party's last rule so it never reactivates later.
   useEffect(() => {
     if (!rules.isPending && validFilter !== vendorFilter) setVendorFilter(validFilter);
   }, [rules.isPending, validFilter, vendorFilter]);
@@ -549,14 +639,77 @@ export function AccountRulesCard({ canManage }: { canManage: boolean }) {
   const clearFilter = () => {
     setDirectionFilter('');
     setVendorFilter('');
+    setSearchQuery('');
+    setExportedCount(null);
+    if (searchInputRef.current) searchInputRef.current.value = '';
     filterRef.current?.focus();
   };
 
+  const handleExportCsv = () => {
+    if (!orgMatchesSlug || rules.isPending || loadError) return;
+    // Read live input value synchronously so export reflects the exact filter visible on screen.
+    const liveQuery = searchInputRef.current ? searchInputRef.current.value : effectiveSearchQuery;
+    const liveFiltered = filterAccountRulesBySearch(vendorFiltered, liveQuery, {
+      everyVendorLabel: t('allVendors'),
+      everyCustomerLabel: t('allCustomers'),
+    });
+    if (liveFiltered.length === 0) return;
+
+    const csv = buildAccountRulesAuditCsv({
+      orgSlug: slug,
+      entityName: activeEntityName,
+      rules: liveFiltered,
+      labels: {
+        headers: {
+          orgSlug: tf('csv.headers.orgSlug'),
+          entity: tf('csv.headers.entity'),
+          ruleKind: tf('csv.headers.ruleKind'),
+          direction: tf('csv.headers.direction'),
+          matchPattern: tf('csv.headers.matchPattern'),
+          partyScope: tf('csv.headers.partyScope'),
+          accountCode: tf('csv.headers.accountCode'),
+          corrections: tf('csv.headers.corrections'),
+          confirmedBy: tf('csv.headers.confirmedBy'),
+          confirmedAt: tf('csv.headers.confirmedAt'),
+          sourceInvoice: tf('csv.headers.sourceInvoice'),
+        },
+        directionLabel: (dir) => (dir === 'sale' ? t('directionSale') : t('directionPurchase')),
+        matchKindLabel: (kind) => (kind === 'description' ? tf('csv.kinds.accountDescription') : tf('csv.kinds.accountKeyword')),
+        partyScopeLabel: (rule) => (rule.vendor ? rule.vendor.name : rule.direction === 'sale' ? t('allCustomers') : t('allVendors')),
+        formerMemberLabel: t('formerMember'),
+      },
+    });
+    const filename = accountRulesAuditCsvFilename({ orgSlug: slug, entityName: activeEntityName });
+    if (downloadAccountingRulesCsv(filename, csv)) {
+      setExportedCount(liveFiltered.length);
+    }
+  };
+
+  const effectiveCanManage = canManage && orgMatchesSlug;
+
   return (
     <Card className="block p-4" role="region" aria-label={t('title')}>
-      <p className="text-sm font-medium text-muted-foreground">{t('title')}</p>
-      <p className="mt-2 text-sm text-muted-foreground">{t('intro')}</p>
-      {rules.isPending ? (
+      <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between sm:gap-3">
+        <div className="min-w-0 flex-1">
+          <p className="text-sm font-medium text-muted-foreground">{t('title')}</p>
+          <p className="mt-2 text-sm text-muted-foreground">{t('intro')}</p>
+        </div>
+        {!loading && !loadError && allRules.length > 0 && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="min-h-11 w-full shrink-0 sm:w-auto focus-visible:ring-2 focus-visible:ring-ring"
+            disabled={!orgMatchesSlug || filteredRules.length === 0}
+            aria-label={tf('csv.exportAccountRulesAria', { count: filteredRules.length })}
+            onClick={handleExportCsv}
+            data-testid="account-rules-export-csv"
+          >
+            {tf('csv.export')}
+          </Button>
+        )}
+      </div>
+      {loading ? (
         <div className="mt-3 space-y-3" data-testid="account-rules-skeleton">
           <div className="flex flex-wrap items-center gap-2">
             <Skeleton className="h-11 w-full rounded-md sm:w-36 md:h-8" />
@@ -564,16 +717,18 @@ export function AccountRulesCard({ canManage }: { canManage: boolean }) {
           </div>
           <RowsSkeleton rows={5} className="mt-0" />
         </div>
-      ) : rules.error ? (
+      ) : loadError ? (
         <div className="accounting-panel-reveal mt-3">
-          <ErrorText>{errorMessage(rules.error)}</ErrorText>
+          <ErrorText>{errorMessage(loadError)}</ErrorText>
         </div>
       ) : allRules.length === 0 ? (
         <p className="mt-3 text-sm text-subtle-foreground">{t('empty')}</p>
       ) : (
         <>
           <p className="sr-only" role="status" aria-live="polite" data-testid="account-rules-live-status">
-            {`${t('title')}: ${filteredRules.length}/${allRules.length}`}
+            {effectiveExportedCount !== null
+              ? `${t('title')}: ${filteredRules.length}/${allRules.length}. ${tf('csv.exportedStatus', { count: effectiveExportedCount })}`
+              : `${t('title')}: ${filteredRules.length}/${allRules.length}`}
           </p>
           <div className="mt-3 flex flex-wrap items-center gap-2">
             <Label htmlFor={directionFilterId} className="text-xs font-normal text-subtle-foreground">
@@ -581,9 +736,12 @@ export function AccountRulesCard({ canManage }: { canManage: boolean }) {
             </Label>
             <NativeSelect
               id={directionFilterId}
-              className="w-full max-md:min-h-11 sm:w-auto sm:max-w-xs"
-              value={directionFilter}
-              onChange={(e) => setDirectionFilter(e.target.value as '' | DocumentDirection)}
+              className="w-full max-md:min-h-11 sm:w-auto sm:max-w-xs focus-visible:ring-2 focus-visible:ring-ring"
+              value={effectiveDirectionFilter}
+              onChange={(e) => {
+                setDirectionFilter(e.target.value as '' | DocumentDirection);
+                setExportedCount(null);
+              }}
               data-testid="account-rules-direction-filter"
             >
               <NativeSelectOption value="">{t('directionAll')}</NativeSelectOption>
@@ -596,9 +754,12 @@ export function AccountRulesCard({ canManage }: { canManage: boolean }) {
             <NativeSelect
               ref={filterRef}
               id={filterId}
-              className="w-full max-md:min-h-11 sm:w-auto sm:max-w-xs"
+              className="w-full max-md:min-h-11 sm:w-auto sm:max-w-xs focus-visible:ring-2 focus-visible:ring-ring"
               value={validFilter}
-              onChange={(e) => setVendorFilter(e.target.value)}
+              onChange={(e) => {
+                setVendorFilter(e.target.value);
+                setExportedCount(null);
+              }}
               data-testid="account-rules-vendor-filter"
             >
               <NativeSelectOption value="">{t('filterAll')}</NativeSelectOption>
@@ -609,17 +770,38 @@ export function AccountRulesCard({ canManage }: { canManage: boolean }) {
                 </NativeSelectOption>
               ))}
             </NativeSelect>
-            {(validFilter !== '' || directionFilter !== '') && (
+            <Label htmlFor={searchId} className="sr-only">
+              {tf('search.accountRulesLabel')}
+            </Label>
+            <Input
+              ref={searchInputRef}
+              id={searchId}
+              type="search"
+              className="min-h-11 w-full sm:w-64 focus-visible:ring-2 focus-visible:ring-ring"
+              placeholder={tf('search.accountRulesPlaceholder')}
+              value={effectiveSearchQuery}
+              onChange={(e) => {
+                setSearchQuery(e.target.value);
+                setExportedCount(null);
+              }}
+              data-testid="account-rules-search"
+            />
+            {hasActiveFilter && (
               <Button
                 type="button"
                 variant="ghost"
                 size="sm"
-                className="max-md:min-h-11"
+                className="min-h-11 focus-visible:ring-2 focus-visible:ring-ring"
                 onClick={clearFilter}
                 data-testid="account-rules-vendor-filter-clear"
               >
                 {t('clearFilter')}
               </Button>
+            )}
+            {hasActiveFilter && filteredRules.length > 0 && (
+              <span className="text-xs tabular-nums text-subtle-foreground" data-testid="account-rules-shown">
+                {tf('search.shown', { shown: filteredRules.length, total: allRules.length })}
+              </span>
             )}
           </div>
           {filteredRules.length === 0 ? (
@@ -630,25 +812,35 @@ export function AccountRulesCard({ canManage }: { canManage: boolean }) {
             <div className="accounting-table-region accounting-entry-reveal -mx-1 px-1">
               <ul className="mt-3 divide-y">
                 {filteredRules.map((r) => (
-                  <RuleRow key={r.id} rule={r} canManage={canManage} />
+                  <RuleRow key={`${scopeKey}:${r.id}`} rule={r} canManage={effectiveCanManage} orgMatchesSlug={orgMatchesSlug} />
                 ))}
               </ul>
             </div>
           )}
         </>
       )}
-      {canManage && (
+      {effectiveCanManage && (
         <div className="mt-4">
-          <Button type="button" variant="outline" size="sm" className="max-md:min-h-11" onClick={() => setAdding(true)}>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="max-md:min-h-11 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring"
+            onClick={() => setAdding(true)}
+          >
             {t('addTitle')}
           </Button>
         </div>
       )}
-      {adding && (
+      {effectiveCanManage && effectiveAdding && (
         <AddKeywordRuleDialog
           rules={allRules}
           onCreated={(createdVendorPartyId, createdDirection) => {
-            if (directionFilter !== '' && directionFilter !== createdDirection) setDirectionFilter('');
+            if (effectiveDirectionFilter !== '' && effectiveDirectionFilter !== createdDirection) setDirectionFilter('');
+            if (effectiveSearchQuery.trim() !== '') {
+              setSearchQuery('');
+              if (searchInputRef.current) searchInputRef.current.value = '';
+            }
             if (validFilter === '') return;
             const matchesCurrentFilter = validFilter === ACCOUNT_RULE_EVERY_VENDOR ? createdVendorPartyId === null : createdVendorPartyId === validFilter;
             if (!matchesCurrentFilter) setVendorFilter('');
