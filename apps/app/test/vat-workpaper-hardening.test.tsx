@@ -111,7 +111,7 @@ function makeReportForEntity(legalEntityId: string | undefined) {
           series: 'C26TAA',
           number: '101',
           partyName: 'Công ty Đường Sắt Việt Nam',
-          partyTaxCode: '0100105052',
+          partyTaxCode: '0100105053',
           rates: [
             { rate: '10' as const, taxable: '20000000', vat: '2000000' },
             { rate: '5' as const, taxable: '10000000', vat: '500000' },
@@ -160,7 +160,7 @@ function makeReportForEntity(legalEntityId: string | undefined) {
           series: 'K26MVA',
           number: '201',
           partyName: 'Điện lực TP.HCM',
-          partyTaxCode: '0300942001',
+          partyTaxCode: '0300942002',
           rates: [{ rate: '10' as const, taxable: '18000000', vat: '1800000' }],
           warnings: ['check_payment' as const],
           correction: null,
@@ -329,6 +329,32 @@ const { InvoiceTable, VatPage } = await import('../src/routes/vat.tsx');
 
 const fakeValueSetter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')!.set!;
 
+function installDomWithLocation(dom: ReturnType<typeof createScopedDomHarness>): FakeDomNode {
+  const body = dom.installScopedDom();
+  const win = globalThis.window as unknown as Record<string, unknown>;
+  win.location = {
+    href: 'http://localhost/acme-vn/vat',
+    pathname: '/acme-vn/vat',
+    search: '',
+    hash: '',
+  };
+  win.history = {
+    state: null,
+    replaceState: (_state: unknown, _title: string, url?: string | URL | null) => {
+      if (typeof url === 'string') {
+        const parsed = new URL(url, 'http://localhost');
+        win.location = {
+          href: parsed.href,
+          pathname: parsed.pathname,
+          search: parsed.search,
+          hash: parsed.hash,
+        };
+      }
+    },
+  };
+  return body;
+}
+
 function setControlValue(node: FakeDomNode, value: string): void {
   if (node.tagName === 'INPUT' && node.type === '') {
     node.type = 'text';
@@ -383,7 +409,7 @@ describe('vat-workpaper-csv pure helpers (#12879)', () => {
       series: 'C26TAA',
       number: '101',
       partyName: 'Công ty Đường Sắt Việt Nam',
-      partyTaxCode: '0100105052',
+      partyTaxCode: '0100105053',
       rates: [
         { rate: '10', taxable: '20000000.10', vat: '2000000.10' },
         { rate: '5', taxable: '10000000.20', vat: '500000.20' },
@@ -632,7 +658,7 @@ describe('VatPage tenant hardening, cross-entity [22]/[25] reset, register searc
   });
 
   it('fails closed on org slug mismatch: blocks all VAT queries, renders mismatch alert, and disables exports', async () => {
-    const body = dom.installScopedDom();
+    const body = installDomWithLocation(dom);
     const container = new FakeDomNode(1, 'div');
     body.appendChild(container);
     const root = createRoot(container as unknown as Element);
@@ -662,7 +688,7 @@ describe('VatPage tenant hardening, cross-entity [22]/[25] reset, register searc
   });
 
   it('resets [22] carriedEdit and [25] deduct synchronously on entity switch so Entity A values never leak into Entity B or XML export', async () => {
-    const body = dom.installScopedDom();
+    const body = installDomWithLocation(dom);
     const container = new FakeDomNode(1, 'div');
     body.appendChild(container);
     const root = createRoot(container as unknown as Element);
@@ -765,7 +791,7 @@ describe('VatPage tenant hardening, cross-entity [22]/[25] reset, register searc
   });
 
   it('supports Output & Input search, All/Warnings/Corrections chips, decimal.js subtotals, Reset, synchronous CSV export, and WCAG 2.5.3 in VI & EN', async () => {
-    const body = dom.installScopedDom();
+    const body = installDomWithLocation(dom);
     const container = new FakeDomNode(1, 'div');
     body.appendChild(container);
     const root = createRoot(container as unknown as Element);
@@ -820,7 +846,12 @@ describe('VatPage tenant hardening, cross-entity [22]/[25] reset, register searc
       expect(container.querySelector('[data-testid="vat-output-subtotal-vat"]')?.textContent).toMatch(/2[.,]500[.,]000/);
 
       // WCAG 2.5.3 Label-in-Name & >=44px target check in VI (while Reset button is visible!)
-      for (const btn of findButtons(container).filter((b) => Boolean(b.getAttribute('aria-label')))) {
+      const viLabeledButtons = findButtons(container).filter((b) => {
+        const visible = collectVisibleText(b).replace(/\s+/g, ' ').trim();
+        return visible.length > 0 && Boolean(b.getAttribute('aria-label'));
+      });
+      expect(viLabeledButtons.length).toBeGreaterThanOrEqual(8);
+      for (const btn of viLabeledButtons) {
         const visible = collectVisibleText(btn).replace(/\s+/g, ' ').trim();
         const aria = (btn.getAttribute('aria-label') ?? '').trim();
         expect(aria.startsWith(visible), `[vi] "${aria}" must start with "${visible}"`).toBe(true);
@@ -891,7 +922,12 @@ describe('VatPage tenant hardening, cross-entity [22]/[25] reset, register searc
       await act(async () => {
         clickNode(container.querySelector('[data-testid="vat-output-filter-warnings"]')!);
       });
-      for (const btn of findButtons(container).filter((b) => Boolean(b.getAttribute('aria-label')))) {
+      const enLabeledButtons = findButtons(container).filter((b) => {
+        const visible = collectVisibleText(b).replace(/\s+/g, ' ').trim();
+        return visible.length > 0 && Boolean(b.getAttribute('aria-label'));
+      });
+      expect(enLabeledButtons.length).toBeGreaterThanOrEqual(8);
+      for (const btn of enLabeledButtons) {
         const visible = collectVisibleText(btn).replace(/\s+/g, ' ').trim();
         const aria = (btn.getAttribute('aria-label') ?? '').trim();
         expect(aria.startsWith(visible), `[en] "${aria}" must start with "${visible}"`).toBe(true);
@@ -940,8 +976,8 @@ describe('VAT i18n parity, backward compatibility, and guardrails (#12879)', () 
         />
       </IntlProvider>,
     );
-    const heads = [...html.matchAll(/<th[^>]*>/g)];
-    const cells = [...html.matchAll(/<td[^>]*>/g)];
+    const heads = [...html.matchAll(/<th\b[^>]*>/g)];
+    const cells = [...html.matchAll(/<td\b[^>]*>/g)];
     expect(heads).toHaveLength(7);
     expect(cells).toHaveLength(7);
   });
