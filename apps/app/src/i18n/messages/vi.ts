@@ -63925,6 +63925,13 @@ export const vi = {
       emptyFilteredTitle: 'Không có mục nào khớp bộ lọc',
       emptyFilteredHint: 'Chọn bộ lọc khác để xem lịch gia hạn, nghĩa vụ hoặc khoản cọc VietQR.',
     },
+    renewalQuickActions: {
+      renewButton: 'Gia hạn',
+      addendumButton: 'Tạo phụ lục',
+      renewAriaLabel: 'Gia hạn hợp đồng {title}',
+      addendumAriaLabel: 'Tạo phụ lục cho hợp đồng {title}',
+      groupAriaLabel: 'Thao tác gia hạn và phụ lục cho {title}',
+    },
     renewalCalendar: {
       heading: 'Lịch gia hạn và phí định kỳ',
       description: 'Hạn báo gia hạn, khoản cọc và kỳ thu sắp tới, nhóm theo tháng hoặc quý. Tổng tiền tính riêng theo từng loại tiền.',

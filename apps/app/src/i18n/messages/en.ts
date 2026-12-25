@@ -63892,6 +63892,13 @@ export const en = {
       emptyFilteredTitle: 'No items match this filter',
       emptyFilteredHint: 'Switch filters to view other renewals, obligations, or VietQR deposits.',
     },
+    renewalQuickActions: {
+      renewButton: 'Renew',
+      addendumButton: 'Create Addendum',
+      renewAriaLabel: 'Renew contract {title}',
+      addendumAriaLabel: 'Create addendum for contract {title}',
+      groupAriaLabel: 'Renewal and addendum actions for {title}',
+    },
     renewalCalendar: {
       heading: 'Renewal and recurring fee calendar',
       description: 'Upcoming renewal notices, deposits and installments, grouped by month or quarter. Totals are kept per currency.',

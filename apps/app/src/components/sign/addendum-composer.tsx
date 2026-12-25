@@ -81,6 +81,12 @@ export interface AddendumComposerProps {
   sealedSha256?: string | null | undefined;
   sourceSha256?: string | null | undefined;
   parentSigners: readonly AddendumSignerSummary[];
+  defaultPreset?: AddendumPresetKind | undefined;
+  defaultEffectiveDate?: string | null | undefined;
+  defaultNewExpiryDate?: string | null | undefined;
+  defaultContractValue?: string | null | undefined;
+  defaultCurrency?: SignContractCurrency | undefined;
+  defaultCoverMessage?: string | undefined;
   onCreated: (envelopeId: string) => void;
 }
 
@@ -391,6 +397,12 @@ export function AddendumComposer({
   sealedSha256 = null,
   sourceSha256 = null,
   parentSigners,
+  defaultPreset = 'price_adjustment',
+  defaultEffectiveDate = null,
+  defaultNewExpiryDate = null,
+  defaultContractValue = null,
+  defaultCurrency = 'VND',
+  defaultCoverMessage = '',
   onCreated,
 }: AddendumComposerProps) {
   const t = useTranslations('sign.addendumComposer');
@@ -398,6 +410,10 @@ export function AddendumComposer({
   const locale: 'vi' | 'en' = useLocale() === 'en' ? 'en' : 'vi';
   const idPrefix = useId();
   const todayIso = useMemo(() => vietnamToday(), []);
+  const initialEffectiveDate = isIsoDateString(defaultEffectiveDate) ? defaultEffectiveDate.trim() : todayIso;
+  const initialNewExpiryDate = isIsoDateString(defaultNewExpiryDate) ? defaultNewExpiryDate.trim() : '';
+  const initialContractValue = defaultContractValue?.trim() ?? '';
+  const initialCurrency: SignContractCurrency = defaultCurrency === 'USD' ? 'USD' : 'VND';
   const verificationSha256 = useMemo(
     () => resolveAddendumVerificationHash(sealedSha256, sourceSha256),
     [sealedSha256, sourceSha256],
@@ -407,27 +423,30 @@ export function AddendumComposer({
     [completedAt, locale],
   );
 
-  const [preset, setPreset] = useState<AddendumPresetKind>('price_adjustment');
+  const [preset, setPreset] = useState<AddendumPresetKind>(defaultPreset);
   const [addendumNumber, setAddendumNumber] = useState('01');
   const [title, setTitle] = useState(() => buildAddendumDefaultTitle(parentTitle, '01', locale));
   const [titleEdited, setTitleEdited] = useState(false);
-  const [effectiveDate, setEffectiveDate] = useState(todayIso);
-  const [newExpiryDate, setNewExpiryDate] = useState('');
-  const [contractValue, setContractValue] = useState('');
-  const [currency, setCurrency] = useState<SignContractCurrency>('VND');
+  const [effectiveDate, setEffectiveDate] = useState(initialEffectiveDate);
+  const [newExpiryDate, setNewExpiryDate] = useState(initialNewExpiryDate);
+  const [contractValue, setContractValue] = useState(initialContractValue);
+  const [currency, setCurrency] = useState<SignContractCurrency>(initialCurrency);
   const [vyNote, setVyNote] = useState('');
   const [vyNotice, setVyNotice] = useState<string | null>(null);
   const [clauses, setClauses] = useState<AddendumEditableClause[]>(() =>
     buildAddendumPresetClauses({
-      preset: 'price_adjustment',
+      preset: defaultPreset,
       parentTitle,
-      effectiveDate: todayIso,
+      effectiveDate: initialEffectiveDate,
+      newExpiryDate: initialNewExpiryDate || null,
+      contractValue: initialContractValue || null,
+      currency: initialCurrency,
       locale,
     }),
   );
   const [clausesEdited, setClausesEdited] = useState(false);
   const [copySigners, setCopySigners] = useState(true);
-  const [coverMessage, setCoverMessage] = useState('');
+  const [coverMessage, setCoverMessage] = useState(defaultCoverMessage);
   const [formError, setFormError] = useState<string | null>(null);
   const wasOpenRef = useRef(false);
   const openGenRef = useRef(0);
@@ -435,33 +454,46 @@ export function AddendumComposer({
   useEffect(() => {
     if (open && !wasOpenRef.current) {
       openGenRef.current += 1;
-      setPreset('price_adjustment');
+      setPreset(defaultPreset);
       setAddendumNumber('01');
       setTitle(buildAddendumDefaultTitle(parentTitle, '01', locale));
       setTitleEdited(false);
-      setEffectiveDate(todayIso);
-      setNewExpiryDate('');
-      setContractValue('');
-      setCurrency('VND');
+      setEffectiveDate(initialEffectiveDate);
+      setNewExpiryDate(initialNewExpiryDate);
+      setContractValue(initialContractValue);
+      setCurrency(initialCurrency);
       setVyNote('');
       setVyNotice(null);
       setClauses(
         buildAddendumPresetClauses({
-          preset: 'price_adjustment',
+          preset: defaultPreset,
           parentTitle,
-          effectiveDate: todayIso,
+          effectiveDate: initialEffectiveDate,
+          newExpiryDate: initialNewExpiryDate || null,
+          contractValue: initialContractValue || null,
+          currency: initialCurrency,
           locale,
         }),
       );
       setClausesEdited(false);
       setCopySigners(true);
-      setCoverMessage('');
+      setCoverMessage(defaultCoverMessage);
       setFormError(null);
     } else if (!open && wasOpenRef.current) {
       openGenRef.current += 1;
     }
     wasOpenRef.current = open;
-  }, [open, parentTitle, locale, todayIso]);
+  }, [
+    open,
+    parentTitle,
+    locale,
+    defaultPreset,
+    initialEffectiveDate,
+    initialNewExpiryDate,
+    initialContractValue,
+    initialCurrency,
+    defaultCoverMessage,
+  ]);
 
   const referenceClause = useMemo(
     () =>
