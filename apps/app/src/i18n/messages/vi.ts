@@ -59444,6 +59444,10 @@ export const vi = {
         exception: {
           decide: 'Duyệt hoặc từ chối ngoại lệ chấm công ngoài vùng văn phòng của nhân viên',
         },
+        exception_workbench: {
+          read: 'Xem bảng xử lý ngoại lệ chấm công, làm thêm giờ và mức sẵn sàng khóa công trước kỳ lương',
+          batch_approve_clean: 'Duyệt nhanh hàng loạt các đơn giải trình chấm công và làm thêm giờ sạch qua lệnh chuẩn',
+        },
         geofence: {
           create: 'Thêm cấu hình vùng chấm công GPS/WiFi văn phòng cho pháp nhân',
           list: 'Xem danh sách cấu hình vùng chấm công GPS/WiFi văn phòng của pháp nhân',

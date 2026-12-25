@@ -59411,6 +59411,10 @@ export const en = {
         exception: {
           decide: "Approve or reject an employee's out-of-zone attendance check-in exception",
         },
+        exception_workbench: {
+          read: 'Read the attendance exception, overtime, and pre-payroll freeze readiness workbench',
+          batch_approve_clean: 'Batch-approve clean attendance corrections and overtime requests through canonical commands',
+        },
         geofence: {
           create: 'Create an opt-in GPS/WiFi workplace geofence for a legal entity',
           list: 'List workplace GPS/WiFi geofence configurations for a legal entity',
