@@ -419,6 +419,8 @@ One bullet for each invariant file, in the order they were added: a pull request
 
 The flash price window and the atomic quantity cap add columns to the existing `ludy_social.landing_page_catalog_item` and need no entry here. Step 1 graduates every entry and adds dedicated invariants for overselling, cancellation release, the price window, the opaque 404 and erasure.
 
+**Open-core Billing Seat Ceiling Pre-Lock Org Lookup, step 0 (Slice 1C, Refs #12738; `docs/plan/ludy-cloud-billing-entitlements.md` Section 4.3).** Ahead of Slice 1C Step 1 adding `ludy_kernel.invite_org_id(uuid,text,boolean)` (read-only `SECURITY DEFINER` mirroring `ludy_kernel.invite_role_key` with `p_lock = false` and `GRANT EXECUTE TO ludy_app` only so `kernel.member.invite.accept` can fetch `BillingSnapshotResult` before acquiring DB row/advisory locks), Step 0 pre-registers `ludy_kernel.invite_org_id(uuid,text,boolean)` in `PENDING_EXEMPT` of `org-app-public-definers.db.test.ts` with zero migrations and zero runtime code changes. Step 1 graduates it into `EXEMPT`.
+
 ## How CI runs it
 
 From `.github/workflows/protected.yml`, on every PR:
