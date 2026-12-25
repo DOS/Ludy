@@ -216,7 +216,7 @@ export function SignerDeliveryHealthCard({
   };
 
   return (
-    <Card className="border-border/80 bg-card shadow-sm" data-testid="signer-delivery-health-card">
+    <Card className="min-w-0 border-border/80 bg-card shadow-sm" data-testid="signer-delivery-health-card">
       <div role="status" aria-live="polite" className="sr-only" data-testid="signer-delivery-health-live">
         {announcement}
       </div>
