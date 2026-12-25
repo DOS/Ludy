@@ -2266,6 +2266,7 @@ export function InternationalMonthEndHubView({
   chartVersion,
   legalEntityId,
   ready = false,
+  orgMatchesSlug = false,
   canResolveCarryForward = false,
   activeTab,
   onTabChange,
@@ -2290,6 +2291,7 @@ export function InternationalMonthEndHubView({
   chartVersion?: string | null | undefined;
   legalEntityId?: string | undefined;
   ready?: boolean | undefined;
+  orgMatchesSlug?: boolean | undefined;
   canResolveCarryForward?: boolean | undefined;
   activeTab?: IntlMonthEndTab | undefined;
   onTabChange?: ((nextTab: IntlMonthEndTab) => void) | undefined;
@@ -2752,11 +2754,12 @@ export function InternationalMonthEndHubView({
           >
             {currentTab === 'period_review' && (
               <ExternalAccountantReviewHub
+                key={`${slug}-${legalEntityId ?? ''}-${month}`}
                 slug={slug}
                 month={month}
                 legalEntityId={legalEntityId}
                 ready={ready && currentTab === 'period_review'}
-                orgMatchesSlug={true}
+                orgMatchesSlug={orgMatchesSlug}
               />
             )}
           </TabsContent>
@@ -3031,6 +3034,7 @@ export function MonthEndHubView({
         chartVersion={booksEffectiveQuery.data?.version}
         legalEntityId={entity.legalEntityId}
         ready={entity.ready && !orgQuery.isPending && orgMatchesSlug}
+        orgMatchesSlug={orgMatchesSlug}
         canResolveCarryForward={orgMatchesSlug && canResolveCarryForward}
         activeTab={intlTab}
         onTabChange={setIntlTab}
@@ -3600,6 +3604,7 @@ export function MonthEndHubView({
         >
           {activeTab === 'period_review' && (
             <ExternalAccountantReviewHub
+              key={`${slug}-${entity.legalEntityId ?? ''}-${month}`}
               slug={slug}
               month={month}
               legalEntityId={entity.legalEntityId}

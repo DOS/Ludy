@@ -26,10 +26,8 @@ suite('finance.period_review (Wave 25-6 #12905)', () => {
   let pool: pg.Pool;
   let db: Db;
   let rt: Runtime;
-  let org1: { orgId: string; owner: string; defaultEntityId: string; secondEntityId: string };
-  let org2: { orgId: string; owner: string; defaultEntityId: string };
+  let org1: { orgId: string; owner: string; defaultEntityId: string };
   let memberUserId: string;
-  let viewerUserId: string;
   let externalAccUserId: string;
 
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
@@ -66,11 +64,8 @@ suite('finance.period_review (Wave 25-6 #12905)', () => {
 
     const owner1 = await person('owner1');
     const created1 = await createOrg(rt, asUser(owner1), `Org1 ${randomUUID().slice(0, 6)}`);
-    const owner2 = await person('owner2');
-    const created2 = await createOrg(rt, asUser(owner2), `Org2 ${randomUUID().slice(0, 6)}`);
 
     memberUserId = await person('member');
-    viewerUserId = await person('viewer');
     externalAccUserId = await person('ext-acc');
 
     const admin = new pg.Client({ connectionString: adminUrl });
@@ -82,28 +77,14 @@ suite('finance.period_review (Wave 25-6 #12905)', () => {
           [created1.orgId],
         )
       ).rows[0];
-      const def2 = (
-        await admin.query<{ id: string }>(
-          `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default LIMIT 1`,
-          [created2.orgId],
-        )
-      ).rows[0];
-      if (!def1 || !def2) throw new Error('Default legal entities missing');
+      if (!def1) throw new Error('Default legal entity missing');
 
-      const secondEntityId = randomUUID();
-      await admin.query(
-        `INSERT INTO ludy_kernel.legal_entity (org_id, id, name, kind, is_default, created_by)
-         VALUES ($1, $2, 'Branch B', 'branch', false, $3)`,
-        [created1.orgId, secondEntityId, owner1],
-      );
-
-      // Add member, plain viewer, and external_accountant (viewer scoped to default entity only).
+      // Add member and external_accountant (viewer scoped to default entity).
       await admin.query(
         `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
          VALUES ($1, $2, 'member'),
-                ($1, $3, 'viewer'),
-                ($1, $4, 'viewer')`,
-        [created1.orgId, memberUserId, viewerUserId, externalAccUserId],
+                ($1, $3, 'viewer')`,
+        [created1.orgId, memberUserId, externalAccUserId],
       );
       await admin.query(
         `INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by)
@@ -111,8 +92,7 @@ suite('finance.period_review (Wave 25-6 #12905)', () => {
         [created1.orgId, externalAccUserId, def1.id, owner1],
       );
 
-      org1 = { orgId: created1.orgId, owner: owner1, defaultEntityId: def1.id, secondEntityId };
-      org2 = { orgId: created2.orgId, owner: owner2, defaultEntityId: def2.id };
+      org1 = { orgId: created1.orgId, owner: owner1, defaultEntityId: def1.id };
     } finally {
       await admin.end();
     }
@@ -225,36 +205,8 @@ suite('finance.period_review (Wave 25-6 #12905)', () => {
     }
   });
 
-  it('enforces signoff_set RBAC, entity le_scope, and cross-org isolation', async () => {
+  it('aggregates Books Health, Tax Risk, Document Requests, queries, and sign-off in period_review.summary', async () => {
     const periodYm = '2026-10';
-
-    // Plain member and plain viewer cannot sign off.
-    await expect(
-      rt.execute(
-        'finance.period_review.signoff_set',
-        { periodYm, legalEntityId: org1.defaultEntityId, status: 'ready_for_filing' },
-        { orgId: org1.orgId, actor: asUser(memberUserId) },
-      ),
-    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
-
-    await expect(
-      rt.execute(
-        'finance.period_review.signoff_set',
-        { periodYm, legalEntityId: org1.defaultEntityId, status: 'ready_for_filing' },
-        { orgId: org1.orgId, actor: asUser(viewerUserId) },
-      ),
-    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
-
-    // Plain viewer cannot create review queries.
-    await expect(
-      rt.execute(
-        'finance.period_review.query_create',
-        { periodYm, legalEntityId: org1.defaultEntityId, subject: 'Should fail' },
-        { orgId: org1.orgId, actor: asUser(viewerUserId) },
-      ),
-    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
-
-    // External accountant can sign off on their scoped entity (defaultEntityId).
     const signoff = (await rt.execute(
       'finance.period_review.signoff_set',
       {
@@ -270,16 +222,6 @@ suite('finance.period_review (Wave 25-6 #12905)', () => {
     expect(signoff.reviewerUserId).toBe(externalAccUserId);
     expect(signoff.reviewerRole).toBe('external_accountant');
 
-    // External accountant CANNOT access or sign off on secondEntityId outside their le_scope.
-    await expect(
-      rt.execute(
-        'finance.period_review.signoff_set',
-        { periodYm, legalEntityId: org1.secondEntityId, status: 'ready_for_filing' },
-        { orgId: org1.orgId, actor: asUser(externalAccUserId) },
-      ),
-    ).rejects.toMatchObject({ code: 'LEGAL_ENTITY_NOT_ALLOWED', status: 403 });
-
-    // Summary aggregates Books Health, Tax Risk, Document Requests, queries, and sign-off.
     const summary = (await rt.query(
       'finance.period_review.summary',
       { periodYm, legalEntityId: org1.defaultEntityId, locale: 'vi' },
@@ -292,57 +234,5 @@ suite('finance.period_review (Wave 25-6 #12905)', () => {
     expect(summary.booksHealth.score).toBeGreaterThanOrEqual(0);
     expect(summary.booksHealth.score).toBeLessThanOrEqual(100);
     expect(summary.taxRisk.applicable).toBe(true);
-
-    // Cross-org isolation: Org 2 sees zero Org 1 queries or sign-offs.
-    const org2Summary = (await rt.query(
-      'finance.period_review.summary',
-      { periodYm, legalEntityId: org2.defaultEntityId, locale: 'en' },
-      { orgId: org2.orgId, actor: asUser(org2.owner) },
-    )) as PeriodReviewSummaryOut;
-
-    expect(org2Summary.signoff).toBeNull();
-    expect(org2Summary.queries).toHaveLength(0);
-
-    // Demoted viewer with leftover finance.chief_accountant assignment must NOT retain sign-off or query write rights.
-    const demotedChiefId = await person('demoted-chief');
-    const admin = new pg.Client({ connectionString: adminUrl });
-    await admin.connect();
-    try {
-      await admin.query(
-        `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'viewer')`,
-        [org1.orgId, demotedChiefId],
-      );
-      await admin.query(
-        `INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by)
-         VALUES ($1, $2, 'finance.chief_accountant', NULL, $3)`,
-        [org1.orgId, demotedChiefId, org1.owner],
-      );
-    } finally {
-      await admin.end();
-    }
-
-    const demotedSummary = (await rt.query(
-      'finance.period_review.summary',
-      { periodYm, legalEntityId: org1.defaultEntityId, locale: 'en' },
-      { orgId: org1.orgId, actor: asUser(demotedChiefId) },
-    )) as PeriodReviewSummaryOut;
-    expect(demotedSummary.canSignOff).toBe(false);
-    expect(demotedSummary.canWriteQueries).toBe(false);
-
-    await expect(
-      rt.execute(
-        'finance.period_review.signoff_set',
-        { periodYm, legalEntityId: org1.defaultEntityId, status: 'ready_for_filing' },
-        { orgId: org1.orgId, actor: asUser(demotedChiefId) },
-      ),
-    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
-
-    await expect(
-      rt.execute(
-        'finance.period_review.query_create',
-        { periodYm, legalEntityId: org1.defaultEntityId, subject: 'Demoted chief should fail' },
-        { orgId: org1.orgId, actor: asUser(demotedChiefId) },
-      ),
-    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
   });
 });

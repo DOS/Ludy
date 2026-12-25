@@ -601,7 +601,7 @@ export function ExternalAccountantReviewHub({
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2">
                         <Badge variant={queryStatusVariant(q.status)}>{t(`queries.status.${q.status}`)}</Badge>
-                        <h4 className="text-sm font-medium text-foreground">{q.subject}</h4>
+                        <h4 className="min-w-0 break-words text-sm font-medium text-foreground">{q.subject}</h4>
                       </div>
                       <p className="mt-1 text-xs text-muted-foreground">
                         {t('queries.createdAt', { date: formatDate(q.createdAt, locale) })}
@@ -623,18 +623,18 @@ export function ExternalAccountantReviewHub({
                   </div>
 
                   {q.question && (
-                    <p className="mt-2 whitespace-pre-wrap text-sm text-foreground">{q.question}</p>
+                    <p className="mt-2 whitespace-pre-wrap break-words text-sm text-foreground">{q.question}</p>
                   )}
 
                   {(q.voucherId || q.bankLineId) && (
                     <div className="mt-2 flex flex-wrap gap-2 text-xs text-muted-foreground">
                       {q.voucherId && (
-                        <span className="rounded-md bg-muted px-2 py-1">
+                        <span className="max-w-full break-words rounded-md bg-muted px-2 py-1">
                           {t('queries.pinnedVoucher')}: {voucherLabel ?? t('queries.linkedRecord')}
                         </span>
                       )}
                       {q.bankLineId && (
-                        <span className="rounded-md bg-muted px-2 py-1">
+                        <span className="max-w-full break-words rounded-md bg-muted px-2 py-1">
                           {t('queries.pinnedBankLine')}: {bankLineLabel ?? t('queries.linkedRecord')}
                         </span>
                       )}
@@ -649,7 +649,7 @@ export function ExternalAccountantReviewHub({
                             <span className="font-medium text-foreground">{roleLabel(reply.authorRole, t)}</span>
                             <span>{formatDate(reply.createdAt, locale)}</span>
                           </div>
-                          <p className="mt-0.5 whitespace-pre-wrap text-foreground">{reply.body}</p>
+                          <p className="mt-0.5 whitespace-pre-wrap break-words text-foreground">{reply.body}</p>
                         </li>
                       ))}
                     </ul>

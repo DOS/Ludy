@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Vendor-neutral External Accountant Period Review & Query Hub contracts (Wave 25-6, issue #12905).
 import { z } from 'zod';
-import { zBooksHealthBand } from './finance-books-health.ts';
 import { zTaxRiskBand } from './finance-month-end.ts';
-import { zLocalizationPack } from './localization-pack.ts';
-import { zId } from './schemas.ts';
+import { zId, zLocalizationPack } from './schemas.ts';
+
+const zBooksHealthBand = z.enum(['healthy', 'attention', 'critical']);
 
 export const PERIOD_REVIEW_QUERY_STATUS_VALUES = ['open', 'answered', 'resolved'] as const;
 export const zPeriodReviewQueryStatus = z.enum(PERIOD_REVIEW_QUERY_STATUS_VALUES);
