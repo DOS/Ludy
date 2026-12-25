@@ -2349,6 +2349,7 @@ export const teamLeaveCalendarBriefRead = defineQuery({
         'r.payroll_leave_entry_id',
         'r.hospital_discharge_on',
         'r.bhxh_certificate_no',
+        sql<boolean>`ludy_hr.is_self_employee(r.org_id, r.employee_id)`.as('is_self'),
         sql<string | null>`CASE WHEN r.kind = 'comp_off' THEN COALESCE(ludy_hr.employee_scheduled_hours_per_day(r.org_id, r.employee_id, r.start_on), 8)::text ELSE NULL END`.as(
           'scheduled_hours_per_day',
         ),
@@ -2512,18 +2513,28 @@ export const teamLeaveCalendarBriefRead = defineQuery({
     const pendingWindowRows = windowLeaveRows.filter(
       (r) => r.status === 'pending_l1' || r.status === 'pending_final',
     );
+    // Align L1 SLA queue with the L1 Vy watch: L1 managers/delegates can only approve pending_l1
+    // requests of teammates (excluding self and pending_final), while all pendingWindowRows still
+    // feed department coverage calculations.
+    const actionablePendingRows = scope.isAdmin
+      ? pendingWindowRows
+      : pendingWindowRows.filter((r) => r.status === 'pending_l1' && !r.is_self);
 
     // Admin-only balance, carryover, and payroll_leave_entry context (never reads wages or unseals vault).
-    const pendingEmpIds = [...new Set(pendingWindowRows.map((r) => r.employee_id))];
+    const pendingEmpIds = [...new Set(actionablePendingRows.map((r) => r.employee_id))];
     const annualPendingEmpIds = [
-      ...new Set(pendingWindowRows.filter((r) => r.kind === 'annual_leave').map((r) => r.employee_id)),
+      ...new Set(
+        actionablePendingRows.filter((r) => r.kind === 'annual_leave').map((r) => r.employee_id),
+      ),
     ];
     const compOffPendingEmpIds = [
-      ...new Set(pendingWindowRows.filter((r) => r.kind === 'comp_off').map((r) => r.employee_id)),
+      ...new Set(actionablePendingRows.filter((r) => r.kind === 'comp_off').map((r) => r.employee_id)),
     ];
 
     const annualBalanceByEmpYear = new Map<string, ReturnType<typeof money>>();
+    const fullYearPendingAnnualByEmpYear = new Map<string, ReturnType<typeof money>>();
     const compOffBalanceByEmp = new Map<string, ReturnType<typeof money>>();
+    const totalPendingCompOffHoursByEmp = new Map<string, ReturnType<typeof money>>();
     const carryoverExpiringRaw: Array<{
       employeeId: string;
       remainingDays: string;
@@ -2539,13 +2550,17 @@ export const teamLeaveCalendarBriefRead = defineQuery({
 
     if (scope.isAdmin) {
       const carryoverHorizon = addDaysLocalDate(todayVn, LEAVE_CALENDAR_CARRYOVER_EXPIRY_DAYS);
+      const minYear = Math.min(...yearsInWindow.map(Number));
+      const maxYear = Math.max(...yearsInWindow.map(Number));
 
       const [
         empDatesRows,
         hireDateRows,
         latestPayslipRows,
         annualLeaveEntryRows,
+        fullYearPendingAnnualRows,
         compOffBalanceRows,
+        totalPendingCompOffRows,
         carryoverRows,
         unpaidEntryRows,
       ] = await Promise.all([
@@ -2591,9 +2606,26 @@ export const teamLeaveCalendarBriefRead = defineQuery({
               .select(['id', 'employee_id', 'month', 'kind', 'days', 'approved'])
               .where('org_id', '=', ctx.orgId)
               .where('employee_id', 'in', annualPendingEmpIds)
-              .where('month', '>=', `${Math.min(...yearsInWindow.map(Number))}-01`)
-              .where('month', '<=', `${Math.max(...yearsInWindow.map(Number))}-12`)
+              .where('month', '>=', `${minYear}-01`)
+              .where('month', '<=', `${maxYear}-12`)
               .execute()
+          : Promise.resolve([]),
+        annualPendingEmpIds.length > 0
+          ? sql<{ employee_id: string; year_str: string; pending_days: string }>`
+              SELECT employee_id,
+                     pg_catalog.to_char(start_on, 'YYYY') AS year_str,
+                     COALESCE(pg_catalog.sum(days), 0)::text AS pending_days
+                FROM ludy_hr.leave_request
+               WHERE org_id = ${ctx.orgId}::uuid
+                 AND employee_id = ANY(${annualPendingEmpIds}::uuid[])
+                 AND kind = 'annual_leave'
+                 AND status IN ('pending_l1', 'pending_final')
+                 AND start_on >= ${`${minYear}-01-01`}::date
+                 AND start_on <= ${`${maxYear}-12-31`}::date
+               GROUP BY employee_id, pg_catalog.to_char(start_on, 'YYYY')
+            `
+              .execute(ctx.trx)
+              .then((r) => r.rows)
           : Promise.resolve([]),
         compOffPendingEmpIds.length > 0
           ? sql<{ employee_id: string; balance_hours: string }>`
@@ -2603,6 +2635,25 @@ export const teamLeaveCalendarBriefRead = defineQuery({
                  AND employee_id = ANY(${compOffPendingEmpIds}::uuid[])
                  AND status = 'active'
                GROUP BY employee_id
+            `
+              .execute(ctx.trx)
+              .then((r) => r.rows)
+          : Promise.resolve([]),
+        compOffPendingEmpIds.length > 0
+          ? sql<{ employee_id: string; reserved_hours: string }>`
+              SELECT lr.employee_id,
+                     COALESCE(
+                       pg_catalog.sum(
+                         lr.days * COALESCE(ludy_hr.employee_scheduled_hours_per_day(lr.org_id, lr.employee_id, lr.start_on), 8)
+                       ),
+                       0
+                     )::text AS reserved_hours
+                FROM ludy_hr.leave_request lr
+               WHERE lr.org_id = ${ctx.orgId}::uuid
+                 AND lr.employee_id = ANY(${compOffPendingEmpIds}::uuid[])
+                 AND lr.kind = 'comp_off'
+                 AND lr.status IN ('pending_l1', 'pending_final')
+               GROUP BY lr.employee_id
             `
               .execute(ctx.trx)
               .then((r) => r.rows)
@@ -2736,8 +2787,18 @@ export const teamLeaveCalendarBriefRead = defineQuery({
         }
       }
 
+      for (const row of fullYearPendingAnnualRows) {
+        fullYearPendingAnnualByEmpYear.set(
+          `${row.employee_id}:${row.year_str}`,
+          money(row.pending_days),
+        );
+      }
+
       for (const row of compOffBalanceRows) {
         compOffBalanceByEmp.set(row.employee_id, money(row.balance_hours));
+      }
+      for (const row of totalPendingCompOffRows) {
+        totalPendingCompOffHoursByEmp.set(row.employee_id, money(row.reserved_hours));
       }
 
       if (carryoverRows.length > 0) {
@@ -2854,27 +2915,26 @@ export const teamLeaveCalendarBriefRead = defineQuery({
         a.date.localeCompare(b.date) ||
         a.departmentAlias.localeCompare(b.departmentAlias, undefined, { numeric: true }),
     );
-    const boundedDepartmentCoverage = departmentCoverage.slice(0, LEAVE_CALENDAR_BRIEF_MAX_ROWS);
+    // Keep at least the single worst day of EVERY flagged department before filling the remaining
+    // slots up to LEAVE_CALENDAR_BRIEF_MAX_ROWS so no at-risk department is ever dropped on long spans.
+    const seenCoverageDepts = new Set<string>();
+    const worstPerDept: typeof departmentCoverage = [];
+    const remainingCoverage: typeof departmentCoverage = [];
+    for (const row of departmentCoverage) {
+      if (!seenCoverageDepts.has(row.departmentAlias)) {
+        seenCoverageDepts.add(row.departmentAlias);
+        worstPerDept.push(row);
+      } else {
+        remainingCoverage.push(row);
+      }
+    }
+    const boundedDepartmentCoverage = [...worstPerDept, ...remainingCoverage].slice(
+      0,
+      LEAVE_CALENDAR_BRIEF_MAX_ROWS,
+    );
 
     // 2. Pending leave request facts (waitingHours, daysUntilStart, exceedsBalance).
     const nowMs = now.getTime();
-    // Track cumulative pending days per employee+year (annual) and employee (comp_off) for exceedsBalance.
-    const pendingAnnualByEmpYear = new Map<string, ReturnType<typeof money>>();
-    const pendingCompOffHoursByEmp = new Map<string, ReturnType<typeof money>>();
-    for (const r of pendingWindowRows) {
-      const d = money(r.days);
-      if (r.kind === 'annual_leave') {
-        const key = `${r.employee_id}:${iso(r.start_on).slice(0, 4)}`;
-        pendingAnnualByEmpYear.set(key, (pendingAnnualByEmpYear.get(key) ?? money('0')).plus(d));
-      } else if (r.kind === 'comp_off') {
-        const hrsPerDay = money(r.scheduled_hours_per_day ?? '8');
-        pendingCompOffHoursByEmp.set(
-          r.employee_id,
-          (pendingCompOffHoursByEmp.get(r.employee_id) ?? money('0')).plus(d.times(hrsPerDay)),
-        );
-      }
-    }
-
     const isFlaggedPending = (
       item: HrTeamLeaveCalendarBriefSourceData['source']['pendingRequests'][number],
     ): boolean =>
@@ -2886,7 +2946,7 @@ export const teamLeaveCalendarBriefRead = defineQuery({
         money(item.days).gte(money('3')));
 
     const allPendingRequests: HrTeamLeaveCalendarBriefSourceData['source']['pendingRequests'] =
-      pendingWindowRows.map((r) => {
+      actionablePendingRows.map((r) => {
         const rStart = iso(r.start_on);
         const rEnd = iso(r.end_on);
         const createdAtMs =
@@ -2901,19 +2961,18 @@ export const teamLeaveCalendarBriefRead = defineQuery({
         );
 
         let exceedsBalance = false;
-        if (r.kind === 'annual_leave') {
+        if (scope.isAdmin && r.kind === 'annual_leave') {
           const key = `${r.employee_id}:${rStart.slice(0, 4)}`;
           const bal = annualBalanceByEmpYear.get(key);
-          const requestedTotal = pendingAnnualByEmpYear.get(key) ?? money(r.days);
+          const requestedTotal = fullYearPendingAnnualByEmpYear.get(key) ?? money(r.days);
           if (bal !== undefined) {
             exceedsBalance = requestedTotal.gt(0) && bal.minus(requestedTotal).lt(0);
-          } else {
-            // L1 fallback when payroll_leave_entry is RLS-restricted: flag only obviously excessive single-year pending totals (> 12 days).
-            exceedsBalance = requestedTotal.gt(money('12'));
           }
-        } else if (r.kind === 'comp_off' && scope.isAdmin) {
+        } else if (scope.isAdmin && r.kind === 'comp_off') {
           const availHours = compOffBalanceByEmp.get(r.employee_id) ?? money('0');
-          const reqHours = pendingCompOffHoursByEmp.get(r.employee_id) ?? money('0');
+          const reqHours =
+            totalPendingCompOffHoursByEmp.get(r.employee_id) ??
+            money(r.days).times(money(r.scheduled_hours_per_day ?? '8'));
           exceedsBalance = reqHours.gt(0) && availHours.lt(reqHours);
         }
 
@@ -2930,6 +2989,24 @@ export const teamLeaveCalendarBriefRead = defineQuery({
           exceedsBalance,
         };
       });
+
+    // Compute exact pre-slice check totals so check counts stay accurate even above 60 rows.
+    const totalSlaOverdueCount = allPendingRequests.filter(
+      (r) =>
+        r.waitingHours >= LEAVE_CALENDAR_PENDING_SLA_HOURS ||
+        r.daysUntilStart <= LEAVE_CALENDAR_PENDING_START_SOON_DAYS,
+    ).length;
+    const totalBalanceRiskCount = scope.isAdmin
+      ? allPendingRequests.filter((r) => r.exceedsBalance).length + carryoverExpiringRaw.length
+      : 0;
+    const totalGlobalExtendedSickCount =
+      localizationPack === 'global'
+        ? allPendingRequests.filter(
+            (r) =>
+              (r.kind === 'sick_leave' || r.kind === 'parental_leave') &&
+              money(r.days).gte(money('3')),
+          ).length
+        : 0;
 
     // Prioritize flagged pending requests (SLA overdue, starting soon, balance exceeded, Global extended sick)
     // before bounding to LEAVE_CALENDAR_BRIEF_MAX_ROWS so late-starting risk rows are never truncated.
@@ -3017,6 +3094,11 @@ export const teamLeaveCalendarBriefRead = defineQuery({
       }
     }
 
+    const totalPackGuardCount =
+      localizationPack === 'vn'
+        ? vnBhxhDocGaps.length + unpaidMonthlyRisks.length
+        : unpaidMonthlyRisks.length + totalGlobalExtendedSickCount;
+
     return {
       viewerCapability: scope.viewerCapability,
       lang: parsed.lang,
@@ -3024,16 +3106,23 @@ export const teamLeaveCalendarBriefRead = defineQuery({
       aiBudgetSpent: aiMeta.aiBudgetSpent,
       source: {
         localizationPack,
+        balanceDataAvailable: scope.isAdmin,
         startOn: parsed.startOn,
         endOn: parsed.endOn,
         asOfDate: todayVn,
         departmentCount: scopedDepts.length,
-        pendingCount: pendingWindowRows.length,
+        pendingCount: actionablePendingRows.length,
         departmentCoverage: boundedDepartmentCoverage,
         pendingRequests,
         carryoverExpiring,
         unpaidMonthlyRisks: unpaidMonthlyRisks.slice(0, LEAVE_CALENDAR_BRIEF_MAX_ROWS),
         vnBhxhDocGaps: vnBhxhDocGaps.slice(0, LEAVE_CALENDAR_BRIEF_MAX_ROWS),
+        totalCounts: {
+          coverageDropDays: departmentCoverage.length,
+          slaOverdue: totalSlaOverdueCount,
+          balanceRisk: totalBalanceRiskCount,
+          packGuard: totalPackGuardCount,
+        },
       },
       forbiddenTerms: [...forbidden],
     };

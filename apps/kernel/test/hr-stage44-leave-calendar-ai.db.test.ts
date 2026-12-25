@@ -951,4 +951,135 @@ suite('HR Stage 44 S44-2 Ly leave calendar checks, metered brief & 2 Vy watches 
     expect(packCheck).toMatchObject({ severity: 'warn', count: 1, llmCost: 0 });
     expect(packCheck?.summaryVi).toContain('14 ngày');
   });
+
+  it('prevents false L1 balance all-clear, aligns L1 SLA with pending_l1 non-self, and preserves all flagged departments on long spans', async () => {
+    const o = await setupOrg('l1-balance-and-truncation');
+    const todayVn = vietnamToday(new Date());
+    const soon = sameMonthStartSoon(todayVn);
+
+    const deptA = await o.exec<HrDepartmentWritten>(o.owner, 'hr.department.add', {
+      name: 'Phong Long Span A',
+      code: 'LSA',
+      payFunction: 'admin',
+    });
+    const deptB = await o.exec<HrDepartmentWritten>(o.owner, 'hr.department.add', {
+      name: 'Phong Long Span B',
+      code: 'LSB',
+      payFunction: 'admin',
+    });
+    await o.exec(o.owner, 'hr.department.set_manager', {
+      departmentId: deptA.departmentId,
+      managerUserId: o.mgrA,
+    });
+
+    const addEmp = async (name: string, userId: string, deptId: string) =>
+      (
+        await o.exec<HrWritten>(o.owner, 'hr.payroll.employee.add', {
+          legalEntityId: o.legalEntityId,
+          displayName: name,
+          departmentId: deptId,
+          userId,
+          employment: {
+            effectiveFrom: `${todayVn.slice(0, 4)}-01-01`,
+            contractType: 'indefinite',
+            region: 'I',
+            baseWage: '15000000',
+          },
+        })
+      ).employeeId!;
+
+    // Dept A (2 employees: mgrA + staffA1): 1 out = 50% coverage.
+    await addEmp('Mgr A LongSpan', o.mgrA, deptA.departmentId);
+    const empA1 = await addEmp('Staff A1 LongSpan', o.staffA1, deptA.departmentId);
+    // Dept B (2 employees: staffA2 + staffB1): 1 out = 50% coverage.
+    await addEmp('Staff A2 LongSpan', o.staffA2, deptB.departmentId);
+    await addEmp('Staff B1 LongSpan', o.staffB1, deptB.departmentId);
+
+    // Give empA1 12 approved annual days so their pending request exceeds annual balance.
+    await o.exec(o.owner, 'hr.payroll.leave.set', {
+      employeeId: empA1,
+      month: `${todayVn.slice(0, 4)}-01`,
+      kind: 'annual_leave',
+      days: '12',
+      approved: true,
+    });
+
+    // empA1 submits pending_l1 request; mgrA also submits their own request (goes to pending_final).
+    await o.exec<HrSelfLeaveSubmitResult>(
+      o.staffA1,
+      'hr.self.leave.request_submit',
+      {
+        startOn: soon.startOn,
+        endOn: soon.endOn,
+        kind: 'annual_leave',
+        days: soon.startOn === soon.endOn ? '1' : '2',
+      },
+      asUser(o.staffA1),
+    );
+    await o.exec<HrSelfLeaveSubmitResult>(
+      o.mgrA,
+      'hr.self.leave.request_submit',
+      {
+        startOn: soon.startOn,
+        endOn: soon.endOn,
+        kind: 'annual_leave',
+        days: soon.startOn === soon.endOn ? '1' : '2',
+      },
+      asUser(o.mgrA),
+    );
+
+    // 1. L1 manager brief: balanceDataAvailable is false -> neutral HR-confirmation copy (never false all-clear),
+    //    and SLA counts only staffA1's pending_l1 (count: 1, NOT mgrA's own pending_final request).
+    const l1Source = await o.query<HrTeamLeaveCalendarBriefSourceData>(
+      o.mgrA,
+      'hr.team.leave_calendar.brief_read',
+      { startOn: todayVn, endOn: addDaysIso(todayVn, 13), lang: 'en' },
+    );
+    expect(l1Source.source.balanceDataAvailable).toBe(false);
+    expect(l1Source.source.pendingCount).toBe(1);
+    const l1Brief = await o.runBrief(o.mgrA, {
+      startOn: todayVn,
+      endOn: addDaysIso(todayVn, 13),
+      lang: 'en',
+    });
+    const l1Balance = l1Brief.checks.find((c) => c.code === 'leave_balance_or_carryover_risk')!;
+    expect(l1Balance.severity).toBe('info');
+    expect(l1Balance.summaryEn).toContain('not verified at manager access level');
+    expect(l1Balance.summaryEn).not.toContain('No pending request exceeds');
+    expect(l1Brief.checks.find((c) => c.code === 'leave_pending_sla_overdue')?.count).toBe(1);
+
+    // 2. Long span (> 60 days): seed a 75-day approved maternity/unpaid absence in Dept A (75 rows at 50%)
+    //    plus a 2-day absence in Dept B (2 rows at 50%), and verify BOTH D1 and D2 survive 60-row cap
+    //    with exact untruncated count (>= 77).
+    const spanStart = todayVn;
+    const spanEnd = addDaysIso(todayVn, 74);
+    await adminPool.query(
+      `INSERT INTO ludy_hr.leave_request (
+         org_id, legal_entity_id, employee_id, department_id, month, start_on, end_on,
+         kind, days, status, created_by
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'maternity_bhxh', '60', 'approved', $8)`,
+      [o.orgId, o.legalEntityId, empA1, deptA.departmentId, spanStart.slice(0, 7), spanStart, spanEnd, o.owner],
+    );
+    await o.exec<HrSelfLeaveSubmitResult>(
+      o.staffA2,
+      'hr.self.leave.request_submit',
+      {
+        startOn: soon.startOn,
+        endOn: soon.endOn,
+        kind: 'annual_leave',
+        days: soon.startOn === soon.endOn ? '1' : '2',
+      },
+      asUser(o.staffA2),
+    );
+
+    const longBrief = await o.runBrief(o.owner, {
+      startOn: spanStart,
+      endOn: spanEnd,
+      lang: 'en',
+    });
+    const covCheck = longBrief.checks.find((c) => c.code === 'leave_department_coverage_drop')!;
+    expect(covCheck.severity).toBe('block');
+    expect(covCheck.aliases).toEqual(['D1', 'D2']);
+    expect(covCheck.count).toBeGreaterThanOrEqual(75);
+  });
 });

@@ -26,6 +26,7 @@ function cleanVnSource(
 ): HrLeaveCalendarBriefSource {
   return {
     localizationPack: 'vn',
+    balanceDataAvailable: true,
     startOn: '2026-10-01',
     endOn: '2026-10-14',
     asOfDate: '2026-10-01',
@@ -45,6 +46,7 @@ function cleanGlobalSource(
 ): HrLeaveCalendarBriefSource {
   return {
     localizationPack: 'global',
+    balanceDataAvailable: true,
     startOn: '2026-10-01',
     endOn: '2026-10-14',
     asOfDate: '2026-10-01',
@@ -499,5 +501,49 @@ describe('Ly leave calendar checks and brief (hr.leave_calendar_brief, #12704)',
     const viaReader = await reader.hrLeaveCalendarBrief({ language: 'en', source });
     expect(viaReader.usedAi).toBe(true);
     expect(viaReader.ai).toEqual({ ok: true, reason: 'ok' });
+  });
+
+  it('emits neutral manager-level balance note when balanceDataAvailable is false and honors untruncated totalCounts', () => {
+    const l1Source = cleanVnSource({
+      balanceDataAvailable: false,
+      departmentCoverage: [
+        {
+          departmentAlias: 'D1',
+          date: '2026-10-05',
+          activeHeadcount: 2,
+          absentCount: 1,
+          coveragePct: 50,
+        },
+        {
+          departmentAlias: 'D2',
+          date: '2026-10-06',
+          activeHeadcount: 5,
+          absentCount: 2,
+          coveragePct: 60,
+        },
+      ],
+      totalCounts: {
+        coverageDropDays: 95,
+        slaOverdue: 0,
+        balanceRisk: 0,
+        packGuard: 0,
+      },
+    });
+    const checks = evaluateLeaveCalendarChecks(l1Source);
+    const byCode = Object.fromEntries(checks.map((c) => [c.code, c]));
+    expect(byCode.leave_department_coverage_drop).toMatchObject({
+      severity: 'block',
+      count: 95,
+      aliases: ['D1', 'D2'],
+    });
+    expect(byCode.leave_department_coverage_drop?.summaryEn).toContain('95');
+    expect(byCode.leave_balance_or_carryover_risk).toMatchObject({
+      severity: 'info',
+      count: 0,
+      aliases: [],
+    });
+    expect(byCode.leave_balance_or_carryover_risk?.summaryEn).toContain('not verified at manager access level');
+    expect(byCode.leave_balance_or_carryover_risk?.summaryEn).not.toContain('No pending request exceeds');
+    expect(byCode.leave_balance_or_carryover_risk?.summaryVi).toContain('HR sẽ đối chiếu');
   });
 });

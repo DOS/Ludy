@@ -13399,6 +13399,7 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
         language: 'en' as const,
         source: {
           localizationPack: 'global' as const,
+          balanceDataAvailable: true,
           startOn: '2026-10-01',
           endOn: '2026-10-14',
           asOfDate: '2026-10-01',
@@ -13452,6 +13453,7 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
             language: 'en',
             source: {
               localizationPack: 'global',
+              balanceDataAvailable: true,
               startOn: '2026-10-01',
               endOn: '2026-10-14',
               asOfDate: '2026-10-01',

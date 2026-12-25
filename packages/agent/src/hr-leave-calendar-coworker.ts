@@ -123,8 +123,16 @@ export interface HrLeaveCalendarVnBhxhDocGapFact {
   missingDischargeDate: boolean;
 }
 
+export interface HrLeaveCalendarBriefTotalCounts {
+  coverageDropDays: number;
+  slaOverdue: number;
+  balanceRisk: number;
+  packGuard: number;
+}
+
 export interface HrLeaveCalendarBriefSource {
   localizationPack: 'vn' | 'global';
+  balanceDataAvailable: boolean;
   startOn: string;
   endOn: string;
   asOfDate: string;
@@ -135,6 +143,7 @@ export interface HrLeaveCalendarBriefSource {
   carryoverExpiring: readonly HrLeaveCalendarCarryoverFact[];
   unpaidMonthlyRisks: readonly HrLeaveCalendarUnpaidMonthlyFact[];
   vnBhxhDocGaps: readonly HrLeaveCalendarVnBhxhDocGapFact[];
+  totalCounts?: HrLeaveCalendarBriefTotalCounts | undefined;
 }
 
 export interface HrLeaveCalendarBriefInput {
@@ -225,6 +234,7 @@ export function evaluateLeaveCalendarChecks(
       (d.coveragePct <= LEAVE_CALENDAR_COVERAGE_DROP_PCT ||
         d.absentCount >= LEAVE_CALENDAR_SIMULTANEOUS_OFF_THRESHOLD),
   );
+  const totalDropDays = Math.max(dropDays.length, source.totalCounts?.coverageDropDays ?? 0);
   const dropAliases = uniqueSorted(dropDays.map((d) => d.departmentAlias));
   const dropFindings: Finding[] = [];
   if (dropDays.length > 0) {
@@ -239,15 +249,15 @@ export function evaluateLeaveCalendarChecks(
     const aliasText = dropAliases.join(', ');
     dropFindings.push({
       severity,
-      vi: `Phát hiện ${dropDays.length} lượt ngày giảm độ phủ tại ${aliasText} (thấp nhất ${worst.coveragePct}%, ${worst.absentCount}/${worst.activeHeadcount} người vắng ngày ${worst.date}).`,
-      en: `Detected ${dropDays.length} coverage drop day(s) in ${aliasText} (lowest ${worst.coveragePct}%, ${worst.absentCount}/${worst.activeHeadcount} out on ${worst.date}).`,
+      vi: `Phát hiện ${totalDropDays} lượt ngày giảm độ phủ tại ${aliasText} (thấp nhất ${worst.coveragePct}%, ${worst.absentCount}/${worst.activeHeadcount} người vắng ngày ${worst.date}).`,
+      en: `Detected ${totalDropDays} coverage drop day(s) in ${aliasText} (lowest ${worst.coveragePct}%, ${worst.absentCount}/${worst.activeHeadcount} out on ${worst.date}).`,
     });
   }
   checks.push(
     makeCheck(
       'leave_department_coverage_drop',
       dropFindings,
-      dropDays.length,
+      totalDropDays,
       {
         vi: 'Không có phòng ban nào giảm độ phủ từ 60% trở xuống hoặc có từ 2 người nghỉ cùng ngày.',
         en: 'No department drops to 60% coverage or below, or has 2 or more teammates off on the same day.',
@@ -262,6 +272,7 @@ export function evaluateLeaveCalendarChecks(
       r.waitingHours >= LEAVE_CALENDAR_PENDING_SLA_HOURS ||
       r.daysUntilStart <= LEAVE_CALENDAR_PENDING_START_SOON_DAYS,
   );
+  const totalSlaCount = Math.max(slaFlagged.length, source.totalCounts?.slaOverdue ?? 0);
   const slaAliases = uniqueSorted(slaFlagged.map((r) => r.employeeAlias));
   const slaFindings: Finding[] = [];
   if (slaFlagged.length > 0) {
@@ -275,15 +286,15 @@ export function evaluateLeaveCalendarChecks(
     const aliasText = slaAliases.join(', ');
     slaFindings.push({
       severity: hasImmediate ? 'block' : 'warn',
-      vi: `Có ${slaFlagged.length} đơn nghỉ chờ duyệt cần ưu tiên (${aliasText}): ${overdueCount} đơn chờ từ 48 giờ trở lên, ${startingSoonCount} đơn bắt đầu trong vòng 3 ngày.`,
-      en: `${slaFlagged.length} pending leave request(s) need priority review (${aliasText}): ${overdueCount} waiting 48h or more, ${startingSoonCount} starting within 3 days.`,
+      vi: `Có ${totalSlaCount} đơn nghỉ chờ duyệt cần ưu tiên (${aliasText}): ${overdueCount} đơn chờ từ 48 giờ trở lên, ${startingSoonCount} đơn bắt đầu trong vòng 3 ngày.`,
+      en: `${totalSlaCount} pending leave request(s) need priority review (${aliasText}): ${overdueCount} waiting 48h or more, ${startingSoonCount} starting within 3 days.`,
     });
   }
   checks.push(
     makeCheck(
       'leave_pending_sla_overdue',
       slaFindings,
-      slaFlagged.length,
+      totalSlaCount,
       {
         vi: 'Không có đơn nghỉ phép chờ duyệt quá 48 giờ hoặc sắp bắt đầu trong 3 ngày tới.',
         en: 'No pending leave request has waited 48h or more or starts within 3 days.',
@@ -293,49 +304,68 @@ export function evaluateLeaveCalendarChecks(
   );
 
   // 3. leave_balance_or_carryover_risk
-  const balanceExceeded = source.pendingRequests.filter((r) => r.exceedsBalance);
-  const carryoverDue = source.carryoverExpiring.filter(
-    (c) =>
-      c.daysUntilExpiry >= 0 &&
-      c.daysUntilExpiry <= LEAVE_CALENDAR_CARRYOVER_EXPIRY_DAYS &&
-      new Decimal(c.remainingDays).greaterThan(0),
-  );
-  const balanceAliases = uniqueSorted([
-    ...balanceExceeded.map((r) => r.employeeAlias),
-    ...carryoverDue.map((c) => c.employeeAlias),
-  ]);
-  const balanceFindings: Finding[] = [];
-  if (balanceExceeded.length > 0) {
-    const exceededAliases = uniqueSorted(balanceExceeded.map((r) => r.employeeAlias)).join(', ');
-    balanceFindings.push({
-      severity: 'block',
-      vi: `Có ${balanceExceeded.length} đơn chờ duyệt vượt quá số phép năm hoặc nghỉ bù còn lại (${exceededAliases}).`,
-      en: `${balanceExceeded.length} pending request(s) exceed remaining annual leave or comp-off balance (${exceededAliases}).`,
-    });
-  }
-  if (carryoverDue.length > 0) {
-    const earliest = carryoverDue.reduce((acc, cur) =>
-      cur.expiresOn < acc.expiresOn ? cur : acc,
+  if (!source.balanceDataAvailable) {
+    checks.push(
+      makeCheck(
+        'leave_balance_or_carryover_risk',
+        [],
+        0,
+        {
+          vi: 'Chưa kiểm tra được số dư phép năm, nghỉ bù và phép chuyển năm ở quyền quản lý trực tiếp; HR sẽ đối chiếu trước khi duyệt cuối.',
+          en: 'Annual leave balance, comp-off balance, and Q1 carryover are not verified at manager access level; HR confirms balances before final approval.',
+        },
+        [],
+      ),
     );
-    const carryAliases = uniqueSorted(carryoverDue.map((c) => c.employeeAlias)).join(', ');
-    balanceFindings.push({
-      severity: 'warn',
-      vi: `Có ${carryoverDue.length} khoản phép chuyển năm Q1 sắp hết hạn trong 30 ngày (${carryAliases}, sớm nhất ${earliest.expiresOn}).`,
-      en: `${carryoverDue.length} Q1 leave carryover balance(s) expire within 30 days (${carryAliases}, earliest ${earliest.expiresOn}).`,
-    });
-  }
-  checks.push(
-    makeCheck(
-      'leave_balance_or_carryover_risk',
-      balanceFindings,
+  } else {
+    const balanceExceeded = source.pendingRequests.filter((r) => r.exceedsBalance);
+    const carryoverDue = source.carryoverExpiring.filter(
+      (c) =>
+        c.daysUntilExpiry >= 0 &&
+        c.daysUntilExpiry <= LEAVE_CALENDAR_CARRYOVER_EXPIRY_DAYS &&
+        new Decimal(c.remainingDays).greaterThan(0),
+    );
+    const totalBalanceCount = Math.max(
       balanceExceeded.length + carryoverDue.length,
-      {
-        vi: 'Không có đơn vượt số phép còn lại và không có phép chuyển năm sắp hết hạn trong 30 ngày.',
-        en: 'No pending request exceeds remaining balance and no Q1 carryover expires within 30 days.',
-      },
-      balanceAliases,
-    ),
-  );
+      source.totalCounts?.balanceRisk ?? 0,
+    );
+    const balanceAliases = uniqueSorted([
+      ...balanceExceeded.map((r) => r.employeeAlias),
+      ...carryoverDue.map((c) => c.employeeAlias),
+    ]);
+    const balanceFindings: Finding[] = [];
+    if (balanceExceeded.length > 0) {
+      const exceededAliases = uniqueSorted(balanceExceeded.map((r) => r.employeeAlias)).join(', ');
+      balanceFindings.push({
+        severity: 'block',
+        vi: `Có ${balanceExceeded.length} đơn chờ duyệt vượt quá số phép năm hoặc nghỉ bù còn lại (${exceededAliases}).`,
+        en: `${balanceExceeded.length} pending request(s) exceed remaining annual leave or comp-off balance (${exceededAliases}).`,
+      });
+    }
+    if (carryoverDue.length > 0) {
+      const earliest = carryoverDue.reduce((acc, cur) =>
+        cur.expiresOn < acc.expiresOn ? cur : acc,
+      );
+      const carryAliases = uniqueSorted(carryoverDue.map((c) => c.employeeAlias)).join(', ');
+      balanceFindings.push({
+        severity: 'warn',
+        vi: `Có ${carryoverDue.length} khoản phép chuyển năm Q1 sắp hết hạn trong 30 ngày (${carryAliases}, sớm nhất ${earliest.expiresOn}).`,
+        en: `${carryoverDue.length} Q1 leave carryover balance(s) expire within 30 days (${carryAliases}, earliest ${earliest.expiresOn}).`,
+      });
+    }
+    checks.push(
+      makeCheck(
+        'leave_balance_or_carryover_risk',
+        balanceFindings,
+        totalBalanceCount,
+        {
+          vi: 'Không có đơn vượt số phép còn lại và không có phép chuyển năm sắp hết hạn trong 30 ngày.',
+          en: 'No pending request exceeds remaining balance and no Q1 carryover expires within 30 days.',
+        },
+        balanceAliases,
+      ),
+    );
+  }
 
   // 4. leave_vn_global_pack_guard
   const unpaidOverThreshold = source.unpaidMonthlyRisks.filter((u) =>
@@ -349,7 +379,10 @@ export function evaluateLeaveCalendarChecks(
     const docGaps = source.vnBhxhDocGaps.filter(
       (g) => g.missingCertificate || g.missingDischargeDate,
     );
-    packCount = docGaps.length + unpaidOverThreshold.length;
+    packCount = Math.max(
+      docGaps.length + unpaidOverThreshold.length,
+      source.totalCounts?.packGuard ?? 0,
+    );
     packAliases = uniqueSorted([
       ...docGaps.map((g) => g.employeeAlias),
       ...unpaidOverThreshold.map((u) => u.employeeAlias),
@@ -389,7 +422,10 @@ export function evaluateLeaveCalendarChecks(
         (r.kind === 'sick_leave' || r.kind === 'parental_leave') &&
         new Decimal(r.days).greaterThanOrEqualTo(GLOBAL_SICK_THRESHOLD),
     );
-    packCount = unpaidOverThreshold.length + extendedSick.length;
+    packCount = Math.max(
+      unpaidOverThreshold.length + extendedSick.length,
+      source.totalCounts?.packGuard ?? 0,
+    );
     packAliases = uniqueSorted([
       ...unpaidOverThreshold.map((u) => u.employeeAlias),
       ...extendedSick.map((r) => r.employeeAlias),
@@ -484,6 +520,7 @@ const GLOBAL_VN_ACRONYM_RE =
 
 const SOURCE_KEYS = [
   'localizationPack',
+  'balanceDataAvailable',
   'startOn',
   'endOn',
   'asOfDate',
@@ -494,7 +531,15 @@ const SOURCE_KEYS = [
   'carryoverExpiring',
   'unpaidMonthlyRisks',
   'vnBhxhDocGaps',
+  'totalCounts',
 ] as const satisfies readonly (keyof HrLeaveCalendarBriefSource)[];
+
+const TOTAL_COUNTS_KEYS = [
+  'coverageDropDays',
+  'slaOverdue',
+  'balanceRisk',
+  'packGuard',
+] as const;
 
 const DEPT_COVERAGE_KEYS = [
   'departmentAlias',
@@ -539,6 +584,7 @@ const COMMON_VOCABULARY = [
   'employee department leave calendar coverage pending approval request annual unpaid sick parental comp off carryover balance policy review days hours date month',
   'nhân sự, nhân viên, phòng ban, lịch nghỉ, nghỉ phép, độ phủ, chờ duyệt, phê duyệt, phép năm, nghỉ không lương, nghỉ ốm, thai sản, nghỉ bù, chuyển năm, ngày, giờ, tháng, chính sách, kiểm tra',
   ...SOURCE_KEYS,
+  ...TOTAL_COUNTS_KEYS,
   ...DEPT_COVERAGE_KEYS,
   ...PENDING_REQUEST_KEYS,
   ...CARRYOVER_KEYS,
@@ -608,11 +654,22 @@ export function buildLeaveCalendarBriefPrompt(
   onlyKeys(s, SOURCE_KEYS);
 
   const localizationPack = oneOf(s.localizationPack, PACKS);
+  const balanceDataAvailable = bool(s.balanceDataAvailable);
   const startOn = matching(s.startOn, DATE_RE);
   const endOn = matching(s.endOn, DATE_RE);
   const asOfDate = matching(s.asOfDate, DATE_RE);
   const departmentCount = intInRange(s.departmentCount, 0, 5000);
   const pendingCount = intInRange(s.pendingCount, 0, 5000);
+  let totalCounts: HrLeaveCalendarBriefTotalCounts | undefined;
+  if (s.totalCounts !== undefined) {
+    onlyKeys(s.totalCounts, TOTAL_COUNTS_KEYS);
+    totalCounts = {
+      coverageDropDays: intInRange(s.totalCounts.coverageDropDays, 0, 100_000),
+      slaOverdue: intInRange(s.totalCounts.slaOverdue, 0, 100_000),
+      balanceRisk: intInRange(s.totalCounts.balanceRisk, 0, 100_000),
+      packGuard: intInRange(s.totalCounts.packGuard, 0, 100_000),
+    };
+  }
 
   if (
     !Array.isArray(s.departmentCoverage) ||
@@ -704,6 +761,7 @@ export function buildLeaveCalendarBriefPrompt(
 
   const payload = {
     localizationPack,
+    balanceDataAvailable,
     startOn,
     endOn,
     asOfDate,
@@ -714,6 +772,7 @@ export function buildLeaveCalendarBriefPrompt(
     carryoverExpiring,
     unpaidMonthlyRisks,
     ...(localizationPack === 'vn' ? { vnBhxhDocGaps } : {}),
+    ...(totalCounts !== undefined ? { totalCounts } : {}),
   };
 
   const prompt = [
