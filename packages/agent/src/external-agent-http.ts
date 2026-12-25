@@ -307,10 +307,29 @@ function readUsage(value: unknown): ExternalAgentUsage | undefined {
   };
 }
 
+function extractMessageText(raw: Record<string, unknown>): string | undefined {
+  if (typeof raw.text === 'string') return raw.text;
+  if (typeof raw.content === 'string') return raw.content;
+  if (Array.isArray(raw.content)) {
+    let foundTextPart = false;
+    const parts: string[] = [];
+    for (const item of raw.content) {
+      if (isRecord(item) && item.type === 'text' && typeof item.text === 'string') {
+        foundTextPart = true;
+        if (item.text !== '') parts.push(item.text);
+      }
+    }
+    if (foundTextPart) return parts.join('\n\n');
+  }
+  return undefined;
+}
+
 export function parseExternalAgentStreamEvent(
   raw: unknown,
   fallbackEventName?: string,
   fallbackEventId?: string,
+  fallbackSessionId?: string,
+  fallbackMessageId?: string,
 ): ExternalAgentStreamEvent {
   if (!isRecord(raw)) {
     throw new ExternalAgentStreamError('INVALID_PAYLOAD', 'External agent event data must be a JSON object');
@@ -323,7 +342,12 @@ export function parseExternalAgentStreamEvent(
   if (eventType === undefined || eventType === '') {
     throw new ExternalAgentStreamError('INVALID_EVENT', 'External agent event missing event type');
   }
-  const sessionId = readRequiredString(raw, ['session_id', 'sessionId'], 'session_id');
+  const sessionId =
+    readOptionalString(raw, 'session_id', 'sessionId') ??
+    (fallbackSessionId !== undefined && fallbackSessionId !== '' ? fallbackSessionId : undefined);
+  if (sessionId === undefined) {
+    throw new ExternalAgentStreamError('INVALID_PAYLOAD', 'External agent payload missing string field session_id');
+  }
   const runId = readOptionalString(raw, 'run_id', 'runId');
   const eventId = readOptionalString(raw, 'event_id', 'eventId') ?? fallbackEventId;
 
@@ -366,13 +390,19 @@ export function parseExternalAgentStreamEvent(
       };
     }
     case 'agent.message': {
-      const messageId = readRequiredString(raw, ['message_id', 'messageId', 'id'], 'message_id');
+      const messageId =
+        readOptionalString(raw, 'message_id', 'messageId', 'id') ??
+        (fallbackEventId !== undefined && fallbackEventId !== '' ? fallbackEventId : undefined) ??
+        (fallbackMessageId !== undefined && fallbackMessageId !== '' ? fallbackMessageId : undefined);
+      if (messageId === undefined) {
+        throw new ExternalAgentStreamError('INVALID_PAYLOAD', 'External agent payload missing string field message_id');
+      }
       const roleRaw = readOptionalString(raw, 'role') ?? 'assistant';
       if (!VALID_ROLES.has(roleRaw)) {
         throw new ExternalAgentStreamError('INVALID_PAYLOAD', `agent.message has invalid role: ${roleRaw}`);
       }
       const role = roleRaw as 'assistant' | 'user' | 'system';
-      const textRaw = typeof raw.text === 'string' ? raw.text : typeof raw.content === 'string' ? raw.content : undefined;
+      const textRaw = extractMessageText(raw);
       if (textRaw === undefined) {
         throw new ExternalAgentStreamError('INVALID_PAYLOAD', 'agent.message missing text');
       }
@@ -390,6 +420,30 @@ export function parseExternalAgentStreamEvent(
         ...(usage !== undefined ? { usage } : {}),
       };
     }
+    case 'user.message': {
+      const messageId =
+        readOptionalString(raw, 'message_id', 'messageId', 'id') ??
+        (fallbackEventId !== undefined && fallbackEventId !== '' ? fallbackEventId : undefined) ??
+        (fallbackMessageId !== undefined && fallbackMessageId !== '' ? fallbackMessageId : undefined);
+      if (messageId === undefined) {
+        throw new ExternalAgentStreamError('INVALID_PAYLOAD', 'External agent payload missing string field message_id');
+      }
+      const textRaw = extractMessageText(raw);
+      if (textRaw === undefined) {
+        throw new ExternalAgentStreamError('INVALID_PAYLOAD', 'user.message missing text');
+      }
+      const createdAt = readOptionalString(raw, 'created_at', 'createdAt');
+      return {
+        type: 'agent.message',
+        sessionId,
+        messageId,
+        role: 'user',
+        text: stripStealthControls(textRaw),
+        ...(createdAt !== undefined ? { createdAt } : {}),
+        ...(runId !== undefined ? { runId } : {}),
+        ...(eventId !== undefined ? { eventId } : {}),
+      };
+    }
     case 'session.status_idle': {
       const usage = readUsage(raw.usage);
       return {
@@ -401,9 +455,23 @@ export function parseExternalAgentStreamEvent(
       };
     }
     case 'session.error': {
-      const code = stripStealthControls(readOptionalString(raw, 'code', 'error_code') ?? 'EXTERNAL_AGENT_ERROR').slice(0, 128);
-      const message = stripStealthControls(readOptionalString(raw, 'message', 'error') ?? 'External agent session failed').slice(0, 500);
-      const retryable = typeof raw.retryable === 'boolean' ? raw.retryable : undefined;
+      const nestedError = isRecord(raw.error) ? raw.error : null;
+      const rawCode =
+        (nestedError !== null ? readOptionalString(nestedError, 'code', 'type') : undefined) ??
+        readOptionalString(raw, 'code', 'error_code') ??
+        'EXTERNAL_AGENT_ERROR';
+      const rawMessage =
+        (nestedError !== null ? readOptionalString(nestedError, 'message', 'type') : undefined) ??
+        readOptionalString(raw, 'message', 'error') ??
+        'External agent session failed';
+      const code = stripStealthControls(rawCode).slice(0, 128);
+      const message = stripStealthControls(rawMessage).slice(0, 500);
+      const retryable =
+        typeof raw.retryable === 'boolean'
+          ? raw.retryable
+          : nestedError !== null && typeof nestedError.retryable === 'boolean'
+            ? nestedError.retryable
+            : undefined;
       return {
         type: 'session.error',
         sessionId,
@@ -478,7 +546,7 @@ async function readHttpError(response: Response): Promise<ExternalAgentHttpError
       const parsed: unknown = JSON.parse(text);
       if (isRecord(parsed)) {
         const nested = isRecord(parsed.error) ? parsed.error : parsed;
-        const rawCode = readOptionalString(nested, 'code', 'error_code', 'error');
+        const rawCode = readOptionalString(nested, 'code', 'error_code', 'error', 'type');
         if (rawCode !== undefined) {
           const cleanCode = stripStealthControls(rawCode).trim().slice(0, 128);
           errorCode = cleanCode === '' ? null : cleanCode;
@@ -544,6 +612,7 @@ async function streamExternalAgentTurn(
   maxOutputBytes: number,
   signal: AbortSignal,
   onEvent: (event: ExternalAgentStreamEvent) => void,
+  fallbackSessionId?: string,
 ): Promise<{ usage: { inputTokens: number; outputTokens: number } }> {
   const token = await getToken();
   const response = await fetchImpl(url, buildInit(token));
@@ -555,7 +624,7 @@ async function streamExternalAgentTurn(
   }
   let inputTokens = 0;
   let outputTokens = 0;
-  for await (const event of parseSseStream(response.body, maxOutputBytes, signal)) {
+  for await (const event of parseSseStream(response.body, maxOutputBytes, signal, fallbackSessionId)) {
     if ((event.type === 'agent.message' || event.type === 'session.status_idle') && event.usage) {
       if (event.usage.inputTokens !== undefined) inputTokens = event.usage.inputTokens;
       if (event.usage.outputTokens !== undefined) outputTokens = event.usage.outputTokens;
@@ -569,11 +638,13 @@ async function* parseSseStream(
   body: ReadableStream<Uint8Array>,
   maxOutputBytes: number,
   signal?: AbortSignal,
+  fallbackSessionId?: string,
 ): AsyncIterable<ExternalAgentStreamEvent> {
   const reader = body.getReader();
   const decoder = new TextDecoder('utf-8');
   let buffer = '';
   let totalBytes = 0;
+  let frameSeq = 0;
   let eventName = '';
   let eventId = '';
   let dataLines: string[] = [];
@@ -606,7 +677,16 @@ async function* parseSseStream(
     } catch {
       throw new ExternalAgentStreamError('INVALID_JSON', 'External agent SSE frame contained invalid JSON');
     }
-    return parseStreamEventObject(parsed, currentEvent || undefined, currentId || undefined);
+    frameSeq += 1;
+    const frameRunId = isRecord(parsed) ? readOptionalString(parsed, 'run_id', 'runId') : undefined;
+    const frameSessionId = (isRecord(parsed) ? readOptionalString(parsed, 'session_id', 'sessionId') : undefined) ?? fallbackSessionId;
+    const fallbackMessageId =
+      frameRunId !== undefined
+        ? `msg_${frameRunId}_${frameSeq}`
+        : frameSessionId !== undefined
+          ? `msg_${frameSessionId}_${frameSeq}`
+          : `msg_${frameSeq}`;
+    return parseStreamEventObject(parsed, currentEvent || undefined, currentId || undefined, fallbackSessionId, fallbackMessageId);
   };
 
   const processLine = (rawLine: string): ExternalAgentStreamEvent | null => {
@@ -833,11 +913,8 @@ export function createExternalAgentHttpClient(config: ExternalAgentHttpConfig, d
     async createSession(input: CreateExternalAgentSessionInput): Promise<ExternalAgentSession> {
       const agentSegment = encodePathSegment(input.agentId, 'agentId');
       const scope = validateScope(input.scope);
-      const body = {
-        ...(input.title !== undefined ? { title: input.title } : {}),
-        ...(input.metadata !== undefined ? { metadata: input.metadata } : {}),
-      };
-      const raw = await requestJson('POST', `/v1/apps/agents/${agentSegment}/sessions`, scope, body, input.signal);
+      // DOS.AI App Chat API rejects non-empty createSession bodies (title is persisted locally in Ludy).
+      const raw = await requestJson('POST', `/v1/apps/agents/${agentSegment}/sessions`, scope, {}, input.signal);
       const sessionId = readRequiredString(raw, ['session_id', 'sessionId', 'id'], 'session_id');
       const agentId = readOptionalString(raw, 'agent_id', 'agentId') ?? input.agentId;
       const status = readOptionalString(raw, 'status') ?? 'active';
@@ -852,7 +929,8 @@ export function createExternalAgentHttpClient(config: ExternalAgentHttpConfig, d
 
     sendMessage(input: SendExternalAgentMessageInput): AsyncIterable<ExternalAgentStreamEvent> {
       const agentSegment = encodePathSegment(input.agentId, 'agentId');
-      const sessionSegment = encodePathSegment(input.sessionId, 'sessionId');
+      const cleanSessionId = requireNonEmptyString(input.sessionId, 'sessionId');
+      const sessionSegment = encodePathSegment(cleanSessionId, 'sessionId');
       const scope = validateScope(input.scope);
       if (!EXTERNAL_AGENT_IDEMPOTENCY_KEY_RE.test(input.idempotencyKey)) {
         throw new ExternalAgentValidationError(
@@ -903,7 +981,7 @@ export function createExternalAgentHttpClient(config: ExternalAgentHttpConfig, d
                   accept: 'text/event-stream',
                   'idempotency-key': input.idempotencyKey,
                 },
-                body: JSON.stringify({ text: input.text }),
+                body: JSON.stringify({ type: 'user.message', content: [{ type: 'text', text: input.text }] }),
                 redirect: 'error',
                 signal: turnSignal,
               }),
@@ -914,6 +992,7 @@ export function createExternalAgentHttpClient(config: ExternalAgentHttpConfig, d
                 queue.push(event);
                 wake();
               },
+              cleanSessionId,
             ),
           );
         };
@@ -961,7 +1040,8 @@ export function createExternalAgentHttpClient(config: ExternalAgentHttpConfig, d
 
     async listEvents(input: ListExternalAgentEventsInput): Promise<ExternalAgentEventPage> {
       const agentSegment = encodePathSegment(input.agentId, 'agentId');
-      const sessionSegment = encodePathSegment(input.sessionId, 'sessionId');
+      const cleanSessionId = requireNonEmptyString(input.sessionId, 'sessionId');
+      const sessionSegment = encodePathSegment(cleanSessionId, 'sessionId');
       const scope = validateScope(input.scope);
       const query = new URLSearchParams();
       if (input.cursor !== undefined && input.cursor !== '') query.set('cursor', input.cursor);
@@ -974,8 +1054,10 @@ export function createExternalAgentHttpClient(config: ExternalAgentHttpConfig, d
       const qs = query.toString();
       const path = `/v1/apps/agents/${agentSegment}/sessions/${sessionSegment}/events${qs === '' ? '' : `?${qs}`}`;
       const raw = await requestJson('GET', path, scope, undefined, input.signal);
-      const rawEvents = Array.isArray(raw.events) ? raw.events : [];
-      const events = rawEvents.map((item) => parseStreamEventObject(item));
+      const rawEvents = Array.isArray(raw.events) ? raw.events : Array.isArray(raw.data) ? raw.data : [];
+      const events = rawEvents.map((item, idx) =>
+        parseStreamEventObject(item, undefined, undefined, cleanSessionId, `hist_${idx}`),
+      );
       const nextCursor = readOptionalString(raw, 'next_cursor', 'nextCursor') ?? null;
       return { events, nextCursor };
     },

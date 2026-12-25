@@ -220,6 +220,9 @@ const PENDING_TABLES = new Set<string>([
   // #12629 (Wave H3, graduated from Step 0 #12638): ludy_crm.gift_card and append-only ludy_crm.gift_card_ledger graduated to active RLS checks.
   // #12631 (Wave H5, graduated from Step 0 #12635): ludy_crm.order_return_claim graduated to active RLS checks.
   // #12627 (Wave H1, graduated from Step 0 #12639): ludy_crm.quote_payment_milestone and ludy_crm.sales_order_payment_milestone graduated to active RLS checks.
+  // #12847 (Wave I3, Step 0): external collaborator (CTV/KOC) affiliate partners and append-only VND commission ledger. Land before their tables.
+  'ludy_crm.affiliate_commission_ledger',
+  'ludy_crm.affiliate_partner',
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',
   'ludy_email.opt_in_token',
@@ -278,7 +281,7 @@ const PENDING_TABLES = new Set<string>([
   // #542 (Email E5, step 1): kernel contact points (kind email, value_norm not unique, source_trust, verified_at) backfilled from party.email.
   'ludy_kernel.contact_point',
   // #12124 (Wave D4, Step 0 #12133 -> Step 1): ludy_kernel.conversation_routing_cursor and ludy_kernel.conversation_routing_rule graduated to active RLS checks.
-  // #12845 (Wave I1, Step 0): org-scoped Facebook/Instagram comment anti-sniping auto-hide and keyword comment-to-DM funnel tables (user/system read; owner/admin or system write). Land before their migration.
+  // #12845 (Wave I1, Step 0): org-scoped Facebook/Instagram comment anti-sniping auto-hide and keyword comment-to-DM funnel tables (user, system, or whole-org mcp_company read; owner/admin or system write). Land before their migration.
   'ludy_kernel.conversation_comment_log',
   'ludy_kernel.conversation_comment_opt_out',
   'ludy_kernel.conversation_comment_rule',
@@ -488,10 +491,10 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_kernel.contact_share_consent', () => 'false'], // Reads through its conversation (#8183).
   ['ludy_kernel.conversation', () => 'false'], // The inbox is read per member.
   ['ludy_kernel.conversation_attachment', () => 'false'], // Reads through its conversation.
-  ['ludy_kernel.conversation_comment_log', () => 'false'], // Inbox comment anti-sniping auto-hide and keyword private-reply dedupe/cooldown log (#12845); read in user and system contexts only, agent contexts read none.
-  ['ludy_kernel.conversation_comment_opt_out', () => 'false'], // Inbox comment-to-DM keyed-hash opt-out ledger (#12845); read in user and system contexts only, agent contexts read none.
-  ['ludy_kernel.conversation_comment_rule', () => 'false'], // Inbox owner-approved fixed keyword comment-to-DM rules (#12845); read in user and system contexts only, agent contexts read none.
-  ['ludy_kernel.conversation_comment_suggestion', () => 'false'], // Inbox Dy weekly uncaptured high-intent comment rule suggestions (#12845); read in user and system contexts only, agent contexts read none.
+  ['ludy_kernel.conversation_comment_log', () => 'false'], // Inbox comment anti-sniping auto-hide and keyword private-reply dedupe/cooldown log (#12845); closed to member_vy, mcp_member, and org-chart agents.
+  ['ludy_kernel.conversation_comment_opt_out', () => 'false'], // Inbox comment-to-DM keyed-hash opt-out ledger (#12845); closed to member_vy, mcp_member, and org-chart agents.
+  ['ludy_kernel.conversation_comment_rule', () => 'false'], // Inbox owner-approved fixed keyword comment-to-DM rules (#12845); closed to member_vy, mcp_member, and org-chart agents.
+  ['ludy_kernel.conversation_comment_suggestion', () => 'false'], // Inbox Dy weekly uncaptured high-intent comment rule suggestions (#12845); closed to member_vy, mcp_member, and org-chart agents.
   ['ludy_kernel.conversation_composing', () => 'false'], // Per member.
   ['ludy_kernel.conversation_draft', () => 'false'], // Per member.
   ['ludy_kernel.conversation_faq_hit', () => 'false'], // Inbox FAQ auto-reply cooldown log (#12306); read in user and system contexts only, agent contexts read none.
@@ -995,6 +998,8 @@ const leScopeOrOrgPredicate = (c: string) =>
 // listed here that exists, that no runtime role holds UPDATE or DELETE on it (a table or a column grant), that an update or delete of its own rows is refused by privilege, and that
 // listing it is not stale. Add a table here when its migration makes it append-only; sorted, one table per line.
 const APPEND_ONLY = new Set<string>([
+  // #12847 (Wave I3, Step 0): append-only external collaborator (CTV/KOC) commission ledger (accrual, clawback, settlement; SELECT and INSERT only; UPDATE and DELETE revoked from ludy_tenant).
+  'ludy_crm.affiliate_commission_ledger',
   // #9188: append-only CRM deal stage transition history (SELECT and INSERT only; UPDATE and DELETE revoked from ludy_tenant).
   'ludy_crm.deal_stage_history',
   // #12629 (Wave H3, graduated from Step 0 #12638): append-only gift card and prepaid store credit wallet ledger (issue, redeem, refund_restore, expire, void; SELECT and INSERT only; UPDATE and DELETE revoked from ludy_tenant).
@@ -1067,10 +1072,6 @@ const NO_UPDATE = new Set<string>([
 // so org-chart agents (in addition to member_vy in MEMBER_VY_READS) read zero rows once their migrations land (#6290 / #6338, ADR-0064). Sorted, one table per line.
 const USER_OR_SYSTEM_ONLY_READ_TABLES = new Set<string>([
   'ludy_crm.enrichment_connector',
-  'ludy_kernel.conversation_comment_log',
-  'ludy_kernel.conversation_comment_opt_out',
-  'ludy_kernel.conversation_comment_rule',
-  'ludy_kernel.conversation_comment_suggestion',
   'ludy_kernel.conversation_faq_hit',
   'ludy_kernel.conversation_faq_rule',
   'ludy_kernel.conversation_faq_suggestion',
@@ -1163,10 +1164,6 @@ const USER_OWNED_WRITE_TABLES = new Set<string>([
 // Subset of USER_OR_SYSTEM_ONLY_READ_TABLES whose rows are org-scoped (no project_id) and writable only by org owner/admin (or system, #9476).
 const ORG_ADMIN_WRITE_TABLES = new Set<string>([
   'ludy_crm.enrichment_connector',
-  'ludy_kernel.conversation_comment_log',
-  'ludy_kernel.conversation_comment_opt_out',
-  'ludy_kernel.conversation_comment_rule',
-  'ludy_kernel.conversation_comment_suggestion',
   'ludy_kernel.conversation_faq_hit',
   'ludy_kernel.conversation_faq_rule',
   'ludy_kernel.conversation_faq_suggestion',
@@ -1181,10 +1178,6 @@ const ORG_ADMIN_WRITE_TABLES = new Set<string>([
 // Minimum ludy_app privileges each USER_OR_SYSTEM_ONLY_READ_TABLES entry must carry once created, so missing grants never skip write assertions.
 const USER_OR_SYSTEM_ONLY_REQUIRED_APP_OPS = new Map<string, readonly Op[]>([
   ['ludy_crm.enrichment_connector', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
-  ['ludy_kernel.conversation_comment_log', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
-  ['ludy_kernel.conversation_comment_opt_out', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
-  ['ludy_kernel.conversation_comment_rule', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
-  ['ludy_kernel.conversation_comment_suggestion', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_kernel.conversation_faq_hit', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_kernel.conversation_faq_rule', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_kernel.conversation_faq_suggestion', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
@@ -2663,6 +2656,71 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       },
     }),
     update: { set: 'title = title' },
+  },
+  // #12847 (Wave I3, Step 0): append-only external collaborator (CTV/KOC) commission ledger (accrual, clawback, settlement; NUMERIC(20,4), apply_tenant_rls, APPEND_ONLY: UPDATE and DELETE revoked from ludy_tenant). Lands in PENDING_TABLES and APPEND_ONLY before its migration.
+  'ludy_crm.affiliate_commission_ledger': {
+    make: (o) => {
+      const partyId = randomUUID();
+      const partnerId = randomUUID();
+      const code = `CTV${tag().toUpperCase()}`;
+      return {
+        setup: [
+          { table: 'ludy_kernel.party', values: { org_id: o.id, id: partyId, name: 'RLS affiliate ledger party' } },
+          {
+            table: 'ludy_crm.affiliate_partner',
+            values: {
+              org_id: o.id,
+              id: partnerId,
+              party_id: partyId,
+              code,
+              code_norm: code,
+              rate_kind: 'percent',
+              rate_value: '10.0000',
+              currency: 'VND',
+              status: 'active',
+              created_by: o.owner,
+              updated_by: o.owner,
+            },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          affiliate_partner_id: partnerId,
+          statement_month: '2026-12',
+          entry_kind: 'settlement',
+          amount: '-100000.0000',
+          currency: 'VND',
+          actor_user_id: o.owner,
+        },
+      };
+    },
+  },
+  // #12847 (Wave I3, Step 0): external collaborator (CTV/KOC) affiliate partner registration (single-level only, UNIQUE (org_id, party_id), UNIQUE (org_id, code_norm), NUMERIC(20,4) rate, apply_tenant_rls, REVOKE DELETE). Lands in PENDING_TABLES before its migration.
+  'ludy_crm.affiliate_partner': {
+    make: (o) => {
+      const partyId = randomUUID();
+      const code = `CTV${tag().toUpperCase()}`;
+      return {
+        setup: [
+          { table: 'ludy_kernel.party', values: { org_id: o.id, id: partyId, name: 'RLS affiliate partner party' } },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          party_id: partyId,
+          code,
+          code_norm: code,
+          rate_kind: 'percent',
+          rate_value: '10.0000',
+          currency: 'VND',
+          status: 'active',
+          created_by: o.owner,
+          updated_by: o.owner,
+        },
+      };
+    },
+    update: { set: 'updated_at = updated_at' },
   },
   // #12390 (Wave F4, graduated from Step 0 #12398): cross-channel UTM and source attribution touches per party and deal-creation snapshot (org_id, PRIMARY KEY (org_id, id), apply_tenant_rls).
   'ludy_crm.attribution_touch': {
