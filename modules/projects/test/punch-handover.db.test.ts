@@ -17,6 +17,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { sql } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import {
@@ -55,7 +56,7 @@ import {
   type ProjectPunchListSummaryResult,
   type ProjectSubcontractMutateResult,
 } from '@ludy/kernel-contract';
-import { DomainError, Runtime, type UserActor } from '@ludy/kernel-runtime';
+import { DomainError, Runtime, defineQuery, type UserActor } from '@ludy/kernel-runtime';
 import { projectsCommands, projectsManifest, projectsQueries } from '../src/index.ts';
 
 type Pool = ReturnType<typeof createPool>;
@@ -109,6 +110,23 @@ suite('Wave 42B Slice 1 (#12670): punch list, site verification photos & client 
   let workerPool: Pool | undefined;
   let db: Db;
   let rt: Runtime;
+
+  // In-memory stub for cross-module `sign.envelope.get` lookup so all eSign gate rules
+  // are tested behaviorally without introducing a cross-module import from @ludy/mod-sign.
+  const mockSignEnvelopes = new Map<
+    string,
+    { id: string; status: string; sourceKind: string | null; sourceId: string | null }
+  >();
+  const stubSignEnvelopeGet = defineQuery({
+    name: 'sign.envelope.get',
+    input: z.strictObject({ envelopeId: z.string().uuid() }),
+    access: { roles: ['owner', 'admin', 'member', 'viewer'] },
+    handler: async (ctx, input) => {
+      const env = mockSignEnvelopes.get(`${ctx.orgId}:${input.envelopeId}`);
+      if (!env) throw new DomainError('NOT_FOUND', 404, 'Envelope not found');
+      return { envelope: env };
+    },
+  });
 
   const asUser = (userId: string): UserActor => ({
     type: 'user',
@@ -202,7 +220,7 @@ suite('Wave 42B Slice 1 (#12670): punch list, site verification photos & client 
       stepUp: 'required',
     }).register({
       commands: [...kernelCommands, ...projectsCommands],
-      queries: [...kernelQueries({ inboundDomain: null }), ...projectsQueries],
+      queries: [...kernelQueries({ inboundDomain: null }), ...projectsQueries, stubSignEnvelopeGet],
     });
   }, 120_000);
 
@@ -791,7 +809,112 @@ suite('Wave 42B Slice 1 (#12670): punch list, site verification photos & client 
       'FORBIDDEN',
     );
 
-    // Owner creates HO-002 (portalVisible=true) and marks ready while 0 critical snags are open.
+    // -----------------------------------------------------------------------
+    // 3b. Handover eSign Envelope Gate (sourceKind, project binding, status, private project)
+    // -----------------------------------------------------------------------
+    const secondOrgProject = await exec<{ projectId: string }>(
+      orgId,
+      owner.userId,
+      'projects.project.create',
+      { name: 'Second Org Project', visibility: 'org', budgetCurrency: 'VND' },
+    );
+    const privateProject = await exec<{ projectId: string }>(
+      orgId,
+      owner.userId,
+      'projects.project.create',
+      { name: 'Private Executive Project', visibility: 'private', budgetCurrency: 'VND' },
+    );
+
+    const wrongKindEnvId = randomUUID();
+    const otherProjEnvId = randomUUID();
+    const declinedEnvId = randomUUID();
+    const voidedEnvId = randomUUID();
+    const expiredEnvId = randomUUID();
+    const sentEnvId = randomUUID();
+    const completedEnvId = randomUUID();
+    const privateEnvId = randomUUID();
+
+    mockSignEnvelopes.set(`${orgId}:${wrongKindEnvId}`, {
+      id: wrongKindEnvId,
+      status: 'completed',
+      sourceKind: 'crm_quote',
+      sourceId: project.projectId,
+    });
+    mockSignEnvelopes.set(`${orgId}:${otherProjEnvId}`, {
+      id: otherProjEnvId,
+      status: 'completed',
+      sourceKind: 'project_acceptance',
+      sourceId: secondOrgProject.projectId,
+    });
+    mockSignEnvelopes.set(`${orgId}:${declinedEnvId}`, {
+      id: declinedEnvId,
+      status: 'declined',
+      sourceKind: 'project_acceptance',
+      sourceId: project.projectId,
+    });
+    mockSignEnvelopes.set(`${orgId}:${voidedEnvId}`, {
+      id: voidedEnvId,
+      status: 'voided',
+      sourceKind: 'project_acceptance',
+      sourceId: project.projectId,
+    });
+    mockSignEnvelopes.set(`${orgId}:${expiredEnvId}`, {
+      id: expiredEnvId,
+      status: 'expired',
+      sourceKind: 'project_acceptance',
+      sourceId: project.projectId,
+    });
+    mockSignEnvelopes.set(`${orgId}:${sentEnvId}`, {
+      id: sentEnvId,
+      status: 'sent',
+      sourceKind: 'project_acceptance',
+      sourceId: project.projectId,
+    });
+    mockSignEnvelopes.set(`${orgId}:${completedEnvId}`, {
+      id: completedEnvId,
+      status: 'completed',
+      sourceKind: 'project_acceptance',
+      sourceId: project.projectId,
+    });
+    mockSignEnvelopes.set(`${orgId}:${privateEnvId}`, {
+      id: privateEnvId,
+      status: 'completed',
+      sourceKind: 'project_acceptance',
+      sourceId: privateProject.projectId,
+    });
+
+    // Wrong sourceKind, another project's envelope, and declined/voided/expired envelopes are all rejected at link time.
+    for (const badEnvId of [
+      wrongKindEnvId,
+      otherProjEnvId,
+      declinedEnvId,
+      voidedEnvId,
+      expiredEnvId,
+    ]) {
+      await expectErrorCode(
+        exec(orgId, owner.userId, 'projects.handover.create', {
+          projectId: project.projectId,
+          title: 'Invalid eSign handover',
+          handoverDate: '2026-12-26',
+          signEnvelopeId: badEnvId,
+        }),
+        'PROJECT_HANDOVER_SIGN_ENVELOPE_INVALID',
+      );
+    }
+
+    // Private projects cannot attach any eSign envelope.
+    await expectErrorCode(
+      exec(orgId, owner.userId, 'projects.handover.create', {
+        projectId: privateProject.projectId,
+        title: 'Private project eSign blocked',
+        handoverDate: '2026-12-26',
+        signEnvelopeId: privateEnvId,
+      }),
+      'PROJECT_HANDOVER_PRIVATE_ESIGN_FORBIDDEN',
+    );
+
+    // Owner creates HO-002 (portalVisible=true) with an in-flight ('sent') envelope for this project,
+    // marks ready while 0 critical snags are open, and verifies sign rejects non-completed envelope.
     const ho2 = zProjectHandoverMutateResult.parse(
       await exec<ProjectHandoverMutateResult>(orgId, owner.userId, 'projects.handover.create', {
         projectId: project.projectId,
@@ -800,10 +923,12 @@ suite('Wave 42B Slice 1 (#12670): punch list, site verification photos & client 
         scopeSummary: 'All critical snags verified and closed.',
         clientName: 'Le Thi Bich',
         clientContact: 'secret-handover-contact@example.com',
+        signEnvelopeId: sentEnvId,
         portalVisible: true,
       }),
     );
     expect(ho2.handover.handoverNumber).toBe('HO-002');
+    expect(ho2.handover.signEnvelopeId).toBe(sentEnvId);
 
     const ho2Ready = zProjectHandoverMutateResult.parse(
       await exec<ProjectHandoverMutateResult>(orgId, owner.userId, 'projects.handover.mark_ready', {
@@ -813,6 +938,16 @@ suite('Wave 42B Slice 1 (#12670): punch list, site verification photos & client 
     );
     expect(ho2Ready.handover.status).toBe('ready');
     expect(ho2Ready.handover.openCriticalAcknowledged).toBe(false);
+
+    // Signing with the linked non-completed ('sent') envelope MUST reject.
+    await expectErrorCode(
+      exec(orgId, owner.userId, 'projects.handover.sign', {
+        projectId: project.projectId,
+        handoverId: ho2.handover.id,
+        signedByClientName: 'Le Thi Bich (Client Director)',
+      }),
+      'PROJECT_HANDOVER_SIGN_ENVELOPE_INVALID',
+    );
 
     // Regression: if a new critical punch item is opened AFTER mark_ready while openCriticalAcknowledged=false,
     // sign MUST reject with PROJECT_HANDOVER_OPEN_CRITICAL_PUNCH_ITEMS until resolved.
@@ -828,6 +963,7 @@ suite('Wave 42B Slice 1 (#12670): punch list, site verification photos & client 
         projectId: project.projectId,
         handoverId: ho2.handover.id,
         signedByClientName: 'Le Thi Bich (Client Director)',
+        signEnvelopeId: completedEnvId,
       }),
       'PROJECT_HANDOVER_OPEN_CRITICAL_PUNCH_ITEMS',
     );
@@ -836,14 +972,18 @@ suite('Wave 42B Slice 1 (#12670): punch list, site verification photos & client 
       punchItemId: lateCrit.item.id,
     });
 
+    // Signing with a valid completed project_acceptance envelope for THIS project succeeds!
     const ho2Signed = zProjectHandoverMutateResult.parse(
       await exec<ProjectHandoverMutateResult>(orgId, owner.userId, 'projects.handover.sign', {
         projectId: project.projectId,
         handoverId: ho2.handover.id,
         signedByClientName: 'Le Thi Bich (Client Director)',
+        signEnvelopeId: completedEnvId,
       }),
     );
     expect(ho2Signed.handover.status).toBe('signed');
+    expect(ho2Signed.handover.signEnvelopeId).toBe(completedEnvId);
+    expect(ho2Signed.handover.openCriticalAcknowledged).toBe(false);
     expect(ho2Signed.handover.signedByClientName).toBe('Le Thi Bich (Client Director)');
     expect(ho2Signed.handover.signedAt).not.toBeNull();
 
@@ -1005,18 +1145,25 @@ suite('Wave 42B Slice 1 (#12670): punch list, site verification photos & client 
       expect(serialized).not.toContain('hidden-contact@example.com');
       expect(serialized).not.toContain('clientContact');
       expect(serialized).not.toContain('signEnvelopeId');
+      expect(serialized).not.toContain(completedEnvId);
       expect(serialized).not.toContain('Exposed live wiring');
       expect(serialized).not.toContain(verifyStorageKey);
     }
 
     // -----------------------------------------------------------------------
-    // 5. PDPL Personal-Data Erasure (mutable rows redacted, signed untouched)
+    // 5. PDPL Personal-Data Erasure (mutable rows redacted, signed untouched & reported in kept)
     // -----------------------------------------------------------------------
-    await rt.execute(
+    const eraseRes = await rt.execute<{
+      erased: Array<{ column: string; rows: number }>;
+      kept: Array<{ column: string; rows: number; reason: string }>;
+    }>(
       'kernel.personal_data.erase',
       { value: 'minh.nguyen@example.com' },
       { actor: asMfa(owner.userId), orgId, idempotencyKey: randomUUID() },
     );
+    expect(
+      eraseRes.kept.some((k) => k.column === 'ludy_projects.project_handovers.title' && k.rows >= 1),
+    ).toBe(true);
 
     const afterEraseMinor = await query<ProjectPunchItemDetail>(
       orgId,

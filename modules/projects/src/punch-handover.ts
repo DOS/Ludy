@@ -152,6 +152,8 @@ interface SignEnvelopeLookupResult {
   envelope: {
     id: string;
     status: string;
+    sourceKind: string | null;
+    sourceId: string | null;
   };
 }
 
@@ -197,6 +199,13 @@ async function validateOptionalSignEnvelope(
     );
   }
   const envelope = (lookup.value as SignEnvelopeLookupResult).envelope;
+  if (envelope.sourceKind !== 'project_acceptance' || envelope.sourceId !== project.id) {
+    throw new DomainError(
+      'PROJECT_HANDOVER_SIGN_ENVELOPE_INVALID',
+      422,
+      'Hồ sơ eSign không thuộc dự án này hoặc không có loại nguồn nghiệm thu dự án',
+    );
+  }
   if (requireCompleted) {
     if (envelope.status !== 'completed') {
       throw new DomainError(
