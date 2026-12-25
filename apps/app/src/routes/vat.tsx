@@ -1,6 +1,6 @@
 import { useInfiniteQuery, useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
-import { useState, type ReactNode } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import { vatDueDate, vatLateFacts, vatLateKey, vatLateTemplate, type VAT_RATES, type VAT_WARNINGS, type VoucherCursor } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
@@ -9,12 +9,15 @@ import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { CollapsibleAlertBar } from '@ludy/ui/components/collapsible-alert-bar';
 import { InfoPopover } from '@ludy/ui/components/info-popover';
+import { Input } from '@ludy/ui/components/input';
+import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Skeleton } from '@ludy/ui/components/skeleton';
 import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
 import { Stepper, type StepperStep } from '@ludy/ui/components/stepper';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
+import { cn } from '@ludy/ui/lib/utils';
 import { ConfirmDialog } from '../components/confirm-dialog.tsx';
 import { AmountInput } from '../components/amount-input.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
@@ -25,8 +28,22 @@ import { apiFetch, client, errorMessage, getCurrentOrg, orpc, queryClient } from
 import { periodParts } from '../lib/clients.ts';
 import { fromUnits, isZeroAmount, toUnits } from '../lib/decimal.ts';
 import { exportQuery } from '../lib/legal-entity-choice.ts';
+import { sanitizeDownloadFilename } from '../lib/save-file.ts';
 import { nextVoucherCursor } from '../lib/vouchers.ts';
 import { useUrlTab } from '../lib/finance-nav-prefs.ts';
+import {
+  VAT_INVOICE_FILTER_MODES,
+  buildVatIndicatorSummaryCsv,
+  buildVatInvoiceRegisterCsv,
+  countVatInvoiceFilters,
+  downloadVatWorkpaperCsv,
+  filterVatInvoices,
+  summarizeVatInvoices,
+  vatIndicatorSummaryCsvFilename,
+  vatInvoiceRegisterCsvFilename,
+  type VatInvoiceFilterMode,
+  type VatRegisterKind,
+} from '../lib/vat-workpaper-csv.ts';
 import {
   DEDUCT_CHOICES,
   canMarkFiled,
@@ -111,71 +128,406 @@ const NUM = 'text-right tabular-nums whitespace-nowrap';
 const VAT_TABS = ['return', 'invoices', 'rules'] as const;
 export const VAT_INVOICE_PAGE_SIZE = 50;
 
-export function InvoiceTable({ invoices, partyLabel, pageSize = VAT_INVOICE_PAGE_SIZE }: { invoices: Invoice[]; partyLabel: string; pageSize?: number }) {
+export function InvoiceTable({
+  invoices,
+  partyLabel,
+  pageSize = VAT_INVOICE_PAGE_SIZE,
+  registerKind,
+  scopeKey,
+  period,
+  orgSlug,
+  entityName,
+  canExport = true,
+}: {
+  invoices: Invoice[];
+  partyLabel: string;
+  pageSize?: number;
+  registerKind?: VatRegisterKind | undefined;
+  scopeKey?: string | undefined;
+  period?: string | undefined;
+  orgSlug?: string | undefined;
+  entityName?: string | undefined;
+  canExport?: boolean | undefined;
+}) {
   const t = useTranslations('vat');
   const tPage = useTranslations('sign.fields');
   const f = useFormat();
+  const resolvedScopeKey = scopeKey ?? `${orgSlug ?? ''}:${period ?? ''}:${registerKind ?? 'generic'}`;
+  const [prevScopeKey, setPrevScopeKey] = useState(resolvedScopeKey);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [filterMode, setFilterMode] = useState<VatInvoiceFilterMode>('all');
   const [page, setPage] = useState(1);
+  const [csvStatus, setCsvStatus] = useState<
+    | { readonly scopeKey: string; readonly kind: 'exported'; readonly count: number }
+    | { readonly scopeKey: string; readonly kind: 'failed' }
+    | null
+  >(null);
+  const searchInputId = useId();
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const latestSearchQueryRef = useRef('');
+
+  if (prevScopeKey !== resolvedScopeKey) {
+    setPrevScopeKey(resolvedScopeKey);
+    setSearchQuery('');
+    setFilterMode('all');
+    setPage(1);
+    setCsvStatus(null);
+  }
+
+  useEffect(() => {
+    latestSearchQueryRef.current = '';
+    if (searchInputRef.current) {
+      searchInputRef.current.value = '';
+    }
+  }, [resolvedScopeKey]);
+
+  const registerName = registerKind ? t(`register.names.${registerKind}`) : t('register.names.generic');
+  const testIdPrefix =
+    registerKind === 'output'
+      ? 'vat-output'
+      : registerKind === 'input'
+        ? 'vat-input'
+        : registerKind === 'supplementary'
+          ? 'vat-supplementary-register'
+          : 'vat-invoice';
+
+  const filterCounts = useMemo(() => countVatInvoiceFilters(invoices), [invoices]);
+  const filteredInvoices = useMemo(
+    () => filterVatInvoices(invoices, { query: searchQuery, mode: filterMode }),
+    [invoices, searchQuery, filterMode],
+  );
+  const subtotal = useMemo(
+    () => summarizeVatInvoices(filteredInvoices, invoices.length),
+    [filteredInvoices, invoices.length],
+  );
+  const hasActiveFilters = searchQuery.trim() !== '' || filterMode !== 'all';
+  const activeCsvStatus = csvStatus?.scopeKey === resolvedScopeKey ? csvStatus : null;
+
+  const chipLabel = (mode: VatInvoiceFilterMode): string => {
+    if (mode === 'warnings') return t('register.filterWarnings', { count: f.number(filterCounts.warnings) });
+    if (mode === 'corrections') return t('register.filterCorrections', { count: f.number(filterCounts.corrections) });
+    return t('register.filterAll', { count: f.number(filterCounts.all) });
+  };
+
+  const handleResetFilters = () => {
+    setSearchQuery('');
+    latestSearchQueryRef.current = '';
+    if (searchInputRef.current) {
+      searchInputRef.current.value = '';
+    }
+    setFilterMode('all');
+    setPage(1);
+    setCsvStatus(null);
+  };
+
+  const handleExportRegisterCsv = () => {
+    if (!registerKind || !canExport) return;
+    // Read live search text synchronously at click time so rapid typing before state flush is never dropped.
+    const liveQuery =
+      searchInputRef.current && typeof searchInputRef.current.value === 'string'
+        ? searchInputRef.current.value
+        : latestSearchQueryRef.current;
+    const exportInvoices = filterVatInvoices(invoices, { query: liveQuery, mode: filterMode });
+    const exportSubtotal = summarizeVatInvoices(exportInvoices, invoices.length);
+    const trimmedLiveQuery = liveQuery.trim();
+    const filterNoteParts: string[] = [];
+    if (filterMode === 'all' && trimmedLiveQuery === '') {
+      filterNoteParts.push(t('workpaperCsv.filterAllNote'));
+    } else {
+      filterNoteParts.push(
+        t('workpaperCsv.filterActiveNote', {
+          filter: chipLabel(filterMode),
+          shown: String(exportSubtotal.matchingCount),
+          total: String(exportSubtotal.totalCount),
+        }),
+      );
+      if (trimmedLiveQuery) {
+        filterNoteParts.push(t('workpaperCsv.filterSearchNote', { query: trimmedLiveQuery }));
+      }
+    }
+
+    const csv = buildVatInvoiceRegisterCsv({
+      orgSlug: orgSlug ?? '',
+      entityName: entityName ?? t('workpaperCsv.defaultEntity'),
+      period: period ?? '',
+      kind: registerKind,
+      invoices: exportInvoices,
+      subtotal: exportSubtotal,
+      labels: {
+        headers: {
+          orgSlug: t('workpaperCsv.registerHeaders.orgSlug'),
+          entity: t('workpaperCsv.registerHeaders.entity'),
+          period: t('workpaperCsv.registerHeaders.period'),
+          register: t('workpaperCsv.registerHeaders.register'),
+          issueDate: t('workpaperCsv.registerHeaders.issueDate'),
+          effectiveDate: t('workpaperCsv.registerHeaders.effectiveDate'),
+          series: t('workpaperCsv.registerHeaders.series'),
+          number: t('workpaperCsv.registerHeaders.number'),
+          partyName: t('workpaperCsv.registerHeaders.partyName'),
+          partyTaxCode: t('workpaperCsv.registerHeaders.partyTaxCode'),
+          rate: t('workpaperCsv.registerHeaders.rate'),
+          taxableVnd: t('workpaperCsv.registerHeaders.taxableVnd'),
+          vatVnd: t('workpaperCsv.registerHeaders.vatVnd'),
+          warnings: t('workpaperCsv.registerHeaders.warnings'),
+          correction: t('workpaperCsv.registerHeaders.correction'),
+        },
+        registerLabel: registerName,
+        filteredSubtotalLabel: t('workpaperCsv.sections.filteredSubtotal'),
+        rateLabel: (rate) => t(`rates.${rate as Rate}`),
+        warningLabel: (warning) => t(`warnings.${warning as Warning}`),
+        correctionLabel: (invoice) => {
+          if (!invoice.correction) return '';
+          const original = `${invoice.correction.series ? `${invoice.correction.series}-` : ''}${invoice.correction.number}`;
+          const base = t(`correction.${invoice.correction.kind}`, { original });
+          if (invoice.correction.kind !== 'adjustment') return base;
+          const basisText =
+            invoice.correction.basis === 'posting_date' && invoice.postingDate
+              ? t('correction.byPostingDate', { date: f.date(invoice.postingDate) })
+              : t('correction.byIssueDate');
+          return `${base} · ${basisText}`;
+        },
+        filterSummaryNote: filterNoteParts.join(' | '),
+      },
+    });
+
+    const filename = vatInvoiceRegisterCsvFilename({
+      orgSlug,
+      entityName,
+      period: period ?? 'period',
+      kind: registerKind,
+    });
+
+    if (downloadVatWorkpaperCsv(filename, csv)) {
+      setCsvStatus({ scopeKey: resolvedScopeKey, kind: 'exported', count: exportSubtotal.matchingCount });
+    } else {
+      setCsvStatus({ scopeKey: resolvedScopeKey, kind: 'failed' });
+    }
+  };
+
   const effectivePageSize = Math.max(1, pageSize);
-  const totalPages = Math.max(1, Math.ceil(invoices.length / effectivePageSize));
+  const totalPages = Math.max(1, Math.ceil(filteredInvoices.length / effectivePageSize));
   const currentPage = Math.min(page, totalPages);
-  const visibleInvoices = totalPages > 1 ? invoices.slice((currentPage - 1) * effectivePageSize, currentPage * effectivePageSize) : invoices;
+  const visibleInvoices =
+    totalPages > 1
+      ? filteredInvoices.slice((currentPage - 1) * effectivePageSize, currentPage * effectivePageSize)
+      : filteredInvoices;
+
   return (
-    <div>
-      <div className="accounting-table-region accounting-stacked-cv">
-        <DataTable numeric={[4, 5]} stacked head={[t('columns.issueDate'), t('columns.number'), partyLabel, t('columns.rate'), t('columns.taxable'), t('columns.vat'), t('columns.notes')]}>
-          {visibleInvoices.flatMap((invoice) =>
-            invoice.rates.map((rate, i) => (
-              <TableRow key={`${invoice.id}-${rate.rate}`}>
-                <TableCell data-label={i === 0 ? t('columns.issueDate') : undefined} className="text-muted-foreground tabular-nums">
-                  {i === 0 ? f.date(invoice.issueDate) : ''}
-                  {i === 0 && invoice.saleDate && <span className="block text-xs text-subtle-foreground">{t('saleOn', { date: f.date(invoice.saleDate) })}</span>}
-                </TableCell>
-                <TableCell data-label={t('columns.number')} className="font-mono text-xs text-foreground">
-                  {/* The second and later rates of an invoice repeat its number and buyer on a phone only, so each card says which invoice it belongs to; the table keeps them blank (#6192). */}
-                  {i === 0 ? `${invoice.series ? `${invoice.series}-` : ''}${invoice.number}` : <span className="sm:hidden">{`${invoice.series ? `${invoice.series}-` : ''}${invoice.number}`}</span>}
-                </TableCell>
-                <TableCell className="text-foreground">
-                  {i === 0 ? (
-                    <>
-                      {invoice.partyName}
-                      {invoice.partyTaxCode && <span className="block font-mono text-xs text-subtle-foreground">{invoice.partyTaxCode}</span>}
-                    </>
-                  ) : (
-                    <span className="sm:hidden">{invoice.partyName}</span>
-                  )}
-                </TableCell>
-                <TableCell data-label={t('columns.rate')} className="text-muted-foreground">{t(`rates.${rate.rate}`)}</TableCell>
-                <TableCell data-label={t('columns.taxable')} className={`${NUM} text-foreground`}>{f.money(rate.taxable, 'VND')}</TableCell>
-                <TableCell data-label={t('columns.vat')} className={`${NUM} text-foreground`}>{f.money(rate.vat, 'VND')}</TableCell>
-                <TableCell>
-                  {i === 0 && (
-                    <div className="flex flex-wrap gap-1">
-                      {invoice.warnings.map((w) => (
-                        <Badge key={w} variant="warning" className="accounting-status-badge">
-                          {t(`warnings.${w}`)}
-                        </Badge>
-                      ))}
-                    </div>
-                  )}
-                  {/* What a correction invoice corrects and why it counts in this period (#916): a plain note the accountant can read and question, not a warning. */}
-                  {i === 0 && invoice.correction && (
-                    <p className="mt-1 text-xs text-subtle-foreground" data-testid="vat-correction-note">
-                      {t(`correction.${invoice.correction.kind}`, { original: `${invoice.correction.series ? `${invoice.correction.series}-` : ''}${invoice.correction.number}` })}
-                      {invoice.correction.kind === 'adjustment' ? ` · ${invoice.correction.basis === 'posting_date' && invoice.postingDate ? t('correction.byPostingDate', { date: f.date(invoice.postingDate) }) : t('correction.byIssueDate')}` : ''}
-                    </p>
-                  )}
-                </TableCell>
-              </TableRow>
-            )),
+    <div className="space-y-3" data-testid={`${testIdPrefix}-register`}>
+      {invoices.length > 0 && (
+        <div className="space-y-2.5" data-testid={`${testIdPrefix}-controls`}>
+          <div className="flex flex-col gap-2.5 sm:flex-row sm:items-end sm:justify-between">
+            <div className="min-w-0 flex-1 space-y-1">
+              <Label htmlFor={searchInputId} className="text-xs font-medium text-muted-foreground">
+                {t('register.searchLabel', { register: registerName })}
+              </Label>
+              <Input
+                ref={searchInputRef}
+                id={searchInputId}
+                type="search"
+                value={searchQuery}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  latestSearchQueryRef.current = next;
+                  setSearchQuery(next);
+                  setPage(1);
+                  setCsvStatus(null);
+                }}
+                placeholder={t('register.searchPlaceholder')}
+                className="min-h-11 w-full min-w-0"
+                data-testid={`${testIdPrefix}-search`}
+              />
+            </div>
+            <div
+              role="group"
+              aria-label={t('register.filterGroupAria', { register: registerName })}
+              className="flex flex-wrap items-center gap-2"
+              data-testid={`${testIdPrefix}-filter-chips`}
+            >
+              {VAT_INVOICE_FILTER_MODES.map((mode) => {
+                const label = chipLabel(mode);
+                const active = filterMode === mode;
+                return (
+                  <Button
+                    key={mode}
+                    type="button"
+                    size="sm"
+                    variant={active ? 'default' : 'outline'}
+                    aria-pressed={active}
+                    aria-label={t('register.filterChipAria', { label, register: registerName })}
+                    className="h-auto min-h-11 max-w-full whitespace-normal break-words px-3 py-2 tabular-nums"
+                    data-testid={`${testIdPrefix}-filter-${mode}`}
+                    onClick={() => {
+                      setFilterMode(mode);
+                      setPage(1);
+                      setCsvStatus(null);
+                    }}
+                  >
+                    {label}
+                  </Button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div
+            className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-muted/30 px-3 py-2.5"
+            data-testid={`${testIdPrefix}-subtotal-bar`}
+          >
+            <p
+              className="min-w-0 text-xs text-muted-foreground tabular-nums break-words"
+              role="status"
+              aria-live="polite"
+              data-testid={`${testIdPrefix}-matching-summary`}
+            >
+              {t('register.showing', { shown: f.number(subtotal.matchingCount), total: f.number(subtotal.totalCount) })}
+            </p>
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="min-w-0 text-left sm:text-right">
+                <p className="text-xs text-muted-foreground">{t('register.filteredTaxable')}</p>
+                <p
+                  className="text-sm font-semibold text-foreground tabular-nums whitespace-nowrap"
+                  data-testid={`${testIdPrefix}-subtotal-taxable`}
+                >
+                  {f.money(subtotal.taxable, 'VND')}
+                </p>
+              </div>
+              <div className="min-w-0 text-left sm:text-right">
+                <p className="text-xs text-muted-foreground">{t('register.filteredVat')}</p>
+                <p
+                  className="text-sm font-semibold text-foreground tabular-nums whitespace-nowrap"
+                  data-testid={`${testIdPrefix}-subtotal-vat`}
+                >
+                  {f.money(subtotal.vat, 'VND')}
+                </p>
+              </div>
+              {hasActiveFilters && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-auto min-h-11 max-w-full whitespace-normal py-2"
+                  aria-label={t('register.resetAria', { register: registerName })}
+                  data-testid={`${testIdPrefix}-reset-filters`}
+                  onClick={handleResetFilters}
+                >
+                  {t('register.reset')}
+                </Button>
+              )}
+              {registerKind && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-auto min-h-11 max-w-full whitespace-normal py-2"
+                  disabled={!canExport}
+                  aria-label={t('register.exportCsvAria', { register: registerName })}
+                  data-testid={`${testIdPrefix}-export-csv`}
+                  onClick={handleExportRegisterCsv}
+                >
+                  {t('register.exportCsv')}
+                </Button>
+              )}
+            </div>
+          </div>
+
+          {activeCsvStatus && (
+            <p
+              role={activeCsvStatus.kind === 'failed' ? 'alert' : 'status'}
+              aria-live="polite"
+              className={cn(
+                'rounded-lg border px-3 py-2 text-xs break-words',
+                activeCsvStatus.kind === 'failed'
+                  ? 'border-destructive/40 bg-destructive/10 text-destructive'
+                  : 'border-border bg-muted/40 text-foreground',
+              )}
+              data-testid={`${testIdPrefix}-csv-status`}
+            >
+              {activeCsvStatus.kind === 'exported'
+                ? t('workpaperCsv.exportedRegister', { register: registerName, count: f.number(activeCsvStatus.count) })
+                : t('workpaperCsv.exportFailed')}
+            </p>
           )}
-        </DataTable>
-      </div>
+        </div>
+      )}
+
+      {visibleInvoices.length === 0 && invoices.length > 0 ? (
+        <div data-testid={`${testIdPrefix}-no-matches`}>
+          <Empty
+            compact
+            title={t('register.noMatches')}
+            hint={t('register.noMatchesHint')}
+            action={
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="h-auto min-h-11 max-w-full whitespace-normal py-2"
+                aria-label={t('register.resetAria', { register: registerName })}
+                data-testid={`${testIdPrefix}-empty-reset`}
+                onClick={handleResetFilters}
+              >
+                {t('register.reset')}
+              </Button>
+            }
+          />
+        </div>
+      ) : (
+        <div className="accounting-table-region accounting-stacked-cv">
+          <DataTable numeric={[4, 5]} stacked head={[t('columns.issueDate'), t('columns.number'), partyLabel, t('columns.rate'), t('columns.taxable'), t('columns.vat'), t('columns.notes')]}>
+            {visibleInvoices.flatMap((invoice) =>
+              invoice.rates.map((rate, i) => (
+                <TableRow key={`${invoice.id}-${rate.rate}`}>
+                  <TableCell data-label={i === 0 ? t('columns.issueDate') : undefined} className="text-muted-foreground tabular-nums">
+                    {i === 0 ? f.date(invoice.issueDate) : ''}
+                    {i === 0 && invoice.saleDate && <span className="block text-xs text-subtle-foreground">{t('saleOn', { date: f.date(invoice.saleDate) })}</span>}
+                  </TableCell>
+                  <TableCell data-label={t('columns.number')} className="font-mono text-xs text-foreground">
+                    {/* The second and later rates of an invoice repeat its number and buyer on a phone only, so each card says which invoice it belongs to; the table keeps them blank (#6192). */}
+                    {i === 0 ? `${invoice.series ? `${invoice.series}-` : ''}${invoice.number}` : <span className="sm:hidden">{`${invoice.series ? `${invoice.series}-` : ''}${invoice.number}`}</span>}
+                  </TableCell>
+                  <TableCell className="min-w-0 text-foreground break-words">
+                    {i === 0 ? (
+                      <>
+                        {invoice.partyName}
+                        {invoice.partyTaxCode && <span className="block font-mono text-xs text-subtle-foreground">{invoice.partyTaxCode}</span>}
+                      </>
+                    ) : (
+                      <span className="sm:hidden">{invoice.partyName}</span>
+                    )}
+                  </TableCell>
+                  <TableCell data-label={t('columns.rate')} className="text-muted-foreground">{t(`rates.${rate.rate}`)}</TableCell>
+                  <TableCell data-label={t('columns.taxable')} className={`${NUM} text-foreground`}>{f.money(rate.taxable, 'VND')}</TableCell>
+                  <TableCell data-label={t('columns.vat')} className={`${NUM} text-foreground`}>{f.money(rate.vat, 'VND')}</TableCell>
+                  <TableCell className="min-w-0 break-words">
+                    {i === 0 && (
+                      <div className="flex flex-wrap gap-1">
+                        {invoice.warnings.map((w) => (
+                          <Badge key={w} variant="warning" className="accounting-status-badge h-auto max-w-full whitespace-normal text-left leading-snug">
+                            {t(`warnings.${w}`)}
+                          </Badge>
+                        ))}
+                      </div>
+                    )}
+                    {/* What a correction invoice corrects and why it counts in this period (#916): a plain note the accountant can read and question, not a warning. */}
+                    {i === 0 && invoice.correction && (
+                      <p className="mt-1 text-xs text-subtle-foreground break-words" data-testid="vat-correction-note">
+                        {t(`correction.${invoice.correction.kind}`, { original: `${invoice.correction.series ? `${invoice.correction.series}-` : ''}${invoice.correction.number}` })}
+                        {invoice.correction.kind === 'adjustment' ? ` · ${invoice.correction.basis === 'posting_date' && invoice.postingDate ? t('correction.byPostingDate', { date: f.date(invoice.postingDate) }) : t('correction.byIssueDate')}` : ''}
+                      </p>
+                    )}
+                  </TableCell>
+                </TableRow>
+              )),
+            )}
+          </DataTable>
+        </div>
+      )}
       {totalPages > 1 && (
         <nav
           aria-label={`${partyLabel} · ${tPage('pageNav', { current: f.number(currentPage), total: f.number(totalPages) })}`}
           data-testid="vat-invoice-pagination"
-          className="mt-3 flex items-center justify-between gap-2">
+          className="mt-3 flex flex-wrap items-center justify-between gap-2">
           <Button
             type="button"
             variant="outline"
@@ -599,10 +951,10 @@ function CarryForward({ data, text, onChange }: { data: VatReport; text: string;
       <div className="flex flex-wrap items-end gap-3">
         <label className="text-xs">
           <span className="text-subtle-foreground">{t('label')}</span>
-          <AmountInput aria-label={t('label')} className="mt-1 w-56 tabular-nums max-md:min-h-11" value={text} onChange={(v) => onChange(v)} aria-invalid={value === null} />
+          <AmountInput aria-label={t('label')} data-testid="vat-carry-input" className="mt-1 w-56 tabular-nums max-md:min-h-11" value={text} onChange={(v) => onChange(v)} aria-invalid={value === null} />
         </label>
         {value !== null && value !== amount && (
-          <Button size="sm" variant="ghost" className="max-md:min-h-11" onClick={() => onChange(null)}>
+          <Button type="button" size="sm" variant="ghost" className="max-md:min-h-11" onClick={() => onChange(null)}>
             {t('reset')}
           </Button>
         )}
@@ -805,12 +1157,22 @@ export function LedgerTie({ period, tie, slug }: { period: VatReport['period']; 
 
 // Ly's offer to offset the input VAT against the output VAT (#6766), shown once the period's return is marked filed. The server builds the voucher from the 133 and 3331 balances at the period's last day (no amount is
 // sent) and refuses a second one for the period; a person approves it in the Inbox, so nothing posts from here. No model is called: the offer is the button.
-export function VatOffsetPanel({ slug, period, legalEntityId }: { slug: string; period: string; legalEntityId: string | undefined }) {
+export function VatOffsetPanel({
+  slug,
+  period,
+  legalEntityId,
+  enabled = true,
+}: {
+  slug: string;
+  period: string;
+  legalEntityId: string | undefined;
+  enabled?: boolean | undefined;
+}) {
   const t = useTranslations('vat.offset');
   const f = useFormat();
   const [idempotencyKey] = useState(() => crypto.randomUUID());
   // What the offset leaves on 133 beside the filed return's [43] (#6838): read only, a difference is a warning and changes nothing.
-  const check = useQuery({ ...orpc.vat.offsetCheck.queryOptions({ input: { period, legalEntityId } }), retry: false }).data as VatOffsetCheck | undefined;
+  const check = useQuery({ ...orpc.vat.offsetCheck.queryOptions({ input: { period, legalEntityId } }), enabled, retry: false }).data as VatOffsetCheck | undefined;
   const request = useMutation(orpc.inbox.request.mutationOptions({ onSettled: () => void queryClient.invalidateQueries() }));
   if (request.data) {
     return (
@@ -835,6 +1197,7 @@ export function VatOffsetPanel({ slug, period, legalEntityId }: { slug: string; 
       data-testid="vat-offset-propose"
       onSubmit={(event) => {
         event.preventDefault();
+        if (!enabled) return;
         request.mutate({
           command: 'finance.journal_voucher.record',
           idempotencyKey,
@@ -860,7 +1223,7 @@ export function VatOffsetPanel({ slug, period, legalEntityId }: { slug: string; 
         </div>
       )}
       {request.error && <ErrorText>{errorMessage(request.error)}</ErrorText>}
-      <Button loading={request.isPending} type="submit" disabled={request.isPending} className="min-h-11">
+      <Button loading={request.isPending} type="submit" disabled={!enabled || request.isPending} className="min-h-11">
         {t('submit')}
       </Button>
     </form>
@@ -958,11 +1321,15 @@ export function VatPage() {
   const locale = useLocale();
   // The org's tax code goes into the HTKK file (#332); without one the server refuses it, so the button waits for it.
   const org = useQuery(orpc.org.get.queryOptions());
-  const taxCode = org.data?.taxCode ?? null;
+  const params = useParams({ strict: false }) as { slug?: unknown } | undefined;
+  const slug = typeof params?.slug === 'string' && params.slug.trim().length > 0 ? params.slug.trim() : '';
+  // Fail-closed tenant match (#12879): block all VAT queries and exports unless loaded org matches route slug.
+  const orgMatchesSlug = Boolean(slug) && org.data?.slug === slug;
+  const taxCode = orgMatchesSlug ? (org.data?.taxCode ?? null) : null;
   // The org's filing period (#318) picks the kind the screen opens on, until the user picks another one. The pick lives
   // in the address (#1513), left out when it is that default.
-  const filing = org.data?.vatFilingPeriod ?? null;
-  const { slug } = useParams({ strict: false }) as { slug: string };
+  const filing = orgMatchesSlug ? (org.data?.vatFilingPeriod ?? null) : null;
+  const orgRole = orgMatchesSlug ? org.data?.role : undefined;
   const search: PeriodSearch = useSearch({ strict: false });
   const navigate = useNavigate();
   const fallback = defaultPeriod(filing ?? 'month');
@@ -971,36 +1338,102 @@ export function VatPage() {
   const period = periodKey(choice);
   // The VAT working of the entity chosen in the shell (#1280); the downloads and the filed mark follow it.
   const entity = useChosenEntity();
-  const report = useQuery({ ...orpc.vat.period.queryOptions({ input: { period, legalEntityId: entity.legalEntityId } }), enabled: entity.ready });
+  const tenantReady = orgMatchesSlug && entity.ready;
+  const entityName = useMemo(() => {
+    const matched = entity.entities.find((e) => e.id === entity.legalEntityId) ?? entity.entities.find((e) => e.isDefault);
+    return matched?.name ?? t('workpaperCsv.defaultEntity');
+  }, [entity.entities, entity.legalEntityId, t]);
+  const baseReport = orpc.vat.period.queryOptions({ input: { period, legalEntityId: entity.legalEntityId } });
+  const report = useQuery({ ...baseReport, queryKey: [...baseReport.queryKey, slug], enabled: tenantReady });
   // The tie-out to the ledger is a read of its own (#6766): a failure of it leaves the working as it is, with no tie-out section.
-  const ledgerTie = useQuery({ ...orpc.vat.ledgerTie.queryOptions({ input: { period, legalEntityId: entity.legalEntityId } }), enabled: entity.ready, retry: false });
-  const data = report.data;
+  const baseLedgerTie = orpc.vat.ledgerTie.queryOptions({ input: { period, legalEntityId: entity.legalEntityId } });
+  const ledgerTie = useQuery({ ...baseLedgerTie, queryKey: [...baseLedgerTie.queryKey, slug], enabled: tenantReady, retry: false });
+  const data = orgMatchesSlug ? report.data : undefined;
+  const tieData = orgMatchesSlug ? ledgerTie.data : undefined;
   // The XML is a filing, so the server refuses the other kind (PERIOD_KIND_MISMATCH); the button says why first.
   const wrongKind = filing !== null && filing !== choice.kind;
 
+  // Synchronous [slug, entity.legalEntityId] state reset (#12879) so Entity A carry-forward [22] or [25]
+  // choices never bleed into Entity B return, UI strip, or XML/CSV exports.
+  const scopeKey = `${slug}:${entity.legalEntityId ?? ''}`;
+  const [prevScopeKey, setPrevScopeKey] = useState(scopeKey);
   // What [25] holds in the XML (#692, #917): 0 by default, the accountant's choice per download.
-  const [deduct, setDeduct] = useState<DeductChoice>('none');
+  const [deductState, setDeductState] = useState<{ scopeKey: string; choice: DeductChoice }>({ scopeKey, choice: 'none' });
   const [activeTab, setActiveTab] = useUrlTab(VAT_TABS, 'return');
   // [22] (#1400): the previous return's [43] as the server found it, until the accountant edits it for this period.
-  const [carriedEdit, setCarriedEdit] = useState<{ period: string; text: string } | null>(null);
-  const carriedText = carriedEdit?.period === period ? carriedEdit.text : (data?.carryForward.amount ?? '0');
+  const [carriedEdit, setCarriedEdit] = useState<{ scopeKey: string; period: string; text: string } | null>(null);
+  const [summaryCsvStatus, setSummaryCsvStatus] = useState<
+    | { readonly scopeKey: string; readonly kind: 'exported'; readonly count: number }
+    | { readonly scopeKey: string; readonly kind: 'failed' }
+    | null
+  >(null);
+
+  if (prevScopeKey !== scopeKey) {
+    setPrevScopeKey(scopeKey);
+    setDeductState({ scopeKey, choice: 'none' });
+    setCarriedEdit(null);
+    setSummaryCsvStatus(null);
+  }
+
+  const deduct: DeductChoice = deductState.scopeKey === scopeKey ? deductState.choice : 'none';
+  const setDeduct = (next: DeductChoice) => setDeductState({ scopeKey, choice: next });
+  const carriedText =
+    carriedEdit && carriedEdit.scopeKey === scopeKey && carriedEdit.period === period
+      ? carriedEdit.text
+      : (data?.carryForward.amount ?? '0');
   const carried = wholeDong(carriedText);
+  const activeSummaryCsvStatus = summaryCsvStatus?.scopeKey === scopeKey ? summaryCsvStatus : null;
+
   const download = async (path: string, filename: string, extra: Record<string, string> = {}) => {
+    if (!orgMatchesSlug || !entity.ready) {
+      throw new Error(t('orgMismatchBlocked'));
+    }
     const response = await apiFetch(`${path}?${exportQuery({ period, ...extra }, entity.legalEntityId)}`);
     const url = URL.createObjectURL(await response.blob());
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    a.click();
-    URL.revokeObjectURL(url);
+    let revokeScheduled = false;
+    try {
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = sanitizeDownloadFilename(filename);
+      a.rel = 'noopener noreferrer';
+      a.click();
+      try {
+        if (typeof setTimeout === 'function') {
+          setTimeout(() => {
+            try {
+              URL.revokeObjectURL(url);
+            } catch {
+              // Best-effort cleanup.
+            }
+          }, 10_000);
+          revokeScheduled = true;
+        }
+      } catch {
+        // Fall through to immediate revoke below.
+      }
+    } finally {
+      if (!revokeScheduled) {
+        try {
+          URL.revokeObjectURL(url);
+        } catch {
+          // Best-effort cleanup.
+        }
+      }
+    }
   };
   const exportXlsx = useMutation({
-    mutationFn: () => download('/api/export/vat.xlsx', t('exportFile', { period, org: getCurrentOrg() ?? 'org' })),
+    mutationFn: () => download('/api/export/vat.xlsx', t('exportFile', { period, org: slug || getCurrentOrg() || 'org' })),
   });
   const exportXml = useMutation({
     mutationFn: () =>
-      download('/api/export/vat-01gtgt.xml', t('exportXmlFile', { period, org: getCurrentOrg() ?? 'org' }), { ...deductParams(deduct), carried: carried ?? '0' }),
+      download('/api/export/vat-01gtgt.xml', t('exportXmlFile', { period, org: slug || getCurrentOrg() || 'org' }), { ...deductParams(deduct), carried: carried ?? '0' }),
   });
+  const { reset: resetExportXlsx } = exportXlsx;
+  const { reset: resetExportXml } = exportXml;
+  useEffect(() => {
+    resetExportXlsx();
+    resetExportXml();
+  }, [scopeKey, resetExportXlsx, resetExportXml]);
   const exportError = exportXlsx.error ?? exportXml.error;
 
   const wrongKindText = t('exportXmlWrongKind', {
@@ -1015,9 +1448,10 @@ export function VatPage() {
       loading={exportXml.isPending}
       size="lg"
       className="max-md:min-h-11"
+      data-testid="vat-export-xml"
       onClick={() => exportXml.mutate()}
-      disabled={exportXml.isPending || !data || !taxCode || wrongKind || carried === null || otherVatBlocked}
-      title={org.data && !taxCode ? t('exportXmlNeedsTaxCode') : wrongKind ? wrongKindText : otherVatBlocked ? t('otherVat.exportBlocked') : undefined}>
+      disabled={exportXml.isPending || !tenantReady || !data || !taxCode || wrongKind || carried === null || otherVatBlocked}
+      title={orgMatchesSlug && !taxCode ? t('exportXmlNeedsTaxCode') : wrongKind ? wrongKindText : otherVatBlocked ? t('otherVat.exportBlocked') : undefined}>
       {t('exportXml')}
     </Button>
   );
@@ -1025,6 +1459,103 @@ export function VatPage() {
   const rateRows = data ? data.input.totals.byRate.map((input, i) => ({ input, output: data.output.totals.byRate[i] })) : [];
   // Sales at a rate Ludy cannot place count in the totals but in no form indicator (issue #358).
   const otherSales = data?.output.totals.byRate.find((r) => r.rate === 'other')?.taxable ?? '0';
+  const fileDeduct25 = data
+    ? deductAmount(deduct, data.indicators.find((i) => i.code === '24')?.amount ?? '0', data.paymentChecks.suggested25)
+    : '0';
+
+  const handleExportSummaryCsv = () => {
+    if (!tenantReady || !data) return;
+    const v35 = data.indicators.find((i) => i.code === '35')?.amount ?? '0';
+    const suggested25 = roundDong(data.paymentChecks.suggested25);
+    const effectiveC22 = data.filed ? data.filed.carriedIn : carried;
+    const effectiveC25 = data.filed ? data.filed.deductible : suggested25;
+    const result = effectiveC22 === null ? null : vatResultOf(v35, effectiveC25, effectiveC22);
+    const carriedInForCsv = effectiveC22 ?? data.carryForward.amount;
+    const carriedInEdited = !data.filed && carried !== null && carried !== data.carryForward.amount;
+    const csv = buildVatIndicatorSummaryCsv({
+      orgSlug: slug,
+      entityName,
+      period: data.period.period,
+      periodFrom: data.period.from,
+      periodTo: data.period.to,
+      carriedIn: carriedInForCsv,
+      carriedInNote: carriedInEdited ? t('workpaperCsv.summaryRows.editedNote', { amount: f.money(data.carryForward.amount, 'VND') }) : '',
+      deduct25: fileDeduct25,
+      deduct25Note: t('workpaperCsv.summaryRows.suggestedNote', { amount: f.money(suggested25, 'VND') }),
+      resultCode: result ? (result.kind === 'payable' ? '40' : '43') : '',
+      resultAmount: result?.amount ?? '',
+      resultNote: result
+        ? result.kind === 'payable'
+          ? t('workpaperCsv.summaryRows.payableNote')
+          : t('workpaperCsv.summaryRows.carriedNote')
+        : '',
+      filedNote: data.filed
+        ? t('workpaperCsv.summaryRows.filedNote', {
+            date: f.date(data.filed.markedAt.slice(0, 10)),
+            c22: f.money(data.filed.carriedIn, 'VND'),
+            c25: f.money(data.filed.deductible, 'VND'),
+            c43: f.money(data.filed.carriedOut, 'VND'),
+          })
+        : t('workpaperCsv.summaryRows.notFiledNote'),
+      indicators: data.indicators,
+      indicatorGloss: locale === 'en' ? INDICATOR_GLOSS : undefined,
+      rateRows: rateRows.map(({ input, output }) => ({
+        rate: input.rate,
+        outputTaxable: output?.taxable ?? '0',
+        outputVat: output?.vat ?? '0',
+        inputTaxable: input.taxable,
+        inputVat: input.vat,
+      })),
+      ledgerTie: tieData,
+      labels: {
+        headers: {
+          orgSlug: t('workpaperCsv.summaryHeaders.orgSlug'),
+          entity: t('workpaperCsv.summaryHeaders.entity'),
+          period: t('workpaperCsv.summaryHeaders.period'),
+          periodRange: t('workpaperCsv.summaryHeaders.periodRange'),
+          section: t('workpaperCsv.summaryHeaders.section'),
+          code: t('workpaperCsv.summaryHeaders.code'),
+          description: t('workpaperCsv.summaryHeaders.description'),
+          amountVnd: t('workpaperCsv.summaryHeaders.amountVnd'),
+          notes: t('workpaperCsv.summaryHeaders.notes'),
+        },
+        sections: {
+          summary: t('workpaperCsv.sections.summary'),
+          indicator: t('workpaperCsv.sections.indicator'),
+          rate: t('workpaperCsv.sections.rate'),
+          ledgerTie: t('workpaperCsv.sections.ledgerTie'),
+        },
+        summaryRows: {
+          carriedIn: t('workpaperCsv.summaryRows.carriedIn'),
+          deductChoice: t('workpaperCsv.summaryRows.deductChoice'),
+          estimatedResult: t('workpaperCsv.summaryRows.estimatedResult'),
+          filedStatus: t('workpaperCsv.summaryRows.filedStatus'),
+        },
+        rateLabel: (rate) => t(`rates.${rate as Rate}`),
+        rateBreakdownNote: (row) =>
+          t('workpaperCsv.rateBreakdownNote', {
+            outputTaxable: f.money(row.outputTaxable, 'VND'),
+            outputVat: f.money(row.outputVat, 'VND'),
+            inputTaxable: f.money(row.inputTaxable, 'VND'),
+            inputVat: f.money(row.inputVat, 'VND'),
+          }),
+        ledgerTieInputLabel: t('ledgerTie.rows.input', { account: '133' }),
+        ledgerTieOutputLabel: t('ledgerTie.rows.output', { account: '3331' }),
+        ledgerTieNote: (line) =>
+          t('workpaperCsv.ledgerTieNote', {
+            working: f.money(line.working, 'VND'),
+            ledger: f.money(line.ledger, 'VND'),
+            difference: isZeroAmount(line.difference) ? t('ledgerTie.match') : f.money(line.difference, 'VND'),
+          }),
+      },
+    });
+    const filename = vatIndicatorSummaryCsvFilename({ orgSlug: slug, entityName, period: data.period.period });
+    if (downloadVatWorkpaperCsv(filename, csv)) {
+      setSummaryCsvStatus({ scopeKey, kind: 'exported', count: data.indicators.length });
+    } else {
+      setSummaryCsvStatus({ scopeKey, kind: 'failed' });
+    }
+  };
 
   return (
     <PageCanvas>
@@ -1033,17 +1564,25 @@ export function VatPage() {
         subtitle={t('subtitle')}
         info={t('subtitleInfo')}
         actions={
-          <Button loading={exportXlsx.isPending} size="lg" variant="outline" className="max-md:min-h-11" onClick={() => exportXlsx.mutate()} disabled={exportXlsx.isPending || !data}>
+          <Button
+            loading={exportXlsx.isPending}
+            size="lg"
+            variant="outline"
+            className="max-md:min-h-11"
+            data-testid="vat-export-xlsx"
+            onClick={() => exportXlsx.mutate()}
+            disabled={exportXlsx.isPending || !tenantReady || !data}
+          >
             {t('export')}
           </Button>
         }
       />
-      {org.data && !taxCode && (
+      {orgMatchesSlug && !taxCode && (
         <CollapsibleAlertBar tone="info" title={t('xmlNoticeTitle')} defaultOpen className="mb-4">
           <p>{t('exportXmlNeedsTaxCode')}</p>
         </CollapsibleAlertBar>
       )}
-      {org.data && taxCode && wrongKind && (
+      {orgMatchesSlug && taxCode && wrongKind && (
         <CollapsibleAlertBar tone="info" title={t('xmlNoticeTitle')} defaultOpen className="mb-4">
           <p>{wrongKindText}</p>
         </CollapsibleAlertBar>
@@ -1090,7 +1629,17 @@ export function VatPage() {
           <ErrorText>{errorMessage(exportError)}</ErrorText>
         </div>
       )}
-      {report.isPending ? (
+      {org.error ? (
+        <div className="accounting-panel-reveal" data-testid="vat-org-error">
+          <LoadError error={org.error} refetch={org.refetch} isFetching={org.isFetching} />
+        </div>
+      ) : !org.isPending && !orgMatchesSlug ? (
+        <div className="accounting-panel-reveal" data-testid="vat-tenant-mismatch">
+          <Alert role="alert">
+            <AlertDescription>{t('orgMismatchBlocked')}</AlertDescription>
+          </Alert>
+        </div>
+      ) : org.isPending || !entity.ready || report.isPending ? (
         <div className="space-y-6" data-testid="vat-skeleton">
           <Skeleton className="h-11 w-full rounded-lg" />
           <div className="rounded-lg border border-border bg-card p-4" data-testid="vat-strip-skeleton">
@@ -1156,7 +1705,7 @@ export function VatPage() {
           <ResultStrip
             data={data}
             carried={carried}
-            fileDeduct25={deductAmount(deduct, data.indicators.find((i) => i.code === '24')?.amount ?? '0', data.paymentChecks.suggested25)}
+            fileDeduct25={fileDeduct25}
             action={xmlButton}
           />
           <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as (typeof VAT_TABS)[number])}>
@@ -1175,12 +1724,43 @@ export function VatPage() {
             </div>
 
             <TabsContent value="return" className="accounting-entry-reveal space-y-8 pt-4">
-              <WorkingNote period={period} legalEntityId={entity.legalEntityId} ready={entity.ready} version={report.dataUpdatedAt} deduct={deduct} carryEdited={carried !== null && carried !== data.carryForward.amount} />
-              <LedgerTie period={data.period} tie={ledgerTie.data} slug={slug} />
-              {data.filed && <VatOffsetPanel key={`${period}:${entity.legalEntityId ?? ''}`} slug={slug} period={data.period.period} legalEntityId={entity.legalEntityId ?? undefined} />}
-              <CarryForward data={data} text={carriedText} onChange={(text) => setCarriedEdit(text === null ? null : { period, text })} />
+              <WorkingNote period={period} legalEntityId={entity.legalEntityId} ready={tenantReady} version={report.dataUpdatedAt} deduct={deduct} carryEdited={carried !== null && carried !== data.carryForward.amount} />
+              <LedgerTie period={data.period} tie={tieData} slug={slug} />
+              {data.filed && <VatOffsetPanel key={`${scopeKey}:${period}`} slug={slug} period={data.period.period} legalEntityId={entity.legalEntityId ?? undefined} enabled={tenantReady} />}
+              <CarryForward data={data} text={carriedText} onChange={(text) => setCarriedEdit(text === null ? null : { scopeKey, period, text })} />
               <section>
-                <h2 className="mb-2 text-base font-semibold text-foreground">{t('indicatorsTitle')}</h2>
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="text-base font-semibold text-foreground">{t('indicatorsTitle')}</h2>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="h-auto min-h-11 max-w-full whitespace-normal break-words py-2"
+                    disabled={!tenantReady || !data}
+                    aria-label={t('workpaperCsv.exportSummaryAria', { period: data.period.period })}
+                    data-testid="vat-export-summary-csv"
+                    onClick={handleExportSummaryCsv}
+                  >
+                    {t('workpaperCsv.exportSummary')}
+                  </Button>
+                </div>
+                {activeSummaryCsvStatus && (
+                  <p
+                    role={activeSummaryCsvStatus.kind === 'failed' ? 'alert' : 'status'}
+                    aria-live="polite"
+                    className={cn(
+                      'mb-2 rounded-lg border px-3 py-2 text-xs break-words',
+                      activeSummaryCsvStatus.kind === 'failed'
+                        ? 'border-destructive/40 bg-destructive/10 text-destructive'
+                        : 'border-border bg-muted/40 text-foreground',
+                    )}
+                    data-testid="vat-summary-csv-status"
+                  >
+                    {activeSummaryCsvStatus.kind === 'exported'
+                      ? t('workpaperCsv.exportedSummary', { count: f.number(activeSummaryCsvStatus.count) })
+                      : t('workpaperCsv.exportFailed')}
+                  </p>
+                )}
                 <div className="accounting-table-region">
                   <DataTable numeric={[2]} head={[t('columns.indicator'), t('columns.description'), t('columns.amount')]}>
                     {data.indicators.map((indicator) => (
@@ -1205,12 +1785,12 @@ export function VatPage() {
               </section>
 
               <FiledReturn
-                key={`${data.period.period}:${entity.legalEntityId ?? ''}`}
+                key={`${scopeKey}:${data.period.period}`}
                 data={data}
                 legalEntityId={entity.legalEntityId}
                 carried={carried}
-                deduct25={deductAmount(deduct, data.indicators.find((i) => i.code === '24')?.amount ?? '0', data.paymentChecks.suggested25)}
-                canFile={data.filable ?? canMarkFiled(org.data?.role)}
+                deduct25={fileDeduct25}
+                canFile={orgMatchesSlug && (data.filable ?? canMarkFiled(orgRole))}
               />
 
               <section className="accounting-below-fold">
@@ -1248,7 +1828,17 @@ export function VatPage() {
                 ) : data.output.documents.length === 0 ? (
                   <Empty title={t('emptyOutput')} hint={t('emptyOutputHint')} />
                 ) : (
-                  <InvoiceTable key={`${data.period.period}:${entity.legalEntityId ?? ''}:output`} invoices={data.output.documents} partyLabel={t('columns.buyer')} />
+                  <InvoiceTable
+                    key={`${scopeKey}:${data.period.period}:output`}
+                    invoices={data.output.documents}
+                    partyLabel={t('columns.buyer')}
+                    registerKind="output"
+                    scopeKey={`${scopeKey}:${data.period.period}:output`}
+                    period={data.period.period}
+                    orgSlug={slug}
+                    entityName={entityName}
+                    canExport={tenantReady}
+                  />
                 )}
               </section>
 
@@ -1257,28 +1847,38 @@ export function VatPage() {
                 {data.input.documents.length === 0 ? (
                   <Empty title={t('emptyInput')} hint={t('emptyInputHint')} />
                 ) : (
-                  <InvoiceTable key={`${data.period.period}:${entity.legalEntityId ?? ''}:input`} invoices={data.input.documents} partyLabel={t('columns.seller')} />
+                  <InvoiceTable
+                    key={`${scopeKey}:${data.period.period}:input`}
+                    invoices={data.input.documents}
+                    partyLabel={t('columns.seller')}
+                    registerKind="input"
+                    scopeKey={`${scopeKey}:${data.period.period}:input`}
+                    period={data.period.period}
+                    orgSlug={slug}
+                    entityName={entityName}
+                    canExport={tenantReady}
+                  />
                 )}
               </section>
             </TabsContent>
 
             <TabsContent value="invoices" className="accounting-entry-reveal space-y-8 pt-4">
-              <PaymentChecks data={data} canMark={canMarkPayment(org.data?.role)} legalEntityId={entity.legalEntityId} />
+              <PaymentChecks key={`${scopeKey}:${data.period.period}`} data={data} canMark={orgMatchesSlug && canMarkPayment(orgRole)} legalEntityId={entity.legalEntityId} />
 
-              <LateSummary data={data} legalEntityId={entity.legalEntityId} ready={entity.ready} version={report.dataUpdatedAt} />
+              <LateSummary data={data} legalEntityId={entity.legalEntityId} ready={tenantReady} version={report.dataUpdatedAt} />
 
               <SupplementaryItems data={data} />
 
               <LateSales data={data} />
 
-              <SalesNumberGaps period={period} legalEntityId={entity.legalEntityId} enabled={entity.ready && data.output.available} />
+              <SalesNumberGaps period={period} legalEntityId={entity.legalEntityId} enabled={tenantReady && data.output.available} />
             </TabsContent>
 
             <TabsContent value="rules" className="accounting-entry-reveal space-y-4 pt-4">
               <Card className="p-4" data-testid="vat-xml-deduct-card">
                 <label className="block text-xs">
                   <span className="font-medium text-foreground">{t('xmlDeduct')}</span>
-                  <NativeSelect aria-label={t('xmlDeduct')} className="mt-1.5 w-full max-w-md max-md:min-h-11" value={deduct} onChange={(e) => setDeduct(e.target.value as DeductChoice)}>
+                  <NativeSelect aria-label={t('xmlDeduct')} data-testid="vat-xml-deduct-select" className="mt-1.5 w-full max-w-md max-md:min-h-11" value={deduct} onChange={(e) => setDeduct(e.target.value as DeductChoice)}>
                     {DEDUCT_CHOICES.map((c) => (
                       <NativeSelectOption key={c} value={c}>
                         {c === 'suggested' ? t('xmlDeductSuggested', { amount: f.money(data.paymentChecks.suggested25, 'VND') }) : t(c === 'all' ? 'xmlDeductAll' : 'xmlDeductNone')}
