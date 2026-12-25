@@ -177,6 +177,12 @@ import {
   zHrPayrollGuidedSyncAllInput,
   zHrPayrollGuidedSyncAllResult,
 } from './hr-stage42.ts';
+import {
+  zHrSelfLeavePreviewInput,
+  zHrSelfLeavePreviewResult,
+  zHrTeamLeaveCalendarReadInput,
+  zHrTeamLeaveCalendarReadResult,
+} from './hr-stage44.ts';
 import { z } from 'zod';
 import {
   zContact,
@@ -2079,6 +2085,7 @@ export const hrContract = {
     profile: { get: oc.input(zHrSelfProfileAsk).output(zHrSelfProfile) },
     leave: {
       balance: oc.input(zHrSelfLeaveBalanceAsk).output(zHrSelfLeaveBalanceResult),
+      preview: oc.input(zHrSelfLeavePreviewInput).output(zHrSelfLeavePreviewResult),
       requests: oc.input(zHrSelfLeaveRequestList).output(z.array(zHrLeaveRequestView)),
       submit: oc.input(zHrSelfLeaveRequestSubmit).output(zHrSelfLeaveSubmitResult),
       cancel: oc.input(zHrLeaveRequestRef).output(zHrLeaveRequestActionResult),
@@ -2308,6 +2315,10 @@ export const hrContract = {
     absences: oc.input(zHrTeamAbsencesAsk).output(zHrTeamAbsencesResult),
     celebrations: oc.input(zHrTeamCelebrationsAsk).output(zHrTeamCelebrationsResult),
     absenceCoverage: oc.input(zHrAbsenceCoverageAsk).output(zHrAbsenceCoverageBrief),
+    // Stage 44 (S44-1, #12703): Role-differentiated Team Out-of-Office Calendar.
+    leaveCalendar: {
+      read: oc.input(zHrTeamLeaveCalendarReadInput).output(zHrTeamLeaveCalendarReadResult),
+    },
     // Stage 29 (S29-1, #9076): L1 Team Manager Console & zero-PII metered Ly coverage advisor.
     managerConsole: {
       read: oc.input(zHrTeamManagerConsoleReadInput).output(zHrTeamManagerConsoleResult),
