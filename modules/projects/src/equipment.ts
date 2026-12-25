@@ -204,6 +204,25 @@ function parseDailyRate(raw: string, currency: string): string {
   return formatMoney2(rounded);
 }
 
+function assertRateProvidedOnCurrencyChange(
+  sourceCurrency: string,
+  sourceRate: string,
+  nextCurrency: string,
+  inputDailyRate: string | undefined,
+): void {
+  if (
+    nextCurrency !== sourceCurrency &&
+    inputDailyRate === undefined &&
+    money(sourceRate).greaterThan(ZERO)
+  ) {
+    throw new DomainError(
+      'INVALID',
+      422,
+      'Khi thay đổi đơn vị tiền tệ trên thiết bị có đơn giá khác 0, vui lòng nhập đơn giá thuê ngày mới tương ứng',
+    );
+  }
+}
+
 export function computeEquipmentRentalTotal(params: {
   dailyRentalRate: string;
   rentalDays: number;
@@ -1043,6 +1062,12 @@ export const projectEquipmentAssetUpdate = defineCommand({
     }
 
     const nextCurrency = input.currency ?? existing.currency;
+    assertRateProvidedOnCurrencyChange(
+      existing.currency,
+      existing.daily_rental_rate,
+      nextCurrency,
+      input.dailyRentalRate,
+    );
     const nextDailyRate =
       input.dailyRentalRate !== undefined || input.currency !== undefined
         ? parseDailyRate(input.dailyRentalRate ?? existing.daily_rental_rate, nextCurrency)
@@ -1460,8 +1485,22 @@ export const projectEquipmentCheckoutCreate = defineCommand({
     const checkoutNumber =
       input.checkoutNumber ?? (await nextCheckoutNumber(ctx.trx, ctx.orgId, project.id));
     const currency = input.currency ?? asset.currency;
+    assertRateProvidedOnCurrencyChange(
+      asset.currency,
+      asset.daily_rental_rate,
+      currency,
+      input.dailyRentalRate,
+    );
     const dailyRentalRate = parseDailyRate(input.dailyRentalRate ?? asset.daily_rental_rate, currency);
     const checkedOutAt = input.checkedOutAt ? new Date(input.checkedOutAt) : ctx.now;
+    const maxAllowedCheckoutMs = ctx.now.getTime() + 5 * 60 * 1000;
+    if (checkedOutAt.getTime() > maxAllowedCheckoutMs) {
+      throw new DomainError(
+        'INVALID',
+        422,
+        'Thời điểm xuất mượn thiết bị không được nằm trong tương lai',
+      );
+    }
 
     let insertedCheckout: RawCheckoutRow;
     try {
@@ -1643,6 +1682,12 @@ export const projectEquipmentCheckoutUpdate = defineCommand({
     }
 
     const nextCurrency = input.currency ?? existing.currency;
+    assertRateProvidedOnCurrencyChange(
+      existing.currency,
+      existing.daily_rental_rate,
+      nextCurrency,
+      input.dailyRentalRate,
+    );
     const nextDailyRate =
       input.dailyRentalRate !== undefined || input.currency !== undefined
         ? parseDailyRate(input.dailyRentalRate ?? existing.daily_rental_rate, nextCurrency)
@@ -1756,10 +1801,14 @@ export const projectEquipmentCheckoutReturn = defineCommand({
   target: projectTarget,
   handler: async (ctx, input): Promise<ProjectEquipmentCheckoutMutateResult> => {
     // Human-only gate for return and optional expense handoff: userOf() rejects non-user actors.
+    // Returning an already checked-out shared asset stays allowed on archived projects so tools are
+    // never stranded, while posting a new project_expense still requires an active project.
     const userId = userOf(ctx.actor);
     const project = await loadEquipmentProject(ctx.trx, ctx.orgId, input.projectId, true);
     assertCanManage(ctx, project, userId);
-    assertNotArchived(project);
+    if (input.recordExpense) {
+      assertNotArchived(project);
+    }
 
     // Resolve asset_id first so locks always follow canonical order: project -> asset -> checkout -> expense.
     const checkoutRef = await ctx.trx
@@ -2004,10 +2053,10 @@ export const projectEquipmentCheckoutCancel = defineCommand({
   ],
   target: projectTarget,
   handler: async (ctx, input): Promise<ProjectEquipmentCheckoutMutateResult> => {
+    // Cancelling an already checked-out shared asset stays allowed on archived projects so tools are never stranded.
     const userId = userOf(ctx.actor);
     const project = await loadEquipmentProject(ctx.trx, ctx.orgId, input.projectId, true);
     assertCanManage(ctx, project, userId);
-    assertNotArchived(project);
 
     const checkoutRef = await ctx.trx
       .selectFrom('ludy_projects.project_equipment_checkouts')

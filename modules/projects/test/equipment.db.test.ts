@@ -422,6 +422,15 @@ suite('Wave 43B Slice 1 (#12912): equipment catalog, check-out/return log, renta
       'PROJECT_EQUIPMENT_ASSET_STALE',
     );
 
+    // Changing currency on a non-zero asset rate without an explicit new dailyRentalRate is rejected.
+    await expectErrorCode(
+      exec(orgId, owner.userId, 'projects.equipment_asset.update', {
+        assetId: drillCreated.asset.id,
+        currency: 'USD',
+      }),
+      'INVALID',
+    );
+
     // -----------------------------------------------------------------------
     // 2. Checkout Create, Double-Booking Guard, Custodian Validation, RBAC
     // -----------------------------------------------------------------------
@@ -467,6 +476,26 @@ suite('Wave 43B Slice 1 (#12912): equipment catalog, check-out/return log, renta
         custodianMemberId: outsider.userId,
       }),
       'PROJECT_EQUIPMENT_CHECKOUT_CUSTODIAN_NOT_FOUND',
+    );
+
+    // Overriding currency without an explicit new rate on a non-zero asset rate is rejected.
+    await expectErrorCode(
+      exec(orgId, pmMember.userId, 'projects.equipment_checkout.create', {
+        projectId: projectA.projectId,
+        assetId: drillCreated.asset.id,
+        currency: 'USD',
+      }),
+      'INVALID',
+    );
+
+    // Future checkedOutAt beyond clock-skew allowance is rejected.
+    await expectErrorCode(
+      exec(orgId, pmMember.userId, 'projects.equipment_checkout.create', {
+        projectId: projectA.projectId,
+        assetId: drillCreated.asset.id,
+        checkedOutAt: '2099-01-01T00:00:00.000Z',
+      }),
+      'INVALID',
     );
 
     // Project owner (pmMember) successfully checks out EQ-001 on project A.
@@ -529,6 +558,16 @@ suite('Wave 43B Slice 1 (#12912): equipment catalog, check-out/return log, renta
         checkoutNote: 'stale',
       }),
       'PROJECT_EQUIPMENT_CHECKOUT_STALE',
+    );
+
+    // Changing checkout currency without an explicit new dailyRentalRate is rejected.
+    await expectErrorCode(
+      exec(orgId, pmMember.userId, 'projects.equipment_checkout.update', {
+        projectId: projectA.projectId,
+        checkoutId: checkout1.checkout.id,
+        currency: 'USD',
+      }),
+      'INVALID',
     );
 
     const updatedCheckout1 = zProjectEquipmentCheckoutMutateResult.parse(
