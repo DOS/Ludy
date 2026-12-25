@@ -41,6 +41,7 @@ import {
   REEL_FORBIDDEN_PARAMS,
   buildInternalReelUrl,
   parseMeetingReelSearch,
+  reelSearchToRpcInput,
   resolveMeetingReelView,
 } from '../src/lib/meeting-reel.ts';
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
@@ -82,6 +83,8 @@ const state = vi.hoisted(() => ({
   quotesGetData: {} as Record<string, Quote>,
   meError: null as Error | null,
   meetingsError: null as Error | null,
+  notesGetError: null as Error | null,
+  reelError: null as Error | null,
   copiedTexts: [] as string[],
 }));
 
@@ -129,6 +132,7 @@ vi.mock('../src/lib/api.ts', async () => {
                 }
                 if (route === 'meetings.highlight.listReel') {
                   state.reelCalls.push(opts?.input);
+                  if (state.reelError) throw state.reelError;
                   return state.reelData;
                 }
                 if (route === 'meetings.list') {
@@ -139,6 +143,7 @@ vi.mock('../src/lib/api.ts', async () => {
                 if (route === 'meetings.results.notesGet') {
                   const meetingId = String((opts?.input as { meetingId?: string } | undefined)?.meetingId ?? '');
                   state.notesGetCalls.push(meetingId);
+                  if (state.notesGetError) throw state.notesGetError;
                   return {
                     meetingId,
                     body: state.notesByMeeting[meetingId] ?? '',
@@ -838,6 +843,8 @@ describe('Mounted Highlight Clips Library & Insert Dialogs DOM tests (Initiative
     state.quotesGetData = {};
     state.meError = null;
     state.meetingsError = null;
+    state.notesGetError = null;
+    state.reelError = null;
     state.copiedTexts = [];
     Object.defineProperty(globalThis, 'navigator', {
       configurable: true,
@@ -1227,6 +1234,44 @@ describe('Mounted Highlight Clips Library & Insert Dialogs DOM tests (Initiative
     expect(findByTestId(emptyTruncated.container, 'highlight-library-truncated-notice')).not.toBeNull();
     expect(emptyTruncated.container.textContent).toContain('đoạn nổi bật mới nhất');
     emptyTruncated.unmount();
+
+    // When all notesGet calls fail under the private-markers toggle, show inline error and allow retry.
+    state.search = {};
+    state.notesGetError = new Error('503 Notes temporarily unavailable');
+    const notesFailMount = mount(<MeetingReelPage />);
+    await flushMicrotasks();
+    act(() => {
+      clickNode(findByTestId(notesFailMount.container, 'highlight-library-private-toggle')!);
+    });
+    await flushMicrotasks();
+    expect(findByTestId(notesFailMount.container, 'highlight-library-private-error')).not.toBeNull();
+
+    state.notesGetError = null;
+    state.notesByMeeting = { [MEETING_1]: '[01:10] [Hỏi đáp] Phục hồi sau khi thử lại' };
+    act(() => {
+      clickNode(findByTestId(notesFailMount.container, 'highlight-library-private-retry')!);
+    });
+    await flushMicrotasks();
+    expect(findByTestId(notesFailMount.container, 'highlight-library-private-error')).toBeNull();
+    expect(notesFailMount.container.textContent).toContain('Phục hồi sau khi thử lại');
+    notesFailMount.unmount();
+
+    // Never paints a stale reel cached before mount at the 50-item limit while revalidating.
+    state.queryClient.clear();
+    state.reelError = new Error('Access revoked');
+    state.queryClient.setQueryData(['org', 'get'], { orgId: 'org-acme', slug: 'acme', role: 'member' });
+    state.queryClient.setQueryData(
+      ['meetings', 'highlight', 'listReel', reelSearchToRpcInput(parseMeetingReelSearch({}), HIGHLIGHT_REEL_LIMIT_MAX)],
+      {
+        items: [makeReelItem({ highlightId: HL_1, meetingId: MEETING_1, quote: 'Stale revoked secret quote.' })],
+        truncated: false,
+      },
+    );
+    const staleMount = mount(<MeetingReelPage />);
+    expect(staleMount.container.textContent).not.toContain('Stale revoked secret quote.');
+    await flushMicrotasks();
+    expect(staleMount.container.textContent).not.toContain('Stale revoked secret quote.');
+    staleMount.unmount();
   });
 
   it('InsertClipToQuoteDialog disables Save and offers retry + copy fallback when existing notes leave no room for the full citation', async () => {

@@ -107,6 +107,8 @@ export function MeetingReelPage() {
     () => new Map(),
   );
   const [privateMarkersLoading, setPrivateMarkersLoading] = useState<boolean>(false);
+  const [privateNotesError, setPrivateNotesError] = useState<unknown>(null);
+  const [privateNotesRetryNonce, setPrivateNotesRetryNonce] = useState<number>(0);
 
   // Sync local scope selector whenever URL targetKind changes.
   useEffect(() => {
@@ -119,6 +121,7 @@ export function MeetingReelPage() {
   useEffect(() => {
     setPrivateNotesByMeeting(new Map());
     setPrivateMarkersLoading(false);
+    setPrivateNotesError(null);
     setIncludePrivateMarkers(false);
     setScopeKind(searchTargetKindRef.current ?? 'all');
   }, [slug]);
@@ -206,6 +209,7 @@ export function MeetingReelPage() {
   useEffect(() => {
     if (!allowed || !includePrivateMarkers || activeView !== 'library' || recorderMeetingIds.length === 0) {
       setPrivateMarkersLoading(false);
+      setPrivateNotesError(null);
       if (!includePrivateMarkers) {
         setPrivateNotesByMeeting(new Map());
       }
@@ -220,6 +224,10 @@ export function MeetingReelPage() {
       return;
     }
     setPrivateMarkersLoading(true);
+    setPrivateNotesError(null);
+
+    let failedCount = 0;
+    let firstFailure: unknown = null;
 
     void fetchScopedPrivateNotes(
       recorderMeetingIds,
@@ -229,7 +237,14 @@ export function MeetingReelPage() {
           queryClient,
           abortSignal,
         ),
-      { concurrency: PRIVATE_NOTES_CONCURRENCY, signal },
+      {
+        concurrency: PRIVATE_NOTES_CONCURRENCY,
+        signal,
+        onFailure: (_meetingId, err) => {
+          failedCount += 1;
+          if (firstFailure === null) firstFailure = err;
+        },
+      },
     )
       .then((notesMap) => {
         if (signal.aborted) return;
@@ -238,10 +253,16 @@ export function MeetingReelPage() {
           return;
         }
         setPrivateNotesByMeeting(notesMap);
+        if (failedCount >= recorderMeetingIds.length && notesMap.size === 0) {
+          setPrivateNotesError(firstFailure ?? new Error('Failed to load private markers'));
+        } else {
+          setPrivateNotesError(null);
+        }
         setPrivateMarkersLoading(false);
       })
-      .catch(() => {
+      .catch((err) => {
         if (!signal.aborted) {
+          setPrivateNotesError(err);
           setPrivateMarkersLoading(false);
         }
       });
@@ -249,7 +270,15 @@ export function MeetingReelPage() {
     return () => {
       controller.abort();
     };
-  }, [allowed, includePrivateMarkers, activeView, recorderMeetingIds, queryClient, slug]);
+  }, [
+    allowed,
+    includePrivateMarkers,
+    activeView,
+    recorderMeetingIds,
+    queryClient,
+    slug,
+    privateNotesRetryNonce,
+  ]);
 
   const updateSearch = useCallback(
     (patch: Partial<MeetingReelSearch>) => {
@@ -303,6 +332,8 @@ export function MeetingReelPage() {
   const handleRetryPrivateMarkers = useCallback(() => {
     if (meQuery.error) void meQuery.refetch();
     if (meetingsQuery.error) void meetingsQuery.refetch();
+    setPrivateNotesError(null);
+    setPrivateNotesRetryNonce((n) => n + 1);
   }, [meQuery, meetingsQuery]);
 
   const handleRetryMeetingsLinks = useCallback(() => {
@@ -459,7 +490,11 @@ export function MeetingReelPage() {
               includePrivateMarkers={includePrivateMarkers}
               onIncludePrivateMarkersChange={setIncludePrivateMarkers}
               privateMarkersLoading={privateMarkersLoading}
-              privateMarkersError={includePrivateMarkers ? (meQuery.error ?? meetingsQuery.error) : null}
+              privateMarkersError={
+                includePrivateMarkers
+                  ? (meQuery.error ?? meetingsQuery.error ?? privateNotesError)
+                  : null
+              }
               onRetryPrivateMarkers={handleRetryPrivateMarkers}
               meetingsLinksError={meetingsQuery.error}
               onRetryMeetingsLinks={handleRetryMeetingsLinks}

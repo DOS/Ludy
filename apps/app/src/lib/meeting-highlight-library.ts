@@ -1040,7 +1040,7 @@ export function buildSafeMailtoHref(input: {
       .trim(),
     EMAIL_DRAFT_SUBJECT_MAX,
   );
-  const safeBody = sanitizeMultilineNotes(input.body);
+  const safeBody = sanitizeCitationMultiline(input.body);
 
   const prefix = `mailto:${encodeURIComponent(safeTo)}?subject=${encodeURIComponent(safeSubject)}&body=`;
   const encodedFullBody = encodeURIComponent(safeBody);
@@ -1117,7 +1117,11 @@ export function selectRecorderOwnedMeetingIdsForPrivateNotes(
 export async function fetchScopedPrivateNotes(
   meetingIds: readonly string[],
   fetcher: (meetingId: string, signal: AbortSignal) => Promise<{ readonly body: string } | null | undefined>,
-  options?: { readonly concurrency?: number | undefined; readonly signal?: AbortSignal | undefined },
+  options?: {
+    readonly concurrency?: number | undefined;
+    readonly signal?: AbortSignal | undefined;
+    readonly onFailure?: ((meetingId: string, error: unknown) => void) | undefined;
+  },
 ): Promise<Map<string, string>> {
   const result = new Map<string, string>();
   if (meetingIds.length === 0) return result;
@@ -1147,8 +1151,10 @@ export async function fetchScopedPrivateNotes(
           if (notes && typeof notes.body === 'string' && notes.body.trim() !== '') {
             result.set(meetingId, notes.body);
           }
-        } catch {
-          // Ignore individual meeting failures (e.g. 403/404 or abort) cleanly.
+        } catch (err) {
+          if (!controller.signal.aborted) {
+            options?.onFailure?.(meetingId, err);
+          }
         }
       }
     });
