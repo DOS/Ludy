@@ -641,6 +641,9 @@ export function createHttpBillingAdapter(config: BillingHttpConfig, deps: Billin
       .catch((error: unknown) => {
         const failNowMs = now();
         const reason = error instanceof BillingHttpError ? error.reason : 'unknown_error';
+        if (reason !== 'auth_error') {
+          warn(`[billing] entitlement fetch failed orgId=${orgId} reason=${reason}`);
+        }
         if (currentGeneration(orgId) === gen) {
           const prior = cache.get(orgId);
           if (prior && failNowMs - prior.fetchedAt <= ENTITLEMENT_STALE_MAX_MS) {

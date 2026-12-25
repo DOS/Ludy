@@ -599,6 +599,29 @@ describe('createHttpBillingAdapter', () => {
     nowMs += ENTITLEMENT_TTL_MS + 1_000;
     expect(await httpBilling.entitlements(ORG_A)).toEqual(['sign', 'finance']);
     await expect(adapter.entitlements(ORG_A)).rejects.toThrow();
+
+    // Even past the 24h snapshot stale window, direct HTTP routes retain last-known modules and never widen to ['full'].
+    nowMs += ENTITLEMENT_STALE_MAX_MS + ENTITLEMENT_RETRY_MS + 1_000;
+    expect(await httpBilling.entitlements(ORG_A)).toEqual(['sign', 'finance']);
+
+    // Explicit invalidate clears last-known modules so a cold outage falls back to ['full'].
+    httpBilling.invalidate?.(ORG_A);
+    expect(await httpBilling.entitlements(ORG_A)).toEqual(['full']);
+  });
+
+  it('logs sanitized failure reason on refresh failure without leaking secrets or URLs', async () => {
+    const nowMs = Date.parse('2026-12-25T10:00:00Z');
+    const warnings: string[] = [];
+    const adapter = createHttpBillingAdapter(makeConfig(), {
+      fetch: (async () =>
+        signed200(makePayload(nowMs), { nowMs, signatureOverride: `v1=${'0'.repeat(64)}` })) as unknown as typeof fetch,
+      now: () => nowMs,
+      warn: (msg) => warnings.push(msg),
+    });
+
+    expect(await adapter.snapshot(ORG_A)).toEqual({ kind: 'unavailable', reason: 'invalid_signature' });
+    expect(warnings.some((w) => w.includes('reason=invalid_signature') && w.includes(ORG_A))).toBe(true);
+    expect(warnings.every((w) => !w.includes(ACTIVE_SECRET) && !w.includes(BASE_URL))).toBe(true);
   });
 
   it('zeroes prior-month topUpDeductedThisPeriod on stale fallback across Vietnam month rollover', async () => {

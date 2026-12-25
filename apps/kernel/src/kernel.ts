@@ -163,7 +163,13 @@ import { withLazadaIncome, withShopeeIncome } from './marketplace-income-leg.ts'
 import { withLazadaAuthorize } from './marketplace-lazada-authorize.ts';
 import { isMarketplacePushAdapter } from './marketplace-push.ts';
 import { createAuthenticator, type Authenticate } from './auth.ts';
-import { createHttpBillingAdapter, type BillingSnapshot, type BillingSnapshotResult } from './billing-http.ts';
+import {
+  ENTITLEMENT_CACHE_MAX,
+  createHttpBillingAdapter,
+  normalizeCanonicalOrgId,
+  type BillingSnapshot,
+  type BillingSnapshotResult,
+} from './billing-http.ts';
 import { AVAILABLE_MODULES, appUrl, assertExportKey, assertSplitRoles, extractConcurrency, isLocalUrl, usageLimits, zaloMediaHostsOf, type Config, type ModuleId } from './config.ts';
 import { resolveContextTokenKey } from './context-token-key.ts';
 import { registerRuntimeExtractClient } from './hr-id-ocr.ts';
@@ -361,31 +367,56 @@ export const selfHostBilling: Billing = {
 
 // Wraps a Billing port for direct HTTP route callers (public sign links, v1 APIs, HR careers, bot exchange)
 // that do not run through Runtime.entitlementsOf(): on outage, falls back to snapshot()'s stale last-known-good
-// modules or ['full'] on cold start (ADR-0053), while Runtime itself keeps the raw throwing port.
+// modules (and retains the last-known modules even past 24h to match Runtime's ADR-0053 behavior, never widening
+// a restricted org to ['full']), or ['full'] on cold start, while Runtime itself keeps the raw throwing port.
 export function failOpenHttpBilling(billing: Billing): Billing {
+  const lastKnown = new Map<string, readonly string[]>();
+  const remember = (key: string, modules: readonly string[]) => {
+    if (!lastKnown.has(key) && lastKnown.size >= ENTITLEMENT_CACHE_MAX) {
+      const oldest = lastKnown.keys().next().value;
+      if (oldest !== undefined) lastKnown.delete(oldest);
+    }
+    lastKnown.set(key, modules);
+  };
+  const keyOf = (orgId: string) => normalizeCanonicalOrgId(orgId) ?? orgId;
+
   if (!billing.snapshot) {
     return {
       async entitlements(orgId: string): Promise<readonly string[]> {
+        const key = keyOf(orgId);
         try {
-          return await billing.entitlements(orgId);
+          const modules = await billing.entitlements(orgId);
+          remember(key, modules);
+          return modules;
         } catch {
-          return ['full'];
+          return lastKnown.get(key) ?? ['full'];
         }
       },
-      ...(billing.invalidate ? { invalidate: (orgId: string) => billing.invalidate?.(orgId) } : {}),
+      invalidate: (orgId: string) => {
+        lastKnown.delete(keyOf(orgId));
+        billing.invalidate?.(orgId);
+      },
     };
   }
   const snapshotPort = billing.snapshot.bind(billing);
   return {
     async entitlements(orgId: string): Promise<readonly string[]> {
+      const key = keyOf(orgId);
       const result = await snapshotPort(orgId);
       if (result.kind === 'fresh' || result.kind === 'stale') {
+        remember(key, result.snapshot.modules);
         return result.snapshot.modules;
+      }
+      if (result.kind === 'unavailable') {
+        return lastKnown.get(key) ?? ['full'];
       }
       return ['full'];
     },
     snapshot: snapshotPort,
-    ...(billing.invalidate ? { invalidate: (orgId: string) => billing.invalidate?.(orgId) } : {}),
+    invalidate: (orgId: string) => {
+      lastKnown.delete(keyOf(orgId));
+      billing.invalidate?.(orgId);
+    },
   };
 }
 
@@ -519,7 +550,7 @@ export function moduleDefinitions(
           appBusy: { meetings: meetingsBusy, ads: adsBusy },
           apps: {
             deployment: config.LUDY_MODULES,
-            entitlements: (orgId) => billing.entitlements(orgId),
+            entitlements: homeLayoutEntitlementsReader,
             entitlementsReader: homeLayoutEntitlementsReader,
           },
           youtubeOrgDailyBudget: config.CHANNEL_YOUTUBE_ORG_DAILY_BUDGET,
@@ -530,7 +561,7 @@ export function moduleDefinitions(
           apps: {
             shipped: AVAILABLE_MODULES,
             deployment: config.LUDY_MODULES,
-            entitlements: (orgId) => billing.entitlements(orgId),
+            entitlements: homeLayoutEntitlementsReader,
             entitlementsReader: homeLayoutEntitlementsReader,
           },
           youtubeOrgDailyBudget: config.CHANNEL_YOUTUBE_ORG_DAILY_BUDGET,
