@@ -419,9 +419,9 @@ describe('PartyDetailWorkspace ContactQuotes global currency parity (#12740)', (
   });
 
   it('keeps currency-neutral EINVOICE_CURRENCY_UNSUPPORTED error copy in both en and vi catalogs', () => {
-    expect(en.errors.codes.EINVOICE_CURRENCY_UNSUPPORTED).not.toContain('Vietnamese');
-    expect(en.errors.codes.EINVOICE_CURRENCY_UNSUPPORTED).not.toContain('VND');
-    expect(viMessages.errors.codes.EINVOICE_CURRENCY_UNSUPPORTED).not.toContain('Việt Nam');
-    expect(viMessages.errors.codes.EINVOICE_CURRENCY_UNSUPPORTED).not.toContain('VND');
+    expect(en.kernelErrors.codes.EINVOICE_CURRENCY_UNSUPPORTED).not.toContain('Vietnamese');
+    expect(en.kernelErrors.codes.EINVOICE_CURRENCY_UNSUPPORTED).not.toContain('VND');
+    expect(viMessages.kernelErrors.codes.EINVOICE_CURRENCY_UNSUPPORTED).not.toContain('Việt Nam');
+    expect(viMessages.kernelErrors.codes.EINVOICE_CURRENCY_UNSUPPORTED).not.toContain('VND');
   });
 });
