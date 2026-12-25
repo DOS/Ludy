@@ -20,6 +20,7 @@ import { CeremonyPricingTableField } from '../components/sign/ceremony-pricing-t
 import { CeremonyMissingFieldsGuard } from '../components/sign/ceremony-missing-fields-guard.tsx';
 import { CeremonyDraftPreviewDialog } from '../components/sign/ceremony-draft-preview-dialog.tsx';
 import { CeremonyDraftRestoreBanner } from '../components/sign/ceremony-draft-restore-banner.tsx';
+import { CeremonyDraftResumeBanner } from '../components/sign/ceremony-draft-resume-banner.tsx';
 import { CeremonyPreSignSummaryCard } from '../components/sign/ceremony-pre-sign-summary-card.tsx';
 import { SignerPreSignChecklistBar } from '../components/sign/signer-presign-checklist-bar.tsx';
 import { SignCeremonyStepper } from '../components/sign/SignCeremonyStepper.tsx';
@@ -81,6 +82,15 @@ import {
   clearDirectHandoffReceiptMeta,
   consumeDirectHandoffReceiptMeta,
 } from '../features/sign/post-sign-receipt.ts';
+import {
+  CEREMONY_SESSION_DRAFT_DEBOUNCE_MS,
+  applyCeremonySessionDraft,
+  clearCeremonySessionDraft,
+  isCeremonySessionDraftAllowed,
+  loadCeremonySessionDraft,
+  saveCeremonySessionDraft,
+  type CeremonySessionDraftRecord,
+} from '../features/sign/ceremony-draft-autosave.ts';
 import {
   SIGN_ATTACHMENT_MAX_BYTES,
   parsePricingTableConfigOption,
@@ -747,6 +757,7 @@ interface CeremonyViewError {
 export function SignCeremonyPage() {
   const t = useTranslations('sign.ceremony');
   const tDraft = useTranslations('sign.ceremonyDraft');
+  const tSessionDraft = useTranslations('sign.ceremony.draftResume');
   const tQr = useTranslations('sign.qrHandoff');
   const tComments = useTranslations('sign.comments');
 
@@ -864,9 +875,14 @@ export function SignCeremonyPage() {
     record: CeremonyDraftRecord;
     restorableCount: number;
   } | null>(null);
+  const [pendingSessionDraft, setPendingSessionDraft] = useState<{
+    record: CeremonySessionDraftRecord;
+    restorableCount: number;
+  } | null>(null);
   const [draftAutosaveArmed, setDraftAutosaveArmed] = useState(false);
 
   const draftAutosaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const sessionDraftAutosaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const fieldCardRefs = useRef<Record<string, HTMLElement | null>>({});
   const overlayFieldRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const qrButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -882,7 +898,12 @@ export function SignCeremonyPage() {
       clearTimeout(draftAutosaveTimerRef.current);
       draftAutosaveTimerRef.current = null;
     }
+    if (sessionDraftAutosaveTimerRef.current !== null) {
+      clearTimeout(sessionDraftAutosaveTimerRef.current);
+      sessionDraftAutosaveTimerRef.current = null;
+    }
     setPendingDraft(null);
+    setPendingSessionDraft(null);
     setDraftAutosaveArmed(false);
     setQrOpen(false);
     setQrPollTimedOut(false);
@@ -974,13 +995,17 @@ export function SignCeremonyPage() {
         inPersonModeRef.current = true;
         setInPersonMode(true);
         void clearCeremonyDraft(activeToken);
+        clearCeremonySessionDraft(activeToken);
         setPendingDraft(null);
+        setPendingSessionDraft(null);
         setDraftAutosaveArmed(false);
       }
       setViewState(view);
       if (isTerminalCeremonyViewState(view)) {
         void clearCeremonyDraft(activeToken);
+        clearCeremonySessionDraft(activeToken);
         setPendingDraft(null);
+        setPendingSessionDraft(null);
         setDraftAutosaveArmed(false);
       }
       const keepPortalToken =
@@ -1046,7 +1071,37 @@ export function SignCeremonyPage() {
           isApproverCeremony: isApproverCeremonyMode(view),
           inPersonIsolated: isInPersonCeremonyIsolated(),
         });
-        if (draftAllowedForView) {
+        const sessionDraftAllowedForView = isCeremonySessionDraftAllowed({
+          isInPerson: Boolean(inPersonModeRef.current || view.inPerson),
+          inPersonMode: inPersonModeRef.current,
+          isApproverCeremony: isApproverCeremonyMode(view),
+          inPersonIsolated: isInPersonCeremonyIsolated(),
+        });
+        let hasSessionDraft = false;
+        if (sessionDraftAllowedForView) {
+          const sessionRecord = loadCeremonySessionDraft(activeToken, {
+            isInPerson: Boolean(view.inPerson),
+            inPersonMode: inPersonModeRef.current,
+            isApproverCeremony: isApproverCeremonyMode(view),
+          });
+          if (sessionRecord) {
+            const sessionPreview = applyCeremonySessionDraft(sessionRecord, view.fields);
+            if (sessionPreview.restoredFieldCount > 0) {
+              hasSessionDraft = true;
+              setPendingSessionDraft({
+                record: sessionRecord,
+                restorableCount: sessionPreview.restoredFieldCount,
+              });
+            } else {
+              setPendingSessionDraft(null);
+            }
+          } else {
+            setPendingSessionDraft(null);
+          }
+        } else {
+          setPendingSessionDraft(null);
+        }
+        if (draftAllowedForView && !hasSessionDraft) {
           void loadCeremonyDraft(activeToken, {
             isInPerson: Boolean(view.inPerson),
             inPersonMode: inPersonModeRef.current,
@@ -1066,7 +1121,9 @@ export function SignCeremonyPage() {
           });
         } else {
           setPendingDraft(null);
-          setDraftAutosaveArmed(false);
+          if (!hasSessionDraft) {
+            setDraftAutosaveArmed(false);
+          }
         }
         setLoadingPdf(true);
         try {
@@ -1331,9 +1388,15 @@ export function SignCeremonyPage() {
         clearTimeout(draftAutosaveTimerRef.current);
         draftAutosaveTimerRef.current = null;
       }
+      if (sessionDraftAutosaveTimerRef.current !== null) {
+        clearTimeout(sessionDraftAutosaveTimerRef.current);
+        sessionDraftAutosaveTimerRef.current = null;
+      }
       setPendingDraft(null);
+      setPendingSessionDraft(null);
       setDraftAutosaveArmed(false);
       void clearCeremonyDraft(token);
+      clearCeremonySessionDraft(token);
     }
   }, [token, isInPersonForDraft, viewState]);
 
@@ -1342,7 +1405,14 @@ export function SignCeremonyPage() {
       clearTimeout(draftAutosaveTimerRef.current);
       draftAutosaveTimerRef.current = null;
     }
-    if (!draftAllowed || !draftAutosaveArmed || pendingDraft !== null || !token || viewState?.state !== 'ready') {
+    if (
+      !draftAllowed ||
+      !draftAutosaveArmed ||
+      pendingDraft !== null ||
+      pendingSessionDraft !== null ||
+      !token ||
+      viewState?.state !== 'ready'
+    ) {
       return;
     }
     const activeToken = token;
@@ -1366,6 +1436,7 @@ export function SignCeremonyPage() {
     draftAllowed,
     draftAutosaveArmed,
     pendingDraft,
+    pendingSessionDraft,
     token,
     viewState,
     answers,
@@ -1374,10 +1445,89 @@ export function SignCeremonyPage() {
     isApproverCeremony,
   ]);
 
+  useEffect(() => {
+    if (sessionDraftAutosaveTimerRef.current !== null) {
+      clearTimeout(sessionDraftAutosaveTimerRef.current);
+      sessionDraftAutosaveTimerRef.current = null;
+    }
+    if (
+      !draftAllowed ||
+      !draftAutosaveArmed ||
+      pendingSessionDraft !== null ||
+      pendingDraft !== null ||
+      !token ||
+      viewState?.state !== 'ready'
+    ) {
+      return;
+    }
+    const activeToken = token;
+    const fieldsSnapshot = viewState.fields;
+    const persistNow = () => {
+      saveCeremonySessionDraft(activeToken, answers, {
+        fields: fieldsSnapshot,
+        isInPerson: isInPersonForDraft,
+        inPersonMode,
+        isApproverCeremony,
+      });
+    };
+    sessionDraftAutosaveTimerRef.current = setTimeout(() => {
+      sessionDraftAutosaveTimerRef.current = null;
+      persistNow();
+    }, CEREMONY_SESSION_DRAFT_DEBOUNCE_MS);
+    const handlePageHide = () => {
+      persistNow();
+    };
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('pagehide', handlePageHide);
+    }
+    return () => {
+      if (sessionDraftAutosaveTimerRef.current !== null) {
+        clearTimeout(sessionDraftAutosaveTimerRef.current);
+        sessionDraftAutosaveTimerRef.current = null;
+      }
+      if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+        window.removeEventListener('pagehide', handlePageHide);
+      }
+    };
+  }, [
+    draftAllowed,
+    draftAutosaveArmed,
+    pendingSessionDraft,
+    pendingDraft,
+    token,
+    viewState,
+    answers,
+    isInPersonForDraft,
+    inPersonMode,
+    isApproverCeremony,
+  ]);
+
+  const handleRestoreSessionDraft = useCallback(() => {
+    if (!pendingSessionDraft || viewState?.state !== 'ready') return;
+    setAnswers((prev) => applyCeremonySessionDraft(pendingSessionDraft.record, viewState.fields, prev).answers);
+    setPendingSessionDraft(null);
+    setPendingDraft(null);
+    setDraftAutosaveArmed(true);
+    setSubmitError(null);
+    toast(tSessionDraft('restoredToast', { count: String(pendingSessionDraft.restorableCount) }));
+  }, [pendingSessionDraft, viewState, tSessionDraft]);
+
+  const handleDiscardSessionDraft = useCallback(() => {
+    if (token) {
+      clearCeremonySessionDraft(token);
+      void clearCeremonyDraft(token);
+    }
+    setPendingSessionDraft(null);
+    setPendingDraft(null);
+    setDraftAutosaveArmed(false);
+    toast(tSessionDraft('discardedToast'));
+  }, [token, tSessionDraft]);
+
   const handleRestoreDraft = useCallback(() => {
     if (!pendingDraft || viewState?.state !== 'ready') return;
     setAnswers((prev) => filterRestorableDraftAnswers(pendingDraft.record, viewState.fields, prev).answers);
     setPendingDraft(null);
+    setPendingSessionDraft(null);
     setDraftAutosaveArmed(true);
     setSubmitError(null);
     toast(tDraft('restoredToast', { count: String(pendingDraft.restorableCount) }));
@@ -1386,8 +1536,10 @@ export function SignCeremonyPage() {
   const handleDiscardDraft = useCallback(() => {
     if (token) {
       void clearCeremonyDraft(token);
+      clearCeremonySessionDraft(token);
     }
     setPendingDraft(null);
+    setPendingSessionDraft(null);
     setDraftAutosaveArmed(false);
     toast(tDraft('discardedToast'));
   }, [token, tDraft]);
@@ -1680,7 +1832,9 @@ export function SignCeremonyPage() {
             forgetSignToken();
           }
           void clearCeremonyDraft(token);
+          clearCeremonySessionDraft(token);
           setPendingDraft(null);
+          setPendingSessionDraft(null);
           setDraftAutosaveArmed(false);
           toast(t(isApproverCeremony ? 'approverSubmitSuccessToast' : 'submitSuccessToast'));
           const nextEnvelopeStatus =
@@ -1765,7 +1919,9 @@ export function SignCeremonyPage() {
       const wasInPerson = Boolean(inPersonMode || viewState.inPerson);
       forgetSignToken();
       void clearCeremonyDraft(token);
+      clearCeremonySessionDraft(token);
       setPendingDraft(null);
+      setPendingSessionDraft(null);
       setDraftAutosaveArmed(false);
       setDeclineOpen(false);
       toast(t(isApproverCeremony ? 'approverDeclineSuccessToast' : 'declineSuccessToast'));
@@ -1828,7 +1984,9 @@ export function SignCeremonyPage() {
       });
       forgetSignToken();
       void clearCeremonyDraft(token);
+      clearCeremonySessionDraft(token);
       setPendingDraft(null);
+      setPendingSessionDraft(null);
       setDraftAutosaveArmed(false);
       setDelegateOpen(false);
       toast(t('delegateSuccessToast'));
@@ -1945,7 +2103,9 @@ export function SignCeremonyPage() {
         if (isTerminalCeremonyViewState(nextView)) {
           forgetSignToken();
           void clearCeremonyDraft(token);
+          clearCeremonySessionDraft(token);
           setPendingDraft(null);
+          setPendingSessionDraft(null);
           setDraftAutosaveArmed(false);
           setPdfBytes(null);
         } else if (nextView.state === 'otp_required') {
@@ -1960,7 +2120,9 @@ export function SignCeremonyPage() {
         setQrPollTimedOut(false);
         forgetSignToken();
         void clearCeremonyDraft(token);
+        clearCeremonySessionDraft(token);
         setPendingDraft(null);
+        setPendingSessionDraft(null);
         setDraftAutosaveArmed(false);
         setPdfBytes(null);
         setQrHandoffEnded({ title: readyTitle });
@@ -2208,7 +2370,16 @@ export function SignCeremonyPage() {
           </Card>
         ) : viewState?.state === 'ready' ? (
           <>
-            {draftAllowed && pendingDraft ? (
+            {draftAllowed && pendingSessionDraft ? (
+              <div className="mb-4">
+                <CeremonyDraftResumeBanner
+                  fieldCount={pendingSessionDraft.restorableCount}
+                  savedAt={pendingSessionDraft.record.savedAt}
+                  onRestore={handleRestoreSessionDraft}
+                  onDiscard={handleDiscardSessionDraft}
+                />
+              </div>
+            ) : draftAllowed && pendingDraft ? (
               <div className="mb-4">
                 <CeremonyDraftRestoreBanner
                   fieldCount={pendingDraft.restorableCount}

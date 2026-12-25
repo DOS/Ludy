@@ -65615,6 +65615,15 @@ export const vi = {
         sealPopoverBody: 'Sau khi ký, Ludy eSign tạo mã băm SHA-256 cho tệp tài liệu để phát hiện ngay mọi chỉnh sửa phát sinh về sau.',
         sealCloseButton: 'Đóng',
       },
+      draftResume: {
+        badge: 'Đã lưu tạm trong tab này',
+        title: 'Tiếp tục thông tin bạn đang điền',
+        summary: 'Đã lưu {count} ô nhập liệu lúc {time}. Chữ ký và tệp đính kèm không được lưu tạm.',
+        restoreButton: 'Khôi phục dữ liệu',
+        discardButton: 'Bỏ bản lưu tạm',
+        restoredToast: 'Đã khôi phục {count} ô nhập liệu từ phiên tab này.',
+        discardedToast: 'Đã xóa dữ liệu lưu tạm.',
+      },
     },
     ceremonyDraft: {
       badge: 'Bản nháp trên thiết bị',
