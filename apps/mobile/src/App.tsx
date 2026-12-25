@@ -24,6 +24,7 @@ import {
   teamworkCache,
   teamworkCaptureQueue,
   teamworkMaterialsQueue,
+  teamworkPunchHandoverQueue,
   teamworkEodCache,
   teamworkFieldOpsCache,
   teamworkProofsCache,
@@ -38,6 +39,7 @@ import {
 } from './runtime.ts';
 import { wipeLocalMobileData } from './screens/account/model.ts';
 import { sharedMaterialReceiptsIdempotencyStore } from './screens/teamwork/materials-model.ts';
+import { sharedPunchHandoverIdempotencyStore } from './screens/teamwork/punch-handover-model.ts';
 import { clearDeploymentAiCache } from './screens/conversations/model.ts';
 import { wipeVyAndMessengerQueries } from './screens/vy/model.ts';
 import { HomeScreen, LockScreen, SignInScreen } from './ui/screens.tsx';
@@ -114,6 +116,8 @@ export default function App() {
         void teamworkCaptureQueue.clear();
         void teamworkMaterialsQueue.clear();
         sharedMaterialReceiptsIdempotencyStore.clearAll();
+        void teamworkPunchHandoverQueue.clear();
+        sharedPunchHandoverIdempotencyStore.clearAll();
         void teamworkPhotoController.clearAll();
         void teamworkSiteLogPhotoController.clearAll();
         void teamworkTimeQueue.clear();
@@ -147,6 +151,10 @@ export default function App() {
         clearTeamworkMaterialsQueue: async () => {
           sharedMaterialReceiptsIdempotencyStore.clearAll();
           await teamworkMaterialsQueue.clear();
+        },
+        clearTeamworkPunchHandoverQueue: async () => {
+          sharedPunchHandoverIdempotencyStore.clearAll();
+          await teamworkPunchHandoverQueue.clear();
         },
         clearTeamworkPhotoQueue: () => teamworkPhotoController.clearAll(),
         clearTeamworkSiteLogPhotoQueue: () => teamworkSiteLogPhotoController.clearAll(),
