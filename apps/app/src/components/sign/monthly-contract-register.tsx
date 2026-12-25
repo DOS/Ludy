@@ -316,8 +316,18 @@ export function MonthlyContractRegisterDrawer({
     if (actionsDisabled) return;
     const updated = await ensureHashesVerified(periodRows);
     if (!updated) return;
-    const count = periodRows.filter((r) => updated[r.envelopeId]?.status === 'verified').length;
-    toast(t('verifyHashesDoneToast', { verified: String(count), total: String(periodRows.length) }), 'success');
+    const verified = periodRows.filter((r) => updated[r.envelopeId]?.status === 'verified').length;
+    const unverified = periodRows.length - verified;
+    toast(
+      unverified > 0
+        ? t('verifyHashesPartialToast', {
+            verified: String(verified),
+            total: String(periodRows.length),
+            unverified: String(unverified),
+          })
+        : t('verifyHashesDoneToast', { verified: String(verified), total: String(periodRows.length) }),
+      unverified > 0 ? 'info' : 'success',
+    );
   };
 
   const handleExportCsv = async () => {
@@ -325,15 +335,23 @@ export function MonthlyContractRegisterDrawer({
     const resolvedMap = await ensureHashesVerified(periodRows);
     if (!resolvedMap) return;
     const resolvedRows = buildMonthlyRegisterRows(envelopes, period, locale, resolvedMap, '');
+    const unverified = resolvedRows.filter((r) => r.hashStatus !== 'verified').length;
     const csv = buildMonthlyRegisterCsv(resolvedRows, locale, { truncated });
     const filename = monthlyRegisterCsvFilename(periodRange.key, undefined, truncated);
     downloadBulkRosterCsv(filename, csv);
-    toast(
-      truncated
-        ? t('exportCsvPartialToast', { count: String(resolvedRows.length) })
-        : t('exportCsvSuccess', { count: String(resolvedRows.length) }),
-      truncated ? 'info' : 'success',
-    );
+    if (truncated) {
+      toast(t('exportCsvPartialToast', { count: String(resolvedRows.length) }), 'info');
+    } else if (unverified > 0) {
+      toast(
+        t('exportCsvUnverifiedToast', {
+          count: String(resolvedRows.length),
+          unverified: String(unverified),
+        }),
+        'info',
+      );
+    } else {
+      toast(t('exportCsvSuccess', { count: String(resolvedRows.length) }), 'success');
+    }
   };
 
   const handlePrintSheet = async () => {
@@ -353,13 +371,14 @@ export function MonthlyContractRegisterDrawer({
         return;
       }
       const resolvedRows = buildMonthlyRegisterRows(envelopes, period, locale, resolvedMap, '');
+      const unverified = resolvedRows.filter((r) => r.hashStatus !== 'verified').length;
       const html = buildMonthlyRegisterPrintHtml({
         periodRange,
         rows: resolvedRows,
         orgName,
         generatedAtLabel: f.dateTime(new Date().toISOString()),
         locale,
-        vySummaryText: formatVyRegisterNote(activeVyResult, locale),
+        vySummaryText: formatVyRegisterNote(activeVyResult, locale, resolvedRows.length),
         truncated,
       });
       if (preOpenedWin && !preOpenedWin.closed) {
@@ -369,14 +388,26 @@ export function MonthlyContractRegisterDrawer({
         setTimeout(() => {
           URL.revokeObjectURL(url);
         }, BULK_ROSTER_PRINT_REVOKE_MS);
-        toast(t('printOpenedToast'), 'success');
+        toast(
+          unverified > 0
+            ? t('printUnverifiedToast', { unverified: String(unverified) })
+            : t('printOpenedToast'),
+          unverified > 0 ? 'info' : 'success',
+        );
         return;
       }
       const opened = openBulkRosterPrintableSheet(
         html,
         monthlyRegisterPrintFilename(periodRange.key, undefined, truncated),
       );
-      toast(opened ? t('printOpenedToast') : t('printFallbackToast'), 'success');
+      toast(
+        unverified > 0
+          ? t('printUnverifiedToast', { unverified: String(unverified) })
+          : opened
+            ? t('printOpenedToast')
+            : t('printFallbackToast'),
+        unverified > 0 ? 'info' : 'success',
+      );
     } catch (err) {
       preOpenedWin?.close();
       toast(errorMessage(err), 'error');
@@ -697,18 +728,43 @@ export function MonthlyContractRegisterDrawer({
                 <div data-testid="sign-monthly-register-vy-failed-notice">
                   <ErrorText>{t('vyUnavailableToast')}</ErrorText>
                 </div>
-              ) : activeVyResult.ai === 'empty' ||
-                (!activeVyResult.summaryText?.trim() && activeVyResult.findings.length === 0) ? (
+              ) : activeVyResult.readiness.items.length === 0 ? (
                 <p
                   className="text-xs text-muted-foreground"
-                  data-testid="sign-monthly-register-vy-empty-notice"
+                  data-testid="sign-monthly-register-vy-none-reviewed"
                 >
-                  {t('vyNoSummaryNote')}
+                  {t('vyNoneReviewedNotice', { total: String(periodRows.length) })}
                 </p>
+              ) : activeVyResult.ai === 'empty' ||
+                (!activeVyResult.summaryText?.trim() && activeVyResult.findings.length === 0) ? (
+                <div className="space-y-1" data-testid="sign-monthly-register-vy-empty-notice">
+                  {activeVyResult.readiness.items.length < periodRows.length ||
+                  activeVyResult.readiness.truncated ? (
+                    <p className="text-xs text-muted-foreground" data-testid="sign-monthly-register-vy-coverage">
+                      {t('vyCoverageNotice', {
+                        reviewed: String(activeVyResult.readiness.items.length),
+                        total: String(periodRows.length),
+                      })}
+                    </p>
+                  ) : null}
+                  <p className="text-xs text-muted-foreground">{t('vyNoSummaryNote')}</p>
+                </div>
               ) : (
                 <ProposalSurface proposed data-testid="sign-monthly-register-vy-proposal">
                   <div className="space-y-2">
                     <CoworkerAttribution coworker="gm" title={t('vyProposalTitle')} />
+                    {activeVyResult.readiness.items.length < periodRows.length ||
+                    activeVyResult.readiness.truncated ? (
+                      <p
+                        className="text-xs text-muted-foreground"
+                        data-testid="sign-monthly-register-vy-coverage"
+                      >
+                        {t('vyCoverageNotice', {
+                          reviewed: String(activeVyResult.readiness.items.length),
+                          total: String(periodRows.length),
+                        })}
+                      </p>
+                    ) : null}
                     {activeVyResult.summaryText?.trim() ? (
                       <p className="whitespace-pre-wrap text-xs text-foreground [overflow-wrap:anywhere]">
                         {activeVyResult.summaryText}

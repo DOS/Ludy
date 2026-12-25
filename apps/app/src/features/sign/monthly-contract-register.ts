@@ -371,11 +371,15 @@ function formatSourceLabel(
   if (locale === 'en') {
     if (envelope.sourceKind === 'crm_quote' || envelope.sourceKind === 'crm_order') return 'CRM';
     if (envelope.sourceKind === 'hr_contract') return 'HR';
+    if (envelope.sourceKind === 'project_acceptance') return 'Project acceptance';
+    if (envelope.sourceKind === 'meeting_minutes') return 'Meeting minutes';
     if (envelope.sourceKind === 'external_archived') return 'Archived paper';
     return 'Standalone';
   }
   if (envelope.sourceKind === 'crm_quote' || envelope.sourceKind === 'crm_order') return 'CRM';
   if (envelope.sourceKind === 'hr_contract') return 'Nhân sự';
+  if (envelope.sourceKind === 'project_acceptance') return 'Nghiệm thu dự án';
+  if (envelope.sourceKind === 'meeting_minutes') return 'Biên bản họp';
   if (envelope.sourceKind === 'external_archived') return 'Hợp đồng giấy';
   return 'Ký trực tiếp';
 }
@@ -485,9 +489,21 @@ function formatCompletedDisplay(iso: string | null, locale: MonthlyRegisterLocal
 export function formatVyRegisterNote(
   result: SignAuditReadinessAiResult | null | undefined,
   locale: MonthlyRegisterLocale,
+  totalPeriodRows?: number | undefined,
 ): string | null {
   if (!result || result.ai !== 'used') return null;
+  const reviewedCount = result.readiness.items.length;
+  if (reviewedCount === 0) return null;
+
   const parts: string[] = [];
+  const total = typeof totalPeriodRows === 'number' && totalPeriodRows > 0 ? totalPeriodRows : reviewedCount;
+  if (reviewedCount < total || result.readiness.truncated) {
+    const coverageLine =
+      locale === 'en'
+        ? `Scope: Vy reviewed ${reviewedCount} of ${total} contracts in this period (confidential HR/minutes excluded by default; 50-contract AI cap).`
+        : `Phạm vi: Vy đã rà soát ${reviewedCount}/${total} hợp đồng trong kỳ (mặc định loại trừ hồ sơ bảo mật; giới hạn AI tối đa 50 hợp đồng).`;
+    parts.push(coverageLine);
+  }
   const summary = result.summaryText?.trim();
   if (summary) parts.push(summary);
   if (result.findings.length > 0) {
@@ -615,7 +631,7 @@ export function buildMonthlyRegisterPrintHtml(input: {
         colHash: 'SHA-256 verification hash',
         colStatus: 'Verification',
         empty: 'No completed contracts found in this period.',
-        truncatedNotice: 'Partial register: the organization has more completed contracts than the page cap. Use Audit Dossier for complete archives.',
+        truncatedNotice: 'Partial register: this org exceeds the 2,000-envelope page cap. Export narrower date ranges for complete records.',
         vyHeading: 'Vy monthly register summary note (AI-generated, human review required)',
         sigAccountant: 'Prepared by (Accountant)',
         sigDirector: 'Approved by (Director / Owner)',
@@ -637,7 +653,7 @@ export function buildMonthlyRegisterPrintHtml(input: {
         colHash: 'Mã băm xác thực SHA-256',
         colStatus: 'Xác thực',
         empty: 'Không có hợp đồng hoàn tất nào trong kỳ đã chọn.',
-        truncatedNotice: 'Lưu ý bản trích lục một phần: doanh nghiệp có nhiều hợp đồng vượt giới hạn tải. Dùng Hồ sơ kiểm toán để xuất đầy đủ.',
+        truncatedNotice: 'Lưu ý bản trích lục một phần: vượt giới hạn 2.000 hồ sơ tải. Hãy chia nhỏ khoảng thời gian để xuất đầy đủ.',
         vyHeading: 'Ghi chú tóm tắt kỳ từ Vy (AI hỗ trợ, cần người kiểm tra trước khi lưu)',
         sigAccountant: 'Người lập sổ (Kế toán)',
         sigDirector: 'Giám đốc duyệt',

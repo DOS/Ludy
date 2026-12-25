@@ -463,7 +463,38 @@ describe('Wave 46C MonthlyContractRegister (#12699)', () => {
 
     const findingsResult = {
       ai: 'used' as const,
-      readiness: baseReadiness,
+      readiness: {
+        ...baseReadiness,
+        totalMatched: 1,
+        items: [
+          {
+            envelopeId: decEnvelope.id,
+            title: decEnvelope.title,
+            status: 'completed' as const,
+            sealStatus: 'sealed' as const,
+            certificateCode: 'CS-2026-0101',
+            sourceKind: 'crm_order',
+            counterpartyName: 'Công ty TNHH Minh An',
+            taxCode: null,
+            contractValue: null,
+            formulaTotal: null,
+            currency: 'VND',
+            sentAt: decEnvelope.sentAt,
+            completedAt: decEnvelope.completedAt,
+            effectiveDate: null,
+            expiryDate: null,
+            depositMemo: null,
+            depositAmount: null,
+            depositCurrency: null,
+            hasDepositProof: false,
+            kycStatus: null,
+            hasChildFollowup: false,
+            readinessStatus: 'incomplete' as const,
+            missingItems: [],
+            issues: [],
+          },
+        ],
+      },
       summaryText: null,
       findings: [
         {
@@ -490,9 +521,42 @@ describe('Wave 46C MonthlyContractRegister (#12699)', () => {
     expect(findingsHtml).toContain('Missing tax code');
     expect(findingsHtml).toContain('Add counterparty tax code before tax filing.');
 
-    const printNote = formatVyRegisterNote(findingsResult, 'en');
+    const printNote = formatVyRegisterNote(findingsResult, 'en', 1);
     expect(printNote).toContain('[WARN] Missing tax code');
-    expect(formatVyRegisterNote({ ai: 'failed', readiness: baseReadiness, summaryText: 'ignored', findings: [] }, 'en')).toBeNull();
+    expect(formatVyRegisterNote({ ai: 'failed', readiness: baseReadiness, summaryText: 'ignored', findings: [] }, 'en', 1)).toBeNull();
+
+    // HR-only period where Vy reviewed 0 contracts -> dedicated none-reviewed notice (never false all-clear)
+    const hrOnlyHtml = renderDrawer(
+      <MonthlyContractRegisterDrawer
+        open
+        onOpenChange={() => {}}
+        envelopes={[makeEnvelope({ id: '00000000-0000-7000-8000-000000000801', sourceKind: 'hr_contract' })]}
+        slug="demo"
+        initialVyResult={{ ai: 'empty', readiness: { ...baseReadiness, totalMatched: 0, items: [] }, summaryText: null, findings: [] }}
+      />,
+      'en',
+    );
+    expect(hrOnlyHtml).toContain('data-testid="sign-monthly-register-vy-none-reviewed"');
+    expect(hrOnlyHtml).not.toContain('No additional audit notes');
+
+    // Truncated 50-contract cap -> shows explicit coverage note on screen and in print note
+    const truncatedVy = {
+      ...findingsResult,
+      readiness: { ...findingsResult.readiness, truncated: true },
+      summaryText: 'Reviewed top 50 contracts.',
+    };
+    const truncatedHtml = renderDrawer(
+      <MonthlyContractRegisterDrawer
+        open
+        onOpenChange={() => {}}
+        envelopes={[decEnvelope, makeEnvelope({ id: '00000000-0000-7000-8000-000000000802' })]}
+        slug="demo"
+        initialVyResult={truncatedVy}
+      />,
+      'en',
+    );
+    expect(truncatedHtml).toContain('data-testid="sign-monthly-register-vy-coverage"');
+    expect(formatVyRegisterNote(truncatedVy, 'en', 2)).toContain('Vy reviewed 1 of 2 contracts');
   });
 
   it('maintains strict EN/VI i18n key parity, <= 140 char copy ratchet, and zero em dashes', () => {
