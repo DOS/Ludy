@@ -8,7 +8,7 @@ import { IntlProvider } from 'use-intl';
 import { afterEach, describe, expect, it } from 'vitest';
 import { catalog } from '../src/i18n/runtime.ts';
 import { fitSignZaloDraft, fitSignZaloPreviewDraft } from '../src/lib/sign-zalo-handoff.ts';
-import { createScopedDomHarness, type FakeDomNode } from './fake-dom.ts';
+import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
 // Bootstrap scoped DOM before importing react-dom/client so React 19 registers event listeners cleanly.
 const bootstrapDom = createScopedDomHarness();
@@ -37,6 +37,11 @@ function renderWithIntl(node: React.ReactElement, locale: 'vi' | 'en' = 'vi'): s
 
 function byTestId(container: FakeDomNode, testId: string): FakeDomNode | null {
   return container.querySelector(`[data-testid="${testId}"]`);
+}
+
+function clickNode(node: FakeDomNode | null): void {
+  expect(node).not.toBeNull();
+  node!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
 }
 
 describe('buildInvitePresetCopy (#12612)', () => {
@@ -226,8 +231,11 @@ describe('InviteMessagePresets DOM interactions (#12612)', () => {
   });
 
   it('applies presets in 1 click, switches VI/EN when unedited, preserves manual edits, syncs deadline, and toggles Email/Zalo', async () => {
-    const { container } = domHarness.installScopedDom();
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
     const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
 
     let setExternalDraft: ((next: { subject: string; message: string }) => void) | null = null;
     let setExternalDeadline: ((next: string | null) => void) | null = null;
@@ -269,9 +277,8 @@ describe('InviteMessagePresets DOM interactions (#12612)', () => {
 
     // 1-click preset selection in Vietnamese (100% deterministic, zero AI calls).
     const laborBtn = byTestId(container, 'sign-invite-presets-item-labor_contract');
-    expect(laborBtn).not.toBeNull();
     await act(async () => {
-      laborBtn!.click();
+      clickNode(laborBtn);
     });
     expect(latest.subject).toBe('Mời ký hợp đồng lao động: HD-01');
     expect(latest.message).toContain('Minh Anh Co');
@@ -286,9 +293,8 @@ describe('InviteMessagePresets DOM interactions (#12612)', () => {
 
     // Switching language to EN re-applies the unedited preset in English.
     const enBtn = byTestId(container, 'sign-invite-presets-lang-en');
-    expect(enBtn).not.toBeNull();
     await act(async () => {
-      enBtn!.click();
+      clickNode(enBtn);
     });
     expect(latest.subject).toBe('Please sign your labor contract: HD-01');
     expect(latest.message).toContain('Minh Anh Co');
@@ -301,9 +307,8 @@ describe('InviteMessagePresets DOM interactions (#12612)', () => {
       });
     });
     const viBtn = byTestId(container, 'sign-invite-presets-lang-vi');
-    expect(viBtn).not.toBeNull();
     await act(async () => {
-      viBtn!.click();
+      clickNode(viBtn);
     });
     expect(latest.subject).toBe('Custom edited subject');
     expect(latest.message).toBe('My custom edited message.');
@@ -311,17 +316,12 @@ describe('InviteMessagePresets DOM interactions (#12612)', () => {
     // Switching mobile preview channel to Zalo renders the Zalo preview card with the custom note.
     expect(byTestId(container, 'sign-invite-presets-preview-email')).not.toBeNull();
     const zaloBtn = byTestId(container, 'sign-invite-presets-channel-zalo');
-    expect(zaloBtn).not.toBeNull();
     await act(async () => {
-      zaloBtn!.click();
+      clickNode(zaloBtn);
     });
     const zaloPreview = byTestId(container, 'sign-invite-presets-preview-zalo');
     expect(zaloPreview).not.toBeNull();
     expect(byTestId(container, 'sign-invite-presets-preview-email')).toBeNull();
     expect(zaloPreview!.textContent).toContain('My custom edited message.');
-
-    await act(async () => {
-      root.unmount();
-    });
   });
 });
