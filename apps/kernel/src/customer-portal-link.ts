@@ -17,11 +17,12 @@ import {
   type CustomerPortalPublicHub,
   type CustomerPortalPublicOrder,
   type FeedbackPublicSubmitResult,
+  type PublicSalesOrderMilestone,
 } from '@ludy/kernel-contract';
 import { DomainError, type BlobStore, type Runtime } from '@ludy/kernel-runtime';
 import { sanitizePublicOrderVietQr } from './order-link.ts';
 import { publicPageAllowed, publicPageAllowedOrg } from './public-page-gate.ts';
-import { readLogoFile } from './quote-link.ts';
+import { readLogoFile, sanitizePublicMilestoneVietQr } from './quote-link.ts';
 
 export const CUSTOMER_PORTAL_VIEWS_PER_MINUTE = 60;
 export const CUSTOMER_PORTAL_LOGO_READS_MAX = 8;
@@ -31,7 +32,10 @@ const zView = z.strictObject({
   token: z.string().regex(CUSTOMER_PORTAL_TOKEN_PATTERN),
 });
 
-type RawPortalOrder = Omit<CustomerPortalPublicOrder, 'vietQr'> & { vietQr?: unknown };
+type RawPortalOrder = Omit<CustomerPortalPublicOrder, 'vietQr' | 'milestones'> & {
+  vietQr?: unknown;
+  milestones?: Array<Omit<PublicSalesOrderMilestone, 'vietQr'> & { vietQr?: unknown }>;
+};
 type RawPortalHub = Omit<CustomerPortalPublicHub, 'orders'> & { orders: RawPortalOrder[] };
 
 // null: a malformed body, or a token that names no live non-erased link (uniform opaque 404).
@@ -51,9 +55,15 @@ export async function customerPortalView(runtime: Runtime, body: unknown): Promi
   const financeEntitled =
     runtime.installed('finance') && (await runtime.appEntitled(orgId, 'finance').catch(() => false));
   const orders: CustomerPortalPublicOrder[] = (Array.isArray(raw.orders) ? raw.orders : []).map((order) => {
-    const { vietQr: rawVietQr, ...rest } = order;
+    const { vietQr: rawVietQr, milestones: rawMilestones, ...rest } = order;
     if (!financeEntitled) {
-      return { ...rest, vietQr: null };
+      return {
+        ...rest,
+        vietQr: null,
+        ...(Array.isArray(rawMilestones)
+          ? { milestones: rawMilestones.map(({ vietQr: _v, ...m }) => ({ ...m, vietQr: null })) }
+          : {}),
+      };
     }
     const vietQr =
       rest.hasPartialCollection === true && rest.paymentStatus !== 'paid'
@@ -64,7 +74,21 @@ export async function customerPortalView(runtime: Runtime, body: unknown): Promi
             status: rest.status,
             paymentStatus: rest.paymentStatus,
           });
-    return { ...rest, vietQr };
+    const milestones: PublicSalesOrderMilestone[] | undefined = Array.isArray(rawMilestones)
+      ? rawMilestones.map(({ vietQr: mVietQr, ...m }) => ({
+          ...m,
+          vietQr:
+            rest.hasPartialCollection === true && m.status !== 'paid'
+              ? null
+              : sanitizePublicMilestoneVietQr(mVietQr, {
+                  currency: rest.currency,
+                  amount: m.amount,
+                  orderStatus: rest.status,
+                  status: m.status,
+                }),
+        }))
+      : undefined;
+    return { ...rest, vietQr, ...(milestones ? { milestones } : {}) };
   });
   const parsed = zCustomerPortalPublicHub.safeParse({
     ...raw,

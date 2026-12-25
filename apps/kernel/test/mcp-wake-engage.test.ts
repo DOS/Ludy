@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { containsGoogleReviewLink, isSalesWeekWakeDue, previousCompletedSalesWeekStart, type AdsFlag } from '@ludy/kernel-contract';
 import { LINE_WAKE_EVENTS, wakeBody } from '../src/mcp-wake-body.ts';
-import { SHIPMENT_STATUS_KEY_IDS, adsAutoboostRefusalItems, adsItems, channelItems, contactShareItems, conversationItems, crmDueBackItems, crmItems, crmLoyaltyItems, crmReferralItems, crmReferralRewardItems, crmReviewAskItems, crmServicePackItems, crmShipmentItems, crmSignalItems, crmZnsUnknownItems, emailItems, emailWelcomeMissingItems, engageWakeFeed, leadItems, occasionItems, OCCASION_KEY_IDS, salesWeekItems, socialItems, wakeAmount, wakeKey } from '../src/mcp-wake-engage.ts';
+import { ORDER_MILESTONE_URGENCY_KEY_IDS, SHIPMENT_STATUS_KEY_IDS, adsAutoboostRefusalItems, adsItems, channelItems, contactShareItems, conversationItems, crmDueBackItems, crmItems, crmLoyaltyItems, crmOrderMilestoneItems, crmReferralItems, crmReferralRewardItems, crmReviewAskItems, crmServicePackItems, crmShipmentItems, crmSignalItems, crmZnsUnknownItems, emailItems, emailWelcomeMissingItems, engageWakeFeed, leadItems, occasionItems, OCCASION_KEY_IDS, salesWeekItems, socialItems, wakeAmount, wakeKey } from '../src/mcp-wake-engage.ts';
 import type { Runtime } from '@ludy/kernel-runtime';
 
 const KEY = /^(engage|social|ads)(_[a-z]+)+(:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}){1,3}:\d{4}-\d{2}-\d{2}$/;
@@ -33,6 +33,40 @@ describe('Engage wake feed helpers', () => {
       ['engage.reply_window_closing', `engage_reply_window_closing:${c}:2026-11-19`],
       ['social.post_comment_new', `social_post_comment_new:${d}:2026-11-19`],
       ['engage.review_new', `engage_review_new:${e}:2026-11-19`],
+    ]);
+    for (const i of items) {
+      expect(i.key).toMatch(KEY);
+      expect(Object.hasOwn(LINE_WAKE_EVENTS, i.type)).toBe(true);
+      expect(() => wakeBody({ ...head(i.type), data: i.data })).not.toThrow();
+    }
+  });
+
+  it('turns due/overdue order payment milestones into zero-PII engage.order_milestone_due events (#12627)', () => {
+    const [orderA, msA, partyA, orderB, msB, partyB] = [
+      randomUUID(),
+      randomUUID(),
+      randomUUID(),
+      randomUUID(),
+      randomUUID(),
+      randomUUID(),
+    ];
+    const items = crmOrderMilestoneItems({
+      milestones: [
+        { orderId: orderA, milestoneId: msA, partyId: partyA, dueOn: '2027-06-20', amount: '500000.0000', currency: 'VND', urgency: 'due_soon' },
+        { orderId: orderB, milestoneId: msB, partyId: partyB, dueOn: '2027-06-15', amount: '250.5000', currency: 'USD', urgency: 'overdue' },
+      ],
+    });
+    expect(items).toEqual([
+      {
+        type: 'engage.order_milestone_due',
+        key: `engage_order_milestone_due:${msA}:${ORDER_MILESTONE_URGENCY_KEY_IDS.due_soon}:2027-06-20`,
+        data: { order_id: orderA, milestone_id: msA, due_on: '2027-06-20', amount: '500000', currency: 'vnd', urgency: 'due_soon' },
+      },
+      {
+        type: 'engage.order_milestone_due',
+        key: `engage_order_milestone_due:${msB}:${ORDER_MILESTONE_URGENCY_KEY_IDS.overdue}:2027-06-15`,
+        data: { order_id: orderB, milestone_id: msB, due_on: '2027-06-15', amount: '250.5', currency: 'usd', urgency: 'overdue' },
+      },
     ]);
     for (const i of items) {
       expect(i.key).toMatch(KEY);
@@ -507,6 +541,40 @@ describe('Engage wake feed helpers', () => {
     }
   });
 
+  it('turns due/overdue order payment milestones into zero-PII engage.order_milestone_due events (#12627)', () => {
+    const [orderA, msA, partyA, orderB, msB, partyB] = [
+      randomUUID(),
+      randomUUID(),
+      randomUUID(),
+      randomUUID(),
+      randomUUID(),
+      randomUUID(),
+    ];
+    const items = crmOrderMilestoneItems({
+      milestones: [
+        { orderId: orderA, milestoneId: msA, partyId: partyA, dueOn: '2027-06-20', amount: '500000.0000', currency: 'VND', urgency: 'due_soon' },
+        { orderId: orderB, milestoneId: msB, partyId: partyB, dueOn: '2027-06-15', amount: '250.5000', currency: 'USD', urgency: 'overdue' },
+      ],
+    });
+    expect(items).toEqual([
+      {
+        type: 'engage.order_milestone_due',
+        key: `engage_order_milestone_due:${msA}:${ORDER_MILESTONE_URGENCY_KEY_IDS.due_soon}:2027-06-20`,
+        data: { order_id: orderA, milestone_id: msA, due_on: '2027-06-20', amount: '500000', currency: 'vnd', urgency: 'due_soon' },
+      },
+      {
+        type: 'engage.order_milestone_due',
+        key: `engage_order_milestone_due:${msB}:${ORDER_MILESTONE_URGENCY_KEY_IDS.overdue}:2027-06-15`,
+        data: { order_id: orderB, milestone_id: msB, due_on: '2027-06-15', amount: '250.5', currency: 'usd', urgency: 'overdue' },
+      },
+    ]);
+    for (const i of items) {
+      expect(i.key).toMatch(KEY);
+      expect(Object.hasOwn(LINE_WAKE_EVENTS, i.type)).toBe(true);
+      expect(() => wakeBody({ ...head(i.type), data: i.data })).not.toThrow();
+    }
+  });
+
   it('turns unpaid sales order CRM wake facts into zero-PII engage.order_unpaid events (#12303)', () => {
     const orderId = randomUUID();
     const items = crmItems({
@@ -521,6 +589,40 @@ describe('Engage wake feed helpers', () => {
         type: 'engage.order_unpaid',
         key: `engage_order_unpaid:${orderId}:2026-12-18`,
         data: { order_id: orderId, confirmed_on: '2026-12-18', amount: '2200000', currency: 'vnd' },
+      },
+    ]);
+    for (const i of items) {
+      expect(i.key).toMatch(KEY);
+      expect(Object.hasOwn(LINE_WAKE_EVENTS, i.type)).toBe(true);
+      expect(() => wakeBody({ ...head(i.type), data: i.data })).not.toThrow();
+    }
+  });
+
+  it('turns due/overdue order payment milestones into zero-PII engage.order_milestone_due events (#12627)', () => {
+    const [orderA, msA, partyA, orderB, msB, partyB] = [
+      randomUUID(),
+      randomUUID(),
+      randomUUID(),
+      randomUUID(),
+      randomUUID(),
+      randomUUID(),
+    ];
+    const items = crmOrderMilestoneItems({
+      milestones: [
+        { orderId: orderA, milestoneId: msA, partyId: partyA, dueOn: '2027-06-20', amount: '500000.0000', currency: 'VND', urgency: 'due_soon' },
+        { orderId: orderB, milestoneId: msB, partyId: partyB, dueOn: '2027-06-15', amount: '250.5000', currency: 'USD', urgency: 'overdue' },
+      ],
+    });
+    expect(items).toEqual([
+      {
+        type: 'engage.order_milestone_due',
+        key: `engage_order_milestone_due:${msA}:${ORDER_MILESTONE_URGENCY_KEY_IDS.due_soon}:2027-06-20`,
+        data: { order_id: orderA, milestone_id: msA, due_on: '2027-06-20', amount: '500000', currency: 'vnd', urgency: 'due_soon' },
+      },
+      {
+        type: 'engage.order_milestone_due',
+        key: `engage_order_milestone_due:${msB}:${ORDER_MILESTONE_URGENCY_KEY_IDS.overdue}:2027-06-15`,
+        data: { order_id: orderB, milestone_id: msB, due_on: '2027-06-15', amount: '250.5', currency: 'usd', urgency: 'overdue' },
       },
     ]);
     for (const i of items) {

@@ -706,7 +706,49 @@ export const salesOrderSendPaymentLinkApproved = defineCommand({
     if (!order) {
       throw new DomainError('ORDER_NOT_FOUND', 404, 'Không tìm thấy đơn hàng này');
     }
-    const safeMessage = assertSafePaymentLinkProposalMessage(input.payload.message, [order.number, order.payment_code]);
+    const { rows: milestoneRows } = await sql<{
+      id: string;
+      position: number;
+      status: string;
+      payment_code: string | null;
+      proposed_ref_id: string | null;
+    }>`
+      SELECT id, position, status, payment_code, proposed_ref_id
+      FROM ludy_crm.sales_order_payment_milestone
+      WHERE org_id = ${ctx.orgId}::uuid AND order_id = ${order.id}::uuid
+      ORDER BY position ASC
+      FOR UPDATE`.execute(ctx.trx);
+    let targetMilestoneId: string | null = null;
+    let targetMilestoneCode: string | null = null;
+    if (input.payload.milestoneId) {
+      const target = milestoneRows.find((m) => m.id === input.payload.milestoneId);
+      if (!target) {
+        throw new DomainError('ORDER_MILESTONE_NOT_FOUND', 404, 'Không tìm thấy đợt thanh toán này trên đơn hàng');
+      }
+      if (target.status !== 'pending') {
+        throw new DomainError('MILESTONE_ALREADY_SETTLED', 409, 'Đợt thanh toán này đã được xử lý nên không gửi nhắc nữa');
+      }
+      if (target.proposed_ref_id !== null) {
+        throw new DomainError('MILESTONE_PROPOSAL_PENDING', 409, 'Đợt thanh toán này đang có khoản khớp sao kê chờ xác nhận');
+      }
+      targetMilestoneId = target.id;
+      targetMilestoneCode = target.payment_code;
+    } else if (milestoneRows.length > 0) {
+      const nextPending = milestoneRows.find((m) => m.status === 'pending');
+      if (!nextPending) {
+        throw new DomainError('ORDER_ALREADY_PAID', 409, 'Tất cả các đợt thanh toán của đơn hàng này đã được xử lý');
+      }
+      if (nextPending.proposed_ref_id !== null) {
+        throw new DomainError('MILESTONE_PROPOSAL_PENDING', 409, 'Đợt thanh toán tiếp theo đang có khoản khớp sao kê chờ xác nhận');
+      }
+      targetMilestoneId = nextPending.id;
+      targetMilestoneCode = nextPending.payment_code;
+    }
+    const safeMessage = assertSafePaymentLinkProposalMessage(input.payload.message, [
+      order.number,
+      order.payment_code,
+      targetMilestoneCode,
+    ]);
     if (order.status !== 'confirmed') {
       throw new DomainError('ORDER_CANCELLED', 409, 'Chỉ gửi liên kết thanh toán cho đơn hàng đang xác nhận');
     }
@@ -767,6 +809,7 @@ export const salesOrderSendPaymentLinkApproved = defineCommand({
     ctx.audit({
       approved_command: 'crm.sales_order.send_payment_link_approved',
       orderId: order.id,
+      ...(targetMilestoneId ? { milestoneId: targetMilestoneId } : {}),
       conversationId: conv.id,
       linkId: link.linkId,
       messageId: reply.messageId,
@@ -774,6 +817,7 @@ export const salesOrderSendPaymentLinkApproved = defineCommand({
     // Strictly non-sensitive IDs only: never persist the raw capability token or message text in proposal.result.
     return {
       orderId: order.id,
+      ...(targetMilestoneId ? { milestoneId: targetMilestoneId } : {}),
       conversationId: conv.id,
       linkId: link.linkId,
       messageId: reply.messageId,

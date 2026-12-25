@@ -830,6 +830,21 @@ export function SalesOrdersPage() {
                           {t('orders.paymentLink.proposedBadge')}
                         </Badge>
                       )}
+                      {order.milestoneSummary && (
+                        <Badge variant="secondary" data-testid="order-workspace-milestone-progress">
+                          {order.milestoneSummary.paidCount}/{order.milestoneSummary.count} {t('orders.milestones.trancheCount', { count: String(order.milestoneSummary.count) })}
+                        </Badge>
+                      )}
+                      {order.milestoneSummary?.depositPending && order.status === 'confirmed' && (
+                        <Badge variant="warning" data-testid="order-workspace-deposit-pending">
+                          {t('orders.milestones.depositPendingBadge')}
+                        </Badge>
+                      )}
+                      {(order.milestoneSummary?.overdueCount ?? 0) > 0 && order.status === 'confirmed' && (
+                        <Badge variant="destructive" data-testid="order-workspace-milestone-overdue">
+                          {t('orders.milestones.overdueBadge')}
+                        </Badge>
+                      )}
                       {(order.status === 'confirmed' || order.status === 'pending_confirmation') && canEdit && (
                         <Button
                           type="button"

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Split-milestone and deposit VietQR payment schedule contracts for Quotes and Sales Orders (#12627, Wave H1).
 import { z } from 'zod';
-import { zDate, zId } from './schemas.ts';
+import { zId, zLocalDate } from './schemas.ts';
 
 export const MILESTONE_PAYMENT_CODE_PATTERN = /^LDYM[A-Z0-9]{8}$/;
 export const MILESTONE_MIN_COUNT = 2;
@@ -77,7 +77,7 @@ export const zQuotePaymentMilestoneInput = z
     amount: zMilestoneAmount,
     dueKind: z.enum(MILESTONE_DUE_KINDS).default('on_acceptance'),
     dueDays: z.number().int().min(0).max(MILESTONE_DUE_DAYS_MAX).nullable().optional(),
-    dueDate: zDate.nullable().optional(),
+    dueDate: zLocalDate.nullable().optional(),
   })
   .superRefine((v, ctx) => {
     if (v.dueKind === 'on_acceptance') {
@@ -144,7 +144,7 @@ export const zSalesOrderPaymentMilestoneInput = z.strictObject({
   label: z.string().trim().min(1).max(MILESTONE_LABEL_MAX),
   percent: zMilestonePercent.nullable().optional(),
   amount: zMilestoneAmount,
-  dueDate: zDate.nullable().optional(),
+  dueDate: zLocalDate.nullable().optional(),
 });
 export type SalesOrderPaymentMilestoneInput = z.infer<typeof zSalesOrderPaymentMilestoneInput>;
 
@@ -221,7 +221,7 @@ export const zFinanceMilestonePaymentMatchCandidate = z.strictObject({
   paymentCode: z.string().regex(MILESTONE_PAYMENT_CODE_PATTERN),
   amount: zMilestoneAmount,
   currency: z.literal('VND'),
-  confirmedOn: zDate,
+  confirmedOn: zLocalDate,
 });
 export type FinanceMilestonePaymentMatchCandidate = z.infer<typeof zFinanceMilestonePaymentMatchCandidate>;
 
@@ -236,7 +236,7 @@ export const zFinanceMilestonePaymentMatchItem = z.strictObject({
   source: z.enum(MILESTONE_PROPOSED_SOURCES),
   refId: zId,
   amount: zMilestoneAmount,
-  matchedOn: zDate,
+  matchedOn: zLocalDate,
 });
 export type FinanceMilestonePaymentMatchItem = z.infer<typeof zFinanceMilestonePaymentMatchItem>;
 
@@ -274,5 +274,6 @@ export const zMcpOrderMilestonesResult = z.strictObject({
   total: z.string(),
   milestones: z.array(zMcpOrderMilestoneItem),
   summary: zMilestoneSummary.nullable(),
+  tainted: z.literal(true),
 });
 export type McpOrderMilestonesResult = z.infer<typeof zMcpOrderMilestonesResult>;

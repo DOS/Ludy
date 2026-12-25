@@ -70,7 +70,7 @@ export async function draftOrderPaymentReminderForOrder(
 ): Promise<OrderPaymentReminderDraft> {
   const source = await runtime.query<OrderPaymentReminderSource>(
     'crm.sales_order.payment_reminder_source',
-    { orderId: input.orderId },
+    { orderId: input.orderId, ...(input.milestoneId ? { milestoneId: input.milestoneId } : {}) },
     { actor, orgId },
   );
   const publicUrl = normalizePublicOrderUrl(input.publicUrl);
@@ -85,6 +85,10 @@ export async function draftOrderPaymentReminderForOrder(
     hasVietQr: source.hasVietQr,
     sellerName: source.sellerName,
     publicUrl,
+    milestonePosition: source.milestonePosition,
+    milestoneCount: source.milestoneCount,
+    milestoneLabel: source.milestoneLabel,
+    milestoneDueDate: source.milestoneDueDate,
   };
   const fallback = (state: OrderPaymentReminderAiState): OrderPaymentReminderDraft => ({
     ai: state,
@@ -94,6 +98,9 @@ export async function draftOrderPaymentReminderForOrder(
     total: source.total,
     currency: source.currency,
     paymentCode: source.paymentCode,
+    milestonePosition: source.milestonePosition,
+    milestoneLabel: source.milestoneLabel,
+    milestoneDueDate: source.milestoneDueDate,
   });
 
   const ask = ai.reader?.orderPaymentReminderWords;
@@ -107,6 +114,7 @@ export async function draftOrderPaymentReminderForOrder(
         paymentStatus: source.paymentStatus,
         hasPublicUrl: publicUrl !== null,
         hasVietQr: source.hasVietQr,
+        isMilestone: source.milestonePosition !== null,
       },
       [source.sellerName],
     );
@@ -122,6 +130,9 @@ export async function draftOrderPaymentReminderForOrder(
       total: source.total,
       currency: source.currency,
       paymentCode: source.paymentCode,
+      milestonePosition: source.milestonePosition,
+      milestoneLabel: source.milestoneLabel,
+      milestoneDueDate: source.milestoneDueDate,
     };
   } catch (error: unknown) {
     if (error instanceof AiBudgetExhaustedError) return fallback('budget');

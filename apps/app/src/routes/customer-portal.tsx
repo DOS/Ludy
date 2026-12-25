@@ -319,6 +319,17 @@ function OrderHubCard({
   const vietQr = order.vietQr;
   const vietQrSvg = vietQr && vietQr.status === 'pending' && vietQr.qrData ? safeQrSvgPath(vietQr.qrData, 2) : null;
   const canShowVietQr = Boolean(isConfirmed && !isPaid && !isAwaitingConfirm && vietQr && vietQr.status === 'pending' && vietQrSvg?.ok);
+  const milestones = order.milestones ?? [];
+  const milestoneSummary = order.milestoneSummary ?? null;
+  const hasMilestones = milestones.length > 0 && milestoneSummary !== null;
+  const nextMilestone = hasMilestones
+    ? milestones.find((m) => m.status === 'pending' && m.vietQr?.status === 'pending' && m.vietQr.qrData)
+    : undefined;
+  const nextMilestoneQrSvg =
+    nextMilestone?.vietQr?.qrData ? safeQrSvgPath(nextMilestone.vietQr.qrData, 2) : null;
+  const canShowMilestoneQr = Boolean(
+    isConfirmed && !isPaid && !isAwaitingConfirm && nextMilestone?.vietQr && nextMilestoneQrSvg?.ok,
+  );
 
   return (
     <li className="space-y-3 rounded-xl border border-border bg-card p-4" data-testid="customer-portal-order">
@@ -351,7 +362,7 @@ function OrderHubCard({
         </div>
       </div>
 
-      {isConfirmed && !isPaid && !isAwaitingConfirm && order.paymentCode && (
+      {isConfirmed && !isPaid && !isAwaitingConfirm && !hasMilestones && order.paymentCode && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/70 bg-muted/20 px-3 py-2">
           <div className="text-xs text-muted-foreground">
             <span>{t('orders.transferCode')}: </span>
@@ -380,7 +391,135 @@ function OrderHubCard({
         </p>
       )}
 
-      {canShowVietQr && vietQr && vietQrSvg?.ok && (
+      {hasMilestones && milestoneSummary && (
+        <div className="space-y-2 rounded-lg border border-border/70 bg-muted/20 p-3" data-testid="customer-portal-order-milestones">
+          <p className="text-xs font-medium text-foreground tabular-nums">
+            {t('orders.milestoneProgress', {
+              paidCount: String(milestoneSummary.paidCount),
+              count: String(milestoneSummary.count),
+              remaining: f.money(milestoneSummary.remainingAmount, order.currency || 'VND'),
+            })}
+          </p>
+          <ol className="space-y-1.5">
+            {milestones.map((m) => (
+              <li key={m.position} className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="font-medium text-foreground">
+                    #{m.position} {m.label}
+                  </span>
+                  <Badge variant={m.status === 'paid' ? 'success' : m.status === 'waived' ? 'secondary' : 'outline'}>
+                    {t(`orders.milestoneStatus.${m.status}`)}
+                  </Badge>
+                  {m.dueDate && (
+                    <span className="text-muted-foreground">{t('orders.milestoneDue', { date: f.date(m.dueDate) })}</span>
+                  )}
+                </div>
+                <span className="font-semibold tabular-nums text-foreground">
+                  {f.money(m.amount, order.currency || 'VND')}
+                </span>
+              </li>
+            ))}
+          </ol>
+          {canShowMilestoneQr && nextMilestone?.vietQr && nextMilestoneQrSvg?.ok && (
+            <div className="space-y-2 pt-1">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className={PHONE_TARGET}
+                aria-expanded={qrOpen}
+                data-testid="customer-portal-milestone-vietqr-toggle"
+                onClick={() => setQrOpen((prev) => !prev)}
+              >
+                {qrOpen
+                  ? t('orders.hideNextMilestoneQr', { n: String(nextMilestone.position) })
+                  : t('orders.showNextMilestoneQr', { n: String(nextMilestone.position) })}
+              </Button>
+              {qrOpen && (
+                <div
+                  className="grid gap-4 rounded-lg border border-border bg-background p-3 sm:grid-cols-[auto_1fr]"
+                  data-testid="customer-portal-milestone-vietqr"
+                >
+                  <div className="flex flex-col items-center gap-1.5">
+                    <div className="w-fit rounded-lg border border-border bg-image-surface p-2 text-foreground dark:text-background">
+                      <svg
+                        viewBox={nextMilestoneQrSvg.viewBox}
+                        className="h-36 w-36"
+                        role="img"
+                        aria-label={t('orders.qrAria')}
+                        shapeRendering="crispEdges"
+                      >
+                        <path d={nextMilestoneQrSvg.d} fill="currentColor" />
+                      </svg>
+                    </div>
+                    <span className="text-xs text-muted-foreground">{t('orders.scanHint')}</span>
+                  </div>
+                  <dl className="space-y-2 text-xs">
+                    {nextMilestone.vietQr.bankCode && (
+                      <div className="flex items-center justify-between gap-2">
+                        <dt className="text-muted-foreground">{t('orders.bankLabel')}</dt>
+                        <dd className="font-medium text-foreground">{nextMilestone.vietQr.bankCode}</dd>
+                      </div>
+                    )}
+                    {nextMilestone.vietQr.accountNumber && (
+                      <div className="flex items-center justify-between gap-2">
+                        <dt className="text-muted-foreground">{t('orders.accountLabel')}</dt>
+                        <dd className="flex items-center gap-1.5 font-mono font-medium text-foreground">
+                          <span>{nextMilestone.vietQr.accountNumber}</span>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            className={PHONE_TARGET}
+                            aria-label={t('copy.copyAccountAria', { number: order.number })}
+                            onClick={() => onCopy(nextMilestone.vietQr!.accountNumber as string, 'copiedAccount')}
+                          >
+                            {t('copy.action')}
+                          </Button>
+                        </dd>
+                      </div>
+                    )}
+                    <div className="flex items-center justify-between gap-2">
+                      <dt className="text-muted-foreground">{t('orders.amountLabel')}</dt>
+                      <dd className="flex items-center gap-1.5 font-semibold tabular-nums text-foreground">
+                        <span>{f.money(nextMilestone.vietQr.amount, 'VND')}</span>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          className={PHONE_TARGET}
+                          aria-label={t('copy.copyAmountAria', { number: order.number })}
+                          onClick={() => onCopy(nextMilestone.vietQr!.amount, 'copiedAmount')}
+                        >
+                          {t('copy.action')}
+                        </Button>
+                      </dd>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <dt className="text-muted-foreground">{t('orders.transferCode')}</dt>
+                      <dd className="flex items-center gap-1.5 font-mono font-semibold text-foreground">
+                        <span>{nextMilestone.vietQr.transferCode}</span>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          className={PHONE_TARGET}
+                          aria-label={t('copy.copyCodeAria', { number: order.number })}
+                          onClick={() => onCopy(nextMilestone.vietQr!.transferCode, 'copiedCode')}
+                        >
+                          {t('copy.action')}
+                        </Button>
+                      </dd>
+                    </div>
+                  </dl>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {!hasMilestones && canShowVietQr && vietQr && vietQrSvg?.ok && (
         <div className="space-y-2">
           <Button
             type="button"

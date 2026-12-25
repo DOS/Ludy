@@ -10,6 +10,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { sql } from 'kysely';
 import {
+  MILESTONE_PAYMENT_CODE_PATTERN,
   ORDER_LINK_DEFAULT_DAYS,
   ORDER_LINK_MAX_DAYS,
   ORDER_LINKS_MAX,
@@ -18,13 +19,17 @@ import {
   ORDER_PAYMENT_CODE_PREFIX,
   QUOTE_PAYMENT_CODE_PATTERN,
   vietnamDayOf,
+  zId,
   zOrderConfirmPayment,
   zOrderDismissPaymentProposal,
   zOrderLinkCreate,
   zOrderLinkRevoke,
   zOrderSyncPaymentMatches,
+  zPublicMilestoneVietQr,
   zPublicOrderVietQr,
   zSalesOrderRef,
+  type FinanceMilestonePaymentMatchCandidate,
+  type FinanceMilestonePaymentMatchResult,
   type FinanceOrderPaymentMatchCandidate,
   type FinanceOrderPaymentMatchResult,
   type FinanceOrderVietQrInfoResult,
@@ -34,9 +39,11 @@ import {
   type OrderLinkSummary,
   type OrderPaymentInfo,
   type OrderSyncPaymentMatchesResult,
+  type PublicMilestoneVietQr,
   type PublicOrderVietQr,
   type PublicPaymentCollectionView,
   type SalesOrder,
+  type SalesOrderPaymentMilestone,
   type SalesOrderPaymentPaidSource,
   type SalesOrderPaymentProposedSource,
   type SalesOrderPaymentStatus,
@@ -45,6 +52,7 @@ import {
 import type { MemberRole } from '@ludy/db';
 import { money, vietQrForBank } from '@ludy/l10n-vn';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
+import { computeMilestoneSummary, loadOrderMilestones } from './payment-milestones.ts';
 import { loadOrder, orderNotFound } from './sales-orders.ts';
 import { evaluateAndIssueReferralRewardInTrx } from './referrals.ts';
 
@@ -172,6 +180,63 @@ function buildLocalOrderVietQr(params: {
     });
     if (!qrData) continue;
     const parsed = zPublicOrderVietQr.safeParse({
+      status: 'pending',
+      transferCode: params.paymentCode,
+      amount: normalizedAmount,
+      currency: 'VND',
+      bankCode,
+      accountNumber,
+      qrData,
+      paidAt: null,
+    });
+    if (parsed.success) return parsed.data;
+  }
+  return null;
+}
+
+function buildLocalMilestoneVietQr(params: {
+  currency: string;
+  amount: string;
+  paymentCode: string | null;
+  milestoneStatus: 'pending' | 'paid' | 'waived';
+  paidAt: string | null;
+  orderStatus: SalesOrderStatus;
+  isNextUnpaid: boolean;
+  mayAskToPay: boolean;
+  financeInfo: FinanceOrderVietQrInfoResult | null;
+}): PublicMilestoneVietQr | null {
+  if (params.currency !== 'VND' || !params.paymentCode || !MILESTONE_PAYMENT_CODE_PATTERN.test(params.paymentCode)) {
+    return null;
+  }
+  const normalizedAmount = money(params.amount).toFixed();
+  if (money(normalizedAmount).lessThanOrEqualTo(0)) return null;
+  if (params.milestoneStatus === 'paid') {
+    const parsed = zPublicMilestoneVietQr.safeParse({
+      status: 'paid',
+      transferCode: params.paymentCode,
+      amount: normalizedAmount,
+      currency: 'VND',
+      bankCode: null,
+      accountNumber: null,
+      qrData: null,
+      paidAt: params.paidAt,
+    });
+    return parsed.success ? parsed.data : null;
+  }
+  if (params.milestoneStatus !== 'pending' || !params.isNextUnpaid || !params.mayAskToPay) return null;
+  if (params.orderStatus !== 'confirmed' && params.orderStatus !== 'pending_confirmation') return null;
+  if (!params.financeInfo || params.financeInfo.hasPartialCollection) return null;
+  for (const candidate of params.financeInfo.bankCandidates) {
+    const bankCode = candidate.bankCode.trim().toUpperCase();
+    const accountNumber = candidate.accountNumber.replace(/\s+/g, '');
+    if (!bankCode || !accountNumber) continue;
+    const qrData = vietQrForBank(bankCode, {
+      accountNumber,
+      amount: normalizedAmount,
+      memo: params.paymentCode,
+    });
+    if (!qrData) continue;
+    const parsed = zPublicMilestoneVietQr.safeParse({
       status: 'pending',
       transferCode: params.paymentCode,
       amount: normalizedAmount,
@@ -366,7 +431,7 @@ export const salesOrderPaymentInfo = defineQuery({
       .executeTakeFirst();
     if (!order) throw orderNotFound();
 
-    const [setting, linkRows, linkedQuote] = await Promise.all([
+    const [setting, linkRows, linkedQuote, rawMilestones] = await Promise.all([
       ctx.trx
         .selectFrom('ludy_crm.quote_setting')
         .select(['bank_note'])
@@ -390,7 +455,10 @@ export const salesOrderPaymentInfo = defineQuery({
             .where('id', '=', order.quote_id)
             .executeTakeFirst()
         : Promise.resolve(undefined),
+      loadOrderMilestones(ctx, order.id),
     ]);
+    const milestoneSummary = computeMilestoneSummary(rawMilestones);
+    const hasMilestones = rawMilestones.length > 0;
 
     const paymentStatus = order.payment_status as SalesOrderPaymentStatus;
     const linkedQuotePaymentStatus = (linkedQuote?.payment_status as SalesOrderPaymentStatus | undefined) ?? null;
@@ -423,18 +491,42 @@ export const salesOrderPaymentInfo = defineQuery({
 
     const rawPc = financeInfo?.paymentCollection ?? null;
     const paymentCollection: PublicPaymentCollectionView | null =
-      (effectiveStatusForQr !== 'unpaid' || !mayAskToPay) && rawPc?.status === 'pending' ? null : rawPc;
-    const localVietQr = buildLocalOrderVietQr({
-      currency: order.currency,
-      total: order.total,
-      paymentCode: order.payment_code,
-      paymentStatus: effectiveStatusForQr,
-      paymentPaidAt: order.payment_paid_at,
-      status: order.status as SalesOrderStatus,
-      financeInfo,
-    });
+      hasMilestones
+        ? rawPc?.status === 'paid'
+          ? rawPc
+          : null
+        : (effectiveStatusForQr !== 'unpaid' || !mayAskToPay) && rawPc?.status === 'pending'
+          ? null
+          : rawPc;
+    const localVietQr = hasMilestones
+      ? null
+      : buildLocalOrderVietQr({
+          currency: order.currency,
+          total: order.total,
+          paymentCode: order.payment_code,
+          paymentStatus: effectiveStatusForQr,
+          paymentPaidAt: order.payment_paid_at,
+          status: order.status as SalesOrderStatus,
+          financeInfo,
+        });
     const vietQr = localVietQr?.status === 'pending' && !mayAskToPay ? null : localVietQr;
 
+    const milestones: SalesOrderPaymentMilestone[] = rawMilestones.map((m) => ({
+      ...m,
+      vietQr: buildLocalMilestoneVietQr({
+        currency: order.currency,
+        amount: m.amount,
+        paymentCode: m.paymentCode,
+        milestoneStatus: m.status,
+        paidAt: m.paidAt,
+        orderStatus: order.status as SalesOrderStatus,
+        isNextUnpaid: milestoneSummary?.nextUnpaidPosition === m.position && m.proposedRefId === null,
+        mayAskToPay: mayAskToPay && effectiveStatusForQr === 'unpaid',
+        financeInfo,
+      }),
+    }));
+
+    const hasOutstandingSchedule = !hasMilestones || milestoneSummary?.nextUnpaidPosition !== null;
     const nowMs = Date.now();
     const links: OrderLinkSummary[] = linkRows.map((row) => ({
       id: row.id,
@@ -464,12 +556,17 @@ export const salesOrderPaymentInfo = defineQuery({
       paymentPaidSource: (order.payment_paid_source as SalesOrderPaymentPaidSource | null) ?? null,
       paymentPaidAmount: order.payment_paid_amount !== null ? money(order.payment_paid_amount).toFixed() : null,
       bankNote:
-        (order.status === 'confirmed' || order.status === 'pending_confirmation') && effectiveStatusForQr === 'unpaid' && mayAskToPay
+        (order.status === 'confirmed' || order.status === 'pending_confirmation') &&
+        effectiveStatusForQr === 'unpaid' &&
+        mayAskToPay &&
+        hasOutstandingSchedule
           ? (setting?.bank_note ?? null)
           : null,
       vietQr,
       paymentCollection,
       hasPartialCollection,
+      milestones,
+      milestoneSummary,
       links,
     };
   },
@@ -504,7 +601,10 @@ export const salesOrderSyncPaymentMatches = defineCommand({
         .where('status', 'in', ['pending_confirmation', 'confirmed'])
         .where('currency', '=', 'VND')
         .where('payment_code', 'is not', null)
-        .where('payment_status', '=', 'unpaid');
+        .where('payment_status', '=', 'unpaid')
+        .where(
+          sql<boolean>`NOT EXISTS (SELECT 1 FROM ludy_crm.sales_order_payment_milestone m WHERE m.org_id = ludy_crm.sales_order.org_id AND m.order_id = ludy_crm.sales_order.id)`,
+        );
       if (input.orderId) query = query.where('id', '=', input.orderId);
       if (input.referenceId) {
         const ref = input.referenceId.trim();
@@ -652,8 +752,158 @@ export const salesOrderSyncPaymentMatches = defineCommand({
       cursor = { confirmedAt: last.confirmed_at, id: last.id };
     }
 
-    ctx.audit({ checked, proposed: proposedOrderIds.length, orderIds: proposedOrderIds });
-    return { checked, proposed: proposedOrderIds.length, proposedOrderIds };
+    // Second pass: deterministic LDYM[A-Z0-9]{8} bank-feed match staging for pending VND payment milestones (#12627).
+    let milestoneProposedCount = 0;
+    let msQuery = ctx.trx
+      .selectFrom('ludy_crm.sales_order_payment_milestone as m')
+      .innerJoin('ludy_crm.sales_order as o', (j) => j.onRef('o.org_id', '=', 'm.org_id').onRef('o.id', '=', 'm.order_id'))
+      .select([
+        'm.id as milestone_id',
+        'm.order_id',
+        'm.payment_code',
+        'm.amount',
+        'o.issuer_entity_id',
+        'o.confirmed_at',
+        'o.created_at',
+        'o.source_channel',
+      ])
+      .where('m.org_id', '=', ctx.orgId)
+      .where('m.status', '=', 'pending')
+      .where('m.proposed_ref_id', 'is', null)
+      .where('m.payment_code', 'is not', null)
+      .where('o.status', 'in', ['pending_confirmation', 'confirmed'])
+      .where('o.currency', '=', 'VND')
+      .where('o.payment_status', '=', 'unpaid');
+    if (input.orderId) msQuery = msQuery.where('m.order_id', '=', input.orderId);
+    if (input.referenceId) {
+      const ref = input.referenceId.trim();
+      const upperRef = ref.toUpperCase();
+      if (UUID_RE.test(ref)) {
+        msQuery = msQuery.where((eb) => eb.or([eb('m.order_id', '=', ref), eb('m.id', '=', ref)]));
+      } else if (MILESTONE_PAYMENT_CODE_PATTERN.test(upperRef)) {
+        msQuery = msQuery.where('m.payment_code', '=', upperRef);
+      } else {
+        msQuery = msQuery.where(sql<boolean>`false`);
+      }
+    }
+    const msRows = await msQuery.orderBy('o.confirmed_at', 'desc').orderBy('m.position', 'asc').limit(SYNC_ORDERS_MAX).execute();
+    const msCandidates: FinanceMilestonePaymentMatchCandidate[] = msRows.flatMap((row) => {
+      if (!row.payment_code) return [];
+      const amount = money(row.amount).toFixed();
+      if (money(amount).lessThanOrEqualTo(0)) return [];
+      return [
+        {
+          milestoneId: row.milestone_id,
+          orderId: row.order_id,
+          issuerEntityId: row.issuer_entity_id,
+          paymentCode: row.payment_code,
+          amount,
+          currency: 'VND' as const,
+          confirmedOn: vietnamDayOf(row.source_channel === 'landing_page' ? row.created_at : row.confirmed_at),
+        },
+      ];
+    });
+    checked += msCandidates.length;
+
+    if (msCandidates.length > 0) {
+      const msLookup = await ctx.query<FinanceMilestonePaymentMatchResult>('finance.bank.milestone_payment_matches', {
+        milestones: msCandidates,
+      });
+      if (msLookup.status === 'ok') {
+        for (const match of msLookup.value.matches) {
+          const lockedOrder = await ctx.trx
+            .selectFrom('ludy_crm.sales_order')
+            .select(['id', 'party_id', 'status', 'currency', 'payment_status', 'version', 'updated_by'])
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', match.orderId)
+            .forUpdate()
+            .executeTakeFirst();
+          if (!lockedOrder) continue;
+          if ((lockedOrder.status !== 'confirmed' && lockedOrder.status !== 'pending_confirmation') || lockedOrder.payment_status !== 'unpaid' || lockedOrder.currency !== 'VND') {
+            continue;
+          }
+          const lockedMs = await ctx.trx
+            .selectFrom('ludy_crm.sales_order_payment_milestone')
+            .select(['id', 'position', 'amount', 'payment_code', 'status', 'proposed_ref_id', 'dismissed_source', 'dismissed_ref_id'])
+            .where('org_id', '=', ctx.orgId)
+            .where('order_id', '=', lockedOrder.id)
+            .where('id', '=', match.milestoneId)
+            .forUpdate()
+            .executeTakeFirst();
+          if (!lockedMs || lockedMs.status !== 'pending' || lockedMs.proposed_ref_id !== null || lockedMs.payment_code === null) continue;
+          if (!money(match.amount).equals(money(lockedMs.amount))) continue;
+          if (
+            ctx.actor.type === 'system' &&
+            lockedMs.dismissed_source === match.source &&
+            lockedMs.dismissed_ref_id === match.refId
+          ) {
+            continue;
+          }
+          const [claimedByOtherMs, claimedByOrder] = await Promise.all([
+            ctx.trx
+              .selectFrom('ludy_crm.sales_order_payment_milestone')
+              .select('id')
+              .where('org_id', '=', ctx.orgId)
+              .where('id', '<>', lockedMs.id)
+              .where('proposed_source', '=', match.source)
+              .where('proposed_ref_id', '=', match.refId)
+              .limit(1)
+              .executeTakeFirst(),
+            ctx.trx
+              .selectFrom('ludy_crm.sales_order')
+              .select('id')
+              .where('org_id', '=', ctx.orgId)
+              .where((eb) =>
+                eb.or([
+                  eb.and([
+                    eb('payment_status', '=', 'proposed'),
+                    eb('payment_proposed_source', '=', match.source),
+                    eb('payment_proposed_ref_id', '=', match.refId),
+                  ]),
+                  eb.and([
+                    eb('payment_status', '=', 'paid'),
+                    eb('payment_paid_source', '=', match.source),
+                    eb('payment_paid_ref_id', '=', match.refId),
+                  ]),
+                ]),
+              )
+              .limit(1)
+              .executeTakeFirst(),
+          ]);
+          if (claimedByOtherMs || claimedByOrder) continue;
+
+          await ctx.trx
+            .updateTable('ludy_crm.sales_order_payment_milestone')
+            .set({
+              proposed_source: match.source,
+              proposed_ref_id: match.refId,
+              proposed_amount: money(match.amount).toFixed(),
+              proposed_at: ctx.now,
+              dismissed_source: null,
+              dismissed_ref_id: null,
+              updated_at: ctx.now,
+            })
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', lockedMs.id)
+            .execute();
+
+          await ctx.activity(
+            'kernel.party',
+            lockedOrder.party_id,
+            'order.milestone_payment_proposed',
+            `Đề xuất đánh dấu đã thanh toán đợt ${lockedMs.position} từ sao kê khớp mã`,
+          );
+          milestoneProposedCount += 1;
+          if (!proposedOrderIds.includes(lockedOrder.id)) {
+            proposedOrderIds.push(lockedOrder.id);
+          }
+        }
+      }
+    }
+
+    const totalProposed = proposedOrderIds.length === 0 ? 0 : Math.max(proposedOrderIds.length, milestoneProposedCount);
+    ctx.audit({ checked, proposed: totalProposed, orderIds: proposedOrderIds });
+    return { checked, proposed: totalProposed, proposedOrderIds };
   },
 });
 
@@ -699,6 +949,10 @@ export const salesOrderConfirmPayment = defineCommand({
     }
     if (order.payment_status === 'paid') {
       throw new DomainError('ORDER_ALREADY_PAID', 409, 'Đơn hàng này đã được xác nhận thanh toán');
+    }
+    const existingMilestones = await loadOrderMilestones(ctx, order.id);
+    if (existingMilestones.length > 0) {
+      throw new DomainError('ORDER_HAS_MILESTONES', 409, 'Đơn hàng này có lịch thanh toán theo đợt; hãy xác nhận từng đợt thanh toán');
     }
 
     let paidSource: SalesOrderPaymentPaidSource;
@@ -836,12 +1090,17 @@ export interface OrderPaymentReminderSource {
   itemCount: number;
   localizationPack: LocalizationPack;
   aiBlocked: boolean;
+  milestoneId?: string | null | undefined;
+  milestonePosition?: number | null | undefined;
+  milestoneCount?: number | null | undefined;
+  milestoneLabel?: string | null | undefined;
+  milestoneDueDate?: string | null | undefined;
 }
 
 // Read-only minimal non-PII facts for Dy's payment reminder drafting (zero buyer phone/email/address/taxCode).
 export const salesOrderPaymentReminderSource = defineQuery({
   name: 'crm.sales_order.payment_reminder_source',
-  input: zSalesOrderRef,
+  input: zSalesOrderRef.extend({ milestoneId: zId.optional() }),
   access: EDITORS,
   handler: async (ctx, input): Promise<OrderPaymentReminderSource> => {
     const order = await ctx.trx
@@ -873,6 +1132,30 @@ export const salesOrderPaymentReminderSource = defineQuery({
     }
     if (order.payment_status === 'proposed') {
       throw new DomainError('ORDER_PAYMENT_PROPOSED', 409, 'Đơn hàng này đã có khoản khớp thanh toán đang chờ xác nhận');
+    }
+
+    const milestones = await loadOrderMilestones(ctx, order.id);
+    let targetMilestone: SalesOrderPaymentMilestone | null = null;
+    if (milestones.length > 0) {
+      if (input.milestoneId) {
+        targetMilestone = milestones.find((m) => m.id === input.milestoneId) ?? null;
+        if (!targetMilestone) {
+          throw new DomainError('ORDER_MILESTONE_NOT_FOUND', 404, 'Không tìm thấy đợt thanh toán này trên đơn hàng');
+        }
+        if (targetMilestone.status !== 'pending') {
+          throw new DomainError('MILESTONE_ALREADY_SETTLED', 409, 'Đợt thanh toán này đã được xử lý trước đó');
+        }
+      } else {
+        targetMilestone = milestones.find((m) => m.status === 'pending') ?? null;
+        if (!targetMilestone) {
+          throw new DomainError('ORDER_ALREADY_PAID', 409, 'Tất cả các đợt thanh toán của đơn hàng này đã được xử lý');
+        }
+      }
+      if (targetMilestone.proposedRefId !== null) {
+        throw new DomainError('MILESTONE_PROPOSAL_PENDING', 409, 'Đợt thanh toán này đã có khoản khớp sao kê đang chờ xác nhận');
+      }
+    } else if (input.milestoneId) {
+      throw new DomainError('ORDER_MILESTONE_NOT_FOUND', 404, 'Đơn hàng này không có lịch thanh toán theo đợt');
     }
 
     const [tenant, entity, setting, lineCountRow, linkedQuote, gateResult] = await Promise.all([
@@ -926,7 +1209,7 @@ export const salesOrderPaymentReminderSource = defineQuery({
 
     let hasVietQr = false;
     const financeEnabled = ctx.installed('finance') && (!ctx.appEnabled || (await ctx.appEnabled('finance')));
-    if (financeEnabled && order.currency === 'VND' && order.payment_code !== null) {
+    if (financeEnabled && order.currency === 'VND' && (targetMilestone ? targetMilestone.paymentCode !== null : order.payment_code !== null)) {
       const lookup = await ctx.query<FinanceOrderVietQrInfoResult>('finance.bank.order_vietqr_info', {
         orderId: order.id,
         issuerEntityId: order.issuer_entity_id,
@@ -939,18 +1222,33 @@ export const salesOrderPaymentReminderSource = defineQuery({
       });
       if (lookup.status === 'ok') {
         const info = lookup.value;
-        const pcPending = info.paymentCollection?.status === 'pending' && Boolean(info.paymentCollection.qrData);
-        const localQr =
-          buildLocalOrderVietQr({
-            currency: order.currency,
-            total: order.total,
-            paymentCode: order.payment_code,
-            paymentStatus: 'unpaid',
-            paymentPaidAt: null,
-            status: 'confirmed',
-            financeInfo: info,
-          }) !== null;
-        hasVietQr = pcPending || localQr;
+        if (targetMilestone) {
+          hasVietQr =
+            buildLocalMilestoneVietQr({
+              currency: order.currency,
+              amount: targetMilestone.amount,
+              paymentCode: targetMilestone.paymentCode,
+              milestoneStatus: 'pending',
+              paidAt: null,
+              orderStatus: 'confirmed',
+              isNextUnpaid: true,
+              mayAskToPay: !info.hasPartialCollection,
+              financeInfo: info,
+            }) !== null;
+        } else {
+          const pcPending = info.paymentCollection?.status === 'pending' && Boolean(info.paymentCollection.qrData);
+          const localQr =
+            buildLocalOrderVietQr({
+              currency: order.currency,
+              total: order.total,
+              paymentCode: order.payment_code,
+              paymentStatus: 'unpaid',
+              paymentPaidAt: null,
+              status: 'confirmed',
+              financeInfo: info,
+            }) !== null;
+          hasVietQr = pcPending || localQr;
+        }
       }
     }
     await assertNothingCollected(ctx, order.id);
@@ -961,8 +1259,8 @@ export const salesOrderPaymentReminderSource = defineQuery({
       status: order.status as SalesOrderStatus,
       orderDate: day(order.order_date),
       currency: order.currency,
-      total: money(order.total).toFixed(),
-      paymentCode: order.payment_code,
+      total: targetMilestone ? targetMilestone.amount : money(order.total).toFixed(),
+      paymentCode: targetMilestone ? targetMilestone.paymentCode : order.payment_code,
       paymentStatus: order.payment_status as SalesOrderPaymentStatus,
       hasVietQr,
       sellerName: (entity?.name ?? tenant?.name ?? '').trim() || 'Shop',
@@ -970,6 +1268,15 @@ export const salesOrderPaymentReminderSource = defineQuery({
       itemCount: Number(lineCountRow?.n ?? 0),
       localizationPack: tenant?.localization_pack === 'global' ? 'global' : 'vn',
       aiBlocked,
+      ...(targetMilestone
+        ? {
+            milestoneId: targetMilestone.id,
+            milestonePosition: targetMilestone.position,
+            milestoneCount: milestones.length,
+            milestoneLabel: targetMilestone.label,
+            milestoneDueDate: targetMilestone.dueDate,
+          }
+        : {}),
     };
   },
 });
