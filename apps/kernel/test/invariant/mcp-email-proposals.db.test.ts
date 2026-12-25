@@ -436,7 +436,7 @@ suite('Email MCP draft-proposal and safety-pause invariants (#10763)', () => {
     expect(twinAudit[0]?.detail.mcpCall).toBeUndefined();
     expect(twinAudit[0]?.detail.mcpGrant).toBeUndefined();
 
-    // Approval audit records APPROVAL_POLICY_VERSION = 49/50/51 (#12847 Wave I3 Step 0 + #12846 Wave I2 Step 0 additive conditional pin for `crm.affiliate.send_settlement_notice_approved` and `crm.lifecycle.send_reminder_approved`).
+    // Approval audit records APPROVAL_POLICY_VERSION = 50/51 (#12846 Wave I2 graduated from Step 0 #12856 + #12847 Wave I3 Step 0 additive conditional pin for `crm.affiliate.send_settlement_notice_approved`).
     const approveAudit = (
       await sqlAdmin<{ detail: Record<string, unknown> }>(
         `SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.proposal.approve' AND outcome = 'ok' AND target_id::text = $2`,
@@ -454,11 +454,9 @@ suite('Email MCP draft-proposal and safety-pause invariants (#10763)', () => {
     expect(registeredPolicies.some((p) => p.command === 'crm.service_pack.send_renewal_approved')).toBe(true);
     expect(registeredPolicies.some((p) => p.command === 'crm.group_session.send_waitlist_offer_approved')).toBe(true);
     expect(registeredPolicies.some((p) => p.command === 'crm.gift_card.send_expiry_reminder_approved')).toBe(true);
+    expect(registeredPolicies.some((p) => p.command === 'crm.lifecycle.send_reminder_approved')).toBe(true);
     const hasAffiliateSettlementNoticeProposal = registeredPolicies.some((p) => p.command === 'crm.affiliate.send_settlement_notice_approved');
-    const hasLifecycleReminderProposal = registeredPolicies.some((p) => p.command === 'crm.lifecycle.send_reminder_approved');
-    expect(approveAudit[0]?.detail.policy_version).toBe(
-      49 + Number(hasAffiliateSettlementNoticeProposal) + Number(hasLifecycleReminderProposal),
-    );
+    expect(approveAudit[0]?.detail.policy_version).toBe(50 + Number(hasAffiliateSettlementNoticeProposal));
 
     // Second approval is refused and never runs again.
     await refusal(approve(draftAsk.proposalId, 'owner'));

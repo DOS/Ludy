@@ -223,8 +223,7 @@ const PENDING_TABLES = new Set<string>([
   // #12847 (Wave I3, Step 0): external collaborator (CTV/KOC) affiliate partners and append-only VND commission ledger. Land before their tables.
   'ludy_crm.affiliate_commission_ledger',
   'ludy_crm.affiliate_partner',
-  // #12846 (Wave I2, Step 0): CRM birthday perks & consumable reorder cadence reminder log/dedupe table.
-  'ludy_crm.lifecycle_reminder',
+  // #12846 (Wave I2, graduated from Step 0 #12856): ludy_crm.lifecycle_reminder graduated to active RLS checks.
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',
   'ludy_email.opt_in_token',
