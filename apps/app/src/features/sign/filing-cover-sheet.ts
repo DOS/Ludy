@@ -11,14 +11,18 @@ import {
   formatShortSha256,
   normalizeVerifySha256,
 } from './verify-fragment.ts';
+import { stripMstFromRoleLabel, validateVietnamMst } from './vietnam-mst.ts';
 
 export type FilingCoverLocale = 'vi' | 'en';
+
+export const FILING_COVER_MAX_PARTY_ROWS = 10;
 
 const VN_TIME_ZONE = 'Asia/Ho_Chi_Minh';
 const CONTROL_CHARS_RE = /[\p{Cc}\p{Cf}]/gu;
 const CERTIFICATE_CODE_RE = /^[A-Z0-9][A-Z0-9-]{3,63}$/;
-const VN_TAX_ID_RE = /^\d{10}(?:-\d{3})?$/;
-const MST_FIELD_HINT_RE = /\b(?:mst|tax[_ -]?id|tax[_ -]?code|ma[_ -]?so[_ -]?thue|mã\s*số\s*thuế)\b/iu;
+const MST_FIELD_HINT_RE =
+  /(?<![\p{L}\p{N}])(?:mst|tax[_ -]?id|tax[_ -]?code|ma[_ -]?so[_ -]?thue|mã\s*số\s*thuế)(?![\p{L}\p{N}])/iu;
+const ROLE_LABEL_MST_RE = /(?:^|\()MST\s+(\d{10}(?:-\d{3}|\d{3})?)(?:\)|$)/i;
 
 const TITLE_MAX_CHARS = 240;
 const ORG_MAX_CHARS = 160;
@@ -106,6 +110,8 @@ export interface FilingCoverSheetModel {
   readonly completedAtIct: string | null;
   readonly generatedAtIct: string | null;
   readonly parties: readonly FilingCoverPartyRow[];
+  readonly totalParties: number;
+  readonly omittedPartiesCount: number;
   readonly documentSha256: string | null;
   readonly shortSha256: string | null;
   readonly sha256Source: 'sealed' | 'source' | null;
@@ -155,11 +161,20 @@ function normalizeContractCode(raw: string | null | undefined): string | null {
 
 function normalizeTaxId(raw: string | null | undefined): string | null {
   if (typeof raw !== 'string') return null;
-  const compact = raw.replace(/\s+/g, '').trim();
-  if (!compact) return null;
-  if (VN_TAX_ID_RE.test(compact)) return compact;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const mstCheck = validateVietnamMst(trimmed);
+  if (mstCheck.valid && mstCheck.normalized) return mstCheck.normalized;
   const cleaned = cleanSingleLine(raw, 32);
   return cleaned || null;
+}
+
+function extractMstFromRoleLabel(roleLabel: string | null | undefined): string | null {
+  if (typeof roleLabel !== 'string' || !roleLabel.trim()) return null;
+  const match = ROLE_LABEL_MST_RE.exec(roleLabel.trim());
+  if (!match?.[1]) return null;
+  const check = validateVietnamMst(match[1]);
+  return check.valid && check.normalized ? check.normalized : null;
 }
 
 /** Formats an ISO timestamp in Vietnam ICT timezone (Asia/Ho_Chi_Minh, GMT+7). */
@@ -231,11 +246,11 @@ function extractPartyTaxIdsFromFields(
   for (const field of fields) {
     const signerId = typeof field.signerId === 'string' ? field.signerId.trim() : '';
     if (!signerId || bySigner.has(signerId)) continue;
-    const hint = `${field.fieldKey ?? ''} ${field.label ?? ''}`;
+    const hint = `${field.fieldKey ?? ''} ${field.label ?? ''}`.normalize('NFC');
     if (!MST_FIELD_HINT_RE.test(hint)) continue;
-    const rawValue = typeof field.valueText === 'string' ? field.valueText.replace(/\s+/g, '').trim() : '';
-    if (VN_TAX_ID_RE.test(rawValue)) {
-      bySigner.set(signerId, rawValue);
+    const check = validateVietnamMst(field.valueText);
+    if (check.valid && check.normalized) {
+      bySigner.set(signerId, check.normalized);
     }
   }
   return bySigner;
@@ -290,16 +305,18 @@ export function buildFilingCoverSheetModel(
       return a.index - b.index;
     });
 
-  const parties: FilingCoverPartyRow[] = sortedParties.map(({ party }, idx) => {
+  const allParties: FilingCoverPartyRow[] = sortedParties.map(({ party }, idx) => {
     const order =
       typeof party.routingOrder === 'number' &&
       Number.isInteger(party.routingOrder) &&
       party.routingOrder > 0
         ? party.routingOrder
         : idx + 1;
+    const roleLabelMst = extractMstFromRoleLabel(party.roleLabel);
+    const strippedRole = stripMstFromRoleLabel(party.roleLabel);
     const roleText =
-      cleanSingleLine(party.roleLabel, ROLE_MAX_CHARS) || defaultRoleLabel(party.signerRole, locale);
-    const taxId = normalizeTaxId(party.taxId) ?? fieldTaxIds.get(party.id) ?? null;
+      cleanSingleLine(strippedRole, ROLE_MAX_CHARS) || defaultRoleLabel(party.signerRole, locale);
+    const taxId = normalizeTaxId(party.taxId) ?? fieldTaxIds.get(party.id) ?? roleLabelMst ?? null;
     return {
       id: cleanSingleLine(party.id, 64) || `party-${idx + 1}`,
       order,
@@ -309,6 +326,8 @@ export function buildFilingCoverSheetModel(
       signedAtIct: formatFilingCoverTimestamp(party.signedAt, locale),
     };
   });
+  const parties = allParties.slice(0, FILING_COVER_MAX_PARTY_ROWS);
+  const omittedPartiesCount = Math.max(0, allParties.length - parties.length);
 
   const generatedIso =
     input.generatedAtIso !== undefined ? input.generatedAtIso : new Date().toISOString();
@@ -335,6 +354,8 @@ export function buildFilingCoverSheetModel(
     completedAtIct: formatFilingCoverTimestamp(envelope.completedAt, locale),
     generatedAtIct: formatFilingCoverTimestamp(generatedIso, locale),
     parties,
+    totalParties: allParties.length,
+    omittedPartiesCount,
     documentSha256,
     shortSha256: documentSha256 ? formatShortSha256(documentSha256, 12) : null,
     sha256Source,
@@ -376,6 +397,8 @@ export function buildFilingCoverSheetHtml(model: FilingCoverSheetModel): string 
         colTaxId: 'Tax ID (MST)',
         colSignedAt: 'Signed at (ICT)',
         emptyParties: 'No signing parties recorded.',
+        omittedParties: (count: number) =>
+          `And ${count} more signing parties (see full audit certificate).`,
         verifySection: 'Cryptographic integrity & QR verification',
         sha256SealedLabel: 'Sealed PDF SHA-256',
         sha256SourceLabel: 'Document SHA-256',
@@ -412,6 +435,8 @@ export function buildFilingCoverSheetHtml(model: FilingCoverSheetModel): string 
         colTaxId: 'Mã số thuế (MST)',
         colSignedAt: 'Thời điểm ký (GMT+7)',
         emptyParties: 'Chưa có thông tin các bên ký.',
+        omittedParties: (count: number) =>
+          `Và ${count} bên tham gia khác (xem đầy đủ trong chứng chỉ kiểm toán).`,
         verifySection: 'Đối chiếu toàn vẹn SHA-256 & mã QR',
         sha256SealedLabel: 'Mã băm SHA-256 bản PDF đã niêm phong',
         sha256SourceLabel: 'Mã băm SHA-256 tài liệu',
@@ -572,6 +597,11 @@ td.empty { text-align: center; opacity: 0.7; padding: 12px; }
         ${partyRowsHtml}
       </tbody>
     </table>
+    ${
+      model.omittedPartiesCount > 0
+        ? `<p class="footer-note">${escapeFilingCoverHtml(copy.omittedParties(model.omittedPartiesCount))}</p>`
+        : ''
+    }
   </section>
 
   <section class="section">

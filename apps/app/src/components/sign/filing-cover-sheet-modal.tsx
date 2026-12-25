@@ -358,6 +358,14 @@ function FilingCoverSheetModalBody({
                   </Table>
                 </div>
               )}
+              {model.omittedPartiesCount > 0 ? (
+                <p
+                  className="text-xs text-muted-foreground"
+                  data-testid="sign-filing-cover-omitted-parties"
+                >
+                  {t('omittedPartiesNote', { count: String(model.omittedPartiesCount) })}
+                </p>
+              ) : null}
             </section>
 
             <footer

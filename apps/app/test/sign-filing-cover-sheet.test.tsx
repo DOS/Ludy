@@ -6,6 +6,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { afterEach, describe, expect, it, vi as vitest } from 'vitest';
 import {
+  FILING_COVER_MAX_PARTY_ROWS,
   buildFilingCoverFilename,
   buildFilingCoverQrSvg,
   buildFilingCoverSheetHtml,
@@ -195,6 +196,79 @@ describe('Wave 48A filing-cover-sheet pure helpers (#12779)', () => {
     expect(svg).toContain('<svg ');
     expect(svg).toContain('aria-label="QR &quot;test&quot; &lt;svg&gt;"');
     expect(buildFilingCoverQrSvg('', 'Empty')).toBeNull();
+  });
+
+  it('extracts MST from snake_case keys, Vietnamese-only labels, compact 13-digit MST, and roleLabel', () => {
+    const model = buildFilingCoverSheetModel({
+      envelope: SAMPLE_ENVELOPE,
+      parties: [
+        {
+          id: 'p-1',
+          name: 'Lê Văn C',
+          roleLabel: 'Giám đốc',
+          signerRole: 'signer',
+          routingOrder: 1,
+        },
+        {
+          id: 'p-2',
+          name: 'Phạm Thị D',
+          roleLabel: 'Kế toán trưởng',
+          signerRole: 'signer',
+          routingOrder: 2,
+        },
+        {
+          id: 'p-3',
+          name: 'Hoàng Văn E',
+          roleLabel: 'Đại diện (MST 0312345678)',
+          signerRole: 'signer',
+          routingOrder: 3,
+        },
+      ],
+      fields: [
+        {
+          signerId: 'p-1',
+          fieldKey: 'party_a_mst',
+          label: 'Tax ID',
+          valueText: '0312345678001',
+        },
+        {
+          signerId: 'p-2',
+          fieldKey: 'custom_field',
+          label: 'Mã số thuế',
+          valueText: '0109876543',
+        },
+      ],
+      origin: 'https://app.ludy.vn',
+      locale: 'vi',
+      generatedAtIso: '2026-12-25T03:00:00.000Z',
+    });
+
+    expect(model.parties[0]?.taxId).toBe('0312345678-001');
+    expect(model.parties[1]?.taxId).toBe('0109876543');
+    expect(model.parties[2]?.taxId).toBe('0312345678');
+    expect(model.parties[2]?.role).toBe('Đại diện');
+  });
+
+  it('caps visible parties to 1-page A4 budget and reports omitted count in HTML', () => {
+    const manyParties: FilingCoverPartyInput[] = Array.from({ length: 12 }, (_, idx) => ({
+      id: `p-${idx + 1}`,
+      name: `Bên ký ${idx + 1}`,
+      signerRole: 'signer',
+      routingOrder: idx + 1,
+    }));
+    const model = buildFilingCoverSheetModel({
+      envelope: SAMPLE_ENVELOPE,
+      parties: manyParties,
+      origin: 'https://app.ludy.vn',
+      locale: 'vi',
+      generatedAtIso: '2026-12-25T03:00:00.000Z',
+    });
+    expect(model.parties).toHaveLength(FILING_COVER_MAX_PARTY_ROWS);
+    expect(model.totalParties).toBe(12);
+    expect(model.omittedPartiesCount).toBe(2);
+
+    const html = buildFilingCoverSheetHtml(model);
+    expect(html).toContain('Và 2 bên tham gia khác');
   });
 
   it('builds self-contained, script-free, XSS-escaped printable A4 HTML in VI and EN', () => {

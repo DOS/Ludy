@@ -61696,6 +61696,7 @@ export const en = {
       notRecorded: '-',
       partiesSectionTitle: 'Signing parties & Tax ID (MST)',
       emptyParties: 'No signing parties recorded.',
+      omittedPartiesNote: 'And {count} more parties (see full audit certificate).',
       colOrder: '#',
       colParty: 'Party / Signer',
       colRole: 'Role',

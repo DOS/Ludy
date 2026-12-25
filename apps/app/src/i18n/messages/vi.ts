@@ -61729,6 +61729,7 @@ export const vi = {
       notRecorded: '-',
       partiesSectionTitle: 'Các bên ký & Mã số thuế (MST)',
       emptyParties: 'Chưa có thông tin các bên ký.',
+      omittedPartiesNote: 'Và {count} bên khác (xem đầy đủ trong chứng chỉ kiểm toán).',
       colOrder: 'STT',
       colParty: 'Họ tên / Đại diện',
       colRole: 'Vai trò',
